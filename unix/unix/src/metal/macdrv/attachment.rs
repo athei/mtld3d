@@ -108,13 +108,13 @@ pub struct AttachLatches {
     pub color_space: ColorSpacePolicy,
     /// The guest's vsync ask and the user's frame cap, as `pack_pacing` folds them.
     pub pacing_bits: u64,
-    /// The Wine layer's contents scale as attach read it, already published.
+    /// The layer's contents scale as attach read it, rounded and clamped.
     pub backing_scale: u32,
     /// Address of the PE-side `AtomicU32` a changed backing scale is published into, `0` = none.
     pub backing_scale_sink: usize,
     /// Address of the PE-side `AtomicU32` a cursor re-apply is asked through, `0` = none.
     pub cursor_kick_sink: usize,
-    /// Address of the PE-side `AtomicU32` a client surface present is asked through, `0` = none.
+    /// Address of the PE-side `AtomicU64` a client surface present is asked through, `0` = none.
     pub client_surface_request_sink: usize,
     /// Address of the PE-side `AtomicU64` the screen's sizes are published into, `0` = none.
     pub screen_sizes_sink: usize,
@@ -176,8 +176,8 @@ pub struct Attachment {
     /// Raw `NSWindow*` the occlusion observer filters notifications by.
     ///
     /// Written on the main thread, at attach and by every reconciliation that
-    /// finds the view in another window (Wine moves a client view when its
-    /// window is reparented), compared against the notification's own live
+    /// finds the view in another window (a host moves its view, or Wine a client
+    /// view when its window is reparented), compared against the notification's own live
     /// object, never dereferenced. `0` while the view has no window.
     window: AtomicUsize,
     /// Whether the layer currently carries the EDR configuration.
@@ -776,68 +776,63 @@ pub fn retain_newest_surface_on(hwnd: u64, retain: impl FnOnce(usize) -> usize) 
     }
 }
 
-/// Ask the device that owns `view` to have Wine show its window's client surface again.
+/// Ask the device that owns `view` to show its client surface again or to follow its size.
 ///
-/// ORs `reason` into the record's PE-side request word, which the device
-/// takes at its next `Present` that submits a frame and answers with
-/// `PresentClientSurface`. Only the newest record on its window that holds a
-/// surface asks: Wine shows one client surface per window, the newest
+/// Adds `reason` to the record's PE-side request word, which the device
+/// takes at its next `Present` that submits a frame. Under Wine it answers
+/// with `PresentClientSurface`; in a native build it follows `pixels`. A
+/// `ranked` request is made only by the newest record on its window that
+/// holds a surface: Wine shows one client surface per window, the newest
 /// device's, so an older device's view is hidden on purpose and asking for
-/// it would change nothing. `false`, and nothing written, for a view no live
-/// record names, a record without a surface or a request word, or one a
-/// newer device on its window outranks.
-pub fn request_client_surface(view: usize, reason: ClientSurfaceRequest) -> bool {
+/// it would change nothing. An unranked one is made by the record itself.
+/// `pixels` is the view's size a resize carries
+/// ([`ClientSurfaceRequest::add_to`]), so the device sizes its back buffer
+/// from it without asking the main thread. `false`, and nothing written, for
+/// a view no live record names, a record without a request word, or one the
+/// rank leaves out.
+pub fn request_client_surface(
+    view: usize,
+    reason: ClientSurfaceRequest,
+    ranked: bool,
+    pixels: Option<(u32, u32)>,
+) -> bool {
     let map = lock();
     let Some(att) = map.get(&view) else {
         return false;
     };
-    if !newest_with_surface_on(&map, att.hwnd).is_some_and(|newest| Arc::ptr_eq(newest, att)) {
+    if ranked
+        && !newest_with_surface_on(&map, att.hwnd).is_some_and(|newest| Arc::ptr_eq(newest, att))
+    {
         return false;
     }
-    let asked = write_request(att, reason);
+    let asked = write_request(att, reason, pixels);
     // The write is what the lock guards: the record's teardown unregisters
     // it under the same lock before the PE side drops the word.
     drop(map);
     asked
 }
 
-/// Ask the device that owns `view` to send `PresentClientSurface` after its first submitted frame.
-///
-/// Attach calls this once it registered the record, whatever the record's
-/// rank on its window, so every device with a surface and a request word
-/// tells the unix side when it has drawn ([`Attachment::note_frame_submitted`]),
-/// and the newest device's first frame presents its surface. `false`, and
-/// nothing written, for a view no live record names or a record without a
-/// surface or a request word.
-pub fn request_first_frame_present(view: usize) -> bool {
-    let map = lock();
-    let Some(att) = map.get(&view) else {
-        return false;
-    };
-    if att.client_surface == 0 {
-        return false;
-    }
-    let asked = write_request(att, ClientSurfaceRequest::ATTACHED);
-    // Held across the write, for the reason `request_client_surface` gives.
-    drop(map);
-    asked
-}
-
-/// OR `reason` into `att`'s request word; `false` when it has none. **Registry lock held.**
+/// Add `reason` to `att`'s request word; `false` when it has none. **Registry lock held.**
 ///
 /// The caller found `att` in the locked registry and holds the lock across
 /// this call: the record's teardown unregisters it under the same lock before
 /// the PE side drops the word.
-fn write_request(att: &Attachment, reason: ClientSurfaceRequest) -> bool {
+fn write_request(
+    att: &Attachment,
+    reason: ClientSurfaceRequest,
+    pixels: Option<(u32, u32)>,
+) -> bool {
     if att.client_surface_request_sink == 0 {
         return false;
     }
     // SAFETY: as in `publish_backing_scale`: the PE side backs this address
-    // with an `AtomicU32` in a box it keeps until after the teardown thunk
+    // with an `AtomicU64` in a box it keeps until after the teardown thunk
     // that unregisters the record has returned, and the caller found the
     // record live under the registry lock it still holds.
-    let sink = unsafe { &*(att.client_surface_request_sink as *const AtomicU32) };
-    sink.fetch_or(reason.bits(), Ordering::Release);
+    let sink = unsafe { &*(att.client_surface_request_sink as *const AtomicU64) };
+    sink.update(Ordering::Release, Ordering::Relaxed, |word| {
+        reason.add_to(word, pixels)
+    });
     true
 }
 
@@ -891,7 +886,7 @@ pub fn retain_layer(
     if !is_live(&map, att) {
         return None;
     }
-    // SAFETY: wine retains the layer for the metal view's lifetime, the
+    // SAFETY: the host retains the layer for the metal view's lifetime, the
     // record is live under the registry lock, and teardown unregisters it
     // under the same lock before releasing that view, so the address names a
     // live layer here.
@@ -950,7 +945,7 @@ pub fn publish_screen_sizes(att: &Arc<Attachment>, sizes: &ScreenSizes) {
     sink.store(bits, Ordering::Relaxed);
 }
 
-/// Ask every live device to re-apply its cursor through Wine.
+/// Ask every live device to re-apply its cursor.
 ///
 /// Called when the pointer comes back after another process held it. The
 /// kick is idempotent (a null-then-set at the device's next `WM_SETCURSOR`),
@@ -990,7 +985,7 @@ pub fn current_headroom(att: &Arc<Attachment>) -> f32 {
 ///
 /// Every present counts, whether it reaches a drawable or is skipped because
 /// the window is occluded: the reconciliation is also what re-reads the
-/// view's window, and a view Wine moved out of an occluded window would
+/// view's window, and a view moved out of an occluded window would
 /// otherwise never be found in the shown one. Never touches `AppKit`, and
 /// queues through the asynchronous door, so the presenting thread may call
 /// it with no lock held.

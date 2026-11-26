@@ -85,7 +85,7 @@ pub struct DisplaySinks {
     /// it has drawn. The next `Present` that submits a frame takes the bits
     /// and sends `PresentClientSurface`, which has Wine show the surface
     /// again, sized to the client area.
-    client_surface_request: AtomicU32,
+    client_surface_request: AtomicU64,
     /// The window's screen sizes, `ScreenSizes::pack`; `0` until published.
     ///
     /// The unix side stores them at attach and again from its main-thread
@@ -101,7 +101,7 @@ impl DisplaySinks {
         Self {
             backing_scale: AtomicU32::new(0),
             cursor_kick: AtomicU32::new(0),
-            client_surface_request: AtomicU32::new(0),
+            client_surface_request: AtomicU64::new(0),
             screen_sizes: AtomicU64::new(0),
         }
     }
@@ -129,7 +129,7 @@ impl DisplaySinks {
     /// Ask the next `Present` to have Wine show the client surface again, for `reason`.
     pub fn request_client_surface(&self, reason: ClientSurfaceRequest) {
         self.client_surface_request
-            .fetch_or(reason.bits(), Ordering::Release);
+            .fetch_or(reason.pack(None), Ordering::Release);
     }
 
     /// Take the client surface request, empty when nothing asked since the last take.
@@ -142,9 +142,7 @@ impl DisplaySinks {
         if self.client_surface_request.load(Ordering::Relaxed) == 0 {
             return ClientSurfaceRequest::empty();
         }
-        ClientSurfaceRequest::from_bits_truncate(
-            self.client_surface_request.swap(0, Ordering::AcqRel),
-        )
+        ClientSurfaceRequest::unpack(self.client_surface_request.swap(0, Ordering::AcqRel)).0
     }
 
     /// The address `AttachMetalLayerParams::backing_scale_ptr` carries.
