@@ -83,7 +83,7 @@ impl CreateRefusal {
 
 /// Why the record behind a shared handle could not be read.
 ///
-/// `status` is the `NTSTATUS` the failed D3DKMT call returned.
+/// `status` is the `NTSTATUS` of the failure: the failed D3DKMT call's under Wine.
 #[derive(Debug, PartialEq, Eq)]
 pub enum RecordReadError {
     /// No D3DKMT device could be created to query the resource with.
