@@ -6918,15 +6918,11 @@ fn blit_effect_on(
                 BlitEffect::Neither
             }
         }
-        Some(BlitCommandType::GenerateMipmaps) => {
-            if handle_names_texture(blit.dst_handle, target.texture, texture_view_to_base) {
-                BlitEffect::Reads
-            } else {
-                BlitEffect::Neither
-            }
-        }
-        Some(BlitCommandType::ReadColorToBuffer) => {
-            if handle_names_texture(blit.src_handle, target.texture, texture_view_to_base) {
+        // Mipmap generation reads level 0 of the texture it writes, and a
+        // readback reads its source; neither writes a texture.
+        Some(BlitCommandType::GenerateMipmaps | BlitCommandType::ReadColorToBuffer) => {
+            let read = blit_read_texture(blit).map_or(0, MetalHandle::raw);
+            if handle_names_texture(read, target.texture, texture_view_to_base) {
                 BlitEffect::Reads
             } else {
                 BlitEffect::Neither
@@ -7073,10 +7069,9 @@ fn pass_attaches_color(
 ///
 /// `CopyBufferToBuffer` carries buffer handles in `src_handle`/`dst_handle`,
 /// never texture handles, and `ReadColorToBuffer` writes a buffer, so neither
-/// writes a texture. An unknown variant on the
-/// wire is conservatively treated as texture-writing. The exhaustive match
-/// makes any new `BlitCommandType` a compile error here, forcing the author
-/// to classify it.
+/// writes a texture. An unknown variant on the wire is conservatively treated
+/// as texture-writing. The exhaustive match makes any new `BlitCommandType` a
+/// compile error here, forcing the author to classify it.
 const fn blit_written_texture(blit: &BlitCommand) -> Option<MetalHandle<MTLTextureKind>> {
     let writes_texture = match BlitCommandType::from_repr(blit.cmd) {
         Some(
@@ -7100,10 +7095,10 @@ const fn blit_written_texture(blit: &BlitCommand) -> Option<MetalHandle<MTLTextu
 
 /// The texture a blit reads, if it reads one.
 ///
-/// A texture copy, a depth transfer and a readback read their source; mipmap generation
-/// reads level 0 of the texture it writes. The buffer-sourced variants read
-/// no texture. An unknown variant on the wire carries no known source and is
-/// treated as reading none. The exhaustive match makes any new
+/// A texture copy, a depth transfer and a readback read their source; mipmap
+/// generation reads level 0 of the texture it writes. The buffer-sourced
+/// variants read no texture. An unknown variant on the wire carries no known
+/// source and is treated as reading none. The exhaustive match makes any new
 /// `BlitCommandType` a compile error here, forcing the author to classify it.
 const fn blit_read_texture(blit: &BlitCommand) -> Option<MetalHandle<MTLTextureKind>> {
     let handle = match BlitCommandType::from_repr(blit.cmd) {
