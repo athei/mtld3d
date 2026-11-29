@@ -1546,12 +1546,15 @@ bitflags::bitflags! {
 /// which is what lets Rule A discard it on first use. `FLIP` and `COPY` define
 /// its contents after `Present`; the one back-buffer texture keeps the pixels
 /// the previous frame left, the closest match, so a game that redraws only
-/// part of the frame without clearing keeps the rest.
+/// part of the frame without clearing keeps the rest. Only a `Present` of
+/// the implicit swap chain ends the back buffer's contents: a frame that
+/// another swap chain's `Present` ended starts with the back buffer as that
+/// frame left it, whatever the swap effect.
 #[derive(Clone, Copy)]
 pub enum BackbufferContents {
-    /// `D3DSWAPEFFECT_DISCARD`: undefined after `Present`.
+    /// `D3DSWAPEFFECT_DISCARD`, after the implicit swap chain's `Present`: undefined.
     Undefined,
-    /// `D3DSWAPEFFECT_FLIP` or `D3DSWAPEFFECT_COPY`: the pixels carry over.
+    /// `D3DSWAPEFFECT_FLIP` or `D3DSWAPEFFECT_COPY`, or after another chain's `Present`.
     Preserved,
 }
 
@@ -1595,7 +1598,7 @@ pub struct FrameReset {
     /// Logical back-buffer size, the resolution D3D9 reports.
     pub backbuffer_size: (u32, u32),
     pub backbuffer_format: PixelFormat,
-    /// Whether `backbuffer` starts the frame undefined, from the swap effect.
+    /// Whether `backbuffer` starts the frame undefined; see [`BackbufferContents`].
     pub backbuffer_contents: BackbufferContents,
     pub depth_texture: MetalHandle<MTLTextureKind>,
     /// Extent of `depth_texture` in its own space; `(0, 0)` when there is none.
@@ -1761,8 +1764,8 @@ pub struct PassState {
     /// Whether `backbuffer_texture` starts the frame undefined, seeded in `reset_frame`.
     ///
     /// Rule A discards the back buffer on first use only when it is
-    /// [`BackbufferContents::Undefined`], the discard swap effect; under `FLIP`
-    /// and `COPY` its first use loads, like any other colour target.
+    /// [`BackbufferContents::Undefined`]; otherwise its first use loads, like
+    /// any other colour target.
     backbuffer_contents: BackbufferContents,
     /// Fraction of the logical resolution the back buffer is rasterized at.
     ///
@@ -1801,8 +1804,8 @@ pub struct PassState {
     /// Consumed by Rule A (`ensure_pass_open`) and
     /// `finalize_load_actions` to skip / revert `LoadAction::DontCare` on
     /// attachments whose content a sampler reads elsewhere in the frame
-    /// (the back buffer excepted while the discard swap effect leaves it
-    /// undefined, see `undefined_backbuffer`),
+    /// (the back buffer excepted in a frame that starts it undefined, see
+    /// `is_discarded_back_buffer`),
     /// and by `finalize_store_actions` to skip `StoreAction::DontCare` on
     /// the same. Closes a hole in the original load/store optimiser that
     /// discarded CSM cascade content between the caster pass that wrote
@@ -2312,9 +2315,20 @@ impl PassState {
     /// through the base handle too.
     #[must_use]
     pub fn is_discarded_back_buffer(&self, texture: MetalHandle<MTLTextureKind>) -> bool {
-        !texture.is_null()
-            && texture == self.backbuffer_texture
-            && matches!(self.backbuffer_contents, BackbufferContents::Undefined)
+        self.undefined_backbuffer() == Some(texture)
+    }
+
+    /// The back buffer, when the frame started it undefined.
+    ///
+    /// Its contents at the frame's first use are undefined whatever read it
+    /// before, so a sampler or `StretchRect` read of it (in this frame or an
+    /// earlier one) gives Rule A no reason to load it. Every other texture
+    /// keeps its contents across frames and stays behind the session-wide
+    /// `seen_sampled_textures` test.
+    fn undefined_backbuffer(&self) -> Option<MetalHandle<MTLTextureKind>> {
+        (!self.backbuffer_texture.is_null()
+            && matches!(self.backbuffer_contents, BackbufferContents::Undefined))
+        .then_some(self.backbuffer_texture)
     }
 
     /// The identity handle a view of a texture is known by: its base texture, else itself.
@@ -3774,17 +3788,12 @@ impl PassState {
         // earlier read of that undefined back buffer (a sampler, a
         // `StretchRect` source) does not make its contents defined, so the
         // session-wide sampled set has no say here.
-        let backbuffer = self.backbuffer_texture;
-        let backbuffer_undefined =
-            matches!(self.backbuffer_contents, BackbufferContents::Undefined);
         let color_load_for =
             |texture: MetalHandle<MTLTextureKind>, subresource: u32| match pending_color_clear {
                 Some((r, g, b, a)) => ColorLoad::Clear { r, g, b, a },
                 None if ENABLE_FIRST_USE_DONTCARE
                     && viewport_covers_color_extent
-                    && !texture.is_null()
-                    && texture == backbuffer
-                    && backbuffer_undefined
+                    && self.is_discarded_back_buffer(texture)
                     && !self.seen_color_rts.contains(&(texture, subresource))
                     && !self.blit_written_rts.contains(&texture) =>
                 {
@@ -4150,6 +4159,18 @@ impl PassState {
         }
         self.note_stencil_blit(&blit);
         self.pending_leading_blits.push(blit);
+    }
+
+    /// Record a colour write the encoder queues outside [`Self::push_pending_leading_blit`].
+    ///
+    /// The back buffer's `UnlockRect` and `ReleaseDC` write-back runs in the
+    /// frame's leading blit list, ahead of every pass, so nothing here sees
+    /// it. Entering `texture` in `blit_written_rts` makes Rule A load it on
+    /// first use instead of discarding what the write left.
+    pub fn note_blit_written(&mut self, texture: MetalHandle<MTLTextureKind>) {
+        if !texture.is_null() {
+            self.blit_written_rts.insert(texture);
+        }
     }
 
     /// Queue `blit` after everything D3D9 ordered before it, clears included.
@@ -6003,31 +6024,21 @@ impl PassState {
         None
     }
 
-    /// The back buffer, when `Present` under the discard swap effect left it undefined.
-    ///
-    /// Its contents at the frame's first use are undefined whatever read it
-    /// before, so a sampler or `StretchRect` read of it (in this frame or an
-    /// earlier one) gives Rule A no reason to load it. Every other texture
-    /// keeps its contents across frames and stays behind the session-wide
-    /// `seen_sampled_textures` test.
-    fn undefined_backbuffer(&self) -> Option<MetalHandle<MTLTextureKind>> {
-        (!self.backbuffer_texture.is_null()
-            && matches!(self.backbuffer_contents, BackbufferContents::Undefined))
-        .then_some(self.backbuffer_texture)
-    }
-
     /// Rule A correction: revert `Load = DontCare` on attachments a sampler reads.
     ///
-    /// The revert fires whenever the attachment's content is read
-    /// elsewhere in this frame. `ensure_pass_open` decides the load
-    /// action eagerly without lookahead, so a pass that attaches a
-    /// texture first AND lacks a pending clear gets `DontCare`; if a
-    /// later pass then samples that texture (CSM cascade rendered then
-    /// sampled by the scene PS), the sampler reads tile memory that was
-    /// never loaded. Conservative: reverts even when the sampler bind
-    /// happened earlier in the frame than the attachment (sampler
-    /// already completed against VRAM), trading one tile load for
-    /// safety.
+    /// `ensure_pass_open` decides the load action eagerly without lookahead,
+    /// so a pass that attaches a depth texture first and lacks a pending
+    /// clear gets `DontCare`; if a sampler reads that texture (a CSM cascade
+    /// rendered then sampled by the scene PS, in this frame or a later one),
+    /// it would read tile memory that was never loaded. The revert fires for
+    /// every depth and stencil discard on a texture in the session-wide
+    /// sampled set, even when the sampler bind came earlier in the frame than
+    /// the attachment, trading one tile load for safety.
+    ///
+    /// For colour it fires on no Rule A discard. Pass open discards a colour
+    /// attachment only when it is the back buffer the frame started undefined
+    /// (see [`Self::is_discarded_back_buffer`]), and that texture is exempt
+    /// here, since no read before its first use makes its contents defined.
     pub fn finalize_load_actions(&mut self) {
         if !ENABLE_FIRST_USE_DONTCARE && !ENABLE_FIRST_USE_STENCIL_DONTCARE {
             return;
@@ -6138,8 +6149,14 @@ impl PassState {
     /// After Rules B and C come Rule C's depth arm (a depth or stencil store the next
     /// pass on the plane clears), the discard of stencil nothing has written, the
     /// discard of depth loads in a pass that never uses depth, and the multisample
-    /// resolves, which on a presenting submit also drop the back buffer's samples.
-    pub fn finalize_store_actions(&mut self, frame_continues: bool) {
+    /// resolves, which on a submit that presents the back buffer
+    /// (`presents_backbuffer`, never set with `frame_continues`) also drop the back
+    /// buffer's samples.
+    pub fn finalize_store_actions(&mut self, frame_continues: bool, presents_backbuffer: bool) {
+        debug_assert!(
+            !(frame_continues && presents_backbuffer),
+            "a mid-frame flush presents nothing"
+        );
         if ENABLE_LAST_USE_DEPTH_DONTCARE && !frame_continues {
             self.discard_last_depth_stores();
         }
@@ -6182,7 +6199,7 @@ impl PassState {
         if ENABLE_UNUSED_DEPTH_LOAD_DONTCARE {
             self.discard_unused_depth_loads();
         }
-        self.assign_multisample_resolves(!frame_continues);
+        self.assign_multisample_resolves(presents_backbuffer);
     }
 
     /// Rule B: discard the depth and stencil stores nothing later in the frame reads.
@@ -6431,20 +6448,21 @@ impl PassState {
     /// A read that happens between two passes of the same submission is
     /// covered by [`Self::note_msaa_read`] instead.
     ///
-    /// On a presenting submit (`presenting`) under the discard swap effect,
-    /// the back buffer's resolving pass also drops its multisampled samples
-    /// (store `DontCare`, so the descriptor carries `MultisampleResolve`).
-    /// D3D9 allows a multisampled back buffer only with
-    /// `D3DSWAPEFFECT_DISCARD`, which leaves its contents undefined after
-    /// `Present`, and everything outside a render pass reads the resolved
-    /// twin. A mid-frame flush keeps the samples, since the frame goes on and
-    /// a later pass may load them, and so does every other target, whose
-    /// contents D3D9 keeps across `Present`.
-    fn assign_multisample_resolves(&mut self, presenting: bool) {
-        let discard_backbuffer_samples = presenting
-            && matches!(self.backbuffer_contents, BackbufferContents::Undefined)
-            && !self.backbuffer_texture.is_null();
+    /// On a submit that presents the back buffer (`presents_backbuffer`) in a
+    /// frame that started it undefined, the back buffer's resolving pass also
+    /// drops its multisampled samples (store `DontCare`, so the descriptor
+    /// carries `MultisampleResolve`). D3D9 allows a multisampled back buffer
+    /// only with `D3DSWAPEFFECT_DISCARD`, which leaves its contents undefined
+    /// after the implicit swap chain's `Present`, and everything outside a
+    /// render pass reads the resolved twin. A mid-frame flush keeps the
+    /// samples, since the frame goes on and a later pass may load them, and
+    /// so does another swap chain's `Present`, after which the next frame
+    /// starts with the back buffer as this one left it. Every other target
+    /// keeps them too, since D3D9 keeps its contents across `Present`.
+    fn assign_multisample_resolves(&mut self, presents_backbuffer: bool) {
         let backbuffer = self.backbuffer_texture;
+        let discard_backbuffer_samples =
+            presents_backbuffer && self.undefined_backbuffer().is_some();
         let mut resolved: FxHashSet<(MetalHandle<MTLTextureKind>, u32)> =
             FxHashSet::with_capacity_and_hasher(self.seen_color_rts.len(), FxBuildHasher);
         for pass in self.passes.iter_mut().rev() {

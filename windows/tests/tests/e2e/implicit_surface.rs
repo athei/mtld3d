@@ -451,6 +451,41 @@ fn back_buffer_unlock_rect_under_a_dc_keeps_what_gdi_draws() {
     );
 }
 
+/// What a lock writes into the back buffer right after `Present` survives a draw over part of it.
+///
+/// Nothing clears the back buffer after the `Present`, so the lock's write is
+/// what defines it, and the draw that follows opens the frame's first pass on
+/// it under a full viewport. The half the draw leaves alone holds the written
+/// colour. `render.scale=1` keeps the write-back on the direct upload, in the
+/// scaled leg too.
+#[test]
+fn a_back_buffer_lock_written_after_present_survives_a_partial_draw() {
+    let h = Harness::create(&HarnessConfig {
+        present_flags: D3DPRESENTFLAG_LOCKABLE_BACKBUFFER,
+        config_entries: "render.scale=1",
+        ..HarnessConfig::default()
+    });
+    assert_eq!(h.present(), D3D_OK, "Present");
+    let back_buffer = h.back_buffer(0);
+    let (hr, desc) = back_buffer.desc();
+    assert_eq!(hr, D3D_OK, "GetDesc of the back buffer");
+    let (width, height) = (
+        usize::try_from(desc.width).expect("width fits usize"),
+        usize::try_from(desc.height).expect("height fits usize"),
+    );
+    {
+        let mut locked = back_buffer.lock_rect(0);
+        locked.write_u32_rect(width, height, &vec![BLUE; width * height]);
+    }
+    let (width, height) = draw_left_half_of_the_back_buffer(&h, RED, GREEN);
+    assert_eq!(
+        h.read_pixel(width * 3 / 4, height / 2),
+        BLUE,
+        "the half no draw reached holds what the lock wrote"
+    );
+    assert_eq!(h.read_pixel(width / 4, height / 2), GREEN, "the drawn half");
+}
+
 #[test]
 fn implicit_depth_stencil_is_cached() {
     let h = Harness::with_depth();
@@ -489,12 +524,54 @@ fn full_quad(color: u32) -> [PosColorVertex; 4] {
     })
 }
 
+/// A clip-space quad over the left half of the viewport in `color`, at depth 0.5.
+fn left_half_quad(color: u32) -> [PosColorVertex; 4] {
+    [(-1.0, 1.0), (0.0, 1.0), (-1.0, -1.0), (0.0, -1.0)].map(|(x, y)| PosColorVertex {
+        x,
+        y,
+        z: 0.5,
+        color,
+    })
+}
+
 /// Lighting off and the diffuse colour on stage 0, for [`full_quad`].
 fn arm_diffuse_draws(h: &Harness) {
     assert_eq!(h.set_render_state(D3DRS_LIGHTING, 0), D3D_OK);
     assert_eq!(h.set_render_state(D3DRS_CULLMODE, D3DCULL_NONE), D3D_OK);
     assert_eq!(h.set_fvf(D3DFVF_XYZ | D3DFVF_DIFFUSE), D3D_OK);
     h.select_diffuse_stage(0);
+}
+
+/// Fill a scratch target with `scrub`, then draw `color` over the left half of the back buffer.
+///
+/// The back buffer is render target 0 again for the second draw, under the
+/// full viewport `SetRenderTarget` gives it and with no clear, so its pass
+/// opens with the back buffer's first-use load action. The scratch pass runs
+/// right before it, so a load that discards the back buffer is unlikely to
+/// read back as what the back buffer held. Returns the back buffer's extent.
+pub fn draw_left_half_of_the_back_buffer(h: &Harness, scrub: u32, color: u32) -> (u32, u32) {
+    let back_buffer = h.back_buffer(0);
+    let (hr, desc) = back_buffer.desc();
+    assert_eq!(hr, D3D_OK, "GetDesc of the back buffer");
+    let scratch = h.create_render_target(desc.width, desc.height, D3DFMT_X8R8G8B8);
+    arm_diffuse_draws(h);
+    assert_eq!(h.set_render_target(0, &scratch), D3D_OK, "bind the scratch");
+    assert_eq!(
+        h.draw_primitive_up(D3DPT_TRIANGLESTRIP, 2, &full_quad(scrub)),
+        D3D_OK,
+        "fill the scratch"
+    );
+    assert_eq!(
+        h.set_render_target(0, &back_buffer),
+        D3D_OK,
+        "bind the back buffer"
+    );
+    assert_eq!(
+        h.draw_primitive_up(D3DPT_TRIANGLESTRIP, 2, &left_half_quad(color)),
+        D3D_OK,
+        "draw the left half of the back buffer"
+    );
+    (desc.width, desc.height)
 }
 
 #[test]

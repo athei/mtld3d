@@ -1560,30 +1560,14 @@ fn rule_a_reset_frame_re_arms_dontcare() {
     assert_eq!(s.passes()[0].depth_load(), DepthLoad::DontCare);
 }
 
-fn next_frame_reset() -> FrameReset {
-    FrameReset {
-        backbuffer: backbuffer(),
-        backbuffer_srgb: backbuffer_srgb(),
-        backbuffer_msaa: MetalHandle::NULL,
-        backbuffer_msaa_srgb: MetalHandle::NULL,
-        backbuffer_sample_count: 1,
-        backbuffer_size: BB_SIZE,
-        backbuffer_format: BB_FORMAT,
-        backbuffer_contents: BackbufferContents::Undefined,
-        depth_texture: depth(),
-        depth_size: BB_SIZE,
-        depth_has_stencil: false,
-        render_scale: RenderScale::IDENTITY,
-        continues_frame: false,
-    }
-}
-
 #[test]
 fn rule_a_backbuffer_read_in_an_earlier_frame_still_discards_on_first_use() {
     // A post-process chain (or a `StretchRect` source) reads the back buffer
     // in frame N. Under the discard swap effect its contents are undefined
-    // again at frame N+1, so that read must not cost the next frame's first
-    // pass its `DontCare`, neither at pass open nor in the finalize revert.
+    // at every frame's first use, so the read costs neither frame N's back
+    // buffer pass nor frame N+1's its `DontCare`, at pass open or in the
+    // finalize revert. Frame N's pass stores what it drew, which is all the
+    // read can see of it.
     let copy = tex(0x4400);
     let mut s = fresh();
     s.emit_command(dummy_draw());
@@ -1593,7 +1577,9 @@ fn rule_a_backbuffer_read_in_an_earlier_frame_still_discards_on_first_use() {
     s.note_color_read_back(backbuffer());
     s.end_current_pass("test");
     s.finalize_load_actions();
-    s.reset_frame(&next_frame_reset());
+    assert_eq!(s.passes()[0].color_texture(), backbuffer());
+    assert_eq!(s.passes()[0].color_load(), ColorLoad::DontCare);
+    reset_test_frame(&mut s);
     s.emit_command(dummy_draw());
     s.end_current_pass("test");
     assert_eq!(s.passes()[0].color_load(), ColorLoad::DontCare);
@@ -1602,32 +1588,22 @@ fn rule_a_backbuffer_read_in_an_earlier_frame_still_discards_on_first_use() {
 }
 
 #[test]
-fn rule_a_sampled_game_target_still_loads_after_a_frame_boundary() {
-    // The counterpart: a game render target keeps its contents across frames,
-    // so the back-buffer exemption must not reach it.
-    let rt = tex(0x4500);
+fn rule_a_loads_a_back_buffer_the_frame_write_back_filled() {
+    // A writable `LockRect` or `GetDC` on the back buffer writes back through
+    // the frame's leading blit list, which no pass sees. Once the encoder
+    // notes the write, the first pass loads what it left, as it does under
+    // any other blit.
     let mut s = fresh();
-    s.emit_command(Command::set_fragment_texture(rt.raw(), 0));
-    s.emit_command(dummy_draw());
-    s.end_current_pass("test");
-    s.reset_frame(&next_frame_reset());
-    s.set_color_render_target(rt, BB_SIZE.0, BB_SIZE.1, BB_FORMAT, RenderScale::IDENTITY);
+    s.note_blit_written(backbuffer());
     s.emit_command(dummy_draw());
     s.end_current_pass("test");
     s.finalize_load_actions();
+    assert_eq!(s.passes()[0].color_texture(), backbuffer());
     assert_eq!(s.passes()[0].color_load(), ColorLoad::Load);
-}
-
-#[test]
-fn rule_a_backbuffer_under_flip_loads_even_when_unsampled() {
-    let mut s = fresh();
-    let mut reset = next_frame_reset();
-    reset.backbuffer_contents = BackbufferContents::Preserved;
-    s.reset_frame(&reset);
+    // The record is frame-scoped: the next frame discards again.
+    reset_test_frame(&mut s);
     s.emit_command(dummy_draw());
-    s.end_current_pass("test");
-    s.finalize_load_actions();
-    assert_eq!(s.passes()[0].color_load(), ColorLoad::Load);
+    assert_eq!(s.passes()[0].color_load(), ColorLoad::DontCare);
 }
 
 #[test]
@@ -1778,7 +1754,7 @@ fn rule_b_single_pass_depth_store_is_dontcare() {
     let mut s = fresh();
     s.emit_command(dummy_draw());
     s.end_current_pass("test");
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     assert_eq!(s.passes().len(), 1);
     assert_eq!(s.passes()[0].depth_store(), StoreAction::DontCare);
     // Color store is left as Store — the HDR present pass or next
@@ -1797,7 +1773,7 @@ fn rule_b_three_passes_same_depth_only_last_is_dontcare() {
     s.set_color_render_target(rt_b, 256, 256, RT_FORMAT, RenderScale::IDENTITY);
     depth_draw(&mut s);
     s.end_current_pass("test");
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     assert_eq!(s.passes().len(), 3);
     // All three share depth() and test it; only the last pass's depth_store is DontCare.
     assert_eq!(s.passes()[0].depth_store(), StoreAction::Store);
@@ -1825,7 +1801,7 @@ fn rule_b_alternating_depth_each_gets_last_use_dontcare() {
     s.set_depth_stencil_attachment(d2, BB_SIZE, false, false);
     depth_draw(&mut s);
     s.end_current_pass("test");
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     assert_eq!(s.passes().len(), 4);
     assert_eq!(s.passes()[0].depth_store(), StoreAction::Store);
     assert_eq!(s.passes()[1].depth_store(), StoreAction::Store);
@@ -1842,7 +1818,7 @@ fn rule_c_single_pass_color_store_is_store() {
     let mut s = fresh();
     s.emit_command(dummy_draw());
     s.end_current_pass("test");
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     assert_eq!(s.passes().len(), 1);
     assert_eq!(s.passes()[0].color_store(), StoreAction::Store);
 }
@@ -1868,7 +1844,7 @@ fn rule_c_distinct_rts_no_next_use_keep_store() {
     );
     s.emit_command(dummy_draw());
     s.end_current_pass("test");
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     assert_eq!(s.passes()[0].color_store(), StoreAction::Store);
     assert_eq!(s.passes()[1].color_store(), StoreAction::Store);
     assert_eq!(s.passes()[2].color_store(), StoreAction::Store);
@@ -1897,7 +1873,7 @@ fn rule_c_next_pass_clears_same_rt_flips_store() {
     s.clear_color(5, 6, 7, 8);
     s.emit_command(dummy_draw());
     s.end_current_pass("test");
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     assert_eq!(s.passes().len(), 3);
     assert_eq!(s.passes()[0].color_texture(), backbuffer());
     assert_eq!(s.passes()[0].color_store(), StoreAction::DontCare);
@@ -1926,7 +1902,7 @@ fn rule_c_next_pass_loads_same_rt_keeps_store() {
     );
     s.emit_command(dummy_draw());
     s.end_current_pass("test");
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     assert_eq!(s.passes().len(), 3);
     assert_eq!(s.passes()[0].color_texture(), backbuffer());
     assert_eq!(s.passes()[2].color_texture(), backbuffer());
@@ -1970,7 +1946,7 @@ fn rule_c_csm_cluster_intra_frame_stores_drop() {
     );
     s.emit_command(dummy_draw());
     s.end_current_pass("test");
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     assert_eq!(s.passes().len(), 5);
     // Pass 0 backbuffer() → next backbuffer() use is pass 4, which Loads → keep Store.
     assert_eq!(s.passes()[0].color_store(), StoreAction::Store);
@@ -2006,7 +1982,7 @@ fn rule_c_color_walk_independent_of_depth_walk() {
     s.clear_color(1, 1, 1, 1);
     depth_draw(&mut s);
     s.end_current_pass("test");
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     assert_eq!(s.passes().len(), 3);
     // Pass 0 backbuffer() → next backbuffer() is pass 2 Clear → flip color.
     assert_eq!(s.passes()[0].color_store(), StoreAction::DontCare);
@@ -2045,7 +2021,7 @@ fn rule_b_keeps_store_when_depth_sampled_later() {
     s.emit_command(dummy_draw());
     s.end_current_pass("test");
     s.finalize_load_actions();
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     assert_eq!(s.passes().len(), 2);
     // Pass 0 is the last (only) pass that depth-attaches cascade_depth;
     // without sampler awareness Rule B would flip Store→DontCare and
@@ -2123,7 +2099,7 @@ fn rule_g_strips_color_from_clear_only_pass_with_wasted_color() {
     s.end_current_pass("test");
     s.coalesce_clear_only_passes();
     s.finalize_load_actions();
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     s.strip_dead_color_in_clear_only_passes();
     s.cull_dead_clear_only_passes();
     // The cascade-d0 clear-only pass should now be depth-only:
@@ -2175,7 +2151,7 @@ fn rule_f_culls_pass_where_both_stores_become_dontcare() {
     s.end_current_pass("test");
     s.coalesce_clear_only_passes();
     s.finalize_load_actions();
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     s.cull_dead_clear_only_passes();
     // The cascade clear-only pass should be gone; the redraw of
     // cascade_color and the BB scene pass remain.
@@ -2214,7 +2190,7 @@ fn rule_f_keeps_a_last_use_clear_only_colour_pass() {
     s.end_current_pass("test");
     s.coalesce_clear_only_passes();
     s.finalize_load_actions();
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     s.cull_dead_clear_only_passes();
     let kept = s
         .passes()
@@ -2251,7 +2227,7 @@ fn rule_f_keeps_pass_where_depth_is_sampled() {
     s.end_current_pass("test");
     s.coalesce_clear_only_passes();
     s.finalize_load_actions();
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     s.cull_dead_clear_only_passes();
     // Cascade clear-only pass stays — depth Store must commit to
     // VRAM for the scene's sample_compare to read it.
@@ -2301,7 +2277,7 @@ fn every_draw_command_survives_the_complete_pass_rule_sequence() {
         s.coalesce_clear_only_passes();
         assert_eq!(s.passes().len(), 3, "{name}: Rule E keeps the draw pass");
         s.finalize_load_actions();
-        s.finalize_store_actions(false);
+        s.finalize_store_actions(false, true);
         s.strip_dead_color_in_clear_only_passes();
         s.strip_color_from_no_color_draw_passes(&FxHashMap::default());
         s.cull_dead_clear_only_passes();
@@ -2779,7 +2755,7 @@ fn unsampled_colour_target_keeps_its_contents_into_the_next_frame() {
     s.emit_command(dummy_draw());
     s.end_current_pass("test");
     s.finalize_load_actions();
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     assert_eq!(s.passes().len(), 2);
     assert_eq!(s.passes()[0].color_texture(), portrait);
     assert_eq!(s.passes()[0].color_store(), StoreAction::Store);
@@ -2819,7 +2795,7 @@ fn colour_target_sampled_later_keeps_store() {
         s.emit_command(bind);
         s.emit_command(dummy_draw());
         s.end_current_pass("test");
-        s.finalize_store_actions(false);
+        s.finalize_store_actions(false, true);
         assert_eq!(s.passes().len(), 2, "{stage:?}");
         assert_eq!(s.passes()[0].color_texture(), rt, "{stage:?}");
         assert_eq!(s.passes()[0].color_store(), StoreAction::Store, "{stage:?}");
@@ -2918,7 +2894,7 @@ fn rule_c_skips_color_store_dontcare_when_sampled_between() {
     s.emit_command(dummy_draw());
     s.end_current_pass("test");
     s.finalize_load_actions();
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     assert_eq!(s.passes().len(), 3);
     assert_eq!(s.passes()[0].color_texture(), rt);
     // Without the sampler check, pass 0's color_store would be
@@ -3239,7 +3215,7 @@ fn rule_h_keeps_color_clear_quad_whose_store_survives_the_submission() {
         let mut alt = FxHashMap::default();
         alt.insert(PSO_WITH, pso(PSO_NO_COLOR));
         s.finalize_load_actions();
-        s.finalize_store_actions(frame_continues);
+        s.finalize_store_actions(frame_continues, !frame_continues);
         s.strip_dead_color_in_clear_only_passes();
         s.strip_color_from_no_color_draw_passes(&alt);
         s.cull_dead_clear_only_passes();
@@ -3309,7 +3285,7 @@ fn rule_h_strips_color_and_clear_quad_when_the_next_pass_clears_the_target() {
     let mut alt = FxHashMap::default();
     alt.insert(PSO_WITH, pso(PSO_NO_COLOR));
     s.finalize_load_actions();
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     assert_eq!(s.passes()[1].color_texture(), atlas);
     assert!(matches!(
         s.passes()[1].color_load(),
@@ -3362,7 +3338,7 @@ fn apply_pass_rules_with(
     s.drop_overwritten_clear_only_passes();
     s.coalesce_clear_only_passes();
     s.finalize_load_actions();
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     s.strip_dead_color_in_clear_only_passes();
     s.strip_color_from_no_color_draw_passes(alt);
     s.cull_dead_clear_only_passes();
@@ -3700,7 +3676,7 @@ fn record_cascade_tiles(order: &ClearQuadStateOrder, caster_mask: u32) -> PassSt
     s.emit_command(set_pso(PSO_WITH));
     s.emit_command(dummy_draw());
     s.end_current_pass("test");
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     s
 }
 
@@ -4098,7 +4074,7 @@ fn a_covering_reclear_lets_rule_c_discard_the_previous_colour_store() {
     s.clear_color(1, 2, 3, 4);
     s.emit_command(dummy_draw());
     s.end_current_pass("test");
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
 
     assert_eq!(s.passes().len(), 2);
     assert_eq!(s.passes()[0].color_store(), StoreAction::DontCare);
@@ -4140,7 +4116,7 @@ fn sampleable_depth_keeps_store_even_when_never_sampled() {
     let mut s = fresh();
     s.set_depth_stencil_attachment(cascade_depth, BB_SIZE, /* is_sampleable */ true, false);
     s.emit_command(dummy_draw());
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     let cascade_pass = s
         .passes()
         .iter()
@@ -4167,7 +4143,7 @@ fn non_sampleable_depth_still_gets_rule_b_dontcare() {
         rt_depth, BB_SIZE, /* is_sampleable */ false, /* has_stencil */ false,
     );
     s.emit_command(dummy_draw());
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     let rt_pass = s
         .passes()
         .iter()
@@ -4212,7 +4188,7 @@ fn cascade_rebind_with_the_same_sampleable_flag_is_a_no_op() {
         "the sampleable flag stays set through the rebind",
     );
     s.emit_command(dummy_draw());
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     let cascade_pass = s
         .passes()
         .iter()
@@ -4280,7 +4256,7 @@ fn colour_reuse_after_sample(retire: bool, bind: Command) -> StoreAction {
     s.emit_command(dummy_draw());
     s.end_current_pass("test");
     s.finalize_load_actions();
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     s.passes()
         .iter()
         .find(|p| p.color_texture() == rt)
@@ -4359,7 +4335,7 @@ fn unregister_texture_re_arms_the_frame_scoped_sets() {
     s.clear_color(0, 0, 0, 0);
     s.emit_command(dummy_draw());
     s.end_current_pass("test");
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     assert_eq!(
         s.passes()[reuse].color_store(),
         StoreAction::DontCare,
@@ -4438,7 +4414,7 @@ fn a_retired_depth_handle_drops_its_sampleable_marking() {
     // never sampled, so Rule B applies.
     s.set_depth_stencil_attachment(handle, BB_SIZE, false, false);
     s.emit_command(dummy_draw());
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     let reused_pass = s.passes().last().expect("the reuse pass is present");
     assert_eq!(
         reused_pass.depth_store(),
@@ -4711,7 +4687,7 @@ fn rule_c_applies_per_attachment() {
     s.clear_color(1, 2, 3, 4);
     s.emit_command(dummy_draw());
     s.end_current_pass("test");
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     let first = &s.passes()[0];
     // rt_a's next use clears it: Rule C flips the slot-1 store.
     assert_eq!(first.extra_color()[0].store(), StoreAction::DontCare);
@@ -4874,7 +4850,7 @@ fn rule_g_strips_only_the_dead_extra_and_rule_f_needs_every_store_dead() {
     s.clear_color(5, 6, 7, 8);
     s.emit_command(dummy_draw());
     s.end_current_pass("test");
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     s.strip_dead_color_in_clear_only_passes();
     assert_eq!(s.passes().len(), 2);
     let pass = &s.passes()[0];
@@ -4909,7 +4885,7 @@ fn clear_colour_survives_rule_g_stripping_target_zero() {
     s.end_current_pass("test");
     s.coalesce_clear_only_passes();
     s.finalize_load_actions();
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     s.strip_dead_color_in_clear_only_passes();
     assert_eq!(s.passes().len(), 2);
     let pass = &s.passes()[0];
@@ -4946,7 +4922,7 @@ fn mid_frame_flush_keeps_every_colour_store() {
     s.clear_color(1, 2, 3, 4);
     s.flush_pending_clears();
     s.note_color_read_back(rt_a);
-    s.finalize_store_actions(true);
+    s.finalize_store_actions(true, false);
     s.cull_dead_clear_only_passes();
     assert_eq!(
         s.passes().len(),
@@ -4955,7 +4931,7 @@ fn mid_frame_flush_keeps_every_colour_store() {
     );
     assert_eq!(s.passes()[1].color_store(), StoreAction::Store);
     // A real frame end keeps it too: a later frame may read the target.
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     assert_eq!(s.passes()[1].color_store(), StoreAction::Store);
 }
 
@@ -4981,7 +4957,7 @@ fn a_stretch_rect_read_keeps_the_last_use_store() {
         s.render_scale,
     );
     s.push_pending_leading_blit(copy_blit(rt, backbuffer()));
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     assert_eq!(s.passes().len(), 1);
     assert_eq!(s.passes()[0].color_texture(), rt);
     assert_eq!(s.passes()[0].color_store(), StoreAction::Store);
@@ -5023,7 +4999,7 @@ fn rule_c_keeps_store_when_a_blit_reads_between_write_and_clear() {
             a: 4
         }
     );
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     assert_eq!(s.passes()[0].color_store(), StoreAction::Store);
 }
 
@@ -5221,13 +5197,13 @@ fn mid_frame_flush_keeps_the_depth_store() {
     let mut s = fresh();
     s.emit_command(dummy_draw());
     s.end_current_pass("test");
-    s.finalize_store_actions(true);
+    s.finalize_store_actions(true, false);
     assert_eq!(
         s.passes()[0].depth_store(),
         StoreAction::Store,
         "depth store survives a mid-frame flush",
     );
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     assert_eq!(
         s.passes()[0].depth_store(),
         StoreAction::DontCare,
@@ -5976,7 +5952,7 @@ fn releasing_a_depth_transfer_source_keeps_the_store_the_transfer_reads() {
     s.retire_depth_texture(source);
     depth_draw(&mut s);
     s.end_current_pass("test");
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
 
     let source_pass = s
         .passes()
@@ -6044,7 +6020,7 @@ fn a_multisampled_pass_attaches_the_companion_and_resolves_into_the_twin() {
     let mut s = fresh_multisampled();
     s.emit_command(dummy_draw());
     s.end_current_pass("test");
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
 
     let pass = &s.passes()[0];
     assert_eq!(
@@ -6123,7 +6099,7 @@ fn only_the_last_pass_of_a_submission_takes_the_resolve() {
     s.set_color_msaa(msaa_backbuffer(), msaa_backbuffer_srgb(), 4);
     s.emit_command(dummy_draw());
     s.end_current_pass("test");
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
 
     assert_eq!(s.passes().len(), 3);
     assert!(
@@ -6161,7 +6137,7 @@ fn a_read_between_passes_pulls_the_resolve_forward() {
     s.set_color_msaa(msaa_backbuffer(), msaa_backbuffer_srgb(), 4);
     s.emit_command(dummy_draw());
     s.end_current_pass("test");
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
 
     assert_eq!(
         s.passes()[0].color_resolve_texture(),
@@ -6198,7 +6174,7 @@ fn a_read_after_a_pending_clear_resolves_the_clear_only_pass() {
     s.emit_command(dummy_draw());
     s.end_current_pass("test");
     s.coalesce_clear_only_passes();
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
 
     assert_eq!(s.passes().len(), 2, "the clear stays a pass of its own");
     assert!(
@@ -6330,7 +6306,7 @@ fn a_resolving_clear_only_pass_survives_the_cull() {
     s.clear_color(1, 1, 1, 1);
     s.ensure_pass_open();
     s.end_current_pass("test");
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     s.strip_dead_color_in_clear_only_passes();
     s.cull_dead_clear_only_passes();
 
@@ -6355,7 +6331,7 @@ fn a_multisampled_srgb_pass_attaches_and_resolves_through_the_twins() {
     assert!(s.pass_srgb_write());
     s.emit_command(dummy_draw());
     s.end_current_pass("test");
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
 
     let pass = &s.passes()[0];
     assert_eq!(
@@ -6389,7 +6365,7 @@ fn a_multisampled_target_without_a_companion_twin_keeps_the_linear_attachment() 
     assert!(!s.pass_srgb_write());
     s.emit_command(dummy_draw());
     s.end_current_pass("test");
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
 
     let pass = &s.passes()[0];
     assert_eq!(pass.color_attachment_texture(), msaa_backbuffer());
@@ -6451,7 +6427,7 @@ fn rule_h_strip_drops_the_multisampled_companion() {
     s.note_draw_color_write_mask(0xF);
     s.emit_command(dummy_draw());
     s.end_current_pass("test");
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     assert_eq!(s.passes().len(), 3);
     assert!(
         s.passes()[0].color_resolve_texture().is_null(),
@@ -6508,7 +6484,7 @@ fn rule_g_strip_drops_the_srgb_twin_view() {
     s.emit_command(dummy_draw());
     s.end_current_pass("test");
     s.finalize_load_actions();
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     let before = s
         .passes()
         .iter()
@@ -6547,7 +6523,7 @@ fn rule_g_strip_drops_the_multisampled_companion() {
     s.emit_command(dummy_draw());
     s.end_current_pass("test");
     s.finalize_load_actions();
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     assert_eq!(s.passes().len(), 2);
     assert!(s.passes()[0].color_resolve_texture().is_null());
     assert_eq!(s.passes()[0].color_store(), StoreAction::DontCare);
@@ -6617,7 +6593,7 @@ fn a_depth_transfer_keeps_the_store_of_the_pass_that_wrote_its_source() {
     s.emit_command(dummy_draw());
     s.end_current_pass("test");
     s.finalize_load_actions();
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
 
     assert_eq!(s.passes()[0].depth_texture(), depth());
     assert_eq!(
@@ -6689,7 +6665,7 @@ fn a_clear_only_pass_does_not_fold_past_a_depth_transfer_out_of_its_target() {
 fn apply_submit_rules(s: &mut PassState) {
     s.coalesce_clear_only_passes();
     s.finalize_load_actions();
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     s.strip_dead_color_in_clear_only_passes();
     s.cull_dead_clear_only_passes();
     s.merge_adjacent_identical_passes();
@@ -7354,7 +7330,7 @@ fn upload_prefix_preserves_order_through_pass_optimization() {
     s.end_current_pass("test");
     s.coalesce_clear_only_passes();
     s.finalize_load_actions();
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     s.strip_dead_color_in_clear_only_passes();
     s.strip_color_from_no_color_draw_passes(&FxHashMap::default());
     s.cull_dead_clear_only_passes();
@@ -7420,7 +7396,7 @@ fn rule_h_keeps_fill_changes_outside_removed_color_clear() {
     s.clear_color(0, 0, 0, 0);
     s.emit_command(dummy_draw());
     s.end_current_pass("test");
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     let mut alt = FxHashMap::default();
     alt.insert(PSO_WITH, pso(PSO_NO_COLOR));
     s.strip_color_from_no_color_draw_passes(&alt);
@@ -7510,7 +7486,7 @@ fn released_sampling_alias_preserves_stores_and_clear_coalescing() {
             s.unregister_srgb_twin(srgb);
             s.coalesce_clear_only_passes();
             s.finalize_load_actions();
-            s.finalize_store_actions(false);
+            s.finalize_store_actions(false, true);
             assert_eq!(s.passes().len(), 3, "{stage:?}, clear-only={clear_only}");
             assert_eq!(
                 s.passes()[0].color_store(),
@@ -7549,7 +7525,7 @@ fn ordered_upload_keeps_application_passes_and_blits_in_sequence() {
     s.end_current_pass("after conversion");
     s.coalesce_clear_only_passes();
     s.finalize_load_actions();
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     s.cull_dead_clear_only_passes();
     assert_eq!(
         s.upload_pass_count(),
@@ -7851,7 +7827,7 @@ fn rule_i_drops_a_depth_clear_the_resz_transfer_overwrites() {
     // The rest of the pipeline keeps the transfer as well.
     s.coalesce_clear_only_passes();
     s.finalize_load_actions();
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     s.strip_dead_color_in_clear_only_passes();
     s.cull_dead_clear_only_passes();
     assert_eq!(s.passes().len(), 2);
@@ -8566,7 +8542,7 @@ fn depth_arm_discards_a_depth_store_the_next_pass_clears() {
         open_clearing_pass(&mut s, Some(0), None);
         depth_draw(&mut s);
         s.end_current_pass("test");
-        s.finalize_store_actions(frame_continues);
+        s.finalize_store_actions(frame_continues, !frame_continues);
         assert_eq!(s.passes().len(), 3);
         assert_eq!(
             s.passes()[0].depth_store(),
@@ -8583,7 +8559,7 @@ fn depth_arm_keeps_the_store_when_the_next_pass_loads() {
     break_pass_via(&mut s, tex(0x3000));
     depth_draw(&mut s);
     s.end_current_pass("test");
-    s.finalize_store_actions(true);
+    s.finalize_store_actions(true, false);
     assert!(
         s.passes()
             .iter()
@@ -8610,7 +8586,7 @@ fn depth_arm_keeps_the_store_of_a_sampled_or_sampleable_texture() {
     open_clearing_pass(&mut sampled, Some(0), None);
     depth_draw(&mut sampled);
     sampled.end_current_pass("test");
-    sampled.finalize_store_actions(true);
+    sampled.finalize_store_actions(true, false);
     assert_eq!(
         sampled.passes()[0].depth_store(),
         StoreAction::Store,
@@ -8625,7 +8601,7 @@ fn depth_arm_keeps_the_store_of_a_sampled_or_sampleable_texture() {
     open_clearing_pass(&mut sampleable, Some(0), None);
     depth_draw(&mut sampleable);
     sampleable.end_current_pass("test");
-    sampleable.finalize_store_actions(true);
+    sampleable.finalize_store_actions(true, false);
     assert_eq!(
         sampleable.passes()[0].depth_store(),
         StoreAction::Store,
@@ -8652,7 +8628,7 @@ fn depth_arm_keeps_the_store_when_a_blit_between_touches_the_texture() {
         depth_draw(&mut s);
         s.end_current_pass("test");
         assert!(!s.seen_sampled_textures.contains(&depth()));
-        s.finalize_store_actions(true);
+        s.finalize_store_actions(true, false);
         assert_eq!(
             s.passes()[0].depth_store(),
             StoreAction::Store,
@@ -8674,7 +8650,7 @@ fn depth_arm_keeps_the_store_when_a_pass_between_reads_the_texture() {
     s.passes[1]
         .leading_blits
         .push(copy_blit(depth(), tex(0x6200)));
-    s.finalize_store_actions(true);
+    s.finalize_store_actions(true, false);
     assert_eq!(s.passes()[0].depth_store(), StoreAction::Store);
 }
 
@@ -8688,7 +8664,7 @@ fn depth_arm_matches_the_mip_level() {
     open_clearing_pass(&mut s, Some(0), None);
     depth_draw(&mut s);
     s.end_current_pass("test");
-    s.finalize_store_actions(true);
+    s.finalize_store_actions(true, false);
     assert_eq!(
         s.passes()[0].depth_store(),
         StoreAction::Store,
@@ -8718,7 +8694,7 @@ fn depth_arm_decides_the_depth_and_stencil_planes_apart() {
         open_clearing_pass(&mut s, depth_clear, stencil_clear);
         depth_draw(&mut s);
         s.end_current_pass("test");
-        s.finalize_store_actions(true);
+        s.finalize_store_actions(true, false);
         let pass = &s.passes()[0];
         assert_eq!(
             (pass.depth_store(), pass.stencil_store()),
@@ -8737,7 +8713,7 @@ fn an_unwritten_stencil_plane_loads_and_stores_dontcare() {
     break_pass_via(&mut s, tex(0x3000));
     depth_draw(&mut s);
     s.end_current_pass("test");
-    s.finalize_store_actions(true);
+    s.finalize_store_actions(true, false);
     for pass in s.passes().iter().filter(|p| p.depth_texture() == depth()) {
         assert_eq!(pass.stencil_load(), StencilLoad::DontCare);
         assert_eq!(pass.stencil_store(), StoreAction::DontCare);
@@ -8769,7 +8745,7 @@ fn draws_that_do_not_write_stencil_leave_it_unwritten() {
         break_pass_via(&mut s, tex(0x3000));
         depth_draw(&mut s);
         s.end_current_pass("test");
-        s.finalize_store_actions(true);
+        s.finalize_store_actions(true, false);
         assert_eq!(
             s.passes()[0].stencil_store(),
             StoreAction::DontCare,
@@ -8809,7 +8785,7 @@ fn every_stencil_write_keeps_the_stencil_plane() {
         break_pass_via(&mut s, tex(0x3000));
         write(&mut s);
         s.end_current_pass("test");
-        s.finalize_store_actions(true);
+        s.finalize_store_actions(true, false);
         assert_eq!(
             s.passes()[0].stencil_load(),
             StencilLoad::DontCare,
@@ -8830,14 +8806,14 @@ fn a_depth_transfer_or_frame_head_copy_marks_its_destination_written() {
     s.push_leading_blit_after_clears(depth_transfer(tex(0x6400), depth()), "test");
     depth_draw(&mut s);
     s.end_current_pass("test");
-    s.finalize_store_actions(true);
+    s.finalize_store_actions(true, false);
     assert_eq!(s.passes()[0].stencil_store(), StoreAction::Store);
 
     let mut s = fresh_with_stencil();
     s.note_stencil_blit(&copy_blit(tex(0x6400), depth()));
     depth_draw(&mut s);
     s.end_current_pass("test");
-    s.finalize_store_actions(true);
+    s.finalize_store_actions(true, false);
     assert_eq!(s.passes()[0].stencil_store(), StoreAction::Store);
 }
 
@@ -8848,7 +8824,7 @@ fn a_stencil_write_survives_into_the_next_submission() {
     let mut s = fresh_with_stencil();
     stencil_writing_draw(&mut s);
     s.end_current_pass("test");
-    s.finalize_store_actions(true);
+    s.finalize_store_actions(true, false);
     assert_eq!(s.passes()[0].stencil_store(), StoreAction::Store);
 
     s.reset_frame(&FrameReset {
@@ -8873,7 +8849,7 @@ fn a_stencil_write_survives_into_the_next_submission() {
     s.note_draw_depth_stencil(&keep_ops_test, BOTH_PLANES);
     s.emit_command(dummy_draw());
     s.end_current_pass("test");
-    s.finalize_store_actions(true);
+    s.finalize_store_actions(true, false);
     assert_eq!(s.passes()[0].stencil_load(), StencilLoad::Load);
     assert_eq!(s.passes()[0].stencil_store(), StoreAction::Store);
 
@@ -8891,7 +8867,7 @@ fn a_texture_without_stencil_keeps_its_stencil_fields() {
     break_pass_via(&mut s, tex(0x3000));
     depth_draw(&mut s);
     s.end_current_pass("test");
-    s.finalize_store_actions(true);
+    s.finalize_store_actions(true, false);
     assert_eq!(s.passes()[0].stencil_store(), StoreAction::Store);
 }
 
@@ -8917,7 +8893,7 @@ fn a_clear_only_pass_that_keeps_only_its_stencil_survives_the_cull() {
     s.note_draw_depth_stencil(&keep_ops_test, BOTH_PLANES);
     s.emit_command(dummy_draw());
     s.end_current_pass("test");
-    s.finalize_store_actions(true);
+    s.finalize_store_actions(true, false);
     assert_eq!(s.passes()[0].color_store(), StoreAction::DontCare);
     assert_eq!(s.passes()[0].depth_store(), StoreAction::DontCare);
     assert_eq!(s.passes()[0].stencil_store(), StoreAction::Store);
@@ -8940,7 +8916,7 @@ fn a_last_pass_that_never_uses_depth_discards_its_loads() {
     break_pass_via(&mut s, tex(0x3000));
     depthless_draw(&mut s);
     s.end_current_pass("test");
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     let last = s.passes().last().unwrap();
     assert_eq!(last.depth_store(), StoreAction::DontCare, "Rule B");
     assert_eq!(last.depth_load(), DepthLoad::DontCare);
@@ -8981,7 +8957,7 @@ fn any_depth_or_stencil_use_keeps_the_loads() {
         depthless_draw(&mut s);
         use_depth(&mut s);
         s.end_current_pass("test");
-        s.finalize_store_actions(false);
+        s.finalize_store_actions(false, true);
         let last = s.passes().last().unwrap();
         assert_eq!(last.depth_load(), DepthLoad::Load, "{name}");
         assert_eq!(last.stencil_load(), StencilLoad::Load, "{name}");
@@ -8996,7 +8972,7 @@ fn an_unused_pass_keeps_its_loads_when_its_stores_are_kept() {
     break_pass_via(&mut s, tex(0x3000));
     depthless_draw(&mut s);
     s.end_current_pass("test");
-    s.finalize_store_actions(true);
+    s.finalize_store_actions(true, false);
     let last = s.passes().last().unwrap();
     assert_eq!(last.depth_load(), DepthLoad::Load);
     assert_eq!(last.stencil_load(), StencilLoad::Load);
@@ -9015,7 +8991,7 @@ fn an_unused_pass_decides_each_plane_on_its_own_store() {
     open_clearing_pass(&mut s, Some(0), None);
     depth_draw(&mut s);
     s.end_current_pass("test");
-    s.finalize_store_actions(true);
+    s.finalize_store_actions(true, false);
     let unused = &s.passes()[1];
     assert_eq!(unused.depth_texture(), depth());
     assert_eq!(unused.depth_store(), StoreAction::DontCare);
@@ -9030,7 +9006,7 @@ fn an_unused_pass_keeps_a_clear_load() {
     open_clearing_pass(&mut s, Some(0), Some(0));
     depthless_draw(&mut s);
     s.end_current_pass("test");
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     assert_eq!(s.passes()[0].depth_load(), DepthLoad::Clear { value: 0 });
     assert_eq!(
         s.passes()[0].stencil_load(),
@@ -9087,7 +9063,7 @@ fn scene_glow_interface(s: &mut PassState, after: fn(&mut PassState)) {
 fn an_always_passing_depth_test_leaves_the_depth_unused() {
     let mut s = fresh();
     scene_glow_interface(&mut s, always_passing_draw);
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     assert_eq!(s.passes().len(), 3);
     assert_eq!(s.passes()[0].depth_store(), StoreAction::DontCare, "scene");
     for (i, pass) in s.passes().iter().enumerate().skip(1) {
@@ -9100,7 +9076,7 @@ fn an_always_passing_depth_test_leaves_the_depth_unused() {
 fn a_later_depth_test_keeps_the_stores_before_it() {
     let mut s = fresh();
     scene_glow_interface(&mut s, depth_testing_draw);
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     assert_eq!(s.passes()[0].depth_store(), StoreAction::Store);
     assert_eq!(s.passes()[1].depth_store(), StoreAction::Store);
     assert_eq!(s.passes()[2].depth_store(), StoreAction::DontCare, "Rule B");
@@ -9122,7 +9098,7 @@ fn an_unused_pass_before_a_depth_test_carries_the_depth_through() {
     );
     depth_testing_draw(&mut s);
     s.end_current_pass("test");
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     assert_eq!(s.passes()[0].depth_store(), StoreAction::Store);
     assert_eq!(s.passes()[1].depth_load(), DepthLoad::Load);
     assert_eq!(s.passes()[1].depth_store(), StoreAction::Store);
@@ -9142,7 +9118,7 @@ fn a_later_stencil_test_keeps_the_stores_before_it() {
     );
     s.emit_command(dummy_draw());
     s.end_current_pass("test");
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     assert_eq!(s.passes()[0].depth_store(), StoreAction::Store);
     assert_eq!(s.passes()[0].stencil_store(), StoreAction::Store);
 }
@@ -9152,7 +9128,7 @@ fn a_sampled_depth_keeps_its_stores_before_unused_passes() {
     let mut s = fresh();
     s.note_texture_read(depth());
     scene_glow_interface(&mut s, always_passing_draw);
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     for (i, pass) in s.passes().iter().enumerate() {
         assert_eq!(pass.depth_store(), StoreAction::Store, "pass {i}");
     }
@@ -9162,7 +9138,7 @@ fn a_sampled_depth_keeps_its_stores_before_unused_passes() {
 fn a_mid_frame_flush_keeps_the_stores_before_unused_passes() {
     let mut s = fresh();
     scene_glow_interface(&mut s, always_passing_draw);
-    s.finalize_store_actions(true);
+    s.finalize_store_actions(true, false);
     for (i, pass) in s.passes().iter().enumerate() {
         assert_eq!(pass.depth_store(), StoreAction::Store, "pass {i}");
         assert_eq!(pass.depth_load() == DepthLoad::DontCare, i == 0, "pass {i}");
@@ -9179,7 +9155,7 @@ fn a_presented_multisampled_back_buffer_resolves_without_storing_its_samples() {
     s.set_color_msaa(msaa_backbuffer(), msaa_backbuffer_srgb(), 4);
     s.emit_command(dummy_draw());
     s.end_current_pass("test");
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     let last = s.passes().last().unwrap();
     assert_eq!(last.color_resolve_texture(), backbuffer());
     assert_eq!(last.color_store(), StoreAction::DontCare);
@@ -9191,11 +9167,24 @@ fn a_presented_multisampled_back_buffer_resolves_without_storing_its_samples() {
 }
 
 #[test]
+fn another_swap_chains_present_keeps_the_back_buffers_samples() {
+    // A frame that ends in another swap chain's `Present` shows that chain's
+    // texture, and the next frame starts with the back buffer as this one
+    // drew it, so the resolve keeps the samples a later pass may load.
+    let mut s = fresh_multisampled();
+    s.emit_command(dummy_draw());
+    s.end_current_pass("test");
+    s.finalize_store_actions(false, false);
+    assert_eq!(s.passes()[0].color_resolve_texture(), backbuffer());
+    assert_eq!(s.passes()[0].color_store(), StoreAction::Store);
+}
+
+#[test]
 fn the_multisampled_back_buffer_keeps_its_samples_unless_presented_under_discard() {
     let mut flush = fresh_multisampled();
     flush.emit_command(dummy_draw());
     flush.end_current_pass("test");
-    flush.finalize_store_actions(true);
+    flush.finalize_store_actions(true, false);
     assert_eq!(
         flush.passes()[0].color_store(),
         StoreAction::Store,
@@ -9220,7 +9209,7 @@ fn the_multisampled_back_buffer_keeps_its_samples_unless_presented_under_discard
     });
     preserved.emit_command(dummy_draw());
     preserved.end_current_pass("test");
-    preserved.finalize_store_actions(false);
+    preserved.finalize_store_actions(false, true);
     assert_eq!(
         preserved.passes()[0].color_store(),
         StoreAction::Store,
@@ -9234,7 +9223,7 @@ fn the_multisampled_back_buffer_keeps_its_samples_unless_presented_under_discard
     offscreen.set_depth_stencil_attachment(MetalHandle::NULL, (0, 0), false, false);
     offscreen.emit_command(dummy_draw());
     offscreen.end_current_pass("test");
-    offscreen.finalize_store_actions(false);
+    offscreen.finalize_store_actions(false, true);
     assert_eq!(offscreen.passes()[0].color_resolve_texture(), rt);
     assert_eq!(
         offscreen.passes()[0].color_store(),
@@ -9425,7 +9414,7 @@ fn rule_f_culls_a_pass_whose_draw_was_dropped_after_it_opened() {
     assert_eq!(s.passes().len(), 3);
 
     s.finalize_load_actions();
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     s.strip_dead_color_in_clear_only_passes();
     s.cull_dead_clear_only_passes();
 
@@ -10813,7 +10802,7 @@ fn the_submit_rules_keep_the_depth_only_pass_a_small_pass_repeats() {
     s.coalesce_clear_only_passes();
     assert_eq!(s.passes().len(), 2, "Rule E keeps the depth-only pass");
     s.finalize_load_actions();
-    s.finalize_store_actions(false);
+    s.finalize_store_actions(false, true);
     assert_eq!(
         s.passes()[0].depth_store(),
         StoreAction::Store,
@@ -10848,7 +10837,7 @@ fn rule_c_keeps_a_depth_store_a_smaller_pass_clears_only_in_part() {
     s.end_current_pass("test");
     s.passes[1].depth_load = DepthLoad::Clear { value: 0 };
     s.passes[1].stencil_load = StencilLoad::Clear { value: 0 };
-    s.finalize_store_actions(true);
+    s.finalize_store_actions(true, false);
     assert_eq!(s.passes()[0].depth_store(), StoreAction::Store);
 
     // The same clear in a pass that spans the depth surface discards it.
@@ -10865,7 +10854,7 @@ fn rule_c_keeps_a_depth_store_a_smaller_pass_clears_only_in_part() {
     depth_draw(&mut s);
     s.end_current_pass("test");
     s.passes[1].depth_load = DepthLoad::Clear { value: 0 };
-    s.finalize_store_actions(true);
+    s.finalize_store_actions(true, false);
     assert_eq!(s.passes()[0].depth_store(), StoreAction::DontCare);
 }
 

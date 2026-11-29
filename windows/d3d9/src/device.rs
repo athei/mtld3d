@@ -1761,8 +1761,9 @@ impl DeviceInner {
 
     /// Build a fresh `FrameData` matching the device's current backbuffer / queue / layer handles.
     ///
-    /// Used to seed the replacement frame when swapping at `Present` or at
-    /// `flush_current_frame_blocking`. A pending `PresentationInterval` change
+    /// Used to seed the replacement frame when swapping at `Present`, and
+    /// after a `Reset` or an automatic resize; a mid-frame flush seeds it
+    /// through `continuation_frame`. A pending `PresentationInterval` change
     /// is not put here but on the frame `stamp_and_swap` hands to the encoder,
     /// so it rides the next submission rather than the one after it.
     pub fn fresh_frame(&self) -> FrameData {
@@ -1790,6 +1791,19 @@ impl DeviceInner {
             depth_has_stencil: depth_format_has_stencil(self.depth_stencil_format),
         });
         self.encoder.reuse_recording_storage(&mut frame);
+        frame
+    }
+
+    /// [`Self::fresh_frame`] for the continuation of a frame a mid-frame submit cuts.
+    ///
+    /// The D3D9 frame goes on, so the back buffer starts the continuation
+    /// with the contents the cut frame started it with, not the ones the swap
+    /// effect gives a frame after the implicit swap chain's `Present`: a
+    /// frame that another swap chain's `Present` ended keeps the back buffer
+    /// defined across every flush up to the next `Present`.
+    fn continuation_frame(&self) -> FrameData {
+        let mut frame = self.fresh_frame();
+        frame.backbuffer_contents = self.current_frame.backbuffer_contents;
         frame
     }
 
@@ -1963,7 +1977,7 @@ impl DeviceInner {
     pub fn flush_current_frame_blocking(&mut self) -> Result<(), i32> {
         self.encoder.status()?;
         self.hurry_presentation()?;
-        let fresh = self.fresh_frame();
+        let fresh = self.continuation_frame();
         let (frame, _) = self.stamp_and_swap(fresh, true);
         self.encoder.mid_frame_submit(frame)
     }
@@ -2010,7 +2024,7 @@ impl DeviceInner {
     /// as Present, while the API starts recording its continuation.
     pub fn flush_current_frame_async(&mut self) -> Result<(), i32> {
         self.encoder.status()?;
-        let fresh = self.fresh_frame();
+        let fresh = self.continuation_frame();
         let (frame, _) = self.stamp_and_swap(fresh, true);
         self.encoder.send_frame(frame)
     }
@@ -2186,7 +2200,7 @@ impl DeviceInner {
     pub fn mid_frame_submit_for_retention(&mut self) -> Result<(), i32> {
         self.encoder.status()?;
         self.hurry_presentation()?;
-        let fresh = self.fresh_frame();
+        let fresh = self.continuation_frame();
         let (frame, _) = self.stamp_and_swap(fresh, true);
         self.encoder.mid_frame_submit_for_retention(frame)
     }
@@ -2280,7 +2294,13 @@ impl DeviceInner {
             return mtld3d_types::D3DERR_DEVICENOTRESET;
         }
         self.apply_upload_answers();
-        let new_frame = self.fresh_frame();
+        let mut new_frame = self.fresh_frame();
+        // Only the implicit swap chain's `Present` hands the back buffer to the
+        // swap effect. Another chain's shows its own texture and leaves the
+        // implicit back buffer as this frame drew it.
+        if !texture.is_null() {
+            new_frame.backbuffer_contents = BackbufferContents::Preserved;
+        }
         let (mut frame, seq) = self.stamp_and_swap(new_frame, false);
         frame.present_texture = texture;
 

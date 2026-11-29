@@ -29,7 +29,7 @@ use super::{
         DRAWABLE_LOG_FILTER, PRESENT_OCCLUDED, await_acquired_drawables, await_logged_lines_within,
         run_in_private_log_child, run_in_private_log_child_with, running_as,
     },
-    implicit_surface::client_size,
+    implicit_surface::{client_size, draw_left_half_of_the_back_buffer},
     render_target::rect,
 };
 
@@ -418,6 +418,35 @@ fn a_multisampled_back_buffer_resolves_at_its_own_size() {
     assert_eq!(h.get_render_target_data_hr(&resolved, &sysmem), D3D_OK);
     let lock = sysmem.lock_rect(D3DLOCK_READONLY);
     assert_eq!(lock.as_u32(1)[0], BLUE, "the resolved frame");
+}
+
+/// Another chain's `Present` leaves the device's back buffer as the frame drew it.
+///
+/// Only the implicit swap chain's `Present` hands the back buffer to the
+/// discard swap effect. The scene is copied out of the back buffer into the
+/// chain, the way a compositor presents through a chain of its own, and the
+/// next frame draws over part of the back buffer with no clear under a full
+/// viewport: the rest still holds the scene.
+#[test]
+fn another_chains_present_keeps_the_device_back_buffer() {
+    let h = Harness::new();
+    let chain = h.additional_swapchain();
+    let chain_buffer = chain.back_buffer();
+    let back_buffer = h.back_buffer(0);
+    assert_eq!(h.clear_target(BLUE), D3D_OK, "the scene");
+    assert_eq!(
+        h.stretch_rect(&back_buffer, &chain_buffer, D3DTEXF_NONE),
+        D3D_OK,
+        "copy the scene into the chain"
+    );
+    assert_eq!(chain.present(), D3D_OK, "Present through the chain");
+    let (width, height) = draw_left_half_of_the_back_buffer(&h, RED, GREEN);
+    assert_eq!(
+        h.read_pixel(width * 3 / 4, height / 2),
+        BLUE,
+        "the half no draw reached holds the scene"
+    );
+    assert_eq!(h.read_pixel(width / 4, height / 2), GREEN, "the drawn half");
 }
 
 /// A back buffer that outlives its chain and its device retires its texture on the way out.
