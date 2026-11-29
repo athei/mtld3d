@@ -1,12 +1,13 @@
 //! `IDirect3DQuery9` implementation.
 //!
-//! - `EVENT`: `Issue(D3DISSUE_END)` stamps the frame being recorded, or the
-//!   frame the last swap handed over when nothing has been recorded since,
-//!   which is where every command before the END is then. `GetData` reports
-//!   completion once the GPU has retired the stamped frame, queueing it
-//!   first while that frame is still open. Applications fence their own
-//!   storage reuse on this answer, so it comes from the GPU, unless
-//!   `query.eventImmediate` answers every poll as completed.
+//! - `EVENT`: `Issue(D3DISSUE_END)` stamps the frame being recorded. When
+//!   nothing has been recorded since the last frame swap, it stamps the frame
+//!   that swap handed over instead: every command before the END is in that
+//!   frame or an earlier one. `GetData` reports completion once the GPU has
+//!   retired the stamped frame, queueing it first while that frame is still
+//!   open. Applications fence their own storage reuse on this answer, so it
+//!   comes from the GPU, unless `query.eventImmediate` answers every poll as
+//!   completed.
 //! - `OCCLUSION`: real Metal visibility-result query. `Issue(BEGIN/END)`
 //!   pushes operations onto the current frame that bump the encoder's
 //!   visibility offset allocator and emit
