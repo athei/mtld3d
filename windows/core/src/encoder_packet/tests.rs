@@ -1578,11 +1578,67 @@ fn a_mark_after_captures_reads_as_nothing_recorded_since() {
 
 /// Every kind of capture after the mark reads as recorded.
 ///
-/// A constant row, a metadata record and a typed control each raise the
-/// count the mark compares against.
+/// A constant row, a metadata record, a typed control, a checked draw, a
+/// draw appended straight into the open region and a snapshot delta each
+/// raise the count the mark compares against.
 #[test]
 fn any_capture_after_the_mark_reads_as_recorded() {
+    use mtld3d_shared::mtl::PrimitiveType;
+
+    use crate::{
+        draw_data::{DrawOp, ExtraStreams, IndexSource, VertexSource},
+        encoder_draw::draw_record::{BoundVertices, NonindexedDraw, StreamRecord},
+    };
+
     let mut scratch = ScratchArena::new();
+    let binding = single_stream_binding();
+    let draw_op = DrawOp {
+        metal_prim: PrimitiveType::Triangle,
+        vertex_source: VertexSource::Bound {
+            first: binding.copy_value(),
+            extra: ExtraStreams::EMPTY,
+            stream0_freq: 1,
+        },
+        index_source: IndexSource::None {
+            start_vertex: 0,
+            vertex_count: 3,
+        },
+    };
+
+    let mut recorder = FrameRecorder::new();
+    recorder.mark();
+    recorder
+        .record_draw(&mut scratch, &draw_op)
+        .expect("a checked draw records");
+    assert!(recorder.recorded_since_mark(), "a checked draw");
+
+    // The checked draw above left a region open, which the direct append needs.
+    let mut recorder = FrameRecorder::new();
+    recorder.mark();
+    assert!(
+        recorder.try_append_single_stream(
+            &mut scratch,
+            &BoundVertices {
+                first: StreamRecord::from_binding(&binding),
+                extra: ExtraStreams::EMPTY,
+                stream0_freq: 1,
+            },
+            &NonindexedDraw {
+                primitive: PrimitiveType::Triangle,
+                start_vertex: 0,
+                vertex_count: 3,
+            },
+        ),
+        "the open region takes the direct append"
+    );
+    assert!(recorder.recorded_since_mark(), "a directly appended draw");
+
+    let mut recorder = FrameRecorder::new();
+    recorder.mark();
+    recorder
+        .record_snapshot_delta(&mut scratch, &crate::encoder_draw::SnapshotDelta::default())
+        .expect("an empty snapshot delta records");
+    assert!(recorder.recorded_since_mark(), "a snapshot delta");
 
     let mut recorder = FrameRecorder::new();
     recorder.mark();

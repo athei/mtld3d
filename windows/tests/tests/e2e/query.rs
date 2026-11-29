@@ -929,7 +929,9 @@ fn an_event_end_right_after_present_submits_nothing() {
 /// END to completion waits for the presented frame and submits nothing: both
 /// devices retire the same number of frame command buffers. An END fenced on
 /// the empty frame being recorded would have its first poll submit that frame,
-/// one more frame command buffer on the polling device.
+/// one more frame command buffer on the polling device. Both devices bind the
+/// back buffer with `SetRenderTarget`, so every swap re-asserts that binding
+/// into the new frame, and those records must not count as recorded.
 fn end_after_present_workload() {
     let poller = Harness::with_config("query.eventImmediate=false");
     let control = Harness::with_config("query.eventImmediate=false");
@@ -938,6 +940,12 @@ fn end_after_present_workload() {
             .create_query(D3DQUERYTYPE_EVENT)
             .expect("EVENT query is supported");
         arm_for_counting_draws(h);
+        let back_buffer = h.back_buffer(0);
+        assert_eq!(
+            h.set_render_target(0, &back_buffer),
+            0,
+            "SetRenderTarget(0, back buffer)"
+        );
         for frame in 0..2 {
             assert!(h.pump(), "WM_QUIT");
             assert_eq!(h.begin_scene(), 0);
