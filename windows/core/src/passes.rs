@@ -1741,14 +1741,16 @@ pub struct PassState {
     ///
     /// Same semantics as `seen_color_rts`.
     seen_depth_rts: FxHashSet<MetalHandle<MTLTextureKind>>,
-    /// Textures a queued blit writes this frame (`StretchRect` destinations, mipmap regens).
+    /// Textures a blit or upload outside the frame's render passes writes this frame.
     ///
-    /// Inserted by `push_pending_leading_blit`, which sees every ordered blit
-    /// before it is drained into some pass's `leading_blits`. Rule A consults
-    /// it: the blit that wrote the texture may sit in an earlier pass's
-    /// leading list, not the one that first attaches the texture, so the
-    /// attachment's own `leading_blits` are not enough to know that its
-    /// content is live. Frame-scoped like [`Self::seen_color_rts`]: a mid-frame
+    /// `StretchRect` destinations, mipmap regens, ordered upload passes and
+    /// the back buffer's `UnlockRect` and `ReleaseDC` write-back: what a pass
+    /// that later attaches the texture must load rather than discard. Rule A
+    /// consults it, because the write may sit in an earlier pass's leading
+    /// list, in an earlier pass, or in the frame's leading blit list, not in
+    /// the leading blits of the pass that first attaches the texture. Entered
+    /// by `push_pending_leading_blit`, `push_upload_pass_with_order` and
+    /// `note_blit_written`. Frame-scoped like [`Self::seen_color_rts`]: a mid-frame
     /// flush keeps it, since the copy stays in VRAM for the continuation, and a
     /// real `Present` resets it.
     blit_written_rts: FxHashSet<MetalHandle<MTLTextureKind>>,
