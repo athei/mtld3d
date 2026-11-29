@@ -1,10 +1,12 @@
 //! `IDirect3DQuery9` implementation.
 //!
-//! - `EVENT`: `Issue(D3DISSUE_END)` stamps the frame being recorded, and
-//!   `GetData` reports completion once the GPU has retired that frame,
-//!   queueing it first while the frame is still open. Applications fence
-//!   their own storage reuse on this answer, so it comes from the GPU,
-//!   unless `query.eventImmediate` answers every poll as completed.
+//! - `EVENT`: `Issue(D3DISSUE_END)` stamps the frame being recorded, or the
+//!   frame the last swap handed over when nothing has been recorded since,
+//!   which is where every command before the END is then. `GetData` reports
+//!   completion once the GPU has retired the stamped frame, queueing it
+//!   first while that frame is still open. Applications fence their own
+//!   storage reuse on this answer, so it comes from the GPU, unless
+//!   `query.eventImmediate` answers every poll as completed.
 //! - `OCCLUSION`: real Metal visibility-result query. `Issue(BEGIN/END)`
 //!   pushes operations onto the current frame that bump the encoder's
 //!   visibility offset allocator and emit
@@ -98,9 +100,11 @@ struct QueryInner {
     /// `intake_visibility` finalizes it post-GPU. `None` for
     /// EVENT.
     core: Option<Arc<VisibilityQueryCore>>,
-    /// The seq of the frame the last `Issue(D3DISSUE_END)` was recorded into.
+    /// The seq the last `Issue(D3DISSUE_END)` fences.
     ///
-    /// An EVENT query reports completion once the GPU has retired that seq.
+    /// For an EVENT query it is the seq `query_fence::event_end_seq` picks, and
+    /// the query reports completion once the GPU has retired it. For an
+    /// OCCLUSION query it is the frame the END was recorded into.
     /// Zero until the first `Issue(END)`; zero reads as complete, because a
     /// query with nothing outstanding is finished by definition. An OCCLUSION
     /// query's `D3DGETDATA_FLUSH` wait reads it to tell whether its END is
@@ -108,16 +112,17 @@ struct QueryInner {
     end_seq: AtomicU64,
 }
 
-/// Whether the GPU has retired the frame an EVENT query was issued in.
+/// Whether the GPU has retired the frame an EVENT query's END fences.
 ///
 /// An application uses an EVENT query as its own fence for recycling dynamic
 /// buffer storage, so reporting completion before the GPU has retired the
 /// frame tells it that memory a queued draw still reads is free to overwrite.
 ///
-/// A query issued in the frame still being recorded can only retire once that
-/// frame reaches the GPU, so it is submitted here whatever the caller passed.
-/// See [`mtld3d_core::query_fence::event_needs_submit`] for why that diverges
-/// from the flag's contract.
+/// A query whose END fences the frame still being recorded can only retire
+/// once that frame reaches the GPU, so it is submitted here whatever the
+/// caller passed. See [`mtld3d_core::query_fence::event_needs_submit`] for
+/// why that diverges from the flag's contract. An END that fences a frame
+/// already handed over needs no submission.
 fn event_status(inner: &QueryInner) -> i32 {
     let end_seq = inner.end_seq.load(Ordering::Acquire);
     if end_seq == 0 {

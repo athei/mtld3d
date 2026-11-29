@@ -328,13 +328,17 @@ record. A knob, where one makes sense, is named with its default.
 - EVENT query polls queue their open frame even without `D3DGETDATA_FLUSH`.
   D3D9 permits a poll without the flag to remain pending indefinitely. We
   make progress for callers that fence storage reuse before Present without
-  setting the flag. The first poll splits the frame and queues its work on
-  the existing bounded encoder channel; later polls only read retirement.
+  setting the flag. When the END fences the frame being recorded, the first
+  poll splits that frame and queues its work on the existing bounded encoder
+  channel; later polls only read retirement. An END issued before anything
+  is recorded since the last frame swap fences the frame that swap handed
+  over, since every command before the END is in that frame or an earlier
+  one, so its polls queue nothing.
   There is no synchronous encoder or submit completion wait, but admission
   can backpressure like Present. Completion still requires GPU retirement,
   unless the next entry's knob is on. No knob.
 - **An EVENT query poll can answer completed at once** instead of waiting for
-  the GPU to retire the frame the query was issued in. Off by default. A title
+  the GPU to retire the frame the query's END fences. Off by default. A title
   that polls the query only to keep the CPU from running ahead of the GPU
   gains nothing from the real answer, because the encoder and submit threads
   already bound how far ahead it can get; waiting for retirement makes its

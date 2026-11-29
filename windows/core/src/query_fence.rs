@@ -1,4 +1,4 @@
-//! When a `D3DQUERYTYPE_EVENT` query reports completion.
+//! Which frame a `D3DQUERYTYPE_EVENT` query's END fences, and when the query reports completion.
 //!
 //! The rule lives here beside the other lock and submission decisions so it
 //! can be tested without a device: the PE side owns only the seq bookkeeping
@@ -17,11 +17,11 @@ pub const fn event_completed(end_seq: u64, coherent_seq: u64) -> bool {
 
 /// Whether reporting on an EVENT query has to submit the open frame first.
 ///
-/// A query issued into the frame still being recorded can only retire once
-/// that frame reaches the GPU. D3D9 leaves a poll without `D3DGETDATA_FLUSH`
-/// free never to complete, and the references only submit on the flag; this
-/// layer submits either way, because the alternative is a title that polls
-/// without it hanging rather than rendering.
+/// A query whose END fences the frame still being recorded can only retire
+/// once that frame reaches the GPU. D3D9 leaves a poll without
+/// `D3DGETDATA_FLUSH` free never to complete, and the references only submit
+/// on the flag; this layer submits either way, because the alternative is a
+/// title that polls without it hanging rather than rendering.
 #[must_use]
 pub const fn event_needs_submit(end_seq: u64, current_seq: u64) -> bool {
     end_in_recording_frame(end_seq, current_seq)
@@ -42,13 +42,12 @@ pub const fn end_in_recording_frame(end_seq: u64, current_seq: u64) -> bool {
 
 /// The seq an EVENT query's `Issue(D3DISSUE_END)` fences.
 ///
-/// The END covers every command issued before it. When nothing has been
-/// recorded since the last frame swap, all of those rode a frame already
-/// handed over (`current_seq - 1`), so the END fences that frame rather than
-/// the empty one being recorded, which would complete only once a whole
-/// further frame retired. An engine that issues its frame-sync END right
-/// after `Present` then keeps the one frame in flight D3D9 gives it. Never
-/// earlier than correct: anything recorded since the swap keeps `current_seq`.
+/// The END covers every command issued before it. With nothing recorded
+/// since the last frame swap, every one of those is in `current_seq - 1` or
+/// an earlier frame, all of them already handed over, so the END fences
+/// `current_seq - 1` and waiting for it needs no submission. Once anything is
+/// recorded since the swap, the END fences `current_seq`, so the fence is
+/// never earlier than the commands it follows.
 #[must_use]
 pub const fn event_end_seq(current_seq: u64, recorded_since_swap: bool) -> u64 {
     if recorded_since_swap {

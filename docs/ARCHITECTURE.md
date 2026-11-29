@@ -180,6 +180,9 @@ EVENT query polls queue an open frame through the same asynchronous path with
 Present suppressed, then observe `coherent_seq` for GPU completion. Queue admission
 retains the existing bounded backpressure; the poll does not wait for encoding or
 submission to finish. A later poll of the same issue queues no additional frame.
+An END issued before anything is recorded since the last frame swap fences the
+frame that swap handed over (`query_fence::event_end_seq`), so its polls queue
+nothing.
 
 Both device and swap-chain `Present` build their continuation frame after the
 input polls return. A poll can dispatch `WM_SIZE`, whose auto-resize drains the
