@@ -874,12 +874,15 @@ impl Direct3DSurface9 {
         unsafe { (*parent).is_depth_format() }
     }
 
-    /// D3D9 format the standalone surface was created with (D3DFMT_*).
+    /// D3D9 format of a surface with no parent texture (D3DFMT_*).
     ///
-    /// Only meaningful when `parent_texture()` is null — texture-backed
-    /// surfaces report their parent texture's format instead. Used by
-    /// the API-thread snapshot to derive `has_depth/has_stencil` for
-    /// the pipeline matching the currently bound depth attachment.
+    /// The format a standalone surface was created with, or the device's
+    /// current back-buffer or depth-stencil format for an implicit surface. A
+    /// surface with a parent texture (a texture level, or a `D3DPOOL_DEFAULT`
+    /// offscreen plain over the texture it owns) has no format of its own and
+    /// reads 0 here, so only a caller that has ruled out a parent texture uses
+    /// this; [`Self::reported_format`] and [`Self::depth_attachment_format`]
+    /// answer for both kinds.
     pub fn standalone_format(&self) -> u32 {
         self.inner().live_format()
     }
@@ -923,10 +926,11 @@ impl Direct3DSurface9 {
     ///
     /// Texture-backed depth surfaces report the parent texture's format;
     /// standalone and implicit surfaces resolve their own (live) format.
-    /// The snapshot and `SetDepthStencilSurface` both derive `has_stencil`
-    /// from this, so the pipeline's declared depth/stencil formats always
-    /// match the texture the pass actually binds — a texture-backed D24S8
-    /// depth surface creates a `Depth32Float_Stencil8` Metal texture, and a
+    /// The device's `depth_stencil_has_stencil`, which `Clear`, the draw
+    /// snapshot and `SetDepthStencilSurface` read, derives `has_stencil` from
+    /// this, so the pipeline's declared depth/stencil formats always match
+    /// the texture the pass actually binds: a texture-backed D24S8 depth
+    /// surface creates a `Depth32Float_Stencil8` Metal texture, and a
     /// pipeline declaring plain `Depth32Float` against it is a Metal
     /// validation error.
     pub fn depth_attachment_format(&self) -> u32 {

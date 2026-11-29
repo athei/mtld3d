@@ -30,6 +30,7 @@ the reason for each one.
 | Fallout 3 | New Game starts with the `fallout3` profile, 32-bit |
 | Fallout: New Vegas | New Game starts with the `falloutnv` profile, 32-bit |
 | Counter-Strike: Global Offensive (legacy) | Plays, 32-bit, `csgo` profile |
+| Battlefield: Bad Company 2 | Plays, 32-bit, with Project Rome |
 | 3DMark05 | Runs end to end |
 | Unigine Tropics | Runs |
 | Gunmetal | Starts and benchmarks |

@@ -10,14 +10,15 @@ use mtld3d_types::{
     D3DBLEND_BOTHINVSRCALPHA, D3DBLEND_BOTHSRCALPHA, D3DBLEND_INVSRCALPHA, D3DBLEND_ONE,
     D3DBLEND_SRCALPHA, D3DBLEND_ZERO, D3DBLENDOP_ADD, D3DCLEAR_STENCIL, D3DCLEAR_TARGET,
     D3DCLEAR_ZBUFFER, D3DCMP_ALWAYS, D3DCMP_EQUAL, D3DCMP_LESS, D3DCMP_LESSEQUAL, D3DCULL_CCW,
-    D3DCULL_CW, D3DCULL_NONE, D3DFILL_SOLID, D3DFILL_WIREFRAME, D3DFMT_A8R8G8B8, D3DFVF_DIFFUSE,
-    D3DFVF_TEX1, D3DFVF_XYZ, D3DPOOL_DEFAULT, D3DPT_TRIANGLELIST, D3DRECT, D3DRS_ALPHABLENDENABLE,
-    D3DRS_BLENDOP, D3DRS_COLORWRITEENABLE, D3DRS_CULLMODE, D3DRS_DEPTHBIAS, D3DRS_DESTBLEND,
-    D3DRS_FILLMODE, D3DRS_LIGHTING, D3DRS_SCISSORTESTENABLE, D3DRS_SLOPESCALEDEPTHBIAS,
-    D3DRS_SRCBLEND, D3DRS_SRGBWRITEENABLE, D3DRS_STENCILENABLE, D3DRS_STENCILFUNC,
-    D3DRS_STENCILMASK, D3DRS_STENCILPASS, D3DRS_STENCILREF, D3DRS_ZENABLE, D3DRS_ZFUNC,
-    D3DRS_ZWRITEENABLE, D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV, D3DSAMP_MAGFILTER, D3DSAMP_MINFILTER,
-    D3DSTENCILOP_KEEP, D3DSTENCILOP_REPLACE, D3DTADDRESS_CLAMP, D3DTEXF_POINT,
+    D3DCULL_CW, D3DCULL_NONE, D3DFILL_SOLID, D3DFILL_WIREFRAME, D3DFMT_A8R8G8B8, D3DFMT_D24S8,
+    D3DFMT_INTZ, D3DFMT_X8R8G8B8, D3DFVF_DIFFUSE, D3DFVF_TEX1, D3DFVF_XYZ, D3DPOOL_DEFAULT,
+    D3DPT_TRIANGLELIST, D3DRECT, D3DRS_ALPHABLENDENABLE, D3DRS_BLENDOP, D3DRS_COLORWRITEENABLE,
+    D3DRS_CULLMODE, D3DRS_DEPTHBIAS, D3DRS_DESTBLEND, D3DRS_FILLMODE, D3DRS_LIGHTING,
+    D3DRS_SCISSORTESTENABLE, D3DRS_SLOPESCALEDEPTHBIAS, D3DRS_SRCBLEND, D3DRS_SRGBWRITEENABLE,
+    D3DRS_STENCILENABLE, D3DRS_STENCILFUNC, D3DRS_STENCILMASK, D3DRS_STENCILPASS, D3DRS_STENCILREF,
+    D3DRS_ZENABLE, D3DRS_ZFUNC, D3DRS_ZWRITEENABLE, D3DRTYPE_TEXTURE, D3DSAMP_ADDRESSU,
+    D3DSAMP_ADDRESSV, D3DSAMP_MAGFILTER, D3DSAMP_MINFILTER, D3DSTENCILOP_KEEP,
+    D3DSTENCILOP_REPLACE, D3DTADDRESS_CLAMP, D3DTEXF_POINT, D3DUSAGE_DEPTHSTENCIL,
     D3DUSAGE_RENDERTARGET, render_state_defaults,
 };
 
@@ -1225,6 +1226,75 @@ fn stencil_clear_on_a_depth_only_surface_succeeds() {
         0,
         "combined depth+stencil clear"
     );
+}
+
+#[test]
+fn stencil_clear_reaches_a_depth_texture_level() {
+    // A level of a depth texture bound through SetDepthStencilSurface carries
+    // its texture's format, and INTZ and a D24S8 texture both hold a stencil
+    // plane, so Clear(D3DCLEAR_STENCIL) resets that plane. A quad gated on
+    // stencil EQUAL to the cleared value paints, and one gated on another
+    // value does not. In the second frame that other value is the one the
+    // first frame's clear stored, so a clear that missed the plane would let
+    // the second quad paint. The first frame clears at the start of the pass,
+    // where the clear becomes the pass's load action; the second clears after
+    // a draw, where it becomes a clear quad.
+    let frames = [(false, 0x5C_u32, 0xA3_u32), (true, 0xA3, 0x5C)];
+    for format in [D3DFMT_INTZ, D3DFMT_D24S8] {
+        let h = Harness::new();
+        assert_eq!(
+            h.check_device_format(
+                D3DFMT_X8R8G8B8,
+                D3DUSAGE_DEPTHSTENCIL,
+                D3DRTYPE_TEXTURE,
+                format
+            ),
+            0,
+            "{format:#x} depth texture is supported"
+        );
+        arm_diffuse(&h);
+        let texture = h.create_texture(640, 480, 1, D3DUSAGE_DEPTHSTENCIL, format, D3DPOOL_DEFAULT);
+        let level = texture.surface_level(0);
+        assert_eq!(h.set_depth_stencil_surface(&level), 0, "bind the level");
+        for (after_a_draw, stored, other) in frames {
+            h.render_once(BLACK, |d| {
+                assert_eq!(d.set_render_state(D3DRS_STENCILENABLE, 0), 0);
+                if after_a_draw {
+                    assert_eq!(
+                        d.draw_primitive_up(D3DPT_TRIANGLELIST, 2, &fill_quad(RED)),
+                        0,
+                        "draw ahead of the clear"
+                    );
+                }
+                assert_eq!(
+                    d.clear(D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL, 0, 1.0, stored),
+                    0,
+                    "depth and stencil clear"
+                );
+                assert_eq!(d.set_render_state(D3DRS_STENCILENABLE, 1), 0);
+                assert_eq!(d.set_render_state(D3DRS_STENCILFUNC, D3DCMP_EQUAL), 0);
+                assert_eq!(d.set_render_state(D3DRS_STENCILPASS, D3DSTENCILOP_KEEP), 0);
+                assert_eq!(d.set_render_state(D3DRS_STENCILREF, stored), 0);
+                assert_eq!(
+                    d.draw_primitive_up(D3DPT_TRIANGLELIST, 2, &fill_quad(GREEN)),
+                    0,
+                    "draw gated on the cleared value"
+                );
+                assert_eq!(d.set_render_state(D3DRS_STENCILREF, other), 0);
+                assert_eq!(
+                    d.draw_primitive_up(D3DPT_TRIANGLELIST, 2, &fill_quad(BLUE)),
+                    0,
+                    "draw gated on another value"
+                );
+            });
+            assert_eq!(
+                h.read_pixel(320, 240),
+                GREEN,
+                "{format:#x} level, clear after a draw {after_a_draw}: the stencil plane holds \
+                 {stored:#x}"
+            );
+        }
+    }
 }
 
 /// A Clear issued after a draw, before any Present, must paint the whole target.
