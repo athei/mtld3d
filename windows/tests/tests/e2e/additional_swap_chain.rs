@@ -30,7 +30,10 @@ use super::{
         DRAWABLE_LOG_FILTER, PRESENT_OCCLUDED, await_acquired_drawables, await_logged_lines_within,
         run_in_private_log_child, run_in_private_log_child_with, running_as,
     },
-    implicit_surface::{assert_the_corner_draw, client_size, draw_corner_of_the_back_buffer},
+    implicit_surface::{
+        assert_the_corner_draw, client_size, draw_corner_of_the_back_buffer,
+        draw_over_render_target_0,
+    },
     render_target::rect,
 };
 
@@ -455,7 +458,13 @@ fn another_chains_present_keeps_a_back_buffer_of(multi_sample_type: u32) {
     let chain = h.additional_swapchain();
     let chain_buffer = chain.back_buffer();
     let back_buffer = h.back_buffer(0);
-    assert_eq!(h.clear_target(BLUE), D3D_OK, "the scene");
+    if multi_sample_type == D3DMULTISAMPLE_NONE {
+        assert_eq!(h.clear_target(BLUE), D3D_OK, "the scene");
+    } else {
+        // Drawn rather than cleared, so the samples hold rendered content and
+        // not a clear colour the GPU may keep with the texture.
+        draw_over_render_target_0(&h, BLUE);
+    }
     assert_eq!(
         h.stretch_rect(&back_buffer, &chain_buffer, D3DTEXF_NONE),
         D3D_OK,

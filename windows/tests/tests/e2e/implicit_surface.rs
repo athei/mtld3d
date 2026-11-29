@@ -551,6 +551,16 @@ fn arm_diffuse_draws(h: &Harness) {
     h.select_diffuse_stage(0);
 }
 
+/// Draw a quad over the whole of render target 0 in `color`, with no clear.
+pub fn draw_over_render_target_0(h: &Harness, color: u32) {
+    arm_diffuse_draws(h);
+    assert_eq!(
+        h.draw_primitive_up(D3DPT_TRIANGLESTRIP, 2, &full_quad(color)),
+        D3D_OK,
+        "draw over render target 0"
+    );
+}
+
 /// Fill a scratch target with `scrub`, then draw `color` over a corner of the back buffer.
 ///
 /// The back buffer is render target 0 again for the second draw, under the
