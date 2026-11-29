@@ -8737,10 +8737,6 @@ extern "system" fn device_update_surface(
     // A render-target surface or the back buffer: a colour surface with no
     // texture behind it, whose Metal texture takes the region directly.
     if dst_parent.is_null() && !dst_surf.metal_color_handle().is_null() {
-        // SAFETY: vtable thunk; `this` is *mut Direct3DDevice9 per IDirect3DDevice9 ABI.
-        let Some(obj) = (unsafe { InPtr::<Direct3DDevice9>::opt(this) }) else {
-            return D3DERR_INVALIDCALL;
-        };
         // SAFETY: optional *const RECT / *const POINT per the ABI; null → None.
         let rect = (unsafe { ValueIn::<mtld3d_types::D3DRECT>::read_opt(src_rect) })
             .map(|r| (r.x1, r.y1, r.x2, r.y2));

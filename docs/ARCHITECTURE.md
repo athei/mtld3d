@@ -260,12 +260,15 @@ texture level's staging, the front buffer, a back-buffer `LockRect`) stays
 synchronous.
 
 The settle borrows the surface's own device, so it runs only under that
-device's lock and with no borrow of it live. `GetFrontBufferData` (the device's
-and the swap chain's) and `UpdateSurface` refuse a surface of another device
-with `D3DERR_INVALIDCALL`, as `GetRenderTargetData` and `SetRenderTarget` do,
-and settle their system-memory surface at the entry point, before they borrow
-the device; `SetCursorProperties` holds no borrow of the device across the
-bitmap's lock or unlock. A settle that gets the device's error while the copy's
+device's lock and with no borrow of it live. The surface's own `LockRect`,
+`GetDC` and `Release` hold that lock because each takes the lock of the device
+that owns the surface. The device and swap chain entry points hold only their
+own device's lock, so `GetFrontBufferData` (the device's and the swap chain's) and
+`UpdateSurface` refuse a surface of another device with `D3DERR_INVALIDCALL`,
+as `GetRenderTargetData` and `SetRenderTarget` do, and settle their
+system-memory surface at the entry point, before they borrow the device;
+`SetCursorProperties` holds no borrow of the device across the bitmap's lock
+or unlock. A settle that gets the device's error while the copy's
 frame is still unfinished marks the surface, and its drop leaks the pages
 rather than free them under a copy the GPU may still make: the `bytesNoCopy`
 buffer the copy writes through keeps the buffer, not the memory. The settle

@@ -1523,11 +1523,14 @@ impl SurfaceInner {
             return;
         };
         // SAFETY: `device_inner` was stamped at creation from the live
-        // `DeviceInner` that owns this surface, which outlives it;
-        // `GetRenderTargetData` queues only into a surface of its own device,
-        // every entry point that settles refuses a surface of another device,
-        // so the caller holds this device's lock, and every caller settles
-        // before it borrows that device.
+        // `DeviceInner` that owns this surface, which outlives it, and
+        // `GetRenderTargetData` queues only into a surface of its own device.
+        // The caller holds this device's lock: the device and swap chain
+        // entry points that settle (`GetFrontBufferData`, the device's and the
+        // swap chain's, `UpdateSurface` and `GetRenderTargetData`) refuse a
+        // surface of another device, and the surface's own `LockRect`,
+        // `GetDC` and `Release` take the lock of the device that owns it.
+        // Every caller settles before it borrows that device.
         let dev = unsafe { &mut *self.device_inner };
         // An error can come back after the frame finished: `await_frame_seq`
         // checks the device before the frame, and a later request may return

@@ -8027,6 +8027,69 @@ fn rule_i_drops_a_colour_clear_a_full_copy_overwrites() {
     );
 }
 
+/// A colour clear-only pass, then a pass led by `reading` and a full copy onto the target.
+///
+/// `reading` reads the cleared target ahead of the copy that replaces every
+/// texel of it, so Rule I must keep the clear.
+fn colour_clear_read_by_a_blit_then_overwritten(
+    rt: MetalHandle<MTLTextureKind>,
+    reading: BlitCommand,
+) -> PassState {
+    let mut s = colour_clear_then_draw_elsewhere(rt);
+    s.push_pending_leading_blit(reading);
+    s.push_pending_leading_blit(BlitCommand::copy_texture_to_texture_full_mip(
+        0x7500,
+        rt.raw(),
+        0,
+        256,
+        256,
+    ));
+    s.emit_command(dummy_draw());
+    s.end_current_pass("test");
+    s
+}
+
+#[test]
+fn rule_i_keeps_a_colour_clear_a_readback_reads_before_the_copy() {
+    let rt = tex(0x7600);
+    let reading = BlitCommand::read_color_to_buffer(&mtld3d_shared::ReadColorToBufferInfo {
+        src_texture: rt.raw(),
+        dst_buffer: 0x7700,
+        dst_len: 256 * 256 * 4,
+        level: 0,
+        slice: 0,
+        width: 256,
+        height: 256,
+        bytes_per_row: 256 * 4,
+        logical_size: (256, 256),
+        outcome: 0x7800,
+    });
+    let mut s = colour_clear_read_by_a_blit_then_overwritten(rt, reading);
+    let before = s.passes().len();
+
+    s.drop_overwritten_clear_only_passes();
+
+    assert_eq!(s.passes().len(), before, "the readback keeps the clear");
+    assert!(clears_colour_of(&s, rt));
+}
+
+#[test]
+fn rule_i_keeps_a_colour_clear_a_mipmap_generation_reads_before_the_copy() {
+    let rt = tex(0x7600);
+    let mut s =
+        colour_clear_read_by_a_blit_then_overwritten(rt, BlitCommand::generate_mipmaps(rt.raw()));
+    let before = s.passes().len();
+
+    s.drop_overwritten_clear_only_passes();
+
+    assert_eq!(
+        s.passes().len(),
+        before,
+        "the mipmap generation keeps the clear"
+    );
+    assert!(clears_colour_of(&s, rt));
+}
+
 // ── Dead draws: nothing written, nothing recorded ──
 
 /// The state of the dummy draw ahead of a RESZ resolve, minus the render state under test.

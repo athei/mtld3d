@@ -6919,7 +6919,8 @@ fn blit_effect_on(
             }
         }
         // Mipmap generation reads level 0 of the texture it writes, and a
-        // readback reads its source; neither writes a texture.
+        // readback reads its source; neither counts as an overwrite of the
+        // target.
         Some(BlitCommandType::GenerateMipmaps | BlitCommandType::ReadColorToBuffer) => {
             let read = blit_read_texture(blit).map_or(0, MetalHandle::raw);
             if handle_names_texture(read, target.texture, texture_view_to_base) {
