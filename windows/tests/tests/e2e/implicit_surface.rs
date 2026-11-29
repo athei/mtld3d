@@ -451,6 +451,37 @@ fn back_buffer_unlock_rect_under_a_dc_keeps_what_gdi_draws() {
     );
 }
 
+/// What a lock writes into the back buffer right after `Present` survives a draw over part of it.
+///
+/// Nothing clears the back buffer after the `Present`, so the lock's write is
+/// what defines it, and the draw that follows opens the frame's first pass on
+/// it under a full viewport. The pixels the draw leaves alone hold the written
+/// colour. `render.scale=1` keeps the write-back on the direct upload, in the
+/// scaled leg too.
+#[test]
+fn a_back_buffer_lock_written_after_present_survives_a_partial_draw() {
+    let h = Harness::create(&HarnessConfig {
+        present_flags: D3DPRESENTFLAG_LOCKABLE_BACKBUFFER,
+        config_entries: "render.scale=1",
+        ..HarnessConfig::default()
+    });
+    assert_eq!(h.present(), D3D_OK, "Present");
+    let back_buffer = h.back_buffer(0);
+    let (hr, desc) = back_buffer.desc();
+    assert_eq!(hr, D3D_OK, "GetDesc of the back buffer");
+    let (width, height) = (
+        usize::try_from(desc.width).expect("width fits usize"),
+        usize::try_from(desc.height).expect("height fits usize"),
+    );
+    {
+        let mut locked = back_buffer.lock_rect(0);
+        locked.write_u32_rect(width, height, &vec![BLUE; width * height]);
+    }
+    draw_corner_of_the_back_buffer(&h, RED, GREEN);
+    // The device runs at `render.scale=1` whatever the leg's scale.
+    assert_the_corner_draw(&h, GREEN, BLUE, true);
+}
+
 #[test]
 fn implicit_depth_stencil_is_cached() {
     let h = Harness::with_depth();
@@ -489,12 +520,113 @@ fn full_quad(color: u32) -> [PosColorVertex; 4] {
     })
 }
 
+/// The reported back-buffer extent [`draw_corner_of_the_back_buffer`] is laid out on.
+const CORNER_TARGET: (u16, u16) = (640, 480);
+
+/// The pixel edges of that draw: it covers `x < 330` and `y < 250`.
+///
+/// Neither is a multiple of 16, so each edge runs through the middle of a
+/// tile the pass renders, where a discarded load leaves the uncovered pixels
+/// undefined. A tile no primitive reaches keeps its memory whatever the load
+/// action, so a probe there cannot tell a discard from a load.
+const CORNER_EDGE: (u16, u16) = (330, 250);
+
+/// A clip-space quad over `x < CORNER_EDGE.0`, `y < CORNER_EDGE.1` in `color`, at depth 0.5.
+fn corner_quad(color: u32) -> [PosColorVertex; 4] {
+    let right = 2.0 * f32::from(CORNER_EDGE.0) / f32::from(CORNER_TARGET.0) - 1.0;
+    let bottom = 1.0 - 2.0 * f32::from(CORNER_EDGE.1) / f32::from(CORNER_TARGET.1);
+    [(-1.0, 1.0), (right, 1.0), (-1.0, bottom), (right, bottom)].map(|(x, y)| PosColorVertex {
+        x,
+        y,
+        z: 0.5,
+        color,
+    })
+}
+
 /// Lighting off and the diffuse colour on stage 0, for [`full_quad`].
 fn arm_diffuse_draws(h: &Harness) {
     assert_eq!(h.set_render_state(D3DRS_LIGHTING, 0), D3D_OK);
     assert_eq!(h.set_render_state(D3DRS_CULLMODE, D3DCULL_NONE), D3D_OK);
     assert_eq!(h.set_fvf(D3DFVF_XYZ | D3DFVF_DIFFUSE), D3D_OK);
     h.select_diffuse_stage(0);
+}
+
+/// Draw a quad over the whole of render target 0 in `color`, with no clear.
+pub fn draw_over_render_target_0(h: &Harness, color: u32) {
+    arm_diffuse_draws(h);
+    assert_eq!(
+        h.draw_primitive_up(D3DPT_TRIANGLESTRIP, 2, &full_quad(color)),
+        D3D_OK,
+        "draw over render target 0"
+    );
+}
+
+/// Fill a scratch target with `scrub`, then draw `color` over a corner of the back buffer.
+///
+/// The back buffer is render target 0 again for the second draw, under the
+/// full viewport `SetRenderTarget` gives it and with no clear, so its pass
+/// opens with the back buffer's first-use load action. The scratch pass runs
+/// right before it, so a load that discards the back buffer is unlikely to
+/// read back as what the back buffer held. The corner ends at
+/// [`CORNER_EDGE`] on a [`CORNER_TARGET`] back buffer.
+pub fn draw_corner_of_the_back_buffer(h: &Harness, scrub: u32, color: u32) {
+    let back_buffer = h.back_buffer(0);
+    let (hr, desc) = back_buffer.desc();
+    assert_eq!(hr, D3D_OK, "GetDesc of the back buffer");
+    assert_eq!(
+        (desc.width, desc.height),
+        (u32::from(CORNER_TARGET.0), u32::from(CORNER_TARGET.1)),
+        "the extent the corner is laid out on"
+    );
+    let scratch = h.create_render_target(desc.width, desc.height, D3DFMT_X8R8G8B8);
+    arm_diffuse_draws(h);
+    assert_eq!(h.set_render_target(0, &scratch), D3D_OK, "bind the scratch");
+    assert_eq!(
+        h.draw_primitive_up(D3DPT_TRIANGLESTRIP, 2, &full_quad(scrub)),
+        D3D_OK,
+        "fill the scratch"
+    );
+    assert_eq!(
+        h.set_render_target(0, &back_buffer),
+        D3D_OK,
+        "bind the back buffer"
+    );
+    assert_eq!(
+        h.draw_primitive_up(D3DPT_TRIANGLESTRIP, 2, &corner_quad(color)),
+        D3D_OK,
+        "draw the corner of the back buffer"
+    );
+}
+
+/// Read render target 0 inside and outside the corner [`draw_corner_of_the_back_buffer`] drew.
+///
+/// Inside it holds `drawn`, outside it `kept`. The probes three pixels past
+/// each edge sit in the 16x16 and 32x32 tiles the edge runs through, the ones
+/// a discarded load would leave undefined; they are pixel-exact, so they are
+/// read only when `pixel_exact` (a scaled frame moves the edge by a fraction
+/// of a pixel). The far probe sits in a tile no primitive reaches and is read
+/// at every scale.
+pub fn assert_the_corner_draw(h: &Harness, drawn: u32, kept: u32, pixel_exact: bool) {
+    let (edge_x, edge_y) = (u32::from(CORNER_EDGE.0), u32::from(CORNER_EDGE.1));
+    assert_eq!(h.read_pixel(160, 120), drawn, "inside the corner");
+    if pixel_exact {
+        for (x, y, place) in [
+            (edge_x + 3, 100, "past the vertical edge"),
+            (100, edge_y + 3, "past the horizontal edge"),
+            (edge_x + 3, edge_y + 3, "past the corner"),
+        ] {
+            assert_eq!(
+                h.read_pixel(x, y),
+                kept,
+                "{place} ({x}, {y}), in a tile the draw renders"
+            );
+        }
+    }
+    assert_eq!(
+        h.read_pixel(480, 400),
+        kept,
+        "far from the corner, in a tile no draw reaches"
+    );
 }
 
 #[test]

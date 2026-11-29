@@ -14,14 +14,15 @@ use core::{
 use std::time::Duration;
 
 use mtld3d_tests::{
-    Factory, Harness, HarnessConfig, Surface, SwapChain, WM_SIZE, deref_vtbl, set_window_pos,
+    Factory, Harness, HarnessConfig, Surface, SwapChain, WM_SIZE, deref_vtbl,
+    render_scale_is_identity, set_window_pos,
 };
 use mtld3d_types::{
     D3D_OK, D3DCREATE_HARDWARE_VERTEXPROCESSING, D3DCREATE_MULTITHREADED, D3DFMT_A8R8G8B8,
-    D3DFMT_R5G6B5, D3DFMT_X8R8G8B8, D3DLOCK_READONLY, D3DMULTISAMPLE_4_SAMPLES, D3DPOOL_DEFAULT,
-    D3DPOOL_SYSTEMMEM, D3DPRESENT_INTERVAL_IMMEDIATE, D3DPRESENT_PARAMETERS,
-    D3DPRESENTFLAG_LOCKABLE_BACKBUFFER, D3DSWAPEFFECT_COPY, D3DTEXF_NONE, D3DUSAGE_RENDERTARGET,
-    E_NOINTERFACE, Guid, IDirect3D9Vtbl,
+    D3DFMT_R5G6B5, D3DFMT_X8R8G8B8, D3DLOCK_READONLY, D3DMULTISAMPLE_4_SAMPLES,
+    D3DMULTISAMPLE_NONE, D3DPOOL_DEFAULT, D3DPOOL_SYSTEMMEM, D3DPRESENT_INTERVAL_IMMEDIATE,
+    D3DPRESENT_PARAMETERS, D3DPRESENTFLAG_LOCKABLE_BACKBUFFER, D3DSWAPEFFECT_COPY, D3DTEXF_NONE,
+    D3DUSAGE_RENDERTARGET, E_NOINTERFACE, Guid, IDirect3D9Vtbl,
 };
 
 use super::{
@@ -29,7 +30,10 @@ use super::{
         DRAWABLE_LOG_FILTER, PRESENT_OCCLUDED, await_acquired_drawables, await_logged_lines_within,
         run_in_private_log_child, run_in_private_log_child_with, running_as,
     },
-    implicit_surface::client_size,
+    implicit_surface::{
+        assert_the_corner_draw, client_size, draw_corner_of_the_back_buffer,
+        draw_over_render_target_0,
+    },
     render_target::rect,
 };
 
@@ -418,6 +422,66 @@ fn a_multisampled_back_buffer_resolves_at_its_own_size() {
     assert_eq!(h.get_render_target_data_hr(&resolved, &sysmem), D3D_OK);
     let lock = sysmem.lock_rect(D3DLOCK_READONLY);
     assert_eq!(lock.as_u32(1)[0], BLUE, "the resolved frame");
+}
+
+/// Another chain's `Present` leaves the device's back buffer as the frame drew it.
+///
+/// Only the implicit swap chain's `Present` hands the back buffer to the
+/// discard swap effect. The scene is copied out of the back buffer into the
+/// chain, the way a compositor presents through a chain of its own, and the
+/// next frame draws over part of the back buffer with no clear under a full
+/// viewport: the rest still holds the scene.
+#[test]
+fn another_chains_present_keeps_the_device_back_buffer() {
+    another_chains_present_keeps_a_back_buffer_of(D3DMULTISAMPLE_NONE);
+}
+
+/// The same with a multisampled back buffer, whose samples the chain's `Present` keeps.
+///
+/// The frame that presents the chain resolves the back buffer and has to store
+/// its samples too, since the next frame loads them: only a `Present` that
+/// shows the back buffer itself may drop them.
+#[test]
+fn another_chains_present_keeps_the_device_back_buffers_samples() {
+    another_chains_present_keeps_a_back_buffer_of(D3DMULTISAMPLE_4_SAMPLES);
+}
+
+/// Scene, copy into an additional chain, its `Present`, a partial draw, and the read outside it.
+///
+/// The back buffer is read through a resolve into a single-sampled target,
+/// as D3D9 requires of a multisampled one, at every multisample type.
+fn another_chains_present_keeps_a_back_buffer_of(multi_sample_type: u32) {
+    let h = Harness::create(&HarnessConfig {
+        multi_sample_type,
+        ..HarnessConfig::default()
+    });
+    let chain = h.additional_swapchain();
+    let chain_buffer = chain.back_buffer();
+    let back_buffer = h.back_buffer(0);
+    if multi_sample_type == D3DMULTISAMPLE_NONE {
+        assert_eq!(h.clear_target(BLUE), D3D_OK, "the scene");
+    } else {
+        // Drawn rather than cleared, so the samples hold rendered content and
+        // not a clear colour the GPU may keep with the texture.
+        draw_over_render_target_0(&h, BLUE);
+    }
+    assert_eq!(
+        h.stretch_rect(&back_buffer, &chain_buffer, D3DTEXF_NONE),
+        D3D_OK,
+        "copy the scene into the chain"
+    );
+    assert_eq!(chain.present(), D3D_OK, "Present through the chain");
+    draw_corner_of_the_back_buffer(&h, RED, GREEN);
+    let (hr, desc) = back_buffer.desc();
+    assert_eq!(hr, D3D_OK, "GetDesc of the back buffer");
+    let resolved = h.create_render_target(desc.width, desc.height, D3DFMT_X8R8G8B8);
+    assert_eq!(
+        h.stretch_rect(&back_buffer, &resolved, D3DTEXF_NONE),
+        D3D_OK,
+        "resolve the back buffer (type {multi_sample_type})"
+    );
+    assert_eq!(h.set_render_target(0, &resolved), D3D_OK);
+    assert_the_corner_draw(&h, GREEN, BLUE, render_scale_is_identity());
 }
 
 /// A back buffer that outlives its chain and its device retires its texture on the way out.

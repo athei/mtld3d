@@ -8411,6 +8411,10 @@ impl FrameEncoder {
         };
         self.frame_blit_commands
             .push(BlitCommand::copy_buffer_to_texture(&info));
+        // SAFETY: `color_handle` is a non-null `MTLTexture` handle (checked
+        // above), the colour texture the write-back targets; it is only hashed.
+        let texture = unsafe { MetalHandle::<MTLTextureKind>::new(color_handle) };
+        self.pass_state.note_blit_written(texture);
         self.perf.bump_texture_blit_upload();
     }
 
@@ -10231,7 +10235,13 @@ fn finalize_submit(
     // Before any pass rule removes or merges a pass: the recorded
     // bind-to-pass indices name the passes as they were built.
     enc.note_frame_reads();
-    apply_pass_rules(enc, no_present);
+    // The pass state adds whether the frame started the back buffer undefined.
+    let presents_backbuffer = mtld3d_core::passes::presents_back_buffer(
+        no_present,
+        frame.present_texture(),
+        frame.backbuffer_handle(),
+    );
+    apply_pass_rules(enc, no_present, presents_backbuffer);
     #[cfg(debug_assertions)]
     enc.pass_state
         .debug_assert_draw_states_preserved(&draw_states, &enc.no_color_pipeline_alt);
@@ -10603,11 +10613,16 @@ fn trailing_blit_descriptor(trailing_blits: &[BlitCommand]) -> PassDescriptor {
 /// Rule K runs last: a pass whose first draw covers render target 0 and that
 /// still loads it discards instead, after every other rule has seen the
 /// `Load` it opened with.
-fn apply_pass_rules(enc: &mut FrameEncoder, frame_continues: bool) {
+///
+/// `presents_backbuffer` marks a submission that presents the back buffer
+/// itself, not another swap chain's texture; only that one may drop the back
+/// buffer's multisampled samples.
+fn apply_pass_rules(enc: &mut FrameEncoder, frame_continues: bool, presents_backbuffer: bool) {
     enc.pass_state.drop_overwritten_clear_only_passes();
     enc.pass_state.coalesce_clear_only_passes();
     enc.pass_state.finalize_load_actions();
-    enc.pass_state.finalize_store_actions(frame_continues);
+    enc.pass_state
+        .finalize_store_actions(frame_continues, presents_backbuffer);
     enc.pass_state.strip_dead_color_in_clear_only_passes();
     enc.pass_state
         .strip_color_from_no_color_draw_passes(&enc.no_color_pipeline_alt);
