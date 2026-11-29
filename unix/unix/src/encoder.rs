@@ -5113,11 +5113,6 @@ impl FrameEncoder {
                 return;
             }
         };
-        // Every depth attachment mtld3d emits is `Depth32Float` (D24X8 / D32
-        // / D16 and the depth-only fetch formats) or `Depth32FloatStencil8`
-        // (D24S8 / D24FS8 / INTZ), so the key names `Depth32Float` and the
-        // `HAS_STENCIL` flag below selects the combined format.
-        //
         // A depth-only clear writes no color, but Metal still validates the
         // pipeline's color format against the bound attachment. Two cases:
         //   - The live pass has NO color attachment (a Rule-H-stripped cascade
@@ -5131,9 +5126,12 @@ impl FrameEncoder {
         //     pipeline` also builds the depth-only sibling and maps
         //     color→sibling in `no_color_pipeline_alt`, so if Rule H later
         //     strips this pass's color the SetPSO is rewritten to the sibling.
-        // Declare a stencil plane iff the bound depth attachment is a combined
-        // depth+stencil texture (D24S8 etc. → `Depth32Float_Stencil8`); the
-        // unix builder switches the depth format to the combined one when
+        //
+        // Every depth attachment is one of the two formats
+        // `map_d3d_depth_format` maps a D3D9 depth format to: `Depth32Float`,
+        // which the key names, or the combined `Depth32Float_Stencil8`.
+        // Declare a stencil plane iff the bound depth attachment is the
+        // combined one; the unix builder switches the depth format to it when
         // `HAS_STENCIL` is set. Mismatching the pass's depth format is a Metal
         // validation failure / heap-corrupting UB.
         let mut flags = ClearQuadFlags::HAS_DEPTH;

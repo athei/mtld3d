@@ -311,12 +311,13 @@ bitflags::bitflags! {
     /// Assorted per-device boolean state.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
     pub struct DeviceFlags: u16 {
-        /// Set after the app called `SetDepthStencilSurface(NULL)` — depth is explicitly absent.
+        /// Set after the app called `SetDepthStencilSurface(NULL)`: depth is explicitly absent.
         ///
         /// Distinguishes "no override, use the auto depth" from "explicitly
         /// unbound" so the pipeline's depth/stencil-format snapshot matches
-        /// the actual render-pass attachment. Cleared by `reset_to_defaults`
-        /// (which restores the default bindings).
+        /// the actual render-pass attachment. Cleared by
+        /// `reset_targets_to_implicit`, which both `Reset` paths go through and
+        /// which returns the depth stencil to the implicit surface.
         const DEPTH_EXPLICITLY_UNBOUND = 1 << 0;
         /// Set between a successful `BeginScene` and its `EndScene`.
         ///
@@ -4000,8 +4001,8 @@ impl DeviceInner {
     /// offscreen render target is reflected in `bound_rt` rather than in the
     /// auto `depth_stencil_handle`. `Clear` rejects
     /// `D3DCLEAR_ZBUFFER`/`_STENCIL` when it is false, and the draw
-    /// snapshot's `RT_DS` section takes the pipeline's depth attachment
-    /// from it.
+    /// snapshot's `RT_DS` section sets from it whether the pipeline declares
+    /// a depth attachment.
     pub const fn depth_stencil_bound(&self) -> bool {
         if self.flags.contains(DeviceFlags::DEPTH_EXPLICITLY_UNBOUND) {
             return false;
@@ -4021,8 +4022,8 @@ impl DeviceInner {
     /// The format is the one the surface is attached with: a level of a depth
     /// texture (`INTZ`, a `D24S8` texture) carries its parent texture's format,
     /// so its stencil plane is cleared like a standalone surface's. The draw
-    /// snapshot's `RT_DS` section takes the pipeline's stencil attachment from
-    /// this too, so `Clear` and the draws agree on the plane.
+    /// snapshot's `RT_DS` section sets from this whether the pipeline declares
+    /// a stencil attachment, so `Clear` and the draws agree on the plane.
     pub fn depth_stencil_has_stencil(&self) -> bool {
         if !self.depth_stencil_bound() {
             return false;
