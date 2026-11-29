@@ -1943,9 +1943,9 @@ const KEPT_METAL_VIEWS: usize = 4;
 
 /// Drawables the layer hands out before one has to come back from the display.
 ///
-/// Three explicit drawables; two starves at 120 Hz under jitter. The
-/// presenter's snapshot ring is sized from it: a present queued deeper than
-/// this reaches the screen no sooner for a slot of its own.
+/// Three explicit drawables; two starves at 120 Hz under jitter. The count is
+/// fixed: `maximumDrawableCount` takes only 2 or 3, so it cannot follow the
+/// device's frame latency, which the API thread bounds on its own.
 pub const DRAWABLE_POOL_DEPTH: usize = 3;
 
 /// One kept metal view: raw addresses and the window it served.

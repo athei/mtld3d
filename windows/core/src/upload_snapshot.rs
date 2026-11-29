@@ -56,15 +56,20 @@ pub const SNAPSHOT_MAX_BYTES: usize = CHUNK_BYTES;
 /// The most chunks the arena holds, 16 MiB of the 32-bit address space.
 ///
 /// The arena has to hold every snapshot still read, and a chunk's reads drop
-/// once the encoder has seen the GPU retire the frame that filled it. In a
-/// window that presents, the API thread records at most
-/// `PRESENT_PIPELINE_DEPTH` (5) frames ahead of the presenter, which holds at
-/// most `DRAWABLE_POOL_DEPTH` (3) drawables the display has not returned, and
-/// the encoder releases the reads at its next frame: about 9 frames of
-/// snapshots at once. A frame that relocks a sprite atlas 268 times, from
-/// 10x20 to 129x112 texels at two bytes, writes about 1.4 MiB of rows, so 9
-/// frames take about 12.6 MiB. A scene the GPU cannot keep up with runs
-/// further ahead than that; there the wait for the oldest chunk
+/// once the encoder has seen the GPU retire the frame that filled it. With the
+/// default frame latency of 3, a presenting window holds about 5 frames of
+/// snapshots at once: the 3 unfinished presented frames, the frame being
+/// recorded, and one more because the encoder releases the reads at its next
+/// frame. A game (`SetMaximumFrameLatency`) or `present.maxFrameLatency` can
+/// raise the latency up to 30. The pipeline then bounds a displayed window:
+/// the frame being recorded, `PRESENT_PIPELINE_DEPTH` (5) frames ahead of the
+/// presenter and `DRAWABLE_POOL_DEPTH` (3) drawables the display has not
+/// returned, about 9 frames. A frame that relocks a sprite atlas 268 times,
+/// from 10x20 to 129x112 texels at two bytes, writes about 1.4 MiB of rows,
+/// so 9 frames take about 12.6 MiB. A scene the GPU cannot keep up with under
+/// a raised latency runs further ahead than that, and so does work a device
+/// submits without presenting (an EVENT query's flush), which no frame bound
+/// holds; there the wait for the oldest chunk
 /// ([`UploadSnapshots::wait_target`]) bounds the arena whatever its size.
 /// Chunks are allocated as a workload first needs them and kept for the
 /// device's life.
