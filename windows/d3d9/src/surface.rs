@@ -923,10 +923,11 @@ impl Direct3DSurface9 {
     ///
     /// Texture-backed depth surfaces report the parent texture's format;
     /// standalone and implicit surfaces resolve their own (live) format.
-    /// The snapshot and `SetDepthStencilSurface` both derive `has_stencil`
-    /// from this, so the pipeline's declared depth/stencil formats always
-    /// match the texture the pass actually binds — a texture-backed D24S8
-    /// depth surface creates a `Depth32Float_Stencil8` Metal texture, and a
+    /// `SetDepthStencilSurface` and the device's `depth_stencil_has_stencil`,
+    /// which `Clear` and the draw snapshot read, derive `has_stencil` from
+    /// this, so the pipeline's declared depth/stencil formats always match
+    /// the texture the pass actually binds: a texture-backed D24S8 depth
+    /// surface creates a `Depth32Float_Stencil8` Metal texture, and a
     /// pipeline declaring plain `Depth32Float` against it is a Metal
     /// validation error.
     pub fn depth_attachment_format(&self) -> u32 {

@@ -3998,8 +3998,10 @@ impl DeviceInner {
     /// `SetDepthStencilSurface(NULL)` unbinds depth even though the auto
     /// texture still exists, and a custom depth surface bound for an
     /// offscreen render target is reflected in `bound_rt` rather than in the
-    /// auto `depth_stencil_handle`. Used by `Clear` to reject
-    /// `D3DCLEAR_ZBUFFER`/`_STENCIL` with no depth attachment.
+    /// auto `depth_stencil_handle`. `Clear` rejects
+    /// `D3DCLEAR_ZBUFFER`/`_STENCIL` when it is false, and the draw
+    /// snapshot's `RT_DS` section takes the pipeline's depth attachment
+    /// from it.
     pub const fn depth_stencil_bound(&self) -> bool {
         if self.flags.contains(DeviceFlags::DEPTH_EXPLICITLY_UNBOUND) {
             return false;
@@ -4016,10 +4018,11 @@ impl DeviceInner {
     /// (D16 / D24X8 / D32) rather than failing the call, so `Clear` masks the
     /// flag off instead of rejecting it.
     ///
-    /// The format is the one the surface is attached with, the same one the
-    /// draw snapshot derives the pass's stencil plane from: a level of a depth
+    /// The format is the one the surface is attached with: a level of a depth
     /// texture (`INTZ`, a `D24S8` texture) carries its parent texture's format,
-    /// so its stencil plane is cleared like a standalone surface's.
+    /// so its stencil plane is cleared like a standalone surface's. The draw
+    /// snapshot's `RT_DS` section takes the pipeline's stencil attachment from
+    /// this too, so `Clear` and the draws agree on the plane.
     pub fn depth_stencil_has_stencil(&self) -> bool {
         if !self.depth_stencil_bound() {
             return false;
@@ -11331,11 +11334,12 @@ extern "system" fn device_set_depth_stencil_surface(
     };
     // Whether the bound depth attachment is a combined depth+stencil format
     // (D24S8 etc. → the combined Metal texture), so the clear-quad / draw
-    // pipelines declare matching depth/stencil attachment formats. Mirrors
-    // the snapshot's `depth_format_has_stencil(depth_attachment_format())`,
-    // which resolves texture-backed (sampleable) depth surfaces to the parent
-    // texture's format — a D24S8 shadow map binds a combined-stencil Metal
-    // texture just like a standalone D24S8 surface does.
+    // pipelines declare matching depth/stencil attachment formats. It is the
+    // answer `depth_stencil_has_stencil` gives for this surface, which `Clear`
+    // and the draw snapshot read: `depth_attachment_format` resolves a
+    // texture-backed (sampleable) depth surface to its parent texture's
+    // format, since a D24S8 shadow map binds a combined-stencil Metal texture
+    // just like a standalone D24S8 surface does.
     let depth_has_stencil = if surf.is_null() {
         false
     } else {
@@ -13908,22 +13912,14 @@ fn emit_snapshot_deltas(obj: &Direct3DDevice9) {
             section_perf_ptr,
             SnapshotSection::RtDs,
         ));
-        let bound_ds = dev.bound_rt().depth_stencil();
-        let (has_depth, has_stencil) = if !bound_ds.is_null() {
-            // SAFETY: non-null check passed; refcount holds it live.
-            let fmt = unsafe { (*bound_ds).depth_attachment_format() };
-            (true, depth_format_has_stencil(fmt))
-        } else if dev.flags.contains(DeviceFlags::DEPTH_EXPLICITLY_UNBOUND) {
-            // App called `SetDepthStencilSurface(NULL)`: no depth attachment,
-            // so the pipeline must declare no depth/stencil format.
-            (false, false)
-        } else {
-            let h = !dev.depth_stencil_handle.is_null();
-            (h, h && depth_format_has_stencil(dev.depth_stencil_format))
-        };
+        // The same two answers `Clear` checks its depth and stencil flags
+        // against, so a clear and the draws around it agree on the planes.
         let mut flags = DepthStencilFlags::empty();
-        flags.set(DepthStencilFlags::HAS_DEPTH, has_depth);
-        flags.set(DepthStencilFlags::HAS_STENCIL, has_stencil);
+        flags.set(DepthStencilFlags::HAS_DEPTH, dev.depth_stencil_bound());
+        flags.set(
+            DepthStencilFlags::HAS_STENCIL,
+            dev.depth_stencil_has_stencil(),
+        );
         Some(flags)
     } else {
         None
