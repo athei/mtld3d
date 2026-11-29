@@ -8350,6 +8350,69 @@ fn a_dc_held_readback_destination_is_refused() {
     );
 }
 
+/// Another device's surface is refused by the system-memory readers.
+///
+/// One that holds its own device's queued copy included; that device still
+/// reads the copy.
+#[test]
+fn a_system_memory_surface_of_another_device_is_refused_by_its_readers() {
+    let h = Harness::new();
+    let other = Harness::new();
+    // In the back buffer's format, so only the owner tells it from one of `h`'s.
+    let foreign = back_buffer_sysmem(&other);
+    assert_eq!(other.clear_target(GREEN), D3D_OK);
+    assert_eq!(
+        other.get_render_target_data_hr(&other.render_target(0), &foreign),
+        D3D_OK,
+        "the owner queues a copy into it"
+    );
+    let rt = h.render_target(0);
+    assert_eq!(
+        h.update_surface_hr(&foreign, &rt),
+        D3DERR_INVALIDCALL,
+        "an UpdateSurface source of another device"
+    );
+    assert_eq!(
+        h.update_surface_hr(&back_buffer_sysmem(&h), &other.render_target(0)),
+        D3DERR_INVALIDCALL,
+        "an UpdateSurface destination of another device"
+    );
+    assert_eq!(
+        h.update_surface_hr(&back_buffer_sysmem(&h), &rt),
+        D3D_OK,
+        "the same copy within one device"
+    );
+    let (hr, desc) = h.render_target(0).desc();
+    assert_eq!(hr, 0, "backbuffer GetDesc");
+    let front = other.create_offscreen_plain_surface(
+        desc.width,
+        desc.height,
+        D3DFMT_A8R8G8B8,
+        D3DPOOL_SYSTEMMEM,
+    );
+    assert_eq!(
+        h.get_front_buffer_data_hr(&front),
+        D3DERR_INVALIDCALL,
+        "a GetFrontBufferData destination of another device"
+    );
+    assert_eq!(
+        h.implicit_swapchain().front_buffer_data(Some(&front)),
+        D3DERR_INVALIDCALL,
+        "a swap chain GetFrontBufferData destination of another device"
+    );
+    assert_eq!(
+        other.get_front_buffer_data_hr(&front),
+        D3D_OK,
+        "its own device takes it"
+    );
+    let lock = foreign.lock_rect(D3DLOCK_READONLY);
+    assert_eq!(
+        lock.as_u32(1)[0] & 0x00ff_ffff,
+        GREEN & 0x00ff_ffff,
+        "the owner reads its copy"
+    );
+}
+
 #[test]
 fn a_readback_destination_of_another_device_is_refused() {
     let h = Harness::new();

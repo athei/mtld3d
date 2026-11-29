@@ -1278,10 +1278,12 @@ bitflags::bitflags! {
         const SYSTEM_MEMORY_UNWRITTEN = 1 << 4;
         /// A queued readback's settle did not see its copy finish.
         ///
-        /// The device failed while the copy was queued or in flight, so the
-        /// GPU may still write `system_memory`: the `bytesNoCopy` buffer the
-        /// copy writes through keeps the buffer, not the memory. The surface's
-        /// drop leaks the pages rather than free them under that write.
+        /// The device failed while the frame carrying the copy was still
+        /// unfinished, so the GPU may still write `system_memory`: the
+        /// `bytesNoCopy` buffer the copy writes through keeps the buffer, not
+        /// the memory. The surface's drop leaks the pages rather than free them
+        /// under that write. A failure before the frame was submitted is not
+        /// told apart and leaks them too.
         const READBACK_UNSETTLED = 1 << 5;
     }
 }
@@ -1456,12 +1458,7 @@ struct QueuedReadback {
 /// without the signal waits through `retire_uploads_through`.
 fn await_frame_seq(dev: &mut DeviceInner, seq: u64) -> Result<(), i32> {
     dev.encoder_status()?;
-    let finished = |dev: &DeviceInner| {
-        mtld3d_core::query_fence::event_completed(
-            seq,
-            dev.coherent_seq_arc().load(Ordering::Acquire),
-        )
-    };
+    let finished = |dev: &DeviceInner| frame_finished(dev, seq);
     if finished(dev) {
         return Ok(());
     }
@@ -1481,6 +1478,11 @@ fn await_frame_seq(dev: &mut DeviceInner, seq: u64) -> Result<(), i32> {
         dev.retire_uploads_through(seq)?;
     }
     Ok(())
+}
+
+/// Whether the GPU has finished the frame submitted as `seq`.
+fn frame_finished(dev: &DeviceInner, seq: u64) -> bool {
+    mtld3d_core::query_fence::event_completed(seq, dev.coherent_seq_arc().load(Ordering::Acquire))
 }
 
 impl Drop for SurfaceInner {
@@ -1512,7 +1514,8 @@ impl SurfaceInner {
     /// command buffer's own failure record, and the caller goes on, since the
     /// `GetRenderTargetData` that queued it already answered `D3D_OK`.
     ///
-    /// Takes the surface's own device; the caller holds no borrow of it.
+    /// Takes the surface's own device; the caller holds that device's lock
+    /// and no borrow of it.
     pub fn settle_readback(&mut self) {
         let Some(QueuedReadback { seq, outcome }) = self.queued_readback.take() else {
             return;
@@ -1520,21 +1523,27 @@ impl SurfaceInner {
         // SAFETY: `device_inner` was stamped at creation from the live
         // `DeviceInner` that owns this surface, which outlives it;
         // `GetRenderTargetData` queues only into a surface of its own device,
-        // and every caller settles before it borrows that device.
+        // every entry point that settles refuses a surface of another device,
+        // so the caller holds this device's lock, and every caller settles
+        // before it borrows that device.
         let dev = unsafe { &mut *self.device_inner };
+        // An error can come back after the frame finished: `await_frame_seq`
+        // checks the device before the frame, and a later request may return
+        // an error latched once the copy was done. Only a frame still
+        // unfinished leaves the memory to the GPU.
         match await_frame_seq(dev, seq) {
-            Err(hr) => {
+            Err(hr) if !frame_finished(dev, seq) => {
                 self.flags.insert(SurfaceFlags::READBACK_UNSETTLED);
                 mtld3d_shared::log_once_warn!(target: LOG_TARGET,
                     "GetRenderTargetData: the device failed ({hr:#x}) before the queued copy \
                      settled; the surface keeps what it held");
             }
-            Ok(()) if outcome.load(Ordering::Acquire) == 0 => {
+            Ok(()) | Err(_) if outcome.load(Ordering::Acquire) == 0 => {
                 mtld3d_shared::log_once_warn!(target: LOG_TARGET,
                     "GetRenderTargetData: the queued copy was refused; the surface keeps what \
                      it held");
             }
-            Ok(()) => {}
+            Ok(()) | Err(_) => {}
         }
     }
 

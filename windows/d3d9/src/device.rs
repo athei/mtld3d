@@ -1970,17 +1970,20 @@ impl DeviceInner {
 
     /// Let the submits in flight copy the present they wait for, ahead of a flush or a wait.
     ///
-    /// A flush, a visibility intake or a wait for retired uploads queues behind
-    /// the encoder, and the encoder may be blocked on a payload the submit
-    /// thread holds while it waits for the previous present to commit, which
-    /// is a wait on the display. Setting the policy here, before the request
-    /// is sent, wakes that submit into a copy so the encoder, and then the
-    /// request, go on at once. The encoder puts the policy back when the
-    /// request that follows ends: the flush arm once its own submission has
-    /// committed, the visibility intake and the upload retirement once their
-    /// drain is done. The one thunk this side issues off the device lifecycle,
-    /// and only on a path that already blocks on the GPU: a synchronous
-    /// read-back, or a full upload-snapshot arena.
+    /// A flush, a visibility intake, a wait for retired uploads or a commit of
+    /// the frames sent so far queues behind the encoder, and the encoder may be
+    /// blocked on a payload the submit thread holds while it waits for the
+    /// previous present to commit, which is a wait on the display. Setting the
+    /// policy here, before the request is sent, wakes that submit into a copy
+    /// so the encoder, and then the request, go on at once. The encoder puts
+    /// the policy back when the request that follows ends: the flush arm once
+    /// its own submission has committed, the visibility intake, the upload
+    /// retirement and the `CommitSubmitted` request once their drain is done.
+    /// The one thunk this side issues off the device lifecycle, and only on a
+    /// path that already blocks on the GPU: a blocking flush, such as a
+    /// synchronous read-back's, a retention-cap submit, an occlusion query's
+    /// wait for its result, the settle of a queued read-back whose frame is
+    /// unfinished, or a full upload-snapshot arena.
     pub fn hurry_presentation(&self) -> Result<(), i32> {
         if self.record_handle.is_null() {
             return Ok(());
@@ -8594,6 +8597,20 @@ extern "system" fn device_update_surface(
         );
         return D3DERR_INVALIDCALL;
     }
+    // A surface of another device is refused, as `GetRenderTargetData` and
+    // `SetRenderTarget` refuse one: this call holds only this device's lock,
+    // and the source's settle below would drive its own device's frame.
+    // SAFETY: vtable thunk; `this` is *mut Direct3DDevice9 per IDirect3DDevice9 ABI.
+    let Some(obj) = (unsafe { InPtr::<Direct3DDevice9>::opt(this) }) else {
+        return D3DERR_INVALIDCALL;
+    };
+    if src_surf.device_inner() != obj.inner_ptr() || dst_surf.device_inner() != obj.inner_ptr() {
+        mtld3d_shared::log_once_warn!(
+            target: crate::LOG_TARGET,
+            "reject UpdateSurface: a surface owned by a different device → INVALIDCALL"
+        );
+        return D3DERR_INVALIDCALL;
+    }
     // The copy reads what a queued `GetRenderTargetData` writes into the
     // source. The settle borrows the surface's device, so it runs here,
     // before any path below borrows one.
@@ -9405,6 +9422,13 @@ extern "system" fn device_get_front_buffer_data(
     let Some(dst_surf) = (unsafe { InPtr::<Direct3DSurface9>::opt(dst_surface) }) else {
         return D3DERR_INVALIDCALL;
     };
+    // A surface of another device is refused: this call holds only this
+    // device's lock, and the settle would drive the surface's own device.
+    if dst_surf.device_inner() != obj.inner_ptr() {
+        mtld3d_shared::log_once_warn!(target: LOG_TARGET,
+            "reject GetFrontBufferData: destination owned by a different device → INVALIDCALL");
+        return D3DERR_INVALIDCALL;
+    }
     // The settle borrows the surface's device; done before this borrows one.
     dst_surf.settle_readback();
     obj.inner().read_front_buffer(&dst_surf)
