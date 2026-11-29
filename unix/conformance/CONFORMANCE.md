@@ -669,6 +669,23 @@ record. A knob, where one makes sense, is named with its default.
   conformance site observes either; the end-to-end `d3d9ex_reset` tests pin
   the undone move on a hidden and a shown window and the kept move of the
   window's own procedure. No knob.
+- **A queued `GetRenderTargetData` that fails after the call answers
+  `D3D_OK`.** A readback into a standalone `D3DPOOL_SYSTEMMEM` or
+  `D3DPOOL_SCRATCH` surface is recorded in the frame and settles when the
+  surface is next read, so a game that reads back every frame does not wait
+  for the GPU inside the call. What can still fail is decided by the encoder
+  or the submission after the call has returned: a source the encoder cannot
+  resolve, a destination it cannot wrap in a buffer, a resolve the submission
+  declines, a copy whose geometry it refuses, or a submission the GPU fails.
+  The synchronous copy answered `D3DERR_INVALIDCALL` for each of those; the
+  queued one has already answered `D3D_OK`, and the surface reads what it
+  held before (zeros if nothing had written it), with one log line. Every
+  refusal the call can decide itself (a source or destination of another
+  device, a locked or DC-held destination, a format or extent mismatch, a
+  failed device) still answers at the call. Answering every failure there
+  would mean waiting for the GPU in every call, the cost the queue removes.
+  No conformance site observes it; `docs/ARCHITECTURE.md` ("A readback into
+  system memory rides the frame") has the mechanism. No knob.
 
 ## Range-fog coverage
 

@@ -268,22 +268,23 @@ the device; `SetCursorProperties` holds no borrow of the device across the
 bitmap's lock or unlock. A settle that gets the device's error while the copy's
 frame is still unfinished marks the surface, and its drop leaks the pages
 rather than free them under a copy the GPU may still make: the `bytesNoCopy`
-buffer the copy writes through keeps the buffer, not the memory. A failure
-before the frame was submitted leaks them too, since the settle does not tell
-the two apart.
+buffer the copy writes through keeps the buffer, not the memory. The settle
+leaks the outcome slot the submission stores into for the same reason. A
+failure before the frame was submitted leaks them too, since the settle does
+not tell the two apart.
 
-The call refuses a destination of another device, and a locked or DC-held
-destination, with `D3DERR_INVALIDCALL`, and a failed device answers with its
-error, as the synchronous flush did. A copy that fails after the call has
-returned changes mtld3d's answer: a source the encoder cannot resolve, a resolve
-the submission declines, a copy whose geometry it refuses, or a submission that
-fails on the GPU used to make the call return `D3DERR_INVALIDCALL`; the call
-now returns `D3D_OK`, and the surface reads what its memory held before, with
-one log line: the settle's for a refused copy, the frame's own failure line for
-a submission the GPU failed. A surface nothing had written is zeroed when the
-copy is queued, so it reads zeros then. `failed_submit_seq` is not consulted:
-it is a running maximum, so a later frame's failure would count against a copy
-that finished.
+The call refuses a source or a destination of another device, and a locked or
+DC-held destination, with `D3DERR_INVALIDCALL`, and a failed device answers
+with its error, as the synchronous flush did. A copy that fails after the call
+has returned changes mtld3d's answer: a source the encoder cannot resolve, a
+destination it cannot wrap in a buffer, a resolve the submission declines, a
+copy whose geometry it refuses, or a submission that fails on the GPU used to
+make the call return `D3DERR_INVALIDCALL`; the call now returns `D3D_OK`, and
+the surface reads what its memory held before, with one log line: the settle's
+for a refused copy, the frame's own failure line for a submission the GPU
+failed. A surface nothing had written is zeroed when the copy is queued, so it
+reads zeros then. `failed_submit_seq` is not consulted: it is a running
+maximum, so a later frame's failure would count against a copy that finished.
 
 ## Upload order and retirement
 

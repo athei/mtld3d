@@ -3572,7 +3572,8 @@ fn store_readback_outcome(address: u64, ok: bool) {
     }
     // SAFETY: the address is the `AtomicU32` the destination surface holds
     // until the submission carrying the copy has retired, which is after this
-    // encode (`SurfaceInner::settle_readback`).
+    // encode, or leaks when its settle sees the device fail first
+    // (`SurfaceInner::settle_readback`).
     let outcome = unsafe { &*(address as *const AtomicU32) };
     outcome.store(u32::from(ok), Ordering::Release);
 }

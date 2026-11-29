@@ -8165,10 +8165,10 @@ fn a_second_readback_into_a_surface_wins_over_the_first() {
 }
 
 #[test]
-fn a_surface_released_with_its_readback_queued_frees_after_it() {
+fn releasing_a_surface_with_its_readback_queued_keeps_the_device_working() {
     // A surface may be released before anything reads the copy queued into
-    // it. The release waits for the copy, so the GPU never writes freed
-    // memory, and the device goes on drawing and reading back.
+    // it. Eight such releases in a row leave the device clearing and reading
+    // back as before.
     let h = Harness::new();
     let bb = h.render_target(0);
     let (hr, desc) = bb.desc();
@@ -8410,6 +8410,49 @@ fn a_system_memory_surface_of_another_device_is_refused_by_its_readers() {
         lock.as_u32(1)[0] & 0x00ff_ffff,
         GREEN & 0x00ff_ffff,
         "the owner reads its copy"
+    );
+}
+
+/// A `GetRenderTargetData` source of another device is refused.
+///
+/// The back buffer and a render-target texture level alike, while the same
+/// copies within the source's own device go through.
+#[test]
+fn a_readback_source_of_another_device_is_refused() {
+    let h = Harness::new();
+    let other = Harness::new();
+    let dst = back_buffer_sysmem(&h);
+    assert_eq!(
+        h.get_render_target_data_hr(&other.render_target(0), &dst),
+        D3DERR_INVALIDCALL,
+        "another device's back buffer"
+    );
+    let rt = other.create_texture(
+        64,
+        64,
+        1,
+        D3DUSAGE_RENDERTARGET,
+        D3DFMT_A8R8G8B8,
+        D3DPOOL_DEFAULT,
+    );
+    let level_dst = h.create_offscreen_plain_surface(64, 64, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM);
+    assert_eq!(
+        h.get_render_target_data_hr(&rt.surface_level(0), &level_dst),
+        D3DERR_INVALIDCALL,
+        "another device's render-target texture level"
+    );
+    let own_dst = back_buffer_sysmem(&other);
+    assert_eq!(
+        other.get_render_target_data_hr(&other.render_target(0), &own_dst),
+        D3D_OK,
+        "the back buffer into its own device's surface"
+    );
+    let own_level_dst =
+        other.create_offscreen_plain_surface(64, 64, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM);
+    assert_eq!(
+        other.get_render_target_data_hr(&rt.surface_level(0), &own_level_dst),
+        D3D_OK,
+        "the level into its own device's surface"
     );
 }
 

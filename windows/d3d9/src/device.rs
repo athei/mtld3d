@@ -9227,11 +9227,14 @@ extern "system" fn device_get_render_target_data(
         return D3DERR_INVALIDCALL;
     }
     // A destination of another device would take this device's copy and
-    // settle it against this device, after this device may be gone.
-    if dst_surf.device_inner() != obj.inner_ptr() {
+    // settle it against this device, after this device may be gone; a source
+    // of another device would be read in this device's frame, which neither
+    // holds that device's texture past its own retirement nor resolves its
+    // texture id.
+    if src.device_inner() != obj.inner_ptr() || dst_surf.device_inner() != obj.inner_ptr() {
         mtld3d_shared::log_once_warn!(
             target: crate::LOG_TARGET,
-            "reject GetRenderTargetData: destination owned by a different device → INVALIDCALL"
+            "reject GetRenderTargetData: a surface owned by a different device → INVALIDCALL"
         );
         return D3DERR_INVALIDCALL;
     }
@@ -9292,10 +9295,12 @@ extern "system" fn device_get_render_target_data(
 ///
 /// D3D9 accepts one and returns its content; a non-render-target texture
 /// source stays `INVALIDCALL`. Its Metal handle lives on the encoder thread
-/// keyed by texture id, so one op resolves it *and* notes it read-back before
-/// the flush finalizes the frame (the store optimiser would otherwise discard
-/// a colour store nothing sampled in-frame), then hands it back through an
-/// atomic slot.
+/// keyed by texture id, so the encoder resolves it. A standalone system-memory
+/// destination takes the copy queued in the frame, resolved in frame order
+/// ([`queue_readback`]). Any other destination is read synchronously: one op
+/// resolves the handle *and* notes it read-back before the flush finalizes the
+/// frame (the store optimiser would otherwise discard a colour store nothing
+/// sampled in-frame), then hands it back through an atomic slot.
 fn readback_from_texture_rt(
     dev: &Direct3DDevice9,
     src: &Direct3DSurface9,

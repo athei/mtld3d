@@ -1604,9 +1604,8 @@ conformance-isolate: install-windows-$(ARCH) install-unix-arm64
 # of each kind (`api_call_cost`), buffer locks and texture streaming at a
 # game's rates (`dynamic_buffer_churn`, `texture_streaming`), a render target
 # read back every frame and locked two frames later (`readback_every_frame`),
-# and fresh
-# processes from launch to their first frame on a populated shader cache
-# (`cold_start`). They are `#[ignore]`d tests of the e2e
+# and fresh processes from launch to their first frame on a populated shader
+# cache (`cold_start`). They are `#[ignore]`d tests of the e2e
 # binary, so the suite reports them ignored; this runs them alone, one at a
 # time in one process, through the runner's `--ignored`, against one build
 # installed into WINE_SDK the way `make test` installs it: ARCH=i686 (the

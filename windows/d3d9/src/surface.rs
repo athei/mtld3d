@@ -1282,8 +1282,9 @@ bitflags::bitflags! {
         /// unfinished, so the GPU may still write `system_memory`: the
         /// `bytesNoCopy` buffer the copy writes through keeps the buffer, not
         /// the memory. The surface's drop leaks the pages rather than free them
-        /// under that write. A failure before the frame was submitted is not
-        /// told apart and leaks them too.
+        /// under that write, as the settle leaks the outcome slot the
+        /// submission stores into. A failure before the frame was submitted is
+        /// not told apart and leaks them too.
         const READBACK_UNSETTLED = 1 << 5;
     }
 }
@@ -1503,16 +1504,17 @@ impl Drop for SurfaceInner {
 impl SurfaceInner {
     /// Settle a readback queued into this surface's system memory, if one is.
     ///
-    /// As an EVENT query settles: one atomic load when the GPU has finished
-    /// the frame that carries the copy; a submit when the copy is still in the
-    /// frame being recorded; a wait, which hurries a submission held behind a
-    /// pending present, while the GPU has not reached it. A copy the encoder
-    /// refused, that could not be encoded, or whose submission failed on the
-    /// GPU leaves the memory as it was, as a failed synchronous one would: what
-    /// it held, or the zeros an unwritten surface got when the copy was
-    /// queued. A refusal is logged once here, a failed submission by the
-    /// command buffer's own failure record, and the caller goes on, since the
-    /// `GetRenderTargetData` that queued it already answered `D3D_OK`.
+    /// As an EVENT query settles: one atomic load when the GPU has finished the
+    /// frame that carries the copy. Otherwise presentation is hurried, the
+    /// frame is submitted if it is still the one being recorded, the frames
+    /// sent so far are committed, and the API thread waits for the copy's frame
+    /// ([`await_frame_seq`]). A copy the encoder refused, that could not be
+    /// encoded, or whose submission failed on the GPU leaves the memory as it
+    /// was, as a failed synchronous one would: what it held, or the zeros an
+    /// unwritten surface got when the copy was queued. A refusal is logged once
+    /// here, a failed submission by the command buffer's own failure record,
+    /// and the caller goes on, since the `GetRenderTargetData` that queued it
+    /// already answered `D3D_OK`.
     ///
     /// Takes the surface's own device; the caller holds that device's lock
     /// and no borrow of it.
@@ -1534,6 +1536,10 @@ impl SurfaceInner {
         match await_frame_seq(dev, seq) {
             Err(hr) if !frame_finished(dev, seq) => {
                 self.flags.insert(SurfaceFlags::READBACK_UNSETTLED);
+                // The submission may still store the copy's outcome through
+                // the address the frame carries, so the slot is leaked with
+                // the pages.
+                core::mem::forget(outcome);
                 mtld3d_shared::log_once_warn!(target: LOG_TARGET,
                     "GetRenderTargetData: the device failed ({hr:#x}) before the queued copy \
                      settled; the surface keeps what it held");
