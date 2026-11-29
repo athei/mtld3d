@@ -874,12 +874,14 @@ impl Direct3DSurface9 {
         unsafe { (*parent).is_depth_format() }
     }
 
-    /// D3D9 format the standalone surface was created with (D3DFMT_*).
+    /// D3D9 format of a surface that is not a texture level (D3DFMT_*).
     ///
-    /// Only meaningful when `parent_texture()` is null — texture-backed
-    /// surfaces report their parent texture's format instead. Used by
-    /// the API-thread snapshot to derive `has_depth/has_stencil` for
-    /// the pipeline matching the currently bound depth attachment.
+    /// The format a standalone surface was created with, or the device's
+    /// current back-buffer or depth-stencil format for an implicit surface. A
+    /// texture level has no format of its own and reads 0 here, so only a
+    /// caller that has ruled out a parent texture uses this;
+    /// [`Self::reported_format`] and [`Self::depth_attachment_format`] answer
+    /// for both kinds.
     pub fn standalone_format(&self) -> u32 {
         self.inner().live_format()
     }
