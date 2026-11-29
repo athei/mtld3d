@@ -1233,8 +1233,10 @@ fn stencil_clear_reaches_a_depth_texture_level() {
     // A level of a depth texture bound through SetDepthStencilSurface carries
     // its texture's format, and INTZ and a D24S8 texture both hold a stencil
     // plane, so Clear(D3DCLEAR_STENCIL) resets that plane. A quad gated on
-    // stencil EQUAL to the cleared value paints, and one gated on the previous
-    // frame's value does not. The first frame clears at the start of the pass,
+    // stencil EQUAL to the cleared value paints, and one gated on another
+    // value does not. In the second frame that other value is the one the
+    // first frame's clear stored, so a clear that missed the plane would let
+    // the second quad paint. The first frame clears at the start of the pass,
     // where the clear becomes the pass's load action; the second clears after
     // a draw, where it becomes a clear quad.
     let frames = [(false, 0x5C_u32, 0xA3_u32), (true, 0xA3, 0x5C)];
@@ -1254,7 +1256,7 @@ fn stencil_clear_reaches_a_depth_texture_level() {
         let texture = h.create_texture(640, 480, 1, D3DUSAGE_DEPTHSTENCIL, format, D3DPOOL_DEFAULT);
         let level = texture.surface_level(0);
         assert_eq!(h.set_depth_stencil_surface(&level), 0, "bind the level");
-        for (after_a_draw, stored, stale) in frames {
+        for (after_a_draw, stored, other) in frames {
             h.render_once(BLACK, |d| {
                 assert_eq!(d.set_render_state(D3DRS_STENCILENABLE, 0), 0);
                 if after_a_draw {
@@ -1278,11 +1280,11 @@ fn stencil_clear_reaches_a_depth_texture_level() {
                     0,
                     "draw gated on the cleared value"
                 );
-                assert_eq!(d.set_render_state(D3DRS_STENCILREF, stale), 0);
+                assert_eq!(d.set_render_state(D3DRS_STENCILREF, other), 0);
                 assert_eq!(
                     d.draw_primitive_up(D3DPT_TRIANGLELIST, 2, &fill_quad(BLUE)),
                     0,
-                    "draw gated on the previous value"
+                    "draw gated on another value"
                 );
             });
             assert_eq!(
