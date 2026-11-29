@@ -5113,13 +5113,10 @@ impl FrameEncoder {
                 return;
             }
         };
-        // Hardcoded for now: every depth attachment mtld3d emits is
-        // `Depth32Float` (D24X8 / D24 / D32 / D16) or
-        // `Depth32FloatStencil8` (D24S8). Shadow-cascade caster passes
-        // land on the no-stencil variant. Future games hitting D24S8 mid-
-        // pass Clear will need format plumbing from the depth-attach
-        // site; this is a TODO with a graceful Metal-reject fallback
-        // via the `handle == 0` check below.
+        // Every depth attachment mtld3d emits is `Depth32Float` (D24X8 / D32
+        // / D16 and the depth-only fetch formats) or `Depth32FloatStencil8`
+        // (D24S8 / D24FS8 / INTZ), so the key names `Depth32Float` and the
+        // `HAS_STENCIL` flag below selects the combined format.
         //
         // A depth-only clear writes no color, but Metal still validates the
         // pipeline's color format against the bound attachment. Two cases:
