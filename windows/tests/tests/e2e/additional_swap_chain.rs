@@ -14,7 +14,8 @@ use core::{
 use std::time::Duration;
 
 use mtld3d_tests::{
-    Factory, Harness, HarnessConfig, Surface, SwapChain, WM_SIZE, deref_vtbl, set_window_pos,
+    Factory, Harness, HarnessConfig, Surface, SwapChain, WM_SIZE, deref_vtbl,
+    render_scale_is_identity, set_window_pos,
 };
 use mtld3d_types::{
     D3D_OK, D3DCREATE_HARDWARE_VERTEXPROCESSING, D3DCREATE_MULTITHREADED, D3DFMT_A8R8G8B8,
@@ -29,7 +30,7 @@ use super::{
         DRAWABLE_LOG_FILTER, PRESENT_OCCLUDED, await_acquired_drawables, await_logged_lines_within,
         run_in_private_log_child, run_in_private_log_child_with, running_as,
     },
-    implicit_surface::{client_size, draw_left_half_of_the_back_buffer},
+    implicit_surface::{assert_the_corner_draw, client_size, draw_corner_of_the_back_buffer},
     render_target::rect,
 };
 
@@ -461,24 +462,17 @@ fn another_chains_present_keeps_a_back_buffer_of(multi_sample_type: u32) {
         "copy the scene into the chain"
     );
     assert_eq!(chain.present(), D3D_OK, "Present through the chain");
-    let (width, height) = draw_left_half_of_the_back_buffer(&h, RED, GREEN);
-    let resolved = h.create_render_target(width, height, D3DFMT_X8R8G8B8);
+    draw_corner_of_the_back_buffer(&h, RED, GREEN);
+    let (hr, desc) = back_buffer.desc();
+    assert_eq!(hr, D3D_OK, "GetDesc of the back buffer");
+    let resolved = h.create_render_target(desc.width, desc.height, D3DFMT_X8R8G8B8);
     assert_eq!(
         h.stretch_rect(&back_buffer, &resolved, D3DTEXF_NONE),
         D3D_OK,
-        "resolve the back buffer"
+        "resolve the back buffer (type {multi_sample_type})"
     );
     assert_eq!(h.set_render_target(0, &resolved), D3D_OK);
-    assert_eq!(
-        h.read_pixel(width * 3 / 4, height / 2),
-        BLUE,
-        "the half no draw reached holds the scene (type {multi_sample_type})"
-    );
-    assert_eq!(
-        h.read_pixel(width / 4, height / 2),
-        GREEN,
-        "the drawn half (type {multi_sample_type})"
-    );
+    assert_the_corner_draw(&h, GREEN, BLUE, render_scale_is_identity());
 }
 
 /// A back buffer that outlives its chain and its device retires its texture on the way out.
