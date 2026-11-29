@@ -10,11 +10,11 @@ pub use mtld3d_core::encoder_data::{
     ClearColorRectsOp, ClearDepthStencilOp, ClearDepthStencilRectsOp, ColorFillOp, DepthBinding,
     DestroyBufferOp, DestroyTextureOp, EndVisibilityOp, GenerateMipmapsOp,
     GenerateMipmapsOrderedOp, NoteColorReadOp, PendingVbibRetention, ReadColorHandleOp,
-    ReadDeviceBufferOp, ReadTextureColorHandleOp, ReadTextureHandleOp, ResolveDepthSurfaceOp,
-    ResolveDepthTextureOp, ResolveDynamicDepthOp, RetireColorOp, RetireDepthOp, RtBinding,
-    SetDumpDrawOp, SetVertexSamplerOp, SetVertexTextureOp, SetViewportOp, StretchBlitOp,
-    StretchKind, StretchSurfaceFlags, StretchSurfaceInfo, UnbindExtraColorOp, UpdateColorRegionOp,
-    UploadColorOp, UploadResampledOp, UploadTextureAndMipsOp, UploadTextureOp,
+    ReadColorToMemoryOp, ReadDeviceBufferOp, ReadTextureColorHandleOp, ReadTextureHandleOp,
+    ResolveDepthSurfaceOp, ResolveDepthTextureOp, ResolveDynamicDepthOp, RetireColorOp,
+    RetireDepthOp, RtBinding, SetDumpDrawOp, SetVertexSamplerOp, SetVertexTextureOp, SetViewportOp,
+    StretchBlitOp, StretchKind, StretchSurfaceFlags, StretchSurfaceInfo, UnbindExtraColorOp,
+    UpdateColorRegionOp, UploadColorOp, UploadResampledOp, UploadTextureAndMipsOp, UploadTextureOp,
     UploadTextureOpFlags,
 };
 
@@ -1027,7 +1027,9 @@ impl DeviceInner {
     /// Read the implicit front buffer into a validated caller-owned surface.
     ///
     /// Both front-buffer entry points use the persistent backbuffer and the
-    /// same extent/format policy. The caller holds this device's API lock.
+    /// same extent/format policy. The caller holds this device's API lock and
+    /// has settled a readback queued into `dst_surf` before borrowing the
+    /// device (`Direct3DSurface9::settle_readback`).
     pub fn read_front_buffer(&mut self, dst_surf: &Direct3DSurface9) -> i32 {
         let Some(dst_desc) = dst_surf.system_memory_blit_dst() else {
             warn_readback_rejected("GetFrontBufferData", ReadbackReject::NotSystemMemory);
@@ -1721,6 +1723,24 @@ impl DeviceInner {
         &self.coherent_seq
     }
 
+    /// Commit every frame sent so far, and end the hurry the caller set first.
+    ///
+    /// The caller has hurried presentation ([`Self::hurry_presentation`]), so
+    /// the encoder reaches this request even when a submit ahead of it waits
+    /// for the display; the encoder puts the policy back however the request
+    /// ends.
+    pub fn commit_submitted(&self) -> Result<(), i32> {
+        self.encoder.commit_submitted()
+    }
+
+    /// Wait until the draw work submitted at `seq` retired, without going through the encoder.
+    ///
+    /// Returns at once on a device with no frame signal: the caller checks
+    /// `coherent_seq` after and waits another way.
+    pub fn await_draw(&self, seq: u64) -> Result<(), i32> {
+        self.encoder.await_draw(seq)
+    }
+
     /// The texture-upload retirement atomic.
     ///
     /// Read on texture `LockRect` (instead of `coherent_seq`) to decide
@@ -1950,17 +1970,20 @@ impl DeviceInner {
 
     /// Let the submits in flight copy the present they wait for, ahead of a flush or a wait.
     ///
-    /// A flush, a visibility intake or a wait for retired uploads queues behind
-    /// the encoder, and the encoder may be blocked on a payload the submit
-    /// thread holds while it waits for the previous present to commit, which
-    /// is a wait on the display. Setting the policy here, before the request
-    /// is sent, wakes that submit into a copy so the encoder, and then the
-    /// request, go on at once. The encoder puts the policy back when the
-    /// request that follows ends: the flush arm once its own submission has
-    /// committed, the visibility intake and the upload retirement once their
-    /// drain is done. The one thunk this side issues off the device lifecycle,
-    /// and only on a path that already blocks on the GPU: a synchronous
-    /// read-back, or a full upload-snapshot arena.
+    /// A flush, a visibility intake, a wait for retired uploads or a commit of
+    /// the frames sent so far queues behind the encoder, and the encoder may be
+    /// blocked on a payload the submit thread holds while it waits for the
+    /// previous present to commit, which is a wait on the display. Setting the
+    /// policy here, before the request is sent, wakes that submit into a copy
+    /// so the encoder, and then the request, go on at once. The encoder puts
+    /// the policy back when the request that follows ends: the flush arm once
+    /// its own submission has committed, the visibility intake, the upload
+    /// retirement and the `CommitSubmitted` request once their drain is done.
+    /// The one thunk this side issues off the device lifecycle, and only on a
+    /// path that already blocks on the GPU: a blocking flush, such as a
+    /// synchronous read-back's, a retention-cap submit, an occlusion query's
+    /// wait for its result, the settle of a queued read-back whose frame is
+    /// unfinished, or a full upload-snapshot arena.
     pub fn hurry_presentation(&self) -> Result<(), i32> {
         if self.record_handle.is_null() {
             return Ok(());
@@ -8579,6 +8602,24 @@ extern "system" fn device_update_surface(
         );
         return D3DERR_INVALIDCALL;
     }
+    // A surface of another device is refused, as `GetRenderTargetData` and
+    // `SetRenderTarget` refuse one: this call holds only this device's lock,
+    // and the source's settle below would drive its own device's frame.
+    // SAFETY: vtable thunk; `this` is *mut Direct3DDevice9 per IDirect3DDevice9 ABI.
+    let Some(obj) = (unsafe { InPtr::<Direct3DDevice9>::opt(this) }) else {
+        return D3DERR_INVALIDCALL;
+    };
+    if src_surf.device_inner() != obj.inner_ptr() || dst_surf.device_inner() != obj.inner_ptr() {
+        mtld3d_shared::log_once_warn!(
+            target: crate::LOG_TARGET,
+            "reject UpdateSurface: a surface owned by a different device → INVALIDCALL"
+        );
+        return D3DERR_INVALIDCALL;
+    }
+    // The copy reads what a queued `GetRenderTargetData` writes into the
+    // source. The settle borrows the surface's device, so it runs here,
+    // before any path below borrows one.
+    src_surf.settle_readback();
     let src_parent = src_surf.parent_texture();
     let dst_parent = dst_surf.parent_texture();
     // A planar YUV surface is a `StretchRect` source and nothing else. Its
@@ -8701,10 +8742,6 @@ extern "system" fn device_update_surface(
     // A render-target surface or the back buffer: a colour surface with no
     // texture behind it, whose Metal texture takes the region directly.
     if dst_parent.is_null() && !dst_surf.metal_color_handle().is_null() {
-        // SAFETY: vtable thunk; `this` is *mut Direct3DDevice9 per IDirect3DDevice9 ABI.
-        let Some(obj) = (unsafe { InPtr::<Direct3DDevice9>::opt(this) }) else {
-            return D3DERR_INVALIDCALL;
-        };
         // SAFETY: optional *const RECT / *const POINT per the ABI; null → None.
         let rect = (unsafe { ValueIn::<mtld3d_types::D3DRECT>::read_opt(src_rect) })
             .map(|r| (r.x1, r.y1, r.x2, r.y2));
@@ -9190,6 +9227,31 @@ extern "system" fn device_get_render_target_data(
             "GetRenderTargetData: source is multisampled → INVALIDCALL (StretchRect it into a single-sampled surface first)");
         return D3DERR_INVALIDCALL;
     }
+    // A destination of another device would take this device's copy and
+    // settle it against this device, after this device may be gone; a source
+    // of another device would be read in this device's frame, which neither
+    // holds that device's texture past its own retirement nor resolves its
+    // texture id.
+    if src.device_inner() != obj.inner_ptr() || dst_surf.device_inner() != obj.inner_ptr() {
+        mtld3d_shared::log_once_warn!(
+            target: crate::LOG_TARGET,
+            "reject GetRenderTargetData: a surface owned by a different device → INVALIDCALL"
+        );
+        return D3DERR_INVALIDCALL;
+    }
+    // D3D9 refuses a mapped destination, and a held device context maps the
+    // surface as a `LockRect` does: the application would hold a pointer the
+    // copy writes under it.
+    if dst_surf.is_locked() || dst_surf.has_open_dc() {
+        mtld3d_shared::log_once_warn!(
+            target: crate::LOG_TARGET,
+            "reject GetRenderTargetData: a locked or DC-held destination → INVALIDCALL"
+        );
+        return D3DERR_INVALIDCALL;
+    }
+    // Two readbacks into one memory through two Metal buffers are not ordered
+    // against each other, so an earlier one settles first.
+    dst_surf.settle_readback();
     let Some(dst_desc) = dst_surf.system_memory_blit_dst() else {
         warn_readback_rejected("GetRenderTargetData", ReadbackReject::NotSystemMemory);
         return D3DERR_INVALIDCALL;
@@ -9198,32 +9260,32 @@ extern "system" fn device_get_render_target_data(
     // texture level, whose handle lives encoder-side, or not a render target
     // at all.
     let src_handle = src.metal_color_handle();
-    let hr = if src_handle.is_null() {
-        readback_from_texture_rt(&obj, &src, &dst_desc)
-    } else {
-        if map_d3d_format(src.standalone_format()).is_none() {
-            warn_readback_rejected("GetRenderTargetData", ReadbackReject::FormatMismatch);
-            return D3DERR_INVALIDCALL;
-        }
-        let source = ReadbackSource {
-            width: src.standalone_width(),
-            height: src.standalone_height(),
-            format: src.standalone_format(),
-        };
-        if reject_readback("GetRenderTargetData", &source, &dst_desc).is_some() {
-            return D3DERR_INVALIDCALL;
-        }
-        blit_texture_to_systemmem(
-            obj.inner(),
-            &SystemMemReadback::for_readback(
-                src_handle,
-                // A standalone colour surface is one image: mip 0, slice 0.
-                (0, 0),
-                (source.width, source.height),
-                &dst_desc,
-            ),
-        )
+    if src_handle.is_null() {
+        return readback_from_texture_rt(&obj, &src, &dst_desc, &dst_surf);
+    }
+    if map_d3d_format(src.standalone_format()).is_none() {
+        warn_readback_rejected("GetRenderTargetData", ReadbackReject::FormatMismatch);
+        return D3DERR_INVALIDCALL;
+    }
+    let source = ReadbackSource {
+        width: src.standalone_width(),
+        height: src.standalone_height(),
+        format: src.standalone_format(),
     };
+    if reject_readback("GetRenderTargetData", &source, &dst_desc).is_some() {
+        return D3DERR_INVALIDCALL;
+    }
+    // A standalone colour surface is one image: mip 0, slice 0.
+    let read = SystemMemReadback::for_readback(
+        src_handle,
+        (0, 0),
+        (source.width, source.height),
+        &dst_desc,
+    );
+    if dst_surf.takes_queued_readback() {
+        return queue_readback(obj.inner(), &read, TextureId::from_raw(0), &dst_surf);
+    }
+    let hr = blit_texture_to_systemmem(obj.inner(), &read);
     if hr == D3D_OK {
         dst_surf.note_system_memory_written();
     }
@@ -9234,14 +9296,17 @@ extern "system" fn device_get_render_target_data(
 ///
 /// D3D9 accepts one and returns its content; a non-render-target texture
 /// source stays `INVALIDCALL`. Its Metal handle lives on the encoder thread
-/// keyed by texture id, so one op resolves it *and* notes it read-back before
-/// the flush finalizes the frame (the store optimiser would otherwise discard
-/// a colour store nothing sampled in-frame), then hands it back through an
-/// atomic slot.
+/// keyed by texture id, so the encoder resolves it. A standalone system-memory
+/// destination takes the copy queued in the frame, resolved in frame order
+/// ([`queue_readback`]). Any other destination is read synchronously: one op
+/// resolves the handle *and* notes it read-back before the flush finalizes the
+/// frame (the store optimiser would otherwise discard a colour store nothing
+/// sampled in-frame), then hands it back through an atomic slot.
 fn readback_from_texture_rt(
     dev: &Direct3DDevice9,
     src: &Direct3DSurface9,
     dst: &SystemMemoryDst,
+    dst_surf: &Direct3DSurface9,
 ) -> i32 {
     let parent = src.parent_texture();
     if parent.is_null() {
@@ -9296,6 +9361,20 @@ fn readback_from_texture_rt(
     let parent_inner = unsafe { (*parent).inner_mut() };
     crate::texture::flush_dirty_mips(parent_inner, dev.inner());
     parent_inner.note_gpu_use();
+    if dst_surf.takes_queued_readback() {
+        // The encoder resolves the texture's handle itself, in frame order.
+        return queue_readback(
+            dev.inner(),
+            &SystemMemReadback::for_readback(
+                MetalHandle::NULL,
+                (metal_level, slice),
+                full_extent,
+                dst,
+            ),
+            texture_id,
+            dst_surf,
+        );
+    }
     let slot = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     let slot_op = std::sync::Arc::clone(&slot).into();
     dev.inner().push_control(crate::device::ReadColorHandleOp {
@@ -9311,7 +9390,7 @@ fn readback_from_texture_rt(
             "GetRenderTargetData: texture-RT handle unresolved → INVALIDCALL");
         return D3DERR_INVALIDCALL;
     }
-    blit_handle_to_systemmem(
+    let hr = blit_handle_to_systemmem(
         dev.inner(),
         &SystemMemReadback::for_readback(
             // SAFETY: `h` is non-zero (checked above) and a live retained
@@ -9321,7 +9400,11 @@ fn readback_from_texture_rt(
             full_extent,
             dst,
         ),
-    )
+    );
+    if hr == D3D_OK {
+        dst_surf.note_system_memory_written();
+    }
+    hr
 }
 
 extern "system" fn device_get_front_buffer_data(
@@ -9345,14 +9428,25 @@ extern "system" fn device_get_front_buffer_data(
     let Some(dst_surf) = (unsafe { InPtr::<Direct3DSurface9>::opt(dst_surface) }) else {
         return D3DERR_INVALIDCALL;
     };
+    // A surface of another device is refused: this call holds only this
+    // device's lock, and the settle would drive the surface's own device.
+    if dst_surf.device_inner() != obj.inner_ptr() {
+        mtld3d_shared::log_once_warn!(target: LOG_TARGET,
+            "reject GetFrontBufferData: destination owned by a different device → INVALIDCALL");
+        return D3DERR_INVALIDCALL;
+    }
+    // The settle borrows the surface's device; done before this borrows one.
+    dst_surf.settle_readback();
     obj.inner().read_front_buffer(&dst_surf)
 }
 
 /// Flush pending GPU work, then blit a Metal color texture into system memory.
 ///
-/// Shared by `GetRenderTargetData` / `GetFrontBufferData`; mirrors the
-/// per-`LockRect` backbuffer readback in `surface.rs`. The destination has
-/// already been checked against the source by `reject_readback`.
+/// `GetFrontBufferData`, and a `GetRenderTargetData` into a destination that
+/// does not take a queued copy (a texture level's staging), which
+/// [`queue_readback`] does not cover; mirrors the per-`LockRect` backbuffer
+/// readback in `surface.rs`. The destination has already been checked against
+/// the source by `reject_readback`.
 fn blit_texture_to_systemmem(device_inner: &mut DeviceInner, read: &SystemMemReadback) -> i32 {
     let src = read.tex_handle;
     // This blit reads the RT right after the flush. Mark it read-back BEFORE
@@ -9365,10 +9459,52 @@ fn blit_texture_to_systemmem(device_inner: &mut DeviceInner, read: &SystemMemRea
     blit_handle_to_systemmem(device_inner, read)
 }
 
-/// Parameters for one synchronous read of a Metal texture into system memory.
+/// Queue `read` into `dst`'s memory in frame order, without waiting: a `GetRenderTargetData`.
 ///
-/// The read starts at the texture's origin and covers `width` x `height` of mip
-/// `level` in array slice `slice`, so the extent belongs to that mip.
+/// D3D9 promises the pixels when the surface is next read, not when
+/// `GetRenderTargetData` returns. The copy rides the frame being recorded, in
+/// the ordered blit stream after the current pass, and runs when the frame is
+/// submitted; the destination keeps the seq of that frame and settles at its
+/// next read (`SurfaceInner::settle_readback`), so a game that locks last
+/// frame's copy while this one is made never waits. `read.tex_handle` names
+/// the source, or the texture `texture_id` names when it is NULL, which the
+/// encoder resolves itself.
+fn queue_readback(
+    device_inner: &mut DeviceInner,
+    read: &SystemMemReadback,
+    texture_id: TextureId,
+    dst: &Direct3DSurface9,
+) -> i32 {
+    // A failed device answers with its error, as the synchronous path's flush
+    // does, rather than queue a copy nothing will run.
+    if let Err(hr) = device_inner.encoder_status() {
+        return hr;
+    }
+    let outcome = Arc::new(AtomicU32::new(0));
+    device_inner.push_control(ReadColorToMemoryOp {
+        done: Arc::clone(&outcome).into(),
+        color_handle: read.tex_handle.raw(),
+        texture_id,
+        level: read.level,
+        slice: read.slice,
+        width: read.width,
+        height: read.height,
+        bytes_per_row: read.bytes_per_row,
+        logical_width: read.full_width,
+        logical_height: read.full_height,
+        dst_ptr: read.dst_ptr,
+        dst_len: read.dst_len,
+    });
+    dst.queue_readback(device_inner.current_seq(), outcome);
+    D3D_OK
+}
+
+/// Parameters for one read of a Metal texture into system memory.
+///
+/// Read synchronously by [`blit_handle_to_systemmem`], or queued in frame order
+/// by [`queue_readback`]. The read starts at the texture's origin and covers
+/// `width` x `height` of mip `level` in array slice `slice`, so the extent
+/// belongs to that mip.
 /// `full_width` / `full_height` are the texture's own logical extent instead,
 /// which is what the source is measured against on the way out.
 pub struct SystemMemReadback {

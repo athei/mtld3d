@@ -470,3 +470,8 @@ is in [`CONFORMANCE.md`](../unix/conformance/CONFORMANCE.md#kept-divergences).
   texture, so a write to one index shows in all of them, and a
   `StretchRect` that stretches between two indices is refused where D3D9
   copies it. No knob.
+- `GetRenderTargetData` into a standalone system-memory surface answers
+  `D3D_OK` when the queued copy later fails (a source the encoder cannot
+  resolve, a destination it cannot wrap, a refused resolve or geometry, or a
+  failed submission), and the surface keeps what it held, where the
+  synchronous copy it replaced answered `D3DERR_INVALIDCALL`. No knob.
