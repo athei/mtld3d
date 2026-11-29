@@ -18,10 +18,10 @@ use mtld3d_tests::{
 };
 use mtld3d_types::{
     D3D_OK, D3DCREATE_HARDWARE_VERTEXPROCESSING, D3DCREATE_MULTITHREADED, D3DFMT_A8R8G8B8,
-    D3DFMT_R5G6B5, D3DFMT_X8R8G8B8, D3DLOCK_READONLY, D3DMULTISAMPLE_4_SAMPLES, D3DPOOL_DEFAULT,
-    D3DPOOL_SYSTEMMEM, D3DPRESENT_INTERVAL_IMMEDIATE, D3DPRESENT_PARAMETERS,
-    D3DPRESENTFLAG_LOCKABLE_BACKBUFFER, D3DSWAPEFFECT_COPY, D3DTEXF_NONE, D3DUSAGE_RENDERTARGET,
-    E_NOINTERFACE, Guid, IDirect3D9Vtbl,
+    D3DFMT_R5G6B5, D3DFMT_X8R8G8B8, D3DLOCK_READONLY, D3DMULTISAMPLE_4_SAMPLES,
+    D3DMULTISAMPLE_NONE, D3DPOOL_DEFAULT, D3DPOOL_SYSTEMMEM, D3DPRESENT_INTERVAL_IMMEDIATE,
+    D3DPRESENT_PARAMETERS, D3DPRESENTFLAG_LOCKABLE_BACKBUFFER, D3DSWAPEFFECT_COPY, D3DTEXF_NONE,
+    D3DUSAGE_RENDERTARGET, E_NOINTERFACE, Guid, IDirect3D9Vtbl,
 };
 
 use super::{
@@ -429,7 +429,28 @@ fn a_multisampled_back_buffer_resolves_at_its_own_size() {
 /// viewport: the rest still holds the scene.
 #[test]
 fn another_chains_present_keeps_the_device_back_buffer() {
-    let h = Harness::new();
+    another_chains_present_keeps_a_back_buffer_of(D3DMULTISAMPLE_NONE);
+}
+
+/// The same with a multisampled back buffer, whose samples the chain's `Present` keeps.
+///
+/// The frame that presents the chain resolves the back buffer and has to store
+/// its samples too, since the next frame loads them: only a `Present` that
+/// shows the back buffer itself may drop them.
+#[test]
+fn another_chains_present_keeps_the_device_back_buffers_samples() {
+    another_chains_present_keeps_a_back_buffer_of(D3DMULTISAMPLE_4_SAMPLES);
+}
+
+/// Scene, copy into an additional chain, its `Present`, a partial draw, and the read outside it.
+///
+/// The back buffer is read through a resolve into a single-sampled target,
+/// as D3D9 requires of a multisampled one, at every multisample type.
+fn another_chains_present_keeps_a_back_buffer_of(multi_sample_type: u32) {
+    let h = Harness::create(&HarnessConfig {
+        multi_sample_type,
+        ..HarnessConfig::default()
+    });
     let chain = h.additional_swapchain();
     let chain_buffer = chain.back_buffer();
     let back_buffer = h.back_buffer(0);
@@ -441,12 +462,23 @@ fn another_chains_present_keeps_the_device_back_buffer() {
     );
     assert_eq!(chain.present(), D3D_OK, "Present through the chain");
     let (width, height) = draw_left_half_of_the_back_buffer(&h, RED, GREEN);
+    let resolved = h.create_render_target(width, height, D3DFMT_X8R8G8B8);
+    assert_eq!(
+        h.stretch_rect(&back_buffer, &resolved, D3DTEXF_NONE),
+        D3D_OK,
+        "resolve the back buffer"
+    );
+    assert_eq!(h.set_render_target(0, &resolved), D3D_OK);
     assert_eq!(
         h.read_pixel(width * 3 / 4, height / 2),
         BLUE,
-        "the half no draw reached holds the scene"
+        "the half no draw reached holds the scene (type {multi_sample_type})"
     );
-    assert_eq!(h.read_pixel(width / 4, height / 2), GREEN, "the drawn half");
+    assert_eq!(
+        h.read_pixel(width / 4, height / 2),
+        GREEN,
+        "the drawn half (type {multi_sample_type})"
+    );
 }
 
 /// A back buffer that outlives its chain and its device retires its texture on the way out.
