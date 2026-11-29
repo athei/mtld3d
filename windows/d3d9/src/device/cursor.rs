@@ -900,7 +900,6 @@ pub extern "system" fn device_set_cursor_properties(
     let Some(obj) = (unsafe { InPtr::<Direct3DDevice9>::opt(this) }) else {
         return D3DERR_INVALIDCALL;
     };
-    let dev = obj.inner();
 
     // SAFETY: `cursor_bitmap` is a valid SurfaceHead via the D3D9 ABI;
     // its `vtbl` field is a non-null pointer to a static vtable.
@@ -936,7 +935,7 @@ pub extern "system" fn device_set_cursor_properties(
     if !layout.valid(
         desc.format,
         (mode.width, mode.height),
-        dev.cursor_mut().scale(),
+        obj.inner().cursor_mut().scale(),
     ) {
         warn!(
             target: LOG_TARGET,
@@ -975,18 +974,22 @@ pub extern "system" fn device_set_cursor_properties(
         return D3DERR_INVALIDCALL;
     };
     let src = locked.bits as *const u8;
-    let cur = dev.cursor_mut();
+    // No device borrow is held across the bitmap's lock or unlock: locking
+    // settles a readback queued into the bitmap, and unlocking a texture
+    // level can publish its write, and each takes the device itself.
     // SAFETY: `src` is the surface `LockRect` locked above, whose extent
     // `layout` holds, and `row_pitch` checked `pitch` against it; the lock
     // holds until the unlock below.
-    let selected = unsafe { cur.select_bitmap(&layout, src, pitch) };
+    let selected = unsafe { obj.inner().cursor_mut().select_bitmap(&layout, src, pitch) };
     // SAFETY: calling the just-loaded `unlock_rect` thunk through
     // `surf_vtbl`; paired with the `lock_rect` call above.
     unsafe { (surf_vtbl.unlock_rect)(cursor_bitmap) };
     let Some(selected) = selected else {
         return D3DERR_INVALIDCALL;
     };
-    cur.realize_bitmap(&selected, &layout, &desc);
+    obj.inner()
+        .cursor_mut()
+        .realize_bitmap(&selected, &layout, &desc);
     D3D_OK
 }
 

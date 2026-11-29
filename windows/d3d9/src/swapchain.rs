@@ -427,13 +427,25 @@ extern "system" fn swapchain_get_front_buffer_data(this: *mut c_void, surface: *
             "reject swapchain GetFrontBufferData: null destination → INVALIDCALL");
         return D3DERR_INVALIDCALL;
     };
-    // SAFETY: a referenced implicit swapchain pins its owning device. The API
-    // lock above serializes access; an unset owner is rejected below.
-    let Some(dev) = (unsafe { obj.inner().device_inner.as_mut() }) else {
+    let owner = obj.inner().device_inner;
+    if owner.is_null() {
         mtld3d_shared::log_once_warn!(target: LOG_TARGET,
             "reject swapchain GetFrontBufferData: no owning device → INVALIDCALL");
         return D3DERR_INVALIDCALL;
-    };
+    }
+    // A surface of another device is refused: this call holds only this
+    // swap chain's device lock, and the settle would drive the surface's own
+    // device.
+    if dst.device_inner() != owner {
+        mtld3d_shared::log_once_warn!(target: LOG_TARGET,
+            "reject swapchain GetFrontBufferData: destination owned by a different device → INVALIDCALL");
+        return D3DERR_INVALIDCALL;
+    }
+    // The settle borrows the surface's device; done before this borrows one.
+    dst.settle_readback();
+    // SAFETY: a referenced implicit swapchain pins its owning device, checked
+    // non-null above. The API lock above serializes access.
+    let dev = unsafe { &mut *owner };
     dev.read_front_buffer(&dst)
 }
 
