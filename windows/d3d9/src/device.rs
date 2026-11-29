@@ -1644,6 +1644,19 @@ impl DeviceInner {
         self.current_seq
     }
 
+    /// Whether anything has been recorded into the recording frame since the last swap.
+    ///
+    /// The bindings the swap itself re-asserts do not count: `stamp_and_swap`
+    /// marks the recorder after them. A frame that no swap installed (a
+    /// reseeded or discarded one) carries no mark and answers `true`, which
+    /// keeps an EVENT END on the recording frame.
+    pub const fn recorded_since_swap(&self) -> bool {
+        match &self.current_frame.recorder {
+            Some(recorder) => recorder.recorded_since_mark(),
+            None => true,
+        }
+    }
+
     /// Push a VB/IB backing into the retention pipeline.
     ///
     /// Called from `vb_lock` / `ib_lock` rename paths and from VB/IB release
@@ -1870,6 +1883,12 @@ impl DeviceInner {
         // snapshot section on the first draw of the new frame.
         self.snapshot_dirty = SnapshotDirty::all();
         self.reassert_saved_bindings();
+        // Marked after the re-assert: the re-asserted bindings repeat state
+        // the application set before the swap, so only what is recorded from
+        // here on keeps an EVENT END on this frame.
+        if let Some(recorder) = &mut self.current_frame.recorder {
+            recorder.mark();
+        }
         (frame, this_seq)
     }
 

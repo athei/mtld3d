@@ -56,6 +56,8 @@ pub struct FrameRecorder {
     replies_bool: Vec<ReplyBool>,
     error: Option<WireError>,
     count: usize,
+    /// The capture count [`Self::mark`] took, `None` until then and after [`Self::reset`].
+    mark: Option<usize>,
     registrations: Vec<u64>,
     rejected_ops: Vec<Op>,
 }
@@ -93,6 +95,7 @@ impl FrameRecorder {
             replies_bool: Vec::new(),
             error: None,
             count: 0,
+            mark: None,
             registrations: Vec::new(),
             rejected_ops: Vec::new(),
         }
@@ -364,11 +367,30 @@ impl FrameRecorder {
         self.replies_bool.clear();
         self.error = None;
         self.count = 0;
+        self.mark = None;
     }
 
     #[must_use]
     pub const fn len(&self) -> usize {
         self.count
+    }
+
+    /// Take the capture count, so [`Self::recorded_since_mark`] tells later captures apart.
+    pub const fn mark(&mut self) {
+        self.mark = Some(self.count);
+    }
+
+    /// Whether anything was captured after the last [`Self::mark`].
+    ///
+    /// A recorder never marked, or reset since, answers `true`: only a mark
+    /// can say that nothing was captured, so an unknown answer is the one
+    /// that never claims less than was recorded.
+    #[must_use]
+    pub const fn recorded_since_mark(&self) -> bool {
+        match self.mark {
+            Some(mark) => mark != self.count,
+            None => true,
+        }
     }
 
     #[must_use]
