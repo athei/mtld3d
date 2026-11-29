@@ -1553,3 +1553,96 @@ fn publish_counts_commands_appended_through_the_arena_slot() {
     assert_eq!(borrow::<IdRecord>(second.payload).unwrap().id, 41);
     assert!(cursor.is_complete());
 }
+
+/// Record one vertex-shader constant row, a capture with no owners.
+fn record_constant_row(recorder: &mut FrameRecorder, scratch: &mut ScratchArena) {
+    recorder
+        .record_constant_bytes(scratch, EncoderOpcode::SetVsConstRange, 0, 1, &[0; 16])
+        .expect("one constant row records");
+}
+
+/// A mark taken after captures reads as nothing recorded since, until the next capture.
+#[test]
+fn a_mark_after_captures_reads_as_nothing_recorded_since() {
+    let mut recorder = FrameRecorder::new();
+    let mut scratch = ScratchArena::new();
+    record_constant_row(&mut recorder, &mut scratch);
+    record_constant_row(&mut recorder, &mut scratch);
+    recorder.mark();
+    assert!(
+        !recorder.recorded_since_mark(),
+        "the captures before the mark do not count"
+    );
+    assert_eq!(recorder.len(), 2, "a mark records nothing");
+}
+
+/// Every kind of capture after the mark reads as recorded.
+///
+/// A constant row, a metadata record and a typed control each raise the
+/// count the mark compares against.
+#[test]
+fn any_capture_after_the_mark_reads_as_recorded() {
+    let mut scratch = ScratchArena::new();
+
+    let mut recorder = FrameRecorder::new();
+    recorder.mark();
+    record_constant_row(&mut recorder, &mut scratch);
+    assert!(recorder.recorded_since_mark(), "a constant row");
+
+    let mut recorder = FrameRecorder::new();
+    recorder.mark();
+    recorder.capture_buffer_warmup(
+        &mut scratch,
+        crate::encoder_data::VbibWarmupEntry {
+            buffer_id: BufferId::new_unique(),
+            backing_ptr: 0x1000,
+            backing_len: 16,
+            backing_generation: 1,
+            map_mode: crate::buffer_rename::BufferMapMode::Direct,
+        },
+    );
+    assert!(recorder.recorded_since_mark(), "a metadata record");
+
+    let mut recorder = FrameRecorder::new();
+    recorder.mark();
+    let query = VisibilityQueryCore::new();
+    recorder
+        .record_typed(
+            &mut scratch,
+            BeginVisibilityOp {
+                generation: 1,
+                c: query,
+            },
+        )
+        .expect("a control records");
+    assert!(recorder.recorded_since_mark(), "a typed control");
+}
+
+/// `reset` drops the mark with the captures it counted.
+///
+/// The mark is taken on the empty recorder, so a mark that survived the reset
+/// would match the reset count of zero and read as nothing recorded.
+#[test]
+fn reset_clears_the_mark() {
+    let mut recorder = FrameRecorder::new();
+    let mut scratch = ScratchArena::new();
+    recorder.mark();
+    record_constant_row(&mut recorder, &mut scratch);
+    recorder.reset();
+    assert_eq!(recorder.len(), 0, "the reset count");
+    assert!(
+        recorder.recorded_since_mark(),
+        "a reset recorder holds no mark"
+    );
+}
+
+/// A recorder never marked reads as recorded, whatever it holds.
+#[test]
+fn an_unmarked_recorder_reads_as_recorded() {
+    let recorder = FrameRecorder::new();
+    assert!(recorder.recorded_since_mark(), "empty and unmarked");
+    let mut recorder = FrameRecorder::new();
+    let mut scratch = ScratchArena::new();
+    record_constant_row(&mut recorder, &mut scratch);
+    assert!(recorder.recorded_since_mark(), "captures and no mark");
+}
