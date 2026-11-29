@@ -4021,9 +4021,12 @@ impl DeviceInner {
     ///
     /// The format is the one the surface is attached with: a level of a depth
     /// texture (`INTZ`, a `D24S8` texture) carries its parent texture's format,
-    /// so its stencil plane is cleared like a standalone surface's. The draw
-    /// snapshot's `RT_DS` section sets from this whether the pipeline declares
-    /// a stencil attachment, so `Clear` and the draws agree on the plane.
+    /// so its stencil plane is cleared like a standalone surface's. Three
+    /// readers share this answer: `Clear`, the draw snapshot's `RT_DS`
+    /// section, which sets from it whether the pipeline declares a stencil
+    /// attachment, and `SetDepthStencilSurface`, which hands it to the
+    /// encoder's depth bind. So the clear, the draws and the encoder agree on
+    /// the plane.
     pub fn depth_stencil_has_stencil(&self) -> bool {
         if !self.depth_stencil_bound() {
             return false;
@@ -11335,19 +11338,13 @@ extern "system" fn device_set_depth_stencil_surface(
     };
     // Whether the bound depth attachment is a combined depth+stencil format
     // (D24S8 etc. → the combined Metal texture), so the clear-quad / draw
-    // pipelines declare matching depth/stencil attachment formats. It is the
-    // answer `depth_stencil_has_stencil` gives for this surface, which `Clear`
-    // and the draw snapshot read: `depth_attachment_format` resolves a
-    // texture-backed (sampleable) depth surface to its parent texture's
-    // format, since a D24S8 shadow map binds a combined-stencil Metal texture
-    // just like a standalone D24S8 surface does.
-    let depth_has_stencil = if surf.is_null() {
-        false
-    } else {
-        // SAFETY: `surf` is non-null (checked) and a live `Direct3DSurface9`
-        // (already deref'd above to build the binding).
-        depth_format_has_stencil(unsafe { (*surf).depth_attachment_format() })
-    };
+    // pipelines declare matching depth/stencil attachment formats. The slot and
+    // the unbound flag are already updated above, so the helper `Clear` and
+    // the draw snapshot read answers for this surface: false for a null one,
+    // and for a texture-backed (sampleable) one its parent texture's format,
+    // since a D24S8 shadow map binds a combined-stencil Metal texture just
+    // like a standalone D24S8 surface does.
+    let depth_has_stencil = dev.depth_stencil_has_stencil();
     // Remember the binding so a mid-frame readback flush can re-assert it (the
     // encoder's pass state re-attaches the implicit auto-depth each frame; a
     // D3D9 depth bind — including an explicit unbind — outlives an internal
