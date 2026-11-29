@@ -790,8 +790,17 @@ const FLUSH_WAIT_LOG_FILTER: &str = "warn,mtld3d::unix::command=debug,mtld3d::un
 /// its release.
 const FLUSH_WAIT_FRAMES: usize = 4;
 
-/// How long the child's log has to stay unchanged before the counts are compared.
-const FLUSH_WAIT_QUIET: std::time::Duration = std::time::Duration::from_secs(1);
+/// How long a workload child's log has to stay unchanged before its retired buffers are counted.
+const RETIRE_LOG_QUIET: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The name the workload child of `an_event_end_right_after_present_submits_nothing` runs under.
+const END_AFTER_PRESENT_CHILD_NAME: &str = "event-end-after-present.exe";
+
+/// The log filter of that child: retired frame command buffers.
+const END_AFTER_PRESENT_LOG_FILTER: &str = "warn,mtld3d::unix::command=debug";
+
+/// The frames each device of that child submits: two Presents and the flush of its release.
+const END_AFTER_PRESENT_FRAMES: usize = 3;
 
 #[test]
 fn a_flush_wait_on_a_sent_end_submits_nothing_more() {
@@ -890,13 +899,83 @@ fn flush_wait_workload() {
     drop(reader);
     drop(control);
 
-    // A device's last retire lines can land after it is gone, so the counts
-    // are compared once both queues have retired the frames each device
-    // submits and a quiet second has passed with no further line.
+    let counts = settled_frame_buffer_counts(FLUSH_WAIT_FRAMES);
+    assert_eq!(
+        counts[0], counts[1],
+        "both devices retire as many frame command buffers: the read of a sent END \
+         submits nothing"
+    );
+}
+
+#[test]
+fn an_event_end_right_after_present_submits_nothing() {
+    if running_as(END_AFTER_PRESENT_CHILD_NAME) {
+        end_after_present_workload();
+        return;
+    }
+    // The submissions are counted from the frame command buffers the log
+    // records, so the workload runs alone in a log directory of its own.
+    run_in_private_log_child(
+        END_AFTER_PRESENT_CHILD_NAME,
+        "query::an_event_end_right_after_present_submits_nothing",
+        END_AFTER_PRESENT_LOG_FILTER,
+    );
+}
+
+/// Run the same frames on two devices; only one polls an EVENT END issued right after `Present`.
+///
+/// With nothing recorded between the `Present` and the END, every command
+/// before the END rode the presented frame or an earlier one, so polling the
+/// END to completion waits for the presented frame and submits nothing: both
+/// devices retire the same number of frame command buffers. An END fenced on
+/// the empty frame being recorded would have its first poll submit that frame,
+/// one more frame command buffer on the polling device.
+fn end_after_present_workload() {
+    let poller = Harness::with_config("query.eventImmediate=false");
+    let control = Harness::with_config("query.eventImmediate=false");
+    for (h, polls) in [(&poller, true), (&control, false)] {
+        let fence = h
+            .create_query(D3DQUERYTYPE_EVENT)
+            .expect("EVENT query is supported");
+        arm_for_counting_draws(h);
+        for frame in 0..2 {
+            assert!(h.pump(), "WM_QUIT");
+            assert_eq!(h.begin_scene(), 0);
+            assert_eq!(h.clear_target(0xFF00_0000), 0);
+            draw_full_frame(h, "the frame's draw");
+            assert_eq!(h.end_scene(), 0);
+            assert_eq!(h.present(), 0);
+            if polls && frame == 0 {
+                assert_eq!(
+                    fence.issue(D3DISSUE_END),
+                    0,
+                    "Issue(END) right after Present"
+                );
+                wait_for_event(&fence, D3DGETDATA_FLUSH);
+            }
+        }
+    }
+    drop(poller);
+    drop(control);
+
+    let counts = settled_frame_buffer_counts(END_AFTER_PRESENT_FRAMES);
+    assert_eq!(
+        counts[0], counts[1],
+        "both devices retire as many frame command buffers: polling an END issued right \
+         after Present submits nothing"
+    );
+}
+
+/// The frame command buffers each of a workload child's two devices retired, once settled.
+///
+/// A device's last retire lines can land after it is gone, so the counts are
+/// read once both queues have retired at least `frames` frame command buffers
+/// and [`RETIRE_LOG_QUIET`] has passed with no further line.
+fn settled_frame_buffer_counts(frames: usize) -> Vec<usize> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     let mut last: Vec<usize> = Vec::new();
     let mut since = std::time::Instant::now();
-    let counts = loop {
+    loop {
         let counts: Vec<usize> = retired_frame_buffers()
             .values()
             .map(BTreeSet::len)
@@ -905,21 +984,16 @@ fn flush_wait_workload() {
             last.clone_from(&counts);
             since = std::time::Instant::now();
         }
-        let complete = counts.len() == 2 && counts.iter().all(|&n| n >= FLUSH_WAIT_FRAMES);
-        if complete && since.elapsed() >= FLUSH_WAIT_QUIET {
-            break counts;
+        let complete = counts.len() == 2 && counts.iter().all(|&n| n >= frames);
+        if complete && since.elapsed() >= RETIRE_LOG_QUIET {
+            return counts;
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "both devices retire at least {FLUSH_WAIT_FRAMES} frame command buffers: {counts:?}"
+            "both devices retire at least {frames} frame command buffers: {counts:?}"
         );
         std::thread::sleep(std::time::Duration::from_millis(20));
-    };
-    assert_eq!(
-        counts[0], counts[1],
-        "both devices retire as many frame command buffers: the read of a sent END \
-         submits nothing"
-    );
+    }
 }
 
 /// The frame command buffers this process's log saw retire, as sequence numbers per queue.
