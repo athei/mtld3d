@@ -3992,6 +3992,11 @@ impl DeviceInner {
     /// D3D9 silently ignores `D3DCLEAR_STENCIL` against a depth-only format
     /// (D16 / D24X8 / D32) rather than failing the call, so `Clear` masks the
     /// flag off instead of rejecting it.
+    ///
+    /// The format is the one the surface is attached with, the same one the
+    /// draw snapshot derives the pass's stencil plane from: a level of a depth
+    /// texture (`INTZ`, a `D24S8` texture) carries its parent texture's format,
+    /// so its stencil plane is cleared like a standalone surface's.
     pub fn depth_stencil_has_stencil(&self) -> bool {
         if !self.depth_stencil_bound() {
             return false;
@@ -4001,7 +4006,7 @@ impl DeviceInner {
             return depth_format_has_stencil(self.depth_stencil_format);
         }
         // SAFETY: non-null check passed; the bound-RT refcount holds it live.
-        depth_format_has_stencil(unsafe { (*bound).standalone_format() })
+        depth_format_has_stencil(unsafe { (*bound).depth_attachment_format() })
     }
 
     /// The device's default depth-stencil format (`D3DFMT_*`), or `0` when none.
