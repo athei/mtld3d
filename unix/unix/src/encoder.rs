@@ -10240,10 +10240,12 @@ fn finalize_submit(
     // Before any pass rule removes or merges a pass: the recorded
     // bind-to-pass indices name the passes as they were built.
     enc.note_frame_reads();
-    // Another swap chain's `Present` shows its own texture and leaves the back
-    // buffer as this frame drew it; the pass state adds whether the frame
-    // started the back buffer undefined.
-    let presents_backbuffer = !no_present && frame.present_texture() == frame.backbuffer_handle();
+    // The pass state adds whether the frame started the back buffer undefined.
+    let presents_backbuffer = mtld3d_core::passes::presents_back_buffer(
+        no_present,
+        frame.present_texture(),
+        frame.backbuffer_handle(),
+    );
     apply_pass_rules(enc, no_present, presents_backbuffer);
     #[cfg(debug_assertions)]
     enc.pass_state

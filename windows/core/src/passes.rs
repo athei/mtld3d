@@ -1570,6 +1570,22 @@ impl BackbufferContents {
     }
 }
 
+/// Whether a submission presents the back buffer itself.
+///
+/// A mid-frame flush (`no_present`) presents nothing. A presenting frame
+/// shows `present_texture`, where null names the back buffer; another swap
+/// chain's `Present` names that chain's own texture and leaves the back buffer
+/// as the frame drew it. Only a frame that presents the back buffer may drop
+/// its multisampled samples ([`PassState::finalize_store_actions`]).
+#[must_use]
+pub fn presents_back_buffer(
+    no_present: bool,
+    present_texture: MetalHandle<MTLTextureKind>,
+    backbuffer: MetalHandle<MTLTextureKind>,
+) -> bool {
+    !no_present && (present_texture.is_null() || present_texture == backbuffer)
+}
+
 /// The per-frame inputs `PassState::reset_frame` seeds a new frame from.
 ///
 /// A parameter struct rather than a long argument list: the frame's

@@ -9167,6 +9167,29 @@ fn a_presented_multisampled_back_buffer_resolves_without_storing_its_samples() {
 }
 
 #[test]
+fn only_a_present_of_the_back_buffer_presents_the_back_buffer() {
+    let other = tex(0x3500);
+    assert!(
+        presents_back_buffer(false, backbuffer(), backbuffer()),
+        "the implicit chain's Present names the back buffer"
+    );
+    assert!(
+        presents_back_buffer(false, MetalHandle::NULL, backbuffer()),
+        "a null present target is the back buffer"
+    );
+    assert!(
+        !presents_back_buffer(false, other, backbuffer()),
+        "another chain's Present shows its own texture"
+    );
+    for target in [backbuffer(), MetalHandle::NULL, other] {
+        assert!(
+            !presents_back_buffer(true, target, backbuffer()),
+            "a mid-frame flush presents nothing"
+        );
+    }
+}
+
+#[test]
 fn another_swap_chains_present_keeps_the_back_buffers_samples() {
     // A frame that ends in another swap chain's `Present` shows that chain's
     // texture, and the next frame starts with the back buffer as this one
