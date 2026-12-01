@@ -1,4 +1,13 @@
-use std::{ffi::c_char, io::Write as _, sync::Arc};
+//! The open of shared storage, over the port its creator made.
+//!
+//! The tests hand `open_port` a send right to the port `createMachPort`
+//! returns and register no name, since the bootstrap server keeps a
+//! registration, and the storage behind it, after the process that made it
+//! exits. The name path is covered here only where it refuses: an unknown or
+//! unterminated name. A look-up that finds a registered name is covered by the
+//! end-to-end tests, where the creating runtime registers the texture.
+
+use std::sync::Arc;
 
 use mtld3d_core::format::map_d3d_format;
 use mtld3d_shared::{
@@ -19,21 +28,21 @@ use objc2_metal::{
 };
 
 use super::*;
-use crate::mach::SendRight;
 
-const WIDTH: u32 = 320;
-const HEIGHT: u32 = 200;
+/// Width of the shared textures, whose 256-byte rows no linear texture finds too narrow.
+const WIDTH: u32 = 64;
+const HEIGHT: u32 = 32;
 
 /// `MACH_PORT_RIGHT_SEND` of `<mach/port.h>`.
 const MACH_PORT_RIGHT_SEND: libc::c_uint = 0;
 
 unsafe extern "C" {
-    /// Register `port` with the bootstrap server under `name`; libSystem exports it.
-    fn bootstrap_register2(
-        bootstrap: libc::mach_port_t,
-        name: *const c_char,
-        port: libc::mach_port_t,
-        flags: u64,
+    /// Add `delta` user references to one right of the port `name`.
+    fn mach_port_mod_refs(
+        task: libc::mach_port_t,
+        name: libc::mach_port_t,
+        right: libc::c_uint,
+        delta: libc::c_int,
     ) -> libc::kern_return_t;
     /// The user references this task holds of one right of the port `name`.
     fn mach_port_get_refs(
@@ -64,10 +73,9 @@ impl PublishedTextureHandle {
     );
 }
 
-/// What `publish` made: the texture, its service name and the send right it registered.
+/// What `publish` made: the texture and the send right to its port that its creator holds.
 struct Published {
     texture: Retained<ProtocolObject<dyn MTLTexture>>,
-    name: [u8; SHARED_TEXTURE_NAME_LEN],
     port: SendRight,
 }
 
@@ -84,26 +92,14 @@ fn test_record() -> (Retained<ProtocolObject<dyn MTLDevice>>, Arc<DeviceRecord>)
     )
 }
 
-/// Play the creating runtime's part: make a shared texture and register its port.
+/// Play the creating runtime's part: make a shared texture and the port that names it.
 ///
-/// The calls the Direct3D 11 runtime of the process makes for a shared
-/// texture, which this layer only opens. The service name carries the
-/// process id and `serial`, a number each test picks for itself, so no two
-/// tests and no two runs share one. The storage is `Private`, the one mode
-/// Metal shares: `newSharedTextureWithDescriptor:` answers nil for `Shared`
-/// and `Managed`, so no test can publish storage the open refuses for its mode.
-///
-/// Nothing removes the registration: the bootstrap server keeps it after
-/// this process exits, with the send right that keeps the texture's storage
-/// alive, until the user's session ends. The port's receive right is not
-/// this task's, so none dies with the process, and libSystem has no call that
-/// unregisters a name (registering `MACH_PORT_NULL` under it answers
-/// `BOOTSTRAP_NAME_IN_USE`).
-fn publish(
-    device: &ProtocolObject<dyn MTLDevice>,
-    serial: u32,
-    usage: MTLTextureUsage,
-) -> Published {
+/// The Metal calls the Direct3D 11 runtime of the process makes for a shared
+/// texture, which this layer only opens, short of registering the port. The
+/// storage is `Private`, the one mode Metal shares:
+/// `newSharedTextureWithDescriptor:` answers nil for `Shared` and `Managed`,
+/// so no test can publish storage the open refuses for its mode.
+fn publish(device: &ProtocolObject<dyn MTLDevice>, usage: MTLTextureUsage) -> Published {
     assert!(
         MachPortTextureHandle::class().responds_to(Sel::register(c"initWithMachPort:")),
         "this macOS's MTLSharedTextureHandle has no initWithMachPort:, so no shared texture opens"
@@ -137,39 +133,39 @@ fn publish(
     // SAFETY: `createMachPort` hands the caller one user reference of the
     // send right it returns.
     let port = unsafe { SendRight::adopt(port) }.expect("createMachPort made a port");
-    let mut name = [0; SHARED_TEXTURE_NAME_LEN];
-    let mut text = &mut name[..SHARED_TEXTURE_NAME_LEN - 1];
-    write!(text, "mtld3d-test-{:08x}-{serial:08x}", std::process::id())
-        .expect("the name fits its field");
-    let bootstrap = mach::bootstrap_port().expect("a bootstrap port");
-    // SAFETY: `name` is NUL-terminated within its field, and both ports are
-    // live send rights of this task.
-    let status =
-        unsafe { bootstrap_register2(bootstrap.name(), name.as_ptr().cast(), port.name(), 0) };
-    assert_eq!(status, libc::KERN_SUCCESS, "bootstrap_register2");
-    Published {
-        texture,
-        name,
-        port,
-    }
+    Published { texture, port }
 }
 
 /// A shared texture of the usage the encoder gives a render-target texture.
-fn publish_render_target(device: &ProtocolObject<dyn MTLDevice>, serial: u32) -> Published {
+fn publish_render_target(device: &ProtocolObject<dyn MTLDevice>) -> Published {
     publish(
         device,
-        serial,
         MTLTextureUsage::ShaderRead | MTLTextureUsage::RenderTarget,
     )
 }
 
-/// The open of a `width` by `HEIGHT` `A8R8G8B8` texture of `usage` from the port `name` names.
-fn request(
-    tex_id: u64,
-    width: u32,
-    usage: TextureUsage,
-    name: &[u8; SHARED_TEXTURE_NAME_LEN],
-) -> OpenSharedTextureParams {
+/// One more user reference of `port`, as a look-up of its registered name hands back.
+fn look_up_reference(port: &SendRight) -> SendRight {
+    // SAFETY: a Mach call on this task; `port` is a live send right of it.
+    let status =
+        unsafe { mach_port_mod_refs(mach::task_self(), port.name(), MACH_PORT_RIGHT_SEND, 1) };
+    assert_eq!(status, libc::KERN_SUCCESS, "mach_port_mod_refs");
+    // SAFETY: the call above added the user reference the right takes over.
+    unsafe { SendRight::adopt(port.name()) }.expect("a live port is not MACH_PORT_NULL")
+}
+
+/// Open `params` over a look-up's reference of `published`'s port, as `open_shared_texture` does.
+fn open(record: &DeviceRecord, params: &OpenSharedTextureParams, published: &Published) -> bool {
+    open_port(
+        record,
+        params,
+        look_up_reference(&published.port),
+        c"the published port",
+    )
+}
+
+/// The open of a `width` by `HEIGHT` `A8R8G8B8` texture of `usage`, with an empty name.
+fn request(tex_id: u64, width: u32, usage: TextureUsage) -> OpenSharedTextureParams {
     OpenSharedTextureParams {
         record_handle: DeviceRecordHandle::NULL,
         tex_id,
@@ -179,7 +175,7 @@ fn request(
         pixel_format: PixelFormat::Bgra8Unorm,
         usage,
         pad0: 0,
-        name: *name,
+        name: [0; SHARED_TEXTURE_NAME_LEN],
         pad1: [0; 2],
     }
 }
@@ -295,20 +291,20 @@ fn view(
     }
 }
 
-/// A texture another runtime published opens by its name as the same storage.
+/// A texture another runtime published opens over its port as the same storage.
 ///
-/// `publish` runs the Metal and bootstrap calls of the creating runtime,
-/// `open_shared_texture` what a D3D9 open of its handle runs, and what one
-/// queue clears through either texture the other queue reads through the
-/// other.
+/// `publish` runs the Metal calls of the creating runtime, `open_port` what a
+/// D3D9 open of its handle runs after the look-up, and what one queue clears
+/// through either texture the other queue reads through the other.
 #[test]
-fn a_published_texture_opens_by_name_as_the_same_storage() {
+fn a_published_texture_opens_over_its_port_as_the_same_storage() {
     let (device, record) = test_record();
-    let published = publish_render_target(&device, 0x70);
+    let published = publish_render_target(&device);
 
-    assert!(open_shared_texture(
+    assert!(open(
         &record,
-        &request(0x7001, WIDTH, TextureUsage::RENDER_TARGET, &published.name)
+        &request(0x7001, WIDTH, TextureUsage::RENDER_TARGET),
+        &published
     ));
     let opened = filed(&record, 0x7001).expect("the open files the texture");
     assert_eq!(record.shared_textures().live.load(Ordering::Relaxed), 1);
@@ -337,11 +333,12 @@ fn a_published_texture_opens_by_name_as_the_same_storage() {
 #[test]
 fn an_open_refuses_another_extent() {
     let (device, record) = test_record();
-    let published = publish_render_target(&device, 0x71);
+    let published = publish_render_target(&device);
 
-    assert!(!open_shared_texture(
+    assert!(!open(
         &record,
-        &request(0x7101, WIDTH * 2, TextureUsage::empty(), &published.name)
+        &request(0x7101, WIDTH * 2, TextureUsage::empty()),
+        &published
     ));
     assert!(
         record.shared_textures().lock().is_empty(),
@@ -349,11 +346,12 @@ fn an_open_refuses_another_extent() {
     );
     assert_eq!(record.shared_textures().live.load(Ordering::Relaxed), 0);
     assert!(
-        open_shared_texture(
+        open(
             &record,
-            &request(0x7102, WIDTH, TextureUsage::empty(), &published.name)
+            &request(0x7102, WIDTH, TextureUsage::empty()),
+            &published
         ),
-        "the published name opens at its own extent"
+        "the published port opens at its own extent"
     );
 }
 
@@ -361,18 +359,13 @@ fn an_open_refuses_another_extent() {
 fn an_open_refuses_an_unknown_or_unterminated_name() {
     let (_device, record) = test_record();
 
-    let mut unknown = [0u8; SHARED_TEXTURE_NAME_LEN];
-    unknown[..20].copy_from_slice(b"mtld3d-test-missing-");
-    assert!(!open_shared_texture(
-        &record,
-        &request(0x7103, WIDTH, TextureUsage::empty(), &unknown)
-    ));
+    let mut unknown = request(0x7103, WIDTH, TextureUsage::empty());
+    unknown.name[..20].copy_from_slice(b"mtld3d-test-missing-");
+    assert!(!open_shared_texture(&record, &unknown));
 
-    let unterminated = [b'x'; SHARED_TEXTURE_NAME_LEN];
-    assert!(!open_shared_texture(
-        &record,
-        &request(0x7104, WIDTH, TextureUsage::empty(), &unterminated)
-    ));
+    let mut unterminated = request(0x7104, WIDTH, TextureUsage::empty());
+    unterminated.name = [b'x'; SHARED_TEXTURE_NAME_LEN];
+    assert!(!open_shared_texture(&record, &unterminated));
 
     assert!(
         record.shared_textures().lock().is_empty(),
@@ -384,19 +377,20 @@ fn an_open_refuses_an_unknown_or_unterminated_name() {
 #[test]
 fn an_open_refuses_another_pixel_format() {
     let (device, record) = test_record();
-    let published = publish_render_target(&device, 0x72);
-    let mut params = request(0x7201, WIDTH, TextureUsage::empty(), &published.name);
+    let published = publish_render_target(&device);
+    let mut params = request(0x7201, WIDTH, TextureUsage::empty());
     params.d3d_format = D3DFMT_A8B8G8R8;
     params.pixel_format = PixelFormat::Rgba8Unorm;
 
-    assert!(!open_shared_texture(&record, &params));
+    assert!(!open(&record, &params, &published));
     assert!(filed(&record, 0x7201).is_none());
     assert!(
-        open_shared_texture(
+        open(
             &record,
-            &request(0x7202, WIDTH, TextureUsage::empty(), &published.name)
+            &request(0x7202, WIDTH, TextureUsage::empty()),
+            &published
         ),
-        "the published name opens in its own format"
+        "the published port opens in its own format"
     );
 }
 
@@ -408,20 +402,22 @@ fn an_open_refuses_another_pixel_format() {
 #[test]
 fn an_open_refuses_a_render_target_over_storage_without_render_target_usage() {
     let (device, record) = test_record();
-    let published = publish(&device, 0x73, MTLTextureUsage::ShaderRead);
+    let published = publish(&device, MTLTextureUsage::ShaderRead);
 
-    assert!(!open_shared_texture(
+    assert!(!open(
         &record,
-        &request(0x7301, WIDTH, TextureUsage::RENDER_TARGET, &published.name)
+        &request(0x7301, WIDTH, TextureUsage::RENDER_TARGET),
+        &published
     ));
 
-    let mut widened = request(0x7302, WIDTH, TextureUsage::empty(), &published.name);
+    let mut widened = request(0x7302, WIDTH, TextureUsage::empty());
     widened.d3d_format = D3DFMT_R8G8B8;
-    assert!(!open_shared_texture(&record, &widened));
+    assert!(!open(&record, &widened, &published));
 
-    assert!(open_shared_texture(
+    assert!(open(
         &record,
-        &request(0x7303, WIDTH, TextureUsage::empty(), &published.name)
+        &request(0x7303, WIDTH, TextureUsage::empty()),
+        &published
     ));
     assert!(filed(&record, 0x7301).is_none());
     assert!(filed(&record, 0x7302).is_none());
@@ -436,10 +432,11 @@ fn an_open_refuses_a_render_target_over_storage_without_render_target_usage() {
 #[test]
 fn an_opened_texture_takes_the_swizzled_and_srgb_views() {
     let (device, record) = test_record();
-    let published = publish_render_target(&device, 0x74);
-    assert!(open_shared_texture(
+    let published = publish_render_target(&device);
+    assert!(open(
         &record,
-        &request(0x7401, WIDTH, TextureUsage::RENDER_TARGET, &published.name)
+        &request(0x7401, WIDTH, TextureUsage::RENDER_TARGET),
+        &published
     ));
     let opened = filed(&record, 0x7401).expect("the open files the texture");
 
@@ -476,18 +473,13 @@ fn an_opened_texture_takes_the_swizzled_and_srgb_views() {
 #[test]
 fn a_table_that_drops_releases_its_storage() {
     let (device, record) = test_record();
-    let published = publish_render_target(&device, 0x75);
-    assert!(open_shared_texture(
-        &record,
-        &request(0x7501, WIDTH, TextureUsage::RENDER_TARGET, &published.name)
-    ));
+    let published = publish_render_target(&device);
+    let params = request(0x7501, WIDTH, TextureUsage::RENDER_TARGET);
+    assert!(open(&record, &params, &published));
     let first = filed(&record, 0x7501).expect("the open files the texture");
     let filed_count = first.retainCount();
 
-    assert!(open_shared_texture(
-        &record,
-        &request(0x7501, WIDTH, TextureUsage::RENDER_TARGET, &published.name)
-    ));
+    assert!(open(&record, &params, &published));
     assert_eq!(
         first.retainCount(),
         filed_count - 1,
@@ -515,7 +507,7 @@ fn a_table_that_drops_releases_its_storage() {
 fn storage_lends_a_retain_and_release_gives_the_entry_back_once() {
     let (device, _record) = test_record();
     let table = SharedTextures::new();
-    let texture = publish_render_target(&device, 0x76).texture;
+    let texture = publish_render_target(&device).texture;
     let base = texture.retainCount();
 
     table.insert(0x7601, Retained::clone(&texture));
@@ -572,7 +564,7 @@ fn storage_lends_a_retain_and_release_gives_the_entry_back_once() {
 fn the_live_count_equals_the_number_of_entries() {
     let (device, _record) = test_record();
     let table = SharedTextures::new();
-    let texture = publish_render_target(&device, 0x77).texture;
+    let texture = publish_render_target(&device).texture;
     let entries = |table: &SharedTextures| {
         let live = table.live.load(Ordering::Relaxed);
         assert_eq!(
@@ -596,22 +588,22 @@ fn the_live_count_equals_the_number_of_entries() {
 
 /// The open gives back every user reference of the looked-up send right it took.
 ///
-/// The port the creating runtime made has one name in this task, which the
-/// look-up returns with one more user reference; once the open returns, and
-/// with the opened texture still in the table, the count is where it was. So
-/// neither the handle nor the texture takes the look-up's reference over, and
-/// the open deallocates it. Dropping the record deallocates the opened
-/// texture, which a weak reference shows, and the count is still where it
-/// was after that.
+/// The port the creating runtime made has one name in this task, and a
+/// look-up of its registered name returns that name with one more user
+/// reference, which `look_up_reference` adds the same way. Once the open
+/// returns, with the opened texture still in the table, the count is where it
+/// was. So neither the handle nor the texture takes the look-up's reference
+/// over, and the open deallocates it. Dropping the record deallocates the
+/// opened texture, which a weak reference shows, and the count is still where
+/// it was after that.
 #[test]
 fn an_open_leaves_the_ports_user_references_as_it_found_them() {
     let (device, record) = test_record();
-    let published = publish_render_target(&device, 0x78);
+    let published = publish_render_target(&device);
     let port = published.port.name();
-    let service = CStr::from_bytes_until_nul(&published.name).expect("a terminated name");
 
     let before = send_refs(port);
-    let looked_up = mach::look_up(service).expect("the published name resolves");
+    let looked_up = look_up_reference(&published.port);
     assert_eq!(looked_up.name(), port, "one port has one name in a task");
     let while_looked_up = send_refs(port);
     drop(looked_up);
@@ -619,9 +611,10 @@ fn an_open_leaves_the_ports_user_references_as_it_found_them() {
     assert_eq!(send_refs(port), before);
 
     let opened = autoreleasepool(|_| {
-        assert!(open_shared_texture(
+        assert!(open(
             &record,
-            &request(0x7801, WIDTH, TextureUsage::RENDER_TARGET, &published.name)
+            &request(0x7801, WIDTH, TextureUsage::RENDER_TARGET),
+            &published
         ));
         Weak::from_retained(&filed(&record, 0x7801).expect("the open files the texture"))
     });

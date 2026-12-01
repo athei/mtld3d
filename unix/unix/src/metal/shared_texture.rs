@@ -48,7 +48,10 @@ use super::{
     record::DeviceRecord,
     texture::mtl_pixel_format,
 };
-use crate::{LOG_TARGET, mach};
+use crate::{
+    LOG_TARGET,
+    mach::{self, SendRight},
+};
 
 /// The shared textures one device opened, by `TextureId`, one retain each.
 ///
@@ -183,10 +186,11 @@ impl Drop for SharedTextures {
 /// (`needs_render_target`). Anything else is refused with one logged line that
 /// names what was found and what was expected.
 ///
-/// The send right the look-up returns is deallocated once the handle and the
-/// texture are made, whether or not they were: neither takes over the user
-/// reference the look-up added, so a kept right would hold one more reference
-/// to the port per open for the life of the process.
+/// The name is resolved to a send right by `look_up_service`, and the
+/// storage opened over that right by `open_port`. The right is deallocated
+/// once the handle and the texture are made, whether or not they were: neither
+/// takes over the user reference the look-up added, so a kept right would hold
+/// one more reference to the port per open for the life of the process.
 ///
 /// Returns whether the table holds the storage; a refusal is logged.
 pub fn open_shared_texture(record: &DeviceRecord, params: &OpenSharedTextureParams) -> bool {
@@ -196,13 +200,43 @@ pub fn open_shared_texture(record: &DeviceRecord, params: &OpenSharedTexturePara
             "shared texture {tex_id:#x}: the service name is not NUL-terminated; refused");
         return false;
     };
+    let Some(port) = look_up_service(tex_id, service) else {
+        return false;
+    };
+    open_port(record, params, port, service)
+}
+
+/// The send right the bootstrap server holds under `service`, `None` when the look-up fails.
+fn look_up_service(tex_id: u64, service: &CStr) -> Option<SendRight> {
+    mach::look_up(service)
+        .inspect_err(|error| {
+            log::error!(target: LOG_TARGET,
+                "shared texture {tex_id:#x}: looking up {service:?}: {error}; refused");
+        })
+        .ok()
+}
+
+/// Open the storage the send right `port` names and file it under `params.tex_id`.
+///
+/// Everything [`open_shared_texture`] does after the look-up. `port` is
+/// deallocated once the handle and the texture are made, or on the refusal
+/// that comes first. `service` names the port in the log lines.
+fn open_port(
+    record: &DeviceRecord,
+    params: &OpenSharedTextureParams,
+    port: SendRight,
+    service: &CStr,
+) -> bool {
+    let tex_id = params.tex_id;
     let Some(queue) = record.queue().into_retained() else {
         log::error!(target: LOG_TARGET,
             "shared texture {tex_id:#x}: the device record holds no command queue; refused");
         return false;
     };
     let device = queue.device();
-    let Some(texture) = open_by_name(&device, tex_id, service) else {
+    let texture = texture_over_port(&device, tex_id, &port, service);
+    drop(port);
+    let Some(texture) = texture else {
         return false;
     };
     let mut needed = MTLTextureUsage::ShaderRead;
@@ -233,10 +267,11 @@ pub fn open_shared_texture(record: &DeviceRecord, params: &OpenSharedTexturePara
     true
 }
 
-/// The texture behind the port registered under `service`, made on `device`.
-fn open_by_name(
+/// The texture behind the shared texture port `port`, made on `device`.
+fn texture_over_port(
     device: &ProtocolObject<dyn MTLDevice>,
     tex_id: u64,
+    port: &SendRight,
     service: &CStr,
 ) -> Option<Retained<ProtocolObject<dyn MTLTexture>>> {
     if !MachPortTextureHandle::class().responds_to(Sel::register(c"initWithMachPort:")) {
@@ -245,16 +280,8 @@ fn open_by_name(
              texture of another runtime opens; every open is refused");
         return None;
     }
-    let port = match mach::look_up(service) {
-        Ok(port) => port,
-        Err(error) => {
-            log::error!(target: LOG_TARGET,
-                "shared texture {tex_id:#x}: looking up {service:?}: {error}; refused");
-            return None;
-        }
-    };
     // SAFETY: the class answers `initWithMachPort:`, probed above, and `port`
-    // is a send right of this task the look-up returned.
+    // is a live send right of this task.
     let handle = unsafe {
         MachPortTextureHandle::init_with_mach_port(MachPortTextureHandle::alloc(), port.name())
     };
