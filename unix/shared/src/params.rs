@@ -12,6 +12,13 @@ use super::{
     record_handle::DeviceRecordHandle,
 };
 
+/// Bytes of a shared texture record's bootstrap service name, its terminator included.
+///
+/// The record is the 112-byte private runtime data the D3DKMT resource of a
+/// `D3D11_RESOURCE_MISC_SHARED` texture carries; the name of the Mach port
+/// through which the texture's Metal storage is opened fills its first bytes.
+pub const SHARED_TEXTURE_NAME_LEN: usize = 54;
+
 // ── Wire-layout guards ──
 //
 // Checked at compile time on EVERY target this crate is built for: the PE

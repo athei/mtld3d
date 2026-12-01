@@ -1,5 +1,6 @@
 mod caps;
 mod cursor;
+mod d3d11;
 mod device;
 mod direct3d9;
 mod ff;
@@ -11,6 +12,7 @@ mod vertex_decl;
 
 pub use caps::*;
 pub use cursor::{CURSOR_SHOWING, CURSORINFO, ICONINFO, POINT};
+pub use d3d11::{D3D11_RESOURCE_DIMENSION_TEXTURE2D, D3DKMT_GLOBAL_HANDLE_MASK};
 pub use device::*;
 pub use direct3d9::*;
 pub use ff::{

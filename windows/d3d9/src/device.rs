@@ -4358,7 +4358,9 @@ pub fn device_is_extended(this: *mut c_void) -> bool {
 /// `Ok(Some)` is the application's pointer to the level's packed pixels, which
 /// only an extended device's single-level system-memory texture or offscreen
 /// plain surface reads; `Ok(None)` proceeds as before. A pointer to a null
-/// pointer is accepted as user memory with nothing in it, warned once.
+/// pointer is accepted as user memory with nothing in it, warned once. A
+/// shared default-pool texture is refused as every other shared default-pool
+/// resource is.
 fn shared_handle_gate(
     this: *mut c_void,
     kind: &mtld3d_core::extended::CreateKind,
@@ -4366,10 +4368,10 @@ fn shared_handle_gate(
     shared_handle: *mut c_void,
     entry_point: &str,
 ) -> Result<Option<NonNull<u8>>, i32> {
-    use mtld3d_core::extended::{SharedHandleVerdict, shared_handle_verdict};
+    use mtld3d_core::extended::{SharedHandleVerdict, SharedRefusal, shared_handle_verdict};
     let extended = device_is_extended(this);
-    match shared_handle_verdict(kind, pool, !shared_handle.is_null(), extended) {
-        SharedHandleVerdict::Proceed => Ok(None),
+    let refusal = match shared_handle_verdict(kind, pool, !shared_handle.is_null(), extended) {
+        SharedHandleVerdict::Proceed => return Ok(None),
         SharedHandleVerdict::UserMemory => {
             // SAFETY: an extended device's user-memory contract: `shared_handle`
             // is non-null (the verdict says so) and points to the application's
@@ -4382,21 +4384,21 @@ fn shared_handle_gate(
                     "{entry_point}: user memory names a null pointer; the level starts \
                      uninitialised");
             }
-            Ok(memory)
+            return Ok(memory);
         }
-        SharedHandleVerdict::Refuse(refusal) => {
-            mtld3d_shared::log_once_warn_by!(
-                target: LOG_TARGET,
-                key: (create_kind_key(kind) << 48)
-                    | (u64::from(pool) << 32)
-                    | u64::from(refusal.hresult().cast_unsigned()),
-                "reject {entry_point}(pool={pool}) with a pSharedHandle → {:#010x}: {}",
-                refusal.hresult(),
-                refusal.reason()
-            );
-            Err(refusal.hresult())
-        }
-    }
+        SharedHandleVerdict::Shared => SharedRefusal::SharedResource,
+        SharedHandleVerdict::Refuse(refusal) => refusal,
+    };
+    mtld3d_shared::log_once_warn_by!(
+        target: LOG_TARGET,
+        key: (create_kind_key(kind) << 48)
+            | (u64::from(pool) << 32)
+            | u64::from(refusal.hresult().cast_unsigned()),
+        "reject {entry_point}(pool={pool}) with a pSharedHandle → {:#010x}: {}",
+        refusal.hresult(),
+        refusal.reason()
+    );
+    Err(refusal.hresult())
 }
 
 /// The pool a create in `pool` makes its resource in, `None` when the device refuses it.

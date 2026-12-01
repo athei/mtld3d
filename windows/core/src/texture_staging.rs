@@ -390,7 +390,8 @@ pub const fn released_level_write_fill(whole_level: bool, was_uploaded: bool) ->
 /// the game a pointer back into it. Render targets and depth textures are
 /// written by the GPU, so no upload of ours ever makes the staging redundant;
 /// a render-target texture starts without staging instead
-/// ([`staging_lazy_class`]).
+/// ([`staging_lazy_class`]), and so does a shared texture, whose storage the
+/// other runtime draws into whatever its usage.
 /// Cubes and volumes are written and uploaded a whole level at a time by paths
 /// that expect the level to be there, and a re-created level is sized as a
 /// single 2D slice, which is short of a volume's box. `depth` does not identify
@@ -409,7 +410,8 @@ pub const fn staging_droppable_class(
             TextureFlags::CUBE
                 .union(TextureFlags::OFFSCREEN_PLAIN)
                 .union(TextureFlags::DEPTH_FORMAT)
-                .union(TextureFlags::VOLUME_TEXTURE),
+                .union(TextureFlags::VOLUME_TEXTURE)
+                .union(TextureFlags::SHARED),
         )
         && depth <= 1
 }
@@ -422,7 +424,9 @@ pub const fn staging_droppable_class(
 /// or out of it), the staging would only hold bytes the GPU's copy has
 /// already replaced, so the level starts released and claimed for the GPU,
 /// and its first CPU use reads the pixels back into fresh pages. A level
-/// keeps those pages once it has them.
+/// keeps those pages once it has them. A shared texture
+/// ([`TextureFlags::SHARED`]) joins the class whatever its usage: the other
+/// runtime draws into its storage.
 ///
 /// A dynamic usage, a depth format, a cube, a volume and an offscreen-plain
 /// surface keep the staging they are created with, for the reasons
@@ -430,7 +434,7 @@ pub const fn staging_droppable_class(
 #[must_use]
 pub const fn staging_lazy_class(pool: u32, usage: u32, flags: TextureFlags, depth: u32) -> bool {
     pool == D3DPOOL_DEFAULT
-        && usage & D3DUSAGE_RENDERTARGET != 0
+        && (usage & D3DUSAGE_RENDERTARGET != 0 || flags.contains(TextureFlags::SHARED))
         && usage & (D3DUSAGE_DYNAMIC | D3DUSAGE_DEPTHSTENCIL) == 0
         && !flags.intersects(
             TextureFlags::CUBE
