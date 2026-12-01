@@ -31,6 +31,7 @@ use super::{
     gpu_time::GpuTime,
     handle::ReleaseRetain,
     presenter::{PresentState, Presented},
+    shared_texture::SharedTextures,
     transient::UploadRing,
     upscale::UpscaleCache,
 };
@@ -57,6 +58,12 @@ pub struct DeviceRecord {
     depth_planes: Mutex<PlanePool>,
     /// GPU time of this device's finished command buffers, until a submission reports it.
     gpu_time: GpuTime,
+    /// The storage of the textures the device opened through a `pSharedHandle`, by id.
+    ///
+    /// Dropped after the record's `Drop` released the queue's retain, as the
+    /// other fields are: a texture does not depend on the queue, and a command buffer that
+    /// names one holds a retain of its own.
+    shared_textures: SharedTextures,
 }
 
 impl Drop for DeviceRecord {
@@ -85,6 +92,7 @@ impl DeviceRecord {
             upload_ring: Mutex::new(UploadRing::default()),
             depth_planes: Mutex::new(PlanePool::default()),
             gpu_time: GpuTime::new(),
+            shared_textures: SharedTextures::new(),
         })
     }
 
@@ -116,6 +124,11 @@ impl DeviceRecord {
     /// The GPU time the device's completion handlers add and its submissions drain.
     pub const fn gpu_time(&self) -> &GpuTime {
         &self.gpu_time
+    }
+
+    /// The storage the device's `OpenSharedTexture` calls filed for its encoder.
+    pub const fn shared_textures(&self) -> &SharedTextures {
+        &self.shared_textures
     }
 
     /// The device's upload ring, for the length of one submission.

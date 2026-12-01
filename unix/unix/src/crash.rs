@@ -129,7 +129,6 @@ static WINE_CURRENT_TEB: AtomicUsize = AtomicUsize::new(0);
 
 // macOS interfaces absent or deprecated in libc, provided by libSystem.
 unsafe extern "C" {
-    static mut mach_task_self_: libc::mach_port_t;
     fn mach_vm_read_overwrite(
         target_task: libc::vm_map_t,
         address: libc::mach_vm_address_t,
@@ -691,8 +690,7 @@ fn page_protection(addr: u64) -> Option<libc::vm_prot_t> {
     let mut info: [c_int; VM_REGION_BASIC_INFO_WORDS] = [0; VM_REGION_BASIC_INFO_WORDS];
     let mut count = VM_REGION_BASIC_INFO_COUNT_64;
     let mut object = 0;
-    // SAFETY: reads libSystem's task port for this process.
-    let task = unsafe { mach_task_self_ };
+    let task = crate::mach::task_self();
     // SAFETY: every out-parameter is a live local of the size the flavor and
     // its count promise; the kernel validates the address.
     let status = unsafe {
@@ -912,8 +910,7 @@ fn copy_word<const N: usize>(address: u64) -> Option<[u8; N]> {
     address.checked_add(N as u64)?;
     let mut bytes = [0u8; N];
     let mut copied = 0;
-    // SAFETY: reads libSystem's task port for this process.
-    let task = unsafe { mach_task_self_ };
+    let task = crate::mach::task_self();
     // SAFETY: the kernel validates the source address. The destination
     // holds N writable bytes, and `copied` is a live size out-parameter.
     let status = unsafe {

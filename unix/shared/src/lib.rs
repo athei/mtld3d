@@ -43,8 +43,8 @@ pub use params::{
     AttachMetalLayerParams, BlitTextureToBufferParams, BufferCreateDesc, CreateBackbufferParams,
     CreateColorTargetParams, CreateCommandQueueParams, CreateDepthTextureParams,
     DestroyCommandQueueParams, DestroyResourcesBulkParams, DetachMetalLayerParams, ExtraColorDesc,
-    GetDeviceInfoParams, InitLoggerParams, LogLineKind, OpenLogParams, PassDescriptor,
-    PresentClientSurfaceParams, SHARED_TEXTURE_NAME_LEN, SetCursorOverlayParams,
+    GetDeviceInfoParams, InitLoggerParams, LogLineKind, OpenLogParams, OpenSharedTextureParams,
+    PassDescriptor, PresentClientSurfaceParams, SHARED_TEXTURE_NAME_LEN, SetCursorOverlayParams,
     SetPresentWaitPolicyParams, TextureCreateDesc, VertexAttrDesc, VertexBufferLayoutDesc,
     WriteLogParams,
 };
@@ -75,6 +75,7 @@ pub enum Thunks {
     CreateShaderProgram,
     CancelShaderProgram,
     PresentClientSurface,
+    OpenSharedTexture,
 }
 
 pub trait Thunk {
