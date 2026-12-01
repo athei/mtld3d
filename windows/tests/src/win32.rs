@@ -95,6 +95,7 @@ unsafe extern "system" {
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetModuleHandleA(name: *const c_char) -> usize;
+    fn LoadLibraryA(name: *const c_char) -> usize;
     fn GetProcAddress(module: usize, name: *const c_char) -> *mut c_void;
     fn GetCurrentProcess() -> *mut c_void;
     fn TerminateProcess(process: *mut c_void, exit_code: u32) -> i32;
@@ -1591,8 +1592,7 @@ pub fn d3d9_export(name: &core::ffi::CStr) -> *mut c_void {
     if module == 0 {
         return core::ptr::null_mut();
     }
-    // SAFETY: kernel32 export; `module` is a loaded module and `name` is NUL-terminated.
-    unsafe { GetProcAddress(module, name.as_ptr()) }
+    library_export(module, name)
 }
 
 /// Whether the process has loaded `mtld3d.dll`, the layer's bridge to its unix half.
@@ -1602,6 +1602,31 @@ pub fn d3d9_export(name: &core::ffi::CStr) -> *mut c_void {
 /// a Wine's compat database or a stale placeholder in the prefix can pick.
 #[must_use]
 pub fn layer_loaded() -> bool {
+    module_loaded(c"mtld3d.dll")
+}
+
+/// `LoadLibraryA`: the module `name` names, loaded if it is not yet, or `None` when it fails.
+///
+/// Each successful call takes a reference on the module that nothing here
+/// gives back, so the module stays loaded for the rest of the process.
+#[must_use]
+pub fn load_library(name: &core::ffi::CStr) -> Option<usize> {
     // SAFETY: kernel32 export with a NUL-terminated module name.
-    unsafe { GetModuleHandleA(c"mtld3d.dll".as_ptr()) != 0 }
+    let module = unsafe { LoadLibraryA(name.as_ptr()) };
+    (module != 0).then_some(module)
+}
+
+/// The address `module` exports under `name`, or null when it exports none.
+#[must_use]
+pub fn library_export(module: usize, name: &core::ffi::CStr) -> *mut c_void {
+    // SAFETY: kernel32 export; any module handle is accepted (one that names no
+    // loaded module fails) and `name` is NUL-terminated.
+    unsafe { GetProcAddress(module, name.as_ptr()) }
+}
+
+/// Whether the process has loaded the module `name` names, without loading it.
+#[must_use]
+pub fn module_loaded(name: &core::ffi::CStr) -> bool {
+    // SAFETY: kernel32 export with a NUL-terminated module name.
+    unsafe { GetModuleHandleA(name.as_ptr()) != 0 }
 }
