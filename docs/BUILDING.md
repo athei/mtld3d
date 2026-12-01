@@ -21,7 +21,7 @@ workflow and points there for the details.
     keeps ARM64EC in a sysroot of its own, which the link does not read.
     `LLVM_MINGW` names the install.
   - LLD 23 or newer as `lld-link`, such as llvm-mingw's own `bin/lld-link`
-    (release 20261006 carries LLD 23.1.3, and CI links with it) or
+    (release 20261117 carries LLD 23.1.6, and CI links with it) or
     Homebrew's (`brew install lld`). `ARM64X_LLD` names it. An older LLD
     links an ARM64X image whose x64 view runs the ARM64 view's TLS
     callbacks.

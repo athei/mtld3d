@@ -1169,8 +1169,8 @@ fn no_pixel_shader_local_is_declared_unread() {
         for temp_result in [false, true] {
             for last_reads_temp in [false, true] {
                 let mut ps = default_ps_key();
-                for i in 0..count {
-                    ps.stages[i] = FfStage {
+                for stage in ps.stages.iter_mut().take(count) {
+                    *stage = FfStage {
                         color_op: narrow(D3DTOP_MODULATE),
                         color_arg1: narrow(D3DTA_TEXTURE),
                         color_arg2: narrow(D3DTA_CURRENT),

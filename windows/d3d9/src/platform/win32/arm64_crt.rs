@@ -1,26 +1,17 @@
-//! What MSVC's static CRT supplies that the ARM64X link has no library for.
+//! What MSVC's CRT does for `d3d9.dll` that the ARM64X link has no library for.
 //!
-//! The i386 DLLs link MSVC's `msvcrt.lib`, whose static part defines
-//! everything below. The two ARM64X halves link llvm-mingw's CRT instead (see
-//! `windows-arm64x` in the Makefile), which defines none of it, and MSVC's
-//! ARM64 and ARM64EC libraries are not available to this build.
+//! The i386 DLLs link MSVC's `msvcrt.lib`, whose static part runs the
+//! thread-exit teardown below. The two ARM64X halves link llvm-mingw's CRT
+//! under `/nodefaultlib` instead (see `windows-arm64x` in the Makefile), so no
+//! MSVC library takes part in the link, and llvm-mingw's CRT runs no such
+//! teardown.
+//!
+//! The `type_info` vtable, the one symbol of MSVC's CRT both ARM64X images
+//! need, is in `mtld3d-shared`, which both of them build.
 
 use core::ffi::c_void;
 
 use super::DLL_THREAD_DETACH;
-
-/// The `type_info` vtable, under its MSVC decorated name.
-///
-/// std's `catch_unwind` emits a C++ type descriptor for the Rust panic, and the
-/// descriptor's first field points at this vtable, so the name has to resolve.
-/// Nothing ever reads through it. Every profile in `windows/Cargo.toml` builds
-/// with `panic = "abort"`, so no Rust panic is thrown as a C++ exception for a
-/// handler to match. And a handler that did match one would not call through
-/// it either: the C++ frame handler (`__CxxFrameHandler3`, which Wine
-/// implements) compares a thrown type with a caught one by descriptor address
-/// and then by decorated name, never through the vtable.
-#[unsafe(export_name = "??_7type_info@@6B@")]
-pub static TYPE_INFO_VFTABLE: [usize; 1] = [0];
 
 /// The TLS callback that tears down snmalloc's per-thread allocator.
 ///

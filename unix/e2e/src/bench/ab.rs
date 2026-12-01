@@ -826,8 +826,7 @@ fn run_shape(
     let stem = bench
         .exe
         .file_stem()
-        .map(|stem| stem.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|stem| stem.to_string_lossy().into_owned());
     let log = dir.join(mtld3d_shared::log_paths::log_file_name(&stem, end.pid));
     Ok((log, end.kind))
 }

@@ -200,7 +200,7 @@ runs:
 
     # The ARM64X build's toolchain: the llvm-mingw release the link takes its
     # CRT from, pinned and cached by release, and the `lld-link` that release
-    # ships (20261006 carries LLD 23.1.3), whose version the Makefile checks
+    # ships (20261117 carries LLD 23.1.6), whose version the Makefile checks
     # before it links. LLVM_MINGW and ARM64X_LLD name them.
     - name: Restore llvm-mingw
       id: llvm-mingw-cache

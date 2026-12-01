@@ -28,6 +28,11 @@ pub mod shader_create;
 pub mod texture_views;
 pub mod trig;
 pub mod tsc;
+#[cfg(all(
+    target_os = "windows",
+    any(target_arch = "aarch64", target_arch = "arm64ec")
+))]
+mod type_info;
 pub mod upload_feedback;
 
 pub use commands::{
