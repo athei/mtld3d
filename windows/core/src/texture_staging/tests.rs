@@ -1562,6 +1562,21 @@ fn a_shared_texture_starts_without_staging_and_never_releases_it() {
     }
 }
 
+/// A render target and a shared texture of any usage are drawn on the GPU, nothing else is.
+#[test]
+fn render_targets_and_shared_textures_are_drawn_on_the_gpu() {
+    assert!(drawn_on_gpu(D3DUSAGE_RENDERTARGET, TextureFlags::empty()));
+    assert!(drawn_on_gpu(NO_USAGE, TextureFlags::SHARED));
+    assert!(drawn_on_gpu(D3DUSAGE_RENDERTARGET, TextureFlags::SHARED));
+    for usage in [NO_USAGE, D3DUSAGE_DYNAMIC, D3DUSAGE_DEPTHSTENCIL] {
+        assert!(
+            !drawn_on_gpu(usage, TextureFlags::empty()),
+            "usage {usage:#x}"
+        );
+    }
+    assert!(!drawn_on_gpu(NO_USAGE, TextureFlags::OFFSCREEN_PLAIN));
+}
+
 /// Every combination of the write facts, against the rule spelled out case by case.
 #[test]
 fn staging_write_decision_covers_every_combination() {

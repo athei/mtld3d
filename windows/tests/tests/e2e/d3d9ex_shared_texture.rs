@@ -1,0 +1,177 @@
+//! Shared `D3DPOOL_DEFAULT` textures of an extended device.
+//!
+//! `CreateTexture` with a `pSharedHandle` on an extended device's default
+//! pool opens the shared texture whose handle the slot holds. A create whose
+//! arguments D3D9 refuses without a handle answers the same with one. A slot
+//! holding null asks for a new shared texture, which is not available, and so
+//! are the shapes no shared texture has; a slot that names no shared resource
+//! is an invalid call.
+
+use core::ffi::c_void;
+
+use mtld3d_tests::{Harness, SharedHandle, Texture};
+use mtld3d_types::{
+    D3DERR_INVALIDCALL, D3DERR_NOTAVAILABLE, D3DFMT_A8R8G8B8, D3DFMT_A16B16G16R16F, D3DFMT_DXT1,
+    D3DFMT_L8, D3DFMT_X8R8G8B8, D3DPOOL_DEFAULT, D3DUSAGE_DEPTHSTENCIL, D3DUSAGE_DYNAMIC,
+    D3DUSAGE_RENDERTARGET, D3DUSAGE_WRITEONLY,
+};
+
+use super::d3d9ex_resources::extended;
+
+const SIZE: u32 = 64;
+const GREEN: u32 = 0xFF00_FF00;
+const BLUE: u32 = 0xFF00_00FF;
+/// A value with a global handle's top bit that no resource was created with.
+const UNKNOWN_HANDLE: usize = 0x7fff_fff0;
+
+/// `CreateTexture` on `h` with a slot that holds `handle`.
+fn try_open(
+    h: &Harness,
+    size: (u32, u32),
+    levels: u32,
+    usage: u32,
+    format: u32,
+    handle: *mut c_void,
+) -> (i32, Option<Texture<'_>>) {
+    let mut slot = handle;
+    let answer = {
+        // SAFETY: on a default-pool create the slot's value is a handle, which
+        // the create looks up; nothing is read through it.
+        let shared = unsafe { SharedHandle::to(&mut slot) };
+        h.try_create_texture_shared_usage(size, levels, usage, format, D3DPOOL_DEFAULT, &shared)
+    };
+    assert_eq!(slot, handle, "the create leaves the slot as it was");
+    answer
+}
+
+/// A slot holding null asks for a new shared texture, which only the other runtime creates.
+#[test]
+fn a_null_handle_slot_is_not_available() {
+    let h = extended();
+    for (levels, usage, format, what) in [
+        (1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, "a render target"),
+        (1, 0, D3DFMT_X8R8G8B8, "a plain texture"),
+        (0, 0, D3DFMT_A8R8G8B8, "a full mip chain"),
+        (1, D3DUSAGE_DYNAMIC, D3DFMT_A8R8G8B8, "a dynamic texture"),
+        (1, 0, D3DFMT_L8, "L8"),
+    ] {
+        let (hr, texture) = try_open(
+            &h,
+            (SIZE, SIZE),
+            levels,
+            usage,
+            format,
+            core::ptr::null_mut(),
+        );
+        assert_eq!(
+            (hr, texture.is_none()),
+            (D3DERR_NOTAVAILABLE, true),
+            "{what}"
+        );
+    }
+    h.render_once(GREEN, |_| {});
+    assert_eq!(
+        h.read_pixel(1, 1),
+        GREEN,
+        "the device renders after the refusals"
+    );
+}
+
+/// The shapes no shared texture has are refused before the handle is looked at.
+#[test]
+fn an_open_of_another_shape_is_not_available() {
+    let h = extended();
+    let handle = core::ptr::without_provenance_mut::<c_void>(UNKNOWN_HANDLE);
+    for (levels, usage, format, what) in [
+        (0, 0, D3DFMT_A8R8G8B8, "a full mip chain"),
+        (3, 0, D3DFMT_A8R8G8B8, "three levels"),
+        (1, D3DUSAGE_DYNAMIC, D3DFMT_A8R8G8B8, "a dynamic texture"),
+        (1, 0, D3DFMT_L8, "L8"),
+        (1, 0, D3DFMT_DXT1, "DXT1"),
+        (
+            1,
+            D3DUSAGE_RENDERTARGET,
+            D3DFMT_A16B16G16R16F,
+            "A16B16G16R16F",
+        ),
+    ] {
+        let (hr, texture) = try_open(&h, (SIZE, SIZE), levels, usage, format, handle);
+        assert_eq!(
+            (hr, texture.is_none()),
+            (D3DERR_NOTAVAILABLE, true),
+            "{what}"
+        );
+    }
+}
+
+/// A slot that names no shared resource is an invalid call.
+///
+/// The last value has the shape of a global handle Wine's server hands out,
+/// so the query reaches the server and finds no resource there.
+#[test]
+fn an_open_of_no_shared_resource_is_an_invalid_call() {
+    let h = extended();
+    for (stray, what) in [
+        (0x1f4_usize, "an NT handle value"),
+        (0x3fff_fff0, "a value with neither top bit"),
+        (
+            UNKNOWN_HANDLE,
+            "a global handle value nothing was created with",
+        ),
+        (0xffff_ff82, "a global handle the server never handed out"),
+    ] {
+        let stray = core::ptr::without_provenance_mut::<c_void>(stray);
+        let (hr, texture) = try_open(&h, (SIZE, SIZE), 1, 0, D3DFMT_A8R8G8B8, stray);
+        assert_eq!(
+            (hr, texture.is_none()),
+            (D3DERR_INVALIDCALL, true),
+            "{what}"
+        );
+    }
+    h.render_once(BLUE, |_| {});
+    assert_eq!(
+        h.read_pixel(1, 1),
+        BLUE,
+        "the device renders after the refusals"
+    );
+}
+
+/// A usage D3D9 refuses on a texture answers the same with a shared handle as without one.
+#[test]
+fn a_usage_d3d9_refuses_is_an_invalid_call_with_a_handle_too() {
+    let h = extended();
+    let handle = core::ptr::without_provenance_mut::<c_void>(UNKNOWN_HANDLE);
+    for (usage, what) in [
+        (
+            D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL,
+            "a render target that is a depth stencil",
+        ),
+        (
+            D3DUSAGE_DYNAMIC | D3DUSAGE_RENDERTARGET,
+            "a dynamic render target",
+        ),
+        (D3DUSAGE_WRITEONLY, "a write-only texture"),
+    ] {
+        let (hr, texture) = h.try_create_texture_shared_usage(
+            (SIZE, SIZE),
+            1,
+            usage,
+            D3DFMT_A8R8G8B8,
+            D3DPOOL_DEFAULT,
+            &SharedHandle::NONE,
+        );
+        assert_eq!(
+            (hr, texture.is_none()),
+            (D3DERR_INVALIDCALL, true),
+            "{what} without a handle"
+        );
+        for (slot, which) in [(core::ptr::null_mut(), "a null slot"), (handle, "a handle")] {
+            let (hr, texture) = try_open(&h, (SIZE, SIZE), 1, usage, D3DFMT_A8R8G8B8, slot);
+            assert_eq!(
+                (hr, texture.is_none()),
+                (D3DERR_INVALIDCALL, true),
+                "{what} with {which}"
+            );
+        }
+    }
+}

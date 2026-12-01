@@ -167,6 +167,36 @@ fn record_read_errors_map_to_their_hresults() {
 }
 
 #[test]
+fn every_record_read_error_has_its_own_key() {
+    let keys = [
+        RecordReadError::NoDevice { status: -1 }.key(),
+        RecordReadError::NoResource { status: -1 }.key(),
+        RecordReadError::ForeignRecord { len: 0 }.key(),
+        RecordReadError::OpenFailed { status: -1 }.key(),
+    ];
+    for (index, key) in keys.iter().enumerate() {
+        assert!(
+            !keys[..index].contains(key),
+            "key {index} repeats an earlier one"
+        );
+    }
+}
+
+#[test]
+fn a_record_read_error_reads_as_its_reason_and_what_the_call_reported() {
+    let status = 0xc000_000d_u32.cast_signed();
+    assert_eq!(
+        RecordReadError::NoResource { status }.to_string(),
+        "the handle names no shared resource (status 0xc000000d)"
+    );
+    assert_eq!(
+        RecordReadError::ForeignRecord { len: 64 }.to_string(),
+        "the shared resource carries no texture record of the Direct3D 11 runtime (64 bytes of \
+         runtime data)"
+    );
+}
+
+#[test]
 fn a_global_handle_has_one_of_its_two_top_bits() {
     assert_eq!(global_handle(0x4000_0042), Some(0x4000_0042));
     assert_eq!(global_handle(0x8000_0001), Some(0x8000_0001));

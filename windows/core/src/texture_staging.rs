@@ -378,6 +378,19 @@ pub const fn released_level_write_fill(whole_level: bool, was_uploaded: bool) ->
     }
 }
 
+/// Whether a texture's pixels are drawn on the GPU without the CPU side knowing when.
+///
+/// A render-target texture is drawn into by the passes it is attached to, and
+/// a shared texture ([`TextureFlags::SHARED`]) by the other runtime, whatever
+/// its usage. Nothing records which pass or which runtime last wrote such a
+/// texture, so every CPU read of it reads it back from the GPU, every CPU write
+/// is uploaded in application order at once, and a write never lands in place
+/// on pages an upload still reads.
+#[must_use]
+pub const fn drawn_on_gpu(usage: u32, flags: TextureFlags) -> bool {
+    usage & D3DUSAGE_RENDERTARGET != 0 || flags.contains(TextureFlags::SHARED)
+}
+
 /// Whether a texture's class ever lets a level release its staging after an upload.
 ///
 /// A default-pool texture without `D3DUSAGE_DYNAMIC` cannot be locked in D3D9,
@@ -434,7 +447,7 @@ pub const fn staging_droppable_class(
 #[must_use]
 pub const fn staging_lazy_class(pool: u32, usage: u32, flags: TextureFlags, depth: u32) -> bool {
     pool == D3DPOOL_DEFAULT
-        && (usage & D3DUSAGE_RENDERTARGET != 0 || flags.contains(TextureFlags::SHARED))
+        && drawn_on_gpu(usage, flags)
         && usage & (D3DUSAGE_DYNAMIC | D3DUSAGE_DEPTHSTENCIL) == 0
         && !flags.intersects(
             TextureFlags::CUBE

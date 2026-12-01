@@ -15,6 +15,8 @@
 //! failed read of the record answers. The D3DKMT calls are `d3d9.dll`'s and
 //! the Mach and Metal calls `mtld3d.so`'s.
 
+use core::fmt;
+
 use mtld3d_shared::SHARED_TEXTURE_NAME_LEN;
 use mtld3d_types::{
     D3D11_RESOURCE_DIMENSION_TEXTURE2D, D3DERR_INVALIDCALL, D3DERR_NOTAVAILABLE, D3DFMT_A8R8G8B8,
@@ -118,6 +120,33 @@ impl RecordReadError {
                 "the shared resource carries no texture record of the Direct3D 11 runtime"
             }
             Self::OpenFailed { .. } => "the shared resource could not be opened",
+        }
+    }
+
+    /// A value distinct for each kind of failure, for the key of the line that reports it once.
+    #[must_use]
+    pub const fn key(&self) -> u64 {
+        match self {
+            Self::NoDevice { .. } => 1,
+            Self::NoResource { .. } => 2,
+            Self::ForeignRecord { .. } => 3,
+            Self::OpenFailed { .. } => 4,
+        }
+    }
+}
+
+impl fmt::Display for RecordReadError {
+    /// The reason, then the status or the runtime-data size the failed call reported.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoDevice { status }
+            | Self::NoResource { status }
+            | Self::OpenFailed { status } => {
+                write!(f, "{} (status {status:#x})", self.reason())
+            }
+            Self::ForeignRecord { len } => {
+                write!(f, "{} ({len} bytes of runtime data)", self.reason())
+            }
         }
     }
 }

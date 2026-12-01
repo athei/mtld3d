@@ -19,8 +19,8 @@ use mtld3d_core::{
     texture_flags::TextureFlags,
     texture_staging::{
         LockAction, MipShape, PreserveKind, ReleasedLevelFill, StagingWrite, decide_lock_action,
-        decide_staging_write, honoured_lock_flags, is_in_flight, staging_droppable_class,
-        staging_lazy_class,
+        decide_staging_write, drawn_on_gpu, honoured_lock_flags, is_in_flight,
+        staging_droppable_class, staging_lazy_class,
     },
 };
 use mtld3d_shared::{
@@ -620,18 +620,17 @@ impl TextureInner {
         self.level_authority.gpu_wrote(face, level);
     }
 
-    /// Claim a render-target subresource for the GPU ahead of a CPU read of it.
+    /// Claim a subresource of a render-target or shared texture for the GPU ahead of a CPU read.
     ///
     /// The passes that draw into a render target write its Metal texture and
-    /// never its staging, and nothing records which pass drew which target, so
-    /// every CPU read of one reads it back. A subresource holding a CPU write no
-    /// upload has carried yet keeps its staging as the answer: that copy is the
-    /// newer one, and a read back would put the pixels from before the write
-    /// over it.
+    /// never its staging, the other runtime writes a shared texture's storage
+    /// whenever it draws, and nothing records which pass or which runtime last
+    /// wrote either ([`drawn_on_gpu`]), so every CPU read of one reads it back.
+    /// A subresource holding a CPU write no upload has carried yet keeps its
+    /// staging as the answer: that copy is the newer one, and a read back
+    /// would put the pixels from before the write over it.
     fn claim_render_target_for_cpu_read(&mut self, face: u32, level: usize) {
-        if self.d3d_usage & mtld3d_types::D3DUSAGE_RENDERTARGET == 0
-            || self.cpu_write_pending(face, level)
-        {
+        if !drawn_on_gpu(self.d3d_usage, self.flags) || self.cpu_write_pending(face, level) {
             return;
         }
         self.level_authority.gpu_wrote(face, level);
@@ -2490,6 +2489,10 @@ impl TextureInner {
                     mtld3d_shared::mtl::TextureCreateFlags::TYPE_CUBE,
                     self.flags.contains(TextureFlags::CUBE),
                 );
+                flags.set(
+                    mtld3d_shared::mtl::TextureCreateFlags::SHARED,
+                    self.flags.contains(TextureFlags::SHARED),
+                );
                 flags
             },
             swizzle: self.swizzle.unwrap_or([Swizzle::Zero; 4]),
@@ -2907,10 +2910,10 @@ impl TextureInner {
         let same_frame = self.device_inner != 0
             && last_upload_seq == Some(DeviceInner::from_ptr(self.device_inner).current_seq());
         // A render target or depth texture is read and written by the passes
-        // it is attached to, which no stage walk records.
-        let attached = self.d3d_usage
-            & (mtld3d_types::D3DUSAGE_RENDERTARGET | mtld3d_types::D3DUSAGE_DEPTHSTENCIL)
-            != 0;
+        // it is attached to, and a shared texture by the other runtime, none
+        // of which a stage walk records.
+        let attached = drawn_on_gpu(self.d3d_usage, self.flags)
+            || self.d3d_usage & mtld3d_types::D3DUSAGE_DEPTHSTENCIL != 0;
         let mut write = StagingWrite::empty();
         write.set(StagingWrite::MAPPED, mapped);
         write.set(StagingWrite::HAS_READERS, has_readers);
@@ -3775,7 +3778,8 @@ fn build_texture_inner(info: TextureCreateInfo) -> *mut TextureInner {
         }
     }
     // A render-target texture's pixels are the GPU's from the first pass that
-    // draws into it, so its staging starts released and claimed for the GPU:
+    // draws into it, and a shared texture's from its creation, so its staging
+    // starts released and claimed for the GPU:
     // the first CPU use of a level reads it back into fresh pages
     // (`move_subresource_to_staging`), and the level keeps them from then on.
     if staging_lazy_class(boxed.d3d_pool, boxed.d3d_usage, boxed.flags, boxed.depth) {
@@ -5894,6 +5898,17 @@ fn rehydrate_for_device_slow(tex: &mut Direct3DTexture9, dev: &mut DeviceInner, 
     // records the destroy, behind every op it recorded before. A zero here is
     // a device already released, whose `detach_from_device` zeroed the link
     // and whose registry and caches went away with it.
+    // An opened shared texture's storage is filed with the device that opened
+    // it, and that device's destroy of the departed id releases it. The new
+    // device holds no storage for it and cannot open any, so its creation of
+    // the texture fails and the texture draws nothing there.
+    if ti.flags.contains(TextureFlags::SHARED) {
+        mtld3d_shared::log_once_warn!(
+            target: crate::LOG_TARGET,
+            "texture {texture_id:#x}: an opened shared texture is used on a device other than the \
+             one that opened it, which has no storage for it; it draws nothing there"
+        );
+    }
     if ti.device_inner != 0 {
         let left = DeviceInner::from_ptr(ti.device_inner);
         left.note_departed_texture(texture_id);
@@ -5985,16 +6000,19 @@ pub fn flush_converted_mips(ti: &mut TextureInner, dev: &mut DeviceInner) {
     }
 }
 
-/// Upload a CPU write into a render-target texture now, in the order of the passes around it.
+/// Upload a CPU write into a render-target or shared texture now, in application order.
 ///
 /// Passes draw into a render target without looking at the uploads it owes,
 /// so an upload left for the level's next sampling bind would land at the head
 /// of that later frame, over every pass drawn into the target since the write.
 /// Published in application order now, the write sits after the passes before
-/// it and under the passes after it, as D3D9 orders them. Any other texture
-/// keeps the upload for its next bind.
+/// it and under the passes after it, as D3D9 orders them. A shared texture
+/// publishes the same way: the other runtime draws into it at any time, and a
+/// CPU read finds staging that a write left pending as the newer copy rather
+/// than reading the level back ([`drawn_on_gpu`]). Any other texture keeps the
+/// upload for its next bind.
 pub fn publish_render_target_write(ti: &mut TextureInner, dev: &mut DeviceInner) {
-    if ti.d3d_usage & mtld3d_types::D3DUSAGE_RENDERTARGET != 0 {
+    if drawn_on_gpu(ti.d3d_usage, ti.flags) {
         flush_converted_mips(ti, dev);
     }
 }
