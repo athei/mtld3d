@@ -5085,7 +5085,10 @@ impl PassState {
     /// *close* to it — a scene target rounded to a power of two, say — misses
     /// that test and still costs full price, so `render.scale` buys much less
     /// than the setting implies. Silence there reads as "the knob did nothing",
-    /// which is the one failure mode a user cannot diagnose from the output.
+    /// which is the one failure mode a user cannot diagnose from the output. A
+    /// target at exactly that size can keep the identity too (an opened shared
+    /// texture, whose extent is the other runtime's), and its warning does not
+    /// claim the two sizes differ.
     ///
     /// Kept free of false positives by construction: it needs a non-default
     /// scale, a target that did *not* inherit it, and coverage of most of the
@@ -5104,7 +5107,15 @@ impl PassState {
         let covers = |extent: u32, full: u32| {
             full != 0 && u64::from(extent) * 100 >= u64::from(full) * FULL_SCREEN_PERCENT
         };
-        if covers(width, bw) && covers(height, bh) {
+        if (width, height) == (bw, bh) {
+            mtld3d_shared::log_once_warn!(
+                target: crate::LOG_TARGET,
+                "render scale {:.3}x saves less than it looks like here: the game renders into \
+                 its own {width}x{height} target, the back buffer's size, which keeps the extent \
+                 it was created at and rasterizes at full resolution",
+                self.render_scale.factor(),
+            );
+        } else if covers(width, bw) && covers(height, bh) {
             mtld3d_shared::log_once_warn!(
                 target: crate::LOG_TARGET,
                 "render scale {:.3}x saves less than it looks like here: the game renders into \
