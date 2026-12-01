@@ -64,9 +64,9 @@ RaceRoom Racing Experience draws its scene with a D3D9Ex device and its HUD
 and in-car displays with a Direct3D 11 device of the same process, and
 composites them through shared textures. It needs DXMT as that Direct3D 11
 runtime, in a build whose DXGI adapter reports the LUID Wine reports, which
-the game compares with the D3D9Ex adapter's. An earlier build of the shared-texture support rendered the HUD and the
-displays in the game on a contributor's machine; the build in this release
-has not been run in the game.
+the game compares with the D3D9Ex adapter's. An earlier build of the
+shared-texture support rendered the HUD and the displays in the game on a
+contributor's machine; the build in this release has not been run in the game.
 
 ## Reporting a game
 
