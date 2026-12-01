@@ -1829,7 +1829,7 @@ impl FrameEncoder {
         if descs.is_empty() {
             return 0;
         }
-        let Some(_) = &self.record else {
+        let Some(record) = &self.record else {
             mtld3d_shared::log_once_warn!(
                 target: LOG_TARGET,
                 "CreateTexturesBatch: no device record for handle {:#x}; the call is dropped",
@@ -1837,7 +1837,13 @@ impl FrameEncoder {
             );
             return 0xC000_0001_u32.cast_signed();
         };
-        if crate::metal::create_textures(&self.device, descs, views_out, &mut self.texture_clears) {
+        if crate::metal::create_textures(
+            &self.device,
+            record.shared_textures(),
+            descs,
+            views_out,
+            &mut self.texture_clears,
+        ) {
             return 0;
         }
         0xC000_0001_u32.cast_signed()
@@ -1895,12 +1901,14 @@ impl FrameEncoder {
         // one marks a texture whose upload needs an attachment, and an upload
         // defines the pixels it writes. Depth is excluded although its usage
         // carries the render-target bit, since D3D9 leaves depth contents
-        // undefined and the frame-end discard already takes that licence.
+        // undefined and the frame-end discard already takes that licence. A
+        // shared texture keeps what the runtime that created it drew there.
         let mut flags = info.create_flags();
         flags.set(
             TextureCreateFlags::CLEAR_ON_CREATE,
             usage_flags.contains(TextureUsage::RENDER_TARGET)
-                && !usage_flags.contains(TextureUsage::DEPTH_STENCIL),
+                && !usage_flags.contains(TextureUsage::DEPTH_STENCIL)
+                && !flags.contains(TextureCreateFlags::SHARED),
         );
         if mtld3d_core::upload_pass::needs_render_target(
             info.d3d_format(),
@@ -7445,20 +7453,37 @@ impl FrameEncoder {
         // after an ordered conversion stay on the same handle: closing the
         // application pass orders earlier readers before this upload without
         // a new allocation or preservation copy. Packed depth keeps its
-        // existing RESZ version policy.
+        // existing RESZ version policy. A shared texture always takes that
+        // path once sampled: it keeps its one storage, which the runtime that
+        // created it goes on using, so it is never renamed.
+        let shared = job
+            .info()
+            .create_flags()
+            .contains(TextureCreateFlags::SHARED);
         let ordered = ORDERED
             || (sampled
-                && self.pass_state.texture_written_by_blit_this_frame(
-                    // SAFETY: handle is the live texture resolved above.
-                    unsafe { MetalHandle::new(handle) },
-                ));
+                && (shared
+                    || self.pass_state.texture_written_by_blit_this_frame(
+                        // SAFETY: handle is the live texture resolved above.
+                        unsafe { MetalHandle::new(handle) },
+                    )));
         let ordered_color = ordered
             && mtld3d_core::depth_texture::PackedDepth::from_d3d(job.src_d3d_format()).is_none();
         if !ORDERED && sampled && !ordered_color {
-            handle = self.rename_sampled_texture(job, handle, ordered);
-            if handle == 0 {
-                decline_texture_upload(job, "the sampled-texture rename found no destination");
-                return false;
+            if shared {
+                mtld3d_shared::log_once_warn!(
+                    target: LOG_TARGET,
+                    "run_texture_upload: a packed-depth upload into shared texture {:#x} after a \
+                     draw sampled it; the texture is not renamed, so that draw may read the \
+                     uploaded texels",
+                    job.info().texture_id().raw(),
+                );
+            } else {
+                handle = self.rename_sampled_texture(job, handle, ordered);
+                if handle == 0 {
+                    decline_texture_upload(job, "the sampled-texture rename found no destination");
+                    return false;
+                }
             }
         }
         // Volume (3D) textures take a dedicated full-box path; 2D textures
@@ -8801,6 +8826,13 @@ impl FrameEncoder {
                 }
             }
             self.retire_texture_views(&state.views, MetalHandle::NULL);
+        }
+        // A shared texture's table entry goes with it, whether or not a draw
+        // ever created it here. The retirement above holds the cache's own
+        // retain of the storage until the GPU is past this submission, so the
+        // table's can go now.
+        if let Some(record) = &self.record {
+            record.shared_textures().release(texture_id.raw());
         }
         // Its spares join the pool's destroy queue, which the drain takes
         // in batches; its versions still retiring are destroyed when the

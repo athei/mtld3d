@@ -1040,3 +1040,538 @@ fn shutdown_destroys_the_visibility_buffers_its_intake_lets_go_of() {
     );
     drop(enc);
 }
+
+/// The width and height of the textures the shared-texture tests create.
+const SIDE: u32 = 64;
+
+/// An encoder on `device` bound to a device record of its own, and that record.
+///
+/// `counters` are the coherent sequence and the retained-bytes gauge the
+/// encoder reads through their addresses; the caller declares them before the
+/// encoder, so they outlive it. Nothing is submitted, so every queued sequence
+/// (0) has retired.
+fn encoder_with_record(
+    device: &Retained<ProtocolObject<dyn MTLDevice>>,
+    counters: &[std::sync::atomic::AtomicU64; 2],
+) -> (
+    super::FrameEncoder,
+    std::sync::Arc<crate::metal::DeviceRecord>,
+) {
+    use std::sync::Arc;
+
+    use mtld3d_core::{config::Mtld3dConfig, gpu_caps::GpuCaps};
+    use mtld3d_shared::{clock_calibration::ClockCalibration, mtl::PresentDebugFlags};
+
+    use crate::{encoder_service::EncoderContext, metal::DeviceRecord};
+
+    let queue = device
+        .newCommandQueue()
+        .expect("a queue on the default device");
+    // SAFETY: the raw address carries this retain, which the record adopts and
+    // releases when it drops.
+    let queue = unsafe { MetalHandle::new(Retained::into_raw(queue) as u64) };
+    let record = DeviceRecord::new(queue, None, PresentDebugFlags::empty());
+    let handle = Arc::clone(&record).into_handle();
+    let context = EncoderContext {
+        // SAFETY: the caller keeps `device` retained past the encoder, which takes a retain of
+        // its own.
+        device_handle: unsafe { MetalHandle::new(Retained::as_ptr(device) as u64) },
+        record_handle: handle,
+        coherent_seq_ptr: core::ptr::from_ref(&counters[0]) as u64,
+        upload_coherent_seq_ptr: 0,
+        failed_submit_seq_ptr: 0,
+        retained_bytes_ptr: core::ptr::from_ref(&counters[1]) as u64,
+        paced_present_seq_ptr: 0,
+        largest_free_word_ptr: 0,
+        guest_page_bytes_ptr: 0,
+        guest_pool_bytes_ptr: 0,
+    };
+    let enc = super::FrameEncoder::new(
+        GpuCaps::apple_silicon_default(),
+        Arc::new(Mtld3dConfig::default()),
+        None,
+        Arc::new(ClockCalibration::new()),
+        &context,
+        super::NativeSubmitSpawner,
+    )
+    .expect("an encoder on the default device");
+    // SAFETY: `handle` came from `into_handle` above and no thunk names it; the
+    // encoder holds a reference of its own.
+    drop(unsafe { DeviceRecord::consume(handle) });
+    (enc, record)
+}
+
+/// Storage as an open files it: a `Private` `BGRA8Unorm` texture that can be sampled and drawn to.
+fn shared_storage(
+    device: &ProtocolObject<dyn MTLDevice>,
+) -> Retained<ProtocolObject<dyn objc2_metal::MTLTexture>> {
+    use objc2_metal::{MTLPixelFormat, MTLStorageMode, MTLTextureDescriptor, MTLTextureUsage};
+
+    let side = usize::try_from(SIDE).expect("u32 fits usize");
+    // SAFETY: objc2 typed binding; class-method constructor returning a fresh
+    // autoreleased descriptor.
+    let desc = unsafe {
+        MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+            MTLPixelFormat::BGRA8Unorm,
+            side,
+            side,
+            false,
+        )
+    };
+    desc.setUsage(MTLTextureUsage::ShaderRead | MTLTextureUsage::RenderTarget);
+    desc.setStorageMode(MTLStorageMode::Private);
+    device
+        .newTextureWithDescriptor(&desc)
+        .expect("a private texture")
+}
+
+/// The handle the encoder's cache names `texture` by.
+fn raw(texture: &Retained<ProtocolObject<dyn objc2_metal::MTLTexture>>) -> u64 {
+    Retained::as_ptr(texture) as u64
+}
+
+/// The creation record of an `A8R8G8B8` texture of `SIDE` square with `flags` and `usage`.
+fn texture_record(
+    id: u64,
+    flags: mtld3d_shared::mtl::TextureCreateFlags,
+    usage: mtld3d_shared::mtl::TextureUsage,
+) -> mtld3d_core::encoder_records::TextureRecord {
+    use mtld3d_shared::mtl::Swizzle;
+
+    mtld3d_core::encoder_records::TextureRecord {
+        id,
+        pixel_format: PixelFormat::Bgra8Unorm as u32,
+        d3d_format: mtld3d_types::D3DFMT_A8R8G8B8,
+        width: SIDE,
+        height: SIDE,
+        depth: 1,
+        levels: 1,
+        create_flags: flags.bits(),
+        usage_flags: usage.bits(),
+        swizzle: [
+            Swizzle::Red as u32,
+            Swizzle::Green as u32,
+            Swizzle::Blue as u32,
+            Swizzle::Alpha as u32,
+        ],
+    }
+}
+
+/// A whole-level upload into the texture `texture_record(id, flags, empty)` describes.
+fn upload_job(
+    id: u64,
+    flags: mtld3d_shared::mtl::TextureCreateFlags,
+    staging: &std::sync::Arc<mtld3d_core::page_box::PageBox>,
+) -> mtld3d_core::encoder_data::TextureUploadJob {
+    use std::sync::Arc;
+
+    use mtld3d_core::{
+        encoder_data::{TextureInfo, TextureUploadJob},
+        ids::TextureId,
+        page_box::PageBoxRead,
+        upload_redirty::RedirtyQueue,
+    };
+    use mtld3d_shared::mtl::{Swizzle, TextureUsage};
+    use mtld3d_types::D3DFMT_A8R8G8B8;
+
+    TextureUploadJob {
+        info: TextureInfo {
+            texture_id: TextureId::from_raw(id),
+            d3d_format: D3DFMT_A8R8G8B8,
+            width: SIDE,
+            height: SIDE,
+            depth: 1,
+            levels: 1,
+            pixel_format: PixelFormat::Bgra8Unorm,
+            create_flags: flags,
+            swizzle: [Swizzle::Red, Swizzle::Green, Swizzle::Blue, Swizzle::Alpha],
+            usage_flags: TextureUsage::empty(),
+        },
+        staging: PageBoxRead::new(Arc::clone(staging)),
+        level: 0,
+        destination_slice: 0,
+        staging_index: 0,
+        origin_x: 0,
+        origin_y: 0,
+        region_w: SIDE,
+        region_h: SIDE,
+        src_d3d_format: D3DFMT_A8R8G8B8,
+        src_pitch: SIDE * 4,
+        bytes_per_pixel: 4,
+        depth: 1,
+        slice_pitch: SIDE * 4 * SIDE,
+        redirty: Arc::new(RedirtyQueue::new()),
+        release_staging: false,
+        upload_generation: 1,
+        snapshot_offset: None,
+    }
+}
+
+/// The first texel of `texture`, read on `queue` after the work committed to it before.
+fn first_texel(
+    device: &ProtocolObject<dyn MTLDevice>,
+    queue: &ProtocolObject<dyn objc2_metal::MTLCommandQueue>,
+    texture: &ProtocolObject<dyn objc2_metal::MTLTexture>,
+) -> [u8; 4] {
+    use objc2_metal::{
+        MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue,
+        MTLOrigin, MTLResourceOptions, MTLSize,
+    };
+
+    const ROW: usize = 256;
+    let buffer = device
+        .newBufferWithLength_options(ROW, MTLResourceOptions::StorageModeShared)
+        .expect("a readback buffer");
+    let cmd = queue.commandBuffer().expect("a command buffer");
+    let blit = cmd.blitCommandEncoder().expect("a blit encoder");
+    // SAFETY: the copy reads one texel of the texture's only level into the
+    // first four bytes of a `ROW`-byte buffer.
+    unsafe {
+        blit.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toBuffer_destinationOffset_destinationBytesPerRow_destinationBytesPerImage(
+            texture,
+            0,
+            0,
+            MTLOrigin { x: 0, y: 0, z: 0 },
+            MTLSize { width: 1, height: 1, depth: 1 },
+            &buffer,
+            0,
+            ROW,
+            ROW,
+        );
+    }
+    blit.endEncoding();
+    cmd.commit();
+    cmd.waitUntilCompleted();
+    let mut texel = [0u8; 4];
+    // SAFETY: a shared-storage buffer of `ROW` bytes, read after the command
+    // buffer that fills it completed.
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            buffer.contents().as_ptr().cast::<u8>(),
+            texel.as_mut_ptr(),
+            4,
+        );
+    }
+    texel
+}
+
+/// A shared texture takes its storage from its record at each create; its destroy gives it back.
+///
+/// The table keeps its retain across the adoption, so the storage is still
+/// there for a create after a failed one; the cache's views take retains of
+/// their own, and a second use finds them. The destroy releases the table's
+/// retain at once and the cache's once its retirement drains, which leaves the
+/// storage with the retains it had before it was filed.
+#[test]
+fn a_shared_texture_is_adopted_from_the_record_and_released_by_its_destroy() {
+    use std::sync::atomic::AtomicU64;
+
+    use mtld3d_core::ids::TextureId;
+    use mtld3d_shared::mtl::{TextureCreateFlags, TextureUsage};
+    use objc2::rc::autoreleasepool;
+
+    let Some(device) = MTLCreateSystemDefaultDevice() else {
+        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+        return;
+    };
+    let counters = [AtomicU64::new(0), AtomicU64::new(0)];
+    let (mut enc, record) = encoder_with_record(&device, &counters);
+    let storage = shared_storage(&device);
+    let unfiled = storage.retainCount();
+    record
+        .shared_textures()
+        .insert(0x8101, Retained::clone(&storage));
+    let filed = storage.retainCount();
+    assert_eq!(filed, unfiled + 1);
+
+    let shared = texture_record(
+        0x8101,
+        TextureCreateFlags::SHARED,
+        TextureUsage::RENDER_TARGET,
+    );
+    let first =
+        autoreleasepool(|_| enc.get_or_create_texture_record(&shared)).expect("a valid record");
+    assert_eq!(first, raw(&storage), "the texture is the filed storage");
+    assert!(
+        autoreleasepool(|_| record.shared_textures().storage(0x8101)).is_some(),
+        "the table keeps the storage after the adoption"
+    );
+    let adopted = storage.retainCount();
+    assert!(
+        adopted > filed,
+        "the cache's views hold retains of their own"
+    );
+    let second =
+        autoreleasepool(|_| enc.get_or_create_texture_record(&shared)).expect("a valid record");
+    assert_eq!(second, first, "a second use resolves to the same storage");
+
+    autoreleasepool(|_| enc.destroy_cached_texture(TextureId::from_raw(0x8101)));
+    assert!(record.shared_textures().storage(0x8101).is_none());
+    assert_eq!(
+        storage.retainCount(),
+        adopted - 1,
+        "the destroy releases the table's retain, the retirement keeps the cache's"
+    );
+    autoreleasepool(|_| enc.drain_retired_resource_retention());
+    assert_eq!(
+        storage.retainCount(),
+        unfiled,
+        "the drained retirement releases the cache's retains"
+    );
+    enc.shutdown_cleanup();
+}
+
+/// A shared create whose record holds no storage fails uncached, and the next use adopts it.
+#[test]
+fn a_shared_create_with_no_storage_on_its_record_fails_and_retries() {
+    use std::sync::atomic::AtomicU64;
+
+    use mtld3d_core::ids::TextureId;
+    use mtld3d_shared::mtl::{TextureCreateFlags, TextureUsage};
+    use objc2::rc::autoreleasepool;
+
+    let Some(device) = MTLCreateSystemDefaultDevice() else {
+        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+        return;
+    };
+    let counters = [AtomicU64::new(0), AtomicU64::new(0)];
+    let (mut enc, record) = encoder_with_record(&device, &counters);
+    let shared = texture_record(0x8201, TextureCreateFlags::SHARED, TextureUsage::empty());
+
+    let missing =
+        autoreleasepool(|_| enc.get_or_create_texture_record(&shared)).expect("a valid record");
+    assert_eq!(missing, 0, "no storage, no texture");
+    assert!(
+        !enc.texture_cache.contains_key(&TextureId::from_raw(0x8201)),
+        "a failed create is not cached"
+    );
+
+    let storage = shared_storage(&device);
+    record
+        .shared_textures()
+        .insert(0x8201, Retained::clone(&storage));
+    let adopted =
+        autoreleasepool(|_| enc.get_or_create_texture_record(&shared)).expect("a valid record");
+    assert_eq!(
+        adopted,
+        raw(&storage),
+        "the next use adopts the storage filed since"
+    );
+    enc.shutdown_cleanup();
+}
+
+/// A shared render target keeps what was drawn into its storage before the adoption.
+///
+/// A render-target texture of storage of its own is cleared at creation; a
+/// shared one is not, since the runtime that created it may have drawn
+/// already. The clear batch committed after both creates holds only the
+/// other texture's clear.
+#[test]
+fn a_shared_texture_is_not_cleared_at_creation() {
+    use std::sync::atomic::AtomicU64;
+
+    use mtld3d_shared::{
+        mtl::{TextureCreateFlags, TextureUsage},
+        mtl_handle::MTLTextureKind,
+    };
+    use objc2::rc::autoreleasepool;
+    use objc2_metal::{MTLClearColor, MTLCommandBuffer};
+
+    use crate::metal::{TRANSPARENT_BLACK, clear_new_color_textures, handle::IntoRetained};
+
+    let Some(device) = MTLCreateSystemDefaultDevice() else {
+        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+        return;
+    };
+    let counters = [AtomicU64::new(0), AtomicU64::new(0)];
+    let (mut enc, record) = encoder_with_record(&device, &counters);
+    let queue = record.queue().into_retained().expect("the record's queue");
+    let storage = shared_storage(&device);
+    let level = 64.0 / 255.0;
+    let drawn = MTLClearColor {
+        red: level,
+        green: level,
+        blue: level,
+        alpha: level,
+    };
+    // SAFETY: tests; `storage` stays retained past the clear, whose command
+    // buffer retains it too.
+    let storage_handle = unsafe { MetalHandle::<MTLTextureKind>::new(raw(&storage)) };
+    clear_new_color_textures(record.queue(), &[storage_handle], drawn);
+    record
+        .shared_textures()
+        .insert(0x8301, Retained::clone(&storage));
+    let shared = texture_record(
+        0x8301,
+        TextureCreateFlags::SHARED,
+        TextureUsage::RENDER_TARGET,
+    );
+    let plain = texture_record(
+        0x8302,
+        TextureCreateFlags::empty(),
+        TextureUsage::RENDER_TARGET,
+    );
+
+    let shared_desc = enc.texture_desc_from_view(&super::TextureView::Record(&shared));
+    assert!(
+        !shared_desc
+            .flags
+            .contains(TextureCreateFlags::CLEAR_ON_CREATE)
+    );
+    let plain_desc = enc.texture_desc_from_view(&super::TextureView::Record(&plain));
+    assert!(
+        plain_desc
+            .flags
+            .contains(TextureCreateFlags::CLEAR_ON_CREATE)
+    );
+
+    let adopted =
+        autoreleasepool(|_| enc.get_or_create_texture_record(&shared)).expect("a valid record");
+    assert_eq!(adopted, raw(&storage));
+    let plain_handle =
+        autoreleasepool(|_| enc.get_or_create_texture_record(&plain)).expect("a valid record");
+    assert_ne!(plain_handle, 0);
+    let committed =
+        autoreleasepool(|_| enc.texture_clears.commit(record.queue(), TRANSPARENT_BLACK))
+            .expect("the other render target's creation clear");
+    committed.waitUntilCompleted();
+
+    assert_eq!(
+        first_texel(&device, &queue, &storage),
+        [64; 4],
+        "what was drawn before the adoption survives it"
+    );
+    // SAFETY: tests; the encoder's cache holds this handle's retain until shutdown.
+    let plain_texture = unsafe { MetalHandle::<MTLTextureKind>::new(plain_handle) }
+        .into_retained()
+        .expect("the other texture");
+    assert_eq!(
+        first_texel(&device, &queue, &plain_texture),
+        [0; 4],
+        "the other render target is cleared"
+    );
+    enc.shutdown_cleanup();
+}
+
+/// An upload into a shared texture a draw of the frame sampled is ordered, never renamed.
+///
+/// The upload ends the pass of the draw that sampled the texture and leads
+/// the next pass, into the same storage, so the earlier draw reads the old
+/// texels and later draws the new ones. A texture of storage of its own in
+/// the same position is renamed instead, its upload leading the frame.
+#[test]
+fn an_upload_into_a_sampled_shared_texture_is_ordered_and_keeps_its_storage() {
+    use std::sync::{Arc, atomic::AtomicU64};
+
+    use mtld3d_core::{
+        ids::TextureId,
+        page_box::PageBox,
+        passes::{BackbufferContents, FrameReset},
+        render_scale::RenderScale,
+    };
+    use mtld3d_shared::{
+        BlitCommand, Command,
+        mtl::{PrimitiveType, TextureCreateFlags, TextureUsage},
+    };
+    use objc2::rc::autoreleasepool;
+
+    let Some(device) = MTLCreateSystemDefaultDevice() else {
+        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+        return;
+    };
+    let counters = [AtomicU64::new(0), AtomicU64::new(0)];
+    let (mut enc, record) = encoder_with_record(&device, &counters);
+    // SAFETY: tests; an opaque attachment value, never dereferenced since nothing is submitted.
+    let color = unsafe { MetalHandle::new(0x1000) };
+    // SAFETY: as above.
+    let depth = unsafe { MetalHandle::new(0x2000) };
+    enc.pass_state.reset_frame(&FrameReset {
+        backbuffer: color,
+        backbuffer_srgb: MetalHandle::NULL,
+        backbuffer_msaa: MetalHandle::NULL,
+        backbuffer_msaa_srgb: MetalHandle::NULL,
+        backbuffer_sample_count: 1,
+        backbuffer_size: (640, 480),
+        backbuffer_format: PixelFormat::Bgra8Unorm,
+        backbuffer_contents: BackbufferContents::Undefined,
+        depth_texture: depth,
+        depth_size: (640, 480),
+        depth_has_stencil: false,
+        render_scale: RenderScale::IDENTITY,
+        continues_frame: false,
+    });
+    let storage = shared_storage(&device);
+    record
+        .shared_textures()
+        .insert(0x8401, Retained::clone(&storage));
+    let shared = autoreleasepool(|_| {
+        enc.get_or_create_texture_record(&texture_record(
+            0x8401,
+            TextureCreateFlags::SHARED,
+            TextureUsage::empty(),
+        ))
+    })
+    .expect("a valid record");
+    assert_eq!(shared, raw(&storage));
+    let plain = autoreleasepool(|_| {
+        enc.get_or_create_texture_record(&texture_record(
+            0x8402,
+            TextureCreateFlags::empty(),
+            TextureUsage::empty(),
+        ))
+    })
+    .expect("a valid record");
+    assert_ne!(plain, 0);
+    let draw = || Command::draw_primitives(PrimitiveType::Triangle, 0, 3);
+
+    enc.begin_render_pass_if_needed();
+    enc.pass_state
+        .emit_command(Command::set_fragment_texture(shared, 0));
+    enc.pass_state
+        .emit_command(Command::set_fragment_texture(plain, 1));
+    enc.pass_state.emit_command(draw());
+    let staging = Arc::new(PageBox::new_zeroed(
+        usize::try_from(SIDE * 4 * SIDE).expect("u32 fits usize"),
+    ));
+    let shared_job = upload_job(0x8401, TextureCreateFlags::SHARED, &staging);
+    let plain_job = upload_job(0x8402, TextureCreateFlags::empty(), &staging);
+    assert!(autoreleasepool(|_| enc.emit_texture_upload::<false>(
+        &super::UploadView::Owned(&shared_job)
+    )));
+    assert!(autoreleasepool(|_| enc.emit_texture_upload::<false>(
+        &super::UploadView::Owned(&plain_job)
+    )));
+    enc.begin_render_pass_if_needed();
+    enc.pass_state.emit_command(draw());
+    enc.end_current_pass("test");
+
+    assert_eq!(
+        enc.texture_cache[&TextureId::from_raw(0x8401)]
+            .views
+            .linear
+            .raw(),
+        shared,
+        "the shared texture keeps its storage"
+    );
+    let renamed = enc.texture_cache[&TextureId::from_raw(0x8402)]
+        .views
+        .linear
+        .raw();
+    assert_ne!(renamed, plain, "a texture of storage of its own is renamed");
+    let destinations =
+        |blits: &[BlitCommand]| blits.iter().map(|blit| blit.dst_handle).collect::<Vec<_>>();
+    let passes = enc.pass_state.passes();
+    assert_eq!(passes.len(), 2, "the upload ended the sampling draw's pass");
+    assert!(passes[0].leading_blits().is_empty());
+    assert_eq!(
+        destinations(passes[1].leading_blits()),
+        [shared],
+        "the shared upload leads the pass after the sampling draw"
+    );
+    assert_eq!(
+        destinations(&enc.frame_blit_commands),
+        [renamed],
+        "the renamed upload leads the frame"
+    );
+    enc.shutdown_cleanup();
+}

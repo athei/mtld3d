@@ -53,16 +53,26 @@ use crate::{LOG_TARGET, mach};
 /// The shared textures one device opened, by `TextureId`, one retain each.
 ///
 /// [`open_shared_texture`] fills it on the API thread inside `CreateTexture`,
-/// before the texture's creation record is submitted, and the device's encoder
-/// reads it when that record arrives. Every entry owns one retain of its
-/// texture; dropping the table, with the device record, releases the ones left.
+/// before the texture's creation record is submitted. The device's encoder
+/// takes a retain of its own from [`Self::storage`] each time it creates the
+/// texture from that record, and gives the entry back with [`Self::release`]
+/// when the texture's destroy record arrives. Every entry owns one retain of
+/// its texture; dropping the table, with the device record, releases the ones
+/// left.
 pub struct SharedTextures {
     textures: Mutex<FxHashMap<u64, MetalHandle<MTLTextureKind>>>,
-    /// The number of entries in `textures`, so a reader can skip the lock while it is zero.
+    /// How many entries `textures` holds, so [`Self::release`] can skip the lock at zero.
     ///
-    /// Raised before an insert returns. An entry's insert is ordered before
-    /// any use of its id by the hand-off of the frame that names it, so a
-    /// reader that finds zero holds no id the table has.
+    /// Changed only under the lock, so while the lock is free it equals the
+    /// number of entries. The API thread raises it in [`Self::insert`]; the
+    /// encoder thread lowers it in [`Self::release`]. The id a release names
+    /// was filed by an open that returned before `CreateTexture` queued the
+    /// texture's creation record, and the destroy record follows the creation
+    /// record in the device's frame stream. The hand-off of that stream to the
+    /// encoder thread (`submit_handler`) orders the raise before the load, and
+    /// every lowering removes an entry whose raise came first under the lock,
+    /// so the load reads at least one while the id's entry exists: a zero it
+    /// reads is never stale for that id. A stale nonzero costs one lock.
     live: AtomicU32,
 }
 
@@ -91,9 +101,13 @@ impl SharedTextures {
         // the entry owns from here on.
         let handle =
             unsafe { MetalHandle::<MTLTextureKind>::new(Retained::into_raw(texture) as u64) };
-        let replaced = self.lock().insert(tex_id, handle);
-        let Some(replaced) = replaced else {
+        let mut textures = self.lock();
+        let replaced = textures.insert(tex_id, handle);
+        if replaced.is_none() {
             self.live.fetch_add(1, Ordering::Relaxed);
+        }
+        drop(textures);
+        let Some(replaced) = replaced else {
             return;
         };
         mtld3d_shared::log_once_warn!(
@@ -103,6 +117,40 @@ impl SharedTextures {
         // SAFETY: the replaced entry owned this retain and has left the table,
         // so nothing else names it.
         unsafe { replaced.release_retain() };
+    }
+
+    /// A retain of the storage filed under `tex_id` for the caller, `None` when none is.
+    ///
+    /// The entry keeps its own retain, so a create that fails after the call,
+    /// or a later create of the same id, finds the storage again.
+    pub fn storage(&self, tex_id: u64) -> Option<Retained<ProtocolObject<dyn MTLTexture>>> {
+        self.lock()
+            .get(&tex_id)
+            .and_then(|handle| handle.into_retained())
+    }
+
+    /// Remove the entry of `tex_id` and release its retain, if the table has one.
+    ///
+    /// The encoder calls it for every texture it destroys, shared or not, so
+    /// it returns after one atomic load while the table is empty; `live`
+    /// argues why that load cannot miss an entry. The retain is released after
+    /// the lock is dropped.
+    pub fn release(&self, tex_id: u64) {
+        if self.live.load(Ordering::Relaxed) == 0 {
+            return;
+        }
+        let mut textures = self.lock();
+        let Some(handle) = textures.remove(&tex_id) else {
+            // Another texture's destroy while a shared one is filed: not ours to release.
+            return;
+        };
+        self.live.fetch_sub(1, Ordering::Relaxed);
+        drop(textures);
+        log::debug!(target: LOG_TARGET,
+            "shared texture {tex_id:#x}: destroyed; the table's retain of its storage is released");
+        // SAFETY: the entry owned this retain and has left the table, so
+        // nothing else names it.
+        unsafe { handle.release_retain() };
     }
 
     fn lock(&self) -> MutexGuard<'_, FxHashMap<u64, MetalHandle<MTLTextureKind>>> {

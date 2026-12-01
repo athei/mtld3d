@@ -481,6 +481,95 @@ fn a_table_that_drops_releases_its_storage() {
     );
 }
 
+/// Each `storage` call hands out a retain of its own, and `release` gives the entry's back once.
+///
+/// The table keeps its retain across any number of `storage` calls, so a
+/// create that fails after one, or a second create of the id, finds the
+/// storage again. `release` of another id leaves the entry alone, and a second
+/// `release` of the same id finds nothing and changes nothing.
+#[test]
+fn storage_lends_a_retain_and_release_gives_the_entry_back_once() {
+    let (device, _record) = test_record();
+    let table = SharedTextures::new();
+    let texture = publish_render_target(&device, 0x78).texture;
+    let base = texture.retainCount();
+
+    table.insert(0x7801, Retained::clone(&texture));
+    assert_eq!(table.live.load(Ordering::Relaxed), 1);
+    assert_eq!(texture.retainCount(), base + 1, "the entry owns one retain");
+
+    let first = table.storage(0x7801).expect("the filed storage");
+    let second = table.storage(0x7801).expect("the storage again");
+    assert!(core::ptr::eq(
+        Retained::as_ptr(&first),
+        Retained::as_ptr(&texture)
+    ));
+    assert_eq!(
+        texture.retainCount(),
+        base + 3,
+        "each lend is a retain of its own"
+    );
+    drop((first, second));
+    assert_eq!(
+        texture.retainCount(),
+        base + 1,
+        "the entry keeps its retain across lends"
+    );
+    assert!(table.storage(0x7802).is_none(), "no entry, no storage");
+
+    table.release(0x7802);
+    assert_eq!(
+        table.live.load(Ordering::Relaxed),
+        1,
+        "another id is not released"
+    );
+    assert_eq!(texture.retainCount(), base + 1);
+
+    table.release(0x7801);
+    assert_eq!(table.live.load(Ordering::Relaxed), 0);
+    assert!(table.storage(0x7801).is_none());
+    assert_eq!(
+        texture.retainCount(),
+        base,
+        "the entry's retain is released"
+    );
+
+    table.release(0x7801);
+    assert_eq!(
+        table.live.load(Ordering::Relaxed),
+        0,
+        "a second release finds nothing"
+    );
+    assert_eq!(texture.retainCount(), base);
+}
+
+/// The live count follows inserts, replacements and releases, so it reads zero only when empty.
+#[test]
+fn the_live_count_equals_the_number_of_entries() {
+    let (device, _record) = test_record();
+    let table = SharedTextures::new();
+    let texture = publish_render_target(&device, 0x79).texture;
+    let entries = |table: &SharedTextures| {
+        let live = table.live.load(Ordering::Relaxed);
+        assert_eq!(
+            usize::try_from(live).expect("u32 fits usize"),
+            table.lock().len()
+        );
+        live
+    };
+
+    assert_eq!(entries(&table), 0);
+    table.insert(0x7901, Retained::clone(&texture));
+    table.insert(0x7902, Retained::clone(&texture));
+    assert_eq!(entries(&table), 2);
+    table.insert(0x7902, Retained::clone(&texture));
+    assert_eq!(entries(&table), 2, "a replacement adds no entry");
+    table.release(0x7901);
+    assert_eq!(entries(&table), 1);
+    table.release(0x7902);
+    assert_eq!(entries(&table), 0);
+}
+
 /// The open gives back every user reference of the looked-up send right it took.
 ///
 /// The port the creating runtime made has one name in this task, which the

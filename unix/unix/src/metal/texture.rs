@@ -25,6 +25,7 @@ use objc2_metal::{
 use crate::metal::{
     command::diagnostics,
     handle::{IntoRetained, ReleaseRetain},
+    shared_texture::SharedTextures,
 };
 
 /// The texture handles this side has minted and not yet destroyed.
@@ -851,14 +852,18 @@ pub const fn mtl_blend_factor(wire: WireBlendFactor) -> MTLBlendFactor {
 
 /// Create texture views, keeping successful slots when another creation fails.
 ///
-/// The caller supplies an autorelease pool. Each distinct returned handle owns
-/// one retain. The caller commits `clears` before submitting texture-consuming work.
-/// Returns whether every creation succeeded.
+/// A descriptor with `TextureCreateFlags::SHARED` takes its storage from
+/// `shared`, the table of the device the texture belongs to; every other one
+/// allocates its own. The caller supplies an autorelease pool. Each distinct
+/// returned handle owns one retain. The caller commits `clears` before
+/// submitting texture-consuming work. Returns whether every creation
+/// succeeded.
 ///
 /// # Panics
 /// Panics when the descriptor and output counts differ.
 pub fn create_textures(
     device: &ProtocolObject<dyn MTLDevice>,
+    shared: &SharedTextures,
     descs: &[TextureCreateDesc],
     views: &mut [TextureViews],
     clears: &mut TextureClearBatch,
@@ -866,7 +871,12 @@ pub fn create_textures(
     assert_eq!(descs.len(), views.len());
     let mut any_failed = false;
     for (desc, slot) in descs.iter().zip(views) {
-        if let Some(created) = create_texture(device, desc) {
+        let created = if desc.flags.contains(TextureCreateFlags::SHARED) {
+            adopt_shared_texture(shared, desc)
+        } else {
+            create_texture(device, desc)
+        };
+        if let Some(created) = created {
             *slot = created;
             if desc.flags.contains(TextureCreateFlags::CLEAR_ON_CREATE) {
                 clears.retain(slot.linear);
@@ -979,13 +989,55 @@ pub fn create_texture(
     }
 
     let texture = new_texture(device, &tex_desc, "mtld3d-tex")?;
+    create_texture_over(desc, texture)
+}
 
-    // Label the handle the PE side will see — surfaces the mtld3d TextureId
-    // alongside the MTLTexture in Xcode frame captures, which is the
-    // mapping every cross-recreate / handle-recycle texture debugging
-    // step needs to correlate an MTLTexture back to its mtld3d TextureId.
+/// The views of a shared texture, over the storage its open filed in `shared`.
+///
+/// The storage is the one the Direct3D 11 runtime of the same process draws
+/// into or samples. The table keeps its own retain, so a create that finds no
+/// entry, because the open has not filed one or the texture was destroyed,
+/// fails like a refused allocation and the encoder asks again at the next use.
+fn adopt_shared_texture(shared: &SharedTextures, desc: &TextureCreateDesc) -> Option<TextureViews> {
+    let Some(storage) = shared.storage(desc.tex_id) else {
+        mtld3d_shared::log_once_warn_by!(
+            target: crate::LOG_TARGET,
+            key: desc.tex_id,
+            "shared texture {:#x}: the device's table holds no storage under the id, so the \
+             texture is not created",
+            desc.tex_id
+        );
+        return None;
+    };
+    log::info!(
+        target: crate::LOG_TARGET,
+        "shared texture {:#x}: adopted by the encoder ({}x{} {:?})",
+        desc.tex_id, desc.width, desc.height, desc.pixel_format
+    );
+    create_texture_over(desc, storage)
+}
+
+/// The views `desc` asks for over `texture`, its storage, each distinct one minted.
+///
+/// The allocation path of [`create_texture`] and the adoption path of
+/// [`adopt_shared_texture`] share it, so both label the storage, build the
+/// same views and register every handle in the ledger [`destroy_texture`]
+/// checks.
+fn create_texture_over(
+    desc: &TextureCreateDesc,
+    texture: Retained<ProtocolObject<dyn MTLTexture>>,
+) -> Option<TextureViews> {
+    let is_depth = is_depth_pixel_format(desc.pixel_format);
+    let is_render_target = desc
+        .usage_flags
+        .intersects(TextureUsage::RENDER_TARGET | TextureUsage::DEPTH_STENCIL);
+
+    // The label carries the texture's id, so a frame capture maps each
+    // `MTLTexture` back to the D3D9 texture it serves.
     let label_str = if is_depth {
         format!("mtld3d-depthtex-{:#x}", desc.tex_id)
+    } else if desc.flags.contains(TextureCreateFlags::SHARED) {
+        format!("mtld3d-sharedtex-{:#x}", desc.tex_id)
     } else {
         format!("mtld3d-tex-{:#x}", desc.tex_id)
     };
