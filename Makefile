@@ -23,7 +23,7 @@
 #                `aarch64-w64-mingw32` sysroot carries the ARM64X CRT the link
 #                takes.
 #   ARM64X_LLD   an `lld-link` of LLD 23 or newer, such as the `bin/lld-link`
-#                of llvm-mingw 20261006 (LLD 23.1.3) or Homebrew's `lld`.
+#                of llvm-mingw 20261117 (LLD 23.1.6) or Homebrew's `lld`.
 #
 # The conformance legs read one more, WINE_TESTS, the `lib/wine/tests` of
 # wine-build's arm64 Wine release, whose d3d9 test binaries every leg runs:
@@ -570,32 +570,36 @@ windows-i686:
 # each crate is built once per half as a static library, and one
 # `lld-link /machine:arm64x` puts both halves into one image.
 #
-# The CRT is llvm-mingw's, because MSVC ships its ARM64 and ARM64EC libraries
-# only with Visual Studio, and xwin splats neither. `dllcrt2.o` is the DLL
-# entry point, and it does what MSVC's does for the x86 DLLs: it runs the
-# static initializers std registers, sets up TLS and runs the module's atexit
-# table at detach. `-lldmingw` is the linker mode that CRT is written for, in
-# which LLD supplies the constructor list `libmingw32.a` reads. The one symbol
-# of MSVC's static CRT that remains (the `type_info` vtable), and the
+# The CRT is llvm-mingw's. The xwin splat's aarch64 `msvcrt.lib` carries
+# ARM64EC objects, but its Windows SDK `ucrt.lib` has ARM64 import members
+# only, none for ARM64EC, so the EC half would have no import library for the
+# UCRT; llvm-mingw's `libucrt.a` has both. `dllcrt2.o` is the DLL entry point,
+# and it does what MSVC's does for the x86 DLLs: it runs the static
+# initializers std registers, sets up TLS and runs the module's atexit table at
+# detach. `-lldmingw` is the linker mode that CRT is written for, in which LLD
+# supplies the constructor list `libmingw32.a` reads. The one symbol of MSVC's
+# static CRT that remains (the `type_info` vtable), which std references in
+# both images, is in `unix/shared/src/type_info.rs`, a crate both link. The
 # thread-exit teardown of snmalloc that MSVC's CRT runs and llvm-mingw's does
-# not, are in `windows/d3d9/src/platform/win32/arm64_crt.rs`. `kernel32` precedes `mincore`,
-# so what both define is imported from `KERNEL32.dll` as the x86 DLLs import
-# it, and only what `kernel32` lacks (`WaitOnAddress`, `VirtualAlloc2FromApp`)
-# comes from the API sets. `ntdll` is Wine's own import library rather than
-# llvm-mingw's, the one the `unix_lib.o` inside the shim is built against, and
-# it carries the ARM64EC stack probe. It goes last: LLD takes a symbol from the
-# first library that defines it, and Wine's ntdll also exports C runtime
-# functions (`memcpy`, `_errno`) that have to come from the ucrt the rest of
-# the CRT uses. From release 20260826 on, llvm-mingw keeps both halves in its
-# `aarch64-w64-mingw32` sysroot: `dllcrt2.o` and every archive member there is
-# a hybrid object carrying an ARM64 and an ARM64EC object, so each is named
-# once, by path, and serves both halves. An older release keeps ARM64EC in an
-# `arm64ec-w64-mingw32` sysroot of its own, which this link does not read, so
-# the check below asks for the hybrid `dllcrt2.o` and names the release that
-# brings it. `/defarm64native` exports the same names from the ARM64 half as
-# `/def` does from the EC half. `/opt:ref,icf` is what rustc passes for the x86
-# DLLs, and `/debug` would otherwise turn both off: it drops the code nothing
-# reaches, along with any C assertion import that code carries.
+# not is in `windows/d3d9/src/platform/win32/arm64_crt.rs`.
+# `kernel32` precedes `mincore`, so what both define is imported from
+# `KERNEL32.dll` as the x86 DLLs import it, and only what `kernel32` lacks
+# (`WaitOnAddress`, `VirtualAlloc2FromApp`) comes from the API sets. `ntdll` is
+# Wine's own import library rather than llvm-mingw's, the one the `unix_lib.o`
+# inside the shim is built against, and it carries the ARM64EC stack probe. It
+# goes last: LLD takes a symbol from the first library that defines it, and
+# Wine's ntdll also exports C runtime functions (`memcpy`, `_errno`) that have
+# to come from the ucrt the rest of the CRT uses. From release 20260826 on,
+# llvm-mingw keeps both halves in its `aarch64-w64-mingw32` sysroot:
+# `dllcrt2.o` and every archive member there is a hybrid object carrying an
+# ARM64 and an ARM64EC object, so each is named once, by path, and serves both
+# halves. An older release keeps ARM64EC in an `arm64ec-w64-mingw32` sysroot of
+# its own, which this link does not read, so the check below asks for the
+# hybrid `dllcrt2.o` and names the release that brings it. `/defarm64native`
+# exports the same names from the ARM64 half as `/def` does from the EC half.
+# `/opt:ref,icf` is what rustc passes for the x86 DLLs, and `/debug` would
+# otherwise turn both off: it drops the code nothing reaches, along with any C
+# assertion import that code carries.
 #
 # The linker has to be LLD 23 or newer. An ARM64X image has one TLS directory
 # field, and each half brings its own `_tls_used`, `_tls_index` and TLS
@@ -603,7 +607,7 @@ windows-i686:
 # relocation, where LLD 22 hands both views the ARM64 one, so an x64 process
 # runs the ARM64 TLS callbacks under the x64 emulator and its EC code reads a
 # TLS index the loader never set. llvm-mingw ships its own `lld-link`, LLD
-# 23.1.3 in release 20261006, which CI links with; Homebrew's `lld` is another
+# 23.1.6 in release 20261117, which CI links with; Homebrew's `lld` is another
 # one. An llvm-mingw release older than that may carry an older LLD, so the
 # version is checked here rather than implied by ARM64X_MINGW_MIN.
 #
@@ -638,9 +642,9 @@ for tool in llvm-nm llvm-readobj; do \
 done; \
 [ -f '$(ARM64X_CRT)/dllcrt2.o' ] || { echo "ARM64X: LLVM_MINGW=$(LLVM_MINGW) has no aarch64-w64-mingw32/lib/dllcrt2.o; it names an llvm-mingw install, $(ARM64X_MINGW_MIN) or newer" >&2; exit 2; }; \
 '$(LLVM_MINGW)/bin/llvm-readobj' --file-headers '$(ARM64X_CRT)/dllcrt2.o' 2>/dev/null | grep -q IMAGE_FILE_MACHINE_ARM64EC || { echo "ARM64X: LLVM_MINGW=$(LLVM_MINGW) has an aarch64-w64-mingw32/lib/dllcrt2.o with no ARM64EC half; the ARM64X link needs llvm-mingw $(ARM64X_MINGW_MIN) or newer, whose aarch64 sysroot carries hybrid objects" >&2; exit 2; }; \
-[ -n '$(ARM64X_LLD)' ] || { echo "ARM64X: ARM64X_LLD is not set; it names an lld-link $(ARM64X_LLD_MIN) or newer, such as \$$LLVM_MINGW/bin/lld-link of llvm-mingw 20261006 or Homebrew's (\`brew install lld\`)" >&2; exit 2; }; \
+[ -n '$(ARM64X_LLD)' ] || { echo "ARM64X: ARM64X_LLD is not set; it names an lld-link $(ARM64X_LLD_MIN) or newer, such as \$$LLVM_MINGW/bin/lld-link of llvm-mingw 20261117 or Homebrew's (\`brew install lld\`)" >&2; exit 2; }; \
 version=$$('$(ARM64X_LLD)' --version 2>/dev/null | sed -n 's/.*LLD \([0-9][0-9]*\)\..*/\1/p'); \
-[ -n "$$version" ] || { echo "ARM64X: ARM64X_LLD=$(ARM64X_LLD) is no LLD; it names an lld-link $(ARM64X_LLD_MIN) or newer, such as \$$LLVM_MINGW/bin/lld-link of llvm-mingw 20261006 or Homebrew's (\`brew install lld\`)" >&2; exit 2; }; \
+[ -n "$$version" ] || { echo "ARM64X: ARM64X_LLD=$(ARM64X_LLD) is no LLD; it names an lld-link $(ARM64X_LLD_MIN) or newer, such as \$$LLVM_MINGW/bin/lld-link of llvm-mingw 20261117 or Homebrew's (\`brew install lld\`)" >&2; exit 2; }; \
 [ "$$version" -ge $(ARM64X_LLD_MIN) ] || { echo "ARM64X: ARM64X_LLD=$(ARM64X_LLD) is LLD $$version, and the ARM64X link needs $(ARM64X_LLD_MIN) or newer" >&2; exit 2; }
 endef
 

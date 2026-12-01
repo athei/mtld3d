@@ -88,7 +88,11 @@ Native orchestration and Metal integration belong in `mtld3d-unix`; reuse core
 logic there rather than copying it. Apply the Unix-first runtime placement
 policy in [`ARCHITECTURE.md`](ARCHITECTURE.md#runtime-placement-policy).
 `mtld3d-shared` owns fixed-layout transport definitions and cross-runtime pure
-helpers, not native workers or Win32 integration.
+helpers, not native workers or Win32 integration. It has two Windows-only
+exceptions: the Win32 file mapping behind the crash breadcrumb under
+`cfg(mtld3d_crumb)` (`unix/shared/src/crumb.rs`), and MSVC's `type_info`
+vtable, the one CRT symbol both ARM64X images need, which sits here because it
+is the one crate both images build (`unix/shared/src/type_info.rs`).
 
 `windows/d3d9` is a `cdylib` with `raw-dylib` imports, so it only builds for `*-pc-windows-msvc`. Any `#[test]` inside `d3d9` is unreachable without Wine. `mtld3d-core` is an rlib that builds on the macOS host target (C dependencies like `zstd` are fine; Win32 API dependencies are not), so `cargo test -p mtld3d-core --features disk-cache --target aarch64-apple-darwin` runs natively in ~0 s. The `disk-cache` feature builds the on-disk shader cache and its zstd dependency, which only the Unix dylib and the tests enable, so the PE DLLs link no zstd. `make test` already invokes it with that feature, auto-detecting the host triple so tests run on the native arch.
 
