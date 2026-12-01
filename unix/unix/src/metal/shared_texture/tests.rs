@@ -6,7 +6,10 @@ use mtld3d_shared::{
     mtl::{PixelFormat, PresentDebugFlags, Swizzle},
 };
 use mtld3d_types::{D3DFMT_A8B8G8R8, D3DFMT_A8R8G8B8, D3DFMT_R8G8B8, D3DFMT_X8R8G8B8};
-use objc2::runtime::NSObjectProtocol;
+use objc2::{
+    rc::{Weak, autoreleasepool},
+    runtime::NSObjectProtocol,
+};
 use objc2_foundation::NSRange;
 use objc2_metal::{
     MTLBlitCommandEncoder, MTLBuffer, MTLClearColor, MTLCommandBuffer, MTLCommandEncoder,
@@ -89,11 +92,22 @@ fn test_record() -> (Retained<ProtocolObject<dyn MTLDevice>>, Arc<DeviceRecord>)
 /// tests and no two runs share one. The storage is `Private`, the one mode
 /// Metal shares: `newSharedTextureWithDescriptor:` answers nil for `Shared`
 /// and `Managed`, so no test can publish storage the open refuses for its mode.
+///
+/// Nothing removes the registration: the bootstrap server keeps it after
+/// this process exits, with the send right that keeps the texture's storage
+/// alive, until the user's session ends. The port's receive right is not
+/// this task's, so none dies with the process, and libSystem has no call that
+/// unregisters a name (registering `MACH_PORT_NULL` under it answers
+/// `BOOTSTRAP_NAME_IN_USE`).
 fn publish(
     device: &ProtocolObject<dyn MTLDevice>,
     serial: u32,
     usage: MTLTextureUsage,
 ) -> Published {
+    assert!(
+        MachPortTextureHandle::class().responds_to(Sel::register(c"initWithMachPort:")),
+        "this macOS's MTLSharedTextureHandle has no initWithMachPort:, so no shared texture opens"
+    );
     // SAFETY: objc2 typed binding; class-method constructor returning a fresh
     // autoreleased descriptor.
     let desc = unsafe {
@@ -321,7 +335,7 @@ fn a_published_texture_opens_by_name_as_the_same_storage() {
 }
 
 #[test]
-fn an_open_refuses_another_extent_and_an_unknown_name() {
+fn an_open_refuses_another_extent() {
     let (device, record) = test_record();
     let published = publish_render_target(&device, 0x71);
 
@@ -329,20 +343,6 @@ fn an_open_refuses_another_extent_and_an_unknown_name() {
         &record,
         &request(0x7101, WIDTH * 2, TextureUsage::empty(), &published.name)
     ));
-
-    let mut unknown = [0u8; SHARED_TEXTURE_NAME_LEN];
-    unknown[..20].copy_from_slice(b"mtld3d-test-missing-");
-    assert!(!open_shared_texture(
-        &record,
-        &request(0x7102, WIDTH, TextureUsage::empty(), &unknown)
-    ));
-
-    let unterminated = [b'x'; SHARED_TEXTURE_NAME_LEN];
-    assert!(!open_shared_texture(
-        &record,
-        &request(0x7103, WIDTH, TextureUsage::empty(), &unterminated)
-    ));
-
     assert!(
         record.shared_textures().lock().is_empty(),
         "a refused open files nothing"
@@ -351,10 +351,34 @@ fn an_open_refuses_another_extent_and_an_unknown_name() {
     assert!(
         open_shared_texture(
             &record,
-            &request(0x7104, WIDTH, TextureUsage::empty(), &published.name)
+            &request(0x7102, WIDTH, TextureUsage::empty(), &published.name)
         ),
         "the published name opens at its own extent"
     );
+}
+
+#[test]
+fn an_open_refuses_an_unknown_or_unterminated_name() {
+    let (_device, record) = test_record();
+
+    let mut unknown = [0u8; SHARED_TEXTURE_NAME_LEN];
+    unknown[..20].copy_from_slice(b"mtld3d-test-missing-");
+    assert!(!open_shared_texture(
+        &record,
+        &request(0x7103, WIDTH, TextureUsage::empty(), &unknown)
+    ));
+
+    let unterminated = [b'x'; SHARED_TEXTURE_NAME_LEN];
+    assert!(!open_shared_texture(
+        &record,
+        &request(0x7104, WIDTH, TextureUsage::empty(), &unterminated)
+    ));
+
+    assert!(
+        record.shared_textures().lock().is_empty(),
+        "a refused open files nothing"
+    );
+    assert_eq!(record.shared_textures().live.load(Ordering::Relaxed), 0);
 }
 
 #[test]
@@ -412,12 +436,12 @@ fn an_open_refuses_a_render_target_over_storage_without_render_target_usage() {
 #[test]
 fn an_opened_texture_takes_the_swizzled_and_srgb_views() {
     let (device, record) = test_record();
-    let published = publish_render_target(&device, 0x75);
+    let published = publish_render_target(&device, 0x74);
     assert!(open_shared_texture(
         &record,
-        &request(0x7501, WIDTH, TextureUsage::RENDER_TARGET, &published.name)
+        &request(0x7401, WIDTH, TextureUsage::RENDER_TARGET, &published.name)
     ));
-    let opened = filed(&record, 0x7501).expect("the open files the texture");
+    let opened = filed(&record, 0x7401).expect("the open files the texture");
 
     let argb = map_d3d_format(D3DFMT_A8R8G8B8).expect("A8R8G8B8 maps");
     let xrgb = map_d3d_format(D3DFMT_X8R8G8B8).expect("X8R8G8B8 maps");
@@ -452,17 +476,17 @@ fn an_opened_texture_takes_the_swizzled_and_srgb_views() {
 #[test]
 fn a_table_that_drops_releases_its_storage() {
     let (device, record) = test_record();
-    let published = publish_render_target(&device, 0x76);
+    let published = publish_render_target(&device, 0x75);
     assert!(open_shared_texture(
         &record,
-        &request(0x7601, WIDTH, TextureUsage::RENDER_TARGET, &published.name)
+        &request(0x7501, WIDTH, TextureUsage::RENDER_TARGET, &published.name)
     ));
-    let first = filed(&record, 0x7601).expect("the open files the texture");
+    let first = filed(&record, 0x7501).expect("the open files the texture");
     let filed_count = first.retainCount();
 
     assert!(open_shared_texture(
         &record,
-        &request(0x7601, WIDTH, TextureUsage::RENDER_TARGET, &published.name)
+        &request(0x7501, WIDTH, TextureUsage::RENDER_TARGET, &published.name)
     ));
     assert_eq!(
         first.retainCount(),
@@ -471,7 +495,7 @@ fn a_table_that_drops_releases_its_storage() {
     );
     assert_eq!(record.shared_textures().live.load(Ordering::Relaxed), 1);
 
-    let second = filed(&record, 0x7601).expect("the second open files the texture");
+    let second = filed(&record, 0x7501).expect("the second open files the texture");
     let held = second.retainCount();
     drop(record);
     assert_eq!(
@@ -491,15 +515,15 @@ fn a_table_that_drops_releases_its_storage() {
 fn storage_lends_a_retain_and_release_gives_the_entry_back_once() {
     let (device, _record) = test_record();
     let table = SharedTextures::new();
-    let texture = publish_render_target(&device, 0x78).texture;
+    let texture = publish_render_target(&device, 0x76).texture;
     let base = texture.retainCount();
 
-    table.insert(0x7801, Retained::clone(&texture));
+    table.insert(0x7601, Retained::clone(&texture));
     assert_eq!(table.live.load(Ordering::Relaxed), 1);
     assert_eq!(texture.retainCount(), base + 1, "the entry owns one retain");
 
-    let first = table.storage(0x7801).expect("the filed storage");
-    let second = table.storage(0x7801).expect("the storage again");
+    let first = table.storage(0x7601).expect("the filed storage");
+    let second = table.storage(0x7601).expect("the storage again");
     assert!(core::ptr::eq(
         Retained::as_ptr(&first),
         Retained::as_ptr(&texture)
@@ -515,9 +539,9 @@ fn storage_lends_a_retain_and_release_gives_the_entry_back_once() {
         base + 1,
         "the entry keeps its retain across lends"
     );
-    assert!(table.storage(0x7802).is_none(), "no entry, no storage");
+    assert!(table.storage(0x7602).is_none(), "no entry, no storage");
 
-    table.release(0x7802);
+    table.release(0x7602);
     assert_eq!(
         table.live.load(Ordering::Relaxed),
         1,
@@ -525,16 +549,16 @@ fn storage_lends_a_retain_and_release_gives_the_entry_back_once() {
     );
     assert_eq!(texture.retainCount(), base + 1);
 
-    table.release(0x7801);
+    table.release(0x7601);
     assert_eq!(table.live.load(Ordering::Relaxed), 0);
-    assert!(table.storage(0x7801).is_none());
+    assert!(table.storage(0x7601).is_none());
     assert_eq!(
         texture.retainCount(),
         base,
         "the entry's retain is released"
     );
 
-    table.release(0x7801);
+    table.release(0x7601);
     assert_eq!(
         table.live.load(Ordering::Relaxed),
         0,
@@ -548,7 +572,7 @@ fn storage_lends_a_retain_and_release_gives_the_entry_back_once() {
 fn the_live_count_equals_the_number_of_entries() {
     let (device, _record) = test_record();
     let table = SharedTextures::new();
-    let texture = publish_render_target(&device, 0x79).texture;
+    let texture = publish_render_target(&device, 0x77).texture;
     let entries = |table: &SharedTextures| {
         let live = table.live.load(Ordering::Relaxed);
         assert_eq!(
@@ -559,14 +583,14 @@ fn the_live_count_equals_the_number_of_entries() {
     };
 
     assert_eq!(entries(&table), 0);
-    table.insert(0x7901, Retained::clone(&texture));
-    table.insert(0x7902, Retained::clone(&texture));
+    table.insert(0x7701, Retained::clone(&texture));
+    table.insert(0x7702, Retained::clone(&texture));
     assert_eq!(entries(&table), 2);
-    table.insert(0x7902, Retained::clone(&texture));
+    table.insert(0x7702, Retained::clone(&texture));
     assert_eq!(entries(&table), 2, "a replacement adds no entry");
-    table.release(0x7901);
+    table.release(0x7701);
     assert_eq!(entries(&table), 1);
-    table.release(0x7902);
+    table.release(0x7702);
     assert_eq!(entries(&table), 0);
 }
 
@@ -576,11 +600,13 @@ fn the_live_count_equals_the_number_of_entries() {
 /// look-up returns with one more user reference; once the open returns, and
 /// with the opened texture still in the table, the count is where it was. So
 /// neither the handle nor the texture takes the look-up's reference over, and
-/// the open deallocates it.
+/// the open deallocates it. Dropping the record deallocates the opened
+/// texture, which a weak reference shows, and the count is still where it
+/// was after that.
 #[test]
 fn an_open_leaves_the_ports_user_references_as_it_found_them() {
     let (device, record) = test_record();
-    let published = publish_render_target(&device, 0x77);
+    let published = publish_render_target(&device, 0x78);
     let port = published.port.name();
     let service = CStr::from_bytes_until_nul(&published.name).expect("a terminated name");
 
@@ -592,12 +618,19 @@ fn an_open_leaves_the_ports_user_references_as_it_found_them() {
     assert_eq!(while_looked_up, before + 1);
     assert_eq!(send_refs(port), before);
 
-    assert!(open_shared_texture(
-        &record,
-        &request(0x7701, WIDTH, TextureUsage::RENDER_TARGET, &published.name)
-    ));
+    let opened = autoreleasepool(|_| {
+        assert!(open_shared_texture(
+            &record,
+            &request(0x7801, WIDTH, TextureUsage::RENDER_TARGET, &published.name)
+        ));
+        Weak::from_retained(&filed(&record, 0x7801).expect("the open files the texture"))
+    });
     let after_open = send_refs(port);
     drop(record);
+    assert!(
+        opened.load().is_none(),
+        "dropping the record deallocates the opened texture"
+    );
     let after_drop = send_refs(port);
     eprintln!(
         "send right {port:#x}: {before} user references before the open, {while_looked_up} \

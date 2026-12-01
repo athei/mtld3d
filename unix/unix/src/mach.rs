@@ -6,7 +6,10 @@
 //! every reference a call hands over is given back once, which [`SendRight`]
 //! does when it drops.
 
-use core::ffi::{CStr, c_char, c_int};
+use core::{
+    ffi::{CStr, c_char, c_int},
+    fmt,
+};
 
 use crate::LOG_TARGET;
 
@@ -20,9 +23,11 @@ const MACH_PORT_NULL: libc::mach_port_t = libc::MACH_PORT_NULL.cast_unsigned();
 unsafe extern "C" {
     /// This task's own port name, the value `mach_task_self()` expands to.
     ///
-    /// libSystem writes it once while the process starts, before this crate
-    /// is loaded, and never again.
-    static mach_task_self_: libc::mach_port_t;
+    /// libSystem writes it while the process starts, before this crate is
+    /// loaded, and again in the child of a `fork`, before `fork` returns
+    /// there. A write after Rust code has run makes it mutable in Rust's
+    /// terms, so it is declared `mut` and only ever read.
+    static mut mach_task_self_: libc::mach_port_t;
     fn task_get_special_port(
         task: libc::mach_port_t,
         which: c_int,
@@ -80,12 +85,13 @@ impl Drop for SendRight {
 
 /// This task's port name.
 ///
-/// A plain read of a word libSystem writes once at process start: no call, no
-/// lock and no allocation, so a signal handler may ask.
+/// A plain load of the word libSystem keeps it in: no call, no lock and no
+/// allocation, so a signal handler may ask.
 pub fn task_self() -> libc::mach_port_t {
-    // SAFETY: libSystem wrote the word before this crate was loaded and never
-    // writes it again, so the read races no write.
-    unsafe { mach_task_self_ }
+    // SAFETY: libSystem writes the word only at process start, before this
+    // crate is loaded, and in a `fork` child before `fork` returns, while the
+    // child runs no thread but the forking one. No read races a write.
+    unsafe { (&raw const mach_task_self_).read() }
 }
 
 /// The send right of this task's bootstrap port.
@@ -110,18 +116,48 @@ pub fn bootstrap_port() -> Result<SendRight, libc::kern_return_t> {
 ///
 /// # Errors
 ///
-/// The status the bootstrap port's lookup or `bootstrap_look_up` answered,
-/// or `KERN_INVALID_NAME` when a call succeeded without naming a port.
-pub fn look_up(name: &CStr) -> Result<SendRight, libc::kern_return_t> {
-    let bootstrap = bootstrap_port()?;
+/// The call that failed and the status it answered; see [`LookUpError`].
+pub fn look_up(name: &CStr) -> Result<SendRight, LookUpError> {
+    let bootstrap = bootstrap_port().map_err(LookUpError::BootstrapPort)?;
     let mut port = MACH_PORT_NULL;
     // SAFETY: `name` is NUL-terminated, `bootstrap` a live send right of this
     // task and `port` a live out slot.
     let status = unsafe { bootstrap_look_up(bootstrap.name(), name.as_ptr(), &raw mut port) };
     if status != libc::KERN_SUCCESS {
-        return Err(status);
+        return Err(LookUpError::LookUp(status));
     }
     // SAFETY: a successful look-up hands the caller one user reference of the
     // send right it wrote.
-    unsafe { SendRight::adopt(port) }.ok_or(libc::KERN_INVALID_NAME)
+    unsafe { SendRight::adopt(port) }.ok_or(LookUpError::LookUp(libc::KERN_INVALID_NAME))
 }
+
+/// Why [`look_up`] found no send right: the call that failed, with the status it answered.
+///
+/// A call that succeeded without naming a port answers `KERN_INVALID_NAME`.
+#[derive(Debug, PartialEq, Eq)]
+pub enum LookUpError {
+    /// `task_get_special_port` gave no bootstrap port.
+    BootstrapPort(libc::kern_return_t),
+    /// `bootstrap_look_up` gave no port for the name.
+    ///
+    /// It answers `BOOTSTRAP_UNKNOWN_SERVICE` when nothing is registered
+    /// under the name.
+    LookUp(libc::kern_return_t),
+}
+
+impl fmt::Display for LookUpError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BootstrapPort(status) => {
+                write!(
+                    f,
+                    "task_get_special_port(TASK_BOOTSTRAP_PORT) failed ({status:#x})"
+                )
+            }
+            Self::LookUp(status) => write!(f, "bootstrap_look_up failed ({status:#x})"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -172,34 +172,6 @@ impl Drop for SharedTextures {
     }
 }
 
-extern_class!(
-    /// `MTLSharedTextureHandle`, declared again to carry an initializer Metal's headers leave out.
-    ///
-    /// The same Objective-C class as `objc2_metal::MTLSharedTextureHandle`; an
-    /// instance is downcast to that type, a checked cast, before Metal is
-    /// handed it.
-    #[unsafe(super(NSObject))]
-    #[name = "MTLSharedTextureHandle"]
-    struct MachPortTextureHandle;
-);
-
-impl MachPortTextureHandle {
-    extern_methods!(
-        /// The handle of the shared texture `port` names, `None` when it names none.
-        ///
-        /// # Safety
-        ///
-        /// The class answers `initWithMachPort:`, and `port` is a send right of
-        /// this task.
-        #[unsafe(method(initWithMachPort:))]
-        #[unsafe(method_family = init)]
-        unsafe fn init_with_mach_port(
-            this: Allocated<Self>,
-            port: libc::mach_port_t,
-        ) -> Option<Retained<Self>>;
-    );
-}
-
 /// Open the storage `params` names and file it in `record`'s table under `params.tex_id`.
 ///
 /// Runs on the API thread inside `CreateTexture`. The storage has to be the
@@ -275,10 +247,9 @@ fn open_by_name(
     }
     let port = match mach::look_up(service) {
         Ok(port) => port,
-        Err(status) => {
+        Err(error) => {
             log::error!(target: LOG_TARGET,
-                "shared texture {tex_id:#x}: bootstrap_look_up({service:?}) failed ({status:#x}); \
-                 refused");
+                "shared texture {tex_id:#x}: looking up {service:?}: {error}; refused");
             return None;
         }
     };
@@ -362,6 +333,34 @@ fn mismatch(
         ));
     }
     None
+}
+
+extern_class!(
+    /// `MTLSharedTextureHandle`, declared again to carry an initializer Metal's headers leave out.
+    ///
+    /// The same Objective-C class as `objc2_metal::MTLSharedTextureHandle`; an
+    /// instance is downcast to that type, a checked cast, before Metal is
+    /// handed it.
+    #[unsafe(super(NSObject))]
+    #[name = "MTLSharedTextureHandle"]
+    struct MachPortTextureHandle;
+);
+
+impl MachPortTextureHandle {
+    extern_methods!(
+        /// The handle of the shared texture `port` names, `None` when it names none.
+        ///
+        /// # Safety
+        ///
+        /// The class answers `initWithMachPort:`, and `port` is a send right of
+        /// this task.
+        #[unsafe(method(initWithMachPort:))]
+        #[unsafe(method_family = init)]
+        unsafe fn init_with_mach_port(
+            this: Allocated<Self>,
+            port: libc::mach_port_t,
+        ) -> Option<Retained<Self>>;
+    );
 }
 
 #[cfg(test)]

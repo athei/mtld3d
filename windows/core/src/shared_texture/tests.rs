@@ -182,21 +182,29 @@ fn an_nt_handle_or_a_pointer_is_no_global_handle() {
     assert_eq!(global_handle(0x1_4000_0042), None);
 }
 
+/// Each word of the record holds its own value, so a field read from another's offset fails.
+///
+/// The words the record does not expose (sample quality, usage, CPU access
+/// and texture layout) hold values of their own too.
 #[test]
-fn a_foreign_record_is_read_field_by_field() {
+fn each_record_field_is_read_from_its_own_offset() {
     let mut bytes = [0; RECORD_LEN];
     bytes[..4].copy_from_slice(b"peer");
     bytes[SHARED_TEXTURE_NAME_LEN - 1] = b'z';
     for (offset, value) in [
-        (56, 3_u32),
+        (56, D3D11_RESOURCE_DIMENSION_TEXTURE2D),
         (60, 2048),
         (64, 1024),
-        (68, 1),
-        (72, 1),
+        (68, 5),
+        (72, 6),
         (76, 87),
-        (80, 1),
+        (80, 7),
+        (84, 0x0b),
+        (88, 0x0c),
         (92, 0x28),
+        (96, 0x0d),
         (100, 0x802),
+        (104, 0x0e),
         (108, 0x1234),
     ] {
         bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
@@ -206,14 +214,13 @@ fn a_foreign_record_is_read_field_by_field() {
     assert_eq!(record.service_name()[SHARED_TEXTURE_NAME_LEN - 1], b'z');
     assert_eq!(record.dimension(), D3D11_RESOURCE_DIMENSION_TEXTURE2D);
     assert_eq!(record.extent(), (2048, 1024));
-    assert_eq!(record.mip_levels(), 1);
-    assert_eq!(record.array_size(), 1);
-    assert_eq!(record.sample_count(), 1);
+    assert_eq!(record.mip_levels(), 5);
+    assert_eq!(record.array_size(), 6);
     assert_eq!(record.format(), 87);
+    assert_eq!(record.sample_count(), 7);
     assert_eq!(record.bind_flags(), 0x28);
     assert_eq!(record.misc_flags(), 0x802);
     assert_eq!(record.keyed_mutex(), 0x1234);
-    assert!(record.describes_texture(2048, 1024));
 }
 
 #[test]

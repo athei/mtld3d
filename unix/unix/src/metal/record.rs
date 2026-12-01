@@ -61,8 +61,8 @@ pub struct DeviceRecord {
     /// The storage of the textures the device opened through a `pSharedHandle`, by id.
     ///
     /// Dropped after the record's `Drop` released the queue's retain, as the
-    /// other fields are: a texture does not depend on the queue, and a command buffer that
-    /// names one holds a retain of its own.
+    /// other fields are: a texture does not depend on the queue, and a
+    /// command buffer that names one holds a retain of its own.
     shared_textures: SharedTextures,
 }
 

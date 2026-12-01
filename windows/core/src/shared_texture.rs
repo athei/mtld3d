@@ -26,12 +26,18 @@ pub const RECORD_LEN: usize = 112;
 
 /// Byte offset of the resource dimension in a record.
 const DIMENSION_OFFSET: usize = 56;
-/// Byte offset of the twelve description words in a record.
+/// Byte offset of the description words in a record.
 const DESC_OFFSET: usize = 60;
+/// The 32-bit words of a `D3D11_TEXTURE2D_DESC1`, the description a record carries.
+const DESC_WORDS: usize = 12;
 /// Byte offset of the keyed-mutex handle in a record.
 const MUTEX_OFFSET: usize = 108;
 
 const _: () = assert!(SHARED_TEXTURE_NAME_LEN + 2 == DIMENSION_OFFSET);
+const _: () = assert!(DIMENSION_OFFSET + 4 == DESC_OFFSET);
+const _: () = assert!(DESC_OFFSET + DESC_WORDS * 4 == MUTEX_OFFSET);
+const _: () = assert!(MUTEX_OFFSET + 4 == RECORD_LEN);
+const _: () = assert!(desc_word::MISC_FLAGS < DESC_WORDS);
 
 /// Why a `CreateTexture` that asks for a share is refused.
 #[derive(Debug, PartialEq, Eq)]
