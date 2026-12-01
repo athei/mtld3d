@@ -433,7 +433,9 @@ texture or through the level's surface, so such a lock is served as a plain
 one and follows the rule above. A volume `LockBox` and the lock of a surface
 no texture backs never read the flag.
 Writes into a render-target, depth or shared texture and read-backs from the
-GPU always move, and a level the game holds mapped is always written in place.
+GPU move whenever an upload still reads the pages, one of the frame being
+recorded included, and a level the game holds mapped is always written in
+place.
 
 A game that rewrites one scratch texture in part between draws, a sprite per
 character, would then copy the whole level on every lock, because each draw
@@ -639,9 +641,11 @@ ordered path instead), and keeps it at the identity scale under
 `render.scale` and `render.panelFit`.
 
 CPU access treats the texture as drawn on the GPU (`drawn_on_gpu`), as it
-does a render-target texture: it starts without staging, every CPU read of
-its level reads it back first, and every CPU write moves to fresh pages and
-uploads in application order. Nothing orders the two runtimes' GPU work on
+does a render-target texture: it starts without staging, and every CPU read
+of its level reads it back first. A CPU write never lands in place on pages an
+upload still reads, unless the game holds the level mapped: it moves to fresh
+pages, even when that upload belongs to the frame being recorded. Every write
+is uploaded in application order. Nothing orders the two runtimes' GPU work on
 the storage: each submits to its own command queue, and Metal orders no work
 between two queues. The application orders it with what each API gives it, a
 Direct3D 11 flush or event query and a D3D9 read-back or query, as an

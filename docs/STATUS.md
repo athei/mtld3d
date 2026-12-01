@@ -285,12 +285,9 @@ unless its entry says otherwise.
   `D3DERR_INVALIDCALL`. An opened texture has limits of its own: a keyed
   mutex the shared texture carries is not acquired, warned once; nothing
   orders the two runtimes' GPU work on it beyond what the application waits
-  for; and on another device it draws nothing, warned once. The Direct3D 11
-  runtime keeps each texture it shares registered with the bootstrap server
-  for the login session, so the storage of a shared texture is not freed
-  when both runtimes release it. The `D3DFMT_D32_LOCKABLE` and
-  `D3DFMT_S8_LOCKABLE` depth formats are refused on extended devices as on
-  plain ones, as DXVK refuses both on every device.
+  for; and on another device it draws nothing, warned once. The
+  `D3DFMT_D32_LOCKABLE` and `D3DFMT_S8_LOCKABLE` depth formats are refused
+  on extended devices as on plain ones, as DXVK refuses both on every device.
 - SM3 relative addressing of anything but the float constants: an input
   read through the loop counter (`v[aL]` in `ps_3_0` and `vs_3_0`) and a
   `vs_3_0` output written through it (`o[aL]`). A shader that writes

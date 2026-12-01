@@ -12,9 +12,10 @@
 //! device samples, locks and reads back through the texture it opened, and
 //! what the extended device draws or writes lands in the same storage. A test
 //! that needs one fails where no Direct3D 11 hardware device comes up or its
-//! runtime does not share through Metal. Each such test makes one shared
-//! texture of `SIZE`×`SIZE`, because the runtime keeps the storage of every
-//! shared texture registered for the rest of the login session. Every clear
+//! runtime does not share through Metal. Each such test makes one small shared
+//! texture, of `SIZE`×`SIZE`: the runtime that creates it keeps its
+//! registration with the bootstrap server for the rest of the login session,
+//! so these tests keep their textures few and small. Every clear
 //! the Direct3D 11 device makes has finished on the GPU before the extended
 //! device reads the texture.
 

@@ -179,15 +179,6 @@ pub const fn create_refusal(
     }
 }
 
-/// Whether a texture of this D3D9 format opens a shared one.
-///
-/// The two formats both runtimes store as `MTLPixelFormatBGRA8Unorm`, which
-/// Direct3D 11 names `DXGI_FORMAT_B8G8R8A8_UNORM` and `B8G8R8X8_UNORM`.
-#[must_use]
-pub const fn shares_format(d3d_format: u32) -> bool {
-    matches!(d3d_format, D3DFMT_A8R8G8B8 | D3DFMT_X8R8G8B8)
-}
-
 /// The D3DKMT global handle a non-null `*pSharedHandle` holds, `None` when it holds none.
 ///
 /// A global handle is a 32-bit value with one of its two top bits set. A
@@ -315,6 +306,14 @@ impl SharedTextureRecord {
     pub const fn keyed_mutex(&self) -> u32 {
         self.keyed_mutex
     }
+}
+
+/// Whether a texture of this D3D9 format opens a shared one.
+///
+/// The two formats both runtimes store as `MTLPixelFormatBGRA8Unorm`, which
+/// Direct3D 11 names `DXGI_FORMAT_B8G8R8A8_UNORM` and `B8G8R8X8_UNORM`.
+const fn shares_format(d3d_format: u32) -> bool {
+    matches!(d3d_format, D3DFMT_A8R8G8B8 | D3DFMT_X8R8G8B8)
 }
 
 /// Indices of the description words a record carries, in a `D3D11_TEXTURE2D_DESC1`.

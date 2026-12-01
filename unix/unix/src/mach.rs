@@ -94,24 +94,6 @@ pub fn task_self() -> libc::mach_port_t {
     unsafe { (&raw const mach_task_self_).read() }
 }
 
-/// The send right of this task's bootstrap port.
-///
-/// # Errors
-///
-/// The status `task_get_special_port` answered, or `KERN_INVALID_NAME` when
-/// it succeeded without naming a port.
-pub fn bootstrap_port() -> Result<SendRight, libc::kern_return_t> {
-    let mut port = MACH_PORT_NULL;
-    // SAFETY: a Mach call on this task, `port` a live out slot.
-    let status = unsafe { task_get_special_port(task_self(), TASK_BOOTSTRAP_PORT, &raw mut port) };
-    if status != libc::KERN_SUCCESS {
-        return Err(status);
-    }
-    // SAFETY: a successful call hands the caller one user reference of the
-    // send right it wrote.
-    unsafe { SendRight::adopt(port) }.ok_or(libc::KERN_INVALID_NAME)
-}
-
 /// The send right the bootstrap server holds under the service name `name`.
 ///
 /// # Errors
@@ -157,6 +139,24 @@ impl fmt::Display for LookUpError {
             Self::LookUp(status) => write!(f, "bootstrap_look_up failed ({status:#x})"),
         }
     }
+}
+
+/// The send right of this task's bootstrap port.
+///
+/// # Errors
+///
+/// The status `task_get_special_port` answered, or `KERN_INVALID_NAME` when
+/// it succeeded without naming a port.
+fn bootstrap_port() -> Result<SendRight, libc::kern_return_t> {
+    let mut port = MACH_PORT_NULL;
+    // SAFETY: a Mach call on this task, `port` a live out slot.
+    let status = unsafe { task_get_special_port(task_self(), TASK_BOOTSTRAP_PORT, &raw mut port) };
+    if status != libc::KERN_SUCCESS {
+        return Err(status);
+    }
+    // SAFETY: a successful call hands the caller one user reference of the
+    // send right it wrote.
+    unsafe { SendRight::adopt(port) }.ok_or(libc::KERN_INVALID_NAME)
 }
 
 #[cfg(test)]

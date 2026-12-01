@@ -31,7 +31,7 @@ the reason for each one.
 | Fallout: New Vegas | New Game starts with the `falloutnv` profile, 32-bit |
 | Counter-Strike: Global Offensive (legacy) | Plays, 32-bit, `csgo` profile |
 | Battlefield: Bad Company 2 | Plays, 32-bit, with Project Rome |
-| RaceRoom Racing Experience | Not confirmed on this release, 64-bit, with DXMT as its Direct3D 11 |
+| RaceRoom Racing Experience | Not confirmed on this release, 64-bit |
 | 3DMark05 | Runs end to end |
 | Unigine Tropics | Runs |
 | Gunmetal | Starts and benchmarks |
@@ -62,9 +62,9 @@ in `FalloutPrefs.ini` frees it.
 
 RaceRoom Racing Experience draws its scene with a D3D9Ex device and its HUD
 and in-car displays with a Direct3D 11 device of the same process, and
-composites them through shared textures. It needs the arm64 Wine's
-Direct3D 11, DXMT, with the adapter LUID fix the Mach9 Wine carries. An
-earlier build of the shared-texture support rendered the HUD and the
+composites them through shared textures. It needs DXMT as that Direct3D 11
+runtime, in a build whose DXGI adapter reports the LUID Wine reports, which
+the game compares with the D3D9Ex adapter's. An earlier build of the shared-texture support rendered the HUD and the
 displays in the game on a contributor's machine; the build in this release
 has not been run in the game.
 

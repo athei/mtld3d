@@ -170,7 +170,8 @@ impl D3d11Device {
             texture,
             _device: PhantomData,
         };
-        let resource = query_interface(texture.texture, &IID_IDXGIRESOURCE);
+        // SAFETY: `texture.texture` is the live `ID3D11Texture2D` just created.
+        let resource = unsafe { query_interface(texture.texture, &IID_IDXGIRESOURCE) };
         // SAFETY: `resource` is a live `IDXGIResource`, whose vtable reaches
         // past `GetSharedHandle`.
         let entry = unsafe { vtbl_entry(resource, IDXGIRESOURCE_GET_SHARED_HANDLE_SLOT) };
@@ -184,7 +185,9 @@ impl D3d11Device {
         let mut handle = 0_usize;
         // SAFETY: `resource` is live and `handle` a writable `HANDLE` slot.
         let hr = unsafe { get(resource, &raw mut handle) };
-        release(resource);
+        // SAFETY: `resource` is the live `IDXGIResource` the query above handed
+        // this call a reference on, not used after this.
+        unsafe { release(resource) };
         assert!(
             hr >= 0 && handle != 0,
             "GetSharedHandle failed: 0x{hr:08X}, handle {handle:#x}"
@@ -249,7 +252,9 @@ impl D3d11Device {
         };
         // SAFETY: a live context and view, and four floats to read.
         unsafe { clear(self.context, view, rgba.as_ptr()) };
-        release(view);
+        // SAFETY: `view` is the live `ID3D11RenderTargetView` created above,
+        // whose one reference this call holds and does not use after this.
+        unsafe { release(view) };
         self.wait_for_gpu();
     }
 
@@ -322,7 +327,9 @@ impl D3d11Device {
             }
             std::thread::yield_now();
         };
-        release(query);
+        // SAFETY: `query` is the live `ID3D11Query` created above, whose one
+        // reference this call holds and does not use after this.
+        unsafe { release(query) };
         assert_eq!(
             hr, D3D_OK,
             "the event query after the Direct3D 11 work did not signal: 0x{hr:08X}"
@@ -332,23 +339,33 @@ impl D3d11Device {
 
 impl Drop for D3d11Device {
     fn drop(&mut self) {
-        release(self.context);
-        release(self.device);
+        // SAFETY: `self.context` is the live `ID3D11DeviceContext` the create
+        // handed this device a reference on, not used after the drop.
+        unsafe { release(self.context) };
+        // SAFETY: `self.device` is the live `ID3D11Device` the create handed
+        // this device a reference on, not used after the drop.
+        unsafe { release(self.device) };
     }
 }
 
 impl Drop for D3d11Texture<'_> {
     fn drop(&mut self) {
-        release(self.texture);
+        // SAFETY: `self.texture` is the live `ID3D11Texture2D` whose reference
+        // `create_shared_texture` handed this wrapper, not used after the drop.
+        unsafe { release(self.texture) };
     }
 }
 
 /// `QueryInterface` for `iid` on a live COM object, the reference it hands out the caller's.
 ///
+/// # Safety
+/// `object` must be a live COM object.
+///
 /// # Panics
 /// Panics when the object has no such interface.
-fn query_interface(object: *mut c_void, iid: &Guid) -> *mut c_void {
-    // SAFETY: slot 0 of every live COM object is `QueryInterface`.
+unsafe fn query_interface(object: *mut c_void, iid: &Guid) -> *mut c_void {
+    // SAFETY: per contract `object` is a live COM object, and slot 0 of every
+    // COM vtable is `QueryInterface`.
     let entry = unsafe { vtbl_entry(object, IUNKNOWN_QUERY_INTERFACE_SLOT) };
     // SAFETY: the entry is `QueryInterface`, whose signature this is.
     let query = unsafe {
@@ -358,7 +375,8 @@ fn query_interface(object: *mut c_void, iid: &Guid) -> *mut c_void {
         >(entry)
     };
     let mut out = core::ptr::null_mut();
-    // SAFETY: a live object, a live interface id and a writable out slot.
+    // SAFETY: a live object (per contract), a live interface id and a
+    // writable out slot.
     let hr = unsafe { query(object, iid, &raw mut out) };
     assert!(
         hr >= 0 && !out.is_null(),
@@ -368,13 +386,18 @@ fn query_interface(object: *mut c_void, iid: &Guid) -> *mut c_void {
 }
 
 /// `Release` of a reference the caller holds on a live COM object.
-fn release(object: *mut c_void) {
-    // SAFETY: slot 2 of every live COM object is `Release`.
+///
+/// # Safety
+/// `object` must be a live COM object on which the caller holds a reference,
+/// which this gives back: the caller does not use it afterwards.
+unsafe fn release(object: *mut c_void) {
+    // SAFETY: per contract `object` is a live COM object, and slot 2 of every
+    // COM vtable is `Release`.
     let entry = unsafe { vtbl_entry(object, IUNKNOWN_RELEASE_SLOT) };
     // SAFETY: the entry is `Release`, whose signature this is.
     let release = unsafe {
         core::mem::transmute::<*const c_void, unsafe extern "system" fn(*mut c_void) -> u32>(entry)
     };
-    // SAFETY: the caller holds the reference this gives back.
+    // SAFETY: per contract the caller holds the reference this gives back.
     unsafe { release(object) };
 }
