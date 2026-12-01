@@ -9,11 +9,12 @@
 //! names and files it under the texture's id, where the encoder adopts it when
 //! the texture's creation record arrives.
 //!
-//! Nothing orders the two runtimes' command queues beyond what Metal does for
-//! a texture both use: a consumer sees what the producer had submitted before
-//! the consumer's own commands were submitted. A producer that needs a frame
-//! complete before it is read waits on its own event query, which is what an
-//! application written for legacy shared handles does.
+//! Nothing orders the two runtimes' GPU work on the texture: each submits to
+//! its own Metal command queue, and Metal orders no work between two queues.
+//! The application orders it with what each API gives it, a Direct3D 11
+//! flush or event query on the producing side and a D3D9 read-back or query
+//! on the consuming one, which is what an application written for legacy
+//! shared handles does.
 
 use log::info;
 use mtld3d_core::{

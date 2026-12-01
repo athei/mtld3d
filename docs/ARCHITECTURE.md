@@ -373,7 +373,7 @@ no upload has carried yet, whose staging is the newer copy. A CPU write into a
 render-target texture (an `UnlockRect`, a `ReleaseDC`, an `UpdateSurface` or
 `UpdateTexture`) does not wait for the level's next sampling bind, which would
 put it at the head of a later frame and over every pass drawn into the target
-since: it uploads at once in application order (`publish_render_target_write`),
+since: it uploads at once in application order (`publish_gpu_drawn_write`),
 and `SetRenderTarget` publishes any write a texture level it binds still owes.
 Such a texture created at the reported back-buffer size is rasterized at
 `render.scale`, so its Metal levels are smaller than the staging that holds the

@@ -26,12 +26,13 @@ use mtld3d_tests::{
 };
 use mtld3d_types::{
     D3D_OK, D3DCLEAR_TARGET, D3DCLEAR_ZBUFFER, D3DCMP_LESS, D3DERR_INVALIDCALL,
-    D3DERR_NOTAVAILABLE, D3DFMT_A8R8G8B8, D3DFMT_A16B16G16R16F, D3DFMT_D24S8, D3DFMT_DXT1,
-    D3DFMT_L8, D3DFMT_X8R8G8B8, D3DFVF_DIFFUSE, D3DFVF_TEX1, D3DFVF_XYZ, D3DKMT_GLOBAL_HANDLE_MASK,
-    D3DLOCK_READONLY, D3DPOOL_DEFAULT, D3DPOOL_SYSTEMMEM, D3DPT_TRIANGLELIST, D3DRS_LIGHTING,
-    D3DRS_ZENABLE, D3DRS_ZFUNC, D3DSAMP_MAGFILTER, D3DSAMP_MINFILTER, D3DTA_ALPHAREPLICATE,
-    D3DTA_DIFFUSE, D3DTA_TEXTURE, D3DTEXF_POINT, D3DTSS_ALPHAARG1, D3DTSS_COLORARG1,
-    D3DUSAGE_DEPTHSTENCIL, D3DUSAGE_DYNAMIC, D3DUSAGE_RENDERTARGET, D3DUSAGE_WRITEONLY, D3DZB_TRUE,
+    D3DERR_NOTAVAILABLE, D3DFMT_A8R8G8B8, D3DFMT_A16B16G16R16F, D3DFMT_D16_LOCKABLE, D3DFMT_D24S8,
+    D3DFMT_DXT1, D3DFMT_INTZ, D3DFMT_L8, D3DFMT_X8R8G8B8, D3DFVF_DIFFUSE, D3DFVF_TEX1, D3DFVF_XYZ,
+    D3DKMT_GLOBAL_HANDLE_MASK, D3DLOCK_READONLY, D3DPOOL_DEFAULT, D3DPOOL_SYSTEMMEM,
+    D3DPT_TRIANGLELIST, D3DRS_LIGHTING, D3DRS_ZENABLE, D3DRS_ZFUNC, D3DSAMP_MAGFILTER,
+    D3DSAMP_MINFILTER, D3DTA_ALPHAREPLICATE, D3DTA_DIFFUSE, D3DTA_TEXTURE, D3DTEXF_POINT,
+    D3DTSS_ALPHAARG1, D3DTSS_COLORARG1, D3DUSAGE_AUTOGENMIPMAP, D3DUSAGE_DEPTHSTENCIL,
+    D3DUSAGE_DYNAMIC, D3DUSAGE_RENDERTARGET, D3DUSAGE_WRITEONLY, D3DZB_TRUE,
 };
 
 use super::d3d9ex_resources::extended;
@@ -342,6 +343,65 @@ fn a_usage_d3d9_refuses_is_an_invalid_call_with_a_handle_too() {
                 (D3DERR_INVALIDCALL, true),
                 "{what} with {which}"
             );
+        }
+    }
+}
+
+/// A depth texture D3D9 refuses is refused alike with a handle; one it creates is not available.
+#[test]
+fn a_depth_texture_answers_as_without_a_handle_until_its_open_is_refused() {
+    let h = extended();
+    let handle = core::ptr::without_provenance_mut::<c_void>(UNKNOWN_HANDLE);
+    for (levels, usage, format, without, with, what) in [
+        (
+            1,
+            0,
+            D3DFMT_D16_LOCKABLE,
+            D3DERR_INVALIDCALL,
+            D3DERR_INVALIDCALL,
+            "a plain lockable depth texture",
+        ),
+        (
+            2,
+            D3DUSAGE_DEPTHSTENCIL | D3DUSAGE_AUTOGENMIPMAP,
+            D3DFMT_D24S8,
+            D3DERR_INVALIDCALL,
+            D3DERR_INVALIDCALL,
+            "a depth stencil with AUTOGENMIPMAP and two levels",
+        ),
+        (
+            1,
+            D3DUSAGE_DYNAMIC,
+            D3DFMT_INTZ,
+            D3DERR_INVALIDCALL,
+            D3DERR_INVALIDCALL,
+            "a dynamic INTZ texture",
+        ),
+        (
+            1,
+            D3DUSAGE_DEPTHSTENCIL,
+            D3DFMT_D24S8,
+            D3D_OK,
+            D3DERR_NOTAVAILABLE,
+            "a D24S8 depth stencil",
+        ),
+    ] {
+        let (hr, texture) = h.try_create_texture_shared_usage(
+            (SIZE, SIZE),
+            levels,
+            usage,
+            format,
+            D3DPOOL_DEFAULT,
+            &SharedHandle::NONE,
+        );
+        assert_eq!(
+            (hr, texture.is_none()),
+            (without, without != D3D_OK),
+            "{what} without a handle"
+        );
+        for (slot, which) in [(core::ptr::null_mut(), "a null slot"), (handle, "a handle")] {
+            let (hr, texture) = try_open(&h, (SIZE, SIZE), levels, usage, format, slot);
+            assert_eq!((hr, texture.is_none()), (with, true), "{what} with {which}");
         }
     }
 }

@@ -4127,7 +4127,7 @@ extern "system" fn surface_release_dc(this: *mut c_void, hdc: *mut c_void) -> i3
             // distinct allocation from the texture borrowed above.
             let dev = unsafe { &mut *inner.device_inner };
             dev.mark_snapshot_dirty_all();
-            crate::texture::publish_render_target_write(texture, dev);
+            crate::texture::publish_gpu_drawn_write(texture, dev);
         }
     }
     crate::platform::destroy_surface_dc(held);

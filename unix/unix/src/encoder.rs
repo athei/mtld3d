@@ -6223,12 +6223,15 @@ impl FrameEncoder {
         let handle = views.linear;
         if status != 0 || handle.is_null() {
             // Not cached, so a later use asks again; logged once per texture.
-            mtld3d_shared::log_once_warn_by!(
-                target: LOG_TARGET,
-                key: texture_id.raw(),
-                "encoder: CreateTexture failed for texture {:#x}",
-                texture_id.raw()
-            );
+            // A shared texture's adoption names its own reason.
+            if !desc.flags.contains(TextureCreateFlags::SHARED) {
+                mtld3d_shared::log_once_warn_by!(
+                    target: LOG_TARGET,
+                    key: texture_id.raw(),
+                    "encoder: CreateTexture failed for texture {:#x}",
+                    texture_id.raw()
+                );
+            }
             return 0;
         }
         self.pass_state.register_texture_views(&views);
@@ -7455,7 +7458,9 @@ impl FrameEncoder {
         // a new allocation or preservation copy. Packed depth keeps its
         // existing RESZ version policy. A shared texture always takes that
         // path once sampled: it keeps its one storage, which the runtime that
-        // created it goes on using, so it is never renamed.
+        // created it goes on using, so it is never renamed. Its CPU writes
+        // arrive ordered; an unordered one is the bind-time retry of a
+        // declined upload.
         let shared = job
             .info()
             .create_flags()

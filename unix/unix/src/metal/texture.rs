@@ -871,7 +871,8 @@ pub fn create_textures(
     assert_eq!(descs.len(), views.len());
     let mut any_failed = false;
     for (desc, slot) in descs.iter().zip(views) {
-        let created = if desc.flags.contains(TextureCreateFlags::SHARED) {
+        let adopted = desc.flags.contains(TextureCreateFlags::SHARED);
+        let created = if adopted {
             adopt_shared_texture(shared, desc)
         } else {
             create_texture(device, desc)
@@ -885,12 +886,15 @@ pub fn create_textures(
             *slot = TextureViews::EMPTY;
             any_failed = true;
             // Logged once per texture: the encoder asks again on a later use.
-            mtld3d_shared::log_once_warn_by!(
-                target: crate::LOG_TARGET,
-                key: desc.tex_id,
-                "failed to create texture tex_id={:#x}",
-                desc.tex_id
-            );
+            // An adoption logs its own reason.
+            if !adopted {
+                mtld3d_shared::log_once_warn_by!(
+                    target: crate::LOG_TARGET,
+                    key: desc.tex_id,
+                    "failed to create texture tex_id={:#x}",
+                    desc.tex_id
+                );
+            }
         }
     }
     !any_failed

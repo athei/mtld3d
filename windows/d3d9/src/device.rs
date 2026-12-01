@@ -6917,13 +6917,7 @@ fn create_texture_path(info: &TextureCreateArgs) -> i32 {
     // `map_d3d_depth_format` and a create path of their own: no CPU staging,
     // and a mip chain, when one is asked for, that only the GPU can fill.
     if mtld3d_core::format::is_depth_format(format) {
-        // No depth format is shared, and the depth path never opens a share,
-        // so an open of one is refused before that path's own checks.
-        if let Some(hr) = shared_slot.and_then(|slot| refuse_shared_create(slot, info)) {
-            null_out(texture);
-            return hr;
-        }
-        return create_depth_texture_path(&DepthTextureCreateInfo {
+        let depth = DepthTextureCreateInfo {
             this,
             width,
             height,
@@ -6932,7 +6926,18 @@ fn create_texture_path(info: &TextureCreateArgs) -> i32 {
             format,
             pool,
             texture,
-        });
+        };
+        let shape = match check_depth_texture_create(&depth) {
+            Ok(shape) => shape,
+            Err(hr) => return hr,
+        };
+        // No depth format is shared, so an open of one that passed the depth
+        // checks is refused before anything is created.
+        if let Some(hr) = shared_slot.and_then(|slot| refuse_shared_create(slot, info)) {
+            null_out(texture);
+            return hr;
+        }
+        return create_depth_texture_path(&depth, &shape);
     }
 
     // Packed 4:2:2 YUV has no sampling decode, so the device answers no to the
@@ -7305,21 +7310,28 @@ struct DepthTextureCreateInfo {
     texture: *mut *mut c_void,
 }
 
-/// Create sampleable depth textures, optionally with packed dynamic staging.
+/// The Metal format and level count of a depth `CreateTexture` whose checks passed.
+struct DepthTextureShape {
+    metal_pixel_format: mtld3d_shared::mtl::PixelFormat,
+    levels: u32,
+}
+
+/// Check a depth-format `CreateTexture`, `Err` with the code D3D9 answers it.
+///
+/// A refusal nulls the out-pointer and is warned once per kind. The checks
+/// create nothing, so a create that has to answer something else once they
+/// pass, such as a refused open of a shared texture, runs them first.
 ///
 /// DEPTHSTENCIL textures can attach through their level surfaces. Plain
 /// textures are sampling/RESZ resources; their surface usage rejects attachment
-/// binds. DYNAMIC admits only D16, D24X8 and D24S8 plain DEFAULT-pool resources
-/// and retains packed CPU staging for each mip. Every other depth resource
-/// stays GPU-only. Color render-target usage and CPU pools remain rejected.
+/// binds. DYNAMIC admits only D16, D24X8 and D24S8 plain DEFAULT-pool
+/// resources. Color render-target usage and CPU pools are rejected.
 ///
 /// Levels follow [`resolve_create_levels`], including full explicit chains.
 /// AUTOGEN is the existing NOAUTOGEN one-level fallback, with no native mip
-/// generation. Dynamic resources use logical dimensions, even at render.scale;
-/// RESZ transfers convert the attachment's physical extent when necessary.
-fn create_depth_texture_path(info: &DepthTextureCreateInfo) -> i32 {
+/// generation.
+fn check_depth_texture_create(info: &DepthTextureCreateInfo) -> Result<DepthTextureShape, i32> {
     let DepthTextureCreateInfo {
-        this,
         width,
         height,
         levels,
@@ -7327,6 +7339,7 @@ fn create_depth_texture_path(info: &DepthTextureCreateInfo) -> i32 {
         format,
         pool,
         texture,
+        ..
     } = *info;
 
     // The lockable depth formats create as a depth-stencil texture, with no
@@ -7336,7 +7349,7 @@ fn create_depth_texture_path(info: &DepthTextureCreateInfo) -> i32 {
         mtld3d_shared::log_once_warn_by!(target: LOG_TARGET, key: u64::from(format),
             "reject CreateTexture plain depth format={format} → INVALIDCALL (unsupported format)");
         null_out(texture);
-        return D3DERR_INVALIDCALL;
+        return Err(D3DERR_INVALIDCALL);
     }
     if pool != D3DPOOL_DEFAULT {
         mtld3d_shared::log_once_warn_by!(
@@ -7345,7 +7358,7 @@ fn create_depth_texture_path(info: &DepthTextureCreateInfo) -> i32 {
             "reject CreateTexture depth pool={pool} → INVALIDCALL (depth textures must be D3DPOOL_DEFAULT)"
         );
         null_out(texture);
-        return D3DERR_INVALIDCALL;
+        return Err(D3DERR_INVALIDCALL);
     }
     let dynamic = usage & D3DUSAGE_DYNAMIC != 0;
     let dynamic_supported = mtld3d_core::depth_texture::PackedDepth::from_d3d(format).is_some()
@@ -7363,7 +7376,7 @@ fn create_depth_texture_path(info: &DepthTextureCreateInfo) -> i32 {
             "reject CreateTexture depth: incompatible usage bits {bad_usage_bits:#x} → INVALIDCALL"
         );
         null_out(texture);
-        return D3DERR_INVALIDCALL;
+        return Err(D3DERR_INVALIDCALL);
     }
     let Some(metal_pixel_format) = mtld3d_core::format::map_d3d_depth_format(format) else {
         mtld3d_shared::log_once_warn_by!(
@@ -7372,18 +7385,18 @@ fn create_depth_texture_path(info: &DepthTextureCreateInfo) -> i32 {
             "reject CreateTexture depth format={format} → INVALIDCALL (no Metal mapping)"
         );
         null_out(texture);
-        return D3DERR_INVALIDCALL;
+        return Err(D3DERR_INVALIDCALL);
     };
 
     // A mip chain on a depth texture is an engine's depth pyramid: each level
     // is rendered into through `GetSurfaceLevel(n)` bound as the depth
     // attachment and sampled back at a coarser resolution.
-    let actual_levels = if usage & D3DUSAGE_AUTOGENMIPMAP != 0 {
+    let levels = if usage & D3DUSAGE_AUTOGENMIPMAP != 0 {
         if levels > 1 {
             mtld3d_shared::log_once_warn!(target: LOG_TARGET,
                 "reject CreateTexture depth AUTOGENMIPMAP levels={levels} → INVALIDCALL (expected 0 or 1)");
             null_out(texture);
-            return D3DERR_INVALIDCALL;
+            return Err(D3DERR_INVALIDCALL);
         }
         // NOAUTOGEN is a successful single-level fallback. Leave the internal
         // AUTOGEN_MIPMAP flag unset: no path may generate depth mipmaps.
@@ -7395,6 +7408,34 @@ fn create_depth_texture_path(info: &DepthTextureCreateInfo) -> i32 {
             compute_mip_count(width, height),
         )
     };
+    Ok(DepthTextureShape {
+        metal_pixel_format,
+        levels,
+    })
+}
+
+/// Create a sampleable depth texture of the shape its checks passed with.
+///
+/// DYNAMIC retains packed CPU staging for each mip; every other depth
+/// resource stays GPU-only. Dynamic resources use logical dimensions, even at
+/// render.scale; RESZ transfers convert the attachment's physical extent when
+/// necessary.
+fn create_depth_texture_path(info: &DepthTextureCreateInfo, shape: &DepthTextureShape) -> i32 {
+    let DepthTextureCreateInfo {
+        this,
+        width,
+        height,
+        usage,
+        format,
+        pool,
+        texture,
+        ..
+    } = *info;
+    let DepthTextureShape {
+        metal_pixel_format,
+        levels: actual_levels,
+    } = *shape;
+    let dynamic = usage & D3DUSAGE_DYNAMIC != 0;
     let usage_flags = mtld3d_shared::mtl::TextureUsage::DEPTH_STENCIL
         | mtld3d_shared::mtl::TextureUsage::RENDER_TARGET;
     // The per-pixel size the mip chain is charged at against the
@@ -8643,7 +8684,7 @@ extern "system" fn device_create_depth_stencil_surface(
 /// mark is deliberately coarse and does not ask whether the texture is bound:
 /// a redundant snapshot re-emit dedups at the encoder. A render-target or
 /// shared texture uploads now instead, in application order
-/// (`crate::texture::publish_render_target_write`).
+/// (`crate::texture::publish_gpu_drawn_write`).
 fn publish_staging_write(tex: &mut crate::texture::Direct3DTexture9) {
     let device_inner_ptr = tex.inner().device_inner();
     if device_inner_ptr != 0 {
@@ -8652,7 +8693,7 @@ fn publish_staging_write(tex: &mut crate::texture::Direct3DTexture9) {
         // refcount via their COM ABI).
         let dev = unsafe { &mut *(device_inner_ptr as *mut DeviceInner) };
         dev.mark_snapshot_dirty_all();
-        crate::texture::publish_render_target_write(tex.inner_mut(), dev);
+        crate::texture::publish_gpu_drawn_write(tex.inner_mut(), dev);
     }
 }
 
@@ -11116,7 +11157,7 @@ extern "system" fn device_set_render_target(
         // `Direct3DTexture9` whose refcount keeps it alive while the surface
         // is; it is a distinct allocation from the device.
         let texture = unsafe { &mut *parent };
-        crate::texture::publish_render_target_write(texture.inner_mut(), dev);
+        crate::texture::publish_gpu_drawn_write(texture.inner_mut(), dev);
     }
     let standalone_color = surface_ref.metal_color_handle();
     // What the bound resource is rasterized at, asked of the resource itself:

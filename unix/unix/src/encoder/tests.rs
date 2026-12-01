@@ -1101,20 +1101,28 @@ fn encoder_with_record(
     (enc, record)
 }
 
-/// Storage as an open files it: a `Private` `BGRA8Unorm` texture that can be sampled and drawn to.
+/// Storage as an open files it, of `SIDE` square.
 fn shared_storage(
     device: &ProtocolObject<dyn MTLDevice>,
 ) -> Retained<ProtocolObject<dyn objc2_metal::MTLTexture>> {
+    shared_storage_of(device, SIDE, SIDE)
+}
+
+/// Storage as an open files it: a `Private` `BGRA8Unorm` texture that can be sampled and drawn to.
+fn shared_storage_of(
+    device: &ProtocolObject<dyn MTLDevice>,
+    width: u32,
+    height: u32,
+) -> Retained<ProtocolObject<dyn objc2_metal::MTLTexture>> {
     use objc2_metal::{MTLPixelFormat, MTLStorageMode, MTLTextureDescriptor, MTLTextureUsage};
 
-    let side = usize::try_from(SIDE).expect("u32 fits usize");
     // SAFETY: objc2 typed binding; class-method constructor returning a fresh
     // autoreleased descriptor.
     let desc = unsafe {
         MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
             MTLPixelFormat::BGRA8Unorm,
-            side,
-            side,
+            usize::try_from(width).expect("u32 fits usize"),
+            usize::try_from(height).expect("u32 fits usize"),
             false,
         )
     };
@@ -1453,34 +1461,13 @@ fn a_shared_texture_is_not_cleared_at_creation() {
     enc.shutdown_cleanup();
 }
 
-/// An upload into a shared texture a draw of the frame sampled is ordered, never renamed.
-///
-/// The upload ends the pass of the draw that sampled the texture and leads
-/// the next pass, into the same storage, so the earlier draw reads the old
-/// texels and later draws the new ones. A texture of storage of its own in
-/// the same position is renamed instead, its upload leading the frame.
-#[test]
-fn an_upload_into_a_sampled_shared_texture_is_ordered_and_keeps_its_storage() {
-    use std::sync::{Arc, atomic::AtomicU64};
-
+/// Start a frame on a 640×480 back buffer whose attachments are opaque values nothing submits.
+fn reset_test_frame(enc: &mut super::FrameEncoder) {
     use mtld3d_core::{
-        ids::TextureId,
-        page_box::PageBox,
         passes::{BackbufferContents, FrameReset},
         render_scale::RenderScale,
     };
-    use mtld3d_shared::{
-        BlitCommand, Command,
-        mtl::{PrimitiveType, TextureCreateFlags, TextureUsage},
-    };
-    use objc2::rc::autoreleasepool;
 
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
-        return;
-    };
-    let counters = [AtomicU64::new(0), AtomicU64::new(0)];
-    let (mut enc, record) = encoder_with_record(&device, &counters);
     // SAFETY: tests; an opaque attachment value, never dereferenced since nothing is submitted.
     let color = unsafe { MetalHandle::new(0x1000) };
     // SAFETY: as above.
@@ -1500,6 +1487,32 @@ fn an_upload_into_a_sampled_shared_texture_is_ordered_and_keeps_its_storage() {
         render_scale: RenderScale::IDENTITY,
         continues_frame: false,
     });
+}
+
+/// An upload into a shared texture a draw of the frame sampled is ordered, never renamed.
+///
+/// The upload ends the pass of the draw that sampled the texture and leads
+/// the next pass, into the same storage, so the earlier draw reads the old
+/// texels and later draws the new ones. A texture of storage of its own in
+/// the same position is renamed instead, its upload leading the frame.
+#[test]
+fn an_upload_into_a_sampled_shared_texture_is_ordered_and_keeps_its_storage() {
+    use std::sync::{Arc, atomic::AtomicU64};
+
+    use mtld3d_core::{ids::TextureId, page_box::PageBox};
+    use mtld3d_shared::{
+        BlitCommand, Command,
+        mtl::{PrimitiveType, TextureCreateFlags, TextureUsage},
+    };
+    use objc2::rc::autoreleasepool;
+
+    let Some(device) = MTLCreateSystemDefaultDevice() else {
+        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+        return;
+    };
+    let counters = [AtomicU64::new(0), AtomicU64::new(0)];
+    let (mut enc, record) = encoder_with_record(&device, &counters);
+    reset_test_frame(&mut enc);
     let storage = shared_storage(&device);
     record
         .shared_textures()
@@ -1572,6 +1585,106 @@ fn an_upload_into_a_sampled_shared_texture_is_ordered_and_keeps_its_storage() {
         destinations(&enc.frame_blit_commands),
         [renamed],
         "the renamed upload leads the frame"
+    );
+    enc.shutdown_cleanup();
+}
+
+/// An upload into a sampled shared texture too narrow for a blit is an ordered upload pass.
+///
+/// A row of one `BGRA8Unorm` texel is 4 bytes, under the 16-byte linear
+/// texture alignment a blit source needs, so the upload renders into the
+/// storage instead. The pass follows the pass of the draw that sampled the
+/// texture rather than leading the frame, and writes the same storage.
+#[test]
+fn an_upload_pass_into_a_sampled_shared_texture_is_ordered_and_keeps_its_storage() {
+    use std::sync::{Arc, atomic::AtomicU64};
+
+    use mtld3d_core::{encoder_data::TextureInfo, ids::TextureId, page_box::PageBox};
+    use mtld3d_shared::{
+        Command,
+        mtl::{PrimitiveType, TextureCreateFlags, TextureUsage},
+    };
+    use objc2::rc::autoreleasepool;
+
+    const WIDTH: u32 = 1;
+
+    let Some(device) = MTLCreateSystemDefaultDevice() else {
+        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+        return;
+    };
+    let counters = [AtomicU64::new(0), AtomicU64::new(0)];
+    let (mut enc, record) = encoder_with_record(&device, &counters);
+    assert!(
+        WIDTH * 4 < enc.gpu_caps.min_linear_texture_align,
+        "a row under the blit alignment"
+    );
+    reset_test_frame(&mut enc);
+    let storage = shared_storage_of(&device, WIDTH, SIDE);
+    record
+        .shared_textures()
+        .insert(0x8501, Retained::clone(&storage));
+    let shared = autoreleasepool(|_| {
+        enc.get_or_create_texture_record(&mtld3d_core::encoder_records::TextureRecord {
+            width: WIDTH,
+            ..texture_record(0x8501, TextureCreateFlags::SHARED, TextureUsage::empty())
+        })
+    })
+    .expect("a valid record");
+    assert_eq!(shared, raw(&storage));
+    let draw = || Command::draw_primitives(PrimitiveType::Triangle, 0, 3);
+
+    enc.begin_render_pass_if_needed();
+    enc.pass_state
+        .emit_command(Command::set_fragment_texture(shared, 0));
+    enc.pass_state.emit_command(draw());
+    let staging = Arc::new(PageBox::new_zeroed(
+        usize::try_from(WIDTH * 4 * SIDE).expect("u32 fits usize"),
+    ));
+    let whole = upload_job(0x8501, TextureCreateFlags::SHARED, &staging);
+    let job = mtld3d_core::encoder_data::TextureUploadJob {
+        info: TextureInfo {
+            width: WIDTH,
+            ..whole.info
+        },
+        region_w: WIDTH,
+        src_pitch: WIDTH * 4,
+        slice_pitch: WIDTH * 4 * SIDE,
+        ..whole
+    };
+    assert!(autoreleasepool(
+        |_| enc.emit_texture_upload::<false>(&super::UploadView::Owned(&job))
+    ));
+    enc.begin_render_pass_if_needed();
+    enc.pass_state.emit_command(draw());
+    enc.end_current_pass("test");
+
+    assert_eq!(
+        enc.texture_cache[&TextureId::from_raw(0x8501)]
+            .views
+            .linear
+            .raw(),
+        shared,
+        "the shared texture keeps its storage"
+    );
+    assert!(
+        enc.frame_blit_commands.is_empty(),
+        "no blit carries the upload"
+    );
+    assert_eq!(
+        enc.pass_state.upload_pass_count(),
+        0,
+        "no upload pass leads the frame"
+    );
+    let targets = enc
+        .pass_state
+        .passes()
+        .iter()
+        .map(|pass| pass.color_texture().raw())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        targets,
+        [0x1000, shared, 0x1000],
+        "the upload pass sits between the sampling draw's pass and the next draw's"
     );
     enc.shutdown_cleanup();
 }
