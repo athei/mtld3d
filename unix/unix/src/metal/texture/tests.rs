@@ -16,7 +16,7 @@ use objc2_metal::{
 };
 
 use super::{
-    REFUSED_CREATE_BACKOFF, TRANSPARENT_BLACK, clear_new_color_textures,
+    REFUSED_CREATE_BACKOFF, SharedTextures, TRANSPARENT_BLACK, clear_new_color_textures,
     is_resolvable_color_format, mtl_pixel_format, retry_refused_create, retry_with_backoff,
     wire_pixel_format,
 };
@@ -96,9 +96,11 @@ fn batch_creation_keeps_views_and_ordered_clears_after_pool_drain() {
         });
         let mut views = [TextureViews::EMPTY; 2];
         let mut clears = super::TextureClearBatch::new();
+        let shared = SharedTextures::new();
         for (descriptor, view) in descriptors.iter().zip(&mut views) {
             assert!(autoreleasepool(|_| super::create_textures(
                 &device,
+                &shared,
                 core::slice::from_ref(descriptor),
                 core::slice::from_mut(view),
                 &mut clears,
@@ -133,7 +135,13 @@ fn batch_creation_keeps_views_and_ordered_clears_after_pool_drain() {
             assert_eq!(read_first_pixel(&queue, texture, 0, 0), [0, 0, 255, 255]);
         }
         assert_eq!(committed.status(), MTLCommandBufferStatus::Completed);
-        assert!(super::create_textures(&device, &[], &mut [], &mut clears));
+        assert!(super::create_textures(
+            &device,
+            &shared,
+            &[],
+            &mut [],
+            &mut clears
+        ));
         assert!(clears.commit(queue_handle, TRANSPARENT_BLACK).is_none());
     });
 }

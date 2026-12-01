@@ -749,6 +749,14 @@ bitflags! {
         /// as black: an effect target composited in full but only ever drawn
         /// into in part must not carry another resource's content.
         const CLEAR_ON_CREATE = 1 << 3;
+        /// The storage is the device record's shared-texture entry under this texture's id.
+        ///
+        /// Set for a texture an extended device opened through a
+        /// `pSharedHandle`: `OpenSharedTexture` filed the storage another
+        /// Direct3D runtime of the process created and draws into. The encoder
+        /// adopts that storage instead of allocating one, and never clears it
+        /// or replaces it with a new version.
+        const SHARED = 1 << 4;
     }
 }
 

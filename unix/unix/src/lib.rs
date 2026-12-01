@@ -10,6 +10,7 @@ mod encoder_service;
 mod handlers;
 mod hud_state;
 mod log_file;
+mod mach;
 mod main_thread_checker;
 mod metal;
 mod shader_prewarm;
@@ -97,6 +98,7 @@ const fn dispatch(code: Thunks) -> UnixCallFn {
         Thunks::DetachMetalLayer => arp!(handlers::detach_metal_layer_handler),
         Thunks::SetPresentWaitPolicy => arp!(handlers::set_present_wait_policy_handler),
         Thunks::PresentClientSurface => arp!(handlers::present_client_surface_handler),
+        Thunks::OpenSharedTexture => arp!(handlers::open_shared_texture_handler),
     }
 }
 

@@ -366,16 +366,19 @@ A default-pool 2D render-target texture keeps no staging at rest: its levels are
 released at creation and claimed for the GPU, and the first CPU path that needs
 a level (a `LockRect`, a `GetDC`, a CPU copy into or out of it) reads it back
 into fresh pages, which the level then keeps (`staging_lazy_class` in
-`windows/core/src/texture_staging.rs`). The passes that draw into a render
-target write only its Metal texture, so every later CPU read of a level (a
-`LockRect`, a `GetDC`) reads it back again, unless the level holds a CPU write
-no upload has carried yet, whose staging is the newer copy. A CPU write into a
-render-target texture (an `UnlockRect`, a `ReleaseDC`, an `UpdateSurface` or
-`UpdateTexture`) does not wait for the level's next sampling bind, which would
-put it at the head of a later frame and over every pass drawn into the target
-since: it uploads at once in application order (`publish_render_target_write`),
-and `SetRenderTarget` publishes any write a texture level it binds still owes.
-Such a texture created at the reported back-buffer size is rasterized at
+`windows/core/src/texture_staging.rs`). An opened shared texture joins the
+class whatever its usage, since the other runtime draws into its storage
+(`drawn_on_gpu`). The passes that draw into a render target write only its
+Metal texture, and nothing records when the other runtime last drew into a
+shared one, so every later CPU read of a level (a `LockRect`, a `GetDC`)
+reads it back again, unless the level holds a CPU write no upload has carried
+yet, whose staging is the newer copy. A CPU write into such a texture (an
+`UnlockRect`, a `ReleaseDC`, an `UpdateSurface` or `UpdateTexture`) does not
+wait for the level's next sampling bind, which would put it at the head of a
+later frame and over every pass drawn into the target since: it uploads at
+once in application order (`publish_gpu_drawn_write`), and `SetRenderTarget`
+publishes any write a texture level it binds still owes. A render-target
+texture created at the reported back-buffer size is rasterized at
 `render.scale`, so its Metal levels are smaller than the staging that holds the
 write. Its upload carries the written rect's rows instead of the staging, as
 the colour region update an `UpdateSurface` into a scaled render-target surface
@@ -429,8 +432,10 @@ vertex and index buffers). `honoured_lock_flags` drops it from the
 texture or through the level's surface, so such a lock is served as a plain
 one and follows the rule above. A volume `LockBox` and the lock of a surface
 no texture backs never read the flag.
-Writes into a render-target or depth texture and read-backs from the GPU
-always move, and a level the game holds mapped is always written in place.
+Writes into a render-target, depth or shared texture and read-backs from the
+GPU move whenever an upload still reads the pages, one of the frame being
+recorded included, and a level the game holds mapped is always written in
+place.
 
 A game that rewrites one scratch texture in part between draws, a sprite per
 character, would then copy the whole level on every lock, because each draw
@@ -586,6 +591,67 @@ the renames a spare served, and the allocations and copies saved show in
 `CreateCommandQueue` builds one record per D3D device on the unix side (`metal/record.rs`): the `MTLCommandQueue` and its retain, the presentation state the presenter thread and the submit thread share, and the device's presented-cadence probe. It hands the PE side a `DeviceRecordHandle` for it, which `DeviceInner` keeps and every later thunk that acts on that device carries: a submission, the wait-policy and idle-wait barriers, the creation-time clears, a read-back, and the `DestroyCommandQueue` that gives the handle back and frees the record. The unix side resolves a device by dereferencing what the caller holds, so nothing indexes devices by address and no `MTLCommandQueue` pointer rides the wire for the PE side to outlive.
 
 The record's `Arc` is what orders its teardown: the presenter thread holds one while it runs, so the queue's retain, which the record releases when it drops, outlives the thread whatever the PE side does with its handle. A thunk that names a record already destroyed, or a device whose creation failed, returns without touching Metal, and what it answers depends on what the caller loses: a call that can simply be dropped warns once and reports success, while the retirement and present-idle waits, which a read-back, a `Reset` and shutdown are ordered by, log every occurrence at error level and report `STATUS_UNSUCCESSFUL`, so the PE side logs that the wait it asked for did not happen instead of continuing as if the GPU had caught up.
+
+## A shared texture is opened inside `CreateTexture`
+
+An extended device's default-pool `CreateTexture` whose `pSharedHandle` slot
+holds a handle opens a texture the Direct3D 11 runtime of the same process
+shared. Every other texture gets its Metal storage from the encoder, when its
+creation record arrives after `CreateTexture` has returned. An open cannot
+wait for that: the call has to answer with the texture or with a failure the
+application can act on. So the open runs inside the call, on the API thread,
+and the encoder adopts what it found later.
+
+The handle is a D3DKMT global handle, whose resource carries the other
+runtime's record of the texture as private runtime data: its extent, format,
+keyed mutex and the bootstrap service name of its storage
+(`mtld3d_core::shared_texture`). `shared_resource_runtime_data` reads it
+through gdi32 under `windows/d3d9/src/platform/`, where every Win32 import
+lives. Every D3DKMT resource call names a device, so the read opens a D3DKMT
+device and destroys it before it returns: nothing stays open between creates,
+and a failed read is tried again by the next one.
+`windows/d3d9/src/shared_texture.rs` checks the record against the create and
+sends the `OpenSharedTexture` thunk (`OpenSharedTextureParams`: the device
+record, the texture id, the create's extent, D3D9 and Metal format and usage,
+and the service name).
+
+The unix side (`metal/shared_texture.rs`) looks the name up, makes an
+`MTLSharedTextureHandle` over the send right and an `MTLTexture` over that
+handle on the device's `MTLDevice`. The `MTLSharedTextureHandle` is made with
+`initWithMachPort:`, which is not in Metal's headers; the class is probed for
+the selector before use, so a macOS without it refuses every open with a
+logged line instead of raising. Storage that is not the 2D, single-level,
+single-sample `Private` texture of the create's extent and format, or lacks
+the usage the create needs, is refused. What passes is filed in the device
+record's `SharedTextures` under the texture id.
+
+The table holds one retain per open, from the open until the texture's destroy
+record reaches the encoder (`destroy_cached_texture`, after the cache removal).
+That record follows every use of the texture in the device's frame stream, so
+a texture drawn and released in one frame keeps its storage for that frame's
+draws. A device record that drops, a failed device's or at teardown, releases
+what is left; an extended `Reset` touches nothing. The encoder adopts the
+storage by taking a retain of its own each time it creates the texture from
+its creation record (`adopt_shared_texture`), so a create that finds no entry
+fails, logs its reason once and is asked again at the next use. The other
+runtime goes on drawing into and reading that one storage at the extent it
+created, so the encoder never clears it at creation, never renames it for an
+upload into a texture a draw of the frame sampled (the upload takes the
+ordered path instead), and keeps it at the identity scale under
+`render.scale` and `render.panelFit`.
+
+CPU access treats the texture as drawn on the GPU (`drawn_on_gpu`), as it
+does a render-target texture: it starts without staging, and every CPU read
+of its level reads it back first. A CPU write never lands in place on pages an
+upload still reads, unless the game holds the level mapped: it moves to fresh
+pages, even when that upload belongs to the frame being recorded. Every write
+is uploaded in application order. Nothing orders the two runtimes' GPU work on
+the storage: each submits to its own command queue, and Metal orders no work
+between two queues. The application orders it with what each API gives it, a
+Direct3D 11 flush or event query and a D3D9 read-back or query, as an
+application written for shared handles on Windows does. The storage is filed
+with the device that opened it, so on another device the texture has none
+and draws nothing, warned once.
 
 ## One attachment record per device
 

@@ -273,7 +273,8 @@ record. A knob, where one makes sense, is named with its default.
   lock of a released level takes the re-created pages as allocated, a released
   resource's bytes; a lock D3D9 rejects has no contents to keep, and zeroing
   would cost a memset at every such lock after a release. A render-target
-  texture holds no staging until a CPU path first needs a level, and every
+  texture, and a shared texture an extended device opened whatever its
+  usage, holds no staging until a CPU path first needs a level, and every
   lock of a level reads it back from the GPU first, unless the level holds a
   CPU write no upload has carried yet. No knob.
 - **The last reported mip levels of a scaled render-target texture can share

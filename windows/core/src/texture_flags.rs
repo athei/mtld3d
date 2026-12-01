@@ -56,5 +56,13 @@ bitflags::bitflags! {
         /// Binding one for sampling clears it (`promote_to_gpu` on the texture
         /// wrapper), because D3D9 does sample a bound system-memory texture.
         const CPU_ONLY = 1 << 6;
+        /// Opened through a `pSharedHandle` from a texture another runtime shared.
+        ///
+        /// The texture's storage belongs to a texture another Direct3D runtime
+        /// of the same process shared. D3D9 never allocates, clears or renames
+        /// it. The other runtime draws into the storage, so the texture's levels
+        /// start without staging and reach the CPU through a read back, as a
+        /// render-target texture's do.
+        const SHARED = 1 << 7;
     }
 }

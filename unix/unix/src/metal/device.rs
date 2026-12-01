@@ -162,6 +162,15 @@ pub fn is_apple_family(device: &ProtocolObject<dyn MTLDevice>) -> bool {
     device.supportsFamily(MTLGPUFamily::Apple2)
 }
 
+/// `device.minimumLinearTextureAlignmentForPixelFormat(BGRA8Unorm)`, in bytes.
+///
+/// The row alignment the upload path's choice between a blit and the upload
+/// pass is made against (`mtld3d_core::upload_pass`).
+pub fn min_linear_texture_align(device: &ProtocolObject<dyn MTLDevice>) -> u32 {
+    u32::try_from(device.minimumLinearTextureAlignmentForPixelFormat(MTLPixelFormat::BGRA8Unorm))
+        .expect("Metal min linear texture alignment fits u32")
+}
+
 /// Snapshot of the Metal device values the PE side needs.
 ///
 /// Used to pick the staging alignment. Captured once at device creation,
@@ -197,10 +206,7 @@ pub fn create_command_queue(
     if !super::presenter::spawn(&record) {
         return None;
     }
-    let min_linear_texture_align = u32::try_from(
-        device.minimumLinearTextureAlignmentForPixelFormat(MTLPixelFormat::BGRA8Unorm),
-    )
-    .expect("Metal min linear texture alignment fits u32");
+    let min_linear_texture_align = min_linear_texture_align(&device);
 
     // SAFETY: `Retained::into_raw` transfers the retain into the returned
     // `u64`; `MetalHandle::new` adopts that retain into a typed handle. The

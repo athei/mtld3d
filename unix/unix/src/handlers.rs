@@ -7,8 +7,8 @@ use mtld3d_shared::{
     CreateColorTargetParams, CreateCommandQueueParams, CreateDepthTextureParams,
     DestroyCommandQueueParams, DestroyResourcesBulkParams, DetachMetalLayerParams,
     GetDeviceInfoParams, InPtr, InPtrMut, LogLineKind, MetalHandle, OpenLogParams,
-    PresentClientSurfaceParams, SetCursorOverlayParams, SetPresentWaitPolicyParams, WriteLogParams,
-    identity,
+    OpenSharedTextureParams, PresentClientSurfaceParams, SetCursorOverlayParams,
+    SetPresentWaitPolicyParams, WriteLogParams, identity,
     mtl::{CursorOverlayFlags, DestroyKind},
     mtl_handle::MTLTextureKind,
     record_handle::DeviceRecordHandle,
@@ -757,6 +757,25 @@ pub extern "C" fn create_color_target_handler(args: *mut c_void) -> i32 {
         metal::TRANSPARENT_BLACK,
     );
     STATUS_SUCCESS
+}
+
+/// `OpenSharedTexture`: open the storage another Direct3D runtime shares and file it.
+///
+/// Synchronous, on the API thread: `CreateTexture` answers its `pSharedHandle`
+/// from this call's status.
+pub extern "C" fn open_shared_texture_handler(args: *mut c_void) -> i32 {
+    // SAFETY: unix-call handler params; PE side passes *const OpenSharedTextureParams.
+    let Some(params) = (unsafe { InPtr::<OpenSharedTextureParams>::opt(args.cast()) }) else {
+        return -1;
+    };
+    let Some(record) = device_record(params.record_handle, "OpenSharedTexture") else {
+        return STATUS_UNSUCCESSFUL;
+    };
+    if metal::open_shared_texture(&record, &params) {
+        STATUS_SUCCESS
+    } else {
+        STATUS_UNSUCCESSFUL
+    }
 }
 
 pub extern "C" fn destroy_resources_bulk_handler(args: *mut c_void) -> i32 {

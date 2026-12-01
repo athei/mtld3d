@@ -4353,50 +4353,86 @@ pub fn device_is_extended(this: *mut c_void) -> bool {
     unsafe { InPtr::<Direct3DDevice9>::opt(this) }.is_some_and(|obj| obj.inner().is_extended())
 }
 
+/// What a create does with its `pSharedHandle`, once [`shared_handle_gate`] let it through.
+enum SharedHandleUse {
+    /// The create proceeds as it would without a handle.
+    None,
+    /// The application's pointer to the packed pixels of the one level the create makes.
+    UserMemory(NonNull<u8>),
+    /// The value of the slot, the handle of the shared texture an extended `CreateTexture` opens.
+    ///
+    /// Null asks for a new shared texture, which the create refuses once its
+    /// arguments have passed the checks a create without a handle makes.
+    OpenTexture(usize),
+}
+
+impl SharedHandleUse {
+    /// The user memory the create reads, `None` for every other use.
+    const fn user_memory(&self) -> Option<NonNull<u8>> {
+        match self {
+            Self::UserMemory(memory) => Some(*memory),
+            Self::None | Self::OpenTexture(_) => None,
+        }
+    }
+}
+
 /// Apply the `pSharedHandle` rules to a create, `Err` with the refusal's code.
 ///
-/// `Ok(Some)` is the application's pointer to the level's packed pixels, which
-/// only an extended device's single-level system-memory texture or offscreen
-/// plain surface reads; `Ok(None)` proceeds as before. A pointer to a null
-/// pointer is accepted as user memory with nothing in it, warned once.
+/// The slot is read once, here. User memory is the application's pointer to
+/// the level's packed pixels, which only an extended device's single-level
+/// system-memory texture or offscreen plain surface reads; a pointer to a null
+/// pointer is accepted as user memory with nothing in it, warned once, and the
+/// create proceeds as without a handle. An extended device's default-pool 2D
+/// texture opens the shared texture the slot names, so only `CreateTexture`
+/// gets [`SharedHandleUse::OpenTexture`]; every other shared default-pool
+/// resource is refused here.
 fn shared_handle_gate(
     this: *mut c_void,
     kind: &mtld3d_core::extended::CreateKind,
     pool: u32,
     shared_handle: *mut c_void,
     entry_point: &str,
-) -> Result<Option<NonNull<u8>>, i32> {
+) -> Result<SharedHandleUse, i32> {
     use mtld3d_core::extended::{SharedHandleVerdict, shared_handle_verdict};
     let extended = device_is_extended(this);
-    match shared_handle_verdict(kind, pool, !shared_handle.is_null(), extended) {
-        SharedHandleVerdict::Proceed => Ok(None),
+    let refusal = match shared_handle_verdict(kind, pool, !shared_handle.is_null(), extended) {
+        SharedHandleVerdict::Proceed => return Ok(SharedHandleUse::None),
         SharedHandleVerdict::UserMemory => {
             // SAFETY: an extended device's user-memory contract: `shared_handle`
             // is non-null (the verdict says so) and points to the application's
             // pixel pointer.
             let memory =
                 unsafe { ValueIn::<*mut c_void>::read_opt(shared_handle.cast_const().cast()) };
-            let memory = memory.and_then(|memory| NonNull::new(memory.cast::<u8>()));
-            if memory.is_none() {
+            let Some(memory) = memory.and_then(|memory| NonNull::new(memory.cast::<u8>())) else {
                 mtld3d_shared::log_once_warn!(target: LOG_TARGET,
                     "{entry_point}: user memory names a null pointer; the level starts \
                      uninitialised");
-            }
-            Ok(memory)
+                return Ok(SharedHandleUse::None);
+            };
+            return Ok(SharedHandleUse::UserMemory(memory));
         }
-        SharedHandleVerdict::Refuse(refusal) => {
-            mtld3d_shared::log_once_warn_by!(
-                target: LOG_TARGET,
-                key: (create_kind_key(kind) << 48)
-                    | (u64::from(pool) << 32)
-                    | u64::from(refusal.hresult().cast_unsigned()),
-                "reject {entry_point}(pool={pool}) with a pSharedHandle → {:#010x}: {}",
-                refusal.hresult(),
-                refusal.reason()
-            );
-            Err(refusal.hresult())
+        SharedHandleVerdict::Shared => {
+            // SAFETY: an extended device's shared-resource contract:
+            // `shared_handle` is non-null (the verdict says so) and points to
+            // the application's `HANDLE` slot, read with no alignment assumed.
+            let slot =
+                unsafe { ValueIn::<*mut c_void>::read_opt(shared_handle.cast_const().cast()) };
+            return Ok(SharedHandleUse::OpenTexture(
+                slot.map_or(0, <*mut c_void>::addr),
+            ));
         }
-    }
+        SharedHandleVerdict::Refuse(refusal) => refusal,
+    };
+    mtld3d_shared::log_once_warn_by!(
+        target: LOG_TARGET,
+        key: (create_kind_key(kind) << 48)
+            | (u64::from(pool) << 32)
+            | u64::from(refusal.hresult().cast_unsigned()),
+        "reject {entry_point}(pool={pool}) with a pSharedHandle → {:#010x}: {}",
+        refusal.hresult(),
+        refusal.reason()
+    );
+    Err(refusal.hresult())
 }
 
 /// The pool a create in `pool` makes its resource in, `None` when the device refuses it.
@@ -6709,6 +6745,34 @@ fn refuse_unallocatable_staging(entry_point: &str, out: *mut *mut c_void) -> i32
     mtld3d_types::E_OUTOFMEMORY
 }
 
+/// The code of a `CreateTexture` whose open of a shared texture asks for what is not implemented.
+///
+/// `slot` is the value the `pSharedHandle` slot holds. A null slot asks for a
+/// new shared texture, and a shape other than one level of A8R8G8B8 or
+/// X8R8G8B8 with usage 0 or `D3DUSAGE_RENDERTARGET` is no shared texture
+/// opened here; both answer `D3DERR_NOTAVAILABLE`, warned once per kind of
+/// refusal. `None` lets the open go ahead.
+fn refuse_shared_create(slot: usize, info: &TextureCreateArgs) -> Option<i32> {
+    let TextureCreateArgs {
+        width,
+        height,
+        levels,
+        usage,
+        format,
+        ..
+    } = *info;
+    let refusal = mtld3d_core::shared_texture::create_refusal(slot, levels, usage, format)?;
+    mtld3d_shared::log_once_warn_by!(
+        target: LOG_TARGET,
+        key: refusal.key(),
+        "reject CreateTexture({width}x{height}, levels={levels}, usage={usage:#x}, format={}) \
+         with a pSharedHandle holding {slot:#x} → NOTAVAILABLE: {}",
+        mtld3d_core::format::format_name(format),
+        refusal.reason()
+    );
+    Some(D3DERR_NOTAVAILABLE)
+}
+
 /// The body of `CreateTexture`, plus the intent the vtable signature cannot carry.
 ///
 /// `CreateOffscreenPlainSurface` backs a `D3DPOOL_DEFAULT` plain with a
@@ -6745,18 +6809,25 @@ fn create_texture_path(info: &TextureCreateArgs) -> i32 {
         return D3DERR_INVALIDCALL;
     }
     // A plain device refuses a non-null pSharedHandle with E_NOTIMPL; an
-    // extended one reads it as user memory or a shared resource.
+    // extended one reads it as user memory or, in the default pool, as the
+    // slot of a shared texture's handle. An open is refused only once the
+    // checks below, which a create without a handle makes too, have passed.
     let kind = if offscreen_plain {
         mtld3d_core::extended::CreateKind::OffscreenPlain
     } else {
         mtld3d_core::extended::CreateKind::Texture { levels }
     };
-    let user_memory = match shared_handle_gate(this, &kind, pool, shared_handle, "CreateTexture") {
-        Ok(memory) => memory,
+    let handle_use = match shared_handle_gate(this, &kind, pool, shared_handle, "CreateTexture") {
+        Ok(handle_use) => handle_use,
         Err(hr) => {
             null_out(texture);
             return hr;
         }
+    };
+    let user_memory = handle_use.user_memory();
+    let shared_slot = match handle_use {
+        SharedHandleUse::OpenTexture(slot) => Some(slot),
+        SharedHandleUse::None | SharedHandleUse::UserMemory(_) => None,
     };
     let Some(pool) = create_pool(this, &kind, pool, "CreateTexture") else {
         null_out(texture);
@@ -6846,7 +6917,7 @@ fn create_texture_path(info: &TextureCreateArgs) -> i32 {
     // `map_d3d_depth_format` and a create path of their own: no CPU staging,
     // and a mip chain, when one is asked for, that only the GPU can fill.
     if mtld3d_core::format::is_depth_format(format) {
-        return create_depth_texture_path(&DepthTextureCreateInfo {
+        let depth = DepthTextureCreateInfo {
             this,
             width,
             height,
@@ -6855,7 +6926,18 @@ fn create_texture_path(info: &TextureCreateArgs) -> i32 {
             format,
             pool,
             texture,
-        });
+        };
+        let shape = match check_depth_texture_create(&depth) {
+            Ok(shape) => shape,
+            Err(hr) => return hr,
+        };
+        // No depth format is shared, so an open of one that passed the depth
+        // checks is refused before anything is created.
+        if let Some(hr) = shared_slot.and_then(|slot| refuse_shared_create(slot, info)) {
+            null_out(texture);
+            return hr;
+        }
+        return create_depth_texture_path(&depth, &shape);
     }
 
     // Packed 4:2:2 YUV has no sampling decode, so the device answers no to the
@@ -6951,6 +7033,12 @@ fn create_texture_path(info: &TextureCreateArgs) -> i32 {
     if (usage & D3DUSAGE_AUTOGENMIPMAP) != 0 && pool != D3DPOOL_DEFAULT && pool != D3DPOOL_MANAGED {
         null_out(texture);
         return D3DERR_INVALIDCALL;
+    }
+    // Every check a create without a handle makes has passed; an open of a
+    // shared texture is now narrowed to the shapes that are implemented.
+    if let Some(hr) = shared_slot.and_then(|slot| refuse_shared_create(slot, info)) {
+        null_out(texture);
+        return hr;
     }
     // The app-visible level count (`GetLevelCount`) is 1 whenever AUTOGENMIPMAP is
     // requested — the runtime owns the chain — regardless of format (a DXT5
@@ -7059,17 +7147,40 @@ fn create_texture_path(info: &TextureCreateArgs) -> i32 {
     obj.inner()
         .perf_mut()
         .add_texture_pool_outcomes(pool_hits, pool_misses);
+    let texture_id = TextureId::new_unique();
+    // The open is the last step of the create that can fail: nothing below
+    // refuses, so the storage the unix side files under the id always gets
+    // the texture whose destroy releases it.
+    if let Some(slot) = shared_slot {
+        let request = crate::shared_texture::ShareRequest {
+            record_handle: obj.inner().record_handle(),
+            texture_id,
+            width,
+            height,
+            d3d_format: format,
+            pixel_format: fmt.metal_pixel_format(),
+            usage: usage_flags,
+        };
+        if let Err(hr) = crate::shared_texture::open(&request, slot) {
+            null_out(texture);
+            return hr;
+        }
+    }
     let mut flags = TextureFlags::empty();
     flags.set(TextureFlags::AUTOGEN_MIPMAP, autogen_mipmap);
     flags.set(TextureFlags::OFFSCREEN_PLAIN, offscreen_plain);
+    flags.set(TextureFlags::SHARED, shared_slot.is_some());
     // A render target the game created at the reported back-buffer size is its
     // main view and shares the back buffer's scale. A texture it uploads pixels
-    // into never does: its staging layout is keyed to the reported size.
+    // into never does: its staging layout is keyed to the reported size. A
+    // shared texture never does either: its storage has the extent the other
+    // runtime created it at, so it stays at the identity scale whatever the
+    // back buffer's is.
     let render_scale =
         obj.inner()
-            .scale_for_created_target(width, height, usage & D3DUSAGE_RENDERTARGET != 0);
+            .scale_for_created_target(width, height, usage_rt && shared_slot.is_none());
     let tex = Direct3DTexture9::new(TextureCreateInfo {
-        texture_id: TextureId::new_unique(),
+        texture_id,
         device_handle: obj.inner().device_handle,
         device_inner: obj.inner as u64,
         width,
@@ -7199,21 +7310,28 @@ struct DepthTextureCreateInfo {
     texture: *mut *mut c_void,
 }
 
-/// Create sampleable depth textures, optionally with packed dynamic staging.
+/// The Metal format and level count of a depth `CreateTexture` whose checks passed.
+struct DepthTextureShape {
+    metal_pixel_format: mtld3d_shared::mtl::PixelFormat,
+    levels: u32,
+}
+
+/// Check a depth-format `CreateTexture`, `Err` with the code D3D9 answers it.
+///
+/// A refusal nulls the out-pointer and is warned once per kind. The checks
+/// create nothing, so a create that has to answer something else once they
+/// pass, such as a refused open of a shared texture, runs them first.
 ///
 /// DEPTHSTENCIL textures can attach through their level surfaces. Plain
 /// textures are sampling/RESZ resources; their surface usage rejects attachment
-/// binds. DYNAMIC admits only D16, D24X8 and D24S8 plain DEFAULT-pool resources
-/// and retains packed CPU staging for each mip. Every other depth resource
-/// stays GPU-only. Color render-target usage and CPU pools remain rejected.
+/// binds. DYNAMIC admits only D16, D24X8 and D24S8 plain DEFAULT-pool
+/// resources. Color render-target usage and CPU pools are rejected.
 ///
 /// Levels follow [`resolve_create_levels`], including full explicit chains.
 /// AUTOGEN is the existing NOAUTOGEN one-level fallback, with no native mip
-/// generation. Dynamic resources use logical dimensions, even at render.scale;
-/// RESZ transfers convert the attachment's physical extent when necessary.
-fn create_depth_texture_path(info: &DepthTextureCreateInfo) -> i32 {
+/// generation.
+fn check_depth_texture_create(info: &DepthTextureCreateInfo) -> Result<DepthTextureShape, i32> {
     let DepthTextureCreateInfo {
-        this,
         width,
         height,
         levels,
@@ -7221,6 +7339,7 @@ fn create_depth_texture_path(info: &DepthTextureCreateInfo) -> i32 {
         format,
         pool,
         texture,
+        ..
     } = *info;
 
     // The lockable depth formats create as a depth-stencil texture, with no
@@ -7230,7 +7349,7 @@ fn create_depth_texture_path(info: &DepthTextureCreateInfo) -> i32 {
         mtld3d_shared::log_once_warn_by!(target: LOG_TARGET, key: u64::from(format),
             "reject CreateTexture plain depth format={format} → INVALIDCALL (unsupported format)");
         null_out(texture);
-        return D3DERR_INVALIDCALL;
+        return Err(D3DERR_INVALIDCALL);
     }
     if pool != D3DPOOL_DEFAULT {
         mtld3d_shared::log_once_warn_by!(
@@ -7239,7 +7358,7 @@ fn create_depth_texture_path(info: &DepthTextureCreateInfo) -> i32 {
             "reject CreateTexture depth pool={pool} → INVALIDCALL (depth textures must be D3DPOOL_DEFAULT)"
         );
         null_out(texture);
-        return D3DERR_INVALIDCALL;
+        return Err(D3DERR_INVALIDCALL);
     }
     let dynamic = usage & D3DUSAGE_DYNAMIC != 0;
     let dynamic_supported = mtld3d_core::depth_texture::PackedDepth::from_d3d(format).is_some()
@@ -7257,7 +7376,7 @@ fn create_depth_texture_path(info: &DepthTextureCreateInfo) -> i32 {
             "reject CreateTexture depth: incompatible usage bits {bad_usage_bits:#x} → INVALIDCALL"
         );
         null_out(texture);
-        return D3DERR_INVALIDCALL;
+        return Err(D3DERR_INVALIDCALL);
     }
     let Some(metal_pixel_format) = mtld3d_core::format::map_d3d_depth_format(format) else {
         mtld3d_shared::log_once_warn_by!(
@@ -7266,18 +7385,18 @@ fn create_depth_texture_path(info: &DepthTextureCreateInfo) -> i32 {
             "reject CreateTexture depth format={format} → INVALIDCALL (no Metal mapping)"
         );
         null_out(texture);
-        return D3DERR_INVALIDCALL;
+        return Err(D3DERR_INVALIDCALL);
     };
 
     // A mip chain on a depth texture is an engine's depth pyramid: each level
     // is rendered into through `GetSurfaceLevel(n)` bound as the depth
     // attachment and sampled back at a coarser resolution.
-    let actual_levels = if usage & D3DUSAGE_AUTOGENMIPMAP != 0 {
+    let levels = if usage & D3DUSAGE_AUTOGENMIPMAP != 0 {
         if levels > 1 {
             mtld3d_shared::log_once_warn!(target: LOG_TARGET,
                 "reject CreateTexture depth AUTOGENMIPMAP levels={levels} → INVALIDCALL (expected 0 or 1)");
             null_out(texture);
-            return D3DERR_INVALIDCALL;
+            return Err(D3DERR_INVALIDCALL);
         }
         // NOAUTOGEN is a successful single-level fallback. Leave the internal
         // AUTOGEN_MIPMAP flag unset: no path may generate depth mipmaps.
@@ -7289,6 +7408,34 @@ fn create_depth_texture_path(info: &DepthTextureCreateInfo) -> i32 {
             compute_mip_count(width, height),
         )
     };
+    Ok(DepthTextureShape {
+        metal_pixel_format,
+        levels,
+    })
+}
+
+/// Create a sampleable depth texture of the shape its checks passed with.
+///
+/// DYNAMIC retains packed CPU staging for each mip; every other depth
+/// resource stays GPU-only. Dynamic resources use logical dimensions, even at
+/// render.scale; RESZ transfers convert the attachment's physical extent when
+/// necessary.
+fn create_depth_texture_path(info: &DepthTextureCreateInfo, shape: &DepthTextureShape) -> i32 {
+    let DepthTextureCreateInfo {
+        this,
+        width,
+        height,
+        usage,
+        format,
+        pool,
+        texture,
+        ..
+    } = *info;
+    let DepthTextureShape {
+        metal_pixel_format,
+        levels: actual_levels,
+    } = *shape;
+    let dynamic = usage & D3DUSAGE_DYNAMIC != 0;
     let usage_flags = mtld3d_shared::mtl::TextureUsage::DEPTH_STENCIL
         | mtld3d_shared::mtl::TextureUsage::RENDER_TARGET;
     // The per-pixel size the mip chain is charged at against the
@@ -8528,16 +8675,16 @@ extern "system" fn device_create_depth_stencil_surface(
     D3D_OK
 }
 
-/// Publish a staging write to `tex`: at the next draw's re-walk, or now for a render target.
+/// Publish a staging write to `tex`: at the next draw's re-walk, or now for one the GPU draws.
 ///
 /// Bind-time `flush_dirty_mips` only runs while the API thread rebuilds a
 /// dirty snapshot, so a write that lands in a texture's staging between two
 /// draws over otherwise-clean state has to dirty the snapshot itself or its
 /// upload is never scheduled and the next draw samples the old texels. The
 /// mark is deliberately coarse and does not ask whether the texture is bound:
-/// a redundant snapshot re-emit dedups at the encoder. A render-target texture
-/// uploads now instead, in application order
-/// (`crate::texture::publish_render_target_write`).
+/// a redundant snapshot re-emit dedups at the encoder. A render-target or
+/// shared texture uploads now instead, in application order
+/// (`crate::texture::publish_gpu_drawn_write`).
 fn publish_staging_write(tex: &mut crate::texture::Direct3DTexture9) {
     let device_inner_ptr = tex.inner().device_inner();
     if device_inner_ptr != 0 {
@@ -8546,7 +8693,7 @@ fn publish_staging_write(tex: &mut crate::texture::Direct3DTexture9) {
         // refcount via their COM ABI).
         let dev = unsafe { &mut *(device_inner_ptr as *mut DeviceInner) };
         dev.mark_snapshot_dirty_all();
-        crate::texture::publish_render_target_write(tex.inner_mut(), dev);
+        crate::texture::publish_gpu_drawn_write(tex.inner_mut(), dev);
     }
 }
 
@@ -10745,7 +10892,7 @@ extern "system" fn device_create_offscreen_plain_surface(
         shared_handle,
         "CreateOffscreenPlainSurface",
     ) {
-        Ok(memory) => memory,
+        Ok(handle_use) => handle_use.user_memory(),
         Err(hr) => {
             null_out(surface);
             return hr;
@@ -11010,7 +11157,7 @@ extern "system" fn device_set_render_target(
         // `Direct3DTexture9` whose refcount keeps it alive while the surface
         // is; it is a distinct allocation from the device.
         let texture = unsafe { &mut *parent };
-        crate::texture::publish_render_target_write(texture.inner_mut(), dev);
+        crate::texture::publish_gpu_drawn_write(texture.inner_mut(), dev);
     }
     let standalone_color = surface_ref.metal_color_handle();
     // What the bound resource is rasterized at, asked of the resource itself:

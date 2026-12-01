@@ -31,6 +31,7 @@ the reason for each one.
 | Fallout: New Vegas | New Game starts with the `falloutnv` profile, 32-bit |
 | Counter-Strike: Global Offensive (legacy) | Plays, 32-bit, `csgo` profile |
 | Battlefield: Bad Company 2 | Plays, 32-bit, with Project Rome |
+| RaceRoom Racing Experience | Not confirmed on this release, 64-bit |
 | 3DMark05 | Runs end to end |
 | Unigine Tropics | Runs |
 | Gunmetal | Starts and benchmarks |
@@ -39,7 +40,7 @@ Half-Life 2 and Team Fortress 2 call `Direct3DCreate9Ex`. Since v0.13.0
 ([#1088](https://github.com/athei/mtld3d/pull/1088)) they run on the D3D9Ex
 device, and both rows were verified on it. `-nod3d9ex` on the command line
 keeps them on plain D3D9. Every other game in the table that was checked
-creates a plain device.
+creates a plain device, apart from RaceRoom Racing Experience (below).
 
 NosTale needs v0.13.0 or later. Before it, its characters drew with other
 sprites' images.
@@ -58,6 +59,14 @@ its window then comes out larger than the screen.
 Fallout 3 in a window keeps the cursor inside it, because the game opens its
 DirectInput mouse in exclusive mode. `bBackground Mouse=1` under `[Controls]`
 in `FalloutPrefs.ini` frees it.
+
+RaceRoom Racing Experience draws its scene with a D3D9Ex device and its HUD
+and in-car displays with a Direct3D 11 device of the same process, and
+composites them through shared textures. It needs DXMT as that Direct3D 11
+runtime, in a build whose DXGI adapter reports the LUID Wine reports, which
+the game compares with the D3D9Ex adapter's. An earlier build of the
+shared-texture support rendered the HUD and the displays in the game on a
+contributor's machine; the build in this release has not been run in the game.
 
 ## Reporting a game
 

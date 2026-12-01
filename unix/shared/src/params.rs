@@ -12,6 +12,13 @@ use super::{
     record_handle::DeviceRecordHandle,
 };
 
+/// Bytes of a shared texture record's bootstrap service name, its terminator included.
+///
+/// The record is the 112-byte private runtime data the D3DKMT resource of a
+/// `D3D11_RESOURCE_MISC_SHARED` texture carries; the name of the Mach port
+/// through which the texture's Metal storage is opened fills its first bytes.
+pub const SHARED_TEXTURE_NAME_LEN: usize = 54;
+
 // ── Wire-layout guards ──
 //
 // Checked at compile time on EVERY target this crate is built for: the PE
@@ -48,6 +55,18 @@ const _: () = {
     assert!(core::mem::size_of::<DetachMetalLayerParams>() == 8);
     assert!(core::mem::size_of::<PresentClientSurfaceParams>() == 16);
     assert!(core::mem::offset_of!(PresentClientSurfaceParams, reasons) == 8);
+    assert!(core::mem::align_of::<OpenSharedTextureParams>() == 8);
+    assert!(core::mem::size_of::<OpenSharedTextureParams>() == 96);
+    assert!(core::mem::offset_of!(OpenSharedTextureParams, record_handle) == 0);
+    assert!(core::mem::offset_of!(OpenSharedTextureParams, tex_id) == 8);
+    assert!(core::mem::offset_of!(OpenSharedTextureParams, width) == 16);
+    assert!(core::mem::offset_of!(OpenSharedTextureParams, height) == 20);
+    assert!(core::mem::offset_of!(OpenSharedTextureParams, d3d_format) == 24);
+    assert!(core::mem::offset_of!(OpenSharedTextureParams, pixel_format) == 28);
+    assert!(core::mem::offset_of!(OpenSharedTextureParams, usage) == 32);
+    assert!(core::mem::offset_of!(OpenSharedTextureParams, pad0) == 36);
+    assert!(core::mem::offset_of!(OpenSharedTextureParams, name) == 40);
+    assert!(core::mem::offset_of!(OpenSharedTextureParams, pad1) == 94);
     assert!(core::mem::size_of::<CreateBackbufferParams>() == 64);
     assert!(core::mem::size_of::<DestroyCommandQueueParams>() == 40);
     assert!(core::mem::size_of::<SetCursorOverlayParams>() == 56);
@@ -735,6 +754,41 @@ pub struct CreateColorTargetParams {
 
 impl Thunk for CreateColorTargetParams {
     const CODE: u32 = Thunks::CreateColorTarget as u32;
+}
+
+/// Open the Metal storage of a texture another Direct3D runtime of the process shares.
+///
+/// The runtime that created the texture names its storage by a Mach port
+/// registered with the bootstrap server under `name`. `CreateTexture` answers
+/// its `pSharedHandle` from this call, so the unix side opens the storage
+/// inside it, checks it against the shape below, and files it in the device
+/// record's shared-texture table under `tex_id`, where the encoder finds it
+/// when the texture's creation record arrives (`TextureCreateFlags::SHARED`).
+/// The thunk returns `STATUS_SUCCESS` once the table holds the storage, and
+/// `STATUS_UNSUCCESSFUL`, with the reason logged, when it does not.
+#[repr(C, align(8))]
+pub struct OpenSharedTextureParams {
+    /// The device whose queue's `MTLDevice` opens the storage and whose record files it.
+    pub record_handle: DeviceRecordHandle, // in
+    /// The texture's `TextureId`, the key of its entry in the table.
+    pub tex_id: u64, // in
+    /// The extent the opened storage has to have.
+    pub width: u32, // in
+    pub height: u32, // in
+    /// The texture's D3D9 format, which decides whether its uploads need a render target.
+    pub d3d_format: u32, // in
+    /// The format the opened storage has to have.
+    pub pixel_format: PixelFormat, // in
+    /// The usage of the D3D9 texture, which the opened storage has to allow.
+    pub usage: TextureUsage, // in
+    pub pad0: u32,
+    /// The NUL-terminated bootstrap service name of the storage's port.
+    pub name: [u8; SHARED_TEXTURE_NAME_LEN], // in
+    pub pad1: [u8; 2],
+}
+
+impl Thunk for OpenSharedTextureParams {
+    const CODE: u32 = Thunks::OpenSharedTexture as u32;
 }
 
 /// One native texture creation description.

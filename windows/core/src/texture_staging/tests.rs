@@ -15,7 +15,8 @@
 //! class outside the one that releases is a level whose only copy of some byte is the staging.
 //! The `decide_staging_write` cases walk every combination of the write facts and pin the frame
 //! rule on its own. The `staging_lazy_class` cases pin that only a default-pool 2D
-//! render-target texture starts without staging. The `snapshot_box` cases pin the box
+//! render-target or shared texture starts without staging, and that a shared one never
+//! joins the class that releases. The `snapshot_box` cases pin the box
 //! offset, block rows and pitch alignment and the boxes left to the staging, and the
 //! `copy_rows` cases the strides and the bounds a copy refuses.
 
@@ -1544,6 +1545,36 @@ fn render_target_shapes_with_staging_of_their_own_keep_it() {
         TextureFlags::empty(),
         4
     ));
+}
+
+/// A shared texture is drawn by the other runtime whatever its usage.
+#[test]
+fn a_shared_texture_starts_without_staging_and_never_releases_it() {
+    for usage in [NO_USAGE, D3DUSAGE_RENDERTARGET] {
+        assert!(
+            staging_lazy_class(D3DPOOL_DEFAULT, usage, TextureFlags::SHARED, 1),
+            "usage {usage:#x}"
+        );
+        assert!(
+            !staging_droppable_class(D3DPOOL_DEFAULT, usage, TextureFlags::SHARED, 1),
+            "usage {usage:#x}"
+        );
+    }
+}
+
+/// A render target and a shared texture of any usage are drawn on the GPU, nothing else is.
+#[test]
+fn render_targets_and_shared_textures_are_drawn_on_the_gpu() {
+    assert!(drawn_on_gpu(D3DUSAGE_RENDERTARGET, TextureFlags::empty()));
+    assert!(drawn_on_gpu(NO_USAGE, TextureFlags::SHARED));
+    assert!(drawn_on_gpu(D3DUSAGE_RENDERTARGET, TextureFlags::SHARED));
+    for usage in [NO_USAGE, D3DUSAGE_DYNAMIC, D3DUSAGE_DEPTHSTENCIL] {
+        assert!(
+            !drawn_on_gpu(usage, TextureFlags::empty()),
+            "usage {usage:#x}"
+        );
+    }
+    assert!(!drawn_on_gpu(NO_USAGE, TextureFlags::OFFSCREEN_PLAIN));
 }
 
 /// Every combination of the write facts, against the rule spelled out case by case.
