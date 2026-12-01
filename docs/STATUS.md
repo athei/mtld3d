@@ -138,14 +138,21 @@ divergences from D3D9 it keeps on purpose. The tested games are in
   memory, reports `WHQLLevel` 1 and a `GetAvailableTextureMem` that does not
   shrink, and accepts the FLIPEX and OVERLAY swap effects and up to 30 back
   buffers: they pass validation, and the device presents through one back
-  buffer as it does for the other swap effects. Its `Reset` and `ResetEx`
-  keep the device state, the default-pool resources and an open scene,
-  rebind only the targets and the viewport extent, leave a back buffer or
-  depth surface the application holds on the old surface, and change nothing
-  when they refuse a request. `StretchRect` copies between two whole
-  default-pool surfaces of one format and size, and `SetPriority` takes the
-  default pool. The adapter reports its modes, its display mode and its LUID
-  through the extended calls. `ComposeRects`, `WaitForVBlank`,
+  buffer as it does for the other swap effects. Its default-pool
+  `CreateTexture` with a `pSharedHandle` slot holding a handle opens the
+  texture a Direct3D 11 device of the same process shared under it, where
+  that runtime shares its textures through Metal, as a single level of
+  A8R8G8B8 or X8R8G8B8 with usage 0 or `D3DUSAGE_RENDERTARGET`: both
+  runtimes draw into and read one storage, which keeps the extent it was
+  created at under `render.scale` and `render.panelFit`. An extended
+  device's `Reset` and `ResetEx` keep the device state, the default-pool
+  resources and an open scene, rebind only the targets and the viewport
+  extent, leave a back buffer or depth surface the application holds on the
+  old surface, and change nothing when they refuse a request. `StretchRect`
+  copies between two whole default-pool surfaces of one format and size,
+  and `SetPriority` takes the default pool. The adapter reports its modes,
+  its display mode and its LUID through the extended calls. `ComposeRects`,
+  `WaitForVBlank`,
   `CheckResourceResidency`, the GPU thread priority pair,
   `GetLastPresentCount` and `GetPresentStats` succeed without doing
   anything, each logged once, `GetPresentStats` filling the 28 bytes the
@@ -268,11 +275,22 @@ unless its entry says otherwise.
 - Scaled, sub-rect or converting depth-to-depth `StretchRect`: only the
   whole-surface 1:1 copy between same-format DEFAULT-pool depth surfaces
   works, multisample resolve included.
-- D3D9Ex shared resources: a `pSharedHandle` on a default-pool create of an
-  extended device answers `D3DERR_NOTAVAILABLE`, and `Caps2` leaves
-  `CANSHARERESOURCE` off. The `D3DFMT_D32_LOCKABLE` and `D3DFMT_S8_LOCKABLE`
-  depth formats are refused on extended devices as on plain ones, as DXVK
-  refuses both on every device.
+- D3D9Ex shared resources other than an opened texture. A `pSharedHandle`
+  slot holding null on a default-pool create of an extended device, which
+  asks for a new shared resource, answers `D3DERR_NOTAVAILABLE`, and so does
+  a slot holding a handle on a default-pool cube or volume texture, buffer,
+  render target, depth-stencil or offscreen plain surface, and on a texture
+  of another level count, format or usage than the open takes. `Caps2`
+  leaves `CANSHARERESOURCE` off. An NT handle is not opened: it answers
+  `D3DERR_INVALIDCALL`. An opened texture has limits of its own: a keyed
+  mutex the shared texture carries is not acquired, warned once; nothing
+  orders the two runtimes' GPU work on it beyond what the application waits
+  for; and on another device it draws nothing, warned once. The Direct3D 11
+  runtime keeps each texture it shares registered with the bootstrap server
+  for the login session, so the storage of a shared texture is not freed
+  when both runtimes release it. The `D3DFMT_D32_LOCKABLE` and
+  `D3DFMT_S8_LOCKABLE` depth formats are refused on extended devices as on
+  plain ones, as DXVK refuses both on every device.
 - SM3 relative addressing of anything but the float constants: an input
   read through the loop counter (`v[aL]` in `ps_3_0` and `vs_3_0`) and a
   `vs_3_0` output written through it (`o[aL]`). A shader that writes
@@ -410,13 +428,13 @@ is in [`CONFORMANCE.md`](../unix/conformance/CONFORMANCE.md#kept-divergences).
 - On a screen scaled down to its panel, a back buffer larger than the panel
   on either axis (a maximized window, or fullscreen at the desktop size)
   rasterizes at back buffer x panel / backing per axis, and so do the
-  render targets and depth surfaces the game creates at its size. D3D9
-  renders at the back-buffer size; what the game reads back is resampled
-  from the smaller image. The ratio assumes the back buffer fills the
-  window's pixels, so a windowed back buffer above the panel that differs
-  from its client area renders below the panel's share of the window
-  (3840x2160 in a 4112x2658 window renders 3227x1815). `render.panelFit`,
-  on by default.
+  render targets and depth surfaces the game creates at its size, apart
+  from a shared texture it opens. D3D9 renders at the back-buffer size;
+  what the game reads back is resampled from the smaller image. The ratio
+  assumes the back buffer fills the window's pixels, so a windowed back
+  buffer above the panel that differs from its client area renders below
+  the panel's share of the window (3840x2160 in a 4112x2658 window renders
+  3227x1815). `render.panelFit`, on by default.
 - With `display.maxResolutions` set, the adapter mode list and the main
   module's `EnumDisplaySettings` offer at most that many sizes, the largest
   ones and always the desktop's, where a driver lists every mode it has. The

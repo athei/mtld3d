@@ -96,10 +96,12 @@ const DEFAULT_SIMULTANEOUS_RTS: u32 = D3D_MAX_SIMULTANEOUS_RENDERTARGETS;
 ///
 /// `CANSHARERESOURCE` stays off: the bit promises sharing for every kind of
 /// resource, while only opening a single-level `A8R8G8B8` or `X8R8G8B8`
-/// texture another runtime of the same process shared is implemented. A
-/// shared resource is asked for with a non-NULL `pSharedHandle`, which a
-/// plain device refuses with `E_NOTIMPL` and an extended device refuses on
-/// every other `D3DPOOL_DEFAULT` create with `D3DERR_NOTAVAILABLE`.
+/// texture the Direct3D 11 runtime of the same process shared is
+/// implemented. A shared resource is asked for with a non-NULL
+/// `pSharedHandle`, which a plain device refuses with `E_NOTIMPL`. An
+/// extended device refuses a new shared resource (a slot holding null), a
+/// handle on any other kind of `D3DPOOL_DEFAULT` resource and an open of a
+/// texture of another shape with `D3DERR_NOTAVAILABLE`.
 const CAPS2_DEFAULT: Caps2 = Caps2::CANMANAGERESOURCE
     .union(Caps2::DYNAMICTEXTURES)
     .union(Caps2::FULLSCREENGAMMA)
