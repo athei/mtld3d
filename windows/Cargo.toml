@@ -52,12 +52,12 @@ debug-assertions = true
 overflow-checks = true
 
 # snmalloc-sys 0.7's build.rs reads cargo's `DEBUG` env var (set when the
-# package's debuginfo is enabled) and switches its cmake build to `Debug`
-# mode + `cargo:rustc-link-lib=msvcrtd`, which names the import library of
-# the debug `msvcrtd.dll` beside the UCRT every other object of the image
-# imports, and mixing CRTs in one DLL is unsound. So `DEBUG=false` is forced
-# for snmalloc-sys alone, and its build script picks the release CRT. Applied
-# to both profiles since dev defaults to `debug = 2`.
+# package's debuginfo is enabled) and switches to a debug build: no `NDEBUG`,
+# so its assertions are on, and `cargo:rustc-link-lib=msvcrtd`. `DEBUG=false`
+# is forced for snmalloc-sys alone, so it stays a release build, with
+# `NDEBUG`, in every profile (docs/CONVENTIONS.md, "Production carries no
+# debug assertions"). Applied to both profiles since dev defaults to
+# `debug = 2`.
 [profile.release.package.snmalloc-sys]
 debug = 0
 
@@ -65,12 +65,11 @@ debug = 0
 debug = 0
 
 # zstd-sys's build.rs goes through the `cc` crate, which reads cargo's
-# `DEBUG` env var the same way snmalloc-sys does and would link `msvcrtd`
-# on i686/x64 windows-msvc when our workspace `debug = 1` is set. Same
-# mitigation: force `DEBUG=false` so its `cc::Build` picks the release
-# CRT (`/MD`, not `/MDd`). The DLLs do not link zstd, since `mtld3d-core`
-# builds its disk cache only with the `disk-cache` feature. The e2e test
-# executables do, because they read and write cache files.
+# `DEBUG` env var the same way and compiles a debug build when our workspace
+# `debug = 1` is set. `DEBUG=false` keeps it a release compile like
+# snmalloc-sys's. The DLLs do not link zstd, since `mtld3d-core` builds its
+# disk cache only with the `disk-cache` feature. The e2e test executables do,
+# because they read and write cache files.
 [profile.release.package.zstd-sys]
 debug = 0
 

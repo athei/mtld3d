@@ -5,10 +5,10 @@
 //! executables in `windows/tests/build.rs`), and no library in that link
 //! defines what is here. This crate is the one that every
 //! image builds: `mtld3d.dll`, `d3d9.dll` and the end-to-end test executables.
-//! The compiler support routines MSVC's static CRT also carries for the
-//! `*-pc-windows-msvc` targets (`_chkstk`, the 64-bit arithmetic of i386 such
-//! as `_aulldiv`) come from Wine's import library of `ntdll.dll`, which
-//! exports them as Windows' does.
+//! The rest of the compiler support MSVC's static CRT carries for the
+//! `*-pc-windows-msvc` targets, the 64-bit arithmetic of i386 such as
+//! `_aulldiv`, comes from Wine's import library of `ntdll.dll`, which exports
+//! it as Windows' does.
 
 /// The `type_info` vtable, under its MSVC decorated name.
 ///
@@ -27,8 +27,8 @@ pub static TYPE_INFO_VFTABLE: [usize; 1] = [0];
 // `_fltused`, which LLVM names from every object it compiles for an x86 MSVC
 // target that uses floating point: the convention by which MSVC's linker
 // pulled in the floating-point support of its CRT. Nothing reads it; MSVC's
-// CRT gives it this value. Defined in assembly, as an absolute symbol, so that
-// it is no export of a DLL that links this crate.
+// CRT gives it this value. Defined in assembly, as an absolute symbol, since
+// it names no storage.
 #[cfg(target_arch = "x86")]
 core::arch::global_asm!(".globl __fltused", ".set __fltused, 0x9875");
 #[cfg(target_arch = "x86_64")]
@@ -40,3 +40,16 @@ core::arch::global_asm!(".globl _fltused", ".set _fltused, 0x9875");
 // absolute symbol of this value; llvm-mingw's reads the offset directly.
 #[cfg(target_arch = "x86")]
 core::arch::global_asm!(".globl __tls_array", ".set __tls_array, 0x2c");
+
+// `_chkstk`, which LLVM calls for an i386 MSVC target ahead of a stack frame
+// of a page or more, with the frame's size in `eax`. It touches every page of
+// the new frame in order from the top, so the stack's guard page is reached
+// before any page below it, and then moves `esp` down by the size. The
+// compiler runtime of llvm-mingw's clang, which every i386 image links, has
+// that routine as `_alloca` (MSVC's `_alloca_probe`); this name jumps to it,
+// leaving the stack as the caller left it. Wine's `ntdll.dll` exports a
+// `_chkstk` too, which moves `esp` without touching the pages, and its import
+// library, which the links name, would supply that one otherwise: the link
+// takes this one, from a library named before it.
+#[cfg(target_arch = "x86")]
+core::arch::global_asm!(".globl __chkstk", "__chkstk:", "jmp __alloca");

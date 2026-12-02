@@ -47,8 +47,8 @@ The variables of the earlier two-Wine layout, `WINE_X86_64`, `WINE_ARM64` and
 message naming `WINE_SDK` when one of them is in the environment or on the
 command line.
 
-The versions CI pins (the stable Rust toolchain, the cargo tools, nextest,
-the Mach9 release whose arm64 Wine macos-26 runs, and llvm-mingw) are in the
+The versions CI pins (the stable Rust toolchain, nextest, the Mach9 release
+whose arm64 Wine macos-26 runs, and llvm-mingw) are in the
 `env` block of [`ci.yml`](../.github/workflows/ci.yml). The nightly that runs
 rustfmt is pinned in the Makefile (`RUST_NIGHTLY`) for local runs and CI
 alike, and the macOS deployment target, 26.0, is in
@@ -256,6 +256,30 @@ one fails naming it when it is unset or points at the wrong thing.
   that installs into `WINE_SDK`.
 
 The Makefile header describes each path.
+
+### Cargo outside the Makefile
+
+A `cargo check`, `clippy` or `build` for a PE target in `windows/`,
+rust-analyzer's included, needs the environment the Makefile exports for it,
+since `windows/.cargo/config.toml` cannot name a path into the llvm-mingw
+install:
+
+- `WINE_SDK`, which the shim's build script reads.
+- `LLVM_MINGW`, which the end-to-end tests' build script reads.
+- `CC_<target>` and `CXX_<target>`, with the target's dashes as underscores
+  (`CC_i686_pc_windows_msvc`), naming `$LLVM_MINGW/bin/clang` and
+  `$LLVM_MINGW/bin/clang++`, for each of `i686-pc-windows-msvc`,
+  `x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc` and
+  `arm64ec-pc-windows-msvc`. Without them the build scripts of snmalloc-sys
+  and zstd-sys compile with the system's clang, which has no MinGW headers.
+- `CXXFLAGS_arm64ec_pc_windows_msvc` set to
+  `-include <checkout>/windows/snmalloc_arm64ec.h`, for
+  `arm64ec-pc-windows-msvc`.
+
+The DLLs themselves are linked only by the Makefile (`windows-i686`,
+`windows-arm64x`). An example of the end-to-end test crate, such as the
+visible probes `windows/tests/COVERAGE.md` describes, builds with
+`make e2e-example EXAMPLE=<name>`.
 
 ## Benchmarks
 

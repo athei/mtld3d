@@ -11,11 +11,14 @@
  *
  * So the C headers snmalloc reads, whose x64 declarations ARM64EC code needs,
  * are read here first, under the x64 macros, and the macros are then taken
- * away and `_M_ARM64EC` given, which leaves snmalloc the code paths an MSVC
- * ARM64EC target gives it: its ARM layer and its generic copy routine. The
- * headers are read once, so what snmalloc includes later is already there.
- * `stdlib.h` is also what snmalloc's Windows layer calls `abort` from without
- * including it.
+ * away and `_M_ARM64EC` given, which leaves snmalloc its ARM layer
+ * (`aal_arm.h`) and its generic copy routine. The headers are read once, so
+ * what snmalloc includes later is already there. `stdlib.h` is also what
+ * snmalloc's Windows layer calls `abort` from without including it.
+ *
+ * cc-rs rebuilds snmalloc-sys when the flag that names this file changes, not
+ * when the file does: after an edit here, `cargo clean -p snmalloc-sys
+ * --target arm64ec-pc-windows-msvc` in `windows/` makes the next build read it.
  */
 #include <errno.h>
 #include <math.h>

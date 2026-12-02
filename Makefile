@@ -355,6 +355,11 @@ export CXX_arm64ec_pc_windows_msvc := $(PE_CXX)
 # into the checkout, which cargo's config cannot name either. cc-rs adds it to
 # the target's flags in `windows/.cargo/config.toml`.
 export CXXFLAGS_arm64ec_pc_windows_msvc := -include $(CURDIR)/windows/snmalloc_arm64ec.h
+# The variables above that a build in another checkout must not inherit: the
+# base leg of `make bench-ab` builds a BASE whose Makefile may predate them,
+# with compilers and flags of its own, and the header names this checkout.
+PE_CC_EXPORTS := $(foreach v,CC CXX,$(foreach t,i686 x86_64 aarch64 arm64ec,$(v)_$(t)_pc_windows_msvc)) \
+	CXXFLAGS_arm64ec_pc_windows_msvc
 
 # Release/Wine target for the unix half. Wine picks the `.so` out of
 # `lib/wine/<cpu>-unix` by the arch of the Wine build that loads it, and the
@@ -524,7 +529,7 @@ TAG          ?= $(shell git describe --tags --exact-match 2>/dev/null)
 	conformance-baseline-scale-i686 conformance-baseline-scale-arm64x \
 	conformance-isolate fmt fmt-check clippy clippy-pe-i686 clippy-pe-arm64x \
 	clippy-native clippy-perf test-unit-perf audit test-isolation test-e2e-discovery doc doc-windows doc-unix check clean upgrade \
-	upgrade-incompat setup setup-rust setup-nextest setup-dev fetch
+	upgrade-incompat setup setup-rust setup-nextest setup-dev fetch e2e-example
 
 all: windows unix
 
@@ -563,10 +568,10 @@ unix: unix-arm64
 # link named them, so that a function more than one of them defines
 # (`AllocateLocallyUniqueId` in `advapi32` and `mincore`) is imported from the
 # DLL it was before. Wine's `ntdll` goes last as in the ARM64X link; on i386
-# it also carries the compiler support of MSVC's static CRT that the Rust code
-# calls (`_chkstk`, and the 64-bit arithmetic such as `_aulldiv`). The
-# compiler runtime of llvm-mingw's clang carries what the CRT itself calls
-# (`_alloca`). `/largeaddressaware` gives a
+# it also carries the 64-bit arithmetic of MSVC's static CRT that the Rust
+# code calls (`_aulldiv`). The compiler runtime of llvm-mingw's clang carries
+# `_alloca`, the stack probe the CRT calls and `_chkstk` jumps to
+# (`unix/shared/src/msvc_crt.rs`). `/largeaddressaware` gives a
 # 32-bit game the 4 GB of address space a 64-bit Windows or Wine gives such a
 # process, as rustc's link did, and `/pdbaltpath` keeps the build machine's
 # path out of the image, as rustc's did. The image has no table of safe
@@ -574,15 +579,17 @@ unix: unix-arm64
 I686_CRT      := $(LLVM_MINGW)/i686-w64-mingw32/lib
 I686_SYSLIBS  := mingw32 mingwex ucrt gdi32 advapi32 user32 kernel32 mincore ws2_32 \
 	userenv bcrypt dbghelp synchronization
-I686_BUILTINS  = $(shell '$(LLVM_MINGW)/bin/clang' --target=i686-w64-mingw32 -print-libgcc-file-name)
 
-# $(1) = crate and DLL name, $(2) = its `.def` under `windows/`.
+# $(1) = crate and DLL name, $(2) = its `.def` under `windows/`. The compiler
+# runtime's path is asked of the install's clang when the link runs, after
+# LLVM_MINGW_REQUIRE has checked the install.
 define i686_link
 lld-link -lldmingw /dll /machine:x86 /nodefaultlib /opt:ref,icf /largeaddressaware \
 	/entry:DllMainCRTStartup /def:windows/$(2) \
 	/debug /pdb:$(OUT_i386)/$(1).pdb /pdbaltpath:%_PDB% /out:$(OUT_i386)/$(1).dll \
 	$(I686_CRT)/dllcrt2.o $(OUT_i386)/$(1).lib \
-	$(foreach lib,$(I686_SYSLIBS),$(I686_CRT)/lib$(lib).a) $(I686_BUILTINS) \
+	$(foreach lib,$(I686_SYSLIBS),$(I686_CRT)/lib$(lib).a) \
+	"$$('$(LLVM_MINGW)/bin/clang' --target=i686-w64-mingw32 -print-libgcc-file-name)" \
 	$(WINE_SDK)/lib/wine/i386-windows/libntdll.a
 endef
 
@@ -1446,6 +1453,18 @@ E2E_EXES_i686    = $(if $(STAGE),$(STAGE)/tests/i686/*.exe,$(call E2E_EXES,$(PE_
 E2E_EXES_x86_64  = $(if $(STAGE),$(STAGE)/tests/x86_64/*.exe,$(call E2E_EXES,$(PE_x64)))
 E2E_EXES_aarch64 = $(if $(STAGE),$(STAGE)/tests/aarch64/*.exe,$(call E2E_EXES,$(PE_arm64)))
 
+# An example of the end-to-end test crate, such as the visible probes
+# `windows/tests/COVERAGE.md` describes, built for the PE target
+# EXAMPLE_TARGET (i686 by default) in the dev profile, with the compilers and
+# the CRT every PE build takes (PE_CC above). EXAMPLE names it; the program
+# lands in `windows/target/<target>/debug/examples/`.
+EXAMPLE_TARGET ?= $(PE_i386)
+e2e-example:
+	[ -n '$(EXAMPLE)' ] || { echo "make e2e-example: EXAMPLE names the example of windows/tests/examples to build" >&2; exit 2; }
+	$(WINE_SDK_REQUIRE)
+	$(LLVM_MINGW_REQUIRE)
+	cd windows && cargo +$(RUST_STABLE) build -p mtld3d-tests --target $(EXAMPLE_TARGET) --example $(EXAMPLE)
+
 # From a build here the runner is built and run through cargo, from its own
 # workspace so its `.cargo/config.toml` applies; from a stage it is the staged
 # arm64 binary (compare `CONFORMANCE_BIN`).
@@ -1941,7 +1960,7 @@ bench-ab:
 	$(call clean_isolated_at,$(ISOLATED_ROOT))
 	mkdir -p '$(BENCH_AB_OUT)'
 	$(if $(BENCH_HOST_WANTED),$(if $(BENCH_HOST_AB),,@echo "make bench-ab: BASE $(BENCH_BASE_SHORT) has no host emitter benchmark; neither leg runs it"))
-	$(BENCH_SUBMAKE) -C '$(BENCH_BASE_DIR)' $(BENCH_BASE_MAKE) $(BENCH_LEG_BUILD) >'$(BENCH_AB_OUT)/build-base.log' 2>&1 & base=$$!; \
+	env $(foreach v,$(PE_CC_EXPORTS),-u $(v)) $(BENCH_SUBMAKE) -C '$(BENCH_BASE_DIR)' $(BENCH_BASE_MAKE) $(BENCH_LEG_BUILD) >'$(BENCH_AB_OUT)/build-base.log' 2>&1 & base=$$!; \
 		$(BENCH_SUBMAKE) $(BENCH_LEG_MAKE) $(BENCH_LEG_BUILD); cand=$$?; \
 		wait $$base; base=$$?; \
 		$(call bench_leg_failed,$$base,base leg's build,build-base.log); \
@@ -2135,6 +2154,7 @@ doc: doc-windows doc-unix
 # cache's links.
 doc-windows:
 	$(WINE_SDK_REQUIRE)
+	$(LLVM_MINGW_REQUIRE)
 	cd windows && cargo +$(RUST_STABLE) doc --no-deps --document-private-items --target $(PE_i386) $(DENY_WARNINGS)
 	cd windows && cargo +$(RUST_STABLE) doc --no-deps --document-private-items -p mtld3d-core --features mtld3d-core/disk-cache --target $(PE_i386) $(DENY_WARNINGS)
 
