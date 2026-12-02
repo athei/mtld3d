@@ -240,7 +240,7 @@ pub struct FfState {
     ///
     /// Set by setters (and by `SetRenderState` for the RS-driven sections)
     /// whenever a section's source values change; consumed and cleared by
-    /// [`take_ff_vs_dirty`] when `emit_snapshot_deltas` walks dirty sections
+    /// [`Self::take_ff_vs_dirty`] when `emit_snapshot_deltas` walks dirty sections
     /// and pushes `EncoderOpcode::SetFfVsConstRange` deltas onto the encoder's mirror.
     /// Initial state is [`FfVsDirty::all()`] so the first FF draw uploads
     /// every section.
@@ -353,7 +353,7 @@ impl FfState {
     /// const buffer.
     ///
     /// `D3DTS_VIEW` invalidates `WV` (rows 0-3 = world×view), `PALETTE`
-    /// (rows 95+ = palette[i]×view), AND `LIGHTS` (rows 15+): FF light
+    /// (rows 95+ = `palette[i]`×view), AND `LIGHTS` (rows 15+): FF light
     /// positions/directions are packed in EYE space (transformed by VIEW), so
     /// a mid-frame view change restamps them. The conservative double-mark
     /// costs at most one redundant PALETTE delta-op when vertex blending

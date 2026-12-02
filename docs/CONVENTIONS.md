@@ -39,6 +39,8 @@ Every finding names the section it came from. The confined-pattern checks compar
 
 `make check` also builds the docs (with the same `build.warnings = "deny"` config, which counts rustdoc warnings too), because rustdoc holds the last set of rules nothing else sees: whether a doc link actually **resolves**. Audit gates the *shape* of a doc block and clippy gates its *prose*; only rustdoc knows that `[`foo`]` points at something real, that a public item isn't linking to a private one the reader can't open, and that `"D3DFMT_<code>"` in running text is a malformed HTML tag rather than words.
 
+The doc build covers private items: every `cargo doc` leg passes `--document-private-items`. Without it rustdoc resolves only the links of items a crate's public API reaches, and most modules of `d3d9` and `mtld3d-unix` are private, so a broken link in them would pass the gate.
+
 Two traps worth knowing, since both were live in the tree:
 
 - **Square brackets in prose are link syntax.** `palette[0]`, `saturate to [0,1]` — rustdoc reads each as an intra-doc link and warns. Backtick them.

@@ -482,7 +482,7 @@ pub fn retire_evicted(cmd_buf: &ProtocolObject<dyn MTLCommandBuffer>, cache: &Up
 /// and every slot here was evicted from the key of the queue `cmd_buf` belongs
 /// to, so this buffer completing means every buffer that could reference one
 /// of them has completed too. Another queue's evictions wait for a buffer of
-/// their own, or for [`retire_scalers`] when that queue goes away.
+/// their own, or for [`retire`] when that queue goes away.
 ///
 /// The block owns the slots through a mutex so that a handler Metal somehow
 /// ran twice would find the list empty rather than over-release. Evicted
@@ -734,7 +734,7 @@ fn build_scaler(device: &ProtocolObject<dyn MTLDevice>, key: &ScalerKey) -> Opti
     );
     // The cache owns this retain from here: an eviction hands it to a
     // completion handler on a command buffer of the same queue, and
-    // `retire_scalers` releases whatever the queue still holds.
+    // `retire` releases whatever the queue still holds.
     Some(ScalerSlot {
         scaler: Retained::into_raw(scaler),
         output: core::ptr::null_mut(),
