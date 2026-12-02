@@ -5846,7 +5846,15 @@ fn reset_impl(this: *mut c_void, present_params: *mut c_void, call: ResetCall) -
         // pacing directly.
         dev.pending_pacing = None;
         match retarget_device_window(dev, &pp, target_window, client) {
-            Ok(changed) => rescaled = changed,
+            Ok(changed) => {
+                // The device is attached to the new window from here on, even
+                // when a later step fails this Reset: `window()` has to name
+                // it, so that the next Reset sizes from it and reads its
+                // pending resize. Only the window is adopted; the rest of the
+                // request is stored once the Reset succeeds.
+                dev.present_params.device_window = target_window;
+                rescaled = changed;
+            }
             Err(hr) => {
                 log_failed_reset(
                     dev,
