@@ -314,7 +314,13 @@ unless its entry says otherwise.
   `Reset`, with a log line. The host owns fullscreen.
 - No window procedure is installed. The back buffer follows the view's size
   at the next `Present`.
-- The cursor methods keep their D3D9 state and leave the host's cursor alone.
+- The cursor is an `NSCursor` over the device's view, set while the pointer
+  is inside it; outside the view the cursor is the host's. The hardware
+  cursor is the only one: `cursor.software` draws nothing. Under a fixed
+  `cursor.scale`, a window that moves to a display of another backing scale
+  keeps its cursor's size in points until the cursor next changes (another
+  bitmap, a hide or a show). `SetCursorPosition` does not move the pointer,
+  which is logged once.
 - A device window that is no `NSView` returns `D3DERR_INVALIDCALL` from
   `CreateDevice`, `Reset` and `CreateAdditionalSwapChain`, with a log line.
 - `GetDC` returns `D3DERR_INVALIDCALL`, with a log line.
@@ -331,7 +337,9 @@ unless its entry says otherwise.
 - No crash handler is installed: the process's signals are the host's.
 - `CreateDevice`, `Reset`, `CreateAdditionalSwapChain` and the device's last
   `Release` wait for the main thread when another thread calls them
-  (`docs/ARCHITECTURE.md`).
+  (`docs/ARCHITECTURE.md`). `SetCursorProperties`, `ShowCursor` and
+  `Present` do not: the cursor they change reaches the view at the main
+  thread's next turn of its run loop.
 
 ## Deliberately not implemented
 
