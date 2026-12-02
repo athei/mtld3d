@@ -20,6 +20,10 @@
 //! shared harness either: that links `d3d9.dll` through `raw-dylib`, and a
 //! static import keeps the module mapped whether or not it is pinned.
 
+// What the harness library links into every other test executable: the
+// stand-ins for MSVC's static CRT (`unix/shared/src/msvc_crt.rs`).
+extern crate mtld3d_shared as _;
+
 use core::ffi::{c_char, c_void};
 
 use mtld3d_types::{

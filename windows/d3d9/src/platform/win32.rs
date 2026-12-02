@@ -24,9 +24,6 @@ mod hookable;
 
 #[path = "win32/adapter.rs"]
 mod adapter;
-#[cfg(any(target_arch = "aarch64", target_arch = "arm64ec"))]
-#[path = "win32/arm64_crt.rs"]
-mod arm64_crt;
 #[path = "win32/capture.rs"]
 mod capture;
 #[path = "win32/crash.rs"]
@@ -54,6 +51,8 @@ mod shader_validator;
 mod shared_resource;
 #[path = "win32/surface_dc.rs"]
 mod surface_dc;
+#[path = "win32/thread_exit.rs"]
+mod thread_exit;
 #[path = "win32/window.rs"]
 mod window;
 #[path = "win32/wine_path.rs"]
@@ -64,8 +63,7 @@ pub const ADDRESS_SPACE_WALKS: bool = cfg!(target_pointer_width = "32");
 
 const DLL_PROCESS_ATTACH: u32 = 1;
 const DLL_PROCESS_DETACH: u32 = 0;
-/// The reason a thread's exit gives a TLS callback, which only the ARM64X halves install.
-#[cfg(any(target_arch = "aarch64", target_arch = "arm64ec"))]
+/// The reason a thread's exit gives a TLS callback.
 const DLL_THREAD_DETACH: u32 = 3;
 
 // The baseline this replaces is not a modern libc malloc. With no global
@@ -197,10 +195,13 @@ pub extern "system" fn dll_main(instance: *mut c_void, reason: u32, _reserved: *
         // image, so no `FreeLibrary` reaches this detach unless the pin
         // failed, which was logged; only process exit does (Wine passes
         // `_reserved` as 1 here and as 0 for the detach of a
-        // `FreeLibrary`). Skip every remaining destructor on the calling
-        // thread: snmalloc's C++ thread_local teardown walks pools deeply
-        // enough to overflow the 1 MB Wine main-thread stack and Wine then
-        // aborts exception dispatch, hanging the process. TerminateProcess
+        // `FreeLibrary`). End the process here, before any teardown of this
+        // image runs: by now the exit has killed the process's other threads,
+        // the layer's included, wherever they were, so state they were
+        // changing and locks they held stay as they were left, and a detach
+        // that tears down shared state (this image's CRT runs what snmalloc
+        // registers with `atexit` after `DllMain` returns) is what
+        // Windows tells a DLL not to do at process exit. TerminateProcess
         // is the only call that skips DLL_PROCESS_DETACH and TLS callbacks
         // while naming an exit code; ExitProcess / std::process::exit run
         // them, abort uses fast-fail. Its code is the one the unix side of
@@ -227,8 +228,7 @@ pub extern "system" fn dll_main(instance: *mut c_void, reason: u32, _reserved: *
     if reason != DLL_PROCESS_ATTACH {
         return 1;
     }
-    #[cfg(any(target_arch = "aarch64", target_arch = "arm64ec"))]
-    arm64_crt::attach();
+    thread_exit::attach();
     init_logger(instance);
     attach_process(instance);
     1

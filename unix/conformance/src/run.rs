@@ -61,6 +61,14 @@ const SAMPLE_BUDGET: Duration = Duration::from_secs(60);
 /// How long `sample` watches the process before symbolicating.
 const SAMPLE_SECONDS: &str = "2";
 
+/// Where `sample` writes its report: its own stdout, which the runner reads.
+///
+/// Without `-file` the tool also keeps a copy of every report in `/tmp`, and
+/// nothing removes those. Named as stdout, the report arrives on the pipe as
+/// before and the runner alone decides where it is kept; the tool's own
+/// progress messages go to its stderr.
+const SAMPLE_REPORT: &str = "/dev/stdout";
+
 /// How long a pipe may stay open after the process the runner spawned is gone.
 ///
 /// A pipe every holder has died on ends within milliseconds of the last of
@@ -670,14 +678,21 @@ fn server_dir_for(dev: u64, ino: u64) -> String {
 ///
 /// The kill that follows leaves a raw log ending in `TIMED OUT` and the
 /// process's own log silent on a thread parked in a syscall, so the sample is
-/// the one account of where a hang was. The tool's stderr and how it ended
-/// stay in the text when it fails, so a process it could not read is reported
-/// rather than dropped, and a sampler still running at `deadline` is killed
-/// and the text says so.
+/// the one account of where a hang was. The report is read from the tool's
+/// stdout ([`SAMPLE_REPORT`]) and leaves no file behind. The tool's stderr and
+/// how it ended stay in the text when it fails, so a process it could not read
+/// is reported rather than dropped, and a sampler still running at `deadline`
+/// is killed and the text says so.
 fn sample_process(pid: u32, deadline: Instant) -> String {
     let pid = pid.to_string();
     let mut child = match Command::new("sample")
-        .args([pid.as_str(), SAMPLE_SECONDS, "-mayDie"])
+        .args([
+            pid.as_str(),
+            SAMPLE_SECONDS,
+            "-mayDie",
+            "-file",
+            SAMPLE_REPORT,
+        ])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

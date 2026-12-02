@@ -3246,7 +3246,7 @@ const fn sm1_op_samples(op: Opcode) -> bool {
 /// sampler's `compareFunction` being non-`Never` — that bit is set on
 /// the bind side via the encoder's `is_compare` sampler-key flag.
 ///
-/// The reference is `saturate`d to [0,1]. D3D9 authors `z_ref` for a D24
+/// The reference is `saturate`d to `[0, 1]`. D3D9 authors `z_ref` for a D24
 /// UNORM depth target, but Apple Silicon has no UNORM depth format — every
 /// depth texture is promoted to `Depth32Float` (`format.rs`), which does
 /// not clamp the comparison reference the way fixed-point UNORM does. A

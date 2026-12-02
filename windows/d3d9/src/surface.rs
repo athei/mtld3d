@@ -1,8 +1,4 @@
 use core::ffi::c_void;
-use std::sync::{
-    Arc,
-    atomic::{AtomicU32, Ordering},
-};
 
 use log::trace;
 use mtld3d_core::{
@@ -26,9 +22,15 @@ use mtld3d_types::{
 };
 
 use super::{
-    D3D_OK, D3DERR_INVALIDCALL, LOG_TARGET, com_ref::ComUnknown, device::DeviceInner,
-    encoder::ResampledUpload, null_out, platform::SurfaceDc, private_data::PrivateDataStore,
-    texture::Direct3DTexture9, unix_call::unix_call,
+    D3D_OK, D3DERR_INVALIDCALL, LOG_TARGET,
+    com_ref::ComUnknown,
+    device::{DeviceInner, QueuedReadback},
+    encoder::ResampledUpload,
+    null_out,
+    platform::SurfaceDc,
+    private_data::PrivateDataStore,
+    texture::{Direct3DTexture9, TextureInner},
+    unix_call::unix_call,
 };
 
 static DIRECT3D_SURFACE9_VTBL: IDirect3DSurface9Vtbl = IDirect3DSurface9Vtbl {
@@ -1115,41 +1117,32 @@ impl Direct3DSurface9 {
         })
     }
 
-    /// Whether a `GetRenderTargetData` into this surface may be queued rather than waited for.
+    /// Note a readback queued into the memory [`Self::system_memory_blit_dst`] named.
     ///
-    /// A standalone `D3DPOOL_SYSTEMMEM` or `D3DPOOL_SCRATCH` offscreen
-    /// surface: its memory is its own, and every read of it settles a queued
-    /// readback first. A texture level's staging is read along other paths
-    /// and stays synchronous. A lockable `CreateRenderTarget` surface keeps its
-    /// staging in `system_memory` too and would pass this test; it never gets
-    /// here only because [`Self::system_memory_blit_dst`] refuses a surface
-    /// with a colour handle.
-    pub fn takes_queued_readback(&self) -> bool {
-        let inner = self.inner();
-        inner.system_memory.is_some() && inner.parent_texture.is_null()
-    }
-
-    /// Note a readback queued into this surface's memory (see [`Self::takes_queued_readback`]).
-    ///
-    /// `seq` is the seq of the frame that carries the copy; `outcome` reads 1
-    /// once the encoder queued it and drops to 0 if it was refused or could not
-    /// be encoded.
+    /// A standalone surface keeps `copy`; a texture level hands it to its
+    /// texture, whose staging the copy writes
+    /// ([`crate::texture::TextureInner::queue_readback`]).
     ///
     /// A surface nothing has written yet is zeroed here, before the frame that
     /// carries the copy is submitted: the copy can still fail, and a lock
     /// after a failed copy then reads zeros, as it would have before it.
-    pub fn queue_readback(&self, seq: u64, outcome: Arc<AtomicU32>) {
+    pub fn queue_readback(&self, copy: QueuedReadback) {
         // SAFETY: `self.inner` is the live `SurfaceInner` for this wrapper;
         // access is exclusive (D3D9 objects are single-threaded, or serialised
         // by the device `ApiLock` under `D3DCREATE_MULTITHREADED`).
         let inner = unsafe { &mut *self.inner };
+        if let Some((texture, face, level)) = inner.texture_subresource() {
+            texture.queue_readback(face, level, copy);
+            return;
+        }
         inner.expose_system_memory();
-        inner.queued_readback = Some(QueuedReadback { seq, outcome });
+        inner.queued_readback = Some(copy);
     }
 
     /// Wait for a readback queued into this surface's memory, if one is.
     ///
-    /// The settle borrows the surface's own device, so a caller that reads the
+    /// A texture level settles the copy its texture holds for that level. The
+    /// settle borrows the surface's own device, so a caller that reads the
     /// memory with a device borrowed, `GetFrontBufferData` or `UpdateSurface`,
     /// settles here first, before it takes that borrow (see
     /// [`SurfaceInner::settle_readback`]).
@@ -1159,30 +1152,6 @@ impl Direct3DSurface9 {
         // by the device `ApiLock` under `D3DCREATE_MULTITHREADED`), and the
         // caller holds no borrow of the device the settle borrows.
         unsafe { &mut *self.inner }.settle_readback();
-    }
-
-    /// Record that a read-back rewrote this surface's system-memory bytes.
-    ///
-    /// A standalone offscreen surface needs nothing: `LockRect` reads the
-    /// backing the blit just wrote. A texture level re-arms the level's dirty
-    /// state, so a later `UpdateTexture` from it copies the new content and a
-    /// bind for sampling uploads it.
-    pub fn note_system_memory_written(&self) {
-        // SAFETY: `self.inner` is the live `SurfaceInner` for this wrapper;
-        // access is exclusive (D3D9 objects are single-threaded, or serialised
-        // by the device `ApiLock` under `D3DCREATE_MULTITHREADED`), so the
-        // transient exclusive borrow taken to update its flags is sound.
-        let inner = unsafe { &mut *self.inner };
-        if inner.parent_texture.is_null() {
-            inner.readback_overwrote_system_memory();
-            return;
-        }
-        let face = (inner.cube_face != u32::MAX).then_some(inner.cube_face);
-        // SAFETY: `parent_texture` is non-null (checked) and a live
-        // `Direct3DTexture9` whose refcount keeps it alive while this surface
-        // is alive; it is a distinct allocation from the `SurfaceInner`.
-        unsafe { (*inner.parent_texture).inner_mut() }
-            .mark_readback_written(face, inner.mip_level as usize);
     }
 
     /// CPU backing of a standalone offscreen surface.
@@ -1275,10 +1244,9 @@ bitflags::bitflags! {
         /// Set at creation for a system-memory surface the create did not fill.
         /// D3D9 hands such a surface out zeroed, so its first exposure, a
         /// lock, a device context or a read as an `UpdateSurface` source,
-        /// zeroes the bytes and clears the flag; a synchronous read back into
-        /// the surface writes every byte and clears it without the memset. A
-        /// queued one zeroes the bytes when it is queued, since it can still
-        /// fail on the GPU.
+        /// zeroes the bytes and clears the flag. A read back into the surface
+        /// zeroes the bytes when it is queued, since its copy can still fail
+        /// on the GPU.
         const SYSTEM_MEMORY_UNWRITTEN = 1 << 4;
         /// A queued readback's settle did not see its copy finish.
         ///
@@ -1390,11 +1358,12 @@ struct SurfaceInner {
     /// into it, and `LockRect` hands back a pointer into it. `None` for every
     /// GPU-backed surface kind.
     system_memory: Option<HeldPages>,
-    /// A `GetRenderTargetData` the GPU may still be writing into `system_memory`.
+    /// A `GetRenderTargetData` or `GetFrontBufferData` copy the GPU may still be writing.
     ///
-    /// Set by a queued readback and settled, then cleared, by
-    /// [`SurfaceInner::settle_readback`] before anything reads the memory,
-    /// writes it, reads it back again or frees it.
+    /// Into `system_memory`. Set by a queued readback and settled, then
+    /// cleared, by [`SurfaceInner::settle_readback`] before anything reads
+    /// the memory, writes it, reads it back again or frees it. A texture
+    /// level's copy is held by its texture, per subresource.
     queued_readback: Option<QueuedReadback>,
     /// GUID-keyed application private data (`Set/Get/FreePrivateData`).
     ///
@@ -1443,60 +1412,14 @@ struct SurfaceInner {
     state_owner_texture: *mut Direct3DTexture9,
 }
 
-/// A `GetRenderTargetData` copy queued into a surface's memory.
-struct QueuedReadback {
-    /// The seq of the frame that carries the copy.
-    seq: u64,
-    /// 1 once the encoder queued the copy; 0 when it was refused or could not be encoded.
-    outcome: Arc<AtomicU32>,
-}
-
-/// Wait until the GPU has finished the frame submitted as `seq`.
-///
-/// Once the frame is found unfinished, presentation is hurried, so a submit
-/// that waits for the display behind a pending present copies that present
-/// aside instead. The frame is then submitted if it is still the one being
-/// recorded, and the encoder commits every frame sent so far and ends the
-/// hurry; that request goes out whenever the hurry did, even when the frame
-/// finished meanwhile. The wait for the frame itself runs on this thread on
-/// the device's frame signal, which a draw buffer retiring wakes. A device
-/// without the signal waits through `retire_uploads_through`.
-fn await_frame_seq(dev: &mut DeviceInner, seq: u64) -> Result<(), i32> {
-    dev.encoder_status()?;
-    let finished = |dev: &DeviceInner| frame_finished(dev, seq);
-    if finished(dev) {
-        return Ok(());
-    }
-    dev.hurry_presentation()?;
-    let flushed = if mtld3d_core::query_fence::event_needs_submit(seq, dev.current_seq()) {
-        dev.flush_current_frame_async()
-    } else {
-        Ok(())
-    };
-    let committed = dev.commit_submitted();
-    flushed?;
-    committed?;
-    if !finished(dev) {
-        dev.await_draw(seq)?;
-    }
-    if !finished(dev) {
-        dev.retire_uploads_through(seq)?;
-    }
-    Ok(())
-}
-
-/// Whether the GPU has finished the frame submitted as `seq`.
-fn frame_finished(dev: &DeviceInner, seq: u64) -> bool {
-    mtld3d_core::query_fence::event_completed(seq, dev.coherent_seq_arc().load(Ordering::Acquire))
-}
-
 impl Drop for SurfaceInner {
     /// A queued readback is awaited before the memory it writes is freed.
     ///
     /// When the settle could not see the copy finish, the pages are leaked
-    /// instead (see [`SurfaceFlags::READBACK_UNSETTLED`]).
+    /// instead (see [`SurfaceFlags::READBACK_UNSETTLED`]). A texture level's
+    /// copy is its texture's, which settles it before it frees the staging.
     fn drop(&mut self) {
-        self.settle_readback();
+        self.settle_own_readback();
         if self.flags.contains(SurfaceFlags::READBACK_UNSETTLED)
             && let Some(pages) = self.system_memory.take()
         {
@@ -1506,57 +1429,55 @@ impl Drop for SurfaceInner {
 }
 
 impl SurfaceInner {
-    /// Settle a readback queued into this surface's system memory, if one is.
+    /// Settle a readback queued into this surface's memory, if one is.
     ///
-    /// As an EVENT query settles: one atomic load when the GPU has finished the
-    /// frame that carries the copy. Otherwise presentation is hurried, the
-    /// frame is submitted if it is still the one being recorded, the frames
-    /// sent so far are committed, and the API thread waits for the copy's frame
-    /// ([`await_frame_seq`]). A copy the encoder refused, that could not be
-    /// encoded, or whose submission failed on the GPU leaves the memory as it
-    /// was, as a failed synchronous one would: what it held, or the zeros an
-    /// unwritten surface got when the copy was queued. A refusal is logged once
-    /// here, a failed submission by the command buffer's own failure record,
-    /// and the caller goes on, since the `GetRenderTargetData` that queued it
-    /// already answered `D3D_OK`.
-    ///
+    /// See [`QueuedReadback::settle`]. A texture level settles the copy its
+    /// texture holds for that level.
     /// Takes the surface's own device; the caller holds that device's lock
     /// and no borrow of it.
     pub fn settle_readback(&mut self) {
-        let Some(QueuedReadback { seq, outcome }) = self.queued_readback.take() else {
+        if let Some((texture, face, level)) = self.texture_subresource() {
+            texture.settle_readback(face, level);
+            return;
+        }
+        self.settle_own_readback();
+    }
+
+    /// The parent texture and the `(face, level)` this surface names, for a texture level.
+    ///
+    /// `face` is `None` for a level of the 2D mip chain. The texture is a
+    /// distinct allocation the surface holds a reference on.
+    fn texture_subresource(&mut self) -> Option<(&mut TextureInner, Option<u32>, usize)> {
+        if self.parent_texture.is_null() {
+            return None;
+        }
+        let face = (self.cube_face != u32::MAX).then_some(self.cube_face);
+        // SAFETY: `parent_texture` is non-null (checked) and a live
+        // `Direct3DTexture9` whose refcount keeps it alive while this surface
+        // is alive; access is exclusive (D3D9 objects are single-threaded, or
+        // serialised by the device `ApiLock` under `D3DCREATE_MULTITHREADED`).
+        let texture = unsafe { (*self.parent_texture).inner_mut() };
+        Some((texture, face, self.mip_level as usize))
+    }
+
+    /// Settle the readback queued into this surface's own system memory, if one is.
+    fn settle_own_readback(&mut self) {
+        let Some(copy) = self.queued_readback.take() else {
             return;
         };
         // SAFETY: `device_inner` was stamped at creation from the live
         // `DeviceInner` that owns this surface, which outlives it, and
-        // `GetRenderTargetData` queues only into a surface of its own device.
-        // The caller holds this device's lock: the device and swap chain
-        // entry points that settle (`GetFrontBufferData`, the device's and the
-        // swap chain's, `UpdateSurface` and `GetRenderTargetData`) refuse a
-        // surface of another device, and the surface's own `LockRect`,
-        // `GetDC` and `Release` take the lock of the device that owns it.
-        // Every caller settles before it borrows that device.
+        // `GetRenderTargetData` and `GetFrontBufferData` queue only into a
+        // surface of their own device. The caller holds this device's lock:
+        // the device and swap chain entry points that settle
+        // (`GetFrontBufferData`, the device's and the swap chain's,
+        // `UpdateSurface` and `GetRenderTargetData`) refuse a surface of
+        // another device, and the surface's own `LockRect`, `GetDC` and
+        // `Release` take the lock of the device that owns it. Every caller
+        // settles before it borrows that device.
         let dev = unsafe { &mut *self.device_inner };
-        // An error can come back after the frame finished: `await_frame_seq`
-        // checks the device before the frame, and a later request may return
-        // an error latched once the copy was done. Only a frame still
-        // unfinished leaves the memory to the GPU.
-        match await_frame_seq(dev, seq) {
-            Err(hr) if !frame_finished(dev, seq) => {
-                self.flags.insert(SurfaceFlags::READBACK_UNSETTLED);
-                // The submission may still store the copy's outcome through
-                // the address the frame carries, so the slot is leaked with
-                // the pages.
-                core::mem::forget(outcome);
-                mtld3d_shared::log_once_warn!(target: LOG_TARGET,
-                    "GetRenderTargetData: the device failed ({hr:#x}) before the queued copy \
-                     settled; the surface keeps what it held");
-            }
-            Ok(()) | Err(_) if outcome.load(Ordering::Acquire) == 0 => {
-                mtld3d_shared::log_once_warn!(target: LOG_TARGET,
-                    "GetRenderTargetData: the queued copy was refused; the surface keeps what \
-                     it held");
-            }
-            Ok(()) | Err(_) => {}
+        if !copy.settle(dev) {
+            self.flags.insert(SurfaceFlags::READBACK_UNSETTLED);
         }
     }
 
@@ -3751,30 +3672,6 @@ impl SurfaceInner {
         self.flags.remove(SurfaceFlags::SYSTEM_MEMORY_UNWRITTEN);
         if let Some(page) = self.system_memory.as_mut() {
             page.zero_logical();
-        }
-    }
-
-    /// Record that a read back wrote every row of a system-memory surface's backing.
-    ///
-    /// The read back writes each row's pixels and not the padding up to the
-    /// lock pitch, so a backing that had not been exposed yet gets only that
-    /// padding zeroed rather than the whole surface.
-    fn readback_overwrote_system_memory(&mut self) {
-        if !self.flags.contains(SurfaceFlags::SYSTEM_MEMORY_UNWRITTEN) {
-            return;
-        }
-        self.flags.remove(SurfaceFlags::SYSTEM_MEMORY_UNWRITTEN);
-        let Some(fmt) = mtld3d_core::format::map_d3d_format(self.standalone_format) else {
-            return;
-        };
-        let bpp = fmt.bytes_per_pixel();
-        let row_bytes = (self.standalone_width as usize).saturating_mul(bpp as usize);
-        let pitch = mtld3d_core::format::linear_row_pitch(self.standalone_width, bpp) as usize;
-        let rows = self.standalone_height as usize;
-        if let Some(page) = self.system_memory.as_mut()
-            && bpp != 0
-        {
-            page.zero_row_padding(rows, row_bytes, pitch);
         }
     }
 

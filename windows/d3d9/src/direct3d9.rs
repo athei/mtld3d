@@ -2127,6 +2127,11 @@ fn create_device_impl(args: &CreateDeviceArgs) -> i32 {
     // SAFETY: vtable out-param; `device` is *mut *mut c_void per IDirect3D9 ABI; alignment is not
     // assumed.
     unsafe { OutPtr::write_opt(device, dev_ptr.cast::<c_void>()) };
+    info!(
+        target: LOG_TARGET,
+        "CreateDevice: vertex processing {} (behavior flags {behavior_flags:#x})",
+        mtld3d_core::vertex_processing::vertex_processing_name(behavior_flags)
+    );
     if behavior_flags & mtld3d_types::D3DCREATE_MULTITHREADED != 0 {
         info!(
             target: LOG_TARGET,

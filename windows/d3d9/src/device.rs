@@ -9,12 +9,12 @@ pub use mtld3d_core::encoder_data::{
     BeginVisibilityOp, BindColorOp, BindDepthOp, BindDepthOpFlags, CarryDepthOp, ClearColorOp,
     ClearColorRectsOp, ClearDepthStencilOp, ClearDepthStencilRectsOp, ColorFillOp, DepthBinding,
     DestroyBufferOp, DestroyTextureOp, EndVisibilityOp, GenerateMipmapsOp,
-    GenerateMipmapsOrderedOp, NoteColorReadOp, PendingVbibRetention, ReadColorHandleOp,
-    ReadColorToMemoryOp, ReadDeviceBufferOp, ReadTextureColorHandleOp, ReadTextureHandleOp,
-    ResolveDepthSurfaceOp, ResolveDepthTextureOp, ResolveDynamicDepthOp, RetireColorOp,
-    RetireDepthOp, RtBinding, SetDumpDrawOp, SetVertexSamplerOp, SetVertexTextureOp, SetViewportOp,
-    StretchBlitOp, StretchKind, StretchSurfaceFlags, StretchSurfaceInfo, UnbindExtraColorOp,
-    UpdateColorRegionOp, UploadColorOp, UploadResampledOp, UploadTextureAndMipsOp, UploadTextureOp,
+    GenerateMipmapsOrderedOp, NoteColorReadOp, PendingVbibRetention, ReadColorToMemoryOp,
+    ReadDeviceBufferOp, ReadTextureColorHandleOp, ReadTextureHandleOp, ResolveDepthSurfaceOp,
+    ResolveDepthTextureOp, ResolveDynamicDepthOp, RetireColorOp, RetireDepthOp, RtBinding,
+    SetDumpDrawOp, SetVertexSamplerOp, SetVertexTextureOp, SetViewportOp, StretchBlitOp,
+    StretchKind, StretchSurfaceFlags, StretchSurfaceInfo, UnbindExtraColorOp, UpdateColorRegionOp,
+    UploadColorOp, UploadResampledOp, UploadTextureAndMipsOp, UploadTextureOp,
     UploadTextureOpFlags,
 };
 
@@ -1031,13 +1031,29 @@ impl DeviceInner {
     /// same extent/format policy. The caller holds this device's API lock and
     /// has settled a readback queued into `dst_surf` before borrowing the
     /// device (`Direct3DSurface9::settle_readback`).
+    ///
+    /// The front buffer is the back-buffer texture read at the call's place in
+    /// the frame: the copy is queued like a `GetRenderTargetData` one
+    /// ([`queue_readback`]). Until the frame after a `Present` first writes the
+    /// back buffer, that texture holds the presented image; a call after that
+    /// write reads the frame being drawn, a divergence `docs/STATUS.md` keeps.
     pub fn read_front_buffer(&mut self, dst_surf: &Direct3DSurface9) -> i32 {
+        // D3D9 refuses a mapped destination, and a held device context maps the
+        // surface as a `LockRect` does: the copy lands after the call returns,
+        // under the pointer the application holds.
+        if dst_surf.is_locked() || dst_surf.has_open_dc() {
+            mtld3d_shared::log_once_warn!(
+                target: LOG_TARGET,
+                "reject GetFrontBufferData: a locked or DC-held destination → INVALIDCALL"
+            );
+            return D3DERR_INVALIDCALL;
+        }
         let Some(dst_desc) = dst_surf.system_memory_blit_dst() else {
             warn_readback_rejected("GetFrontBufferData", ReadbackReject::NotSystemMemory);
             return D3DERR_INVALIDCALL;
         };
-        // Front-buffer reads are approximated by the persistent back-buffer
-        // texture, whose extent and layout the destination is measured against.
+        // The back-buffer texture's extent and layout are what the destination
+        // is measured against.
         let source = ReadbackSource {
             width: self.backbuffer_width,
             height: self.backbuffer_height,
@@ -1048,20 +1064,23 @@ impl DeviceInner {
         if reject_readback("GetFrontBufferData", &source, &dst_desc).is_some() {
             return D3DERR_INVALIDCALL;
         }
-        let hr = blit_texture_to_systemmem(
-            self,
-            &SystemMemReadback::for_readback(
-                self.backbuffer_handle,
-                // The back-buffer texture is one image: mip 0, slice 0.
-                (0, 0),
-                (source.width, source.height),
-                &dst_desc,
-            ),
+        let read = SystemMemReadback::for_readback(
+            self.backbuffer_handle,
+            // The back-buffer texture is one image: mip 0, slice 0.
+            (0, 0),
+            (source.width, source.height),
+            &dst_desc,
         );
-        if hr == D3D_OK {
-            dst_surf.note_system_memory_written();
-        }
-        hr
+        queue_readback(self, &read, TextureId::from_raw(0), dst_surf)
+    }
+
+    /// Whether `tex` is bound at a pixel stage or a vertex texture slot.
+    pub fn binds_texture(&self, tex: *const crate::texture::Direct3DTexture9) -> bool {
+        (0..STAGE_COUNT).any(|stage| core::ptr::eq(self.stage_bindings().texture(stage), tex))
+            || self
+                .vertex_textures
+                .iter()
+                .any(|slot| core::ptr::eq(slot.raw(), tex))
     }
 
     /// The scale a game-created render target or depth-stencil of this size inherits.
@@ -1421,6 +1440,7 @@ impl DeviceInner {
         slot: usize,
         tex: *mut crate::texture::Direct3DTexture9,
     ) {
+        crate::texture::settle_texture_readbacks(tex, self);
         let was_lod = self.vertex_texture_lod(slot);
         // SAFETY: `tex` is null or a live IDirect3DTexture9 supplied by the
         // calling D3D9 vtable thunk; AddRef/Release valid for our lifetime.
@@ -4771,18 +4791,24 @@ extern "system" fn device_release(this: *mut c_void) -> u32 {
         // them out so accessor sites detect "between devices" and bail
         // safely; `rehydrate_for_device` will repoint on first bind under
         // the next device.
-        {
-            let live = device_inner
-                .live_textures
-                .lock()
-                .expect("live_textures mutex poisoned");
-            for &ti_ptr in live.values() {
-                // SAFETY: entries in `live_textures` are removed on
-                // `TextureInner` drop, so the pointer is live for the
-                // duration of this loop iteration.
-                let ti = unsafe { &mut *ti_ptr };
-                ti.detach_from_device();
-            }
+        // A read back queued into a texture's staging rides this device's
+        // frames, so it settles first: a detached texture frees its staging
+        // with no device to wait on, and the last reference to one can be an
+        // open recording released below, before the shutdown waits for the GPU.
+        let live: Vec<*mut crate::texture::TextureInner> = device_inner
+            .live_textures
+            .lock()
+            .expect("live_textures mutex poisoned")
+            .values()
+            .copied()
+            .collect();
+        for ti_ptr in live {
+            // SAFETY: entries in `live_textures` are removed on `TextureInner`
+            // drop, and nothing between the snapshot above and this loop
+            // releases a texture, so the pointer is live for this iteration.
+            let ti = unsafe { &mut *ti_ptr };
+            ti.settle_all_readbacks_on(&mut device_inner);
+            ti.detach_from_device();
         }
         let mut params = DestroyCommandQueueParams {
             device_handle: device_inner.device_handle,
@@ -9242,6 +9268,14 @@ extern "system" fn device_update_texture(
         );
         return D3DERR_INVALIDCALL;
     }
+    // The copy reads what a queued `GetRenderTargetData` or `GetFrontBufferData`
+    // writes into the source, settled before the copy below; a source of
+    // another device settles on that device, whose frames carry its copies. A
+    // `D3DPOOL_DEFAULT` destination never holds a queued copy.
+    // SAFETY: vtable thunk; `this` is *mut Direct3DDevice9 per IDirect3DDevice9 ABI.
+    if let Some(obj) = unsafe { InPtr::<Direct3DDevice9>::opt(this) } {
+        crate::texture::settle_texture_readbacks(src_parent, obj.inner());
+    }
     let src_is_cube = src_type == D3DRTYPE_CUBETEXTURE;
     if src_is_cube {
         let hr = copy_systemmem_to_default(dst_parent, src_parent, |dst, src| {
@@ -9520,26 +9554,15 @@ extern "system" fn device_get_render_target_data(
         (source.width, source.height),
         &dst_desc,
     );
-    if dst_surf.takes_queued_readback() {
-        return queue_readback(obj.inner(), &read, TextureId::from_raw(0), &dst_surf);
-    }
-    let hr = blit_texture_to_systemmem(obj.inner(), &read);
-    if hr == D3D_OK {
-        dst_surf.note_system_memory_written();
-    }
-    hr
+    queue_readback(obj.inner(), &read, TextureId::from_raw(0), &dst_surf)
 }
 
 /// `GetRenderTargetData` from a level of a `D3DUSAGE_RENDERTARGET` texture.
 ///
 /// D3D9 accepts one and returns its content; a non-render-target texture
 /// source stays `INVALIDCALL`. Its Metal handle lives on the encoder thread
-/// keyed by texture id, so the encoder resolves it. A standalone system-memory
-/// destination takes the copy queued in the frame, resolved in frame order
-/// ([`queue_readback`]). Any other destination is read synchronously: one op
-/// resolves the handle *and* notes it read-back before the flush finalizes the
-/// frame (the store optimiser would otherwise discard a colour store nothing
-/// sampled in-frame), then hands it back through an atomic slot.
+/// keyed by texture id, so the encoder resolves it, in frame order, for the
+/// copy queued in the frame ([`queue_readback`]).
 fn readback_from_texture_rt(
     dev: &Direct3DDevice9,
     src: &Direct3DSurface9,
@@ -9599,50 +9622,13 @@ fn readback_from_texture_rt(
     let parent_inner = unsafe { (*parent).inner_mut() };
     crate::texture::flush_dirty_mips(parent_inner, dev.inner());
     parent_inner.note_gpu_use();
-    if dst_surf.takes_queued_readback() {
-        // The encoder resolves the texture's handle itself, in frame order.
-        return queue_readback(
-            dev.inner(),
-            &SystemMemReadback::for_readback(
-                MetalHandle::NULL,
-                (metal_level, slice),
-                full_extent,
-                dst,
-            ),
-            texture_id,
-            dst_surf,
-        );
-    }
-    let slot = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-    let slot_op = std::sync::Arc::clone(&slot).into();
-    dev.inner().push_control(crate::device::ReadColorHandleOp {
-        texture_id,
-        slot_op,
-    });
-    if let Err(hr) = dev.inner().flush_current_frame_blocking() {
-        return hr;
-    }
-    let h = slot.load(std::sync::atomic::Ordering::Acquire);
-    if h == 0 {
-        mtld3d_shared::log_once_warn!(target: crate::LOG_TARGET,
-            "GetRenderTargetData: texture-RT handle unresolved → INVALIDCALL");
-        return D3DERR_INVALIDCALL;
-    }
-    let hr = blit_handle_to_systemmem(
+    // The encoder resolves the texture's handle itself, in frame order.
+    queue_readback(
         dev.inner(),
-        &SystemMemReadback::for_readback(
-            // SAFETY: `h` is non-zero (checked above) and a live retained
-            // MTLTexture handle from the encoder texture cache.
-            unsafe { MetalHandle::<MTLTextureKind>::new(h) },
-            (metal_level, slice),
-            full_extent,
-            dst,
-        ),
-    );
-    if hr == D3D_OK {
-        dst_surf.note_system_memory_written();
-    }
-    hr
+        &SystemMemReadback::for_readback(MetalHandle::NULL, (metal_level, slice), full_extent, dst),
+        texture_id,
+        dst_surf,
+    )
 }
 
 extern "system" fn device_get_front_buffer_data(
@@ -9678,43 +9664,26 @@ extern "system" fn device_get_front_buffer_data(
     obj.inner().read_front_buffer(&dst_surf)
 }
 
-/// Flush pending GPU work, then blit a Metal color texture into system memory.
+/// Queue `read` into `dst`'s memory in frame order, without waiting.
 ///
-/// `GetFrontBufferData`, and a `GetRenderTargetData` into a destination that
-/// does not take a queued copy (a texture level's staging), which
-/// [`queue_readback`] does not cover; mirrors the per-`LockRect` backbuffer
-/// readback in `surface.rs`. The destination has already been checked against
-/// the source by `reject_readback`.
-fn blit_texture_to_systemmem(device_inner: &mut DeviceInner, read: &SystemMemReadback) -> i32 {
-    let src = read.tex_handle;
-    // This blit reads the RT right after the flush. Mark it read-back BEFORE
-    // the flush so the store-action rules treat it as live and never discard
-    // its colour store.
-    device_inner.push_control(crate::device::NoteColorReadOp { src });
-    if let Err(hr) = device_inner.flush_current_frame_blocking() {
-        return hr;
-    }
-    blit_handle_to_systemmem(device_inner, read)
-}
-
-/// Queue `read` into `dst`'s memory in frame order, without waiting: a `GetRenderTargetData`.
-///
-/// D3D9 promises the pixels when the surface is next read, not when
-/// `GetRenderTargetData` returns. The copy rides the frame being recorded, in
-/// the ordered blit stream after the current pass, and runs when the frame is
-/// submitted; the destination keeps the seq of that frame and settles at its
-/// next read (`SurfaceInner::settle_readback`), so a game that locks last
-/// frame's copy while this one is made never waits. `read.tex_handle` names
-/// the source, or the texture `texture_id` names when it is NULL, which the
-/// encoder resolves itself.
+/// `GetRenderTargetData` and `GetFrontBufferData`. D3D9 promises the pixels
+/// when the destination is next read, not when the call returns. The copy
+/// rides the frame being recorded, in the ordered blit stream after the
+/// current pass, and runs when the frame is submitted; the destination keeps
+/// the seq of that frame and settles at its next read
+/// ([`QueuedReadback::settle`]), so a game that locks last frame's copy while
+/// this one is made never waits. The destination is a standalone system-memory
+/// surface or a level of a system-memory texture, whose staging the copy
+/// writes. `read.tex_handle` names the source, or the texture `texture_id`
+/// names when it is NULL, which the encoder resolves itself.
 fn queue_readback(
     device_inner: &mut DeviceInner,
     read: &SystemMemReadback,
     texture_id: TextureId,
     dst: &Direct3DSurface9,
 ) -> i32 {
-    // A failed device answers with its error, as the synchronous path's flush
-    // does, rather than queue a copy nothing will run.
+    // A failed device answers with its error rather than queue a copy nothing
+    // will run.
     if let Err(hr) = device_inner.encoder_status() {
         return hr;
     }
@@ -9733,8 +9702,117 @@ fn queue_readback(
         dst_ptr: read.dst_ptr,
         dst_len: read.dst_len,
     });
-    dst.queue_readback(device_inner.current_seq(), outcome);
+    dst.queue_readback(QueuedReadback {
+        seq: device_inner.current_seq(),
+        outcome,
+    });
+    // A bound texture uploads its levels from a draw's stage walk, which
+    // cannot submit the frame the copy rides, so a read back into a level of
+    // one is waited for here (`crate::texture::settle_texture_readbacks`).
+    let parent = dst.parent_texture();
+    if !parent.is_null() && device_inner.binds_texture(parent) {
+        // SAFETY: `parent` is the live texture the destination level holds a
+        // reference on, a distinct allocation from the device.
+        unsafe { (*parent).inner_mut() }.settle_readback_on(
+            dst.cube_face(),
+            dst.mip_level() as usize,
+            device_inner,
+        );
+    }
     D3D_OK
+}
+
+/// A `GetRenderTargetData` or `GetFrontBufferData` copy queued into system memory.
+///
+/// Held by the destination, a standalone surface or a texture subresource,
+/// until [`Self::settle`] runs before anything reads the memory, writes it,
+/// reads back into it again, moves it or frees it.
+pub struct QueuedReadback {
+    /// The seq of the frame that carries the copy.
+    seq: u64,
+    /// 1 once the encoder queued the copy; 0 when it was refused or could not be encoded.
+    outcome: Arc<AtomicU32>,
+}
+
+impl QueuedReadback {
+    /// Wait for the copy; `false` when the device failed before the copy's frame finished.
+    ///
+    /// As an EVENT query settles: one atomic load when the GPU has finished the
+    /// frame that carries the copy. Otherwise presentation is hurried, the
+    /// frame is submitted if it is still the one being recorded, the frames
+    /// sent so far are committed, and the API thread waits for the copy's frame
+    /// ([`await_frame_seq`]). A copy the encoder refused, that could not be
+    /// encoded, or whose submission failed on the GPU leaves the memory as it
+    /// was: what it held, or the zeros an unwritten destination got when the
+    /// copy was queued. A refusal is logged once here, a failed submission by
+    /// the command buffer's own failure record, and the caller goes on, since
+    /// the call that queued it already answered `D3D_OK`.
+    ///
+    /// On `false` the GPU may still write the memory, so the caller leaks it
+    /// rather than free or reuse it; the outcome slot the submission stores
+    /// into is leaked here. `dev` is the device whose frame carries the copy;
+    /// the caller holds its lock.
+    pub fn settle(self, dev: &mut DeviceInner) -> bool {
+        let Self { seq, outcome } = self;
+        // An error can come back after the frame finished: `await_frame_seq`
+        // checks the device before the frame, and a later request may return
+        // an error latched once the copy was done. Only a frame still
+        // unfinished leaves the memory to the GPU.
+        match await_frame_seq(dev, seq) {
+            Err(hr) if !frame_finished(dev, seq) => {
+                core::mem::forget(outcome);
+                mtld3d_shared::log_once_warn!(target: LOG_TARGET,
+                    "queued read back: the device failed ({hr:#x}) before the copy settled; the \
+                     destination keeps what it held");
+                false
+            }
+            Ok(()) | Err(_) if outcome.load(Ordering::Acquire) == 0 => {
+                mtld3d_shared::log_once_warn!(target: LOG_TARGET,
+                    "queued read back: the copy was refused; the destination keeps what it held");
+                true
+            }
+            Ok(()) | Err(_) => true,
+        }
+    }
+}
+
+/// Wait until the GPU has finished the frame submitted as `seq`.
+///
+/// Once the frame is found unfinished, presentation is hurried, so a submit
+/// that waits for the display behind a pending present copies that present
+/// aside instead. The frame is then submitted if it is still the one being
+/// recorded, and the encoder commits every frame sent so far and ends the
+/// hurry; that request goes out whenever the hurry did, even when the frame
+/// finished meanwhile. The wait for the frame itself runs on this thread on
+/// the device's frame signal, which a draw buffer retiring wakes. A device
+/// without the signal waits through `retire_uploads_through`.
+fn await_frame_seq(dev: &mut DeviceInner, seq: u64) -> Result<(), i32> {
+    dev.encoder_status()?;
+    let finished = |dev: &DeviceInner| frame_finished(dev, seq);
+    if finished(dev) {
+        return Ok(());
+    }
+    dev.hurry_presentation()?;
+    let flushed = if mtld3d_core::query_fence::event_needs_submit(seq, dev.current_seq()) {
+        dev.flush_current_frame_async()
+    } else {
+        Ok(())
+    };
+    let committed = dev.commit_submitted();
+    flushed?;
+    committed?;
+    if !finished(dev) {
+        dev.await_draw(seq)?;
+    }
+    if !finished(dev) {
+        dev.retire_uploads_through(seq)?;
+    }
+    Ok(())
+}
+
+/// Whether the GPU has finished the frame submitted as `seq`.
+fn frame_finished(dev: &DeviceInner, seq: u64) -> bool {
+    mtld3d_core::query_fence::event_completed(seq, dev.coherent_seq_arc().load(Ordering::Acquire))
 }
 
 /// Parameters for one read of a Metal texture into system memory.
@@ -9805,8 +9883,7 @@ impl SystemMemReadback {
 ///
 /// Emits `copyFromTexture:toBuffer:` + `waitUntilCompleted`. The caller must
 /// have already noted the source for read-back and flushed the frame, so this
-/// is the bare data-movement step shared by the standalone-colour-handle path,
-/// the texture-RT path and the released-staging refill.
+/// is the bare data-movement step of the released-staging refill.
 pub fn blit_handle_to_systemmem(device_inner: &DeviceInner, read: &SystemMemReadback) -> i32 {
     let mut params = BlitTextureToBufferParams {
         planes: mtld3d_shared::mtl::ReadbackPlanes::Color,
@@ -12576,6 +12653,7 @@ extern "system" fn device_set_texture(this: *mut c_void, stage: u32, texture: *m
         dev.perf_mut().record_keys_gate(KeysGate::SetTexture, true);
         return D3D_OK;
     }
+    crate::texture::settle_texture_readbacks(new_tex, dev);
     let delta = dev
         .stage_bindings_mut()
         .replace_texture(stage as usize, new_tex);
@@ -15387,16 +15465,22 @@ fn read_shader_bytecode(ptr: *const u32) -> Option<Vec<u32>> {
 /// Optional on-disk dump of DXSO bytecode.
 ///
 /// Gated by the `debug.bytecodeDumpDir = <dir>` key in `mtld3d.conf`. Writes
-/// `{dir}/{prefix}_{id:x}.dxso` as raw little-endian `u32` tokens (no
-/// framing) the first time a shader with that id is seen; subsequent
-/// calls with the same id are no-ops. Failures log once and don't
-/// abort the caller — this is a forensic shader-capture probe, not a
-/// correctness path.
-fn maybe_dump_bytecode(dir: &str, prefix: &str, shader_id: ProgramId, bytecode: &[u32]) {
+/// `{dir}/` plus `mtld3d_core::shader_create::dump_file_name` as raw
+/// little-endian `u32` tokens (no framing) the first time a shader with that
+/// id is seen; subsequent calls with the same id are no-ops. Failures log
+/// once and don't abort the caller: this is a forensic shader-capture probe,
+/// not a correctness path.
+fn maybe_dump_bytecode(
+    dir: &str,
+    stage: &mtld3d_shared::shader_create::ShaderStage,
+    shader_id: ProgramId,
+    bytecode: &[u32],
+) {
     if dir.is_empty() {
         return;
     }
-    let path = std::path::PathBuf::from(dir).join(format!("{prefix}_{shader_id:x}.dxso"));
+    let path = std::path::PathBuf::from(dir)
+        .join(mtld3d_core::shader_create::dump_file_name(stage, shader_id));
     if path.exists() {
         return;
     }
@@ -15534,14 +15618,10 @@ fn create_native_shader(
     };
 
     if !dev.config().bytecode_dump_dir.is_empty() {
-        let prefix = match stage {
-            ShaderStage::Vertex => "vs",
-            ShaderStage::Pixel => "ps",
-        };
         // Rejected programs are dumped too, before native validation.
         maybe_dump_bytecode(
             &dev.config().bytecode_dump_dir,
-            prefix,
+            &stage,
             ProgramId::from_tokens(bytecode),
             bytecode,
         );

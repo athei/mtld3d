@@ -411,15 +411,15 @@ class LegTests(FakeWineTestCase):
                   if "--arch " in line]
         self.assertEqual(labels, ["i686-arm64", "arm64x"])
 
-    def test_the_native_arm64_leg_needs_the_aarch64_splat(self):
-        # Without the splat's aarch64 libraries the leg stops naming
-        # `make setup-xwin`, before it sets up its tree or links anything.
-        output = self.run_make(f"WINE_SDK={self.arm64}", f"XWIN_ROOT={self.root / 'no-xwin'}",
-                               "-o", "windows-i686", "-o", "windows-arm64x", "-o", "unix-arm64",
-                               "test-e2e-arm64", succeeds=False)
-        self.assertIn(f"{self.root / 'no-xwin'} has no crt/lib/aarch64, the libraries the native ARM64 "
-                      "test executables link against; `make setup-xwin` adds them", output)
-        self.assertFalse((self.work / ".wine-isolated/leg-arm64").exists())
+    def test_a_pe_build_needs_llvm_mingw(self):
+        # Without an llvm-mingw install the build stops naming LLVM_MINGW,
+        # before cargo builds or links anything.
+        self.environment.pop("LLVM_MINGW", None)
+        output = self.run_make("windows-i686", succeeds=False)
+        self.assertIn("LLVM_MINGW is not set; it names the llvm-mingw install", output)
+        missing = self.root / "no-mingw"
+        output = self.run_make(f"LLVM_MINGW={missing}", "windows-i686", succeeds=False)
+        self.assertIn(f"LLVM_MINGW={missing} has no bin/llvm-nm; it names an llvm-mingw install", output)
 
     def test_a_bench_ab_base_gets_the_variables_of_its_own_layout(self):
         # BENCH_BASE_ONE_WINE= stands for a BASE whose Makefile predates WINE_SDK
@@ -433,6 +433,26 @@ class LegTests(FakeWineTestCase):
         base = next(line for line in output.splitlines() if " -C " in line and "PROD=1" in line)
         for word in ("WINE_ARM64=", "WINE_X86_64=", "WINE_SDK_ARM64X=", "EC=1"):
             self.assertNotIn(word, base)
+
+    def test_both_bench_ab_legs_run_in_one_tree_each_with_its_own_layer(self):
+        # One Wine tree and one prefix, so one wineserver; each leg's build in a
+        # directory of its own, which the runner gives its processes as WINEDLLPATH.
+        output = self.dry_run(self.arm64, "BASE=HEAD", "bench-ab")
+        tree = self.work / ".wine-isolated"
+        for leg in ("base", "cand"):
+            self.assertIn(f"--{leg}-wine '{tree}/sdk/bin/wine'", output)
+            self.assertIn(f"--{leg}-prefix '{tree}/prefix'", output)
+            self.assertIn(f"--{leg}-dlls '{tree}/layers/{leg}'", output)
+            self.assertIn(f"mkdir -p '{tree}/layers/{leg}/i386-windows'", output)
+        # The clone's own mtld3d tree loses the layer once the prefix is booted
+        # and configured from the install that stamped the markers, so a
+        # process without its directory finds none.
+        strip = output.index('rm -f "$tree/$arch/d3d9.dll"')
+        self.assertLess(output.index("--builtin"), output.index("wineboot"))
+        self.assertLess(output.index("wineboot"), output.index("configure-test-prefix"))
+        self.assertLess(output.index("configure-test-prefix"), strip)
+        self.assertLess(strip, output.index(f"mkdir -p '{tree}/layers/base/i386-windows'"))
+        self.assertNotIn("configure-base.log", output)
 
     def test_an_isolated_clone_of_another_wine_is_refused(self):
         clone = self.work / ".wine-isolated/sdk"
