@@ -10,10 +10,12 @@
 //! number of failures. The checks run on the main thread, which `AppKit`
 //! needs. One device is created on another thread while the main thread runs
 //! its run loop, which is how a host serves the layer's synchronous
-//! main-thread hop, and one presents from another thread after a resize while
-//! the main thread runs nothing.
+//! main-thread hop, and one sets and shows a cursor and presents from another
+//! thread after a resize while the main thread runs nothing. The cursor
+//! checks run the main thread's loop until the cursor change they wait for
+//! has reached the view.
 
-use core::ffi::c_void;
+use core::ffi::{CStr, c_void};
 use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -29,8 +31,15 @@ use mtld3d_types::{
     D3DSURFACE_DESC, D3DSWAPEFFECT_DISCARD, IDirect3D9ExVtbl, IDirect3D9Vtbl, IDirect3DDevice9Vtbl,
     IDirect3DSurface9Vtbl, IUNKNOWN_RELEASE_SLOT,
 };
-use objc2::{MainThreadMarker, MainThreadOnly, define_class, extern_methods, rc::Retained};
-use objc2_app_kit::{NSApplication, NSBackingStoreType, NSView, NSWindow, NSWindowStyleMask};
+use objc2::{
+    MainThreadMarker, MainThreadOnly, Message, define_class, extern_class, extern_methods,
+    rc::Retained,
+    runtime::{AnyObject, NSObject},
+};
+use objc2_app_kit::{
+    NSApplication, NSBackingStoreType, NSCursor, NSEvent, NSTrackingArea, NSTrackingAreaOptions,
+    NSView, NSWindow, NSWindowStyleMask,
+};
 use objc2_core_foundation::{CFRunLoop, CGPoint, CGRect, CGSize, kCFRunLoopDefaultMode};
 
 /// The configuration the checks run under, over any the caller set.
@@ -67,6 +76,16 @@ const DRAWABLE_LOG_FILTER: &str = "warn,mtld3d::unix=info,mtld3d::unix::present=
 /// The layer allows `nextDrawable` to time out after one second; the rest is
 /// slack for a slow runner.
 const DRAWABLE_WAIT: Duration = Duration::from_secs(11);
+/// The class of the cursor that owns the tracking area the layer claims a metal subview with.
+const VIEW_CURSOR_CLASS: &CStr = c"Mtld3dViewCursor";
+/// The cursor bitmap's size in pixels, which the cursor keeps in points.
+const CURSOR_SIZE: u32 = 32;
+/// The cursor bitmap's hotspot, in its pixels.
+const CURSOR_HOTSPOT: (u32, u32) = (5, 7);
+/// How long the main thread runs its loop before a check that nothing changed.
+const CURSOR_SETTLE: Duration = Duration::from_millis(200);
+/// How long the main thread runs its loop at most for a cursor change to arrive.
+const CURSOR_WAIT: Duration = Duration::from_secs(5);
 
 /// The two factories the dylib exports.
 struct Factories {
@@ -141,6 +160,25 @@ impl SizeReadView {
         #[unsafe(method(new))]
         #[unsafe(method_family = new)]
         fn new(mtm: MainThreadMarker) -> Retained<Self>;
+    );
+}
+
+extern_class!(
+    /// The layer's cursor, which owns the tracking area it claims a metal subview with.
+    ///
+    /// Registered by the layer the first time it builds one, so it is only
+    /// named once an area it owns was found by [`VIEW_CURSOR_CLASS`].
+    #[unsafe(super(NSCursor, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "Mtld3dViewCursor"]
+    struct ViewCursor;
+);
+
+impl ViewCursor {
+    extern_methods!(
+        /// What `AppKit` sends the owner when the pointer enters the area.
+        #[unsafe(method(cursorUpdate:))]
+        fn cursor_update(&self, event: Option<&NSEvent>);
     );
 }
 
@@ -478,9 +516,11 @@ impl Device {
         copy.texel(x, y)
     }
 
+    /// `SetCursorProperties` with `bitmap` and its hotspot at [`CURSOR_HOTSPOT`].
     fn set_cursor_properties(&self, bitmap: &Surface) -> i32 {
+        let (x, y) = CURSOR_HOTSPOT;
         // SAFETY: `bitmap` is a live A8R8G8B8 surface.
-        unsafe { (self.table().set_cursor_properties)(self.ptr, 0, 0, bitmap.ptr) }
+        unsafe { (self.table().set_cursor_properties)(self.ptr, x, y, bitmap.ptr) }
     }
 }
 
@@ -829,9 +869,8 @@ fn run_checks(
     other.removeFromSuperview();
     render_checks(run, &device, SECOND_RESET_SIZE);
 
-    cursor_and_dc_checks(run, &device);
+    cursor_and_dc_checks(run, device, view);
 
-    drop(device);
     let mut again = present_params(view_addr, (0, 0), 1);
     match create_device(d3d_addr, view_addr, &mut again) {
         Ok(device) => {
@@ -1043,15 +1082,28 @@ fn zero_reset_after_resize_check(run: &mut Run, device: &Device, window: &NSWind
     render_checks(run, device, expected);
 }
 
-/// `ShowCursor` reports the previous state; `GetDC` is refused.
-fn cursor_and_dc_checks(run: &mut Run, device: &Device) {
+/// The cursor claims the device's metal subview from the first show to the last `Release`.
+///
+/// `ShowCursor` reports the previous state. Nothing is claimed before the
+/// first show after `SetCursorProperties`; the show claims the subview, not
+/// the host `view`, with the bitmap at its size in points and its hotspot,
+/// whose `cursorUpdate:` makes it the current cursor; a hide claims it with
+/// a 1x1 blank, and a repeated hide keeps that area. The release takes the
+/// area off and puts the arrow up in place of the device's cursor. `GetDC`
+/// is refused. Each change reaches the view once the main thread runs its
+/// loop.
+fn cursor_and_dc_checks(run: &mut Run, device: Device, view: &NSView) {
+    let sentinel = NSCursor::crosshairCursor();
+    sentinel.set();
     let before = device.show_cursor(true);
     run.check(
         "ShowCursor before a cursor surface reports hidden and changes nothing",
         before == 0 && device.show_cursor(true) == 0,
         &format!("previous {before}"),
     );
-    let Some(bitmap) = device.offscreen((32, 32), D3DFMT_A8R8G8B8, D3DPOOL_SCRATCH) else {
+    let Some(bitmap) =
+        device.offscreen((CURSOR_SIZE, CURSOR_SIZE), D3DFMT_A8R8G8B8, D3DPOOL_SCRATCH)
+    else {
         run.check(
             "a cursor bitmap",
             false,
@@ -1061,14 +1113,61 @@ fn cursor_and_dc_checks(run: &mut Run, device: &Device) {
     };
     let hr = device.set_cursor_properties(&bitmap);
     run.check("SetCursorProperties", hr == D3D_OK, &format!("hr={hr:#x}"));
+    run_main_loop(CURSOR_SETTLE, || false);
+    let areas = cursor_areas(view);
+    run.check(
+        "nothing claims the view before the first show",
+        areas.is_empty() && is_current(&sentinel),
+        &format!(
+            "{} area(s), sentinel current {}",
+            areas.len(),
+            is_current(&sentinel)
+        ),
+    );
+
     let first = device.show_cursor(true);
+    run_main_loop(CURSOR_WAIT, || !cursor_areas(view).is_empty());
+    shown_cursor_checks(run, view);
+
     let second = device.show_cursor(false);
+    let is_blank = |cursor: &NSCursor| {
+        same_points(point_size(cursor), (1.0, 1.0)) && pixels_wide(cursor) == Some(1)
+    };
+    run_main_loop(CURSOR_WAIT, || {
+        claimed_cursor(view).is_some_and(|(_, cursor)| is_blank(&cursor))
+    });
+    let hidden = claimed_cursor(view);
+    let blank = hidden
+        .as_ref()
+        .map(|(_, cursor)| (point_size(cursor), pixels_wide(cursor)));
+    run.check(
+        "a hidden cursor claims the subview with a 1x1 blank",
+        cursor_areas(view).len() == 1 && hidden.as_ref().is_some_and(|(_, c)| is_blank(c)),
+        &format!("{} area(s), blank {blank:?}", cursor_areas(view).len()),
+    );
     let third = device.show_cursor(false);
+    run_main_loop(CURSOR_SETTLE, || false);
+    let kept = claimed_cursor(view);
+    run.check(
+        "a repeated hide keeps the area",
+        hidden
+            .as_ref()
+            .zip(kept.as_ref())
+            .is_some_and(|((a, _), (b, _))| {
+                core::ptr::eq(Retained::as_ptr(a), Retained::as_ptr(b))
+            }),
+        &format!(
+            "area before {:?}, after {:?}",
+            hidden.map(|(a, _)| a),
+            kept.map(|(a, _)| a)
+        ),
+    );
     run.check(
         "ShowCursor returns the previous state",
         (first, second, third) == (0, 1, 0),
         &format!("{first}, {second}, {third}"),
     );
+
     let surface = device.offscreen((16, 16), D3DFMT_X8R8G8B8, D3DPOOL_SYSTEMMEM);
     let hr = surface.as_ref().map_or(D3D_OK, Surface::get_dc);
     run.check(
@@ -1076,6 +1175,157 @@ fn cursor_and_dc_checks(run: &mut Run, device: &Device) {
         hr == D3DERR_INVALIDCALL,
         &format!("hr={hr:#x}"),
     );
+    drop(surface);
+    drop(bitmap);
+
+    // The blank becomes current, so the release has a cursor of its own to replace.
+    if let Some((_, cursor)) = claimed_cursor(view) {
+        cursor.cursor_update(None);
+    }
+    let subviews = view.subviews().to_vec();
+    drop(device);
+    let left = subviews
+        .iter()
+        .flat_map(|subview| owned_areas(subview))
+        .count();
+    let current = NSCursor::currentCursor();
+    let arrow = NSCursor::arrowCursor();
+    run.check(
+        "the last Release takes the area off and puts the arrow up",
+        left == 0 && is_current(&arrow),
+        &format!(
+            "{left} area(s) left, current cursor {:p}, arrow {:p}",
+            Retained::as_ptr(&current),
+            Retained::as_ptr(&arrow),
+        ),
+    );
+}
+
+/// The checks of a shown cursor: one area on the subview, the bitmap's size and hotspot.
+fn shown_cursor_checks(run: &mut Run, view: &NSView) {
+    let areas = cursor_areas(view);
+    let on_host = owned_areas(view).len();
+    let options = areas.first().map(|(_, area)| area.options());
+    let expected_options = NSTrackingAreaOptions::CursorUpdate
+        | NSTrackingAreaOptions::InVisibleRect
+        | NSTrackingAreaOptions::ActiveInActiveApp;
+    run.check(
+        "a shown cursor claims the metal subview with one cursor-update area",
+        areas.len() == 1 && on_host == 0 && options == Some(expected_options),
+        &format!(
+            "{} area(s), {on_host} on the host view, options {options:?}",
+            areas.len()
+        ),
+    );
+    let Some((_, cursor)) = claimed_cursor(view) else {
+        run.check("the shown cursor is the bitmap", false, "no area owner");
+        return;
+    };
+    let backing = view
+        .window()
+        .map_or(1.0, |window| window.backingScaleFactor());
+    let size = point_size(&cursor);
+    let hot_spot = cursor.hotSpot();
+    let wide = pixels_wide(&cursor);
+    let expected_wide = isize::try_from(pixels(f64::from(CURSOR_SIZE) * backing)).ok();
+    let edge = f64::from(CURSOR_SIZE);
+    let hot = (f64::from(CURSOR_HOTSPOT.0), f64::from(CURSOR_HOTSPOT.1));
+    run.check(
+        "the shown cursor keeps the bitmap's size and hotspot in points",
+        same_points(size, (edge, edge))
+            && same_points((hot_spot.x, hot_spot.y), hot)
+            && wide.is_some()
+            && wide == expected_wide,
+        &format!(
+            "size {size:?}, hotspot ({}, {}), {wide:?} pixels wide at backing scale {backing}",
+            hot_spot.x, hot_spot.y,
+        ),
+    );
+    cursor.cursor_update(None);
+    run.check(
+        "cursorUpdate: makes the shown cursor current",
+        is_current(&cursor),
+        &format!(
+            "current {:p}, shown {:p}",
+            Retained::as_ptr(&NSCursor::currentCursor()),
+            Retained::as_ptr(&cursor),
+        ),
+    );
+}
+
+/// Run the main thread's loop until `done` or `limit` passes, so queued main-thread work runs.
+fn run_main_loop(limit: Duration, mut done: impl FnMut() -> bool) {
+    let started = Instant::now();
+    while !done() && started.elapsed() < limit {
+        // SAFETY: the default mode is a framework constant.
+        let mode = unsafe { kCFRunLoopDefaultMode };
+        CFRunLoop::run_in_mode(mode, 0.01, false);
+    }
+}
+
+/// The tracking areas on `view` itself whose owner is the layer's cursor.
+fn owned_areas(view: &NSView) -> Vec<Retained<NSTrackingArea>> {
+    view.trackingAreas()
+        .to_vec()
+        .into_iter()
+        .filter(|area| {
+            area.owner()
+                .is_some_and(|owner| owner.class().name() == VIEW_CURSOR_CLASS)
+        })
+        .collect()
+}
+
+/// The layer's tracking areas on `view` and its subviews, each with the view it is on.
+fn cursor_areas(view: &NSView) -> Vec<(Retained<NSView>, Retained<NSTrackingArea>)> {
+    core::iter::once(view.retain())
+        .chain(view.subviews().to_vec())
+        .flat_map(|on| {
+            owned_areas(&on)
+                .into_iter()
+                .map(move |area| (on.clone(), area))
+        })
+        .collect()
+}
+
+/// The one layer's area on `view` or its subviews, and the cursor owning it; `None` unless one.
+fn claimed_cursor(view: &NSView) -> Option<(Retained<NSTrackingArea>, Retained<ViewCursor>)> {
+    let mut areas = cursor_areas(view);
+    if areas.len() != 1 {
+        return None;
+    }
+    let (_, area) = areas.pop()?;
+    let owner: Retained<AnyObject> = area.owner()?;
+    let cursor = owner.downcast::<ViewCursor>().ok()?;
+    Some((area, cursor))
+}
+
+/// The size of a cursor's image in points.
+fn point_size(cursor: &NSCursor) -> (f64, f64) {
+    let size = cursor.image().size();
+    (size.width, size.height)
+}
+
+/// The pixel width of a cursor image's first representation.
+fn pixels_wide(cursor: &NSCursor) -> Option<isize> {
+    cursor
+        .image()
+        .representations()
+        .to_vec()
+        .first()
+        .map(|rep| rep.pixelsWide())
+}
+
+/// Whether two sizes or points in points are the same, bit for bit.
+const fn same_points(a: (f64, f64), b: (f64, f64)) -> bool {
+    a.0.to_bits() == b.0.to_bits() && a.1.to_bits() == b.1.to_bits()
+}
+
+/// Whether `cursor` is `AppKit`'s current cursor.
+fn is_current(cursor: &NSCursor) -> bool {
+    core::ptr::eq(
+        Retained::as_ptr(&NSCursor::currentCursor()),
+        core::ptr::from_ref(cursor),
+    )
 }
 
 /// An extended device opens no shared texture, and rejects a value that is no handle.
@@ -1157,11 +1407,13 @@ fn worker_check(run: &mut Run, d3d: usize, view: usize) {
     run.presents_acquired("the Present from another thread");
 }
 
-/// Resize the view, then `Present` from another thread while the main thread runs nothing.
+/// Resize the view, then set and show a cursor and `Present` from another thread.
 ///
-/// The `Present` follows the new size without asking the main thread, so it
-/// returns although nothing serves a main-thread hop, as when the host's main
-/// thread waits for the render thread.
+/// The main thread runs nothing meanwhile. The `Present` follows the new size
+/// without asking the main thread, and the cursor calls queue their work for
+/// it without waiting, so all three return although nothing serves a
+/// main-thread hop, as when the host's main thread waits for the render
+/// thread. The cursor reaches the view once the main thread runs its loop.
 fn present_without_main_loop_check(run: &mut Run, d3d: usize, window: &NSWindow, view: &NSView) {
     let view_addr = core::ptr::from_ref(view) as usize;
     let mut pp = present_params(view_addr, (0, 0), 1);
@@ -1188,12 +1440,28 @@ fn present_without_main_loop_check(run: &mut Run, d3d: usize, window: &NSWindow,
         expected != before,
         &format!("view {expected:?}"),
     );
+    let Some(bitmap) =
+        device.offscreen((CURSOR_SIZE, CURSOR_SIZE), D3DFMT_A8R8G8B8, D3DPOOL_SCRATCH)
+    else {
+        run.check(
+            "a cursor bitmap for the other thread",
+            false,
+            "CreateOffscreenPlainSurface failed",
+        );
+        return;
+    };
     let device_addr = device.ptr as usize;
+    let bitmap_addr = bitmap.ptr as usize;
     let worker = std::thread::spawn(move || {
         let device = core::mem::ManuallyDrop::new(Device {
             ptr: device_addr as *mut c_void,
         });
-        device.present()
+        let bitmap = core::mem::ManuallyDrop::new(Surface {
+            ptr: bitmap_addr as *mut c_void,
+        });
+        let set = device.set_cursor_properties(&bitmap);
+        let shown = device.show_cursor(true);
+        (set, shown, device.present())
     });
     let started = Instant::now();
     while !worker.is_finished() && started.elapsed() < DRAWABLE_WAIT {
@@ -1201,17 +1469,27 @@ fn present_without_main_loop_check(run: &mut Run, d3d: usize, window: &NSWindow,
     }
     if !worker.is_finished() {
         // The worker still uses the device and the dylib: nothing may be released under it.
-        eprintln!("FAIL a Present after a resize waited for the main thread");
+        eprintln!("FAIL a cursor change or a Present after a resize waited for the main thread");
         std::process::exit(1);
     }
-    let presented = worker.join();
+    let outcome = worker.join();
     let size = device.back_buffer().and_then(|b| b.size());
     run.check(
-        "a Present after a resize returns while the main thread runs nothing",
-        matches!(presented, Ok(D3D_OK)) && size == Some(expected),
-        &format!("{presented:x?}, back buffer {size:?}, view {expected:?}"),
+        "SetCursorProperties, ShowCursor and a Present after a resize return while the main \
+         thread runs nothing",
+        matches!(outcome, Ok((D3D_OK, 0, D3D_OK))) && size == Some(expected),
+        &format!("{outcome:x?}, back buffer {size:?}, view {expected:?}"),
     );
     run.presents_acquired("a Present from another thread after a resize");
+    run_main_loop(CURSOR_WAIT, || claimed_cursor(view).is_some());
+    let claimed = claimed_cursor(view).map(|(_, cursor)| point_size(&cursor));
+    run.check(
+        "the cursor shown from another thread claims the view once the main thread runs",
+        claimed.is_some_and(|size| {
+            same_points(size, (f64::from(CURSOR_SIZE), f64::from(CURSOR_SIZE)))
+        }),
+        &format!("claimed cursor size {claimed:?}"),
+    );
 }
 
 /// A point extent in whole pixels.
