@@ -41,6 +41,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSImageRep",
     "NSResponder",
     "NSScreen",
+    "NSTrackingArea",
     "NSView",
     "NSWindow",
     "block2",

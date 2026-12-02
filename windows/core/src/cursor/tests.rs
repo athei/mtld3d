@@ -1,11 +1,100 @@
-//! Bitmap bounds, acknowledged-upload recovery and the resize hide rule.
+//! Bitmap bounds, acknowledged-upload recovery, the resize hide rule and the native cursor image.
 
 use mtld3d_types::{D3DFMT_A8, D3DFMT_A8R8G8B8, D3DFMT_R5G6B5, D3DFMT_X8R8G8B8};
 
 use super::{
-    BitmapLayout, SIZE_MAXHIDE, SIZE_MAXIMIZED, SIZE_MAXSHOW, SIZE_MINIMIZED, SIZE_RESTORED,
-    reconcile_upload, resize_suppresses_hide,
+    BitmapLayout, CursorPoints, SIZE_MAXHIDE, SIZE_MAXIMIZED, SIZE_MAXSHOW, SIZE_MINIMIZED,
+    SIZE_RESTORED, cursor_points, premultiplied_rgba, reconcile_upload, resize_suppresses_hide,
 };
+
+/// The four fields as one comparable value, by their bits.
+fn point_bits(points: &CursorPoints) -> [u64; 4] {
+    [
+        points.width.to_bits(),
+        points.height.to_bits(),
+        points.x_hotspot.to_bits(),
+        points.y_hotspot.to_bits(),
+    ]
+}
+
+#[test]
+fn an_opaque_pixel_keeps_its_channels_in_rgba_order() {
+    assert_eq!(
+        premultiplied_rgba(&[0x10, 0x20, 0x30, 0xFF]),
+        [0x30, 0x20, 0x10, 0xFF]
+    );
+}
+
+#[test]
+fn a_transparent_pixel_carries_no_colour() {
+    assert_eq!(premultiplied_rgba(&[0xFF, 0x80, 0x40, 0x00]), [0, 0, 0, 0]);
+}
+
+#[test]
+fn a_half_transparent_pixel_scales_each_channel_by_its_alpha() {
+    assert_eq!(
+        premultiplied_rgba(&[0xFF, 0x00, 0x80, 0x80, 0x00, 0x00, 0x00, 0xFF]),
+        [0x40, 0x00, 0x80, 0x80, 0x00, 0x00, 0x00, 0xFF],
+    );
+}
+
+#[test]
+fn an_auto_scaled_bitmap_keeps_its_point_size_on_a_retina_window() {
+    let upscaled = BitmapLayout {
+        width: 64,
+        height: 64,
+        x_hotspot: 10,
+        y_hotspot: 14,
+    };
+    let expected = CursorPoints {
+        width: 32.0,
+        height: 32.0,
+        x_hotspot: 5.0,
+        y_hotspot: 7.0,
+    };
+    assert_eq!(
+        point_bits(&cursor_points(&upscaled, 2.0)),
+        point_bits(&expected)
+    );
+}
+
+#[test]
+fn a_fixed_scale_of_two_doubles_the_cursor_on_a_standard_window() {
+    let upscaled = BitmapLayout {
+        width: 64,
+        height: 32,
+        x_hotspot: 8,
+        y_hotspot: 2,
+    };
+    let expected = CursorPoints {
+        width: 64.0,
+        height: 32.0,
+        x_hotspot: 8.0,
+        y_hotspot: 2.0,
+    };
+    assert_eq!(
+        point_bits(&cursor_points(&upscaled, 1.0)),
+        point_bits(&expected)
+    );
+}
+
+#[test]
+fn a_backing_scale_that_is_no_positive_number_counts_as_one() {
+    let upscaled = BitmapLayout {
+        width: 32,
+        height: 16,
+        x_hotspot: 3,
+        y_hotspot: 5,
+    };
+    let expected = point_bits(&cursor_points(&upscaled, 1.0));
+    for backing in [0.0, -2.0, f64::NAN, f64::INFINITY] {
+        assert_eq!(
+            point_bits(&cursor_points(&upscaled, backing)),
+            expected,
+            "backing scale {backing}"
+        );
+    }
+}
 
 #[test]
 fn a_resize_suppresses_the_hides_of_its_dispatch_while_the_cursor_is_shown() {

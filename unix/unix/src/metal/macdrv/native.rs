@@ -77,8 +77,8 @@ pub fn attach_metal_layer(
     let registered = register_layer(request, view, layer, 0, &hint);
     info!(
         target: LOG_TARGET,
-        "cursor: no software overlay in a native host (cursor.software = {:?}); the host's \
-         cursor is left alone",
+        "cursor: no software overlay in a native host (cursor.software = {:?}); the device's \
+         cursor is an NSCursor over the metal view",
         request.software_cursor,
     );
     Some(finish_attach(

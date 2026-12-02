@@ -43,8 +43,9 @@ pub use gamma::set_gamma_ramp;
 pub use layer::{LayerAttachRequest, PresentPacing};
 pub use macdrv::{
     INSTALLS_CRASH_HANDLER, attach_metal_layer, declare_latency_critical_activity,
-    detach_metal_layer, main_display_panel_pixels, present_client_surface, retire_metal_view,
-    run_on_main_thread, set_cursor_overlay, set_display_sync_enabled, view_pixels,
+    detach_metal_layer, main_display_panel_pixels, present_client_surface, retain_attached_view,
+    retire_metal_view, run_on_main_thread, run_on_main_thread_async, set_cursor_overlay,
+    set_display_sync_enabled, view_pixels,
 };
 pub use mtld3d_shared::perf::init_tracking_enabled;
 pub use pipeline::{create_render_pipeline, destroy_render_pipeline};

@@ -796,15 +796,36 @@ pub fn run_on_main_thread<F: FnOnce() + Send>(f: F) {
     run_on_main_thread_sync(f);
 }
 
+/// The metal view `view_handle` names, retained while its attachment record is live.
+///
+/// `None` for a view no live record names. The marker is the proof the
+/// caller is on the main thread, where it goes on to use the view.
+///
+/// # Panics
+///
+/// Never on a 64-bit host, whose `usize` holds every view address.
+#[must_use]
+pub fn retain_attached_view(
+    view_handle: MetalHandle<NSViewKind>,
+    mtm: MainThreadMarker,
+) -> Option<Retained<NSView>> {
+    let view_addr =
+        usize::try_from(view_handle.raw()).expect("a 64-bit host addresses every view pointer");
+    let att = attachment::find(view_addr)?;
+    attachment::retain_view(&att, mtm)
+}
+
 /// Run a closure on `AppKit`'s main thread without waiting for it.
 ///
-/// The asynchronous twin of [`run_on_main_thread_sync`], for callers that must
+/// The asynchronous twin of [`run_on_main_thread`], for callers that must
 /// not put the main run loop in their critical path: the thunk that carries the
 /// software cursor's state runs on the API thread, the display reconciliation
 /// runs on the submit thread's cadence, and a Reset's re-pacing runs on the
-/// encoder thread. The closure is boxed and handed to libdispatch, which runs
-/// it once on the main queue and frees it, in an autorelease pool of its own
-/// for the reason the synchronous twin gives.
+/// encoder thread. The native `d3d9` takes it to show the cursor that
+/// `SetCursorProperties`, `ShowCursor` and a backing-scale change seen at
+/// `Present` ask for. The closure is boxed and handed to libdispatch, which
+/// runs it once on the main queue and frees it, in an autorelease pool of its
+/// own for the reason the synchronous twin gives.
 ///
 /// This is also the only hop a thread may take while another thread can be
 /// waiting on it. winemac's main thread waits on Wine threads in a private
@@ -812,7 +833,7 @@ pub fn run_on_main_thread<F: FnOnce() + Send>(f: F) {
 /// on can be the API thread inside `Present`, holding the device lock and
 /// blocked on the encoder's channel; a synchronous hop from the encoder
 /// thread would then close a cycle that the asynchronous one cannot.
-fn run_on_main_thread_async<F: FnOnce() + Send + 'static>(f: F) {
+pub fn run_on_main_thread_async<F: FnOnce() + Send + 'static>(f: F) {
     extern "C" fn thunk<F: FnOnce()>(ctx: *mut c_void) {
         // SAFETY: `ctx` is the `Box<F>` leaked below; libdispatch hands it to
         // the work function exactly once, so taking it back here is the one

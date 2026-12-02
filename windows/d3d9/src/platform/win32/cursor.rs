@@ -712,9 +712,13 @@ impl SystemCursorOps for SystemCursor {
         );
     }
 
+    /// Nothing to follow: an `HCURSOR` is sized in pixels, which the upscale already chose.
+    fn note_backing_scale(&mut self, _backing_scale: u32) {}
+
     /// Subclass the game's hwnd so `WM_SETCURSOR` / `WM_ACTIVATE` route through `cursor_wnd_proc`.
     ///
-    /// `scale` only reaches the log line.
+    /// `scale` only reaches the log line. The metal view is not used: the
+    /// cursor rides the window's messages, not the view.
     ///
     /// Registers `dev_ptr` in `DEVICE_INSTANCES` under this window's `HWND`, so
     /// the subclass can resolve the device from the window a message arrived
@@ -722,7 +726,7 @@ impl SystemCursorOps for SystemCursor {
     /// joining a window another live device already subclasses shares that
     /// hook, and messages keep going to the first device until it leaves.
     /// No-op if `hwnd` was never captured or `dev_ptr` is null.
-    fn attach(&self, dev_ptr: *mut DeviceInner, scale: u32) {
+    fn attach(&self, dev_ptr: *mut DeviceInner, scale: u32, _view: MetalHandle<NSViewKind>) {
         if self.hwnd.is_null() || dev_ptr.is_null() {
             mtld3d_shared::log_once_warn!(
                 target: LOG_TARGET,

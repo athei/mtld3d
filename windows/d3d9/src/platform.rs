@@ -20,6 +20,7 @@ pub use imp::{
 /// What the system realizes of the device's cursor.
 pub mod cursor {
     use mtld3d_core::cursor::BitmapLayout;
+    use mtld3d_shared::{MetalHandle, mtl_handle::NSViewKind};
 
     pub use super::imp::cursor::{CursorImage, SystemCursor, current_thread_id};
     use crate::device::DeviceInner;
@@ -71,8 +72,12 @@ pub mod cursor {
         fn note_transition(&mut self, shown: bool);
         /// Fold one `Present` into the platform's diagnostics.
         fn note_present(&mut self);
-        /// Start following the window's events for `dev_ptr`.
-        fn attach(&self, dev_ptr: *mut DeviceInner, scale: u32);
+        /// Take the window's backing scale as published, read on every `Present`.
+        fn note_backing_scale(&mut self, backing_scale: u32);
+        /// Start following the window's events for `dev_ptr`, whose attach made the metal `view`.
+        ///
+        /// `view` is null when the attach made none.
+        fn attach(&self, dev_ptr: *mut DeviceInner, scale: u32, view: MetalHandle<NSViewKind>);
         /// Stop following the window's events for `dev_ptr`.
         fn detach(&self, dev_ptr: *mut DeviceInner);
         /// Destroy every image this device built.
