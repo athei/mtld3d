@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use mtld3d_core::{
     dxso::DxsoProgram,
     ids::ProgramId,
-    shader_create::{ShaderCreateError, parse_shader},
+    shader_create::{ShaderCreateError, dump_file_name, parse_shader},
 };
 use mtld3d_shared::{
     InPtrMut, OutPtr, log_once_warn,
@@ -177,10 +177,9 @@ struct PendingPrograms {
 }
 
 fn report_creation_error(stage: &ShaderStage, error: &ShaderCreateError) {
-    // `prefix` is the file-name prefix `debug.bytecodeDumpDir` gives the stage's programs.
-    let (operation, prefix) = match stage {
-        ShaderStage::Vertex => ("CreateVertexShader", "vs"),
-        ShaderStage::Pixel => ("CreatePixelShader", "ps"),
+    let operation = match stage {
+        ShaderStage::Vertex => "CreateVertexShader",
+        ShaderStage::Pixel => "CreatePixelShader",
     };
     match error {
         ShaderCreateError::Parse(error) => {
@@ -193,7 +192,8 @@ fn report_creation_error(stage: &ShaderStage, error: &ShaderCreateError) {
             log::warn!(target: LOG_TARGET, "reject {operation}: POSITION0 on a pixel-shader input register -> INVALIDCALL");
         }
         ShaderCreateError::ConstantRegisterLimit { id, violation } => {
-            log::warn!(target: LOG_TARGET, "reject {operation}: {violation} ({prefix}_{id:x}.dxso) -> INVALIDCALL");
+            let dump = dump_file_name(stage, *id);
+            log::warn!(target: LOG_TARGET, "reject {operation}: {violation} ({dump}) -> INVALIDCALL");
         }
     }
 }

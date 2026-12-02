@@ -36,6 +36,15 @@ pub enum ShaderCreateError {
     },
 }
 
+/// File name `debug.bytecodeDumpDir` gives a program: `vs_<id>.dxso` or `ps_<id>.dxso`.
+///
+/// The id is the program's `ProgramId` in lower-case hex, so a log line that
+/// names the file names the dump of the same token stream.
+#[must_use]
+pub fn dump_file_name(stage: &ShaderStage, id: ProgramId) -> String {
+    format!("{}_{id:x}.dxso", shader_type(stage).prefix())
+}
+
 /// Parse once, validate the requested stage, and extract synchronous API metadata.
 ///
 /// # Panics
@@ -51,10 +60,7 @@ pub fn parse_shader(
     tokens: &[u32],
 ) -> Result<ParsedShader, ShaderCreateError> {
     let program = parse(tokens).map_err(ShaderCreateError::Parse)?;
-    let expected = match stage {
-        ShaderStage::Vertex => ShaderType::Vertex,
-        ShaderStage::Pixel => ShaderType::Pixel,
-    };
+    let expected = shader_type(stage);
     if program.shader_type != expected {
         return Err(ShaderCreateError::WrongStage);
     }
@@ -118,6 +124,14 @@ pub fn parse_shader(
         color_out_mask,
         input_semantics,
     })
+}
+
+/// The DXSO shader type a creation stage accepts.
+const fn shader_type(stage: &ShaderStage) -> ShaderType {
+    match stage {
+        ShaderStage::Vertex => ShaderType::Vertex,
+        ShaderStage::Pixel => ShaderType::Pixel,
+    }
 }
 
 #[cfg(test)]

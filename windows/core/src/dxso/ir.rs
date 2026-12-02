@@ -14,6 +14,17 @@ pub enum ShaderType {
     Pixel,
 }
 
+impl ShaderType {
+    /// The stage prefix of the shader's profile name, `vs` or `ps`.
+    #[must_use]
+    pub const fn prefix(self) -> &'static str {
+        match self {
+            Self::Vertex => "vs",
+            Self::Pixel => "ps",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RegKind {
     Temp,
@@ -641,9 +652,9 @@ impl ConstFile {
 
 /// A constant register a shader addresses past its shader model's register file.
 ///
-/// Displays as `vs_3_0 uses c256, limit 256`: the shader version, the highest
-/// index the shader uses in the file, and the number of registers the model
-/// gives that file.
+/// Displays as `vs_3_0 uses c256, limit 256`: the shader's profile name, the
+/// highest index the shader uses in the file, and the number of registers the
+/// model gives that file. Version 2.1 is the `vs_2_x` / `ps_2_x` profile.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ConstRegisterViolation {
     pub file: ConstFile,
@@ -658,15 +669,15 @@ pub struct ConstRegisterViolation {
 
 impl fmt::Display for ConstRegisterViolation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let stage = match self.shader_type {
-            ShaderType::Vertex => "vs",
-            ShaderType::Pixel => "ps",
-        };
+        write!(f, "{}_{}_", self.shader_type.prefix(), self.major)?;
+        if (self.major, self.minor) == (2, 1) {
+            f.write_str("x")?;
+        } else {
+            write!(f, "{}", self.minor)?;
+        }
         write!(
             f,
-            "{stage}_{}_{} uses {}{}, limit {}",
-            self.major,
-            self.minor,
+            " uses {}{}, limit {}",
             self.file.prefix(),
             self.max_index,
             self.limit

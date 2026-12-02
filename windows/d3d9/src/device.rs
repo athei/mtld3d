@@ -15342,16 +15342,22 @@ fn read_shader_bytecode(ptr: *const u32) -> Option<Vec<u32>> {
 /// Optional on-disk dump of DXSO bytecode.
 ///
 /// Gated by the `debug.bytecodeDumpDir = <dir>` key in `mtld3d.conf`. Writes
-/// `{dir}/{prefix}_{id:x}.dxso` as raw little-endian `u32` tokens (no
-/// framing) the first time a shader with that id is seen; subsequent
-/// calls with the same id are no-ops. Failures log once and don't
-/// abort the caller — this is a forensic shader-capture probe, not a
-/// correctness path.
-fn maybe_dump_bytecode(dir: &str, prefix: &str, shader_id: ProgramId, bytecode: &[u32]) {
+/// `{dir}/` plus `mtld3d_core::shader_create::dump_file_name` as raw
+/// little-endian `u32` tokens (no framing) the first time a shader with that
+/// id is seen; subsequent calls with the same id are no-ops. Failures log
+/// once and don't abort the caller: this is a forensic shader-capture probe,
+/// not a correctness path.
+fn maybe_dump_bytecode(
+    dir: &str,
+    stage: &mtld3d_shared::shader_create::ShaderStage,
+    shader_id: ProgramId,
+    bytecode: &[u32],
+) {
     if dir.is_empty() {
         return;
     }
-    let path = std::path::PathBuf::from(dir).join(format!("{prefix}_{shader_id:x}.dxso"));
+    let path = std::path::PathBuf::from(dir)
+        .join(mtld3d_core::shader_create::dump_file_name(stage, shader_id));
     if path.exists() {
         return;
     }
@@ -15489,14 +15495,10 @@ fn create_native_shader(
     };
 
     if !dev.config().bytecode_dump_dir.is_empty() {
-        let prefix = match stage {
-            ShaderStage::Vertex => "vs",
-            ShaderStage::Pixel => "ps",
-        };
         // Rejected programs are dumped too, before native validation.
         maybe_dump_bytecode(
             &dev.config().bytecode_dump_dir,
-            prefix,
+            &stage,
             ProgramId::from_tokens(bytecode),
             bytecode,
         );
