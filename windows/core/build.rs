@@ -19,6 +19,7 @@ fn emitter_fingerprint() {
         "src/dxso.rs".into(),
         "src/vs_draw.rs".into(),
         "src/ps_draw.rs".into(),
+        "../types/src/caps.rs".into(),
         "../../unix/shared/src/mtl.rs".into(),
         "../../unix/shared/src/shader_create.rs".into(),
     ]);

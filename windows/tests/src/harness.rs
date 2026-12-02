@@ -2051,6 +2051,41 @@ impl Harness {
         VertexShader::from_raw(out)
     }
 
+    /// `CreateVertexShader` from DXSO bytecode, handing back the `HRESULT` of a refusal.
+    ///
+    /// # Errors
+    /// Returns the call's `HRESULT` when it fails.
+    ///
+    /// # Panics
+    /// Panics if a successful call hands back a null shader.
+    pub fn try_create_vertex_shader(&self, bytecode: &[u32]) -> Result<VertexShader<'_>, i32> {
+        let mut out: *mut c_void = core::ptr::null_mut();
+        // SAFETY: vtable thunk; `bytecode` is read-only, `&mut out` writable.
+        let hr = unsafe {
+            (self.dev_vtbl().create_vertex_shader)(self.device, bytecode.as_ptr(), &raw mut out)
+        };
+        if hr != 0 {
+            return Err(hr);
+        }
+        assert!(!out.is_null(), "CreateVertexShader returned null");
+        Ok(VertexShader::from_raw(out))
+    }
+
+    /// `SetSoftwareVertexProcessing(software)`.
+    pub fn set_software_vertex_processing(&self, software: bool) -> i32 {
+        // SAFETY: vtable thunk on the live device.
+        unsafe {
+            (self.dev_vtbl().set_software_vertex_processing)(self.device, i32::from(software))
+        }
+    }
+
+    /// `GetSoftwareVertexProcessing`, as a `bool`.
+    #[must_use]
+    pub fn software_vertex_processing(&self) -> bool {
+        // SAFETY: vtable thunk on the live device.
+        unsafe { (self.dev_vtbl().get_software_vertex_processing)(self.device) != 0 }
+    }
+
     /// `CreatePixelShader` from DXSO bytecode, asserting success.
     ///
     /// # Panics
@@ -3732,6 +3767,21 @@ impl Harness {
             (self.factory_vtbl().get_device_caps)(self.d3d9, 0, D3DDEVTYPE_HAL, &raw mut caps)
         };
         expect_ok(hr, "GetDeviceCaps");
+        caps
+    }
+
+    /// `IDirect3DDevice9::GetDeviceCaps`, the device's own caps, asserting success.
+    ///
+    /// They differ from the adapter's [`Self::device_caps`] where the device's
+    /// creation flags or state change them, as software vertex processing
+    /// changes `MaxVertexShaderConst`.
+    #[must_use]
+    pub fn created_device_caps(&self) -> D3DCAPS9 {
+        // SAFETY: POD struct overwritten by the call before any field is read.
+        let mut caps = unsafe { core::mem::zeroed::<D3DCAPS9>() };
+        // SAFETY: vtable thunk; `&mut caps` is writable.
+        let hr = unsafe { (self.dev_vtbl().get_device_caps)(self.device, &raw mut caps) };
+        expect_ok(hr, "IDirect3DDevice9::GetDeviceCaps");
         caps
     }
 }

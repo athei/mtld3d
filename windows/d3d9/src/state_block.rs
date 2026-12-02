@@ -36,7 +36,7 @@ use super::{
     device::{DeviceInner, Direct3DDevice9},
     index_buffer::Direct3DIndexBuffer9,
     pixel_shader::Direct3DPixelShader9,
-    shader_bindings::{BOOL_CONSTANT_COUNT, INT_CONSTANT_ROWS},
+    shader_bindings::{BOOL_CONSTANT_COUNT, CONSTANT_ROWS, INT_CONSTANT_ROWS},
     stage_bindings::STAGE_COUNT,
     texture::Direct3DTexture9,
     vertex_buffer::Direct3DVertexBuffer9,
@@ -318,6 +318,11 @@ impl RecordingStateBlock {
                     if s < end {
                         values[..end - s].copy_from_slice(&copy[s..end]);
                     }
+                    refresh_software_vs_rows(
+                        values,
+                        s,
+                        dev.shader_bindings().vs_constants_software(),
+                    );
                 }
                 StateOp::StreamSource {
                     stream,
@@ -650,6 +655,8 @@ struct StateSnapshot {
     /// neither the vertex nor the pixel state group.
     clip_planes: [[f32; 4]; MAX_CLIP_PLANES],
     vs_constants: Box<[[f32; 4]; 256]>,
+    /// The vertex float registers past `c255`, empty for a hardware device's snapshot.
+    vs_constants_software: Box<[[f32; 4]]>,
     ps_constants: Box<[[f32; 4]; 256]>,
     vs_constants_i: Box<[[i32; 4]; INT_CONSTANT_ROWS]>,
     vs_constants_b: Box<[i32; BOOL_CONSTANT_COUNT]>,
@@ -724,6 +731,13 @@ impl StateSnapshot {
                 dev.clip_plane(u32::try_from(i).expect("six planes fit u32"))
             }),
             vs_constants: Box::new(dev.shader_bindings().vs_constants_copy()),
+            // Only a block that restores vertex state reads the 124 KiB of
+            // software rows back, so no other block pays for their copy.
+            vs_constants_software: if block_type.includes_vertex_pipeline() {
+                dev.shader_bindings().vs_constants_software().into()
+            } else {
+                Box::default()
+            },
             ps_constants: Box::new(dev.shader_bindings().ps_constants_copy()),
             vs_constants_i: Box::new(dev.shader_bindings().vs_constants_i_copy()),
             vs_constants_b: Box::new(dev.shader_bindings().vs_constants_b_copy()),
@@ -788,6 +802,16 @@ impl StateSnapshot {
             dev.shader_bindings_mut()
                 .write_vs_constants(0, self.vs_constants.as_ref());
             crate::device::propagate_vs_const_delta(dev, 0, self.vs_constants.as_ref());
+            // The encoder mirror already holds every row the API mirror does,
+            // so 124 KiB of unchanged software rows need not travel again.
+            let start = u32::try_from(CONSTANT_ROWS).expect("256 fits u32");
+            if !self.vs_constants_software.is_empty()
+                && dev
+                    .shader_bindings_mut()
+                    .write_vs_constants(start, &self.vs_constants_software)
+            {
+                crate::device::propagate_vs_const_delta(dev, start, &self.vs_constants_software);
+            }
         }
         if block_type.includes_pixel_pipeline() {
             dev.shader_bindings_mut()
@@ -868,6 +892,20 @@ fn refresh_constant_rows<T: Copy>(values: &mut [T], start: u32, src: &[T]) {
     let end = (s + values.len()).min(src.len());
     if s < end {
         values[..end - s].copy_from_slice(&src[s..end]);
+    }
+}
+
+/// Refresh the rows past `c255` of a recorded vertex float window from the software file.
+///
+/// `values` is the window starting at register `start`; `software` holds
+/// `c256` onward and is empty on a hardware device, whose recorded windows
+/// never reach that far.
+fn refresh_software_vs_rows(values: &mut [[f32; 4]], start: usize, software: &[[f32; 4]]) {
+    let first = start.max(CONSTANT_ROWS);
+    let end = (start + values.len()).min(CONSTANT_ROWS + software.len());
+    if first < end {
+        values[first - start..end - start]
+            .copy_from_slice(&software[first - CONSTANT_ROWS..end - CONSTANT_ROWS]);
     }
 }
 

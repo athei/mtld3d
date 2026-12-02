@@ -122,11 +122,16 @@ impl EncoderThread {
         self.source_clock.hz()
     }
 
+    /// Start the device's native encoder.
+    ///
+    /// `vertex_float_rows` is the device's vertex float constant file, which
+    /// the native side sizes its mirror and its shader create check by.
     pub fn spawn(
         device: MetalHandle<MTLDeviceKind>,
         record_handle: DeviceRecordHandle,
         gpu_caps: GpuCaps,
         config: &Mtld3dConfig,
+        vertex_float_rows: u32,
     ) -> Result<Self, i32> {
         let cache_path = std::env::current_exe()
             .ok()
@@ -172,6 +177,8 @@ impl EncoderThread {
             source_clock_ptr: source_clock.address(),
             #[cfg(not(perf_tracking))]
             source_clock_ptr: 0,
+            vertex_float_rows,
+            pad0: 0,
         };
         let status = unix_call(&mut params);
         if status != D3D_OK || params.result != D3D_OK || params.runtime == 0 {

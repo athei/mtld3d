@@ -26,15 +26,18 @@ use crate::{LOG_TARGET, encoder_service::EncoderService};
 /// Native parsed programs awaiting ordered adoption by one device's encoder.
 pub struct ProgramRegistry {
     pending: Mutex<PendingPrograms>,
+    /// The device's vertex float constant file, which bounds the vertex shaders it accepts.
+    vertex_float_rows: u16,
 }
 
 impl ProgramRegistry {
-    pub fn new() -> Self {
+    pub fn new(vertex_float_rows: u16) -> Self {
         Self {
             pending: Mutex::new(PendingPrograms {
                 next_registration: 1,
                 programs: FxHashMap::default(),
             }),
+            vertex_float_rows,
         }
     }
 
@@ -70,7 +73,7 @@ impl ProgramRegistry {
         let tokens = unsafe {
             slice_from_caller(params.tokens_ptr as *const u32, params.token_count as usize)
         };
-        let shader = match parse_shader(&params.stage, &tokens) {
+        let shader = match parse_shader(&params.stage, &tokens, self.vertex_float_rows) {
             Ok(shader) => shader,
             Err(error) => {
                 report_creation_error(&params.stage, &error);

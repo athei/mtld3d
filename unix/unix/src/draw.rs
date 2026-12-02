@@ -639,8 +639,11 @@ fn emit_draw_view(
     let t_consts = CycleAddTimer::start(enc.op_sub_detail_ptr(OpSubDetail::RConsts));
     let vs_constants = match vs {
         VsSourceView::Programmable(value) => {
+            // As on the pixel side: a relative read names its row only at
+            // draw time, and the statically named rows stay bound even when
+            // the application has written fewer.
             let rows = if value.uses_rel_const() {
-                enc.vs_constants_populated_rows()
+                enc.vs_constants_populated_rows().max(value.max_const_used)
             } else {
                 value.max_const_used
             };
@@ -1341,7 +1344,15 @@ fn emit_draw_view(
     //    without an additional copy into a binding cache.
     if enc.vs_constants_changed(vs_constants) {
         let (p, n) = vs_constants.as_raw();
-        enc.emit_command(Command::set_vertex_bytes_at(p, n, VS_FLOAT_CONST_SLOT));
+        // Past 256 rows (a software or mixed device's file) the snapshot
+        // outgrows `setVertexBytes`; the stream form of the command carries
+        // it through the upload ring and binds that buffer instead.
+        let bind = if usize::try_from(n).is_ok_and(|n| n > SET_BYTES_MAX) {
+            Command::set_vertex_bytes(p, n, VS_FLOAT_CONST_SLOT)
+        } else {
+            Command::set_vertex_bytes_at(p, n, VS_FLOAT_CONST_SLOT)
+        };
+        enc.emit_command(bind);
     }
     // Half-pixel rasterization fixup (VS pos-fixup slot). Every DXSO/FF vertex
     // shader declares `constant float4 &pos_fixup` there and shifts

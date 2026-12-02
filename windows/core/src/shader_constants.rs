@@ -78,6 +78,32 @@ pub fn write_window<T: Copy + PartialEq>(file: &mut [T], start: u32, data: &[T])
     changed
 }
 
+/// Store the part of a float register window that falls into `file`, which holds rows from `base`.
+///
+/// `data` is the window starting at register `start`. Rows of it before
+/// `base` or past the file are left out, so one window can span a file kept
+/// in two parts. Returns whether a stored row changed, comparing by bits as
+/// [`rows_differ`] does.
+pub fn write_float_rows_from(
+    file: &mut [[f32; 4]],
+    base: usize,
+    start: usize,
+    data: &[[f32; 4]],
+) -> bool {
+    let first = start.max(base);
+    let end = start.saturating_add(data.len()).min(base + file.len());
+    if first >= end {
+        return false;
+    }
+    let dst = &mut file[first - base..end - base];
+    let src = &data[first - start..end - start];
+    let changed = rows_differ(dst, src);
+    if changed {
+        store_window(dst, src);
+    }
+    changed
+}
+
 /// [`copy_window`], out of line, for a setter to store a changed window into its mirror.
 ///
 /// With the copy's blocks inlined after the comparison, a write that repeats

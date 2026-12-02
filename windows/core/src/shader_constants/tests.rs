@@ -1,6 +1,6 @@
 use super::{
     INLINE_COPY_MAX, copy_row_bytes, copy_window, int_bool_rows, rows_differ, window_in_range,
-    write_window,
+    write_float_rows_from, write_window,
 };
 
 fn scalar(cur: &[[f32; 4]], new: &[[f32; 4]]) -> bool {
@@ -264,7 +264,31 @@ fn write_window_clamps_to_the_file_and_ignores_a_window_past_it() {
 }
 
 #[test]
+fn a_window_spanning_a_split_file_stores_only_the_rows_each_part_holds() {
+    let row = |v: f32| [v; 4];
+    let data = [row(1.0), row(2.0), row(3.0), row(4.0)];
+    // A software file holding rows 4..8, written by a window over rows 2..6.
+    let mut tail = [row(0.0); 4];
+    assert!(write_float_rows_from(&mut tail, 4, 2, &data));
+    assert_eq!(tail, [row(3.0), row(4.0), row(0.0), row(0.0)]);
+    assert!(!write_float_rows_from(&mut tail, 4, 2, &data));
+    // A window wholly before or past the part leaves it alone.
+    assert!(!write_float_rows_from(&mut tail, 4, 0, &data[..4]));
+    assert!(!write_float_rows_from(&mut tail, 4, 8, &data));
+    assert!(!write_float_rows_from(&mut [], 4, 4, &data));
+    // A window past the part's end stores what fits.
+    assert!(write_float_rows_from(&mut tail, 4, 6, &data));
+    assert_eq!(tail, [row(3.0), row(4.0), row(1.0), row(2.0)]);
+    // A changed sign of zero is a change.
+    assert!(write_float_rows_from(&mut tail, 4, 6, &[row(0.0)]));
+    assert!(write_float_rows_from(&mut tail, 4, 6, &[row(-0.0)]));
+    assert_eq!(tail[2][0].to_bits(), (-0.0_f32).to_bits());
+}
+
+#[test]
 fn float_windows_fit_up_to_the_end_of_the_file() {
+    assert!(window_in_range(8191, 1, 8192));
+    assert!(!window_in_range(8191, 2, 8192));
     assert!(window_in_range(0, 256, 256));
     assert!(window_in_range(255, 1, 256));
     assert!(window_in_range(256, 0, 256));

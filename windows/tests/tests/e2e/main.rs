@@ -79,6 +79,7 @@ mod samplers;
 mod sampling_views;
 mod shaders;
 mod smoke;
+mod software_vertex_processing;
 mod startup_log;
 mod state_block;
 mod streams;

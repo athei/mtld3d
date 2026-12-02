@@ -810,6 +810,7 @@ fn a_grown_fan_pattern_is_counted_in_the_retained_bytes_until_it_drains() {
         largest_free_word_ptr: 0,
         guest_page_bytes_ptr: 0,
         guest_pool_bytes_ptr: 0,
+        vertex_float_rows: crate::encoder_service::hardware_vertex_float_rows(),
     };
     let mut enc = super::FrameEncoder::new(
         GpuCaps::apple_silicon_default(),
@@ -895,6 +896,7 @@ fn a_draw_that_fills_the_visibility_buffer_leaves_no_pass_without_a_draw() {
         largest_free_word_ptr: 0,
         guest_page_bytes_ptr: 0,
         guest_pool_bytes_ptr: 0,
+        vertex_float_rows: crate::encoder_service::hardware_vertex_float_rows(),
     };
     let mut enc = super::FrameEncoder::new(
         GpuCaps::apple_silicon_default(),
@@ -1007,6 +1009,7 @@ fn shutdown_destroys_the_visibility_buffers_its_intake_lets_go_of() {
         largest_free_word_ptr: 0,
         guest_page_bytes_ptr: 0,
         guest_pool_bytes_ptr: 0,
+        vertex_float_rows: crate::encoder_service::hardware_vertex_float_rows(),
     };
     let mut enc = super::FrameEncoder::new(
         GpuCaps::apple_silicon_default(),
@@ -1085,6 +1088,7 @@ fn encoder_with_record(
         largest_free_word_ptr: 0,
         guest_page_bytes_ptr: 0,
         guest_pool_bytes_ptr: 0,
+        vertex_float_rows: crate::encoder_service::hardware_vertex_float_rows(),
     };
     let enc = super::FrameEncoder::new(
         GpuCaps::apple_silicon_default(),

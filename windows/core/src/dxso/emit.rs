@@ -28,6 +28,7 @@ use mtld3d_shared::mtl::{
     PS_BOOL_CONST_SLOT, PS_DRAW_SLOT, PS_INT_CONST_SLOT, PS_LOD_BIAS_SLOT, VS_BOOL_CONST_SLOT,
     VS_DRAW_SLOT, VS_FLOAT_CONST_SLOT, VS_INT_CONST_SLOT, VS_LOD_SLOT, VS_POS_FIXUP_SLOT,
 };
+use mtld3d_types::{MAX_SOFTWARE_VERTEX_SHADER_CONST, MAX_VERTEX_SHADER_CONST};
 
 use super::{
     ir::{
@@ -521,8 +522,29 @@ fn emit_const_rel_helper(out: &mut String, prog: &DxsoProgram) {
     w(out, "    }\n");
     // Clamp the fallback index into the D3D9 const-register range so a negative
     // or out-of-range `a0` can never index the uniform buffer out of bounds.
-    w(out, "    return cb[clamp(idx, 0, 255)];\n");
+    let _ = writeln!(
+        out,
+        "    return cb[clamp(idx, 0, {})];",
+        relative_float_register_ceiling(prog)
+    );
     w(out, "}\n\n");
+}
+
+/// The last float constant register a relative read of `prog` may reach.
+///
+/// `c255` unless `prog` is a vertex shader naming a register past it. Only a
+/// software or mixed device accepts such a shader, and its file runs to
+/// `c8191`; every shader a hardware device accepts keeps the `c255` ceiling.
+fn relative_float_register_ceiling(prog: &DxsoProgram) -> u32 {
+    let software = prog.shader_type == ShaderType::Vertex
+        && prog
+            .max_float_register()
+            .is_some_and(|max| u32::from(max) >= MAX_VERTEX_SHADER_CONST);
+    if software {
+        MAX_SOFTWARE_VERTEX_SHADER_CONST - 1
+    } else {
+        MAX_VERTEX_SHADER_CONST - 1
+    }
 }
 
 /// Emit MSL for a pixel shader, naming the function `entry`.
@@ -724,7 +746,7 @@ fn emit_vs_function(
     // length to render pixels. The three uniform slots sit above the sixteen
     // vertex-stream slots (stream `n` binds at buffer `n`), so neither an app
     // stream nor an app-uploaded constant can collide with them: D3D9 float
-    // consts are 0..255 inside vs_c.
+    // consts are rows of vs_c.
     let _ = write!(
         out,
         ",\n    constant PosFixup &pos_fixup [[buffer({VS_POS_FIXUP_SLOT})]]"

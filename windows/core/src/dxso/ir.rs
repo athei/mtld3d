@@ -405,12 +405,26 @@ impl DxsoProgram {
         src_max.into_iter().chain(def_max).max()
     }
 
+    /// Highest float constant register `cN` the shader names, by a read or by a `def`.
+    ///
+    /// [`Self::max_const_reg`] widened by the `def` rows, which it leaves out
+    /// because they never reach the buffer. `None` when the shader names no
+    /// float constant at all.
+    #[must_use]
+    pub fn max_float_register(&self) -> Option<u16> {
+        self.max_const_reg()
+            .into_iter()
+            .chain(self.def_constants.iter().map(|d| d.reg.index))
+            .max()
+    }
+
     /// The constant register the shader addresses past its shader model's register file, if any.
     ///
     /// `Create{Vertex,Pixel}Shader` must reject such a shader with
-    /// `D3DERR_INVALIDCALL`. Float files: 256 for any vertex shader (the
-    /// hardware-vertex-processing `MaxVertexShaderConst`) and 8 / 32 / 224
-    /// for pixel shader model 1 / 2 / 3. Integer (`iN`) and boolean (`bN`)
+    /// `D3DERR_INVALIDCALL`. Float files: `vertex_float_rows` for any vertex
+    /// shader (the device's `MaxVertexShaderConst`: 256 on a hardware device,
+    /// 8192 on a software or mixed one) and 8 / 32 / 224 for pixel shader
+    /// model 1 / 2 / 3. Integer (`iN`) and boolean (`bN`)
     /// files hold 16 registers each and only exist from `vs_2_0` / `ps_2_x`
     /// onward (`ps_2_x` is version 2.1, the model the static flow control in
     /// `PS20Caps` serves), so any integer or boolean register in an earlier
@@ -418,10 +432,13 @@ impl DxsoProgram {
     /// range. When several files overflow, the float file is reported first,
     /// then the integer file, then the boolean file.
     #[must_use]
-    pub fn constant_register_violation(&self) -> Option<ConstRegisterViolation> {
+    pub fn constant_register_violation(
+        &self,
+        vertex_float_rows: u16,
+    ) -> Option<ConstRegisterViolation> {
         let is_vertex = self.shader_type == ShaderType::Vertex;
         let float_limit: u16 = if is_vertex {
-            256
+            vertex_float_rows
         } else {
             match self.major {
                 0 | 1 => 8,
@@ -435,13 +452,8 @@ impl DxsoProgram {
             (self.major, self.minor) >= (2, 1)
         };
         let int_bool_limit: u16 = if has_int_bool_files { 16 } else { 0 };
-        let float_max = self
-            .max_const_reg()
-            .into_iter()
-            .chain(self.def_constants.iter().map(|d| d.reg.index))
-            .max();
         [
-            (ConstFile::Float, float_max, float_limit),
+            (ConstFile::Float, self.max_float_register(), float_limit),
             (
                 ConstFile::Int,
                 self.max_const_index(RegKind::ConstInt),

@@ -36,6 +36,14 @@ pub const STAGE_COUNT: usize = 16;
 /// Rows in each captured floating-point shader constant file.
 pub const CONSTANT_ROWS: usize = 256;
 
+/// Rows in the vertex shader float constant file of a software or mixed device.
+///
+/// The widest file a `SetVsConstRange` command addresses. The pixel and
+/// fixed-function files, and the vertex file of a hardware device, stay
+/// within [`CONSTANT_ROWS`].
+pub const SOFTWARE_VS_CONSTANT_ROWS: usize =
+    mtld3d_types::MAX_SOFTWARE_VERTEX_SHADER_CONST as usize;
+
 /// Where the vertex data comes from for this draw.
 pub enum VertexSource {
     /// `DrawPrimitiveUP` / `DrawIndexedPrimitiveUP`: inline user pointer.

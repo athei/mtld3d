@@ -375,6 +375,14 @@ bitflags::bitflags! {
         /// the scale is now, and the depth plane classifies the bound targets;
         /// while clear no surface is scaled and no pass can be mixed.
         const SCALED_SURFACES = 1 << 8;
+        /// Set while the device processes vertices in software.
+        ///
+        /// Seeded from `D3DCREATE_SOFTWARE_VERTEXPROCESSING` and switched by
+        /// `SetSoftwareVertexProcessing` on a mixed device. It selects what
+        /// `GetSoftwareVertexProcessing` and `MaxVertexShaderConst` report;
+        /// the constant file and the shaders the device accepts follow the
+        /// creation flags alone, as a mixed device keeps both in either mode.
+        const SOFTWARE_VERTEX_PROCESSING = 1 << 9;
     }
 }
 
@@ -3875,7 +3883,12 @@ impl Direct3DDevice9 {
             fullscreen: info.fullscreen,
             bound_rt: BoundRt::new(),
             bound_buffers: BoundBuffers::new(),
-            shader_bindings: ShaderBindings::new(),
+            shader_bindings: ShaderBindings::new(
+                usize::try_from(mtld3d_core::vertex_processing::vertex_float_rows(
+                    info.creation_behavior_flags,
+                ))
+                .expect("the vertex float constant file fits usize"),
+            ),
             stage_bindings: StageBindings::new(&info.sampler_states),
             vertex_textures: [const { CachedComPtr::null() }; 4],
             vertex_sampler_states: [mtld3d_types::sampler_state_defaults(); 4],
@@ -5193,9 +5206,16 @@ extern "system" fn device_get_device_caps(this: *mut c_void, caps: *mut D3DCAPS9
     let Some(obj) = (unsafe { InPtr::<Direct3DDevice9>::opt(this) }) else {
         return D3DERR_INVALIDCALL;
     };
-    let filled = caps::build(
+    let mut filled = caps::build(
         obj.inner().config().caps_all,
         crate::direct3d9::sampler_border_supported(),
+    );
+    // A device in software vertex processing reports the software-sized
+    // file; the adapter's caps keep the hardware one.
+    filled.max_vertex_shader_const = mtld3d_core::vertex_processing::max_vertex_shader_const(
+        obj.inner()
+            .flags
+            .contains(DeviceFlags::SOFTWARE_VERTEX_PROCESSING),
     );
     // SAFETY: `caps` is non-null (checked above) and per the D3D9 ABI points to
     // a writable `D3DCAPS9` slot owned by the caller; alignment is not assumed.
@@ -13071,28 +13091,43 @@ extern "system" fn device_get_scissor_rect(this: *mut c_void, rect: *mut c_void)
 extern "system" fn device_set_software_vertex_processing(this: *mut c_void, software: i32) -> i32 {
     let _api = device_api_lock(this);
     let _timer = device_timer(this, DeviceSubCategory::Misc);
-    // SW vertex processing exists for old CPUs without HW T&L. Running
-    // the same pipeline on HW VP produces the same visible result, so
-    // accepting the call and using HW is transparent to the game — it
-    // gets the draws it expects, just faster. Modern Windows drivers
-    // behave the same way. Return S_OK; log once per distinct arg so
-    // both the 0 and 1 cases surface.
-    mtld3d_shared::log_once_info_by!(
-        target: crate::LOG_TARGET,
-        key: u64::from(software.cast_unsigned()),
-        "IDirect3DDevice9::SetSoftwareVertexProcessing({software}): obsolete, hardware VP is always used"
-    );
+    // SAFETY: vtable thunk; `this` is *mut Direct3DDevice9 per IDirect3DDevice9 ABI.
+    let Some(obj) = (unsafe { InPtrMut::<Direct3DDevice9>::opt(this) }) else {
+        return D3DERR_INVALIDCALL;
+    };
+    let dev = obj.inner();
+    let software = software != 0;
+    if !mtld3d_core::vertex_processing::accepts_software_mode(dev.creation_behavior_flags, software)
+    {
+        mtld3d_shared::log_once_warn_by!(
+            target: crate::LOG_TARGET,
+            key: u64::from(software),
+            "reject SetSoftwareVertexProcessing({software}) on a device created with behavior flags \
+             {:#x} → INVALIDCALL",
+            dev.creation_behavior_flags
+        );
+        return D3DERR_INVALIDCALL;
+    }
+    // The GPU processes the vertices in either mode, and a mixed device keeps
+    // its software-sized constant file in both, so the mode only selects what
+    // the device reports.
+    dev.flags
+        .set(DeviceFlags::SOFTWARE_VERTEX_PROCESSING, software);
     D3D_OK
 }
 
 extern "system" fn device_get_software_vertex_processing(this: *mut c_void) -> i32 {
     let _api = device_api_lock(this);
     let _timer = device_timer(this, DeviceSubCategory::Misc);
-    mtld3d_shared::log_once_info!(
-        target: crate::LOG_TARGET,
-        "IDirect3DDevice9::GetSoftwareVertexProcessing: obsolete, returning 0 (hardware VP)"
-    );
-    0
+    // SAFETY: vtable thunk; `this` is *mut Direct3DDevice9 per IDirect3DDevice9 ABI.
+    let Some(obj) = (unsafe { InPtr::<Direct3DDevice9>::opt(this) }) else {
+        return 0;
+    };
+    i32::from(
+        obj.inner()
+            .flags
+            .contains(DeviceFlags::SOFTWARE_VERTEX_PROCESSING),
+    )
 }
 
 extern "system" fn device_set_npatch_mode(this: *mut c_void, segments: f32) -> i32 {
@@ -13927,16 +13962,16 @@ extern "system" fn device_draw_primitive_up(
         .map_or_else(|hr| hr, |()| D3D_OK)
 }
 
-/// Clamp `max_const_used` (reported as `u32` by the parsed shader) to the 256-row mirror.
+/// Clamp `max_const_used` (reported as `u32` by the parsed shader) to the `file_rows`-row mirror.
 ///
 /// It must fit the `u16` field in
 /// [`VsSource::Programmable`] / [`PsSource::Programmable`]. Shaders that
-/// statically reference more than 256 const rows would already fail
+/// statically reference rows past the device's file would already fail
 /// validation upstream; this is defence-in-depth so `emit_draw` never
 /// underreads the encoder mirror.
-fn clamp_const_rows(max_const_used: u32) -> u16 {
-    let clamped = (max_const_used as usize).min(CONSTANT_ROWS);
-    u16::try_from(clamped).expect("CONSTANT_ROWS = 256 fits u16")
+fn clamp_const_rows(max_const_used: u32, file_rows: usize) -> u16 {
+    let clamped = (max_const_used as usize).min(file_rows);
+    u16::try_from(clamped).expect("a constant file of at most 8192 rows fits u16")
 }
 
 /// Bump the new VS const rows into the current-frame scratch arena and push a delta op.
@@ -13947,11 +13982,13 @@ fn clamp_const_rows(max_const_used: u32) -> u16 {
 /// records only the delta rather than bumping
 /// `vs_constants[..max_const_used]` per draw.
 pub fn propagate_vs_const_delta(dev: &mut DeviceInner, start_register: u32, slice: &[[f32; 4]]) {
+    let file_rows = dev.shader_bindings().vs_float_rows();
     propagate_const_delta(
         dev,
         mtld3d_shared::encoder_protocol::EncoderOpcode::SetVsConstRange,
         start_register,
         slice,
+        file_rows,
     );
 }
 
@@ -13961,20 +13998,23 @@ pub fn propagate_ps_const_delta(dev: &mut DeviceInner, start_register: u32, slic
         mtld3d_shared::encoder_protocol::EncoderOpcode::SetPsConstRange,
         start_register,
         slice,
+        CONSTANT_ROWS,
     );
 }
 
+/// Record the rows of `slice` that fall inside the `file_rows`-deep constant file.
 fn propagate_const_delta(
     dev: &mut DeviceInner,
     opcode: mtld3d_shared::encoder_protocol::EncoderOpcode,
     start_register: u32,
     slice: &[[f32; 4]],
+    file_rows: usize,
 ) {
     let start = start_register as usize;
-    if start >= CONSTANT_ROWS || slice.is_empty() {
+    if start >= file_rows || slice.is_empty() {
         return;
     }
-    let rows = (CONSTANT_ROWS - start).min(slice.len());
+    let rows = (file_rows - start).min(slice.len());
     let start_row = u16::try_from(start).expect("start row is within constant mirror");
     dev.current_frame
         .record_constant_source(opcode, start_row, &slice[..rows]);
@@ -14316,7 +14356,10 @@ fn emit_snapshot_deltas(obj: &Direct3DDevice9) {
             Some(VsSource::Programmable(
                 mtld3d_core::draw_data::ProgrammableVsSource {
                     vs_id: vs_obj.shader_id(),
-                    max_const_used: clamp_const_rows(vs_obj.max_const_used()),
+                    max_const_used: clamp_const_rows(
+                        vs_obj.max_const_used(),
+                        dev.shader_bindings().vs_float_rows(),
+                    ),
 
                     provided_input_mask: dev.cached_vs_provided_mask,
 
@@ -14375,7 +14418,7 @@ fn emit_snapshot_deltas(obj: &Direct3DDevice9) {
             Some(PsSource::Programmable(
                 mtld3d_core::draw_data::ProgrammablePsSource {
                     ps_id: ps_obj.shader_id(),
-                    max_const_used: clamp_const_rows(ps_obj.max_const_used()),
+                    max_const_used: clamp_const_rows(ps_obj.max_const_used(), CONSTANT_ROWS),
 
                     color_out_mask: ps_obj.color_out_mask(),
 
@@ -15770,23 +15813,20 @@ extern "system" fn device_set_vertex_shader_constant_f(
     if constant_data.is_null() {
         return D3DERR_INVALIDCALL;
     }
-    if !window_in_range(start_register, count, CONSTANT_ROWS) {
-        return reject_constant_window(
-            "SetVertexShaderConstantF",
-            start_register,
-            count,
-            CONSTANT_ROWS,
-        );
-    }
-    // A zero count names an empty window, which D3D9 accepts and writes nothing into.
-    if count == 0 {
-        return D3D_OK;
-    }
     // SAFETY: vtable thunk; `this` is *mut Direct3DDevice9 per IDirect3DDevice9 ABI.
     let Some(obj) = (unsafe { InPtrMut::<Direct3DDevice9>::opt(this) }) else {
         return D3DERR_INVALIDCALL;
     };
     let dev = obj.inner();
+    // A software or mixed device's file runs to c8191, in either mode.
+    let rows = dev.shader_bindings().vs_float_rows();
+    if !window_in_range(start_register, count, rows) {
+        return reject_constant_window("SetVertexShaderConstantF", start_register, count, rows);
+    }
+    // A zero count names an empty window, which D3D9 accepts and writes nothing into.
+    if count == 0 {
+        return D3D_OK;
+    }
     // SAFETY: `constant_data` is non-null and `count` non-zero (both
     // settled above); per the D3D9 ABI the caller guarantees the bounded floats
     // are initialized and readable without mutation in one allocation for
@@ -15905,32 +15945,42 @@ extern "system" fn device_get_vertex_shader_constant_f(
     if constant_data.is_null() {
         return D3DERR_INVALIDCALL;
     }
-    if !window_in_range(start_register, count, CONSTANT_ROWS) {
-        return reject_constant_window(
-            "GetVertexShaderConstantF",
-            start_register,
-            count,
-            CONSTANT_ROWS,
-        );
+    // SAFETY: vtable thunk; `this` is *mut Direct3DDevice9 per IDirect3DDevice9 ABI.
+    let Some(obj) = (unsafe { InPtr::<Direct3DDevice9>::opt(this) }) else {
+        return D3DERR_INVALIDCALL;
+    };
+    let bindings = obj.inner().shader_bindings();
+    let rows = bindings.vs_float_rows();
+    if !window_in_range(start_register, count, rows) {
+        return reject_constant_window("GetVertexShaderConstantF", start_register, count, rows);
     }
     // A zero count reads nothing, which D3D9 accepts.
     if count == 0 {
         return D3D_OK;
     }
-    // SAFETY: vtable thunk; `this` is *mut Direct3DDevice9 per IDirect3DDevice9 ABI.
-    let Some(obj) = (unsafe { InPtr::<Direct3DDevice9>::opt(this) }) else {
-        return D3DERR_INVALIDCALL;
-    };
-    let mirror = obj.inner().shader_bindings().vs_constants_copy();
+    let mirror = bindings.vs_constants_copy();
+    let out = constant_data.cast::<[f32; 4]>();
     // SAFETY: `constant_data` is non-null and `count` non-zero (both settled above); per the D3D9
     // ABI the caller guarantees `count * 4` `f32`s are writable; alignment is not assumed.
     unsafe {
-        copy_constants_out(
-            &mirror,
-            start_register,
-            constant_data.cast::<[f32; 4]>(),
-            count as usize,
-        );
+        copy_constants_out(&mirror, start_register, out, count as usize);
+    }
+    let window_end = start_register as usize + count as usize;
+    if window_end > CONSTANT_ROWS {
+        // The rows past c255 of a software or mixed device, which the window
+        // check above admits only there.
+        let first = (start_register as usize).max(CONSTANT_ROWS);
+        let skipped = first - start_register as usize;
+        // SAFETY: as above; `skipped < count`, since `first < window_end`, so the
+        // destination stays inside the caller's `count` rows.
+        unsafe {
+            copy_constants_out(
+                bindings.vs_constants_software(),
+                u32::try_from(first - CONSTANT_ROWS).expect("software rows fit u32"),
+                out.wrapping_add(skipped),
+                window_end - first,
+            );
+        }
     }
     0
 }

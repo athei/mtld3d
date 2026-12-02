@@ -7,6 +7,16 @@ use mtld3d_types::{D3D_OK, D3DERR_INVALIDCALL};
 
 use super::ProgramRegistry;
 
+/// The vertex float constant file of a hardware device.
+fn hardware_rows() -> u16 {
+    u16::try_from(mtld3d_types::MAX_VERTEX_SHADER_CONST).expect("256 fits u16")
+}
+
+/// The vertex float constant file of a software or mixed device.
+fn software_rows() -> u16 {
+    u16::try_from(mtld3d_types::MAX_SOFTWARE_VERTEX_SHADER_CONST).expect("8192 fits u16")
+}
+
 fn params(tokens: &[u32]) -> CreateShaderProgramParams {
     CreateShaderProgramParams {
         runtime: 0,
@@ -28,7 +38,7 @@ fn params(tokens: &[u32]) -> CreateShaderProgramParams {
 
 #[test]
 fn identical_programs_have_distinct_single_use_registrations() {
-    let registry = ProgramRegistry::new();
+    let registry = ProgramRegistry::new(hardware_rows());
     let tokens = [0xfffe_0300, 0x0000_ffff];
     let mut first = params(&tokens);
     let mut second = params(&tokens);
@@ -57,7 +67,7 @@ fn identical_programs_have_distinct_single_use_registrations() {
 
 #[test]
 fn failures_publish_nothing_and_clear_stale_outputs() {
-    let registry = ProgramRegistry::new();
+    let registry = ProgramRegistry::new(hardware_rows());
     let tokens = [0xffff_0300, 0x0000_ffff];
     let mut request = params(&tokens);
     request.registration = 99;
@@ -81,7 +91,7 @@ fn failures_publish_nothing_and_clear_stale_outputs() {
 
 #[test]
 fn semantic_capacity_is_checked_before_registration() {
-    let registry = ProgramRegistry::new();
+    let registry = ProgramRegistry::new(hardware_rows());
     let tokens = [0xfffe_0300, 0x0200_001f, 5, 0x900f_0000, 0x0000_ffff];
     let mut request = params(&tokens);
     // SAFETY: tokens are readable; zero output capacity requires no writable buffer.
@@ -108,7 +118,7 @@ fn semantic_capacity_is_checked_before_registration() {
 
 #[test]
 fn repeated_declarations_require_one_output_slot_each() {
-    let registry = ProgramRegistry::new();
+    let registry = ProgramRegistry::new(hardware_rows());
     let tokens = [
         0xfffe_0300,
         0x0200_001f,
@@ -138,6 +148,28 @@ fn repeated_declarations_require_one_output_slot_each() {
     assert_eq!(unsafe { registry.parse(&mut request) }, D3D_OK);
     assert_eq!(request.semantic_count, 2);
     registry.cancel(request.registration);
+}
+
+#[test]
+fn the_device_constant_file_decides_a_vertex_read_past_c255() {
+    // vs_3_0 { mov r0, c256 }
+    let tokens = [
+        0xfffe_0300,
+        0x0200_0001,
+        0x800f_0000,
+        0xa0e4_0100,
+        0x0000_ffff,
+    ];
+    let hardware = ProgramRegistry::new(hardware_rows());
+    let mut request = params(&tokens);
+    // SAFETY: the token array remains live and immutable throughout the call.
+    assert_eq!(unsafe { hardware.parse(&mut request) }, D3DERR_INVALIDCALL);
+    let software = ProgramRegistry::new(software_rows());
+    let mut request = params(&tokens);
+    // SAFETY: as above.
+    assert_eq!(unsafe { software.parse(&mut request) }, D3D_OK);
+    assert_eq!(request.max_const_used, 257);
+    software.cancel(request.registration);
 }
 
 #[test]

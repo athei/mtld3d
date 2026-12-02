@@ -189,7 +189,8 @@ const _: () = assert!(
 
 /// `u16` view of [`CONSTANT_ROWS`] for the populated-rows watermark arithmetic.
 ///
-/// Used by `apply_{vs,ps}_const_range`. Defined as a `u16` literal and
+/// Used by the pixel and fixed-function mirrors; the programmable vertex
+/// mirror is sized per device. Defined as a `u16` literal and
 /// cross-checked against `CONSTANT_ROWS` below, so a change to the row
 /// count is a compile error rather than a silent truncating `as` cast.
 const CONSTANT_ROWS_U16: u16 = 256;
@@ -1282,10 +1283,11 @@ pub struct FrameEncoder {
     /// Encoder-thread mirror of the programmable VS constant array.
     ///
     /// Kept in sync with `ShaderBindings::vs_constants` (API thread) via
-    /// `EncoderOpcode::SetVsConstRange` delta ops. Boxed to keep `FrameEncoder` small
-    /// despite the 4 KB array. Lifetime spans the encoder thread; persists
-    /// across frames just like the API mirror.
-    vs_constants_mirror: Box<[[f32; 4]; CONSTANT_ROWS]>,
+    /// `EncoderOpcode::SetVsConstRange` delta ops. As many rows as the
+    /// device's vertex float constant file: 256, or 8192 on a software or
+    /// mixed device. Lifetime spans the encoder thread; persists across
+    /// frames just like the API mirror.
+    vs_constants_mirror: Box<[[f32; 4]]>,
     ps_constants_mirror: Box<[[f32; 4]; CONSTANT_ROWS]>,
     /// High-watermark of populated rows in each mirror.
     ///
@@ -1334,7 +1336,7 @@ pub struct FrameEncoder {
 /// is logged on the rare clamp path to make a bug observable without
 /// spamming.
 fn apply_const_range_into(
-    mirror: &mut [[f32; 4]; CONSTANT_ROWS],
+    mirror: &mut [[f32; 4]],
     start_row: u16,
     rows: u16,
     data: ScratchSlice,
@@ -1344,11 +1346,11 @@ fn apply_const_range_into(
         return;
     }
     let start = usize::from(start_row);
-    if start >= CONSTANT_ROWS {
+    if start >= mirror.len() {
         mtld3d_shared::log_once_warn!(target: LOG_TARGET, "{tag}: start_row {start} out of range");
         return;
     }
-    let end = (start + usize::from(rows)).min(CONSTANT_ROWS);
+    let end = (start + usize::from(rows)).min(mirror.len());
     let need_bytes = (end - start) * core::mem::size_of::<[f32; 4]>();
     let bytes = data.as_slice();
     if bytes.len() < need_bytes {
@@ -1359,8 +1361,8 @@ fn apply_const_range_into(
         );
         return;
     }
-    // SAFETY: `start < CONSTANT_ROWS` per the early-return above; offset
-    // stays inside the same allocated `[[f32; 4]; CONSTANT_ROWS]` array.
+    // SAFETY: `start < mirror.len()` per the early-return above; offset
+    // stays inside the mirror's allocation.
     let dst_row = unsafe { mirror.as_mut_ptr().add(start) };
     // SAFETY: `bytes.len() >= need_bytes` was just bounds-checked.
     // `dst_row` points at `mirror[start]`, covering exactly `need_bytes`
@@ -1799,7 +1801,8 @@ impl FrameEncoder {
             deferred: Box::new(compile::DeferredDraws::new()),
             compile_tickets: TicketSource::new(),
             cleared_targets: ClearHistory::new(),
-            vs_constants_mirror: Box::new([[0.0; 4]; CONSTANT_ROWS]),
+            vs_constants_mirror: vec![[0.0; 4]; usize::from(context.vertex_float_rows)]
+                .into_boxed_slice(),
             ps_constants_mirror: Box::new([[0.0; 4]; CONSTANT_ROWS]),
             vs_constants_populated_rows: 0,
             ps_constants_populated_rows: 0,
@@ -5385,7 +5388,7 @@ impl FrameEncoder {
             data,
             "vs_const_range",
         );
-        let watermark = start_row.saturating_add(rows).min(CONSTANT_ROWS_U16);
+        let watermark = start_row.saturating_add(rows).min(self.vs_constant_rows());
         if watermark > self.vs_constants_populated_rows {
             self.vs_constants_populated_rows = watermark;
         }
@@ -5407,11 +5410,18 @@ impl FrameEncoder {
         self.ps_const_scratch_cache = None;
     }
 
+    /// Rows of the device's vertex float constant file, which the VS mirror holds.
+    fn vs_constant_rows(&self) -> u16 {
+        u16::try_from(self.vs_constants_mirror.len())
+            .expect("creation bounds the file at 8192 rows")
+    }
+
     /// Snapshot `rows` rows from the VS constant mirror into the per-frame scratch arena.
     ///
     /// Returns the previously-cached slice instead if the mirror hasn't
     /// changed and `rows` matches. Returned `ScratchSlice` is what gets
-    /// passed to `Command::set_vertex_bytes_at` from `emit_draw`.
+    /// passed to the constant bind in `emit_draw`. `rows` past the mirror
+    /// stop at its end.
     pub fn vs_const_scratch(&mut self, rows: u16) -> ScratchSlice {
         if rows == 0 {
             return ScratchSlice::EMPTY;
@@ -5421,11 +5431,12 @@ impl FrameEncoder {
         {
             return slice;
         }
-        let byte_len = usize::from(rows) * core::mem::size_of::<[f32; 4]>();
-        // SAFETY: `[f32; 4]` is POD; the borrow is `&[u8]` of `rows * 16`
-        // bytes which lies fully within `vs_constants_mirror`.
+        let bound = usize::from(rows).min(self.vs_constants_mirror.len());
+        let bytes = self.vs_constants_mirror[..bound].as_flattened();
+        // SAFETY: `[f32; 4]` rows are plain floats with no padding, so their
+        // storage reads as `size_of_val(bytes)` initialized bytes.
         let bytes = unsafe {
-            core::slice::from_raw_parts(self.vs_constants_mirror.as_ptr().cast::<u8>(), byte_len)
+            core::slice::from_raw_parts(bytes.as_ptr().cast::<u8>(), core::mem::size_of_val(bytes))
         };
         // SAFETY: the submit payload retains scratch until command replay finishes.
         let slice = unsafe { draw::arena_alloc_bytes(&mut self.scratch, bytes) };

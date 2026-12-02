@@ -252,19 +252,14 @@ fn constant_range(
     start_row: u16,
     payload: &[u8],
 ) -> Result<ConstantRange, WireError> {
-    if !matches!(
-        opcode,
-        EncoderOpcode::SetVsConstRange
-            | EncoderOpcode::SetPsConstRange
-            | EncoderOpcode::SetFfVsConstRange
-    ) {
+    let Some(file_rows) = super::constant_file_rows(opcode) else {
         return Err(WireError::InvalidValue);
-    }
+    };
     let row_bytes = size_of::<[f32; 4]>();
     let rows = payload.len() / row_bytes;
     if !payload.len().is_multiple_of(row_bytes)
-        || rows > crate::draw_data::CONSTANT_ROWS
-        || usize::from(start_row) + rows > crate::draw_data::CONSTANT_ROWS
+        || rows > file_rows
+        || usize::from(start_row) + rows > file_rows
     {
         return Err(WireError::InvalidValue);
     }
