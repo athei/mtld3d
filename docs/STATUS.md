@@ -317,9 +317,9 @@ unless its entry says otherwise.
 - The cursor is an `NSCursor` over the device's view, set while the pointer
   is inside it; outside the view the cursor is the host's. It shows while
   the device's window is the key window: over a window that is not key the
-  host's cursor, the arrow, shows. The hardware
-  cursor is the only one: `cursor.software` is ignored, which the attach
-  logs. `SetCursorPosition` does not move the pointer, which is logged once.
+  host's cursor stays. The hardware cursor is the only one: `cursor.software`
+  is ignored, which the attach logs. `SetCursorPosition` does not move the
+  pointer, which is logged once.
 - A device window that is no `NSView` returns `D3DERR_INVALIDCALL` from
   `CreateDevice`, `Reset` and `CreateAdditionalSwapChain`, with a log line.
 - `GetDC` returns `D3DERR_INVALIDCALL`, with a log line.
