@@ -15,7 +15,8 @@
 //! reaches whoever reads the raw dir. A process that runs out of its budget
 //! has to be sampled before the kill, with the sample kept beside the raw log
 //! and named on its `TIMED OUT` line: the kill leaves no other account of
-//! where the process was. Its `TIMED OUT` line names the wineserver sample
+//! where the process was. The sample is kept there only: `sample` leaves no
+//! copy of it in `/tmp`. Its `TIMED OUT` line names the wineserver sample
 //! too, and that file says why it holds no stacks when no server was looked
 //! for. A pipe a process outside the subtest's group still
 //! holds after the subtest is gone must not park the run: the collection ends
@@ -40,9 +41,10 @@
 
 use std::{
     fs,
+    io::{BufRead as _, BufReader},
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use super::{
@@ -274,18 +276,60 @@ fn a_run_ended_by_a_signal_records_the_number_and_is_a_crash() {
     );
 }
 
+/// Where `sample` keeps a copy of each report when it is not told where to write it.
+const SAMPLE_COPY_DIR: &str = "/tmp";
+
+/// The reports in [`SAMPLE_COPY_DIR`] written since `since` whose first line samples `pid`.
+///
+/// The report opens with `Analysis of sampling <name> (pid <pid>) ...`. The
+/// time bound keeps an older report of a process that had the same pid out of
+/// the answer.
+fn sample_copies_of(pid: u32, since: SystemTime) -> Vec<PathBuf> {
+    let header = format!("(pid {pid})");
+    let Ok(entries) = fs::read_dir(SAMPLE_COPY_DIR) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.to_string_lossy().ends_with(".sample.txt"))
+        .filter(|path| {
+            fs::metadata(path)
+                .and_then(|meta| meta.modified())
+                .is_ok_and(|modified| modified >= since)
+        })
+        .filter(|path| {
+            fs::File::open(path).is_ok_and(|file| {
+                let mut first = String::new();
+                BufReader::new(file).read_line(&mut first).is_ok() && first.contains(&header)
+            })
+        })
+        .collect()
+}
+
 #[test]
 fn a_subtest_past_its_budget_is_sampled_before_the_kill() {
-    let exe = script("budget", "echo 'device.c:10: Test failed: x'\nsleep 30\n");
+    let exe = script(
+        "budget",
+        "echo \"subtest pid $$\"\necho 'device.c:10: Test failed: x'\nsleep 30\n",
+    );
     let launch = Launch {
         timeout: Duration::from_secs(1),
         ..launch_kept(exe)
     };
     let dir = launch.raw_dir.clone().expect("kept");
+    let since = SystemTime::now();
     let run = run_subtest(&launch, LEG, Subtest::Device, None).expect("spawn sh");
     assert!(run.result.crash, "a process killed at its budget is a hang");
 
     let raw = fs::read_to_string(dir.join("i686-arm64-device.log")).expect("raw log kept");
+    let pid: u32 = raw
+        .lines()
+        .find_map(|line| line.strip_prefix("subtest pid "))
+        .expect("the subtest printed its pid")
+        .trim()
+        .parse()
+        .expect("a pid");
     let trailer = raw.trim_end().lines().last().expect("trailer");
     assert!(
         trailer.starts_with("[conformance] subtest TIMED OUT after 1s and was killed")
@@ -296,8 +340,13 @@ fn a_subtest_past_its_budget_is_sampled_before_the_kill() {
     let sample = fs::read_to_string(dir.join("i686-arm64-device.sample.txt"))
         .expect("sample kept beside the raw log");
     assert!(
-        sample.contains("Call graph:"),
+        sample.contains(&format!("(pid {pid})")) && sample.contains("Call graph:"),
         "the sample holds no stacks of the process: {sample}"
+    );
+    let copies = sample_copies_of(pid, since);
+    assert!(
+        copies.is_empty(),
+        "the sampler left a copy of the report outside the raw dir: {copies:?}"
     );
     // This spawn names no wineserver, so the second file says that rather
     // than being absent: a reader must not have to tell a server that was
