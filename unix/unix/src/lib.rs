@@ -16,7 +16,10 @@ mod metal;
 mod shader_prewarm;
 mod shader_programs;
 
-pub use metal::{f64_to_u32_saturating, run_on_main_thread, view_pixels};
+pub use metal::{
+    f64_to_u32_saturating, retain_attached_view, run_on_main_thread, run_on_main_thread_async,
+    view_pixels,
+};
 
 /// `log` target used by every call inside this crate.
 ///
