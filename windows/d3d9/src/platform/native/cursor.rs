@@ -1,28 +1,52 @@
-//! The system half of a device's cursor in the native build, which realizes nothing.
+//! The system half of a device's cursor in the native build: an `NSCursor` over the metal subview.
 //!
-//! The host owns its cursor: no image is built and the pointer does not move.
-//! The D3D9 cursor state stays in the shared `CursorState`.
+//! The D3D9 cursor state stays in the shared `CursorState`. What it realizes
+//! is built here on the API thread, the game's bitmap upscaled and
+//! premultiplied, and shown by the main thread, which claims the device's
+//! metal subview with an `NSCursor` (`cursor/appkit.rs`). The API thread
+//! hands the cursor over through the device's `ViewCursor`
+//! (`cursor/wanted.rs`) and queues a refresh without waiting for it, so
+//! `SetCursorProperties`, `ShowCursor` and `Present` never wait for the main
+//! thread. Only the attach and the detach, which run inside `CreateDevice`, a
+//! retargeting `Reset` and the last `Release`, wait for it, as those calls do
+//! already. The pointer is the host's: `SetCursorPosition` does not move it.
 
 use core::{ffi::c_void, fmt};
+use std::{sync::Arc, time::Instant};
 
 use log::debug;
 use mtld3d_core::cursor::BitmapLayout;
-use mtld3d_shared::{MetalHandle, mtl::ClientSurfaceRequest, mtl_handle::NSViewKind};
+use mtld3d_shared::{
+    MetalHandle,
+    bounded_cache::BoundedCache,
+    mtl::{CURSOR_SPRITE_CACHE_ENTRIES, ClientSurfaceRequest},
+    mtl_handle::NSViewKind,
+};
+use objc2::MainThreadMarker;
+use wanted::{CursorBitmap, ViewCursor, Wanted};
 
 use crate::{
     device::{
         DeviceInner,
-        cursor::{DisplaySinks, LOG_TARGET},
+        cursor::{DisplaySinks, LOG_TARGET, elapsed_us, tight_copy},
     },
     platform::cursor::SystemCursorOps,
 };
 
-/// A cursor image; the native build builds none.
-pub struct CursorImage;
+#[path = "cursor/appkit.rs"]
+mod appkit;
+#[path = "cursor/wanted.rs"]
+mod wanted;
+
+/// A cursor image: the bitmap shown, or `None` for the hidden cursor.
+///
+/// Formats with `{:p}` as the bitmap's address; null for the hidden cursor.
+pub struct CursorImage(Option<Arc<CursorBitmap>>);
 
 impl fmt::Pointer for CursorImage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Pointer::fmt(&core::ptr::null::<c_void>(), f)
+        let bitmap = self.0.as_ref().map_or(core::ptr::null(), Arc::as_ptr);
+        fmt::Pointer::fmt(&bitmap, f)
     }
 }
 
@@ -31,18 +55,29 @@ pub const fn current_thread_id() -> u32 {
     0
 }
 
-/// The view a device's cursor state follows.
+/// The view a device's cursor state follows, and the cursor it asks that view to show.
 pub struct SystemCursor {
     view: *mut c_void,
+    /// The request the main thread reads; shared with every refresh queued for it.
+    shared: Arc<ViewCursor>,
+    /// The bitmap `SetCursorProperties` made current, shown while the cursor is.
+    current: Option<Arc<CursorBitmap>>,
+    /// The bitmaps built from the game's cursors, by content hash, scale folded in.
+    cache: BoundedCache<u64, Arc<CursorBitmap>>,
 }
 
 impl SystemCursor {
-    /// No overlay window: the host draws its own cursor.
+    /// No overlay window: the cursor is an `NSCursor`.
     pub const HAS_OVERLAY: bool = false;
 
-    /// The system cursor of a device on `view`.
-    pub const fn new(view: *mut c_void) -> Self {
-        Self { view }
+    /// The system cursor of a device on `view`, with no image yet.
+    pub fn new(view: *mut c_void) -> Self {
+        Self {
+            view,
+            shared: Arc::new(ViewCursor::new()),
+            current: None,
+            cache: BoundedCache::new(CURSOR_SPRITE_CACHE_ENTRIES),
+        }
     }
 
     /// The view the device presents into.
@@ -75,6 +110,43 @@ impl SystemCursor {
     pub fn drop_pending_resize(sinks: &DisplaySinks) {
         super::view::drop_resize(sinks.client_surface_request());
     }
+
+    /// The cached bitmap of `hash`, or one built from the tight `pixels`; `None` when it overflows.
+    fn bitmap(
+        &mut self,
+        hash: u64,
+        layout: &BitmapLayout,
+        pixels: &[u8],
+        scale: u32,
+    ) -> Option<(Arc<CursorBitmap>, &'static str)> {
+        if let Some(bitmap) = self.cache.get(&hash) {
+            return Some((Arc::clone(bitmap), "cache-hit"));
+        }
+        let Some(bitmap) = CursorBitmap::build(hash, layout, pixels, scale) else {
+            log::warn!(
+                target: LOG_TARGET,
+                "cursor: a {}x{} bitmap overflows at {scale}x (hash={hash:#018x})",
+                layout.width,
+                layout.height,
+            );
+            return None;
+        };
+        let bitmap = Arc::new(bitmap);
+        self.cache.insert(hash, Arc::clone(&bitmap));
+        Some((bitmap, "built-fresh"))
+    }
+
+    /// Ask the view for `wanted`, queueing the main-thread refresh it needs without waiting for it.
+    fn want(&self, wanted: Wanted) {
+        if !self.shared.want(wanted) {
+            return;
+        }
+        let shared = Arc::clone(&self.shared);
+        mtld3d_unix::run_on_main_thread_async(move || {
+            let mtm = MainThreadMarker::new().expect("the cursor refresh runs on the main thread");
+            appkit::refresh(&shared, mtm);
+        });
+    }
 }
 
 impl SystemCursorOps for SystemCursor {
@@ -83,62 +155,98 @@ impl SystemCursorOps for SystemCursor {
         None
     }
 
-    /// No blank cursor is needed; software mode is off without an overlay.
+    /// The hidden cursor; software mode is off without an overlay.
     fn blank(&mut self) -> Option<CursorImage> {
-        Some(CursorImage)
+        Some(CursorImage(None))
     }
 
-    /// Accept a bitmap whose scaled size fits; its pixels are not read.
+    /// Pick the bitmap for the game's cursor at `scale`, and its log outcome.
+    ///
+    /// `unchanged` keeps the current bitmap; otherwise the one cached under
+    /// `hash` is reused or a new one built from a copy of the locked rows.
     ///
     /// # Safety
     ///
-    /// None: the pointer is not read. The signature is the platform interface's.
+    /// `src` points at `layout.height` rows `pitch` bytes apart, each holding
+    /// `layout.width` 4-byte pixels, readable for the duration of the call.
     unsafe fn select(
         &mut self,
-        _hash: u64,
-        _unchanged: bool,
+        hash: u64,
+        unchanged: bool,
         layout: &BitmapLayout,
-        _src: *const u8,
-        _pitch: usize,
+        src: *const u8,
+        pitch: usize,
         scale: u32,
     ) -> Option<(CursorImage, &'static str)> {
-        layout.scaled(scale).map(|_| (CursorImage, "state-only"))
+        if unchanged && let Some(current) = &self.current {
+            return Some((CursorImage(Some(Arc::clone(current))), "unchanged"));
+        }
+        if let Some(bitmap) = self.cache.get(&hash) {
+            return Some((CursorImage(Some(Arc::clone(bitmap))), "cache-hit"));
+        }
+        // SAFETY: the caller's contract on `src`, `pitch` and `layout` is the
+        // one `tight_copy` states.
+        let pixels = unsafe { tight_copy(layout.width, layout.height, pitch, src) };
+        let (bitmap, outcome) = self.bitmap(hash, layout, &pixels, scale)?;
+        Some((CursorImage(Some(bitmap)), outcome))
     }
 
-    /// Nothing to rebuild.
+    /// Rebuild the current cursor from its tight `pixels` at `scale`, shown while `visible`.
     fn rebuild(
         &mut self,
-        _hash: u64,
-        _layout: &BitmapLayout,
-        _pixels: &[u8],
-        _scale: u32,
-        _visible: bool,
+        hash: u64,
+        layout: &BitmapLayout,
+        pixels: &[u8],
+        scale: u32,
+        visible: bool,
     ) -> bool {
+        let Some((bitmap, _)) = self.bitmap(hash, layout, pixels, scale) else {
+            return false;
+        };
+        self.current = Some(Arc::clone(&bitmap));
+        if visible {
+            self.want(Wanted::Image(bitmap));
+        }
         true
     }
 
-    /// No image to keep.
-    fn set_image(&mut self, _image: &CursorImage) {}
-
-    /// No image to hand out.
-    fn image(&self, _shown: bool) -> CursorImage {
-        CursorImage
+    /// Make `image` the current one, without showing it.
+    fn set_image(&mut self, image: &CursorImage) {
+        self.current = image.0.as_ref().map(Arc::clone);
     }
 
-    /// Nothing is realized, in no time.
-    fn apply(&mut self, _image: &CursorImage) -> u64 {
-        0
+    /// The current image when `shown`, the hidden cursor otherwise.
+    fn image(&self, shown: bool) -> CursorImage {
+        CursorImage(if shown {
+            self.current.as_ref().map(Arc::clone)
+        } else {
+            None
+        })
     }
 
-    /// Nothing to kick.
+    /// Ask the view for `image`, returning the microseconds the request took.
+    ///
+    /// The main thread shows it at its next turn; nothing here waits for it.
+    fn apply(&mut self, image: &CursorImage) -> u64 {
+        let started = Instant::now();
+        self.want(
+            image
+                .0
+                .as_ref()
+                .map_or(Wanted::Blank, |bitmap| Wanted::Image(Arc::clone(bitmap))),
+        );
+        elapsed_us(started)
+    }
+
+    /// Nothing to kick: the cursor is not resolved through a handle.
     fn kick() {}
 
-    /// No cursor to re-assert.
+    /// No cursor to re-assert: the tracking area follows the view's size.
     fn note_resize(&mut self, _reassert: bool) {}
 
-    /// No image cache.
+    /// The number of bitmaps the cache holds.
     fn cache_len(&self) -> usize {
-        0
+        self.cache.len()
     }
 
     /// No hitch probe.
@@ -147,23 +255,45 @@ impl SystemCursorOps for SystemCursor {
     /// No hitch probe.
     fn note_present(&mut self) {}
 
-    /// No window procedure: the back buffer follows the view at present.
-    fn attach(&self, _dev_ptr: *mut DeviceInner, _scale: u32) {
-        mtld3d_shared::log_once_info!(
-            target: LOG_TARGET,
-            "view {:p}: no window procedure in the native build; the back buffer follows the \
-             view's size at present",
-            self.view,
-        );
+    /// Have the main thread follow the metal `view` the attach made, showing what was asked.
+    ///
+    /// A device with no metal view keeps the host's cursor. No window
+    /// procedure is installed: the back buffer follows the view's size at
+    /// present.
+    fn attach(&self, _dev_ptr: *mut DeviceInner, _scale: u32, view: MetalHandle<NSViewKind>) {
+        if view.is_null() {
+            mtld3d_shared::log_once_info!(
+                target: LOG_TARGET,
+                "view {:p}: no metal view, so the device's cursor is not shown",
+                self.view,
+            );
+            return;
+        }
+        let shared = &self.shared;
+        mtld3d_unix::run_on_main_thread(|| {
+            let mtm = MainThreadMarker::new().expect("the cursor attaches on the main thread");
+            appkit::attach(shared, view, mtm);
+        });
+        debug!(target: LOG_TARGET, "view {:p}: the device's cursor follows metal view {view:?}", self.view);
     }
 
-    /// No window procedure to restore.
+    /// Take the cursor off the view; the arrow replaces it when it is current.
     fn detach(&self, _dev_ptr: *mut DeviceInner) {
+        if self.shared.attached() {
+            let shared = &self.shared;
+            mtld3d_unix::run_on_main_thread(|| {
+                let mtm = MainThreadMarker::new().expect("the cursor detaches on the main thread");
+                appkit::detach(shared, mtm);
+            });
+        }
         debug!(target: LOG_TARGET, "view {:p}: the device leaves it", self.view);
     }
 
-    /// No image was built.
-    fn destroy_images(&mut self, _keep_hidden: bool) {}
+    /// Forget every bitmap; the main-thread side went with the detach.
+    fn destroy_images(&mut self, _keep_hidden: bool) {
+        self.current = None;
+        self.cache.clear();
+    }
 
     /// The pointer is the host's; the position is not applied.
     fn set_position(&mut self, x: i32, y: i32) {

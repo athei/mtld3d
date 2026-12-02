@@ -358,7 +358,8 @@ impl CursorState {
             return;
         };
         let accepted = reconcile_upload(self.uploaded.contains(&hash), |with_pixels| {
-            let sprite = with_pixels.then(|| upscale_sprite(source, self.scale));
+            let sprite =
+                with_pixels.then(|| upscale_sprite(&source.layout(), &source.pixels, self.scale));
             send_overlay_state(self.view_handle, hash, flags, sprite.as_ref())
         });
         if accepted {
@@ -515,7 +516,7 @@ impl CursorState {
 
     /// Route this window's messages to `dev_ptr`; see [`SystemCursor::attach`].
     pub fn install_subclass(&self, dev_ptr: *mut DeviceInner) {
-        self.system.attach(dev_ptr, self.scale);
+        self.system.attach(dev_ptr, self.scale, self.view_handle);
     }
 
     /// Stop routing this window's messages to `dev_ptr`; see [`SystemCursor::detach`].
@@ -645,12 +646,15 @@ impl CursorState {
         // guest. Only on a new bitmap, so a game re-setting the same cursor every
         // frame pays nothing.
         if hash != prev_hash {
+            // SAFETY: the caller's contract on `src`, `pitch` and `layout` is
+            // the one `tight_copy` states.
+            let pixels = unsafe { tight_copy(width, height, pitch, src) };
             self.source = Some(CursorSource {
                 width,
                 height,
                 x_hotspot,
                 y_hotspot,
-                pixels: tight_copy(width, height, pitch, src),
+                pixels,
             });
         }
         Some(SelectedBitmap {
@@ -855,6 +859,109 @@ pub fn scale_cursor_pixels(
             }
             (sw, sh, dst, "nx-nearest")
         }
+    }
+}
+
+/// Copy a locked BGRA cursor surface into a tight `width * 4`-pitch buffer.
+///
+/// # Safety
+///
+/// `src` covers `height` rows of at least `width * 4` readable bytes,
+/// `pitch` apart, which is what `D3DLOCKED_RECT` describes for the locked
+/// region, readable for the duration of the call.
+pub unsafe fn tight_copy(width: u32, height: u32, pitch: usize, src: *const u8) -> Vec<u8> {
+    let row_bytes = width as usize * 4;
+    let mut out = vec![0u8; row_bytes * height as usize];
+    for y in 0..height as usize {
+        // SAFETY: caller-validated `src + y*pitch` stays within the bitmap.
+        let row_ptr = unsafe { src.add(y * pitch) };
+        // SAFETY: `row_ptr..row_ptr + row_bytes` lies in the same allocation.
+        let row = unsafe { core::slice::from_raw_parts(row_ptr, row_bytes) };
+        out[y * row_bytes..(y + 1) * row_bytes].copy_from_slice(row);
+    }
+    out
+}
+
+/// A cursor bitmap upscaled for the display: the overlay window's sprite, or a native cursor's.
+///
+/// Tight BGRA rows at `scale` pixels per point, hotspot in those pixels.
+pub struct SpriteUpload {
+    width: u32,
+    height: u32,
+    x_hotspot: u32,
+    y_hotspot: u32,
+    scale: u32,
+    pixels: Vec<u8>,
+}
+
+impl SpriteUpload {
+    /// The upscaled width in pixels.
+    pub const fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// The upscaled height in pixels.
+    pub const fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// The hotspot's column in the upscaled pixels.
+    pub const fn x_hotspot(&self) -> u32 {
+        self.x_hotspot
+    }
+
+    /// The hotspot's row in the upscaled pixels.
+    pub const fn y_hotspot(&self) -> u32 {
+        self.y_hotspot
+    }
+
+    /// The factor the bitmap was upscaled by.
+    pub const fn scale(&self) -> u32 {
+        self.scale
+    }
+
+    /// The tight BGRA rows.
+    pub fn pixels(&self) -> &[u8] {
+        &self.pixels
+    }
+}
+
+/// Upscale the game's tight BGRA bitmap the way `build_hcursor` does for the HCURSOR.
+///
+/// Same dispatch (`scale_cursor_pixels`), same hotspot rule, so the software
+/// cursor is the hardware cursor's sprite drawn by a different compositor.
+/// `layout` has passed `BitmapLayout::scaled` at `scale`.
+pub fn upscale_sprite(layout: &BitmapLayout, pixels: &[u8], scale: u32) -> SpriteUpload {
+    let scale = scale.clamp(1, 8);
+    let scaled = layout.scaled(scale).expect("validated cursor scale");
+    let src_pixels = u8_to_u32_vec(pixels);
+    // Same rule as the hardware path: a bitmap with no alpha anywhere is an
+    // opaque cursor (there its AND mask keeps every pixel); the overlay
+    // blends premultiplied, so those pixels get an opaque alpha instead.
+    let any_alpha = src_pixels.iter().any(|&px| (px >> 24) != 0);
+    let (sw, sh, mut pixels, path) = scale_cursor_pixels(
+        scale as usize,
+        layout.width as usize,
+        layout.height as usize,
+        src_pixels,
+    );
+    if !any_alpha {
+        for px in &mut pixels {
+            *px |= 0xFF00_0000;
+        }
+    }
+    trace!(
+        target: LOG_TARGET,
+        "upscale_sprite: {}x{} → {sw}x{sh} path={path} any_alpha={any_alpha}",
+        layout.width, layout.height,
+    );
+    SpriteUpload {
+        width: u32::try_from(sw).expect("upscaled cursor width fits u32"),
+        height: u32::try_from(sh).expect("upscaled cursor height fits u32"),
+        x_hotspot: scaled.x_hotspot,
+        y_hotspot: scaled.y_hotspot,
+        scale,
+        pixels: u32_to_u8_vec(&pixels),
     }
 }
 
@@ -1095,77 +1202,6 @@ fn hash_cursor(
     }
 }
 
-/// Copy a locked BGRA cursor surface into a tight `width * 4`-pitch buffer.
-///
-/// The caller validates that `src` covers `height` rows of at least
-/// `width * 4` readable bytes, `pitch` apart, which is what
-/// `D3DLOCKED_RECT` describes for the locked region.
-fn tight_copy(width: u32, height: u32, pitch: usize, src: *const u8) -> Vec<u8> {
-    let row_bytes = width as usize * 4;
-    let mut out = vec![0u8; row_bytes * height as usize];
-    for y in 0..height as usize {
-        // SAFETY: caller-validated `src + y*pitch` stays within the bitmap.
-        let row_ptr = unsafe { src.add(y * pitch) };
-        // SAFETY: `row_ptr..row_ptr + row_bytes` lies in the same allocation.
-        let row = unsafe { core::slice::from_raw_parts(row_ptr, row_bytes) };
-        out[y * row_bytes..(y + 1) * row_bytes].copy_from_slice(row);
-    }
-    out
-}
-
-/// A cursor bitmap in the shape the overlay window consumes.
-///
-/// Tight BGRA rows at `scale` pixels per point, hotspot in those pixels.
-struct SpriteUpload {
-    width: u32,
-    height: u32,
-    x_hotspot: u32,
-    y_hotspot: u32,
-    scale: u32,
-    pixels: Vec<u8>,
-}
-
-/// Upscale the game's bitmap for the overlay the way `build_hcursor` does for the HCURSOR.
-///
-/// Same dispatch (`scale_cursor_pixels`), same hotspot rule, so the software
-/// cursor is the hardware cursor's sprite drawn by a different compositor.
-fn upscale_sprite(source: &CursorSource, scale: u32) -> SpriteUpload {
-    let scale = scale.clamp(1, 8);
-    let scaled = source
-        .layout()
-        .scaled(scale)
-        .expect("validated cursor scale");
-    let src_pixels = u8_to_u32_vec(&source.pixels);
-    // Same rule as the hardware path: a bitmap with no alpha anywhere is an
-    // opaque cursor (there its AND mask keeps every pixel); the overlay
-    // blends premultiplied, so those pixels get an opaque alpha instead.
-    let any_alpha = src_pixels.iter().any(|&px| (px >> 24) != 0);
-    let (sw, sh, mut pixels, path) = scale_cursor_pixels(
-        scale as usize,
-        source.width as usize,
-        source.height as usize,
-        src_pixels,
-    );
-    if !any_alpha {
-        for px in &mut pixels {
-            *px |= 0xFF00_0000;
-        }
-    }
-    trace!(
-        target: LOG_TARGET,
-        "upscale_sprite: {}x{} → {sw}x{sh} path={path} any_alpha={any_alpha}",
-        source.width, source.height,
-    );
-    SpriteUpload {
-        width: u32::try_from(sw).expect("upscaled cursor width fits u32"),
-        height: u32::try_from(sh).expect("upscaled cursor height fits u32"),
-        x_hotspot: scaled.x_hotspot,
-        y_hotspot: scaled.y_hotspot,
-        scale,
-        pixels: u32_to_u8_vec(&pixels),
-    }
-}
-
 /// One `SetCursorOverlay` call: the wanted sprite and visibility, pixels attached or not.
 ///
 /// Returns whether the unix side accepted it. The pixel buffer only has to
@@ -1203,14 +1239,14 @@ fn send_overlay_state(
         view_handle,
     };
     if let Some(s) = sprite {
-        params.pixels_ptr = s.pixels.as_ptr() as u64;
+        params.pixels_ptr = s.pixels().as_ptr() as u64;
         params.pixels_len =
-            u32::try_from(s.pixels.len()).expect("a cursor sprite is far below 4 GiB");
-        params.width = s.width;
-        params.height = s.height;
-        params.x_hotspot = s.x_hotspot;
-        params.y_hotspot = s.y_hotspot;
-        params.scale = s.scale;
+            u32::try_from(s.pixels().len()).expect("a cursor sprite is far below 4 GiB");
+        params.width = s.width();
+        params.height = s.height();
+        params.x_hotspot = s.x_hotspot();
+        params.y_hotspot = s.y_hotspot();
+        params.scale = s.scale();
     }
     let status = unix_call(&mut params);
     let us = elapsed_us(started);
