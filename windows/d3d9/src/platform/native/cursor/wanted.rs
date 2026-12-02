@@ -148,10 +148,13 @@ impl ViewCursor {
 
 /// A value of the main thread, held by its address so that a `Send` holder can carry it.
 ///
-/// It is made and taken apart only with the main thread's marker, so the
-/// value is only touched on the main thread although its holder may move
-/// between threads. One dropped without [`Self::take`] leaks its value, since
-/// the thread dropping it may not be the main thread.
+/// `Parked<T>` is `Send` and `Sync` for every `T`: it holds a `usize` and a
+/// `PhantomData<fn() -> T>`, both of which are. That is sound because the
+/// value is never reached off the main thread: [`Self::new`] takes the main
+/// thread's marker, so the value is made there, and every access to it,
+/// [`Self::get_mut`] and [`Self::take`], takes the marker too. A shared
+/// `&Parked` reaches nothing. One dropped without [`Self::take`] leaks its
+/// value rather than drop it on a thread that may not be the main thread.
 pub struct Parked<T> {
     /// The address of the value's box.
     address: usize,

@@ -823,10 +823,9 @@ pub fn retain_attached_view(
 /// runs on the submit thread's cadence, and a Reset's re-pacing runs on the
 /// encoder thread. The native `d3d9` takes it to show the cursor that
 /// `SetCursorProperties`, `ShowCursor` and a backing-scale change seen at
-/// `Present` ask for, and to drop a detached view's cursors. The closure is
-/// boxed and handed to libdispatch, which runs it once on the main queue and
-/// frees it, in an autorelease pool of its own for the reason the synchronous
-/// twin gives.
+/// `Present` ask for. The closure is boxed and handed to libdispatch, which
+/// runs it once on the main queue and frees it, in an autorelease pool of its
+/// own for the reason the synchronous twin gives.
 ///
 /// This is also the only hop a thread may take while another thread can be
 /// waiting on it. winemac's main thread waits on Wine threads in a private

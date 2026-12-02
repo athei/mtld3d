@@ -32,8 +32,9 @@ use mtld3d_types::{
     IDirect3DSurface9Vtbl, IUNKNOWN_RELEASE_SLOT,
 };
 use objc2::{
-    MainThreadMarker, MainThreadOnly, Message, define_class, extern_class, extern_methods,
-    rc::Retained,
+    AnyThread, MainThreadMarker, MainThreadOnly, Message, define_class, extern_class,
+    extern_methods,
+    rc::{Retained, autoreleasepool},
     runtime::{AnyObject, NSObject},
 };
 use objc2_app_kit::{
@@ -919,6 +920,7 @@ fn run_checks(
     other.removeFromSuperview();
     render_checks(run, &device, SECOND_RESET_SIZE);
 
+    tracking_area_owner_check(run);
     cursor_and_dc_checks(run, device, view);
 
     let mut again = present_params(view_addr, (0, 0), 1);
@@ -1411,6 +1413,43 @@ fn centre_pixel(cursor: &NSCursor) -> Option<[u8; 4]> {
     // SAFETY: `at` names the pixel's four bytes, which `bitmap` keeps alive.
     unsafe { core::ptr::copy_nonoverlapping(at, pixel.as_mut_ptr(), 4) };
     Some(pixel)
+}
+
+/// A tracking area holds its owner weakly: once the owner's last reference goes, it reads `None`.
+///
+/// The layer drops a departing device's cursors at once and relies on this,
+/// so that a `cursorUpdate:` still pending for a removed area reaches no one.
+fn tracking_area_owner_check(run: &mut Run) {
+    let (area, before) = autoreleasepool(|_| {
+        let owner = NSObject::new();
+        let owner_ref: &AnyObject = &owner;
+        let rect = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(0.0, 0.0));
+        // SAFETY: the area is never added to a view, so it sends its owner
+        // nothing; there is no user info.
+        let area = unsafe {
+            NSTrackingArea::initWithRect_options_owner_userInfo(
+                NSTrackingArea::alloc(),
+                rect,
+                NSTrackingAreaOptions::CursorUpdate | NSTrackingAreaOptions::ActiveInActiveApp,
+                Some(owner_ref),
+                None,
+            )
+        };
+        let before = area
+            .owner()
+            .is_some_and(|read| core::ptr::eq(Retained::as_ptr(&read), owner_ref));
+        drop(owner);
+        (area, before)
+    });
+    let after = area.owner();
+    run.check(
+        "a tracking area's owner reads None once its last reference is gone",
+        before && after.is_none(),
+        &format!(
+            "owner read back before the drop {before}, after {:?}",
+            after.as_ref().map(Retained::as_ptr)
+        ),
+    );
 }
 
 /// A retargeting `Reset` while the cursor is shown moves its area to the new view's subview.
