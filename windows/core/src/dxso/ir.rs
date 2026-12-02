@@ -2,6 +2,8 @@
 //!
 //! Covers the subset of Shader Model 2.0 we actually need.
 
+use std::fmt;
+
 pub use mtld3d_shared::shader_create::DeclUsage;
 
 use super::opcode::Opcode;
@@ -392,9 +394,9 @@ impl DxsoProgram {
         src_max.into_iter().chain(def_max).max()
     }
 
-    /// Whether the shader addresses a constant register past its shader model's register file.
+    /// The constant register the shader addresses past its shader model's register file, if any.
     ///
-    /// `Create{Vertex,Pixel}Shader` must reject it with
+    /// `Create{Vertex,Pixel}Shader` must reject such a shader with
     /// `D3DERR_INVALIDCALL`. Float files: 256 for any vertex shader (the
     /// hardware-vertex-processing `MaxVertexShaderConst`) and 8 / 32 / 224
     /// for pixel shader model 1 / 2 / 3. Integer (`iN`) and boolean (`bN`)
@@ -402,9 +404,10 @@ impl DxsoProgram {
     /// onward (`ps_2_x` is version 2.1, the model the static flow control in
     /// `PS20Caps` serves), so any integer or boolean register in an earlier
     /// model (notably a `ps_2_0` using `defi` / `defb`) is itself out of
-    /// range.
+    /// range. When several files overflow, the float file is reported first,
+    /// then the integer file, then the boolean file.
     #[must_use]
-    pub fn violates_constant_register_limits(&self) -> bool {
+    pub fn constant_register_violation(&self) -> Option<ConstRegisterViolation> {
         let is_vertex = self.shader_type == ShaderType::Vertex;
         let float_limit: u16 = if is_vertex {
             256
@@ -426,10 +429,31 @@ impl DxsoProgram {
             .into_iter()
             .chain(self.def_constants.iter().map(|d| d.reg.index))
             .max();
-        let over = |max: Option<u16>, limit: u16| max.is_some_and(|m| m >= limit);
-        over(float_max, float_limit)
-            || over(self.max_const_index(RegKind::ConstInt), int_bool_limit)
-            || over(self.max_const_index(RegKind::ConstBool), int_bool_limit)
+        [
+            (ConstFile::Float, float_max, float_limit),
+            (
+                ConstFile::Int,
+                self.max_const_index(RegKind::ConstInt),
+                int_bool_limit,
+            ),
+            (
+                ConstFile::Bool,
+                self.max_const_index(RegKind::ConstBool),
+                int_bool_limit,
+            ),
+        ]
+        .into_iter()
+        .find_map(|(file, max, limit)| {
+            let max_index = max.filter(|&m| m >= limit)?;
+            Some(ConstRegisterViolation {
+                file,
+                max_index,
+                limit,
+                shader_type: self.shader_type,
+                major: self.major,
+                minor: self.minor,
+            })
+        })
     }
 
     /// Every instruction the emitter walks: the main body first, then each subroutine body.
@@ -590,4 +614,62 @@ pub enum DxsoError {
     UnsupportedRelativeAddressing,
     /// Declaration usage byte doesn't map to any known D3DDECLUSAGE.
     UnknownDeclUsage(u8),
+}
+
+/// One constant register file of a shader model.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ConstFile {
+    /// Float constants, `cN`.
+    Float,
+    /// Integer constants, `iN`.
+    Int,
+    /// Boolean constants, `bN`.
+    Bool,
+}
+
+impl ConstFile {
+    /// The register-name prefix of the file in shader assembly.
+    #[must_use]
+    pub const fn prefix(&self) -> char {
+        match self {
+            Self::Float => 'c',
+            Self::Int => 'i',
+            Self::Bool => 'b',
+        }
+    }
+}
+
+/// A constant register a shader addresses past its shader model's register file.
+///
+/// Displays as `vs_3_0 uses c256, limit 256`: the shader version, the highest
+/// index the shader uses in the file, and the number of registers the model
+/// gives that file.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ConstRegisterViolation {
+    pub file: ConstFile,
+    /// Highest index the shader uses in `file`.
+    pub max_index: u16,
+    /// Registers the shader model gives `file`; every index at or past it is out of range.
+    pub limit: u16,
+    pub shader_type: ShaderType,
+    pub major: u8,
+    pub minor: u8,
+}
+
+impl fmt::Display for ConstRegisterViolation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let stage = match self.shader_type {
+            ShaderType::Vertex => "vs",
+            ShaderType::Pixel => "ps",
+        };
+        write!(
+            f,
+            "{stage}_{}_{} uses {}{}, limit {}",
+            self.major,
+            self.minor,
+            self.file.prefix(),
+            self.max_index,
+            self.limit
+        )
+    }
 }

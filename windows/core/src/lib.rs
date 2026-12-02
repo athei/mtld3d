@@ -103,6 +103,7 @@ pub mod upload_recovery;
 pub mod upload_redirty;
 pub mod upload_snapshot;
 pub mod validate_device;
+pub mod vertex_processing;
 pub mod visibility;
 pub mod vs_draw;
 pub mod watch_handoff;

@@ -6,7 +6,10 @@
 use mtld3d_shared::shader_create::{ShaderInputSemantic, ShaderStage, ShaderUsage};
 
 use crate::{
-    dxso::{Declaration, DxsoError, DxsoProgram, LinkInputs, RegKind, ShaderType, parse},
+    dxso::{
+        ConstRegisterViolation, Declaration, DxsoError, DxsoProgram, LinkInputs, RegKind,
+        ShaderType, parse,
+    },
     ids::ProgramId,
 };
 
@@ -26,7 +29,11 @@ pub enum ShaderCreateError {
     Parse(DxsoError),
     WrongStage,
     InvalidPixelInput,
-    ConstantRegisterLimit,
+    /// A constant register past the shader model's file, in the program `id` names.
+    ConstantRegisterLimit {
+        id: ProgramId,
+        violation: ConstRegisterViolation,
+    },
 }
 
 /// Parse once, validate the requested stage, and extract synchronous API metadata.
@@ -54,8 +61,11 @@ pub fn parse_shader(
     if expected == ShaderType::Pixel && program.has_invalid_pixel_input_decl() {
         return Err(ShaderCreateError::InvalidPixelInput);
     }
-    if program.violates_constant_register_limits() {
-        return Err(ShaderCreateError::ConstantRegisterLimit);
+    if let Some(violation) = program.constant_register_violation() {
+        return Err(ShaderCreateError::ConstantRegisterLimit {
+            id: ProgramId::from_tokens(tokens),
+            violation,
+        });
     }
     let max_const_used = program.max_const_reg().map_or(0, |m| u32::from(m) + 1);
     let mut usage = ShaderUsage::empty();

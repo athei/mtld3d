@@ -177,9 +177,10 @@ struct PendingPrograms {
 }
 
 fn report_creation_error(stage: &ShaderStage, error: &ShaderCreateError) {
-    let operation = match stage {
-        ShaderStage::Vertex => "CreateVertexShader",
-        ShaderStage::Pixel => "CreatePixelShader",
+    // `prefix` is the file-name prefix `debug.bytecodeDumpDir` gives the stage's programs.
+    let (operation, prefix) = match stage {
+        ShaderStage::Vertex => ("CreateVertexShader", "vs"),
+        ShaderStage::Pixel => ("CreatePixelShader", "ps"),
     };
     match error {
         ShaderCreateError::Parse(error) => {
@@ -191,8 +192,8 @@ fn report_creation_error(stage: &ShaderStage, error: &ShaderCreateError) {
         ShaderCreateError::InvalidPixelInput => {
             log::warn!(target: LOG_TARGET, "reject {operation}: POSITION0 on a pixel-shader input register -> INVALIDCALL");
         }
-        ShaderCreateError::ConstantRegisterLimit => {
-            log::warn!(target: LOG_TARGET, "reject {operation}: constant register out of range -> INVALIDCALL");
+        ShaderCreateError::ConstantRegisterLimit { id, violation } => {
+            log::warn!(target: LOG_TARGET, "reject {operation}: {violation} ({prefix}_{id:x}.dxso) -> INVALIDCALL");
         }
     }
 }
