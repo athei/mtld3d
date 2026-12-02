@@ -6,6 +6,8 @@
 
 use mtld3d_types::D3DFMT_A8R8G8B8;
 
+pub mod refresh;
+
 /// `SIZE_RESTORED`: the `WM_SIZE` `wParam` of a window resized, neither minimised nor maximised.
 pub const SIZE_RESTORED: usize = 0;
 /// `SIZE_MINIMIZED`: the `WM_SIZE` `wParam` of a window that was minimised.
