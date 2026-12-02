@@ -799,8 +799,7 @@ pub fn run_on_main_thread<F: FnOnce() + Send>(f: F) {
 /// The metal view `view_handle` names, retained while its attachment record is live.
 ///
 /// `None` for a view no live record names. The marker is the proof the
-/// caller is on the main thread, where it goes on to use the view
-/// ([`attachment::retain_view`]).
+/// caller is on the main thread, where it goes on to use the view.
 ///
 /// # Panics
 ///
@@ -818,7 +817,7 @@ pub fn retain_attached_view(
 
 /// Run a closure on `AppKit`'s main thread without waiting for it.
 ///
-/// The asynchronous twin of [`run_on_main_thread_sync`], for callers that must
+/// The asynchronous twin of [`run_on_main_thread`], for callers that must
 /// not put the main run loop in their critical path: the thunk that carries the
 /// software cursor's state runs on the API thread, the display reconciliation
 /// runs on the submit thread's cadence, and a Reset's re-pacing runs on the
