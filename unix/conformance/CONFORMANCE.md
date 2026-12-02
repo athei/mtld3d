@@ -693,6 +693,23 @@ record. A knob, where one makes sense, is named with its default.
   the queue removes. No conformance site observes it; `docs/ARCHITECTURE.md`
   ("A readback into system memory rides the frame") has the mechanism. No
   knob.
+- **`GetFrontBufferData` reads the back buffer, not a front buffer.** The
+  device keeps one back-buffer texture, which the presenter reads into the
+  drawable, and no copy of the presented image: once the next frame writes
+  the back buffer (its first pass under `D3DSWAPEFFECT_DISCARD` opens
+  `DontCare`), that image exists nowhere the layer can read. The front-buffer
+  read is queued at the call's place in the frame, so a call after `Present`
+  and before the next frame first writes the back buffer returns the
+  presented image, and a call after that write returns the frame being
+  drawn. D3D9 returns the presented image in both cases. Keeping it would
+  cost a copy of the back buffer on every `Present` (by memory bandwidth,
+  about 0.25 ms of GPU time at 1080p on an M1) and a texture of its size,
+  for every game, where no title is known to read the front buffer after
+  drawing into the next frame. DXVK's default reads the back buffer the same
+  way for the copy swap effect and a windowed discard one; an opt-in copy is
+  issue #1294. No conformance site observes it; the end-to-end
+  `render_target` tests pin the read before the next frame's first write.
+  No knob.
 
 ## Range-fog coverage
 

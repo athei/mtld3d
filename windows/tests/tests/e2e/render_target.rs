@@ -8763,3 +8763,24 @@ fn an_update_texture_of_another_device_is_refused() {
         "both of this device"
     );
 }
+
+/// A front-buffer read before the next frame writes the back buffer returns the presented frame.
+///
+/// The read is queued at its place in the frame, after the `Present` and before
+/// the clear that follows it, so the lock after that clear reads the presented
+/// green. A read after the next frame's first write of the back buffer returns
+/// that frame's contents instead, a divergence `docs/STATUS.md` keeps.
+#[test]
+fn a_front_buffer_read_before_the_next_frame_draws_returns_the_presented_frame() {
+    let h = Harness::new();
+    let front = back_buffer_sysmem(&h);
+    assert_eq!(h.clear_target(GREEN), 0, "clear green");
+    assert_eq!(h.present(), 0, "present green");
+    assert_eq!(h.get_front_buffer_data_hr(&front), 0, "GetFrontBufferData");
+    assert_eq!(h.clear_target(RED), 0, "the next frame clears red");
+    assert_eq!(
+        sysmem_pixel(&front, 8, 8) & 0x00FF_FFFF,
+        GREEN & 0x00FF_FFFF,
+        "the read returns the presented frame, not the one being drawn"
+    );
+}

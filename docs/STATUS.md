@@ -491,3 +491,9 @@ is in [`CONFORMANCE.md`](../unix/conformance/CONFORMANCE.md#kept-divergences).
   refused resolve or geometry, or a failed submission), and the destination
   keeps what it held, where a synchronous copy would answer
   `D3DERR_INVALIDCALL`. No knob.
+- `GetFrontBufferData` reads the back buffer at the call's place in the
+  frame, not a front buffer: a call after `Present` and before the next
+  frame first writes the back buffer returns the presented image, and a
+  call after that write returns the frame being drawn. Keeping the
+  presented image costs a copy of the back buffer every frame; an opt-in
+  copy is issue #1294. No knob.

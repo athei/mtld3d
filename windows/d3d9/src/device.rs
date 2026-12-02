@@ -1031,6 +1031,12 @@ impl DeviceInner {
     /// same extent/format policy. The caller holds this device's API lock and
     /// has settled a readback queued into `dst_surf` before borrowing the
     /// device (`Direct3DSurface9::settle_readback`).
+    ///
+    /// The front buffer is the back-buffer texture read at the call's place in
+    /// the frame: the copy is queued like a `GetRenderTargetData` one
+    /// ([`queue_readback`]). Until the frame after a `Present` first writes the
+    /// back buffer, that texture holds the presented image; a call after that
+    /// write reads the frame being drawn, a divergence `docs/STATUS.md` keeps.
     pub fn read_front_buffer(&mut self, dst_surf: &Direct3DSurface9) -> i32 {
         let Some(dst_desc) = dst_surf.system_memory_blit_dst() else {
             warn_readback_rejected("GetFrontBufferData", ReadbackReject::NotSystemMemory);
