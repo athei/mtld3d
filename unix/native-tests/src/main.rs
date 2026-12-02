@@ -37,8 +37,8 @@ use objc2::{
     runtime::{AnyObject, NSObject},
 };
 use objc2_app_kit::{
-    NSApplication, NSBackingStoreType, NSCursor, NSEvent, NSTrackingArea, NSTrackingAreaOptions,
-    NSView, NSWindow, NSWindowStyleMask,
+    NSApplication, NSBackingStoreType, NSBitmapImageRep, NSCursor, NSEvent, NSTrackingArea,
+    NSTrackingAreaOptions, NSView, NSWindow, NSWindowStyleMask,
 };
 use objc2_core_foundation::{CFRunLoop, CGPoint, CGRect, CGSize, kCFRunLoopDefaultMode};
 
@@ -82,6 +82,14 @@ const VIEW_CURSOR_CLASS: &CStr = c"Mtld3dViewCursor";
 const CURSOR_SIZE: u32 = 32;
 /// The cursor bitmap's hotspot, in its pixels.
 const CURSOR_HOTSPOT: (u32, u32) = (5, 7);
+/// The first cursor bitmap's texel: alpha 0x80 over red 0xFF, green 0x40 and blue 0x20.
+const CURSOR_ARGB: u32 = 0x80FF_4020;
+/// [`CURSOR_ARGB`] as the cursor's bytes: RGBA, each colour times 0x80 / 0xFF, rounded.
+const CURSOR_RGBA: [u8; 4] = [0x80, 0x20, 0x10, 0x80];
+/// The second cursor bitmap's texel, opaque, so its content differs from the first's.
+const SECOND_CURSOR_ARGB: u32 = 0xFF20_C040;
+/// [`SECOND_CURSOR_ARGB`] as the cursor's bytes: opaque, so the colours stay as they are.
+const SECOND_CURSOR_RGBA: [u8; 4] = [0x20, 0xC0, 0x40, 0xFF];
 /// How long the main thread runs its loop before a check that nothing changed.
 const CURSOR_SETTLE: Duration = Duration::from_millis(200);
 /// How long the main thread runs its loop at most for a cursor change to arrive.
@@ -522,6 +530,13 @@ impl Device {
         // SAFETY: `bitmap` is a live A8R8G8B8 surface.
         unsafe { (self.table().set_cursor_properties)(self.ptr, x, y, bitmap.ptr) }
     }
+
+    /// A [`CURSOR_SIZE`] square A8R8G8B8 bitmap with every texel `argb`.
+    fn cursor_bitmap(&self, argb: u32) -> Option<Surface> {
+        let bitmap =
+            self.offscreen((CURSOR_SIZE, CURSOR_SIZE), D3DFMT_A8R8G8B8, D3DPOOL_SCRATCH)?;
+        bitmap.fill(argb).then_some(bitmap)
+    }
 }
 
 impl Drop for Device {
@@ -588,6 +603,41 @@ impl Surface {
         // SAFETY: pairs with the lock above.
         unsafe { (self.table().unlock_rect)(self.ptr) };
         Some(texel & 0x00FF_FFFF)
+    }
+
+    /// Write `argb` into every texel; `false` when the surface could not be locked.
+    fn fill(&self, argb: u32) -> bool {
+        let Some((width, height)) = self.size() else {
+            return false;
+        };
+        let mut locked = D3DLOCKED_RECT {
+            pitch: 0,
+            bits: core::ptr::null_mut(),
+        };
+        // SAFETY: a writable lock of the whole surface into a live out struct.
+        let hr =
+            unsafe { (self.table().lock_rect)(self.ptr, &raw mut locked, core::ptr::null(), 0) };
+        if hr != D3D_OK || locked.bits.is_null() {
+            return false;
+        }
+        let pitch = usize::try_from(locked.pitch).unwrap_or(0);
+        let row = usize::try_from(width).unwrap_or(0) * 4;
+        let filled = pitch >= row;
+        if filled {
+            for y in 0..usize::try_from(height).unwrap_or(0) {
+                for x in (0..row).step_by(4) {
+                    // SAFETY: the lock maps `height` rows `pitch` bytes apart,
+                    // each at least `row` bytes long, so the texel is inside it.
+                    let at = unsafe { locked.bits.cast::<u8>().add(y * pitch + x) };
+                    // SAFETY: `at` names four writable bytes of the locked
+                    // texel; no alignment is assumed.
+                    unsafe { at.cast::<u32>().write_unaligned(argb) };
+                }
+            }
+        }
+        // SAFETY: pairs with the lock above.
+        unsafe { (self.table().unlock_rect)(self.ptr) };
+        filled
     }
 
     fn get_dc(&self) -> i32 {
@@ -903,6 +953,7 @@ fn run_checks(
         }
     }
 
+    cursor_retarget_check(run, d3d_addr, view);
     resize_during_attach_checks(run, d3d_addr, view);
     worker_check(run, d3d_addr, view_addr);
     present_without_main_loop_check(run, d3d_addr, window, view);
@@ -1101,13 +1152,14 @@ fn cursor_and_dc_checks(run: &mut Run, device: Device, view: &NSView) {
         before == 0 && device.show_cursor(true) == 0,
         &format!("previous {before}"),
     );
-    let Some(bitmap) =
-        device.offscreen((CURSOR_SIZE, CURSOR_SIZE), D3DFMT_A8R8G8B8, D3DPOOL_SCRATCH)
-    else {
+    let (Some(bitmap), Some(second_bitmap)) = (
+        device.cursor_bitmap(CURSOR_ARGB),
+        device.cursor_bitmap(SECOND_CURSOR_ARGB),
+    ) else {
         run.check(
-            "a cursor bitmap",
+            "two filled cursor bitmaps",
             false,
-            "CreateOffscreenPlainSurface failed",
+            "CreateOffscreenPlainSurface or LockRect failed",
         );
         return;
     };
@@ -1127,7 +1179,7 @@ fn cursor_and_dc_checks(run: &mut Run, device: Device, view: &NSView) {
 
     let first = device.show_cursor(true);
     run_main_loop(CURSOR_WAIT, || !cursor_areas(view).is_empty());
-    shown_cursor_checks(run, view);
+    let shown = shown_cursor_checks(run, view);
 
     let second = device.show_cursor(false);
     let is_blank = |cursor: &NSCursor| {
@@ -1162,11 +1214,32 @@ fn cursor_and_dc_checks(run: &mut Run, device: Device, view: &NSView) {
             kept.map(|(a, _)| a)
         ),
     );
+    let fourth = device.show_cursor(true);
+    let is_image = |cursor: &NSCursor| !is_blank(cursor);
+    run_main_loop(CURSOR_WAIT, || {
+        claimed_cursor(view).is_some_and(|(_, cursor)| is_image(&cursor))
+    });
+    let reshown = claimed_cursor(view);
+    run.check(
+        "a show after a hide claims the view with the cursor built before",
+        shown
+            .as_ref()
+            .zip(reshown.as_ref())
+            .is_some_and(|(before, (_, after))| {
+                core::ptr::eq(Retained::as_ptr(before), Retained::as_ptr(after))
+            }),
+        &format!(
+            "first shown {:?}, shown again {:?}",
+            shown.as_ref().map(Retained::as_ptr),
+            reshown.as_ref().map(|(_, cursor)| Retained::as_ptr(cursor)),
+        ),
+    );
     run.check(
         "ShowCursor returns the previous state",
-        (first, second, third) == (0, 1, 0),
-        &format!("{first}, {second}, {third}"),
+        (first, second, third, fourth) == (0, 1, 0, 0),
+        &format!("{first}, {second}, {third}, {fourth}"),
     );
+    second_bitmap_check(run, &device, &second_bitmap, view, reshown.as_ref());
 
     let surface = device.offscreen((16, 16), D3DFMT_X8R8G8B8, D3DPOOL_SYSTEMMEM);
     let hr = surface.as_ref().map_or(D3D_OK, Surface::get_dc);
@@ -1177,8 +1250,9 @@ fn cursor_and_dc_checks(run: &mut Run, device: Device, view: &NSView) {
     );
     drop(surface);
     drop(bitmap);
+    drop(second_bitmap);
 
-    // The blank becomes current, so the release has a cursor of its own to replace.
+    // The claimed cursor becomes current, so the release has a cursor of its own to replace.
     if let Some((_, cursor)) = claimed_cursor(view) {
         cursor.cursor_update(None);
     }
@@ -1201,8 +1275,53 @@ fn cursor_and_dc_checks(run: &mut Run, device: Device, view: &NSView) {
     );
 }
 
-/// The checks of a shown cursor: one area on the subview, the bitmap's size and hotspot.
-fn shown_cursor_checks(run: &mut Run, view: &NSView) {
+/// `SetCursorProperties` with another bitmap while shown: its cursor takes the one area.
+///
+/// `before` is the area and cursor claimed before the call.
+fn second_bitmap_check(
+    run: &mut Run,
+    device: &Device,
+    bitmap: &Surface,
+    view: &NSView,
+    before: Option<&(Retained<NSTrackingArea>, Retained<ViewCursor>)>,
+) {
+    let hr = device.set_cursor_properties(bitmap);
+    let changed = |claimed: &(Retained<NSTrackingArea>, Retained<ViewCursor>)| {
+        before.is_some_and(|(_, old)| {
+            !core::ptr::eq(Retained::as_ptr(old), Retained::as_ptr(&claimed.1))
+        })
+    };
+    run_main_loop(CURSOR_WAIT, || {
+        claimed_cursor(view).is_some_and(|c| changed(&c))
+    });
+    let areas = cursor_areas(view);
+    let after = claimed_cursor(view);
+    let old_area_gone = before.is_some_and(|(old, _)| {
+        areas
+            .iter()
+            .all(|(_, area)| !core::ptr::eq(Retained::as_ptr(area), Retained::as_ptr(old)))
+    });
+    let pixel = after.as_ref().and_then(|(_, cursor)| centre_pixel(cursor));
+    run.check(
+        "SetCursorProperties while shown swaps the one area to a new cursor",
+        hr == D3D_OK
+            && areas.len() == 1
+            && after.as_ref().is_some_and(changed)
+            && old_area_gone
+            && pixel == Some(SECOND_CURSOR_RGBA),
+        &format!(
+            "hr={hr:#x}, {} area(s), old area gone {old_area_gone}, new owner {:?}, centre \
+             pixel {pixel:x?}",
+            areas.len(),
+            after.as_ref().map(|(_, cursor)| Retained::as_ptr(cursor)),
+        ),
+    );
+}
+
+/// The checks of a shown cursor: one area on the subview, the bitmap's size, hotspot and pixels.
+///
+/// Returns the cursor shown.
+fn shown_cursor_checks(run: &mut Run, view: &NSView) -> Option<Retained<ViewCursor>> {
     let areas = cursor_areas(view);
     let on_host = owned_areas(view).len();
     let options = areas.first().map(|(_, area)| area.options());
@@ -1219,7 +1338,7 @@ fn shown_cursor_checks(run: &mut Run, view: &NSView) {
     );
     let Some((_, cursor)) = claimed_cursor(view) else {
         run.check("the shown cursor is the bitmap", false, "no area owner");
-        return;
+        return None;
     };
     let backing = view
         .window()
@@ -1241,6 +1360,12 @@ fn shown_cursor_checks(run: &mut Run, view: &NSView) {
             hot_spot.x, hot_spot.y,
         ),
     );
+    let pixel = centre_pixel(&cursor);
+    run.check(
+        "the shown cursor holds the bitmap's pixels as premultiplied RGBA",
+        pixel == Some(CURSOR_RGBA),
+        &format!("centre pixel {pixel:x?}, expected {CURSOR_RGBA:x?}"),
+    );
     cursor.cursor_update(None);
     run.check(
         "cursorUpdate: makes the shown cursor current",
@@ -1251,6 +1376,119 @@ fn shown_cursor_checks(run: &mut Run, view: &NSView) {
             Retained::as_ptr(&cursor),
         ),
     );
+    Some(cursor)
+}
+
+/// The centre pixel of a cursor's bitmap, as its four 8-bit samples in memory order.
+///
+/// The centre, because the 2x upscale filters the edges of a bitmap against
+/// the transparent outside. `None` unless the image's one representation is
+/// a meshed bitmap of four 8-bit samples per pixel.
+fn centre_pixel(cursor: &NSCursor) -> Option<[u8; 4]> {
+    let reps = cursor.image().representations().to_vec();
+    let [rep] = reps.as_slice() else {
+        return None;
+    };
+    let bitmap = rep.clone().downcast::<NSBitmapImageRep>().ok()?;
+    if bitmap.bitsPerSample() != 8
+        || bitmap.samplesPerPixel() != 4
+        || bitmap.bitsPerPixel() != 32
+        || bitmap.isPlanar()
+    {
+        return None;
+    }
+    let data = bitmap.bitmapData();
+    if data.is_null() {
+        return None;
+    }
+    let row = usize::try_from(bitmap.bytesPerRow()).ok()?;
+    let x = usize::try_from(bitmap.pixelsWide()).ok()? / 2;
+    let y = usize::try_from(bitmap.pixelsHigh()).ok()? / 2;
+    // SAFETY: a meshed 32-bit bitmap holds `pixelsHigh` rows of `bytesPerRow`
+    // bytes behind `data`, and (`x`, `y`) is inside it.
+    let at = unsafe { data.add(y * row + x * 4) };
+    let mut pixel = [0; 4];
+    // SAFETY: `at` names the pixel's four bytes, which `bitmap` keeps alive.
+    unsafe { core::ptr::copy_nonoverlapping(at, pixel.as_mut_ptr(), 4) };
+    Some(pixel)
+}
+
+/// A retargeting `Reset` while the cursor is shown moves its area to the new view's subview.
+///
+/// Each attach builds its own cursors, so the one on the new view is compared
+/// with the old by its size, hotspot and pixels, not by identity.
+fn cursor_retarget_check(run: &mut Run, d3d: usize, view: &NSView) {
+    let view_addr = core::ptr::from_ref(view) as usize;
+    let mut pp = present_params(view_addr, (0, 0), 1);
+    let device = match create_device(d3d, view_addr, &mut pp) {
+        Ok(device) => Device {
+            ptr: device as *mut c_void,
+        },
+        Err(hr) => {
+            run.check(
+                "a device for the cursor retarget",
+                false,
+                &format!("hr={hr:#x}"),
+            );
+            return;
+        }
+    };
+    let Some(bitmap) = device.cursor_bitmap(CURSOR_ARGB) else {
+        run.check(
+            "a cursor bitmap for the retarget",
+            false,
+            "no filled bitmap",
+        );
+        return;
+    };
+    let set = device.set_cursor_properties(&bitmap);
+    let shown = device.show_cursor(true);
+    run_main_loop(CURSOR_WAIT, || claimed_cursor(view).is_some());
+    let old = cursor_areas(view).pop().map(|(on, _)| on);
+    let before = claimed_cursor(view).map(|(_, cursor)| cursor_look(&cursor));
+
+    let other = NSView::initWithFrame(NSView::alloc(view.mtm()), view.bounds());
+    view.addSubview(&other);
+    let mut onto_other = present_params(core::ptr::from_ref(&*other) as usize, (64, 64), 1);
+    let reset = device.reset(&mut onto_other);
+    run_main_loop(CURSOR_WAIT, || claimed_cursor(&other).is_some());
+    let after = claimed_cursor(&other).map(|(_, cursor)| cursor_look(&cursor));
+    let left_on_old = old.as_ref().map(|old| owned_areas(old).len());
+    let on_other_itself = owned_areas(&other).len();
+    run.check(
+        "a Reset onto another view while shown moves the area there with the same cursor",
+        (set, shown, reset) == (D3D_OK, 0, D3D_OK)
+            && before
+                .as_ref()
+                .is_some_and(|look| look.2 == Some(CURSOR_RGBA))
+            && before == after
+            && left_on_old == Some(0)
+            && on_other_itself == 0,
+        &format!(
+            "set={set:#x}, shown={shown}, reset={reset:#x}, before {before:x?}, after \
+             {after:x?}, {left_on_old:?} area(s) left on the old subview, {on_other_itself} on \
+             the new view itself"
+        ),
+    );
+    drop(bitmap);
+    drop(device);
+    other.removeFromSuperview();
+}
+
+/// A cursor's size and hotspot in points by their bits, its pixel width and its centre pixel.
+fn cursor_look(cursor: &NSCursor) -> ([u64; 4], Option<isize>, Option<[u8; 4]>) {
+    let (width, height) = point_size(cursor);
+    let hot_spot = cursor.hotSpot();
+    (
+        [
+            width.to_bits(),
+            height.to_bits(),
+            hot_spot.x.to_bits(),
+            hot_spot.y.to_bits(),
+        ],
+        pixels_wide(cursor),
+        centre_pixel(cursor),
+    )
 }
 
 /// Run the main thread's loop until `done` or `limit` passes, so queued main-thread work runs.
