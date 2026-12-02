@@ -383,6 +383,13 @@ bitflags::bitflags! {
         /// the constant file and the shaders the device accepts follow the
         /// creation flags alone, as a mixed device keeps both in either mode.
         const SOFTWARE_VERTEX_PROCESSING = 1 << 9;
+        /// Set while the device's layer has had no gamma ramp sent since its attach.
+        ///
+        /// A `Reset` onto another window sets it when the attach succeeds, and
+        /// the next `Reset` that succeeds queues the ramp for the mode it stores
+        /// and clears it. A `Reset` that fails after the attach leaves it set,
+        /// since the mode the retry stores is not known yet.
+        const LAYER_WITHOUT_RAMP = 1 << 10;
     }
 }
 
@@ -2367,7 +2374,14 @@ impl DeviceInner {
         // frame and on one after the client view was hidden or the window's
         // client area moved: Wine shows the surface again, sized to it. A
         // `Present` that submits nothing leaves the request for the next one.
-        self.cursor().present_client_surface_if_asked();
+        // A platform with no window procedure names the view's new size here,
+        // and the resize takes the path a `WM_SIZE` takes.
+        if let Some((width, height)) = self.cursor().present_client_surface_if_asked() {
+            self.cursor_mut()
+                .enter_resize(mtld3d_core::cursor::SIZE_RESTORED);
+            self.apply_auto_resize(width, height);
+            self.cursor_mut().end_resize_dispatch();
+        }
         #[cfg(perf_tracking)]
         {
             let retired = self.coherent_seq.load(Ordering::Acquire);
@@ -3420,32 +3434,16 @@ impl DeviceInner {
     /// No-op for a device that is not fullscreen: the caller decides the
     /// transition, this only carries it out.
     pub fn update_fullscreen(&mut self, mode: Option<mtld3d_core::display_mode::ModeRequest>) {
-        if let Some(saved) = self.fullscreen.as_mut() {
+        if let Some(saved) = self.fullscreen_session_mut() {
             crate::platform::fullscreen::update(saved, mode);
         }
     }
 
-    /// Re-assert the mode and re-cover the monitor after the app is activated.
-    ///
-    /// The deferred half of the cursor subclass's `WM_ACTIVATEAPP TRUE`
-    /// handling, run when the posted message is processed; a no-op when the
-    /// device is no longer fullscreen.
-    pub fn reactivate_fullscreen(&mut self) {
-        if let Some(saved) = self.fullscreen.as_mut() {
-            crate::platform::fullscreen::reactivate(saved);
-        }
-    }
-
-    /// Re-cover the monitor after an external resize of the fullscreen window.
-    ///
-    /// The deferred half of the cursor subclass's `WM_SIZE` handling: runs
-    /// when the posted re-assert message is processed, which is native
-    /// D3D9's cadence. Bounded by the guard in `platform::fullscreen::reassert_cover`;
-    /// a no-op when the device is no longer fullscreen.
-    pub fn reassert_fullscreen_cover(&mut self, new_width: u32, new_height: u32) {
-        if let Some(saved) = self.fullscreen.as_mut() {
-            crate::platform::fullscreen::reassert_cover(saved, (new_width, new_height));
-        }
+    /// The fullscreen session, `None` when the device is windowed.
+    pub const fn fullscreen_session_mut(
+        &mut self,
+    ) -> Option<&mut crate::platform::fullscreen::SavedWindow> {
+        self.fullscreen.as_mut()
     }
 
     /// Give the window back. No-op unless the device is fullscreen.
@@ -5397,7 +5395,10 @@ extern "system" fn device_create_additional_swap_chain(
     } else {
         dev.window()
     };
-    crate::direct3d9::resolve_backbuffer_dims(target_window as u64, &mut pp);
+    if !crate::platform::is_device_window(target_window as *mut c_void) {
+        return D3DERR_INVALIDCALL;
+    }
+    crate::direct3d9::resolve_backbuffer_dims(target_window as u64, &mut pp, None);
     // A window with no client area leaves a zero here.
     if pp.back_buffer_width == 0 {
         pp.back_buffer_width = mtld3d_core::present::EMPTY_CLIENT_BACK_BUFFER_EXTENT;
@@ -5663,6 +5664,20 @@ fn reset_impl(this: *mut c_void, present_params: *mut c_void, call: ResetCall) -
         );
         return D3DERR_INVALIDCALL;
     }
+    // A platform without exclusive fullscreen refuses the request as a
+    // malformed one, leaving the device as it was.
+    if pp.windowed == 0 && !crate::platform::exclusive_fullscreen() {
+        log_failed_reset(
+            dev,
+            &log,
+            &pp,
+            format_args!(
+                "rejected, Windowed = FALSE and this build offers no exclusive fullscreen"
+            ),
+            ResetFailureEffect::Unchanged,
+        );
+        return D3DERR_INVALIDCALL;
+    }
     // A Reset with well-formed parameters ends an open `BeginStateBlock`
     // recording whether or not it goes on to succeed, before it looks for
     // outstanding references: the recording dies with the state it was
@@ -5778,7 +5793,18 @@ fn reset_impl(this: *mut c_void, present_params: *mut c_void, call: ResetCall) -
         pp.device_window
     };
     let retargeted = target_window != dev.window();
-    if !resolve_reset_window_mode(dev, target_window, &mut pp) {
+    if !crate::platform::is_device_window(target_window as *mut c_void) {
+        log_failed_reset(
+            dev,
+            &log,
+            &pp,
+            format_args!("rejected, the device window is no view"),
+            ResetFailureEffect::Unchanged,
+        );
+        return reject_reset(dev);
+    }
+    let (usable, client) = resolve_reset_window_mode(dev, target_window, &mut pp);
+    if !usable {
         log_failed_reset(
             dev,
             &log,
@@ -5846,8 +5872,17 @@ fn reset_impl(this: *mut c_void, present_params: *mut c_void, call: ResetCall) -
         // the device is leaving. The fresh attach receives this Reset's
         // pacing directly.
         dev.pending_pacing = None;
-        match retarget_device_window(dev, &pp, target_window) {
-            Ok(changed) => rescaled = changed,
+        match retarget_device_window(dev, &pp, target_window, client) {
+            Ok(changed) => {
+                // The device is attached to the new window from here on, even
+                // when a later step fails this Reset: `window()` has to name
+                // it, so that the next Reset sizes from it and reads its
+                // pending resize. Only the window is adopted; the rest of the
+                // request is stored once the Reset succeeds.
+                dev.present_params.device_window = target_window;
+                dev.flags.insert(DeviceFlags::LAYER_WITHOUT_RAMP);
+                rescaled = changed;
+            }
             Err(hr) => {
                 log_failed_reset(
                     dev,
@@ -5938,11 +5973,13 @@ fn reset_impl(this: *mut c_void, present_params: *mut c_void, call: ResetCall) -
     //    would hand them to the reseed to throw away, so this keeps the
     //    order `apply_auto_resize` already uses.
     dev.reseed_current_frame();
-    // The fresh attach's layer carries no gamma table. The ramp is queued only
-    // now that `current_frame` names that layer: the frames the flushes above
-    // sent still named the layer the retarget detached, and a ramp riding one
-    // of them would be dropped for want of an attachment.
-    if retargeted {
+    // A layer this Reset or a failed earlier one attached carries no gamma
+    // table. The ramp is queued only now that `current_frame` names that
+    // layer, and for the mode just stored: the frames the flushes above sent
+    // still named the layer a retarget detached, and a ramp riding one of
+    // them would be dropped for want of an attachment.
+    if dev.flags.contains(DeviceFlags::LAYER_WITHOUT_RAMP) {
+        dev.flags.remove(DeviceFlags::LAYER_WITHOUT_RAMP);
         dev.reapply_gamma();
     }
 
@@ -6090,28 +6127,44 @@ fn fail_reset(dev: &mut DeviceInner, hr: i32) -> i32 {
 ///
 /// Only windowed requests can still have zero dimensions here. Leaving
 /// fullscreen must precede their client-area query, but the fullscreen
-/// session stays owned until that query has produced a usable extent.
+/// session stays owned until that query has produced a usable extent. Returns
+/// whether the request has one, and the client size read.
 fn resolve_reset_window_mode(
     dev: &mut DeviceInner,
     target: usize,
     pp: &mut mtld3d_types::D3DPRESENT_PARAMETERS,
-) -> bool {
+) -> (bool, Option<(u32, u32)>) {
     if pp.windowed != 0
         && (pp.back_buffer_width == 0 || pp.back_buffer_height == 0)
         && let Some(saved) = dev.fullscreen.as_ref()
     {
+        let resize = pending_resize_of(dev, target);
+        let mut client = None;
         let accepted = crate::platform::fullscreen::try_leave(saved, dev.leave_kind(), || {
-            crate::direct3d9::resolve_backbuffer_dims(target as u64, pp);
+            client = crate::direct3d9::resolve_backbuffer_dims(target as u64, pp, resize);
             pp.back_buffer_width != 0 && pp.back_buffer_height != 0
         });
         if accepted {
             dev.fullscreen = None;
         }
-        return accepted;
+        return (accepted, client);
     }
     apply_reset_window_mode(dev, pp);
-    crate::direct3d9::resolve_backbuffer_dims(target as u64, pp);
-    pp.back_buffer_width != 0 && pp.back_buffer_height != 0
+    // The native platform drops the pending resize where it reads the size,
+    // so one after the read stays pending.
+    let resize = pending_resize_of(dev, target);
+    let client = crate::direct3d9::resolve_backbuffer_dims(target as u64, pp, resize);
+    let usable = pp.back_buffer_width != 0 && pp.back_buffer_height != 0;
+    (usable, client)
+}
+
+/// The device's request word when `target` is the window the device is on, else `None`.
+///
+/// A resize pending for the window the device is on stays until the device has
+/// left it ([`retarget_device_window`]), since a `Reset` onto another window
+/// may still be refused.
+fn pending_resize_of(dev: &DeviceInner, target: usize) -> Option<&AtomicU64> {
+    (target == dev.window()).then(|| dev.cursor.sinks().client_surface_request())
 }
 
 /// Carry out the windowed/fullscreen transition a `Reset` asks for.
@@ -6169,12 +6222,16 @@ fn apply_reset_window_mode(dev: &mut DeviceInner, pp: &mtld3d_types::D3DPRESENT_
 ///
 /// An attach that fails leaves the device with no presentation surface, the
 /// same answer `CreateDevice` gives that failure: the device keeps working and
-/// `Present` becomes a no-op. Returns whether the new window's screen changes
-/// the back buffer's render scale ([`DeviceInner::follow_screen`]).
+/// `Present` becomes a no-op. `client` is the new window's client size as the
+/// `Reset` read it, which the attach may be late on
+/// ([`crate::platform::ask_missed_resize`]). Returns whether the new window's
+/// screen changes the back buffer's render scale
+/// ([`DeviceInner::follow_screen`]).
 fn retarget_device_window(
     dev: &mut DeviceInner,
     pp: &mtld3d_types::D3DPRESENT_PARAMETERS,
     hwnd: usize,
+    client: Option<(u32, u32)>,
 ) -> Result<bool, i32> {
     // Ops already queued name the layer that is about to go, and the encoder
     // waits for GPU idle, so nothing in flight references the view once the
@@ -6188,6 +6245,8 @@ fn retarget_device_window(
         };
         unix_call(&mut detach);
     }
+    // The old view can no longer ask; a resize it asked for is not the new one's.
+    dev.cursor.drop_pending_resize();
     let config = Arc::clone(&dev.config);
     // The word names the old window's screen until the attach publishes the
     // new one's; an attach that publishes nothing leaves the first reading.
@@ -6198,6 +6257,11 @@ fn retarget_device_window(
         pp,
         &config,
         dev.cursor.sinks(),
+    );
+    crate::platform::ask_missed_resize(
+        hwnd as *mut c_void,
+        client,
+        dev.cursor.sinks().client_surface_request(),
     );
     if layer_params.view_handle.is_null() {
         warn!(

@@ -1,6 +1,6 @@
-//! HRESULT codes returned across the COM ABI.
+//! HRESULT codes returned across the COM ABI, and `STATUS_NOT_SUPPORTED`.
 //!
-//! These are `u32` bit patterns the COM ABI hands back as `i32`. Use
+//! These are `u32` bit patterns their ABI hands back as `i32`. Use
 //! `cast_signed()` for the wrap rather than `as i32` so the bit-reinterpret is
 //! explicit (and clippy stops flagging it as accidental sign loss).
 
@@ -44,6 +44,9 @@ pub const D3DOK_NOAUTOGEN: i32 = 0x0876_086F;
 
 /// Insufficient memory or native resources to complete the operation.
 pub const E_OUTOFMEMORY: i32 = 0x8007_000e_u32.cast_signed();
+
+/// `STATUS_NOT_SUPPORTED`, the `NTSTATUS` of a request the system does not serve.
+pub const STATUS_NOT_SUPPORTED: i32 = 0xC000_00BB_u32.cast_signed();
 
 /// `D3DERR_DEVICELOST`: native device work failed and rendering cannot continue.
 pub const D3DERR_DEVICELOST: i32 = 0x8876_0868_u32.cast_signed();

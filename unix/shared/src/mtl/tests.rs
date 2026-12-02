@@ -236,3 +236,49 @@ fn enum_layout_is_u32() {
     assert_eq!(core::mem::size_of::<ColorSpacePolicy>(), 4);
     assert_eq!(core::mem::align_of::<ColorSpacePolicy>(), 4);
 }
+
+#[test]
+fn a_client_surface_request_word_carries_the_reasons_and_the_view_size() {
+    use super::ClientSurfaceRequest as R;
+    let word = R::CLIENT_AREA_CHANGED.pack(Some((2560, 1440)));
+    assert_eq!(
+        R::unpack(word),
+        (R::CLIENT_AREA_CHANGED, Some((2560, 1440)))
+    );
+    assert_eq!(word & !R::PIXELS, u64::from(R::CLIENT_AREA_CHANGED.bits()));
+    assert_eq!(R::unpack(R::ATTACHED.pack(None)), (R::ATTACHED, None));
+    assert_eq!(
+        R::unpack(R::empty().pack(Some((70_000, 9)))),
+        (R::empty(), Some((0xffff, 9))),
+        "a size past 16 bits saturates"
+    );
+    assert_eq!(
+        R::unpack(R::empty().pack(Some((0, 9)))).1,
+        None,
+        "an empty size reads none"
+    );
+    let pending = R::CLIENT_AREA_CHANGED.pack(Some((2560, 1440)));
+    assert_eq!(
+        R::unpack(R::ATTACHED.add_to(pending, Some((7, 9)))),
+        (R::ATTACHED | R::CLIENT_AREA_CHANGED, Some((2560, 1440))),
+        "another reason keeps the pending size"
+    );
+    assert_eq!(
+        R::unpack(R::CLIENT_AREA_CHANGED.add_to(pending, Some((1280, 720)))),
+        (R::CLIENT_AREA_CHANGED, Some((1280, 720))),
+        "a resize replaces the pending size"
+    );
+    let shared = AtomicU64::new(pending);
+    R::ATTACHED.add_to_word(&shared, Some((7, 9)));
+    assert_eq!(
+        R::unpack(shared.load(Ordering::Relaxed)),
+        (R::ATTACHED | R::CLIENT_AREA_CHANGED, Some((2560, 1440))),
+        "the word takes another reason as add_to adds it"
+    );
+    R::CLIENT_AREA_CHANGED.add_to_word(&shared, None);
+    assert_eq!(
+        R::unpack(shared.load(Ordering::Relaxed)),
+        (R::ATTACHED | R::CLIENT_AREA_CHANGED, None),
+        "the word takes a resize as add_to adds it"
+    );
+}
