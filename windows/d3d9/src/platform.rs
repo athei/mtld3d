@@ -34,8 +34,9 @@ pub mod cursor {
         ///
         /// # Safety
         ///
-        /// `src` points at `layout.height` rows `pitch` bytes apart, each holding
-        /// `layout.width` 4-byte pixels, readable for the duration of the call.
+        /// `src` points at `layout.height` rows `pitch` bytes apart, each
+        /// holding `layout.width` 4-byte pixels, readable for the duration of
+        /// the call.
         unsafe fn select(
             &mut self,
             hash: u64,

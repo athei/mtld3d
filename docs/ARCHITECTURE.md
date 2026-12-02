@@ -10,7 +10,7 @@ test.exe → d3d9.dll → mtld3d.dll → mtld3d.so
 (x64 PE)   (ARM64X)   (ARM64X)   (Mach-O arm64)
 ```
 
-The PE column is fixed by the game; the `.so` follows the arch of the Wine build that loads it (Wine resolves unix libraries out of `lib/wine/<cpu>-unix`), and the Wine build runs only under an arm64 Wine, so it is built and shipped for `aarch64-apple-darwin`. The arm64 Wine translates the x86 code of the PE side itself (FEX).
+The PE column is fixed by the game; the `.so` follows the arch of the Wine build that loads it (Wine resolves unix libraries out of `lib/wine/<cpu>-unix`), and mtld3d's Wine build runs only under an arm64 Wine, so it is built and shipped for `aarch64-apple-darwin`. The arm64 Wine translates the x86 code of the PE side itself (FEX).
 
 An x64 game loads `d3d9.dll` and `mtld3d.dll` as ARM64X images, the form an arm64 Wine keeps its own builtins in under `lib/wine/aarch64-windows`: one image with an ARM64EC half, which an x64 process runs as native code beside the emulated code of the game, and an ARM64 half for arm64 processes. A 32-bit game loads the i386 chain. Every PE image links llvm-mingw's CRT rather than MSVC's: `windows-i686` and `windows-arm64x` in the Makefile say what that takes for the DLLs, and `windows/tests/build.rs` for the end-to-end test executables.
 
@@ -92,7 +92,7 @@ A native build links `d3d9` and the unix side into one `libd3d9.dylib` for a mac
 
 The application passes an `NSView*` where Wine passes an `HWND`. The attach adds a subview backed by a `CAMetalLayer`, which fills that view and resizes with it. That is `AppKit`'s autoresizing, so the host leaves `autoresizesSubviews` on, its default. When the subview's frame changes, the next `Present` resizes the back buffer to the view, as `WM_SIZE` does under Wine. A change of the window's backing scale does the same once the periodic reconciliation has seen it.
 
-The native build does its `AppKit` work on the main thread (`docs/CONVENTIONS.md`) and waits for it. Called from another thread, `CreateDevice`, `Reset`, `CreateAdditionalSwapChain` and the device's last `Release` each make that hop. `Present` makes none: the main-thread observers that see the view's size change put the size in pixels in the device's request word with the bit that asks for the resize. `CreateDevice` and a `Reset` onto another view compare the view's size after the attach with the one they read before it, and put a resize in between there too. The host's main thread has to keep its run loop running meanwhile, and must not wait on a thread that is inside one of those calls.
+The native build does its `AppKit` work on the main thread (`docs/CONVENTIONS.md`) and waits for it. Called from another thread, `CreateDevice`, `Reset`, `CreateAdditionalSwapChain` and the device's last `Release` each make that hop. `Present` makes none: the main-thread observers that see the view's size change put the size in pixels in the device's request word with the bit that asks for the resize. `CreateDevice` and a `Reset` onto another view compare the view's size after the attach with the one they read before it, and ask for a resize when the two differ. The host's main thread has to keep its run loop running meanwhile, and must not wait on a thread that is inside one of those calls.
 
 ## CRT calls
 
@@ -622,11 +622,11 @@ The record's `Arc` is what orders its teardown: the presenter thread holds one w
 
 Under Wine, an extended device's default-pool `CreateTexture` whose
 `pSharedHandle` slot holds a handle opens a texture the Direct3D 11 runtime of
-the same process shared. Every other texture gets its Metal storage from the encoder, when its
-creation record arrives after `CreateTexture` has returned. An open cannot
-wait for that: the call has to answer with the texture or with a failure the
-application can act on. So the open runs inside the call, on the API thread,
-and the encoder adopts what it found later.
+the same process shared. Every other texture gets its Metal storage from the
+encoder, when its creation record arrives after `CreateTexture` has returned.
+An open cannot wait for that: the call has to answer with the texture or with
+a failure the application can act on. So the open runs inside the call, on the
+API thread, and the encoder adopts what it found later.
 
 The handle is a D3DKMT global handle, whose resource carries the other
 runtime's record of the texture as private runtime data: its extent, format,

@@ -350,12 +350,12 @@ fn finish_attach(
 /// The window is not fixed at attach. A native host may move its view to
 /// another window. Wine's Mac driver moves a client view, and the metal view
 /// in it, when the device window becomes a child (its own Cocoa window is
-/// destroyed) or moves to another toplevel. The occlusion observer matches notifications by the
-/// window the record holds, so a record left on the old window would miss
-/// every change of the new one. A view in no window clears the pointer and
-/// counts as not occluded, so a present is never suppressed on a guess; the
-/// next reconciliation that finds a window seeds it. The same window keeps
-/// the value the observer last wrote.
+/// destroyed) or moves to another toplevel. The occlusion observer matches
+/// notifications by the window the record holds, so a record left on the old
+/// window would miss every change of the new one. A view in no window clears
+/// the pointer and counts as not occluded, so a present is never suppressed
+/// on a guess; the next reconciliation that finds a window seeds it. The same
+/// window keeps the value the observer last wrote.
 fn follow_view_window(att: &Attachment, view: &objc2_app_kit::NSView) {
     use objc2_app_kit::NSWindowOcclusionState;
 
@@ -558,9 +558,9 @@ fn min_present_duration_change(
 ///
 /// Under Wine, winemac sets the metal layer's `contentsScale` to 2 in retina
 /// mode and 1 otherwise, whatever the display's own factor: that is the
-/// number of Wine pixels per point, and so how much smaller than a point the game's cursor
-/// pixels come out. The clamp bounds the HCURSOR upscaler downstream, which
-/// asserts `[1, 8]`.
+/// number of Wine pixels per point, and so how much smaller than a point the
+/// game's cursor pixels come out. The clamp bounds the HCURSOR upscaler
+/// downstream, which asserts `[1, 8]`.
 fn backing_scale_from(contents_scale: f64) -> u32 {
     bounded_cast::f64_to_u32_saturating(contents_scale.round()).clamp(1, 8)
 }
@@ -762,8 +762,9 @@ fn run_on_main_thread_sync<F: FnOnce()>(f: F) {
     }
     extern "C" fn thunk<F: FnOnce()>(ctx: *mut c_void) {
         // SAFETY: `ctx` is the `&mut CallCtx<F>` we just handed to
-        // `host::run_through_host_main_thread` or `dispatch_sync_f`, which pass it through to
-        // the worker function unchanged while the caller waits.
+        // `host::run_through_host_main_thread` or `dispatch_sync_f`, which
+        // pass it through to the worker function unchanged while the caller
+        // waits.
         let ctx = unsafe { &mut *(ctx.cast::<CallCtx<F>>()) };
         if let Some(f) = ctx.f.take() {
             autoreleasepool(|_| f());
@@ -1075,8 +1076,9 @@ fn refresh_all_on_main() {
 /// configuration ([`follow_screen_layer_mode`]), the present throttle
 /// ([`follow_screen_present_throttle`]), the backing scale the PE side
 /// consumes ([`follow_layer_backing_scale`]) and the window layers a covering
-/// metal view hides (the host's `clear_covered_window_layers`). A record that was
-/// retired between the queueing and the run finds no view and does nothing.
+/// metal view hides (the host's `clear_covered_window_layers`). A record that
+/// was retired between the queueing and the run finds no view and does
+/// nothing.
 fn refresh_attachment_on_main(att: &Arc<Attachment>) {
     use objc2_app_kit::NSScreen;
 

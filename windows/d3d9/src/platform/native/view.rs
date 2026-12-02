@@ -92,10 +92,12 @@ pub fn client_size(window: *mut c_void, resize: Option<&AtomicU64>) -> Option<(u
 /// Ask the device to follow a resize its attach was too late to see.
 ///
 /// `measured` is the size [`client_size`] read before the attach installed
-/// the view's frame observer. A view of another size now was resized in
-/// between, with nobody to ask for it. The request goes into the device's
-/// `word` as the observer's would, on the main thread the observer runs on,
-/// so neither overwrites a newer size.
+/// the view's frame observer. A view of another size now was resized after
+/// that read: a resize before the observer was installed was asked for by
+/// nobody, and one after it was asked for already and is only written again
+/// here. The request goes into the device's `word` as the observer's would,
+/// on the main thread the observer runs on, so neither overwrites a newer
+/// size.
 pub fn ask_missed_resize(window: *mut c_void, measured: Option<(u32, u32)>, word: &AtomicU64) {
     if window.is_null() {
         return;

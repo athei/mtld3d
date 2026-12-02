@@ -2259,11 +2259,11 @@ doc: doc-windows doc-unix
 # The windows workspace is documented for a PE target, not the host: the shim is
 # a `cdylib` with raw-dylib imports that only builds for *-pc-windows-msvc, and
 # d3d9 builds for the host only as the native build, under MTLD3D_NATIVE_D3D,
-# so a host run would skip the one and fail on the other. i686 covers every member. The first run
-# builds mtld3d-core as the DLLs do, without `disk-cache`; the second documents
-# it again with the feature on, since the unix workspace's `--no-deps` run does
-# not document the path dependency and nothing else would check the shader
-# cache's links.
+# so a host run would skip the one and fail on the other. i686 covers every
+# member. The first run builds mtld3d-core as the DLLs do, without
+# `disk-cache`; the second documents it again with the feature on, since the
+# unix workspace's `--no-deps` run does not document the path dependency and
+# nothing else would check the shader cache's links.
 doc-windows:
 	$(WINE_SDK_REQUIRE)
 	$(LLVM_MINGW_REQUIRE)

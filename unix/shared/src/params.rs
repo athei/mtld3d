@@ -322,9 +322,9 @@ pub struct AttachMetalLayerParams {
     pub cursor_kick_ptr: u64, // in: *const AtomicU32 (device-owned box, stable address)
     /// Address of a PE-side `AtomicU64` the unix side writes a `ClientSurfaceRequest` into.
     ///
-    /// Set by a Wine attach itself, and from the main thread when the client view
-    /// the device's metal view sits in is hidden, which a Wine that hides it
-    /// on every window surface flush does. The PE side takes the word back to
+    /// Set by a Wine attach itself, and from the main thread when the client
+    /// view the device's metal view sits in is hidden, which a Wine that hides
+    /// it on every window surface flush does. The PE side takes the word back to
     /// zero at the next `Present` that submits a frame and answers a non-zero
     /// one with `PresentClientSurface`, since win32u's surface calls need a
     /// Wine thread. A host without a window procedure also sets it when the

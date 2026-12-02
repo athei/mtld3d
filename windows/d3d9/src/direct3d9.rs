@@ -1546,9 +1546,10 @@ pub fn is_settable_mode(width: u32, height: u32) -> bool {
 /// and `Reset` reject it, and `CreateAdditionalSwapChain` makes it
 /// `EMPTY_CLIENT_BACK_BUFFER_EXTENT`.
 ///
-/// `resize` is the request word of a device being `Reset` on the window it has,
-/// whose pending resize the native platform drops where it reads the size. Returns the
-/// client size it read, which the back buffer need not have taken.
+/// `resize` is the request word of a device being `Reset` on the window it
+/// has, whose pending resize the native platform drops where it reads the
+/// size. Returns the client size it read, which the back buffer need not have
+/// taken.
 pub fn resolve_backbuffer_dims(
     hwnd: u64,
     pp: &mut D3DPRESENT_PARAMETERS,

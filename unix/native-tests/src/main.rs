@@ -420,8 +420,8 @@ impl Device {
 
     fn back_buffer(&self) -> Option<Surface> {
         let mut surface = core::ptr::null_mut();
-        // SAFETY: swap chain 0, back buffer 0, type 0 (`D3DBACKBUFFER_TYPE_MONO`);
-        // `surface` is a live out slot.
+        // SAFETY: swap chain 0, back buffer 0, type 0
+        // (`D3DBACKBUFFER_TYPE_MONO`); `surface` is a live out slot.
         let hr = unsafe { (self.table().get_back_buffer)(self.ptr, 0, 0, 0, &raw mut surface) };
         (hr == D3D_OK && !surface.is_null()).then_some(Surface { ptr: surface })
     }

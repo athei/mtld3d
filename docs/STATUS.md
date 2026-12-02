@@ -324,7 +324,7 @@ unless its entry says otherwise.
 - The capture hotkey is not read, which is logged once.
 - No app profile but `csgo` can match: the others need a field of the PE
   version resource, which a host has none of. `csgo` needs a host named
-  `csgo.exe` that runs under its Steam app id.
+  `csgo.exe` whose `SteamAppId` environment variable is `4465480` or `730`.
 - `GetAdapterMonitor` answers NULL and the adapter LUID is zero.
 - Only `Direct3DCreate9` and `Direct3DCreate9Ex` are exported.
 - The unix side's latency-critical activity is declared in the host process.

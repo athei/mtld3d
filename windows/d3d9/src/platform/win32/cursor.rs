@@ -432,7 +432,8 @@ impl SystemCursor {
     ///
     /// The call runs on a Wine thread, which win32u's surface calls need, and
     /// the unix side reads it as the device having drawn. Names no size: the
-    /// window procedure answers `WM_SIZE` itself, and Wine puts none in the request.
+    /// window procedure answers `WM_SIZE` itself, and Wine puts none in the
+    /// request.
     pub fn present_client_surface(
         view_handle: MetalHandle<NSViewKind>,
         reasons: ClientSurfaceRequest,

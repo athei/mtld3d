@@ -6128,7 +6128,7 @@ fn resolve_reset_window_mode(
     (usable, client)
 }
 
-/// The request word whose pending resize a `Reset` onto `target` answers, if `target` asked for it.
+/// The device's request word when `target` is the window the device is on, else `None`.
 ///
 /// A resize pending for the window the device is on stays until the device has
 /// left it ([`retarget_device_window`]), since a `Reset` onto another window
@@ -6194,8 +6194,9 @@ fn apply_reset_window_mode(dev: &mut DeviceInner, pp: &mtld3d_types::D3DPRESENT_
 /// same answer `CreateDevice` gives that failure: the device keeps working and
 /// `Present` becomes a no-op. `client` is the new window's client size as the
 /// `Reset` read it, which the attach may be late on
-/// ([`crate::platform::ask_missed_resize`]). Returns whether the new window's screen changes
-/// the back buffer's render scale ([`DeviceInner::follow_screen`]).
+/// ([`crate::platform::ask_missed_resize`]). Returns whether the new window's
+/// screen changes the back buffer's render scale
+/// ([`DeviceInner::follow_screen`]).
 fn retarget_device_window(
     dev: &mut DeviceInner,
     pp: &mtld3d_types::D3DPRESENT_PARAMETERS,

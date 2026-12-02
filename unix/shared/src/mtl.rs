@@ -934,10 +934,11 @@ bitflags! {
         const CLIENT_AREA_CHANGED = 1 << 1;
         /// The device attached and has not submitted a frame since.
         ///
-        /// Set by every Wine attach, so the device's first submitted frame always
-        /// sends `PresentClientSurface`. That call is how the unix side learns
-        /// the device has drawn, and it is the present after which Wine keeps
-        /// the client view shown across window surface flushes.
+        /// Set by every Wine attach that holds a client surface, so the
+        /// device's first submitted frame there always sends
+        /// `PresentClientSurface`. That call is how the unix side learns the
+        /// device has drawn, and it is the present after which Wine keeps the
+        /// client view shown across window surface flushes.
         const ATTACHED = 1 << 2;
     }
 }

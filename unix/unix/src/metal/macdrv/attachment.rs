@@ -176,9 +176,10 @@ pub struct Attachment {
     /// Raw `NSWindow*` the occlusion observer filters notifications by.
     ///
     /// Written on the main thread, at attach and by every reconciliation that
-    /// finds the view in another window (a host moves its view, or Wine a client
-    /// view when its window is reparented), compared against the notification's own live
-    /// object, never dereferenced. `0` while the view has no window.
+    /// finds the view in another window (a host moves its view, or Wine a
+    /// client view when its window is reparented), compared against the
+    /// notification's own live object, never dereferenced. `0` while the view
+    /// has no window.
     window: AtomicUsize,
     /// Whether the layer currently carries the EDR configuration.
     ///

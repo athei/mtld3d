@@ -1513,8 +1513,8 @@ pub fn install_screen_params_filter(mtm: objc2::MainThreadMarker) {
 /// background colour on the window's next show, and the next refresh clears
 /// whichever property `AppKit` or Wine has set again while the cover holds.
 /// The park, which hides the view, has the content view draw its surface
-/// image again at once (the Wine host's `hide_parked_view`); the image covers what the
-/// view covered, so the background colour stays cleared.
+/// image again at once (the Wine host's `hide_parked_view`); the image covers
+/// what the view covered, so the background colour stays cleared.
 pub fn clear_covered_window_layers(view: &NSView, _mtm: MainThreadMarker) {
     // A view between windows has none; the next pass finds the new one.
     let Some(window) = view.window() else {

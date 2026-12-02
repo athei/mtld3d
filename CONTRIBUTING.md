@@ -675,17 +675,17 @@ missed, so a pull request's run saves only what main's caches lack, and
 `cache-cleanup.yml` deletes a pull request's caches when it closes.
 Production bundles are built by the release job only, also on macos-26, so
 they carry the ARM64X pair beside the i686 build; the job keeps the native
-build's archive as a workflow artifact. Every run on `main` has its own concurrency group so pending
-runs survive later pushes and every commit keeps its CI result. PR updates
-cancel the superseded run. The test machines carry no toolchain: they
-install the stage (`STAGE=<dir>`) and run the end-to-end and conformance
-suites, and every leg a pull request runs gates it. The scaled end-to-end
-and conformance legs run their suite at `render.scale = 0.75`, the evidence
-that the coordinates the tests assert on stay in the space D3D9 reports when
-the frame is rasterized smaller; a test that needs single-pixel resolution asks
-`render_scale_is_identity()` and pins its exact shape at the identity rather
-than failing that leg, and the conformance sites that cannot (a probe on a
-colour boundary) are classified under "The scaled leg" in
+build's archive as a workflow artifact. Every run on `main` has its own
+concurrency group so pending runs survive later pushes and every commit keeps
+its CI result. PR updates cancel the superseded run. The test machines carry
+no toolchain: they install the stage (`STAGE=<dir>`) and run the end-to-end
+and conformance suites, and every leg a pull request runs gates it. The scaled
+end-to-end and conformance legs run their suite at `render.scale = 0.75`, the
+evidence that the coordinates the tests assert on stay in the space D3D9
+reports when the frame is rasterized smaller; a test that needs single-pixel
+resolution asks `render_scale_is_identity()` and pins its exact shape at the
+identity rather than failing that leg, and the conformance sites that cannot
+(a probe on a colour boundary) are classified under "The scaled leg" in
 `unix/conformance/CONFORMANCE.md`. A conformance subtest that dies now and
 then is caught by dispatching with `conformance_repeat=<n>`, which runs it
 that many times on every conformance job and uploads each run's raw output,
