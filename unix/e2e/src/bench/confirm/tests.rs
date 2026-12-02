@@ -288,3 +288,103 @@ fn the_confirmation_run_selects_each_regressed_benchmark_by_its_test_once() {
     );
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// Write an A/B run of three rounds of one benchmark into `dir`, the candidate's frame `scale`d.
+fn write_run(dir: &Path, scale: f64) {
+    for round in 0..3 {
+        let jitter = [0.0, 0.05, -0.05][round];
+        for (leg, image, value) in [
+            ("base", "AAAA", 10.0 + jitter),
+            ("cand", "BBBB", (10.0 + jitter) * scale),
+        ] {
+            let round_dir = dir.join(leg).join(round.to_string());
+            fs::create_dir_all(&round_dir).unwrap();
+            let mut text = String::new();
+            for (key, meta) in [
+                ("test", "bench_frame_shape::wow_335a_busy_frame"),
+                ("layer", "v1"),
+                ("layer_image", image),
+                ("arch", "i686"),
+                ("profile", "production"),
+                ("debug_assertions", "false"),
+            ] {
+                let _ = writeln!(text, "meta frame_shape {key} {meta}");
+            }
+            let _ = writeln!(text, "metric frame_shape frame.p50 {value} ms lower time");
+            fs::write(round_dir.join("bench-frame_shape.metrics"), text).unwrap();
+        }
+    }
+}
+
+#[test]
+fn the_final_report_says_a_confirmation_run_decides_and_labels_its_own_verdict() {
+    let root =
+        std::env::temp_dir().join(format!("mtld3d-bench-confirm-{}-judge", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let first = root.join("ab");
+    let confirmation = first.join(CONFIRM_DIR);
+    write_run(&first, 1.10);
+    write_run(&confirmation, 1.0);
+    let report = first.join("report.txt");
+    let options = Options::default();
+
+    // The first run regresses frame.p50 and names its benchmark for the confirmation run.
+    assert_eq!(
+        judge(&first, None, &options, Some(&report), None).unwrap(),
+        ExitCode::from(1)
+    );
+    assert_eq!(
+        read_filters(&first).unwrap(),
+        ["bench_frame_shape::wow_335a_busy_frame"]
+    );
+    let text = fs::read_to_string(&report).unwrap();
+    assert!(
+        text.contains("bench-ab: 1 regressed rows; a confirmation run of bench_frame_shape::wow_335a_busy_frame decides"),
+        "{text}"
+    );
+
+    // As `bench-compare` judges it again: no own report for the confirmation run.
+    let compared = first.join("report-compare.txt");
+    assert_eq!(
+        judge(&confirmation, Some(&first), &options, Some(&compared), None).unwrap(),
+        ExitCode::SUCCESS
+    );
+    assert!(!own_report(&confirmation).exists());
+    let text = fs::read_to_string(&compared).unwrap();
+    let first_verdict = text.find("bench-compare: FAIL").unwrap();
+    let decides = text.find("a confirmation run of").unwrap();
+    let on_its_own = text
+        .find("confirmation run on its own: PASS: 1 benchmarks")
+        .unwrap();
+    let last = text
+        .find("bench-ab: PASS: 0 regressed rows confirmed, 1 dropped as unconfirmed")
+        .unwrap();
+    assert!(
+        first_verdict < decides && decides < on_its_own && on_its_own < last,
+        "{text}"
+    );
+    assert!(
+        text.contains("only the first run's regressed rows are settled"),
+        "{text}"
+    );
+    // The one bare verdict line is the first run's, which the next line puts to a confirmation run.
+    assert_eq!(text.matches("bench-compare: FAIL").count(), 1, "{text}");
+    assert!(!text.contains("bench-compare: PASS"), "{text}");
+
+    // As `bench-ab` runs it: the confirmation run keeps its own report beside it.
+    let own = own_report(&confirmation);
+    assert_eq!(
+        judge(
+            &confirmation,
+            Some(&first),
+            &options,
+            Some(&report),
+            Some(&own)
+        )
+        .unwrap(),
+        ExitCode::SUCCESS
+    );
+    let own_text = fs::read_to_string(&own).unwrap();
+    assert!(own_text.contains("bench-compare: PASS"), "{own_text}");
+    fs::remove_dir_all(root).unwrap();
+}

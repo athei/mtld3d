@@ -393,6 +393,7 @@ pub fn run(config: &AbConfig) -> Result<ExitCode, String> {
         config.confirm.as_deref(),
         &config.options,
         config.report.as_deref(),
+        Some(&confirm::own_report(&out)),
     )
 }
 

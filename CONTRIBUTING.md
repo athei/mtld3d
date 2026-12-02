@@ -336,7 +336,12 @@ leg's processes its directory as `WINEDLLPATH`, which the loader searches
 after the clone's own directories. A process that misses it finds no
 `d3d9.dll`, and the runner fails a run whose legs loaded one image of a
 binary while their directories hold two different files of it, or the other
-way round.
+way round. `ARCH=arm64x make bench-ab` needs a `BASE` whose Makefile has
+`windows-arm64x`: it stops with a message naming `BASE` otherwise. A `BASE`
+whose Makefile predates `WINE_SDK` as the one Wine is given the variables of
+its own layout as well, all naming `WINE_SDK`, so `make bench-ab BASE=<an
+older commit>` still compares like with like. `bench-ab` sets up an isolated
+tree of its own and refuses `ISOLATED=1`.
 
 A regressed row counts only when a second run regresses it too. What a leg
 sets up once per run and keeps through all its rounds moves rows by an
@@ -354,13 +359,7 @@ confirmed and the rows it dropped, and the run exits 1 only for a confirmed
 one. A changed exact count, a removed metric and a changed pass shape are no
 offsets: they fail the first run with no confirmation run, and an improved
 row needs none. `make bench-compare` of a directory with a `confirm/` judges
-both runs the same way.
-`ARCH=arm64x make bench-ab` needs a `BASE` whose Makefile has
-`windows-arm64x`: it stops with a message naming `BASE` otherwise. A `BASE`
-whose Makefile predates `WINE_SDK` as the one Wine is given the variables of
-its own layout as well, all naming `WINE_SDK`, so `make bench-ab BASE=<an
-older commit>` still compares like with like. `bench-ab` sets up an isolated
-tree of its own and refuses `ISOLATED=1`.
+both runs the same way, into its own report only.
 
 On the arm64 Wine the benchmarks' clock is FEX's translation of `rdtsc`, a
 counter read that is not ordered after earlier stores (an `mfence` does not

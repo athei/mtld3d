@@ -117,12 +117,14 @@ pub fn compare_main(args: impl Iterator<Item = String>) -> Result<ExitCode, Stri
     let config = args::parse_compare(args)?;
     let confirmation = config.dir.join(confirm::CONFIRM_DIR);
     if confirmation.is_dir() {
-        // A run whose regressions a confirmation run settled is judged the same way again.
+        // A run whose regressions a confirmation run settled is judged the same way again,
+        // into the report asked for alone: the confirmation run's own report stays as it ran.
         return confirm::judge(
             &confirmation,
             Some(&config.dir),
             &config.options,
             config.report.as_deref(),
+            None,
         );
     }
     compare::judge_dir(&config.dir, &config.options, config.report.as_deref())

@@ -17,7 +17,12 @@
 //! fail the first run as they are, with no confirmation run. An improved row
 //! needs none either.
 
-use std::{fmt::Write as _, fs, path::Path, process::ExitCode};
+use std::{
+    fmt::Write as _,
+    fs,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
 
 use super::{
     Leg,
@@ -45,6 +50,9 @@ const TEST_META: &str = "test";
 /// The meta key and value of the host emitter benchmark's files.
 const HOST_KIND: (&str, &str) = ("kind", "host");
 
+/// How a comparison's summary line starts, which a settlement leaves off the confirmation run's.
+const SUMMARY_PREFIX: &str = "bench-compare: ";
+
 /// One of the first run's regressed rows, with what the confirmation run made of it.
 #[derive(Debug)]
 pub struct Settled {
@@ -65,7 +73,7 @@ pub struct Settlement {
     pub dropped: Vec<Settled>,
     /// The confirmation run failed on its own by an exact count, a vanished metric or a shape.
     pub other_failure: bool,
-    /// The confirmation run's summary line.
+    /// The confirmation run's own summary, its verdict on its own rows, without the tool's name.
     pub summary: String,
 }
 
@@ -81,7 +89,11 @@ impl Settlement {
     pub fn render(&self, confirm_dir: &Path) -> String {
         let mut out = String::new();
         let _ = writeln!(out, "\n== confirmation run: {}", confirm_dir.display());
-        let _ = writeln!(out, "{}", self.summary);
+        let _ = writeln!(
+            out,
+            "confirmation run on its own: {}; only the first run's regressed rows are settled",
+            self.summary
+        );
         for (label, rows) in [
             ("confirmed", &self.confirmed),
             (
@@ -135,8 +147,12 @@ pub fn needs_confirmation(comparison: &Comparison) -> bool {
 /// improvement there, a neutral verdict, or no such row drops it.
 #[must_use]
 pub fn settle(first: &Comparison, confirmation: &Comparison) -> Settlement {
+    let summary = confirmation.summary();
     let mut settlement = Settlement {
-        summary: confirmation.summary(),
+        summary: summary
+            .strip_prefix(SUMMARY_PREFIX)
+            .unwrap_or(&summary)
+            .to_owned(),
         other_failure: confirmation
             .benches
             .iter()
@@ -228,13 +244,22 @@ pub fn read_filters(dir: &Path) -> Result<Vec<String>, String> {
     Ok(filters)
 }
 
+/// Where a confirmation run's own report goes, beside the run.
+#[must_use]
+pub fn own_report(out: &Path) -> PathBuf {
+    out.join(REPORT_FILE)
+}
+
 /// Judge the A/B run in `out`, a first run or, with `first`, the confirmation run of `first`.
 ///
 /// A first run is judged as `bench-compare` judges it. When it fails by
 /// regressed rows alone, it also gets its [`CONFIRM_FILE`], and the report
-/// says a confirmation run decides. A confirmation run's own report goes into
-/// its directory; the report at `report` is then the first run's followed by
-/// the settlement, and the exit code is the settlement's.
+/// says a confirmation run decides. A confirmation run's own report is
+/// written to `own`, when given: `bench-ab` keeps it in the run's directory
+/// ([`own_report`]), and `bench-compare`, judging the directories again,
+/// writes none. The report at `report` is then the first run's, with the line
+/// that a confirmation run decides, followed by the settlement, and the exit
+/// code is the settlement's.
 ///
 /// # Errors
 ///
@@ -244,6 +269,7 @@ pub fn judge(
     first: Option<&Path>,
     options: &Options,
     report: Option<&Path>,
+    own: Option<&Path>,
 ) -> Result<ExitCode, String> {
     let Some(first) = first else {
         let comparison = compare::evaluate(out, options)?;
@@ -253,12 +279,7 @@ pub fn judge(
             let path = out.join(CONFIRM_FILE);
             fs::write(&path, format!("{}\n", filters.join("\n")))
                 .map_err(|e| format!("{}: {e}", path.display()))?;
-            let _ = writeln!(
-                text,
-                "bench-ab: {} regressed rows; a confirmation run of {} decides which of them count",
-                regressed(&comparison).len(),
-                filters.join(", ")
-            );
+            text.push_str(&decides(&comparison, &filters));
         }
         print!("{text}");
         if let Some(path) = report {
@@ -269,15 +290,32 @@ pub fn judge(
     let confirmation = compare::evaluate(out, options)?;
     let confirmation_text = confirmation.render();
     print!("{confirmation_text}");
-    compare::write_report(&out.join(REPORT_FILE), &confirmation_text)?;
+    if let Some(path) = own {
+        compare::write_report(path, &confirmation_text)?;
+    }
     let first_comparison = compare::evaluate(first, options)?;
     let settlement = settle(&first_comparison, &confirmation);
     let section = settlement.render(out);
     print!("{section}");
     if let Some(path) = report {
-        compare::write_report(path, &format!("{}{section}", first_comparison.render()))?;
+        let filters = filters(first, &first_comparison)?;
+        let text = format!(
+            "{}{}{section}",
+            first_comparison.render(),
+            decides(&first_comparison, &filters)
+        );
+        compare::write_report(path, &text)?;
     }
     Ok(compare::exit_code(settlement.failed()))
+}
+
+/// The line after a first run's report that says a confirmation run of `filters` decides.
+fn decides(comparison: &Comparison, filters: &[String]) -> String {
+    format!(
+        "bench-ab: {} regressed rows; a confirmation run of {} decides which of them count\n",
+        regressed(comparison).len(),
+        filters.join(", ")
+    )
 }
 
 /// Every regressed row of `comparison`, with the benchmark it belongs to.
