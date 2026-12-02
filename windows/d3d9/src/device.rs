@@ -5900,7 +5900,7 @@ fn reset_impl(this: *mut c_void, present_params: *mut c_void, call: ResetCall) -
                 format_args!("failed recreating the back buffer ({hr:#010x})"),
                 ResetFailureEffect::StateKeptResetOwed,
             );
-            return fail_reset_after_attach(dev, hr, retargeted);
+            return fail_reset_after_attach(dev, hr, retargeted, &pp);
         }
     } else {
         // Skip flush + destroy + recreate + setDrawableSize entirely. The game
@@ -5921,7 +5921,7 @@ fn reset_impl(this: *mut c_void, present_params: *mut c_void, call: ResetCall) -
                 format_args!("failed recreating the auto depth-stencil ({hr:#010x})"),
                 ResetFailureEffect::StateKeptResetOwed,
             );
-            return fail_reset_after_attach(dev, hr, retargeted);
+            return fail_reset_after_attach(dev, hr, retargeted, &pp);
         }
         // Deliver every op queued since the last Present before the reseed
         // below replaces `current_frame`. The queue holds work whose
@@ -6115,17 +6115,27 @@ fn fail_reset(dev: &mut DeviceInner, hr: i32) -> i32 {
     hr
 }
 
-/// [`fail_reset`] after the window step, sending the ramp again when the `Reset` retargeted.
+/// [`fail_reset`] after the window step, sending the ramp again to a fullscreen retarget's layer.
 ///
 /// A `Reset` that `retargeted` leaves the device on the new window's layer
 /// even when it fails, and that layer carries no gamma table. A retry onto
-/// the same window is no retarget, so the ramp is queued here. It is queued
-/// after [`fail_reset`] reseeds `current_frame` onto the new layer, so it
-/// rides a frame that names that layer rather than one of the frames the
-/// `Reset` already sent, which named the layer it left.
-fn fail_reset_after_attach(dev: &mut DeviceInner, hr: i32, retargeted: bool) -> i32 {
+/// the same window is no retarget, so the ramp is queued here, and only for
+/// a fullscreen request `pp`: the failed `Reset` stored nothing, so from
+/// fullscreen the ramp is sent again, and from windowed
+/// [`DeviceInner::reapply_gamma`] queues nothing and the retry's
+/// windowed-to-fullscreen edge sends it; a windowed request queues nothing
+/// for a layer a windowed device presents into. It is queued after
+/// [`fail_reset`] reseeds `current_frame` onto the new layer, so it rides a
+/// frame that names that layer rather than one of the frames the `Reset`
+/// already sent, which named the layer it left.
+fn fail_reset_after_attach(
+    dev: &mut DeviceInner,
+    hr: i32,
+    retargeted: bool,
+    pp: &mtld3d_types::D3DPRESENT_PARAMETERS,
+) -> i32 {
     let hr = fail_reset(dev, hr);
-    if retargeted {
+    if retargeted && pp.windowed == 0 {
         dev.reapply_gamma();
     }
     hr
