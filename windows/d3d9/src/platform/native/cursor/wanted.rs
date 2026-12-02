@@ -1,15 +1,25 @@
-//! What the API thread asks the metal view's cursor to be, read by the main thread.
+//! What the API thread asks the metal view's cursor to be, and the main thread's side of it.
 //!
-//! The API thread writes the wanted cursor under the mutex and learns whether
-//! a refresh has to be queued; the main thread takes the wanted cursor under
-//! the same mutex and does its `AppKit` work after releasing it, so neither
-//! side waits for the other's work.
+//! The API thread records the wanted cursor under one mutex and learns
+//! whether a refresh has to be queued; `mtld3d_core::cursor::refresh` decides
+//! that. The main thread's side lives behind a second mutex that only the
+//! main thread takes, held while it does its `AppKit` work, so the API thread
+//! never waits behind that work.
 
+use core::marker::PhantomData;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use mtld3d_core::cursor::{BitmapLayout, premultiplied_rgba};
+use mtld3d_core::cursor::{
+    BitmapLayout, premultiplied_rgba,
+    refresh::{CursorRefresh, CursorRequest},
+};
+use objc2::MainThreadMarker;
 
+use super::appkit::MainSide;
 use crate::device::cursor::upscale_sprite;
+
+/// The cursor the device asks its view to show.
+pub type Wanted = CursorRequest<Arc<CursorBitmap>>;
 
 /// A cursor bitmap upscaled for the display, premultiplied RGBA, ready for `AppKit`.
 pub struct CursorBitmap {
@@ -38,6 +48,14 @@ impl CursorBitmap {
         })
     }
 
+    /// The request to show `bitmap`.
+    pub fn wanted(bitmap: Arc<Self>) -> Wanted {
+        CursorRequest::Image {
+            hash: bitmap.hash,
+            bitmap,
+        }
+    }
+
     /// The content hash the bitmap is cached under.
     pub const fn hash(&self) -> u64 {
         self.hash
@@ -54,109 +72,113 @@ impl CursorBitmap {
     }
 }
 
-/// The cursor the device asks its view to show.
-pub enum Wanted {
-    /// Nothing asked yet: the host's cursor stays.
-    Unset,
-    /// The cursor is hidden: a blank cursor over the view.
-    Blank,
-    /// This bitmap over the view.
-    Image(Arc<CursorBitmap>),
-}
-
-impl Wanted {
-    /// The same request, sharing the bitmap.
-    pub fn share(&self) -> Self {
-        match self {
-            Self::Unset => Self::Unset,
-            Self::Blank => Self::Blank,
-            Self::Image(bitmap) => Self::Image(Arc::clone(bitmap)),
-        }
-    }
-
-    /// Whether `other` asks for the cursor this one does.
-    fn same(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Unset, Self::Unset) | (Self::Blank, Self::Blank) => true,
-            (Self::Image(a), Self::Image(b)) => Arc::ptr_eq(a, b),
-            _ => false,
-        }
-    }
-}
-
 /// The cursor one device asks its metal view for, shared by its API thread and the main thread.
 ///
 /// Owned by the device's `SystemCursor`, and by each refresh queued for the
-/// main thread until it runs.
+/// main thread until it runs. The device detaches before it lets go of it;
+/// a main-thread side still in place when the last owner drops is leaked,
+/// since that owner may be on a thread where it cannot be dropped.
 pub struct ViewCursor {
-    state: Mutex<CursorWant>,
+    /// The request and the refresh bookkeeping, taken briefly by both threads.
+    refresh: Mutex<CursorRefresh<Arc<CursorBitmap>>>,
+    /// The main thread's side while attached; only the main thread takes this lock.
+    main: Mutex<Option<Parked<MainSide>>>,
 }
 
 impl ViewCursor {
     /// Nothing wanted, and no main-thread side.
     pub const fn new() -> Self {
         Self {
-            state: Mutex::new(CursorWant {
-                wanted: Wanted::Unset,
-                main: 0,
-                refresh_queued: false,
-            }),
+            refresh: Mutex::new(CursorRefresh::new()),
+            main: Mutex::new(None),
         }
     }
 
     /// Ask for `wanted`; `true` when the caller has to queue a main-thread refresh for it.
-    ///
-    /// An unchanged request asks nothing. While no main-thread side exists,
-    /// or a refresh is already queued and has not yet read the request,
-    /// nothing more is queued: the attach or that refresh reads it.
     pub fn want(&self, wanted: Wanted) -> bool {
-        let mut state = self.lock();
-        if state.wanted.same(&wanted) {
-            return false;
-        }
-        state.wanted = wanted;
-        if state.main == 0 || state.refresh_queued {
-            return false;
-        }
-        state.refresh_queued = true;
-        true
+        self.refresh().want(wanted)
     }
 
-    /// Take the request for a refresh about to run, and the main-thread side's address.
-    ///
-    /// The refresh after this one is queued by the next change.
-    pub fn take_for_refresh(&self) -> (Wanted, usize) {
-        let mut state = self.lock();
-        state.refresh_queued = false;
-        (state.wanted.share(), state.main)
+    /// Ask for a refresh of the unchanged request; `true` when the caller has to queue it.
+    pub fn nudge(&self) -> bool {
+        self.refresh().nudge()
+    }
+
+    /// The request for a refresh about to show it; the next change queues the next refresh.
+    pub fn take(&self) -> Wanted {
+        self.refresh().take()
     }
 
     /// Whether a main-thread side exists.
     pub fn attached(&self) -> bool {
-        self.lock().main != 0
+        self.refresh().attached()
     }
 
-    /// Put `main` in place of the main-thread side's address and return the one it replaces.
+    /// Put `side` in place of the main-thread side and return the one it replaces.
+    pub fn replace_main(&self, side: Option<MainSide>, mtm: MainThreadMarker) -> Option<MainSide> {
+        let attached = side.is_some();
+        let previous =
+            core::mem::replace(&mut *self.main(), side.map(|side| Parked::new(side, mtm)));
+        self.refresh().set_attached(attached);
+        previous.map(|side| side.take(mtm))
+    }
+
+    /// Run `f` on the main-thread side; nothing runs while detached.
     ///
-    /// `0` for none. Only the attach and the detach call it, each in a
-    /// main-thread hop, so a refresh never finds an address that is being freed.
-    pub fn replace_main(&self, main: usize) -> usize {
-        core::mem::replace(&mut self.lock().main, main)
+    /// The side's lock is held for the call, which only the main thread takes.
+    pub fn with_main(&self, mtm: MainThreadMarker, f: impl FnOnce(&mut MainSide)) {
+        let mut main = self.main();
+        if let Some(side) = main.as_mut() {
+            f(side.get_mut(mtm));
+        }
     }
 
-    fn lock(&self) -> MutexGuard<'_, CursorWant> {
-        self.state.lock().expect("view cursor mutex poisoned")
+    fn refresh(&self) -> MutexGuard<'_, CursorRefresh<Arc<CursorBitmap>>> {
+        self.refresh
+            .lock()
+            .expect("view cursor request mutex poisoned")
+    }
+
+    fn main(&self) -> MutexGuard<'_, Option<Parked<MainSide>>> {
+        self.main
+            .lock()
+            .expect("view cursor main-side mutex poisoned")
     }
 }
 
-/// The state behind [`ViewCursor`]'s mutex.
-struct CursorWant {
-    wanted: Wanted,
-    /// The address of the main-thread side's box, `0` while detached.
-    ///
-    /// Read and freed on the main thread only; the API thread only compares
-    /// it with zero.
-    main: usize,
-    /// A refresh is queued and has not yet taken the request.
-    refresh_queued: bool,
+/// A value of the main thread, held by its address so that a `Send` holder can carry it.
+///
+/// It is made and taken apart only with the main thread's marker, so the
+/// value is only touched on the main thread although its holder may move
+/// between threads. One dropped without [`Self::take`] leaks its value, since
+/// the thread dropping it may not be the main thread.
+pub struct Parked<T> {
+    /// The address of the value's box.
+    address: usize,
+    value: PhantomData<fn() -> T>,
+}
+
+impl<T> Parked<T> {
+    /// Park `value`.
+    pub fn new(value: T, _mtm: MainThreadMarker) -> Self {
+        Self {
+            address: Box::into_raw(Box::new(value)).expose_provenance(),
+            value: PhantomData,
+        }
+    }
+
+    /// The parked value.
+    pub fn get_mut(&mut self, _mtm: MainThreadMarker) -> &mut T {
+        // SAFETY: `address` is the box `new` leaked, which only `take` frees
+        // and only this `Parked` names, so the value is live and the `&mut
+        // self` borrow is the only one; the marker keeps it on the main thread
+        // the value was made on.
+        unsafe { &mut *core::ptr::with_exposed_provenance_mut::<T>(self.address) }
+    }
+
+    /// The parked value, unparked.
+    pub fn take(self, _mtm: MainThreadMarker) -> T {
+        // SAFETY: as in `get_mut`; `self` is consumed, so the box is freed once.
+        *unsafe { Box::from_raw(core::ptr::with_exposed_provenance_mut::<T>(self.address)) }
+    }
 }

@@ -712,6 +712,9 @@ impl SystemCursorOps for SystemCursor {
         );
     }
 
+    /// Nothing to follow: an `HCURSOR` is sized in pixels, which the upscale already chose.
+    fn note_backing_scale(&mut self, _backing_scale: u32) {}
+
     /// Subclass the game's hwnd so `WM_SETCURSOR` / `WM_ACTIVATE` route through `cursor_wnd_proc`.
     ///
     /// `scale` only reaches the log line. The metal view is not used: the

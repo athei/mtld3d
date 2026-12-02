@@ -72,6 +72,8 @@ pub mod cursor {
         fn note_transition(&mut self, shown: bool);
         /// Fold one `Present` into the platform's diagnostics.
         fn note_present(&mut self);
+        /// Take the window's backing scale as published, read on every `Present`.
+        fn note_backing_scale(&mut self, backing_scale: u32);
         /// Start following the window's events for `dev_ptr`, whose attach made the metal `view`.
         ///
         /// `view` is null when the attach made none.

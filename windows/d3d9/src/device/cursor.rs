@@ -255,11 +255,14 @@ impl CursorState {
     /// unchanged value, which is every frame that stays put. The unix side
     /// republishes whenever the window's display changes the factor, so the
     /// cursor upscale follows the window between displays without a thunk.
+    /// The platform sees the backing scale too, for a cursor it sizes in
+    /// points, which a fixed `cursor.scale` leaves unchanged.
     pub fn follow_published_scale(&mut self, cursor_scale: mtld3d_core::config::CursorScale) {
         if let Some(backing_scale) = self.sinks.display_backing_scale() {
             let (scale, _origin) =
                 crate::direct3d9::resolve_cursor_scale(backing_scale, cursor_scale);
             self.follow_scale(scale);
+            self.system.note_backing_scale(backing_scale);
         }
     }
 

@@ -28,7 +28,7 @@ use objc2_app_kit::{
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 
-use super::wanted::{CursorBitmap, ViewCursor, Wanted};
+use super::wanted::{CursorBitmap, Parked, ViewCursor, Wanted};
 use crate::device::cursor::LOG_TARGET;
 
 /// The tracking area's options.
@@ -58,27 +58,40 @@ pub fn attach(
         );
         return;
     };
-    let side = Box::into_raw(Box::new(MainSide::new(&view))) as usize;
-    leave(shared.replace_main(side), mtm);
+    if let Some(previous) = shared.replace_main(Some(MainSide::new(&view)), mtm) {
+        retire(previous, mtm);
+    }
     refresh(shared, mtm);
 }
 
 /// Take the main-thread side down: the area leaves the view.
+///
+/// A device that never attached has no side, and nothing to take down.
 pub fn detach(shared: &ViewCursor, mtm: MainThreadMarker) {
-    leave(shared.replace_main(0), mtm);
+    if let Some(side) = shared.replace_main(None, mtm) {
+        retire(side, mtm);
+    }
 }
 
 /// Show on the view what the device wants now.
+///
+/// A refresh queued before a detach finds no side, and shows nothing: the
+/// next attach shows what is wanted then.
 pub fn refresh(shared: &ViewCursor, mtm: MainThreadMarker) {
-    let (wanted, main) = shared.take_for_refresh();
-    if main == 0 {
-        return;
-    }
-    // SAFETY: a non-zero address is the box `attach` leaked, which only
-    // `detach` or the next `attach` takes back, on the main thread this
-    // refresh runs on, so it is live and nothing else borrows it.
-    let side = unsafe { &mut *(main as *mut MainSide) };
-    side.show(&wanted, mtm);
+    let wanted = shared.take();
+    shared.with_main(mtm, |side| side.show(&wanted, mtm));
+}
+
+/// Take `side`'s area off the view, and drop its cursors in a later main-queue block.
+///
+/// `AppKit` does not retain an area's owner, so a `cursorUpdate:` already
+/// pending for the removed area must still find its cursor alive.
+fn retire(side: MainSide, mtm: MainThreadMarker) {
+    let cursors = Parked::new(side.leave(mtm), mtm);
+    mtld3d_unix::run_on_main_thread_async(move || {
+        let mtm = MainThreadMarker::new().expect("the retired cursors drop on the main thread");
+        drop(cursors.take(mtm));
+    });
 }
 
 define_class!(
@@ -111,11 +124,16 @@ impl ViewCursorOwner {
 }
 
 /// What the main thread keeps for one device's view: the area, the cursors it built.
-struct MainSide {
+pub struct MainSide {
     /// The metal subview, weakly: a retarget's detach runs after the attach's retire released it.
     view: Weak<NSView>,
     /// The area on the view and the cursor owning it, which the area does not retain.
     claim: Option<(Retained<NSTrackingArea>, Retained<ViewCursorOwner>)>,
+    /// The owner of the area taken off last, kept until the next one is.
+    ///
+    /// A `cursorUpdate:` already pending for that area reaches it after the
+    /// refresh that took the area off, and the cache may have let go of it.
+    released: Option<Retained<ViewCursorOwner>>,
     /// The cursors built from the device's bitmaps, by content hash.
     images: BoundedCache<u64, Retained<ViewCursorOwner>>,
     /// The 1x1 transparent cursor a hidden cursor shows.
@@ -129,6 +147,7 @@ impl MainSide {
         Self {
             view: Weak::new(view),
             claim: None,
+            released: None,
             images: BoundedCache::new(CURSOR_SPRITE_CACHE_ENTRIES),
             blank: None,
             backing_scale: window_backing_scale(view),
@@ -155,9 +174,10 @@ impl MainSide {
             self.release_claim(&view);
         }
         let cursor = match wanted {
+            // The game has set no cursor and shown none: the host's stays.
             Wanted::Unset => return,
             Wanted::Blank => self.blank(mtm),
-            Wanted::Image(bitmap) => self.image(bitmap, mtm),
+            Wanted::Image { bitmap, .. } => self.image(bitmap, mtm),
         };
         let Some(cursor) = cursor else {
             return;
@@ -198,34 +218,43 @@ impl MainSide {
         self.claim = Some((area, cursor));
     }
 
-    /// Take the area off the view, keeping the cursors.
+    /// Take the area off the view, keeping its owner until the next area comes off.
     fn release_claim(&mut self, view: &NSView) {
-        if let Some((area, _)) = self.claim.take() {
+        if let Some((area, owner)) = self.claim.take() {
             view.removeTrackingArea(&area);
+            self.released = Some(owner);
         }
     }
 
-    /// Take the area off the view, and put the arrow up when the current cursor is one of ours.
-    fn leave(mut self, _mtm: MainThreadMarker) {
+    /// Take the area off the view, put the arrow up when the current cursor is one of ours.
+    ///
+    /// Returns every cursor the side held, for the caller to drop once a
+    /// `cursorUpdate:` pending for the area can no longer reach them.
+    fn leave(mut self, _mtm: MainThreadMarker) -> Vec<Retained<ViewCursorOwner>> {
         if let Some(view) = self.view.load() {
             self.release_claim(&view);
             if let Some(window) = view.window() {
                 window.invalidateCursorRectsForView(&view);
             }
         }
-        let current = NSCursor::currentCursor();
-        let current = Retained::as_ptr(&current).cast::<ViewCursorOwner>();
-        let ours = self
+        let cursors: Vec<_> = self
             .images
             .drain()
             .map(|(_, cursor)| cursor)
             .chain(self.blank.take())
+            .chain(self.released.take())
             .chain(self.claim.take().map(|(_, cursor)| cursor))
-            .any(|cursor| core::ptr::eq(Retained::as_ptr(&cursor), current));
+            .collect();
+        let current = NSCursor::currentCursor();
+        let current = Retained::as_ptr(&current).cast::<ViewCursorOwner>();
+        let ours = cursors
+            .iter()
+            .any(|cursor| core::ptr::eq(Retained::as_ptr(cursor), current));
         if ours {
             NSCursor::arrowCursor().set();
         }
         debug!(target: LOG_TARGET, "cursor: left the view (ours was current: {ours})");
+        cursors
     }
 
     /// The blank cursor, built on first use.
@@ -255,17 +284,6 @@ impl MainSide {
         self.images.insert(bitmap.hash(), cursor.clone());
         Some(cursor)
     }
-}
-
-/// Take back the main-thread side at `address` and take its area off the view; `0` does nothing.
-fn leave(address: usize, mtm: MainThreadMarker) {
-    if address == 0 {
-        return;
-    }
-    // SAFETY: `address` came out of `Box::into_raw` in `attach` and was taken
-    // out of the shared state by exactly one swap, so this is the box's owner.
-    let side = unsafe { Box::from_raw(address as *mut MainSide) };
-    side.leave(mtm);
 }
 
 /// The backing scale of the window `view` is in, or 1 outside any window.

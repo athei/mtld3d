@@ -64,6 +64,8 @@ pub struct SystemCursor {
     current: Option<Arc<CursorBitmap>>,
     /// The bitmaps built from the game's cursors, by content hash, scale folded in.
     cache: BoundedCache<u64, Arc<CursorBitmap>>,
+    /// The window's backing scale as last published, `0` before the first.
+    backing_scale: u32,
 }
 
 impl SystemCursor {
@@ -77,6 +79,7 @@ impl SystemCursor {
             shared: Arc::new(ViewCursor::new()),
             current: None,
             cache: BoundedCache::new(CURSOR_SPRITE_CACHE_ENTRIES),
+            backing_scale: 0,
         }
     }
 
@@ -138,9 +141,13 @@ impl SystemCursor {
 
     /// Ask the view for `wanted`, queueing the main-thread refresh it needs without waiting for it.
     fn want(&self, wanted: Wanted) {
-        if !self.shared.want(wanted) {
-            return;
+        if self.shared.want(wanted) {
+            self.queue_refresh();
         }
+    }
+
+    /// Queue a main-thread refresh of the view's cursor, without waiting for it.
+    fn queue_refresh(&self) {
         let shared = Arc::clone(&self.shared);
         mtld3d_unix::run_on_main_thread_async(move || {
             let mtm = MainThreadMarker::new().expect("the cursor refresh runs on the main thread");
@@ -205,7 +212,7 @@ impl SystemCursorOps for SystemCursor {
         };
         self.current = Some(Arc::clone(&bitmap));
         if visible {
-            self.want(Wanted::Image(bitmap));
+            self.want(CursorBitmap::wanted(bitmap));
         }
         true
     }
@@ -229,12 +236,9 @@ impl SystemCursorOps for SystemCursor {
     /// The main thread shows it at its next turn; nothing here waits for it.
     fn apply(&mut self, image: &CursorImage) -> u64 {
         let started = Instant::now();
-        self.want(
-            image
-                .0
-                .as_ref()
-                .map_or(Wanted::Blank, |bitmap| Wanted::Image(Arc::clone(bitmap))),
-        );
+        self.want(image.0.as_ref().map_or(Wanted::Blank, |bitmap| {
+            CursorBitmap::wanted(Arc::clone(bitmap))
+        }));
         elapsed_us(started)
     }
 
@@ -254,6 +258,19 @@ impl SystemCursorOps for SystemCursor {
 
     /// No hitch probe.
     fn note_present(&mut self) {}
+
+    /// Have the view size its cursor again when the window's backing scale changed.
+    ///
+    /// The cursor is sized in points for the backing scale, which a fixed
+    /// `cursor.scale` does not follow, so the change reaches the view through
+    /// a refresh of the unchanged request.
+    fn note_backing_scale(&mut self, backing_scale: u32) {
+        if core::mem::replace(&mut self.backing_scale, backing_scale) != backing_scale
+            && self.shared.nudge()
+        {
+            self.queue_refresh();
+        }
+    }
 
     /// Have the main thread follow the metal `view` the attach made, showing what was asked.
     ///
