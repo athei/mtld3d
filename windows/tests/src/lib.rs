@@ -6,6 +6,11 @@
 //! the test files read as plain D3D9 call sequences with pixel/`HRESULT`
 //! assertions. D3D9 constants come from `mtld3d_types`; nothing is restated.
 
+// Linked into every test executable for what it defines of MSVC's static CRT
+// (`unix/shared/src/msvc_crt.rs`), which std and the compiler need and the CRT
+// the executables link (`build.rs`) lacks.
+extern crate mtld3d_shared as _;
+
 mod check;
 mod d3d11;
 mod ffi;

@@ -92,9 +92,10 @@ policy in [`ARCHITECTURE.md`](ARCHITECTURE.md#runtime-placement-policy).
 `mtld3d-shared` owns fixed-layout transport definitions and cross-runtime pure
 helpers, not native workers or Win32 integration. It has two Windows-only
 exceptions: the Win32 file mapping behind the crash breadcrumb under
-`cfg(mtld3d_crumb)` (`unix/shared/src/crumb.rs`), and MSVC's `type_info`
-vtable, the one CRT symbol both ARM64X images need, which sits here because it
-is the one crate both images build (`unix/shared/src/type_info.rs`).
+`cfg(mtld3d_crumb)` (`unix/shared/src/crumb.rs`), and the symbols of MSVC's
+static CRT that the PE images need and llvm-mingw's CRT lacks, which sit here
+because it is the one crate every PE image builds
+(`unix/shared/src/msvc_crt.rs`).
 
 `windows/d3d9` is a `cdylib` with `raw-dylib` imports, so it only builds for `*-pc-windows-msvc`. Any `#[test]` inside `d3d9` is unreachable without Wine. `mtld3d-core` is an rlib that builds on the macOS host target (C dependencies like `zstd` are fine; Win32 API dependencies are not), so `cargo test -p mtld3d-core --features disk-cache --target aarch64-apple-darwin` runs natively in ~0 s. The `disk-cache` feature builds the on-disk shader cache and its zstd dependency, which only the Unix dylib and the tests enable, so the PE DLLs link no zstd. `make test` already invokes it with that feature, auto-detecting the host triple so tests run on the native arch.
 
@@ -127,8 +128,8 @@ Linking the full `libwinecrt0.a` causes duplicate TLS symbols (`__tls_index`, `_
 
 On MSVC i386, `raw-dylib` imports add stdcall decoration (`_Name@N`), but DLL exports use undecorated names (matching real Windows DLLs).
 
-- **Export side**: every export is listed in `d3d9.def` (linked via `/DEF:` in `build.rs`). The d3d9 API exports are declared through `hookable_export!` (`windows/d3d9/src/platform/win32/hookable.rs`), never as a plain `#[unsafe(no_mangle)]` or `export_name` function: on i386 the macro emits a naked entry that starts with the hot-patch prologue inline-hook engines (overlays, capture tools) decode and relocate, then jumps to the Rust body, whose signature it checks against the entry's. What a compiler emits for a short function is not something a hook engine's length decoder is guaranteed to know. On the ARM64X build the macro emits a plain export, whose ARM64EC or ARM64 code an x86 hook engine cannot decode whatever its first bytes are. The end-to-end test `export_prologues.rs` reads the export list from `d3d9.def` and, in a 32-bit process, fails on any export that does not start with the prologue.
-- **Ordinals**: every `d3d9.def` entry carries the ordinal Windows' d3d9.dll gives the export, and the i386 bytes of its stdcall arguments in the comment after it (`Name @37 ; 4`). On i386 rustc exports each entry point under its decorated symbol (`_Name@4`), and lld drops a `.def` entry that names another symbol, ordinal and all, so `build.rs` writes the i686 link a copy whose entries name the decorated symbols. The ARM64X link reads the file as it is. `EXPORT_ORDINAL_GATE` in the Makefile checks every built `d3d9.dll`, both halves of the ARM64X one, against the file.
+- **Export side**: every export is listed in `d3d9.def`, which the Makefile's DLL links read (`windows-i686`, `windows-arm64x`). The d3d9 API exports are declared through `hookable_export!` (`windows/d3d9/src/platform/win32/hookable.rs`), never as a plain `#[unsafe(no_mangle)]` or `export_name` function: on i386 the macro emits a naked entry that starts with the hot-patch prologue inline-hook engines (overlays, capture tools) decode and relocate, then jumps to the Rust body, whose signature it checks against the entry's. What a compiler emits for a short function is not something a hook engine's length decoder is guaranteed to know. On the ARM64X build the macro emits a plain export, whose ARM64EC or ARM64 code an x86 hook engine cannot decode whatever its first bytes are. The end-to-end test `export_prologues.rs` reads the export list from `d3d9.def` and, in a 32-bit process, fails on any export that does not start with the prologue.
+- **Ordinals**: every `d3d9.def` entry carries the ordinal Windows' d3d9.dll gives the export, and the i386 bytes of its stdcall arguments in the comment after it (`Name @37 ; 4`). On i386 the entry point's symbol is decorated (`_Name@4`), and the link finds it from the undecorated name the file gives. `EXPORT_ORDINAL_GATE` in the Makefile checks every built `d3d9.dll`, both halves of the ARM64X one, against the file.
 - **Import side**: `import_name_type = "undecorated"` on i386:
 
 ```rust

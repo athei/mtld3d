@@ -27,9 +27,6 @@ mod hookable;
 
 #[path = "win32/adapter.rs"]
 mod adapter;
-#[cfg(any(target_arch = "aarch64", target_arch = "arm64ec"))]
-#[path = "win32/arm64_crt.rs"]
-mod arm64_crt;
 #[path = "win32/capture.rs"]
 mod capture;
 #[path = "win32/crash.rs"]
@@ -57,6 +54,8 @@ mod shader_validator;
 mod shared_resource;
 #[path = "win32/surface_dc.rs"]
 mod surface_dc;
+#[path = "win32/thread_exit.rs"]
+mod thread_exit;
 #[path = "win32/window.rs"]
 mod window;
 #[path = "win32/wine_path.rs"]
@@ -67,8 +66,7 @@ pub const ADDRESS_SPACE_WALKS: bool = cfg!(target_pointer_width = "32");
 
 const DLL_PROCESS_ATTACH: u32 = 1;
 const DLL_PROCESS_DETACH: u32 = 0;
-/// The reason a thread's exit gives a TLS callback, which only the ARM64X halves install.
-#[cfg(any(target_arch = "aarch64", target_arch = "arm64ec"))]
+/// The reason a thread's exit gives a TLS callback.
 const DLL_THREAD_DETACH: u32 = 3;
 
 // The baseline this replaces is not a modern libc malloc. With no global
@@ -215,8 +213,7 @@ pub extern "system" fn dll_main(instance: *mut c_void, reason: u32, _reserved: *
     if reason != DLL_PROCESS_ATTACH {
         return 1;
     }
-    #[cfg(any(target_arch = "aarch64", target_arch = "arm64ec"))]
-    arm64_crt::attach();
+    thread_exit::attach();
     init_logger(instance);
     attach_process(instance);
     1

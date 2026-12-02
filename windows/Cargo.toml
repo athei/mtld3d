@@ -53,10 +53,11 @@ overflow-checks = true
 
 # snmalloc-sys 0.7's build.rs reads cargo's `DEBUG` env var (set when the
 # package's debuginfo is enabled) and switches its cmake build to `Debug`
-# mode + `cargo:rustc-link-lib=msvcrtd`. xwin only ships `msvcrt.lib`, and
-# mixing CRTs in one DLL is unsound — force `DEBUG=false` for snmalloc-sys
-# alone so its build script picks the release CRT. Applied to both
-# profiles since dev defaults to `debug = 2`.
+# mode + `cargo:rustc-link-lib=msvcrtd`, which names the import library of
+# the debug `msvcrtd.dll` beside the UCRT every other object of the image
+# imports, and mixing CRTs in one DLL is unsound. So `DEBUG=false` is forced
+# for snmalloc-sys alone, and its build script picks the release CRT. Applied
+# to both profiles since dev defaults to `debug = 2`.
 [profile.release.package.snmalloc-sys]
 debug = 0
 

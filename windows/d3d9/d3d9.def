@@ -1,10 +1,9 @@
 ; The exports of d3d9.dll at the ordinals Windows' d3d9.dll gives them.
 ;
 ; The comment after each entry is the bytes of arguments the stdcall entry
-; takes on i386. build.rs writes the i686 link its own copy of this file with
-; each entry pointed at the decorated symbol (`Name=_Name@N`): rustc exports
-; that symbol itself, and an entry naming the undecorated one would lose its
-; ordinal to rustc's. The x86_64 and ARM64X links read this file as it is.
+; takes on i386. The i686 and ARM64X links (the Makefile's `windows-i686` and
+; `windows-arm64x`) both read this file; on i386 the link finds each entry
+; under its decorated symbol (`_Name@N`).
 LIBRARY D3D9.DLL
 EXPORTS
     Direct3D9ForceHybridEnumeration @16 NONAME PRIVATE ; 4

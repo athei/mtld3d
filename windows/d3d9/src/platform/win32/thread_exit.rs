@@ -1,13 +1,14 @@
-//! What MSVC's CRT does for `d3d9.dll` that the ARM64X link has no library for.
+//! The thread-exit teardown of snmalloc, which llvm-mingw's CRT does not run.
 //!
-//! The i386 DLLs link MSVC's `msvcrt.lib`, whose static part runs the
-//! thread-exit teardown below. The two ARM64X halves link llvm-mingw's CRT
-//! under `/nodefaultlib` instead (see `windows-arm64x` in the Makefile), so no
-//! MSVC library takes part in the link, and llvm-mingw's CRT runs no such
-//! teardown.
+//! Every PE build of `d3d9.dll` links llvm-mingw's CRT under `/nodefaultlib`
+//! (`windows-i686` and `windows-arm64x` in the Makefile), so no MSVC library
+//! takes part in the link.
+//! MSVC's CRT runs a DLL's C++ `thread_local` destructors when a thread exits;
+//! llvm-mingw's registers them through a `__tlregdtor` that never runs them.
+//! So snmalloc is built to be told about thread exit instead, and is told here.
 //!
-//! The `type_info` vtable, the one symbol of MSVC's CRT both ARM64X images
-//! need, is in `mtld3d-shared`, which both of them build.
+//! The other symbols of MSVC's static CRT the images need are in
+//! `mtld3d-shared`, which every image builds.
 
 use core::ffi::c_void;
 
@@ -21,9 +22,8 @@ use super::DLL_THREAD_DETACH;
 /// pointer and nothing that changes. `$XLY` sorts it after the CRT's own
 /// callbacks (`$XLC`, `$XLD`) and before the array's end marker (`$XLZ`).
 ///
-/// The callback is kept in the link by [`attach`]: this crate is linked as a
-/// static library, and the linker takes an object out of one only for a symbol
-/// something else needs.
+/// The callback is kept in the link by [`attach`]: the linker takes an object
+/// out of a library only for a symbol something else needs.
 #[unsafe(link_section = ".CRT$XLY")]
 #[used]
 static THREAD_EXIT_CALLBACK: extern "system" fn(*mut c_void, u32, *mut c_void) = on_tls_event;
@@ -50,20 +50,13 @@ pub fn attach() {
 
 /// Runs snmalloc's per-thread teardown when a thread exits.
 ///
-/// This is the part of MSVC's CRT that the x86 DLLs get from `__tlregdtor` and
-/// the TLS callback behind it, which run snmalloc's C++ `thread_local`
-/// destructor. llvm-mingw's `__tlregdtor` accepts a destructor and never runs
-/// it, so the ARM64X halves build snmalloc to be told about thread exit
-/// instead, and are told here.
-///
-/// Unlike the x86 DLLs, whose CRT callback runs the destructors on a process
-/// detach too, this one leaves a process detach alone, on purpose. Wine calls
-/// TLS callbacks before the DLL's entry point, so a teardown there would run
-/// ahead of `DllMain`, whose detach at the exit of a process that created a
-/// device ends it so that the allocator is not torn down on Wine's 1 MB
-/// main-thread stack. What it gives up is small: the process is ending or the
-/// image, which no device ever pinned, is being unmapped, and snmalloc's
-/// memory stays reserved either way.
+/// It leaves a process detach alone, on purpose. Wine calls TLS callbacks
+/// before the DLL's entry point, so a teardown there would run ahead of
+/// `DllMain`, whose detach at the exit of a process that created a device
+/// ends it so that the allocator is not torn down on Wine's 1 MB main-thread
+/// stack. What it gives up is small: the process is ending or the image, which
+/// no device ever pinned, is being unmapped, and snmalloc's memory stays
+/// reserved either way.
 extern "system" fn on_tls_event(_module: *mut c_void, reason: u32, _reserved: *mut c_void) {
     if reason == DLL_THREAD_DETACH {
         // SAFETY: snmalloc's teardown may run at any point on the calling

@@ -15,15 +15,15 @@
 # WINE_SDK_REQUIRE below lists what it has to hold; a runtime-only Wine is
 # refused.
 #
-# The ARM64X build, which every `make` builds, also reads two paths with no
-# default, each failing the build naming it when it is unset or points at the
-# wrong thing:
+# The PE builds read two more paths with no default, each failing the build
+# naming it when it is unset or points at the wrong thing:
 #
-#   LLVM_MINGW   an llvm-mingw install of release 20260826 or newer, whose
-#                `aarch64-w64-mingw32` sysroot carries the ARM64X CRT the link
-#                takes.
+#   LLVM_MINGW   an llvm-mingw install of release 20260826 or newer, the CRT,
+#                import libraries and headers of every PE build, whose
+#                `aarch64-w64-mingw32` sysroot carries the ARM64X CRT.
 #   ARM64X_LLD   an `lld-link` of LLD 23 or newer, such as the `bin/lld-link`
-#                of llvm-mingw 20261117 (LLD 23.1.6) or Homebrew's `lld`.
+#                of llvm-mingw 20261117 (LLD 23.1.6) or Homebrew's `lld`, which
+#                links the ARM64X build every `make` builds.
 #
 # The conformance legs read one more, WINE_TESTS, the `lib/wine/tests` of
 # wine-build's arm64 Wine release, whose d3d9 test binaries every leg runs:
@@ -314,12 +314,6 @@ endif
 RUST_STABLE  ?= stable
 RUST_NIGHTLY := nightly-2026-10-11
 
-# The cargo-installed tools a build needs: `xwin` splats the MSVC SDK. Floating
-# here and pinned by ci.yml, same split as the stable toolchain, because until
-# this was a variable they were the one input a run took from whatever the
-# registry happened to hold that day. Developer-only tooling is deliberately not
-# in here, see `setup-dev`.
-CARGO_TOOLS ?= xwin
 # nextest runs the host-native unit tests and comes as a prebuilt universal
 # binary (`setup-nextest`) rather than through `cargo install`, which saves a
 # build machine the compile. `latest` floats for a developer; ci.yml pins a
@@ -334,6 +328,34 @@ PE_x64      := x86_64-pc-windows-msvc
 # runs natively in x64 processes, the ARM64 half in arm64 ones.
 PE_arm64    := aarch64-pc-windows-msvc
 PE_arm64ec  := arm64ec-pc-windows-msvc
+
+# llvm-mingw, which LLVM_MINGW names (top of this file), is the CRT, the
+# import libraries and the headers of every PE build: the DLLs link against it
+# here (`windows-i686`, `windows-arm64x`), and the end-to-end test executables
+# through their build script (`windows/tests/build.rs`), which reads
+# LLVM_MINGW for that. The C and C++ that build scripts compile for a PE
+# target (snmalloc-sys, and zstd-sys in the e2e test executables) is compiled
+# by the install's own clang, named here because cargo's config cannot name a
+# path to the install, for the install's own target, which
+# `windows/.cargo/config.toml` gives it: that clang finds its headers and
+# libc++ in the install by itself. cc-rs takes the compiler of a target from
+# `CC_<target>` and `CXX_<target>`, with the target's dashes as underscores.
+PE_CC  := $(LLVM_MINGW)/bin/clang
+PE_CXX := $(LLVM_MINGW)/bin/clang++
+export LLVM_MINGW
+export CC_i686_pc_windows_msvc     := $(PE_CC)
+export CC_x86_64_pc_windows_msvc   := $(PE_CC)
+export CC_aarch64_pc_windows_msvc  := $(PE_CC)
+export CC_arm64ec_pc_windows_msvc  := $(PE_CC)
+export CXX_i686_pc_windows_msvc    := $(PE_CXX)
+export CXX_x86_64_pc_windows_msvc  := $(PE_CXX)
+export CXX_aarch64_pc_windows_msvc := $(PE_CXX)
+export CXX_arm64ec_pc_windows_msvc := $(PE_CXX)
+# The header the C++ of the ARM64EC half reads first, which says why; a path
+# into the checkout, which cargo's config cannot name either. cc-rs adds it to
+# the target's flags in `windows/.cargo/config.toml`.
+export CXXFLAGS_arm64ec_pc_windows_msvc := -include $(CURDIR)/windows/snmalloc_arm64ec.h
+
 # Release/Wine target for the unix half. Wine picks the `.so` out of
 # `lib/wine/<cpu>-unix` by the arch of the Wine build that loads it, and the
 # arm64 Wine loads it from `aarch64-unix` for every PE build.
@@ -368,32 +390,6 @@ OUT_i386       := $(STAGE)/i386-windows
 OUT_arm64x     := $(STAGE)/aarch64-windows
 OUT_unix_arm64 := $(STAGE)/$(UNIX_WINEDIR_arm64)
 endif
-
-XWIN_CACHE := $(HOME)/Library/Caches/xwin
-# What the splat in /opt/xwin actually holds, written there by `setup-xwin` and
-# read back by it to decide whether upstream has moved on. Stamped inside the
-# splat rather than inferred from the download cache so the decision survives a
-# cleared cache, and so CI can cache the splat alone instead of a second copy of
-# the downloads next to it.
-XWIN_STAMP := /opt/xwin/.xwin-packages
-# The MSVC CRT and the Windows SDK are PINNED. Without these two flags `xwin`
-# takes whatever is newest in Microsoft's channel manifest at the moment it
-# runs, so an upstream release nobody here asked for would change the headers
-# and import libs under a build, on one machine before another. Bump them
-# deliberately; `setup-xwin` notices on its own, because the package names it
-# stamps carry the versions.
-XWIN_CRT_VERSION := 14.44.17.14
-XWIN_SDK_VERSION := 10.0.26100
-
-# The architectures splatted: the import libraries the x86 legs and the
-# native ARM64 test executables link against (`aarch64`, which the ARM64X
-# DLLs do not use: they link llvm-mingw's). The packages `setup-xwin` stamps
-# carry no arch, so it checks each arch's library directories as well, and an
-# arch added here re-splats from the download cache.
-XWIN_ARCH := x86,x86_64,aarch64
-XWIN := xwin --accept-license --arch $(XWIN_ARCH) \
-	--crt-version $(XWIN_CRT_VERSION) --sdk-version $(XWIN_SDK_VERSION) \
-	--cache-dir $(XWIN_CACHE)
 
 # Wine's own d3d9 test binaries, which run against our builtin `d3d9.dll` in
 # the Wine `make install` puts it into. Every leg runs one test build, the one
@@ -528,8 +524,7 @@ TAG          ?= $(shell git describe --tags --exact-match 2>/dev/null)
 	conformance-baseline-scale-i686 conformance-baseline-scale-arm64x \
 	conformance-isolate fmt fmt-check clippy clippy-pe-i686 clippy-pe-arm64x \
 	clippy-native clippy-perf test-unit-perf audit test-isolation test-e2e-discovery doc doc-windows doc-unix check clean upgrade \
-	upgrade-incompat setup setup-rust setup-nextest setup-dev setup-xwin \
-	xwin-dir fetch
+	upgrade-incompat setup setup-rust setup-nextest setup-dev fetch
 
 all: windows unix
 
@@ -556,9 +551,51 @@ unix: unix-arm64
 # existing prefix, or a Wine installation we do not control. The ARM64X build
 # gets a hybrid one (`windows-arm64x`), which native ARM64 and x64 processes
 # both accept.
+#
+# The i686 DLLs are linked here the way the ARM64X ones are, each crate built
+# as a static library and linked against llvm-mingw's CRT in LLD's MinGW mode
+# (`windows-arm64x` below says what that takes). rustc cannot link them
+# itself: it names the exports of an i386 DLL by their decorated symbols
+# (`_DllMain@12`), which the MinGW mode decorates once more, so they would
+# name nothing. Here the `.def` names them, as for the ARM64X link, and the
+# link finds each stdcall entry under its decorated symbol. The libraries
+# after the CRT are what d3d9, snmalloc and std import, in the order rustc's
+# link named them, so that a function more than one of them defines
+# (`AllocateLocallyUniqueId` in `advapi32` and `mincore`) is imported from the
+# DLL it was before. Wine's `ntdll` goes last as in the ARM64X link; on i386
+# it also carries the compiler support of MSVC's static CRT that the Rust code
+# calls (`_chkstk`, and the 64-bit arithmetic such as `_aulldiv`). The
+# compiler runtime of llvm-mingw's clang carries what the CRT itself calls
+# (`_alloca`). `/largeaddressaware` gives a
+# 32-bit game the 4 GB of address space a 64-bit Windows or Wine gives such a
+# process, as rustc's link did, and `/pdbaltpath` keeps the build machine's
+# path out of the image, as rustc's did. The image has no table of safe
+# exception handlers (`/safeseh`), which llvm-mingw's CRT is not built for.
+I686_CRT      := $(LLVM_MINGW)/i686-w64-mingw32/lib
+I686_SYSLIBS  := mingw32 mingwex ucrt gdi32 advapi32 user32 kernel32 mincore ws2_32 \
+	userenv bcrypt dbghelp synchronization
+I686_BUILTINS  = $(shell '$(LLVM_MINGW)/bin/clang' --target=i686-w64-mingw32 -print-libgcc-file-name)
+
+# $(1) = crate and DLL name, $(2) = its `.def` under `windows/`.
+define i686_link
+lld-link -lldmingw /dll /machine:x86 /nodefaultlib /opt:ref,icf /largeaddressaware \
+	/entry:DllMainCRTStartup /def:windows/$(2) \
+	/debug /pdb:$(OUT_i386)/$(1).pdb /pdbaltpath:%_PDB% /out:$(OUT_i386)/$(1).dll \
+	$(I686_CRT)/dllcrt2.o $(OUT_i386)/$(1).lib \
+	$(foreach lib,$(I686_SYSLIBS),$(I686_CRT)/lib$(lib).a) $(I686_BUILTINS) \
+	$(WINE_SDK)/lib/wine/i386-windows/libntdll.a
+endef
+
 windows-i686:
 	$(WINE_SDK_REQUIRE)
-	cd windows && cargo +$(RUST_STABLE) build --profile $(PROFILE) --target $(PE_i386) $(FRAME_POINTERS)
+	$(LLVM_MINGW_REQUIRE)
+	cd windows && for crate in mtld3d d3d9; do \
+		cargo +$(RUST_STABLE) rustc --profile $(PROFILE) --target $(PE_i386) \
+			-p $$crate --crate-type staticlib $(FRAME_POINTERS) || exit ; \
+	done
+	$(call SNMALLOC_CHECK_ARCHIVES,$(OUT_i386)/d3d9.lib)
+	$(call i686_link,mtld3d,shim/mtld3d.def)
+	$(call i686_link,d3d9,d3d9/d3d9.def)
 	$(call EXPORT_ORDINAL_GATE,$(OUT_i386)/d3d9.dll)
 	$(WINEBUILD) --builtin $(OUT_i386)/mtld3d.dll
 	$(WINEBUILD) --fake-module -o $(OUT_i386)/mtld3d.fake.dll -b i686-windows --dll $(OUT_i386)/mtld3d.dll
@@ -570,19 +607,11 @@ windows-i686:
 # each crate is built once per half as a static library, and one
 # `lld-link /machine:arm64x` puts both halves into one image.
 #
-# The CRT is llvm-mingw's. The xwin splat's aarch64 `msvcrt.lib` carries
-# ARM64EC objects, but its Windows SDK `ucrt.lib` has ARM64 import members
-# only, none for ARM64EC, so the EC half would have no import library for the
-# UCRT; llvm-mingw's `libucrt.a` has both. `dllcrt2.o` is the DLL entry point,
-# and it does what MSVC's does for the x86 DLLs: it runs the static
-# initializers std registers, sets up TLS and runs the module's atexit table at
-# detach. `-lldmingw` is the linker mode that CRT is written for, in which LLD
-# supplies the constructor list `libmingw32.a` reads. The one symbol of MSVC's
-# static CRT that remains (the `type_info` vtable), which std references in
-# both images, is in `unix/shared/src/type_info.rs`, a crate both link. The
-# thread-exit teardown of snmalloc that MSVC's CRT runs and llvm-mingw's does
-# not is in `windows/d3d9/src/platform/win32/arm64_crt.rs`.
-# `kernel32` precedes `mincore`, so what both define is imported from
+# The CRT is llvm-mingw's, as for every PE image. `dllcrt2.o` is the DLL entry
+# point: it runs the static initializers std registers, sets up TLS and runs
+# the module's atexit table at detach. `-lldmingw` is the linker mode that CRT
+# is written for, in which LLD supplies the constructor list `libmingw32.a`
+# reads. `kernel32` precedes `mincore`, so what both define is imported from
 # `KERNEL32.dll` as the x86 DLLs import it, and only what `kernel32` lacks
 # (`WaitOnAddress`, `VirtualAlloc2FromApp`) comes from the API sets. `ntdll` is
 # Wine's own import library rather than llvm-mingw's, the one the `unix_lib.o`
@@ -609,26 +638,43 @@ windows-i686:
 # TLS index the loader never set. llvm-mingw ships its own `lld-link`, LLD
 # 23.1.6 in release 20261117, which CI links with; Homebrew's `lld` is another
 # one. An llvm-mingw release older than that may carry an older LLD, so the
-# version is checked here rather than implied by ARM64X_MINGW_MIN.
+# version is checked here rather than implied by LLVM_MINGW_MIN.
 #
 # LLVM_MINGW is the CRT, its `llvm-readobj` tells a hybrid object from a plain
 # one and its `llvm-nm` reads the static libraries for the checks below;
 # ARM64X_LLD is the linker; WINE_SDK holds the Wine archives (all three at the
 # top of this file).
 ARM64X_LLD_MIN     := 23
-ARM64X_MINGW_MIN   := 20260826
 ARM64X_CRT         := $(LLVM_MINGW)/aarch64-w64-mingw32/lib
 ARM64X_SYSLIBS     := mingw32 mingwex ucrt kernel32 mincore user32 advapi32 gdi32 ws2_32 \
 	userenv bcrypt dbghelp
 
-# What the leg needs beyond the x86 legs' toolchain and WINE_SDK_REQUIRE,
+# What every PE build, lint and documentation leg needs of LLVM_MINGW, checked
+# before it builds so that a missing piece is named instead of surfacing as a
+# build-script or link error: an llvm-mingw install of release 20260826 or
+# newer, whose aarch64 sysroot carries the hybrid objects the ARM64X link
+# takes, with the startup objects of every sysroot a PE image links from, the
+# compilers of the C and C++ of build scripts, and the two tools the checks
+# below run. One shell line that exits 2 with a message on the first thing
+# missing.
+LLVM_MINGW_MIN := 20260826
+define LLVM_MINGW_REQUIRE
+[ -n '$(LLVM_MINGW)' ] || { echo "LLVM_MINGW is not set; it names the llvm-mingw install ($(LLVM_MINGW_MIN) or newer) whose CRT, import libraries and headers every PE build takes" >&2; exit 2; }; \
+for file in bin/llvm-nm bin/llvm-readobj bin/clang bin/clang++ \
+	i686-w64-mingw32/lib/dllcrt2.o x86_64-w64-mingw32/lib/crt2.o aarch64-w64-mingw32/lib/dllcrt2.o; do \
+	[ -e '$(LLVM_MINGW)/'$$file ] || { echo "LLVM_MINGW=$(LLVM_MINGW) has no $$file; it names an llvm-mingw install, $(LLVM_MINGW_MIN) or newer" >&2; exit 2; }; \
+done; \
+'$(LLVM_MINGW)/bin/llvm-readobj' --file-headers '$(ARM64X_CRT)/dllcrt2.o' 2>/dev/null | grep -q IMAGE_FILE_MACHINE_ARM64EC || { echo "LLVM_MINGW=$(LLVM_MINGW) has an aarch64-w64-mingw32/lib/dllcrt2.o with no ARM64EC half; the ARM64X link needs llvm-mingw $(LLVM_MINGW_MIN) or newer, whose aarch64 sysroot carries hybrid objects" >&2; exit 2; }
+endef
+
+# What the leg needs beyond the i686 leg's toolchain and WINE_SDK_REQUIRE,
 # checked before it builds so that a missing piece is named instead of
 # surfacing as a build-script or link error. ARM64X_REQUIRE_TARGETS is what
 # cargo needs for the two halves beyond the Wine archives: both Rust targets,
 # and the targets $(1) adds, the x64 one where a recipe builds or lints the
-# x64 test binaries the arm64x legs run. ARM64X_REQUIRE_LINK is what the link
-# adds. Each is one shell line that exits 2 with a message on the first thing
-# missing.
+# x64 test binaries the arm64x legs run. ARM64X_REQUIRE_LINK is the linker the
+# link adds. Each is one shell line that exits 2 with a message on the first
+# thing missing.
 define ARM64X_REQUIRE_TARGETS
 installed=$$(rustup target list --installed --toolchain $(RUST_STABLE) 2>/dev/null); \
 for target in $(PE_arm64) $(PE_arm64ec) $(1); do \
@@ -636,12 +682,6 @@ for target in $(PE_arm64) $(PE_arm64ec) $(1); do \
 done
 endef
 define ARM64X_REQUIRE_LINK
-[ -n '$(LLVM_MINGW)' ] || { echo "ARM64X: LLVM_MINGW is not set; it names the llvm-mingw install ($(ARM64X_MINGW_MIN) or newer) whose ARM64X CRT the link takes" >&2; exit 2; }; \
-for tool in llvm-nm llvm-readobj; do \
-	[ -x '$(LLVM_MINGW)/bin/'$$tool ] || { echo "ARM64X: LLVM_MINGW=$(LLVM_MINGW) has no bin/$$tool; it names an llvm-mingw install" >&2; exit 2; }; \
-done; \
-[ -f '$(ARM64X_CRT)/dllcrt2.o' ] || { echo "ARM64X: LLVM_MINGW=$(LLVM_MINGW) has no aarch64-w64-mingw32/lib/dllcrt2.o; it names an llvm-mingw install, $(ARM64X_MINGW_MIN) or newer" >&2; exit 2; }; \
-'$(LLVM_MINGW)/bin/llvm-readobj' --file-headers '$(ARM64X_CRT)/dllcrt2.o' 2>/dev/null | grep -q IMAGE_FILE_MACHINE_ARM64EC || { echo "ARM64X: LLVM_MINGW=$(LLVM_MINGW) has an aarch64-w64-mingw32/lib/dllcrt2.o with no ARM64EC half; the ARM64X link needs llvm-mingw $(ARM64X_MINGW_MIN) or newer, whose aarch64 sysroot carries hybrid objects" >&2; exit 2; }; \
 [ -n '$(ARM64X_LLD)' ] || { echo "ARM64X: ARM64X_LLD is not set; it names an lld-link $(ARM64X_LLD_MIN) or newer, such as \$$LLVM_MINGW/bin/lld-link of llvm-mingw 20261117 or Homebrew's (\`brew install lld\`)" >&2; exit 2; }; \
 version=$$('$(ARM64X_LLD)' --version 2>/dev/null | sed -n 's/.*LLD \([0-9][0-9]*\)\..*/\1/p'); \
 [ -n "$$version" ] || { echo "ARM64X: ARM64X_LLD=$(ARM64X_LLD) is no LLD; it names an lld-link $(ARM64X_LLD_MIN) or newer, such as \$$LLVM_MINGW/bin/lld-link of llvm-mingw 20261117 or Homebrew's (\`brew install lld\`)" >&2; exit 2; }; \
@@ -652,21 +692,24 @@ endef
 # while every guarded local static in the C++ is one that a lock of its own
 # already serializes, which for this snmalloc version is one, the handler
 # latch in `PALWindows::initialise_for_singleton` under its `Singleton`. So the
-# guard variables the two halves carry are held to exactly that one, and a
-# thread-safe guard (`?$TSS`, `_Init_thread_*`) would mean the flag stopped
-# applying. The same pass checks that snmalloc's thread-exit teardown is the one
-# `arm64_crt.rs` calls, `_malloc_thread_cleanup`, and that nothing registers a
-# `thread_local` destructor through llvm-mingw's `__tlregdtor`, which never
-# runs one. An snmalloc upgrade that trips either has to be read before the
-# list moves.
-ARM64X_STATIC_GUARDS := ??_B?1??initialise_for_singleton@PALWindows@snmalloc@@CAXPEA_K@Z@51
-define ARM64X_CHECK_ARCHIVES
-for lib in $(OUT_arm64)/d3d9.lib $(OUT_arm64ec)/d3d9.lib; do \
-	symbols=$$($(LLVM_MINGW)/bin/llvm-nm $$lib 2>/dev/null) || { echo "ARM64X: llvm-nm cannot read $$lib" >&2; exit 1; }; \
-	guards=$$(echo "$$symbols" | awk '{ print $$NF }' | grep -E '^#?(\?\?_B|\?\$$TSS|_Init_thread_)' | sort -u); \
-	[ "$$guards" = '$(ARM64X_STATIC_GUARDS)' ] || { echo "ARM64X: $$lib carries the static guards [$$guards] where the C++ built with -fno-threadsafe-statics may only carry [$(ARM64X_STATIC_GUARDS)]" >&2; exit 1; }; \
-	echo "$$symbols" | grep -qE ' T #?_malloc_thread_cleanup$$' || { echo "ARM64X: $$lib defines no _malloc_thread_cleanup, so no thread exit would tear its allocator down" >&2; exit 1; }; \
-	! echo "$$symbols" | grep -qE ' #?__tlregdtor$$' || { echo "ARM64X: $$lib registers a thread_local destructor through __tlregdtor, which llvm-mingw never runs" >&2; exit 1; }; \
+# guard variables the static libraries of `d3d9.dll` carry, $(1), are held to
+# exactly that one, and a thread-safe guard (`__cxa_guard_acquire`) would mean
+# the flag stopped applying. The same pass checks that snmalloc's thread-exit
+# teardown is the one `windows/d3d9/src/platform/win32/thread_exit.rs` calls,
+# `_malloc_thread_cleanup`, and that nothing registers a `thread_local`
+# destructor (`__cxa_thread_atexit`) for the CRT to run beside it. An snmalloc
+# upgrade that trips either has to be read before the list moves. The C++ is
+# compiled for llvm-mingw's target, so the names are Itanium's, read without
+# the prefix an i386 or ARM64EC symbol carries; the guarded static's argument
+# is a `size_t`, `j` on i386 and `y` on the 64-bit halves.
+SNMALLOC_STATIC_GUARD := _ZGVZN8snmalloc10PALWindows24initialise_for_singletonEP[jy]E4tidy
+define SNMALLOC_CHECK_ARCHIVES
+for lib in $(1); do \
+	symbols=$$($(LLVM_MINGW)/bin/llvm-nm $$lib 2>/dev/null) || { echo "llvm-nm cannot read $$lib" >&2; exit 1; }; \
+	guards=$$(echo "$$symbols" | awk '{ print $$NF }' | LC_ALL=C sed -E 's/^#?_?(_ZGV)/\1/' | grep -E '^_ZGV|__cxa_guard_' | sort -u); \
+	echo "$$guards" | grep -qxE '$(SNMALLOC_STATIC_GUARD)' && [ "$$(echo "$$guards" | wc -l)" -eq 1 ] || { echo "$$lib carries the static guards [$$guards] where the C++ built with -fno-threadsafe-statics may only carry the one matching [$(SNMALLOC_STATIC_GUARD)]" >&2; exit 1; }; \
+	echo "$$symbols" | grep -qE ' T #?_?_malloc_thread_cleanup$$' || { echo "$$lib defines no _malloc_thread_cleanup, so no thread exit would tear its allocator down" >&2; exit 1; }; \
+	! echo "$$symbols" | grep -qE ' #?_?_(_cxa_thread_atexit|_tlregdtor)$$' || { echo "$$lib registers a thread_local destructor, which the CRT would run beside the TLS callback that tears the allocator down" >&2; exit 1; }; \
 done
 endef
 
@@ -683,6 +726,7 @@ endef
 windows-arm64x:
 	$(WINE_SDK_REQUIRE)
 	$(call ARM64X_REQUIRE_TARGETS)
+	$(LLVM_MINGW_REQUIRE)
 	$(ARM64X_REQUIRE_LINK)
 	cd windows && for target in $(PE_arm64) $(PE_arm64ec); do \
 		for crate in mtld3d d3d9; do \
@@ -690,7 +734,7 @@ windows-arm64x:
 				-p $$crate --crate-type staticlib $(FRAME_POINTERS) || exit ; \
 		done ; \
 	done
-	$(ARM64X_CHECK_ARCHIVES)
+	$(call SNMALLOC_CHECK_ARCHIVES,$(OUT_arm64)/d3d9.lib $(OUT_arm64ec)/d3d9.lib)
 	mkdir -p $(OUT_arm64x)
 	$(call arm64x_link,mtld3d,shim/mtld3d.def)
 	$(call arm64x_link,d3d9,d3d9/d3d9.def)
@@ -1114,7 +1158,6 @@ stage: all
 	$(call E2E_EXES_ASSIGN,$(call E2E_EXES,$(PE_i386))); cp -c $$exes $(STAGE_DIR)/tests/i686/
 	$(call ARM64X_REQUIRE_TARGETS,$(PE_x64))
 	$(call E2E_EXES_ASSIGN,$(call E2E_EXES,$(PE_x64))); cp -c $$exes $(STAGE_DIR)/tests/x86_64/
-	$(XWIN_AARCH64_REQUIRE)
 	$(call E2E_EXES_ASSIGN,$(call E2E_EXES,$(PE_arm64))); cp -c $$exes $(STAGE_DIR)/tests/aarch64/
 	cd unix && cargo +$(RUST_STABLE) build --profile $(PROFILE) -p mtld3d-e2e --target $(UNIX_TARGET_arm64)
 	cp -c unix/target/$(UNIX_TARGET_arm64)/$(PROFILE)/mtld3d-e2e $(STAGE_DIR)/e2e/arm64/
@@ -1403,19 +1446,6 @@ E2E_EXES_i686    = $(if $(STAGE),$(STAGE)/tests/i686/*.exe,$(call E2E_EXES,$(PE_
 E2E_EXES_x86_64  = $(if $(STAGE),$(STAGE)/tests/x86_64/*.exe,$(call E2E_EXES,$(PE_x64)))
 E2E_EXES_aarch64 = $(if $(STAGE),$(STAGE)/tests/aarch64/*.exe,$(call E2E_EXES,$(PE_arm64)))
 
-# The aarch64 test executables link against the xwin splat's aarch64
-# libraries (`windows/.cargo/config.toml`), which a splat made before
-# XWIN_ARCH named aarch64 lacks; lld-link would then fail on the first
-# missing `.lib` without saying why. Checked before every aarch64 test build.
-# XWIN_ROOT is the splat's fixed place (see `xwin-dir`), named once here so a
-# test of the check can point it elsewhere.
-XWIN_ROOT := /opt/xwin
-define XWIN_AARCH64_REQUIRE
-for dir in crt/lib sdk/lib/um sdk/lib/ucrt; do \
-	[ -d '$(XWIN_ROOT)/'$$dir/aarch64 ] || { echo "$(XWIN_ROOT) has no $$dir/aarch64, the libraries the native ARM64 test executables link against; \`make setup-xwin\` adds them" >&2; exit 2; }; \
-done
-endef
-
 # From a build here the runner is built and run through cargo, from its own
 # workspace so its `.cargo/config.toml` applies; from a stage it is the staged
 # arm64 binary (compare `CONFORMANCE_BIN`).
@@ -1491,7 +1521,6 @@ endef
 # testing it.
 ARM64_LEG := $(call leg_root,arm64)
 test-e2e-arm64: $(if $(STAGE),,windows-i686 windows-arm64x unix-arm64)
-	$(if $(STAGE),,$(XWIN_AARCH64_REQUIRE))
 	$(call LEG_TREE_SETUP,$(ARM64_LEG),$(call LEG_INSTALL,$(ARM64_LEG)/sdk,$(OUT_i386),$(OUT_arm64x),$(OUT_unix_arm64)))
 	$(call E2E_EXES_ASSIGN,$(E2E_EXES_aarch64)); cd $(E2E_RUNNER_DIR) && WINEPREFIX='$(ARM64_LEG)/prefix' $(MTLD3D_TEST_ENV) \
 		$(E2E_RUNNER) --wine '$(ARM64_LEG)/sdk/bin/wine' $(E2E_FLAGS) -- $$exes; \
@@ -2019,6 +2048,7 @@ clippy: clippy-pe-i686 clippy-pe-arm64x clippy-native
 # lints all its targets (it has no apple dev-deps).
 clippy-pe-i686:
 	$(WINE_SDK_REQUIRE)
+	$(LLVM_MINGW_REQUIRE)
 	cd windows && cargo +$(RUST_STABLE) clippy --target $(PE_i386) $(DENY_WARNINGS)
 	cd windows && cargo +$(RUST_STABLE) clippy -p mtld3d-tests --target $(PE_i386) --all-targets $(DENY_WARNINGS)
 	# `unix/shared` ships into both worlds but is a member of only the unix
@@ -2028,15 +2058,15 @@ clippy-pe-i686:
 	# reaches them.
 	cd unix && cargo +$(RUST_STABLE) clippy -p mtld3d-shared --target $(PE_i386) $(DENY_WARNINGS)
 
-# The two halves of the ARM64X build, linted for the code only they compile
-# (`windows/d3d9/src/platform/win32/arm64_crt.rs`) and for the `cfg` arms the
-# x86 target never takes, in the windows workspace and in `unix/shared` (its
-# ARM64EC clock), the way `clippy-pe-i686` reaches the latter, and the e2e
-# tests as the two legs of the ARM64X build run them: the aarch64 binaries of
-# the native ARM64 leg and the x86_64 ones of the arm64x legs.
+# The two halves of the ARM64X build, linted for the `cfg` arms the x86 target
+# never takes, in the windows workspace and in `unix/shared` (its ARM64EC
+# clock), the way `clippy-pe-i686` reaches the latter, and the e2e tests as
+# the two legs of the ARM64X build run them: the aarch64 binaries of the
+# native ARM64 leg and the x86_64 ones of the arm64x legs.
 clippy-pe-arm64x:
 	$(WINE_SDK_REQUIRE)
 	$(call ARM64X_REQUIRE_TARGETS,$(PE_x64))
+	$(LLVM_MINGW_REQUIRE)
 	for target in $(PE_arm64) $(PE_arm64ec); do \
 		( cd windows && cargo +$(RUST_STABLE) clippy --target $$target $(DENY_WARNINGS) ) || exit ; \
 		( cd unix && cargo +$(RUST_STABLE) clippy -p mtld3d-shared --target $$target $(DENY_WARNINGS) ) || exit ; \
@@ -2307,9 +2337,10 @@ upgrade-incompat:
 
 # One-time bootstrap for a development machine or a CI runner. Split into leaves
 # for the same reason the test and lint targets are: a host-only leg needs no
-# MSVC SDK, and a lint leg needs no Wine, so each piece stands alone and this
-# is the everything-at-once aggregate.
-setup: setup-rust setup-nextest setup-dev setup-xwin
+# nextest binary, and a CI leg no cargo-edit, so each piece stands alone and
+# this is the everything-at-once aggregate. Neither Wine nor llvm-mingw is
+# installed here (`docs/BUILDING.md`).
+setup: setup-rust setup-nextest setup-dev
 
 setup-rust:
 	@echo "==> rustup: install $(RUST_STABLE) and $(RUST_NIGHTLY) with the cross-compile targets"
@@ -2322,14 +2353,6 @@ setup-rust:
 	rustup target add --toolchain $(RUST_STABLE) \
 		$(PE_i386) $(PE_x64) $(PE_arm64) $(PE_arm64ec) $(UNIX_TARGET_arm64)
 	rustup toolchain install $(RUST_NIGHTLY) --profile minimal --component rustfmt
-	# `--locked`: taking every tool's own lockfile is what makes a CI runner and
-	# a laptop install the same thing.
-	# The toolchain is named rather than left to the exported RUSTUP_TOOLCHAIN
-	# because cargo warns about the implicit override here, once per package it
-	# builds: the toolchain comes from this environment and not from anything the
-	# installed package asks for, which is what we want and worth saying out loud.
-	@echo "==> cargo: install/upgrade $(CARGO_TOOLS)"
-	cargo +$(RUST_STABLE) install --locked $(CARGO_TOOLS)
 	# The PE linker and archiver, out of the toolchain's own llvm-tools rather
 	# than a Homebrew LLVM: both LLD and llvm-ar choose their behaviour from the
 	# name they are invoked under, so `lld-link` gets LLD's COFF driver and
@@ -2357,64 +2380,6 @@ fetch:
 	@echo "==> cargo: fetch dependencies for both workspaces"
 	cd windows && cargo +$(RUST_STABLE) fetch
 	cd unix && cargo +$(RUST_STABLE) fetch
-
-# The MSVC SDK splat lives at /opt/xwin and cannot move: that path is compiled
-# into windows/.cargo/config.toml, as `-Lnative` for rustc and `-idirafter` for
-# the build-script C/C++. /opt is root-owned on macOS, so creating the directory
-# needs sudo. It is its own target because restoring a cached splat into that
-# path needs the directory to exist and be writable first.
-xwin-dir:
-	@if mkdir -p /opt/xwin 2>/dev/null && [ -w /opt/xwin ]; then \
-		echo "==> /opt/xwin: already user-writable"; \
-	else \
-		echo ""; \
-		echo "    /opt/xwin will hold the splatted Windows SDK (~3 GB)."; \
-		echo "    /opt is root-owned on macOS, so sudo is required to create the directory"; \
-		echo "    and chown it to $$USER so 'xwin splat' (and future re-splats) can write."; \
-		echo ""; \
-		sudo mkdir -p /opt/xwin && sudo chown $$USER /opt/xwin; \
-	fi
-
-# Splat the Windows SDK, skipping the work when what is already installed matches
-# upstream. A splat made before $(XWIN_STAMP) existed is adopted through the old
-# download-cache listing, so an install that was already correct is never
-# re-downloaded just to learn its own contents.
-setup-xwin: setup-rust xwin-dir
-	@echo "==> xwin: compare the pinned manifest to the splat in /opt/xwin"
-	@set -e; \
-	pkgs='Microsoft\.VC\.[0-9.]+\.CRT|Win11SDK_[0-9.]+'; \
-	upstream=$$($(XWIN) list 2>/dev/null | grep -oE "$$pkgs" | sort -u); \
-	installed=$$(cat $(XWIN_STAMP) 2>/dev/null || true); \
-	if [ -z "$$installed" ]; then \
-		installed=$$(ls $(XWIN_CACHE)/dl/ 2>/dev/null | grep -oE "$$pkgs" | sort -u); \
-		if [ -n "$$installed" ]; then \
-			echo "    no stamp yet, adopting the existing splat from the download cache"; \
-		fi; \
-	fi; \
-	missing= ; \
-	for arch in $$(echo $(XWIN_ARCH) | tr ',' ' '); do \
-		[ -d /opt/xwin/crt/lib/$$arch ] && [ -d /opt/xwin/sdk/lib/um/$$arch ] && [ -d /opt/xwin/sdk/lib/ucrt/$$arch ] || missing="$$missing $$arch" ; \
-	done; \
-	if [ -n "$$installed" ] && [ "$$upstream" = "$$installed" ] && [ -z "$$missing" ]; then \
-		echo "    up to date, skipping splat"; \
-		echo "$$installed" | sed 's/^/      /'; \
-		echo "$$installed" > $(XWIN_STAMP); \
-		exit 0; \
-	fi; \
-	if [ -z "$$installed" ]; then \
-		echo "    nothing installed, first-time download"; \
-	elif [ "$$upstream" = "$$installed" ]; then \
-		echo "    the splat lacks$$missing, re-splatting $(XWIN_ARCH)"; \
-	elif [ "$$upstream" != "$$installed" ]; then \
-		echo "    upgrade available, wiping the download cache and the splat"; \
-		echo "      installed: $$(echo $$installed | tr '\n' ' ')"; \
-		echo "      upstream:  $$(echo $$upstream | tr '\n' ' ')"; \
-		rm -rf $(XWIN_CACHE) /opt/xwin/crt /opt/xwin/sdk $(XWIN_STAMP); \
-	else \
-		echo "    splat incomplete, re-splatting from the download cache"; \
-	fi; \
-	$(XWIN) splat --output /opt/xwin; \
-	echo "$$upstream" > $(XWIN_STAMP)
 
 # The prebuilt nextest, a universal binary, into the cargo bin directory, which
 # is on PATH wherever cargo is. Only the host-native unit tests use it.

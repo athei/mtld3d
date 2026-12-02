@@ -5,8 +5,8 @@
 //! the allocator is torn down (what it caches goes back, the frees it owes other
 //! threads are posted) and returned to a process-wide pool, from which the next
 //! thread that allocates takes it. That happens only if the DLL hears about the
-//! exit: the x86 DLLs hear through MSVC's CRT, the ARM64X ones through the TLS
-//! callback in `windows/d3d9/src/platform/win32/arm64_crt.rs`. A DLL that does not hear
+//! exit, which every build does through the TLS callback in
+//! `windows/d3d9/src/platform/win32/thread_exit.rs`. A DLL that does not hear
 //! leaks the allocator of every thread that ever called into it, with every
 //! slab the allocator holds.
 //!
