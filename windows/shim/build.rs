@@ -35,7 +35,7 @@ fn main() {
     let llvm_ar = std::env::var("LLVM_AR").unwrap_or_else(|_| resolve_llvm_ar());
 
     // Take just unix_lib.o out of winecrt0.a, which avoids the TLS symbol
-    // conflicts with MSVC's CRT (both define __tls_index, __tls_start, etc.).
+    // conflicts with the CRT (both define __tls_index, __tls_start, etc.).
     // Absolute, because the extraction runs with its working directory set to
     // `OUT_DIR`; canonicalizing here also turns a missing archive into an error
     // naming the file rather than an `ar` failure.
@@ -44,19 +44,12 @@ fn main() {
     let unix_lib_path =
         extract_unix_lib(&llvm_ar, &archive.to_string_lossy(), object_arch, &out_dir);
 
-    // The two ARM64X halves are built as static libraries and linked into one
-    // image by the Makefile, and cargo hands link arguments to a cdylib only.
-    // So for those the object travels inside the static library instead, as a
-    // native library rustc bundles into it; the link that follows pulls it in
-    // through the unix-call symbols the shim references.
-    if matches!(object_arch, "aarch64-windows" | "arm64ec-windows") {
-        bundle_unix_lib(&llvm_ar, &unix_lib_path, &out_dir);
-    } else {
-        println!("cargo:rustc-link-arg-cdylib={unix_lib_path}");
-
-        // Preserve Wine's long DWARF section names without linker warnings.
-        println!("cargo:rustc-link-arg-cdylib=/ignore:longsections");
-    }
+    // Every build of the shim is a static library that the Makefile links
+    // into the DLL (`windows-i686`, `windows-arm64x`), and cargo hands link
+    // arguments to a cdylib only. So the object travels inside the static
+    // library, as a native library rustc bundles into it; the link that
+    // follows pulls it in through the unix-call symbols the shim references.
+    bundle_unix_lib(&llvm_ar, &unix_lib_path, &out_dir);
 
     println!("cargo:rerun-if-env-changed=WINE_SDK");
     println!("cargo:rerun-if-env-changed=LLVM_AR");
@@ -109,7 +102,7 @@ fn extract_unix_lib(llvm_ar: &str, archive: &str, object_arch: &str, out_dir: &s
 /// Wrap `unix_lib` in a COFF archive in `out_dir` and link it as a native library.
 ///
 /// rustc bundles a native static library into a static library it builds, which
-/// is how the object reaches the ARM64X link. The COFF format is spelled out
+/// is how the object reaches the Makefile's link. The COFF format is spelled out
 /// because `llvm-ar` would otherwise write the host's format, and it is the COFF
 /// writer that gives an ARM64EC member the EC symbol map the linker reads.
 ///

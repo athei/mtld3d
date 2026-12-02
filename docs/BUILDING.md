@@ -14,15 +14,15 @@ workflow and points there for the details.
 - `python3`, which the Makefile uses to clone directory trees and which
   `make check` uses for two of its checks. The Command Line Tools provide one.
 - A Wine tree, described below.
-- The ARM64X build's toolchain:
-  - [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) 20260826 or newer,
-    whose ARM64X CRT the ARM64X build links: its `aarch64-w64-mingw32`
-    sysroot carries the ARM64 and ARM64EC halves together. An older release
-    keeps ARM64EC in a sysroot of its own, which the link does not read.
-    `LLVM_MINGW` names the install.
-  - LLD 23 or newer as `lld-link`, such as llvm-mingw's own `bin/lld-link`
-    (release 20261117 carries LLD 23.1.6, and CI links with it) or
-    Homebrew's (`brew install lld`). `ARM64X_LLD` names it. An older LLD
+- [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) 20260826 or newer,
+  the CRT, import libraries and headers of every PE build. `LLVM_MINGW`
+  names the install. Its `aarch64-w64-mingw32` sysroot carries the ARM64 and
+  ARM64EC halves the ARM64X build links together; an older release keeps
+  ARM64EC in a sysroot of its own, which the link does not read.
+- The ARM64X build's linker: LLD 23 or newer as `lld-link`, such as
+  llvm-mingw's own `bin/lld-link` (release 20261117 carries LLD 23.1.6, and
+  CI links with it) or Homebrew's (`brew install lld`). `ARM64X_LLD` names
+  it. An older LLD
     links an ARM64X image whose x64 view runs the ARM64 view's TLS
     callbacks.
 
@@ -47,12 +47,12 @@ The variables of the earlier two-Wine layout, `WINE_X86_64`, `WINE_ARM64` and
 message naming `WINE_SDK` when one of them is in the environment or on the
 command line.
 
-The versions CI pins (the stable Rust toolchain, the cargo tools, nextest,
-the Mach9 release whose arm64 Wine macos-26 runs, and llvm-mingw) are in the
+The versions CI pins (the stable Rust toolchain, nextest, the Mach9 release
+whose arm64 Wine macos-26 runs, and llvm-mingw) are in the
 `env` block of [`ci.yml`](../.github/workflows/ci.yml). The nightly that runs
 rustfmt is pinned in the Makefile (`RUST_NIGHTLY`) for local runs and CI
-alike, as are the MSVC CRT and Windows SDK versions, and the macOS deployment
-target, 26.0, is in [`unix/.cargo/config.toml`](../unix/.cargo/config.toml).
+alike, and the macOS deployment target, 26.0, is in
+[`unix/.cargo/config.toml`](../unix/.cargo/config.toml).
 Users need macOS 26.4 or later, the arm64 Wine's own floor.
 
 ## Setup
@@ -60,9 +60,8 @@ Users need macOS 26.4 or later, the arm64 Wine's own floor.
 `make setup` bootstraps a machine once: the Rust toolchains (stable and
 the pinned nightly) and targets (among them `aarch64-pc-windows-msvc` and
 `arm64ec-pc-windows-msvc`, the two halves of the ARM64X build), the PE
-linker symlinks, xwin and the MSVC SDK in `/opt/xwin` (about 3 GB, needs
-`sudo`), nextest and cargo-edit. It installs neither Wine, llvm-mingw nor
-LLD. Each piece is also a `setup-*` target of its own.
+linker symlinks, nextest and cargo-edit. It installs neither Wine,
+llvm-mingw nor LLD. Each piece is also a `setup-*` target of its own.
 
 ## Build
 
@@ -156,9 +155,8 @@ process loads a builtin only behind a hybrid placeholder in the prefix's
 `system32`, and a prefix made before an install stamped hybrid ones keeps the
 AMD64 copies it took then, so this leg installs into a private clone of
 `WINE_SDK` with a prefix created after the install, and never writes into
-`WINE_SDK` itself. Its test binaries link like the x86 legs', through
-`lld-link` and the xwin splat, which holds aarch64 libraries for them
-(`make setup-xwin` adds them to a splat that lacks them).
+`WINE_SDK` itself. Its test binaries link like the x86 legs', against
+llvm-mingw's CRT.
 
 `make check` also lints and unit-tests a `PERF=1` build, the only build of a
 gate that compiles the perf telemetry and its tests. It goes into `target/perf`
@@ -250,13 +248,38 @@ one fails naming it when it is unset or points at the wrong thing.
 - `WINE_TESTS` is read by the conformance targets: the `lib/wine/tests` of
   the Mach9 release, whose `d3d9_test.exe` binaries every leg runs.
   `$WINE_SDK/lib/wine/tests` unless it is given.
-- `LLVM_MINGW` and `ARM64X_LLD` are read by the ARM64X build, which `make`,
+- `LLVM_MINGW` is read by every target that builds, lints or documents for
+  a PE target, and `ARM64X_LLD` by the ARM64X build, which `make`,
   `make bundle`, `make stage` and every target that installs the ARM64X build
   run.
 - `WINE_INSTALL_DIR`, optional, is read by `make install` and by every leg
   that installs into `WINE_SDK`.
 
 The Makefile header describes each path.
+
+### Cargo outside the Makefile
+
+A `cargo check`, `clippy` or `build` for a PE target in `windows/`,
+rust-analyzer's included, needs the environment the Makefile exports for it,
+since `windows/.cargo/config.toml` cannot name a path into the llvm-mingw
+install:
+
+- `WINE_SDK`, which the shim's build script reads.
+- `LLVM_MINGW`, which the end-to-end tests' build script reads.
+- `CC_<target>` and `CXX_<target>`, with the target's dashes as underscores
+  (`CC_i686_pc_windows_msvc`), naming `$LLVM_MINGW/bin/clang` and
+  `$LLVM_MINGW/bin/clang++`, for each of `i686-pc-windows-msvc`,
+  `x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc` and
+  `arm64ec-pc-windows-msvc`. Without them the build scripts of snmalloc-sys
+  and zstd-sys compile with the system's clang, which has no MinGW headers.
+- `CXXFLAGS_arm64ec_pc_windows_msvc` set to
+  `-include <checkout>/windows/snmalloc_arm64ec.h`, for
+  `arm64ec-pc-windows-msvc`.
+
+The DLLs themselves are linked only by the Makefile (`windows-i686`,
+`windows-arm64x`). An example of the end-to-end test crate, such as the
+visible probes `windows/tests/COVERAGE.md` describes, builds with
+`make e2e-example EXAMPLE=<name>`.
 
 ## Benchmarks
 

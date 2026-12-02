@@ -17,6 +17,8 @@ pub mod identity;
 mod log_filter;
 mod log_helpers;
 pub mod log_paths;
+#[cfg(target_os = "windows")]
+mod msvc_crt;
 pub mod mtl;
 pub mod mtl_handle;
 mod params;
@@ -28,11 +30,6 @@ pub mod shader_create;
 pub mod texture_views;
 pub mod trig;
 pub mod tsc;
-#[cfg(all(
-    target_os = "windows",
-    any(target_arch = "aarch64", target_arch = "arm64ec")
-))]
-mod type_info;
 pub mod upload_feedback;
 
 pub use commands::{

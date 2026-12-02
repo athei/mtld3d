@@ -411,15 +411,15 @@ class LegTests(FakeWineTestCase):
                   if "--arch " in line]
         self.assertEqual(labels, ["i686-arm64", "arm64x"])
 
-    def test_the_native_arm64_leg_needs_the_aarch64_splat(self):
-        # Without the splat's aarch64 libraries the leg stops naming
-        # `make setup-xwin`, before it sets up its tree or links anything.
-        output = self.run_make(f"WINE_SDK={self.arm64}", f"XWIN_ROOT={self.root / 'no-xwin'}",
-                               "-o", "windows-i686", "-o", "windows-arm64x", "-o", "unix-arm64",
-                               "test-e2e-arm64", succeeds=False)
-        self.assertIn(f"{self.root / 'no-xwin'} has no crt/lib/aarch64, the libraries the native ARM64 "
-                      "test executables link against; `make setup-xwin` adds them", output)
-        self.assertFalse((self.work / ".wine-isolated/leg-arm64").exists())
+    def test_a_pe_build_needs_llvm_mingw(self):
+        # Without an llvm-mingw install the build stops naming LLVM_MINGW,
+        # before cargo builds or links anything.
+        self.environment.pop("LLVM_MINGW", None)
+        output = self.run_make("windows-i686", succeeds=False)
+        self.assertIn("LLVM_MINGW is not set; it names the llvm-mingw install", output)
+        missing = self.root / "no-mingw"
+        output = self.run_make(f"LLVM_MINGW={missing}", "windows-i686", succeeds=False)
+        self.assertIn(f"LLVM_MINGW={missing} has no bin/llvm-nm; it names an llvm-mingw install", output)
 
     def test_a_bench_ab_base_gets_the_variables_of_its_own_layout(self):
         # BENCH_BASE_ONE_WINE= stands for a BASE whose Makefile predates WINE_SDK

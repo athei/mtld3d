@@ -10,10 +10,10 @@ description: Restore the shared caches and bring up exactly the toolchain one CI
 inputs:
   pe:
     description: >
-      Leg builds for a PE target: needs the MSVC SDK splat, and the Wine SDK,
-      since windows/shim links against Wine's import libraries and `winebuild`
-      marks the built DLLs. The leg also gets the ARM64X build's toolchain:
-      llvm-mingw, whose `lld-link` links it.
+      Leg builds for a PE target: needs llvm-mingw, whose CRT, import
+      libraries and headers every PE build takes and whose `lld-link` links
+      the ARM64X build, and the Wine SDK, since windows/shim links against
+      Wine's import libraries and `winebuild` marks the built DLLs.
     default: 'false'
   wine-release-arm64:
     description: >
@@ -22,8 +22,7 @@ inputs:
     default: ''
   llvm-mingw-release:
     description: >
-      llvm-mingw release a PE leg downloads on a cache miss, for the ARM64X
-      build's CRT.
+      llvm-mingw release a PE leg downloads on a cache miss.
     default: ''
   prime:
     description: >
@@ -51,27 +50,18 @@ runs:
 
     # The tools key is built from the pinned versions themselves rather than from
     # a hash of the file that carries them: editing a comment in ci.yml must not
-    # throw away half a gigabyte of cache and recompile the tools from source.
+    # throw away half a gigabyte of cache and download the toolchains again.
     # The nightly is the value of the Makefile's RUST_NIGHTLY line, the one place
     # it is pinned. The Rust target list is hashed with them, since the toolchain
     # directory holds those targets: `setup-rust`'s `rustup target add` command
     # and the PE_*/UNIX_TARGET_* triples it names, and nothing else of the
     # Makefile.
     #
-    # The MSVC SDK splat's key is built the same way, from the only inputs
-    # that decide what `setup-xwin` writes: the three XWIN_* pins of the
-    # Makefile (CRT and SDK versions, the architectures), the XWIN command
-    # line, the `setup-xwin` recipe and the xwin version in CARGO_TOOLS. Any
-    # other Makefile edit leaves it alone. A save runs only on a miss, so a
-    # recipe change that kept the key would leave a stale splat that every run
-    # re-splats and none saves.
-    #
     # Each extraction is checked, since a pin rewritten to another assignment
     # form would drop out of its hash without a word: the RUST_NIGHTLY pin is
-    # found once, every triple the `rustup target add` line names has its
-    # definition, and all three XWIN_* pins, the command line and the recipe are
-    # found.
-    - name: Compute the tools and MSVC SDK cache keys
+    # found once, and every triple the `rustup target add` line names has its
+    # definition.
+    - name: Compute the tools cache key
       id: keys
       shell: bash
       run: |
@@ -88,27 +78,12 @@ runs:
           echo "::error::the Makefile's RUST_NIGHTLY pin no longer matches the tools key's pattern"
           exit 1
         fi
-        pins=$(printf '%s|%s|%s|%s|%s' "$RUST_STABLE" "$nightly" "$CARGO_TOOLS" "$NEXTEST_VERSION" "$targets" | shasum | cut -c1-16)
+        pins=$(printf '%s|%s|%s|%s' "$RUST_STABLE" "$nightly" "$NEXTEST_VERSION" "$targets" | shasum | cut -c1-16)
         echo "tools=tools-${{ runner.os }}-${{ runner.arch }}-$pins" >> "$GITHUB_OUTPUT"
-        xwin_pins=$(sed -n -e '/^XWIN_CRT_VERSION *:=/p' -e '/^XWIN_SDK_VERSION *:=/p' -e '/^XWIN_ARCH *:=/p' Makefile)
-        xwin_command=$(sed -n -e '/^XWIN *:=/,/[^\\]$/p' Makefile)
-        xwin_recipe=$(sed -n -e '/^setup-xwin:/,/^$/p' Makefile)
-        if [ "$(printf '%s\n' "$xwin_pins" | grep -c .)" -ne 3 ] || [ -z "$xwin_command" ] || [ -z "$xwin_recipe" ]; then
-          echo "::error::the Makefile's XWIN_* pins, XWIN command line or setup-xwin recipe no longer match the MSVC SDK key's patterns"
-          exit 1
-        fi
-        xwin=$(printf '%s\n%s\n%s\n%s' "$xwin_pins" "$xwin_command" "$xwin_recipe" "$CARGO_TOOLS" | shasum | cut -c1-16)
-        echo "xwin=xwin-${{ runner.os }}-${{ runner.arch }}-$xwin" >> "$GITHUB_OUTPUT"
 
     # Two caches, because the two halves of a cargo home change for different
-    # reasons and one of them must never be restored partially.
-    #
-    # The ledger files (.crates.toml, .crates2.json) are cargo's record of which
-    # crate owns which installed binary, and have to arrive with `bin`: without
-    # them `cargo install` treats the restored binaries as strays and refuses to
-    # proceed rather than skipping them. Hence no restore-keys here, since a
-    # prefix fallback can hand back one without the other; a miss costs the setup
-    # job one cold install and the other legs nothing.
+    # reasons. No restore-keys here: a toolchain of other pins is no use, and a
+    # miss costs the setup job one cold install and the other legs nothing.
     - name: Restore the toolchains and cargo tools
       id: tools-cache
       uses: actions/cache/restore@v6
@@ -116,8 +91,6 @@ runs:
         path: |
           ~/.rustup
           ~/.cargo/bin
-          ~/.cargo/.crates.toml
-          ~/.cargo/.crates2.json
         key: ${{ steps.keys.outputs.tools }}
 
     # The crate registry is keyed on the lockfiles and a prefix fallback is right
@@ -135,40 +108,9 @@ runs:
         restore-keys: |
           registry-${{ runner.os }}-${{ runner.arch }}-
 
-    # Skipped on a PE leg: `setup-xwin` below has it as a prerequisite, and it is
-    # the one step that has to run after the splat cache lands, so running it here
-    # too would just repeat the rustup and cargo-install checks.
     - name: Toolchains
-      if: inputs.pe != 'true'
       shell: bash
       run: make setup-rust
-
-    # /opt is root-owned, so the cache cannot restore into /opt/xwin until this
-    # has created it and handed it to the runner user.
-    - name: Claim /opt/xwin
-      if: inputs.pe == 'true'
-      shell: bash
-      run: make xwin-dir
-
-    # No prefix fallback. A splat of other CRT or SDK versions or architectures
-    # is no use: `setup-xwin` re-splats, and the download cache it would
-    # re-splat from is not cached, so it downloads everything again. A splat of
-    # the same versions made by another xwin release carries the same stamp, so
-    # `setup-xwin` would keep it and the new key would save the old tree.
-    - name: Restore the MSVC SDK splat
-      id: xwin-cache
-      uses: actions/cache/restore@v6
-      if: inputs.pe == 'true'
-      with:
-        path: /opt/xwin
-        key: ${{ steps.keys.outputs.xwin }}
-
-    # A no-op on a hit: the splat carries a stamp of what it holds, and the
-    # Makefile pins the versions this compares against.
-    - name: MSVC SDK
-      if: inputs.pe == 'true'
-      shell: bash
-      run: make setup-xwin
 
     # The prebuilt nextest the unit tests run under, pinned by ci.yml; lands
     # in the cargo bin directory and so travels in the tools cache with the
@@ -198,10 +140,11 @@ runs:
           "https://github.com/athei/mach9/releases/download/${{ steps.wine.outputs.tag }}/${{ steps.wine.outputs.asset }}"
         tar -xJf "$RUNNER_TEMP/wine.tar.xz" -C "$HOME/wine-sdk"
 
-    # The ARM64X build's toolchain: the llvm-mingw release the link takes its
-    # CRT from, pinned and cached by release, and the `lld-link` that release
-    # ships (20261117 carries LLD 23.1.6), whose version the Makefile checks
-    # before it links. LLVM_MINGW and ARM64X_LLD name them.
+    # The PE builds' toolchain: the llvm-mingw release every PE build takes its
+    # CRT, import libraries and headers from, pinned and cached by release, and
+    # the `lld-link` that release ships (20261117 carries LLD 23.1.6), whose
+    # version the Makefile checks before it links the ARM64X build. LLVM_MINGW
+    # and ARM64X_LLD name them.
     - name: Restore llvm-mingw
       id: llvm-mingw-cache
       uses: actions/cache/restore@v6
@@ -220,7 +163,7 @@ runs:
         tar -xJf "$RUNNER_TEMP/llvm-mingw.tar.xz" -C "$RUNNER_TEMP"
         mv "$RUNNER_TEMP/llvm-mingw-$release-ucrt-macos-universal" "$HOME/llvm-mingw"
 
-    - name: The ARM64X toolchain
+    - name: The PE toolchain
       if: inputs.pe == 'true'
       shell: bash
       run: |
@@ -243,8 +186,6 @@ runs:
         path: |
           ~/.rustup
           ~/.cargo/bin
-          ~/.cargo/.crates.toml
-          ~/.cargo/.crates2.json
         key: ${{ steps.keys.outputs.tools }}
 
     - name: Save the crate registry
@@ -255,13 +196,6 @@ runs:
           ~/.cargo/registry
           ~/.cargo/git
         key: registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/Cargo.lock') }}
-
-    - name: Save the MSVC SDK splat
-      uses: actions/cache/save@v6
-      if: inputs.prime == 'true' && inputs.pe == 'true' && steps.xwin-cache.outputs.cache-hit != 'true'
-      with:
-        path: /opt/xwin
-        key: ${{ steps.keys.outputs.xwin }}
 
     - name: Save the Wine SDK
       uses: actions/cache/save@v6

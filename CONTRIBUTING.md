@@ -192,8 +192,9 @@ line naming a zero dimension or a null handle is the layer's own bug.
 
 Two things are worth knowing when a test process looks wrong. Once a device
 has existed, `d3d9.dll` terminates the process from the
-`DLL_PROCESS_DETACH` of its exit (it cannot survive the allocator's
-thread-local teardown on Wine's 1 MB main-thread stack), so a test binary's
+`DLL_PROCESS_DETACH` of its exit, before any teardown of its own runs after
+the exit has killed the layer's threads (`DllMain` in
+`windows/d3d9/src/platform/win32.rs` says why), so a test binary's
 exit status is whatever that `TerminateProcess` carries: the status the
 process asked to exit with, and 0 for a process that never asked. A
 `FreeLibrary` after a device does not reach that detach: the first

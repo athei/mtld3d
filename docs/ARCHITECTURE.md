@@ -12,7 +12,7 @@ test.exe → d3d9.dll → mtld3d.dll → mtld3d.so
 
 The PE column is fixed by the game; the `.so` follows the arch of the Wine build that loads it (Wine resolves unix libraries out of `lib/wine/<cpu>-unix`), and mtld3d runs only under an arm64 Wine, so it is built and shipped for `aarch64-apple-darwin`. The arm64 Wine translates the x86 code of the PE side itself (FEX).
 
-An x64 game loads `d3d9.dll` and `mtld3d.dll` as ARM64X images, the form an arm64 Wine keeps its own builtins in under `lib/wine/aarch64-windows`: one image with an ARM64EC half, which an x64 process runs as native code beside the emulated code of the game, and an ARM64 half for arm64 processes. A 32-bit game loads the i386 chain. The ARM64X build links llvm-mingw's CRT rather than MSVC's, and `windows-arm64x` in the Makefile says what that takes.
+An x64 game loads `d3d9.dll` and `mtld3d.dll` as ARM64X images, the form an arm64 Wine keeps its own builtins in under `lib/wine/aarch64-windows`: one image with an ARM64EC half, which an x64 process runs as native code beside the emulated code of the game, and an ARM64 half for arm64 processes. A 32-bit game loads the i386 chain. Every PE image links llvm-mingw's CRT rather than MSVC's: `windows-i686` and `windows-arm64x` in the Makefile say what that takes for the DLLs, and `windows/tests/build.rs` for the end-to-end test executables.
 
 - `d3d9.dll`: D3D9 API implementation. COM vtables, caps, state management
   and application-facing memory. Calls the native runtime through its internal
@@ -68,7 +68,7 @@ frame time, compilation stalls and memory pressure.
 
 ## Workspaces and crates
 
-Two Cargo workspaces, one per target platform: `windows/` builds the PE side for `i686-pc-windows-msvc`, and for `aarch64-pc-windows-msvc` and `arm64ec-pc-windows-msvc`, the two halves of the ARM64X images, as static libraries the Makefile links into one, and the x64 end-to-end tests for `x86_64-pc-windows-msvc`; `unix/` builds the Mach-O side for `aarch64-apple-darwin`, which is also the native test target. Open each in its own editor window for rust-analyzer to work.
+Two Cargo workspaces, one per target platform: `windows/` builds the PE side as static libraries the Makefile links into the DLLs, for `i686-pc-windows-msvc` and for `aarch64-pc-windows-msvc` and `arm64ec-pc-windows-msvc`, the two halves of the ARM64X images, and the end-to-end test executables for `i686-pc-windows-msvc`, `x86_64-pc-windows-msvc` and `aarch64-pc-windows-msvc`; `unix/` builds the Mach-O side for `aarch64-apple-darwin`, which is also the native test target. Open each in its own editor window for rust-analyzer to work; for `windows/`, rust-analyzer needs the environment [`BUILDING.md`](BUILDING.md#cargo-outside-the-makefile) lists.
 
 | Crate               | Workspace  | Output                                                 |
 |---------------------|------------|--------------------------------------------------------|
@@ -83,7 +83,7 @@ Two Cargo workspaces, one per target platform: `windows/` builds the PE side for
 
 `mtld3d-core` holds every platform-independent helper (DXSO to MSL emission, the render-pass state machine, the slab allocator, format / FVF / vertex-decl / dirty-rect math, fixed-function state) and compiles for the macOS host as well as PE, so `cargo test -p mtld3d-core --target aarch64-apple-darwin` runs its unit tests natively instead of through Wine.
 
-`mtld3d-shared` is the crate every linkage unit depends on, primarily for the PE/Unix wire format: the fixed frame records (`command_header`, `encoder_wire`, `encoder_protocol`), the `Thunks` enum, param structs and typed `mtl::` wire values. It also defines the `Command` struct the native encoder builds for the submit thread, which does not cross the boundary. Pure data and pure-Rust helpers only, no FFI and no `#[link]`, so both workspaces can depend on it cleanly. There are two Windows-only exceptions: the Win32 FFI that maps the crash breadcrumb's file under `cfg(mtld3d_crumb)` (`unix/shared/src/crumb.rs`), and MSVC's `type_info` vtable, the one CRT symbol both ARM64X images need, which lives here because this is the one crate both images build (`unix/shared/src/type_info.rs`). The internal crates are path dependencies and are not published to crates.io.
+`mtld3d-shared` is the crate every linkage unit depends on, primarily for the PE/Unix wire format: the fixed frame records (`command_header`, `encoder_wire`, `encoder_protocol`), the `Thunks` enum, param structs and typed `mtl::` wire values. It also defines the `Command` struct the native encoder builds for the submit thread, which does not cross the boundary. Pure data and pure-Rust helpers only, no FFI and no `#[link]`, so both workspaces can depend on it cleanly. There are two Windows-only exceptions: the Win32 FFI that maps the crash breadcrumb's file under `cfg(mtld3d_crumb)` (`unix/shared/src/crumb.rs`), and the symbols of MSVC's static CRT that the PE images need and llvm-mingw's CRT lacks (the `type_info` vtable, `_fltused`, `_tls_array` and `_chkstk`), which live here because this is the one crate every PE image builds (`unix/shared/src/msvc_crt.rs`). The internal crates are path dependencies and are not published to crates.io.
 
 ## CRT calls
 
@@ -1511,7 +1511,7 @@ MTLD3D_CRUMB=1 make install   # cfg routed through build.rs
 xxd /tmp/mtld3d-crumb.bin     # read last-recorded state
 ```
 
-`MTLD3D_CRUMB=1` is used instead of `RUSTFLAGS="--cfg mtld3d_crumb"` because cargo prefers env `RUSTFLAGS` over `[target.*.rustflags]` (does not merge), so the env approach silently drops xwin `-Lnative=…` paths. `windows/d3d9/build.rs` reads `MTLD3D_CRUMB` and emits the cfg through `cargo:rustc-cfg`, which composes correctly. The other way to add a flag without losing the config-file ones is a `--config` layer, which cargo *does* join into the existing array; that is how the Makefile's `FP=1` appends `-C force-frame-pointers=yes`.
+`MTLD3D_CRUMB=1` is used instead of `RUSTFLAGS="--cfg mtld3d_crumb"` because cargo prefers env `RUSTFLAGS` over `[target.*.rustflags]` (does not merge), so the env approach silently drops the per-target `target-cpu` and `crt-static` flags. `windows/d3d9/build.rs` reads `MTLD3D_CRUMB` and emits the cfg through `cargo:rustc-cfg`, which composes correctly. The other way to add a flag without losing the config-file ones is a `--config` layer, which cargo *does* join into the existing array; that is how the Makefile's `FP=1` appends `-C force-frame-pointers=yes`.
 
 Slot layout (8 bytes each, 128-byte map):
 
