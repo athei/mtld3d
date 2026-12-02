@@ -59,6 +59,12 @@ pub const MAX_VOLUME_EXTENT: u32 = 2048;
 /// Float constant registers an SM3 vertex shader can address (`c0`..`c255`).
 pub const MAX_VERTEX_SHADER_CONST: u32 = 256;
 
+/// Float constant registers a vertex shader can address on a software or mixed device.
+///
+/// `c0`..`c8191`: what `D3DCAPS9::MaxVertexShaderConst` reports while such a
+/// device processes vertices in software.
+pub const MAX_SOFTWARE_VERTEX_SHADER_CONST: u32 = 8192;
+
 /// `D3DVS_VERSION(major, minor)`: the value reported as `D3DCAPS9::VertexShaderVersion`.
 ///
 /// D3D9 packs a shader version as `0xFFFE_<major><minor>` for vertex shaders;

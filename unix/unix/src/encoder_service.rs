@@ -17,7 +17,10 @@ use mtld3d_shared::{
     mtl_handle::MTLDeviceKind,
     record_handle::DeviceRecordHandle,
 };
-use mtld3d_types::{D3D_OK, D3DERR_INVALIDCALL, E_OUTOFMEMORY};
+use mtld3d_types::{
+    D3D_OK, D3DERR_INVALIDCALL, E_OUTOFMEMORY, MAX_SOFTWARE_VERTEX_SHADER_CONST,
+    MAX_VERTEX_SHADER_CONST,
+};
 
 use crate::{
     LOG_TARGET,
@@ -77,8 +80,9 @@ impl EncoderService {
             config.shader_cache_enable,
             cache_path.clone(),
         );
+        let programs = Arc::new(ProgramRegistry::new(context.vertex_float_rows));
         let startup = EncoderStartup { context, clocks };
-        let service = Self::finish_startup(calibration, prewarm, receiver, |receiver| {
+        let service = Self::finish_startup(calibration, prewarm, receiver, programs, |receiver| {
             EncoderThread::spawn(caps, config, receiver, cache_path, startup)
         });
         match service {
@@ -145,6 +149,7 @@ impl EncoderService {
         calibration: CalibrationWorker,
         mut prewarm: PrewarmHandle,
         receiver: std::sync::mpsc::Receiver<Option<crate::encoder::WarmCache>>,
+        programs: Arc<ProgramRegistry>,
         start: impl FnOnce(
             std::sync::mpsc::Receiver<Option<crate::encoder::WarmCache>>,
         ) -> std::io::Result<EncoderThread>,
@@ -152,7 +157,7 @@ impl EncoderService {
         match start(receiver) {
             Ok(encoder) => Ok(Self {
                 encoder,
-                programs: Arc::new(ProgramRegistry::new()),
+                programs,
                 prewarm,
                 failure_ptr: 0,
                 calibration,
@@ -205,6 +210,8 @@ pub struct EncoderContext {
     pub guest_page_bytes_ptr: u64,
     /// `d3d9.dll`'s recycle pool's parked bytes, a static that lives as long as the image.
     pub guest_pool_bytes_ptr: u64,
+    /// Rows of the device's vertex float constant file: 256, or 8192 on a software or mixed one.
+    pub vertex_float_rows: u16,
 }
 
 /// Inputs consumed once by the native encoder worker before admitting frames.
@@ -286,6 +293,15 @@ impl Drop for CalibrationWorker {
     }
 }
 
+/// The vertex float constant file a creation request names, if it is one a device can have.
+fn vertex_float_rows(rows: u32) -> Option<u16> {
+    if rows == MAX_VERTEX_SHADER_CONST || rows == MAX_SOFTWARE_VERTEX_SHADER_CONST {
+        u16::try_from(rows).ok()
+    } else {
+        None
+    }
+}
+
 fn decode_settings(bytes: &[u8]) -> Result<(Mtld3dConfig, GpuCaps, Option<PathBuf>), WireError> {
     let mut outer = WireReader::new(bytes);
     let mut record = outer.next_record()?.ok_or(WireError::Truncated)?;
@@ -337,6 +353,10 @@ pub extern "C" fn create_handler(args: *mut core::ffi::c_void) -> i32 {
         mtld3d_shared::log_once_warn!(target: LOG_TARGET, "encoder: invalid creation input");
         return params.result;
     }
+    let Some(vertex_float_rows) = vertex_float_rows(params.vertex_float_rows) else {
+        mtld3d_shared::log_once_warn!(target: LOG_TARGET, "encoder: invalid vertex constant file size");
+        return params.result;
+    };
     // SAFETY: creation retains the immutable config bytes for this synchronous call;
     // the nonempty range was checked above and contains only byte-aligned values.
     let bytes = unsafe {
@@ -360,6 +380,7 @@ pub extern "C" fn create_handler(args: *mut core::ffi::c_void) -> i32 {
         largest_free_word_ptr: params.largest_free_word_ptr,
         guest_page_bytes_ptr: params.guest_page_bytes_ptr,
         guest_pool_bytes_ptr: params.guest_pool_bytes_ptr,
+        vertex_float_rows,
     };
     match EncoderService::new(context, config, caps, path, params.source_clock_ptr) {
         Ok(mut service) => {

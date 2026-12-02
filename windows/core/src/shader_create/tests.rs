@@ -6,18 +6,31 @@ use crate::{
     ids::ProgramId,
 };
 
+/// The vertex float constant file of a hardware device.
+const HARDWARE_ROWS: u16 = 256;
+/// The vertex float constant file of a software or mixed device.
+const SOFTWARE_ROWS: u16 = 8192;
+
 #[test]
 fn malformed_and_wrong_stage_are_rejected() {
     assert!(matches!(
-        parse_shader(&ShaderStage::Vertex, &[]),
+        parse_shader(&ShaderStage::Vertex, &[], HARDWARE_ROWS),
         Err(ShaderCreateError::Parse(_))
     ));
     assert!(matches!(
-        parse_shader(&ShaderStage::Vertex, &[0xffff_0300, 0x0000_ffff]),
+        parse_shader(
+            &ShaderStage::Vertex,
+            &[0xffff_0300, 0x0000_ffff],
+            HARDWARE_ROWS
+        ),
         Err(ShaderCreateError::WrongStage)
     ));
     assert!(matches!(
-        parse_shader(&ShaderStage::Pixel, &[0xfffe_0300, 0x0000_ffff]),
+        parse_shader(
+            &ShaderStage::Pixel,
+            &[0xfffe_0300, 0x0000_ffff],
+            HARDWARE_ROWS
+        ),
         Err(ShaderCreateError::WrongStage)
     ));
 }
@@ -36,7 +49,7 @@ fn constant_register_boundaries_are_preserved() {
             0xa0e4_0000 | last,
             0x0000_ffff,
         ];
-        let shader = parse_shader(&stage, &tokens).expect("last constant is valid");
+        let shader = parse_shader(&stage, &tokens, HARDWARE_ROWS).expect("last constant is valid");
         assert_eq!(shader.max_const_used, last + 1);
         tokens[3] += 1;
         let limit = u16::try_from(last + 1).expect("float limits fit u16");
@@ -56,6 +69,45 @@ fn constant_register_boundaries_are_preserved() {
 }
 
 #[test]
+fn a_software_device_takes_vertex_reads_past_c255_and_keeps_the_pixel_limits() {
+    // vs_3_0 { mov r0, c290 }: the highest plain read of the issue's bone-palette shaders.
+    let vertex = [
+        0xfffe_0300,
+        0x0200_0001,
+        0x800f_0000,
+        0xa0e4_0122,
+        0x0000_ffff,
+    ];
+    let shader = parse_shader(&ShaderStage::Vertex, &vertex, SOFTWARE_ROWS)
+        .expect("a software device's file holds c290");
+    assert_eq!(shader.max_const_used, 291);
+    assert_constant_register_limit(
+        &ShaderStage::Vertex,
+        &vertex,
+        &ConstRegisterViolation {
+            file: ConstFile::Float,
+            max_index: 290,
+            limit: HARDWARE_ROWS,
+            shader_type: ShaderType::Vertex,
+            major: 3,
+            minor: 0,
+        },
+    );
+    // ps_3_0 { mov r0, c224 } stays out of range whatever the vertex file is.
+    let pixel = [
+        0xffff_0300,
+        0x0200_0001,
+        0x800f_0000,
+        0xa0e4_00e0,
+        0x0000_ffff,
+    ];
+    assert!(matches!(
+        parse_shader(&ShaderStage::Pixel, &pixel, SOFTWARE_ROWS),
+        Err(ShaderCreateError::ConstantRegisterLimit { .. })
+    ));
+}
+
+#[test]
 fn a_version_2_1_reject_names_the_2_x_profile() {
     // ps_2_x { mov r0, c32 }: c32 is one past the 32-entry ps_2_x float file.
     let tokens = [
@@ -66,7 +118,7 @@ fn a_version_2_1_reject_names_the_2_x_profile() {
         0x0000_ffff,
     ];
     let Err(ShaderCreateError::ConstantRegisterLimit { violation, .. }) =
-        parse_shader(&ShaderStage::Pixel, &tokens)
+        parse_shader(&ShaderStage::Pixel, &tokens, HARDWARE_ROWS)
     else {
         panic!("c32 overflows the ps_2_x float file");
     };
@@ -91,11 +143,11 @@ fn the_dump_file_name_carries_the_stage_prefix_and_the_hex_id() {
 fn pixel_position_zero_is_rejected_but_other_indices_are_valid() {
     let mut tokens = [0xffff_0300, 0x0200_001f, 0, 0x900f_0000, 0x0000_ffff];
     assert!(matches!(
-        parse_shader(&ShaderStage::Pixel, &tokens),
+        parse_shader(&ShaderStage::Pixel, &tokens, HARDWARE_ROWS),
         Err(ShaderCreateError::InvalidPixelInput)
     ));
     tokens[2] = 1 << 16;
-    assert!(parse_shader(&ShaderStage::Pixel, &tokens).is_ok());
+    assert!(parse_shader(&ShaderStage::Pixel, &tokens, HARDWARE_ROWS).is_ok());
 }
 
 #[test]
@@ -110,7 +162,8 @@ fn vertex_metadata_keeps_semantics_in_declaration_order() {
         0x900f_0001,
         0x0000_ffff,
     ];
-    let shader = parse_shader(&ShaderStage::Vertex, &tokens).expect("valid vertex shader");
+    let shader =
+        parse_shader(&ShaderStage::Vertex, &tokens, HARDWARE_ROWS).expect("valid vertex shader");
     assert_eq!(shader.id, ProgramId::from_tokens(&tokens));
     assert_eq!(shader.program.bytecode().as_ref(), tokens);
     assert_eq!(shader.input_semantics.len(), 2);
@@ -130,13 +183,14 @@ fn pixel_metadata_preserves_fog_and_output_mask() {
         0xa0e4_0000,
         0x0000_ffff,
     ];
-    let shader = parse_shader(&ShaderStage::Pixel, &tokens).expect("valid pixel shader");
+    let shader =
+        parse_shader(&ShaderStage::Pixel, &tokens, HARDWARE_ROWS).expect("valid pixel shader");
     assert!(shader.usage.contains(ShaderUsage::AUTOMATIC_FOG));
     assert_eq!(shader.color_out_mask, 4);
     assert!(shader.input_semantics.is_empty());
     tokens[0] = 0xffff_0300;
     assert!(
-        !parse_shader(&ShaderStage::Pixel, &tokens)
+        !parse_shader(&ShaderStage::Pixel, &tokens, HARDWARE_ROWS)
             .expect("valid SM3 shader")
             .usage
             .contains(ShaderUsage::AUTOMATIC_FOG)
@@ -159,7 +213,8 @@ fn vertex_constant_usage_flags_are_independent() {
         0xe0e4_0803,
         0x0000_ffff,
     ];
-    let shader = parse_shader(&ShaderStage::Vertex, &tokens).expect("valid constant references");
+    let shader = parse_shader(&ShaderStage::Vertex, &tokens, HARDWARE_ROWS)
+        .expect("valid constant references");
     assert!(shader.usage.contains(ShaderUsage::RELATIVE_CONST));
     assert!(shader.usage.contains(ShaderUsage::INT_CONST));
     assert!(shader.usage.contains(ShaderUsage::BOOL_CONST));
@@ -195,7 +250,8 @@ fn pixel_relative_constant_read_is_reported() {
         0x80e4_0000,
         0x0000_ffff,
     ];
-    let shader = parse_shader(&ShaderStage::Pixel, &tokens).expect("valid relative read");
+    let shader =
+        parse_shader(&ShaderStage::Pixel, &tokens, HARDWARE_ROWS).expect("valid relative read");
     assert!(shader.usage.contains(ShaderUsage::RELATIVE_CONST));
     assert_eq!(shader.max_const_used, 3);
 }
@@ -245,7 +301,7 @@ fn pixel_integer_and_boolean_files_start_at_ps_2_x() {
         (bool_branch.to_vec(), ConstFile::Bool),
         (int_loop.to_vec(), ConstFile::Int),
     ] {
-        assert!(parse_shader(&ShaderStage::Pixel, &tokens).is_ok());
+        assert!(parse_shader(&ShaderStage::Pixel, &tokens, HARDWARE_ROWS).is_ok());
         tokens[0] = 0xffff_0200;
         assert_constant_register_limit(
             &ShaderStage::Pixel,
@@ -268,7 +324,7 @@ fn assert_constant_register_limit(
     tokens: &[u32],
     expected: &ConstRegisterViolation,
 ) {
-    match parse_shader(stage, tokens) {
+    match parse_shader(stage, tokens, HARDWARE_ROWS) {
         Err(ShaderCreateError::ConstantRegisterLimit { id, violation }) => {
             assert_eq!(id, ProgramId::from_tokens(tokens));
             assert_eq!(&violation, expected);

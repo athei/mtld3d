@@ -4,7 +4,9 @@
 //! `replace_*` setters transfer one refcount into the slot and release
 //! the prior slot value via auto-`Drop` on assignment.
 
-use mtld3d_core::shader_constants::{rows_differ, store_window, write_window};
+use mtld3d_core::shader_constants::{
+    rows_differ, store_window, write_float_rows_from, write_window,
+};
 
 use super::{
     com_ref::{Bound, CachedComPtr},
@@ -14,8 +16,9 @@ use super::{
 
 /// Float constant registers (`c0..c255`), each a `float4`.
 ///
-/// Doubles as the `vs_3_0` `Set*ShaderConstantF` register-window ceiling:
-/// a vertex write whose `[start, start + count)` exceeds this returns
+/// Doubles as a hardware device's `SetVertexShaderConstantF` register-window
+/// ceiling: a vertex write whose `[start, start + count)` exceeds the
+/// device's file ([`ShaderBindings::vs_float_rows`]) returns
 /// `D3DERR_INVALIDCALL` rather than clamping silently into the mirror.
 pub const CONSTANT_ROWS: usize = 256;
 /// `ps_3_0` `SetPixelShaderConstantF` register-window ceiling.
@@ -43,6 +46,12 @@ pub struct ShaderBindings {
     /// Currently bound pixel shader slot. Same `Bound` semantics.
     pixel_shader: CachedComPtr<Direct3DPixelShader9, Bound>,
     vs_constants: [[f32; 4]; CONSTANT_ROWS],
+    /// Vertex float registers `c256` onward, on a software or mixed device only.
+    ///
+    /// Empty on a hardware device, so its file stays the inline 256 rows and
+    /// its setters run the same path; a software device's `c256..c8191` live
+    /// here, allocated once at creation.
+    vs_constants_software: Box<[[f32; 4]]>,
     ps_constants: [[f32; 4]; CONSTANT_ROWS],
     vs_constants_i: [[i32; 4]; INT_CONSTANT_ROWS],
     vs_constants_b: [i32; BOOL_CONSTANT_COUNT],
@@ -51,11 +60,19 @@ pub struct ShaderBindings {
 }
 
 impl ShaderBindings {
-    pub const fn new() -> Self {
+    /// Bindings for a device whose vertex float constant file has `vertex_float_rows` rows.
+    ///
+    /// # Panics
+    /// Panics if `vertex_float_rows` is below the 256 rows every device has.
+    pub fn new(vertex_float_rows: usize) -> Self {
+        let software_rows = vertex_float_rows
+            .checked_sub(CONSTANT_ROWS)
+            .expect("a vertex float constant file holds at least c0..c255");
         Self {
             vertex_shader: CachedComPtr::null(),
             pixel_shader: CachedComPtr::null(),
             vs_constants: [[0.0; 4]; CONSTANT_ROWS],
+            vs_constants_software: vec![[0.0; 4]; software_rows].into_boxed_slice(),
             ps_constants: [[0.0; 4]; CONSTANT_ROWS],
             vs_constants_i: [[0; 4]; INT_CONSTANT_ROWS],
             vs_constants_b: [0; BOOL_CONSTANT_COUNT],
@@ -114,19 +131,38 @@ impl ShaderBindings {
     /// callers gate encoder propagation on the returned bool.
     /// The comparison preserves exact float bits, including
     /// NaN payloads and signed zero.
+    ///
+    /// Rows past `c255` land in the software file, and are dropped on a
+    /// device that has none, as the API setter's window check already
+    /// refused them there.
     pub fn write_vs_constants(&mut self, start: u32, data: &[[f32; 4]]) -> bool {
         let start = start as usize;
-        let end = (start + data.len()).min(CONSTANT_ROWS);
-        if start >= end {
-            return false;
+        let window_end = start + data.len();
+        let end = window_end.min(CONSTANT_ROWS);
+        let mut changed = false;
+        if start < end {
+            let dst = &mut self.vs_constants[start..end];
+            let src = &data[..end - start];
+            changed = rows_differ(dst, src);
+            if changed {
+                store_window(dst, src);
+            }
         }
-        let dst = &mut self.vs_constants[start..end];
-        let src = &data[..end - start];
-        let changed = rows_differ(dst, src);
-        if changed {
-            store_window(dst, src);
+        if window_end > CONSTANT_ROWS {
+            changed |=
+                write_float_rows_from(&mut self.vs_constants_software, CONSTANT_ROWS, start, data);
         }
         changed
+    }
+
+    /// Rows of this device's vertex float constant file: 256, or 8192 on a software or mixed one.
+    pub fn vs_float_rows(&self) -> usize {
+        CONSTANT_ROWS + self.vs_constants_software.len()
+    }
+
+    /// The vertex float registers past `c255`; empty on a hardware device.
+    pub fn vs_constants_software(&self) -> &[[f32; 4]] {
+        &self.vs_constants_software
     }
 
     /// Write `data` into the PS constant mirror starting at row `start`.

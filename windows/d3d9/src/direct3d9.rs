@@ -1979,7 +1979,7 @@ fn create_device_impl(args: &CreateDeviceArgs) -> i32 {
         render_states[mtld3d_types::D3DRS_ZENABLE as usize] = 0;
     }
 
-    let encoder = match spawn_native_encoder(&cq_params, cfg) {
+    let encoder = match spawn_native_encoder(&cq_params, cfg, behavior_flags) {
         Ok(encoder) => encoder,
         Err(result) => {
             if !depth_handle.is_null() {
@@ -2069,10 +2069,14 @@ fn create_device_impl(args: &CreateDeviceArgs) -> i32 {
         display_sinks,
         fullscreen,
         config: Arc::clone(cfg),
-        initial_flags: if extended {
-            crate::device::DeviceFlags::EXTENDED
-        } else {
-            crate::device::DeviceFlags::empty()
+        initial_flags: {
+            let mut flags = crate::device::DeviceFlags::empty();
+            flags.set(crate::device::DeviceFlags::EXTENDED, extended);
+            flags.set(
+                crate::device::DeviceFlags::SOFTWARE_VERTEX_PROCESSING,
+                mtld3d_core::vertex_processing::starts_in_software(behavior_flags),
+            );
+            flags
         },
     });
 
@@ -2216,12 +2220,19 @@ fn addref_parent_direct3d9(this: *mut c_void) {
 fn spawn_native_encoder(
     cq: &CreateCommandQueueParams,
     cfg: &Arc<Mtld3dConfig>,
+    behavior_flags: u32,
 ) -> Result<EncoderThread, i32> {
     let gpu_caps = mtld3d_core::gpu_caps::GpuCaps {
         min_linear_texture_align: cq.min_linear_texture_align,
         device_caps: device_caps_flags(),
     };
-    EncoderThread::spawn(cq.device_handle, cq.record_handle, gpu_caps, cfg)
+    EncoderThread::spawn(
+        cq.device_handle,
+        cq.record_handle,
+        gpu_caps,
+        cfg,
+        mtld3d_core::vertex_processing::vertex_float_rows(behavior_flags),
+    )
 }
 
 /// `CAMetalLayer.pixelFormat` and the backbuffer are hardcoded to `BGRA8Unorm` on the unix side.

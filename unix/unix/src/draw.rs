@@ -1341,7 +1341,15 @@ fn emit_draw_view(
     //    without an additional copy into a binding cache.
     if enc.vs_constants_changed(vs_constants) {
         let (p, n) = vs_constants.as_raw();
-        enc.emit_command(Command::set_vertex_bytes_at(p, n, VS_FLOAT_CONST_SLOT));
+        // Past 256 rows (a software or mixed device's file) the snapshot
+        // outgrows `setVertexBytes`; the stream form of the command carries
+        // it through the upload ring and binds that buffer instead.
+        let bind = if usize::try_from(n).is_ok_and(|n| n > SET_BYTES_MAX) {
+            Command::set_vertex_bytes(p, n, VS_FLOAT_CONST_SLOT)
+        } else {
+            Command::set_vertex_bytes_at(p, n, VS_FLOAT_CONST_SLOT)
+        };
+        enc.emit_command(bind);
     }
     // Half-pixel rasterization fixup (VS pos-fixup slot). Every DXSO/FF vertex
     // shader declares `constant float4 &pos_fixup` there and shifts

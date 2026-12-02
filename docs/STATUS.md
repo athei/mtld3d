@@ -341,8 +341,17 @@ unless its entry says otherwise.
   device, is not used: one latch serves both kinds of device, and an
   extended device keeps the code a plain one reports, `D3DERR_DEVICELOST`,
   which `CheckDeviceState` documents as a lost device.
-- Software paths: no reference rasterizer, no software vertex processing, no
-  `RegisterSoftwareDevice`; the default Metal device is the only adapter.
+- Software paths: no reference rasterizer and no `RegisterSoftwareDevice`;
+  the default Metal device is the only adapter. A software or mixed vertex
+  processing device runs its vertices on the GPU like any other. What it
+  changes is the vertex shader float constant file: 8192 rows instead of 256
+  for `CreateVertexShader`, `Set`/`GetVertexShaderConstantF`, state blocks and
+  relative reads of a shader that names a row past `c255`, with rows past
+  `c255` bound through the upload ring. `SetSoftwareVertexProcessing`
+  switches only what a mixed device reports (`GetSoftwareVertexProcessing`,
+  `MaxVertexShaderConst`).
+  The integer and boolean files stay at 16 registers, and
+  `MaxVertexBlendMatrixIndex` stays at the hardware value.
 - Legacy remnants: N-patch and RT-patch tessellation, vertex tweening,
   palettized textures. Accepted or rejected per spec, non-functional.
 - The depth formats `D15S1` and `D24X4S4`, whose one- and four-bit stencil no
@@ -497,3 +506,6 @@ is in [`CONFORMANCE.md`](../unix/conformance/CONFORMANCE.md#kept-divergences).
   call after that write returns the frame being drawn. Keeping the
   presented image costs a copy of the back buffer every frame; an opt-in
   copy is issue #1294. No knob.
+- A mixed vertex processing device in hardware mode draws with a vertex
+  shader that names a register past `c255`, where D3D9 fails the draw. No
+  knob.
