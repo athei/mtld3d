@@ -65,8 +65,16 @@ use crate::{
     select::{selected, test_id},
 };
 
-/// Where a leg's layer directory holds `d3d9.dll`, one path per PE arch, under Wine's arch names.
-pub const LAYER_D3D9: [&str; 2] = ["i386-windows/d3d9.dll", "aarch64-windows/d3d9.dll"];
+/// Where a leg's layer directory holds the `d3d9.dll` a benchmark binary of each arch loads.
+///
+/// The arch is the binary's own, as its metrics name it (`meta arch`). The
+/// i686 binary loads the i686 build from `i386-windows`; the `x86_64` binary
+/// runs as an ARM64EC process and loads the ARM64X build from
+/// `aarch64-windows`, Wine's directory for both halves.
+pub const LAYER_D3D9: [(&str, &str); 2] = [
+    ("i686", "i386-windows/d3d9.dll"),
+    ("x86_64", "aarch64-windows/d3d9.dll"),
+];
 
 /// Where a leg's layer directory holds `mtld3d.so`.
 pub const LAYER_UNIX: &str = "aarch64-unix/mtld3d.so";
@@ -204,8 +212,8 @@ pub fn run(config: &AbConfig) -> Result<ExitCode, String> {
         }
     }
     let wine = check_wine(&config.base, &config.cand)?;
-    let same_dlls = match (&config.base.dlls, &config.cand.dlls) {
-        (Some(base), Some(cand)) => Some(same_layer_files(base, cand)?),
+    let layers = match (&config.base.dlls, &config.cand.dlls) {
+        (Some(base), Some(cand)) => Some((LayerFiles::read(base)?, LayerFiles::read(cand)?)),
         _ => None,
     };
     fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
@@ -288,12 +296,13 @@ pub fn run(config: &AbConfig) -> Result<ExitCode, String> {
                 {
                     declares_shape[at] |= !file.shape.is_empty();
                     timed[at].note(&leg, &path, &file);
-                    if let (Some(same), Some(base), Some(cand)) = (
-                        &same_dlls,
+                    if let (Some((base_files, cand_files)), Some(base), Some(cand)) = (
+                        &layers,
                         timed[at].images(&Leg::Base),
                         timed[at].images(&Leg::Cand),
                     ) {
-                        check_routing(same, base, cand)
+                        let arch = file.meta.get("arch").map_or("unknown", String::as_str);
+                        check_routing(arch, base_files, cand_files, base, cand)
                             .map_err(|reason| format!("{}: {reason}", benches[at].id))?;
                     }
                     println!(
@@ -380,9 +389,9 @@ pub fn run(config: &AbConfig) -> Result<ExitCode, String> {
 /// Before round 0 each group runs once in both legs, the base first, as an
 /// unmeasured round. The run's first end-to-end benchmark process reads
 /// faster than the same leg's later ones (3 to 5 % on `texture_streaming`'s
-/// frame and API times), and only the candidate's prefix has run the
-/// binary before it, for the `--list`; without that round both fall on the
-/// base's round 0 and bias every pair's first ratio.
+/// frame and API times), and only the short `--list` process, under the
+/// candidate leg, has run the binary before it; without that round both fall
+/// on the base's round 0 and bias every pair's first ratio.
 #[must_use]
 pub fn schedule(groups: usize, benches: usize, host: bool, runs: u32) -> Vec<Step> {
     let legs = |round: u32| {
@@ -481,67 +490,105 @@ pub fn check_wine(base: &LegSpec, cand: &LegSpec) -> Result<String, String> {
     Ok(format!("{base_version}, {shared}"))
 }
 
-/// Which of the layer's binaries the legs' layer directories hold alike, byte for byte.
-#[derive(Debug, PartialEq, Eq)]
-pub struct SameFiles {
-    /// Every `d3d9.dll` of [`LAYER_D3D9`] is alike, or absent in both.
-    pub layer: bool,
-    /// The `mtld3d.so` of [`LAYER_UNIX`] is alike.
-    pub unix: bool,
+/// The binaries a leg's layer directory holds, read once before the run.
+#[derive(Debug)]
+pub struct LayerFiles {
+    /// The directory, for messages.
+    dir: PathBuf,
+    /// Each `d3d9.dll` of [`LAYER_D3D9`] the directory holds, by its path there.
+    d3d9: Vec<(&'static str, Vec<u8>)>,
+    /// The `mtld3d.so` of [`LAYER_UNIX`].
+    unix: Vec<u8>,
 }
 
-/// Compare the layer directories `base` and `cand` file by file.
-///
-/// # Errors
-///
-/// Returns a message when a directory holds no `d3d9.dll` or no
-/// `mtld3d.so`, or a file cannot be read.
-pub fn same_layer_files(base: &Path, cand: &Path) -> Result<SameFiles, String> {
-    let read = |dir: &Path, file: &str| -> Result<Option<Vec<u8>>, String> {
-        let path = dir.join(file);
-        match fs::read(&path) {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(format!("{}: {e}", path.display())),
+impl LayerFiles {
+    /// Read the layer directory `dir`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when it holds no `d3d9.dll` of [`LAYER_D3D9`] or no
+    /// `mtld3d.so`, or a file cannot be read.
+    pub fn read(dir: &Path) -> Result<Self, String> {
+        let mut d3d9 = Vec::new();
+        for (_, file) in LAYER_D3D9 {
+            let path = dir.join(file);
+            match fs::read(&path) {
+                Ok(bytes) => d3d9.push((file, bytes)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("{}: {e}", path.display())),
+            }
         }
-    };
-    let mut layer = true;
-    for dir in [base, cand] {
-        if !LAYER_D3D9.iter().any(|file| dir.join(file).is_file()) {
+        if d3d9.is_empty() {
             return Err(format!(
                 "{} holds no layer: none of {} is there",
                 dir.display(),
-                LAYER_D3D9.join(", ")
+                LAYER_D3D9.map(|(_, file)| file).join(", ")
             ));
         }
+        let unix_path = dir.join(LAYER_UNIX);
+        let unix = fs::read(&unix_path).map_err(|e| format!("{}: {e}", unix_path.display()))?;
+        Ok(Self {
+            dir: dir.to_path_buf(),
+            d3d9,
+            unix,
+        })
     }
-    for file in LAYER_D3D9 {
-        layer &= read(base, file)? == read(cand, file)?;
+
+    /// The `d3d9.dll` a benchmark binary of `arch` loads from this directory.
+    fn d3d9_for(&self, arch: &str) -> Result<&[u8], String> {
+        let (_, file) = LAYER_D3D9
+            .into_iter()
+            .find(|(binary_arch, _)| *binary_arch == arch)
+            .ok_or_else(|| format!("no layer directory holds the d3d9.dll of the {arch} binary"))?;
+        self.d3d9
+            .iter()
+            .find(|(held, _)| *held == file)
+            .map(|(_, bytes)| bytes.as_slice())
+            .ok_or_else(|| {
+                format!(
+                    "{} holds no {file}, which the {arch} benchmark binary loads",
+                    self.dir.display()
+                )
+            })
     }
-    let unix = |dir: &Path| {
-        read(dir, LAYER_UNIX)?.ok_or_else(|| format!("{} holds no {LAYER_UNIX}", dir.display()))
-    };
-    Ok(SameFiles {
-        layer,
-        unix: unix(base)? == unix(cand)?,
-    })
 }
 
 /// Check that each leg loaded the layer its own directory holds.
 ///
-/// An image ID is derived from the linked file's contents, so two legs whose
-/// directories hold the same file report one image and two whose files differ
-/// report two. A pair that breaks this loaded a layer from another place than
-/// its directory, such as the other leg's.
+/// `arch` is the benchmark binary's (`meta arch`), which decides the
+/// `d3d9.dll` its processes load ([`LAYER_D3D9`]); the build of the other
+/// arch does not count. An image ID is derived from the linked file's
+/// contents, so two legs whose directories hold the same file report one
+/// image and two whose files differ report two. A pair that breaks this
+/// loaded a layer from another place than its directory, such as the other
+/// leg's.
 ///
 /// # Errors
 ///
-/// Returns a message naming the binary whose images disagree with its files.
-pub fn check_routing(same: &SameFiles, base: &Images, cand: &Images) -> Result<(), String> {
-    for (binary, files_alike, base_image, cand_image) in [
-        ("d3d9.dll", same.layer, &base.layer, &cand.layer),
-        ("mtld3d.so", same.unix, &base.unix, &cand.unix),
-    ] {
+/// Returns a message naming the binary whose images disagree with its files,
+/// or when a directory holds no `d3d9.dll` for `arch`.
+pub fn check_routing(
+    arch: &str,
+    base_files: &LayerFiles,
+    cand_files: &LayerFiles,
+    base: &Images,
+    cand: &Images,
+) -> Result<(), String> {
+    let pairs = [
+        (
+            "d3d9.dll",
+            base_files.d3d9_for(arch)? == cand_files.d3d9_for(arch)?,
+            &base.layer,
+            &cand.layer,
+        ),
+        (
+            "mtld3d.so",
+            base_files.unix == cand_files.unix,
+            &base.unix,
+            &cand.unix,
+        ),
+    ];
+    for (binary, files_alike, base_image, cand_image) in pairs {
         let images_alike = base_image == cand_image;
         if files_alike != images_alike {
             return Err(format!(
@@ -1168,11 +1215,20 @@ fn check_layer(
     spec: &LegSpec,
     missing: &str,
 ) -> Result<(), String> {
+    let cause = spec.dlls.as_ref().map_or_else(
+        || "the prefix or the Wine tree is not the one the leg was built into".to_owned(),
+        |dlls| {
+            format!(
+                "the leg's layer directory {} holds another build",
+                dlls.display()
+            )
+        },
+    );
     match layer {
         Some(layer) if layer == spec.stamp => Ok(()),
         Some(layer) => Err(format!(
-            "{}: the run loaded layer {layer}, the leg installed {}; the prefix or the Wine \
-             tree is not the one the leg was built into, or the build is stale",
+            "{}: the run loaded layer {layer}, the leg installed {}; {cause}, or the build is \
+             stale",
             path.display(),
             spec.stamp
         )),

@@ -430,66 +430,104 @@ fn layer_dir(tag: &str, files: &[(&str, &str)]) -> PathBuf {
     dir
 }
 
+const I686_D3D9: &str = "i386-windows/d3d9.dll";
+const ARM64X_D3D9: &str = "aarch64-windows/d3d9.dll";
+
 #[test]
-fn the_layer_directories_are_compared_file_by_file() {
-    const I686: &str = "i386-windows/d3d9.dll";
-    let base = layer_dir("base", &[(I686, "pe-a"), (LAYER_UNIX, "so-a")]);
-    let alike = layer_dir("alike", &[(I686, "pe-a"), (LAYER_UNIX, "so-a")]);
-    let other_pe = layer_dir("other-pe", &[(I686, "pe-b"), (LAYER_UNIX, "so-a")]);
-    let other_so = layer_dir("other-so", &[(I686, "pe-a"), (LAYER_UNIX, "so-b")]);
-    let arm64x = layer_dir(
-        "arm64x",
-        &[
-            (I686, "pe-a"),
-            ("aarch64-windows/d3d9.dll", "pe-x"),
-            (LAYER_UNIX, "so-a"),
-        ],
-    );
-    let no_unix = layer_dir("no-unix", &[(I686, "pe-a")]);
+fn a_layer_directory_needs_a_d3d9_dll_and_a_mtld3d_so() {
+    let no_unix = layer_dir("no-unix", &[(I686_D3D9, "pe-a")]);
+    let reason = LayerFiles::read(&no_unix).unwrap_err();
+    assert!(reason.contains("aarch64-unix/mtld3d.so"), "{reason}");
     let no_layer = layer_dir("no-layer", &[(LAYER_UNIX, "so-a")]);
-
-    let same = |layer, unix| SameFiles { layer, unix };
-    assert_eq!(same_layer_files(&base, &alike), Ok(same(true, true)));
-    assert_eq!(same_layer_files(&base, &other_pe), Ok(same(false, true)));
-    assert_eq!(same_layer_files(&base, &other_so), Ok(same(true, false)));
-    // A `d3d9.dll` only one directory holds makes the layers differ.
-    assert_eq!(same_layer_files(&base, &arm64x), Ok(same(false, true)));
-    let reason = same_layer_files(&base, &no_unix).unwrap_err();
-    assert!(
-        reason.contains("holds no aarch64-unix/mtld3d.so"),
-        "{reason}"
-    );
-    let reason = same_layer_files(&no_layer, &base).unwrap_err();
+    let reason = LayerFiles::read(&no_layer).unwrap_err();
     assert!(reason.contains("holds no layer"), "{reason}");
-
-    for dir in [base, alike, other_pe, other_so, arm64x, no_unix, no_layer] {
+    for dir in [no_unix, no_layer] {
         let _ = fs::remove_dir_all(dir);
     }
 }
 
 #[test]
 fn each_leg_has_to_load_the_layer_its_directory_holds() {
-    let two = SameFiles {
-        layer: false,
-        unix: false,
+    let read = |tag, files: &[(&str, &str)]| {
+        let dir = layer_dir(tag, files);
+        let layer = LayerFiles::read(&dir).unwrap();
+        let _ = fs::remove_dir_all(dir);
+        layer
     };
-    let one = SameFiles {
-        layer: true,
-        unix: true,
-    };
-    assert!(check_routing(&two, &images("B", "U1"), &images("C", "U2")).is_ok());
-    assert!(check_routing(&one, &images("B", "U"), &images("B", "U")).is_ok());
+    let base = read("route-base", &[(I686_D3D9, "pe-a"), (LAYER_UNIX, "so-a")]);
+    let alike = read("route-alike", &[(I686_D3D9, "pe-a"), (LAYER_UNIX, "so-a")]);
+    let other = read("route-other", &[(I686_D3D9, "pe-b"), (LAYER_UNIX, "so-b")]);
+    let same_images = (images("B", "U"), images("B", "U"));
+    let two_images = (images("B", "U1"), images("C", "U2"));
+    assert!(check_routing("i686", &base, &alike, &same_images.0, &same_images.1).is_ok());
+    assert!(check_routing("i686", &base, &other, &two_images.0, &two_images.1).is_ok());
 
     // Two different builds, one image: a leg loaded the other's layer.
-    let reason = check_routing(&two, &images("B", "U1"), &images("B", "U2")).unwrap_err();
+    let reason = check_routing(
+        "i686",
+        &base,
+        &other,
+        &images("B", "U1"),
+        &images("B", "U2"),
+    )
+    .unwrap_err();
     assert!(
         reason.contains("two different d3d9.dll, but the legs loaded one image (B / B)"),
         "{reason}"
     );
     // One build, two images: a leg loaded a layer from outside its directory.
-    let reason = check_routing(&one, &images("B", "U"), &images("B", "V")).unwrap_err();
+    let reason =
+        check_routing("i686", &base, &alike, &images("B", "U"), &images("B", "V")).unwrap_err();
     assert!(
         reason.contains("one mtld3d.so, but the legs loaded two images (U / V)"),
+        "{reason}"
+    );
+    // A binary whose `d3d9.dll` no directory holds.
+    let reason =
+        check_routing("x86_64", &base, &alike, &same_images.0, &same_images.1).unwrap_err();
+    assert!(
+        reason.contains("holds no aarch64-windows/d3d9.dll, which the x86_64"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn only_the_d3d9_dll_of_the_benchmark_binarys_arch_counts() {
+    let read = |tag, i686: &str, arm64x: &str| {
+        let files = [(I686_D3D9, i686), (ARM64X_D3D9, arm64x), (LAYER_UNIX, "so")];
+        let dir = layer_dir(tag, &files);
+        let layer = LayerFiles::read(&dir).unwrap();
+        let _ = fs::remove_dir_all(dir);
+        layer
+    };
+    // An ARM64X run whose two trees built different i686 pairs but one ARM64X pair.
+    let base = read("arch-base", "i686-a", "arm64x");
+    let cand = read("arch-cand", "i686-b", "arm64x");
+    let one = images("X", "U");
+    assert!(check_routing("x86_64", &base, &cand, &one, &one).is_ok());
+    // The same directories under the i686 binary: two builds, so two images.
+    let reason = check_routing("i686", &base, &cand, &one, &one).unwrap_err();
+    assert!(reason.contains("two different d3d9.dll"), "{reason}");
+    // The other way round: one i686 pair, two ARM64X pairs.
+    let base = read("arch-base2", "i686", "arm64x-a");
+    let cand = read("arch-cand2", "i686", "arm64x-b");
+    assert!(check_routing("i686", &base, &cand, &one, &one).is_ok());
+    let reason = check_routing("x86_64", &base, &cand, &one, &one).unwrap_err();
+    assert!(reason.contains("two different d3d9.dll"), "{reason}");
+    let two = (images("X1", "U"), images("X2", "U"));
+    assert!(check_routing("x86_64", &base, &cand, &two.0, &two.1).is_ok());
+}
+
+#[test]
+fn a_wrong_stamp_names_the_legs_layer_directory_when_it_has_one() {
+    let path = Path::new("/ab/base/0/bench-b.metrics");
+    let mut leg = spec("v2");
+    let reason = check_stamp(path, &file("meta b layer v1\n"), &leg).unwrap_err();
+    assert!(reason.contains("the prefix or the Wine tree"), "{reason}");
+    leg.dlls = Some(PathBuf::from("/tree/layers/base"));
+    let reason = check_stamp(path, &file("meta b layer v1\n"), &leg).unwrap_err();
+    assert!(
+        reason.contains("the leg's layer directory /tree/layers/base holds another build"),
         "{reason}"
     );
 }

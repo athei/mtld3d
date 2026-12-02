@@ -69,8 +69,8 @@ endef
 # `WINEPREFIX` (or `~/.wine`) so no prefix boots from scratch; each clone is
 # made once and reused, and `clean-isolated` removes them. Without the knob,
 # `make install` and every test leg keep targeting the shared trees, which is
-# how the game gets a build. `make bench-ab` sets up trees of its own for
-# every leg and refuses it.
+# how the game gets a build. `make bench-ab` sets up one tree of its own for
+# both its legs and refuses it.
 ISOLATED_ROOT := $(CURDIR)/.wine-isolated
 
 # Where a checkout records that it has an isolated environment: one line per
@@ -93,7 +93,7 @@ ISOLATED_CLEANING := $(if $(MAKECMDGOALS),$(if $(filter-out clean-isolated clean
 # the target would delete from under the Wine this invocation names.
 ifneq ($(filter 1,$(ISOLATED)),)
 ifneq ($(filter bench-ab,$(MAKECMDGOALS)),)
-$(error `make bench-ab` sets up an isolated tree of its own for every leg; run it without ISOLATED=1)
+$(error `make bench-ab` sets up an isolated tree of its own for both its legs; run it without ISOLATED=1)
 endif
 endif
 
@@ -1495,10 +1495,9 @@ test-e2e-arm64x: install-windows-arm64x install-unix-arm64
 # writes into WINE_SDK itself. `test-e2e-arm64` takes
 # `.wine-isolated/leg-arm64`; `bench-ab` takes the whole `.wine-isolated` of
 # this checkout for the one tree both its legs run in, which the run takes
-# down first. The
-# prefix is booted and configured by `configure-test-prefix` like every other
-# leg's; its persistent server is stopped when the leg ends, since the next
-# run makes a new tree anyway.
+# down first. The prefix is booted and configured by `configure-test-prefix`
+# like every other leg's; its persistent server is stopped when the leg ends,
+# since the next run makes a new tree anyway.
 # The trees sit in a checkout's `.wine-isolated`, with or without ISOLATED=1,
 # so `make clean-isolated` takes them down.
 leg_root = $(ISOLATED_ROOT)/leg-$(1)
@@ -1919,7 +1918,8 @@ endef
 # go into it. Lays the build out the way the Wine's mtld3d tree holds it: the
 # i686 pair in `i386-windows`, the ARM64X pair in `aarch64-windows` when ARCH
 # names it, each `d3d9.dll` with Wine's builtin signature as PE_PAIR_INSTALL
-# gives it, and the `mtld3d.so` in `aarch64-unix`.
+# gives it, and the `mtld3d.so` with its `.dSYM` in `aarch64-unix`, as
+# UNIX_INSTALL installs them.
 define BENCH_LAYER_DIR
 mkdir -p '$(1)/i386-windows' '$(1)/$(UNIX_WINEDIR_arm64)' || exit ; \
 cp -c $(foreach f,d3d9.dll d3d9.pdb mtld3d.dll mtld3d.pdb,'$(2)/windows/target/$(PE_i386)/production/$(f)') '$(1)/i386-windows/' || exit ; \
@@ -1927,14 +1927,16 @@ $(WINEBUILD) --builtin '$(1)/i386-windows/d3d9.dll' || exit ; \
 $(if $(filter arm64x,$(ARCH)),mkdir -p '$(1)/aarch64-windows' || exit ; \
 	cp -c $(foreach f,d3d9.dll d3d9.pdb mtld3d.dll mtld3d.pdb,'$(2)/windows/target/arm64x/production/$(f)') '$(1)/aarch64-windows/' || exit ; \
 	$(WINEBUILD) --builtin '$(1)/aarch64-windows/d3d9.dll' || exit ;) \
-cp -c '$(2)/unix/target/$(UNIX_TARGET_arm64)/production/mtld3d.so' '$(1)/$(UNIX_WINEDIR_arm64)/' || exit
+cp -c '$(2)/unix/target/$(UNIX_TARGET_arm64)/production/mtld3d.so' '$(1)/$(UNIX_WINEDIR_arm64)/' || exit ; \
+$(call clone_tree,$(2)/unix/target/$(UNIX_TARGET_arm64)/production/mtld3d.so.dSYM,$(1)/$(UNIX_WINEDIR_arm64)/mtld3d.so.dSYM) || exit
 endef
 # Sets up the one tree both legs run in, this checkout's `.wine-isolated`,
 # which the run takes down first (LEG_TREE_SETUP). The candidate's build is
-# installed into the clone for the markers the prefix takes, then taken out
-# of its mtld3d tree again, and each leg's build is laid out in its layer
-# directory.
-BENCH_TREE_SETUP = $(call LEG_TREE_SETUP,$(ISOLATED_ROOT),$(call LEG_INSTALL,$(ISOLATED_ROOT)/sdk,$(CURDIR)/windows/target/$(PE_i386)/production,$(if $(filter arm64x,$(ARCH)),$(CURDIR)/windows/target/arm64x/production),$(CURDIR)/unix/target/$(UNIX_TARGET_arm64)/production) ; $(call BENCH_TREE_STRIP,$(ISOLATED_ROOT)/sdk) ; $(call BENCH_LAYER_DIR,$(call bench_layers,base),$(BENCH_BASE_DIR)) ; $(call BENCH_LAYER_DIR,$(call bench_layers,cand),$(CURDIR)))
+# installed into the clone for the markers the prefix takes, and the prefix
+# is booted and configured as every leg's is; then the layer is taken out of
+# the clone's mtld3d tree again, and each leg's build is laid out in its
+# layer directory.
+BENCH_TREE_SETUP = $(call LEG_TREE_SETUP,$(ISOLATED_ROOT),$(call LEG_INSTALL,$(ISOLATED_ROOT)/sdk,$(CURDIR)/windows/target/$(PE_i386)/production,$(if $(filter arm64x,$(ARCH)),$(CURDIR)/windows/target/arm64x/production),$(CURDIR)/unix/target/$(UNIX_TARGET_arm64)/production)) ; $(call BENCH_TREE_STRIP,$(ISOLATED_ROOT)/sdk) ; $(call BENCH_LAYER_DIR,$(call bench_layers,base),$(BENCH_BASE_DIR)) ; $(call BENCH_LAYER_DIR,$(call bench_layers,cand),$(CURDIR))
 # Stops the persistent wineserver of the run's prefix, whatever state the run
 # left it in; a tree that has no server is left as it is.
 define BENCH_STOP_SERVERS

@@ -444,10 +444,14 @@ class LegTests(FakeWineTestCase):
             self.assertIn(f"--{leg}-prefix '{tree}/prefix'", output)
             self.assertIn(f"--{leg}-dlls '{tree}/layers/{leg}'", output)
             self.assertIn(f"mkdir -p '{tree}/layers/{leg}/i386-windows'", output)
-        # The clone's own mtld3d tree loses the layer after the install that
-        # stamped the markers, so a process without its directory finds none.
-        self.assertLess(output.index("--builtin"), output.index('rm -f "$tree/$arch/d3d9.dll"'))
-        self.assertLess(output.index('rm -f "$tree/$arch/d3d9.dll"'), output.index("configure.log"))
+        # The clone's own mtld3d tree loses the layer once the prefix is booted
+        # and configured from the install that stamped the markers, so a
+        # process without its directory finds none.
+        strip = output.index('rm -f "$tree/$arch/d3d9.dll"')
+        self.assertLess(output.index("--builtin"), output.index("wineboot"))
+        self.assertLess(output.index("wineboot"), output.index("configure-test-prefix"))
+        self.assertLess(output.index("configure-test-prefix"), strip)
+        self.assertLess(strip, output.index(f"mkdir -p '{tree}/layers/base/i386-windows'"))
         self.assertNotIn("configure-base.log", output)
 
     def test_an_isolated_clone_of_another_wine_is_refused(self):
