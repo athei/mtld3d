@@ -1,6 +1,8 @@
 //! Cursor bitmap validation, acknowledged upload decisions and the resize hide rule.
 //!
 //! Shared by both cursor modes before the COM wrapper reads a locked surface.
+//! The native build also takes its `NSCursor` pixels and point geometry from
+//! here.
 
 use mtld3d_types::D3DFMT_A8R8G8B8;
 
@@ -21,6 +23,14 @@ pub struct BitmapLayout {
     pub height: u32,
     pub x_hotspot: u32,
     pub y_hotspot: u32,
+}
+
+/// A cursor image's size and hotspot in points, the unit `AppKit` sizes a cursor in.
+pub struct CursorPoints {
+    pub width: f64,
+    pub height: f64,
+    pub x_hotspot: f64,
+    pub y_hotspot: f64,
 }
 
 impl BitmapLayout {
@@ -76,6 +86,47 @@ impl BitmapLayout {
     }
 }
 
+/// The size and hotspot in points of an upscaled cursor bitmap at `backing_scale`.
+///
+/// `pixels` is the bitmap after the upscale, in pixels. A display shows it
+/// pixel for pixel when the upscale matched the backing scale, and larger or
+/// smaller by their ratio when a fixed `cursor.scale` did not. A backing
+/// scale that is not a positive number, which a view outside any window
+/// reads, counts as 1.
+#[must_use]
+pub fn cursor_points(pixels: &BitmapLayout, backing_scale: f64) -> CursorPoints {
+    let scale = if backing_scale.is_finite() && backing_scale > 0.0 {
+        backing_scale
+    } else {
+        1.0
+    };
+    CursorPoints {
+        width: f64::from(pixels.width) / scale,
+        height: f64::from(pixels.height) / scale,
+        x_hotspot: f64::from(pixels.x_hotspot) / scale,
+        y_hotspot: f64::from(pixels.y_hotspot) / scale,
+    }
+}
+
+/// Tight BGRA pixels as premultiplied RGBA, the byte order of an `NSBitmapImageRep`.
+///
+/// A bitmap rep of four 8-bit samples per pixel reads them premultiplied
+/// with the alpha last unless its format says otherwise. A trailing partial
+/// pixel is dropped.
+#[must_use]
+pub fn premultiplied_rgba(bgra: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bgra.len());
+    for &[blue, green, red, alpha] in bgra.as_chunks::<4>().0 {
+        out.extend_from_slice(&[
+            premultiply(red, alpha),
+            premultiply(green, alpha),
+            premultiply(blue, alpha),
+            alpha,
+        ]);
+    }
+    out
+}
+
 /// Reconcile an upload, retrying a rejected hash-only request once with pixels.
 ///
 /// The result is the upload acknowledgment to retain for the next call. A failed
@@ -100,6 +151,12 @@ pub fn reconcile_upload(known: bool, mut send: impl FnMut(bool) -> bool) -> bool
 #[must_use]
 pub const fn resize_suppresses_hide(size_type: usize, cursor_shown: bool) -> bool {
     cursor_shown && matches!(size_type, SIZE_RESTORED | SIZE_MAXIMIZED)
+}
+
+/// `channel` scaled by `alpha` out of 255, rounded to the nearest value.
+fn premultiply(channel: u8, alpha: u8) -> u8 {
+    let scaled = (u16::from(channel) * u16::from(alpha) + 127) / 255;
+    u8::try_from(scaled).expect("a channel scaled by at most 255 / 255 fits u8")
 }
 
 #[cfg(test)]
