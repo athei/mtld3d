@@ -639,8 +639,11 @@ fn emit_draw_view(
     let t_consts = CycleAddTimer::start(enc.op_sub_detail_ptr(OpSubDetail::RConsts));
     let vs_constants = match vs {
         VsSourceView::Programmable(value) => {
+            // As on the pixel side: a relative read names its row only at
+            // draw time, and the statically named rows stay bound even when
+            // the application has written fewer.
             let rows = if value.uses_rel_const() {
-                enc.vs_constants_populated_rows()
+                enc.vs_constants_populated_rows().max(value.max_const_used)
             } else {
                 value.max_const_used
             };

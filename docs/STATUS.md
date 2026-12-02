@@ -351,7 +351,9 @@ unless its entry says otherwise.
   switches only what a mixed device reports (`GetSoftwareVertexProcessing`,
   `MaxVertexShaderConst`).
   The integer and boolean files stay at 16 registers, and
-  `MaxVertexBlendMatrixIndex` stays at the hardware value.
+  `MaxVertexBlendMatrixIndex` stays at the hardware value. A relative read in
+  a shader that `def`s constants and names no register past `c255` stops at
+  `c255` on such a device too.
 - Legacy remnants: N-patch and RT-patch tessellation, vertex tweening,
   palettized textures. Accepted or rejected per spec, non-functional.
 - The depth formats `D15S1` and `D24X4S4`, whose one- and four-bit stencil no
