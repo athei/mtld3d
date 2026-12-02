@@ -291,11 +291,16 @@ fn the_confirmation_run_selects_each_regressed_benchmark_by_its_test_once() {
 
 /// Write an A/B run of three rounds of one benchmark into `dir`, the candidate's frame `scale`d.
 fn write_run(dir: &Path, scale: f64) {
+    write_run_with_draws(dir, scale, 500.0);
+}
+
+/// [`write_run`] with the candidate drawing `cand_draws` a frame against the base's 500.
+fn write_run_with_draws(dir: &Path, scale: f64, cand_draws: f64) {
     for round in 0..3 {
         let jitter = [0.0, 0.05, -0.05][round];
-        for (leg, image, value) in [
-            ("base", "AAAA", 10.0 + jitter),
-            ("cand", "BBBB", (10.0 + jitter) * scale),
+        for (leg, image, value, draws) in [
+            ("base", "AAAA", 10.0 + jitter, 500.0),
+            ("cand", "BBBB", (10.0 + jitter) * scale, cand_draws),
         ] {
             let round_dir = dir.join(leg).join(round.to_string());
             fs::create_dir_all(&round_dir).unwrap();
@@ -311,6 +316,10 @@ fn write_run(dir: &Path, scale: f64) {
                 let _ = writeln!(text, "meta frame_shape {key} {meta}");
             }
             let _ = writeln!(text, "metric frame_shape frame.p50 {value} ms lower time");
+            let _ = writeln!(
+                text,
+                "metric frame_shape perf.draws_pf {draws} count lower exact"
+            );
             fs::write(round_dir.join("bench-frame_shape.metrics"), text).unwrap();
         }
     }
@@ -386,5 +395,57 @@ fn the_final_report_says_a_confirmation_run_decides_and_labels_its_own_verdict()
     );
     let own_text = fs::read_to_string(&own).unwrap();
     assert!(own_text.contains("bench-compare: PASS"), "{own_text}");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_first_run_with_every_failing_row_accepted_gets_no_confirmation_line() {
+    let root = std::env::temp_dir().join(format!(
+        "mtld3d-bench-confirm-{}-accepted",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    let first = root.join("ab");
+    let confirmation = first.join(CONFIRM_DIR);
+    // The first run fails on an exact count alone, which ACCEPT settles.
+    write_run_with_draws(&first, 1.0, 501.0);
+    write_run(&confirmation, 1.0);
+    let options = Options {
+        accept: vec!["perf.draws_pf".to_owned()],
+        ..Options::default()
+    };
+    let compared = first.join("report-compare.txt");
+    assert_eq!(
+        judge(&confirmation, Some(&first), &options, Some(&compared), None).unwrap(),
+        ExitCode::SUCCESS
+    );
+    let text = fs::read_to_string(&compared).unwrap();
+    assert!(text.contains("changed, accepted"), "{text}");
+    assert!(!text.contains("a confirmation run of"), "{text}");
+    assert!(
+        text.contains("bench-ab: PASS: 0 regressed rows confirmed, 0 dropped as unconfirmed"),
+        "{text}"
+    );
+
+    // Without the ACCEPT the exact change fails the first run, which no confirmation settles.
+    let compared = first.join("report-compare-unaccepted.txt");
+    assert_eq!(
+        judge(
+            &confirmation,
+            Some(&first),
+            &Options::default(),
+            Some(&compared),
+            None,
+        )
+        .unwrap(),
+        ExitCode::from(1)
+    );
+    let text = fs::read_to_string(&compared).unwrap();
+    assert!(text.contains("CHANGED (worse)"), "{text}");
+    assert!(!text.contains("a confirmation run of"), "{text}");
+    assert!(
+        text.contains("bench-ab: FAIL: 0 regressed rows confirmed, 0 dropped as unconfirmed; a run failed on an exact count"),
+        "{text}"
+    );
     fs::remove_dir_all(root).unwrap();
 }

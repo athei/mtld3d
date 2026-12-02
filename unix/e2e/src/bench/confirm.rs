@@ -71,7 +71,7 @@ pub struct Settlement {
     pub confirmed: Vec<Settled>,
     /// Regressed in the first run only.
     pub dropped: Vec<Settled>,
-    /// The confirmation run failed on its own by an exact count, a vanished metric or a shape.
+    /// Either run failed by an exact count, a vanished metric or a shape, which no run settles.
     pub other_failure: bool,
     /// The confirmation run's own summary, its verdict on its own rows, without the tool's name.
     pub summary: String,
@@ -116,7 +116,7 @@ impl Settlement {
             self.confirmed.len(),
             self.dropped.len(),
             if self.other_failure {
-                "; the confirmation run failed on its own on an exact count, a metric or a shape"
+                "; a run failed on an exact count, a metric or a shape, which no run settles"
             } else {
                 ""
             }
@@ -144,7 +144,9 @@ pub fn needs_confirmation(comparison: &Comparison) -> bool {
 ///
 /// A row is confirmed when the confirmation run has the same benchmark and
 /// metric with a regressed verdict, which is the same direction: an
-/// improvement there, a neutral verdict, or no such row drops it.
+/// improvement there, a neutral verdict, or no such row drops it. A failure
+/// that is no regression fails the settlement from either run, the first
+/// included: `bench-compare` may judge it with other options than `bench-ab`.
 #[must_use]
 pub fn settle(first: &Comparison, confirmation: &Comparison) -> Settlement {
     let summary = confirmation.summary();
@@ -153,12 +155,7 @@ pub fn settle(first: &Comparison, confirmation: &Comparison) -> Settlement {
             .strip_prefix(SUMMARY_PREFIX)
             .unwrap_or(&summary)
             .to_owned(),
-        other_failure: confirmation
-            .benches
-            .iter()
-            .flat_map(|bench| bench.rows.iter())
-            .any(|row| row.verdict.fails() && row.verdict != Verdict::Regression)
-            || confirmation.shapes.iter().any(ShapeReport::fails),
+        other_failure: fails_unregressed(first) || fails_unregressed(confirmation),
         ..Settlement::default()
     };
     for (bench, row) in regressed(first) {
@@ -298,13 +295,16 @@ pub fn judge(
     let section = settlement.render(out);
     print!("{section}");
     if let Some(path) = report {
-        let filters = filters(first, &first_comparison)?;
-        let text = format!(
-            "{}{}{section}",
-            first_comparison.render(),
-            decides(&first_comparison, &filters)
-        );
-        compare::write_report(path, &text)?;
+        // Judged again with other options, such as an ACCEPT that settles every failing row,
+        // the first run may need no confirmation run any more.
+        let mut text = first_comparison.render();
+        if needs_confirmation(&first_comparison) {
+            text.push_str(&decides(
+                &first_comparison,
+                &filters(first, &first_comparison)?,
+            ));
+        }
+        compare::write_report(path, &format!("{text}{section}"))?;
     }
     Ok(compare::exit_code(settlement.failed()))
 }
@@ -316,6 +316,16 @@ fn decides(comparison: &Comparison, filters: &[String]) -> String {
         regressed(comparison).len(),
         filters.join(", ")
     )
+}
+
+/// Whether `comparison` fails by anything but a regressed row: an exact count, a metric or a shape.
+fn fails_unregressed(comparison: &Comparison) -> bool {
+    comparison
+        .benches
+        .iter()
+        .flat_map(|bench| bench.rows.iter())
+        .any(|row| row.verdict.fails() && row.verdict != Verdict::Regression)
+        || comparison.shapes.iter().any(ShapeReport::fails)
 }
 
 /// Every regressed row of `comparison`, with the benchmark it belongs to.
