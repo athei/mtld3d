@@ -52,9 +52,9 @@ pub fn attach() {
 /// It leaves a process detach alone, on purpose. Wine calls TLS callbacks
 /// before the DLL's entry point, so a teardown there would run ahead of
 /// `DllMain`, whose detach at the exit of a process that created a device
-/// ends the process before any teardown runs. What it gives up is small: the process is ending or the image, which
-/// no device ever pinned, is being unmapped, and snmalloc's memory stays
-/// reserved either way.
+/// ends the process before any teardown runs. What it gives up is small:
+/// the process is ending or the image, which no device ever pinned, is being
+/// unmapped, and snmalloc's memory stays reserved either way.
 extern "system" fn on_tls_event(_module: *mut c_void, reason: u32, _reserved: *mut c_void) {
     if reason == DLL_THREAD_DETACH {
         // SAFETY: snmalloc's teardown may run at any point on the calling
