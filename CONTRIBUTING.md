@@ -253,8 +253,8 @@ The synthetic benchmarks are `#[ignore]`d tests of the end-to-end binary, so
 `make test` lists them as ignored and never runs them. `make bench` runs them
 once against this checkout and writes a report per benchmark. `make bench-ab
 BASE=<ref>` is the one that answers whether a change made things slower: it
-builds `BASE` in a worktree of its own and this checkout, each into its own
-isolated Wine tree, runs every benchmark against both in alternating order
+builds `BASE` in a worktree of its own and this checkout, runs every
+benchmark against both in one isolated Wine tree in alternating order
 for `RUNS` rounds (five by default, three at least), and judges each metric
 pair by pair against the noise those rounds show. A leg's round is one
 process running every benchmark in libtest's order, which is the same in
@@ -270,9 +270,9 @@ with an odd `RUNS` one leg goes first in one round more than the other (3
 to 2 with the default five). Before round 0 both legs run one more round,
 the base first, that no comparison judges: the run's first end-to-end
 process reads 3 to 5 % faster on `texture_streaming`'s frame and API times
-than the same leg's later ones, and before it only the candidate's prefix
-has run the benchmark binary (to list the benchmarks); without that round
-both would fall on the base's round 0. Its files stay in `<leg>/warmup/`
+than the same leg's later ones, and before it only the short process that
+lists the benchmarks has run; without that round both would fall on the
+base's round 0. Its files stay in `<leg>/warmup/`
 of the run's directory, and the report's header says it ran. Before each
 round's process the run measures for half a second the CPU its busiest
 other processes take, and the report warns about every round that started
@@ -293,8 +293,9 @@ report reads. A timeout ends the run with exit 2 and no performance verdict,
 preserving completed rounds. This checks the machine before a process
 starts; it cannot promise that background work stays idle during it. The
 runner exposes the same option as `bench-ab --wait-idle <seconds>`, alongside
-its explicit Wine, prefix, stamp and binary paths, so a rebuilt runner can
-compare existing installed product builds without rebuilding those legs.
+its explicit Wine, prefix, layer directory (`--base-dlls`, `--cand-dlls`),
+stamp and binary paths, so a rebuilt runner can compare existing builds
+without rebuilding those legs.
 `--base-config` and `--cand-config` replace the shared `--config` for the
 named leg, including an explicitly empty value; the other leg keeps the
 shared config. These apply to timed tests and their untimed shape runs,
@@ -326,14 +327,25 @@ moves it by 8 %.
 measure one build: `ARCH=i686`, the default, the i686 build under the i686
 benchmark binary, the path World of Warcraft 1.12 and 3.3.5a take, whose x86
 translator runs our 32-bit DLLs, and `ARCH=arm64x` the ARM64X build under the
-x86_64 benchmark binary. Each leg of `bench-ab` gets a private clone of that
-Wine with a fresh prefix, as `test-e2e-arm64` does, and `ARCH=arm64x make
-bench-ab` needs a `BASE` whose Makefile has `windows-arm64x`: it stops with a
-message naming `BASE` otherwise. A `BASE` whose Makefile predates `WINE_SDK`
-as the one Wine is given the variables of its own layout as well, all naming
-`WINE_SDK`, so `make bench-ab BASE=<an older commit>` still compares like
-with like. `bench-ab` sets up isolated trees of its own and refuses
-`ISOLATED=1`.
+x86_64 benchmark binary. `bench-ab` gets a private clone of that Wine with
+a fresh prefix, as `test-e2e-arm64` does, and both legs run in it, so they
+share one prefix and one wineserver. The clone's own mtld3d tree holds no
+layer: each leg's build goes into a directory of its own under the tree's
+`layers`, laid out the way that tree holds it, and the runner gives each
+leg's processes its directory as `WINEDLLPATH`, which the loader searches
+after the clone's own directories. A process that misses it finds no
+`d3d9.dll`, and the runner fails a run whose legs loaded one image of a
+binary while their directories hold two different files of it, or the other
+way round. With a tree and prefix per leg, each leg had a wineserver of its
+own for the whole run, and A/A runs of one commit failed the gate in five of
+six runs on rows that kept one sign through every round and changed from run
+to run; with one tree and prefix three A/A runs passed (issue #1272).
+`ARCH=arm64x make bench-ab` needs a `BASE` whose Makefile has
+`windows-arm64x`: it stops with a message naming `BASE` otherwise. A `BASE`
+whose Makefile predates `WINE_SDK` as the one Wine is given the variables of
+its own layout as well, all naming `WINE_SDK`, so `make bench-ab BASE=<an
+older commit>` still compares like with like. `bench-ab` sets up an isolated
+tree of its own and refuses `ISOLATED=1`.
 
 On the arm64 Wine the benchmarks' clock is FEX's translation of `rdtsc`, a
 counter read that is not ordered after earlier stores (an `mfence` does not
@@ -468,7 +480,7 @@ measured. So a round of one leg takes about 33 s and the default five rounds
 of both legs about 5.5 minutes, the unmeasured round of both legs before
 them about another minute, the four shape runs under half a minute and the
 host emitter's rounds about 20 s. Before the first run the two legs build
-at the same time and their prefixes boot while the benchmark binary builds: about a minute and
+at the same time and the prefix boots while the benchmark binary builds: about a minute and
 a half with a new base worktree and a changed candidate, well under a minute
 when neither needs a build, longer when a change rebuilds the production
 layer in both legs. An A/A run of one commit against itself should take

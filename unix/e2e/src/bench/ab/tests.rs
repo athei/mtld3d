@@ -8,6 +8,7 @@ fn spec(stamp: &str) -> LegSpec {
         prefix: PathBuf::from("/prefix"),
         stamp: stamp.to_owned(),
         config: None,
+        dlls: None,
     }
 }
 
@@ -212,6 +213,7 @@ fn fake_wine(tag: &str, version: &str, server: &str) -> LegSpec {
         prefix: dir.join("prefix"),
         stamp: "v1".to_owned(),
         config: None,
+        dlls: None,
     }
 }
 
@@ -221,7 +223,18 @@ fn both_legs_have_to_run_one_wine() {
     let same = fake_wine("same", "wine-10.0", "server-a");
     assert_eq!(
         check_wine(&base, &same).unwrap(),
-        "wine-10.0, one wineserver"
+        "wine-10.0, a wineserver per prefix, the same binary"
+    );
+    let shared = LegSpec {
+        wine: base.wine.clone(),
+        prefix: base.prefix.clone(),
+        stamp: "v2".to_owned(),
+        config: None,
+        dlls: None,
+    };
+    assert_eq!(
+        check_wine(&base, &shared).unwrap(),
+        "wine-10.0, one Wine tree and one prefix, so one wineserver"
     );
 
     let other_version = fake_wine("version", "wine-9.0", "server-a");
@@ -402,6 +415,85 @@ fn the_timed_rounds_record_the_benchmarks_and_each_legs_images() {
     assert_eq!(fresh.images(&Leg::Base), None);
 }
 
+/// A layer directory in a temporary directory holding `files`, each a path and its contents.
+fn layer_dir(tag: &str, files: &[(&str, &str)]) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "mtld3d-bench-ab-layers-{}-{tag}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    for (file, contents) in files {
+        let path = dir.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
+    }
+    dir
+}
+
+#[test]
+fn the_layer_directories_are_compared_file_by_file() {
+    const I686: &str = "i386-windows/d3d9.dll";
+    let base = layer_dir("base", &[(I686, "pe-a"), (LAYER_UNIX, "so-a")]);
+    let alike = layer_dir("alike", &[(I686, "pe-a"), (LAYER_UNIX, "so-a")]);
+    let other_pe = layer_dir("other-pe", &[(I686, "pe-b"), (LAYER_UNIX, "so-a")]);
+    let other_so = layer_dir("other-so", &[(I686, "pe-a"), (LAYER_UNIX, "so-b")]);
+    let arm64x = layer_dir(
+        "arm64x",
+        &[
+            (I686, "pe-a"),
+            ("aarch64-windows/d3d9.dll", "pe-x"),
+            (LAYER_UNIX, "so-a"),
+        ],
+    );
+    let no_unix = layer_dir("no-unix", &[(I686, "pe-a")]);
+    let no_layer = layer_dir("no-layer", &[(LAYER_UNIX, "so-a")]);
+
+    let same = |layer, unix| SameFiles { layer, unix };
+    assert_eq!(same_layer_files(&base, &alike), Ok(same(true, true)));
+    assert_eq!(same_layer_files(&base, &other_pe), Ok(same(false, true)));
+    assert_eq!(same_layer_files(&base, &other_so), Ok(same(true, false)));
+    // A `d3d9.dll` only one directory holds makes the layers differ.
+    assert_eq!(same_layer_files(&base, &arm64x), Ok(same(false, true)));
+    let reason = same_layer_files(&base, &no_unix).unwrap_err();
+    assert!(
+        reason.contains("holds no aarch64-unix/mtld3d.so"),
+        "{reason}"
+    );
+    let reason = same_layer_files(&no_layer, &base).unwrap_err();
+    assert!(reason.contains("holds no layer"), "{reason}");
+
+    for dir in [base, alike, other_pe, other_so, arm64x, no_unix, no_layer] {
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
+fn each_leg_has_to_load_the_layer_its_directory_holds() {
+    let two = SameFiles {
+        layer: false,
+        unix: false,
+    };
+    let one = SameFiles {
+        layer: true,
+        unix: true,
+    };
+    assert!(check_routing(&two, &images("B", "U1"), &images("C", "U2")).is_ok());
+    assert!(check_routing(&one, &images("B", "U"), &images("B", "U")).is_ok());
+
+    // Two different builds, one image: a leg loaded the other's layer.
+    let reason = check_routing(&two, &images("B", "U1"), &images("B", "U2")).unwrap_err();
+    assert!(
+        reason.contains("two different d3d9.dll, but the legs loaded one image (B / B)"),
+        "{reason}"
+    );
+    // One build, two images: a leg loaded a layer from outside its directory.
+    let reason = check_routing(&one, &images("B", "U"), &images("B", "V")).unwrap_err();
+    assert!(
+        reason.contains("one mtld3d.so, but the legs loaded two images (U / V)"),
+        "{reason}"
+    );
+}
+
 #[test]
 fn a_filter_selects_the_host_emitter_the_way_filters_select_test_paths() {
     assert!(names_host("host"));
@@ -531,6 +623,25 @@ fn benchmark_environment_fixture() {
             );
         }
     }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_leg_with_a_layer_directory_gives_it_to_its_processes_as_winedllpath() {
+    let dir = std::env::temp_dir().join(format!("mtld3d-bench-ab-dllpath-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("dllpath.sh");
+    fs::write(&script, "printf '%s: test\\n' \"${WINEDLLPATH-unset}\"\n").unwrap();
+    let inherited = std::env::var("WINEDLLPATH").unwrap_or_else(|_| "unset".to_owned());
+    let timeout = Duration::from_secs(5);
+    let mut leg = spec("v1");
+    leg.wine = PathBuf::from("/bin/sh");
+    leg.prefix = dir.join("prefix");
+    let mut launcher = leg_launcher(&leg, &script, Some(&dir), timeout, "info").unwrap();
+    assert_eq!(launcher.list().unwrap(), [inherited]);
+    leg.dlls = Some(PathBuf::from("/tree/layers/base"));
+    let mut launcher = leg_launcher(&leg, &script, Some(&dir), timeout, "info").unwrap();
+    assert_eq!(launcher.list().unwrap(), ["/tree/layers/base"]);
     fs::remove_dir_all(dir).unwrap();
 }
 

@@ -1493,8 +1493,9 @@ test-e2e-arm64x: install-windows-arm64x install-unix-arm64
 # install, since a prefix only holds the markers for the builtins that were
 # installed when it was made. So no two layouts see each other's DLLs, and none
 # writes into WINE_SDK itself. `test-e2e-arm64` takes
-# `.wine-isolated/leg-arm64`; the two legs of `bench-ab` each take the whole
-# `.wine-isolated` of their own checkout, which the run takes down first. The
+# `.wine-isolated/leg-arm64`; `bench-ab` takes the whole `.wine-isolated` of
+# this checkout for the one tree both its legs run in, which the run takes
+# down first. The
 # prefix is booted and configured by `configure-test-prefix` like every other
 # leg's; its persistent server is stopped when the leg ends, since the next
 # run makes a new tree anyway.
@@ -1798,29 +1799,34 @@ bench: install-windows-$(ARCH) install-unix-arm64
 # ARCH picks the build both legs measure, as for `make bench`: i686 (the
 # default) or arm64x. Both legs build PROD=1 PERF=1: BASE in a detached
 # worktree under the main checkout's `.codex/worktrees`, kept for the next run
-# and removed by `make clean-bench-ab`, and this checkout where it is. Each
-# then runs in a tree of its own, the `.wine-isolated` of its checkout, set up
-# the way `test-e2e-arm64` sets up its tree (LEG_TREE_SETUP): taken down,
-# cloned again from WINE_SDK on every run, given the leg's build by this
-# checkout's install steps, which a BASE older than them does not have, and a
-# prefix created afresh and configured by this checkout's
-# `configure-test-prefix`. So a Wine rebuilt since the last run, an older
-# BASE's install or prefix settings, or a test run in this checkout's prefix
-# cannot make the legs differ in more than the layer; the runner checks that
-# both run one Wine before it starts, and the report names it. The clones cost
-# about a second a tree; what costs is a prefix's first boot. The two legs
-# build at the same time, the base's output going to `build-base.log` in the
-# run's directory, and the two trees are set up at the same time while the
-# benchmark binary and the runner build, each tree's output going to
-# `configure-<leg>.log` there and shown when it fails. The persistent
-# wineservers of both prefixes are stopped when the run ends, however it
-# ends. The candidate's
-# benchmark binary drives both legs: it links `d3d9` by name and nothing of
-# the layer's, so the workload is the same on either side. Every run checks
+# and removed by `make clean-bench-ab`, and this checkout where it is. Both
+# then run in one tree, the `.wine-isolated` of this checkout, with one
+# prefix and so one wineserver (BENCH_TREE_SETUP): a wineserver per leg holds
+# an offset of its own through every round of a run, which failed A/A runs of
+# one commit (CONTRIBUTING.md, Benchmarks). The tree is set up the way
+# `test-e2e-arm64` sets up its own (LEG_TREE_SETUP): taken down, cloned again
+# from WINE_SDK on every run, with a prefix created afresh and configured by
+# this checkout's `configure-test-prefix`. Its own mtld3d subtree holds no
+# layer; each leg's build goes into a directory of its own under the tree's
+# `layers`, which the runner gives that leg's processes as WINEDLLPATH, and a
+# process without it finds no `d3d9.dll`. So a Wine rebuilt since the last
+# run, an older BASE's install or prefix settings, or a test run in this
+# checkout's prefix cannot make the legs differ in more than the layer; the
+# runner checks that both run one Wine before it starts, and the report names
+# it. The clone costs about a second; what costs is the prefix's first boot.
+# The two legs build at the same time, the base's output going to
+# `build-base.log` in the run's directory, and the tree is set up while the
+# benchmark binary and the runner build, its output going to `configure.log`
+# there and shown when it fails. The persistent wineserver of the prefix is
+# stopped when the run ends, however it ends. The candidate's benchmark
+# binary drives both legs: it links `d3d9` by name and nothing of the
+# layer's, so the workload is the same on either side. Every run checks
 # that the layer it loaded carries its leg's `git describe` stamp, computed
-# here the way `unix/shared/build.rs` stamps it. The two legs must also load
-# two different `d3d9.dll` images, except in a true A/A run (BASE is HEAD and
-# the tree is clean), where a deterministic build may give both the same one.
+# here the way `unix/shared/build.rs` stamps it, and that the two legs loaded
+# one image of a binary exactly when their directories hold one file of it.
+# The two legs must also load two different `d3d9.dll` images, except in a
+# true A/A run (BASE is HEAD and the tree is clean), where a deterministic
+# build may give both the same one.
 #
 # The runs, their layer logs and the report go to a directory of their own,
 # `<base>-vs-<candidate>-<time>` under LOG_DIR (default
@@ -1887,7 +1893,7 @@ BENCH_LEG_MAKE = PROD=1 PERF=1 WINE_SDK='$(WINE_SDK)'
 BENCH_BASE_MAKE = $(BENCH_LEG_MAKE)$(if $(BENCH_BASE_ONE_WINE),, $(BENCH_OLD_LAYOUT))
 # `make` for the sub-makes that run beside each other in one bench-ab recipe
 # line. A line that names `$(MAKE)` itself runs even under `make -n`, and these
-# lines also build the benchmark binary and boot the prefixes, which a dry run
+# lines also build the benchmark binary and boot the prefix, which a dry run
 # must only print.
 BENCH_SUBMAKE = $(MAKE)
 # What each leg's sub-make builds: the i686 build, which LEG_INSTALL always
@@ -1897,17 +1903,43 @@ BENCH_LEG_BUILD = windows-i686 $(if $(filter arm64x,$(ARCH)),windows-arm64x) uni
 # Says, in a recipe's shell, that the step $(2) failed when the status $(1) is
 # not zero, and shows the end of its log $(3) in the run's directory.
 bench_leg_failed = [ $(1) -eq 0 ] || { echo "make bench-ab: the $(2) failed; the end of $(BENCH_AB_OUT)/$(3):" >&2; tail -n 40 '$(BENCH_AB_OUT)/$(3)' >&2; }
-# $(1) = the checkout whose build a bench leg runs, $(2) = the tree the leg
-# runs in, holding `sdk` and `prefix`: the checkout's `.wine-isolated`, which
-# the run takes down first. Sets up the tree from that checkout's production
-# outputs.
-bench_tree_setup = $(call LEG_TREE_SETUP,$(2),$(call LEG_INSTALL,$(2)/sdk,$(1)/windows/target/$(PE_i386)/production,$(if $(filter arm64x,$(ARCH)),$(1)/windows/target/arm64x/production),$(1)/unix/target/$(UNIX_TARGET_arm64)/production))
-# Stops the persistent wineservers of both legs' prefixes, whatever state
-# the run left them in; a leg that has no server is left as it is.
+# The layer directory of the leg $(1), `base` or `cand`, in the one tree.
+bench_layers = $(ISOLATED_ROOT)/layers/$(1)
+# $(1) = a Wine root. Takes the layer out of its mtld3d tree and leaves the
+# markers in the default directories, so a process finds the layer only in
+# the directory its WINEDLLPATH names, and none without one.
+define BENCH_TREE_STRIP
+tree="$(call MTLD3D_TREE,$(1))" ; \
+for arch in i386-windows aarch64-windows; do \
+	rm -f "$$tree/$$arch/d3d9.dll" "$$tree/$$arch/mtld3d.dll" "$$tree/$$arch/d3d9.pdb" "$$tree/$$arch/mtld3d.pdb" ; \
+done ; \
+rm -rf "$$tree/$(UNIX_WINEDIR_arm64)/mtld3d.so" "$$tree/$(UNIX_WINEDIR_arm64)/mtld3d.so.dSYM"
+endef
+# $(1) = a leg's layer directory, $(2) = the checkout whose production outputs
+# go into it. Lays the build out the way the Wine's mtld3d tree holds it: the
+# i686 pair in `i386-windows`, the ARM64X pair in `aarch64-windows` when ARCH
+# names it, each `d3d9.dll` with Wine's builtin signature as PE_PAIR_INSTALL
+# gives it, and the `mtld3d.so` in `aarch64-unix`.
+define BENCH_LAYER_DIR
+mkdir -p '$(1)/i386-windows' '$(1)/$(UNIX_WINEDIR_arm64)' || exit ; \
+cp -c $(foreach f,d3d9.dll d3d9.pdb mtld3d.dll mtld3d.pdb,'$(2)/windows/target/$(PE_i386)/production/$(f)') '$(1)/i386-windows/' || exit ; \
+$(WINEBUILD) --builtin '$(1)/i386-windows/d3d9.dll' || exit ; \
+$(if $(filter arm64x,$(ARCH)),mkdir -p '$(1)/aarch64-windows' || exit ; \
+	cp -c $(foreach f,d3d9.dll d3d9.pdb mtld3d.dll mtld3d.pdb,'$(2)/windows/target/arm64x/production/$(f)') '$(1)/aarch64-windows/' || exit ; \
+	$(WINEBUILD) --builtin '$(1)/aarch64-windows/d3d9.dll' || exit ;) \
+cp -c '$(2)/unix/target/$(UNIX_TARGET_arm64)/production/mtld3d.so' '$(1)/$(UNIX_WINEDIR_arm64)/' || exit
+endef
+# Sets up the one tree both legs run in, this checkout's `.wine-isolated`,
+# which the run takes down first (LEG_TREE_SETUP). The candidate's build is
+# installed into the clone for the markers the prefix takes, then taken out
+# of its mtld3d tree again, and each leg's build is laid out in its layer
+# directory.
+BENCH_TREE_SETUP = $(call LEG_TREE_SETUP,$(ISOLATED_ROOT),$(call LEG_INSTALL,$(ISOLATED_ROOT)/sdk,$(CURDIR)/windows/target/$(PE_i386)/production,$(if $(filter arm64x,$(ARCH)),$(CURDIR)/windows/target/arm64x/production),$(CURDIR)/unix/target/$(UNIX_TARGET_arm64)/production) ; $(call BENCH_TREE_STRIP,$(ISOLATED_ROOT)/sdk) ; $(call BENCH_LAYER_DIR,$(call bench_layers,base),$(BENCH_BASE_DIR)) ; $(call BENCH_LAYER_DIR,$(call bench_layers,cand),$(CURDIR)))
+# Stops the persistent wineserver of the run's prefix, whatever state the run
+# left it in; a tree that has no server is left as it is.
 define BENCH_STOP_SERVERS
-stop_servers() { for leg in '$(BENCH_BASE_ISO)' '$(ISOLATED_ROOT)'; do \
-	[ -x "$$leg/sdk/bin/wineserver" ] && WINEPREFIX="$$leg/prefix" "$$leg/sdk/bin/wineserver" -k >/dev/null 2>&1 ; \
-	done ; true ; }
+stop_servers() { [ -x '$(ISOLATED_ROOT)/sdk/bin/wineserver' ] && \
+	WINEPREFIX='$(ISOLATED_ROOT)/prefix' '$(ISOLATED_ROOT)/sdk/bin/wineserver' -k >/dev/null 2>&1 ; true ; }
 endef
 ifneq ($(filter bench-ab,$(MAKECMDGOALS)),)
 ifeq ($(strip $(BENCH_SET)),)
@@ -1926,6 +1958,8 @@ BENCH_CAND_SHORT := $(shell git rev-parse --short=12 HEAD)$(if $(BENCH_DIRTY),-d
 # A true A/A run: BASE is this checkout's commit and nothing in the tree differs.
 BENCH_SAME_IMAGE := $(if $(filter $(BENCH_BASE_SHA),$(shell git rev-parse HEAD)),$(if $(BENCH_DIRTY),,--allow-same-image))
 BENCH_BASE_DIR := $(BENCH_CHECKOUT)/.codex/worktrees/bench-base-$(BENCH_BASE_SHORT)
+# The tree a run of the earlier layout, a Wine tree per leg, left in the base
+# worktree; each run takes it down.
 BENCH_BASE_ISO := $(BENCH_BASE_DIR)/.wine-isolated
 # The stamp `unix/shared/build.rs` compiles in: `git describe --tags --always`
 # of the commit, never `--dirty`, so a candidate with uncommitted changes
@@ -1966,23 +2000,21 @@ bench-ab:
 		$(call bench_leg_failed,$$base,base leg's build,build-base.log); \
 		[ $$base -eq 0 ] && [ $$cand -eq 0 ] || exit 2; \
 		echo "make bench-ab: base leg built; its output is in $(BENCH_AB_OUT)/build-base.log"
-	( $(call bench_tree_setup,$(BENCH_BASE_DIR),$(BENCH_BASE_ISO)) ) > '$(BENCH_AB_OUT)/configure-base.log' 2>&1 & base=$$!; \
-		( $(call bench_tree_setup,$(CURDIR),$(ISOLATED_ROOT)) ) > '$(BENCH_AB_OUT)/configure-cand.log' 2>&1 & cand=$$!; \
+	( $(BENCH_TREE_SETUP) ) > '$(BENCH_AB_OUT)/configure.log' 2>&1 & tree=$$!; \
 		( $(BENCH_SUITE_ASSIGN) && cd $(E2E_RUNNER_DIR) && $(E2E_RUNNER_BUILD) ); built=$$?; \
-		wait $$base; base=$$?; wait $$cand; cand=$$?; \
-		$(call bench_leg_failed,$$base,base tree's setup,configure-base.log); \
-		$(call bench_leg_failed,$$cand,candidate tree's setup,configure-cand.log); \
-		[ $$base -eq 0 ] && [ $$cand -eq 0 ] && [ $$built -eq 0 ] || { $(BENCH_STOP_SERVERS); stop_servers; exit 2; }
+		wait $$tree; tree=$$?; \
+		$(call bench_leg_failed,$$tree,Wine tree's setup,configure.log); \
+		[ $$tree -eq 0 ] && [ $$built -eq 0 ] || { $(BENCH_STOP_SERVERS); stop_servers; exit 2; }
 	$(if $(BENCH_CORPUS),$(call bench_stage_corpus,$(BENCH_AB_OUT)))
 	$(BENCH_STOP_SERVERS); trap stop_servers EXIT; \
 	$(BENCH_SUITE_ASSIGN); \
 	$(BENCH_SUITE_COPY) && cd $(E2E_RUNNER_DIR) && unset MTL_CAPTURE_ENABLED && WINEDEBUG= MTL_DEBUG_LAYER=0 MTL_HUD_ENABLED=0 \
 		$(E2E_RUNNER) bench-ab --out '$(BENCH_AB_OUT)' --runs $(RUNS) --timeout $(BENCH_TIMEOUT) \
 		--wait-idle $(BENCH_WAIT_IDLE) \
-		--base-wine '$(BENCH_BASE_ISO)/sdk/bin/wine' \
-		--base-prefix '$(BENCH_BASE_ISO)/prefix' --base-stamp '$(BENCH_BASE_STAMP)' \
-		--cand-wine '$(ISOLATED_ROOT)/sdk/bin/wine' \
-		--cand-prefix '$(ISOLATED_ROOT)/prefix' --cand-stamp '$(BENCH_CAND_STAMP)' \
+		--base-wine '$(ISOLATED_ROOT)/sdk/bin/wine' --base-prefix '$(ISOLATED_ROOT)/prefix' \
+		--base-dlls '$(call bench_layers,base)' --base-stamp '$(BENCH_BASE_STAMP)' \
+		--cand-wine '$(ISOLATED_ROOT)/sdk/bin/wine' --cand-prefix '$(ISOLATED_ROOT)/prefix' \
+		--cand-dlls '$(call bench_layers,cand)' --cand-stamp '$(BENCH_CAND_STAMP)' \
 		--config '$(BENCH_CONF_AB)' $(BENCH_FILTERS) \
 		$(BENCH_HOST_FLAGS) $(if $(BENCH_CORPUS),--corpus-dir '$(BENCH_AB_OUT)/corpus') \
 		$(if $(ACCEPT),--accept '$(ACCEPT)') $(BENCH_SAME_IMAGE) --report '$(BENCH_AB_OUT)/report.txt' -- $$suite

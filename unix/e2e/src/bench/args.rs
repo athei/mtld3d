@@ -95,6 +95,8 @@ pub fn parse_compare(mut args: impl Iterator<Item = String>) -> Result<CompareCo
 /// benchmark), `--config <MTLD3D_CONFIG>`, `--timeout <secs>` (default 300),
 /// `--base-config <MTLD3D_CONFIG>` and `--cand-config <MTLD3D_CONFIG>` replace
 /// the shared `--config` for the named leg, including an empty value.
+/// `--base-dlls <dir>` and `--cand-dlls <dir>`, given together, name each
+/// leg's layer directory, which its processes get as `WINEDLLPATH`.
 /// `--accept a,b`, `--report <file>` and `--allow-same-image` (the legs are
 /// one commit from a clean tree) as for `bench-compare`. `--base-host <exe>`
 /// and `--cand-host <exe>`, given together, add the host emitter benchmark,
@@ -136,10 +138,12 @@ pub fn parse_ab(mut args: impl Iterator<Item = String>) -> Result<AbConfig, Stri
             "--base-prefix" => base.prefix = Some(PathBuf::from(value(&mut args, &arg)?)),
             "--base-stamp" => base.stamp = Some(value(&mut args, &arg)?),
             "--base-config" => base.config = Some(value(&mut args, &arg)?),
+            "--base-dlls" => base.dlls = Some(PathBuf::from(value(&mut args, &arg)?)),
             "--cand-wine" => cand.wine = Some(PathBuf::from(value(&mut args, &arg)?)),
             "--cand-prefix" => cand.prefix = Some(PathBuf::from(value(&mut args, &arg)?)),
             "--cand-stamp" => cand.stamp = Some(value(&mut args, &arg)?),
             "--cand-config" => cand.config = Some(value(&mut args, &arg)?),
+            "--cand-dlls" => cand.dlls = Some(PathBuf::from(value(&mut args, &arg)?)),
             "--out" => out = Some(PathBuf::from(value(&mut args, &arg)?)),
             "--runs" => {
                 runs = count(&value(&mut args, &arg)?, &arg)?;
@@ -178,6 +182,13 @@ pub fn parse_ab(mut args: impl Iterator<Item = String>) -> Result<AbConfig, Stri
     let out = out.ok_or_else(|| "missing --out <A/B directory>".to_owned())?;
     if exes.is_empty() {
         return Err("no test binary given after --".to_owned());
+    }
+    if base.dlls.is_some() != cand.dlls.is_some() {
+        return Err(
+            "--base-dlls and --cand-dlls go together: a leg without one loads the layer the \
+             Wine tree holds"
+                .to_owned(),
+        );
     }
     let host = match (base_host, cand_host) {
         (Some(base), Some(cand)) => Some(HostBench {
@@ -219,6 +230,7 @@ struct PartialLeg {
     prefix: Option<PathBuf>,
     stamp: Option<String>,
     config: Option<String>,
+    dlls: Option<PathBuf>,
 }
 
 impl PartialLeg {
@@ -230,6 +242,7 @@ impl PartialLeg {
             prefix: self.prefix.ok_or_else(|| missing("prefix <dir>"))?,
             stamp: self.stamp.ok_or_else(|| missing("stamp <layer stamp>"))?,
             config: self.config,
+            dlls: self.dlls,
         })
     }
 }

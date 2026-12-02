@@ -434,6 +434,22 @@ class LegTests(FakeWineTestCase):
         for word in ("WINE_ARM64=", "WINE_X86_64=", "WINE_SDK_ARM64X=", "EC=1"):
             self.assertNotIn(word, base)
 
+    def test_both_bench_ab_legs_run_in_one_tree_each_with_its_own_layer(self):
+        # One Wine tree and one prefix, so one wineserver; each leg's build in a
+        # directory of its own, which the runner gives its processes as WINEDLLPATH.
+        output = self.dry_run(self.arm64, "BASE=HEAD", "bench-ab")
+        tree = self.work / ".wine-isolated"
+        for leg in ("base", "cand"):
+            self.assertIn(f"--{leg}-wine '{tree}/sdk/bin/wine'", output)
+            self.assertIn(f"--{leg}-prefix '{tree}/prefix'", output)
+            self.assertIn(f"--{leg}-dlls '{tree}/layers/{leg}'", output)
+            self.assertIn(f"mkdir -p '{tree}/layers/{leg}/i386-windows'", output)
+        # The clone's own mtld3d tree loses the layer after the install that
+        # stamped the markers, so a process without its directory finds none.
+        self.assertLess(output.index("--builtin"), output.index('rm -f "$tree/$arch/d3d9.dll"'))
+        self.assertLess(output.index('rm -f "$tree/$arch/d3d9.dll"'), output.index("configure.log"))
+        self.assertNotIn("configure-base.log", output)
+
     def test_an_isolated_clone_of_another_wine_is_refused(self):
         clone = self.work / ".wine-isolated/sdk"
         self.run_make("ISOLATED=1", "inspect")
