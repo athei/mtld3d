@@ -16,7 +16,6 @@ fn operation_tags_keep_the_existing_wire_numbers() {
         (11, EncoderOpcode::GenerateMipmapsOrdered),
         (12, EncoderOpcode::UnbindExtraColor),
         (13, EncoderOpcode::DestroyTexture),
-        (14, EncoderOpcode::ReadColorHandle),
         (15, EncoderOpcode::NoteColorRead),
         (16, EncoderOpcode::ResolveDepthSurface),
         (17, EncoderOpcode::StretchBlit),
@@ -62,7 +61,7 @@ fn operation_tags_keep_the_existing_wire_numbers() {
 #[test]
 fn every_unknown_operation_tag_is_rejected_before_construction() {
     for raw in u16::MIN..=u16::MAX {
-        let valid = (1..=50).contains(&raw) && !matches!(raw, 5 | 44);
+        let valid = (1..=50).contains(&raw) && !matches!(raw, 5 | 14 | 44);
         if valid {
             assert!(EncoderOpcode::try_from(raw).is_ok());
         } else {

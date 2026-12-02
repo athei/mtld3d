@@ -8218,34 +8218,75 @@ fn a_readback_into_system_memory_rides_the_frame() {
     );
 }
 
-/// A `GetRenderTargetData` into a `D3DPOOL_SYSTEMMEM` and a `D3DPOOL_SCRATCH` surface, each locked.
+/// One read back of the queued-copy workload: what it reads into, and how.
+enum QueuedRead {
+    /// `GetRenderTargetData` of the back buffer into an offscreen plain surface in this pool.
+    TargetIntoSurface(u32),
+    /// `GetRenderTargetData` of the back buffer into level 0 of a `D3DPOOL_SYSTEMMEM` texture.
+    TargetIntoTextureLevel,
+    /// `GetFrontBufferData` after a `Present`, into a `D3DPOOL_SYSTEMMEM` surface.
+    FrontIntoSurface,
+    /// `GetFrontBufferData` after a `Present`, into level 0 of a `D3DPOOL_SYSTEMMEM` texture.
+    FrontIntoTextureLevel,
+}
+
+/// Every read back into system memory, each locked.
 ///
-/// Each copy rides the frame: the submission the lock sends encodes it in its
-/// ordered blit stream (`site=queued-readback`), and no copy on a command
-/// buffer of its own (`site=readback-blit`) is made and waited for.
+/// `GetRenderTargetData` into a `D3DPOOL_SYSTEMMEM` and a `D3DPOOL_SCRATCH`
+/// surface and into a level of a `D3DPOOL_SYSTEMMEM` texture, and
+/// `GetFrontBufferData` into a surface and into a texture level. Each copy
+/// rides the frame: the submission the lock sends encodes it in its ordered
+/// blit stream (`site=queued-readback`), and no copy on a command buffer of its
+/// own (`site=readback-blit`) is made and waited for.
 fn queued_readback_workload() {
     let h = Harness::new();
     let bb = h.render_target(0);
-    for (n, (pool, colour)) in [(D3DPOOL_SYSTEMMEM, GREEN), (D3DPOOL_SCRATCH, BLUE)]
-        .into_iter()
-        .enumerate()
-    {
-        let copy = back_buffer_copy_in(&h, pool);
-        assert_eq!(h.clear_target(colour), 0, "clear, pool {pool}");
-        assert_eq!(
-            h.get_render_target_data_hr(&bb, &copy),
-            0,
-            "GetRenderTargetData, pool {pool}"
-        );
+    let (hr, desc) = bb.desc();
+    assert_eq!(hr, 0, "backbuffer GetDesc");
+    let reads = [
+        (QueuedRead::TargetIntoSurface(D3DPOOL_SYSTEMMEM), GREEN),
+        (QueuedRead::TargetIntoSurface(D3DPOOL_SCRATCH), BLUE),
+        (QueuedRead::TargetIntoTextureLevel, MAGENTA),
+        (QueuedRead::FrontIntoSurface, WHITE),
+        (QueuedRead::FrontIntoTextureLevel, RED),
+    ];
+    for (n, (read, colour)) in reads.into_iter().enumerate() {
+        assert_eq!(h.clear_target(colour), 0, "clear, read {n}");
+        let texture;
+        let copy = match read {
+            QueuedRead::TargetIntoSurface(pool) => back_buffer_copy_in(&h, pool),
+            QueuedRead::FrontIntoSurface => back_buffer_sysmem(&h),
+            QueuedRead::TargetIntoTextureLevel | QueuedRead::FrontIntoTextureLevel => {
+                texture = h.create_texture(
+                    desc.width,
+                    desc.height,
+                    1,
+                    0,
+                    desc.format,
+                    D3DPOOL_SYSTEMMEM,
+                );
+                texture.surface_level(0)
+            }
+        };
+        let hr = match read {
+            QueuedRead::TargetIntoSurface(_) | QueuedRead::TargetIntoTextureLevel => {
+                h.get_render_target_data_hr(&bb, &copy)
+            }
+            QueuedRead::FrontIntoSurface | QueuedRead::FrontIntoTextureLevel => {
+                assert_eq!(h.present(), 0, "present, read {n}");
+                h.get_front_buffer_data_hr(&copy)
+            }
+        };
+        assert_eq!(hr, 0, "the read back, read {n}");
         assert_eq!(
             sysmem_pixel(&copy, 8, 8) & 0x00FF_FFFF,
             colour & 0x00FF_FFFF,
-            "the lock reads the copy, pool {pool}"
+            "the lock reads the copy, read {n}"
         );
         assert_eq!(
             await_logged_lines("site=queued-readback", n + 1).len(),
             n + 1,
-            "the copy is encoded in the frame, pool {pool}"
+            "the copy is encoded in the frame, read {n}"
         );
     }
     assert_eq!(
@@ -8466,5 +8507,259 @@ fn a_readback_destination_of_another_device_is_refused() {
         h.get_render_target_data_hr(&bb, &foreign),
         D3DERR_INVALIDCALL,
         "a surface of another device"
+    );
+}
+
+/// A one-level `D3DPOOL_SYSTEMMEM` texture the size and format of `h`'s back buffer.
+fn back_buffer_sysmem_texture(h: &Harness) -> Texture<'_> {
+    let (hr, desc) = h.render_target(0).desc();
+    assert_eq!(hr, 0, "backbuffer GetDesc");
+    h.create_texture(
+        desc.width,
+        desc.height,
+        1,
+        0,
+        desc.format,
+        D3DPOOL_SYSTEMMEM,
+    )
+}
+
+/// The pixel at `(x, y)` of level 0 of a 32-bit texture, locked through the texture.
+fn texture_pixel(texture: &Texture<'_>, x: u32, y: u32) -> u32 {
+    let locked = texture.lock_rect(0, D3DLOCK_READONLY);
+    let pitch_px = locked.pitch().cast_unsigned() / 4;
+    let idx = (y * pitch_px + x) as usize;
+    locked.as_u32(idx + 1)[idx]
+}
+
+#[test]
+fn alternating_readbacks_into_texture_levels_each_lock_the_frame_read_back_into_them() {
+    // The texture-level form of the alternating surfaces above: frame n is
+    // copied into a level of one of two system-memory textures while the
+    // other, which frame n - 1 was copied into, is locked through
+    // `IDirect3DTexture9::LockRect`.
+    const FRAMES: [u32; 6] = [RED, GREEN, BLUE, MAGENTA, WHITE, BLACK];
+    let h = Harness::new();
+    let bb = h.render_target(0);
+    let textures = [0, 1].map(|_| back_buffer_sysmem_texture(&h));
+    for (n, colour) in FRAMES.iter().enumerate() {
+        assert_eq!(h.clear_target(*colour), 0, "clear frame {n}");
+        assert_eq!(
+            h.get_render_target_data_hr(&bb, &textures[n % 2].surface_level(0)),
+            0,
+            "GetRenderTargetData frame {n}"
+        );
+        if n > 0 {
+            assert_eq!(
+                texture_pixel(&textures[(n - 1) % 2], 8, 8) & 0x00FF_FFFF,
+                FRAMES[n - 1] & 0x00FF_FFFF,
+                "frame {n} locks frame {}'s copy",
+                n - 1
+            );
+        }
+        assert_eq!(h.present(), 0, "present frame {n}");
+    }
+}
+
+#[test]
+fn a_second_readback_into_a_texture_level_wins_over_the_first() {
+    let h = Harness::new();
+    let bb = h.render_target(0);
+    let texture = back_buffer_sysmem_texture(&h);
+    let level = texture.surface_level(0);
+    assert_eq!(h.clear_target(RED), 0, "clear red");
+    assert_eq!(
+        h.get_render_target_data_hr(&bb, &level),
+        0,
+        "first readback"
+    );
+    assert_eq!(h.clear_target(BLUE), 0, "clear blue");
+    assert_eq!(
+        h.get_render_target_data_hr(&bb, &level),
+        0,
+        "second readback"
+    );
+    assert_eq!(
+        sysmem_pixel(&level, 8, 8) & 0x00FF_FFFF,
+        BLUE & 0x00FF_FFFF,
+        "the level surface's lock reads the later copy"
+    );
+}
+
+#[test]
+fn a_cube_face_lock_reads_the_copy_queued_into_that_face() {
+    // Each face of a system-memory cube holds its own copy, and the cube's
+    // `LockRect` of one face settles that face's.
+    const EDGE: u32 = 64;
+    let h = Harness::new();
+    let rt = h.create_texture(
+        EDGE,
+        EDGE,
+        1,
+        D3DUSAGE_RENDERTARGET,
+        D3DFMT_A8R8G8B8,
+        D3DPOOL_DEFAULT,
+    );
+    let source = rt.surface_level(0);
+    let cube = h.create_cube_texture_owned(EDGE, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM);
+    for (face, colour) in [(2, GREEN), (4, MAGENTA)] {
+        assert_eq!(
+            h.color_fill_hr(&source, colour),
+            D3D_OK,
+            "fill for face {face}"
+        );
+        assert_eq!(
+            h.get_render_target_data_hr(&source, &cube.surface(face, 0)),
+            D3D_OK,
+            "GetRenderTargetData into face {face}"
+        );
+    }
+    for (face, colour) in [(2, GREEN), (4, MAGENTA)] {
+        let locked = cube.lock_rect(face, 0, D3DLOCK_READONLY);
+        assert_eq!(locked.as_u32(1)[0], colour, "face {face} reads its copy");
+    }
+}
+
+#[test]
+fn a_device_context_on_a_texture_level_reads_the_queued_copy() {
+    let h = Harness::new();
+    let bb = h.render_target(0);
+    let texture = back_buffer_sysmem_texture(&h);
+    let level = texture.surface_level(0);
+    assert_eq!(h.clear_target(GREEN), 0, "clear green");
+    assert_eq!(
+        h.get_render_target_data_hr(&bb, &level),
+        0,
+        "GetRenderTargetData"
+    );
+    let dc = level.dc();
+    assert_eq!(
+        dc.get_pixel(8, 8),
+        GREEN & 0x00FF_FFFF,
+        "GetDC shows the copy"
+    );
+    assert_eq!(dc.release(), 0, "ReleaseDC");
+}
+
+#[test]
+fn an_update_surface_from_a_texture_level_carries_the_queued_copy() {
+    let h = Harness::new();
+    let bb = h.render_target(0);
+    let (hr, desc) = bb.desc();
+    assert_eq!(hr, 0, "backbuffer GetDesc");
+    let texture = back_buffer_sysmem_texture(&h);
+    let level = texture.surface_level(0);
+    let device_copy =
+        h.create_offscreen_plain_surface(desc.width, desc.height, desc.format, D3DPOOL_DEFAULT);
+    assert_eq!(h.clear_target(GREEN), 0, "clear green");
+    assert_eq!(
+        h.get_render_target_data_hr(&bb, &level),
+        0,
+        "GetRenderTargetData"
+    );
+    assert_eq!(
+        h.update_surface_hr(&level, &device_copy),
+        0,
+        "UpdateSurface from the level"
+    );
+    assert_eq!(h.clear_target(RED), 0, "clear red");
+    assert_eq!(
+        h.stretch_rect(&device_copy, &bb, D3DTEXF_NONE),
+        0,
+        "StretchRect it back"
+    );
+    assert_eq!(
+        h.read_pixel(8, 8) & 0x00FF_FFFF,
+        GREEN & 0x00FF_FFFF,
+        "the copy went through"
+    );
+}
+
+#[test]
+fn an_update_texture_source_carries_the_queued_copy() {
+    const EDGE: u32 = 64;
+    let h = Harness::new();
+    let render_texture =
+        |usage| h.create_texture(EDGE, EDGE, 1, usage, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT);
+    let rt = render_texture(D3DUSAGE_RENDERTARGET);
+    let source = rt.surface_level(0);
+    let sysmem = h.create_texture(EDGE, EDGE, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM);
+    let destination = render_texture(D3DUSAGE_RENDERTARGET);
+    assert_eq!(h.color_fill_hr(&source, GREEN), D3D_OK, "fill green");
+    assert_eq!(
+        h.get_render_target_data_hr(&source, &sysmem.surface_level(0)),
+        D3D_OK,
+        "GetRenderTargetData into the system-memory level"
+    );
+    assert_eq!(
+        h.update_texture_hr(&sysmem, &destination),
+        D3D_OK,
+        "UpdateTexture from it"
+    );
+    assert_eq!(
+        read_surface_pixel(&h, &destination.surface_level(0), 8, 8),
+        GREEN,
+        "the destination carries the copy"
+    );
+}
+
+#[test]
+fn releasing_a_texture_with_its_readback_queued_keeps_the_device_working() {
+    // The final release parks the level's staging in the page-box pool, which
+    // hands it to the next texture: the copy settles first. Eight releases in
+    // a row leave the device clearing and reading back as before, and each new
+    // texture reads its own copy.
+    let h = Harness::new();
+    let bb = h.render_target(0);
+    for n in 0..8 {
+        let texture = back_buffer_sysmem_texture(&h);
+        assert_eq!(h.clear_target(GREEN), 0, "clear {n}");
+        assert_eq!(
+            h.get_render_target_data_hr(&bb, &texture.surface_level(0)),
+            0,
+            "readback {n}"
+        );
+        drop(texture);
+    }
+    let texture = back_buffer_sysmem_texture(&h);
+    assert_eq!(h.clear_target(MAGENTA), 0, "clear after the releases");
+    assert_eq!(
+        h.get_render_target_data_hr(&bb, &texture.surface_level(0)),
+        0,
+        "a readback after the releases"
+    );
+    assert_eq!(
+        texture_pixel(&texture, 8, 8) & 0x00FF_FFFF,
+        MAGENTA & 0x00FF_FFFF,
+        "the last texture reads its own copy"
+    );
+}
+
+#[test]
+fn an_update_texture_of_another_device_is_refused() {
+    // Either endpoint: the call holds only its own device's lock, and the
+    // source's queued copy rides its own device's frames.
+    fn sysmem(harness: &Harness) -> Texture<'_> {
+        harness.create_texture(16, 16, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM)
+    }
+    fn default(harness: &Harness) -> Texture<'_> {
+        harness.create_texture(16, 16, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT)
+    }
+    let h = Harness::new();
+    let other = Harness::new();
+    assert_eq!(
+        h.update_texture_hr(&sysmem(&other), &default(&h)),
+        D3DERR_INVALIDCALL,
+        "a source of another device"
+    );
+    assert_eq!(
+        h.update_texture_hr(&sysmem(&h), &default(&other)),
+        D3DERR_INVALIDCALL,
+        "a destination of another device"
+    );
+    assert_eq!(
+        h.update_texture_hr(&sysmem(&h), &default(&h)),
+        D3D_OK,
+        "both of this device"
     );
 }

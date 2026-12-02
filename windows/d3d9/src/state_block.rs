@@ -465,6 +465,7 @@ impl RecordingStateBlock {
                     if let Some(slot) = crate::device::vertex_sampler_slot(*stage) {
                         dev.set_vertex_texture_slot(slot, tex.raw());
                     } else {
+                        crate::texture::settle_readbacks_for_bind(tex.raw(), dev);
                         dev.stage_bindings_mut()
                             .replace_texture(*stage as usize, tex.raw());
                     }
@@ -812,6 +813,7 @@ impl StateSnapshot {
         // are D3DSBT_ALL-only. A filtered block leaves them at their live values.
         if matches!(block_type, StateBlockType::All) {
             for (i, tex) in self.bound_textures.iter().enumerate() {
+                crate::texture::settle_readbacks_for_bind(tex.raw(), dev);
                 dev.stage_bindings_mut().replace_texture(i, tex.raw());
             }
             for (slot, tex) in self.bound_vertex_textures.iter().enumerate() {

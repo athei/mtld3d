@@ -43,7 +43,7 @@ use mtld3d_types::{
 use super::{
     D3D_OK, D3DERR_INVALIDCALL, E_NOINTERFACE,
     com_ref::{ComChild, ComUnknown},
-    device::{DeviceInner, SnapshotDirty},
+    device::{DeviceInner, QueuedReadback, SnapshotDirty},
     encoder::{TextureInfo, TextureUploadJob},
     null_out,
     private_data::PrivateDataStore,
@@ -478,6 +478,25 @@ pub struct TextureInner {
     /// Empty until the first getter hands a sub-resource out, so a texture a
     /// streaming engine only ever writes through `LockRect` pays nothing.
     subresources: Vec<u64>,
+    /// Read backs queued into subresources' staging that the GPU may still be writing.
+    ///
+    /// A `GetRenderTargetData` or `GetFrontBufferData` into a level of a
+    /// system-memory texture, at most one per subresource. Settled before
+    /// anything reads, writes, moves or frees that staging: a `LockRect` of
+    /// the level or face (the level surface's forwards to it), a device
+    /// context on it, a read back into it again, an `UpdateSurface` or
+    /// `UpdateTexture` reading it, an upload of the texture, a move to
+    /// another device and the final release, which parks the staging in the
+    /// page-box pool. Empty for every texture nothing was read back into.
+    queued_readbacks: Vec<LevelReadback>,
+}
+
+/// A read back queued into one subresource's staging.
+struct LevelReadback {
+    /// The cube face, `None` for the 2D mip chain.
+    face: Option<u32>,
+    level: usize,
+    copy: QueuedReadback,
 }
 
 /// Locks taken on default-pool textures created without `D3DUSAGE_DYNAMIC`.
@@ -842,6 +861,10 @@ impl TextureInner {
     /// The level's unzeroed bit goes with the pages: the placeholder is never
     /// exposed, and the re-creation decides what its fresh pages start as.
     fn drop_staging(&mut self, level: usize) {
+        debug_assert!(
+            !self.has_queued_readback(None, level),
+            "a queued readback settles before its staging goes"
+        );
         let released = core::mem::replace(&mut self.staging[level], dropped_staging_placeholder());
         retire_staging(self.device_inner, released);
         self.dropped_staging |= 1u32 << level;
@@ -854,6 +877,10 @@ impl TextureInner {
     /// A level whose upload is still in flight stays with that upload's
     /// lease and is parked, if at all, when the lease retires.
     fn retire_all_staging(&mut self) {
+        debug_assert!(
+            self.queued_readbacks.is_empty(),
+            "queued readbacks settle before the staging is parked"
+        );
         let device_inner = self.device_inner;
         for backing in self.staging.drain(..) {
             retire_staging(device_inner, backing);
@@ -2510,8 +2537,13 @@ impl TextureInner {
     /// whose backing was released still receives the copy. Staging an upload
     /// still reads is renamed first, keeping its bytes: the call can still be
     /// rejected, or its copy fail, after this returns. `None` when the
-    /// subresource does not exist.
+    /// subresource does not exist. The caller has settled a read back queued
+    /// into the subresource ([`Self::settle_readback`]).
     pub fn readback_staging(&mut self, face: Option<u32>, level: usize) -> Option<(u64, u64, u32)> {
+        debug_assert!(
+            !self.has_queued_readback(face, level),
+            "the caller settles a queued readback first"
+        );
         let bytes_per_row = *self.mip_bytes_per_row.get(level)?;
         if let Some(face) = face {
             let index = self.cube_subresource_index(face, level)?;
@@ -2675,6 +2707,10 @@ impl TextureInner {
     /// `PreserveKind::Cpu`, and the old pages stay with whichever uploads
     /// still read them.
     fn rename_cube_staging(&mut self, face: u32, level: usize, preserve: PreserveKind) -> *mut u8 {
+        debug_assert!(
+            !self.has_queued_readback(Some(face), level),
+            "a queued readback settles before its staging moves"
+        );
         let index = self
             .cube_subresource_index(face, level)
             .expect("validated cube subresource");
@@ -2812,29 +2848,6 @@ impl TextureInner {
                 "texture staging: an unexposed level is shared → left as allocated");
         }
         page
-    }
-
-    /// Record that a read back from the GPU wrote every row of `(face, level)`'s staging.
-    ///
-    /// The read back writes each row's pixels and not the padding up to the
-    /// level's pitch, so a subresource that had not been exposed yet gets
-    /// only that padding zeroed rather than the whole level.
-    fn readback_overwrote(&mut self, face: u32, level: usize) {
-        let bit = self.observed_bit(face, level);
-        if self.unzeroed_staging & bit == 0 {
-            return;
-        }
-        self.unzeroed_staging &= !bit;
-        let row_bytes =
-            (self.mip_width(level) as usize).saturating_mul(self.bytes_per_pixel as usize);
-        let pitch = self.mip_bytes_per_row(level) as usize;
-        let rows = self.mip_height(level) as usize;
-        if row_bytes == 0 || pitch <= row_bytes {
-            return;
-        }
-        if let Some(page) = self.unexposed_staging_page(face, level) {
-            page.zero_row_padding(rows, row_bytes, pitch);
-        }
     }
 
     /// [`Self::expose_staging`] for every subresource, ahead of a copy that may read any of them.
@@ -3222,6 +3235,10 @@ impl TextureInner {
 
     /// Rename one mip's staging while earlier uploads retain the old allocation.
     fn rename_staging(&mut self, level: usize, preserve: PreserveKind) -> *mut u8 {
+        debug_assert!(
+            !self.has_queued_readback(None, level),
+            "a queued readback settles before its staging moves"
+        );
         mtld3d_shared::log_once_trace_by!(
             target: TEX_TRACE_TARGET,
             key: (self.texture_id.raw() << 8)
@@ -3459,21 +3476,109 @@ impl TextureInner {
         }
     }
 
-    /// Record that a read-back rewrote one subresource's staging.
+    /// Hold `copy`, a read back queued into one subresource's staging, until it is settled.
     ///
-    /// `face` selects a cube subresource, `None` the 2D mip chain. The bytes
-    /// changed CPU-side and nothing else observed the write, so both consumers
-    /// of a level's contents are re-armed: a later `UpdateTexture` from this
-    /// texture copies the level again, and a bind for sampling uploads it.
-    pub fn mark_readback_written(&mut self, face: Option<u32>, level: usize) {
-        // The read back wrote every row of the subresource.
-        self.readback_overwrote(face.unwrap_or(0), level);
+    /// `face` selects a cube subresource, `None` the 2D mip chain; the
+    /// staging is the one [`Self::readback_staging`] named. A subresource
+    /// nothing has written yet is zeroed here, before the frame that carries
+    /// the copy is submitted: the copy can still fail, and a lock after a
+    /// failed copy then reads zeros. Both consumers of the level's contents
+    /// are re-armed: a later `UpdateTexture` from this texture copies the
+    /// level again, and a bind for sampling uploads it, each settling the
+    /// copy first.
+    pub fn queue_readback(&mut self, face: Option<u32>, level: usize, copy: QueuedReadback) {
+        debug_assert!(
+            !self.has_queued_readback(face, level),
+            "the caller settles a queued readback first"
+        );
+        self.expose_staging(face.unwrap_or(0), level);
         if let Some(face) = face {
             self.mark_cube_surface_dirty(face, level);
+        } else {
+            self.mark_update_dirty(level, None);
+            self.mark_mip_dirty(level);
+        }
+        self.queued_readbacks
+            .push(LevelReadback { face, level, copy });
+    }
+
+    /// Settle the read back queued into `(face, level)`'s staging, if one is.
+    ///
+    /// On the texture's own device, whose lock the caller holds, with no
+    /// borrow of that device ([`QueuedReadback::settle`]).
+    pub fn settle_readback(&mut self, face: Option<u32>, level: usize) {
+        if !self.has_queued_readback(face, level) {
             return;
         }
-        self.mark_update_dirty(level, None);
-        self.mark_mip_dirty(level);
+        if self.device_inner == 0 {
+            // A detached texture's device waited for the GPU at its teardown.
+            self.queued_readbacks.clear();
+            return;
+        }
+        self.settle_readback_on(face, level, DeviceInner::from_ptr(self.device_inner));
+    }
+
+    /// [`Self::settle_readback`] on `dev`, the texture's device, for a caller that borrows it.
+    pub fn settle_readback_on(&mut self, face: Option<u32>, level: usize, dev: &mut DeviceInner) {
+        let Some(index) = self
+            .queued_readbacks
+            .iter()
+            .position(|queued| queued.face == face && queued.level == level)
+        else {
+            return;
+        };
+        let queued = self.queued_readbacks.swap_remove(index);
+        self.settle_one(queued, dev);
+    }
+
+    /// [`Self::settle_readback`] for every subresource, on the texture's own device.
+    pub fn settle_all_readbacks(&mut self) {
+        if self.queued_readbacks.is_empty() {
+            return;
+        }
+        if self.device_inner == 0 {
+            // A detached texture's device waited for the GPU at its teardown.
+            self.queued_readbacks.clear();
+            return;
+        }
+        self.settle_all_readbacks_on(DeviceInner::from_ptr(self.device_inner));
+    }
+
+    /// Settle every queued read back on `dev`, the device whose frames carry them.
+    ///
+    /// For a caller that already borrows that device.
+    pub fn settle_all_readbacks_on(&mut self, dev: &mut DeviceInner) {
+        for queued in core::mem::take(&mut self.queued_readbacks) {
+            self.settle_one(queued, dev);
+        }
+    }
+
+    /// Settle one read back; staging the GPU may still write is leaked rather than reused.
+    ///
+    /// One reference to the box is kept forever, so neither a rename, a
+    /// release nor the final release returns it to the page-box pool.
+    fn settle_one(&self, queued: LevelReadback, dev: &mut DeviceInner) {
+        let LevelReadback { face, level, copy } = queued;
+        if copy.settle(dev) {
+            return;
+        }
+        let staging = face.map_or_else(
+            || self.staging.get(level),
+            |face| {
+                self.cube_subresource_index(face, level)
+                    .and_then(|index| self.cube.as_deref()?.staging.get(index))
+            },
+        );
+        if let Some(staging) = staging {
+            core::mem::forget(Arc::clone(staging));
+        }
+    }
+
+    /// Whether a read back queued into `(face, level)`'s staging is still unsettled.
+    fn has_queued_readback(&self, face: Option<u32>, level: usize) -> bool {
+        self.queued_readbacks
+            .iter()
+            .any(|queued| queued.face == face && queued.level == level)
     }
 
     /// The source dirty region for `level` (`None` = clean).
@@ -3758,6 +3863,7 @@ fn build_texture_inner(info: TextureCreateInfo) -> *mut TextureInner {
         cube,
         private_data: PrivateDataStore::default(),
         subresources: Vec::new(),
+        queued_readbacks: Vec::new(),
     });
     // Only a texture whose class can release its staging tracks what has been
     // written into it; every other one keeps an empty Vec.
@@ -4051,6 +4157,8 @@ unsafe fn finalize_texture(this: *mut Direct3DTexture9) {
     // (The texture outlives every shell referencing it, so this is the last
     // owner, and the shells were freed just above.)
     ti_mut.dc_lock.teardown();
+    // A queued read back still writes staging the pool would hand out again.
+    ti_mut.settle_all_readbacks();
     // Offer the staging to the page-box pool; a detached texture drops it.
     ti_mut.retire_all_staging();
     // SAFETY: both counters reached zero; `inner_ptr` is the original
@@ -4843,6 +4951,9 @@ extern "system" fn texture_lock_rect(
     if ti.locked[level_u] {
         return D3DERR_INVALIDCALL;
     }
+    // The lock reads what a queued `GetRenderTargetData` or
+    // `GetFrontBufferData` writes into the level, and may move its staging.
+    ti.settle_readback(None, level_u);
     let level_u8 = u8::try_from(level).expect("D3D9 mip level ≤ 14");
     let mip_w = ti.mip_width(level_u);
     let mip_h = ti.mip_height(level_u);
@@ -5897,6 +6008,9 @@ fn rehydrate_for_device_slow(tex: &mut Direct3DTexture9, dev: &mut DeviceInner, 
              one that opened it, which has no storage for it; it draws nothing there"
         );
     }
+    // A read back queued into the staging rides the frames of the device being
+    // left, whose sequence numbers mean nothing to the adopting one.
+    ti.settle_all_readbacks();
     // The device being left has to forget the texture: `finalize_texture`
     // deregisters from `device_inner` alone, which by then names the adopting
     // device, so an entry left on a device that is still alive dangles the
@@ -5990,6 +6104,30 @@ pub fn flush_dirty_mips(ti: &mut TextureInner, dev: &mut DeviceInner) {
     flush_dirty_mips_slow::<false>(ti, dev);
 }
 
+/// Settle the read backs queued into `tex` before `dev` binds it for sampling.
+///
+/// A bound texture uploads its levels from a draw's stage walk, which cannot
+/// submit the frame a queued copy rides, so a bound texture holds none: they
+/// settle at the bind, and a read back into a level of a bound texture settles
+/// as soon as it is queued. Null binds nothing. A texture of another device
+/// settles on that device, whose frames carry its copies.
+pub fn settle_readbacks_for_bind(tex: *mut Direct3DTexture9, dev: &mut DeviceInner) {
+    // SAFETY: `tex` is null or a live texture the caller is about to bind,
+    // a distinct allocation from the device.
+    let Some(tex) = (unsafe { tex.as_mut() }) else {
+        return;
+    };
+    let ti = tex.inner_mut();
+    if ti.queued_readbacks.is_empty() {
+        return;
+    }
+    if ti.device_inner == std::ptr::from_mut::<DeviceInner>(dev) as u64 {
+        ti.settle_all_readbacks_on(dev);
+    } else {
+        ti.settle_all_readbacks();
+    }
+}
+
 /// Publish a CPU write of a texture in application order, after the passes before it.
 ///
 /// A CPU `StretchRect` conversion and a write into a render-target texture
@@ -6030,6 +6168,11 @@ fn flush_dirty_mips_slow<const ORDERED: bool>(ti: &mut TextureInner, dev: &mut D
         // application has written by then.
         return;
     }
+    // An upload reads the staging a queued read back writes. A draw's stage
+    // walk finds none here, since a bound texture holds none
+    // (`settle_readbacks_for_bind`); a copy or a resolve that flushes the
+    // texture at its own entry point settles them first.
+    ti.settle_all_readbacks_on(dev);
     if ti.flags.contains(TextureFlags::CUBE) {
         let mut dirty_count = 0u32;
         let mut regenerate_mipmaps = false;
@@ -6982,6 +7125,9 @@ pub extern "system" fn cube_lock_rect(
     if ti.cube_is_locked(face, level_u) {
         return D3DERR_INVALIDCALL;
     }
+    // The lock reads what a queued read back writes into the face, and may
+    // move its staging.
+    ti.settle_readback(Some(face), level_u);
     let mip_w = ti.mip_width(level_u);
     let mip_h = ti.mip_height(level_u);
     if ti.d3d_pool == D3DPOOL_DEFAULT {

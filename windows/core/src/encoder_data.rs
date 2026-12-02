@@ -586,11 +586,6 @@ pub struct DestroyBufferOp {
     pub buffer_id: BufferId,
 }
 
-pub struct ReadColorHandleOp {
-    pub texture_id: TextureId,
-    pub slot_op: ReplyU64,
-}
-
 pub struct NoteColorReadOp {
     pub src: MetalHandle<MTLTextureKind>,
 }
@@ -820,7 +815,6 @@ pub enum Op {
     UnbindExtraColor(UnbindExtraColorOp),
     DestroyTexture(DestroyTextureOp),
     DestroyBuffer(DestroyBufferOp),
-    ReadColorHandle(ReadColorHandleOp),
     NoteColorRead(NoteColorReadOp),
     ResolveDepthSurface(ResolveDepthSurfaceOp),
     StretchBlit(StretchBlitOp),
