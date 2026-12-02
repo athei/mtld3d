@@ -708,9 +708,9 @@ record. A knob, where one makes sense, is named with its default.
   drawing into the next frame. DXVK reads the back buffer the same way only
   for `D3DSWAPEFFECT_COPY` and for a windowed `D3DSWAPEFFECT_DISCARD` swap
   chain with one back buffer; a swap chain it flips keeps the presented
-  image in a buffer of its own. An opt-in copy is issue #1294. No conformance site observes it; the end-to-end
-  `render_target` tests pin the read before the next frame's first write.
-  No knob.
+  image in a buffer of its own. An opt-in copy is issue #1294. No
+  conformance site observes it; the end-to-end `render_target` tests pin
+  the read before the next frame's first write. No knob.
 
 ## Range-fog coverage
 

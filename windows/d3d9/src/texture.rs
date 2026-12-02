@@ -6113,8 +6113,8 @@ pub fn flush_dirty_mips(ti: &mut TextureInner, dev: &mut DeviceInner) {
 /// names nothing. A texture of another device settles on that device, whose
 /// frames carry its copies.
 pub fn settle_texture_readbacks(tex: *mut Direct3DTexture9, dev: &mut DeviceInner) {
-    // SAFETY: `tex` is null or a live texture the caller is about to bind,
-    // a distinct allocation from the device.
+    // SAFETY: `tex` is null or a live texture the caller is about to read or
+    // bind, a distinct allocation from the device.
     let Some(tex) = (unsafe { tex.as_mut() }) else {
         return;
     };
