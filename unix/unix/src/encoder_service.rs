@@ -214,6 +214,12 @@ pub struct EncoderContext {
     pub vertex_float_rows: u16,
 }
 
+/// The vertex float constant file of a hardware device, for the contexts unit tests build.
+#[cfg(test)]
+pub fn hardware_vertex_float_rows() -> u16 {
+    u16::try_from(MAX_VERTEX_SHADER_CONST).expect("256 fits u16")
+}
+
 /// Inputs consumed once by the native encoder worker before admitting frames.
 pub struct EncoderStartup {
     pub context: EncoderContext,

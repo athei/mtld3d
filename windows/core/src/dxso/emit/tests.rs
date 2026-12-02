@@ -39,9 +39,14 @@ const PS3_HEADER: u32 = 0xFFFF_0300;
 const END_TOKEN: u32 = 0x0000_FFFF;
 const SWIZ_IDENTITY: u8 = 0xE4;
 /// The vertex float constant file of a hardware device.
-const HARDWARE_VS_ROWS: u16 = 256;
+fn hardware_vs_rows() -> u16 {
+    u16::try_from(mtld3d_types::MAX_VERTEX_SHADER_CONST).expect("256 fits u16")
+}
+
 /// The vertex float constant file of a software or mixed device.
-const SOFTWARE_VS_ROWS: u16 = 8192;
+fn software_vs_rows() -> u16 {
+    u16::try_from(mtld3d_types::MAX_SOFTWARE_VERTEX_SHADER_CONST).expect("8192 fits u16")
+}
 const SWIZ_BGRA: u8 = 0xC6;
 const SWIZ_BBBB: u8 = 0xAA;
 
@@ -4765,7 +4770,7 @@ fn ps_2_x_static_flow_control_compiles() {
     ];
     for bc in [&bool_branch[..], &int_loop[..]] {
         let ps = parse(bc).expect("ps_2_x parse");
-        assert_eq!(ps.constant_register_violation(HARDWARE_VS_ROWS), None);
+        assert_eq!(ps.constant_register_violation(hardware_vs_rows()), None);
         let msl = emit_ps_programmable(&ps, VariantKey::default()).expect("emit ps_2_x");
         metal_compile_or_fail(&msl);
     }
@@ -4802,7 +4807,7 @@ fn constant_register_limits_reject_out_of_range_files() {
     assert_eq!(
         parse(&vs_float_in_range)
             .expect("vs_float_in_range parse")
-            .constant_register_violation(HARDWARE_VS_ROWS),
+            .constant_register_violation(hardware_vs_rows()),
         None,
         "c255 is the last in-range vertex float constant"
     );
@@ -4830,12 +4835,12 @@ fn constant_register_limits_reject_out_of_range_files() {
     ];
     let vs_float_over = parse(&vs_float_over).expect("vs_float_over parse");
     assert_eq!(
-        vs_float_over.constant_register_violation(SOFTWARE_VS_ROWS),
+        vs_float_over.constant_register_violation(software_vs_rows()),
         None,
         "a software device's file holds c256"
     );
     let violation = vs_float_over
-        .constant_register_violation(HARDWARE_VS_ROWS)
+        .constant_register_violation(hardware_vs_rows())
         .expect("c256 overflows the vertex float file");
     assert_eq!(
         violation,
@@ -4880,7 +4885,7 @@ fn constant_register_limits_reject_out_of_range_files() {
     ];
     let violation = parse(&vs_int_over)
         .expect("vs_int_over parse")
-        .constant_register_violation(SOFTWARE_VS_ROWS)
+        .constant_register_violation(software_vs_rows())
         .expect("i16 overflows the integer constant file");
     assert_eq!(
         violation,
@@ -4912,7 +4917,7 @@ fn constant_register_limits_reject_out_of_range_files() {
     ];
     let violation = parse(&vs_bool_over)
         .expect("vs_bool_over parse")
-        .constant_register_violation(HARDWARE_VS_ROWS)
+        .constant_register_violation(hardware_vs_rows())
         .expect("b16 overflows the boolean constant file");
     assert_eq!(
         violation,

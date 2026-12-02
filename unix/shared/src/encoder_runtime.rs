@@ -47,7 +47,8 @@ pub struct CreateEncoderParams {
     /// Sizes the native constant mirror and bounds the vertex shaders the
     /// device's `CreateVertexShader` accepts.
     pub vertex_float_rows: u32,
-    pub padding: u32,
+    /// Zero; rounds the record up to its 8-byte alignment.
+    pub pad0: u32,
 }
 
 #[repr(C, align(8))]
@@ -78,7 +79,7 @@ const _: () = {
     assert!(core::mem::offset_of!(CreateEncoderParams, guest_page_bytes_ptr) == 104);
     assert!(core::mem::offset_of!(CreateEncoderParams, guest_pool_bytes_ptr) == 112);
     assert!(core::mem::offset_of!(CreateEncoderParams, vertex_float_rows) == 120);
-    assert!(core::mem::offset_of!(CreateEncoderParams, padding) == 124);
+    assert!(core::mem::offset_of!(CreateEncoderParams, pad0) == 124);
     assert!(size_of::<DestroyEncoderParams>() == 8);
 };
 

@@ -178,7 +178,7 @@ impl EncoderThread {
             #[cfg(not(perf_tracking))]
             source_clock_ptr: 0,
             vertex_float_rows,
-            padding: 0,
+            pad0: 0,
         };
         let status = unix_call(&mut params);
         if status != D3D_OK || params.result != D3D_OK || params.runtime == 0 {

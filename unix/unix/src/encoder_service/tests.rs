@@ -32,9 +32,23 @@ fn settings_reject_trailing_records_and_payload() {
 
 #[test]
 fn creation_takes_only_a_hardware_or_a_software_constant_file() {
-    assert_eq!(super::vertex_float_rows(256), Some(256));
-    assert_eq!(super::vertex_float_rows(8192), Some(8192));
-    for rows in [0, 255, 257, 8191, 8193, u32::MAX] {
+    use mtld3d_types::{MAX_SOFTWARE_VERTEX_SHADER_CONST, MAX_VERTEX_SHADER_CONST};
+    assert_eq!(
+        super::vertex_float_rows(MAX_VERTEX_SHADER_CONST),
+        Some(super::hardware_vertex_float_rows())
+    );
+    assert_eq!(
+        super::vertex_float_rows(MAX_SOFTWARE_VERTEX_SHADER_CONST),
+        u16::try_from(MAX_SOFTWARE_VERTEX_SHADER_CONST).ok()
+    );
+    for rows in [
+        0,
+        MAX_VERTEX_SHADER_CONST - 1,
+        MAX_VERTEX_SHADER_CONST + 1,
+        MAX_SOFTWARE_VERTEX_SHADER_CONST - 1,
+        MAX_SOFTWARE_VERTEX_SHADER_CONST + 1,
+        u32::MAX,
+    ] {
         assert_eq!(super::vertex_float_rows(rows), None, "{rows} rows");
     }
 }
@@ -211,7 +225,9 @@ fn failed_startup_retires_started_workers(reject_submit: bool) {
             calibration,
             prewarm,
             receiver,
-            Arc::new(crate::shader_programs::ProgramRegistry::new(256)),
+            Arc::new(crate::shader_programs::ProgramRegistry::new(
+                super::hardware_vertex_float_rows(),
+            )),
             |receiver| {
                 // Injection happens only after both earlier workers really started.
                 starts.recv_timeout(DEADLINE).expect("first startup worker");
@@ -240,7 +256,7 @@ fn failed_startup_retires_started_workers(reject_submit: bool) {
                         largest_free_word_ptr: 0,
                         guest_page_bytes_ptr: 0,
                         guest_pool_bytes_ptr: 0,
-                        vertex_float_rows: 256,
+                        vertex_float_rows: super::hardware_vertex_float_rows(),
                     },
                     clocks: super::EncoderClocks {
                         native: native_clock,
@@ -330,7 +346,7 @@ fn null_device_rejects_encoder_startup_before_submit_spawn() {
             largest_free_word_ptr: 0,
             guest_page_bytes_ptr: 0,
             guest_pool_bytes_ptr: 0,
-            vertex_float_rows: 256,
+            vertex_float_rows: super::hardware_vertex_float_rows(),
         },
         clocks: super::EncoderClocks {
             native: Arc::new(mtld3d_shared::clock_calibration::ClockCalibration::new()),
@@ -400,7 +416,9 @@ fn a_failed_frame_ends_the_frame_latency_wait() {
         completion: 0,
         mode: mtld3d_shared::encoder_protocol::EncoderSubmitMode::Queue,
         failure_ptr: std::ptr::from_ref(&failure) as u64,
-        programs: Arc::new(crate::shader_programs::ProgramRegistry::new(256)),
+        programs: Arc::new(crate::shader_programs::ProgramRegistry::new(
+            super::hardware_vertex_float_rows(),
+        )),
         signal: Some(Arc::clone(&signal)),
     };
     frame.report_failure();

@@ -731,7 +731,13 @@ impl StateSnapshot {
                 dev.clip_plane(u32::try_from(i).expect("six planes fit u32"))
             }),
             vs_constants: Box::new(dev.shader_bindings().vs_constants_copy()),
-            vs_constants_software: dev.shader_bindings().vs_constants_software().into(),
+            // Only a block that restores vertex state reads the 124 KiB of
+            // software rows back, so no other block pays for their copy.
+            vs_constants_software: if block_type.includes_vertex_pipeline() {
+                dev.shader_bindings().vs_constants_software().into()
+            } else {
+                Box::default()
+            },
             ps_constants: Box::new(dev.shader_bindings().ps_constants_copy()),
             vs_constants_i: Box::new(dev.shader_bindings().vs_constants_i_copy()),
             vs_constants_b: Box::new(dev.shader_bindings().vs_constants_b_copy()),

@@ -9,7 +9,7 @@ use mtld3d_tests::{Harness, HarnessConfig};
 use mtld3d_types::{
     D3D_OK, D3DCREATE_HARDWARE_VERTEXPROCESSING, D3DCREATE_MIXED_VERTEXPROCESSING,
     D3DCREATE_SOFTWARE_VERTEXPROCESSING, D3DERR_INVALIDCALL, D3DFVF_XYZ, D3DPT_TRIANGLELIST,
-    D3DSBT_VERTEXSTATE,
+    D3DSBT_PIXELSTATE, D3DSBT_VERTEXSTATE,
 };
 
 use super::shaders::centered_triangle;
@@ -67,6 +67,11 @@ fn draw_with_high_row(h: &Harness, color: [f32; 4]) -> u32 {
         D3D_OK,
         "SetVertexShaderConstantF(c300)"
     );
+    draw_and_read(h)
+}
+
+/// Draw the centred triangle with the constants as they stand and read its centre back.
+fn draw_and_read(h: &Harness) -> u32 {
     let tri = centered_triangle();
     h.render_once(0xFF00_00FF, |d| {
         assert_eq!(d.draw_primitive_up(D3DPT_TRIANGLELIST, 1, &tri), D3D_OK);
@@ -180,13 +185,27 @@ fn a_mixed_device_keeps_the_software_file_in_both_modes() {
 #[test]
 fn a_vertex_state_block_restores_rows_past_c255() {
     let h = harness(D3DCREATE_SOFTWARE_VERTEXPROCESSING);
+    let vs = h
+        .try_create_vertex_shader(&VS3_READS_C300)
+        .expect("a software device accepts a vs_3_0 reading c300");
+    let ps = h.create_pixel_shader(&PS3_PASSES_COLOR);
+    assert_eq!(h.set_vertex_shader(&vs), D3D_OK);
+    assert_eq!(h.set_pixel_shader(&ps), D3D_OK);
+    assert_eq!(h.set_fvf(D3DFVF_XYZ), D3D_OK);
+
     assert_eq!(h.set_vertex_shader_constant_f(HIGH_ROW, &GREEN), D3D_OK);
     let snapshot = h.create_state_block(D3DSBT_VERTEXSTATE);
+    let pixel_only = h.create_state_block(D3DSBT_PIXELSTATE);
     assert_eq!(h.set_vertex_shader_constant_f(HIGH_ROW, &RED), D3D_OK);
+    // A pixel-state block holds no vertex constants, so c300 stays red.
+    assert_eq!(pixel_only.apply(), D3D_OK);
+    assert_eq!(draw_and_read(&h), 0xFFFF_0000, "a pixel block leaves c300");
     assert_eq!(snapshot.apply(), D3D_OK);
     let (hr, read) = h.get_vertex_shader_constant_f(HIGH_ROW, 1);
     assert_eq!(hr, D3D_OK);
     assert_eq!(read, GREEN);
+    // The restored row reaches the draw, not only the getter.
+    assert_eq!(draw_and_read(&h), 0xFF00_FF00, "the snapshot's c300 draws");
 
     assert_eq!(h.begin_state_block(), D3D_OK);
     assert_eq!(h.set_vertex_shader_constant_f(HIGH_ROW, &RED), D3D_OK);
@@ -195,6 +214,7 @@ fn a_vertex_state_block_restores_rows_past_c255() {
     assert_eq!(recorded.apply(), D3D_OK);
     let (_, read) = h.get_vertex_shader_constant_f(HIGH_ROW, 1);
     assert_eq!(read, RED, "the recorded write past c255 replays");
+    assert_eq!(draw_and_read(&h), 0xFFFF_0000, "the recorded c300 draws");
     assert_eq!(h.set_vertex_shader_constant_f(HIGH_ROW, &GREEN), D3D_OK);
     assert_eq!(recorded.capture(), D3D_OK);
     assert_eq!(h.set_vertex_shader_constant_f(HIGH_ROW, &RED), D3D_OK);
