@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use mtld3d_core::{
     dxso::DxsoProgram,
     ids::ProgramId,
-    shader_create::{ShaderCreateError, parse_shader},
+    shader_create::{ShaderCreateError, dump_file_name, parse_shader},
 };
 use mtld3d_shared::{
     InPtrMut, OutPtr, log_once_warn,
@@ -191,8 +191,9 @@ fn report_creation_error(stage: &ShaderStage, error: &ShaderCreateError) {
         ShaderCreateError::InvalidPixelInput => {
             log::warn!(target: LOG_TARGET, "reject {operation}: POSITION0 on a pixel-shader input register -> INVALIDCALL");
         }
-        ShaderCreateError::ConstantRegisterLimit => {
-            log::warn!(target: LOG_TARGET, "reject {operation}: constant register out of range -> INVALIDCALL");
+        ShaderCreateError::ConstantRegisterLimit { id, violation } => {
+            let dump = dump_file_name(stage, *id);
+            log::warn!(target: LOG_TARGET, "reject {operation}: {violation} ({dump}) -> INVALIDCALL");
         }
     }
 }

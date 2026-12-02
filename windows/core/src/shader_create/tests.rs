@@ -1,7 +1,10 @@
 use mtld3d_shared::shader_create::{DeclUsage, ShaderStage, ShaderUsage};
 
-use super::{ShaderCreateError, parse_shader};
-use crate::ids::ProgramId;
+use super::{ShaderCreateError, dump_file_name, parse_shader};
+use crate::{
+    dxso::{ConstFile, ConstRegisterViolation, ShaderType},
+    ids::ProgramId,
+};
 
 #[test]
 fn malformed_and_wrong_stage_are_rejected() {
@@ -21,10 +24,10 @@ fn malformed_and_wrong_stage_are_rejected() {
 
 #[test]
 fn constant_register_boundaries_are_preserved() {
-    for (stage, header, last) in [
-        (ShaderStage::Vertex, 0xfffe_0200, 255),
-        (ShaderStage::Pixel, 0xffff_0200, 31),
-        (ShaderStage::Pixel, 0xffff_0300, 223),
+    for (stage, shader_type, header, major, last) in [
+        (ShaderStage::Vertex, ShaderType::Vertex, 0xfffe_0200, 2, 255),
+        (ShaderStage::Pixel, ShaderType::Pixel, 0xffff_0200, 2, 31),
+        (ShaderStage::Pixel, ShaderType::Pixel, 0xffff_0300, 3, 223),
     ] {
         let mut tokens = [
             header,
@@ -36,11 +39,52 @@ fn constant_register_boundaries_are_preserved() {
         let shader = parse_shader(&stage, &tokens).expect("last constant is valid");
         assert_eq!(shader.max_const_used, last + 1);
         tokens[3] += 1;
-        assert!(matches!(
-            parse_shader(&stage, &tokens),
-            Err(ShaderCreateError::ConstantRegisterLimit)
-        ));
+        let limit = u16::try_from(last + 1).expect("float limits fit u16");
+        assert_constant_register_limit(
+            &stage,
+            &tokens,
+            &ConstRegisterViolation {
+                file: ConstFile::Float,
+                max_index: limit,
+                limit,
+                shader_type,
+                major,
+                minor: 0,
+            },
+        );
     }
+}
+
+#[test]
+fn a_version_2_1_reject_names_the_2_x_profile() {
+    // ps_2_x { mov r0, c32 }: c32 is one past the 32-entry ps_2_x float file.
+    let tokens = [
+        0xffff_0201,
+        0x0200_0001,
+        0x800f_0000,
+        0xa0e4_0020,
+        0x0000_ffff,
+    ];
+    let Err(ShaderCreateError::ConstantRegisterLimit { violation, .. }) =
+        parse_shader(&ShaderStage::Pixel, &tokens)
+    else {
+        panic!("c32 overflows the ps_2_x float file");
+    };
+    assert_eq!(violation.to_string(), "ps_2_x uses c32, limit 32");
+}
+
+#[test]
+fn the_dump_file_name_carries_the_stage_prefix_and_the_hex_id() {
+    let tokens = [0xfffe_0300, 0x0000_ffff];
+    let id = ProgramId::from_tokens(&tokens);
+    assert_eq!(
+        dump_file_name(&ShaderStage::Vertex, id),
+        format!("vs_{id:x}.dxso")
+    );
+    assert_eq!(
+        dump_file_name(&ShaderStage::Pixel, id),
+        format!("ps_{id:x}.dxso")
+    );
 }
 
 #[test]
@@ -197,12 +241,39 @@ fn pixel_integer_and_boolean_files_start_at_ps_2_x() {
         0x80e4_0000,
         0x0000_ffff,
     ];
-    for mut tokens in [bool_branch.to_vec(), int_loop.to_vec()] {
+    for (mut tokens, file) in [
+        (bool_branch.to_vec(), ConstFile::Bool),
+        (int_loop.to_vec(), ConstFile::Int),
+    ] {
         assert!(parse_shader(&ShaderStage::Pixel, &tokens).is_ok());
         tokens[0] = 0xffff_0200;
-        assert!(matches!(
-            parse_shader(&ShaderStage::Pixel, &tokens),
-            Err(ShaderCreateError::ConstantRegisterLimit)
-        ));
+        assert_constant_register_limit(
+            &ShaderStage::Pixel,
+            &tokens,
+            &ConstRegisterViolation {
+                file,
+                max_index: 0,
+                limit: 0,
+                shader_type: ShaderType::Pixel,
+                major: 2,
+                minor: 0,
+            },
+        );
+    }
+}
+
+/// Asserts `tokens` fail creation with `expected`, naming the program by its token hash.
+fn assert_constant_register_limit(
+    stage: &ShaderStage,
+    tokens: &[u32],
+    expected: &ConstRegisterViolation,
+) {
+    match parse_shader(stage, tokens) {
+        Err(ShaderCreateError::ConstantRegisterLimit { id, violation }) => {
+            assert_eq!(id, ProgramId::from_tokens(tokens));
+            assert_eq!(&violation, expected);
+        }
+        Err(other) => panic!("expected a constant register limit, got {other:?}"),
+        Ok(_) => panic!("expected a constant register limit, got a valid shader"),
     }
 }

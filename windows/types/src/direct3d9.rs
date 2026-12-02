@@ -5,8 +5,14 @@ use super::D3DCAPS9;
 /// SDK version passed to `Direct3DCreate9` (`D3D_SDK_VERSION`).
 pub const D3DSDK_VERSION: u32 = 32;
 
+/// `CreateDevice` behaviour flag `D3DCREATE_SOFTWARE_VERTEXPROCESSING`.
+pub const D3DCREATE_SOFTWARE_VERTEXPROCESSING: u32 = 0x20;
+
 /// `D3DCREATE_HARDWARE_VERTEXPROCESSING` — `CreateDevice` behaviour flag.
 pub const D3DCREATE_HARDWARE_VERTEXPROCESSING: u32 = 0x40;
+
+/// `CreateDevice` behaviour flag `D3DCREATE_MIXED_VERTEXPROCESSING`.
+pub const D3DCREATE_MIXED_VERTEXPROCESSING: u32 = 0x80;
 
 /// `CreateDevice` behaviour flag `D3DCREATE_FPU_PRESERVE`.
 ///
