@@ -1434,6 +1434,74 @@ fn systemmem_texture_samples_once_bound_at_a_stage() {
     );
 }
 
+/// A 2x2 `D3DPOOL_SYSTEMMEM` texture and a render target of its size filled with `colour`.
+///
+/// The second is the source of a `GetRenderTargetData` into the first.
+fn sysmem_texture_and_filled_source(h: &Harness, colour: u32) -> (Texture<'_>, Texture<'_>) {
+    let sysmem = h.create_texture(2, 2, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM);
+    let source = h.create_texture(
+        2,
+        2,
+        1,
+        D3DUSAGE_RENDERTARGET,
+        D3DFMT_A8R8G8B8,
+        D3DPOOL_DEFAULT,
+    );
+    assert_eq!(
+        h.color_fill_hr(&source.surface_level(0), colour),
+        0,
+        "fill the source"
+    );
+    (sysmem, source)
+}
+
+/// A system-memory texture bound after a read back into it samples the copy.
+///
+/// Its levels upload from the draw, so the bind settles the copy first.
+#[test]
+fn a_system_memory_texture_bound_after_a_readback_samples_the_copy() {
+    const GREEN: u32 = 0xFF00_FF00;
+    let h = Harness::new();
+    let (sysmem, source) = sysmem_texture_and_filled_source(&h, GREEN);
+    assert_eq!(
+        h.get_render_target_data_hr(&source.surface_level(0), &sysmem.surface_level(0)),
+        0,
+        "GetRenderTargetData"
+    );
+    assert_pixel_eq(
+        sample_center(&h, &sysmem).to_pixel(),
+        GREEN,
+        "the draw samples the copy",
+    );
+}
+
+/// A read back into a system-memory texture that is already bound is sampled by the next draw.
+///
+/// The bound texture uploads from that draw, so the read back settles at once.
+#[test]
+fn a_readback_into_a_bound_system_memory_texture_reaches_the_next_draw() {
+    const GREEN: u32 = 0xFF00_FF00;
+    const BLUE: u32 = 0xFF00_00FF;
+    let h = Harness::new();
+    let (sysmem, source) = sysmem_texture_and_filled_source(&h, BLUE);
+    sysmem.lock_rect(0, 0).write_u32(&[GREEN; 4]);
+    assert_pixel_eq(
+        sample_center(&h, &sysmem).to_pixel(),
+        GREEN,
+        "the bound texture samples what was written",
+    );
+    assert_eq!(
+        h.get_render_target_data_hr(&source.surface_level(0), &sysmem.surface_level(0)),
+        0,
+        "GetRenderTargetData into the bound texture"
+    );
+    assert_pixel_eq(
+        sample_center(&h, &sysmem).to_pixel(),
+        BLUE,
+        "the next draw samples the copy",
+    );
+}
+
 /// A `D3DPOOL_SYSTEMMEM` texture reads back through `LockRect` what it wrote.
 ///
 /// The pool's whole contract: the texels live in system memory, so a second

@@ -485,8 +485,15 @@ is in [`CONFORMANCE.md`](../unix/conformance/CONFORMANCE.md#kept-divergences).
   texture, so a write to one index shows in all of them, and a
   `StretchRect` that stretches between two indices is refused where D3D9
   copies it. No knob.
-- `GetRenderTargetData` into a standalone system-memory surface answers
-  `D3D_OK` when the queued copy later fails (a source the encoder cannot
-  resolve, a destination it cannot wrap, a refused resolve or geometry, or a
-  failed submission), and the surface keeps what it held, where the
-  synchronous copy it replaced answered `D3DERR_INVALIDCALL`. No knob.
+- `GetRenderTargetData` and `GetFrontBufferData` into a system-memory
+  surface or texture level answer `D3D_OK` when the queued copy later fails
+  (a source the encoder cannot resolve, a destination it cannot wrap, a
+  refused resolve or geometry, or a failed submission), and the destination
+  keeps what it held, where a synchronous copy would answer
+  `D3DERR_INVALIDCALL`. No knob.
+- `GetFrontBufferData` reads the back buffer at the call's place in the
+  frame, not a front buffer: a call after `Present` and before the next
+  frame first writes the back buffer returns the presented image, and a
+  call after that write returns the frame being drawn. Keeping the
+  presented image costs a copy of the back buffer every frame; an opt-in
+  copy is issue #1294. No knob.

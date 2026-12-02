@@ -895,25 +895,6 @@ impl CaptureControl for crate::encoder_data::StageUploadOp {
 }
 
 capture_resource!(
-    ReadColorHandleOp,
-    ReadColorHandle,
-    ReadHandleRecord,
-    v,
-    destination,
-    owners,
-    {
-        let reply = v.slot_op.address();
-        owners.replies_u64.push(v.slot_op);
-        crate::encoder_records::write(
-            destination,
-            ReadHandleRecord {
-                id: v.texture_id.raw(),
-                reply,
-            },
-        )
-    }
-);
-capture_resource!(
     ReadTextureHandleOp,
     ReadTextureHandle,
     ReadHandleRecord,

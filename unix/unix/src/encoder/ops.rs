@@ -150,9 +150,7 @@ fn execute_control(
         EncoderOpcode::DestroyBuffer => {
             enc.destroy_cached_buffer(BufferId::from_raw(borrow::<records::IdRecord>(payload)?.id));
         }
-        EncoderOpcode::ReadColorHandle
-        | EncoderOpcode::ReadTextureColorHandle
-        | EncoderOpcode::ReadTextureHandle => {
+        EncoderOpcode::ReadTextureColorHandle | EncoderOpcode::ReadTextureHandle => {
             let r = borrow::<records::ReadHandleRecord>(payload)?;
             let handle = enc.get_texture_handle_by_id(TextureId::from_raw(r.id));
             if !matches!(opcode, EncoderOpcode::ReadTextureHandle) {

@@ -11,7 +11,7 @@ use crate::encoder_wire::WireError;
 #[cfg(test)]
 mod tests;
 
-/// One frame operation. Tag 5 was retired with the executable snapshot handoff.
+/// One frame operation. Tags 5, 14 and 44 name no operation.
 #[repr(u16)]
 #[derive(FromRepr)]
 pub enum EncoderOpcode {
@@ -27,7 +27,6 @@ pub enum EncoderOpcode {
     GenerateMipmapsOrdered = 11,
     UnbindExtraColor = 12,
     DestroyTexture = 13,
-    ReadColorHandle = 14,
     NoteColorRead = 15,
     ResolveDepthSurface = 16,
     StretchBlit = 17,

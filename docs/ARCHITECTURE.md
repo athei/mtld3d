@@ -226,23 +226,36 @@ Thunks describe the work crossing the runtime boundary, including batched D3D9 w
 
 ## A readback into system memory rides the frame
 
-D3D9 owes the pixels of a `GetRenderTargetData` when the destination is next
-read, not when the call returns. A copy into a standalone `D3DPOOL_SYSTEMMEM`
-or `D3DPOOL_SCRATCH` offscreen surface is therefore recorded in the frame
+D3D9 owes the pixels of a `GetRenderTargetData` or a `GetFrontBufferData` when
+the destination is next read, not when the call returns. A copy into a
+`D3DPOOL_SYSTEMMEM` or `D3DPOOL_SCRATCH` offscreen surface, or into a level or
+cube face of a texture in either pool, is therefore recorded in the frame
 packet (`ReadColorToMemoryOp`) instead of flushing the frame and waiting for
-the GPU. The encoder resolves the source (a standalone colour handle, or the
-texture a render-target level belongs to), wraps the surface's memory in a
-`Shared` buffer that retires with the submission, and queues a
+the GPU. The encoder resolves the source (a standalone colour handle, the back
+buffer for the front buffer, or the texture a render-target level belongs to),
+wraps the destination's memory (the surface's own, or the texture level's
+staging) in a `Shared` buffer that retires with the submission, and queues a
 `ReadColorToBuffer` blit in the ordered blit stream after the current pass, so
 the copy reads every draw recorded before the call and none after. The
 submission encodes it on the frame's command buffer, resolving a source
-rasterized smaller under `render.scale` up to its logical size first, as the
-synchronous readback does.
+rasterized smaller under `render.scale` up to its logical size first, as a
+back-buffer `LockRect` does. The front buffer is the back-buffer texture read
+there: a call after `Present` and before the next frame first writes the back
+buffer returns the presented image, a later one the frame being drawn (a kept
+divergence, `docs/STATUS.md`).
 
-The surface keeps the seq of the frame that carries the copy and settles the
-way an EVENT query polls (`SurfaceInner::settle_readback`) before its memory is
-locked, handed to `GetDC`, used as a copy source, read back into again or
-freed: one atomic load once `coherent_seq` has reached that seq. While the GPU
+The destination keeps the seq of the frame that carries the copy
+(`QueuedReadback`; a texture keeps one per subresource) and settles the way an
+EVENT query polls (`QueuedReadback::settle`) before its memory is locked,
+handed to `GetDC`, used as an `UpdateSurface` or `UpdateTexture` source, read
+back into again, moved or freed: one atomic load once `coherent_seq` has
+reached that seq. A texture level also settles before the texture's final
+release parks its staging in the page-box pool, before the texture moves to
+another device, and at a bind for sampling. A bound texture uploads its levels
+from a draw's stage walk, which cannot submit the frame a copy rides, so a
+texture holds no queued copy while it is bound: `SetTexture`, a vertex texture
+bind and a state block's apply settle it, and a copy into a level of a texture
+that is already bound settles before the call returns. While the GPU
 has not finished it, the settle hurries presentation, submits the open frame
 if the copy is still in it, sends a `CommitSubmitted` request, and then waits
 on the API thread on the device's frame signal (`AwaitDraw`, the GPU half of
@@ -258,39 +271,43 @@ frame; `retire_uploads_through`, which a device without the signal falls back
 to, also waits for the uploads and for the first command buffer still pending
 at or after that frame, which in an unthrottled loop can be a later one. A
 game whose frame outlasts the GPU's turnaround, or that reads a copy two frames
-after it was made, finds it done and never waits. Every other readback (a
-texture level's staging, the front buffer, a back-buffer `LockRect`) stays
-synchronous.
+after it was made, finds it done and never waits. The readbacks that return a
+pointer (a `LockRect` or `GetDC` of the back buffer, of a lockable render
+target, or of a level the GPU wrote) stay synchronous.
 
-The settle borrows the surface's own device, so it runs only under that
-device's lock and with no borrow of it live. The surface's own `LockRect`,
-`GetDC` and `Release` hold that lock because each takes the lock of the device
-that owns the surface. The device and swap chain entry points hold only their
-own device's lock, so `GetFrontBufferData` (the device's and the swap chain's) and
-`UpdateSurface` refuse a surface of another device with `D3DERR_INVALIDCALL`,
-as `GetRenderTargetData` and `SetRenderTarget` do, and settle their
-system-memory surface at the entry point, before they borrow the device;
-`SetCursorProperties` holds no borrow of the device across the bitmap's lock
-or unlock. A settle that gets the device's error while the copy's
-frame is still unfinished marks the surface, and its drop leaks the pages
-rather than free them under a copy the GPU may still make: the `bytesNoCopy`
-buffer the copy writes through keeps the buffer, not the memory. The settle
-leaks the outcome slot the submission stores into for the same reason. A
-failure before the frame was submitted leaks them too, since the settle does
-not tell the two apart.
+The settle borrows the destination's own device, so it runs only under that
+device's lock and with no borrow of it live. The surface's and the texture's
+own `LockRect`, `GetDC` and `Release` hold that lock because each takes the
+lock of the device that owns the object. The device and swap chain entry
+points hold only their own device's lock, so `GetFrontBufferData` (the
+device's and the swap chain's) and `UpdateSurface` refuse a surface of another
+device with `D3DERR_INVALIDCALL`, as `GetRenderTargetData` and
+`SetRenderTarget` do, and settle their system-memory source or destination at
+the entry point, before they borrow the device; `SetCursorProperties` holds no
+borrow of the device across the bitmap's lock or unlock. `UpdateTexture`
+accepts a source of another device, as D3D9 does. That source, and a texture
+bound on, or moved to, another device, settles on the device whose frames carry
+its copies, outside that device's lock. A device's final `Release` settles the
+copies of every texture it still holds before it detaches them. A settle that
+gets the device's error while the copy's frame is still unfinished leaks the
+memory rather than free it under a copy the GPU may still make: a surface is
+marked and its drop leaks the pages, a texture level keeps one reference to
+its staging box forever, since the `bytesNoCopy` buffer the copy writes
+through keeps the buffer, not the memory. The settle leaks the outcome slot
+the submission stores into for the same reason. A failure before the frame was
+submitted leaks them too, since the settle does not tell the two apart.
 
 The call refuses a source or a destination of another device, and a locked or
 DC-held destination, with `D3DERR_INVALIDCALL`, and a failed device answers
-with its error, as the synchronous flush did. A copy that fails after the call
-has returned changes mtld3d's answer: a source the encoder cannot resolve, a
-destination it cannot wrap in a buffer, a resolve the submission declines, a
-copy whose geometry it refuses, or a submission that fails on the GPU used to
-make the call return `D3DERR_INVALIDCALL`; the call now returns `D3D_OK`, and
-the surface reads what its memory held before, with one log line: the settle's
-for a refused copy, the frame's own failure line for a submission the GPU
-failed. A surface nothing had written is zeroed when the copy is queued, so it
-reads zeros then. `failed_submit_seq` is not consulted: it is a running
-maximum, so a later frame's failure would count against a copy that finished.
+with its error. A copy that fails after the call has returned is answered
+`D3D_OK`: a source the encoder cannot resolve, a destination it cannot wrap in
+a buffer, a resolve the submission declines, a copy whose geometry it refuses,
+or a submission that fails on the GPU. The destination reads what its memory
+held before, with one log line: the settle's for a refused copy, the frame's
+own failure line for a submission the GPU failed. A destination nothing had
+written is zeroed when the copy is queued, so it reads zeros then.
+`failed_submit_seq` is not consulted: it is a running maximum, so a later
+frame's failure would count against a copy that finished.
 
 ## Upload order and retirement
 
@@ -1079,8 +1096,8 @@ fallback, the actual destination Metal buffer, PE destination address/length,
 and encoded offset, row pitch and image pitch. Image pitch counts block rows
 for compressed textures. Its `site` is `readback-blit` for a copy on a command
 buffer of its own, which the existing `readback-wait` record completes, and
-`queued-readback` for a `GetRenderTargetData` copy in a frame's ordered blit
-stream, which completes with its frame.
+`queued-readback` for a `GetRenderTargetData` or `GetFrontBufferData` copy in a
+frame's ordered blit stream, which completes with its frame.
 Texture extents in these records are base-level extents; `level` selects the mip.
 
 The depth transfer behind RESZ is one of those copies. It records its two ends

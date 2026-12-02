@@ -674,23 +674,43 @@ record. A knob, where one makes sense, is named with its default.
   conformance site observes either; the end-to-end `d3d9ex_reset` tests pin
   the undone move on a hidden and a shown window and the kept move of the
   window's own procedure. No knob.
-- **A queued `GetRenderTargetData` that fails after the call answers
-  `D3D_OK`.** A readback into a standalone `D3DPOOL_SYSTEMMEM` or
-  `D3DPOOL_SCRATCH` surface is recorded in the frame and settles when the
-  surface is next read, so a game that reads back every frame does not wait
-  for the GPU inside the call. What can still fail is decided by the encoder
-  or the submission after the call has returned: a source the encoder cannot
-  resolve, a destination it cannot wrap in a buffer, a resolve the submission
-  declines, a copy whose geometry it refuses, or a submission the GPU fails.
-  The synchronous copy answered `D3DERR_INVALIDCALL` for each of those; the
-  queued one has already answered `D3D_OK`, and the surface reads what it
-  held before (zeros if nothing had written it), with one log line. Every
-  refusal the call can decide itself (a source or destination of another
-  device, a locked or DC-held destination, a format or extent mismatch, a
-  failed device) still answers at the call. Answering every failure there
-  would mean waiting for the GPU in every call, the cost the queue removes.
-  No conformance site observes it; `docs/ARCHITECTURE.md` ("A readback into
-  system memory rides the frame") has the mechanism. No knob.
+- **A queued `GetRenderTargetData` or `GetFrontBufferData` that fails
+  after the call answers `D3D_OK`.** A readback into a `D3DPOOL_SYSTEMMEM`
+  or `D3DPOOL_SCRATCH` surface, or into a level of a texture in either
+  pool, is recorded in the frame and settles when the destination is next
+  read, so a game that reads back every frame does not wait for the GPU
+  inside the call. What can still fail is decided by the encoder or the
+  submission after the call has returned: a source the encoder cannot
+  resolve, a destination it cannot wrap in a buffer, a resolve the
+  submission declines, a copy whose geometry it refuses, or a submission the
+  GPU fails. A synchronous copy would answer `D3DERR_INVALIDCALL` for each
+  of those; the queued one has already answered `D3D_OK`, and the
+  destination reads what it held before (zeros if nothing had written it),
+  with one log line. Every refusal the call can decide itself (a source or
+  destination of another device, a locked or DC-held destination, a format
+  or extent mismatch, a failed device) still answers at the call. Answering
+  every failure there would mean waiting for the GPU in every call, the cost
+  the queue removes. No conformance site observes it; `docs/ARCHITECTURE.md`
+  ("A readback into system memory rides the frame") has the mechanism. No
+  knob.
+- **`GetFrontBufferData` reads the back buffer, not a front buffer.** The
+  device keeps one back-buffer texture, which the presenter reads into the
+  drawable, and no copy of the presented image: once the next frame writes
+  the back buffer (its first pass under `D3DSWAPEFFECT_DISCARD` opens
+  `DontCare`), that image exists nowhere the layer can read. The front-buffer
+  read is queued at the call's place in the frame, so a call after `Present`
+  and before the next frame first writes the back buffer returns the
+  presented image, and a call after that write returns the frame being
+  drawn. D3D9 returns the presented image in both cases. Keeping it would
+  cost a copy of the back buffer on every `Present` (by memory bandwidth,
+  about 0.25 ms of GPU time at 1080p on an M1) and a texture of its size,
+  for every game, where no title is known to read the front buffer after
+  drawing into the next frame. DXVK reads the back buffer the same way only
+  for `D3DSWAPEFFECT_COPY` and for a windowed `D3DSWAPEFFECT_DISCARD` swap
+  chain with one back buffer; a swap chain it flips keeps the presented
+  image in a buffer of its own. An opt-in copy is issue #1294. No
+  conformance site observes it; the end-to-end `render_target` tests pin
+  the read before the next frame's first write. No knob.
 
 ## Range-fog coverage
 
