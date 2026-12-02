@@ -1837,11 +1837,16 @@ bench: install-windows-$(ARCH) install-unix-arm64
 # log holds the steady submissions, into
 # `<leg>/shape/`, and the report compares the passes and load/store decisions
 # of its steady submission between the legs; a difference fails the run
-# unless ACCEPT names `shape` or `shape:<bench>`. Exit 1 is a regression
-# or a shape change, 2 a run or a directory that cannot be trusted. `make
-# bench-compare AB_DIR=<that directory>` judges it again, shapes included,
-# with another ACCEPT for instance, into a report of its own
-# (`report-compare-<time>.txt`) beside the one the run wrote.
+# unless ACCEPT names `shape` or `shape:<bench>`. When the run fails by
+# regressed rows alone, the tree is set up afresh and the benchmarks that
+# hold them run again into `confirm/` of the run's directory: a regressed row
+# counts only when that confirmation run regresses it too (CONTRIBUTING.md,
+# Benchmarks), and `report.txt` ends with which rows it confirmed and which
+# it dropped. Exit 1 is a confirmed regression, a changed exact count or a
+# shape change, 2 a run or a directory that cannot be trusted. `make
+# bench-compare AB_DIR=<that directory>` judges it again, shapes and a
+# confirmation run included, with another ACCEPT for instance, into a report
+# of its own (`report-compare-<time>.txt`) beside the one the run wrote.
 #
 # The host emitter benchmark (`make bench-host`) runs in rounds of its own,
 # the first benchmark processes of the run, before the end-to-end benchmarks
@@ -1937,6 +1942,24 @@ endef
 # the clone's mtld3d tree again, and each leg's build is laid out in its
 # layer directory.
 BENCH_TREE_SETUP = $(call LEG_TREE_SETUP,$(ISOLATED_ROOT),$(call LEG_INSTALL,$(ISOLATED_ROOT)/sdk,$(CURDIR)/windows/target/$(PE_i386)/production,$(if $(filter arm64x,$(ARCH)),$(CURDIR)/windows/target/arm64x/production),$(CURDIR)/unix/target/$(UNIX_TARGET_arm64)/production)) ; $(call BENCH_TREE_STRIP,$(ISOLATED_ROOT)/sdk) ; $(call BENCH_LAYER_DIR,$(call bench_layers,base),$(BENCH_BASE_DIR)) ; $(call BENCH_LAYER_DIR,$(call bench_layers,cand),$(CURDIR))
+# The runner's `bench-ab` command both runs of `make bench-ab` share, the
+# first and its confirmation run, run from E2E_RUNNER_DIR; each adds its own
+# `--out`, and the confirmation run `--confirm`, then `--` and the binary.
+# The confirmation run reuses `--report`: the report there is then the first
+# run's followed by what the confirmation run settled.
+BENCH_AB_RUNNER = unset MTL_CAPTURE_ENABLED && WINEDEBUG= MTL_DEBUG_LAYER=0 MTL_HUD_ENABLED=0 \
+	$(E2E_RUNNER) bench-ab --runs $(RUNS) --timeout $(BENCH_TIMEOUT) --wait-idle $(BENCH_WAIT_IDLE) \
+	--base-wine '$(ISOLATED_ROOT)/sdk/bin/wine' --base-prefix '$(ISOLATED_ROOT)/prefix' \
+	--base-dlls '$(call bench_layers,base)' --base-stamp '$(BENCH_BASE_STAMP)' \
+	--cand-wine '$(ISOLATED_ROOT)/sdk/bin/wine' --cand-prefix '$(ISOLATED_ROOT)/prefix' \
+	--cand-dlls '$(call bench_layers,cand)' --cand-stamp '$(BENCH_CAND_STAMP)' \
+	--config '$(BENCH_CONF_AB)' $(BENCH_FILTERS) \
+	$(BENCH_HOST_FLAGS) $(if $(BENCH_CORPUS),--corpus-dir '$(BENCH_AB_OUT)/corpus') \
+	$(if $(ACCEPT),--accept '$(ACCEPT)') $(BENCH_SAME_IMAGE) --report '$(BENCH_AB_OUT)/report.txt'
+# The file a first run leaves in its directory when it failed by regressed
+# rows alone, naming the benchmarks a confirmation run has to run again
+# (`CONFIRM_FILE` in `unix/e2e/src/bench/confirm.rs`).
+BENCH_CONFIRM_FILE := confirm-benches.txt
 # Stops the persistent wineserver of the run's prefix, whatever state the run
 # left it in; a tree that has no server is left as it is.
 define BENCH_STOP_SERVERS
@@ -2009,17 +2032,20 @@ bench-ab:
 		[ $$tree -eq 0 ] && [ $$built -eq 0 ] || { $(BENCH_STOP_SERVERS); stop_servers; exit 2; }
 	$(if $(BENCH_CORPUS),$(call bench_stage_corpus,$(BENCH_AB_OUT)))
 	$(BENCH_STOP_SERVERS); trap stop_servers EXIT; \
-	$(BENCH_SUITE_ASSIGN); \
-	$(BENCH_SUITE_COPY) && cd $(E2E_RUNNER_DIR) && unset MTL_CAPTURE_ENABLED && WINEDEBUG= MTL_DEBUG_LAYER=0 MTL_HUD_ENABLED=0 \
-		$(E2E_RUNNER) bench-ab --out '$(BENCH_AB_OUT)' --runs $(RUNS) --timeout $(BENCH_TIMEOUT) \
-		--wait-idle $(BENCH_WAIT_IDLE) \
-		--base-wine '$(ISOLATED_ROOT)/sdk/bin/wine' --base-prefix '$(ISOLATED_ROOT)/prefix' \
-		--base-dlls '$(call bench_layers,base)' --base-stamp '$(BENCH_BASE_STAMP)' \
-		--cand-wine '$(ISOLATED_ROOT)/sdk/bin/wine' --cand-prefix '$(ISOLATED_ROOT)/prefix' \
-		--cand-dlls '$(call bench_layers,cand)' --cand-stamp '$(BENCH_CAND_STAMP)' \
-		--config '$(BENCH_CONF_AB)' $(BENCH_FILTERS) \
-		$(BENCH_HOST_FLAGS) $(if $(BENCH_CORPUS),--corpus-dir '$(BENCH_AB_OUT)/corpus') \
-		$(if $(ACCEPT),--accept '$(ACCEPT)') $(BENCH_SAME_IMAGE) --report '$(BENCH_AB_OUT)/report.txt' -- $$suite
+	$(BENCH_SUITE_ASSIGN); built=$$suite; \
+	$(BENCH_SUITE_COPY) || exit 2; \
+	( cd $(E2E_RUNNER_DIR) && $(BENCH_AB_RUNNER) --out '$(BENCH_AB_OUT)' -- $$suite ); status=$$?; \
+	if [ $$status -eq 1 ] && [ -f '$(BENCH_AB_OUT)/$(BENCH_CONFIRM_FILE)' ]; then \
+		echo "make bench-ab: a confirmation run in a Wine tree set up afresh decides which regressed rows count"; \
+		stop_servers; \
+		( $(BENCH_TREE_SETUP) ) > '$(BENCH_AB_OUT)/configure-confirm.log' 2>&1; tree=$$?; \
+		$(call bench_leg_failed,$$tree,Wine tree's setup for the confirmation run,configure-confirm.log); \
+		[ $$tree -eq 0 ] || exit 2; \
+		suite=$$built; $(BENCH_SUITE_COPY) || exit 2; \
+		( cd $(E2E_RUNNER_DIR) && $(BENCH_AB_RUNNER) --out '$(BENCH_AB_OUT)/confirm' \
+			--confirm '$(BENCH_AB_OUT)' -- $$suite ); status=$$?; \
+	fi; \
+	exit $$status
 
 bench-compare:
 	test -n '$(AB_DIR)' || { echo "make bench-compare needs AB_DIR=<a directory make bench-ab wrote>" >&2; exit 2; }

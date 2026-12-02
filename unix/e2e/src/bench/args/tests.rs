@@ -303,6 +303,17 @@ fn ab_takes_the_staged_corpus_directory() {
 }
 
 #[test]
+fn ab_takes_the_first_run_a_confirmation_run_settles() {
+    let mut tokens = LEGS.to_vec();
+    tokens.extend(["--out", "/ab", "--", "/e2e.exe"]);
+    assert!(parse_ab(args(&tokens)).unwrap().confirm.is_none());
+    let mut tokens = LEGS.to_vec();
+    tokens.extend(["--out", "/ab/confirm", "--confirm", "/ab", "--", "/e2e.exe"]);
+    let config = parse_ab(args(&tokens)).unwrap();
+    assert_eq!(config.confirm.as_deref(), Some(std::path::Path::new("/ab")));
+}
+
+#[test]
 fn ab_takes_both_layer_directories_or_neither() {
     let mut tokens = LEGS.to_vec();
     tokens.extend(["--out", "/ab", "--", "/e2e.exe"]);

@@ -523,17 +523,32 @@ pub fn judge_dir(dir: &Path, options: &Options, report: Option<&Path>) -> Result
     let text = comparison.render();
     print!("{text}");
     if let Some(path) = report {
-        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-        }
-        fs::write(path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
-        println!("bench-compare: report written to {}", path.display());
+        write_report(path, &text)?;
     }
-    Ok(if comparison.failed() {
+    Ok(exit_code(comparison.failed()))
+}
+
+/// Write the report `text` to `path`, its directory created first, and say where it went.
+///
+/// # Errors
+///
+/// Returns a message when the directory or the file cannot be written.
+pub fn write_report(path: &Path, text: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    println!("bench-compare: report written to {}", path.display());
+    Ok(())
+}
+
+/// The exit code of a judged run: 1 when it failed, 0 when it passed.
+pub fn exit_code(failed: bool) -> ExitCode {
+    if failed {
         ExitCode::from(1)
     } else {
         ExitCode::SUCCESS
-    })
+    }
 }
 
 /// Judge the A/B directory `dir`.

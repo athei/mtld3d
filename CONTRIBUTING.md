@@ -336,10 +336,25 @@ leg's processes its directory as `WINEDLLPATH`, which the loader searches
 after the clone's own directories. A process that misses it finds no
 `d3d9.dll`, and the runner fails a run whose legs loaded one image of a
 binary while their directories hold two different files of it, or the other
-way round. With a tree and prefix per leg, each leg had a wineserver of its
-own for the whole run, and A/A runs of one commit failed the gate in five of
-six runs on rows that kept one sign through every round and changed from run
-to run; with one tree and prefix three A/A runs passed (issue #1272).
+way round.
+
+A regressed row counts only when a second run regresses it too. What a leg
+sets up once per run and keeps through all its rounds moves rows by an
+offset of its own: a wineserver per leg did, which is why both legs share
+one, and each leg's own copy of the layer files still does, since two builds
+are always two files (issue #1272). Such an offset holds in every pair of a
+run and changes from run to run, so the pairs read it as no noise at all,
+and A/A runs of one commit failed the gate in five of six runs. So when a
+run fails by regressed rows alone, `make bench-ab` sets the tree up afresh
+(new layer copies, a new prefix and wineserver) and runs the benchmarks that
+hold them again into `confirm/` of the run's directory, with the same
+`RUNS`. A row stays regressed only when that confirmation run regresses the
+same metric of the same benchmark too; `report.txt` ends with the rows it
+confirmed and the rows it dropped, and the run exits 1 only for a confirmed
+one. A changed exact count, a removed metric and a changed pass shape are no
+offsets: they fail the first run with no confirmation run, and an improved
+row needs none. `make bench-compare` of a directory with a `confirm/` judges
+both runs the same way.
 `ARCH=arm64x make bench-ab` needs a `BASE` whose Makefile has
 `windows-arm64x`: it stops with a message naming `BASE` otherwise. A `BASE`
 whose Makefile predates `WINE_SDK` as the one Wine is given the variables of
@@ -486,7 +501,8 @@ when neither needs a build, longer when a change rebuilds the production
 layer in both legs. An A/A run of one commit against itself should take
 about 9 minutes in all, down from the 20 an earlier layout of the run took
 (an estimate from that run's timestamps and the new spans; the first run's
-timestamps say what it is on your machine). `BENCH_SET=full` runs every
+timestamps say what it is on your machine). A confirmation run adds the
+tree's setup and the rounds of the benchmarks it reruns. `BENCH_SET=full` runs every
 benchmark, the shader-stutter and cold-start ones included, and takes about
 twice as long. `BENCH_SET` may also be a space-separated list of test-name
 filters, each selecting the benchmarks whose test path contains it, mixed

@@ -53,8 +53,8 @@ use std::{
 
 use super::{
     Leg, SAME_IMAGE_FILE, SHAPE_DIR, WARMUP_DIR, WINE_FILE,
-    compare::{self, Options},
-    machine,
+    compare::Options,
+    confirm, machine,
     metrics::{self, Class, MetricsFile},
     shape::{self, Identity, SHAPE_RUST_LOG},
 };
@@ -79,14 +79,14 @@ pub const LAYER_D3D9: [(&str, &str); 2] = [
 /// Where a leg's layer directory holds `mtld3d.so`.
 pub const LAYER_UNIX: &str = "aarch64-unix/mtld3d.so";
 
+/// How progress lines and errors name the host emitter benchmark, and the filter that selects it.
+pub const HOST_ID: &str = "host::emit_corpus";
+
 /// The metric a progress line shows, when the benchmark reports it.
 const PROGRESS_METRIC: &str = "frame.p50";
 
 /// The name under a run directory where a benchmark finds the staged shader caches.
 const CORPUS_LINK: &str = "corpus";
-
-/// How progress lines and errors name the host emitter benchmark.
-const HOST_ID: &str = "host::emit_corpus";
 
 /// The file in a round directory that keeps what the host benchmark printed.
 const HOST_LOG: &str = "host-emit.log";
@@ -150,6 +150,11 @@ pub struct AbConfig {
     pub host: Option<HostBench>,
     /// The staged shader caches, linked into every end-to-end run's directory as `corpus`.
     pub corpus_dir: Option<PathBuf>,
+    /// The first run's A/B directory when this is its confirmation run ([`confirm`]).
+    ///
+    /// The benchmarks to run are the ones that first run named; `benches`
+    /// is ignored, and the host emitter runs only when it is one of them.
+    pub confirm: Option<PathBuf>,
 }
 
 /// The host emitter benchmark: each leg's own `emit_corpus`, and the caches both read.
@@ -221,7 +226,25 @@ pub fn run(config: &AbConfig) -> Result<ExitCode, String> {
     fs::write(&wine_file, format!("{wine}\n"))
         .map_err(|e| format!("{}: {e}", wine_file.display()))?;
     println!("bench-ab: both legs run {wine}");
-    let benches = select_benches(config)?;
+    let first_filters = config
+        .confirm
+        .as_deref()
+        .map(confirm::read_filters)
+        .transpose()?;
+    let filters = first_filters.as_deref().unwrap_or(&config.benches);
+    let host = config.host.as_ref().filter(|_| {
+        first_filters
+            .as_ref()
+            .is_none_or(|filters| filters.iter().any(|filter| names_host(filter)))
+    });
+    if let Some(first) = &config.confirm {
+        println!(
+            "bench-ab: confirmation run of {} for the regressed rows of {}",
+            filters.join(", "),
+            first.display()
+        );
+    }
+    let benches = select_benches(config, filters, host.is_some())?;
     if config.options.allow_same_image {
         // Recorded in the directory so that a later `bench-compare` of it
         // allows what this run allowed.
@@ -239,7 +262,7 @@ pub fn run(config: &AbConfig) -> Result<ExitCode, String> {
         benches.len(),
         groups.len(),
         if groups.len() == 1 { "" } else { "es" },
-        if config.host.is_some() {
+        if host.is_some() {
             ", and the host emitter benchmark"
         } else {
             ""
@@ -259,12 +282,7 @@ pub fn run(config: &AbConfig) -> Result<ExitCode, String> {
         .filter_map(|wine| Some(wine.parent()?.parent()?.to_path_buf()))
         .collect();
     wines.dedup();
-    for step in schedule(
-        groups.len(),
-        benches.len(),
-        config.host.is_some(),
-        config.runs,
-    ) {
+    for step in schedule(groups.len(), benches.len(), host.is_some(), config.runs) {
         let leg = match &step {
             Step::Warmup { leg, .. }
             | Step::Round { leg, .. }
@@ -348,7 +366,7 @@ pub fn run(config: &AbConfig) -> Result<ExitCode, String> {
             }
             Step::Host { round, leg } => {
                 // The schedule has host steps only when the run has the benchmark.
-                let Some(host) = &config.host else {
+                let Some(host) = host else {
                     continue;
                 };
                 let exe = match leg {
@@ -370,7 +388,12 @@ pub fn run(config: &AbConfig) -> Result<ExitCode, String> {
             }
         }
     }
-    compare::judge_dir(&out, &config.options, config.report.as_deref())
+    confirm::judge(
+        &out,
+        config.confirm.as_deref(),
+        &config.options,
+        config.report.as_deref(),
+    )
 }
 
 /// The order of the runs, the leg that goes first alternating from round to round.
@@ -624,19 +647,24 @@ fn wine_version(wine: &Path) -> Result<String, String> {
     Ok(version)
 }
 
-/// The benchmarks the patterns select, listed out of each binary under the candidate leg.
+/// The benchmarks `patterns` select, listed out of each binary under the candidate leg.
 ///
 /// A pattern that selects nothing is noted and skipped, since a benchmark
 /// set may name benchmarks a checkout does not carry yet; a test two
-/// patterns select runs once.
-fn select_benches(config: &AbConfig) -> Result<Vec<Bench>, String> {
+/// patterns select runs once. `host` says whether the run has the host
+/// emitter benchmark.
+fn select_benches(
+    config: &AbConfig,
+    patterns: &[String],
+    host: bool,
+) -> Result<Vec<Bench>, String> {
     let mut found: Vec<Bench> = Vec::new();
     for exe in &config.exes {
         let binary = binary_name(exe);
         let mut launcher = leg_launcher(&config.cand, exe, None, config.timeout, "info")?;
         for name in launcher.list()? {
             let id = test_id(&binary, &name);
-            if selected(&id, &config.benches) {
+            if selected(&id, patterns) {
                 found.push(Bench {
                     exe: exe.clone(),
                     name,
@@ -646,7 +674,7 @@ fn select_benches(config: &AbConfig) -> Result<Vec<Bench>, String> {
         }
     }
     let ids: Vec<&str> = found.iter().map(|bench| bench.id.as_str()).collect();
-    for note in check_selection(&config.benches, &ids, config.host.is_some())? {
+    for note in check_selection(patterns, &ids, host)? {
         println!("{note}");
     }
     Ok(found)

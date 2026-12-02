@@ -105,6 +105,9 @@ pub fn parse_compare(mut args: impl Iterator<Item = String>) -> Result<CompareCo
 /// `--corpus-dir <dir>` names the staged shader caches every end-to-end run
 /// sees as `corpus` in its log directory, where the cold-start benchmark
 /// looks for them.
+/// `--confirm <dir>` makes the run the confirmation run of the first run in
+/// `<dir>`: it runs the benchmarks that run named and settles its regressed
+/// rows (`confirm`).
 /// `--wait-idle <secs>` waits for three consecutive measured quiet samples
 /// before each timed process, for at most that many seconds; zero (the
 /// default) keeps the single advisory sample without waiting.
@@ -128,12 +131,14 @@ pub fn parse_ab(mut args: impl Iterator<Item = String>) -> Result<AbConfig, Stri
     let (mut base_host, mut cand_host) = (None, None);
     let mut corpora = Vec::new();
     let mut corpus_dir = None;
+    let mut confirm = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--base-host" => base_host = Some(PathBuf::from(value(&mut args, &arg)?)),
             "--cand-host" => cand_host = Some(PathBuf::from(value(&mut args, &arg)?)),
             "--host-corpus" => corpora.push(PathBuf::from(value(&mut args, &arg)?)),
             "--corpus-dir" => corpus_dir = Some(PathBuf::from(value(&mut args, &arg)?)),
+            "--confirm" => confirm = Some(PathBuf::from(value(&mut args, &arg)?)),
             "--base-wine" => base.wine = Some(PathBuf::from(value(&mut args, &arg)?)),
             "--base-prefix" => base.prefix = Some(PathBuf::from(value(&mut args, &arg)?)),
             "--base-stamp" => base.stamp = Some(value(&mut args, &arg)?),
@@ -220,6 +225,7 @@ pub fn parse_ab(mut args: impl Iterator<Item = String>) -> Result<AbConfig, Stri
         report,
         host,
         corpus_dir,
+        confirm,
     })
 }
 
