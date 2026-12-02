@@ -826,6 +826,7 @@ fn run_checks(
         hr == D3D_OK && size == Some(SECOND_RESET_SIZE),
         &format!("hr={hr:#x}, back buffer {size:?}"),
     );
+    other.removeFromSuperview();
     render_checks(run, &device, SECOND_RESET_SIZE);
 
     cursor_and_dc_checks(run, &device);
