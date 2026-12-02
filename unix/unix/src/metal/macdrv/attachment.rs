@@ -828,11 +828,10 @@ fn write_request(
     // SAFETY: as in `publish_backing_scale`: the PE side backs this address
     // with an `AtomicU64` in a box it keeps until after the teardown thunk
     // that unregisters the record has returned, and the caller found the
-    // record live under the registry lock it still holds.
+    // record live under the registry lock it still holds. The box places it
+    // at 8-byte alignment in both images, which `AtomicU64` needs.
     let sink = unsafe { &*(att.client_surface_request_sink as *const AtomicU64) };
-    sink.update(Ordering::Release, Ordering::Relaxed, |word| {
-        reason.add_to(word, pixels)
-    });
+    reason.add_to_word(sink, pixels);
     true
 }
 

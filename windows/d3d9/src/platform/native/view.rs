@@ -113,9 +113,7 @@ pub fn ask_missed_resize(window: *mut c_void, measured: Option<(u32, u32)>, word
         if pixels == measured {
             return;
         }
-        word.update(Ordering::Release, Ordering::Relaxed, |pending| {
-            ClientSurfaceRequest::CLIENT_AREA_CHANGED.add_to(pending, pixels)
-        });
+        ClientSurfaceRequest::CLIENT_AREA_CHANGED.add_to_word(word, pixels);
         log::debug!(
             target: LOG_TARGET,
             "view {address:#x} went from {measured:?} to {pixels:?} pixels during its attach; \

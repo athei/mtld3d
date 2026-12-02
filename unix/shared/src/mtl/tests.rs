@@ -268,4 +268,17 @@ fn a_client_surface_request_word_carries_the_reasons_and_the_view_size() {
         (R::CLIENT_AREA_CHANGED, Some((1280, 720))),
         "a resize replaces the pending size"
     );
+    let shared = AtomicU64::new(pending);
+    R::ATTACHED.add_to_word(&shared, Some((7, 9)));
+    assert_eq!(
+        R::unpack(shared.load(Ordering::Relaxed)),
+        (R::ATTACHED | R::CLIENT_AREA_CHANGED, Some((2560, 1440))),
+        "the word takes another reason as add_to adds it"
+    );
+    R::CLIENT_AREA_CHANGED.add_to_word(&shared, None);
+    assert_eq!(
+        R::unpack(shared.load(Ordering::Relaxed)),
+        (R::ATTACHED | R::CLIENT_AREA_CHANGED, None),
+        "the word takes a resize as add_to adds it"
+    );
 }

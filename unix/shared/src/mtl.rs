@@ -24,6 +24,8 @@
 //! on `Command::cmd`), typed decoding uses `Enum::from_repr(raw) ->
 //! Option<Self>` from `strum::FromRepr`. Never cast, never transmute.
 
+use core::sync::atomic::{AtomicU64, Ordering};
+
 use bitflags::bitflags;
 
 /// Concrete depth extraction kernel, selected from the source texture's planes and samples.
@@ -970,6 +972,19 @@ impl ClientSurfaceRequest {
         } else {
             word | u64::from(self.bits())
         }
+    }
+
+    /// Add this request to the device's request word, as [`Self::add_to`] adds it.
+    ///
+    /// The exchange that lands is `Release`, paired with the `Acquire` of the
+    /// swap that takes the word at the device's next `Present`, so what the
+    /// writer did before asking is visible to the frame that answers it. A
+    /// failed exchange is `Relaxed`: it only reloads the word for the next
+    /// try, and nothing is read behind it.
+    pub fn add_to_word(self, word: &AtomicU64, pixels: Option<(u32, u32)>) {
+        word.update(Ordering::Release, Ordering::Relaxed, |pending| {
+            self.add_to(pending, pixels)
+        });
     }
 
     /// The reasons and the view's size in pixels a request word holds, the size `None` for zero.
