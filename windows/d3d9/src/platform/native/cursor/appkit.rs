@@ -34,9 +34,10 @@ use crate::device::cursor::LOG_TARGET;
 /// The tracking area's options.
 ///
 /// `InVisibleRect` keeps the area the view's visible rect through every
-/// resize, so nothing re-frames it. `ActiveInActiveApp` delivers while
-/// another window of the host is key, where `ActiveInKeyWindow` would not;
-/// `ActiveAlways` delivers no cursor updates.
+/// resize, so nothing re-frames it. `ActiveInActiveApp` is the widest
+/// activity option that still gets cursor updates; `ActiveAlways` gets none.
+/// `AppKit` resolves cursors only for the key window, so over a device window
+/// that is not key the host's cursor shows whatever the option.
 const AREA_OPTIONS: NSTrackingAreaOptions = NSTrackingAreaOptions::CursorUpdate
     .union(NSTrackingAreaOptions::InVisibleRect)
     .union(NSTrackingAreaOptions::ActiveInActiveApp);

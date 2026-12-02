@@ -155,7 +155,7 @@ impl ViewCursor {
 /// [`Self::get_mut`] and [`Self::take`], takes the marker too. A shared
 /// `&Parked` reaches nothing. One dropped without [`Self::take`] leaks its
 /// value rather than drop it on a thread that may not be the main thread.
-pub struct Parked<T> {
+struct Parked<T> {
     /// The address of the value's box.
     address: usize,
     value: PhantomData<fn() -> T>,
@@ -163,7 +163,7 @@ pub struct Parked<T> {
 
 impl<T> Parked<T> {
     /// Park `value`.
-    pub fn new(value: T, _mtm: MainThreadMarker) -> Self {
+    fn new(value: T, _mtm: MainThreadMarker) -> Self {
         Self {
             address: Box::into_raw(Box::new(value)).expose_provenance(),
             value: PhantomData,
@@ -171,7 +171,7 @@ impl<T> Parked<T> {
     }
 
     /// The parked value.
-    pub fn get_mut(&mut self, _mtm: MainThreadMarker) -> &mut T {
+    fn get_mut(&mut self, _mtm: MainThreadMarker) -> &mut T {
         // SAFETY: `address` is the box `new` leaked, which only `take` frees
         // and only this `Parked` names, so the value is live and the `&mut
         // self` borrow is the only one; the marker keeps it on the main thread
@@ -180,7 +180,7 @@ impl<T> Parked<T> {
     }
 
     /// The parked value, unparked.
-    pub fn take(self, _mtm: MainThreadMarker) -> T {
+    fn take(self, _mtm: MainThreadMarker) -> T {
         // SAFETY: as in `get_mut`; `self` is consumed, so the box is freed once.
         *unsafe { Box::from_raw(core::ptr::with_exposed_provenance_mut::<T>(self.address)) }
     }

@@ -315,7 +315,9 @@ unless its entry says otherwise.
 - No window procedure is installed. The back buffer follows the view's size
   at the next `Present`.
 - The cursor is an `NSCursor` over the device's view, set while the pointer
-  is inside it; outside the view the cursor is the host's. The hardware
+  is inside it; outside the view the cursor is the host's. It shows while
+  the device's window is the key window: over a window that is not key the
+  host's cursor, the arrow, shows. The hardware
   cursor is the only one: `cursor.software` is ignored, which the attach
   logs. `SetCursorPosition` does not move the pointer, which is logged once.
 - A device window that is no `NSView` returns `D3DERR_INVALIDCALL` from
