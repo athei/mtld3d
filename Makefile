@@ -2379,11 +2379,14 @@ setup-rust:
 	# `llvm-lib` gets llvm-ar's lib.exe-compatible mode, which is the syntax
 	# cc-rs uses for an MSVC target. windows/.cargo/config.toml names both
 	# without a path, so they go in the cargo bin directory, which is already on
-	# PATH anywhere cargo works and is cached as one unit with the toolchain.
+	# PATH anywhere cargo works and is cached as one unit with the toolchain. A
+	# rustup that keeps its proxies elsewhere may not have made that directory,
+	# so it is made here.
 	@bin=$$(rustc +$(RUST_STABLE) --print sysroot)/lib/rustlib/$(UNIX_NATIVE_TARGET)/bin ; \
 	dest=$${CARGO_HOME:-$$HOME/.cargo}/bin ; \
 	echo "==> tools: $$dest/{lld-link,llvm-lib} -> $$bin/{rust-lld,llvm-ar}" ; \
-	ln -sf $$bin/rust-lld $$dest/lld-link ; \
+	mkdir -p $$dest && \
+	ln -sf $$bin/rust-lld $$dest/lld-link && \
 	ln -sf $$bin/llvm-ar $$dest/llvm-lib
 
 # Tooling only a person uses: cargo-edit backs `upgrade` and `upgrade-incompat`,
