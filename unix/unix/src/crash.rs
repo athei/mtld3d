@@ -542,7 +542,7 @@ extern "C" fn handler(signo: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut 
 /// the return addresses into our dylib on the faulting stack, which is what
 /// ties a fault in a framework to the call of ours that provoked it. Written
 /// in pieces rather than one buffer, because an image path can be longer than
-/// the line buffer. Stops after [`FOREIGN_REPORT_LIMIT`] reports, since a game
+/// the line buffer. Stops after `FOREIGN_REPORT_LIMIT` reports, since a game
 /// may probe with faults of its own and every one would cost the lookups.
 ///
 /// `terminal` says the fault is not going back to anyone, so the cap does not

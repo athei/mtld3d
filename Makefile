@@ -2092,6 +2092,8 @@ test-e2e-discovery:
 # links, malformed HTML in doc comments. `audit` gates the *shape* of a doc block
 # and clippy gates its prose; only rustdoc knows whether its links resolve.
 # `build.warnings` covers rustdoc warnings too, so no RUSTDOCFLAGS needed.
+# Every leg passes `--document-private-items`: without it rustdoc resolves only
+# the links of items a crate's public API reaches, and most modules are private.
 doc: doc-windows doc-unix
 
 # The windows workspace is documented for a PE target, not the host: d3d9 and the
@@ -2103,11 +2105,11 @@ doc: doc-windows doc-unix
 # cache's links.
 doc-windows:
 	$(WINE_SDK_REQUIRE)
-	cd windows && cargo +$(RUST_STABLE) doc --no-deps --target $(PE_i386) $(DENY_WARNINGS)
-	cd windows && cargo +$(RUST_STABLE) doc --no-deps -p mtld3d-core --features mtld3d-core/disk-cache --target $(PE_i386) $(DENY_WARNINGS)
+	cd windows && cargo +$(RUST_STABLE) doc --no-deps --document-private-items --target $(PE_i386) $(DENY_WARNINGS)
+	cd windows && cargo +$(RUST_STABLE) doc --no-deps --document-private-items -p mtld3d-core --features mtld3d-core/disk-cache --target $(PE_i386) $(DENY_WARNINGS)
 
 doc-unix:
-	cd unix && cargo +$(RUST_STABLE) doc --no-deps $(DENY_WARNINGS)
+	cd unix && cargo +$(RUST_STABLE) doc --no-deps --document-private-items $(DENY_WARNINGS)
 
 # One command to run before every commit: formatting, the full clippy sweep, the
 # PERF=1 clippy legs and unit tests, the conventions audit, the Makefile

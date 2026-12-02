@@ -3,8 +3,9 @@
 //! The handle is a wire-side `u64` tagged with a marker.
 //!
 //! [`MetalHandle::new`] is `unsafe` (caller asserts the wire `u64` is
-//! either zero or a retained `id<K::Real>`); the [`into_retained`]
-//! conversion below is **safe** because the invariant rides on the
+//! either zero or a retained `id<K::Real>`); the
+//! [`into_retained`](IntoRetained::into_retained) conversion below is
+//! **safe** because the invariant rides on the
 //! [`MetalHandle`] type.
 
 use core::hash::Hash;

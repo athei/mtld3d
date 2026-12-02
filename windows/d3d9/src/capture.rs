@@ -1,6 +1,6 @@
 //! Ctrl+Shift+P hotkey poll: one press arms the frame dump and the Metal GPU capture.
 //!
-//! Both diagnostics cover the same [`FrameDump::FRAMES`] consecutive frames
+//! Both diagnostics cover the same `FrameDump::FRAMES` consecutive frames
 //! (see `device::frame_dump`): the dump logs the D3D9-level events a GPU
 //! trace cannot know, the trace holds everything Metal saw, and the dump's
 //! draw numbering and frame labels name the trace's nodes.
@@ -24,8 +24,6 @@
 //! `GPU_CAPTURE_STOP`. The encoder thread brackets those frames with the
 //! `StartGpuCapture` / `StopGpuCapture` thunks. The trace lands next to
 //! the process's log file, numbered per press.
-//!
-//! [`FrameDump::FRAMES`]: crate::device::frame_dump::FrameDump::FRAMES
 
 use std::sync::atomic::{AtomicBool, Ordering};
 

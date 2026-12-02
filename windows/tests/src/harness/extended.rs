@@ -1,8 +1,7 @@
 //! The `IDirect3D9Ex` and `IDirect3DDevice9Ex` calls a [`Harness`] makes.
 //!
 //! These reach past the base vtables, so they are only valid on a harness
-//! created with [`Factory::Extended`](super::Factory::Extended) or
-//! [`Factory::ExtendedDeviceEx`](super::Factory::ExtendedDeviceEx); the
+//! created with [`Factory::Extended`] or [`Factory::ExtendedDeviceEx`]; the
 //! tests that call them create one first.
 
 use core::{ffi::c_void, marker::PhantomData};

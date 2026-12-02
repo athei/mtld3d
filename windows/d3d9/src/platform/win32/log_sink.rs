@@ -1,6 +1,6 @@
 //! The PE-side logger's sink: a queue drained by one logging thread.
 //!
-//! `env_logger` hands every formatted line to [`Sink::write`], which copies
+//! `env_logger` hands every formatted line to [`Sink`], whose `write` copies
 //! the bytes into an unbounded channel without a Unix call or a queue-capacity
 //! wait. PE callers pay formatting, a line allocation and a queue push. Native
 //! encoder workers use the Unix logger directly instead of this sink.
