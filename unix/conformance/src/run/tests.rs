@@ -15,7 +15,8 @@
 //! reaches whoever reads the raw dir. A process that runs out of its budget
 //! has to be sampled before the kill, with the sample kept beside the raw log
 //! and named on its `TIMED OUT` line: the kill leaves no other account of
-//! where the process was. Its `TIMED OUT` line names the wineserver sample
+//! where the process was. The sample is kept there only: `sample` leaves no
+//! copy of it in `/tmp`. Its `TIMED OUT` line names the wineserver sample
 //! too, and that file says why it holds no stacks when no server was looked
 //! for. A pipe a process outside the subtest's group still
 //! holds after the subtest is gone must not park the run: the collection ends
@@ -40,9 +41,10 @@
 
 use std::{
     fs,
+    io::{BufRead as _, BufReader},
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use super::{
@@ -155,15 +157,40 @@ fn the_drivers_hang_lines_are_recognised_and_nothing_else_is() {
 /// only asks that the exe be a file. A script that has to outlive its lines
 /// sleeps in a child of its own, which holds the pipes past the shell: the
 /// kill has to take the group, or the run would wait for that child.
-fn script(name: &str, body: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "mtld3d-conformance-run-{}-{name}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir).expect("temp dir");
-    let path = dir.join("d3d9_test.sh");
-    fs::write(&path, body).expect("script");
-    path
+///
+/// The directory holds everything the test writes beside the script: its raw
+/// output, its samples, its stand-in Wine tools. It is removed when the value
+/// drops, so a test that fails or panics leaves nothing in the temp dir either.
+struct Script {
+    dir: PathBuf,
+}
+
+impl Script {
+    fn new(name: &str, body: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "mtld3d-conformance-run-{}-{name}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).expect("temp dir");
+        let script = Self { dir };
+        fs::write(script.exe(), body).expect("script");
+        script
+    }
+
+    /// The script `run_subtest` is handed as the test binary.
+    fn exe(&self) -> PathBuf {
+        self.dir.join("d3d9_test.sh")
+    }
+
+    fn dir(&self) -> &Path {
+        &self.dir
+    }
+}
+
+impl Drop for Script {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
 }
 
 /// The spawn a script stands in for, keeping nothing.
@@ -200,12 +227,12 @@ const PROMPT: Duration = Duration::from_secs(5);
 
 #[test]
 fn a_subtest_that_hangs_the_gpu_is_stopped_at_once() {
-    let exe = script(
+    let script = Script::new(
         "hang",
         &format!("echo 'visual.c:100: Test failed: x'\necho '{DRIVER_HANG}' >&2\nsleep 30\n"),
     );
     let started = Instant::now();
-    let run = run_subtest(&launch(exe), LEG, Subtest::Visual, None).expect("spawn sh");
+    let run = run_subtest(&launch(script.exe()), LEG, Subtest::Visual, None).expect("spawn sh");
     let elapsed = started.elapsed();
     assert!(run.gpu_hang);
     assert!(run.result.crash, "a leg cut short is not a clean count");
@@ -217,13 +244,13 @@ fn a_subtest_that_hangs_the_gpu_is_stopped_at_once() {
 
 #[test]
 fn a_hang_line_before_a_clean_exit_still_counts() {
-    let exe = script(
+    let script = Script::new(
         "hang-exit",
         &format!(
             "echo '{DRIVER_IGNORED}' >&2\necho 'visual: 10 tests executed (0 marked as todo, 0 failures), 0 skipped.'\nexit 0\n"
         ),
     );
-    let run = run_subtest(&launch(exe), LEG, Subtest::Visual, None).expect("spawn sh");
+    let run = run_subtest(&launch(script.exe()), LEG, Subtest::Visual, None).expect("spawn sh");
     assert!(run.gpu_hang);
     assert!(
         run.result.crash,
@@ -233,13 +260,13 @@ fn a_hang_line_before_a_clean_exit_still_counts() {
 
 #[test]
 fn a_run_records_its_exit_code_and_keeps_its_log_beside_the_raw_output() {
-    let exe = script(
+    let script = Script::new(
         "exit-code",
         &format!(
             "echo 'device.c:10: Test failed: x'; echo '{SUMMARY}'; echo \"$MTLD3D_CONFIG\"; exit 5\n"
         ),
     );
-    let launch = launch_kept(exe);
+    let launch = launch_kept(script.exe());
     let dir = launch.raw_dir.clone().expect("kept");
     let run = run_subtest(&launch, LEG, Subtest::Device, None).expect("spawn sh");
     assert!(!run.result.crash);
@@ -258,11 +285,11 @@ fn a_run_records_its_exit_code_and_keeps_its_log_beside_the_raw_output() {
 
 #[test]
 fn a_run_ended_by_a_signal_records_the_number_and_is_a_crash() {
-    let exe = script(
+    let script = Script::new(
         "signal",
         "echo 'device.c:10: Test failed: x'; kill -SEGV $$\n",
     );
-    let launch = launch_kept(exe);
+    let launch = launch_kept(script.exe());
     let dir = launch.raw_dir.clone().expect("kept");
     let run = run_subtest(&launch, LEG, Subtest::Device, None).expect("spawn sh");
     assert!(run.result.crash);
@@ -274,18 +301,60 @@ fn a_run_ended_by_a_signal_records_the_number_and_is_a_crash() {
     );
 }
 
+/// Where `sample` keeps a copy of each report when it is not told where to write it.
+const SAMPLE_COPY_DIR: &str = "/tmp";
+
+/// The reports in [`SAMPLE_COPY_DIR`] written since `since` whose first line samples `pid`.
+///
+/// The report opens with `Analysis of sampling <name> (pid <pid>) ...`. The
+/// time bound keeps an older report of a process that had the same pid out of
+/// the answer.
+fn sample_copies_of(pid: u32, since: SystemTime) -> Vec<PathBuf> {
+    let header = format!("(pid {pid})");
+    let Ok(entries) = fs::read_dir(SAMPLE_COPY_DIR) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.to_string_lossy().ends_with(".sample.txt"))
+        .filter(|path| {
+            fs::metadata(path)
+                .and_then(|meta| meta.modified())
+                .is_ok_and(|modified| modified >= since)
+        })
+        .filter(|path| {
+            fs::File::open(path).is_ok_and(|file| {
+                let mut first = String::new();
+                BufReader::new(file).read_line(&mut first).is_ok() && first.contains(&header)
+            })
+        })
+        .collect()
+}
+
 #[test]
 fn a_subtest_past_its_budget_is_sampled_before_the_kill() {
-    let exe = script("budget", "echo 'device.c:10: Test failed: x'\nsleep 30\n");
+    let script = Script::new(
+        "budget",
+        "echo \"subtest pid $$\"\necho 'device.c:10: Test failed: x'\nsleep 30\n",
+    );
     let launch = Launch {
         timeout: Duration::from_secs(1),
-        ..launch_kept(exe)
+        ..launch_kept(script.exe())
     };
     let dir = launch.raw_dir.clone().expect("kept");
+    let since = SystemTime::now();
     let run = run_subtest(&launch, LEG, Subtest::Device, None).expect("spawn sh");
     assert!(run.result.crash, "a process killed at its budget is a hang");
 
     let raw = fs::read_to_string(dir.join("i686-arm64-device.log")).expect("raw log kept");
+    let pid: u32 = raw
+        .lines()
+        .find_map(|line| line.strip_prefix("subtest pid "))
+        .expect("the subtest printed its pid")
+        .trim()
+        .parse()
+        .expect("a pid");
     let trailer = raw.trim_end().lines().last().expect("trailer");
     assert!(
         trailer.starts_with("[conformance] subtest TIMED OUT after 1s and was killed")
@@ -296,8 +365,13 @@ fn a_subtest_past_its_budget_is_sampled_before_the_kill() {
     let sample = fs::read_to_string(dir.join("i686-arm64-device.sample.txt"))
         .expect("sample kept beside the raw log");
     assert!(
-        sample.contains("Call graph:"),
+        sample.contains(&format!("(pid {pid})")) && sample.contains("Call graph:"),
         "the sample holds no stacks of the process: {sample}"
+    );
+    let copies = sample_copies_of(pid, since);
+    assert!(
+        copies.is_empty(),
+        "the sampler left a copy of the report outside the raw dir: {copies:?}"
     );
     // This spawn names no wineserver, so the second file says that rather
     // than being absent: a reader must not have to tell a server that was
@@ -376,22 +450,19 @@ const HELD_PIPE_HOLD: &str = "30";
 
 #[test]
 fn a_pipe_held_past_the_exit_does_not_park_the_run() {
-    let holder_pid = std::env::temp_dir().join(format!(
-        "mtld3d-conformance-held-pipe-{}.pid",
-        std::process::id()
-    ));
     // `set -m` gives the background job a process group of its own, which is
     // where `explorer.exe /desktop` puts itself: it inherits the subtest's
-    // pipes and neither the budget nor a group kill reaches it.
-    let exe = script(
+    // pipes and neither the budget nor a group kill reaches it. The holder's
+    // pid goes beside the script, which `$0` names.
+    let script = Script::new(
         "held-pipe",
         &format!(
             "echo 'device.c:10: Test failed: x'\necho '{SUMMARY}'\nset -m\nsleep \
-             {HELD_PIPE_HOLD} &\necho $! > '{}'\nexit 0\n",
-            holder_pid.display()
+             {HELD_PIPE_HOLD} &\necho $! > \"$(dirname \"$0\")/holder.pid\"\nexit 0\n"
         ),
     );
-    let launch = launch_kept(exe);
+    let holder_pid = script.dir().join("holder.pid");
+    let launch = launch_kept(script.exe());
     let dir = launch.raw_dir.clone().expect("kept");
     let started = Instant::now();
     let run = run_subtest(&launch, LEG, Subtest::Device, None).expect("spawn sh");
@@ -405,7 +476,6 @@ fn a_pipe_held_past_the_exit_does_not_park_the_run() {
     unsafe {
         let _ = libc::kill(holder, libc::SIGKILL);
     }
-    let _ = fs::remove_file(&holder_pid);
 
     assert!(
         elapsed < HELD_PIPE_BOUND,
@@ -430,8 +500,8 @@ fn a_pipe_held_past_the_exit_does_not_park_the_run() {
 
 #[test]
 fn a_repeat_run_keeps_one_raw_log_per_attempt() {
-    let exe = script("repeat", &format!("echo '{SUMMARY}'\n"));
-    let launch = launch_kept(exe);
+    let script = Script::new("repeat", &format!("echo '{SUMMARY}'\n"));
+    let launch = launch_kept(script.exe());
     let dir = launch.raw_dir.clone().expect("kept");
     for attempt in 1..=2 {
         run_subtest(&launch, LEG, Subtest::Visual, Some(attempt)).expect("spawn sh");
@@ -443,12 +513,12 @@ fn a_repeat_run_keeps_one_raw_log_per_attempt() {
 
 #[test]
 fn nothing_is_kept_and_no_log_dir_is_named_without_a_raw_dir() {
-    let exe = script(
+    let script = Script::new(
         "no-raw-dir",
         &format!("echo \"$MTLD3D_CONFIG\"; echo '{SUMMARY}'\n"),
     );
-    let dir = exe.parent().expect("script dir").to_path_buf();
-    run_subtest(&launch(exe), LEG, Subtest::Device, None).expect("spawn sh");
+    let dir = script.dir().to_path_buf();
+    run_subtest(&launch(script.exe()), LEG, Subtest::Device, None).expect("spawn sh");
     assert!(!dir.join("i686-arm64-device.log").exists());
 }
 
@@ -507,11 +577,11 @@ fn launch_restartable(exe: PathBuf, server_exit: u8) -> (Launch, PathBuf) {
 
 #[test]
 fn a_refused_mode_restore_starts_the_session_again() {
-    let exe = script(
+    let script = Script::new(
         "mode-restore",
         &format!("echo '{REFUSED_RESTORE}'\necho '{SUMMARY}'\n"),
     );
-    let (launch, calls) = launch_restartable(exe, 0);
+    let (launch, calls) = launch_restartable(script.exe(), 0);
     let dir = launch.raw_dir.clone().expect("kept");
     let run = run_subtest(&launch, LEG, Subtest::Device, None).expect("spawn the script");
     assert!(!run.result.crash, "the restart is no part of the verdict");
@@ -542,11 +612,11 @@ fn a_refused_mode_restore_starts_the_session_again() {
 
 #[test]
 fn a_subtest_that_restored_its_modes_restarts_nothing() {
-    let exe = script(
+    let script = Script::new(
         "mode-kept",
         &format!("echo 'device.c:5505: Test failed: x'\necho '{SUMMARY}'\n"),
     );
-    let (launch, calls) = launch_restartable(exe, 0);
+    let (launch, calls) = launch_restartable(script.exe(), 0);
     run_subtest(&launch, LEG, Subtest::Device, None).expect("spawn the script");
     assert!(
         !calls.exists(),
@@ -557,11 +627,11 @@ fn a_subtest_that_restored_its_modes_restarts_nothing() {
 
 #[test]
 fn a_failed_restart_is_reported_and_the_run_goes_on() {
-    let exe = script(
+    let script = Script::new(
         "mode-restart-fails",
         &format!("echo '{REFUSED_RESTORE}'\necho '{SUMMARY}'\n"),
     );
-    let (launch, calls) = launch_restartable(exe, 3);
+    let (launch, calls) = launch_restartable(script.exe(), 3);
     let dir = launch.raw_dir.clone().expect("kept");
     let run = run_subtest(&launch, LEG, Subtest::Device, None).expect("spawn the script");
     assert!(!run.result.crash);
@@ -581,11 +651,11 @@ fn a_failed_restart_is_reported_and_the_run_goes_on() {
 
 #[test]
 fn a_run_ending_on_a_gpu_hang_restarts_nothing() {
-    let exe = script(
+    let script = Script::new(
         "mode-restore-hang",
         &format!("echo '{REFUSED_RESTORE}'\necho '{DRIVER_HANG}' >&2\necho '{SUMMARY}'\n"),
     );
-    let (launch, calls) = launch_restartable(exe, 0);
+    let (launch, calls) = launch_restartable(script.exe(), 0);
     let run = run_subtest(&launch, LEG, Subtest::Device, None).expect("spawn the script");
     assert!(run.gpu_hang);
     assert!(
@@ -597,11 +667,11 @@ fn a_run_ending_on_a_gpu_hang_restarts_nothing() {
 
 #[test]
 fn a_held_configure_lock_leaves_the_session_alone() {
-    let exe = script(
+    let script = Script::new(
         "mode-restore-locked",
         &format!("echo '{REFUSED_RESTORE}'\necho '{SUMMARY}'\n"),
     );
-    let (launch, calls) = launch_restartable(exe, 0);
+    let (launch, calls) = launch_restartable(script.exe(), 0);
     let prefix = launch.wineserver.as_ref().expect("named").prefix.clone();
     // The holder is `lockf`, the tool the Makefile's configure holds the
     // lock with, so the test pins that the two locks see each other. Its
@@ -681,15 +751,15 @@ fn only_another_holder_makes_the_lock_ask_again() {
 
 #[test]
 fn a_step_still_running_at_the_deadline_is_killed() {
-    let exe = script("mode-restore-stuck", &format!("echo '{SUMMARY}'\n"));
-    let dir = exe.parent().expect("script dir").to_path_buf();
+    let script = Script::new("mode-restore-stuck", &format!("echo '{SUMMARY}'\n"));
+    let dir = script.dir().to_path_buf();
     let server = tool(&dir, "wineserver", "#!/bin/sh\nexec sleep 30\n");
     let launch = Launch {
         wineserver: Some(Wineserver {
             exe: server,
             prefix: dir,
         }),
-        ..launch(exe)
+        ..launch(script.exe())
     };
     let started = Instant::now();
     let note = restart_session(&launch, Duration::from_secs(1));
@@ -706,11 +776,11 @@ fn a_step_still_running_at_the_deadline_is_killed() {
 
 #[test]
 fn without_a_wineserver_the_run_says_the_mode_stays() {
-    let exe = script(
+    let script = Script::new(
         "mode-no-server",
         &format!("echo '{REFUSED_RESTORE}'\necho '{SUMMARY}'\n"),
     );
-    let launch = launch_kept(exe);
+    let launch = launch_kept(script.exe());
     let dir = launch.raw_dir.clone().expect("kept");
     run_subtest(&launch, LEG, Subtest::Device, None).expect("spawn sh");
     let raw = fs::read_to_string(dir.join("i686-arm64-device.log")).expect("raw log kept");
