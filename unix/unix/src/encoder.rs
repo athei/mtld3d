@@ -6369,7 +6369,10 @@ impl FrameEncoder {
         (handle.raw(), false)
     }
 
-    /// Queue a `GetRenderTargetData` copy of a colour level into system memory, in frame order.
+    /// Queue a read back of a colour level into system memory, in frame order.
+    ///
+    /// A `GetRenderTargetData` or a `GetFrontBufferData`, whose source is the
+    /// back buffer.
     ///
     /// The copy joins the ordered blit stream after the current pass, so it
     /// reads every draw recorded before it and none after, and runs when the
@@ -6388,7 +6391,7 @@ impl FrameEncoder {
         };
         if source == 0 {
             mtld3d_shared::log_once_warn!(target: LOG_TARGET,
-                "GetRenderTargetData: texture {:#x} has no Metal texture, nothing to read",
+                "queued read back: texture {:#x} has no Metal texture, nothing to read",
                 read.texture_id.raw());
             return false;
         }
@@ -6407,7 +6410,7 @@ impl FrameEncoder {
         if status != 0 || handle.is_null() {
             error!(
                 target: LOG_TARGET,
-                "GetRenderTargetData: wrapping the destination failed (len={}, status={status:#x})",
+                "queued read back: wrapping the destination failed (len={}, status={status:#x})",
                 read.dst_len,
             );
             return false;

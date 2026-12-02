@@ -1038,6 +1038,16 @@ impl DeviceInner {
     /// back buffer, that texture holds the presented image; a call after that
     /// write reads the frame being drawn, a divergence `docs/STATUS.md` keeps.
     pub fn read_front_buffer(&mut self, dst_surf: &Direct3DSurface9) -> i32 {
+        // D3D9 refuses a mapped destination, and a held device context maps the
+        // surface as a `LockRect` does: the copy lands after the call returns,
+        // under the pointer the application holds.
+        if dst_surf.is_locked() || dst_surf.has_open_dc() {
+            mtld3d_shared::log_once_warn!(
+                target: LOG_TARGET,
+                "reject GetFrontBufferData: a locked or DC-held destination → INVALIDCALL"
+            );
+            return D3DERR_INVALIDCALL;
+        }
         let Some(dst_desc) = dst_surf.system_memory_blit_dst() else {
             warn_readback_rejected("GetFrontBufferData", ReadbackReject::NotSystemMemory);
             return D3DERR_INVALIDCALL;
@@ -1430,7 +1440,7 @@ impl DeviceInner {
         slot: usize,
         tex: *mut crate::texture::Direct3DTexture9,
     ) {
-        crate::texture::settle_readbacks_for_bind(tex, self);
+        crate::texture::settle_texture_readbacks(tex, self);
         let was_lod = self.vertex_texture_lod(slot);
         // SAFETY: `tex` is null or a live IDirect3DTexture9 supplied by the
         // calling D3D9 vtable thunk; AddRef/Release valid for our lifetime.
@@ -4790,18 +4800,24 @@ extern "system" fn device_release(this: *mut c_void) -> u32 {
         // them out so accessor sites detect "between devices" and bail
         // safely; `rehydrate_for_device` will repoint on first bind under
         // the next device.
-        {
-            let live = device_inner
-                .live_textures
-                .lock()
-                .expect("live_textures mutex poisoned");
-            for &ti_ptr in live.values() {
-                // SAFETY: entries in `live_textures` are removed on
-                // `TextureInner` drop, so the pointer is live for the
-                // duration of this loop iteration.
-                let ti = unsafe { &mut *ti_ptr };
-                ti.detach_from_device();
-            }
+        // A read back queued into a texture's staging rides this device's
+        // frames, so it settles first: a detached texture frees its staging
+        // with no device to wait on, and the last reference to one can be an
+        // open recording released below, before the shutdown waits for the GPU.
+        let live: Vec<*mut crate::texture::TextureInner> = device_inner
+            .live_textures
+            .lock()
+            .expect("live_textures mutex poisoned")
+            .values()
+            .copied()
+            .collect();
+        for ti_ptr in live {
+            // SAFETY: entries in `live_textures` are removed on `TextureInner`
+            // drop, and nothing between the snapshot above and this loop
+            // releases a texture, so the pointer is live for this iteration.
+            let ti = unsafe { &mut *ti_ptr };
+            ti.settle_all_readbacks_on(&mut device_inner);
+            ti.detach_from_device();
         }
         let mut params = DestroyCommandQueueParams {
             device_handle: device_inner.device_handle,
@@ -9207,31 +9223,14 @@ extern "system" fn device_update_texture(
         );
         return D3DERR_INVALIDCALL;
     }
-    // A texture of another device is refused, as `UpdateSurface` refuses a
-    // surface of one: this call holds only this device's lock, and the
-    // source's settle below would drive its own device's frame.
-    // SAFETY: vtable thunk; `this` is *mut Direct3DDevice9 per IDirect3DDevice9 ABI.
-    let Some(obj) = (unsafe { InPtr::<Direct3DDevice9>::opt(this) }) else {
-        return D3DERR_INVALIDCALL;
-    };
-    let this_device = obj.inner_ptr() as u64;
-    // SAFETY: `src_parent` is a non-null live base-texture wrapper.
-    let src_device = unsafe { (*src_parent).inner().device_inner() };
-    // SAFETY: `dst_parent` is a non-null live base-texture wrapper.
-    let dst_device = unsafe { (*dst_parent).inner().device_inner() };
-    if src_device != this_device || dst_device != this_device {
-        mtld3d_shared::log_once_warn!(
-            target: crate::LOG_TARGET,
-            "reject UpdateTexture: a texture owned by a different device → INVALIDCALL"
-        );
-        return D3DERR_INVALIDCALL;
-    }
     // The copy reads what a queued `GetRenderTargetData` or `GetFrontBufferData`
-    // writes into the source. The settle borrows the device, so it runs here,
-    // before the copy below borrows one.
-    // SAFETY: `src_parent` is a live texture distinct from `dst_parent`, and no
-    // other borrow of its inner is live across this call.
-    unsafe { (*src_parent).inner_mut() }.settle_all_readbacks();
+    // writes into the source, settled before the copy below; a source of
+    // another device settles on that device, whose frames carry its copies. A
+    // `D3DPOOL_DEFAULT` destination never holds a queued copy.
+    // SAFETY: vtable thunk; `this` is *mut Direct3DDevice9 per IDirect3DDevice9 ABI.
+    if let Some(obj) = unsafe { InPtr::<Direct3DDevice9>::opt(this) } {
+        crate::texture::settle_texture_readbacks(src_parent, obj.inner());
+    }
     let src_is_cube = src_type == D3DRTYPE_CUBETEXTURE;
     if src_is_cube {
         let hr = copy_systemmem_to_default(dst_parent, src_parent, |dst, src| {
@@ -9664,7 +9663,7 @@ fn queue_readback(
     });
     // A bound texture uploads its levels from a draw's stage walk, which
     // cannot submit the frame the copy rides, so a read back into a level of
-    // one is waited for here (`crate::texture::settle_readbacks_for_bind`).
+    // one is waited for here (`crate::texture::settle_texture_readbacks`).
     let parent = dst.parent_texture();
     if !parent.is_null() && device_inner.binds_texture(parent) {
         // SAFETY: `parent` is the live texture the destination level holds a
@@ -12609,7 +12608,7 @@ extern "system" fn device_set_texture(this: *mut c_void, stage: u32, texture: *m
         dev.perf_mut().record_keys_gate(KeysGate::SetTexture, true);
         return D3D_OK;
     }
-    crate::texture::settle_readbacks_for_bind(new_tex, dev);
+    crate::texture::settle_texture_readbacks(new_tex, dev);
     let delta = dev
         .stage_bindings_mut()
         .replace_texture(stage as usize, new_tex);

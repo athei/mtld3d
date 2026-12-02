@@ -705,9 +705,10 @@ record. A knob, where one makes sense, is named with its default.
   cost a copy of the back buffer on every `Present` (by memory bandwidth,
   about 0.25 ms of GPU time at 1080p on an M1) and a texture of its size,
   for every game, where no title is known to read the front buffer after
-  drawing into the next frame. DXVK's default reads the back buffer the same
-  way for the copy swap effect and a windowed discard one; an opt-in copy is
-  issue #1294. No conformance site observes it; the end-to-end
+  drawing into the next frame. DXVK reads the back buffer the same way only
+  for `D3DSWAPEFFECT_COPY` and for a windowed `D3DSWAPEFFECT_DISCARD` swap
+  chain with one back buffer; a swap chain it flips keeps the presented
+  image in a buffer of its own. An opt-in copy is issue #1294. No conformance site observes it; the end-to-end
   `render_target` tests pin the read before the next frame's first write.
   No knob.
 

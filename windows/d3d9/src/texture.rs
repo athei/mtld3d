@@ -6104,14 +6104,15 @@ pub fn flush_dirty_mips(ti: &mut TextureInner, dev: &mut DeviceInner) {
     flush_dirty_mips_slow::<false>(ti, dev);
 }
 
-/// Settle the read backs queued into `tex` before `dev` binds it for sampling.
+/// Settle the read backs queued into `tex` before `dev` reads it or binds it for sampling.
 ///
-/// A bound texture uploads its levels from a draw's stage walk, which cannot
-/// submit the frame a queued copy rides, so a bound texture holds none: they
-/// settle at the bind, and a read back into a level of a bound texture settles
-/// as soon as it is queued. Null binds nothing. A texture of another device
-/// settles on that device, whose frames carry its copies.
-pub fn settle_readbacks_for_bind(tex: *mut Direct3DTexture9, dev: &mut DeviceInner) {
+/// `UpdateTexture` reads the source's staging. A bound texture uploads its
+/// levels from a draw's stage walk, which cannot submit the frame a queued copy
+/// rides, so a bound texture holds none: they settle at the bind, and a read
+/// back into a level of a bound texture settles as soon as it is queued. Null
+/// names nothing. A texture of another device settles on that device, whose
+/// frames carry its copies.
+pub fn settle_texture_readbacks(tex: *mut Direct3DTexture9, dev: &mut DeviceInner) {
     // SAFETY: `tex` is null or a live texture the caller is about to bind,
     // a distinct allocation from the device.
     let Some(tex) = (unsafe { tex.as_mut() }) else {
@@ -6168,10 +6169,11 @@ fn flush_dirty_mips_slow<const ORDERED: bool>(ti: &mut TextureInner, dev: &mut D
         // application has written by then.
         return;
     }
-    // An upload reads the staging a queued read back writes. A draw's stage
-    // walk finds none here, since a bound texture holds none
-    // (`settle_readbacks_for_bind`); a copy or a resolve that flushes the
-    // texture at its own entry point settles them first.
+    // An upload reads the staging a queued read back writes, so the flush
+    // settles them here. A draw's stage walk, which must not submit its frame,
+    // finds none, since a bound texture holds none (`settle_texture_readbacks`);
+    // a copy or a resolve that flushes the texture at its own entry point
+    // settles them in this call.
     ti.settle_all_readbacks_on(dev);
     if ti.flags.contains(TextureFlags::CUBE) {
         let mut dirty_count = 0u32;

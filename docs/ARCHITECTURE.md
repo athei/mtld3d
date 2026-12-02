@@ -280,13 +280,15 @@ device's lock and with no borrow of it live. The surface's and the texture's
 own `LockRect`, `GetDC` and `Release` hold that lock because each takes the
 lock of the device that owns the object. The device and swap chain entry
 points hold only their own device's lock, so `GetFrontBufferData` (the
-device's and the swap chain's), `UpdateSurface` and `UpdateTexture` refuse a
-surface or texture of another device with `D3DERR_INVALIDCALL`, as
-`GetRenderTargetData` and `SetRenderTarget` do, and settle their system-memory
-source or destination at the entry point, before they borrow the device;
-`SetCursorProperties` holds no borrow of the device across the bitmap's lock
-or unlock. A texture bound on, or moved to, another device settles on the
-device whose frames carry its copies, outside that device's lock. A settle that
+device's and the swap chain's) and `UpdateSurface` refuse a surface of another
+device with `D3DERR_INVALIDCALL`, as `GetRenderTargetData` and
+`SetRenderTarget` do, and settle their system-memory source or destination at
+the entry point, before they borrow the device; `SetCursorProperties` holds no
+borrow of the device across the bitmap's lock or unlock. `UpdateTexture`
+accepts a source of another device, as D3D9 does. That source, and a texture
+bound on, or moved to, another device, settles on the device whose frames carry
+its copies, outside that device's lock. A device's final `Release` settles the
+copies of every texture it still holds before it detaches them. A settle that
 gets the device's error while the copy's frame is still unfinished leaks the
 memory rather than free it under a copy the GPU may still make: a surface is
 marked and its drop leaks the pages, a texture level keeps one reference to

@@ -8736,32 +8736,95 @@ fn releasing_a_texture_with_its_readback_queued_keeps_the_device_working() {
 }
 
 #[test]
-fn an_update_texture_of_another_device_is_refused() {
-    // Either endpoint: the call holds only its own device's lock, and the
-    // source's queued copy rides its own device's frames.
-    fn sysmem(harness: &Harness) -> Texture<'_> {
-        harness.create_texture(16, 16, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM)
-    }
-    fn default(harness: &Harness) -> Texture<'_> {
-        harness.create_texture(16, 16, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT)
-    }
+fn an_update_texture_from_another_devices_texture_carries_its_queued_copy() {
+    // D3D9 does not check the source's device. The copy queued into the source
+    // rides its own device's frames, and settles there before the copy reads
+    // the staging.
+    const EDGE: u32 = 64;
     let h = Harness::new();
     let other = Harness::new();
-    assert_eq!(
-        h.update_texture_hr(&sysmem(&other), &default(&h)),
-        D3DERR_INVALIDCALL,
-        "a source of another device"
+    let rt = other.create_texture(
+        EDGE,
+        EDGE,
+        1,
+        D3DUSAGE_RENDERTARGET,
+        D3DFMT_A8R8G8B8,
+        D3DPOOL_DEFAULT,
     );
+    let source = rt.surface_level(0);
+    let sysmem = other.create_texture(EDGE, EDGE, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM);
+    assert_eq!(other.color_fill_hr(&source, GREEN), D3D_OK, "fill green");
     assert_eq!(
-        h.update_texture_hr(&sysmem(&h), &default(&other)),
-        D3DERR_INVALIDCALL,
-        "a destination of another device"
-    );
-    assert_eq!(
-        h.update_texture_hr(&sysmem(&h), &default(&h)),
+        other.get_render_target_data_hr(&source, &sysmem.surface_level(0)),
         D3D_OK,
-        "both of this device"
+        "the owner queues a copy into its texture"
     );
+    let destination = h.create_texture(
+        EDGE,
+        EDGE,
+        1,
+        D3DUSAGE_RENDERTARGET,
+        D3DFMT_A8R8G8B8,
+        D3DPOOL_DEFAULT,
+    );
+    assert_eq!(
+        h.update_texture_hr(&sysmem, &destination),
+        D3D_OK,
+        "UpdateTexture from another device's texture"
+    );
+    assert_eq!(
+        read_surface_pixel(&h, &destination.surface_level(0), 8, 8),
+        GREEN,
+        "the destination carries the queued copy"
+    );
+}
+
+#[test]
+fn a_locked_front_buffer_destination_is_refused() {
+    // The copy lands after the call returns, under the pointer the
+    // application holds; both entry points refuse it.
+    let h = Harness::new();
+    let front = back_buffer_sysmem(&h);
+    {
+        let _locked = front.lock_rect(0);
+        assert_eq!(
+            h.get_front_buffer_data_hr(&front),
+            D3DERR_INVALIDCALL,
+            "the device's GetFrontBufferData"
+        );
+        assert_eq!(
+            h.implicit_swapchain().front_buffer_data(Some(&front)),
+            D3DERR_INVALIDCALL,
+            "the swap chain's GetFrontBufferData"
+        );
+    }
+    assert_eq!(
+        h.get_front_buffer_data_hr(&front),
+        D3D_OK,
+        "unlocked, it is taken"
+    );
+}
+
+#[test]
+fn a_dc_held_front_buffer_destination_is_refused() {
+    // A held device context maps the destination as a lock does, a level of a
+    // system-memory texture as well as a surface.
+    let h = Harness::new();
+    let texture = back_buffer_sysmem_texture(&h);
+    for front in [back_buffer_sysmem(&h), texture.surface_level(0)] {
+        let dc = front.dc();
+        assert_eq!(
+            h.get_front_buffer_data_hr(&front),
+            D3DERR_INVALIDCALL,
+            "a DC-held destination"
+        );
+        assert_eq!(dc.release(), 0, "ReleaseDC");
+        assert_eq!(
+            h.get_front_buffer_data_hr(&front),
+            D3D_OK,
+            "released, it is taken"
+        );
+    }
 }
 
 /// A front-buffer read before the next frame writes the back buffer returns the presented frame.
