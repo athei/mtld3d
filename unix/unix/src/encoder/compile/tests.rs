@@ -208,6 +208,7 @@ fn a_null_render_target_0_is_judged_by_its_depth_and_stencil_planes() {
         largest_free_word_ptr: 0,
         guest_page_bytes_ptr: 0,
         guest_pool_bytes_ptr: 0,
+        vertex_float_rows: crate::encoder_service::hardware_vertex_float_rows(),
     };
     let mut enc = crate::encoder::FrameEncoder::new(
         GpuCaps::apple_silicon_default(),

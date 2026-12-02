@@ -711,6 +711,18 @@ record. A knob, where one makes sense, is named with its default.
   image in a buffer of its own. An opt-in copy is issue #1294. No
   conformance site observes it; the end-to-end `render_target` tests pin
   the read before the next frame's first write. No knob.
+- **A mixed device draws its software-sized shaders in hardware mode.** A
+  mixed vertex processing device keeps the 8192-row vertex float file and
+  accepts every shader it holds whichever mode `SetSoftwareVertexProcessing`
+  selects, and draws with such a shader in either mode. On Windows a draw in
+  hardware mode with a shader naming a register past `c255` fails, and a
+  following draw shows the vertex colour rather than the shader's output. A
+  game that creates a mixed device and never switches it to software, with
+  shaders past `c255`, would otherwise draw nothing with them; refusing
+  those draws would also need a per-draw check the hardware path does not
+  make. The reference implementations draw them too.
+  `visual.c/test_mvp_software_vertex_shaders` 24654 observes it (see its
+  cluster below). No knob.
 
 ## Range-fog coverage
 
@@ -1036,8 +1048,8 @@ Audit provenance: every cluster below was re-derived on 2026-07-20 from the
 Wine test source, the raw actual-vs-expected failure messages
 (`MTLD3D_CONFORMANCE_RAW_DIR`), and the implementation — independently
 re-checked before retagging. Current classifications, counted from the
-`Sites:` tokens below: 0 `real`, 157 `expected`, 0 `caps`, 5 `ceiling`,
-3 `flaky`, 0 `untriaged`, 165 unique sites in all.
+`Sites:` tokens below: 0 `real`, 158 `expected`, 0 `caps`, 5 `ceiling`,
+3 `flaky`, 0 `untriaged`, 166 unique sites in all.
 The 2026-07-20 audit recorded every subtest-leg of Wine 11.0's tests
 `crash=0`; on Wine 11.19's tests some record `crash=1`, as the
 2026-10-18 note below says, and Wine 11.20's and 11.21's tests keep them.
@@ -1823,6 +1835,23 @@ vertex 0xffff OUTSIDE its lock (UB, may never reach the GPU). broken(warp)
 shows even the MS reference rasterizer fails this; the runner ignores
 broken(). Accepted platform limitation (no cap branch — old `caps` tag was
 wrong).
+
+### visual.c/test_mvp_software_vertex_shaders
+Sites: 24654=expected
+
+The test creates a mixed device, leaves it in hardware mode
+(`SetSoftwareVertexProcessing(FALSE)`) and draws with a `vs_2_0` that
+`def`s and reads `c256`. On Windows the first draw fails and the second
+draws the vertex colour (red); 24654 checks that second draw. The layer
+draws with the shader in either mode, so the quad comes out the `def`
+colour (`0x00ffffff`), as it does in software mode. That is the kept
+divergence "A mixed device draws its software-sized shaders in hardware
+mode" above. The `todo_wine` checks around it pass inside their todo
+blocks (24617 creation, 24674 the software-mode colour, 24691 the `c256`
+write) or fail inside them (24630 the first draw's `INVALIDCALL`, 24637
+its blank result, and 24725, whose relative read of `c[256]` comes from a
+shader that `def`s `c1` and names no register past `c255`, so its overlay
+still clamps at `c255`), and the runner counts none of them.
 
 ### visual.c/test_map_synchronisation
 Sites: 25196=flaky

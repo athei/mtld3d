@@ -47,6 +47,9 @@ pub fn dump_file_name(stage: &ShaderStage, id: ProgramId) -> String {
 
 /// Parse once, validate the requested stage, and extract synchronous API metadata.
 ///
+/// `vertex_float_rows` is the creating device's vertex float constant file:
+/// 256 rows on a hardware device, 8192 on a software or mixed one.
+///
 /// # Panics
 ///
 /// Panics if the parser emits a semantic usage index wider than its four-bit DXSO field.
@@ -58,6 +61,7 @@ pub fn dump_file_name(stage: &ShaderStage, id: ProgramId) -> String {
 pub fn parse_shader(
     stage: &ShaderStage,
     tokens: &[u32],
+    vertex_float_rows: u16,
 ) -> Result<ParsedShader, ShaderCreateError> {
     let program = parse(tokens).map_err(ShaderCreateError::Parse)?;
     let expected = shader_type(stage);
@@ -67,7 +71,7 @@ pub fn parse_shader(
     if expected == ShaderType::Pixel && program.has_invalid_pixel_input_decl() {
         return Err(ShaderCreateError::InvalidPixelInput);
     }
-    if let Some(violation) = program.constant_register_violation() {
+    if let Some(violation) = program.constant_register_violation(vertex_float_rows) {
         return Err(ShaderCreateError::ConstantRegisterLimit {
             id: ProgramId::from_tokens(tokens),
             violation,

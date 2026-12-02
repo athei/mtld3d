@@ -303,13 +303,8 @@ impl FrameRecorder {
         if let Some(error) = self.error {
             return Err(error);
         }
-        if usize::from(start_row) + usize::from(rows) > crate::draw_data::CONSTANT_ROWS
-            || !matches!(
-                opcode,
-                EncoderOpcode::SetVsConstRange
-                    | EncoderOpcode::SetPsConstRange
-                    | EncoderOpcode::SetFfVsConstRange
-            )
+        if constant_file_rows(&opcode)
+            .is_none_or(|file| usize::from(start_row) + usize::from(rows) > file)
         {
             return self.finish_record(Err(WireError::InvalidValue));
         }
@@ -396,6 +391,20 @@ impl FrameRecorder {
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.count == 0
+    }
+}
+
+/// Rows of the constant file a constant-range command writes into, `None` for any other opcode.
+///
+/// A vertex range may address the software-sized file; whether the device
+/// has one is the native mirror's to bound, as the API setters already did.
+const fn constant_file_rows(opcode: &EncoderOpcode) -> Option<usize> {
+    match opcode {
+        EncoderOpcode::SetVsConstRange => Some(crate::draw_data::SOFTWARE_VS_CONSTANT_ROWS),
+        EncoderOpcode::SetPsConstRange | EncoderOpcode::SetFfVsConstRange => {
+            Some(crate::draw_data::CONSTANT_ROWS)
+        }
+        _ => None,
     }
 }
 

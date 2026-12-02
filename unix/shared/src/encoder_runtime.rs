@@ -42,6 +42,13 @@ pub struct CreateEncoderParams {
     pub guest_page_bytes_ptr: u64,
     /// `d3d9.dll`'s recycle pool's parked bytes, an `AtomicU64` in a process-lifetime static.
     pub guest_pool_bytes_ptr: u64,
+    /// Rows of the device's vertex float constant file: 256, or 8192 on a software or mixed one.
+    ///
+    /// Sizes the native constant mirror and bounds the vertex shaders the
+    /// device's `CreateVertexShader` accepts.
+    pub vertex_float_rows: u32,
+    /// Zero; rounds the record up to its 8-byte alignment.
+    pub pad0: u32,
 }
 
 #[repr(C, align(8))]
@@ -58,7 +65,7 @@ impl Thunk for DestroyEncoderParams {
 }
 
 const _: () = {
-    assert!(size_of::<CreateEncoderParams>() == 120);
+    assert!(size_of::<CreateEncoderParams>() == 128);
     assert!(align_of::<CreateEncoderParams>() == 8);
     assert!(core::mem::offset_of!(CreateEncoderParams, runtime) == 32);
     assert!(core::mem::offset_of!(CreateEncoderParams, source_clock_ptr) == 40);
@@ -71,6 +78,8 @@ const _: () = {
     assert!(core::mem::offset_of!(CreateEncoderParams, largest_free_word_ptr) == 96);
     assert!(core::mem::offset_of!(CreateEncoderParams, guest_page_bytes_ptr) == 104);
     assert!(core::mem::offset_of!(CreateEncoderParams, guest_pool_bytes_ptr) == 112);
+    assert!(core::mem::offset_of!(CreateEncoderParams, vertex_float_rows) == 120);
+    assert!(core::mem::offset_of!(CreateEncoderParams, pad0) == 124);
     assert!(size_of::<DestroyEncoderParams>() == 8);
 };
 

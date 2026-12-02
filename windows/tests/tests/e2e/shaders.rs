@@ -1855,6 +1855,58 @@ fn relative_constant_read_inside_a_call_sees_the_uploaded_row() {
     );
 }
 
+/// `vs_3_0` with a relative read of `c[a0.x + 0]` and a static read of `c1`.
+///
+/// `dcl_position v0; dcl_position o0; dcl_color0 o1; def c3, 1000 (x4);
+/// mov o0, v0; mova a0, c0; mov r0, c[a0.x + 0]; mul r1, c1, c3; add o1, r0, r1;`
+/// The colour is the relative row plus a thousand times `c1`, so any `c1`
+/// other than zero shows in the colour.
+#[rustfmt::skip]
+const VS_REL_AND_STATIC_CONST: [u32; 35] = [
+    0xFFFE_0300,                                        // vs_3_0
+    0x0200_001F, 0x8000_0000, 0x900F_0000,              // dcl_position v0
+    0x0200_001F, 0x8000_0000, 0xE00F_0000,              // dcl_position o0
+    0x0200_001F, 0x8000_000A, 0xE00F_0001,              // dcl_color0 o1
+    0x0500_0051, 0xA00F_0003,                           // def c3,
+    0x447A_0000, 0x447A_0000, 0x447A_0000, 0x447A_0000, //   1000, 1000, 1000, 1000
+    0x0200_0001, 0xE00F_0000, 0x90E4_0000,              // mov o0, v0
+    0x0200_002E, 0xB00F_0000, 0xA0E4_0000,              // mova a0, c0
+    0x0300_0001, 0x800F_0000, 0xA0E4_2000, 0xB000_0000, // mov r0, c[a0.x + 0]
+    0x0300_0005, 0x800F_0001, 0xA0E4_0001, 0xA0E4_0003, // mul r1, c1, c3
+    0x0300_0002, 0xE00F_0001, 0x80E4_0000, 0x80E4_0001, // add o1, r0, r1
+    0x0000_FFFF,                                        // end
+];
+
+/// A relative-read vertex shader binds every row it names, not only the rows written.
+///
+/// Only `c0` is ever written (the index 0 and the colour green), so the
+/// written-row watermark is one row while the shader also names `c1`. An
+/// unwritten row holds zero, so the draw is green; a bind one row long
+/// leaves `c1` reading past the end of what was bound.
+#[test]
+fn relative_vertex_shader_binds_the_static_rows_past_the_watermark() {
+    let h = Harness::new();
+    let vs = h.create_vertex_shader(&VS_REL_AND_STATIC_CONST);
+    let ps = h.create_pixel_shader(&PS_COLOR_PASSTHROUGH);
+    assert_eq!(h.set_vertex_shader(&vs), 0, "SetVertexShader");
+    assert_eq!(h.set_pixel_shader(&ps), 0, "SetPixelShader");
+    assert_eq!(h.set_fvf(D3DFVF_XYZ), 0, "SetFVF");
+    assert_eq!(
+        h.set_vertex_shader_constant_f(0, &[0.0, 1.0, 0.0, 1.0]),
+        0,
+        "SetVertexShaderConstantF(c0)"
+    );
+    let tri = centered_triangle();
+    h.render_once(0xFF00_00FF, |d| {
+        assert_eq!(d.draw_primitive_up(D3DPT_TRIANGLELIST, 1, &tri), 0, "draw");
+    });
+    assert_eq!(
+        h.read_pixel(320, 280),
+        0xFF00_FF00,
+        "the unwritten c1 the shader names reads zero"
+    );
+}
+
 /// `ps_3_0` reading `c[aL + 2]` inside a one-pass `loop` that starts `aL` at 18.
 ///
 /// `defi i0, 1, 18, 1, 0; loop aL, i0; mov r0, c[aL + 2]; endloop; mov oC0, r0`

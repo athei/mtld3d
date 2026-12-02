@@ -296,6 +296,51 @@ fn inline_constants_cross_regions_and_keep_payload_until_submit_drop() {
 }
 
 #[test]
+fn a_vertex_range_reaches_the_software_file_and_a_pixel_range_does_not() {
+    let mut scratch = ScratchArena::new();
+    assert_eq!(
+        FrameRecorder::new().record_constant_bytes(
+            &mut scratch,
+            EncoderOpcode::SetPsConstRange,
+            255,
+            2,
+            &[0; 32]
+        ),
+        Err(WireError::InvalidValue)
+    );
+    let mut frame = empty_frame();
+    let mut recorder = FrameRecorder::new();
+    recorder
+        .record_constant_bytes(
+            &mut frame.scratch,
+            EncoderOpcode::SetVsConstRange,
+            8190,
+            2,
+            &[0x3c; 32],
+        )
+        .unwrap();
+    let mut owner = seal(frame, recorder);
+    let mut packet = admit(&mut owner);
+    let mut seen = 0;
+    while replay(&mut packet, |command, _, _| {
+        let constants = command.constants()?;
+        assert_eq!((constants.start_row, constants.rows), (8190, 2));
+        assert_eq!(constants.data.as_slice(), &[0x3c; 32]);
+        seen += 1;
+        Ok(())
+    })
+    .unwrap()
+    {}
+    assert_eq!(seen, 1);
+    let frame = packet
+        .into_frame()
+        .unwrap_or_else(|(error, _)| panic!("complete: {error:?}"));
+    drop(frame);
+    drain_all(&owner);
+    assert!(owner.maintain());
+}
+
+#[test]
 fn invalid_constant_capture_latches_error_without_publishing_a_command() {
     let mut recorder = FrameRecorder::new();
     let mut scratch = ScratchArena::new();
@@ -303,7 +348,7 @@ fn invalid_constant_capture_latches_error_without_publishing_a_command() {
         recorder.record_constant_bytes(
             &mut scratch,
             EncoderOpcode::SetVsConstRange,
-            255,
+            8191,
             2,
             &[0; 32]
         ),
@@ -866,7 +911,7 @@ fn failed_recording_keeps_resource_owner_until_explicit_quiescence() {
         recorder
             .record_constant_bytes(
                 &mut frame.scratch,
-                EncoderOpcode::SetVsConstRange,
+                EncoderOpcode::SetPsConstRange,
                 256,
                 1,
                 &[0; 16]
