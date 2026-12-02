@@ -2378,10 +2378,10 @@ setup-rust:
 	# name they are invoked under, so `lld-link` gets LLD's COFF driver and
 	# `llvm-lib` gets llvm-ar's lib.exe-compatible mode, which is the syntax
 	# cc-rs uses for an MSVC target. windows/.cargo/config.toml names both
-	# without a path, so they go in the cargo bin directory, which is already on
-	# PATH anywhere cargo works and is cached as one unit with the toolchain. A
-	# rustup that keeps its proxies elsewhere may not have made that directory,
-	# so it is made here.
+	# without a path, so they go in the cargo bin directory, which rustup-init
+	# and the CI runner image put on PATH and which CI caches as one unit with
+	# the toolchain. A rustup that keeps its proxies elsewhere may not have made
+	# that directory, so it is made here.
 	@bin=$$(rustc +$(RUST_STABLE) --print sysroot)/lib/rustlib/$(UNIX_NATIVE_TARGET)/bin ; \
 	dest=$${CARGO_HOME:-$$HOME/.cargo}/bin ; \
 	echo "==> tools: $$dest/{lld-link,llvm-lib} -> $$bin/{rust-lld,llvm-ar}" ; \
