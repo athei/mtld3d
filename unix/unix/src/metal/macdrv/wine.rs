@@ -896,11 +896,12 @@ pub fn retire_metal_view(view_handle: MetalHandle<NSViewKind>, record: Option<&A
 /// device presents through it. `CAMetalLayer` has no call that empties the
 /// pool, and neither lowering `maximumDrawableCount` nor releasing the last
 /// drawable releases anything of it; writing `drawableSize` does, which is
-/// why [`crate::metal::layer::sync_drawable_size`] compares before it writes. So the park writes
-/// the smallest drawable Metal takes, and attach restores the layer's own
-/// geometry through [`configure_metal_layer`], as it does for a view Wine
-/// just created. What survives the write is the surface the layer last
-/// displayed.
+/// why [`crate::metal::layer::sync_drawable_size`] compares before it
+/// writes. So the park writes the smallest drawable Metal takes, and attach
+/// restores the layer's own geometry through
+/// [`configure_metal_layer`](super::configure_metal_layer), as it does for a
+/// view Wine just created. What survives the write is the surface the layer
+/// last displayed.
 ///
 /// The view is hidden ([`hide_parked_view`]), so the window stops showing
 /// the departed device's last frame; it stays in its client view and its
@@ -1347,20 +1348,21 @@ const fn screen_params_filter_step(installed: bool, has_delegate: bool) -> Scree
 /// `applicationDidChangeScreenParameters:` through the default notification
 /// center, so unregistering the delegate for this one name and observing it
 /// ourselves lets us forward only the deliveries whose
-/// [`ScreenConfiguration`] differs from the last one forwarded. Everything
-/// Wine does in its handler still happens on real changes, and nothing at
-/// all happens on a headroom step. The desktop process never loads mtld3d,
-/// so its own copy of the storm is out of reach here; that half is a Wine
-/// patch. Attempted from every attach and every headroom refresh until one
-/// lands, because `NSApp` gains its delegate when Wine finishes bringing the
-/// application up and that can be after the first `CreateDevice`; an attempt
-/// with no delegate to take the notification over from installs nothing and
-/// leaves the next one to try again. The observer token is leaked for the
-/// process lifetime like the occlusion observer, and it has to outlive any one
-/// device: taking the notification over unregisters Wine's delegate for this
-/// name, so removing our observer at teardown would leave nobody forwarding
-/// it at all. What teardown retires instead is the attachment record, and
-/// the handler walks only the records that are still live.
+/// [`ScreenConfiguration`](super::ScreenConfiguration) differs from the last
+/// one forwarded. Everything Wine does in its handler still happens on real
+/// changes, and nothing at all happens on a headroom step. The desktop
+/// process never loads mtld3d, so its own copy of the storm is out of reach
+/// here; that half is a Wine patch. Attempted from every attach and every
+/// headroom refresh until one lands, because `NSApp` gains its delegate when
+/// Wine finishes bringing the application up and that can be after the
+/// first `CreateDevice`; an attempt with no delegate to take the
+/// notification over from installs nothing and leaves the next one to try
+/// again. The observer token is leaked for the process lifetime like the
+/// occlusion observer, and it has to outlive any one device: taking the
+/// notification over unregisters Wine's delegate for this name, so removing
+/// our observer at teardown would leave nobody forwarding it at all. What
+/// teardown retires instead is the attachment record, and the handler walks
+/// only the records that are still live.
 ///
 /// Whether the delegate implements `applicationDidChangeScreenParameters:`
 /// is checked once, here, on the delegate being taken over from, since that
