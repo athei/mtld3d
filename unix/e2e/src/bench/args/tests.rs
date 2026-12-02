@@ -303,6 +303,62 @@ fn ab_takes_the_staged_corpus_directory() {
 }
 
 #[test]
+fn ab_takes_the_first_run_a_confirmation_run_settles() {
+    let mut tokens = LEGS.to_vec();
+    tokens.extend(["--out", "/ab", "--", "/e2e.exe"]);
+    assert!(parse_ab(args(&tokens)).unwrap().confirm.is_none());
+    let mut tokens = LEGS.to_vec();
+    tokens.extend(["--out", "/ab/confirm", "--confirm", "/ab", "--", "/e2e.exe"]);
+    let config = parse_ab(args(&tokens)).unwrap();
+    assert_eq!(config.confirm.as_deref(), Some(std::path::Path::new("/ab")));
+}
+
+#[test]
+fn ab_takes_both_layer_directories_or_neither() {
+    let mut tokens = LEGS.to_vec();
+    tokens.extend(["--out", "/ab", "--", "/e2e.exe"]);
+    let config = parse_ab(args(&tokens)).unwrap();
+    assert!(config.base.dlls.is_none());
+    assert!(config.cand.dlls.is_none());
+
+    let mut tokens = LEGS.to_vec();
+    tokens.extend([
+        "--out",
+        "/ab",
+        "--base-dlls",
+        "/t/layers/base",
+        "--cand-dlls",
+        "/t/layers/cand",
+        "--",
+        "/e2e.exe",
+    ]);
+    let config = parse_ab(args(&tokens)).unwrap();
+    assert_eq!(
+        config.base.dlls.as_deref(),
+        Some(std::path::Path::new("/t/layers/base"))
+    );
+    assert_eq!(
+        config.cand.dlls.as_deref(),
+        Some(std::path::Path::new("/t/layers/cand"))
+    );
+
+    for extra in [
+        ["--base-dlls", "/t/layers/base"],
+        ["--cand-dlls", "/t/layers/cand"],
+    ] {
+        let mut tokens = LEGS.to_vec();
+        tokens.extend(["--out", "/ab"]);
+        tokens.extend(extra);
+        tokens.extend(["--", "/e2e.exe"]);
+        let reason = parse_ab(args(&tokens)).unwrap_err();
+        assert!(
+            reason.contains("--base-dlls and --cand-dlls go together"),
+            "{reason}"
+        );
+    }
+}
+
+#[test]
 fn shape_takes_the_game_log_and_the_metrics_file() {
     let config = parse_shape(args(&[
         "--metrics",

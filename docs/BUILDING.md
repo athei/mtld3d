@@ -285,7 +285,8 @@ visible probes `windows/tests/COVERAGE.md` describes, builds with
 
 `make bench` runs the synthetic benchmarks once against this checkout.
 `make bench-ab BASE=<ref>` builds `BASE` and this checkout and runs the
-benchmarks against both in alternating rounds, after one unmeasured round
+benchmarks against both in one Wine tree and prefix, each leg loading its
+own build, in alternating rounds, after one unmeasured round
 of both that the comparison leaves out, which is how a change is checked
 for a slowdown. Both measure the i686 build by default and the
 ARM64X build with `ARCH=arm64x`. Both build the production profile, and

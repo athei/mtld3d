@@ -2,7 +2,9 @@
 //!
 //! A round of a leg is one process of the candidate's test binary running
 //! every selected benchmark it carries, with libtest's `--ignored` on one
-//! thread, under the leg's Wine loader and prefix and with `log.dir` pointed
+//! thread, under the leg's Wine loader and prefix (`make bench-ab` gives both
+//! legs one of each and each leg's processes its own layer directory as
+//! `WINEDLLPATH`, [`LegSpec::dlls`]) and with `log.dir` pointed
 //! at `<out>/<leg>/<round>`, where each benchmark writes its
 //! `bench-<name>.metrics` and names itself in it (`meta test`). Round `r`
 //! runs the base first when `r` is even and the candidate first when it is
@@ -23,10 +25,11 @@
 //! log's identity lines instead, against the leg's stamp and the images the
 //! leg's timed rounds loaded. A benchmark without `shape` lines gets no
 //! shape run, with a note: its frame is not meant to be steady. A
-//! benchmark that fails or writes no metrics file, or a process whose files
-//! report a layer stamp other than its leg's, ends the whole A/B run at
-//! once, naming the benchmark: every number after it would be measured
-//! against the wrong build or none.
+//! benchmark that fails or writes no metrics file, a process whose files
+//! report a layer stamp other than its leg's, or a pair of rounds whose
+//! images do not follow the legs' layer directories ([`check_routing`]),
+//! ends the whole A/B run at once, naming the benchmark: every number after
+//! it would be measured against the wrong build or none.
 //!
 //! The host emitter benchmark, when the run has one, runs the first
 //! benchmark processes, in rounds of its own before the end-to-end
@@ -50,8 +53,8 @@ use std::{
 
 use super::{
     Leg, SAME_IMAGE_FILE, SHAPE_DIR, WARMUP_DIR, WINE_FILE,
-    compare::{self, Options},
-    machine,
+    compare::Options,
+    confirm, machine,
     metrics::{self, Class, MetricsFile},
     shape::{self, Identity, SHAPE_RUST_LOG},
 };
@@ -62,14 +65,28 @@ use crate::{
     select::{selected, test_id},
 };
 
+/// Where a leg's layer directory holds the `d3d9.dll` a benchmark binary of each arch loads.
+///
+/// The arch is the binary's own, as its metrics name it (`meta arch`). The
+/// i686 binary loads the i686 build from `i386-windows`; the `x86_64` binary
+/// runs as an ARM64EC process and loads the ARM64X build from
+/// `aarch64-windows`, Wine's directory for both halves.
+pub const LAYER_D3D9: [(&str, &str); 2] = [
+    ("i686", "i386-windows/d3d9.dll"),
+    ("x86_64", "aarch64-windows/d3d9.dll"),
+];
+
+/// Where a leg's layer directory holds `mtld3d.so`.
+pub const LAYER_UNIX: &str = "aarch64-unix/mtld3d.so";
+
+/// How progress lines and errors name the host emitter benchmark, and the filter that selects it.
+pub const HOST_ID: &str = "host::emit_corpus";
+
 /// The metric a progress line shows, when the benchmark reports it.
 const PROGRESS_METRIC: &str = "frame.p50";
 
 /// The name under a run directory where a benchmark finds the staged shader caches.
 const CORPUS_LINK: &str = "corpus";
-
-/// How progress lines and errors name the host emitter benchmark.
-const HOST_ID: &str = "host::emit_corpus";
 
 /// The file in a round directory that keeps what the host benchmark printed.
 const HOST_LOG: &str = "host-emit.log";
@@ -89,7 +106,7 @@ const TEST_META: &str = "test";
 /// One leg: the Wine that runs it, its prefix, and the layer stamp its runs must report.
 #[derive(Debug)]
 pub struct LegSpec {
-    /// The Wine loader of the tree the leg's layer is installed into.
+    /// The Wine loader the leg's processes start through.
     pub wine: PathBuf,
     /// The prefix the leg's processes run in.
     pub prefix: PathBuf,
@@ -97,6 +114,14 @@ pub struct LegSpec {
     pub stamp: String,
     /// Replace the shared `--config` for this leg when supplied, including an empty value.
     pub config: Option<String>,
+    /// The directory the leg's layer loads from, given to its processes as `WINEDLLPATH`.
+    ///
+    /// It holds the layer the way the Wine's own `mtld3d` tree does
+    /// ([`LAYER_D3D9`], [`LAYER_UNIX`]). With it both legs can run in one
+    /// Wine tree and one prefix, so one wineserver, whose own `mtld3d` tree
+    /// then holds no layer: a process that misses its directory finds no
+    /// `d3d9.dll`. `None` loads whatever the Wine tree holds.
+    pub dlls: Option<PathBuf>,
 }
 
 /// A parsed `bench-ab` invocation.
@@ -125,6 +150,11 @@ pub struct AbConfig {
     pub host: Option<HostBench>,
     /// The staged shader caches, linked into every end-to-end run's directory as `corpus`.
     pub corpus_dir: Option<PathBuf>,
+    /// The first run's A/B directory when this is its confirmation run ([`confirm`]).
+    ///
+    /// The benchmarks to run are the ones that first run named; `benches`
+    /// is ignored, and the host emitter runs only when it is one of them.
+    pub confirm: Option<PathBuf>,
 }
 
 /// The host emitter benchmark: each leg's own `emit_corpus`, and the caches both read.
@@ -187,12 +217,34 @@ pub fn run(config: &AbConfig) -> Result<ExitCode, String> {
         }
     }
     let wine = check_wine(&config.base, &config.cand)?;
+    let layers = match (&config.base.dlls, &config.cand.dlls) {
+        (Some(base), Some(cand)) => Some((LayerFiles::read(base)?, LayerFiles::read(cand)?)),
+        _ => None,
+    };
     fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     let wine_file = out.join(WINE_FILE);
     fs::write(&wine_file, format!("{wine}\n"))
         .map_err(|e| format!("{}: {e}", wine_file.display()))?;
     println!("bench-ab: both legs run {wine}");
-    let benches = select_benches(config)?;
+    let first_filters = config
+        .confirm
+        .as_deref()
+        .map(confirm::read_filters)
+        .transpose()?;
+    let filters = first_filters.as_deref().unwrap_or(&config.benches);
+    let host = config.host.as_ref().filter(|_| {
+        first_filters
+            .as_ref()
+            .is_none_or(|filters| filters.iter().any(|filter| names_host(filter)))
+    });
+    if let Some(first) = &config.confirm {
+        println!(
+            "bench-ab: confirmation run of {} for the regressed rows of {}",
+            filters.join(", "),
+            first.display()
+        );
+    }
+    let benches = select_benches(config, filters, host.is_some())?;
     if config.options.allow_same_image {
         // Recorded in the directory so that a later `bench-compare` of it
         // allows what this run allowed.
@@ -210,7 +262,7 @@ pub fn run(config: &AbConfig) -> Result<ExitCode, String> {
         benches.len(),
         groups.len(),
         if groups.len() == 1 { "" } else { "es" },
-        if config.host.is_some() {
+        if host.is_some() {
             ", and the host emitter benchmark"
         } else {
             ""
@@ -225,16 +277,12 @@ pub fn run(config: &AbConfig) -> Result<ExitCode, String> {
     let mut timed: Vec<Timed> = benches.iter().map(|_| Timed::default()).collect();
     // The Wine installs the legs boot from, whose processes the machine
     // samples count as the run's own.
-    let wines: Vec<PathBuf> = [&config.base.wine, &config.cand.wine]
+    let mut wines: Vec<PathBuf> = [&config.base.wine, &config.cand.wine]
         .into_iter()
         .filter_map(|wine| Some(wine.parent()?.parent()?.to_path_buf()))
         .collect();
-    for step in schedule(
-        groups.len(),
-        benches.len(),
-        config.host.is_some(),
-        config.runs,
-    ) {
+    wines.dedup();
+    for step in schedule(groups.len(), benches.len(), host.is_some(), config.runs) {
         let leg = match &step {
             Step::Warmup { leg, .. }
             | Step::Round { leg, .. }
@@ -266,6 +314,15 @@ pub fn run(config: &AbConfig) -> Result<ExitCode, String> {
                 {
                     declares_shape[at] |= !file.shape.is_empty();
                     timed[at].note(&leg, &path, &file);
+                    if let (Some((base_files, cand_files)), Some(base), Some(cand)) = (
+                        &layers,
+                        timed[at].images(&Leg::Base),
+                        timed[at].images(&Leg::Cand),
+                    ) {
+                        let arch = file.meta.get("arch").map_or("unknown", String::as_str);
+                        check_routing(arch, base_files, cand_files, base, cand)
+                            .map_err(|reason| format!("{}: {reason}", benches[at].id))?;
+                    }
                     println!(
                         "bench-ab: {} round {}/{} {}: {}",
                         benches[at].id,
@@ -309,7 +366,7 @@ pub fn run(config: &AbConfig) -> Result<ExitCode, String> {
             }
             Step::Host { round, leg } => {
                 // The schedule has host steps only when the run has the benchmark.
-                let Some(host) = &config.host else {
+                let Some(host) = host else {
                     continue;
                 };
                 let exe = match leg {
@@ -331,7 +388,13 @@ pub fn run(config: &AbConfig) -> Result<ExitCode, String> {
             }
         }
     }
-    compare::judge_dir(&out, &config.options, config.report.as_deref())
+    confirm::judge(
+        &out,
+        config.confirm.as_deref(),
+        &config.options,
+        config.report.as_deref(),
+        Some(&confirm::own_report(&out)),
+    )
 }
 
 /// The order of the runs, the leg that goes first alternating from round to round.
@@ -350,9 +413,9 @@ pub fn run(config: &AbConfig) -> Result<ExitCode, String> {
 /// Before round 0 each group runs once in both legs, the base first, as an
 /// unmeasured round. The run's first end-to-end benchmark process reads
 /// faster than the same leg's later ones (3 to 5 % on `texture_streaming`'s
-/// frame and API times), and only the candidate's prefix has run the
-/// binary before it, for the `--list`; without that round both fall on the
-/// base's round 0 and bias every pair's first ratio.
+/// frame and API times), and only the short `--list` process, under the
+/// candidate leg, has run the binary before it; without that round both fall
+/// on the base's round 0 and bias every pair's first ratio.
 #[must_use]
 pub fn schedule(groups: usize, benches: usize, host: bool, runs: u32) -> Vec<Step> {
     let legs = |round: u32| {
@@ -413,7 +476,10 @@ pub fn group_by_binary(benches: &[Bench]) -> Vec<Vec<usize>> {
 /// The legs differ only in the layer, or the comparison measures Wine too:
 /// the loaders have to report the same `--version` and the wineservers
 /// beside them have to be the same file, byte for byte, since two builds of
-/// one Wine version can still differ.
+/// one Wine version can still differ. The name says whether the legs also
+/// share the Wine tree and the prefix, and so one wineserver process: a
+/// wineserver per leg holds an offset of its own through every round of a
+/// run.
 ///
 /// # Errors
 ///
@@ -440,7 +506,128 @@ pub fn check_wine(base: &LegSpec, cand: &LegSpec) -> Result<String, String> {
             cand.wine.display()
         ));
     }
-    Ok(format!("{base_version}, one wineserver"))
+    let shared = if base.wine == cand.wine && base.prefix == cand.prefix {
+        "one Wine tree and one prefix, so one wineserver"
+    } else {
+        "a wineserver per prefix, the same binary"
+    };
+    Ok(format!("{base_version}, {shared}"))
+}
+
+/// The binaries a leg's layer directory holds, read once before the run.
+#[derive(Debug)]
+pub struct LayerFiles {
+    /// The directory, for messages.
+    dir: PathBuf,
+    /// Each `d3d9.dll` of [`LAYER_D3D9`] the directory holds, by its path there.
+    d3d9: Vec<(&'static str, Vec<u8>)>,
+    /// The `mtld3d.so` of [`LAYER_UNIX`].
+    unix: Vec<u8>,
+}
+
+impl LayerFiles {
+    /// Read the layer directory `dir`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when it holds no `d3d9.dll` of [`LAYER_D3D9`] or no
+    /// `mtld3d.so`, or a file cannot be read.
+    pub fn read(dir: &Path) -> Result<Self, String> {
+        let mut d3d9 = Vec::new();
+        for (_, file) in LAYER_D3D9 {
+            let path = dir.join(file);
+            match fs::read(&path) {
+                Ok(bytes) => d3d9.push((file, bytes)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("{}: {e}", path.display())),
+            }
+        }
+        if d3d9.is_empty() {
+            return Err(format!(
+                "{} holds no layer: none of {} is there",
+                dir.display(),
+                LAYER_D3D9.map(|(_, file)| file).join(", ")
+            ));
+        }
+        let unix_path = dir.join(LAYER_UNIX);
+        let unix = fs::read(&unix_path).map_err(|e| format!("{}: {e}", unix_path.display()))?;
+        Ok(Self {
+            dir: dir.to_path_buf(),
+            d3d9,
+            unix,
+        })
+    }
+
+    /// The `d3d9.dll` a benchmark binary of `arch` loads from this directory.
+    fn d3d9_for(&self, arch: &str) -> Result<&[u8], String> {
+        let (_, file) = LAYER_D3D9
+            .into_iter()
+            .find(|(binary_arch, _)| *binary_arch == arch)
+            .ok_or_else(|| format!("no layer directory holds the d3d9.dll of the {arch} binary"))?;
+        self.d3d9
+            .iter()
+            .find(|(held, _)| *held == file)
+            .map(|(_, bytes)| bytes.as_slice())
+            .ok_or_else(|| {
+                format!(
+                    "{} holds no {file}, which the {arch} benchmark binary loads",
+                    self.dir.display()
+                )
+            })
+    }
+}
+
+/// Check that each leg loaded the layer its own directory holds.
+///
+/// `arch` is the benchmark binary's (`meta arch`), which decides the
+/// `d3d9.dll` its processes load ([`LAYER_D3D9`]); the build of the other
+/// arch does not count. An image ID is derived from the linked file's
+/// contents, so two legs whose directories hold the same file report one
+/// image and two whose files differ report two. A pair that breaks this
+/// loaded a layer from another place than its directory, such as the other
+/// leg's.
+///
+/// # Errors
+///
+/// Returns a message naming the binary whose images disagree with its files,
+/// or when a directory holds no `d3d9.dll` for `arch`.
+pub fn check_routing(
+    arch: &str,
+    base_files: &LayerFiles,
+    cand_files: &LayerFiles,
+    base: &Images,
+    cand: &Images,
+) -> Result<(), String> {
+    let pairs = [
+        (
+            "d3d9.dll",
+            base_files.d3d9_for(arch)? == cand_files.d3d9_for(arch)?,
+            &base.layer,
+            &cand.layer,
+        ),
+        (
+            "mtld3d.so",
+            base_files.unix == cand_files.unix,
+            &base.unix,
+            &cand.unix,
+        ),
+    ];
+    for (binary, files_alike, base_image, cand_image) in pairs {
+        let images_alike = base_image == cand_image;
+        if files_alike != images_alike {
+            return Err(format!(
+                "the legs' directories hold {} {binary}, but the legs loaded {} ({base_image} / \
+                 {cand_image}); a leg loaded its layer from somewhere else than its directory",
+                if files_alike { "one" } else { "two different" },
+                if images_alike {
+                    "one image"
+                } else {
+                    "two images"
+                },
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// What `wine --version` prints, which the loader answers without a prefix or a server.
@@ -461,19 +648,24 @@ fn wine_version(wine: &Path) -> Result<String, String> {
     Ok(version)
 }
 
-/// The benchmarks the patterns select, listed out of each binary under the candidate leg.
+/// The benchmarks `patterns` select, listed out of each binary under the candidate leg.
 ///
 /// A pattern that selects nothing is noted and skipped, since a benchmark
 /// set may name benchmarks a checkout does not carry yet; a test two
-/// patterns select runs once.
-fn select_benches(config: &AbConfig) -> Result<Vec<Bench>, String> {
+/// patterns select runs once. `host` says whether the run has the host
+/// emitter benchmark.
+fn select_benches(
+    config: &AbConfig,
+    patterns: &[String],
+    host: bool,
+) -> Result<Vec<Bench>, String> {
     let mut found: Vec<Bench> = Vec::new();
     for exe in &config.exes {
         let binary = binary_name(exe);
         let mut launcher = leg_launcher(&config.cand, exe, None, config.timeout, "info")?;
         for name in launcher.list()? {
             let id = test_id(&binary, &name);
-            if selected(&id, &config.benches) {
+            if selected(&id, patterns) {
                 found.push(Bench {
                     exe: exe.clone(),
                     name,
@@ -483,7 +675,7 @@ fn select_benches(config: &AbConfig) -> Result<Vec<Bench>, String> {
         }
     }
     let ids: Vec<&str> = found.iter().map(|bench| bench.id.as_str()).collect();
-    for note in check_selection(&config.benches, &ids, config.host.is_some())? {
+    for note in check_selection(patterns, &ids, host)? {
         println!("{note}");
     }
     Ok(found)
@@ -559,13 +751,15 @@ fn leg_launcher(
     timeout: Duration,
     log_filter: &str,
 ) -> Result<WineLauncher, String> {
-    Ok(
-        WineLauncher::new(&spec.wine, exe, log_dir, timeout, Box::new(|_| {}))?
-            .ignored_only(true)
-            .with_env("WINEPREFIX", &spec.prefix.to_string_lossy())
-            .with_env("RUST_LOG", log_filter)
-            .with_env(FEX_FIXED_L1_TABLE.0, FEX_FIXED_L1_TABLE.1),
-    )
+    let launcher = WineLauncher::new(&spec.wine, exe, log_dir, timeout, Box::new(|_| {}))?
+        .ignored_only(true)
+        .with_env("WINEPREFIX", &spec.prefix.to_string_lossy())
+        .with_env("RUST_LOG", log_filter)
+        .with_env(FEX_FIXED_L1_TABLE.0, FEX_FIXED_L1_TABLE.1);
+    Ok(match &spec.dlls {
+        Some(dlls) => launcher.with_env("WINEDLLPATH", &dlls.to_string_lossy()),
+        None => launcher,
+    })
 }
 
 /// The `MTLD3D_CONFIG` of a run: the leg override or shared config, then its `log.dir`.
@@ -1050,11 +1244,20 @@ fn check_layer(
     spec: &LegSpec,
     missing: &str,
 ) -> Result<(), String> {
+    let cause = spec.dlls.as_ref().map_or_else(
+        || "the prefix or the Wine tree is not the one the leg was built into".to_owned(),
+        |dlls| {
+            format!(
+                "the leg's layer directory {} holds another build",
+                dlls.display()
+            )
+        },
+    );
     match layer {
         Some(layer) if layer == spec.stamp => Ok(()),
         Some(layer) => Err(format!(
-            "{}: the run loaded layer {layer}, the leg installed {}; the prefix or the Wine \
-             tree is not the one the leg was built into, or the build is stale",
+            "{}: the run loaded layer {layer}, the leg installed {}; {cause}, or the build is \
+             stale",
             path.display(),
             spec.stamp
         )),

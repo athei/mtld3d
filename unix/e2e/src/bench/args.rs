@@ -95,6 +95,8 @@ pub fn parse_compare(mut args: impl Iterator<Item = String>) -> Result<CompareCo
 /// benchmark), `--config <MTLD3D_CONFIG>`, `--timeout <secs>` (default 300),
 /// `--base-config <MTLD3D_CONFIG>` and `--cand-config <MTLD3D_CONFIG>` replace
 /// the shared `--config` for the named leg, including an empty value.
+/// `--base-dlls <dir>` and `--cand-dlls <dir>`, given together, name each
+/// leg's layer directory, which its processes get as `WINEDLLPATH`.
 /// `--accept a,b`, `--report <file>` and `--allow-same-image` (the legs are
 /// one commit from a clean tree) as for `bench-compare`. `--base-host <exe>`
 /// and `--cand-host <exe>`, given together, add the host emitter benchmark,
@@ -103,6 +105,9 @@ pub fn parse_compare(mut args: impl Iterator<Item = String>) -> Result<CompareCo
 /// `--corpus-dir <dir>` names the staged shader caches every end-to-end run
 /// sees as `corpus` in its log directory, where the cold-start benchmark
 /// looks for them.
+/// `--confirm <dir>` makes the run the confirmation run of the first run in
+/// `<dir>`: it runs the benchmarks that run named and settles its regressed
+/// rows (`confirm`).
 /// `--wait-idle <secs>` waits for three consecutive measured quiet samples
 /// before each timed process, for at most that many seconds; zero (the
 /// default) keeps the single advisory sample without waiting.
@@ -126,20 +131,24 @@ pub fn parse_ab(mut args: impl Iterator<Item = String>) -> Result<AbConfig, Stri
     let (mut base_host, mut cand_host) = (None, None);
     let mut corpora = Vec::new();
     let mut corpus_dir = None;
+    let mut confirm = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--base-host" => base_host = Some(PathBuf::from(value(&mut args, &arg)?)),
             "--cand-host" => cand_host = Some(PathBuf::from(value(&mut args, &arg)?)),
             "--host-corpus" => corpora.push(PathBuf::from(value(&mut args, &arg)?)),
             "--corpus-dir" => corpus_dir = Some(PathBuf::from(value(&mut args, &arg)?)),
+            "--confirm" => confirm = Some(PathBuf::from(value(&mut args, &arg)?)),
             "--base-wine" => base.wine = Some(PathBuf::from(value(&mut args, &arg)?)),
             "--base-prefix" => base.prefix = Some(PathBuf::from(value(&mut args, &arg)?)),
             "--base-stamp" => base.stamp = Some(value(&mut args, &arg)?),
             "--base-config" => base.config = Some(value(&mut args, &arg)?),
+            "--base-dlls" => base.dlls = Some(PathBuf::from(value(&mut args, &arg)?)),
             "--cand-wine" => cand.wine = Some(PathBuf::from(value(&mut args, &arg)?)),
             "--cand-prefix" => cand.prefix = Some(PathBuf::from(value(&mut args, &arg)?)),
             "--cand-stamp" => cand.stamp = Some(value(&mut args, &arg)?),
             "--cand-config" => cand.config = Some(value(&mut args, &arg)?),
+            "--cand-dlls" => cand.dlls = Some(PathBuf::from(value(&mut args, &arg)?)),
             "--out" => out = Some(PathBuf::from(value(&mut args, &arg)?)),
             "--runs" => {
                 runs = count(&value(&mut args, &arg)?, &arg)?;
@@ -179,6 +188,13 @@ pub fn parse_ab(mut args: impl Iterator<Item = String>) -> Result<AbConfig, Stri
     if exes.is_empty() {
         return Err("no test binary given after --".to_owned());
     }
+    if base.dlls.is_some() != cand.dlls.is_some() {
+        return Err(
+            "--base-dlls and --cand-dlls go together: a leg without one loads the layer the \
+             Wine tree holds"
+                .to_owned(),
+        );
+    }
     let host = match (base_host, cand_host) {
         (Some(base), Some(cand)) => Some(HostBench {
             base,
@@ -209,6 +225,7 @@ pub fn parse_ab(mut args: impl Iterator<Item = String>) -> Result<AbConfig, Stri
         report,
         host,
         corpus_dir,
+        confirm,
     })
 }
 
@@ -219,6 +236,7 @@ struct PartialLeg {
     prefix: Option<PathBuf>,
     stamp: Option<String>,
     config: Option<String>,
+    dlls: Option<PathBuf>,
 }
 
 impl PartialLeg {
@@ -230,6 +248,7 @@ impl PartialLeg {
             prefix: self.prefix.ok_or_else(|| missing("prefix <dir>"))?,
             stamp: self.stamp.ok_or_else(|| missing("stamp <layer stamp>"))?,
             config: self.config,
+            dlls: self.dlls,
         })
     }
 }

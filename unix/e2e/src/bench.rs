@@ -1,8 +1,9 @@
 //! A/B benchmarking of two builds of the layer: run them interleaved, then judge the numbers.
 //!
 //! `bench-ab` runs the `#[ignore]`d benchmarks of the candidate's test binary
-//! against two installs of the layer, the base and the candidate, each under
-//! a Wine tree and a prefix of its own. The binary links `d3d9` by name and
+//! against two builds of the layer, the base and the candidate, each loaded
+//! from a layer directory of its own (`make bench-ab` runs both in one Wine
+//! tree and prefix). The binary links `d3d9` by name and
 //! depends on nothing of the layer's, so the one binary drives both legs and
 //! the workload is the same on either side. A round of a leg is one fresh
 //! process running every selected benchmark in libtest's order, the same
@@ -33,6 +34,10 @@
 //! against a frame a game dumped with Ctrl+Shift+P, by hand, to calibrate
 //! a scene (see `dump`). It runs nothing and judges no build.
 //!
+//! A regressed row counts only when a confirmation run of its benchmark, set
+//! up afresh, regresses it too (see `confirm`); `bench-compare` of a
+//! directory that holds one judges both.
+//!
 //! Exit code 0 when nothing regressed, 1 when something did (a pass shape
 //! that changed included), and 2 when the run or the analysis could not be
 //! trusted: a failed benchmark, a build that is not the one the leg
@@ -43,6 +48,7 @@ use std::process::ExitCode;
 mod ab;
 mod args;
 mod compare;
+mod confirm;
 mod dump;
 mod machine;
 mod metrics;
@@ -109,6 +115,18 @@ pub fn ab_main(args: impl Iterator<Item = String>) -> Result<ExitCode, String> {
 /// be judged; the caller exits with code 2.
 pub fn compare_main(args: impl Iterator<Item = String>) -> Result<ExitCode, String> {
     let config = args::parse_compare(args)?;
+    let confirmation = config.dir.join(confirm::CONFIRM_DIR);
+    if confirmation.is_dir() {
+        // A run whose regressions a confirmation run settled is judged the same way again,
+        // into the report asked for alone: the confirmation run's own report stays as it ran.
+        return confirm::judge(
+            &confirmation,
+            Some(&config.dir),
+            &config.options,
+            config.report.as_deref(),
+            None,
+        );
+    }
     compare::judge_dir(&config.dir, &config.options, config.report.as_deref())
 }
 
