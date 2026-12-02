@@ -5900,7 +5900,7 @@ fn reset_impl(this: *mut c_void, present_params: *mut c_void, call: ResetCall) -
                 format_args!("failed recreating the back buffer ({hr:#010x})"),
                 ResetFailureEffect::StateKeptResetOwed,
             );
-            return fail_reset(dev, hr);
+            return fail_reset_after_attach(dev, hr, retargeted);
         }
     } else {
         // Skip flush + destroy + recreate + setDrawableSize entirely. The game
@@ -5921,7 +5921,7 @@ fn reset_impl(this: *mut c_void, present_params: *mut c_void, call: ResetCall) -
                 format_args!("failed recreating the auto depth-stencil ({hr:#010x})"),
                 ResetFailureEffect::StateKeptResetOwed,
             );
-            return fail_reset(dev, hr);
+            return fail_reset_after_attach(dev, hr, retargeted);
         }
         // Deliver every op queued since the last Present before the reseed
         // below replaces `current_frame`. The queue holds work whose
@@ -5932,7 +5932,9 @@ fn reset_impl(this: *mut c_void, present_params: *mut c_void, call: ResetCall) -
         // cached VGUI text meshes rode exactly this queue through its
         // same-size windowed/fullscreen Reset, which is issue #76's garbled
         // menu text. The resized path flushes inside
-        // `reset_recreate_resources`.
+        // `reset_recreate_resources`. A failed flush leaves the encoder
+        // failure latched, so no later frame reaches a layer and a retarget
+        // has no ramp to send again.
         if let Err(hr) = dev.flush_current_frame_blocking() {
             log_failed_reset(
                 dev,
@@ -6109,6 +6111,22 @@ fn fail_reset(dev: &mut DeviceInner, hr: i32) -> i32 {
         dev.rebind_after_extended_reset();
     } else {
         dev.reset_to_defaults();
+    }
+    hr
+}
+
+/// [`fail_reset`] after the window step, sending the ramp again when the `Reset` retargeted.
+///
+/// A `Reset` that `retargeted` leaves the device on the new window's layer
+/// even when it fails, and that layer carries no gamma table. A retry onto
+/// the same window is no retarget, so the ramp is queued here. It is queued
+/// after [`fail_reset`] reseeds `current_frame` onto the new layer, so it
+/// rides a frame that names that layer rather than one of the frames the
+/// `Reset` already sent, which named the layer it left.
+fn fail_reset_after_attach(dev: &mut DeviceInner, hr: i32, retargeted: bool) -> i32 {
+    let hr = fail_reset(dev, hr);
+    if retargeted {
+        dev.reapply_gamma();
     }
     hr
 }
