@@ -48,7 +48,7 @@ Two traps worth knowing, since both were live in the tree:
 - **Square brackets in prose are link syntax.** `palette[0]`, `saturate to [0,1]` — rustdoc reads each as an intra-doc link and warns. Backtick them.
 - **A bare method name doesn't resolve from inside an `impl`.** Intra-doc links resolve against the *module*, so a doc on one method linking to a sibling with ``[`restore_filtered`]`` is broken; it needs ``[`Self::restore_filtered`]``.
 
-The windows workspace is documented for the **i686 PE target**, not the host: `mtld3d` is a `cdylib` with raw-dylib imports that doesn't build for the host, and `d3d9` builds for it only as the native build, under `MTLD3D_NATIVE_D3D`, so a host-only run would skip the one and fail on the other.
+The windows workspace is documented for the **i686 PE target**, not the host: `mtld3d` is a `cdylib` with raw-dylib imports that doesn't build for the host, and `d3d9` builds for it only as the native build, under `MTLD3D_NATIVE_D3D`, so a host-only run would skip the one and fail on the other. The unix workspace is documented for the host. A third leg, `doc-native-d3d`, documents the native build under the environment `clippy-native-d3d` lints it with: `d3d9` for the host and `mtld3d-unix` with `cfg(native_d3d)`, whose `cfg` arms neither of the other legs takes.
 
 ## Release hygiene
 

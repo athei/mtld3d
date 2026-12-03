@@ -1,0 +1,97 @@
+name: leg-report
+description: Raise the GPU-hang annotation of a test leg and collect the system log of its span.
+
+# The steps an e2e or conformance leg runs after its `make` step, whatever that
+# step's outcome. The contract with the caller:
+#
+# - The leg's `make` step writes the runner's stdout to
+#   `$RUNNER_TEMP/leg-output.txt` (through `tee` under `set -o pipefail`, so
+#   the step still fails when make does), and passes its
+#   `steps.<id>.outcome` as `outcome`.
+# - The caller runs this with `if: always()`, `continue-on-error: true` and a
+#   `timeout-minutes` of its own, so nothing here changes the leg's verdict:
+#   that comes from the `make` step alone.
+#
+# A leg the runner cut short for a GPU hang ends with its
+# `e2e: GPU HANG in ...` or `conformance: GPU HANG in ...` line; the
+# annotation this raises then, titled `GPU hang`, is what rerun-gpu-hangs.yml
+# reads. The system log is collected on every leg, green ones included: a red
+# leg's log is read against its green siblings'.
+inputs:
+  outcome:
+    description: The `steps.<id>.outcome` of the leg's `make` step.
+    required: true
+  system-log:
+    description: The directory the system log and its collection status go into.
+    required: true
+  span-minutes:
+    description: >
+      How far back from now the system log reaches: the job budget plus
+      context before the job.
+    default: '25'
+  wine-errors:
+    description: >
+      'true' also keeps every error and fault line of the `wine` processes
+      and every one of their lines that names an exception.
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    # The runner exits 3 on a hang, which make turns into its own 2, so the
+    # outcome alone cannot tell a hang from a regression; the line can. A leg
+    # whose `make` step never ran has no output file and gets no annotation.
+    - name: GPU hang
+      if: always()
+      shell: bash
+      env:
+        OUTCOME: ${{ inputs.outcome }}
+      run: |
+        output="$RUNNER_TEMP/leg-output.txt"
+        if [ "$OUTCOME" != success ] && [ -f "$output" ] && grep -qE '^(e2e|conformance): GPU HANG in ' "$output"; then
+          echo "::error title=GPU hang::this runner's GPU hung and stays hung for the rest of the job, so the leg was cut short and has no verdict; not a regression when the other legs of its suite are green. A run whose every failed job says this is re-run once on fresh machines by rerun-gpu-hangs.yml; past that, re-run the failed jobs by hand: gh run rerun ${{ github.run_id }} --failed"
+        fi
+
+    # The kernel, WindowServer and GPU lines of the span, info and debug
+    # levels included. `collection-status.txt` records the span, the predicate
+    # and how the collection ended, and `collection.stderr` what `log show`
+    # said, so an empty `system.log` says why.
+    - name: System log
+      if: always()
+      shell: bash
+      env:
+        OUTPUT: ${{ inputs.system-log }}
+        SPAN_MINUTES: ${{ inputs.span-minutes }}
+        WINE_ERRORS: ${{ inputs.wine-errors }}
+      run: |
+        mkdir -p "$OUTPUT"
+        interval_end=$(date +%s)
+        interval_start=$((interval_end - SPAN_MINUTES * 60))
+        predicate='process == "kernel" OR process == "WindowServer" OR subsystem CONTAINS[c] "GPU" OR subsystem CONTAINS[c] "IOAccel" OR subsystem CONTAINS[c] "IOSurface" OR subsystem CONTAINS[c] "AppleParavirt" OR senderImagePath CONTAINS[c] "GPU" OR senderImagePath CONTAINS[c] "IOAccel" OR senderImagePath CONTAINS[c] "IOSurface" OR senderImagePath CONTAINS[c] "AppleParavirt"'
+        if [ "$WINE_ERRORS" = true ]; then
+          predicate="$predicate"' OR (process == "wine" AND (messageType == error OR messageType == fault OR eventMessage CONTAINS[c] "exception"))'
+        fi
+        {
+          printf 'interval_start_epoch=%s\n' "$interval_start"
+          printf 'interval_end_epoch=%s\n' "$interval_end"
+          printf 'timezone=UTC\n'
+          printf 'predicate=%s\n' "$predicate"
+          printf 'state=started\n'
+        } > "$OUTPUT/collection-status.txt"
+        set +e
+        sudo -n /usr/bin/log show \
+          --start "@$interval_start" \
+          --end "@$interval_end" \
+          --style compact \
+          --timezone UTC \
+          --info \
+          --debug \
+          --predicate "$predicate" \
+          > "$OUTPUT/system.log" \
+          2> "$OUTPUT/collection.stderr"
+        collector_status=$?
+        {
+          printf 'exit_code=%s\n' "$collector_status"
+          printf 'state=completed\n'
+        } >> "$OUTPUT/collection-status.txt"
+        exit "$collector_status"

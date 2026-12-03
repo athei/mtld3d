@@ -133,7 +133,7 @@ nothing, and the crash handlers' lines then go to stderr, i.e. into the raw log.
 A repeat run (`make conformance-isolate REPEAT=<n>`) keeps every run,
 `<leg>-<subtest>-<n>.log`, with its own log directory. Dispatching the workflow
 with `conformance_repeat=<n>` runs it on every conformance job, under
-`LOG=debug`, and uploads the lot as `conformance-raw-<image>-<arch>`: the way to
+`LOG=debug`, and uploads the lot as `conformance-raw-<leg>`: the way to
 make a subtest that dies one run in a few die in one sitting, on the machine
 where it does.
 
