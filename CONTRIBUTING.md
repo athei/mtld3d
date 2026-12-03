@@ -152,13 +152,14 @@ says what failed. The layer's own log of that process is the other account,
 and the only one of a death the layer's crash handler ended: its fatal banner,
 registers and stack go there and never to stderr. The runner moves that log
 to `<binary>-<pid>.layer-log` beside the stderr, because the layer keeps only
-its ten newest logs and the next run would remove it, and quotes it in the
-same note from the banner on when there is one. Every test process runs
-under Apple's Main Thread Checker (`debug.mainThreadChecker` in the suite's
-config, `docs/ARCHITECTURE.md` says how), so a kept `.stderr` that carries a
-`Main Thread Checker: UI API called on a background thread:` line names the
-AppKit call the layer made off the main thread and the thread that made it;
-that call is the failure, whatever the process printed after it.
+the ten newest logs of each executable name and a later run would remove it,
+and quotes it in the same note from the banner on when there is one. Every
+test process runs under Apple's Main Thread Checker
+(`debug.mainThreadChecker` in the suite's config, `docs/ARCHITECTURE.md` says
+how), so a kept `.stderr` that carries a `Main Thread Checker: UI API called
+on a background thread:` line names the AppKit call the layer made off the
+main thread and the thread that made it; that call is the failure, whatever
+the process printed after it.
 
 Process cleanup has one two-second budget from the first termination or cleanup
 attempt, including signal-error retries and the final reap. The leader stays
@@ -189,8 +190,9 @@ newest ten bundles remain in the selected log directory.
 
 In CI every end-to-end leg uploads all four kinds of file as its
 `e2e-logs-<leg>` artifact on every run, kept fourteen days; the directory
-holds the ten newest of each, so a leg that restarted more than ten
-processes hands back its last ten. They are the layer's side of a red leg,
+holds the ten newest `.stderr`, `.layer-log` and `.process-log` files and
+the ten newest logs of each test binary, so a leg that restarted more than
+ten processes hands back the accounts of its last ten. They are the layer's side of a red leg,
 which the job log lacks: when one leg reads back black on test after test
 while its sibling legs are green, re-run the failed jobs first (`gh run rerun
 <run-id> --failed`, which lands on a fresh machine) and read the command

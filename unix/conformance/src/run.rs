@@ -1070,7 +1070,7 @@ fn config_entries(leg: Leg, raw: Option<&RawTarget>) -> String {
 ///
 /// `<dir>/<leg>-<subtest>[-<attempt>].log` for the output and a directory of
 /// the same stem for the log file, one per process, so the layer's retention
-/// of ten files per directory never prunes one run's log to make room for
+/// of ten logs per executable never prunes one run's log to make room for
 /// another's. A timed-out process's sample is `<stem>.sample.txt` beside them,
 /// and the sample of the wineserver it was waiting on `<stem>.wineserver-sample.txt`.
 struct RawTarget {

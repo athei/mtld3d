@@ -3,9 +3,10 @@
 //! Two accounts survive a process the runner lost: the stderr it kept in a
 //! file of its own, and the log the layer wrote, which is where the layer's
 //! crash report goes and the only place it goes. The layer keeps only the
-//! newest ten of its logs and removes the rest as later processes create
-//! theirs, so the runner moves the log of a lost process to a name that
-//! retention never matches, beside the stderr, and caps those itself.
+//! newest ten logs of each executable name and removes the rest as later
+//! processes of it create theirs, so the runner moves the log of a lost
+//! process to a name that retention never matches, beside the stderr, and
+//! caps those itself.
 
 use std::{
     fs,
@@ -19,7 +20,7 @@ use crate::{
     run::{self, ExitKind, Loader},
 };
 
-/// How many kept files of each kind a directory holds, as many as the layer keeps logs.
+/// Kept files of each kind a directory holds, as many as the layer keeps logs per executable.
 const KEEP: usize = 10;
 
 /// A completed abnormal process's captured streams and exit status.
@@ -33,9 +34,9 @@ const STDERR_EXT: &str = "stderr";
 
 /// The extension of a kept layer log: `<binary>-<pid>.layer-log`.
 ///
-/// Anything but `log`: that is the extension the layer's own retention
-/// matches, and a file under it is gone once ten newer processes have
-/// logged, which one run of the suite nearly does.
+/// Anything but `log`: the layer's own retention matches `<stem>-<pid>.log`,
+/// and a file under that name is gone once ten newer processes of the same
+/// executable have logged, which a few runs of the suite do.
 const LAYER_LOG_EXT: &str = "layer-log";
 
 /// How many of the process's own stderr lines a report shows.
@@ -335,7 +336,7 @@ pub struct LayerLog {
 ///
 /// The file is `<binary>-<pid>.stderr` beside the layer's per-process logs,
 /// under the pid the runner spawned. The extension is not `log`, so the
-/// layer's own retention (which keeps the newest ten of those) never
+/// layer's own retention (which keeps the newest ten logs of each executable) never
 /// removes an account of how a process died; the newest ten of these stay in
 /// the directory instead.
 ///

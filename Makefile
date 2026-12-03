@@ -1256,7 +1256,8 @@ stage: stage-build stage-tests
 # layer's log of that process next to it, out of the layer's own retention.
 # Abnormal exits after complete test reports also keep captured stdout, stderr
 # and exit status together in a .process-log file, without changing verdicts.
-# Ten files of each kind are kept per directory.
+# Ten files of each kept kind are kept per directory, and the layer keeps ten
+# logs of each test binary.
 MTLD3D_CONF_TEST_COMMON := shaderCache.enable=false;shader.asyncCompile=false;color.hdr.enable=false;debug.mainThreadChecker=true$(if $(SCALE),;render.scale=$(SCALE))
 MTLD3D_CONF_TEST := $(MTLD3D_CONF_TEST_COMMON)$(if $(LOG_DIR),;log.dir=Z:$(LOG_DIR))
 MTLD3D_CONF_TEST_NATIVE := $(MTLD3D_CONF_TEST_COMMON)$(if $(LOG_DIR),;log.dir=$(LOG_DIR))

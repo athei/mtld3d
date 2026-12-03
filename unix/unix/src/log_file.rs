@@ -33,13 +33,17 @@
 //! and is lost with the process.
 //!
 //! The directory keeps the [`KEEP`] newest logs and the [`KEEP`] newest
-//! traces: creating a log or a trace first removes the oldest of its kind
-//! past that count, so a game launched every day does not pile up files.
+//! traces of each executable: creating a log or a trace first removes the
+//! oldest of its kind past that count, so a game launched every day does not
+//! pile up files. Only names the layer gives an executable of this process's
+//! stem count (`<stem>-<pid>.log`, a file, and
+//! `<stem>-<pid>-<n>.gputrace`), so another executable's files and anything
+//! else in a shared directory stay.
 
 use core::ffi::c_void;
 use std::{
-    ffi::CString,
-    fs::{File, OpenOptions},
+    ffi::{CString, OsStr},
+    fs::{File, Metadata, OpenOptions},
     io::Write,
     os::{
         fd::{AsRawFd, FromRawFd},
@@ -54,8 +58,9 @@ use std::{
 };
 
 use mtld3d_core::crash_report::{CrashContext, CrashRoute, Severity, SinkState, crash_route};
+use mtld3d_shared::log_paths::{log_file_stem, trace_file_stem};
 
-/// Logs, and separately traces, the directory keeps; older ones go.
+/// Logs, and separately traces, the directory keeps of one executable; older ones go.
 const KEEP: usize = 10;
 
 /// Bytes the backlog keeps while the location is pending.
@@ -226,11 +231,20 @@ pub fn fall_back_to_stderr() {
 
 /// Create the file at `path` and write the backlog, or explain why not.
 ///
-/// Makes room first: the oldest logs beyond [`KEEP`] minus this one go.
+/// Makes room first: the oldest logs of this executable beyond [`KEEP`] minus this one go.
 fn create(path: &PathBuf, backlog: &[u8], truncated: bool) -> Result<File, String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-        prune(parent, "log", KEEP - 1);
+        // The path is one `log_file_name` gave, so its stem reads back.
+        if let Some(stem) = path
+            .file_name()
+            .and_then(OsStr::to_str)
+            .and_then(log_file_stem)
+        {
+            prune(parent, KEEP - 1, |name, meta| {
+                meta.is_file() && log_file_stem(name) == Some(stem)
+            });
+        }
     }
     let mut file = OpenOptions::new()
         .append(true)
@@ -357,7 +371,9 @@ pub fn next_trace_path() -> Option<PathBuf> {
         );
         return None;
     }
-    prune(&dir, "gputrace", KEEP - 1);
+    prune(&dir, KEEP - 1, |name, _| {
+        trace_file_stem(name) == Some(stem.as_str())
+    });
     Some(path)
 }
 
@@ -607,25 +623,32 @@ fn write_fd(fd: i32, bytes: &[u8]) {
     }
 }
 
-/// Remove the oldest entries in `dir` with extension `ext` beyond the newest `keep`.
+/// Remove the oldest entries in `dir` that `owned` accepts beyond the newest `keep`.
 ///
-/// Age is the modification time; entries whose metadata cannot be read are
-/// left alone. A trace is a directory bundle, a log a file; both go whole.
+/// `owned` sees each entry's file name and metadata and accepts the ones
+/// that are the layer's own of one kind; a name that is no UTF-8 is never
+/// the layer's. Age is the modification time; entries whose metadata cannot
+/// be read are left alone. A trace is a directory bundle, a log a file; both
+/// go whole.
 ///
 /// Nothing here logs, on purpose: the log-file creation calls this under
 /// the sink's mutex, and a log line from inside would re-enter the sink and
 /// deadlock. A removal that fails (two processes sharing one directory can
 /// race for the same file) is simply tried again at the next creation.
-fn prune(dir: &Path, ext: &str, keep: usize) {
+fn prune(dir: &Path, keep: usize, owned: impl Fn(&str, &Metadata) -> bool) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     let mut aged: Vec<(SystemTime, PathBuf)> = entries
         .filter_map(Result::ok)
         .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == ext))
         .filter_map(|p| {
-            let modified = std::fs::metadata(&p).ok()?.modified().ok()?;
+            let meta = std::fs::metadata(&p).ok()?;
+            let name = p.file_name()?.to_str()?;
+            if !owned(name, &meta) {
+                return None;
+            }
+            let modified = meta.modified().ok()?;
             Some((modified, p))
         })
         .collect();

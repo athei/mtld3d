@@ -292,10 +292,12 @@ Logging:
 - Once the log file exists, it stays the process's log: a later call that
   names another directory does not move it. While the log goes to stderr, a
   later call that names a usable directory moves it into a file there.
-- Creating its log file, the library counts every entry ending in `.log` in
-  the directory, whoever wrote it, and removes the oldest beyond the ten
-  newest. It treats `.gputrace` entries the same way when it writes a GPU
-  trace. Give the library a log directory of its own, not the host's.
+- Creating its log file, the library removes the oldest files named
+  `<stem>-<digits>.log`, for its own `<stem>`, beyond the ten newest, and
+  leaves every other entry in the directory alone. It treats its GPU traces,
+  `<stem>-<pid>-<n>.gputrace`, the same way. A host that names logs of its
+  own that way in the same directory has them counted and removed with the
+  library's; it gives the library a directory of its own.
 
 ## Differences from Direct3D 9 on Windows
 

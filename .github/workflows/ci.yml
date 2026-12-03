@@ -275,9 +275,10 @@ jobs:
       # prints. What the command buffers reported is in the layer's log, and
       # that is what tells a runner whose GPU reads back black on every test
       # from a regression in the commits since the last green run. The
-      # directory keeps the ten newest of each kind, so a leg that restarts
-      # more than ten processes hands back its last ten; a runner fault
-      # persists, so those carry it.
+      # directory keeps the ten newest of each kind of kept account and the
+      # ten newest logs of each test binary, so a leg that restarts more than
+      # ten processes hands back its last ten; a runner fault persists, so
+      # those carry it.
       # A leg the driver reports a GPU hang on ends with the runner's
       # `e2e: GPU HANG in <binary>` line and exit code 3, which make turns
       # into its own 2, so the step keeps the runner's stdout in
