@@ -42,8 +42,7 @@ Two commands, both green before you commit:
   plain `cargo clippy` in an editor reports without failing. Each audit
   finding names the section of `docs/CONVENTIONS.md` behind it; read that
   section rather than pattern-matching your way past the grep.
-- `make test` is the host-native unit tests, `test-native-d3d` (the native
-  build driven in a hidden window, without Wine) and the end-to-end suite under
+- `make test` is the host-native unit tests and the end-to-end suite under
   the arm64 Wine `WINE_SDK` names, one leg per build a game loads there:
   `test-e2e-i686`, the 32-bit suite against the i686 build, and
   `test-e2e-arm64x`, the x64 suite against the ARM64X build. A third leg,

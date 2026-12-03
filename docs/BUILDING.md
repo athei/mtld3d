@@ -138,8 +138,7 @@ mechanism.
 ## Gates and tests
 
 `make check` is the lint and documentation gate, and `make test` runs the
-unit tests, the native build's test and the end-to-end suite; both are green
-before every commit.
+unit tests and the end-to-end suite; both are green before every commit.
 [`CONTRIBUTING.md`](../CONTRIBUTING.md#the-gates) lists what each one runs.
 `make check` lints both PE builds, the two halves of the ARM64X one and the
 x64 end-to-end tests included. Each of its legs is a target of its own: the
@@ -177,8 +176,11 @@ for `WINE_SDK` here too, as for every target, and this one does not read it.
 `MTLD3D_NATIVE_D3D=1` sets the `cfg(native_d3d)` that selects the unix side's
 native host; a non-Windows `d3d9` without it fails to build. A host keeps the
 library loaded until it exits, because its `AppKit` observers stay installed.
-`make test-native-d3d` drives the dylib in a hidden window, and
-`docs/STATUS.md` lists what the build does not cover. `make bundle-native-d3d`
+The end-to-end suite's `e2e` binary also builds for macOS, against this
+dylib beside it, with the native-only tests of its `native/` tree
+([`windows/tests/COVERAGE.md`](../windows/tests/COVERAGE.md)), and the e2e
+runner starts it with `--native`. `docs/STATUS.md` lists what the build does
+not cover. `make bundle-native-d3d`
 packs the production dylib, its `.dSYM`, `LICENSE` and `mtld3d.conf` into
 `windows/target/mtld3d-native-d3d.tar.xz`.
 
@@ -274,7 +276,7 @@ one fails naming it when it is unset or points at the wrong thing.
   a PE target, `make stage-tests` included, and `ARM64X_LLD` by the ARM64X
   build, which `make`, `make bundle`, `make stage`, `make stage-build` and
   every target that installs the ARM64X build run. The native build's
-  targets, `native-d3d`, `test-native-d3d`, `bundle-native-d3d`,
+  targets, `native-d3d`, `bundle-native-d3d`,
   `clippy-native-d3d` and `doc-native-d3d`, read neither: they build for
   this machine's arch.
 - `WINE_INSTALL_DIR`, optional, is read by `make install` and by every leg

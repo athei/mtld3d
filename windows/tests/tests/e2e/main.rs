@@ -13,7 +13,9 @@
 //! `COVERAGE.md` indexes the modules; this file only declares them.
 //!
 //! The tests that need Win32 live in the `win32` tree, declared once here
-//! under `cfg(windows)`; every other module holds on every platform.
+//! under `cfg(windows)`, and the ones that need the native build in the
+//! `native` tree, declared once under `cfg(target_os = "macos")`; every other
+//! module holds on every platform.
 
 mod a2b10g10r10;
 mod a2r10g10b10;
@@ -55,6 +57,8 @@ mod mrt;
 mod msaa;
 mod multi_device;
 mod multithreaded;
+#[cfg(target_os = "macos")]
+mod native;
 mod no_color_passes;
 mod null_target;
 mod one_off_passes;

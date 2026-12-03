@@ -3509,6 +3509,35 @@ impl Harness {
         )
     }
 
+    /// `IDirect3D9::CreateDevice` of `pp` on the device window `pp` names, which the caller owns.
+    ///
+    /// For a create a test expects to be refused on a window of its own
+    /// making: no window is made here, and `pp` goes to the call as given. A
+    /// device the call creates is released at once. Returns the `HRESULT`.
+    pub fn create_device_on_hr(&self, pp: &mut D3DPRESENT_PARAMETERS) -> i32 {
+        let mut device: *mut c_void = core::ptr::null_mut();
+        // SAFETY: vtable thunk; `self.d3d9` is live, `pp` and `device` are
+        // writable for the call and a null focus window is permitted.
+        let hr = unsafe {
+            (self.factory_vtbl().create_device)(
+                self.d3d9,
+                0,
+                D3DDEVTYPE_HAL,
+                core::ptr::null_mut(),
+                D3DCREATE_HARDWARE_VERTEXPROCESSING,
+                core::ptr::from_mut(pp).cast::<c_void>(),
+                &raw mut device,
+            )
+        };
+        if !device.is_null() {
+            // SAFETY: `device` is the live IDirect3DDevice9 the call above returned.
+            let vtbl = unsafe { deref_vtbl::<IDirect3DDevice9Vtbl>(device) };
+            // SAFETY: vtable thunk; `device` is live and released exactly once.
+            unsafe { (vtbl.release)(device) };
+        }
+        hr
+    }
+
     /// One device create of `pp` into a hidden window of its own, through `create`.
     ///
     /// `create` gets the parameters and the device out slot; the rest is

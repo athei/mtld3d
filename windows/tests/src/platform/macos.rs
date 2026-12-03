@@ -1,14 +1,15 @@
 //! The macOS implementation of the platform interface, for the suite run against `libd3d9.dylib`.
 //!
 //! The test executables start in [`entry`]'s process entry point rather than
-//! rustc's `main`: the main thread runs `AppKit`'s run loop for the life of the
-//! process, and libtest runs on a thread of its own, so the library's
-//! synchronous hops to the main queue and the window work here are served
-//! while tests block. A test window is a borderless `NSWindow` whose content
-//! view is the device window the library presents into; sizes cross the
-//! interface in backing pixels, as the library's back buffers are. The
-//! library is opened from beside the executable, once, and never closed.
-//! [`os`] holds what only the macOS side reaches.
+//! rustc's `main`: the main thread runs the application's event loop
+//! (`NSApplication::run`) for the life of the process, and libtest runs on a
+//! thread of its own, so the library's synchronous hops to the main queue and
+//! the window work here are served while tests block. A test window is a
+//! borderless `NSWindow` whose content view is the device window the library
+//! presents into; sizes cross the interface in backing pixels, as the
+//! library's back buffers are. The library is opened from beside the
+//! executable, once, and never closed. [`os`] holds what only the macOS side
+//! reaches.
 //!
 //! This file is reached through a `path` attribute, so its children need one too.
 
@@ -17,6 +18,8 @@ use std::{
     time::Duration,
 };
 
+#[path = "macos/appkit.rs"]
+mod appkit;
 #[path = "macos/entry.rs"]
 mod entry;
 #[path = "macos/factory.rs"]
@@ -32,11 +35,22 @@ pub use factory::{check_layer_loaded, direct3d_create9, direct3d_create9_ex};
 pub use memory::{GuardedSlice, MemorySample};
 pub use window::{client_size, create_window, destroy_window, resize_window};
 
-/// What only the macOS side reaches: the main thread and the hop onto it.
+/// What only the macOS side reaches: the main thread, and the `AppKit` state the layer changes.
+///
+/// The tests of `tests/e2e/native/` use it to hold the main thread, add
+/// views of their own, and read the tracking areas and cursors the layer
+/// puts on a view.
 pub mod os {
     pub use super::{
         OsWindowStyle,
-        main_thread::{is_main_thread, run_on_main},
+        appkit::{
+            ClaimedCursor, CursorArea, GROWN_POINTS, HeldView, SubviewKind,
+            TRACKING_ACTIVE_IN_ACTIVE_APP, TRACKING_CURSOR_UPDATE, TRACKING_IN_VISIBLE_RECT,
+            add_subview, arrow_cursor, backing_scale, claimed_cursor, current_cursor, cursor_areas,
+            frame_points, layer_area_count, remove_subview, send_cursor_update,
+            set_sentinel_cursor, subviews, tracking_area_owner_reads, view_pixels, window_of,
+        },
+        main_thread::{MainThreadHold, hold_main_thread, is_main_thread, run_on_main},
     };
 }
 

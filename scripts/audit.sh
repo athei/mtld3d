@@ -190,18 +190,19 @@ inline_tests() {
 # row with no file claims coverage that no longer runs.
 #
 # The files are the modules of the one-process suite under `tests/e2e/`, its
-# `win32/` tree included, and the binaries beside it. A row names its file by
-# the path under `tests/e2e/` (`win32/device.rs`), or under `tests/` for a
-# binary of its own, so two files of one name in two trees each need their
-# own row. `tests/e2e/main.rs` and `tests/e2e/win32.rs` only declare modules
-# and pin nothing, so they have no row. The first cell of a table row is the
+# `win32/` and `native/` trees included, and the binaries beside it. A row
+# names its file by the path under `tests/e2e/` (`win32/device.rs`), or under
+# `tests/` for a binary of its own, so two files of one name in two trees each
+# need their own row. `tests/e2e/main.rs`, `tests/e2e/win32.rs` and
+# `tests/e2e/native.rs` declare modules (the last also the helpers its tree
+# shares) and pin nothing, so they have no row. The first cell of a table row is the
 # file the row documents, so the row set is the backticked `*.rs` path that
 # opens a `|`-delimited line, and it must equal the set of file keys, each
 # key named by exactly one row.
 coverage_keys() {
     git ls-files "$COVERAGE_TESTS" | while IFS= read -r file; do
         case $file in
-        "$COVERAGE_TESTS"/e2e/main.rs | "$COVERAGE_TESTS"/e2e/win32.rs) ;;
+        "$COVERAGE_TESTS"/e2e/main.rs | "$COVERAGE_TESTS"/e2e/win32.rs | "$COVERAGE_TESTS"/e2e/native.rs) ;;
         "$COVERAGE_TESTS"/e2e/*.rs) printf '%s\n' "${file#"$COVERAGE_TESTS"/e2e/}" ;;
         "$COVERAGE_TESTS"/*/*) ;;
         "$COVERAGE_TESTS"/*.rs) printf '%s\n' "${file#"$COVERAGE_TESTS"/}" ;;

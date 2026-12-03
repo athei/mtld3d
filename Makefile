@@ -532,7 +532,7 @@ TAG          ?= $(shell git describe --tags --exact-match 2>/dev/null)
 # suffix runs the legs it names again on a PERF=1 build: `clippy-perf`,
 # `test-unit-perf`. A `-native-d3d` suffix names a leg of the native build,
 # `d3d9` and the unix side linked into one dylib for this machine's arch:
-# `clippy-native-d3d`, `doc-native-d3d`, `test-native-d3d`, `bundle-native-d3d`.
+# `clippy-native-d3d`, `doc-native-d3d`, `bundle-native-d3d`.
 #
 # Every target here is phony: the recipes write into cargo's target dirs and the
 # Wine install, never into a file named after the target.
@@ -549,7 +549,7 @@ TAG          ?= $(shell git describe --tags --exact-match 2>/dev/null)
 	conformance-scale conformance-scale-i686 conformance-scale-arm64x \
 	conformance-baseline-scale-i686 conformance-baseline-scale-arm64x \
 	conformance-isolate fmt fmt-check clippy clippy-pe-i686 clippy-pe-arm64x \
-	clippy-host clippy-native-d3d native-d3d test-native-d3d bundle-native-d3d clippy-perf test-unit-perf audit test-isolation test-e2e-discovery doc doc-windows doc-unix doc-native-d3d check clean upgrade \
+	clippy-host clippy-native-d3d native-d3d bundle-native-d3d clippy-perf test-unit-perf audit test-isolation test-e2e-discovery doc doc-windows doc-unix doc-native-d3d check clean upgrade \
 	upgrade-incompat setup setup-rust setup-nextest setup-dev fetch e2e-example
 
 all: windows unix
@@ -1383,7 +1383,7 @@ configure-test-prefix-session:
 	-$(WINE_SERVER) -p >/dev/null 2>&1
 	-$(WINE_LOADER) wineboot >/dev/null 2>&1
 
-test: test-unit test-native-d3d test-e2e-i686 test-e2e-arm64x test-e2e-arm64
+test: test-unit test-e2e-i686 test-e2e-arm64x test-e2e-arm64
 
 # Host-native unit tests, built for this machine's native arch. Needs no
 # install and no wine at all, which is why it is its own leg: the windows
@@ -2232,9 +2232,6 @@ NATIVE_D3D_ENV := env -u MTLD3D_PERF MTLD3D_NATIVE_D3D=1 CARGO_TARGET_DIR=target
 # Relative for the production assert gate, whose loop splits a path with spaces.
 NATIVE_D3D_DYLIB_REL = windows/target/native/$(UNIX_NATIVE_TARGET)/$(PROFILE)/libd3d9.dylib
 NATIVE_D3D_DYLIB = $(CURDIR)/$(NATIVE_D3D_DYLIB_REL)
-# Where the layer logs while `test-native-d3d` runs, which CI keeps. Each run
-# writes and reads a file of its own, named by its process id.
-NATIVE_D3D_LOG_DIR = $(CURDIR)/target/native-d3d-logs
 
 clippy-native-d3d:
 	cd windows && $(NATIVE_D3D_ENV) cargo +$(RUST_STABLE) clippy -p d3d9 --target $(UNIX_NATIVE_TARGET) $(DENY_WARNINGS)
@@ -2248,11 +2245,6 @@ clippy-native-d3d:
 native-d3d:
 	cd windows && $(NATIVE_D3D_ENV) cargo +$(RUST_STABLE) rustc --profile $(PROFILE) -p d3d9 --target $(UNIX_NATIVE_TARGET) \
 		-- -C link-arg=-Wl,-install_name,@rpath/libd3d9.dylib
-
-# The dylib driven in a hidden `NSWindow`, logging into NATIVE_D3D_LOG_DIR.
-# Needs a Metal device and no Wine.
-test-native-d3d: native-d3d
-	cd unix && cargo +$(RUST_STABLE) run --profile $(PROFILE) -p mtld3d-native-tests -- '$(NATIVE_D3D_DYLIB)' '$(NATIVE_D3D_LOG_DIR)'
 
 # The native build's archive, apart from `bundle`: the production
 # `libd3d9.dylib` and its `.dSYM`, with `LICENSE` and `mtld3d.conf` beside

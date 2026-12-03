@@ -3,10 +3,16 @@
 //! The work goes through libdispatch's `dispatch_sync_f` on the main queue,
 //! which the main thread's run loop serves ([`super::entry`]). The closure and
 //! its result live on the caller's stack for the length of the synchronous
-//! call, so the hop needs no allocation and no static.
+//! call, so the hop needs no allocation and no static. [`hold_main_thread`]
+//! queues the other way, with `dispatch_async_f`, a block that keeps the main
+//! thread from serving anything else until its guard lets go.
 
 use core::ffi::c_void;
-use std::thread;
+use std::{
+    sync::{Arc, Condvar, Mutex, PoisonError},
+    thread,
+    time::{Duration, Instant},
+};
 
 unsafe extern "C" {
     /// libdispatch's main-queue singleton, exported by libSystem as `_dispatch_main_q`.
@@ -16,6 +22,8 @@ unsafe extern "C" {
     static _dispatch_main_q: c_void;
     /// libdispatch's function-pointer `dispatch_sync`: runs `work(ctx)` on the queue and waits.
     fn dispatch_sync_f(queue: *mut c_void, ctx: *mut c_void, work: extern "C" fn(*mut c_void));
+    /// libdispatch's function-pointer `dispatch_async`: queues `work(ctx)` and returns at once.
+    fn dispatch_async_f(queue: *mut c_void, ctx: *mut c_void, work: extern "C" fn(*mut c_void));
 }
 
 /// Whether the calling thread is the process's main thread.
@@ -72,6 +80,137 @@ where
         Ok(value) => value,
         Err(payload) => std::panic::resume_unwind(payload),
     }
+}
+
+/// Keep the main thread from serving anything until the guard lets go, or for `limit` at most.
+///
+/// A block queued on the main queue takes the main thread and waits there;
+/// this returns once it has started, so from then on nothing else the main
+/// queue or the run loop holds runs, as when a host's main thread waits for
+/// its render thread. The block gives the main thread back by itself after
+/// `limit`, so a call that waits for the main thread meanwhile ends late
+/// rather than never, and [`MainThreadHold::release`] says which happened.
+///
+/// # Panics
+///
+/// Panics on the main thread, which cannot wait for itself, and when the
+/// block has not started within `limit`.
+#[must_use]
+pub fn hold_main_thread(limit: Duration) -> MainThreadHold {
+    assert!(
+        !is_main_thread(),
+        "the main thread cannot be held from itself"
+    );
+    let state = Arc::new(HoldState {
+        phase: Mutex::new(HoldPhase::Queued),
+        changed: Condvar::new(),
+        limit,
+    });
+    let ctx = Arc::into_raw(Arc::clone(&state))
+        .cast_mut()
+        .cast::<c_void>();
+    // SAFETY: the main queue is libdispatch's static singleton, and `ctx` is
+    // a strong reference to a `HoldState` that `run_hold` takes back exactly
+    // once, so it stays alive until the block has run.
+    unsafe { dispatch_async_f((&raw const _dispatch_main_q).cast_mut(), ctx, run_hold) };
+    let timed_out = state
+        .changed
+        .wait_timeout_while(
+            state.phase.lock().unwrap_or_else(PoisonError::into_inner),
+            limit,
+            |phase| *phase == HoldPhase::Queued,
+        )
+        .unwrap_or_else(PoisonError::into_inner)
+        .1
+        .timed_out();
+    assert!(
+        !timed_out,
+        "the main thread did not take the hold within {limit:?}"
+    );
+    MainThreadHold { state }
+}
+
+/// The main thread held by [`hold_main_thread`]; dropping it lets go.
+pub struct MainThreadHold {
+    state: Arc<HoldState>,
+}
+
+impl MainThreadHold {
+    /// Let the main thread go; `true` when it was still held, `false` when its limit had let it go.
+    #[must_use]
+    pub fn release(self) -> bool {
+        self.end()
+    }
+
+    /// Let the main thread go if it is still held, and say whether it was.
+    fn end(&self) -> bool {
+        let mut phase = self
+            .state
+            .phase
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if *phase != HoldPhase::Holding {
+            return false;
+        }
+        *phase = HoldPhase::Released;
+        drop(phase);
+        self.state.changed.notify_all();
+        true
+    }
+}
+
+impl Drop for MainThreadHold {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+/// What a hold and the block holding the main thread share.
+struct HoldState {
+    phase: Mutex<HoldPhase>,
+    changed: Condvar,
+    /// How long the block holds the main thread at most.
+    limit: Duration,
+}
+
+/// Where a hold is: queued, holding the main thread, or over.
+#[derive(PartialEq, Eq)]
+enum HoldPhase {
+    /// The block waits in the main queue.
+    Queued,
+    /// The block runs on the main thread and waits to be let go.
+    Holding,
+    /// The guard let the main thread go.
+    Released,
+    /// The block let the main thread go by itself, at its limit.
+    TimedOut,
+}
+
+/// The main-thread side of [`hold_main_thread`]: say it started, then wait to be let go.
+///
+/// Nothing here panics: a poisoned lock is taken over, and the wait ends at
+/// the limit whatever the guard does.
+extern "C" fn run_hold(ctx: *mut c_void) {
+    // SAFETY: `ctx` is the strong reference `hold_main_thread` made with
+    // `Arc::into_raw` for this block, which runs once and takes it back here.
+    let state = unsafe { Arc::from_raw(ctx.cast_const().cast::<HoldState>()) };
+    let started = Instant::now();
+    let mut phase = state.phase.lock().unwrap_or_else(PoisonError::into_inner);
+    *phase = HoldPhase::Holding;
+    state.changed.notify_all();
+    while *phase == HoldPhase::Holding {
+        let left = state.limit.saturating_sub(started.elapsed());
+        if left.is_zero() {
+            *phase = HoldPhase::TimedOut;
+            break;
+        }
+        phase = state
+            .changed
+            .wait_timeout(phase, left)
+            .unwrap_or_else(PoisonError::into_inner)
+            .0;
+    }
+    drop(phase);
 }
 
 /// The work a hop carries to the main thread, and what it gave back.
