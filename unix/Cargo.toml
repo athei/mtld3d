@@ -1,5 +1,5 @@
 [workspace]
-members = ["unix", "shared", "conformance", "e2e", "native-tests"]
+members = ["unix", "shared", "conformance", "e2e"]
 resolver = "2"
 
 [workspace.package]
@@ -41,7 +41,6 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSImageRep",
     "NSResponder",
     "NSScreen",
-    "NSTrackingArea",
     "NSView",
     "NSWindow",
     "block2",

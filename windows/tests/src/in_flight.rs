@@ -48,11 +48,27 @@ pub fn announce() {
     if NAMED.with(|named| named.replace(true)) {
         return;
     }
-    let thread = thread::current();
-    let Some(name) = thread.name().filter(|name| *name != "main") else {
+    let Some(name) = test_of_this_thread() else {
         return;
     };
     eprintln!("{RUNNING}{name}");
+}
+
+/// The libtest path of the test this thread runs, read from the thread's name.
+///
+/// libtest names a test's thread after the test, and [`spawn_scoped`] gives
+/// a worker its spawner's name, so on any thread of a test this is the path
+/// `--exact` takes to run that test again in a child process. A test that
+/// moves to another module takes its path along, where a literal would go
+/// stale and select nothing.
+///
+/// # Panics
+///
+/// Panics on the main thread or a thread with no name, which run no test of
+/// their own.
+#[must_use]
+pub fn current_test_path() -> String {
+    test_of_this_thread().expect("a test runs on a thread named after it")
 }
 
 /// Spawn a scoped thread named after the current one.
@@ -81,4 +97,15 @@ where
         .map_or_else(Builder::new, |name| Builder::new().name(name.to_owned()))
         .spawn_scoped(scope, f)
         .expect("a test's worker thread can be spawned")
+}
+
+/// The test this thread runs: its name, unless it is the main thread or has none.
+///
+/// libtest runs a test on the main thread only when it cannot spawn one, and
+/// then the name is nobody's.
+fn test_of_this_thread() -> Option<String> {
+    thread::current()
+        .name()
+        .filter(|name| *name != "main")
+        .map(str::to_owned)
 }

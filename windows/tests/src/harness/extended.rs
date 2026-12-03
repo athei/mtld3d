@@ -240,6 +240,7 @@ impl Harness {
         let d3d9 = self.d3d9;
         Self::create_device_through(
             pp,
+            None,
             |pp, device| {
                 // SAFETY: `d3d9` is the live interface `Direct3DCreate9Ex` made,
                 // checked above, and `device` is a writable out slot.

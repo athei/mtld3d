@@ -14,7 +14,7 @@
 
 use mtld3d_tests::Harness;
 
-use super::device::{running_as, spawn_private_log_child};
+use crate::device::{running_as, spawn_private_log_child};
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -41,12 +41,7 @@ fn a_process_ending_right_after_direct3dcreate9_keeps_its_startup_lines() {
         exit_after_create_workload();
         return;
     }
-    let (output, dir) = spawn_private_log_child(
-        CHILD_NAME,
-        "startup_log::a_process_ending_right_after_direct3dcreate9_keeps_its_startup_lines",
-        "info",
-        "",
-    );
+    let (output, dir) = spawn_private_log_child(CHILD_NAME, "info", "");
     let log = private_log(&dir);
     std::fs::remove_dir_all(&dir).expect("remove the child's private directory");
     assert!(

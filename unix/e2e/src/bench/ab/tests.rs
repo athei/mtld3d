@@ -640,8 +640,8 @@ fn benchmark_environment_fixture() {
     let inherited = |key| std::env::var(key).unwrap_or_else(|_| "unset".to_owned());
     let expected_inherited = [inherited("RUST_LOG"), format!("fex={}", inherited(fex_key))];
     let timeout = Duration::from_secs(5);
-    let mut ordinary = WineLauncher::new(
-        Path::new("/bin/sh"),
+    let mut ordinary = BinaryLauncher::new(
+        Loader::Wine(PathBuf::from("/bin/sh")),
         &script,
         Some(&dir),
         timeout,

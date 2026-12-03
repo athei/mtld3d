@@ -11,6 +11,11 @@
 //! `thread_exit.rs` reads the process-wide pool of allocators, which other
 //! tests' threads would stir.
 //! `COVERAGE.md` indexes the modules; this file only declares them.
+//!
+//! The tests that need Win32 live in the `win32` tree, declared once here
+//! under `cfg(windows)`, and the ones that need the native build in the
+//! `native` tree, declared once under `cfg(target_os = "macos")`; every other
+//! module holds on every platform.
 
 mod a2b10g10r10;
 mod a2r10g10b10;
@@ -32,33 +37,28 @@ mod bench_sprite_scratch;
 mod bench_streaming;
 mod bench_wow112;
 mod buffers;
-mod client_surface;
 mod clip_planes;
-mod cursor_resize;
 mod d3d9ex;
 mod d3d9ex_reset;
 mod d3d9ex_resources;
 mod d3d9ex_shared_texture;
-mod d3dperf;
 mod device;
 mod draw;
 mod dxt_volume;
 mod dynamic_depth;
-mod exception_handler;
-mod export_prologues;
 mod failure_exits;
 mod ff_vertex_pipeline;
 mod format_agreement;
 mod format_query;
-mod forwarded_exports;
 mod frame_latency;
 mod implicit_surface;
-mod kept_view_display;
 mod lock_lifetime;
 mod mrt;
 mod msaa;
 mod multi_device;
 mod multithreaded;
+#[cfg(target_os = "macos")]
+mod native;
 mod no_color_passes;
 mod null_target;
 mod one_off_passes;
@@ -72,7 +72,6 @@ mod render_scale;
 mod render_states;
 mod render_target;
 mod render_target_staging;
-mod reparent_display;
 mod resource_misc;
 mod same_size_reset;
 mod samplers;
@@ -80,7 +79,6 @@ mod sampling_views;
 mod shaders;
 mod smoke;
 mod software_vertex_processing;
-mod startup_log;
 mod state_block;
 mod streams;
 mod subresource_identity;
@@ -95,5 +93,7 @@ mod unshown_pacing;
 mod unwritten_levels;
 mod vertex_decl;
 mod wide_stretch;
+#[cfg(windows)]
+mod win32;
 mod window_lifecycle;
 mod wireframe;

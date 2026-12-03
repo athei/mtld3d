@@ -1,15 +1,40 @@
-//! Minimal hand-rolled Win32 bindings + the window plumbing every harness needs.
+//! The Win32 implementation of the platform interface, for the suite Wine runs.
 //!
-//! Kept to bare `extern "system"` blocks (house style — no `windows` crate
-//! dependency); only the calls the tests exercise are declared.
+//! Minimal hand-rolled Win32 bindings and the window plumbing every harness
+//! needs, kept to bare `extern "system"` blocks (house style: no `windows`
+//! crate dependency); only the calls the tests exercise are declared.
+//! [`os`] holds what the Win32-only tests reach directly.
 
 use core::ffi::{c_char, c_void};
 use std::{
+    path::{Path, PathBuf},
     sync::{Mutex, Once, PoisonError},
     time::{Duration, Instant},
 };
 
 use mtld3d_types::{ICONINFO, IDirect3DDevice9Vtbl};
+
+use crate::platform::WindowStyle;
+
+#[path = "win32/d3d11.rs"]
+mod d3d11;
+#[path = "win32/harness_ext.rs"]
+mod harness_ext;
+
+// `d3d9.dll` is resolved at load time through `raw-dylib`; on i386 its exports
+// are undecorated `stdcall`, on x64 and ARM64 they are plain. Wine resolves the
+// DLL from the prefix `make install` populates.
+#[cfg_attr(
+    target_arch = "x86",
+    link(name = "d3d9", kind = "raw-dylib", import_name_type = "undecorated")
+)]
+#[cfg_attr(
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    link(name = "d3d9", kind = "raw-dylib")
+)]
+unsafe extern "system" {
+    fn Direct3DCreate9(sdk_version: u32) -> *mut c_void;
+}
 
 #[link(name = "user32")]
 unsafe extern "system" {
@@ -160,38 +185,124 @@ const PAGE_READWRITE: u32 = 0x04;
 /// or 16 KiB pages.
 const GUARD_SPAN: usize = 16 * 1024;
 
-static FAILURE_EXIT_HOOK: Once = Once::new();
+/// The directory of the machine-wide display-mode lock, relative to the user's home.
+const MODESET_LOCK_DIR: &str = r"Library\Caches\mtld3d";
 
-/// Exit code a test process ends with once an assertion has failed.
-///
-/// The value libtest itself exits with after a failed run.
-const TEST_FAILURE_EXIT_CODE: u32 = 101;
+pub mod os {
+    //! What only the Win32 tests reach: user32 windows, messages, display modes, Direct3D 11.
+    //!
+    //! The [`HarnessWin32`] and [`SurfaceDcGdi`] traits carry the harness's
+    //! Win32-only methods; a test that calls them brings the trait into scope.
 
-/// Make a failed assertion end the test process with a failing exit code.
+    pub use super::{
+        Activation, GWL_STYLE, HARNESS_PROBE_REPLY, OsWindowStyle, Rect, WA_ACTIVE, WA_INACTIVE,
+        WM_ACTIVATE, WM_ACTIVATEAPP, WM_HARNESS_PROBE, WM_HARNESS_RESTORE, WM_SIZE, WS_CAPTION,
+        WS_CHILD, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, activation, current_display_bits_per_pel,
+        current_display_mode, cursor_is_live, cursor_mask_bits,
+        d3d11::{D3d11Device, D3d11Texture},
+        enumerate_display_sizes, enumerate_user32_display_modes, foreground_window,
+        harness_ext::{HarnessWin32, SurfaceDcGdi, fullscreen_harness},
+        harness_window_proc, make_topmost, move_window_on_next_display_change, post_quit_message,
+        pump_until_quiet, registry_display_mode, screen_size, send_message,
+        set_opengl_pixel_format, set_parent, set_window_long, set_window_pos, show_window,
+        window_long, window_proc, window_rect,
+    };
+}
+
+/// End this process at once with exit status `code`, running no exit handler.
 ///
 /// mtld3d's `d3d9.dll` terminates the process from its `DLL_PROCESS_DETACH`
 /// at process exit once a device has been created (it cannot survive
 /// snmalloc's thread-local teardown on Wine's 1 MB main-thread stack), so a
-/// test binary's exit status is the one that `TerminateProcess` carries.
-/// The hook keeps the default hook's report, which names the failing test
-/// (libtest runs each test on a thread named after it), and then terminates
-/// with libtest's failure code at the first failed assertion, without
-/// waiting for libtest to reach the exit of its own. The tests of the suite
-/// share the process, so the ones in flight go down with it: the e2e runner
-/// marks the named test failed and runs the rest again in a fresh process.
-pub fn install_failure_exit_hook() {
-    FAILURE_EXIT_HOOK.call_once(|| {
-        let default_hook = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |info| {
-            default_hook(info);
-            // SAFETY: Win32 GetCurrentProcess returns a pseudo-handle for
-            // the current process.
-            let process = unsafe { GetCurrentProcess() };
-            // SAFETY: the current process's pseudo-handle; the documented
-            // self-terminate form.
-            unsafe { TerminateProcess(process, TEST_FAILURE_EXIT_CODE) };
-        }));
-    });
+/// test binary's exit status is the one that `TerminateProcess` carries, and
+/// a test process that has to fail ends through `TerminateProcess` itself.
+/// `TerminateProcess` on the current process does not return.
+pub fn terminate(code: u32) -> ! {
+    // SAFETY: Win32 GetCurrentProcess returns a pseudo-handle for the current
+    // process.
+    let process = unsafe { GetCurrentProcess() };
+    // SAFETY: the current process's pseudo-handle; the documented
+    // self-terminate form.
+    unsafe { TerminateProcess(process, code) };
+    unreachable!("TerminateProcess of the current process returned")
+}
+
+/// `Direct3DCreate9(sdk_version)` of the `d3d9.dll` the process loaded.
+#[must_use]
+pub fn direct3d_create9(sdk_version: u32) -> *mut c_void {
+    // SAFETY: the factory export takes any version, answering one it does
+    // not support with null.
+    unsafe { Direct3DCreate9(sdk_version) }
+}
+
+/// `Direct3DCreate9Ex`, resolved by name from the loaded `d3d9.dll`; `None` without the export.
+#[must_use]
+pub fn direct3d_create9_ex() -> Option<unsafe extern "system" fn(u32, *mut *mut c_void) -> i32> {
+    let address = d3d9_export(c"Direct3DCreate9Ex");
+    if address.is_null() {
+        return None;
+    }
+    // SAFETY: the export has the documented `Direct3DCreate9Ex` signature.
+    Some(unsafe {
+        core::mem::transmute::<*mut c_void, unsafe extern "system" fn(u32, *mut *mut c_void) -> i32>(
+            address,
+        )
+    })
+}
+
+/// Fail unless the process loaded `mtld3d.dll`, the layer's bridge to its unix half.
+///
+/// Only the layer's `d3d9.dll` imports it, so after `Direct3DCreate9` it says
+/// the `d3d9.dll` the process loaded is the layer's and not Wine's own, which
+/// a Wine's compat database or a stale placeholder in the prefix can pick.
+///
+/// # Panics
+///
+/// Panics when `mtld3d.dll` is not loaded, since a test here would not test
+/// the layer.
+pub fn check_layer_loaded() {
+    assert!(
+        module_loaded(c"mtld3d.dll"),
+        "Direct3DCreate9 answered, but no mtld3d.dll is loaded: this process got another \
+         d3d9.dll than the layer's (the Wine's own, through its compat database or a stale \
+         placeholder in the prefix), so a test here would not test the layer"
+    );
+}
+
+/// The directory of the machine-wide display-mode lock, in the user's cache directory.
+///
+/// Every test process of the user reaches it at the same path whatever its
+/// prefix, so test processes of all checkouts and both architectures meet on
+/// it.
+///
+/// # Panics
+///
+/// Panics when Wine names no home directory, or names it other than as an NT
+/// path.
+#[must_use]
+pub fn display_mode_lock_dir() -> PathBuf {
+    let home = std::env::var("WINEHOMEDIR").expect("Wine names the home directory in WINEHOMEDIR");
+    // Wine gives the directory as an NT path, `\??\` and then a drive or its
+    // `unix` namespace, and its own shell32 opens files under it the same
+    // way, through the Win32 spelling of that prefix, `\\?\`.
+    let home = home
+        .strip_prefix(r"\??\")
+        .unwrap_or_else(|| panic!("WINEHOMEDIR is not an NT path: {home}"));
+    PathBuf::from(format!(r"\\?\{home}")).join(MODESET_LOCK_DIR)
+}
+
+/// Copy this test executable into `dir` as `name`, and hand back the copy's path.
+///
+/// A test that needs a process of its own runs its workload in the copy.
+///
+/// # Errors
+///
+/// Returns the error of resolving this executable or of the copy.
+pub fn copy_test_executable(dir: &Path, name: &str) -> std::io::Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    let copy = dir.join(name);
+    std::fs::copy(&exe, &copy)?;
+    Ok(copy)
 }
 
 /// A copy of a slice that ends where a no-access page begins.
@@ -423,9 +534,9 @@ struct WndClassExA {
     icon_sm: usize,
 }
 
-/// Win32 `MSG`. Public so `Harness` can own one for its pump loop.
+/// Win32 `MSG`, for the pump loops.
 #[repr(C)]
-pub struct Msg {
+struct Msg {
     hwnd: usize,
     message: u32,
     wparam: usize,
@@ -454,17 +565,17 @@ const PM_QS_SENDMESSAGE: u32 = QS_SENDMESSAGE << 16;
 /// `MWMO_INPUTAVAILABLE`: the wait also returns for a message that was already waiting.
 const MWMO_INPUTAVAILABLE: u32 = 0x0004;
 const CW_USEDEFAULT: i32 = 0x8000_0000_u32.cast_signed();
-/// `WS_OVERLAPPEDWINDOW` — a normal framed window, initially hidden.
+/// `WS_OVERLAPPEDWINDOW`: a normal framed window, initially hidden.
 const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000;
-/// `WS_VISIBLE` — the window is shown.
+/// `WS_VISIBLE`: the window is shown.
 pub const WS_VISIBLE: u32 = 0x1000_0000;
-/// `WS_POPUP` — no frame; what a fullscreen device window becomes.
+/// `WS_POPUP`: no frame; what a fullscreen device window becomes.
 pub const WS_POPUP: u32 = 0x8000_0000;
 /// `WS_CHILD`: a window inside its parent's client area.
 pub const WS_CHILD: u32 = 0x4000_0000;
-/// `WS_CAPTION` — title bar; dropped for a fullscreen device window.
+/// `WS_CAPTION`: title bar; dropped for a fullscreen device window.
 pub const WS_CAPTION: u32 = 0x00C0_0000;
-/// `WS_EX_TOPMOST` — above every non-topmost window.
+/// `WS_EX_TOPMOST`: above every non-topmost window.
 pub const WS_EX_TOPMOST: u32 = 0x0000_0008;
 /// `IDC_ARROW` standard cursor id (`MAKEINTRESOURCE(32512)`).
 const IDC_ARROW: usize = 32512;
@@ -472,12 +583,8 @@ const IDC_ARROW: usize = 32512;
 static REGISTER_CLASS: Once = Once::new();
 const CLASS_NAME: &core::ffi::CStr = c"mtld3d_test_window";
 
-/// Whether a test window needs a title bar and resizing controls.
-pub enum WindowStyle {
-    /// A popup with no non-client frame, for rendering tests.
-    Borderless,
-    /// An overlapped window, for window-management tests.
-    Framed,
+/// The window styles only Win32 has, for [`WindowStyle::Os`].
+pub enum OsWindowStyle {
     /// A child of an existing test window, with no Cocoa window of its own.
     Child { parent: usize },
 }
@@ -540,41 +647,31 @@ fn register_class() {
     });
 }
 
-/// Create a test window of `width`×`height`.
+/// Create a test window of `width`×`height` with the requested non-client frame.
 ///
 /// Registers the shared window class once per process. `visible` controls
-/// `WS_VISIBLE` — hidden is preferred for parallel headless runs; the macdrv
+/// `WS_VISIBLE`: hidden is preferred for parallel headless runs; the macdrv
 /// Metal layer still attaches because Wine creates the cocoa view when the
-/// HWND is created, not when it is shown.
+/// HWND is created, not when it is shown. A borderless window is a
+/// `WS_POPUP` at the origin, a framed one a `WS_OVERLAPPEDWINDOW` where the
+/// system places it.
 ///
 /// # Panics
 ///
-/// Panics if `CreateWindowExA` fails, with the thread's last error in the
-/// message.
+/// Panics if a size does not fit `i32`, the window class cannot be
+/// registered, or `CreateWindowExA` fails, with the thread's last error in
+/// the message.
 #[must_use]
-pub fn create_window(width: i32, height: i32, visible: bool) -> usize {
-    create_styled_window(width, height, visible, &WindowStyle::Framed)
-}
-
-/// Create a test window with the requested non-client frame.
-///
-/// # Panics
-///
-/// Panics if the window class cannot be registered or the window cannot be created.
-#[must_use]
-pub fn create_styled_window(
-    width: i32,
-    height: i32,
-    visible: bool,
-    window_style: &WindowStyle,
-) -> usize {
+pub fn create_window(width: u32, height: u32, visible: bool, window_style: &WindowStyle) -> usize {
+    let width = i32::try_from(width).expect("width fits i32");
+    let height = i32::try_from(height).expect("height fits i32");
     register_class();
     // SAFETY: Win32 thunk; null module name returns the current process handle.
     let instance = unsafe { GetModuleHandleA(core::ptr::null()) };
     let (style, position, parent) = match window_style {
         WindowStyle::Borderless => (WS_POPUP, 0, 0),
         WindowStyle::Framed => (WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, 0),
-        WindowStyle::Child { parent } => (WS_CHILD, 0, *parent),
+        WindowStyle::Os(OsWindowStyle::Child { parent }) => (WS_CHILD, 0, *parent),
     };
     let style = style | if visible { WS_VISIBLE } else { 0 };
     // SAFETY: Win32 thunk; the class atom is registered above, the c-strings are
@@ -604,7 +701,7 @@ pub fn create_styled_window(
     hwnd
 }
 
-/// `SendMessageA` — synchronous dispatch, bypassing the queue.
+/// `SendMessageA`: synchronous dispatch, bypassing the queue.
 ///
 /// The call runs straight through the window's (possibly subclassed) wndproc.
 /// Lets tests synthesize the macdrv-posted messages (e.g. `WM_SIZE`)
@@ -615,7 +712,7 @@ pub fn send_message(hwnd: usize, msg: u32, wparam: usize, lparam: isize) -> isiz
     unsafe { SendMessageA(hwnd, msg, wparam, lparam) }
 }
 
-/// `GetCursor` — the calling thread's current cursor handle.
+/// `GetCursor`: the calling thread's current cursor handle.
 ///
 /// Reports what the last `SetCursor` on this thread pushed; 0 = none.
 pub fn get_cursor() -> usize {
@@ -623,7 +720,7 @@ pub fn get_cursor() -> usize {
     unsafe { GetCursor() }
 }
 
-/// `SetCursor` — overwrite the thread cursor.
+/// `SetCursor`: overwrite the thread cursor.
 ///
 /// Lets tests simulate an external clobber (native cursor taking over while
 /// the pointer was outside).
@@ -713,7 +810,7 @@ pub struct Rect {
     pub bottom: i32,
 }
 
-/// `WM_ACTIVATEAPP` — the app-level activation message a fullscreen device answers.
+/// `WM_ACTIVATEAPP`: the app-level activation message a fullscreen device answers.
 pub const WM_ACTIVATEAPP: u32 = 0x001C;
 
 /// A private message the harness window's own procedure answers with [`HARNESS_PROBE_REPLY`].
@@ -765,13 +862,13 @@ const SCRIPT_LAST_HIDE: &core::ffi::CStr = c"mtld3d_test_script_last_hide";
 /// is set, the procedure also answers `WM_ACTIVATE` itself rather than
 /// passing it to the default procedure, whose focus change would activate the
 /// hidden test window for the whole process when a test synthesizes the
-/// message. [`end_cursor_script`] ends it. The script lives in window
+/// message. [`forget_window_device`] ends it. The script lives in window
 /// properties, the one per-window store a window procedure reaches by its
 /// `HWND`.
 ///
 /// # Safety
 ///
-/// `device` must stay a live `IDirect3DDevice9` until [`end_cursor_script`]
+/// `device` must stay a live `IDirect3DDevice9` until [`forget_window_device`]
 /// runs for the window.
 pub unsafe fn script_cursor_hide(hwnd: usize, device: *mut c_void, hide_on: u32) {
     let hide_on = usize::try_from(hide_on).expect("a message id fits usize");
@@ -802,8 +899,11 @@ pub fn scripted_hides(hwnd: usize) -> (usize, i32) {
     (hides, last)
 }
 
-/// End the window's cursor script; a window without one is left alone.
-pub fn end_cursor_script(hwnd: usize) {
+/// Have the window forget the device it holds, before that device is released.
+///
+/// The window's cursor script ([`script_cursor_hide`]) ends; a window
+/// without one is left alone.
+pub fn forget_window_device(hwnd: usize) {
     for name in [
         SCRIPT_DEVICE,
         SCRIPT_HIDE_ON,
@@ -862,12 +962,12 @@ fn replay_restore(hwnd: usize, size_lparam: isize) {
 /// `GWLP_WNDPROC`: a window's procedure.
 const GWLP_WNDPROC: i32 = -4;
 
-/// `GWL_STYLE` — a window's style bits.
+/// `GWL_STYLE`: a window's style bits.
 pub const GWL_STYLE: i32 = -16;
-/// `GWL_EXSTYLE` — a window's extended style bits.
+/// `GWL_EXSTYLE`: a window's extended style bits.
 pub const GWL_EXSTYLE: i32 = -20;
 
-/// `GetWindowRect` — a window's outer rect in screen coordinates.
+/// `GetWindowRect`: a window's outer rect in screen coordinates.
 ///
 /// # Panics
 ///
@@ -971,7 +1071,7 @@ pub fn harness_window_proc() -> usize {
     wnd_proc as *const () as usize
 }
 
-/// `GetWindowLongA` — one of a window's `GWL_*` longs, as a bit mask.
+/// `GetWindowLongA`: one of a window's `GWL_*` longs, as a bit mask.
 #[must_use]
 pub fn window_long(hwnd: usize, index: i32) -> u32 {
     // SAFETY: Win32 thunk; `hwnd` is a window this process created and the
@@ -1008,13 +1108,15 @@ pub fn show_window(hwnd: usize, visible: bool) {
     unsafe { ShowWindow(hwnd, if visible { SW_SHOWNA } else { SW_HIDE }) };
 }
 
-/// `GetClientRect` — a window's client area, origin (0, 0).
+/// `GetClientRect`: the width and height of a window's client area.
 ///
 /// # Panics
 ///
 /// Panics if the call fails, which for a window this process owns means the
-/// handle is already destroyed.
-pub fn client_rect(hwnd: usize) -> Rect {
+/// handle is already destroyed, or on an inverted client rect, which Win32
+/// never reports.
+#[must_use]
+pub fn client_size(hwnd: usize) -> (u32, u32) {
     let mut rect = Rect {
         left: 0,
         top: 0,
@@ -1025,7 +1127,10 @@ pub fn client_rect(hwnd: usize) -> Rect {
     // is an owned local.
     let ok = unsafe { GetClientRect(hwnd, &raw mut rect) };
     assert!(ok != 0, "GetClientRect failed");
-    rect
+    (
+        u32::try_from(rect.right - rect.left).expect("client width is positive"),
+        u32::try_from(rect.bottom - rect.top).expect("client height is positive"),
+    )
 }
 
 /// Win32 `DEVMODEW`, display-device shape, as `EnumDisplaySettingsW` fills it.
@@ -1078,6 +1183,7 @@ const _: () = assert!(size_of::<DevModeW>() == DEV_MODE_SIZE as usize);
 /// # Panics
 ///
 /// Panics if the query fails, which means the prefix has no display at all.
+#[must_use]
 pub fn current_display_mode() -> (u32, u32) {
     const ENUM_CURRENT_SETTINGS: u32 = 0xFFFF_FFFF;
     display_settings(ENUM_CURRENT_SETTINGS, "ENUM_CURRENT_SETTINGS")
@@ -1091,6 +1197,7 @@ pub fn current_display_mode() -> (u32, u32) {
 /// # Panics
 ///
 /// Panics if the query fails, which means the prefix has no display at all.
+#[must_use]
 pub fn registry_display_mode() -> (u32, u32) {
     const ENUM_REGISTRY_SETTINGS: u32 = 0xFFFF_FFFE;
     display_settings(ENUM_REGISTRY_SETTINGS, "ENUM_REGISTRY_SETTINGS")
@@ -1206,6 +1313,14 @@ fn walk_display_modes(
 }
 
 /// The primary display's current resolution (`SM_CXSCREEN` / `SM_CYSCREEN`).
+///
+/// Win32's own answer, independent of anything d3d9 reports, which is what
+/// makes it usable as the expectation in a display-mode test.
+///
+/// # Panics
+///
+/// Panics on a size that is not positive, which no display reports.
+#[must_use]
 pub fn screen_size() -> (u32, u32) {
     const SM_CXSCREEN: i32 = 0;
     const SM_CYSCREEN: i32 = 1;
@@ -1217,6 +1332,44 @@ pub fn screen_size() -> (u32, u32) {
         u32::try_from(width).expect("screen width is positive"),
         u32::try_from(height).expect("screen height is positive"),
     )
+}
+
+/// Resize `hwnd` so its client area is `width`×`height`, leaving it where it is.
+///
+/// The window's frame keeps its size: the outer size asked of `SetWindowPos`
+/// is the new client size plus what the frame adds now, which for the
+/// harness's borderless windows is nothing. No z-order, activation or
+/// position change.
+///
+/// # Panics
+///
+/// Panics if a size does not fit `i32` or the call fails, which for a window
+/// this process owns means the handle is already destroyed.
+pub fn resize_window(hwnd: usize, width: u32, height: u32) {
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_NOZORDER: u32 = 0x0004;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    let rect = window_rect(hwnd);
+    let (client_width, client_height) = client_size(hwnd);
+    let frame_width = rect.right - rect.left - i32::try_from(client_width).expect("width fits i32");
+    let frame_height =
+        rect.bottom - rect.top - i32::try_from(client_height).expect("height fits i32");
+    let outer_width = i32::try_from(width).expect("width fits i32") + frame_width;
+    let outer_height = i32::try_from(height).expect("height fits i32") + frame_height;
+    // SAFETY: Win32 thunk; `hwnd` is a window this process created and the
+    // geometry is plain scalars.
+    let ok = unsafe {
+        SetWindowPos(
+            hwnd,
+            0,
+            0,
+            0,
+            outer_width,
+            outer_height,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+    };
+    assert!(ok != 0, "SetWindowPos failed");
 }
 
 /// `SetWindowPos` without z-order or activation changes.
@@ -1291,8 +1444,7 @@ pub fn set_opengl_pixel_format(hwnd: usize) -> bool {
 ///
 /// For an `IDirect3DSurface9::GetDC` memory DC, this is how a test observes
 /// the pixels GDI sees through the DIB the DC wraps.
-#[must_use]
-pub fn dc_get_pixel(hdc: usize, x: i32, y: i32) -> u32 {
+fn dc_get_pixel(hdc: usize, x: i32, y: i32) -> u32 {
     // SAFETY: GDI thunk; `hdc` is a live device context and the coordinates
     // are plain scalars (an out-of-range one returns CLR_INVALID).
     unsafe { GetPixel(hdc, x, y) }
@@ -1302,7 +1454,7 @@ pub fn dc_get_pixel(hdc: usize, x: i32, y: i32) -> u32 {
 ///
 /// Returns the colour GDI actually stored, which for a DIB of a
 /// lower-precision format is the nearest representable one.
-pub fn dc_set_pixel(hdc: usize, x: i32, y: i32, color: u32) -> u32 {
+fn dc_set_pixel(hdc: usize, x: i32, y: i32, color: u32) -> u32 {
     // SAFETY: GDI thunk; `hdc` is a live device context and the coordinates
     // and colour are plain scalars.
     unsafe { SetPixel(hdc, x, y, color) }
@@ -1353,17 +1505,21 @@ pub fn post_quit_message() {
     unsafe { PostQuitMessage(0) };
 }
 
-/// Drain the message queue. Returns `false` once `WM_QUIT` is seen.
-pub fn pump_messages(msg: &mut Msg) -> bool {
+/// Handle the window events waiting for this thread; `false` once the thread was told to quit.
+///
+/// On Win32 this drains the thread's message queue, dispatching each message,
+/// and the quit is a `WM_QUIT`.
+pub fn pump() -> bool {
+    let mut msg = zeroed_msg();
     // SAFETY: Win32 thunk; `msg` is a valid &mut MSG, hwnd 0 pumps the thread queue.
-    while unsafe { PeekMessageA(msg, 0, 0, 0, PM_REMOVE) } != 0 {
+    while unsafe { PeekMessageA(&raw mut msg, 0, 0, 0, PM_REMOVE) } != 0 {
         if msg.message == WM_QUIT {
             return false;
         }
         // SAFETY: Win32 thunk; both calls only read the populated `msg`.
-        unsafe { TranslateMessage(msg) };
+        unsafe { TranslateMessage(&raw const msg) };
         // SAFETY: Win32 thunk; both calls only read the populated `msg`.
-        unsafe { DispatchMessageA(msg) };
+        unsafe { DispatchMessageA(&raw const msg) };
     }
     msg.message != WM_QUIT
 }
@@ -1409,8 +1565,7 @@ pub fn pump_until_quiet(quiet: Duration, cap: Duration) -> bool {
 /// A zeroed `MSG` for the pump loop.
 ///
 /// The fields are overwritten by `PeekMessageA` before any are read.
-#[must_use]
-pub const fn zeroed_msg() -> Msg {
+const fn zeroed_msg() -> Msg {
     Msg {
         hwnd: 0,
         message: 0,
@@ -1517,20 +1672,21 @@ pub fn make_topmost(hwnd: usize) {
     assert!(ok != 0, "SetWindowPos(HWND_TOPMOST) failed");
 }
 
-/// Wait up to `timeout` for a message another thread sends to this thread's windows, and answer it.
+/// Wait up to `timeout`, keeping this thread's windows responsive, and return early on a message.
 ///
 /// For a thread that owns a window and waits for something it cannot wait
-/// on together with its queue: it waits in steps of this, answering
-/// between them, and looks at what it waits for after each. A message that
-/// was already waiting ends the wait at once. A display mode change sends
-/// `WM_DISPLAYCHANGE` to every top-level window and waits up to two seconds
-/// for each to answer, so a window whose thread blocks without answering
-/// holds up every mode change of the session for that long.
+/// on together with its queue: it waits in steps of this and looks at what
+/// it waits for after each. On Win32 the wait answers the messages another
+/// thread sends to this thread's windows, and a message that was already
+/// waiting ends it at once. A display mode change sends `WM_DISPLAYCHANGE` to
+/// every top-level window and waits up to two seconds for each to answer, so
+/// a window whose thread blocks without answering holds up every mode change
+/// of the session for that long.
 ///
 /// # Panics
 ///
 /// Panics when `timeout` does not fit the wait's milliseconds.
-pub fn wait_answering_sent_messages(timeout: Duration) {
+pub fn wait_responsive(timeout: Duration) {
     let millis = u32::try_from(timeout.as_micros().div_ceil(1000))
         .expect("a wait between answers fits u32 milliseconds");
     // SAFETY: Win32 thunk; no handles, so the wait is on the thread's own
@@ -1547,17 +1703,17 @@ pub fn wait_answering_sent_messages(timeout: Duration) {
     answer_sent_messages();
 }
 
-/// Let `duration` pass, answering the messages other threads send to this thread's windows.
+/// Let `duration` pass, keeping this thread's windows responsive.
 ///
-/// The wait of [`wait_answering_sent_messages`] for a pause of a known length.
-pub fn answer_sent_messages_for(duration: Duration) {
+/// The wait of [`wait_responsive`] for a pause of a known length.
+pub fn pause_responsive(duration: Duration) {
     let deadline = Instant::now() + duration;
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
             return;
         }
-        wait_answering_sent_messages(left);
+        wait_responsive(left);
     }
 }
 
@@ -1593,16 +1749,6 @@ pub fn d3d9_export(name: &core::ffi::CStr) -> *mut c_void {
         return core::ptr::null_mut();
     }
     library_export(module, name)
-}
-
-/// Whether the process has loaded `mtld3d.dll`, the layer's bridge to its unix half.
-///
-/// Only the layer's `d3d9.dll` imports it, so after `Direct3DCreate9` it says
-/// the `d3d9.dll` the process loaded is the layer's and not Wine's own, which
-/// a Wine's compat database or a stale placeholder in the prefix can pick.
-#[must_use]
-pub fn layer_loaded() -> bool {
-    module_loaded(c"mtld3d.dll")
 }
 
 /// `LoadLibraryA`: the module `name` names, loaded if it is not yet, or `None` when it fails.

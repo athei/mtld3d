@@ -1,6 +1,10 @@
-//! Links the end-to-end test executables against llvm-mingw's C runtime.
+//! Links the end-to-end test executables for macOS and for Windows.
 //!
-//! They link the way the Makefile links the DLLs (`windows-i686`,
+//! A macOS test executable starts in `mtld3d_tests_entry`
+//! (`src/platform/macos/entry.rs`), which keeps the main thread for `AppKit`
+//! and runs rustc's `main` on a thread of its own.
+//!
+//! The Windows executables link the way the Makefile links the DLLs (`windows-i686`,
 //! `windows-arm64x`): `lld-link` in its MinGW mode (`-lldmingw`) under
 //! `/nodefaultlib`, against the CRT and the import libraries of the llvm-mingw
 //! sysroot of the target, in the install `LLVM_MINGW` names. The MinGW mode
@@ -11,6 +15,10 @@
 fn main() {
     println!("cargo:rerun-if-env-changed=LLVM_MINGW");
     println!("cargo:rerun-if-env-changed=WINE_SDK");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rustc-link-arg-tests=-Wl,-e,_mtld3d_tests_entry");
+        return;
+    }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }

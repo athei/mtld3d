@@ -12,7 +12,7 @@
 //! and the draws after the `Reset` must keep the extent of the full-target
 //! viewport the `Reset` restores.
 
-use mtld3d_tests::{Harness, Texture, TexturedVertex, assert_pixel_eq, enumerate_display_sizes};
+use mtld3d_tests::{Harness, Texture, TexturedVertex, assert_pixel_eq};
 use mtld3d_types::{
     D3D_OK, D3DFMT_A8R8G8B8, D3DFVF_DIFFUSE, D3DFVF_TEX1, D3DFVF_XYZ, D3DFVF_XYZRHW,
     D3DPOOL_DEFAULT, D3DPOOL_MANAGED, D3DPRESENT_INTERVAL_IMMEDIATE, D3DPRESENT_INTERVAL_ONE,
@@ -48,7 +48,7 @@ struct RhwTexturedVertex {
 }
 
 /// When the replacement texture is created and filled, relative to the `Reset`.
-enum Made {
+pub enum Made {
     /// Before it, while the released texture is still alive through its binding.
     BeforeReset,
     /// After it, once the `Reset`'s unbind has let the released texture go.
@@ -56,7 +56,7 @@ enum Made {
 }
 
 /// One run of the release, replace, `Reset`, rebind sequence.
-struct Scenario {
+pub struct Scenario {
     made: Made,
     pool: u32,
     usage: u32,
@@ -69,7 +69,7 @@ struct Scenario {
 
 impl Scenario {
     /// A managed replacement the size and format of the released texture.
-    const fn managed(made: Made) -> Self {
+    pub const fn managed(made: Made) -> Self {
         Self {
             made,
             pool: D3DPOOL_MANAGED,
@@ -266,7 +266,7 @@ fn assert_frame(h: &Harness, left: u32, right: u32, what: &str) {
 }
 
 /// Run `s`: draw with texture A, release it while bound, sample replacement B after the `Reset`.
-fn run(h: &Harness, s: &Scenario) {
+pub fn run(h: &Harness, s: &Scenario) {
     let full = {
         let (width, height) = h.dims();
         D3DVIEWPORT9 {
@@ -421,17 +421,4 @@ fn a_state_block_from_before_a_same_size_reset_binds_the_replacement() {
             ..Scenario::managed(Made::BeforeReset)
         },
     );
-}
-
-/// The fullscreen form, whose same-size `Reset` also re-applies the fullscreen window.
-#[test]
-fn a_fullscreen_same_size_reset_keeps_the_replacement_at_full_size() {
-    // A fullscreen `Reset` sets the mode through user32, which accepts only a
-    // mode the display lists; on a single-mode display the request takes the
-    // non-mode path, which `device.rs` tests, and there is nothing to measure.
-    if !enumerate_display_sizes().contains(&(640, 480)) {
-        return;
-    }
-    let h = Harness::fullscreen(640, 480);
-    run(&h, &Scenario::managed(Made::BeforeReset));
 }

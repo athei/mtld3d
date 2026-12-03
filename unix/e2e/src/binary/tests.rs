@@ -6,13 +6,13 @@ use std::{
 };
 
 use super::{
-    COMMAND_LINE_UNITS, FATAL_LINES, KEEP, LAYER_LOG_EXT, PROCESS_LOG_EXT, WineLauncher,
+    BinaryLauncher, COMMAND_LINE_UNITS, FATAL_LINES, KEEP, LAYER_LOG_EXT, PROCESS_LOG_EXT,
     argument_units, binary_name, fitting_prefix, keep_layer_log, keep_process, keep_stderr,
     layer_tail, stderr_tail, test_arguments,
 };
 use crate::{
     attribute::{BinaryOutcome, Launcher as _, ProcessEnd, Report, TestResult, run_binary},
-    run::ExitKind,
+    run::{ExitKind, Loader},
 };
 
 const DRIVER_HANG: &str = "Caused GPU Hang Error \
@@ -183,8 +183,8 @@ fn a_fatal_line_early_in_a_long_log_is_quoted_to_a_bound() {
 fn the_layers_log_of_a_dead_process_is_moved_out_of_the_layers_retention() {
     let dir = dir("layer");
     let exe = Path::new("/t/deps/e2e-1030f4ab05278ecb.exe");
-    let launcher = WineLauncher::new(
-        Path::new("/usr/bin/true"),
+    let launcher = BinaryLauncher::new(
+        Loader::Wine(PathBuf::from("/usr/bin/true")),
         exe,
         Some(&dir),
         Duration::from_secs(1),
@@ -241,8 +241,8 @@ fn a_clean_processes_layer_hang_stops_relaunch_and_keeps_both_accounts() {
         log_dir.display()
     );
     std::fs::write(&script, body).expect("script");
-    let mut launcher = WineLauncher::new(
-        Path::new("/bin/sh"),
+    let mut launcher = BinaryLauncher::new(
+        Loader::Wine(PathBuf::from("/bin/sh")),
         &script,
         Some(&log_dir),
         Duration::from_secs(5),
@@ -338,19 +338,44 @@ fn command_size_boundary_includes_path_flags_separators_and_nul() {
     assert_eq!(fitting_prefix(exe, &names, u32::MAX, false).unwrap(), 1);
     assert_eq!(fitting_prefix(short, &names, u32::MAX, false).unwrap(), 2);
     assert_eq!(
-        test_arguments(Some(&[]), 7, false),
+        test_arguments(Some(&[]), 7, false, &[]),
         ["--test-threads=7", "--nocapture", "--exact"]
+    );
+}
+
+#[test]
+fn a_whole_binary_run_skips_each_excluded_test_by_its_exact_name() {
+    let excluded = ["panic_report::a".to_owned(), "b".to_owned()];
+    assert_eq!(
+        test_arguments(None, 4, false, &excluded),
+        [
+            "--test-threads=4",
+            "--nocapture",
+            "--exact",
+            "--skip",
+            "panic_report::a",
+            "--skip",
+            "b"
+        ]
+    );
+    assert_eq!(
+        test_arguments(Some(&["c".to_owned()]), 1, false, &excluded),
+        ["--test-threads=1", "--nocapture", "--exact", "c"]
+    );
+    assert_eq!(
+        test_arguments(None, 1, false, &[]),
+        ["--test-threads=1", "--nocapture"]
     );
 }
 
 #[test]
 fn an_ignored_run_asks_libtest_for_the_ignored_tests_and_sizes_the_flag() {
     assert_eq!(
-        test_arguments(None, 1, true),
+        test_arguments(None, 1, true, &[]),
         ["--test-threads=1", "--nocapture", "--ignored"]
     );
     assert_eq!(
-        test_arguments(Some(&["a".to_owned()]), 1, true),
+        test_arguments(Some(&["a".to_owned()]), 1, true, &[]),
         [
             "--test-threads=1",
             "--nocapture",
@@ -376,8 +401,8 @@ fn an_ignored_run_asks_libtest_for_the_ignored_tests_and_sizes_the_flag() {
 #[test]
 fn launcher_uses_the_same_absolute_executable_for_sizing_and_launch() {
     let relative = Path::new("tests/../suite.exe");
-    let launcher = WineLauncher::new(
-        Path::new("/bin/false"),
+    let launcher = BinaryLauncher::new(
+        Loader::Wine(PathBuf::from("/bin/false")),
         relative,
         None,
         Duration::from_secs(1),
@@ -424,8 +449,8 @@ fn large_recovery_launches_bounded_processes_and_keeps_the_primary_failure() {
     std::fs::write(&script, body).unwrap();
     let mut names = vec!["primary".to_owned()];
     names.extend((0..570).map(|index| format!("test_{index:03}_{}", "x".repeat(60))));
-    let mut launcher = WineLauncher::new(
-        Path::new("/bin/sh"),
+    let mut launcher = BinaryLauncher::new(
+        Loader::Wine(PathBuf::from("/bin/sh")),
         &script,
         Some(&log_dir),
         Duration::from_secs(5),
@@ -482,8 +507,8 @@ fn complete_nonzero_exit_keeps_captured_output_without_retrying() {
 stderr:
 unterminated stderr' >&2\nexit 5\n";
         std::fs::write(&script, body).expect("script");
-        let mut launcher = WineLauncher::new(
-            Path::new("/bin/sh"),
+        let mut launcher = BinaryLauncher::new(
+            Loader::Wine(PathBuf::from("/bin/sh")),
             &script,
             custom_dir.then_some(log_dir.as_path()),
             Duration::from_secs(5),
@@ -543,8 +568,8 @@ fn clean_and_declared_exits_keep_no_abnormal_bundle() {
         };
         std::fs::write(&script, body).expect("script");
         let log_dir = root.join("logs");
-        let mut launcher = WineLauncher::new(
-            Path::new("/bin/sh"),
+        let mut launcher = BinaryLauncher::new(
+            Loader::Wine(PathBuf::from("/bin/sh")),
             &script,
             Some(&log_dir),
             Duration::from_secs(5),
@@ -580,8 +605,8 @@ fn completed_process_retention_error_preserves_the_verdict() {
     let script = root.join("completed-abcdef.sh");
     std::fs::write(&script, "mkdir -p \"logs/completed-$$.process-log\"\necho 'test a::one ... ok'\necho 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.1s'\nexit 5\n").expect("script");
     let log_dir = root.join("logs");
-    let mut launcher = WineLauncher::new(
-        Path::new("/bin/sh"),
+    let mut launcher = BinaryLauncher::new(
+        Loader::Wine(PathBuf::from("/bin/sh")),
         &script,
         Some(&log_dir),
         Duration::from_secs(5),

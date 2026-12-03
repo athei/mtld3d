@@ -60,8 +60,8 @@ use super::{
 };
 use crate::{
     attribute::{self, BinaryOutcome, Launcher as _, Report, TestResult, Verdict},
-    binary::{WineLauncher, binary_name, stderr_tail},
-    run::ExitKind,
+    binary::{BinaryLauncher, binary_name, stderr_tail},
+    run::{ExitKind, Loader},
     select::{selected, test_id},
 };
 
@@ -750,12 +750,18 @@ fn leg_launcher(
     log_dir: Option<&Path>,
     timeout: Duration,
     log_filter: &str,
-) -> Result<WineLauncher, String> {
-    let launcher = WineLauncher::new(&spec.wine, exe, log_dir, timeout, Box::new(|_| {}))?
-        .ignored_only(true)
-        .with_env("WINEPREFIX", &spec.prefix.to_string_lossy())
-        .with_env("RUST_LOG", log_filter)
-        .with_env(FEX_FIXED_L1_TABLE.0, FEX_FIXED_L1_TABLE.1);
+) -> Result<BinaryLauncher, String> {
+    let launcher = BinaryLauncher::new(
+        Loader::Wine(spec.wine.clone()),
+        exe,
+        log_dir,
+        timeout,
+        Box::new(|_| {}),
+    )?
+    .ignored_only(true)
+    .with_env("WINEPREFIX", &spec.prefix.to_string_lossy())
+    .with_env("RUST_LOG", log_filter)
+    .with_env(FEX_FIXED_L1_TABLE.0, FEX_FIXED_L1_TABLE.1);
     Ok(match &spec.dlls {
         Some(dlls) => launcher.with_env("WINEDLLPATH", &dlls.to_string_lossy()),
         None => launcher,

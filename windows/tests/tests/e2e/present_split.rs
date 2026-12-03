@@ -144,7 +144,6 @@ fn a_readback_behind_a_full_pipeline_completes_while_the_presenter_is_parked() {
     }
     run_in_private_log_child_with(
         FULL_PIPELINE_CHILD_NAME,
-        "present_split::a_readback_behind_a_full_pipeline_completes_while_the_presenter_is_parked",
         DRAWABLE_LOG_FILTER,
         FULL_PIPELINE_ENTRIES,
     );
@@ -188,12 +187,7 @@ fn the_bound_holds_a_present_behind_a_parked_paced_frame() {
         bound_workload();
         return;
     }
-    run_in_private_log_child_with(
-        BOUND_CHILD_NAME,
-        "present_split::the_bound_holds_a_present_behind_a_parked_paced_frame",
-        DRAWABLE_LOG_FILTER,
-        BOUND_ENTRIES,
-    );
+    run_in_private_log_child_with(BOUND_CHILD_NAME, DRAWABLE_LOG_FILTER, BOUND_ENTRIES);
 }
 
 /// Queue three paced presents behind a parked presenter, read back, and hold the fourth.

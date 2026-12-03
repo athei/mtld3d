@@ -16,7 +16,7 @@ use std::{
 use crate::{
     attribute::{Launcher, ProcessEnd},
     libtest::{self, Event, Parser},
-    run::{self, ExitKind},
+    run::{self, ExitKind, Loader},
 };
 
 /// How many kept files of each kind a directory holds, as many as the layer keeps logs.
@@ -66,23 +66,25 @@ pub fn binary_name(exe: &Path) -> String {
     }
 }
 
-/// Runs one test binary's processes under Wine.
-pub struct WineLauncher {
-    wine: PathBuf,
+/// Runs one test binary's processes, through the Wine loader or directly.
+pub struct BinaryLauncher {
+    loader: Loader,
     exe: PathBuf,
     /// Where a dead process's whole stderr goes, beside the layer's own logs.
     log_dir: PathBuf,
     timeout: Duration,
     /// Whether every process runs the `#[ignore]` tests only (libtest's `--ignored`).
     ignored: bool,
+    /// Tests no process of this launcher runs or lists: a whole-binary run skips each by name.
+    excluded: Vec<String>,
     /// Variables every process gets on top of the runner's own environment.
     env: Vec<(String, String)>,
     /// A line as the process printed it, for the progress a caller shows.
     on_line: Box<dyn FnMut(&str)>,
 }
 
-impl WineLauncher {
-    /// A launcher for `exe`, keeping dead processes' stderr in `log_dir`.
+impl BinaryLauncher {
+    /// A launcher for `exe`, started through `loader`, keeping dead processes' stderr in `log_dir`.
     ///
     /// `log_dir` is where the layer writes its own per-process logs, so the
     /// two accounts of one process sit together; `None` means the layer's
@@ -92,7 +94,7 @@ impl WineLauncher {
     ///
     /// Returns a message if the executable path cannot be made absolute.
     pub fn new(
-        wine: &Path,
+        loader: Loader,
         exe: &Path,
         log_dir: Option<&Path>,
         timeout: Duration,
@@ -109,14 +111,26 @@ impl WineLauncher {
             Path::to_path_buf,
         );
         Ok(Self {
-            wine: wine.to_path_buf(),
+            loader,
             exe,
             log_dir,
             timeout,
             ignored: false,
+            excluded: Vec::new(),
             env: Vec::new(),
             on_line,
         })
+    }
+
+    /// Leave the tests `names` out of every run and every list of this launcher.
+    ///
+    /// A run of the whole binary passes each to libtest as an exact
+    /// `--skip`, and [`Launcher::list`] drops them, so a recovery round
+    /// that runs what a dead process left never picks them up either.
+    #[must_use]
+    pub fn excluding(mut self, names: Vec<String>) -> Self {
+        self.excluded = names;
+        self
     }
 
     /// Run the tests marked `#[ignore]` instead of the others, listing included.
@@ -134,7 +148,7 @@ impl WineLauncher {
     }
 }
 
-impl Launcher for WineLauncher {
+impl Launcher for BinaryLauncher {
     fn batch_len(&self, names: &[String], threads: u32) -> Result<usize, String> {
         fitting_prefix(&self.exe, names, threads, self.ignored)
     }
@@ -145,11 +159,11 @@ impl Launcher for WineLauncher {
         threads: u32,
         on_event: &mut dyn FnMut(Event),
     ) -> Result<ProcessEnd, String> {
-        let args = test_arguments(names, threads, self.ignored);
+        let args = test_arguments(names, threads, self.ignored, &self.excluded);
         let mut parser = Parser::default();
         let mut stdout = String::new();
         let exit = run::run(
-            &self.wine,
+            &self.loader,
             &self.exe,
             &args,
             &self.env,
@@ -180,7 +194,7 @@ impl Launcher for WineLauncher {
             args.push("--ignored".to_owned());
         }
         let exit = run::run(
-            &self.wine,
+            &self.loader,
             &self.exe,
             &args,
             &self.env,
@@ -202,7 +216,10 @@ impl Launcher for WineLauncher {
         if names.is_empty() {
             return Err(format!("{} --list named no test", self.exe.display()));
         }
-        Ok(names)
+        Ok(names
+            .into_iter()
+            .filter(|name| !self.excluded.contains(name))
+            .collect())
     }
 
     fn keep_stderr(&self, pid: u32, stderr: &str) -> Result<PathBuf, String> {
@@ -222,7 +239,7 @@ impl Launcher for WineLauncher {
     }
 }
 
-impl WineLauncher {
+impl BinaryLauncher {
     /// Run the one test `name`, ending its process once `done` has what the caller wanted.
     ///
     /// `done` is asked, while the process runs, with the path of the log
@@ -239,12 +256,12 @@ impl WineLauncher {
         name: &str,
         done: &mut dyn FnMut(&Path, &str) -> bool,
     ) -> Result<ProcessEnd, String> {
-        let args = test_arguments(Some(&[name.to_owned()]), 1, self.ignored);
+        let args = test_arguments(Some(&[name.to_owned()]), 1, self.ignored, &[]);
         let stdout = std::cell::RefCell::new(String::new());
         let log_dir = self.log_dir.clone();
         let stem = self.exe_stem().to_owned();
         let exit = run::run_until(
-            &self.wine,
+            &self.loader,
             &self.exe,
             &args,
             &self.env,
@@ -443,8 +460,16 @@ pub fn layer_tail(log: &str) -> String {
 /// Build the arguments shared by command sizing and process launch.
 ///
 /// `ignored` adds libtest's `--ignored`, so the process runs the tests marked
-/// `#[ignore]` among those it is given and no others.
-fn test_arguments(names: Option<&[String]>, threads: u32, ignored: bool) -> Vec<String> {
+/// `#[ignore]` among those it is given and no others. A run of the whole
+/// binary (`names` is `None`) leaves out each of `excluded` with an exact
+/// `--skip`; named tests are taken as given, since a selection never holds
+/// an excluded one.
+fn test_arguments(
+    names: Option<&[String]>,
+    threads: u32,
+    ignored: bool,
+    excluded: &[String],
+) -> Vec<String> {
     let mut args = vec![
         format!("--test-threads={threads}"),
         "--nocapture".to_owned(),
@@ -452,9 +477,19 @@ fn test_arguments(names: Option<&[String]>, threads: u32, ignored: bool) -> Vec<
     if ignored {
         args.push("--ignored".to_owned());
     }
-    if let Some(names) = names {
-        args.push("--exact".to_owned());
-        args.extend(names.iter().cloned());
+    match names {
+        Some(names) => {
+            args.push("--exact".to_owned());
+            args.extend(names.iter().cloned());
+        }
+        None if !excluded.is_empty() => {
+            args.push("--exact".to_owned());
+            for name in excluded {
+                args.push("--skip".to_owned());
+                args.push(name.clone());
+            }
+        }
+        None => {}
     }
     args
 }
@@ -473,7 +508,7 @@ fn fitting_prefix(
     // quoting, so a separator before a literal quote must be counted too.
     let image = format!(r"\\?\unix{}", exe.to_string_lossy().replace('/', "\\"));
     let mut units = argument_units(&image, true).saturating_add(1);
-    for arg in test_arguments(Some(&[]), threads, ignored) {
+    for arg in test_arguments(Some(&[]), threads, ignored, &[]) {
         units = units.saturating_add(1 + argument_units(&arg, false));
     }
     let mut count = 0;

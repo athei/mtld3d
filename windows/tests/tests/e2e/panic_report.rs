@@ -50,12 +50,7 @@ fn a_panic_in_an_entry_point_writes_its_message_to_the_process_log() {
         panic_in_layer_workload();
         return;
     }
-    let (output, dir) = spawn_private_log_child(
-        CHILD_NAME,
-        "panic_report::a_panic_in_an_entry_point_writes_its_message_to_the_process_log",
-        "warn",
-        "",
-    );
+    let (output, dir) = spawn_private_log_child(CHILD_NAME, "warn", "");
     let log = private_log(&dir);
     std::fs::remove_dir_all(&dir).expect("remove the child's private directory");
     let stdout = String::from_utf8_lossy(&output.stdout);

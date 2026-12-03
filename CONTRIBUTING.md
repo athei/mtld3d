@@ -33,25 +33,28 @@ Two commands, both green before you commit:
 
 - `make check` is `cargo fmt --check`, clippy with `nursery` and `pedantic`,
   `make audit`, the Makefile's own tests (`test-isolation` and
-  `test-e2e-discovery`), and `make doc`. Its clippy legs include
-  `clippy-native-d3d`, the native build. It also runs the native and i686
-  clippy legs again, and the host-native unit tests that `make test` runs, on
-  a `PERF=1` build (`clippy-perf` and `test-unit-perf`), since no other gate
-  compiles the perf telemetry or the tests behind `cfg(perf_tracking)`. Only
-  the check legs deny warnings, so a plain `cargo clippy` in an editor reports
-  without failing. Each audit finding names the section of
-  `docs/CONVENTIONS.md` behind it; read that section rather than
-  pattern-matching your way past the grep.
-- `make test` is the host-native unit tests, `test-native-d3d` (the native
-  build driven in a hidden window, without Wine) and the end-to-end suite under
-  the arm64 Wine `WINE_SDK` names, one leg per build a game loads there:
-  `test-e2e-i686`, the 32-bit suite against the i686 build, and
-  `test-e2e-arm64x`, the x64 suite against the ARM64X build. A third leg,
-  `test-e2e-arm64`, runs the suite as native ARM64 processes against the
-  ARM64X build's ARM64 half, in a private clone of `WINE_SDK` and a prefix
-  made after its install. Conformance is not part of it, on purpose: many of
-  its checks fail by design, so it gates on a regression against a baseline
-  instead of on zero failures.
+  `test-e2e-discovery`), and `make doc`. Its clippy and doc legs include
+  `clippy-native-d3d` and `doc-native-d3d`, the native build. It also runs
+  the host (`clippy-host`) and i686 clippy legs again, and the host-native
+  unit tests that `make test` runs, on a `PERF=1` build (`clippy-perf` and
+  `test-unit-perf`), since no other gate compiles the perf telemetry or the
+  tests behind `cfg(perf_tracking)`. Only the check legs deny warnings, so a
+  plain `cargo clippy` in an editor reports without failing. Each audit
+  finding names the section of `docs/CONVENTIONS.md` behind it; read that
+  section rather than pattern-matching your way past the grep.
+- `make test` is the host-native unit tests, `test-e2e-native-d3d` (the
+  suite's macOS build against the native `libd3d9.dylib`, without Wine), and
+  the end-to-end suite under the arm64 Wine `WINE_SDK` names, one leg per
+  build a game loads there: `test-e2e-i686`, the 32-bit suite against the
+  i686 build, and `test-e2e-arm64x`, the x64 suite against the ARM64X build.
+  A third Wine leg, `test-e2e-arm64`, runs the suite as native ARM64
+  processes against the ARM64X build's ARM64 half, in a private clone of
+  `WINE_SDK` and a prefix made after its install. The native leg's known
+  failures are listed, with the rule, in
+  `windows/tests/known-failures/native-d3d.txt`.
+  Conformance is not part of `make test`, on purpose: many of its checks
+  fail by design, so it gates on a regression against a baseline instead of
+  on zero failures.
 
 The environment variables the targets read are listed in
 [`docs/BUILDING.md`](docs/BUILDING.md#which-target-reads-which-path).
@@ -61,7 +64,7 @@ touched, that churn is its own pull request, not a hand-revert and not a passeng
 in yours. After a bump of the nightly pin, run `make setup-rust` once: `make fmt`
 fails until the pinned toolchain is installed.
 
-Every test leg installs the build into the Wine tree `WINE_SDK` names (and
+Every Wine leg installs the build into the Wine tree `WINE_SDK` names (and
 into `WINE_INSTALL_DIR` when set) before it runs, so two checkouts testing at once
 overwrite each other's `d3d9.dll` and `mtld3d.so`, and a game launched from that
 tree meanwhile runs whichever build landed last. `make test ISOLATED=1` avoids
@@ -102,19 +105,26 @@ the tree tracks neither, nothing keeps a digest in step with
 
 ## Reading a test run
 
-The end-to-end suite is six test binaries per architecture, and the runner
-in `unix/e2e` runs each one once under Wine with every test of the binary on
-`JOBS` threads of that process (four at a time by default; the Makefile says
-what that assumes of the Wine it runs under). It prints one
-`PASS`/`FAIL`/`SKIP` line per test and a summary that counts every test, so
-the summary is the thing to read; a failure is fatal to the default run
-(`FAIL_FAST=0` reports the whole suite). One trap remains: a pipeline
+The end-to-end suite is six test binaries per PE architecture, and one, the
+`e2e` binary, for the native build. The runner in `unix/e2e` runs each one
+once, under Wine or for the native leg directly, with every test of the
+binary on `JOBS` threads of that process (four at a time by default; the
+Makefile says what that assumes of the Wine it runs under). It prints one
+`PASS`/`FAIL`/`SKIP`/`XFAIL` line per test and a summary that counts every
+test, so the summary is the thing to read; a failure is fatal to the default
+run (`FAIL_FAST=0` reports the whole suite). One trap remains: a pipeline
 reports the last stage's status, so `make test | tee log` returns the exit
 code of `tee`. Capture with a plain redirect, `make test > out.log 2>&1`,
 and judge the run by the runner's summary on both architectures. mtld3d's
 log of each test process is a file, `<binary>-<pid>.log` under `mtld3d-logs`
 next to the test executable in `windows/target`, one per process, so one
 file carries the whole suite's log.
+
+A green native leg also prints one `XFAIL` line per known failure, and the
+`NOTE` of that test's process ending with exit code 101 and one test
+unaccounted for, whose `.stderr` and `.layer-log` it keeps (in CI, in the
+`e2e-logs-native-d3d` artifact): that is the expected failure, not a
+regression. `windows/tests/known-failures/native-d3d.txt` states the rule.
 
 A process that ends cleanly is still checked against libtest's own account.
 Its `test result:` line counts the results it printed, and a runner tally
@@ -123,7 +133,12 @@ pipe. The note is `libtest counted <n> results and the runner read <m>; no
 outcome for: <names>`, the named tests run again in a fresh process, and the
 summary's total therefore never falls short of the set the run was asked for.
 A second process that reports none of them again fails them rather than
-looping.
+looping. After a fail-fast stop the stopped binary's tests left, its known
+failures among them, are counted as not run, so the total covers that
+binary's selection; each binary after it is one `SKIP <binary>::` line,
+uncounted. After a GPU hang the leg has no verdict (exit code 3, below), and
+its total counts only the results of the processes that ended before the
+hung one: what the hung process reported is neither printed nor counted.
 
 A process that ends with tests unaccounted for leaves its whole stderr in the
 same directory as `<binary>-<pid>.stderr`, and every line the runner prints
@@ -171,8 +186,8 @@ expected self-exiting processes create no such file. As with stderr, the
 newest ten bundles remain in the selected log directory.
 
 In CI every end-to-end leg uploads all four kinds of file as its
-`e2e-logs-<image>-<arch>` artifact on every run, kept fourteen days; the
-directory holds the ten newest of each, so a leg that restarted more than ten
+`e2e-logs-<leg>` artifact on every run, kept fourteen days; the directory
+holds the ten newest of each, so a leg that restarted more than ten
 processes hands back its last ten. They are the layer's side of a red leg,
 which the job log lacks: when one leg reads back black on test after test
 while its sibling legs are green, re-run the failed jobs first (`gh run rerun
@@ -202,7 +217,7 @@ process asked to exit with, and 0 for a process that never asked. A
 `FreeLibrary` after a device does not reach that detach: the first
 `CreateDevice` pins the image, so it stays mapped and the process carries
 on. The harness's panic hook
-(`windows/tests/src/win32.rs`) does not wait for libtest to reach its own
+(`windows/tests/src/failure_exit.rs`) does not wait for libtest to reach its own
 exit and terminates with libtest's failure code at the first failed
 assertion, after the default hook has printed the report that names the
 test. The tests in flight go down with the process: the runner marks the
@@ -210,8 +225,10 @@ named test failed and runs the rest again in a fresh process, and a crash or
 a hang (no result for `TIMEOUT` seconds) is charged the same way, through a
 one-thread re-run of the tests that were in flight when nothing names the
 culprit. So a failure costs one result and one extra process, and the
-`processes` count in the summary says how many the run took: each leg's
-summary reads six on a clean run, one process per test binary.
+`processes` count in the summary says how many the run took: each Wine
+leg's summary reads six on a clean run, one process per test binary, and the
+native leg's two, one for the binary and one for its known failures, which
+run apart and count in the summary's `known failures`.
 
 Explicit test selections, including recovery rounds and filtered initial runs,
 are split into batches that fit the Windows command-line limit. The budget
@@ -657,22 +674,28 @@ The description is what survives, and for anything non-trivial it carries:
 4. At least one considered alternative, including the dead ends.
 5. Verification: the commands you ran and what a reviewer should look for.
 
-CI pins one Wine, the arm64 Wine of a Mach9 release (`WINE_RELEASE_ARM64`),
-and runs on one image, macos-26: the e2e legs `i686`, `x86_64` (the matrix
-name of the leg that runs `test-e2e-arm64x`, the x64 suite against the
-ARM64X build) and the native ARM64 `aarch64`, the conformance legs `i686` and
-`arm64x`, and one scaled leg of each suite. Every conformance leg runs that
-release's `d3d9_test.exe`. CI compiles on four machines and replays everywhere
-else. One job builds the stage (`make stage`: the i686 and ARM64X builds, the
-arm64 unix `.so`, the e2e test binaries of every leg, the e2e and conformance
-runners), which serves every leg. `check` runs formatting and audit first, then
-documentation, Clippy (the ARM64X halves included) and unit tests, as steps of
-one job, and `check-perf` runs the `PERF=1` Clippy and unit-test legs of
-`make check` in parallel with it, since those build into a target directory of
-their own. `native` lints the native build and runs `make test-native-d3d`,
-in a third, and keeps the layer's log. A cache is saved only when its key
+CI pins one Wine, the arm64 Wine of a Mach9 release (`WINE_RELEASE`), and
+runs on one image, macos-26. Each test leg is named after the Makefile target
+it runs: the e2e legs `i686`, `arm64x`, the native ARM64 `arm64` and
+`native-d3d`, the macOS build against the native dylib, the conformance legs
+`i686` and `arm64x`, and one scaled leg of each suite, `i686-scale`. Every
+conformance leg runs that release's `d3d9_test.exe`; the `native-d3d` leg
+runs no Wine and skips its download.
+
+Four jobs compile, and the test machines replay what two of them packed.
+`build` packs the layer half of the stage (`make stage-build`: the i686 and
+ARM64X builds, the arm64 unix `.so`, the e2e and conformance runners) and
+`build-tests` the test half beside it (`make stage-tests`: the e2e test
+binaries of every leg, and the native dylib the macOS one runs against). The
+e2e legs unpack both halves into one directory, the conformance legs only
+`build`'s. `check` runs formatting and audit first, then documentation,
+Clippy (the ARM64X halves and the native build included) and unit tests, as
+steps of one job, and `check-perf` runs the `PERF=1` Clippy and unit-test
+legs of `make check` in parallel with it, since those build into a target
+directory of their own. Only `build` saves caches, and only those whose key
 missed, so a pull request's run saves only what main's caches lack, and
 `cache-cleanup.yml` deletes a pull request's caches when it closes.
+
 Production bundles are built by the release job only, also on macos-26, so
 they carry the ARM64X pair beside the i686 build; the job keeps the native
 build's archive as a workflow artifact. Every run on `main` has its own
@@ -692,10 +715,11 @@ that many times on every conformance job and uploads each run's raw output,
 ending in how the process ended, with the layer's debug log beside it.
 Every conformance job's raw artifact, repeat or not, also carries the system
 log of the job's span, which is where AppKit reports an exception it
-swallowed, if it logs it there unredacted. Run
-`make conformance` locally when your change touches the render or
-shader-emission path. The manual `probe-metal` job, on macos-26 only, is how
-an image is checked before it is added.
+swallowed, if it logs it there unredacted. Run `make conformance` locally
+when your change touches the render or shader-emission path.
+`.github/workflows/probe-metal.yml`, dispatched by hand, reports what an
+image exposes to Metal and whether the pinned Wine boots a prefix there; run
+it on an image before moving the legs to it.
 
 The end-to-end legs run one test at a time in CI on purpose (`JOBS=1`, against
 a local default of four), because parallel device creation aborts on a runner.
@@ -703,13 +727,14 @@ A flake there is not fixed by re-enabling parallelism.
 
 A leg a GPU hang cut short (the runner's exit code 3, under "Reading a test
 run") has no verdict, and a hosted machine whose GPU hung stays hung, so the
-e2e and conformance steps mark such a leg with an error annotation titled
-`GPU hang`. When a run fails and every job that did not succeed carries that
-annotation, `.github/workflows/rerun-gpu-hangs.yml` re-runs the failed jobs
-once, which puts them on fresh machines; it leaves a pull request's run alone
-once a newer push has replaced it. A second hang, or a hang beside any other
-failure, is for a person to read, and the failed jobs are re-run by hand
-with `gh run rerun <run-id> --failed`.
+e2e and conformance jobs mark such a leg with an error annotation titled
+`GPU hang` (`.github/actions/leg-report`). When a run fails and every job
+that did not succeed carries that annotation,
+`.github/workflows/rerun-gpu-hangs.yml` re-runs the failed jobs once, which
+puts them on fresh machines; it leaves a pull request's run alone once a
+newer push has replaced it. A second hang, or a hang beside any other
+failure, is for a person to read, and the failed jobs are re-run by hand with
+`gh run rerun <run-id> --failed`.
 
 ## What sends a pull request back
 

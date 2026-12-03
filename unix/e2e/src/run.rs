@@ -1,4 +1,7 @@
-//! Spawn one test process under Wine and stream what it prints.
+//! Spawn one test process, under Wine or directly, and stream what it prints.
+//!
+//! A [`Loader`] says how: a PE test executable is started by the Wine
+//! loader, a native one by itself.
 //!
 //! stdout is handed back line by line as it arrives, because the tests of
 //! the whole suite run in one process and a report has to show progress
@@ -23,7 +26,7 @@
 use std::{
     io::{BufRead, BufReader},
     os::unix::process::{CommandExt, ExitStatusExt},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
     sync::{
         Arc,
@@ -33,6 +36,37 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+/// How a test executable is started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Loader {
+    /// Through the Wine loader at this path, which takes the executable as its first argument.
+    Wine(PathBuf),
+    /// By itself: a native executable.
+    Direct,
+}
+
+impl Loader {
+    /// The command that starts `exe`, before its own arguments.
+    fn command(&self, exe: &Path) -> Command {
+        match self {
+            Self::Wine(wine) => {
+                let mut command = Command::new(wine);
+                command.arg(exe);
+                command
+            }
+            Self::Direct => Command::new(exe),
+        }
+    }
+
+    /// How a report names the start of `exe`: `<wine> <exe>`, or `<exe>`.
+    fn describe(&self, exe: &Path) -> String {
+        match self {
+            Self::Wine(wine) => format!("{} {}", wine.display(), exe.display()),
+            Self::Direct => exe.display().to_string(),
+        }
+    }
+}
 
 /// How a process ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,7 +142,7 @@ const SIGNAL_EXIT_POLL: Duration = Duration::from_millis(1);
 /// test's.
 const STDERR_GRACE: Duration = Duration::from_secs(1);
 
-/// Run `wine <exe> <args...>` in the exe's directory, streaming stdout lines to `on_line`.
+/// Run `exe` with `args` through `loader` in its directory, streaming stdout lines to `on_line`.
 ///
 /// Killed, and reported as [`ExitKind::TimedOut`], once `timeout` passes
 /// without a stdout line; killed, and reported as [`ExitKind::Hung`], once
@@ -123,14 +157,14 @@ const STDERR_GRACE: Duration = Duration::from_secs(1);
 ///
 /// Returns a message when the process cannot be spawned or waited for.
 pub fn run(
-    wine: &Path,
+    loader: &Loader,
     exe: &Path,
     args: &[String],
     env: &[(String, String)],
     timeout: Duration,
     on_line: &mut dyn FnMut(&str),
 ) -> Result<Exit, String> {
-    run_until(wine, exe, args, env, timeout, on_line, &mut |_| false)
+    run_until(loader, exe, args, env, timeout, on_line, &mut |_| false)
 }
 
 /// [`run`], ending the process early once `done` says the caller has what it ran it for.
@@ -144,7 +178,7 @@ pub fn run(
 ///
 /// Returns a message when the process cannot be spawned or waited for.
 pub fn run_until(
-    wine: &Path,
+    loader: &Loader,
     exe: &Path,
     args: &[String],
     env: &[(String, String)],
@@ -153,8 +187,8 @@ pub fn run_until(
     done: &mut dyn FnMut(u32) -> bool,
 ) -> Result<Exit, String> {
     let cwd = exe.parent().unwrap_or_else(|| Path::new("."));
-    let child = Command::new(wine)
-        .arg(exe)
+    let child = loader
+        .command(exe)
         .args(args)
         .envs(env.iter().map(|(key, value)| (key, value)))
         .current_dir(cwd)
@@ -163,7 +197,7 @@ pub fn run_until(
         .stderr(Stdio::piped())
         .process_group(0)
         .spawn()
-        .map_err(|e| format!("failed to spawn {} {}: {e}", wine.display(), exe.display()))?;
+        .map_err(|e| format!("failed to spawn {}: {e}", loader.describe(exe)))?;
 
     collect(ProcessGroup::new(child), timeout, on_line, done, |reader| {
         thread::Builder::new().spawn(reader)

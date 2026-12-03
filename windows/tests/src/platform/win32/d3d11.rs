@@ -23,7 +23,7 @@ use mtld3d_types::{
     IUNKNOWN_QUERY_INTERFACE_SLOT, IUNKNOWN_RELEASE_SLOT, S_FALSE,
 };
 
-use crate::{vtbl::vtbl_entry, win32};
+use super::{library_export, load_library, module_loaded};
 
 /// How long [`D3d11Device::clear`] waits for its event query before it fails the test.
 const GPU_WAIT_LIMIT: Duration = Duration::from_secs(10);
@@ -52,8 +52,8 @@ impl D3d11Device {
     /// or the create fails, with its `HRESULT` in the message.
     #[must_use]
     pub fn create() -> Self {
-        let module = win32::load_library(c"d3d11.dll").expect("LoadLibraryA(d3d11.dll)");
-        let entry = win32::library_export(module, c"D3D11CreateDevice");
+        let module = load_library(c"d3d11.dll").expect("LoadLibraryA(d3d11.dll)");
+        let entry = library_export(module, c"D3D11CreateDevice");
         assert!(!entry.is_null(), "d3d11.dll exports no D3D11CreateDevice");
         // SAFETY: `entry` is d3d11's `D3D11CreateDevice`, whose signature is
         // the function-pointer type it is turned into.
@@ -106,7 +106,7 @@ impl D3d11Device {
     /// exists names it.
     #[must_use]
     pub fn shares_through_metal(&self) -> bool {
-        win32::module_loaded(c"winemetal.dll")
+        module_loaded(c"winemetal.dll")
     }
 
     /// A shared BGRA render target of `width`×`height` and the global handle that names it.
@@ -400,4 +400,18 @@ unsafe fn release(object: *mut c_void) {
     };
     // SAFETY: per contract the caller holds the reference this gives back.
     unsafe { release(object) };
+}
+
+/// Entry `slot` of the vtable of the COM object at `p`, for an interface with no vtable struct.
+///
+/// # Safety
+/// `p` must be a live COM object whose vtable has more than `slot` entries.
+unsafe fn vtbl_entry(p: *mut c_void, slot: usize) -> *const c_void {
+    // SAFETY: per contract, the first pointer-sized field of `p` is the vtable
+    // pointer.
+    let vtbl_ptr = unsafe { *p.cast::<*const *const c_void>() };
+    // SAFETY: per contract, the vtable holds more than `slot` entries.
+    let entry = unsafe { vtbl_ptr.add(slot) };
+    // SAFETY: `entry` is inside the vtable, as above.
+    unsafe { entry.read() }
 }

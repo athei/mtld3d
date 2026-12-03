@@ -4,7 +4,7 @@
 //! path reads the level back from the GPU first, so what the CPU sees is what
 //! the passes drew. The residency check reads the address-space watch's debug
 //! line in a process of its own; the rest read pixels through `LockRect`,
-//! `GetDC`, `GetRenderTargetData` and a sampling draw. A level a pass draws
+//! `GetRenderTargetData` and a sampling draw. A level a pass draws
 //! into again is read back again at the next CPU read, unless it holds a CPU
 //! write no upload has carried yet. A CPU write into such a texture lands
 //! between the passes before it and the passes after it, whether or not the
@@ -27,17 +27,12 @@ use super::{
     render_target::{draw_fill, read_back, sample_mip_level_4, textured_fullscreen_quad},
 };
 
-const RED: u32 = 0xFFFF_0000;
-const GREEN: u32 = 0xFF00_FF00;
+pub const RED: u32 = 0xFFFF_0000;
+pub const GREEN: u32 = 0xFF00_FF00;
 const BLACK: u32 = 0xFF00_0000;
 const BLUE: u32 = 0xFF00_00FF;
-/// Green as GDI's `COLORREF` (`0x00BBGGRR`) reports it.
-const GREEN_COLORREF: u32 = 0x0000_FF00;
-/// Red as GDI's `COLORREF` reports it.
-const RED_COLORREF: u32 = 0x0000_00FF;
-
 /// The side of the small targets the pixel checks use.
-const SIZE: u32 = 64;
+pub const SIZE: u32 = 64;
 
 /// The executable name the residency test runs its workload under.
 const RESIDENCY_CHILD_NAME: &str = "render-target-staging.exe";
@@ -60,11 +55,7 @@ fn render_target_textures_hold_no_staging_until_a_cpu_path_uses_them() {
         residency_workload();
         return;
     }
-    run_in_private_log_child(
-        RESIDENCY_CHILD_NAME,
-        "render_target_staging::render_target_textures_hold_no_staging_until_a_cpu_path_uses_them",
-        RESIDENCY_LOG_FILTER,
-    );
+    run_in_private_log_child(RESIDENCY_CHILD_NAME, RESIDENCY_LOG_FILTER);
 }
 
 /// Draw into four large render-target textures, present until the watch logs, and read its line.
@@ -247,39 +238,6 @@ fn a_partial_update_surface_into_a_drawn_render_target_texture_keeps_the_rest() 
     assert_eq!(pixel(40, 40), RED, "sampled far from the update");
 }
 
-/// `GetDC` on a level the GPU drew reads the drawn pixels.
-///
-/// What the DC hands back at its release keeps them on the GPU too.
-#[test]
-fn get_dc_on_a_drawn_render_target_texture_reads_the_drawn_pixels() {
-    let h = Harness::new();
-    let back = h.render_target(0);
-    let target = create_target(&h, SIZE, SIZE);
-    let level = target.surface_level(0);
-    assert_eq!(h.set_render_target(0, &level), D3D_OK, "bind the target");
-    draw_fill(&h, GREEN);
-    assert_eq!(
-        h.set_render_target(0, &back),
-        D3D_OK,
-        "restore the back buffer"
-    );
-    let dc = level.dc();
-    let last = (SIZE - 1).cast_signed();
-    for (x, y, what) in [(0, 0, "first texel"), (last, last, "last texel")] {
-        assert_eq!(
-            dc.get_pixel(x, y),
-            GREEN_COLORREF,
-            "the DC reads the draw's {what}"
-        );
-    }
-    assert_eq!(dc.release(), D3D_OK, "ReleaseDC");
-    let pixels = read_back(&h, &level, (SIZE, SIZE), D3DFMT_A8R8G8B8);
-    assert_eq!(
-        pixels[0], GREEN,
-        "the target still holds the draw after ReleaseDC"
-    );
-}
-
 /// A second `LockRect` after more draws returns the new pixels.
 ///
 /// The first lock leaves the level with staging of its own; the draws after
@@ -299,51 +257,6 @@ fn a_lock_after_more_draws_reads_the_new_pixels() {
             color,
             "the lock after the {color:#010x} draw reads it"
         );
-    }
-}
-
-/// `GetDC` after more draws reads the new pixels, as a lock does.
-#[test]
-fn get_dc_after_more_draws_reads_the_new_pixels() {
-    let h = Harness::new();
-    let back = h.render_target(0);
-    let target = create_target(&h, SIZE, SIZE);
-    let level = target.surface_level(0);
-    for (color, colorref) in [(GREEN, GREEN_COLORREF), (RED, RED_COLORREF)] {
-        draw_into(&h, &level, &back, color);
-        let dc = level.dc();
-        assert_eq!(
-            dc.get_pixel(32, 32),
-            colorref,
-            "the DC after the {color:#010x} draw reads it"
-        );
-        assert_eq!(dc.release(), D3D_OK, "ReleaseDC");
-    }
-}
-
-/// A cube render-target face's `GetDC` after a draw reads the drawn pixels.
-#[test]
-fn get_dc_on_a_drawn_render_target_cube_face_reads_the_drawn_pixels() {
-    const FACE: u32 = 2;
-    let h = Harness::new();
-    let back = h.render_target(0);
-    let cube = h.create_cube_texture_owned(
-        SIZE,
-        1,
-        D3DUSAGE_RENDERTARGET,
-        D3DFMT_A8R8G8B8,
-        D3DPOOL_DEFAULT,
-    );
-    let face = cube.surface(FACE, 0);
-    for (color, colorref) in [(GREEN, GREEN_COLORREF), (RED, RED_COLORREF)] {
-        draw_into(&h, &face, &back, color);
-        let dc = face.dc();
-        assert_eq!(
-            dc.get_pixel(32, 32),
-            colorref,
-            "the face's DC after the {color:#010x} draw reads it"
-        );
-        assert_eq!(dc.release(), D3D_OK, "ReleaseDC");
     }
 }
 
@@ -616,7 +529,7 @@ fn a_render_target_texture_level_surface_refuses_lock_rect() {
 }
 
 /// Bind `target` as render target 0, fill it with `color` by a draw, and restore `back`.
-fn draw_into(h: &Harness, target: &Surface<'_>, back: &Surface<'_>, color: u32) {
+pub fn draw_into(h: &Harness, target: &Surface<'_>, back: &Surface<'_>, color: u32) {
     assert_eq!(h.set_render_target(0, target), D3D_OK, "bind the target");
     draw_fill(h, color);
     assert_eq!(
@@ -627,7 +540,7 @@ fn draw_into(h: &Harness, target: &Surface<'_>, back: &Surface<'_>, color: u32) 
 }
 
 /// A single-level A8R8G8B8 default-pool render-target texture.
-fn create_target(h: &Harness, width: u32, height: u32) -> Texture<'_> {
+pub fn create_target(h: &Harness, width: u32, height: u32) -> Texture<'_> {
     h.create_texture(
         width,
         height,

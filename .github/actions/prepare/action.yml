@@ -2,51 +2,49 @@ name: prepare
 description: Restore the shared caches and bring up exactly the toolchain one CI leg needs.
 
 # Every leg is one `make` target, so this holds no build logic: it restores the
-# caches the build job primed and then calls the `setup-*` leaves the Makefile
-# already exposes. The inputs are what a leg needs, not what it is: a host-only
-# leg wants no Wine, and only the build leg saves the caches back. Test machines
-# use the `runner` action instead: they replay a staged build and need no
-# toolchain at all.
+# caches `build` primed and then calls the `setup-*` leaves the Makefile
+# already exposes. Every job that uses it builds, lints or bundles for a PE
+# target, so it always brings up llvm-mingw, whose CRT, import libraries and
+# headers every PE build takes and whose `lld-link` links the ARM64X build,
+# and the Wine SDK, since windows/shim links against Wine's import libraries
+# and `winebuild` marks the built DLLs. Only `build` saves the caches back.
+# The pins come from the environment ci.yml's `env` block sets: RUST_STABLE,
+# NEXTEST_VERSION, WINE_RELEASE and LLVM_MINGW_RELEASE. Test machines use the
+# `runner` action instead: they replay a staged build and need no toolchain at
+# all.
 inputs:
-  pe:
-    description: >
-      Leg builds for a PE target: needs llvm-mingw, whose CRT, import
-      libraries and headers every PE build takes and whose `lld-link` links
-      the ARM64X build, and the Wine SDK, since windows/shim links against
-      Wine's import libraries and `winebuild` marks the built DLLs.
-    default: 'false'
-  wine-release-arm64:
-    description: >
-      Release tag (athei/mach9) of the arm64 Wine, downloaded on a cache miss.
-      Read when `pe` is true.
-    default: ''
-  llvm-mingw-release:
-    description: >
-      llvm-mingw release a PE leg downloads on a cache miss.
-    default: ''
   prime:
     description: >
-      This is the build job: warm the cargo registry and save every cache it
+      This is `build`: warm the cargo registry and save every cache it
       missed. A key that was restored is never saved again, so a pull request
-      saves only what main's caches lack, such as a new lockfile or pin. The
-      check jobs only ever restore.
+      saves only what main's caches lack, such as a new lockfile or pin. Every
+      other job only restores.
     default: 'false'
 
 runs:
   using: composite
   steps:
-    # Mandatory for every `make` call (the Makefile hard-errors without a Wine,
-    # and takes wine, wineserver and winebuild from this one by absolute path).
-    # Under $HOME rather than the workspace: checkout's `git clean` would take
-    # anything inside the workspace with it.
-    - name: Point WINE_SDK at the extracted bundle
-      id: wine
+    # WINE_SDK is mandatory for every `make` call (the Makefile hard-errors
+    # without a Wine, and takes wine, wineserver and winebuild from this one by
+    # absolute path). Under $HOME rather than the workspace: checkout's
+    # `git clean` would take anything inside the workspace with it. The pins
+    # leave as step outputs, which the cache keys below read.
+    - name: Read the pins and point WINE_SDK at the extracted bundle
+      id: pins
       shell: bash
       run: |
+        for name in RUST_STABLE NEXTEST_VERSION WINE_RELEASE LLVM_MINGW_RELEASE; do
+          if [ -z "${!name}" ]; then
+            echo "::error::$name is empty: ci.yml's env block pins it, and every job that uses this action runs under that block"
+            exit 1
+          fi
+        done
         echo "WINE_SDK=$HOME/wine-sdk/wine" >> "$GITHUB_ENV"
-        tag='${{ inputs.wine-release-arm64 }}'
-        echo "tag=$tag" >> "$GITHUB_OUTPUT"
-        echo "asset=wine-$tag-macos-arm64.tar.xz" >> "$GITHUB_OUTPUT"
+        {
+          echo "tag=$WINE_RELEASE"
+          echo "asset=wine-$WINE_RELEASE-macos-arm64.tar.xz"
+          echo "llvm-mingw=$LLVM_MINGW_RELEASE"
+        } >> "$GITHUB_OUTPUT"
 
     # The tools key is built from the pinned versions themselves rather than from
     # a hash of the file that carries them: editing a comment in ci.yml must not
@@ -82,9 +80,11 @@ runs:
         echo "tools=tools-${{ runner.os }}-${{ runner.arch }}-$pins" >> "$GITHUB_OUTPUT"
 
     # Two caches, because the two halves of a cargo home change for different
-    # reasons. No restore-keys here: a toolchain of other pins is no use, and a
-    # miss costs the setup job one cold install and the other legs nothing.
-    - name: Restore the toolchains and cargo tools
+    # reasons. This one holds the toolchains and the cargo bin directory, with
+    # the PE linker links `setup-rust` makes and nextest in it. No
+    # restore-keys here: a toolchain of other pins is no use. On a miss each
+    # job installs cold, and `build` saves the result for the runs after it.
+    - name: Restore the toolchains, the PE linker links and nextest
       id: tools-cache
       uses: actions/cache/restore@v6
       with:
@@ -112,32 +112,33 @@ runs:
       shell: bash
       run: make setup-rust
 
-    # The prebuilt nextest the unit tests run under, pinned by ci.yml; lands
-    # in the cargo bin directory and so travels in the tools cache with the
-    # toolchains.
+    # The prebuilt nextest the unit tests run under, at the version ci.yml
+    # pins. It lands in the cargo bin directory, which the tools cache holds
+    # under a key that names that version, so a hit already carries it.
     - name: nextest
+      if: steps.tools-cache.outputs.cache-hit != 'true'
       shell: bash
       run: make setup-nextest NEXTEST_VERSION="$NEXTEST_VERSION"
 
     - name: Restore the Wine SDK
       id: wine-cache
       uses: actions/cache/restore@v6
-      if: inputs.pe == 'true'
       with:
         path: ~/wine-sdk
-        key: wine-${{ runner.os }}-${{ runner.arch }}-${{ steps.wine.outputs.tag }}
+        key: wine-${{ runner.os }}-${{ runner.arch }}-${{ steps.pins.outputs.tag }}
 
     # The tarball unpacks to `wine/`, so this lands at $HOME/wine-sdk/wine, which
     # is what WINE_SDK points at above. `make install` writes our builtin into
-    # this tree, so the build job saves it on a miss at the end of this action,
-    # before the job's own targets run; the check jobs and release never save it.
+    # this tree, so `build` saves it on a miss at the end of this action,
+    # before the job's own targets run; no other job that uses this action
+    # saves it.
     - name: Download the pinned Wine SDK
-      if: inputs.pe == 'true' && steps.wine-cache.outputs.cache-hit != 'true'
+      if: steps.wine-cache.outputs.cache-hit != 'true'
       shell: bash
       run: |
         mkdir -p "$HOME/wine-sdk"
         curl -fsSL -o "$RUNNER_TEMP/wine.tar.xz" \
-          "https://github.com/athei/mach9/releases/download/${{ steps.wine.outputs.tag }}/${{ steps.wine.outputs.asset }}"
+          "https://github.com/athei/mach9/releases/download/${{ steps.pins.outputs.tag }}/${{ steps.pins.outputs.asset }}"
         tar -xJf "$RUNNER_TEMP/wine.tar.xz" -C "$HOME/wine-sdk"
 
     # The PE builds' toolchain: the llvm-mingw release every PE build takes its
@@ -148,23 +149,21 @@ runs:
     - name: Restore llvm-mingw
       id: llvm-mingw-cache
       uses: actions/cache/restore@v6
-      if: inputs.pe == 'true'
       with:
         path: ~/llvm-mingw
-        key: llvm-mingw-${{ runner.os }}-${{ inputs.llvm-mingw-release }}
+        key: llvm-mingw-${{ runner.os }}-${{ steps.pins.outputs.llvm-mingw }}
 
     - name: Download the pinned llvm-mingw
-      if: inputs.pe == 'true' && steps.llvm-mingw-cache.outputs.cache-hit != 'true'
+      if: steps.llvm-mingw-cache.outputs.cache-hit != 'true'
       shell: bash
       run: |
-        release='${{ inputs.llvm-mingw-release }}'
+        release="$LLVM_MINGW_RELEASE"
         curl -fsSL -o "$RUNNER_TEMP/llvm-mingw.tar.xz" \
           "https://github.com/mstorsjo/llvm-mingw/releases/download/$release/llvm-mingw-$release-ucrt-macos-universal.tar.xz"
         tar -xJf "$RUNNER_TEMP/llvm-mingw.tar.xz" -C "$RUNNER_TEMP"
         mv "$RUNNER_TEMP/llvm-mingw-$release-ucrt-macos-universal" "$HOME/llvm-mingw"
 
     - name: The PE toolchain
-      if: inputs.pe == 'true'
       shell: bash
       run: |
         echo "LLVM_MINGW=$HOME/llvm-mingw" >> "$GITHUB_ENV"
@@ -179,7 +178,7 @@ runs:
     # pull request's scope holds none of main's keys, so saving a key that was
     # restored would upload another copy of main's cache under the pull
     # request.
-    - name: Save the toolchains and cargo tools
+    - name: Save the toolchains, the PE linker links and nextest
       uses: actions/cache/save@v6
       if: inputs.prime == 'true' && steps.tools-cache.outputs.cache-hit != 'true'
       with:
@@ -199,14 +198,14 @@ runs:
 
     - name: Save the Wine SDK
       uses: actions/cache/save@v6
-      if: inputs.prime == 'true' && inputs.pe == 'true' && steps.wine-cache.outputs.cache-hit != 'true'
+      if: inputs.prime == 'true' && steps.wine-cache.outputs.cache-hit != 'true'
       with:
         path: ~/wine-sdk
-        key: wine-${{ runner.os }}-${{ runner.arch }}-${{ steps.wine.outputs.tag }}
+        key: wine-${{ runner.os }}-${{ runner.arch }}-${{ steps.pins.outputs.tag }}
 
     - name: Save llvm-mingw
       uses: actions/cache/save@v6
-      if: inputs.prime == 'true' && inputs.pe == 'true' && steps.llvm-mingw-cache.outputs.cache-hit != 'true'
+      if: inputs.prime == 'true' && steps.llvm-mingw-cache.outputs.cache-hit != 'true'
       with:
         path: ~/llvm-mingw
-        key: llvm-mingw-${{ runner.os }}-${{ inputs.llvm-mingw-release }}
+        key: llvm-mingw-${{ runner.os }}-${{ steps.pins.outputs.llvm-mingw }}
