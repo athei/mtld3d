@@ -34,7 +34,7 @@ mod select;
 use std::{collections::BTreeSet, path::Path, process::ExitCode};
 
 use crate::{
-    attribute::{BinaryOutcome, Launcher as _},
+    attribute::{BinaryOutcome, Launcher as _, Report as _, TestResult, Verdict},
     binary::{BinaryLauncher, binary_name},
     cli::Config,
     known::KnownFailures,
@@ -70,17 +70,11 @@ fn real_main() -> Result<ExitCode, String> {
         .map(KnownFailures::load)
         .transpose()?;
     if let Some(known) = &known {
-        let mut listed = BTreeSet::new();
+        let mut lists = Vec::new();
         for exe in &config.exes {
-            let name = binary_name(exe);
-            listed.extend(
-                new_launcher(&config, exe)?
-                    .list()?
-                    .into_iter()
-                    .map(|test| test_id(&name, &test)),
-            );
+            lists.push((binary_name(exe), new_launcher(&config, exe)?.list()?));
         }
-        known.check_listed(&listed)?;
+        check_known_listed(known, &lists)?;
     }
     let chosen = |id: &str| selected(id, &config.filter) && !skipped(id, &config.skip);
     let mut tally = Tally::default();
@@ -112,6 +106,7 @@ fn real_main() -> Result<ExitCode, String> {
                 .collect();
             Some(names)
         };
+        let mut stopped = false;
         if selection.as_ref().is_none_or(|names| !names.is_empty()) {
             let run = attribute::run_binary(
                 &mut launcher,
@@ -125,42 +120,54 @@ fn real_main() -> Result<ExitCode, String> {
             )?;
             tally.processes += run.processes;
             if run.outcome == BinaryOutcome::GpuHang {
-                gpu_hang_at = Some(name);
-                continue;
-            }
-            if run.failed && config.fail_fast {
-                stopped_at = Some(name);
-                continue;
+                gpu_hang_at = Some(name.clone());
+                stopped = true;
+            } else if run.failed && config.fail_fast {
+                stopped_at = Some(name.clone());
+                stopped = true;
             }
         }
-        // The known failures run last and apart, each expected to fail.
-        let expected: Vec<String> = known_names
-            .into_iter()
-            .filter(|test| chosen(&test_id(&name, test)))
-            .collect();
-        let Some(known) = known
-            .as_ref()
-            .filter(|_| !expected.is_empty() && !config.ignored)
-        else {
+        let Some(known) = known.as_ref() else {
             continue;
         };
-        let failed_before = tally.failed;
-        let run = attribute::run_binary(
-            &mut new_launcher(&config, exe)?,
-            Some(expected),
-            1,
-            false,
-            &mut KnownReport {
-                binary: &name,
-                known,
-                tally: &mut tally,
-            },
-        )?;
-        tally.processes += run.processes;
-        if run.outcome == BinaryOutcome::GpuHang {
-            gpu_hang_at = Some(name);
-        } else if tally.failed > failed_before && config.fail_fast {
-            stopped_at = Some(name);
+        let mut report = KnownReport {
+            binary: &name,
+            known,
+            tally: &mut tally,
+        };
+        match known_round(
+            known_names,
+            &name,
+            &config.filter,
+            &config.skip,
+            config.ignored,
+            stopped,
+        ) {
+            KnownRound::Nothing => {}
+            KnownRound::NotRun(names) => {
+                for test in names {
+                    report.result(TestResult {
+                        name: test,
+                        verdict: Verdict::NotRun,
+                    });
+                }
+            }
+            KnownRound::Run(names) => {
+                let failed_before = report.tally.failed;
+                let run = attribute::run_binary(
+                    &mut new_launcher(&config, exe)?,
+                    Some(names),
+                    1,
+                    false,
+                    &mut report,
+                )?;
+                tally.processes += run.processes;
+                if run.outcome == BinaryOutcome::GpuHang {
+                    gpu_hang_at = Some(name);
+                } else if tally.failed > failed_before && config.fail_fast {
+                    stopped_at = Some(name);
+                }
+            }
         }
     }
     if let Some(name) = gpu_hang_at {
@@ -185,6 +192,71 @@ fn real_main() -> Result<ExitCode, String> {
     })
 }
 
+/// What becomes of the known failures of one binary after its main run.
+#[derive(Debug, PartialEq, Eq)]
+enum KnownRound {
+    /// None of them is part of the selection: nothing to run or count.
+    Nothing,
+    /// The selected ones run apart, each expected to fail.
+    Run(Vec<String>),
+    /// The main run stopped the leg, so the selected ones are counted as not run.
+    NotRun(Vec<String>),
+}
+
+/// Fail unless every known failure is a test one of the binaries lists.
+///
+/// `lists` holds each binary's name and its whole `--list`, before any
+/// filter: an entry stays valid while its test exists, whatever this run
+/// selects.
+///
+/// # Errors
+///
+/// Returns the message of [`KnownFailures::check_listed`].
+fn check_known_listed(
+    known: &KnownFailures,
+    lists: &[(String, Vec<String>)],
+) -> Result<(), String> {
+    let listed: BTreeSet<String> = lists
+        .iter()
+        .flat_map(|(binary, tests)| tests.iter().map(move |test| test_id(binary, test)))
+        .collect();
+    known.check_listed(&listed)
+}
+
+/// What becomes of `names`, the known failures of `binary`, after its main run.
+///
+/// The ones `filter` and `skip` select run apart, unless the main run
+/// `stopped` the leg (a failure under fail-fast, or a GPU hang), in which
+/// case they are counted as not run, so the total still covers the
+/// selection. A run of the `#[ignore]` tests (`ignored`) selects none of
+/// them.
+fn known_round(
+    names: Vec<String>,
+    binary: &str,
+    filter: &[String],
+    skip: &[String],
+    ignored: bool,
+    stopped: bool,
+) -> KnownRound {
+    if ignored {
+        return KnownRound::Nothing;
+    }
+    let chosen: Vec<String> = names
+        .into_iter()
+        .filter(|test| {
+            let id = test_id(binary, test);
+            selected(&id, filter) && !skipped(&id, skip)
+        })
+        .collect();
+    if chosen.is_empty() {
+        KnownRound::Nothing
+    } else if stopped {
+        KnownRound::NotRun(chosen)
+    } else {
+        KnownRound::Run(chosen)
+    }
+}
+
 /// A launcher of `exe` with the run's loader, log directory and watchdog.
 ///
 /// # Errors
@@ -199,3 +271,9 @@ fn new_launcher(config: &Config, exe: &Path) -> Result<BinaryLauncher, String> {
         Box::new(|_| {}),
     )
 }
+
+// The crate root would look for `src/tests.rs`; the tests of `main.rs` live
+// in `main/tests.rs`, as every other module's in `<stem>/tests.rs`.
+#[cfg(test)]
+#[path = "main/tests.rs"]
+mod tests;

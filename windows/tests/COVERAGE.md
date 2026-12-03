@@ -1,6 +1,7 @@
 # mtld3d end-to-end test coverage
 
-Every test is one `#[test]` driving the real `d3d9.dll` through the shared
+Every test is one `#[test]` driving the real layer (`d3d9.dll` under Wine,
+`libd3d9.dylib` on the native leg) through the shared
 [`Harness`](src/harness.rs), verified by pixel readback, `HRESULT`, or a
 getter round-trip, with no manual inspection. The benchmarks in `bench_*.rs`
 are the exception: `#[ignore]`d, so the suite reports them ignored, they run
@@ -28,11 +29,8 @@ the TEB through `x18` in place of `ud2` and `gs`.
 
 `make test` also builds `tests/e2e/main.rs` for macOS and runs it against
 the native `libd3d9.dylib`, with no Wine (`test-e2e-native-d3d`): the
-portable files and the `native/` tree below. A test that fails there for a
-bug an issue tracks has a line in `known-failures/native-d3d.txt`, its id and
-`#<issue>`; the runner runs those tests apart, counts each failure as a known
-failure, and fails the leg when one passes, so a fixed bug takes its line
-with it.
+portable files and the `native/` tree below. The tests that fail there, and
+the rule for them, are in `known-failures/native-d3d.txt`.
 
 The tests that cannot compile or cannot hold without Win32, Wine or the PE
 build sit under `tests/e2e/win32/`, a module tree `main.rs` declares once
@@ -98,9 +96,10 @@ off), `buffer.ignoreLockBounds` in `buffers.rs`, `depth.aliasSameSize` in
 `render_target.rs`, `render.scale` in `render_scale.rs` and
 `implicit_surface.rs`, for the quantities that convert between the reported and
 rasterized spaces instead of staying in one of them, `cursor.software` in
-`device.rs`, `debug.presentGateFile` in `present_split.rs`,
-`debug.presentOccluded` in `device.rs` and `present_split.rs` (each in a
-workload child of its own, which counts the drawables it acquires),
+`win32/device.rs`, `debug.presentGateFile` in `present_split.rs`,
+`debug.presentOccluded` in `device.rs`, `present_split.rs` and the `native/`
+tree (each in a workload child of its own, which counts the drawables it
+acquires),
 `debug.failNextSubmit` in `lock_lifetime.rs` (in a workload child of its own,
 which reads its own log), `buffer.drawTimeUpload` in `lock_lifetime.rs` (each
 case in a workload child of its own), and

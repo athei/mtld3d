@@ -17,12 +17,6 @@ use libloading::Library;
 /// The file name of the native layer, beside the test executable.
 pub const LIBRARY: &str = "libd3d9.dylib";
 
-/// `Direct3DCreate9`'s signature.
-type Create9 = unsafe extern "system" fn(u32) -> *mut c_void;
-
-/// `Direct3DCreate9Ex`'s signature.
-type Create9Ex = unsafe extern "system" fn(u32, *mut *mut c_void) -> i32;
-
 /// The library beside the running executable and its two factory exports.
 ///
 /// A static because the resource is process-wide: the process loads the
@@ -41,7 +35,7 @@ pub fn direct3d_create9(sdk_version: u32) -> *mut c_void {
 
 /// `Direct3DCreate9Ex` of the library beside the test executable; `None` without the export.
 #[must_use]
-pub fn direct3d_create9_ex() -> Option<Create9Ex> {
+pub fn direct3d_create9_ex() -> Option<unsafe extern "system" fn(u32, *mut *mut c_void) -> i32> {
     FACTORY.create9_ex
 }
 
@@ -98,8 +92,8 @@ struct Factory {
     path: PathBuf,
     /// Held so the library stays loaded; the static holding this is never dropped.
     _library: Library,
-    create9: Create9,
-    create9_ex: Option<Create9Ex>,
+    create9: unsafe extern "system" fn(u32) -> *mut c_void,
+    create9_ex: Option<unsafe extern "system" fn(u32, *mut *mut c_void) -> i32>,
 }
 
 impl Factory {
@@ -117,12 +111,18 @@ impl Factory {
         let library = unsafe { Library::new(&path) }
             .unwrap_or_else(|e| panic!("load {}: {e}", path.display()));
         // SAFETY: the native build's `Direct3DCreate9` has this signature.
-        let create9 = *unsafe { library.get::<Create9>(b"Direct3DCreate9\0") }
-            .unwrap_or_else(|e| panic!("{} exports no Direct3DCreate9: {e}", path.display()));
+        let create9 = *unsafe {
+            library.get::<unsafe extern "system" fn(u32) -> *mut c_void>(b"Direct3DCreate9\0")
+        }
+        .unwrap_or_else(|e| panic!("{} exports no Direct3DCreate9: {e}", path.display()));
         // SAFETY: the native build's `Direct3DCreate9Ex` has this signature.
-        let create9_ex = unsafe { library.get::<Create9Ex>(b"Direct3DCreate9Ex\0") }
-            .map(|symbol| *symbol)
-            .ok();
+        let create9_ex = unsafe {
+            library.get::<unsafe extern "system" fn(u32, *mut *mut c_void) -> i32>(
+                b"Direct3DCreate9Ex\0",
+            )
+        }
+        .map(|symbol| *symbol)
+        .ok();
         Self {
             path,
             _library: library,

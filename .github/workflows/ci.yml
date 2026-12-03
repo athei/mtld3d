@@ -218,8 +218,8 @@ jobs:
   # (`test-e2e-arm64x`), and `arm64` the native ARM64 binaries against the
   # ARM64X build's ARM64 half (`test-e2e-arm64`), each under the pinned arm64
   # Wine. `native-d3d` runs the macOS binary against the native
-  # `libd3d9.dylib` with no Wine (`test-e2e-native-d3d`), its known failures
-  # run apart (`windows/tests/known-failures/native-d3d.txt`); it skips the
+  # `libd3d9.dylib` with no Wine (`test-e2e-native-d3d`), with the known
+  # failures `windows/tests/known-failures/native-d3d.txt` lists; it skips the
   # Wine download, and the runner's GPU-hang report and exit code 3 are the
   # same as on the other legs.
   #

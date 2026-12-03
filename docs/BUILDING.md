@@ -190,10 +190,8 @@ the binary is `cd windows && MTLD3D_NATIVE_D3D=1
 CARGO_TARGET_DIR=target/native cargo test --no-run -p mtld3d-tests --test e2e
 --target aarch64-apple-darwin`, whose JSON names the one `e2e-<hash>`
 executable; copy it and `libd3d9.dylib` into one directory and run it there.
-The tests in `windows/tests/known-failures/native-d3d.txt` fail against the
-native build for a bug an issue tracks: the leg runs them apart and expects
-each to fail, and a pass fails the leg until the line goes.
-`docs/STATUS.md` lists what the build does not cover. `make bundle-native-d3d`
+The leg's known failures, and the rule for them, are in
+`windows/tests/known-failures/native-d3d.txt`. `docs/STATUS.md` lists what the build does not cover. `make bundle-native-d3d`
 packs the production dylib, its `.dSYM`, `LICENSE` and `mtld3d.conf` into
 `windows/target/mtld3d-native-d3d.tar.xz`.
 

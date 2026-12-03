@@ -49,10 +49,9 @@ Two commands, both green before you commit:
   i686 build, and `test-e2e-arm64x`, the x64 suite against the ARM64X build.
   A third Wine leg, `test-e2e-arm64`, runs the suite as native ARM64
   processes against the ARM64X build's ARM64 half, in a private clone of
-  `WINE_SDK` and a prefix made after its install. The native leg runs the
-  tests listed in `windows/tests/known-failures/native-d3d.txt` apart and
-  expects each to fail: a line there names a test and the issue of the bug
-  that fails it, and a test that passes fails the leg until its line goes.
+  `WINE_SDK` and a prefix made after its install. The native leg's known
+  failures are listed, with the rule, in
+  `windows/tests/known-failures/native-d3d.txt`.
   Conformance is not part of `make test`, on purpose: many of its checks
   fail by design, so it gates on a regression against a baseline instead of
   on zero failures.
@@ -65,7 +64,7 @@ touched, that churn is its own pull request, not a hand-revert and not a passeng
 in yours. After a bump of the nightly pin, run `make setup-rust` once: `make fmt`
 fails until the pinned toolchain is installed.
 
-Every test leg installs the build into the Wine tree `WINE_SDK` names (and
+Every Wine leg installs the build into the Wine tree `WINE_SDK` names (and
 into `WINE_INSTALL_DIR` when set) before it runs, so two checkouts testing at once
 overwrite each other's `d3d9.dll` and `mtld3d.so`, and a game launched from that
 tree meanwhile runs whichever build landed last. `make test ISOLATED=1` avoids
@@ -108,18 +107,24 @@ the tree tracks neither, nothing keeps a digest in step with
 
 The end-to-end suite is six test binaries per PE architecture, and one, the
 `e2e` binary, for the native build. The runner in `unix/e2e` runs each one
-once, under Wine or for the native leg directly, with every test of the binary on
-`JOBS` threads of that process (four at a time by default; the Makefile says
-what that assumes of the Wine it runs under). It prints one
-`PASS`/`FAIL`/`SKIP` line per test and a summary that counts every test, so
-the summary is the thing to read; a failure is fatal to the default run
-(`FAIL_FAST=0` reports the whole suite). One trap remains: a pipeline
+once, under Wine or for the native leg directly, with every test of the
+binary on `JOBS` threads of that process (four at a time by default; the
+Makefile says what that assumes of the Wine it runs under). It prints one
+`PASS`/`FAIL`/`SKIP`/`XFAIL` line per test and a summary that counts every
+test, so the summary is the thing to read; a failure is fatal to the default
+run (`FAIL_FAST=0` reports the whole suite). One trap remains: a pipeline
 reports the last stage's status, so `make test | tee log` returns the exit
 code of `tee`. Capture with a plain redirect, `make test > out.log 2>&1`,
 and judge the run by the runner's summary on both architectures. mtld3d's
 log of each test process is a file, `<binary>-<pid>.log` under `mtld3d-logs`
 next to the test executable in `windows/target`, one per process, so one
 file carries the whole suite's log.
+
+A green native leg also prints one `XFAIL` line per known failure, and the
+`NOTE` of that test's process ending with exit code 101 and one test
+unaccounted for, whose `.stderr` and `.layer-log` it keeps (in CI, in the
+`e2e-logs-native-d3d` artifact): that is the expected failure, not a
+regression. `windows/tests/known-failures/native-d3d.txt` states the rule.
 
 A process that ends cleanly is still checked against libtest's own account.
 Its `test result:` line counts the results it printed, and a runner tally
@@ -682,9 +687,9 @@ e2e legs unpack both halves into one directory, the conformance legs only
 Clippy (the ARM64X halves and the native build included) and unit tests, as
 steps of one job, and `check-perf` runs the `PERF=1` Clippy and unit-test
 legs of `make check` in parallel with it, since those build into a target
-directory of their own. Only `build` saves caches, and only those whose key missed, so a pull request's run saves
-only what main's caches lack, and `cache-cleanup.yml` deletes a pull
-request's caches when it closes.
+directory of their own. Only `build` saves caches, and only those whose key
+missed, so a pull request's run saves only what main's caches lack, and
+`cache-cleanup.yml` deletes a pull request's caches when it closes.
 
 Production bundles are built by the release job only, also on macos-26, so
 they carry the ARM64X pair beside the i686 build; the job keeps the native

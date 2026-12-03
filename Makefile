@@ -1619,15 +1619,14 @@ test-e2e-arm64: $(if $(STAGE),,windows-i686 windows-arm64x unix-arm64)
 		$(call LEG_STOP,$(ARM64_LEG))
 
 # The native leg: the macOS e2e test binary against the native `libd3d9.dylib`
-# beside it, no Wine. It installs nothing, so ISOLATED means nothing to it and
-# no Wine variable reaches it. From a build here the binary and the dylib are
-# cloned into one directory of their own; from a stage they are the staged
-# `native-d3d/`. The suite's configuration is the Wine legs' with `log.dir` as
-# a host path, and the flags are theirs too, JOBS included: the native suite
-# runs at 2 and 4 threads as it does at 1. The tests that fail against the
-# native build for a bug with an issue are listed in NATIVE_E2E_KNOWN_FAILURES;
-# the runner runs them apart and fails the leg if one passes (`--known-failures`
-# in `unix/e2e`).
+# beside it, no Wine. It installs nothing, so ISOLATED changes nothing it
+# runs, and of the Wine variables this file exports to every recipe it reads
+# none. From a build here the binary and the dylib are cloned into one
+# directory of their own; from a stage they are the staged `native-d3d/`. The
+# suite's configuration is the Wine legs' with `log.dir` as a host path, and
+# the flags are theirs too, JOBS included: the native suite runs at 2 and 4
+# threads as it does at 1. NATIVE_E2E_KNOWN_FAILURES holds the leg's known
+# failures and the rule for them.
 NATIVE_E2E_KNOWN_FAILURES := $(CURDIR)/windows/tests/known-failures/native-d3d.txt
 NATIVE_E2E_DIR = $(if $(STAGE),$(STAGE)/native-d3d,$(CURDIR)/windows/target/native/e2e-leg)
 test-e2e-native-d3d: $(if $(STAGE),,native-d3d)

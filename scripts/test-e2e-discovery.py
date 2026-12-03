@@ -172,6 +172,10 @@ class E2eDiscoveryTests(unittest.TestCase):
                           "ls \"$(dirname \"$last\")\" | sed 's/^/beside:/'\n")
         runner.chmod(0o755)
         leg = self.root / "native-leg"
+        # A binary an earlier build left in the leg directory: the run must
+        # not hand it to the runner beside the fresh one.
+        leg.mkdir()
+        (leg / "e2e-deadbeef").write_text("stale")
         arguments = (f"E2E_RUNNER={runner}", "E2E_RUNNER_DIR=.", f"NATIVE_E2E_DIR={leg}",
                      "test-e2e-native-d3d")
         result = self.run_make(*arguments, fail_target="")
@@ -179,6 +183,7 @@ class E2eDiscoveryTests(unittest.TestCase):
         runs = [line for line in result.stdout.splitlines() if line.startswith("runner:")]
         self.assertEqual(len(runs), 1, result.stdout)
         self.assertTrue(runs[0].endswith(f" -- {leg}/e2e-0123abcd"), runs[0])
+        self.assertNotIn("e2e-deadbeef", runs[0])
         beside = sorted(line[len("beside:"):] for line in result.stdout.splitlines()
                         if line.startswith("beside:"))
         self.assertEqual(beside, ["e2e-0123abcd", "libd3d9.dylib"], result.stdout)

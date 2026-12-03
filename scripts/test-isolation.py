@@ -389,12 +389,10 @@ class LegTests(FakeWineTestCase):
         self.assertIn(".wine-isolated/leg-arm64/sdk/bin/wine", test)
         self.assertIn("--target aarch64-pc-windows-msvc --message-format", test)
         self.assertNotIn(".wine-isolated/leg-x86_64", test)
-        # And the native leg, the macOS binary against the native dylib with
-        # its known failures, in place of the test binary of its own it had.
+        # And the native leg: the macOS binary against the native dylib, with
+        # its known failures.
         self.assertIn(" --native --known-failures ", test)
         self.assertIn("windows/tests/known-failures/native-d3d.txt", test)
-        self.assertNotIn("mtld3d-native-tests", test)
-        self.assertNotIn("test-native-d3d", test)
         # `conformance-baseline` records the native and scale variants of both legs.
         for goal, variant, rounds in (("conformance", "", 1),
                                       ("conformance-baseline", "--update-baseline", 2),
