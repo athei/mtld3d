@@ -12,8 +12,8 @@
 
 use mtld3d_tests::{Harness, RhwVertex};
 use mtld3d_types::{
-    D3D_OK, D3DCULL_NONE, D3DFMT_X8R8G8B8, D3DFVF_DIFFUSE, D3DFVF_XYZRHW, D3DLOCK_READONLY,
-    D3DPOOL_SYSTEMMEM, D3DPT_TRIANGLELIST, D3DRS_CULLMODE, D3DRS_LIGHTING,
+    D3D_OK, D3DCULL_NONE, D3DFVF_DIFFUSE, D3DFVF_XYZRHW, D3DPT_TRIANGLELIST, D3DRS_CULLMODE,
+    D3DRS_LIGHTING,
 };
 
 use crate::device::{
@@ -62,29 +62,15 @@ pub fn back_buffer_size(h: &Harness) -> (u32, u32) {
     (desc.width, desc.height)
 }
 
-/// The back buffer's texel at (`x`, `y`), read back through `GetRenderTargetData`, colour only.
+/// The texel of render target 0, the back buffer wherever it is read here, at (`x`, `y`).
+///
+/// Colour only: the back buffer is X8R8G8B8, whose unused byte reads as anything.
 ///
 /// # Panics
 ///
-/// Panics when a step of the read-back fails or the texel lies outside the back buffer.
+/// Panics when a step of the read-back fails.
 pub fn back_buffer_texel(h: &Harness, x: u32, y: u32) -> u32 {
-    let back = h.back_buffer(0);
-    let (width, height) = back_buffer_size(h);
-    assert!(
-        x < width && y < height,
-        "({x}, {y}) lies in {width}x{height}"
-    );
-    let copy = h.create_offscreen_plain_surface(width, height, D3DFMT_X8R8G8B8, D3DPOOL_SYSTEMMEM);
-    assert_eq!(
-        h.get_render_target_data_hr(&back, &copy),
-        D3D_OK,
-        "GetRenderTargetData of the back buffer"
-    );
-    let locked = copy.lock_rect(D3DLOCK_READONLY);
-    let pitch = usize::try_from(locked.pitch()).expect("a positive pitch") / 4;
-    let at = usize::try_from(y).expect("a row fits usize") * pitch
-        + usize::try_from(x).expect("a column fits usize");
-    locked.as_u32(at + 1)[at] & 0x00FF_FFFF
+    h.read_pixel(x, y) & 0x00FF_FFFF
 }
 
 /// Clear, draw and read back on a back buffer of `size`, then present.

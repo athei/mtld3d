@@ -82,6 +82,25 @@ where
     }
 }
 
+/// End the process with status `code` from the main thread; the calling thread waits for it.
+///
+/// The exit runs the process's exit handlers and static destructors, the
+/// library's among them, so it is queued on the main thread, where it runs
+/// between two turns of the application's event loop, rather than run here
+/// while that loop may be inside `AppKit`'s event handling. Called by the
+/// thread that ran libtest, with the status libtest's `main` returned.
+pub fn exit_on_main(code: i32) -> ! {
+    let status = usize::try_from(code.cast_unsigned()).expect("an exit status fits usize");
+    let ctx = core::ptr::without_provenance_mut::<c_void>(status);
+    // SAFETY: the main queue is libdispatch's static singleton, and
+    // `exit_with` reads `ctx` as the integer it carries and dereferences
+    // nothing.
+    unsafe { dispatch_async_f((&raw const _dispatch_main_q).cast_mut(), ctx, exit_with) };
+    loop {
+        thread::park();
+    }
+}
+
 /// Keep the main thread from serving anything until the guard lets go, or for `limit` at most.
 ///
 /// A block queued on the main queue takes the main thread and waits there;
@@ -184,6 +203,12 @@ enum HoldPhase {
     Released,
     /// The block let the main thread go by itself, at its limit.
     TimedOut,
+}
+
+/// The main-thread side of [`exit_on_main`]: end the process with the status `ctx` carries.
+extern "C" fn exit_with(ctx: *mut c_void) {
+    let code = u32::try_from(ctx.addr()).map_or(1, u32::cast_signed);
+    std::process::exit(code)
 }
 
 /// The main-thread side of [`hold_main_thread`]: say it started, then wait to be let go.

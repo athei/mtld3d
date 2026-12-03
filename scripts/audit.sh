@@ -109,7 +109,7 @@ TESTS_CFG_HOME='^windows/tests/(src/platform(\.rs$|/)|tests/e2e/main\.rs$)'
 TESTS_IMPORT_HOME='^windows/tests/(src/platform/|tests/e2e/win32/|tests/[^/]*\.rs$|examples/|build\.rs$)'
 TESTS_PORTABLE='^windows/tests/tests/e2e/'
 TESTS_PLATFORM_TREES='^windows/tests/tests/e2e/(win32|native)/'
-TESTS_OS_USE_MESSAGE='mtld3d_tests::os or the win32 tree reached from a portable end-to-end test: a test that needs it belongs in tests/e2e/win32/'
+TESTS_OS_USE_MESSAGE='mtld3d_tests::os or the win32 tree reached from a portable end-to-end test: a test that needs it belongs in tests/e2e/win32/ or tests/e2e/native/'
 
 status=0
 
@@ -342,8 +342,8 @@ tests_imports() {
 
 # What a portable end-to-end test may not reach: `mtld3d_tests::os` in any
 # form (`::os::`, `os as x`, `os` in a `use mtld3d_tests::{...}` group), an
-# `os::` path under any other name the crate was renamed to (`t::os::` after
-# `use mtld3d_tests as t`), a bare `os::` path an import brought in, the two
+# `os` module under any other name the crate was renamed to (`t::os::` or
+# `use t::os as p` after `use mtld3d_tests as t`), a bare `os::` path an import brought in, the two
 # extension traits and the Win32-only window style, and the `win32` tree
 # (`crate::win32`, `super::win32`, `win32` in a `use crate::{...}` or
 # `use super::{...}` group). `std::os` and `core::os` are other modules and
@@ -358,11 +358,13 @@ tests_os_use() {
         function finding() {
             printf "%s:%d: %s\n", FILENAME, FNR, $0
         }
-        # Whether `s` names `os::` under a path other than `std` or `core`.
+        # Whether `s` names a module `os` under a path other than `std` or
+        # `core`: `t::os::x`, and `t::os` imported or renamed (`use t::os as p`).
         function renamed_os(s,   rest, name) {
             rest = s
-            while (match(rest, /[A-Za-z_][A-Za-z0-9_]*::os::/)) {
-                name = substr(rest, RSTART, RLENGTH - 6)
+            while (match(rest, /[A-Za-z_][A-Za-z0-9_]*::os([^A-Za-z0-9_]|$)/)) {
+                name = substr(rest, RSTART, RLENGTH)
+                sub(/::os.*$/, "", name)
                 if (name != "std" && name != "core") return 1
                 rest = substr(rest, RSTART + RLENGTH)
             }

@@ -10,13 +10,17 @@
 //! own, and runs the application's event loop, `NSApplication::run`, for the
 //! rest of the process, as a host of the library does. That loop dequeues
 //! the window server's events, which reach the tracking areas and cursor
-//! rects the layer sets, and drains the main queue. The libtest thread ends
-//! the process with the status `main` returned.
+//! rects the layer sets, and drains the main queue. When libtest's `main`
+//! returns, its thread queues the exit with that status on the main thread
+//! and waits; the failure hook of a failed assertion still ends the process
+//! at once from the failing thread (`failure_exit.rs`).
 
 use core::ffi::{c_char, c_int};
 
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+
+use super::main_thread::exit_on_main;
 
 /// The stack of the thread that runs libtest's `main`, as large as the main thread's would be.
 const MAIN_STACK_BYTES: usize = 8 << 20;
@@ -29,8 +33,8 @@ unsafe extern "C" {
 /// The process entry point the test executables link with: `AppKit` here, libtest on a thread.
 ///
 /// The application takes the accessory policy, so a test process puts no
-/// icon in the Dock and takes no menu bar. Never returns: the libtest
-/// thread ends the process.
+/// icon in the Dock and takes no menu bar. Never returns: the process ends
+/// on the main thread, from the exit the libtest thread queues there.
 ///
 /// # Safety
 ///
@@ -56,7 +60,7 @@ pub unsafe extern "C" fn mtld3d_tests_entry(count: c_int, arguments: *const *con
             // SAFETY: rustc's `main` for this executable, called once with
             // the argument count and vector the process started with.
             let code = unsafe { main(count, arguments) };
-            std::process::exit(code)
+            exit_on_main(code)
         })
         .expect("the libtest thread can be started");
     app.finishLaunching();

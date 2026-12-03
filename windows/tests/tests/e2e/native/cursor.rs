@@ -29,7 +29,7 @@ use mtld3d_types::{
     D3DPOOL_SCRATCH,
 };
 
-use super::{back_buffer_size, in_drawable_child, in_plain_child};
+use super::{back_buffer_size, in_drawable_child, in_plain_child, render_checks};
 use crate::device::{await_acquired_drawables, windowed_params};
 
 /// The cursor bitmap's size in pixels, which the cursor keeps in points.
@@ -255,14 +255,18 @@ fn the_last_release_takes_the_area_off_and_puts_the_arrow_up() {
 ///
 /// The layer drops a departing device's cursors at once and relies on this,
 /// so that a `cursorUpdate:` still pending for a removed area reaches no one.
-/// No cursor of the process is read or set, so it runs in the suite's process.
+/// It runs in a child of its own: were the owner held unretained instead,
+/// the read after the release would touch freed memory and end the process,
+/// which then is the child's alone.
 #[test]
 fn a_tracking_areas_owner_reads_none_once_its_last_reference_is_gone() {
-    let (before, after) = os::tracking_area_owner_reads();
-    assert!(
-        before && after.is_none(),
-        "owner read back before the drop {before}, after {after:x?}"
-    );
+    in_plain_child("native-tracking-area-owner", || {
+        let (before, after) = os::tracking_area_owner_reads();
+        assert!(
+            before && after.is_none(),
+            "owner read back before the drop {before}, after {after:x?}"
+        );
+    });
 }
 
 /// A retargeting `Reset` while the cursor is shown moves its area to the new view's subview.
@@ -317,6 +321,13 @@ fn cursor_calls_and_a_present_return_while_the_main_thread_runs_nothing() {
             ..HarnessConfig::default()
         });
         let before = os::view_pixels(h.hwnd());
+        render_checks(&h, before);
+        let lines = await_acquired_drawables(h.hwnd(), 1);
+        assert_eq!(
+            lines.len(),
+            1,
+            "the first Present acquired a drawable: {lines:?}"
+        );
         resize_window(h.hwnd(), before.0 + 80, before.1 + 60);
         let expected = os::view_pixels(h.hwnd());
         assert_ne!(expected, before, "the view changed size before the Present");
@@ -337,8 +348,8 @@ fn cursor_calls_and_a_present_return_while_the_main_thread_runs_nothing() {
              thread runs nothing: {calls:x?}, back buffer {size:?}, view {expected:?}, main \
              thread still held when they returned {still_held}"
         );
-        let lines = await_acquired_drawables(h.hwnd(), 1);
-        assert_eq!(lines.len(), 1, "the Present acquired a drawable: {lines:?}");
+        let lines = await_acquired_drawables(h.hwnd(), 2);
+        assert_eq!(lines.len(), 2, "the Present acquired a drawable: {lines:?}");
         let edge = f64::from(CURSOR_SIZE);
         let claimed = wait_for(|| os::claimed_cursor(h.hwnd())).map(|claimed| claimed.size());
         assert!(

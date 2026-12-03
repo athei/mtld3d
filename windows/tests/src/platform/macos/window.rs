@@ -7,7 +7,11 @@
 //! closed: it is released when closed, which gives back the reference its
 //! creation made. An address becomes a view again only while
 //! [`LIVE_VIEWS`] holds it, so a handle to a closed window is answered as a
-//! dead one rather than read as freed memory.
+//! dead one rather than read as freed memory, unless a view made since got
+//! the same address, which the registry cannot tell apart: the handle is
+//! the address and nothing more, as an `HWND` is. A test harness can live
+//! with that, since each `Harness` destroys its own window once, in `Drop`,
+//! and a test that destroys a window by hand does so once too.
 //!
 //! Every main-thread closure here hands back what it found (a size, an
 //! address, whether the view was live) and the calling thread asserts on

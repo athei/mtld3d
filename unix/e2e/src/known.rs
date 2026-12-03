@@ -1,4 +1,4 @@
-//! A leg's known failures: tests that fail for a bug an issue tracks, run apart and expected to fail.
+//! A leg's known failures: tests failing for a bug an issue tracks, run apart and expected to fail.
 //!
 //! The file `--known-failures` names holds one test id per line, as the
 //! runner prints it (`<binary>::<libtest path>`), followed by a space and

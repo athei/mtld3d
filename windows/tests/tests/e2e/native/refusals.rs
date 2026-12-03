@@ -1,20 +1,28 @@
 //! What the native build refuses: what a host owns, what it leaves out, a window that is no view.
 //!
 //! The host owns fullscreen, so `Windowed = FALSE` is an invalid call to
-//! `CreateDevice` and `Reset`. A device window has to be an `NSView`: an
+//! `CreateDevice` and `Reset`; a `Reset` refused so leaves a plain device
+//! owing a `Reset` and an extended one as it was. A device window has to be an `NSView`: an
 //! `NSWindow` named as one is an invalid call to `CreateDevice`,
 //! `CreateAdditionalSwapChain` and `Reset`. `GetDC` is an invalid call, and
 //! an extended device opens no shared texture.
 
 use core::ffi::c_void;
 
-use mtld3d_tests::{Harness, WindowStyle, create_window, destroy_window, os};
+use mtld3d_tests::{
+    Factory, Harness, HarnessConfig, WindowStyle, create_window, destroy_window, os,
+};
 use mtld3d_types::{
-    D3D_OK, D3DERR_INVALIDCALL, D3DERR_NOTAVAILABLE, D3DFMT_A8R8G8B8, D3DFMT_X8R8G8B8,
-    D3DPOOL_SYSTEMMEM,
+    D3D_OK, D3DERR_DEVICENOTRESET, D3DERR_INVALIDCALL, D3DERR_NOTAVAILABLE, D3DFMT_A8R8G8B8,
+    D3DFMT_X8R8G8B8, D3DPOOL_SYSTEMMEM, D3DRS_LIGHTING,
 };
 
-use crate::{d3d9ex_resources::extended, d3d9ex_shared_texture::try_open, device::windowed_params};
+use super::{in_drawable_child, render_checks};
+use crate::{
+    d3d9ex_resources::extended,
+    d3d9ex_shared_texture::try_open,
+    device::{await_acquired_drawables, windowed_params},
+};
 
 /// A value of a D3DKMT global handle's form; no resource is behind it.
 const SHARED_HANDLE: usize = 0x4000_0002;
@@ -58,14 +66,73 @@ fn reset_onto_an_nswindow_is_an_invalid_call() {
     assert_eq!(h.reset_params(&mut on_window), D3DERR_INVALIDCALL);
 }
 
-/// `Reset` with `Windowed = FALSE` is an invalid call, and a windowed `Reset` after it succeeds.
+/// `Reset` with `Windowed = FALSE` on a plain device is an invalid call that leaves a `Reset` owed.
+///
+/// As any `Reset` refused past its parameter checks, it ends an open
+/// state-block recording, returns the state to its defaults and leaves the
+/// device needing a `Reset`, so
+/// `Present` answers `D3DERR_DEVICENOTRESET` until a windowed one, after
+/// which the device renders and presents at the new size.
 #[test]
-fn reset_with_windowed_false_is_an_invalid_call() {
-    let h = Harness::new();
+fn reset_with_windowed_false_is_an_invalid_call_that_owes_a_reset() {
+    const SIZE: (u32, u32) = (320, 240);
+    in_drawable_child("native-reset-windowed-false", || {
+        let h = Harness::new();
+        assert_eq!(h.set_render_state(D3DRS_LIGHTING, 0), D3D_OK);
+        assert_eq!(h.begin_state_block(), D3D_OK, "BeginStateBlock");
+        let mut fullscreen = windowed_params(h.hwnd(), 640, 480);
+        fullscreen.windowed = 0;
+        assert_eq!(h.reset_params(&mut fullscreen), D3DERR_INVALIDCALL);
+        assert_eq!(
+            h.render_state(D3DRS_LIGHTING),
+            1,
+            "the refused Reset returned the state to its defaults"
+        );
+        assert_eq!(
+            h.begin_state_block(),
+            D3D_OK,
+            "the refused Reset ended the open recording"
+        );
+        drop(h.end_state_block());
+        assert_eq!(
+            h.present(),
+            D3DERR_DEVICENOTRESET,
+            "the device owes a Reset"
+        );
+        assert_eq!(
+            h.reset(SIZE.0, SIZE.1),
+            D3D_OK,
+            "the windowed Reset after it"
+        );
+        render_checks(&h, SIZE);
+        let lines = await_acquired_drawables(h.hwnd(), 1);
+        assert_eq!(lines.len(), 1, "the Present acquired a drawable: {lines:?}");
+    });
+}
+
+/// `Reset` with `Windowed = FALSE` on an extended device is an invalid call that changes nothing.
+///
+/// The state and the open state-block recording are kept, and the device
+/// presents straight after it.
+#[test]
+fn reset_with_windowed_false_on_an_extended_device_changes_nothing() {
+    let h = Harness::create(&HarnessConfig {
+        factory: Factory::ExtendedDeviceEx,
+        ..HarnessConfig::default()
+    });
+    assert_eq!(h.set_render_state(D3DRS_LIGHTING, 0), D3D_OK);
+    assert_eq!(h.begin_state_block(), D3D_OK, "BeginStateBlock");
     let mut fullscreen = windowed_params(h.hwnd(), 640, 480);
     fullscreen.windowed = 0;
     assert_eq!(h.reset_params(&mut fullscreen), D3DERR_INVALIDCALL);
-    assert_eq!(h.reset(320, 240), D3D_OK, "the windowed Reset after it");
+    assert_eq!(h.render_state(D3DRS_LIGHTING), 0, "the state is kept");
+    assert_eq!(
+        h.begin_state_block(),
+        D3DERR_INVALIDCALL,
+        "the recording is still open"
+    );
+    drop(h.end_state_block());
+    assert_eq!(h.present(), D3D_OK, "the device presents straight after it");
 }
 
 /// `GetDC` on a surface is an invalid call.

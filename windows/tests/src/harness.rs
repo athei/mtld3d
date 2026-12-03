@@ -3487,9 +3487,33 @@ impl Harness {
         pp: &mut D3DPRESENT_PARAMETERS,
         observe: impl FnOnce(usize) -> R,
     ) -> (i32, R) {
+        self.create_device_in(pp, None, observe)
+    }
+
+    /// `IDirect3D9::CreateDevice` of `pp` on the device window `pp` names, which the caller owns.
+    ///
+    /// For a create a test expects to be refused on a window of its own
+    /// making: no window is made or destroyed here, and `pp` goes to the call
+    /// as given. A device the call creates is released at once. Returns the
+    /// `HRESULT`.
+    pub fn create_device_on_hr(&self, pp: &mut D3DPRESENT_PARAMETERS) -> i32 {
+        let window = pp.device_window;
+        self.create_device_in(pp, Some(window), |_| ()).0
+    }
+
+    /// One `IDirect3D9::CreateDevice` of `pp`, on `window` or a hidden window of its own.
+    ///
+    /// The rest is [`Self::create_device_through`].
+    fn create_device_in<R>(
+        &self,
+        pp: &mut D3DPRESENT_PARAMETERS,
+        window: Option<usize>,
+        observe: impl FnOnce(usize) -> R,
+    ) -> (i32, R) {
         let create = self.factory_vtbl().create_device;
         Self::create_device_through(
             pp,
+            window,
             |pp, device| {
                 // SAFETY: vtable thunk; `self.d3d9` is live, `pp` and `device`
                 // are writable for the call and a null focus window is permitted.
@@ -3509,53 +3533,29 @@ impl Harness {
         )
     }
 
-    /// `IDirect3D9::CreateDevice` of `pp` on the device window `pp` names, which the caller owns.
+    /// One device create of `pp` through `create`, on `window` or a hidden window of its own.
     ///
-    /// For a create a test expects to be refused on a window of its own
-    /// making: no window is made here, and `pp` goes to the call as given. A
-    /// device the call creates is released at once. Returns the `HRESULT`.
-    pub fn create_device_on_hr(&self, pp: &mut D3DPRESENT_PARAMETERS) -> i32 {
-        let mut device: *mut c_void = core::ptr::null_mut();
-        // SAFETY: vtable thunk; `self.d3d9` is live, `pp` and `device` are
-        // writable for the call and a null focus window is permitted.
-        let hr = unsafe {
-            (self.factory_vtbl().create_device)(
-                self.d3d9,
-                0,
-                D3DDEVTYPE_HAL,
-                core::ptr::null_mut(),
-                D3DCREATE_HARDWARE_VERTEXPROCESSING,
-                core::ptr::from_mut(pp).cast::<c_void>(),
-                &raw mut device,
-            )
-        };
-        if !device.is_null() {
-            // SAFETY: `device` is the live IDirect3DDevice9 the call above returned.
-            let vtbl = unsafe { deref_vtbl::<IDirect3DDevice9Vtbl>(device) };
-            // SAFETY: vtable thunk; `device` is live and released exactly once.
-            unsafe { (vtbl.release)(device) };
-        }
-        hr
-    }
-
-    /// One device create of `pp` into a hidden window of its own, through `create`.
-    ///
-    /// `create` gets the parameters and the device out slot; the rest is
-    /// [`Self::create_device_observed`].
+    /// `create` gets the parameters and the device out slot. With `window`
+    /// `None` a hidden window sized for the request becomes the device window
+    /// and is destroyed after the device; a caller's window is left alone.
+    /// The rest is [`Self::create_device_observed`].
     ///
     /// # Panics
     /// Panics if the back-buffer size does not fit a window's `i32` extent.
     fn create_device_through<R>(
         pp: &mut D3DPRESENT_PARAMETERS,
+        window: Option<usize>,
         create: impl FnOnce(&mut D3DPRESENT_PARAMETERS, *mut *mut c_void) -> i32,
         observe: impl FnOnce(usize) -> R,
     ) -> (i32, R) {
-        let hwnd = platform::create_window(
-            pp.back_buffer_width.max(1),
-            pp.back_buffer_height.max(1),
-            false,
-            &WindowStyle::Borderless,
-        );
+        let hwnd = window.unwrap_or_else(|| {
+            platform::create_window(
+                pp.back_buffer_width.max(1),
+                pp.back_buffer_height.max(1),
+                false,
+                &WindowStyle::Borderless,
+            )
+        });
         pp.device_window = hwnd;
         let mut device: *mut c_void = core::ptr::null_mut();
         let hr = create(pp, &raw mut device);
@@ -3566,7 +3566,9 @@ impl Harness {
             // SAFETY: vtable thunk; `device` is live and released exactly once.
             unsafe { (vtbl.release)(device) };
         }
-        platform::destroy_window(hwnd);
+        if window.is_none() {
+            platform::destroy_window(hwnd);
+        }
         (hr, observed)
     }
 

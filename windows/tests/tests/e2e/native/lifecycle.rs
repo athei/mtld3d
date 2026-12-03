@@ -23,6 +23,7 @@ fn a_device_recreated_on_the_same_view_renders() {
             })
         };
         let first = on_view();
+        assert_eq!(first.reset(320, 240), D3D_OK, "the first device's Reset");
         assert_eq!(first.present(), D3D_OK, "the first device's Present");
         drop(first);
         let again = on_view();

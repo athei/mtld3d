@@ -620,11 +620,19 @@ fn centre_pixel(cursor: &NSCursor) -> Option<[u8; 4]> {
         return None;
     }
     let row = usize::try_from(bitmap.bytesPerRow()).ok()?;
-    let x = usize::try_from(bitmap.pixelsWide()).ok()? / 2;
-    let y = usize::try_from(bitmap.pixelsHigh()).ok()? / 2;
-    // SAFETY: a meshed 32-bit bitmap holds `pixelsHigh` rows of `bytesPerRow`
-    // bytes behind `data`, and (`x`, `y`) is inside it.
-    let at = unsafe { data.add(y * row + x * 4) };
+    let wide = usize::try_from(bitmap.pixelsWide()).ok()?;
+    let high = usize::try_from(bitmap.pixelsHigh()).ok()?;
+    if wide == 0 || high == 0 || row < wide.checked_mul(4)? {
+        return None;
+    }
+    let offset = (high / 2)
+        .checked_mul(row)?
+        .checked_add((wide / 2).checked_mul(4)?)?;
+    // SAFETY: a meshed 32-bit bitmap holds `high` rows of `row` bytes behind
+    // `data`, each at least `4 * wide` long as checked above, and the centre
+    // pixel's four bytes start `offset` bytes in, inside row `high / 2` of
+    // them.
+    let at = unsafe { data.add(offset) };
     let mut pixel = [0; 4];
     // SAFETY: `at` names the pixel's four bytes, which `bitmap` keeps alive.
     unsafe { core::ptr::copy_nonoverlapping(at, pixel.as_mut_ptr(), 4) };
