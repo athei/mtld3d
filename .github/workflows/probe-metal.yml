@@ -1,0 +1,459 @@
+name: probe-metal
+
+# Manual only: what a hosted macOS runner exposes to Metal. The OS, the device
+# and the capability bits mtld3d reads, then a clear pass, the texture-view and
+# depth probes, and the pinned Wine booting a prefix. The e2e and conformance
+# legs of ci.yml run on the one image their `runs-on` names; run this on an
+# image before moving them to it, since an image without a Metal device cannot
+# run those legs at all. macos-26 stays in the matrix as the reference a new
+# image's row is read against.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe-metal:
+    strategy:
+      # Every image reports, whichever of them fails.
+      fail-fast: false
+      matrix:
+        runner: [macos-26]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      # For the Wine pin, which lives in ci.yml alone.
+      - uses: actions/checkout@v7
+      - name: Host
+        run: |
+          sw_vers
+          uname -m
+          sysctl -n machdep.cpu.brand_string
+          sysctl -n hw.memsize
+          xcodebuild -version || true
+          # Whether the runner has a GUI session: the Mac driver needs one.
+          launchctl managername || true
+          id -un; who || true
+      - name: Displays and GPUs
+        run: system_profiler SPDisplaysDataType || true
+      - name: Metal device
+        run: |
+          cat > "$RUNNER_TEMP/probe.swift" <<'EOF'
+          import Metal
+          let all = MTLCopyAllDevices()
+          print("MTLCopyAllDevices: \(all.count)")
+          for d in all { print("  \(d.name)") }
+          guard let d = MTLCreateSystemDefaultDevice() else {
+              print("MTLCreateSystemDefaultDevice: nil")
+              exit(3)
+          }
+          print("default device: \(d.name)")
+          print("registryID: \(d.registryID)")
+          print("supportsFamily apple2: \(d.supportsFamily(.apple2)) apple7: \(d.supportsFamily(.apple7)) mac2: \(d.supportsFamily(.mac2))")
+          print("minimumLinearTextureAlignment bgra8: \(d.minimumLinearTextureAlignment(for: .bgra8Unorm))")
+          for n in [2, 4, 8] { print("supportsTextureSampleCount \(n): \(d.supportsTextureSampleCount(n))") }
+          print("recommendedMaxWorkingSetSize: \(d.recommendedMaxWorkingSetSize)")
+          guard let queue = d.makeCommandQueue() else { print("makeCommandQueue: nil"); exit(4) }
+          let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 64, height: 64, mipmapped: false)
+          desc.usage = [.shaderRead, .renderTarget]
+          guard let tex = d.makeTexture(descriptor: desc) else { print("makeTexture bgra8: nil"); exit(5) }
+          let sd = MTLSamplerDescriptor()
+          sd.sAddressMode = .clampToBorderColor
+          sd.tAddressMode = .clampToBorderColor
+          sd.borderColor = .opaqueWhite
+          print("border sampler: \(d.makeSamplerState(descriptor: sd) != nil)")
+          let cb = queue.makeCommandBuffer()!
+          let rp = MTLRenderPassDescriptor()
+          rp.colorAttachments[0].texture = tex
+          rp.colorAttachments[0].loadAction = .clear
+          rp.colorAttachments[0].storeAction = .store
+          rp.colorAttachments[0].clearColor = MTLClearColor(red: 1, green: 0, blue: 0, alpha: 1)
+          let enc = cb.makeRenderCommandEncoder(descriptor: rp)!
+          enc.endEncoding()
+          cb.commit()
+          cb.waitUntilCompleted()
+          print("clear pass status: \(cb.status.rawValue) error: \(String(describing: cb.error))")
+          var px = [UInt8](repeating: 0, count: 4)
+          tex.getBytes(&px, bytesPerRow: 256, from: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0)
+          print("pixel after clear (bgra): \(px)")
+          EOF
+          swift "$RUNNER_TEMP/probe.swift"
+      # The pinned Wine bundle itself: the loader, then a registry write that
+      # boots a fresh prefix, capped by an alarm rather than left to wineboot's
+      # five-minute timer, since where a boot fails it fails within seconds,
+      # and the processes a failed boot leaves behind reaped outright, since
+      # one caught in Wine's fault loop survives `wineserver -k`. The
+      # environment is the Makefile's: without the mscoree/mshtml overrides a
+      # fresh prefix tries to install Wine Mono and Gecko. The tag is read off
+      # ci.yml's WINE_RELEASE line, the one place it is pinned.
+      - name: Wine
+        env:
+          WINEDLLOVERRIDES: mscoree,mshtml=
+          WINEMSYNC: "1"
+          WINEDEBUG: "-all"
+        run: |
+          tag=$(sed -n -e 's/^  WINE_RELEASE: *//p' .github/workflows/ci.yml)
+          if [ "$(printf '%s\n' "$tag" | grep -c .)" -ne 1 ]; then
+            echo "::error::ci.yml's WINE_RELEASE pin no longer matches this workflow's pattern"
+            exit 1
+          fi
+          set +e
+          mkdir -p "$HOME/wine-sdk"
+          curl -fsSL -o "$RUNNER_TEMP/wine.tar.xz" \
+            "https://github.com/athei/mach9/releases/download/$tag/wine-$tag-macos-arm64.tar.xz"
+          tar -xJf "$RUNNER_TEMP/wine.tar.xz" -C "$HOME/wine-sdk"
+          W="$HOME/wine-sdk/wine/bin/wine"
+          capped() { perl -e 'alarm shift; exec @ARGV' "$@"; }
+          file "$W"
+          "$W" --version
+          otool -l "$HOME/wine-sdk/wine/lib/wine/aarch64-unix/ntdll.so" | grep -A4 'LC_BUILD_VERSION' | head -6
+          ls "$HOME/wine-sdk/wine/lib/external"
+          echo "== prefix boot"
+          WINEPREFIX="$RUNNER_TEMP/pfx" WINEDEBUG=+seh capped 240 "$W" reg add 'HKCU\Software\Wine\Probe' /v x /t REG_SZ /d y /f > "$RUNNER_TEMP/boot.log" 2>&1
+          echo "boot: reg add exit $?"
+          grep -aq EXCEPTION_WINE_ASSERTION "$RUNNER_TEMP/boot.log" && echo "boot: a process aborted (assertion in the trace)"
+          grep -av 'handle_syscall_fault' "$RUNNER_TEMP/boot.log" | grep -aE 'err:|seh:dispatch_exception' | head -20
+          WINEPREFIX="$RUNNER_TEMP/pfx" capped 60 "$W" cmd /c ver 2>&1 | grep -a Windows
+          find "$RUNNER_TEMP/pfx/drive_c/windows/system32" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l | sed 's/^/system32 entries: /'
+          pkill -9 -f "$HOME/wine-sdk" 2>/dev/null || true
+      # The layer creates the sRGB twin and the channel-swizzle view of a
+      # colour texture without `PixelFormatView` usage, since an Apple GPU
+      # exempts a view that changes only transfer function or swizzle from it
+      # (`texture_usage` in unix/unix/src/metal/texture.rs). This creates both
+      # views of an rgba8 texture without and with that usage and samples
+      # each. The row without the usage says whether the image's device keeps
+      # the exemption: a view that comes back nil, or one that samples through
+      # the base texture's lanes, means it does not.
+      - name: Swizzle and sRGB texture views
+        run: |
+          cat > "$RUNNER_TEMP/views.swift" <<'EOF'
+          import Metal
+          guard let d = MTLCreateSystemDefaultDevice() else { print("no device"); exit(3) }
+          let src = """
+          #include <metal_stdlib>
+          using namespace metal;
+          kernel void probe(texture2d<float> t [[texture(0)]], device float4 *out [[buffer(0)]]) {
+              constexpr sampler s(coord::pixel, filter::nearest);
+              out[0] = t.sample(s, float2(0.5, 0.5));
+          }
+          """
+          let lib = try! d.makeLibrary(source: src, options: nil)
+          let pso = try! d.makeComputePipelineState(function: lib.makeFunction(name: "probe")!)
+          let queue = d.makeCommandQueue()!
+          func sample(_ t: MTLTexture) -> [Float] {
+              let out = d.makeBuffer(length: 16, options: [.storageModeShared])!
+              let cb = queue.makeCommandBuffer()!
+              let enc = cb.makeComputeCommandEncoder()!
+              enc.setComputePipelineState(pso)
+              enc.setTexture(t, index: 0)
+              enc.setBuffer(out, offset: 0, index: 0)
+              enc.dispatchThreads(MTLSize(width: 1, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
+              enc.endEncoding()
+              cb.commit(); cb.waitUntilCompleted()
+              return Array(UnsafeBufferPointer(start: out.contents().assumingMemoryBound(to: Float.self), count: 4))
+          }
+          for usePFV in [false, true] {
+              let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: 1, height: 1, mipmapped: false)
+              desc.usage = usePFV ? [.shaderRead, .pixelFormatView] : [.shaderRead]
+              desc.storageMode = .private
+              let tex = d.makeTexture(descriptor: desc)!
+              let staging = d.makeBuffer(bytes: [UInt8(255), 64, 32, 0], length: 4, options: [.storageModeShared])!
+              let cb = queue.makeCommandBuffer()!
+              let blit = cb.makeBlitCommandEncoder()!
+              blit.copy(from: staging, sourceOffset: 0, sourceBytesPerRow: 4, sourceBytesPerImage: 4, sourceSize: MTLSize(width: 1, height: 1, depth: 1), to: tex, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
+              blit.endEncoding(); cb.commit(); cb.waitUntilCompleted()
+              print("pixelFormatView usage:", usePFV)
+              print("  base sample:", sample(tex))
+              let sw = MTLTextureSwizzleChannels(red: .red, green: .green, blue: .blue, alpha: .one)
+              if let view = tex.makeTextureView(pixelFormat: .rgba8Unorm, textureType: .type2D, levels: 0..<1, slices: 0..<1, swizzle: sw) {
+                  print("  swizzle view: created, swizzle alpha =", view.swizzle.alpha.rawValue, "sample:", sample(view))
+              } else {
+                  print("  swizzle view: nil")
+              }
+              if let view = tex.makeTextureView(pixelFormat: .rgba8Unorm_srgb) {
+                  print("  srgb view: created, sample:", sample(view))
+              } else {
+                  print("  srgb view: nil")
+              }
+          }
+          EOF
+          swift "$RUNNER_TEMP/views.swift" || echo "views probe failed with exit $?"
+      # The depth-side features the e2e suite leans on, each measured on its
+      # own: (1) a 16-bit against a 32-bit depth attachment, (2) a
+      # fragment-less depth write under a scissor with the colour write mask
+      # off, (3) the multisample depth resolve of a cleared plane, (4) a depth
+      # plane nothing cleared, loaded DontCare, (5) the clear-quad shape on a
+      # combined depth-stencil attachment, with and without an empty fragment
+      # function, (6) a drawn multisample depth resolved by its own pass, (7)
+      # one stored by a pass and resolved by the next, (8) a resolve target
+      # loaded by the next encoder of the same command buffer, with and without
+      # a blit encoder between, and (9) a point wider than one pixel.
+      - name: Depth, scissor, resolve and point probes
+        run: |
+          cat > "$RUNNER_TEMP/depth.swift" <<'EOF'
+          import Metal
+          guard let d = MTLCreateSystemDefaultDevice() else { print("no device"); exit(3) }
+          let src = """
+          #include <metal_stdlib>
+          using namespace metal;
+          struct V { float4 pos [[position]]; float psize [[point_size]]; };
+          vertex V tri(uint vid [[vertex_id]], constant float &z [[buffer(0)]]) {
+              float2 p = float2(float((vid << 1u) & 2u) * 2.0 - 1.0, float(vid & 2u) * 2.0 - 1.0);
+              V v; v.pos = float4(p, z, 1.0); v.psize = 1.0; return v;
+          }
+          vertex V pt(uint vid [[vertex_id]]) { V v; v.pos = float4(0, 0, 0.5, 1); v.psize = 15.0; return v; }
+          fragment float4 solid(constant float4 &c [[buffer(0)]]) { return c; }
+          """
+          let lib = try! d.makeLibrary(source: src, options: nil)
+          let queue = d.makeCommandQueue()!
+          func tex(_ f: MTLPixelFormat, _ w: Int, _ h: Int, samples: Int = 1) -> MTLTexture {
+              let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: f, width: w, height: h, mipmapped: false)
+              desc.usage = [.renderTarget, .shaderRead]; desc.storageMode = .private
+              if samples > 1 { desc.textureType = .type2DMultisample; desc.sampleCount = samples }
+              return d.makeTexture(descriptor: desc)!
+          }
+          func pso(_ vs: String, fs: String?, color: MTLPixelFormat, depth: MTLPixelFormat, writeColor: Bool, samples: Int = 1) -> MTLRenderPipelineState {
+              let p = MTLRenderPipelineDescriptor()
+              p.vertexFunction = lib.makeFunction(name: vs)
+              p.fragmentFunction = fs.map { lib.makeFunction(name: $0)! }
+              p.colorAttachments[0].pixelFormat = color
+              if !writeColor { p.colorAttachments[0].writeMask = [] }
+              p.depthAttachmentPixelFormat = depth
+              p.rasterSampleCount = samples
+              return try! d.makeRenderPipelineState(descriptor: p)
+          }
+          func dss(write: Bool) -> MTLDepthStencilState {
+              let s = MTLDepthStencilDescriptor(); s.depthCompareFunction = .lessEqual; s.isDepthWriteEnabled = write
+              return d.makeDepthStencilState(descriptor: s)!
+          }
+          func readback(_ t: MTLTexture, bpp: Int) -> [UInt8] {
+              let buf = d.makeBuffer(length: t.width * t.height * bpp, options: [.storageModeShared])!
+              let cb = queue.makeCommandBuffer()!; let b = cb.makeBlitCommandEncoder()!
+              b.copy(from: t, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0), sourceSize: MTLSize(width: t.width, height: t.height, depth: 1), to: buf, destinationOffset: 0, destinationBytesPerRow: t.width * bpp, destinationBytesPerImage: t.width * t.height * bpp)
+              b.endEncoding(); cb.commit(); cb.waitUntilCompleted()
+              return Array(UnsafeBufferPointer(start: buf.contents().assumingMemoryBound(to: UInt8.self), count: t.width * t.height * bpp))
+          }
+          func px(_ bytes: [UInt8], _ w: Int, _ x: Int, _ y: Int) -> [UInt8] { Array(bytes[(y * w + x) * 4 ..< (y * w + x) * 4 + 4]) }
+          let W = 16, H = 16
+          // 1. Depth16Unorm vs Depth32Float: clear 1.0, draw a triangle at z=0.5 (lessEqual) in red over a blue clear.
+          for df in [MTLPixelFormat.depth16Unorm, .depth32Float] {
+              let c = tex(.rgba8Unorm, W, H); let z = tex(df, W, H)
+              let rp = MTLRenderPassDescriptor()
+              rp.colorAttachments[0].texture = c; rp.colorAttachments[0].loadAction = .clear; rp.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 1, alpha: 1); rp.colorAttachments[0].storeAction = .store
+              rp.depthAttachment.texture = z; rp.depthAttachment.loadAction = .clear; rp.depthAttachment.clearDepth = 1.0; rp.depthAttachment.storeAction = .store
+              let cb = queue.makeCommandBuffer()!; let e = cb.makeRenderCommandEncoder(descriptor: rp)!
+              e.setRenderPipelineState(pso("tri", fs: "solid", color: .rgba8Unorm, depth: df, writeColor: true)); e.setDepthStencilState(dss(write: true))
+              var zv: Float = 0.5; e.setVertexBytes(&zv, length: 4, index: 0); var col: [Float] = [1, 0, 0, 1]; e.setFragmentBytes(&col, length: 16, index: 0)
+              e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3); e.endEncoding(); cb.commit(); cb.waitUntilCompleted()
+              print("depth \(df.rawValue == 250 ? "16" : "32") draw at 0.5 over clear 1.0, centre pixel:", px(readback(c, bpp: 4), W, 8, 8), "(want red)")
+          }
+          // 2. Fragment-less depth write under a scissor, colour write mask off: left half to z=0, then a red triangle at 0.5.
+          do {
+              let c = tex(.rgba8Unorm, W, H); let z = tex(.depth32Float, W, H)
+              let rp = MTLRenderPassDescriptor()
+              rp.colorAttachments[0].texture = c; rp.colorAttachments[0].loadAction = .clear; rp.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 1, blue: 0, alpha: 1); rp.colorAttachments[0].storeAction = .store
+              rp.depthAttachment.texture = z; rp.depthAttachment.loadAction = .clear; rp.depthAttachment.clearDepth = 1.0; rp.depthAttachment.storeAction = .store
+              let cb = queue.makeCommandBuffer()!; let e = cb.makeRenderCommandEncoder(descriptor: rp)!
+              e.setRenderPipelineState(pso("tri", fs: nil, color: .rgba8Unorm, depth: .depth32Float, writeColor: false)); e.setDepthStencilState(dss(write: true))
+              e.setScissorRect(MTLScissorRect(x: 0, y: 0, width: W / 2, height: H))
+              var zv: Float = 0.0; e.setVertexBytes(&zv, length: 4, index: 0)
+              e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+              e.setScissorRect(MTLScissorRect(x: 0, y: 0, width: W, height: H))
+              e.setRenderPipelineState(pso("tri", fs: "solid", color: .rgba8Unorm, depth: .depth32Float, writeColor: true)); e.setDepthStencilState(dss(write: false))
+              zv = 0.5; e.setVertexBytes(&zv, length: 4, index: 0); var col: [Float] = [1, 0, 0, 1]; e.setFragmentBytes(&col, length: 16, index: 0)
+              e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3); e.endEncoding(); cb.commit(); cb.waitUntilCompleted()
+              let b = readback(c, bpp: 4)
+              print("fragment-less scissored depth write: left pixel", px(b, W, 2, 8), "(want green: depth 0 rejects the red), right pixel", px(b, W, 13, 8), "(want red: depth 1 accepts)")
+          }
+          // 3. Multisample depth resolve: 4x depth cleared to 0.25, resolve with sample0, read the resolved depth.
+          do {
+              let ms = tex(.depth32Float, W, H, samples: 4); let rs = tex(.depth32Float, W, H)
+              let rp = MTLRenderPassDescriptor()
+              rp.depthAttachment.texture = ms; rp.depthAttachment.resolveTexture = rs; rp.depthAttachment.loadAction = .clear; rp.depthAttachment.clearDepth = 0.25; rp.depthAttachment.storeAction = .multisampleResolve; rp.depthAttachment.depthResolveFilter = .sample0
+              let cb = queue.makeCommandBuffer()!; let e = cb.makeRenderCommandEncoder(descriptor: rp)!; e.endEncoding(); cb.commit(); cb.waitUntilCompleted()
+              print("command buffer status after the depth resolve:", cb.status.rawValue, "error:", String(describing: cb.error))
+              let b = readback(rs, bpp: 4)
+              let v = b.withUnsafeBytes { $0.load(fromByteOffset: (8 * W + 8) * 4, as: Float.self) }
+              print("multisample depth resolve, resolved centre depth:", v, "(want 0.25)")
+          }
+          // 4. A depth plane nothing cleared: loaded DontCare on its first use, then a draw at 0.5 under lessEqual.
+          for df in [MTLPixelFormat.depth32Float_stencil8, .depth32Float] {
+              let c = tex(.rgba8Unorm, W, H); let z = tex(df, W, H)
+              let rp = MTLRenderPassDescriptor()
+              rp.colorAttachments[0].texture = c; rp.colorAttachments[0].loadAction = .clear; rp.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 1, alpha: 1); rp.colorAttachments[0].storeAction = .store
+              rp.depthAttachment.texture = z; rp.depthAttachment.loadAction = .dontCare; rp.depthAttachment.storeAction = .store
+              if df == .depth32Float_stencil8 { rp.stencilAttachment.texture = z; rp.stencilAttachment.loadAction = .dontCare; rp.stencilAttachment.storeAction = .store }
+              let cb = queue.makeCommandBuffer()!; let e = cb.makeRenderCommandEncoder(descriptor: rp)!
+              e.setRenderPipelineState(pso("tri", fs: "solid", color: .rgba8Unorm, depth: df, writeColor: true)); e.setDepthStencilState(dss(write: true))
+              var zv: Float = 0.5; e.setVertexBytes(&zv, length: 4, index: 0); var col: [Float] = [1, 0, 0, 1]; e.setFragmentBytes(&col, length: 16, index: 0)
+              e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3); e.endEncoding(); cb.commit(); cb.waitUntilCompleted()
+              print("uncleared depth (\(df == .depth32Float ? "D32F" : "D32F_S8"), DontCare load), draw at 0.5 lessEqual, centre pixel:", px(readback(c, bpp: 4), W, 8, 8), "(red = the plane read as far, blue = as near)")
+          }
+          // 5. The clear-quad shape on a combined depth-stencil attachment: viewport set, scissor to the
+          //    left half, a fragment-less pipeline that declares the stencil format, depth always/write,
+          //    then a red triangle at 0.5 under lessEqual over the full attachment. Once without and once
+          //    with an empty fragment function.
+          let src2 = """
+          #include <metal_stdlib>
+          using namespace metal;
+          fragment void nothing() {}
+          """
+          let lib2 = try! d.makeLibrary(source: src2, options: nil)
+          for withFragment in [false, true] {
+              let c = tex(.rgba8Unorm, W, H); let z = tex(.depth32Float_stencil8, W, H)
+              let rp = MTLRenderPassDescriptor()
+              rp.colorAttachments[0].texture = c; rp.colorAttachments[0].loadAction = .clear; rp.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 1, blue: 0, alpha: 1); rp.colorAttachments[0].storeAction = .store
+              rp.depthAttachment.texture = z; rp.depthAttachment.loadAction = .clear; rp.depthAttachment.clearDepth = 1.0; rp.depthAttachment.storeAction = .store
+              rp.stencilAttachment.texture = z; rp.stencilAttachment.loadAction = .dontCare; rp.stencilAttachment.storeAction = .store
+              let p = MTLRenderPipelineDescriptor()
+              p.vertexFunction = lib.makeFunction(name: "tri")
+              p.fragmentFunction = withFragment ? lib2.makeFunction(name: "nothing") : nil
+              p.colorAttachments[0].pixelFormat = .rgba8Unorm; p.colorAttachments[0].writeMask = []
+              p.depthAttachmentPixelFormat = .depth32Float_stencil8; p.stencilAttachmentPixelFormat = .depth32Float_stencil8
+              let quad = try! d.makeRenderPipelineState(descriptor: p)
+              let always = MTLDepthStencilDescriptor(); always.depthCompareFunction = .always; always.isDepthWriteEnabled = true
+              let pc = MTLRenderPipelineDescriptor()
+              pc.vertexFunction = lib.makeFunction(name: "tri"); pc.fragmentFunction = lib.makeFunction(name: "solid")
+              pc.colorAttachments[0].pixelFormat = .rgba8Unorm
+              pc.depthAttachmentPixelFormat = .depth32Float_stencil8; pc.stencilAttachmentPixelFormat = .depth32Float_stencil8
+              let cover = try! d.makeRenderPipelineState(descriptor: pc)
+              let cb = queue.makeCommandBuffer()!; let e = cb.makeRenderCommandEncoder(descriptor: rp)!
+              e.setViewport(MTLViewport(originX: 0, originY: 0, width: Double(W), height: Double(H), znear: 0, zfar: 1))
+              e.setRenderPipelineState(quad); e.setDepthStencilState(d.makeDepthStencilState(descriptor: always)!)
+              e.setScissorRect(MTLScissorRect(x: 0, y: 0, width: W / 2, height: H))
+              var zv: Float = 0.0; e.setVertexBytes(&zv, length: 4, index: 0)
+              e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+              e.setScissorRect(MTLScissorRect(x: 0, y: 0, width: W, height: H))
+              e.setRenderPipelineState(cover); e.setDepthStencilState(dss(write: false))
+              zv = 0.5; e.setVertexBytes(&zv, length: 4, index: 0); var col: [Float] = [1, 0, 0, 1]; e.setFragmentBytes(&col, length: 16, index: 0)
+              e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3); e.endEncoding(); cb.commit(); cb.waitUntilCompleted()
+              let b = readback(c, bpp: 4)
+              print("clear-quad shape on D32F_S8 (\(withFragment ? "empty fragment function" : "no fragment function")): left", px(b, W, 2, 8), "(want green) right", px(b, W, 13, 8), "(want red)")
+          }
+          // 6. A drawn multisample depth, resolved: 4x colour+depth pass cleared to 1.0, a triangle at 0.5
+          //    under always/write, store multisampleResolve on depth (sample0), then read the resolved depth.
+          do {
+              let msc = tex(.rgba8Unorm, W, H, samples: 4); let rsc = tex(.rgba8Unorm, W, H)
+              let ms = tex(.depth32Float_stencil8, W, H, samples: 4); let rs = tex(.depth32Float_stencil8, W, H)
+              let rp = MTLRenderPassDescriptor()
+              rp.colorAttachments[0].texture = msc; rp.colorAttachments[0].resolveTexture = rsc; rp.colorAttachments[0].loadAction = .clear; rp.colorAttachments[0].storeAction = .multisampleResolve
+              rp.depthAttachment.texture = ms; rp.depthAttachment.resolveTexture = rs; rp.depthAttachment.loadAction = .clear; rp.depthAttachment.clearDepth = 1.0; rp.depthAttachment.storeAction = .multisampleResolve; rp.depthAttachment.depthResolveFilter = .sample0
+              rp.stencilAttachment.texture = ms; rp.stencilAttachment.loadAction = .dontCare; rp.stencilAttachment.storeAction = .dontCare
+              let p = MTLRenderPipelineDescriptor()
+              p.vertexFunction = lib.makeFunction(name: "tri"); p.fragmentFunction = lib.makeFunction(name: "solid")
+              p.colorAttachments[0].pixelFormat = .rgba8Unorm
+              p.depthAttachmentPixelFormat = .depth32Float_stencil8; p.stencilAttachmentPixelFormat = .depth32Float_stencil8
+              p.rasterSampleCount = 4
+              let pso4 = try! d.makeRenderPipelineState(descriptor: p)
+              let always = MTLDepthStencilDescriptor(); always.depthCompareFunction = .always; always.isDepthWriteEnabled = true
+              let cb = queue.makeCommandBuffer()!; let e = cb.makeRenderCommandEncoder(descriptor: rp)!
+              e.setRenderPipelineState(pso4); e.setDepthStencilState(d.makeDepthStencilState(descriptor: always)!)
+              var zv: Float = 0.5; e.setVertexBytes(&zv, length: 4, index: 0); var col: [Float] = [1, 0, 0, 1]; e.setFragmentBytes(&col, length: 16, index: 0)
+              e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3); e.endEncoding(); cb.commit(); cb.waitUntilCompleted()
+              print("command buffer status after the drawn depth resolve:", cb.status.rawValue, "error:", String(describing: cb.error))
+              let buf = d.makeBuffer(length: W * H * 4, options: [.storageModeShared])!
+              let cb2 = queue.makeCommandBuffer()!; let bl = cb2.makeBlitCommandEncoder()!
+              bl.copy(from: rs, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0), sourceSize: MTLSize(width: W, height: H, depth: 1), to: buf, destinationOffset: 0, destinationBytesPerRow: W * 4, destinationBytesPerImage: W * H * 4, options: [.depthFromDepthStencil])
+              bl.endEncoding(); cb2.commit(); cb2.waitUntilCompleted()
+              let v = buf.contents().load(fromByteOffset: (8 * W + 8) * 4, as: Float.self)
+              print("drawn multisample depth resolve (D32F_S8), resolved centre depth:", v, "(want 0.5)")
+          }
+          // 7. A multisample depth stored by one pass and resolved by the next: pass A draws at 0.5 and
+          //    stores; pass B loads it with no colour attachment and no draw, store storeAndMultisampleResolve.
+          do {
+              let msc = tex(.rgba8Unorm, W, H, samples: 4)
+              let ms = tex(.depth32Float_stencil8, W, H, samples: 4); let rs = tex(.depth32Float_stencil8, W, H)
+              let a = MTLRenderPassDescriptor()
+              a.colorAttachments[0].texture = msc; a.colorAttachments[0].loadAction = .clear; a.colorAttachments[0].storeAction = .dontCare
+              a.depthAttachment.texture = ms; a.depthAttachment.loadAction = .clear; a.depthAttachment.clearDepth = 1.0; a.depthAttachment.storeAction = .store
+              a.stencilAttachment.texture = ms; a.stencilAttachment.loadAction = .dontCare; a.stencilAttachment.storeAction = .store
+              let p = MTLRenderPipelineDescriptor()
+              p.vertexFunction = lib.makeFunction(name: "tri"); p.fragmentFunction = lib.makeFunction(name: "solid")
+              p.colorAttachments[0].pixelFormat = .rgba8Unorm
+              p.depthAttachmentPixelFormat = .depth32Float_stencil8; p.stencilAttachmentPixelFormat = .depth32Float_stencil8
+              p.rasterSampleCount = 4
+              let pso4 = try! d.makeRenderPipelineState(descriptor: p)
+              let always = MTLDepthStencilDescriptor(); always.depthCompareFunction = .always; always.isDepthWriteEnabled = true
+              let cb = queue.makeCommandBuffer()!
+              let e = cb.makeRenderCommandEncoder(descriptor: a)!
+              e.setRenderPipelineState(pso4); e.setDepthStencilState(d.makeDepthStencilState(descriptor: always)!)
+              var zv: Float = 0.5; e.setVertexBytes(&zv, length: 4, index: 0); var col: [Float] = [1, 0, 0, 1]; e.setFragmentBytes(&col, length: 16, index: 0)
+              e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3); e.endEncoding()
+              let b2 = MTLRenderPassDescriptor()
+              b2.depthAttachment.texture = ms; b2.depthAttachment.resolveTexture = rs; b2.depthAttachment.loadAction = .load; b2.depthAttachment.storeAction = .storeAndMultisampleResolve; b2.depthAttachment.depthResolveFilter = .sample0
+              b2.stencilAttachment.texture = ms; b2.stencilAttachment.loadAction = .load; b2.stencilAttachment.storeAction = .store
+              let e2 = cb.makeRenderCommandEncoder(descriptor: b2)!; e2.endEncoding()
+              cb.commit(); cb.waitUntilCompleted()
+              print("command buffer status after the cross-pass depth resolve:", cb.status.rawValue, "error:", String(describing: cb.error))
+              let buf = d.makeBuffer(length: W * H * 4, options: [.storageModeShared])!
+              let cb2 = queue.makeCommandBuffer()!; let bl = cb2.makeBlitCommandEncoder()!
+              bl.copy(from: rs, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0), sourceSize: MTLSize(width: W, height: H, depth: 1), to: buf, destinationOffset: 0, destinationBytesPerRow: W * 4, destinationBytesPerImage: W * H * 4, options: [.depthFromDepthStencil])
+              bl.endEncoding(); cb2.commit(); cb2.waitUntilCompleted()
+              let v = buf.contents().load(fromByteOffset: (8 * W + 8) * 4, as: Float.self)
+              print("cross-pass multisample depth resolve (stored, then loaded and resolved), centre:", v, "(want 0.5)")
+          }
+          // 8. A resolve target loaded as an attachment by the next encoder of the same command buffer:
+          //    pass P stores the destination at 1.0, pass A draws a multisample depth at 0.5, pass B resolves
+          //    it into the destination, pass C loads the destination and draws red at 0.75 under less.
+          //    Red means the load saw 1.0 (the resolve was not seen), blue means it saw 0.5.
+          for withBlit in [false, true] {
+              let msc = tex(.rgba8Unorm, W, H, samples: 4); let c = tex(.rgba8Unorm, W, H)
+              let ms = tex(.depth32Float_stencil8, W, H, samples: 4); let rs = tex(.depth32Float_stencil8, W, H)
+              let cb = queue.makeCommandBuffer()!
+              let pp = MTLRenderPassDescriptor()
+              pp.depthAttachment.texture = rs; pp.depthAttachment.loadAction = .clear; pp.depthAttachment.clearDepth = 1.0; pp.depthAttachment.storeAction = .store
+              pp.stencilAttachment.texture = rs; pp.stencilAttachment.loadAction = .clear; pp.stencilAttachment.storeAction = .store
+              cb.makeRenderCommandEncoder(descriptor: pp)!.endEncoding()
+              let a = MTLRenderPassDescriptor()
+              a.colorAttachments[0].texture = msc; a.colorAttachments[0].loadAction = .clear; a.colorAttachments[0].storeAction = .dontCare
+              a.depthAttachment.texture = ms; a.depthAttachment.loadAction = .clear; a.depthAttachment.clearDepth = 1.0; a.depthAttachment.storeAction = .store
+              a.stencilAttachment.texture = ms; a.stencilAttachment.loadAction = .dontCare; a.stencilAttachment.storeAction = .store
+              let p = MTLRenderPipelineDescriptor()
+              p.vertexFunction = lib.makeFunction(name: "tri"); p.fragmentFunction = lib.makeFunction(name: "solid")
+              p.colorAttachments[0].pixelFormat = .rgba8Unorm
+              p.depthAttachmentPixelFormat = .depth32Float_stencil8; p.stencilAttachmentPixelFormat = .depth32Float_stencil8
+              p.rasterSampleCount = 4
+              let pso4 = try! d.makeRenderPipelineState(descriptor: p)
+              let always = MTLDepthStencilDescriptor(); always.depthCompareFunction = .always; always.isDepthWriteEnabled = true
+              let e = cb.makeRenderCommandEncoder(descriptor: a)!
+              e.setRenderPipelineState(pso4); e.setDepthStencilState(d.makeDepthStencilState(descriptor: always)!)
+              var zv: Float = 0.5; e.setVertexBytes(&zv, length: 4, index: 0); var col: [Float] = [1, 0, 0, 1]; e.setFragmentBytes(&col, length: 16, index: 0)
+              e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3); e.endEncoding()
+              let b2 = MTLRenderPassDescriptor()
+              b2.depthAttachment.texture = ms; b2.depthAttachment.resolveTexture = rs; b2.depthAttachment.loadAction = .load; b2.depthAttachment.storeAction = .storeAndMultisampleResolve; b2.depthAttachment.depthResolveFilter = .sample0
+              b2.stencilAttachment.texture = ms; b2.stencilAttachment.loadAction = .load; b2.stencilAttachment.storeAction = .store
+              cb.makeRenderCommandEncoder(descriptor: b2)!.endEncoding()
+              if withBlit { let bl = cb.makeBlitCommandEncoder()!; bl.endEncoding() }
+              let cc = MTLRenderPassDescriptor()
+              cc.colorAttachments[0].texture = c; cc.colorAttachments[0].loadAction = .clear; cc.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 1, alpha: 1); cc.colorAttachments[0].storeAction = .store
+              cc.depthAttachment.texture = rs; cc.depthAttachment.loadAction = .load; cc.depthAttachment.storeAction = .store
+              cc.stencilAttachment.texture = rs; cc.stencilAttachment.loadAction = .load; cc.stencilAttachment.storeAction = .store
+              let p1 = MTLRenderPipelineDescriptor()
+              p1.vertexFunction = lib.makeFunction(name: "tri"); p1.fragmentFunction = lib.makeFunction(name: "solid")
+              p1.colorAttachments[0].pixelFormat = .rgba8Unorm
+              p1.depthAttachmentPixelFormat = .depth32Float_stencil8; p1.stencilAttachmentPixelFormat = .depth32Float_stencil8
+              let pso1 = try! d.makeRenderPipelineState(descriptor: p1)
+              let less = MTLDepthStencilDescriptor(); less.depthCompareFunction = .less; less.isDepthWriteEnabled = false
+              let e3 = cb.makeRenderCommandEncoder(descriptor: cc)!
+              e3.setRenderPipelineState(pso1); e3.setDepthStencilState(d.makeDepthStencilState(descriptor: less)!)
+              zv = 0.75; e3.setVertexBytes(&zv, length: 4, index: 0); e3.setFragmentBytes(&col, length: 16, index: 0)
+              e3.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3); e3.endEncoding()
+              cb.commit(); cb.waitUntilCompleted()
+              print("resolve target loaded by the next encoder (\(withBlit ? "blit encoder between" : "no encoder between")):", px(readback(c, bpp: 4), W, 8, 8), "(blue = resolve seen, red = stale 1.0)")
+          }
+          // 9. A 15 px point at the centre: the pixel 5 px to the right must be covered.
+          do {
+              let c = tex(.rgba8Unorm, W, H); let z = tex(.depth32Float, W, H)
+              let rp = MTLRenderPassDescriptor()
+              rp.colorAttachments[0].texture = c; rp.colorAttachments[0].loadAction = .clear; rp.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 1, alpha: 1); rp.colorAttachments[0].storeAction = .store
+              rp.depthAttachment.texture = z; rp.depthAttachment.loadAction = .clear; rp.depthAttachment.clearDepth = 1.0; rp.depthAttachment.storeAction = .store
+              let cb = queue.makeCommandBuffer()!; let e = cb.makeRenderCommandEncoder(descriptor: rp)!
+              e.setRenderPipelineState(pso("pt", fs: "solid", color: .rgba8Unorm, depth: .depth32Float, writeColor: true)); e.setDepthStencilState(dss(write: true))
+              var col: [Float] = [1, 1, 1, 1]; e.setFragmentBytes(&col, length: 16, index: 0)
+              e.drawPrimitives(type: .point, vertexStart: 0, vertexCount: 1); e.endEncoding(); cb.commit(); cb.waitUntilCompleted()
+              let b = readback(c, bpp: 4)
+              print("15 px point: centre", px(b, W, 8, 8), "5 px right", px(b, W, 13, 8), "(want white, white)")
+          }
+          EOF
+          swift "$RUNNER_TEMP/depth.swift" || echo "depth probe failed with exit $?"

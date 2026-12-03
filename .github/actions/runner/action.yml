@@ -1,32 +1,40 @@
 name: runner
 description: Bring up a test machine that replays a staged build, with no toolchain of its own.
 
-# A test leg builds nothing: it takes the stage the build job packed and runs
-# the suites against the pinned arm64 Wine. So this holds the Wine SDK and the
-# unpacked stage, which carries the test binaries and both runners, and
-# nothing else. The Makefile does the rest through `STAGE=`.
+# A test leg builds nothing: it takes the stage `build` and `build-tests`
+# packed and runs the suites against the pinned arm64 Wine. So this holds the
+# Wine SDK and the unpacked stage, which carries both runners and, when the leg
+# asks for them, the e2e test binaries, and nothing else. The Makefile does the
+# rest through `STAGE=`, whose targets call neither cargo nor nextest. The Wine
+# tag comes from WINE_RELEASE, which ci.yml's `env` block sets.
 inputs:
-  wine-release-arm64:
-    description: Release tag (athei/mach9) of the arm64 Wine, downloaded on a cache miss.
-    required: true
+  tests:
+    description: >
+      'true' also unpacks the e2e test binaries (the `stage-tests` artifact)
+      beside the layer half (`stage-build`), which every leg unpacks. The
+      conformance legs run Wine's own test binaries and pass 'false'.
+    default: 'true'
 
 runs:
   using: composite
   steps:
-    # Mandatory for every `make` call. Under $HOME rather than the workspace:
-    # checkout's `git clean` would take anything inside the workspace with it.
+    # WINE_SDK is mandatory for every `make` call. Under $HOME rather than the
+    # workspace: checkout's `git clean` would take anything inside the
+    # workspace with it.
     - name: Point WINE_SDK at the extracted bundle
       id: wine
       shell: bash
       run: |
+        if [ -z "$WINE_RELEASE" ]; then
+          echo "::error::WINE_RELEASE is empty: ci.yml's env block pins it, and every job that uses this action runs under that block"
+          exit 1
+        fi
         echo "WINE_SDK=$HOME/wine-sdk/wine" >> "$GITHUB_ENV"
         echo "STAGE=$RUNNER_TEMP/stage" >> "$GITHUB_ENV"
-        echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-        tag='${{ inputs.wine-release-arm64 }}'
-        echo "tag=$tag" >> "$GITHUB_OUTPUT"
-        echo "asset=wine-$tag-macos-arm64.tar.xz" >> "$GITHUB_OUTPUT"
+        echo "tag=$WINE_RELEASE" >> "$GITHUB_OUTPUT"
+        echo "asset=wine-$WINE_RELEASE-macos-arm64.tar.xz" >> "$GITHUB_OUTPUT"
 
-    # The build job primes this cache, so a test leg downloads the bundle only
+    # `build` primes this cache, so a test leg downloads the bundle only
     # on a miss and saves it for the rest. `make install` writes our builtin
     # into the tree later in the job, so the save is its own step, right after
     # the download, and not the end-of-job save of `actions/cache`, which
@@ -54,14 +62,28 @@ runs:
         path: ~/wine-sdk
         key: wine-${{ runner.os }}-${{ runner.arch }}-${{ steps.wine.outputs.tag }}
 
-    - name: Download the staged build
+    - name: Download the layer half of the stage
       uses: actions/download-artifact@v8
       with:
-        name: stage
+        name: stage-build
         path: ${{ runner.temp }}
 
+    - name: Download the test half of the stage
+      if: inputs.tests == 'true'
+      uses: actions/download-artifact@v8
+      with:
+        name: stage-tests
+        path: ${{ runner.temp }}
+
+    # The halves hold disjoint top-level directories, so both unpack into the
+    # one directory STAGE names.
     - name: Unpack the staged build
       shell: bash
+      env:
+        TESTS: ${{ inputs.tests }}
       run: |
         mkdir -p "$RUNNER_TEMP/stage"
-        tar -xf "$RUNNER_TEMP/mtld3d-stage.tar" -C "$RUNNER_TEMP/stage"
+        tar -xf "$RUNNER_TEMP/mtld3d-stage-build.tar" -C "$RUNNER_TEMP/stage"
+        if [ "$TESTS" = true ]; then
+          tar -xf "$RUNNER_TEMP/mtld3d-stage-tests.tar" -C "$RUNNER_TEMP/stage"
+        fi
