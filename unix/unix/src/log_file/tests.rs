@@ -13,14 +13,12 @@
 //! first-chance report opens nothing.
 
 use std::{
-    fs::{self, File, Metadata},
+    fs::{self, File},
     path::PathBuf,
     time::{Duration, SystemTime},
 };
 
-use mtld3d_shared::log_paths::{log_file_stem, trace_file_stem};
-
-use super::{KEEP, fall_back_to_stderr, open, prune};
+use super::{KEEP, fall_back_to_stderr, is_log_of, is_trace_of, open, prune};
 
 /// Set in the re-executed child that writes a crash report before `OpenLog`; names the early dir.
 const CRASH_SELFTEST_ENV: &str = "MTLD3D_LOG_CRASH_SELFTEST";
@@ -78,23 +76,13 @@ impl Drop for Scratch {
     }
 }
 
-/// What `create` keeps: the logs of the executable `stem`, files only.
-fn logs_of(stem: &str) -> impl Fn(&str, &Metadata) -> bool + '_ {
-    move |name, meta| meta.is_file() && log_file_stem(name) == Some(stem)
-}
-
-/// What `next_trace_path` keeps: the traces of the executable `stem`.
-fn traces_of(stem: &str) -> impl Fn(&str, &Metadata) -> bool + '_ {
-    move |name, _| trace_file_stem(name) == Some(stem)
-}
-
 #[test]
 fn keeps_the_newest_logs_and_removes_the_oldest() {
     let dir = Scratch::new("logs");
     for age in 1..=5 {
         dir.file(&format!("game-{age}.log"), age * 10);
     }
-    prune(&dir.0, 3, logs_of("game"));
+    prune(&dir.0, 3, |name, meta| is_log_of("game", name, meta));
     assert_eq!(dir.names(), ["game-1.log", "game-2.log", "game-3.log"]);
 }
 
@@ -105,7 +93,7 @@ fn leaves_the_other_kind_alone() {
     dir.file("game-2.log", 20);
     dir.bundle("game-1-1.gputrace", 40);
     dir.bundle("game-1-2.gputrace", 10);
-    prune(&dir.0, 1, logs_of("game"));
+    prune(&dir.0, 1, |name, meta| is_log_of("game", name, meta));
     assert_eq!(
         dir.names(),
         ["game-1-1.gputrace", "game-1-2.gputrace", "game-2.log"]
@@ -118,7 +106,7 @@ fn removes_a_trace_bundle_whole() {
     dir.bundle("game-1-1.gputrace", 30);
     dir.bundle("game-1-2.gputrace", 20);
     dir.bundle("game-1-3.gputrace", 10);
-    prune(&dir.0, 2, traces_of("game"));
+    prune(&dir.0, 2, |name, _| is_trace_of("game", name));
     assert_eq!(dir.names(), ["game-1-2.gputrace", "game-1-3.gputrace"]);
 }
 
@@ -126,7 +114,7 @@ fn removes_a_trace_bundle_whole() {
 fn nothing_to_prune_below_the_cap() {
     let dir = Scratch::new("few");
     dir.file("game-1.log", 10);
-    prune(&dir.0, 3, logs_of("game"));
+    prune(&dir.0, 3, |name, meta| is_log_of("game", name, meta));
     assert_eq!(dir.names(), ["game-1.log"]);
 }
 
@@ -155,7 +143,7 @@ fn keeps_the_ten_newest_logs_of_its_executable_and_every_foreign_entry() {
     }
     // A directory shaped like a log of `game`, and the oldest entry here.
     dir.bundle("game-99.log", 900);
-    prune(&dir.0, KEEP, logs_of("game"));
+    prune(&dir.0, KEEP, |name, meta| is_log_of("game", name, meta));
     let mut expected: Vec<String> = (5..=14).map(|pid| format!("game-{pid}.log")).collect();
     expected.extend(FOREIGN_LOGS.map(str::to_owned));
     expected.push("game-99.log".to_owned());
@@ -180,7 +168,7 @@ fn keeps_the_ten_newest_traces_of_its_executable_and_every_foreign_entry() {
     for (age, name) in (200..).zip(foreign) {
         dir.bundle(name, age);
     }
-    prune(&dir.0, KEEP, traces_of("game"));
+    prune(&dir.0, KEEP, |name, _| is_trace_of("game", name));
     let mut expected: Vec<String> = (4..=13)
         .map(|index| format!("game-7-{index}.gputrace"))
         .collect();
@@ -198,12 +186,12 @@ fn a_stem_with_a_dash_and_digits_keeps_its_own_logs_apart() {
     dir.file("game-2-11.log", 30);
     dir.file("game-10.log", 20);
     dir.file("game-11.log", 10);
-    prune(&dir.0, 1, logs_of("game"));
+    prune(&dir.0, 1, |name, meta| is_log_of("game", name, meta));
     assert_eq!(
         dir.names(),
         ["game-11.log", "game-2-10.log", "game-2-11.log"]
     );
-    prune(&dir.0, 1, logs_of("game-2"));
+    prune(&dir.0, 1, |name, meta| is_log_of("game-2", name, meta));
     assert_eq!(dir.names(), ["game-11.log", "game-2-11.log"]);
 }
 
@@ -213,7 +201,7 @@ fn a_stem_with_dots_matches_whole() {
     dir.file("My.Game-10.log", 30);
     dir.file("My.Game-11.log", 20);
     dir.file("My-12.log", 10);
-    prune(&dir.0, 1, logs_of("My.Game"));
+    prune(&dir.0, 1, |name, meta| is_log_of("My.Game", name, meta));
     assert_eq!(dir.names(), ["My-12.log", "My.Game-11.log"]);
 }
 

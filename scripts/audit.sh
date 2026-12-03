@@ -36,6 +36,8 @@ unix/unix/src/metal/upscale.rs'
 
 INLINE_ALWAYS_SITES='unix/shared/src/crumb.rs'
 
+USED_SITES='windows/d3d9/src/platform/win32/thread_exit.rs'
+
 # The end-to-end tests that share one process. A thread one of them spawns
 # goes through the harness's `in_flight::spawn_scoped`, which names it after
 # the test, so a panic on it and the device it creates attribute to the test
@@ -579,6 +581,8 @@ case "${1:-}" in
         'SipHash hasher: content hashing uses xxhash_rust::xxh3::Xxh3' "$file"
     confined 'inline\(always\)' 'Inline attributes' \
         '#[inline(always)] outside the one measured site' "$INLINE_ALWAYS_SITES" "$file"
+    confined '#\[used\]' 'A #[used] static lives in the Win32 arm' \
+        '#[used] outside the Win32 TLS callback' "$USED_SITES" "$file"
     confined '^[ \t]*static .*: *OnceLock' 'LazyLock over OnceLock' \
         'OnceLock static outside the runtime-argument sites' "$ONCELOCK_SITES" "$file"
     confined '#\[allow\(' 'Warning suppressions' \
@@ -703,6 +707,8 @@ banned 'DefaultHasher|RandomState' 'FxHash for maps, xxh3 for content' \
 
 confined 'inline\(always\)' 'Inline attributes' \
     '#[inline(always)] outside the one measured site' "$INLINE_ALWAYS_SITES" "$@"
+confined '#\[used\]' 'A #[used] static lives in the Win32 arm' \
+    '#[used] outside the Win32 TLS callback' "$USED_SITES" "$@"
 confined '^[ \t]*static .*: *OnceLock' 'LazyLock over OnceLock' \
     'OnceLock static outside the runtime-argument sites' "$ONCELOCK_SITES" "$@"
 confined '#\[allow\(' 'Warning suppressions' \

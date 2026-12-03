@@ -39,14 +39,15 @@ under `cfg(windows)`: tests that drive user32 windows and messages
 (`WM_SIZE`, `WM_SETCURSOR`, the window procedure the layer subclasses), GDI
 through `GetDC`, a fullscreen display mode, Direct3D 11, the PE exports and
 loader, the panic hook only the PE build installs, or a behaviour of Wine's
-Mac driver such as the metal view it keeps for a window's next device. A file there carries the name of the portable
-file whose subject it shares and uses that file's helpers; a file with no
-portable sibling covers a subject only Win32 has. The tests that check what
-only the native `libd3d9.dylib` does sit under `tests/e2e/native/`, which
-`main.rs` declares once under `cfg(target_os = "macos")`: the refusals of
-what a host owns or the native build leaves out, a back buffer that follows
-its `NSView`, the `NSCursor` the layer puts over its view, and the threads
-`AppKit` work runs on. They reach `AppKit` only through `mtld3d_tests::os`,
+Mac driver such as the metal view it keeps for a window's next device. A
+file there carries the name of the portable file whose subject it shares
+and uses that file's helpers; a file with no portable sibling covers a
+subject only Win32 has. The tests that check what only the native
+`libd3d9.dylib` does sit under `tests/e2e/native/`, which `main.rs` declares
+once under `cfg(target_os = "macos")`: the refusals of what a host owns or
+the native build leaves out, a back buffer that follows its `NSView`, the
+`NSCursor` the layer puts over its view, and the threads `AppKit` work runs
+on. They reach `AppKit` only through `mtld3d_tests::os`,
 and a test that counts its drawables or reads the process's current cursor
 runs its workload in a child process of its own. Every other file of the
 `e2e` binary holds on every platform, so it uses nothing of

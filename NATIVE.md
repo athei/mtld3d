@@ -73,12 +73,12 @@ The first call to either function sets up the process, once:
   the process stays out of App Nap and the display does not idle to sleep.
 - It installs no signal or crash handler. The process's signals stay the
   host's.
-- It installs no panic hook: a panic inside the library prints
-  `thread '<name>' (<id>) panicked at <file>:<line>:<column>:` and the
-  message to stderr, with `<unnamed>` for a thread the library did not
-  start, and then aborts the process with `SIGABRT`, writing nothing to the
-  log file; the library carries its own Rust standard library, so a panic
-  hook a Rust host installs does not run.
+- It installs no panic hook. A panic inside the library prints Rust's
+  default panic message (thread, source location, message) to stderr,
+  naming a thread the library did not start `<unnamed>`, then aborts the
+  process with `SIGABRT`. Nothing of it reaches the log file, and a Rust
+  host's own panic hook does not run, because the library carries its own
+  copy of the Rust standard library.
 
 ## A minimal sequence
 
@@ -163,7 +163,8 @@ thread. The cursor they change reaches the view at the main thread's next turn
 of its run loop.
 
 A device used from more than one thread needs `D3DCREATE_MULTITHREADED`, as
-on Windows.
+on Windows. Each device starts threads of its own in the host's process, for
+encoding, submission, presentation and shader compilation.
 
 ## Back buffer size
 
@@ -260,10 +261,9 @@ default. In a native host:
 - The log file is `<stem>-<pid>.log`, where `<stem>` is the host
   executable's file name up to its last dot: `My.Game` logs as
   `My-<pid>.log`.
-- The library keeps the ten newest of its logs and the ten newest of its GPU
-  traces in that directory, as the comment on `log.dir` says. A host that
-  writes logs of its own named `<stem>-<number>.log` there loses the oldest
-  of them to that count, so it gives the library a directory of its own.
+- A host whose own files in the log directory are named
+  `<stem>-<number>.log` has them counted in the library's log retention (the
+  comment on `log.dir`), so it gives the library a directory of its own.
 - Of the built-in game profiles only `csgo` can match, since the others need
   a Windows version resource: it matches an executable named `csgo.exe` whose
   `SteamAppId` environment variable is `4465480` or `730`.

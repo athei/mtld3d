@@ -2287,11 +2287,17 @@ test-unit-perf:
 NATIVE_D3D_ENV := env -u MTLD3D_PERF MTLD3D_NATIVE_D3D=1 CARGO_TARGET_DIR=target/native
 # Where cargo puts the static library. The build's stderr is kept beside it
 # for the native libraries rustc names in a note, which cargo repeats when it
-# replays the output of a build it did not need to redo.
+# replays the output of a build it did not need to redo; a file of rustc's own
+# (`--print native-static-libs=<file>`) would not be rewritten then, and could
+# be the list of another build. The note is read without colour, which the
+# build is told on its command line, since a command line wins over
+# `CARGO_TERM_COLOR` and `term.color`.
 NATIVE_D3D_OUT = $(CURDIR)/windows/target/native/$(UNIX_NATIVE_TARGET)/$(PROFILE)
 NATIVE_D3D_STDERR = $(NATIVE_D3D_OUT)/native-d3d.stderr
 # The macOS the dylib is built for, read from the cargo configuration that
-# gives it to rustc, so the link and the compile take the same floor.
+# gives it to rustc and handed to the compile and the link alike, so an
+# exported MACOSX_DEPLOYMENT_TARGET, which cargo's `[env]` would leave as it
+# is, changes neither.
 NATIVE_D3D_MACOS = $(shell sed -n 's/^MACOSX_DEPLOYMENT_TARGET = "\(.*\)"$$/\1/p' '$(CURDIR)/windows/.cargo/config.toml')
 # Relative for the production assert gate, whose loop splits a path with spaces.
 NATIVE_D3D_DYLIB_REL = windows/target/native/$(UNIX_NATIVE_TARGET)/$(PROFILE)/libd3d9.dylib
@@ -2339,22 +2345,34 @@ clippy-native-d3d:
 # of its own (objc2's `define_class!` names four statics per class), and
 # `ld` neither narrows rustc's exported-symbols list with a second one, which
 # it adds, nor takes `-unexported_symbol` or `-no_exported_symbols` beside
-# it. The link is the one rustc makes for a cdylib (`cc -dynamiclib
+# it. The link takes what rustc's link of a cdylib passes `cc` (`-dynamiclib
 # -nodefaultlibs -Wl,-dead_strip`, the deployment target, and the native
 # libraries rustc names for the static library, in its order, duplicates
 # kept, so `ld`'s warning about them is off) with NATIVE_D3D_EXPORTS as the
-# only exports; `-u` pulls each from the archive. The install name is
+# only exports; `-u` pulls each from the archive. It leaves out three things
+# rustc does. Its `symbols.o`, which references every `#[used]` static, is
+# not linked, so `ld` loads an archive member only for a symbol something
+# needs, and a `#[used]` static in a member nothing else needs is dropped:
+# `make audit` confines `#[used]` to the Win32 arm (docs/CONVENTIONS.md).
+# `ZERO_AR_DATE` is not set, and `SDKROOT` is not asked of `xcrun`: rustc
+# writes its archive members with a zero date, which the debug map's object
+# entries then carry, and `cc` finds the SDK itself. So one archive links to
+# one file, byte for byte, which is what lets the release job test the
+# file it packed (`bundle-native-d3d`). The install name is
 # `@rpath/libd3d9.dylib`, as `unix-arm64` gives the `.so` one, rather than
 # the path of the file in the build directory. Every native dylib comes from
-# here: the native leg's, the stage's and the bundle's.
+# here: the native leg's, the stage's and the bundle's. A build that passes
+# prints nothing; one that fails shows cargo's whole output.
 native-d3d:
-	[ -n '$(NATIVE_D3D_MACOS)' ] || { echo "native-d3d: windows/.cargo/config.toml sets no MACOSX_DEPLOYMENT_TARGET" >&2; exit 1; }
+	[ '$(words $(NATIVE_D3D_MACOS))' = 1 ] || { echo "native-d3d: windows/.cargo/config.toml must set MACOSX_DEPLOYMENT_TARGET = \"<version>\" on exactly one line; it gives '$(NATIVE_D3D_MACOS)'" >&2; exit 1; }
 	mkdir -p '$(NATIVE_D3D_OUT)'
-	cd windows && $(NATIVE_D3D_ENV) cargo +$(RUST_STABLE) rustc --profile $(PROFILE) -p d3d9 --target $(UNIX_NATIVE_TARGET) \
-		--crate-type staticlib -- --print native-static-libs 2> '$(NATIVE_D3D_STDERR)' ; \
-		status=$$? ; cat '$(NATIVE_D3D_STDERR)' >&2 ; exit $$status
-	libs=$$(sed -n 's/^note: native-static-libs: //p' '$(NATIVE_D3D_STDERR)') && [ -n "$$libs" ] || \
-		{ echo "native-d3d: cargo's output names no native libraries for the link" >&2; exit 1; } ; \
+	cd windows && $(NATIVE_D3D_ENV) MACOSX_DEPLOYMENT_TARGET='$(NATIVE_D3D_MACOS)' cargo +$(RUST_STABLE) rustc --color never \
+		--profile $(PROFILE) -p d3d9 --target $(UNIX_NATIVE_TARGET) --crate-type staticlib -- --print native-static-libs \
+		> '$(NATIVE_D3D_STDERR)' 2>&1 || { status=$$? ; cat '$(NATIVE_D3D_STDERR)' >&2 ; exit $$status ; }
+	libs=$$(sed -n 's/^note: native-static-libs: //p' '$(NATIVE_D3D_STDERR)' | sort -u) ; \
+	count=$$(printf '%s' "$$libs" | grep -c .) ; \
+	[ "$$count" = 1 ] || { cat '$(NATIVE_D3D_STDERR)' >&2 ; \
+		echo "native-d3d: the build's output above holds $$count different 'note: native-static-libs:' lines; the link needs exactly one" >&2 ; exit 1 ; } ; \
 	cc --target=$(UNIX_NATIVE_TARGET) -mmacosx-version-min=$(NATIVE_D3D_MACOS) -dynamiclib -nodefaultlibs -Wl,-dead_strip -Wl,-no_warn_duplicate_libraries \
 		-Wl,-install_name,@rpath/libd3d9.dylib $(foreach sym,$(NATIVE_D3D_EXPORTS),-Wl,-exported_symbol,$(sym) -Wl,-u,$(sym)) \
 		-o '$(NATIVE_D3D_DYLIB)' '$(NATIVE_D3D_OUT)/libd3d9.a' $$libs
@@ -2368,8 +2386,10 @@ native-d3d:
 # with the checks `bundle` runs, the production assert gate and the
 # build-identity stamp. `dsymutil` reads the file under its final name, as
 # `unix-arm64` does, and writes the `.dSYM` into the debug archive's
-# directory. `make test-e2e-native-d3d PROD=1` runs the suite against the
-# same file, which the release job does before it drafts the release.
+# directory. `make test-e2e-native-d3d PROD=1` links the file again from the
+# same static library, byte for byte the same (`native-d3d` says why), and
+# runs the suite against it, which the release job does before it drafts the
+# release and then compares the two files.
 NATIVE_D3D_BUNDLE_OUT   := $(CURDIR)/windows/target/mtld3d-native-d3d.tar.xz
 NATIVE_D3D_BUNDLE_STAGE := $(CURDIR)/windows/target/bundle-native-d3d
 NATIVE_D3D_DEBUG_OUT    := $(CURDIR)/windows/target/mtld3d-native-d3d-debug.tar.xz

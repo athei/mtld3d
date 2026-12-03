@@ -357,8 +357,10 @@ as the first one's `README.md`, describes. `dsymutil` writes the `.dSYM` of
 the second from the dylib in the first.
 
 It runs the production assert gate and the build-identity check `make bundle`
-runs. `make test-e2e-native-d3d PROD=1` afterwards runs the end-to-end suite
-against the same production dylib, cloned beside the test binary.
+runs. `make test-e2e-native-d3d PROD=1` afterwards links the production
+dylib again from the same static library, which gives the same bytes (the
+Makefile's `native-d3d` says why), and runs the end-to-end suite against it,
+cloned beside the test binary.
 
 CI's release job, on macos-26, builds the native pair and runs that native
 leg first, then builds the Wine bundle against the arm64 Wine, and drafts the

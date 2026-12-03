@@ -330,8 +330,8 @@ does less than the build Wine loads:
 - Two exported symbols, the factories, and one copy of the library per
   process.
 - The unix side's latency-critical activity is declared in the host process.
-- No crash handler and no panic hook are installed: signals and panics are
-  the host's.
+- No crash handler and no panic hook are installed: the process's signals
+  are the host's, and a panic in the library aborts the process.
 - `CreateDevice`, `Reset`, `CreateAdditionalSwapChain` and the device's last
   `Release` wait for the main thread when another thread calls them
   (`docs/ARCHITECTURE.md`).

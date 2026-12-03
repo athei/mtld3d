@@ -241,9 +241,7 @@ fn create(path: &PathBuf, backlog: &[u8], truncated: bool) -> Result<File, Strin
             .and_then(OsStr::to_str)
             .and_then(log_file_stem)
         {
-            prune(parent, KEEP - 1, |name, meta| {
-                meta.is_file() && log_file_stem(name) == Some(stem)
-            });
+            prune(parent, KEEP - 1, |name, meta| is_log_of(stem, name, meta));
         }
     }
     let mut file = OpenOptions::new()
@@ -371,9 +369,7 @@ pub fn next_trace_path() -> Option<PathBuf> {
         );
         return None;
     }
-    prune(&dir, KEEP - 1, |name, _| {
-        trace_file_stem(name) == Some(stem.as_str())
-    });
+    prune(&dir, KEEP - 1, |name, _| is_trace_of(&stem, name));
     Some(path)
 }
 
@@ -621,6 +617,18 @@ fn write_fd(fd: i32, bytes: &[u8]) {
         }
         rest = &rest[written.min(rest.len())..];
     }
+}
+
+/// Whether the directory entry `name` is a log the layer wrote for the executable `stem`.
+///
+/// A log is a file; a directory of that name is someone else's.
+fn is_log_of(stem: &str, name: &str, meta: &Metadata) -> bool {
+    meta.is_file() && log_file_stem(name) == Some(stem)
+}
+
+/// Whether the directory entry `name` is a GPU trace the layer wrote for the executable `stem`.
+fn is_trace_of(stem: &str, name: &str) -> bool {
+    trace_file_stem(name) == Some(stem)
 }
 
 /// Remove the oldest entries in `dir` that `owned` accepts beyond the newest `keep`.

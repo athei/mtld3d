@@ -192,24 +192,25 @@ In CI every end-to-end leg uploads all four kinds of file as its
 `e2e-logs-<leg>` artifact on every run, kept fourteen days; the directory
 holds the ten newest `.stderr`, `.layer-log` and `.process-log` files and
 the ten newest logs of each test binary, so a leg that restarted more than
-ten processes hands back the accounts of its last ten. They are the layer's side of a red leg,
-which the job log lacks: when one leg reads back black on test after test
-while its sibling legs are green, re-run the failed jobs first (`gh run rerun
-<run-id> --failed`, which lands on a fresh machine) and read the command
-buffer errors in the artifact's log, since a hosted runner's GPU can fail that
-way with no hang line in the job log and nothing else tells it from a
-regression. A hosted runner's paravirtual GPU has refused a texture or a
-view now and then while several threads create and release them, with its
-kernel logging `addObject: Object already exists` in the system log, so on a
-paravirtual device (one whose name contains `Paravirtual`, as macos-26's
-`Apple Paravirtual device` does) the layer asks again for up to a quarter of
-a second and logs each create it recovers that way. A `CreateBackbuffer`
-failure on CI is therefore read from two lines. The unix line names the
-request and the device; a sane request (the window's size, `BGRA8Unorm`, a
-sample count the device answered for) together with the layer's `still
-refused after` line for it is that runner fault outlasting the retries, so
-re-run the failed jobs and add the leg to the issue that tracks the fault. A
-line naming a zero dimension or a null handle is the layer's own bug.
+ten processes hands back the accounts of its last ten. They are the layer's
+side of a red leg, which the job log lacks: when one leg reads back black on
+test after test while its sibling legs are green, re-run the failed jobs
+first (`gh run rerun <run-id> --failed`, which lands on a fresh machine) and
+read the command buffer errors in the artifact's log, since a hosted runner's
+GPU can fail that way with no hang line in the job log and nothing else
+tells it from a regression. A hosted runner's paravirtual GPU has refused a
+texture or a view now and then while several threads create and release
+them, with its kernel logging `addObject: Object already exists` in the
+system log, so on a paravirtual device (one whose name contains
+`Paravirtual`, as macos-26's `Apple Paravirtual device` does) the layer asks
+again for up to a quarter of a second and logs each create it recovers that
+way. A `CreateBackbuffer` failure on CI is therefore read from two lines.
+The unix line names the request and the device; a sane request (the
+window's size, `BGRA8Unorm`, a sample count the device answered for)
+together with the layer's `still refused after` line for it is that runner
+fault outlasting the retries, so re-run the failed jobs and add the leg to
+the issue that tracks the fault. A line naming a zero dimension or a null
+handle is the layer's own bug.
 
 Two things are worth knowing when a test process looks wrong. Once a device
 has existed, `d3d9.dll` terminates the process from the
@@ -820,8 +821,9 @@ builds the bundles itself, after the tag exists, because every binary stamps
 `git describe` and one built before the tag names the previous release. The
 native archives come first, then the native end-to-end leg against the
 production `libd3d9.dylib` they hold (`make test-e2e-native-d3d PROD=1`, one
-test at a time as the e2e legs run), then the Wine bundle; a red leg drafts
-nothing. Main's run tested the `release` profile; this leg is the only test
+test at a time as the e2e legs run; it links the dylib again, byte for byte
+the same, and the job compares the two), then the Wine bundle; a red leg
+drafts nothing. Main's run tested the `release` profile; this leg is the only test
 of the file that ships.
 
 What is left is the notes and the publish. Group the points into sections rather
