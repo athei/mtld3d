@@ -25,16 +25,16 @@ use mtld3d_tests::{
     spawn_scoped,
 };
 use mtld3d_types::{
-    D3D_OK, D3DCREATE_HARDWARE_VERTEXPROCESSING, D3DCREATE_NOWINDOWCHANGES, D3DDISPLAYMODE,
-    D3DERR_DEVICENOTRESET, D3DERR_INVALIDCALL, D3DFMT_A8R8G8B8, D3DFMT_D24S8, D3DFMT_L8,
-    D3DFMT_R5G6B5, D3DFMT_X8R8G8B8, D3DGAMMARAMP, D3DPOOL_SCRATCH, D3DPRESENT_PARAMETERS,
-    D3DSWAPEFFECT_DISCARD, IDirect3D9Vtbl,
+    D3D_OK, D3DCLEAR_TARGET, D3DCREATE_HARDWARE_VERTEXPROCESSING, D3DCREATE_NOWINDOWCHANGES,
+    D3DDISPLAYMODE, D3DERR_DEVICENOTRESET, D3DERR_INVALIDCALL, D3DFMT_A8R8G8B8, D3DFMT_D24S8,
+    D3DFMT_L8, D3DFMT_R5G6B5, D3DFMT_X8R8G8B8, D3DGAMMARAMP, D3DPOOL_SCRATCH,
+    D3DPRESENT_PARAMETERS, D3DSWAPEFFECT_DISCARD, IDirect3D9Vtbl,
 };
 
 use crate::device::{
     DRAWABLE_LOG_FILTER, PRESENT_OCCLUDED, PRIVATE_LOG_FILTER, await_acquired_drawables,
     await_logged_lines, logged_lines, run_in_private_log_child, run_in_private_log_child_with,
-    running_as, served_modes_of, software_cursor_harness, windowed_params,
+    running_as, served_modes_of, windowed_params,
 };
 
 #[link(name = "kernel32")]
@@ -2025,6 +2025,78 @@ fn cursor_rejects_invalid_bitmaps_without_replacing_the_previous_cursor() {
         assert_eq!(h.show_cursor(true), 0);
         assert_eq!(h.thread_cursor(), previous);
     }
+}
+
+/// A device with the software cursor on.
+///
+/// The suite pins `color.hdr.enable=false`, under which the default `auto`
+/// resolves to the hardware cursor; this harness's interface forces the
+/// overlay, and no other harness in the process sees the key.
+fn software_cursor_harness() -> Harness {
+    Harness::with_config("cursor.software=true")
+}
+
+#[test]
+fn software_cursor_presents_with_the_sprite_shown() {
+    // The overlay path end to end inside the harness: a sprite upload, a
+    // main-thread window creation, a sprite render, and show/hide/show across
+    // device and swap-chain presents. Nothing may disturb the frame, and a cursor change
+    // (second bitmap) ships a second sprite.
+    /// One more distinct sprite than the unix side keeps.
+    const SPRITES: u32 = 65;
+    let h = software_cursor_harness();
+
+    let first = h.create_offscreen_plain_surface(32, 32, D3DFMT_A8R8G8B8, D3DPOOL_SCRATCH);
+    assert_eq!(h.set_cursor_properties_hr(2, 3, &first), D3D_OK);
+    assert_eq!(h.show_cursor(true), 0);
+    for _ in 0..20 {
+        assert_eq!(h.clear(D3DCLEAR_TARGET, 0xFF00_80FF, 1.0, 0), D3D_OK);
+        assert_eq!(h.present(), D3D_OK);
+    }
+    assert_eq!(
+        h.read_pixel(5, 5) & 0x00FF_FFFF,
+        0x0000_80FF,
+        "frame unaffected"
+    );
+
+    assert_eq!(h.show_cursor(false), 1);
+    assert_eq!(h.present(), D3D_OK);
+    let second = h.create_offscreen_plain_surface(64, 64, D3DFMT_A8R8G8B8, D3DPOOL_SCRATCH);
+    assert_eq!(h.set_cursor_properties_hr(0, 0, &second), D3D_OK);
+    assert_eq!(h.show_cursor(true), 0);
+    for _ in 0..20 {
+        assert_eq!(h.clear(D3DCLEAR_TARGET, 0xFF40_C020, 1.0, 0), D3D_OK);
+        assert_eq!(h.present_swapchain(), D3D_OK);
+    }
+    assert_eq!(
+        h.read_pixel(5, 5) & 0x00FF_FFFF,
+        0x0040_C020,
+        "frame unaffected"
+    );
+
+    // One more distinct sprite than the unix side keeps, then the first
+    // again: its hash-only request is refused and the pixels are sent anew.
+    let many = h.create_offscreen_plain_surface(32, 32, D3DFMT_A8R8G8B8, D3DPOOL_SCRATCH);
+    for fill in (0..SPRITES).map(|n| 0xFF00_0000_u32 | (n * 0x0004_0201)) {
+        many.lock_rect(0).write_u32_rect(32, 32, &[fill; 32 * 32]);
+        assert_eq!(h.set_cursor_properties_hr(0, 0, &many), D3D_OK);
+        assert_eq!(h.clear(D3DCLEAR_TARGET, 0xFF40_C020, 1.0, 0), D3D_OK);
+        assert_eq!(h.present(), D3D_OK);
+    }
+    many.lock_rect(0)
+        .write_u32_rect(32, 32, &[0xFF00_0000; 32 * 32]);
+    assert_eq!(
+        h.set_cursor_properties_hr(0, 0, &many),
+        D3D_OK,
+        "an evicted sprite is accepted again with its pixels"
+    );
+    assert_eq!(h.show_cursor(true), 1);
+    assert_eq!(h.present(), D3D_OK);
+    assert_eq!(
+        h.read_pixel(5, 5) & 0x00FF_FFFF,
+        0x0040_C020,
+        "frame unaffected"
+    );
 }
 
 #[test]

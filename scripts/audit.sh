@@ -340,13 +340,15 @@ tests_imports() {
 }
 
 # What a portable end-to-end test may not reach: `mtld3d_tests::os` in any
-# form (`::os::`, `os as x`, `os` in a `use mtld3d_tests::{...}` group), a bare
-# `os::` path an import brought in, the two extension traits and the
-# Win32-only window style, and the `win32` tree (`crate::win32`,
-# `super::win32`, `win32` in a `use crate::{...}` or `use super::{...}`
-# group). `std::os` and `core::os` are other modules and pass. Each line has
-# its string literals emptied and is cut at its first `//` first; a `use`
-# group is followed across lines to its `;`.
+# form (`::os::`, `os as x`, `os` in a `use mtld3d_tests::{...}` group), an
+# `os::` path under any other name the crate was renamed to (`t::os::` after
+# `use mtld3d_tests as t`), a bare `os::` path an import brought in, the two
+# extension traits and the Win32-only window style, and the `win32` tree
+# (`crate::win32`, `super::win32`, `win32` in a `use crate::{...}` or
+# `use super::{...}` group). `std::os` and `core::os` are other modules and
+# pass. Each line has its string literals and its one-line `/* */` comments
+# emptied and is cut at its first `//` first; a `use` group is followed
+# across lines to its `;`. A block comment spanning lines is read as code.
 tests_os_use() {
     awk '
         function word(name) {
@@ -355,17 +357,29 @@ tests_os_use() {
         function finding() {
             printf "%s:%d: %s\n", FILENAME, FNR, $0
         }
+        # Whether `s` names `os::` under a path other than `std` or `core`.
+        function renamed_os(s,   rest, name) {
+            rest = s
+            while (match(rest, /[A-Za-z_][A-Za-z0-9_]*::os::/)) {
+                name = substr(rest, RSTART, RLENGTH - 6)
+                if (name != "std" && name != "core") return 1
+                rest = substr(rest, RSTART + RLENGTH)
+            }
+            return 0
+        }
         FNR == 1 { group = "" }
         /^[ \t]*\/\// { next }
         {
             code = $0
             gsub(/"([^"\\]|\\.)*"/, "\"\"", code)
+            gsub(/\/\*([^*]|\*+[^*\/])*\*+\//, "", code)
             sub(/\/\/.*/, "", code)
             if (code ~ /(^|[^A-Za-z0-9_])use[ \t]+mtld3d_tests::\{/) group = "tests"
             else if (code ~ /(^|[^A-Za-z0-9_])use[ \t]+(crate|super)::\{/) group = "crate"
             hit = 0
             if (code ~ /mtld3d_tests::os([^A-Za-z0-9_]|$)/) hit = 1
             if (code ~ /(^|[^A-Za-z0-9_:])os::/) hit = 1
+            if (renamed_os(code)) hit = 1
             if (code ~ /(^|[^A-Za-z0-9_])(HarnessWin32|SurfaceDcGdi|OsWindowStyle)([^A-Za-z0-9_]|$)/) hit = 1
             if (code ~ /(crate|super)::win32([^A-Za-z0-9_]|$)/) hit = 1
             if (group == "tests" && code ~ word("os")) hit = 1

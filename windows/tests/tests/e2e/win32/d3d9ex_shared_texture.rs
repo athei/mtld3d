@@ -33,6 +33,8 @@ use crate::{
 };
 
 const BLACK: u32 = 0xFF00_0000;
+const WHITE: u32 = 0xFFFF_FFFF;
+const RED: u32 = 0xFFFF_0000;
 
 /// A slot holding a global handle that names no shared resource is an invalid call.
 ///
@@ -64,8 +66,6 @@ fn an_open_of_no_shared_resource_is_an_invalid_call() {
     );
 }
 
-const WHITE: u32 = 0xFFFF_FFFF;
-const RED: u32 = 0xFFFF_0000;
 /// Open the `SIZE`×`SIZE` shared texture `handle` names on `h`.
 fn open_shared(h: &Harness, usage: u32, format: u32, handle: *mut c_void) -> Texture<'_> {
     let (hr, texture) = try_open(h, (SIZE, SIZE), 1, usage, format, handle);

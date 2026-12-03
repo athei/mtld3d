@@ -333,8 +333,10 @@ pub struct DrawIndexedUpParams {
 
 /// Run `f` under the shared environment lock, with the suite-wide `MTLD3D_CONFIG` in force.
 ///
-/// For a call that lets the layer read its configuration outside
-/// `Direct3DCreate9`: d3d9's redirect of the main module's
+/// For every read of the variable outside an interface's creation: the
+/// suite-wide value [`config_var`] reads, the environment block a child spawn
+/// copies, and a call that lets the layer read its configuration outside
+/// `Direct3DCreate9`. On Win32, d3d9's redirect of the main module's
 /// `EnumDisplaySettings` resolves `display.maxResolutions` on its first
 /// enumeration and keeps it for the process, so that first enumeration must
 /// never see the entries a harness holds in the variable for its own
@@ -351,8 +353,7 @@ pub fn with_suite_environment<R>(f: impl FnOnce() -> R) -> R {
 /// the suite-wide one, never a merged window in flight on another thread.
 #[must_use]
 pub fn config_var() -> Option<String> {
-    let _shared = ENVIRONMENT.read().unwrap_or_else(PoisonError::into_inner);
-    std::env::var(CONFIG_VAR).ok()
+    with_suite_environment(|| std::env::var(CONFIG_VAR).ok())
 }
 
 /// Run a child process under the suite-wide `MTLD3D_CONFIG` plus `entries`.
@@ -399,10 +400,7 @@ pub fn run_child(
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    let child = {
-        let _shared = ENVIRONMENT.read().unwrap_or_else(PoisonError::into_inner);
-        command.spawn()?
-    };
+    let child = with_suite_environment(|| command.spawn())?;
     child.wait_with_output()
 }
 

@@ -1,6 +1,8 @@
-//! End-to-end test runner for mtld3d: run and account for the suite's test binaries under Wine.
+//! End-to-end test runner for mtld3d: run and account for the suite's test binaries.
 //!
-//! Each binary the Makefile hands in runs once, all of its tests on the
+//! The binaries are PE executables started through the Wine loader `--wine`
+//! names, or macOS executables of the native build started directly
+//! (`--native`). Each binary the Makefile hands in runs once, all of its tests on the
 //! number of threads `--jobs` names. Explicit selections are batched to fit
 //! Windows command lines; failures, crashes, hangs and missing results can
 //! cost further processes (see `attribute`). Every path and knob is an
@@ -30,7 +32,7 @@ use std::process::ExitCode;
 
 use crate::{
     attribute::{BinaryOutcome, Launcher as _},
-    binary::{WineLauncher, binary_name},
+    binary::{BinaryLauncher, binary_name},
     report::{BinaryReport, Tally},
     select::{selected, skipped, test_id},
 };
@@ -70,7 +72,7 @@ fn real_main() -> Result<ExitCode, String> {
             println!("SKIP {name}:: (not run after a failure)");
             continue;
         }
-        let mut launcher = WineLauncher::new(
+        let mut launcher = BinaryLauncher::new(
             config.loader.clone(),
             exe,
             config.log_dir.as_deref(),

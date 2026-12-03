@@ -281,6 +281,7 @@ version = "0.15.5"
 dependencies = [
  "bitflags 2.13.2",
  "libc",
+ "libloading",
  "mtld3d-core",
  "mtld3d-shared",
  "mtld3d-types",

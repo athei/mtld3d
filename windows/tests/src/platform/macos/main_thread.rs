@@ -29,12 +29,20 @@ pub fn is_main_thread() -> bool {
 /// Run `work` on the main thread and hand back its result, in place when the caller is there.
 ///
 /// The work runs in an autorelease pool of its own, so what it autoreleases
-/// drains when it returns. A panic in it is carried back and resumed on the
-/// calling thread, which names the test it belongs to.
+/// drains when it returns. It must not panic: once a harness has installed
+/// the failure hook (`failure_exit.rs`), a panic in `work` ends the process
+/// on the main thread, where the hook runs, with the report naming
+/// `<unnamed>` rather than the test. So `work` hands back what it found and
+/// the caller asserts on it. Only before any harness exists is a panic in
+/// `work` caught and resumed on the calling thread.
+///
+/// This is the test crate's own copy of the unix crate's synchronous door
+/// (`run_on_main_thread_sync` in `metal/macdrv.rs`): the harness must not link
+/// `mtld3d-unix`, so it cannot call that one.
 ///
 /// # Panics
 ///
-/// Panics with the panic of `work`.
+/// Panics with the panic of `work`, when no failure hook has ended the process first.
 pub fn run_on_main<F, R>(work: F) -> R
 where
     F: FnOnce() -> R + Send,

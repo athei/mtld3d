@@ -4,9 +4,12 @@
 //! pool opens the shared texture whose handle the slot holds. A create whose
 //! arguments D3D9 refuses without a handle answers the same with one. A slot
 //! holding null asks for a new shared texture, which is not available, and so
-//! are the shapes no shared texture has; a slot that names no shared resource
-//! is an invalid call. The tests that open a texture a Direct3D 11 device
-//! shared sit in `win32/d3d9ex_shared_texture.rs`.
+//! are the shapes no shared texture has; a slot holding a value that is no
+//! global handle is an invalid call. What a value of a global handle's shape
+//! that names no resource answers depends on the build: the PE build asks
+//! Wine's server, the native one opens no shared texture at all. Those tests,
+//! and the ones that open a texture a Direct3D 11 device shared, sit in
+//! `win32/d3d9ex_shared_texture.rs`.
 
 use core::ffi::c_void;
 

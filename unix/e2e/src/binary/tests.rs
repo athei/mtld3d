@@ -6,7 +6,7 @@ use std::{
 };
 
 use super::{
-    COMMAND_LINE_UNITS, FATAL_LINES, KEEP, LAYER_LOG_EXT, PROCESS_LOG_EXT, WineLauncher,
+    BinaryLauncher, COMMAND_LINE_UNITS, FATAL_LINES, KEEP, LAYER_LOG_EXT, PROCESS_LOG_EXT,
     argument_units, binary_name, fitting_prefix, keep_layer_log, keep_process, keep_stderr,
     layer_tail, stderr_tail, test_arguments,
 };
@@ -183,7 +183,7 @@ fn a_fatal_line_early_in_a_long_log_is_quoted_to_a_bound() {
 fn the_layers_log_of_a_dead_process_is_moved_out_of_the_layers_retention() {
     let dir = dir("layer");
     let exe = Path::new("/t/deps/e2e-1030f4ab05278ecb.exe");
-    let launcher = WineLauncher::new(
+    let launcher = BinaryLauncher::new(
         Loader::Wine(PathBuf::from("/usr/bin/true")),
         exe,
         Some(&dir),
@@ -241,7 +241,7 @@ fn a_clean_processes_layer_hang_stops_relaunch_and_keeps_both_accounts() {
         log_dir.display()
     );
     std::fs::write(&script, body).expect("script");
-    let mut launcher = WineLauncher::new(
+    let mut launcher = BinaryLauncher::new(
         Loader::Wine(PathBuf::from("/bin/sh")),
         &script,
         Some(&log_dir),
@@ -376,7 +376,7 @@ fn an_ignored_run_asks_libtest_for_the_ignored_tests_and_sizes_the_flag() {
 #[test]
 fn launcher_uses_the_same_absolute_executable_for_sizing_and_launch() {
     let relative = Path::new("tests/../suite.exe");
-    let launcher = WineLauncher::new(
+    let launcher = BinaryLauncher::new(
         Loader::Wine(PathBuf::from("/bin/false")),
         relative,
         None,
@@ -424,7 +424,7 @@ fn large_recovery_launches_bounded_processes_and_keeps_the_primary_failure() {
     std::fs::write(&script, body).unwrap();
     let mut names = vec!["primary".to_owned()];
     names.extend((0..570).map(|index| format!("test_{index:03}_{}", "x".repeat(60))));
-    let mut launcher = WineLauncher::new(
+    let mut launcher = BinaryLauncher::new(
         Loader::Wine(PathBuf::from("/bin/sh")),
         &script,
         Some(&log_dir),
@@ -482,7 +482,7 @@ fn complete_nonzero_exit_keeps_captured_output_without_retrying() {
 stderr:
 unterminated stderr' >&2\nexit 5\n";
         std::fs::write(&script, body).expect("script");
-        let mut launcher = WineLauncher::new(
+        let mut launcher = BinaryLauncher::new(
             Loader::Wine(PathBuf::from("/bin/sh")),
             &script,
             custom_dir.then_some(log_dir.as_path()),
@@ -543,7 +543,7 @@ fn clean_and_declared_exits_keep_no_abnormal_bundle() {
         };
         std::fs::write(&script, body).expect("script");
         let log_dir = root.join("logs");
-        let mut launcher = WineLauncher::new(
+        let mut launcher = BinaryLauncher::new(
             Loader::Wine(PathBuf::from("/bin/sh")),
             &script,
             Some(&log_dir),
@@ -580,7 +580,7 @@ fn completed_process_retention_error_preserves_the_verdict() {
     let script = root.join("completed-abcdef.sh");
     std::fs::write(&script, "mkdir -p \"logs/completed-$$.process-log\"\necho 'test a::one ... ok'\necho 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.1s'\nexit 5\n").expect("script");
     let log_dir = root.join("logs");
-    let mut launcher = WineLauncher::new(
+    let mut launcher = BinaryLauncher::new(
         Loader::Wine(PathBuf::from("/bin/sh")),
         &script,
         Some(&log_dir),

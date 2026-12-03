@@ -67,7 +67,7 @@ pub fn binary_name(exe: &Path) -> String {
 }
 
 /// Runs one test binary's processes, through the Wine loader or directly.
-pub struct WineLauncher {
+pub struct BinaryLauncher {
     loader: Loader,
     exe: PathBuf,
     /// Where a dead process's whole stderr goes, beside the layer's own logs.
@@ -81,7 +81,7 @@ pub struct WineLauncher {
     on_line: Box<dyn FnMut(&str)>,
 }
 
-impl WineLauncher {
+impl BinaryLauncher {
     /// A launcher for `exe`, started through `loader`, keeping dead processes' stderr in `log_dir`.
     ///
     /// `log_dir` is where the layer writes its own per-process logs, so the
@@ -134,7 +134,7 @@ impl WineLauncher {
     }
 }
 
-impl Launcher for WineLauncher {
+impl Launcher for BinaryLauncher {
     fn batch_len(&self, names: &[String], threads: u32) -> Result<usize, String> {
         fitting_prefix(&self.exe, names, threads, self.ignored)
     }
@@ -222,7 +222,7 @@ impl Launcher for WineLauncher {
     }
 }
 
-impl WineLauncher {
+impl BinaryLauncher {
     /// Run the one test `name`, ending its process once `done` has what the caller wanted.
     ///
     /// `done` is asked, while the process runs, with the path of the log

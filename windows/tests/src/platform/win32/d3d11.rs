@@ -24,7 +24,6 @@ use mtld3d_types::{
 };
 
 use super::{library_export, load_library, module_loaded};
-use crate::vtbl::vtbl_entry;
 
 /// How long [`D3d11Device::clear`] waits for its event query before it fails the test.
 const GPU_WAIT_LIMIT: Duration = Duration::from_secs(10);
@@ -401,4 +400,18 @@ unsafe fn release(object: *mut c_void) {
     };
     // SAFETY: per contract the caller holds the reference this gives back.
     unsafe { release(object) };
+}
+
+/// Entry `slot` of the vtable of the COM object at `p`, for an interface with no vtable struct.
+///
+/// # Safety
+/// `p` must be a live COM object whose vtable has more than `slot` entries.
+unsafe fn vtbl_entry(p: *mut c_void, slot: usize) -> *const c_void {
+    // SAFETY: per contract, the first pointer-sized field of `p` is the vtable
+    // pointer.
+    let vtbl_ptr = unsafe { *p.cast::<*const *const c_void>() };
+    // SAFETY: per contract, the vtable holds more than `slot` entries.
+    let entry = unsafe { vtbl_ptr.add(slot) };
+    // SAFETY: `entry` is inside the vtable, as above.
+    unsafe { entry.read() }
 }

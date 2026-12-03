@@ -27,6 +27,7 @@ mtld3d-types = { workspace = true }
 # entry, test windows and main-thread hop, and the library it opens.
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = { workspace = true }
+libloading = { workspace = true }
 objc2 = { workspace = true }
 objc2-app-kit = { workspace = true }
 objc2-core-foundation = { workspace = true }

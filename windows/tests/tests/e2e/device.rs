@@ -12,24 +12,24 @@ use mtld3d_tests::{
     current_test_path, run_child, spawn_scoped,
 };
 use mtld3d_types::{
-    D3D_OK, D3DCLEAR_TARGET, D3DDISPLAYMODE, D3DERR_DEVICENOTRESET, D3DERR_INVALIDCALL,
-    D3DERR_NOTAVAILABLE, D3DERR_NOTFOUND, D3DFILL_SOLID, D3DFMT_A2R10G10B10, D3DFMT_A8B8G8R8,
-    D3DFMT_A8R8G8B8, D3DFMT_A16B16G16R16, D3DFMT_A16B16G16R16F, D3DFMT_A32B32G32R32F, D3DFMT_ATI1,
-    D3DFMT_D24S8, D3DFMT_DF16, D3DFMT_DF24, D3DFMT_DXT1, D3DFMT_G16R16, D3DFMT_G16R16F,
-    D3DFMT_G32R32F, D3DFMT_INDEX16, D3DFMT_L8, D3DFMT_NV12, D3DFMT_R5G6B5, D3DFMT_R8G8B8,
-    D3DFMT_R16F, D3DFMT_R32F, D3DFMT_UYVY, D3DFMT_X8B8G8R8, D3DFMT_X8R8G8B8, D3DFMT_YUY2,
-    D3DFMT_YV12, D3DFVF_DIFFUSE, D3DFVF_TEX1, D3DFVF_XYZ, D3DLOCK_READONLY,
-    D3DMULTISAMPLE_2_SAMPLES, D3DMULTISAMPLE_4_SAMPLES, D3DMULTISAMPLE_8_SAMPLES, D3DOK_NOAUTOGEN,
-    D3DPOOL_DEFAULT, D3DPOOL_MANAGED, D3DPOOL_SCRATCH, D3DPOOL_SYSTEMMEM, D3DPRESENT_INTERVAL_FOUR,
-    D3DPRESENT_INTERVAL_IMMEDIATE, D3DPRESENT_INTERVAL_ONE, D3DPRESENT_INTERVAL_THREE,
-    D3DPRESENT_INTERVAL_TWO, D3DPRESENT_PARAMETERS, D3DPT_TRIANGLELIST, D3DRS_COLORWRITEENABLE,
-    D3DRS_FILLMODE, D3DRS_LIGHTING, D3DRTYPE_CUBETEXTURE, D3DRTYPE_SURFACE, D3DRTYPE_TEXTURE,
-    D3DRTYPE_VOLUME, D3DRTYPE_VOLUMETEXTURE, D3DSAMP_ADDRESSU, D3DSBT_ALL, D3DSWAPEFFECT_DISCARD,
-    D3DTADDRESS_CLAMP, D3DTADDRESS_WRAP, D3DTOP_MODULATE, D3DTOP_SELECTARG1, D3DTS_WORLD,
-    D3DTSS_COLOROP, D3DUSAGE_AUTOGENMIPMAP, D3DUSAGE_DEPTHSTENCIL, D3DUSAGE_DYNAMIC,
-    D3DUSAGE_QUERY_FILTER, D3DUSAGE_QUERY_POSTPIXELSHADER_BLENDING, D3DUSAGE_QUERY_SRGBREAD,
-    D3DUSAGE_QUERY_SRGBWRITE, D3DUSAGE_QUERY_VERTEXTEXTURE, D3DUSAGE_QUERY_WRAPANDMIP,
-    D3DUSAGE_RENDERTARGET, D3DVIEWPORT9, DevCaps, TextureCaps,
+    D3D_OK, D3DDISPLAYMODE, D3DERR_DEVICENOTRESET, D3DERR_INVALIDCALL, D3DERR_NOTAVAILABLE,
+    D3DERR_NOTFOUND, D3DFILL_SOLID, D3DFMT_A2R10G10B10, D3DFMT_A8B8G8R8, D3DFMT_A8R8G8B8,
+    D3DFMT_A16B16G16R16, D3DFMT_A16B16G16R16F, D3DFMT_A32B32G32R32F, D3DFMT_ATI1, D3DFMT_D24S8,
+    D3DFMT_DF16, D3DFMT_DF24, D3DFMT_DXT1, D3DFMT_G16R16, D3DFMT_G16R16F, D3DFMT_G32R32F,
+    D3DFMT_INDEX16, D3DFMT_L8, D3DFMT_NV12, D3DFMT_R5G6B5, D3DFMT_R8G8B8, D3DFMT_R16F, D3DFMT_R32F,
+    D3DFMT_UYVY, D3DFMT_X8B8G8R8, D3DFMT_X8R8G8B8, D3DFMT_YUY2, D3DFMT_YV12, D3DFVF_DIFFUSE,
+    D3DFVF_TEX1, D3DFVF_XYZ, D3DLOCK_READONLY, D3DMULTISAMPLE_2_SAMPLES, D3DMULTISAMPLE_4_SAMPLES,
+    D3DMULTISAMPLE_8_SAMPLES, D3DOK_NOAUTOGEN, D3DPOOL_DEFAULT, D3DPOOL_MANAGED, D3DPOOL_SCRATCH,
+    D3DPOOL_SYSTEMMEM, D3DPRESENT_INTERVAL_FOUR, D3DPRESENT_INTERVAL_IMMEDIATE,
+    D3DPRESENT_INTERVAL_ONE, D3DPRESENT_INTERVAL_THREE, D3DPRESENT_INTERVAL_TWO,
+    D3DPRESENT_PARAMETERS, D3DPT_TRIANGLELIST, D3DRS_COLORWRITEENABLE, D3DRS_FILLMODE,
+    D3DRS_LIGHTING, D3DRTYPE_CUBETEXTURE, D3DRTYPE_SURFACE, D3DRTYPE_TEXTURE, D3DRTYPE_VOLUME,
+    D3DRTYPE_VOLUMETEXTURE, D3DSAMP_ADDRESSU, D3DSBT_ALL, D3DSWAPEFFECT_DISCARD, D3DTADDRESS_CLAMP,
+    D3DTADDRESS_WRAP, D3DTOP_MODULATE, D3DTOP_SELECTARG1, D3DTS_WORLD, D3DTSS_COLOROP,
+    D3DUSAGE_AUTOGENMIPMAP, D3DUSAGE_DEPTHSTENCIL, D3DUSAGE_DYNAMIC, D3DUSAGE_QUERY_FILTER,
+    D3DUSAGE_QUERY_POSTPIXELSHADER_BLENDING, D3DUSAGE_QUERY_SRGBREAD, D3DUSAGE_QUERY_SRGBWRITE,
+    D3DUSAGE_QUERY_VERTEXTEXTURE, D3DUSAGE_QUERY_WRAPANDMIP, D3DUSAGE_RENDERTARGET, D3DVIEWPORT9,
+    DevCaps, TextureCaps,
 };
 
 #[test]
@@ -2514,15 +2514,6 @@ fn set_cursor_properties_rejects_oversize() {
     );
 }
 
-/// A device with the software cursor on.
-///
-/// The suite pins `color.hdr.enable=false`, under which the default `auto`
-/// resolves to the hardware cursor; this harness's interface forces the
-/// overlay, and no other harness in the process sees the key.
-pub fn software_cursor_harness() -> Harness {
-    Harness::with_config("cursor.software=true")
-}
-
 #[test]
 fn each_direct3d9_resolves_its_own_configuration() {
     // Configuration belongs to the interface: a second `Direct3DCreate9` in
@@ -2620,69 +2611,6 @@ fn a_device_keeps_the_configuration_of_the_interface_that_created_it() {
     assert!(
         reported > 64 * MIB && reported <= 256 * MIB,
         "the second device reports its own interface's 256 MiB budget, got {reported}"
-    );
-}
-
-#[test]
-fn software_cursor_presents_with_the_sprite_shown() {
-    // The overlay path end to end inside the harness: a sprite upload, a
-    // main-thread window creation, a sprite render, and show/hide/show across
-    // device and swap-chain presents. Nothing may disturb the frame, and a cursor change
-    // (second bitmap) ships a second sprite.
-    /// One more distinct sprite than the unix side keeps.
-    const SPRITES: u32 = 65;
-    let h = software_cursor_harness();
-
-    let first = h.create_offscreen_plain_surface(32, 32, D3DFMT_A8R8G8B8, D3DPOOL_SCRATCH);
-    assert_eq!(h.set_cursor_properties_hr(2, 3, &first), D3D_OK);
-    assert_eq!(h.show_cursor(true), 0);
-    for _ in 0..20 {
-        assert_eq!(h.clear(D3DCLEAR_TARGET, 0xFF00_80FF, 1.0, 0), D3D_OK);
-        assert_eq!(h.present(), D3D_OK);
-    }
-    assert_eq!(
-        h.read_pixel(5, 5) & 0x00FF_FFFF,
-        0x0000_80FF,
-        "frame unaffected"
-    );
-
-    assert_eq!(h.show_cursor(false), 1);
-    assert_eq!(h.present(), D3D_OK);
-    let second = h.create_offscreen_plain_surface(64, 64, D3DFMT_A8R8G8B8, D3DPOOL_SCRATCH);
-    assert_eq!(h.set_cursor_properties_hr(0, 0, &second), D3D_OK);
-    assert_eq!(h.show_cursor(true), 0);
-    for _ in 0..20 {
-        assert_eq!(h.clear(D3DCLEAR_TARGET, 0xFF40_C020, 1.0, 0), D3D_OK);
-        assert_eq!(h.present_swapchain(), D3D_OK);
-    }
-    assert_eq!(
-        h.read_pixel(5, 5) & 0x00FF_FFFF,
-        0x0040_C020,
-        "frame unaffected"
-    );
-
-    // One more distinct sprite than the unix side keeps, then the first
-    // again: its hash-only request is refused and the pixels are sent anew.
-    let many = h.create_offscreen_plain_surface(32, 32, D3DFMT_A8R8G8B8, D3DPOOL_SCRATCH);
-    for fill in (0..SPRITES).map(|n| 0xFF00_0000_u32 | (n * 0x0004_0201)) {
-        many.lock_rect(0).write_u32_rect(32, 32, &[fill; 32 * 32]);
-        assert_eq!(h.set_cursor_properties_hr(0, 0, &many), D3D_OK);
-        assert_eq!(h.clear(D3DCLEAR_TARGET, 0xFF40_C020, 1.0, 0), D3D_OK);
-        assert_eq!(h.present(), D3D_OK);
-    }
-    many.lock_rect(0)
-        .write_u32_rect(32, 32, &[0xFF00_0000; 32 * 32]);
-    assert_eq!(
-        h.set_cursor_properties_hr(0, 0, &many),
-        D3D_OK,
-        "an evicted sprite is accepted again with its pixels"
-    );
-    assert_eq!(h.show_cursor(true), 1);
-    assert_eq!(h.present(), D3D_OK);
-    assert_eq!(
-        h.read_pixel(5, 5) & 0x00FF_FFFF,
-        0x0040_C020,
-        "frame unaffected"
     );
 }
 

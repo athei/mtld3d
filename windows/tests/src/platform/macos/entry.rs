@@ -4,17 +4,19 @@
 //! the process starts in [`mtld3d_tests_entry`] rather than in the C `main`
 //! rustc generates. `AppKit` and the main dispatch queue belong to the main
 //! thread, and the library hops there synchronously from the threads that
-//! call it, so the main thread has to keep running its run loop while the
-//! tests block. The entry therefore makes `NSApplication` on the main thread,
-//! starts rustc's `main` (std's runtime, then libtest, unchanged) on a thread
-//! of its own, and runs the main thread's run loop for the rest of the
-//! process. That thread ends the process with the status `main` returned.
+//! call it, so the main thread has to keep serving while the tests block.
+//! The entry therefore makes `NSApplication` on the main thread, starts
+//! rustc's `main` (std's runtime, then libtest, unchanged) on a thread of its
+//! own, and runs the application's event loop, `NSApplication::run`, for the
+//! rest of the process, as a host of the library does. That loop dequeues
+//! the window server's events, which reach the tracking areas and cursor
+//! rects the layer sets, and drains the main queue. The libtest thread ends
+//! the process with the status `main` returned.
 
 use core::ffi::{c_char, c_int};
 
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
-use objc2_core_foundation::CFRunLoop;
 
 /// The stack of the thread that runs libtest's `main`, as large as the main thread's would be.
 const MAIN_STACK_BYTES: usize = 8 << 20;
@@ -27,15 +29,20 @@ unsafe extern "C" {
 /// The process entry point the test executables link with: `AppKit` here, libtest on a thread.
 ///
 /// The application takes the accessory policy, so a test process puts no
-/// icon in the Dock and takes no menu bar. Never returns: the libtest thread
-/// ends the process.
+/// icon in the Dock and takes no menu bar. Never returns: the libtest
+/// thread ends the process.
+///
+/// # Safety
+///
+/// Called once, by the loader, on the main thread, with the argument count
+/// and vector the process started with, which live for the whole process.
 ///
 /// # Panics
 ///
 /// Panics when the entry does not run on the main thread, or the libtest
 /// thread cannot be started.
 #[unsafe(no_mangle)]
-pub extern "C" fn mtld3d_tests_entry(count: c_int, arguments: *const *const c_char) -> c_int {
+pub unsafe extern "C" fn mtld3d_tests_entry(count: c_int, arguments: *const *const c_char) -> ! {
     let mtm = MainThreadMarker::new().expect("the process entry runs on the main thread");
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
@@ -52,10 +59,10 @@ pub extern "C" fn mtld3d_tests_entry(count: c_int, arguments: *const *const c_ch
             std::process::exit(code)
         })
         .expect("the libtest thread can be started");
+    app.finishLaunching();
     loop {
-        // Returns only when the run loop has nothing left to wait on, which
-        // the main queue's port never lets happen; looping keeps the main
-        // thread serving whatever is added later.
-        CFRunLoop::run();
+        // Returns only when something sends the application `stop:`, which
+        // nothing here does; looping keeps the main thread serving anyway.
+        app.run();
     }
 }

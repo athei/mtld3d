@@ -60,7 +60,7 @@ use super::{
 };
 use crate::{
     attribute::{self, BinaryOutcome, Launcher as _, Report, TestResult, Verdict},
-    binary::{WineLauncher, binary_name, stderr_tail},
+    binary::{BinaryLauncher, binary_name, stderr_tail},
     run::{ExitKind, Loader},
     select::{selected, test_id},
 };
@@ -750,8 +750,8 @@ fn leg_launcher(
     log_dir: Option<&Path>,
     timeout: Duration,
     log_filter: &str,
-) -> Result<WineLauncher, String> {
-    let launcher = WineLauncher::new(
+) -> Result<BinaryLauncher, String> {
+    let launcher = BinaryLauncher::new(
         Loader::Wine(spec.wine.clone()),
         exe,
         log_dir,

@@ -17,6 +17,7 @@ mtld3d-types = { path = "types" }
 mtld3d-unix = { path = "../unix/unix" }
 bitflags = "2"
 libc = "0.2"
+libloading = "0.9"
 log = "0.4"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = [

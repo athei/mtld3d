@@ -33,7 +33,7 @@ mod vtbl;
 pub use harness::{
     DrawIndexedUpParams, Factory, Harness, HarnessConfig, UNWRITTEN, assert_child_passed_one_test,
     assert_child_started_one_test, config_value, config_var, extended::SharedHandle,
-    render_scale_is_identity, run_child, with_suite_environment,
+    render_scale_is_identity, run_child,
 };
 pub use in_flight::{current_test_path, spawn_scoped};
 pub use pixel::{Rgba8, assert_pixel_approx, assert_pixel_eq};
@@ -52,4 +52,4 @@ pub use vertex::{
     LitVertex, PosColorVertex, PosVertex, RhwVertex, SpecularVertex, TexturedVertex, Vertex,
     VolumeVertex,
 };
-pub use vtbl::{deref_vtbl, vtbl_entry};
+pub use vtbl::deref_vtbl;
