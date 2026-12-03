@@ -54,9 +54,9 @@ HRESULT Direct3DCreate9Ex(UINT SDKVersion, IDirect3D9Ex **ppD3D);
 - `Direct3DCreate9Ex` returns `D3DERR_INVALIDCALL` for a null `ppD3D`.
 
 Its other four exported symbols belong to its cursor class, the `NSCursor`
-subclass `Mtld3dViewCursor`: `___CLASS_Mtld3dViewCursor`,
-`___IVAR_OFFSET_Mtld3dViewCursor`, `___DROP_FLAG_OFFSET_Mtld3dViewCursor` and
-`___REGISTER_CLASS_Mtld3dViewCursor`. The library registers that class with
+subclass `Mtld3dViewCursor`: `__CLASS_Mtld3dViewCursor`,
+`__IVAR_OFFSET_Mtld3dViewCursor`, `__DROP_FLAG_OFFSET_Mtld3dViewCursor` and
+`__REGISTER_CLASS_Mtld3dViewCursor`. The library registers that class with
 the Objective-C runtime under its fixed name when it first shows a cursor, and
 the registration panics, which aborts the process, when a class of that name
 already exists. So a process holds one copy of the library, and the host
@@ -304,8 +304,8 @@ Logging:
 | Window handles | An `NSView *` stands in for an `HWND`; another Objective-C object is refused | `D3DERR_INVALIDCALL` |
 | View resize | The back buffer follows the view's size at the next `Present`, without a `Reset` | `D3D_OK` |
 | `GetDC` | Refused, logged once | `D3DERR_INVALIDCALL` |
-| Shared textures | An extended device's `CreateTexture` that would open the texture `*pSharedHandle` names, with a value that fits in 32 bits and has bit 30 or 31 set, is refused, logged once | `D3DERR_NOTAVAILABLE` |
-| Shared textures | The same `CreateTexture` with any other value, logged once | `D3DERR_INVALIDCALL` |
+| Shared textures | An extended device's `CreateTexture` in `D3DPOOL_DEFAULT` with a non-null `pSharedHandle` creates no texture: once its arguments pass the checks of a create without a handle, it is refused, logged once, except as the next row says | `D3DERR_NOTAVAILABLE` |
+| Shared textures, the exception | That create of one level of `D3DFMT_A8R8G8B8` or `D3DFMT_X8R8G8B8` with usage 0 or `D3DUSAGE_RENDERTARGET`, where `*pSharedHandle` holds a non-null value that is wider than 32 bits or has bits 30 and 31 clear, logged once | `D3DERR_INVALIDCALL` |
 | Shown cursor | From the first `ShowCursor(TRUE)` after `SetCursorProperties` on, the cursor is an `NSCursor`, shown while the pointer is over the device's view and the view's window is the key window; elsewhere the host's cursor shows | `D3D_OK` from `SetCursorProperties` |
 | Hidden cursor | After that first show, `ShowCursor(FALSE)` shows a blank `NSCursor` over the view | the previous visibility, as on Windows |
 | Released device | After the device's last `Release`, the arrow replaces its cursor if that cursor was current | none |

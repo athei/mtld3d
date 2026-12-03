@@ -707,18 +707,18 @@ stage (`STAGE=<dir>`) and run the end-to-end and conformance suites, and
 every leg a pull request runs gates it. The scaled end-to-end and
 conformance legs run their suite at `render.scale = 0.75`, the evidence that
 the coordinates the tests assert on stay in the space D3D9 reports when the
-frame is rasterized smaller; a test that needs single-pixel
-resolution asks `render_scale_is_identity()` and pins its exact shape at the
-identity rather than failing that leg, and the conformance sites that cannot
-(a probe on a colour boundary) are classified under "The scaled leg" in
+frame is rasterized smaller; a test that needs single-pixel resolution asks
+`render_scale_is_identity()` and pins its exact shape at the identity rather
+than failing that leg, and the conformance sites that cannot (a probe on a
+colour boundary) are classified under "The scaled leg" in
 `unix/conformance/CONFORMANCE.md`. A conformance subtest that dies now and
 then is caught by dispatching with `conformance_repeat=<n>`, which runs it
 that many times on every conformance job and uploads each run's raw output,
-ending in how the process ended, with the layer's debug log beside it.
-Every conformance job's raw artifact, repeat or not, also carries the system
-log of the job's span, which is where AppKit reports an exception it
-swallowed, if it logs it there unredacted. Run `make conformance` locally
-when your change touches the render or shader-emission path.
+ending in how the process ended, with the layer's debug log beside it. Every
+conformance job's raw artifact, repeat or not, also carries the system log of
+the job's span, which is where AppKit reports an exception it swallowed, if
+it logs it there unredacted. Run `make conformance` locally when your change
+touches the render or shader-emission path.
 `.github/workflows/probe-metal.yml`, dispatched by hand, reports what an
 image exposes to Metal and whether the pinned Wine boots a prefix there; run
 it on an image before moving the legs to it.
