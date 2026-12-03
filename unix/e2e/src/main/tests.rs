@@ -1,6 +1,6 @@
 //! Unit tests for the runner's handling of known failures across binaries.
 
-use super::{KnownRound, check_known_listed, known_round};
+use super::{KnownRound, MainEnd, check_known_listed, known_round};
 use crate::known::KnownFailures;
 
 fn strings(items: &[&str]) -> Vec<String> {
@@ -33,7 +33,7 @@ fn the_stale_check_reads_every_binarys_whole_list() {
 fn the_selected_known_failures_run_apart() {
     let names = strings(&["panic_report::a", "device::b"]);
     assert_eq!(
-        known_round(names.clone(), "e2e", &[], &[], false, false),
+        known_round(names.clone(), "e2e", &[], &[], false, &MainEnd::Ran),
         KnownRound::Run(names)
     );
 }
@@ -41,27 +41,23 @@ fn the_selected_known_failures_run_apart() {
 #[test]
 fn the_filter_and_the_skip_apply_to_known_failures() {
     let names = || strings(&["panic_report::a", "device::b"]);
+    let filter = strings(&["device::"]);
     assert_eq!(
-        known_round(names(), "e2e", &strings(&["device::"]), &[], false, false),
+        known_round(names(), "e2e", &filter, &[], false, &MainEnd::Ran),
         KnownRound::Run(strings(&["device::b"]))
     );
+    let skip = strings(&["e2e::panic_report"]);
     assert_eq!(
-        known_round(
-            names(),
-            "e2e",
-            &[],
-            &strings(&["e2e::panic_report"]),
-            false,
-            false
-        ),
+        known_round(names(), "e2e", &[], &skip, false, &MainEnd::Ran),
         KnownRound::Run(strings(&["device::b"]))
     );
+    let other = strings(&["smoke::"]);
     assert_eq!(
-        known_round(names(), "e2e", &strings(&["smoke::"]), &[], false, false),
+        known_round(names(), "e2e", &other, &[], false, &MainEnd::Ran),
         KnownRound::Nothing
     );
     assert_eq!(
-        known_round(Vec::new(), "e2e", &[], &[], false, false),
+        known_round(Vec::new(), "e2e", &[], &[], false, &MainEnd::Ran),
         KnownRound::Nothing
     );
 }
@@ -69,23 +65,33 @@ fn the_filter_and_the_skip_apply_to_known_failures() {
 #[test]
 fn an_ignored_run_selects_no_known_failure() {
     let names = strings(&["panic_report::a"]);
+    for end in [MainEnd::Ran, MainEnd::FailFast, MainEnd::GpuHang] {
+        assert_eq!(
+            known_round(names.clone(), "e2e", &[], &[], true, &end),
+            KnownRound::Nothing
+        );
+    }
+}
+
+#[test]
+fn a_fail_fast_stop_counts_the_selected_known_failures_as_not_run() {
+    // The total still equals the selection: the main run's rest is not run,
+    // and so are the known failures the selection holds.
+    let names = strings(&["panic_report::a", "device::b"]);
+    let filter = strings(&["device::"]);
     assert_eq!(
-        known_round(names.clone(), "e2e", &[], &[], true, false),
-        KnownRound::Nothing
-    );
-    assert_eq!(
-        known_round(names, "e2e", &[], &[], true, true),
-        KnownRound::Nothing
+        known_round(names, "e2e", &filter, &[], false, &MainEnd::FailFast),
+        KnownRound::NotRun(strings(&["device::b"]))
     );
 }
 
 #[test]
-fn a_stopped_main_run_counts_the_selected_known_failures_as_not_run() {
-    // A failure under fail-fast or a GPU hang stops the leg; the known
-    // failures the selection holds are still counted, as not run.
+fn a_gpu_hang_counts_no_known_failure() {
+    // A hung leg has no verdict and its total is no selection count: the
+    // main run's rest is not counted, and the known failures are not either.
     let names = strings(&["panic_report::a", "device::b"]);
     assert_eq!(
-        known_round(names, "e2e", &strings(&["device::"]), &[], false, true),
-        KnownRound::NotRun(strings(&["device::b"]))
+        known_round(names, "e2e", &[], &[], false, &MainEnd::GpuHang),
+        KnownRound::Nothing
     );
 }

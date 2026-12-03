@@ -133,7 +133,11 @@ pipe. The note is `libtest counted <n> results and the runner read <m>; no
 outcome for: <names>`, the named tests run again in a fresh process, and the
 summary's total therefore never falls short of the set the run was asked for.
 A second process that reports none of them again fails them rather than
-looping.
+looping. After a fail-fast stop the stopped binary's tests left, its known
+failures among them, are counted as not run, so the total covers that
+binary's selection; each binary after it is one `SKIP <binary>::` line,
+uncounted. After a GPU hang the leg has no verdict (exit code 3, below), and
+its total counts only what ran before the hang.
 
 A process that ends with tests unaccounted for leaves its whole stderr in the
 same directory as `<binary>-<pid>.stderr`, and every line the runner prints

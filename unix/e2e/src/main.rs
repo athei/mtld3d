@@ -106,7 +106,7 @@ fn real_main() -> Result<ExitCode, String> {
                 .collect();
             Some(names)
         };
-        let mut stopped = false;
+        let mut end = MainEnd::Ran;
         if selection.as_ref().is_none_or(|names| !names.is_empty()) {
             let run = attribute::run_binary(
                 &mut launcher,
@@ -121,10 +121,10 @@ fn real_main() -> Result<ExitCode, String> {
             tally.processes += run.processes;
             if run.outcome == BinaryOutcome::GpuHang {
                 gpu_hang_at = Some(name.clone());
-                stopped = true;
+                end = MainEnd::GpuHang;
             } else if run.failed && config.fail_fast {
                 stopped_at = Some(name.clone());
-                stopped = true;
+                end = MainEnd::FailFast;
             }
         }
         let Some(known) = known.as_ref() else {
@@ -141,7 +141,7 @@ fn real_main() -> Result<ExitCode, String> {
             &config.filter,
             &config.skip,
             config.ignored,
-            stopped,
+            &end,
         ) {
             KnownRound::Nothing => {}
             KnownRound::NotRun(names) => {
@@ -199,8 +199,18 @@ enum KnownRound {
     Nothing,
     /// The selected ones run apart, each expected to fail.
     Run(Vec<String>),
-    /// The main run stopped the leg, so the selected ones are counted as not run.
+    /// A failure under fail-fast stopped the leg, so the selected ones are counted as not run.
     NotRun(Vec<String>),
+}
+
+/// How a binary's main run ended, for its known failures.
+enum MainEnd {
+    /// It ran to its end, or failed without stopping the leg.
+    Ran,
+    /// A failure under fail-fast stopped the leg.
+    FailFast,
+    /// The driver reported a GPU hang: the leg stops with no verdict.
+    GpuHang,
 }
 
 /// Fail unless every known failure is a test one of the binaries lists.
@@ -225,20 +235,20 @@ fn check_known_listed(
 
 /// What becomes of `names`, the known failures of `binary`, after its main run.
 ///
-/// The ones `filter` and `skip` select run apart, unless the main run
-/// `stopped` the leg (a failure under fail-fast, or a GPU hang), in which
-/// case they are counted as not run, so the total still covers the
-/// selection. A run of the `#[ignore]` tests (`ignored`) selects none of
-/// them.
+/// The ones `filter` and `skip` select run apart once the main run `end`ed.
+/// After a fail-fast stop they are counted as not run instead, so the total
+/// still equals the selection. After a GPU hang nothing more is counted: the
+/// leg has no verdict, and the main run's own rest is not counted either. A
+/// run of the `#[ignore]` tests (`ignored`) selects none of them.
 fn known_round(
     names: Vec<String>,
     binary: &str,
     filter: &[String],
     skip: &[String],
     ignored: bool,
-    stopped: bool,
+    end: &MainEnd,
 ) -> KnownRound {
-    if ignored {
+    if ignored || matches!(end, MainEnd::GpuHang) {
         return KnownRound::Nothing;
     }
     let chosen: Vec<String> = names
@@ -250,7 +260,7 @@ fn known_round(
         .collect();
     if chosen.is_empty() {
         KnownRound::Nothing
-    } else if stopped {
+    } else if matches!(end, MainEnd::FailFast) {
         KnownRound::NotRun(chosen)
     } else {
         KnownRound::Run(chosen)

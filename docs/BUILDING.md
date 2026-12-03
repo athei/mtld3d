@@ -172,9 +172,9 @@ first `make check` in a checkout builds it from scratch, which takes a few
 minutes and about 5.6 GB of disk (3.3 GB under `windows`, 2.3 GB under
 `unix`). The Makefile says which legs it runs beside `clippy-perf`.
 
-`make native-d3d` builds `d3d9` and the unix side into one `libd3d9.dylib`
-for a macOS host, without Wine, in `windows/target/native`. The Makefile asks
-for `WINE_SDK` here too, as for every target, and this one does not read it.
+`make native-d3d` builds `d3d9` and the unix side into one `libd3d9.dylib` for
+a macOS host, without Wine, in `windows/target/native`. The Makefile asks for
+`WINE_SDK` here too, as for every target, and this one does not read it.
 `MTLD3D_NATIVE_D3D=1` sets the `cfg(native_d3d)` that selects the unix side's
 native host; a non-Windows `d3d9` without it fails to build. A host keeps the
 library loaded until it exits, because its `AppKit` observers stay installed.
@@ -185,14 +185,15 @@ dylib from beside itself. `make test-e2e-native-d3d` builds both, clones them
 into `windows/target/native/e2e-leg/` and runs the binary there through the
 e2e runner (`--native`), with the Wine legs' configuration, `log.dir` as a
 host path, and their `JOBS`, `TIMEOUT`, `FAIL_FAST`, `FILTER`, `SCALE` and
-`LOG_DIR`. It installs nothing, so `ISOLATED=1` changes nothing it runs. By hand
-the binary is `cd windows && MTLD3D_NATIVE_D3D=1
+`LOG_DIR`. It installs nothing, so `ISOLATED=1` changes nothing it runs. By
+hand the binary is `cd windows && MTLD3D_NATIVE_D3D=1
 CARGO_TARGET_DIR=target/native cargo test --no-run -p mtld3d-tests --test e2e
 --target aarch64-apple-darwin`, whose JSON names the one `e2e-<hash>`
 executable; copy it and `libd3d9.dylib` into one directory and run it there.
 The leg's known failures, and the rule for them, are in
-`windows/tests/known-failures/native-d3d.txt`. `docs/STATUS.md` lists what the build does not cover. `make bundle-native-d3d`
-packs the production dylib, its `.dSYM`, `LICENSE` and `mtld3d.conf` into
+`windows/tests/known-failures/native-d3d.txt`. `docs/STATUS.md` lists what the
+build does not cover. `make bundle-native-d3d` packs the production dylib, its
+`.dSYM`, `LICENSE` and `mtld3d.conf` into
 `windows/target/mtld3d-native-d3d.tar.xz`.
 
 The test legs run with Apple's Metal validation layer on and the Metal HUD

@@ -96,10 +96,12 @@ off), `buffer.ignoreLockBounds` in `buffers.rs`, `depth.aliasSameSize` in
 `render_target.rs`, `render.scale` in `render_scale.rs` and
 `implicit_surface.rs`, for the quantities that convert between the reported and
 rasterized spaces instead of staying in one of them, `cursor.software` in
-`win32/device.rs`, `debug.presentGateFile` in `present_split.rs`,
-`debug.presentOccluded` in `device.rs`, `present_split.rs` and the `native/`
-tree (each in a workload child of its own, which counts the drawables it
-acquires),
+`win32/device.rs` and `win32/cursor_resize.rs`, `debug.presentGateFile` in
+`present_split.rs` and `frame_latency.rs`, `debug.presentOccluded` in
+`device.rs`, `win32/device.rs`, `present_split.rs`, `additional_swap_chain.rs`
+and the `native/` tree (each in a workload child of its own, which counts the
+drawables it acquires) and in `frame_latency.rs` (on its own interface, for
+the presents its gate paces),
 `debug.failNextSubmit` in `lock_lifetime.rs` (in a workload child of its own,
 which reads its own log), `buffer.drawTimeUpload` in `lock_lifetime.rs` (each
 case in a workload child of its own), and
