@@ -311,7 +311,10 @@ unless its entry says otherwise.
 `NSView` the application names. It does less than the build Wine loads:
 
 - `Windowed = FALSE` returns `D3DERR_INVALIDCALL` from `CreateDevice` and
-  `Reset`, with a log line. The host owns fullscreen.
+  `Reset`, with a log line. The host owns fullscreen. `Reset` refuses it
+  where it refuses a fullscreen request of zero size, with the same effect:
+  a plain device ends an open state-block recording, returns its state to
+  the defaults and owes a `Reset`; an extended device changes nothing.
 - No window procedure is installed. The back buffer follows the view's size
   at the next `Present`.
 - The cursor is an `NSCursor` over the device's view, set while the pointer
