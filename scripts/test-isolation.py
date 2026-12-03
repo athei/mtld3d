@@ -432,6 +432,10 @@ class LegTests(FakeWineTestCase):
         ], bundle)
         self.assertRegex(bundle, r"dsymutil -o '\S+/bundle-native-d3d-debug/libd3d9\.dylib\.dSYM' "
                          r"'\S+/bundle-native-d3d/libd3d9\.dylib'")
+        # The production assert gate checks the dylib before anything is packed.
+        gate = bundle.find("production-assert-gate: ")
+        self.assertNotEqual(gate, -1, bundle)
+        self.assertLess(gate, bundle.index("tar -cJf "), bundle)
 
     def test_the_native_bundle_packs_the_library_and_its_symbols_apart(self):
         # A real run on a fake dylib, with the build and `dsymutil` faked and
@@ -453,7 +457,11 @@ class LegTests(FakeWineTestCase):
         arguments = ("PROD=0", f"NATIVE_D3D_DYLIB={dylib}", f"DSYMUTIL={dsymutil}",
                      f"NATIVE_D3D_BUNDLE_OUT={main}", f"NATIVE_D3D_BUNDLE_STAGE={out}/main",
                      f"NATIVE_D3D_DEBUG_OUT={debug}", f"NATIVE_D3D_DEBUG_STAGE={out}/debug")
-        # A dylib built at another commit writes neither archive.
+        # A dylib built at another commit writes neither archive, and the
+        # archives of an earlier run are gone, so no stale pair is left to ship.
+        out.mkdir()
+        for old in (main, debug):
+            old.write_text("an archive of an earlier run")
         dylib.write_text("a dylib stamped with another build")
         output = self.run_make(*arguments, "bundle-native-d3d", succeeds=False)
         self.assertEqual(len(self.printed(output, "bundle-native-d3d: libd3d9.dylib is not stamped "
