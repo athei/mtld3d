@@ -14,7 +14,7 @@
 
 use mtld3d_tests::Harness;
 
-use super::device::{running_as, spawn_private_log_child};
+use crate::device::{running_as, spawn_private_log_child};
 
 #[link(name = "kernel32")]
 unsafe extern "system" {

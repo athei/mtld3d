@@ -28,7 +28,7 @@ unsafe extern "system" {
 
 /// The `.def` file `d3d9.dll` links with: its `EXPORTS` section lists every export and its ordinal.
 #[cfg(target_arch = "x86")]
-const D3D9_DEF: &str = include_str!("../../../d3d9/d3d9.def");
+const D3D9_DEF: &str = include_str!("../../../../d3d9/d3d9.def");
 
 /// `mov edi, edi; push ebp; mov ebp, esp; pop ebp`, in the encodings MSVC emits.
 #[cfg(target_arch = "x86")]

@@ -33,7 +33,7 @@ use mtld3d_tests::{
     os::{set_opengl_pixel_format, set_window_pos},
 };
 
-use super::device::{
+use crate::device::{
     await_logged_lines, logged_lines, run_in_private_log_child, running_as, spawn_private_log_child,
 };
 

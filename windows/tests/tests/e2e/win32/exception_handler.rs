@@ -28,7 +28,10 @@
 use core::ffi::{c_char, c_void};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::device::{ntdll_export, run_in_private_log_child, running_as};
+use crate::{
+    device::{run_in_private_log_child, running_as},
+    win32::device::ntdll_export,
+};
 
 #[link(name = "kernel32")]
 unsafe extern "system" {

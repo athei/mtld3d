@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use mtld3d_tests::{
     Harness, HarnessConfig, PosColorVertex, RhwVertex, SharedDevice, Surface, Texture,
-    TexturedVertex, assert_pixel_approx, assert_pixel_eq, os::SurfaceDcGdi, spawn_scoped,
+    TexturedVertex, assert_pixel_approx, assert_pixel_eq, spawn_scoped,
 };
 use mtld3d_types::{
     D3D_OK, D3DCLEAR_TARGET, D3DCLEAR_ZBUFFER, D3DCMP_ALWAYS, D3DCMP_LESS, D3DCMP_LESSEQUAL,
@@ -48,16 +48,13 @@ use super::{
     samplers::PS_SAMPLE_TEXTURE,
 };
 
-const RED: u32 = 0xFFFF_0000;
-const BLUE: u32 = 0xFF00_00FF;
+pub const RED: u32 = 0xFFFF_0000;
+pub const BLUE: u32 = 0xFF00_00FF;
 const GREEN: u32 = 0xFF00_FF00;
 const BLACK: u32 = 0xFF00_0000;
 const WHITE: u32 = 0xFFFF_FFFF;
 /// A colour whose alpha is neither zero nor opaque, so either mistake shows.
 const TRANSLUCENT: u32 = 0x4000_FF00;
-/// Red as GDI's `COLORREF` (`0x00BBGGRR`) reports it.
-const RED_COLORREF: u32 = 0x0000_00FF;
-
 /// The sub-rect every viewport-bound test narrows to, in reported coordinates.
 ///
 /// Deliberately not a clean fraction of the 640x480 frame, and every probe
@@ -965,7 +962,7 @@ fn color_fill_of_a_scaled_targets_mip_level_addresses_that_level() {
 }
 
 /// An A8R8G8B8 render-target texture of `levels` levels at the reported back-buffer size.
-fn backbuffer_sized_target(h: &Harness, levels: u32) -> Texture<'_> {
+pub fn backbuffer_sized_target(h: &Harness, levels: u32) -> Texture<'_> {
     let (width, height) = h.dims();
     h.create_texture(
         width,
@@ -1121,40 +1118,6 @@ fn update_texture_into_a_back_buffer_sized_render_target_texture_writes_mip_leve
             level1[(y * w1 + x) as usize],
             expected,
             "level 1 texel ({x}, {y}): {what}"
-        );
-    }
-}
-
-/// What GDI draws into such a texture through `GetDC` reaches it at `ReleaseDC`.
-///
-/// The level is seeded blue by a `ColorFill`; GDI paints a red block at its
-/// top-left corner. GDI writes a zero alpha byte into the A8R8G8B8 texels it
-/// paints, so the colour channels are what the probes compare.
-#[test]
-fn get_dc_drawing_into_a_back_buffer_sized_render_target_texture_reaches_it() {
-    const BLOCK: u32 = 64;
-    let h = Harness::new();
-    let (width, height) = h.dims();
-    let target = backbuffer_sized_target(&h, 1);
-    let level = target.surface_level(0);
-    assert_eq!(
-        h.color_fill_hr(&level, BLUE),
-        D3D_OK,
-        "seed the whole level"
-    );
-    let dc = level.dc();
-    dc.fill_block(BLOCK.cast_signed(), RED_COLORREF);
-    assert_eq!(dc.release(), D3D_OK, "ReleaseDC");
-    let pixels = read_back(&h, &level, (width, height), D3DFMT_A8R8G8B8);
-    for (x, y, expected, what) in [
-        (BLOCK / 2, BLOCK / 2, RED, "inside GDI's block"),
-        (BLOCK * 2, BLOCK / 2, BLUE, "right of the block"),
-        (width / 2, height / 2, BLUE, "far from the block"),
-    ] {
-        assert_eq!(
-            pixels[(y * width + x) as usize] & 0x00FF_FFFF,
-            expected & 0x00FF_FFFF,
-            "texel ({x}, {y}): {what}"
         );
     }
 }

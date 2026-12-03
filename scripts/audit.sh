@@ -174,23 +174,36 @@ inline_tests() {
 # exists: a file with no row is coverage nobody can find from the index, and a
 # row with no file claims coverage that no longer runs.
 #
-# The files are the modules of the one-process suite under `tests/e2e/` and
-# the two binaries beside it; `tests/e2e/main.rs` only declares the modules
-# and pins nothing, so it has no row. The first cell of a table row is the
-# file the row documents, so the row set is the backticked `*.rs` name that
-# opens a `|`-delimited line.
+# The files are the modules of the one-process suite under `tests/e2e/`, its
+# `win32/` tree included, and the binaries beside it. A row names its file by
+# the path under `tests/e2e/` (`win32/device.rs`), or under `tests/` for a
+# binary of its own, so two files of one name in two trees each need their
+# own row. `tests/e2e/main.rs` and `tests/e2e/win32.rs` only declare modules
+# and pin nothing, so they have no row. The first cell of a table row is the
+# file the row documents, so the row set is the backticked `*.rs` path that
+# opens a `|`-delimited line, and it must equal the set of file keys.
+coverage_keys() {
+    git ls-files "$COVERAGE_TESTS" | while IFS= read -r file; do
+        case $file in
+        "$COVERAGE_TESTS"/e2e/main.rs | "$COVERAGE_TESTS"/e2e/win32.rs) ;;
+        "$COVERAGE_TESTS"/e2e/*.rs) printf '%s\n' "${file#"$COVERAGE_TESTS"/e2e/}" ;;
+        "$COVERAGE_TESTS"/*/*) ;;
+        "$COVERAGE_TESTS"/*.rs) printf '%s\n' "${file#"$COVERAGE_TESTS"/}" ;;
+        esac
+    done
+}
+
 coverage_matrix() {
     rows=$(sed -n 's/^| *`\([^`]*\.rs\)` *|.*/\1/p' "$COVERAGE")
-    for file in $(git ls-files "$COVERAGE_TESTS/*.rs" "$COVERAGE_TESTS/e2e/*.rs"); do
-        stem=${file##*/}
-        [ "$file" = "$COVERAGE_TESTS/e2e/main.rs" ] && continue
-        printf '%s\n' "$rows" | grep -qxF "$stem" ||
-            printf '%s: no row in %s\n' "$file" "$COVERAGE"
+    keys=$(coverage_keys)
+    for key in $keys; do
+        printf '%s\n' "$rows" | grep -qxF "$key" ||
+            printf '%s: no row in %s for `%s`\n' "$COVERAGE_TESTS" "$COVERAGE" "$key"
     done
     for row in $rows; do
-        [ -f "$COVERAGE_TESTS/$row" ] || [ -f "$COVERAGE_TESTS/e2e/$row" ] ||
-            printf '%s: row names `%s`, which is not a file in %s/\n' \
-                "$COVERAGE" "$row" "$COVERAGE_TESTS"
+        printf '%s\n' "$keys" | grep -qxF "$row" ||
+            printf '%s: row names `%s`, which is no test file under %s/ or %s/e2e/\n' \
+                "$COVERAGE" "$row" "$COVERAGE_TESTS" "$COVERAGE_TESTS"
     done
 }
 
@@ -635,7 +648,7 @@ fi
 findings=$(coverage_matrix)
 if [ -n "$findings" ]; then
     report 'End-to-end tests are listed in COVERAGE.md' \
-        "end-to-end coverage table drift: every $COVERAGE_TESTS/*.rs file needs a row in $COVERAGE, and every row needs its file" \
+        "end-to-end coverage table drift: every test file under $COVERAGE_TESTS needs a row in $COVERAGE, keyed by its path under e2e/ (or under $COVERAGE_TESTS for a binary of its own), and every row needs its file" \
         "$findings"
 fi
 

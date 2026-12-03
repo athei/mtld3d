@@ -13,9 +13,7 @@
 //! One thread can also render through harness after harness: a window the
 //! harness destroys leaves no `WM_QUIT` behind for the next one to pump.
 
-use mtld3d_tests::{
-    Harness, HarnessConfig, WindowStyle, assert_pixel_eq, os::post_quit_message, spawn_scoped,
-};
+use mtld3d_tests::{Harness, HarnessConfig, WindowStyle, assert_pixel_eq, spawn_scoped};
 
 /// Lanes creating and destroying at once.
 const LANES: usize = 6;
@@ -73,28 +71,5 @@ fn a_thread_renders_on_a_second_harness_after_dropping_the_first() {
         second.read_pixel(1, 1),
         BLUE,
         "second harness on the same thread",
-    );
-}
-
-/// A quit posted before a harness is dropped still ends the next pump on that thread.
-///
-/// The window destruction takes back only the quit it posted itself, so a
-/// quit that was already pending reaches the next harness's pump, which
-/// removes it, and the frame after that renders.
-#[test]
-fn a_quit_pending_before_a_harness_drop_reaches_the_next_pump() {
-    const GREEN: u32 = 0xFF00_FF00;
-
-    let first = Harness::new();
-    post_quit_message();
-    drop(first);
-
-    let second = Harness::new();
-    assert!(!second.pump(), "the pending quit reaches the pump");
-    second.render_once(GREEN, |_| {});
-    assert_pixel_eq(
-        second.read_pixel(1, 1),
-        GREEN,
-        "second harness after the quit",
     );
 }

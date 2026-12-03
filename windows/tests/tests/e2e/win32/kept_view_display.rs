@@ -18,8 +18,9 @@ use mtld3d_tests::{
 };
 use mtld3d_types::{D3D_OK, D3DPRESENT_INTERVAL_IMMEDIATE};
 
-use crate::device::{
-    logged_lines, per_process_window_origin, run_in_private_log_child, running_as,
+use crate::{
+    device::{logged_lines, run_in_private_log_child, running_as},
+    win32::device::per_process_window_origin,
 };
 
 /// The name the workload child runs under.

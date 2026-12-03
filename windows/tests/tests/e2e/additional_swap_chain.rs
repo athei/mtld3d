@@ -14,9 +14,7 @@ use core::{
 use std::time::Duration;
 
 use mtld3d_tests::{
-    Factory, Harness, HarnessConfig, Surface, SwapChain, deref_vtbl,
-    os::{HarnessWin32, SurfaceDcGdi, WM_SIZE, set_window_pos},
-    render_scale_is_identity,
+    Factory, Harness, HarnessConfig, Surface, SwapChain, deref_vtbl, render_scale_is_identity,
 };
 use mtld3d_types::{
     D3D_OK, D3DCREATE_HARDWARE_VERTEXPROCESSING, D3DCREATE_MULTITHREADED, D3DFMT_A8R8G8B8,
@@ -32,8 +30,7 @@ use super::{
         run_in_private_log_child, run_in_private_log_child_with, running_as,
     },
     implicit_surface::{
-        assert_the_corner_draw, client_size, draw_corner_of_the_back_buffer,
-        draw_over_render_target_0,
+        assert_the_corner_draw, draw_corner_of_the_back_buffer, draw_over_render_target_0,
     },
     render_target::rect,
 };
@@ -45,11 +42,9 @@ const RELEASE_PROBE_KEY: Guid = Guid {
     data3: 0x0001,
     data4: *b"lastrele",
 };
-const RED: u32 = 0xFFFF_0000;
-const GREEN: u32 = 0xFF00_FF00;
+pub const RED: u32 = 0xFFFF_0000;
+pub const GREEN: u32 = 0xFF00_FF00;
 const BLUE: u32 = 0xFF00_00FF;
-const RED_COLORREF: u32 = 0x0000_00FF;
-
 /// The name the workload child of the present test runs under.
 const PRESENT_CHILD_NAME: &str = "additional-chain-present.exe";
 
@@ -57,7 +52,7 @@ const PRESENT_CHILD_NAME: &str = "additional-chain-present.exe";
 const FORMAT_CHILD_NAME: &str = "additional-chain-format.exe";
 
 /// An extended multithreaded device with a 1x1 back buffer on a window of real size.
-fn one_pixel_device() -> Harness {
+pub fn one_pixel_device() -> Harness {
     let h = Harness::create(&HarnessConfig {
         factory: Factory::Extended,
         behavior_flags: D3DCREATE_HARDWARE_VERTEXPROCESSING | D3DCREATE_MULTITHREADED,
@@ -69,7 +64,7 @@ fn one_pixel_device() -> Harness {
 }
 
 /// A lockable 32-bit copy-effect chain of `width`x`height` on the device window.
-fn gdi_chain_params(h: &Harness, width: u32, height: u32) -> D3DPRESENT_PARAMETERS {
+pub fn gdi_chain_params(h: &Harness, width: u32, height: u32) -> D3DPRESENT_PARAMETERS {
     D3DPRESENT_PARAMETERS {
         back_buffer_format: D3DFMT_A8R8G8B8,
         swap_effect: D3DSWAPEFFECT_COPY,
@@ -79,7 +74,7 @@ fn gdi_chain_params(h: &Harness, width: u32, height: u32) -> D3DPRESENT_PARAMETE
 }
 
 /// A chain the size of the window, and that size.
-fn window_sized_chain(h: &Harness) -> (SwapChain<'_>, u32, u32) {
+pub fn window_sized_chain(h: &Harness) -> (SwapChain<'_>, u32, u32) {
     let (width, height) = h.client_size();
     let mut pp = gdi_chain_params(h, width, height);
     (h.additional_swapchain_params(&mut pp), width, height)
@@ -243,24 +238,6 @@ fn unsupported_format_workload() {
     );
 }
 
-/// A zero request on a window with no client area makes a back buffer of eight texels a side.
-#[test]
-fn a_zero_request_on_a_window_with_no_client_area_makes_eight_texels() {
-    let h = one_pixel_device();
-    set_window_pos(h.hwnd(), 0, 0, 0, 0);
-    assert_eq!(h.client_size(), (0, 0), "the window has no client area");
-    let mut pp = gdi_chain_params(&h, 0, 0);
-    let chain = h.additional_swapchain_params(&mut pp);
-    assert_eq!(
-        (pp.back_buffer_width, pp.back_buffer_height),
-        (8, 8),
-        "the resolved size reaches the caller"
-    );
-    let (hr, desc) = chain.back_buffer().desc();
-    assert_eq!(hr, D3D_OK, "GetDesc on the chain's back buffer");
-    assert_eq!((desc.width, desc.height), (8, 8), "the chain's size");
-}
-
 /// A frame drawn into the back buffer reads back whole, at the size the chain asked for.
 ///
 /// A sub-rect `StretchRect` out of the back buffer and a `GetRenderTargetData`
@@ -318,31 +295,6 @@ fn a_back_buffer_reads_back_at_its_own_size() {
     assert_eq!(pixels[pitch * 100 + 100], BLUE, "the rest of the frame");
 }
 
-/// A `GetDC` of a lockable back buffer reads and writes the back buffer at its own size.
-#[test]
-fn a_lockable_back_buffer_hands_out_a_dc() {
-    let h = one_pixel_device();
-    let mut pp = gdi_chain_params(&h, 128, 128);
-    let chain = h.additional_swapchain_params(&mut pp);
-    let back_buffer = chain.back_buffer();
-    assert_eq!(h.set_render_target(0, &back_buffer), D3D_OK);
-    assert_eq!(h.clear_target(GREEN), D3D_OK, "clear the chain");
-    {
-        let dc = back_buffer.dc();
-        assert_eq!(dc.get_pixel(100, 100), GREEN & 0x00FF_FFFF, "the DC reads");
-        dc.fill_block(64, RED_COLORREF);
-        assert_eq!(dc.release(), D3D_OK, "ReleaseDC");
-    }
-    let sysmem = h.create_offscreen_plain_surface(128, 128, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM);
-    assert_eq!(h.get_render_target_data_hr(&back_buffer, &sysmem), D3D_OK);
-    let lock = sysmem.lock_rect(D3DLOCK_READONLY);
-    assert_eq!(
-        lock.as_u32(17)[16] | 0xFF00_0000,
-        RED,
-        "what GDI drew reached the back buffer"
-    );
-}
-
 /// A chain and the device draw into two textures, so neither sees the other's frame.
 #[test]
 fn a_back_buffer_does_not_alias_the_device_back_buffer() {
@@ -360,29 +312,6 @@ fn a_back_buffer_does_not_alias_the_device_back_buffer() {
     assert_eq!(h.get_render_target_data_hr(&chain_buffer, &sysmem), D3D_OK);
     let lock = sysmem.lock_rect(D3DLOCK_READONLY);
     assert_eq!(lock.as_u32(1)[0], RED, "the chain's back buffer");
-}
-
-/// A device that presents through additional chains keeps its back buffer across a `WM_SIZE`.
-///
-/// The message runs on the window's thread, and such an application drives the
-/// device from another one, so the resize has no safe moment to run in. The
-/// application resizes its chains itself, and D3D9 changes a back buffer only
-/// at `Reset`.
-#[test]
-fn a_device_with_an_additional_chain_keeps_its_back_buffer_across_a_resize() {
-    let h = one_pixel_device();
-    let (chain, width, height) = window_sized_chain(&h);
-    let _ = h.send_window_message(WM_SIZE, 0, client_size(800, 600));
-    let (hr, desc) = h.back_buffer(0).desc();
-    assert_eq!(hr, D3D_OK);
-    assert_eq!(
-        (desc.width, desc.height),
-        (1, 1),
-        "the device's back buffer"
-    );
-    let (hr, desc) = chain.back_buffer().desc();
-    assert_eq!(hr, D3D_OK);
-    assert_eq!((desc.width, desc.height), (width, height), "the chain's");
 }
 
 /// A multisampled chain draws into its own samples and resolves at its own size.
