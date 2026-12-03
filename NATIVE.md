@@ -65,7 +65,8 @@ process.
 
 The first call to either function sets up the process, once:
 
-- It installs the logger, which reads `RUST_LOG` at that moment.
+- It installs the logger, which reads `RUST_LOG` at that moment
+  ([log levels](https://github.com/athei/mtld3d/blob/main/docs/ARCHITECTURE.md#logging)).
 - It logs the build identity (see [Debug symbols](#debug-symbols)).
 - It begins an `NSProcessInfo` activity with `NSActivityUserInteractive` and
   `NSActivityIdleDisplaySleepDisabled` that lasts until the process exits:
@@ -76,10 +77,8 @@ The first call to either function sets up the process, once:
   `thread '<name>' (<id>) panicked at <file>:<line>:<column>:` and the
   message to stderr, with `<unnamed>` for a thread the library did not
   start, and then aborts the process with `SIGABRT`, writing nothing to the
-  log file.
-
-Every call to either function reads the configuration again (see
-[Configuration and logging](#configuration-and-logging)).
+  log file; the library carries its own Rust standard library, so a panic
+  hook a Rust host installs does not run.
 
 ## A minimal sequence
 
@@ -105,9 +104,9 @@ only reported back by `GetCreationParameters`. A `Reset` whose
 `hDeviceWindow` names another view moves the device to that view.
 
 `Windowed` must be `TRUE`. `CreateDevice`, `CreateDeviceEx`, `Reset` and
-`ResetEx` return `D3DERR_INVALIDCALL` for `Windowed = FALSE`, with a log line.
-Fullscreen is the host's: it makes the window fullscreen, and the device
-follows the view's size.
+`ResetEx` return `D3DERR_INVALIDCALL` for `Windowed = FALSE`, with a log line,
+and the library never sets a display mode. Fullscreen is the host's: it makes
+the window fullscreen, and the device follows the view's size.
 
 `CreateDevice` retains the view and adds a subview of its own to it:
 
@@ -164,8 +163,7 @@ thread. The cursor they change reaches the view at the main thread's next turn
 of its run loop.
 
 A device used from more than one thread needs `D3DCREATE_MULTITHREADED`, as
-on Windows. Each device starts its own threads for encoding, submission,
-presentation and shader compilation.
+on Windows.
 
 ## Back buffer size
 
@@ -247,66 +245,37 @@ x64 compiler lays them out:
 
 ## Configuration and logging
 
-The options come from four layers, each overriding the one before:
+The header of the `mtld3d.conf` beside this file says where the options come
+from and which wins, and the comment on each key says what it does and its
+default. In a native host:
 
-1. The defaults.
-2. A built-in game profile, when one matches. A profile matches an executable
-   by its name and by its Windows version resource or the `SteamAppId`
-   environment variable, so in a native host only one can match: `csgo`, for
-   an executable named `csgo.exe` with `SteamAppId` set to `4465480` or `730`.
-3. `mtld3d.conf` in the directory of the host executable, which is
-   `Contents/MacOS` in an app bundle. A missing file means the defaults.
-4. `MTLD3D_CONFIG` in the environment: `key=value` entries separated by
-   semicolons, in the file's syntax, such as
-   `MTLD3D_CONFIG="log.dir=/tmp/mylogs;shaderCache.enable=false"`.
-
-The file and the variable are read at every `Direct3DCreate9` and
-`Direct3DCreate9Ex`, and the interface and the devices it creates keep what
-was read. The shipped `mtld3d.conf` documents every option with its default.
-Two that a host is likely to set:
-
-| Option | Default | Effect |
-| --- | --- | --- |
-| `log.dir` | `mtld3d-logs` beside the executable | The log directory, relative to the executable's directory or absolute |
-| `shaderCache.enable` | `true` | The shader and pipeline cache, `mtld3d_shaders.bin` beside the executable |
-
-Both defaults sit beside the executable, which in an app bundle is
-`Contents/MacOS`:
-
-- A log directory that cannot be created there sends the log to stderr, with
-  a line saying why. Set `log.dir` to an absolute path the host owns.
-- The cache file has no other location. When it cannot be written, the
-  library logs a warning and runs without the cache. `shaderCache.enable=false`
-  turns the cache off.
-
-Logging:
-
-- Every process writes `<stem>-<pid>.log` into the log directory, at level
-  `info` with no setting. `<stem>` is the executable's file name up to its
-  last dot: `My.Game` logs as `My-<pid>.log`.
-- Lines go to stderr when the directory cannot be created or the file cannot
-  be opened.
-- `RUST_LOG` sets the level, such as `RUST_LOG=mtld3d=warn` for warnings and
-  errors only, or `RUST_LOG=off` for no log at all. The library reads it once,
-  at the first `Direct3DCreate9` or `Direct3DCreate9Ex`.
-- Once the log file exists, it stays the process's log: a later call that
-  names another directory does not move it. While the log goes to stderr, a
-  later call that names a usable directory moves it into a file there.
-- Creating its log file, the library removes the oldest files named
-  `<stem>-<digits>.log`, for its own `<stem>`, beyond the ten newest, and
-  leaves every other entry in the directory alone. It treats its GPU traces,
-  `<stem>-<pid>-<n>.gputrace`, the same way. A host that names logs of its
-  own that way in the same directory has them counted and removed with the
-  library's; it gives the library a directory of its own.
+- Where the comments say the game's `.exe`, read the host executable:
+  `mtld3d.conf`, the log directory `mtld3d-logs` and the shader cache file
+  `mtld3d_shaders.bin` all sit in its directory by default, which in an app
+  bundle is `Contents/MacOS`.
+- When that directory cannot be written, the log goes to stderr, as the
+  comment on `log.dir` says, and the library runs without the cache, which it
+  logs. Set `log.dir` to an absolute directory the host owns. The cache file
+  has no other location; `shaderCache.enable` turns the cache off.
+- The log file is `<stem>-<pid>.log`, where `<stem>` is the host
+  executable's file name up to its last dot: `My.Game` logs as
+  `My-<pid>.log`.
+- The library keeps the ten newest of its logs and the ten newest of its GPU
+  traces in that directory, as the comment on `log.dir` says. A host that
+  writes logs of its own named `<stem>-<number>.log` there loses the oldest
+  of them to that count, so it gives the library a directory of its own.
+- Of the built-in game profiles only `csgo` can match, since the others need
+  a Windows version resource: it matches an executable named `csgo.exe` whose
+  `SteamAppId` environment variable is `4465480` or `730`.
 
 ## Differences from Direct3D 9 on Windows
 
+Fullscreen, window handles and the back buffer's size differ as the sections
+above say. The rest:
+
 | Area | The native library | Result |
 | --- | --- | --- |
-| Fullscreen | `Windowed = FALSE` is refused by `CreateDevice`, `CreateDeviceEx`, `Reset` and `ResetEx`; no display mode is ever set | `D3DERR_INVALIDCALL` |
 | Display modes | `GetAdapterModeCount`, `EnumAdapterModes` and `GetAdapterDisplayMode` report the main display's modes from CoreGraphics, in pixels, at 32 bits per pixel | `D3D_OK` |
-| Window handles | An `NSView *` stands in for an `HWND`; another Objective-C object is refused | `D3DERR_INVALIDCALL` |
-| View resize | The back buffer follows the view's size at the next `Present`, without a `Reset` | `D3D_OK` |
 | `GetDC` | Refused, logged once | `D3DERR_INVALIDCALL` |
 | Shared textures | An extended device's `CreateTexture` in `D3DPOOL_DEFAULT` with a non-null `pSharedHandle` creates no texture: once its arguments pass the checks of a create without a handle, it is refused, logged once, except as the next row says | `D3DERR_NOTAVAILABLE` |
 | Shared textures, the exception | That create of one level of `D3DFMT_A8R8G8B8` or `D3DFMT_X8R8G8B8` with usage 0 or `D3DUSAGE_RENDERTARGET`, where `*pSharedHandle` holds a non-null value that is wider than 32 bits or has bits 30 and 31 clear, logged once | `D3DERR_INVALIDCALL` |
@@ -319,7 +288,7 @@ Logging:
 | Additional swap chains | A swap chain on another view presents into the device's view, logged once | `D3D_OK` |
 | `GetAdapterMonitor` | Returns NULL, logged once | NULL |
 | `GetAdapterLUID` | Writes a zero LUID | `D3D_OK` |
-| Other `d3d9.dll` exports | Only `Direct3DCreate9` and `Direct3DCreate9Ex` exist. `D3DPERF_*`, `Direct3DShaderValidatorCreate9`, `PSGPError`, `PSGPSampleTexture`, `DebugSetLevel`, `DebugSetMute` and `Direct3D9EnableMaximizedWindowedModeShim` do not | `dlsym` returns NULL |
+| Other `d3d9.dll` exports | `D3DPERF_*`, `Direct3DShaderValidatorCreate9`, `PSGPError`, `PSGPSampleTexture`, `DebugSetLevel`, `DebugSetMute` and `Direct3D9EnableMaximizedWindowedModeShim` do not exist | `dlsym` returns NULL |
 
 ## Debug symbols
 
