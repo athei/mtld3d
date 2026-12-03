@@ -83,7 +83,7 @@ const CONFIG_VAR: &str = "MTLD3D_CONFIG";
 /// because the holder is a harness field and a guard there would put a
 /// significant drop into every test's `Harness`. A thread waiting for its
 /// turn never blocks on the mutex or on the file lock: it owns the window of
-/// its harness, so it answers the messages sent to it between looks
+/// its harness, so it keeps that window responsive between looks
 /// ([`MODESET_POLL`]).
 static MODESET: Mutex<ModeSet> = Mutex::new(ModeSet {
     lock: None,
@@ -127,8 +127,8 @@ const MODESET_LOCK_FILE: &str = "e2e-display-mode.lock";
 /// Take the session's display mode, waiting for the harness or process that holds it.
 ///
 /// The machine-wide lock is taken under the mutex, so this process asks for
-/// it on one thread at a time and never holds it twice. Every wait here
-/// answers the messages other threads send to this thread's windows. A panic
+/// it on one thread at a time and never holds it twice. Every wait here keeps
+/// this thread's windows responsive (`platform::wait_responsive`). A panic
 /// between this take and the harness that owns it ends the process through
 /// the failure hook every harness installs first, and the exit gives the lock
 /// back.
@@ -142,7 +142,7 @@ fn take_display_mode() {
 
 /// This process's display-mode record, once no other thread uses it and no harness holds the mode.
 ///
-/// Looks with `try_lock` and waits between looks answering sent messages,
+/// Looks with `try_lock` and waits between looks keeping its windows responsive,
 /// so a thread that owns a window never sits in the mutex while another
 /// thread of the process waits for the machine-wide lock under it.
 fn wait_for_this_process_turn() -> MutexGuard<'static, ModeSet> {
@@ -179,8 +179,8 @@ fn release_display_mode() {
 /// handle: when the harness gives the mode back, and when the process exits
 /// or is killed, since the wineserver closes a dead process's handles and the
 /// kernel drops a dead server's locks. The wait for another process tries the
-/// lock every [`MODESET_POLL`] and answers sent messages between tries,
-/// since Wine's own blocking wait answers none. A wait for another process is
+/// lock every [`MODESET_POLL`] and keeps the thread's windows responsive
+/// between tries, which Wine's own blocking wait does not. A wait for another process is
 /// announced on stderr, which the runner keeps only for a process that ends
 /// with tests unaccounted for, so a timed-out test's kept stderr says whether
 /// it was waiting for the mode.
@@ -605,20 +605,6 @@ impl Harness {
     pub fn with_lockable_back_buffer() -> Self {
         Self::create(&HarnessConfig {
             present_flags: mtld3d_types::D3DPRESENTFLAG_LOCKABLE_BACKBUFFER,
-            ..HarnessConfig::default()
-        })
-    }
-
-    /// A fullscreen `width`×`height` X8R8G8B8 device with no depth buffer.
-    ///
-    /// # Panics
-    /// Panics if the factory, window, or device cannot be created.
-    #[must_use]
-    pub fn fullscreen(width: u32, height: u32) -> Self {
-        Self::create(&HarnessConfig {
-            width,
-            height,
-            windowed: 0,
             ..HarnessConfig::default()
         })
     }

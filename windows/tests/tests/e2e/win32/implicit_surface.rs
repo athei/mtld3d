@@ -1,4 +1,9 @@
 //! The implicit surface tests that need Win32: the back buffer following `WM_SIZE`, and `GetDC`.
+//!
+//! The render-target and depth bindings a game made, of the implicit surfaces
+//! or of its own, outlive an automatic back-buffer resize, the one a
+//! `WM_SIZE` of the device window starts. `GetDC` on a lockable back buffer
+//! reads what the GPU drew and carries what GDI draws back.
 
 use mtld3d_tests::{
     Harness, HarnessConfig,

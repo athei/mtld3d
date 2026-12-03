@@ -1,4 +1,7 @@
 //! The render target staging tests that read the drawn pixels through `GetDC`.
+//!
+//! `GetDC` on a drawn level, as the first CPU read and after more draws, reads
+//! the pixels the passes drew, and the target still holds them after `ReleaseDC`.
 
 use mtld3d_tests::{Harness, os::SurfaceDcGdi};
 use mtld3d_types::{D3D_OK, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, D3DUSAGE_RENDERTARGET};

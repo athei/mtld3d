@@ -29,10 +29,41 @@ use mtld3d_types::{
 
 use crate::{
     d3d9ex_resources::extended,
-    d3d9ex_shared_texture::{BLUE, GREEN, SIZE, try_open},
+    d3d9ex_shared_texture::{BLUE, GREEN, SIZE, UNKNOWN_HANDLE, try_open},
 };
 
 const BLACK: u32 = 0xFF00_0000;
+
+/// A slot holding a global handle that names no shared resource is an invalid call.
+///
+/// Both values have the shape of a global handle Wine's server hands out, so
+/// the query reaches the server and finds no resource there.
+#[test]
+fn an_open_of_no_shared_resource_is_an_invalid_call() {
+    let h = extended();
+    for (stray, what) in [
+        (
+            UNKNOWN_HANDLE,
+            "a global handle value nothing was created with",
+        ),
+        (0xffff_ff82, "a global handle the server never handed out"),
+    ] {
+        let stray = core::ptr::without_provenance_mut::<c_void>(stray);
+        let (hr, texture) = try_open(&h, (SIZE, SIZE), 1, 0, D3DFMT_A8R8G8B8, stray);
+        assert_eq!(
+            (hr, texture.is_none()),
+            (D3DERR_INVALIDCALL, true),
+            "{what}"
+        );
+    }
+    h.render_once(BLUE, |_| {});
+    assert_eq!(
+        h.read_pixel(1, 1),
+        BLUE,
+        "the device renders after the refusals"
+    );
+}
+
 const WHITE: u32 = 0xFFFF_FFFF;
 const RED: u32 = 0xFFFF_0000;
 /// Open the `SIZE`×`SIZE` shared texture `handle` names on `h`.

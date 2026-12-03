@@ -5,9 +5,7 @@
 //! `GetRenderTarget(0) == GetBackBuffer(0)`, surviving its refcount reaching
 //! zero (destroyed only at device teardown), and resolving its extent live from
 //! the device so a `Reset` that recreates the backbuffer is reflected without
-//! re-allocating the surface. The render-target and depth bindings a game
-//! made, of those surfaces or of its own, outlive an automatic back-buffer
-//! resize.
+//! re-allocating the surface.
 
 use mtld3d_tests::{Harness, HarnessConfig, PosColorVertex};
 use mtld3d_types::{

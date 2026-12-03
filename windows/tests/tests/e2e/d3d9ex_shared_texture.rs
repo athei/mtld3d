@@ -24,7 +24,7 @@ pub const SIZE: u32 = 64;
 pub const GREEN: u32 = 0xFF00_FF00;
 pub const BLUE: u32 = 0xFF00_00FF;
 /// A value with a global handle's top bit that no resource was created with.
-const UNKNOWN_HANDLE: usize = 0x7fff_fff0;
+pub const UNKNOWN_HANDLE: usize = 0x7fff_fff0;
 
 /// `CreateTexture` on `h` with a slot that holds `handle`.
 pub fn try_open(
@@ -106,21 +106,16 @@ fn an_open_of_another_shape_is_not_available() {
     }
 }
 
-/// A slot that names no shared resource is an invalid call.
+/// A slot holding a value that is no global handle is an invalid call.
 ///
-/// The last value has the shape of a global handle Wine's server hands out,
-/// so the query reaches the server and finds no resource there.
+/// Neither value carries a global handle's top bits, so the create refuses
+/// it before it looks for a shared resource.
 #[test]
-fn an_open_of_no_shared_resource_is_an_invalid_call() {
+fn a_value_that_is_no_global_handle_is_an_invalid_call() {
     let h = extended();
     for (stray, what) in [
         (0x1f4_usize, "an NT handle value"),
         (0x3fff_fff0, "a value with neither top bit"),
-        (
-            UNKNOWN_HANDLE,
-            "a global handle value nothing was created with",
-        ),
-        (0xffff_ff82, "a global handle the server never handed out"),
     ] {
         let stray = core::ptr::without_provenance_mut::<c_void>(stray);
         let (hr, texture) = try_open(&h, (SIZE, SIZE), 1, 0, D3DFMT_A8R8G8B8, stray);

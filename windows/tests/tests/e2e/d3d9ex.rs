@@ -1,13 +1,12 @@
 //! `Direct3DCreate9Ex` and the extended interfaces it leads to.
 //!
-//! The export resolves by name and hands back an `IDirect3D9Ex`; a null out
-//! slot is `D3DERR_INVALIDCALL`. The extended factory, device and swap chain
+//! The extended factory, device and swap chain
 //! are the base objects with an extended flag: each answers its extended IID
 //! and shares one object and one count with its base interface, while a
 //! plain interface, device or swap chain refuses those IIDs. A device made by
 //! the base `CreateDevice` on an extended factory is extended too. The
 //! factory's extended mode list matches the base one, the adapter identifier
-//! reports WHQL level 1, and the adapter has one stable non-zero LUID. The
+//! reports WHQL level 1. The
 //! extended stubs answer what a device with nothing to do there answers, and
 //! `GetPresentStats` writes the struct's own size on each architecture and
 //! nothing past it. `TestCooperativeLevel` answers `D3D_OK` on an extended

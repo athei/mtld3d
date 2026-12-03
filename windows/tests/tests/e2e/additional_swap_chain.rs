@@ -2,10 +2,8 @@
 //!
 //! WPF creates its device with a 1x1 back buffer on the application's window
 //! and renders each window through an additional swap chain at the window's
-//! size, from a thread that is not the window's. A window it presents through
-//! GDI sizes a DIB from `GetDesc` of the chain's back buffer once, when the
-//! chain is created, and copies the back buffer into it at the size it asked
-//! for, so these tests run that sequence on a device of the same shape.
+//! size, from a thread that is not the window's, so these tests run that
+//! sequence on a device of the same shape.
 
 use core::{
     ffi::c_void,

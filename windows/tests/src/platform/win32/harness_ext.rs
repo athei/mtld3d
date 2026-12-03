@@ -8,7 +8,24 @@ use super::{
     get_cursor, make_topmost, script_cursor_hide, scripted_hides, send_message, set_cursor,
     window_long, window_rect,
 };
-use crate::{Harness, SurfaceDc};
+use crate::{Harness, HarnessConfig, SurfaceDc};
+
+/// A fullscreen `width`×`height` X8R8G8B8 device with no depth buffer.
+///
+/// Exclusive fullscreen is a Win32 mode: a build without it refuses
+/// `Windowed = FALSE`.
+///
+/// # Panics
+/// Panics if the factory, window, or device cannot be created.
+#[must_use]
+pub fn fullscreen_harness(width: u32, height: u32) -> Harness {
+    Harness::create(&HarnessConfig {
+        width,
+        height,
+        windowed: 0,
+        ..HarnessConfig::default()
+    })
+}
 
 /// What a test reaches of a [`Harness`]'s window and thread through user32.
 pub trait HarnessWin32 {

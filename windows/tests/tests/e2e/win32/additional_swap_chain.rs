@@ -1,4 +1,8 @@
 //! The additional swap chain tests that need Win32: `WM_SIZE`, an empty client area, `GetDC`.
+//!
+//! A window WPF presents through GDI sizes a DIB from `GetDesc` of the chain's
+//! back buffer once, when the chain is created, and copies the back buffer
+//! into it at the size it asked for.
 
 use mtld3d_tests::os::{HarnessWin32, SurfaceDcGdi, WM_SIZE, set_window_pos};
 use mtld3d_types::{D3D_OK, D3DFMT_A8R8G8B8, D3DLOCK_READONLY, D3DPOOL_SYSTEMMEM};

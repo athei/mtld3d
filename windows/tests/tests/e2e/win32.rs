@@ -5,8 +5,8 @@
 //! display mode, Direct3D 11, the PE exports and loader, or a behaviour of
 //! Wine's Mac driver. Each file is named after the portable file whose
 //! subject it shares and imports that file's helpers through
-//! `crate::<file>::`; a file with no portable sibling moved here whole. The
-//! tree is declared once, in `main.rs`, so no file in it carries a
+//! `crate::<file>::`; a file with no portable sibling covers a subject only
+//! Win32 has. The tree is declared once, in `main.rs`, so no file in it carries a
 //! platform `cfg` of its own.
 
 mod additional_swap_chain;

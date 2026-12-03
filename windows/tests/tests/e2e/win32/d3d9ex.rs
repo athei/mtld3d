@@ -1,4 +1,7 @@
 //! The extended interface tests that need Win32: the export resolved by name, the adapter LUID.
+//!
+//! The export resolves by name and hands back an `IDirect3D9Ex`; a null out
+//! slot is `D3DERR_INVALIDCALL`. The adapter has one stable non-zero LUID.
 
 use core::ffi::{c_char, c_void};
 

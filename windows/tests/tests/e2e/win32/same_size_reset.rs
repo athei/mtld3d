@@ -1,6 +1,6 @@
 //! The same-size `Reset` test that needs a fullscreen device.
 
-use mtld3d_tests::{Harness, os::enumerate_display_sizes};
+use mtld3d_tests::os::{enumerate_display_sizes, fullscreen_harness};
 
 use crate::same_size_reset::{Made, Scenario, run};
 
@@ -13,6 +13,6 @@ fn a_fullscreen_same_size_reset_keeps_the_replacement_at_full_size() {
     if !enumerate_display_sizes().contains(&(640, 480)) {
         return;
     }
-    let h = Harness::fullscreen(640, 480);
+    let h = fullscreen_harness(640, 480);
     run(&h, &Scenario::managed(Made::BeforeReset));
 }

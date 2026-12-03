@@ -201,7 +201,7 @@ pub mod os {
         current_display_mode, cursor_is_live, cursor_mask_bits,
         d3d11::{D3d11Device, D3d11Texture},
         enumerate_display_sizes, enumerate_user32_display_modes, foreground_window,
-        harness_ext::{HarnessWin32, SurfaceDcGdi},
+        harness_ext::{HarnessWin32, SurfaceDcGdi, fullscreen_harness},
         harness_window_proc, make_topmost, move_window_on_next_display_change, post_quit_message,
         pump_until_quiet, registry_display_mode, screen_size, send_message,
         set_opengl_pixel_format, set_parent, set_window_long, set_window_pos, show_window,

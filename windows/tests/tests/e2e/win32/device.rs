@@ -19,7 +19,8 @@ use mtld3d_tests::{
         Activation, HarnessWin32, OsWindowStyle, WM_ACTIVATEAPP, WS_CAPTION, WS_EX_TOPMOST,
         WS_POPUP, WS_VISIBLE, activation, current_display_bits_per_pel, current_display_mode,
         cursor_is_live, cursor_mask_bits, enumerate_display_sizes, enumerate_user32_display_modes,
-        foreground_window, pump_until_quiet, registry_display_mode, screen_size, window_rect,
+        foreground_window, fullscreen_harness, pump_until_quiet, registry_display_mode,
+        screen_size, window_rect,
     },
     spawn_scoped,
 };
@@ -1312,7 +1313,7 @@ fn create_fullscreen_honors_the_requested_resolution() {
     if !display_lists_640x480() {
         return;
     }
-    let h = Harness::fullscreen(640, 480);
+    let h = fullscreen_harness(640, 480);
 
     // Read after the create: the metric answers in the mode while one is set.
     let (screen_w, screen_h) = screen_size();
@@ -1422,7 +1423,7 @@ fn fullscreen_window_reasserts_monitor_rect_after_external_resize() {
     if !display_lists_640x480() {
         return;
     }
-    let h = Harness::fullscreen(640, 480);
+    let h = fullscreen_harness(640, 480);
     let (screen_w, screen_h) = screen_size();
 
     // The move a self-managing game makes after a mode change: apply the
@@ -1547,7 +1548,7 @@ fn fullscreen_device_restores_the_mode_on_deactivation_and_re_sets_it_on_activat
     if !display_lists_640x480() {
         return;
     }
-    let h = Harness::fullscreen(640, 480);
+    let h = fullscreen_harness(640, 480);
     assert_eq!(
         current_display_mode(),
         (640, 480),

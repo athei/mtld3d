@@ -4,7 +4,7 @@
 //! path reads the level back from the GPU first, so what the CPU sees is what
 //! the passes drew. The residency check reads the address-space watch's debug
 //! line in a process of its own; the rest read pixels through `LockRect`,
-//! `GetDC`, `GetRenderTargetData` and a sampling draw. A level a pass draws
+//! `GetRenderTargetData` and a sampling draw. A level a pass draws
 //! into again is read back again at the next CPU read, unless it holds a CPU
 //! write no upload has carried yet. A CPU write into such a texture lands
 //! between the passes before it and the passes after it, whether or not the
