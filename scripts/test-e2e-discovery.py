@@ -53,15 +53,34 @@ class E2eDiscoveryTests(unittest.TestCase):
         )
         self.fake_build.chmod(0o755)
         (self.root / "cargo").symlink_to(self.fake_build)
+        # The macOS e2e binary where this toolchain puts a test binary with a
+        # custom entry, and a native build that reports it beside an artifact
+        # with no executable; NATIVE_EXES adds more `e2e-<hash>` lines.
+        self.native_exe = self.root / "native/build/mtld3d-tests-0a1b/out/e2e-0123abcd"
+        self.native_exe.parent.mkdir(parents=True)
+        self.native_exe.write_text("native e2e")
+        self.native_dylib = self.root / "native/libd3d9.dylib"
+        self.native_dylib.write_text("native dylib")
+        self.fake_native_build = self.root / "fake-native-build"
+        self.fake_native_build.write_text(
+            "#!/bin/sh\n"
+            "printf '{\"reason\":\"compiler-artifact\",\"executable\":null}\\n'\n"
+            f"for exe in {shlex.quote(str(self.native_exe))} $NATIVE_EXES; do\n"
+            "    printf '{\"reason\":\"compiler-artifact\",\"executable\":\"%s\"}\\n' \"$exe\"\n"
+            "done\n"
+            "[ \"$FAIL_TARGET\" != native ] || exit 23\n"
+        )
+        self.fake_native_build.chmod(0o755)
         self.environment = os.environ.copy()
         for name in ("MAKEFLAGS", "MFLAGS", "GNUMAKEFLAGS", "MAKEOVERRIDES", "MAKELEVEL",
                      "ISOLATED", "STAGE", "WINE_INSTALL_DIR", *OLD_VARIABLES):
             self.environment.pop(name, None)
         self.environment["PATH"] = f"{self.root}{os.pathsep}{self.environment['PATH']}"
 
-    def run_make(self, *arguments, fail_target):
+    def run_make(self, *arguments, fail_target, native_exes=""):
         environment = self.environment.copy()
         environment["FAIL_TARGET"] = fail_target
+        environment["NATIVE_EXES"] = native_exes
         result = subprocess.run(
             [
                 "make",
@@ -73,6 +92,11 @@ class E2eDiscoveryTests(unittest.TestCase):
                 "ISOLATED_REGISTRY=",
                 "BUILD_ID=e2e-discovery-test",
                 f"E2E_EXES_BUILD={self.fake_build} $(1)",
+                f"NATIVE_E2E_EXE_BUILD={self.fake_native_build}",
+                f"NATIVE_D3D_DYLIB={self.native_dylib}",
+                "DSYMUTIL=true",
+                "-o",
+                "native-d3d",
                 *arguments,
             ],
             cwd=MAKEFILE.parent,
@@ -141,12 +165,44 @@ class E2eDiscoveryTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout)
                 self.assertEqual(marker.read_text(), "info\n")
 
+    def test_the_native_leg_runs_the_one_e2e_binary_cargo_reports_beside_the_dylib(self):
+        runner = self.root / "native-runner"
+        runner.write_text("#!/bin/sh\nfor last; do :; done\n"
+                          "printf 'runner:%s\\n' \"$*\"\n"
+                          "ls \"$(dirname \"$last\")\" | sed 's/^/beside:/'\n")
+        runner.chmod(0o755)
+        leg = self.root / "native-leg"
+        arguments = (f"E2E_RUNNER={runner}", "E2E_RUNNER_DIR=.", f"NATIVE_E2E_DIR={leg}",
+                     "test-e2e-native-d3d")
+        result = self.run_make(*arguments, fail_target="")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        runs = [line for line in result.stdout.splitlines() if line.startswith("runner:")]
+        self.assertEqual(len(runs), 1, result.stdout)
+        self.assertTrue(runs[0].endswith(f" -- {leg}/e2e-0123abcd"), runs[0])
+        beside = sorted(line[len("beside:"):] for line in result.stdout.splitlines()
+                        if line.startswith("beside:"))
+        self.assertEqual(beside, ["e2e-0123abcd", "libd3d9.dylib"], result.stdout)
+        self.assertEqual((leg / "libd3d9.dylib").read_text(), "native dylib")
+        # Two `e2e-<hash>` executables, or a failed build, run nothing.
+        other = self.native_exe.parent / "e2e-4567cdef"
+        other.write_text("another")
+        for native_exes, fail_target in ((str(other), ""), ("", "native")):
+            with self.subTest(native_exes=native_exes, fail_target=fail_target):
+                result = self.run_make(*arguments, fail_target=fail_target,
+                                       native_exes=native_exes)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertFalse(any(line.startswith("runner:")
+                                     for line in result.stdout.splitlines()), result.stdout)
+        self.assertIn("named no single e2e-<hash> executable",
+                      self.run_make(*arguments, fail_target="", native_exes=str(other)).stdout)
+
     def test_partial_output_is_not_staged(self):
         # The test binaries `stage-tests` takes, in its order: the i686 ones,
-        # the x86_64 ones run by the arm64x legs, then the aarch64 ones the
-        # native ARM64 leg runs. A run with no failure stages all three.
-        order = ["i686", "x86_64", "aarch64"]
-        cases = [*PE_TARGETS.items(), ("none", "")]
+        # the x86_64 ones run by the arm64x legs, the aarch64 ones the
+        # native ARM64 leg runs, then the macOS one with the native dylib
+        # beside it. A run with no failure stages all four.
+        order = ["i686", "x86_64", "aarch64", "native"]
+        cases = [*PE_TARGETS.items(), ("native", "native"), ("none", "")]
         for failed_arch, failed_target in cases:
             with self.subTest(failed_arch=failed_arch):
                 stage_dir = self.root / f"stage-{failed_arch}"
@@ -175,6 +231,12 @@ class E2eDiscoveryTests(unittest.TestCase):
                     # Only the binaries of the arches staged before the one that failed.
                     before = failed_arch == "none" or order.index(arch) < order.index(failed_arch)
                     self.assertEqual(staged.exists(), before, result.stdout)
+                # The native half only when every build succeeded: binary and dylib, or neither.
+                native = stage_dir / "native-d3d"
+                self.assertEqual((native / self.native_exe.name).exists(), failed_arch == "none",
+                                 result.stdout)
+                self.assertEqual((native / "libd3d9.dylib").exists(), failed_arch == "none",
+                                 result.stdout)
                 self.assertEqual(built.read_text(), "stage-build", result.stdout)
                 self.assertTrue((stage_dir / "tests/aarch64").is_dir(), result.stdout)
                 self.assertFalse((stage_dir / "x86_64-windows").exists(), result.stdout)
@@ -183,7 +245,7 @@ class E2eDiscoveryTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stdout)
                     with tarfile.open(stage_tar) as packed:
                         tops = {name.split("/", 1)[0] for name in packed.getnames()}
-                    self.assertEqual(tops, {"tests"}, result.stdout)
+                    self.assertEqual(tops, {"tests", "native-d3d"}, result.stdout)
                 else:
                     self.assertFalse(stage_tar.exists(), result.stdout)
                     self.assert_discovery_failed(result)

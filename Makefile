@@ -380,7 +380,8 @@ OUT_arm64x     := windows/target/arm64x/$(PROFILE)
 OUT_unix_arm64 := unix/target/$(UNIX_TARGET_arm64)/$(PROFILE)
 
 # The stage is everything a test machine needs: the PE builds, the unix `.so`,
-# the e2e test binaries per PE arch, and the e2e and conformance runners.
+# the e2e test binaries per PE arch, the native `libd3d9.dylib` with the macOS
+# e2e test binary beside it, and the e2e and conformance runners.
 # `STAGE=<dir>` points the install, e2e and conformance targets at an unpacked
 # stage instead of a build: the OUT_* dirs become the staged ones, the build
 # prerequisites drop, and both runners are the staged binaries, run against the
@@ -388,7 +389,8 @@ OUT_unix_arm64 := unix/target/$(UNIX_TARGET_arm64)/$(PROFILE)
 #
 # It comes in two halves that share STAGE_DIR and hold disjoint directories of
 # it: `stage-build` the layer and the runners (STAGE_BUILD_DIRS), `stage-tests`
-# the e2e test binaries (STAGE_TESTS_DIRS). CI builds the halves on two
+# the e2e test binaries and the native build its macOS binary tests
+# (STAGE_TESTS_DIRS). CI builds the halves on two
 # machines; an e2e machine unpacks both tars into one directory, a conformance
 # machine only `stage-build`'s, and each runs its suite with no toolchain of
 # its own. Locally `make stage` builds both halves and packs the complete
@@ -401,13 +403,13 @@ OUT_unix_arm64 := unix/target/$(UNIX_TARGET_arm64)/$(PROFILE)
 # either may run first, and a half that fails after that removal leaves no
 # complete tar of an earlier run behind. What stops a half before it leaves an
 # earlier complete tar in place: a failed requirement check of `stage-tests`,
-# or a failure in `all`.
+# or a failure in its prerequisite `native-d3d` or in `all`.
 STAGE_DIR := $(CURDIR)/windows/target/stage
 STAGE_OUT := $(CURDIR)/windows/target/mtld3d-stage.tar
 STAGE_BUILD_OUT := $(CURDIR)/windows/target/mtld3d-stage-build.tar
 STAGE_TESTS_OUT := $(CURDIR)/windows/target/mtld3d-stage-tests.tar
 STAGE_BUILD_DIRS := i386-windows aarch64-windows $(UNIX_WINEDIR_arm64) e2e conformance
-STAGE_TESTS_DIRS := tests
+STAGE_TESTS_DIRS := tests native-d3d
 ifdef STAGE
 OUT_i386       := $(STAGE)/i386-windows
 OUT_arm64x     := $(STAGE)/aarch64-windows
@@ -532,7 +534,8 @@ TAG          ?= $(shell git describe --tags --exact-match 2>/dev/null)
 # suffix runs the legs it names again on a PERF=1 build: `clippy-perf`,
 # `test-unit-perf`. A `-native-d3d` suffix names a leg of the native build,
 # `d3d9` and the unix side linked into one dylib for this machine's arch:
-# `clippy-native-d3d`, `doc-native-d3d`, `bundle-native-d3d`.
+# `clippy-native-d3d`, `doc-native-d3d`, `test-e2e-native-d3d`,
+# `bundle-native-d3d`.
 #
 # Every target here is phony: the recipes write into cargo's target dirs and the
 # Wine install, never into a file named after the target.
@@ -543,6 +546,7 @@ TAG          ?= $(shell git describe --tags --exact-match 2>/dev/null)
 	configure-test-prefix configure-test-prefix-locked configure-test-prefix-session \
 	configure-test-prefix-boot \
 	hybrid-winebuild-check test test-unit test-e2e-i686 test-e2e-arm64x test-e2e-arm64 \
+	test-e2e-native-d3d \
 	bench bench-ab bench-compare bench-shape clean-bench-ab bench-host bench-host-build \
 	conformance conformance-i686 conformance-arm64x \
 	conformance-baseline conformance-baseline-i686 conformance-baseline-arm64x \
@@ -1188,10 +1192,13 @@ stage-build: all
 # i686, x86_64, aarch64; a failed build stages no arch after it. The x86_64
 # binaries are the x64 suite the arm64x legs run as ARM64EC processes, and
 # the aarch64 ones the native ARM64 leg's. They import `d3d9.dll` by name
-# (`raw-dylib`) and link nothing `all` builds, so this half needs no layer
-# build: only the Wine's link archives and llvm-mingw's CRT, which their
-# build script reads.
-stage-tests:
+# (`raw-dylib`) and link nothing `all` builds, so they need no layer build:
+# only the Wine's link archives and llvm-mingw's CRT, which their build
+# script reads. After them, in `native-d3d/`, the native `libd3d9.dylib` of
+# `$(PROFILE)`, the profile `stage-build` builds the layer in, with its
+# `.dSYM`, and the macOS e2e test binary beside it, as `test-e2e-native-d3d`
+# runs them; a failed build of any test binary stages nothing there.
+stage-tests: native-d3d
 	$(WINE_SDK_REQUIRE)
 	$(LLVM_MINGW_REQUIRE)
 	$(call ARM64X_REQUIRE_TARGETS,$(PE_x64))
@@ -1200,6 +1207,8 @@ stage-tests:
 	$(call E2E_EXES_ASSIGN,$(call E2E_EXES,$(PE_i386))); cp -c $$exes $(STAGE_DIR)/tests/i686/
 	$(call E2E_EXES_ASSIGN,$(call E2E_EXES,$(PE_x64))); cp -c $$exes $(STAGE_DIR)/tests/x86_64/
 	$(call E2E_EXES_ASSIGN,$(call E2E_EXES,$(PE_arm64))); cp -c $$exes $(STAGE_DIR)/tests/aarch64/
+	$(call NATIVE_E2E_INTO,$(STAGE_DIR)/native-d3d)
+	$(DSYMUTIL) '$(STAGE_DIR)/native-d3d/libd3d9.dylib'
 	tar -cf $(STAGE_TESTS_OUT) -C $(STAGE_DIR) $(STAGE_TESTS_DIRS)
 
 # Both halves, and the whole stage in one tar (see STAGE above).
@@ -1240,17 +1249,21 @@ stage: stage-build stage-tests
 # LOG_DIR=<absolute unix path> puts every test process's log file (and its GPU
 # traces) in one directory instead of beside each test binary, so a machine
 # that is only reachable through its artifacts (a CI runner) can hand the logs
-# back, which every CI end-to-end leg does. The layer reads the directory on
-# the PE side, where the unix root is drive Z, and the runner writes the whole
+# back, which every CI end-to-end leg does. The layer of a Wine leg reads the
+# directory on the PE side, where the unix root is drive Z; the native leg's
+# layer reads the path as it is. The runner writes the whole
 # stderr of every process that died there beside those logs and moves the
 # layer's log of that process next to it, out of the layer's own retention.
 # Abnormal exits after complete test reports also keep captured stdout, stderr
 # and exit status together in a .process-log file, without changing verdicts.
 # Ten files of each kind are kept per directory.
-MTLD3D_CONF_TEST := shaderCache.enable=false;shader.asyncCompile=false;color.hdr.enable=false;debug.mainThreadChecker=true$(if $(SCALE),;render.scale=$(SCALE))$(if $(LOG_DIR),;log.dir=Z:$(LOG_DIR))
+MTLD3D_CONF_TEST_COMMON := shaderCache.enable=false;shader.asyncCompile=false;color.hdr.enable=false;debug.mainThreadChecker=true$(if $(SCALE),;render.scale=$(SCALE))
+MTLD3D_CONF_TEST := $(MTLD3D_CONF_TEST_COMMON)$(if $(LOG_DIR),;log.dir=Z:$(LOG_DIR))
+MTLD3D_CONF_TEST_NATIVE := $(MTLD3D_CONF_TEST_COMMON)$(if $(LOG_DIR),;log.dir=$(LOG_DIR))
 # Quoted: the config separator is `;`, which the shell would otherwise read as
 # a command separator and run the rest of the line as its own command.
 MTLD3D_TEST_ENV := MTLD3D_CONFIG='$(MTLD3D_CONF_TEST)' WINEDEBUG=
+MTLD3D_TEST_ENV_NATIVE := MTLD3D_CONFIG='$(MTLD3D_CONF_TEST_NATIVE)'
 
 # Every leg that needs a prefix depends on `install-windows-*` first, so
 # `mtld3d.dll` is already in lib/wine when wineboot creates the prefix and
@@ -1383,7 +1396,7 @@ configure-test-prefix-session:
 	-$(WINE_SERVER) -p >/dev/null 2>&1
 	-$(WINE_LOADER) wineboot >/dev/null 2>&1
 
-test: test-unit test-e2e-i686 test-e2e-arm64x test-e2e-arm64
+test: test-unit test-e2e-native-d3d test-e2e-i686 test-e2e-arm64x test-e2e-arm64
 
 # Host-native unit tests, built for this machine's native arch. Needs no
 # install and no wine at all, which is why it is its own leg: the windows
@@ -1484,6 +1497,31 @@ endef
 define E2E_EXES_ASSIGN
 exes="$(1)" || exit $$?
 endef
+# The macOS e2e test binary, for the native leg and the stage, from cargo's
+# own account the same way: the JSON is held until cargo succeeded, and it has
+# to name exactly one `e2e-<hash>` executable, wherever cargo put it (this
+# toolchain puts a test binary with a custom entry under `build/.../out/`).
+# Built in the test profile, as the PE test binaries are, against the dylib of
+# `$(PROFILE)` it opens from beside itself.
+define NATIVE_E2E_EXE_BUILD
+cd windows && $(NATIVE_D3D_ENV) cargo +$(RUST_STABLE) test --no-run -p mtld3d-tests --test e2e --target $(UNIX_NATIVE_TARGET) --message-format=json-render-diagnostics
+endef
+define NATIVE_E2E_EXE
+$$(output=$$(mktemp "$${TMPDIR:-/tmp}/mtld3d-native-e2e-exe.XXXXXX") || exit; \
+	$(NATIVE_E2E_EXE_BUILD) > "$$output"; result_code=$$?; \
+	if [ "$$result_code" -eq 0 ]; then \
+		found=$$(sed -n 's/^.*"executable":"\([^"]*\/e2e-[0-9a-f]*\)".*/\1/p' "$$output"); \
+		if [ "$$(printf '%s\n' "$$found" | grep -c .)" -eq 1 ]; then printf '%s\n' "$$found"; \
+		else echo "the native e2e build named no single e2e-<hash> executable: $$found" >&2; result_code=1; fi; \
+	fi; \
+	rm -f "$$output"; exit "$$result_code")
+endef
+# $(1) = a directory. Builds the macOS e2e test binary and puts it and the
+# native dylib into $(1), afresh, since the binary opens `libd3d9.dylib` from
+# beside itself. A failed build leaves $(1) as it was.
+define NATIVE_E2E_INTO
+$(call E2E_EXES_ASSIGN,$(NATIVE_E2E_EXE)); rm -rf '$(1)' && mkdir -p '$(1)' && cp -c $$exes '$(1)/' && cp -c '$(NATIVE_D3D_DYLIB)' '$(1)/libd3d9.dylib'
+endef
 E2E_EXES_i686    = $(if $(STAGE),$(STAGE)/tests/i686/*.exe,$(call E2E_EXES,$(PE_i386)))
 E2E_EXES_x86_64  = $(if $(STAGE),$(STAGE)/tests/x86_64/*.exe,$(call E2E_EXES,$(PE_x64)))
 E2E_EXES_aarch64 = $(if $(STAGE),$(STAGE)/tests/aarch64/*.exe,$(call E2E_EXES,$(PE_arm64)))
@@ -1579,6 +1617,23 @@ test-e2e-arm64: $(if $(STAGE),,windows-i686 windows-arm64x unix-arm64)
 	$(call E2E_EXES_ASSIGN,$(E2E_EXES_aarch64)); cd $(E2E_RUNNER_DIR) && WINEPREFIX='$(ARM64_LEG)/prefix' $(MTLD3D_TEST_ENV) \
 		$(E2E_RUNNER) --wine '$(ARM64_LEG)/sdk/bin/wine' $(E2E_FLAGS) -- $$exes; \
 		$(call LEG_STOP,$(ARM64_LEG))
+
+# The native leg: the macOS e2e test binary against the native `libd3d9.dylib`
+# beside it, no Wine. It installs nothing, so ISOLATED means nothing to it and
+# no Wine variable reaches it. From a build here the binary and the dylib are
+# cloned into one directory of their own; from a stage they are the staged
+# `native-d3d/`. The suite's configuration is the Wine legs' with `log.dir` as
+# a host path, and the flags are theirs too, JOBS included: the native suite
+# runs at 2 and 4 threads as it does at 1. The tests that fail against the
+# native build for a bug with an issue are listed in NATIVE_E2E_KNOWN_FAILURES;
+# the runner runs them apart and fails the leg if one passes (`--known-failures`
+# in `unix/e2e`).
+NATIVE_E2E_KNOWN_FAILURES := $(CURDIR)/windows/tests/known-failures/native-d3d.txt
+NATIVE_E2E_DIR = $(if $(STAGE),$(STAGE)/native-d3d,$(CURDIR)/windows/target/native/e2e-leg)
+test-e2e-native-d3d: $(if $(STAGE),,native-d3d)
+	$(if $(STAGE),,$(call NATIVE_E2E_INTO,$(NATIVE_E2E_DIR)))
+	cd $(E2E_RUNNER_DIR) && $(MTLD3D_TEST_ENV_NATIVE) \
+		$(E2E_RUNNER) --native --known-failures '$(NATIVE_E2E_KNOWN_FAILURES)' $(E2E_FLAGS) -- '$(NATIVE_E2E_DIR)'/e2e-*
 
 # d3d9 conformance (NOT part of `make test`): run Wine's upstream d3d9 test exe
 # against our installed builtin d3d9.dll, then diff per-site failure counts
@@ -2224,14 +2279,18 @@ test-unit-perf:
 
 # The native build: `d3d9` and the unix side linked into one `libd3d9.dylib`
 # for a macOS host, without Wine. No other leg compiles what
-# `clippy-native-d3d` lints and `doc-native-d3d` documents. The legs get their
-# own target dir for the reason `target/perf` does. Every leg unsets
+# `clippy-native-d3d` lints and `doc-native-d3d` documents, and
+# `test-e2e-native-d3d` runs the e2e suite's macOS binary against it. The legs
+# get their own target dir for the reason `target/perf` does. Every leg unsets
 # MTLD3D_PERF, so `make check PERF=1` and
 # `make test PERF=1` build no perf code into that dir, which no leg would lint.
 NATIVE_D3D_ENV := env -u MTLD3D_PERF MTLD3D_NATIVE_D3D=1 CARGO_TARGET_DIR=target/native
 # Relative for the production assert gate, whose loop splits a path with spaces.
 NATIVE_D3D_DYLIB_REL = windows/target/native/$(UNIX_NATIVE_TARGET)/$(PROFILE)/libd3d9.dylib
 NATIVE_D3D_DYLIB = $(CURDIR)/$(NATIVE_D3D_DYLIB_REL)
+# Writes the `.dSYM` beside a staged dylib; a variable so the Makefile's own
+# tests can stage a file that is no Mach-O image.
+DSYMUTIL := dsymutil
 
 clippy-native-d3d:
 	cd windows && $(NATIVE_D3D_ENV) cargo +$(RUST_STABLE) clippy -p d3d9 --target $(UNIX_NATIVE_TARGET) $(DENY_WARNINGS)

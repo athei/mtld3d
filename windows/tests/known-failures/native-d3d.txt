@@ -1,0 +1,11 @@
+# The tests that fail against the native libd3d9.dylib, which test-e2e-native-d3d
+# runs apart and expects to fail.
+#
+# One line per test: its id as the e2e runner prints it (`e2e::<libtest path>`),
+# a space, and `#<issue number>` of the issue that tracks the bug. A test is
+# listed only while it fails for a bug with an issue; when the bug is fixed the
+# test passes, the leg fails on that pass, and its line goes. Blank lines and
+# lines starting with `#` are comments. The runner refuses a malformed line, an
+# id listed twice, and an id the e2e binary does not carry.
+
+e2e::panic_report::a_panic_in_an_entry_point_writes_its_message_to_the_process_log #1307
