@@ -137,7 +137,8 @@ looping. After a fail-fast stop the stopped binary's tests left, its known
 failures among them, are counted as not run, so the total covers that
 binary's selection; each binary after it is one `SKIP <binary>::` line,
 uncounted. After a GPU hang the leg has no verdict (exit code 3, below), and
-its total counts only what ran before the hang.
+its total counts only the results of the processes that ended before the
+hung one: what the hung process reported is neither printed nor counted.
 
 A process that ends with tests unaccounted for leaves its whole stderr in the
 same directory as `<binary>-<pid>.stderr`, and every line the runner prints
