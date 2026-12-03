@@ -464,8 +464,16 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: macos-26
     # Long, because the step below waits up to 45 minutes for main's run when
-    # the tag was pushed on the heels of the commit, and the bundles and the
-    # native leg come after that wait.
+    # the tag was pushed on the heels of the commit (main's run takes about
+    # 16), and the rest of the job comes after that wait. Measured on this
+    # image: `prepare` 44 to 81 s and `make bundle` 6.4 to 8.1 min (the
+    # v0.15.3 to v0.15.5 release jobs), the native leg's make step 111 s
+    # replaying a stage and its report 31 s (the e2e native-d3d leg).
+    # Measured locally, where that leg runs in about half the time:
+    # `bundle-native-d3d` from a clean target 32 s, and the leg's cold
+    # compile of the test binary and the production runner 31 s. So about
+    # 15 minutes after the longest wait, whose 90 polls take 45 minutes of
+    # sleep plus their `gh` calls: 60 leaves no margin, 70 about ten minutes.
     timeout-minutes: 70
     permissions:
       # The draft, and the query for main's run.
