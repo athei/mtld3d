@@ -641,7 +641,7 @@ fn benchmark_environment_fixture() {
     let expected_inherited = [inherited("RUST_LOG"), format!("fex={}", inherited(fex_key))];
     let timeout = Duration::from_secs(5);
     let mut ordinary = WineLauncher::new(
-        Path::new("/bin/sh"),
+        Loader::Wine(PathBuf::from("/bin/sh")),
         &script,
         Some(&dir),
         timeout,

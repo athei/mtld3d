@@ -71,7 +71,7 @@ fn real_main() -> Result<ExitCode, String> {
             continue;
         }
         let mut launcher = WineLauncher::new(
-            &config.wine,
+            config.loader.clone(),
             exe,
             config.log_dir.as_deref(),
             config.timeout,

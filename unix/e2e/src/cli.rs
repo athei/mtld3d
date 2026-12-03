@@ -2,11 +2,13 @@
 
 use std::{path::PathBuf, time::Duration};
 
+use crate::run::Loader;
+
 /// Parsed invocation options.
 #[derive(Debug)]
 pub struct Config {
-    /// `--wine`: the Wine loader every test binary is spawned with.
-    pub wine: PathBuf,
+    /// `--wine <path>`, the Wine loader every test binary is spawned with, or `--native`: none.
+    pub loader: Loader,
     /// `--jobs`: how many tests a binary runs at once (`--test-threads`).
     pub jobs: u32,
     /// `--timeout`: how long a process may go without reporting a result.
@@ -27,12 +29,14 @@ pub struct Config {
 
 /// Parse CLI args (excluding `argv[0]`).
 ///
-/// Recognised: `--wine <path>`, `--jobs <N>`, `--timeout <secs>`,
+/// Recognised: `--wine <path>`, `--native`, `--jobs <N>`, `--timeout <secs>`,
 /// `--no-fail-fast`, `--filter <patterns>` (whitespace-separated),
 /// `--skip <patterns>` (whitespace-separated, applied after `--filter`, so a
 /// test that contains one is left out whatever the filter chose),
 /// `--log-dir <path>`, `--ignored`, then `--` and the test binaries.
-/// `--wine` and at least one binary are mandatory; `--jobs` defaults to 1,
+/// Exactly one of `--wine` (PE binaries, started by that loader) and
+/// `--native` (macOS binaries, started directly) and at least one binary
+/// are mandatory; `--jobs` defaults to 1,
 /// `--timeout` to 60 seconds, and the log directory to the one the layer
 /// writes its own per-process logs to, `mtld3d-logs` beside the test binary.
 /// Without `--ignored` the tests marked `#[ignore]` are reported as ignored
@@ -41,9 +45,10 @@ pub struct Config {
 /// # Errors
 ///
 /// Returns a message on an unknown flag, a flag missing or mis-parsing its
-/// value, a missing `--wine`, or no binary.
+/// value, neither or both of `--wine` and `--native`, or no binary.
 pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Config, String> {
     let mut wine: Option<PathBuf> = None;
+    let mut native = false;
     let mut jobs = 1;
     let mut timeout = Duration::from_mins(1);
     let mut fail_fast = true;
@@ -60,6 +65,7 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Config, Stri
                     .ok_or_else(|| "--wine needs a path".to_owned())?;
                 wine = Some(PathBuf::from(value));
             }
+            "--native" => native = true,
             "--jobs" => {
                 let value = args
                     .next()
@@ -107,12 +113,24 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Config, Stri
             other => return Err(format!("unknown argument {other:?}")),
         }
     }
-    let wine = wine.ok_or_else(|| "missing --wine <path to the wine loader>".to_owned())?;
+    let loader = match (wine, native) {
+        (Some(wine), false) => Loader::Wine(wine),
+        (None, true) => Loader::Direct,
+        (Some(_), true) => {
+            return Err("--wine and --native exclude each other: name one".to_owned());
+        }
+        (None, false) => {
+            return Err(
+                "missing --wine <path to the wine loader> or --native for macOS binaries"
+                    .to_owned(),
+            );
+        }
+    };
     if exes.is_empty() {
         return Err("no test binary given after --".to_owned());
     }
     Ok(Config {
-        wine,
+        loader,
         jobs,
         timeout,
         fail_fast,

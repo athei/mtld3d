@@ -16,7 +16,7 @@ use std::{
 use crate::{
     attribute::{Launcher, ProcessEnd},
     libtest::{self, Event, Parser},
-    run::{self, ExitKind},
+    run::{self, ExitKind, Loader},
 };
 
 /// How many kept files of each kind a directory holds, as many as the layer keeps logs.
@@ -66,9 +66,9 @@ pub fn binary_name(exe: &Path) -> String {
     }
 }
 
-/// Runs one test binary's processes under Wine.
+/// Runs one test binary's processes, through the Wine loader or directly.
 pub struct WineLauncher {
-    wine: PathBuf,
+    loader: Loader,
     exe: PathBuf,
     /// Where a dead process's whole stderr goes, beside the layer's own logs.
     log_dir: PathBuf,
@@ -82,7 +82,7 @@ pub struct WineLauncher {
 }
 
 impl WineLauncher {
-    /// A launcher for `exe`, keeping dead processes' stderr in `log_dir`.
+    /// A launcher for `exe`, started through `loader`, keeping dead processes' stderr in `log_dir`.
     ///
     /// `log_dir` is where the layer writes its own per-process logs, so the
     /// two accounts of one process sit together; `None` means the layer's
@@ -92,7 +92,7 @@ impl WineLauncher {
     ///
     /// Returns a message if the executable path cannot be made absolute.
     pub fn new(
-        wine: &Path,
+        loader: Loader,
         exe: &Path,
         log_dir: Option<&Path>,
         timeout: Duration,
@@ -109,7 +109,7 @@ impl WineLauncher {
             Path::to_path_buf,
         );
         Ok(Self {
-            wine: wine.to_path_buf(),
+            loader,
             exe,
             log_dir,
             timeout,
@@ -149,7 +149,7 @@ impl Launcher for WineLauncher {
         let mut parser = Parser::default();
         let mut stdout = String::new();
         let exit = run::run(
-            &self.wine,
+            &self.loader,
             &self.exe,
             &args,
             &self.env,
@@ -180,7 +180,7 @@ impl Launcher for WineLauncher {
             args.push("--ignored".to_owned());
         }
         let exit = run::run(
-            &self.wine,
+            &self.loader,
             &self.exe,
             &args,
             &self.env,
@@ -244,7 +244,7 @@ impl WineLauncher {
         let log_dir = self.log_dir.clone();
         let stem = self.exe_stem().to_owned();
         let exit = run::run_until(
-            &self.wine,
+            &self.loader,
             &self.exe,
             &args,
             &self.env,

@@ -1,8 +1,12 @@
 //! Unit tests for the runner's argument parser.
 
-use std::{path::Path, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use super::parse_args;
+use crate::run::Loader;
 
 fn args(tokens: &[&str]) -> std::vec::IntoIter<String> {
     tokens
@@ -15,7 +19,7 @@ fn args(tokens: &[&str]) -> std::vec::IntoIter<String> {
 #[test]
 fn defaults_fill_in_behind_the_mandatory_pair() {
     let config = parse_args(args(&["--wine", "/w", "--", "/a.exe", "/b.exe"])).unwrap();
-    assert_eq!(config.wine.to_str(), Some("/w"));
+    assert_eq!(config.loader, Loader::Wine(PathBuf::from("/w")));
     assert_eq!(config.jobs, 1);
     assert_eq!(config.timeout, Duration::from_mins(1));
     assert!(config.fail_fast);
@@ -66,4 +70,14 @@ fn missing_and_malformed_inputs_name_themselves() {
     assert!(err(&["--wine", "/w", "--log-dir"]).contains("--log-dir"));
     assert!(err(&["--wine", "/w", "--skip"]).contains("--skip"));
     assert!(err(&["--wine", "/w", "--bogus", "--", "/a"]).contains("--bogus"));
+    assert!(err(&["--wine", "/w", "--native", "--", "/a"]).contains("exclude each other"));
+    assert!(err(&["--", "/a"]).contains("--native"));
+}
+
+#[test]
+fn native_binaries_are_started_directly() {
+    let config = parse_args(args(&["--native", "--jobs", "2", "--", "/e2e"])).unwrap();
+    assert_eq!(config.loader, Loader::Direct);
+    assert_eq!(config.jobs, 2);
+    assert_eq!(config.exes, [PathBuf::from("/e2e")]);
 }
