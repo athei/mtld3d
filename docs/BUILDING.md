@@ -179,8 +179,12 @@ minutes and about 5.6 GB of disk (3.3 GB under `windows`, 2.3 GB under
 a macOS host, without Wine, in `windows/target/native`. The Makefile asks for
 `WINE_SDK` here too, as for every target, and this one does not read it.
 `MTLD3D_NATIVE_D3D=1` sets the `cfg(native_d3d)` that selects the unix side's
-native host; a non-Windows `d3d9` without it fails to build. A host keeps the
-library loaded until it exits, because its `AppKit` observers stay installed.
+native host; a non-Windows `d3d9` without it fails to build. `d3d9` is built
+as a static library and linked by the Makefile with `Direct3DCreate9` and
+`Direct3DCreate9Ex` as its only exports, and the build fails, naming the
+symbol, when the dylib's export trie holds any other (`NATIVE_EXPORT_GATE`).
+A host keeps the library loaded until it exits, because its `AppKit`
+observers stay installed.
 The end-to-end suite's `e2e` binary also builds for macOS, with the
 native-only tests of its `native/` tree
 ([`windows/tests/COVERAGE.md`](../windows/tests/COVERAGE.md)), and opens the

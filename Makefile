@@ -2284,12 +2284,47 @@ test-unit-perf:
 # MTLD3D_PERF, so `make check PERF=1` and
 # `make test PERF=1` build no perf code into that dir, which no leg would lint.
 NATIVE_D3D_ENV := env -u MTLD3D_PERF MTLD3D_NATIVE_D3D=1 CARGO_TARGET_DIR=target/native
+# Where cargo puts the static library. The build's stderr is kept beside it
+# for the native libraries rustc names in a note, which cargo repeats when it
+# replays the output of a build it did not need to redo.
+NATIVE_D3D_OUT = $(CURDIR)/windows/target/native/$(UNIX_NATIVE_TARGET)/$(PROFILE)
+NATIVE_D3D_STDERR = $(NATIVE_D3D_OUT)/native-d3d.stderr
+# The macOS the dylib is built for, read from the cargo configuration that
+# gives it to rustc, so the link and the compile take the same floor.
+NATIVE_D3D_MACOS = $(shell sed -n 's/^MACOSX_DEPLOYMENT_TARGET = "\(.*\)"$$/\1/p' '$(CURDIR)/windows/.cargo/config.toml')
 # Relative for the production assert gate, whose loop splits a path with spaces.
 NATIVE_D3D_DYLIB_REL = windows/target/native/$(UNIX_NATIVE_TARGET)/$(PROFILE)/libd3d9.dylib
 NATIVE_D3D_DYLIB = $(CURDIR)/$(NATIVE_D3D_DYLIB_REL)
+# The symbols `libd3d9.dylib` exports, and the only ones it may: the link
+# exports these and NATIVE_EXPORT_GATE fails a dylib that exports another.
+NATIVE_D3D_EXPORTS := _Direct3DCreate9 _Direct3DCreate9Ex
 # Writes the `.dSYM` of a staged or bundled dylib; a variable so the
 # Makefile's own tests can stage a file that is no Mach-O image.
 DSYMUTIL := dsymutil
+# Reads a dylib's export trie for NATIVE_EXPORT_GATE; a variable for the same
+# reason.
+DYLD_INFO := dyld_info
+
+# The check that the native `libd3d9.dylib` $(1) exports exactly
+# NATIVE_D3D_EXPORTS. It reads the export trie, the table `dlsym` and the
+# dynamic linker look a name up in (`dyld_info -exports`), rather than the
+# symbol table `nm -gU` lists: `nmedit` can make a symbol local in the one
+# and leave it exported in the other. It names every symbol the dylib exports
+# beyond the list, and every one of the list it lacks.
+define NATIVE_EXPORT_GATE
+dylib='$(1)' ; \
+table=$$($(DYLD_INFO) -exports "$$dylib") || { echo "native-export-gate: cannot read the exports of $$dylib" >&2; exit 1; } ; \
+actual=$$(printf '%s\n' "$$table" | awk '$$1 ~ /^0x/ { print $$2 }') ; \
+status=0 ; \
+for sym in $$actual ; do \
+	case ' $(NATIVE_D3D_EXPORTS) ' in *" $$sym "*) ;; \
+	*) echo "native-export-gate: $$dylib exports $$sym, which is not one of $(NATIVE_D3D_EXPORTS)" >&2; status=1 ;; esac ; \
+done ; \
+for sym in $(NATIVE_D3D_EXPORTS) ; do \
+	printf '%s\n' "$$actual" | grep -q -x -F "$$sym" || { echo "native-export-gate: $$dylib does not export $$sym" >&2; status=1; } ; \
+done ; \
+[ $$status = 0 ]
+endef
 
 clippy-native-d3d:
 	cd windows && $(NATIVE_D3D_ENV) cargo +$(RUST_STABLE) clippy -p d3d9 --target $(UNIX_NATIVE_TARGET) $(DENY_WARNINGS)
@@ -2298,11 +2333,31 @@ clippy-native-d3d:
 	# for macOS; the binaries of their own and the examples are Win32 programs.
 	cd windows && $(NATIVE_D3D_ENV) cargo +$(RUST_STABLE) clippy -p mtld3d-tests --target $(UNIX_NATIVE_TARGET) --lib --test e2e $(DENY_WARNINGS)
 
-# The install name is `@rpath/libd3d9.dylib`, as `unix-arm64` gives the `.so`
-# one, rather than the path of the file in the build directory.
+# `d3d9` is built as a static library and linked here, as the PE DLLs are,
+# because rustc's link of a cdylib exports every symbol a crate gave a name
+# of its own (objc2's `define_class!` names four statics per class), and
+# `ld` neither narrows rustc's exported-symbols list with a second one, which
+# it adds, nor takes `-unexported_symbol` or `-no_exported_symbols` beside
+# it. The link is the one rustc makes for a cdylib (`cc -dynamiclib
+# -nodefaultlibs -Wl,-dead_strip`, the deployment target, and the native
+# libraries rustc names for the static library, in its order, duplicates
+# kept, so `ld`'s warning about them is off) with NATIVE_D3D_EXPORTS as the
+# only exports; `-u` pulls each from the archive. The install name is
+# `@rpath/libd3d9.dylib`, as `unix-arm64` gives the `.so` one, rather than
+# the path of the file in the build directory. Every native dylib comes from
+# here: the native leg's, the stage's and the bundle's.
 native-d3d:
+	[ -n '$(NATIVE_D3D_MACOS)' ] || { echo "native-d3d: windows/.cargo/config.toml sets no MACOSX_DEPLOYMENT_TARGET" >&2; exit 1; }
+	mkdir -p '$(NATIVE_D3D_OUT)'
 	cd windows && $(NATIVE_D3D_ENV) cargo +$(RUST_STABLE) rustc --profile $(PROFILE) -p d3d9 --target $(UNIX_NATIVE_TARGET) \
-		-- -C link-arg=-Wl,-install_name,@rpath/libd3d9.dylib
+		--crate-type staticlib -- --print native-static-libs 2> '$(NATIVE_D3D_STDERR)' ; \
+		status=$$? ; cat '$(NATIVE_D3D_STDERR)' >&2 ; exit $$status
+	libs=$$(sed -n 's/^note: native-static-libs: //p' '$(NATIVE_D3D_STDERR)') && [ -n "$$libs" ] || \
+		{ echo "native-d3d: cargo's output names no native libraries for the link" >&2; exit 1; } ; \
+	cc --target=$(UNIX_NATIVE_TARGET) -mmacosx-version-min=$(NATIVE_D3D_MACOS) -dynamiclib -nodefaultlibs -Wl,-dead_strip -Wl,-no_warn_duplicate_libraries \
+		-Wl,-install_name,@rpath/libd3d9.dylib $(foreach sym,$(NATIVE_D3D_EXPORTS),-Wl,-exported_symbol,$(sym) -Wl,-u,$(sym)) \
+		-o '$(NATIVE_D3D_DYLIB)' '$(NATIVE_D3D_OUT)/libd3d9.a' $$libs
+	$(call NATIVE_EXPORT_GATE,$(NATIVE_D3D_DYLIB))
 
 # The native build's two release archives, apart from `bundle` and mirroring
 # its pair. `mtld3d-native-d3d.tar.xz` holds the production `libd3d9.dylib`,

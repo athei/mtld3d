@@ -336,9 +336,9 @@ Wine loads:
   version resource, which a host has none of. `csgo` needs a host named
   `csgo.exe` whose `SteamAppId` environment variable is `4465480` or `730`.
 - `GetAdapterMonitor` answers NULL and the adapter LUID is zero.
-- The only exported functions are `Direct3DCreate9` and `Direct3DCreate9Ex`.
-  The other four exported symbols are the data `define_class!` gives the
-  cursor class `Mtld3dViewCursor`, which allows one copy of the library per
+- The library exports `Direct3DCreate9` and `Direct3DCreate9Ex` and no other
+  symbol. Its cursor class is registered with the Objective-C runtime under
+  the fixed name `Mtld3dViewCursor`, which allows one copy of the library per
   process.
 - The unix side's latency-critical activity is declared in the host process.
 - No crash handler is installed: the process's signals are the host's.

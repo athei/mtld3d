@@ -43,7 +43,7 @@ The library is ad-hoc signed by the linker, with no Team ID. A host built
 with the Hardened Runtime and library validation loads it only after signing
 it with the host's own identity, as it signs its other bundled libraries.
 
-It exports these two functions:
+It exports these two functions and no other symbol:
 
 ```c
 IDirect3D9 *Direct3DCreate9(UINT SDKVersion);
@@ -53,14 +53,11 @@ HRESULT Direct3DCreate9Ex(UINT SDKVersion, IDirect3D9Ex **ppD3D);
 - `SDKVersion` is not checked.
 - `Direct3DCreate9Ex` returns `D3DERR_INVALIDCALL` for a null `ppD3D`.
 
-Its other four exported symbols belong to its cursor class, the `NSCursor`
-subclass `Mtld3dViewCursor`: `__CLASS_Mtld3dViewCursor`,
-`__IVAR_OFFSET_Mtld3dViewCursor`, `__DROP_FLAG_OFFSET_Mtld3dViewCursor` and
-`__REGISTER_CLASS_Mtld3dViewCursor`. The library registers that class with
-the Objective-C runtime under its fixed name when it first shows a cursor, and
-the registration panics, which aborts the process, when a class of that name
-already exists. So a process holds one copy of the library, and the host
-defines no class named `Mtld3dViewCursor`.
+The library's cursor is an `NSCursor` subclass it registers with the
+Objective-C runtime under the fixed name `Mtld3dViewCursor` when it first
+shows a cursor. The registration panics, which aborts the process, when a
+class of that name already exists. So a process holds one copy of the
+library, and the host defines no class named `Mtld3dViewCursor`.
 
 Keep the library loaded until the process exits; do not `dlclose` it. The
 AppKit notification observers it installs stay registered for the life of the
