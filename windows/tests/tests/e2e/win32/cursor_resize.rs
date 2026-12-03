@@ -11,8 +11,11 @@
 
 use mtld3d_core::cursor::{SIZE_MAXIMIZED, SIZE_MINIMIZED, SIZE_RESTORED};
 use mtld3d_tests::{
-    Harness, HarnessConfig, WA_ACTIVE, WA_INACTIVE, WM_ACTIVATE, WM_ACTIVATEAPP,
-    WM_HARNESS_RESTORE, WM_SIZE, set_window_pos, window_rect,
+    Harness, HarnessConfig,
+    os::{
+        HarnessWin32, WA_ACTIVE, WA_INACTIVE, WM_ACTIVATE, WM_ACTIVATEAPP, WM_HARNESS_RESTORE,
+        WM_SIZE, set_window_pos, window_rect,
+    },
 };
 use mtld3d_types::{D3D_OK, D3DFMT_A8R8G8B8, D3DPOOL_SCRATCH};
 

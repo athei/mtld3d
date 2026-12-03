@@ -5664,20 +5664,6 @@ fn reset_impl(this: *mut c_void, present_params: *mut c_void, call: ResetCall) -
         );
         return D3DERR_INVALIDCALL;
     }
-    // A platform without exclusive fullscreen refuses the request as a
-    // malformed one, leaving the device as it was.
-    if pp.windowed == 0 && !crate::platform::exclusive_fullscreen() {
-        log_failed_reset(
-            dev,
-            &log,
-            &pp,
-            format_args!(
-                "rejected, Windowed = FALSE and this build offers no exclusive fullscreen"
-            ),
-            ResetFailureEffect::Unchanged,
-        );
-        return D3DERR_INVALIDCALL;
-    }
     // A Reset with well-formed parameters ends an open `BeginStateBlock`
     // recording whether or not it goes on to succeed, before it looks for
     // outstanding references: the recording dies with the state it was
@@ -5697,6 +5683,20 @@ fn reset_impl(this: *mut c_void, present_params: *mut c_void, call: ResetCall) -
             &log,
             &pp,
             format_args!("rejected, a fullscreen request may not carry zero dimensions"),
+            ResetFailureEffect::Unchanged,
+        );
+        return reject_reset(dev);
+    }
+    // A platform without exclusive fullscreen refuses the request as it
+    // refuses a malformed fullscreen one, above.
+    if pp.windowed == 0 && !crate::platform::exclusive_fullscreen() {
+        log_failed_reset(
+            dev,
+            &log,
+            &pp,
+            format_args!(
+                "rejected, Windowed = FALSE and this build offers no exclusive fullscreen"
+            ),
             ResetFailureEffect::Unchanged,
         );
         return reject_reset(dev);

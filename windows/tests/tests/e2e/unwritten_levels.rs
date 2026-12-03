@@ -17,10 +17,10 @@ use mtld3d_types::{
     D3DTADDRESS_CLAMP, D3DTEXF_POINT, D3DUSAGE_DYNAMIC,
 };
 
-const BLACK: u32 = 0xFF00_0000;
+pub const BLACK: u32 = 0xFF00_0000;
 
 /// Side of the square DXT1 textures the probes create.
-const PROBE_SIDE: u32 = 16;
+pub const PROBE_SIDE: u32 = 16;
 
 /// Release-then-probe rounds a test runs; any round may land on released memory.
 const ROUNDS: usize = 4;
@@ -29,10 +29,10 @@ const ROUNDS: usize = 4;
 const RELEASED_PER_ROUND: usize = 8;
 
 /// A clear that is not black, so a probe draw that never landed shows.
-const CLEAR: u32 = 0xFFFF_00FF;
+pub const CLEAR: u32 = 0xFFFF_00FF;
 
 /// The colour lanes of a sampled pixel, which every device stores as written.
-const RGB: u32 = 0x00FF_FFFF;
+pub const RGB: u32 = 0x00FF_FFFF;
 
 /// The colour lanes of a DXT1 block whose endpoints are `0xF800`.
 const RED_RGB: u32 = 0x00FF_0000;
@@ -47,10 +47,10 @@ const YELLOW_565: u16 = 0xFFE0;
 const RED_565: u16 = 0xF800;
 
 /// The 32-bit texel the released volumes and 32-bit levels are filled with.
-const YELLOW_X8: u32 = 0xFFFF_FF00;
+pub const YELLOW_X8: u32 = 0xFFFF_FF00;
 
 /// The 32-bit texel a probe's partial write stores.
-const RED_X8: u32 = 0xFFFF_0000;
+pub const RED_X8: u32 = 0xFFFF_0000;
 
 /// A full-backbuffer quad (two triangles) with UVs spanning the unit square.
 ///
@@ -195,7 +195,7 @@ fn draw_volume_row<const N: usize>(
 }
 
 /// Draw `tex` point-sampled across the back buffer over `clear`, return the quadrant centres.
-fn draw_quadrants(h: &Harness, tex: &Texture<'_>, clear: u32) -> [u32; 4] {
+pub fn draw_quadrants(h: &Harness, tex: &Texture<'_>, clear: u32) -> [u32; 4] {
     draw_2d(
         h,
         tex,
@@ -206,7 +206,7 @@ fn draw_quadrants(h: &Harness, tex: &Texture<'_>, clear: u32) -> [u32; 4] {
 
 /// Fail unless a released texture's level reached the GPU as the bright yellow it was filled with.
 #[track_caller]
-fn assert_released_yellow(pixel: u32) {
+pub fn assert_released_yellow(pixel: u32) {
     let px = Rgba8::from_pixel(pixel);
     assert!(
         px.r > 200 && px.g > 200 && px.b < 60,
@@ -231,7 +231,7 @@ fn release_round(h: &Harness, release_one: impl Fn()) {
 }
 
 /// Run [`ROUNDS`] rounds of releases followed by a probe, collect each probe's colour lanes.
-fn probe_after_releases<const N: usize>(
+pub fn probe_after_releases<const N: usize>(
     h: &Harness,
     release_one: impl Fn(),
     probe: impl Fn() -> [u32; N],
@@ -642,51 +642,5 @@ fn a_first_discard_lock_of_a_new_dynamic_default_pool_level_hands_out_zero() {
         sampled.iter().all(|columns| *columns == [RED_RGB, 0, 0, 0]),
         "dynamic default-pool level under D3DLOCK_DISCARD: the block columns the write left \
          alone sample black in every round, got {sampled:06x?}"
-    );
-}
-
-/// A device context of a new default-pool level maps zero where GDI draws nothing.
-///
-/// `GetDC` re-creates the level's staging from the page-box pool the
-/// released textures' levels went back to, and `ReleaseDC` uploads the whole
-/// level. GDI paints the top-left quadrant red; the other three sample black.
-#[test]
-fn a_device_context_of_a_new_default_pool_level_maps_zero_where_gdi_draws_nothing() {
-    const SIDE: u32 = PROBE_SIDE;
-    // `COLORREF` red, `0x00BBGGRR`.
-    const RED_COLORREF: u32 = 0x0000_00FF;
-    let h = Harness::new();
-    let create = || h.create_texture(SIDE, SIDE, 1, 0, D3DFMT_X8R8G8B8, D3DPOOL_DEFAULT);
-    let sampled = probe_after_releases(
-        &h,
-        || {
-            let tex = create();
-            let source =
-                h.create_offscreen_plain_surface(SIDE, SIDE, D3DFMT_X8R8G8B8, D3DPOOL_SYSTEMMEM);
-            source
-                .lock_rect(0)
-                .write_u32(&vec![YELLOW_X8; (SIDE * SIDE) as usize]);
-            assert_eq!(
-                h.update_surface_hr(&source, &tex.surface_level(0)),
-                0,
-                "UpdateSurface"
-            );
-            assert_released_yellow(draw_quadrants(&h, &tex, BLACK)[0]);
-        },
-        || {
-            let probe = create();
-            let surface = probe.surface_level(0);
-            let dc = surface.dc();
-            dc.fill_block((SIDE / 2).cast_signed(), RED_COLORREF);
-            assert_eq!(dc.release(), 0, "ReleaseDC");
-            draw_quadrants(&h, &probe, CLEAR)
-        },
-    );
-    assert!(
-        sampled
-            .iter()
-            .all(|quadrants| *quadrants == [RED_X8 & RGB, 0, 0, 0]),
-        "default-pool level under GetDC: the quadrants GDI left alone sample black in every \
-         round, got {sampled:06x?}"
     );
 }

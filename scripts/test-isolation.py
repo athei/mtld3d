@@ -364,7 +364,7 @@ class LegTests(FakeWineTestCase):
         self.assertTrue(build and tests, lines)
         self.assertFalse(set(build) & set(tests), lines)
         self.assertEqual(sorted(packed["mtld3d-stage.tar"]), sorted(build + tests), lines)
-        self.assertEqual(sorted(tests), ["tests"])
+        self.assertEqual(sorted(tests), ["native-d3d", "tests"])
         self.assertIn("aarch64-windows", build)
         # Each half also removes the complete tar, which it makes stale.
         removed = {}
@@ -389,6 +389,10 @@ class LegTests(FakeWineTestCase):
         self.assertIn(".wine-isolated/leg-arm64/sdk/bin/wine", test)
         self.assertIn("--target aarch64-pc-windows-msvc --message-format", test)
         self.assertNotIn(".wine-isolated/leg-x86_64", test)
+        # And the native leg: the macOS binary against the native dylib, with
+        # its known failures.
+        self.assertIn(" --native --known-failures ", test)
+        self.assertIn("windows/tests/known-failures/native-d3d.txt", test)
         # `conformance-baseline` records the native and scale variants of both legs.
         for goal, variant, rounds in (("conformance", "", 1),
                                       ("conformance-baseline", "--update-baseline", 2),
@@ -740,6 +744,49 @@ class InstallLayoutTests(FakeWineTestCase):
         self.assertEqual(len(runs), 1, output)
         self.assertIn(f"--wine {root}/sdk/bin/wine", runs[0])
         self.assertIn(f"{self.stage}/tests/aarch64/e2e-fixture.exe", runs[0])
+
+    def test_the_staged_native_leg_runs_the_staged_binary_and_builds_nothing(self):
+        # The staged macOS binary with the staged dylib beside it, through the
+        # staged runner: no cargo, no Wine tree, the Wine legs' configuration
+        # with a host log directory, and the Wine legs' JOBS default.
+        native = self.stage / "native-d3d"
+        native.mkdir(parents=True)
+        (native / "e2e-fixture").touch()
+        (native / "libd3d9.dylib").touch()
+        runner = self.stage / "e2e/arm64/mtld3d-e2e"
+        runner.parent.mkdir(parents=True)
+        runner.write_text("#!/bin/sh\nprintf 'runner:%s\\n' \"$*\"\n"
+                          "printf 'config:%s\\n' \"$MTLD3D_CONFIG\"\n")
+        runner.chmod(0o755)
+        tools = self.root / "tools"
+        tools.mkdir()
+        cargo_ran = self.root / "cargo-ran"
+        for tool in ("cargo", "rustc"):
+            fake = tools / tool
+            fake.write_text(f"#!/bin/sh\ntouch {cargo_ran}\nexit 1\n")
+            fake.chmod(0o755)
+        self.environment["PATH"] = f"{tools}{os.pathsep}{self.environment['PATH']}"
+        log_dir = self.root / "native-logs"
+        for arguments, jobs in (((), "4"), (("JOBS=2",), "2")):
+            with self.subTest(arguments=arguments):
+                output = self.run_make(f"STAGE={self.stage}", f"LOG_DIR={log_dir}", *arguments,
+                                       "test-e2e-native-d3d")
+                runs = self.printed(output, "runner:")
+                self.assertEqual(len(runs), 1, output)
+                self.assertIn(f" -- {native}/e2e-fixture", runs[0])
+                self.assertIn(f"--native --known-failures {MAKEFILE.parent}/windows/tests/"
+                              "known-failures/native-d3d.txt", runs[0])
+                self.assertIn(f"--jobs {jobs} ", runs[0])
+                self.assertIn(f"--log-dir {log_dir}", runs[0])
+                self.assertNotIn("--wine", runs[0])
+                configs = self.printed(output, "config:")
+                self.assertEqual(len(configs), 1, output)
+                self.assertNotIn("presentOccluded", configs[0])
+                self.assertNotIn("Z:", configs[0])
+                self.assertTrue(configs[0].endswith(f";log.dir={log_dir}"), configs[0])
+                self.assertIn("debug.mainThreadChecker=true", configs[0])
+        self.assertFalse(cargo_ran.exists())
+        self.assertFalse((self.work / ".wine-isolated").exists())
 
 
 USER_REG = """WINE REGISTRY Version 2

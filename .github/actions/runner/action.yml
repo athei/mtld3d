@@ -2,9 +2,11 @@ name: runner
 description: Bring up a test machine that replays a staged build, with no toolchain of its own.
 
 # A test leg builds nothing: it takes the stage `build` and `build-tests`
-# packed and runs the suites against the pinned arm64 Wine. So this holds the
-# Wine SDK and the unpacked stage, which carries both runners and, when the leg
-# asks for them, the e2e test binaries, and nothing else. The Makefile does the
+# packed and runs the suites against the pinned arm64 Wine, or the native
+# leg against the staged dylib. So this holds the Wine SDK unless the leg
+# runs none, and the unpacked stage, which carries both runners and, when the
+# leg asks for them, the e2e test binaries and the native build, and nothing
+# else. The Makefile does the
 # rest through `STAGE=`, whose targets call neither cargo nor nextest. The Wine
 # tag comes from WINE_RELEASE, which ci.yml's `env` block sets.
 inputs:
@@ -13,6 +15,13 @@ inputs:
       'true' also unpacks the e2e test binaries (the `stage-tests` artifact)
       beside the layer half (`stage-build`), which every leg unpacks. The
       conformance legs run Wine's own test binaries and pass 'false'.
+    default: 'true'
+  wine:
+    description: >
+      'false' leaves the Wine SDK out, for the native e2e leg, which runs no
+      Wine. WINE_SDK is still set, since the Makefile needs the variable for
+      every call and reads the tree only for a target that uses it. Any other
+      value, empty included, brings the Wine up.
     default: 'true'
 
 runs:
@@ -41,13 +50,14 @@ runs:
     # would store the installed tree.
     - name: Restore the Wine SDK
       id: wine-cache
+      if: inputs.wine != 'false'
       uses: actions/cache/restore@v6
       with:
         path: ~/wine-sdk
         key: wine-${{ runner.os }}-${{ runner.arch }}-${{ steps.wine.outputs.tag }}
 
     - name: Download the pinned Wine SDK
-      if: steps.wine-cache.outputs.cache-hit != 'true'
+      if: inputs.wine != 'false' && steps.wine-cache.outputs.cache-hit != 'true'
       shell: bash
       run: |
         mkdir -p "$HOME/wine-sdk"
@@ -56,7 +66,7 @@ runs:
         tar -xJf "$RUNNER_TEMP/wine.tar.xz" -C "$HOME/wine-sdk"
 
     - name: Save the Wine SDK
-      if: steps.wine-cache.outputs.cache-hit != 'true'
+      if: inputs.wine != 'false' && steps.wine-cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@v6
       with:
         path: ~/wine-sdk

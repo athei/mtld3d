@@ -132,11 +132,7 @@ fn a_frame_cap_paces_a_hidden_window() {
         cap_workload();
         return;
     }
-    run_in_private_log_child(
-        CAP_CHILD_NAME,
-        "unshown_pacing::a_frame_cap_paces_a_hidden_window",
-        DRAWABLE_LOG_FILTER,
-    );
+    run_in_private_log_child(CAP_CHILD_NAME, DRAWABLE_LOG_FILTER);
 }
 
 fn cap_workload() {
@@ -168,11 +164,7 @@ fn vsync_paces_a_hidden_window_at_the_panel_interval() {
         vsync_workload();
         return;
     }
-    run_in_private_log_child(
-        VSYNC_CHILD_NAME,
-        "unshown_pacing::vsync_paces_a_hidden_window_at_the_panel_interval",
-        DRAWABLE_LOG_FILTER,
-    );
+    run_in_private_log_child(VSYNC_CHILD_NAME, DRAWABLE_LOG_FILTER);
 }
 
 fn vsync_workload() {

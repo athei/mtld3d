@@ -1641,10 +1641,11 @@ impl Drop for Surface<'_> {
 
 /// A held `IDirect3DSurface9::GetDC` memory DC.
 ///
-/// Reads and writes pixels through GDI, which is how a test observes the
-/// surface exactly as a game's GDI drawing does. [`Self::release`] hands back
-/// the `ReleaseDC` hr; a dropped guard leaves the DC held, which the next
-/// `LockRect` / `GetDC` on the surface then rejects.
+/// A Win32 test reads and writes its pixels through GDI (`os::SurfaceDcGdi`),
+/// which is how a test observes the surface exactly as a game's GDI drawing
+/// does. [`Self::release`] hands back the `ReleaseDC` hr; a dropped guard
+/// leaves the DC held, which the next `LockRect` / `GetDC` on the surface
+/// then rejects.
 pub struct SurfaceDc<'a> {
     surface: *mut c_void,
     hdc: *mut c_void,
@@ -1652,39 +1653,13 @@ pub struct SurfaceDc<'a> {
 }
 
 impl SurfaceDc<'_> {
-    /// Read one pixel as a `COLORREF` (`0x00BBGGRR`).
+    /// The device context the surface's `GetDC` handed out.
+    ///
+    /// For the platform's GDI access to the pixels (`os::SurfaceDcGdi` on
+    /// Win32), its only reader; a portable test has no use for the handle.
     #[must_use]
-    pub fn get_pixel(&self, x: i32, y: i32) -> u32 {
-        crate::win32::dc_get_pixel(self.hdc.addr(), x, y)
-    }
-
-    /// Paint one pixel; `color` is a `COLORREF` (`0x00BBGGRR`).
-    ///
-    /// Returns the colour GDI stored, which for a DIB of a lower-precision
-    /// format is the nearest representable one.
-    #[must_use]
-    pub fn set_pixel(&self, x: i32, y: i32, color: u32) -> u32 {
-        crate::win32::dc_set_pixel(self.hdc.addr(), x, y, color)
-    }
-
-    /// Paint a `side` x `side` block of `color` (a `COLORREF`), origin at the top left.
-    ///
-    /// A block rather than a lone pixel: under a `render.scale` the write-back
-    /// is a downscale and the read-back an upscale, and only an interior pixel
-    /// comes through a resample pair unchanged.
-    ///
-    /// # Panics
-    /// Panics if GDI stores any pixel as a colour other than `color`.
-    pub fn fill_block(&self, side: i32, color: u32) {
-        for y in 0..side {
-            for x in 0..side {
-                assert_eq!(
-                    self.set_pixel(x, y, color),
-                    color,
-                    "SetPixel into the DC stores the colour it was handed",
-                );
-            }
-        }
+    pub const fn hdc(&self) -> *mut c_void {
+        self.hdc
     }
 
     /// `ReleaseDC`, returning the hr.

@@ -18,10 +18,10 @@ use mtld3d_types::{
     D3DUSAGE_RENDERTARGET, D3DVIEWPORT9, PrimitiveMiscCaps,
 };
 
-const BLACK: u32 = 0xFF00_0000;
+pub const BLACK: u32 = 0xFF00_0000;
 const RED: u32 = 0xFFFF_0000;
-const GREEN: u32 = 0xFF00_FF00;
-const BLUE: u32 = 0xFF00_00FF;
+pub const GREEN: u32 = 0xFF00_FF00;
+pub const BLUE: u32 = 0xFF00_00FF;
 
 /// `ps_3_0 { def c0, 0,1,0,1; def c1, 0,0,1,1; mov oC0, c0; mov oC1, c1; }`
 ///
@@ -30,7 +30,7 @@ const BLUE: u32 = 0xFF00_00FF;
 /// `[30:28]` and `[12:11]`; `0xE4` = `.xyzw` swizzle; `0xF` write mask), so
 /// the `oC1` destination is `0x800F_0801` and the `c1` source `0xA0E4_0001`.
 #[rustfmt::skip]
-const PS_TWO_TARGETS: [u32; 20] = [
+pub const PS_TWO_TARGETS: [u32; 20] = [
     0xFFFF_0300,                                        // ps_3_0
     0x0500_0051, 0xA00F_0000,                           // def c0,
     0x0000_0000, 0x3F80_0000, 0x0000_0000, 0x3F80_0000, //   0, 1, 0, 1
@@ -63,7 +63,7 @@ const PS_WHITE_BOTH: [u32; 14] = [
 ];
 
 /// A clip-space triangle covering the whole target.
-const fn full_cover() -> [PosColorVertex; 3] {
+pub const fn full_cover() -> [PosColorVertex; 3] {
     [
         PosColorVertex {
             x: -1.0,
@@ -87,7 +87,7 @@ const fn full_cover() -> [PosColorVertex; 3] {
 }
 
 /// Read one pixel of a DEFAULT-pool render target through `GetRenderTargetData`.
-fn read_rt_pixel(h: &Harness, rt: &Surface<'_>, x: u32, y: u32) -> u32 {
+pub fn read_rt_pixel(h: &Harness, rt: &Surface<'_>, x: u32, y: u32) -> u32 {
     let (hr, desc) = rt.desc();
     assert_eq!(hr, D3D_OK, "GetDesc");
     let sysmem = h.create_offscreen_plain_surface(
@@ -107,7 +107,7 @@ fn read_rt_pixel(h: &Harness, rt: &Surface<'_>, x: u32, y: u32) -> u32 {
     locked.as_u32(idx + 1)[idx]
 }
 
-fn assert_color(actual: u32, expected: u32, what: &str) {
+pub fn assert_color(actual: u32, expected: u32, what: &str) {
     let a = Rgba8::from_pixel(actual);
     let e = Rgba8::from_pixel(expected);
     assert!(
@@ -1022,78 +1022,4 @@ fn srgb_write_leaves_a_lone_float_target_linear_and_says_so() {
         [linear_0x40, linear_0x40, linear_0x40, 1.0],
         "the draw stays linear",
     );
-}
-
-#[test]
-fn back_buffer_bound_at_slot_one_follows_an_auto_resize() {
-    // The back buffer bound at slot 1 is a surface a WM_SIZE resize
-    // replaces. The frame after the resize and the one after its Present
-    // must both write `oC1` into the new back buffer.
-    const WM_SIZE: u32 = 0x0005;
-    let h = Harness::new();
-    let rt_before = h.create_texture(
-        64,
-        64,
-        1,
-        D3DUSAGE_RENDERTARGET,
-        D3DFMT_A8R8G8B8,
-        D3DPOOL_DEFAULT,
-    );
-    assert_eq!(
-        h.set_render_target(0, &rt_before.surface_level(0)),
-        D3D_OK,
-        "bind slot 0"
-    );
-    assert_eq!(
-        h.set_render_target(1, &h.back_buffer(0)),
-        D3D_OK,
-        "bind the back buffer at slot 1"
-    );
-    assert_eq!(h.set_render_state(D3DRS_LIGHTING, 0), D3D_OK);
-    assert_eq!(h.set_fvf(D3DFVF_XYZ | D3DFVF_DIFFUSE), D3D_OK);
-    // The client size the WM_SIZE announces, as lparam's high and low words.
-    let (width, height): (isize, isize) = (320, 240);
-    let _ = h.send_window_message(WM_SIZE, 0, (height << 16) | width);
-    let (hr, desc) = h.back_buffer(0).desc();
-    assert_eq!(hr, D3D_OK);
-    assert_eq!((desc.width, desc.height), (320, 240), "the resize took");
-    // Slot 0 takes a target made at the new back-buffer size: under
-    // `render.scale` a target shares the back buffer's scale only when it is
-    // created at the back buffer's reported size, and the two slots must
-    // rasterize at one size. Slot 1 keeps the binding made before the resize.
-    let rt0 = h.create_texture(
-        320,
-        240,
-        1,
-        D3DUSAGE_RENDERTARGET,
-        D3DFMT_A8R8G8B8,
-        D3DPOOL_DEFAULT,
-    );
-    assert_eq!(
-        h.set_render_target(0, &rt0.surface_level(0)),
-        D3D_OK,
-        "bind slot 0 at the new size"
-    );
-    let ps = h.create_pixel_shader(&PS_TWO_TARGETS);
-    assert_eq!(h.set_pixel_shader(&ps), D3D_OK);
-    for frame in ["the frame after the resize", "the next frame"] {
-        h.render_once(BLACK, |d| {
-            assert_eq!(
-                d.draw_primitive_up(D3DPT_TRIANGLELIST, 1, &full_cover()),
-                D3D_OK,
-                "{frame}: draw"
-            );
-        });
-        assert_color(
-            read_rt_pixel(&h, &h.back_buffer(0), 160, 120),
-            BLUE,
-            &format!("{frame}: oC1 lands in the new back buffer"),
-        );
-        assert_color(
-            read_rt_pixel(&h, &rt0.surface_level(0), 160, 120),
-            GREEN,
-            &format!("{frame}: oC0 lands in slot 0"),
-        );
-    }
-    assert_eq!(h.clear_pixel_shader(), D3D_OK);
 }

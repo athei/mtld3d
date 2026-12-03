@@ -96,6 +96,21 @@ PLATFORM_HOME='^windows/d3d9/src/platform(\.rs$|/)'
 HOST_DIR=unix/unix/src
 HOST_HOME='^unix/unix/src/(lib\.rs|metal/macdrv\.rs)$'
 
+# The end-to-end test crate runs on Win32 under Wine and natively on macOS.
+# Its harness reaches the system through `src/platform.rs`, and the tests that
+# need Win32 sit in the `tests/e2e/win32/` tree that `tests/e2e/main.rs`
+# declares once. So an OS cfg lives only in those two declaring files and in
+# the platform implementations; a foreign function is declared only by a
+# platform implementation, a Win32-only test, a binary of its own or a probe;
+# and a portable test file uses nothing of `mtld3d_tests::os`.
+TESTS_DIR=windows/tests
+TESTS_OS_CFG='(windows|unix|target_os|target_family|target_vendor|target_env)'
+TESTS_CFG_HOME='^windows/tests/(src/platform(\.rs$|/)|tests/e2e/main\.rs$)'
+TESTS_IMPORT_HOME='^windows/tests/(src/platform/|tests/e2e/win32/|tests/[^/]*\.rs$|examples/|build\.rs$)'
+TESTS_PORTABLE='^windows/tests/tests/e2e/'
+TESTS_PLATFORM_TREES='^windows/tests/tests/e2e/(win32|native)/'
+TESTS_OS_USE_MESSAGE='mtld3d_tests::os or the win32 tree reached from a portable end-to-end test: a test that needs it belongs in tests/e2e/win32/ or tests/e2e/native/'
+
 status=0
 
 # Report a finding and name the section of docs/CONVENTIONS.md it comes from,
@@ -174,23 +189,41 @@ inline_tests() {
 # exists: a file with no row is coverage nobody can find from the index, and a
 # row with no file claims coverage that no longer runs.
 #
-# The files are the modules of the one-process suite under `tests/e2e/` and
-# the two binaries beside it; `tests/e2e/main.rs` only declares the modules
-# and pins nothing, so it has no row. The first cell of a table row is the
-# file the row documents, so the row set is the backticked `*.rs` name that
-# opens a `|`-delimited line.
+# The files are the modules of the one-process suite under `tests/e2e/`, its
+# `win32/` and `native/` trees included, and the binaries beside it. A row
+# names its file by the path under `tests/e2e/` (`win32/device.rs`), or under
+# `tests/` for a binary of its own, so two files of one name in two trees each
+# need their own row. `tests/e2e/main.rs`, `tests/e2e/win32.rs` and
+# `tests/e2e/native.rs` declare modules (the last also the helpers its tree
+# shares) and pin nothing, so they have no row. The first cell of a table row is the
+# file the row documents, so the row set is the backticked `*.rs` path that
+# opens a `|`-delimited line, and it must equal the set of file keys, each
+# key named by exactly one row.
+coverage_keys() {
+    git ls-files "$COVERAGE_TESTS" | while IFS= read -r file; do
+        case $file in
+        "$COVERAGE_TESTS"/e2e/main.rs | "$COVERAGE_TESTS"/e2e/win32.rs | "$COVERAGE_TESTS"/e2e/native.rs) ;;
+        "$COVERAGE_TESTS"/e2e/*.rs) printf '%s\n' "${file#"$COVERAGE_TESTS"/e2e/}" ;;
+        "$COVERAGE_TESTS"/*/*) ;;
+        "$COVERAGE_TESTS"/*.rs) printf '%s\n' "${file#"$COVERAGE_TESTS"/}" ;;
+        esac
+    done
+}
+
 coverage_matrix() {
     rows=$(sed -n 's/^| *`\([^`]*\.rs\)` *|.*/\1/p' "$COVERAGE")
-    for file in $(git ls-files "$COVERAGE_TESTS/*.rs" "$COVERAGE_TESTS/e2e/*.rs"); do
-        stem=${file##*/}
-        [ "$file" = "$COVERAGE_TESTS/e2e/main.rs" ] && continue
-        printf '%s\n' "$rows" | grep -qxF "$stem" ||
-            printf '%s: no row in %s\n' "$file" "$COVERAGE"
+    keys=$(coverage_keys)
+    for key in $keys; do
+        printf '%s\n' "$rows" | grep -qxF "$key" ||
+            printf '%s: no row in %s for `%s`\n' "$COVERAGE_TESTS" "$COVERAGE" "$key"
+    done
+    printf '%s\n' "$rows" | LC_ALL=C sort | uniq -d | while IFS= read -r row; do
+        printf '%s: more than one row names `%s`\n' "$COVERAGE" "$row"
     done
     for row in $rows; do
-        [ -f "$COVERAGE_TESTS/$row" ] || [ -f "$COVERAGE_TESTS/e2e/$row" ] ||
-            printf '%s: row names `%s`, which is not a file in %s/\n' \
-                "$COVERAGE" "$row" "$COVERAGE_TESTS"
+        printf '%s\n' "$keys" | grep -qxF "$row" ||
+            printf '%s: row names `%s`, which is no test file under %s/ or %s/e2e/\n' \
+                "$COVERAGE" "$row" "$COVERAGE_TESTS" "$COVERAGE_TESTS"
     done
 }
 
@@ -283,6 +316,83 @@ host_split() {
     cfg_split 'native_d3d' 'native_d3d cfg' 0 "$@"
 }
 
+# An OS cfg in the end-to-end test crate: `windows`, `unix` or a `target_os`,
+# `target_family`, `target_vendor` or `target_env` key. `target_arch` and
+# `target_pointer_width` name a CPU, not a platform, and stay legal.
+tests_os_cfg() {
+    cfg_split "$TESTS_OS_CFG" 'OS cfg' 0 "$@"
+}
+
+# A foreign import: a `#[link` attribute, or an `extern` block (`extern "ABI" {`,
+# `unsafe` or not), which declares functions another image defines. An
+# `extern "system" fn` type or definition is no import. Each line has its
+# string literals emptied and is cut at its first `//` first.
+tests_imports() {
+    awk '
+        /^[ \t]*\/\// { next }
+        {
+            code = $0
+            gsub(/"([^"\\]|\\.)*"/, "\"\"", code)
+            sub(/\/\/.*/, "", code)
+            if (code ~ /#\[link/ || code ~ /(^|[^A-Za-z0-9_])extern[ \t]+("[^"]*"[ \t]*)?\{/)
+                printf "%s:%d: foreign import in %s\n", FILENAME, FNR, $0
+        }
+    ' "$@"
+}
+
+# What a portable end-to-end test may not reach: `mtld3d_tests::os` in any
+# form (`::os::`, `os as x`, `os` in a `use mtld3d_tests::{...}` group), an
+# `os` module under any other name the crate was renamed to (`t::os::` or
+# `use t::os as p` after `use mtld3d_tests as t`), a bare `os::` path an import brought in, the two
+# extension traits and the Win32-only window style, and the `win32` tree
+# (`crate::win32`, `super::win32`, `win32` in a `use crate::{...}` or
+# `use super::{...}` group). `std::os` and `core::os` are other modules and
+# pass. Each line has its string literals and its one-line `/* */` comments
+# emptied and is cut at its first `//` first; a `use` group is followed
+# across lines to its `;`. A block comment spanning lines is read as code.
+tests_os_use() {
+    awk '
+        function word(name) {
+            return "(^|[^A-Za-z0-9_:])" name "([^A-Za-z0-9_]|$)"
+        }
+        function finding() {
+            printf "%s:%d: %s\n", FILENAME, FNR, $0
+        }
+        # Whether `s` names a module `os` under a path other than `std` or
+        # `core`: `t::os::x`, and `t::os` imported or renamed (`use t::os as p`).
+        function renamed_os(s,   rest, name) {
+            rest = s
+            while (match(rest, /[A-Za-z_][A-Za-z0-9_]*::os([^A-Za-z0-9_]|$)/)) {
+                name = substr(rest, RSTART, RLENGTH)
+                sub(/::os.*$/, "", name)
+                if (name != "std" && name != "core") return 1
+                rest = substr(rest, RSTART + RLENGTH)
+            }
+            return 0
+        }
+        FNR == 1 { group = "" }
+        /^[ \t]*\/\// { next }
+        {
+            code = $0
+            gsub(/"([^"\\]|\\.)*"/, "\"\"", code)
+            gsub(/\/\*([^*]|\*+[^*\/])*\*+\//, "", code)
+            sub(/\/\/.*/, "", code)
+            if (code ~ /(^|[^A-Za-z0-9_])use[ \t]+mtld3d_tests::\{/) group = "tests"
+            else if (code ~ /(^|[^A-Za-z0-9_])use[ \t]+(crate|super)::\{/) group = "crate"
+            hit = 0
+            if (code ~ /mtld3d_tests::os([^A-Za-z0-9_]|$)/) hit = 1
+            if (code ~ /(^|[^A-Za-z0-9_:])os::/) hit = 1
+            if (renamed_os(code)) hit = 1
+            if (code ~ /(^|[^A-Za-z0-9_])(HarnessWin32|SurfaceDcGdi|OsWindowStyle)([^A-Za-z0-9_]|$)/) hit = 1
+            if (code ~ /(crate|super)::win32([^A-Za-z0-9_]|$)/) hit = 1
+            if (group == "tests" && code ~ word("os")) hit = 1
+            if (group == "crate" && code ~ word("win32")) hit = 1
+            if (hit) finding()
+            if (code ~ /;/) group = ""
+        }
+    ' "$@"
+}
+
 # Every `cfg`, `cfg!` or `cfg_attr` that names one of `$1`, reported as `$2`,
 # and with `$3` set the Win32 imports too. A cfg is read up to its closing
 # parenthesis, which may be lines later. One still open at the end of its
@@ -330,7 +440,7 @@ cfg_split() {
         FNR == 1 { unclosed() }
         END { unclosed() }
         /^[ \t]*\/\// { next }
-        { code = $0; sub(/\/\/.*/, "", code) }
+        { code = $0; gsub(/"([^"\\]|\\.)*"/, "\"\"", code); sub(/\/\/.*/, "", code) }
         nest > 0 {
             cfg = cfg " " code
             if (depth(closed(cfg)) == 0) {
@@ -509,6 +619,26 @@ case "${1:-}" in
         ;;
     esac
     case $file in
+    "$TESTS_DIR"/*.rs)
+        if ! printf '%s\n' "$file" | grep -qE "$TESTS_CFG_HOME"; then
+            findings=$(tests_os_cfg "$file")
+            [ -z "$findings" ] || report 'The test crate picks its platform in platform.rs' \
+                'OS cfg outside src/platform.rs, src/platform/ and tests/e2e/main.rs' "$findings"
+        fi
+        if ! printf '%s\n' "$file" | grep -qE "$TESTS_IMPORT_HOME"; then
+            findings=$(tests_imports "$file")
+            [ -z "$findings" ] || report 'The test crate picks its platform in platform.rs' \
+                'foreign import outside src/platform/, tests/e2e/win32/, the binaries of their own, examples/ and build.rs' \
+                "$findings"
+        fi
+        if printf '%s\n' "$file" | grep -E "$TESTS_PORTABLE" | grep -qvE "$TESTS_PLATFORM_TREES"; then
+            findings=$(tests_os_use "$file")
+            [ -z "$findings" ] || report 'The test crate picks its platform in platform.rs' \
+                "$TESTS_OS_USE_MESSAGE" "$findings"
+        fi
+        ;;
+    esac
+    case $file in
     windows/*.rs)
         if ! printf '%s\n' "$file" | grep -qE "$PE_JOIN_EXEMPT"; then
             banned "$PE_JOIN" 'The PE side waits for its threads, it never joins them' \
@@ -627,6 +757,37 @@ if [ -n "$host_sources" ]; then
     fi
 fi
 
+tests_sources=$(git ls-files "$TESTS_DIR/*.rs" | grep -vE "$TESTS_CFG_HOME" || true)
+if [ -n "$tests_sources" ]; then
+    # shellcheck disable=SC2086
+    findings=$(tests_os_cfg $tests_sources)
+    if [ -n "$findings" ]; then
+        report 'The test crate picks its platform in platform.rs' \
+            'OS cfg outside src/platform.rs, src/platform/ and tests/e2e/main.rs' \
+            "$findings"
+    fi
+fi
+
+tests_sources=$(git ls-files "$TESTS_DIR/*.rs" | grep -vE "$TESTS_IMPORT_HOME" || true)
+if [ -n "$tests_sources" ]; then
+    # shellcheck disable=SC2086
+    findings=$(tests_imports $tests_sources)
+    if [ -n "$findings" ]; then
+        report 'The test crate picks its platform in platform.rs' \
+            'foreign import outside src/platform/, tests/e2e/win32/, the binaries of their own, examples/ and build.rs' \
+            "$findings"
+    fi
+fi
+
+tests_sources=$(git ls-files "$TESTS_DIR/*.rs" | grep -E "$TESTS_PORTABLE" | grep -vE "$TESTS_PLATFORM_TREES" || true)
+if [ -n "$tests_sources" ]; then
+    # shellcheck disable=SC2086
+    findings=$(tests_os_use $tests_sources)
+    if [ -n "$findings" ]; then
+        report 'The test crate picks its platform in platform.rs' "$TESTS_OS_USE_MESSAGE" "$findings"
+    fi
+fi
+
 modules=$(git ls-files '*/mod.rs' || true)
 if [ -n "$modules" ]; then
     report 'Module style: foo.rs + foo/, not foo/mod.rs' 'mod.rs file' "$modules"
@@ -635,7 +796,7 @@ fi
 findings=$(coverage_matrix)
 if [ -n "$findings" ]; then
     report 'End-to-end tests are listed in COVERAGE.md' \
-        "end-to-end coverage table drift: every $COVERAGE_TESTS/*.rs file needs a row in $COVERAGE, and every row needs its file" \
+        "end-to-end coverage table drift: every test file under $COVERAGE_TESTS needs a row in $COVERAGE, keyed by its path under e2e/ (or under $COVERAGE_TESTS for a binary of its own), and every row needs its file" \
         "$findings"
 fi
 

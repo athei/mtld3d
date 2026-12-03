@@ -28,7 +28,10 @@
 use core::ffi::{c_char, c_void};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::device::{ntdll_export, run_in_private_log_child, running_as};
+use crate::{
+    device::{run_in_private_log_child, running_as},
+    win32::device::ntdll_export,
+};
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -139,11 +142,7 @@ fn an_exception_on_a_thread_without_thread_locals_reaches_its_own_handler() {
         exception_without_thread_locals_workload();
         return;
     }
-    run_in_private_log_child(
-        CHILD_NAME,
-        "exception_handler::an_exception_on_a_thread_without_thread_locals_reaches_its_own_handler",
-        "warn",
-    );
+    run_in_private_log_child(CHILD_NAME, "warn");
 }
 
 /// Start the thread without thread attach, wait for it, and check it ran past its exception.
@@ -246,11 +245,7 @@ fn a_handled_fault_in_another_module_takes_no_reference_on_it() {
         fault_in_a_freed_module_workload();
         return;
     }
-    run_in_private_log_child(
-        MODULE_CHILD_NAME,
-        "exception_handler::a_handled_fault_in_another_module_takes_no_reference_on_it",
-        "warn",
-    );
+    run_in_private_log_child(MODULE_CHILD_NAME, "warn");
 }
 
 /// Fault inside the probe DLL's entry point, put it back, free the DLL once and check it is gone.

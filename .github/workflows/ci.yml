@@ -79,17 +79,17 @@ env:
   # so incremental state would be written and never used.
   CARGO_INCREMENTAL: 0
 
-# The shape: five jobs compile, everything else replays. `build` and
+# The shape: four jobs compile, everything else replays. `build` and
 # `build-tests` each pack one half of the stage, and every test leg unpacks
 # the halves it needs into one directory and runs from it, so the suites fan
 # out over machines that carry no toolchain, and no compile happens twice. The
-# e2e legs need both halves; the conformance legs need only `build`'s. `check`
-# runs the lint, doc and unit legs as steps of one job, with the cheap checks
-# first for earlier feedback, and `check-perf` runs the `PERF=1` lint and unit
-# legs beside it, since they build into a target directory of their own.
-# `native` builds the native dylib and runs its test on the image's GPU. A tag
-# push runs only `release`, which reads the result the same commit already got
-# on main.
+# e2e legs need both halves, the native one included, whose dylib and macOS
+# test binary `build-tests` packs; the conformance legs need only `build`'s.
+# `check` runs the lint, doc and unit legs as steps of one job, with the cheap
+# checks first for earlier feedback, and `check-perf` runs the `PERF=1` lint
+# and unit legs beside it, since they build into a target directory of their
+# own. A tag push runs only `release`, which reads the result the same commit
+# already got on main.
 jobs:
   # The layer half of the stage (`make stage-build`): the i686 and ARM64X
   # builds, the unix `.so`, and the e2e and conformance runners. The one job
@@ -106,7 +106,6 @@ jobs:
           fetch-tags: true
       - uses: ./.github/actions/prepare
         with:
-          pe: 'true'
           prime: 'true'
       - run: make stage-build
       - uses: actions/upload-artifact@v7
@@ -117,8 +116,9 @@ jobs:
           if-no-files-found: error
 
   # The test half of the stage (`make stage-tests`): the e2e test binaries of
-  # every PE arch. They link nothing `build` makes, so this runs beside it
-  # rather than after it. It restores the caches and saves none.
+  # every PE arch, then the native `libd3d9.dylib` and the macOS e2e test
+  # binary beside it. None of them links anything `build` makes, so this runs
+  # beside it rather than after it. It restores the caches and saves none.
   build-tests:
     if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
     runs-on: macos-26
@@ -128,8 +128,6 @@ jobs:
         with:
           fetch-tags: true
       - uses: ./.github/actions/prepare
-        with:
-          pe: 'true'
       - run: make stage-tests
       - uses: actions/upload-artifact@v7
         with:
@@ -143,10 +141,10 @@ jobs:
   # each so a red step names itself, and every step runs whatever the ones
   # before it did: a run is meant to show everything that is wrong at once,
   # not the first thing.
-  # `pe` brings up llvm-mingw and the Wine SDK: clippy and rustdoc run build
-  # scripts, so snmalloc-sys (and zstd-sys, for the e2e test crate and the
-  # disk-cache doc run) need llvm-mingw's headers and the archiver, and
-  # windows/shim's build script reads Wine's libwinecrt0.a.
+  # `prepare` brings up llvm-mingw and the Wine SDK too: clippy and rustdoc
+  # run build scripts, so snmalloc-sys (and zstd-sys, for the e2e test crate
+  # and the disk-cache doc run) need llvm-mingw's headers and the archiver,
+  # and windows/shim's build script reads Wine's libwinecrt0.a.
   check:
     if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
     runs-on: macos-26
@@ -156,8 +154,6 @@ jobs:
         with:
           fetch-tags: true
       - uses: ./.github/actions/prepare
-        with:
-          pe: 'true'
       - name: fmt-check
         run: make fmt-check
       - name: audit
@@ -197,9 +193,9 @@ jobs:
 
   # The `PERF=1` legs of `make check`, which build into `target/perf` and so
   # share no compile with the `check` job, on a machine of their own.
-  # `clippy-perf` lints the host and i686 legs, so `pe` is needed for the same
-  # reasons as above. Like `check`, every step runs whatever the one before it
-  # did, and the job runs on the same events as `check`.
+  # `clippy-perf` lints the host and i686 legs, so it needs the PE toolchain
+  # for the same reasons as above. Like `check`, every step runs whatever the
+  # one before it did, and the job runs on the same events as `check`.
   check-perf:
     if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
     runs-on: macos-26
@@ -209,46 +205,23 @@ jobs:
         with:
           fetch-tags: true
       - uses: ./.github/actions/prepare
-        with:
-          pe: 'true'
       - name: clippy-perf
         run: make clippy-perf
       - name: test-unit-perf
         if: ${{ !cancelled() }}
         run: make test-unit-perf
 
-  # The native `libd3d9.dylib`, built and driven in a hidden window on the
-  # image's GPU (`make test-native-d3d`), with the layer's log kept. A job of
-  # its own, like `check-perf`, so its build and test run beside `check`
-  # rather than after it; `check` lints and documents the same build.
-  native:
-    if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
-    runs-on: macos-26
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-tags: true
-      - uses: ./.github/actions/prepare
-      - name: test-native-d3d
-        run: make test-native-d3d
-      # `always()`, as for the e2e legs: the layer's log of a failing run is
-      # the one worth reading.
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: native-d3d-logs
-          path: target/native-d3d-logs/
-          retention-days: 14
-          if-no-files-found: ignore
-
-  # The end-to-end suite: the staged test binaries, run by the pinned arm64
-  # Wine against a Metal device. Each leg is named after the Makefile target
-  # it runs: `i686` runs the i686 binaries against the i686 build
-  # (`test-e2e-i686`), `arm64x` the x86_64 binaries against the ARM64X build,
-  # whose ARM64EC half their processes run (`test-e2e-arm64x`), and `arm64`
-  # the native ARM64 binaries against the ARM64X build's ARM64 half
-  # (`test-e2e-arm64`).
+  # The end-to-end suite: the staged test binaries against a Metal device.
+  # Each leg is named after the Makefile target it runs: `i686` runs the i686
+  # binaries against the i686 build (`test-e2e-i686`), `arm64x` the x86_64
+  # binaries against the ARM64X build, whose ARM64EC half their processes run
+  # (`test-e2e-arm64x`), and `arm64` the native ARM64 binaries against the
+  # ARM64X build's ARM64 half (`test-e2e-arm64`), each under the pinned arm64
+  # Wine. `native-d3d` runs the macOS binary against the native
+  # `libd3d9.dylib` with no Wine (`test-e2e-native-d3d`), with the known
+  # failures `windows/tests/known-failures/native-d3d.txt` lists; it skips the
+  # Wine download, and the runner's GPU-hang report and exit code 3 are the
+  # same as on the other legs.
   #
   # One more leg, `i686-scale`, runs the i686 suite at `render.scale = 0.75`:
   # the back buffer rasterized smaller than the resolution D3D9 reports and
@@ -279,9 +252,12 @@ jobs:
           - {leg: arm64x, target: test-e2e-arm64x}
           - {leg: arm64, target: test-e2e-arm64}
           - {leg: i686-scale, target: test-e2e-i686, scale: '0.75'}
+          - {leg: native-d3d, target: test-e2e-native-d3d, wine: 'false'}
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/runner
+        with:
+          wine: ${{ matrix.wine }}
       # One test at a time (`JOBS=1`, against the Makefile's default of four):
       # concurrent device creation aborts or hangs on the paravirtual GPU
       # this image has. The whole suite is reported rather than the first
@@ -497,8 +473,6 @@ jobs:
       # with the manifests is answered before the wait for main's run and the
       # bundle build below.
       - uses: ./.github/actions/prepare
-        with:
-          pe: 'true'
       - name: version-check
         env:
           TAG: ${{ github.ref_name }}

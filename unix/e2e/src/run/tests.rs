@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{ExitKind, ProcessGroup, run, run_until};
+use super::{ExitKind, Loader, ProcessGroup, run, run_until};
 
 const DRIVER_HANG: &str = "Caused GPU Hang Error \
     (00000003:kIOAccelCommandBufferCallbackErrorHang)";
@@ -29,7 +29,7 @@ fn run_script(path: &Path, timeout: Duration) -> (super::Exit, Duration, Vec<Str
     let mut lines = Vec::new();
     let started = Instant::now();
     let exit = run(
-        &PathBuf::from("/bin/sh"),
+        &Loader::Wine(PathBuf::from("/bin/sh")),
         path,
         &[],
         &[],
@@ -104,7 +104,7 @@ fn a_caller_that_has_what_it_wanted_stops_the_process_at_once() {
     let mut asked_with = None;
     let started = Instant::now();
     let exit = run_until(
-        &PathBuf::from("/bin/sh"),
+        &Loader::Wine(PathBuf::from("/bin/sh")),
         &path,
         &[],
         &[],
@@ -134,7 +134,7 @@ fn a_caller_that_has_what_it_wanted_stops_the_process_at_once() {
 fn a_process_that_ends_before_the_caller_is_done_reports_its_own_exit() {
     let path = script("early-end", "echo warm\nexit 4\n");
     let exit = run_until(
-        &PathBuf::from("/bin/sh"),
+        &Loader::Wine(PathBuf::from("/bin/sh")),
         &path,
         &[],
         &[],
@@ -1023,4 +1023,43 @@ fn permission_grace_retries_interrupted_observation_without_resetting_time() {
 #[test]
 fn persistent_consuming_wait_interruptions_expire_with_the_original_deadline() {
     check_fatal_cleanup("reap-interrupt");
+}
+
+#[test]
+fn a_direct_loader_starts_the_executable_itself_with_its_arguments() {
+    // An executable script, started with no loader in front of it: its first
+    // argument is the first one the caller passed, not its own path.
+    let path = script("direct", "#!/bin/sh\necho \"first=$1\"\nexit 3\n");
+    let mut permissions = fs::metadata(&path).expect("script metadata").permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
+    fs::set_permissions(&path, permissions).expect("make the script executable");
+    let mut lines = Vec::new();
+    let exit = run(
+        &Loader::Direct,
+        &path,
+        &["--list".to_owned()],
+        &[],
+        Duration::from_secs(5),
+        &mut |line| lines.push(line.to_owned()),
+    )
+    .expect("spawn the script");
+    assert_eq!(lines, ["first=--list"]);
+    assert_eq!(exit.kind, ExitKind::Code(3));
+}
+
+#[test]
+fn a_wine_loader_takes_the_executable_as_its_first_argument() {
+    let path = script("through-loader", "echo \"script=$0 first=$1\"\n");
+    let mut lines = Vec::new();
+    let exit = run(
+        &Loader::Wine(PathBuf::from("/bin/sh")),
+        &path,
+        &["--list".to_owned()],
+        &[],
+        Duration::from_secs(5),
+        &mut |line| lines.push(line.to_owned()),
+    )
+    .expect("spawn sh");
+    assert_eq!(lines, [format!("script={} first=--list", path.display())]);
+    assert_eq!(exit.kind, ExitKind::Code(0));
 }

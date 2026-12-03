@@ -5,6 +5,13 @@
 //! COM vtables and RAII `resource` handles. All FFI and `unsafe` live here so
 //! the test files read as plain D3D9 call sequences with pixel/`HRESULT`
 //! assertions. D3D9 constants come from `mtld3d_types`; nothing is restated.
+//!
+//! The COM dispatch is the same on every platform. What the suite needs of
+//! the system it runs on (windows, the message queue, the factory exports,
+//! process control) sits behind `platform`, whose system imports and
+//! platform `cfg`s stay in `platform.rs` and `platform/`. The items every
+//! platform has are re-exported here; [`os`] carries what only this
+//! platform's own tests reach.
 
 // Linked into every test executable for what it defines of MSVC's static CRT
 // (`unix/shared/src/msvc_crt.rs`), which std and the compiler need and the CRT
@@ -12,25 +19,28 @@
 extern crate mtld3d_shared as _;
 
 mod check;
-mod d3d11;
-mod ffi;
+mod failure_exit;
 mod harness;
 mod in_flight;
 mod pixel;
+mod platform;
 mod reread;
 mod resource;
 mod shared;
 mod vertex;
 mod vtbl;
-mod win32;
 
-pub use d3d11::{D3d11Device, D3d11Texture};
 pub use harness::{
-    DrawIndexedUpParams, Factory, Harness, HarnessConfig, UNWRITTEN, config_value, config_var,
-    extended::SharedHandle, render_scale_is_identity, run_child,
+    DrawIndexedUpParams, Factory, Harness, HarnessConfig, UNWRITTEN, assert_child_passed_one_test,
+    assert_child_started_one_test, config_value, config_var, extended::SharedHandle,
+    render_scale_is_identity, run_child,
 };
-pub use in_flight::spawn_scoped;
+pub use in_flight::{current_test_path, spawn_scoped};
 pub use pixel::{Rgba8, assert_pixel_approx, assert_pixel_eq};
+pub use platform::{
+    GuardedSlice, MemorySample, WindowStyle, copy_test_executable, create_window, destroy_window,
+    os, resize_window,
+};
 pub use reread::{Reading, assert_or_reread};
 pub use resource::{
     BufferLock, CubeTexture, IndexBuffer, LockedRect, PRESENT_STATS_GUARD,
@@ -43,13 +53,3 @@ pub use vertex::{
     VolumeVertex,
 };
 pub use vtbl::deref_vtbl;
-pub use win32::{
-    Activation, GWL_STYLE, GuardedSlice, HARNESS_PROBE_REPLY, MemorySample, Rect, WA_ACTIVE,
-    WA_INACTIVE, WM_ACTIVATE, WM_ACTIVATEAPP, WM_HARNESS_PROBE, WM_HARNESS_RESTORE, WM_SIZE,
-    WS_CAPTION, WS_CHILD, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, WindowStyle, activation,
-    create_styled_window, create_window, current_display_bits_per_pel, cursor_is_live,
-    cursor_mask_bits, destroy_window, enumerate_display_sizes, enumerate_user32_display_modes,
-    foreground_window, harness_window_proc, make_topmost, move_window_on_next_display_change,
-    post_quit_message, pump_until_quiet, send_message, set_opengl_pixel_format, set_parent,
-    set_window_long, set_window_pos, show_window, window_long, window_proc, window_rect,
-};

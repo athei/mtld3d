@@ -138,8 +138,7 @@ mechanism.
 ## Gates and tests
 
 `make check` is the lint and documentation gate, and `make test` runs the
-unit tests, the native build's test and the end-to-end suite; both are green
-before every commit.
+unit tests and the end-to-end suite; both are green before every commit.
 [`CONTRIBUTING.md`](../CONTRIBUTING.md#the-gates) lists what each one runs.
 `make check` lints both PE builds, the two halves of the ARM64X one and the
 x64 end-to-end tests included. Each of its legs is a target of its own: the
@@ -148,7 +147,9 @@ machine's arch: `mtld3d-core`'s tests and the unix workspace) and
 `clippy-native-d3d`, and the doc legs `doc-windows`, `doc-unix` and
 `doc-native-d3d`.
 
-`make test` runs three end-to-end legs under `WINE_SDK`. `test-e2e-i686`
+`make test` runs the end-to-end suite four times: once against the native
+build, without Wine (`test-e2e-native-d3d`, below), and three times under
+`WINE_SDK`. `test-e2e-i686`
 runs the 32-bit suite against the i686 build, and `test-e2e-arm64x` the x64
 suite against the ARM64X build, whose ARM64EC half its processes run. Both
 install into the one tree and share one prefix, since the two builds go into
@@ -171,15 +172,28 @@ first `make check` in a checkout builds it from scratch, which takes a few
 minutes and about 5.6 GB of disk (3.3 GB under `windows`, 2.3 GB under
 `unix`). The Makefile says which legs it runs beside `clippy-perf`.
 
-`make native-d3d` builds `d3d9` and the unix side into one `libd3d9.dylib`
-for a macOS host, without Wine, in `windows/target/native`. The Makefile asks
-for `WINE_SDK` here too, as for every target, and this one does not read it.
+`make native-d3d` builds `d3d9` and the unix side into one `libd3d9.dylib` for
+a macOS host, without Wine, in `windows/target/native`. The Makefile asks for
+`WINE_SDK` here too, as for every target, and this one does not read it.
 `MTLD3D_NATIVE_D3D=1` sets the `cfg(native_d3d)` that selects the unix side's
 native host; a non-Windows `d3d9` without it fails to build. A host keeps the
 library loaded until it exits, because its `AppKit` observers stay installed.
-`make test-native-d3d` drives the dylib in a hidden window, and
-`docs/STATUS.md` lists what the build does not cover. `make bundle-native-d3d`
-packs the production dylib, its `.dSYM`, `LICENSE` and `mtld3d.conf` into
+The end-to-end suite's `e2e` binary also builds for macOS, with the
+native-only tests of its `native/` tree
+([`windows/tests/COVERAGE.md`](../windows/tests/COVERAGE.md)), and opens the
+dylib from beside itself. `make test-e2e-native-d3d` builds both, clones them
+into `windows/target/native/e2e-leg/` and runs the binary there through the
+e2e runner (`--native`), with the Wine legs' configuration, `log.dir` as a
+host path, and their `JOBS`, `TIMEOUT`, `FAIL_FAST`, `FILTER`, `SCALE` and
+`LOG_DIR`. It installs nothing, so `ISOLATED=1` changes nothing it runs. By
+hand the binary is `cd windows && MTLD3D_NATIVE_D3D=1
+CARGO_TARGET_DIR=target/native cargo test --no-run -p mtld3d-tests --test e2e
+--target aarch64-apple-darwin`, whose JSON names the one `e2e-<hash>`
+executable; copy it and `libd3d9.dylib` into one directory and run it there.
+The leg's known failures, and the rule for them, are in
+`windows/tests/known-failures/native-d3d.txt`. `docs/STATUS.md` lists what the
+build does not cover. `make bundle-native-d3d` packs the production dylib, its
+`.dSYM`, `LICENSE` and `mtld3d.conf` into
 `windows/target/mtld3d-native-d3d.tar.xz`.
 
 The test legs run with Apple's Metal validation layer on and the Metal HUD
@@ -201,8 +215,10 @@ directories of it, so two machines can build them and one directory unpacks
 both tars: `make stage-build` packs the i686 and ARM64X builds, the arm64
 `mtld3d.so` and the end-to-end and conformance runners into
 `mtld3d-stage-build.tar`, and `make stage-tests` the end-to-end test
-binaries of every leg into `mtld3d-stage-tests.tar`. `stage-tests` builds
-no layer.
+binaries of every PE leg and, in `native-d3d/`, the native `libd3d9.dylib`
+with its `.dSYM` and the macOS test binary beside it into
+`mtld3d-stage-tests.tar`. Of the layer, `stage-tests` builds the native
+dylib alone, in the profile `stage-build` builds the PE DLLs in.
 
 `make conformance` runs Wine's own d3d9 test suite against the installed
 builds and compares the failures per site against a baseline: the i386
@@ -266,7 +282,8 @@ one fails naming it when it is unset or points at the wrong thing.
 - `WINE_SDK` is read by every target: the builds, lints and docs take
   `winebuild` and the link archives from it, and `make install` and every
   test, conformance and benchmark leg install into it or into a clone of it
-  and run under it.
+  and run under it. The native build's targets need it set, as every
+  target does, and read nothing in it: `test-e2e-native-d3d` runs no Wine.
 - `WINE_TESTS` is read by the conformance targets: the `lib/wine/tests` of
   the Mach9 release, whose `d3d9_test.exe` binaries every leg runs.
   `$WINE_SDK/lib/wine/tests` unless it is given.
@@ -274,7 +291,7 @@ one fails naming it when it is unset or points at the wrong thing.
   a PE target, `make stage-tests` included, and `ARM64X_LLD` by the ARM64X
   build, which `make`, `make bundle`, `make stage`, `make stage-build` and
   every target that installs the ARM64X build run. The native build's
-  targets, `native-d3d`, `test-native-d3d`, `bundle-native-d3d`,
+  targets, `native-d3d`, `test-e2e-native-d3d`, `bundle-native-d3d`,
   `clippy-native-d3d` and `doc-native-d3d`, read neither: they build for
   this machine's arch.
 - `WINE_INSTALL_DIR`, optional, is read by `make install` and by every leg
