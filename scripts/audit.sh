@@ -96,6 +96,22 @@ PLATFORM_HOME='^windows/d3d9/src/platform(\.rs$|/)'
 HOST_DIR=unix/unix/src
 HOST_HOME='^unix/unix/src/(lib\.rs|metal/macdrv\.rs)$'
 
+# The end-to-end test crate runs on Win32 under Wine and natively on macOS.
+# Its harness reaches the system through `src/platform.rs`, and the tests that
+# need Win32 sit in the `tests/e2e/win32/` tree that `tests/e2e/main.rs`
+# declares once. So an OS cfg lives only in those two declaring files and in
+# the platform implementations; a foreign function is declared only by a
+# platform implementation, a Win32-only test, a binary of its own or a probe;
+# and a portable test file uses nothing of `mtld3d_tests::os`.
+TESTS_DIR=windows/tests
+TESTS_OS_CFG='(windows|unix|target_os|target_family|target_vendor|target_env)'
+TESTS_CFG_HOME='^windows/tests/(src/platform(\.rs$|/)|tests/e2e/main\.rs$)'
+TESTS_IMPORT_HOME='^windows/tests/(src/platform(\.rs$|/)|tests/e2e/win32/|tests/[^/]*\.rs$|examples/|build\.rs$)'
+TESTS_PORTABLE='^windows/tests/tests/e2e/'
+TESTS_PLATFORM_TREES='^windows/tests/tests/e2e/(win32|native)/'
+TESTS_OS_USE='(^|[^A-Za-z0-9_])os::|HarnessWin32|SurfaceDcGdi|OsWindowStyle'
+TESTS_OS_USE_MESSAGE='mtld3d_tests::os used by a portable end-to-end test: a test that needs it belongs in tests/e2e/win32/'
+
 status=0
 
 # Report a finding and name the section of docs/CONVENTIONS.md it comes from,
@@ -294,6 +310,29 @@ platform_split() {
 # A `cfg`, `cfg!` or `cfg_attr` naming `native_d3d` outside `metal/macdrv.rs` and `lib.rs`.
 host_split() {
     cfg_split 'native_d3d' 'native_d3d cfg' 0 "$@"
+}
+
+# An OS cfg in the end-to-end test crate: `windows`, `unix` or a `target_os`,
+# `target_family`, `target_vendor` or `target_env` key. `target_arch` and
+# `target_pointer_width` name a CPU, not a platform, and stay legal.
+tests_os_cfg() {
+    cfg_split "$TESTS_OS_CFG" 'OS cfg' 0 "$@"
+}
+
+# A foreign import: a `#[link` attribute, or an `extern` block (`extern "ABI" {`,
+# `unsafe` or not), which declares functions another image defines. An
+# `extern "system" fn` type or definition is no import. Each line is cut at
+# its first `//` first.
+tests_imports() {
+    awk '
+        /^[ \t]*\/\// { next }
+        {
+            code = $0
+            sub(/\/\/.*/, "", code)
+            if (code ~ /#\[link/ || code ~ /(^|[^A-Za-z0-9_])extern[ \t]+("[^"]*"[ \t]*)?\{/)
+                printf "%s:%d: foreign import in %s\n", FILENAME, FNR, $0
+        }
+    ' "$@"
 }
 
 # Every `cfg`, `cfg!` or `cfg_attr` that names one of `$1`, reported as `$2`,
@@ -522,6 +561,25 @@ case "${1:-}" in
         ;;
     esac
     case $file in
+    "$TESTS_DIR"/*.rs)
+        if ! printf '%s\n' "$file" | grep -qE "$TESTS_CFG_HOME"; then
+            findings=$(tests_os_cfg "$file")
+            [ -z "$findings" ] || report 'The test crate picks its platform in platform.rs' \
+                'OS cfg outside src/platform.rs, src/platform/ and tests/e2e/main.rs' "$findings"
+        fi
+        if ! printf '%s\n' "$file" | grep -qE "$TESTS_IMPORT_HOME"; then
+            findings=$(tests_imports "$file")
+            [ -z "$findings" ] || report 'The test crate picks its platform in platform.rs' \
+                'foreign import outside src/platform/, tests/e2e/win32/, the binaries of their own, examples/ and build.rs' \
+                "$findings"
+        fi
+        if printf '%s\n' "$file" | grep -E "$TESTS_PORTABLE" | grep -qvE "$TESTS_PLATFORM_TREES"; then
+            banned "$TESTS_OS_USE" 'The test crate picks its platform in platform.rs' \
+                "$TESTS_OS_USE_MESSAGE" "$file"
+        fi
+        ;;
+    esac
+    case $file in
     windows/*.rs)
         if ! printf '%s\n' "$file" | grep -qE "$PE_JOIN_EXEMPT"; then
             banned "$PE_JOIN" 'The PE side waits for its threads, it never joins them' \
@@ -638,6 +696,35 @@ if [ -n "$host_sources" ]; then
             'native_d3d cfg outside metal/macdrv.rs and lib.rs' \
             "$findings"
     fi
+fi
+
+tests_sources=$(git ls-files "$TESTS_DIR/*.rs" | grep -vE "$TESTS_CFG_HOME" || true)
+if [ -n "$tests_sources" ]; then
+    # shellcheck disable=SC2086
+    findings=$(tests_os_cfg $tests_sources)
+    if [ -n "$findings" ]; then
+        report 'The test crate picks its platform in platform.rs' \
+            'OS cfg outside src/platform.rs, src/platform/ and tests/e2e/main.rs' \
+            "$findings"
+    fi
+fi
+
+tests_sources=$(git ls-files "$TESTS_DIR/*.rs" | grep -vE "$TESTS_IMPORT_HOME" || true)
+if [ -n "$tests_sources" ]; then
+    # shellcheck disable=SC2086
+    findings=$(tests_imports $tests_sources)
+    if [ -n "$findings" ]; then
+        report 'The test crate picks its platform in platform.rs' \
+            'foreign import outside src/platform/, tests/e2e/win32/, the binaries of their own, examples/ and build.rs' \
+            "$findings"
+    fi
+fi
+
+tests_sources=$(git ls-files "$TESTS_DIR/*.rs" | grep -E "$TESTS_PORTABLE" | grep -vE "$TESTS_PLATFORM_TREES" || true)
+if [ -n "$tests_sources" ]; then
+    # shellcheck disable=SC2086
+    banned "$TESTS_OS_USE" 'The test crate picks its platform in platform.rs' \
+        "$TESTS_OS_USE_MESSAGE" $tests_sources
 fi
 
 modules=$(git ls-files '*/mod.rs' || true)
