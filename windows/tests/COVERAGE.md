@@ -26,6 +26,14 @@ build in an x64 process, because the exports are ARM64 code no x86 hook
 engine decodes, and `win32/exception_handler.rs` raises `udf #0` and reads
 the TEB through `x18` in place of `ud2` and `gs`.
 
+`make test` also builds `tests/e2e/main.rs` for macOS and runs it against
+the native `libd3d9.dylib`, with no Wine (`test-e2e-native-d3d`): the
+portable files and the `native/` tree below. A test that fails there for a
+bug an issue tracks has a line in `known-failures/native-d3d.txt`, its id and
+`#<issue>`; the runner runs those tests apart, counts each failure as a known
+failure, and fails the leg when one passes, so a fixed bug takes its line
+with it.
+
 The tests that cannot compile or cannot hold without Win32, Wine or the PE
 build sit under `tests/e2e/win32/`, a module tree `main.rs` declares once
 under `cfg(windows)`: tests that drive user32 windows and messages

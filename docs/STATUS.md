@@ -308,7 +308,12 @@ unless its entry says otherwise.
 ### The native build
 
 `libd3d9.dylib` for a macOS host (`docs/BUILDING.md`) presents into the
-`NSView` the application names. It does less than the build Wine loads:
+`NSView` the application names. `make test` runs the end-to-end suite
+against it (`test-e2e-native-d3d`): the portable tests and the native-only
+ones of `windows/tests/tests/e2e/native/`. The tests that fail against it for
+a bug an issue tracks are listed in
+`windows/tests/known-failures/native-d3d.txt`, one line each with the issue,
+and run apart, expected to fail. It does less than the build Wine loads:
 
 - `Windowed = FALSE` returns `D3DERR_INVALIDCALL` from `CreateDevice` and
   `Reset`, with a log line. The host owns fullscreen. `Reset` refuses it

@@ -42,15 +42,20 @@ Two commands, both green before you commit:
   plain `cargo clippy` in an editor reports without failing. Each audit
   finding names the section of `docs/CONVENTIONS.md` behind it; read that
   section rather than pattern-matching your way past the grep.
-- `make test` is the host-native unit tests and the end-to-end suite under
-  the arm64 Wine `WINE_SDK` names, one leg per build a game loads there:
-  `test-e2e-i686`, the 32-bit suite against the i686 build, and
-  `test-e2e-arm64x`, the x64 suite against the ARM64X build. A third leg,
-  `test-e2e-arm64`, runs the suite as native ARM64 processes against the
-  ARM64X build's ARM64 half, in a private clone of `WINE_SDK` and a prefix
-  made after its install. Conformance is not part of it, on purpose: many of
-  its checks fail by design, so it gates on a regression against a baseline
-  instead of on zero failures.
+- `make test` is the host-native unit tests, `test-e2e-native-d3d` (the
+  suite's macOS build against the native `libd3d9.dylib`, without Wine), and
+  the end-to-end suite under the arm64 Wine `WINE_SDK` names, one leg per
+  build a game loads there: `test-e2e-i686`, the 32-bit suite against the
+  i686 build, and `test-e2e-arm64x`, the x64 suite against the ARM64X build.
+  A third Wine leg, `test-e2e-arm64`, runs the suite as native ARM64
+  processes against the ARM64X build's ARM64 half, in a private clone of
+  `WINE_SDK` and a prefix made after its install. The native leg runs the
+  tests listed in `windows/tests/known-failures/native-d3d.txt` apart and
+  expects each to fail: a line there names a test and the issue of the bug
+  that fails it, and a test that passes fails the leg until its line goes.
+  Conformance is not part of `make test`, on purpose: many of its checks
+  fail by design, so it gates on a regression against a baseline instead of
+  on zero failures.
 
 The environment variables the targets read are listed in
 [`docs/BUILDING.md`](docs/BUILDING.md#which-target-reads-which-path).
@@ -101,8 +106,9 @@ the tree tracks neither, nothing keeps a digest in step with
 
 ## Reading a test run
 
-The end-to-end suite is six test binaries per architecture, and the runner
-in `unix/e2e` runs each one once under Wine with every test of the binary on
+The end-to-end suite is six test binaries per PE architecture, and one, the
+`e2e` binary, for the native build. The runner in `unix/e2e` runs each one
+once, under Wine or for the native leg directly, with every test of the binary on
 `JOBS` threads of that process (four at a time by default; the Makefile says
 what that assumes of the Wine it runs under). It prints one
 `PASS`/`FAIL`/`SKIP` line per test and a summary that counts every test, so
@@ -209,8 +215,10 @@ named test failed and runs the rest again in a fresh process, and a crash or
 a hang (no result for `TIMEOUT` seconds) is charged the same way, through a
 one-thread re-run of the tests that were in flight when nothing names the
 culprit. So a failure costs one result and one extra process, and the
-`processes` count in the summary says how many the run took: each leg's
-summary reads six on a clean run, one process per test binary.
+`processes` count in the summary says how many the run took: each Wine
+leg's summary reads six on a clean run, one process per test binary, and the
+native leg's two, one for the binary and one for its known failures, which
+run apart and count in the summary's `known failures`.
 
 Explicit test selections, including recovery rounds and filtered initial runs,
 are split into batches that fit the Windows command-line limit. The budget
@@ -658,22 +666,23 @@ The description is what survives, and for anything non-trivial it carries:
 
 CI pins one Wine, the arm64 Wine of a Mach9 release (`WINE_RELEASE`), and
 runs on one image, macos-26. Each test leg is named after the Makefile target
-it runs: the e2e legs `i686`, `arm64x` and the native ARM64 `arm64`, the
-conformance legs `i686` and `arm64x`, and one scaled leg of each suite,
-`i686-scale`. Every conformance leg runs that release's `d3d9_test.exe`.
+it runs: the e2e legs `i686`, `arm64x`, the native ARM64 `arm64` and
+`native-d3d`, the macOS build against the native dylib, the conformance legs
+`i686` and `arm64x`, and one scaled leg of each suite, `i686-scale`. Every
+conformance leg runs that release's `d3d9_test.exe`; the `native-d3d` leg
+runs no Wine and skips its download.
 
-Five jobs compile, and the test machines replay what two of them packed.
+Four jobs compile, and the test machines replay what two of them packed.
 `build` packs the layer half of the stage (`make stage-build`: the i686 and
 ARM64X builds, the arm64 unix `.so`, the e2e and conformance runners) and
 `build-tests` the test half beside it (`make stage-tests`: the e2e test
-binaries of every leg). The e2e legs unpack both halves into one directory,
-the conformance legs only `build`'s. `check` runs formatting and audit first,
-then documentation, Clippy (the ARM64X halves and the native build included)
-and unit tests, as steps of one job, and `check-perf` runs the `PERF=1`
-Clippy and unit-test legs of `make check` in parallel with it, since those
-build into a target directory of their own. `native` builds the native
-dylib, runs `make test-native-d3d` and keeps the layer's log. Only `build`
-saves caches, and only those whose key missed, so a pull request's run saves
+binaries of every leg, and the native dylib the macOS one runs against). The
+e2e legs unpack both halves into one directory, the conformance legs only
+`build`'s. `check` runs formatting and audit first, then documentation,
+Clippy (the ARM64X halves and the native build included) and unit tests, as
+steps of one job, and `check-perf` runs the `PERF=1` Clippy and unit-test
+legs of `make check` in parallel with it, since those build into a target
+directory of their own. Only `build` saves caches, and only those whose key missed, so a pull request's run saves
 only what main's caches lack, and `cache-cleanup.yml` deletes a pull
 request's caches when it closes.
 

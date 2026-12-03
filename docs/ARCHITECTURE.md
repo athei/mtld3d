@@ -68,7 +68,7 @@ frame time, compilation stalls and memory pressure.
 
 ## Workspaces and crates
 
-Two Cargo workspaces, one per target platform: `windows/` builds the PE side as static libraries the Makefile links into the DLLs, for `i686-pc-windows-msvc` and for `aarch64-pc-windows-msvc` and `arm64ec-pc-windows-msvc`, the two halves of the ARM64X images, and the end-to-end test executables for `i686-pc-windows-msvc`, `x86_64-pc-windows-msvc` and `aarch64-pc-windows-msvc`; `unix/` builds the Mach-O side for `aarch64-apple-darwin`, which is also the native test target. Open each in its own editor window for rust-analyzer to work; for `windows/`, rust-analyzer needs the environment [`BUILDING.md`](BUILDING.md#cargo-outside-the-makefile) lists.
+Two Cargo workspaces, one per target platform: `windows/` builds the PE side as static libraries the Makefile links into the DLLs, for `i686-pc-windows-msvc` and for `aarch64-pc-windows-msvc` and `arm64ec-pc-windows-msvc`, the two halves of the ARM64X images, and the end-to-end test executables for `i686-pc-windows-msvc`, `x86_64-pc-windows-msvc` and `aarch64-pc-windows-msvc`, and, under `MTLD3D_NATIVE_D3D`, the native `libd3d9.dylib` and the end-to-end suite's `e2e` executable for `aarch64-apple-darwin`, which `test-e2e-native-d3d` runs against it; `unix/` builds the Mach-O side for `aarch64-apple-darwin`, which is also the native test target. Open each in its own editor window for rust-analyzer to work; for `windows/`, rust-analyzer needs the environment [`BUILDING.md`](BUILDING.md#cargo-outside-the-makefile) lists.
 
 | Crate               | Workspace  | Output                                                 |
 |---------------------|------------|--------------------------------------------------------|
