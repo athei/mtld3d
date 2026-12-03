@@ -2239,6 +2239,9 @@ NATIVE_D3D_LOG_DIR = $(CURDIR)/target/native-d3d-logs
 clippy-native-d3d:
 	cd windows && $(NATIVE_D3D_ENV) cargo +$(RUST_STABLE) clippy -p d3d9 --target $(UNIX_NATIVE_TARGET) $(DENY_WARNINGS)
 	cd unix && $(NATIVE_D3D_ENV) cargo +$(RUST_STABLE) clippy -p mtld3d-unix --all-targets $(DENY_WARNINGS)
+	# The macOS arm of the end-to-end harness and the one test binary built
+	# for macOS; the binaries of their own and the examples are Win32 programs.
+	cd windows && $(NATIVE_D3D_ENV) cargo +$(RUST_STABLE) clippy -p mtld3d-tests --target $(UNIX_NATIVE_TARGET) --lib --test e2e $(DENY_WARNINGS)
 
 # The install name is `@rpath/libd3d9.dylib`, as `unix-arm64` gives the `.so`
 # one, rather than the path of the file in the build directory.
@@ -2316,6 +2319,7 @@ doc-unix:
 doc-native-d3d:
 	cd windows && $(NATIVE_D3D_ENV) cargo +$(RUST_STABLE) doc --no-deps --document-private-items -p d3d9 --target $(UNIX_NATIVE_TARGET) $(DENY_WARNINGS)
 	cd unix && $(NATIVE_D3D_ENV) cargo +$(RUST_STABLE) doc --no-deps --document-private-items -p mtld3d-unix $(DENY_WARNINGS)
+	cd windows && $(NATIVE_D3D_ENV) cargo +$(RUST_STABLE) doc --no-deps --document-private-items -p mtld3d-tests --target $(UNIX_NATIVE_TARGET) $(DENY_WARNINGS)
 
 # One command to run before every commit: formatting, the full clippy sweep, the
 # PERF=1 clippy legs and unit tests, the conventions audit, the Makefile

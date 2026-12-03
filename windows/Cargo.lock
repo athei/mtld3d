@@ -280,9 +280,13 @@ name = "mtld3d-tests"
 version = "0.15.5"
 dependencies = [
  "bitflags 2.13.2",
+ "libc",
  "mtld3d-core",
  "mtld3d-shared",
  "mtld3d-types",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-core-foundation",
  "snmalloc-rs",
  "xxhash-rust",
  "zstd",

@@ -23,6 +23,14 @@ bitflags = { workspace = true }
 mtld3d-shared = { workspace = true }
 mtld3d-types = { workspace = true }
 
+# The macOS platform implementation (`src/platform/macos.rs`): its process
+# entry, test windows and main-thread hop, and the library it opens.
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = { workspace = true }
+objc2 = { workspace = true }
+objc2-app-kit = { workspace = true }
+objc2-core-foundation = { workspace = true }
+
 # `tests/snmalloc_drift.rs` owns its snmalloc probe allocations explicitly.
 # The decommit-on-free probe needs the Windows PAL to return pages, so the
 # check cannot live in `mtld3d-core`'s host tests. `mtld3d-core` comes along for
