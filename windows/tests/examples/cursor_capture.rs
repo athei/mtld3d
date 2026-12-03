@@ -2,7 +2,10 @@
 
 use std::time::{Duration, Instant};
 
-use mtld3d_tests::{Harness, HarnessConfig, window_rect};
+use mtld3d_tests::{
+    Harness, HarnessConfig,
+    os::{HarnessWin32, window_rect},
+};
 use mtld3d_types::{D3D_OK, D3DCLEAR_TARGET, D3DFMT_A8R8G8B8, D3DPOOL_SCRATCH};
 
 fn main() {

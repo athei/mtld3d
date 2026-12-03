@@ -6,7 +6,8 @@
 use core::ffi::c_void;
 
 use mtld3d_tests::{
-    Harness, HarnessConfig, PosColorVertex, PosVertex, VolumeVertex, assert_pixel_approx, run_child,
+    Harness, HarnessConfig, PosColorVertex, PosVertex, VolumeVertex, assert_child_passed_one_test,
+    assert_pixel_approx, copy_test_executable, current_test_path, run_child,
 };
 use mtld3d_types::{
     D3DCLEAR_STENCIL, D3DCLEAR_ZBUFFER, D3DDECL_END_STREAM, D3DDECLTYPE_D3DCOLOR,
@@ -221,11 +222,7 @@ fn pipeline_cache_replays_before_the_first_draw_on_a_new_device() {
     // in a copy alone in a directory of its own: no other test's process or
     // device can open that file, and the child has exited, with every handle
     // it held closed, before the directory and the cache in it are removed.
-    run_in_private_log_child(
-        FIRST_DRAW_REPLAY_CHILD_NAME,
-        "shaders::pipeline_cache_replays_before_the_first_draw_on_a_new_device",
-        "warn",
-    );
+    run_in_private_log_child(FIRST_DRAW_REPLAY_CHILD_NAME, "warn");
 }
 
 /// Record a pipeline cache on one device, then replay it before a second device's first draw.
@@ -408,8 +405,8 @@ fn pipeline_cache_replays_after_process_restart() {
         std::process::id()
     ));
     std::fs::create_dir(&dir).expect("create private replay directory");
-    let child = dir.join(CHILD_NAME);
-    std::fs::copy(&exe, &child).expect("copy replay executable");
+    let child = copy_test_executable(&dir, CHILD_NAME).expect("copy replay executable");
+    let test = current_test_path();
     let cache = dir.join("mtld3d_shaders.bin");
     for phase in 0..4 {
         let warm = phase != 0;
@@ -419,11 +416,7 @@ fn pipeline_cache_replays_after_process_restart() {
         }
         let mut command = std::process::Command::new(&child);
         command
-            .args([
-                "--exact",
-                "shaders::pipeline_cache_replays_after_process_restart",
-                "--nocapture",
-            ])
+            .args(["--exact", &test, "--nocapture"])
             .env("RUST_LOG", "mtld3d=debug,mtld3d::dxso=trace");
         // Nothing of the child's configuration is its own: the workload's
         // harness pins the two keys it needs on the interface it creates, and
@@ -436,6 +429,7 @@ fn pipeline_cache_replays_after_process_restart() {
             "replay child failed: {}",
             String::from_utf8_lossy(&output.stderr)
         );
+        assert_child_passed_one_test(&output, CHILD_NAME);
         let logs = dir.join("mtld3d-logs");
         let entries: Vec<_> = std::fs::read_dir(&logs)
             .expect("list replay logs")

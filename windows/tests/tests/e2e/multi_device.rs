@@ -16,9 +16,9 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use mtld3d_tests::{
-    HARNESS_PROBE_REPLY, Harness, HarnessConfig, SharedDevice, SharedQuery, Texture,
-    WM_HARNESS_PROBE, assert_pixel_eq, harness_window_proc, send_message, spawn_scoped,
-    window_proc,
+    Harness, HarnessConfig, SharedDevice, SharedQuery, Texture, assert_pixel_eq,
+    os::{HARNESS_PROBE_REPLY, WM_HARNESS_PROBE, harness_window_proc, send_message, window_proc},
+    spawn_scoped,
 };
 use mtld3d_types::{
     D3DCREATE_HARDWARE_VERTEXPROCESSING, D3DCREATE_MULTITHREADED, D3DFMT_A8R8G8B8, D3DFVF_XYZ,

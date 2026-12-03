@@ -202,7 +202,7 @@ process asked to exit with, and 0 for a process that never asked. A
 `FreeLibrary` after a device does not reach that detach: the first
 `CreateDevice` pins the image, so it stays mapped and the process carries
 on. The harness's panic hook
-(`windows/tests/src/win32.rs`) does not wait for libtest to reach its own
+(`windows/tests/src/failure_exit.rs`) does not wait for libtest to reach its own
 exit and terminates with libtest's failure code at the first failed
 assertion, after the default hook has printed the report that names the
 test. The tests in flight go down with the process: the runner marks the

@@ -25,9 +25,13 @@ use std::{
 };
 
 use mtld3d_tests::{
-    Factory, Harness, HarnessConfig, Rect, Texture, TexturedVertex, WS_VISIBLE, WindowStyle,
-    assert_pixel_eq, create_window, destroy_window, enumerate_display_sizes,
-    move_window_on_next_display_change, set_window_pos, spawn_scoped,
+    Factory, Harness, HarnessConfig, Texture, TexturedVertex, WindowStyle, assert_pixel_eq,
+    create_window, destroy_window,
+    os::{
+        HarnessWin32, Rect, WS_VISIBLE, current_display_mode, enumerate_display_sizes,
+        move_window_on_next_display_change, set_window_pos,
+    },
+    spawn_scoped,
 };
 use mtld3d_types::{
     D3D_OK, D3DDISPLAYMODEEX, D3DDISPLAYMODEEX_SIZE, D3DERR_INVALIDCALL, D3DERR_NOTFOUND,
@@ -335,7 +339,7 @@ fn a_window_resize_keeps_the_viewport_depth_range_on_an_extended_device_alone() 
             max_z: 0.75,
         };
         assert_eq!(h.set_viewport(&viewport), D3D_OK);
-        mtld3d_tests::set_window_pos(h.hwnd(), 0, 0, 400, 300);
+        mtld3d_tests::os::set_window_pos(h.hwnd(), 0, 0, 400, 300);
         assert!(h.pump(), "WM_QUIT after the resize");
         let after = h.viewport();
         assert_eq!(
@@ -682,7 +686,7 @@ fn extended_fullscreen_at_640x480(shown: bool) -> Option<(Harness, Rect)> {
     pp.device_window = h.hwnd();
     assert_eq!(h.reset_params(&mut pp), D3D_OK, "fullscreen Reset");
     assert_eq!(
-        Harness::current_display_mode(),
+        current_display_mode(),
         (640, 480),
         "the fullscreen Reset set the 640x480 mode"
     );
@@ -716,7 +720,7 @@ fn leave_while_another_thread_moves_the_window(h: &Harness, fullscreen_rect: Rec
     std::thread::scope(|scope| {
         let (done, moved) = (&done, &moved);
         spawn_scoped(scope, move || {
-            let silent = create_window(160, 120, false);
+            let silent = create_window(160, 120, false, &WindowStyle::Framed);
             ready
                 .send(())
                 .expect("the test waits for the silent window");
@@ -728,7 +732,7 @@ fn leave_while_another_thread_moves_the_window(h: &Harness, fullscreen_rect: Rec
         });
         spawn_scoped(scope, move || {
             let deadline = Instant::now() + HELPER_WAIT;
-            while Harness::current_display_mode() == (640, 480) {
+            while current_display_mode() == (640, 480) {
                 if Instant::now() >= deadline {
                     return;
                 }

@@ -22,8 +22,8 @@
 use core::ffi::c_void;
 
 use mtld3d_tests::{
-    D3d11Device, D3d11Texture, Factory, Harness, HarnessConfig, PosColorVertex, SharedHandle,
-    Texture, TexturedVertex,
+    Factory, Harness, HarnessConfig, PosColorVertex, SharedHandle, Texture, TexturedVertex,
+    os::{D3d11Device, D3d11Texture},
 };
 use mtld3d_types::{
     D3D_OK, D3DCLEAR_TARGET, D3DCLEAR_ZBUFFER, D3DCMP_LESS, D3DERR_INVALIDCALL,

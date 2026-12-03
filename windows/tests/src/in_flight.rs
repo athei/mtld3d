@@ -55,6 +55,28 @@ pub fn announce() {
     eprintln!("{RUNNING}{name}");
 }
 
+/// The libtest path of the test this thread runs, read from the thread's name.
+///
+/// libtest names a test's thread after the test, and [`spawn_scoped`] gives
+/// a worker its spawner's name, so on any thread of a test this is the path
+/// `--exact` takes to run that test again in a child process. A test that
+/// moves to another module takes its path along, where a literal would go
+/// stale and select nothing.
+///
+/// # Panics
+///
+/// Panics on the main thread or a thread with no name, which run no test of
+/// their own.
+#[must_use]
+pub fn current_test_path() -> String {
+    let thread = thread::current();
+    thread
+        .name()
+        .filter(|name| *name != "main")
+        .expect("a test runs on a thread named after it")
+        .to_owned()
+}
+
 /// Spawn a scoped thread named after the current one.
 ///
 /// The name is what a panic report and an announcement carry, so a worker

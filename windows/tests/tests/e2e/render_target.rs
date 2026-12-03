@@ -4,7 +4,7 @@
 
 use mtld3d_tests::{
     CubeTexture, Harness, HarnessConfig, PosColorVertex, Rgba8, RhwVertex, Surface, SwapChain,
-    Texture, TexturedVertex, Vertex, VolumeVertex,
+    Texture, TexturedVertex, Vertex, VolumeVertex, os::SurfaceDcGdi,
 };
 use mtld3d_types::{
     D3D_OK, D3DBLEND_INVSRCALPHA, D3DBLEND_SRCALPHA, D3DCLEAR_TARGET, D3DCLEAR_ZBUFFER,
@@ -8213,7 +8213,6 @@ fn a_readback_into_system_memory_rides_the_frame() {
     // a process of its own, alone in its log directory.
     run_in_private_log_child(
         QUEUED_READBACK_CHILD_NAME,
-        "render_target::a_readback_into_system_memory_rides_the_frame",
         "warn,mtld3d::unix::command=debug",
     );
 }

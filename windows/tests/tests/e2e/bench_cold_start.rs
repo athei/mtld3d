@@ -59,7 +59,8 @@ use std::{
 use mtld3d_core::shader_cache::{self, CacheHeader};
 use mtld3d_tests::{
     Harness, HarnessConfig, IndexBuffer, MemorySample, PixelShader, Texture, VertexBuffer,
-    VertexDeclaration, VertexShader, run_child,
+    VertexDeclaration, VertexShader, assert_child_passed_one_test, copy_test_executable,
+    current_test_path, run_child,
 };
 use mtld3d_types::{
     D3DBLEND_DESTCOLOR, D3DBLEND_INVSRCALPHA, D3DBLEND_ONE, D3DBLEND_SRCALPHA, D3DBLEND_ZERO,
@@ -125,8 +126,6 @@ const CLEAR_EXE: &str = "cold-start-clear.exe";
 const TEMP_PREFIX: &str = "bench-cold-start-";
 /// The file name of each corpus cache the Makefile stages under `corpus/<name>/`.
 const CORPUS_FILE: &str = "mtld3d_shaders.bin";
-/// This test, which each copy runs.
-const TEST_PATH: &str = "bench_cold_start::cold_start";
 /// The children's own entries: the cache on, and the layer log beside the copy.
 const CHILD_ENTRIES: &str = "shaderCache.enable=true;log.dir=";
 /// The children's log filter, which keeps the prewarm's info lines whatever the caller's says.
@@ -203,9 +202,10 @@ fn cold_start() {
     let root = TempRoot::new();
     let root = root.path();
 
-    let synthetic = Sandbox::new(&root.join("synthetic"), &exe, DRAW_EXE);
-    fs::copy(&exe, synthetic.dir.join(PRIME_EXE)).expect("copy the priming executable");
-    let prime = spawn(&synthetic.dir.join(PRIME_EXE), &synthetic.dir);
+    let synthetic = Sandbox::new(&root.join("synthetic"), DRAW_EXE);
+    let prime =
+        copy_test_executable(&synthetic.dir, PRIME_EXE).expect("copy the priming executable");
+    let prime = spawn(&prime, &synthetic.dir);
     let layer = header_of(&synthetic.cache)
         .unwrap_or_else(|reason| panic!("the priming process left no shader cache: {reason}"));
     let primed = synthetic
@@ -216,7 +216,7 @@ fn cold_start() {
     let mut notes = String::new();
     let (mut corpora, mut skipped) = (0_u64, 0_u64);
     for (name, source) in corpus_files() {
-        let sandbox = Sandbox::new(&root.join(format!("corpus-{name}")), &exe, CLEAR_EXE);
+        let sandbox = Sandbox::new(&root.join(format!("corpus-{name}")), CLEAR_EXE);
         fs::copy(&source, &sandbox.cache).expect("copy a corpus cache");
         let settled = compatible(&sandbox.cache, &layer).and_then(|()| sandbox.settle(&layer));
         match settled {
@@ -570,11 +570,10 @@ struct Sandbox {
 }
 
 impl Sandbox {
-    /// Create `dir` and copy `exe` into it as `name`.
-    fn new(dir: &Path, exe: &Path, name: &str) -> Self {
+    /// Create `dir` and copy this test executable into it as `name`.
+    fn new(dir: &Path, name: &str) -> Self {
         fs::create_dir_all(dir).expect("create a private cold-start directory");
-        let copy = dir.join(name);
-        fs::copy(exe, &copy).expect("copy the measured executable");
+        let copy = copy_test_executable(dir, name).expect("copy the measured executable");
         Self {
             dir: dir.to_path_buf(),
             exe: copy,
@@ -832,15 +831,18 @@ struct Measured {
 
 /// Run the copy at `exe` once and collect what it printed and logged.
 ///
-/// The copy's layer log is the one file in `mtld3d-logs` beside it; it is
-/// read and removed, so the next process's is the only one again.
+/// The copy runs this test ([`current_test_path`]), which picks its part by
+/// the copy's name. Its layer log is the one file in `mtld3d-logs` beside
+/// it; it is read and removed, so the next process's is the only one again.
 ///
 /// # Panics
-/// Panics if the child fails or prints no [`CHILD_LINE`].
+/// Panics if the child fails, does not report exactly one test passed, or
+/// prints no [`CHILD_LINE`].
 fn spawn(exe: &Path, dir: &Path) -> Child {
+    let test = current_test_path();
     let mut command = Command::new(exe);
     command
-        .args(["--exact", TEST_PATH, "--ignored", "--nocapture"])
+        .args(["--exact", &test, "--ignored", "--nocapture"])
         .env("RUST_LOG", CHILD_LOG_FILTER);
     let spawned = SystemTime::now();
     let output = run_child(&mut command, CHILD_ENTRIES).expect("run a cold-start child");
@@ -851,6 +853,7 @@ fn spawn(exe: &Path, dir: &Path) -> Child {
         exe.display(),
         String::from_utf8_lossy(&output.stderr)
     );
+    assert_child_passed_one_test(&output, &exe.display().to_string());
     let line = stdout
         .lines()
         .find_map(|line| ChildLine::parse(line.strip_prefix(CHILD_LINE)?))

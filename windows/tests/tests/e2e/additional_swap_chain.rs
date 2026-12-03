@@ -14,8 +14,9 @@ use core::{
 use std::time::Duration;
 
 use mtld3d_tests::{
-    Factory, Harness, HarnessConfig, Surface, SwapChain, WM_SIZE, deref_vtbl,
-    render_scale_is_identity, set_window_pos,
+    Factory, Harness, HarnessConfig, Surface, SwapChain, deref_vtbl,
+    os::{HarnessWin32, SurfaceDcGdi, WM_SIZE, set_window_pos},
+    render_scale_is_identity,
 };
 use mtld3d_types::{
     D3D_OK, D3DCREATE_HARDWARE_VERTEXPROCESSING, D3DCREATE_MULTITHREADED, D3DFMT_A8R8G8B8,
@@ -223,11 +224,7 @@ fn a_format_the_back_buffer_does_not_store_is_warned() {
         unsupported_format_workload();
         return;
     }
-    run_in_private_log_child(
-        FORMAT_CHILD_NAME,
-        "additional_swap_chain::a_format_the_back_buffer_does_not_store_is_warned",
-        DRAWABLE_LOG_FILTER,
-    );
+    run_in_private_log_child(FORMAT_CHILD_NAME, DRAWABLE_LOG_FILTER);
 }
 
 /// Create an R5G6B5 chain on an A8R8G8B8 device and read the warning naming the format.
@@ -552,12 +549,7 @@ fn a_swap_chain_present_shows_its_own_back_buffer() {
         chain_present_workload();
         return;
     }
-    run_in_private_log_child_with(
-        PRESENT_CHILD_NAME,
-        "additional_swap_chain::a_swap_chain_present_shows_its_own_back_buffer",
-        DRAWABLE_LOG_FILTER,
-        PRESENT_OCCLUDED,
-    );
+    run_in_private_log_child_with(PRESENT_CHILD_NAME, DRAWABLE_LOG_FILTER, PRESENT_OCCLUDED);
 }
 
 /// Present a 320x200 chain on a 1x1 device and read the size the drawable was drawn from.

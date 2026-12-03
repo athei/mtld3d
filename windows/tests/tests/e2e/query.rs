@@ -659,11 +659,7 @@ fn a_full_visibility_buffer_costs_one_pass_break() {
     }
     // The rows are counted from the log, so the workload runs alone in a log
     // directory of its own.
-    run_in_private_log_child(
-        SPILL_CHILD_NAME,
-        "query::a_full_visibility_buffer_costs_one_pass_break",
-        SPILL_LOG_FILTER,
-    );
+    run_in_private_log_child(SPILL_CHILD_NAME, SPILL_LOG_FILTER);
 }
 
 /// Fill visibility buffers in one frame and count the buffers it moved past and the breaks.
@@ -810,11 +806,7 @@ fn a_flush_wait_on_a_sent_end_submits_nothing_more() {
     }
     // The submissions are counted from the frame command buffers the log
     // records, so the workload runs alone in a log directory of its own.
-    run_in_private_log_child(
-        FLUSH_WAIT_CHILD_NAME,
-        "query::a_flush_wait_on_a_sent_end_submits_nothing_more",
-        FLUSH_WAIT_LOG_FILTER,
-    );
+    run_in_private_log_child(FLUSH_WAIT_CHILD_NAME, FLUSH_WAIT_LOG_FILTER);
 }
 
 /// Run the same frames on two devices; only one reads a query whose END was sent mid-frame.
@@ -915,11 +907,7 @@ fn an_event_end_right_after_present_submits_nothing() {
     }
     // The submissions are counted from the frame command buffers the log
     // records, so the workload runs alone in a log directory of its own.
-    run_in_private_log_child(
-        END_AFTER_PRESENT_CHILD_NAME,
-        "query::an_event_end_right_after_present_submits_nothing",
-        END_AFTER_PRESENT_LOG_FILTER,
-    );
+    run_in_private_log_child(END_AFTER_PRESENT_CHILD_NAME, END_AFTER_PRESENT_LOG_FILTER);
 }
 
 /// Run the same frames on two devices; only one polls an EVENT END issued right after `Present`.

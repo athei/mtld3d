@@ -12,7 +12,9 @@
 //! and the draws after the `Reset` must keep the extent of the full-target
 //! viewport the `Reset` restores.
 
-use mtld3d_tests::{Harness, Texture, TexturedVertex, assert_pixel_eq, enumerate_display_sizes};
+use mtld3d_tests::{
+    Harness, Texture, TexturedVertex, assert_pixel_eq, os::enumerate_display_sizes,
+};
 use mtld3d_types::{
     D3D_OK, D3DFMT_A8R8G8B8, D3DFVF_DIFFUSE, D3DFVF_TEX1, D3DFVF_XYZ, D3DFVF_XYZRHW,
     D3DPOOL_DEFAULT, D3DPOOL_MANAGED, D3DPRESENT_INTERVAL_IMMEDIATE, D3DPRESENT_INTERVAL_ONE,

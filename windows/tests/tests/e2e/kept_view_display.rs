@@ -12,7 +12,10 @@
 
 use std::time::{Duration, Instant};
 
-use mtld3d_tests::{Harness, HarnessConfig, set_window_pos};
+use mtld3d_tests::{
+    Harness, HarnessConfig,
+    os::{HarnessWin32, set_window_pos},
+};
 use mtld3d_types::{D3D_OK, D3DPRESENT_INTERVAL_IMMEDIATE};
 
 use crate::device::{
@@ -54,11 +57,7 @@ fn a_window_that_takes_a_kept_view_at_once_displays_it_at_the_frame_cap() {
     // test of any process is in fullscreen meanwhile.
     let mode = Harness::factory_only();
     mode.hold_display_mode();
-    run_in_private_log_child(
-        CHILD_NAME,
-        "kept_view_display::a_window_that_takes_a_kept_view_at_once_displays_it_at_the_frame_cap",
-        LOG_FILTER,
-    );
+    run_in_private_log_child(CHILD_NAME, LOG_FILTER);
 }
 
 /// A device on a shown window of its own, presenting `IMMEDIATE` under the frame cap.

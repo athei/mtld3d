@@ -4,7 +4,7 @@
 
 use mtld3d_tests::{
     Harness, HarnessConfig, LockedRect, Rgba8, Texture, TexturedVertex, VolumeTexture,
-    VolumeVertex, assert_pixel_approx, assert_pixel_eq,
+    VolumeVertex, assert_pixel_approx, assert_pixel_eq, os::SurfaceDcGdi,
 };
 use mtld3d_types::{
     D3DBLEND_INVSRCALPHA, D3DBLEND_SRCALPHA, D3DBLEND_ZERO, D3DBOX, D3DERR_INVALIDCALL,

@@ -17,11 +17,16 @@ use mtld3d_core::display_mode::{
     drop_sizes_above_panel, listed_modes, select_mode_sizes, served_modes, served_sizes,
 };
 use mtld3d_tests::{
-    Activation, Harness, HarnessConfig, PosVertex, StateBlock, Texture, TexturedVertex,
-    WM_ACTIVATEAPP, WS_CAPTION, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, WindowStyle, activation,
-    assert_pixel_eq, config_var, create_window, current_display_bits_per_pel, cursor_is_live,
-    cursor_mask_bits, destroy_window, enumerate_display_sizes, enumerate_user32_display_modes,
-    foreground_window, pump_until_quiet, run_child, spawn_scoped, window_rect,
+    Harness, HarnessConfig, PosVertex, StateBlock, Texture, TexturedVertex, WindowStyle,
+    assert_child_passed_one_test, assert_child_started_one_test, assert_pixel_eq, config_var,
+    copy_test_executable, create_window, current_test_path, destroy_window,
+    os::{
+        Activation, HarnessWin32, OsWindowStyle, WM_ACTIVATEAPP, WS_CAPTION, WS_EX_TOPMOST,
+        WS_POPUP, WS_VISIBLE, activation, current_display_bits_per_pel, current_display_mode,
+        cursor_is_live, cursor_mask_bits, enumerate_display_sizes, enumerate_user32_display_modes,
+        foreground_window, pump_until_quiet, registry_display_mode, screen_size, window_rect,
+    },
+    run_child, spawn_scoped,
 };
 use mtld3d_types::{
     D3D_OK, D3DCLEAR_TARGET, D3DCREATE_HARDWARE_VERTEXPROCESSING, D3DCREATE_NOWINDOWCHANGES,
@@ -161,7 +166,7 @@ fn the_main_module_enumerates_the_sizes_the_adapter_serves() {
             "EnumAdapterModes serves {size:?}, which the main module does not enumerate"
         );
     }
-    let current = Harness::current_display_mode();
+    let current = current_display_mode();
     assert!(
         current.0 > 0 && current.1 > 0,
         "ENUM_CURRENT_SETTINGS still answers"
@@ -1681,11 +1686,7 @@ fn reset_flips_the_presentation_interval() {
     // every Reset of every test running beside this one writes a line of its
     // own into the suite's. The workload therefore runs in a process of its
     // own, alone in its log directory, so the lines there are its device's.
-    run_in_private_log_child(
-        PACING_CHILD_NAME,
-        "device::reset_flips_the_presentation_interval",
-        PRIVATE_LOG_FILTER,
-    );
+    run_in_private_log_child(PACING_CHILD_NAME, PRIVATE_LOG_FILTER);
 }
 
 /// The intervals that pace at the refresh rate over two, three and four.
@@ -1736,11 +1737,7 @@ fn reset_to_a_divided_interval_moves_the_ceiling() {
     }
     // Read out of the process log like the flip above, so it runs the same
     // way: in a process of its own, alone in its log directory.
-    run_in_private_log_child(
-        CEILING_CHILD_NAME,
-        "device::reset_to_a_divided_interval_moves_the_ceiling",
-        PRIVATE_LOG_FILTER,
-    );
+    run_in_private_log_child(CEILING_CHILD_NAME, PRIVATE_LOG_FILTER);
 }
 
 /// Reset from `ONE` through every divided interval and back, one Present after each.
@@ -1871,42 +1868,45 @@ pub fn await_acquired_drawables(hwnd: usize, expected: usize) -> Vec<String> {
     )
 }
 
-/// Run `test` in a copy of this executable named `child_name`, alone in a log directory of its own.
+/// Run the calling test in a copy of this executable named `child_name`, alone in a log directory.
 ///
 /// The copy logs under `filter` whatever the suite's filter is, and the
 /// layer writes its log into a directory only that process uses, so a test
 /// that reads its own process log reads its device's lines and nobody
-/// else's. Panics with the child's standard error when the child fails.
-pub fn run_in_private_log_child(child_name: &str, test: &str, filter: &str) {
-    run_in_private_log_child_with(child_name, test, filter, "");
+/// else's. The copy runs the test this thread runs ([`current_test_path`]),
+/// which picks its workload by the copy's name. Panics with the child's
+/// output when the child fails or does not report exactly one test passed.
+pub fn run_in_private_log_child(child_name: &str, filter: &str) {
+    run_in_private_log_child_with(child_name, filter, "");
 }
 
 /// [`run_in_private_log_child`] with `entries` added to the child's configuration.
 ///
 /// `entries` are `key=value` entries, `;`-separated, for every interface the
 /// child creates; empty adds none.
-pub fn run_in_private_log_child_with(child_name: &str, test: &str, filter: &str, entries: &str) {
-    let (output, dir) = spawn_private_log_child(child_name, test, filter, entries);
+pub fn run_in_private_log_child_with(child_name: &str, filter: &str, entries: &str) {
+    let (output, dir) = spawn_private_log_child(child_name, filter, entries);
     assert!(
         output.status.success(),
         "workload child {child_name} failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+    assert_child_passed_one_test(&output, child_name);
     std::fs::remove_dir_all(&dir).expect("remove the child's private directory");
 }
 
-/// Run `test` as [`run_in_private_log_child_with`] does; hand back its output and its directory.
+/// Run the calling test as [`run_in_private_log_child_with`] does; return output and directory.
 ///
 /// The child's log lands in the directory, which the caller removes. Nothing
 /// here judges the child's exit, so a test whose child is meant to die reads
-/// what it left behind.
+/// what it left behind; the child has to have started the one test, which
+/// libtest reports before it runs it.
 pub fn spawn_private_log_child(
     child_name: &str,
-    test: &str,
     filter: &str,
     entries: &str,
 ) -> (std::process::Output, std::path::PathBuf) {
-    let exe = std::env::current_exe().expect("resolve test executable");
+    let test = current_test_path();
     let _factory = Harness::factory_only();
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1918,10 +1918,9 @@ pub fn spawn_private_log_child(
         std::process::id()
     ));
     std::fs::create_dir(&dir).expect("create the child's private directory");
-    let child = dir.join(child_name);
-    std::fs::copy(&exe, &child).expect("copy the workload executable");
+    let child = copy_test_executable(&dir, child_name).expect("copy the workload executable");
     let mut command = std::process::Command::new(&child);
-    command.args(["--exact", test, "--nocapture"]);
+    command.args(["--exact", &test, "--nocapture"]);
     // The workloads consume unix-side records even when the suite disables
     // them. The unix side takes the PE side's filter, so one variable covers
     // both.
@@ -1937,6 +1936,7 @@ pub fn spawn_private_log_child(
         config = format!("{entries};{config}");
     }
     let output = run_child(&mut command, &config).expect("run the workload child");
+    assert_child_started_one_test(&output, child_name);
     (output, dir)
 }
 
@@ -2434,7 +2434,6 @@ fn a_resized_window_presents_through_a_drawable_of_its_new_size() {
     }
     run_in_private_log_child_with(
         RESIZED_DRAWABLE_CHILD_NAME,
-        "device::a_resized_window_presents_through_a_drawable_of_its_new_size",
         DRAWABLE_LOG_FILTER,
         PRESENT_OCCLUDED,
     );
@@ -2454,7 +2453,7 @@ fn resized_drawable_workload() {
     h.render_once(RED, |_| {});
     await_acquired_drawables(h.hwnd(), 1);
     let attached = await_logged_lines("drawable resized", 1);
-    mtld3d_tests::set_window_pos(h.hwnd(), 0, 0, 800, 600);
+    mtld3d_tests::os::set_window_pos(h.hwnd(), 0, 0, 800, 600);
     assert_eq!(h.reset(800, 600), D3D_OK, "Reset to the window's new size");
     let mut resized = Vec::new();
     let mut presents = 0;
@@ -2582,8 +2581,8 @@ fn rejected_reset_keeps_the_window_mode() {
     let fullscreen_rect = h.window_rect();
     let fullscreen_style = h.window_style();
     let fullscreen_exstyle = h.window_exstyle();
-    let fullscreen_screen = Harness::screen_size();
-    let other = create_window(173, 119, false);
+    let fullscreen_screen = screen_size();
+    let other = create_window(173, 119, false, &WindowStyle::Framed);
     let other_rect = window_rect(other);
 
     for mut rejected in [
@@ -2595,7 +2594,7 @@ fn rejected_reset_keeps_the_window_mode() {
         assert_eq!(h.window_rect(), fullscreen_rect, "rejected mode change");
         assert_eq!(h.window_style(), fullscreen_style);
         assert_eq!(h.window_exstyle(), fullscreen_exstyle);
-        assert_eq!(Harness::screen_size(), fullscreen_screen);
+        assert_eq!(screen_size(), fullscreen_screen);
         assert_eq!(window_rect(other), other_rect, "rejected retarget");
         assert_eq!(h.test_cooperative_level(), D3DERR_DEVICENOTRESET);
     }
@@ -2623,9 +2622,9 @@ fn rejected_zero_dimension_reset_restores_fullscreen() {
     let fullscreen_rect = h.window_rect();
     let fullscreen_style = h.window_style();
     let fullscreen_exstyle = h.window_exstyle();
-    let fullscreen_screen = Harness::screen_size();
+    let fullscreen_screen = screen_size();
 
-    let gone = create_window(173, 119, false);
+    let gone = create_window(173, 119, false, &WindowStyle::Framed);
     destroy_window(gone);
     let mut rejected = windowed_params(gone, 0, 0);
     assert_eq!(h.reset_params(&mut rejected), D3DERR_INVALIDCALL);
@@ -2636,7 +2635,7 @@ fn rejected_zero_dimension_reset_restores_fullscreen() {
     );
     assert_eq!(h.window_style(), fullscreen_style);
     assert_eq!(h.window_exstyle(), fullscreen_exstyle);
-    assert_eq!(Harness::screen_size(), fullscreen_screen);
+    assert_eq!(screen_size(), fullscreen_screen);
     assert_eq!(h.test_cooperative_level(), D3DERR_DEVICENOTRESET);
 
     let mut retry = windowed_params(0, 0, 0);
@@ -2658,10 +2657,10 @@ fn rejected_zero_dimension_reset_restores_fullscreen() {
 #[test]
 fn zero_dimension_reset_can_leave_a_destroyed_fullscreen_window() {
     let h = Harness::new();
-    let old_target = create_window(320, 240, false);
+    let old_target = create_window(320, 240, false, &WindowStyle::Framed);
     let mut pp = fullscreen_params(old_target, 137, 101);
     assert_eq!(h.reset_params(&mut pp), D3D_OK);
-    let target = create_window(320, 240, false);
+    let target = create_window(320, 240, false, &WindowStyle::Framed);
     destroy_window(old_target);
 
     let mut pp = windowed_params(target, 0, 0);
@@ -2708,7 +2707,7 @@ fn reset_fullscreen_adopts_monitor_rect_and_restores() {
     // metric answers in the mode while one is set.
     let mut pp = fullscreen_params(hwnd, 640, 480);
     assert_eq!(h.reset_params(&mut pp), D3D_OK, "fullscreen Reset");
-    let (screen_w, screen_h) = Harness::screen_size();
+    let (screen_w, screen_h) = screen_size();
 
     let rect = h.window_rect();
     assert_eq!(
@@ -2866,7 +2865,7 @@ fn reset_fullscreen_honors_a_settable_mode() {
         (640, 480),
         "default viewport covers the requested back buffer",
     );
-    let (screen_w, screen_h) = Harness::screen_size();
+    let (screen_w, screen_h) = screen_size();
     let rect = h.window_rect();
     assert_eq!(
         (
@@ -2898,7 +2897,7 @@ fn reset_fullscreen_honors_a_settable_mode() {
 fn reset_fullscreen_non_mode_request_follows_the_window() {
     let h = Harness::new();
     h.hold_display_mode();
-    let (screen_w, screen_h) = Harness::screen_size();
+    let (screen_w, screen_h) = screen_size();
     // 137x101 is in no display-mode list, so no game can depend on it being
     // honored: native would reject the request outright. Games that ask for
     // sizes like this carried their window size into the request (WoW's
@@ -2935,12 +2934,12 @@ fn reset_fullscreen_non_mode_request_follows_the_window() {
 #[test]
 fn reset_fullscreen_retarget_keeps_the_previous_window_covered() {
     let h = Harness::new();
-    let second = create_window(320, 240, false);
+    let second = create_window(320, 240, false, &WindowStyle::Framed);
     // The current resolution is a settable mode on any display, so this runs
     // wherever the suite does, unlike the tests that request 640x480.
     h.hold_display_mode();
     let second_rect = window_rect(second);
-    let (screen_w, screen_h) = Harness::screen_size();
+    let (screen_w, screen_h) = screen_size();
 
     let mut pp = fullscreen_params(h.hwnd(), screen_w, screen_h);
     assert_eq!(
@@ -2997,11 +2996,7 @@ fn a_texture_moving_between_live_devices_leaves_the_first() {
         texture_move_workload();
         return;
     }
-    run_in_private_log_child(
-        TEXTURE_MOVE_CHILD_NAME,
-        "device::a_texture_moving_between_live_devices_leaves_the_first",
-        TEXTURE_MOVE_LOG_FILTER,
-    );
+    run_in_private_log_child(TEXTURE_MOVE_CHILD_NAME, TEXTURE_MOVE_LOG_FILTER);
 }
 
 /// Draw with a managed texture on one device, then on a second, and wait for the first to drop it.
@@ -3089,7 +3084,6 @@ fn fullscreen_retarget_reset_carries_the_gamma_ramp() {
     }
     run_in_private_log_child_with(
         GAMMA_RETARGET_CHILD_NAME,
-        "device::fullscreen_retarget_reset_carries_the_gamma_ramp",
         DRAWABLE_LOG_FILTER,
         PRESENT_OCCLUDED,
     );
@@ -3103,9 +3097,9 @@ fn gamma_retarget_workload() {
     /// per-test bound with the Resets around them.
     const VISIBLE_PRESENTS: u32 = 8;
     let h = Harness::new();
-    let second = create_window(320, 240, false);
+    let second = create_window(320, 240, false, &WindowStyle::Framed);
     h.hold_display_mode();
-    let (screen_w, screen_h) = Harness::screen_size();
+    let (screen_w, screen_h) = screen_size();
     let mut pp = fullscreen_params(h.hwnd(), screen_w, screen_h);
     assert_eq!(
         h.reset_params(&mut pp),
@@ -3173,7 +3167,7 @@ fn reset_windowed_retarget_moves_the_device_onto_the_new_window() {
     let (new_width, new_height): (isize, isize) = (400, 300);
     let (old_width, old_height): (isize, isize) = (320, 200);
     let h = Harness::new();
-    let second = create_window(640, 480, false);
+    let second = create_window(640, 480, false, &WindowStyle::Framed);
 
     let mut pp = windowed_params(second, 640, 480);
     assert_eq!(
@@ -3183,7 +3177,7 @@ fn reset_windowed_retarget_moves_the_device_onto_the_new_window() {
     );
 
     // lparam = client height << 16 | width, the shape macdrv posts.
-    let _ = mtld3d_tests::send_message(second, WM_SIZE, 0, (new_height << 16) | new_width);
+    let _ = mtld3d_tests::os::send_message(second, WM_SIZE, 0, (new_height << 16) | new_width);
     {
         let (bb_hr, bb) = h.back_buffer(0).desc();
         assert_eq!(bb_hr, D3D_OK, "GetDesc after the resize of the new window");
@@ -3244,7 +3238,7 @@ fn reset_windowed_retarget_moves_the_cursor_subclass() {
     let ours = h.thread_cursor();
     assert_ne!(ours, 0, "ShowCursor(TRUE) must realize an HCURSOR");
 
-    let second = create_window(640, 480, false);
+    let second = create_window(640, 480, false, &WindowStyle::Framed);
     let mut pp = windowed_params(second, 640, 480);
     assert_eq!(
         h.reset_params(&mut pp),
@@ -3255,7 +3249,7 @@ fn reset_windowed_retarget_moves_the_cursor_subclass() {
     // `Reset` clobbers device state, not the cursor the application set, so
     // the bitmap and its visibility are still the device's.
     h.set_thread_cursor(0);
-    let _ = mtld3d_tests::send_message(second, WM_SETCURSOR, second, lp_client_move);
+    let _ = mtld3d_tests::os::send_message(second, WM_SETCURSOR, second, lp_client_move);
     assert_eq!(
         h.thread_cursor(),
         ours,
@@ -3407,7 +3401,8 @@ fn retarget_and_check_messages(
             ));
         }
 
-        let _ = mtld3d_tests::send_message(target, WM_SIZE, 0, client_size_lparam(width, height));
+        let _ =
+            mtld3d_tests::os::send_message(target, WM_SIZE, 0, client_size_lparam(width, height));
         let hr = h.test_cooperative_level();
         if hr != D3D_OK {
             return Err(format!(
@@ -3429,7 +3424,7 @@ fn retarget_and_check_messages(
             ));
         }
 
-        let _ = mtld3d_tests::send_message(left, WM_SIZE, 0, client_size_lparam(200, 150));
+        let _ = mtld3d_tests::os::send_message(left, WM_SIZE, 0, client_size_lparam(200, 150));
         let (_, bb) = h.back_buffer(0).desc();
         if (bb.width, bb.height) != (width, height) {
             return Err(format!(
@@ -3440,7 +3435,7 @@ fn retarget_and_check_messages(
         }
 
         h.set_thread_cursor(0);
-        let _ = mtld3d_tests::send_message(target, WM_SETCURSOR, target, lp_client_move);
+        let _ = mtld3d_tests::os::send_message(target, WM_SETCURSOR, target, lp_client_move);
         let cursor = h.thread_cursor();
         if cursor != ours {
             return Err(format!(
@@ -3494,7 +3489,7 @@ fn cycle_fullscreen(
                 "a windowed worker stopped after {trips} of {FULLSCREEN_TRIPS} round trips"
             ));
         }
-        let (screen_w, screen_h) = Harness::screen_size();
+        let (screen_w, screen_h) = screen_size();
         let mut pp = fullscreen_params(h.hwnd(), screen_w, screen_h);
         let hr = h.reset_params(&mut pp);
         if hr != D3D_OK {
@@ -3686,7 +3681,7 @@ fn concurrent_retargets_deliver_every_window_message_to_its_own_device() {
                     let (h, second, ours) = {
                         let _serial = one_at_a_time.lock().unwrap_or_else(PoisonError::into_inner);
                         let h = Harness::new();
-                        let second = create_window(640, 480, false);
+                        let second = create_window(640, 480, false, &WindowStyle::Framed);
                         {
                             let bitmap = h.create_offscreen_plain_surface(
                                 32,
@@ -3749,7 +3744,7 @@ fn create_fullscreen_honors_the_requested_resolution() {
     let h = Harness::fullscreen(640, 480);
 
     // Read after the create: the metric answers in the mode while one is set.
-    let (screen_w, screen_h) = Harness::screen_size();
+    let (screen_w, screen_h) = screen_size();
     let rect = h.window_rect();
     assert_eq!(
         (
@@ -3827,7 +3822,7 @@ fn releasing_a_fullscreen_device_ignores_a_resize_during_the_release() {
     std::thread::scope(|scope| {
         let sender = spawn_scoped(scope, || {
             armed.wait();
-            let _ = mtld3d_tests::send_message(hwnd, WM_SIZE, 0, (0x1C8 << 16) | 0x258);
+            let _ = mtld3d_tests::os::send_message(hwnd, WM_SIZE, 0, (0x1C8 << 16) | 0x258);
         });
         armed.wait();
         // Long enough for the sender to reach its `SendMessage` and block there;
@@ -3857,7 +3852,7 @@ fn fullscreen_window_reasserts_monitor_rect_after_external_resize() {
         return;
     }
     let h = Harness::fullscreen(640, 480);
-    let (screen_w, screen_h) = Harness::screen_size();
+    let (screen_w, screen_h) = screen_size();
 
     // The move a self-managing game makes after a mode change: apply the
     // mode's outer rect to its own window (GMmark2 does exactly this after
@@ -3865,7 +3860,7 @@ fn fullscreen_window_reasserts_monitor_rect_after_external_resize() {
     // place until window events are processed and only then restores the
     // monitor rect, so the re-cover must not fire synchronously inside
     // the SetWindowPos call.
-    mtld3d_tests::set_window_pos(h.hwnd(), 0, 0, 520, 418);
+    mtld3d_tests::os::set_window_pos(h.hwnd(), 0, 0, 520, 418);
     let rect = h.window_rect();
     assert_eq!(
         (rect.right - rect.left, rect.bottom - rect.top),
@@ -3914,7 +3909,7 @@ fn reset_fullscreen_sets_the_display_mode() {
     // Held from before the first read of the mode to the end of the test:
     // the windowed Reset and the release below are read against `native`.
     h.hold_display_mode();
-    let native = Harness::current_display_mode();
+    let native = current_display_mode();
     let windowed_client = h.client_size();
     assert_ne!(
         native,
@@ -3925,12 +3920,12 @@ fn reset_fullscreen_sets_the_display_mode() {
     let mut pp = fullscreen_params(h.hwnd(), 640, 480);
     assert_eq!(h.reset_params(&mut pp), D3D_OK, "fullscreen Reset");
     assert_eq!(
-        Harness::current_display_mode(),
+        current_display_mode(),
         (640, 480),
         "a fullscreen Reset at a settable mode sets that display mode",
     );
     assert_eq!(
-        Harness::screen_size(),
+        screen_size(),
         (640, 480),
         "GetSystemMetrics answers in the mode",
     );
@@ -3951,7 +3946,7 @@ fn reset_fullscreen_sets_the_display_mode() {
 
     assert_eq!(h.reset(640, 480), D3D_OK, "windowed Reset");
     assert_eq!(
-        Harness::current_display_mode(),
+        current_display_mode(),
         native,
         "leaving fullscreen restores the registry display mode",
     );
@@ -3963,17 +3958,13 @@ fn reset_fullscreen_sets_the_display_mode() {
 
     let mut pp = fullscreen_params(h.hwnd(), 640, 480);
     assert_eq!(h.reset_params(&mut pp), D3D_OK, "second fullscreen Reset");
-    assert_eq!(
-        Harness::current_display_mode(),
-        (640, 480),
-        "mode set again"
-    );
+    assert_eq!(current_display_mode(), (640, 480), "mode set again");
     // The harness keeps the session's display mode until it is dropped, so
     // the device is released by itself and the mode read before another
     // test can set one.
     assert_eq!(h.release_device(), 0, "the device is fully released");
     assert_eq!(
-        Harness::current_display_mode(),
+        current_display_mode(),
         native,
         "releasing a fullscreen device restores the registry display mode",
     );
@@ -3987,18 +3978,18 @@ fn fullscreen_device_restores_the_mode_on_deactivation_and_re_sets_it_on_activat
     }
     let h = Harness::fullscreen(640, 480);
     assert_eq!(
-        Harness::current_display_mode(),
+        current_display_mode(),
         (640, 480),
         "fullscreen create sets the mode"
     );
     // The registry mode rather than the mode current before the create:
     // another test's device may have been fullscreen then.
-    let native = Harness::registry_display_mode();
+    let native = registry_display_mode();
     assert_ne!(native, (640, 480), "the desktop is not at the test mode");
 
     h.send_window_message(WM_ACTIVATEAPP, 0, 0);
     assert_eq!(
-        Harness::current_display_mode(),
+        current_display_mode(),
         native,
         "WM_ACTIVATEAPP FALSE puts the registry display mode back",
     );
@@ -4008,7 +3999,7 @@ fn fullscreen_device_restores_the_mode_on_deactivation_and_re_sets_it_on_activat
     h.send_window_message(WM_ACTIVATEAPP, 1, 0);
     assert!(h.pump(), "no WM_QUIT expected");
     assert_eq!(
-        Harness::current_display_mode(),
+        current_display_mode(),
         (640, 480),
         "WM_ACTIVATEAPP TRUE re-sets the device's mode",
     );
@@ -4033,7 +4024,7 @@ fn fullscreen_device_restores_the_mode_on_deactivation_and_re_sets_it_on_activat
 /// device's mode-set would hand the activation back to the bystander, so the
 /// thread pumps until the Cocoa side has settled before the device is made.
 fn foreground_bystander() -> usize {
-    let bystander = create_window(320, 240, true);
+    let bystander = create_window(320, 240, true, &WindowStyle::Framed);
     assert!(
         foreground_window(bystander),
         "SetForegroundWindow on the bystander"
@@ -4826,11 +4817,7 @@ fn a_second_device_on_the_same_window_presents_through_the_kept_metal_view() {
     // The reuse is read out of the process log, which in the suite's process
     // carries every other test's attaches, so the workload runs in a process
     // of its own.
-    run_in_private_log_child(
-        KEPT_VIEW_REUSE_CHILD_NAME,
-        "device::a_second_device_on_the_same_window_presents_through_the_kept_metal_view",
-        PRIVATE_LOG_FILTER,
-    );
+    run_in_private_log_child(KEPT_VIEW_REUSE_CHILD_NAME, PRIVATE_LOG_FILTER);
 }
 
 /// A device released, and a second device created on its window, which takes its metal view.
@@ -4915,7 +4902,6 @@ fn a_device_leaving_a_shared_window_hands_it_back_to_the_other() {
     }
     run_in_private_log_child_with(
         SHARED_WINDOW_CHILD_NAME,
-        "device::a_device_leaving_a_shared_window_hands_it_back_to_the_other",
         DRAWABLE_LOG_FILTER,
         PRESENT_OCCLUDED,
     );
@@ -5023,17 +5009,13 @@ const LIVE_CHILD_VIEW_CHILD_NAME: &str = "kept-child-view.exe";
 #[test]
 fn a_live_child_window_keeps_its_metal_view() {
     if !running_as(LIVE_CHILD_VIEW_CHILD_NAME) {
-        run_in_private_log_child(
-            LIVE_CHILD_VIEW_CHILD_NAME,
-            "device::a_live_child_window_keeps_its_metal_view",
-            PRIVATE_LOG_FILTER,
-        );
+        run_in_private_log_child(LIVE_CHILD_VIEW_CHILD_NAME, PRIVATE_LOG_FILTER);
         return;
     }
 
-    let parent = create_window(128, 128, false);
+    let parent = create_window(128, 128, false, &WindowStyle::Framed);
     let child = Harness::create(&HarnessConfig {
-        window_style: WindowStyle::Child { parent },
+        window_style: WindowStyle::Os(OsWindowStyle::Child { parent }),
         ..HarnessConfig::default()
     });
     child.render_once(0xFFFF_0000, |_| {});
@@ -5068,12 +5050,7 @@ fn a_new_window_takes_the_metal_view_a_destroyed_window_left() {
     // kept view is its first device's. It presents into occluded windows
     // too, so the moved layer acquires drawables under the Main Thread
     // Checker.
-    run_in_private_log_child_with(
-        KEPT_VIEW_CHILD_NAME,
-        "device::a_new_window_takes_the_metal_view_a_destroyed_window_left",
-        DRAWABLE_LOG_FILTER,
-        PRESENT_OCCLUDED,
-    );
+    run_in_private_log_child_with(KEPT_VIEW_CHILD_NAME, DRAWABLE_LOG_FILTER, PRESENT_OCCLUDED);
 }
 
 /// Release a device, destroy its window, create a window and a device on it, and read the log.
@@ -5130,11 +5107,7 @@ fn device_recreation_releases_every_pipeline_it_built() {
     // in the suite's process other tests' devices build and release their
     // own. The workload runs in a process of its own, with the unix side's
     // debug records on: those are the lines that carry the handles.
-    run_in_private_log_child(
-        PIPELINE_CYCLES_CHILD_NAME,
-        "device::device_recreation_releases_every_pipeline_it_built",
-        "warn,mtld3d::unix=debug",
-    );
+    run_in_private_log_child(PIPELINE_CYCLES_CHILD_NAME, "warn,mtld3d::unix=debug");
 }
 
 /// Recreate a device four times, as a game does on each mode switch, matching creates to releases.
@@ -5398,9 +5371,5 @@ fn the_last_interface_release_returns_while_its_caller_holds_the_loader_lock() {
     // Only the process's last interface stops the log thread, and the
     // suite's process always has other interfaces alive, so the workload
     // runs in a process of its own.
-    run_in_private_log_child(
-        LOADER_LOCK_CHILD_NAME,
-        "device::the_last_interface_release_returns_while_its_caller_holds_the_loader_lock",
-        PRIVATE_LOG_FILTER,
-    );
+    run_in_private_log_child(LOADER_LOCK_CHILD_NAME, PRIVATE_LOG_FILTER);
 }

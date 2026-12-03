@@ -6,7 +6,7 @@
 //! slot 0 never null, unbound slots report `D3DERR_NOTFOUND`, `Reset` unbinds
 //! everything above slot 0.
 
-use mtld3d_tests::{Harness, PosColorVertex, Rgba8, Surface, TexturedVertex};
+use mtld3d_tests::{Harness, PosColorVertex, Rgba8, Surface, TexturedVertex, os::HarnessWin32};
 use mtld3d_types::{
     D3D_OK, D3DBLEND_INVSRCALPHA, D3DBLEND_SRCALPHA, D3DCLEAR_TARGET, D3DERR_INVALIDCALL,
     D3DERR_NOTAVAILABLE, D3DERR_NOTFOUND, D3DFMT_A8R8G8B8, D3DFMT_A32B32G32R32F, D3DFMT_R32F,

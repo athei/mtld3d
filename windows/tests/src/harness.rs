@@ -7,7 +7,6 @@
 use core::{cell::Cell, ffi::c_void};
 use std::{
     fs::{File, OpenOptions, TryLockError},
-    path::PathBuf,
     sync::{self, Mutex, MutexGuard, PoisonError, RwLock},
     time::{Duration, Instant},
 };
@@ -22,13 +21,13 @@ use mtld3d_types::{
 
 use crate::{
     check::expect_ok,
-    ffi::{Direct3DCreate9, direct3d_create9_ex},
+    failure_exit::install_failure_exit_hook,
+    platform::{self, WindowStyle},
     resource::{
         CubeTexture, IndexBuffer, PixelShader, Query, StateBlock, Surface, SwapChain, Texture,
         VertexBuffer, VertexDeclaration, VertexShader, VolumeTexture,
     },
     vtbl::deref_vtbl,
-    win32,
 };
 
 mod cursor_bitmap;
@@ -122,9 +121,7 @@ const MODESET_HANDOFF_PAUSE: Duration = Duration::from_millis(150);
 /// this often. Each look is one `try_lock`, of the mutex or of the file.
 const MODESET_POLL: Duration = Duration::from_millis(10);
 
-/// The directory of the machine-wide display-mode lock, relative to the user's home.
-const MODESET_LOCK_DIR: &str = r"Library\Caches\mtld3d";
-/// The lock file's name in [`MODESET_LOCK_DIR`].
+/// The lock file's name in the directory `platform::display_mode_lock_dir` names.
 const MODESET_LOCK_FILE: &str = "e2e-display-mode.lock";
 
 /// Take the session's display mode, waiting for the harness or process that holds it.
@@ -138,7 +135,9 @@ const MODESET_LOCK_FILE: &str = "e2e-display-mode.lock";
 fn take_display_mode() {
     let mut mode = wait_for_this_process_turn();
     if let Some(released) = mode.released {
-        win32::answer_sent_messages_for(MODESET_HANDOFF_PAUSE.saturating_sub(released.elapsed()));
+        platform::answer_sent_messages_for(
+            MODESET_HANDOFF_PAUSE.saturating_sub(released.elapsed()),
+        );
     }
     mode.lock = Some(lock_machine_display_mode());
 }
@@ -158,7 +157,7 @@ fn wait_for_this_process_turn() -> MutexGuard<'static, ModeSet> {
         if let Some(mode) = mode.filter(|mode| mode.lock.is_none()) {
             return mode;
         }
-        win32::wait_answering_sent_messages(MODESET_POLL);
+        platform::wait_answering_sent_messages(MODESET_POLL);
     }
 }
 
@@ -190,17 +189,11 @@ fn release_display_mode() {
 ///
 /// # Panics
 ///
-/// Panics when Wine names no home directory or the file cannot be opened or
-/// locked, since a test that cannot take the mode cannot trust what it reads.
+/// Panics when the lock's directory cannot be named or created, or the file
+/// cannot be opened or locked, since a test that cannot take the mode cannot
+/// trust what it reads.
 fn lock_machine_display_mode() -> File {
-    let home = std::env::var("WINEHOMEDIR").expect("Wine names the home directory in WINEHOMEDIR");
-    // Wine gives the directory as an NT path, `\??\` and then a drive or its
-    // `unix` namespace, and its own shell32 opens files under it the same
-    // way, through the Win32 spelling of that prefix, `\\?\`.
-    let home = home
-        .strip_prefix(r"\??\")
-        .unwrap_or_else(|| panic!("WINEHOMEDIR is not an NT path: {home}"));
-    let dir = PathBuf::from(format!(r"\\?\{home}")).join(MODESET_LOCK_DIR);
+    let dir = platform::display_mode_lock_dir();
     std::fs::create_dir_all(&dir).unwrap_or_else(|e| {
         panic!(
             "create the display-mode lock's directory {}: {e}",
@@ -227,7 +220,7 @@ fn lock_machine_display_mode() -> File {
                     );
                     announced = true;
                 }
-                win32::wait_answering_sent_messages(MODESET_POLL);
+                platform::wait_answering_sent_messages(MODESET_POLL);
             }
             Err(TryLockError::Error(e)) => panic!("lock the display mode {}: {e}", path.display()),
         }
@@ -271,7 +264,7 @@ pub struct HarnessConfig {
     ///
     /// Wine builds the title bar and controls on the `AppKit` main thread,
     /// serializing window creation and destruction even for hidden windows.
-    pub window_style: win32::WindowStyle,
+    pub window_style: WindowStyle,
     /// Configuration entries for this harness's interface alone.
     ///
     /// `key=value` entries, `;`-separated, appended to the suite-wide
@@ -314,7 +307,7 @@ impl Default for HarnessConfig {
             back_buffer_format: mtld3d_types::D3DFMT_X8R8G8B8,
             depth_format: None,
             visible: false,
-            window_style: win32::WindowStyle::Borderless,
+            window_style: WindowStyle::Borderless,
             config_entries: "",
             windowed: 1,
             behavior_flags: D3DCREATE_HARDWARE_VERTEXPROCESSING,
@@ -413,6 +406,59 @@ pub fn run_child(
         command.spawn()?
     };
     child.wait_with_output()
+}
+
+/// Fail unless a child that runs one test of this executable started exactly one.
+///
+/// libtest prints `running <n> tests` before it runs any, and `--exact` with a
+/// path that names no test runs none and exits 0, so a child handed a stale
+/// path would pass without running its workload. This holds for a child that
+/// is meant to die inside its test too, since the line comes first. `child`
+/// names the child in the failure, which carries its whole output.
+///
+/// # Panics
+/// Panics when the child's standard output has no `running 1 test` line.
+pub fn assert_child_started_one_test(output: &std::process::Output, child: &str) {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.lines().any(|line| line == "running 1 test"),
+        "child {child} did not run exactly one test:\n{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// Fail unless a child that runs one test of this executable reported exactly one test passed.
+///
+/// The count comes from libtest's `test result:` line, which reads `ok. 1
+/// passed; 0 failed; ...` for one test that passed. A child that ran no test
+/// reports `0 passed` and exits 0, which a check of the exit status alone
+/// takes for a pass. `child` names the child in the failure, which carries its
+/// whole output.
+///
+/// # Panics
+/// Panics when the line is missing or counts anything but one passed test and
+/// no failed one.
+pub fn assert_child_passed_one_test(output: &std::process::Output, child: &str) {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let counts = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("test result: "))
+        .and_then(|result| result.split_once(". "))
+        .map(|(_, counts)| {
+            let count = |label: &str| {
+                counts.split("; ").find_map(|entry| {
+                    entry
+                        .strip_suffix(label)
+                        .and_then(|n| n.trim_end().parse::<u64>().ok())
+                })
+            };
+            (count("passed"), count("failed"))
+        });
+    assert!(
+        counts == Some((Some(1), Some(0))),
+        "child {child} did not report exactly one test passed:\n{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 /// True when the suite rasterizes at the resolution D3D9 reports.
@@ -514,12 +560,7 @@ fn create_factory(entries: &str, factory: Factory) -> *mut c_void {
         d3d9
     };
     assert!(!d3d9.is_null(), "the factory export returned null");
-    assert!(
-        win32::layer_loaded(),
-        "Direct3DCreate9 answered, but no mtld3d.dll is loaded: this process got another \
-         d3d9.dll than the layer's (the Wine's own, through its compat database or a stale \
-         placeholder in the prefix), so a test here would not test the layer"
-    );
+    platform::check_layer_loaded();
     d3d9
 }
 
@@ -529,10 +570,9 @@ fn create_factory(entries: &str, factory: Factory) -> *mut c_void {
 /// Panics if `d3d9.dll` does not export `Direct3DCreate9Ex` or it fails.
 fn call_factory(factory: Factory) -> *mut c_void {
     if factory == Factory::Plain {
-        // SAFETY: Win32-style factory entrypoint with no preconditions.
-        return unsafe { Direct3DCreate9(D3DSDK_VERSION) };
+        return platform::direct3d_create9(D3DSDK_VERSION);
     }
-    let create_ex = direct3d_create9_ex().expect("d3d9.dll exports Direct3DCreate9Ex");
+    let create_ex = platform::direct3d_create9_ex().expect("d3d9.dll exports Direct3DCreate9Ex");
     let mut out: *mut c_void = core::ptr::null_mut();
     // SAFETY: factory entrypoint with a writable out slot.
     let hr = unsafe { create_ex(D3DSDK_VERSION, &raw mut out) };
@@ -619,7 +659,7 @@ impl Harness {
     }
 
     fn factory_only_from(entries: &str, factory: Factory) -> Self {
-        win32::install_failure_exit_hook();
+        install_failure_exit_hook();
         let d3d9 = create_factory(entries, factory);
         Self {
             d3d9,
@@ -659,7 +699,7 @@ impl Harness {
     /// Panics if the factory, window, or device cannot be created.
     #[must_use]
     pub fn create(cfg: &HarnessConfig) -> Self {
-        win32::install_failure_exit_hook();
+        install_failure_exit_hook();
         let d3d9 = create_factory(cfg.config_entries, cfg.factory);
         let mut state = HarnessState::empty();
         if cfg.windowed == 0 {
@@ -668,9 +708,7 @@ impl Harness {
         }
 
         let hwnd = if cfg.device_window == 0 {
-            let width = i32::try_from(cfg.width).expect("width fits i32");
-            let height = i32::try_from(cfg.height).expect("height fits i32");
-            win32::create_styled_window(width, height, cfg.visible, &cfg.window_style)
+            platform::create_window(cfg.width, cfg.height, cfg.visible, &cfg.window_style)
         } else {
             state |= HarnessState::BORROWED_WINDOW;
             cfg.device_window
@@ -810,7 +848,7 @@ impl Harness {
             "the device reference is released once"
         );
         self.set(HarnessState::DEVICE_RELEASED, true);
-        win32::end_cursor_script(self.hwnd);
+        platform::forget_window_device(self.hwnd);
         // SAFETY: vtable thunk; this releases the reference `CreateDevice`
         // handed the harness, which `Drop` now skips.
         unsafe { (self.dev_vtbl().release)(self.device) }
@@ -1015,8 +1053,7 @@ impl Harness {
 
     /// Drain the message queue once. Returns `false` on `WM_QUIT`.
     pub fn pump(&self) -> bool {
-        let mut msg = win32::zeroed_msg();
-        win32::pump_messages(&mut msg)
+        platform::pump()
     }
 
     /// `BeginScene`.
@@ -3266,25 +3303,6 @@ impl Harness {
         }
     }
 
-    /// Capture mouse input without changing `ClipCursor`, for the visible cursor probe.
-    ///
-    /// Returns whether this window owns capture after the call.
-    #[must_use]
-    pub fn capture_mouse(&self, captured: bool) -> bool {
-        win32::capture_mouse(self.hwnd(), captured) == self.hwnd()
-    }
-
-    /// Bring this harness's window to the foreground for a visible probe.
-    #[must_use]
-    pub fn foreground(&self) -> bool {
-        win32::foreground_window(self.hwnd())
-    }
-
-    /// Keep this harness's shown window above every window that is not topmost.
-    pub fn make_topmost(&self) {
-        win32::make_topmost(self.hwnd());
-    }
-
     /// `ShowCursor(show)`.
     ///
     /// Returns the previous visibility state as reported by the device (BOOL).
@@ -3293,109 +3311,16 @@ impl Harness {
         unsafe { (self.dev_vtbl().show_cursor)(self.device, i32::from(show)) }
     }
 
-    /// Have the window's own procedure call this device's `ShowCursor(FALSE)` on every `msg`.
-    ///
-    /// The hide a game's window procedure makes from inside its handler of a
-    /// message. `0` hides on nothing and only has the procedure answer a
-    /// synthesized `WM_ACTIVATE` itself (`win32::script_cursor_hide` says
-    /// why). The script ends before the harness releases the device.
-    pub fn hide_cursor_from_window_procedure_on(&self, msg: u32) {
-        // SAFETY: the device stays live until `Drop` or `release_device`,
-        // and both end the window's script before releasing it.
-        unsafe { win32::script_cursor_hide(self.hwnd, self.device, msg) };
-    }
-
-    /// How many hides the window's procedure made for this device, and what the last one returned.
-    #[must_use]
-    pub fn window_procedure_hides(&self) -> (usize, i32) {
-        win32::scripted_hides(self.hwnd)
-    }
-
-    /// Send `msg` synchronously through the device window's wndproc.
-    ///
-    /// mtld3d subclasses that wndproc at `CreateDevice`, so tests can
-    /// synthesize the messages macdrv posts (e.g. `WM_SIZE`) deterministically.
-    pub fn send_window_message(&self, msg: u32, wparam: usize, lparam: isize) -> isize {
-        win32::send_message(self.hwnd, msg, wparam, lparam)
-    }
-
-    /// user32 `GetCursor` — the thread cursor handle the d3d9 cursor module last pushed.
-    ///
-    /// Zero means none. The harness runs device calls and the window's wndproc
-    /// on this thread, so this observes cursor realization directly.
-    pub fn thread_cursor(&self) -> usize {
-        win32::get_cursor()
-    }
-
-    /// user32 `SetCursor` — clobber the thread cursor.
-    ///
-    /// Simulates the native cursor taking over while the pointer was outside
-    /// the window.
-    pub fn set_thread_cursor(&self, cursor: usize) -> usize {
-        win32::set_cursor(cursor)
-    }
-
-    /// user32 `GetWindowRect` — the device window's outer rect, in screen coordinates.
-    ///
-    /// A fullscreen device stretches that window over the monitor and puts it
-    /// back on the way out, so the rect is how tests observe both.
-    pub fn window_rect(&self) -> win32::Rect {
-        win32::window_rect(self.hwnd)
-    }
-
-    /// user32 `GetWindowLong(GWL_STYLE)` — the device window's style bits.
-    pub fn window_style(&self) -> u32 {
-        win32::window_long(self.hwnd, win32::GWL_STYLE)
-    }
-
-    /// user32 `GetWindowLong(GWL_EXSTYLE)` — the device window's extended style bits.
-    pub fn window_exstyle(&self) -> u32 {
-        win32::window_long(self.hwnd, win32::GWL_EXSTYLE)
-    }
-
-    /// The primary display's current resolution, straight from `GetSystemMetrics`.
-    ///
-    /// Win32's own answer, independent of anything d3d9 reports — which is what
-    /// makes it usable as the expectation in a display-mode test.
-    #[must_use]
-    pub fn screen_size() -> (u32, u32) {
-        win32::screen_size()
-    }
-
-    /// The primary display's current mode, from `EnumDisplaySettingsW`.
-    ///
-    /// The mode a fullscreen device sets through user32 and restores on the
-    /// way out; Win32's answer, so it pins the mode-set rather than what
-    /// d3d9 reports.
-    #[must_use]
-    pub fn current_display_mode() -> (u32, u32) {
-        win32::current_display_mode()
-    }
-
-    /// The primary display's registry mode, from `EnumDisplaySettingsW`.
-    ///
-    /// The mode the desktop has while no device is fullscreen and the one a
-    /// fullscreen device puts back. A fullscreen device's mode-set does not
-    /// change it, so it reads the same whether or not a device holds a mode.
-    #[must_use]
-    pub fn registry_display_mode() -> (u32, u32) {
-        win32::registry_display_mode()
-    }
-
-    /// user32 `GetClientRect` — the device window's client size.
+    /// The device window's client size.
     ///
     /// The space mouse coordinates arrive in, so equality with the back
     /// buffer is what keeps a game's clicks where its UI is drawn.
     ///
     /// # Panics
     ///
-    /// Panics on an inverted client rect, which Win32 never reports.
+    /// Panics when the window is gone, which a harness's own window never is.
     pub fn client_size(&self) -> (u32, u32) {
-        let rect = win32::client_rect(self.hwnd);
-        (
-            u32::try_from(rect.right - rect.left).expect("client width is positive"),
-            u32::try_from(rect.bottom - rect.top).expect("client height is positive"),
-        )
+        platform::client_size(self.hwnd)
     }
 
     /// `IDirect3DDevice9::GetDisplayMode(0)` into a `D3DDISPLAYMODE`. Returns the hr.
@@ -3613,10 +3538,12 @@ impl Harness {
         create: impl FnOnce(&mut D3DPRESENT_PARAMETERS, *mut *mut c_void) -> i32,
         observe: impl FnOnce(usize) -> R,
     ) -> (i32, R) {
-        let width = i32::try_from(pp.back_buffer_width.max(1)).expect("width fits i32");
-        let height = i32::try_from(pp.back_buffer_height.max(1)).expect("height fits i32");
-        let hwnd =
-            win32::create_styled_window(width, height, false, &win32::WindowStyle::Borderless);
+        let hwnd = platform::create_window(
+            pp.back_buffer_width.max(1),
+            pp.back_buffer_height.max(1),
+            false,
+            &WindowStyle::Borderless,
+        );
         pp.device_window = hwnd;
         let mut device: *mut c_void = core::ptr::null_mut();
         let hr = create(pp, &raw mut device);
@@ -3627,7 +3554,7 @@ impl Harness {
             // SAFETY: vtable thunk; `device` is live and released exactly once.
             unsafe { (vtbl.release)(device) };
         }
-        win32::destroy_window(hwnd);
+        platform::destroy_window(hwnd);
         (hr, observed)
     }
 
@@ -3795,14 +3722,14 @@ impl Default for Harness {
 impl Drop for Harness {
     fn drop(&mut self) {
         if !self.device.is_null() && !self.has(HarnessState::DEVICE_RELEASED) {
-            win32::end_cursor_script(self.hwnd);
+            platform::forget_window_device(self.hwnd);
             // SAFETY: vtable thunk; `self.device` is live and released exactly once.
             unsafe { (self.dev_vtbl().release)(self.device) };
         }
         // SAFETY: vtable thunk; `self.d3d9` is live and released exactly once.
         unsafe { (self.factory_vtbl().release)(self.d3d9) };
         if self.hwnd != 0 && !self.has(HarnessState::BORROWED_WINDOW) {
-            win32::destroy_window(self.hwnd);
+            platform::destroy_window(self.hwnd);
         }
         // The device release above put the mode back; only now may another
         // fullscreen harness take it.

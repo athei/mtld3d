@@ -8,6 +8,7 @@
 
 use mtld3d_tests::{
     CubeTexture, Harness, Rgba8, Surface, Texture, TexturedVertex, VolumeTexture, VolumeVertex,
+    os::SurfaceDcGdi,
 };
 use mtld3d_types::{
     D3DBOX, D3DFMT_DXT1, D3DFMT_X8R8G8B8, D3DFVF_DIFFUSE, D3DFVF_TEX1, D3DFVF_TEXTUREFORMAT3,

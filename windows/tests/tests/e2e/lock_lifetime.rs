@@ -453,12 +453,7 @@ fn a_vertex_write_after_unlock_reaches_the_draw_under_draw_time_upload() {
         late_vertex_write_workload();
         return;
     }
-    run_in_private_log_child_with(
-        LATE_VERTEX_WRITE_CHILD_NAME,
-        "lock_lifetime::a_vertex_write_after_unlock_reaches_the_draw_under_draw_time_upload",
-        "warn",
-        DRAW_TIME_UPLOAD,
-    );
+    run_in_private_log_child_with(LATE_VERTEX_WRITE_CHILD_NAME, "warn", DRAW_TIME_UPLOAD);
 }
 
 /// Write a green triangle, `Unlock`, write a red one through the kept pointer, then draw.
@@ -504,12 +499,7 @@ fn an_index_write_after_unlock_reaches_the_draw_under_draw_time_upload() {
         late_index_write_workload();
         return;
     }
-    run_in_private_log_child_with(
-        LATE_INDEX_WRITE_CHILD_NAME,
-        "lock_lifetime::an_index_write_after_unlock_reaches_the_draw_under_draw_time_upload",
-        "warn",
-        DRAW_TIME_UPLOAD,
-    );
+    run_in_private_log_child_with(LATE_INDEX_WRITE_CHILD_NAME, "warn", DRAW_TIME_UPLOAD);
 }
 
 /// Write the left triangle's indices, `Unlock`, write the right one's through the kept pointer.
@@ -585,12 +575,7 @@ fn a_write_after_the_first_draw_reaches_the_draw_after_a_relock_under_draw_time_
         late_write_relock_workload();
         return;
     }
-    run_in_private_log_child_with(
-        LATE_WRITE_RELOCK_CHILD_NAME,
-        "lock_lifetime::a_write_after_the_first_draw_reaches_the_draw_after_a_relock_under_draw_time_upload",
-        "warn",
-        DRAW_TIME_UPLOAD,
-    );
+    run_in_private_log_child_with(LATE_WRITE_RELOCK_CHILD_NAME, "warn", DRAW_TIME_UPLOAD);
 }
 
 /// Draw a buffer, write it through the kept pointer, relock it without a write, then draw again.
@@ -645,11 +630,7 @@ fn a_target_released_after_the_device_failed_is_destroyed_with_the_device() {
         failed_device_workload();
         return;
     }
-    run_in_private_log_child(
-        FAILED_DEVICE_CHILD_NAME,
-        "lock_lifetime::a_target_released_after_the_device_failed_is_destroyed_with_the_device",
-        "warn,mtld3d::d3d9=info",
-    );
+    run_in_private_log_child(FAILED_DEVICE_CHILD_NAME, "warn,mtld3d::d3d9=info");
 }
 
 /// Fail the device, release two targets, then the device, and read the count it destroyed.
@@ -706,11 +687,7 @@ fn a_cube_the_allocator_refuses_answers_out_of_memory() {
         out_of_memory_workload();
         return;
     }
-    run_in_private_log_child(
-        OUT_OF_MEMORY_CHILD_NAME,
-        "lock_lifetime::a_cube_the_allocator_refuses_answers_out_of_memory",
-        "warn",
-    );
+    run_in_private_log_child(OUT_OF_MEMORY_CHILD_NAME, "warn");
 }
 
 /// Create the cube the allocator refuses, then draw.

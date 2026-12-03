@@ -12,7 +12,7 @@
 
 use std::time::{Duration, Instant};
 
-use mtld3d_tests::{Harness, Surface, Texture};
+use mtld3d_tests::{Harness, Surface, Texture, os::SurfaceDcGdi};
 use mtld3d_types::{
     D3D_OK, D3DERR_INVALIDCALL, D3DFMT_A8R8G8B8, D3DFVF_DIFFUSE, D3DFVF_TEX1, D3DFVF_XYZ,
     D3DLOCK_READONLY, D3DPOOL_DEFAULT, D3DPOOL_SYSTEMMEM, D3DPT_TRIANGLELIST, D3DRECT,
@@ -60,11 +60,7 @@ fn render_target_textures_hold_no_staging_until_a_cpu_path_uses_them() {
         residency_workload();
         return;
     }
-    run_in_private_log_child(
-        RESIDENCY_CHILD_NAME,
-        "render_target_staging::render_target_textures_hold_no_staging_until_a_cpu_path_uses_them",
-        RESIDENCY_LOG_FILTER,
-    );
+    run_in_private_log_child(RESIDENCY_CHILD_NAME, RESIDENCY_LOG_FILTER);
 }
 
 /// Draw into four large render-target textures, present until the watch logs, and read its line.

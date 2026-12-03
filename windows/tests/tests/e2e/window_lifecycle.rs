@@ -14,7 +14,7 @@
 //! harness destroys leaves no `WM_QUIT` behind for the next one to pump.
 
 use mtld3d_tests::{
-    Harness, HarnessConfig, WindowStyle, assert_pixel_eq, post_quit_message, spawn_scoped,
+    Harness, HarnessConfig, WindowStyle, assert_pixel_eq, os::post_quit_message, spawn_scoped,
 };
 
 /// Lanes creating and destroying at once.

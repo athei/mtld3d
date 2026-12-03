@@ -240,6 +240,7 @@ windows/d3d9/src/vertex_shader.rs VsConstUsage Clone,Copy,Debug,Default,PartialE
 windows/tests/src/harness.rs Factory Clone,Copy,PartialEq,Eq
 windows/tests/src/harness.rs HarnessState Clone,Copy
 windows/tests/src/pixel.rs Rgba8 Clone,Copy,PartialEq,Eq,Debug
+windows/tests/src/platform/win32.rs Rect Clone,Copy,PartialEq,Eq,Debug
 windows/tests/src/vertex.rs LitVertex Clone,Copy
 windows/tests/src/vertex.rs PosColorVertex Clone,Copy
 windows/tests/src/vertex.rs PosVertex Clone,Copy
@@ -247,7 +248,6 @@ windows/tests/src/vertex.rs RhwVertex Clone,Copy
 windows/tests/src/vertex.rs SpecularVertex Clone,Copy
 windows/tests/src/vertex.rs TexturedVertex Clone,Copy
 windows/tests/src/vertex.rs Vertex Clone,Copy
-windows/tests/src/win32.rs Rect Clone,Copy,PartialEq,Eq,Debug
 windows/tests/tests/e2e/bench_crossing.rs NarrowVertex Clone,Copy
 windows/tests/tests/e2e/bench_crossing.rs WideVertex Clone,Copy
 windows/tests/tests/e2e/draw.rs PaddedVertex Clone,Copy

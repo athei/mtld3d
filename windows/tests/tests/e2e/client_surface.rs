@@ -28,7 +28,10 @@
 
 use std::time::{Duration, Instant};
 
-use mtld3d_tests::{Harness, HarnessConfig, set_opengl_pixel_format, set_window_pos};
+use mtld3d_tests::{
+    Harness, HarnessConfig, assert_child_passed_one_test,
+    os::{set_opengl_pixel_format, set_window_pos},
+};
 
 use super::device::{
     await_logged_lines, logged_lines, run_in_private_log_child, running_as, spawn_private_log_child,
@@ -58,10 +61,7 @@ fn a_client_view_wine_hides_is_shown_again_at_the_next_present() {
         hidden_view_workload();
         return;
     }
-    run_opengl_child(
-        HIDDEN_CHILD_NAME,
-        "client_surface::a_client_view_wine_hides_is_shown_again_at_the_next_present",
-    );
+    run_opengl_child(HIDDEN_CHILD_NAME);
 }
 
 #[test]
@@ -70,11 +70,7 @@ fn a_resized_window_has_its_client_surface_presented_again() {
         resized_window_workload();
         return;
     }
-    run_in_private_log_child(
-        RESIZE_CHILD_NAME,
-        "client_surface::a_resized_window_has_its_client_surface_presented_again",
-        CLIENT_SURFACE_LOG_FILTER,
-    );
+    run_in_private_log_child(RESIZE_CHILD_NAME, CLIENT_SURFACE_LOG_FILTER);
 }
 
 /// The name the teardown workload child runs under.
@@ -86,10 +82,7 @@ fn a_released_device_no_longer_watches_its_client_view() {
         released_device_workload();
         return;
     }
-    run_opengl_child(
-        TEARDOWN_CHILD_NAME,
-        "client_surface::a_released_device_no_longer_watches_its_client_view",
-    );
+    run_opengl_child(TEARDOWN_CHILD_NAME);
 }
 
 /// The name the first-frame workload child runs under.
@@ -101,11 +94,7 @@ fn a_new_device_asks_wine_once_at_its_first_submitted_frame() {
         first_frame_workload();
         return;
     }
-    run_in_private_log_child(
-        FIRST_FRAME_CHILD_NAME,
-        "client_surface::a_new_device_asks_wine_once_at_its_first_submitted_frame",
-        CLIENT_SURFACE_LOG_FILTER,
-    );
+    run_in_private_log_child(FIRST_FRAME_CHILD_NAME, CLIENT_SURFACE_LOG_FILTER);
 }
 
 /// The name the undrawn-sibling workload child runs under.
@@ -117,21 +106,21 @@ fn a_departing_device_leaves_an_undrawn_siblings_surface_to_its_first_frame() {
         undrawn_sibling_workload();
         return;
     }
-    run_in_private_log_child(
-        UNDRAWN_SIBLING_CHILD_NAME,
-        "client_surface::a_departing_device_leaves_an_undrawn_siblings_surface_to_its_first_frame",
-        CLIENT_SURFACE_LOG_FILTER,
-    );
+    run_in_private_log_child(UNDRAWN_SIBLING_CHILD_NAME, CLIENT_SURFACE_LOG_FILTER);
 }
 
-/// Run a workload that hides the client view through OpenGL, repeating its note when it could not.
-fn run_opengl_child(child_name: &str, test: &str) {
-    let (output, dir) = spawn_private_log_child(child_name, test, CLIENT_SURFACE_LOG_FILTER, "");
+/// Run the calling test's workload that hides the client view through OpenGL.
+///
+/// The child runs the test this thread runs, and its note is repeated when
+/// it could not hide the view.
+fn run_opengl_child(child_name: &str) {
+    let (output, dir) = spawn_private_log_child(child_name, CLIENT_SURFACE_LOG_FILTER, "");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success(),
         "workload child {child_name} failed: {stderr}"
     );
+    assert_child_passed_one_test(&output, child_name);
     if let Some(note) = stderr.lines().find(|line| line.contains(NO_OPENGL_NOTE)) {
         eprintln!("{note}");
     }

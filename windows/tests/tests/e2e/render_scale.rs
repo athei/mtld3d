@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use mtld3d_tests::{
     Harness, HarnessConfig, PosColorVertex, RhwVertex, SharedDevice, Surface, Texture,
-    TexturedVertex, assert_pixel_approx, assert_pixel_eq, spawn_scoped,
+    TexturedVertex, assert_pixel_approx, assert_pixel_eq, os::SurfaceDcGdi, spawn_scoped,
 };
 use mtld3d_types::{
     D3D_OK, D3DCLEAR_TARGET, D3DCLEAR_ZBUFFER, D3DCMP_ALWAYS, D3DCMP_LESS, D3DCMP_LESSEQUAL,
@@ -2618,11 +2618,7 @@ fn a_draw_that_cannot_read_or_write_depth_opens_no_span() {
     // The transfers are counted out of the process log, where every other
     // test's would land beside them, so the workload runs in a process of
     // its own, alone in its log directory.
-    run_in_private_log_child(
-        SPAN_COUNT_CHILD_NAME,
-        "render_scale::a_draw_that_cannot_read_or_write_depth_opens_no_span",
-        SPAN_COUNT_LOG_FILTER,
-    );
+    run_in_private_log_child(SPAN_COUNT_CHILD_NAME, SPAN_COUNT_LOG_FILTER);
 }
 
 /// Draws through a 400x300 target that leave the depth surface alone, then one that writes it.
@@ -2692,11 +2688,7 @@ fn sampling_draws_after_one_depth_write_carry_the_plane_back_once() {
         write_back_count_workload();
         return;
     }
-    run_in_private_log_child(
-        WRITE_BACK_COUNT_CHILD_NAME,
-        "render_scale::sampling_draws_after_one_depth_write_carry_the_plane_back_once",
-        SPAN_COUNT_LOG_FILTER,
-    );
+    run_in_private_log_child(WRITE_BACK_COUNT_CHILD_NAME, SPAN_COUNT_LOG_FILTER);
 }
 
 /// One depth-writing draw through a 400x300 target over an INTZ level, then three that sample it.

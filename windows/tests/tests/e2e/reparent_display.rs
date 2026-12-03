@@ -12,9 +12,11 @@
 use std::time::{Duration, Instant};
 
 use mtld3d_tests::{
-    GWL_STYLE, Harness, HarnessConfig, WS_CHILD, WS_POPUP, WindowStyle, create_styled_window,
-    destroy_window, make_topmost, pump_until_quiet, set_parent, set_window_long, set_window_pos,
-    show_window, window_long,
+    Harness, HarnessConfig, WindowStyle, create_window, destroy_window,
+    os::{
+        GWL_STYLE, HarnessWin32, WS_CHILD, WS_POPUP, make_topmost, pump_until_quiet, set_parent,
+        set_window_long, set_window_pos, show_window, window_long,
+    },
 };
 use mtld3d_types::{D3D_OK, D3DPRESENT_INTERVAL_IMMEDIATE};
 
@@ -71,11 +73,7 @@ fn a_device_window_made_a_child_follows_its_new_window() {
     // display mode is held while it runs, as `kept_view_display` does.
     let mode = Harness::factory_only();
     mode.hold_display_mode();
-    run_in_private_log_child(
-        CHILD_NAME,
-        "reparent_display::a_device_window_made_a_child_follows_its_new_window",
-        DRAWABLE_LOG_FILTER,
-    );
+    run_in_private_log_child(CHILD_NAME, DRAWABLE_LOG_FILTER);
 }
 
 /// The drawables the presenter acquired for `hwnd` so far.
@@ -136,7 +134,12 @@ fn workload() {
         return;
     }
 
-    let parent = create_styled_window(SIZE.0, SIZE.1, true, &WindowStyle::Borderless);
+    let parent = create_window(
+        SIZE.0.cast_unsigned(),
+        SIZE.1.cast_unsigned(),
+        true,
+        &WindowStyle::Borderless,
+    );
     set_window_pos(parent, x, y, SIZE.0, SIZE.1);
     make_topmost(parent);
     let style = window_long(h.hwnd(), GWL_STYLE);

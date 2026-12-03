@@ -9,7 +9,10 @@
 //! made, of those surfaces or of its own, outlive an automatic back-buffer
 //! resize.
 
-use mtld3d_tests::{Harness, HarnessConfig, PosColorVertex};
+use mtld3d_tests::{
+    Harness, HarnessConfig, PosColorVertex,
+    os::{HarnessWin32, SurfaceDcGdi},
+};
 use mtld3d_types::{
     D3D_OK, D3DCLEAR_TARGET, D3DCLEAR_ZBUFFER, D3DCULL_NONE, D3DERR_DEVICENOTRESET,
     D3DERR_INVALIDCALL, D3DERR_NOTFOUND, D3DFMT_A8R8G8B8, D3DFMT_A16B16G16R16F, D3DFMT_D24S8,

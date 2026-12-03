@@ -666,11 +666,7 @@ fn writeonly_default_buffers_released_round_after_round_keep_drawing() {
         buffer_release_workload();
         return;
     }
-    run_in_private_log_child(
-        BUFFER_RELEASE_CHILD_NAME,
-        "buffers::writeonly_default_buffers_released_round_after_round_keep_drawing",
-        BUFFER_RELEASE_LOG_FILTER,
-    );
+    run_in_private_log_child(BUFFER_RELEASE_CHILD_NAME, BUFFER_RELEASE_LOG_FILTER);
 }
 
 /// Draw with a fresh pair of write-only DEFAULT buffers per round, then wait for every release.
