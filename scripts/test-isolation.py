@@ -345,6 +345,37 @@ class LegTests(FakeWineTestCase):
         self.assertIn("--fake-module -o windows/target/arm64x/release/mtld3d.fake.dll -b aarch64-windows -marm64x",
                       self.dry_run(self.arm64, "windows"))
 
+    def test_the_stage_halves_are_disjoint_and_make_up_the_whole_stage(self):
+        # Each half packs and removes only its own directories of the one stage
+        # directory, so either may run first, and `stage` packs both.
+        lines = [line.strip() for line in self.dry_run(self.arm64, "-o", "all", "stage").splitlines()]
+        packed = {}
+        stages = set()
+        for line in lines:
+            match = re.fullmatch(r"tar -cf \S*/(mtld3d-stage[\w-]*\.tar) -C (\S+) (.+)", line)
+            if match:
+                stages.add(match[2])
+                packed[match[1]] = match[3].split()
+        self.assertEqual(sorted(packed), ["mtld3d-stage-build.tar", "mtld3d-stage-tests.tar",
+                                          "mtld3d-stage.tar"], lines)
+        self.assertEqual(len(stages), 1, lines)
+        stage = Path(stages.pop())
+        build, tests = packed["mtld3d-stage-build.tar"], packed["mtld3d-stage-tests.tar"]
+        self.assertTrue(build and tests, lines)
+        self.assertFalse(set(build) & set(tests), lines)
+        self.assertEqual(sorted(packed["mtld3d-stage.tar"]), sorted(build + tests), lines)
+        self.assertEqual(sorted(tests), ["tests"])
+        self.assertIn("aarch64-windows", build)
+        removed = {}
+        for line in lines:
+            if line.startswith("rm -rf ") and f"{stage}/" in line:
+                words = line.split()[2:]
+                tar = next(Path(word).name for word in words if word.endswith(".tar"))
+                removed[tar] = sorted(str(Path(word).relative_to(stage)) for word in words
+                                      if not word.endswith(".tar"))
+        self.assertEqual(removed, {"mtld3d-stage-build.tar": sorted(build),
+                                   "mtld3d-stage-tests.tar": sorted(tests)}, lines)
+
     def test_make_test_and_conformance_run_the_arm64_legs(self):
         test = self.dry_run(self.arm64, "test")
         self.assertIn("arm64x/release/d3d9.dll", test)

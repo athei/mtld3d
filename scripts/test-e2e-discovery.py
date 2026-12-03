@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shlex
 import subprocess
+import tarfile
 import tempfile
 import unittest
 
@@ -141,43 +142,44 @@ class E2eDiscoveryTests(unittest.TestCase):
                 self.assertEqual(marker.read_text(), "info\n")
 
     def test_partial_output_is_not_staged(self):
-        outputs = self.root / "outputs"
-        out_i386 = outputs / "i386"
-        out_arm64x = outputs / "arm64x"
-        out_unix_arm64 = outputs / "unix-arm64"
-        for directory in (out_i386, out_arm64x, out_unix_arm64):
-            directory.mkdir(parents=True)
-        for directory in (out_i386, out_arm64x):
-            for name in ("mtld3d.dll", "mtld3d.pdb", "mtld3d.fake.dll", "d3d9.dll", "d3d9.pdb"):
-                (directory / name).touch()
-        (out_unix_arm64 / "mtld3d.so").touch()
-        (out_unix_arm64 / "mtld3d.so.dSYM").mkdir()
-        # The test binaries the stage takes, in its order: the x86_64 ones run
-        # by the arm64x legs, then the aarch64 ones the native ARM64 leg runs.
+        # The test binaries `stage-tests` takes, in its order: the i686 ones,
+        # the x86_64 ones run by the arm64x legs, then the aarch64 ones the
+        # native ARM64 leg runs. A run with no failure stages all three.
         order = ["i686", "x86_64", "aarch64"]
-        for failed_arch, failed_target in PE_TARGETS.items():
+        cases = [*PE_TARGETS.items(), ("none", "")]
+        for failed_arch, failed_target in cases:
             with self.subTest(failed_arch=failed_arch):
                 stage_dir = self.root / f"stage-{failed_arch}"
+                stage_tar = self.root / f"stage-tests-{failed_arch}.tar"
+                # What `stage-build` put there, which this half leaves alone.
+                built = stage_dir / "aarch64-windows/d3d9.dll"
+                built.parent.mkdir(parents=True)
+                built.write_text("stage-build")
                 result = self.run_make(
-                    "-o",
-                    "all",
-                    f"OUT_i386={out_i386}",
-                    f"OUT_arm64x={out_arm64x}",
-                    f"OUT_unix_arm64={out_unix_arm64}",
+                    "WINE_SDK_REQUIRE=",
+                    "LLVM_MINGW_REQUIRE=",
+                    "ARM64X_REQUIRE_TARGETS=",
                     f"STAGE_DIR={stage_dir}",
-                    f"STAGE_OUT={self.root / f'stage-{failed_arch}.tar'}",
-                    "stage",
+                    f"STAGE_TESTS_OUT={stage_tar}",
+                    "stage-tests",
                     fail_target=failed_target,
                 )
                 for arch, test_exe in self.test_exes.items():
                     staged = stage_dir / f"tests/{arch}" / test_exe.name
                     # Only the binaries of the arches staged before the one that failed.
-                    before = order.index(arch) < order.index(failed_arch)
+                    before = failed_arch == "none" or order.index(arch) < order.index(failed_arch)
                     self.assertEqual(staged.exists(), before, result.stdout)
-                self.assertTrue((stage_dir / "aarch64-windows/d3d9.dll").exists(), result.stdout)
+                self.assertEqual(built.read_text(), "stage-build", result.stdout)
                 self.assertTrue((stage_dir / "tests/aarch64").is_dir(), result.stdout)
                 self.assertFalse((stage_dir / "x86_64-windows").exists(), result.stdout)
-                self.assert_discovery_failed(result)
+                if failed_arch == "none":
+                    self.assertEqual(result.returncode, 0, result.stdout)
+                    with tarfile.open(stage_tar) as packed:
+                        tops = {name.split("/", 1)[0] for name in packed.getnames()}
+                    self.assertEqual(tops, {"tests"}, result.stdout)
+                else:
+                    self.assertFalse(stage_tar.exists(), result.stdout)
+                    self.assert_discovery_failed(result)
 
 
 if __name__ == "__main__":
