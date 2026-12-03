@@ -823,8 +823,8 @@ native archives come first, then the native end-to-end leg against the
 production `libd3d9.dylib` they hold (`make test-e2e-native-d3d PROD=1`, one
 test at a time as the e2e legs run; it links the dylib again, byte for byte
 the same, and the job compares the two), then the Wine bundle; a red leg
-drafts nothing. Main's run tested the `release` profile; this leg is the only test
-of the file that ships.
+drafts nothing. Main's run tested the `release` profile; this leg is the
+only test of the file that ships.
 
 What is left is the notes and the publish. Group the points into sections rather
 than one flat list, give the two or three headline items a section each, and end

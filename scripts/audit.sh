@@ -37,6 +37,7 @@ unix/unix/src/metal/upscale.rs'
 INLINE_ALWAYS_SITES='unix/shared/src/crumb.rs'
 
 USED_SITES='windows/d3d9/src/platform/win32/thread_exit.rs'
+USED_MESSAGE='#[used] outside USED_SITES in scripts/audit.sh: a new site must be in the Win32 arm (windows/d3d9/src/platform/win32/) and is added to USED_SITES with its reason in that section'
 
 # The end-to-end tests that share one process. A thread one of them spawns
 # goes through the harness's `in_flight::spawn_scoped`, which names it after
@@ -462,6 +463,34 @@ cfg_split() {
     ' "$@"
 }
 
+# Every `used` attribute in any spelling: `#[used]`, `#[used(linker)]`,
+# `#[used(compiler)]`, and `used` among the attributes of a `cfg_attr`. Each
+# line has its string literals and its one-line `/* */` comments emptied and
+# is cut at its first `//` first, as `tests_os_use` reads it, so a comment, a
+# doc example or a string that mentions the attribute is no finding; a block
+# comment spanning lines is read as code.
+used_attrs() {
+    awk '
+        /^[ \t]*\/\// { next }
+        {
+            code = $0
+            gsub(/"([^"\\]|\\.)*"/, "\"\"", code)
+            gsub(/\/\*([^*]|\*+[^*\/])*\*+\//, "", code)
+            sub(/\/\/.*/, "", code)
+            if (code ~ /#[ \t]*\[[ \t]*used[ \t]*[](]/ ||
+                (code ~ /cfg_attr[ \t]*\(/ && code ~ /[(,][ \t]*used[ \t]*[]),(]/))
+                printf "%s:%d: %s\n", FILENAME, FNR, $0
+        }
+    ' "$@"
+}
+
+# The findings of `used_attrs` in a file outside USED_SITES.
+used_strays() {
+    used_attrs "$@" | while IFS= read -r line; do
+        printf '%s\n' "$USED_SITES" | grep -qxF "${line%%:*}" || printf '%s\n' "$line"
+    done
+}
+
 # Every type deriving Clone and/or Copy, as `path Type Derives`. The committed
 # inventory is diffed against this, so a speculative derive cannot slip in
 # unnoticed: adding one means consciously recording it.
@@ -581,8 +610,8 @@ case "${1:-}" in
         'SipHash hasher: content hashing uses xxhash_rust::xxh3::Xxh3' "$file"
     confined 'inline\(always\)' 'Inline attributes' \
         '#[inline(always)] outside the one measured site' "$INLINE_ALWAYS_SITES" "$file"
-    confined '#\[used\]' 'A #[used] static lives in the Win32 arm' \
-        '#[used] outside the Win32 TLS callback' "$USED_SITES" "$file"
+    findings=$(used_strays "$file")
+    [ -z "$findings" ] || report 'A #[used] static lives in the Win32 arm' "$USED_MESSAGE" "$findings"
     confined '^[ \t]*static .*: *OnceLock' 'LazyLock over OnceLock' \
         'OnceLock static outside the runtime-argument sites' "$ONCELOCK_SITES" "$file"
     confined '#\[allow\(' 'Warning suppressions' \
@@ -707,8 +736,8 @@ banned 'DefaultHasher|RandomState' 'FxHash for maps, xxh3 for content' \
 
 confined 'inline\(always\)' 'Inline attributes' \
     '#[inline(always)] outside the one measured site' "$INLINE_ALWAYS_SITES" "$@"
-confined '#\[used\]' 'A #[used] static lives in the Win32 arm' \
-    '#[used] outside the Win32 TLS callback' "$USED_SITES" "$@"
+findings=$(used_strays "$@")
+[ -z "$findings" ] || report 'A #[used] static lives in the Win32 arm' "$USED_MESSAGE" "$findings"
 confined '^[ \t]*static .*: *OnceLock' 'LazyLock over OnceLock' \
     'OnceLock static outside the runtime-argument sites' "$ONCELOCK_SITES" "$@"
 confined '#\[allow\(' 'Warning suppressions' \

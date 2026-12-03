@@ -2285,15 +2285,15 @@ test-unit-perf:
 # MTLD3D_PERF, so `make check PERF=1` and
 # `make test PERF=1` build no perf code into that dir, which no leg would lint.
 NATIVE_D3D_ENV := env -u MTLD3D_PERF MTLD3D_NATIVE_D3D=1 CARGO_TARGET_DIR=target/native
-# Where cargo puts the static library. The build's stderr is kept beside it
-# for the native libraries rustc names in a note, which cargo repeats when it
-# replays the output of a build it did not need to redo; a file of rustc's own
-# (`--print native-static-libs=<file>`) would not be rewritten then, and could
-# be the list of another build. The note is read without colour, which the
-# build is told on its command line, since a command line wins over
-# `CARGO_TERM_COLOR` and `term.color`.
+# Where cargo puts the static library. The build's output, stdout and stderr
+# in one file, is kept beside it for the native libraries rustc names in a
+# note, which cargo repeats when it replays the output of a build it did not
+# need to redo; a file of rustc's own (`--print native-static-libs=<file>`)
+# would not be rewritten then, and could be the list of another build. The
+# note is read without colour, which the build is told on its command line,
+# since a command line wins over `CARGO_TERM_COLOR` and `term.color`.
 NATIVE_D3D_OUT = $(CURDIR)/windows/target/native/$(UNIX_NATIVE_TARGET)/$(PROFILE)
-NATIVE_D3D_STDERR = $(NATIVE_D3D_OUT)/native-d3d.stderr
+NATIVE_D3D_BUILD_OUTPUT = $(NATIVE_D3D_OUT)/native-d3d-build.txt
 # The macOS the dylib is built for, read from the cargo configuration that
 # gives it to rustc and handed to the compile and the link alike, so an
 # exported MACOSX_DEPLOYMENT_TARGET, which cargo's `[env]` would leave as it
@@ -2368,10 +2368,10 @@ native-d3d:
 	mkdir -p '$(NATIVE_D3D_OUT)'
 	cd windows && $(NATIVE_D3D_ENV) MACOSX_DEPLOYMENT_TARGET='$(NATIVE_D3D_MACOS)' cargo +$(RUST_STABLE) rustc --color never \
 		--profile $(PROFILE) -p d3d9 --target $(UNIX_NATIVE_TARGET) --crate-type staticlib -- --print native-static-libs \
-		> '$(NATIVE_D3D_STDERR)' 2>&1 || { status=$$? ; cat '$(NATIVE_D3D_STDERR)' >&2 ; exit $$status ; }
-	libs=$$(sed -n 's/^note: native-static-libs: //p' '$(NATIVE_D3D_STDERR)' | sort -u) ; \
+		> '$(NATIVE_D3D_BUILD_OUTPUT)' 2>&1 || { status=$$? ; cat '$(NATIVE_D3D_BUILD_OUTPUT)' >&2 ; exit $$status ; }
+	libs=$$(sed -n 's/^note: native-static-libs: //p' '$(NATIVE_D3D_BUILD_OUTPUT)' | sort -u) ; \
 	count=$$(printf '%s' "$$libs" | grep -c .) ; \
-	[ "$$count" = 1 ] || { cat '$(NATIVE_D3D_STDERR)' >&2 ; \
+	[ "$$count" = 1 ] || { cat '$(NATIVE_D3D_BUILD_OUTPUT)' >&2 ; \
 		echo "native-d3d: the build's output above holds $$count different 'note: native-static-libs:' lines; the link needs exactly one" >&2 ; exit 1 ; } ; \
 	cc --target=$(UNIX_NATIVE_TARGET) -mmacosx-version-min=$(NATIVE_D3D_MACOS) -dynamiclib -nodefaultlibs -Wl,-dead_strip -Wl,-no_warn_duplicate_libraries \
 		-Wl,-install_name,@rpath/libd3d9.dylib $(foreach sym,$(NATIVE_D3D_EXPORTS),-Wl,-exported_symbol,$(sym) -Wl,-u,$(sym)) \
