@@ -2,11 +2,12 @@ name: rerun-gpu-hangs
 
 # A hosted runner whose GPU hangs stays hung for the rest of the machine's
 # life, so a leg cut short that way has no verdict and the answer is the same
-# job on a fresh machine, which a re-run of the failed jobs gives. The e2e and
-# conformance steps of ci.yml mark such a leg with an error annotation titled
-# `GPU hang` (see the comments above them). When a ci run fails and every job
-# that did not succeed carries that annotation, this re-runs the failed jobs
-# once. A run with any other failure is left alone, since a regression never
+# job on a fresh machine, which a re-run of the failed jobs gives. The
+# leg-report action (.github/actions/leg-report), which every e2e and
+# conformance job of ci.yml runs after its leg, marks such a leg with an error
+# annotation titled `GPU hang` (see the comments in it). When a ci run fails
+# and every job that did not succeed carries that annotation, this re-runs the
+# failed jobs once. A run with any other failure is left alone, since a regression never
 # ends that way, and so is a run's second attempt, whether this made it or
 # someone did by hand: a GPU that hangs twice in a row is worth a look.
 #

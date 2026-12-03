@@ -273,8 +273,10 @@ one fails naming it when it is unset or points at the wrong thing.
 - `LLVM_MINGW` is read by every target that builds, lints or documents for
   a PE target, `make stage-tests` included, and `ARM64X_LLD` by the ARM64X
   build, which `make`, `make bundle`, `make stage`, `make stage-build` and
-  every target that installs the ARM64X build run. The native build's legs,
-  `clippy-native-d3d` and `doc-native-d3d`, read neither.
+  every target that installs the ARM64X build run. The native build's
+  targets, `native-d3d`, `test-native-d3d`, `bundle-native-d3d`,
+  `clippy-native-d3d` and `doc-native-d3d`, read neither: they build for
+  this machine's arch.
 - `WINE_INSTALL_DIR`, optional, is read by `make install` and by every leg
   that installs into `WINE_SDK`.
 

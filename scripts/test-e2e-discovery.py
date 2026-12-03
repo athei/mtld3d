@@ -151,16 +151,22 @@ class E2eDiscoveryTests(unittest.TestCase):
             with self.subTest(failed_arch=failed_arch):
                 stage_dir = self.root / f"stage-{failed_arch}"
                 stage_tar = self.root / f"stage-tests-{failed_arch}.tar"
+                complete_tar = self.root / f"stage-{failed_arch}.tar"
                 # What `stage-build` put there, which this half leaves alone.
                 built = stage_dir / "aarch64-windows/d3d9.dll"
                 built.parent.mkdir(parents=True)
                 built.write_text("stage-build")
+                # An earlier run's tars: this half's own and the complete one,
+                # both stale once the half starts.
+                stage_tar.write_text("stale")
+                complete_tar.write_text("stale")
                 result = self.run_make(
                     "WINE_SDK_REQUIRE=",
                     "LLVM_MINGW_REQUIRE=",
                     "ARM64X_REQUIRE_TARGETS=",
                     f"STAGE_DIR={stage_dir}",
                     f"STAGE_TESTS_OUT={stage_tar}",
+                    f"STAGE_OUT={complete_tar}",
                     "stage-tests",
                     fail_target=failed_target,
                 )
@@ -172,6 +178,7 @@ class E2eDiscoveryTests(unittest.TestCase):
                 self.assertEqual(built.read_text(), "stage-build", result.stdout)
                 self.assertTrue((stage_dir / "tests/aarch64").is_dir(), result.stdout)
                 self.assertFalse((stage_dir / "x86_64-windows").exists(), result.stdout)
+                self.assertFalse(complete_tar.exists(), result.stdout)
                 if failed_arch == "none":
                     self.assertEqual(result.returncode, 0, result.stdout)
                     with tarfile.open(stage_tar) as packed:

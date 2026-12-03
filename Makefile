@@ -379,22 +379,23 @@ OUT_arm64ec    := windows/target/$(PE_arm64ec)/$(PROFILE)
 OUT_arm64x     := windows/target/arm64x/$(PROFILE)
 OUT_unix_arm64 := unix/target/$(UNIX_TARGET_arm64)/$(PROFILE)
 
-# `make stage` packs everything a test machine needs out of one build: the PE
-# builds, the unix `.so`, the e2e test binaries per PE arch, and the e2e and
-# conformance runners. `STAGE=<dir>` then points the install, e2e and
-# conformance targets at an unpacked stage instead of a build: the OUT_* dirs
-# become the staged ones, the build prerequisites drop, and both runners are
-# the staged binaries, run against the staged test binaries.
-# That is how CI builds once on a fast machine and fans the suites out over
-# runners that carry no toolchain, and how a slow or old machine can run the
-# suites against a build made elsewhere.
+# The stage is everything a test machine needs: the PE builds, the unix `.so`,
+# the e2e test binaries per PE arch, and the e2e and conformance runners.
+# `STAGE=<dir>` points the install, e2e and conformance targets at an unpacked
+# stage instead of a build: the OUT_* dirs become the staged ones, the build
+# prerequisites drop, and both runners are the staged binaries, run against the
+# staged test binaries.
 #
-# The stage comes in two halves that share STAGE_DIR and hold disjoint
-# directories of it, so two machines can build them at once and one stage
-# unpacks from both tars: `stage-build` the layer and the runners
-# (STAGE_BUILD_DIRS), `stage-tests` the e2e test binaries (STAGE_TESTS_DIRS).
-# Each half removes only its own directories and its own tar before it starts,
-# so either may run first. `stage` runs both and packs the union into one tar.
+# It comes in two halves that share STAGE_DIR and hold disjoint directories of
+# it: `stage-build` the layer and the runners (STAGE_BUILD_DIRS), `stage-tests`
+# the e2e test binaries (STAGE_TESTS_DIRS). CI builds the halves on two
+# machines, and a test machine unpacks both tars into one directory and runs
+# the suites with no toolchain of its own. Locally `make stage` builds both
+# halves and packs the complete stage into one tar, which a slow or old
+# machine can run the suites from against a build made elsewhere.
+# Each half removes only its own directories, its own tar and the complete tar
+# before it starts, so either may run first and a failed half leaves no
+# complete tar of an earlier run behind.
 STAGE_DIR := $(CURDIR)/windows/target/stage
 STAGE_OUT := $(CURDIR)/windows/target/mtld3d-stage.tar
 STAGE_BUILD_OUT := $(CURDIR)/windows/target/mtld3d-stage-build.tar
@@ -1162,7 +1163,7 @@ bundle: all
 # `stage-build` holds the install inputs laid out exactly as the OUT_* dirs
 # hold them and the e2e and conformance runners, all out of `all`.
 stage-build: all
-	rm -rf $(addprefix $(STAGE_DIR)/,$(STAGE_BUILD_DIRS)) $(STAGE_BUILD_OUT)
+	rm -rf $(addprefix $(STAGE_DIR)/,$(STAGE_BUILD_DIRS)) $(STAGE_BUILD_OUT) $(STAGE_OUT)
 	mkdir -p $(STAGE_DIR)/i386-windows $(STAGE_DIR)/aarch64-windows $(STAGE_DIR)/$(UNIX_WINEDIR_arm64)
 	mkdir -p $(STAGE_DIR)/e2e/arm64 $(STAGE_DIR)/conformance/arm64
 	cp -c $(OUT_i386)/mtld3d.dll $(OUT_i386)/mtld3d.pdb $(OUT_i386)/mtld3d.fake.dll \
@@ -1188,16 +1189,15 @@ stage-tests:
 	$(WINE_SDK_REQUIRE)
 	$(LLVM_MINGW_REQUIRE)
 	$(call ARM64X_REQUIRE_TARGETS,$(PE_x64))
-	rm -rf $(addprefix $(STAGE_DIR)/,$(STAGE_TESTS_DIRS)) $(STAGE_TESTS_OUT)
+	rm -rf $(addprefix $(STAGE_DIR)/,$(STAGE_TESTS_DIRS)) $(STAGE_TESTS_OUT) $(STAGE_OUT)
 	mkdir -p $(STAGE_DIR)/tests/i686 $(STAGE_DIR)/tests/x86_64 $(STAGE_DIR)/tests/aarch64
 	$(call E2E_EXES_ASSIGN,$(call E2E_EXES,$(PE_i386))); cp -c $$exes $(STAGE_DIR)/tests/i686/
 	$(call E2E_EXES_ASSIGN,$(call E2E_EXES,$(PE_x64))); cp -c $$exes $(STAGE_DIR)/tests/x86_64/
 	$(call E2E_EXES_ASSIGN,$(call E2E_EXES,$(PE_arm64))); cp -c $$exes $(STAGE_DIR)/tests/aarch64/
 	tar -cf $(STAGE_TESTS_OUT) -C $(STAGE_DIR) $(STAGE_TESTS_DIRS)
 
-# Both halves, and the whole stage in one tar.
+# Both halves, and the whole stage in one tar (see STAGE above).
 stage: stage-build stage-tests
-	rm -f $(STAGE_OUT)
 	tar -cf $(STAGE_OUT) -C $(STAGE_DIR) $(STAGE_BUILD_DIRS) $(STAGE_TESTS_DIRS)
 
 # E2E test environment overrides (the global exports above target the game):

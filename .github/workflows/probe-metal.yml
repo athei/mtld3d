@@ -115,7 +115,7 @@ jobs:
           grep -aq EXCEPTION_WINE_ASSERTION "$RUNNER_TEMP/boot.log" && echo "boot: a process aborted (assertion in the trace)"
           grep -av 'handle_syscall_fault' "$RUNNER_TEMP/boot.log" | grep -aE 'err:|seh:dispatch_exception' | head -20
           WINEPREFIX="$RUNNER_TEMP/pfx" capped 60 "$W" cmd /c ver 2>&1 | grep -a Windows
-          find "$RUNNER_TEMP/pfx/drive_c/windows/system32" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l | sed 's/^/system32 entries: /'
+          find "$RUNNER_TEMP/pfx/drive_c/windows/system32" -mindepth 1 -maxdepth 1 ! -name '.*' 2>/dev/null | wc -l | sed 's/^/system32 entries: /'
           pkill -9 -f "$HOME/wine-sdk" 2>/dev/null || true
       # The layer creates the sRGB twin and the channel-swizzle view of a
       # colour texture without `PixelFormatView` usage, since an Apple GPU

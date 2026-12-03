@@ -366,15 +366,19 @@ class LegTests(FakeWineTestCase):
         self.assertEqual(sorted(packed["mtld3d-stage.tar"]), sorted(build + tests), lines)
         self.assertEqual(sorted(tests), ["tests"])
         self.assertIn("aarch64-windows", build)
+        # Each half also removes the complete tar, which it makes stale.
         removed = {}
         for line in lines:
             if line.startswith("rm -rf ") and f"{stage}/" in line:
                 words = line.split()[2:]
-                tar = next(Path(word).name for word in words if word.endswith(".tar"))
-                removed[tar] = sorted(str(Path(word).relative_to(stage)) for word in words
-                                      if not word.endswith(".tar"))
-        self.assertEqual(removed, {"mtld3d-stage-build.tar": sorted(build),
-                                   "mtld3d-stage-tests.tar": sorted(tests)}, lines)
+                tars = sorted(Path(word).name for word in words if word.endswith(".tar"))
+                own = next(tar for tar in tars if tar != "mtld3d-stage.tar")
+                removed[own] = (sorted(str(Path(word).relative_to(stage)) for word in words
+                                       if not word.endswith(".tar")), tars)
+        self.assertEqual(removed, {
+            "mtld3d-stage-build.tar": (sorted(build), ["mtld3d-stage-build.tar", "mtld3d-stage.tar"]),
+            "mtld3d-stage-tests.tar": (sorted(tests), ["mtld3d-stage-tests.tar", "mtld3d-stage.tar"]),
+        }, lines)
 
     def test_make_test_and_conformance_run_the_arm64_legs(self):
         test = self.dry_run(self.arm64, "test")
