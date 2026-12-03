@@ -48,8 +48,7 @@ pub fn announce() {
     if NAMED.with(|named| named.replace(true)) {
         return;
     }
-    let thread = thread::current();
-    let Some(name) = thread.name().filter(|name| *name != "main") else {
+    let Some(name) = test_of_this_thread() else {
         return;
     };
     eprintln!("{RUNNING}{name}");
@@ -69,12 +68,7 @@ pub fn announce() {
 /// their own.
 #[must_use]
 pub fn current_test_path() -> String {
-    let thread = thread::current();
-    thread
-        .name()
-        .filter(|name| *name != "main")
-        .expect("a test runs on a thread named after it")
-        .to_owned()
+    test_of_this_thread().expect("a test runs on a thread named after it")
 }
 
 /// Spawn a scoped thread named after the current one.
@@ -103,4 +97,15 @@ where
         .map_or_else(Builder::new, |name| Builder::new().name(name.to_owned()))
         .spawn_scoped(scope, f)
         .expect("a test's worker thread can be spawned")
+}
+
+/// The test this thread runs: its name, unless it is the main thread or has none.
+///
+/// libtest runs a test on the main thread only when it cannot spawn one, and
+/// then the name is nobody's.
+fn test_of_this_thread() -> Option<String> {
+    thread::current()
+        .name()
+        .filter(|name| *name != "main")
+        .map(str::to_owned)
 }

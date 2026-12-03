@@ -13,9 +13,9 @@
 #[cfg_attr(windows, path = "platform/win32.rs")]
 mod imp;
 pub use imp::{
-    GuardedSlice, MemorySample, answer_sent_messages_for, check_layer_loaded, client_size,
-    copy_test_executable, create_window, destroy_window, direct3d_create9, direct3d_create9_ex,
-    display_mode_lock_dir, forget_window_device, os, pump, terminate, wait_answering_sent_messages,
+    GuardedSlice, MemorySample, check_layer_loaded, client_size, copy_test_executable,
+    create_window, destroy_window, direct3d_create9, direct3d_create9_ex, display_mode_lock_dir,
+    forget_window_device, os, pause_responsive, pump, resize_window, terminate, wait_responsive,
 };
 
 /// Whether a test window needs a title bar and resizing controls.

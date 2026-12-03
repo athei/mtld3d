@@ -211,6 +211,11 @@ pub mod os {
 
 /// End this process at once with exit status `code`, running no exit handler.
 ///
+/// mtld3d's `d3d9.dll` terminates the process from its `DLL_PROCESS_DETACH`
+/// at process exit once a device has been created (it cannot survive
+/// snmalloc's thread-local teardown on Wine's 1 MB main-thread stack), so a
+/// test binary's exit status is the one that `TerminateProcess` carries, and
+/// a test process that has to fail ends through `TerminateProcess` itself.
 /// `TerminateProcess` on the current process does not return.
 pub fn terminate(code: u32) -> ! {
     // SAFETY: Win32 GetCurrentProcess returns a pseudo-handle for the current
@@ -560,17 +565,17 @@ const PM_QS_SENDMESSAGE: u32 = QS_SENDMESSAGE << 16;
 /// `MWMO_INPUTAVAILABLE`: the wait also returns for a message that was already waiting.
 const MWMO_INPUTAVAILABLE: u32 = 0x0004;
 const CW_USEDEFAULT: i32 = 0x8000_0000_u32.cast_signed();
-/// `WS_OVERLAPPEDWINDOW` — a normal framed window, initially hidden.
+/// `WS_OVERLAPPEDWINDOW`: a normal framed window, initially hidden.
 const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000;
-/// `WS_VISIBLE` — the window is shown.
+/// `WS_VISIBLE`: the window is shown.
 pub const WS_VISIBLE: u32 = 0x1000_0000;
-/// `WS_POPUP` — no frame; what a fullscreen device window becomes.
+/// `WS_POPUP`: no frame; what a fullscreen device window becomes.
 pub const WS_POPUP: u32 = 0x8000_0000;
 /// `WS_CHILD`: a window inside its parent's client area.
 pub const WS_CHILD: u32 = 0x4000_0000;
-/// `WS_CAPTION` — title bar; dropped for a fullscreen device window.
+/// `WS_CAPTION`: title bar; dropped for a fullscreen device window.
 pub const WS_CAPTION: u32 = 0x00C0_0000;
-/// `WS_EX_TOPMOST` — above every non-topmost window.
+/// `WS_EX_TOPMOST`: above every non-topmost window.
 pub const WS_EX_TOPMOST: u32 = 0x0000_0008;
 /// `IDC_ARROW` standard cursor id (`MAKEINTRESOURCE(32512)`).
 const IDC_ARROW: usize = 32512;
@@ -645,7 +650,7 @@ fn register_class() {
 /// Create a test window of `width`×`height` with the requested non-client frame.
 ///
 /// Registers the shared window class once per process. `visible` controls
-/// `WS_VISIBLE` — hidden is preferred for parallel headless runs; the macdrv
+/// `WS_VISIBLE`: hidden is preferred for parallel headless runs; the macdrv
 /// Metal layer still attaches because Wine creates the cocoa view when the
 /// HWND is created, not when it is shown. A borderless window is a
 /// `WS_POPUP` at the origin, a framed one a `WS_OVERLAPPEDWINDOW` where the
@@ -696,7 +701,7 @@ pub fn create_window(width: u32, height: u32, visible: bool, window_style: &Wind
     hwnd
 }
 
-/// `SendMessageA` — synchronous dispatch, bypassing the queue.
+/// `SendMessageA`: synchronous dispatch, bypassing the queue.
 ///
 /// The call runs straight through the window's (possibly subclassed) wndproc.
 /// Lets tests synthesize the macdrv-posted messages (e.g. `WM_SIZE`)
@@ -707,7 +712,7 @@ pub fn send_message(hwnd: usize, msg: u32, wparam: usize, lparam: isize) -> isiz
     unsafe { SendMessageA(hwnd, msg, wparam, lparam) }
 }
 
-/// `GetCursor` — the calling thread's current cursor handle.
+/// `GetCursor`: the calling thread's current cursor handle.
 ///
 /// Reports what the last `SetCursor` on this thread pushed; 0 = none.
 pub fn get_cursor() -> usize {
@@ -715,7 +720,7 @@ pub fn get_cursor() -> usize {
     unsafe { GetCursor() }
 }
 
-/// `SetCursor` — overwrite the thread cursor.
+/// `SetCursor`: overwrite the thread cursor.
 ///
 /// Lets tests simulate an external clobber (native cursor taking over while
 /// the pointer was outside).
@@ -805,7 +810,7 @@ pub struct Rect {
     pub bottom: i32,
 }
 
-/// `WM_ACTIVATEAPP` — the app-level activation message a fullscreen device answers.
+/// `WM_ACTIVATEAPP`: the app-level activation message a fullscreen device answers.
 pub const WM_ACTIVATEAPP: u32 = 0x001C;
 
 /// A private message the harness window's own procedure answers with [`HARNESS_PROBE_REPLY`].
@@ -957,12 +962,12 @@ fn replay_restore(hwnd: usize, size_lparam: isize) {
 /// `GWLP_WNDPROC`: a window's procedure.
 const GWLP_WNDPROC: i32 = -4;
 
-/// `GWL_STYLE` — a window's style bits.
+/// `GWL_STYLE`: a window's style bits.
 pub const GWL_STYLE: i32 = -16;
-/// `GWL_EXSTYLE` — a window's extended style bits.
+/// `GWL_EXSTYLE`: a window's extended style bits.
 pub const GWL_EXSTYLE: i32 = -20;
 
-/// `GetWindowRect` — a window's outer rect in screen coordinates.
+/// `GetWindowRect`: a window's outer rect in screen coordinates.
 ///
 /// # Panics
 ///
@@ -1066,7 +1071,7 @@ pub fn harness_window_proc() -> usize {
     wnd_proc as *const () as usize
 }
 
-/// `GetWindowLongA` — one of a window's `GWL_*` longs, as a bit mask.
+/// `GetWindowLongA`: one of a window's `GWL_*` longs, as a bit mask.
 #[must_use]
 pub fn window_long(hwnd: usize, index: i32) -> u32 {
     // SAFETY: Win32 thunk; `hwnd` is a window this process created and the
@@ -1329,6 +1334,44 @@ pub fn screen_size() -> (u32, u32) {
     )
 }
 
+/// Resize `hwnd` so its client area is `width`×`height`, leaving it where it is.
+///
+/// The window's frame keeps its size: the outer size asked of `SetWindowPos`
+/// is the new client size plus what the frame adds now, which for the
+/// harness's borderless windows is nothing. No z-order, activation or
+/// position change.
+///
+/// # Panics
+///
+/// Panics if a size does not fit `i32` or the call fails, which for a window
+/// this process owns means the handle is already destroyed.
+pub fn resize_window(hwnd: usize, width: u32, height: u32) {
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_NOZORDER: u32 = 0x0004;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    let rect = window_rect(hwnd);
+    let (client_width, client_height) = client_size(hwnd);
+    let frame_width = rect.right - rect.left - i32::try_from(client_width).expect("width fits i32");
+    let frame_height =
+        rect.bottom - rect.top - i32::try_from(client_height).expect("height fits i32");
+    let outer_width = i32::try_from(width).expect("width fits i32") + frame_width;
+    let outer_height = i32::try_from(height).expect("height fits i32") + frame_height;
+    // SAFETY: Win32 thunk; `hwnd` is a window this process created and the
+    // geometry is plain scalars.
+    let ok = unsafe {
+        SetWindowPos(
+            hwnd,
+            0,
+            0,
+            0,
+            outer_width,
+            outer_height,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+    };
+    assert!(ok != 0, "SetWindowPos failed");
+}
+
 /// `SetWindowPos` without z-order or activation changes.
 ///
 /// This is the app-side move a game makes when it manages its own window;
@@ -1462,7 +1505,10 @@ pub fn post_quit_message() {
     unsafe { PostQuitMessage(0) };
 }
 
-/// Drain the calling thread's message queue. Returns `false` once `WM_QUIT` is seen.
+/// Handle the window events waiting for this thread; `false` once the thread was told to quit.
+///
+/// On Win32 this drains the thread's message queue, dispatching each message,
+/// and the quit is a `WM_QUIT`.
 pub fn pump() -> bool {
     let mut msg = zeroed_msg();
     // SAFETY: Win32 thunk; `msg` is a valid &mut MSG, hwnd 0 pumps the thread queue.
@@ -1626,20 +1672,21 @@ pub fn make_topmost(hwnd: usize) {
     assert!(ok != 0, "SetWindowPos(HWND_TOPMOST) failed");
 }
 
-/// Wait up to `timeout` for a message another thread sends to this thread's windows, and answer it.
+/// Wait up to `timeout`, keeping this thread's windows responsive, and return early on a message.
 ///
 /// For a thread that owns a window and waits for something it cannot wait
-/// on together with its queue: it waits in steps of this, answering
-/// between them, and looks at what it waits for after each. A message that
-/// was already waiting ends the wait at once. A display mode change sends
-/// `WM_DISPLAYCHANGE` to every top-level window and waits up to two seconds
-/// for each to answer, so a window whose thread blocks without answering
-/// holds up every mode change of the session for that long.
+/// on together with its queue: it waits in steps of this and looks at what
+/// it waits for after each. On Win32 the wait answers the messages another
+/// thread sends to this thread's windows, and a message that was already
+/// waiting ends it at once. A display mode change sends `WM_DISPLAYCHANGE` to
+/// every top-level window and waits up to two seconds for each to answer, so
+/// a window whose thread blocks without answering holds up every mode change
+/// of the session for that long.
 ///
 /// # Panics
 ///
 /// Panics when `timeout` does not fit the wait's milliseconds.
-pub fn wait_answering_sent_messages(timeout: Duration) {
+pub fn wait_responsive(timeout: Duration) {
     let millis = u32::try_from(timeout.as_micros().div_ceil(1000))
         .expect("a wait between answers fits u32 milliseconds");
     // SAFETY: Win32 thunk; no handles, so the wait is on the thread's own
@@ -1656,17 +1703,17 @@ pub fn wait_answering_sent_messages(timeout: Duration) {
     answer_sent_messages();
 }
 
-/// Let `duration` pass, answering the messages other threads send to this thread's windows.
+/// Let `duration` pass, keeping this thread's windows responsive.
 ///
-/// The wait of [`wait_answering_sent_messages`] for a pause of a known length.
-pub fn answer_sent_messages_for(duration: Duration) {
+/// The wait of [`wait_responsive`] for a pause of a known length.
+pub fn pause_responsive(duration: Duration) {
     let deadline = Instant::now() + duration;
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
             return;
         }
-        wait_answering_sent_messages(left);
+        wait_responsive(left);
     }
 }
 

@@ -135,9 +135,7 @@ const MODESET_LOCK_FILE: &str = "e2e-display-mode.lock";
 fn take_display_mode() {
     let mut mode = wait_for_this_process_turn();
     if let Some(released) = mode.released {
-        platform::answer_sent_messages_for(
-            MODESET_HANDOFF_PAUSE.saturating_sub(released.elapsed()),
-        );
+        platform::pause_responsive(MODESET_HANDOFF_PAUSE.saturating_sub(released.elapsed()));
     }
     mode.lock = Some(lock_machine_display_mode());
 }
@@ -157,7 +155,7 @@ fn wait_for_this_process_turn() -> MutexGuard<'static, ModeSet> {
         if let Some(mode) = mode.filter(|mode| mode.lock.is_none()) {
             return mode;
         }
-        platform::wait_answering_sent_messages(MODESET_POLL);
+        platform::wait_responsive(MODESET_POLL);
     }
 }
 
@@ -220,7 +218,7 @@ fn lock_machine_display_mode() -> File {
                     );
                     announced = true;
                 }
-                platform::wait_answering_sent_messages(MODESET_POLL);
+                platform::wait_responsive(MODESET_POLL);
             }
             Err(TryLockError::Error(e)) => panic!("lock the display mode {}: {e}", path.display()),
         }
@@ -1051,7 +1049,7 @@ impl Harness {
 
     // ── Frame loop ──
 
-    /// Drain the message queue once. Returns `false` on `WM_QUIT`.
+    /// Handle the window events waiting for this thread once; `false` once it was told to quit.
     pub fn pump(&self) -> bool {
         platform::pump()
     }
@@ -3318,7 +3316,8 @@ impl Harness {
     ///
     /// # Panics
     ///
-    /// Panics when the window is gone, which a harness's own window never is.
+    /// Panics when the window is gone, which a harness's own window never is,
+    /// or on an inverted client rect, which Win32 never reports.
     pub fn client_size(&self) -> (u32, u32) {
         platform::client_size(self.hwnd)
     }

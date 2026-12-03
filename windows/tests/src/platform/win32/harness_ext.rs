@@ -43,28 +43,28 @@ pub trait HarnessWin32 {
     /// synthesize the messages macdrv posts (e.g. `WM_SIZE`) deterministically.
     fn send_window_message(&self, msg: u32, wparam: usize, lparam: isize) -> isize;
 
-    /// user32 `GetCursor` — the thread cursor handle the d3d9 cursor module last pushed.
+    /// user32 `GetCursor`: the thread cursor handle the d3d9 cursor module last pushed.
     ///
     /// Zero means none. The harness runs device calls and the window's wndproc
     /// on this thread, so this observes cursor realization directly.
     fn thread_cursor(&self) -> usize;
 
-    /// user32 `SetCursor` — clobber the thread cursor.
+    /// user32 `SetCursor`: clobber the thread cursor.
     ///
     /// Simulates the native cursor taking over while the pointer was outside
     /// the window.
     fn set_thread_cursor(&self, cursor: usize) -> usize;
 
-    /// user32 `GetWindowRect` — the device window's outer rect, in screen coordinates.
+    /// user32 `GetWindowRect`: the device window's outer rect, in screen coordinates.
     ///
     /// A fullscreen device stretches that window over the monitor and puts it
     /// back on the way out, so the rect is how tests observe both.
     fn window_rect(&self) -> Rect;
 
-    /// user32 `GetWindowLong(GWL_STYLE)` — the device window's style bits.
+    /// user32 `GetWindowLong(GWL_STYLE)`: the device window's style bits.
     fn window_style(&self) -> u32;
 
-    /// user32 `GetWindowLong(GWL_EXSTYLE)` — the device window's extended style bits.
+    /// user32 `GetWindowLong(GWL_EXSTYLE)`: the device window's extended style bits.
     fn window_exstyle(&self) -> u32;
 }
 

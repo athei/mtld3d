@@ -1654,6 +1654,9 @@ pub struct SurfaceDc<'a> {
 
 impl SurfaceDc<'_> {
     /// The device context the surface's `GetDC` handed out.
+    ///
+    /// For the platform's GDI access to the pixels (`os::SurfaceDcGdi` on
+    /// Win32), its only reader; a portable test has no use for the handle.
     #[must_use]
     pub const fn hdc(&self) -> *mut c_void {
         self.hdc
