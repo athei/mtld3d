@@ -75,6 +75,11 @@ The first call to either function sets up the process, once:
   the process stays out of App Nap and the display does not idle to sleep.
 - It installs no signal or crash handler. The process's signals stay the
   host's.
+- It installs no panic hook: a panic inside the library prints
+  `thread '<name>' (<id>) panicked at <file>:<line>:<column>:` and the
+  message to stderr, with `<unnamed>` for a thread the library did not
+  start, and then aborts the process with `SIGABRT`, writing nothing to the
+  log file.
 
 Every call to either function reads the configuration again (see
 [Configuration and logging](#configuration-and-logging)).

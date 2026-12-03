@@ -310,9 +310,10 @@ unless its entry says otherwise.
 `libd3d9.dylib` for a macOS host (`docs/BUILDING.md`) presents into the
 `NSView` the application names. `make test` runs the end-to-end suite
 against it (`test-e2e-native-d3d`): the portable tests and the native-only
-ones of `windows/tests/tests/e2e/native/`; the tests that fail against it
-are in `windows/tests/known-failures/native-d3d.txt`. It does less than the
-build Wine loads:
+ones of `windows/tests/tests/e2e/native/`; a test that fails against it for
+a bug an issue tracks is listed in
+`windows/tests/known-failures/native-d3d.txt`. It does less than the build
+Wine loads:
 
 - `Windowed = FALSE` returns `D3DERR_INVALIDCALL` from `CreateDevice` and
   `Reset`, with a log line. The host owns fullscreen.
@@ -341,6 +342,12 @@ build Wine loads:
   process.
 - The unix side's latency-critical activity is declared in the host process.
 - No crash handler is installed: the process's signals are the host's.
+- No panic hook is installed: a panic in the library is the host's to
+  report. The library is built with `panic = "abort"` and carries its own
+  copy of std, whose default hook prints `thread '<name>' (<id>) panicked at
+  <file>:<line>:<column>:` and the message to stderr; the process then aborts
+  with `SIGABRT`. None of it reaches the log file, and a panic hook the host
+  installs does not run.
 - `CreateDevice`, `Reset`, `CreateAdditionalSwapChain` and the device's last
   `Release` wait for the main thread when another thread calls them
   (`docs/ARCHITECTURE.md`). `SetCursorProperties`, `ShowCursor` and

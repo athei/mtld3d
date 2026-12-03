@@ -120,11 +120,13 @@ log of each test process is a file, `<binary>-<pid>.log` under `mtld3d-logs`
 next to the test executable in `windows/target`, one per process, so one
 file carries the whole suite's log.
 
-A green native leg also prints one `XFAIL` line per known failure, and the
-`NOTE` of that test's process ending with exit code 101 and one test
-unaccounted for, whose `.stderr` and `.layer-log` it keeps (in CI, in the
-`e2e-logs-native-d3d` artifact): that is the expected failure, not a
-regression. `windows/tests/known-failures/native-d3d.txt` states the rule.
+For each known failure that
+`windows/tests/known-failures/native-d3d.txt` lists, a green native leg
+prints one `XFAIL` line, and the `NOTE` of that test's process ending with a
+test unaccounted for, whose `.stderr` and `.layer-log` it keeps (in CI, in
+the `e2e-logs-native-d3d` artifact): that is the expected failure, not a
+regression. With no entry in the file it prints neither. The file states the
+rule.
 
 A process that ends cleanly is still checked against libtest's own account.
 Its `test result:` line counts the results it printed, and a runner tally
@@ -227,8 +229,9 @@ one-thread re-run of the tests that were in flight when nothing names the
 culprit. So a failure costs one result and one extra process, and the
 `processes` count in the summary says how many the run took: each Wine
 leg's summary reads six on a clean run, one process per test binary, and the
-native leg's two, one for the binary and one for its known failures, which
-run apart and count in the summary's `known failures`.
+native leg's one, for its one binary, plus one for its known failures when
+the file lists any: they run apart and count in the summary's `known
+failures`.
 
 Explicit test selections, including recovery rounds and filtered initial runs,
 are split into batches that fit the Windows command-line limit. The budget

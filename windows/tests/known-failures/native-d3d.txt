@@ -15,6 +15,4 @@
 # and its stderr and layer log are kept, as for any process that ended with a
 # test unaccounted for. A pass fails the leg, naming the issue: a fixed bug
 # takes its line with it. A test is listed only while it fails for a bug with
-# an issue.
-
-e2e::panic_report::a_panic_in_an_entry_point_writes_its_message_to_the_process_log #1307
+# an issue. A file with no entry is valid: the leg then runs no second process.

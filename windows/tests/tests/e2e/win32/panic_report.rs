@@ -4,7 +4,9 @@
 //! default panic hook prints to stderr, the thread, the location and the
 //! message, is lost unless the layer writes it into its own log as well. The
 //! layer is built with `panic = "abort"`, so the process ends inside the hook
-//! and the line has to be in the file before the hook returns.
+//! and the line has to be in the file before the hook returns. Only the PE
+//! build installs that hook: the native `libd3d9.dylib` installs none and
+//! leaves a panic to its host.
 //!
 //! The panic comes from `IDirect3D9::AddRef` with a null `this`: a null
 //! `this` is undefined behaviour per the D3D9 ABI, and the layer's `IUnknown`
@@ -18,7 +20,7 @@ use core::ffi::c_void;
 use mtld3d_tests::{Harness, spawn_scoped};
 use mtld3d_types::IDirect3D9Vtbl;
 
-use super::device::{running_as, spawn_private_log_child};
+use crate::device::{running_as, spawn_private_log_child};
 
 /// The copy of the test executable that panics inside the layer.
 const CHILD_NAME: &str = "panic-in-layer.exe";

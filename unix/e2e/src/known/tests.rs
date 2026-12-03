@@ -25,6 +25,21 @@ fn comments_and_blank_lines_are_skipped() {
 }
 
 #[test]
+fn a_file_of_comments_alone_lists_nothing_and_passes_the_stale_check() {
+    let known = KnownFailures::parse(
+        "# The tests that fail against the native build.\n\
+         #\n\
+         # One line per test.\n",
+    )
+    .unwrap();
+    assert_eq!(known.names_in("e2e"), [] as [String; 0]);
+    assert_eq!(known.issue_of("e2e::smoke::x"), None);
+    assert!(known.check_listed(&BTreeSet::new()).is_ok());
+    let empty = KnownFailures::parse("").unwrap();
+    assert_eq!(empty.names_in("e2e"), [] as [String; 0]);
+}
+
+#[test]
 fn a_malformed_id_is_refused() {
     for text in [
         "e2e::a e2e::b #1307\n",
