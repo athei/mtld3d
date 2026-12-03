@@ -7,9 +7,10 @@ name: rerun-gpu-hangs
 # conformance job of ci.yml runs after its leg, marks such a leg with an error
 # annotation titled `GPU hang` (see the comments in it). When a ci run fails
 # and every job that did not succeed carries that annotation, this re-runs the
-# failed jobs once. A run with any other failure is left alone, since a regression never
-# ends that way, and so is a run's second attempt, whether this made it or
-# someone did by hand: a GPU that hangs twice in a row is worth a look.
+# failed jobs once. A run with any other failure is left alone, since a
+# regression never ends that way, and so is a run's second attempt, whether
+# this made it or someone did by hand: a GPU that hangs twice in a row is
+# worth a look.
 #
 # A workflow_run workflow runs from the default branch, so a change here takes
 # effect once it is on main. It reads the API and nothing of the run's code,

@@ -389,13 +389,16 @@ OUT_unix_arm64 := unix/target/$(UNIX_TARGET_arm64)/$(PROFILE)
 # It comes in two halves that share STAGE_DIR and hold disjoint directories of
 # it: `stage-build` the layer and the runners (STAGE_BUILD_DIRS), `stage-tests`
 # the e2e test binaries (STAGE_TESTS_DIRS). CI builds the halves on two
-# machines, and a test machine unpacks both tars into one directory and runs
-# the suites with no toolchain of its own. Locally `make stage` builds both
-# halves and packs the complete stage into one tar, which a slow or old
-# machine can run the suites from against a build made elsewhere.
-# Each half removes only its own directories, its own tar and the complete tar
-# before it starts, so either may run first and a failed half leaves no
-# complete tar of an earlier run behind.
+# machines; an e2e machine unpacks both tars into one directory, a conformance
+# machine only `stage-build`'s, and each runs its suite with no toolchain of
+# its own. Locally `make stage` builds both halves and packs the complete
+# stage into one tar, which a slow or old machine can run the suites from
+# against a build made elsewhere.
+# When its own recipe starts, each half removes its own directories, its own
+# tar and the complete tar, and nothing else, so either may run first and a
+# half that fails in its recipe leaves no complete tar of an earlier run
+# behind. A failure in `all`, the prerequisite of `stage-build`, stops before
+# that recipe and leaves an earlier complete tar in place.
 STAGE_DIR := $(CURDIR)/windows/target/stage
 STAGE_OUT := $(CURDIR)/windows/target/mtld3d-stage.tar
 STAGE_BUILD_OUT := $(CURDIR)/windows/target/mtld3d-stage-build.tar
