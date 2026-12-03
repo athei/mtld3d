@@ -361,9 +361,9 @@ It runs the production assert gate and the build-identity check `make bundle`
 runs. `make test-e2e-native-d3d PROD=1` afterwards runs the end-to-end suite
 against the same production dylib, cloned beside the test binary.
 
-CI's release job builds both bundles on macos-26 with the arm64 Wine, runs
-that native leg, and drafts the release with the four archives only when the
-leg is green.
+CI's release job, on macos-26, builds the native pair and runs that native
+leg first, then builds the Wine bundle against the arm64 Wine, and drafts the
+release with the four archives only when the leg is green.
 
 `make version-check TAG=vX.Y.Z` checks that a tag agrees with the version
 both workspaces carry. The release procedure is in

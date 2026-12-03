@@ -39,6 +39,10 @@ needs an `LC_RPATH` entry for the directory that holds it, such as
 `Contents/Frameworks`. A host can also open it by path with `dlopen` and look
 up the two functions with `dlsym`.
 
+The library is ad-hoc signed by the linker, with no Team ID. A host built
+with the Hardened Runtime and library validation loads it only after signing
+it with the host's own identity, as it signs its other bundled libraries.
+
 It exports these two functions:
 
 ```c
@@ -46,10 +50,17 @@ IDirect3D9 *Direct3DCreate9(UINT SDKVersion);
 HRESULT Direct3DCreate9Ex(UINT SDKVersion, IDirect3D9Ex **ppD3D);
 ```
 
-- Its only other exported symbols are the Objective-C runtime data of
-  `Mtld3dViewCursor`, the `NSCursor` subclass of the cursors it shows.
 - `SDKVersion` is not checked.
 - `Direct3DCreate9Ex` returns `D3DERR_INVALIDCALL` for a null `ppD3D`.
+
+Its other four exported symbols belong to its cursor class, the `NSCursor`
+subclass `Mtld3dViewCursor`: `___CLASS_Mtld3dViewCursor`,
+`___IVAR_OFFSET_Mtld3dViewCursor`, `___DROP_FLAG_OFFSET_Mtld3dViewCursor` and
+`___REGISTER_CLASS_Mtld3dViewCursor`. The library registers that class with
+the Objective-C runtime under its fixed name when it first shows a cursor, and
+the registration panics, which aborts the process, when a class of that name
+already exists. So a process holds one copy of the library, and the host
+defines no class named `Mtld3dViewCursor`.
 
 Keep the library loaded until the process exits; do not `dlclose` it. The
 AppKit notification observers it installs stay registered for the life of the
@@ -223,6 +234,8 @@ x64 compiler lays them out:
 | `D3DADAPTER_IDENTIFIER9` | `DriverVersion` at offset 1056; the library writes 1100 bytes |
 | `D3DDISPLAYMODEEX` | 24 bytes, and `Size` must be 24 |
 
+- Every enum value, flag and structure field is the Windows SDK's, from
+  `d3d9.h`, `d3d9types.h` and `d3d9caps.h`.
 - No method takes a wide string. The strings in `D3DADAPTER_IDENTIFIER9` are
   8-bit `char` arrays.
 - The result codes are those of `d3d9.h`: `D3DERR_INVALIDCALL` is
@@ -235,11 +248,10 @@ x64 compiler lays them out:
 The options come from four layers, each overriding the one before:
 
 1. The defaults.
-2. A built-in game profile, when one matches. A profile matches an
-   executable by its name and by its Windows version resource or the
-   `SteamAppId` environment variable, so in a native host only one can
-   match: `csgo`, for an executable named `csgo.exe` with `SteamAppId` set to
-   `4465480` or `730`.
+2. A built-in game profile, when one matches. A profile matches an executable
+   by its name and by its Windows version resource or the `SteamAppId`
+   environment variable, so in a native host only one can match: `csgo`, for
+   an executable named `csgo.exe` with `SteamAppId` set to `4465480` or `730`.
 3. `mtld3d.conf` in the directory of the host executable, which is
    `Contents/MacOS` in an app bundle. A missing file means the defaults.
 4. `MTLD3D_CONFIG` in the environment: `key=value` entries separated by
@@ -247,27 +259,41 @@ The options come from four layers, each overriding the one before:
    `MTLD3D_CONFIG="log.dir=/tmp/mylogs;shaderCache.enable=false"`.
 
 The file and the variable are read at every `Direct3DCreate9` and
-`Direct3DCreate9Ex`, and the
-interface and the devices it creates keep what was read. The shipped
-`mtld3d.conf` documents every option with its default. Two that a host is
-likely to set:
+`Direct3DCreate9Ex`, and the interface and the devices it creates keep what
+was read. The shipped `mtld3d.conf` documents every option with its default.
+Two that a host is likely to set:
 
 | Option | Default | Effect |
 | --- | --- | --- |
 | `log.dir` | `mtld3d-logs` beside the executable | The log directory, relative to the executable's directory or absolute |
-| `shaderCache.enable` | `true` | The shader and pipeline cache, `mtld3d_shaders.bin` beside the executable, which has no other location |
+| `shaderCache.enable` | `true` | The shader and pipeline cache, `mtld3d_shaders.bin` beside the executable |
+
+Both defaults sit beside the executable, which in an app bundle is
+`Contents/MacOS`:
+
+- A log directory that cannot be created there sends the log to stderr, with
+  a line saying why. Set `log.dir` to an absolute path the host owns.
+- The cache file has no other location. When it cannot be written, the
+  library logs a warning and runs without the cache. `shaderCache.enable=false`
+  turns the cache off.
 
 Logging:
 
-- Every process writes `<executable name>-<pid>.log` into the log directory,
-  at level `info` with no setting. Lines go to stderr only when the directory
-  cannot be created or the file cannot be opened.
+- Every process writes `<stem>-<pid>.log` into the log directory, at level
+  `info` with no setting. `<stem>` is the executable's file name up to its
+  last dot: `My.Game` logs as `My-<pid>.log`.
+- Lines go to stderr when the directory cannot be created or the file cannot
+  be opened.
 - `RUST_LOG` sets the level, such as `RUST_LOG=mtld3d=warn` for warnings and
-  errors only, or `RUST_LOG=off` for no log at all.
-- The library reads `RUST_LOG` once and fixes the log directory once, both at
-  the first `Direct3DCreate9` or `Direct3DCreate9Ex`. Set them before it.
-- The directory keeps the ten newest logs. Creating a log removes the oldest
-  beyond that.
+  errors only, or `RUST_LOG=off` for no log at all. The library reads it once,
+  at the first `Direct3DCreate9` or `Direct3DCreate9Ex`.
+- Once the log file exists, it stays the process's log: a later call that
+  names another directory does not move it. While the log goes to stderr, a
+  later call that names a usable directory moves it into a file there.
+- Creating its log file, the library counts every entry ending in `.log` in
+  the directory, whoever wrote it, and removes the oldest beyond the ten
+  newest. It treats `.gputrace` entries the same way when it writes a GPU
+  trace. Give the library a log directory of its own, not the host's.
 
 ## Differences from Direct3D 9 on Windows
 
@@ -278,8 +304,11 @@ Logging:
 | Window handles | An `NSView *` stands in for an `HWND`; another Objective-C object is refused | `D3DERR_INVALIDCALL` |
 | View resize | The back buffer follows the view's size at the next `Present`, without a `Reset` | `D3D_OK` |
 | `GetDC` | Refused, logged once | `D3DERR_INVALIDCALL` |
-| Shared textures | An extended device's `CreateTexture` that would open the handle in `*pSharedHandle` is refused, logged once | `D3DERR_NOTAVAILABLE` |
-| Cursor | From the first `ShowCursor(TRUE)` after `SetCursorProperties` on, the cursor is an `NSCursor`, a blank one while `ShowCursor(FALSE)` hides it, shown while the pointer is over the device's view and the view's window is the key window; elsewhere the host's cursor shows. After the device's last `Release`, the arrow replaces its cursor if that was current | `D3D_OK` from `SetCursorProperties` |
+| Shared textures | An extended device's `CreateTexture` that would open the texture `*pSharedHandle` names, with a value that fits in 32 bits and has bit 30 or 31 set, is refused, logged once | `D3DERR_NOTAVAILABLE` |
+| Shared textures | The same `CreateTexture` with any other value, logged once | `D3DERR_INVALIDCALL` |
+| Shown cursor | From the first `ShowCursor(TRUE)` after `SetCursorProperties` on, the cursor is an `NSCursor`, shown while the pointer is over the device's view and the view's window is the key window; elsewhere the host's cursor shows | `D3D_OK` from `SetCursorProperties` |
+| Hidden cursor | After that first show, `ShowCursor(FALSE)` shows a blank `NSCursor` over the view | the previous visibility, as on Windows |
+| Released device | After the device's last `Release`, the arrow replaces its cursor if that cursor was current | none |
 | `SetCursorPosition` | Does not move the pointer, logged once | none, the method returns nothing |
 | Software cursor | `cursor.software` is ignored, which `CreateDevice` logs | none |
 | `Present` arguments | `pSourceRect`, `pDestRect`, `hDestWindowOverride` and `pDirtyRegion` are ignored, each logged once; the whole back buffer fills the device's view | `D3D_OK` |

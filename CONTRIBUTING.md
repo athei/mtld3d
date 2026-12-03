@@ -704,10 +704,10 @@ release"). Every run on `main` has its own concurrency group so pending runs
 survive later pushes and every commit keeps its CI result. PR updates cancel
 the superseded run. The test machines carry no toolchain: they install the
 stage (`STAGE=<dir>`) and run the end-to-end and conformance suites, and
-every leg a pull request runs gates it. The scaled
-end-to-end and conformance legs run their suite at `render.scale = 0.75`, the
-evidence that the coordinates the tests assert on stay in the space D3D9
-reports when the frame is rasterized smaller; a test that needs single-pixel
+every leg a pull request runs gates it. The scaled end-to-end and
+conformance legs run their suite at `render.scale = 0.75`, the evidence that
+the coordinates the tests assert on stay in the space D3D9 reports when the
+frame is rasterized smaller; a test that needs single-pixel
 resolution asks `render_scale_is_identity()` and pins its exact shape at the
 identity rather than failing that leg, and the conformance sites that cannot
 (a probe on a colour boundary) are classified under "The scaled leg" in
@@ -791,14 +791,8 @@ being true, edit the body rather than correcting it in a comment trail.
 A release is a `v*` tag, and pushing one is the whole trigger: CI drafts the
 release, attaches the two archives `make bundle` produces and the two `make
 bundle-native-d3d` produces, and leaves the body empty for the notes, which
-are written by hand. The four assets:
-
-| Asset | Contents |
-| --- | --- |
-| `mtld3d.tar.xz` | The Wine build, with `INSTALL.md` |
-| `mtld3d-debug.tar.xz` | Its symbols and `BUILD` |
-| `mtld3d-native-d3d.tar.xz` | `libd3d9.dylib`, with `NATIVE.md` as its `README.md` |
-| `mtld3d-native-d3d-debug.tar.xz` | The dylib's `.dSYM` and `BUILD` |
+are written by hand. [`docs/BUILDING.md`](docs/BUILDING.md#release-bundle)
+says what each archive holds.
 
 The version lives in the `[workspace.package]` table of both `Cargo.toml`s and
 in the local-crate entries of both `Cargo.lock`s, so the bump is its own commit
@@ -818,11 +812,12 @@ tag. The release job refuses a tag whose version disagrees with either
 workspace, and refuses one whose commit has no green run on `main`; a tag
 pushed while that run is still going is waited on rather than rejected. It
 builds the bundles itself, after the tag exists, because every binary stamps
-`git describe` and one built before the tag names the previous release. It
-then runs the native end-to-end leg against the production `libd3d9.dylib`
-the native archive holds (`make test-e2e-native-d3d PROD=1`, one test at a
-time as the e2e legs run), and a red leg drafts nothing. Main's run tested
-the `release` profile; this leg is the only test of the file that ships.
+`git describe` and one built before the tag names the previous release. The
+native archives come first, then the native end-to-end leg against the
+production `libd3d9.dylib` they hold (`make test-e2e-native-d3d PROD=1`, one
+test at a time as the e2e legs run), then the Wine bundle; a red leg drafts
+nothing. Main's run tested the `release` profile; this leg is the only test
+of the file that ships.
 
 What is left is the notes and the publish. Group the points into sections rather
 than one flat list, give the two or three headline items a section each, and end
