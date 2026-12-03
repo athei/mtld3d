@@ -394,11 +394,14 @@ OUT_unix_arm64 := unix/target/$(UNIX_TARGET_arm64)/$(PROFILE)
 # its own. Locally `make stage` builds both halves and packs the complete
 # stage into one tar, which a slow or old machine can run the suites from
 # against a build made elsewhere.
-# When its own recipe starts, each half removes its own directories, its own
-# tar and the complete tar, and nothing else, so either may run first and a
-# half that fails in its recipe leaves no complete tar of an earlier run
-# behind. A failure in `all`, the prerequisite of `stage-build`, stops before
-# that recipe and leaves an earlier complete tar in place.
+# Before its recipe builds or copies anything, each half removes its own
+# directories, its own tar and the complete tar, and nothing else:
+# `stage-build` as its first recipe line, once its prerequisite `all` has
+# built the layer, and `stage-tests` after its three requirement checks. So
+# either may run first, and a half that fails after that removal leaves no
+# complete tar of an earlier run behind. What stops a half before it leaves an
+# earlier complete tar in place: a failed requirement check of `stage-tests`,
+# or a failure in `all`.
 STAGE_DIR := $(CURDIR)/windows/target/stage
 STAGE_OUT := $(CURDIR)/windows/target/mtld3d-stage.tar
 STAGE_BUILD_OUT := $(CURDIR)/windows/target/mtld3d-stage-build.tar
