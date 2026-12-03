@@ -2,12 +2,12 @@
 //!
 //! A test lives here when it cannot compile or cannot hold without Win32: it
 //! drives user32 windows and messages, GDI through `GetDC`, a fullscreen
-//! display mode, Direct3D 11, the PE exports and loader, or a behaviour of
-//! Wine's Mac driver. Each file is named after the portable file whose
-//! subject it shares and imports that file's helpers through
-//! `crate::<file>::`; a file with no portable sibling covers a subject only
-//! Win32 has. The tree is declared once, in `main.rs`, so no file in it carries a
-//! platform `cfg` of its own.
+//! display mode, Direct3D 11, the PE exports and loader, the panic hook only
+//! the PE build installs, or a behaviour of Wine's Mac driver. Each file is
+//! named after the portable file whose subject it shares and imports that
+//! file's helpers through `crate::<file>::`; a file with no portable sibling
+//! covers a subject only Win32 has. The tree is declared once, in `main.rs`,
+//! so no file in it carries a platform `cfg` of its own.
 
 mod additional_swap_chain;
 mod client_surface;
@@ -25,6 +25,7 @@ mod kept_view_display;
 mod lock_lifetime;
 mod mrt;
 mod multi_device;
+mod panic_report;
 mod render_scale;
 mod render_target;
 mod render_target_staging;

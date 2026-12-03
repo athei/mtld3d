@@ -275,9 +275,10 @@ jobs:
       # prints. What the command buffers reported is in the layer's log, and
       # that is what tells a runner whose GPU reads back black on every test
       # from a regression in the commits since the last green run. The
-      # directory keeps the ten newest of each kind, so a leg that restarts
-      # more than ten processes hands back its last ten; a runner fault
-      # persists, so those carry it.
+      # directory keeps the ten newest of each kind of kept account and the
+      # ten newest logs of each test binary, so a leg that restarts more than
+      # ten processes hands back its last ten; a runner fault persists, so
+      # those carry it.
       # A leg the driver reports a GPU hang on ends with the runner's
       # `e2e: GPU HANG in <binary>` line and exit code 3, which make turns
       # into its own 2, so the step keeps the runner's stdout in
@@ -536,8 +537,10 @@ jobs:
       # stamped with the tag before it writes an archive.
       - name: bundle-native-d3d
         run: make bundle-native-d3d
-      # PROD=1 names the file `bundle-native-d3d` packed, which is left as it
-      # is, and the leg clones it beside the macOS test binary. The flags, the
+      # PROD=1 names the file `bundle-native-d3d` packed. The leg links it
+      # again from the same static library, which gives the same bytes (the
+      # Makefile's `native-d3d` says why, and the step after the uploads
+      # checks it), and clones it beside the macOS test binary. The flags, the
       # log directory, the budget and the GPU-hang report are the e2e legs'
       # (see there); a GPU hang has rerun-gpu-hangs.yml re-run the job on a
       # fresh machine as it does a leg.
@@ -575,6 +578,9 @@ jobs:
           path: ${{ runner.temp }}/e2e-system
           retention-days: 14
           if-no-files-found: warn
+      # The dylib the leg tested is the one the archive packs, byte for byte.
+      - name: The leg tested the packed dylib
+        run: cmp windows/target/bundle-native-d3d/libd3d9.dylib windows/target/native/e2e-leg/libd3d9.dylib
       # The bundle carries the ARM64X pair (wine/aarch64-windows and
       # native/aarch64-windows) beside the i686 build.
       - name: bundle

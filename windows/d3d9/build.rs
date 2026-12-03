@@ -1,6 +1,6 @@
 fn main() {
-    // The PE link (export list included) is the Makefile's; a native build
-    // exports its two factories by name.
+    // Every link of `d3d9`, its export list included, is the Makefile's; a
+    // native build also needs `mtld3d-unix` to take the native host.
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         native_d3d_set();
     }

@@ -55,8 +55,8 @@ alike, and the macOS deployment target, 26.0, is in
 [`unix/.cargo/config.toml`](../unix/.cargo/config.toml).
 Users need macOS 26.4 or later, the arm64 Wine's own floor. The native
 `libd3d9.dylib` takes the same 26.0 from
-[`windows/.cargo/config.toml`](../windows/.cargo/config.toml) and runs
-without Wine, so 26.0 is its floor.
+[`windows/.cargo/config.toml`](../windows/.cargo/config.toml), its compile
+and its link alike.
 
 ## Setup
 
@@ -179,8 +179,10 @@ minutes and about 5.6 GB of disk (3.3 GB under `windows`, 2.3 GB under
 a macOS host, without Wine, in `windows/target/native`. The Makefile asks for
 `WINE_SDK` here too, as for every target, and this one does not read it.
 `MTLD3D_NATIVE_D3D=1` sets the `cfg(native_d3d)` that selects the unix side's
-native host; a non-Windows `d3d9` without it fails to build. A host keeps the
-library loaded until it exits, because its `AppKit` observers stay installed.
+native host; a non-Windows `d3d9` without it fails to build. `d3d9` is built
+as a static library and linked by the Makefile with `Direct3DCreate9` and
+`Direct3DCreate9Ex` as its only exports, and the build fails, naming the
+symbol, when the dylib's export trie holds any other (`NATIVE_EXPORT_GATE`).
 The end-to-end suite's `e2e` binary also builds for macOS, with the
 native-only tests of its `native/` tree
 ([`windows/tests/COVERAGE.md`](../windows/tests/COVERAGE.md)), and opens the
@@ -349,17 +351,16 @@ unmarked `d3d9.dll` of both PE builds under `native/`, and the 32-bit and
 hybrid prefix markers; [`INSTALL.md`](../INSTALL.md) says which goes where.
 
 `make bundle-native-d3d` builds the production `libd3d9.dylib` and packs the
-native build's pair into `windows/target/`:
-
-- `mtld3d-native-d3d.tar.xz`: `libd3d9.dylib`, [`NATIVE.md`](../NATIVE.md)
-  as `README.md`, `mtld3d.conf` and `LICENSE`.
-- `mtld3d-native-d3d-debug.tar.xz`: `libd3d9.dylib.dSYM`, which `dsymutil`
-  writes from the dylib in the first archive, and a `BUILD` file naming the
-  build, as `mtld3d-debug.tar.xz` carries one.
+native build's pair into `windows/target/`, `mtld3d-native-d3d.tar.xz` and
+`mtld3d-native-d3d-debug.tar.xz`, which [`NATIVE.md`](../NATIVE.md), packed
+as the first one's `README.md`, describes. `dsymutil` writes the `.dSYM` of
+the second from the dylib in the first.
 
 It runs the production assert gate and the build-identity check `make bundle`
-runs. `make test-e2e-native-d3d PROD=1` afterwards runs the end-to-end suite
-against the same production dylib, cloned beside the test binary.
+runs. `make test-e2e-native-d3d PROD=1` afterwards links the production
+dylib again from the same static library, which gives the same bytes (the
+Makefile's `native-d3d` says why), and runs the end-to-end suite against it,
+cloned beside the test binary.
 
 CI's release job, on macos-26, builds the native pair and runs that native
 leg first, then builds the Wine bundle against the arm64 Wine, and drafts the

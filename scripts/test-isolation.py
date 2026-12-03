@@ -419,8 +419,22 @@ class LegTests(FakeWineTestCase):
         self.assertEqual(len(packed), 1, bundle)
         self.assertTrue(packed[0].endswith("/production/libd3d9.dylib"), packed)
         self.assertEqual(cloned, packed, test)
-        for output in (bundle, test):
-            self.assertIn("rustc --profile production -p d3d9 ", output)
+        stage = self.dry_run(self.arm64, "PROD=1", "stage-tests")
+        for output in (bundle, test, stage):
+            self.assertIn("--profile production -p d3d9 ", output)
+            # The link exports the two factories alone, and the export gate
+            # reads the file it wrote.
+            self.assertIn("--crate-type staticlib", output)
+            self.assertIn("-Wl,-exported_symbol,_Direct3DCreate9 -Wl,-u,_Direct3DCreate9 "
+                          "-Wl,-exported_symbol,_Direct3DCreate9Ex -Wl,-u,_Direct3DCreate9Ex ", output)
+            link = output.index(" -dynamiclib ")
+            self.assertLess(link, output.index("native-export-gate: "), output)
+        # The leg links the file again with the very command the bundle's
+        # link ran, from the same static library, so it tests the bytes the
+        # archive packs (the release job compares the two files as well).
+        links = [re.findall(r"^\s*cc --target=.* -dynamiclib .*$", output, re.M) for output in (bundle, test)]
+        self.assertEqual(len(links[0]), 1, bundle)
+        self.assertEqual(links[1], links[0], test)
         self.assertIn(" --native --known-failures ", test)
         # The archives: the library with NATIVE.md as its README.md, and the
         # symbols, which `dsymutil` writes from the file in the first one.
@@ -438,23 +452,31 @@ class LegTests(FakeWineTestCase):
         self.assertLess(gate, bundle.index("tar -cJf "), bundle)
 
     def test_the_native_bundle_packs_the_library_and_its_symbols_apart(self):
-        # A real run on a fake dylib, with the build and `dsymutil` faked and
-        # the release profile, whose production assert gate is skipped.
+        # A real run on a fake dylib, with the build, the link, the export
+        # gate's reader and `dsymutil` faked and the release profile, whose
+        # production assert gate is skipped. The fake build names the native
+        # libraries the link reads from its output, and the fake link leaves
+        # the fake dylib as it is.
         tools = self.root / "tools"
         tools.mkdir()
         cargo = tools / "cargo"
-        cargo.write_text("#!/bin/sh\nexit 0\n")
+        cargo.write_text("#!/bin/sh\necho 'note: native-static-libs: -lSystem' >&2\n")
+        cc = tools / "cc"
+        cc.write_text("#!/bin/sh\nexit 0\n")
+        dyld_info = tools / "dyld_info"
+        dyld_info.write_text("#!/bin/sh\nprintf '    0x1000  _Direct3DCreate9\\n    0x1100  _Direct3DCreate9Ex\\n'\n")
         dsymutil = tools / "dsymutil"
         dsymutil.write_text('#!/bin/sh\n[ "$1" = -o ] || exit 1\n'
                             'mkdir -p "$2/Contents/Resources/DWARF"\n'
                             'cp "$3" "$2/Contents/Resources/DWARF/libd3d9.dylib"\n')
-        for tool in (cargo, dsymutil):
+        for tool in (cargo, cc, dyld_info, dsymutil):
             tool.chmod(0o755)
         self.environment["PATH"] = f"{tools}{os.pathsep}{self.environment['PATH']}"
         dylib = self.root / "libd3d9.dylib"
         out = self.root / "out"
         main, debug = out / "main.tar.xz", out / "debug.tar.xz"
-        arguments = ("PROD=0", f"NATIVE_D3D_DYLIB={dylib}", f"DSYMUTIL={dsymutil}",
+        arguments = ("PROD=0", f"NATIVE_D3D_DYLIB={dylib}", f"NATIVE_D3D_OUT={self.root}/build",
+                     f"DSYMUTIL={dsymutil}", f"DYLD_INFO={dyld_info}",
                      f"NATIVE_D3D_BUNDLE_OUT={main}", f"NATIVE_D3D_BUNDLE_STAGE={out}/main",
                      f"NATIVE_D3D_DEBUG_OUT={debug}", f"NATIVE_D3D_DEBUG_STAGE={out}/debug")
         # A dylib built at another commit writes neither archive, and the
@@ -884,6 +906,128 @@ USER_REG = """WINE REGISTRY Version 2
 #time=1dd2f020c8a89fc
 "EmulateModeset"="Y"
 """
+
+
+class NativeLinkTests(MakeTestCase):
+    """`native-d3d` with cargo, cc and dyld_info played by scripts."""
+
+    # Prints the note the way cargo renders it: in colour unless its command
+    # line says `--color never`, as cargo does under `CARGO_TERM_COLOR=always`.
+    # FAKE_CARGO picks a case: `missing` prints no note, `twice` two different
+    # ones, `fail` fails the build. It records the deployment target it got.
+    FAKE_CARGO = """#!/bin/sh
+echo "$MACOSX_DEPLOYMENT_TARGET" > "$FAKE_LOG.target"
+echo '   Compiling d3d9 v0.0.0 (fake)' >&2
+case "$FAKE_CARGO" in
+missing) ;;
+twice) echo 'note: native-static-libs: -lSystem' >&2; echo 'note: native-static-libs: -lc' >&2 ;;
+fail) echo 'error: the fake build failed' >&2; exit 101 ;;
+*) case " $* " in
+   *" --color never "*) echo 'note: native-static-libs: -lSystem -lc' >&2 ;;
+   *) printf '\\033[1m\\033[92mnote\\033[0m: native-static-libs: -lSystem -lc\\n' >&2 ;;
+   esac ;;
+esac
+"""
+
+    def setUp(self):
+        super().setUp()
+        tools = self.root / "tools"
+        tools.mkdir()
+        self.log = self.root / "fake"
+        scripts = {
+            "cargo": self.FAKE_CARGO,
+            "cc": '#!/bin/sh\nprintf "%s\\n" "$*" > "$FAKE_LOG.cc"\n',
+            "dyld_info": "#!/bin/sh\nprintf '    0x1000  _Direct3DCreate9\\n    0x1100  _Direct3DCreate9Ex\\n'\n",
+        }
+        for name, text in scripts.items():
+            (tools / name).write_text(text)
+            (tools / name).chmod(0o755)
+        self.environment["PATH"] = f"{tools}{os.pathsep}{self.environment['PATH']}"
+        self.environment["FAKE_LOG"] = str(self.log)
+        # What a caller's shell or cargo configuration may hold; neither may
+        # reach the build.
+        self.environment["CARGO_TERM_COLOR"] = "always"
+        self.environment["MACOSX_DEPLOYMENT_TARGET"] = "11.0"
+        config = (MAKEFILE.parent / "windows/.cargo/config.toml").read_text()
+        self.floor = re.search(r'^MACOSX_DEPLOYMENT_TARGET = "(.*)"$', config, re.M).group(1)
+
+    def link(self, case, succeeds, *arguments):
+        self.environment["FAKE_CARGO"] = case
+        return self.run_make(f"NATIVE_D3D_OUT={self.root}/build", f"NATIVE_D3D_DYLIB={self.root}/libd3d9.dylib",
+                             f"DYLD_INFO={self.root}/tools/dyld_info", *arguments, "native-d3d", succeeds=succeeds)
+
+    def test_a_passing_link_prints_nothing_and_takes_the_note_without_colour(self):
+        output = self.link("", True)
+        self.assertNotIn("Compiling d3d9", output)
+        self.assertNotIn("native-static-libs: -lSystem", output)
+        cc = Path(f"{self.log}.cc").read_text()
+        self.assertIn(" -lSystem -lc", cc)
+        self.assertIn(f"-mmacosx-version-min={self.floor} ", cc)
+        self.assertEqual(Path(f"{self.log}.target").read_text().strip(), self.floor)
+
+    def test_a_missing_note_fails_showing_the_whole_output(self):
+        output = self.link("missing", False)
+        self.assertIn("   Compiling d3d9 v0.0.0 (fake)", output)
+        self.assertIn("native-d3d: the build's output above holds 0 different "
+                      "'note: native-static-libs:' lines; the link needs exactly one", output)
+        self.assertFalse(Path(f"{self.log}.cc").exists())
+
+    def test_two_different_notes_fail(self):
+        output = self.link("twice", False)
+        self.assertIn("holds 2 different 'note: native-static-libs:' lines", output)
+        self.assertFalse(Path(f"{self.log}.cc").exists())
+
+    def test_a_failed_build_shows_its_output(self):
+        output = self.link("fail", False)
+        self.assertIn("error: the fake build failed", output)
+        self.assertFalse(Path(f"{self.log}.cc").exists())
+
+    def test_a_deployment_target_on_no_line_or_two_stops_the_build(self):
+        for value in ("", "26.0 27.0"):
+            with self.subTest(value=value):
+                output = self.link("", False, f"NATIVE_D3D_MACOS={value}")
+                self.assertIn("native-d3d: windows/.cargo/config.toml must set MACOSX_DEPLOYMENT_TARGET", output)
+
+
+class NativeExportGateTests(MakeTestCase):
+    """`NATIVE_EXPORT_GATE` on export tables a fake `dyld_info` prints in its own format."""
+
+    def setUp(self):
+        super().setUp()
+        self.wrapper.write_text(self.wrapper.read_text()
+                                + "gate:\n\t$(call NATIVE_EXPORT_GATE,$(GATE_DYLIB))\n")
+        # Prints the table kept beside the dylib it is asked about, as
+        # `dyld_info -exports` prints the export trie, or fails without one.
+        self.dyld_info = self.work / "dyld_info"
+        self.dyld_info.write_text('#!/bin/sh\n[ "$1" = -exports ] || exit 2\n'
+                                  'echo "$2 [arm64]:"\necho "    -exports:"\n'
+                                  'echo "        offset      symbol"\nexec cat "$2.exports"\n')
+        self.dyld_info.chmod(0o755)
+        self.dylib = self.work / "libd3d9.dylib"
+
+    def gate(self, symbols, succeeds):
+        if symbols is not None:
+            Path(f"{self.dylib}.exports").write_text(
+                "".join(f"        0x{0x96680 + 0x78 * i:08X}  {name}\n" for i, name in enumerate(symbols)))
+        output = self.run_make(f"GATE_DYLIB={self.dylib}", f"DYLD_INFO={self.dyld_info}", "gate",
+                               succeeds=succeeds)
+        return [line for line in output.splitlines() if line.startswith("native-export-gate: ")]
+
+    def test_the_two_factories_pass_silently(self):
+        self.assertEqual(self.gate(["_Direct3DCreate9", "_Direct3DCreate9Ex"], True), [])
+
+    def test_a_third_export_fails_naming_it(self):
+        lines = self.gate(["_Direct3DCreate9", "_Direct3DCreate9Ex", "___CLASS_Mtld3dViewCursor"], False)
+        self.assertEqual(lines, [f"native-export-gate: {self.dylib} exports ___CLASS_Mtld3dViewCursor, "
+                                 "which is not one of _Direct3DCreate9 _Direct3DCreate9Ex"])
+
+    def test_a_missing_factory_fails_naming_it(self):
+        lines = self.gate(["_Direct3DCreate9"], False)
+        self.assertEqual(lines, [f"native-export-gate: {self.dylib} does not export _Direct3DCreate9Ex"])
+
+    def test_an_unreadable_dylib_fails(self):
+        lines = self.gate(None, False)
+        self.assertEqual(lines, [f"native-export-gate: cannot read the exports of {self.dylib}"])
 
 
 class ConfigureTests(MakeTestCase):

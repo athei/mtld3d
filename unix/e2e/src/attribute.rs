@@ -32,8 +32,9 @@
 //! The layer keeps an account of its own. Its log file, not the process's
 //! stderr, is where its crash report goes, so a note about a process that
 //! ended unaccounted for quotes both, and the runner moves that log out of
-//! the layer's retention (the newest ten logs, which the runs that follow
-//! soon exceed) so the account is still there when someone reads the note.
+//! the layer's retention (the newest ten logs of each executable name, which
+//! the runs that follow soon exceed) so the account is still there when
+//! someone reads the note.
 //! A driver GPU-hang report in either account ends the leg before attribution
 //! can launch another process, and both accounts are kept immediately.
 //!
@@ -135,9 +136,9 @@ pub trait Launcher {
     /// The layer writes every line, its crash report included, into this
     /// file and never to the pipes the runner reads, so a process the layer
     /// ended says nothing on stderr and the file is the only account of it.
-    /// The layer also removes all but its newest ten logs as later processes
-    /// create theirs, so the file is moved to a name that retention never
-    /// matches, beside the kept stderr.
+    /// The layer also removes all but the newest ten logs of an executable
+    /// name as later processes of it create theirs, so the file is moved to
+    /// a name that retention never matches, beside the kept stderr.
     ///
     /// # Errors
     ///

@@ -308,44 +308,33 @@ unless its entry says otherwise.
 ### The native build
 
 `libd3d9.dylib` for a macOS host (`docs/BUILDING.md`) presents into the
-`NSView` the application names. `make test` runs the end-to-end suite
-against it (`test-e2e-native-d3d`): the portable tests and the native-only
-ones of `windows/tests/tests/e2e/native/`; the tests that fail against it
-are in `windows/tests/known-failures/native-d3d.txt`. It does less than the
-build Wine loads:
+`NSView` the application names. [`NATIVE.md`](../NATIVE.md) is its contract
+with the host: what each item below returns and what it asks of the host.
+`make test` runs the end-to-end suite against it (`test-e2e-native-d3d`):
+the portable tests and the native-only ones of
+`windows/tests/tests/e2e/native/`; a test that fails against it for a bug an
+issue tracks is listed in `windows/tests/known-failures/native-d3d.txt`. It
+does less than the build Wine loads:
 
-- `Windowed = FALSE` returns `D3DERR_INVALIDCALL` from `CreateDevice` and
-  `Reset`, with a log line. The host owns fullscreen.
-- No window procedure is installed. The back buffer follows the view's size
-  at the next `Present`.
-- The cursor is an `NSCursor` over the device's view, set while the pointer
-  is inside it; outside the view the cursor is the host's. It shows while
-  the device's window is the key window: over a window that is not key the
-  host's cursor stays. The hardware cursor is the only one: `cursor.software`
-  is ignored, which the attach logs. `SetCursorPosition` does not move the
-  pointer, which is logged once.
-- A device window that is no `NSView` returns `D3DERR_INVALIDCALL` from
-  `CreateDevice`, `Reset` and `CreateAdditionalSwapChain`, with a log line.
-- `GetDC` returns `D3DERR_INVALIDCALL`, with a log line.
-- No shared texture is opened: an extended `CreateTexture` that would open the
-  handle in its `pSharedHandle` slot returns `D3DERR_NOTAVAILABLE`, which is
-  logged once.
+- No fullscreen: `Windowed = FALSE` is refused, and the host owns fullscreen.
+- No window procedure: the back buffer follows the view's size.
+- The cursor is an `NSCursor` over the device's view alone; `cursor.software`
+  and `SetCursorPosition` have no effect.
+- A device window that is no `NSView` is refused.
+- `GetDC` is refused.
+- No shared texture is opened.
 - The capture hotkey is not read, which is logged once.
-- No app profile but `csgo` can match: the others need a field of the PE
-  version resource, which a host has none of. `csgo` needs a host named
-  `csgo.exe` whose `SteamAppId` environment variable is `4465480` or `730`.
-- `GetAdapterMonitor` answers NULL and the adapter LUID is zero.
-- The only exported functions are `Direct3DCreate9` and `Direct3DCreate9Ex`.
-  The other four exported symbols are the data `define_class!` gives the
-  cursor class `Mtld3dViewCursor`, which allows one copy of the library per
+- Only the `csgo` app profile can match: the others need a field of the PE
+  version resource, which a host has none of.
+- No adapter monitor, and a zero adapter LUID.
+- Two exported symbols, the factories, and one copy of the library per
   process.
 - The unix side's latency-critical activity is declared in the host process.
-- No crash handler is installed: the process's signals are the host's.
+- No crash handler and no panic hook are installed: the process's signals
+  are the host's, and a panic in the library aborts the process.
 - `CreateDevice`, `Reset`, `CreateAdditionalSwapChain` and the device's last
   `Release` wait for the main thread when another thread calls them
-  (`docs/ARCHITECTURE.md`). `SetCursorProperties`, `ShowCursor` and
-  `Present` do not: the cursor they change reaches the view at the main
-  thread's next turn of its run loop.
+  (`docs/ARCHITECTURE.md`).
 
 ## Deliberately not implemented
 

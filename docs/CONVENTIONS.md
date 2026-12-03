@@ -14,6 +14,7 @@ Most of this document is enforced by `make check`: `cargo fmt --check` on the ni
 | The `Clone` / `Copy` derive inventory, diffed against `scripts/derive_inventory.txt` | §No default `Copy` / `Clone` |
 | `#[allow(...)]` confined to the three accepted files | §Warning suppressions |
 | `#[inline(always)]` confined to the one measured site | §Inline attributes |
+| `#[used]` confined to the Win32 TLS callback | §A `#[used]` static lives in the Win32 arm |
 | `static … : OnceLock` confined to the three runtime-argument sites | §`LazyLock` over `OnceLock` |
 | `pub(crate)` = 0 | §No `pub(crate)` |
 | `extern "stdcall"` = 0 | §`extern "system"` everywhere |
@@ -547,6 +548,10 @@ A static touched by exactly one function is declared inside that function, not a
 ## Inline attributes
 
 Default `#[inline]`, not `#[inline(always)]`. Thin-LTO inlines small functions on its own; `#[inline(always)]` is reserved for cases where measurement proves it pays.
+
+## A `#[used]` static lives in the Win32 arm
+
+The native `libd3d9.dylib` is linked by the Makefile from `d3d9`'s static library (`native-d3d` says why), without the object rustc adds to a link of its own to keep every `#[used]` static. `ld` loads an archive member only for a symbol something needs, so a `#[used]` static in a member nothing else needs never reaches the dylib, and which member that is changes with a profile's codegen units. The one site is `platform/win32/thread_exit.rs`, the TLS callback of the PE build. `make audit` fails on a `used` attribute in any other file, in each of its spellings (`#[used]`, `#[used(linker)]`, `#[used(compiler)]`, and `used` inside a `cfg_attr`), and reads past comments and string literals. A new site in the Win32 arm is added to `USED_SITES` in `scripts/audit.sh`, with its reason in this section. The native build may not have one unless the native link is changed to keep it.
 
 ## `LazyLock` over `OnceLock`
 
