@@ -142,7 +142,11 @@ unit tests, the native build's test and the end-to-end suite; both are green
 before every commit.
 [`CONTRIBUTING.md`](../CONTRIBUTING.md#the-gates) lists what each one runs.
 `make check` lints both PE builds, the two halves of the ARM64X one and the
-x64 end-to-end tests included.
+x64 end-to-end tests included. Each of its legs is a target of its own: the
+clippy legs `clippy-pe-i686`, `clippy-pe-arm64x`, `clippy-host` (this
+machine's arch: `mtld3d-core`'s tests and the unix workspace) and
+`clippy-native-d3d`, and the doc legs `doc-windows`, `doc-unix` and
+`doc-native-d3d`.
 
 `make test` runs three end-to-end legs under `WINE_SDK`. `test-e2e-i686`
 runs the 32-bit suite against the i686 build, and `test-e2e-arm64x` the x64
@@ -188,6 +192,17 @@ Every test leg installs into the shared Wine tree first, so two checkouts
 testing at once overwrite each other's builds. `ISOLATED=1` avoids that: it
 clones `WINE_SDK` and the prefix into `.wine-isolated/` inside the checkout
 once and runs everything against the clones.
+
+`make stage` packs what a test machine needs into
+`windows/target/mtld3d-stage.tar`, and `STAGE=<dir>` points the install,
+end-to-end and conformance targets at an unpacked stage instead of a build.
+It runs two halves that share `windows/target/stage` and hold disjoint
+directories of it, so two machines can build them and one directory unpacks
+both tars: `make stage-build` packs the i686 and ARM64X builds, the arm64
+`mtld3d.so` and the end-to-end and conformance runners into
+`mtld3d-stage-build.tar`, and `make stage-tests` the end-to-end test
+binaries of every leg into `mtld3d-stage-tests.tar`. `stage-tests` builds
+no layer.
 
 `make conformance` runs Wine's own d3d9 test suite against the installed
 builds and compares the failures per site against a baseline: the i386
@@ -256,9 +271,12 @@ one fails naming it when it is unset or points at the wrong thing.
   the Mach9 release, whose `d3d9_test.exe` binaries every leg runs.
   `$WINE_SDK/lib/wine/tests` unless it is given.
 - `LLVM_MINGW` is read by every target that builds, lints or documents for
-  a PE target, and `ARM64X_LLD` by the ARM64X build, which `make`,
-  `make bundle`, `make stage` and every target that installs the ARM64X build
-  run.
+  a PE target, `make stage-tests` included, and `ARM64X_LLD` by the ARM64X
+  build, which `make`, `make bundle`, `make stage`, `make stage-build` and
+  every target that installs the ARM64X build run. The native build's
+  targets, `native-d3d`, `test-native-d3d`, `bundle-native-d3d`,
+  `clippy-native-d3d` and `doc-native-d3d`, read neither: they build for
+  this machine's arch.
 - `WINE_INSTALL_DIR`, optional, is read by `make install` and by every leg
   that installs into `WINE_SDK`.
 
