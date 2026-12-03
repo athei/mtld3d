@@ -89,7 +89,8 @@ env:
 # checks first for earlier feedback, and `check-perf` runs the `PERF=1` lint
 # and unit legs beside it, since they build into a target directory of their
 # own. A tag push runs only `release`, which reads the result the same commit
-# already got on main.
+# already got on main, builds the production bundles, and runs the native e2e
+# leg once more against the production dylib it ships.
 jobs:
   # The layer half of the stage (`make stage-build`): the i686 and ARM64X
   # builds, the unix `.so`, and the e2e and conformance runners. The one job
@@ -450,15 +451,22 @@ jobs:
   # DLLs name a release nobody published: every binary stamps `git describe`,
   # so the production bundle is built here, after the tag exists.
   #
+  # The release carries four archives: `make bundle`'s pair for Wine and
+  # `make bundle-native-d3d`'s pair for a native host. Main's run tested the
+  # native dylib in the `release` profile, so before drafting this job runs
+  # the native e2e leg against the production dylib the archive holds, and a
+  # red leg drafts nothing.
+  #
   # It drafts and stops: the body it creates is empty because the notes are
   # written by hand, and the maintainer publishes. CONTRIBUTING.md carries the
   # procedure around this job.
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: macos-26
-    # Long, because the step below waits for main's run when the tag was pushed
-    # on the heels of the commit.
-    timeout-minutes: 60
+    # Long, because the step below waits up to 45 minutes for main's run when
+    # the tag was pushed on the heels of the commit, and the bundles and the
+    # native leg come after that wait.
+    timeout-minutes: 70
     permissions:
       # The draft, and the query for main's run.
       contents: write
@@ -520,15 +528,51 @@ jobs:
       # build.
       - name: bundle
         run: make bundle
-      # The native build's archive, kept as a workflow artifact and not
-      # attached to the release yet.
+      # The native build's pair, `mtld3d-native-d3d.tar.xz` and its symbols in
+      # `mtld3d-native-d3d-debug.tar.xz`, PROD=1 by default as above.
       - name: bundle-native-d3d
         run: make bundle-native-d3d
-      - uses: actions/upload-artifact@v7
+      # The native e2e leg against the production dylib the archive holds:
+      # PROD=1 names the file `bundle-native-d3d` packed, which is left as it
+      # is, and the leg clones it beside the macOS test binary. Main's run
+      # tested the `release` profile, so this is the one run of the file that
+      # ships. The flags, the log directory and the GPU-hang report are the
+      # e2e legs' (see there); a red leg fails the job here, before anything
+      # is drafted, and a GPU hang has rerun-gpu-hangs.yml re-run the job on a
+      # fresh machine as it does a leg.
+      - id: native-leg
+        name: test-e2e-native-d3d
+        run: |
+          set -o pipefail
+          make test-e2e-native-d3d PROD=1 JOBS=1 TIMEOUT=120 FAIL_FAST=0 LOG_DIR="$LOG_DIR" | tee "$RUNNER_TEMP/leg-output.txt"
+        env:
+          LOG_DIR: ${{ runner.temp }}
+      - name: Report the leg
+        if: always() && steps.native-leg.outcome != 'skipped'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: ./.github/actions/leg-report
         with:
-          name: mtld3d-native-d3d
-          path: windows/target/mtld3d-native-d3d.tar.xz
+          outcome: ${{ steps.native-leg.outcome }}
+          system-log: ${{ runner.temp }}/e2e-system
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.native-leg.outcome != 'skipped'
+        with:
+          name: e2e-logs-native-d3d
+          path: |
+            ${{ runner.temp }}/*.log
+            ${{ runner.temp }}/*.stderr
+            ${{ runner.temp }}/*.layer-log
+            ${{ runner.temp }}/*.process-log
           retention-days: 14
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.native-leg.outcome != 'skipped'
+        with:
+          name: e2e-system-native-d3d
+          path: ${{ runner.temp }}/e2e-system
+          retention-days: 14
+          if-no-files-found: warn
       # Re-running the job after a failed upload finds the draft it already
       # made and replaces the assets, rather than failing on a tag that has a
       # release.
@@ -539,10 +583,12 @@ jobs:
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" --clobber \
-              windows/target/mtld3d.tar.xz windows/target/mtld3d-debug.tar.xz
+              windows/target/mtld3d.tar.xz windows/target/mtld3d-debug.tar.xz \
+              windows/target/mtld3d-native-d3d.tar.xz windows/target/mtld3d-native-d3d-debug.tar.xz
           else
             gh release create "$TAG" --draft --title "$TAG" --notes "" \
-              windows/target/mtld3d.tar.xz windows/target/mtld3d-debug.tar.xz
+              windows/target/mtld3d.tar.xz windows/target/mtld3d-debug.tar.xz \
+              windows/target/mtld3d-native-d3d.tar.xz windows/target/mtld3d-native-d3d-debug.tar.xz
           fi
-          echo "Drafted $TAG with both archives. Write the notes, then publish:" >> "$GITHUB_STEP_SUMMARY"
+          echo "Drafted $TAG with the four archives. Write the notes, then publish:" >> "$GITHUB_STEP_SUMMARY"
           echo '`gh release edit '"$TAG"' --draft=false --latest`' >> "$GITHUB_STEP_SUMMARY"
