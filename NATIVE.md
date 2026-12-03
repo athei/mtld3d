@@ -20,6 +20,9 @@ mtld3d.conf      sample configuration, every option with its default
 LICENSE
 ```
 
+The debug symbols of the same build are in a second archive, described under
+[Debug symbols](#debug-symbols).
+
 ## Requirements
 
 - A Mac with Apple Silicon. `CreateDevice` returns `D3DERR_NOTAVAILABLE` when
@@ -36,13 +39,15 @@ needs an `LC_RPATH` entry for the directory that holds it, such as
 `Contents/Frameworks`. A host can also open it by path with `dlopen` and look
 up the two functions with `dlsym`.
 
-It exports these two functions and no others:
+It exports these two functions:
 
 ```c
 IDirect3D9 *Direct3DCreate9(UINT SDKVersion);
 HRESULT Direct3DCreate9Ex(UINT SDKVersion, IDirect3D9Ex **ppD3D);
 ```
 
+- Its only other exported symbols are the Objective-C runtime data of
+  `Mtld3dViewCursor`, the `NSCursor` subclass of the cursors it shows.
 - `SDKVersion` is not checked.
 - `Direct3DCreate9Ex` returns `D3DERR_INVALIDCALL` for a null `ppD3D`.
 
@@ -98,7 +103,8 @@ follows the view's size.
   sizable).
 - It goes on top of the view's subviews at that moment. A subview the host
   adds later draws over it.
-- It carries an `NSTrackingArea` for the Direct3D 9 cursor.
+- From the first `ShowCursor(TRUE)` after `SetCursorProperties` on, it
+  carries an `NSTrackingArea` for the Direct3D 9 cursor.
 
 The host:
 
@@ -163,6 +169,8 @@ gets a 1600x1200 back buffer.
   an explicit size too. Render states, bindings and resources stay. While
   render target 0 is the back buffer, the viewport and the scissor rectangle
   are set to the new size.
+- A `Reset` to an explicit size after the view changed size keeps that size
+  at the next `Present`.
 - A change of the window's backing scale resizes the back buffer the same
   way, at a `Present` after the library has seen the change.
 - A device that has made an additional swap chain keeps its back buffer size
@@ -224,16 +232,22 @@ x64 compiler lays them out:
 
 ## Configuration and logging
 
-The options come from three layers, each overriding the one before:
+The options come from four layers, each overriding the one before:
 
 1. The defaults.
-2. `mtld3d.conf` in the directory of the host executable, which is
+2. A built-in game profile, when one matches. A profile matches an
+   executable by its name and by its Windows version resource or the
+   `SteamAppId` environment variable, so in a native host only one can
+   match: `csgo`, for an executable named `csgo.exe` with `SteamAppId` set to
+   `4465480` or `730`.
+3. `mtld3d.conf` in the directory of the host executable, which is
    `Contents/MacOS` in an app bundle. A missing file means the defaults.
-3. `MTLD3D_CONFIG` in the environment: `key=value` entries separated by
+4. `MTLD3D_CONFIG` in the environment: `key=value` entries separated by
    semicolons, in the file's syntax, such as
    `MTLD3D_CONFIG="log.dir=/tmp/mylogs;shaderCache.enable=false"`.
 
-Both are read at every `Direct3DCreate9` and `Direct3DCreate9Ex`, and the
+The file and the variable are read at every `Direct3DCreate9` and
+`Direct3DCreate9Ex`, and the
 interface and the devices it creates keep what was read. The shipped
 `mtld3d.conf` documents every option with its default. Two that a host is
 likely to set:
@@ -265,7 +279,7 @@ Logging:
 | View resize | The back buffer follows the view's size at the next `Present`, without a `Reset` | `D3D_OK` |
 | `GetDC` | Refused, logged once | `D3DERR_INVALIDCALL` |
 | Shared textures | An extended device's `CreateTexture` that would open the handle in `*pSharedHandle` is refused, logged once | `D3DERR_NOTAVAILABLE` |
-| Cursor | `SetCursorProperties` and `ShowCursor` show an `NSCursor` while the pointer is over the device's view and the view's window is the key window; elsewhere the host's cursor shows. After the device's last `Release`, the arrow replaces its cursor if that was current | `D3D_OK` |
+| Cursor | From the first `ShowCursor(TRUE)` after `SetCursorProperties` on, the cursor is an `NSCursor`, a blank one while `ShowCursor(FALSE)` hides it, shown while the pointer is over the device's view and the view's window is the key window; elsewhere the host's cursor shows. After the device's last `Release`, the arrow replaces its cursor if that was current | `D3D_OK` from `SetCursorProperties` |
 | `SetCursorPosition` | Does not move the pointer, logged once | none, the method returns nothing |
 | Software cursor | `cursor.software` is ignored, which `CreateDevice` logs | none |
 | `Present` arguments | `pSourceRect`, `pDestRect`, `hDestWindowOverride` and `pDirtyRegion` are ignored, each logged once; the whole back buffer fills the device's view | `D3D_OK` |
@@ -276,22 +290,26 @@ Logging:
 
 ## Debug symbols
 
-The symbols ship in a second archive, `mtld3d-native-d3d-debug.tar.xz`:
+The symbols ship beside this archive, in `mtld3d-native-d3d-debug.tar.xz` of
+the same release:
 
-- `libd3d9.dylib.dSYM`, the debug information of exactly this
-  `libd3d9.dylib`.
-- `BUILD`, the release identity, such as `v0.15.5`.
+```
+libd3d9.dylib.dSYM    the debug information of this archive's libd3d9.dylib
+BUILD                 the build identity, the tag of the release
+```
 
 The log names the build near its start:
 
 ```
-d3d9 <release> <uuid> linked into the host as aarch64
 mtld3d.so <release> <uuid> initialized as aarch64
+d3d9 <release> <uuid> linked into the host as aarch64
 ```
 
 `<release>` matches `BUILD`. `<uuid>` is the library's Mach-O UUID, the same in
-both lines, which `dwarfdump --uuid` prints for the library and for the
-`.dSYM` that symbolicates it.
+both lines. A `.dSYM` symbolicates the library whose UUID it carries and no
+other: `dwarfdump --uuid` prints the UUID of each, so
+`dwarfdump --uuid libd3d9.dylib libd3d9.dylib.dSYM` shows whether they belong
+together.
 
 ## License and problems
 

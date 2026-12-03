@@ -74,6 +74,8 @@ pub struct Guid {
     pub data4: [u8; 8],
 }
 
+const _: () = assert!(core::mem::size_of::<Guid>() == 16);
+
 /// `IID_IUnknown` — `{00000000-0000-0000-C000-000000000046}`.
 pub const IID_IUNKNOWN: Guid = Guid {
     data1: 0x0000_0000,
@@ -387,3 +389,6 @@ pub struct D3DADAPTER_IDENTIFIER9 {
     pub device_identifier: [u8; 16],
     pub whql_level: u32,
 }
+
+const _: () = assert!(core::mem::size_of::<D3DADAPTER_IDENTIFIER9>() == 1100);
+const _: () = assert!(core::mem::offset_of!(D3DADAPTER_IDENTIFIER9, driver_version) == 1056);
