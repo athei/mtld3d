@@ -338,19 +338,44 @@ fn command_size_boundary_includes_path_flags_separators_and_nul() {
     assert_eq!(fitting_prefix(exe, &names, u32::MAX, false).unwrap(), 1);
     assert_eq!(fitting_prefix(short, &names, u32::MAX, false).unwrap(), 2);
     assert_eq!(
-        test_arguments(Some(&[]), 7, false),
+        test_arguments(Some(&[]), 7, false, &[]),
         ["--test-threads=7", "--nocapture", "--exact"]
+    );
+}
+
+#[test]
+fn a_whole_binary_run_skips_each_excluded_test_by_its_exact_name() {
+    let excluded = ["panic_report::a".to_owned(), "b".to_owned()];
+    assert_eq!(
+        test_arguments(None, 4, false, &excluded),
+        [
+            "--test-threads=4",
+            "--nocapture",
+            "--exact",
+            "--skip",
+            "panic_report::a",
+            "--skip",
+            "b"
+        ]
+    );
+    assert_eq!(
+        test_arguments(Some(&["c".to_owned()]), 1, false, &excluded),
+        ["--test-threads=1", "--nocapture", "--exact", "c"]
+    );
+    assert_eq!(
+        test_arguments(None, 1, false, &[]),
+        ["--test-threads=1", "--nocapture"]
     );
 }
 
 #[test]
 fn an_ignored_run_asks_libtest_for_the_ignored_tests_and_sizes_the_flag() {
     assert_eq!(
-        test_arguments(None, 1, true),
+        test_arguments(None, 1, true, &[]),
         ["--test-threads=1", "--nocapture", "--ignored"]
     );
     assert_eq!(
-        test_arguments(Some(&["a".to_owned()]), 1, true),
+        test_arguments(Some(&["a".to_owned()]), 1, true, &[]),
         [
             "--test-threads=1",
             "--nocapture",

@@ -27,6 +27,7 @@ fn defaults_fill_in_behind_the_mandatory_pair() {
     assert_eq!(config.skip, [] as [String; 0]);
     assert!(config.log_dir.is_none());
     assert!(!config.ignored);
+    assert!(config.known_failures.is_none());
     assert_eq!(config.exes.len(), 2);
 }
 
@@ -47,10 +48,13 @@ fn every_flag_is_read() {
         "--log-dir",
         "/l",
         "--ignored",
+        "--known-failures",
+        "/k.txt",
         "--",
         "/a.exe",
     ]))
     .unwrap();
+    assert_eq!(config.known_failures.as_deref(), Some(Path::new("/k.txt")));
     assert_eq!(config.jobs, 4);
     assert_eq!(config.timeout, Duration::from_mins(4));
     assert!(!config.fail_fast);
@@ -69,6 +73,7 @@ fn missing_and_malformed_inputs_name_themselves() {
     assert!(err(&["--wine", "/w", "--timeout", "x", "--", "/a"]).contains("--timeout"));
     assert!(err(&["--wine", "/w", "--log-dir"]).contains("--log-dir"));
     assert!(err(&["--wine", "/w", "--skip"]).contains("--skip"));
+    assert!(err(&["--native", "--known-failures"]).contains("--known-failures"));
     assert!(err(&["--wine", "/w", "--bogus", "--", "/a"]).contains("--bogus"));
     assert!(err(&["--wine", "/w", "--native", "--", "/a"]).contains("exclude each other"));
     assert!(err(&["--", "/a"]).contains("--native"));

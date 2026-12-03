@@ -8,6 +8,8 @@ pub struct Tally {
     pub passed: u32,
     pub failed: u32,
     pub ignored: u32,
+    /// Known failures that failed as expected (see `known`).
+    pub known: u32,
     pub not_run: u32,
     pub processes: u32,
     /// `(id, report)` of every failed test, for the list at the end.
@@ -27,11 +29,29 @@ impl Report for BinaryReport<'_> {
     }
 
     fn note(&mut self, note: &str) {
-        let mut lines = note.lines();
-        println!("NOTE {}: {}", self.binary, lines.next().unwrap_or_default());
-        for line in lines {
-            println!("     {line}");
+        print_note(self.binary, note);
+    }
+}
+
+/// The tally of a binary's known failures, each run apart and expected to fail.
+pub struct KnownReport<'a> {
+    pub binary: &'a str,
+    pub known: &'a crate::known::KnownFailures,
+    pub tally: &'a mut Tally,
+}
+
+impl Report for KnownReport<'_> {
+    fn result(&mut self, result: TestResult) {
+        let id = crate::select::test_id(self.binary, &result.name);
+        match self.known.issue_of(&id) {
+            Some(issue) => self.tally.record_known(&id, issue, result.verdict),
+            // Only listed tests run in this round, so every id has its entry.
+            None => self.tally.record(&id, result),
         }
+    }
+
+    fn note(&mut self, note: &str) {
+        print_note(self.binary, note);
     }
 }
 
@@ -51,13 +71,38 @@ impl Tally {
                 self.not_run += 1;
                 println!("SKIP {id} (not run after a failure)");
             }
+            Verdict::Failed(report) => self.fail(id, report),
+        }
+    }
+
+    /// Count the verdict of `id`, a known failure of `issue`, and print its line.
+    ///
+    /// A failure is what the entry says will happen, so it counts as known
+    /// and leaves the run green. A pass means the entry no longer holds, and
+    /// fails the run until the line is removed.
+    pub fn record_known(&mut self, id: &str, issue: u32, verdict: Verdict) {
+        match verdict {
             Verdict::Failed(report) => {
-                self.failed += 1;
-                println!("FAIL {id}");
+                self.known += 1;
+                println!("XFAIL {id} (known failure #{issue})");
                 for line in report.lines() {
                     println!("     {line}");
                 }
-                self.failures.push((id.to_owned(), report));
+            }
+            Verdict::Passed => self.fail(
+                id,
+                format!(
+                    "a known failure of #{issue} passed: if #{issue} is fixed, remove its line \
+                     from the known failures"
+                ),
+            ),
+            Verdict::Ignored => {
+                self.ignored += 1;
+                println!("SKIP {id} (ignored; known failure #{issue})");
+            }
+            Verdict::NotRun => {
+                self.not_run += 1;
+                println!("SKIP {id} (not run after a failure; known failure #{issue})");
             }
         }
     }
@@ -65,7 +110,7 @@ impl Tally {
     /// Every test counted, whatever became of it.
     #[must_use]
     pub const fn total(&self) -> u32 {
-        self.passed + self.failed + self.ignored + self.not_run
+        self.passed + self.failed + self.ignored + self.known + self.not_run
     }
 
     /// Whether the run is red: a failure, or tests left unrun by one.
@@ -74,18 +119,26 @@ impl Tally {
         self.failed > 0 || self.not_run > 0
     }
 
-    /// The summary lines, and the failed ids again where they are easy to find.
-    pub fn print_summary(&self) {
-        println!();
-        println!(
-            "Summary: {} tests: {} passed, {} failed, {} ignored, {} not run; {} processes",
+    /// The summary line.
+    #[must_use]
+    pub fn summary_line(&self) -> String {
+        format!(
+            "Summary: {} tests: {} passed, {} failed, {} ignored, {} known failures, {} not run; \
+             {} processes",
             self.total(),
             self.passed,
             self.failed,
             self.ignored,
+            self.known,
             self.not_run,
             self.processes
-        );
+        )
+    }
+
+    /// The summary lines, and the failed ids again where they are easy to find.
+    pub fn print_summary(&self) {
+        println!();
+        println!("{}", self.summary_line());
         if !self.failures.is_empty() {
             println!("FAILED:");
             for (id, _) in &self.failures {
@@ -93,4 +146,26 @@ impl Tally {
             }
         }
     }
+
+    /// Count `id` failed with `report`, and print its lines.
+    fn fail(&mut self, id: &str, report: String) {
+        self.failed += 1;
+        println!("FAIL {id}");
+        for line in report.lines() {
+            println!("     {line}");
+        }
+        self.failures.push((id.to_owned(), report));
+    }
 }
+
+/// Print `note` about a process of `binary`, its first line after the binary's name.
+fn print_note(binary: &str, note: &str) {
+    let mut lines = note.lines();
+    println!("NOTE {binary}: {}", lines.next().unwrap_or_default());
+    for line in lines {
+        println!("     {line}");
+    }
+}
+
+#[cfg(test)]
+mod tests;

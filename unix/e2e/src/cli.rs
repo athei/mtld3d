@@ -23,6 +23,8 @@ pub struct Config {
     pub log_dir: Option<PathBuf>,
     /// `--ignored`: run only the tests marked `#[ignore]`, which every other run skips.
     pub ignored: bool,
+    /// `--known-failures`: the file of tests that fail for a bug with an issue (see `known`).
+    pub known_failures: Option<PathBuf>,
     /// The test binaries, after `--`.
     pub exes: Vec<PathBuf>,
 }
@@ -33,7 +35,8 @@ pub struct Config {
 /// `--no-fail-fast`, `--filter <patterns>` (whitespace-separated),
 /// `--skip <patterns>` (whitespace-separated, applied after `--filter`, so a
 /// test that contains one is left out whatever the filter chose),
-/// `--log-dir <path>`, `--ignored`, then `--` and the test binaries.
+/// `--log-dir <path>`, `--ignored`, `--known-failures <path>`, then `--`
+/// and the test binaries.
 /// Exactly one of `--wine` (PE binaries, started by that loader) and
 /// `--native` (macOS binaries, started directly) and at least one binary
 /// are mandatory; `--jobs` defaults to 1,
@@ -56,6 +59,7 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Config, Stri
     let mut skip = Vec::new();
     let mut log_dir: Option<PathBuf> = None;
     let mut ignored = false;
+    let mut known_failures: Option<PathBuf> = None;
     let mut exes = Vec::new();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -107,6 +111,12 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Config, Stri
                     .ok_or_else(|| "--log-dir needs a path".to_owned())?;
                 log_dir = Some(PathBuf::from(value));
             }
+            "--known-failures" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| "--known-failures needs a path".to_owned())?;
+                known_failures = Some(PathBuf::from(value));
+            }
             "--" => {
                 exes.extend(args.by_ref().map(PathBuf::from));
             }
@@ -138,6 +148,7 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Config, Stri
         skip,
         log_dir,
         ignored,
+        known_failures,
         exes,
     })
 }

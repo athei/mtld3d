@@ -11,7 +11,9 @@
 //!
 //! Exit code 0 when every selected test passed, 1 when any failed or was
 //! left unrun by a failure, 2 when the runner itself could not do its job,
-//! and 3 when a GPU hang stopped the leg without a verdict.
+//! and 3 when a GPU hang stopped the leg without a verdict. A known failure
+//! (`--known-failures`, see `known`) that fails as expected leaves the code
+//! alone; one that passes is a failure.
 //!
 //! Two subcommands, named as the first argument, compare two builds of the
 //! layer on the suite's benchmarks instead (see `bench`): `bench-ab` runs
@@ -23,17 +25,20 @@ mod attribute;
 mod bench;
 mod binary;
 mod cli;
+mod known;
 mod libtest;
 mod report;
 mod run;
 mod select;
 
-use std::process::ExitCode;
+use std::{collections::BTreeSet, path::Path, process::ExitCode};
 
 use crate::{
     attribute::{BinaryOutcome, Launcher as _},
     binary::{BinaryLauncher, binary_name},
-    report::{BinaryReport, Tally},
+    cli::Config,
+    known::KnownFailures,
+    report::{BinaryReport, KnownReport, Tally},
     select::{selected, skipped, test_id},
 };
 
@@ -59,6 +64,25 @@ fn real_main() -> Result<ExitCode, String> {
         _ => {}
     }
     let config = cli::parse_args(args)?;
+    let known = config
+        .known_failures
+        .as_deref()
+        .map(KnownFailures::load)
+        .transpose()?;
+    if let Some(known) = &known {
+        let mut listed = BTreeSet::new();
+        for exe in &config.exes {
+            let name = binary_name(exe);
+            listed.extend(
+                new_launcher(&config, exe)?
+                    .list()?
+                    .into_iter()
+                    .map(|test| test_id(&name, &test)),
+            );
+        }
+        known.check_listed(&listed)?;
+    }
+    let chosen = |id: &str| selected(id, &config.filter) && !skipped(id, &config.skip);
     let mut tally = Tally::default();
     let mut stopped_at: Option<String> = None;
     let mut gpu_hang_at: Option<String> = None;
@@ -72,44 +96,70 @@ fn real_main() -> Result<ExitCode, String> {
             println!("SKIP {name}:: (not run after a failure)");
             continue;
         }
-        let mut launcher = BinaryLauncher::new(
-            config.loader.clone(),
-            exe,
-            config.log_dir.as_deref(),
-            config.timeout,
-            Box::new(|_| {}),
-        )?
-        .ignored_only(config.ignored);
+        let known_names = known
+            .as_ref()
+            .map_or_else(Vec::new, |known| known.names_in(&name));
+        let mut launcher = new_launcher(&config, exe)?
+            .ignored_only(config.ignored)
+            .excluding(known_names.clone());
         let selection = if config.filter.is_empty() && config.skip.is_empty() {
             None
         } else {
             let names: Vec<String> = launcher
                 .list()?
                 .into_iter()
-                .filter(|test| {
-                    let id = test_id(&name, test);
-                    selected(&id, &config.filter) && !skipped(&id, &config.skip)
-                })
+                .filter(|test| chosen(&test_id(&name, test)))
                 .collect();
-            if names.is_empty() {
-                continue;
-            }
             Some(names)
         };
+        if selection.as_ref().is_none_or(|names| !names.is_empty()) {
+            let run = attribute::run_binary(
+                &mut launcher,
+                selection,
+                config.jobs,
+                config.fail_fast,
+                &mut BinaryReport {
+                    binary: &name,
+                    tally: &mut tally,
+                },
+            )?;
+            tally.processes += run.processes;
+            if run.outcome == BinaryOutcome::GpuHang {
+                gpu_hang_at = Some(name);
+                continue;
+            }
+            if run.failed && config.fail_fast {
+                stopped_at = Some(name);
+                continue;
+            }
+        }
+        // The known failures run last and apart, each expected to fail.
+        let expected: Vec<String> = known_names
+            .into_iter()
+            .filter(|test| chosen(&test_id(&name, test)))
+            .collect();
+        let Some(known) = known
+            .as_ref()
+            .filter(|_| !expected.is_empty() && !config.ignored)
+        else {
+            continue;
+        };
+        let failed_before = tally.failed;
         let run = attribute::run_binary(
-            &mut launcher,
-            selection,
-            config.jobs,
-            config.fail_fast,
-            &mut BinaryReport {
+            &mut new_launcher(&config, exe)?,
+            Some(expected),
+            1,
+            false,
+            &mut KnownReport {
                 binary: &name,
+                known,
                 tally: &mut tally,
             },
         )?;
         tally.processes += run.processes;
         if run.outcome == BinaryOutcome::GpuHang {
             gpu_hang_at = Some(name);
-        } else if run.failed && config.fail_fast {
+        } else if tally.failed > failed_before && config.fail_fast {
             stopped_at = Some(name);
         }
     }
@@ -133,4 +183,19 @@ fn real_main() -> Result<ExitCode, String> {
     } else {
         ExitCode::SUCCESS
     })
+}
+
+/// A launcher of `exe` with the run's loader, log directory and watchdog.
+///
+/// # Errors
+///
+/// Returns a message if the executable path cannot be made absolute.
+fn new_launcher(config: &Config, exe: &Path) -> Result<BinaryLauncher, String> {
+    BinaryLauncher::new(
+        config.loader.clone(),
+        exe,
+        config.log_dir.as_deref(),
+        config.timeout,
+        Box::new(|_| {}),
+    )
 }
