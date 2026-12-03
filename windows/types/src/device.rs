@@ -925,6 +925,15 @@ pub struct D3DPRESENT_PARAMETERS {
     pub presentation_interval: u32,
 }
 
+#[cfg(target_pointer_width = "32")]
+const _: () = assert!(core::mem::size_of::<D3DPRESENT_PARAMETERS>() == 56);
+#[cfg(target_pointer_width = "32")]
+const _: () = assert!(core::mem::offset_of!(D3DPRESENT_PARAMETERS, device_window) == 28);
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(core::mem::size_of::<D3DPRESENT_PARAMETERS>() == 64);
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(core::mem::offset_of!(D3DPRESENT_PARAMETERS, device_window) == 32);
+
 // ── IDirect3DDevice9 vtable ──
 
 #[repr(C)]
@@ -1319,6 +1328,15 @@ pub struct D3DLOCKED_RECT {
     pub pitch: i32,
     pub bits: *mut c_void,
 }
+
+#[cfg(target_pointer_width = "32")]
+const _: () = assert!(core::mem::size_of::<D3DLOCKED_RECT>() == 8);
+#[cfg(target_pointer_width = "32")]
+const _: () = assert!(core::mem::offset_of!(D3DLOCKED_RECT, bits) == 4);
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(core::mem::size_of::<D3DLOCKED_RECT>() == 16);
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(core::mem::offset_of!(D3DLOCKED_RECT, bits) == 8);
 
 // ── D3DLOCKED_BOX (volume / 3D texture lock) ──
 

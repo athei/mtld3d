@@ -53,7 +53,10 @@ whose arm64 Wine macos-26 runs, and llvm-mingw) are in the
 rustfmt is pinned in the Makefile (`RUST_NIGHTLY`) for local runs and CI
 alike, and the macOS deployment target, 26.0, is in
 [`unix/.cargo/config.toml`](../unix/.cargo/config.toml).
-Users need macOS 26.4 or later, the arm64 Wine's own floor.
+Users need macOS 26.4 or later, the arm64 Wine's own floor. The native
+`libd3d9.dylib` takes the same 26.0 from
+[`windows/.cargo/config.toml`](../windows/.cargo/config.toml) and runs
+without Wine, so 26.0 is its floor.
 
 ## Setup
 
@@ -192,9 +195,8 @@ CARGO_TARGET_DIR=target/native cargo test --no-run -p mtld3d-tests --test e2e
 executable; copy it and `libd3d9.dylib` into one directory and run it there.
 The leg's known failures, and the rule for them, are in
 `windows/tests/known-failures/native-d3d.txt`. `docs/STATUS.md` lists what the
-build does not cover. `make bundle-native-d3d` packs the production dylib, its
-`.dSYM`, `LICENSE` and `mtld3d.conf` into
-`windows/target/mtld3d-native-d3d.tar.xz`.
+build does not cover. `make bundle-native-d3d` packs the native build's two
+release archives, described under [Release bundle](#release-bundle).
 
 The test legs run with Apple's Metal validation layer on and the Metal HUD
 off; the Makefile says why beside `MTL_HUD_ENABLED`. Setting
@@ -345,7 +347,24 @@ the i686 pair in `wine/i386-windows`, the ARM64X pair in
 `wine/aarch64-windows`, the arm64 `mtld3d.so` in `wine/aarch64-unix`, the
 unmarked `d3d9.dll` of both PE builds under `native/`, and the 32-bit and
 hybrid prefix markers; [`INSTALL.md`](../INSTALL.md) says which goes where.
-CI's release job builds the bundle on macos-26 with the arm64 Wine.
+
+`make bundle-native-d3d` builds the production `libd3d9.dylib` and packs the
+native build's pair into `windows/target/`:
+
+- `mtld3d-native-d3d.tar.xz`: `libd3d9.dylib`, [`NATIVE.md`](../NATIVE.md)
+  as `README.md`, `mtld3d.conf` and `LICENSE`.
+- `mtld3d-native-d3d-debug.tar.xz`: `libd3d9.dylib.dSYM`, which `dsymutil`
+  writes from the dylib in the first archive, and a `BUILD` file naming the
+  build, as `mtld3d-debug.tar.xz` carries one.
+
+It runs the production assert gate and the build-identity check `make bundle`
+runs. `make test-e2e-native-d3d PROD=1` afterwards runs the end-to-end suite
+against the same production dylib, cloned beside the test binary.
+
+CI's release job, on macos-26, builds the native pair and runs that native
+leg first, then builds the Wine bundle against the arm64 Wine, and drafts the
+release with the four archives only when the leg is green.
+
 `make version-check TAG=vX.Y.Z` checks that a tag agrees with the version
 both workspaces carry. The release procedure is in
 [`CONTRIBUTING.md`](../CONTRIBUTING.md#cutting-a-release).

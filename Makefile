@@ -2287,8 +2287,8 @@ NATIVE_D3D_ENV := env -u MTLD3D_PERF MTLD3D_NATIVE_D3D=1 CARGO_TARGET_DIR=target
 # Relative for the production assert gate, whose loop splits a path with spaces.
 NATIVE_D3D_DYLIB_REL = windows/target/native/$(UNIX_NATIVE_TARGET)/$(PROFILE)/libd3d9.dylib
 NATIVE_D3D_DYLIB = $(CURDIR)/$(NATIVE_D3D_DYLIB_REL)
-# Writes the `.dSYM` beside a staged dylib; a variable so the Makefile's own
-# tests can stage a file that is no Mach-O image.
+# Writes the `.dSYM` of a staged or bundled dylib; a variable so the
+# Makefile's own tests can stage a file that is no Mach-O image.
 DSYMUTIL := dsymutil
 
 clippy-native-d3d:
@@ -2304,25 +2304,34 @@ native-d3d:
 	cd windows && $(NATIVE_D3D_ENV) cargo +$(RUST_STABLE) rustc --profile $(PROFILE) -p d3d9 --target $(UNIX_NATIVE_TARGET) \
 		-- -C link-arg=-Wl,-install_name,@rpath/libd3d9.dylib
 
-# The native build's archive, apart from `bundle`: the production
-# `libd3d9.dylib` and its `.dSYM`, with `LICENSE` and `mtld3d.conf` beside
-# them, under PROD=1 by default and with the checks `bundle` runs, the
-# production assert gate and the build-identity stamp. `dsymutil` runs on the
-# file under its final name, as `unix-arm64` does. The release job keeps the
-# archive as a workflow artifact; it is not a release asset yet.
+# The native build's two release archives, apart from `bundle` and mirroring
+# its pair. `mtld3d-native-d3d.tar.xz` holds the production `libd3d9.dylib`,
+# `NATIVE.md` as its `README.md`, `mtld3d.conf` and `LICENSE`;
+# `mtld3d-native-d3d-debug.tar.xz` holds the dylib's `.dSYM` and a `BUILD`
+# file naming the build, as `bundle`'s debug archive does. PROD=1 by default,
+# with the checks `bundle` runs, the production assert gate and the
+# build-identity stamp. `dsymutil` reads the file under its final name, as
+# `unix-arm64` does, and writes the `.dSYM` into the debug archive's
+# directory. `make test-e2e-native-d3d PROD=1` runs the suite against the
+# same file, which the release job does before it drafts the release.
 NATIVE_D3D_BUNDLE_OUT   := $(CURDIR)/windows/target/mtld3d-native-d3d.tar.xz
 NATIVE_D3D_BUNDLE_STAGE := $(CURDIR)/windows/target/bundle-native-d3d
+NATIVE_D3D_DEBUG_OUT    := $(CURDIR)/windows/target/mtld3d-native-d3d-debug.tar.xz
+NATIVE_D3D_DEBUG_STAGE  := $(CURDIR)/windows/target/bundle-native-d3d-debug
 
 bundle-native-d3d: native-d3d
 	$(call PRODUCTION_ASSERT_CHECK,$(NATIVE_D3D_DYLIB_REL))
-	rm -rf '$(NATIVE_D3D_BUNDLE_STAGE)' '$(NATIVE_D3D_BUNDLE_OUT)'
-	mkdir -p '$(NATIVE_D3D_BUNDLE_STAGE)'
+	rm -rf '$(NATIVE_D3D_BUNDLE_STAGE)' '$(NATIVE_D3D_BUNDLE_OUT)' '$(NATIVE_D3D_DEBUG_STAGE)' '$(NATIVE_D3D_DEBUG_OUT)'
+	mkdir -p '$(NATIVE_D3D_BUNDLE_STAGE)' '$(NATIVE_D3D_DEBUG_STAGE)'
 	cp -c '$(NATIVE_D3D_DYLIB)' '$(NATIVE_D3D_BUNDLE_STAGE)/libd3d9.dylib'
-	dsymutil '$(NATIVE_D3D_BUNDLE_STAGE)/libd3d9.dylib'
-	cp -c '$(CURDIR)/mtld3d.conf' '$(CURDIR)/LICENSE' '$(NATIVE_D3D_BUNDLE_STAGE)/'
 	test -n "$(BUILD_ID)" || { echo "bundle-native-d3d: this build has no identity to check the binary against" >&2; exit 1; }
 	LC_ALL=C grep -a -q -F "$(BUILD_ID)" '$(NATIVE_D3D_BUNDLE_STAGE)/libd3d9.dylib' || { echo "bundle-native-d3d: libd3d9.dylib is not stamped $(BUILD_ID); it was built at another commit, rebuild it" >&2; exit 1; }
-	tar -cJf '$(NATIVE_D3D_BUNDLE_OUT)' -C '$(NATIVE_D3D_BUNDLE_STAGE)' libd3d9.dylib libd3d9.dylib.dSYM mtld3d.conf LICENSE
+	cp -c '$(CURDIR)/NATIVE.md' '$(NATIVE_D3D_BUNDLE_STAGE)/README.md'
+	cp -c '$(CURDIR)/mtld3d.conf' '$(CURDIR)/LICENSE' '$(NATIVE_D3D_BUNDLE_STAGE)/'
+	tar -cJf '$(NATIVE_D3D_BUNDLE_OUT)' -C '$(NATIVE_D3D_BUNDLE_STAGE)' libd3d9.dylib README.md mtld3d.conf LICENSE
+	$(DSYMUTIL) -o '$(NATIVE_D3D_DEBUG_STAGE)/libd3d9.dylib.dSYM' '$(NATIVE_D3D_BUNDLE_STAGE)/libd3d9.dylib'
+	echo $(BUILD_ID) > '$(NATIVE_D3D_DEBUG_STAGE)/BUILD'
+	tar -cJf '$(NATIVE_D3D_DEBUG_OUT)' -C '$(NATIVE_D3D_DEBUG_STAGE)' libd3d9.dylib.dSYM BUILD
 
 # The conventions clippy can't express: doc-comment shape, the Clone/Copy derive
 # inventory, and the handful of patterns that are banned or confined to a known

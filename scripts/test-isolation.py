@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 
@@ -404,6 +405,83 @@ class LegTests(FakeWineTestCase):
                 for line in runs:
                     self.assertIn(variant, line)
                     self.assertNotIn("--variant intel", line)
+
+    def test_the_release_leg_tests_the_dylib_the_native_bundle_packs(self):
+        # The release job runs `make bundle-native-d3d`, then
+        # `make test-e2e-native-d3d PROD=1`: both build the production dylib,
+        # and the leg clones the very file the archive packs beside the test
+        # binary, rather than building another.
+        bundle = self.dry_run(self.arm64, "bundle-native-d3d")
+        test = self.dry_run(self.arm64, "PROD=1", "test-e2e-native-d3d")
+        packed = re.findall(r"cp -c '(\S+/libd3d9\.dylib)' '\S+/bundle-native-d3d/libd3d9\.dylib'",
+                            bundle)
+        cloned = re.findall(r"cp -c '(\S+/libd3d9\.dylib)' '\S+/e2e-leg/libd3d9\.dylib'", test)
+        self.assertEqual(len(packed), 1, bundle)
+        self.assertTrue(packed[0].endswith("/production/libd3d9.dylib"), packed)
+        self.assertEqual(cloned, packed, test)
+        for output in (bundle, test):
+            self.assertIn("rustc --profile production -p d3d9 ", output)
+        self.assertIn(" --native --known-failures ", test)
+        # The archives: the library with NATIVE.md as its README.md, and the
+        # symbols, which `dsymutil` writes from the file in the first one.
+        self.assertIn(f"cp -c '{MAKEFILE.parent}/NATIVE.md' ", bundle)
+        archives = re.findall(r"tar -cJf '\S+/(mtld3d-native-d3d[\w-]*\.tar\.xz)' -C '\S+' (.+)", bundle)
+        self.assertEqual(archives, [
+            ("mtld3d-native-d3d.tar.xz", "libd3d9.dylib README.md mtld3d.conf LICENSE"),
+            ("mtld3d-native-d3d-debug.tar.xz", "libd3d9.dylib.dSYM BUILD"),
+        ], bundle)
+        self.assertRegex(bundle, r"dsymutil -o '\S+/bundle-native-d3d-debug/libd3d9\.dylib\.dSYM' "
+                         r"'\S+/bundle-native-d3d/libd3d9\.dylib'")
+        # The production assert gate checks the dylib before anything is packed.
+        gate = bundle.find("production-assert-gate: ")
+        self.assertNotEqual(gate, -1, bundle)
+        self.assertLess(gate, bundle.index("tar -cJf "), bundle)
+
+    def test_the_native_bundle_packs_the_library_and_its_symbols_apart(self):
+        # A real run on a fake dylib, with the build and `dsymutil` faked and
+        # the release profile, whose production assert gate is skipped.
+        tools = self.root / "tools"
+        tools.mkdir()
+        cargo = tools / "cargo"
+        cargo.write_text("#!/bin/sh\nexit 0\n")
+        dsymutil = tools / "dsymutil"
+        dsymutil.write_text('#!/bin/sh\n[ "$1" = -o ] || exit 1\n'
+                            'mkdir -p "$2/Contents/Resources/DWARF"\n'
+                            'cp "$3" "$2/Contents/Resources/DWARF/libd3d9.dylib"\n')
+        for tool in (cargo, dsymutil):
+            tool.chmod(0o755)
+        self.environment["PATH"] = f"{tools}{os.pathsep}{self.environment['PATH']}"
+        dylib = self.root / "libd3d9.dylib"
+        out = self.root / "out"
+        main, debug = out / "main.tar.xz", out / "debug.tar.xz"
+        arguments = ("PROD=0", f"NATIVE_D3D_DYLIB={dylib}", f"DSYMUTIL={dsymutil}",
+                     f"NATIVE_D3D_BUNDLE_OUT={main}", f"NATIVE_D3D_BUNDLE_STAGE={out}/main",
+                     f"NATIVE_D3D_DEBUG_OUT={debug}", f"NATIVE_D3D_DEBUG_STAGE={out}/debug")
+        # A dylib built at another commit writes neither archive, and the
+        # archives of an earlier run are gone, so no stale pair is left to ship.
+        out.mkdir()
+        for old in (main, debug):
+            old.write_text("an archive of an earlier run")
+        dylib.write_text("a dylib stamped with another build")
+        output = self.run_make(*arguments, "bundle-native-d3d", succeeds=False)
+        self.assertEqual(len(self.printed(output, "bundle-native-d3d: libd3d9.dylib is not stamped "
+                                          "isolation-test")), 1, output)
+        self.assertFalse(main.exists() or debug.exists())
+        dylib.write_text("a dylib stamped isolation-test")
+        self.run_make(*arguments, "bundle-native-d3d")
+        with tarfile.open(main) as archive:
+            self.assertEqual(archive.getnames(), ["libd3d9.dylib", "README.md", "mtld3d.conf", "LICENSE"])
+            readme = archive.extractfile("README.md").read()
+            library = archive.extractfile("libd3d9.dylib").read()
+        self.assertEqual(readme, (MAKEFILE.parent / "NATIVE.md").read_bytes())
+        self.assertEqual(library, dylib.read_bytes())
+        with tarfile.open(debug) as archive:
+            names = archive.getnames()
+            self.assertEqual(sorted({name.split("/")[0] for name in names}),
+                             ["BUILD", "libd3d9.dylib.dSYM"], names)
+            self.assertEqual(archive.extractfile("BUILD").read(), b"isolation-test\n")
+            symbols = archive.extractfile("libd3d9.dylib.dSYM/Contents/Resources/DWARF/libd3d9.dylib")
+            self.assertEqual(symbols.read(), library)
 
     def test_every_leg_runs_the_tests_wine_tests_names(self):
         # The arm64 Wine's own tests by default, else the directory WINE_TESTS names.
