@@ -2301,7 +2301,10 @@ impl DeviceInner {
                 }
             }
         }
-        Ok(PageBox::new_uninit(logical_len))
+        Ok(PageBox::new_uninit_in(
+            crate::platform::lock_pages(),
+            logical_len,
+        ))
     }
 
     /// Swap in a fresh frame and send the full op list to the encoder.
@@ -3909,7 +3912,9 @@ impl Direct3DDevice9 {
             departed_textures: DepartedTextures::default(),
             retired_while_failed: Vec::new(),
             upload_redirty: Arc::new(RedirtyQueue::new()),
-            upload_snapshots: mtld3d_core::upload_snapshot::UploadSnapshots::default(),
+            upload_snapshots: mtld3d_core::upload_snapshot::UploadSnapshots::new(
+                crate::platform::lock_pages(),
+            ),
             snapshot_dirty: SnapshotDirty::all(),
             snapshot_cache: ApiSnapshotCache::EMPTY,
             frame_dump: frame_dump::FrameDump::IDLE,
@@ -5403,7 +5408,7 @@ extern "system" fn device_create_additional_swap_chain(
         None
     } else {
         let bytes = lockable_staging_bytes(pp.back_buffer_width, pp.back_buffer_height, format);
-        let Some(staging) = PageBox::try_new_zeroed(bytes) else {
+        let Some(staging) = PageBox::try_new_zeroed_in(crate::platform::lock_pages(), bytes) else {
             return refuse_unallocatable_staging("CreateAdditionalSwapChain", swap_chain);
         };
         Some(staging)
@@ -7581,7 +7586,10 @@ fn create_depth_texture_path(info: &DepthTextureCreateInfo, shape: &DepthTexture
             .iter()
             .zip(&mip_heights)
             .map(|(&pitch, &rows)| {
-                PageBox::try_new_zeroed((pitch as usize).saturating_mul(rows as usize))
+                PageBox::try_new_zeroed_in(
+                    crate::platform::lock_pages(),
+                    (pitch as usize).saturating_mul(rows as usize),
+                )
             })
             .collect();
         let Some(staging) = staging else {
@@ -8475,7 +8483,7 @@ fn create_null_render_target(
     let staging = if lockable {
         let pitch = linear_row_pitch(width, mtld3d_core::format::NULL_LOCK_BYTES_PER_PIXEL);
         let bytes = (pitch as usize).saturating_mul(height as usize);
-        let Some(staging) = PageBox::try_new_zeroed(bytes) else {
+        let Some(staging) = PageBox::try_new_zeroed_in(crate::platform::lock_pages(), bytes) else {
             return refuse_unallocatable_staging("CreateRenderTarget", surface);
         };
         Some(staging)
@@ -8604,7 +8612,9 @@ extern "system" fn device_create_render_target(
     let staging = if staging_bytes == 0 {
         None
     } else {
-        let Some(staging) = PageBox::try_new_zeroed(staging_bytes) else {
+        let Some(staging) =
+            PageBox::try_new_zeroed_in(crate::platform::lock_pages(), staging_bytes)
+        else {
             return refuse_unallocatable_staging("CreateRenderTarget", surface);
         };
         Some(staging)
@@ -11139,7 +11149,7 @@ extern "system" fn device_create_offscreen_plain_surface(
         (linear_row_pitch(width, bpp) as usize).saturating_mul(height as usize)
     };
     // The surface's bytes are the one allocation of the create that may fail.
-    let Some(mut backing) = PageBox::try_new_uninit(bytes) else {
+    let Some(mut backing) = PageBox::try_new_uninit_in(crate::platform::lock_pages(), bytes) else {
         return refuse_unallocatable_staging("CreateOffscreenPlainSurface", surface);
     };
     // An extended device's system-memory surface starts with the
@@ -13384,7 +13394,8 @@ fn materialise_index_backing(dev: &mut DeviceInner, ib: *mut Direct3DIndexBuffer
         return true;
     }
     let buffer_id = inner.buffer_id();
-    let mut page_box = PageBox::new_zeroed(inner.length() as usize);
+    let mut page_box =
+        PageBox::new_zeroed_in(crate::platform::lock_pages(), inner.length() as usize);
     let dst_ptr = page_box.as_mut_ptr() as u64;
     let dst_len = page_box.len() as u64;
     mtld3d_shared::log_once_warn!(

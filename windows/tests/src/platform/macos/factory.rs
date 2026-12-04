@@ -1,4 +1,4 @@
-//! The factory exports of the `libd3d9.dylib` beside the test executable.
+//! The exports of the `libd3d9.dylib` beside the test executable.
 //!
 //! The library is opened by path on the first factory call and never closed:
 //! a device's threads and the main-queue work it queued run the library's
@@ -38,6 +38,18 @@ pub fn direct3d_create9(sdk_version: u32) -> *mut c_void {
 pub fn direct3d_create9_ex() -> Option<unsafe extern "system" fn(u32, *mut *mut c_void) -> i32> {
     FACTORY.create9_ex
 }
+
+/// `mtld3d_set_lock_memory_source` of the library beside the test executable, if exported.
+#[must_use]
+pub fn set_lock_memory_source() -> Option<SetLockMemorySource> {
+    FACTORY.set_lock_memory_source
+}
+
+/// A Lock memory source: `reserve(user, len, align)`.
+pub type Reserve = unsafe extern "C" fn(*mut c_void, usize, usize) -> *mut c_void;
+
+/// The signature of `mtld3d_set_lock_memory_source`.
+pub type SetLockMemorySource = unsafe extern "system" fn(Option<Reserve>, *mut c_void) -> i32;
 
 /// Fail unless the factory the harness called is the library beside the executable.
 ///
@@ -87,17 +99,18 @@ pub fn library_beside(exe: &Path) -> std::io::Result<PathBuf> {
         .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
 }
 
-/// The opened library: its path, the library itself and the addresses of its factory exports.
+/// The opened library: its path, the library itself and the addresses of its exports.
 struct Factory {
     path: PathBuf,
     /// Held so the library stays loaded; the static holding this is never dropped.
     _library: Library,
     create9: unsafe extern "system" fn(u32) -> *mut c_void,
     create9_ex: Option<unsafe extern "system" fn(u32, *mut *mut c_void) -> i32>,
+    set_lock_memory_source: Option<SetLockMemorySource>,
 }
 
 impl Factory {
-    /// Open the library beside the running executable and resolve both exports.
+    /// Open the library beside the running executable and resolve its exports.
     ///
     /// # Panics
     ///
@@ -123,11 +136,17 @@ impl Factory {
         }
         .map(|symbol| *symbol)
         .ok();
+        // SAFETY: the native build's `mtld3d_set_lock_memory_source` has this signature.
+        let set_lock_memory_source =
+            unsafe { library.get::<SetLockMemorySource>(b"mtld3d_set_lock_memory_source\0") }
+                .map(|symbol| *symbol)
+                .ok();
         Self {
             path,
             _library: library,
             create9,
             create9_ex,
+            set_lock_memory_source,
         }
     }
 }

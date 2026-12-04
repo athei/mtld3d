@@ -422,11 +422,13 @@ class LegTests(FakeWineTestCase):
         stage = self.dry_run(self.arm64, "PROD=1", "stage-tests")
         for output in (bundle, test, stage):
             self.assertIn("--profile production -p d3d9 ", output)
-            # The link exports the two factories alone, and the export gate
-            # reads the file it wrote.
+            # The link exports the two factories and the Lock memory source
+            # alone, and the export gate reads the file it wrote.
             self.assertIn("--crate-type staticlib", output)
             self.assertIn("-Wl,-exported_symbol,_Direct3DCreate9 -Wl,-u,_Direct3DCreate9 "
-                          "-Wl,-exported_symbol,_Direct3DCreate9Ex -Wl,-u,_Direct3DCreate9Ex ", output)
+                          "-Wl,-exported_symbol,_Direct3DCreate9Ex -Wl,-u,_Direct3DCreate9Ex "
+                          "-Wl,-exported_symbol,_mtld3d_set_lock_memory_source "
+                          "-Wl,-u,_mtld3d_set_lock_memory_source ", output)
             link = output.index(" -dynamiclib ")
             self.assertLess(link, output.index("native-export-gate: "), output)
         # The leg links the file again with the very command the bundle's
@@ -464,7 +466,8 @@ class LegTests(FakeWineTestCase):
         cc = tools / "cc"
         cc.write_text("#!/bin/sh\nexit 0\n")
         dyld_info = tools / "dyld_info"
-        dyld_info.write_text("#!/bin/sh\nprintf '    0x1000  _Direct3DCreate9\\n    0x1100  _Direct3DCreate9Ex\\n'\n")
+        dyld_info.write_text("#!/bin/sh\nprintf '    0x1000  _Direct3DCreate9\\n    0x1100  _Direct3DCreate9Ex\\n"
+                             "    0x1200  _mtld3d_set_lock_memory_source\\n'\n")
         dsymutil = tools / "dsymutil"
         dsymutil.write_text('#!/bin/sh\n[ "$1" = -o ] || exit 1\n'
                             'mkdir -p "$2/Contents/Resources/DWARF"\n'
@@ -937,7 +940,8 @@ esac
         scripts = {
             "cargo": self.FAKE_CARGO,
             "cc": '#!/bin/sh\nprintf "%s\\n" "$*" > "$FAKE_LOG.cc"\n',
-            "dyld_info": "#!/bin/sh\nprintf '    0x1000  _Direct3DCreate9\\n    0x1100  _Direct3DCreate9Ex\\n'\n",
+            "dyld_info": "#!/bin/sh\nprintf '    0x1000  _Direct3DCreate9\\n    0x1100  _Direct3DCreate9Ex\\n"
+                         "    0x1200  _mtld3d_set_lock_memory_source\\n'\n",
         }
         for name, text in scripts.items():
             (tools / name).write_text(text)
@@ -1013,16 +1017,18 @@ class NativeExportGateTests(MakeTestCase):
                                succeeds=succeeds)
         return [line for line in output.splitlines() if line.startswith("native-export-gate: ")]
 
-    def test_the_two_factories_pass_silently(self):
-        self.assertEqual(self.gate(["_Direct3DCreate9", "_Direct3DCreate9Ex"], True), [])
+    EXPORTS = ["_Direct3DCreate9", "_Direct3DCreate9Ex", "_mtld3d_set_lock_memory_source"]
 
-    def test_a_third_export_fails_naming_it(self):
-        lines = self.gate(["_Direct3DCreate9", "_Direct3DCreate9Ex", "___CLASS_Mtld3dViewCursor"], False)
+    def test_the_three_exports_pass_silently(self):
+        self.assertEqual(self.gate(self.EXPORTS, True), [])
+
+    def test_a_fourth_export_fails_naming_it(self):
+        lines = self.gate([*self.EXPORTS, "___CLASS_Mtld3dViewCursor"], False)
         self.assertEqual(lines, [f"native-export-gate: {self.dylib} exports ___CLASS_Mtld3dViewCursor, "
-                                 "which is not one of _Direct3DCreate9 _Direct3DCreate9Ex"])
+                                 "which is not one of " + " ".join(self.EXPORTS)])
 
-    def test_a_missing_factory_fails_naming_it(self):
-        lines = self.gate(["_Direct3DCreate9"], False)
+    def test_a_missing_export_fails_naming_it(self):
+        lines = self.gate(["_Direct3DCreate9", "_mtld3d_set_lock_memory_source"], False)
         self.assertEqual(lines, [f"native-export-gate: {self.dylib} does not export _Direct3DCreate9Ex"])
 
     def test_an_unreadable_dylib_fails(self):

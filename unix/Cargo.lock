@@ -250,6 +250,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "mtld3d-lock-memory"
+version = "0.15.5"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "mtld3d-shared"
 version = "0.15.5"
 dependencies = [

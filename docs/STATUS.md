@@ -327,8 +327,8 @@ does less than the build Wine loads:
 - Only the `csgo` app profile can match: the others need a field of the PE
   version resource, which a host has none of.
 - No adapter monitor, and a zero adapter LUID.
-- Two exported symbols, the factories, and one copy of the library per
-  process.
+- Three exported symbols, the factories and `mtld3d_set_lock_memory_source`,
+  and one copy of the library per process.
 - The unix side's latency-critical activity is declared in the host process.
 - No crash handler and no panic hook are installed: the process's signals
   are the host's, and a panic in the library aborts the process.

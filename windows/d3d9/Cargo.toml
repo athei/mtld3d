@@ -22,6 +22,7 @@ xbr = { workspace = true }
 xxhash-rust = { workspace = true }
 
 [target.'cfg(not(windows))'.dependencies]
+mtld3d-lock-memory = { workspace = true }
 mtld3d-unix = { workspace = true }
 objc2 = { workspace = true }
 objc2-app-kit = { workspace = true }

@@ -10,6 +10,7 @@ use core::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+use mtld3d_core::page_box::PageSource;
 use mtld3d_shared::identity;
 
 use self::crash::{
@@ -155,6 +156,11 @@ pub unsafe fn dispatch_unix_call(code: u32, args: *mut c_void) -> i32 {
 /// Exclusive fullscreen is offered: a fullscreen device sets the mode and takes its window.
 pub const fn exclusive_fullscreen() -> bool {
     true
+}
+
+/// Lock memory comes from the global allocator, in the game's address space.
+pub const fn lock_pages() -> PageSource {
+    PageSource::Global
 }
 
 /// Any window handle is a device window here; the window calls answer a dead one.

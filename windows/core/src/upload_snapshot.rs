@@ -32,7 +32,7 @@
 
 use std::{collections::VecDeque, sync::Arc};
 
-use crate::page_box::{PageBox, PageBoxRead};
+use crate::page_box::{PageBox, PageBoxRead, PageSource};
 
 /// Bytes of one arena chunk.
 ///
@@ -91,8 +91,9 @@ pub struct UploadSnapshot {
 /// Every chunk carries the submit sequence of the frame its newest snapshot
 /// was recorded in, which is the submission whose retirement lets the chunk
 /// start over.
-#[derive(Default)]
 pub struct UploadSnapshots {
+    /// Where a new chunk's pages come from.
+    source: PageSource,
     active: Option<Chunk>,
     /// First byte of the active chunk no snapshot handed out since its start covers.
     cursor: usize,
@@ -110,7 +111,25 @@ struct Chunk {
     last_seq: u64,
 }
 
+impl Default for UploadSnapshots {
+    fn default() -> Self {
+        Self::new(PageSource::Global)
+    }
+}
+
 impl UploadSnapshots {
+    /// An empty arena whose chunks come from `source`.
+    #[must_use]
+    pub const fn new(source: PageSource) -> Self {
+        Self {
+            source,
+            active: None,
+            cursor: 0,
+            full: VecDeque::new(),
+            waited_through: 0,
+        }
+    }
+
     /// Copy a snapshot of `len` bytes, for the frame submitting as `seq`, into the arena.
     ///
     /// `fill` writes the snapshot into the slice it is given and answers
@@ -207,7 +226,7 @@ impl UploadSnapshots {
             self.active = self.full.pop_front();
         } else if self.chunk_count() < MAX_CHUNKS {
             self.active = Some(Chunk {
-                pages: Arc::new(PageBox::try_new_zeroed(CHUNK_BYTES)?),
+                pages: Arc::new(PageBox::try_new_zeroed_in(self.source, CHUNK_BYTES)?),
                 last_seq: 0,
             });
         } else {

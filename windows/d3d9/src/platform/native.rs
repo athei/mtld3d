@@ -12,10 +12,12 @@ use std::{path::Path, sync::Once};
 
 use mtld3d_core::{
     address_space::FreeSpace,
+    page_box::PageSource,
     shared_texture::{RECORD_LEN, RecordReadError},
 };
+use mtld3d_lock_memory::{LockHeap, Reserve};
 use mtld3d_shared::identity;
-use mtld3d_types::STATUS_NOT_SUPPORTED;
+use mtld3d_types::{D3D_OK, D3DERR_INVALIDCALL, STATUS_NOT_SUPPORTED};
 
 use crate::{LOG_TARGET, create9, create9_ex, surface::SurfaceDcSource};
 
@@ -48,6 +50,45 @@ pub extern "system" fn direct3d_create9(sdk_version: u32) -> *mut c_void {
 pub extern "system" fn direct3d_create9_ex(sdk_version: u32, out: *mut *mut c_void) -> i32 {
     init_once();
     create9_ex(sdk_version, out)
+}
+
+/// `mtld3d_set_lock_memory_source`: serve the memory `Lock` returns from the host's `reserve`.
+///
+/// `D3D_OK` once. `D3DERR_INVALIDCALL`, leaving Lock memory where it was,
+/// for a null `reserve`, for a second call, and for a call after the first
+/// `Direct3DCreate9` or `Direct3DCreate9Ex`, since page boxes may exist by
+/// then. NATIVE.md gives the host the contract below.
+///
+/// # Safety
+///
+/// For the rest of the process, `reserve(user, len, align)` returns null or
+/// the start of `len` bytes aligned to `align`, readable and writable,
+/// that nothing else uses. It runs on a thread inside a d3d9 call with the
+/// Lock heap's range lock held, so it must not call into the library or
+/// wait for a thread that may be inside it.
+#[unsafe(export_name = "mtld3d_set_lock_memory_source")]
+pub unsafe extern "system" fn set_lock_memory_source(
+    reserve: Option<Reserve>,
+    user: *mut c_void,
+) -> i32 {
+    let Some(reserve) = reserve else {
+        return D3DERR_INVALIDCALL;
+    };
+    // SAFETY: the caller's contract is the one the heap relies on.
+    if unsafe { mtld3d_lock_memory::set_source(reserve, user) } {
+        D3D_OK
+    } else {
+        D3DERR_INVALIDCALL
+    }
+}
+
+/// Where Lock memory comes from: the host's source once named, else the global allocator.
+pub fn lock_pages() -> PageSource {
+    if mtld3d_lock_memory::has_source() {
+        PageSource::Heap(&LockHeap)
+    } else {
+        PageSource::Global
+    }
 }
 
 /// Run the unix side's handler for `code`, linked into the same library.
@@ -177,15 +218,17 @@ pub unsafe fn create_surface_dc(source: &SurfaceDcSource) -> Option<SurfaceDc> {
 /// Nothing to destroy: no DC is ever created.
 pub const fn destroy_surface_dc(_held: SurfaceDc) {}
 
-/// Install the logger and name this build, once per process.
+/// Close the Lock memory source, install the logger and name this build, once per process.
 ///
 /// Both sides share one `log` crate in this build, so the logger the unix
-/// side's `InitLogger` installs serves `d3d9` too.
+/// side's `InitLogger` installs serves `d3d9` too. The source closes first,
+/// on every call, so no page box exists before the source is final.
 fn init_once() {
     /// The one-time setup has run.
     ///
     /// The resource is process-wide: one logger and one set of trace gates.
     static INIT: Once = Once::new();
+    let host_lock_memory = mtld3d_lock_memory::seal();
     INIT.call_once(|| {
         crate::log_location::init_logger();
         mtld3d_core::perf::init_tracking_enabled();
@@ -201,6 +244,15 @@ fn init_once() {
         log::info!(
             target: LOG_TARGET,
             "capture: the hotkey chord is not read in the native build",
+        );
+        log::info!(
+            target: LOG_TARGET,
+            "Lock memory: {}",
+            if host_lock_memory {
+                "from the host's source"
+            } else {
+                "from the global allocator"
+            },
         );
     });
 }

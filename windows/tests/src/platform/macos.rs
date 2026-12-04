@@ -24,6 +24,8 @@ mod appkit;
 mod entry;
 #[path = "macos/factory.rs"]
 mod factory;
+#[path = "macos/lock_memory.rs"]
+mod lock_memory;
 #[path = "macos/main_thread.rs"]
 mod main_thread;
 #[path = "macos/memory.rs"]
@@ -35,11 +37,11 @@ pub use factory::{check_layer_loaded, direct3d_create9, direct3d_create9_ex};
 pub use memory::{GuardedSlice, MemorySample};
 pub use window::{client_size, create_window, destroy_window, resize_window};
 
-/// What only the macOS side reaches: the main thread, and the `AppKit` state the layer changes.
+/// What only the macOS side reaches: the main thread, the layer's `AppKit` state, Lock memory.
 ///
 /// The tests of `tests/e2e/native/` use it to hold the main thread, add
-/// views of their own, and read the tracking areas and cursors the layer
-/// puts on a view.
+/// views of their own, read the tracking areas and cursors the layer puts
+/// on a view, and hand the layer a Lock memory source.
 pub mod os {
     pub use super::{
         OsWindowStyle,
@@ -50,6 +52,7 @@ pub mod os {
             frame_points, layer_area_count, remove_subview, send_cursor_update,
             set_sentinel_cursor, subviews, tracking_area_owner_reads, view_pixels, window_of,
         },
+        lock_memory::{LockWindow, WindowReserve},
         main_thread::{MainThreadHold, hold_main_thread, is_main_thread, run_on_main},
     };
 }
