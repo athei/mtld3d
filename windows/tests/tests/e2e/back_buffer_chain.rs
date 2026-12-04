@@ -14,7 +14,7 @@ use mtld3d_types::{
 
 use crate::render_target::read_surface_pixel;
 
-pub const RED: u32 = 0xFFFF_0000;
+const RED: u32 = 0xFFFF_0000;
 pub const GREEN: u32 = 0xFF00_FF00;
 const BLUE: u32 = 0xFF00_00FF;
 const GREY: u32 = 0xFF80_8080;
