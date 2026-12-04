@@ -2026,14 +2026,20 @@ impl DeviceInner {
         }
     }
 
-    /// The back-buffer index the surface bound at render-target `slot` names, if any.
+    /// The back-buffer index the binding saved at render-target `slot` names, if any.
     ///
-    /// An empty slot 0 is the default render target, back buffer 0, when its
-    /// saved binding is the back buffer's.
+    /// Every saved back-buffer binding names back buffer 0, whatever surface
+    /// made it: `back_buffer_binding(0)` is its only producer, which binds
+    /// back buffer 0 itself, the default render target and a surface without
+    /// a colour texture of its own. Any other binding names an index only
+    /// when its surface is a back buffer at that index.
     fn bound_back_buffer_index(&self, slot: usize, saved: &RtBinding) -> Option<usize> {
+        if matches!(saved, RtBinding::Backbuffer { .. }) {
+            return Some(0);
+        }
         let surface = self.bound_rt().render_target(slot);
         if surface.is_null() {
-            return (slot == 0 && matches!(saved, RtBinding::Backbuffer { .. })).then_some(0);
+            return None;
         }
         // SAFETY: a bound render target is a live surface; the binding holds a
         // reference on it.
@@ -5006,17 +5012,7 @@ extern "system" fn device_release(this: *mut c_void) -> u32 {
                 "device release: destroyed {} Metal textures of targets released after the \
                  device failed", retired_while_failed.len());
         }
-        if !implicit_handles.is_empty() {
-            let mut destroy = mtld3d_shared::DestroyResourcesBulkParams {
-                kind: mtld3d_shared::mtl::DestroyKind::Texture,
-                pad0: 0,
-                handles_ptr: implicit_handles.as_ptr() as u64,
-                count: u32::try_from(implicit_handles.len())
-                    .expect("four textures for each of at most 31 buffers fit u32"),
-                pad1: 0,
-            };
-            unix_call(&mut destroy);
-        }
+        destroy_textures(&implicit_handles);
         unix_call(&mut params);
 
         // Native observers may write the cursor state's boxed display sinks
@@ -6755,9 +6751,9 @@ extern "system" fn device_get_back_buffer(
     };
     let inner = obj.inner();
     // Each in-range index is a surface of its own over the buffer of that
-    // index. An out-of-range index fails like D3D9 — e.g. index 1 on a
-    // single-buffered swapchain, or any index on a 3-buffered one beyond its
-    // count — instead of being silently clamped to 0.
+    // index. An out-of-range index fails like D3D9 (index 1 on a
+    // single-buffered swap chain, or any index on a 3-buffered one beyond its
+    // count) instead of being clamped to 0.
     if back_buffer >= inner.present_params().back_buffer_count {
         mtld3d_shared::log_once_warn_by!(
             target: LOG_TARGET, key: u64::from(back_buffer),

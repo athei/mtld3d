@@ -10,6 +10,7 @@
 //! so no file in it carries a platform `cfg` of its own.
 
 mod additional_swap_chain;
+mod back_buffer_chain;
 mod client_surface;
 mod cursor_resize;
 mod d3d9ex;

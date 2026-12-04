@@ -8,19 +8,19 @@
 
 use mtld3d_tests::{Factory, Harness, HarnessConfig, Surface, assert_pixel_eq};
 use mtld3d_types::{
-    D3D_OK, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_2_SAMPLES, D3DRECT, D3DSWAPEFFECT_DISCARD,
-    D3DSWAPEFFECT_FLIPEX, D3DTEXF_LINEAR, D3DTEXF_POINT,
+    D3D_OK, D3DERR_INVALIDCALL, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_2_SAMPLES, D3DPRESENT_PARAMETERS,
+    D3DRECT, D3DSWAPEFFECT_DISCARD, D3DSWAPEFFECT_FLIPEX, D3DTEXF_LINEAR, D3DTEXF_POINT,
 };
 
 use crate::render_target::read_surface_pixel;
 
-const RED: u32 = 0xFFFF_0000;
-const GREEN: u32 = 0xFF00_FF00;
+pub const RED: u32 = 0xFFFF_0000;
+pub const GREEN: u32 = 0xFF00_FF00;
 const BLUE: u32 = 0xFF00_00FF;
 const GREY: u32 = 0xFF80_8080;
 
 /// A windowed `D3DSWAPEFFECT_DISCARD` device with `back_buffers` back buffers.
-fn discard_chain(back_buffers: u32) -> Harness {
+pub fn discard_chain(back_buffers: u32) -> Harness {
     Harness::create(&HarnessConfig {
         swap_effect: D3DSWAPEFFECT_DISCARD,
         back_buffer_count: back_buffers,
@@ -28,8 +28,26 @@ fn discard_chain(back_buffers: u32) -> Harness {
     })
 }
 
+/// An extended device with a windowed `D3DSWAPEFFECT_DISCARD` chain of two back buffers.
+fn extended_discard_chain() -> Harness {
+    Harness::create(&HarnessConfig {
+        factory: Factory::Extended,
+        swap_effect: D3DSWAPEFFECT_DISCARD,
+        back_buffer_count: 2,
+        ..HarnessConfig::default()
+    })
+}
+
+/// `Reset` parameters for a windowed `D3DSWAPEFFECT_DISCARD` chain of two back buffers.
+fn two_buffer_params(h: &Harness, width: u32, height: u32) -> D3DPRESENT_PARAMETERS {
+    let mut pp = h.windowed_present_params(width, height);
+    pp.swap_effect = D3DSWAPEFFECT_DISCARD;
+    pp.back_buffer_count = 2;
+    pp
+}
+
 /// The colour of `surface` at (8, 8), alpha forced to one for an X8 format.
-fn colour(h: &Harness, surface: &Surface<'_>) -> u32 {
+pub fn colour(h: &Harness, surface: &Surface<'_>) -> u32 {
     read_surface_pixel(h, surface, 8, 8) | 0xFF00_0000
 }
 
@@ -293,6 +311,83 @@ fn a_flipex_chain_of_thirty_back_buffers_moves_each_index_down() {
         h.read_front_pixel(8, 8) | 0xFF00_0000,
         RED,
         "the front buffer",
+    );
+}
+
+/// A held back buffer at index 1 keeps its pixels across an extended device's `Reset`.
+///
+/// The `Reset` hands the held surface the textures it named and gives the
+/// chain new ones, so the surface still reads its green fill and index 1 is a
+/// new surface.
+#[test]
+fn a_held_back_buffer_at_index_one_keeps_its_pixels_across_an_extended_reset() {
+    let h = extended_discard_chain();
+    let (width, height) = h.dims();
+    let held = h.back_buffer(1);
+    assert_eq!(h.color_fill_hr(&held, GREEN), D3D_OK, "fill index 1");
+    assert_eq!(h.clear_target(RED), D3D_OK, "clear index 0");
+    let mut pp = two_buffer_params(&h, width, height);
+    assert_eq!(h.reset_params(&mut pp), D3D_OK, "Reset with index 1 held");
+    assert_ne!(
+        held.as_ptr(),
+        h.back_buffer(1).as_ptr(),
+        "index 1 is a new surface"
+    );
+    assert_pixel_eq(colour(&h, &held), GREEN, "the held surface keeps its fill");
+}
+
+/// A detached back buffer without a texture, bound as render target 0, follows back buffer 0.
+///
+/// A `Reset` to a size Metal refuses leaves the chain without buffers, so a
+/// `GetBackBuffer(0)` after it names no texture; the next `Reset` detaches
+/// that held surface. Bound as render target 0 it binds back buffer 0, as a
+/// render target without a texture does. After a `Present` the binding names
+/// the new back buffer 0: the green clear lands there, and the front buffer
+/// keeps the red frame presented.
+#[test]
+fn a_bound_surface_without_a_texture_follows_back_buffer_zero_across_present() {
+    const OVERSIZE: u32 = 0xffff;
+    let h = extended_discard_chain();
+    let (width, height) = h.dims();
+    let mut refused = two_buffer_params(&h, OVERSIZE, OVERSIZE);
+    assert_eq!(
+        h.reset_params(&mut refused),
+        D3DERR_INVALIDCALL,
+        "a back buffer Metal refuses fails the Reset"
+    );
+    let detached = h.back_buffer(0);
+    let mut pp = two_buffer_params(&h, width, height);
+    assert_eq!(h.reset_params(&mut pp), D3D_OK, "Reset rebuilds the chain");
+    assert_ne!(
+        detached.as_ptr(),
+        h.back_buffer(0).as_ptr(),
+        "the held surface left the chain"
+    );
+    assert_eq!(
+        h.set_render_target(0, &detached),
+        D3D_OK,
+        "bind the detached surface"
+    );
+    assert_eq!(h.clear_target(RED), D3D_OK, "clear red");
+    assert_eq!(h.present(), D3D_OK, "present");
+    assert_eq!(h.clear_target(GREEN), D3D_OK, "clear green");
+    let back_buffer = h.back_buffer(0);
+    assert_pixel_eq(
+        colour(&h, &back_buffer),
+        GREEN,
+        "back buffer 0 takes the green clear",
+    );
+    // The front-buffer read sizes its copy from render target 0, which the
+    // detached surface reports at the refused size.
+    assert_eq!(
+        h.set_render_target(0, &back_buffer),
+        D3D_OK,
+        "bind back buffer 0"
+    );
+    assert_pixel_eq(
+        h.read_front_pixel(8, 8) | 0xFF00_0000,
+        RED,
+        "the front buffer keeps the presented frame",
     );
 }
 
