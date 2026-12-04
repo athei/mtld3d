@@ -17,7 +17,8 @@ use mtld3d_types::{
     D3DPOOL_SCRATCH, D3DPOOL_SYSTEMMEM, D3DPT_TRIANGLELIST, D3DRECT, D3DRS_ALPHABLENDENABLE,
     D3DRS_DESTBLEND, D3DRS_LIGHTING, D3DRS_SRCBLEND, D3DRS_ZENABLE, D3DRS_ZFUNC,
     D3DRS_ZWRITEENABLE, D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV, D3DSAMP_MAGFILTER, D3DSAMP_MAXMIPLEVEL,
-    D3DSAMP_MINFILTER, D3DSAMP_MIPFILTER, D3DTA_DIFFUSE, D3DTA_TEXTURE, D3DTADDRESS_CLAMP,
+    D3DSAMP_MINFILTER, D3DSAMP_MIPFILTER, D3DSWAPEFFECT_COPY, D3DSWAPEFFECT_DISCARD,
+    D3DSWAPEFFECT_FLIP, D3DTA_DIFFUSE, D3DTA_TEXTURE, D3DTADDRESS_CLAMP,
     D3DTEXF_LINEAR, D3DTEXF_NONE, D3DTEXF_POINT, D3DTOP_MODULATE, D3DTOP_SELECTARG1,
     D3DTSS_ALPHAARG1, D3DTSS_ALPHAOP, D3DTSS_COLORARG1, D3DTSS_COLORARG2, D3DTSS_COLOROP,
     D3DUSAGE_AUTOGENMIPMAP, D3DUSAGE_DEPTHSTENCIL, D3DUSAGE_RENDERTARGET, D3DVIEWPORT9,
@@ -7759,7 +7760,7 @@ fn a_bound_additional_swap_chain_back_buffer_survives_the_application_releases()
 }
 
 /// The pixel at `(x, y)` of a locked 32-bit system-memory surface.
-fn sysmem_pixel(surface: &Surface, x: u32, y: u32) -> u32 {
+pub fn sysmem_pixel(surface: &Surface, x: u32, y: u32) -> u32 {
     let locked = surface.lock_rect(D3DLOCK_READONLY);
     let pitch_px = locked.pitch().cast_unsigned() / 4;
     let idx = (y * pitch_px + x) as usize;
@@ -8414,23 +8415,106 @@ fn a_locked_front_buffer_destination_is_refused() {
     );
 }
 
-/// A front-buffer read before the next frame writes the back buffer returns the presented frame.
+/// On a swap chain that does not rotate, a front-buffer read returns the back buffer at its place.
 ///
-/// The read is queued at its place in the frame, after the `Present` and before
-/// the clear that follows it, so the lock after that clear reads the presented
-/// green. A read after the next frame's first write of the back buffer returns
-/// that frame's contents instead, a divergence `docs/STATUS.md` keeps.
+/// `D3DSWAPEFFECT_COPY` and a windowed `D3DSWAPEFFECT_DISCARD` chain with one
+/// back buffer keep one texture. A read queued after the `Present` and before
+/// the clear that follows it returns the presented green; a read after the
+/// next frame's first write of the back buffer returns that frame's red, a
+/// divergence `docs/STATUS.md` keeps.
 #[test]
 fn a_front_buffer_read_before_the_next_frame_draws_returns_the_presented_frame() {
-    let h = Harness::new();
-    let front = back_buffer_sysmem(&h);
+    for swap_effect in [D3DSWAPEFFECT_COPY, D3DSWAPEFFECT_DISCARD] {
+        let h = Harness::create(&HarnessConfig {
+            swap_effect,
+            ..HarnessConfig::default()
+        });
+        let front = back_buffer_sysmem(&h);
+        let late = back_buffer_sysmem(&h);
+        assert_eq!(h.clear_target(GREEN), 0, "clear green");
+        assert_eq!(h.present(), 0, "present green");
+        assert_eq!(h.get_front_buffer_data_hr(&front), 0, "GetFrontBufferData");
+        assert_eq!(h.clear_target(RED), 0, "the next frame clears red");
+        assert_eq!(h.get_front_buffer_data_hr(&late), 0, "GetFrontBufferData");
+        assert_eq!(
+            sysmem_pixel(&front, 8, 8) & 0x00FF_FFFF,
+            GREEN & 0x00FF_FFFF,
+            "swap effect {swap_effect}: the read before the clear returns the presented frame"
+        );
+        assert_eq!(
+            sysmem_pixel(&late, 8, 8) & 0x00FF_FFFF,
+            RED & 0x00FF_FFFF,
+            "swap effect {swap_effect}: the read after the clear returns the frame being drawn"
+        );
+    }
+}
+
+/// A swap chain that rotates keeps the presented frame for `GetFrontBufferData` while the next draws.
+///
+/// `D3DSWAPEFFECT_FLIP` and a windowed `D3DSWAPEFFECT_DISCARD` chain with two
+/// back buffers present one texture and draw the next frame into the other,
+/// so a read after the next frame's clear still returns the presented frame.
+/// The second round presents through the swap chain and reads through it, so
+/// both entry points trade and read the same pair.
+#[test]
+fn a_rotating_swap_chain_keeps_the_presented_frame_while_the_next_frame_draws() {
+    for (swap_effect, back_buffer_count) in [(D3DSWAPEFFECT_FLIP, 1), (D3DSWAPEFFECT_DISCARD, 2)] {
+        let h = Harness::create(&HarnessConfig {
+            swap_effect,
+            back_buffer_count,
+            ..HarnessConfig::default()
+        });
+        let chain = h.implicit_swapchain();
+        let front = back_buffer_sysmem(&h);
+        let config = format!("swap effect {swap_effect}, {back_buffer_count} back buffer(s)");
+        assert_eq!(h.clear_target(GREEN), 0, "clear green");
+        assert_eq!(h.present(), 0, "present green");
+        assert_eq!(h.clear_target(RED), 0, "the next frame clears red");
+        assert_eq!(h.get_front_buffer_data_hr(&front), 0, "GetFrontBufferData");
+        assert_eq!(
+            sysmem_pixel(&front, 8, 8) & 0x00FF_FFFF,
+            GREEN & 0x00FF_FFFF,
+            "{config}: the read returns the presented green, not the red being drawn"
+        );
+        assert_eq!(chain.present(), 0, "present red through the swap chain");
+        assert_eq!(h.clear_target(BLUE), 0, "the next frame clears blue");
+        assert_eq!(
+            chain.front_buffer_data(Some(&front)),
+            0,
+            "the swap chain's GetFrontBufferData"
+        );
+        assert_eq!(
+            sysmem_pixel(&front, 8, 8) & 0x00FF_FFFF,
+            RED & 0x00FF_FFFF,
+            "{config}: the read returns the presented red, not the blue being drawn"
+        );
+    }
+}
+
+/// Under `D3DSWAPEFFECT_FLIP` with one back buffer, `Present` hands back the previous front buffer.
+///
+/// After green and then red are presented, the back buffer is the texture
+/// green was presented from, and it still holds green; one more `Present` of
+/// that frame hands back the texture red was presented from.
+#[test]
+fn a_flip_back_buffer_after_present_holds_the_frame_presented_before_the_last() {
+    let h = Harness::create(&HarnessConfig {
+        swap_effect: D3DSWAPEFFECT_FLIP,
+        ..HarnessConfig::default()
+    });
     assert_eq!(h.clear_target(GREEN), 0, "clear green");
     assert_eq!(h.present(), 0, "present green");
-    assert_eq!(h.get_front_buffer_data_hr(&front), 0, "GetFrontBufferData");
-    assert_eq!(h.clear_target(RED), 0, "the next frame clears red");
+    assert_eq!(h.clear_target(RED), 0, "clear red");
+    assert_eq!(h.present(), 0, "present red");
     assert_eq!(
-        sysmem_pixel(&front, 8, 8) & 0x00FF_FFFF,
+        read_surface_pixel(&h, &h.render_target(0), 8, 8) & 0x00FF_FFFF,
         GREEN & 0x00FF_FFFF,
-        "the read returns the presented frame, not the one being drawn"
+        "the back buffer holds the frame presented before the last"
+    );
+    assert_eq!(h.present(), 0, "present the green frame again");
+    assert_eq!(
+        read_surface_pixel(&h, &h.render_target(0), 8, 8) & 0x00FF_FFFF,
+        RED & 0x00FF_FFFF,
+        "the back buffer holds the red presented before"
     );
 }

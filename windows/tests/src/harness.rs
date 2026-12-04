@@ -274,6 +274,10 @@ pub struct HarnessConfig {
     pub config_entries: &'static str,
     /// `D3DPRESENT_PARAMETERS.Windowed`, in its wire encoding (1 = windowed).
     pub windowed: u32,
+    /// `D3DPRESENT_PARAMETERS.SwapEffect`; `D3DSWAPEFFECT_DISCARD` by default.
+    pub swap_effect: u32,
+    /// `D3DPRESENT_PARAMETERS.BackBufferCount`; one by default.
+    pub back_buffer_count: u32,
     /// `CreateDevice` behaviour flags (`D3DCREATE_*`).
     pub behavior_flags: u32,
     /// `D3DPRESENT_PARAMETERS.Flags`, e.g. `D3DPRESENTFLAG_LOCKABLE_BACKBUFFER`.
@@ -308,6 +312,8 @@ impl Default for HarnessConfig {
             window_style: WindowStyle::Borderless,
             config_entries: "",
             windowed: 1,
+            swap_effect: D3DSWAPEFFECT_DISCARD,
+            back_buffer_count: 1,
             behavior_flags: D3DCREATE_HARDWARE_VERTEXPROCESSING,
             present_flags: 0,
             multi_sample_type: 0,
@@ -3758,10 +3764,10 @@ fn present_params(cfg: &HarnessConfig, hwnd: usize) -> D3DPRESENT_PARAMETERS {
         back_buffer_width: cfg.width,
         back_buffer_height: cfg.height,
         back_buffer_format: cfg.back_buffer_format,
-        back_buffer_count: 1,
+        back_buffer_count: cfg.back_buffer_count,
         multi_sample_type: cfg.multi_sample_type,
         multi_sample_quality: cfg.multi_sample_quality,
-        swap_effect: D3DSWAPEFFECT_DISCARD,
+        swap_effect: cfg.swap_effect,
         device_window: hwnd,
         windowed: cfg.windowed,
         enable_auto_depth_stencil: u32::from(cfg.depth_format.is_some()),
