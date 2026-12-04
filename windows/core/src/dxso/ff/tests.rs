@@ -10,6 +10,7 @@ use mtld3d_types::{
     D3DTA_CURRENT, D3DTA_DIFFUSE, D3DTA_SPECULAR, D3DTA_TEXTURE, D3DTOP_DISABLE, D3DTOP_MODULATE,
     D3DTOP_SELECTARG1,
 };
+use rustc_hash::FxHashSet;
 
 use super::{
     FfPsKey, FfStage, FfStageFlags, FfVsFlags, FfVsKey, MAX_VERTEX_BLEND_MATRIX_INDEX,
@@ -660,8 +661,9 @@ fn msl_identifiers(stmt: &str) -> Vec<(usize, &str)> {
 /// Byte offset of the target of a plain `name... = value;` assignment.
 ///
 /// The target is written, not read. A compound assignment (`+=`, `*=`) and a
-/// comparison read their left-hand side, so neither is one of these.
-fn plain_write_target(stmt: &str) -> Option<usize> {
+/// comparison read their left-hand side, so neither is one of these. `tokens`
+/// are the statement's own [`msl_identifiers`].
+fn plain_write_target(stmt: &str, tokens: &[(usize, &str)]) -> Option<usize> {
     let bytes = stmt.as_bytes();
     let eq = stmt.find('=')?;
     if eq == 0
@@ -673,7 +675,9 @@ fn plain_write_target(stmt: &str) -> Option<usize> {
     {
         return None;
     }
-    let &(offset, _) = msl_identifiers(&stmt[..eq]).first()?;
+    // No token spans an `=`, so the tokens that start ahead of it are the
+    // tokens of the text ahead of it.
+    let &(offset, _) = tokens.first().filter(|&&(offset, _)| offset < eq)?;
     (offset == 0).then_some(0)
 }
 
@@ -682,8 +686,9 @@ fn plain_write_target(stmt: &str) -> Option<usize> {
 /// `None` when the statement declares nothing. A statement that does declare
 /// something in a shape this does not understand panics instead of being
 /// skipped, so an emitted shape the parser has not been taught fails the
-/// sweep rather than disappearing from it.
-fn declared_local(stmt: &str) -> Option<(usize, &str)> {
+/// sweep rather than disappearing from it. `tokens` are the statement's own
+/// [`msl_identifiers`].
+fn declared_local<'a>(stmt: &'a str, tokens: &[(usize, &'a str)]) -> Option<(usize, &'a str)> {
     const ADDRESS_SPACES: [&str; 4] = ["constant", "device", "thread", "threadgroup"];
     const STATEMENT_HEADS: [&str; 8] = [
         "return", "if", "else", "for", "while", "do", "break", "continue",
@@ -693,7 +698,6 @@ fn declared_local(stmt: &str) -> Option<(usize, &str)> {
         "half2", "half3", "half4", "int", "int2", "int3", "int4", "uint", "uint2", "uint3",
         "uint4", "Varyings",
     ];
-    let tokens = msl_identifiers(stmt);
     let &(first_offset, first) = tokens.first()?;
     if first_offset != 0 || STATEMENT_HEADS.contains(&first) {
         return None;
@@ -717,22 +721,28 @@ fn declared_local(stmt: &str) -> Option<(usize, &str)> {
     Some((name_offset, name))
 }
 
-/// Does any statement of `msl` read `name` as an identifier of its own?
-///
-/// The whole text, declaration included, and a field of something else does
-/// not count, which is the same identifier rule the unread-local parser uses.
-fn reads_identifier(msl: &str, name: &str) -> bool {
-    msl.lines().any(|line| {
-        let stmt = line.trim();
-        msl_identifiers(stmt)
-            .iter()
-            .any(|&(at, token)| token == name && (at == 0 || stmt.as_bytes()[at - 1] != b'.'))
-    })
+/// What one pass over the text of an emitted function finds.
+struct LocalScan<'a> {
+    /// Every name some statement of the whole text names as an identifier of its own.
+    ///
+    /// A declaration counts, and a field of something else does not, which is
+    /// the identifier rule the unread-local parser uses.
+    read: FxHashSet<&'a str>,
+    /// Locals the entry point declares and no later statement reads.
+    ///
+    /// In the order their scopes end.
+    unread: Vec<String>,
 }
 
 /// Locals the emitted vertex or fragment function declares and no later statement reads.
+fn unread_locals(msl: &str) -> Vec<String> {
+    scan_locals(msl).unread
+}
+
+/// The names an emitted function reads, and the locals it declares and never reads.
 ///
-/// The parser reads this emitter's own regular output, not general MSL. It
+/// Each line is tokenised once, and its tokens answer both. The parser reads
+/// this emitter's own regular output, not general MSL. It
 /// understands one statement per line; `{` and `}` alone on a line as the
 /// block delimiters, plus a one-line block whose body declares nothing, which
 /// covers an `if (...) { ... }` and the `return FfPsOut { ... };` of the
@@ -746,15 +756,28 @@ fn reads_identifier(msl: &str, name: &str) -> bool {
 /// else that looks like a declaration panics, and so does a body that does not
 /// parse to its closing brace. Everything ahead of the entry point is skipped,
 /// which is where the structs, the shared helpers and the fragment output
-/// struct live.
-fn unread_locals(msl: &str) -> Vec<String> {
+/// struct live; the reads are collected there too.
+fn scan_locals(msl: &str) -> LocalScan<'_> {
+    let mut read = FxHashSet::default();
     let mut scopes: Vec<Vec<(&str, bool)>> = Vec::new();
     let mut in_signature = false;
     let mut continued = false;
+    let mut body_done = false;
     let mut declarations = 0usize;
     let mut unread = Vec::new();
     for line in msl.lines() {
         let stmt = line.trim();
+        let tokens = msl_identifiers(stmt);
+        let field = |offset: usize| offset > 0 && stmt.as_bytes()[offset - 1] == b'.';
+        read.extend(
+            tokens
+                .iter()
+                .filter(|&&(offset, _)| !field(offset))
+                .map(|&(_, token)| token),
+        );
+        if body_done {
+            continue;
+        }
         if scopes.is_empty() {
             // Everything ahead of the entry point's own body: the input
             // struct, the varyings, the shared per-draw uniform, the
@@ -779,9 +802,7 @@ fn unread_locals(msl: &str) -> Vec<String> {
                     .filter(|(_, read)| !read)
                     .map(|(name, _)| (*name).to_string()),
             );
-            if scopes.is_empty() {
-                break;
-            }
+            body_done = scopes.is_empty();
             continue;
         }
         let declared = if continued {
@@ -790,25 +811,26 @@ fn unread_locals(msl: &str) -> Vec<String> {
             // A one-line block keeps its body in the enclosing scope, which
             // holds only while that body declares nothing.
             for segment in stmt.split(['{', '}']) {
+                let segment = segment.trim();
                 assert!(
-                    declared_local(segment.trim()).is_none(),
+                    declared_local(segment, &msl_identifiers(segment)).is_none(),
                     "a declaration inside a one-line block is not understood: `{stmt}`"
                 );
             }
             None
         } else {
-            declared_local(stmt)
+            declared_local(stmt, &tokens)
         };
         let write_target = if declared.is_some() {
             None
         } else {
-            plain_write_target(stmt)
+            plain_write_target(stmt, &tokens)
         };
-        for (offset, token) in msl_identifiers(stmt) {
+        for &(offset, token) in &tokens {
             if Some(offset) == declared.map(|(at, _)| at) || Some(offset) == write_target {
                 continue;
             }
-            if offset > 0 && stmt.as_bytes()[offset - 1] == b'.' {
+            if field(offset) {
                 continue;
             }
             if let Some(decl) = scopes
@@ -833,7 +855,7 @@ fn unread_locals(msl: &str) -> Vec<String> {
         scopes.is_empty() && declarations > 0,
         "the function body did not parse to its closing brace:\n{msl}"
     );
-    unread
+    LocalScan { read, unread }
 }
 
 #[test]
@@ -1015,50 +1037,89 @@ fn the_unread_local_parser_scopes_declarations_reads_and_writes() {
     assert_eq!(unread_locals(msl), ["sibling", "w", "written", "shadowed"]);
 }
 
-#[test]
-fn no_pixel_shader_local_is_declared_unread() {
-    // The pixel twin of the vertex sweep: the fragment function declares the
-    // temporary register, one texture sample per stage that reads one, the
-    // cascade result, the fog terms and the point-sprite stage-in copy, each
-    // under a condition of its own, and a local nothing reads is a Metal
-    // compiler warning per shader. The check is a sweep of what gates any of
-    // them: every operation in the colour role and in the alpha role against
-    // every argument pair, the result register, texture presence, the
-    // cascade's length and its DISABLE terminator, and the variant bits the
-    // emitter branches on. Whatever a future branch declares is covered by
-    // name.
-    use mtld3d_types::{
-        D3DTA_COMPLEMENT, D3DTA_CONSTANT, D3DTA_TEMP, D3DTA_TFACTOR, D3DTOP_DOTPRODUCT3,
-        D3DTOP_SELECTARG2,
-    };
+/// The pixel twin of the vertex sweep, shared by the five sweeps of the fragment emitter.
+///
+/// The fragment function declares the temporary register, one texture sample
+/// per stage that reads one, the cascade result, the fog terms and the
+/// point-sprite stage-in copy, each under a condition of its own, and a local
+/// nothing reads is a Metal compiler warning per shader. The sweeps cover what
+/// gates any of them: every operation in the colour role and in the alpha role
+/// against every argument pair, the result register, texture presence, the
+/// cascade's length and its DISABLE terminator, the variant bits the emitter
+/// branches on, and the bump-environment stages. Whatever a future branch
+/// declares is covered by name.
+///
+/// Both checks read the emitted text and nothing else, so a key whose text an
+/// earlier key of the same sweep already produced is not checked again.
+struct PsLocalSweep {
+    /// Each unread local once, with the first key that declares it.
+    reported: Vec<(String, String)>,
+    /// The emitted texts already checked.
+    checked: FxHashSet<String>,
+}
 
-    let mut reported: Vec<(String, String)> = Vec::new();
-    let mut check = |ps: &FfPsKey, variant: VariantKey| {
+impl PsLocalSweep {
+    fn new() -> Self {
+        Self {
+            reported: Vec::new(),
+            checked: FxHashSet::default(),
+        }
+    }
+
+    fn check(&mut self, ps: &FfPsKey, variant: VariantKey) {
         let msl = emit_ps_ff_named(ps, variant, DEFAULT_PS_ENTRY);
+        if self.checked.contains(&msl) {
+            return;
+        }
+        let scan = scan_locals(&msl);
         // The complement of the sweep, and the half Metal would refuse: a
         // local the function reads has to be declared, so a sample or a write
         // the emitter drops cannot take a reader with it.
         for name in ["temp", "t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7"] {
             assert!(
-                !reads_identifier(&msl, name) || msl.contains(&format!("float4 {name} = ")),
+                !scan.read.contains(name) || msl.contains(&format!("float4 {name} = ")),
                 "`{name}` is read and never declared for {ps:?} with {variant:?}:\n{msl}"
             );
         }
-        for local in unread_locals(&msl) {
-            if !reported.iter().any(|(name, _)| *name == local) {
-                reported.push((local, format!("{ps:?} with {variant:?}")));
+        for local in scan.unread {
+            if !self.reported.iter().any(|(name, _)| *name == local) {
+                self.reported
+                    .push((local, format!("{ps:?} with {variant:?}")));
             }
         }
-    };
-    // Every D3D9 texture operation, the five the emitter answers with its
-    // arg1 fallback among them, plus an undefined code for the fallback arm.
-    let ops: Vec<u8> = (1u32..=26)
+        self.checked.insert(msl);
+    }
+
+    fn assert_none_unread(&self) {
+        let report = self
+            .reported
+            .iter()
+            .map(|(local, key)| format!("  {local} at {key}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            self.reported.is_empty(),
+            "locals declared without a reader, each with one key that declares it:\n{report}"
+        );
+    }
+}
+
+/// Every D3D9 texture operation, plus an undefined code for the fallback arm.
+///
+/// The five operations the emitter answers with its arg1 fallback are among them.
+fn ps_sweep_ops() -> Vec<u8> {
+    (1u32..=26)
         .chain(std::iter::once(200))
         .map(narrow)
-        .collect();
-    // Every argument selector, plus a modifier on the texture and on the
-    // temporary, which wrap the expression that names the local.
-    let args: Vec<u8> = [
+        .collect()
+}
+
+/// Every argument selector, plus a modifier on the texture and on the temporary.
+///
+/// The modifiers wrap the expression that names the local.
+fn ps_sweep_args() -> Vec<u8> {
+    use mtld3d_types::{D3DTA_COMPLEMENT, D3DTA_CONSTANT, D3DTA_TEMP, D3DTA_TFACTOR};
+    [
         D3DTA_DIFFUSE,
         D3DTA_CURRENT,
         D3DTA_TEXTURE,
@@ -1070,17 +1131,24 @@ fn no_pixel_shader_local_is_declared_unread() {
         D3DTA_TEMP | D3DTA_COMPLEMENT,
     ]
     .map(narrow)
-    .to_vec();
-    let stage_flags = |texture: bool, temp_result: bool| {
-        let mut flags = FfStageFlags::empty();
-        flags.set(FfStageFlags::HAS_TEXTURE, texture);
-        flags.set(FfStageFlags::RESULT_TEMP, temp_result);
-        flags
-    };
+    .to_vec()
+}
 
-    // One stage: every operation against every argument pair, in the colour
-    // role and in the alpha role, with each result register and with and
-    // without a bound texture.
+fn stage_flags(texture: bool, temp_result: bool) -> FfStageFlags {
+    let mut flags = FfStageFlags::empty();
+    flags.set(FfStageFlags::HAS_TEXTURE, texture);
+    flags.set(FfStageFlags::RESULT_TEMP, temp_result);
+    flags
+}
+
+#[test]
+fn no_pixel_shader_local_is_declared_unread_in_one_stage() {
+    // Every operation against every argument pair, in the colour role and in
+    // the alpha role, with each result register and with and without a bound
+    // texture.
+    let mut sweep = PsLocalSweep::new();
+    let ops = ps_sweep_ops();
+    let args = ps_sweep_args();
     for &op in &ops {
         for &arg1 in &args {
             for &arg2 in &args {
@@ -1097,7 +1165,7 @@ fn no_pixel_shader_local_is_declared_unread() {
                             alpha_arg2: narrow(D3DTA_CURRENT),
                             flags,
                         };
-                        check(&ps, VariantKey::default());
+                        sweep.check(&ps, VariantKey::default());
                         ps.stages[0] = FfStage {
                             color_op: narrow(D3DTOP_MODULATE),
                             color_arg1: narrow(D3DTA_DIFFUSE),
@@ -1107,17 +1175,26 @@ fn no_pixel_shader_local_is_declared_unread() {
                             alpha_arg2: arg2,
                             flags,
                         };
-                        check(&ps, VariantKey::default());
+                        sweep.check(&ps, VariantKey::default());
                     }
                 }
             }
         }
     }
+    sweep.assert_none_unread();
+}
 
+#[test]
+fn no_pixel_shader_local_is_declared_unread_across_the_temporary_register() {
     // Two stages over the temporary register: a writer whose result is CURRENT
     // or TEMP, a reader whose operation and arguments decide whether the
     // temporary is read at all, and a stage behind a DISABLE that reads both
     // the temporary and a texture from where the cascade has already ended.
+    use mtld3d_types::D3DTA_TEMP;
+
+    let mut sweep = PsLocalSweep::new();
+    let ops = ps_sweep_ops();
+    let args = ps_sweep_args();
     for &op in &ops {
         for &arg in &args {
             for writer_temp in [false, true] {
@@ -1154,17 +1231,24 @@ fn no_pixel_shader_local_is_declared_unread() {
                                     flags: stage_flags(true, false),
                                 };
                             }
-                            check(&ps, VariantKey::default());
+                            sweep.check(&ps, VariantKey::default());
                         }
                     }
                 }
             }
         }
     }
+    sweep.assert_none_unread();
+}
 
+#[test]
+fn no_pixel_shader_local_is_declared_unread_at_any_cascade_length() {
     // Every cascade length, each stage sampling a texture, with the result
     // register on CURRENT and on TEMP and with the last stage reading the
     // temporary.
+    use mtld3d_types::D3DTA_TEMP;
+
+    let mut sweep = PsLocalSweep::new();
     for count in 1usize..=8 {
         for temp_result in [false, true] {
             for last_reads_temp in [false, true] {
@@ -1183,15 +1267,22 @@ fn no_pixel_shader_local_is_declared_unread() {
                 if last_reads_temp {
                     ps.stages[count - 1].color_arg2 = narrow(D3DTA_TEMP);
                 }
-                check(&ps, VariantKey::default());
+                sweep.check(&ps, VariantKey::default());
             }
         }
     }
+    sweep.assert_none_unread();
+}
 
+#[test]
+fn no_pixel_shader_local_is_declared_unread_under_any_variant_bit() {
     // The variant bits, swept on bases that differ in what the cascade itself
     // declares: no stage at all, a textured stage that reads its texture, one
     // that selects the other argument instead, one writing only the temporary,
     // and a DOTPRODUCT3 stage, whose colour operation supplies the alpha.
+    use mtld3d_types::{D3DTOP_DOTPRODUCT3, D3DTOP_SELECTARG2};
+
+    let mut sweep = PsLocalSweep::new();
     let mut bases = vec![default_ps_key()];
     for (color_op, color_arg2, temp_result) in [
         (D3DTOP_MODULATE, D3DTA_CURRENT, false),
@@ -1229,7 +1320,7 @@ fn no_pixel_shader_local_is_declared_unread() {
                 // 0 and D3DCMP_ALWAYS emit no discard; 9 is undefined and
                 // takes the always-pass fallback.
                 for alpha_func in 0u8..=9 {
-                    check(
+                    sweep.check(
                         &ps,
                         VariantKey {
                             alpha_func,
@@ -1242,7 +1333,7 @@ fn no_pixel_shader_local_is_declared_unread() {
                         for source_w in [false, true] {
                             let mut flags = VariantFlags::empty();
                             flags.set(VariantFlags::FOG_SOURCE_W, source_w);
-                            check(
+                            sweep.check(
                                 &ps,
                                 VariantKey {
                                     fog_mode,
@@ -1264,7 +1355,7 @@ fn no_pixel_shader_local_is_declared_unread() {
                     VariantFlags::VPOS_SCALE,
                     VariantFlags::all(),
                 ] {
-                    check(
+                    sweep.check(
                         &ps,
                         VariantKey {
                             flags,
@@ -1276,7 +1367,7 @@ fn no_pixel_shader_local_is_declared_unread() {
                 for (depth, depth_fetch, fetch4, fetch4_alpha, raw_red, volume, cube) in
                     sampler_masks
                 {
-                    check(
+                    sweep.check(
                         &ps,
                         VariantKey {
                             depth_sampler_mask: depth,
@@ -1293,13 +1384,21 @@ fn no_pixel_shader_local_is_declared_unread() {
             }
         }
     }
+    sweep.assert_none_unread();
+}
 
+#[test]
+fn no_pixel_shader_local_is_declared_unread_around_a_bump_stage() {
     // Bump-environment pairs: a bump stage with and without a texture and
     // with each argument pair, ahead of every operation on a next stage that
     // has or lacks a texture and writes CURRENT or TEMP, then a third stage
     // that ends the cascade, reads the temporary or is a bump stage itself.
     // The next stage's sample kind and projection vary, since each declares
     // its own coordinate locals.
+    use mtld3d_types::{D3DTA_CONSTANT, D3DTA_TEMP};
+
+    let mut sweep = PsLocalSweep::new();
+    let ops = ps_sweep_ops();
     let bump_ops = [
         narrow(mtld3d_types::D3DTOP_BUMPENVMAP),
         narrow(mtld3d_types::D3DTOP_BUMPENVMAPLUMINANCE),
@@ -1387,7 +1486,7 @@ fn no_pixel_shader_local_is_declared_unread() {
                                 for projected in [0u8, 0b10] {
                                     ps.tt_projected_mask = projected;
                                     for &variant in &sample_kinds {
-                                        check(&ps, variant);
+                                        sweep.check(&ps, variant);
                                     }
                                 }
                             }
@@ -1397,16 +1496,7 @@ fn no_pixel_shader_local_is_declared_unread() {
             }
         }
     }
-
-    let report = reported
-        .iter()
-        .map(|(local, key)| format!("  {local} at {key}"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(
-        reported.is_empty(),
-        "locals declared without a reader, each with one key that declares it:\n{report}"
-    );
+    sweep.assert_none_unread();
 }
 
 #[test]

@@ -33,8 +33,13 @@ fn exact_bits_at_every_lane_and_register_boundary() {
     let words: Vec<_> = (0..1030)
         .map(|i| f32::from_bits(patterns[i % patterns.len()]))
         .collect();
+    // `rows_differ` reads the length only to compare the two, and walks equal
+    // slices row by row, so a few lengths put a flipped lane at every lane of
+    // a row and in the first, an inner and the last row: none, one to nine
+    // rows, sixteen, and a stage's whole 256-row constant file and one row
+    // short of it.
     for offset in 0..4 {
-        for len in 0..=256 {
+        for len in (0..=9).chain([16, 255, 256]) {
             let rows = words[offset..offset + len * 4].as_chunks::<4>().0;
             let mut copy = rows.to_vec();
             assert!(!rows_differ(rows, &copy));
