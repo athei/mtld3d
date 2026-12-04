@@ -9,6 +9,7 @@ use std::{
 
 use log::{error, info, trace, warn};
 use mtld3d_core::{
+    back_buffer_ring::{BackBufferRing, BackBufferTextures},
     caps,
     config::{CursorScale, Mtld3dConfig},
     display_mode::{
@@ -21,9 +22,9 @@ use mtld3d_core::{
     present::LayerPacing,
 };
 use mtld3d_shared::{
-    AttachMetalLayerParams, CreateBackbufferParams, CreateCommandQueueParams,
-    CreateDepthTextureParams, DestroyCommandQueueParams, GetDeviceInfoParams, InPtr, MetalHandle,
-    OutPtr, ValueIn, VtableThis,
+    AttachMetalLayerParams, CreateCommandQueueParams, CreateDepthTextureParams,
+    DestroyCommandQueueParams, GetDeviceInfoParams, InPtr, MetalHandle, OutPtr, ValueIn,
+    VtableThis,
     mtl::{DeviceCapsFlags, PresentDebugFlags},
     mtl_handle::{MTLDeviceKind, MTLTextureKind, NSViewKind},
     record_handle::DeviceRecordHandle,
@@ -45,7 +46,7 @@ use mtld3d_types::{
 
 use super::{
     D3D_OK, D3DERR_INVALIDCALL, D3DERR_NOTAVAILABLE, LOG_TARGET,
-    device::Direct3DDevice9,
+    device::{BackBufferRequest, Direct3DDevice9, create_back_buffers, destroy_textures},
     encoder::{EncoderThread, FrameData, FrameInit},
     null_out,
     stage_bindings::STAGE_COUNT,
@@ -1962,44 +1963,48 @@ fn create_device_impl(args: &CreateDeviceArgs) -> i32 {
         }
     };
 
-    // Create backbuffer texture
-    let mut bb_params = CreateBackbufferParams {
+    // Create the textures of every buffer of the swap chain.
+    let request = BackBufferRequest {
         device_handle: cq_params.device_handle,
         record_handle: cq_params.record_handle,
-        width: render_width,
-        height: render_height,
+        extent: (render_width, render_height),
         sample_count: u32::from(sample_count),
-        pad0: 0,
-        texture_handle: MetalHandle::NULL,
-        srgb_texture_handle: MetalHandle::NULL,
-        msaa_texture_handle: MetalHandle::NULL,
-        msaa_srgb_texture_handle: MetalHandle::NULL,
+        buffers: mtld3d_core::present::swap_chain_buffers(&pp),
     };
-    let status = unix_call(&mut bb_params);
-    if status != 0 {
-        error!(
-            target: LOG_TARGET,
-            "CreateBackbuffer failed (0x{status:08X}) for {}x{} (render {}x{}) samples={} fmt={}",
-            pp.back_buffer_width,
-            pp.back_buffer_height,
-            bb_params.width,
-            bb_params.height,
-            bb_params.sample_count,
-            pp.back_buffer_format,
-        );
-        destroy_partial_device(&cq_params, layer_params.view_handle, None);
-        restore_from_fullscreen(fullscreen.as_ref());
-        return D3DERR_INVALIDCALL;
-    }
-
-    // Create depth/stencil texture if requested
-    let depth_handle = match create_auto_depth_stencil(&cq_params, &layer_params, &bb_params, &pp) {
-        Ok(handle) => handle,
-        Err(hr) => {
+    let back_buffers = match create_back_buffers(&request) {
+        Ok(back_buffers) => back_buffers,
+        Err(status) => {
+            error!(
+                target: LOG_TARGET,
+                "CreateBackbuffer failed (0x{status:08X}) for {}x{} (render {}x{}) samples={} \
+                 buffers={} fmt={}",
+                pp.back_buffer_width,
+                pp.back_buffer_height,
+                request.extent.0,
+                request.extent.1,
+                request.sample_count,
+                request.buffers,
+                pp.back_buffer_format,
+            );
+            destroy_partial_device(&cq_params, layer_params.view_handle, None);
             restore_from_fullscreen(fullscreen.as_ref());
-            return hr;
+            return D3DERR_INVALIDCALL;
         }
     };
+    let back_buffer_zero = back_buffers
+        .get(0)
+        .copied()
+        .unwrap_or(BackBufferTextures::NULL);
+
+    // Create depth/stencil texture if requested
+    let depth_handle =
+        match create_auto_depth_stencil(&cq_params, &layer_params, &request, &back_buffers, &pp) {
+            Ok(handle) => handle,
+            Err(hr) => {
+                restore_from_fullscreen(fullscreen.as_ref());
+                return hr;
+            }
+        };
 
     let mut render_states = mtld3d_types::render_state_defaults();
     if depth_handle.is_null() {
@@ -2020,7 +2025,7 @@ fn create_device_impl(args: &CreateDeviceArgs) -> i32 {
                 };
                 unix_call(&mut destroy);
             }
-            destroy_partial_device(&cq_params, layer_params.view_handle, Some(&bb_params));
+            destroy_partial_device(&cq_params, layer_params.view_handle, Some(&back_buffers));
             restore_from_fullscreen(fullscreen.as_ref());
             return result;
         }
@@ -2033,10 +2038,7 @@ fn create_device_impl(args: &CreateDeviceArgs) -> i32 {
         view_handle: layer_params.view_handle,
         layer_handle: layer_params.layer_handle,
         pacing: attached_pacing(&layer_params),
-        backbuffer_handle: bb_params.texture_handle,
-        backbuffer_srgb_handle: bb_params.srgb_texture_handle,
-        backbuffer_msaa_handle: bb_params.msaa_texture_handle,
-        backbuffer_msaa_srgb_handle: bb_params.msaa_srgb_texture_handle,
+        back_buffers,
         backbuffer_sample_count: sample_count,
         depth_stencil_handle: depth_handle,
         depth_stencil_format: if depth_handle.is_null() {
@@ -2052,10 +2054,10 @@ fn create_device_impl(args: &CreateDeviceArgs) -> i32 {
         current_frame: FrameData::new(&FrameInit {
             device_handle: cq_params.device_handle,
             record_handle: cq_params.record_handle,
-            backbuffer_handle: bb_params.texture_handle,
-            backbuffer_srgb_handle: bb_params.srgb_texture_handle,
-            backbuffer_msaa_handle: bb_params.msaa_texture_handle,
-            backbuffer_msaa_srgb_handle: bb_params.msaa_srgb_texture_handle,
+            backbuffer_handle: back_buffer_zero.color,
+            backbuffer_srgb_handle: back_buffer_zero.srgb,
+            backbuffer_msaa_handle: back_buffer_zero.msaa,
+            backbuffer_msaa_srgb_handle: back_buffer_zero.msaa_srgb,
             backbuffer_sample_count: sample_count,
             layer_handle: layer_params.layer_handle,
             view_handle: layer_params.view_handle,
@@ -2411,41 +2413,29 @@ fn restore_from_fullscreen(saved: Option<&crate::platform::fullscreen::SavedWind
 /// Called on any failure between `CreateCommandQueue` and the final
 /// `Box::into_raw`. `view_handle` is `MetalHandle::NULL` when the failure
 /// happens before the layer is attached, and `backbuffer` is `None` when it
-/// happens before `CreateBackbuffer` answered. Only the base texture has a
-/// slot on the queue-destroy thunk, so the two sRGB twin views and the
-/// multisampled companion leave through a bulk release ahead of it, the twins
-/// first: each holds a retain on the texture released after it.
+/// happens before the swap chain's buffers were made. Only back buffer 0's
+/// colour texture has a slot on the queue-destroy thunk, so every other
+/// texture of the buffers (the sRGB twin views, the multisampled companions,
+/// the other buffers) leaves through a bulk release ahead of it.
 fn destroy_partial_device(
     cq: &CreateCommandQueueParams,
     view_handle: MetalHandle<NSViewKind>,
-    backbuffer: Option<&CreateBackbufferParams>,
+    back_buffers: Option<&BackBufferRing<BackBufferTextures>>,
 ) {
-    let implicit_handles: Vec<u64> = backbuffer
+    let back_buffer_zero = back_buffers
+        .and_then(|ring| ring.get(0))
+        .map_or(MetalHandle::NULL, |textures| textures.color);
+    let implicit_handles: Vec<u64> = back_buffers
+        .map_or_else(Vec::new, BackBufferRing::handles)
         .into_iter()
-        .flat_map(|bb| {
-            [
-                bb.srgb_texture_handle.raw(),
-                bb.msaa_srgb_texture_handle.raw(),
-                bb.msaa_texture_handle.raw(),
-            ]
-        })
-        .filter(|&handle| handle != 0)
+        .filter(|&handle| handle != back_buffer_zero.raw())
         .collect();
-    if !implicit_handles.is_empty() {
-        let mut destroy = mtld3d_shared::DestroyResourcesBulkParams {
-            kind: mtld3d_shared::mtl::DestroyKind::Texture,
-            pad0: 0,
-            handles_ptr: implicit_handles.as_ptr() as u64,
-            count: u32::try_from(implicit_handles.len()).expect("at most 3 handles"),
-            pad1: 0,
-        };
-        unix_call(&mut destroy);
-    }
+    destroy_textures(&implicit_handles);
     let mut destroy = DestroyCommandQueueParams {
         device_handle: cq.device_handle,
         record_handle: cq.record_handle,
         view_handle,
-        backbuffer_handle: backbuffer.map_or(MetalHandle::NULL, |bb| bb.texture_handle),
+        backbuffer_handle: back_buffer_zero,
         depth_texture_handle: MetalHandle::NULL,
     };
     unix_call(&mut destroy);
@@ -2458,7 +2448,8 @@ fn destroy_partial_device(
 fn create_auto_depth_stencil(
     cq_params: &CreateCommandQueueParams,
     layer_params: &AttachMetalLayerParams,
-    bb_params: &CreateBackbufferParams,
+    request: &BackBufferRequest,
+    back_buffers: &BackBufferRing<BackBufferTextures>,
     pp: &D3DPRESENT_PARAMETERS,
 ) -> Result<MetalHandle<MTLTextureKind>, i32> {
     if pp.enable_auto_depth_stencil == 0 || pp.auto_depth_stencil_format == 0 {
@@ -2472,7 +2463,7 @@ fn create_auto_depth_stencil(
             "auto depth-stencil format {} has no Metal mapping",
             pp.auto_depth_stencil_format
         );
-        destroy_partial_device(cq_params, layer_params.view_handle, Some(bb_params));
+        destroy_partial_device(cq_params, layer_params.view_handle, Some(back_buffers));
         return Err(D3DERR_INVALIDCALL);
     };
     // Sized from the back buffer rather than the present params: the depth
@@ -2480,18 +2471,18 @@ fn create_auto_depth_stencil(
     // already at render resolution when `render.scale` is in play.
     let mut ds_params = CreateDepthTextureParams {
         device_handle: cq_params.device_handle,
-        width: bb_params.width,
-        height: bb_params.height,
+        width: request.extent.0,
+        height: request.extent.1,
         pixel_format: ds_pixel_format,
         // Matches the back buffer: Metal takes a pass's sample count from its
         // attachments and rejects one where they disagree.
-        sample_count: bb_params.sample_count,
+        sample_count: request.sample_count,
         texture_handle: MetalHandle::NULL,
     };
     let status = unix_call(&mut ds_params);
     if status != 0 {
         error!(target: LOG_TARGET, "CreateDepthTexture failed (0x{status:08X})");
-        destroy_partial_device(cq_params, layer_params.view_handle, Some(bb_params));
+        destroy_partial_device(cq_params, layer_params.view_handle, Some(back_buffers));
         return Err(D3DERR_INVALIDCALL);
     }
     info!(

@@ -411,3 +411,89 @@ fn a_lockable_back_buffer_is_refused_only_when_multisampled() {
     pp.flags = D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL;
     assert!(present_flags_are_valid(&pp));
 }
+
+#[test]
+fn copy_and_a_windowed_single_buffer_discard_chain_keep_one_buffer() {
+    use mtld3d_types::{D3DSWAPEFFECT_COPY, D3DSWAPEFFECT_DISCARD};
+
+    use super::swap_chain_rotates;
+    for windowed in [0, 1] {
+        for count in [0, 1] {
+            let mut pp = present_params(D3DSWAPEFFECT_COPY, count);
+            pp.windowed = windowed;
+            assert!(
+                !swap_chain_rotates(&pp),
+                "COPY, windowed {windowed}, {count} back buffers"
+            );
+        }
+    }
+    for count in [0, 1] {
+        assert!(
+            !swap_chain_rotates(&present_params(D3DSWAPEFFECT_DISCARD, count)),
+            "windowed DISCARD, {count} back buffers"
+        );
+    }
+}
+
+#[test]
+fn every_other_chain_rotates_through_a_front_buffer() {
+    use mtld3d_types::{
+        D3DSWAPEFFECT_DISCARD, D3DSWAPEFFECT_FLIP, D3DSWAPEFFECT_FLIPEX, D3DSWAPEFFECT_OVERLAY,
+    };
+
+    use super::swap_chain_rotates;
+    for effect in [
+        D3DSWAPEFFECT_FLIP,
+        D3DSWAPEFFECT_OVERLAY,
+        D3DSWAPEFFECT_FLIPEX,
+    ] {
+        for windowed in [0, 1] {
+            for count in [0, 1, 3] {
+                let mut pp = present_params(effect, count);
+                pp.windowed = windowed;
+                assert!(
+                    swap_chain_rotates(&pp),
+                    "swap effect {effect}, windowed {windowed}, {count} back buffers"
+                );
+            }
+        }
+    }
+    let mut fullscreen = present_params(D3DSWAPEFFECT_DISCARD, 1);
+    fullscreen.windowed = 0;
+    assert!(swap_chain_rotates(&fullscreen), "fullscreen DISCARD");
+    for count in [2, 3] {
+        assert!(
+            swap_chain_rotates(&present_params(D3DSWAPEFFECT_DISCARD, count)),
+            "windowed DISCARD, {count} back buffers"
+        );
+    }
+}
+
+#[test]
+fn a_chain_that_flips_keeps_each_back_buffer_and_a_front_buffer() {
+    use mtld3d_types::{
+        D3DSWAPEFFECT_COPY, D3DSWAPEFFECT_DISCARD, D3DSWAPEFFECT_FLIP, D3DSWAPEFFECT_FLIPEX,
+    };
+
+    use super::swap_chain_buffers;
+    for (effect, count, buffers) in [
+        (D3DSWAPEFFECT_COPY, 0, 1),
+        (D3DSWAPEFFECT_COPY, 1, 1),
+        (D3DSWAPEFFECT_DISCARD, 0, 1),
+        (D3DSWAPEFFECT_DISCARD, 1, 1),
+        (D3DSWAPEFFECT_DISCARD, 2, 3),
+        (D3DSWAPEFFECT_DISCARD, 3, 4),
+        (D3DSWAPEFFECT_FLIP, 0, 2),
+        (D3DSWAPEFFECT_FLIP, 1, 2),
+        (D3DSWAPEFFECT_FLIPEX, 30, 31),
+    ] {
+        assert_eq!(
+            swap_chain_buffers(&present_params(effect, count)),
+            buffers,
+            "swap effect {effect}, {count} back buffers"
+        );
+    }
+    let mut fullscreen = present_params(D3DSWAPEFFECT_DISCARD, 1);
+    fullscreen.windowed = 0;
+    assert_eq!(swap_chain_buffers(&fullscreen), 2, "fullscreen DISCARD");
+}

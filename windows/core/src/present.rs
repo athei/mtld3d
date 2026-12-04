@@ -98,6 +98,46 @@ pub const fn present_flags_are_valid(pp: &D3DPRESENT_PARAMETERS) -> bool {
         || pp.multi_sample_type == D3DMULTISAMPLE_NONE
 }
 
+/// Whether the implicit swap chain rotates its buffers at every `Present`.
+///
+/// A swap chain that flips presents back buffer 0, which becomes the front
+/// buffer; every other back buffer moves down one index and the previous
+/// front buffer becomes the last one. The presented image stays readable
+/// through `GetFrontBufferData` while the next frame draws. Two
+/// swap chains present by copying instead and keep one buffer:
+/// `D3DSWAPEFFECT_COPY`, and a windowed `D3DSWAPEFFECT_DISCARD` chain with
+/// one back buffer (a requested 0 resolves to 1), which D3D9 presents as
+/// `COPY` does. Every other one flips: `FLIP`, `OVERLAY`, `FLIPEX`, a
+/// fullscreen `DISCARD` chain and a windowed `DISCARD` chain with more than
+/// one back buffer.
+#[must_use]
+pub const fn swap_chain_rotates(pp: &D3DPRESENT_PARAMETERS) -> bool {
+    if pp.swap_effect == D3DSWAPEFFECT_COPY {
+        return false;
+    }
+    !(pp.swap_effect == D3DSWAPEFFECT_DISCARD && pp.windowed != 0 && pp.back_buffer_count <= 1)
+}
+
+/// How many buffers the implicit swap chain keeps.
+///
+/// A chain that flips ([`swap_chain_rotates`]) keeps each of its back
+/// buffers (a requested 0 resolves to 1) and a front buffer. A chain that
+/// copies keeps its one back buffer: `D3DSWAPEFFECT_COPY` takes one back
+/// buffer alone, and a windowed `D3DSWAPEFFECT_DISCARD` chain copies only
+/// when it has one.
+#[must_use]
+pub const fn swap_chain_buffers(pp: &D3DPRESENT_PARAMETERS) -> u32 {
+    if swap_chain_rotates(pp) {
+        if pp.back_buffer_count == 0 {
+            2
+        } else {
+            pp.back_buffer_count.saturating_add(1)
+        }
+    } else {
+        1
+    }
+}
+
 #[must_use]
 pub const fn display_sync_for(interval: u32) -> DisplaySync {
     match interval {

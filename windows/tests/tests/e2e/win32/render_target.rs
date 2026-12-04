@@ -1,6 +1,9 @@
-//! The render target tests that read or write through `GetDC`.
+//! The render target tests that read or write through `GetDC` or need a fullscreen device.
 
-use mtld3d_tests::{Harness, os::SurfaceDcGdi};
+use mtld3d_tests::{
+    Harness,
+    os::{SurfaceDcGdi, fullscreen_harness},
+};
 use mtld3d_types::{
     D3D_OK, D3DERR_INVALIDCALL, D3DFMT_A8R8G8B8, D3DFMT_R5G6B5, D3DLOCK_READONLY, D3DPOOL_DEFAULT,
     D3DTEXF_NONE, D3DUSAGE_RENDERTARGET,
@@ -8,7 +11,7 @@ use mtld3d_types::{
 
 use crate::render_target::{
     BLUE, GREEN, RED, assert_rgb_close, back_buffer_sysmem, back_buffer_sysmem_texture,
-    read_surface_pixel,
+    read_surface_pixel, sysmem_pixel,
 };
 
 #[test]
@@ -421,4 +424,23 @@ fn a_dc_held_front_buffer_destination_is_refused() {
             "released, it is taken"
         );
     }
+}
+
+/// A fullscreen `D3DSWAPEFFECT_DISCARD` chain keeps the presented frame while the next draws.
+///
+/// The swap chain rotates, so a read after the next frame's clear returns the
+/// presented green rather than the red being drawn.
+#[test]
+fn a_fullscreen_discard_front_buffer_read_returns_the_presented_frame() {
+    let h = fullscreen_harness(640, 480);
+    let front = back_buffer_sysmem(&h);
+    assert_eq!(h.clear_target(GREEN), 0, "clear green");
+    assert_eq!(h.present(), 0, "present green");
+    assert_eq!(h.clear_target(RED), 0, "the next frame clears red");
+    assert_eq!(h.get_front_buffer_data_hr(&front), 0, "GetFrontBufferData");
+    assert_eq!(
+        sysmem_pixel(&front, 8, 8) & 0x00FF_FFFF,
+        GREEN & 0x00FF_FFFF,
+        "the read returns the presented green, not the red being drawn"
+    );
 }

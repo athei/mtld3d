@@ -1544,10 +1544,11 @@ bitflags::bitflags! {
 ///
 /// `D3DSWAPEFFECT_DISCARD` leaves the back buffer undefined after `Present`,
 /// which is what lets Rule A discard it on first use. `FLIP` and `COPY` define
-/// its contents after `Present`; the one back-buffer texture keeps the pixels
-/// the previous frame left, the closest match, so a game that redraws only
-/// part of the frame without clearing keeps the rest. Only a `Present` of
-/// the implicit swap chain ends the back buffer's contents: a frame that
+/// its contents after `Present`, and the texture the frame draws into keeps
+/// the pixels it holds: under `COPY` the frame just presented, under `FLIP`
+/// what back buffer 1 held before the `Present` moved it to index 0, which
+/// with one back buffer is the frame presented before that. Only a `Present`
+/// of the implicit swap chain ends the back buffer's contents: a frame that
 /// another swap chain's `Present` ended starts with the back buffer as that
 /// frame left it, whatever the swap effect.
 #[derive(Clone, Copy)]

@@ -274,6 +274,10 @@ pub struct HarnessConfig {
     pub config_entries: &'static str,
     /// `D3DPRESENT_PARAMETERS.Windowed`, in its wire encoding (1 = windowed).
     pub windowed: u32,
+    /// `D3DPRESENT_PARAMETERS.SwapEffect`; `D3DSWAPEFFECT_DISCARD` by default.
+    pub swap_effect: u32,
+    /// `D3DPRESENT_PARAMETERS.BackBufferCount`; one by default.
+    pub back_buffer_count: u32,
     /// `CreateDevice` behaviour flags (`D3DCREATE_*`).
     pub behavior_flags: u32,
     /// `D3DPRESENT_PARAMETERS.Flags`, e.g. `D3DPRESENTFLAG_LOCKABLE_BACKBUFFER`.
@@ -308,6 +312,8 @@ impl Default for HarnessConfig {
             window_style: WindowStyle::Borderless,
             config_entries: "",
             windowed: 1,
+            swap_effect: D3DSWAPEFFECT_DISCARD,
+            back_buffer_count: 1,
             behavior_flags: D3DCREATE_HARDWARE_VERTEXPROCESSING,
             present_flags: 0,
             multi_sample_type: 0,
@@ -1202,6 +1208,37 @@ impl Harness {
         expect_ok(
             self.get_render_target_data_hr(&rt, &sysmem),
             "GetRenderTargetData for read_pixel",
+        );
+        let locked = sysmem.lock_rect(mtld3d_types::D3DLOCK_READONLY);
+        let pitch_px = locked.pitch().cast_unsigned() / 4;
+        let idx = (y * pitch_px + x) as usize;
+        locked.as_u32(idx + 1)[idx]
+    }
+
+    /// Read a pixel of the frame presented last as `0xAARRGGBB`, through `GetFrontBufferData`.
+    ///
+    /// [`Self::read_pixel`] reads the back buffer, which after `Present` on a
+    /// swap chain that flips is the texture presented before the last one.
+    /// This reads the front buffer into a `D3DFMT_A8R8G8B8` system-memory
+    /// surface the size of the back buffer, so it answers the presented frame
+    /// on every swap chain, until the next frame writes the back buffer of one
+    /// that copies.
+    ///
+    /// # Panics
+    /// Panics if any step of the read-back chain fails.
+    #[must_use]
+    pub fn read_front_pixel(&self, x: u32, y: u32) -> u32 {
+        let (hr, desc) = self.render_target(0).desc();
+        expect_ok(hr, "GetRenderTarget desc for read_front_pixel");
+        let sysmem = self.create_offscreen_plain_surface(
+            desc.width,
+            desc.height,
+            mtld3d_types::D3DFMT_A8R8G8B8,
+            mtld3d_types::D3DPOOL_SYSTEMMEM,
+        );
+        expect_ok(
+            self.get_front_buffer_data_hr(&sysmem),
+            "GetFrontBufferData for read_front_pixel",
         );
         let locked = sysmem.lock_rect(mtld3d_types::D3DLOCK_READONLY);
         let pitch_px = locked.pitch().cast_unsigned() / 4;
@@ -3758,10 +3795,10 @@ fn present_params(cfg: &HarnessConfig, hwnd: usize) -> D3DPRESENT_PARAMETERS {
         back_buffer_width: cfg.width,
         back_buffer_height: cfg.height,
         back_buffer_format: cfg.back_buffer_format,
-        back_buffer_count: 1,
+        back_buffer_count: cfg.back_buffer_count,
         multi_sample_type: cfg.multi_sample_type,
         multi_sample_quality: cfg.multi_sample_quality,
-        swap_effect: D3DSWAPEFFECT_DISCARD,
+        swap_effect: cfg.swap_effect,
         device_window: hwnd,
         windowed: cfg.windowed,
         enable_auto_depth_stencil: u32::from(cfg.depth_format.is_some()),

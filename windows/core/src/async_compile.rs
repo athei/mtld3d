@@ -221,10 +221,42 @@ pub fn may_skip_draw(color: &[bool], depth: Option<bool>, stencil: Option<bool>)
 /// only what was touched recently. Texture handles are addresses Metal hands
 /// out again, so a texture that is destroyed is forgotten ([`Self::forget`])
 /// before its address can name another.
+///
+/// A swap chain that flips draws into each of its buffers once every turn
+/// of the chain, so for a back buffer "the frame before" is the last frame
+/// it was the back buffer, its previous turn ([`Self::previous_turn`]).
 pub struct ClearHistory {
     /// Index of the current presented frame; starts at 1, so 0 means "never".
     frame: u64,
     textures: FxHashMap<MetalHandle<MTLTextureKind>, TextureHistory>,
+    /// The frames the most recent back-buffer textures were the back buffer.
+    back_buffers: [BackBufferTurns; BACK_BUFFER_TURN_SLOTS],
+    /// This frame's back buffer and its previous turn, 0 on its first.
+    this_turn: (MetalHandle<MTLTextureKind>, u64),
+}
+
+/// How many back-buffer textures [`ClearHistory`] follows the turns of.
+///
+/// One more than the longest swap chain, `D3DPRESENT_BACK_BUFFERS_MAX_EX`
+/// back buffers and a front buffer, so every buffer of a chain keeps its
+/// slot through a whole turn of the chain.
+const BACK_BUFFER_TURN_SLOTS: usize = 32;
+
+/// The last two frames one texture was the frame's back buffer.
+struct BackBufferTurns {
+    texture: MetalHandle<MTLTextureKind>,
+    /// The latest frame it was the back buffer; 0 for an empty slot.
+    last: u64,
+    /// The frame it was the back buffer before `last`; 0 for never.
+    before: u64,
+}
+
+impl BackBufferTurns {
+    const EMPTY: Self = Self {
+        texture: MetalHandle::NULL,
+        last: 0,
+        before: 0,
+    };
 }
 
 #[derive(Default)]
@@ -252,6 +284,8 @@ impl ClearHistory {
         Self {
             frame: 1,
             textures: FxHashMap::default(),
+            back_buffers: [BackBufferTurns::EMPTY; BACK_BUFFER_TURN_SLOTS],
+            this_turn: (MetalHandle::NULL, 0),
         }
     }
 
@@ -261,19 +295,68 @@ impl ClearHistory {
         self.textures.is_empty()
     }
 
-    /// Start the next presented frame, forgetting textures no recent frame cleared or read.
+    /// Start the next presented frame, which draws into `back_buffer`.
     ///
-    /// A mid-frame flush is not a new frame: the application's frame goes
-    /// on, and so do its clears.
-    pub fn begin_frame(&mut self) {
+    /// Forgets the clears no frame since the texture's previous turn made (a
+    /// back buffer waiting for its next turn keeps those since its last), and
+    /// the textures left with no clear and no recent read. A mid-frame
+    /// flush is not a new frame: the application's frame goes on, and so do
+    /// its clears.
+    pub fn begin_frame(&mut self, back_buffer: MetalHandle<MTLTextureKind>) {
         self.frame += 1;
+        self.note_turn(back_buffer);
         let frame = self.frame;
-        self.textures.retain(|_, history| {
-            history
-                .clears
-                .retain(|(_, _, record)| record.last + 1 >= frame);
+        let this_turn = self.this_turn;
+        let slots = &self.back_buffers;
+        self.textures.retain(|&texture, history| {
+            let since = retained_since(slots, this_turn, frame, texture);
+            history.clears.retain(|(_, _, record)| record.last >= since);
             !history.clears.is_empty() || history.fed_within(frame)
         });
+    }
+
+    /// Record that `back_buffer` is the current frame's back buffer.
+    ///
+    /// The slot that names it moves on a turn; otherwise the slot whose last
+    /// turn is oldest takes it. A null texture is ignored and leaves the
+    /// frame with no back buffer of its own.
+    fn note_turn(&mut self, back_buffer: MetalHandle<MTLTextureKind>) {
+        self.this_turn = (MetalHandle::NULL, 0);
+        if back_buffer.is_null() {
+            return;
+        }
+        let frame = self.frame;
+        let slots = &mut self.back_buffers;
+        let index = slots
+            .iter()
+            .position(|turns| turns.texture == back_buffer)
+            .unwrap_or_else(|| {
+                let oldest = slots
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, turns)| turns.last)
+                    .map_or(0, |(index, _)| index);
+                slots[oldest] = BackBufferTurns {
+                    texture: back_buffer,
+                    ..BackBufferTurns::EMPTY
+                };
+                oldest
+            });
+        let slot = &mut slots[index];
+        slot.before = slot.last;
+        slot.last = frame;
+        self.this_turn = (back_buffer, slot.before);
+    }
+
+    /// The frame that counts as "the frame before" this one for `texture`.
+    ///
+    /// For this frame's back buffer, the last frame it was the back buffer
+    /// before this one; for any other texture, and for a back buffer on its
+    /// first turn, the previous frame. A back buffer that is the back buffer
+    /// every frame therefore answers the previous frame too.
+    #[must_use]
+    pub fn previous_turn(&self, texture: MetalHandle<MTLTextureKind>) -> u64 {
+        previous_turn(self.this_turn, self.frame, texture)
     }
 
     /// Remember that `planes` of `texture` at `subresource` were cleared whole this frame.
@@ -330,7 +413,9 @@ impl ClearHistory {
             .iter()
             .find(|(sub, bit, _)| *sub == subresource && *bit == plane.bits())
             .is_some_and(|(_, _, record)| {
-                record.last == self.frame && record.before != 0 && record.before + 1 == self.frame
+                record.last == self.frame
+                    && record.before != 0
+                    && record.before == self.previous_turn(texture)
             })
     }
 
@@ -375,6 +460,14 @@ impl ClearHistory {
     /// inherit this one's clears.
     pub fn forget(&mut self, texture: MetalHandle<MTLTextureKind>) {
         self.textures.remove(&texture);
+        for turns in &mut self.back_buffers {
+            if turns.texture == texture {
+                *turns = BackBufferTurns::EMPTY;
+            }
+        }
+        if self.this_turn.0 == texture {
+            self.this_turn = (MetalHandle::NULL, 0);
+        }
     }
 
     /// Forget every texture, at a device `Reset`.
@@ -384,6 +477,44 @@ impl ClearHistory {
     /// after it.
     pub fn clear(&mut self) {
         self.textures.clear();
+        self.back_buffers = [BackBufferTurns::EMPTY; BACK_BUFFER_TURN_SLOTS];
+        self.this_turn = (MetalHandle::NULL, 0);
+    }
+}
+
+/// The oldest frame whose clears of `texture` [`ClearHistory::begin_frame`] keeps.
+///
+/// This frame's back buffer keeps the clears since its previous turn. A
+/// back buffer waiting for its next turn keeps the ones since its last, which
+/// that turn asks for. Any other texture keeps the previous frame's.
+fn retained_since(
+    slots: &[BackBufferTurns; BACK_BUFFER_TURN_SLOTS],
+    this_turn: (MetalHandle<MTLTextureKind>, u64),
+    frame: u64,
+    texture: MetalHandle<MTLTextureKind>,
+) -> u64 {
+    if texture == this_turn.0 {
+        return previous_turn(this_turn, frame, texture);
+    }
+    slots
+        .iter()
+        .find(|turns| turns.texture == texture && turns.last != 0)
+        .map_or(frame - 1, |turns| turns.last.min(frame - 1))
+}
+
+/// [`ClearHistory::previous_turn`] at `frame`.
+///
+/// `this_turn` is the frame's back buffer and that back buffer's previous turn.
+fn previous_turn(
+    this_turn: (MetalHandle<MTLTextureKind>, u64),
+    frame: u64,
+    texture: MetalHandle<MTLTextureKind>,
+) -> u64 {
+    let (back_buffer, before) = this_turn;
+    if texture == back_buffer && before != 0 {
+        before
+    } else {
+        frame - 1
     }
 }
 

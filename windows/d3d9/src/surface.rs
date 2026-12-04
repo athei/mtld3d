@@ -3,6 +3,7 @@ use core::ffi::c_void;
 use log::trace;
 use mtld3d_core::{
     api_lock::ApiGuard,
+    back_buffer_ring::BackBufferTextures,
     encoder_data::{ColorRegionUpdate, StretchKind},
     held_pages::{HeldPages, PageHolder},
     page_box::PageBox,
@@ -91,10 +92,12 @@ pub struct SystemMemoryDst {
 pub enum ImplicitKind {
     /// Ordinary surface: normal refcount-1 lifecycle, snapshot fields.
     None,
-    /// The implicit render target == backbuffer (`GetRenderTarget(0)` / `GetBackBuffer(0)`).
+    /// A back buffer of the implicit swap chain, by its `GetBackBuffer` index.
     ///
-    /// Resolves color handle + dims from the device's current backbuffer.
-    Backbuffer,
+    /// Index 0 is the implicit render target (`GetRenderTarget(0)`). Resolves
+    /// its textures from the device's buffer at that index, which `Present`
+    /// moves, and its size from the device's back buffer.
+    Backbuffer(u8),
     /// The implicit depth-stencil (`GetDepthStencilSurface`).
     ///
     /// Resolves depth handle + dims + format from the device's current
@@ -344,15 +347,19 @@ impl Direct3DSurface9 {
         }
     }
 
-    /// The device's implicit render target == backbuffer.
+    /// Back buffer `index` of the device's implicit swap chain.
     ///
-    /// Handed out by `GetRenderTarget(0)` / `GetBackBuffer(0)`. Device-owned:
-    /// refcount starts at 0, forwards to the device on the 0↔1 boundary, is
-    /// never freed at refcount 0 (destroyed at device teardown), and resolves
-    /// its color handle, dimensions and format live from the device (see
-    /// [`ImplicitKind`]). `container` is the implicit swapchain wrapper
-    /// `GetContainer` returns.
-    pub fn new_implicit_backbuffer(device_inner: *mut DeviceInner, container: u64) -> Self {
+    /// Handed out by `GetBackBuffer(index)`, and for index 0 by
+    /// `GetRenderTarget(0)`. Device-owned: refcount starts at 0, forwards to
+    /// the device on the 0↔1 boundary, is never freed at refcount 0 (destroyed
+    /// at device teardown), and resolves its color handle, dimensions and
+    /// format live from the device (see [`ImplicitKind`]). `container` is the
+    /// implicit swapchain wrapper `GetContainer` returns.
+    pub fn new_implicit_backbuffer(
+        device_inner: *mut DeviceInner,
+        container: u64,
+        index: u8,
+    ) -> Self {
         let inner = Box::into_raw(Box::new(SurfaceInner {
             device_inner,
             parent_texture: core::ptr::null_mut(),
@@ -380,7 +387,7 @@ impl Direct3DSurface9 {
             dc_lock: DcLockState::default(),
             lock_flags: 0,
             state_owner_texture: core::ptr::null_mut(),
-            implicit_kind: ImplicitKind::Backbuffer,
+            implicit_kind: ImplicitKind::Backbuffer(index),
             container,
         }));
         Self {
@@ -1013,18 +1020,23 @@ impl Direct3DSurface9 {
         self.inner().live_color_handle()
     }
 
+    /// The implicit swap chain's back-buffer index of this surface, `None` for any other surface.
+    pub fn implicit_back_buffer_index(&self) -> Option<usize> {
+        match self.inner().implicit_kind {
+            ImplicitKind::Backbuffer(index) => Some(usize::from(index)),
+            _ => None,
+        }
+    }
+
     /// sRGB twin view of [`Self::metal_color_handle`], or null.
     ///
     /// The implicit back buffer answers with the device's current twin, which
     /// `Reset` and an auto-resize replace along with the texture itself.
     pub fn metal_color_srgb_handle(&self) -> MetalHandle<MTLTextureKind> {
         let inner = self.inner();
-        if inner.implicit_kind == ImplicitKind::Backbuffer && !inner.device_inner.is_null() {
-            // SAFETY: `device_inner` is the live owning device; it outlives
-            // its child surfaces per D3D9 lifetime rules.
-            return unsafe { (*inner.device_inner).backbuffer_srgb_handle() };
-        }
-        inner.metal_color_srgb_handle
+        inner
+            .device_back_buffer()
+            .map_or(inner.metal_color_srgb_handle, |textures| textures.srgb)
     }
 
     /// Multisampled companion of the colour texture, null when there is none.
@@ -1553,50 +1565,47 @@ impl SurfaceInner {
     const fn follows_device(&self) -> bool {
         matches!(
             self.implicit_kind,
-            ImplicitKind::Backbuffer | ImplicitKind::DepthStencil
+            ImplicitKind::Backbuffer(_) | ImplicitKind::DepthStencil
         ) && !self.device_inner.is_null()
     }
 
-    /// Live Metal color handle.
+    /// The device's current textures at this implicit back buffer's index.
     ///
-    /// The device's current backbuffer for an implicit `Backbuffer` surface,
-    /// else the stored snapshot. Implicit surfaces never observe a stale handle
-    /// after a resize/`Reset` recreates the backbuffer.
-    fn live_color_handle(&self) -> MetalHandle<MTLTextureKind> {
-        if self.implicit_kind == ImplicitKind::Backbuffer && !self.device_inner.is_null() {
-            // SAFETY: `device_inner` is the live owning device; it outlives its
-            // child surfaces per D3D9 lifetime rules.
-            unsafe { (*self.device_inner).backbuffer_handle() }
-        } else {
-            self.metal_color_handle
+    /// `None` for every other surface. Read on each call, so a back buffer
+    /// never observes a handle that `Present` moved away or that a
+    /// resize/`Reset` freed.
+    fn device_back_buffer(&self) -> Option<BackBufferTextures> {
+        match self.implicit_kind {
+            ImplicitKind::Backbuffer(index) if !self.device_inner.is_null() => {
+                // SAFETY: `device_inner` is the live owning device; it outlives
+                // its child surfaces per D3D9 lifetime rules.
+                Some(*unsafe { (*self.device_inner).back_buffer_textures(usize::from(index)) })
+            }
+            _ => None,
         }
+    }
+
+    /// Live Metal color handle: the device's for an implicit back buffer, else the stored snapshot.
+    fn live_color_handle(&self) -> MetalHandle<MTLTextureKind> {
+        self.device_back_buffer()
+            .map_or(self.metal_color_handle, |textures| textures.color)
     }
 
     /// Live multisampled colour companion.
     ///
-    /// The device's current one for the implicit back buffer, else the stored
+    /// The device's current one for an implicit back buffer, else the stored
     /// snapshot. Null for every surface that is not multisampled.
     fn live_msaa_handle(&self) -> MetalHandle<MTLTextureKind> {
-        if self.implicit_kind == ImplicitKind::Backbuffer && !self.device_inner.is_null() {
-            // SAFETY: `device_inner` is the live owning device; it outlives its
-            // child surfaces per D3D9 lifetime rules.
-            unsafe { (*self.device_inner).backbuffer_msaa_handle() }
-        } else {
-            self.metal_msaa_handle
-        }
+        self.device_back_buffer()
+            .map_or(self.metal_msaa_handle, |textures| textures.msaa)
     }
 
     /// Live sRGB twin view of the multisampled colour companion.
     ///
     /// Resolved the same way `live_msaa_handle` is, and null wherever that is.
     fn live_msaa_srgb_handle(&self) -> MetalHandle<MTLTextureKind> {
-        if self.implicit_kind == ImplicitKind::Backbuffer && !self.device_inner.is_null() {
-            // SAFETY: `device_inner` is the live owning device; it outlives its
-            // child surfaces per D3D9 lifetime rules.
-            unsafe { (*self.device_inner).backbuffer_msaa_srgb_handle() }
-        } else {
-            self.metal_msaa_srgb_handle
-        }
+        self.device_back_buffer()
+            .map_or(self.metal_msaa_srgb_handle, |textures| textures.msaa_srgb)
     }
 
     /// Live multisample configuration.
@@ -2041,11 +2050,22 @@ pub unsafe fn add_reported_usage(ptr: *mut c_void, usage: u32) {
 /// are read while they still describe the surface the application holds.
 pub struct HeldSurface {
     ptr: u64,
+    kind: ImplicitKind,
     width: u32,
     height: u32,
     format: u32,
     render_scale: RenderScale,
     multi_sample: SurfaceMultiSample,
+}
+
+impl HeldSurface {
+    /// The held surface's back-buffer index, `None` for the depth stencil.
+    pub fn back_buffer_index(&self) -> Option<usize> {
+        match self.kind {
+            ImplicitKind::Backbuffer(index) => Some(usize::from(index)),
+            _ => None,
+        }
+    }
 }
 
 /// Capture the cached implicit surface at `ptr` if the application holds it.
@@ -2069,6 +2089,7 @@ pub unsafe fn hold_implicit_surface(ptr: u64) -> Option<HeldSurface> {
     }
     Some(HeldSurface {
         ptr,
+        kind: inner.implicit_kind,
         width: inner.live_width(),
         height: inner.live_height(),
         format: inner.live_format(),
@@ -2102,15 +2123,15 @@ pub unsafe fn detach_implicit_surface(held: &HeldSurface) {
     // SAFETY: `inner_ptr` is its live `SurfaceInner`; access is exclusive
     // under the device's `Reset`.
     let inner = unsafe { &mut *inner_ptr };
-    let kind = inner.implicit_kind;
     // SAFETY: `hold_implicit_surface` checked the device pointer, and the
     // device is live during its `Reset`.
     let device = unsafe { &*inner.device_inner };
-    let standalone_kind = if kind == ImplicitKind::Backbuffer {
-        inner.metal_color_handle = device.backbuffer_handle();
-        inner.metal_color_srgb_handle = device.backbuffer_srgb_handle();
-        inner.metal_msaa_handle = device.backbuffer_msaa_handle();
-        inner.metal_msaa_srgb_handle = device.backbuffer_msaa_srgb_handle();
+    let standalone_kind = if let Some(index) = held.back_buffer_index() {
+        let textures = device.back_buffer_textures(index);
+        inner.metal_color_handle = textures.color;
+        inner.metal_color_srgb_handle = textures.srgb;
+        inner.metal_msaa_handle = textures.msaa;
+        inner.metal_msaa_srgb_handle = textures.msaa_srgb;
         mtld3d_core::format::StandaloneSurfaceKind::ColorTarget
     } else {
         inner.metal_depth_handle = device.depth_stencil_handle();
@@ -2696,7 +2717,7 @@ extern "system" fn surface_lock_rect(
             let inner = obj.inner();
             classify_color_surface_lock(
                 inner.system_memory.is_some(),
-                inner.implicit_kind == ImplicitKind::Backbuffer,
+                matches!(inner.implicit_kind, ImplicitKind::Backbuffer(_)),
             )
         };
         return match route {
@@ -3651,7 +3672,7 @@ impl SurfaceInner {
     /// of the backbuffer take: `GetDC` is rejected without it, and so is a
     /// `LockRect` asking for anything but `D3DLOCK_READONLY`.
     fn is_lockable_backbuffer(&self) -> bool {
-        self.implicit_kind == ImplicitKind::Backbuffer
+        matches!(self.implicit_kind, ImplicitKind::Backbuffer(_))
             && !self.device_inner.is_null()
             // SAFETY: `device_inner` is non-null (checked) and points to the live
             // owning device, which outlives its child surfaces.
@@ -3727,7 +3748,7 @@ impl SurfaceInner {
         // persistent CPU store. `surface_get_dc` performs a full read-back into
         // `self.readback` immediately before this call, so a held DC reads the
         // backbuffer's current pixels (BGRA8, matching the X8R8G8B8 DIB order).
-        if self.implicit_kind == ImplicitKind::Backbuffer {
+        if matches!(self.implicit_kind, ImplicitKind::Backbuffer(_)) {
             let page = self.readback.as_ref()?;
             let format = self.live_format();
             let fmt = mtld3d_core::format::map_d3d_format(format)?;

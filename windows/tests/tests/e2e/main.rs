@@ -22,6 +22,7 @@ mod a2r10g10b10;
 mod additional_swap_chain;
 mod async_compile;
 mod ati2;
+mod back_buffer_chain;
 mod bench;
 mod bench_api_cost;
 mod bench_buffers;

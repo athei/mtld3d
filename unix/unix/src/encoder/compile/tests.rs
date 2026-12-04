@@ -249,10 +249,10 @@ fn a_null_render_target_0_is_judged_by_its_depth_and_stencil_planes() {
         RenderScale::IDENTITY,
     );
 
-    enc.cleared_targets.begin_frame();
+    enc.cleared_targets.begin_frame(back_buffer);
     enc.cleared_targets.record(depth, 0, planes);
     assert!(!enc.targets_rebuilt(planes), "both planes cleared once");
-    enc.cleared_targets.begin_frame();
+    enc.cleared_targets.begin_frame(back_buffer);
     enc.cleared_targets.record(depth, 0, ClearPlanes::DEPTH);
     assert!(
         !enc.targets_rebuilt(planes),
