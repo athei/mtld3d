@@ -576,8 +576,8 @@ fn on_released_staging<T>(
         }
     }
     panic!(
-        "precondition: in {attempts} attempts no create took a released texture's staging back \
-         from the page-box pool"
+        "precondition: no create took a released texture's staging back from the page-box pool \
+         (attempts: {attempts})"
     );
 }
 
