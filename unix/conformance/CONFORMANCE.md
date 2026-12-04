@@ -648,24 +648,18 @@ record. A knob, where one makes sense, is named with its default.
   872, the ten of `test_reset`, the ten of `test_reset_ex`,
   `test_backbuffer_resize` 3925/3926 and the three of `test_sysmem_draw`. No
   knob.
-- **Every back-buffer index of a swap chain is one surface.** With
-  `BackBufferCount` above one, D3D9 keeps a chain of back buffers that
+- **Every back-buffer index of an additional swap chain is one surface.**
+  With `BackBufferCount` above one, D3D9 keeps a chain of back buffers that
   `Present` rotates, and `GetBackBuffer` hands back a distinct surface for
-  each index. Here every index of a swap chain, the implicit one included,
-  hands back the same surface object over one texture (the device's back
-  buffer for the implicit chain, the chain's own for an additional one), so a
-  game that writes one index sees it in all of them, and
-  a `StretchRect` that stretches between two indices is refused with
-  `D3DERR_INVALIDCALL` as a stretch inside one surface, where D3D9 copies it.
-  An implicit chain that flips trades that texture with one front-buffer
-  texture at every `Present` (see the `GetFrontBufferData` entry below), so
-  its back buffer after `Present` holds the frame presented before the last,
-  as a chain of one back buffer does in D3D9; a longer chain is not kept. A
-  texture per index would cost memory no tested game needs: they draw into
-  the current back buffer and present it. `visual.c/test_flip` 22101 and
-  22112 observe it: that test creates three back buffers and reads the
-  current back buffer of a two-texture rotation rather than of a
-  four-buffer chain (see its cluster below). No knob.
+  each index. The implicit swap chain does so here, as in DXVK: one texture
+  per back buffer and one for the front buffer, rotated at every `Present`
+  that flips. A chain from `CreateAdditionalSwapChain` keeps one texture and
+  hands back the same surface object for every index, so a game that writes
+  one index sees it in all of them, and a `StretchRect` that stretches
+  between two of its indices is refused with `D3DERR_INVALIDCALL` as a
+  stretch inside one surface, where D3D9 copies it. No tested game is known
+  to read an index other than 0 of an additional chain. No conformance site
+  observes it. No knob.
 - **An extended device's leave undoes a move another thread makes during the
   mode restore.** Leaving fullscreen, D3D9Ex restores the display mode, then
   the window's style and visibility, and leaves its position and size alone;
@@ -721,9 +715,9 @@ record. A knob, where one makes sense, is named with its default.
   at 1080p on an M1) and a texture of its size, for every game on such a
   chain, where no title is known to read the front buffer after drawing into
   the next frame. Every other implicit swap chain flips, as in DXVK: it
-  keeps a second texture of the back buffer's size and trades the two at
-  every `Present`, and `GetFrontBufferData` reads the one presented last,
-  which holds the presented image until the next `Present`. DXVK reads the
+  keeps a texture per back buffer and one for the front buffer, rotates
+  them at every `Present`, and `GetFrontBufferData` reads the one presented
+  last, which holds the presented image until the next `Present`. DXVK reads the
   back buffer the same way for the two chains that copy. No conformance
   site observes it; the end-to-end `render_target` tests pin the read on
   both kinds of chain. No knob.
@@ -1819,29 +1813,6 @@ format the pass has no attachment for. D3D9 never defined the case: every
 assertion here carries a second accepted colour under `broken()`, and the
 comments in the test record that AMD and Nvidia disagree about whether the
 draw happens at all.
-
-### visual.c/test_flip
-Sites: 22101=expected 22112=expected
-
-The device is created with D3DSWAPEFFECT_DISCARD, under which post-Present
-backbuffer contents are UNDEFINED by spec; the test observes native's
-incidental flip-chain content rotation. Not emulating that is
-spec-compliant. Surface identity and lockable read-back now pass. A title
-relying on flip-chain read-back under FLIP/COPY swap effects would be a
-different (real) matter.
-
-The original `expected` classification of all five sites was wrong: their raw
-result was `0xdeadbeef`, not a colour from an undefined backbuffer. The lockable
-read-back helper accepts only `A8R8G8B8`, and the backbuffer's `GetDesc`
-incorrectly reported `X8R8G8B8`. That descriptor defect was `real`, including on
-the mixed sites whose remaining assertions observe undefined contents.
-
-Reporting the requested `A8R8G8B8` format lets the helper read pixels. Sites
-22103, 22114 and 22120 pass on both architectures. Sites 22101 and 22112
-return actual colours from the shared backing rather than a rotating chain,
-so only their by-design remainder is classified `expected`.
-That shared backing is the kept divergence "Every back-buffer index of a swap
-chain is one surface" above.
 
 ### visual.c/test_max_index16
 Sites: 24181=expected 24183=expected

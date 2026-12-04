@@ -1546,8 +1546,9 @@ bitflags::bitflags! {
 /// which is what lets Rule A discard it on first use. `FLIP` and `COPY` define
 /// its contents after `Present`, and the texture the frame draws into keeps
 /// the pixels it holds: under `COPY` the frame just presented, under `FLIP`
-/// the front buffer it traded places with, which holds the frame presented
-/// before that. Only a `Present` of the implicit swap chain ends the back
+/// what back buffer 1 held before the `Present` moved it to index 0, which
+/// with one back buffer is the frame presented before that. Only a `Present`
+/// of the implicit swap chain ends the back
 /// buffer's contents: a frame that another swap chain's `Present` ended
 /// starts with the back buffer as that frame left it, whatever the swap
 /// effect.

@@ -254,7 +254,7 @@ the copy reads every draw recorded before the call and none after. The
 submission encodes it on the frame's command buffer, resolving a source
 rasterized smaller under `render.scale` up to its logical size first, as a
 back-buffer `LockRect` does. An implicit swap chain that flips keeps a
-front-buffer texture (see "The implicit swap chain flips" below), which holds
+front buffer (see "The implicit swap chain flips" below), which holds
 the presented image until the next `Present`, and the front buffer is read
 from it. A chain that copies has none, so the back-buffer texture is read
 there: a call after `Present` and before the next frame first writes the back
@@ -265,23 +265,35 @@ divergence, `docs/STATUS.md`).
 
 `mtld3d_core::present::swap_chain_rotates` decides it from the present
 parameters: `D3DSWAPEFFECT_COPY` and a windowed `D3DSWAPEFFECT_DISCARD` chain
-with one back buffer copy, every other chain flips. `CreateBackbuffer` then
-makes a second texture of the back buffer's size and format with its sRGB twin
-(`back_buffers = 2`, label `mtld3d-backbuffer-1`), at `CreateDevice`, `Reset`
-(which also recreates when the answer changes) and an automatic resize. The
-multisampled companion stays one: every frame header names the texture it
-resolves into. A `Present` of the implicit back buffer
-(`DeviceInner::flip_implicit_swap_chain`) trades the device's back-buffer and
-front-buffer handles after the outgoing frame recorded its last command, and
-points the saved render-target bindings at the new back buffer; the outgoing
-frame's header still names the texture it presents, and the next frame's
-header names the other one, so nothing else crosses the boundary. The
-implicit back-buffer surface resolves its handles from the device, so it
-follows the trade. Another swap chain's `Present` trades nothing. The
+with one back buffer copy, every other chain flips.
+`present::swap_chain_buffers` gives the number of buffers: one for a chain that
+copies, `BackBufferCount + 1` for one that flips (a back buffer per index and a
+front buffer). The PE side calls `CreateBackbuffer` once per buffer, at
+`CreateDevice`, `Reset` (which also recreates when the count changes) and an
+automatic resize; each call makes a colour texture, its sRGB twin and, on a
+multisampled chain, a multisampled companion with its twin. The device keeps
+them in a `BackBufferRing`: index `i` is `GetBackBuffer(i)`, the last entry the
+front buffer. A `Present` of the implicit back buffer
+(`DeviceInner::flip_implicit_swap_chain`) rotates the ring after the outgoing
+frame recorded its last command: back buffer 0 becomes the front buffer, every
+other back buffer moves down one index, and the front buffer becomes the last
+index. The rotation moves four handles per buffer in a `VecDeque` and
+allocates nothing. The outgoing frame's header still names the texture it
+presents, and the next frame's header names the new back buffer 0, so nothing
+else crosses the boundary.
+
+Each back-buffer surface carries its index and resolves its handles from the
+ring on each call, so it follows the rotation. A render-target binding holds
+handles, so the index is resolved where a binding is made: `SetRenderTarget`
+binds back buffer 0 as the frame's back buffer and any other index as a
+standalone colour target, and a `Present` that rotates, and an automatic
+resize, point each saved binding of a back-buffer index at that index's new
+textures (`retarget_implicit_bindings`, one check per render-target slot). No
+draw does any of this. Another swap chain's `Present` rotates nothing. The
 presenter's wait for the pending present before a later submission commits
-stays as it is: with two textures the next frame no longer writes the one a
-pending present reads, but a frame can still write an additional chain's
-texture, and the wait does not know which textures a submission writes.
+stays as it is: the next frame no longer writes the texture a pending present
+reads, but a frame can still write an additional chain's texture, and the
+wait does not know which textures a submission writes.
 
 The destination keeps the seq of the frame that carries the copy
 (`QueuedReadback`; a texture keeps one per subresource) and settles the way an

@@ -310,6 +310,38 @@ fn a_flipping_back_buffer_cleared_on_each_of_its_turns_is_regenerated() {
     );
 }
 
+/// A chain of the longest length keeps every buffer's previous turn through a whole turn of it.
+///
+/// Thirty back buffers and a front buffer: each texture is the back buffer
+/// every 31st frame, and a clear on each of its turns counts as regenerated.
+#[test]
+fn every_buffer_of_a_thirty_one_buffer_chain_keeps_its_previous_turn() {
+    let mut history = ClearHistory::new();
+    let buffers: Vec<_> = (1..=31_u64).map(|n| texture(n * 0x1000)).collect();
+    for _ in 0..2 {
+        for &buffer in &buffers {
+            history.begin_frame(buffer);
+            history.record(buffer, 0, ClearPlanes::COLOR);
+        }
+    }
+    let last = buffers[30];
+    assert_eq!(
+        history.previous_turn(last),
+        32,
+        "one whole turn of the chain back"
+    );
+    assert!(
+        history.regenerated(last, 0, ClearPlanes::COLOR),
+        "cleared on this turn and the one before"
+    );
+    history.begin_frame(buffers[0]);
+    history.record(buffers[0], 0, ClearPlanes::COLOR);
+    assert!(
+        history.regenerated(buffers[0], 0, ClearPlanes::COLOR),
+        "the first buffer still knows its previous turn"
+    );
+}
+
 /// A back buffer left uncleared on one of its turns starts its streak over.
 #[test]
 fn a_flipping_back_buffer_that_missed_a_turn_restarts_the_streak() {

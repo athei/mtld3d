@@ -436,7 +436,7 @@ fn copy_and_a_windowed_single_buffer_discard_chain_keep_one_buffer() {
 }
 
 #[test]
-fn every_other_chain_trades_its_back_buffer_with_the_front_buffer() {
+fn every_other_chain_rotates_through_a_front_buffer() {
     use mtld3d_types::{
         D3DSWAPEFFECT_DISCARD, D3DSWAPEFFECT_FLIP, D3DSWAPEFFECT_FLIPEX, D3DSWAPEFFECT_OVERLAY,
     };
@@ -470,24 +470,30 @@ fn every_other_chain_trades_its_back_buffer_with_the_front_buffer() {
 }
 
 #[test]
-fn a_chain_that_flips_needs_a_second_back_buffer_texture() {
-    use mtld3d_types::{D3DSWAPEFFECT_COPY, D3DSWAPEFFECT_DISCARD, D3DSWAPEFFECT_FLIP};
+fn a_chain_that_flips_keeps_each_back_buffer_and_a_front_buffer() {
+    use mtld3d_types::{
+        D3DSWAPEFFECT_COPY, D3DSWAPEFFECT_DISCARD, D3DSWAPEFFECT_FLIP, D3DSWAPEFFECT_FLIPEX,
+    };
 
-    use super::back_buffer_textures;
-    assert_eq!(
-        back_buffer_textures(&present_params(D3DSWAPEFFECT_COPY, 1)),
-        1
-    );
-    assert_eq!(
-        back_buffer_textures(&present_params(D3DSWAPEFFECT_DISCARD, 1)),
-        1
-    );
-    assert_eq!(
-        back_buffer_textures(&present_params(D3DSWAPEFFECT_DISCARD, 2)),
-        2
-    );
-    assert_eq!(
-        back_buffer_textures(&present_params(D3DSWAPEFFECT_FLIP, 1)),
-        2
-    );
+    use super::swap_chain_buffers;
+    for (effect, count, buffers) in [
+        (D3DSWAPEFFECT_COPY, 0, 1),
+        (D3DSWAPEFFECT_COPY, 1, 1),
+        (D3DSWAPEFFECT_DISCARD, 0, 1),
+        (D3DSWAPEFFECT_DISCARD, 1, 1),
+        (D3DSWAPEFFECT_DISCARD, 2, 3),
+        (D3DSWAPEFFECT_DISCARD, 3, 4),
+        (D3DSWAPEFFECT_FLIP, 0, 2),
+        (D3DSWAPEFFECT_FLIP, 1, 2),
+        (D3DSWAPEFFECT_FLIPEX, 30, 31),
+    ] {
+        assert_eq!(
+            swap_chain_buffers(&present_params(effect, count)),
+            buffers,
+            "swap effect {effect}, {count} back buffers"
+        );
+    }
+    let mut fullscreen = present_params(D3DSWAPEFFECT_DISCARD, 1);
+    fullscreen.windowed = 0;
+    assert_eq!(swap_chain_buffers(&fullscreen), 2, "fullscreen DISCARD");
 }

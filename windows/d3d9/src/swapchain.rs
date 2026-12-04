@@ -468,14 +468,15 @@ extern "system" fn swapchain_get_back_buffer(
     if i_back_buffer >= obj.inner().present_params.back_buffer_count {
         return D3DERR_INVALIDCALL;
     }
-    // The implicit swapchain's backbuffer IS the device's implicit render target:
-    // return the same device-owned cached surface so `GetSwapChain(0)
+    // The implicit swapchain's back buffers ARE the device's: return the same
+    // device-owned cached surface per index so `GetSwapChain(0)
     // .GetBackBuffer(0)`, `GetRenderTarget(0)` and `GetBackBuffer(0)` share one
     // identity (the `pRenderTarget == pBackBuffer` invariant the suite checks).
+    // The count is at most `D3DPRESENT_BACK_BUFFERS_MAX_EX`, so the index fits.
     if obj.inner().owned_by_device {
         // SAFETY: `device_inner` is the live owning device (see `SwapChainInner`).
         let dev = unsafe { &mut *obj.inner().device_inner };
-        let surf = dev.get_or_create_implicit_render_target();
+        let surf = dev.get_or_create_implicit_back_buffer(u8::try_from(i_back_buffer).unwrap_or(0));
         // SAFETY: `surf` is the live cached implicit RT surface.
         let add_ref = unsafe { (*surf).vtbl().add_ref };
         // SAFETY: calling the surface AddRef thunk; D3D9 mandates AddRef on return.

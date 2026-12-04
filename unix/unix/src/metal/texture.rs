@@ -74,13 +74,11 @@ fn mint<T: objc2::Message>(texture: Retained<T>) -> u64 {
 /// The caller passes the result to [`clear_new_color_textures`] before the
 /// handle reaches the PE side: the back buffer is presentable before the
 /// application's first draw or clear reaches it (a `Present` with no
-/// rendering is legal D3D9, and routine right after a `Reset`). `label` names
-/// the texture and its sRGB twin in a GPU capture.
+/// rendering is legal D3D9, and routine right after a `Reset`).
 pub fn create_backbuffer(
     device_handle: MetalHandle<MTLDeviceKind>,
     width: u32,
     height: u32,
-    label: &'static str,
 ) -> Option<(MetalHandle<MTLTextureKind>, u64)> {
     // A degenerate backbuffer size, e.g. resolved from the off-screen monitor
     // geometry the conformance suite probes, fails CreateBackbuffer
@@ -92,14 +90,20 @@ pub fn create_backbuffer(
         log::error!(target: crate::LOG_TARGET, "create_backbuffer: null device handle");
         return None;
     };
-    let texture = create_color_texture(&device, width, height, PixelFormat::Bgra8Unorm, label)?;
+    let texture = create_color_texture(
+        &device,
+        width,
+        height,
+        PixelFormat::Bgra8Unorm,
+        "mtld3d-backbuffer",
+    )?;
     let srgb_handle = srgb_twin_view(
         &texture,
         PixelFormat::Bgra8Unorm,
         1,
         1,
         IDENTITY_SWIZZLE,
-        label,
+        "mtld3d-backbuffer",
     );
     // SAFETY: `Retained::into_raw` transfers the retain into a raw
     // pointer; `MetalHandle::new` adopts it as the canonical retain.

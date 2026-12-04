@@ -8451,10 +8451,10 @@ fn a_front_buffer_read_before_the_next_frame_draws_returns_the_presented_frame()
 /// A swap chain that flips keeps the presented frame for `GetFrontBufferData` while the next draws.
 ///
 /// `D3DSWAPEFFECT_FLIP` and a windowed `D3DSWAPEFFECT_DISCARD` chain with two
-/// back buffers present one texture and draw the next frame into the other,
+/// back buffers present one texture and draw the next frame into another,
 /// so a read after the next frame's clear still returns the presented frame.
 /// The second round presents through the swap chain and reads through it, so
-/// both entry points trade and read the same pair.
+/// both entry points rotate and read the same chain.
 #[test]
 fn a_rotating_swap_chain_keeps_the_presented_frame_while_the_next_frame_draws() {
     for (swap_effect, back_buffer_count) in [(D3DSWAPEFFECT_FLIP, 1), (D3DSWAPEFFECT_DISCARD, 2)] {

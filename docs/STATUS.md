@@ -137,8 +137,8 @@ divergences from D3D9 it keeps on purpose. The tested games are in
   single-level system-memory texture or offscreen plain surface as user
   memory, reports `WHQLLevel` 1 and a `GetAvailableTextureMem` that does not
   shrink, and accepts the FLIPEX and OVERLAY swap effects and up to 30 back
-  buffers: they pass validation, and the device presents through one back
-  buffer traded with one front buffer, as it does for `FLIP`. Its default-pool
+  buffers: they pass validation, and the device keeps a texture per back
+  buffer and one front buffer and rotates them, as it does for `FLIP`. Its default-pool
   `CreateTexture` with a `pSharedHandle` slot holding a handle opens the
   texture a Direct3D 11 device of the same process shared under it, where
   that runtime shares its textures through Metal, as a single level of
@@ -220,10 +220,17 @@ unless its entry says otherwise.
   at the device's interval, warned once when the two differ. A device that has
   made an additional swap chain keeps its own back buffer across a later
   `WM_SIZE`, as D3D9 does.
-  Within any one swap chain, the implicit one included, every back-buffer
-  index hands back the same surface object over one texture, so a
-  `StretchRect` that stretches between two of them is refused as a stretch
-  inside one surface (see the kept divergences below).
+  Within an additional swap chain every back-buffer index hands back the
+  same surface object over one texture, so a `StretchRect` that stretches
+  between two of them is refused as a stretch inside one surface (see the
+  kept divergences below).
+- The implicit swap chain's back buffers. A chain that flips (every chain
+  but `D3DSWAPEFFECT_COPY` and a windowed `D3DSWAPEFFECT_DISCARD` with one
+  back buffer) keeps one texture per back buffer and one for the front
+  buffer, and `Present` moves each back buffer down one index, back buffer 0
+  to the front buffer and the front buffer to the last index, as D3D9 does.
+  `GetBackBuffer` hands back a surface per index, and a render target bound
+  to an index follows that index across `Present`.
 - `Present` arguments: a source rect, a destination rect, a destination
   window override and a dirty region are accepted on
   `IDirect3DDevice9::Present` and `IDirect3DSwapChain9::Present` and ignored,
@@ -523,10 +530,10 @@ is in [`CONFORMANCE.md`](../unix/conformance/CONFORMANCE.md#kept-divergences).
   surface of its A counterpart (X8R8G8B8 into A8R8G8B8, X8B8G8R8 into
   A8B8G8R8, X1R5G5B5 into A1R5G5B5) copies the X padding into the alpha,
   where D3D9 reads it as one. No knob.
-- Every back-buffer index of a swap chain is one surface object over one
-  texture, so a write to one index shows in all of them, and a
+- Every back-buffer index of an additional swap chain is one surface object
+  over one texture, so a write to one index shows in all of them, and a
   `StretchRect` that stretches between two indices is refused where D3D9
-  copies it. No knob.
+  copies it. The implicit swap chain keeps a texture per index. No knob.
 - `GetRenderTargetData` and `GetFrontBufferData` into a system-memory
   surface or texture level answer `D3D_OK` when the queued copy later fails
   (a source the encoder cannot resolve, a destination it cannot wrap, a
@@ -539,8 +546,8 @@ is in [`CONFORMANCE.md`](../unix/conformance/CONFORMANCE.md#kept-divergences).
   buffer: a call after `Present` and before the next frame first writes the
   back buffer returns the presented image, and a call after that write
   returns the frame being drawn. Keeping the presented image there would
-  cost a copy of the back buffer every frame. A chain that flips keeps a
-  front-buffer texture and returns the presented image. No knob.
+  cost a copy of the back buffer every frame. A chain that flips keeps the
+  presented image in its front buffer and returns it. No knob.
 - A mixed vertex processing device in hardware mode draws with a vertex
   shader that names a register past `c255`, where D3D9 fails the draw. No
   knob.

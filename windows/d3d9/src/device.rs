@@ -1,7 +1,10 @@
 use core::{ffi::c_void, mem::MaybeUninit, ops::DerefMut, ptr::NonNull};
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicU32, AtomicU64, Ordering},
+use std::{
+    collections::VecDeque,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU32, AtomicU64, Ordering},
+    },
 };
 
 use log::{debug, error, info, trace, warn};
@@ -25,6 +28,7 @@ mod frame_dump;
 mod mem_watch;
 use mtld3d_core::{
     api_lock::{ApiGuard, ApiLock},
+    back_buffer_ring::{BackBufferRing, BackBufferTextures},
     caps,
     config::Mtld3dConfig,
     convert::{
@@ -403,34 +407,19 @@ pub struct DeviceInner {
     record_handle: DeviceRecordHandle,
     view_handle: MetalHandle<NSViewKind>,
     layer_handle: MetalHandle<CAMetalLayerKind>,
-    backbuffer_handle: MetalHandle<MTLTextureKind>,
-    /// sRGB twin view of `backbuffer_handle`, attached under `D3DRS_SRGBWRITEENABLE`.
+    /// The implicit swap chain's buffers, back buffer 0 first and the front buffer last.
     ///
-    /// Created with the back buffer and destroyed with it, so the two always
-    /// name the same storage.
-    backbuffer_srgb_handle: MetalHandle<MTLTextureKind>,
-    /// Multisampled companion of the back buffer, NULL when it is single-sampled.
-    ///
-    /// Every pass on the back buffer attaches this and resolves into
-    /// `backbuffer_handle`, which stays the texture Present, `StretchRect`
-    /// and `LockRect` read.
-    backbuffer_msaa_handle: MetalHandle<MTLTextureKind>,
-    /// sRGB twin view of `backbuffer_msaa_handle`, NULL whenever that is.
-    ///
-    /// Attached in the companion's place under `D3DRS_SRGBWRITEENABLE`; the
-    /// pass then resolves into `backbuffer_srgb_handle`, which Metal requires
-    /// to carry the attachment's pixel format.
-    backbuffer_msaa_srgb_handle: MetalHandle<MTLTextureKind>,
-    /// The implicit swap chain's front buffer, NULL when the chain does not flip.
-    ///
-    /// A swap chain that flips ([`mtld3d_core::present::swap_chain_rotates`])
-    /// trades this texture with `backbuffer_handle` at every `Present` of its
-    /// own back buffer, so it holds the frame presented last while the next
-    /// one draws: `GetFrontBufferData` reads it. The multisampled companion is
-    /// shared, since every frame names the texture it resolves into.
-    front_buffer_handle: MetalHandle<MTLTextureKind>,
-    /// sRGB twin view of `front_buffer_handle`, traded with it.
-    front_buffer_srgb_handle: MetalHandle<MTLTextureKind>,
+    /// One buffer for a chain that copies; `BackBufferCount` back buffers and
+    /// a front buffer for one that flips
+    /// ([`mtld3d_core::present::swap_chain_buffers`]), which `Present` of the
+    /// implicit back buffer rotates. Each buffer carries its own sRGB twin and
+    /// multisampled companion, created and destroyed with it. Every pass on
+    /// a multisampled buffer attaches the companion (its twin under
+    /// `D3DRS_SRGBWRITEENABLE`) and resolves into the buffer's colour texture,
+    /// which stays the texture `Present`, `StretchRect` and `LockRect` read.
+    /// An entry is NULL once an extended device's `Reset` detached it to a
+    /// surface the application still holds.
+    back_buffers: BackBufferRing<BackBufferTextures>,
     depth_stencil_handle: MetalHandle<MTLTextureKind>,
     depth_stencil_format: u32,
     /// `D3DMULTISAMPLE_TYPE` the swap chain was created with.
@@ -538,17 +527,19 @@ pub struct DeviceInner {
     /// first `GetSwapChain`.
     implicit_swapchain: u64,
 
-    /// Lazily-created device-owned implicit render target == backbuffer surface.
+    /// Lazily-created device-owned back-buffer surfaces, by back-buffer index.
     ///
-    /// `GetRenderTarget(0)` / `GetBackBuffer(0)` / implicit
-    /// `GetSwapChain(0).GetBackBuffer(0)` all return this one object. Stored as
-    /// `u64` like [`implicit_swapchain`](Self::implicit_swapchain); created at
-    /// refcount 0, finalized at device teardown. `0` until first requested.
-    implicit_render_target: u64,
+    /// Entry 0 is the implicit render target: `GetRenderTarget(0)` /
+    /// `GetBackBuffer(0)` / implicit `GetSwapChain(0).GetBackBuffer(0)` all
+    /// return it. Stored as `u64` like
+    /// [`implicit_swapchain`](Self::implicit_swapchain); each created at
+    /// refcount 0 on its first request, finalized at device teardown. `0` for
+    /// an index not requested yet.
+    implicit_back_buffers: Vec<u64>,
 
     /// Lazily-created device-owned implicit depth-stencil surface (`GetDepthStencilSurface`).
     ///
-    /// Same lifecycle as [`implicit_render_target`](Self::implicit_render_target).
+    /// Same lifecycle as an entry of [`implicit_back_buffers`](Self::implicit_back_buffers).
     /// `0` until first requested (and never created when the device has no auto
     /// depth-stencil).
     implicit_depth_stencil: u64,
@@ -1085,11 +1076,10 @@ impl DeviceInner {
         if reject_readback("GetFrontBufferData", &source, &dst_desc).is_some() {
             return D3DERR_INVALIDCALL;
         }
-        let front = if self.front_buffer_handle.is_null() {
-            self.backbuffer_handle
-        } else {
-            self.front_buffer_handle
-        };
+        let front = self
+            .back_buffers
+            .front()
+            .map_or_else(|| self.backbuffer_handle(), |front| front.color);
         let read = SystemMemReadback::for_readback(
             front,
             // The back-buffer texture is one image: mip 0, slice 0.
@@ -1830,10 +1820,10 @@ impl DeviceInner {
         let mut frame = FrameData::new(&FrameInit {
             device_handle: self.device_handle,
             record_handle: self.record_handle,
-            backbuffer_handle: self.backbuffer_handle,
-            backbuffer_srgb_handle: self.backbuffer_srgb_handle,
-            backbuffer_msaa_handle: self.backbuffer_msaa_handle,
-            backbuffer_msaa_srgb_handle: self.backbuffer_msaa_srgb_handle,
+            backbuffer_handle: self.backbuffer_handle(),
+            backbuffer_srgb_handle: self.backbuffer_srgb_handle(),
+            backbuffer_msaa_handle: self.backbuffer_msaa_handle(),
+            backbuffer_msaa_srgb_handle: self.backbuffer_msaa_srgb_handle(),
             backbuffer_sample_count: self.backbuffer_sample_count,
             layer_handle: self.layer_handle,
             view_handle: self.view_handle,
@@ -1979,24 +1969,75 @@ impl DeviceInner {
         }
     }
 
-    /// Trade the implicit swap chain's back and front buffers, if it flips.
+    /// Rotate the implicit swap chain's buffers, if it flips.
     ///
     /// Runs at a `Present` of the implicit back buffer, after the outgoing
     /// frame recorded everything it draws: that frame names the presented
-    /// texture in its own header, and the frame built after the trade draws
-    /// into the other one. The implicit back-buffer surface resolves its
-    /// handles from the device, so only the saved render-target bindings,
-    /// which carry the handles they bound, are pointed at the new back buffer.
+    /// texture in its own header, which becomes the front buffer, and every
+    /// other back buffer moves down one index. The back-buffer surfaces
+    /// resolve their handles from the device by index, so only the saved
+    /// render-target bindings, which carry the handles they bound, are pointed
+    /// at their index's new buffer. Allocates nothing.
     fn flip_implicit_swap_chain(&mut self) {
-        if self.front_buffer_handle.is_null() {
+        if self.back_buffers.front().is_none() {
             return;
         }
-        core::mem::swap(&mut self.backbuffer_handle, &mut self.front_buffer_handle);
-        core::mem::swap(
-            &mut self.backbuffer_srgb_handle,
-            &mut self.front_buffer_srgb_handle,
-        );
+        self.back_buffers.rotate();
         self.retarget_implicit_bindings(MetalHandle::NULL);
+    }
+
+    /// The render-target binding of back buffer `index`, with its current textures.
+    ///
+    /// Back buffer 0 is the frame's back buffer and binds as one, so the
+    /// frame's back-buffer rules apply to it. Any other index binds as the
+    /// standalone colour target it is until a `Present` brings it to index 0,
+    /// with its own sRGB twin. Resolved where a binding is made or retargeted:
+    /// at `SetRenderTarget`, and per saved binding at a `Present` that rotates
+    /// and at a recreate; never per draw.
+    fn back_buffer_binding(&self, index: usize) -> RtBinding {
+        let textures = self
+            .back_buffers
+            .get(index)
+            .unwrap_or(&BackBufferTextures::NULL);
+        if index == 0 {
+            return RtBinding::Backbuffer {
+                handle: textures.color,
+                msaa: textures.msaa,
+                msaa_srgb: textures.msaa_srgb,
+                sample_count: self.backbuffer_sample_count,
+                width: self.backbuffer_width,
+                height: self.backbuffer_height,
+            };
+        }
+        RtBinding::StandaloneColor {
+            handle: textures.color,
+            srgb: textures.srgb,
+            msaa: textures.msaa,
+            msaa_srgb: textures.msaa_srgb,
+            sample_count: self.backbuffer_sample_count,
+            format: mtld3d_shared::mtl::PixelFormat::Bgra8Unorm,
+            has_alpha: map_d3d_format(mtld3d_core::format::backbuffer_surface_format(
+                self.present_params.back_buffer_format,
+            ))
+            .as_ref()
+            .is_none_or(FormatMapping::has_alpha),
+            width: self.backbuffer_width,
+            height: self.backbuffer_height,
+        }
+    }
+
+    /// The back-buffer index the surface bound at render-target `slot` names, if any.
+    ///
+    /// An empty slot 0 is the default render target, back buffer 0, when its
+    /// saved binding is the back buffer's.
+    fn bound_back_buffer_index(&self, slot: usize, saved: &RtBinding) -> Option<usize> {
+        let surface = self.bound_rt().render_target(slot);
+        if surface.is_null() {
+            return (slot == 0 && matches!(saved, RtBinding::Backbuffer { .. })).then_some(0);
+        }
+        // SAFETY: a bound render target is a live surface; the binding holds a
+        // reference on it.
+        unsafe { &*surface }.implicit_back_buffer_index()
     }
 
     /// Point the saved bindings that name the implicit surfaces at their replacements.
@@ -2004,27 +2045,32 @@ impl DeviceInner {
     /// A binding saved by `SetRenderTarget` or `SetDepthStencilSurface` holds
     /// the handles and extent of the surface it bound, while the surface
     /// object itself resolves them live from the device. After
-    /// `apply_auto_resize` has replaced the back buffer and the implicit
-    /// depth surface, a saved back-buffer binding and a saved binding of
-    /// `old_depth`, the implicit depth texture the resize retired, take the
-    /// device's current handles and extent; every other binding names a
-    /// surface the resize did not touch. A flip passes a NULL `old_depth`:
-    /// it trades the back buffer and leaves the depth surface alone.
+    /// `apply_auto_resize` has replaced the back buffers and the implicit
+    /// depth surface, or a `Present` rotated the back buffers, a saved binding
+    /// of a back-buffer index takes that index's current handles and extent,
+    /// and a saved binding of `old_depth`, the implicit depth texture a resize
+    /// retired, takes the device's current one; every other binding names a
+    /// surface neither touched. A rotation passes a NULL `old_depth`.
     fn retarget_implicit_bindings(&mut self, old_depth: MetalHandle<MTLTextureKind>) {
-        let current = RtBinding::Backbuffer {
-            handle: self.backbuffer_handle,
-            msaa: self.backbuffer_msaa_handle,
-            msaa_srgb: self.backbuffer_msaa_srgb_handle,
-            sample_count: self.backbuffer_sample_count,
-            width: self.backbuffer_width,
-            height: self.backbuffer_height,
-        };
-        for saved in core::iter::once(&mut self.last_color_rt_binding)
-            .chain(self.last_extra_rt_bindings.iter_mut())
-            .flatten()
-        {
-            if matches!(saved.0, RtBinding::Backbuffer { .. }) {
-                saved.0 = current.clone();
+        for slot in 0..RENDER_TARGET_SLOTS {
+            let saved = if slot == 0 {
+                self.last_color_rt_binding.as_ref()
+            } else {
+                self.last_extra_rt_bindings[slot - 1].as_ref()
+            };
+            let Some(index) =
+                saved.and_then(|(binding, _)| self.bound_back_buffer_index(slot, binding))
+            else {
+                continue;
+            };
+            let binding = self.back_buffer_binding(index);
+            let saved = if slot == 0 {
+                self.last_color_rt_binding.as_mut()
+            } else {
+                self.last_extra_rt_bindings[slot - 1].as_mut()
+            };
+            if let Some(saved) = saved {
+                saved.0 = binding;
             }
         }
         if old_depth.is_null() {
@@ -3262,44 +3308,12 @@ impl DeviceInner {
         self.snapshot_dirty = SnapshotDirty::all();
     }
 
-    /// Update the implicit backbuffer Metal handle after `device_reset` recreates it.
+    /// Every texture handle of the implicit swap chain's buffers that is not NULL, for a destroy list.
     ///
-    /// The old handle is destroyed by the caller via `DestroyResourcesBulk`
-    /// *before* this setter; the next `fresh_frame` stamps the new handle
-    /// into the outgoing `FrameData`.
-    pub const fn set_backbuffer_handle(
-        &mut self,
-        handle: MetalHandle<MTLTextureKind>,
-        srgb_handle: MetalHandle<MTLTextureKind>,
-    ) {
-        self.backbuffer_handle = handle;
-        self.backbuffer_srgb_handle = srgb_handle;
-    }
-
-    /// Update the back buffer's multisampled companion alongside its resolve texture.
-    ///
-    /// NULL when the swap chain is single-sampled. Set in the same step as
-    /// [`Self::set_backbuffer_handle`] on every recreate path.
-    pub const fn set_backbuffer_msaa_handle(
-        &mut self,
-        handle: MetalHandle<MTLTextureKind>,
-        srgb_handle: MetalHandle<MTLTextureKind>,
-    ) {
-        self.backbuffer_msaa_handle = handle;
-        self.backbuffer_msaa_srgb_handle = srgb_handle;
-    }
-
-    /// Update the implicit swap chain's front buffer alongside its back buffer.
-    ///
-    /// NULL when the chain does not flip. Set in the same step as
-    /// [`Self::set_backbuffer_handle`] on every recreate path.
-    pub const fn set_front_buffer_handle(
-        &mut self,
-        handle: MetalHandle<MTLTextureKind>,
-        srgb_handle: MetalHandle<MTLTextureKind>,
-    ) {
-        self.front_buffer_handle = handle;
-        self.front_buffer_srgb_handle = srgb_handle;
+    /// The sRGB twin views come first: each holds a retain on a texture
+    /// listed after it.
+    pub fn back_buffer_handles(&self) -> Vec<u64> {
+        self.back_buffers.handles()
     }
 
     /// Adopt the multisample configuration a `Reset` re-specified.
@@ -3573,31 +3587,16 @@ impl DeviceInner {
             return;
         }
         let old_depth = self.depth_stencil_handle;
-        let old_handles: [u64; 7] = [
-            self.backbuffer_handle.raw(),
-            self.backbuffer_srgb_handle.raw(),
-            self.backbuffer_msaa_handle.raw(),
-            self.backbuffer_msaa_srgb_handle.raw(),
-            self.front_buffer_handle.raw(),
-            self.front_buffer_srgb_handle.raw(),
-            self.depth_stencil_handle.raw(),
-        ];
-        let live: Vec<u64> = old_handles.iter().copied().filter(|&h| h != 0).collect();
-        // The same seven leave through the same direct destroy a `Reset` uses,
-        // so the encoder is told about them for the same reason.
+        let mut live = self.back_buffer_handles();
+        if !old_depth.is_null() {
+            live.push(old_depth.raw());
+        }
+        // These leave through the same direct destroy a `Reset` uses, so the
+        // encoder is told about them for the same reason.
         if self.encoder_reset(&live).is_err() {
             return;
         }
-        if !live.is_empty() {
-            let mut destroy = mtld3d_shared::DestroyResourcesBulkParams {
-                kind: mtld3d_shared::mtl::DestroyKind::Texture,
-                pad0: 0,
-                handles_ptr: live.as_ptr() as u64,
-                count: u32::try_from(live.len()).expect("at most 7 handles"),
-                pad1: 0,
-            };
-            unix_call(&mut destroy);
-        }
+        destroy_textures(&live);
 
         self.set_backbuffer_dims(new_width, new_height);
         let back_buffer_made = self.recreate_implicit_surfaces(new_width, new_height);
@@ -3651,48 +3650,33 @@ impl DeviceInner {
     /// without depth. Each failure logs once, at the step that failed.
     /// Returns whether the back buffer was made.
     fn recreate_implicit_surfaces(&mut self, new_width: u32, new_height: u32) -> bool {
-        let (render_width, render_height) = self.render_scale.size((new_width, new_height));
-        let mut bb_params = mtld3d_shared::CreateBackbufferParams {
+        let request = BackBufferRequest {
             device_handle: self.device_handle,
             record_handle: self.record_handle,
-            width: render_width,
-            height: render_height,
+            extent: self.render_scale.size((new_width, new_height)),
             sample_count: u32::from(self.backbuffer_sample_count),
-            back_buffers: mtld3d_core::present::back_buffer_textures(&self.present_params),
-            texture_handle: MetalHandle::NULL,
-            srgb_texture_handle: MetalHandle::NULL,
-            msaa_texture_handle: MetalHandle::NULL,
-            msaa_srgb_texture_handle: MetalHandle::NULL,
-            front_texture_handle: MetalHandle::NULL,
-            front_srgb_texture_handle: MetalHandle::NULL,
+            buffers: mtld3d_core::present::swap_chain_buffers(&self.present_params),
         };
-        let status = unix_call(&mut bb_params);
-        if status != 0 || bb_params.texture_handle.is_null() {
-            error!(
-                target: LOG_TARGET,
-                "apply_auto_resize: CreateBackbuffer failed (0x{status:08X}) for \
-                 {new_width}x{new_height} (render {}x{}) samples={} fmt={}; device unusable",
-                bb_params.width,
-                bb_params.height,
-                bb_params.sample_count,
-                self.present_params.back_buffer_format,
-            );
-            self.set_backbuffer_handle(MetalHandle::NULL, MetalHandle::NULL);
-            self.set_backbuffer_msaa_handle(MetalHandle::NULL, MetalHandle::NULL);
-            self.set_front_buffer_handle(MetalHandle::NULL, MetalHandle::NULL);
-            self.set_depth_stencil_handle(MetalHandle::NULL);
-            self.flags.insert(DeviceFlags::NOT_RESET);
-            return false;
+        match create_back_buffers(&request) {
+            Ok(back_buffers) => self.back_buffers = back_buffers,
+            Err(status) => {
+                error!(
+                    target: LOG_TARGET,
+                    "apply_auto_resize: CreateBackbuffer failed (0x{status:08X}) for \
+                     {new_width}x{new_height} (render {}x{}) samples={} buffers={} fmt={}; \
+                     device unusable",
+                    request.extent.0,
+                    request.extent.1,
+                    request.sample_count,
+                    request.buffers,
+                    self.present_params.back_buffer_format,
+                );
+                self.back_buffers = BackBufferRing::new(VecDeque::new());
+                self.set_depth_stencil_handle(MetalHandle::NULL);
+                self.flags.insert(DeviceFlags::NOT_RESET);
+                return false;
+            }
         }
-        self.set_backbuffer_handle(bb_params.texture_handle, bb_params.srgb_texture_handle);
-        self.set_backbuffer_msaa_handle(
-            bb_params.msaa_texture_handle,
-            bb_params.msaa_srgb_texture_handle,
-        );
-        self.set_front_buffer_handle(
-            bb_params.front_texture_handle,
-            bb_params.front_srgb_texture_handle,
-        );
         // The colour backing now has these dimensions even if rebuilding the
         // depth surface fails. Keep both existing and future swapchain queries
         // consistent with GetDesc on the live backbuffer.
@@ -3716,8 +3700,8 @@ impl DeviceInner {
             // Render space, matching the colour attachment exactly.
             let mut ds_params = CreateDepthTextureParams {
                 device_handle: self.device_handle,
-                width: bb_params.width,
-                height: bb_params.height,
+                width: request.extent.0,
+                height: request.extent.1,
                 pixel_format,
                 sample_count: u32::from(self.backbuffer_sample_count),
                 texture_handle: MetalHandle::NULL,
@@ -3741,7 +3725,7 @@ impl DeviceInner {
 
 /// The implicit surfaces an extended device's `Reset` finds the application holding.
 struct HeldImplicitSurfaces {
-    back_buffer: Option<crate::surface::HeldSurface>,
+    back_buffers: Vec<crate::surface::HeldSurface>,
     depth: Option<crate::surface::HeldSurface>,
 }
 
@@ -3772,17 +3756,8 @@ pub struct DeviceCreateInfo {
     /// Seeds `DeviceInner::layer_pacing`, so the first `Reset` compares its
     /// interval against the pacing the attach put on the layer.
     pub pacing: LayerPacing,
-    pub backbuffer_handle: MetalHandle<MTLTextureKind>,
-    /// sRGB twin view of `backbuffer_handle`; see `DeviceInner`.
-    pub backbuffer_srgb_handle: MetalHandle<MTLTextureKind>,
-    /// Multisampled companion of the back buffer; see `DeviceInner`.
-    pub backbuffer_msaa_handle: MetalHandle<MTLTextureKind>,
-    /// sRGB twin view of that companion; see `DeviceInner`.
-    pub backbuffer_msaa_srgb_handle: MetalHandle<MTLTextureKind>,
-    /// Front buffer of a swap chain that flips, NULL otherwise; see `DeviceInner`.
-    pub front_buffer_handle: MetalHandle<MTLTextureKind>,
-    /// sRGB twin view of the front buffer; see `DeviceInner`.
-    pub front_buffer_srgb_handle: MetalHandle<MTLTextureKind>,
+    /// The implicit swap chain's buffers; see `DeviceInner`.
+    pub back_buffers: BackBufferRing<BackBufferTextures>,
     pub depth_stencil_handle: MetalHandle<MTLTextureKind>,
     pub depth_stencil_format: u32,
     /// Sample count of the back buffer and the implicit depth surface, 1 for none.
@@ -3880,12 +3855,7 @@ impl Direct3DDevice9 {
             record_handle: info.record_handle,
             view_handle: info.view_handle,
             layer_handle: info.layer_handle,
-            backbuffer_handle: info.backbuffer_handle,
-            backbuffer_srgb_handle: info.backbuffer_srgb_handle,
-            backbuffer_msaa_handle: info.backbuffer_msaa_handle,
-            backbuffer_msaa_srgb_handle: info.backbuffer_msaa_srgb_handle,
-            front_buffer_handle: info.front_buffer_handle,
-            front_buffer_srgb_handle: info.front_buffer_srgb_handle,
+            back_buffers: info.back_buffers,
             backbuffer_multi_sample_type: info.present_params.multi_sample_type,
             backbuffer_multi_sample_quality: info.present_params.multi_sample_quality,
             backbuffer_sample_count: info.backbuffer_sample_count,
@@ -3916,7 +3886,7 @@ impl Direct3DDevice9 {
                 .then(|| &*Box::leak(Box::new(ApiLock::new()))),
             present_params: info.present_params,
             implicit_swapchain: 0,
-            implicit_render_target: 0,
+            implicit_back_buffers: Vec::new(),
             implicit_depth_stencil: 0,
             encoder: info.encoder,
             current_frame: info.current_frame,
@@ -4061,30 +4031,36 @@ impl DeviceInner {
         })
     }
 
-    /// The implicit backbuffer `MTLTexture`.
-    ///
-    /// The single drawable also backs every swapchain's `GetBackBuffer`
-    /// surface.
-    pub const fn backbuffer_handle(&self) -> MetalHandle<MTLTextureKind> {
-        self.backbuffer_handle
+    /// The textures of back buffer `index`, NULL past the chain or once detached.
+    #[must_use]
+    pub fn back_buffer_textures(&self, index: usize) -> &BackBufferTextures {
+        self.back_buffers
+            .get(index)
+            .unwrap_or(&BackBufferTextures::NULL)
     }
 
-    /// sRGB twin view of the back buffer, attached under `D3DRS_SRGBWRITEENABLE`.
+    /// The `MTLTexture` of back buffer 0, the one the next `Present` shows.
     #[must_use]
-    pub const fn backbuffer_srgb_handle(&self) -> MetalHandle<MTLTextureKind> {
-        self.backbuffer_srgb_handle
+    pub fn backbuffer_handle(&self) -> MetalHandle<MTLTextureKind> {
+        self.back_buffer_textures(0).color
     }
 
-    /// Multisampled companion of the back buffer, NULL when it is single-sampled.
+    /// sRGB twin view of back buffer 0, attached under `D3DRS_SRGBWRITEENABLE`.
     #[must_use]
-    pub const fn backbuffer_msaa_handle(&self) -> MetalHandle<MTLTextureKind> {
-        self.backbuffer_msaa_handle
+    pub fn backbuffer_srgb_handle(&self) -> MetalHandle<MTLTextureKind> {
+        self.back_buffer_textures(0).srgb
+    }
+
+    /// Multisampled companion of back buffer 0, NULL when it is single-sampled.
+    #[must_use]
+    pub fn backbuffer_msaa_handle(&self) -> MetalHandle<MTLTextureKind> {
+        self.back_buffer_textures(0).msaa
     }
 
     /// sRGB twin view of that companion, NULL whenever the companion is.
     #[must_use]
-    pub const fn backbuffer_msaa_srgb_handle(&self) -> MetalHandle<MTLTextureKind> {
-        self.backbuffer_msaa_srgb_handle
+    pub fn backbuffer_msaa_srgb_handle(&self) -> MetalHandle<MTLTextureKind> {
+        self.back_buffer_textures(0).msaa_srgb
     }
 
     /// Sample count of the back buffer and the implicit depth surface, 1 for none.
@@ -4300,16 +4276,19 @@ impl DeviceInner {
     fn hold_implicit_surfaces(&self) -> HeldImplicitSurfaces {
         if !self.is_extended() {
             return HeldImplicitSurfaces {
-                back_buffer: None,
+                back_buffers: Vec::new(),
                 depth: None,
             };
         }
         HeldImplicitSurfaces {
+            back_buffers: self
+                .implicit_back_buffers
+                .iter()
+                // SAFETY: each entry is 0 or the device's live cached
+                // back-buffer surface of that index.
+                .filter_map(|&ptr| unsafe { crate::surface::hold_implicit_surface(ptr) })
+                .collect(),
             // SAFETY: the field is 0 or the device's live cached implicit surface.
-            back_buffer: unsafe {
-                crate::surface::hold_implicit_surface(self.implicit_render_target)
-            },
-            // SAFETY: as above.
             depth: unsafe { crate::surface::hold_implicit_surface(self.implicit_depth_stencil) },
         }
     }
@@ -4322,13 +4301,20 @@ impl DeviceInner {
     /// and the next `GetBackBuffer` or `GetDepthStencilSurface` hands out a
     /// new object.
     fn detach_held_implicit_surfaces(&mut self, held: HeldImplicitSurfaces) {
-        if let Some(back_buffer) = held.back_buffer {
-            // SAFETY: captured from the live, held cached back buffer, which
-            // the device forgets together with its handles just below.
+        for back_buffer in held.back_buffers {
+            // SAFETY: captured from the live, held cached back buffer of its
+            // index, which the device forgets together with its handles just
+            // below.
             unsafe { crate::surface::detach_implicit_surface(&back_buffer) };
-            self.implicit_render_target = 0;
-            self.set_backbuffer_handle(MetalHandle::NULL, MetalHandle::NULL);
-            self.set_backbuffer_msaa_handle(MetalHandle::NULL, MetalHandle::NULL);
+            let Some(index) = back_buffer.back_buffer_index() else {
+                continue;
+            };
+            if let Some(cached) = self.implicit_back_buffers.get_mut(index) {
+                *cached = 0;
+            }
+            if let Some(textures) = self.back_buffers.get_mut(index) {
+                *textures = BackBufferTextures::NULL;
+            }
         }
         if let Some(depth) = held.depth {
             // SAFETY: as above, for the cached depth surface.
@@ -4340,23 +4326,42 @@ impl DeviceInner {
 
     /// Get-or-create the device-owned implicit render target == backbuffer surface.
     ///
-    /// Cached as a `u64`. `GetRenderTarget(0)`, `GetBackBuffer(0)` and
-    /// the implicit `GetSwapChain(0).GetBackBuffer(0)` all return this one
-    /// object (the `pRenderTarget == pBackBuffer` identity the suite
-    /// checks). Its container is the implicit swapchain. Created at
-    /// refcount 0.
+    /// `GetRenderTarget(0)`, `GetBackBuffer(0)` and the implicit
+    /// `GetSwapChain(0).GetBackBuffer(0)` all return this one object (the
+    /// `pRenderTarget == pBackBuffer` identity the suite checks): back buffer 0
+    /// ([`Self::get_or_create_implicit_back_buffer`]).
     pub fn get_or_create_implicit_render_target(
         &mut self,
     ) -> *mut crate::surface::Direct3DSurface9 {
-        if self.implicit_render_target == 0 {
+        self.get_or_create_implicit_back_buffer(0)
+    }
+
+    /// Get-or-create the device-owned surface of back buffer `index`.
+    ///
+    /// Cached as a `u64` per index and made on the first request for it, so a
+    /// chain's surfaces cost nothing until the application asks for them.
+    /// Each index hands back one object, which resolves its textures from the
+    /// device's buffer of that index. Its container is the implicit
+    /// swapchain. Created at refcount 0. The caller checked `index` against
+    /// the back-buffer count.
+    pub fn get_or_create_implicit_back_buffer(
+        &mut self,
+        index: u8,
+    ) -> *mut crate::surface::Direct3DSurface9 {
+        let slot = usize::from(index);
+        if self.implicit_back_buffers.len() <= slot {
+            self.implicit_back_buffers.resize(slot + 1, 0);
+        }
+        if self.implicit_back_buffers[slot] == 0 {
             let container = self.get_or_create_implicit_swapchain() as u64;
             let surf = crate::surface::Direct3DSurface9::new_implicit_backbuffer(
                 core::ptr::from_mut(self),
                 container,
+                index,
             );
-            self.implicit_render_target = Box::into_raw(Box::new(surf)) as u64;
+            self.implicit_back_buffers[slot] = Box::into_raw(Box::new(surf)) as u64;
         }
-        self.implicit_render_target as *mut crate::surface::Direct3DSurface9
+        self.implicit_back_buffers[slot] as *mut crate::surface::Direct3DSurface9
     }
 
     /// Get-or-create the device-owned implicit depth-stencil surface (`GetDepthStencilSurface`).
@@ -4883,26 +4888,22 @@ extern "system" fn device_release(this: *mut c_void) -> u32 {
             device_handle: device_inner.device_handle,
             record_handle: device_inner.record_handle,
             view_handle: device_inner.view_handle,
-            backbuffer_handle: device_inner.backbuffer_handle,
+            backbuffer_handle: device_inner.backbuffer_handle(),
             depth_texture_handle: device_inner.depth_stencil_handle,
         };
-        // Neither the back buffer's sRGB twin view, nor its multisampled
-        // companion, nor that companion's own twin, nor the front buffer of a
-        // chain that flips and its twin has a slot on the destroy thunk; all
-        // five go out with the bulk release, issued below once the encoder
-        // shutdown has waited for the GPU, so a frame the encoder or the
-        // submit thread still holds keeps naming live textures. The twins are
-        // listed first: each holds a retain on the texture released after it.
-        let implicit_handles: Vec<u64> = [
-            device_inner.backbuffer_srgb_handle.raw(),
-            device_inner.backbuffer_msaa_srgb_handle.raw(),
-            device_inner.front_buffer_srgb_handle.raw(),
-            device_inner.backbuffer_msaa_handle.raw(),
-            device_inner.front_buffer_handle.raw(),
-        ]
-        .into_iter()
-        .filter(|&handle| handle != 0)
-        .collect();
+        // Only back buffer 0's colour texture has a slot on the destroy thunk.
+        // Every other texture of the swap chain's buffers (the sRGB twins, the
+        // multisampled companions, the other buffers) goes out with the bulk
+        // release, issued below once the encoder shutdown has waited for the
+        // GPU, so a frame the encoder or the submit thread still holds keeps
+        // naming live textures. The twins are listed first: each holds a
+        // retain on a texture released after it.
+        let back_buffer_zero = params.backbuffer_handle.raw();
+        let implicit_handles: Vec<u64> = device_inner
+            .back_buffer_handles()
+            .into_iter()
+            .filter(|&handle| handle != back_buffer_zero)
+            .collect();
         let parent = device_inner.direct3d as *mut c_void;
 
         // Hand the window back before the subclass goes: the restore issues a
@@ -4941,11 +4942,14 @@ extern "system" fn device_release(this: *mut c_void) -> u32 {
         // (which only decrements the implicit RT's private refcount) and BEFORE
         // `drop(device_inner)`. The implicit swapchain carries no private data,
         // so its shell is left leaked like the device wrapper.
-        let implicit_rt = device_inner.implicit_render_target;
+        let implicit_back_buffers = core::mem::take(&mut device_inner.implicit_back_buffers);
         let implicit_ds = device_inner.implicit_depth_stencil;
-        // SAFETY: both are `0` or live implicit-surface wrappers created by this
-        // device; finalized once here, the app having released its references.
-        unsafe { crate::surface::finalize_implicit_surface(implicit_rt) };
+        for implicit_rt in implicit_back_buffers {
+            // SAFETY: each is `0` or a live implicit-surface wrapper created by
+            // this device; finalized once here, the app having released its
+            // references.
+            unsafe { crate::surface::finalize_implicit_surface(implicit_rt) };
+        }
         // SAFETY: as above.
         unsafe { crate::surface::finalize_implicit_surface(implicit_ds) };
 
@@ -5007,7 +5011,8 @@ extern "system" fn device_release(this: *mut c_void) -> u32 {
                 kind: mtld3d_shared::mtl::DestroyKind::Texture,
                 pad0: 0,
                 handles_ptr: implicit_handles.as_ptr() as u64,
-                count: u32::try_from(implicit_handles.len()).expect("at most 5 handles"),
+                count: u32::try_from(implicit_handles.len())
+                    .expect("four textures for each of at most 31 buffers fit u32"),
                 pad1: 0,
             };
             unix_call(&mut destroy);
@@ -5881,7 +5886,7 @@ fn reset_impl(this: *mut c_void, present_params: *mut c_void, call: ResetCall) -
     // Captured before the configuration below changes what the held
     // surfaces resolve to.
     let held = dev.hold_implicit_surfaces();
-    let detached = (held.back_buffer.is_some(), held.depth.is_some());
+    let detached = (!held.back_buffers.is_empty(), held.depth.is_some());
     let multi_sample_changed = new_sample_count != dev.backbuffer_sample_count;
     dev.set_backbuffer_multi_sample(
         pp.multi_sample_type,
@@ -5894,18 +5899,18 @@ fn reset_impl(this: *mut c_void, present_params: *mut c_void, call: ResetCall) -
     // An extended device's `Reset` with an implicit surface the application
     // still holds makes the swap chain new textures at any size: the held
     // surface keeps the old ones (`detach_held_implicit_surfaces`).
-    // A swap effect, back-buffer count or windowed flag that changes whether
-    // the chain flips adds or drops the front-buffer texture.
+    // A swap effect, back-buffer count or windowed flag that changes how many
+    // buffers the chain keeps adds or drops buffers.
     // Only the first five are a change in what the device presents with,
     // which the line's level keys on; a held surface alone is not.
-    let flip_changed =
-        mtld3d_core::present::swap_chain_rotates(&pp) == dev.front_buffer_handle.is_null();
+    let buffers_changed = usize::try_from(mtld3d_core::present::swap_chain_buffers(&pp))
+        .is_ok_and(|buffers| buffers != dev.back_buffers.len());
     let recreated_for_a_change = pp.back_buffer_width != dev.backbuffer_width
         || pp.back_buffer_height != dev.backbuffer_height
         || multi_sample_changed
-        || flip_changed
-        || dev.backbuffer_handle.is_null();
-    let resized = recreated_for_a_change || held.back_buffer.is_some() || held.depth.is_some();
+        || buffers_changed
+        || dev.backbuffer_handle().is_null();
+    let resized = recreated_for_a_change || !held.back_buffers.is_empty() || held.depth.is_some();
     // Reset adopts the present params' auto depth-stencil configuration: an
     // enabled flag (re)creates the implicit depth-stencil at the given format,
     // a disabled flag drops it. This is independent of a resize, so resolve the
@@ -6345,6 +6350,79 @@ fn retarget_device_window(
     Ok(dev.follow_screen(&layer_params))
 }
 
+/// What [`create_back_buffers`] makes: the textures of each buffer of the implicit swap chain.
+pub struct BackBufferRequest {
+    /// The device the textures belong to.
+    pub device_handle: MetalHandle<MTLDeviceKind>,
+    /// The device record the Unix side files them under.
+    pub record_handle: DeviceRecordHandle,
+    /// Width and height in render space, the size rasterization writes at.
+    pub extent: (u32, u32),
+    /// Samples per pixel of the multisampled companions; 1 makes none.
+    pub sample_count: u32,
+    /// How many buffers: `present::swap_chain_buffers` of the present parameters.
+    pub buffers: u32,
+}
+
+/// Make the textures of every buffer of the implicit swap chain, back buffer 0 first.
+///
+/// One `CreateBackbuffer` call per buffer. On a refusal the buffers already
+/// made are destroyed and the call's status is returned, so a failure leaves
+/// no texture behind.
+pub fn create_back_buffers(
+    request: &BackBufferRequest,
+) -> Result<BackBufferRing<BackBufferTextures>, i32> {
+    let mut buffers = VecDeque::with_capacity(usize::try_from(request.buffers).unwrap_or(0));
+    for _ in 0..request.buffers {
+        let mut params = mtld3d_shared::CreateBackbufferParams {
+            device_handle: request.device_handle,
+            record_handle: request.record_handle,
+            width: request.extent.0,
+            height: request.extent.1,
+            sample_count: request.sample_count,
+            pad0: 0,
+            texture_handle: MetalHandle::NULL,
+            srgb_texture_handle: MetalHandle::NULL,
+            msaa_texture_handle: MetalHandle::NULL,
+            msaa_srgb_texture_handle: MetalHandle::NULL,
+        };
+        let status = unix_call(&mut params);
+        if status != 0 || params.texture_handle.is_null() {
+            destroy_textures(&BackBufferRing::new(buffers).handles());
+            return Err(if status == 0 {
+                D3DERR_INVALIDCALL
+            } else {
+                status
+            });
+        }
+        buffers.push_back(BackBufferTextures {
+            color: params.texture_handle,
+            srgb: params.srgb_texture_handle,
+            msaa: params.msaa_texture_handle,
+            msaa_srgb: params.msaa_srgb_texture_handle,
+        });
+    }
+    Ok(BackBufferRing::new(buffers))
+}
+
+/// Destroy `handles`, textures the encoder no longer names, in one bulk call.
+///
+/// Nothing to do for an empty list.
+pub fn destroy_textures(handles: &[u64]) {
+    if handles.is_empty() {
+        return;
+    }
+    let mut destroy = mtld3d_shared::DestroyResourcesBulkParams {
+        kind: mtld3d_shared::mtl::DestroyKind::Texture,
+        pad0: 0,
+        handles_ptr: handles.as_ptr() as u64,
+        count: u32::try_from(handles.len())
+            .expect("four textures for each of at most 31 buffers fit u32"),
+        pad1: 0,
+    };
+    unix_call(&mut destroy);
+}
+
 /// Steps 1-6 of the Reset protocol.
 ///
 /// Drain in-flight ops, destroy old backbuffer + depth/stencil, adopt
@@ -6365,34 +6443,19 @@ fn reset_recreate_resources(
     //    depth/stencil textures we're about to destroy.
     dev.flush_current_frame_blocking()?;
     // 2. Destroy the old backbuffer + depth/stencil. Bulk thunk so the
-    //    two handles cross the PE/Unix boundary in one call. The encoder is
-    //    handed the same list: these seven leave without passing through the
+    //    handles cross the PE/Unix boundary in one call. The encoder is
+    //    handed the same list: these leave without passing through the
     //    retention queue, which is where every other texture's handle-keyed
-    //    records are pruned. A held implicit surface of an extended device
-    //    takes its back-buffer textures over instead, and they stay; the
-    //    front buffer of a chain that flips is no surface's and goes.
+    //    records are pruned. A held back-buffer surface of an extended device
+    //    takes its index's textures over instead, and they stay; the front
+    //    buffer and every index no one holds go.
     dev.detach_held_implicit_surfaces(held);
-    let old_handles: [u64; 7] = [
-        dev.backbuffer_handle.raw(),
-        dev.backbuffer_srgb_handle.raw(),
-        dev.backbuffer_msaa_handle.raw(),
-        dev.backbuffer_msaa_srgb_handle.raw(),
-        dev.front_buffer_handle.raw(),
-        dev.front_buffer_srgb_handle.raw(),
-        dev.depth_stencil_handle.raw(),
-    ];
-    let live: Vec<u64> = old_handles.iter().copied().filter(|&h| h != 0).collect();
-    dev.encoder_reset(&live)?;
-    if !live.is_empty() {
-        let mut destroy = mtld3d_shared::DestroyResourcesBulkParams {
-            kind: mtld3d_shared::mtl::DestroyKind::Texture,
-            pad0: 0,
-            handles_ptr: live.as_ptr() as u64,
-            count: u32::try_from(live.len()).expect("at most 7 handles"),
-            pad1: 0,
-        };
-        unix_call(&mut destroy);
+    let mut live = dev.back_buffer_handles();
+    if !dev.depth_stencil_handle.is_null() {
+        live.push(dev.depth_stencil_handle.raw());
     }
+    dev.encoder_reset(&live)?;
+    destroy_textures(&live);
     // 3. Adopt the new dimensions. Done before CreateBackbuffer so the
     //    new textures are sized correctly and downstream readers
     //    (viewport defaults, GetBackBuffer, fresh_frame) all see the
@@ -6403,52 +6466,36 @@ fn reset_recreate_resources(
     //    the texture rasterization writes into. The drawable is not touched:
     //    it is the layer's own surface, sized by Core Animation from the
     //    view, and present resolves whatever difference remains.
-    let (render_width, render_height) = dev
-        .render_scale
-        .size((pp.back_buffer_width, pp.back_buffer_height));
-    let mut bb_params = mtld3d_shared::CreateBackbufferParams {
+    let request = BackBufferRequest {
         device_handle: dev.device_handle,
         record_handle: dev.record_handle,
-        width: render_width,
-        height: render_height,
+        extent: dev
+            .render_scale
+            .size((pp.back_buffer_width, pp.back_buffer_height)),
         sample_count: u32::from(dev.backbuffer_sample_count),
-        back_buffers: mtld3d_core::present::back_buffer_textures(pp),
-        texture_handle: MetalHandle::NULL,
-        srgb_texture_handle: MetalHandle::NULL,
-        msaa_texture_handle: MetalHandle::NULL,
-        msaa_srgb_texture_handle: MetalHandle::NULL,
-        front_texture_handle: MetalHandle::NULL,
-        front_srgb_texture_handle: MetalHandle::NULL,
+        buffers: mtld3d_core::present::swap_chain_buffers(pp),
     };
-    let status = unix_call(&mut bb_params);
-    if status != 0 || bb_params.texture_handle.is_null() {
-        error!(
-            target: LOG_TARGET,
-            "Reset: CreateBackbuffer failed (0x{status:08X}) for {}x{} (render {}x{}) samples={} \
-             fmt={}; device unusable",
-            pp.back_buffer_width,
-            pp.back_buffer_height,
-            bb_params.width,
-            bb_params.height,
-            bb_params.sample_count,
-            pp.back_buffer_format,
-        );
-        dev.set_backbuffer_handle(MetalHandle::NULL, MetalHandle::NULL);
-        dev.set_backbuffer_msaa_handle(MetalHandle::NULL, MetalHandle::NULL);
-        dev.set_front_buffer_handle(MetalHandle::NULL, MetalHandle::NULL);
-        dev.set_depth_stencil_handle(MetalHandle::NULL);
-        dev.set_depth_stencil_format(0);
-        return Err(D3DERR_INVALIDCALL);
+    match create_back_buffers(&request) {
+        Ok(back_buffers) => dev.back_buffers = back_buffers,
+        Err(status) => {
+            error!(
+                target: LOG_TARGET,
+                "Reset: CreateBackbuffer failed (0x{status:08X}) for {}x{} (render {}x{}) \
+                 samples={} buffers={} fmt={}; device unusable",
+                pp.back_buffer_width,
+                pp.back_buffer_height,
+                request.extent.0,
+                request.extent.1,
+                request.sample_count,
+                request.buffers,
+                pp.back_buffer_format,
+            );
+            dev.back_buffers = BackBufferRing::new(VecDeque::new());
+            dev.set_depth_stencil_handle(MetalHandle::NULL);
+            dev.set_depth_stencil_format(0);
+            return Err(D3DERR_INVALIDCALL);
+        }
     }
-    dev.set_backbuffer_handle(bb_params.texture_handle, bb_params.srgb_texture_handle);
-    dev.set_backbuffer_msaa_handle(
-        bb_params.msaa_texture_handle,
-        bb_params.msaa_srgb_texture_handle,
-    );
-    dev.set_front_buffer_handle(
-        bb_params.front_texture_handle,
-        bb_params.front_srgb_texture_handle,
-    );
 
     // 5. Recreate depth/stencil if the device had one. Format is taken
     //    from the saved depth_stencil_format captured at CreateDevice;
@@ -6472,8 +6519,8 @@ fn reset_recreate_resources(
         // rejects a pass whose attachments disagree on size.
         let mut ds_params = CreateDepthTextureParams {
             device_handle: dev.device_handle,
-            width: bb_params.width,
-            height: bb_params.height,
+            width: request.extent.0,
+            height: request.extent.1,
             pixel_format,
             sample_count: u32::from(dev.backbuffer_sample_count),
             texture_handle: MetalHandle::NULL,
@@ -6707,10 +6754,10 @@ extern "system" fn device_get_back_buffer(
         return D3DERR_INVALIDCALL;
     };
     let inner = obj.inner();
-    // We model one Metal drawable, so every in-range `back_buffer` index aliases
-    // the single backbuffer. An out-of-range index fails like D3D9 — e.g. index
-    // 1 on a single-buffered swapchain, or any index on a 3-buffered one beyond
-    // its count — instead of being silently clamped to 0.
+    // Each in-range index is a surface of its own over the buffer of that
+    // index. An out-of-range index fails like D3D9 — e.g. index 1 on a
+    // single-buffered swapchain, or any index on a 3-buffered one beyond its
+    // count — instead of being silently clamped to 0.
     if back_buffer >= inner.present_params().back_buffer_count {
         mtld3d_shared::log_once_warn_by!(
             target: LOG_TARGET, key: u64::from(back_buffer),
@@ -6720,10 +6767,11 @@ extern "system" fn device_get_back_buffer(
         null_out(surface);
         return D3DERR_INVALIDCALL;
     }
-    // The backbuffer IS the implicit render target (`GetRenderTarget(0) ==
-    // GetBackBuffer(0)`): return the same device-owned cached surface.
-    let surf = inner.get_or_create_implicit_render_target();
-    // SAFETY: `surf` is the live cached implicit RT surface; its AddRef thunk
+    // Back buffer 0 IS the implicit render target (`GetRenderTarget(0) ==
+    // GetBackBuffer(0)`): every index returns its device-owned cached surface.
+    // The count is at most `D3DPRESENT_BACK_BUFFERS_MAX_EX`, so the index fits.
+    let surf = inner.get_or_create_implicit_back_buffer(u8::try_from(back_buffer).unwrap_or(0));
+    // SAFETY: `surf` is the live cached implicit surface; its AddRef thunk
     // forwards to the device on the 0→1 transition.
     let add_ref = unsafe { (*surf).vtbl().add_ref };
     // SAFETY: calling the surface's AddRef thunk; D3D9 mandates AddRef on return.
@@ -10279,12 +10327,9 @@ extern "system" fn device_stretch_rect(
     let scaling = src_region.w != dst_region.w || src_region.h != dst_region.h;
     // D3D9 copies between two rects of one surface only 1:1. A surface is one
     // COM object per subresource, so two levels or two faces of one texture are
-    // two surfaces and may stretch. So may an additional swap chain's back
-    // buffer and the device's, which are two surfaces over two textures. The
-    // back-buffer indices of one swap chain
-    // are the exception: this layer hands every index the same surface object
-    // over one texture, so a stretch between two of them, which D3D9 allows,
-    // is refused here as a stretch inside one surface.
+    // two surfaces and may stretch. So may two back-buffer indices of one
+    // swap chain, and an additional swap chain's back buffer and the
+    // device's: each is its own surface over its own texture.
     if scaling && core::ptr::eq(src, dst) {
         log_pair_reject(
             RejectReason::SameSurfaceStretch,
@@ -11376,9 +11421,8 @@ extern "system" fn device_set_render_target(
     // Capture attachment info for the encoder thread. Texture-backed
     // surfaces (from `GetSurfaceLevel` on a `D3DUSAGE_RENDERTARGET`
     // texture) carry the parent's `TextureInfo` so the encoder can
-    // lazily create the Metal texture; standalone surfaces (from
-    // `GetBackBuffer` / `GetRenderTarget` on the default RT) fall
-    // back to the backbuffer handle.
+    // lazily create the Metal texture; a back buffer of the implicit swap
+    // chain binds its index's current textures.
     // SAFETY: `surf` is the live surface validated above.
     let surface_ref = unsafe { &*surf };
     let parent = surface_ref.parent_texture();
@@ -11404,8 +11448,12 @@ extern "system" fn device_set_render_target(
         // is bound.
         unsafe { &*parent }.inner().render_scale()
     };
-    let info = if parent.is_null() {
-        if !standalone_color.is_null() && standalone_color != dev.backbuffer_handle {
+    let info = match (surface_ref.implicit_back_buffer_index(), parent.is_null()) {
+        (Some(index), _) => dev.back_buffer_binding(index),
+        // A standalone surface without a colour texture binds the back
+        // buffer, as it always has.
+        (None, true) if standalone_color.is_null() => dev.back_buffer_binding(0),
+        (None, true) => {
             // A standalone `CreateRenderTarget` colour surface: parent-null but
             // it owns a persistent Metal colour texture distinct from the
             // backbuffer. Bind that texture at its own format/size instead of
@@ -11431,39 +11479,30 @@ extern "system" fn device_set_render_target(
                 width: desc.width,
                 height: desc.height,
             }
-        } else {
-            // The implicit backbuffer render target.
-            RtBinding::Backbuffer {
-                handle: dev.backbuffer_handle,
-                msaa: dev.backbuffer_msaa_handle,
-                msaa_srgb: dev.backbuffer_msaa_srgb_handle,
-                sample_count: dev.backbuffer_sample_count,
-                width: dev.backbuffer_width,
-                height: dev.backbuffer_height,
-            }
         }
-    } else {
-        // SAFETY: `parent` is non-null (else branch) and points to a
-        // live `Direct3DTexture9` whose refcount keeps it alive while
-        // the surface is bound.
-        let parent_tex = unsafe { &*parent };
-        let mut texture_info = parent_tex.inner().texture_info();
-        texture_info
-            .usage_flags
-            .insert(mtld3d_shared::mtl::TextureUsage::RENDER_TARGET);
-        RtBinding::Texture {
-            info: texture_info,
-            // Unknown formats default to alpha-bearing (the pre-clamp
-            // behaviour); a real X8R8G8B8 RT texture reports `false`.
-            has_alpha: map_d3d_format(desc.format)
-                .as_ref()
-                .is_none_or(FormatMapping::has_alpha),
-            width: desc.width,
-            height: desc.height,
-            // A 2D texture uses slice zero. Cube-face surfaces carry their
-            // face as the Metal array slice while sharing the parent texture.
-            slice: surface_ref.cube_face().unwrap_or(0),
-            level: surface_ref.mip_level(),
+        (None, false) => {
+            // SAFETY: `parent` is non-null (this arm) and points to a
+            // live `Direct3DTexture9` whose refcount keeps it alive while
+            // the surface is bound.
+            let parent_tex = unsafe { &*parent };
+            let mut texture_info = parent_tex.inner().texture_info();
+            texture_info
+                .usage_flags
+                .insert(mtld3d_shared::mtl::TextureUsage::RENDER_TARGET);
+            RtBinding::Texture {
+                info: texture_info,
+                // Unknown formats default to alpha-bearing (the pre-clamp
+                // behaviour); a real X8R8G8B8 RT texture reports `false`.
+                has_alpha: map_d3d_format(desc.format)
+                    .as_ref()
+                    .is_none_or(FormatMapping::has_alpha),
+                width: desc.width,
+                height: desc.height,
+                // A 2D texture uses slice zero. Cube-face surfaces carry their
+                // face as the Metal array slice while sharing the parent texture.
+                slice: surface_ref.cube_face().unwrap_or(0),
+                level: surface_ref.mip_level(),
+            }
         }
     };
 
@@ -16992,13 +17031,6 @@ fn warn_unused_usage_and_pool_once(kind: &str, usage: u32, pool: u32) {
 // expectation surfaces on first device creation / reset.
 
 pub fn warn_present_params_fields_once(pp: &mtld3d_types::D3DPRESENT_PARAMETERS) {
-    if pp.back_buffer_count > 1 {
-        mtld3d_shared::log_once_warn!(target: crate::LOG_TARGET,
-            "CreateDevice: back_buffer_count={} requested but only one back buffer is kept, \
-             traded with one front buffer when the swap chain flips",
-            pp.back_buffer_count
-        );
-    }
     // D3DPRESENTFLAG_LOCKABLE_BACKBUFFER (0x1) is honoured: WoW's portrait
     // path locks the backbuffer + reads it back through BlitTextureToBuffer.
     // Warn once per distinct bit-combo for anything else so D3DPRESENTFLAG_*

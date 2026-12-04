@@ -15,6 +15,7 @@ pub mod address_space;
 pub mod api_lock;
 pub mod app_profile;
 pub mod async_compile;
+pub mod back_buffer_ring;
 pub mod buffer_backing;
 pub mod buffer_rename;
 pub mod build_index;
