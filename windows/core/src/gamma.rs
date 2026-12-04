@@ -150,7 +150,7 @@ impl LayerRamp {
     /// The layer keeps the table it has, so leaving fullscreen with a ramp
     /// applied queues its removal, and entering fullscreen queues the ramp.
     pub fn mode_changed(&mut self, ramp: &D3DGAMMARAMP, fullscreen: bool) {
-        self.layer_attached(ramp, fullscreen);
+        self.queue(ramp, fullscreen);
     }
 
     /// Queue the ramp for a layer that has just been attached and carries no table.
