@@ -66,11 +66,17 @@ version (`--tests-wine-version`) from the first of these that answers:
    which build it is. The release writes it from arm64-11.19-2 on;
 2. the `wine --version` of the Wine tree `WINE_TESTS` lies in
    (`$WINE_TESTS/../../../bin/wine`), when that tree has a runnable
-   `bin/wine`. In the default this is `WINE_SDK`'s own;
+   `bin/wine`, as `WINE_SDK` has when `WINE_TESTS` names its tests;
 3. nothing, for tests with neither.
 
-A run compares the header with that version and warns when they differ, and
-`make conformance-baseline` writes it into the header. Two `git describe`
+A gating run compares the header with that version before it runs a
+subtest, and when they differ it stops there, exit code 2, with a line that
+names both versions and the release the Makefile pins (`--tests-release`,
+from `WINE_RELEASE`), whose tests the Makefile fetches when `WINE_TESTS` is
+not set: every site the other tests moved would otherwise read
+as a regression and its old number as a stale pin. `make
+conformance-baseline` takes any tests and writes their version into the
+header. Two `git describe`
 versions that differ only in how long they abbreviate one commit's hash
 (git picks the length per repository, so a local build can read
 `...-g9c44ed65ef4` where the release reads `...-g9c44ed65ef`) agree. When it
@@ -155,10 +161,13 @@ pinned Mach9 release (athei/mach9), under its `lib/wine/tests`, and every
 leg runs that one build: a site is named by its `file:line`, which moves
 between Wine versions (v0.4.0 ships Wine 11.21's tests), so one
 classification list can only serve one build of the tests. `WINE_TESTS`
-names the directory. It defaults to `$WINE_SDK/lib/wine/tests`, the same
-install `make install` puts our builtin `d3d9.dll` into. The binaries are
-not vendored here: they are large and drift with the Wine version, so
-`baseline.txt` records the Wine version it was taken against instead.
+names the directory. Unless it is given, the conformance targets run the
+tests of the release the Makefile pins (`WINE_RELEASE`), which `make
+wine-tests` fetches once into a cache the worktrees share, so the Wine
+`WINE_SDK` names decides only what runs them; `docs/BUILDING.md` says where
+the cache lives. The binaries are not vendored here: they are large and
+drift with the Wine version, so `baseline.txt` records the Wine version it
+was taken against instead.
 
 The runner is the Rust tool `mtld3d-conformance` (`unix/conformance/`). It takes
 the loader and one test binary as explicit paths (`--wine`, `--exe`, plus
@@ -954,11 +963,12 @@ other.
 `make conformance-baseline` re-records `baseline.txt` and prints exactly which
 sites are new (add them to a cluster below, with a rationale) and which were
 dropped (delete their tokens and trim the prose). A new build of the tests
-renumbers source lines, so moving `WINE_TESTS` to another release is a
+renumbers source lines, so moving `WINE_RELEASE` to another release is a
 re-baseline of every section with the `Sites:` tokens here renumbered in the
-same change. The runner's warning that `file:line` sites may have drifted
-compares the header with the Wine version the tests came from (The two
-Wines, above), so it fires on exactly that move.
+same change. The runner's refusal of tests of another version compares the
+header with the Wine version the tests came from (The legs, above), so a
+gating run refuses the new release's tests from the moment the pin moves
+until the re-record writes their version into the header.
 
 ## Classification tags
 

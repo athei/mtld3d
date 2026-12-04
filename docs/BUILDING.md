@@ -47,12 +47,12 @@ The variables of the earlier two-Wine layout, `WINE_X86_64`, `WINE_ARM64` and
 message naming `WINE_SDK` when one of them is in the environment or on the
 command line.
 
-The versions CI pins (the stable Rust toolchain, nextest, the Mach9 release
-whose arm64 Wine macos-26 runs, and llvm-mingw) are in the
-`env` block of [`ci.yml`](../.github/workflows/ci.yml). The nightly that runs
-rustfmt is pinned in the Makefile (`RUST_NIGHTLY`) for local runs and CI
-alike, and the macOS deployment target, 26.0, is in
-[`unix/.cargo/config.toml`](../unix/.cargo/config.toml).
+The versions CI pins (the stable Rust toolchain, nextest and llvm-mingw) are
+in the `env` block of [`ci.yml`](../.github/workflows/ci.yml). The nightly
+that runs rustfmt (`RUST_NIGHTLY`) and the Mach9 release whose arm64 Wine
+macos-26 runs and whose tests every conformance leg runs (`WINE_RELEASE`) are
+pinned in the Makefile for local runs and CI alike, and the macOS deployment
+target, 26.0, is in [`unix/.cargo/config.toml`](../unix/.cargo/config.toml).
 Users need macOS 26.4 or later, the arm64 Wine's own floor. The native
 `libd3d9.dylib` takes the same 26.0 from
 [`windows/.cargo/config.toml`](../windows/.cargo/config.toml), its compile
@@ -229,20 +229,37 @@ dylib alone, in the profile `stage-build` builds the PE DLLs in.
 builds and compares the failures per site against a baseline: the i386
 `d3d9_test.exe` against the i686 build (`conformance-i686`) and the x86_64
 one against the ARM64X build (`conformance-arm64x`). Both legs run one build
-of those tests, the one the Mach9 release publishes in its `lib/wine/tests`:
-the baseline names each failing site by its `file:line`, which moves between
-Wine versions. `WINE_TESTS` names that directory and defaults to
-`$WINE_SDK/lib/wine/tests`. Its `{i386,x86_64}-windows/d3d9_test.exe` are
-the two binaries.
+of those tests, the one the Mach9 release `WINE_RELEASE` pins publishes in
+its `lib/wine/tests`: the baseline names each failing site by its
+`file:line`, which moves between Wine versions. `WINE_TESTS` names that
+directory. Its `{i386,x86_64}-windows/d3d9_test.exe` are the two binaries.
+
+Unless `WINE_TESTS` is given, every conformance target first runs `make
+wine-tests`, which downloads the release's asset with `curl` once, unpacks
+its `lib/wine/tests` alone, and keeps them in `mtld3d-wine-tests/<tag>` in
+the directory the repository's worktrees share (`git rev-parse
+--git-common-dir`), where git does not see them and `make clean` does not
+remove them. It keeps them only when they hold both binaries and a
+`VERSION`, so a failed download leaves nothing behind. Under `ISOLATED=1` the
+legs run a clone of them in `.wine-isolated/tests/<tag>`, since the layer
+writes its log beside the test binary. So a `WINE_SDK` newer than the pin
+does not change what the legs compare. CI runs the tests of the release it
+unpacks as its `WINE_SDK`, which is the pinned one, and downloads nothing
+twice.
 
 The baseline's header names the Wine version those tests were built from,
 and the conformance targets tell the runner that version: the first line of
 `$WINE_TESTS/VERSION`, which the release writes beside the tests in
 arm64-11.19-2 or any later Mach9 release (the `wine --version` string of
 their build), else the `wine --version` of the Wine tree `WINE_TESTS` lies
-in when that tree has a runnable `bin/wine`, as `WINE_SDK` does. Tests with
-neither have no known version: the run skips the comparison with the header
-and a re-record keeps it.
+in when that tree has a runnable `bin/wine`, as `$WINE_SDK/lib/wine/tests`
+does. A gating run of tests of another version stops before its first
+subtest, naming both versions and `WINE_RELEASE`; `make conformance-baseline`
+takes any tests and writes their version into the header. Tests with neither
+have no known version: the run skips the comparison with the header and a
+re-record keeps it. A tag and a version are two names for one build, so
+moving `WINE_RELEASE` goes with a re-record in the same change, as the
+Makefile's comment on it says.
 
 [`CONTRIBUTING.md`](../CONTRIBUTING.md#reading-a-test-run) explains how to
 read a test run, and
@@ -290,8 +307,9 @@ one fails naming it when it is unset or points at the wrong thing.
   and run under it. The native build's targets need it set, as every
   target does, and read nothing in it: `test-e2e-native-d3d` runs no Wine.
 - `WINE_TESTS` is read by the conformance targets: the `lib/wine/tests` of
-  the Mach9 release, whose `d3d9_test.exe` binaries every leg runs.
-  `$WINE_SDK/lib/wine/tests` unless it is given.
+  the Mach9 release, whose `d3d9_test.exe` binaries every leg runs. Unless
+  it is given, the tests of the release `WINE_RELEASE` pins, which `make
+  wine-tests` fetches ([Gates and tests](#gates-and-tests)).
 - `LLVM_MINGW` is read by every target that builds, lints or documents for
   a PE target, `make stage-tests` included, and `ARM64X_LLD` by the ARM64X
   build, which `make`, `make bundle`, `make stage`, `make stage-build` and

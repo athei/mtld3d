@@ -50,6 +50,36 @@ fn the_tests_wine_version_is_optional() {
 }
 
 #[test]
+fn the_tests_release_is_optional() {
+    assert_eq!(parse_args(base(&[])).unwrap().tests_release, None);
+    let config = parse_args(base(&["--tests-release", "v0.4.0"])).unwrap();
+    assert_eq!(config.tests_release.as_deref(), Some("v0.4.0"));
+    let err = parse_args(base(&["--tests-release"])).unwrap_err();
+    assert!(err.contains("--tests-release needs a release tag"), "{err}");
+}
+
+/// Only a run that diffs against the baseline holds the tests' version to it.
+#[test]
+fn a_re_record_and_a_repeat_run_are_no_gating_runs() {
+    assert!(parse_args(base(&[])).unwrap().is_gating_run());
+    assert!(
+        parse_args(base(&["--only", "visual"]))
+            .unwrap()
+            .is_gating_run()
+    );
+    assert!(
+        !parse_args(base(&["--update-baseline"]))
+            .unwrap()
+            .is_gating_run()
+    );
+    assert!(
+        !parse_args(base(&["--only", "visual", "--repeat", "20"]))
+            .unwrap()
+            .is_gating_run()
+    );
+}
+
+#[test]
 fn variant_defaults_to_native_and_parses_scale() {
     let config = parse_args(base(&[])).unwrap();
     assert_eq!(config.variant, Variant::Native);

@@ -586,9 +586,13 @@ make conformance-isolate ONLY=device ARCH=i686 REPEAT=20 VARIANT=scale LOG=debug
 make conformance-baseline-i686         # re-record this leg's entries
 ```
 
-Both legs run one build of Wine's d3d9 tests, the one the pinned Mach9
-release ships, so the `file:line` sites of the baseline hold on both
-(`docs/BUILDING.md` has the details).
+Both legs run one build of Wine's d3d9 tests, the one the Mach9 release
+`WINE_RELEASE` pins in the Makefile ships, so the `file:line` sites of the
+baseline hold on both. Unless `WINE_TESTS` names others, the conformance
+targets fetch those tests once (`make wine-tests`), whatever Wine `WINE_SDK`
+names, and a gating run refuses tests of another version than the
+baseline's header before it runs a subtest (`docs/BUILDING.md` has the
+details).
 
 The rules that are easy to get wrong:
 
@@ -680,13 +684,13 @@ The description is what survives, and for anything non-trivial it carries:
 4. At least one considered alternative, including the dead ends.
 5. Verification: the commands you ran and what a reviewer should look for.
 
-CI pins one Wine, the arm64 Wine of a Mach9 release (`WINE_RELEASE`), and
-runs on one image, macos-26. Each test leg is named after the Makefile target
-it runs: the e2e legs `i686`, `arm64x`, the native ARM64 `arm64` and
-`native-d3d`, the macOS build against the native dylib, the conformance legs
-`i686` and `arm64x`, and one scaled leg of each suite, `i686-scale`. Every
-conformance leg runs that release's `d3d9_test.exe`; the `native-d3d` leg
-runs no Wine and skips its download.
+CI runs one Wine, the arm64 Wine of the Mach9 release the Makefile pins
+(`WINE_RELEASE`), and runs on one image, macos-26. Each test leg is named
+after the Makefile target it runs: the e2e legs `i686`, `arm64x`, the
+native ARM64 `arm64` and `native-d3d`, the macOS build against the native
+dylib, the conformance legs `i686` and `arm64x`, and one scaled leg of each
+suite, `i686-scale`. Every conformance leg runs that release's
+`d3d9_test.exe`; the `native-d3d` leg runs no Wine and skips its download.
 
 Four jobs compile, and the test machines replay what two of them packed.
 `build` packs the layer half of the stage (`make stage-build`: the i686 and
