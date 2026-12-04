@@ -138,7 +138,7 @@ divergences from D3D9 it keeps on purpose. The tested games are in
   memory, reports `WHQLLevel` 1 and a `GetAvailableTextureMem` that does not
   shrink, and accepts the FLIPEX and OVERLAY swap effects and up to 30 back
   buffers: they pass validation, and the device presents through one back
-  buffer as it does for the other swap effects. Its default-pool
+  buffer traded with one front buffer, as it does for `FLIP`. Its default-pool
   `CreateTexture` with a `pSharedHandle` slot holding a handle opens the
   texture a Direct3D 11 device of the same process shared under it, where
   that runtime shares its textures through Metal, as a single level of
@@ -533,12 +533,14 @@ is in [`CONFORMANCE.md`](../unix/conformance/CONFORMANCE.md#kept-divergences).
   refused resolve or geometry, or a failed submission), and the destination
   keeps what it held, where a synchronous copy would answer
   `D3DERR_INVALIDCALL`. No knob.
-- `GetFrontBufferData` reads the back buffer at the call's place in the
-  frame, not a front buffer: a call after `Present` and before the next
-  frame first writes the back buffer returns the presented image, and a
-  call after that write returns the frame being drawn. Keeping the
-  presented image costs a copy of the back buffer every frame; an opt-in
-  copy is issue #1294. No knob.
+- On a swap chain that copies (`D3DSWAPEFFECT_COPY`, or a windowed
+  `D3DSWAPEFFECT_DISCARD` chain with one back buffer), `GetFrontBufferData`
+  reads the back buffer at the call's place in the frame, not a front
+  buffer: a call after `Present` and before the next frame first writes the
+  back buffer returns the presented image, and a call after that write
+  returns the frame being drawn. Keeping the presented image there would
+  cost a copy of the back buffer every frame. A chain that flips keeps a
+  front-buffer texture and returns the presented image. No knob.
 - A mixed vertex processing device in hardware mode draws with a vertex
   shader that names a register past `c255`, where D3D9 fails the draw. No
   knob.

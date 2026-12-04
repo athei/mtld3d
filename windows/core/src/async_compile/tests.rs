@@ -187,12 +187,12 @@ fn an_attachment_is_regenerated_after_two_consecutive_cleared_frames() {
         !history.regenerated(rt, 0, ClearPlanes::COLOR),
         "a first clear may open a one-off render"
     );
-    history.begin_frame();
+    history.begin_frame(MetalHandle::NULL);
     assert!(!history.regenerated(rt, 0, ClearPlanes::COLOR));
     history.record(rt, 0, ClearPlanes::COLOR);
     history.record(rt, 0, ClearPlanes::COLOR);
     assert!(history.regenerated(rt, 0, ClearPlanes::COLOR));
-    history.begin_frame();
+    history.begin_frame(MetalHandle::NULL);
     assert!(
         !history.regenerated(rt, 0, ClearPlanes::COLOR),
         "not before this frame's own clear"
@@ -207,15 +207,15 @@ fn a_skipped_clear_restarts_the_streak() {
     let mut history = ClearHistory::new();
     let rt = texture(0x100);
     history.record(rt, 0, ClearPlanes::COLOR);
-    history.begin_frame();
-    history.begin_frame();
+    history.begin_frame(MetalHandle::NULL);
+    history.begin_frame(MetalHandle::NULL);
     history.record(rt, 0, ClearPlanes::COLOR);
     assert!(!history.regenerated(rt, 0, ClearPlanes::COLOR));
-    history.begin_frame();
+    history.begin_frame(MetalHandle::NULL);
     history.record(rt, 0, ClearPlanes::COLOR);
     assert!(history.regenerated(rt, 0, ClearPlanes::COLOR));
-    history.begin_frame();
-    history.begin_frame();
+    history.begin_frame(MetalHandle::NULL);
+    history.begin_frame(MetalHandle::NULL);
     assert!(history.is_empty(), "stale attachments are forgotten");
 }
 
@@ -225,7 +225,7 @@ fn planes_and_subresources_are_separate() {
     let mut history = ClearHistory::new();
     let ds = texture(0x200);
     for _ in 0..2 {
-        history.begin_frame();
+        history.begin_frame(MetalHandle::NULL);
         history.record(ds, 0, ClearPlanes::DEPTH);
         history.record(ds, 1, ClearPlanes::DEPTH | ClearPlanes::STENCIL);
         history.record(MetalHandle::NULL, 0, ClearPlanes::COLOR);
@@ -246,7 +246,7 @@ fn a_forgotten_texture_starts_over_at_its_address() {
     let mut history = ClearHistory::new();
     let rt = texture(0x300);
     history.record(rt, 0, ClearPlanes::COLOR);
-    history.begin_frame();
+    history.begin_frame(MetalHandle::NULL);
     history.record(rt, 0, ClearPlanes::COLOR);
     assert!(history.regenerated(rt, 0, ClearPlanes::COLOR));
     history.forget(rt);
@@ -258,6 +258,113 @@ fn a_forgotten_texture_starts_over_at_its_address() {
     assert!(history.tracks(rt));
 }
 
+/// A back buffer that is the back buffer every frame counts the previous frame.
+#[test]
+fn a_back_buffer_kept_every_frame_counts_the_previous_frame() {
+    let mut history = ClearHistory::new();
+    let back = texture(0x500);
+    history.begin_frame(back);
+    assert_eq!(
+        history.previous_turn(back),
+        1,
+        "a first turn counts the frame before"
+    );
+    history.record(back, 0, ClearPlanes::COLOR);
+    history.begin_frame(back);
+    assert_eq!(history.previous_turn(back), 2);
+    history.record(back, 0, ClearPlanes::COLOR);
+    assert!(history.regenerated(back, 0, ClearPlanes::COLOR));
+}
+
+/// Each of two back buffers that trade places is rebuilt when it is cleared on each of its turns.
+#[test]
+fn a_flipping_back_buffer_cleared_on_each_of_its_turns_is_regenerated() {
+    let mut history = ClearHistory::new();
+    let a = texture(0x500);
+    let b = texture(0x600);
+    for _ in 0..2 {
+        history.begin_frame(a);
+        history.record(a, 0, ClearPlanes::COLOR);
+        history.begin_frame(b);
+        history.record(b, 0, ClearPlanes::COLOR);
+    }
+    assert!(
+        history.regenerated(b, 0, ClearPlanes::COLOR),
+        "cleared on this turn and the one before"
+    );
+    history.begin_frame(a);
+    assert_eq!(
+        history.previous_turn(a),
+        4,
+        "its last turn, two frames back"
+    );
+    assert_eq!(history.previous_turn(b), 5, "not this frame's back buffer");
+    assert!(
+        !history.regenerated(a, 0, ClearPlanes::COLOR),
+        "not before this turn's own clear"
+    );
+    history.record(a, 0, ClearPlanes::COLOR);
+    assert!(
+        history.regenerated(a, 0, ClearPlanes::COLOR),
+        "a clear two frames back is the previous turn's"
+    );
+}
+
+/// A back buffer left uncleared on one of its turns starts its streak over.
+#[test]
+fn a_flipping_back_buffer_that_missed_a_turn_restarts_the_streak() {
+    let mut history = ClearHistory::new();
+    let a = texture(0x500);
+    let b = texture(0x600);
+    history.begin_frame(a);
+    history.record(a, 0, ClearPlanes::COLOR);
+    history.begin_frame(b);
+    history.begin_frame(a);
+    history.begin_frame(b);
+    history.begin_frame(a);
+    history.record(a, 0, ClearPlanes::COLOR);
+    assert!(!history.regenerated(a, 0, ClearPlanes::COLOR));
+    history.begin_frame(b);
+    history.begin_frame(a);
+    history.record(a, 0, ClearPlanes::COLOR);
+    assert!(history.regenerated(a, 0, ClearPlanes::COLOR));
+}
+
+/// A texture that is not the frame's back buffer still needs a clear in the previous frame.
+#[test]
+fn a_render_target_cleared_every_other_frame_is_not_regenerated() {
+    let mut history = ClearHistory::new();
+    let a = texture(0x500);
+    let b = texture(0x600);
+    let rt = texture(0x700);
+    history.begin_frame(a);
+    history.record(rt, 0, ClearPlanes::COLOR);
+    history.begin_frame(b);
+    history.begin_frame(a);
+    history.record(rt, 0, ClearPlanes::COLOR);
+    assert!(!history.regenerated(rt, 0, ClearPlanes::COLOR));
+}
+
+/// A forgotten back buffer loses its turns, so a texture at its address starts over.
+#[test]
+fn a_forgotten_back_buffer_loses_its_turns() {
+    let mut history = ClearHistory::new();
+    let a = texture(0x500);
+    let b = texture(0x600);
+    history.begin_frame(a);
+    history.begin_frame(b);
+    history.forget(a);
+    history.begin_frame(a);
+    assert_eq!(
+        history.previous_turn(a),
+        3,
+        "no earlier turn: the frame before"
+    );
+    history.clear();
+    history.begin_frame(b);
+    assert_eq!(history.previous_turn(b), 4, "a Reset forgets the turns too");
+}
+
 /// A `Reset` forgets every texture at once.
 #[test]
 fn clearing_forgets_every_texture() {
@@ -265,7 +372,7 @@ fn clearing_forgets_every_texture() {
     let rt = texture(0x300);
     let ds = texture(0x400);
     for _ in 0..2 {
-        history.begin_frame();
+        history.begin_frame(MetalHandle::NULL);
         history.record(rt, 0, ClearPlanes::COLOR);
         history.record(ds, 0, ClearPlanes::DEPTH);
     }
@@ -292,13 +399,13 @@ fn feeding_kept_content_lasts_the_feed_memory_then_lapses() {
     assert!(history.feeds_persistent(scratch));
     assert!(!history.tracks(scratch), "a read is not a clear");
     for _ in 0..FEED_MEMORY_FRAMES {
-        history.begin_frame();
+        history.begin_frame(MetalHandle::NULL);
     }
     assert!(
         history.feeds_persistent(scratch),
         "a periodic kept read keeps its mark between reads"
     );
-    history.begin_frame();
+    history.begin_frame(MetalHandle::NULL);
     assert!(!history.feeds_persistent(scratch));
     assert!(history.is_empty(), "and the texture is forgotten");
     assert!(!history.mark_feeds_persistent(MetalHandle::NULL));
@@ -331,7 +438,7 @@ fn recording_passes() -> PassState {
 fn rebuilt(targets: &[MetalHandle<MTLTextureKind>]) -> ClearHistory {
     let mut history = ClearHistory::new();
     for _ in 0..2 {
-        history.begin_frame();
+        history.begin_frame(MetalHandle::NULL);
         for &target in targets {
             history.record(target, 0, ClearPlanes::COLOR);
         }
@@ -428,7 +535,7 @@ fn retained_stencil_marks_its_sampled_source() {
     let depth = texture(0x4000);
     let mut history = rebuilt(&[scratch]);
     history.record(depth, 0, ClearPlanes::DEPTH);
-    history.begin_frame();
+    history.begin_frame(MetalHandle::NULL);
     history.record(scratch, 0, ClearPlanes::COLOR);
     history.record(depth, 0, ClearPlanes::DEPTH);
     let mut passes = recording_passes();
@@ -457,7 +564,7 @@ fn regenerated_depth_and_stencil_leave_sampled_sources_skippable() {
             ClearPlanes::DEPTH
         };
         history.record(depth, 1, planes);
-        history.begin_frame();
+        history.begin_frame(MetalHandle::NULL);
         history.record(scratch, 0, ClearPlanes::COLOR);
         history.record(depth, 1, planes);
         let mut passes = recording_passes();
@@ -478,7 +585,7 @@ fn retained_stencil_is_tracked_at_the_attached_mip() {
     let depth = texture(0x4000);
     let mut history = rebuilt(&[scratch]);
     for _ in 0..2 {
-        history.begin_frame();
+        history.begin_frame(MetalHandle::NULL);
         history.record(scratch, 0, ClearPlanes::COLOR);
         history.record(depth, 1, ClearPlanes::DEPTH);
         history.record(depth, 0, ClearPlanes::STENCIL);

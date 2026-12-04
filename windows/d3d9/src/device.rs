@@ -421,6 +421,16 @@ pub struct DeviceInner {
     /// pass then resolves into `backbuffer_srgb_handle`, which Metal requires
     /// to carry the attachment's pixel format.
     backbuffer_msaa_srgb_handle: MetalHandle<MTLTextureKind>,
+    /// The implicit swap chain's front buffer, NULL when the chain does not flip.
+    ///
+    /// A swap chain that flips ([`mtld3d_core::present::swap_chain_rotates`])
+    /// trades this texture with `backbuffer_handle` at every `Present` of its
+    /// own back buffer, so it holds the frame presented last while the next
+    /// one draws: `GetFrontBufferData` reads it. The multisampled companion is
+    /// shared, since every frame names the texture it resolves into.
+    front_buffer_handle: MetalHandle<MTLTextureKind>,
+    /// sRGB twin view of `front_buffer_handle`, traded with it.
+    front_buffer_srgb_handle: MetalHandle<MTLTextureKind>,
     depth_stencil_handle: MetalHandle<MTLTextureKind>,
     depth_stencil_format: u32,
     /// `D3DMULTISAMPLE_TYPE` the swap chain was created with.
@@ -1041,10 +1051,12 @@ impl DeviceInner {
     /// has settled a readback queued into `dst_surf` before borrowing the
     /// device (`Direct3DSurface9::settle_readback`).
     ///
-    /// The front buffer is the back-buffer texture read at the call's place in
-    /// the frame: the copy is queued like a `GetRenderTargetData` one
-    /// ([`queue_readback`]). Until the frame after a `Present` first writes the
-    /// back buffer, that texture holds the presented image; a call after that
+    /// The copy is queued at the call's place in the frame, like a
+    /// `GetRenderTargetData` one ([`queue_readback`]). A swap chain that flips
+    /// reads its front-buffer texture, which holds the frame presented last
+    /// until the next `Present`. One that copies has no front-buffer texture
+    /// and reads the back buffer: until the frame after a `Present` first
+    /// writes it, that texture holds the presented image, and a call after that
     /// write reads the frame being drawn, a divergence `docs/STATUS.md` keeps.
     pub fn read_front_buffer(&mut self, dst_surf: &Direct3DSurface9) -> i32 {
         // D3D9 refuses a mapped destination, and a held device context maps the
@@ -1073,8 +1085,13 @@ impl DeviceInner {
         if reject_readback("GetFrontBufferData", &source, &dst_desc).is_some() {
             return D3DERR_INVALIDCALL;
         }
+        let front = if self.front_buffer_handle.is_null() {
+            self.backbuffer_handle
+        } else {
+            self.front_buffer_handle
+        };
         let read = SystemMemReadback::for_readback(
-            self.backbuffer_handle,
+            front,
             // The back-buffer texture is one image: mip 0, slice 0.
             (0, 0),
             (source.width, source.height),
@@ -1962,6 +1979,26 @@ impl DeviceInner {
         }
     }
 
+    /// Trade the implicit swap chain's back and front buffers, if it flips.
+    ///
+    /// Runs at a `Present` of the implicit back buffer, after the outgoing
+    /// frame recorded everything it draws: that frame names the presented
+    /// texture in its own header, and the frame built after the trade draws
+    /// into the other one. The implicit back-buffer surface resolves its
+    /// handles from the device, so only the saved render-target bindings,
+    /// which carry the handles they bound, are pointed at the new back buffer.
+    fn flip_implicit_swap_chain(&mut self) {
+        if self.front_buffer_handle.is_null() {
+            return;
+        }
+        core::mem::swap(&mut self.backbuffer_handle, &mut self.front_buffer_handle);
+        core::mem::swap(
+            &mut self.backbuffer_srgb_handle,
+            &mut self.front_buffer_srgb_handle,
+        );
+        self.retarget_implicit_bindings(MetalHandle::NULL);
+    }
+
     /// Point the saved bindings that name the implicit surfaces at their replacements.
     ///
     /// A binding saved by `SetRenderTarget` or `SetDepthStencilSurface` holds
@@ -1971,7 +2008,8 @@ impl DeviceInner {
     /// depth surface, a saved back-buffer binding and a saved binding of
     /// `old_depth`, the implicit depth texture the resize retired, take the
     /// device's current handles and extent; every other binding names a
-    /// surface the resize did not touch.
+    /// surface the resize did not touch. A flip passes a NULL `old_depth`:
+    /// it trades the back buffer and leaves the depth surface alone.
     fn retarget_implicit_bindings(&mut self, old_depth: MetalHandle<MTLTextureKind>) {
         let current = RtBinding::Backbuffer {
             handle: self.backbuffer_handle,
@@ -2346,10 +2384,13 @@ impl DeviceInner {
             return mtld3d_types::D3DERR_DEVICENOTRESET;
         }
         self.apply_upload_answers();
-        let mut new_frame = self.fresh_frame();
         // Only the implicit swap chain's `Present` hands the back buffer to the
         // swap effect. Another chain's shows its own texture and leaves the
         // implicit back buffer as this frame drew it.
+        if texture.is_null() {
+            self.flip_implicit_swap_chain();
+        }
+        let mut new_frame = self.fresh_frame();
         if !texture.is_null() {
             new_frame.backbuffer_contents = BackbufferContents::Preserved;
         }
@@ -3248,6 +3289,19 @@ impl DeviceInner {
         self.backbuffer_msaa_srgb_handle = srgb_handle;
     }
 
+    /// Update the implicit swap chain's front buffer alongside its back buffer.
+    ///
+    /// NULL when the chain does not flip. Set in the same step as
+    /// [`Self::set_backbuffer_handle`] on every recreate path.
+    pub const fn set_front_buffer_handle(
+        &mut self,
+        handle: MetalHandle<MTLTextureKind>,
+        srgb_handle: MetalHandle<MTLTextureKind>,
+    ) {
+        self.front_buffer_handle = handle;
+        self.front_buffer_srgb_handle = srgb_handle;
+    }
+
     /// Adopt the multisample configuration a `Reset` re-specified.
     ///
     /// Set before the back buffer and implicit depth surface are recreated, so
@@ -3519,15 +3573,17 @@ impl DeviceInner {
             return;
         }
         let old_depth = self.depth_stencil_handle;
-        let old_handles: [u64; 5] = [
+        let old_handles: [u64; 7] = [
             self.backbuffer_handle.raw(),
             self.backbuffer_srgb_handle.raw(),
             self.backbuffer_msaa_handle.raw(),
             self.backbuffer_msaa_srgb_handle.raw(),
+            self.front_buffer_handle.raw(),
+            self.front_buffer_srgb_handle.raw(),
             self.depth_stencil_handle.raw(),
         ];
         let live: Vec<u64> = old_handles.iter().copied().filter(|&h| h != 0).collect();
-        // The same five leave through the same direct destroy a `Reset` uses,
+        // The same seven leave through the same direct destroy a `Reset` uses,
         // so the encoder is told about them for the same reason.
         if self.encoder_reset(&live).is_err() {
             return;
@@ -3537,7 +3593,7 @@ impl DeviceInner {
                 kind: mtld3d_shared::mtl::DestroyKind::Texture,
                 pad0: 0,
                 handles_ptr: live.as_ptr() as u64,
-                count: u32::try_from(live.len()).expect("at most 5 handles"),
+                count: u32::try_from(live.len()).expect("at most 7 handles"),
                 pad1: 0,
             };
             unix_call(&mut destroy);
@@ -3602,11 +3658,13 @@ impl DeviceInner {
             width: render_width,
             height: render_height,
             sample_count: u32::from(self.backbuffer_sample_count),
-            pad0: 0,
+            back_buffers: mtld3d_core::present::back_buffer_textures(&self.present_params),
             texture_handle: MetalHandle::NULL,
             srgb_texture_handle: MetalHandle::NULL,
             msaa_texture_handle: MetalHandle::NULL,
             msaa_srgb_texture_handle: MetalHandle::NULL,
+            front_texture_handle: MetalHandle::NULL,
+            front_srgb_texture_handle: MetalHandle::NULL,
         };
         let status = unix_call(&mut bb_params);
         if status != 0 || bb_params.texture_handle.is_null() {
@@ -3621,6 +3679,7 @@ impl DeviceInner {
             );
             self.set_backbuffer_handle(MetalHandle::NULL, MetalHandle::NULL);
             self.set_backbuffer_msaa_handle(MetalHandle::NULL, MetalHandle::NULL);
+            self.set_front_buffer_handle(MetalHandle::NULL, MetalHandle::NULL);
             self.set_depth_stencil_handle(MetalHandle::NULL);
             self.flags.insert(DeviceFlags::NOT_RESET);
             return false;
@@ -3629,6 +3688,10 @@ impl DeviceInner {
         self.set_backbuffer_msaa_handle(
             bb_params.msaa_texture_handle,
             bb_params.msaa_srgb_texture_handle,
+        );
+        self.set_front_buffer_handle(
+            bb_params.front_texture_handle,
+            bb_params.front_srgb_texture_handle,
         );
         // The colour backing now has these dimensions even if rebuilding the
         // depth surface fails. Keep both existing and future swapchain queries
@@ -3716,6 +3779,10 @@ pub struct DeviceCreateInfo {
     pub backbuffer_msaa_handle: MetalHandle<MTLTextureKind>,
     /// sRGB twin view of that companion; see `DeviceInner`.
     pub backbuffer_msaa_srgb_handle: MetalHandle<MTLTextureKind>,
+    /// Front buffer of a swap chain that flips, NULL otherwise; see `DeviceInner`.
+    pub front_buffer_handle: MetalHandle<MTLTextureKind>,
+    /// sRGB twin view of the front buffer; see `DeviceInner`.
+    pub front_buffer_srgb_handle: MetalHandle<MTLTextureKind>,
     pub depth_stencil_handle: MetalHandle<MTLTextureKind>,
     pub depth_stencil_format: u32,
     /// Sample count of the back buffer and the implicit depth surface, 1 for none.
@@ -3817,6 +3884,8 @@ impl Direct3DDevice9 {
             backbuffer_srgb_handle: info.backbuffer_srgb_handle,
             backbuffer_msaa_handle: info.backbuffer_msaa_handle,
             backbuffer_msaa_srgb_handle: info.backbuffer_msaa_srgb_handle,
+            front_buffer_handle: info.front_buffer_handle,
+            front_buffer_srgb_handle: info.front_buffer_srgb_handle,
             backbuffer_multi_sample_type: info.present_params.multi_sample_type,
             backbuffer_multi_sample_quality: info.present_params.multi_sample_quality,
             backbuffer_sample_count: info.backbuffer_sample_count,
@@ -4818,16 +4887,18 @@ extern "system" fn device_release(this: *mut c_void) -> u32 {
             depth_texture_handle: device_inner.depth_stencil_handle,
         };
         // Neither the back buffer's sRGB twin view, nor its multisampled
-        // companion, nor that companion's own twin has a slot on the destroy
-        // thunk; all three go out with the bulk release, issued below once the
-        // encoder shutdown has waited for the GPU, so a frame the encoder or
-        // the submit thread still holds keeps naming live textures. The twins
-        // are listed first: each holds a retain on the texture released after
-        // it.
+        // companion, nor that companion's own twin, nor the front buffer of a
+        // chain that flips and its twin has a slot on the destroy thunk; all
+        // five go out with the bulk release, issued below once the encoder
+        // shutdown has waited for the GPU, so a frame the encoder or the
+        // submit thread still holds keeps naming live textures. The twins are
+        // listed first: each holds a retain on the texture released after it.
         let implicit_handles: Vec<u64> = [
             device_inner.backbuffer_srgb_handle.raw(),
             device_inner.backbuffer_msaa_srgb_handle.raw(),
+            device_inner.front_buffer_srgb_handle.raw(),
             device_inner.backbuffer_msaa_handle.raw(),
+            device_inner.front_buffer_handle.raw(),
         ]
         .into_iter()
         .filter(|&handle| handle != 0)
@@ -4936,7 +5007,7 @@ extern "system" fn device_release(this: *mut c_void) -> u32 {
                 kind: mtld3d_shared::mtl::DestroyKind::Texture,
                 pad0: 0,
                 handles_ptr: implicit_handles.as_ptr() as u64,
-                count: u32::try_from(implicit_handles.len()).expect("at most 3 handles"),
+                count: u32::try_from(implicit_handles.len()).expect("at most 5 handles"),
                 pad1: 0,
             };
             unix_call(&mut destroy);
@@ -5823,11 +5894,16 @@ fn reset_impl(this: *mut c_void, present_params: *mut c_void, call: ResetCall) -
     // An extended device's `Reset` with an implicit surface the application
     // still holds makes the swap chain new textures at any size: the held
     // surface keeps the old ones (`detach_held_implicit_surfaces`).
-    // Only the first four are a change in what the device presents with,
+    // A swap effect, back-buffer count or windowed flag that changes whether
+    // the chain flips adds or drops the front-buffer texture.
+    // Only the first five are a change in what the device presents with,
     // which the line's level keys on; a held surface alone is not.
+    let flip_changed =
+        mtld3d_core::present::swap_chain_rotates(&pp) == dev.front_buffer_handle.is_null();
     let recreated_for_a_change = pp.back_buffer_width != dev.backbuffer_width
         || pp.back_buffer_height != dev.backbuffer_height
         || multi_sample_changed
+        || flip_changed
         || dev.backbuffer_handle.is_null();
     let resized = recreated_for_a_change || held.back_buffer.is_some() || held.depth.is_some();
     // Reset adopts the present params' auto depth-stencil configuration: an
@@ -6290,16 +6366,19 @@ fn reset_recreate_resources(
     dev.flush_current_frame_blocking()?;
     // 2. Destroy the old backbuffer + depth/stencil. Bulk thunk so the
     //    two handles cross the PE/Unix boundary in one call. The encoder is
-    //    handed the same list: these five leave without passing through the
+    //    handed the same list: these seven leave without passing through the
     //    retention queue, which is where every other texture's handle-keyed
     //    records are pruned. A held implicit surface of an extended device
-    //    takes its textures over instead, and they stay.
+    //    takes its back-buffer textures over instead, and they stay; the
+    //    front buffer of a chain that flips is no surface's and goes.
     dev.detach_held_implicit_surfaces(held);
-    let old_handles: [u64; 5] = [
+    let old_handles: [u64; 7] = [
         dev.backbuffer_handle.raw(),
         dev.backbuffer_srgb_handle.raw(),
         dev.backbuffer_msaa_handle.raw(),
         dev.backbuffer_msaa_srgb_handle.raw(),
+        dev.front_buffer_handle.raw(),
+        dev.front_buffer_srgb_handle.raw(),
         dev.depth_stencil_handle.raw(),
     ];
     let live: Vec<u64> = old_handles.iter().copied().filter(|&h| h != 0).collect();
@@ -6309,7 +6388,7 @@ fn reset_recreate_resources(
             kind: mtld3d_shared::mtl::DestroyKind::Texture,
             pad0: 0,
             handles_ptr: live.as_ptr() as u64,
-            count: u32::try_from(live.len()).expect("at most 5 handles"),
+            count: u32::try_from(live.len()).expect("at most 7 handles"),
             pad1: 0,
         };
         unix_call(&mut destroy);
@@ -6333,11 +6412,13 @@ fn reset_recreate_resources(
         width: render_width,
         height: render_height,
         sample_count: u32::from(dev.backbuffer_sample_count),
-        pad0: 0,
+        back_buffers: mtld3d_core::present::back_buffer_textures(pp),
         texture_handle: MetalHandle::NULL,
         srgb_texture_handle: MetalHandle::NULL,
         msaa_texture_handle: MetalHandle::NULL,
         msaa_srgb_texture_handle: MetalHandle::NULL,
+        front_texture_handle: MetalHandle::NULL,
+        front_srgb_texture_handle: MetalHandle::NULL,
     };
     let status = unix_call(&mut bb_params);
     if status != 0 || bb_params.texture_handle.is_null() {
@@ -6354,6 +6435,7 @@ fn reset_recreate_resources(
         );
         dev.set_backbuffer_handle(MetalHandle::NULL, MetalHandle::NULL);
         dev.set_backbuffer_msaa_handle(MetalHandle::NULL, MetalHandle::NULL);
+        dev.set_front_buffer_handle(MetalHandle::NULL, MetalHandle::NULL);
         dev.set_depth_stencil_handle(MetalHandle::NULL);
         dev.set_depth_stencil_format(0);
         return Err(D3DERR_INVALIDCALL);
@@ -6362,6 +6444,10 @@ fn reset_recreate_resources(
     dev.set_backbuffer_msaa_handle(
         bb_params.msaa_texture_handle,
         bb_params.msaa_srgb_texture_handle,
+    );
+    dev.set_front_buffer_handle(
+        bb_params.front_texture_handle,
+        bb_params.front_srgb_texture_handle,
     );
 
     // 5. Recreate depth/stencil if the device had one. Format is taken
@@ -16908,19 +16994,9 @@ fn warn_unused_usage_and_pool_once(kind: &str, usage: u32, pool: u32) {
 pub fn warn_present_params_fields_once(pp: &mtld3d_types::D3DPRESENT_PARAMETERS) {
     if pp.back_buffer_count > 1 {
         mtld3d_shared::log_once_warn!(target: crate::LOG_TARGET,
-            "CreateDevice: back_buffer_count={} requested but only single back-buffer supported",
+            "CreateDevice: back_buffer_count={} requested but only one back buffer is kept, \
+             traded with one front buffer when the swap chain flips",
             pp.back_buffer_count
-        );
-    }
-    if pp.swap_effect != 0 && pp.swap_effect != 1 {
-        // 0 is invalid per spec; 1 = D3DSWAPEFFECT_DISCARD. FLIP and COPY
-        // keep the one back buffer's contents across Present
-        // (`BackbufferContents::Preserved`); FLIP's buffer rotation would need
-        // a real swap chain instead of a single drawable.
-        mtld3d_shared::log_once_warn!(target: crate::LOG_TARGET,
-            "CreateDevice: swap_effect={} requested: the back buffer keeps its contents \
-             across Present but is not rotated",
-            pp.swap_effect
         );
     }
     // D3DPRESENTFLAG_LOCKABLE_BACKBUFFER (0x1) is honoured: WoW's portrait

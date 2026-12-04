@@ -2352,7 +2352,7 @@ impl FrameEncoder {
         // A mid-frame flush does not end the D3D9 frame, so its clears still
         // stand for the draws after it.
         if !self.prev_submit_no_present {
-            self.cleared_targets.begin_frame();
+            self.cleared_targets.begin_frame(frame.backbuffer_handle());
         }
         self.drain_compile_results();
         self.check_stalled_compiles();

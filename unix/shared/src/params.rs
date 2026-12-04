@@ -67,7 +67,11 @@ const _: () = {
     assert!(core::mem::offset_of!(OpenSharedTextureParams, pad0) == 36);
     assert!(core::mem::offset_of!(OpenSharedTextureParams, name) == 40);
     assert!(core::mem::offset_of!(OpenSharedTextureParams, pad1) == 94);
-    assert!(core::mem::size_of::<CreateBackbufferParams>() == 64);
+    assert!(core::mem::size_of::<CreateBackbufferParams>() == 80);
+    assert!(core::mem::offset_of!(CreateBackbufferParams, back_buffers) == 28);
+    assert!(core::mem::offset_of!(CreateBackbufferParams, texture_handle) == 32);
+    assert!(core::mem::offset_of!(CreateBackbufferParams, front_texture_handle) == 64);
+    assert!(core::mem::offset_of!(CreateBackbufferParams, front_srgb_texture_handle) == 72);
     assert!(core::mem::size_of::<DestroyCommandQueueParams>() == 40);
     assert!(core::mem::size_of::<SetCursorOverlayParams>() == 56);
     assert!(core::mem::size_of::<PassDescriptor>() == 208);
@@ -493,8 +497,13 @@ pub struct CreateBackbufferParams {
     /// `LockRect` read; the multisampled one is the colour attachment every
     /// pass renders into and resolves from.
     pub sample_count: u32, // in
-    // allow: FFI struct padding; pub for cross-crate field-init.
-    pub pad0: u32,
+    /// How many single-sample back-buffer textures to create, 1 or 2.
+    ///
+    /// 2 for a swap chain that trades its back buffer with a front buffer at
+    /// every `Present`: the second texture comes back in
+    /// `front_texture_handle`, of the same size and format, cleared with the
+    /// first. Both resolve from the one multisampled companion.
+    pub back_buffers: u32, // in
     pub texture_handle: MetalHandle<MTLTextureKind>, // out
     /// Eagerly-created sRGB twin view of `texture_handle`.
     ///
@@ -513,6 +522,10 @@ pub struct CreateBackbufferParams {
     /// attachment's pixel format, so the two views have to agree. NULL
     /// whenever `msaa_texture_handle` is.
     pub msaa_srgb_texture_handle: MetalHandle<MTLTextureKind>, // out
+    /// The second single-sample texture, NULL when `back_buffers` is 1.
+    pub front_texture_handle: MetalHandle<MTLTextureKind>, // out
+    /// Eagerly-created sRGB twin view of `front_texture_handle`, NULL whenever that is.
+    pub front_srgb_texture_handle: MetalHandle<MTLTextureKind>, // out
 }
 
 impl Thunk for CreateBackbufferParams {

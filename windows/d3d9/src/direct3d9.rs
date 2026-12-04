@@ -1969,11 +1969,13 @@ fn create_device_impl(args: &CreateDeviceArgs) -> i32 {
         width: render_width,
         height: render_height,
         sample_count: u32::from(sample_count),
-        pad0: 0,
+        back_buffers: mtld3d_core::present::back_buffer_textures(&pp),
         texture_handle: MetalHandle::NULL,
         srgb_texture_handle: MetalHandle::NULL,
         msaa_texture_handle: MetalHandle::NULL,
         msaa_srgb_texture_handle: MetalHandle::NULL,
+        front_texture_handle: MetalHandle::NULL,
+        front_srgb_texture_handle: MetalHandle::NULL,
     };
     let status = unix_call(&mut bb_params);
     if status != 0 {
@@ -2037,6 +2039,8 @@ fn create_device_impl(args: &CreateDeviceArgs) -> i32 {
         backbuffer_srgb_handle: bb_params.srgb_texture_handle,
         backbuffer_msaa_handle: bb_params.msaa_texture_handle,
         backbuffer_msaa_srgb_handle: bb_params.msaa_srgb_texture_handle,
+        front_buffer_handle: bb_params.front_texture_handle,
+        front_buffer_srgb_handle: bb_params.front_srgb_texture_handle,
         backbuffer_sample_count: sample_count,
         depth_stencil_handle: depth_handle,
         depth_stencil_format: if depth_handle.is_null() {
@@ -2412,9 +2416,10 @@ fn restore_from_fullscreen(saved: Option<&crate::platform::fullscreen::SavedWind
 /// `Box::into_raw`. `view_handle` is `MetalHandle::NULL` when the failure
 /// happens before the layer is attached, and `backbuffer` is `None` when it
 /// happens before `CreateBackbuffer` answered. Only the base texture has a
-/// slot on the queue-destroy thunk, so the two sRGB twin views and the
-/// multisampled companion leave through a bulk release ahead of it, the twins
-/// first: each holds a retain on the texture released after it.
+/// slot on the queue-destroy thunk, so the three sRGB twin views, the
+/// multisampled companion and the front buffer of a chain that flips leave
+/// through a bulk release ahead of it, the twins first: each holds a retain on
+/// the texture released after it.
 fn destroy_partial_device(
     cq: &CreateCommandQueueParams,
     view_handle: MetalHandle<NSViewKind>,
@@ -2426,7 +2431,9 @@ fn destroy_partial_device(
             [
                 bb.srgb_texture_handle.raw(),
                 bb.msaa_srgb_texture_handle.raw(),
+                bb.front_srgb_texture_handle.raw(),
                 bb.msaa_texture_handle.raw(),
+                bb.front_texture_handle.raw(),
             ]
         })
         .filter(|&handle| handle != 0)
@@ -2436,7 +2443,7 @@ fn destroy_partial_device(
             kind: mtld3d_shared::mtl::DestroyKind::Texture,
             pad0: 0,
             handles_ptr: implicit_handles.as_ptr() as u64,
-            count: u32::try_from(implicit_handles.len()).expect("at most 3 handles"),
+            count: u32::try_from(implicit_handles.len()).expect("at most 5 handles"),
             pad1: 0,
         };
         unix_call(&mut destroy);

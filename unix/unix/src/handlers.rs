@@ -564,9 +564,12 @@ pub extern "C" fn create_backbuffer_handler(args: *mut c_void) -> i32 {
         return STATUS_UNSUCCESSFUL;
     };
 
-    let Some((handle, srgb_handle)) =
-        metal::create_backbuffer(params.device_handle, params.width, params.height)
-    else {
+    let Some((handle, srgb_handle)) = metal::create_backbuffer(
+        params.device_handle,
+        params.width,
+        params.height,
+        "mtld3d-backbuffer",
+    ) else {
         error!(
             target: LOG_TARGET,
             "failed to create {}x{} backbuffer (samples={}) device={:#x} queue={:#x}",
@@ -604,6 +607,38 @@ pub extern "C" fn create_backbuffer_handler(args: *mut c_void) -> i32 {
         metal::destroy_texture(handle.raw());
         return STATUS_UNSUCCESSFUL;
     }
+    // The front buffer of a swap chain that trades it with the back buffer at
+    // every `Present`: the same texture again, under a label of its own.
+    let front = if params.back_buffers > 1 {
+        let created = metal::create_backbuffer(
+            params.device_handle,
+            params.width,
+            params.height,
+            "mtld3d-backbuffer-1",
+        );
+        if created.is_none() {
+            error!(
+                target: LOG_TARGET,
+                "failed to create the second {}x{} backbuffer texture; the first and its \
+                 companion are released again; device={:#x} queue={:#x}",
+                params.width,
+                params.height,
+                params.device_handle.raw(),
+                record.queue().raw(),
+            );
+            // As above: every handle is minted here and none handed back yet.
+            if let Some((msaa_handle, msaa_srgb_handle)) = msaa {
+                metal::destroy_texture(msaa_srgb_handle);
+                metal::destroy_texture(msaa_handle.raw());
+            }
+            metal::destroy_texture(srgb_handle);
+            metal::destroy_texture(handle.raw());
+            return STATUS_UNSUCCESSFUL;
+        }
+        created
+    } else {
+        None
+    };
     params.texture_handle = handle;
     // SAFETY: `create_backbuffer` transfers a retain into `srgb_handle`
     // (0 when the format has no sRGB twin).
@@ -614,9 +649,19 @@ pub extern "C" fn create_backbuffer_handler(args: *mut c_void) -> i32 {
     // `msaa_srgb_handle` (0 when the companion has no sRGB twin).
     params.msaa_srgb_texture_handle =
         unsafe { MetalHandle::<MTLTextureKind>::new(msaa_srgb_handle) };
+    let (front_handle, front_srgb_handle) = front.unwrap_or((MetalHandle::NULL, 0));
+    params.front_texture_handle = front_handle;
+    // SAFETY: `create_backbuffer` transfers a retain into `front_srgb_handle`
+    // (0 when no second texture was asked for).
+    params.front_srgb_texture_handle =
+        unsafe { MetalHandle::<MTLTextureKind>::new(front_srgb_handle) };
     metal::clear_new_color_textures(
         record.queue(),
-        &[params.texture_handle, params.msaa_texture_handle],
+        &[
+            params.texture_handle,
+            params.msaa_texture_handle,
+            params.front_texture_handle,
+        ],
         metal::OPAQUE_BLACK,
     );
     // debug, not info: it fires per-frame during a Reset-driven
@@ -625,7 +670,7 @@ pub extern "C" fn create_backbuffer_handler(args: *mut c_void) -> i32 {
     debug!(
         target: "mtld3d::unix::command",
         "created backbuffer {}x{} samples={}: texture {:#x} srgb {:#x} msaa {:#x} \
-         msaa_srgb {:#x} device={:#x} queue={:#x}",
+         msaa_srgb {:#x} front {:#x} front_srgb {:#x} device={:#x} queue={:#x}",
         params.width,
         params.height,
         params.sample_count,
@@ -633,6 +678,8 @@ pub extern "C" fn create_backbuffer_handler(args: *mut c_void) -> i32 {
         params.srgb_texture_handle.raw(),
         params.msaa_texture_handle.raw(),
         params.msaa_srgb_texture_handle.raw(),
+        params.front_texture_handle.raw(),
+        params.front_srgb_texture_handle.raw(),
         params.device_handle.raw(),
         record.queue().raw(),
     );

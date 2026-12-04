@@ -657,11 +657,15 @@ record. A knob, where one makes sense, is named with its default.
   game that writes one index sees it in all of them, and
   a `StretchRect` that stretches between two indices is refused with
   `D3DERR_INVALIDCALL` as a stretch inside one surface, where D3D9 copies it.
-  A chain of real buffers would cost a texture per index and a rotation at
-  every `Present` that no tested game needs: they draw into the current back
-  buffer and present it. `visual.c/test_flip` 22101 and 22112 observe it:
-  that test creates three back buffers and reads the shared backing rather
-  than a rotating chain (see its cluster below). No knob.
+  An implicit chain that flips trades that texture with one front-buffer
+  texture at every `Present` (see the `GetFrontBufferData` entry below), so
+  its back buffer after `Present` holds the frame presented before the last,
+  as a chain of one back buffer does in D3D9; a longer chain is not kept. A
+  texture per index would cost memory no tested game needs: they draw into
+  the current back buffer and present it. `visual.c/test_flip` 22101 and
+  22112 observe it: that test creates three back buffers and reads the
+  current back buffer of a two-texture rotation rather than of a
+  four-buffer chain (see its cluster below). No knob.
 - **An extended device's leave undoes a move another thread makes during the
   mode restore.** Leaving fullscreen, D3D9Ex restores the display mode, then
   the window's style and visibility, and leaves its position and size alone;
@@ -702,24 +706,27 @@ record. A knob, where one makes sense, is named with its default.
   the queue removes. No conformance site observes it; `docs/ARCHITECTURE.md`
   ("A readback into system memory rides the frame") has the mechanism. No
   knob.
-- **`GetFrontBufferData` reads the back buffer, not a front buffer.** The
-  device keeps one back-buffer texture, which the presenter reads into the
-  drawable, and no copy of the presented image: once the next frame writes
-  the back buffer (its first pass under `D3DSWAPEFFECT_DISCARD` opens
-  `DontCare`), that image exists nowhere the layer can read. The front-buffer
-  read is queued at the call's place in the frame, so a call after `Present`
-  and before the next frame first writes the back buffer returns the
-  presented image, and a call after that write returns the frame being
-  drawn. D3D9 returns the presented image in both cases. Keeping it would
-  cost a copy of the back buffer on every `Present` (by memory bandwidth,
-  about 0.25 ms of GPU time at 1080p on an M1) and a texture of its size,
-  for every game, where no title is known to read the front buffer after
-  drawing into the next frame. DXVK reads the back buffer the same way only
-  for `D3DSWAPEFFECT_COPY` and for a windowed `D3DSWAPEFFECT_DISCARD` swap
-  chain with one back buffer; a swap chain it flips keeps the presented
-  image in a buffer of its own. An opt-in copy is issue #1294. No
-  conformance site observes it; the end-to-end `render_target` tests pin
-  the read before the next frame's first write. No knob.
+- **`GetFrontBufferData` on a swap chain that copies reads the back buffer,
+  not a front buffer.** A swap chain created with `D3DSWAPEFFECT_COPY`, or
+  windowed with `D3DSWAPEFFECT_DISCARD` and one back buffer, keeps one
+  back-buffer texture, which the presenter reads into the drawable, and no
+  copy of the presented image: once the next frame writes the back buffer
+  (its first pass under `D3DSWAPEFFECT_DISCARD` opens `DontCare`), that
+  image exists nowhere the layer can read. The front-buffer read is queued
+  at the call's place in the frame, so a call after `Present` and before the
+  next frame first writes the back buffer returns the presented image, and a
+  call after that write returns the frame being drawn. D3D9 returns the
+  presented image in both cases. Keeping it would cost a copy of the back
+  buffer on every `Present` (by memory bandwidth, about 0.25 ms of GPU time
+  at 1080p on an M1) and a texture of its size, for every game on such a
+  chain, where no title is known to read the front buffer after drawing into
+  the next frame. Every other implicit swap chain flips, as in DXVK: it
+  keeps a second texture of the back buffer's size and trades the two at
+  every `Present`, and `GetFrontBufferData` reads the one presented last,
+  which holds the presented image until the next `Present`. DXVK reads the
+  back buffer the same way for the two chains that copy. No conformance
+  site observes it; the end-to-end `render_target` tests pin the read on
+  both kinds of chain. No knob.
 - **A mixed device draws its software-sized shaders in hardware mode.** A
   mixed vertex processing device keeps the 8192-row vertex float file and
   accepts every shader it holds whichever mode `SetSoftwareVertexProcessing`

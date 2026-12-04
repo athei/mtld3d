@@ -411,3 +411,83 @@ fn a_lockable_back_buffer_is_refused_only_when_multisampled() {
     pp.flags = D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL;
     assert!(present_flags_are_valid(&pp));
 }
+
+#[test]
+fn copy_and_a_windowed_single_buffer_discard_chain_keep_one_buffer() {
+    use mtld3d_types::{D3DSWAPEFFECT_COPY, D3DSWAPEFFECT_DISCARD};
+
+    use super::swap_chain_rotates;
+    for windowed in [0, 1] {
+        for count in [0, 1] {
+            let mut pp = present_params(D3DSWAPEFFECT_COPY, count);
+            pp.windowed = windowed;
+            assert!(
+                !swap_chain_rotates(&pp),
+                "COPY, windowed {windowed}, {count} back buffers"
+            );
+        }
+    }
+    for count in [0, 1] {
+        assert!(
+            !swap_chain_rotates(&present_params(D3DSWAPEFFECT_DISCARD, count)),
+            "windowed DISCARD, {count} back buffers"
+        );
+    }
+}
+
+#[test]
+fn every_other_chain_trades_its_back_buffer_with_the_front_buffer() {
+    use mtld3d_types::{
+        D3DSWAPEFFECT_DISCARD, D3DSWAPEFFECT_FLIP, D3DSWAPEFFECT_FLIPEX, D3DSWAPEFFECT_OVERLAY,
+    };
+
+    use super::swap_chain_rotates;
+    for effect in [
+        D3DSWAPEFFECT_FLIP,
+        D3DSWAPEFFECT_OVERLAY,
+        D3DSWAPEFFECT_FLIPEX,
+    ] {
+        for windowed in [0, 1] {
+            for count in [0, 1, 3] {
+                let mut pp = present_params(effect, count);
+                pp.windowed = windowed;
+                assert!(
+                    swap_chain_rotates(&pp),
+                    "swap effect {effect}, windowed {windowed}, {count} back buffers"
+                );
+            }
+        }
+    }
+    let mut fullscreen = present_params(D3DSWAPEFFECT_DISCARD, 1);
+    fullscreen.windowed = 0;
+    assert!(swap_chain_rotates(&fullscreen), "fullscreen DISCARD");
+    for count in [2, 3] {
+        assert!(
+            swap_chain_rotates(&present_params(D3DSWAPEFFECT_DISCARD, count)),
+            "windowed DISCARD, {count} back buffers"
+        );
+    }
+}
+
+#[test]
+fn a_chain_that_flips_needs_a_second_back_buffer_texture() {
+    use mtld3d_types::{D3DSWAPEFFECT_COPY, D3DSWAPEFFECT_DISCARD, D3DSWAPEFFECT_FLIP};
+
+    use super::back_buffer_textures;
+    assert_eq!(
+        back_buffer_textures(&present_params(D3DSWAPEFFECT_COPY, 1)),
+        1
+    );
+    assert_eq!(
+        back_buffer_textures(&present_params(D3DSWAPEFFECT_DISCARD, 1)),
+        1
+    );
+    assert_eq!(
+        back_buffer_textures(&present_params(D3DSWAPEFFECT_DISCARD, 2)),
+        2
+    );
+    assert_eq!(
+        back_buffer_textures(&present_params(D3DSWAPEFFECT_FLIP, 1)),
+        2
+    );
+}
