@@ -3079,7 +3079,7 @@ impl TextureInner {
     /// The cube form of `mark_written_region`.
     fn mark_cube_written_region(&mut self, face: u32, level: usize, rect: DirtyRect) {
         self.level_authority.staging_wrote(face, level);
-        if self.write_covers_level(level, rect) {
+        if self.write_covers_level(level, rect) || self.first_upload_pending(face, level) {
             self.mark_cube_dirty(face, level);
         } else {
             self.mark_cube_dirty_rect(face, level, rect);
@@ -3430,14 +3430,40 @@ impl TextureInner {
         }
     }
 
+    /// Whether `(face, level)`'s Metal texture has never received its pixels.
+    ///
+    /// Such a subresource's first upload must carry the whole level: D3D9
+    /// managed textures start dirty, and the texels a partial write leaves
+    /// alone are staging's, while a fresh Private texture holds whatever its
+    /// memory held. A render target is the exception, since drawing defines
+    /// its Metal texture without any upload. `face` is a cube face index and
+    /// zero for every other texture kind.
+    fn first_upload_pending(&self, face: u32, level: usize) -> bool {
+        if self.d3d_usage & mtld3d_types::D3DUSAGE_RENDERTARGET != 0 {
+            return false;
+        }
+        let uploaded = self.cube.as_deref().map_or_else(
+            || self.was_uploaded.get(level),
+            |cube| {
+                self.cube_subresource_index(face, level)
+                    .and_then(|index| cube.was_uploaded.get(index))
+            },
+        );
+        uploaded.is_some_and(|uploaded| !uploaded)
+    }
+
     /// Mark the rectangle a staging write covered dirty, narrowing where it can.
     ///
     /// A write covering the whole destination level marks it whole; a partial
-    /// one narrows the upload to the written union. Volume levels always mark
-    /// whole: the upload path has no sub-rect form for them.
+    /// one narrows the upload to the written union, unless the level has never
+    /// been uploaded (`first_upload_pending`). Volume levels always mark whole:
+    /// the upload path has no sub-rect form for them.
     fn mark_written_region(&mut self, level: usize, rect: DirtyRect) {
         self.level_authority.staging_wrote(0, level);
-        if self.write_covers_level(level, rect) || self.depth > 1 {
+        if self.write_covers_level(level, rect)
+            || self.depth > 1
+            || self.first_upload_pending(0, level)
+        {
             self.mark_mip_dirty(level);
         } else {
             self.mark_mip_dirty_rect(level, rect);
@@ -5130,8 +5156,8 @@ extern "system" fn texture_unlock_rect(this: *mut c_void, level: u32) -> i32 {
     // single byte write and the Box+Arc+Vec work happens at the first bind
     // after it; a render-target texture publishes at the end of this call
     // instead (`publish_gpu_drawn_write`). A writing Lock publishes the
-    // rect it named and nothing more; the initial upload a READONLY first lock
-    // triggers carries the whole mip.
+    // rect it named and nothing more, once the mip has been uploaded; a mip's
+    // initial upload, READONLY first lock included, carries the whole mip.
     match lock_rect {
         Some(rect) if !read_only && !managed_no_dirty => ti.mark_written_region(level_u, rect),
         _ => ti.mark_mip_dirty(level_u),
