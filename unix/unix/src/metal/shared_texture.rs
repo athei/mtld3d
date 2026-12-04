@@ -3,14 +3,17 @@
 //! An extended D3D9 device opens a `D3DPOOL_DEFAULT` texture through the
 //! `pSharedHandle` argument of `CreateTexture`. The Direct3D 11 runtime of the
 //! same process creates such a texture with `newSharedTextureWithDescriptor:`
-//! and names its storage by the Mach port of its `MTLSharedTextureHandle`,
-//! registered with the bootstrap server under a service name that the private
-//! data of the texture's D3DKMT resource carries (`mtld3d_core::shared_texture`).
-//! [`open_shared_texture`] looks that name up, makes an `MTLTexture` of this
-//! runtime over the same storage and files it in the device record's
-//! [`SharedTextures`] under the texture's id: `CreateTexture` has to answer
-//! before the encoder creates the texture from its creation record, which then
-//! adopts the filed storage.
+//! and names its storage by the Mach port of its `MTLSharedTextureHandle`.
+//! The private data of the texture's D3DKMT resource carries a name for that
+//! port (`mtld3d_core::shared_texture`), in one of two forms. A name of the
+//! form `DXMT_shared_v2_<broker>_<id>` asks the broker port the creating
+//! runtime registered with the bootstrap server under the name's first 31
+//! bytes for the port it publishes under `<id>`; any other name is the port's
+//! own registration with the bootstrap server. [`open_shared_texture`]
+//! resolves that name, makes an `MTLTexture` of this runtime over the same
+//! storage and files it in the device record's [`SharedTextures`] under the
+//! texture's id: `CreateTexture` has to answer before the encoder creates the
+//! texture from its creation record, which then adopts the filed storage.
 //!
 //! `initWithMachPort:` is not in Metal's headers. It makes the handle of a
 //! shared texture from a send right to the port the creating runtime made with
@@ -19,7 +22,7 @@
 //! logged line instead of raising.
 
 use std::{
-    ffi::CStr,
+    ffi::{CStr, CString},
     sync::{
         Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU32, Ordering},
@@ -52,6 +55,13 @@ use crate::{
     LOG_TARGET,
     mach::{self, SendRight},
 };
+
+/// What a broker-form name starts with.
+const V2_PREFIX: &[u8] = b"DXMT_shared_v2_";
+/// Bytes of the broker's service name: the prefix and the broker's 16 hex digits.
+const V2_SERVICE_LEN: usize = 31;
+/// Bytes of a broker-form name: the broker's service name, `_` and the id's 16 hex digits.
+const V2_NAME_LEN: usize = 48;
 
 /// The shared textures one device opened, by `TextureId`, one retain each.
 ///
@@ -206,14 +216,59 @@ pub fn open_shared_texture(record: &DeviceRecord, params: &OpenSharedTexturePara
     open_port(record, params, port, service)
 }
 
-/// The send right the bootstrap server holds under `service`, `None` when the look-up fails.
+/// The send right the name `service` resolves to, `None` when that fails.
+///
+/// A broker-form name ([`broker_name`]) is requested from its broker; any
+/// other name is looked up with the bootstrap server.
 fn look_up_service(tex_id: u64, service: &CStr) -> Option<SendRight> {
+    if let Some((broker, id)) = broker_name(service) {
+        return mach::request_shared_port(&broker, id)
+            .inspect_err(|error| {
+                log::error!(target: LOG_TARGET,
+                    "shared texture {tex_id:#x}: requesting {id:#x} from {broker:?}: {error}; \
+                     refused");
+            })
+            .ok();
+    }
     mach::look_up(service)
         .inspect_err(|error| {
             log::error!(target: LOG_TARGET,
                 "shared texture {tex_id:#x}: looking up {service:?}: {error}; refused");
         })
         .ok()
+}
+
+/// The broker's service name and the id of a broker-form name, `None` for any other name.
+///
+/// The form is exactly `DXMT_shared_v2_<broker>_<id>`, where `<broker>` and
+/// `<id>` are 16 lowercase hex digits each, most significant first. The
+/// broker's service name is the first [`V2_SERVICE_LEN`] bytes.
+fn broker_name(name: &CStr) -> Option<(CString, u64)> {
+    let bytes = name.to_bytes();
+    if bytes.len() != V2_NAME_LEN {
+        return None;
+    }
+    let (service, id) = bytes.split_at(V2_SERVICE_LEN);
+    let broker = service.strip_prefix(V2_PREFIX)?;
+    let id = id.strip_prefix(b"_")?;
+    lower_hex(broker)?;
+    let id = lower_hex(id)?;
+    let service = CString::new(service).expect("a C string's bytes hold no NUL");
+    Some((service, id))
+}
+
+/// The value of `digits` as lowercase hex digits, `None` when one is not.
+///
+/// Callers pass at most 16 digits, so the value fits.
+fn lower_hex(digits: &[u8]) -> Option<u64> {
+    digits.iter().try_fold(0u64, |value, &digit| {
+        let nibble = match digit {
+            b'0'..=b'9' => digit - b'0',
+            b'a'..=b'f' => digit - b'a' + 10,
+            _ => return None,
+        };
+        Some((value << 4) | u64::from(nibble))
+    })
 }
 
 /// Open the storage the send right `port` names and file it under `params.tex_id`.
