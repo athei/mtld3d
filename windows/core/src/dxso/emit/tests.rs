@@ -1287,6 +1287,7 @@ fn programmable_ps_emits_fog_blend_when_variant_fog_mode_set() {
         sample_mask: 0,
         volume_sampler_mask: 0,
         cube_sampler_mask: 0,
+        point_filter_mask: 0,
         tt_projected_mask: 0,
         color_out_mask: 0,
         flags: VariantFlags::empty(),
@@ -5700,6 +5701,57 @@ fn single_sampler_ps(sampler_usage: u32) -> crate::dxso::DxsoProgram {
         END_TOKEN,
     ];
     parse(&bc).expect("PS3 parse")
+}
+
+#[test]
+fn a_point_filtered_2d_sample_moves_onto_the_sub_texel_grid() {
+    // Only a point sample's texel choice depends on D3D's sub-texel rounding,
+    // so a slot outside `point_filter_mask` samples the coordinate as given and
+    // its texture read waits on no shader arithmetic.
+    let ps = single_sampler_ps(0x9000_0000);
+    let linear = emit_ps_programmable(&ps, VariantKey::default()).expect("emit linear");
+    assert!(
+        linear.contains("s0.sample(samp0, (in.texcoord0).xy)"),
+        "a linear slot samples its coordinate as given:\n{linear}"
+    );
+    let point = emit_ps_programmable(
+        &ps,
+        VariantKey {
+            point_filter_mask: 0b0001,
+            ..VariantKey::default()
+        },
+    )
+    .expect("emit point");
+    assert!(
+        point.contains("s0.sample(samp0, ((in.texcoord0).xy + subtexel[0]))"),
+        "a point slot moves its coordinate onto the grid:\n{point}"
+    );
+    metal_compile_or_fail(&point);
+    let other = emit_ps_programmable(
+        &ps,
+        VariantKey {
+            point_filter_mask: 0b0010,
+            ..VariantKey::default()
+        },
+    )
+    .expect("emit other slot");
+    assert!(
+        other.contains("s0.sample(samp0, (in.texcoord0).xy)"),
+        "another slot's point filter leaves this one alone:\n{other}"
+    );
+    let volume = emit_ps_programmable(
+        &ps,
+        VariantKey {
+            point_filter_mask: 0b0001,
+            volume_sampler_mask: 0b0001,
+            ..VariantKey::default()
+        },
+    )
+    .expect("emit point volume");
+    assert!(
+        volume.contains("s0.sample(samp0, (in.texcoord0).xyz)"),
+        "a point-filtered volume keeps its coordinate:\n{volume}"
+    );
 }
 
 #[test]

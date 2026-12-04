@@ -344,7 +344,7 @@ fn ps_record(source: PsSourceView<'_>) -> usize {
     }
 }
 
-/// The 22 bytes of a variant key as three words; equal words mean equal keys.
+/// The 24 bytes of a variant key as three words; equal words mean equal keys.
 ///
 /// Field order and widths follow the `repr(C)` layout, so the backend reads
 /// each word with one load. The destructuring names every field, so a field
@@ -362,6 +362,7 @@ fn variant_words(variant: &VariantKey) -> [u64; 3] {
         raw_depth_red_mask,
         volume_sampler_mask,
         cube_sampler_mask,
+        point_filter_mask,
         tt_projected_mask,
         color_out_mask,
         sample_mask,
@@ -379,10 +380,11 @@ fn variant_words(variant: &VariantKey) -> [u64; 3] {
             | u64::from(*raw_depth_red_mask) << 32
             | u64::from(*volume_sampler_mask) << 48,
         u64::from(*cube_sampler_mask)
-            | u64::from(*tt_projected_mask) << 16
-            | u64::from(*color_out_mask) << 24
-            | u64::from(*sample_mask) << 32
-            | u64::from(flags.bits()) << 40,
+            | u64::from(*point_filter_mask) << 16
+            | u64::from(*tt_projected_mask) << 32
+            | u64::from(*color_out_mask) << 40
+            | u64::from(*sample_mask) << 48
+            | u64::from(flags.bits()) << 56,
     ]
 }
 

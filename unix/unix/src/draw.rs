@@ -38,8 +38,8 @@ use mtld3d_shared::{
     Command, MetalHandle, NullTextureKind, VertexAttrDesc,
     mtl::{
         IndexType, PS_BOOL_CONST_SLOT, PS_DRAW_SLOT, PS_INT_CONST_SLOT, PS_LOD_BIAS_SLOT,
-        PrimitiveType, SET_BYTES_MAX, VS_BOOL_CONST_SLOT, VS_DRAW_SLOT, VS_FLOAT_CONST_SLOT,
-        VS_INT_CONST_SLOT, VS_LOD_SLOT, VS_POS_FIXUP_SLOT, VertexStepFunction,
+        PS_SUBTEXEL_SLOT, PrimitiveType, SET_BYTES_MAX, VS_BOOL_CONST_SLOT, VS_DRAW_SLOT,
+        VS_FLOAT_CONST_SLOT, VS_INT_CONST_SLOT, VS_LOD_SLOT, VS_POS_FIXUP_SLOT, VertexStepFunction,
     },
     mtl_handle::MTLFunctionKind,
 };
@@ -515,10 +515,24 @@ fn emit_draw_view(
     let mut lod_bias = [0.0f32; mtld3d_core::sampler_state::LOD_BIAS_SLOTS];
     let mut explicit_lod: Option<[[f32; 2]; mtld3d_core::sampler_state::LOD_BIAS_SLOTS]> = None;
     let mut any_lod_bias = false;
+    // The stages whose 2D colour samples move onto D3D's sub-texel grid
+    // (`VariantKey::point_filter_mask`): sampled, point-filtered, and none of
+    // the kinds whose sample sites keep their coordinate (Fetch4, depth,
+    // volume, cube). Built here rather than on the API thread, so a filter
+    // write neither rebuilds the variant snapshot nor splits the key of a
+    // shader that does not sample that stage.
+    let subtexel_candidates = lod_table_mask
+        & !(variant.depth_sampler_mask | variant.volume_sampler_mask | variant.cube_sampler_mask);
+    let mut point_filter_mask = 0u16;
     for (stage_u32, b) in stage_bindings {
         let bit = 1u16 << stage_u32;
         if lod_table_mask & bit == 0 {
             continue;
+        }
+        if subtexel_candidates & bit != 0
+            && mtld3d_core::sampler_state::point_filtered(&b.sampler_state)
+        {
+            point_filter_mask |= bit;
         }
         let bias = mtld3d_core::sampler_state::lod_bias(&b.sampler_state) + scale_bias;
         if mtld3d_core::sampler_state::lod_bias_active(bias) {
@@ -593,6 +607,7 @@ fn emit_draw_view(
     }
     // Both emitters honour the table, so the flag rides on the shared PS key.
     ps_variant.flags.set(VariantFlags::LOD_BIAS, any_lod_table);
+    ps_variant.point_filter_mask = point_filter_mask;
     // `vPos` is the rasterized pixel coordinate. Into a target rasterized
     // below the resolution D3D9 reports, a shader that declares the register
     // reads it through the `PsDraw` uniform so it stays in the reported space;
@@ -1452,6 +1467,22 @@ fn emit_draw_view(
             u32::try_from(mtld3d_core::sampler_state::LOD_BIAS_BYTES)
                 .expect("LOD bias uniform is 256 bytes"),
             PS_LOD_BIAS_SLOT,
+        ));
+    }
+    // Sub-texel offsets of the point-filtered stages, bound only for a draw
+    // whose shader took them; deduplicated against the table bound last.
+    if ps_variant.point_filter_mask != 0
+        && let Some(ptr) = enc.alloc_subtexel_if_changed(
+            ps_variant.point_filter_mask,
+            stage_bindings
+                .into_iter()
+                .map(|(stage, b)| (stage, b.texture_id)),
+        )
+    {
+        enc.emit_command(Command::set_fragment_bytes_at(
+            ptr,
+            u32::try_from(crate::encoder::SUBTEXEL_BYTES).expect("the sub-texel table fits u32"),
+            PS_SUBTEXEL_SLOT,
         ));
     }
     // The render scale behind a scaled `vPos` read. Bound only for a draw

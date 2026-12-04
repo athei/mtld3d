@@ -2,10 +2,12 @@
 
 use mtld3d_tests::{
     Harness, Rgba8, Texture, TexturedVertex, VolumeVertex, assert_pixel_approx, assert_pixel_eq,
+    render_scale_is_identity,
 };
 use mtld3d_types::{
     D3DBLEND_SRCALPHA, D3DBLEND_ZERO, D3DFMT_A8R8G8B8, D3DFMT_X8R8G8B8, D3DFVF_DIFFUSE,
-    D3DFVF_TEX1, D3DFVF_XYZ, D3DPT_TRIANGLELIST, D3DRS_ALPHABLENDENABLE, D3DRS_DESTBLEND,
+    D3DFVF_TEX1, D3DFVF_XYZ, D3DFVF_XYZRHW, D3DLOCK_READONLY, D3DPOOL_SYSTEMMEM,
+    D3DPT_TRIANGLELIST, D3DPT_TRIANGLESTRIP, D3DRS_ALPHABLENDENABLE, D3DRS_DESTBLEND,
     D3DRS_SRCBLEND, D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV, D3DSAMP_BORDERCOLOR, D3DSAMP_MAGFILTER,
     D3DSAMP_MAXANISOTROPY, D3DSAMP_MAXMIPLEVEL, D3DSAMP_MINFILTER, D3DSAMP_MIPFILTER,
     D3DSAMP_MIPMAPLODBIAS, D3DSAMP_SRGBTEXTURE, D3DTA_TEXTURE, D3DTADDRESS_BORDER,
@@ -460,6 +462,122 @@ fn point_and_linear_filtering_differ() {
     assert_ne!(
         point, linear,
         "LINEAR must blend where POINT snaps to a texel"
+    );
+}
+
+/// A point-sampled sprite drawn texel for pixel picks the same texel on both triangles.
+///
+/// Pre-transformed quads with `D3DTEXF_POINT`, one texel to a pixel, cut from
+/// a sheet, as a 2D game draws its text. Their x sits on whole pixels, D3D9's
+/// pixel centres, so each pixel samples exactly on a texel's left edge. D3D
+/// rounds a coordinate to 1/256 of a texel before it picks one, so both
+/// triangles agree; float interpolation alone lands a hair below the edge on
+/// one of them, which shows as a seam one texel out along the quad's diagonal.
+#[test]
+fn a_point_sampled_quad_on_texel_edges_has_no_diagonal_seam() {
+    /// The sheet's side, in texels.
+    const TEXELS: u16 = 256;
+    /// Each quad as `(x, y, width, height, s, t)`, one texel to a pixel.
+    ///
+    /// Its left edge is on pixel `x`, its top edge half a pixel below `y`,
+    /// and texel `(s, t)` is at its top-left corner.
+    const QUADS: [(u16, u16, u16, u16, u16, u16); 4] = [
+        (2, 1, 39, 16, 0, 237),
+        (10, 20, 48, 16, 152, 198),
+        (40, 40, 8, 16, 238, 156),
+        (50, 40, 8, 16, 237, 67),
+    ];
+    if !render_scale_is_identity() {
+        // Every pixel probes a texel boundary, which only the identity scale keeps.
+        return;
+    }
+    let h = Harness::new();
+    // Texel (x, y) carries x in red and y in green.
+    let side = usize::from(TEXELS);
+    let texels: Vec<u32> = (0..side * side)
+        .map(|i| {
+            let (x, y) = (
+                u32::try_from(i % side).unwrap(),
+                u32::try_from(i / side).unwrap(),
+            );
+            0xFF00_0000 | x << 16 | y << 8
+        })
+        .collect();
+    let tex = h.create_texture(
+        u32::from(TEXELS),
+        u32::from(TEXELS),
+        1,
+        0,
+        D3DFMT_A8R8G8B8,
+        0,
+    );
+    tex.lock_rect(0, 0).write_u32_rect(side, side, &texels);
+    arm_texture(&h, &tex, D3DTADDRESS_CLAMP, D3DTEXF_POINT);
+    assert_eq!(
+        h.set_fvf(D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1),
+        0,
+        "SetFVF"
+    );
+    let white = f32::from_bits(0xFFFF_FFFF);
+    let extent = f32::from(TEXELS);
+    h.render_once(BLACK, |d| {
+        for (x, y, width, height, s, t) in QUADS {
+            let (x0, y0) = (f32::from(x), f32::from(y) + 0.5);
+            let (x1, y1) = (x0 + f32::from(width), y0 + f32::from(height));
+            let (u0, v0) = (f32::from(s) / extent, f32::from(t) / extent);
+            let (u1, v1) = (
+                f32::from(s + width) / extent,
+                f32::from(t + height) / extent,
+            );
+            let quad: [[f32; 7]; 4] = [
+                [x0, y0, 0.5, 1.0, white, u0, v0],
+                [x1, y0, 0.5, 1.0, white, u1, v0],
+                [x0, y1, 0.5, 1.0, white, u0, v1],
+                [x1, y1, 0.5, 1.0, white, u1, v1],
+            ];
+            assert_eq!(d.draw_primitive_up(D3DPT_TRIANGLESTRIP, 2, &quad), 0);
+        }
+    });
+
+    let rt = h.render_target(0);
+    let (hr, desc) = rt.desc();
+    assert_eq!(hr, 0, "GetDesc");
+    let sysmem = h.create_offscreen_plain_surface(
+        desc.width,
+        desc.height,
+        D3DFMT_A8R8G8B8,
+        D3DPOOL_SYSTEMMEM,
+    );
+    assert_eq!(
+        h.get_render_target_data_hr(&rt, &sysmem),
+        0,
+        "GetRenderTargetData"
+    );
+    let locked = sysmem.lock_rect(D3DLOCK_READONLY);
+    let pitch = locked.pitch().cast_unsigned() / 4;
+    let pixels = locked.as_u32((pitch * desc.height) as usize);
+    // A pixel is centred on its integer coordinates: column `x + i` samples
+    // the left edge of texel `s + i`, and row `y + 1 + j` the middle of
+    // texel `t + j`.
+    let mut wrong = Vec::new();
+    for (qx, qy, width, height, s, t) in QUADS {
+        for j in 0..u32::from(height) {
+            for i in 0..u32::from(width) {
+                let (x, y) = (u32::from(qx) + i, u32::from(qy) + 1 + j);
+                let (tx, ty) = (u32::from(s) + i, u32::from(t) + j);
+                let got = pixels[(y * pitch + x) as usize] & 0x00FF_FFFF;
+                let want = tx << 16 | ty << 8;
+                if got != want {
+                    wrong.push(format!("({x}, {y}): {got:#08x}, not {want:#08x}"));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} pixels off their texel:\n{}",
+        wrong.len(),
+        wrong.join("\n")
     );
 }
 

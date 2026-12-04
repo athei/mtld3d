@@ -507,6 +507,23 @@ fn staging_wrapped_bytes(texture_cache: &FxHashMap<TextureId, TextureGpuState>) 
 pub struct TextureGpuState {
     pub views: TextureViews,
     pub mip_staging_buffers: Vec<MipStagingBuffer>,
+    /// Half of D3D's 1/256-texel step in level 0's normalized coordinates, `(1/512) / size`.
+    ///
+    /// A point-filtered 2D sample of this texture adds it to its coordinate
+    /// (`mtld3d_shared::mtl::PS_SUBTEXEL_SLOT`).
+    pub subtexel: [f32; 2],
+}
+
+/// Bytes of the sub-texel offset table: one `float2` per fragment sampler slot.
+pub const SUBTEXEL_BYTES: usize = sampler_state::LOD_BIAS_SLOTS * 8;
+
+/// [`TextureGpuState::subtexel`] of a texture whose level 0 is `width` by `height`.
+fn subtexel_offset(width: u32, height: u32) -> [f32; 2] {
+    // D3D9 extents stop at 16384, so `u16` holds them and `f32` exactly.
+    let step = |extent: u32| {
+        (1.0f32 / 512.0) / f32::from(u16::try_from(extent.max(1)).unwrap_or(u16::MAX))
+    };
+    [step(width), step(height)]
 }
 
 /// Inputs every slice of one texture upload's passes shares.
@@ -5620,6 +5637,38 @@ impl FrameEncoder {
         }
     }
 
+    /// The sub-texel offset table of a draw's point-filtered stages; `Some` when it needs binding.
+    ///
+    /// Row `i` is the [`TextureGpuState::subtexel`] of the texture on stage
+    /// `i` for each stage in `mask`, zero elsewhere. Returns the scratch
+    /// address of the table when it differs from the one bound last.
+    pub fn alloc_subtexel_if_changed(
+        &mut self,
+        mask: u16,
+        stages: impl Iterator<Item = (u32, mtld3d_core::ids::TextureId)>,
+    ) -> Option<u64> {
+        let mut rows = [[0.0f32; 2]; sampler_state::LOD_BIAS_SLOTS];
+        for (stage, texture_id) in stages {
+            if mask & (1 << stage) != 0
+                && let Some(state) = self.texture_cache.get(&texture_id)
+            {
+                rows[stage as usize] = state.subtexel;
+            }
+        }
+        let mut bytes = [0u8; SUBTEXEL_BYTES];
+        for (chunk, value) in bytes
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(rows.as_flattened())
+        {
+            *chunk = value.to_le_bytes();
+        }
+        self.last_bound
+            .ps_subtexel_changed(&bytes)
+            .then(|| self.scratch.alloc(&bytes))
+    }
+
     /// Raw pointer to the `OpSub` slot of the encoder's per-frame perf accumulator.
     ///
     /// For the per-draw phase timers in `emit_draw`
@@ -6251,6 +6300,7 @@ impl FrameEncoder {
             TextureGpuState {
                 views,
                 mip_staging_buffers: vec![MipStagingBuffer::default(); staging_slots],
+                subtexel: subtexel_offset(info.width(), info.height()),
             },
         );
         handle.raw()

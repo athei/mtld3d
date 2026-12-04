@@ -25,8 +25,9 @@ use std::{
 };
 
 use mtld3d_shared::mtl::{
-    PS_BOOL_CONST_SLOT, PS_DRAW_SLOT, PS_INT_CONST_SLOT, PS_LOD_BIAS_SLOT, VS_BOOL_CONST_SLOT,
-    VS_DRAW_SLOT, VS_FLOAT_CONST_SLOT, VS_INT_CONST_SLOT, VS_LOD_SLOT, VS_POS_FIXUP_SLOT,
+    PS_BOOL_CONST_SLOT, PS_DRAW_SLOT, PS_INT_CONST_SLOT, PS_LOD_BIAS_SLOT, PS_SUBTEXEL_SLOT,
+    VS_BOOL_CONST_SLOT, VS_DRAW_SLOT, VS_FLOAT_CONST_SLOT, VS_INT_CONST_SLOT, VS_LOD_SLOT,
+    VS_POS_FIXUP_SLOT,
 };
 use mtld3d_types::{MAX_SOFTWARE_VERTEX_SHADER_CONST, MAX_VERTEX_SHADER_CONST};
 
@@ -195,6 +196,16 @@ pub struct VariantKey {
     /// Both pixel-shader emitters declare `texturecube<float>` and sample with
     /// the texcoord's `.xyz` for such slots. Part of the PS cache key.
     pub cube_sampler_mask: u16,
+    /// Bit `i` set ⇒ sampler slot `i` picks texels by point.
+    ///
+    /// [`crate::sampler_state::point_filtered`] of the slot's filters. A 2D
+    /// colour sample on such a slot moves its coordinate onto D3D's
+    /// sub-texel grid (`subtexel_coord`); every other sample reads its
+    /// coordinate as given, so its texture read stays independent of shader
+    /// arithmetic. The encoder fills it per draw, for the stages the pixel
+    /// shader samples, from the stages' filters, as it does the LOD-bias
+    /// table; the API thread leaves it zero. Part of the PS cache key.
+    pub point_filter_mask: u16,
     /// Bit `i` set ⇒ texture stage `i` has `D3DTTFF_PROJECTED`.
     ///
     /// The fixed-function and `ps_1_0`..`ps_1_3` pixel pipelines apply an
@@ -234,6 +245,28 @@ pub struct VariantKey {
 }
 
 // Field by field, so the hash shape stays explicit and independent of the record layout.
+impl VariantKey {
+    /// The [`Default`] key, usable in a `const`.
+    pub const DEFAULT: Self = Self {
+        alpha_func: 0,
+        fog_mode: 0,
+        fog_table_mode: 0,
+        linked_input_mask: 0,
+        depth_sampler_mask: 0,
+        depth_fetch_mask: 0,
+        fetch4_mask: 0,
+        fetch4_alpha_mask: 0,
+        raw_depth_red_mask: 0,
+        volume_sampler_mask: 0,
+        cube_sampler_mask: 0,
+        point_filter_mask: 0,
+        tt_projected_mask: 0,
+        color_out_mask: 0,
+        sample_mask: 0,
+        flags: VariantFlags::empty(),
+    };
+}
+
 impl core::hash::Hash for VariantKey {
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
         core::hash::Hash::hash(&self.alpha_func, state);
@@ -246,12 +279,37 @@ impl core::hash::Hash for VariantKey {
         core::hash::Hash::hash(&self.raw_depth_red_mask, state);
         core::hash::Hash::hash(&self.volume_sampler_mask, state);
         core::hash::Hash::hash(&self.cube_sampler_mask, state);
+        core::hash::Hash::hash(&self.point_filter_mask, state);
         core::hash::Hash::hash(&self.tt_projected_mask, state);
         core::hash::Hash::hash(&self.color_out_mask, state);
         core::hash::Hash::hash(&self.sample_mask, state);
         core::hash::Hash::hash(&self.flags, state);
         core::hash::Hash::hash(&self.linked_input_mask, state);
     }
+}
+
+/// A point-filtered 2D colour sample's coordinate, moved onto D3D's sub-texel grid.
+///
+/// D3D hardware rounds a texture coordinate to 8 bits of sub-texel precision
+/// (16.8 fixed point in texels, the D3D10 functional spec's figure; D3D9
+/// hardware the same) before it picks texels, so a coordinate within half a
+/// step (1/512 texel) below a texel boundary picks the texel above it. Metal
+/// samples the float it is given: interpolated across a quad's two triangles,
+/// a boundary coordinate lands a hair below the boundary on one and on it on
+/// the other, and a point-sampled sprite drawn texel for pixel (whose vertices
+/// sit on whole pixels, so every sample is on a boundary) shifts by one texel
+/// along the quad's diagonal. Moving the coordinate up by that half step, in
+/// level 0's texels, picks the texel D3D's rounding picks for every
+/// coordinate but an exact tie, without rounding it. The encoder passes that
+/// half step per sampler slot in the `subtexel` table
+/// (`PS_SUBTEXEL_SLOT`), so the sample adds a uniform: reading the size in
+/// the shader instead (`get_width` / `get_height`) made Metal take about 17%
+/// longer to build the pipeline. Only a point sample's texel choice depends
+/// on the rounding, so only slots in `VariantKey::point_filter_mask` take it;
+/// a linear sample keeps its coordinate as given, and with it a texture read
+/// that waits on no shader arithmetic.
+pub(super) fn subtexel_coord(slot: impl core::fmt::Display, uv: &str) -> String {
+    format!("({uv} + subtexel[{slot}])")
 }
 
 /// Emit the Fetch4 texel ordering through one native gather.
@@ -1293,6 +1351,14 @@ fn emit_ps_function(
             ",\n    constant float4 *lod_bias [[buffer({PS_LOD_BIAS_SLOT})]]"
         );
     }
+    // Per-slot sub-texel offsets for the point-filtered 2D samples
+    // (`subtexel_coord`); declared only for a variant that has one.
+    if variant.point_filter_mask != 0 {
+        let _ = write!(
+            out,
+            ",\n    constant float2 *subtexel [[buffer({PS_SUBTEXEL_SLOT})]]"
+        );
+    }
     // The render-scale uniform behind a scaled `vPos` read; only a shader
     // that declares the register into a scaled target takes it.
     if vpos_scaled {
@@ -1450,6 +1516,7 @@ fn emit_ps_function(
         raw_depth_red_mask: variant.raw_depth_red_mask,
         fetch4_mask: variant.fetch4_mask,
         fetch4_alpha_mask: variant.fetch4_alpha_mask,
+        point_filter_mask: variant.point_filter_mask,
         tt_projected_mask: variant.tt_projected_mask,
         def_consts: &def_consts,
         def_int_consts: &def_int_consts,
@@ -1694,6 +1761,10 @@ struct EmitContext<'a> {
     ps_raw_depth_red_mask: u16,
     ps_fetch4_mask: u16,
     ps_fetch4_alpha_mask: u16,
+    /// PS only: the slots whose 2D colour samples go through [`subtexel_coord`].
+    ///
+    /// See `VariantKey::point_filter_mask`.
+    ps_point_filter_mask: u16,
     /// PS only: bit `i` set ⇒ stage `i` has `D3DTTFF_PROJECTED`.
     ///
     /// The SM1 (`ps_1_0`..`ps_1_3`) `tex`/`texld` emit divides the texcoord
@@ -1769,6 +1840,7 @@ struct PsInit<'a> {
     raw_depth_red_mask: u16,
     fetch4_mask: u16,
     fetch4_alpha_mask: u16,
+    point_filter_mask: u16,
     tt_projected_mask: u8,
     def_consts: &'a BTreeSet<u16>,
     def_int_consts: &'a BTreeSet<u16>,
@@ -1817,6 +1889,7 @@ impl<'a> EmitContext<'a> {
             ps_raw_depth_red_mask: 0,
             ps_fetch4_mask: 0,
             ps_fetch4_alpha_mask: 0,
+            ps_point_filter_mask: 0,
             ps_tt_projected_mask: 0,
             vs_output_map: init.vs_output_map,
             def_consts: init.def_consts,
@@ -1842,6 +1915,7 @@ impl<'a> EmitContext<'a> {
             ps_raw_depth_red_mask: init.raw_depth_red_mask,
             ps_fetch4_mask: init.fetch4_mask,
             ps_fetch4_alpha_mask: init.fetch4_alpha_mask,
+            ps_point_filter_mask: init.point_filter_mask,
             ps_tt_projected_mask: init.tt_projected_mask,
             vs_output_map: None,
             def_consts: init.def_consts,
@@ -3356,9 +3430,16 @@ fn sample_or_compare(
         } else {
             String::new()
         };
-        format!(
-            "s{sampler_idx}.sample(samp{sampler_idx}, ({coord_expr}).{coord_swizzle}{suffix_str}{bias})"
-        )
+        let coord = format!("({coord_expr}).{coord_swizzle}");
+        let coord = if coord_swizzle == "xy"
+            && sampler_idx < 16
+            && ctx.ps_point_filter_mask & (1 << sampler_idx) != 0
+        {
+            subtexel_coord(sampler_idx, &coord)
+        } else {
+            coord
+        };
+        format!("s{sampler_idx}.sample(samp{sampler_idx}, {coord}{suffix_str}{bias})")
     }
 }
 

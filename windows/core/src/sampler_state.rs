@@ -450,6 +450,20 @@ pub const fn srgb_texture_enabled(ss: &[u32; SAMPLER_STATE_COUNT]) -> bool {
     ss[D3DSAMP_SRGBTEXTURE as usize] & 1 != 0
 }
 
+/// Whether the stage picks texels by point in either direction, minifying or magnifying.
+///
+/// The filters read as [`snapshot_from_state`] narrows them: `D3DTEXF_NONE`
+/// samples as POINT, and `D3DTEXF_ANISOTROPIC` and every value above LINEAR
+/// filter linearly. Only a point sample's texel choice depends on D3D's
+/// sub-texel rounding, so this decides which 2D samples a shader moves onto
+/// it (`VariantKey::point_filter_mask`); a linear sample moved by the same
+/// half step shifts its weights by less than an 8-bit step.
+#[must_use]
+pub const fn point_filtered(ss: &[u32; SAMPLER_STATE_COUNT]) -> bool {
+    ss[D3DSAMP_MAGFILTER as usize] <= D3DTEXF_POINT
+        || ss[D3DSAMP_MINFILTER as usize] <= D3DTEXF_POINT
+}
+
 /// `D3DSAMP_MIPMAPLODBIAS` decoded as the float a sample site applies.
 ///
 /// The state slot holds an IEEE `f32` bit pattern. NaN and Fetch4 commands

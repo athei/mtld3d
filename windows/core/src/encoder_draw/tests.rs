@@ -228,7 +228,7 @@ fn full_delta(snapshot: &CurrentSnapshot) -> SnapshotDelta<'_> {
             .ps
             .as_ref()
             .map(crate::draw_data::PsSourcePtr::as_ref),
-        variant: snapshot.variant,
+        variant: snapshot.variant.as_ref(),
         bytes: None,
         depth_stencil: Some(snapshot.depth_stencil),
     }
@@ -720,6 +720,7 @@ fn canonical_variant_hash_preserves_all_original_fields_in_order() {
         raw_depth_red_mask: u16,
         volume_sampler_mask: u16,
         cube_sampler_mask: u16,
+        point_filter_mask: u16,
         tt_projected_mask: u8,
         color_out_mask: u8,
         sample_mask: u8,
@@ -746,6 +747,7 @@ fn canonical_variant_hash_preserves_all_original_fields_in_order() {
         raw_depth_red_mask: 8,
         volume_sampler_mask: 9,
         cube_sampler_mask: 10,
+        point_filter_mask: 15,
         tt_projected_mask: 11,
         color_out_mask: 12,
         sample_mask: 13,
@@ -764,6 +766,7 @@ fn canonical_variant_hash_preserves_all_original_fields_in_order() {
         raw_depth_red_mask: original.raw_depth_red_mask,
         volume_sampler_mask: original.volume_sampler_mask,
         cube_sampler_mask: original.cube_sampler_mask,
+        point_filter_mask: original.point_filter_mask,
         tt_projected_mask: original.tt_projected_mask,
         color_out_mask: original.color_out_mask,
         sample_mask: original.sample_mask,
