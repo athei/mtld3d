@@ -12,11 +12,13 @@ use super::{
     record_handle::DeviceRecordHandle,
 };
 
-/// Bytes of a shared texture record's bootstrap service name, its terminator included.
+/// Bytes of a shared texture record's resource name, its terminator included.
 ///
 /// The record is the 112-byte private runtime data the D3DKMT resource of a
 /// `D3D11_RESOURCE_MISC_SHARED` texture carries; the name of the Mach port
 /// through which the texture's Metal storage is opened fills its first bytes.
+/// It is either the port's own bootstrap service name or a broker-form name,
+/// `DXMT_shared_v2_<broker>_<id>`, which the port is requested under.
 pub const SHARED_TEXTURE_NAME_LEN: usize = 54;
 
 // ── Wire-layout guards ──
@@ -761,7 +763,8 @@ impl Thunk for CreateColorTargetParams {
 /// Open the Metal storage of a texture another Direct3D runtime of the process shares.
 ///
 /// The runtime that created the texture names its storage by a Mach port
-/// registered with the bootstrap server under `name`. `CreateTexture` answers
+/// that `name` resolves to: the port's own bootstrap registration, or the
+/// broker a broker-form name names. `CreateTexture` answers
 /// its `pSharedHandle` from this call, so the unix side opens the storage
 /// inside it, checks it against the shape below, and files it in the device
 /// record's shared-texture table under `tex_id`, where the encoder finds it
@@ -784,7 +787,7 @@ pub struct OpenSharedTextureParams {
     /// The usage of the D3D9 texture, which the opened storage has to allow.
     pub usage: TextureUsage, // in
     pub pad0: u32,
-    /// The NUL-terminated bootstrap service name of the storage's port.
+    /// The NUL-terminated resource name of the storage's port, in either form.
     pub name: [u8; SHARED_TEXTURE_NAME_LEN], // in
     pub pad1: [u8; 2],
 }

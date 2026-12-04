@@ -673,7 +673,7 @@ API thread, and the encoder adopts what it found later.
 
 The handle is a D3DKMT global handle, whose resource carries the other
 runtime's record of the texture as private runtime data: its extent, format,
-keyed mutex and the bootstrap service name of its storage
+keyed mutex and the name its storage's Mach port is found under
 (`mtld3d_core::shared_texture`). `shared_resource_runtime_data` reads it
 through gdi32 under `windows/d3d9/src/platform/`, where every Win32 import
 lives. Every D3DKMT resource call names a device, so the read opens a D3DKMT
@@ -684,9 +684,15 @@ sends the `OpenSharedTexture` thunk (`OpenSharedTextureParams`: the device
 record, the texture id, the create's extent, D3D9 and Metal format and usage,
 and the service name).
 
-The unix side (`metal/shared_texture.rs`) looks the name up, makes an
-`MTLSharedTextureHandle` over the send right and an `MTLTexture` over that
-handle on the device's `MTLDevice`. The `MTLSharedTextureHandle` is made with
+The unix side (`metal/shared_texture.rs`) resolves the name to a send right,
+makes an `MTLSharedTextureHandle` over the send right and an `MTLTexture` over
+that handle on the device's `MTLDevice`. A name of the form
+`DXMT_shared_v2_<broker>_<id>` is requested from the broker port the other
+runtime registered with the bootstrap server under the name's first 31 bytes,
+which answers with the port it publishes under `<id>`
+(`request_shared_port` in `mach.rs`, with the messages); any other name is the
+port's own bootstrap registration and is looked up. The
+`MTLSharedTextureHandle` is made with
 `initWithMachPort:`, which is not in Metal's headers; the class is probed for
 the selector before use, so a macOS without it refuses every open with a
 logged line instead of raising. Storage that is not the 2D, single-level,

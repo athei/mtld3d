@@ -7,8 +7,9 @@
 //! is a D3DKMT global handle whose private runtime data is a
 //! [`SharedTextureRecord`]: the 112-byte private runtime data the D3DKMT
 //! resource of a `D3D11_RESOURCE_MISC_SHARED` texture carries, holding the
-//! D3D11 description of the texture and the bootstrap service name of a Mach
-//! port through which the Metal texture behind it is opened.
+//! D3D11 description of the texture and the resource name of a Mach port
+//! through which the Metal texture behind it is opened: the port's own
+//! bootstrap service name, or a broker-form name the port is requested under.
 //!
 //! This module is the part of that with no platform call in it: which creates
 //! open a share, how a handle value is read, the record's bytes, and what a
@@ -247,7 +248,7 @@ impl SharedTextureRecord {
             && self.sample_count <= 1
     }
 
-    /// The NUL-terminated bootstrap service name of the texture's Mach port.
+    /// The NUL-terminated resource name of the texture's Mach port, in either form.
     #[must_use]
     pub const fn service_name(&self) -> &[u8; SHARED_TEXTURE_NAME_LEN] {
         &self.service_name
