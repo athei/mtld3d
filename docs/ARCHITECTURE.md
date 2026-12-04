@@ -80,6 +80,7 @@ Two Cargo workspaces, one per target platform: `windows/` builds the PE side as 
 | `mtld3d-unix`       | `unix/`    | `mtld3d.so`                                            |
 | `mtld3d-shared`     | `unix/`    | rlib shared by `d3d9.dll`, `mtld3d.dll` and `mtld3d.so` |
 | `mtld3d-conformance`| `unix/`    | the conformance runner                                 |
+| `mtld3d-lock-memory`| `unix/`    | rlib with the C++ `heap.cc`, linked into the native `libd3d9.dylib` only |
 
 `mtld3d-core` holds every platform-independent helper (DXSO to MSL emission, the render-pass state machine, the slab allocator, format / FVF / vertex-decl / dirty-rect math, fixed-function state) and compiles for the macOS host as well as PE, so `cargo test -p mtld3d-core --target aarch64-apple-darwin` runs its unit tests natively instead of through Wine.
 

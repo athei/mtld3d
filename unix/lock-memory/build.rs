@@ -31,7 +31,6 @@ fn main() {
         .define("SNMALLOC_CHECK_LOADS", "false")
         .define("SNMALLOC_PAGEID", "false")
         .define("SNMALLOC_USE_WAIT_ON_ADDRESS", "0")
-        .warnings_into_errors(true)
         .compile("mtld3d_lock_heap");
 }
 

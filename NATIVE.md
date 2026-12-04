@@ -221,8 +221,9 @@ When `reserve` returns NULL:
   as `CreateTexture` in `D3DPOOL_MANAGED`, returns `E_OUTOFMEMORY` and hands
   back no object.
 - Any other call that needs it, such as a `Lock` with `D3DLOCK_DISCARD` that
-  takes new memory, panics, which aborts the process (see the panic hook
-  above).
+  takes new memory, panics. The library installs no panic hook, as the
+  first-call setup above says: Rust's panic message goes to stderr, then the
+  process aborts with `SIGABRT`.
 
 ## Back buffer size
 
