@@ -9,9 +9,10 @@ description: Restore the shared caches and bring up exactly the toolchain one CI
 # and the Wine SDK, since windows/shim links against Wine's import libraries
 # and `winebuild` marks the built DLLs. Only `build` saves the caches back.
 # The pins come from the environment ci.yml's `env` block sets: RUST_STABLE,
-# NEXTEST_VERSION, WINE_RELEASE and LLVM_MINGW_RELEASE. Test machines use the
-# `runner` action instead: they replay a staged build and need no toolchain at
-# all.
+# NEXTEST_VERSION and LLVM_MINGW_RELEASE. The Mach9 release is the Makefile's
+# WINE_RELEASE, pinned there for developers and CI alike, and read off its
+# line here. Test machines use the `runner` action instead: they replay a
+# staged build and need no toolchain at all.
 inputs:
   prime:
     description: >
@@ -33,16 +34,21 @@ runs:
       id: pins
       shell: bash
       run: |
-        for name in RUST_STABLE NEXTEST_VERSION WINE_RELEASE LLVM_MINGW_RELEASE; do
+        for name in RUST_STABLE NEXTEST_VERSION LLVM_MINGW_RELEASE; do
           if [ -z "${!name}" ]; then
             echo "::error::$name is empty: ci.yml's env block pins it, and every job that uses this action runs under that block"
             exit 1
           fi
         done
+        tag=$(sed -n -e 's/^WINE_RELEASE *:= *//p' Makefile)
+        if [ "$(printf '%s\n' "$tag" | grep -c .)" -ne 1 ]; then
+          echo "::error::the Makefile's WINE_RELEASE pin no longer matches this action's pattern"
+          exit 1
+        fi
         echo "WINE_SDK=$HOME/wine-sdk/wine" >> "$GITHUB_ENV"
         {
-          echo "tag=$WINE_RELEASE"
-          echo "asset=wine-$WINE_RELEASE-macos-arm64.tar.xz"
+          echo "tag=$tag"
+          echo "asset=wine-$tag-macos-arm64.tar.xz"
           echo "llvm-mingw=$LLVM_MINGW_RELEASE"
         } >> "$GITHUB_OUTPUT"
 

@@ -46,29 +46,20 @@ concurrency:
   group: ci-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.run_id || 'shared' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# Everything a run depends on that is not in the tree is pinned here, so a green
-# main cannot turn red without a commit: the arm64 Wine, llvm-mingw, the stable
-# toolchain and the nextest binary the unit tests run under. The last two are
-# plain Makefile variables that float for a developer, and every cargo line in
-# the Makefile names its toolchain with rustup's `+` syntax. The nightly that
-# runs rustfmt is pinned in the Makefile instead (RUST_NIGHTLY), for developers
-# and CI alike. The prepare and runner actions read these pins from the
-# environment, so no step passes them on.
+# Everything a run depends on that is not in the tree is pinned, so a green
+# main cannot turn red without a commit: llvm-mingw, the stable toolchain and
+# the nextest binary the unit tests run under here, and the arm64 Wine in the
+# Makefile. The last two here are plain Makefile variables that float for a
+# developer, and every cargo line in the Makefile names its toolchain with
+# rustup's `+` syntax. The nightly that runs rustfmt (RUST_NIGHTLY) and the
+# Mach9 release whose arm64 Wine every job runs on macos-26 (WINE_RELEASE)
+# are pinned in the Makefile instead, for developers and CI alike: that
+# release's tests are the build every conformance leg runs, and a local run
+# fetches the same ones. Its comment there says what the release carries and
+# how moving it goes with a re-record of the conformance baseline. The prepare
+# and runner actions read the pins here from the environment and
+# WINE_RELEASE off its Makefile line, so no step passes them on.
 env:
-  # The arm64 Wine, which every job runs on macos-26 and the Makefile builds,
-  # lints, tests and bundles against (legs i686 and arm64x, and the native
-  # arm64 e2e leg). A full bundle: the runtime, the link libraries of every PE
-  # architecture and Wine's own test binaries under lib/wine/tests, with the
-  # VERSION file naming the Wine they came from. It needs macOS 26.4 or later
-  # (its ntdll.so and winebuild), so macos-26 is the one image. arm64-11.19-2 or
-  # later, the first whose winebuild writes hybrid placeholders, which the
-  # install requires. Its tests are the build every conformance leg runs, so
-  # moving this pin re-records the baseline (unix/conformance/CONFORMANCE.md).
-  # A release of athei/mach9 (formerly athei/wine-build), whose asset
-  # wine-<tag>-macos-arm64.tar.xz every download names; v0.4.0 carries
-  # Wine wine-11.21-54-g501796b0ed. probe-metal.yml reads the tag off the
-  # line below, so it stays `WINE_RELEASE: <tag>`, indented two spaces.
-  WINE_RELEASE: v0.4.0
   # The llvm-mingw release every PE build takes its CRT, import libraries and
   # headers from (20260826 or newer), and whose own `lld-link` (LLD 23 or newer;
   # 20261117 carries 23.1.6) links the ARM64X build. The Makefile checks both.
@@ -368,7 +359,8 @@ jobs:
       - uses: ./.github/actions/runner
         with:
           tests: 'false'
-      # The legs run the Wine's own d3d9 tests, from its lib/wine/tests.
+      # The legs run the Wine's own d3d9 tests, from its lib/wine/tests,
+      # which the runner action names as WINE_TESTS.
       # The paravirtual GPU hangs now and then under a long subtest: the
       # driver reports kIOAccelCommandBufferCallbackErrorHang on the test
       # process's stderr, every later command buffer is ignored, and the GPU

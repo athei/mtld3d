@@ -27,6 +27,11 @@ pub struct Config {
     /// caller cannot tell, which skips the comparison and keeps the header on a
     /// re-record.
     pub tests_wine_version: Option<String>,
+    /// `--tests-release <tag>`: the Mach9 release whose tests the caller pins.
+    ///
+    /// Named in the message a gating run stops with when the tests' version
+    /// differs from the baseline's header; it decides nothing.
+    pub tests_release: Option<String>,
     /// `--arch`: which build `exe` runs against, i.e. the label results record under.
     pub arch: Arch,
     /// `--variant`: which configuration the run is measured under.
@@ -54,11 +59,22 @@ pub struct Config {
     pub log: String,
 }
 
+impl Config {
+    /// Whether this run diffs against the baseline, and so has to run its tests.
+    ///
+    /// A re-record takes any tests and a repeat run diffs nothing, so neither
+    /// holds the tests' version against the baseline's header.
+    #[must_use]
+    pub const fn is_gating_run(&self) -> bool {
+        !self.update && self.repeat == 1
+    }
+}
+
 /// Parse CLI args (excluding `argv[0]`).
 ///
 /// Recognised flags: `--update-baseline`, `--wine <path>`, `--wineserver
-/// <path>`, `--exe <path>`, `--tests-wine-version <version>`, `--arch <arch>`,
-/// `--variant <native|scale>`, `--assets <dir>`, `--only <subtest>`,
+/// <path>`, `--exe <path>`, `--tests-wine-version <version>`, `--tests-release
+/// <tag>`, `--arch <arch>`, `--variant <native|scale>`, `--assets <dir>`, `--only <subtest>`,
 /// `--repeat <N>`, `--log <filter>`.
 /// `--wine`, `--exe` and `--arch` are mandatory: the runner resolves no paths of
 /// its own, so the caller (the Makefile) owns every Wine location. One
@@ -79,6 +95,7 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Config, Stri
     let mut wineserver: Option<PathBuf> = None;
     let mut exe: Option<PathBuf> = None;
     let mut tests_wine_version: Option<String> = None;
+    let mut tests_release: Option<String> = None;
     let mut arch: Option<Arch> = None;
     let mut variant = Variant::Native;
     let mut assets: Option<PathBuf> = None;
@@ -109,6 +126,12 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Config, Stri
                     .next()
                     .ok_or_else(|| "--tests-wine-version needs a version".to_owned())?;
                 tests_wine_version = Some(value);
+            }
+            "--tests-release" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| "--tests-release needs a release tag".to_owned())?;
+                tests_release = Some(value);
             }
             "--arch" => {
                 let value = args
@@ -167,6 +190,7 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Config, Stri
         wineserver,
         exe,
         tests_wine_version,
+        tests_release,
         arch,
         variant,
         assets,

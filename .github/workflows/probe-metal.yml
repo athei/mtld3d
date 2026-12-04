@@ -23,7 +23,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     steps:
-      # For the Wine pin, which lives in ci.yml alone.
+      # For the Wine pin, which lives in the Makefile alone.
       - uses: actions/checkout@v7
       - name: Host
         run: |
@@ -86,16 +86,16 @@ jobs:
       # one caught in Wine's fault loop survives `wineserver -k`. The
       # environment is the Makefile's: without the mscoree/mshtml overrides a
       # fresh prefix tries to install Wine Mono and Gecko. The tag is read off
-      # ci.yml's WINE_RELEASE line, the one place it is pinned.
+      # the Makefile's WINE_RELEASE line, the one place it is pinned.
       - name: Wine
         env:
           WINEDLLOVERRIDES: mscoree,mshtml=
           WINEMSYNC: "1"
           WINEDEBUG: "-all"
         run: |
-          tag=$(sed -n -e 's/^  WINE_RELEASE: *//p' .github/workflows/ci.yml)
+          tag=$(sed -n -e 's/^WINE_RELEASE *:= *//p' Makefile)
           if [ "$(printf '%s\n' "$tag" | grep -c .)" -ne 1 ]; then
-            echo "::error::ci.yml's WINE_RELEASE pin no longer matches this workflow's pattern"
+            echo "::error::the Makefile's WINE_RELEASE pin no longer matches this workflow's pattern"
             exit 1
           fi
           set +e

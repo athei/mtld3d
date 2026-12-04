@@ -15,8 +15,10 @@
 //! baseline.
 //!
 //! Exit codes: 0 for a leg that holds its baseline, 1 for a regression, a
-//! stale baseline or a Metal-validation error, 2 for a usage or spawn error,
-//! and [`run::GPU_HANG_EXIT`] for a leg cut short by a GPU hang, which has no
+//! stale baseline or a Metal-validation error, 2 for a usage or spawn error
+//! and for a gating run refused before its first subtest because its tests
+//! come from another Wine version than the baseline's header, and
+//! [`run::GPU_HANG_EXIT`] for a leg cut short by a GPU hang, which has no
 //! verdict at all.
 
 mod classify;
@@ -50,6 +52,7 @@ fn main() -> ExitCode {
 
 fn real_main() -> Result<ExitCode, String> {
     let config = cli::parse_args(std::env::args().skip(1))?;
+    let gating = config.is_gating_run();
     let wine_version = run::wine_version(&config.wine);
     // The raw dir is read once, here, and handed to every spawn as a path:
     // the test process is told the same directory as a Windows path, which
@@ -101,6 +104,31 @@ fn real_main() -> Result<ExitCode, String> {
         return Ok(hung.map_or(ExitCode::SUCCESS, |subtest| gpu_hang_verdict(leg, subtest)));
     }
 
+    // Assets (baseline.txt) live in the crate directory by default; --assets
+    // overrides for out-of-tree use.
+    let assets = config
+        .assets
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")));
+    let baseline_path = assets.join("baseline.txt");
+
+    // A gating run reads its baseline before it runs anything, and stops on
+    // tests of another Wine version than the one the baseline was recorded
+    // against, whose sites it could not compare.
+    let gate_baseline = if gating && baseline_path.is_file() {
+        let baseline = load_optional(&baseline_path)?;
+        let note = diff::gate_tests_version(
+            &baseline,
+            config.tests_wine_version.as_deref(),
+            config.tests_release.as_deref(),
+        )?;
+        if let Some(note) = note {
+            println!("{note}");
+        }
+        Some(baseline)
+    } else {
+        None
+    };
+
     let mut current: BTreeMap<(Leg, Subtest), SubtestResult> = BTreeMap::new();
     let mut validation_errors = 0;
     for &subtest in &subtests {
@@ -111,13 +139,6 @@ fn real_main() -> Result<ExitCode, String> {
         validation_errors += run.validation_errors;
         current.insert((leg, subtest), run.result);
     }
-
-    // Assets (baseline.txt) live in the crate directory by default; --assets
-    // overrides for out-of-tree use.
-    let assets = config
-        .assets
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")));
-    let baseline_path = assets.join("baseline.txt");
 
     if config.update {
         // Re-baselining must never be blocked by an unparseable prior (a
@@ -163,25 +184,11 @@ fn real_main() -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    if !baseline_path.is_file() {
+    let Some(baseline) = gate_baseline else {
         println!("no baseline.txt - current results (run 'make conformance-baseline' to record):");
         print!("{}", render_current(&current));
         return Ok(ExitCode::SUCCESS);
-    }
-
-    let baseline = load_optional(&baseline_path)?;
-    match diff::tests_version_note(&baseline, config.tests_wine_version.as_deref()) {
-        Some(diff::VersionNote::Unknown) => println!(
-            "conformance: the tests' Wine version is unknown, so baseline.txt's ({}) is not \
-             compared",
-            baseline.wine_version
-        ),
-        Some(diff::VersionNote::Differs { baseline, tests }) => eprintln!(
-            "warning: baseline taken against the tests of {baseline}, running the tests of \
-             {tests} - file:line sites may have drifted; re-baseline expected"
-        ),
-        None => {}
-    }
+    };
     let classes = triage::load(&assets)?;
     let report = diff::diff(&baseline, &classes, &current);
     print!("{}", report.text);

@@ -8,9 +8,12 @@
 
 use std::collections::BTreeMap;
 
-use super::{VersionNote, diff, same_wine_version, tests_version_note, unrecorded_legs};
+use super::{
+    VersionNote, diff, gate_tests_version, same_wine_version, tests_version_note, unrecorded_legs,
+};
 use crate::{
     classify::Classification,
+    merge::merge,
     model::{Arch, Baseline, Leg, Site, Subtest, SubtestBaseline, SubtestResult, Variant},
     triage::DocSite,
 };
@@ -418,4 +421,67 @@ fn an_unknown_tests_version_skips_the_comparison() {
             Some(VersionNote::Unknown)
         );
     }
+}
+
+#[test]
+fn a_gating_run_refuses_tests_of_another_version() {
+    let base = baseline_of("wine-11.21-54-g501796b0ed");
+    let err =
+        gate_tests_version(&base, Some("wine-11.23-61-gabcdef1234"), Some("v0.4.0")).unwrap_err();
+    for named in [
+        "wine-11.23-61-gabcdef1234",
+        "wine-11.21-54-g501796b0ed",
+        "Mach9 release v0.4.0",
+        "no subtest was run",
+        "make conformance-baseline",
+    ] {
+        assert!(err.contains(named), "{named}: {err}");
+    }
+    // Without a release the message still names both versions.
+    let err = gate_tests_version(&base, Some("wine-11.23-61-gabcdef1234"), None).unwrap_err();
+    assert!(err.contains("wine-11.23-61-gabcdef1234"), "{err}");
+    assert!(
+        err.contains("needs the tests of wine-11.21-54-g501796b0ed"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_gating_run_of_the_baselines_tests_goes_ahead_silently() {
+    let base = baseline_of("wine-11.21-54-g501796b0ed");
+    for tests in ["wine-11.21-54-g501796b0ed", "wine-11.21-54-g501796b0ed4"] {
+        assert_eq!(
+            gate_tests_version(&base, Some(tests), Some("v0.4.0")),
+            Ok(None)
+        );
+    }
+    // A first record names no version, so there is nothing to hold the tests to.
+    assert_eq!(
+        gate_tests_version(&baseline_of(""), Some("wine-11.23"), Some("v0.4.0")),
+        Ok(None)
+    );
+}
+
+#[test]
+fn a_gating_run_of_tests_of_an_unknown_version_says_so_and_goes_ahead() {
+    let note = gate_tests_version(&baseline_of("wine-11.19"), None, Some("v0.4.0"))
+        .unwrap()
+        .unwrap();
+    assert!(note.contains("unknown"), "{note}");
+    assert!(note.contains("(wine-11.19) is not compared"), "{note}");
+}
+
+/// The tests a gating run refuses are what a re-record takes and writes.
+#[test]
+fn a_re_record_takes_the_tests_a_gating_run_refuses() {
+    let prior = baseline_of("wine-11.21-54-g501796b0ed");
+    let tests = "wine-11.23-61-gabcdef1234";
+    assert!(gate_tests_version(&prior, Some(tests), Some("v0.4.0")).is_err());
+    let (leg, subtest) = key();
+    let fresh = BTreeMap::from([((leg, subtest), SubtestResult::default())]);
+    let (next, _) = merge(&prior, leg, &fresh, Some(tests.to_owned()));
+    assert_eq!(next.wine_version, tests);
+    // Unknown tests keep the header.
+    let (next, _) = merge(&prior, leg, &fresh, None);
+    assert_eq!(next.wine_version, prior.wine_version);
 }

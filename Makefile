@@ -27,7 +27,8 @@
 #
 # The conformance legs read one more, WINE_TESTS, the `lib/wine/tests` of
 # wine-build's arm64 Wine release, whose d3d9 test binaries every leg runs:
-# WINE_SDK's own unless it is given (see D3D9_TEST_* below).
+# those of the release WINE_RELEASE pins, which `wine-tests` fetches, unless it
+# is given (see D3D9_TEST_* below).
 #
 # A shell still exporting the variables of the earlier two-Wine layout
 # (WINE_X86_64, WINE_ARM64, WINE_SDK_ARM64X) or its switches (EC, ARM64) would
@@ -422,7 +423,8 @@ endif
 # baseline and CONFORMANCE.md name a site by its `file:line`, which moves
 # between Wine versions, so one classification list can only serve one build
 # of the tests. WINE_TESTS names the directory, from the environment or the
-# command line, and defaults to WINE_SDK's own `lib/wine/tests`.
+# command line, and defaults to the tests of the release WINE_RELEASE pins
+# (WINE_TESTS_PINNED, below).
 # The conformance runner takes explicit paths and knows no Wine layout, so
 # this is the only place the layout is written down. One binary per leg, one
 # runner process per binary, named by the leg: the i686 leg runs the i386
@@ -433,7 +435,49 @@ endif
 # The leg is also the label the runner records under (`--arch`): the i686 leg
 # records as `i686-arm64` (I686_LEG), the 64-bit leg as `arm64x`.
 I686_LEG := i686-arm64
-WINE_TESTS ?= $(WINE_SDK)/lib/wine/tests
+
+# The Mach9 release (athei/mach9) whose arm64 Wine CI builds, lints, tests and
+# bundles against, and whose `lib/wine/tests` every conformance leg runs. It is
+# pinned here, as RUST_NIGHTLY is, for developers and CI alike: its `:=`
+# ignores a WINE_RELEASE in the environment, and the CI actions and workflows
+# read this line, so it keeps the form `WINE_RELEASE := <tag>`. A release's
+# asset `wine-<tag>-macos-arm64.tar.xz` unpacks to `wine/`: the runtime, the
+# link archives of every PE architecture, and Wine's test binaries under
+# `lib/wine/tests` with a VERSION file naming the Wine they were built from.
+# It needs macOS 26.4 or later, and has to be arm64-11.19-2 or later, the
+# first whose winebuild writes hybrid placeholders, which the install
+# requires. v0.4.0 carries wine-11.21-54-g501796b0ed.
+#
+# The tag names the release and the baseline's `# Wine:` header the
+# `wine --version` of the Wine its tests came from, the first line of their
+# VERSION; a gating run holds that version against the header and refuses
+# tests of another. So the pin moves in one change with a re-record: the new
+# tag, `make conformance-baseline`, which fetches the new release's tests and
+# writes their version into the header, and the `Sites:` tokens of
+# unix/conformance/CONFORMANCE.md renumbered to match.
+WINE_RELEASE := v0.4.0
+WINE_RELEASE_ASSET = https://github.com/athei/mach9/releases/download/$(WINE_RELEASE)/wine-$(WINE_RELEASE)-macos-arm64.tar.xz
+
+# Where `wine-tests` keeps the `lib/wine/tests` of each release it fetched,
+# one directory per tag: in the directory every worktree of this repository
+# shares, where ISOLATED_REGISTRY is too, so one download serves every
+# checkout, git never lists it, and `make clean`, which removes cargo output,
+# leaves it. The tests of a release that is no longer pinned stay until
+# removed by hand. Empty when git does not answer, and `wine-tests` then asks
+# for WINE_TESTS.
+WINE_TESTS_CACHE := $(patsubst %,%/mtld3d-wine-tests,$(shell git rev-parse --path-format=absolute --git-common-dir 2>/dev/null))
+
+# The tests every leg runs unless WINE_TESTS is given: the cached ones, and
+# under ISOLATED=1 a clone of them in the isolated root, since the layer writes
+# its log beside a test binary and an isolated run writes into nothing another
+# checkout reads. So a WINE_SDK ahead of the pin no longer changes what a
+# conformance run compares. Every conformance target fetches them first
+# (WINE_TESTS_FETCH) when WINE_TESTS is this default, and only then. CI names
+# its SDK's own `lib/wine/tests`, the pinned release's, and downloads nothing
+# twice.
+WINE_TESTS_PINNED := $(if $(filter 1,$(ISOLATED)),$(ISOLATED_ROOT)/tests,$(WINE_TESTS_CACHE))/$(WINE_RELEASE)
+WINE_TESTS ?= $(WINE_TESTS_PINNED)
+WINE_TESTS_FETCH := $(if $(filter file,$(origin WINE_TESTS)),wine-tests)
 D3D9_TEST_i686-arm64 := $(WINE_TESTS)/i386-windows/d3d9_test.exe
 D3D9_TEST_arm64x     := $(WINE_TESTS)/x86_64-windows/d3d9_test.exe
 
@@ -443,9 +487,11 @@ D3D9_TEST_arm64x     := $(WINE_TESTS)/x86_64-windows/d3d9_test.exe
 # tests of another Wine than WINE_SDK. The first line of WINE_TESTS's
 # `VERSION`, the file wine-build writes beside the tests from arm64-11.19-2
 # on; else the `wine --version` of the Wine tree WINE_TESTS lies in, when that
-# tree has a runnable `bin/wine` (WINE_SDK's own by default); else empty,
-# tests without either, which the runner reports as unknown. Expanded only by
-# the conformance legs.
+# tree has a runnable `bin/wine`, as a WINE_TESTS naming WINE_SDK's own tests
+# has; else empty, tests without either, which the runner reports as unknown.
+# Expanded only by the conformance legs, after `wine-tests` has run. The runner
+# is also told WINE_RELEASE (`--tests-release`), which it names when it refuses
+# tests of another version than the baseline's header.
 WINE_TESTS_TREE    = $(abspath $(WINE_TESTS)/../../..)
 WINE_TESTS_VERSION = $(strip $(if $(wildcard $(WINE_TESTS)/VERSION),\
 	$(shell head -n 1 '$(WINE_TESTS)/VERSION'),\
@@ -552,7 +598,7 @@ TAG          ?= $(shell git describe --tags --exact-match 2>/dev/null)
 	conformance-baseline conformance-baseline-i686 conformance-baseline-arm64x \
 	conformance-scale conformance-scale-i686 conformance-scale-arm64x \
 	conformance-baseline-scale-i686 conformance-baseline-scale-arm64x \
-	conformance-isolate fmt fmt-check clippy clippy-pe-i686 clippy-pe-arm64x \
+	conformance-isolate wine-tests fmt fmt-check clippy clippy-pe-i686 clippy-pe-arm64x \
 	clippy-host clippy-native-d3d native-d3d bundle-native-d3d clippy-perf test-unit-perf audit test-isolation test-e2e-discovery doc doc-windows doc-unix doc-native-d3d check clean upgrade \
 	upgrade-incompat setup setup-rust setup-nextest setup-dev fetch e2e-example
 
@@ -1638,9 +1684,10 @@ test-e2e-native-d3d: $(if $(STAGE),,native-d3d)
 # d3d9 conformance (NOT part of `make test`): run Wine's upstream d3d9 test exe
 # against our installed builtin d3d9.dll, then diff per-site failure counts
 # against the checked-in baseline. Many subtests fail by design, see
-# unix/conformance/CONFORMANCE.md. The test exes ship inside WINE_SDK
-# ($(D3D9_TEST_*) above); the runner takes them as paths and finds its
-# baseline.txt in the crate dir.
+# unix/conformance/CONFORMANCE.md. The test exes are those under WINE_TESTS
+# ($(D3D9_TEST_*) above), by default the pinned release's, which `wine-tests`
+# fetches; the runner takes them as paths and finds its baseline.txt in the
+# crate dir.
 #
 # Two legs, like the e2e suite's in `make test`: `i686`, the i386 binary
 # against the i686 build, and `arm64x`, the x86_64 binary against the ARM64X
@@ -1656,7 +1703,8 @@ test-e2e-native-d3d: $(if $(STAGE),,native-d3d)
 # that serves this prefix is sampled beside it.
 CONFORMANCE_BIN = $(if $(STAGE),$(STAGE)/conformance/arm64/mtld3d-conformance,cd unix && cargo +$(RUST_STABLE) run --profile $(PROFILE) -p mtld3d-conformance --)
 CONFORMANCE_RUN = $(CONFORMANCE_BIN) --wine $(WINE_LOADER) --wineserver $(WINE_SERVER) \
-	--assets $(CURDIR)/unix/conformance $(call tests_version_arg,$(WINE_TESTS_VERSION))
+	--assets $(CURDIR)/unix/conformance $(call tests_version_arg,$(WINE_TESTS_VERSION)) \
+	--tests-release '$(WINE_RELEASE)'
 
 # $(1) = the leg (i686-arm64 or arm64x), $(2) = extra runner args. Checks
 # the exe up front so a bundle that predates the published test binaries says
@@ -1674,22 +1722,52 @@ define conformance_leg
 	$(CONFORMANCE_RUN) --arch $(1) --exe $(D3D9_TEST_$(1)) $(2) $(if $(LOG),--log $(LOG))
 endef
 
+# Fetch the `lib/wine/tests` of WINE_RELEASE into WINE_TESTS_CACHE, and under
+# ISOLATED=1 clone them into the isolated root; with them in place it does
+# nothing and prints nothing. The download takes curl, as `setup-nextest` and
+# the CI actions do, and only `wine/lib/wine/tests` of the asset is unpacked,
+# into a directory of its own beside the cache that is removed however the
+# recipe ends. The tests are taken only when they hold both d3d9_test.exe and
+# a VERSION whose first line is a `wine --version` string, and only then
+# renamed into place, so a failed or cut-short fetch leaves nothing a later
+# run reads as the tests: a `.fetch-*` directory a killed fetch leaves behind
+# is never read. Two checkouts fetching at once each download, and the first
+# rename wins.
+wine_tests_complete = [ -f $(1)/i386-windows/d3d9_test.exe ] && [ -f $(1)/x86_64-windows/d3d9_test.exe ] && \
+	head -n 1 $(1)/VERSION 2>/dev/null | grep -q '^wine-'
+wine-tests:
+	cache='$(WINE_TESTS_CACHE)/$(WINE_RELEASE)' ; \
+	if ! { $(call wine_tests_complete,"$$cache") ; }; then \
+		[ -n '$(WINE_TESTS_CACHE)' ] || { echo "wine-tests: git names no directory to keep the tests of $(WINE_RELEASE) in; give WINE_TESTS, the lib/wine/tests of that release" >&2 ; exit 2 ; } ; \
+		echo "==> wine-tests: the lib/wine/tests of $(WINE_RELEASE) into $$cache" ; \
+		mkdir -p '$(WINE_TESTS_CACHE)' && fetch=$$(mktemp -d '$(WINE_TESTS_CACHE)/.fetch-$(WINE_RELEASE).XXXXXX') || exit 2 ; \
+		trap 'rm -rf "$$fetch"' EXIT ; \
+		curl -fsSL -o "$$fetch/asset.tar.xz" '$(WINE_RELEASE_ASSET)' || { echo "wine-tests: downloading $(WINE_RELEASE_ASSET) failed; nothing was kept" >&2 ; exit 2 ; } ; \
+		tar -xJf "$$fetch/asset.tar.xz" -C "$$fetch" wine/lib/wine/tests || { echo "wine-tests: $(WINE_RELEASE_ASSET) unpacks no wine/lib/wine/tests; nothing was kept" >&2 ; exit 2 ; } ; \
+		$(call wine_tests_complete,"$$fetch/wine/lib/wine/tests") || { echo "wine-tests: the lib/wine/tests of $(WINE_RELEASE_ASSET) lack a VERSION naming a Wine version or a d3d9_test.exe; nothing was kept" >&2 ; exit 2 ; } ; \
+		[ -e "$$cache" ] || mv "$$fetch/wine/lib/wine/tests" "$$cache" ; \
+		$(call wine_tests_complete,"$$cache") || { echo "wine-tests: $$cache holds incomplete tests; remove it and run again" >&2 ; exit 2 ; } ; \
+	fi
+	$(if $(filter 1,$(ISOLATED)),clone='$(WINE_TESTS_PINNED)' ; \
+		$(call wine_tests_complete,"$$clone") || { rm -rf "$$clone" "$$clone.new" && \
+		$(call clone_tree,'$(WINE_TESTS_CACHE)/$(WINE_RELEASE)',"$$clone.new") && mv "$$clone.new" "$$clone" ; })
+
 conformance: conformance-i686 conformance-arm64x
 
-conformance-i686: install-windows-i686 install-unix-arm64
+conformance-i686: install-windows-i686 install-unix-arm64 $(WINE_TESTS_FETCH)
 	$(call conformance_leg,$(I686_LEG))
 
-conformance-arm64x: install-windows-arm64x install-unix-arm64
+conformance-arm64x: install-windows-arm64x install-unix-arm64 $(WINE_TESTS_FETCH)
 	$(call conformance_leg,arm64x)
 
 # The same binary at `render.scale = 0.75`, the scaled leg CI runs for one
 # arch; both legs exist as local tools and both record in the baseline.
 conformance-scale: conformance-scale-i686 conformance-scale-arm64x
 
-conformance-scale-i686: install-windows-i686 install-unix-arm64
+conformance-scale-i686: install-windows-i686 install-unix-arm64 $(WINE_TESTS_FETCH)
 	$(call conformance_leg,$(I686_LEG),--variant scale)
 
-conformance-scale-arm64x: install-windows-arm64x install-unix-arm64
+conformance-scale-arm64x: install-windows-arm64x install-unix-arm64 $(WINE_TESTS_FETCH)
 	$(call conformance_leg,arm64x,--variant scale)
 
 # Re-record the baseline. All four legs write the same baseline.txt (each
@@ -1702,16 +1780,16 @@ conformance-baseline:
 	$(MAKE) conformance-baseline-scale-i686
 	$(MAKE) conformance-baseline-scale-arm64x
 
-conformance-baseline-i686: install-windows-i686 install-unix-arm64
+conformance-baseline-i686: install-windows-i686 install-unix-arm64 $(WINE_TESTS_FETCH)
 	$(call conformance_leg,$(I686_LEG),--update-baseline)
 
-conformance-baseline-arm64x: install-windows-arm64x install-unix-arm64
+conformance-baseline-arm64x: install-windows-arm64x install-unix-arm64 $(WINE_TESTS_FETCH)
 	$(call conformance_leg,arm64x,--update-baseline)
 
-conformance-baseline-scale-i686: install-windows-i686 install-unix-arm64
+conformance-baseline-scale-i686: install-windows-i686 install-unix-arm64 $(WINE_TESTS_FETCH)
 	$(call conformance_leg,$(I686_LEG),--variant scale --update-baseline)
 
-conformance-baseline-scale-arm64x: install-windows-arm64x install-unix-arm64
+conformance-baseline-scale-arm64x: install-windows-arm64x install-unix-arm64 $(WINE_TESTS_FETCH)
 	$(call conformance_leg,arm64x,--variant scale --update-baseline)
 
 # Flap characterization: run ONE subtest REPEAT times and print a per-site flap
@@ -1733,7 +1811,7 @@ ifeq ($(filter i686 arm64x,$(ARCH)),)
 $(error ARCH=$(ARCH): `make conformance-isolate` runs a leg of its own, ARCH=i686 or ARCH=arm64x)
 endif
 endif
-conformance-isolate: install-windows-$(ARCH) install-unix-arm64
+conformance-isolate: install-windows-$(ARCH) install-unix-arm64 $(WINE_TESTS_FETCH)
 	$(call conformance_leg,$(if $(filter i686,$(ARCH)),$(I686_LEG),$(ARCH)),--only $(ONLY) --repeat $(REPEAT) --variant $(VARIANT))
 
 # The synthetic benchmarks (NOT part of `make test`), the `#[ignore]`d tests of

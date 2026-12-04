@@ -8,7 +8,7 @@ description: Bring up a test machine that replays a staged build, with no toolch
 # leg asks for them, the e2e test binaries and the native build, and nothing
 # else. The Makefile does the
 # rest through `STAGE=`, whose targets call neither cargo nor nextest. The Wine
-# tag comes from WINE_RELEASE, which ci.yml's `env` block sets.
+# tag is the Makefile's WINE_RELEASE, read off its line.
 inputs:
   tests:
     description: >
@@ -29,19 +29,23 @@ runs:
   steps:
     # WINE_SDK is mandatory for every `make` call. Under $HOME rather than the
     # workspace: checkout's `git clean` would take anything inside the
-    # workspace with it.
+    # workspace with it. The SDK is the pinned release itself, so its
+    # lib/wine/tests are the tests the conformance legs run: WINE_TESTS names
+    # them, and the Makefile fetches no second copy.
     - name: Point WINE_SDK at the extracted bundle
       id: wine
       shell: bash
       run: |
-        if [ -z "$WINE_RELEASE" ]; then
-          echo "::error::WINE_RELEASE is empty: ci.yml's env block pins it, and every job that uses this action runs under that block"
+        tag=$(sed -n -e 's/^WINE_RELEASE *:= *//p' Makefile)
+        if [ "$(printf '%s\n' "$tag" | grep -c .)" -ne 1 ]; then
+          echo "::error::the Makefile's WINE_RELEASE pin no longer matches this action's pattern"
           exit 1
         fi
         echo "WINE_SDK=$HOME/wine-sdk/wine" >> "$GITHUB_ENV"
+        echo "WINE_TESTS=$HOME/wine-sdk/wine/lib/wine/tests" >> "$GITHUB_ENV"
         echo "STAGE=$RUNNER_TEMP/stage" >> "$GITHUB_ENV"
-        echo "tag=$WINE_RELEASE" >> "$GITHUB_OUTPUT"
-        echo "asset=wine-$WINE_RELEASE-macos-arm64.tar.xz" >> "$GITHUB_OUTPUT"
+        echo "tag=$tag" >> "$GITHUB_OUTPUT"
+        echo "asset=wine-$tag-macos-arm64.tar.xz" >> "$GITHUB_OUTPUT"
 
     # `build` primes this cache, so a test leg downloads the bundle only
     # on a miss and saves it for the rest. `make install` writes our builtin

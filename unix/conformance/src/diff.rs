@@ -218,6 +218,48 @@ pub fn tests_version_note(baseline: &Baseline, tests: Option<&str>) -> Option<Ve
     }
 }
 
+/// Hold the tests' Wine version against the baseline before a gating run starts.
+///
+/// Tests of another version than the one the baseline was recorded against
+/// carry other `file:line` sites, so a diff of them reports every moved site
+/// as a regression and its old number as a stale pin. A gating run therefore
+/// stops before its first subtest, with a message that names both versions
+/// and `release`, the Mach9 release whose tests the caller pins, when it names
+/// one. A re-record never asks, since it is where the tests move on purpose.
+/// `Ok(Some(note))` is the line to print for tests of an unknown version,
+/// which are compared with nothing, and `Ok(None)` a run that goes ahead
+/// silently.
+///
+/// # Errors
+///
+/// The message the run stops with when the two versions differ.
+pub fn gate_tests_version(
+    baseline: &Baseline,
+    tests: Option<&str>,
+    release: Option<&str>,
+) -> Result<Option<String>, String> {
+    match tests_version_note(baseline, tests) {
+        None => Ok(None),
+        Some(VersionNote::Unknown) => Ok(Some(format!(
+            "conformance: the tests' Wine version is unknown, so baseline.txt's ({}) is not \
+             compared",
+            baseline.wine_version
+        ))),
+        Some(VersionNote::Differs { baseline, tests }) => {
+            let wanted = release.map_or_else(
+                || format!("the tests of {baseline}"),
+                |release| format!("the tests of the pinned Mach9 release {release} ({baseline})"),
+            );
+            Err(format!(
+                "these tests are {tests}, and baseline.txt was recorded against the tests of \
+                 {baseline}, whose file:line sites differ; no subtest was run. A gating run \
+                 needs {wanted}; a re-record (`make conformance-baseline`) takes any tests and \
+                 writes their version into the header"
+            ))
+        }
+    }
+}
+
 /// Whether two Wine version strings name one build.
 ///
 /// A `git describe` version ends in `-g` and an abbreviated commit hash, and
