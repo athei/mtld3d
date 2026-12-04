@@ -40,8 +40,14 @@ OLD_WINE_VARIABLES := $(strip $(foreach v,WINE_X86_64 WINE_ARM64 WINE_SDK_ARM64X
 ifneq ($(OLD_WINE_VARIABLES),)
 $(error these variables are no longer read: $(OLD_WINE_VARIABLES). WINE_SDK names the one Wine every build, install and leg uses, an arm64 Wine, and the ARM64X build is always built; unset them and set WINE_SDK)
 endif
+# The native build and its lint run no Wine and link no PE, so a make that asks
+# for nothing else (a host embedding the dylib builds only that) needs no
+# WINE_SDK. A make naming no goal builds the PE DLLs, and does.
+WINE_FREE_GOALS := native-d3d clippy-native-d3d
 ifeq ($(strip $(WINE_SDK)),)
+ifneq ($(or $(filter-out $(WINE_FREE_GOALS),$(MAKECMDGOALS)),$(if $(MAKECMDGOALS),,all)),)
 $(error WINE_SDK is not set; it names the arm64 Wine tree (holding bin/wine and lib/wine) that every build, install and leg uses)
+endif
 endif
 
 # Clone the directory tree $(1) to $(2), cheapest mechanism first. On one APFS
