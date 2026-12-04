@@ -7331,6 +7331,10 @@ pub struct LastBoundCache {
     ///
     /// Set only while a bound stage carries a non-zero bias.
     ps_lod_bias: Vec<u8>,
+    /// PS sub-texel slot: per-sampler-slot offset of a point-filtered 2D sample.
+    ///
+    /// Set only for a draw whose shader samples a point-filtered stage.
+    ps_subtexel: Vec<u8>,
     /// PS draw slot: the per-draw `PsDraw` uniform (the render scale a `vPos` read applies).
     ///
     /// Set only for a draw whose shader declares `vPos` into a scaled target;
@@ -7388,6 +7392,7 @@ impl LastBoundCache {
             ps_fog_color: Vec::new(),
             ps_bump_env: Vec::new(),
             ps_lod_bias: Vec::new(),
+            ps_subtexel: Vec::new(),
             ps_draw: Vec::new(),
             vertex_buffers: [(0, 0, 0); VERTEX_STREAM_SLOTS as usize],
             scissor_rect: None,
@@ -7419,6 +7424,7 @@ impl LastBoundCache {
         self.ps_fog_color.clear();
         self.ps_bump_env.clear();
         self.ps_lod_bias.clear();
+        self.ps_subtexel.clear();
         self.ps_draw.clear();
         self.vertex_buffers = [(0, 0, 0); VERTEX_STREAM_SLOTS as usize];
         self.scissor_rect = None;
@@ -7643,6 +7649,11 @@ impl LastBoundCache {
     #[inline]
     pub fn ps_lod_bias_changed(&mut self, bytes: &[u8]) -> bool {
         update_inline_bytes(&mut self.ps_lod_bias, bytes)
+    }
+
+    #[inline]
+    pub fn ps_subtexel_changed(&mut self, bytes: &[u8]) -> bool {
+        update_inline_bytes(&mut self.ps_subtexel, bytes)
     }
 
     /// Record the `PsDraw` uniform; true when it differs from the last bound.

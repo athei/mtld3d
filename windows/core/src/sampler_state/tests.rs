@@ -750,3 +750,27 @@ fn the_last_bound_cache_rebinds_the_vertex_lod_table_once_per_pass_and_change() 
     bound.reset();
     assert!(bound.vs_lod_changed(table.bytes()), "a new pass rebinds");
 }
+
+#[test]
+fn point_filtered_reads_the_filters_as_the_sampler_narrows_them() {
+    let linear = linear_state();
+    assert!(!point_filtered(&linear), "LINEAR both ways");
+    for (state, value, point) in [
+        (D3DSAMP_MAGFILTER, D3DTEXF_POINT, true),
+        (D3DSAMP_MINFILTER, D3DTEXF_POINT, true),
+        (D3DSAMP_MAGFILTER, D3DTEXF_NONE, true),
+        (D3DSAMP_MINFILTER, D3DTEXF_NONE, true),
+        (D3DSAMP_MINFILTER, D3DTEXF_ANISOTROPIC, false),
+        (D3DSAMP_MAGFILTER, D3DTEXF_PYRAMIDALQUAD, false),
+        (D3DSAMP_MAGFILTER, D3DTEXF_CONVOLUTIONMONO, false),
+        (D3DSAMP_MIPFILTER, D3DTEXF_POINT, false),
+    ] {
+        let mut ss = linear;
+        ss[state as usize] = value;
+        assert_eq!(point_filtered(&ss), point, "D3DSAMP_{state} = {value}");
+    }
+    assert!(
+        point_filtered(&sampler_state_defaults()),
+        "the D3D9 defaults sample by point"
+    );
+}

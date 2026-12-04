@@ -1579,6 +1579,8 @@ impl FfState {
             raw_depth_red_mask: 0,
             volume_sampler_mask: 0,
             cube_sampler_mask: 0,
+            // Folded in by the encoder from the sampled stages' filters.
+            point_filter_mask: 0,
             tt_projected_mask: 0,
             color_out_mask: 0,
             // A render-pass property: only a maskable multisampled target

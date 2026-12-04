@@ -73,7 +73,6 @@ struct StageHeader {
 #[repr(C, align(8))]
 struct VariantRecord {
     key: VariantKey,
-    reserved: [u8; 2],
 }
 #[repr(C, align(8))]
 struct ByteBindingRecord {
@@ -126,7 +125,12 @@ pub const SNAPSHOT_DELTA_MAX_BYTES: usize = 4096;
 pub struct ApiSnapshotCache {
     pub vs: Option<VsSource>,
     pub ps: Option<PsSource>,
-    pub variant: Option<VariantKey>,
+    /// The last variant sent, [`VariantKey::DEFAULT`] before the first.
+    ///
+    /// Not an `Option`: its readers take the default for a missing key
+    /// anyway, and an `Option` of the 24-byte key would grow the device by
+    /// two bytes, which reorders its hot fields.
+    pub variant: VariantKey,
     pub depth_stencil: DepthStencilFlags,
 }
 
@@ -134,7 +138,7 @@ impl ApiSnapshotCache {
     pub const EMPTY: Self = Self {
         vs: None,
         ps: None,
-        variant: None,
+        variant: VariantKey::DEFAULT,
         depth_stencil: DepthStencilFlags::empty(),
     };
 }
@@ -160,7 +164,11 @@ pub struct SnapshotDelta<'a> {
     pub attrs: Option<SnapshotAttributes<'a>>,
     pub vs: Option<VsSourceView<'a>>,
     pub ps: Option<PsSourceView<'a>>,
-    pub variant: Option<VariantKey>,
+    /// The changed variant, borrowed like the other structural fields.
+    ///
+    /// An `Option` of the key itself would put two more bytes on the draw
+    /// path's stack.
+    pub variant: Option<&'a VariantKey>,
     pub bytes: Option<&'a [Option<Option<ScratchSlice>>; 10]>,
     pub depth_stencil: Option<DepthStencilFlags>,
 }
@@ -280,13 +288,7 @@ fn write_snapshot_delta(
         changed |= 16;
     }
     if let Some(value) = delta.variant {
-        capture_record(
-            writer,
-            VariantRecord {
-                key: value,
-                reserved: [0; 2],
-            },
-        )?;
+        capture_record(writer, VariantRecord { key: *value })?;
         changed |= 32;
     }
     if let Some(bytes) = delta.bytes {
@@ -425,7 +427,6 @@ const _: () = {
     assert!(offset_of!(StageHeader, reserved) == 4);
     assert!(size_of::<VariantRecord>() == 24);
     assert!(offset_of!(VariantRecord, key) == 0);
-    assert!(offset_of!(VariantRecord, reserved) == 22);
     assert!(size_of::<ByteBindingRecord>() == 16);
     assert!(offset_of!(ByteBindingRecord, address) == 0);
     assert!(offset_of!(ByteBindingRecord, length) == 8);
@@ -701,8 +702,7 @@ fn read_optional_bytes(reader: &mut SnapshotReader<'_>) -> Result<Option<Scratch
 fn read_variant(reader: &mut SnapshotReader<'_>) -> Result<VariantKey, WireError> {
     let record: &VariantRecord = borrow_record(reader)?;
     #[cfg(debug_assertions)]
-    if record.reserved != [0; 2]
-        || record.key.linked_input_mask != 0
+    if record.key.linked_input_mask != 0
         || crate::dxso::VariantFlags::from_bits(record.key.flags.bits()).is_none()
     {
         return Err(WireError::InvalidValue);

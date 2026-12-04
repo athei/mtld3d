@@ -873,6 +873,7 @@ fn programmable_entry(kind: CachedKind) -> CacheEntry {
                 depth_fetch_mask: 0x0034,
                 volume_sampler_mask: 0x4000,
                 cube_sampler_mask: 0x8000,
+                point_filter_mask: 0x0F0F,
                 tt_projected_mask: 0x85,
                 color_out_mask: 0x0F,
                 sample_mask: 0x5A,

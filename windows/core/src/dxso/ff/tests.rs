@@ -1864,6 +1864,54 @@ fn cube_sampler_mask_emits_texturecube_and_xyz_sample() {
 }
 
 #[test]
+fn point_filter_mask_moves_only_point_stages_onto_the_sub_texel_grid() {
+    let mut vs = default_vs_key();
+    vs.tex_coord_count = 2;
+    vs.input_tex_coord_count = 2;
+    let mut ps = default_ps_key();
+    let stage = FfStage {
+        color_op: 2,
+        color_arg1: 2,
+        color_arg2: 1,
+        alpha_op: 2,
+        alpha_arg1: 2,
+        alpha_arg2: 1,
+        flags: FfStageFlags::HAS_TEXTURE,
+    };
+    ps.stages[0] = stage;
+    ps.stages[1] = stage;
+    let msl = emit_pair_for_tests(
+        &vs,
+        &ps,
+        VariantKey {
+            point_filter_mask: 0b01,
+            ..VariantKey::default()
+        },
+    );
+    assert!(
+        msl.contains("float4 t0 = s0.sample(samp0, (in.texcoord0.xy + subtexel[0]));"),
+        "the point stage moves onto the grid:\n{msl}"
+    );
+    assert!(
+        msl.contains("s1.sample(samp1, in.texcoord1.xy)"),
+        "the linear stage samples its coordinate as given:\n{msl}"
+    );
+    let cube = emit_pair_for_tests(
+        &vs,
+        &ps,
+        VariantKey {
+            point_filter_mask: 0b01,
+            cube_sampler_mask: 0b01,
+            ..VariantKey::default()
+        },
+    );
+    assert!(
+        cube.contains("float4 t0 = s0.sample(samp0, in.texcoord0.xyz);"),
+        "a point-filtered cube keeps its coordinate:\n{cube}"
+    );
+}
+
+#[test]
 fn emits_alpha_test_discard() {
     let vs = default_vs_key();
     let ps = default_ps_key();
@@ -1880,6 +1928,7 @@ fn emits_alpha_test_discard() {
         sample_mask: 0,
         volume_sampler_mask: 0,
         cube_sampler_mask: 0,
+        point_filter_mask: 0,
         tt_projected_mask: 0,
         color_out_mask: 0,
         flags: VariantFlags::empty(),
@@ -1913,6 +1962,7 @@ fn emits_fog_blend_on_buffer_13_when_enabled() {
         sample_mask: 0,
         volume_sampler_mask: 0,
         cube_sampler_mask: 0,
+        point_filter_mask: 0,
         tt_projected_mask: 0,
         color_out_mask: 0,
         flags: VariantFlags::empty(),
@@ -2028,6 +2078,7 @@ fn omits_alpha_test_when_always() {
         sample_mask: 0,
         volume_sampler_mask: 0,
         cube_sampler_mask: 0,
+        point_filter_mask: 0,
         tt_projected_mask: 0,
         color_out_mask: 0,
         flags: VariantFlags::empty(),
@@ -2116,7 +2167,7 @@ fn stops_at_first_disabled_stage() {
     let msl = emit_pair_for_tests(&vs, &ps, VariantKey::default());
     // Stage 2 must not emit a texture sample because iteration stopped at stage 1.
     assert!(!msl.contains("s2.sample"), "{msl}");
-    assert!(!msl.contains("t2"), "{msl}");
+    assert!(!super::names_local(&msl, "t2"), "{msl}");
 }
 
 #[test]
@@ -2149,7 +2200,7 @@ fn a_texture_sample_and_a_temporary_nothing_reads_are_not_emitted() {
     let dropped = emit_pair_for_tests(&vs, &ps, VariantKey::default());
     assert!(!dropped.contains("float4 t0 ="), "{dropped}");
     assert!(!dropped.contains("s0.sample"), "{dropped}");
-    assert!(!dropped.contains("temp"), "{dropped}");
+    assert!(!super::names_local(&dropped, "temp"), "{dropped}");
     // The texture and sampler arguments are the binding layout, not a local,
     // so they stay exactly where the encoder expects them.
     assert!(
@@ -4533,7 +4584,7 @@ fn a_bump_alpha_operation_keeps_the_register_alpha() {
             msl.contains("current = float4((t0).rgb, (current).a);"),
             "{msl}"
         );
-        assert!(!msl.contains("temp"), "{msl}");
+        assert!(!super::names_local(&msl, "temp"), "{msl}");
         assert!(!msl.contains("bump_env"), "{msl}");
     }
 }

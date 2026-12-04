@@ -684,6 +684,15 @@ pub const PS_BOOL_CONST_SLOT: u32 = 10;
 /// site; bound only for a draw whose bound stages carry a non-zero bias.
 pub const PS_LOD_BIAS_SLOT: u32 = 9;
 
+/// Fragment-stage buffer slot of the per-sampler sub-texel offset table (`subtexel`).
+///
+/// One `float2` per fragment sampler slot: half of D3D's 1/256-texel step of
+/// the texture bound there, `(1/512) / size` of its level 0. A point-filtered
+/// 2D colour sample adds its row to the coordinate
+/// (`VariantKey::point_filter_mask`). Bound only for a draw whose shader
+/// samples a point-filtered stage.
+pub const PS_SUBTEXEL_SLOT: u32 = 7;
+
 /// Fragment-stage buffer slot of the per-draw `PsDraw` uniform.
 ///
 /// One `float4`: `.xy` are the logical pixels per render pixel of the bound
