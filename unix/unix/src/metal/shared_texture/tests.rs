@@ -3,9 +3,11 @@
 //! The tests hand `open_port` a send right to the port `createMachPort`
 //! returns and register no name, since the bootstrap server keeps a
 //! registration, and the storage behind it, after the process that made it
-//! exits. The name path is covered here only where it refuses: an unknown or
-//! unterminated name. A look-up that finds a registered name is covered by the
-//! end-to-end tests, where the creating runtime registers the texture.
+//! exits. The name path is covered here where it parses a name and where it
+//! refuses: an unknown or unterminated name, or a broker nothing registered.
+//! A look-up that finds a registered name is covered by the end-to-end tests,
+//! where the creating runtime registers the texture, and a broker's answer by
+//! the tests of `mach`, against a broker of their own.
 
 use std::sync::Arc;
 
@@ -35,6 +37,9 @@ const HEIGHT: u32 = 32;
 
 /// `MACH_PORT_RIGHT_SEND` of `<mach/port.h>`.
 const MACH_PORT_RIGHT_SEND: libc::c_uint = 0;
+
+/// A broker-form name whose broker no test registers.
+const V2_VALID: &[u8; V2_NAME_LEN] = b"DXMT_shared_v2_00000000d3d9e7e5_fedcba9876543210";
 
 unsafe extern "C" {
     /// Add `delta` user references to one right of the port `name`.
@@ -367,6 +372,10 @@ fn an_open_refuses_an_unknown_or_unterminated_name() {
     unterminated.name = [b'x'; SHARED_TEXTURE_NAME_LEN];
     assert!(!open_shared_texture(&record, &unterminated));
 
+    let mut unregistered_broker = request(0x7105, WIDTH, TextureUsage::empty());
+    unregistered_broker.name[..V2_NAME_LEN].copy_from_slice(V2_VALID);
+    assert!(!open_shared_texture(&record, &unregistered_broker));
+
     assert!(
         record.shared_textures().lock().is_empty(),
         "a refused open files nothing"
@@ -632,4 +641,66 @@ fn an_open_leaves_the_ports_user_references_as_it_found_them() {
     );
     assert_eq!(after_open, before);
     assert_eq!(after_drop, before);
+}
+
+/// `V2_VALID` with the byte at `at` replaced by `byte`.
+fn v2_with(at: usize, byte: u8) -> CString {
+    let mut name = *V2_VALID;
+    name[at] = byte;
+    CString::new(name).expect("no test byte is NUL")
+}
+
+/// A broker-form name splits into its broker's service name and the id it asks for.
+#[test]
+fn a_broker_form_name_names_its_broker_and_id() {
+    let name = CString::new(*V2_VALID).expect("no NUL");
+    assert_eq!(
+        broker_name(&name),
+        Some((
+            c"DXMT_shared_v2_00000000d3d9e7e5".to_owned(),
+            0xfedc_ba98_7654_3210
+        ))
+    );
+    assert_eq!(
+        broker_name(c"DXMT_shared_v2_ffffffffffffffff_0000000000000001"),
+        Some((c"DXMT_shared_v2_ffffffffffffffff".to_owned(), 1))
+    );
+}
+
+/// A name that is not exactly the broker form is looked up as a registration of its own.
+///
+/// Each byte class of the form is broken once: the prefix, a digit of the
+/// broker and of the id (not hex, uppercase hex, not ASCII), and the
+/// separator, and the length is one short and one long.
+#[test]
+fn any_other_name_is_not_the_broker_form() {
+    assert_eq!(
+        broker_name(c"DXMT_shared_resource_0123456789abcdef0123456789abcdef"),
+        None,
+        "the form a registration of its own has"
+    );
+    assert_eq!(broker_name(c""), None);
+    for (at, byte) in [
+        (0, b'E'),
+        (14, b'-'),
+        (15, b'g'),
+        (22, b'A'),
+        (30, 0xff),
+        (31, b'-'),
+        (32, b'g'),
+        (40, b'F'),
+        (47, 0xff),
+    ] {
+        assert_eq!(
+            broker_name(&v2_with(at, byte)),
+            None,
+            "byte {at} replaced by {byte:#x}"
+        );
+    }
+    let short = CString::new(&V2_VALID[..V2_NAME_LEN - 1]).expect("no NUL");
+    assert_eq!(broker_name(&short), None, "47 bytes");
+    let mut long = V2_VALID.to_vec();
+    long.push(b'0');
+    let long = CString::new(long).expect("no NUL");
+    assert_eq!(broker_name(&long), None, "49 bytes");
 }
