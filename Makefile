@@ -1731,8 +1731,11 @@ endef
 # a VERSION whose first line is a `wine --version` string, and only then
 # renamed into place, so a failed or cut-short fetch leaves nothing a later
 # run reads as the tests: a `.fetch-*` directory a killed fetch leaves behind
-# is never read. Two checkouts fetching at once each download, and the first
-# rename wins.
+# is never read, and nothing prunes it. The rename moves the tree into the
+# cache directory under the tag's name, which rename(2) refuses when the tag's
+# directory already exists, so of two checkouts fetching at once the first
+# rename wins, the second copy goes with its fetch directory, and the check
+# that follows judges what is in place.
 wine_tests_complete = [ -f $(1)/i386-windows/d3d9_test.exe ] && [ -f $(1)/x86_64-windows/d3d9_test.exe ] && \
 	head -n 1 $(1)/VERSION 2>/dev/null | grep -q '^wine-'
 wine-tests:
@@ -1745,7 +1748,8 @@ wine-tests:
 		curl -fsSL -o "$$fetch/asset.tar.xz" '$(WINE_RELEASE_ASSET)' || { echo "wine-tests: downloading $(WINE_RELEASE_ASSET) failed; nothing was kept" >&2 ; exit 2 ; } ; \
 		tar -xJf "$$fetch/asset.tar.xz" -C "$$fetch" wine/lib/wine/tests || { echo "wine-tests: $(WINE_RELEASE_ASSET) unpacks no wine/lib/wine/tests; nothing was kept" >&2 ; exit 2 ; } ; \
 		$(call wine_tests_complete,"$$fetch/wine/lib/wine/tests") || { echo "wine-tests: the lib/wine/tests of $(WINE_RELEASE_ASSET) lack a VERSION naming a Wine version or a d3d9_test.exe; nothing was kept" >&2 ; exit 2 ; } ; \
-		[ -e "$$cache" ] || mv "$$fetch/wine/lib/wine/tests" "$$cache" ; \
+		mv "$$fetch/wine/lib/wine/tests" "$$fetch/$(WINE_RELEASE)" && \
+		{ mv "$$fetch/$(WINE_RELEASE)" '$(WINE_TESTS_CACHE)/' 2>/dev/null || true ; } ; \
 		$(call wine_tests_complete,"$$cache") || { echo "wine-tests: $$cache holds incomplete tests; remove it and run again" >&2 ; exit 2 ; } ; \
 	fi
 	$(if $(filter 1,$(ISOLATED)),clone='$(WINE_TESTS_PINNED)' ; \

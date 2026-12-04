@@ -72,7 +72,8 @@ version (`--tests-wine-version`) from the first of these that answers:
 A gating run compares the header with that version before it runs a
 subtest, and when they differ it stops there, exit code 2, with a line that
 names both versions and the release the Makefile pins (`--tests-release`,
-from `WINE_RELEASE`): every site the other tests moved would otherwise read
+from `WINE_RELEASE`), whose tests the Makefile fetches when `WINE_TESTS` is
+not set: every site the other tests moved would otherwise read
 as a regression and its old number as a stale pin. `make
 conformance-baseline` takes any tests and writes their version into the
 header. Two `git describe`

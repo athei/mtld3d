@@ -432,13 +432,16 @@ fn a_gating_run_refuses_tests_of_another_version() {
         "wine-11.23-61-gabcdef1234",
         "wine-11.21-54-g501796b0ed",
         "Mach9 release v0.4.0",
+        "`make wine-tests`) when WINE_TESTS is not set",
         "no subtest was run",
         "make conformance-baseline",
     ] {
         assert!(err.contains(named), "{named}: {err}");
     }
-    // Without a release the message still names both versions.
+    // Without a release the message still names both versions, and no fetch,
+    // since only the Makefile's pin is fetched.
     let err = gate_tests_version(&base, Some("wine-11.23-61-gabcdef1234"), None).unwrap_err();
+    assert!(!err.contains("wine-tests"), "{err}");
     assert!(err.contains("wine-11.23-61-gabcdef1234"), "{err}");
     assert!(
         err.contains("needs the tests of wine-11.21-54-g501796b0ed"),

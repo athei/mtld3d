@@ -57,8 +57,9 @@ concurrency:
 # release's tests are the build every conformance leg runs, and a local run
 # fetches the same ones. Its comment there says what the release carries and
 # how moving it goes with a re-record of the conformance baseline. The prepare
-# and runner actions read the pins here from the environment and
-# WINE_RELEASE off its Makefile line, so no step passes them on.
+# action reads the pins here from the environment, and both the prepare and
+# the runner action read WINE_RELEASE off its Makefile line, so no step passes
+# them on.
 env:
   # The llvm-mingw release every PE build takes its CRT, import libraries and
   # headers from (20260826 or newer), and whose own `lld-link` (LLD 23 or newer;

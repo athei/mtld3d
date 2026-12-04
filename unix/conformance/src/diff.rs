@@ -225,10 +225,10 @@ pub fn tests_version_note(baseline: &Baseline, tests: Option<&str>) -> Option<Ve
 /// as a regression and its old number as a stale pin. A gating run therefore
 /// stops before its first subtest, with a message that names both versions
 /// and `release`, the Mach9 release whose tests the caller pins, when it names
-/// one. A re-record never asks, since it is where the tests move on purpose.
-/// `Ok(Some(note))` is the line to print for tests of an unknown version,
-/// which are compared with nothing, and `Ok(None)` a run that goes ahead
-/// silently.
+/// one, with how the Makefile gets that release's tests. A re-record never
+/// asks, since it is where the tests move on purpose. `Ok(Some(note))` is the
+/// line to print for tests of an unknown version, which are compared with
+/// nothing, and `Ok(None)` a run that goes ahead silently.
 ///
 /// # Errors
 ///
@@ -248,7 +248,12 @@ pub fn gate_tests_version(
         Some(VersionNote::Differs { baseline, tests }) => {
             let wanted = release.map_or_else(
                 || format!("the tests of {baseline}"),
-                |release| format!("the tests of the pinned Mach9 release {release} ({baseline})"),
+                |release| {
+                    format!(
+                        "the tests of the pinned Mach9 release {release} ({baseline}), which \
+                         the Makefile fetches (`make wine-tests`) when WINE_TESTS is not set"
+                    )
+                },
             );
             Err(format!(
                 "these tests are {tests}, and baseline.txt was recorded against the tests of \

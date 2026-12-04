@@ -676,6 +676,10 @@ class WineTestsFetchTests(MakeTestCase):
         self.environment.pop("CI", None)
         self.asset = self.root / "asset.tar.xz"
         self.downloads = self.root / "curl.log"
+        self.cached = self.tests_cache / WINE_RELEASE
+        # When this directory exists, the fake download puts it in place as the
+        # cached tests, as another checkout's fetch finishing meanwhile would.
+        self.racer = self.root / "racer"
         tools = self.root / "tools"
         tools.mkdir()
         curl = tools / "curl"
@@ -683,11 +687,11 @@ class WineTestsFetchTests(MakeTestCase):
             "#!/bin/sh\nout=\nurl=\n"
             "while [ $# -gt 0 ]; do case \"$1\" in -o) out=\"$2\"; shift ;; -*) ;; *) url=\"$1\" ;; esac; shift; done\n"
             f"echo \"$url\" >> '{self.downloads}'\n"
+            f"[ -d '{self.racer}' ] && cp -R '{self.racer}' '{self.cached}'\n"
             f"[ -f '{self.asset}' ] || exit 22\n"
             f"cp '{self.asset}' \"$out\"\n")
         curl.chmod(0o755)
         self.environment["PATH"] = f"{tools}{os.pathsep}{self.environment['PATH']}"
-        self.cached = self.tests_cache / WINE_RELEASE
 
     def pack(self, files, root="wine/lib/wine/tests"):
         with tarfile.open(self.asset, "w:xz") as archive:
@@ -735,6 +739,22 @@ class WineTestsFetchTests(MakeTestCase):
         self.assertIn(f"wine-tests: git names no directory to keep the tests of {WINE_RELEASE} in; "
                       "give WINE_TESTS", output)
         self.assertFalse(self.downloads.exists(), output)
+
+    def test_tests_another_fetch_put_in_place_meanwhile_are_kept(self):
+        # The tag's directory appears while this fetch downloads: the rename
+        # into the cache is refused, the run ends green on the copy in place,
+        # and nothing of its own copy is left, nested or beside it.
+        self.pack(self.COMPLETE)
+        for name, text in {**self.COMPLETE, "VERSION": "wine-11.21-54-gracer00\n"}.items():
+            path = self.racer / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        self.run_make("wine-tests")
+        self.assertEqual(self.downloads.read_text().splitlines(), [self.ASSET_URL])
+        self.assertEqual((self.cached / "VERSION").read_text(), "wine-11.21-54-gracer00\n")
+        self.assertEqual(sorted(str(path.relative_to(self.cached)) for path in self.cached.rglob("*")
+                                if path.is_file()), sorted(self.COMPLETE))
+        self.assertEqual([path.name for path in self.tests_cache.iterdir()], [WINE_RELEASE])
 
     def test_the_pinned_tests_are_fetched_once_and_then_reused(self):
         self.pack(self.COMPLETE)
