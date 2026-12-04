@@ -13,6 +13,10 @@ use std::collections::VecDeque;
 use mtld3d_shared::{MetalHandle, mtl_handle::MTLTextureKind};
 
 /// The textures behind one buffer of the implicit swap chain.
+///
+/// `Copy` at 32 bytes: a back-buffer surface copies its buffer's textures out
+/// of the device on every call (`SurfaceInner::device_back_buffer`), so it
+/// holds no borrow of the device across the call.
 #[derive(Clone, Copy)]
 pub struct BackBufferTextures {
     /// The single-sample texture `Present`, `StretchRect` and `LockRect` read.

@@ -1548,10 +1548,9 @@ bitflags::bitflags! {
 /// the pixels it holds: under `COPY` the frame just presented, under `FLIP`
 /// what back buffer 1 held before the `Present` moved it to index 0, which
 /// with one back buffer is the frame presented before that. Only a `Present`
-/// of the implicit swap chain ends the back
-/// buffer's contents: a frame that another swap chain's `Present` ended
-/// starts with the back buffer as that frame left it, whatever the swap
-/// effect.
+/// of the implicit swap chain ends the back buffer's contents: a frame that
+/// another swap chain's `Present` ended starts with the back buffer as that
+/// frame left it, whatever the swap effect.
 #[derive(Clone, Copy)]
 pub enum BackbufferContents {
     /// `D3DSWAPEFFECT_DISCARD`, after the implicit swap chain's `Present`: undefined.
