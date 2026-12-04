@@ -188,6 +188,9 @@ fn draw_frame(h: &Harness) {
 }
 
 /// Check both quads show `left`/`right` at the extent a full-target viewport gives them.
+///
+/// Reads the frame presented last: the fullscreen form's swap chain flips, so
+/// its back buffer after `Present` holds an older frame.
 fn assert_frame(h: &Harness, left: u32, right: u32, what: &str) {
     let (width, height) = h.dims();
     let (quad_left, quad_right, quad_top, quad_bottom) = (
@@ -258,7 +261,7 @@ fn assert_frame(h: &Harness, left: u32, right: u32, what: &str) {
     ];
     for (x, y, expected, place) in probes {
         assert_pixel_eq(
-            h.read_pixel(x, y),
+            h.read_front_pixel(x, y),
             expected,
             &format!("{what}: {place} at ({x}, {y})"),
         );

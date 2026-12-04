@@ -1215,6 +1215,37 @@ impl Harness {
         locked.as_u32(idx + 1)[idx]
     }
 
+    /// Read a pixel of the frame presented last as `0xAARRGGBB`, through `GetFrontBufferData`.
+    ///
+    /// [`Self::read_pixel`] reads the back buffer, which after `Present` on a
+    /// swap chain that flips is the texture presented before the last one.
+    /// This reads the front buffer into a `D3DFMT_A8R8G8B8` system-memory
+    /// surface the size of the back buffer, so it answers the presented frame
+    /// on every swap chain, until the next frame writes the back buffer of one
+    /// that copies.
+    ///
+    /// # Panics
+    /// Panics if any step of the read-back chain fails.
+    #[must_use]
+    pub fn read_front_pixel(&self, x: u32, y: u32) -> u32 {
+        let (hr, desc) = self.render_target(0).desc();
+        expect_ok(hr, "GetRenderTarget desc for read_front_pixel");
+        let sysmem = self.create_offscreen_plain_surface(
+            desc.width,
+            desc.height,
+            mtld3d_types::D3DFMT_A8R8G8B8,
+            mtld3d_types::D3DPOOL_SYSTEMMEM,
+        );
+        expect_ok(
+            self.get_front_buffer_data_hr(&sysmem),
+            "GetFrontBufferData for read_front_pixel",
+        );
+        let locked = sysmem.lock_rect(mtld3d_types::D3DLOCK_READONLY);
+        let pitch_px = locked.pitch().cast_unsigned() / 4;
+        let idx = (y * pitch_px + x) as usize;
+        locked.as_u32(idx + 1)[idx]
+    }
+
     // ── Fixed-function / pipeline state ──
 
     /// `SetFVF`.

@@ -500,6 +500,11 @@ fn the_frame_latency_defaults_to_three_and_stops_at_thirty() {
     );
 }
 
+/// `FLIPEX` and 30 back buffers reset an extended device and are refused on a plain one.
+///
+/// The extended device then draws. Its 30-buffer swap chain flips, so the
+/// frame it presented is read from the front buffer: its back buffer after
+/// `Present` holds an older frame.
 #[test]
 fn flipex_and_thirty_back_buffers_reset_on_an_extended_device_alone() {
     let ex = extended();
@@ -515,7 +520,7 @@ fn flipex_and_thirty_back_buffers_reset_on_an_extended_device_alone() {
     }
     ex.render_once(BLUE, |_| {});
     assert_pixel_eq(
-        ex.read_pixel(320, 240),
+        ex.read_front_pixel(320, 240),
         BLUE,
         "the extended device draws after them",
     );
