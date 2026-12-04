@@ -7,13 +7,46 @@
 //! ramp survives as long as one channel is usable, which is the lenient
 //! behaviour a game may depend on. The lookup-table tests pin the channel order
 //! and the opaque alpha lane the fragment stage never reads but Metal still
-//! samples.
+//! samples. The `LayerRamp` tests pin what each event sends the layer: a mode
+//! change keeps the layer and its table, a new layer carries none.
 
 use mtld3d_types::{D3DGAMMARAMP, GAMMA_RAMP_ENTRIES};
 
 use super::{
-    LUT_LANES, identity_level, identity_ramp, is_identity, is_usable, is_usable_channel, to_lut,
+    Change, LUT_LANES, LayerRamp, identity_level, identity_ramp, is_identity, is_usable,
+    is_usable_channel, to_lut,
 };
+
+/// Every level at half its identity value: usable, and not identity.
+fn halved_ramp() -> D3DGAMMARAMP {
+    let channel = ramped_channel(0, 128);
+    D3DGAMMARAMP {
+        red: channel,
+        green: channel,
+        blue: channel,
+    }
+}
+
+/// Whether `change` applies the table `ramp` lays out.
+fn applies(change: Option<&Change>, ramp: &D3DGAMMARAMP) -> bool {
+    matches!(change, Some(Change::Apply(table)) if **table == to_lut(ramp))
+}
+
+/// Whether `change` removes the layer's table.
+const fn removes(change: Option<&Change>) -> bool {
+    matches!(change, Some(Change::Remove))
+}
+
+/// A layer that carries `ramp` on a fullscreen device, with nothing left queued.
+fn applied_fullscreen(ramp: &D3DGAMMARAMP) -> LayerRamp {
+    let mut layer = LayerRamp::default();
+    layer.ramp_set(ramp, true);
+    assert!(
+        applies(layer.take().as_ref(), ramp),
+        "a fullscreen ramp is queued"
+    );
+    layer
+}
 
 /// A channel that rises by `step` per entry from `first`, saturating.
 fn ramped_channel(first: u16, step: u16) -> [u16; GAMMA_RAMP_ENTRIES] {
@@ -132,4 +165,87 @@ fn the_identity_lookup_table_maps_every_code_to_itself() {
         assert_eq!(lut[lane + 1], level);
         assert_eq!(lut[lane + 2], level);
     }
+}
+
+#[test]
+fn leaving_fullscreen_with_a_ramp_applied_removes_the_table() {
+    let ramp = halved_ramp();
+    let mut layer = applied_fullscreen(&ramp);
+    layer.mode_changed(&ramp, false);
+    assert!(
+        removes(layer.take().as_ref()),
+        "the layer keeps its table across the mode change, so it is removed"
+    );
+    assert!(layer.take().is_none(), "the removal is queued once");
+    // Windowed, nothing the application sets reaches the layer any more.
+    layer.ramp_set(&identity_ramp(), false);
+    layer.ramp_set(&ramp, false);
+    assert!(layer.take().is_none(), "a windowed ramp sends nothing");
+}
+
+#[test]
+fn leaving_fullscreen_before_the_table_was_sent_still_removes_it() {
+    // The ramp's frame has not left the device yet, so the layer may carry the
+    // table already queued or one from before; a removal covers both.
+    let ramp = halved_ramp();
+    let mut layer = LayerRamp::default();
+    layer.ramp_set(&ramp, true);
+    layer.mode_changed(&ramp, false);
+    assert!(removes(layer.take().as_ref()));
+}
+
+#[test]
+fn entering_fullscreen_applies_the_ramp_held_while_windowed() {
+    let ramp = halved_ramp();
+    let mut layer = LayerRamp::default();
+    layer.ramp_set(&ramp, false);
+    assert!(layer.take().is_none(), "a windowed ramp sends nothing");
+    layer.mode_changed(&ramp, true);
+    assert!(applies(layer.take().as_ref(), &ramp));
+}
+
+#[test]
+fn a_mode_change_with_an_identity_ramp_sends_nothing() {
+    let mut layer = LayerRamp::default();
+    layer.mode_changed(&identity_ramp(), true);
+    assert!(layer.take().is_none(), "entering fullscreen");
+    layer.mode_changed(&identity_ramp(), false);
+    assert!(layer.take().is_none(), "leaving fullscreen");
+}
+
+#[test]
+fn a_new_layer_while_windowed_gets_nothing() {
+    let ramp = halved_ramp();
+    let mut layer = LayerRamp::default();
+    layer.ramp_set(&ramp, false);
+    layer.layer_attached(&ramp, false);
+    assert!(layer.take().is_none(), "a windowed device's ramp");
+    // Leaving fullscreen and moving onto another window in one `Reset`: the
+    // removal was owed to the layer the move detached, which takes its table
+    // with it, and the new one never had one.
+    let mut layer = applied_fullscreen(&ramp);
+    layer.mode_changed(&ramp, false);
+    layer.layer_attached(&ramp, false);
+    assert!(
+        layer.take().is_none(),
+        "the removal is dropped with its layer"
+    );
+}
+
+#[test]
+fn a_new_layer_while_fullscreen_gets_the_ramp_in_place_of_a_queued_removal() {
+    let ramp = halved_ramp();
+    let mut layer = applied_fullscreen(&ramp);
+    layer.layer_attached(&ramp, true);
+    assert!(
+        applies(layer.take().as_ref(), &ramp),
+        "the new layer carries no table, so the ramp is sent again"
+    );
+    let mut layer = applied_fullscreen(&ramp);
+    layer.mode_changed(&ramp, false);
+    layer.layer_attached(&ramp, true);
+    assert!(
+        applies(layer.take().as_ref(), &ramp),
+        "a removal queued for the old layer gives way to the table"
+    );
 }

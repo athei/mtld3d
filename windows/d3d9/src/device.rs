@@ -737,19 +737,13 @@ pub struct DeviceInner {
     /// given, whether or not it reached the present pass: D3D9 stores the
     /// ramp on the swap chain and reports it back unchanged.
     gamma_ramp: Box<D3DGAMMARAMP>,
-    /// The present-pass table a queued ramp change carries, if one is queued.
+    /// What the layer carries of `gamma_ramp`, and the change still owed to it.
     ///
-    /// `Some(Some(table))` applies a table, `Some(None)` removes the one the
-    /// layer has, and `None` is the steady state. Consumed by
-    /// `stamp_and_swap` and applied by the encoder thread on the first frame
-    /// sent afterwards, so the ramp lands on the present that follows the
-    /// call, the same timing the queued pacing uses.
-    pending_gamma: Option<mtld3d_core::gamma::Change>,
-    /// Whether the layer currently carries a table.
-    ///
-    /// A ramp that changes nothing sends nothing: an identity ramp set twice,
-    /// or a windowed device's ramp, leaves this alone.
-    gamma_applied: bool,
+    /// The queued change is taken by `stamp_and_swap` and applied by the
+    /// encoder thread on the first frame sent afterwards, so the ramp lands on
+    /// the present that follows the call, the same timing the queued pacing
+    /// uses.
+    layer_ramp: mtld3d_core::gamma::LayerRamp,
     /// The colour render-target binding most recently applied via `SetRenderTarget`.
     ///
     /// `None` means the implicit backbuffer default is in effect. The encoder's
@@ -1884,7 +1878,7 @@ impl DeviceInner {
         // The gamma ramp rides the same frame for the same reason: the
         // encoder applies it before this frame's own present, so the first
         // frame after `SetGammaRamp` is the one that shows it.
-        if let Some(change) = self.pending_gamma.take() {
+        if let Some(change) = self.layer_ramp.take() {
             frame.set_apply_gamma(Some(change));
         }
         // A Ctrl+Shift+P run ends with the frame the closing `Present`
@@ -3905,8 +3899,7 @@ impl Direct3DDevice9 {
             layer_pacing: info.pacing,
             pending_pacing: None,
             gamma_ramp: Box::new(mtld3d_core::gamma::identity_ramp()),
-            pending_gamma: None,
-            gamma_applied: false,
+            layer_ramp: mtld3d_core::gamma::LayerRamp::default(),
             last_color_rt_binding: None,
             last_extra_rt_bindings: [const { None }; RENDER_TARGET_SLOTS - 1],
             cur_autogen_rt_ids: [None; RENDER_TARGET_SLOTS],
@@ -4180,37 +4173,18 @@ impl DeviceInner {
                  but only a fullscreen device applies one"
             );
         }
-        self.queue_gamma();
+        let fullscreen = self.is_fullscreen();
+        self.layer_ramp.ramp_set(&self.gamma_ramp, fullscreen);
     }
 
-    /// Queue the table the layer should carry, when it is not the one it has.
+    /// Queue the ramp for a layer that has just been attached.
     ///
-    /// A non-identity ramp on a fullscreen device is queued every time it is
-    /// set, since two different ramps both want applying; a ramp that stops
-    /// applying is queued once, as a removal.
-    fn queue_gamma(&mut self) {
-        let apply = self.is_fullscreen() && !mtld3d_core::gamma::is_identity(&self.gamma_ramp);
-        if apply {
-            self.pending_gamma = Some(mtld3d_core::gamma::Change::Apply(Box::new(
-                mtld3d_core::gamma::to_lut(&self.gamma_ramp),
-            )));
-            self.gamma_applied = true;
-        } else if self.gamma_applied {
-            self.pending_gamma = Some(mtld3d_core::gamma::Change::Remove);
-            self.gamma_applied = false;
-        }
-    }
-
-    /// Re-queue the ramp for a layer that has just been attached.
-    ///
-    /// A `Reset` that retargets the device window, or one that moves it
-    /// between windowed and fullscreen, leaves the ramp where it was and the
-    /// new layer carrying nothing, so what the device holds is sent again
-    /// rather than assumed to be live.
+    /// A `Reset` that retargets the device window leaves the ramp where it was
+    /// and the new layer carrying nothing, so what the device holds is sent
+    /// again rather than assumed to be live.
     pub fn reapply_gamma(&mut self) {
-        self.gamma_applied = false;
-        self.pending_gamma = None;
-        self.queue_gamma();
+        let fullscreen = self.is_fullscreen();
+        self.layer_ramp.layer_attached(&self.gamma_ramp, fullscreen);
     }
 
     /// The device's presentation window.
@@ -4340,11 +4314,12 @@ impl DeviceInner {
         pp.back_buffer_count = pp.back_buffer_count.max(1);
         let was_fullscreen = self.is_fullscreen();
         self.present_params = pp;
-        // A gamma ramp only applies fullscreen, and a layer the Reset
-        // re-attached carries no table, so the ramp the device holds is sent
-        // again on both edges rather than assumed live.
+        // A gamma ramp only applies fullscreen. A mode change keeps the layer,
+        // and with it the table the layer carries, so entering fullscreen
+        // queues the ramp and leaving it queues the table's removal.
         if was_fullscreen != self.is_fullscreen() {
-            self.reapply_gamma();
+            let fullscreen = self.is_fullscreen();
+            self.layer_ramp.mode_changed(&self.gamma_ramp, fullscreen);
         }
         // Keep the cached implicit swapchain (if it has already been handed
         // out) in lockstep: GetSwapChain(0).GetPresentParameters must reflect

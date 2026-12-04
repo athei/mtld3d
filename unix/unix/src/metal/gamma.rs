@@ -24,7 +24,10 @@ use objc2::runtime::ProtocolObject;
 use objc2_metal::MTLRenderCommandEncoder;
 use rustc_hash::FxHashMap;
 
-use crate::{LOG_TARGET, metal::macdrv::attachment};
+use crate::{
+    LOG_TARGET,
+    metal::{command::PRESENT_LOG_TARGET, macdrv::attachment},
+};
 
 /// `u16` lanes of one table: 256 entries of R, G, B and a one.
 ///
@@ -95,10 +98,12 @@ pub fn set_gamma_ramp(
         // Only once the entries are in place: the present path reads the flag
         // first and binds the table second.
         att.set_gamma_active(true);
+        log::debug!(target: PRESENT_LOG_TARGET, "present: gamma ramp applied to layer {layer:#x}");
     } else {
         // The other order for the same reason.
         att.set_gamma_active(false);
         tables().remove(&layer);
+        log::debug!(target: PRESENT_LOG_TARGET, "present: gamma ramp removed from layer {layer:#x}");
     }
     true
 }
