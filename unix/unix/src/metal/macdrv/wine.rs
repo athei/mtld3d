@@ -25,6 +25,7 @@ use objc2::{
 };
 use objc2_app_kit::{NSView, NSWindow};
 use objc2_core_foundation::CGRect;
+use objc2_quartz_core::CALayer;
 
 use super::{
     Attachment, LayerMode, attachment, finish_attach, refresh_all_on_main, register_layer,
@@ -32,7 +33,10 @@ use super::{
 };
 use crate::{
     LOG_TARGET,
-    metal::layer::{DisplayCaps, LayerAttachRequest},
+    metal::{
+        bounded_cast,
+        layer::{DisplayCaps, LayerAttachRequest},
+    },
 };
 
 #[path = "wine/client_surface.rs"]
@@ -936,10 +940,10 @@ fn prepare_parked_view(view: usize, layer: usize) {
 /// checked in.
 ///
 /// [`clear_covered_window_layers`] may have taken the surface image off the
-/// window's content view while the view covered the window, and Wine sets it
-/// again only on its next flush. Marking the content view for display has
-/// Wine's `updateLayer` put the image back now, so a window between two
-/// devices shows its surface rather than nothing.
+/// window's content view while the view covered that content view, and Wine
+/// sets it again only on its next flush. Marking the content view for
+/// display has Wine's `updateLayer` put the image back now, so a window
+/// between two devices shows its surface rather than nothing.
 fn hide_parked_view(view: usize, _mtm: MainThreadMarker) {
     // SAFETY: the view is the retiring device's, still retained by the
     // handle `macdrv_view_create_metal_view` handed out, since the caller has
@@ -1493,7 +1497,7 @@ pub fn install_screen_params_filter(mtm: objc2::MainThreadMarker) {
     }
 }
 
-/// Clear what the window's layers paint under a metal view that covers it. **Main thread only.**
+/// Clear the window layers under a metal view covering its content view. **Main thread only.**
 ///
 /// Two layers of a winemac window paint beneath the metal view. The frame
 /// view's layer carries the window's background colour, which `AppKit` puts
@@ -1501,20 +1505,25 @@ pub fn install_screen_params_filter(mtm: objc2::MainThreadMarker) {
 /// layer holds Wine's window surface image as its `contents`, set again on
 /// every surface flush. Either one can keep the game's layer in the
 /// compositor instead of going direct to the display, as seen on an M1 Max
-/// (an M5 Max goes direct with both in place). When the metal view is shown
-/// and its visible rectangle covers the frame view to within a sixty-fourth
-/// of a point, far below a device pixel, both are entirely hidden under its
-/// opaque layer, so clearing them changes no pixel on screen. A window the
-/// view does not cover shows them and keeps them, and so does a window whose
-/// metal view is hidden, as Wine hides the client view when another client
-/// surface takes over or, on some Wines, on every surface flush: the surface
-/// image is then all the window shows. Nothing is restored here: Wine sets
-/// the surface image again on its next flush, which a resize makes, and the
-/// background colour on the window's next show, and the next refresh clears
-/// whichever property `AppKit` or Wine has set again while the cover holds.
-/// The park, which hides the view, has the content view draw its surface
-/// image again at once (the Wine host's `hide_parked_view`); the image covers
-/// what the view covered, so the background colour stays cleared.
+/// (an M5 Max goes direct with both in place, in a window covering the
+/// screen or with an untimed present). Both are cleared while the metal
+/// view is shown and both its bounds and its visible rectangle cover the
+/// content view to within a sixty-fourth of a point, far below a device
+/// pixel: the opaque metal layer then hides the surface image entirely, so
+/// clearing it changes no pixel on screen. A titled window loses its
+/// background colour too, though its title bar strip lies outside the view;
+/// whether keeping it would let an untimed present go direct on an M1 Max
+/// was not measured. A view that leaves part of the content view uncovered
+/// clears neither, and so does a hidden metal view, as Wine hides the
+/// client view when another client surface takes over or, on some Wines, on
+/// every surface flush: the surface image is then all the window shows.
+/// Nothing is restored here: Wine sets the surface image again on its next
+/// flush, which a resize makes, and the background colour on the window's
+/// next show, and the next refresh clears whichever property `AppKit` or
+/// Wine has set again while the cover holds. The park, which hides the
+/// view, has the content view draw its surface image again at once (the
+/// Wine host's `hide_parked_view`); the image covers what the view covered,
+/// so the background colour stays cleared.
 pub fn clear_covered_window_layers(view: &NSView, _mtm: MainThreadMarker) {
     // A view between windows has none; the next pass finds the new one.
     let Some(window) = view.window() else {
@@ -1540,40 +1549,202 @@ pub fn clear_covered_window_layers(view: &NSView, _mtm: MainThreadMarker) {
         );
         return;
     };
-    let covered = rect_covers(
-        view.convertRect_toView(view.visibleRect(), None),
-        frame_view.convertRect_toView(frame_view.bounds(), None),
-    );
-    if !covered {
+    let content_layer = content.layer();
+    let frame_layer = frame_view.layer();
+    let rects = CoverRects {
+        view_bounds: view.convertRect_toView(view.bounds(), None),
+        view_visible: view.convertRect_toView(view.visibleRect(), None),
+        content: content.convertRect_toView(content.bounds(), None),
+        frame: frame_view.convertRect_toView(frame_view.bounds(), None),
+    };
+    if log_enabled!(target: LOG_TARGET, log::Level::Debug) {
+        log_window_layers(
+            &window,
+            content_layer.as_deref(),
+            frame_layer.as_deref(),
+            &rects,
+        );
+    }
+    if !view_covers(&rects, rects.content) {
         return;
     }
-    let (Some(content_layer), Some(frame_layer)) = (content.layer(), frame_view.layer()) else {
+    clear_surface_image(content_layer.as_deref());
+    clear_frame_background(frame_layer.as_deref());
+}
+
+/// Take Wine's surface image off a covered content view's layer.
+fn clear_surface_image(content_layer: Option<&CALayer>) {
+    let Some(content_layer) = content_layer else {
         mtld3d_shared::log_once_warn!(
             target: LOG_TARGET,
-            "present: the metal view's window has a content or frame view without a layer; what \
-             the window paints under the game's layer is left as it is",
+            "present: the metal view covers a content view without a layer; the surface image \
+             under the game's layer is left as it is",
         );
         return;
     };
-    if frame_layer.backgroundColor().is_some() {
-        frame_layer.setBackgroundColor(None);
-        mtld3d_shared::log_once_info!(
-            target: LOG_TARGET,
-            "present: the metal view covers its window; cleared the frame view's background \
-             colour beneath it so the game's layer can go direct to the display",
-        );
-    }
     // SAFETY: objc2 typed binding; `contents` is unsafe only because the
     // object it returns is untyped, and it is only tested for presence here.
-    if unsafe { content_layer.contents() }.is_some() {
-        // SAFETY: `nil` is a valid `contents` for any layer and means no image.
-        unsafe { content_layer.setContents(None) };
-        mtld3d_shared::log_once_info!(
-            target: LOG_TARGET,
-            "present: the metal view covers its window; cleared the content view's surface \
-             image beneath it so the game's layer can go direct to the display",
-        );
+    if unsafe { content_layer.contents() }.is_none() {
+        return;
     }
+    // SAFETY: `nil` is a valid `contents` for any layer and means no image.
+    unsafe { content_layer.setContents(None) };
+    mtld3d_shared::log_once_info!(
+        target: LOG_TARGET,
+        "present: the metal view covers the window's content view; cleared the content view's \
+         surface image beneath it so the game's layer can go direct to the display",
+    );
+}
+
+/// Take the window's background colour off the frame view's layer of a covered content view.
+fn clear_frame_background(frame_layer: Option<&CALayer>) {
+    let Some(frame_layer) = frame_layer else {
+        mtld3d_shared::log_once_warn!(
+            target: LOG_TARGET,
+            "present: the metal view covers the content view of a frame view without a layer; \
+             the background colour under the game's layer is left as it is",
+        );
+        return;
+    };
+    if frame_layer.backgroundColor().is_none() {
+        return;
+    }
+    frame_layer.setBackgroundColor(None);
+    mtld3d_shared::log_once_info!(
+        target: LOG_TARGET,
+        "present: the metal view covers the window's content view; cleared the frame view's \
+         background colour beneath it so the game's layer can go direct to the display",
+    );
+}
+
+/// Log once per distinct state what a window paints under its metal view.
+///
+/// Runs before the clears, so it reports whether the view covers the
+/// content view and the frame view and the two properties as the clears
+/// find them, `no-layer` for a view without a layer. It adds the window's
+/// opacity and alpha, either of which can also keep the game's layer in the
+/// compositor, and two kinds of content-layer sublayer: the client overlays
+/// winemac puts above the client views where child windows overlap them,
+/// and the surface image it moves into a sublayer, leaving the content
+/// layer's own `contents` nil, when the image starts inside the view. The
+/// line prints the four window-space rectangles the covers compared, which
+/// the state it is keyed on leaves out.
+fn log_window_layers(
+    window: &NSWindow,
+    content_layer: Option<&CALayer>,
+    frame_layer: Option<&CALayer>,
+    rects: &CoverRects,
+) {
+    let covers_content = view_covers(rects, rects.content);
+    let covers_frame = view_covers(rects, rects.frame);
+    let (image_bits, image) = layer_property(content_layer.map(|layer| {
+        // SAFETY: objc2 typed binding; `contents` is unsafe only because the
+        // object it returns is untyped, and it is only tested for presence here.
+        unsafe { layer.contents() }.is_some()
+    }));
+    let (background_bits, background) =
+        layer_property(frame_layer.map(|layer| layer.backgroundColor().is_some()));
+    let (overlays, offset_images) = content_layer.map_or((0, 0), count_content_sublayers);
+    let opaque = window.isOpaque();
+    let alpha = window.alphaValue();
+    let key = u64::from(covers_content)
+        | (u64::from(covers_frame) << 1)
+        | (image_bits << 2)
+        | (background_bits << 4)
+        | (u64::from(opaque) << 6)
+        | (u64::from(u16::try_from(overlays).unwrap_or(u16::MAX)) << 8)
+        | (u64::from(u8::try_from(offset_images).unwrap_or(u8::MAX)) << 24)
+        | (u64::from(bounded_cast::f64_to_f32(alpha).to_bits()) << 32);
+    mtld3d_shared::log_once_debug_by!(
+        target: LOG_TARGET,
+        key: key,
+        "present: window layers under the metal view: covers_frame={covers_frame} \
+         covers_content={covers_content} content_image={image} frame_background={background} \
+         window_opaque={opaque} window_alpha={alpha} client_overlays={overlays} \
+         offset_images={offset_images} view_bounds={} view_visible={} content={} frame={}",
+        rect_text(rects.view_bounds),
+        rect_text(rects.view_visible),
+        rect_text(rects.content),
+        rect_text(rects.frame),
+    );
+}
+
+/// A rectangle for the diagnostic line, as `x,y wxh`.
+fn rect_text(rect: CGRect) -> String {
+    format!(
+        "{},{} {}x{}",
+        rect.origin.x, rect.origin.y, rect.size.width, rect.size.height
+    )
+}
+
+/// A layer property for the diagnostic line: two key bits and its text, `no-layer` for `None`.
+const fn layer_property(set: Option<bool>) -> (u64, &'static str) {
+    match set {
+        Some(false) => (0, "false"),
+        Some(true) => (1, "true"),
+        None => (2, "no-layer"),
+    }
+}
+
+/// Count a content layer's client-overlay sublayers and its sublayers holding a surface image.
+fn count_content_sublayers(content_layer: &CALayer) -> (usize, usize) {
+    // winemac stacks its client-overlay layers at this depth, above the
+    // client views and below the black bars of a window mask.
+    const CLIENT_OVERLAY_Z: f64 = 0.5;
+    // winemac puts the surface image here, below the client views, when the
+    // image starts inside the view.
+    const OFFSET_IMAGE_Z: f64 = -1.0;
+    // SAFETY: objc2 typed binding; `sublayers` is unsafe because the array
+    // it returns is not guaranteed to retain its elements, so an element
+    // lives only while the layer tree keeps it. The tree is read here on the
+    // main thread, where Wine and `AppKit` change it, and nothing below
+    // changes it, so every element stays in the tree while it is read.
+    let Some(sublayers) = (unsafe { content_layer.sublayers() }) else {
+        return (0, 0);
+    };
+    let (mut overlays, mut offset_images) = (0, 0);
+    for layer in &*sublayers {
+        let depth = layer.zPosition().to_bits();
+        if depth == CLIENT_OVERLAY_Z.to_bits() {
+            overlays += 1;
+            continue;
+        }
+        if depth != OFFSET_IMAGE_Z.to_bits() {
+            continue;
+        }
+        // SAFETY: objc2 typed binding; `contents` is unsafe only because the
+        // object it returns is untyped, and it is only tested for presence here.
+        if unsafe { layer.contents() }.is_some() {
+            offset_images += 1;
+        }
+    }
+    (overlays, offset_images)
+}
+
+/// The rectangles the cover test compares, all in window space.
+struct CoverRects {
+    /// The metal view's bounds, which its layer paints and nothing beyond.
+    view_bounds: CGRect,
+    /// The metal view's visible rectangle.
+    ///
+    /// `AppKit` defines it as the part of the view its superviews do not
+    /// clip and does not promise it stays inside the view's bounds, and in
+    /// an app linked against the macOS 14 SDK or later a view does not clip
+    /// to its bounds by default, so the cover requires both rectangles.
+    view_visible: CGRect,
+    /// The window's content view's bounds.
+    content: CGRect,
+    /// The frame view's bounds, the whole window with its title bar.
+    frame: CGRect,
+}
+
+/// Whether the metal view covers `outer`, a rectangle in window space.
+///
+/// It does when the view's bounds and its visible rectangle both cover
+/// `outer`, so a titled window's content view is covered while its frame
+/// view, with the title bar strip, is not.
+fn view_covers(rects: &CoverRects, outer: CGRect) -> bool {
+    rect_covers(rects.view_bounds, outer) && rect_covers(rects.view_visible, outer)
 }
 
 /// Whether `inner` covers `outer`, both in one coordinate space, to 1/64 point on every edge.

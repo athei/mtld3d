@@ -46,11 +46,21 @@
 //! marked installed, which is what keeps a process whose first `CreateDevice`
 //! beats Wine's application delegate from running unfiltered for its lifetime.
 //!
-//! `rect_covers` decides whether the metal view covers its window's frame
-//! view, which is what lets the window's own layers under it be cleared. The
+//! `rect_covers` decides whether the metal view covers one of its window's
+//! views, which is what lets that view's layer under it be cleared. The
 //! tests pin an exact cover, a cover off by float noise on every edge, and a
 //! view that leaves a title bar's strip, a side of the window, or a single
 //! Retina pixel uncovered.
+//!
+//! `view_covers` applies it to the metal view's bounds and its visible
+//! rectangle together. The tests pin that a view filling a titled window's
+//! content view covers it and not the frame view, that one filling a
+//! borderless window covers both, and that one leaving part of the content
+//! view uncovered does not cover it. A visible rectangle that reaches past
+//! the bounds over a title bar strip covers only what the bounds cover,
+//! bounds short of the content view do not cover it however far the visible
+//! rectangle reaches, and a visible rectangle clipped short of the bounds
+//! covers only what it covers.
 
 use core::{
     cell::{Cell, RefCell},
@@ -61,9 +71,9 @@ use block2::{Block, RcBlock};
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 
 use super::{
-    KEPT_METAL_VIEWS, MacdrvFuncs, MacdrvFunctionsTable, MacdrvWinData, MetalViewPark,
+    CoverRects, KEPT_METAL_VIEWS, MacdrvFuncs, MacdrvFunctionsTable, MacdrvWinData, MetalViewPark,
     ScreenParamsFilterStep, first_null_required_entry, pick_orphan, rect_covers, run_through_wine,
-    screen_params_filter_step,
+    screen_params_filter_step, view_covers,
 };
 
 /// A rectangle at `x`, `y` of `width` by `height` points.
@@ -485,6 +495,92 @@ fn a_view_that_leaves_part_of_the_frame_uncovered_does_not_cover_it() {
     assert!(
         !rect_covers(rect(0.0, 0.0, 1512.0, 981.5), frame),
         "one Retina pixel at the top edge"
+    );
+}
+
+/// The cover rectangles of a view whose visible rectangle is its bounds.
+const fn cover_rects(view: CGRect, content: CGRect, frame: CGRect) -> CoverRects {
+    CoverRects {
+        view_bounds: view,
+        view_visible: view,
+        content,
+        frame,
+    }
+}
+
+#[test]
+fn a_view_that_fills_a_titled_windows_content_view_covers_it_and_not_the_frame_view() {
+    let content = rect(0.0, 0.0, 1512.0, 954.0);
+    let rects = cover_rects(content, content, rect(0.0, 0.0, 1512.0, 982.0));
+    assert!(view_covers(&rects, rects.content));
+    assert!(
+        !view_covers(&rects, rects.frame),
+        "the title bar's strip is outside the view"
+    );
+}
+
+#[test]
+fn a_view_that_fills_a_borderless_window_covers_both_views() {
+    let window = rect(0.0, 0.0, 1512.0, 982.0);
+    let rects = cover_rects(window, window, window);
+    assert!(view_covers(&rects, rects.content));
+    assert!(view_covers(&rects, rects.frame));
+}
+
+#[test]
+fn a_view_that_leaves_part_of_the_content_view_uncovered_does_not_cover_it() {
+    let rects = cover_rects(
+        rect(0.0, 0.0, 1512.0, 900.0),
+        rect(0.0, 0.0, 1512.0, 954.0),
+        rect(0.0, 0.0, 1512.0, 982.0),
+    );
+    assert!(!view_covers(&rects, rects.content));
+}
+
+#[test]
+fn a_visible_rect_reaching_past_the_views_bounds_covers_only_what_the_bounds_cover() {
+    let content = rect(0.0, 0.0, 1600.0, 900.0);
+    let frame = rect(0.0, 0.0, 1600.0, 932.0);
+    let rects = CoverRects {
+        view_bounds: content,
+        view_visible: frame,
+        content,
+        frame,
+    };
+    assert!(view_covers(&rects, rects.content));
+    assert!(
+        !view_covers(&rects, rects.frame),
+        "the layer paints its bounds alone, so the title bar strip stays in view"
+    );
+}
+
+#[test]
+fn bounds_short_of_the_content_view_do_not_cover_it_whatever_the_visible_rect_reaches() {
+    let content = rect(0.0, 0.0, 1600.0, 900.0);
+    let rects = CoverRects {
+        view_bounds: rect(0.0, 0.0, 1600.0, 800.0),
+        view_visible: rect(0.0, 0.0, 1600.0, 932.0),
+        content,
+        frame: rect(0.0, 0.0, 1600.0, 932.0),
+    };
+    assert!(
+        !view_covers(&rects, rects.content),
+        "the layer paints its bounds alone, so the rest of the content view stays in view"
+    );
+}
+
+#[test]
+fn a_visible_rect_short_of_the_views_bounds_covers_only_what_it_covers() {
+    let content = rect(0.0, 0.0, 1600.0, 900.0);
+    let rects = CoverRects {
+        view_bounds: content,
+        view_visible: rect(0.0, 0.0, 1600.0, 800.0),
+        content,
+        frame: rect(0.0, 0.0, 1600.0, 932.0),
+    };
+    assert!(
+        !view_covers(&rects, rects.content),
+        "a clipped view leaves the rest of the content view in view"
     );
 }
 
