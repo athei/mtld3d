@@ -680,6 +680,9 @@ class WineTestsFetchTests(MakeTestCase):
         # When this directory exists, the fake download puts it in place as the
         # cached tests, as another checkout's fetch finishing meanwhile would.
         self.racer = self.root / "racer"
+        # When this file exists, the fake download takes write permission off
+        # the cache directory, so the rename into it fails with nothing in place.
+        self.lock = self.root / "lock"
         tools = self.root / "tools"
         tools.mkdir()
         curl = tools / "curl"
@@ -688,6 +691,7 @@ class WineTestsFetchTests(MakeTestCase):
             "while [ $# -gt 0 ]; do case \"$1\" in -o) out=\"$2\"; shift ;; -*) ;; *) url=\"$1\" ;; esac; shift; done\n"
             f"echo \"$url\" >> '{self.downloads}'\n"
             f"[ -d '{self.racer}' ] && cp -R '{self.racer}' '{self.cached}'\n"
+            f"[ -f '{self.lock}' ] && chmod 555 '{self.tests_cache}'\n"
             f"[ -f '{self.asset}' ] || exit 22\n"
             f"cp '{self.asset}' \"$out\"\n")
         curl.chmod(0o755)
@@ -755,6 +759,34 @@ class WineTestsFetchTests(MakeTestCase):
         self.assertEqual(sorted(str(path.relative_to(self.cached)) for path in self.cached.rglob("*")
                                 if path.is_file()), sorted(self.COMPLETE))
         self.assertEqual([path.name for path in self.tests_cache.iterdir()], [WINE_RELEASE])
+
+    def test_incomplete_tests_another_fetch_put_in_place_are_reported(self):
+        # The tag's directory that appears during the download lacks a test
+        # binary: the rename is refused, and the run names that directory.
+        self.pack(self.COMPLETE)
+        for name, text in self.COMPLETE.items():
+            if name != "i386-windows/d3d9_test.exe":
+                path = self.racer / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+        output = self.run_make("wine-tests", succeeds=False)
+        self.assertIn(f"wine-tests: {self.cached} holds incomplete tests; remove it and run again",
+                      output)
+        self.assertNotIn("could not be moved into place", output)
+        self.assertFalse((self.cached / "i386-windows/d3d9_test.exe").exists(), output)
+        self.assertEqual([path.name for path in self.tests_cache.iterdir()], [WINE_RELEASE], output)
+
+    def test_tests_that_cannot_be_moved_into_place_are_reported(self):
+        # The cache directory turns read-only during the download, so the
+        # rename fails with no tag directory there to blame.
+        self.pack(self.COMPLETE)
+        self.lock.touch()
+        self.addCleanup(self.tests_cache.chmod, 0o755)
+        output = self.run_make("wine-tests", succeeds=False)
+        self.assertIn(f"wine-tests: the tests of {WINE_RELEASE} could not be moved into place at "
+                      f"{self.cached}; nothing was kept", output)
+        self.assertNotIn("holds incomplete tests", output)
+        self.assertFalse(self.cached.exists(), output)
 
     def test_the_pinned_tests_are_fetched_once_and_then_reused(self):
         self.pack(self.COMPLETE)

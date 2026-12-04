@@ -1735,7 +1735,9 @@ endef
 # cache directory under the tag's name, which rename(2) refuses when the tag's
 # directory already exists, so of two checkouts fetching at once the first
 # rename wins, the second copy goes with its fetch directory, and the check
-# that follows judges what is in place.
+# that follows judges what is in place: a tag directory there that lacks the
+# tests is reported for removal, and no tag directory at all means the rename
+# failed for another reason, such as a cache directory it cannot write.
 wine_tests_complete = [ -f $(1)/i386-windows/d3d9_test.exe ] && [ -f $(1)/x86_64-windows/d3d9_test.exe ] && \
 	head -n 1 $(1)/VERSION 2>/dev/null | grep -q '^wine-'
 wine-tests:
@@ -1750,7 +1752,10 @@ wine-tests:
 		$(call wine_tests_complete,"$$fetch/wine/lib/wine/tests") || { echo "wine-tests: the lib/wine/tests of $(WINE_RELEASE_ASSET) lack a VERSION naming a Wine version or a d3d9_test.exe; nothing was kept" >&2 ; exit 2 ; } ; \
 		mv "$$fetch/wine/lib/wine/tests" "$$fetch/$(WINE_RELEASE)" && \
 		{ mv "$$fetch/$(WINE_RELEASE)" '$(WINE_TESTS_CACHE)/' 2>/dev/null || true ; } ; \
-		$(call wine_tests_complete,"$$cache") || { echo "wine-tests: $$cache holds incomplete tests; remove it and run again" >&2 ; exit 2 ; } ; \
+		$(call wine_tests_complete,"$$cache") || { if [ -d "$$cache" ]; then \
+			echo "wine-tests: $$cache holds incomplete tests; remove it and run again" >&2 ; else \
+			echo "wine-tests: the tests of $(WINE_RELEASE) could not be moved into place at $$cache; nothing was kept" >&2 ; fi ; \
+			exit 2 ; } ; \
 	fi
 	$(if $(filter 1,$(ISOLATED)),clone='$(WINE_TESTS_PINNED)' ; \
 		$(call wine_tests_complete,"$$clone") || { rm -rf "$$clone" "$$clone.new" && \
