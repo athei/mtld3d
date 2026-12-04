@@ -544,8 +544,9 @@ fn released_filled_level(h: &Harness, (width, height): (u32, u32), pool: u32) ->
 /// its create another test in flight can take the parked box away: its
 /// device teardown drains the whole staging lane, its create of the same
 /// page count pops the box, its release of that page count parks a box the
-/// create pops first, or its parked staging fills the lane so the release
-/// parks nothing. Each attempt starts again from a release.
+/// create pops first, or its parked boxes fill the pool's cap or its staging
+/// share so the release parks nothing. Each attempt starts again from a
+/// release.
 const REUSE_ATTEMPTS: usize = 8;
 
 /// Run `release` then `probe` until the probe's staging is one `release` parked, answer its result.
