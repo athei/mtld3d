@@ -85,6 +85,7 @@ unix/unix/src/metal/upscale.rs ScalerKey Clone,Copy,PartialEq,Eq,Hash
 unix/unix/src/metal/upscale.rs ScratchKey Clone,Copy,PartialEq,Eq,Hash
 windows/core/src/async_compile.rs ClearPlanes Clone,Copy,Debug,Default,PartialEq,Eq
 windows/core/src/async_compile.rs JobTicket Clone,Copy,PartialEq,Eq,Hash,Debug
+windows/core/src/back_buffer_ring.rs BackBufferTextures Clone,Copy
 windows/core/src/buffer_backing.rs BackingClass Debug,Clone,Copy,PartialEq,Eq
 windows/core/src/buffer_backing.rs BackingState Debug,Clone,Copy,PartialEq,Eq
 windows/core/src/buffer_rename.rs BufferMapMode Debug,Clone,Copy,PartialEq,Eq

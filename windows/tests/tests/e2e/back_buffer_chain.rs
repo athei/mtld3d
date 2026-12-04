@@ -4,8 +4,7 @@
 //! buffer. Every index is a surface of its own, and `Present` moves each
 //! index's image down one index: index 0 becomes the front buffer, the front
 //! buffer becomes the last index. A render target bound to an index draws into
-//! that index's current image. `visual.c/test_flip` in Wine's d3d9 tests walks
-//! the same sequences.
+//! that index's current image.
 
 use mtld3d_tests::{Factory, Harness, HarnessConfig, Surface, assert_pixel_eq};
 use mtld3d_types::{

@@ -3308,7 +3308,7 @@ impl DeviceInner {
         self.snapshot_dirty = SnapshotDirty::all();
     }
 
-    /// Every texture handle of the implicit swap chain's buffers that is not NULL, for a destroy list.
+    /// Every non-NULL texture handle of the implicit swap chain, for a destroy list.
     ///
     /// The sRGB twin views come first: each holds a retain on a texture
     /// listed after it.

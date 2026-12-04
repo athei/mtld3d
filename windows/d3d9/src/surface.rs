@@ -2059,7 +2059,7 @@ pub struct HeldSurface {
 }
 
 impl HeldSurface {
-    /// The implicit swap chain's back-buffer index of the held surface, `None` for the depth stencil.
+    /// The held surface's back-buffer index, `None` for the depth stencil.
     pub fn back_buffer_index(&self) -> Option<usize> {
         match self.kind {
             ImplicitKind::Backbuffer(index) => Some(usize::from(index)),

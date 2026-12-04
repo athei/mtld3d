@@ -98,7 +98,7 @@ pub const fn present_flags_are_valid(pp: &D3DPRESENT_PARAMETERS) -> bool {
         || pp.multi_sample_type == D3DMULTISAMPLE_NONE
 }
 
-/// Whether the implicit swap chain rotates its back buffers through a front buffer at every `Present`.
+/// Whether the implicit swap chain rotates its buffers at every `Present`.
 ///
 /// A swap chain that flips presents back buffer 0, which becomes the front
 /// buffer; every other back buffer moves down one index and the previous

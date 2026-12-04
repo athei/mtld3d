@@ -19,8 +19,9 @@ pub struct BackBufferTextures {
     pub color: MetalHandle<MTLTextureKind>,
     /// sRGB twin view of `color`, attached under `D3DRS_SRGBWRITEENABLE`.
     pub srgb: MetalHandle<MTLTextureKind>,
-    /// Multisampled companion that a pass on this buffer draws into and resolves
-    /// into `color`; NULL when the chain is single-sampled.
+    /// Multisampled companion, NULL when the chain is single-sampled.
+    ///
+    /// A pass on this buffer draws into it and resolves into `color`.
     pub msaa: MetalHandle<MTLTextureKind>,
     /// sRGB twin view of `msaa`, NULL whenever that is.
     pub msaa_srgb: MetalHandle<MTLTextureKind>,
@@ -65,7 +66,9 @@ pub struct BackBufferRing<T> {
 }
 
 impl<T> BackBufferRing<T> {
-    /// A ring of `buffers`, back buffer 0 first; the last is the front buffer when there are two or more.
+    /// A ring of `buffers`, back buffer 0 first.
+    ///
+    /// The last is the front buffer when there are two or more.
     #[must_use]
     pub const fn new(buffers: VecDeque<T>) -> Self {
         Self { buffers }

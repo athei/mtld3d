@@ -502,7 +502,9 @@ fn retained_since(
         .map_or(frame - 1, |turns| turns.last.min(frame - 1))
 }
 
-/// [`ClearHistory::previous_turn`] at `frame`, whose back buffer and its previous turn are `this_turn`.
+/// [`ClearHistory::previous_turn`] at `frame`.
+///
+/// `this_turn` is the frame's back buffer and that back buffer's previous turn.
 fn previous_turn(
     this_turn: (MetalHandle<MTLTextureKind>, u64),
     frame: u64,
