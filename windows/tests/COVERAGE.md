@@ -54,7 +54,7 @@ runs its workload in a child process of its own. Every other file of the
 `mtld3d_tests::os`; the five binaries of their own are Win32 programs that
 only the Win32 build compiles.
 
-Three things follow from sharing a process. A test that needs a non-default
+Four things follow from sharing a process. A test that needs a non-default
 option asks for it on its own harness (`Harness::with_config`,
 `Harness::factory_only_with_config`, or `HarnessConfig::config_entries`):
 configuration resolves at each `Direct3DCreate9` and belongs to the
@@ -124,6 +124,18 @@ at a time. A worker thread a test spawns is named after the test through
 test as well. A test that returns before it builds an interface names nothing,
 which is the right coverage: it never reached the code that could end the
 process.
+
+And the page-box pool is one per process. A device's teardown frees every
+texture staging box parked in it, whichever device parked it, and a create
+or release of the same page count on another test's thread can take the box
+a test just parked or park one above it. So a test whose precondition is
+that its create took a released texture's staging back repeats the release
+and the create until one does, and fails when none does in its bound
+(`on_released_staging` in `textures.rs`, the rounds of
+`unwritten_levels.rs`). In a process that runs one test at a time, as the
+CI legs do with `JOBS=1`, nothing else reaches the pool between the two, so
+`on_released_staging` makes one attempt there and fails when it misses
+(`tests_run_one_at_a_time` in [`in_flight.rs`](src/in_flight.rs)).
 
 ## Covered behaviour by file
 

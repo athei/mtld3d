@@ -4,7 +4,7 @@
 
 use mtld3d_tests::{
     Harness, HarnessConfig, LockedRect, Rgba8, Texture, TexturedVertex, VolumeTexture,
-    VolumeVertex, assert_pixel_approx, assert_pixel_eq,
+    VolumeVertex, assert_pixel_approx, assert_pixel_eq, tests_run_one_at_a_time,
 };
 use mtld3d_types::{
     D3DBLEND_INVSRCALPHA, D3DBLEND_SRCALPHA, D3DBLEND_ZERO, D3DBOX, D3DERR_INVALIDCALL,
@@ -538,11 +538,46 @@ fn released_filled_level(h: &Harness, (width, height): (u32, u32), pool: u32) ->
     fill_whole_level(&mut locked, width as usize, height as usize)
 }
 
-/// Fail unless a create took the released level's staging back, the case the test is about.
-fn assert_took_released_staging(bits: usize, released: usize) {
-    assert_eq!(
-        bits, released,
-        "precondition: the create took the released level's staging back from the page-box pool"
+/// Release-then-probe attempts a test makes beside other tests before its reuse precondition fails.
+///
+/// The page-box pool is one per process, and between a test's release and
+/// its create another test in flight can take the parked box away: its
+/// device teardown drains the whole staging lane, its create of the same
+/// page count pops the box, its release of that page count parks a box the
+/// create pops first, or its parked staging fills the lane so the release
+/// parks nothing. Each attempt starts again from a release.
+const REUSE_ATTEMPTS: usize = 8;
+
+/// Run `release` then `probe` until the probe's staging is one `release` parked, answer its result.
+///
+/// `release` fills and releases textures and answers their staging
+/// addresses. `probe` creates the texture under test, takes its first
+/// lock, and answers the lock's address with what the test asserts on, so
+/// the assertions see the first lock of a texture whose staging held
+/// released bytes, the case these tests are about. A process that runs
+/// one test at a time gets one attempt, since nothing else there reaches
+/// the pool between the two; with tests beside it, up to
+/// [`REUSE_ATTEMPTS`].
+#[track_caller]
+fn on_released_staging<T>(
+    mut release: impl FnMut() -> Vec<usize>,
+    mut probe: impl FnMut() -> (usize, T),
+) -> T {
+    let attempts = if tests_run_one_at_a_time() {
+        1
+    } else {
+        REUSE_ATTEMPTS
+    };
+    for _ in 0..attempts {
+        let released = release();
+        let (bits, result) = probe();
+        if released.contains(&bits) {
+            return result;
+        }
+    }
+    panic!(
+        "precondition: in {attempts} attempts no create took a released texture's staging back \
+         from the page-box pool"
     );
 }
 
@@ -591,14 +626,18 @@ fn a_partly_written_level_samples_black_where_the_lock_wrote_nothing() {
     const GREEN: u32 = 0xFF00_FF00;
     let width = SIZE.0 as usize;
     let h = Harness::new();
-    let released = released_filled_level(&h, SIZE, D3DPOOL_MANAGED);
-    let tex = h.create_texture(SIZE.0, SIZE.1, 1, 0, D3DFMT_X8R8G8B8, D3DPOOL_MANAGED);
-    let bits = {
-        let mut locked = tex.lock_rect(0, 0);
-        locked.write_u32_rect(width, WRITTEN_ROWS, &vec![GREEN; width * WRITTEN_ROWS]);
-        locked.bits_ptr().addr()
-    };
-    assert_took_released_staging(bits, released);
+    let tex = on_released_staging(
+        || vec![released_filled_level(&h, SIZE, D3DPOOL_MANAGED)],
+        || {
+            let tex = h.create_texture(SIZE.0, SIZE.1, 1, 0, D3DFMT_X8R8G8B8, D3DPOOL_MANAGED);
+            let bits = {
+                let mut locked = tex.lock_rect(0, 0);
+                locked.write_u32_rect(width, WRITTEN_ROWS, &vec![GREEN; width * WRITTEN_ROWS]);
+                locked.bits_ptr().addr()
+            };
+            (bits, tex)
+        },
+    );
     // The quad spans the unit square over a 640x480 target, so texel row r
     // covers y 3.75 * r to 3.75 * (r + 1): the written rows end at y 120.
     let [written, unwritten, last_row] =
@@ -618,13 +657,17 @@ fn a_partly_written_level_samples_black_where_the_lock_wrote_nothing() {
 fn a_read_only_first_lock_of_a_new_managed_level_reads_zero() {
     const SIZE: (u32, u32) = (128, 128);
     let h = Harness::new();
-    let released = released_filled_level(&h, SIZE, D3DPOOL_MANAGED);
-    let tex = h.create_texture(SIZE.0, SIZE.1, 1, 0, D3DFMT_X8R8G8B8, D3DPOOL_MANAGED);
-    let locked = tex.lock_rect(0, D3DLOCK_READONLY);
-    assert_took_released_staging(locked.bits_ptr().addr(), released);
+    let nonzero = on_released_staging(
+        || vec![released_filled_level(&h, SIZE, D3DPOOL_MANAGED)],
+        || {
+            let tex = h.create_texture(SIZE.0, SIZE.1, 1, 0, D3DFMT_X8R8G8B8, D3DPOOL_MANAGED);
+            let locked = tex.lock_rect(0, D3DLOCK_READONLY);
+            let nonzero = nonzero_texels(&locked, SIZE.0 as usize, SIZE.1 as usize);
+            (locked.bits_ptr().addr(), nonzero)
+        },
+    );
     assert_eq!(
-        nonzero_texels(&locked, SIZE.0 as usize, SIZE.1 as usize),
-        0,
+        nonzero, 0,
         "a new managed level reads zero through its first lock"
     );
 }
@@ -640,15 +683,19 @@ fn add_dirty_rect_after_a_partial_lock_uploads_zero_outside_the_lock() {
     const GREEN: u32 = 0xFF00_FF00;
     let (half_w, half_h) = (SIZE.0 as usize / 2, SIZE.1 as usize / 2);
     let h = Harness::new();
-    let released = released_filled_level(&h, SIZE, D3DPOOL_MANAGED);
-    let tex = h.create_texture(SIZE.0, SIZE.1, 1, 0, D3DFMT_X8R8G8B8, D3DPOOL_MANAGED);
-    let bits = {
-        let quadrant = [0, 0, (SIZE.0 / 2).cast_signed(), (SIZE.1 / 2).cast_signed()];
-        let mut locked = tex.lock_rect_partial(0, &quadrant, 0);
-        locked.write_u32_rect(half_w, half_h, &vec![GREEN; half_w * half_h]);
-        locked.bits_ptr().addr()
-    };
-    assert_took_released_staging(bits, released);
+    let tex = on_released_staging(
+        || vec![released_filled_level(&h, SIZE, D3DPOOL_MANAGED)],
+        || {
+            let tex = h.create_texture(SIZE.0, SIZE.1, 1, 0, D3DFMT_X8R8G8B8, D3DPOOL_MANAGED);
+            let bits = {
+                let quadrant = [0, 0, (SIZE.0 / 2).cast_signed(), (SIZE.1 / 2).cast_signed()];
+                let mut locked = tex.lock_rect_partial(0, &quadrant, 0);
+                locked.write_u32_rect(half_w, half_h, &vec![GREEN; half_w * half_h]);
+                locked.bits_ptr().addr()
+            };
+            (bits, tex)
+        },
+    );
     assert_eq!(tex.add_dirty_rect(), 0, "AddDirtyRect");
     let [inside, outside] = sample_points(&h, &tex, [(160, 120), (480, 360)]);
     assert_pixel_eq(inside, GREEN, "the quadrant the lock wrote");
@@ -667,15 +714,19 @@ fn update_texture_from_a_partly_written_system_memory_source_copies_zero() {
     const GREEN: u32 = 0xFF00_FF00;
     let (half_w, half_h) = (SIZE.0 as usize / 2, SIZE.1 as usize / 2);
     let h = Harness::new();
-    let released = released_filled_level(&h, SIZE, D3DPOOL_SYSTEMMEM);
-    let src = h.create_texture(SIZE.0, SIZE.1, 1, 0, D3DFMT_X8R8G8B8, D3DPOOL_SYSTEMMEM);
-    let bits = {
-        let quadrant = [0, 0, (SIZE.0 / 2).cast_signed(), (SIZE.1 / 2).cast_signed()];
-        let mut locked = src.lock_rect_partial(0, &quadrant, 0);
-        locked.write_u32_rect(half_w, half_h, &vec![GREEN; half_w * half_h]);
-        locked.bits_ptr().addr()
-    };
-    assert_took_released_staging(bits, released);
+    let src = on_released_staging(
+        || vec![released_filled_level(&h, SIZE, D3DPOOL_SYSTEMMEM)],
+        || {
+            let src = h.create_texture(SIZE.0, SIZE.1, 1, 0, D3DFMT_X8R8G8B8, D3DPOOL_SYSTEMMEM);
+            let bits = {
+                let quadrant = [0, 0, (SIZE.0 / 2).cast_signed(), (SIZE.1 / 2).cast_signed()];
+                let mut locked = src.lock_rect_partial(0, &quadrant, 0);
+                locked.write_u32_rect(half_w, half_h, &vec![GREEN; half_w * half_h]);
+                locked.bits_ptr().addr()
+            };
+            (bits, src)
+        },
+    );
     let dst = h.create_texture(SIZE.0, SIZE.1, 1, 0, D3DFMT_X8R8G8B8, D3DPOOL_DEFAULT);
     assert_eq!(h.update_texture_hr(&src, &dst), 0, "UpdateTexture");
     let [inside, outside] = sample_points(&h, &dst, [(160, 120), (480, 360)]);
@@ -713,24 +764,25 @@ fn a_first_lock_of_a_new_managed_cube_face_reads_zero() {
     const EDGE: u32 = 176;
     let edge = EDGE as usize;
     let h = Harness::new();
-    let released: Vec<usize> = {
-        let cube = h.create_cube_texture_owned(EDGE, 1, 0, D3DFMT_X8R8G8B8, D3DPOOL_MANAGED);
-        (0..6)
-            .map(|face| {
-                let mut locked = cube.lock_rect(face, 0, 0);
-                fill_whole_level(&mut locked, edge, edge)
-            })
-            .collect()
-    };
-    let cube = h.create_cube_texture_owned(EDGE, 1, 0, D3DFMT_X8R8G8B8, D3DPOOL_MANAGED);
-    let locked = cube.lock_rect(0, 0, D3DLOCK_READONLY);
-    assert!(
-        released.contains(&locked.bits_ptr().addr()),
-        "precondition: the create took a released face's staging back from the page-box pool"
+    let nonzero = on_released_staging(
+        || {
+            let cube = h.create_cube_texture_owned(EDGE, 1, 0, D3DFMT_X8R8G8B8, D3DPOOL_MANAGED);
+            (0..6)
+                .map(|face| {
+                    let mut locked = cube.lock_rect(face, 0, 0);
+                    fill_whole_level(&mut locked, edge, edge)
+                })
+                .collect()
+        },
+        || {
+            let cube = h.create_cube_texture_owned(EDGE, 1, 0, D3DFMT_X8R8G8B8, D3DPOOL_MANAGED);
+            let locked = cube.lock_rect(0, 0, D3DLOCK_READONLY);
+            let nonzero = nonzero_texels(&locked, edge, edge);
+            (locked.bits_ptr().addr(), nonzero)
+        },
     );
     assert_eq!(
-        nonzero_texels(&locked, edge, edge),
-        0,
+        nonzero, 0,
         "a new managed cube face reads zero through its first lock"
     );
 }
@@ -741,21 +793,25 @@ fn a_first_lock_box_of_a_new_managed_volume_reads_zero() {
     const EXTENT: [u32; 3] = [64, 64, 9];
     let texels = EXTENT.iter().map(|&e| e as usize).product::<usize>();
     let h = Harness::new();
-    let released = {
+    let create = || {
         let (hr, volume) =
             h.try_create_volume_texture(EXTENT, 1, 0, D3DFMT_X8R8G8B8, D3DPOOL_MANAGED);
         assert_eq!(hr, 0, "CreateVolumeTexture");
-        let volume = volume.expect("a volume texture");
-        volume.write_u32(0, &vec![RELEASED_FILL; texels]);
-        volume.read_u32_with_bits(0).0
+        volume.expect("a volume texture")
     };
-    let (hr, volume) = h.try_create_volume_texture(EXTENT, 1, 0, D3DFMT_X8R8G8B8, D3DPOOL_MANAGED);
-    assert_eq!(hr, 0, "CreateVolumeTexture");
-    let (bits, read) = volume.expect("a volume texture").read_u32_with_bits(0);
-    assert_took_released_staging(bits, released);
+    let nonzero = on_released_staging(
+        || {
+            let volume = create();
+            volume.write_u32(0, &vec![RELEASED_FILL; texels]);
+            vec![volume.read_u32_with_bits(0).0]
+        },
+        || {
+            let (bits, read) = create().read_u32_with_bits(0);
+            (bits, read.iter().filter(|&&texel| texel != 0).count())
+        },
+    );
     assert_eq!(
-        read.iter().filter(|&&texel| texel != 0).count(),
-        0,
+        nonzero, 0,
         "a new managed volume reads zero through its first LockBox"
     );
 }
@@ -853,24 +909,28 @@ fn get_render_target_data_into_a_new_system_memory_level_leaves_its_padding_zero
     const SIZE: (u32, u32) = (33, 3100);
     let (width, height) = (SIZE.0 as usize, SIZE.1 as usize);
     let h = Harness::new();
-    let released = {
-        let tex = h.create_texture(SIZE.0, SIZE.1, 1, 0, D3DFMT_R5G6B5, D3DPOOL_SYSTEMMEM);
-        let mut locked = tex.lock_rect(0, 0);
-        let pitch = usize::try_from(locked.pitch()).expect("positive pitch");
-        locked.write::<u8>(&vec![0xAB; pitch * height]);
-        locked.bits_ptr().addr()
-    };
-    let dst = h.create_texture(SIZE.0, SIZE.1, 1, 0, D3DFMT_R5G6B5, D3DPOOL_SYSTEMMEM);
-    let rt = h.create_render_target(SIZE.0, SIZE.1, D3DFMT_R5G6B5);
-    assert_eq!(h.color_fill_hr(&rt, 0xFFFF_0000), 0, "ColorFill");
-    assert_eq!(
-        h.get_render_target_data_hr(&rt, &dst.surface_level(0)),
-        0,
-        "GetRenderTargetData"
+    let (pitch, bytes) = on_released_staging(
+        || {
+            let tex = h.create_texture(SIZE.0, SIZE.1, 1, 0, D3DFMT_R5G6B5, D3DPOOL_SYSTEMMEM);
+            let mut locked = tex.lock_rect(0, 0);
+            let pitch = usize::try_from(locked.pitch()).expect("positive pitch");
+            locked.write::<u8>(&vec![0xAB; pitch * height]);
+            vec![locked.bits_ptr().addr()]
+        },
+        || {
+            let dst = h.create_texture(SIZE.0, SIZE.1, 1, 0, D3DFMT_R5G6B5, D3DPOOL_SYSTEMMEM);
+            let rt = h.create_render_target(SIZE.0, SIZE.1, D3DFMT_R5G6B5);
+            assert_eq!(h.color_fill_hr(&rt, 0xFFFF_0000), 0, "ColorFill");
+            assert_eq!(
+                h.get_render_target_data_hr(&rt, &dst.surface_level(0)),
+                0,
+                "GetRenderTargetData"
+            );
+            let locked = dst.lock_rect(0, D3DLOCK_READONLY);
+            (locked.bits_ptr().addr(), read_back_rows(&locked, height))
+        },
     );
-    let locked = dst.lock_rect(0, D3DLOCK_READONLY);
-    assert_took_released_staging(locked.bits_ptr().addr(), released);
-    check_read_back_padding(&locked, width, height);
+    check_read_back_padding(pitch, &bytes, width, height);
 }
 
 /// `GetRenderTargetData` into a new system-memory offscreen surface leaves its row padding zero.
@@ -906,14 +966,19 @@ fn get_render_target_data_into_a_new_system_memory_surface_leaves_its_padding_ze
         released,
         "precondition: the allocator handed the released surface's memory back"
     );
-    check_read_back_padding(&locked, width, height);
+    let (pitch, bytes) = read_back_rows(&locked, height);
+    check_read_back_padding(pitch, &bytes, width, height);
+}
+
+/// The pitch of a whole-level lock of `height` rows, and a copy of its rows.
+fn read_back_rows(locked: &LockedRect<'_>, height: usize) -> (usize, Vec<u8>) {
+    let pitch = usize::try_from(locked.pitch()).expect("positive pitch");
+    (pitch, locked.as_u8(pitch * height).to_vec())
 }
 
 /// Check a 33-texel-wide R5G6B5 read back of red: 68-byte rows, red pixels, zero padding.
-fn check_read_back_padding(locked: &LockedRect<'_>, width: usize, height: usize) {
-    let pitch = usize::try_from(locked.pitch()).expect("positive pitch");
+fn check_read_back_padding(pitch: usize, bytes: &[u8], width: usize, height: usize) {
     assert_eq!(pitch, 68, "33 two-byte texels are 66 bytes, reported as 68");
-    let bytes = locked.as_u8(pitch * height);
     let padding = (0..height)
         .flat_map(|row| &bytes[row * pitch + width * 2..(row + 1) * pitch])
         .filter(|&&byte| byte != 0)

@@ -29,6 +29,10 @@
 //! worker was given, so a worker of a worker is named after the test too.
 //! Each worker then announces once, the same name as its test, and the
 //! runner reads a name it has seen before as the one test.
+//!
+//! [`tests_run_one_at_a_time`] tells a test whether any other test can be in
+//! flight beside it, for a test whose precondition another test can take
+//! away, such as a parked box of the process-wide page-box pool.
 
 use std::{
     cell::Cell,
@@ -97,6 +101,29 @@ where
         .map_or_else(Builder::new, |name| Builder::new().name(name.to_owned()))
         .spawn_scoped(scope, f)
         .expect("a test's worker thread can be spawned")
+}
+
+/// Whether this process runs its tests one at a time, as `--test-threads=1` asks libtest.
+///
+/// The e2e runner starts every test process with `--test-threads=<JOBS>`,
+/// and its one-thread recovery rounds with `1`. On one thread libtest
+/// starts a test only once the test before it has returned and its thread
+/// has been joined, so whatever that test did, the teardown of its devices
+/// included, is over; a test's workers are scoped ([`spawn_scoped`]) and
+/// end with it. A process started without the flag answers false, the
+/// answer that asks the least of a test.
+#[must_use]
+pub fn tests_run_one_at_a_time() -> bool {
+    let mut args = std::env::args();
+    while let Some(arg) = args.next() {
+        let count = match arg.strip_prefix("--test-threads") {
+            Some("") => args.next(),
+            Some(value) => value.strip_prefix('=').map(str::to_owned),
+            None => continue,
+        };
+        return count.as_deref() == Some("1");
+    }
+    false
 }
 
 /// The test this thread runs: its name, unless it is the main thread or has none.
