@@ -30,7 +30,7 @@ use std::sync::{
     atomic::{AtomicU64, AtomicUsize, Ordering},
 };
 
-use crate::page_box::{PAGE_SIZE, PageBox};
+use crate::page_box::{PAGE_SIZE, PageBox, PageSource};
 
 #[cfg(perf_tracking)]
 mod diagnostics;
@@ -180,14 +180,14 @@ impl StagingTake<'_> {
                 diagnostics::Acquire::Disabled,
                 logical_len,
             );
-            return PageBox::try_new_uninit(logical_len);
+            return PageBox::try_new_uninit_in(self.pool.source, logical_len);
         };
         if let Some(pb) = inner.pop(LaneKind::Staging, logical_len, &self.pool.pooled_bytes) {
             self.hits = self.hits.saturating_add(1);
             return Some(pb);
         }
         self.misses = self.misses.saturating_add(1);
-        PageBox::try_new_uninit(logical_len)
+        PageBox::try_new_uninit_in(self.pool.source, logical_len)
     }
 
     /// Release the pool and report `(hits, misses)` for the device's counters.
@@ -230,18 +230,30 @@ pub struct PageBoxPool {
     /// parked, so parked bytes can exceed a lowered cap until they are
     /// acquired.
     cap_bytes: AtomicUsize,
+    /// Where a staging take that misses allocates its box.
+    source: PageSource,
 }
 
 impl PageBoxPool {
-    /// Pool with `cap_bytes` of parking budget (`0` = disabled).
+    /// Pool with `cap_bytes` of parking budget (`0` = disabled) over the global allocator.
     #[must_use]
     pub fn new(cap_bytes: usize) -> Self {
+        Self::with_source(cap_bytes, PageSource::Global)
+    }
+
+    /// [`Self::new`] whose staging takes allocate from `source`.
+    ///
+    /// The pool parks the boxes its owner hands it, so an owner that
+    /// allocates from one source keeps one source in its pool.
+    #[must_use]
+    pub fn with_source(cap_bytes: usize, source: PageSource) -> Self {
         Self {
             inner: Mutex::new(PoolInner {
                 lanes: [Lane::new(), Lane::new()],
             }),
             pooled_bytes: AtomicU64::new(0),
             cap_bytes: AtomicUsize::new(cap_bytes),
+            source,
         }
     }
 

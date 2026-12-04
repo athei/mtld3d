@@ -167,8 +167,10 @@ impl VertexBufferInner {
         if !self.backing.is_released() {
             return;
         }
-        self.backing
-            .restore(PageBox::new_zeroed(self.length as usize));
+        self.backing.restore(PageBox::new_zeroed_in(
+            crate::platform::lock_pages(),
+            self.length as usize,
+        ));
         mtld3d_shared::log_once_trace_by!(
             target: crate::LOG_TARGET,
             key: self.buffer_id.raw(),
@@ -325,7 +327,7 @@ impl Direct3DVertexBuffer9 {
         // a defined value rather than heap residue. One `bzero` per create,
         // and renames keep using the recycle pool.
         let backing = BufferBacking::new(
-            PageBox::try_new_zeroed(info.length as usize)?,
+            PageBox::try_new_zeroed_in(crate::platform::lock_pages(), info.length as usize)?,
             info.length,
             classify_backing(info.usage, info.pool),
         );

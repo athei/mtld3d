@@ -28,7 +28,12 @@ use mtld3d_core::{config::DEFAULT_PAGEBOX_POOL_CAP_BYTES, page_box_pool::PageBox
 /// A cap of 0 disables the pool: `acquire` never hits and `recycle`
 /// hands every box back for a plain drop, restoring the
 /// everything-through-the-allocator behaviour (the measured baseline
-/// arm of the warm-page A/B).
+/// arm of the warm-page A/B). Its staging comes from Lock memory, the
+/// source every `d3d9` box comes from. The first use is in a
+/// `Direct3DCreate9`, after it made that source final.
 pub static PAGEBOX_POOL: LazyLock<PageBoxPool> = LazyLock::new(|| {
-    PageBoxPool::new(usize::try_from(DEFAULT_PAGEBOX_POOL_CAP_BYTES).unwrap_or(usize::MAX))
+    PageBoxPool::with_source(
+        usize::try_from(DEFAULT_PAGEBOX_POOL_CAP_BYTES).unwrap_or(usize::MAX),
+        crate::platform::lock_pages(),
+    )
 });

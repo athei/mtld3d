@@ -66,6 +66,7 @@ dependencies = [
  "bitflags 2.13.2",
  "log",
  "mtld3d-core",
+ "mtld3d-lock-memory",
  "mtld3d-shared",
  "mtld3d-types",
  "mtld3d-unix",
@@ -262,6 +263,13 @@ dependencies = [
  "strum",
  "xxhash-rust",
  "zstd",
+]
+
+[[package]]
+name = "mtld3d-lock-memory"
+version = "0.15.5"
+dependencies = [
+ "cc",
 ]
 
 [[package]]

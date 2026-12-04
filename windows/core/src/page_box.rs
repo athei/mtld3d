@@ -13,7 +13,7 @@
 #[cfg(perf_tracking)]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{
-    alloc::{self, Layout},
+    alloc::{self, GlobalAlloc, Layout},
     ptr::NonNull,
     sync::{Arc, atomic::AtomicU32},
 };
@@ -238,7 +238,7 @@ pub const fn bypasses_local_cache(padded: usize) -> bool {
     snmalloc_chunk_size(padded) >= SNMALLOC_LOCAL_CACHE_BYTES
 }
 
-/// RAII wrapper around a `std::alloc::alloc`-ed page-aligned byte region.
+/// RAII wrapper around a page-aligned byte region from a [`PageSource`].
 ///
 /// Sized to the next page multiple of `logical_len`; both the raw pointer
 /// and the reported length are safe to hand to Metal via
@@ -270,9 +270,45 @@ pub struct PageBox {
     readers: AtomicU32,
 }
 
+/// Where a [`PageBox`]'s pages come from.
+///
+/// `d3d9` names its platform's source for every box it allocates; everything
+/// else takes the global allocator through the constructors without `_in`.
+/// A native host can give the library address space of its own for the
+/// memory `Lock` returns, which `d3d9` then allocates from a heap of its own.
+#[derive(Clone, Copy)]
+pub enum PageSource {
+    /// The global allocator.
+    Global,
+    /// An allocator of its own; a box frees to the heap it came from.
+    Heap(&'static (dyn GlobalAlloc + Sync)),
+}
+
+impl PageSource {
+    /// `layout`'s allocation from this source, zeroed on request; null when it fails.
+    ///
+    /// # Safety
+    ///
+    /// `layout` has a nonzero size.
+    unsafe fn alloc(self, layout: Layout, zeroed: bool) -> *mut u8 {
+        match (self, zeroed) {
+            // SAFETY: the caller's nonzero size.
+            (Self::Global, false) => unsafe { alloc::alloc(layout) },
+            // SAFETY: the caller's nonzero size.
+            (Self::Global, true) => unsafe { alloc::alloc_zeroed(layout) },
+            // SAFETY: the caller's nonzero size.
+            (Self::Heap(heap), false) => unsafe { heap.alloc(layout) },
+            // SAFETY: the caller's nonzero size.
+            (Self::Heap(heap), true) => unsafe { heap.alloc_zeroed(layout) },
+        }
+    }
+}
+
 /// The runtime responsible for releasing a page allocation.
 enum PageOwnership {
     Native(Layout),
+    /// An allocation of a heap of its own, freed to that heap.
+    Heap(Layout, &'static (dyn GlobalAlloc + Sync)),
     #[cfg(not(windows))]
     Guest {
         completion: LeaseCompletionPtr,
@@ -311,7 +347,17 @@ impl PageBox {
     /// runs out.
     #[must_use]
     pub fn new_uninit(logical_len: usize) -> Self {
-        Self::try_new_uninit(logical_len).expect("PageBox alloc failed")
+        Self::new_uninit_in(PageSource::Global, logical_len)
+    }
+
+    /// [`Self::new_uninit`] from `source`.
+    ///
+    /// # Panics
+    ///
+    /// Same allocation-failure contract as `new_uninit`.
+    #[must_use]
+    pub fn new_uninit_in(source: PageSource, logical_len: usize) -> Self {
+        Self::try_new_uninit_in(source, logical_len).expect("PageBox alloc failed")
     }
 
     /// Same as `new_uninit` but zero-initializes the full padded region.
@@ -325,7 +371,17 @@ impl PageBox {
     /// Same allocation-failure contract as `new_uninit`.
     #[must_use]
     pub fn new_zeroed(logical_len: usize) -> Self {
-        Self::try_new_zeroed(logical_len).expect("PageBox alloc failed")
+        Self::new_zeroed_in(PageSource::Global, logical_len)
+    }
+
+    /// [`Self::new_zeroed`] from `source`.
+    ///
+    /// # Panics
+    ///
+    /// Same allocation-failure contract as `new_uninit`.
+    #[must_use]
+    pub fn new_zeroed_in(source: PageSource, logical_len: usize) -> Self {
+        Self::try_new_zeroed_in(source, logical_len).expect("PageBox alloc failed")
     }
 
     /// [`Self::new_uninit`] that answers `None` where that one panics.
@@ -337,10 +393,13 @@ impl PageBox {
     /// staging.
     #[must_use]
     pub fn try_new_uninit(logical_len: usize) -> Option<Self> {
-        let (len, layout) = Self::try_layout_for(logical_len)?;
-        // SAFETY: `try_layout_for` returns a non-zero-size, page-aligned Layout.
-        let ptr = NonNull::new(unsafe { alloc::alloc(layout) })?;
-        Some(Self::adopt(ptr, len, logical_len, layout))
+        Self::try_new_uninit_in(PageSource::Global, logical_len)
+    }
+
+    /// [`Self::try_new_uninit`] from `source`.
+    #[must_use]
+    pub fn try_new_uninit_in(source: PageSource, logical_len: usize) -> Option<Self> {
+        Self::try_alloc(source, logical_len, false)
     }
 
     /// [`Self::new_zeroed`] that answers `None` where that one panics.
@@ -348,21 +407,36 @@ impl PageBox {
     /// The same fallback-only contract as [`Self::try_new_uninit`].
     #[must_use]
     pub fn try_new_zeroed(logical_len: usize) -> Option<Self> {
-        let (len, layout) = Self::try_layout_for(logical_len)?;
-        // SAFETY: `try_layout_for` returns a non-zero-size, page-aligned Layout.
-        let ptr = NonNull::new(unsafe { alloc::alloc_zeroed(layout) })?;
-        Some(Self::adopt(ptr, len, logical_len, layout))
+        Self::try_new_zeroed_in(PageSource::Global, logical_len)
     }
 
-    /// Wrap a fresh allocation of `layout` and count it.
-    fn adopt(ptr: NonNull<u8>, len: usize, logical_len: usize, layout: Layout) -> Self {
+    /// [`Self::try_new_zeroed`] from `source`.
+    #[must_use]
+    pub fn try_new_zeroed_in(source: PageSource, logical_len: usize) -> Option<Self> {
+        Self::try_alloc(source, logical_len, true)
+    }
+
+    /// A box of `logical_len` bytes from `source`, zeroed on request; `None` when that fails.
+    fn try_alloc(source: PageSource, logical_len: usize, zeroed: bool) -> Option<Self> {
+        let (len, layout) = Self::try_layout_for(logical_len)?;
+        // SAFETY: `try_layout_for` returns a non-zero-size, page-aligned Layout.
+        let ptr = NonNull::new(unsafe { source.alloc(layout, zeroed) })?;
+        let ownership = match source {
+            PageSource::Global => PageOwnership::Native(layout),
+            PageSource::Heap(heap) => PageOwnership::Heap(layout, heap),
+        };
+        Some(Self::adopt(ptr, len, logical_len, ownership))
+    }
+
+    /// Wrap a fresh allocation owned as `ownership` and count it.
+    fn adopt(ptr: NonNull<u8>, len: usize, logical_len: usize, ownership: PageOwnership) -> Self {
         note_alloc(len);
         PAGEBOX_LIVE_BYTES.fetch_add(len as u64, core::sync::atomic::Ordering::Relaxed);
         Self {
             ptr,
             len,
             logical_len,
-            ownership: PageOwnership::Native(layout),
+            ownership,
             generation: PAGE_BOX_GENERATION.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1,
             readers: AtomicU32::new(0),
         }
@@ -418,7 +492,10 @@ impl PageBox {
     /// Whether the allocating runtime can park this box in its recycle pool.
     #[must_use]
     pub const fn is_native_owned(&self) -> bool {
-        matches!(self.ownership, PageOwnership::Native(_))
+        matches!(
+            self.ownership,
+            PageOwnership::Native(_) | PageOwnership::Heap(..)
+        )
     }
 
     /// Address of the fixed-width reader count kept alive by a page lease.
@@ -429,7 +506,7 @@ impl PageBox {
 
     const fn reader_count(&self) -> &AtomicU32 {
         match &self.ownership {
-            PageOwnership::Native(_) => &self.readers,
+            PageOwnership::Native(_) | PageOwnership::Heap(..) => &self.readers,
             #[cfg(not(windows))]
             PageOwnership::Guest { readers, .. } => {
                 // SAFETY: from_guest_lease pins the original aligned counter until Drop.
@@ -549,25 +626,36 @@ impl PageBox {
         let layout = Layout::from_size_align(padded, PAGE_SIZE).ok()?;
         Some((padded, layout))
     }
+
+    /// Count this box's pages as freed, ahead of their free.
+    fn note_freed(&self) {
+        note_free(self.len);
+        PAGEBOX_LIVE_BYTES.fetch_sub(self.len as u64, core::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 impl Drop for PageBox {
     fn drop(&mut self) {
-        let layout = match &self.ownership {
-            PageOwnership::Native(layout) => *layout,
+        match &self.ownership {
+            PageOwnership::Native(layout) => {
+                self.note_freed();
+                // SAFETY: same layout used to alloc; pointer came from that
+                // allocator; nothing else owns this allocation.
+                unsafe { alloc::dealloc(self.ptr.as_ptr(), *layout) };
+            }
+            PageOwnership::Heap(layout, heap) => {
+                self.note_freed();
+                // SAFETY: the pointer came from this heap for this layout,
+                // and nothing else owns the allocation.
+                unsafe { heap.dealloc(self.ptr.as_ptr(), *layout) };
+            }
             #[cfg(not(windows))]
             PageOwnership::Guest { completion, .. } => {
                 // SAFETY: from_guest_lease keeps this cell alive until this final acknowledgment.
                 let completion = unsafe { &*(completion.raw() as *const LeaseCompletion) };
                 completion.publish();
-                return;
             }
-        };
-        note_free(self.len);
-        PAGEBOX_LIVE_BYTES.fetch_sub(self.len as u64, core::sync::atomic::Ordering::Relaxed);
-        // SAFETY: same layout used to alloc; pointer came from that
-        // allocator; nothing else owns this allocation.
-        unsafe { alloc::dealloc(self.ptr.as_ptr(), layout) };
+        }
     }
 }
 

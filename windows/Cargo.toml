@@ -12,6 +12,7 @@ authors = ["Alexander Theissen <alex.theissen@me.com>"]
 
 [workspace.dependencies]
 mtld3d-core = { path = "core" }
+mtld3d-lock-memory = { path = "../unix/lock-memory" }
 mtld3d-shared = { path = "../unix/shared" }
 mtld3d-types = { path = "types" }
 mtld3d-unix = { path = "../unix/unix" }

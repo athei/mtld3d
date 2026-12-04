@@ -37,21 +37,25 @@ The install name is `@rpath/libd3d9.dylib`. A host that links against it
 needs an `LC_RPATH` entry for the directory that holds it, such as
 `-Wl,-rpath,@executable_path/../Frameworks` for a copy in an app bundle's
 `Contents/Frameworks`. A host can also open it by path with `dlopen` and look
-up the two functions with `dlsym`.
+up the functions with `dlsym`.
 
 The library is ad-hoc signed by the linker, with no Team ID. A host built
 with the Hardened Runtime and library validation loads it only after signing
 it with the host's own identity, as it signs its other bundled libraries.
 
-It exports these two functions and no other symbol:
+It exports these three functions and no other symbol:
 
 ```c
 IDirect3D9 *Direct3DCreate9(UINT SDKVersion);
 HRESULT Direct3DCreate9Ex(UINT SDKVersion, IDirect3D9Ex **ppD3D);
+HRESULT mtld3d_set_lock_memory_source(void *(*reserve)(void *user, size_t len, size_t align),
+                                      void *user);
 ```
 
 - `SDKVersion` is not checked.
 - `Direct3DCreate9Ex` returns `D3DERR_INVALIDCALL` for a null `ppD3D`.
+- `mtld3d_set_lock_memory_source` is optional; [Lock memory](#lock-memory)
+  describes it.
 
 The library's cursor is an `NSCursor` subclass it registers with the
 Objective-C runtime under the fixed name `Mtld3dViewCursor` when it first
@@ -63,8 +67,12 @@ Keep the library loaded until the process exits; do not `dlclose` it. The
 AppKit notification observers it installs stay registered for the life of the
 process.
 
-The first call to either function sets up the process, once:
+The first call to `Direct3DCreate9` or `Direct3DCreate9Ex` sets up the
+process, once:
 
+- It makes the Lock memory source final: the host's, if
+  `mtld3d_set_lock_memory_source` named one before, else the library's own
+  allocator. The log says which.
 - It installs the logger, which reads `RUST_LOG` at that moment
   ([log levels](https://github.com/athei/mtld3d/blob/main/docs/ARCHITECTURE.md#logging)).
 - It logs the build identity (see [Debug symbols](#debug-symbols)).
@@ -166,6 +174,56 @@ A device used from more than one thread needs `D3DCREATE_MULTITHREADED`, as
 on Windows. Each device starts threads of its own in the host's process, for
 encoding, submission, presentation and shader compilation.
 
+## Lock memory
+
+By default the memory behind `Lock` pointers comes from the library's own
+allocator, anywhere in the process. A host that needs those pointers inside a
+range of its own, such as the address window of a 32-bit guest, calls
+`mtld3d_set_lock_memory_source(reserve, user)` before the first
+`Direct3DCreate9` or `Direct3DCreate9Ex`:
+
+- It returns `D3D_OK` the first time.
+- It returns `D3DERR_INVALIDCALL` and changes nothing for a null `reserve`,
+  for a second call, and for a call after the first `Direct3DCreate9` or
+  `Direct3DCreate9Ex`.
+
+From then on, the system-memory copy of every texture, surface, vertex buffer
+and index buffer, which `Lock` points into, comes from `reserve`, and so do
+the read-back pages and upload copies of the API side. The rest of the
+library's memory, the encoder's staging included, stays on its own allocator.
+
+What `reserve(user, len, align)` is asked for and has to do:
+
+- `user` is the value given to `mtld3d_set_lock_memory_source`.
+- `len` equals `align`, a power of two of 16 MiB or more. A copy larger than
+  16 MiB asks for the next power of two.
+- It returns the start of `len` bytes aligned to `align`, readable and
+  writable, that nothing else uses, or NULL.
+- The library never hands the memory back. On pages it stops using it calls
+  `madvise(MADV_FREE_REUSABLE)`, and `madvise(MADV_FREE_REUSE)` when it uses
+  them again; it never calls `mprotect`, `munmap` or `mmap` on that memory.
+- It is called only from a host thread inside a call into the library that
+  needs new memory, on that thread, with the library's Lock memory lock held.
+  It must not call into the library, and must not wait for a lock that a
+  thread can hold while it calls into the library.
+
+A host that runs the guest under a lock of its own holds that lock across
+each whole call into the library and does not release it inside the call.
+Otherwise `reserve`, waiting for that lock under the Lock memory lock, and a
+thread that holds it and allocates Lock memory wait for each other forever.
+Waits inside the library, such as the main-thread hop of `CreateDevice` from
+another thread ([Threads](#threads)), then hold the host's lock for their
+duration.
+
+When `reserve` returns NULL:
+
+- A create that needs the memory for the resource's system-memory copy, such
+  as `CreateTexture` in `D3DPOOL_MANAGED`, returns `E_OUTOFMEMORY` and hands
+  back no object.
+- Any other call that needs it, such as a `Lock` with `D3DLOCK_DISCARD` that
+  takes new memory, panics, which aborts the process (see the panic hook
+  above).
+
 ## Back buffer size
 
 Sizes are in pixels: a view of 800x600 points in a window on a 2x display
@@ -242,7 +300,8 @@ x64 compiler lays them out:
 - The result codes are those of `d3d9.h`: `D3DERR_INVALIDCALL` is
   `0x8876086C`, `D3DERR_NOTAVAILABLE` is `0x8876086A`.
 - Every pointer the library returns, `Lock` results included, is a 64-bit
-  address in the host process.
+  address in the host process. `Lock` results lie in the memory of the Lock
+  memory source when the host named one ([Lock memory](#lock-memory)).
 
 ## Configuration and logging
 

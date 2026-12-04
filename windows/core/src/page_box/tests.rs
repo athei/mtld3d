@@ -6,12 +6,20 @@
 //! itself: page-aligned pointers, a padded length rounded up to a page multiple
 //! (one page even at zero), and the full logical range readable and writable.
 //! The fallible constructors answer `None` for a length no layout can hold and
-//! allocate like the infallible ones otherwise.
+//! allocate like the infallible ones otherwise. A box from a heap of its own
+//! frees to that heap.
 
-use std::sync::{Arc, mpsc};
+use std::{
+    alloc::{GlobalAlloc, Layout, System},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
+};
 
 use super::{
-    PAGE_SIZE, PageBox, PageBoxRead, SNMALLOC_LOCAL_CACHE_BYTES, bypasses_local_cache,
+    PAGE_SIZE, PageBox, PageBoxRead, PageSource, SNMALLOC_LOCAL_CACHE_BYTES, bypasses_local_cache,
     snmalloc_chunk_size,
 };
 
@@ -260,4 +268,101 @@ fn fallible_constructors_refuse_a_length_no_layout_holds() {
     assert!(page.as_slice().iter().all(|&byte| byte == 0), "zeroed");
     let page = PageBox::try_new_uninit(PAGE_SIZE + 1).expect("a small allocation succeeds");
     assert_eq!(page.len(), 2 * PAGE_SIZE);
+}
+
+/// A heap of its own over the system allocator, counting what passes through it.
+#[derive(Default)]
+struct CountingHeap {
+    allocs: AtomicUsize,
+    frees: AtomicUsize,
+    refuse: bool,
+}
+
+impl CountingHeap {
+    /// A heap that lives as long as the test process, as a source does.
+    fn leak(refuse: bool) -> &'static Self {
+        Box::leak(Box::new(Self {
+            refuse,
+            ..Self::default()
+        }))
+    }
+
+    /// Allocations and frees so far.
+    fn counts(&self) -> (usize, usize) {
+        (
+            self.allocs.load(Ordering::Relaxed),
+            self.frees.load(Ordering::Relaxed),
+        )
+    }
+}
+
+// SAFETY: every call forwards to the system allocator with the caller's
+// layout, or answers null.
+unsafe impl GlobalAlloc for CountingHeap {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if self.refuse {
+            return core::ptr::null_mut();
+        }
+        self.allocs.fetch_add(1, Ordering::Relaxed);
+        // SAFETY: the caller's layout has a nonzero size.
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        self.frees.fetch_add(1, Ordering::Relaxed);
+        // SAFETY: `ptr` came from `System.alloc` for `layout` above.
+        unsafe { System.dealloc(ptr, layout) };
+    }
+}
+
+#[test]
+fn a_box_from_a_heap_of_its_own_frees_to_that_heap() {
+    let heap = CountingHeap::leak(false);
+    let source = PageSource::Heap(heap);
+    let zeroed = PageBox::new_zeroed_in(source, 10);
+    assert!(zeroed.as_slice().iter().all(|&byte| byte == 0), "zeroed");
+    let uninit = PageBox::try_new_uninit_in(source, PAGE_SIZE + 1).expect("the heap serves it");
+    assert_eq!(
+        uninit.len(),
+        2 * PAGE_SIZE,
+        "padded as from the global allocator"
+    );
+    assert!(
+        zeroed.is_native_owned() && uninit.is_native_owned(),
+        "the recycle pool may park them"
+    );
+    assert_eq!(heap.counts(), (2, 0), "both came from the heap");
+    drop(zeroed);
+    drop(uninit);
+    assert_eq!(heap.counts(), (2, 2), "both went back to it");
+}
+
+#[test]
+fn a_pool_over_a_heap_of_its_own_takes_its_staging_from_there() {
+    let heap = CountingHeap::leak(false);
+    for cap in [0, 4 * PAGE_SIZE] {
+        let pool = crate::page_box_pool::PageBoxPool::with_source(cap, PageSource::Heap(heap));
+        let (staging, misses) = {
+            let mut take = pool.take_staging();
+            let staging = take.take(PAGE_SIZE);
+            (staging, take.finish().1)
+        };
+        assert_eq!(misses, u32::from(cap != 0), "a miss, counted while enabled");
+        drop(staging);
+    }
+    assert_eq!(
+        heap.counts(),
+        (2, 2),
+        "the disabled and the enabled pool both"
+    );
+}
+
+#[test]
+fn a_heap_that_refuses_fails_the_fallible_constructors() {
+    let source = PageSource::Heap(CountingHeap::leak(true));
+    assert!(PageBox::try_new_zeroed_in(source, 10).is_none(), "zeroed");
+    assert!(
+        PageBox::try_new_uninit_in(source, 10).is_none(),
+        "uninitialized"
+    );
 }

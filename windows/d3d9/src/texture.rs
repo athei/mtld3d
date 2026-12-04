@@ -527,8 +527,9 @@ pub struct StagingBytes {
 /// an `Arc<PageBox>` so the accessors keep their shape, but nothing may
 /// read it, and a write re-creates the level first.
 fn dropped_staging_placeholder() -> Arc<PageBox> {
-    static PLACEHOLDER: std::sync::LazyLock<Arc<PageBox>> =
-        std::sync::LazyLock::new(|| Arc::new(PageBox::new_zeroed(1)));
+    static PLACEHOLDER: std::sync::LazyLock<Arc<PageBox>> = std::sync::LazyLock::new(|| {
+        Arc::new(PageBox::new_zeroed_in(crate::platform::lock_pages(), 1))
+    });
     Arc::clone(&PLACEHOLDER)
 }
 
@@ -1138,7 +1139,12 @@ impl TextureInner {
         // own and narrowed into the staging rows, as every read back of one is.
         let mut wide =
             mtld3d_core::upload_pass::is_expanded_upload(self.d3d_format, self.metal_pixel_format)
-                .then(|| PageBox::new_zeroed((width as usize) * 4 * (height as usize)));
+                .then(|| {
+                    PageBox::new_zeroed_in(
+                        crate::platform::lock_pages(),
+                        (width as usize) * 4 * (height as usize),
+                    )
+                });
         let (read_ptr, read_len, read_pitch) = wide
             .as_mut()
             .map_or((staging_ptr, dst_len, bytes_per_row), |page| {
@@ -4709,8 +4715,14 @@ fn materialize_subresource_from_gpu(ti: &mut TextureInner, face: u32, level: usi
     // staging, so its texels come back four bytes wide into pages of their
     // own and are narrowed into the staging rows the lock reports.
     let mut wide =
-        mtld3d_core::upload_pass::is_expanded_upload(ti.d3d_format, ti.metal_pixel_format)
-            .then(|| PageBox::new_zeroed((width as usize) * 4 * (height as usize)));
+        mtld3d_core::upload_pass::is_expanded_upload(ti.d3d_format, ti.metal_pixel_format).then(
+            || {
+                PageBox::new_zeroed_in(
+                    crate::platform::lock_pages(),
+                    (width as usize) * 4 * (height as usize),
+                )
+            },
+        );
     let (read_ptr, read_len, read_pitch) = wide
         .as_mut()
         .map_or((dst_ptr, dst_len, bytes_per_row), |page| {
@@ -4860,7 +4872,7 @@ fn materialize_depth_planes(
         log::error!(target: crate::LOG_TARGET, "depth readback: plane allocation overflow");
         return false;
     };
-    let mut planes = PageBox::new_zeroed(length);
+    let mut planes = PageBox::new_zeroed_in(crate::platform::lock_pages(), length);
     let dev = DeviceInner::from_ptr(ti.device_inner);
     let mut params = BlitTextureToBufferParams {
         planes: if format.has_stencil() {

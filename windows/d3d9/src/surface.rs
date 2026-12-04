@@ -2981,7 +2981,7 @@ fn backbuffer_read_into_lock(
             "back-buffer LockRect: the read-back page would be empty → INVALIDCALL");
         return D3DERR_INVALIDCALL;
     }
-    let mut page = PageBox::new_uninit(bytes);
+    let mut page = PageBox::new_uninit_in(crate::platform::lock_pages(), bytes);
 
     if inner.device_inner.is_null() {
         mtld3d_shared::log_once_warn!(target: crate::LOG_TARGET,
@@ -3071,7 +3071,7 @@ fn readback_full_backbuffer(inner: &mut SurfaceInner) -> Option<(u32, u32, u32)>
              texture {:#x}) → INVALIDCALL", tex_handle.raw());
         return None;
     }
-    let mut page = PageBox::new_uninit(bytes);
+    let mut page = PageBox::new_uninit_in(crate::platform::lock_pages(), bytes);
     // SAFETY: `device_inner` is non-null (checked) and points to the live owning
     // device, which outlives its child surfaces per D3D9 lifetime rules.
     let device_inner = unsafe { &mut *inner.device_inner };
