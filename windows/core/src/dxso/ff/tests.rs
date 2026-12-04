@@ -741,8 +741,9 @@ fn unread_locals(msl: &str) -> Vec<String> {
 
 /// The names an emitted function reads, and the locals it declares and never reads.
 ///
-/// Each line is tokenised once, and its tokens answer both. The parser reads
-/// this emitter's own regular output, not general MSL. It
+/// Each line is tokenised once and its tokens answer both, except that a line
+/// holding a one-line block is tokenised once more per `{` or `}` segment. The
+/// parser reads this emitter's own regular output, not general MSL. It
 /// understands one statement per line; `{` and `}` alone on a line as the
 /// block delimiters, plus a one-line block whose body declares nothing, which
 /// covers an `if (...) { ... }` and the `return FfPsOut { ... };` of the
@@ -754,9 +755,9 @@ fn unread_locals(msl: &str) -> Vec<String> {
 /// for a local called `w`. Each block is a scope of its own, so one per-light
 /// block's `L` is not satisfied by the next block's use of the name. Anything
 /// else that looks like a declaration panics, and so does a body that does not
-/// parse to its closing brace. Everything ahead of the entry point is skipped,
-/// which is where the structs, the shared helpers and the fragment output
-/// struct live; the reads are collected there too.
+/// parse to its closing brace. The search for unread locals skips everything
+/// ahead of the entry point, which is where the structs, the shared helpers and
+/// the fragment output struct live; the reads cover the whole text.
 fn scan_locals(msl: &str) -> LocalScan<'_> {
     let mut read = FxHashSet::default();
     let mut scopes: Vec<Vec<(&str, bool)>> = Vec::new();
