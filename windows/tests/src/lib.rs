@@ -35,7 +35,7 @@ pub use harness::{
     assert_child_started_one_test, config_value, config_var, extended::SharedHandle,
     render_scale_is_identity, run_child,
 };
-pub use in_flight::{current_test_path, spawn_scoped};
+pub use in_flight::{current_test_path, spawn_scoped, tests_run_one_at_a_time};
 pub use pixel::{Rgba8, assert_pixel_approx, assert_pixel_eq};
 pub use platform::{
     GuardedSlice, MemorySample, WindowStyle, copy_test_executable, create_window, destroy_window,
