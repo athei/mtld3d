@@ -725,6 +725,72 @@ fn gamma_retarget_workload() {
     destroy_window(second);
 }
 
+/// The name the workload child of `windowed_reset_removes_the_gamma_ramp` runs under.
+const GAMMA_WINDOWED_CHILD_NAME: &str = "gamma-windowed.exe";
+
+/// A `Reset` from fullscreen to windowed on the same window removes the gamma ramp from the layer.
+///
+/// The layer stays attached across a mode change and keeps the table it was
+/// sent, and only a fullscreen device applies a ramp, so the device has to
+/// send the removal. Neither a read-back nor a pixel sees the ramp, which the
+/// present pass applies after both, so the workload counts the unix side's
+/// lines for the table it applies and removes, in a process of its own whose
+/// log holds its device's lines alone.
+#[test]
+fn windowed_reset_removes_the_gamma_ramp() {
+    if running_as(GAMMA_WINDOWED_CHILD_NAME) {
+        gamma_windowed_workload();
+        return;
+    }
+    run_in_private_log_child(GAMMA_WINDOWED_CHILD_NAME, DRAWABLE_LOG_FILTER);
+}
+
+/// Set a ramp on a fullscreen device, present, `Reset` it windowed on the same window, and present.
+fn gamma_windowed_workload() {
+    const APPLIED: &str = "gamma ramp applied to layer";
+    const REMOVED: &str = "gamma ramp removed from layer";
+    let h = Harness::new();
+    h.hold_display_mode();
+    let (screen_w, screen_h) = screen_size();
+    let mut pp = fullscreen_params(h.hwnd(), screen_w, screen_h);
+    assert_eq!(h.reset_params(&mut pp), D3D_OK, "fullscreen Reset");
+    // Every level at half its identity value: usable, and not identity.
+    let half: [u16; 256] = core::array::from_fn(|level| {
+        u16::try_from(level * 128).expect("a level of the halved ramp fits u16")
+    });
+    h.set_gamma_ramp(
+        0,
+        0,
+        &D3DGAMMARAMP {
+            red: half,
+            green: half,
+            blue: half,
+        },
+    );
+    assert_eq!(h.present(), D3D_OK, "the present that carries the ramp");
+    let applied = await_logged_lines(APPLIED, 1);
+    assert_eq!(applied.len(), 1, "one table reached the layer: {applied:?}");
+
+    assert_eq!(h.reset(screen_w, screen_h), D3D_OK, "windowed Reset");
+    assert_eq!(h.present(), D3D_OK, "the first windowed present");
+    await_logged_lines(REMOVED, 1);
+    // The read-back waits for the encoder to have replayed every frame before
+    // it, so a second removal or a table sent again would be in the log now.
+    let _ = h.read_pixel(1, 1);
+    let removed = logged_lines(REMOVED);
+    assert_eq!(
+        removed.len(),
+        1,
+        "one removal reached the layer: {removed:?}"
+    );
+    let applied = logged_lines(APPLIED);
+    assert_eq!(
+        applied.len(),
+        1,
+        "no table after the windowed Reset: {applied:?}"
+    );
+}
+
 /// A windowed `Reset` naming another device window moves the device onto it.
 ///
 /// The presentation surface and the window subclass are both bound to the

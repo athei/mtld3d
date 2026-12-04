@@ -123,5 +123,61 @@ pub enum Change {
     Remove,
 }
 
+/// What a device's layer carries of the gamma ramp, and the change still owed to it.
+///
+/// A ramp applies only while the device is fullscreen and the ramp is not
+/// identity. Each event that can change that, or the layer itself, has its own
+/// operation, and each queues at most one [`Change`] for the next frame: a
+/// table that starts applying is queued every time, since two different ramps
+/// both want applying, and one that stops applying is queued once, as a
+/// removal. A ramp that changes nothing sends nothing.
+#[derive(Default)]
+pub struct LayerRamp {
+    /// The change the next frame carries, `None` in the steady state.
+    pending: Option<Change>,
+    /// Whether the layer carries a table once `pending` has reached it.
+    applied: bool,
+}
+
+impl LayerRamp {
+    /// Queue what a ramp the application just set asks of the layer.
+    pub fn ramp_set(&mut self, ramp: &D3DGAMMARAMP, fullscreen: bool) {
+        self.queue(ramp, fullscreen);
+    }
+
+    /// Queue what a move between windowed and fullscreen on the same layer asks of it.
+    ///
+    /// The layer keeps the table it has, so leaving fullscreen with a ramp
+    /// applied queues its removal, and entering fullscreen queues the ramp.
+    pub fn mode_changed(&mut self, ramp: &D3DGAMMARAMP, fullscreen: bool) {
+        self.queue(ramp, fullscreen);
+    }
+
+    /// Queue the ramp for a layer that has just been attached and carries no table.
+    ///
+    /// A change queued for the layer it replaces is dropped: a removal is
+    /// owed to no layer any more, and a table is queued again when it applies.
+    pub fn layer_attached(&mut self, ramp: &D3DGAMMARAMP, fullscreen: bool) {
+        self.applied = false;
+        self.pending = None;
+        self.queue(ramp, fullscreen);
+    }
+
+    /// Hand the queued change to the frame that leaves the device now.
+    pub const fn take(&mut self) -> Option<Change> {
+        self.pending.take()
+    }
+
+    fn queue(&mut self, ramp: &D3DGAMMARAMP, fullscreen: bool) {
+        if fullscreen && !is_identity(ramp) {
+            self.pending = Some(Change::Apply(Box::new(to_lut(ramp))));
+            self.applied = true;
+        } else if self.applied {
+            self.pending = Some(Change::Remove);
+            self.applied = false;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;
