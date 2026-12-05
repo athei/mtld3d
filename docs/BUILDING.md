@@ -27,22 +27,25 @@ workflow and points there for the details.
     callbacks.
 
 The Makefile knows one Wine, the one `WINE_SDK` names. It serves as both the
-Wine every leg runs under and the SDK every build reads: a tree holding
-`bin/wine`, `bin/winebuild`, `bin/wineserver` and a `lib/wine` that carries
-Wine's link archives for each PE architecture the builds link against. It is
-the arm64 Wine of a [Mach9](https://github.com/athei/mach9) release, whose
-`lib/wine` holds `aarch64-unix`. It also carries the mtld3d tree
-`lib/wine/d3d9/mtld3d` with the compatdb.so that loads it, and the ARM64X
+Wine every Wine leg runs under and the SDK every PE build reads: a tree
+holding `bin/wine`, `bin/winebuild`, `bin/wineserver` and a `lib/wine` that
+carries Wine's link archives for each PE architecture the builds link
+against. It is the arm64 Wine of a [Mach9](https://github.com/athei/mach9)
+release, whose `lib/wine` holds `aarch64-unix`. It also carries the mtld3d
+tree `lib/wine/d3d9/mtld3d` with the compatdb.so that loads it, and the ARM64X
 link archives. The i686 and ARM64X builds take `winebuild` and their link
 archives from it, and an x64 game loads the ARM64X build. An x86_64 Wine,
 whose `lib/wine` holds `x86_64-unix`, cannot run the ARM64X build, and the
 Makefile refuses it with a message that says so.
 
-A build, lint or documentation target first checks that the Wine holds what
-it needs and stops naming what is missing; a runtime-only Wine is refused.
+A target that builds, lints or documents for a PE target first checks that
+the Wine holds what it needs and stops naming what is missing; a runtime-only
+Wine is refused.
 
-`WINE_SDK` has no default, and the Makefile stops at once when it is unset.
-The variables of the earlier two-Wine layout, `WINE_X86_64`, `WINE_ARM64` and
+`WINE_SDK` has no default, and the Makefile stops at once when it is unset,
+unless the make names only the native build's targets
+([Which target reads which path](#which-target-reads-which-path)). The
+variables of the earlier two-Wine layout, `WINE_X86_64`, `WINE_ARM64` and
 `WINE_SDK_ARM64X`, and its switches `EC` and `ARM64` stop the run with a
 message naming `WINE_SDK` when one of them is in the environment or on the
 command line.
@@ -176,13 +179,13 @@ minutes and about 5.6 GB of disk (3.3 GB under `windows`, 2.3 GB under
 `unix`). The Makefile says which legs it runs beside `clippy-perf`.
 
 `make native-d3d` builds `d3d9` and the unix side into one `libd3d9.dylib` for
-a macOS host, without Wine, in `windows/target/native`. The Makefile asks for
-`WINE_SDK` here too, as for every target, and this one does not read it.
-`MTLD3D_NATIVE_D3D=1` sets the `cfg(native_d3d)` that selects the unix side's
-native host; a non-Windows `d3d9` without it fails to build. `d3d9` is built
-as a static library and linked by the Makefile with `Direct3DCreate9`,
-`Direct3DCreate9Ex` and `mtld3d_set_lock_memory_source` as its only exports
-([`NATIVE.md`](../NATIVE.md)), and the build fails, naming the
+a macOS host, without Wine, in `windows/target/native`; [Which target reads
+which path](#which-target-reads-which-path) says when it runs without
+`WINE_SDK`. `MTLD3D_NATIVE_D3D=1` sets the `cfg(native_d3d)` that selects the
+unix side's native host; a non-Windows `d3d9` without it fails to build.
+`d3d9` is built as a static library and linked by the Makefile with
+`Direct3DCreate9`, `Direct3DCreate9Ex` and `mtld3d_set_lock_memory_source` as
+its only exports ([`NATIVE.md`](../NATIVE.md)), and the build fails, naming the
 symbol, when the dylib's export trie holds any other (`NATIVE_EXPORT_GATE`).
 The end-to-end suite's `e2e` binary also builds for macOS, with the
 native-only tests of its `native/` tree
@@ -191,8 +194,9 @@ dylib from beside itself. `make test-e2e-native-d3d` builds both, clones them
 into `windows/target/native/e2e-leg/` and runs the binary there through the
 e2e runner (`--native`), with the Wine legs' configuration, `log.dir` as a
 host path, and their `JOBS`, `TIMEOUT`, `FAIL_FAST`, `FILTER`, `SCALE` and
-`LOG_DIR`. It installs nothing, so `ISOLATED=1` changes nothing it runs. By
-hand the binary is `cd windows && MTLD3D_NATIVE_D3D=1
+`LOG_DIR`. It installs nothing, so `ISOLATED=1` changes nothing it runs;
+without `WINE_SDK` the Makefile refuses `ISOLATED=1`, which has nothing to
+clone. By hand the binary is `cd windows && MTLD3D_NATIVE_D3D=1
 CARGO_TARGET_DIR=target/native cargo test --no-run -p mtld3d-tests --test e2e
 --target aarch64-apple-darwin`, whose JSON names the one `e2e-<hash>`
 executable; copy it and `libd3d9.dylib` into one directory and run it there.
@@ -301,11 +305,13 @@ None of these paths has a default, but for `WINE_TESTS`.
 Each comes from the environment or the command line, and a target that needs
 one fails naming it when it is unset or points at the wrong thing.
 
-- `WINE_SDK` is read by every target: the builds, lints and docs take
-  `winebuild` and the link archives from it, and `make install` and every
-  test, conformance and benchmark leg install into it or into a clone of it
-  and run under it. The native build's targets need it set, as every
-  target does, and read nothing in it: `test-e2e-native-d3d` runs no Wine.
+- `WINE_SDK` has to be set for every target but the native build's five,
+  `native-d3d`, `clippy-native-d3d`, `doc-native-d3d`, `test-e2e-native-d3d`
+  and `bundle-native-d3d`, which read nothing in it and run with it unset
+  when the make names only them; a make naming any other goal, or none,
+  stops. The PE builds, lints and docs take `winebuild` and the link
+  archives from it, and `make install` and every Wine test, conformance and
+  benchmark leg install into it or into a clone of it and run under it.
 - `WINE_TESTS` is read by the conformance targets: the `lib/wine/tests` of
   the Mach9 release, whose `d3d9_test.exe` binaries every leg runs. Unless
   it is given, the tests of the release `WINE_RELEASE` pins, which `make
@@ -314,9 +320,7 @@ one fails naming it when it is unset or points at the wrong thing.
   a PE target, `make stage-tests` included, and `ARM64X_LLD` by the ARM64X
   build, which `make`, `make bundle`, `make stage`, `make stage-build` and
   every target that installs the ARM64X build run. The native build's
-  targets, `native-d3d`, `test-e2e-native-d3d`, `bundle-native-d3d`,
-  `clippy-native-d3d` and `doc-native-d3d`, read neither: they build for
-  this machine's arch.
+  targets read neither: they build for this machine's arch.
 - `WINE_INSTALL_DIR`, optional, is read by `make install` and by every leg
   that installs into `WINE_SDK`.
 

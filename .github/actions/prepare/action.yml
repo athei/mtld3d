@@ -25,11 +25,12 @@ inputs:
 runs:
   using: composite
   steps:
-    # WINE_SDK is mandatory for every `make` call (the Makefile hard-errors
-    # without a Wine, and takes wine, wineserver and winebuild from this one by
-    # absolute path). Under $HOME rather than the workspace: checkout's
-    # `git clean` would take anything inside the workspace with it. The pins
-    # leave as step outputs, which the cache keys below read.
+    # Every job that uses this action runs targets that need WINE_SDK (the
+    # Makefile stops without it for all but the native build's targets, and
+    # takes wine, wineserver and winebuild from this one by absolute path).
+    # Under $HOME rather than the workspace: checkout's `git clean` would take
+    # anything inside the workspace with it. The pins leave as step outputs,
+    # which the cache keys below read.
     - name: Read the pins and point WINE_SDK at the extracted bundle
       id: pins
       shell: bash
