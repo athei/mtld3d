@@ -1069,7 +1069,7 @@ Wine test source, the raw actual-vs-expected failure messages
 re-checked before retagging. The `d3d8/` clusters were added on 2026-12-05
 the same way, from `dlls/d3d8/tests` of Wine 11.21. Current classifications,
 counted from the `Sites:` tokens below (recounted 2026-12-05): 2 `real`,
-213 `expected`, 0 `caps`, 5 `ceiling`, 4 `flaky`, 1 `untriaged`, 225 unique
+213 `expected`, 0 `caps`, 6 `ceiling`, 4 `flaky`, 1 `untriaged`, 226 unique
 sites in all.
 The 2026-07-20 audit recorded every subtest-leg of Wine 11.0's tests
 `crash=0`; on Wine 11.19's tests some record `crash=1`, as the
@@ -2107,6 +2107,18 @@ of 0, the depth surface checked against the target, the viewport checked
 against the target, `CopyRects` by pool, the lock-rectangle checks of a
 non-texture surface, and the refused lock of a back buffer that is not
 lockable. Wine 11.21 builds no `d3d8_main` subtest, only these three.
+
+### d3d8/device.c/test_cursor_pos
+Sites: 1330=ceiling
+
+The test warps the cursor with `SetCursorPos` and the device's
+`SetCursorPosition` and counts the `WM_MOUSEMOVE` its window receives at
+each expected point. It receives all eight on the development Mac and misses
+one on the CI runners' virtual display, in both i686 legs, while the `d3d9`
+copy of the test passes on both. Which message is missing turns on how the
+display delivers the moves of a warped cursor, not on the device: the device
+only forwards the position to D3D9's `SetCursorPosition`. The pin is CI's
+count; this Mac reads zero, below it.
 
 ### d3d8/device.c/test_reset
 Sites: 2065=expected 2067=expected 2076=expected 2078=expected
