@@ -1,14 +1,14 @@
-//! `d3d8.dll`, Direct3D 8 over the layer's Direct3D 9.
+//! Direct3D 8 over the layer's Direct3D 9.
 //!
 //! A device, its drawing, its objects' lifetimes.
 //!
-//! `d3d8.dll` is built for i686 alone, so the tree declares this module for
-//! that arch only. Each test loads it, makes an `IDirect3D8` and a device on
-//! a window of its own, and checks what it draws by reading the back buffer
-//! back through `CopyRects` into an image surface, as a D3D8 program would.
-//! The loader finds the layer's `d3d8.dll` because it sits in the layer's
-//! tree beside its `d3d9.dll`; Wine's own `d3d8.dll` loads no `mtld3d.dll`,
-//! so every test checks that one came in.
+//! The PE build's `d3d8.dll` is built for i686 alone, and the native build
+//! exports `Direct3DCreate8` from `libd3d9.dylib`, so `main.rs` declares this
+//! module for those two. Each test makes an `IDirect3D8` through the
+//! harness's `direct3d_create8` (on Win32 it also checks the `d3d8.dll` that
+//! answered is the layer's) and a device on a window of its own, and checks
+//! what it draws by reading the back buffer back through `CopyRects` into an
+//! image surface, as a D3D8 program would.
 
 use core::ffi::c_void;
 
@@ -23,13 +23,6 @@ use mtld3d_types::{
     IDirect3DSurface8Vtbl, IDirect3DTexture8Vtbl, IID_IDIRECT3DTEXTURE8,
 };
 
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn LoadLibraryA(name: *const core::ffi::c_char) -> *mut c_void;
-    fn GetProcAddress(module: *mut c_void, name: *const core::ffi::c_char) -> *mut c_void;
-    fn GetModuleHandleA(name: *const core::ffi::c_char) -> *mut c_void;
-}
-
 const SIZE: u32 = 64;
 const D3D_SDK_VERSION8: u32 = 220;
 
@@ -38,7 +31,7 @@ macro_rules! call {
     ($vtbl:ty, $obj:expr, $method:ident $(, $arg:expr)* $(,)?) => {{
         let obj: *mut c_void = $obj;
         // SAFETY: `obj` is a live object of interface `$vtbl`, handed out by
-        // `d3d8.dll` in this test, and the arguments are the method's.
+        // the layer's D3D8 in this test, and the arguments are the method's.
         let vtbl = unsafe { deref_vtbl::<$vtbl>(obj) };
         // SAFETY: as above.
         unsafe { (vtbl.$method)(obj $(, $arg)*) }
@@ -192,26 +185,10 @@ const fn windowed_params(window: usize) -> D3DPRESENT_PARAMETERS8 {
     }
 }
 
-/// An `IDirect3D8` from the layer's `d3d8.dll`.
+/// An `IDirect3D8` from the layer.
 fn direct3d_create8() -> *mut c_void {
-    // SAFETY: kernel32 call with a NUL-terminated name.
-    let module = unsafe { LoadLibraryA(c"d3d8.dll".as_ptr()) };
-    assert!(!module.is_null(), "LoadLibrary(d3d8.dll)");
-    // SAFETY: kernel32 call on a loaded module with a NUL-terminated name.
-    let create = unsafe { GetProcAddress(module, c"Direct3DCreate8".as_ptr()) };
-    assert!(!create.is_null(), "d3d8.dll exports Direct3DCreate8");
-    // SAFETY: the export has `Direct3DCreate8`'s signature.
-    let create = unsafe {
-        core::mem::transmute::<*mut c_void, extern "system" fn(u32) -> *mut c_void>(create)
-    };
-    let d3d = create(D3D_SDK_VERSION8);
+    let d3d = mtld3d_tests::direct3d_create8(D3D_SDK_VERSION8);
     assert!(!d3d.is_null(), "Direct3DCreate8");
-    // SAFETY: kernel32 call with a NUL-terminated name.
-    let bridge = unsafe { GetModuleHandleA(c"mtld3d.dll".as_ptr()) };
-    assert!(
-        !bridge.is_null(),
-        "Direct3DCreate8 answered, but no mtld3d.dll is loaded: this is not the layer's d3d8.dll"
-    );
     d3d
 }
 

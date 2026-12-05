@@ -8,7 +8,10 @@ description.workspace = true
 authors.workspace = true
 
 [lib]
-crate-type = ["cdylib"]
+# A library: the Makefile links `d3d8.dll` from a static library of it
+# (`cargo rustc --crate-type staticlib`), and the native `d3d9` links it
+# into `libd3d9.dylib`, which a `cdylib` crate could not be.
+crate-type = ["rlib"]
 
 [dependencies]
 log = { workspace = true }

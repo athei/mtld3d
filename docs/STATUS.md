@@ -349,7 +349,9 @@ does less than the build Wine loads:
 ## Deliberately not implemented
 
 - A 64-bit `d3d8.dll`: D3D8 games are 32-bit, so `d3d8.dll` is built for
-  i686 alone, and an x64 process keeps Wine's own.
+  i686 alone, and an x64 process keeps Wine's own. The native
+  `libd3d9.dylib` exports `Direct3DCreate8` for an arm64 host
+  (`NATIVE.md`).
 
 - D3D9On12: `Direct3DCreate9On12` and `Direct3DCreate9On12Ex` are not
   exported and there is no bridge behind them. It maps a D3D9 device onto a

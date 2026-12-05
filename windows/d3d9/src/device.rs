@@ -5591,14 +5591,15 @@ extern "system" fn device_reset(this: *mut c_void, present_params: *mut c_void) 
 
 /// Whether the last `Reset` of the device behind `this` was refused for the resources still held.
 ///
-/// The body of `d3d9.dll`'s `mtld3d_reset_blocked` export, which `d3d8.dll`
-/// calls after a `Reset` answers `D3DERR_INVALIDCALL`: that refusal is
-/// `D3DERR_DEVICELOST` in D3D8 and every other is `D3DERR_INVALIDCALL` in
-/// both. `TRUE` or `FALSE`; `FALSE` for a null device.
+/// The D3D8 frontend asks this after a `Reset` answers `D3DERR_INVALIDCALL`,
+/// through `d3d9.dll`'s `mtld3d_reset_blocked` export or, natively, the
+/// backend `Direct3DCreate8` hands it: that refusal is `D3DERR_DEVICELOST` in
+/// D3D8 and every other is `D3DERR_INVALIDCALL` in both. `TRUE` or `FALSE`;
+/// `FALSE` for a null device.
 pub extern "system" fn reset_was_blocked(this: *mut c_void) -> i32 {
     let _api = device_api_lock(this);
-    // SAFETY: export argument; `this` is null or *mut Direct3DDevice9, the
-    // device `d3d8.dll` wraps.
+    // SAFETY: the D3D8 frontend's argument; `this` is null or *mut
+    // Direct3DDevice9, the device a D3D8 device wraps.
     let blocked = unsafe { InPtr::<Direct3DDevice9>::opt(this) }
         .is_some_and(|obj| obj.inner().flags.contains(DeviceFlags::RESET_BLOCKED));
     i32::from(blocked)

@@ -7,16 +7,12 @@
 //! named after the portable file whose subject it shares and imports that
 //! file's helpers through `crate::<file>::`; a file with no portable sibling
 //! covers a subject only Win32 has. The tree is declared once, in `main.rs`,
-//! so no file in it carries a platform `cfg` of its own; `d3d8` is declared
-//! for i686 alone, the one arch `d3d8.dll` is built for.
+//! so no file in it carries a platform `cfg` of its own.
 
 mod additional_swap_chain;
 mod back_buffer_chain;
 mod client_surface;
 mod cursor_resize;
-// `d3d8.dll` is built for i686 alone.
-#[cfg(target_arch = "x86")]
-mod d3d8;
 mod d3d9ex;
 mod d3d9ex_reset;
 mod d3d9ex_shared_texture;

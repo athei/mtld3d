@@ -500,7 +500,9 @@ extern "system" fn device_reset(this: *mut c_void, params: *mut D3DPRESENT_PARAM
     // D3D9 refuses a Reset while the app holds a default-pool resource or an
     // implicit surface with `D3DERR_INVALIDCALL`, as it refuses a malformed
     // one; D3D8 answers that refusal alone with `D3DERR_DEVICELOST`.
-    if hr == D3DERR_INVALIDCALL && crate::platform::reset_was_blocked(inner(this)) {
+    if hr == D3DERR_INVALIDCALL
+        && Direct3D8::backend(device(this).parent).reset_was_blocked(inner(this))
+    {
         return D3DERR_DEVICELOST;
     }
     if hr == D3D_OK {

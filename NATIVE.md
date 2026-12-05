@@ -3,7 +3,8 @@
 `libd3d9.dylib` is mtld3d's Direct3D 9 implementation as one native macOS
 library, without Wine. It is for the native host of a statically recompiled
 game: a program that already contains the game's Direct3D 9 client code and
-needs something on macOS to answer those calls.
+needs something on macOS to answer those calls. The same library answers
+Direct3D 8 as well, through `Direct3DCreate8`, on its Direct3D 9 device.
 
 No header ships with it, and it is not a toolkit for writing new Direct3D 9
 applications. The host brings its own declarations of the Direct3D 9 types and
@@ -43,17 +44,24 @@ The library is ad-hoc signed by the linker, with no Team ID. A host built
 with the Hardened Runtime and library validation loads it only after signing
 it with the host's own identity, as it signs its other bundled libraries.
 
-It exports these three functions and no other symbol:
+It exports these four functions and no other symbol:
 
 ```c
 IDirect3D9 *Direct3DCreate9(UINT SDKVersion);
 HRESULT Direct3DCreate9Ex(UINT SDKVersion, IDirect3D9Ex **ppD3D);
+IDirect3D8 *Direct3DCreate8(UINT SDKVersion);
 HRESULT mtld3d_set_lock_memory_source(void *(*reserve)(void *user, size_t len, size_t align),
                                       void *user);
 ```
 
 - `SDKVersion` is not checked.
 - `Direct3DCreate9Ex` returns `D3DERR_INVALIDCALL` for a null `ppD3D`.
+- `Direct3DCreate8` makes an `IDirect3D9` of its own and wraps it: every
+  Direct3D 8 object stands for a Direct3D 9 object of the library and
+  converts each call into that object's, so a D3D8 device draws, presents
+  and behaves as the library's D3D9 device does, its window, threads, Lock
+  memory and configuration included. It returns null when the `IDirect3D9`
+  cannot be made.
 - `mtld3d_set_lock_memory_source` is optional; [Lock memory](#lock-memory)
   describes it.
 
@@ -67,8 +75,8 @@ Keep the library loaded until the process exits; do not `dlclose` it. The
 AppKit notification observers it installs stay registered for the life of the
 process.
 
-The first call to `Direct3DCreate9` or `Direct3DCreate9Ex` sets up the
-process, once:
+The first call to `Direct3DCreate9`, `Direct3DCreate9Ex` or `Direct3DCreate8`
+sets up the process, once:
 
 - It makes the Lock memory source final: the host's, if
   `mtld3d_set_lock_memory_source` named one before, else the library's own
@@ -180,12 +188,12 @@ By default the memory behind `Lock` pointers comes from the library's own
 allocator, anywhere in the process. A host that needs those pointers inside a
 range of its own, such as the address window of a 32-bit guest, calls
 `mtld3d_set_lock_memory_source(reserve, user)` before the first
-`Direct3DCreate9` or `Direct3DCreate9Ex`:
+`Direct3DCreate9`, `Direct3DCreate9Ex` or `Direct3DCreate8`:
 
 - It returns `D3D_OK` the first time.
 - It returns `D3DERR_INVALIDCALL` and changes nothing for a null `reserve`,
-  for a second call, and for a call after the first `Direct3DCreate9` or
-  `Direct3DCreate9Ex`.
+  for a second call, and for a call after the first `Direct3DCreate9`,
+  `Direct3DCreate9Ex` or `Direct3DCreate8`.
 
 From then on, the system-memory copy of every texture, surface, vertex buffer
 and index buffer, which `Lock` points into, comes from `reserve`, and so do
@@ -251,13 +259,13 @@ gets a 1600x1200 back buffer.
 
 ## Calling without a header
 
-The library implements the interfaces of the Windows SDK's `d3d9.h`, with each
-interface's methods in that header's order. A COM object's first word points
-at its table of function pointers, and `this` is each method's first
-argument. Every function and method uses the Apple arm64 C calling
-convention: `WINAPI` and `STDMETHODCALLTYPE` stand for nothing. A C++ host
-that calls through its own class declarations has to make sure they compile to
-this layout.
+The library implements the interfaces of the Windows SDK's `d3d9.h`, and
+through `Direct3DCreate8` those of `d3d8.h`, with each interface's methods in
+that header's order. A COM object's first word points at its table of
+function pointers, and `this` is each method's first argument. Every
+function and method uses the Apple arm64 C calling convention: `WINAPI` and
+`STDMETHODCALLTYPE` stand for nothing. A C++ host that calls through its own
+class declarations has to make sure they compile to this layout.
 
 The method counts, `IUnknown`'s three included, are a check for a host's
 declarations:
@@ -270,6 +278,9 @@ declarations:
 | `IDirect3DDevice9Ex` | 134 |
 | `IDirect3DSwapChain9` | 10 |
 | `IDirect3DSwapChain9Ex` | 13 |
+| `IDirect3D8` | 16 |
+| `IDirect3DDevice8` | 97 |
+| `IDirect3DSwapChain8` | 5 |
 
 The Windows integer types keep their Windows widths, which differ from the C
 types of the same name on macOS, where `long` is 64 bits:
@@ -293,9 +304,13 @@ x64 compiler lays them out:
 | `D3DPRESENTSTATS` | 32 bytes, `SyncQPCTime` at offset 16 |
 | `D3DADAPTER_IDENTIFIER9` | `DriverVersion` at offset 1056; the library writes 1100 bytes |
 | `D3DDISPLAYMODEEX` | 24 bytes, and `Size` must be 24 |
+| `D3DPRESENT_PARAMETERS8` | 56 bytes, `hDeviceWindow` at offset 24 |
+| `D3DADAPTER_IDENTIFIER8` | `DriverVersion` at offset 1024; the library writes 1068 bytes |
 
 - Every enum value, flag and structure field is the Windows SDK's, from
-  `d3d9.h`, `d3d9types.h` and `d3d9caps.h`.
+  `d3d9.h`, `d3d9types.h` and `d3d9caps.h`, and for Direct3D 8 from `d3d8.h`,
+  `d3d8types.h` and `d3d8caps.h`. A D3D8 vertex-shader handle is a 32-bit
+  `DWORD`, as in `d3d8.h`: the library hands out small handles, not addresses.
 - No method takes a wide string. The strings in `D3DADAPTER_IDENTIFIER9` are
   8-bit `char` arrays.
 - The result codes are those of `d3d9.h`: `D3DERR_INVALIDCALL` is

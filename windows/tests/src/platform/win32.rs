@@ -235,6 +235,30 @@ pub fn direct3d_create9(sdk_version: u32) -> *mut c_void {
     unsafe { Direct3DCreate9(sdk_version) }
 }
 
+/// `Direct3DCreate8(sdk_version)` of the layer's `d3d8.dll`, which sits in the layer's directory.
+///
+/// # Panics
+///
+/// Panics when `d3d8.dll` does not load or exports no `Direct3DCreate8`, and
+/// when it answers without loading `mtld3d.dll`: then it is not the layer's.
+#[must_use]
+pub fn direct3d_create8(sdk_version: u32) -> *mut c_void {
+    let module = load_library(c"d3d8.dll").expect("LoadLibrary(d3d8.dll)");
+    let create = library_export(module, c"Direct3DCreate8");
+    assert!(!create.is_null(), "d3d8.dll exports Direct3DCreate8");
+    // SAFETY: the export has `Direct3DCreate8`'s signature.
+    let create = unsafe {
+        core::mem::transmute::<*mut c_void, unsafe extern "system" fn(u32) -> *mut c_void>(create)
+    };
+    // SAFETY: the export takes any version.
+    let d3d = unsafe { create(sdk_version) };
+    assert!(
+        module_loaded(c"mtld3d.dll"),
+        "Direct3DCreate8 answered, but no mtld3d.dll is loaded: this is not the layer's d3d8.dll"
+    );
+    d3d
+}
+
 /// `Direct3DCreate9Ex`, resolved by name from the loaded `d3d9.dll`; `None` without the export.
 #[must_use]
 pub fn direct3d_create9_ex() -> Option<unsafe extern "system" fn(u32, *mut *mut c_void) -> i32> {
