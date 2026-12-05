@@ -5,7 +5,7 @@ use std::{
 
 use mtld3d_shared::{
     MetalHandle,
-    mtl::{DeviceCapsFlags, PresentDebugFlags},
+    mtl::{DeviceCapsFlags, PresentDebugFlags, PresenterThreadFlags},
     mtl_handle::{MTLCommandQueueKind, MTLDeviceKind, MTLTextureKind, NSViewKind},
     record_handle::DeviceRecordHandle,
 };
@@ -191,6 +191,7 @@ pub struct DeviceCaps {
 pub fn create_command_queue(
     gate: Option<PathBuf>,
     present_debug: PresentDebugFlags,
+    presenter_thread: PresenterThreadFlags,
 ) -> Option<DeviceCaps> {
     let device = pinned_device()?;
     let queue = device.newCommandQueue()?;
@@ -203,7 +204,7 @@ pub fn create_command_queue(
     let queue_handle =
         unsafe { MetalHandle::<MTLCommandQueueKind>::new(Retained::into_raw(queue) as u64) };
     let record = DeviceRecord::new(queue_handle, gate, present_debug);
-    if !super::presenter::spawn(&record) {
+    if !super::presenter::spawn(&record, presenter_thread) {
         return None;
     }
     let min_linear_texture_align = min_linear_texture_align(&device);

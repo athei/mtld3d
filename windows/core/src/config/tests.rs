@@ -43,6 +43,7 @@ fn defaults_match_documented_values() {
     assert_eq!(d.pagebox_pool_cap_bytes, 128 * 1024 * 1024);
     assert_eq!(d.present_max_fps, 0);
     assert_eq!(d.present_max_frame_latency, 0, "auto");
+    assert!(d.present_high_priority_threads);
     assert_eq!(d.render_scale_percent, 100);
 }
 
@@ -515,6 +516,22 @@ fn present_gate_file_is_a_plain_string() {
     );
     let cfg = parse(None, "debug.presentGateFile =\n", None);
     assert!(cfg.present_gate_file.is_empty(), "empty disables the gate");
+}
+
+#[test]
+fn present_high_priority_threads_defaults_on_and_parses_off() {
+    let on = |body: &str| parse(None, body, None).present_high_priority_threads;
+    assert!(on(""), "on by default");
+    assert!(!on("present.highPriorityThreads = false\n"));
+    assert!(on("present.highPriorityThreads = true\n"));
+    assert!(
+        on("present.highPriorityThreads = maybe\n"),
+        "an unparsable value keeps the default"
+    );
+    assert!(
+        !parse(None, "", Some("present.highPriorityThreads=false")).present_high_priority_threads,
+        "the env override reaches the key"
+    );
 }
 
 #[test]

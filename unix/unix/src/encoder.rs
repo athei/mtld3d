@@ -9334,16 +9334,23 @@ pub trait SubmitSpawner: Send + 'static {
     -> std::io::Result<thread::JoinHandle<()>>;
 }
 
-struct NativeSubmitSpawner;
+/// The submit worker of a real device, at the class `present.highPriorityThreads` chose.
+struct NativeSubmitSpawner {
+    high_priority: bool,
+}
 
 impl SubmitSpawner for NativeSubmitSpawner {
     fn spawn(
         self,
         work: impl FnOnce() + Send + 'static,
     ) -> std::io::Result<thread::JoinHandle<()>> {
+        let high_priority = self.high_priority;
         thread::Builder::new()
             .name("mtld3d-submit".into())
-            .spawn(work)
+            .spawn(move || {
+                crate::thread_qos::frame_thread_start(high_priority);
+                work();
+            })
     }
 }
 
@@ -9386,14 +9393,10 @@ impl EncoderThread {
         cache_path: Option<PathBuf>,
         startup: crate::encoder_service::EncoderStartup,
     ) -> std::io::Result<Self> {
-        Self::spawn_with_submit(
-            gpu_caps,
-            config,
-            prewarm_rx,
-            cache_path,
-            startup,
-            NativeSubmitSpawner,
-        )
+        let submit = NativeSubmitSpawner {
+            high_priority: config.present_high_priority_threads,
+        };
+        Self::spawn_with_submit(gpu_caps, config, prewarm_rx, cache_path, startup, submit)
     }
 
     /// Start the real encoder and wait for its submit-worker startup result.
@@ -9407,9 +9410,11 @@ impl EncoderThread {
     ) -> std::io::Result<Self> {
         let (sender, receiver) = mpsc::sync_channel::<EncoderMessage>(API_FRAME_CHANNEL_CAP);
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+        let high_priority = config.present_high_priority_threads;
         let handle = thread::Builder::new()
             .name("mtld3d-encoder".into())
             .spawn(move || {
+                crate::thread_qos::frame_thread_start(high_priority);
                 encoder_thread_main(&receiver, &prewarm_rx, ready_tx, &startup, move |startup| {
                     FrameEncoder::new(
                         gpu_caps,

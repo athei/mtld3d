@@ -11,7 +11,7 @@ use std::{
 };
 
 use mtld3d_shared::{
-    mtl::PresentDebugFlags,
+    mtl::{PresentDebugFlags, PresenterThreadFlags},
     mtl_handle::{CAMetalLayerKind, MTLCommandQueueKind, MTLTextureKind},
 };
 use objc2_metal::MTLPixelFormat;
@@ -90,7 +90,10 @@ fn a_record_keeps_the_queue_alive_for_its_thread() {
     let handle =
         unsafe { MetalHandle::<MTLCommandQueueKind>::new(Retained::into_raw(queue) as u64) };
     let record = DeviceRecord::new(handle, None, PresentDebugFlags::empty());
-    assert!(spawn(&record), "the presenter thread starts");
+    assert!(
+        spawn(&record, PresenterThreadFlags::empty()),
+        "the presenter thread starts"
+    );
     stop_and_join(record.present());
 }
 

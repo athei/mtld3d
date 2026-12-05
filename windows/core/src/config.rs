@@ -263,6 +263,17 @@ pub struct Mtld3dConfig {
     /// whose frame times vary. Default: `auto`. File key:
     /// `present.maxFrameLatency`.
     pub present_max_frame_latency: u32,
+    /// Run the device's frame threads at the user-interactive scheduling class.
+    ///
+    /// The encoder, submit and presenter threads are on every frame's path:
+    /// a readback or query the game waits on waits for them, and the display
+    /// waits for the presenter. At the default class macOS can hold them off
+    /// a core for milliseconds under load. `true` starts them at
+    /// user-interactive, the class the system keeps on a core longest; macOS
+    /// still picks the cores. Each device's threads take the value its
+    /// `CreateDevice` resolved. Default: `true`. File key:
+    /// `present.highPriorityThreads`.
+    pub present_high_priority_threads: bool,
     /// Render resolution as a percentage of the reported back buffer, `MetalFX`-upscaled.
     ///
     /// `100` (the default) renders at the size the game sees, which is an
@@ -403,6 +414,7 @@ impl Default for Mtld3dConfig {
             pagebox_pool_cap_bytes: DEFAULT_PAGEBOX_POOL_CAP_BYTES,
             present_max_fps: 0,
             present_max_frame_latency: 0,
+            present_high_priority_threads: true,
             render_scale_percent: 100,
             render_lod_bias: true,
             render_panel_fit: true,
@@ -583,6 +595,10 @@ pub fn log_options(cfg: &Mtld3dConfig) {
     );
     info!(
         target: crate::LOG_TARGET,
+        "config: present.highPriorityThreads = {}", cfg.present_high_priority_threads
+    );
+    info!(
+        target: crate::LOG_TARGET,
         "config: render.scale = {}",
         f64::from(cfg.render_scale_percent) / 100.0
     );
@@ -674,6 +690,9 @@ fn apply(cfg: &mut Mtld3dConfig, source: &str, key: &str, value: &str) {
         "present.maxFps" => assign_max_fps(source, value, &mut cfg.present_max_fps),
         "present.maxFrameLatency" => {
             assign_frame_latency(source, value, &mut cfg.present_max_frame_latency);
+        }
+        "present.highPriorityThreads" => {
+            assign_bool(source, key, value, &mut cfg.present_high_priority_threads);
         }
         "render.scale" => assign_render_scale(source, value, &mut cfg.render_scale_percent),
         "render.lodBias" => assign_bool(source, key, value, &mut cfg.render_lod_bias),

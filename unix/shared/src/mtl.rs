@@ -1073,6 +1073,18 @@ bitflags::bitflags! {
 }
 
 bitflags::bitflags! {
+    /// How a queue's presenter thread runs, from `CreateCommandQueueParams`.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct PresenterThreadFlags: u32 {
+        /// Start the presenter at the user-interactive scheduling class.
+        ///
+        /// `present.highPriorityThreads`, which starts the device's encoder
+        /// and submit threads there too.
+        const HIGH_PRIORITY = 1 << 0;
+    }
+}
+
+bitflags::bitflags! {
     /// Presenter switches a queue keeps for its lifetime, from `CreateCommandQueueParams`.
     ///
     /// Diagnostic seams for the test suite; a game runs with none set.
