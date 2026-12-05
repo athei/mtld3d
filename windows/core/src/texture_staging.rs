@@ -318,7 +318,7 @@ pub const fn decide_staging_write(write: &StagingWrite) -> LockAction {
 pub enum ReleasedLevelFill {
     /// The pages as the allocator hands them out, a released resource's bytes.
     AsAllocated,
-    /// Zero, which is what a level the GPU never received holds there.
+    /// Zero, which is what a level nothing wrote reads in D3D9.
     Zeroed,
     /// The level read back from the GPU.
     ReadBack,
@@ -330,9 +330,10 @@ pub enum ReleasedLevelFill {
 /// GPU, and D3D9 hands a `LockRect` the level's current contents. So the
 /// released staging is re-created and refilled from the GPU, unless the
 /// caller has declared the contents dead or the GPU never received the level.
-/// A level the GPU never received holds zero there, as every new texture
-/// does, so its staging starts zeroed instead of holding a released
-/// resource's bytes.
+/// A level the GPU never received reads zero wherever nothing wrote it, as
+/// every level of a new D3D9 texture does, so its staging starts zeroed
+/// instead of holding a released resource's bytes, and its first upload
+/// carries the whole level ([`first_upload_carries_level`]).
 ///
 /// `D3DLOCK_DISCARD` is the declaration and the only flag that qualifies: it
 /// is defined for a whole-level lock and promises the caller reads nothing it
@@ -357,16 +358,18 @@ pub const fn released_level_lock_fill(flags: u32, was_uploaded: bool) -> Release
 /// How a CPU write into a released level fills its re-created staging first.
 ///
 /// A re-created staging holds a released resource's bytes until the write
-/// lands, and the upload that follows is the bounding box of every write since
-/// the last flush. That box is only safe to upload while the staging holds the
-/// whole level: two writes before a flush otherwise push those bytes over the
-/// texels between them.
+/// lands, and the upload that follows reads more than the write: the bounding
+/// box of every write since the last flush, or the whole level for a level's
+/// first upload ([`first_upload_carries_level`]). Either is only safe to upload
+/// while the staging holds the whole level: otherwise those bytes reach the
+/// texels the writes left alone.
 ///
 /// A write covering the whole level defines every byte itself and takes the
-/// pages as allocated. A level the GPU never received holds zero there, as
-/// every new texture does, so a partial write into one starts from zero. A
-/// partial write into an uploaded level reads it back, since the GPU copy is
-/// the only holder of the texels the write leaves alone.
+/// pages as allocated. A level the GPU never received reads zero wherever
+/// nothing wrote it, as every level of a new D3D9 texture does, so a partial
+/// write into one starts from zero. A partial write into an uploaded level
+/// reads it back, since the GPU copy is the only holder of the texels the
+/// write leaves alone.
 #[must_use]
 pub const fn released_level_write_fill(whole_level: bool, was_uploaded: bool) -> ReleasedLevelFill {
     if whole_level {
@@ -384,15 +387,18 @@ pub const fn released_level_write_fill(whole_level: bool, was_uploaded: bool) ->
 /// creation on, and the contents of a new Metal texture are not defined. So
 /// the first upload of a subresource carries the whole level even when its
 /// first write covers part of it, and only the uploads after it narrow to
-/// what was written. A texture drawn on the GPU ([`drawn_on_gpu`]) is the
-/// exception: its pixels arrive without an upload.
+/// what was written. The GPU's own pixels are the exception, since they arrive
+/// without an upload and the CPU image lacks them: a texture drawn on the GPU
+/// ([`drawn_on_gpu`]), and a subresource a GPU operation wrote that the staging
+/// has not received (`gpu_holds`), upload what was written alone.
 #[must_use]
 pub const fn first_upload_carries_level(
     was_uploaded: bool,
+    gpu_holds: bool,
     usage: u32,
     flags: TextureFlags,
 ) -> bool {
-    !was_uploaded && !drawn_on_gpu(usage, flags)
+    !was_uploaded && !gpu_holds && !drawn_on_gpu(usage, flags)
 }
 
 /// Whether a texture's pixels are drawn on the GPU without the CPU side knowing when.

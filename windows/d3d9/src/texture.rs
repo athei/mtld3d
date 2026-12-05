@@ -734,8 +734,8 @@ impl TextureInner {
     ///
     /// `rect` once the subresource has been uploaded, and the whole level for
     /// its first upload ([`first_upload_carries_level`]), whatever its first
-    /// write covered. `face` is a cube face and zero for every other texture
-    /// kind.
+    /// write covered, unless the GPU holds pixels its staging lacks. `face` is
+    /// a cube face and zero for every other texture kind.
     fn upload_rect(&self, face: u32, level: usize, rect: DirtyRect) -> DirtyRect {
         let was_uploaded = self.cube.as_deref().map_or_else(
             || self.was_uploaded.get(level),
@@ -745,7 +745,12 @@ impl TextureInner {
             },
         );
         if was_uploaded.is_some_and(|&uploaded| {
-            first_upload_carries_level(uploaded, self.d3d_usage, self.flags)
+            first_upload_carries_level(
+                uploaded,
+                self.level_authority.gpu_holds(face, level),
+                self.d3d_usage,
+                self.flags,
+            )
         }) {
             DirtyRect::full(self.mip_width(level), self.mip_height(level))
         } else {
@@ -976,7 +981,8 @@ impl TextureInner {
     /// per lock, which the warning names. `D3DLOCK_DISCARD` and a level the GPU
     /// never received skip it: the first takes the pages as allocated, because
     /// the caller declared the old contents dead, and the second takes them
-    /// zeroed, which is what the GPU holds for a level it never received.
+    /// zeroed, which is what D3D9 reads for a level nothing wrote; its first
+    /// upload then carries the whole level.
     fn ensure_staging_for_lock(&mut self, level: usize, flags: u32) -> bool {
         if self.dropped_staging & (1u32 << level) == 0 {
             return true;
@@ -1026,14 +1032,15 @@ impl TextureInner {
     /// Re-create released `level`'s staging for a partial CPU write of it.
     ///
     /// The upload the write schedules is the bounding box of every write since
-    /// the last flush, which is sound only over a staging holding the whole
-    /// level, so the level is read back from the GPU before the write lands.
-    /// It then keeps its staging (`kept_staging`): a level written in part
-    /// after its release is written again, and each release would cost the
-    /// same blocking read at the next write. A level the GPU never received
-    /// holds zero there, so its staging starts zeroed instead, and a
-    /// whole-level write takes the pages as allocated. Returns false when the
-    /// read back fails, which rejects the write.
+    /// the last flush, or the whole level for its first upload, which is sound
+    /// only over a staging holding the whole level, so the level is read back
+    /// from the GPU before the write lands. It then keeps its staging
+    /// (`kept_staging`): a level written in part after its release is written
+    /// again, and each release would cost the same blocking read at the next
+    /// write. A level the GPU never received reads zero wherever nothing wrote
+    /// it, as in D3D9, so its staging starts zeroed instead, and a whole-level
+    /// write takes the pages as allocated. Returns false when the read back
+    /// fails, which rejects the write.
     fn ensure_staging_for_write(&mut self, level: usize, whole_level: bool) -> bool {
         if self.dropped_staging & (1u32 << level) == 0 {
             return true;
@@ -3456,10 +3463,10 @@ impl TextureInner {
     /// Mark the rectangle a staging write covered dirty, narrowing where it can.
     ///
     /// A write covering the whole destination level marks it whole; a partial
-    /// one narrows the upload to the written union, and the scheduler widens a
-    /// subresource's first upload back to the whole level
-    /// ([`Self::upload_rect`]). Volume levels always mark whole: the upload
-    /// path has no sub-rect form for them.
+    /// one narrows the upload to the written union, which the scheduler widens
+    /// back to the whole level for a subresource's first upload where
+    /// [`Self::upload_rect`] says so. Volume levels always mark whole: the
+    /// upload path has no sub-rect form for them.
     fn mark_written_region(&mut self, level: usize, rect: DirtyRect) {
         self.level_authority.staging_wrote(0, level);
         if self.write_covers_level(level, rect) || self.depth > 1 {
@@ -5155,8 +5162,8 @@ extern "system" fn texture_unlock_rect(this: *mut c_void, level: u32) -> i32 {
     // single byte write and the Box+Arc+Vec work happens at the first bind
     // after it; a render-target texture publishes at the end of this call
     // instead (`publish_gpu_drawn_write`). A writing Lock marks the rect it
-    // named and a READONLY first lock the whole mip; the scheduler widens a
-    // mip's first upload to the whole mip whatever was marked.
+    // named and a READONLY first lock the whole mip; a mip's first upload
+    // carries the whole mip unless the GPU holds its pixels (`upload_rect`).
     match lock_rect {
         Some(rect) if !read_only && !managed_no_dirty => ti.mark_written_region(level_u, rect),
         _ => ti.mark_mip_dirty(level_u),
@@ -5864,8 +5871,8 @@ fn schedule_cube_upload<const ORDERED: bool>(
 /// publishes only the rectangle the game locked, and the level is not
 /// re-announced until the game writes those texels again. Restoring the dirty
 /// state here makes the next bind retry the upload. `rect` is the job's own
-/// region, so a subresource's first upload, which the scheduler widened to
-/// the whole level (`TextureInner::upload_rect`), retries whole although the
+/// region, so a first upload the scheduler widened to the whole level
+/// (`TextureInner::upload_rect`) retries whole although the
 /// subresource already counts as uploaded. The rectangle unions with anything
 /// the game has written since, and a write that already covers the level
 /// keeps it whole, so the retry never narrows what was going to be uploaded
@@ -7247,7 +7254,7 @@ pub extern "system" fn cube_unlock_rect(this: *mut c_void, face: u32, level: u32
     }
     // The 2D rule: a writing Lock marks the rect it named, a READONLY first
     // lock the whole face level, and the face level's first upload carries
-    // the whole of it whatever was marked.
+    // the whole of it unless the GPU holds its pixels.
     match lock_rect {
         Some(rect) if !read_only => ti.mark_cube_written_region(face, level_u, rect),
         _ => ti.mark_cube_dirty(face, level_u),
