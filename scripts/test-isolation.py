@@ -207,6 +207,39 @@ class VariableTests(MakeTestCase):
         output = self.run_make("inspect", succeeds=False)
         self.assertIn("WINE_SDK is not set", output)
 
+    def test_the_native_build_s_targets_alone_need_no_wine_sdk(self):
+        # A dry run: a cargo on PATH that records it ran shows nothing built.
+        tools = self.root / "tools"
+        tools.mkdir()
+        cargo_ran = self.root / "cargo-ran"
+        cargo = tools / "cargo"
+        cargo.write_text(f"#!/bin/sh\ntouch {cargo_ran}\nexit 1\n")
+        cargo.chmod(0o755)
+        self.environment["PATH"] = f"{tools}{os.pathsep}{self.environment['PATH']}"
+        self.environment.pop("WINE_SDK")
+        for goals in (("native-d3d",), ("clippy-native-d3d",), ("doc-native-d3d",),
+                      ("test-e2e-native-d3d",), ("bundle-native-d3d",),
+                      ("native-d3d", "clippy-native-d3d", "doc-native-d3d")):
+            with self.subTest(goals=goals):
+                output = self.run_make("-n", *goals)
+                self.assertNotIn("WINE_SDK is not set", output)
+        self.assertFalse(cargo_ran.exists())
+
+    def test_any_other_goal_or_none_still_needs_wine_sdk(self):
+        # The wrapper includes the Makefile first, so a make naming no goal
+        # builds the Makefile's own default goal, with MAKECMDGOALS empty.
+        self.environment.pop("WINE_SDK")
+        for goals in ((), ("check",), ("native-d3d", "check")):
+            with self.subTest(goals=goals):
+                output = self.run_make("-n", *goals, succeeds=False)
+                self.assertIn("WINE_SDK is not set", output)
+
+    def test_isolated_without_wine_sdk_is_refused_before_cloning(self):
+        self.environment.pop("WINE_SDK")
+        output = self.run_make("-n", "ISOLATED=1", "native-d3d", succeeds=False)
+        self.assertIn("ISOLATED=1 clones WINE_SDK, which is not set", output)
+        self.assertFalse((self.work / ".wine-isolated").exists())
+
     def test_an_install_dir_naming_wine_sdk_is_written_once(self):
         sdk = self.sources["WINE_SDK"]
         for install in (sdk, f"{sdk}/", f"{sdk}/../sdk-source"):

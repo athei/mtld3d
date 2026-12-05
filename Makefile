@@ -1,16 +1,18 @@
 # One Wine install, named by WINE_SDK from the environment or the command line,
 # with no default: the directory holding `bin/wine` and `lib/wine`. It is both
-# the Wine every leg runs under and the SDK every build takes `bin/winebuild`
-# and Wine's link archives from. `make install` installs into it (and into
-# WINE_INSTALL_DIR, below), `make test`, `make conformance` and the benchmarks
-# run under it, and `windows/shim/build.rs` reads it. It is a wine-build arm64
-# Wine: it runs x86 programs through FEX, keeps mtld3d in
-# `lib/wine/d3d9/mtld3d` and loads it from there through its compatdb.so, and
-# carries the link archives of every PE architecture the builds link: i386 for
-# the i686 build, and aarch64, whose archives hold an ARM64 and an ARM64EC
-# half, for the ARM64X build. An x64 game loads the ARM64X build there. An
-# x86_64 Wine, which holds `lib/wine/x86_64-unix` instead, cannot run the
-# ARM64X build and is refused (WINE_ARM64_CHECK, below).
+# the Wine the Wine legs run under and the SDK the PE builds take
+# `bin/winebuild` and Wine's link archives from. `make install` installs into
+# it (and into WINE_INSTALL_DIR, below), `make test`, `make conformance` and
+# the benchmarks run under it, and `windows/shim/build.rs` reads it. The native
+# build's targets read nothing in it and run without it when the make names
+# only them (WINE_FREE_GOALS, below). It is a wine-build arm64 Wine: it runs
+# x86 programs through FEX, keeps mtld3d in `lib/wine/d3d9/mtld3d` and loads
+# it from there through its compatdb.so, and carries the link archives of every
+# PE architecture the builds link: i386 for the i686 build, and aarch64, whose
+# archives hold an ARM64 and an ARM64EC half, for the ARM64X build. An x64
+# game loads the ARM64X build there. An x86_64 Wine, which holds
+# `lib/wine/x86_64-unix` instead, cannot run the ARM64X build and is refused
+# (WINE_ARM64_CHECK, below).
 #
 # WINE_SDK_REQUIRE below lists what it has to hold; a runtime-only Wine is
 # refused.
@@ -40,13 +42,17 @@ OLD_WINE_VARIABLES := $(strip $(foreach v,WINE_X86_64 WINE_ARM64 WINE_SDK_ARM64X
 ifneq ($(OLD_WINE_VARIABLES),)
 $(error these variables are no longer read: $(OLD_WINE_VARIABLES). WINE_SDK names the one Wine every build, install and leg uses, an arm64 Wine, and the ARM64X build is always built; unset them and set WINE_SDK)
 endif
-# The native build and its lint run no Wine and link no PE, so a make that asks
-# for nothing else (a host embedding the dylib builds only that) needs no
-# WINE_SDK. A make naming no goal builds the PE DLLs, and does.
-WINE_FREE_GOALS := native-d3d clippy-native-d3d
+
+# 1 when the make names at least one goal and every goal it names is in the
+# list $(1), empty otherwise.
+only_goals = $(if $(MAKECMDGOALS),$(if $(filter-out $(1),$(MAKECMDGOALS)),,1))
+
+# The native build's targets, which read nothing in WINE_SDK. A make naming
+# only these runs without it; a make naming any other goal, or none, stops.
+WINE_FREE_GOALS := native-d3d clippy-native-d3d doc-native-d3d test-e2e-native-d3d bundle-native-d3d
 ifeq ($(strip $(WINE_SDK)),)
-ifneq ($(or $(filter-out $(WINE_FREE_GOALS),$(MAKECMDGOALS)),$(if $(MAKECMDGOALS),,all)),)
-$(error WINE_SDK is not set; it names the arm64 Wine tree (holding bin/wine and lib/wine) that every build, install and leg uses)
+ifneq ($(call only_goals,$(WINE_FREE_GOALS)),1)
+$(error WINE_SDK is not set; it names the arm64 Wine tree (holding bin/wine and lib/wine) that every build, install and leg uses; a make naming only the native build's targets ($(WINE_FREE_GOALS)) runs without it)
 endif
 endif
 
@@ -94,7 +100,7 @@ ISOLATED_REGISTRY := $(patsubst %,%/mtld3d-isolated-roots,$(shell git rev-parse 
 # ISOLATED=1 clean-isolated` would re-clone the Wine and the prefix and then
 # remove them. Skipped only when every goal named is one of the cleaners, so a
 # mixed command line still gets its clones.
-ISOLATED_CLEANING := $(if $(MAKECMDGOALS),$(if $(filter-out clean-isolated clean-isolated-orphans clean-bench-ab,$(MAKECMDGOALS)),,1))
+ISOLATED_CLEANING := $(call only_goals,clean-isolated clean-isolated-orphans clean-bench-ab)
 
 # Checked before the clones below are made, which the cleanup at the start of
 # the target would delete from under the Wine this invocation names.
@@ -128,6 +134,11 @@ WINE_SDK_IDENTITY := $(abspath $(WINE_SDK)) $(or $(WINE_SDK_SOURCE_HOST),unread)
 	$(or $(shell stat -f %i:%m '$(WINE_SDK)/bin/wineserver' 2>/dev/null),none)
 
 ifeq ($(ISOLATED),1)
+# Only a make of the native build's targets gets here without WINE_SDK, and
+# those install nothing, so there is nothing to clone or to isolate.
+ifeq ($(strip $(WINE_SDK)),)
+$(error ISOLATED=1 clones WINE_SDK, which is not set; the native build's targets install nothing and run without ISOLATED=1)
+endif
 ISOLATED_PREFIX_SOURCE := $(or $(WINEPREFIX),$(HOME)/.wine)
 ifneq ($(ISOLATED_CLEANING),1)
 # The clone is made once, with its record beside it, and reused only while the
