@@ -207,7 +207,7 @@ class VariableTests(MakeTestCase):
         output = self.run_make("inspect", succeeds=False)
         self.assertIn("WINE_SDK is not set", output)
 
-    def test_the_native_build_s_targets_alone_need_no_wine_sdk(self):
+    def test_the_native_targets_alone_need_no_wine_sdk(self):
         # A dry run: a cargo on PATH that records it ran shows nothing built.
         tools = self.root / "tools"
         tools.mkdir()
@@ -227,9 +227,13 @@ class VariableTests(MakeTestCase):
 
     def test_any_other_goal_or_none_still_needs_wine_sdk(self):
         # The wrapper includes the Makefile first, so a make naming no goal
-        # builds the Makefile's own default goal, with MAKECMDGOALS empty.
+        # builds the Makefile's own default goal, `all`, with MAKECMDGOALS
+        # empty. The other goals run no sub-make, which `make -n` would still
+        # start and which would print the message itself: only the guard of
+        # this make can stop these.
         self.environment.pop("WINE_SDK")
-        for goals in ((), ("check",), ("native-d3d", "check")):
+        for goals in ((), ("all",), ("inspect",), ("native-d3d", "all"),
+                      ("native-d3d", "inspect")):
             with self.subTest(goals=goals):
                 output = self.run_make("-n", *goals, succeeds=False)
                 self.assertIn("WINE_SDK is not set", output)
