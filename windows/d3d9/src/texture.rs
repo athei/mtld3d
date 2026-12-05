@@ -19,8 +19,8 @@ use mtld3d_core::{
     texture_flags::TextureFlags,
     texture_staging::{
         LockAction, MipShape, PreserveKind, ReleasedLevelFill, StagingWrite, decide_lock_action,
-        decide_staging_write, drawn_on_gpu, honoured_lock_flags, is_in_flight,
-        staging_droppable_class, staging_lazy_class,
+        decide_staging_write, drawn_on_gpu, first_upload_carries_level, honoured_lock_flags,
+        is_in_flight, staging_droppable_class, staging_lazy_class,
     },
 };
 use mtld3d_shared::{
@@ -728,6 +728,29 @@ impl TextureInner {
             && rect.y == 0
             && rect.w >= self.mip_width(level)
             && rect.h >= self.mip_height(level)
+    }
+
+    /// The rectangle an upload of `(face, level)` for a write of `rect` carries.
+    ///
+    /// `rect` once the subresource has been uploaded, and the whole level for
+    /// its first upload ([`first_upload_carries_level`]), whatever its first
+    /// write covered. `face` is a cube face and zero for every other texture
+    /// kind.
+    fn upload_rect(&self, face: u32, level: usize, rect: DirtyRect) -> DirtyRect {
+        let was_uploaded = self.cube.as_deref().map_or_else(
+            || self.was_uploaded.get(level),
+            |cube| {
+                self.cube_subresource_index(face, level)
+                    .and_then(|index| cube.was_uploaded.get(index))
+            },
+        );
+        if was_uploaded.is_some_and(|&uploaded| {
+            first_upload_carries_level(uploaded, self.d3d_usage, self.flags)
+        }) {
+            DirtyRect::full(self.mip_width(level), self.mip_height(level))
+        } else {
+            rect
+        }
     }
 
     /// Whether a copy from `src`'s `src_level` reaches every depth slice of `level`.
@@ -3079,7 +3102,7 @@ impl TextureInner {
     /// The cube form of `mark_written_region`.
     fn mark_cube_written_region(&mut self, face: u32, level: usize, rect: DirtyRect) {
         self.level_authority.staging_wrote(face, level);
-        if self.write_covers_level(level, rect) || self.first_upload_pending(face, level) {
+        if self.write_covers_level(level, rect) {
             self.mark_cube_dirty(face, level);
         } else {
             self.mark_cube_dirty_rect(face, level, rect);
@@ -3430,40 +3453,16 @@ impl TextureInner {
         }
     }
 
-    /// Whether `(face, level)`'s Metal texture has never received its pixels.
-    ///
-    /// Such a subresource's first upload must carry the whole level: D3D9
-    /// managed textures start dirty, and the texels a partial write leaves
-    /// alone are staging's, while a fresh Private texture holds whatever its
-    /// memory held. A render target is the exception, since drawing defines
-    /// its Metal texture without any upload. `face` is a cube face index and
-    /// zero for every other texture kind.
-    fn first_upload_pending(&self, face: u32, level: usize) -> bool {
-        if self.d3d_usage & mtld3d_types::D3DUSAGE_RENDERTARGET != 0 {
-            return false;
-        }
-        let uploaded = self.cube.as_deref().map_or_else(
-            || self.was_uploaded.get(level),
-            |cube| {
-                self.cube_subresource_index(face, level)
-                    .and_then(|index| cube.was_uploaded.get(index))
-            },
-        );
-        uploaded.is_some_and(|uploaded| !uploaded)
-    }
-
     /// Mark the rectangle a staging write covered dirty, narrowing where it can.
     ///
     /// A write covering the whole destination level marks it whole; a partial
-    /// one narrows the upload to the written union, unless the level has never
-    /// been uploaded (`first_upload_pending`). Volume levels always mark whole:
-    /// the upload path has no sub-rect form for them.
+    /// one narrows the upload to the written union, and the scheduler widens a
+    /// subresource's first upload back to the whole level
+    /// ([`Self::upload_rect`]). Volume levels always mark whole: the upload
+    /// path has no sub-rect form for them.
     fn mark_written_region(&mut self, level: usize, rect: DirtyRect) {
         self.level_authority.staging_wrote(0, level);
-        if self.write_covers_level(level, rect)
-            || self.depth > 1
-            || self.first_upload_pending(0, level)
-        {
+        if self.write_covers_level(level, rect) || self.depth > 1 {
             self.mark_mip_dirty(level);
         } else {
             self.mark_mip_dirty_rect(level, rect);
@@ -5155,9 +5154,9 @@ extern "system" fn texture_unlock_rect(this: *mut c_void, level: u32) -> i32 {
     // dispatches the actual upload via `schedule_upload`, so Unlock is a
     // single byte write and the Box+Arc+Vec work happens at the first bind
     // after it; a render-target texture publishes at the end of this call
-    // instead (`publish_gpu_drawn_write`). A writing Lock publishes the
-    // rect it named and nothing more, once the mip has been uploaded; a mip's
-    // initial upload, READONLY first lock included, carries the whole mip.
+    // instead (`publish_gpu_drawn_write`). A writing Lock marks the rect it
+    // named and a READONLY first lock the whole mip; the scheduler widens a
+    // mip's first upload to the whole mip whatever was marked.
     match lock_rect {
         Some(rect) if !read_only && !managed_no_dirty => ti.mark_written_region(level_u, rect),
         _ => ti.mark_mip_dirty(level_u),
@@ -5598,6 +5597,7 @@ fn schedule_upload_with_order<const ORDERED: bool>(
         );
         return;
     }
+    let rect = ti.upload_rect(0, level_u, rect);
     // A const-generic test: the bind-time instantiation keeps its code as it
     // was, and the ordered one pays this compare at the identity scale.
     if ORDERED && !ti.render_scale.is_identity() {
@@ -5793,6 +5793,7 @@ fn schedule_cube_upload<const ORDERED: bool>(
     let index = ti
         .cube_subresource_index(face, level_u)
         .expect("validated cube subresource");
+    let rect = ti.upload_rect(face, level_u, rect);
     let block_rows = ti.mip_height(level_u).div_ceil(ti.block_h.max(1));
     let slice_pitch = ti.mip_bytes_per_row(level_u).saturating_mul(block_rows);
     let partial = !ti.write_covers_level(level_u, rect);
@@ -5859,12 +5860,16 @@ fn schedule_cube_upload<const ORDERED: bool>(
 ///
 /// The bind-time flush takes a level's dirty bit and its pending rectangle
 /// before the job crosses to the encoder thread, so an upload that reaches no
-/// command buffer leaves the region unannounced: `UnlockRect` publishes only
-/// the rectangle the game locked, and the level is not re-announced until the
-/// game writes those texels again. Restoring the dirty state here makes the
-/// next bind retry the upload. The rectangle unions with anything the game
-/// has written since, and a write that already covers the level keeps it
-/// whole, so the retry never narrows what was going to be uploaded anyway.
+/// command buffer leaves the region unannounced: a writing `UnlockRect`
+/// publishes only the rectangle the game locked, and the level is not
+/// re-announced until the game writes those texels again. Restoring the dirty
+/// state here makes the next bind retry the upload. `rect` is the job's own
+/// region, so a subresource's first upload, which the scheduler widened to
+/// the whole level (`TextureInner::upload_rect`), retries whole although the
+/// subresource already counts as uploaded. The rectangle unions with anything
+/// the game has written since, and a write that already covers the level
+/// keeps it whole, so the retry never narrows what was going to be uploaded
+/// anyway.
 pub fn redirty_declined_upload(ti: &mut TextureInner, face: u32, level: usize, rect: DirtyRect) {
     if ti.flags.contains(TextureFlags::CUBE) {
         ti.mark_cube_written_region(face, level, rect);
@@ -7240,8 +7245,9 @@ pub extern "system" fn cube_unlock_rect(this: *mut c_void, face: u32, level: u32
     if !read_only && !no_dirty {
         ti.mark_cube_update_dirty(face, level_u, lock_rect);
     }
-    // The 2D rule: a writing Lock publishes the rect it named, a READONLY
-    // first lock triggers the whole face level's initial upload.
+    // The 2D rule: a writing Lock marks the rect it named, a READONLY first
+    // lock the whole face level, and the face level's first upload carries
+    // the whole of it whatever was marked.
     match lock_rect {
         Some(rect) if !read_only => ti.mark_cube_written_region(face, level_u, rect),
         _ => ti.mark_cube_dirty(face, level_u),

@@ -1577,6 +1577,61 @@ fn render_targets_and_shared_textures_are_drawn_on_the_gpu() {
     assert!(!drawn_on_gpu(NO_USAGE, TextureFlags::OFFSCREEN_PLAIN));
 }
 
+/// A plain texture's first upload carries its whole level.
+#[test]
+fn a_never_uploaded_plain_texture_uploads_its_whole_level() {
+    for usage in [NO_USAGE, D3DUSAGE_DYNAMIC] {
+        assert!(
+            first_upload_carries_level(false, usage, TextureFlags::empty()),
+            "usage {usage:#x}"
+        );
+    }
+    assert!(first_upload_carries_level(
+        false,
+        NO_USAGE,
+        TextureFlags::CUBE
+    ));
+    assert!(first_upload_carries_level(
+        false,
+        NO_USAGE,
+        TextureFlags::OFFSCREEN_PLAIN
+    ));
+}
+
+/// An uploaded level narrows its uploads to what was written.
+#[test]
+fn an_uploaded_level_uploads_what_was_written() {
+    for usage in [NO_USAGE, D3DUSAGE_DYNAMIC, D3DUSAGE_RENDERTARGET] {
+        for flags in [TextureFlags::empty(), TextureFlags::SHARED] {
+            assert!(
+                !first_upload_carries_level(true, usage, flags),
+                "usage {usage:#x}, flags {flags:?}"
+            );
+        }
+    }
+}
+
+/// A never-uploaded render target uploads what was written: drawing defines the rest.
+#[test]
+fn a_never_uploaded_render_target_uploads_what_was_written() {
+    assert!(!first_upload_carries_level(
+        false,
+        D3DUSAGE_RENDERTARGET,
+        TextureFlags::empty()
+    ));
+}
+
+/// A never-uploaded shared texture uploads what was written: the other runtime draws the rest.
+#[test]
+fn a_never_uploaded_shared_texture_uploads_what_was_written() {
+    for usage in [NO_USAGE, D3DUSAGE_RENDERTARGET] {
+        assert!(
+            !first_upload_carries_level(false, usage, TextureFlags::SHARED),
+            "usage {usage:#x}"
+        );
+    }
+}
+
 /// Every combination of the write facts, against the rule spelled out case by case.
 #[test]
 fn staging_write_decision_covers_every_combination() {

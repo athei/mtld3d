@@ -378,6 +378,23 @@ pub const fn released_level_write_fill(whole_level: bool, was_uploaded: bool) ->
     }
 }
 
+/// Whether an upload of a subresource carries its whole level rather than the rect written.
+///
+/// A level's CPU image, zero where nothing wrote, is its whole content from
+/// creation on, and the contents of a new Metal texture are not defined. So
+/// the first upload of a subresource carries the whole level even when its
+/// first write covers part of it, and only the uploads after it narrow to
+/// what was written. A texture drawn on the GPU ([`drawn_on_gpu`]) is the
+/// exception: its pixels arrive without an upload.
+#[must_use]
+pub const fn first_upload_carries_level(
+    was_uploaded: bool,
+    usage: u32,
+    flags: TextureFlags,
+) -> bool {
+    !was_uploaded && !drawn_on_gpu(usage, flags)
+}
+
 /// Whether a texture's pixels are drawn on the GPU without the CPU side knowing when.
 ///
 /// A render-target texture is drawn into by the passes it is attached to, and
