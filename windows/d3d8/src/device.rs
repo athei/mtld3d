@@ -29,10 +29,11 @@ use mtld3d_core::d3d8::{
 };
 use mtld3d_shared::{OutPtr, ValueIn, VtableThis};
 use mtld3d_types::{
-    D3D_OK, D3DCAPS8, D3DCAPS9, D3DDEVTYPE_HAL, D3DERR_INVALIDCALL, D3DERR_NOTAVAILABLE,
-    D3DERR_UNSUPPORTEDTEXTUREFILTER, D3DFMT_UNKNOWN, D3DPOOL_SYSTEMMEM, D3DPRESENT_PARAMETERS8,
-    D3DSURFACE_DESC, D3DVIEWPORT9, E_FAIL, Guid, IDirect3D9Vtbl, IDirect3DDevice8Vtbl,
-    IDirect3DDevice9Vtbl, IDirect3DSurface9Vtbl, IID_IDIRECT3DDEVICE8, IUnknownVtbl8, S_FALSE,
+    D3D_OK, D3DCAPS8, D3DCAPS9, D3DDEVTYPE_HAL, D3DERR_DEVICELOST, D3DERR_INVALIDCALL,
+    D3DERR_NOTAVAILABLE, D3DERR_UNSUPPORTEDTEXTUREFILTER, D3DFMT_UNKNOWN, D3DPOOL_SYSTEMMEM,
+    D3DPRESENT_PARAMETERS8, D3DSURFACE_DESC, D3DVIEWPORT9, E_FAIL, Guid, IDirect3D9Vtbl,
+    IDirect3DDevice8Vtbl, IDirect3DDevice9Vtbl, IDirect3DSurface9Vtbl, IID_IDIRECT3DDEVICE8,
+    IUnknownVtbl8, S_FALSE,
 };
 
 use self::{
@@ -496,6 +497,12 @@ fn set_d3d8_defaults(device9: *mut c_void) {
 
 extern "system" fn device_reset(this: *mut c_void, params: *mut D3DPRESENT_PARAMETERS8) -> i32 {
     let hr = with_present_parameters(params, |pp9| dev!(this, reset, pp9));
+    // D3D9 refuses a Reset while the app holds a default-pool resource or an
+    // implicit surface with `D3DERR_INVALIDCALL`, as it refuses a malformed
+    // one; D3D8 answers that refusal alone with `D3DERR_DEVICELOST`.
+    if hr == D3DERR_INVALIDCALL && crate::platform::reset_was_blocked(inner(this)) {
+        return D3DERR_DEVICELOST;
+    }
     if hr == D3D_OK {
         // D3D9's reset returns the device to its defaults; D3D8's, and the D3D8-only state, follow.
         set_d3d8_defaults(inner(this));

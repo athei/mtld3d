@@ -15,12 +15,12 @@ use core::ffi::c_void;
 use mtld3d_tests::{WindowStyle, create_window, deref_vtbl, destroy_window};
 use mtld3d_types::{
     D3D_OK, D3DCAPS8, D3DCLEAR_TARGET, D3DCREATE_HARDWARE_VERTEXPROCESSING, D3DCULL_NONE,
-    D3DDEVTYPE_HAL, D3DERR_INVALIDCALL, D3DFMT_INDEX16, D3DFMT_X8R8G8B8, D3DFVF_DIFFUSE,
-    D3DFVF_XYZRHW, D3DLOCKED_RECT, D3DPOOL_DEFAULT, D3DPOOL_MANAGED, D3DPRESENT_PARAMETERS8,
-    D3DPT_TRIANGLELIST, D3DPT_TRIANGLESTRIP, D3DRS_CULLMODE, D3DRS8_ZBIAS, D3DSBT_ALL,
-    D3DSURFACE_DESC8, D3DSWAPEFFECT_DISCARD, D3DUSAGE_WRITEONLY, Guid, IDirect3D8Vtbl,
-    IDirect3DBuffer8Vtbl, IDirect3DDevice8Vtbl, IDirect3DSurface8Vtbl, IDirect3DTexture8Vtbl,
-    IID_IDIRECT3DTEXTURE8,
+    D3DDEVTYPE_HAL, D3DERR_DEVICELOST, D3DERR_DEVICENOTRESET, D3DERR_INVALIDCALL, D3DFMT_INDEX16,
+    D3DFMT_X8R8G8B8, D3DFVF_DIFFUSE, D3DFVF_XYZRHW, D3DLOCKED_RECT, D3DPOOL_DEFAULT,
+    D3DPOOL_MANAGED, D3DPRESENT_PARAMETERS8, D3DPT_TRIANGLELIST, D3DPT_TRIANGLESTRIP,
+    D3DRS_CULLMODE, D3DRS8_ZBIAS, D3DSBT_ALL, D3DSURFACE_DESC8, D3DSWAPEFFECT_DISCARD,
+    D3DUSAGE_WRITEONLY, Guid, IDirect3D8Vtbl, IDirect3DBuffer8Vtbl, IDirect3DDevice8Vtbl,
+    IDirect3DSurface8Vtbl, IDirect3DTexture8Vtbl, IID_IDIRECT3DTEXTURE8,
 };
 
 #[link(name = "kernel32")]
@@ -63,21 +63,7 @@ impl Device8 {
     fn new() -> Self {
         let d3d = direct3d_create8();
         let window = create_window(SIZE, SIZE, false, &WindowStyle::Borderless);
-        let mut params = D3DPRESENT_PARAMETERS8 {
-            back_buffer_width: SIZE,
-            back_buffer_height: SIZE,
-            back_buffer_format: D3DFMT_X8R8G8B8,
-            back_buffer_count: 1,
-            multi_sample_type: 0,
-            swap_effect: D3DSWAPEFFECT_DISCARD,
-            device_window: window,
-            windowed: 1,
-            enable_auto_depth_stencil: 0,
-            auto_depth_stencil_format: 0,
-            flags: 0,
-            full_screen_refresh_rate_in_hz: 0,
-            full_screen_presentation_interval: 0,
-        };
+        let mut params = windowed_params(window);
         let mut device: *mut c_void = core::ptr::null_mut();
         let hr = call!(
             IDirect3D8Vtbl,
@@ -184,6 +170,25 @@ impl Device8 {
         assert_eq!(release!(self.device), 0, "the device's last reference");
         assert_eq!(release!(self.d3d), 0, "the factory's last reference");
         destroy_window(self.window);
+    }
+}
+
+/// Present parameters for a `SIZE`-square windowed back buffer on `window`.
+const fn windowed_params(window: usize) -> D3DPRESENT_PARAMETERS8 {
+    D3DPRESENT_PARAMETERS8 {
+        back_buffer_width: SIZE,
+        back_buffer_height: SIZE,
+        back_buffer_format: D3DFMT_X8R8G8B8,
+        back_buffer_count: 1,
+        multi_sample_type: 0,
+        swap_effect: D3DSWAPEFFECT_DISCARD,
+        device_window: window,
+        windowed: 1,
+        enable_auto_depth_stencil: 0,
+        auto_depth_stencil_format: 0,
+        flags: 0,
+        full_screen_refresh_rate_in_hz: 0,
+        full_screen_presentation_interval: 0,
     }
 }
 
@@ -904,4 +909,51 @@ fn d3d8_managed_texture_outlives_its_device() {
     );
     assert_eq!(release!(d.d3d), 0);
     destroy_window(d.window);
+}
+
+#[test]
+fn d3d8_reset_refused_for_a_held_resource_is_device_lost() {
+    let d = Device8::new();
+    let mut texture: *mut c_void = core::ptr::null_mut();
+    let hr = call!(
+        IDirect3DDevice8Vtbl,
+        d.device,
+        create_texture,
+        8,
+        8,
+        1,
+        0,
+        D3DFMT_X8R8G8B8,
+        D3DPOOL_DEFAULT,
+        &raw mut texture
+    );
+    assert_eq!(hr, D3D_OK, "CreateTexture");
+
+    // Malformed parameters are refused before the held texture is looked at,
+    // with D3D9's answer, and leave the device as it was.
+    let mut params = windowed_params(d.window);
+    params.swap_effect = 0;
+    let hr = call!(IDirect3DDevice8Vtbl, d.device, reset, &raw mut params);
+    assert_eq!(hr, D3DERR_INVALIDCALL, "Reset with no swap effect");
+    let hr = call!(IDirect3DDevice8Vtbl, d.device, test_cooperative_level);
+    assert_eq!(hr, D3D_OK, "a malformed Reset leaves the device working");
+
+    // The held default-pool texture refuses a well-formed Reset, which D3D8
+    // answers with DEVICELOST where D3D9 says INVALIDCALL.
+    let mut params = windowed_params(d.window);
+    let hr = call!(IDirect3DDevice8Vtbl, d.device, reset, &raw mut params);
+    assert_eq!(
+        hr, D3DERR_DEVICELOST,
+        "Reset with a default-pool texture held"
+    );
+    let hr = call!(IDirect3DDevice8Vtbl, d.device, test_cooperative_level);
+    assert_eq!(hr, D3DERR_DEVICENOTRESET, "the refused Reset is owed");
+
+    assert_eq!(release!(texture), 0, "the texture's last reference");
+    let mut params = windowed_params(d.window);
+    let hr = call!(IDirect3DDevice8Vtbl, d.device, reset, &raw mut params);
+    assert_eq!(hr, D3D_OK, "Reset once the texture is released");
+    let hr = call!(IDirect3DDevice8Vtbl, d.device, test_cooperative_level);
+    assert_eq!(hr, D3D_OK);
+    d.finish();
 }

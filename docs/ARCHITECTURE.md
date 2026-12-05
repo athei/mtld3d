@@ -24,8 +24,13 @@ An x64 game loads `d3d9.dll` and `mtld3d.dll` as ARM64X images, the form an arm6
   D3D9 does not (the vertex-shader handles, the base vertex index of
   `SetIndices`, D3D8's state-block contents, `CopyRects` routed by pool)
   lives on the D3D8 device; the translations themselves are pure functions
-  in `mtld3d_core::d3d8`. It renders nothing and makes no `unix_call` of its
-  own.
+  in `mtld3d_core::d3d8`. One answer the public interface cannot give it,
+  whether a `Reset` was refused for the resources the app still holds
+  (`D3DERR_DEVICELOST` in D3D8, `D3DERR_INVALIDCALL` in D3D9 like any other
+  refusal), comes from `d3d9.dll`'s own export `mtld3d_reset_blocked`, looked
+  up in the module behind the device rather than imported, so a proxy
+  `d3d9.dll` in a game's folder does not keep `d3d8.dll` from loading. It
+  renders nothing, and its only `unix_call` writes its log lines.
 - `mtld3d.dll` — PE shim. Links winecrt0, owns Wine unix-call globals, exports `mtld3d_unix_call()`. Forwards every cross-boundary call from `d3d9.dll` into `mtld3d.so`.
 - `mtld3d.so`: native macOS runtime. Owns Metal integration and is the preferred
   home for deferred D3D9 translation, encoding, compilation, caching and submission.

@@ -145,10 +145,6 @@
   d3d9ex.c:4956 count=1
   d3d9ex.c:4961 count=1
 [i686-arm64/d3d8-device] crash=0
-  d3d8/device.c:1876 count=1
-  d3d8/device.c:1894 count=1
-  d3d8/device.c:1930 count=1
-  d3d8/device.c:2040 count=1
   d3d8/device.c:2065 count=1
   d3d8/device.c:2067 count=1
   d3d8/device.c:2076 count=1
@@ -378,10 +374,6 @@
   d3d9ex.c:4956 count=1
   d3d9ex.c:4961 count=1
 [i686-arm64+scale/d3d8-device] crash=0
-  d3d8/device.c:1876 count=1
-  d3d8/device.c:1894 count=1
-  d3d8/device.c:1930 count=1
-  d3d8/device.c:2040 count=1
   d3d8/device.c:2065 count=1
   d3d8/device.c:2067 count=1
   d3d8/device.c:2076 count=1

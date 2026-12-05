@@ -1068,8 +1068,8 @@ Wine test source, the raw actual-vs-expected failure messages
 (`MTLD3D_CONFORMANCE_RAW_DIR`), and the implementation — independently
 re-checked before retagging. The `d3d8/` clusters were added on 2026-12-05
 the same way, from `dlls/d3d8/tests` of Wine 11.21. Current classifications,
-counted from the `Sites:` tokens below (recounted 2026-12-05): 6 `real`,
-213 `expected`, 0 `caps`, 5 `ceiling`, 4 `flaky`, 1 `untriaged`, 229 unique
+counted from the `Sites:` tokens below (recounted 2026-12-05): 2 `real`,
+213 `expected`, 0 `caps`, 5 `ceiling`, 4 `flaky`, 1 `untriaged`, 225 unique
 sites in all.
 The 2026-07-20 audit recorded every subtest-leg of Wine 11.0's tests
 `crash=0`; on Wine 11.19's tests some record `crash=1`, as the
@@ -2109,16 +2109,8 @@ non-texture surface, and the refused lock of a back buffer that is not
 lockable. Wine 11.21 builds no `d3d8_main` subtest, only these three.
 
 ### d3d8/device.c/test_reset
-Sites: 1876=real 1894=real 1930=real 2040=real
 Sites: 2065=expected 2067=expected 2076=expected 2078=expected
 
-1876, 1894, 1930 and 2040 expect `D3DERR_DEVICELOST` from a `Reset` that an
-outstanding default-pool texture, volume texture or implicit-surface
-reference refuses; D3D8 answers that refusal so, and D3D9, which the
-frontend calls, answers `D3DERR_INVALIDCALL`. The refusal itself and the
-`DEVICENOTRESET` latch after it pass. `d3d8.dll` cannot tell that refusal
-from a refusal of the parameters without repeating D3D9's checks, so it
-passes D3D9's answer on; mapping it needs D3D9 to say which it was.
 2065/2067 and 2076/2078 are the fullscreen Resets to 32x32 and 801x600,
 which the `d3d8` test makes with the display's format (the `d3d9` copy
 zeroes it, see `device.c/test_reset`), so they succeed: the size is not

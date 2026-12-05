@@ -17,12 +17,20 @@ mod hookable;
 const DLL_PROCESS_ATTACH: u32 = 1;
 /// `GetModuleHandleExA` flag: keep the module loaded until the process ends.
 const GET_MODULE_HANDLE_EX_FLAG_PIN: u32 = 1;
+/// `GetModuleHandleExA` flag: take no reference on the module found.
+const GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT: u32 = 2;
 /// `GetModuleHandleExA` flag: the name is an address inside the module.
 const GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS: u32 = 4;
+
+/// `mtld3d_reset_blocked` of mtld3d's `d3d9.dll`.
+///
+/// `TRUE` if a device's last `Reset` was refused for the resources the app still holds.
+type ResetBlockedFn = unsafe extern "system" fn(device: *mut c_void) -> i32;
 
 unsafe extern "system" {
     fn DisableThreadLibraryCalls(module: *mut c_void) -> i32;
     fn GetModuleHandleExA(flags: u32, module_name: *const u8, out: *mut *mut c_void) -> i32;
+    fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
     fn GetProcessHeap() -> *mut c_void;
     fn HeapAlloc(heap: *mut c_void, flags: u32, bytes: usize) -> *mut c_void;
 }
@@ -70,6 +78,43 @@ pub fn pin_image() {
             "CreateDevice: GetModuleHandleEx could not pin d3d8.dll; a FreeLibrary while a device lives unmaps its objects' code"
         );
     }
+}
+
+/// Whether the last `Reset` of the D3D9 device `device9` was refused for the resources still held.
+///
+/// Asks `mtld3d_reset_blocked` of the module the device's vtable lies in,
+/// looked up at the call rather than imported: a proxy `d3d9.dll` in a game's
+/// folder (a mod loader) is the one this image's import binds to, and it
+/// forwards only the names Windows' d3d9.dll has, so an import of this one
+/// would keep `d3d8.dll` from loading. False where the module has no such
+/// export, so a `d3d9.dll` that is not mtld3d's leaves D3D9's answer as it is.
+pub fn reset_was_blocked(device9: *mut c_void) -> bool {
+    // SAFETY: `device9` is a live COM object, whose first field is its vtable pointer.
+    let vtable = unsafe { device9.cast::<*const u8>().read() };
+    let mut module: *mut c_void = core::ptr::null_mut();
+    // SAFETY: kernel32 export; the vtable lies in the image that made the
+    // device, and `module` is a writable local.
+    let found = unsafe {
+        GetModuleHandleExA(
+            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+            vtable,
+            &raw mut module,
+        )
+    };
+    if found == 0 || module.is_null() {
+        return false;
+    }
+    // SAFETY: kernel32 export; `module` is loaded (it made the live device)
+    // and the name is NUL-terminated.
+    let export = unsafe { GetProcAddress(module, c"mtld3d_reset_blocked".as_ptr().cast::<u8>()) };
+    if export.is_null() {
+        return false;
+    }
+    // SAFETY: the export of that name has this signature in every mtld3d
+    // `d3d9.dll`, and a non-null code address is a valid function pointer.
+    let reset_blocked = unsafe { core::mem::transmute::<*mut c_void, ResetBlockedFn>(export) };
+    // SAFETY: `device9` is a live device of the module the export belongs to.
+    unsafe { reset_blocked(device9) != 0 }
 }
 
 /// `text` as a NUL-terminated string on the process heap.

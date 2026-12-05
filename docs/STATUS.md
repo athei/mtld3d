@@ -175,11 +175,8 @@ divergences from D3D9 it keeps on purpose. The tested games are in
 Each fails cleanly, with an absent cap bit or a documented error return,
 unless its entry says otherwise.
 
-- D3D8's `D3DERR_DEVICELOST` from a `Reset` that an outstanding
-  default-pool resource or implicit-surface reference refuses: `d3d8.dll`
-  passes on D3D9's `D3DERR_INVALIDCALL`. ATI2 image surfaces
-  (`CreateImageSurface`), which D3D8 makes in system memory, where ATI2
-  offscreen plains are scratch-only.
+- D3D8's ATI2 image surfaces (`CreateImageSurface`), which D3D8 makes in
+  system memory, where ATI2 offscreen plains are scratch-only.
 
 - Point polygon fill: Metal has no point-fill mode, so the state is warned
   once and drawn solid.
