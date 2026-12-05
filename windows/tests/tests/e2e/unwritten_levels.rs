@@ -43,6 +43,12 @@ const BLOCK_COLUMNS: [(u32, u32); 4] = [(80, 240), (240, 240), (400, 240), (560,
 /// What the block columns of a level written in its outer two columns alone sample, colour lanes.
 const OUTER_COLUMNS_ONLY: [u32; 4] = [RED_RGB, 0, 0, RED_RGB];
 
+/// What the block columns of a level written in its first column alone sample, colour lanes.
+const FIRST_COLUMN_ONLY: [u32; 4] = [RED_RGB, 0, 0, 0];
+
+/// The first block column of a [`PROBE_SIDE`] level, as `[left, top, right, bottom]`.
+const FIRST_COLUMN_RECT: [i32; 4] = [0, 0, 4, PROBE_SIDE.cast_signed()];
+
 const YELLOW_565: u16 = 0xFFE0;
 const RED_565: u16 = 0xF800;
 
@@ -290,11 +296,11 @@ fn update_dxt1_surface(h: &Harness, dst: &Surface<'_>, side: u32, block: [u8; 8]
     assert_eq!(h.update_surface_hr(&source, dst), 0, "UpdateSurface");
 }
 
-/// Write red into the first and last block columns of a [`PROBE_SIDE`] DXT1 surface.
+/// Write red into the block columns of a [`PROBE_SIDE`] DXT1 surface that start at `xs`.
 ///
-/// Two disjoint `UpdateSurface` writes from one system-memory block column,
-/// so the upload they schedule spans the two columns between them.
-fn update_outer_block_columns(h: &Harness, dst: &Surface<'_>) {
+/// One disjoint `UpdateSurface` write per column, each from one system-memory
+/// block column.
+fn update_block_columns(h: &Harness, dst: &Surface<'_>, xs: &[u32]) {
     let rows = (PROBE_SIDE / 4) as usize;
     let column = dxt1_solid_block(RED_565).repeat(rows);
     let source = h.create_offscreen_plain_surface(4, PROBE_SIDE, D3DFMT_DXT1, D3DPOOL_SYSTEMMEM);
@@ -305,7 +311,7 @@ fn update_outer_block_columns(h: &Harness, dst: &Surface<'_>) {
         x2: 4,
         y2: PROBE_SIDE.cast_signed(),
     };
-    for x in [0, PROBE_SIDE - 4] {
+    for &x in xs {
         assert_eq!(
             h.update_surface_region_hr(&source, &rect, dst, (x.cast_signed(), 0)),
             0,
@@ -314,13 +320,29 @@ fn update_outer_block_columns(h: &Harness, dst: &Surface<'_>) {
     }
 }
 
-/// Fail unless every probe sampled red in its outer block columns and black between them.
+/// Write red into the first and last block columns of a [`PROBE_SIDE`] DXT1 surface.
+fn update_outer_block_columns(h: &Harness, dst: &Surface<'_>) {
+    update_block_columns(h, dst, &[0, PROBE_SIDE - 4]);
+}
+
+/// Write red into the first block column of a [`PROBE_SIDE`] DXT1 level through one partial lock.
+fn lock_first_block_column(tex: &Texture<'_>) {
+    let rows = (PROBE_SIDE / 4) as usize;
+    let column = dxt1_solid_block(RED_565).repeat(rows);
+    tex.lock_rect_partial(0, &FIRST_COLUMN_RECT, 0)
+        .write_u8_rect(8, rows, &column);
+}
+
+/// Fail unless every probe sampled `written` in its block columns, colour lanes.
+///
+/// `written` is red in the block columns a write reached and zero in the
+/// rest, which no write reached and so sample black.
 #[track_caller]
-fn assert_outer_columns_only(sampled: &[[u32; 4]], what: &str) {
+fn assert_written_columns_only(sampled: &[[u32; 4]], written: [u32; 4], what: &str) {
     assert!(
-        sampled.iter().all(|columns| *columns == OUTER_COLUMNS_ONLY),
-        "{what}: the block columns between the two writes, never written, sample black in every \
-         round, got {sampled:06x?}"
+        sampled.iter().all(|columns| *columns == written),
+        "{what}: the block columns no write reached sample black in every round, expected \
+         {written:06x?}, got {sampled:06x?}"
     );
 }
 
@@ -384,8 +406,9 @@ fn a_default_pool_level_no_update_reaches_samples_black_after_released_textures(
 /// The texels between two `UpdateSurface` writes of a new default-pool level sample black.
 ///
 /// The level's staging is re-created at the first write, from the page-box
-/// pool the released textures' levels went back to, and the upload of the
-/// two writes is their bounding box, which covers the columns between them.
+/// pool the released textures' levels went back to, and the level's first
+/// upload carries the whole level, the columns between the two writes
+/// included.
 #[test]
 fn texels_between_two_updates_of_a_new_default_pool_level_sample_black() {
     let yellow = dxt1_solid_block(YELLOW_565);
@@ -404,7 +427,34 @@ fn texels_between_two_updates_of_a_new_default_pool_level_sample_black() {
             draw_2d(&h, &probe, CLEAR, BLOCK_COLUMNS)
         },
     );
-    assert_outer_columns_only(&sampled, "default-pool 2D level");
+    assert_written_columns_only(&sampled, OUTER_COLUMNS_ONLY, "default-pool 2D level");
+}
+
+/// One partial `UpdateSurface` into a new default-pool level leaves the rest sampling black.
+///
+/// The one write covers the level's first block column, so no bounding box
+/// of writes reaches the other three: they sample black only because the
+/// level's first upload carries the whole level from its zeroed staging,
+/// never the device memory a released texture of its shape left behind.
+#[test]
+fn texels_a_single_update_leaves_alone_in_a_new_default_pool_level_sample_black() {
+    let yellow = dxt1_solid_block(YELLOW_565);
+    let h = Harness::new();
+    let sampled = probe_after_releases(
+        &h,
+        || {
+            let tex = h.create_texture(PROBE_SIDE, PROBE_SIDE, 1, 0, D3DFMT_DXT1, D3DPOOL_DEFAULT);
+            update_dxt1_level(&h, &tex, 0, yellow);
+            assert_released_yellow(draw_quadrants(&h, &tex, BLACK)[0]);
+        },
+        || {
+            let probe =
+                h.create_texture(PROBE_SIDE, PROBE_SIDE, 1, 0, D3DFMT_DXT1, D3DPOOL_DEFAULT);
+            update_block_columns(&h, &probe.surface_level(0), &[0]);
+            draw_2d(&h, &probe, CLEAR, BLOCK_COLUMNS)
+        },
+    );
+    assert_written_columns_only(&sampled, FIRST_COLUMN_ONLY, "default-pool 2D level");
 }
 
 /// The texels between two `UpdateSurface` writes of a new default-pool cube face sample black.
@@ -430,13 +480,47 @@ fn texels_between_two_updates_of_a_new_default_pool_cube_face_sample_black() {
             draw_cube_face(&h, &probe, CLEAR, BLOCK_COLUMNS)
         },
     );
-    assert_outer_columns_only(&sampled, "default-pool cube face");
+    assert_written_columns_only(&sampled, OUTER_COLUMNS_ONLY, "default-pool cube face");
+}
+
+/// One partial lock of a new managed cube face leaves the rest of the face sampling black.
+///
+/// The lock covers the face's first block column and is the face's first
+/// write, so the face's first upload, which carries the whole face from its
+/// zeroed staging, is the only thing that reaches the other three columns.
+#[test]
+fn texels_a_first_partial_lock_leaves_alone_in_a_new_managed_cube_face_sample_black() {
+    let (row_bytes, yellow) = dxt1_level_bytes(PROBE_SIDE, 0, dxt1_solid_block(YELLOW_565));
+    let rows = (PROBE_SIDE / 4) as usize;
+    let column = dxt1_solid_block(RED_565).repeat(rows);
+    let h = Harness::new();
+    let create = || h.create_cube_texture_owned(PROBE_SIDE, 1, 0, D3DFMT_DXT1, D3DPOOL_MANAGED);
+    let sampled = probe_after_releases(
+        &h,
+        || {
+            let cube = create();
+            for face in 0..6 {
+                cube.lock_rect(face, 0, 0)
+                    .write_u8_rect(row_bytes, rows, &yellow);
+            }
+            assert_released_yellow(draw_cube_face(&h, &cube, BLACK, [(320, 240)])[0]);
+        },
+        || {
+            let probe = create();
+            probe
+                .lock_rect_partial(0, 0, &FIRST_COLUMN_RECT, 0)
+                .write_u8_rect(8, rows, &column);
+            draw_cube_face(&h, &probe, CLEAR, BLOCK_COLUMNS)
+        },
+    );
+    assert_written_columns_only(&sampled, FIRST_COLUMN_ONLY, "managed cube face");
 }
 
 /// The texels between two partial locks of a new dynamic default-pool level sample black.
 ///
 /// A dynamic texture keeps the staging its create took from the page-box
-/// pool, and the upload of the two locks is their bounding box.
+/// pool, and the level's first upload carries the whole level, the columns
+/// between the two locks included.
 #[test]
 fn texels_between_two_locks_of_a_new_dynamic_default_pool_level_sample_black() {
     let yellow = dxt1_solid_block(YELLOW_565);
@@ -471,7 +555,90 @@ fn texels_between_two_locks_of_a_new_dynamic_default_pool_level_sample_black() {
             draw_2d(&h, &probe, CLEAR, BLOCK_COLUMNS)
         },
     );
-    assert_outer_columns_only(&sampled, "dynamic default-pool 2D level");
+    assert_written_columns_only(
+        &sampled,
+        OUTER_COLUMNS_ONLY,
+        "dynamic default-pool 2D level",
+    );
+}
+
+/// One partial lock of a new dynamic default-pool level leaves the rest sampling black.
+///
+/// The lock covers the level's first block column, so no bounding box of
+/// writes reaches the other three: they sample black only because the
+/// level's first upload carries the whole level from its zeroed staging.
+#[test]
+fn texels_a_first_partial_lock_leaves_alone_in_a_new_dynamic_default_pool_level_sample_black() {
+    let yellow = dxt1_solid_block(YELLOW_565);
+    let h = Harness::new();
+    let create = || {
+        h.create_texture(
+            PROBE_SIDE,
+            PROBE_SIDE,
+            1,
+            D3DUSAGE_DYNAMIC,
+            D3DFMT_DXT1,
+            D3DPOOL_DEFAULT,
+        )
+    };
+    let sampled = probe_after_releases(
+        &h,
+        || {
+            let tex = create();
+            lock_dxt1_level(&h, &tex, 0, yellow);
+            assert_released_yellow(draw_quadrants(&h, &tex, BLACK)[0]);
+        },
+        || {
+            let probe = create();
+            lock_first_block_column(&probe);
+            draw_2d(&h, &probe, CLEAR, BLOCK_COLUMNS)
+        },
+    );
+    assert_written_columns_only(&sampled, FIRST_COLUMN_ONLY, "dynamic default-pool 2D level");
+}
+
+/// One partial `ColorFill` of a new offscreen-plain surface leaves the rest reading black.
+///
+/// The fill lands in the surface's zeroed staging and schedules its upload
+/// directly, without the lock or copy bookkeeping, so the surface's first
+/// upload is the only thing that carries the three block columns the fill
+/// leaves alone. A `StretchRect` of the surface over the back buffer reads
+/// its Metal texture.
+#[test]
+fn texels_a_first_partial_color_fill_leaves_alone_in_a_new_offscreen_plain_read_black() {
+    let h = Harness::new();
+    let back_buffer = h.render_target(0);
+    let create = || {
+        h.create_offscreen_plain_surface(PROBE_SIDE, PROBE_SIDE, D3DFMT_X8R8G8B8, D3DPOOL_DEFAULT)
+    };
+    let stretch = |surface: &Surface<'_>, clear: u32| {
+        h.render_once(clear, |d| {
+            assert_eq!(
+                d.stretch_rect(surface, &back_buffer, D3DTEXF_POINT),
+                0,
+                "StretchRect the surface over the back buffer"
+            );
+        });
+        BLOCK_COLUMNS.map(|(x, y)| h.read_pixel(x, y))
+    };
+    let sampled = probe_after_releases(
+        &h,
+        || {
+            let surface = create();
+            assert_eq!(h.color_fill_hr(&surface, YELLOW_X8), 0, "ColorFill yellow");
+            assert_released_yellow(stretch(&surface, BLACK)[0]);
+        },
+        || {
+            let probe = create();
+            assert_eq!(
+                h.color_fill_rect_hr(&probe, FIRST_COLUMN_RECT.into(), RED_X8),
+                0,
+                "ColorFill of the first block column"
+            );
+            stretch(&probe, CLEAR)
+        },
+    );
+    assert_written_columns_only(&sampled, FIRST_COLUMN_ONLY, "offscreen-plain surface");
 }
 
 /// The texels a partial `LockBox` leaves alone in a new dynamic default-pool volume sample black.
