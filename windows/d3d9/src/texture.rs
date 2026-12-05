@@ -3422,10 +3422,7 @@ impl TextureInner {
     /// `Vec<bool>` written through `get_mut`.
     pub fn mark_mip_dirty(&mut self, level: usize) {
         if level < (self.levels as usize).min(32) {
-            self.dirty_mask |= 1 << level;
-            if let Some(slot) = self.pending_upload_rects.get_mut(level) {
-                *slot = None;
-            }
+            self.mark_upload_whole(level);
             if let Some(coverage) = self.staging_coverage.get_mut(level) {
                 coverage.mark_full();
             }
@@ -3444,6 +3441,22 @@ impl TextureInner {
         if let Some(coverage) = self.staging_coverage.get_mut(level) {
             coverage.add(rect, level_w, level_h);
         }
+        self.mark_upload_rect(level, rect);
+    }
+
+    /// Schedule a whole-level upload of in-range `level` without recording a staging write.
+    fn mark_upload_whole(&mut self, level: usize) {
+        self.dirty_mask |= 1 << level;
+        if let Some(slot) = self.pending_upload_rects.get_mut(level) {
+            *slot = None;
+        }
+    }
+
+    /// Schedule an upload of `rect` of in-range `level` without recording a staging write.
+    ///
+    /// A level already dirty for its whole mip stays whole; partial marks
+    /// union.
+    fn mark_upload_rect(&mut self, level: usize, rect: DirtyRect) {
         let already_full = self.dirty_mask & (1 << level) != 0
             && self
                 .pending_upload_rects
@@ -3473,6 +3486,23 @@ impl TextureInner {
             self.mark_mip_dirty(level);
         } else {
             self.mark_mip_dirty_rect(level, rect);
+        }
+    }
+
+    /// Schedule the retry of a declined upload of `rect` of `level`.
+    ///
+    /// The dirty marks are the ones `mark_written_region` sets. The retry
+    /// writes nothing into the staging, so the level's staging coverage stays
+    /// what the writes before it made it.
+    fn mark_declined_upload(&mut self, level: usize, rect: DirtyRect) {
+        self.level_authority.staging_wrote(0, level);
+        if level >= (self.levels as usize).min(32) {
+            return;
+        }
+        if self.write_covers_level(level, rect) || self.depth > 1 {
+            self.mark_upload_whole(level);
+        } else {
+            self.mark_upload_rect(level, rect);
         }
     }
 
@@ -5877,11 +5907,16 @@ fn schedule_cube_upload<const ORDERED: bool>(
 /// the game has written since, and a write that already covers the level
 /// keeps it whole, so the retry never narrows what was going to be uploaded
 /// anyway.
+///
+/// A retry is no staging write, so it leaves the level's staging coverage as
+/// the game's writes made it: a widened first upload of a level the game
+/// wrote in part does not make the staging releasable. Cubes keep no
+/// coverage.
 pub fn redirty_declined_upload(ti: &mut TextureInner, face: u32, level: usize, rect: DirtyRect) {
     if ti.flags.contains(TextureFlags::CUBE) {
         ti.mark_cube_written_region(face, level, rect);
     } else {
-        ti.mark_written_region(level, rect);
+        ti.mark_declined_upload(level, rect);
     }
 }
 
