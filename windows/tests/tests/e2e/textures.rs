@@ -6677,6 +6677,49 @@ fn fills_over_an_unseen_upload_reach_the_surface_across_frames() {
     );
 }
 
+/// A partial `ColorFill` of a new offscreen-plain surface keeps what a `StretchRect` copied in.
+///
+/// The copy writes the surface's Metal texture alone and leaves its staging
+/// zero, so the fill's upload, the surface's first, carries the filled rect
+/// and nothing more: the copied texels around it stay as the GPU holds them.
+#[test]
+fn a_partial_color_fill_after_a_stretch_rect_into_a_new_offscreen_plain_keeps_the_copy() {
+    const YELLOW: u32 = 0xFFFF_FF00;
+    const RED: u32 = 0xFFFF_0000;
+    let h = Harness::new();
+    let source = h.create_offscreen_plain_surface(4, 4, D3DFMT_X8R8G8B8, D3DPOOL_DEFAULT);
+    let target = h.create_offscreen_plain_surface(4, 4, D3DFMT_X8R8G8B8, D3DPOOL_DEFAULT);
+    assert_eq!(
+        h.color_fill_hr(&source, YELLOW),
+        0,
+        "fill the source yellow"
+    );
+    assert_eq!(
+        h.stretch_rect(&source, &target, D3DTEXF_POINT),
+        0,
+        "copy the source into the new surface"
+    );
+    h.render_once(BLACK, |_| {});
+    assert_eq!(
+        h.color_fill_rect_hr(&target, (0, 0, 2, 4), RED),
+        0,
+        "fill the new surface's left half"
+    );
+    let back_buffer = h.render_target(0);
+    h.render_once(BLACK, |d| {
+        assert_eq!(
+            d.stretch_rect(&target, &back_buffer, D3DTEXF_POINT),
+            0,
+            "StretchRect the surface over the back buffer"
+        );
+    });
+    assert_eq!(
+        [h.read_pixel(160, 240), h.read_pixel(480, 240)],
+        [RED, YELLOW],
+        "the fill's left half and the copy's right half"
+    );
+}
+
 /// A partial copy, a draw, another partial copy and a draw each sample their own version.
 ///
 /// The first partial copy lands in place over the whole copy's pending
