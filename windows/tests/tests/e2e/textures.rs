@@ -6683,7 +6683,7 @@ fn fills_over_an_unseen_upload_reach_the_surface_across_frames() {
 /// allocated, which the fill zeroes, so the fill's upload, the surface's first,
 /// carries the filled rect and nothing more: the copied texels around it stay
 /// as the GPU holds them. The fill's upload leads the frame it is scheduled
-/// in, so the copy retires in an earlier frame for the fill to land over it.
+/// in, so the copy goes in an earlier frame for the fill to land over it.
 #[test]
 fn a_partial_color_fill_after_a_stretch_rect_into_a_new_offscreen_plain_keeps_the_copy() {
     const YELLOW: u32 = 0xFFFF_FF00;
@@ -7387,7 +7387,9 @@ fn managed_dirty_initial_partial_lock_and_surface_publication() {
 /// CPU image is its whole content. The lock names the top 16 rows at the
 /// level's origin and the whole level is written through its pointer, the rows
 /// below blue, so they sample blue only when the upload carries them, whatever
-/// the new Metal texture held.
+/// the new Metal texture held. A write past the locked rect is outside the D3D9
+/// lock contract; the test uses it to pin that the first upload carries the
+/// whole level.
 #[test]
 fn managed_first_partial_dirty_lock_publishes_whole_level() {
     const GREEN: u32 = 0xFF00_FF00;
@@ -7412,7 +7414,9 @@ fn managed_first_partial_dirty_lock_publishes_whole_level() {
 /// The lock names the face's top-left quadrant at its origin, and the whole
 /// face is written through its pointer: the quadrant red, the rest green. The
 /// face's first upload carries the whole face, so the three other quadrants
-/// sample green, whatever the new Metal texture held.
+/// sample green, whatever the new Metal texture held. A write past the locked
+/// rect is outside the D3D9 lock contract; the test uses it to pin that the
+/// first upload carries the whole face.
 #[test]
 fn managed_first_partial_lock_of_a_cube_face_publishes_whole_face() {
     const RED: u32 = 0xFFFF_0000;
@@ -7440,7 +7444,9 @@ fn managed_first_partial_lock_of_a_cube_face_publishes_whole_face() {
 /// The lock names the level's top-left quadrant at its origin, and the whole
 /// level is written through its pointer: the quadrant red, the rest green. The
 /// level's first upload carries the whole level, so the three other quadrants
-/// sample green, whatever the new Metal texture held.
+/// sample green, whatever the new Metal texture held. A write past the locked
+/// rect is outside the D3D9 lock contract; the test uses it to pin that the
+/// first upload carries the whole level.
 #[test]
 fn dynamic_first_partial_lock_publishes_whole_level() {
     const RED: u32 = 0xFFFF_0000;
