@@ -2414,6 +2414,34 @@ fn fill_locked_rect(locked: &LockedRect<'_>, w: usize, h: usize, color: u32) {
     }
 }
 
+/// Fill a whole `level_w` x `level_h` level with `color` through a partial lock at its origin.
+///
+/// The writes go past the locked rect, which the D3D9 lock contract does not
+/// allow; the whole-level lock tests use it to give every texel of the level a
+/// known value. It relies on the lock starting at the level's origin: the
+/// pointer is then the base of the level's whole staging allocation and the
+/// pitch is the level's, so `level_h` rows of `level_w` 4-byte texels stay
+/// inside that allocation although the locked rect is smaller.
+fn fill_level_through_origin_lock(
+    locked: &LockedRect<'_>,
+    level_w: usize,
+    level_h: usize,
+    color: u32,
+) {
+    let pitch = usize::try_from(locked.pitch()).expect("positive pitch");
+    let base = locked.bits_ptr();
+    let row = vec![color; level_w];
+    for y in 0..level_h {
+        // SAFETY: the lock starts at the level's origin, so `base` is the start
+        // of the level's staging, which holds `level_h` rows `pitch` apart;
+        // row `y` starts inside it.
+        let dst = unsafe { base.add(y * pitch) };
+        // SAFETY: a row of the level's staging holds `level_w` 4-byte texels,
+        // and the lock guard is held for the whole write.
+        unsafe { core::ptr::copy_nonoverlapping(row.as_ptr().cast::<u8>(), dst, level_w * 4) };
+    }
+}
+
 /// Bind `tex` for point-sampled full-screen draws and hand back the quad.
 ///
 /// Split out of [`sample_quadrants`] for the tests that lock between two
@@ -7398,7 +7426,7 @@ fn managed_first_partial_dirty_lock_publishes_whole_level() {
     let tex = h.create_texture(256, 256, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED);
     {
         let locked = tex.lock_rect_partial(0, &[0, 0, 256, 16], 0);
-        fill_locked_rect(&locked, 256, 256, BLUE);
+        fill_level_through_origin_lock(&locked, 256, 256, BLUE);
         fill_locked_rect(&locked, 256, 16, GREEN);
     }
     assert_pixel_eq(sample_at(&h, &tex, 320, 4).to_pixel(), GREEN, "edited rows");
@@ -7425,7 +7453,7 @@ fn managed_first_partial_lock_of_a_cube_face_publishes_whole_face() {
     let cube = h.create_cube_texture_owned(4, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED);
     {
         let locked = cube.lock_rect_partial(0, 0, &[0, 0, 2, 2], 0);
-        fill_locked_rect(&locked, 4, 4, GREEN);
+        fill_level_through_origin_lock(&locked, 4, 4, GREEN);
         fill_locked_rect(&locked, 2, 2, RED);
     }
     let sampled = sample_cube_face_quadrants(&h, &cube);
@@ -7455,7 +7483,7 @@ fn dynamic_first_partial_lock_publishes_whole_level() {
     let tex = h.create_texture(4, 4, 1, D3DUSAGE_DYNAMIC, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT);
     {
         let locked = tex.lock_rect_partial(0, &[0, 0, 2, 2], 0);
-        fill_locked_rect(&locked, 4, 4, GREEN);
+        fill_level_through_origin_lock(&locked, 4, 4, GREEN);
         fill_locked_rect(&locked, 2, 2, RED);
     }
     let sampled = sample_quadrants(&h, &tex);
