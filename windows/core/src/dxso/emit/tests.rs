@@ -5824,7 +5824,7 @@ fn a_point_filtered_texldl_keeps_its_level() {
 }
 
 #[test]
-fn a_sub_texel_table_no_sample_reads_still_compiles() {
+fn an_unread_sub_texel_table_still_compiles() {
     // The table is declared for any non-zero mask, so a point-filtered slot
     // the shader does not sample, or one bound to a volume, leaves it unread.
     let ps = single_sampler_ps(0x9000_0000);

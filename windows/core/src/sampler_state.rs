@@ -601,14 +601,14 @@ pub fn build_lod_bias_bytes(
 /// Half of D3D's 1/256-texel step, in the normalized coordinates of a `width` by `height` level.
 ///
 /// A point-filtered 2D sample adds it to its coordinate, which picks the
-/// texel D3D hardware's 16.8 fixed-point rounding picks.
+/// texel D3D hardware's 16.8 fixed-point rounding picks. Both extents are
+/// non-zero: they are the size of a texture that exists.
 #[must_use]
 pub fn subtexel_offset(width: u32, height: u32) -> [f32; 2] {
     // D3D9 extents stop at 16384, so `u16` holds them and `f32` exactly; the
-    // saturation and the floor of one keep the conversion total.
-    let step = |extent: u32| {
-        (1.0f32 / 512.0) / f32::from(u16::try_from(extent).unwrap_or(u16::MAX)).max(1.0)
-    };
+    // saturation keeps the conversion total.
+    let step =
+        |extent: u32| (1.0f32 / 512.0) / f32::from(u16::try_from(extent).unwrap_or(u16::MAX));
     [step(width), step(height)]
 }
 

@@ -6209,7 +6209,7 @@ impl FrameEncoder {
         mtld3d_shared::log_once_warn_by!(
             target: LOG_TARGET,
             key: texture_id.raw(),
-            "encoder: texture {:#x} bound but missing from cache — warmup ordering bug",
+            "encoder: texture {:#x} bound but missing from cache: warmup ordering bug",
             texture_id.raw()
         );
         0

@@ -765,8 +765,6 @@ fn subtexel_row(table: &SubtexelTable, slot: usize) -> [u32; 2] {
 }
 
 /// The sub-texel offset is half of D3D's 1/256-texel step, in each axis's own texels.
-///
-/// A zero extent reads as one texel rather than dividing by zero.
 #[test]
 fn subtexel_offset_is_half_a_sub_texel_step_per_axis() {
     let bits = |offset: [f32; 2]| offset.map(f32::to_bits);
@@ -778,7 +776,6 @@ fn subtexel_offset_is_half_a_sub_texel_step_per_axis() {
         bits(subtexel_offset(16384, 640)),
         bits([1.0 / 8_388_608.0, (1.0 / 512.0) / 640.0])
     );
-    assert_eq!(bits(subtexel_offset(0, 0)), bits([1.0 / 512.0; 2]));
 }
 
 #[test]
