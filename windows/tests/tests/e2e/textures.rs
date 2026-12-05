@@ -7336,6 +7336,30 @@ fn managed_dirty_initial_partial_lock_and_surface_publication() {
     );
 }
 
+/// A managed level's first publication carries the whole level.
+///
+/// That holds even when its first write is a dirty sub-rectangle: D3D9 managed
+/// textures start dirty. Texels outside the rectangle show the CPU image, the
+/// same as after an explicit whole-level `AddDirtyRect(NULL)`, never the fresh
+/// GPU texture's.
+#[test]
+fn managed_first_partial_dirty_lock_publishes_whole_level() {
+    const GREEN: u32 = 0xFF00_FF00;
+    let h = Harness::new();
+    let tex = h.create_texture(256, 256, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED);
+    fill_locked_rect(
+        &tex.lock_rect_partial(0, &[0, 0, 256, 16], 0),
+        256,
+        16,
+        GREEN,
+    );
+    assert_pixel_eq(sample_at(&h, &tex, 320, 4).to_pixel(), GREEN, "edited rows");
+    let first = sample_at(&h, &tex, 320, 240).to_pixel();
+    assert_eq!(tex.add_dirty_rect(), 0);
+    let republished = sample_at(&h, &tex, 320, 240).to_pixel();
+    assert_pixel_eq(first, republished, "unedited rows show the CPU image");
+}
+
 /// Odd mip rectangles round outward without publishing unrelated pixels.
 #[test]
 fn managed_dirty_partial_publication_scales_across_independent_mips() {
