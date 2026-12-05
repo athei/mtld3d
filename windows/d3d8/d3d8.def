@@ -1,0 +1,10 @@
+; The exports of d3d8.dll at the ordinals Windows' d3d8.dll gives them.
+;
+; The i686 link (the Makefile's `windows-i686`) reads this file; the link
+; finds each entry under its decorated symbol (`_Name@N`).
+LIBRARY D3D8.DLL
+EXPORTS
+    ValidatePixelShader @1
+    ValidateVertexShader @2
+    DebugSetMute @3
+    Direct3DCreate8 @4

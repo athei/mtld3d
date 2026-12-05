@@ -1983,8 +1983,12 @@ fn translate_instruction(
         // rendering relies on.
         Opcode::Dp3 => format!("float4(dot(({}).xyz, ({}).xyz))", srcs[0], srcs[1]),
         Opcode::Dp4 => format!("float4(dot({}, {}))", srcs[0], srcs[1]),
-        Opcode::Rcp => format!("float4(1.0 / ({}).x)", srcs[0]),
-        Opcode::Rsq => format!("float4(rsqrt(abs(({}).x)))", srcs[0]),
+        // The scalar ops read the last component their source swizzle
+        // selects, as D3D does: a `vs_1_x` source with no replicate swizzle
+        // (`rcp r0, c0`) reads `.w`. SM2+ requires a replicate swizzle, so
+        // there every component is that one.
+        Opcode::Rcp => format!("float4(1.0 / ({}).w)", srcs[0]),
+        Opcode::Rsq => format!("float4(rsqrt(abs(({}).w)))", srcs[0]),
         Opcode::Min => format!("min({}, {})", srcs[0], srcs[1]),
         Opcode::Max => format!("max({}, {})", srcs[0], srcs[1]),
         Opcode::Frc => format!("fract({})", srcs[0]),
@@ -2006,16 +2010,16 @@ fn translate_instruction(
         // `vs_1_1` expp exposes four distinct results. Partial precision is
         // allowed for the exponentials, but Metal can provide full precision.
         Opcode::ExpP if ctx.is_vertex() && ctx.is_sm1() => {
-            let scalar = format!("({}).x", srcs[0]);
+            let scalar = format!("({}).w", srcs[0]);
             format!(
                 "float4(exp2(floor({scalar})), {scalar} - floor({scalar}), \
                  exp2({scalar}), 1.0)"
             )
         }
         // SM2+ expp is the partial-precision twin of exp and broadcasts 2^x.
-        Opcode::Exp | Opcode::ExpP => format!("float4(exp2(({}).x))", srcs[0]),
+        Opcode::Exp | Opcode::ExpP => format!("float4(exp2(({}).w))", srcs[0]),
         // Modern hardware runs the partial-precision logp at full precision.
-        Opcode::Log | Opcode::LogP => format!("float4(log2(abs(({}).x)))", srcs[0]),
+        Opcode::Log | Opcode::LogP => format!("float4(log2(abs(({}).w)))", srcs[0]),
         Opcode::Crs => format!("float4(cross(({}).xyz, ({}).xyz), 0.0)", srcs[0], srcs[1]),
         Opcode::Sgn => format!("sign({})", srcs[0]),
         // D3D9: dp2add dst, s0, s1, s2 — dst.* = (s0.x*s1.x + s0.y*s1.y) + s2.x.

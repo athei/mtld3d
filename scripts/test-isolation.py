@@ -303,6 +303,10 @@ class FakeWineTestCase(MakeTestCase):
                 (self.stage / arch / name).write_bytes(self.fake_pe(self.MACHINES[arch], arch))
             for name in ("d3d9.pdb", "mtld3d.pdb"):
                 (self.stage / arch / name).write_text(arch)
+        # d3d8.dll is built for i686 alone.
+        (self.stage / "i386-windows/d3d8.dll").write_bytes(
+            self.fake_pe(self.MACHINES["i386-windows"], "i386-windows"))
+        (self.stage / "i386-windows/d3d8.pdb").write_text("i386-windows")
         (self.stage / "aarch64-unix/mtld3d.so.dSYM").mkdir(parents=True)
         (self.stage / "aarch64-unix/mtld3d.so").write_text("aarch64-unix")
         self.environment.pop("WINE_INSTALL_DIR")
@@ -666,6 +670,7 @@ class WineTestsFetchTests(MakeTestCase):
                  f"wine-{WINE_RELEASE}-macos-arm64.tar.xz")
     COMPLETE = {"VERSION": "wine-11.21-54-g501796b0ed\n",
                 "i386-windows/d3d9_test.exe": "i386",
+                "i386-windows/d3d8_test.exe": "i386 d3d8",
                 "x86_64-windows/d3d9_test.exe": "x86_64",
                 "x86_64-windows/d3d8_test.exe": "another test"}
 
@@ -719,7 +724,8 @@ class WineTestsFetchTests(MakeTestCase):
     def test_an_asset_whose_tests_lack_a_version_is_refused(self):
         self.pack({name: text for name, text in self.COMPLETE.items() if name != "VERSION"})
         self.assert_refused(f"wine-tests: the lib/wine/tests of {self.ASSET_URL} lack a VERSION "
-                            "naming a Wine version or a d3d9_test.exe; nothing was kept")
+                            "naming a Wine version, a d3d9_test.exe or the i386 d3d8_test.exe; "
+                            "nothing was kept")
 
     def test_an_asset_whose_version_names_no_wine_is_refused(self):
         self.pack({**self.COMPLETE, "VERSION": "\nwine-11.21\n"})
@@ -728,7 +734,12 @@ class WineTestsFetchTests(MakeTestCase):
     def test_an_asset_without_a_d3d9_test_binary_is_refused(self):
         self.pack({name: text for name, text in self.COMPLETE.items()
                    if name != "x86_64-windows/d3d9_test.exe"})
-        self.assert_refused("lack a VERSION naming a Wine version or a d3d9_test.exe")
+        self.assert_refused("lack a VERSION naming a Wine version, a d3d9_test.exe")
+
+    def test_an_asset_without_the_i386_d3d8_test_binary_is_refused(self):
+        self.pack({name: text for name, text in self.COMPLETE.items()
+                   if name != "i386-windows/d3d8_test.exe"})
+        self.assert_refused("or the i386 d3d8_test.exe; nothing was kept")
 
     def test_an_asset_without_tests_is_refused(self):
         self.pack(self.COMPLETE, root="wine/share/tests")
@@ -821,6 +832,10 @@ class InstallLayoutTests(FakeWineTestCase):
         self.assertEqual(self.content(tree / "aarch64-windows/d3d9.dll"), "aarch64-windows")
         self.assertEqual(self.content(tree / "aarch64-windows/mtld3d.dll"), "aarch64-windows")
         self.assertEqual(self.content(tree / "i386-windows/mtld3d.dll"), "i386-windows")
+        self.assertEqual(self.content(tree / "i386-windows/d3d8.dll"), "i386-windows")
+        self.assertFalse((tree / "aarch64-windows/d3d8.dll").exists())
+        # Wine's own d3d8.dll keeps the default directory: no marker replaces it.
+        self.assertFalse((self.arm64 / "lib/wine/i386-windows/d3d8.dll").exists())
         self.assertEqual((tree / "aarch64-unix/mtld3d.so").read_text(), "aarch64-unix")
         self.assertTrue((self.arm64 / "lib/wine/aarch64-windows/d3d9.dll").exists())
         self.assertFalse((self.arm64 / "lib/wine/x86_64-windows/d3d9.dll").exists())

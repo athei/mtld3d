@@ -1,5 +1,5 @@
 [workspace]
-members = ["shim", "d3d9", "core", "tests", "types"]
+members = ["shim", "d3d8", "d3d9", "core", "tests", "types"]
 resolver = "2"
 
 [workspace.package]
