@@ -52,7 +52,7 @@ only_goals = $(if $(MAKECMDGOALS),$(if $(filter-out $(1),$(MAKECMDGOALS)),,1))
 WINE_FREE_GOALS := native-d3d clippy-native-d3d doc-native-d3d test-e2e-native-d3d bundle-native-d3d
 ifeq ($(strip $(WINE_SDK)),)
 ifneq ($(call only_goals,$(WINE_FREE_GOALS)),1)
-$(error WINE_SDK is not set; it names the arm64 Wine tree (holding bin/wine and lib/wine) that every build, install and leg uses; a make naming only the native build's targets ($(WINE_FREE_GOALS)) runs without it)
+$(error WINE_SDK is not set; it names the arm64 Wine tree (holding bin/wine and lib/wine) that the PE builds, the installs and the Wine legs use; a make naming only the native build's targets ($(WINE_FREE_GOALS)) runs without it)
 endif
 endif
 

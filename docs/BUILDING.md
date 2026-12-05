@@ -307,8 +307,9 @@ one fails naming it when it is unset or points at the wrong thing.
 - `WINE_SDK` is read by every target but the native build's five,
   `native-d3d`, `clippy-native-d3d`, `doc-native-d3d`, `test-e2e-native-d3d`
   and `bundle-native-d3d`: the builds, lints and docs take `winebuild` and
-  the link archives from it, and `make install` and every test, conformance
-  and benchmark leg install into it or into a clone of it and run under it.
+  the link archives from it, and `make install` and every Wine test,
+  conformance and benchmark leg install into it or into a clone of it and
+  run under it.
   The native build's targets read nothing in it, and run with it unset when
   the make names only them; a make naming any other goal, or none, stops
   when it is unset.
