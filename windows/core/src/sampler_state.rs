@@ -49,6 +49,9 @@ pub const LOD_BIAS_SLOTS: usize = 16;
 /// Byte length of the fragment LOD uniform.
 pub const LOD_BIAS_BYTES: usize = LOD_BIAS_SLOTS * 16;
 
+/// Byte length of the fragment sub-texel offset uniform, one `float2` row per sampler slot.
+pub const SUBTEXEL_BYTES: usize = LOD_BIAS_SLOTS * 8;
+
 /// Index of the sampler-state array that carries the bound texture's `SetLOD`.
 ///
 /// D3D9 numbers sampler states from `D3DSAMP_ADDRESSU` = 1, so index 0 names
@@ -401,6 +404,46 @@ impl Default for VertexLodTable {
     }
 }
 
+/// The fragment sub-texel offset uniform's bytes.
+///
+/// Row `i` is the [`subtexel_offset`] of the texture bound at sampler slot
+/// `i` when the draw's shader moves that slot's 2D samples onto D3D's
+/// sub-texel grid (`VariantKey::point_filter_mask`), zero for every other
+/// slot. The encoder fills it per draw from the textures it resolves for
+/// binding; the render encoder's last-bound cache decides whether the bytes
+/// need binding in the current pass.
+pub struct SubtexelTable {
+    bytes: [u8; SUBTEXEL_BYTES],
+}
+
+impl SubtexelTable {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            bytes: [0; SUBTEXEL_BYTES],
+        }
+    }
+
+    /// Set sampler slot `slot`'s row, `slot` below [`LOD_BIAS_SLOTS`].
+    pub fn set_row(&mut self, slot: usize, [u, v]: [f32; 2]) {
+        let base = slot * 8;
+        self.bytes[base..base + 4].copy_from_slice(&u.to_le_bytes());
+        self.bytes[base + 4..base + 8].copy_from_slice(&v.to_le_bytes());
+    }
+
+    /// The uniform's bytes: row `i` is the `float2` offset of sampler slot `i`.
+    #[must_use]
+    pub const fn bytes(&self) -> &[u8; SUBTEXEL_BYTES] {
+        &self.bytes
+    }
+}
+
+impl Default for SubtexelTable {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Packed-bits sampler cache key.
 ///
 /// Layout (u64 low-to-high):
@@ -553,6 +596,20 @@ pub fn build_lod_bias_bytes(
         out[base + 12..base + 16].copy_from_slice(&floor.to_le_bytes());
     }
     out
+}
+
+/// Half of D3D's 1/256-texel step, in the normalized coordinates of a `width` by `height` level.
+///
+/// A point-filtered 2D sample adds it to its coordinate, which picks the
+/// texel D3D hardware's 16.8 fixed-point rounding picks.
+#[must_use]
+pub fn subtexel_offset(width: u32, height: u32) -> [f32; 2] {
+    // D3D9 extents stop at 16384, so `u16` holds them and `f32` exactly; the
+    // saturation and the floor of one keep the conversion total.
+    let step = |extent: u32| {
+        (1.0f32 / 512.0) / f32::from(u16::try_from(extent).unwrap_or(u16::MAX)).max(1.0)
+    };
+    [step(width), step(height)]
 }
 
 /// Build a `SamplerSnapshot` from the device's per-stage D3DSAMP array.

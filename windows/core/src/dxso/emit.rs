@@ -137,7 +137,7 @@ bitflags::bitflags! {
 /// emitted).
 // Copy is required by the encoder's pass-specific key adjustment and cache-key probes.
 // The key contains only narrow masks and flags; no resource or heap storage is copied.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct VariantKey {
     pub alpha_func: u8,
@@ -222,7 +222,7 @@ pub struct VariantKey {
     /// `DxsoProgram::color_out_mask`); a write to any other `oCi` sinks into
     /// a plain local. Metal rejects a pipeline whose fragment function writes
     /// a colour slot the pass leaves unbound, so the mask must match the
-    /// pass exactly. Bit 0 is implied: the emitter ORs it in, so the derived
+    /// pass exactly. Bit 0 is implied: the emitter ORs it in, so the
     /// `Default` (0) still means "render target 0 only" and the FF PS, which
     /// writes one output, keys on the default.
     ///
@@ -244,7 +244,6 @@ pub struct VariantKey {
     pub flags: VariantFlags,
 }
 
-// Field by field, so the hash shape stays explicit and independent of the record layout.
 impl VariantKey {
     /// The [`Default`] key, usable in a `const`.
     pub const DEFAULT: Self = Self {
@@ -267,6 +266,13 @@ impl VariantKey {
     };
 }
 
+impl Default for VariantKey {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+// Field by field, so the hash shape stays explicit and independent of the record layout.
 impl core::hash::Hash for VariantKey {
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
         core::hash::Hash::hash(&self.alpha_func, state);
@@ -290,23 +296,22 @@ impl core::hash::Hash for VariantKey {
 
 /// A point-filtered 2D colour sample's coordinate, moved onto D3D's sub-texel grid.
 ///
-/// D3D hardware rounds a texture coordinate to 8 bits of sub-texel precision
-/// (16.8 fixed point in texels, the D3D10 functional spec's figure; D3D9
-/// hardware the same) before it picks texels, so a coordinate within half a
-/// step (1/512 texel) below a texel boundary picks the texel above it. Metal
+/// D3D9 leaves the texel a point sample on a texel boundary picks unspecified.
+/// D3D hardware rounds the coordinate to 8 bits of sub-texel precision (16.8
+/// fixed point in texels, the D3D10 functional spec's rule) before it picks
+/// texels, so a coordinate within half a step (1/512 texel) below a texel
+/// boundary picks the texel above it, and applications rely on that. Metal
 /// samples the float it is given: interpolated across a quad's two triangles,
 /// a boundary coordinate lands a hair below the boundary on one and on it on
 /// the other, and a point-sampled sprite drawn texel for pixel (whose vertices
 /// sit on whole pixels, so every sample is on a boundary) shifts by one texel
-/// along the quad's diagonal. Moving the coordinate up by that half step, in
-/// level 0's texels, picks the texel D3D's rounding picks for every
-/// coordinate but an exact tie, without rounding it. The encoder passes that
-/// half step per sampler slot in the `subtexel` table
-/// (`PS_SUBTEXEL_SLOT`), so the sample adds a uniform: reading the size in
-/// the shader instead (`get_width` / `get_height`) made Metal take about 17%
-/// longer to build the pipeline. Only a point sample's texel choice depends
-/// on the rounding, so only slots in `VariantKey::point_filter_mask` take it;
-/// a linear sample keeps its coordinate as given, and with it a texture read
+/// along the quad's diagonal. Moving the coordinate up by that half step picks
+/// the texel D3D's rounding picks, without rounding it. The encoder passes
+/// that half step per sampler slot in the `subtexel` table
+/// (`PS_SUBTEXEL_SLOT`), so the sample adds a uniform rather than reading the
+/// texture's size. Only a point sample's texel choice depends on the
+/// rounding, so only slots in `VariantKey::point_filter_mask` take it; a
+/// linear sample keeps its coordinate as given, and with it a texture read
 /// that waits on no shader arithmetic.
 pub(super) fn subtexel_coord(slot: impl core::fmt::Display, uv: &str) -> String {
     format!("({uv} + subtexel[{slot}])")

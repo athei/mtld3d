@@ -3,7 +3,7 @@
 //! These assert the presence of key fragments in the generated source —
 //! they do NOT invoke a Metal compiler.
 
-use mtld3d_shared::mtl::{PS_LOD_BIAS_SLOT, VS_POS_FIXUP_SLOT};
+use mtld3d_shared::mtl::{PS_LOD_BIAS_SLOT, PS_SUBTEXEL_SLOT, VS_POS_FIXUP_SLOT};
 use mtld3d_types::{
     D3DCMP_ALWAYS, D3DCMP_GREATER, D3DDECLUSAGE_BINORMAL, D3DDECLUSAGE_FOG, D3DDECLUSAGE_NORMAL,
     D3DFOG_LINEAR, D3DMCS_COLOR1, D3DMCS_COLOR2, D3DMCS_MATERIAL, D3DTA_ALPHAREPLICATE,
@@ -1912,6 +1912,37 @@ fn point_filter_mask_moves_only_point_stages_onto_the_sub_texel_grid() {
 }
 
 #[test]
+fn only_a_point_filtered_variant_declares_the_sub_texel_table() {
+    let vs = default_vs_key();
+    let mut ps = default_ps_key();
+    ps.stages[0] = FfStage {
+        color_op: 2,
+        color_arg1: 2,
+        color_arg2: 1,
+        alpha_op: 2,
+        alpha_arg1: 2,
+        alpha_arg2: 1,
+        flags: FfStageFlags::HAS_TEXTURE,
+    };
+    let plain = emit_pair_for_tests(&vs, &ps, VariantKey::default());
+    assert!(!plain.contains("subtexel"), "{plain}");
+    let point = emit_pair_for_tests(
+        &vs,
+        &ps,
+        VariantKey {
+            point_filter_mask: 0b01,
+            ..VariantKey::default()
+        },
+    );
+    assert!(
+        point.contains(&format!(
+            "constant float2 *subtexel [[buffer({PS_SUBTEXEL_SLOT})]]"
+        )),
+        "{point}"
+    );
+}
+
+#[test]
 fn emits_alpha_test_discard() {
     let vs = default_vs_key();
     let ps = default_ps_key();
@@ -2167,7 +2198,7 @@ fn stops_at_first_disabled_stage() {
     let msl = emit_pair_for_tests(&vs, &ps, VariantKey::default());
     // Stage 2 must not emit a texture sample because iteration stopped at stage 1.
     assert!(!msl.contains("s2.sample"), "{msl}");
-    assert!(!super::names_local(&msl, "t2"), "{msl}");
+    assert!(!msl.contains("t2"), "{msl}");
 }
 
 #[test]
@@ -2200,7 +2231,7 @@ fn a_texture_sample_and_a_temporary_nothing_reads_are_not_emitted() {
     let dropped = emit_pair_for_tests(&vs, &ps, VariantKey::default());
     assert!(!dropped.contains("float4 t0 ="), "{dropped}");
     assert!(!dropped.contains("s0.sample"), "{dropped}");
-    assert!(!super::names_local(&dropped, "temp"), "{dropped}");
+    assert!(!dropped.contains("temp"), "{dropped}");
     // The texture and sampler arguments are the binding layout, not a local,
     // so they stay exactly where the encoder expects them.
     assert!(
@@ -4584,7 +4615,7 @@ fn a_bump_alpha_operation_keeps_the_register_alpha() {
             msl.contains("current = float4((t0).rgb, (current).a);"),
             "{msl}"
         );
-        assert!(!super::names_local(&msl, "temp"), "{msl}");
+        assert!(!msl.contains("temp"), "{msl}");
         assert!(!msl.contains("bump_env"), "{msl}");
     }
 }

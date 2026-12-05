@@ -22,7 +22,7 @@ use objc2_metal::{
 use super::{
     BufferGpuState, DepthSnapshot, DestroyKind, MipStagingBuffer, StageLibHandles, StretchScratch,
     TextureGpuState, WarmCache, cached_buffer_handles, destroy_resources_bulk,
-    drain_source_scratch, staging_wrapped_bytes, subtexel_offset, take_released_buffer,
+    drain_source_scratch, staging_wrapped_bytes, take_released_buffer,
     take_released_staging_wrapper, take_source_scratch, take_staging_wrapper,
 };
 
@@ -512,19 +512,6 @@ fn wrapper(handle: u64, length: u64) -> MipStagingBuffer {
         keepalive: None,
         kept_after_release: false,
     }
-}
-
-/// The sub-texel offset is half of D3D's 1/256-texel step, in each axis's own texels.
-///
-/// A zero extent reads as one texel rather than dividing by zero.
-#[test]
-fn subtexel_offset_is_half_a_sub_texel_step_of_level_zero() {
-    assert_eq!(subtexel_offset(256, 1), [1.0 / 131_072.0, 1.0 / 512.0]);
-    assert_eq!(
-        subtexel_offset(16384, 640),
-        [1.0 / 8_388_608.0, (1.0 / 512.0) / 640.0]
-    );
-    assert_eq!(subtexel_offset(0, 0), [1.0 / 512.0; 2]);
 }
 
 /// A cached texture whose level slots are `levels`.

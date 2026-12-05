@@ -703,6 +703,7 @@ fn read_variant(reader: &mut SnapshotReader<'_>) -> Result<VariantKey, WireError
     let record: &VariantRecord = borrow_record(reader)?;
     #[cfg(debug_assertions)]
     if record.key.linked_input_mask != 0
+        || record.key.point_filter_mask != 0
         || crate::dxso::VariantFlags::from_bits(record.key.flags.bits()).is_none()
     {
         return Err(WireError::InvalidValue);

@@ -521,8 +521,8 @@ fn emit_draw_view(
     // volume, cube). Built here rather than on the API thread, so a filter
     // write neither rebuilds the variant snapshot nor splits the key of a
     // shader that does not sample that stage.
-    let subtexel_candidates = lod_table_mask
-        & !(variant.depth_sampler_mask | variant.volume_sampler_mask | variant.cube_sampler_mask);
+    let subtexel_candidates =
+        !(variant.depth_sampler_mask | variant.volume_sampler_mask | variant.cube_sampler_mask);
     let mut point_filter_mask = 0u16;
     for (stage_u32, b) in stage_bindings {
         let bit = 1u16 << stage_u32;
@@ -741,8 +741,12 @@ fn emit_draw_view(
     //    texture contents are already in place.
     let t_lookup = CycleAddTimer::start(enc.op_sub_detail_ptr(OpSubDetail::RLookup));
     let mut stage_texture_handles: [u64; STAGE_COUNT] = [0; STAGE_COUNT];
+    // Filled from the same lookup that resolves a point-filtered stage's
+    // handle; `Some` exactly when `point_filter_mask` is non-zero.
+    let mut subtexel_table: Option<mtld3d_core::sampler_state::SubtexelTable> = None;
     for (stage, b) in stage_bindings {
-        if ps_sampled_mask & (1u16 << stage) == 0 {
+        let bit = 1u16 << stage;
+        if ps_sampled_mask & bit == 0 {
             // No sampler argument at this slot. Resolving the handle anyway
             // would put a texture no draw reads into the alias check below,
             // where a stage that happens to hold the pass's depth attachment
@@ -753,12 +757,19 @@ fn emit_draw_view(
         // the hardware decodes sRGB→linear at sample time. The handle value
         // itself carries the choice, so the `last_bound` dedup below re-emits
         // the bind whenever a stage flips the state on an unchanged texture.
-        stage_texture_handles[stage as usize] =
-            if mtld3d_core::sampler_state::srgb_texture_enabled(&b.sampler_state) {
-                enc.get_texture_handle_by_id_srgb(b.texture_id)
-            } else {
-                enc.get_texture_sample_handle_by_id(b.texture_id)
-            };
+        let srgb = mtld3d_core::sampler_state::srgb_texture_enabled(&b.sampler_state);
+        stage_texture_handles[stage as usize] = if point_filter_mask & bit != 0 {
+            let (handle, subtexel) =
+                enc.get_texture_sample_handle_and_subtexel_by_id(b.texture_id, srgb);
+            subtexel_table
+                .get_or_insert_with(mtld3d_core::sampler_state::SubtexelTable::new)
+                .set_row(stage as usize, subtexel);
+            handle
+        } else if srgb {
+            enc.get_texture_handle_by_id_srgb(b.texture_id)
+        } else {
+            enc.get_texture_sample_handle_by_id(b.texture_id)
+        };
     }
     // A draw that samples the depth texture whose level the bound depth plane
     // stands in for reads the plane's depth: the plane goes back into the
@@ -1471,17 +1482,14 @@ fn emit_draw_view(
     }
     // Sub-texel offsets of the point-filtered stages, bound only for a draw
     // whose shader took them; deduplicated against the table bound last.
-    if ps_variant.point_filter_mask != 0
-        && let Some(ptr) = enc.alloc_subtexel_if_changed(
-            ps_variant.point_filter_mask,
-            stage_bindings
-                .into_iter()
-                .map(|(stage, b)| (stage, b.texture_id)),
-        )
+    if let Some(table) = &subtexel_table
+        && enc.last_bound().ps_subtexel_changed(table.bytes())
     {
+        let ptr = enc.alloc_scratch(table.bytes());
         enc.emit_command(Command::set_fragment_bytes_at(
             ptr,
-            u32::try_from(crate::encoder::SUBTEXEL_BYTES).expect("the sub-texel table fits u32"),
+            u32::try_from(mtld3d_core::sampler_state::SUBTEXEL_BYTES)
+                .expect("the sub-texel table is 128 bytes"),
             PS_SUBTEXEL_SLOT,
         ));
     }

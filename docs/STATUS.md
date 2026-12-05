@@ -23,14 +23,6 @@ divergences from D3D9 it keeps on purpose. The tested games are in
 - Every draw call and primitive type, point sprites, user clip planes, all
   sixteen vertex streams, hardware instancing.
 - State blocks, occlusion and event queries.
-- D3D's sub-texel precision: a 2D colour sample on a point-filtered stage
-  has its coordinate moved up by half of D3D's 1/256-texel step of the
-  sampled texture before Metal samples it, so it picks the texel D3D
-  hardware's rounding picks, and a point-sampled sprite drawn texel for pixel
-  picks the same texel on both of its triangles instead of showing a
-  one-texel seam along the diagonal. Linear samples, whose weights the half
-  step would move by less than an 8-bit step, cube and volume samples, depth
-  comparisons and Fetch4 gathers keep their coordinates as given.
 - `D3DUSAGE_DYNAMIC` with `D3DPOOL_MANAGED` or `D3DPOOL_SCRATCH` is rejected
   with `D3DERR_INVALIDCALL` at 2D, cube and volume texture creation, for every
   format: the flag asks to drive the copy the device reads, which the managed

@@ -665,8 +665,9 @@ pub const PRESENT_PIPELINE_DEPTH: usize = 5;
 /// Fragment-stage buffer slot of the runtime integer constant table (`ps_i`).
 ///
 /// The fragment uniforms count down from 15 (`ps_c`, alpha ref, fog, bump
-/// env at 15..12); the two constant files sit below them. Bound only for a
-/// PS that reads an integer constant no `defi` defines.
+/// env at 15..12); the two constant files sit below them, then the LOD-bias
+/// table, the `PsDraw` uniform and the sub-texel table at 9..7. Bound only
+/// for a PS that reads an integer constant no `defi` defines.
 pub const PS_INT_CONST_SLOT: u32 = 11;
 
 /// Fragment-stage buffer slot of the runtime boolean constant bitmask (`ps_b`).
@@ -684,15 +685,6 @@ pub const PS_BOOL_CONST_SLOT: u32 = 10;
 /// site; bound only for a draw whose bound stages carry a non-zero bias.
 pub const PS_LOD_BIAS_SLOT: u32 = 9;
 
-/// Fragment-stage buffer slot of the per-sampler sub-texel offset table (`subtexel`).
-///
-/// One `float2` per fragment sampler slot: half of D3D's 1/256-texel step of
-/// the texture bound there, `(1/512) / size` of its level 0. A point-filtered
-/// 2D colour sample adds its row to the coordinate
-/// (`VariantKey::point_filter_mask`). Bound only for a draw whose shader
-/// samples a point-filtered stage.
-pub const PS_SUBTEXEL_SLOT: u32 = 7;
-
 /// Fragment-stage buffer slot of the per-draw `PsDraw` uniform.
 ///
 /// One `float4`: `.xy` are the logical pixels per render pixel of the bound
@@ -701,6 +693,17 @@ pub const PS_SUBTEXEL_SLOT: u32 = 7;
 /// `render.scale`. Bound only for a draw whose pixel shader declares `vPos`
 /// into a target rasterized below the reported resolution.
 pub const PS_DRAW_SLOT: u32 = 8;
+
+/// Fragment-stage buffer slot of the per-sampler sub-texel offset table (`subtexel`).
+///
+/// One `float2` per fragment sampler slot: half of D3D's 1/256-texel step of
+/// the texture bound there, `(1/512) / size` of the Metal texture's level 0.
+/// A coarser level gets a proportionally smaller step, which still settles an
+/// on-edge sample, since the interpolation error it covers shrinks the same
+/// way. A point-filtered 2D colour sample adds its row to the coordinate
+/// (`VariantKey::point_filter_mask`). Bound only for a draw whose shader
+/// samples a point-filtered stage.
+pub const PS_SUBTEXEL_SLOT: u32 = 7;
 
 // The uniform slots must clear every stream slot and stay inside Metal's
 // 31-entry vertex buffer table.

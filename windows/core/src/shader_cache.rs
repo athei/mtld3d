@@ -360,8 +360,9 @@ pub const SHADER_EMITTER_VERSION: u64 = include!(concat!(env!("OUT_DIR"), "/emit
 /// invalidate shader and pipeline identities without pretending the binary
 /// framing changed.
 /// Version 20 extends the serialized pixel-specialization recipe; version 21
-/// the vertex one, by the `lod_table` byte.
-pub const CACHE_FORMAT_VERSION: u32 = 21;
+/// the vertex one, by the `lod_table` byte; version 22 the pixel one again, by
+/// the two `point_filter_mask` bytes.
+pub const CACHE_FORMAT_VERSION: u32 = 22;
 
 /// File magic.
 ///

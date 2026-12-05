@@ -7651,6 +7651,7 @@ impl LastBoundCache {
         update_inline_bytes(&mut self.ps_lod_bias, bytes)
     }
 
+    /// Record the sub-texel offset table; true when it differs from the last bound.
     #[inline]
     pub fn ps_subtexel_changed(&mut self, bytes: &[u8]) -> bool {
         update_inline_bytes(&mut self.ps_subtexel, bytes)
@@ -7700,8 +7701,8 @@ fn update_inline_bytes(cache: &mut Vec<u8>, bytes: &[u8]) -> bool {
 /// depth-stencil / scissor / vertex-buffer state outside the per-draw gates.
 ///
 /// `blend_color` (the command carries four `f32` lanes; the cache a packed
-/// `D3DCOLOR`) and the four inline-bytes slots (the command carries a pointer +
-/// length, not the bytes the cache holds) are deliberately not mirrored — they
+/// `D3DCOLOR`) and the inline-bytes slots (the command carries a pointer +
+/// length, not the bytes the cache holds) are deliberately not mirrored: they
 /// are emitted solely from `emit_draw`, never a clear-quad, so the clear-quad
 /// bypass surface (pipeline / depth-stencil / scissor / vertex buffer) stays
 /// fully covered. Multi-field slots keep their command's *packed* `param_*`
