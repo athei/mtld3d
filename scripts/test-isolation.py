@@ -228,9 +228,9 @@ class VariableTests(MakeTestCase):
     def test_any_other_goal_or_none_still_needs_wine_sdk(self):
         # The wrapper includes the Makefile first, so a make naming no goal
         # builds the Makefile's own default goal, `all`, with MAKECMDGOALS
-        # empty. The other goals run no sub-make, which `make -n` would still
-        # start and which would print the message itself: only the guard of
-        # this make can stop these.
+        # empty. The other goals start no sub-make: under `make -n` a
+        # `$(MAKE)` line still runs, and its sub-make would print the message
+        # itself, so only this make's guard can stop these.
         self.environment.pop("WINE_SDK")
         for goals in ((), ("all",), ("inspect",), ("native-d3d", "all"),
                       ("native-d3d", "inspect")):
