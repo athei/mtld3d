@@ -201,6 +201,10 @@ The leg's known failures, and the rule for them, are in
 build does not cover. `make bundle-native-d3d` packs the native build's two
 release archives, described under [Release bundle](#release-bundle).
 
+The native build runs no Wine and links no PE, so a make that names only
+`native-d3d` or `clippy-native-d3d` needs no `WINE_SDK`: a host that embeds the
+dylib builds it without one.
+
 The test legs run with Apple's Metal validation layer on and the Metal HUD
 off; the Makefile says why beside `MTL_HUD_ENABLED`. Setting
 `MTL_HUD_ENABLED=1` on the command line or in the environment turns the HUD
