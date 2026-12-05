@@ -480,9 +480,9 @@ jobs:
       - uses: actions/checkout@v7
       # The toolchain first, since `version-check` and `make bundle` need the
       # WINE_SDK the prepare action sets (only the native build's targets run
-      # without it); then the version check, so a tag that disagrees
-      # with the manifests is answered before the wait for main's run and the
-      # bundle build below.
+      # without it); then the version check, so a tag that disagrees with the
+      # manifests is answered before the wait for main's run and the bundle
+      # build below.
       - uses: ./.github/actions/prepare
       - name: version-check
         env:

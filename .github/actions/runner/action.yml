@@ -37,14 +37,14 @@ runs:
       id: wine
       shell: bash
       env:
-        WINE_INPUT: ${{ inputs.wine }}
+        WINE_UP: ${{ inputs.wine != 'false' }}
       run: |
         tag=$(sed -n -e 's/^WINE_RELEASE *:= *//p' Makefile)
         if [ "$(printf '%s\n' "$tag" | grep -c .)" -ne 1 ]; then
           echo "::error::the Makefile's WINE_RELEASE pin no longer matches this action's pattern"
           exit 1
         fi
-        if [ "$WINE_INPUT" != false ]; then
+        if [ "$WINE_UP" = true ]; then
           echo "WINE_SDK=$HOME/wine-sdk/wine" >> "$GITHUB_ENV"
           echo "WINE_TESTS=$HOME/wine-sdk/wine/lib/wine/tests" >> "$GITHUB_ENV"
         fi

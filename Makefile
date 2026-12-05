@@ -1,6 +1,6 @@
 # One Wine install, named by WINE_SDK from the environment or the command line,
 # with no default: the directory holding `bin/wine` and `lib/wine`. It is both
-# the Wine the Wine legs run under and the SDK the PE builds take
+# the Wine every Wine leg runs under and the SDK the PE builds take
 # `bin/winebuild` and Wine's link archives from. `make install` installs into
 # it (and into WINE_INSTALL_DIR, below), `make test`, `make conformance` and
 # the benchmarks run under it, and `windows/shim/build.rs` reads it. The native
@@ -40,7 +40,7 @@
 # them to a BASE whose Makefile predates this layout, and to no other.
 OLD_WINE_VARIABLES := $(strip $(foreach v,WINE_X86_64 WINE_ARM64 WINE_SDK_ARM64X EC ARM64,$(if $(filter environment% command%,$(origin $(v))),$(v))))
 ifneq ($(OLD_WINE_VARIABLES),)
-$(error these variables are no longer read: $(OLD_WINE_VARIABLES). WINE_SDK names the one Wine every build, install and leg uses, an arm64 Wine, and the ARM64X build is always built; unset them and set WINE_SDK)
+$(error these variables are no longer read: $(OLD_WINE_VARIABLES). WINE_SDK names the one Wine the PE builds, the installs and the Wine legs use, an arm64 Wine, and the ARM64X build is always built; unset them and set WINE_SDK)
 endif
 
 # 1 when the make names at least one goal and every goal it names is in the
