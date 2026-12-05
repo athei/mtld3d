@@ -18,31 +18,36 @@ inputs:
     default: 'true'
   wine:
     description: >
-      'false' leaves the Wine SDK out, for the native e2e leg, which runs no
-      Wine. WINE_SDK is still set, since the Makefile needs the variable for
-      every call and reads the tree only for a target that uses it. Any other
-      value, empty included, brings the Wine up.
+      'false' leaves the Wine SDK out, and WINE_SDK and WINE_TESTS unset, for
+      the native e2e leg, which runs no Wine: it makes only the native build's
+      targets, which the Makefile runs without them. Any other value, empty
+      included, brings the Wine up.
     default: 'true'
 
 runs:
   using: composite
   steps:
-    # WINE_SDK is mandatory for every `make` call. Under $HOME rather than the
-    # workspace: checkout's `git clean` would take anything inside the
-    # workspace with it. The SDK is the pinned release itself, so its
-    # lib/wine/tests are the tests the conformance legs run: WINE_TESTS names
-    # them, and the Makefile fetches no second copy.
-    - name: Point WINE_SDK at the extracted bundle
+    # A leg that runs Wine needs WINE_SDK for its `make` targets; the native
+    # leg's targets run without it. Under $HOME rather than the workspace:
+    # checkout's `git clean` would take anything inside the workspace with it.
+    # The SDK is the pinned release itself, so its lib/wine/tests are the tests
+    # the conformance legs run: WINE_TESTS names them, and the Makefile fetches
+    # no second copy.
+    - name: Read the Wine pin and point STAGE and WINE_SDK at their directories
       id: wine
       shell: bash
+      env:
+        WINE_INPUT: ${{ inputs.wine }}
       run: |
         tag=$(sed -n -e 's/^WINE_RELEASE *:= *//p' Makefile)
         if [ "$(printf '%s\n' "$tag" | grep -c .)" -ne 1 ]; then
           echo "::error::the Makefile's WINE_RELEASE pin no longer matches this action's pattern"
           exit 1
         fi
-        echo "WINE_SDK=$HOME/wine-sdk/wine" >> "$GITHUB_ENV"
-        echo "WINE_TESTS=$HOME/wine-sdk/wine/lib/wine/tests" >> "$GITHUB_ENV"
+        if [ "$WINE_INPUT" != false ]; then
+          echo "WINE_SDK=$HOME/wine-sdk/wine" >> "$GITHUB_ENV"
+          echo "WINE_TESTS=$HOME/wine-sdk/wine/lib/wine/tests" >> "$GITHUB_ENV"
+        fi
         echo "STAGE=$RUNNER_TEMP/stage" >> "$GITHUB_ENV"
         echo "tag=$tag" >> "$GITHUB_OUTPUT"
         echo "asset=wine-$tag-macos-arm64.tar.xz" >> "$GITHUB_OUTPUT"
