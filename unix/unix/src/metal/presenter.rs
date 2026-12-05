@@ -42,7 +42,10 @@ use std::{
 
 use block2::RcBlock;
 use mtld3d_shared::{
-    mtl::{PRESENT_PIPELINE_DEPTH, PresentDebugFlags, PresentWaitPolicy, SnapshotFlags},
+    mtl::{
+        PRESENT_PIPELINE_DEPTH, PresentDebugFlags, PresentWaitPolicy, PresenterThreadFlags,
+        SnapshotFlags,
+    },
     mtl_handle::{CAMetalLayerKind, MTLCommandQueueKind, MTLTextureKind, MetalHandle},
     perf::{CommandBufferRole, NanosSetTimer},
 };
@@ -486,13 +489,18 @@ fn choose_slot(inner: &Inner) -> SlotChoice {
 /// `false` when the thread cannot start, which leaves the device unable to
 /// present; the caller fails the device rather than run one that renders
 /// into nothing. The thread holds an `Arc` of the record, so the record
-/// outlives it whatever the PE side does with its handle.
-pub fn spawn(record: &Arc<DeviceRecord>) -> bool {
+/// outlives it whatever the PE side does with its handle. `flags` choose
+/// how the thread runs (`present.highPriorityThreads`).
+pub fn spawn(record: &Arc<DeviceRecord>, flags: PresenterThreadFlags) -> bool {
     let worker = Arc::clone(record);
     let queue = record.queue();
+    let high_priority = flags.contains(PresenterThreadFlags::HIGH_PRIORITY);
     let spawned = thread::Builder::new()
         .name("mtld3d-present".to_owned())
-        .spawn(move || presenter_main(&worker, queue));
+        .spawn(move || {
+            crate::thread_qos::frame_thread_start(high_priority);
+            presenter_main(&worker, queue);
+        });
     let handle = match spawned {
         Ok(handle) => handle,
         Err(error) => {

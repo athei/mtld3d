@@ -15,6 +15,7 @@ mod main_thread_checker;
 mod metal;
 mod shader_prewarm;
 mod shader_programs;
+mod thread_qos;
 
 pub use metal::{
     f64_to_u32_saturating, retain_attached_view, run_on_main_thread, run_on_main_thread_async,

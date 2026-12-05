@@ -216,7 +216,9 @@ fn a_null_render_target_0_is_judged_by_its_depth_and_stencil_planes() {
         None,
         Arc::new(ClockCalibration::new()),
         &context,
-        crate::encoder::NativeSubmitSpawner,
+        crate::encoder::NativeSubmitSpawner {
+            high_priority: false,
+        },
     )
     .expect("an encoder on the default device");
     // SAFETY: tests; opaque attachment values, never dereferenced since nothing is submitted.

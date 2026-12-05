@@ -25,7 +25,7 @@ use mtld3d_shared::{
     AttachMetalLayerParams, CreateCommandQueueParams, CreateDepthTextureParams,
     DestroyCommandQueueParams, GetDeviceInfoParams, InPtr, MetalHandle, OutPtr, ValueIn,
     VtableThis,
-    mtl::{DeviceCapsFlags, PresentDebugFlags},
+    mtl::{DeviceCapsFlags, PresentDebugFlags, PresenterThreadFlags},
     mtl_handle::{MTLDeviceKind, MTLTextureKind, NSViewKind},
     record_handle::DeviceRecordHandle,
 };
@@ -1800,11 +1800,16 @@ fn create_device_impl(args: &CreateDeviceArgs) -> i32 {
     let gate = present_gate_unix_path(cfg);
     let mut present_debug = PresentDebugFlags::empty();
     present_debug.set(PresentDebugFlags::PRESENT_OCCLUDED, cfg.present_occluded);
+    let mut presenter_thread = PresenterThreadFlags::empty();
+    presenter_thread.set(
+        PresenterThreadFlags::HIGH_PRIORITY,
+        cfg.present_high_priority_threads,
+    );
     let mut cq_params = CreateCommandQueueParams {
         device_handle: MetalHandle::NULL,
         record_handle: DeviceRecordHandle::NULL,
         min_linear_texture_align: 0,
-        pad0: 0,
+        presenter_thread,
         gate_file_ptr: gate.as_ref().map_or(0, |path| path.as_ptr() as u64),
         gate_file_len: gate.as_ref().map_or(0, |path| {
             u32::try_from(path.len()).expect("a gate path fits u32")

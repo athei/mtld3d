@@ -39,6 +39,7 @@ unix/shared/src/mtl.rs MipFilter Clone,Copy,Debug,PartialEq,Eq,Hash,FromRepr
 unix/shared/src/mtl.rs PixelFormat Clone,Copy,Debug,PartialEq,Eq,Hash,FromRepr
 unix/shared/src/mtl.rs PresentDebugFlags Clone,Copy,Debug,PartialEq,Eq
 unix/shared/src/mtl.rs PresentWaitPolicy Clone,Copy,Debug,PartialEq,Eq,Hash,FromRepr
+unix/shared/src/mtl.rs PresenterThreadFlags Clone,Copy,Debug,PartialEq,Eq
 unix/shared/src/mtl.rs PrimitiveType Clone,Copy,Debug,PartialEq,Eq,Hash,FromRepr
 unix/shared/src/mtl.rs ReadbackPlanes Clone,Copy,Debug,PartialEq,Eq
 unix/shared/src/mtl.rs SnapshotFlags Clone,Copy,Debug,PartialEq,Eq,Hash
