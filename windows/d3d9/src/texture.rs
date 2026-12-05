@@ -1031,16 +1031,16 @@ impl TextureInner {
 
     /// Re-create released `level`'s staging for a partial CPU write of it.
     ///
-    /// The upload the write schedules is the bounding box of every write since
-    /// the last flush, or the whole level for its first upload, which is sound
-    /// only over a staging holding the whole level, so the level is read back
-    /// from the GPU before the write lands. It then keeps its staging
+    /// For a level already uploaded, the upload the write schedules is the
+    /// bounding box of every write since the last flush, which is sound only
+    /// over a staging holding the whole level, so the level is read back from
+    /// the GPU before the write lands. It then keeps its staging
     /// (`kept_staging`): a level written in part after its release is written
     /// again, and each release would cost the same blocking read at the next
-    /// write. A level the GPU never received reads zero wherever nothing wrote
-    /// it, as in D3D9, so its staging starts zeroed instead, and a whole-level
-    /// write takes the pages as allocated. Returns false when the read back
-    /// fails, which rejects the write.
+    /// write. A level never uploaded reads zero wherever nothing wrote it, as in
+    /// D3D9, so its staging starts zeroed instead and its first upload carries
+    /// the whole level. A whole-level write takes the pages as allocated.
+    /// Returns false when the read back fails, which rejects the write.
     fn ensure_staging_for_write(&mut self, level: usize, whole_level: bool) -> bool {
         if self.dropped_staging & (1u32 << level) == 0 {
             return true;

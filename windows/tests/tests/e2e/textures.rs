@@ -6679,9 +6679,11 @@ fn fills_over_an_unseen_upload_reach_the_surface_across_frames() {
 
 /// A partial `ColorFill` of a new offscreen-plain surface keeps what a `StretchRect` copied in.
 ///
-/// The copy writes the surface's Metal texture alone and leaves its staging
-/// zero, so the fill's upload, the surface's first, carries the filled rect
-/// and nothing more: the copied texels around it stay as the GPU holds them.
+/// The copy writes the surface's Metal texture alone and leaves its staging as
+/// allocated, which the fill zeroes, so the fill's upload, the surface's first,
+/// carries the filled rect and nothing more: the copied texels around it stay
+/// as the GPU holds them. The fill's upload leads the frame it is scheduled
+/// in, so the copy retires in an earlier frame for the fill to land over it.
 #[test]
 fn a_partial_color_fill_after_a_stretch_rect_into_a_new_offscreen_plain_keeps_the_copy() {
     const YELLOW: u32 = 0xFFFF_FF00;
@@ -7381,26 +7383,84 @@ fn managed_dirty_initial_partial_lock_and_surface_publication() {
 
 /// A managed level's first publication carries the whole level.
 ///
-/// That holds even when its first write is a dirty sub-rectangle: D3D9 managed
-/// textures start dirty. Texels outside the rectangle show the CPU image, the
-/// same as after an explicit whole-level `AddDirtyRect(NULL)`, never the fresh
-/// GPU texture's.
+/// That holds even when its first write is a dirty sub-rectangle: the level's
+/// CPU image is its whole content. The lock names the top 16 rows at the
+/// level's origin and the whole level is written through its pointer, the rows
+/// below blue, so they sample blue only when the upload carries them, whatever
+/// the new Metal texture held.
 #[test]
 fn managed_first_partial_dirty_lock_publishes_whole_level() {
     const GREEN: u32 = 0xFF00_FF00;
+    const BLUE: u32 = 0xFF00_00FF;
     let h = Harness::new();
     let tex = h.create_texture(256, 256, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED);
-    fill_locked_rect(
-        &tex.lock_rect_partial(0, &[0, 0, 256, 16], 0),
-        256,
-        16,
-        GREEN,
-    );
+    {
+        let locked = tex.lock_rect_partial(0, &[0, 0, 256, 16], 0);
+        fill_locked_rect(&locked, 256, 256, BLUE);
+        fill_locked_rect(&locked, 256, 16, GREEN);
+    }
     assert_pixel_eq(sample_at(&h, &tex, 320, 4).to_pixel(), GREEN, "edited rows");
-    let first = sample_at(&h, &tex, 320, 240).to_pixel();
-    assert_eq!(tex.add_dirty_rect(), 0);
-    let republished = sample_at(&h, &tex, 320, 240).to_pixel();
-    assert_pixel_eq(first, republished, "unedited rows show the CPU image");
+    assert_pixel_eq(
+        sample_at(&h, &tex, 320, 240).to_pixel(),
+        BLUE,
+        "rows outside the lock show the CPU image",
+    );
+}
+
+/// A first partial lock of a managed cube face publishes the whole face.
+///
+/// The lock names the face's top-left quadrant at its origin, and the whole
+/// face is written through its pointer: the quadrant red, the rest green. The
+/// face's first upload carries the whole face, so the three other quadrants
+/// sample green, whatever the new Metal texture held.
+#[test]
+fn managed_first_partial_lock_of_a_cube_face_publishes_whole_face() {
+    const RED: u32 = 0xFFFF_0000;
+    const GREEN: u32 = 0xFF00_FF00;
+    let h = Harness::new();
+    let cube = h.create_cube_texture_owned(4, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED);
+    {
+        let locked = cube.lock_rect_partial(0, 0, &[0, 0, 2, 2], 0);
+        fill_locked_rect(&locked, 4, 4, GREEN);
+        fill_locked_rect(&locked, 2, 2, RED);
+    }
+    let sampled = sample_cube_face_quadrants(&h, &cube);
+    for (pixel, expected, what) in [
+        (sampled[0], RED, "the locked quadrant"),
+        (sampled[1], GREEN, "top right"),
+        (sampled[2], GREEN, "bottom right"),
+        (sampled[3], GREEN, "bottom left"),
+    ] {
+        assert_pixel_eq(pixel, expected, what);
+    }
+}
+
+/// A first partial lock of a dynamic default-pool level publishes the whole level.
+///
+/// The lock names the level's top-left quadrant at its origin, and the whole
+/// level is written through its pointer: the quadrant red, the rest green. The
+/// level's first upload carries the whole level, so the three other quadrants
+/// sample green, whatever the new Metal texture held.
+#[test]
+fn dynamic_first_partial_lock_publishes_whole_level() {
+    const RED: u32 = 0xFFFF_0000;
+    const GREEN: u32 = 0xFF00_FF00;
+    let h = Harness::new();
+    let tex = h.create_texture(4, 4, 1, D3DUSAGE_DYNAMIC, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT);
+    {
+        let locked = tex.lock_rect_partial(0, &[0, 0, 2, 2], 0);
+        fill_locked_rect(&locked, 4, 4, GREEN);
+        fill_locked_rect(&locked, 2, 2, RED);
+    }
+    let sampled = sample_quadrants(&h, &tex);
+    for (pixel, expected, what) in [
+        (sampled[0], RED, "the locked quadrant"),
+        (sampled[1], GREEN, "top right"),
+        (sampled[2], GREEN, "bottom right"),
+        (sampled[3], GREEN, "bottom left"),
+    ] {
+        assert_pixel_eq(pixel, expected, what);
+    }
 }
 
 /// Odd mip rectangles round outward without publishing unrelated pixels.
