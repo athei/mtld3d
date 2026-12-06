@@ -752,10 +752,14 @@ same call, after every check a create without a handle makes:
 
 1. The `CreateSharedTexture` thunk (`CreateSharedTextureParams`) makes the
    storage on the device's `MTLDevice` with `newSharedTextureWithDescriptor:`,
-   a `Private` render target cleared to transparent black, takes its handle's
-   Mach port and publishes the port with the process's broker
-   (`mach/broker.rs`). The storage is filed in `SharedTextures` with its
-   broker id, and the thunk answers the `DXMT_shared_v2_<broker>_<id>` name.
+   a `Private` render target, takes its handle's Mach port and publishes the
+   port with the process's broker (`mach/broker.rs`). It clears the storage
+   to transparent black on the device's queue and waits for the clear on the
+   GPU (`clear_new_color_texture_and_wait`): another device's queue may read
+   the storage as soon as the handle is out, and nothing the application
+   holds orders this internal clear before that read. The storage is filed in
+   `SharedTextures` with its broker id, and the thunk answers the
+   `DXMT_shared_v2_<broker>_<id>` name.
 2. `windows/d3d9/src/shared_texture.rs` builds the record an open reads
    (`export_record`) and `create_shared_resource` creates a D3DKMT resource
    carrying it, through `D3DKMTCreateAllocation2`. The resource's global handle

@@ -56,7 +56,7 @@ use super::{
     device::min_linear_texture_align,
     handle::{IntoRetained, ReleaseRetain},
     record::DeviceRecord,
-    texture::{TRANSPARENT_BLACK, clear_new_color_textures, mtl_pixel_format},
+    texture::{TRANSPARENT_BLACK, clear_new_color_texture_and_wait, mtl_pixel_format},
 };
 use crate::{
     LOG_TARGET,
@@ -309,7 +309,7 @@ pub fn create_shared_texture(
     // SAFETY: `texture` holds a retain that outlives the call, which retains
     // the texture again for the clear it encodes.
     let handle = unsafe { MetalHandle::<MTLTextureKind>::new(Retained::as_ptr(&texture) as u64) };
-    clear_new_color_textures(record.queue(), &[handle], TRANSPARENT_BLACK);
+    clear_new_color_texture_and_wait(record.queue(), handle, TRANSPARENT_BLACK);
     let name = broker.name(id);
     log::info!(target: LOG_TARGET,
         "shared texture {tex_id:#x}: created {}x{} {:?} and published it as {:?} (registry id \

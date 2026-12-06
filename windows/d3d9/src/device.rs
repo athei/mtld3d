@@ -4469,6 +4469,8 @@ enum SharedHandleUse {
     OpenTexture(usize),
     /// The application's null slot, into which a texture created shared writes its handle.
     ExportTexture(NonNull<c_void>),
+    /// A null slot on a kind no runtime of the process shares: created unshared, slot left null.
+    CreateUnshared,
 }
 
 impl SharedHandleUse {
@@ -4476,7 +4478,23 @@ impl SharedHandleUse {
     const fn user_memory(&self) -> Option<NonNull<u8>> {
         match self {
             Self::UserMemory(memory) => Some(*memory),
-            Self::None | Self::OpenTexture(_) | Self::ExportTexture(_) => None,
+            Self::None | Self::OpenTexture(_) | Self::ExportTexture(_) | Self::CreateUnshared => {
+                None
+            }
+        }
+    }
+
+    /// Warn, once per kind, that the create asked for shared has made `kind` unshared.
+    ///
+    /// Called where the create has passed its own checks and is about to hand
+    /// out the object, so a create refused as an invalid call does not warn.
+    fn note_created(&self, kind: &mtld3d_core::extended::CreateKind, entry_point: &str) {
+        if matches!(self, Self::CreateUnshared) {
+            warn_created_unshared(
+                entry_point,
+                create_kind_key(kind),
+                "no runtime of the process shares this kind of resource",
+            );
         }
     }
 }
@@ -4491,8 +4509,9 @@ impl SharedHandleUse {
 /// texture or offscreen plain surface opens the shared texture the slot
 /// names ([`SharedHandleUse::OpenTexture`]), or is created shared when the
 /// slot is null ([`SharedHandleUse::ExportTexture`]). Every other kind of
-/// default-pool resource is created unshared on a null slot, warned once,
-/// and an open of one is refused here.
+/// default-pool resource is created unshared on a null slot
+/// ([`SharedHandleUse::CreateUnshared`], warned by the create once it
+/// succeeds), and an open of one is refused here.
 fn shared_handle_gate(
     this: *mut c_void,
     kind: &mtld3d_core::extended::CreateKind,
@@ -4533,14 +4552,7 @@ fn shared_handle_gate(
                     let slot = NonNull::new(shared_handle).expect("the verdict saw a slot");
                     return Ok(SharedHandleUse::ExportTexture(slot));
                 }
-                DefaultPoolShare::Unshared => {
-                    warn_created_unshared(
-                        entry_point,
-                        create_kind_key(kind),
-                        "no runtime of the process shares this kind of resource",
-                    );
-                    return Ok(SharedHandleUse::None);
-                }
+                DefaultPoolShare::Unshared => return Ok(SharedHandleUse::CreateUnshared),
                 DefaultPoolShare::Refuse(refusal) => refusal,
             }
         }
@@ -7137,7 +7149,9 @@ fn create_texture_path(info: &TextureCreateArgs) -> i32 {
     let (shared_slot, export_slot) = match handle_use {
         SharedHandleUse::OpenTexture(slot) => (Some(slot), None),
         SharedHandleUse::ExportTexture(slot) => (None, Some(slot)),
-        SharedHandleUse::None | SharedHandleUse::UserMemory(_) => (None, None),
+        SharedHandleUse::None
+        | SharedHandleUse::UserMemory(_)
+        | SharedHandleUse::CreateUnshared => (None, None),
     };
     let Some(pool) = create_pool(this, &kind, pool, "CreateTexture") else {
         null_out(texture);
@@ -7908,16 +7922,19 @@ extern "system" fn device_create_volume_texture(
     // A plain device refuses a non-null pSharedHandle with E_NOTIMPL; an
     // extended one creates this kind unshared for a slot holding null and
     // refuses to open one for a slot holding a handle.
-    if let Err(hr) = shared_handle_gate(
+    let handle_use = match shared_handle_gate(
         this,
         &mtld3d_core::extended::CreateKind::VolumeTexture,
         pool,
         shared_handle,
         "CreateVolumeTexture",
     ) {
-        null_out(texture);
-        return hr;
-    }
+        Ok(handle_use) => handle_use,
+        Err(hr) => {
+            null_out(texture);
+            return hr;
+        }
+    };
     let Some(pool) = create_pool(
         this,
         &mtld3d_core::extended::CreateKind::VolumeTexture,
@@ -8073,6 +8090,10 @@ extern "system" fn device_create_volume_texture(
     unsafe {
         crate::com_ref::com_register_child(tex_ptr.cast::<crate::texture::Direct3DTexture9>());
     };
+    handle_use.note_created(
+        &mtld3d_core::extended::CreateKind::VolumeTexture,
+        "CreateVolumeTexture",
+    );
     // SAFETY: vtable out-param; `texture` is *mut *mut c_void per the ABI.
     unsafe { OutPtr::write_opt(texture, tex_ptr.cast::<c_void>()) };
     D3D_OK
@@ -8097,16 +8118,19 @@ extern "system" fn device_create_cube_texture(
     // A plain device refuses a non-null pSharedHandle with E_NOTIMPL; an
     // extended one creates this kind unshared for a slot holding null and
     // refuses to open one for a slot holding a handle.
-    if let Err(hr) = shared_handle_gate(
+    let handle_use = match shared_handle_gate(
         this,
         &mtld3d_core::extended::CreateKind::CubeTexture,
         pool,
         shared_handle,
         "CreateCubeTexture",
     ) {
-        null_out(texture);
-        return hr;
-    }
+        Ok(handle_use) => handle_use,
+        Err(hr) => {
+            null_out(texture);
+            return hr;
+        }
+    };
     let Some(pool) = create_pool(
         this,
         &mtld3d_core::extended::CreateKind::CubeTexture,
@@ -8285,6 +8309,10 @@ extern "system" fn device_create_cube_texture(
     unsafe {
         crate::com_ref::com_register_child(tex_ptr.cast::<crate::texture::Direct3DTexture9>());
     };
+    handle_use.note_created(
+        &mtld3d_core::extended::CreateKind::CubeTexture,
+        "CreateCubeTexture",
+    );
     // SAFETY: vtable out-param; `texture` is *mut *mut c_void per the ABI.
     unsafe { OutPtr::write_opt(texture, tex_ptr.cast::<c_void>()) };
     D3D_OK
@@ -8308,16 +8336,19 @@ extern "system" fn device_create_vertex_buffer(
     // A plain device refuses a non-null pSharedHandle with E_NOTIMPL; an
     // extended one creates this kind unshared for a slot holding null and
     // refuses to open one for a slot holding a handle.
-    if let Err(hr) = shared_handle_gate(
+    let handle_use = match shared_handle_gate(
         this,
         &mtld3d_core::extended::CreateKind::VertexBuffer,
         pool,
         shared_handle,
         "CreateVertexBuffer",
     ) {
-        null_out(vb);
-        return hr;
-    }
+        Ok(handle_use) => handle_use,
+        Err(hr) => {
+            null_out(vb);
+            return hr;
+        }
+    };
     let Some(pool) = create_pool(
         this,
         &mtld3d_core::extended::CreateKind::VertexBuffer,
@@ -8376,6 +8407,10 @@ extern "system" fn device_create_vertex_buffer(
     let buffer_ptr = Box::into_raw(Box::new(buffer));
     // SAFETY: `buffer_ptr` is a freshly created, live vertex buffer at refcount 1.
     unsafe { crate::com_ref::com_register_child(buffer_ptr) };
+    handle_use.note_created(
+        &mtld3d_core::extended::CreateKind::VertexBuffer,
+        "CreateVertexBuffer",
+    );
     // SAFETY: vtable out-param; `vb` is *mut *mut c_void per IDirect3DDevice9 ABI.
     unsafe { OutPtr::write_opt(vb, buffer_ptr.cast::<c_void>()) };
     D3D_OK
@@ -8399,16 +8434,19 @@ extern "system" fn device_create_index_buffer(
     // A plain device refuses a non-null pSharedHandle with E_NOTIMPL; an
     // extended one creates this kind unshared for a slot holding null and
     // refuses to open one for a slot holding a handle.
-    if let Err(hr) = shared_handle_gate(
+    let handle_use = match shared_handle_gate(
         this,
         &mtld3d_core::extended::CreateKind::IndexBuffer,
         pool,
         shared_handle,
         "CreateIndexBuffer",
     ) {
-        null_out(ib);
-        return hr;
-    }
+        Ok(handle_use) => handle_use,
+        Err(hr) => {
+            null_out(ib);
+            return hr;
+        }
+    };
     let Some(pool) = create_pool(
         this,
         &mtld3d_core::extended::CreateKind::IndexBuffer,
@@ -8474,6 +8512,10 @@ extern "system" fn device_create_index_buffer(
     let buffer_ptr = Box::into_raw(Box::new(buffer));
     // SAFETY: `buffer_ptr` is a freshly created, live index buffer at refcount 1.
     unsafe { crate::com_ref::com_register_child(buffer_ptr) };
+    handle_use.note_created(
+        &mtld3d_core::extended::CreateKind::IndexBuffer,
+        "CreateIndexBuffer",
+    );
     // SAFETY: vtable out-param; `ib` is *mut *mut c_void per IDirect3DDevice9 ABI.
     unsafe { OutPtr::write_opt(ib, buffer_ptr.cast::<c_void>()) };
     D3D_OK
@@ -8772,16 +8814,19 @@ extern "system" fn device_create_render_target(
     // A plain device refuses a non-null pSharedHandle with E_NOTIMPL; an
     // extended one creates this kind unshared for a slot holding null and
     // refuses to open one for a slot holding a handle.
-    if let Err(hr) = shared_handle_gate(
+    let handle_use = match shared_handle_gate(
         this,
         &mtld3d_core::extended::CreateKind::RenderTarget,
         D3DPOOL_DEFAULT,
         shared_handle,
         "CreateRenderTarget",
     ) {
-        null_out(surface);
-        return hr;
-    }
+        Ok(handle_use) => handle_use,
+        Err(hr) => {
+            null_out(surface);
+            return hr;
+        }
+    };
     let multi_sample = match resolve_surface_multi_sample(
         multi_sample,
         multi_sample_quality,
@@ -8812,7 +8857,7 @@ extern "system" fn device_create_render_target(
         return D3DERR_INVALIDCALL;
     };
     if mtld3d_core::format::is_null_render_target(format) {
-        return create_null_render_target(
+        let hr = create_null_render_target(
             obj.inner_ptr(),
             &ColorTargetSpec {
                 width,
@@ -8824,6 +8869,13 @@ extern "system" fn device_create_render_target(
             lockable != 0,
             surface,
         );
+        if hr == D3D_OK {
+            handle_use.note_created(
+                &mtld3d_core::extended::CreateKind::RenderTarget,
+                "CreateRenderTarget",
+            );
+        }
+        return hr;
     }
     // A `Lockable == TRUE` render target keeps its standalone renderable colour
     // texture (so `GetContainer`/`GetDesc`/`StretchRect` are unchanged) but also
@@ -8878,6 +8930,10 @@ extern "system" fn device_create_render_target(
         // exclusive borrow to attach the staging is sound.
         unsafe { &mut *surf_ptr }.set_lockable_staging(staging);
     }
+    handle_use.note_created(
+        &mtld3d_core::extended::CreateKind::RenderTarget,
+        "CreateRenderTarget",
+    );
     // SAFETY: vtable out-param; `surface` is *mut *mut c_void per IDirect3DDevice9 ABI.
     unsafe { OutPtr::write_opt(surface, surf_ptr.cast::<c_void>()) };
     D3D_OK
@@ -8903,16 +8959,19 @@ extern "system" fn device_create_depth_stencil_surface(
     // A plain device refuses a non-null pSharedHandle with E_NOTIMPL; an
     // extended one creates this kind unshared for a slot holding null and
     // refuses to open one for a slot holding a handle.
-    if let Err(hr) = shared_handle_gate(
+    let handle_use = match shared_handle_gate(
         this,
         &mtld3d_core::extended::CreateKind::DepthStencil,
         D3DPOOL_DEFAULT,
         shared_handle,
         "CreateDepthStencilSurface",
     ) {
-        null_out(surface);
-        return hr;
-    }
+        Ok(handle_use) => handle_use,
+        Err(hr) => {
+            null_out(surface);
+            return hr;
+        }
+    };
     if !is_depth_stencil_format(format) {
         warn!(
             target: LOG_TARGET,
@@ -9001,6 +9060,10 @@ extern "system" fn device_create_depth_stencil_surface(
     // SAFETY: `surf_ptr` is a freshly created, live standalone depth-stencil
     // surface at refcount 1.
     unsafe { crate::com_ref::com_register_child(surf_ptr) };
+    handle_use.note_created(
+        &mtld3d_core::extended::CreateKind::DepthStencil,
+        "CreateDepthStencilSurface",
+    );
     // SAFETY: vtable out-param; `surface` is *mut *mut c_void per IDirect3DDevice9 ABI.
     unsafe { OutPtr::write_opt(surface, surf_ptr.cast::<c_void>()) };
     D3D_OK

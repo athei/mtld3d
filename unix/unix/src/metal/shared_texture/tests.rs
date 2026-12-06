@@ -9,7 +9,11 @@
 //! where the creating runtime registers the texture, and a broker's answer by
 //! the tests of `mach`, against a broker of their own.
 
-use std::sync::Arc;
+use std::{
+    sync::{Arc, atomic::AtomicBool},
+    thread,
+    time::Duration,
+};
 
 use mtld3d_core::format::map_d3d_format;
 use mtld3d_shared::{
@@ -25,8 +29,8 @@ use objc2_foundation::NSRange;
 use objc2_metal::{
     MTLBlitCommandEncoder, MTLBuffer, MTLClearColor, MTLCommandBuffer, MTLCommandEncoder,
     MTLCreateSystemDefaultDevice, MTLLoadAction, MTLOrigin, MTLPixelFormat,
-    MTLRenderPassDescriptor, MTLResourceOptions, MTLSize, MTLStoreAction, MTLTextureDescriptor,
-    MTLTextureSwizzle, MTLTextureSwizzleChannels,
+    MTLRenderPassDescriptor, MTLResourceOptions, MTLSharedEvent, MTLSize, MTLStoreAction,
+    MTLTextureDescriptor, MTLTextureSwizzle, MTLTextureSwizzleChannels,
 };
 
 use super::*;
@@ -674,6 +678,36 @@ fn a_created_texture_is_a_cleared_private_render_target_of_the_create() {
         broker_name(name).is_some(),
         "{name:?} is a broker-form name"
     );
+}
+
+/// A create returns only once its texture's clear has run, so no other queue reads it first.
+///
+/// The record's queue is held behind an event that a thread signals after a
+/// delay, and the clear queues behind it: a create that only committed its
+/// clear would return before the signal.
+#[test]
+fn a_create_returns_only_once_its_clear_has_run() {
+    let (_, record) = test_record();
+    let queue = record_queue(&record);
+    let event = queue.device().newSharedEvent().expect("a shared event");
+    let gate = queue.commandBuffer().expect("a command buffer");
+    gate.encodeWaitForEvent_value(ProtocolObject::from_ref(&*event), 1);
+    gate.commit();
+    let signaled = Arc::new(AtomicBool::new(false));
+    let releaser = {
+        let signaled = Arc::clone(&signaled);
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(200));
+            signaled.store(true, Ordering::Release);
+            event.setSignaledValue(1);
+        })
+    };
+    create_shared_texture(&record, &create_request(0x7c01)).expect("a created texture");
+    assert!(
+        signaled.load(Ordering::Acquire),
+        "the create returned before the queue could run its clear"
+    );
+    releaser.join().expect("the thread that releases the queue");
 }
 
 /// A created texture opens through the name its create returned, as the same storage.

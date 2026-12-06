@@ -298,8 +298,9 @@ unless its entry says otherwise.
   warned once, as DXVK does; Windows creates them shared, and refuses an
   index buffer with `D3DERR_INVALIDCALL`. A slot holding a handle on one of
   those answers `D3DERR_NOTAVAILABLE`. `Caps2` leaves `CANSHARERESOURCE`
-  off. A failed export (no D3DKMT device, no Metal port) creates the texture
-  unshared, warned once. An NT handle is not opened: it answers
+  off. An export that fails (no D3DKMT device, no Metal port) still
+  succeeds: the texture is created, the slot stays null, and the failure is
+  warned once. An NT handle is not opened: it answers
   `D3DERR_INVALIDCALL`. An opened texture has limits of its own: a keyed
   mutex the shared texture carries is not acquired, warned once; nothing
   orders the two runtimes' GPU work on it beyond what the application waits

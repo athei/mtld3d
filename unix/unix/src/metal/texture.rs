@@ -253,6 +253,27 @@ pub fn clear_new_color_textures(
     drop(batch.commit(queue_handle, clear_color));
 }
 
+/// Clear a new color texture another queue reads, and wait until the clear has finished.
+///
+/// Commit order on `queue_handle` fences only that queue's later work. A
+/// texture created shared is read through other devices' queues as soon as
+/// its name leaves the create, and the application holds nothing that orders
+/// this internal clear before those reads, so the create waits for it on the
+/// GPU instead. Every other new texture takes [`clear_new_color_textures`].
+/// A clear that fails to encode is logged and leaves the contents undefined,
+/// as there.
+pub fn clear_new_color_texture_and_wait(
+    queue_handle: MetalHandle<MTLCommandQueueKind>,
+    handle: MetalHandle<MTLTextureKind>,
+    clear_color: MTLClearColor,
+) {
+    let mut batch = TextureClearBatch::new();
+    batch.retain(handle);
+    if let Some(cmd_buf) = batch.commit(queue_handle, clear_color) {
+        cmd_buf.waitUntilCompleted();
+    }
+}
+
 /// New color textures awaiting one initialization clear before frame submission.
 ///
 /// Retains textures independently of the cache, including same-frame releases.
