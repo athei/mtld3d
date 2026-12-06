@@ -308,14 +308,15 @@ pub struct TextureInner {
     /// staging ([`TextureInner::staging_droppable_class`]), which pays neither
     /// the memory nor the bookkeeping.
     staging_coverage: Vec<StagingCoverage>,
-    /// Per-level count of the uploads scheduled for it (empty when untracked).
+    /// Per-level write-clock number of the level's latest upload (empty when untracked).
     ///
     /// A level releases its staging when the encoder answers that an upload of
     /// it was emitted, and the answer arrives a frame later, by which time the
     /// level may have scheduled another upload the encoder has not answered
-    /// yet. The count tells the two apart, so the pages a pending upload may
-    /// still have to be retried from stay put. Only the class that can release
-    /// its staging counts, next to its coverage.
+    /// yet. The number ([`LevelAuthorityMask::number_upload`]) tells the two
+    /// apart, so the pages a pending upload may still have to be retried from
+    /// stay put. Only the class that can release its staging keeps it, next to
+    /// its coverage.
     upload_generation: Vec<u32>,
     /// Levels a device context currently maps (bit N = level N).
     ///

@@ -86,11 +86,16 @@ impl BoundRt {
     /// Release and null every surface slot.
     ///
     /// Used from the device release path and by `Reset`, which leaves render
-    /// target 0 on the new backbuffer and every other slot unbound.
+    /// target 0 on the new backbuffer and every other slot unbound. Each
+    /// texture level a slot held is stamped as drawn first (`stamp_binding_end`),
+    /// as any binding that ends is; the slot's reference keeps its container
+    /// live until it is nulled.
     pub fn teardown(&mut self) {
         for slot in &mut self.render_targets {
+            stamp_binding_end(slot.raw());
             *slot = CachedComPtr::null();
         }
+        stamp_binding_end(self.depth_stencil.raw());
         self.depth_stencil = CachedComPtr::null();
     }
 
