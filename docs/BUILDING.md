@@ -53,10 +53,11 @@ command line.
 The versions CI pins (the stable Rust toolchain, nextest and llvm-mingw) are
 in the `env` block of [`ci.yml`](../.github/workflows/ci.yml). The nightly
 that runs rustfmt (`RUST_NIGHTLY`) and the Mach9 release whose arm64 Wine
-macos-26 runs and whose tests every conformance leg runs (`WINE_RELEASE`) are
-pinned in the Makefile for local runs and CI alike, and the macOS deployment
-target, 26.0, is in [`unix/.cargo/config.toml`](../unix/.cargo/config.toml).
-Users need macOS 26.4 or later, the arm64 Wine's own floor. The native
+xcode-27 runs and whose tests every conformance leg runs (`WINE_RELEASE`,
+v0.6.0, which needs macOS 27) are pinned in the Makefile for local runs and
+CI alike, and the macOS deployment target, 26.0, is in
+[`unix/.cargo/config.toml`](../unix/.cargo/config.toml). Users need macOS
+26.4 or later, the floor of Mach9 v0.4.0 and CrossOver Preview. The native
 `libd3d9.dylib` takes the same 26.0 from
 [`windows/.cargo/config.toml`](../windows/.cargo/config.toml), its compile
 and its link alike.
@@ -385,7 +386,7 @@ dylib again from the same static library, which gives the same bytes (the
 Makefile's `native-d3d` says why), and runs the end-to-end suite against it,
 cloned beside the test binary.
 
-CI's release job, on macos-26, builds the native pair and runs that native
+CI's release job, on xcode-27, builds the native pair and runs that native
 leg first, then builds the Wine bundle against the arm64 Wine, and drafts the
 release with the four archives only when the leg is green.
 

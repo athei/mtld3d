@@ -5,7 +5,7 @@ name: probe-metal
 # depth probes, and the pinned Wine booting a prefix. The e2e and conformance
 # legs of ci.yml run on the one image their `runs-on` names; run this on an
 # image before moving them to it, since an image without a Metal device cannot
-# run those legs at all. macos-26 stays in the matrix as the reference a new
+# run those legs at all. xcode-27 stays in the matrix as the reference a new
 # image's row is read against.
 on:
   workflow_dispatch:
@@ -19,7 +19,7 @@ jobs:
       # Every image reports, whichever of them fails.
       fail-fast: false
       matrix:
-        runner: [macos-26]
+        runner: [xcode-27]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     steps:
