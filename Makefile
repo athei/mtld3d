@@ -199,6 +199,19 @@ endef
 TEST_PREFIX      := $(or $(WINEPREFIX),$(HOME)/.wine)
 TEST_PREFIX_LOCK := $(TEST_PREFIX)/.mtld3d-configure.lock
 
+# The Mac's display layout, one line: each screen's frame in points, backing
+# scale and highest refresh rate. A wineserver session enumerates the displays
+# once, when its desktop starts, and only a Wine process that is running when
+# they change hears of it, so a persistent server left up while a monitor is
+# connected, removed, rearranged or switched to another scaled mode keeps
+# serving the old layout to every later process: one with no primary display,
+# where `EnumDisplaySettings` fails and lists no mode. `configure-test-prefix`
+# writes the layout a session started under to TEST_PREFIX_DISPLAY and ends a
+# server whose layout no longer matches. Empty when there is no window server
+# to ask (a login without a GUI session), which skips the check.
+TEST_PREFIX_DISPLAY := $(TEST_PREFIX)/.mtld3d-display-layout
+DISPLAY_LAYOUT := osascript -l JavaScript -e 'ObjC.import("AppKit"); $$.NSScreen.screens.js.map(s => { const f = s.frame; return [f.origin.x, f.origin.y, f.size.width, f.size.height, s.backingScaleFactor, s.maximumFramesPerSecond].join(","); }).join(" ")' 2>/dev/null
+
 # The Wine tools this Makefile runs, named by absolute path out of WINE_SDK.
 # Not found on PATH, and NOT by exporting one either: make execs a simple
 # recipe line itself rather than through a shell, and that lookup reads make's
@@ -1405,6 +1418,12 @@ configure-test-prefix:
 # that finds no server also proves this prefix has no test process attached to
 # one.
 #
+# A server whose session started under another display layout than the Mac's
+# now (TEST_PREFIX_DISPLAY) is ended first, and the paths below start a new
+# one. The lock is not held while tests run, so a leg of another job sharing
+# this prefix loses its server too; that only happens when the displays
+# change in the middle of a run, which leaves its geometry stale anyway.
+#
 # A prefix with no server whose registry file already holds the three values
 # (a clone of a configured prefix, or one whose server a finished run stopped)
 # needs no session to write them and so no restart: the server it boots reads
@@ -1412,6 +1431,12 @@ configure-test-prefix:
 # started, which saves the reg-add session and the restart after it, the
 # larger part of configuring on a fresh clone.
 configure-test-prefix-locked:
+	layout=$$($(DISPLAY_LAYOUT)); \
+	if [ -n "$$layout" ] && $(WINE_SERVER) -k0 >/dev/null 2>&1 \
+		&& [ "$$layout" != "$$(cat '$(TEST_PREFIX_DISPLAY)' 2>/dev/null)" ]; then \
+		echo "the displays changed since the wineserver of $(TEST_PREFIX) started; restarting it" >&2; \
+		$(WINE_SERVER) -k >/dev/null 2>&1; $(WINE_SERVER) -w >/dev/null 2>&1; \
+	fi; \
 	if $(WINE_SERVER) -k0 >/dev/null 2>&1 \
 		&& $(call WINE_REG_IS,'HKCU\Software\Wine\WineDbg',ShowCrashDialog,0x0) \
 		&& $(call WINE_REG_IS,'HKCU\Software\Wine\X11 Driver',EmulateModeset,Y) \
@@ -1430,6 +1455,7 @@ configure-test-prefix-locked:
 # said. Its output goes to a file rather than a pipe, since the residents
 # wineboot leaves behind inherit it and would hold a pipe open forever.
 configure-test-prefix-boot:
+	$(DISPLAY_LAYOUT) > '$(TEST_PREFIX_DISPLAY)'
 	$(WINE_SERVER) -p >/dev/null 2>&1 || { echo "wineserver -p for $(TEST_PREFIX) failed" >&2; exit 1; }
 	log=$$(mktemp "$${TMPDIR:-/tmp}/mtld3d-wineboot.XXXXXX") || exit 1; \
 	$(WINE_LOADER) wineboot </dev/null >"$$log" 2>&1 && $(WINE_SERVER) -k0 >/dev/null 2>&1; status=$$?; \
@@ -1465,6 +1491,7 @@ configure-test-prefix-session:
 	# wineboot leaves behind) would otherwise inherit make's stdout/stderr and
 	# hold a consumer pipe open forever, so `make test | ...` never sees EOF even
 	# though make itself exited.
+	-$(DISPLAY_LAYOUT) > '$(TEST_PREFIX_DISPLAY)'
 	-$(WINE_SERVER) -p >/dev/null 2>&1
 	-$(WINE_LOADER) wineboot >/dev/null 2>&1
 
