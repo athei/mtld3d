@@ -34,6 +34,7 @@ use super::{
     ScratchCache, ScratchEntry, ScratchKey, UpscaleCache, detach_other_outputs,
     evict_least_recently_used, scratch_in, take_evicted, take_scalers, take_scratch,
 };
+use crate::metal::letterbox::PresentTarget;
 
 /// A cache's live scaler count.
 fn cached_scaler_count(cache: &UpscaleCache) -> Option<usize> {
@@ -144,7 +145,7 @@ fn walking_through_geometries_bounds_the_cache_and_releases_evictions() {
             &device,
             &cache,
             &src,
-            &dst,
+            &PresentTarget::whole(&dst),
             MTLFXSpatialScalerColorProcessingMode::Perceptual,
         ) {
             eprintln!("MetalFX unavailable on this GPU — skipping");
@@ -322,7 +323,7 @@ fn two_devices_at_one_geometry_get_their_own_scaler() {
     let scaler = |cache: &UpscaleCache| {
         let key = super::scaler_key(
             &src,
-            &dst,
+            &PresentTarget::whole(&dst),
             dst.pixelFormat(),
             MTLFXSpatialScalerColorProcessingMode::Perceptual,
         )?;
@@ -628,12 +629,13 @@ fn prepared(
     if !super::is_available(device) {
         return false;
     }
-    let Some(key) = super::scaler_key(src, dst, dst.pixelFormat(), mode) else {
+    let target = PresentTarget::whole(dst);
+    let Some(key) = super::scaler_key(src, &target, dst.pixelFormat(), mode) else {
         return false;
     };
     let mut scalers = cache.scalers.lock().expect("scaler cache lock");
     super::scaler_in(&mut scalers, device, key)
-        .and_then(|slot| slot.prepare(device, src, dst, dst.pixelFormat()))
+        .and_then(|slot| slot.prepare(device, src, &target, dst.pixelFormat()))
         .is_some()
 }
 
@@ -846,7 +848,14 @@ fn drawable_outputs_equal_the_intermediate_in_sdr_and_hdr() {
             1,
             "a drawable-shaped destination always gets an intermediate"
         );
-        assert!(super::encode(&cmd, &device, &cache, &src, &dst, mode));
+        assert!(super::encode(
+            &cmd,
+            &device,
+            &cache,
+            &src,
+            &PresentTarget::whole(&dst),
+            mode
+        ));
         cmd.commit();
         cmd.waitUntilCompleted();
         assert_eq!(
@@ -907,14 +916,14 @@ fn encode_then_finishes_from_the_source_format_at_the_destination_extent() {
         &device,
         &cache,
         &src,
-        &dst,
+        &PresentTarget::whole(&dst),
         MTLFXSpatialScalerColorProcessingMode::Perceptual,
         |_, enlarged, finished| {
             seen = Some((
                 enlarged.pixelFormat(),
                 (enlarged.width(), enlarged.height()),
                 enlarged.usage().contains(MTLTextureUsage::ShaderRead),
-                core::ptr::eq(finished, &raw const *dst),
+                core::ptr::eq(finished.texture, &raw const *dst),
             ));
             true
         },
@@ -931,6 +940,78 @@ fn encode_then_finishes_from_the_source_format_at_the_destination_extent() {
         seen,
         Some((MTLPixelFormat::BGRA8Unorm, (64, 64), true, true))
     );
+    super::retire(&cache);
+}
+
+/// An upscale into a picture rect scales to the rect's extent and leaves the bars opaque black.
+///
+/// A letterboxed view's drawable covers the screen, so the scaler's
+/// intermediate is the picture's size, not the drawable's, and the copy
+/// that carries it across lands inside the rect alone.
+#[test]
+fn an_upscale_into_a_picture_rect_scales_to_the_rect_and_clears_the_bars() {
+    use objc2_metal::MTLCommandBufferStatus;
+
+    use crate::metal::letterbox::PictureRect;
+    let Some(device) = gpu() else { return };
+    let queue = device.newCommandQueue().expect("queue");
+    let cache = UpscaleCache::new();
+    let src = target(
+        &device,
+        32,
+        MTLPixelFormat::BGRA8Unorm,
+        MTLStorageMode::Private,
+        MTLTextureUsage::ShaderRead | MTLTextureUsage::RenderTarget,
+    );
+    let dst = drawable(&device, 96, MTLPixelFormat::BGRA8Unorm);
+    let picture = PictureRect {
+        x: 16,
+        y: 16,
+        width: 64,
+        height: 64,
+    };
+    let cmd = queue.commandBuffer().expect("command buffer");
+    cmd.setLabel(Some(&objc2_foundation::NSString::from_str(
+        "mtld3d-test-upscale-picture",
+    )));
+    fill(&cmd, &src, 0.75);
+    let into = PresentTarget {
+        texture: &dst,
+        picture: Some(picture),
+    };
+    if !super::encode(
+        &cmd,
+        &device,
+        &cache,
+        &src,
+        &into,
+        MTLFXSpatialScalerColorProcessingMode::Perceptual,
+    ) {
+        eprintln!("MetalFX unavailable on this GPU, skipping");
+        return;
+    }
+    cmd.commit();
+    cmd.waitUntilCompleted();
+    assert_eq!(
+        cmd.status(),
+        MTLCommandBufferStatus::Completed,
+        "{:?}",
+        cmd.error()
+    );
+    let output = cached_output(&cache);
+    assert_eq!((output.width(), output.height()), (64, 64));
+    let inside = |at: usize| (16..80).contains(&at);
+    for (index, pixel) in pixels(&queue, &dst).as_chunks::<4>().0.iter().enumerate() {
+        let (x, y) = (index % 96, index / 96);
+        if inside(x) && inside(y) {
+            assert!(
+                pixel[2] > 128 && pixel[3] == 255,
+                "picture texel ({x}, {y})"
+            );
+        } else {
+            assert_eq!(*pixel, [0, 0, 0, 255], "bar texel ({x}, {y})");
+        }
+    }
     super::retire(&cache);
 }
 
@@ -963,7 +1044,8 @@ fn allocation_scaler_and_copy_failures_remain_recoverable() {
     let dst = drawable(&device, 64, MTLPixelFormat::BGRA8Unorm);
     let mode = MTLFXSpatialScalerColorProcessingMode::Perceptual;
     let format = dst.pixelFormat();
-    let key = super::scaler_key(&src, &dst, format, mode).expect("key");
+    let whole = PresentTarget::whole(&dst);
+    let key = super::scaler_key(&src, &whole, format, mode).expect("key");
     let mut scalers = ScalerCache {
         scalers: FxHashMap::default(),
         tick: 0,
@@ -974,11 +1056,11 @@ fn allocation_scaler_and_copy_failures_remain_recoverable() {
     let cache = UpscaleCache::new();
     let mut slot = super::build_scaler(&device, &key).expect("scaler");
     assert!(
-        slot.prepare_with(&device, &src, &dst, format, |_, _, _, _| None)
+        slot.prepare_with(&device, &src, &whole, format, |_, _, _, _| None)
             .is_none()
     );
     assert!(slot.output.is_null());
-    assert!(slot.prepare(&device, &src, &dst, format).is_some());
+    assert!(slot.prepare(&device, &src, &whole, format).is_some());
     slot.release();
     let cmd = queue.commandBuffer().expect("command buffer");
     fill(&cmd, &src, 0.75);
@@ -987,12 +1069,12 @@ fn allocation_scaler_and_copy_failures_remain_recoverable() {
         &device,
         &cache,
         &src,
-        &dst,
+        &whole,
         key,
         |_, _, _| false
     ));
     // A later attempt can still encode and cover the full destination.
-    assert!(super::encode(&cmd, &device, &cache, &src, &dst, mode));
+    assert!(super::encode(&cmd, &device, &cache, &src, &whole, mode));
     cmd.commit();
     cmd.waitUntilCompleted();
     assert!(
@@ -1037,7 +1119,7 @@ fn queued_resizes_bound_outputs_and_preserve_two_devices_pixels() {
                 &device,
                 cache,
                 &src,
-                &dst,
+                &PresentTarget::whole(&dst),
                 MTLFXSpatialScalerColorProcessingMode::Perceptual
             ));
             cmd.commit();

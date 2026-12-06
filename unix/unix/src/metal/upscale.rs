@@ -63,7 +63,10 @@ use objc2_metal_fx::{
 };
 use rustc_hash::FxHashMap;
 
-use crate::{LOG_TARGET, metal::handle::IntoRetained};
+use crate::{
+    LOG_TARGET,
+    metal::{handle::IntoRetained, letterbox::PresentTarget},
+};
 
 /// Cache key: a scaler is bound to its geometry, formats and colour mode.
 ///
@@ -238,7 +241,7 @@ impl ScalerSlot {
         &mut self,
         device: &ProtocolObject<dyn MTLDevice>,
         src: &ProtocolObject<dyn MTLTexture>,
-        dst: &ProtocolObject<dyn MTLTexture>,
+        dst: &PresentTarget<'_>,
         format: MTLPixelFormat,
     ) -> Option<Retained<ProtocolObject<dyn MTLTexture>>> {
         self.prepare_with(device, src, dst, format, create_output)
@@ -248,11 +251,11 @@ impl ScalerSlot {
         &mut self,
         device: &ProtocolObject<dyn MTLDevice>,
         src: &ProtocolObject<dyn MTLTexture>,
-        dst: &ProtocolObject<dyn MTLTexture>,
+        dst: &PresentTarget<'_>,
         format: MTLPixelFormat,
         create: impl FnOnce(
             &ProtocolObject<dyn MTLDevice>,
-            &ProtocolObject<dyn MTLTexture>,
+            &PresentTarget<'_>,
             MTLPixelFormat,
             MTLTextureUsage,
         ) -> Option<Retained<ProtocolObject<dyn MTLTexture>>>,
@@ -286,53 +289,51 @@ fn usage_supports(actual: MTLTextureUsage, required: MTLTextureUsage) -> bool {
     actual == MTLTextureUsage::Unknown || actual.contains(required)
 }
 
-/// Create the scaler's Private output at the destination's exact extent, in `format`.
+/// Create the scaler's Private output at the destination picture's exact extent, in `format`.
 ///
 /// `usage` is what the scaler writes it with; shader reads are added for the
 /// pass that carries it onto the destination.
 fn create_output(
     device: &ProtocolObject<dyn MTLDevice>,
-    dst: &ProtocolObject<dyn MTLTexture>,
+    dst: &PresentTarget<'_>,
     format: MTLPixelFormat,
     usage: MTLTextureUsage,
 ) -> Option<Retained<ProtocolObject<dyn MTLTexture>>> {
     let usage = usage | MTLTextureUsage::ShaderRead;
+    let (width, height) = dst.extent();
     // SAFETY: typed constructor; dimensions come from a live destination and
     // the format from a live texture.
     let desc = unsafe {
         MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
-            format,
-            dst.width(),
-            dst.height(),
-            false,
+            format, width, height, false,
         )
     };
     desc.setStorageMode(MTLStorageMode::Private);
     desc.setUsage(usage);
     let Some(texture) = device.newTextureWithDescriptor(&desc) else {
         mtld3d_shared::log_once_warn!(target: LOG_TARGET,
-            "upscale: Private output allocation failed for {}x{} {:?} usage {:?}; present shader stretches instead",
-            dst.width(), dst.height(), format, usage);
+            "upscale: Private output allocation failed for {width}x{height} {format:?} usage {usage:?}; present shader stretches instead");
         return None;
     };
     texture.setLabel(Some(&objc2_foundation::NSString::from_str(
         "mtld3d-upscale-output",
     )));
+    let texture_dst = dst.texture;
     log::info!(target: LOG_TARGET,
-        "present: MetalFX Private output {}x{} {:?}, destination {:?} storage {:?} usage {:?}",
-        dst.width(), dst.height(), format, dst.pixelFormat(), dst.storageMode(), dst.usage());
+        "present: MetalFX Private output {width}x{height} {format:?}, destination {:?} storage {:?} usage {:?}",
+        texture_dst.pixelFormat(), texture_dst.storageMode(), texture_dst.usage());
     Some(texture)
 }
 
 /// Copy a completed upscale onto the destination without another resample or colour conversion.
 ///
 /// A render pass rather than a blit, because the destination is a
-/// framebuffer-only drawable. `prepare` created `src` at `dst`'s exact
-/// format and extent.
+/// framebuffer-only drawable. `prepare` created `src` at the format of
+/// `dst` and the extent of its picture.
 fn copy_output(
     cmd_buf: &ProtocolObject<dyn MTLCommandBuffer>,
     src: &ProtocolObject<dyn MTLTexture>,
-    dst: &ProtocolObject<dyn MTLTexture>,
+    dst: &PresentTarget<'_>,
 ) -> bool {
     super::command::encode_exact_copy(cmd_buf, src, dst)
 }
@@ -342,9 +343,9 @@ fn copy_output(
 /// `cache` is the device's own, and `cmd_buf` a buffer of its queue: that is
 /// what orders the release of what this call evicts.
 ///
-/// The scaler writes a Private intermediate at `dst`'s extent and format, and
-/// a render pass copies that onto `dst`, a framebuffer-only drawable no
-/// scaler or blit can write.
+/// The scaler writes a Private intermediate at the extent of `dst`'s picture
+/// in `dst`'s format, and a render pass copies that onto the picture, in a
+/// framebuffer-only drawable no scaler or blit can write.
 ///
 /// Returns `false` when `MetalFX` cannot serve this pair: an unsupported GPU,
 /// a scaler Metal declined to build, or an intermediate or copy that could
@@ -355,17 +356,17 @@ pub fn encode(
     device: &ProtocolObject<dyn MTLDevice>,
     cache: &UpscaleCache,
     src: &ProtocolObject<dyn MTLTexture>,
-    dst: &ProtocolObject<dyn MTLTexture>,
+    dst: &PresentTarget<'_>,
     mode: MTLFXSpatialScalerColorProcessingMode,
 ) -> bool {
-    scaler_key(src, dst, dst.pixelFormat(), mode)
+    scaler_key(src, dst, dst.texture.pixelFormat(), mode)
         .is_some_and(|key| encode_with(cmd_buf, device, cache, src, dst, key, copy_output))
 }
 
 /// Encode a `MetalFX` spatial upscale of `src` in its own format, then `finish` it onto `dst`.
 ///
 /// [`encode`] with `finish` in place of the exact copy: the scaler writes a
-/// Private intermediate at `dst`'s extent in `src`'s format, and `finish`
+/// Private intermediate at the extent of `dst`'s picture in `src`'s format, and `finish`
 /// (command buffer, intermediate, `dst`) is the pass that carries it onto
 /// `dst`. The HDR present scales the SDR frame in `Perceptual` mode this way
 /// and tone-maps the enlarged frame onto the float drawable.
@@ -378,12 +379,12 @@ pub fn encode_then(
     device: &ProtocolObject<dyn MTLDevice>,
     cache: &UpscaleCache,
     src: &ProtocolObject<dyn MTLTexture>,
-    dst: &ProtocolObject<dyn MTLTexture>,
+    dst: &PresentTarget<'_>,
     mode: MTLFXSpatialScalerColorProcessingMode,
     finish: impl FnOnce(
         &ProtocolObject<dyn MTLCommandBuffer>,
         &ProtocolObject<dyn MTLTexture>,
-        &ProtocolObject<dyn MTLTexture>,
+        &PresentTarget<'_>,
     ) -> bool,
 ) -> bool {
     scaler_key(src, dst, src.pixelFormat(), mode)
@@ -396,12 +397,12 @@ fn encode_with(
     device: &ProtocolObject<dyn MTLDevice>,
     cache: &UpscaleCache,
     src: &ProtocolObject<dyn MTLTexture>,
-    dst: &ProtocolObject<dyn MTLTexture>,
+    dst: &PresentTarget<'_>,
     key: ScalerKey,
     finish: impl FnOnce(
         &ProtocolObject<dyn MTLCommandBuffer>,
         &ProtocolObject<dyn MTLTexture>,
-        &ProtocolObject<dyn MTLTexture>,
+        &PresentTarget<'_>,
     ) -> bool,
 ) -> bool {
     if !supported(device) {
@@ -449,8 +450,8 @@ fn encode_with(
     let encoded = finish(cmd_buf, &output, dst);
     log::debug!(target: "mtld3d::unix::present",
         "MetalFX encoded={encoded} {}x{} -> {}x{} {:?}, destination storage {:?} usage {:?}",
-        src.width(), src.height(), dst.width(), dst.height(), key.mode, dst.storageMode(),
-        dst.usage());
+        src.width(), src.height(), dst.extent().0, dst.extent().1, key.mode,
+        dst.texture.storageMode(), dst.texture.usage());
     let evicted = take_evicted(&mut cache);
     drop(cache);
     release_when_retired(cmd_buf, evicted, take_evicted_scratch(cache_ref));
@@ -533,12 +534,12 @@ fn take_evicted_scratch(cache: &UpscaleCache) -> Vec<u64> {
 /// The key this pair scales under, its output in `output_format`; `None` when `MetalFX` cannot.
 fn scaler_key(
     src: &ProtocolObject<dyn MTLTexture>,
-    dst: &ProtocolObject<dyn MTLTexture>,
+    dst: &PresentTarget<'_>,
     output_format: MTLPixelFormat,
     mode: MTLFXSpatialScalerColorProcessingMode,
 ) -> Option<ScalerKey> {
     let (in_w, in_h) = (src.width(), src.height());
-    let (out_w, out_h) = (dst.width(), dst.height());
+    let (out_w, out_h) = dst.extent();
     // Defensive: the scaler only enlarges, and `render.scale` is capped at
     // 1.0 precisely so this cannot happen. Declining beats asking Metal to
     // build a scaler it will refuse.

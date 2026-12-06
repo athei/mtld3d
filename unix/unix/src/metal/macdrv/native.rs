@@ -37,7 +37,10 @@ use super::{
 };
 use crate::{
     LOG_TARGET,
-    metal::layer::{DisplayCaps, LayerAttachRequest},
+    metal::{
+        layer::{DisplayCaps, LayerAttachRequest},
+        letterbox::PictureMargins,
+    },
 };
 
 /// The process and its signal handlers are the host's.
@@ -249,6 +252,14 @@ pub fn observe_screen_parameters(_mtm: MainThreadMarker) {
         core::mem::forget(token);
     });
 }
+
+/// A native host's subview fills the host view, so the record carries no letterbox bars.
+pub fn fit_letterbox(att: &Attachment, _view: &NSView, _mtm: MainThreadMarker) {
+    att.set_picture_margins(&PictureMargins::NONE);
+}
+
+/// Nothing to follow: the subview resizes with its host view.
+pub const fn observe_view_frames(_mtm: MainThreadMarker) {}
 
 /// A native host's window layers are the host's: nothing is cleared under a covering view.
 pub const fn clear_covered_window_layers(_view: &NSView, _mtm: MainThreadMarker) {}

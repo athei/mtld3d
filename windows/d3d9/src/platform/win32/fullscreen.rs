@@ -18,12 +18,16 @@
 //! per process at start; the launcher and the test prefix set it), win32u
 //! leaves the physical display alone, records the mode as the virtual
 //! desktop, scales every window rect onto the physical monitor before the
-//! driver sees it (uniformly and centred, so a mode of another aspect is
-//! letterboxed and the menu bar stays, since the window no longer covers the
-//! screen) and maps the pointer back into the mode. The `NSWindow` and the
-//! `CAMetalLayer` in it stay display-sized, the back buffer is the mode, and
-//! present scales one to the other (`MetalFX` when enlarging), the same
-//! resample `render.scale` rides. Without the key Wine's mac driver hands the
+//! driver sees it (uniformly and centred, so a mode of another aspect leaves
+//! the client rect letterboxed) and maps the pointer back into the mode. The
+//! `NSWindow` covers the screen in either case, and the menu bar and Dock
+//! hide. The back buffer is the mode, and present scales it to the layer
+//! (`MetalFX` when enlarging), the same resample `render.scale` rides. A
+//! letterboxed client rect keeps winemac's black bars beside it; there the
+//! unix side frames the metal view over the whole screen and present draws
+//! the frame into the client rect with black around it, so the game's layer
+//! is the only one on the screen and can go direct to the display
+//! (`metal/letterbox.rs`). Without the key Wine's mac driver hands the
 //! request to `CGDisplaySetDisplayMode` and the whole desktop switches
 //! resolution, which is native behaviour but not what anyone wants on a Mac.
 //!

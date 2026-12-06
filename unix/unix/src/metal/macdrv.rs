@@ -145,7 +145,9 @@ pub fn present_client_surface(view_handle: MetalHandle<NSViewKind>, reasons: Cli
 /// on `att` and seeds its occlusion from the current state
 /// ([`follow_view_window`], which every reconciliation runs again), and
 /// installs the (process-lifetime) observers once. The host watches the view
-/// for a change its device has to answer (`watch_view`).
+/// for a change its device has to answer (`watch_view`), and frames a view
+/// in a letterboxed fullscreen window to cover the screen (`fit_letterbox`,
+/// followed on every frame change by `observe_view_frames`).
 /// Runs the `AppKit` work on the main thread: `NSView`/`NSWindow` access and
 /// the notification center are main-thread affairs, mirroring
 /// [`configure_metal_layer`]'s posture. The record is registered before this
@@ -157,11 +159,13 @@ fn install_window_tracking(att: &Arc<Attachment>) {
         if let Some(view) = attachment::retain_view(&att, mtm) {
             host::watch_view(&att, &view, mtm);
             follow_view_window(&att, &view);
+            host::fit_letterbox(&att, &view, mtm);
         }
         // Installed whether or not the view has a window yet: a reconciliation
         // points the record at the window the view gets later, and the
         // observer has to be there to match it from then on.
         install_occlusion_observer_once();
+        host::observe_view_frames(mtm);
         host::observe_screen_parameters(mtm);
         cursor_overlay::install_pointer_watch(mtm);
     });
@@ -1058,8 +1062,10 @@ fn refresh_all_on_main() {
 /// the drawable ([`follow_screen_pixels`]), the layer's own
 /// configuration ([`follow_screen_layer_mode`]), the present throttle
 /// ([`follow_screen_present_throttle`]), the backing scale the PE side
-/// consumes ([`follow_layer_backing_scale`]) and the window layers a covering
-/// metal view hides (the host's `clear_covered_window_layers`). A record that
+/// consumes ([`follow_layer_backing_scale`]), the frame of a view in a
+/// letterboxed fullscreen window (the host's `fit_letterbox`) and the window
+/// layers a covering metal view hides (the host's
+/// `clear_covered_window_layers`). A record that
 /// was retired between the queueing and the run finds no view and does
 /// nothing.
 fn refresh_attachment_on_main(att: &Arc<Attachment>) {
@@ -1113,6 +1119,9 @@ fn refresh_attachment_on_main(att: &Arc<Attachment>) {
             );
             debug!(target: LOG_TARGET, "present: rescaled; asked the device to follow={asked}");
         }
+        // The frame first, so the cover test below sees the view a
+        // letterboxed window gets.
+        host::fit_letterbox(att, &view_obj, mtm);
         host::clear_covered_window_layers(&view_obj, mtm);
     }
     log_headroom_change_if_any(att, headroom, &view_obj, mtm);

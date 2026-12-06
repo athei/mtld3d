@@ -16,6 +16,7 @@ mod gamma;
 mod gpu_time;
 pub mod handle;
 mod layer;
+mod letterbox;
 mod macdrv;
 mod null_texture;
 mod pipeline;
