@@ -461,9 +461,9 @@ I686_LEG := i686-arm64
 # asset `wine-<tag>-macos-arm64.tar.xz` unpacks to `wine/`: the runtime, the
 # link archives of every PE architecture, and Wine's test binaries under
 # `lib/wine/tests` with a VERSION file naming the Wine they were built from.
-# It needs macOS 26.4 or later, and has to be arm64-11.19-2 or later, the
-# first whose winebuild writes hybrid placeholders, which the install
-# requires. v0.4.0 carries wine-11.21-54-g501796b0ed.
+# It has to be arm64-11.19-2 or later, the first whose winebuild writes
+# hybrid placeholders, which the install requires. v0.6.0 needs macOS 27 and
+# carries wine-12.0-rc1-67-g3fa2e261af.
 #
 # The tag names the release and the baseline's `# Wine:` header the
 # `wine --version` of the Wine its tests came from, the first line of their
@@ -472,7 +472,7 @@ I686_LEG := i686-arm64
 # tag, `make conformance-baseline`, which fetches the new release's tests and
 # writes their version into the header, and the `Sites:` tokens of
 # unix/conformance/CONFORMANCE.md renumbered to match.
-WINE_RELEASE := v0.4.0
+WINE_RELEASE := v0.6.0
 WINE_RELEASE_ASSET = https://github.com/athei/mach9/releases/download/$(WINE_RELEASE)/wine-$(WINE_RELEASE)-macos-arm64.tar.xz
 
 # Where `wine-tests` keeps the `lib/wine/tests` of each release it fetched,

@@ -52,7 +52,7 @@ concurrency:
 # Makefile. The last two here are plain Makefile variables that float for a
 # developer, and every cargo line in the Makefile names its toolchain with
 # rustup's `+` syntax. The nightly that runs rustfmt (RUST_NIGHTLY) and the
-# Mach9 release whose arm64 Wine every job runs on macos-26 (WINE_RELEASE)
+# Mach9 release whose arm64 Wine every job runs on xcode-27 (WINE_RELEASE)
 # are pinned in the Makefile instead, for developers and CI alike: that
 # release's tests are the build every conformance leg runs, and a local run
 # fetches the same ones. Its comment there says what the release carries and
@@ -89,7 +89,7 @@ jobs:
   # that primes the caches every other compiling job restores.
   build:
     if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
@@ -114,7 +114,7 @@ jobs:
   # beside it rather than after it. It restores the caches and saves none.
   build-tests:
     if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
@@ -140,7 +140,7 @@ jobs:
   # and windows/shim's build script reads Wine's libwinecrt0.a.
   check:
     if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -191,7 +191,7 @@ jobs:
   # one before it did, and the job runs on the same events as `check`.
   check-perf:
     if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -235,7 +235,7 @@ jobs:
   e2e:
     name: e2e (${{ matrix.leg }})
     needs: [build, build-tests]
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -346,7 +346,7 @@ jobs:
   conformance:
     name: conformance (${{ matrix.leg }})
     needs: build
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: ${{ inputs.conformance_repeat && 60 || 20 }}
     strategy:
       fail-fast: false
@@ -456,7 +456,7 @@ jobs:
   # procedure around this job.
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: macos-26
+    runs-on: xcode-27
     # Long, because the step below waits up to 45 minutes for main's run when
     # the tag was pushed on the heels of the commit (main's run takes about
     # 16), and the rest of the job comes after that wait. Measured on this

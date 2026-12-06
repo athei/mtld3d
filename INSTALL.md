@@ -9,9 +9,10 @@ source repository's `docs/BUILDING.md`. An older bundle installs by the
 
 - A Mac with Apple Silicon. On any other Metal device `CreateDevice` fails
   with `D3DERR_NOTAVAILABLE`.
-- macOS 26.4 or later, the oldest macOS the arm64 Wine runs on.
+- macOS 26.4 or later, the oldest macOS Mach9 v0.4.0 and CrossOver Preview
+  run on. Mach9 v0.6.0, the release CI pins, needs macOS 27.
 - An arm64 Wine, which brings its own x86 translation: the Wine engine of
-  [Mach9](https://github.com/athei/mach9) v0.4.0, the release CI pins, or an
+  [Mach9](https://github.com/athei/mach9) v0.6.0, the release CI pins, or an
   arm64 bottle of CrossOver Preview. An x86_64 Wine cannot load mtld3d.
 - A 64-bit prefix or bottle. 32-bit games run in it through WoW64.
 

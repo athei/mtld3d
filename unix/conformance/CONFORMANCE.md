@@ -55,7 +55,7 @@ A key with no entries yet makes its leg's run report every failing site as
 new and fail, and the runner says so in one line naming the key and `make
 conformance-baseline`. The header's `Wine:` line is one for the file and
 names the build of the tests every section was recorded against,
-`wine-11.21-54-g501796b0ed`: the version of the Wine the tests were built
+`wine-12.0-rc1-67-g3fa2e261af`: the version of the Wine the tests were built
 from, never of the Wine that runs them. The Makefile tells the runner that
 version (`--tests-wine-version`) from the first of these that answers:
 
@@ -159,7 +159,7 @@ redact it.
 The test binaries are the `{i386,x86_64}-windows/d3d9_test.exe` of the
 pinned Mach9 release (athei/mach9), under its `lib/wine/tests`, and every
 leg runs that one build: a site is named by its `file:line`, which moves
-between Wine versions (v0.4.0 ships Wine 11.21's tests), so one
+between Wine versions (v0.6.0 ships Wine 12.0-rc1's tests), so one
 classification list can only serve one build of the tests. `WINE_TESTS`
 names the directory. Unless it is given, the conformance targets run the
 tests of the release the Makefile pins (`WINE_RELEASE`), which `make
@@ -408,6 +408,17 @@ record. A knob, where one makes sense, is named with its default.
   the upload from `Unlock` to the next draw, so a title that writes through
   the pointer after `Unlock` (undefined in D3D9) gets those writes drawn,
   default `false`.
+- **A vertex or index buffer other than a DEFAULT-pool `D3DUSAGE_DYNAMIC`
+  one uploads only the range its `Lock` names.** Its CPU staging is apart
+  from the device buffer, and a write through the lock pointer outside that
+  range never reaches the GPU. Native uploads the whole buffer on unlock
+  except from `D3DPOOL_MANAGED`. A whole-buffer range always overlaps a
+  range a draw already read, so it renames the buffer with a full preserve
+  copy, which costs an order of magnitude of frame time in titles that
+  re-lock a large static buffer several times a frame (the `mtld3d.conf`
+  entry names them). `visual.c/test_map_partial_range` observes it. Knob:
+  `buffer.ignoreLockBounds`, default `false`, uploads the whole buffer from
+  every staged pool, `MANAGED` included.
 - **The window procedure mtld3d subclasses is the device window's, and it
   follows a `Reset` that names another one.** D3D9 subclasses the focus
   window and leaves that subclass where it is across a retarget. Our hook is
@@ -644,9 +655,10 @@ record. A knob, where one makes sense, is named with its default.
   `device.c` helper is not), so in those tests a request for a smaller back
   buffer reads the window's size, and a probe at a fixed coordinate reads
   another part of the frame. `device.c/test_scissor_size` carries the plain
-  sites, and 26 `d3d9ex.c` sites come from the same rule: `test_user_memory`
-  872, the ten of `test_reset`, the ten of `test_reset_ex`,
-  `test_backbuffer_resize` 3925/3926 and the three of `test_sysmem_draw`. No
+  sites, and 21 `d3d9ex.c` sites come from the same rule: `test_user_memory`
+  872, the ten of `test_reset` and the ten of `test_reset_ex`
+  (`test_backbuffer_resize` and `test_sysmem_draw` carry five more, which
+  no key reaches while `d3d9ex.c/test_shared_handle` ends the subtest). No
   knob.
 - **Every back-buffer index of an additional swap chain is one surface.**
   With `BackBufferCount` above one, D3D9 keeps a chain of back buffers that
@@ -731,7 +743,7 @@ record. A knob, where one makes sense, is named with its default.
   shaders past `c255`, would otherwise draw nothing with them; refusing
   those draws would also need a per-draw check the hardware path does not
   make. The reference implementations draw them too.
-  `visual.c/test_mvp_software_vertex_shaders` 24654 observes it (see its
+  `visual.c/test_mvp_software_vertex_shaders` 24754 observes it (see its
   cluster below). No knob.
 
 ## Range-fog coverage
@@ -836,7 +848,7 @@ A multisampled RESZ into any other destination, and a depth-to-depth
 zero of depth and of the common stencil plane, written by compute and blit
 work. Neither uses a render-pass depth resolve, whose destination a
 paravirtual device can leave reading what an earlier pass stored there
-(resz_test 17772 and 17910 read the INTZ's clear through one). Every transfer
+(resz_test 17872 and 18010 read the INTZ's clear through one). Every transfer
 lands a clear still waiting for a pass first, so a `Clear` issued just before
 it is what it reads.
 
@@ -845,8 +857,8 @@ Both architectures and both variants pass device.c:13854.
 ## Managed 2D dirty publication coverage
 
 Managed 2D textures retain their sampled image after a NO_DIRTY_UPDATE lock
-(19258/19265) until an explicit publication. AddDirtyRect publishes its region
-across the application mip levels (19280), using the existing partial-upload
+(19358/19365) until an explicit publication. AddDirtyRect publishes its region
+across the application mip levels (19380), using the existing partial-upload
 path. Initial contents and eviction still publish the CPU image. READONLY
 adds no publication after initialization.
 
@@ -856,7 +868,7 @@ rectangles union to one bounding box per mip, and overlapping partial locks
 may modify bytes an earlier queued upload still reads. This change neither
 adds exact disjoint-region tracking nor changes that partial-lock policy.
 
-Sites 19258, 19265 and 19280 pass on both architectures in the native and
+Sites 19358, 19365 and 19380 pass on both architectures in the native and
 scale variants.
 
 ## Premultiplied texture-alpha blending
@@ -909,10 +921,10 @@ These are reference choices where the references differ or say nothing:
 - Luminance scales all four channels, as wined3d's fixed-function path does
   (`tex *= clamp(...)`). The SM1 `texbeml` keeps scaling colour alone.
 - The bump stage evaluates neither its alpha operation nor its result
-  argument. visual.c:22859 and :23006 expect the alpha CURRENT had, and
-  :23109 expects TEMP to keep an earlier stage's value, which is what
+  argument. visual.c:22959 and :23106 expect the alpha CURRENT had, and
+  :23209 expects TEMP to keep an earlier stage's value, which is what
   wined3d emits by skipping both operations of a bump stage; DXVK's alpha
-  handling disagrees with :22859. A bump operation in the alpha role under
+  handling disagrees with :22959. A bump operation in the alpha role under
   another colour operation keeps the register's alpha, as wined3d emits
   nothing for it.
 - An unbound bump stage whose argument names `D3DTA_TEXTURE` takes the
@@ -927,8 +939,8 @@ These are reference choices where the references differ or say nothing:
   the formats mtld3d maps, since L6V5U5 and X8L8V8U8 are not creatable.
 
 fixed_function_bumpmap_test now runs its displacement half, the eight
-assertions at visual.c:10255 to :10269. Its luminance half still skips at
-visual.c:10284, because it needs an L6V5U5 texture. The twelve BUMPENVMAP
+assertions at visual.c:10355 to :10369. Its luminance half still skips at
+visual.c:10384, because it needs an L6V5U5 texture. The twelve BUMPENVMAP
 rows of test_texture_blending run as well.
 
 ## What the baseline records — and where classes live
@@ -1042,9 +1054,11 @@ they disagree. When a re-baseline adds or removes sites, update the matching
 cluster block (and its rationale) in the same commit.
 
 Line numbers refer to the build of the tests the baseline header names,
-Wine 11.21's (`wine-11.21-54-g501796b0ed`, v0.4.0's), including the
+Wine 12.0-rc1's (`wine-12.0-rc1-67-g3fa2e261af`, v0.6.0's), including the
 dated notes below, which were renumbered from Wine 11.0's, then Wine
-11.19's and then Wine 11.20's lines with the rest. (2026-10-18: the
+11.19's, Wine 11.20's and Wine 11.21's lines with the rest; a note's
+"from <line> to <line>" pair keeps the lines of the two builds it compares.
+(2026-10-18: the
 header moved from `wine-11.19-17-ge2e42653b41`, arm64-11.19-1's, to
 arm64-11.19-2's without a re-record: the two Wine commits differ only in
 winebuild, and `dlls/d3d9/tests` is the same in both, so every site and count
@@ -1059,11 +1073,31 @@ Audit provenance: every cluster below was re-derived on 2026-07-20 from the
 Wine test source, the raw actual-vs-expected failure messages
 (`MTLD3D_CONFORMANCE_RAW_DIR`), and the implementation — independently
 re-checked before retagging. Current classifications, counted from the
-`Sites:` tokens below: 0 `real`, 156 `expected`, 0 `caps`, 5 `ceiling`,
-3 `flaky`, 0 `untriaged`, 164 unique sites in all.
+`Sites:` tokens below: 1 `real`, 150 `expected`, 0 `caps`, 5 `ceiling`,
+3 `flaky`, 0 `untriaged`, 159 unique sites in all.
 The 2026-07-20 audit recorded every subtest-leg of Wine 11.0's tests
 `crash=0`; on Wine 11.19's tests some record `crash=1`, as the
-2026-10-18 note below says, and Wine 11.20's and 11.21's tests keep them.
+2026-10-18 note below says, and Wine 11.20's, 11.21's and 12.0-rc1's tests
+keep them.
+(Every leg moved to Wine 12.0-rc1's tests, `wine-12.0-rc1-67-g3fa2e261af`,
+the build v0.6.0 of athei/mach9 publishes. Against Wine 11.21's,
+`dlls/d3d9/tests` only gains lines: `device.c` and `stateblock.c` are
+unchanged. `visual.c` gains `test_clear_oversized_viewport` after 1662 (32
+lines), sRGB resolve checks in `test_multisample_stretch_rect` after 4501
+(12) and 4660 (56), `test_managed_evict` and `test_shader_reset` after 27514
+(136) and `test_map_partial_range` after 29258 (127), so its sites move 32,
+44, 100, 236 or 363 lines later; `d3d9ex.c` gains `test_shared_handle`
+after 3847 (106), so its sites from there on move 106 lines later. The new
+tests add two sites on every key: `test_map_partial_range` 29610,
+`expected`, and `test_shared_handle` 3881, `real`, after which the `d3d9ex`
+subtest ends in a fault, `crash=1`, and the seven `expected` sites of the
+tests after it left the baseline (that cluster names them). The other new
+tests pass. Recorded locally on an Apple Silicon machine under v0.6.0's own
+Wine with its test binaries: the arm64 Wine's keys (`i686-arm64`, `arm64x`
+and their `+scale` forms). Every other site reads its Wine 11.21 count at
+its new line. The flaky and ceiling pins kept their values: test_wndproc
+4471 and 4476 and test_cursor_clipping 14946 read 0 on every key, and
+test_fetch4 15786 read 3, all tolerated.)
 (2026-11-20: every leg moved to Wine 11.21's tests, the build v0.4.0 of
 athei/mach9 (formerly wine-build) publishes. Against Wine 11.20's,
 `dlls/d3d9/tests` changes only `device.c`: `test_present_destroyed_window`
@@ -1080,13 +1114,13 @@ the release's own test binaries: the arm64 Wine's keys (`i686-arm64`,
 same counts, and the keys hold every earlier count at its new line. The
 flaky and ceiling pins kept their values: test_wndproc 4471 and 4476 and
 test_cursor_clipping 14946 read 0 on every key recorded here, and
-test_fetch4 15686 read 3, all tolerated.)
+test_fetch4 15786 read 3, all tolerated.)
 (2026-10-25: the fixed-function `D3DTSS_TCI_SPHEREMAP` texgen divides by
-`m = 2 * length(R + (0, 0, -1))`, so `test_generated_texcoords` 29162 left
+`m = 2 * length(R + (0, 0, -1))`, so `test_generated_texcoords` 29398 left
 every key and its cluster left this document. Linear table fog with
 `D3DRS_FOGSTART` equal to `D3DRS_FOGEND` is a step at the end, a depth
 below it unfogged and one at or above it fully fogged, so
-`fog_special_test` 18390 left every key and its cluster went too; vertex
+`fog_special_test` 18490 left every key and its cluster went too; vertex
 fog with an equal start and end still fogs everything, which its cases 0 to
 3 check. The two sites were removed from every section by hand, and the
 edit was checked against a local re-record on an Apple Silicon machine,
@@ -1101,7 +1135,7 @@ needing another, so test_lockable_backbuffer 13133, 13136 and 13141 and
 test_swapchain_multisample_reset 13288 and 13290 pass and both clusters left
 this document. The arm64 Wine's keys were recorded locally on an Apple
 Silicon machine and moved by those five sites alone; the re-record's drop of
-the flaky test_wndproc 4471 and 4476 and its lower test_fetch4 15686 reads
+the flaky test_wndproc 4471 and 4476 and its lower test_fetch4 15786 reads
 were not taken, as their clusters say.)
 (2026-10-24: a 32-bit device sets the creating thread's x87 control word
 to single precision, round to nearest and every exception masked, unless
@@ -1121,7 +1155,7 @@ projection, which now covers only an adapter of vendor 0x10de and device
 0x0041, and the one on the `test_texture_transform_flags` check of a
 projected `D3DTTFF_COUNT1` coordinate. The runner counts a failure inside a
 todo block apart and never gates on it, so the first adds
-`fog_special_test` 18390, `real`, at four on every key; the checks
+`fog_special_test` 18490, `real`, at four on every key; the checks
 under the other two pass. A `stretchrect_test` check whose `==` bound
 tighter than its `?:` now compares what it meant to and passes for the
 runner: on tests 7, 9, 15, 17, 23, 25 and 31 it is still under
@@ -1131,7 +1165,7 @@ arm64-11.19-3 on), so `init_d3d9on12_modules` 15146 reads 1 on every key.
 Recorded locally on an Apple Silicon machine: the arm64 Wine's keys
 (`i686-arm64`, `arm64x` and their `+scale` forms) under arm64-11.20-1. The
 flaky and ceiling pins kept their values: test_wndproc 4471 and 4476 read 0
-on every key recorded here, and test_fetch4 15686 read 3 to 9, all
+on every key recorded here, and test_fetch4 15786 read 3 to 9, all
 tolerated.)
 (2026-10-18: every leg moved to Wine 11.19's tests, and every section was
 recorded against them; the `Sites:` tokens and the line numbers in the
@@ -1143,7 +1177,7 @@ them ends its subtest in a fault, so every i686 `device` leg records
 `crash=1`; it is the subtest's last test and its cluster says why. The
 desktop-mode `ceiling` pins of `test_reset`, `test_mode_change`,
 `test_cursor_clipping` and test_wndproc 4157/4227, which read zero, left the
-baseline. test_fetch4 15686 read lower in every recording of that day, 3 to
+baseline. test_fetch4 15786 read lower in every recording of that day, 3 to
 9 where 13 to 17 were pinned; its cluster keeps the higher pins, so the
 earlier values were put back on every key.)
 (2026-10-07: with D3D9Ex implemented the `d3d9ex` subtest creates its
@@ -1155,7 +1189,7 @@ cluster says why.)
 (2026-09-05: the `scale` legs added 32
 visual.c sites in eleven clusters, every one `expected` for the one reason
 "The scaled leg" below gives; they carry no device.c site of their own since
-#408. The `resz_test` site they also carried, 17994, was `real` and is fixed:
+#408. The `resz_test` site they also carried, 18094, was `real` and is fixed:
 a lockable render target created at the reported back-buffer size declined the
 scale while the depth-stencil bound with it took it, issue #407.)
 (2026-08-27: device.c:15146 moved from `expected` to `ceiling`, it fires
@@ -1171,9 +1205,9 @@ back-buffer format. Seven `visual.c` tests stopped skipping (every one of
 them gates on `CheckDeviceMultiSampleType`) and five of the seven pass
 outright; the clusters below cover what the other two and the tests they
 unblocked leave failing. The four `real` sites they added are since fixed,
-test_multisample_get_front_buffer_data 17227 and 17229 by the system-memory
-read-back destinations and resz_test 17772 and 17910 by the RESZ depth
-resolve, and multisampled_depth_buffer_test 17524 went with them once the
+test_multisample_get_front_buffer_data 17327 and 17329 by the system-memory
+read-back destinations and resz_test 17872 and 18010 by the RESZ depth
+resolve, and multisampled_depth_buffer_test 17624 went with them once the
 depth-to-depth `StretchRect` resolved a multisampled source, so its cluster
 leaves this document too. 2026-09-06: a fullscreen `Reset` that names another
 device window hands the session over instead of giving the old window back,
@@ -1741,8 +1775,8 @@ the last test of the subtest, so the crash cuts no other test short.
 ### visual.c clusters
 
 ### visual.c/z_range_test
-Sites: 3887=expected 3889=expected 3891=expected 3894=expected
-Sites: 3963=expected 3965=expected
+Sites: 3919=expected 3921=expected 3923=expected 3926=expected
+Sites: 3995=expected 3997=expected
 
 All six depend on a depth clear (0.75) written BEFORE a Present surviving
 into later frames with ZWRITE off. Store-action Rule B flips the auto DS
@@ -1752,7 +1786,7 @@ broken() r500 alternatives are ignored by the runner; the primary
 assertions need cross-Present depth.
 
 ### visual.c/texdepth_test
-Sites: 5358=expected 5396=expected 5434=expected 5452=expected
+Sites: 5458=expected 5496=expected 5534=expected 5552=expected
 
 The ps_1_4 depth-gradient math is correct (the same-frame cycle passes and
 is absent here). The failing cycles read the gradient across Presents —
@@ -1763,14 +1797,14 @@ the same Rule B depth-store elision as z_range_test.
 Renders into a one- or two-channel texture (G16R16, R16F, G16R16F, R32F,
 G32R32F) with blending on, then samples it and expects absent channels to
 read as 1.0. L8 is the other case: the test expects green and blue to repeat
-the luminance (visual.c:11870, 0x00181818 blended), which the RRR1 swizzle of
+the luminance (visual.c:11970, 0x00181818 blended), which the RRR1 swizzle of
 its R8 sampling view gives. Render targets now keep separate attachment and
 sampling views, including both linear and sRGB roles for X8 formats. Apple
 GPUs apply the sampling swizzle while stored channels retain their blended
 values, so the test passes.
 
 ### visual.c/test_fetch4
-Sites: 15686=ceiling
+Sites: 15786=ceiling
 
 Fetch4 uses native gather for point-filtered 2D L8/L16/R16F/R32F/A8 and
 INTZ/DF16/DF24 samplers. GET4 and GET1 commands through D3DSAMP_MIPMAPLODBIAS
@@ -1780,7 +1814,7 @@ raw reads now return (depth, 0, 0, 1), while INTZ broadcasts depth.
 
 The basic gather and DF raw-depth checks pass on every leg.
 
-15686 keeps its existing ceilings. The test writes only four bytes of each
+15786 keeps its existing ceilings. The test writes only four bytes of each
 format texture, so projected L16/R16F samples can read unwritten texels. ATI1
 is outside the supported Fetch4 format set and keeps ordinary sampling, with
 alpha one rather than a fourth gathered texel. A8R8G8B8 also keeps ordinary
@@ -1789,7 +1823,7 @@ These cases account for the remaining format-site failures. Keep the higher pins
 because counts vary with allocation contents.
 
 ### visual.c/fp_special_test
-Sites: 16481=expected
+Sites: 16581=expected
 
 VS special-float ops on NaN/±inf: the test accepts four distinct vendor
 results (r500/r600/nv40/nv50) plus broken(warp) — special-value handling is
@@ -1801,7 +1835,7 @@ involved (old `caps` tag incoherent). `nrm` of a zero vector returns its
 source, the zero vector the test's hardware gives, so it passes.
 
 ### visual.c/test_multisample_mismatch
-Sites: 20928=expected 20931=expected 21007=expected 21010=expected
+Sites: 21028=expected 21031=expected 21107=expected 21110=expected
 
 The whole test draws with a multisampled render target beside a
 single-sampled depth buffer and the other way round. Metal rejects a render
@@ -1815,7 +1849,7 @@ comments in the test record that AMD and Nvidia disagree about whether the
 draw happens at all.
 
 ### visual.c/test_max_index16
-Sites: 24181=expected 24183=expected
+Sites: 24281=expected 24283=expected
 
 Metal treats index 0xffff as the un-disableable uint16 primitive-restart
 sentinel, dropping the triangle that uses it; the test additionally writes
@@ -1825,24 +1859,24 @@ broken(). Accepted platform limitation (no cap branch — old `caps` tag was
 wrong).
 
 ### visual.c/test_mvp_software_vertex_shaders
-Sites: 24654=expected
+Sites: 24754=expected
 
 The test creates a mixed device, leaves it in hardware mode
 (`SetSoftwareVertexProcessing(FALSE)`) and draws with a `vs_2_0` that
 `def`s and reads `c256`. On Windows the first draw fails and the second
-draws the vertex colour (red); 24654 checks that second draw. The layer
+draws the vertex colour (red); 24754 checks that second draw. The layer
 draws with the shader in either mode, so the quad comes out the `def`
 colour (`0x00ffffff`), as it does in software mode. That is the kept
 divergence "A mixed device draws its software-sized shaders in hardware
 mode" above. The `todo_wine` checks around it pass inside their todo
-blocks (24617 creation, 24674 the software-mode colour, 24691 the `c256`
-write) or fail inside them (24630 the first draw's `INVALIDCALL`, 24637
-its blank result, and 24725, whose relative read of `c[256]` comes from a
+blocks (24717 creation, 24774 the software-mode colour, 24791 the `c256`
+write) or fail inside them (24730 the first draw's `INVALIDCALL`, 24737
+its blank result, and 24825, whose relative read of `c[256]` comes from a
 shader that `def`s `c1` and names no register past `c255`, so its overlay
 still clamps at `c255`), and the runner counts none of them.
 
 ### visual.c/test_map_synchronisation
-Sites: 25196=flaky
+Sites: 25296=flaky
 
 The failing config is exactly the plain (no DISCARD/NOOVERWRITE) PARTIAL
 lock of a contended Direct buffer, which native stalls for. Our buffer-
@@ -1860,7 +1894,7 @@ in-place write into a needless rename but never the reverse. The kept
 divergence itself is unchanged.
 
 ### visual.c/test_mipmap_upload
-Sites: 27598=expected
+Sites: 27834=expected
 
 The app writes the whole mip chain through a single level-0 lock pointer;
 with per-mip PageBox staging the upper mips never receive the data. Same
@@ -1870,11 +1904,25 @@ real-app pattern (Wine cites shipped titles). If the per-mip staging
 commitment is ever softened, retag `real` first.
 
 ### visual.c/test_default_attribute_components
-Sites: 27950=expected
+Sites: 28186=expected
 
 FLOAT→unorm rounding at exactly .5: Metal rounds 76.5 up (77), refrast
 truncates (76). A ±1 GPU rounding-convention difference with no cap branch;
 mimicking refrast exactly is not feasible or desirable.
+
+### visual.c/test_map_partial_range
+Sites: 29610=expected
+
+Each case fills a vertex buffer with a red quad, draws it once so the
+buffer reaches the GPU, then locks four bytes at offset 0 or 20 and writes
+a green quad over the whole buffer through that pointer. Native uploads the
+whole buffer on unlock, except from `D3DPOOL_MANAGED`, which uploads the
+locked range and keeps drawing red. A buffer other than a `D3DPOOL_DEFAULT`
+`D3DUSAGE_DYNAMIC` one uploads only the range its `Lock` named, the kept
+divergence of that name under "Kept divergences". So the seven cases of a
+static `D3DPOOL_DEFAULT` buffer (cases 0 to 2) or of a `D3DPOOL_SYSTEMMEM`
+one (cases 9 to 12) read the red quad (`0x00ff0000`), 7 on every key; the
+`DEFAULT` `DYNAMIC` cases (3 to 6) and the `MANAGED` ones (7 and 8) pass.
 
 ### visual.c/get_rt_readback
 Sites: 199=expected
@@ -1886,15 +1934,15 @@ rasterized point, so the radius it finds is off by one at every size ("The
 scaled leg").
 
 ### visual.c/texkill_test
-Sites: 5543=expected 5552=expected 5568=expected 5570=expected 5604=expected
-Sites: 5613=expected 5631=expected
+Sites: 5643=expected 5652=expected 5668=expected 5670=expected 5704=expected
+Sites: 5713=expected 5731=expected
 
 Every probe sits one pixel inside a `texkill` boundary (x = 66, 575 or 578
 on row 49) and reads the blend of the killed and the surviving side
 (`0x9f6000`, `0xdf2000`) rather than the pure colour ("The scaled leg").
 
 ### visual.c/test_fragment_coords
-Sites: 10767=expected 10769=expected 10771=expected 10773=expected
+Sites: 10867=expected 10869=expected 10871=expected 10873=expected
 
 The four probes straddle the reported centre (319/320, 239/240), where the
 four `vPos` quadrant colours meet, and each reads the blend of its two
@@ -1904,9 +1952,9 @@ outright. The fraction assertion passes, `frc(vPos)` stays zero under the
 scale ("The scaled leg").
 
 ### visual.c/test_pointsize
-Sites: 11500=expected 11502=expected 11504=expected 11506=expected
-Sites: 11554=expected 11565=expected 11569=expected 11572=expected
-Sites: 11577=expected 11580=expected 11583=expected 11586=expected
+Sites: 11600=expected 11602=expected 11604=expected 11606=expected
+Sites: 11654=expected 11665=expected 11669=expected 11672=expected
+Sites: 11677=expected 11680=expected 11683=expected 11686=expected
 
 Point sizes are stated in reported pixels and kept there (the vertex
 epilogue converts them to render pixels, see `points.rs` in the end-to-end
@@ -1915,14 +1963,14 @@ point outright; every such probe reads the resolve's blend (`0xe3`, `0xfb`,
 `0xdf` channels) ("The scaled leg").
 
 ### visual.c/test_viewport
-Sites: 14082=expected 14099=expected
+Sites: 14182=expected 14199=expected
 
 Pixel (1, 119) and (1, 360) lie on the first column and the first and last
 rows of a viewport bound, and read a one-eighth blend (`0x202020`) of the
 colour across it ("The scaled leg").
 
 ### visual.c/clip_planes
-Sites: 16177=expected 16179=expected
+Sites: 16277=expected 16279=expected
 
 The plane cuts the quad at y = 240.5 in the reported space and the probes
 sit on rows 240 and 241, the two rows either side of it; under the scale
@@ -1930,7 +1978,7 @@ that edge falls inside one render row and both probes read its blend
 (`0x9ca13c`) ("The scaled leg").
 
 ### visual.c/test_filling_convention
-Sites: 27457=expected
+Sites: 27557=expected
 
 The test draws into 2x2 to 8x8 render targets and copies each onto the back
 buffer with `StretchRect` before probing it pixel by pixel; a target that
@@ -1939,7 +1987,7 @@ boundary, so every probe reads a blend (`0x24db` for `0x00ff`). 221 hits,
 one per pixel per case ("The scaled leg").
 
 ### visual.c/test_ffp_w
-Sites: 28161=expected 28185=expected
+Sites: 28397=expected 28421=expected
 
 Both probes sit on the edge of the w-tested quad and read the one-eighth
 blend (`0xdf0020` for `0xff0000`) in both the declaration and the FVF form
@@ -1950,13 +1998,15 @@ blend (`0xdf0020` for `0xff0000`) in both the declaration and the FVF form
 ### d3d9ex.c clusters
 
 `Direct3DCreate9Ex` hands out an extended interface, so every test of the
-subtest creates its extended device and runs to the end with no crash on
-both architectures. Three causes carry most of the sites, each a kept
+subtest creates its extended device. The subtest runs up to
+`test_shared_handle`, which ends it in an access violation on every key
+(`crash=1`, that cluster says why), so the tests `START_TEST` calls after it
+run on no key. Three causes carry most of the sites, each a kept
 divergence (see "Kept divergences"). Every window `create_window` makes is
 `WS_MAXIMIZE`, and a maximized window's back buffer follows its client rect
 (the rule `device.c/test_scissor_size` explains), so a test that asked for a
 smaller back buffer reads the window's size, and a pixel probe at a fixed
-coordinate reads another part of the frame; 26 sites come from it. The
+coordinate reads another part of the frame; 21 sites come from it. The
 user-memory copy and the absence of occlusion status are the other two. The
 window and focus sites are the same decisions the `device.c` clusters record.
 Leaving fullscreen follows the device's kind as the reference does: an
@@ -2045,13 +2095,26 @@ As `device.c/test_wndproc_windowed`: 3349 and 3425 expect the focus window
 subclassed in fullscreen, and the other six the device window's procedure
 unchanged, which the cursor subclass changes on purpose.
 
-### d3d9ex.c/test_backbuffer_resize
-Sites: 3925=expected 3926=expected
+### d3d9ex.c/test_shared_handle
+Sites: 3881=real
 
-The back buffer held across `Reset` keeps its old size, as it should; the
-size it had was the maximized window's rather than the 640x480 requested.
-The detach itself passes: the held surface's container is the device and a
-new back buffer object is handed out.
+3880 creates a `D3DPOOL_DEFAULT` texture with a `pSharedHandle` slot
+holding null, which asks for a new shared texture. Only the open of a
+texture another runtime shared is implemented (`docs/STATUS.md`, "Not
+implemented yet"), so the create answers `D3DERR_NOTAVAILABLE` and writes a
+null texture (3881 reads `hr 0x8876086a`). The test releases the texture
+without checking the create, reads through that null pointer and ends the
+process in an access violation (`subtest exited: code 5`), `crash=1` on
+every key. The test's other creates (a shared
+offscreen plain, buffers, cube and volume textures, a render target and a
+depth-stencil surface, and their system-memory forms) never run, and
+neither does any test after it: `test_backbuffer_resize`,
+`test_format_unknown`, `test_device_caps`, `test_frame_latency`,
+`test_resource_access`, `test_sysmem_draw`, `test_pinned_buffers`,
+`test_desktop_window` and `test_scene`. The sites those clusters carried
+(`test_backbuffer_resize` 4031 and 4032, `test_sysmem_draw` 4885, 4910 and
+4948, `test_pinned_buffers` 5062 and 5067, all `expected`) left the
+baseline with them and come back when the create succeeds.
 
 ### ATI2 in test_resource_access, test_surface_blocks and test_lockrect_offset
 
@@ -2061,9 +2124,10 @@ ATI2 is offered as a 2D and cube texture, backed by BC5, so the ATI2 rows of
 and the 2D and cube ATI2 passes of `visual.c/test_updatetexture` run instead
 of skipping. The `d3d9ex.c` volume loop creates an ATI2 volume in the
 scratch pool without asking `CheckDeviceFormat` first, and the scratch
-create now succeeds, so 4585 passes. Every other run row passes, the lock of
-a non-dynamic default-pool level and cube face (device.c:13952,
-d3d9ex.c:4533) and the scratch plain's pitch of 128 and offset of 7740 at
+create now succeeds, so 4691 passes (the `d3d9ex.c` copy runs on no key
+while `test_shared_handle` ends that subtest). Every other run row passes,
+the lock of a non-dynamic default-pool level and cube face (device.c:13952,
+d3d9ex.c:4639) and the scratch plain's pitch of 128 and offset of 7740 at
 (60, 60) (device.c:8503, 8515) included; the only new failures are the
 `test_miptree_layout` pointer counts. Volumes and offscreen plains outside
 the scratch pool stay refused and unadvertised, so the volume rows of
@@ -2071,20 +2135,6 @@ the scratch pool stay refused and unadvertised, so the volume rows of
 the plain rows' `todo_wine` checks of the refusal print `Test succeeded
 inside todo block`, which the runner does not count. `test_3dc_formats`
 asks for ATI1 as well and still skips.
-
-### d3d9ex.c/test_sysmem_draw
-Sites: 4779=expected 4804=expected 4842=expected
-
-Each draws a gradient over the whole back buffer and probes (320, 240),
-expecting its middle; on the maximized window's back buffer that point sits
-near the green corner (0x04e318). The draws from system-memory buffers
-themselves are correct.
-
-### d3d9ex.c/test_pinned_buffers
-Sites: 4956=expected 4961=expected
-
-As `device.c/test_pinned_buffers`: a `D3DLOCK_DISCARD` re-lock renames the
-buffer rather than handing back the pinned pointer with its contents.
 
 ### Wide-format offscreen conversion
 
@@ -2110,8 +2160,8 @@ are pinned by end-to-end pixel regressions rather than a baseline reduction.
 ### visual.c/yuv_layout_test, YV12 and NV12
 
 The test creates a 20x16 DEFAULT offscreen plain per format, behind two
-gates: `CheckDeviceFormat(SURFACE, usage 0)` (`visual.c:13009`) and
-`CheckDeviceFormatConversion` into the back-buffer format (`visual.c:13015`).
+gates: `CheckDeviceFormat(SURFACE, usage 0)` (`visual.c:13109`) and
+`CheckDeviceFormatConversion` into the back-buffer format (`visual.c:13115`).
 Both now answer yes for YV12 and NV12, so the planar halves run instead of
 skipping.
 
@@ -2127,10 +2177,10 @@ the texture width, which agrees only when the pitch equals the width; DXVK
 reports the same pitch and then addresses by the extent. Neither difference
 is visible at the test's 20x16.
 
-The probes expect reduced-range BT.601 within 1 (`visual.c:13092`,
-`visual.c:13095`), the matrix the packed formats already decode with. DXVK
+The probes expect reduced-range BT.601 within 1 (`visual.c:13192`,
+`visual.c:13195`), the matrix the packed formats already decode with. DXVK
 converts with BT.709 and answers the conversion query no for both formats, so
-it takes the 13015 skip and its colours are never checked here.
+it takes the 13115 skip and its colours are never checked here.
 
 Limits: DEFAULT pool only, YV12 heights even (the origin of the U plane of an
 odd-height surface follows `floor(height / 2)` rows in the test's arithmetic
@@ -2146,7 +2196,7 @@ The fixed-function cascade supports the optional TSSARGTEMP capability.
 RESULTARG selects CURRENT or a fragment-local TEMP register initialized to
 zero. Both color and alpha read the pre-stage register values before the
 whole result is assigned. The final output remains CURRENT. The Wine test
-at 12122 combines independently retained red CURRENT and green TEMP values
+at 12222 combines independently retained red CURRENT and green TEMP values
 into yellow; the focused end-to-end tests additionally cover initialization,
 modifiers, destination changes, stateblocks, and Reset. No uniform or texture
 allocation backs the register.
@@ -2161,7 +2211,7 @@ float4 rows. Ordinary shaders keep their existing one-row construction and
 unused-buffer bind suppression.
 
 The dedicated test expects 0xa1b2c3, complement 0x5e4d3c, alpha-replicated
-0x808080 and alpha-blended 0x80007f at 19586/19604/19622/19644. Together with
+0x808080 and alpha-blended 0x80007f at 19686/19704/19722/19744. Together with
 TSSARGTEMP, the capability also opens test_texture_blending after its two
 capability guards. Its individual cases still check TextureOpCaps; the
 twelve BUMPENVMAP rows run since the bump-environment operations are
@@ -2243,7 +2293,7 @@ conversion and no view swizzle.
 Upstream names the format twice. test_display_modes (device.c:2616) expects
 EnumAdapterModes to answer INVALIDCALL, and it still does: the format stays
 no display, back-buffer or render-target format. test_format_conversion
-(visual.c:28005) lists it in `all_formats`, where the identity pair already
+(visual.c:28241) lists it in `all_formats`, where the identity pair already
 answered S_OK and every other pair accepts either answer. Neither row creates
 a resource, so there is no skip to open and no failing site moves on any leg.
 
@@ -2271,9 +2321,9 @@ was reachable before this capability through a SCRATCH volume bound for
 sampling. Cube creation keeps the marker as well, and the repack checks the
 rows it is asked for against the staging length before it copies.
 
-volume_dxtn_test (visual.c:18636) skipped its DXT1, DXT3 and DXT5 rows on the
+volume_dxtn_test (visual.c:18736) skipped its DXT1, DXT3 and DXT5 rows on the
 VOLUMETEXTURE query and now runs them: three skips fewer and the row's eight
-readbacks at visual.c:18679 per format on every visual leg, all expected to
+readbacks at visual.c:18779 per format on every visual leg, all expected to
 pass, including the scaled legs (the back buffer is read at reported
 coordinates). test_volume_blocks (device.c:10709) takes its supported branch
 for the five DXT rows, where DEFAULT, SYSTEMMEM and MANAGED creates of every
@@ -2305,7 +2355,7 @@ test_surface_format_null (device.c:9372) skipped at its first query
 (device.c:9393) and now runs to its end: the texture and depth-match answers,
 the lockable 128x128 surface and its lock, the colour clear with no depth
 surface, and the full-chain texture create, every `ok()` passing.
-test_null_format (visual.c:24739) skipped at visual.c:24822 and now runs
+test_null_format (visual.c:24839) skipped at visual.c:24922 and now runs
 both readbacks, and every assertion passes on all four keys. On the
 `+scale` keys its draw through the unscaled 400x300 colour target over the
 scaled implicit depth surface draws into an unscaled copy of that surface,

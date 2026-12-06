@@ -202,7 +202,7 @@ tells it from a regression. A hosted runner's paravirtual GPU has refused a
 texture or a view now and then while several threads create and release
 them, with its kernel logging `addObject: Object already exists` in the
 system log, so on a paravirtual device (one whose name contains
-`Paravirtual`, as macos-26's `Apple Paravirtual device` does) the layer asks
+`Paravirtual`, as xcode-27's `Apple Paravirtual device` does) the layer asks
 again for up to a quarter of a second and logs each create it recovers that
 way. A `CreateBackbuffer` failure on CI is therefore read from two lines.
 The unix line names the request and the device; a sane request (the
@@ -685,7 +685,7 @@ The description is what survives, and for anything non-trivial it carries:
 5. Verification: the commands you ran and what a reviewer should look for.
 
 CI runs one Wine, the arm64 Wine of the Mach9 release the Makefile pins
-(`WINE_RELEASE`), and runs on one image, macos-26. Each test leg is named
+(`WINE_RELEASE`), and runs on one image, xcode-27. Each test leg is named
 after the Makefile target it runs: the e2e legs `i686`, `arm64x`, the
 native ARM64 `arm64` and `native-d3d`, the macOS build against the native
 dylib, the conformance legs `i686` and `arm64x`, and one scaled leg of each
@@ -706,7 +706,7 @@ directory of their own. Only `build` saves caches, and only those whose key
 missed, so a pull request's run saves only what main's caches lack, and
 `cache-cleanup.yml` deletes a pull request's caches when it closes.
 
-Production bundles are built by the release job only, also on macos-26, so
+Production bundles are built by the release job only, also on xcode-27, so
 they carry the ARM64X pair beside the i686 build. The same job builds the
 native build's two archives and runs the native end-to-end leg against the
 production dylib they carry before it drafts the release (see "Cutting a
