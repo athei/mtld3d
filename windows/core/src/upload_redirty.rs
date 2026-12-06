@@ -76,6 +76,12 @@ pub struct RedirtyEntry {
     pub level: u32,
     /// Region of the level the upload was carrying.
     pub rect: DirtyRect,
+    /// The upload's number on its texture's write clock.
+    ///
+    /// The retry compares it with the subresource's GPU claims: one made after
+    /// the upload holds newer pixels than the upload carries
+    /// (`LevelAuthorityMask::claimed_after`).
+    pub generation: u32,
 }
 
 /// One upload the encoder emitted.
@@ -85,12 +91,12 @@ pub struct EmittedUpload {
     pub subresource: RedirtySubresource,
     /// Mip level the upload targeted.
     pub level: u32,
-    /// Which of the level's scheduled uploads this one is.
+    /// The upload's number on its texture's write clock.
     ///
-    /// Counted by the scheduler for the levels that release their staging,
-    /// and zero for every other level. An answer whose number is behind the
-    /// level's own belongs to an upload a later one has superseded, and the
-    /// later one's answer is the one the release waits for.
+    /// The levels that release their staging record the number of their
+    /// latest upload. An answer whose number is not the level's own belongs
+    /// to an upload a later one has superseded, and the later one's answer is
+    /// the one the release waits for.
     pub generation: u32,
     /// Whether the level is holding its staging until this answer arrives.
     pub releases_staging: bool,

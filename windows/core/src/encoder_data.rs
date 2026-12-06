@@ -440,10 +440,12 @@ pub struct TextureUploadJob {
     /// level released at schedule time has no bytes left to retry from when
     /// the upload is declined downstream of the hand-off.
     pub release_staging: bool,
-    /// Which of the level's scheduled uploads this one is.
+    /// The upload's number on its texture's write clock.
     ///
     /// Travels back with the emitted answer so the release can tell whether a
-    /// later upload of the level is still waiting for an answer of its own.
+    /// later upload of the level is still waiting for an answer of its own,
+    /// and with a decline so the retry can tell whether a GPU write claimed
+    /// the subresource after it.
     pub upload_generation: u32,
     /// Byte offset of the box's first row when `staging` is a snapshot chunk.
     ///

@@ -16,6 +16,12 @@
 //! `D3DLOCK_DISCARD` map promises exactly that, and a whole-level copy performs
 //! it. One that leaves pixels untouched needs the level read back first, or the
 //! staging the next upload pushes holds the GPU's pixels nowhere.
+//!
+//! An upload the encoder declined is retried at a later bind, after GPU writes
+//! the application issued after it. The mask numbers every upload and every
+//! claim on one clock, so the retry can tell a claim made after its upload,
+//! whose pixels are newer than the ones it carries, from one it was scheduled
+//! under ([`LevelAuthorityMask::claimed_after`]).
 
 /// What a CPU write of a texture subresource has to do about the GPU's copy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +49,13 @@ const FACE_COUNT: u32 = 6;
 #[derive(Debug, Default)]
 pub struct LevelAuthorityMask {
     gpu: [u32; FACE_COUNT as usize],
+    /// The texture's write clock: every scheduled upload and every claim reads the next value.
+    clock: u32,
+    /// The clock value of each subresource's latest claim, at `level * FACE_COUNT + face`.
+    ///
+    /// Grown at a subresource's first claim, so a texture nothing claims
+    /// carries none.
+    claimed_at: Vec<u32>,
 }
 
 impl LevelAuthorityMask {
@@ -51,14 +64,50 @@ impl LevelAuthorityMask {
     pub const fn new() -> Self {
         Self {
             gpu: [0; FACE_COUNT as usize],
+            clock: 0,
+            claimed_at: Vec::new(),
         }
     }
 
     /// Record that the GPU wrote `(face, level)` and its staging did not receive the write.
-    pub const fn gpu_wrote(&mut self, face: u32, level: usize) {
-        if face < FACE_COUNT && level < u32::BITS as usize {
-            self.gpu[face as usize] |= 1u32 << level;
+    pub fn gpu_wrote(&mut self, face: u32, level: usize) {
+        if face >= FACE_COUNT || level >= u32::BITS as usize {
+            return;
         }
+        self.gpu[face as usize] |= 1u32 << level;
+        let now = self.tick();
+        let index = level * FACE_COUNT as usize + face as usize;
+        if self.claimed_at.len() <= index {
+            self.claimed_at.resize(index + 1, 0);
+        }
+        self.claimed_at[index] = now;
+    }
+
+    /// Number an upload being scheduled now, on the clock the claims read.
+    ///
+    /// The number travels with the upload, and a decline hands it back for
+    /// [`Self::claimed_after`].
+    pub const fn number_upload(&mut self) -> u32 {
+        self.tick()
+    }
+
+    /// Whether the GPU holds `(face, level)` by a claim made after the upload numbered `upload`.
+    ///
+    /// Such a claim is a GPU write the application issued after the write the
+    /// upload carries, so the GPU's copy is the newer one: a retry of that
+    /// upload would put older pixels over it. A claim the upload was scheduled
+    /// under is older than the upload, which lands over it as the application
+    /// ordered them. The clock wraps, and the comparison holds while fewer
+    /// than 2^31 readings separate the claim from the upload.
+    #[must_use]
+    pub fn claimed_after(&self, face: u32, level: usize, upload: u32) -> bool {
+        if !self.gpu_holds(face, level) {
+            return false;
+        }
+        let index = level * FACE_COUNT as usize + face as usize;
+        self.claimed_at
+            .get(index)
+            .is_some_and(|&claim| claim.wrapping_sub(upload).cast_signed() > 0)
     }
 
     /// Whether the Metal texture holds pixels `(face, level)`'s staging does not.
@@ -91,6 +140,12 @@ impl LevelAuthorityMask {
         if face < FACE_COUNT && level < u32::BITS as usize {
             self.gpu[face as usize] &= !(1u32 << level);
         }
+    }
+
+    /// Advance the write clock and return its new value.
+    const fn tick(&mut self) -> u32 {
+        self.clock = self.clock.wrapping_add(1);
+        self.clock
     }
 }
 

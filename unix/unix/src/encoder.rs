@@ -238,6 +238,7 @@ fn decline_texture_upload(job: &UploadView<'_>, reason: &str) {
         face: job.destination_slice(),
         level: job.level(),
         rect: job.redirty_rect(),
+        generation: job.upload_generation(),
     };
     if job.redirty().decline(entry) {
         return;

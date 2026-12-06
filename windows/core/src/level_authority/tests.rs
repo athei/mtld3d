@@ -273,3 +273,83 @@ fn a_staging_commit_outside_the_mask_changes_no_claim() {
         }
     }
 }
+
+/// A GPU write after an upload makes the GPU's copy newer than what the upload carries.
+#[test]
+fn a_claim_after_an_upload_supersedes_it() {
+    let mut mask = LevelAuthorityMask::new();
+    let upload = mask.number_upload();
+    assert!(!mask.claimed_after(0, 0, upload), "nothing claimed yet");
+    mask.gpu_wrote(0, 0);
+    assert!(mask.claimed_after(0, 0, upload));
+}
+
+/// An upload scheduled while a claim stands lands over the claim's write.
+///
+/// A `ColorFill` of an offscreen-plain surface a `StretchRect` wrote uploads
+/// its rect with the claim kept, so a retry of that upload is still in
+/// application order with the copy under it.
+#[test]
+fn a_claim_before_an_upload_does_not_supersede_it() {
+    let mut mask = LevelAuthorityMask::new();
+    mask.gpu_wrote(0, 0);
+    let upload = mask.number_upload();
+    assert!(mask.gpu_holds(0, 0), "the claim stands");
+    assert!(!mask.claimed_after(0, 0, upload));
+    mask.gpu_wrote(0, 0);
+    assert!(
+        mask.claimed_after(0, 0, upload),
+        "a second claim after the upload supersedes it"
+    );
+}
+
+/// A claim a later CPU write released no longer stands between the retry and the GPU.
+#[test]
+fn a_released_claim_supersedes_nothing() {
+    let mut mask = LevelAuthorityMask::new();
+    let upload = mask.number_upload();
+    mask.gpu_wrote(0, 1);
+    mask.staging_wrote(0, 1);
+    assert!(!mask.claimed_after(0, 1, upload));
+}
+
+/// Only the subresource the claim names supersedes its uploads.
+#[test]
+fn a_claim_supersedes_only_its_own_subresource() {
+    let mut mask = LevelAuthorityMask::new();
+    let first = mask.number_upload();
+    let second = mask.number_upload();
+    mask.gpu_wrote(2, 3);
+    assert!(mask.claimed_after(2, 3, first));
+    assert!(mask.claimed_after(2, 3, second));
+    for (face, level) in [(1, 3), (3, 3), (2, 2), (2, 4), (0, 0)] {
+        assert!(
+            !mask.claimed_after(face, level, first),
+            "face {face} level {level}"
+        );
+    }
+}
+
+/// The clock wraps, and an upload numbered just before the wrap still precedes a claim after it.
+#[test]
+fn the_write_clock_compares_across_its_wrap() {
+    let mut mask = LevelAuthorityMask::new();
+    mask.clock = u32::MAX - 1;
+    let upload = mask.number_upload();
+    assert_eq!(upload, u32::MAX);
+    mask.gpu_wrote(0, 0);
+    assert!(mask.claimed_after(0, 0, upload), "the claim reads 1");
+    let later = mask.number_upload();
+    assert!(!mask.claimed_after(0, 0, later));
+}
+
+/// A subresource past the mask is never claimed, so nothing supersedes its uploads.
+#[test]
+fn a_subresource_past_the_mask_is_never_superseded() {
+    let mut mask = LevelAuthorityMask::new();
+    let upload = mask.number_upload();
+    mask.gpu_wrote(FACE_COUNT, 0);
+    mask.gpu_wrote(0, u32::BITS as usize);
+    assert!(!mask.claimed_after(FACE_COUNT, 0, upload));
+    assert!(!mask.claimed_after(0, u32::BITS as usize, upload));
+}

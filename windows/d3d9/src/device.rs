@@ -2855,8 +2855,9 @@ impl DeviceInner {
     ///
     /// Runs once per `Present`, before the frame is stamped: a declined
     /// upload is marked dirty again so the next frame's bind-time flush
-    /// re-schedules the region, and a level that was holding its staging for
-    /// the emitted answer releases it. The declines are applied first, so a
+    /// re-schedules the region, unless a GPU write claimed the subresource
+    /// after the upload, and a level that was holding its staging for the
+    /// emitted answer releases it. The declines are applied first, so a
     /// level whose later upload was declined is dirty by the time its earlier
     /// release is considered and keeps the pages the retry reads. A texture
     /// released between the answer and this drain has left the registry, and
@@ -2884,13 +2885,15 @@ impl DeviceInner {
             // lock before freeing or transferring the inner. API calls are
             // serialized, and redirtying does not re-enter the registry.
             let ti = unsafe { &mut *ptr };
-            crate::texture::redirty_declined_upload(
+            if crate::texture::redirty_declined_upload(
                 ti,
                 entry.face,
                 entry.level as usize,
                 entry.rect,
-            );
-            restored += 1;
+                entry.generation,
+            ) {
+                restored += 1;
+            }
         }
         for ack in &released {
             let Some(&ptr) = live.get(&ack.subresource.texture_id) else {

@@ -31,6 +31,7 @@ fn entry(subresource: RedirtySubresource, rect: DirtyRect) -> RedirtyEntry {
         face: 0,
         level: subresource.index,
         rect,
+        generation: 0,
     }
 }
 

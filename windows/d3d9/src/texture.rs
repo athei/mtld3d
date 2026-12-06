@@ -636,7 +636,7 @@ impl TextureInner {
     /// The next write of that subresource's staging resolves the claim, reading
     /// it back first unless it is about to be overwritten whole. `face` is a
     /// cube face index and zero for every other texture kind.
-    pub const fn mark_subresource_gpu_authoritative(&mut self, face: u32, level: usize) {
+    pub fn mark_subresource_gpu_authoritative(&mut self, face: u32, level: usize) {
         self.level_authority.gpu_wrote(face, level);
     }
 
@@ -829,16 +829,18 @@ impl TextureInner {
             && !self.level_dc_open(level)
     }
 
-    /// Number this level's next upload and hand the number back.
+    /// Number this level's next upload on the texture's write clock and hand the number back.
     ///
-    /// Zero for a level whose class never releases its staging, which counts
-    /// nothing: the number only serves the release.
+    /// The number comes back with the encoder's answer. A decline compares it
+    /// with the level's GPU claims (`LevelAuthorityMask::claimed_after`), and
+    /// a level whose class releases its staging records it as its latest
+    /// upload, which the emitted answer is compared with.
     fn next_upload_generation(&mut self, level: usize) -> u32 {
-        let Some(slot) = self.upload_generation.get_mut(level) else {
-            return 0;
-        };
-        *slot = slot.wrapping_add(1);
-        *slot
+        let generation = self.level_authority.number_upload();
+        if let Some(slot) = self.upload_generation.get_mut(level) {
+            *slot = generation;
+        }
+        generation
     }
 
     /// Whether `generation` is the number of the last upload scheduled for `level`.
@@ -3109,6 +3111,11 @@ impl TextureInner {
     /// The cube form of `mark_written_region`.
     fn mark_cube_written_region(&mut self, face: u32, level: usize, rect: DirtyRect) {
         self.level_authority.staging_wrote(face, level);
+        self.mark_cube_declined_upload(face, level, rect);
+    }
+
+    /// The cube form of `mark_declined_upload`: the dirty marks of `mark_cube_written_region`.
+    fn mark_cube_declined_upload(&mut self, face: u32, level: usize, rect: DirtyRect) {
         if self.write_covers_level(level, rect) {
             self.mark_cube_dirty(face, level);
         } else {
@@ -3508,9 +3515,8 @@ impl TextureInner {
     ///
     /// The dirty marks are the ones `mark_written_region` sets. The retry
     /// writes nothing into the staging, so the level's staging coverage stays
-    /// what the writes before it made it.
+    /// what the writes before it made it, and so does the GPU's claim on it.
     fn mark_declined_upload(&mut self, level: usize, rect: DirtyRect) {
-        self.level_authority.staging_wrote(0, level);
         if level >= (self.levels as usize).min(32) {
             return;
         }
@@ -5888,7 +5894,7 @@ fn schedule_cube_upload<const ORDERED: bool>(
         // A cube is outside the staging-droppable class: its faces are
         // written and uploaded by paths that expect the level to be there.
         release_staging: false,
-        upload_generation: 0,
+        upload_generation: ti.level_authority.number_upload(),
         snapshot_offset,
     };
     if ORDERED {
@@ -5922,13 +5928,38 @@ fn schedule_cube_upload<const ORDERED: bool>(
 /// A retry is no staging write, so it leaves the level's staging coverage as
 /// the game's writes made it: a widened first upload of a level the game
 /// wrote in part does not make the staging releasable. Cubes keep no
-/// coverage.
-pub fn redirty_declined_upload(ti: &mut TextureInner, face: u32, level: usize, rect: DirtyRect) {
+/// coverage. For the same reason it leaves the GPU's claim on the
+/// subresource standing.
+///
+/// A GPU write that claimed the subresource after the declined upload was
+/// scheduled (`generation` is the upload's number) drops the retry, and the
+/// call returns false. The retry would run at the head of a later frame, over
+/// that write, and put pixels older than it back on the GPU; dropped, the
+/// GPU's copy keeps the newer write, and the claim has the next map read it
+/// back. What the upload carried outside that write is lost with the decline.
+pub fn redirty_declined_upload(
+    ti: &mut TextureInner,
+    face: u32,
+    level: usize,
+    rect: DirtyRect,
+    generation: u32,
+) -> bool {
+    if ti.level_authority.claimed_after(face, level, generation) {
+        mtld3d_shared::log_once_warn_by!(
+            target: crate::LOG_TARGET,
+            key: ti.texture_id.raw(),
+            "texture {:#x}: declined upload of face {face} level {level} not retried, a GPU write \
+             claimed the level after it; the region outside that write keeps the older pixels",
+            ti.texture_id.raw()
+        );
+        return false;
+    }
     if ti.flags.contains(TextureFlags::CUBE) {
-        ti.mark_cube_written_region(face, level, rect);
+        ti.mark_cube_declined_upload(face, level, rect);
     } else {
         ti.mark_declined_upload(level, rect);
     }
+    true
 }
 
 /// Release the staging of a level whose upload the encoder emitted.
