@@ -45,9 +45,12 @@ mod client_surface;
 mod client_view_watch;
 #[path = "wine/delegate_forward.rs"]
 mod delegate_forward;
+#[path = "wine/letterbox_frame.rs"]
+mod letterbox_frame;
 
 pub use client_surface::SurfaceCalls;
 pub use client_view_watch::{unwatch as unwatch_view, watch as watch_view};
+pub use letterbox_frame::{fit as fit_letterbox, observe_frames as observe_view_frames};
 
 pub use self::install_screen_params_filter as observe_screen_parameters;
 

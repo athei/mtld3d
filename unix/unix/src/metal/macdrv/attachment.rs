@@ -8,7 +8,8 @@
 //! whether the layer carries the HDR configuration, the live EDR headroom,
 //! the present throttle, the window's occlusion, the backing scale published
 //! to the PE side, the screen's panel size and frame that cap the drawable,
-//! and the present-geometry streak. Several devices attached
+//! the bars a letterboxed fullscreen view keeps around the picture, and the
+//! present-geometry streak. Several devices attached
 //! at once each own their record, and one device's teardown touches only its
 //! own.
 //!
@@ -49,6 +50,7 @@ use rustc_hash::FxHashMap;
 use crate::metal::{
     command::{GeometryStreak, PresentGeometry},
     layer::ScreenPixels,
+    letterbox::PictureMargins,
 };
 
 /// How many presents may pass between headroom refreshes.
@@ -275,6 +277,13 @@ pub struct Attachment {
     /// window's display changes, or after a display reconfiguration forgets
     /// it. Main thread only.
     panel_display: AtomicU32,
+    /// The bars a letterboxed fullscreen view keeps around the picture, as `PictureMargins::pack`.
+    ///
+    /// `0` while the view sits at its client view's bounds, which is the
+    /// picture. Written on the main thread whenever it frames the view,
+    /// read by the presenter per present to place the frame. One word, so a
+    /// present never takes one frame's left bar beside another's right.
+    picture_margins: AtomicU64,
     /// Whether the presenter last sized the drawable below the layer's own size.
     ///
     /// Written and read by the presenter alone, to log the cap once when it
@@ -322,6 +331,7 @@ impl Attachment {
             present_streak: GeometryStreak::new(),
             screen_pixels: AtomicU64::new(0),
             panel_display: AtomicU32::new(0),
+            picture_margins: AtomicU64::new(0),
             drawable_capped: AtomicBool::new(false),
             gamma_active: AtomicBool::new(false),
         }
@@ -423,6 +433,18 @@ impl Attachment {
     /// Record the display whose panel size is published, `0` to look it up again. **Main thread.**
     pub fn set_panel_display(&self, display: u32) {
         self.panel_display.store(display, Ordering::Relaxed);
+    }
+
+    /// The bars around the picture, as last published.
+    #[must_use]
+    pub fn picture_margins(&self) -> PictureMargins {
+        PictureMargins::unpack(self.picture_margins.load(Ordering::Relaxed))
+    }
+
+    /// Publish the bars around the picture; answers whether they changed. **Main thread.**
+    pub fn set_picture_margins(&self, margins: &PictureMargins) -> bool {
+        let packed = margins.pack();
+        self.picture_margins.swap(packed, Ordering::Relaxed) != packed
     }
 
     /// Note whether the drawable is now capped; answers whether that changed. **Presenter.**

@@ -649,7 +649,12 @@ fn pointer_hit(mtm: MainThreadMarker, wanted: &WantedSnapshot, active: bool) -> 
     let view = attachment::retain_view(wanted.owner.as_ref()?, mtm)?;
     let window = view.window()?;
     let mouse = NSEvent::mouseLocation();
-    let client = window.convertRectToScreen(view.convertRect_toView(view.bounds(), None));
+    // The view's superview is the client area: a view in a letterboxed
+    // fullscreen window reaches past it over the bars.
+    // SAFETY: objc2 typed binding; read on the main thread, where the view
+    // hierarchy changes.
+    let area = unsafe { view.superview() }.unwrap_or_else(|| view.clone());
+    let client = window.convertRectToScreen(area.convertRect_toView(area.bounds(), None));
     let inside = rect_contains(client, mouse);
     let hit = window_under_pointer(mouse, mtm);
     let hit_is_game = hit == window.windowNumber();

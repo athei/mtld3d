@@ -70,6 +70,7 @@ use super::{
 };
 use crate::metal::{
     depth_transfer::PlanePool,
+    letterbox::{PictureRect, PresentTarget},
     submission::{FrameSubmission, RetirementCounter, SubmissionOutcome, SubmitDescription},
     transient::{SubmitStamp, UploadRing},
 };
@@ -1271,7 +1272,13 @@ fn hdr_upscale_failure_reencodes_the_original_source() {
         .expect("clear encoder");
     encoder.setLabel(Some(&NSString::from_str("mtld3d-test-hdr-source")));
     encoder.endEncoding();
-    assert!(super::encode_hdr_present(&cmd, &src, &dst, 2.0, 0));
+    assert!(super::encode_hdr_present(
+        &cmd,
+        &src,
+        &PresentTarget::whole(&dst),
+        2.0,
+        0
+    ));
     cmd.commit();
     cmd.waitUntilCompleted();
     let expected = upload_test_pixel(&queue, &dst);
@@ -1284,7 +1291,7 @@ fn hdr_upscale_failure_reencodes_the_original_source() {
         &cmd,
         &cache,
         &src,
-        &dst,
+        &PresentTarget::whole(&dst),
         2.0,
         0,
         |_, _, _| {
@@ -1688,7 +1695,12 @@ fn the_sdr_present_pass_copies_matching_extents_exactly() {
         let dst = drawable_shaped(&queue, MTLPixelFormat::BGRA8Unorm, width, height);
         let cmd = queue.commandBuffer().expect("command buffer");
         cmd.setLabel(Some(&NSString::from_str("mtld3d-test-present-copy")));
-        assert!(super::encode_present_copy(&cmd, &src, &dst, 0));
+        assert!(super::encode_present_copy(
+            &cmd,
+            &src,
+            &PresentTarget::whole(&dst),
+            0
+        ));
         cmd.commit();
         cmd.waitUntilCompleted();
         assert_eq!(
@@ -1715,7 +1727,10 @@ fn the_exact_copy_reproduces_its_source_in_both_drawable_formats() {
             let dst = drawable_shaped(&queue, format, width, height);
             let cmd = queue.commandBuffer().expect("command buffer");
             cmd.setLabel(Some(&NSString::from_str("mtld3d-test-exact-copy")));
-            assert!(super::encode_exact_copy(&cmd, &src, &dst), "{format:?}");
+            assert!(
+                super::encode_exact_copy(&cmd, &src, &PresentTarget::whole(&dst)),
+                "{format:?}"
+            );
             cmd.commit();
             cmd.waitUntilCompleted();
             assert_eq!(
@@ -1732,6 +1747,62 @@ fn the_exact_copy_reproduces_its_source_in_both_drawable_formats() {
             );
         }
     }
+}
+
+/// A present into a picture rect copies the frame into it and clears the bars to opaque black.
+///
+/// A letterboxed view's drawable covers the screen. At matching extents the
+/// frame must land texel for texel inside the rect, offset by its origin, and
+/// every texel outside it must read opaque black, which is what keeps the
+/// bars black once the game's layer is the only one on the screen.
+#[test]
+fn a_picture_rect_takes_the_frame_and_clears_the_bars_to_opaque_black() {
+    const OPAQUE_BLACK_BGRA: [u8; 4] = [0, 0, 0, 255];
+    let queue = test_queue();
+    let (width, height) = EXACT_EXTENTS[1];
+    let (left, top) = (97, 61);
+    let (drawable_width, drawable_height) = (width + 2 * left + 1, height + 2 * top);
+    let rect = |value: usize| u32::try_from(value).expect("test extents fit u32");
+    let picture = PictureRect {
+        x: rect(left),
+        y: rect(top),
+        width: rect(width),
+        height: rect(height),
+    };
+    let (src, expected) = random_source(&queue, MTLPixelFormat::BGRA8Unorm, width, height);
+    let dst = drawable_shaped(
+        &queue,
+        MTLPixelFormat::BGRA8Unorm,
+        drawable_width,
+        drawable_height,
+    );
+    let cmd = queue.commandBuffer().expect("command buffer");
+    cmd.setLabel(Some(&NSString::from_str("mtld3d-test-present-picture")));
+    let target = PresentTarget {
+        texture: &dst,
+        picture: Some(picture),
+    };
+    assert!(super::encode_present_copy(&cmd, &src, &target, 0));
+    cmd.commit();
+    cmd.waitUntilCompleted();
+    assert_eq!(
+        cmd.status(),
+        MTLCommandBufferStatus::Completed,
+        "{:?}",
+        cmd.error()
+    );
+    let bytes = texture_bytes(&queue, &dst);
+    let mut inside = Vec::with_capacity(expected.len());
+    for (y, line) in bytes.chunks_exact(drawable_width * 4).enumerate() {
+        for (x, texel) in line.as_chunks::<4>().0.iter().enumerate() {
+            if (top..top + height).contains(&y) && (left..left + width).contains(&x) {
+                inside.extend_from_slice(texel);
+            } else {
+                assert_eq!(*texel, OPAQUE_BLACK_BGRA, "bar texel ({x}, {y})");
+            }
+        }
+    }
+    assert_texels_equal(&inside, &expected, 4, width);
 }
 
 /// A ramp pass that cannot be encoded leaves the plain copy on the destination.
@@ -1752,7 +1823,7 @@ fn a_ramp_pass_that_fails_falls_back_to_the_plain_copy() {
     assert!(super::encode_present_pass(
         &cmd,
         &src,
-        &dst,
+        &PresentTarget::whole(&dst),
         &super::PresentStage {
             plain: resources.copy,
             ramp: Some(0),
@@ -1791,7 +1862,13 @@ fn the_hdr_passthrough_writes_linear_values_onto_a_float_destination() {
     let dst = drawable_shaped(&queue, MTLPixelFormat::RGBA16Float, width, height);
     let cmd = queue.commandBuffer().expect("command buffer");
     cmd.setLabel(Some(&NSString::from_str("mtld3d-test-hdr-passthrough")));
-    assert!(super::encode_hdr_present(&cmd, &src, &dst, 1.0, 0));
+    assert!(super::encode_hdr_present(
+        &cmd,
+        &src,
+        &PresentTarget::whole(&dst),
+        1.0,
+        0
+    ));
     cmd.commit();
     cmd.waitUntilCompleted();
     assert_eq!(
@@ -2101,7 +2178,7 @@ fn the_upscaled_hdr_present_tone_maps_the_perceptual_scale_texel_for_texel() {
         &device,
         &cache,
         &src,
-        &scaled,
+        &PresentTarget::whole(&scaled),
         MTLFXSpatialScalerColorProcessingMode::Perceptual,
     ));
     cmd.commit();
@@ -2275,7 +2352,7 @@ fn white_and_gradient(
     encode: impl Fn(
         &ProtocolObject<dyn MTLCommandBuffer>,
         &ProtocolObject<dyn MTLTexture>,
-        &ProtocolObject<dyn MTLTexture>,
+        &PresentTarget<'_>,
     ) -> bool,
 ) -> (Vec<[f32; 4]>, Vec<f32>) {
     let white = hdr_values_at(queue, extent, |cmd, dst| encode(cmd, white, dst));
@@ -2288,7 +2365,7 @@ fn present_upscaled(
     cmd: &ProtocolObject<dyn MTLCommandBuffer>,
     cache: &crate::metal::upscale::UpscaleCache,
     src: &ProtocolObject<dyn MTLTexture>,
-    dst: &ProtocolObject<dyn MTLTexture>,
+    dst: &PresentTarget<'_>,
     peak: f32,
 ) -> bool {
     let scaled = std::cell::Cell::new(false);
@@ -2316,7 +2393,7 @@ fn tone_mapped_then_scaled(
     cmd: &ProtocolObject<dyn MTLCommandBuffer>,
     cache: &crate::metal::upscale::UpscaleCache,
     src: &ProtocolObject<dyn MTLTexture>,
-    dst: &ProtocolObject<dyn MTLTexture>,
+    dst: &PresentTarget<'_>,
     peak: f32,
 ) -> bool {
     let scratch = texture_2d(
@@ -2325,7 +2402,7 @@ fn tone_mapped_then_scaled(
         (src.width(), src.height()),
         MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead,
     );
-    super::encode_hdr_present(cmd, src, &scratch, peak, 0)
+    super::encode_hdr_present(cmd, src, &PresentTarget::whole(&scratch), peak, 0)
         && crate::metal::upscale::encode(
             cmd,
             &cmd.device(),
@@ -2351,7 +2428,7 @@ fn sdr_upscaled_row(
         &queue.device(),
         cache,
         src,
-        &dst,
+        &PresentTarget::whole(&dst),
         MTLFXSpatialScalerColorProcessingMode::Perceptual,
     ));
     cmd.commit();
@@ -2388,7 +2465,7 @@ fn down_steps(row: &[f32]) -> usize {
 fn hdr_values(
     queue: &ProtocolObject<dyn MTLCommandQueue>,
     src: &ProtocolObject<dyn MTLTexture>,
-    encode: impl FnOnce(&ProtocolObject<dyn MTLCommandBuffer>, &ProtocolObject<dyn MTLTexture>) -> bool,
+    encode: impl FnOnce(&ProtocolObject<dyn MTLCommandBuffer>, &PresentTarget<'_>) -> bool,
 ) -> Vec<[f32; 4]> {
     hdr_values_at(queue, (src.width(), src.height()), encode)
 }
@@ -2400,12 +2477,15 @@ fn hdr_values(
 fn hdr_values_at(
     queue: &ProtocolObject<dyn MTLCommandQueue>,
     (width, height): (usize, usize),
-    encode: impl FnOnce(&ProtocolObject<dyn MTLCommandBuffer>, &ProtocolObject<dyn MTLTexture>) -> bool,
+    encode: impl FnOnce(&ProtocolObject<dyn MTLCommandBuffer>, &PresentTarget<'_>) -> bool,
 ) -> Vec<[f32; 4]> {
     let dst = drawable_shaped(queue, MTLPixelFormat::RGBA16Float, width, height);
     let cmd = queue.commandBuffer().expect("command buffer");
     cmd.setLabel(Some(&NSString::from_str("mtld3d-test-hdr-tone-map")));
-    assert!(encode(&cmd, &dst), "the HDR pass must encode");
+    assert!(
+        encode(&cmd, &PresentTarget::whole(&dst)),
+        "the HDR pass must encode"
+    );
     cmd.commit();
     cmd.waitUntilCompleted();
     assert_eq!(
