@@ -5,7 +5,8 @@
 //! owing a `Reset` and an extended one as it was. A device window has to be an `NSView`: an
 //! `NSWindow` named as one is an invalid call to `CreateDevice`,
 //! `CreateAdditionalSwapChain` and `Reset`. `GetDC` is an invalid call, and
-//! an extended device opens no shared texture.
+//! an extended device opens no shared texture and creates none: a slot
+//! holding null creates the texture unshared.
 
 use core::ffi::c_void;
 
@@ -14,13 +15,13 @@ use mtld3d_tests::{
 };
 use mtld3d_types::{
     D3D_OK, D3DERR_DEVICENOTRESET, D3DERR_INVALIDCALL, D3DERR_NOTAVAILABLE, D3DFMT_A8R8G8B8,
-    D3DFMT_X8R8G8B8, D3DPOOL_SYSTEMMEM, D3DRS_LIGHTING,
+    D3DFMT_X8R8G8B8, D3DPOOL_SYSTEMMEM, D3DRS_LIGHTING, D3DUSAGE_RENDERTARGET,
 };
 
 use super::{in_drawable_child, render_checks};
 use crate::{
     d3d9ex_resources::extended,
-    d3d9ex_shared_texture::try_open,
+    d3d9ex_shared_texture::{try_create_shared, try_open},
     device::{await_acquired_drawables, windowed_params},
 };
 
@@ -160,4 +161,21 @@ fn an_extended_create_texture_opens_no_shared_texture() {
         (answer(SHARED_HANDLE), answer(NO_SHARED_HANDLE)),
         ((D3DERR_NOTAVAILABLE, true), (D3DERR_INVALIDCALL, true))
     );
+}
+
+/// A texture of the shape the PE build shares is created unshared, its slot left null.
+#[test]
+fn an_extended_create_texture_with_a_null_slot_creates_no_shared_texture() {
+    let h = extended();
+    for (usage, format) in [
+        (0, D3DFMT_A8R8G8B8),
+        (D3DUSAGE_RENDERTARGET, D3DFMT_X8R8G8B8),
+    ] {
+        let (hr, texture, slot) = try_create_shared(&h, (64, 64), 1, usage, format);
+        assert_eq!(
+            (hr, texture.is_some(), slot.is_null()),
+            (D3D_OK, true, true),
+            "usage {usage:#x}, format {format}"
+        );
+    }
 }

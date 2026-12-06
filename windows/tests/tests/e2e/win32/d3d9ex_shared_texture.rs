@@ -575,13 +575,20 @@ fn created_shared(h: &Harness, usage: u32, format: u32) -> (Texture<'_>, *mut c_
 /// A texture an extended device created shared opens on another one as the same storage.
 ///
 /// The new texture starts transparent black, as Direct3D 9 leaves a new
-/// default-pool render target.
+/// default-pool render target. The creating device's read-back has that
+/// clear finished on the GPU before the other device samples: nothing orders
+/// the two devices' queues.
 #[test]
 fn a_texture_created_shared_opens_on_another_extended_device() {
     let creator = extended();
     let other_device = extended();
     let (created, handle) = created_shared(&creator, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8);
     let opened = open_shared(&other_device, 0, D3DFMT_A8R8G8B8, handle);
+    assert_eq!(
+        read_back(&creator, &created),
+        0,
+        "the new texture, read back by the creating device"
+    );
     assert_eq!(
         sample_center_as(&other_device, &opened, D3DTA_TEXTURE | D3DTA_ALPHAREPLICATE),
         BLACK,
