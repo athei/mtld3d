@@ -189,6 +189,7 @@ fn capture_upload(
         face: job.destination_slice,
         level: job.level,
         rect: job.redirty_rect(),
+        generation: job.upload_generation,
     };
     let emitted = job.emitted_answer();
     let lease = GuestRedirtyLease::new_pooled(job.redirty, declined, emitted, pool);

@@ -31,6 +31,7 @@ fn entry(subresource: RedirtySubresource, rect: DirtyRect) -> RedirtyEntry {
         face: 0,
         level: subresource.index,
         rect,
+        generation: 0,
     }
 }
 
@@ -76,6 +77,50 @@ fn every_declined_subresource_is_reported_separately() {
     assert_eq!(drained.len(), 2);
     assert_eq!(drained[0].subresource, first);
     assert_eq!(drained[1].subresource, second);
+}
+
+/// A CPU read takes its own texture's declines ahead of the drain and leaves every other one.
+#[test]
+fn a_read_takes_its_textures_declines_and_leaves_the_others() {
+    let queue = RedirtyQueue::new();
+    let read = subresource(0);
+    let other = subresource(0);
+    let read_level = RedirtySubresource { index: 3, ..read };
+    assert!(queue.decline(entry(read, DirtyRect::full(8, 8))));
+    assert!(queue.decline(entry(other, DirtyRect::full(8, 8))));
+    assert!(queue.decline(entry(read_level, DirtyRect::full(1, 1))));
+
+    let taken = queue.take_pending_for(read.texture_id);
+    assert_eq!(taken.len(), 2);
+    assert_eq!(taken[0].subresource, read);
+    assert_eq!(taken[1].subresource, read_level);
+    assert!(queue.has_pending(), "the other texture's decline waits");
+    let drained = queue.take_pending();
+    assert_eq!(drained.len(), 1);
+    assert_eq!(drained[0].subresource, other);
+}
+
+/// Once a read took the last decline, the drain has nothing left to do.
+#[test]
+fn taking_the_last_decline_clears_the_drain() {
+    let queue = RedirtyQueue::new();
+    let sub = subresource(1);
+    assert!(queue.decline(entry(sub, DirtyRect::full(4, 4))));
+    assert_eq!(queue.take_pending_for(sub.texture_id).len(), 1);
+    assert!(!queue.has_pending());
+    assert!(queue.take_pending().is_empty());
+    assert!(queue.take_pending_for(sub.texture_id).is_empty());
+}
+
+/// A texture with no decline takes nothing and leaves the others' declines queued.
+#[test]
+fn a_texture_without_declines_takes_nothing() {
+    let queue = RedirtyQueue::new();
+    let declined = subresource(0);
+    assert!(queue.take_pending_for(declined.texture_id).is_empty());
+    assert!(queue.decline(entry(declined, DirtyRect::full(4, 4))));
+    assert!(queue.take_pending_for(subresource(0).texture_id).is_empty());
+    assert_eq!(queue.take_pending().len(), 1);
 }
 
 #[test]

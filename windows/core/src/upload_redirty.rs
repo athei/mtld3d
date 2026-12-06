@@ -76,6 +76,12 @@ pub struct RedirtyEntry {
     pub level: u32,
     /// Region of the level the upload was carrying.
     pub rect: DirtyRect,
+    /// The upload's number on its texture's write clock.
+    ///
+    /// The retry compares it with the subresource's GPU claims: one made after
+    /// the upload holds newer pixels than the upload carries
+    /// (`LevelAuthorityMask::claimed_after`).
+    pub generation: u32,
 }
 
 /// One upload the encoder emitted.
@@ -85,12 +91,12 @@ pub struct EmittedUpload {
     pub subresource: RedirtySubresource,
     /// Mip level the upload targeted.
     pub level: u32,
-    /// Which of the level's scheduled uploads this one is.
+    /// The upload's number on its texture's write clock.
     ///
-    /// Counted by the scheduler for the levels that release their staging,
-    /// and zero for every other level. An answer whose number is behind the
-    /// level's own belongs to an upload a later one has superseded, and the
-    /// later one's answer is the one the release waits for.
+    /// The levels that release their staging record the number of their
+    /// latest upload. An answer whose number is not the level's own belongs
+    /// to an upload a later one has superseded, and the later one's answer is
+    /// the one the release waits for.
     pub generation: u32,
     /// Whether the level is holding its staging until this answer arrives.
     pub releases_staging: bool,
@@ -234,6 +240,34 @@ impl RedirtyQueue {
         }
         let mut inner = self.inner.lock().expect("redirty queue mutex poisoned");
         core::mem::take(&mut inner.pending)
+    }
+
+    /// Take the uploads of `texture` waiting to be marked dirty again, and leave every other one.
+    ///
+    /// A CPU read that reads a subresource back takes its texture's declines
+    /// once the flush before the read made the encoder answer every upload
+    /// sent before it, so a declined write is pending again before the read
+    /// decides which copy answers. The rest wait for the drain.
+    ///
+    /// # Panics
+    ///
+    /// If a previous caller panicked while holding the queue's lock.
+    #[must_use]
+    pub fn take_pending_for(&self, texture: TextureId) -> Vec<RedirtyEntry> {
+        if !self.declined_pending.load(Ordering::Acquire) {
+            return Vec::new();
+        }
+        let mut inner = self.inner.lock().expect("redirty queue mutex poisoned");
+        let taken: Vec<RedirtyEntry> = inner
+            .pending
+            .extract_if(.., |entry| entry.subresource.texture_id == texture)
+            .collect();
+        // Under the lock: a decline queued after it sets the flag again.
+        if inner.pending.is_empty() {
+            self.declined_pending.store(false, Ordering::Release);
+        }
+        drop(inner);
+        taken
     }
 
     /// Take every emitted upload whose staging may now be released.

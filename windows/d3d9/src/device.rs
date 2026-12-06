@@ -2854,14 +2854,15 @@ impl DeviceInner {
     /// Act on what the encoder made of the uploads of the frame just ended.
     ///
     /// Runs once per `Present`, before the frame is stamped: a declined
-    /// upload is marked dirty again so the next frame's bind-time flush
-    /// re-schedules the region, and a level that was holding its staging for
-    /// the emitted answer releases it. The declines are applied first, so a
+    /// upload is marked dirty again and published in application order, at
+    /// the end of this frame, unless the GPU wrote the subresource after the
+    /// upload, and a level that was holding its staging for the emitted
+    /// answer releases it. The declines are applied first, so a
     /// level whose later upload was declined is dirty by the time its earlier
     /// release is considered and keeps the pages the retry reads. A texture
     /// released between the answer and this drain has left the registry, and
     /// its entries are dropped with it.
-    fn apply_upload_answers(&self) {
+    fn apply_upload_answers(&mut self) {
         if !self.upload_redirty.has_pending() {
             return;
         }
@@ -2875,6 +2876,7 @@ impl DeviceInner {
             .lock()
             .expect("live_textures mutex poisoned");
         let mut restored = 0u32;
+        let mut retried: Vec<*mut TextureInner> = Vec::new();
         for entry in &declined {
             let Some(&ptr) = live.get(&entry.subresource.texture_id) else {
                 // Released or migrated textures no longer belong to this device.
@@ -2884,13 +2886,19 @@ impl DeviceInner {
             // lock before freeing or transferring the inner. API calls are
             // serialized, and redirtying does not re-enter the registry.
             let ti = unsafe { &mut *ptr };
-            crate::texture::redirty_declined_upload(
+            if crate::texture::redirty_declined_upload(
                 ti,
+                self.bound_rt(),
                 entry.face,
                 entry.level as usize,
                 entry.rect,
-            );
-            restored += 1;
+                entry.generation,
+            ) {
+                restored += 1;
+                if !retried.contains(&ptr) {
+                    retried.push(ptr);
+                }
+            }
         }
         for ack in &released {
             let Some(&ptr) = live.get(&ack.subresource.texture_id) else {
@@ -2903,6 +2911,13 @@ impl DeviceInner {
             crate::texture::release_emitted_staging(ti, ack.level as usize, ack.generation);
         }
         drop(live);
+        for ptr in retried {
+            // SAFETY: a snapshot of the registry taken above, as
+            // `evict_managed_resources` takes one: API calls are serialized,
+            // so no release or migration runs between the two loops.
+            let ti = unsafe { &mut *ptr };
+            crate::texture::flush_converted_mips(ti, self);
+        }
         if !declined.is_empty() {
             mtld3d_shared::log_once_info!(
                 target: TEX_TRACE_TARGET,
@@ -11007,10 +11022,11 @@ fn color_fill_render_target(
 /// `ColorFill` a lockable `D3DPOOL_DEFAULT` offscreen-plain surface.
 ///
 /// Its internal Metal texture is created shader-read-only, so it cannot be a
-/// colour attachment, and its read-back is a `LockRect` straight into CPU
-/// staging that no path refreshes from the GPU. The fill therefore lands in
-/// the staging on this thread and rides the ordinary upload to the texture,
-/// exactly like the write half of a `LockRect` / `UnlockRect` pair.
+/// colour attachment. The fill therefore lands in the staging on this thread
+/// and its upload carries it to the texture in application order, after the
+/// GPU writes of the surface recorded before it: a `StretchRect` into the
+/// surface earlier in the frame would otherwise cover the fill, since an
+/// upload left for the frame head runs before every pass of the frame.
 fn color_fill_offscreen_plain(
     dev: &mut DeviceInner,
     parent: *mut Direct3DTexture9,
@@ -11047,7 +11063,8 @@ fn color_fill_offscreen_plain(
             "ColorFill: staging fill of level {level} fell outside the mip → surface left unfilled");
         return D3D_OK;
     }
-    crate::texture::schedule_upload(ti, dev, level, region);
+    ti.mark_filled_region(level as usize, region);
+    crate::texture::flush_converted_mips(ti, dev);
     D3D_OK
 }
 
