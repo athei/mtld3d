@@ -207,14 +207,19 @@ run that ends on a GPU hang restarts nothing, since the leg ends with it.
 
 Ending the server ends every process of the session, every other run in that
 prefix included, so this happens only where the restore was refused, which is
-on a display below 60 Hz (the condition is under `device.c/test_mode_change`),
-such as a Mac driving an external display at 59.94 Hz or 50 Hz. On a display
-at 60 Hz or above the restore works and no run restarts anything. The tests
-of the same subtest that run after the refused restore still run on the mode
-it left; the runner cannot reach into a running subtest. The baseline
-assumes a display at 60 Hz or faster: on a 50 Hz or 59.94 Hz display a local
-run fails device.c 5594, 5614, 5637, 5672 and 5896 (`test_mode_change`),
-14930 and 14955 (`test_cursor_clipping`) and 15081
+on a display below 60 Hz under a Wine without the fix of issue #1183, such as
+upstream Wine or another bundle (the condition is under
+`device.c/test_mode_change`); a Mac driving an external display at 59.94 Hz
+or 50 Hz is one. Mach9's Wine, the release `WINE_RELEASE` pins, lists every
+size at the display's own rate below 60 Hz too, so under it the restore
+works at any refresh rate. Under any Wine it works on a display at 60 Hz or
+above. Where the restore works, no run restarts anything. The tests of the
+same subtest that run after a refused restore still run on the mode it left;
+the runner cannot reach into a running subtest. The baseline is recorded
+with Mach9's Wine on displays at 60 Hz or above and lists none of the
+restore sites. Under a Wine without the fix, a local run on a 50 Hz or
+59.94 Hz display fails device.c 5594, 5614, 5637, 5672 and 5896
+(`test_mode_change`), 14930 and 14955 (`test_cursor_clipping`) and 15081
 (`test_window_position`), because the restore is refused.
 
 The layer's validation *errors* are reported, deduplicated, as
@@ -1548,28 +1553,35 @@ mode and the test's own CDS calls pick a mode user32 accepts.
 5548/5550 (the back buffer must keep the size a fullscreen create asked for
 across an external mode change) pass because the back buffer honors the
 request and never follows the window. 5594/5614/5637/5672/5896 ("Failed to
-restore display modes") fail only on a display below 60 Hz, where win32u
+restore display modes") fail only on a display below 60 Hz under a Wine
+without the fix of issue #1183 (upstream Wine, other bundles), where win32u
 refuses the modes the test hands back. The test saves each display's
 `ENUM_CURRENT_SETTINGS` mode and restores it with
 `ChangeDisplaySettingsExW(CDS_UPDATEREGISTRY | CDS_NORESET)`, and win32u
 matches that mode, its refresh rate included, against the display's mode
 list (`find_display_mode` in `dlls/win32u/sysparams.c`). Under
-`EmulateModeset` the list is win32u's own: every size at 60 Hz, and the
-display's own rate as well only when it is above 60 (`get_virtual_modes`,
-the same in Wine 11.0 and 11.20). On a display below 60 Hz the saved mode is
-no mode of that list and every restore returns `DISP_CHANGE_BADMODE`. The
-condition is the rate winemac reports, which it truncates to whole hertz and
-reads as 60 when the display gives none (`winemac.drv/display.c`): a rate
-from 2 to 59 is refused (59.94 reads 59), a rate of 60 matches the 60 Hz
-entries, a rate above 60 is listed, and `find_display_mode` ignores a
-requested rate of 1 or 0. So any display below 60 Hz refuses the restore,
-such as an external 50 Hz or 59.94 Hz one; the displays the keys were
-recorded on run at 60 Hz or above (a 120 Hz panel lists 60 and 120), and the
-restore passes on every key. The device's own restores pass on such a
-display too, since they apply the registry mode without a `DEVMODE`, which
-win32u does not match against the list. A Wine defect rather than ours, and
-desktop mode switching is out of scope. Listing the display's own rate below
-60 Hz too, in Mach9's Wine, would let the restore pass (issue #1183).
+`EmulateModeset` the list is win32u's own. Upstream it holds every size at
+60 Hz, and the display's own rate as well only when it is above 60
+(`get_virtual_modes`, the same in Wine 11.0, 11.20 and 12.0-rc1). On a
+display below 60 Hz the saved mode is no mode of that list and every
+restore returns `DISP_CHANGE_BADMODE`. The condition is the rate winemac
+reports, which it truncates to whole hertz and reads as 60 when the display
+gives none (`winemac.drv/display.c`): a rate from 2 to 59 is refused (59.94
+reads 59), a rate of 60 matches the 60 Hz entries, a rate above 60 is
+listed, and `find_display_mode` ignores a requested rate of 1 or 0. So under
+such a Wine any display below 60 Hz refuses the restore, such as an external
+50 Hz or 59.94 Hz one. The device's own restores pass on such a display
+too, since they apply the registry mode without a `DEVMODE`, which win32u
+does not match against the list. A Wine defect rather than ours, and
+desktop mode switching is out of scope.
+
+Mach9's Wine carries the fix (issue #1183): its `get_virtual_modes` drops
+the display's own rate only when it is 0, 1 or 60, so it lists every size at
+the display's own rate below 60 Hz too. The saved mode is then a listed one,
+the restore passes, and the later `device` tests start on a desktop of the
+display's shape. The displays the keys were recorded on run at 60 Hz or
+above (a 120 Hz panel lists 60 and 120), where the restore passes under any
+Wine, and the baseline lists none of these sites.
 
 A failed restore leaves the mode the test's own `CDS_UPDATEREGISTRY` calls
 wrote in the registry, and the session serves it as the desktop to every
@@ -1726,7 +1738,8 @@ test starts. A desktop of another shape, as a refused restore in
 the runner's restart of the session comes after the process), fails both:
 win32u maps the clip with no fullscreen window the same way, so the clip
 reads the letterboxed rect before the create and again after the release.
-They go with the Wine fix for that restore (issue #1183).
+That happens only under a Wine without the fix of issue #1183; under Mach9's
+Wine the restore passes, so the baseline lists neither site.
 
 ### device.c/test_window_position
 
@@ -1738,8 +1751,9 @@ restore in `test_mode_change` earlier in the same process leaves it (see
 that cluster), is scaled onto the display with bars at its sides, and the
 window comes back from the event round trip one pixel off, which 15081 then
 reads; that the pixel is lost rounding the window's frame through that
-scale is conjecture. It goes with the Wine fix for that restore
-(issue #1183).
+scale is conjecture. That happens only under a Wine without the fix of
+issue #1183; under Mach9's Wine the restore passes, so the baseline lists
+no site of this test.
 
 ### device.c/init_d3d9on12_modules
 Sites: 15146=ceiling
