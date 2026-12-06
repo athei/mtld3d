@@ -611,6 +611,18 @@ record. A knob, where one makes sense, is named with its default.
   copy serves. Writes through the surface, a `GetDC` included, do not reach
   the application's memory either. The `d3d9ex.c/test_user_memory` and
   `d3d9ex.c/test_user_memory_getdc` clusters carry the sites. No knob.
+- **An extended device creates a shared index buffer unshared.** A
+  `pSharedHandle` slot holding null on a DEFAULT-pool `CreateIndexBuffer`
+  asks for a shared buffer, and Windows 7 refuses it with
+  `D3DERR_INVALIDCALL`. Here it answers `D3D_OK`, leaves the slot null and
+  warns once, as for the other kinds no runtime of the process opens (cube
+  and volume textures, vertex buffers, `CreateRenderTarget`,
+  `CreateDepthStencilSurface`; `docs/STATUS.md`, "Not implemented yet").
+  DXVK answers the same, and no title known here shares a buffer, so a
+  refusal would only fail a create whose handle nothing reads. The check,
+  `d3d9ex.c/test_shared_handle` 3906, is `todo_wine`, which a run under Wine
+  counts as a todo rather than a failure, so the baseline carries no site
+  for it. No knob.
 - **No occlusion or mode-change status on an extended device.** D3D9Ex answers
   `PresentEx` and `CheckDeviceState` with `S_PRESENT_OCCLUDED` while another
   device holds the display exclusively or the window is covered, and with
@@ -655,10 +667,9 @@ record. A knob, where one makes sense, is named with its default.
   `device.c` helper is not), so in those tests a request for a smaller back
   buffer reads the window's size, and a probe at a fixed coordinate reads
   another part of the frame. `device.c/test_scissor_size` carries the plain
-  sites, and 21 `d3d9ex.c` sites come from the same rule: `test_user_memory`
-  872, the ten of `test_reset` and the ten of `test_reset_ex`
-  (`test_backbuffer_resize` and `test_sysmem_draw` carry five more, which
-  no key reaches while `d3d9ex.c/test_shared_handle` ends the subtest). No
+  sites, and 26 `d3d9ex.c` sites come from the same rule: `test_user_memory`
+  872, the ten of `test_reset`, the ten of `test_reset_ex`,
+  `test_backbuffer_resize` 4031/4032 and the three of `test_sysmem_draw`. No
   knob.
 - **Every back-buffer index of an additional swap chain is one surface.**
   With `BackBufferCount` above one, D3D9 keeps a chain of back buffers that
@@ -1073,8 +1084,8 @@ Audit provenance: every cluster below was re-derived on 2026-07-20 from the
 Wine test source, the raw actual-vs-expected failure messages
 (`MTLD3D_CONFORMANCE_RAW_DIR`), and the implementation — independently
 re-checked before retagging. Current classifications, counted from the
-`Sites:` tokens below: 1 `real`, 150 `expected`, 0 `caps`, 5 `ceiling`,
-3 `flaky`, 0 `untriaged`, 159 unique sites in all.
+`Sites:` tokens below: 0 `real`, 157 `expected`, 0 `caps`, 5 `ceiling`,
+3 `flaky`, 0 `untriaged`, 165 unique sites in all.
 The 2026-07-20 audit recorded every subtest-leg of Wine 11.0's tests
 `crash=0`; on Wine 11.19's tests some record `crash=1`, as the
 2026-10-18 note below says, and Wine 11.20's, 11.21's and 12.0-rc1's tests
@@ -1088,12 +1099,11 @@ lines), sRGB resolve checks in `test_multisample_stretch_rect` after 4501
 (136) and `test_map_partial_range` after 29258 (127), so its sites move 32,
 44, 100, 236 or 363 lines later; `d3d9ex.c` gains `test_shared_handle`
 after 3847 (106), so its sites from there on move 106 lines later. The new
-tests add two sites on every key: `test_map_partial_range` 29610,
-`expected`, and `test_shared_handle` 3881, `real`, after which the `d3d9ex`
-subtest ends in a fault, `crash=1`, and the seven `expected` sites of the
-tests after it left the baseline (that cluster names them). The other new
-tests pass. Recorded locally on an Apple Silicon machine under v0.6.0's own
-Wine with its test binaries: the arm64 Wine's keys (`i686-arm64`, `arm64x`
+tests add one site on every key, `test_map_partial_range` 29610,
+`expected`; `test_shared_handle` passes since an extended device creates
+shared resources (#1350). The other new tests pass. Recorded locally on an
+Apple Silicon machine under v0.6.0's own Wine with its test binaries: the
+arm64 Wine's keys (`i686-arm64`, `arm64x`
 and their `+scale` forms). Every other site reads its Wine 11.21 count at
 its new line. The flaky and ceiling pins kept their values: test_wndproc
 4471 and 4476 and test_cursor_clipping 14946 read 0 on every key, and
@@ -1344,14 +1354,11 @@ exactly as on any other leg; the legs carry none today.
 
 ### The `real` backlog
 
-- `d3d9ex.c/test_shared_handle` 3881: a new shared `D3DPOOL_DEFAULT`
-  texture is refused with `D3DERR_NOTAVAILABLE`, the test releases the
-  null texture, and the access violation ends the `d3d9ex` subtest on
-  every key (#1350).
+None: no failing site is `real` today.
 
-Every other failing site is a recorded decision (`expected`), a pin above
-the usual read, because the site reads lower on other hardware or flaps
-below it here (`ceiling`), or a known flap (`flaky`), each with its
+Every failing site is a recorded decision (`expected`), a pin above the
+usual read, because the site reads lower on other hardware or flaps below
+it here (`ceiling`), or a known flap (`flaky`), each with its
 rationale in the per-cluster section below.
 
 The `device` subtest used to die silently inside test_volume_get_container
@@ -2000,15 +2007,13 @@ blend (`0xdf0020` for `0xff0000`) in both the declaration and the FVF form
 ### d3d9ex.c clusters
 
 `Direct3DCreate9Ex` hands out an extended interface, so every test of the
-subtest creates its extended device. The subtest runs up to
-`test_shared_handle`, which ends it in an access violation on every key
-(`crash=1`, that cluster says why), so the tests `START_TEST` calls after it
-run on no key. Three causes carry most of the sites, each a kept
+subtest creates its extended device and runs to the end with no crash on
+every key. Three causes carry most of the sites, each a kept
 divergence (see "Kept divergences"). Every window `create_window` makes is
 `WS_MAXIMIZE`, and a maximized window's back buffer follows its client rect
 (the rule `device.c/test_scissor_size` explains), so a test that asked for a
 smaller back buffer reads the window's size, and a pixel probe at a fixed
-coordinate reads another part of the frame; 21 sites come from it. The
+coordinate reads another part of the frame; 26 sites come from it. The
 user-memory copy and the absence of occlusion status are the other two. The
 window and focus sites are the same decisions the `device.c` clusters record.
 Leaving fullscreen follows the device's kind as the reference does: an
@@ -2097,26 +2102,13 @@ As `device.c/test_wndproc_windowed`: 3349 and 3425 expect the focus window
 subclassed in fullscreen, and the other six the device window's procedure
 unchanged, which the cursor subclass changes on purpose.
 
-### d3d9ex.c/test_shared_handle
-Sites: 3881=real
+### d3d9ex.c/test_backbuffer_resize
+Sites: 4031=expected 4032=expected
 
-3880 creates a `D3DPOOL_DEFAULT` texture with a `pSharedHandle` slot
-holding null, which asks for a new shared texture. Only the open of a
-texture another runtime shared is implemented (`docs/STATUS.md`, "Not
-implemented yet"), so the create answers `D3DERR_NOTAVAILABLE` and writes a
-null texture (3881 reads `hr 0x8876086a`). The test releases the texture
-without checking the create, reads through that null pointer and ends the
-process in an access violation (`subtest exited: code 5`), `crash=1` on
-every key (#1350). The test's other creates (a shared offscreen plain,
-buffers, cube and volume textures, a render target and a depth-stencil
-surface, and their system-memory forms) never run, and neither does any
-test after it: `test_backbuffer_resize`,
-`test_format_unknown`, `test_device_caps`, `test_frame_latency`,
-`test_resource_access`, `test_sysmem_draw`, `test_pinned_buffers`,
-`test_desktop_window` and `test_scene`. The sites those clusters carried
-(`test_backbuffer_resize` 4031 and 4032, `test_sysmem_draw` 4885, 4910 and
-4948, `test_pinned_buffers` 5062 and 5067, all `expected`) left the
-baseline with them and come back when the create succeeds.
+The back buffer held across `Reset` keeps its old size, as it should; the
+size it had was the maximized window's rather than the 640x480 requested.
+The detach itself passes: the held surface's container is the device and a
+new back buffer object is handed out.
 
 ### ATI2 in test_resource_access, test_surface_blocks and test_lockrect_offset
 
@@ -2126,19 +2118,30 @@ ATI2 is offered as a 2D and cube texture, backed by BC5, so the ATI2 rows of
 and the 2D and cube ATI2 passes of `visual.c/test_updatetexture` run instead
 of skipping. The `d3d9ex.c` volume loop creates an ATI2 volume in the
 scratch pool without asking `CheckDeviceFormat` first, and the scratch
-create succeeds. Every other run row passes, the lock of a non-dynamic
-default-pool level and cube face (device.c:13952) and the scratch plain's
-pitch of 128 and offset of 7740 at (60, 60) (device.c:8503, 8515)
-included; the only new failures are the `test_miptree_layout` pointer
-counts. The `d3d9ex.c` copy's sites, the ATI2 volume (4691) and the
-default-pool lock (4639), passed on Wine 11.21's tests and run on no key
-while `test_shared_handle` ends that subtest (#1350). Volumes and
-offscreen plains outside the scratch pool stay refused and unadvertised,
-so the volume rows of
+create now succeeds, so 4691 passes. Every other run row passes, the lock of
+a non-dynamic default-pool level and cube face (device.c:13952,
+d3d9ex.c:4639) and the scratch plain's pitch of 128 and offset of 7740 at
+(60, 60) (device.c:8503, 8515) included; the only new failures are the
+`test_miptree_layout` pointer counts. Volumes and offscreen plains outside
+the scratch pool stay refused and unadvertised, so the volume rows of
 `device.c/test_resource_access` and `test_updatetexture` still skip, and
 the plain rows' `todo_wine` checks of the refusal print `Test succeeded
 inside todo block`, which the runner does not count. `test_3dc_formats`
 asks for ATI1 as well and still skips.
+
+### d3d9ex.c/test_sysmem_draw
+Sites: 4885=expected 4910=expected 4948=expected
+
+Each draws a gradient over the whole back buffer and probes (320, 240),
+expecting its middle; on the maximized window's back buffer that point sits
+near the green corner (0x04e318). The draws from system-memory buffers
+themselves are correct.
+
+### d3d9ex.c/test_pinned_buffers
+Sites: 5062=expected 5067=expected
+
+As `device.c/test_pinned_buffers`: a `D3DLOCK_DISCARD` re-lock renames the
+buffer rather than handing back the pinned pointer with its contents.
 
 ### Wide-format offscreen conversion
 

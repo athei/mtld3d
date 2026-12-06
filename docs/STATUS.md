@@ -295,8 +295,8 @@ unless its entry says otherwise.
   on a default-pool cube or volume texture, buffer, `CreateRenderTarget`,
   `CreateDepthStencilSurface`, or on a texture of another level count,
   format or usage, creates the resource unshared and leaves the slot null,
-  warned once, as DXVK does; Windows creates them shared, and refuses an
-  index buffer with `D3DERR_INVALIDCALL`. A slot holding a handle on one of
+  warned once, as DXVK does; Windows creates them shared, except an index
+  buffer (see "Kept divergences"). A slot holding a handle on one of
   those answers `D3DERR_NOTAVAILABLE`. `Caps2` leaves `CANSHARERESOURCE`
   off. An export that fails (no D3DKMT device, no Metal port) still
   succeeds: the texture is created, the slot stays null, and the failure is
@@ -452,6 +452,9 @@ is in [`CONFORMANCE.md`](../unix/conformance/CONFORMANCE.md#kept-divergences).
   only the range its `Lock` names; native uploads the whole buffer except
   from `D3DPOOL_MANAGED`. `buffer.ignoreLockBounds` uploads the whole
   buffer.
+- On an extended device, a DEFAULT-pool index buffer whose `pSharedHandle`
+  slot holds null is created unshared and answers `D3D_OK`, as DXVK does;
+  Windows 7 refuses it with `D3DERR_INVALIDCALL`. No knob.
 - The window procedure carrying cursor realization and the windowed
   auto-resize is the device window's, and follows a `Reset` that names another
   window; D3D9 subclasses the focus window instead. No knob.
