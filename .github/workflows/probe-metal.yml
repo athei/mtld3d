@@ -23,9 +23,9 @@ jobs:
       matrix:
         runner: [xcode-27]
     runs-on: ${{ matrix.runner }}
-    # The paravirtual rows compile five programs and churn textures for up
-    # to a minute and a half.
-    timeout-minutes: 20
+    # The paravirtual rows compile six programs, churn textures for up to a
+    # minute and a half and give each device-creation row up to 150 s.
+    timeout-minutes: 25
     steps:
       # For the Wine pin, which lives in the Makefile alone.
       - uses: actions/checkout@v7
@@ -870,4 +870,128 @@ jobs:
           EOF
           swiftc -swift-version 5 -O -o "$RUNNER_TEMP/aniso" "$RUNNER_TEMP/aniso.swift" || { echo "anisotropy probe failed to compile"; exit 0; }
           MTL_DEBUG_LAYER=1 "$RUNNER_TEMP/aniso" || echo "VERDICT anisotropy: FAULT (the process exited $?)"
+          exit 0
+      # The e2e legs pass `JOBS=1` (ci.yml) because device creation aborted
+      # or hung when it overlapped on the paravirtual device. The runner runs
+      # a test binary's tests as threads of one process (`--test-threads`),
+      # each test creating a D3D device, so this has threads start together,
+      # each doing what the layer does for a new device: the system default
+      # device, a command queue, a 640x480 BGRA8 render-target back buffer
+      # with its sRGB view, a D32F_S8 depth texture, a pipeline compiled from
+      # source, a CAMetalLayer and its drawable, then one cleared and drawn
+      # pass presented and waited on, then everything released. Thirty
+      # rounds; four threads in one process (the local default), eight in
+      # one, and four in each of three processes at once. Each process is
+      # killed after 150 s, which reads as a hang. Validation layer on, as in
+      # the test legs.
+      - name: "Paravirtual: concurrent device creation"
+        run: |
+          set +e
+          cat > "$RUNNER_TEMP/devices.swift" <<'EOF'
+          import Foundation
+          import Metal
+          import QuartzCore
+          final class Tally: @unchecked Sendable {
+              let lock = NSLock()
+              var devices = 0, refused = 0, noDrawable = 0, failed = 0
+              func add(_ r: Int, _ n: Int, _ f: Int) { lock.lock(); devices += 1; refused += r; noDrawable += n; failed += f; lock.unlock() }
+          }
+          let threads = Int(CommandLine.arguments[1])!, rounds = Int(CommandLine.arguments[2])!, tag = CommandLine.arguments[3]
+          let tally = Tally()
+          func source(_ seed: Int) -> String {
+              return """
+              #include <metal_stdlib>
+              using namespace metal;
+              vertex float4 tri(uint vid [[vertex_id]]) {
+                  float2 p = float2(float((vid << 1u) & 2u) * 2.0 - 1.0, float(vid & 2u) * 2.0 - 1.0);
+                  return float4(p, 0.5, 1.0);
+              }
+              fragment float4 solid() { return float4(\(Float(seed % 256) / 255), 0.5, 0.25, 1.0); }
+              """
+          }
+          // One D3D device's worth of Metal objects. Returns (refused creates, nil drawables, failed command buffers).
+          func device(_ seed: Int) -> (Int, Int, Int) {
+              guard let d = MTLCreateSystemDefaultDevice(), let queue = d.makeCommandQueue() else { return (1, 0, 0) }
+              let w = 640, h = 480
+              let cd = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
+              cd.usage = [.shaderRead, .renderTarget]; cd.storageMode = .private
+              let dd = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .depth32Float_stencil8, width: w, height: h, mipmapped: false)
+              dd.usage = [.renderTarget]; dd.storageMode = .private
+              guard let colour = d.makeTexture(descriptor: cd), colour.makeTextureView(pixelFormat: .bgra8Unorm_srgb) != nil,
+                    let depth = d.makeTexture(descriptor: dd) else { return (1, 0, 0) }
+              guard let lib = try? d.makeLibrary(source: source(seed), options: nil) else { return (1, 0, 0) }
+              let p = MTLRenderPipelineDescriptor()
+              p.vertexFunction = lib.makeFunction(name: "tri"); p.fragmentFunction = lib.makeFunction(name: "solid")
+              p.colorAttachments[0].pixelFormat = .bgra8Unorm
+              p.depthAttachmentPixelFormat = .depth32Float_stencil8; p.stencilAttachmentPixelFormat = .depth32Float_stencil8
+              guard let pso = try? d.makeRenderPipelineState(descriptor: p) else { return (1, 0, 0) }
+              CATransaction.begin()
+              defer { CATransaction.commit() }
+              let layer = CAMetalLayer()
+              layer.device = d; layer.pixelFormat = .bgra8Unorm; layer.framebufferOnly = false
+              layer.drawableSize = CGSize(width: w, height: h)
+              guard let cb = queue.makeCommandBuffer() else { return (0, 0, 1) }
+              let rp = MTLRenderPassDescriptor()
+              rp.colorAttachments[0].texture = colour; rp.colorAttachments[0].loadAction = .clear; rp.colorAttachments[0].storeAction = .store
+              rp.depthAttachment.texture = depth; rp.depthAttachment.loadAction = .clear; rp.depthAttachment.storeAction = .dontCare
+              rp.stencilAttachment.texture = depth; rp.stencilAttachment.loadAction = .clear; rp.stencilAttachment.storeAction = .dontCare
+              let e = cb.makeRenderCommandEncoder(descriptor: rp)!
+              e.setRenderPipelineState(pso); e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3); e.endEncoding()
+              let drawable = layer.nextDrawable()
+              if let drawable = drawable {
+                  let b = cb.makeBlitCommandEncoder()!
+                  b.copy(from: colour, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0), sourceSize: MTLSize(width: w, height: h, depth: 1), to: drawable.texture, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
+                  b.endEncoding()
+                  cb.present(drawable)
+              }
+              cb.commit(); cb.waitUntilCompleted()
+              return (0, drawable == nil ? 1 : 0, cb.status == .completed ? 0 : 1)
+          }
+          for round in 0..<rounds {
+              let gate = DispatchGroup(); gate.enter()
+              let done = DispatchGroup()
+              for t in 0..<threads {
+                  done.enter()
+                  Thread {
+                      gate.wait()
+                      autoreleasepool {
+                          let (r, n, f) = device(round * threads + t)
+                          tally.add(r, n, f)
+                      }
+                      done.leave()
+                  }.start()
+              }
+              gate.leave()
+              done.wait()
+          }
+          print("process \(tag): \(tally.devices) devices in \(rounds) rounds of \(threads) threads, \(tally.refused) refused creates, \(tally.noDrawable) nil drawables, \(tally.failed) failed command buffers")
+          exit(tally.refused == 0 && tally.noDrawable == 0 && tally.failed == 0 ? 0 : 2)
+          EOF
+          swiftc -swift-version 5 -O -o "$RUNNER_TEMP/devices" "$RUNNER_TEMP/devices.swift" || { echo "device probe failed to compile"; exit 0; }
+          capped() { perl -e 'alarm shift; exec @ARGV' "$@"; }
+          rows() {
+            procs=$1; threads=$2; pids=""
+            for p in $(seq 1 "$procs"); do
+              MTL_DEBUG_LAYER=1 capped 150 "$RUNNER_TEMP/devices" "$threads" 30 "$p" > "$RUNNER_TEMP/devices-$procs-$threads-$p.out" 2> "$RUNNER_TEMP/devices-$procs-$threads-$p.err" &
+              pids="$pids $!"
+            done
+            codes=""; bad=0
+            for pid in $pids; do
+              wait "$pid"; rc=$?
+              codes="$codes $rc"
+              [ "$rc" -ne 0 ] && bad=1
+            done
+            summary=$(cat "$RUNNER_TEMP"/devices-$procs-$threads-*.out | tr '\n' ';')
+            if [ "$bad" -eq 0 ]; then
+              echo "VERDICT concurrent device creation processes=$procs: fixed ($threads threads each; $summary)"
+            else
+              echo "VERDICT concurrent device creation processes=$procs: FAULT ($threads threads each; exit codes$codes, 142 = still running after 150 s, 134 = aborted, 2 = a create or command buffer failed; $summary)"
+              for p in $(seq 1 "$procs"); do
+                grep -v '^$' "$RUNNER_TEMP/devices-$procs-$threads-$p.err" | grep -v 'API Validation Enabled' | tail -n 4 | sed "s/^/  process $p: /"
+              done
+            fi
+          }
+          rows 1 4
+          rows 1 8
+          rows 3 4
           exit 0
