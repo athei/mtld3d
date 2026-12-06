@@ -13,7 +13,7 @@ use std::{path::Path, sync::Once};
 use mtld3d_core::{
     address_space::FreeSpace,
     page_box::PageSource,
-    shared_texture::{RECORD_LEN, RecordReadError},
+    shared_texture::{RECORD_LEN, RecordReadError, ShareCreateError},
 };
 use mtld3d_lock_memory::{LockHeap, Reserve};
 use mtld3d_shared::identity;
@@ -30,6 +30,23 @@ mod view;
 
 /// A native process is 64-bit and has no address space to run out of.
 pub const ADDRESS_SPACE_WALKS: bool = false;
+
+/// No texture is created shared: the native build has no D3DKMT to name it by.
+pub const CREATES_SHARED_RESOURCES: bool = false;
+
+/// The shared resource a texture would be named by, of which the native build creates none.
+///
+/// [`create_shared_resource`] never builds one, so no value of the type exists.
+pub struct SharedResource {
+    global: u32,
+}
+
+impl SharedResource {
+    /// The D3DKMT global handle naming the resource.
+    pub const fn global_handle(&self) -> u32 {
+        self.global
+    }
+}
 
 pub use fullscreen::{
     current_display_mode, enumerate_display_modes, is_maximized, primary_monitor,
@@ -136,6 +153,19 @@ pub const fn shared_resource_runtime_data(
     _global: u32,
 ) -> Result<[u8; RECORD_LEN], RecordReadError> {
     Err(RecordReadError::NoDevice {
+        status: STATUS_NOT_SUPPORTED,
+    })
+}
+
+/// The native build has no D3DKMT device to create a shared resource on.
+///
+/// # Errors
+///
+/// [`ShareCreateError::NoDevice`] with `STATUS_NOT_SUPPORTED`, always.
+pub const fn create_shared_resource(
+    _record: &[u8; RECORD_LEN],
+) -> Result<SharedResource, ShareCreateError> {
+    Err(ShareCreateError::NoDevice {
         status: STATUS_NOT_SUPPORTED,
     })
 }

@@ -1,4 +1,4 @@
-//! Opening the Metal storage of a texture another Direct3D runtime of the process shares.
+//! The Metal storage of the textures a D3D9 device shares with the other Direct3D runtimes.
 //!
 //! An extended D3D9 device opens a `D3DPOOL_DEFAULT` texture through the
 //! `pSharedHandle` argument of `CreateTexture`. The Direct3D 11 runtime of the
@@ -14,6 +14,12 @@
 //! storage and files it in the device record's [`SharedTextures`] under the
 //! texture's id: `CreateTexture` has to answer before the encoder creates the
 //! texture from its creation record, which then adopts the filed storage.
+//!
+//! A D3D9 device creates a shared texture the same way the other runtime
+//! does ([`create_shared_texture`]): it makes the storage with
+//! `newSharedTextureWithDescriptor:`, publishes its port through the
+//! process's broker (`mach::broker`) and files the storage under the
+//! texture's id, so the encoder adopts it as it adopts an opened one.
 //!
 //! `initWithMachPort:` is not in Metal's headers. It makes the handle of a
 //! shared texture from a send right to the port the creating runtime made with
@@ -31,17 +37,18 @@ use std::{
 
 use mtld3d_core::upload_pass::needs_render_target;
 use mtld3d_shared::{
-    MetalHandle, OpenSharedTextureParams, mtl::TextureUsage, mtl_handle::MTLTextureKind,
+    CreateSharedTextureParams, MetalHandle, OpenSharedTextureParams, SHARED_TEXTURE_NAME_LEN,
+    mtl::TextureUsage, mtl_handle::MTLTextureKind,
 };
 use objc2::{
     AnyThread, ClassType, extern_class, extern_methods,
     rc::{Allocated, Retained},
-    runtime::{ProtocolObject, Sel},
+    runtime::{NSObjectProtocol, ProtocolObject, Sel},
 };
 use objc2_foundation::{NSObject, NSString};
 use objc2_metal::{
     MTLCommandQueue, MTLDevice, MTLResource, MTLSharedTextureHandle, MTLStorageMode, MTLTexture,
-    MTLTextureType, MTLTextureUsage,
+    MTLTextureDescriptor, MTLTextureType, MTLTextureUsage,
 };
 use rustc_hash::FxHashMap;
 
@@ -49,31 +56,56 @@ use super::{
     device::min_linear_texture_align,
     handle::{IntoRetained, ReleaseRetain},
     record::DeviceRecord,
-    texture::mtl_pixel_format,
+    texture::{TRANSPARENT_BLACK, clear_new_color_texture_and_wait, mtl_pixel_format},
 };
 use crate::{
     LOG_TARGET,
-    mach::{self, SendRight},
+    mach::{self, SendRight, broker},
 };
 
 /// What a broker-form name starts with.
-const V2_PREFIX: &[u8] = b"DXMT_shared_v2_";
+const V2_PREFIX: &[u8] = broker::SERVICE_PREFIX.as_bytes();
 /// Bytes of the broker's service name: the prefix and the broker's 16 hex digits.
-const V2_SERVICE_LEN: usize = 31;
+const V2_SERVICE_LEN: usize = broker::SERVICE_LEN;
 /// Bytes of a broker-form name: the broker's service name, `_` and the id's 16 hex digits.
-const V2_NAME_LEN: usize = 48;
+const V2_NAME_LEN: usize = broker::NAME_LEN;
 
-/// The shared textures one device opened, by `TextureId`, one retain each.
+/// One texture of the table: a retain of its storage, and the broker id of a created one.
+struct Entry {
+    texture: MetalHandle<MTLTextureKind>,
+    /// The id the process's broker publishes the storage's port under; `None` for an opened one.
+    published: Option<u64>,
+}
+
+impl Entry {
+    /// Release the entry's retain and revoke its port, once it has left the table.
+    ///
+    /// # Safety
+    ///
+    /// The entry owns its retain and has left the table, so nothing else names it.
+    unsafe fn release(self) {
+        if let Some(id) = self.published
+            && let Some(broker) = broker::broker()
+        {
+            broker.revoke(id);
+        }
+        // SAFETY: the caller's contract.
+        unsafe { self.texture.release_retain() };
+    }
+}
+
+/// The shared textures one device opened or created, by `TextureId`, one retain each.
 ///
-/// [`open_shared_texture`] fills it on the API thread inside `CreateTexture`,
-/// before the texture's creation record is submitted. The device's encoder
-/// takes a retain of its own from [`Self::storage`] each time it creates the
-/// texture from that record, and gives the entry back with [`Self::release`]
-/// when the texture's destroy record arrives. Every entry owns one retain of
-/// its texture; dropping the table, with the device record, releases the ones
-/// left.
+/// [`open_shared_texture`] and [`create_shared_texture`] fill it on the API
+/// thread inside `CreateTexture`, before the texture's creation record is
+/// submitted. The device's encoder takes a retain of its own from
+/// [`Self::storage`] each time it creates the texture from that record, and
+/// gives the entry back with [`Self::release`] when the texture's destroy
+/// record arrives. Every entry owns one retain of its texture, and a created
+/// one the publication of its port; dropping the table, with the device
+/// record, releases the ones left.
 pub struct SharedTextures {
-    textures: Mutex<FxHashMap<u64, MetalHandle<MTLTextureKind>>>,
+    textures: Mutex<FxHashMap<u64, Entry>>,
     /// How many entries `textures` holds, so [`Self::release`] can skip the lock at zero.
     ///
     /// Changed only under the lock, so while the lock is free it equals the
@@ -110,12 +142,40 @@ impl SharedTextures {
     /// open under one id replaces the first entry and releases its texture,
     /// warned once, rather than leaving a retain nothing can reach.
     pub fn insert(&self, tex_id: u64, texture: Retained<ProtocolObject<dyn MTLTexture>>) {
+        self.file(tex_id, texture, None);
+    }
+
+    /// File `texture`, whose port the process's broker publishes under `published`, under `tex_id`.
+    ///
+    /// As [`Self::insert`]; the entry also owns the publication, which it
+    /// revokes when it is released.
+    pub fn insert_published(
+        &self,
+        tex_id: u64,
+        texture: Retained<ProtocolObject<dyn MTLTexture>>,
+        published: u64,
+    ) {
+        self.file(tex_id, texture, Some(published));
+    }
+
+    fn file(
+        &self,
+        tex_id: u64,
+        texture: Retained<ProtocolObject<dyn MTLTexture>>,
+        published: Option<u64>,
+    ) {
         // SAFETY: `Retained::into_raw` hands over the texture's retain, which
         // the entry owns from here on.
         let handle =
             unsafe { MetalHandle::<MTLTextureKind>::new(Retained::into_raw(texture) as u64) };
         let mut textures = self.lock();
-        let replaced = textures.insert(tex_id, handle);
+        let replaced = textures.insert(
+            tex_id,
+            Entry {
+                texture: handle,
+                published,
+            },
+        );
         if replaced.is_none() {
             self.live.fetch_add(1, Ordering::Relaxed);
         }
@@ -125,11 +185,11 @@ impl SharedTextures {
         };
         mtld3d_shared::log_once_warn!(
             target: LOG_TARGET,
-            "shared texture {tex_id:#x}: opened twice; the storage opened first is released"
+            "shared texture {tex_id:#x}: filed twice; the storage filed first is released"
         );
         // SAFETY: the replaced entry owned this retain and has left the table,
         // so nothing else names it.
-        unsafe { replaced.release_retain() };
+        unsafe { replaced.release() };
     }
 
     /// A retain of the storage filed under `tex_id` for the caller, `None` when none is.
@@ -139,7 +199,7 @@ impl SharedTextures {
     pub fn storage(&self, tex_id: u64) -> Option<Retained<ProtocolObject<dyn MTLTexture>>> {
         self.lock()
             .get(&tex_id)
-            .and_then(|handle| handle.into_retained())
+            .and_then(|entry| entry.texture.into_retained())
     }
 
     /// Remove the entry of `tex_id` and release its retain, if the table has one.
@@ -153,7 +213,7 @@ impl SharedTextures {
             return;
         }
         let mut textures = self.lock();
-        let Some(handle) = textures.remove(&tex_id) else {
+        let Some(entry) = textures.remove(&tex_id) else {
             // Another texture's destroy while a shared one is filed: not ours to release.
             return;
         };
@@ -163,10 +223,10 @@ impl SharedTextures {
             "shared texture {tex_id:#x}: destroyed; the table's retain of its storage is released");
         // SAFETY: the entry owned this retain and has left the table, so
         // nothing else names it.
-        unsafe { handle.release_retain() };
+        unsafe { entry.release() };
     }
 
-    fn lock(&self) -> MutexGuard<'_, FxHashMap<u64, MetalHandle<MTLTextureKind>>> {
+    fn lock(&self) -> MutexGuard<'_, FxHashMap<u64, Entry>> {
         self.textures.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -177,10 +237,10 @@ impl Drop for SharedTextures {
             .textures
             .get_mut()
             .unwrap_or_else(PoisonError::into_inner);
-        for (_, handle) in textures.drain() {
+        for (_, entry) in textures.drain() {
             // SAFETY: each entry owns one retain of its texture, and the table
             // goes away with it.
-            unsafe { handle.release_retain() };
+            unsafe { entry.release() };
         }
     }
 }
@@ -214,6 +274,111 @@ pub fn open_shared_texture(record: &DeviceRecord, params: &OpenSharedTexturePara
         return false;
     };
     open_port(record, params, port, service)
+}
+
+/// Create shared storage for the texture `params` describes, publish its port and file it.
+///
+/// Runs on the API thread inside `CreateTexture`. The storage is the 2D,
+/// single-level, single-sample `Private` texture of the create's extent and
+/// format, with the usage a texture another runtime samples and draws into,
+/// cleared to transparent black on the device's queue. Its port is published
+/// through the process's broker and the texture filed in `record`'s table
+/// under `params.tex_id`, so the encoder adopts it as it adopts an opened
+/// texture; releasing the entry revokes the port.
+///
+/// Returns the broker-form name of the port, which the texture's D3DKMT
+/// record carries, or `None` with the reason logged.
+pub fn create_shared_texture(
+    record: &DeviceRecord,
+    params: &CreateSharedTextureParams,
+) -> Option<[u8; SHARED_TEXTURE_NAME_LEN]> {
+    let tex_id = params.tex_id;
+    let broker = broker::broker()?;
+    let Some(queue) = record.queue().into_retained() else {
+        log::error!(target: LOG_TARGET,
+            "shared texture {tex_id:#x}: the device record holds no command queue; not shared");
+        return None;
+    };
+    let device = queue.device();
+    let texture = new_shared_texture(&device, params)?;
+    let port = texture_port(tex_id, &texture)?;
+    let id = broker.publish(port);
+    texture.setLabel(Some(&NSString::from_str(&format!(
+        "mtld3d-sharedtex-{tex_id:#x}"
+    ))));
+    // SAFETY: `texture` holds a retain that outlives the call, which retains
+    // the texture again for the clear it encodes.
+    let handle = unsafe { MetalHandle::<MTLTextureKind>::new(Retained::as_ptr(&texture) as u64) };
+    clear_new_color_texture_and_wait(record.queue(), handle, TRANSPARENT_BLACK);
+    let name = broker.name(id);
+    log::info!(target: LOG_TARGET,
+        "shared texture {tex_id:#x}: created {}x{} {:?} and published it as {:?} (registry id \
+         {:#x})",
+        params.width, params.height, params.pixel_format,
+        CStr::from_bytes_until_nul(&name).unwrap_or_default(), device.registryID());
+    record
+        .shared_textures()
+        .insert_published(tex_id, texture, id);
+    Some(name)
+}
+
+/// A new shared `Private` texture of the extent and format of `params` on `device`.
+fn new_shared_texture(
+    device: &ProtocolObject<dyn MTLDevice>,
+    params: &CreateSharedTextureParams,
+) -> Option<Retained<ProtocolObject<dyn MTLTexture>>> {
+    let tex_id = params.tex_id;
+    // SAFETY: objc2 typed binding; class-method constructor returning a fresh
+    // autoreleased descriptor.
+    let desc = unsafe {
+        MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+            mtl_pixel_format(params.pixel_format),
+            usize::try_from(params.width).expect("u32 fits usize"),
+            usize::try_from(params.height).expect("u32 fits usize"),
+            false,
+        )
+    };
+    desc.setUsage(MTLTextureUsage::ShaderRead | MTLTextureUsage::RenderTarget);
+    desc.setStorageMode(MTLStorageMode::Private);
+    let texture = device.newSharedTextureWithDescriptor(&desc);
+    if texture.is_none() {
+        log::error!(target: LOG_TARGET,
+            "shared texture {tex_id:#x}: newSharedTextureWithDescriptor: made no {}x{} {:?} \
+             texture; not shared",
+            params.width, params.height, params.pixel_format);
+    }
+    texture
+}
+
+/// A send right to the port that names `texture`'s storage, `None` when Metal makes none.
+fn texture_port(tex_id: u64, texture: &ProtocolObject<dyn MTLTexture>) -> Option<SendRight> {
+    let Some(handle) = texture.newSharedTextureHandle() else {
+        log::error!(target: LOG_TARGET,
+            "shared texture {tex_id:#x}: newSharedTextureHandle made no handle; not shared");
+        return None;
+    };
+    let Ok(handle) = handle.downcast::<MachPortTextureHandle>() else {
+        log::error!(target: LOG_TARGET,
+            "shared texture {tex_id:#x}: newSharedTextureHandle answered another class; not \
+             shared");
+        return None;
+    };
+    if !handle.respondsToSelector(Sel::register(c"createMachPort")) {
+        mtld3d_shared::log_once_warn!(target: LOG_TARGET,
+            "shared texture: this macOS's MTLSharedTextureHandle has no createMachPort, so no \
+             texture is shared with another runtime; every shared create makes an unshared one");
+        return None;
+    }
+    // SAFETY: the handle answers `createMachPort`, probed above.
+    let port = unsafe { handle.create_mach_port() };
+    // SAFETY: `createMachPort` hands the caller one user reference of the
+    // send right it returns.
+    let port = unsafe { SendRight::adopt(port) };
+    if port.is_none() {
+        log::error!(target: LOG_TARGET,
+            "shared texture {tex_id:#x}: createMachPort made no port; not shared");
+    }
+    port
 }
 
 /// The send right the name `service` resolves to, `None` when that fails.
@@ -442,6 +607,15 @@ impl MachPortTextureHandle {
             this: Allocated<Self>,
             port: libc::mach_port_t,
         ) -> Option<Retained<Self>>;
+
+        /// A send right to a port that names the handle's texture to the task that receives it.
+        ///
+        /// # Safety
+        ///
+        /// The handle answers `createMachPort`.
+        #[unsafe(method(createMachPort))]
+        #[unsafe(method_family = none)]
+        unsafe fn create_mach_port(&self) -> libc::mach_port_t;
     );
 }
 

@@ -6,9 +6,6 @@ use mtld3d_types::{
 
 use super::*;
 
-/// A handle value, for the creates that open one.
-const HANDLE: usize = 0x4000_0042;
-
 /// The bytes of a record as the other runtime writes them for a 2D texture.
 ///
 /// A `port` service name, one level, one slice, one sample, a sampled render
@@ -47,32 +44,20 @@ fn only_the_two_bgra_formats_share() {
 }
 
 #[test]
-fn a_single_level_plain_or_render_target_texture_opens() {
+fn a_single_level_plain_or_render_target_texture_shares() {
     for usage in [0, D3DUSAGE_RENDERTARGET] {
         for format in [D3DFMT_A8R8G8B8, D3DFMT_X8R8G8B8] {
-            assert_eq!(create_refusal(HANDLE, 1, usage, format), None);
+            assert_eq!(shape_refusal(1, usage, format), None);
         }
     }
-}
-
-#[test]
-fn a_null_handle_is_refused_before_anything_else() {
-    assert_eq!(
-        create_refusal(0, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8),
-        Some(CreateRefusal::NewTexture)
-    );
-    assert_eq!(
-        create_refusal(0, 4, D3DUSAGE_DYNAMIC, D3DFMT_DXT1),
-        Some(CreateRefusal::NewTexture)
-    );
 }
 
 #[test]
 fn a_mip_chain_is_refused_before_usage_and_format() {
     for levels in [0, 2, 12] {
         assert_eq!(
-            create_refusal(HANDLE, levels, D3DUSAGE_DYNAMIC, D3DFMT_DXT1),
-            Some(CreateRefusal::Levels)
+            shape_refusal(levels, D3DUSAGE_DYNAMIC, D3DFMT_DXT1),
+            Some(ShapeRefusal::Levels)
         );
     }
 }
@@ -86,8 +71,8 @@ fn every_usage_but_render_target_is_refused() {
         D3DUSAGE_RENDERTARGET | D3DUSAGE_DYNAMIC,
     ] {
         assert_eq!(
-            create_refusal(HANDLE, 1, usage, D3DFMT_A8R8G8B8),
-            Some(CreateRefusal::Usage),
+            shape_refusal(1, usage, D3DFMT_A8R8G8B8),
+            Some(ShapeRefusal::Usage),
             "usage {usage:#x}"
         );
     }
@@ -96,18 +81,17 @@ fn every_usage_but_render_target_is_refused() {
 #[test]
 fn an_unshared_format_is_refused() {
     assert_eq!(
-        create_refusal(HANDLE, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F),
-        Some(CreateRefusal::Format)
+        shape_refusal(1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F),
+        Some(ShapeRefusal::Format)
     );
 }
 
 #[test]
 fn every_refusal_has_its_own_reason() {
     let reasons = [
-        CreateRefusal::NewTexture.reason(),
-        CreateRefusal::Levels.reason(),
-        CreateRefusal::Usage.reason(),
-        CreateRefusal::Format.reason(),
+        ShapeRefusal::Levels.reason(),
+        ShapeRefusal::Usage.reason(),
+        ShapeRefusal::Format.reason(),
     ];
     assert!(reasons.iter().all(|reason| !reason.is_empty()));
     for (index, reason) in reasons.iter().enumerate() {
@@ -121,10 +105,9 @@ fn every_refusal_has_its_own_reason() {
 #[test]
 fn every_refusal_has_its_own_key() {
     let keys = [
-        CreateRefusal::NewTexture.key(),
-        CreateRefusal::Levels.key(),
-        CreateRefusal::Usage.key(),
-        CreateRefusal::Format.key(),
+        ShapeRefusal::Levels.key(),
+        ShapeRefusal::Usage.key(),
+        ShapeRefusal::Format.key(),
     ];
     for (index, key) in keys.iter().enumerate() {
         assert!(
@@ -193,6 +176,19 @@ fn a_record_read_error_reads_as_its_reason_and_what_the_call_reported() {
         RecordReadError::ForeignRecord { len: 64 }.to_string(),
         "the shared resource carries no texture record of the Direct3D 11 runtime (64 bytes of \
          runtime data)"
+    );
+}
+
+#[test]
+fn a_share_create_error_names_its_step_and_status() {
+    let status = 0xc000_000d_u32.cast_signed();
+    assert_eq!(
+        ShareCreateError::NoDevice { status }.to_string(),
+        "no D3DKMT device to create the shared resource on (status 0xc000000d)"
+    );
+    assert_eq!(
+        ShareCreateError::CreateFailed { status }.to_string(),
+        "D3DKMTCreateAllocation2 created no shared resource (status 0xc000000d)"
     );
 }
 
@@ -272,4 +268,60 @@ fn a_record_of_another_shape_does_not_describe_the_texture() {
     let mut bytes = texture();
     bytes[80..84].copy_from_slice(&0_u32.to_le_bytes());
     assert!(SharedTextureRecord::from_bytes(&bytes).describes_texture(640, 480));
+}
+
+/// A name filling every byte but the terminator, so a short copy shows.
+fn full_name() -> [u8; SHARED_TEXTURE_NAME_LEN] {
+    let mut name = [b'n'; SHARED_TEXTURE_NAME_LEN];
+    name[SHARED_TEXTURE_NAME_LEN - 1] = 0;
+    name
+}
+
+/// The record of an exported texture reads back as the texture it was built for.
+#[test]
+fn an_exported_record_reads_back_as_its_texture() {
+    for (d3d_format, dxgi_format) in [(D3DFMT_A8R8G8B8, 87), (D3DFMT_X8R8G8B8, 88)] {
+        let bytes = export_record(&full_name(), 128, 64, d3d_format).expect("a shared format");
+        let record = SharedTextureRecord::from_bytes(&bytes);
+        assert_eq!(record.service_name(), &full_name());
+        assert!(record.describes_texture(128, 64));
+        assert_eq!(record.dimension(), D3D11_RESOURCE_DIMENSION_TEXTURE2D);
+        assert_eq!(record.extent(), (128, 64));
+        assert_eq!(record.mip_levels(), 1);
+        assert_eq!(record.array_size(), 1);
+        assert_eq!(record.format(), dxgi_format);
+        assert_eq!(record.sample_count(), 1);
+        assert_eq!(record.bind_flags(), 0x28);
+        assert_eq!(record.misc_flags(), 0x2);
+        assert_eq!(record.keyed_mutex(), 0);
+    }
+}
+
+/// The padding and the words the record does not expose are zero.
+///
+/// Zero sample quality, `D3D11_USAGE_DEFAULT`, no CPU access and the
+/// undefined texture layout.
+#[test]
+fn an_exported_record_leaves_padding_quality_usage_cpu_access_and_layout_zero() {
+    let bytes = export_record(&full_name(), 16, 16, D3DFMT_A8R8G8B8).expect("a shared format");
+    assert_eq!(&bytes[54..56], &[0, 0]);
+    for offset in [84, 88, 96, 104] {
+        assert_eq!(word(&bytes, offset), 0, "word at {offset}");
+    }
+}
+
+#[test]
+fn no_record_is_built_for_an_unshared_format() {
+    for format in [
+        D3DFMT_R5G6B5,
+        D3DFMT_A16B16G16R16F,
+        D3DFMT_DXT1,
+        D3DFMT_D24S8,
+    ] {
+        assert_eq!(
+            export_record(&full_name(), 16, 16, format),
+            None,
+            "{format}"
+        );
+    }
 }

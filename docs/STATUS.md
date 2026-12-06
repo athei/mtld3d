@@ -144,7 +144,15 @@ divergences from D3D9 it keeps on purpose. The tested games are in
   that runtime shares its textures through Metal, as a single level of
   A8R8G8B8 or X8R8G8B8 with usage 0 or `D3DUSAGE_RENDERTARGET`: both
   runtimes draw into and read one storage, which keeps the extent it was
-  created at under `render.scale` and `render.panelFit`. An extended
+  created at under `render.scale` and `render.panelFit`. The same create,
+  and a default-pool `CreateOffscreenPlainSurface`, with a slot holding null
+  and that shape creates a shared texture: the slot gets a D3DKMT global
+  handle that another D3D9Ex device of the process opens as the same
+  storage, until the texture's final release. The handle's record has the
+  layout DXMT's Direct3D 11 reads, which no test here opens. A slot
+  holding a handle opens an offscreen plain surface as it opens a texture.
+  Every other default-pool create with a slot holding null succeeds
+  unshared, leaves the slot null and warns once, as DXVK does. An extended
   device's `Reset` and `ResetEx` keep the device state, the default-pool
   resources and an open scene, rebind only the targets and the viewport
   extent, leave a back buffer or depth surface the application holds on the
@@ -282,13 +290,17 @@ unless its entry says otherwise.
 - Scaled, sub-rect or converting depth-to-depth `StretchRect`: only the
   whole-surface 1:1 copy between same-format DEFAULT-pool depth surfaces
   works, multisample resolve included.
-- D3D9Ex shared resources other than an opened texture. A `pSharedHandle`
-  slot holding null on a default-pool create of an extended device, which
-  asks for a new shared resource, answers `D3DERR_NOTAVAILABLE`, and so does
-  a slot holding a handle on a default-pool cube or volume texture, buffer,
-  render target, depth-stencil or offscreen plain surface, and on a texture
-  of another level count, format or usage than the open takes. `Caps2`
-  leaves `CANSHARERESOURCE` off. An NT handle is not opened: it answers
+- D3D9Ex shared resources other than a single-level A8R8G8B8 or X8R8G8B8
+  texture or offscreen plain surface. A `pSharedHandle` slot holding null
+  on a default-pool cube or volume texture, buffer, `CreateRenderTarget`,
+  `CreateDepthStencilSurface`, or on a texture of another level count,
+  format or usage, creates the resource unshared and leaves the slot null,
+  warned once, as DXVK does; Windows creates them shared, except an index
+  buffer (see "Kept divergences"). A slot holding a handle on one of
+  those answers `D3DERR_NOTAVAILABLE`. `Caps2` leaves `CANSHARERESOURCE`
+  off. An export that fails (no D3DKMT device, no Metal port) still
+  succeeds: the texture is created, the slot stays null, and the failure is
+  warned once. An NT handle is not opened: it answers
   `D3DERR_INVALIDCALL`. An opened texture has limits of its own: a keyed
   mutex the shared texture carries is not acquired, warned once; nothing
   orders the two runtimes' GPU work on it beyond what the application waits
@@ -329,7 +341,8 @@ does less than the build Wine loads:
   and `SetCursorPosition` have no effect.
 - A device window that is no `NSView` is refused.
 - `GetDC` is refused.
-- No shared texture is opened.
+- No shared texture is opened or created: a slot holding null creates the
+  resource unshared and leaves the slot null.
 - The capture hotkey is not read, which is logged once.
 - Only the `csgo` and `left4dead` app profiles can match, on the executable
   name and the Steam app id: the others need a field of the PE version
@@ -439,6 +452,9 @@ is in [`CONFORMANCE.md`](../unix/conformance/CONFORMANCE.md#kept-divergences).
   only the range its `Lock` names; native uploads the whole buffer except
   from `D3DPOOL_MANAGED`. `buffer.ignoreLockBounds` uploads the whole
   buffer.
+- On an extended device, a DEFAULT-pool index buffer whose `pSharedHandle`
+  slot holds null is created unshared and answers `D3D_OK`, as DXVK does;
+  Windows 7 refuses it with `D3DERR_INVALIDCALL`. No knob.
 - The window procedure carrying cursor realization and the windowed
   auto-resize is the device window's, and follows a `Reset` that names another
   window; D3D9 subclasses the focus window instead. No knob.

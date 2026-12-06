@@ -110,6 +110,29 @@ fn open_shared_texture_layout() {
 }
 
 #[test]
+fn create_shared_texture_layout() {
+    use super::CreateSharedTextureParams;
+    // 1*DeviceRecordHandle + 1*u64 + 2*u32 + 1*PixelFormat + 1*u32 pad
+    // + 54-byte name + 2-byte pad = 8 + 8 + 8 + 4 + 4 + 54 + 2 = 88
+    assert_eq!(core::mem::align_of::<CreateSharedTextureParams>(), 8);
+    assert_eq!(core::mem::size_of::<CreateSharedTextureParams>(), 88);
+    assert_eq!(
+        core::mem::offset_of!(CreateSharedTextureParams, record_handle),
+        0
+    );
+    assert_eq!(core::mem::offset_of!(CreateSharedTextureParams, tex_id), 8);
+    assert_eq!(core::mem::offset_of!(CreateSharedTextureParams, width), 16);
+    assert_eq!(core::mem::offset_of!(CreateSharedTextureParams, height), 20);
+    assert_eq!(
+        core::mem::offset_of!(CreateSharedTextureParams, pixel_format),
+        24
+    );
+    assert_eq!(core::mem::offset_of!(CreateSharedTextureParams, pad0), 28);
+    assert_eq!(core::mem::offset_of!(CreateSharedTextureParams, name), 32);
+    assert_eq!(core::mem::offset_of!(CreateSharedTextureParams, pad1), 86);
+}
+
+#[test]
 fn set_cursor_overlay_layout() {
     use super::SetCursorOverlayParams;
     // 2*u64 + 7*u32 + 1*CursorOverlayFlags + 1*MetalHandle = 16 + 28 + 4 + 8 = 56

@@ -4465,11 +4465,12 @@ enum SharedHandleUse {
     None,
     /// The application's pointer to the packed pixels of the one level the create makes.
     UserMemory(NonNull<u8>),
-    /// The value of the slot, the handle of the shared texture an extended `CreateTexture` opens.
-    ///
-    /// Null asks for a new shared texture, which the create refuses once its
-    /// arguments have passed the checks a create without a handle makes.
+    /// The value of the slot, the handle of the shared texture an extended create opens.
     OpenTexture(usize),
+    /// The application's null slot, into which a texture created shared writes its handle.
+    ExportTexture(NonNull<c_void>),
+    /// A null slot on a kind no runtime of the process shares: created unshared, slot left null.
+    CreateUnshared,
 }
 
 impl SharedHandleUse {
@@ -4477,7 +4478,23 @@ impl SharedHandleUse {
     const fn user_memory(&self) -> Option<NonNull<u8>> {
         match self {
             Self::UserMemory(memory) => Some(*memory),
-            Self::None | Self::OpenTexture(_) => None,
+            Self::None | Self::OpenTexture(_) | Self::ExportTexture(_) | Self::CreateUnshared => {
+                None
+            }
+        }
+    }
+
+    /// Warn, once per kind, that the create asked for shared has made `kind` unshared.
+    ///
+    /// Called where the create has passed its own checks and is about to hand
+    /// out the object, so a create refused as an invalid call does not warn.
+    fn note_created(&self, kind: &mtld3d_core::extended::CreateKind, entry_point: &str) {
+        if matches!(self, Self::CreateUnshared) {
+            warn_created_unshared(
+                entry_point,
+                create_kind_key(kind),
+                "no runtime of the process shares this kind of resource",
+            );
         }
     }
 }
@@ -4489,9 +4506,12 @@ impl SharedHandleUse {
 /// system-memory texture or offscreen plain surface reads; a pointer to a null
 /// pointer is accepted as user memory with nothing in it, warned once, and the
 /// create proceeds as without a handle. An extended device's default-pool 2D
-/// texture opens the shared texture the slot names, so only `CreateTexture`
-/// gets [`SharedHandleUse::OpenTexture`]; every other shared default-pool
-/// resource is refused here.
+/// texture or offscreen plain surface opens the shared texture the slot
+/// names ([`SharedHandleUse::OpenTexture`]), or is created shared when the
+/// slot is null ([`SharedHandleUse::ExportTexture`]). Every other kind of
+/// default-pool resource is created unshared on a null slot
+/// ([`SharedHandleUse::CreateUnshared`], warned by the create once it
+/// succeeds), and an open of one is refused here.
 fn shared_handle_gate(
     this: *mut c_void,
     kind: &mtld3d_core::extended::CreateKind,
@@ -4499,7 +4519,9 @@ fn shared_handle_gate(
     shared_handle: *mut c_void,
     entry_point: &str,
 ) -> Result<SharedHandleUse, i32> {
-    use mtld3d_core::extended::{SharedHandleVerdict, shared_handle_verdict};
+    use mtld3d_core::extended::{
+        DefaultPoolShare, SharedHandleVerdict, default_pool_share, shared_handle_verdict,
+    };
     let extended = device_is_extended(this);
     let refusal = match shared_handle_verdict(kind, pool, !shared_handle.is_null(), extended) {
         SharedHandleVerdict::Proceed => return Ok(SharedHandleUse::None),
@@ -4523,9 +4545,16 @@ fn shared_handle_gate(
             // the application's `HANDLE` slot, read with no alignment assumed.
             let slot =
                 unsafe { ValueIn::<*mut c_void>::read_opt(shared_handle.cast_const().cast()) };
-            return Ok(SharedHandleUse::OpenTexture(
-                slot.map_or(0, <*mut c_void>::addr),
-            ));
+            let slot = slot.map_or(0, <*mut c_void>::addr);
+            match default_pool_share(kind, slot) {
+                DefaultPoolShare::Open => return Ok(SharedHandleUse::OpenTexture(slot)),
+                DefaultPoolShare::Export => {
+                    let slot = NonNull::new(shared_handle).expect("the verdict saw a slot");
+                    return Ok(SharedHandleUse::ExportTexture(slot));
+                }
+                DefaultPoolShare::Unshared => return Ok(SharedHandleUse::CreateUnshared),
+                DefaultPoolShare::Refuse(refusal) => refusal,
+            }
         }
         SharedHandleVerdict::Refuse(refusal) => refusal,
     };
@@ -4560,6 +4589,19 @@ fn create_pool(
         return None;
     }
     Some(mtld3d_core::pool::resolve(pool))
+}
+
+/// Warn once per `key` that a create asking for a new shared resource makes an unshared one.
+///
+/// D3D9 has the resource either way; the application finds its handle slot
+/// still null.
+fn warn_created_unshared(entry_point: &str, key: u64, reason: &str) {
+    mtld3d_shared::log_once_warn_by!(
+        target: LOG_TARGET,
+        key: key,
+        "{entry_point} with a null shared handle → D3D_OK, created unshared and the handle left \
+         null: {reason}"
+    );
 }
 
 /// A distinct log-latch key per create kind.
@@ -6982,12 +7024,11 @@ fn refuse_unallocatable_staging(entry_point: &str, out: *mut *mut c_void) -> i32
 
 /// The code of a `CreateTexture` whose open of a shared texture asks for what is not implemented.
 ///
-/// `slot` is the value the `pSharedHandle` slot holds. A null slot asks for a
-/// new shared texture, and a shape other than one level of A8R8G8B8 or
-/// X8R8G8B8 with usage 0 or `D3DUSAGE_RENDERTARGET` is no shared texture
-/// opened here; both answer `D3DERR_NOTAVAILABLE`, warned once per kind of
-/// refusal. `None` lets the open go ahead.
-fn refuse_shared_create(slot: usize, info: &TextureCreateArgs) -> Option<i32> {
+/// `slot` is the value the `pSharedHandle` slot holds. A shape other than one
+/// level of A8R8G8B8 or X8R8G8B8 with usage 0 or `D3DUSAGE_RENDERTARGET` is no
+/// shared texture opened here, and answers `D3DERR_NOTAVAILABLE`, warned once
+/// per kind of refusal. `None` lets the open go ahead.
+fn refuse_shared_open(slot: usize, info: &TextureCreateArgs) -> Option<i32> {
     let TextureCreateArgs {
         width,
         height,
@@ -6996,7 +7037,7 @@ fn refuse_shared_create(slot: usize, info: &TextureCreateArgs) -> Option<i32> {
         format,
         ..
     } = *info;
-    let refusal = mtld3d_core::shared_texture::create_refusal(slot, levels, usage, format)?;
+    let refusal = mtld3d_core::shared_texture::shape_refusal(levels, usage, format)?;
     mtld3d_shared::log_once_warn_by!(
         target: LOG_TARGET,
         key: refusal.key(),
@@ -7007,6 +7048,44 @@ fn refuse_shared_create(slot: usize, info: &TextureCreateArgs) -> Option<i32> {
     );
     Some(D3DERR_NOTAVAILABLE)
 }
+
+/// Whether a `CreateTexture` that asks for a new shared texture creates it shared.
+///
+/// A texture of a shape no runtime shares, or one created where the platform
+/// names no shared resource, is created unshared with its handle left null,
+/// warned once per reason.
+fn shares_new_texture(entry_point: &str, info: &TextureCreateArgs) -> bool {
+    let TextureCreateArgs {
+        levels,
+        usage,
+        format,
+        ..
+    } = *info;
+    if let Some(refusal) = mtld3d_core::shared_texture::shape_refusal(levels, usage, format) {
+        warn_created_unshared(
+            entry_point,
+            UNSHARED_SHAPE_KEY | refusal.key(),
+            refusal.reason(),
+        );
+        return false;
+    }
+    if !crate::platform::CREATES_SHARED_RESOURCES {
+        warn_created_unshared(
+            entry_point,
+            UNSHARED_PLATFORM_KEY,
+            "this build has no D3DKMT to name a shared texture by",
+        );
+        return false;
+    }
+    true
+}
+
+/// Log-latch keys of the textures created unshared, apart from the per-kind ones.
+///
+/// `shared_handle_gate` warns under `create_kind_key`, which stays below 0x100.
+const UNSHARED_SHAPE_KEY: u64 = 0x100;
+const UNSHARED_PLATFORM_KEY: u64 = 0x200;
+const UNSHARED_DEPTH_KEY: u64 = 0x300;
 
 /// The body of `CreateTexture`, plus the intent the vtable signature cannot carry.
 ///
@@ -7045,14 +7124,21 @@ fn create_texture_path(info: &TextureCreateArgs) -> i32 {
     }
     // A plain device refuses a non-null pSharedHandle with E_NOTIMPL; an
     // extended one reads it as user memory or, in the default pool, as the
-    // slot of a shared texture's handle. An open is refused only once the
-    // checks below, which a create without a handle makes too, have passed.
-    let kind = if offscreen_plain {
-        mtld3d_core::extended::CreateKind::OffscreenPlain
+    // slot of a shared texture's handle. An open is refused, and a texture
+    // asked for shared is created unshared, only once the checks below, which
+    // a create without a handle makes too, have passed.
+    let (kind, entry_point) = if offscreen_plain {
+        (
+            mtld3d_core::extended::CreateKind::OffscreenPlain,
+            "CreateOffscreenPlainSurface",
+        )
     } else {
-        mtld3d_core::extended::CreateKind::Texture { levels }
+        (
+            mtld3d_core::extended::CreateKind::Texture { levels },
+            "CreateTexture",
+        )
     };
-    let handle_use = match shared_handle_gate(this, &kind, pool, shared_handle, "CreateTexture") {
+    let handle_use = match shared_handle_gate(this, &kind, pool, shared_handle, entry_point) {
         Ok(handle_use) => handle_use,
         Err(hr) => {
             null_out(texture);
@@ -7060,9 +7146,12 @@ fn create_texture_path(info: &TextureCreateArgs) -> i32 {
         }
     };
     let user_memory = handle_use.user_memory();
-    let shared_slot = match handle_use {
-        SharedHandleUse::OpenTexture(slot) => Some(slot),
-        SharedHandleUse::None | SharedHandleUse::UserMemory(_) => None,
+    let (shared_slot, export_slot) = match handle_use {
+        SharedHandleUse::OpenTexture(slot) => (Some(slot), None),
+        SharedHandleUse::ExportTexture(slot) => (None, Some(slot)),
+        SharedHandleUse::None
+        | SharedHandleUse::UserMemory(_)
+        | SharedHandleUse::CreateUnshared => (None, None),
     };
     let Some(pool) = create_pool(this, &kind, pool, "CreateTexture") else {
         null_out(texture);
@@ -7123,11 +7212,6 @@ fn create_texture_path(info: &TextureCreateArgs) -> i32 {
     // system-memory or scratch texture has no Metal texture until it is bound
     // for sampling, and creates at any extent.
     if !mtld3d_core::pool::is_cpu_only(pool) && !caps::texture_extent_fits(width, height) {
-        let entry_point = if offscreen_plain {
-            "CreateOffscreenPlainSurface"
-        } else {
-            "CreateTexture"
-        };
         mtld3d_shared::log_once_warn_by!(target: LOG_TARGET, key: u64::from(offscreen_plain),
             "reject {entry_point}({width}x{height}, pool={pool}) → NOTAVAILABLE (past the {} \
              texel extent the device reports)", caps::MAX_TEXTURE_DIM);
@@ -7167,10 +7251,14 @@ fn create_texture_path(info: &TextureCreateArgs) -> i32 {
             Err(hr) => return hr,
         };
         // No depth format is shared, so an open of one that passed the depth
-        // checks is refused before anything is created.
-        if let Some(hr) = shared_slot.and_then(|slot| refuse_shared_create(slot, info)) {
+        // checks is refused before anything is created, and one asked for
+        // shared is created unshared.
+        if let Some(hr) = shared_slot.and_then(|slot| refuse_shared_open(slot, info)) {
             null_out(texture);
             return hr;
+        }
+        if export_slot.is_some() {
+            warn_created_unshared(entry_point, UNSHARED_DEPTH_KEY, "no depth format is shared");
         }
         return create_depth_texture_path(&depth, &shape);
     }
@@ -7270,7 +7358,7 @@ fn create_texture_path(info: &TextureCreateArgs) -> i32 {
     }
     // Every check a create without a handle makes has passed; an open of a
     // shared texture is now narrowed to the shapes that are implemented.
-    if let Some(hr) = shared_slot.and_then(|slot| refuse_shared_create(slot, info)) {
+    if let Some(hr) = shared_slot.and_then(|slot| refuse_shared_open(slot, info)) {
         null_out(texture);
         return hr;
     }
@@ -7380,38 +7468,44 @@ fn create_texture_path(info: &TextureCreateArgs) -> i32 {
         .perf_mut()
         .add_texture_pool_outcomes(pool_hits, pool_misses);
     let texture_id = TextureId::new_unique();
+    let share_request = crate::shared_texture::ShareRequest {
+        record_handle: obj.inner().record_handle(),
+        texture_id,
+        width,
+        height,
+        d3d_format: format,
+        pixel_format: fmt.metal_pixel_format(),
+        usage: usage_flags,
+    };
     // The open is the last step of the create that can fail: nothing below
     // refuses, so the storage the unix side files under the id always gets
-    // the texture whose destroy releases it.
-    if let Some(slot) = shared_slot {
-        let request = crate::shared_texture::ShareRequest {
-            record_handle: obj.inner().record_handle(),
-            texture_id,
-            width,
-            height,
-            d3d_format: format,
-            pixel_format: fmt.metal_pixel_format(),
-            usage: usage_flags,
-        };
-        if let Err(hr) = crate::shared_texture::open(&request, slot) {
-            null_out(texture);
-            return hr;
-        }
+    // the texture whose destroy releases it. An export cannot fail the create.
+    if let Some(slot) = shared_slot
+        && let Err(hr) = crate::shared_texture::open(&share_request, slot)
+    {
+        null_out(texture);
+        return hr;
     }
+    // A texture asked for shared is created shared only in a shape an open
+    // takes; any other shape is warned as created unshared, here, past the
+    // create's last refusal.
+    let export_slot = export_slot.filter(|_| shares_new_texture(entry_point, info));
+    let exported = export_slot.map(|_| crate::shared_texture::export(&share_request));
+    let shared = shared_slot.is_some() || exported.as_ref().is_some_and(|exported| exported.filed);
     let mut flags = TextureFlags::empty();
     flags.set(TextureFlags::AUTOGEN_MIPMAP, autogen_mipmap);
     flags.set(TextureFlags::OFFSCREEN_PLAIN, offscreen_plain);
-    flags.set(TextureFlags::SHARED, shared_slot.is_some());
+    flags.set(TextureFlags::SHARED, shared);
     // A render target the game created at the reported back-buffer size is its
     // main view and shares the back buffer's scale. A texture it uploads pixels
     // into never does: its staging layout is keyed to the reported size. A
     // shared texture never does either: its storage has the extent the other
-    // runtime created it at, so it stays at the identity scale whatever the
-    // back buffer's is.
-    let render_scale =
-        obj.inner()
-            .scale_for_created_target(width, height, usage_rt && shared_slot.is_none());
-    let tex = Direct3DTexture9::new(TextureCreateInfo {
+    // runtime created it at, or the one it opens it at, so it stays at the
+    // identity scale whatever the back buffer's is.
+    let render_scale = obj
+        .inner()
+        .scale_for_created_target(width, height, usage_rt && !shared);
+    let mut tex = Direct3DTexture9::new(TextureCreateInfo {
         texture_id,
         device_handle: obj.inner().device_handle,
         device_inner: obj.inner as u64,
@@ -7437,6 +7531,19 @@ fn create_texture_path(info: &TextureCreateArgs) -> i32 {
         mip_heights,
         mip_bytes_per_row,
     });
+    // The handle goes to the application only once the texture holds the
+    // resource it names, which lives until the texture's final release.
+    if let (Some(slot), Some(resource)) =
+        (export_slot, exported.and_then(|exported| exported.resource))
+    {
+        let handle = core::ptr::without_provenance_mut::<c_void>(
+            usize::try_from(resource.global_handle()).expect("a u32 fits usize"),
+        );
+        tex.keep_shared_resource(resource);
+        // SAFETY: an extended device's shared-resource contract: `slot` is the
+        // application's live `HANDLE` slot, written with no alignment assumed.
+        unsafe { OutPtr::write_opt(slot.as_ptr().cast::<*mut c_void>(), handle) };
+    }
 
     push_texture_warmups(obj.inner(), tex.inner());
     let tex_ptr = Box::into_raw(Box::new(tex));
@@ -7815,17 +7922,21 @@ extern "system" fn device_create_volume_texture(
         return D3DERR_INVALIDCALL;
     }
     // A plain device refuses a non-null pSharedHandle with E_NOTIMPL; an
-    // extended one reads it as a shared resource, which it does not create.
-    if let Err(hr) = shared_handle_gate(
+    // extended one creates this kind unshared for a slot holding null and
+    // refuses to open one for a slot holding a handle.
+    let handle_use = match shared_handle_gate(
         this,
         &mtld3d_core::extended::CreateKind::VolumeTexture,
         pool,
         shared_handle,
         "CreateVolumeTexture",
     ) {
-        null_out(texture);
-        return hr;
-    }
+        Ok(handle_use) => handle_use,
+        Err(hr) => {
+            null_out(texture);
+            return hr;
+        }
+    };
     let Some(pool) = create_pool(
         this,
         &mtld3d_core::extended::CreateKind::VolumeTexture,
@@ -7981,6 +8092,10 @@ extern "system" fn device_create_volume_texture(
     unsafe {
         crate::com_ref::com_register_child(tex_ptr.cast::<crate::texture::Direct3DTexture9>());
     };
+    handle_use.note_created(
+        &mtld3d_core::extended::CreateKind::VolumeTexture,
+        "CreateVolumeTexture",
+    );
     // SAFETY: vtable out-param; `texture` is *mut *mut c_void per the ABI.
     unsafe { OutPtr::write_opt(texture, tex_ptr.cast::<c_void>()) };
     D3D_OK
@@ -8003,17 +8118,21 @@ extern "system" fn device_create_cube_texture(
         return D3DERR_INVALIDCALL;
     }
     // A plain device refuses a non-null pSharedHandle with E_NOTIMPL; an
-    // extended one reads it as a shared resource, which it does not create.
-    if let Err(hr) = shared_handle_gate(
+    // extended one creates this kind unshared for a slot holding null and
+    // refuses to open one for a slot holding a handle.
+    let handle_use = match shared_handle_gate(
         this,
         &mtld3d_core::extended::CreateKind::CubeTexture,
         pool,
         shared_handle,
         "CreateCubeTexture",
     ) {
-        null_out(texture);
-        return hr;
-    }
+        Ok(handle_use) => handle_use,
+        Err(hr) => {
+            null_out(texture);
+            return hr;
+        }
+    };
     let Some(pool) = create_pool(
         this,
         &mtld3d_core::extended::CreateKind::CubeTexture,
@@ -8192,6 +8311,10 @@ extern "system" fn device_create_cube_texture(
     unsafe {
         crate::com_ref::com_register_child(tex_ptr.cast::<crate::texture::Direct3DTexture9>());
     };
+    handle_use.note_created(
+        &mtld3d_core::extended::CreateKind::CubeTexture,
+        "CreateCubeTexture",
+    );
     // SAFETY: vtable out-param; `texture` is *mut *mut c_void per the ABI.
     unsafe { OutPtr::write_opt(texture, tex_ptr.cast::<c_void>()) };
     D3D_OK
@@ -8213,17 +8336,21 @@ extern "system" fn device_create_vertex_buffer(
         return D3DERR_INVALIDCALL;
     }
     // A plain device refuses a non-null pSharedHandle with E_NOTIMPL; an
-    // extended one reads it as a shared resource, which it does not create.
-    if let Err(hr) = shared_handle_gate(
+    // extended one creates this kind unshared for a slot holding null and
+    // refuses to open one for a slot holding a handle.
+    let handle_use = match shared_handle_gate(
         this,
         &mtld3d_core::extended::CreateKind::VertexBuffer,
         pool,
         shared_handle,
         "CreateVertexBuffer",
     ) {
-        null_out(vb);
-        return hr;
-    }
+        Ok(handle_use) => handle_use,
+        Err(hr) => {
+            null_out(vb);
+            return hr;
+        }
+    };
     let Some(pool) = create_pool(
         this,
         &mtld3d_core::extended::CreateKind::VertexBuffer,
@@ -8282,6 +8409,10 @@ extern "system" fn device_create_vertex_buffer(
     let buffer_ptr = Box::into_raw(Box::new(buffer));
     // SAFETY: `buffer_ptr` is a freshly created, live vertex buffer at refcount 1.
     unsafe { crate::com_ref::com_register_child(buffer_ptr) };
+    handle_use.note_created(
+        &mtld3d_core::extended::CreateKind::VertexBuffer,
+        "CreateVertexBuffer",
+    );
     // SAFETY: vtable out-param; `vb` is *mut *mut c_void per IDirect3DDevice9 ABI.
     unsafe { OutPtr::write_opt(vb, buffer_ptr.cast::<c_void>()) };
     D3D_OK
@@ -8303,17 +8434,21 @@ extern "system" fn device_create_index_buffer(
         return D3DERR_INVALIDCALL;
     }
     // A plain device refuses a non-null pSharedHandle with E_NOTIMPL; an
-    // extended one reads it as a shared resource, which it does not create.
-    if let Err(hr) = shared_handle_gate(
+    // extended one creates this kind unshared for a slot holding null and
+    // refuses to open one for a slot holding a handle.
+    let handle_use = match shared_handle_gate(
         this,
         &mtld3d_core::extended::CreateKind::IndexBuffer,
         pool,
         shared_handle,
         "CreateIndexBuffer",
     ) {
-        null_out(ib);
-        return hr;
-    }
+        Ok(handle_use) => handle_use,
+        Err(hr) => {
+            null_out(ib);
+            return hr;
+        }
+    };
     let Some(pool) = create_pool(
         this,
         &mtld3d_core::extended::CreateKind::IndexBuffer,
@@ -8379,6 +8514,10 @@ extern "system" fn device_create_index_buffer(
     let buffer_ptr = Box::into_raw(Box::new(buffer));
     // SAFETY: `buffer_ptr` is a freshly created, live index buffer at refcount 1.
     unsafe { crate::com_ref::com_register_child(buffer_ptr) };
+    handle_use.note_created(
+        &mtld3d_core::extended::CreateKind::IndexBuffer,
+        "CreateIndexBuffer",
+    );
     // SAFETY: vtable out-param; `ib` is *mut *mut c_void per IDirect3DDevice9 ABI.
     unsafe { OutPtr::write_opt(ib, buffer_ptr.cast::<c_void>()) };
     D3D_OK
@@ -8675,17 +8814,21 @@ extern "system" fn device_create_render_target(
         return D3DERR_INVALIDCALL;
     }
     // A plain device refuses a non-null pSharedHandle with E_NOTIMPL; an
-    // extended one reads it as a shared resource, which it does not create.
-    if let Err(hr) = shared_handle_gate(
+    // extended one creates this kind unshared for a slot holding null and
+    // refuses to open one for a slot holding a handle.
+    let handle_use = match shared_handle_gate(
         this,
         &mtld3d_core::extended::CreateKind::RenderTarget,
         D3DPOOL_DEFAULT,
         shared_handle,
         "CreateRenderTarget",
     ) {
-        null_out(surface);
-        return hr;
-    }
+        Ok(handle_use) => handle_use,
+        Err(hr) => {
+            null_out(surface);
+            return hr;
+        }
+    };
     let multi_sample = match resolve_surface_multi_sample(
         multi_sample,
         multi_sample_quality,
@@ -8716,7 +8859,7 @@ extern "system" fn device_create_render_target(
         return D3DERR_INVALIDCALL;
     };
     if mtld3d_core::format::is_null_render_target(format) {
-        return create_null_render_target(
+        let hr = create_null_render_target(
             obj.inner_ptr(),
             &ColorTargetSpec {
                 width,
@@ -8728,6 +8871,13 @@ extern "system" fn device_create_render_target(
             lockable != 0,
             surface,
         );
+        if hr == D3D_OK {
+            handle_use.note_created(
+                &mtld3d_core::extended::CreateKind::RenderTarget,
+                "CreateRenderTarget",
+            );
+        }
+        return hr;
     }
     // A `Lockable == TRUE` render target keeps its standalone renderable colour
     // texture (so `GetContainer`/`GetDesc`/`StretchRect` are unchanged) but also
@@ -8782,6 +8932,10 @@ extern "system" fn device_create_render_target(
         // exclusive borrow to attach the staging is sound.
         unsafe { &mut *surf_ptr }.set_lockable_staging(staging);
     }
+    handle_use.note_created(
+        &mtld3d_core::extended::CreateKind::RenderTarget,
+        "CreateRenderTarget",
+    );
     // SAFETY: vtable out-param; `surface` is *mut *mut c_void per IDirect3DDevice9 ABI.
     unsafe { OutPtr::write_opt(surface, surf_ptr.cast::<c_void>()) };
     D3D_OK
@@ -8805,17 +8959,21 @@ extern "system" fn device_create_depth_stencil_surface(
         return D3DERR_INVALIDCALL;
     }
     // A plain device refuses a non-null pSharedHandle with E_NOTIMPL; an
-    // extended one reads it as a shared resource, which it does not create.
-    if let Err(hr) = shared_handle_gate(
+    // extended one creates this kind unshared for a slot holding null and
+    // refuses to open one for a slot holding a handle.
+    let handle_use = match shared_handle_gate(
         this,
         &mtld3d_core::extended::CreateKind::DepthStencil,
         D3DPOOL_DEFAULT,
         shared_handle,
         "CreateDepthStencilSurface",
     ) {
-        null_out(surface);
-        return hr;
-    }
+        Ok(handle_use) => handle_use,
+        Err(hr) => {
+            null_out(surface);
+            return hr;
+        }
+    };
     if !is_depth_stencil_format(format) {
         warn!(
             target: LOG_TARGET,
@@ -8904,6 +9062,10 @@ extern "system" fn device_create_depth_stencil_surface(
     // SAFETY: `surf_ptr` is a freshly created, live standalone depth-stencil
     // surface at refcount 1.
     unsafe { crate::com_ref::com_register_child(surf_ptr) };
+    handle_use.note_created(
+        &mtld3d_core::extended::CreateKind::DepthStencil,
+        "CreateDepthStencilSurface",
+    );
     // SAFETY: vtable out-param; `surface` is *mut *mut c_void per IDirect3DDevice9 ABI.
     unsafe { OutPtr::write_opt(surface, surf_ptr.cast::<c_void>()) };
     D3D_OK
@@ -11168,20 +11330,26 @@ extern "system" fn device_create_offscreen_plain_surface(
     let pool = mtld3d_core::pool::resolve(pool);
     // A plain device refuses a non-null pSharedHandle with E_NOTIMPL; an
     // extended one reads it as user memory for a system-memory surface and as
-    // a shared resource, which it does not create, in the default pool.
-    let user_memory = match shared_handle_gate(
+    // a shared texture to open or create in the default pool, which the
+    // texture create below handles with the same handle.
+    let handle_use = match shared_handle_gate(
         this,
         &mtld3d_core::extended::CreateKind::OffscreenPlain,
         pool,
         shared_handle,
         "CreateOffscreenPlainSurface",
     ) {
-        Ok(handle_use) => handle_use.user_memory(),
+        Ok(handle_use) => handle_use,
         Err(hr) => {
             null_out(surface);
             return hr;
         }
     };
+    let user_memory = handle_use.user_memory();
+    let shares = matches!(
+        handle_use,
+        SharedHandleUse::OpenTexture(_) | SharedHandleUse::ExportTexture(_)
+    );
     // SAFETY: vtable thunk; `this` is *mut Direct3DDevice9 per IDirect3DDevice9 ABI.
     let Some(obj) = (unsafe { InPtr::<Direct3DDevice9>::opt(this) }) else {
         null_out(surface);
@@ -11216,14 +11384,27 @@ extern "system" fn device_create_offscreen_plain_surface(
             format,
             pool: D3DPOOL_DEFAULT,
             texture: &raw mut tex_out,
-            shared_handle: core::ptr::null_mut(),
+            shared_handle: if shares {
+                shared_handle
+            } else {
+                core::ptr::null_mut()
+            },
             offscreen_plain: true,
         });
         if hr != D3D_OK || tex_out.is_null() {
+            // A refused open answers its own code; every other failure of the
+            // internal create is the plain surface's INVALIDCALL.
+            let opens = matches!(handle_use, SharedHandleUse::OpenTexture(_));
+            let hr = if opens && hr != D3D_OK {
+                hr
+            } else {
+                D3DERR_INVALIDCALL
+            };
             warn!(target: LOG_TARGET,
-                "reject CreateOffscreenPlainSurface({width}x{height}, format={format}, DEFAULT) → INVALIDCALL (internal texture create failed)");
+                "reject CreateOffscreenPlainSurface({width}x{height}, format={format}, DEFAULT) → \
+                 {hr:#010x} (internal texture create failed)");
             null_out(surface);
-            return D3DERR_INVALIDCALL;
+            return hr;
         }
         let tex_ptr = tex_out.cast::<crate::texture::Direct3DTexture9>();
         let surf = Direct3DSurface9::new_owned_texture_backed(device_inner, tex_ptr);

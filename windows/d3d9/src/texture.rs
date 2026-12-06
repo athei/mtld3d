@@ -499,6 +499,11 @@ pub struct TextureInner {
     /// another device and the final release, which parks the staging in the
     /// page-box pool. Empty for every texture nothing was read back into.
     queued_readbacks: Vec<LevelReadback>,
+    /// The D3DKMT resource whose global handle names this texture to the other runtimes.
+    ///
+    /// Set for a texture an extended device created shared, and destroyed
+    /// with the texture at its final release, which ends the handle.
+    shared_resource: Option<crate::platform::SharedResource>,
 }
 
 /// A read back queued into one subresource's staging.
@@ -4029,6 +4034,7 @@ fn build_texture_inner(info: TextureCreateInfo) -> *mut TextureInner {
         private_data: PrivateDataStore::default(),
         subresources: Vec::new(),
         queued_readbacks: Vec::new(),
+        shared_resource: None,
     });
     // Only a texture whose class can release its staging tracks what has been
     // written into it; every other one keeps an empty Vec.
@@ -4112,6 +4118,11 @@ impl Direct3DTexture9 {
     /// Address of the backing state, for telling textures apart without borrowing it.
     pub const fn inner_ptr(&self) -> *const TextureInner {
         self.inner
+    }
+
+    /// Keep `resource`, the shared resource that names this texture, until the final release.
+    pub fn keep_shared_resource(&mut self, resource: crate::platform::SharedResource) {
+        self.inner_mut().shared_resource = Some(resource);
     }
 
     /// Raw pointer to the per-resource `LockRect`/`GetDC` state its sub-surfaces share.

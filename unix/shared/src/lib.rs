@@ -44,11 +44,11 @@ pub use mtl_handle::MetalHandle;
 pub use params::{
     AttachMetalLayerParams, BlitTextureToBufferParams, BufferCreateDesc, CreateBackbufferParams,
     CreateColorTargetParams, CreateCommandQueueParams, CreateDepthTextureParams,
-    DestroyCommandQueueParams, DestroyResourcesBulkParams, DetachMetalLayerParams, ExtraColorDesc,
-    GetDeviceInfoParams, InitLoggerParams, LogLineKind, OpenLogParams, OpenSharedTextureParams,
-    PassDescriptor, PresentClientSurfaceParams, SHARED_TEXTURE_NAME_LEN, SetCursorOverlayParams,
-    SetPresentWaitPolicyParams, TextureCreateDesc, VertexAttrDesc, VertexBufferLayoutDesc,
-    WriteLogParams,
+    CreateSharedTextureParams, DestroyCommandQueueParams, DestroyResourcesBulkParams,
+    DetachMetalLayerParams, ExtraColorDesc, GetDeviceInfoParams, InitLoggerParams, LogLineKind,
+    OpenLogParams, OpenSharedTextureParams, PassDescriptor, PresentClientSurfaceParams,
+    SHARED_TEXTURE_NAME_LEN, SetCursorOverlayParams, SetPresentWaitPolicyParams, TextureCreateDesc,
+    VertexAttrDesc, VertexBufferLayoutDesc, WriteLogParams,
 };
 pub use record_handle::DeviceRecordHandle;
 
@@ -78,6 +78,7 @@ pub enum Thunks {
     CancelShaderProgram,
     PresentClientSurface,
     OpenSharedTexture,
+    CreateSharedTexture,
 }
 
 pub trait Thunk {

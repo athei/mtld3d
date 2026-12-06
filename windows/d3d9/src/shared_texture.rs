@@ -1,13 +1,17 @@
-//! Opening a texture the Direct3D 11 runtime of the same process shares, for `CreateTexture`.
+//! Opening and creating the textures an extended device shares with the other Direct3D runtimes.
 //!
-//! An extended device's default-pool `CreateTexture` reads a non-null
-//! `*pSharedHandle` as the handle of a shared texture to open
-//! (`mtld3d_core::shared_texture` has which creates qualify and the record a
-//! handle names). [`open`] runs the steps in order: the platform reads the
-//! record of the D3DKMT resource the handle names, the record is checked
-//! against the create, and the unix side opens the Metal storage the record
-//! names and files it under the texture's id, where the encoder adopts it when
-//! the texture's creation record arrives.
+//! An extended device's default-pool `CreateTexture` and
+//! `CreateOffscreenPlainSurface` read a non-null `*pSharedHandle` as the
+//! handle of a shared texture to open, and a null one as a request for a new
+//! shared texture (`mtld3d_core::shared_texture` has which shapes share and
+//! the record a handle names). [`open`] runs the steps of an open in order:
+//! the platform reads the record of the D3DKMT resource the handle names, the
+//! record is checked against the create, and the unix side opens the Metal
+//! storage the record names and files it under the texture's id, where the
+//! encoder adopts it when the texture's creation record arrives. [`export`]
+//! runs them the other way: the unix side creates the storage, publishes its
+//! port and files it, and the platform creates the D3DKMT resource whose
+//! record names the port, whose global handle the create hands back.
 //!
 //! Nothing orders the two runtimes' GPU work on the texture: each submits to
 //! its own Metal command queue, and Metal orders no work between two queues.
@@ -19,15 +23,19 @@
 use log::info;
 use mtld3d_core::{
     ids::TextureId,
-    shared_texture::{SharedTextureRecord, global_handle},
+    shared_texture::{SharedTextureRecord, export_record, global_handle},
 };
 use mtld3d_shared::{
-    OpenSharedTextureParams,
+    CreateSharedTextureParams, OpenSharedTextureParams, SHARED_TEXTURE_NAME_LEN,
     mtl::{PixelFormat, TextureUsage},
     record_handle::DeviceRecordHandle,
 };
 
-use crate::{D3DERR_INVALIDCALL, LOG_TARGET, platform, unix_call::unix_call};
+use crate::{
+    D3DERR_INVALIDCALL, LOG_TARGET,
+    platform::{self, SharedResource},
+    unix_call::unix_call,
+};
 
 /// The texture a `CreateTexture` that opens a shared one describes, and the device it is made on.
 pub struct ShareRequest {
@@ -134,4 +142,80 @@ pub fn open(request: &ShareRequest, slot: usize) -> Result<(), i32> {
         record.mip_levels()
     );
     Ok(())
+}
+
+/// What a create that asked for a new shared texture made.
+pub struct Exported {
+    /// Whether the unix side filed shared storage under the texture's id, which the texture adopts.
+    pub filed: bool,
+    /// The resource whose global handle names the texture, `None` when none was created.
+    pub resource: Option<SharedResource>,
+}
+
+/// Create the shared texture `request` describes, and the resource whose handle names it.
+///
+/// The create goes on whatever this returns, as D3D9 has the texture in
+/// either case: storage the unix side filed is the texture's, shared or not,
+/// and a texture without a resource is one no other runtime opens. Each
+/// failure is logged once per kind.
+pub fn export(request: &ShareRequest) -> Exported {
+    let (width, height) = (request.width, request.height);
+    let mut params = CreateSharedTextureParams {
+        record_handle: request.record_handle,
+        tex_id: request.texture_id.raw(),
+        width,
+        height,
+        pixel_format: request.pixel_format,
+        pad0: 0,
+        name: [0; SHARED_TEXTURE_NAME_LEN],
+        pad1: [0; 2],
+    };
+    let status = unix_call(&mut params);
+    if status != 0 {
+        mtld3d_shared::log_once_warn!(
+            target: LOG_TARGET,
+            "CreateTexture({width}x{height}) with a null shared handle: its Metal storage was not \
+             created shared (status {status:#x}; mtld3d::unix says why); the texture is created \
+             unshared and the handle stays null"
+        );
+        return Exported {
+            filed: false,
+            resource: None,
+        };
+    }
+    let Some(record) = export_record(&params.name, width, height, request.d3d_format) else {
+        mtld3d_shared::log_once_warn!(
+            target: LOG_TARGET,
+            "CreateTexture({width}x{height}) with a null shared handle: format {} has no record \
+             of a shared texture; the handle stays null",
+            request.d3d_format
+        );
+        return Exported {
+            filed: true,
+            resource: None,
+        };
+    };
+    let resource = platform::create_shared_resource(&record)
+        .inspect_err(|error| {
+            mtld3d_shared::log_once_warn!(
+                target: LOG_TARGET,
+                "CreateTexture({width}x{height}) with a null shared handle: {error}; the texture \
+                 is no other runtime's to open and the handle stays null"
+            );
+        })
+        .ok();
+    if let Some(resource) = &resource {
+        info!(
+            target: LOG_TARGET,
+            "CreateTexture: created texture {:#x} ({width}x{height}, format {}) shared as handle \
+             {:#x}",
+            request.texture_id.raw(),
+            request.d3d_format,
+            resource.global_handle()
+        );
+    }
+    Exported {
+        filed: true,
+        resource,
+    }
 }

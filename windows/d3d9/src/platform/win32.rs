@@ -62,6 +62,9 @@ mod wine_path;
 /// Whether this build's process can run out of address space: a 32-bit one can.
 pub const ADDRESS_SPACE_WALKS: bool = cfg!(target_pointer_width = "32");
 
+/// Whether a texture can be created shared: Wine's D3DKMT names it to the other runtimes.
+pub const CREATES_SHARED_RESOURCES: bool = true;
+
 const DLL_PROCESS_ATTACH: u32 = 1;
 const DLL_PROCESS_DETACH: u32 = 0;
 /// The reason a thread's exit gives a TLS callback.
@@ -137,7 +140,7 @@ pub use fullscreen::{
 pub use log_sink::{
     acquire as acquire_logger, caller_holds_loader_lock, release as release_logger,
 };
-pub use shared_resource::shared_resource_runtime_data;
+pub use shared_resource::{SharedResource, create_shared_resource, shared_resource_runtime_data};
 pub use surface_dc::{SurfaceDc, create_surface_dc, destroy_surface_dc};
 pub use window::{ask_missed_resize, client_size};
 pub use wine_path::unix_path;

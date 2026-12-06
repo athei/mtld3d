@@ -18,6 +18,17 @@ pub const D3D11_RESOURCE_DIMENSION_TEXTURE2D: u32 = 3;
 /// `D3D11_RESOURCE_MISC_SHARED_NTHANDLE`, has neither.
 pub const D3DKMT_GLOBAL_HANDLE_MASK: u32 = 0xc000_0000;
 
+/// `D3DKMT_CREATEALLOCATIONFLAGS.CreateResource`: the call creates a resource for its allocations.
+pub const D3DKMT_CREATEALLOCATION_CREATE_RESOURCE: u32 = 1 << 0;
+/// `D3DKMT_CREATEALLOCATIONFLAGS.CreateShared`: the resource gets a global handle.
+pub const D3DKMT_CREATEALLOCATION_CREATE_SHARED: u32 = 1 << 1;
+/// `D3DKMT_CREATEALLOCATIONFLAGS.ExistingSysMem`: the allocation is over memory the caller owns.
+pub const D3DKMT_CREATEALLOCATION_EXISTING_SYS_MEM: u32 = 1 << 5;
+/// `D3DKMT_CREATEALLOCATIONFLAGS.StandardAllocation`: the call carries a standard allocation.
+pub const D3DKMT_CREATEALLOCATION_STANDARD_ALLOCATION: u32 = 1 << 16;
+/// `D3DKMT_STANDARDALLOCATIONTYPE_EXISTINGHEAP`.
+pub const D3DKMT_STANDARDALLOCATIONTYPE_EXISTINGHEAP: u32 = 1;
+
 /// `D3D_DRIVER_TYPE_HARDWARE`, the driver type `D3D11CreateDevice` takes for a hardware adapter.
 pub const D3D_DRIVER_TYPE_HARDWARE: u32 = 1;
 /// `D3D11_SDK_VERSION`, the version `D3D11CreateDevice` is called with.
@@ -34,6 +45,8 @@ pub const D3D11_RESOURCE_MISC_SHARED: u32 = 0x2;
 pub const D3D11_QUERY_EVENT: u32 = 0;
 /// `DXGI_FORMAT_B8G8R8A8_UNORM`.
 pub const DXGI_FORMAT_B8G8R8A8_UNORM: u32 = 87;
+/// `DXGI_FORMAT_B8G8R8X8_UNORM`.
+pub const DXGI_FORMAT_B8G8R8X8_UNORM: u32 = 88;
 
 /// `IID_IDXGIResource`: `{035F3AB4-482E-4E50-B41F-8A7F8BD8960B}`.
 pub const IID_IDXGIRESOURCE: Guid = Guid {

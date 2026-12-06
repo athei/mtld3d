@@ -69,6 +69,16 @@ const _: () = {
     assert!(core::mem::offset_of!(OpenSharedTextureParams, pad0) == 36);
     assert!(core::mem::offset_of!(OpenSharedTextureParams, name) == 40);
     assert!(core::mem::offset_of!(OpenSharedTextureParams, pad1) == 94);
+    assert!(core::mem::align_of::<CreateSharedTextureParams>() == 8);
+    assert!(core::mem::size_of::<CreateSharedTextureParams>() == 88);
+    assert!(core::mem::offset_of!(CreateSharedTextureParams, record_handle) == 0);
+    assert!(core::mem::offset_of!(CreateSharedTextureParams, tex_id) == 8);
+    assert!(core::mem::offset_of!(CreateSharedTextureParams, width) == 16);
+    assert!(core::mem::offset_of!(CreateSharedTextureParams, height) == 20);
+    assert!(core::mem::offset_of!(CreateSharedTextureParams, pixel_format) == 24);
+    assert!(core::mem::offset_of!(CreateSharedTextureParams, pad0) == 28);
+    assert!(core::mem::offset_of!(CreateSharedTextureParams, name) == 32);
+    assert!(core::mem::offset_of!(CreateSharedTextureParams, pad1) == 86);
     assert!(core::mem::size_of::<CreateBackbufferParams>() == 64);
     assert!(core::mem::size_of::<DestroyCommandQueueParams>() == 40);
     assert!(core::mem::size_of::<SetCursorOverlayParams>() == 56);
@@ -794,6 +804,36 @@ pub struct OpenSharedTextureParams {
 
 impl Thunk for OpenSharedTextureParams {
     const CODE: u32 = Thunks::OpenSharedTexture as u32;
+}
+
+/// Create the Metal storage of a texture the D3D9 device shares, and name it.
+///
+/// The unix side creates a shared `Private` 2D texture of one level on the
+/// device's `MTLDevice`, publishes the Mach port that names its storage
+/// through the process's broker, and files the texture in the device record's
+/// shared-texture table under `tex_id`, where the encoder adopts it as it does
+/// an opened one. `name` comes back as the broker-form name of the port, the
+/// name a shared texture's record carries. The thunk returns
+/// `STATUS_SUCCESS` once the table holds the storage and `name` is written,
+/// and `STATUS_UNSUCCESSFUL`, with the reason logged, when either is not.
+#[repr(C, align(8))]
+pub struct CreateSharedTextureParams {
+    /// The device whose queue's `MTLDevice` creates the storage and whose record files it.
+    pub record_handle: DeviceRecordHandle, // in
+    /// The texture's `TextureId`, the key of its entry in the table.
+    pub tex_id: u64, // in
+    pub width: u32,  // in
+    pub height: u32, // in
+    /// The format of the storage.
+    pub pixel_format: PixelFormat, // in
+    pub pad0: u32,
+    /// The NUL-terminated broker-form name of the storage's port.
+    pub name: [u8; SHARED_TEXTURE_NAME_LEN], // out
+    pub pad1: [u8; 2],
+}
+
+impl Thunk for CreateSharedTextureParams {
+    const CODE: u32 = Thunks::CreateSharedTexture as u32;
 }
 
 /// One native texture creation description.

@@ -107,31 +107,75 @@ fn buffers_outside_the_default_pool_take_no_user_memory() {
     }
 }
 
+/// Every kind of resource, the 2D texture with each kind of `Levels` argument.
+const ALL_KINDS: [CreateKind; 10] = [
+    CreateKind::Texture { levels: 0 },
+    CreateKind::Texture { levels: 1 },
+    CreateKind::Texture { levels: 4 },
+    CreateKind::CubeTexture,
+    CreateKind::VolumeTexture,
+    CreateKind::VertexBuffer,
+    CreateKind::IndexBuffer,
+    CreateKind::RenderTarget,
+    CreateKind::DepthStencil,
+    CreateKind::OffscreenPlain,
+];
+
+/// The kinds no runtime of the process shares.
+const UNSHARED_KINDS: [CreateKind; 6] = [
+    CreateKind::CubeTexture,
+    CreateKind::VolumeTexture,
+    CreateKind::VertexBuffer,
+    CreateKind::IndexBuffer,
+    CreateKind::RenderTarget,
+    CreateKind::DepthStencil,
+];
+
 #[test]
-fn a_shared_default_pool_resource_is_a_texture_or_not_available() {
-    for levels in [0, 1, 4] {
+fn every_kind_of_default_pool_resource_reads_its_shared_handle_slot() {
+    for kind in &ALL_KINDS {
         assert_eq!(
-            shared_handle_verdict(&CreateKind::Texture { levels }, D3DPOOL_DEFAULT, true, true),
-            SharedHandleVerdict::Shared
-        );
-    }
-    for kind in [
-        CreateKind::CubeTexture,
-        CreateKind::VolumeTexture,
-        CreateKind::VertexBuffer,
-        CreateKind::IndexBuffer,
-        CreateKind::RenderTarget,
-        CreateKind::DepthStencil,
-        CreateKind::OffscreenPlain,
-    ] {
-        let verdict = shared_handle_verdict(&kind, D3DPOOL_DEFAULT, true, true);
-        assert_eq!(
-            refusal(&verdict),
-            &SharedRefusal::SharedResource,
+            shared_handle_verdict(kind, D3DPOOL_DEFAULT, true, true),
+            SharedHandleVerdict::Shared,
             "{kind:?}"
         );
-        assert_eq!(refusal(&verdict).hresult(), D3DERR_NOTAVAILABLE);
-        assert_ne!(refusal(&verdict).reason(), "");
+    }
+}
+
+#[test]
+fn a_texture_or_plain_surface_exports_on_a_null_slot_and_opens_a_handle() {
+    for kind in [
+        CreateKind::Texture { levels: 0 },
+        CreateKind::Texture { levels: 1 },
+        CreateKind::OffscreenPlain,
+    ] {
+        assert_eq!(
+            default_pool_share(&kind, 0),
+            DefaultPoolShare::Export,
+            "{kind:?}"
+        );
+        assert_eq!(
+            default_pool_share(&kind, 0x4000_0042),
+            DefaultPoolShare::Open,
+            "{kind:?}"
+        );
+    }
+}
+
+#[test]
+fn every_other_kind_creates_unshared_on_a_null_slot_and_refuses_an_open() {
+    for kind in &UNSHARED_KINDS {
+        assert_eq!(
+            default_pool_share(kind, 0),
+            DefaultPoolShare::Unshared,
+            "{kind:?}"
+        );
+        let DefaultPoolShare::Refuse(refusal) = default_pool_share(kind, 0x4000_0042) else {
+            panic!("{kind:?}: an open is refused");
+        };
+        assert_eq!(refusal, SharedRefusal::SharedResource, "{kind:?}");
+        assert_eq!(refusal.hresult(), D3DERR_NOTAVAILABLE);
+        assert_ne!(refusal.reason(), "");
     }
 }
 
