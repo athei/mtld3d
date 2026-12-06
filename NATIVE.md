@@ -344,7 +344,8 @@ above say. The rest:
 | --- | --- | --- |
 | Display modes | `GetAdapterModeCount`, `EnumAdapterModes` and `GetAdapterDisplayMode` report the main display's modes from CoreGraphics, in pixels, at 32 bits per pixel | `D3D_OK` |
 | `GetDC` | Refused, logged once | `D3DERR_INVALIDCALL` |
-| Shared textures | An extended device's `CreateTexture` in `D3DPOOL_DEFAULT` with a non-null `pSharedHandle` creates no texture: once its arguments pass the checks of a create without a handle, it is refused, logged once, except as the next row says | `D3DERR_NOTAVAILABLE` |
+| Shared resources, slot holding null | An extended device's create in `D3DPOOL_DEFAULT` whose `*pSharedHandle` holds null, once its arguments pass the checks of a create without a handle, creates the resource unshared and leaves the slot null, logged once | `D3D_OK` |
+| Shared resources, slot holding a handle | An extended device's create in `D3DPOOL_DEFAULT` whose `*pSharedHandle` holds a handle opens nothing, logged once: a `CreateTexture` or `CreateOffscreenPlainSurface` once its arguments pass the checks of a create without a handle, except as the next row says, and any other create at once | `D3DERR_NOTAVAILABLE` |
 | Shared textures, the exception | That create of one level of `D3DFMT_A8R8G8B8` or `D3DFMT_X8R8G8B8` with usage 0 or `D3DUSAGE_RENDERTARGET`, where `*pSharedHandle` holds a non-null value that is wider than 32 bits or has bits 30 and 31 clear, logged once | `D3DERR_INVALIDCALL` |
 | Shown cursor | From the first `ShowCursor(TRUE)` after `SetCursorProperties` on, the cursor is an `NSCursor`, shown while the pointer is over the device's view and the view's window is the key window; elsewhere the host's cursor shows | `D3D_OK` from `SetCursorProperties` |
 | Hidden cursor | After that first show, `ShowCursor(FALSE)` shows a blank `NSCursor` over the view | the previous visibility, as on Windows |
