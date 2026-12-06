@@ -154,6 +154,13 @@ machine's arch: `mtld3d-core`'s tests and the unix workspace) and
 `clippy-native-d3d`, and the doc legs `doc-windows`, `doc-unix` and
 `doc-native-d3d`.
 
+The unit tests run under nextest, each test in a process of its own and
+several at once. `unix/.config/nextest.toml` runs the shared-texture tests
+(`metal::shared_texture`) one at a time: on the paravirtual Metal device of
+the hosted runners, a texture opened over a shared texture's Mach port can
+come back over other, zeroed storage while another process opens and
+releases shared textures.
+
 `make test` runs the end-to-end suite four times: once against the native
 build, without Wine (`test-e2e-native-d3d`, below), and three times under
 `WINE_SDK`. `test-e2e-i686`

@@ -1,0 +1,13 @@
+# The shared-texture tests run one at a time. On the paravirtual Metal device
+# of the hosted macOS runners, a texture opened over a shared texture's Mach
+# port can come back over other, zeroed storage while another process opens
+# and releases shared textures, and nextest runs every test in a process of
+# its own, several at once. The texture the creator holds keeps the creator's
+# writes; only the open misses them. An Apple GPU opens the same storage under
+# the same load.
+[test-groups]
+shared-texture = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = 'package(mtld3d-unix) & test(/^metal::shared_texture::/)'
+test-group = 'shared-texture'
