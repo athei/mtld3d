@@ -161,6 +161,32 @@ fn the_csgo_profile_resolves_to_the_options_it_names() {
 }
 
 #[test]
+fn the_left4dead_profile_resolves_from_its_app_id_to_the_options_it_names() {
+    for exe in ["left4dead.exe", "LEFT4DEAD.EXE"] {
+        let id = AppIdentity::new(exe.to_owned(), None, Some("500"));
+        let profile = lookup(&id).expect("the left4dead profile matches");
+        assert_eq!(profile.name(), "left4dead", "{exe}");
+        // A typo in the settings string would keep Apple's vendor id, which
+        // draws the helicopter's beam black, or free the buffer copies the
+        // game writes after `Unlock`, which draws static props black.
+        let cfg = parse(Some(profile), "", None);
+        assert_eq!(cfg.adapter_spoof, AdapterSpoof::Amd, "{exe}");
+        assert!(cfg.buffer_draw_time_upload, "{exe}");
+    }
+}
+
+#[test]
+fn the_left4dead_profile_needs_its_app_id_and_its_executable() {
+    for app in [None, Some(""), Some("0"), Some("550"), Some("abc")] {
+        let id = AppIdentity::new("left4dead.exe".to_owned(), None, app);
+        assert!(lookup(&id).is_none(), "{app:?}");
+    }
+    // Another executable started under the game's id keeps the stock identity.
+    let steam = AppIdentity::new("steam.exe".to_owned(), None, Some("500"));
+    assert!(lookup(&steam).is_none());
+}
+
+#[test]
 fn a_version_pinned_profile_ignores_the_steam_app_id() {
     for app in [None, Some("4465480"), Some("730"), Some("12210")] {
         let id = AppIdentity::new("GTAIV.exe".to_owned(), Some(&blob(&GTA_IV)), app);

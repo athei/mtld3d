@@ -141,6 +141,30 @@ static PROFILES: &[AppProfile] = &[
         steam_apps: &[],
         settings: "buffer.ignoreLockBounds=true",
     },
+    // Left 4 Dead.
+    //
+    // It writes static vertex data through the pointer a `Lock` of a static
+    // write-only buffer returned after it has called `Unlock`. The layer
+    // frees that buffer's CPU copy at `Unlock`, so the late writes never
+    // reach the GPU, and static props draw black wherever the flashlight
+    // does not light them. `buffer.drawTimeUpload` keeps the copy and
+    // uploads it at the draw, so the late writes reach the GPU too.
+    //
+    // With Apple's vendor id the helicopter's spotlight beam draws as an
+    // opaque black cone; with AMD's it draws as a translucent beam, so the
+    // game takes another rendering path for an adapter it does not know.
+    //
+    // `left4dead.exe` carries no version resource, so the entry is pinned on
+    // the Steam app id.
+    AppProfile {
+        name: "left4dead",
+        exes: &["left4dead.exe"],
+        company: None,
+        product: None,
+        original_filename: None,
+        steam_apps: &[500],
+        settings: "adapter.spoof=amd;buffer.drawTimeUpload=true",
+    },
     // The Elder Scrolls IV: Oblivion.
     //
     // Its renderer takes its shader level from the prefix of the adapter's
