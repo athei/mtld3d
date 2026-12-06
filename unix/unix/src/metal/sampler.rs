@@ -28,9 +28,9 @@ pub fn create_sampler_state(
     params: &SamplerDescription,
 ) -> Option<MetalHandle<MTLSamplerStateKind>> {
     // A device without border-colour support (the paravirtualized CI
-    // device) aborts sampler creation on one. Fall back to clamp-to-edge
-    // there — the PE side stops advertising border addressing on such a
-    // device, so only a title that ignores the cap sees the substitution.
+    // device, whose validation layer rejects one) clamps to edge instead.
+    // The PE side stops advertising border addressing on such a device, so
+    // only a title that ignores the cap sees the substitution.
     let border_ok = supports_sampler_border(device);
     let uses_border = matches!(params.address_u, AddressMode::ClampToBorderColor)
         || matches!(params.address_v, AddressMode::ClampToBorderColor)
@@ -40,8 +40,7 @@ pub fn create_sampler_state(
     // content actually samples, and only diverges beyond it — so the D3D9 cap
     // stays advertised everywhere and no title has to check it. The
     // substitution happens before the descriptor is built rather than after a
-    // rejected creation, because a creation the device refuses is API misuse
-    // the validation layer logs whether or not a retry then succeeds.
+    // rejected creation, because the validation layer rejects the descriptor.
     let mirror_clamp_ok = supports_sampler_mirror_clamp(device);
     let address = |wire: AddressMode| {
         if !border_ok && matches!(wire, AddressMode::ClampToBorderColor) {

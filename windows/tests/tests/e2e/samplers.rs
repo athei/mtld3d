@@ -88,9 +88,8 @@ fn fetch4_gathers_and_restores_latched_sampler_state() {
         assert_eq!(h.set_sampler_state(0, D3DSAMP_MIPMAPLODBIAS, value), 0);
         assert_eq!(h.sampler_state(0, D3DSAMP_MIPMAPLODBIAS), value);
     };
-    // Paravirtual Metal omits luminance G/B replication. Ordinary controls
-    // check stored red and alpha; gather assertions still check every lane.
-    assert_eq!(sample() & 0xffff_0000, 0xff10_0000);
+    // An ordinary sample replicates the luminance across RGB.
+    assert_eq!(sample(), 0xff10_1010);
     set_bias(FETCH4_ENABLE);
     assert_eq!(sample(), 0x1020_3040, "fixed-function gather ordering");
     let shader = h.create_pixel_shader(&PS_SAMPLE_TEXTURE);
@@ -101,14 +100,10 @@ fn fetch4_gathers_and_restores_latched_sampler_state() {
     for kind in [D3DSBT_ALL, D3DSBT_PIXELSTATE, D3DSBT_VERTEXSTATE] {
         let block = h.create_state_block(kind);
         set_bias(FETCH4_DISABLE);
-        assert_eq!(sample() & 0xffff_0000, 0xff10_0000);
+        assert_eq!(sample(), 0xff10_1010);
         assert_eq!(block.apply(), 0);
         if kind == D3DSBT_VERTEXSTATE {
-            assert_eq!(
-                sample() & 0xffff_0000,
-                0xff10_0000,
-                "stateblock type {kind}"
-            );
+            assert_eq!(sample(), 0xff10_1010, "stateblock type {kind}");
         } else {
             assert_eq!(sample(), 0x1020_3040, "stateblock type {kind}");
         }
@@ -196,8 +191,8 @@ fn fetch4_recorded_numeric_bias_leaves_the_latch_out_across_capture() {
     assert_eq!(recorded.apply(), 0);
     assert_eq!(h.sampler_state(0, D3DSAMP_MIPMAPLODBIAS), bias);
     assert_eq!(
-        sample() & 0xffff_0000,
-        0xff10_0000,
+        sample(),
+        0xff10_1010,
         "Apply of the numeric bias leaves the cleared latch alone"
     );
 }
@@ -229,11 +224,9 @@ fn fetch4_ignores_single_slice_volume_textures() {
             h.render_once(BLACK, |d| {
                 assert_eq!(d.draw_primitive_up(D3DPT_TRIANGLELIST, 2, &quad), 0);
             });
-            // Ignore unrelated luminance G/B view swizzles. An erroneous
-            // gather changes red and alpha too: 0x10203040 masks to 0x10200000.
             assert_eq!(
-                h.read_pixel(160, 120) & 0xffff_0000,
-                0xff10_0000,
+                h.read_pixel(160, 120),
+                0xff10_1010,
                 "volume sampling: programmable={programmable}, command={command:#x}"
             );
         }
@@ -935,12 +928,6 @@ fn srgbtexture_decodes_on_sample() {
 #[test]
 fn srgbtexture_x8_twin_keeps_alpha_swizzle() {
     let h = Harness::new();
-    if h.device_is_paravirtual() {
-        // The paravirtual device samples a swizzle view through the base
-        // texture's lanes, so the lane this format fills by swizzle reads the
-        // stored byte there.
-        return;
-    }
     let tex = h.create_texture(1, 1, 1, 0, D3DFMT_X8R8G8B8, 0);
     tex.lock_rect(0, 0).write_u32(&[0x00BB_BBBB]);
     let quad = uv_quad(1.0);
@@ -1220,16 +1207,13 @@ fn max_anisotropy_needs_an_anisotropic_filter() {
         h.read_pixel(WIDTH / 2, MIP_TEX_DIM / 2)
     };
 
-    // The control first: a GPU that ignores the sampler's anisotropy (the
-    // paravirtual device may) reads the isotropic level either way, and cannot
-    // tell the two cases apart.
-    if draw(D3DTEXF_ANISOTROPIC, D3DTEXF_LINEAR) == MIP_TINTS[3] {
-        eprintln!(
-            "max_anisotropy_needs_an_anisotropic_filter: the GPU samples an ANISOTROPIC min \
-             filter at the isotropic level, so anisotropy is not observable here; skipped"
-        );
-        return;
-    }
+    // The control first: an ANISOTROPIC min filter reads finer than the
+    // isotropic level, so anisotropy is observable on this GPU.
+    assert_ne!(
+        draw(D3DTEXF_ANISOTROPIC, D3DTEXF_LINEAR),
+        MIP_TINTS[3],
+        "an ANISOTROPIC min filter with MAXANISOTROPY 16 samples finer than level 3"
+    );
     assert_eq!(
         draw(D3DTEXF_LINEAR, D3DTEXF_LINEAR),
         MIP_TINTS[3],

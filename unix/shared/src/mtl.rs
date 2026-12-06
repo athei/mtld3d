@@ -780,8 +780,8 @@ bitflags! {
     /// One flags word carries every per-device yes/no the PE side needs for
     /// caps advertisement, so a single `GetDeviceInfo` call (cached process-
     /// wide on the PE side) serves all consumers. New device-dependent caps
-    /// bits belong here, not in new thunks or new param fields. Bit 2 is
-    /// unassigned.
+    /// bits belong here, not in new thunks or new param fields. Bits 2 and 6
+    /// are unassigned.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
     pub struct DeviceCapsFlags: u32 {
         /// Border-colour samplers are creatable (Mac2 family, not paravirtual).
@@ -800,17 +800,6 @@ bitflags! {
         const SAMPLE_COUNT_4 = 1 << 4;
         /// `supportsTextureSampleCount:8` answered yes.
         const SAMPLE_COUNT_8 = 1 << 5;
-        /// A copy out of a resolve target must wait for the resolving command buffer to complete.
-        ///
-        /// Metal orders one queue's command buffers, so a copy that follows
-        /// a multisample resolve reads the resolved content. The
-        /// paravirtualized device a CI runner exposes does not honour that
-        /// across a command-buffer boundary: the copy can read what the
-        /// target held before the resolve. Metal has no query for it, so
-        /// the unix side answers from the device's name, and the encoder
-        /// waits for the last submitted command buffer before it copies
-        /// out of a resolve target when this is set.
-        const RESOLVE_NEEDS_RETIRE = 1 << 6;
         /// The device takes a visibility query offset up to 256 KB.
         ///
         /// Apple's Metal feature set tables give that maximum for the Apple7

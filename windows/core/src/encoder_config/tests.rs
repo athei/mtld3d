@@ -56,7 +56,7 @@ fn resolved_configuration_preserves_nondefaults() {
 fn gpu_caps_preserve_native_overrides() {
     let value = GpuCaps {
         min_linear_texture_align: 256,
-        device_caps: DeviceCapsFlags::RESOLVE_NEEDS_RETIRE,
+        device_caps: DeviceCapsFlags::VISIBILITY_OFFSET_256K,
     };
     let decoded = round_trip(&value);
     assert_eq!(

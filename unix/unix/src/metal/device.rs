@@ -82,10 +82,6 @@ pub fn default_device_info() -> Option<(String, u64, DeviceCapsFlags)> {
         device.supportsTextureSampleCount(8),
     );
     caps.set(
-        DeviceCapsFlags::RESOLVE_NEEDS_RETIRE,
-        resolve_needs_retire(&device),
-    );
-    caps.set(
         DeviceCapsFlags::VISIBILITY_OFFSET_256K,
         device.supportsFamily(MTLGPUFamily::Apple7),
     );
@@ -94,29 +90,36 @@ pub fn default_device_info() -> Option<(String, u64, DeviceCapsFlags)> {
 
 /// True when the device can create border-colour samplers.
 ///
-/// On paper a Mac2-family feature, but the paravirtualized device on CI
-/// runners claims Mac2 and still aborts sampler creation on a border
-/// colour, so the device is checked for that as well.
+/// On paper a Mac2-family feature. The paravirtualized device claims Mac2
+/// and creates and samples a border-colour sampler correctly, but Metal's API
+/// validation layer, which the e2e and conformance legs run under, rejects
+/// the descriptor on it (`MTLSamplerBorderColor... is not supported on this
+/// device`) and aborts the process or fails the leg. So the device is checked
+/// for that as well; the `Paravirtual: sampler address modes` rows of
+/// `.github/workflows/probe-metal.yml` measure both halves.
 pub fn supports_sampler_border(device: &ProtocolObject<dyn MTLDevice>) -> bool {
     device.supportsFamily(MTLGPUFamily::Mac2) && !is_paravirtual(device)
 }
 
-/// True when the device implements the `MirrorClampToEdge` address mode.
+/// True when the device takes the `MirrorClampToEdge` address mode.
 ///
 /// Every GPU family macOS runs on implements it and Metal offers no query for
-/// it, so the paravirtualized device is the whole predicate: it rejects the
-/// descriptor with `MTLSamplerAddressModeMirrorClampToEdge is not supported on
-/// this device`. The sampler path substitutes `MirrorRepeat` when this is
-/// false, up front, because the rejected creation is API misuse the validation
-/// layer logs whether or not a retry succeeds.
+/// it. The paravirtualized device implements it too, but Metal's API
+/// validation layer, which the e2e and conformance legs run under, rejects
+/// the descriptor on it (`MTLSamplerAddressModeMirrorClampToEdge is not
+/// supported on this device`), so that device's name is the whole predicate;
+/// the `Paravirtual: sampler address modes` rows of
+/// `.github/workflows/probe-metal.yml` measure both halves. The sampler path
+/// substitutes `MirrorRepeat` when this is false, up front, because the
+/// validation layer rejects the descriptor.
 pub fn supports_sampler_mirror_clamp(device: &ProtocolObject<dyn MTLDevice>) -> bool {
     !is_paravirtual(device)
 }
 
 /// True when the Metal device is the paravirtualized one a CI runner exposes.
 ///
-/// It claims the Mac2 family while implementing less than it, so a feature it
-/// is known to reject is gated on its name instead.
+/// It claims the Mac2 family while its validation layer refuses some of it,
+/// so a feature the layer rejects there is gated on its name instead.
 fn is_paravirtual(device: &ProtocolObject<dyn MTLDevice>) -> bool {
     is_paravirtual_name(&device.name().to_string())
 }
@@ -124,33 +127,6 @@ fn is_paravirtual(device: &ProtocolObject<dyn MTLDevice>) -> bool {
 /// True when a Metal device name is the paravirtualized device's.
 fn is_paravirtual_name(name: &str) -> bool {
     name.contains("Paravirtual")
-}
-
-/// True when a copy out of a resolve target has to wait for the resolve's command buffer.
-///
-/// Every real GPU orders the command buffers of one queue, so a copy in a
-/// later command buffer reads the resolved content. The paravirtualized
-/// device can hand that copy the content the target held before the
-/// resolve, so the encoder waits for the resolving command buffer to
-/// complete first on it. Metal offers no query for the fault, so the
-/// device's name is the whole predicate.
-fn resolve_needs_retire(device: &ProtocolObject<dyn MTLDevice>) -> bool {
-    is_paravirtual(device)
-}
-
-/// True when a refused texture or view create on the device is worth asking for again.
-///
-/// Every real GPU refuses a valid descriptor only when it is out of memory,
-/// and asking again at once gets the same answer. The paravirtualized device
-/// refuses one now and then while several threads create and release
-/// textures, with its kernel logging the new object's id as one that already
-/// exists; requests on other threads succeed within the same second, so the
-/// refusal is not a lasting state of the device. Metal offers no query for
-/// the fault, so the device's name is the whole predicate. A device of that
-/// name that never shows the fault gains only the retry's bounded wait on a
-/// create it refuses.
-pub fn refuses_creates_transiently(device: &ProtocolObject<dyn MTLDevice>) -> bool {
-    is_paravirtual(device)
 }
 
 /// True when the device belongs to Metal's Apple GPU family.

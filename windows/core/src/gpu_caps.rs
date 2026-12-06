@@ -18,8 +18,8 @@ pub struct GpuCaps {
     pub min_linear_texture_align: u32,
     /// The device's boolean answers from the `GetDeviceInfo` thunk.
     ///
-    /// The encoder consults one of them, `RESOLVE_NEEDS_RETIRE`, through
-    /// [`Self::resolve_needs_retire`]; the caps advertisement reads the
+    /// The encoder consults one of them, `VISIBILITY_OFFSET_256K`, through
+    /// [`Self::visibility_buffer_slots`]; the caps advertisement reads the
     /// rest from its own process-wide copy of the same answer.
     pub device_caps: DeviceCapsFlags,
 }
@@ -34,18 +34,6 @@ impl GpuCaps {
             min_linear_texture_align: 16,
             device_caps: DeviceCapsFlags::empty(),
         }
-    }
-
-    /// Whether a copy out of a resolve target waits for the resolving command buffer.
-    ///
-    /// Metal orders the command buffers of one queue, so the answer is no on
-    /// every real GPU; the paravirtualized device answers yes because it can
-    /// hand a later command buffer's copy the content the target held before
-    /// the resolve.
-    #[must_use]
-    pub const fn resolve_needs_retire(self) -> bool {
-        self.device_caps
-            .contains(DeviceCapsFlags::RESOLVE_NEEDS_RETIRE)
     }
 
     /// How many slots one occlusion-query visibility buffer holds on this device.

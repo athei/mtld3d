@@ -461,9 +461,10 @@ jobs:
           }
           EOF
           swift "$RUNNER_TEMP/depth.swift" || echo "depth probe failed with exit $?"
-      # The rows below measure the faults the layer gates on a paravirtual
-      # device's name (unix/unix/src/metal/device.rs) and the e2e suite skips
-      # on it (`device_is_paravirtual` in windows/tests/src/harness.rs). Each
+      # The rows below measure the faults the layer gated on a paravirtual
+      # device's name (unix/unix/src/metal/device.rs; the sampler gates stay)
+      # and the e2e suite skipped on it. A row that reads FAULT on a new image
+      # is the case for putting its workaround back. Each
       # prints `VERDICT <row>: fixed` when the device behaves as a real GPU
       # does and `VERDICT <row>: FAULT` with what it saw otherwise.
       #
@@ -547,7 +548,8 @@ jobs:
             done
           done
           exit 0
-      # `resolve_needs_retire`: a multisample colour pass resolves into a
+      # The resolve fault (StretchRect waited for a resolve to retire on
+      # this device): a multisample colour pass resolves into a
       # target in one command buffer, committed without a wait, and the next
       # command buffer of the same queue reads the target's centre, once by a
       # blit copy (the layer's same-size StretchRect) and once by a compute
@@ -638,12 +640,13 @@ jobs:
             MTL_DEBUG_LAYER=$layer "$RUNNER_TEMP/resolve" "$layer" || echo "VERDICT resolve MTL_DEBUG_LAYER=$layer: FAULT (the process exited $?)"
           done
           exit 0
-      # `refuses_creates_transiently`: three processes at once, eight threads
+      # The transient create refusal (texture creates were retried on this
+      # device for up to 255 ms): three processes at once, eight threads
       # each, create and release textures of the shapes the layer makes
       # (private storage, with and without render-target usage and mips),
       # with a channel-swizzle view and an sRGB view of each, and clear some
-      # of them on the GPU meanwhile. Every nil create or view is a refusal
-      # the layer's retry would have absorbed. The validation layer is on, as
+      # of them on the GPU meanwhile. Every nil create or view is a refusal.
+      # The validation layer is on, as
       # in the test legs. Each process stops at 400000 creates or 80 s. Then
       # the kernel's `Object already exists` lines in the system log, which
       # accompanied the refusals.
@@ -713,7 +716,7 @@ jobs:
           echo "system log lines with 'Object already exists' in the last 5 minutes: $(grep -c 'Object already exists' "$RUNNER_TEMP/churn-syslog.txt")"
           grep 'Object already exists' "$RUNNER_TEMP/churn-syslog.txt" | head -n 5 | sed 's/^/  /'
           exit 0
-      # The e2e skips (`device_is_paravirtual`): the macos-26 device sampled a
+      # The e2e swizzle skips: the macos-26 device sampled a
       # channel-swizzle view through the base texture's lanes. One row per
       # swizzled format those tests sample, created as the layer creates it
       # (format.rs gives the swizzles, metal/texture.rs the views, never with
@@ -871,8 +874,9 @@ jobs:
           swiftc -swift-version 5 -O -o "$RUNNER_TEMP/aniso" "$RUNNER_TEMP/aniso.swift" || { echo "anisotropy probe failed to compile"; exit 0; }
           MTL_DEBUG_LAYER=1 "$RUNNER_TEMP/aniso" || echo "VERDICT anisotropy: FAULT (the process exited $?)"
           exit 0
-      # The e2e legs pass `JOBS=1` (ci.yml) because device creation aborted
-      # or hung when it overlapped on the paravirtual device. The runner runs
+      # The e2e legs ran with `JOBS=1` while device creation aborted or hung
+      # when it overlapped on the paravirtual device; these rows are what
+      # lets them run four tests at a time (ci.yml). The runner runs
       # a test binary's tests as threads of one process (`--test-threads`),
       # each test creating a D3D device, so this has threads start together,
       # each doing what the layer does for a new device: the system default

@@ -324,16 +324,6 @@ fn verify_target(format: u32, stored_channels: u8, case: &SamplingCase) {
     assert_eq!(h.end_scene(), D3D_OK);
     assert_eq!(h.present(), D3D_OK);
     let color = Rgba8::from_pixel(h.read_pixel(320, 240));
-    let control = ordinary_sample_control(&h, format);
-    if !h.device_is_paravirtual() {
-        if stored_channels == 1 {
-            assert_eq!(control.g, 255);
-        }
-        if stored_channels < 3 {
-            assert_eq!(control.b, 255);
-        }
-        assert_eq!(control.a, 255);
-    }
     // Standard sRGB transfer applied to the blended 24/255 and 32/255 lanes.
     let (red, green) = match (case.srgb_write, case.srgb_read && stored_channels == 3) {
         (true, false) => (86, 99),
@@ -344,51 +334,14 @@ fn verify_target(format: u32, stored_channels: u8, case: &SamplingCase) {
     if stored_channels >= 2 {
         assert!(color.g.abs_diff(green) <= 2, "stored green: {color:?}");
     } else {
-        assert_eq!(color.g, control.g, "missing green: {color:?}");
+        assert_eq!(color.g, 255, "missing green: {color:?}");
     }
     assert_eq!(
         color.b,
-        if stored_channels >= 3 { 0 } else { control.b },
+        if stored_channels >= 3 { 0 } else { 255 },
         "blue: {color:?}"
     );
-    assert_eq!(color.a, control.a, "missing alpha: {color:?}");
-}
-
-// A same-format ordinary sample isolates the hosted device's ignored-swizzle
-// limitation. Stored target lanes remain exact on every device; physical GPUs
-// also assert the specified all-ones absent lanes above.
-fn ordinary_sample_control(h: &Harness, format: u32) -> Rgba8 {
-    let texture = h.create_texture(2, 2, 1, 0, format, D3DPOOL_DEFAULT);
-    let bytes_per_pixel = match format {
-        D3DFMT_R16F => 2,
-        D3DFMT_G32R32F => 8,
-        _ => 4,
-    };
-    let mut bytes = vec![0; bytes_per_pixel * 4];
-    if matches!(format, D3DFMT_X8R8G8B8 | D3DFMT_X8B8G8R8) {
-        for pixel in bytes.as_chunks_mut::<4>().0 {
-            pixel[3] = 128;
-        }
-    }
-    texture
-        .lock_rect(0, 0)
-        .write_u8_rect(bytes_per_pixel * 2, 2, &bytes);
-    assert_eq!(h.set_texture(0, &texture), D3D_OK);
-    assert_eq!(h.set_sampler_state(0, D3DSAMP_MAXMIPLEVEL, 0), D3D_OK);
-    assert_eq!(h.set_sampler_state(0, D3DSAMP_SRGBTEXTURE, 0), D3D_OK);
-    assert_eq!(h.set_fvf(D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX1), D3D_OK);
-    assert_eq!(h.begin_scene(), D3D_OK);
-    assert_eq!(h.clear_target(0), D3D_OK);
-    assert_eq!(
-        h.draw_primitive_up(D3DPT_TRIANGLELIST, 1, &sample()),
-        D3D_OK
-    );
-    assert_eq!(h.end_scene(), D3D_OK);
-    assert_eq!(h.present(), D3D_OK);
-    let color = Rgba8::from_pixel(h.read_pixel(320, 240));
-    assert_eq!(color.r, 0, "ordinary sample control: {color:?}");
-    assert_eq!(h.clear_texture(0), D3D_OK);
-    color
+    assert_eq!(color.a, 255, "missing alpha: {color:?}");
 }
 
 const fn fill(color: u32) -> [PosColorVertex; 3] {
