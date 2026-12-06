@@ -750,3 +750,98 @@ fn the_last_bound_cache_rebinds_the_vertex_lod_table_once_per_pass_and_change() 
     bound.reset();
     assert!(bound.vs_lod_changed(table.bytes()), "a new pass rebinds");
 }
+
+/// Sampler slot `slot`'s row of the sub-texel table, as bit patterns.
+fn subtexel_row(table: &SubtexelTable, slot: usize) -> [u32; 2] {
+    let base = slot * 8;
+    let lane = |at: usize| {
+        u32::from_le_bytes(
+            table.bytes()[at..at + 4]
+                .try_into()
+                .expect("a row lane is four bytes"),
+        )
+    };
+    [lane(base), lane(base + 4)]
+}
+
+/// The sub-texel offset is half of D3D's 1/256-texel step, in each axis's own texels.
+#[test]
+fn subtexel_offset_is_half_a_sub_texel_step_per_axis() {
+    let bits = |offset: [f32; 2]| offset.map(f32::to_bits);
+    assert_eq!(
+        bits(subtexel_offset(256, 1)),
+        bits([1.0 / 131_072.0, 1.0 / 512.0])
+    );
+    assert_eq!(
+        bits(subtexel_offset(16384, 640)),
+        bits([1.0 / 8_388_608.0, (1.0 / 512.0) / 640.0])
+    );
+}
+
+#[test]
+fn a_sub_texel_table_carries_only_the_rows_set() {
+    let mut table = SubtexelTable::new();
+    assert_eq!(
+        table.bytes(),
+        &[0; SUBTEXEL_BYTES],
+        "a new table is all zero"
+    );
+    table.set_row(0, subtexel_offset(256, 128));
+    table.set_row(LOD_BIAS_SLOTS - 1, [0.25, -0.5]);
+    assert_eq!(
+        subtexel_row(&table, 0),
+        subtexel_offset(256, 128).map(f32::to_bits)
+    );
+    assert_eq!(
+        subtexel_row(&table, LOD_BIAS_SLOTS - 1),
+        [0.25_f32.to_bits(), (-0.5_f32).to_bits()]
+    );
+    for slot in 1..LOD_BIAS_SLOTS - 1 {
+        assert_eq!(subtexel_row(&table, slot), [0; 2], "slot {slot} stays zero");
+    }
+    table.set_row(0, [0.0; 2]);
+    assert_eq!(subtexel_row(&table, 0), [0; 2], "a row is overwritten");
+}
+
+#[test]
+fn the_last_bound_cache_rebinds_the_sub_texel_table_once_per_pass_and_change() {
+    let mut bound = LastBoundCache::new();
+    let mut table = SubtexelTable::new();
+    table.set_row(3, subtexel_offset(64, 64));
+    assert!(bound.ps_subtexel_changed(table.bytes()));
+    assert!(!bound.ps_subtexel_changed(table.bytes()));
+    table.set_row(3, subtexel_offset(128, 64));
+    assert!(
+        bound.ps_subtexel_changed(table.bytes()),
+        "a new row rebinds"
+    );
+    bound.reset();
+    assert!(
+        bound.ps_subtexel_changed(table.bytes()),
+        "a new pass rebinds"
+    );
+}
+
+#[test]
+fn point_filtered_reads_the_filters_as_the_sampler_narrows_them() {
+    let linear = linear_state();
+    assert!(!point_filtered(&linear), "LINEAR both ways");
+    for (state, value, point) in [
+        (D3DSAMP_MAGFILTER, D3DTEXF_POINT, true),
+        (D3DSAMP_MINFILTER, D3DTEXF_POINT, true),
+        (D3DSAMP_MAGFILTER, D3DTEXF_NONE, true),
+        (D3DSAMP_MINFILTER, D3DTEXF_NONE, true),
+        (D3DSAMP_MINFILTER, D3DTEXF_ANISOTROPIC, false),
+        (D3DSAMP_MAGFILTER, D3DTEXF_PYRAMIDALQUAD, false),
+        (D3DSAMP_MAGFILTER, D3DTEXF_CONVOLUTIONMONO, false),
+        (D3DSAMP_MIPFILTER, D3DTEXF_POINT, false),
+    ] {
+        let mut ss = linear;
+        ss[state as usize] = value;
+        assert_eq!(point_filtered(&ss), point, "D3DSAMP_{state} = {value}");
+    }
+    assert!(
+        point_filtered(&sampler_state_defaults()),
+        "the D3D9 defaults sample by point"
+    );
+}

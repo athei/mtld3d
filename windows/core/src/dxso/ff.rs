@@ -29,7 +29,8 @@
 use std::fmt::Write;
 
 use mtld3d_shared::mtl::{
-    PS_LOD_BIAS_SLOT, VERTEX_ATTRIBUTE_SLOTS, VS_DRAW_SLOT, VS_FLOAT_CONST_SLOT, VS_POS_FIXUP_SLOT,
+    PS_LOD_BIAS_SLOT, PS_SUBTEXEL_SLOT, VERTEX_ATTRIBUTE_SLOTS, VS_DRAW_SLOT, VS_FLOAT_CONST_SLOT,
+    VS_POS_FIXUP_SLOT,
 };
 use mtld3d_types::{
     D3DCMP_ALWAYS, D3DCMP_EQUAL, D3DCMP_GREATER, D3DCMP_GREATEREQUAL, D3DCMP_LESS,
@@ -1838,6 +1839,14 @@ fn emit_ps(out: &mut String, ps: &FfPsKey, variant: VariantKey, entry: &str) {
             ",\n    constant float4 *lod_bias [[buffer({PS_LOD_BIAS_SLOT})]]"
         );
     }
+    // Per-slot sub-texel offsets for the point-filtered 2D samples
+    // (`subtexel_coord`); declared only for a variant that has one.
+    if variant.point_filter_mask != 0 {
+        let _ = write!(
+            out,
+            ",\n    constant float2 *subtexel [[buffer({PS_SUBTEXEL_SLOT})]]"
+        );
+    }
     for (i, stage) in ps.stages.iter().enumerate() {
         if u32::from(stage.color_op) == D3DTOP_DISABLE {
             break;
@@ -2124,6 +2133,13 @@ fn emit_stage_sample(out: &mut String, ps: &FfPsKey, variant: VariantKey, i: usi
             format!(", bias(lod_bias[{i}].x)")
         } else {
             String::new()
+        };
+        // A point-sampled 2D coordinate at D3D's sub-texel precision
+        // (`emit::subtexel_coord`).
+        let uv = if !three_dimensional && (variant.point_filter_mask & (1u16 << i)) != 0 {
+            super::emit::subtexel_coord(i, &uv)
+        } else {
+            uv
         };
         let _ = writeln!(out, "    float4 t{i} = s{i}.sample(samp{i}, {uv}{bias});");
     }

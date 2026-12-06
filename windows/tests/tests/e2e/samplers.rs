@@ -1,20 +1,24 @@
 //! Sampler states: addressing modes, filtering, and get/set round-trips.
 
 use mtld3d_tests::{
-    Harness, Rgba8, Texture, TexturedVertex, VolumeVertex, assert_pixel_approx, assert_pixel_eq,
+    Harness, Rgba8, RhwTexturedVertex, Texture, TexturedVertex, VolumeVertex, assert_pixel_approx,
+    assert_pixel_eq, render_scale_is_identity,
 };
 use mtld3d_types::{
     D3DBLEND_SRCALPHA, D3DBLEND_ZERO, D3DFMT_A8R8G8B8, D3DFMT_X8R8G8B8, D3DFVF_DIFFUSE,
-    D3DFVF_TEX1, D3DFVF_XYZ, D3DPT_TRIANGLELIST, D3DRS_ALPHABLENDENABLE, D3DRS_DESTBLEND,
-    D3DRS_SRCBLEND, D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV, D3DSAMP_BORDERCOLOR, D3DSAMP_MAGFILTER,
-    D3DSAMP_MAXANISOTROPY, D3DSAMP_MAXMIPLEVEL, D3DSAMP_MINFILTER, D3DSAMP_MIPFILTER,
-    D3DSAMP_MIPMAPLODBIAS, D3DSAMP_SRGBTEXTURE, D3DTA_TEXTURE, D3DTADDRESS_BORDER,
-    D3DTADDRESS_CLAMP, D3DTADDRESS_WRAP, D3DTEXF_ANISOTROPIC, D3DTEXF_GAUSSIANQUAD, D3DTEXF_LINEAR,
-    D3DTEXF_NONE, D3DTEXF_POINT, D3DTEXF_PYRAMIDALQUAD, D3DTOP_SELECTARG1, D3DTSS_ALPHAARG1,
-    D3DTSS_ALPHAOP,
+    D3DFVF_TEX1, D3DFVF_XYZ, D3DFVF_XYZRHW, D3DPT_TRIANGLELIST, D3DPT_TRIANGLESTRIP,
+    D3DRS_ALPHABLENDENABLE, D3DRS_DESTBLEND, D3DRS_SRCBLEND, D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV,
+    D3DSAMP_BORDERCOLOR, D3DSAMP_MAGFILTER, D3DSAMP_MAXANISOTROPY, D3DSAMP_MAXMIPLEVEL,
+    D3DSAMP_MINFILTER, D3DSAMP_MIPFILTER, D3DSAMP_MIPMAPLODBIAS, D3DSAMP_SRGBTEXTURE,
+    D3DTA_TEXTURE, D3DTADDRESS_BORDER, D3DTADDRESS_CLAMP, D3DTADDRESS_WRAP, D3DTEXF_ANISOTROPIC,
+    D3DTEXF_GAUSSIANQUAD, D3DTEXF_LINEAR, D3DTEXF_NONE, D3DTEXF_POINT, D3DTEXF_PYRAMIDALQUAD,
+    D3DTOP_SELECTARG1, D3DTSS_ALPHAARG1, D3DTSS_ALPHAOP,
 };
 
-use super::shaders::{PS_COLOR_PASSTHROUGH, centered_triangle};
+use super::{
+    render_target::read_back,
+    shaders::{PS_COLOR_PASSTHROUGH, centered_triangle},
+};
 
 const BLACK: u32 = 0xFF00_0000;
 const YELLOW: u32 = 0xFFFF_FF00;
@@ -24,6 +28,37 @@ const YELLOW: u32 = 0xFFFF_FF00;
 // and u>1 selects the border under BORDER addressing.
 const PROBE_X: u32 = 400;
 const PROBE_Y: u32 = 60;
+
+/// The side of the sheet the texel-edge quads are cut from, in texels.
+const EDGE_SHEET_TEXELS: u16 = 256;
+
+/// The unit the texel-edge expectations count coordinates in: 1/3072 texel.
+///
+/// 3072 is a multiple of 256, 1024 and 384, so the texel edges, both shifts
+/// below them and D3D's 1/256-texel step are all whole numbers of units.
+const EDGE_UNITS: u16 = 3072;
+
+/// The texel-edge quads as `(x, y, width, height, s, t)`, one texel to a pixel.
+///
+/// Pixel `(x, y)` is a quad's top-left corner and texel `(s, t)` the texel
+/// there. Every quad keeps a texel of the sheet on each side, so neither a
+/// shift below an edge nor a mirrored run reads past the sheet.
+const EDGE_QUADS: [(u16, u16, u16, u16, u16, u16); 4] = [
+    (2, 1, 39, 16, 1, 237),
+    (10, 20, 48, 16, 152, 198),
+    (40, 40, 8, 16, 238, 156),
+    (50, 40, 8, 16, 237, 67),
+];
+
+/// How far below the texel edges the edge-axis coordinate sits, in [`EDGE_UNITS`].
+const EDGE_SHIFTS: [(u16, &str); 3] = [
+    (0, "on the edges"),
+    (3, "1/1024 texel below the edges"),
+    (8, "1/384 texel below the edges"),
+];
+
+/// Columns between the texel-edge quads of two shifts.
+const EDGE_SHIFT_STRIDE: u16 = 64;
 
 #[test]
 fn fetch4_gathers_and_restores_latched_sampler_state() {
@@ -461,6 +496,239 @@ fn point_and_linear_filtering_differ() {
         point, linear,
         "LINEAR must blend where POINT snaps to a texel"
     );
+}
+
+/// A point-sampled sprite drawn texel for pixel picks the same texel on both triangles.
+///
+/// Edges in `u`, `u` increasing to the right: every column samples a texel's
+/// left edge. Float interpolation alone lands a hair below the edge on one
+/// triangle, which shows as a seam one texel out along the quad's diagonal.
+#[test]
+fn a_point_sampled_quad_on_texel_edges_has_no_diagonal_seam() {
+    assert_point_samples_round_as_d3d(&TexelEdges::U);
+}
+
+/// As above with edges in `v`: every row samples a texel's top edge.
+#[test]
+fn a_point_sampled_quad_on_texel_edges_in_v_has_no_diagonal_seam() {
+    assert_point_samples_round_as_d3d(&TexelEdges::V);
+}
+
+/// As above with `u` decreasing to the right, the quad mirrored.
+#[test]
+fn a_mirrored_point_sampled_quad_on_texel_edges_has_no_diagonal_seam() {
+    assert_point_samples_round_as_d3d(&TexelEdges::MirroredU);
+}
+
+/// Which coordinate of the point-sampled quads sits on texel edges, and which way it runs.
+enum TexelEdges {
+    /// Every column samples a texel edge, `u` increasing to the right.
+    U,
+    /// Every row samples a texel edge, `v` increasing downwards.
+    V,
+    /// Every column samples a texel edge, `u` decreasing to the right.
+    MirroredU,
+}
+
+/// Point-sampled quads drawn texel for pixel pick the texel D3D's rounding picks.
+///
+/// Pre-transformed quads with `D3DTEXF_POINT`, one texel to a pixel, cut from
+/// a sheet, as a 2D game draws its text. D3D9's pixel centres are the whole
+/// pixel coordinates, so a quad whose sides lie on whole pixels in one
+/// direction has every pixel sample on a texel edge in that direction; in the
+/// other direction its sides sit half a pixel off, so its pixels sample texel
+/// middles. D3D rounds the scaled coordinate to the nearest 1/256 texel and
+/// takes the integer part as the texel, so both triangles of a quad agree.
+/// Each quad is drawn on the edges and with its edge-axis coordinate 1/1024
+/// and 1/384 texel below them, which brackets the half step at 1/512: the
+/// first still reads the texel above the edge, the second the one below. The
+/// set is drawn through the fixed-function stage and through
+/// `PS_SAMPLE_TEXTURE` and read back whole; every expected texel is that rule
+/// applied to the coordinate the quad's vertices interpolate to at the pixel.
+fn assert_point_samples_round_as_d3d(edges: &TexelEdges) {
+    /// Mismatches listed in the failure message; the count covers all of them.
+    const LISTED: usize = 32;
+    if !render_scale_is_identity() {
+        // Every pixel probes a texel boundary, which only the identity scale keeps.
+        return;
+    }
+    let h = Harness::new();
+    // Texel (x, y) carries x in red and y in green.
+    let side = usize::from(EDGE_SHEET_TEXELS);
+    let texels: Vec<u32> = (0..side * side)
+        .map(|i| {
+            let (x, y) = (
+                u32::try_from(i % side).expect("a texel column fits u32"),
+                u32::try_from(i / side).expect("a texel row fits u32"),
+            );
+            0xFF00_0000 | x << 16 | y << 8
+        })
+        .collect();
+    let tex = h.create_texture(
+        u32::from(EDGE_SHEET_TEXELS),
+        u32::from(EDGE_SHEET_TEXELS),
+        1,
+        0,
+        D3DFMT_A8R8G8B8,
+        0,
+    );
+    tex.lock_rect(0, 0).write_u32_rect(side, side, &texels);
+    arm_texture(&h, &tex, D3DTADDRESS_CLAMP, D3DTEXF_POINT);
+    assert_eq!(
+        h.set_fvf(D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1),
+        0,
+        "SetFVF"
+    );
+    let shader = h.create_pixel_shader(&PS_SAMPLE_TEXTURE);
+    let mut wrong = Vec::new();
+    for (path, programmable) in [("fixed-function", false), ("ps_3_0", true)] {
+        if programmable {
+            assert_eq!(h.set_pixel_shader(&shader), 0, "SetPixelShader");
+        }
+        h.render_once(BLACK, |d| {
+            for (origin, (shift, _)) in (0..).step_by(EDGE_SHIFT_STRIDE.into()).zip(EDGE_SHIFTS) {
+                for quad in EDGE_QUADS {
+                    let strip = texel_edge_quad(edges, quad, origin, shift);
+                    assert_eq!(d.draw_primitive_up(D3DPT_TRIANGLESTRIP, 2, &strip), 0);
+                }
+            }
+        });
+        let rt = h.render_target(0);
+        let (hr, desc) = rt.desc();
+        assert_eq!(hr, 0, "GetDesc");
+        let pixels = read_back(&h, &rt, (desc.width, desc.height), D3DFMT_A8R8G8B8);
+        for (origin, (shift, label)) in (0..).step_by(EDGE_SHIFT_STRIDE.into()).zip(EDGE_SHIFTS) {
+            for quad in EDGE_QUADS {
+                for (x, y, want) in texel_edge_expectations(edges, quad, origin, shift) {
+                    let index = usize::try_from(y * desc.width + x).expect("index fits usize");
+                    let got = pixels[index] & 0x00FF_FFFF;
+                    if got != want {
+                        wrong.push(format!(
+                            "{path}, {label}, ({x}, {y}): {got:#08x}, not {want:#08x}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(h.clear_pixel_shader(), 0, "SetPixelShader(null)");
+    assert!(
+        wrong.is_empty(),
+        "{} pixels off the texel D3D's rounding picks:\n{}",
+        wrong.len(),
+        wrong[..wrong.len().min(LISTED)].join("\n")
+    );
+}
+
+/// The triangle strip of an [`EDGE_QUADS`] entry moved `origin` columns right.
+///
+/// On the `edges` axis the quad's sides lie on whole pixels and its texture
+/// coordinate on texel edges, `shift` units of [`EDGE_UNITS`] below them. On
+/// the other axis its sides sit half a pixel past whole pixels, so its
+/// samples land on texel middles.
+fn texel_edge_quad(
+    edges: &TexelEdges,
+    (x, y, width, height, s, t): (u16, u16, u16, u16, u16, u16),
+    origin: u16,
+    shift: u16,
+) -> [RhwTexturedVertex; 4] {
+    let sheet = f32::from(EDGE_SHEET_TEXELS);
+    let plain = |texel: u16| f32::from(texel) / sheet;
+    let on_edge =
+        |texel: u16| (f32::from(texel) - f32::from(shift) / f32::from(EDGE_UNITS)) / sheet;
+    let (px, py) = (f32::from(x + origin), f32::from(y));
+    let (x0, y0, u0, u1, v0, v1) = match edges {
+        TexelEdges::U => (
+            px,
+            py + 0.5,
+            on_edge(s),
+            on_edge(s + width),
+            plain(t),
+            plain(t + height),
+        ),
+        TexelEdges::MirroredU => (
+            px,
+            py + 0.5,
+            on_edge(s + width),
+            on_edge(s),
+            plain(t),
+            plain(t + height),
+        ),
+        TexelEdges::V => (
+            px + 0.5,
+            py,
+            plain(s),
+            plain(s + width),
+            on_edge(t),
+            on_edge(t + height),
+        ),
+    };
+    let (x1, y1) = (x0 + f32::from(width), y0 + f32::from(height));
+    let corner = |x: f32, y: f32, u: f32, v: f32| RhwTexturedVertex {
+        x,
+        y,
+        z: 0.5,
+        rhw: 1.0,
+        color: 0xFFFF_FFFF,
+        u,
+        v,
+    };
+    [
+        corner(x0, y0, u0, v0),
+        corner(x1, y0, u1, v0),
+        corner(x0, y1, u0, v1),
+        corner(x1, y1, u1, v1),
+    ]
+}
+
+/// Every pixel [`texel_edge_quad`] covers, with the texel D3D's point sample picks there.
+///
+/// Each item is `(x, y, texel)`, the texel as the sheet stores it (column in
+/// red, row in green). The coordinate at a pixel centre is the one the quad's
+/// vertices interpolate to, counted in [`EDGE_UNITS`]; the texel is
+/// [`d3d_point_texel`] of it on each axis.
+fn texel_edge_expectations(
+    edges: &TexelEdges,
+    (left, top, width, height, col, row): (u16, u16, u16, u16, u16, u16),
+    origin: u16,
+    shift: u16,
+) -> impl Iterator<Item = (u32, u32, u32)> {
+    let units = u32::from(EDGE_UNITS);
+    let shift = u32::from(shift);
+    let (left, top) = (u32::from(left + origin), u32::from(top));
+    let (width, col, row) = (u32::from(width), u32::from(col), u32::from(row));
+    let on_edge = move |texel: u32| texel * units - shift;
+    let middle = move |texel: u32| texel * units + units / 2;
+    (0..u32::from(height)).flat_map(move |j| {
+        (0..width).map(move |i| {
+            let (px, py, u_units, v_units) = match edges {
+                TexelEdges::U => (left + i, top + 1 + j, on_edge(col + i), middle(row + j)),
+                TexelEdges::MirroredU => (
+                    left + i,
+                    top + 1 + j,
+                    on_edge(col + width - i),
+                    middle(row + j),
+                ),
+                TexelEdges::V => (left + 1 + i, top + j, middle(col + i), on_edge(row + j)),
+            };
+            (
+                px,
+                py,
+                d3d_point_texel(u_units) << 16 | d3d_point_texel(v_units) << 8,
+            )
+        })
+    })
+}
+
+/// The texel a D3D point sample picks at a coordinate of `units` [`EDGE_UNITS`].
+///
+/// D3D's rule: the coordinate rounds to the nearest 1/256 texel (no
+/// coordinate these tests draw is a tie), and its integer part is the texel.
+fn d3d_point_texel(units: u32) -> u32 {
+    /// D3D's sub-texel steps per texel.
+    const STEPS: u32 = 256;
+    let step = u32::from(EDGE_UNITS) / STEPS;
+    (units + step / 2) / step / STEPS
 }
 
 /// A `D3DSAMP_MINFILTER` DWORD wider than the four bits the sampler key packs.

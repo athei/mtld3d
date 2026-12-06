@@ -519,6 +519,7 @@ fn wrapped_texture(levels: Vec<MipStagingBuffer>) -> TextureGpuState {
     TextureGpuState {
         views: mtld3d_shared::texture_views::TextureViews::EMPTY,
         mip_staging_buffers: levels,
+        subtexel: [0.0; 2],
     }
 }
 

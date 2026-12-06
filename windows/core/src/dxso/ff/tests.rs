@@ -3,7 +3,7 @@
 //! These assert the presence of key fragments in the generated source —
 //! they do NOT invoke a Metal compiler.
 
-use mtld3d_shared::mtl::{PS_LOD_BIAS_SLOT, VS_POS_FIXUP_SLOT};
+use mtld3d_shared::mtl::{PS_LOD_BIAS_SLOT, PS_SUBTEXEL_SLOT, VS_POS_FIXUP_SLOT};
 use mtld3d_types::{
     D3DCMP_ALWAYS, D3DCMP_GREATER, D3DDECLUSAGE_BINORMAL, D3DDECLUSAGE_FOG, D3DDECLUSAGE_NORMAL,
     D3DFOG_LINEAR, D3DMCS_COLOR1, D3DMCS_COLOR2, D3DMCS_MATERIAL, D3DTA_ALPHAREPLICATE,
@@ -1864,6 +1864,85 @@ fn cube_sampler_mask_emits_texturecube_and_xyz_sample() {
 }
 
 #[test]
+fn point_filter_mask_moves_only_point_stages_onto_the_sub_texel_grid() {
+    let mut vs = default_vs_key();
+    vs.tex_coord_count = 2;
+    vs.input_tex_coord_count = 2;
+    let mut ps = default_ps_key();
+    let stage = FfStage {
+        color_op: 2,
+        color_arg1: 2,
+        color_arg2: 1,
+        alpha_op: 2,
+        alpha_arg1: 2,
+        alpha_arg2: 1,
+        flags: FfStageFlags::HAS_TEXTURE,
+    };
+    ps.stages[0] = stage;
+    ps.stages[1] = stage;
+    let msl = emit_pair_for_tests(
+        &vs,
+        &ps,
+        VariantKey {
+            point_filter_mask: 0b01,
+            ..VariantKey::default()
+        },
+    );
+    assert!(
+        msl.contains("float4 t0 = s0.sample(samp0, (in.texcoord0.xy + subtexel[0]));"),
+        "the point stage moves onto the grid:\n{msl}"
+    );
+    assert!(
+        msl.contains("s1.sample(samp1, in.texcoord1.xy)"),
+        "the linear stage samples its coordinate as given:\n{msl}"
+    );
+    let cube = emit_pair_for_tests(
+        &vs,
+        &ps,
+        VariantKey {
+            point_filter_mask: 0b01,
+            cube_sampler_mask: 0b01,
+            ..VariantKey::default()
+        },
+    );
+    assert!(
+        cube.contains("float4 t0 = s0.sample(samp0, in.texcoord0.xyz);"),
+        "a point-filtered cube keeps its coordinate:\n{cube}"
+    );
+}
+
+#[test]
+fn only_a_point_filtered_variant_declares_the_sub_texel_table() {
+    let vs = default_vs_key();
+    let mut ps = default_ps_key();
+    ps.stages[0] = FfStage {
+        color_op: 2,
+        color_arg1: 2,
+        color_arg2: 1,
+        alpha_op: 2,
+        alpha_arg1: 2,
+        alpha_arg2: 1,
+        flags: FfStageFlags::HAS_TEXTURE,
+    };
+    let plain = emit_pair_for_tests(&vs, &ps, VariantKey::default());
+    assert!(!plain.contains("subtexel"), "{plain}");
+    let point = emit_pair_for_tests(
+        &vs,
+        &ps,
+        VariantKey {
+            point_filter_mask: 0b01,
+            ..VariantKey::default()
+        },
+    );
+    assert!(
+        point.contains(&format!(
+            "constant float2 *subtexel [[buffer({PS_SUBTEXEL_SLOT})]]"
+        )),
+        "{point}"
+    );
+}
+
+#[test]
 fn emits_alpha_test_discard() {
     let vs = default_vs_key();
     let ps = default_ps_key();
@@ -1880,6 +1959,7 @@ fn emits_alpha_test_discard() {
         sample_mask: 0,
         volume_sampler_mask: 0,
         cube_sampler_mask: 0,
+        point_filter_mask: 0,
         tt_projected_mask: 0,
         color_out_mask: 0,
         flags: VariantFlags::empty(),
@@ -1913,6 +1993,7 @@ fn emits_fog_blend_on_buffer_13_when_enabled() {
         sample_mask: 0,
         volume_sampler_mask: 0,
         cube_sampler_mask: 0,
+        point_filter_mask: 0,
         tt_projected_mask: 0,
         color_out_mask: 0,
         flags: VariantFlags::empty(),
@@ -2028,6 +2109,7 @@ fn omits_alpha_test_when_always() {
         sample_mask: 0,
         volume_sampler_mask: 0,
         cube_sampler_mask: 0,
+        point_filter_mask: 0,
         tt_projected_mask: 0,
         color_out_mask: 0,
         flags: VariantFlags::empty(),

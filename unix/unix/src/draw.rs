@@ -38,8 +38,8 @@ use mtld3d_shared::{
     Command, MetalHandle, NullTextureKind, VertexAttrDesc,
     mtl::{
         IndexType, PS_BOOL_CONST_SLOT, PS_DRAW_SLOT, PS_INT_CONST_SLOT, PS_LOD_BIAS_SLOT,
-        PrimitiveType, SET_BYTES_MAX, VS_BOOL_CONST_SLOT, VS_DRAW_SLOT, VS_FLOAT_CONST_SLOT,
-        VS_INT_CONST_SLOT, VS_LOD_SLOT, VS_POS_FIXUP_SLOT, VertexStepFunction,
+        PS_SUBTEXEL_SLOT, PrimitiveType, SET_BYTES_MAX, VS_BOOL_CONST_SLOT, VS_DRAW_SLOT,
+        VS_FLOAT_CONST_SLOT, VS_INT_CONST_SLOT, VS_LOD_SLOT, VS_POS_FIXUP_SLOT, VertexStepFunction,
     },
     mtl_handle::MTLFunctionKind,
 };
@@ -515,6 +515,16 @@ fn emit_draw_view(
     let mut lod_bias = [0.0f32; mtld3d_core::sampler_state::LOD_BIAS_SLOTS];
     let mut explicit_lod: Option<[[f32; 2]; mtld3d_core::sampler_state::LOD_BIAS_SLOTS]> = None;
     let mut any_lod_bias = false;
+    // The stages whose 2D colour samples move onto D3D's sub-texel grid
+    // (`VariantKey::point_filter_mask`): sampled, point-filtered, and none of
+    // the kinds whose sample sites keep their coordinate (Fetch4, depth,
+    // volume, cube). Built on the encoder thread rather than on the API
+    // thread, so a filter write neither rebuilds the variant snapshot nor
+    // splits the key of a shader that does not sample that stage; the filters
+    // are read once per stage record, when it is decoded.
+    let point_filter_mask = stage_bindings.point_filtered()
+        & lod_table_mask
+        & !(variant.depth_sampler_mask | variant.volume_sampler_mask | variant.cube_sampler_mask);
     for (stage_u32, b) in stage_bindings {
         let bit = 1u16 << stage_u32;
         if lod_table_mask & bit == 0 {
@@ -593,6 +603,7 @@ fn emit_draw_view(
     }
     // Both emitters honour the table, so the flag rides on the shared PS key.
     ps_variant.flags.set(VariantFlags::LOD_BIAS, any_lod_table);
+    ps_variant.point_filter_mask = point_filter_mask;
     // `vPos` is the rasterized pixel coordinate. Into a target rasterized
     // below the resolution D3D9 reports, a shader that declares the register
     // reads it through the `PsDraw` uniform so it stays in the reported space;
@@ -726,8 +737,12 @@ fn emit_draw_view(
     //    texture contents are already in place.
     let t_lookup = CycleAddTimer::start(enc.op_sub_detail_ptr(OpSubDetail::RLookup));
     let mut stage_texture_handles: [u64; STAGE_COUNT] = [0; STAGE_COUNT];
+    // Filled from the same lookup that resolves a point-filtered stage's
+    // handle; `Some` exactly when `point_filter_mask` is non-zero.
+    let mut subtexel_table: Option<mtld3d_core::sampler_state::SubtexelTable> = None;
     for (stage, b) in stage_bindings {
-        if ps_sampled_mask & (1u16 << stage) == 0 {
+        let bit = 1u16 << stage;
+        if ps_sampled_mask & bit == 0 {
             // No sampler argument at this slot. Resolving the handle anyway
             // would put a texture no draw reads into the alias check below,
             // where a stage that happens to hold the pass's depth attachment
@@ -738,12 +753,19 @@ fn emit_draw_view(
         // the hardware decodes sRGB→linear at sample time. The handle value
         // itself carries the choice, so the `last_bound` dedup below re-emits
         // the bind whenever a stage flips the state on an unchanged texture.
-        stage_texture_handles[stage as usize] =
-            if mtld3d_core::sampler_state::srgb_texture_enabled(&b.sampler_state) {
-                enc.get_texture_handle_by_id_srgb(b.texture_id)
-            } else {
-                enc.get_texture_sample_handle_by_id(b.texture_id)
-            };
+        let srgb = mtld3d_core::sampler_state::srgb_texture_enabled(&b.sampler_state);
+        stage_texture_handles[stage as usize] = if point_filter_mask & bit != 0 {
+            let (handle, subtexel) =
+                enc.get_texture_sample_handle_and_subtexel_by_id(b.texture_id, srgb);
+            subtexel_table
+                .get_or_insert_with(mtld3d_core::sampler_state::SubtexelTable::new)
+                .set_row(stage as usize, subtexel);
+            handle
+        } else if srgb {
+            enc.get_texture_handle_by_id_srgb(b.texture_id)
+        } else {
+            enc.get_texture_sample_handle_by_id(b.texture_id)
+        };
     }
     // A draw that samples the depth texture whose level the bound depth plane
     // stands in for reads the plane's depth: the plane goes back into the
@@ -1452,6 +1474,19 @@ fn emit_draw_view(
             u32::try_from(mtld3d_core::sampler_state::LOD_BIAS_BYTES)
                 .expect("LOD bias uniform is 256 bytes"),
             PS_LOD_BIAS_SLOT,
+        ));
+    }
+    // Sub-texel offsets of the point-filtered stages, bound only for a draw
+    // whose shader took them; deduplicated against the table bound last.
+    if let Some(table) = &subtexel_table
+        && enc.last_bound().ps_subtexel_changed(table.bytes())
+    {
+        let ptr = enc.alloc_scratch(table.bytes());
+        enc.emit_command(Command::set_fragment_bytes_at(
+            ptr,
+            u32::try_from(mtld3d_core::sampler_state::SUBTEXEL_BYTES)
+                .expect("the sub-texel table is 128 bytes"),
+            PS_SUBTEXEL_SLOT,
         ));
     }
     // The render scale behind a scaled `vPos` read. Bound only for a draw

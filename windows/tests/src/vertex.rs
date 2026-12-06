@@ -102,3 +102,18 @@ pub struct RhwVertex {
     pub rhw: f32,
     pub color: u32,
 }
+
+/// Pre-transformed position + diffuse colour + one texture coordinate.
+///
+/// The FVF is `D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1`.
+#[repr(C)]
+pub struct RhwTexturedVertex {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub rhw: f32,
+    /// `D3DCOLOR` in ARGB byte order.
+    pub color: u32,
+    pub u: f32,
+    pub v: f32,
+}

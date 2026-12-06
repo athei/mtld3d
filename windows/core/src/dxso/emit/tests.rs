@@ -8,8 +8,8 @@
 //! concatenates the two strings into one check target.
 
 use mtld3d_shared::mtl::{
-    PS_BOOL_CONST_SLOT, PS_DRAW_SLOT, PS_INT_CONST_SLOT, PS_LOD_BIAS_SLOT, VS_FLOAT_CONST_SLOT,
-    VS_INT_CONST_SLOT, VS_LOD_SLOT, VS_POS_FIXUP_SLOT,
+    PS_BOOL_CONST_SLOT, PS_DRAW_SLOT, PS_INT_CONST_SLOT, PS_LOD_BIAS_SLOT, PS_SUBTEXEL_SLOT,
+    VS_FLOAT_CONST_SLOT, VS_INT_CONST_SLOT, VS_LOD_SLOT, VS_POS_FIXUP_SLOT,
 };
 use mtld3d_types::{
     D3DFOG_LINEAR, D3DTA_DIFFUSE, D3DTA_SPECULAR, D3DTOP_DISABLE, D3DTOP_SELECTARG1,
@@ -1287,6 +1287,7 @@ fn programmable_ps_emits_fog_blend_when_variant_fog_mode_set() {
         sample_mask: 0,
         volume_sampler_mask: 0,
         cube_sampler_mask: 0,
+        point_filter_mask: 0,
         tt_projected_mask: 0,
         color_out_mask: 0,
         flags: VariantFlags::empty(),
@@ -5700,6 +5701,183 @@ fn single_sampler_ps(sampler_usage: u32) -> crate::dxso::DxsoProgram {
         END_TOKEN,
     ];
     parse(&bc).expect("PS3 parse")
+}
+
+#[test]
+fn a_point_filtered_2d_sample_moves_onto_the_sub_texel_grid() {
+    // Only a point sample's texel choice depends on D3D's sub-texel rounding,
+    // so a slot outside `point_filter_mask` samples the coordinate as given and
+    // its texture read waits on no shader arithmetic.
+    let ps = single_sampler_ps(0x9000_0000);
+    let linear = emit_ps_programmable(&ps, VariantKey::default()).expect("emit linear");
+    assert!(
+        linear.contains("s0.sample(samp0, (in.texcoord0).xy)"),
+        "a linear slot samples its coordinate as given:\n{linear}"
+    );
+    let point = emit_ps_programmable(
+        &ps,
+        VariantKey {
+            point_filter_mask: 0b0001,
+            ..VariantKey::default()
+        },
+    )
+    .expect("emit point");
+    assert!(
+        point.contains("s0.sample(samp0, ((in.texcoord0).xy + subtexel[0]))"),
+        "a point slot moves its coordinate onto the grid:\n{point}"
+    );
+    metal_compile_or_fail(&point);
+    let other = emit_ps_programmable(
+        &ps,
+        VariantKey {
+            point_filter_mask: 0b0010,
+            ..VariantKey::default()
+        },
+    )
+    .expect("emit other slot");
+    assert!(
+        other.contains("s0.sample(samp0, (in.texcoord0).xy)"),
+        "another slot's point filter leaves this one alone:\n{other}"
+    );
+    let volume = emit_ps_programmable(
+        &ps,
+        VariantKey {
+            point_filter_mask: 0b0001,
+            volume_sampler_mask: 0b0001,
+            ..VariantKey::default()
+        },
+    )
+    .expect("emit point volume");
+    assert!(
+        volume.contains("s0.sample(samp0, (in.texcoord0).xyz)"),
+        "a point-filtered volume keeps its coordinate:\n{volume}"
+    );
+}
+
+/// A variant whose sampler slot 0 is point-filtered.
+fn point_filter_variant(flags: VariantFlags) -> VariantKey {
+    VariantKey {
+        point_filter_mask: 0b0001,
+        flags,
+        ..VariantKey::default()
+    }
+}
+
+#[test]
+fn only_a_point_filtered_variant_declares_the_sub_texel_table() {
+    let declaration = format!("constant float2 *subtexel [[buffer({PS_SUBTEXEL_SLOT})]]");
+    let ps = single_sampler_ps(0x9000_0000);
+    let plain = emit_ps_programmable(&ps, VariantKey::default()).expect("emit linear");
+    assert!(!plain.contains("subtexel"), "{plain}");
+    let point =
+        emit_ps_programmable(&ps, point_filter_variant(VariantFlags::empty())).expect("emit point");
+    assert!(point.contains(&declaration), "{point}");
+}
+
+#[test]
+fn a_point_filtered_texldp_moves_the_projected_coordinate() {
+    const OP_TEXLD: u16 = 66;
+    const TEXLD_PROJECT: u32 = 1 << 16;
+    let mut bc = ps3_sampling_program(OP_TEXLD, &[]);
+    bc[7] |= TEXLD_PROJECT;
+    let ps = parse(&bc).expect("PS3 parse");
+    let msl = emit_ps_programmable(&ps, point_filter_variant(VariantFlags::empty()))
+        .expect("emit texldp");
+    assert!(
+        msl.contains(".w)).xy + subtexel[0]))"),
+        "the offset joins the coordinate after the projective divide:\n{msl}"
+    );
+    metal_compile_or_fail(&msl);
+}
+
+#[test]
+fn a_point_filtered_texldb_keeps_its_bias_under_the_lod_table() {
+    const OP_TEXLD: u16 = 66;
+    const TEXLD_BIAS: u32 = 2 << 16;
+    let mut bc = ps3_sampling_program(OP_TEXLD, &[]);
+    bc[7] |= TEXLD_BIAS;
+    let ps = parse(&bc).expect("PS3 parse");
+    let msl = emit_ps_programmable(&ps, point_filter_variant(VariantFlags::LOD_BIAS))
+        .expect("emit texldb");
+    assert!(
+        msl.contains(
+            "s0.sample(samp0, ((in.texcoord0).xy + subtexel[0]), \
+             bias((in.texcoord0).w + lod_bias[0].x))"
+        ),
+        "{msl}"
+    );
+    metal_compile_or_fail(&msl);
+}
+
+#[test]
+fn a_point_filtered_texldl_keeps_its_level() {
+    let ps = parse(&ps3_sampling_program(OP_TEXLDL, &[])).expect("PS3 parse");
+    let msl = emit_ps_programmable(&ps, point_filter_variant(VariantFlags::empty()))
+        .expect("emit texldl");
+    assert!(
+        msl.contains(
+            "s0.sample(samp0, ((in.texcoord0).xy + subtexel[0]), level((in.texcoord0).w))"
+        ),
+        "{msl}"
+    );
+    metal_compile_or_fail(&msl);
+}
+
+#[test]
+fn an_unread_sub_texel_table_still_compiles() {
+    // The table is declared for any non-zero mask, so a point-filtered slot
+    // the shader does not sample, or one bound to a volume, leaves it unread.
+    let ps = single_sampler_ps(0x9000_0000);
+    for variant in [
+        VariantKey {
+            point_filter_mask: 0b0010,
+            ..VariantKey::default()
+        },
+        VariantKey {
+            point_filter_mask: 0b0001,
+            volume_sampler_mask: 0b0001,
+            ..VariantKey::default()
+        },
+    ] {
+        let msl = emit_ps_programmable(&ps, variant).expect("emit unread table");
+        assert!(
+            msl.contains(&format!(
+                "constant float2 *subtexel [[buffer({PS_SUBTEXEL_SLOT})]]"
+            )),
+            "{msl}"
+        );
+        assert!(!msl.contains("subtexel["), "{msl}");
+        metal_compile_or_fail(&msl);
+    }
+}
+
+#[test]
+fn a_point_filtered_ff_stage_compiles_under_metal() {
+    use mtld3d_types::D3DTA_TEXTURE;
+
+    use crate::dxso::{FfPsKey, FfStage, FfStageFlags, emit_ps_ff_named};
+    let mut stages = [FfStage {
+        color_op: narrow(D3DTOP_DISABLE),
+        ..FfStage::default()
+    }; 8];
+    stages[0] = FfStage {
+        color_op: narrow(D3DTOP_SELECTARG1),
+        color_arg1: narrow(D3DTA_TEXTURE),
+        alpha_op: narrow(D3DTOP_SELECTARG1),
+        alpha_arg1: narrow(D3DTA_TEXTURE),
+        flags: FfStageFlags::HAS_TEXTURE,
+        ..FfStage::default()
+    };
+    let ps_key = FfPsKey {
+        stages,
+        specular_add: false,
+        tt_projected_mask: 0,
+    };
+    for flags in [VariantFlags::empty(), VariantFlags::LOD_BIAS] {
+        let msl = emit_ps_ff_named(&ps_key, point_filter_variant(flags), DEFAULT_PS_ENTRY);
+        assert!(msl.contains("+ subtexel[0])"), "{msl}");
+        metal_compile_or_fail(&msl);
+    }
 }
 
 #[test]

@@ -7331,6 +7331,10 @@ pub struct LastBoundCache {
     ///
     /// Set only while a bound stage carries a non-zero bias.
     ps_lod_bias: Vec<u8>,
+    /// PS sub-texel slot: per-sampler-slot offset of a point-filtered 2D sample.
+    ///
+    /// Set only for a draw whose shader samples a point-filtered stage.
+    ps_subtexel: Vec<u8>,
     /// PS draw slot: the per-draw `PsDraw` uniform (the render scale a `vPos` read applies).
     ///
     /// Set only for a draw whose shader declares `vPos` into a scaled target;
@@ -7388,6 +7392,7 @@ impl LastBoundCache {
             ps_fog_color: Vec::new(),
             ps_bump_env: Vec::new(),
             ps_lod_bias: Vec::new(),
+            ps_subtexel: Vec::new(),
             ps_draw: Vec::new(),
             vertex_buffers: [(0, 0, 0); VERTEX_STREAM_SLOTS as usize],
             scissor_rect: None,
@@ -7419,6 +7424,7 @@ impl LastBoundCache {
         self.ps_fog_color.clear();
         self.ps_bump_env.clear();
         self.ps_lod_bias.clear();
+        self.ps_subtexel.clear();
         self.ps_draw.clear();
         self.vertex_buffers = [(0, 0, 0); VERTEX_STREAM_SLOTS as usize];
         self.scissor_rect = None;
@@ -7645,6 +7651,12 @@ impl LastBoundCache {
         update_inline_bytes(&mut self.ps_lod_bias, bytes)
     }
 
+    /// Record the sub-texel offset table; true when it differs from the last bound.
+    #[inline]
+    pub fn ps_subtexel_changed(&mut self, bytes: &[u8]) -> bool {
+        update_inline_bytes(&mut self.ps_subtexel, bytes)
+    }
+
     /// Record the `PsDraw` uniform; true when it differs from the last bound.
     #[inline]
     pub fn ps_draw_changed(&mut self, bytes: &[u8]) -> bool {
@@ -7673,29 +7685,6 @@ fn update_inline_bytes(cache: &mut Vec<u8>, bytes: &[u8]) -> bool {
     }
 }
 
-/// Debug-only mirror of what was last emitted onto the current encoder.
-///
-/// Tracks each cache-covered slot whose `Command` embeds a directly comparable
-/// value. Updated at the single command funnel (`PassState::emit_command`) and
-/// diffed against [`LastBoundCache`] before every draw via
-/// [`LastBoundCache::debug_assert_in_sync`].
-///
-/// A correct gated emit calls `<slot>_changed(v)` (advancing the cache to `v`)
-/// immediately before pushing `set_<slot>(v)` (advancing this shadow to `v`),
-/// so cache and shadow agree at every draw. A *bypass* — a `set_<slot>` pushed
-/// without its `_changed` gate — advances the shadow while the cache stays
-/// stale, and the next `debug_assert_in_sync` catches it. A clear-quad emitted
-/// mid-pass is the usual source of such a bypass, since it binds pipeline /
-/// depth-stencil / scissor / vertex-buffer state outside the per-draw gates.
-///
-/// `blend_color` (the command carries four `f32` lanes; the cache a packed
-/// `D3DCOLOR`) and the four inline-bytes slots (the command carries a pointer +
-/// length, not the bytes the cache holds) are deliberately not mirrored — they
-/// are emitted solely from `emit_draw`, never a clear-quad, so the clear-quad
-/// bypass surface (pipeline / depth-stencil / scissor / vertex buffer) stays
-/// fully covered. Multi-field slots keep their command's *packed* `param_*`
-/// form so decoding never needs a truncating cast; `debug_assert_in_sync`
-/// re-packs the cache side with widening casts only.
 /// Last-bound sentinel a null-texture bind records for its texture slot.
 ///
 /// A `SetFragmentNullTexture` command binds the shared opaque-black texture, not
@@ -7728,6 +7717,29 @@ pub const fn sampler_cache_key(handle: u64) -> u64 {
     }
 }
 
+/// Debug-only mirror of what was last emitted onto the current encoder.
+///
+/// Tracks each cache-covered slot whose `Command` embeds a directly comparable
+/// value. Updated at the single command funnel (`PassState::emit_command`) and
+/// diffed against [`LastBoundCache`] before every draw via
+/// [`LastBoundCache::debug_assert_in_sync`].
+///
+/// A correct gated emit calls `<slot>_changed(v)` (advancing the cache to `v`)
+/// immediately before pushing `set_<slot>(v)` (advancing this shadow to `v`),
+/// so cache and shadow agree at every draw. A *bypass* (a `set_<slot>` pushed
+/// without its `_changed` gate) advances the shadow while the cache stays
+/// stale, and the next `debug_assert_in_sync` catches it. A clear-quad emitted
+/// mid-pass is the usual source of such a bypass, since it binds pipeline /
+/// depth-stencil / scissor / vertex-buffer state outside the per-draw gates.
+///
+/// `blend_color` (the command carries four `f32` lanes; the cache a packed
+/// `D3DCOLOR`) and the inline-bytes slots (the command carries a pointer +
+/// length, not the bytes the cache holds) are deliberately not mirrored: they
+/// are emitted solely from `emit_draw`, never a clear-quad, so the clear-quad
+/// bypass surface (pipeline / depth-stencil / scissor / vertex buffer) stays
+/// fully covered. Multi-field slots keep their command's *packed* `param_*`
+/// form so decoding never needs a truncating cast; `debug_assert_in_sync`
+/// re-packs the cache side with widening casts only.
 #[cfg(debug_assertions)]
 #[derive(Default)]
 pub struct DebugBoundShadow {

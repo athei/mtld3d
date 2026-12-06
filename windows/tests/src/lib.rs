@@ -49,7 +49,7 @@ pub use resource::{
 };
 pub use shared::{SharedDevice, SharedQuery, SharedTexture, SharedVertexBuffer};
 pub use vertex::{
-    LitVertex, PosColorVertex, PosVertex, RhwVertex, SpecularVertex, TexturedVertex, Vertex,
-    VolumeVertex,
+    LitVertex, PosColorVertex, PosVertex, RhwTexturedVertex, RhwVertex, SpecularVertex,
+    TexturedVertex, Vertex, VolumeVertex,
 };
 pub use vtbl::deref_vtbl;

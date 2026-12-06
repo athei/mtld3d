@@ -12,7 +12,7 @@
 //! and the draws after the `Reset` must keep the extent of the full-target
 //! viewport the `Reset` restores.
 
-use mtld3d_tests::{Harness, Texture, TexturedVertex, assert_pixel_eq};
+use mtld3d_tests::{Harness, RhwTexturedVertex, Texture, TexturedVertex, assert_pixel_eq};
 use mtld3d_types::{
     D3D_OK, D3DFMT_A8R8G8B8, D3DFVF_DIFFUSE, D3DFVF_TEX1, D3DFVF_XYZ, D3DFVF_XYZRHW,
     D3DPOOL_DEFAULT, D3DPOOL_MANAGED, D3DPRESENT_INTERVAL_IMMEDIATE, D3DPRESENT_INTERVAL_ONE,
@@ -34,18 +34,6 @@ const RHW_RECT: (u16, u16, u16, u16) = (100, 300, 100, 200);
 
 /// Pixels the probes keep away from an edge, so the scaled leg reads the same answer.
 const MARGIN: u32 = 4;
-
-/// Pretransformed position, diffuse colour and one texture coordinate.
-#[repr(C)]
-struct RhwTexturedVertex {
-    x: f32,
-    y: f32,
-    z: f32,
-    rhw: f32,
-    color: u32,
-    u: f32,
-    v: f32,
-}
 
 /// When the replacement texture is created and filled, relative to the `Reset`.
 pub enum Made {

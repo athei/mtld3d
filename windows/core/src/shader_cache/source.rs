@@ -201,6 +201,7 @@ fn encode_variant(variant: VariantKey, out: &mut Vec<u8>) {
         raw_depth_red_mask,
         volume_sampler_mask,
         cube_sampler_mask,
+        point_filter_mask,
         tt_projected_mask,
         color_out_mask,
         sample_mask,
@@ -215,6 +216,7 @@ fn encode_variant(variant: VariantKey, out: &mut Vec<u8>) {
         raw_depth_red_mask,
         volume_sampler_mask,
         cube_sampler_mask,
+        point_filter_mask,
     ] {
         out.extend_from_slice(&mask.to_le_bytes());
     }
@@ -239,6 +241,7 @@ fn decode_variant(reader: &mut RecipeReader<'_>) -> Option<VariantKey> {
         raw_depth_red_mask: reader.u16()?,
         volume_sampler_mask: reader.u16()?,
         cube_sampler_mask: reader.u16()?,
+        point_filter_mask: reader.u16()?,
         tt_projected_mask: reader.u8()?,
         color_out_mask: reader.u8()?,
         sample_mask: reader.u8()?,
