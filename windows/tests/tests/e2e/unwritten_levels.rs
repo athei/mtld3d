@@ -11,10 +11,10 @@ use mtld3d_tests::{
 };
 use mtld3d_types::{
     D3DBOX, D3DFMT_DXT1, D3DFMT_X8R8G8B8, D3DFVF_DIFFUSE, D3DFVF_TEX1, D3DFVF_TEXTUREFORMAT3,
-    D3DFVF_XYZ, D3DLOCK_DISCARD, D3DPOOL_DEFAULT, D3DPOOL_MANAGED, D3DPOOL_SYSTEMMEM,
-    D3DPT_TRIANGLELIST, D3DRECT, D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV, D3DSAMP_ADDRESSW,
-    D3DSAMP_MAGFILTER, D3DSAMP_MAXMIPLEVEL, D3DSAMP_MINFILTER, D3DSAMP_MIPFILTER,
-    D3DTADDRESS_CLAMP, D3DTEXF_POINT, D3DUSAGE_DYNAMIC,
+    D3DFVF_XYZ, D3DLOCK_DISCARD, D3DLOCK_READONLY, D3DPOOL_DEFAULT, D3DPOOL_MANAGED,
+    D3DPOOL_SYSTEMMEM, D3DPT_TRIANGLELIST, D3DRECT, D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV,
+    D3DSAMP_ADDRESSW, D3DSAMP_MAGFILTER, D3DSAMP_MAXMIPLEVEL, D3DSAMP_MINFILTER, D3DSAMP_MIPFILTER,
+    D3DTADDRESS_CLAMP, D3DTEXF_POINT, D3DUSAGE_AUTOGENMIPMAP, D3DUSAGE_DYNAMIC,
 };
 
 pub const BLACK: u32 = 0xFF00_0000;
@@ -393,6 +393,156 @@ fn a_level_no_upload_reaches_samples_black_after_released_textures_of_its_shape(
 #[test]
 fn a_default_pool_level_no_update_reaches_samples_black_after_released_textures() {
     check_unwritten_level_samples_black(D3DPOOL_DEFAULT, update_dxt1_level);
+}
+
+/// A new texture nothing writes samples black after same-shape textures go.
+///
+/// No write marks any level of the probe, so only the upload a new level
+/// owes from its creation carries the zeroed staging to the GPU. Covered for
+/// a managed texture, a dynamic default-pool one, and a static default-pool
+/// one, whose staging is released at creation and comes back zeroed for that
+/// upload. The released textures are filled through `LockRect`, or through
+/// `UpdateSurface` where the pool refuses a lock.
+#[test]
+fn a_new_texture_nothing_writes_samples_black_after_released_textures_of_its_shape() {
+    let yellow = dxt1_solid_block(YELLOW_565);
+    let h = Harness::new();
+    for (pool, usage) in [
+        (D3DPOOL_MANAGED, 0),
+        (D3DPOOL_DEFAULT, D3DUSAGE_DYNAMIC),
+        (D3DPOOL_DEFAULT, 0),
+    ] {
+        let lockable = pool == D3DPOOL_MANAGED || usage & D3DUSAGE_DYNAMIC != 0;
+        let create = || h.create_texture(PROBE_SIDE, PROBE_SIDE, 1, usage, D3DFMT_DXT1, pool);
+        let sampled = probe_after_releases(
+            &h,
+            || {
+                let tex = create();
+                if lockable {
+                    lock_dxt1_level(&h, &tex, 0, yellow);
+                } else {
+                    update_dxt1_level(&h, &tex, 0, yellow);
+                }
+                assert_released_yellow(draw_quadrants(&h, &tex, BLACK)[0]);
+            },
+            || draw_quadrants(&h, &create(), CLEAR),
+        );
+        assert!(
+            sampled.iter().all(|quadrants| *quadrants == [0; 4]),
+            "pool {pool}, usage {usage:#x}: a level nothing wrote samples black in every round, \
+             got {sampled:06x?}"
+        );
+    }
+}
+
+/// A compressed `AUTOGENMIPMAP` texture sampled past level 0 reads level 0's colour.
+///
+/// Nothing generates a block-compressed chain and the application addresses
+/// level 0 alone, so the texture holds that one level, and a sampler clamped
+/// to level 1 reads it, as it reads the generated level 1 of a solid level 0.
+/// A chain held below level 0 would be memory no upload or generation
+/// reached. `Levels` 0 asks for the full chain, the case that held one.
+#[test]
+fn a_compressed_autogen_texture_samples_level_0_past_its_first_level() {
+    let yellow = dxt1_solid_block(YELLOW_565);
+    let h = Harness::new();
+    assert_eq!(h.set_sampler_state(0, D3DSAMP_MIPFILTER, D3DTEXF_POINT), 0);
+    assert_eq!(h.set_sampler_state(0, D3DSAMP_MAXMIPLEVEL, 1), 0);
+    for (pool, levels) in [
+        (D3DPOOL_MANAGED, 0),
+        (D3DPOOL_MANAGED, 1),
+        (D3DPOOL_DEFAULT, 0),
+    ] {
+        let tex = h.create_texture(
+            PROBE_SIDE,
+            PROBE_SIDE,
+            levels,
+            D3DUSAGE_AUTOGENMIPMAP,
+            D3DFMT_DXT1,
+            pool,
+        );
+        assert_eq!(
+            tex.level_count(),
+            1,
+            "pool {pool}, Levels {levels}: GetLevelCount"
+        );
+        if pool == D3DPOOL_MANAGED {
+            lock_dxt1_level(&h, &tex, 0, yellow);
+        } else {
+            update_dxt1_level(&h, &tex, 0, yellow);
+        }
+        let sampled = draw_quadrants(&h, &tex, CLEAR).map(|pixel| pixel & RGB);
+        assert_eq!(
+            sampled,
+            [YELLOW_X8 & RGB; 4],
+            "pool {pool}, Levels {levels}: a sampler clamped to level 1 reads level 0's yellow"
+        );
+    }
+}
+
+/// A partial `StretchRect` into a new offscreen-plain surface leaves the rest reading black.
+///
+/// The copy claims the surface's level for the GPU, and the texels it leaves
+/// alone must read zero, as a D3D9 surface nothing wrote does, both through a
+/// `StretchRect` of the surface over the back buffer and through a `LockRect`,
+/// which reads the claimed level back. The level's owed upload runs ahead of
+/// the copy, so the copy's column stays.
+#[test]
+fn texels_a_partial_stretch_rect_leaves_alone_in_a_new_offscreen_plain_read_black() {
+    // Texels of the probe's first row a lock reads: inside the copied column,
+    // just past it, and at the far edge.
+    const LOCKED_TEXELS: [usize; 3] = [0, 4, PROBE_SIDE as usize - 1];
+    let h = Harness::new();
+    let back_buffer = h.render_target(0);
+    let create = || {
+        h.create_offscreen_plain_surface(PROBE_SIDE, PROBE_SIDE, D3DFMT_X8R8G8B8, D3DPOOL_DEFAULT)
+    };
+    let stretch = |surface: &Surface<'_>, clear: u32| {
+        h.render_once(clear, |d| {
+            assert_eq!(
+                d.stretch_rect(surface, &back_buffer, D3DTEXF_POINT),
+                0,
+                "StretchRect the surface over the back buffer"
+            );
+        });
+        BLOCK_COLUMNS.map(|(x, y)| h.read_pixel(x, y))
+    };
+    let source = create();
+    assert_eq!(
+        h.color_fill_hr(&source, RED_X8),
+        0,
+        "ColorFill the source red"
+    );
+    let column: (i32, i32, i32, i32) = FIRST_COLUMN_RECT.into();
+    let sampled = probe_after_releases(
+        &h,
+        || {
+            let surface = create();
+            assert_eq!(h.color_fill_hr(&surface, YELLOW_X8), 0, "ColorFill yellow");
+            assert_released_yellow(stretch(&surface, BLACK)[0]);
+        },
+        || {
+            let probe = create();
+            assert_eq!(
+                h.stretch_rect_rects(&source, column, &probe, column, D3DTEXF_POINT),
+                0,
+                "StretchRect the source's first block column into the probe"
+            );
+            let [col0, col1, col2, col3] = stretch(&probe, CLEAR);
+            let locked = probe.lock_rect(D3DLOCK_READONLY);
+            let row = locked.as_u32(PROBE_SIDE as usize);
+            let [inside, past, edge] = LOCKED_TEXELS.map(|x| row[x]);
+            [col0, col1, col2, col3, inside, past, edge]
+        },
+    );
+    assert!(
+        sampled
+            .iter()
+            .all(|read| *read == [RED_RGB, 0, 0, 0, RED_RGB, 0, 0]),
+        "the probe reads the copied column and zero beyond it, through a StretchRect over the \
+         back buffer (first four) and through LockRect (last three), in every round, got \
+         {sampled:06x?}"
+    );
 }
 
 /// The texels between two `UpdateSurface` writes of a new default-pool level sample black.

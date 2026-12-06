@@ -10,7 +10,8 @@
 //! the lookup table. `format_name` is pinned on both sides: a mapped name,
 //! and the fixed unknown fallback that callers log the raw code beside. The
 //! render-target family is pinned, and every float format answers the filter
-//! query.
+//! query. `autogen_backing_levels` is pinned for a generated chain, a
+//! compressed format and the NOAUTOGEN fallback.
 
 use mtld3d_types::{D3DUSAGE_NONSECURE, D3DUSAGE_WRITEONLY};
 
@@ -27,12 +28,12 @@ use super::{
     D3DUSAGE_QUERY_LEGACYBUMPMAP, D3DUSAGE_QUERY_POSTPIXELSHADER_BLENDING, D3DUSAGE_QUERY_SRGBREAD,
     D3DUSAGE_QUERY_SRGBWRITE, D3DUSAGE_QUERY_VERTEXTEXTURE, D3DUSAGE_QUERY_WRAPANDMIP,
     D3DUSAGE_RENDERTARGET, D3DUSAGE_RTPATCHES, D3DUSAGE_SOFTWAREPROCESSING, PixelFormat,
-    RenderScale, StandaloneSurfaceKind, Swizzle, block_row_pitch, compute_mip_count,
-    compute_mip_size, compute_volume_mip_count, depth_format_bytes_per_pixel, format_name,
-    is_advertised_depth_format, is_back_buffer_format, is_depth_format, is_mapped_color_format,
-    is_volume_texture_format, linear_mip_size, linear_row_pitch, map_d3d_depth_format,
-    map_d3d_format, resolve_mip_levels, standalone_surface_bytes, surface_bytes,
-    usage_allowed_for_rtype,
+    RenderScale, StandaloneSurfaceKind, Swizzle, autogen_backing_levels, block_row_pitch,
+    compute_mip_count, compute_mip_size, compute_volume_mip_count, depth_format_bytes_per_pixel,
+    format_name, is_advertised_depth_format, is_back_buffer_format, is_depth_format,
+    is_mapped_color_format, is_volume_texture_format, linear_mip_size, linear_row_pitch,
+    map_d3d_depth_format, map_d3d_format, resolve_mip_levels, standalone_surface_bytes,
+    surface_bytes, usage_allowed_for_rtype,
 };
 
 /// Every mapped colour format, in `format_name` order.
@@ -1164,6 +1165,37 @@ fn a_requested_level_count_is_capped_at_the_natural_chain() {
     assert_eq!(resolve_mip_levels(20, natural), natural);
     // A 1x1 texture has exactly one level, whatever is asked for.
     assert_eq!(resolve_mip_levels(4, compute_mip_count(1, 1)), 1);
+}
+
+/// An autogen texture whose levels the GPU generates backs the whole chain, whatever `Levels` was.
+#[test]
+fn a_generated_autogen_chain_backs_every_level() {
+    let natural = compute_mip_count(64, 64);
+    assert_eq!(autogen_backing_levels(false, false, natural), natural);
+}
+
+/// A compressed autogen texture backs level 0 alone: nothing generates or uploads the levels below.
+#[test]
+fn a_compressed_autogen_texture_backs_one_level() {
+    let natural = compute_mip_count(64, 64);
+    assert!(
+        map_d3d_format(D3DFMT_DXT1).is_some_and(|mapping| mapping.is_compressed()),
+        "DXT1 maps to a compressed format"
+    );
+    assert_eq!(autogen_backing_levels(false, true, natural), 1);
+}
+
+/// A format on the NOAUTOGEN fallback backs one level, compressed or not.
+#[test]
+fn a_noautogen_texture_backs_one_level() {
+    let natural = compute_mip_count(64, 64);
+    for compressed in [false, true] {
+        assert_eq!(
+            autogen_backing_levels(true, compressed, natural),
+            1,
+            "compressed {compressed}"
+        );
+    }
 }
 
 #[test]

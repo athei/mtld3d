@@ -16,7 +16,11 @@
 //! The `decide_staging_write` cases walk every combination of the write facts and pin the frame
 //! rule on its own. The `staging_lazy_class` cases pin that only a default-pool 2D
 //! render-target or shared texture starts without staging, and that a shared one never
-//! joins the class that releases. The `snapshot_box` cases pin the box
+//! joins the class that releases. The `gpu_copy_holds_pixels` cases pin that a level uploaded
+//! only with its creation's zeroes fills released staging with zero until a GPU write lands in
+//! it. The `new_levels_owe_upload` cases pin that every texture the
+//! CPU side fills starts owing each level an upload, and that a texture drawn on the GPU and a
+//! depth texture do not. The `snapshot_box` cases pin the box
 //! offset, block rows and pitch alignment and the boxes left to the staging, and the
 //! `copy_rows` cases the strides and the bounds a copy refuses.
 
@@ -1642,6 +1646,141 @@ fn a_never_uploaded_shared_texture_uploads_what_was_written() {
         assert!(
             !first_upload_carries_level(false, false, usage, TextureFlags::SHARED),
             "usage {usage:#x}"
+        );
+    }
+}
+
+// ── gpu_copy_holds_pixels ──
+
+/// A level uploaded only with its creation's zeroes takes zeroed pages for a partial write.
+///
+/// The inputs a static default-pool level has after a bind before its data
+/// arrives: uploaded once, with zeroes. Taking `was_uploaded` alone chose a
+/// read back, a blocking flush and blit that also kept the staging for good.
+#[test]
+fn a_level_uploaded_only_with_zeroes_fills_released_staging_with_zero() {
+    assert_eq!(
+        released_level_write_fill(false, true),
+        ReleasedLevelFill::ReadBack,
+        "an uploaded level read back on its own"
+    );
+    let holds = gpu_copy_holds_pixels(true, true, false);
+    assert!(!holds, "the zero upload leaves the GPU copy zero");
+    assert_eq!(
+        released_level_write_fill(false, holds),
+        ReleasedLevelFill::Zeroed
+    );
+    assert_eq!(
+        released_level_lock_fill(DEFAULT_FLAGS, holds),
+        ReleasedLevelFill::Zeroed
+    );
+    assert_eq!(
+        released_level_write_fill(true, holds),
+        ReleasedLevelFill::AsAllocated
+    );
+}
+
+/// A GPU write into a level uploaded only with zeroes makes a partial write read the level back.
+#[test]
+fn a_gpu_write_after_the_zero_upload_reads_the_level_back() {
+    let holds = gpu_copy_holds_pixels(true, true, true);
+    assert!(holds);
+    assert_eq!(
+        released_level_write_fill(false, holds),
+        ReleasedLevelFill::ReadBack
+    );
+    assert_eq!(
+        released_level_lock_fill(DEFAULT_FLAGS, holds),
+        ReleasedLevelFill::ReadBack
+    );
+}
+
+/// Without a zero-only upload the GPU copy holds pixels exactly when the level was uploaded.
+#[test]
+fn a_level_past_its_zero_upload_holds_what_it_uploaded() {
+    for (was_uploaded, gpu_holds) in [(false, false), (false, true), (true, false), (true, true)] {
+        assert_eq!(
+            gpu_copy_holds_pixels(was_uploaded, false, gpu_holds),
+            was_uploaded,
+            "was_uploaded {was_uploaded}, gpu_holds {gpu_holds}"
+        );
+    }
+}
+
+// ── new_levels_owe_upload ──
+
+/// Every texture the CPU side fills starts owing each level an upload, in every pool and shape.
+///
+/// The default-pool static class among them, whose staging is released at
+/// creation, and an offscreen-plain surface, which a partial copy may claim
+/// first.
+#[test]
+fn a_texture_the_cpu_fills_starts_owing_every_level_an_upload() {
+    for usage in [
+        NO_USAGE,
+        D3DUSAGE_DYNAMIC,
+        mtld3d_types::D3DUSAGE_AUTOGENMIPMAP,
+    ] {
+        for flags in [
+            TextureFlags::empty(),
+            TextureFlags::CUBE,
+            TextureFlags::VOLUME_TEXTURE,
+            TextureFlags::OFFSCREEN_PLAIN,
+            TextureFlags::AUTOGEN_MIPMAP,
+            TextureFlags::CPU_ONLY,
+        ] {
+            assert!(
+                new_levels_owe_upload(usage, flags),
+                "usage {usage:#x}, flags {flags:?}"
+            );
+        }
+    }
+}
+
+/// A render target and a shared texture start owing no upload: the GPU defines their pixels.
+#[test]
+fn a_texture_drawn_on_the_gpu_starts_owing_no_upload() {
+    for flags in [TextureFlags::empty(), TextureFlags::CUBE] {
+        assert!(
+            !new_levels_owe_upload(D3DUSAGE_RENDERTARGET, flags),
+            "flags {flags:?}"
+        );
+    }
+    for usage in [NO_USAGE, D3DUSAGE_RENDERTARGET] {
+        assert!(
+            !new_levels_owe_upload(usage, TextureFlags::SHARED),
+            "usage {usage:#x}"
+        );
+    }
+}
+
+/// A depth format starts clean: D3D9 leaves its contents undefined.
+#[test]
+fn a_depth_texture_starts_owing_no_upload() {
+    for usage in [NO_USAGE, D3DUSAGE_DYNAMIC, D3DUSAGE_DEPTHSTENCIL] {
+        assert!(
+            !new_levels_owe_upload(usage, TextureFlags::DEPTH_FORMAT),
+            "usage {usage:#x}"
+        );
+    }
+}
+
+/// The upload a new level owes carries the whole level until the GPU holds pixels of it.
+///
+/// A copy into the level flushes it before it claims it, so the owed upload
+/// is scheduled while the GPU holds nothing of the level and carries all of
+/// it, the texels the copy leaves alone included.
+#[test]
+fn the_upload_a_new_level_owes_carries_the_whole_level() {
+    for flags in [
+        TextureFlags::empty(),
+        TextureFlags::CUBE,
+        TextureFlags::OFFSCREEN_PLAIN,
+    ] {
+        assert!(new_levels_owe_upload(NO_USAGE, flags), "flags {flags:?}");
+        assert!(
+            first_upload_carries_level(false, false, NO_USAGE, flags),
+            "flags {flags:?}"
         );
     }
 }
