@@ -1344,13 +1344,15 @@ exactly as on any other leg; the legs carry none today.
 
 ### The `real` backlog
 
-None: no failing site is `real` today.
+- `d3d9ex.c/test_shared_handle` 3881: a new shared `D3DPOOL_DEFAULT`
+  texture is refused with `D3DERR_NOTAVAILABLE`, the test releases the
+  null texture, and the access violation ends the `d3d9ex` subtest on
+  every key (#1350).
 
-Every failing site is a recorded decision (`expected`), a pin above the
-usual read, because the site
-reads lower on other hardware or flaps below it here (`ceiling`), or a known
-flap (`flaky`), each with its rationale in the
-per-cluster section below.
+Every other failing site is a recorded decision (`expected`), a pin above
+the usual read, because the site reads lower on other hardware or flaps
+below it here (`ceiling`), or a known flap (`flaky`), each with its
+rationale in the per-cluster section below.
 
 The `device` subtest used to die silently inside test_volume_get_container
 (a `GetContainer` that answered E_NOINTERFACE with a null container, which
@@ -2105,10 +2107,10 @@ implemented yet"), so the create answers `D3DERR_NOTAVAILABLE` and writes a
 null texture (3881 reads `hr 0x8876086a`). The test releases the texture
 without checking the create, reads through that null pointer and ends the
 process in an access violation (`subtest exited: code 5`), `crash=1` on
-every key. The test's other creates (a shared
-offscreen plain, buffers, cube and volume textures, a render target and a
-depth-stencil surface, and their system-memory forms) never run, and
-neither does any test after it: `test_backbuffer_resize`,
+every key (#1350). The test's other creates (a shared offscreen plain,
+buffers, cube and volume textures, a render target and a depth-stencil
+surface, and their system-memory forms) never run, and neither does any
+test after it: `test_backbuffer_resize`,
 `test_format_unknown`, `test_device_caps`, `test_frame_latency`,
 `test_resource_access`, `test_sysmem_draw`, `test_pinned_buffers`,
 `test_desktop_window` and `test_scene`. The sites those clusters carried
@@ -2124,13 +2126,15 @@ ATI2 is offered as a 2D and cube texture, backed by BC5, so the ATI2 rows of
 and the 2D and cube ATI2 passes of `visual.c/test_updatetexture` run instead
 of skipping. The `d3d9ex.c` volume loop creates an ATI2 volume in the
 scratch pool without asking `CheckDeviceFormat` first, and the scratch
-create now succeeds, so 4691 passes (the `d3d9ex.c` copy runs on no key
-while `test_shared_handle` ends that subtest). Every other run row passes,
-the lock of a non-dynamic default-pool level and cube face (device.c:13952,
-d3d9ex.c:4639) and the scratch plain's pitch of 128 and offset of 7740 at
-(60, 60) (device.c:8503, 8515) included; the only new failures are the
-`test_miptree_layout` pointer counts. Volumes and offscreen plains outside
-the scratch pool stay refused and unadvertised, so the volume rows of
+create succeeds. Every other run row passes, the lock of a non-dynamic
+default-pool level and cube face (device.c:13952) and the scratch plain's
+pitch of 128 and offset of 7740 at (60, 60) (device.c:8503, 8515)
+included; the only new failures are the `test_miptree_layout` pointer
+counts. The `d3d9ex.c` copy's sites, the ATI2 volume (4691) and the
+default-pool lock (4639), passed on Wine 11.21's tests and run on no key
+while `test_shared_handle` ends that subtest (#1350). Volumes and
+offscreen plains outside the scratch pool stay refused and unadvertised,
+so the volume rows of
 `device.c/test_resource_access` and `test_updatetexture` still skip, and
 the plain rows' `todo_wine` checks of the refusal print `Test succeeded
 inside todo block`, which the runner does not count. `test_3dc_formats`
