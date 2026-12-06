@@ -7287,12 +7287,9 @@ fn create_texture_path(info: &TextureCreateArgs) -> i32 {
     let autogen_requested = usage & D3DUSAGE_AUTOGENMIPMAP != 0;
     let noautogen = autogen_requested && mtld3d_core::format::uses_noautogen_fallback(format);
     let autogen_mipmap = autogen_requested && !noautogen;
-    let autogen_full_chain = autogen_mipmap && !fmt.is_compressed();
     let natural_levels = compute_mip_count(width, height);
-    let actual_levels = if noautogen {
-        1
-    } else if autogen_full_chain {
-        natural_levels
+    let actual_levels = if autogen_requested {
+        mtld3d_core::format::autogen_backing_levels(noautogen, fmt.is_compressed(), natural_levels)
     } else {
         resolve_create_levels("CreateTexture", levels, natural_levels)
     };
@@ -8116,12 +8113,9 @@ extern "system" fn device_create_cube_texture(
     let autogen_requested = usage & D3DUSAGE_AUTOGENMIPMAP != 0;
     let noautogen = autogen_requested && mtld3d_core::format::uses_noautogen_fallback(format);
     let autogen_mipmap = autogen_requested && !noautogen;
-    let autogen_full_chain = autogen_mipmap && !fmt.is_compressed();
     let natural_levels = compute_mip_count(edge_length, edge_length);
-    let actual_levels = if noautogen {
-        1
-    } else if autogen_full_chain {
-        natural_levels
+    let actual_levels = if autogen_requested {
+        mtld3d_core::format::autogen_backing_levels(noautogen, fmt.is_compressed(), natural_levels)
     } else {
         resolve_create_levels("CreateCubeTexture", levels, natural_levels)
     };

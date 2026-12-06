@@ -14,7 +14,7 @@ use mtld3d_types::{
     D3DFVF_XYZ, D3DLOCK_DISCARD, D3DLOCK_READONLY, D3DPOOL_DEFAULT, D3DPOOL_MANAGED,
     D3DPOOL_SYSTEMMEM, D3DPT_TRIANGLELIST, D3DRECT, D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV,
     D3DSAMP_ADDRESSW, D3DSAMP_MAGFILTER, D3DSAMP_MAXMIPLEVEL, D3DSAMP_MINFILTER, D3DSAMP_MIPFILTER,
-    D3DTADDRESS_CLAMP, D3DTEXF_POINT, D3DUSAGE_DYNAMIC,
+    D3DTADDRESS_CLAMP, D3DTEXF_POINT, D3DUSAGE_AUTOGENMIPMAP, D3DUSAGE_DYNAMIC,
 };
 
 pub const BLACK: u32 = 0xFF00_0000;
@@ -431,6 +431,51 @@ fn a_new_texture_nothing_writes_samples_black_after_released_textures_of_its_sha
             sampled.iter().all(|quadrants| *quadrants == [0; 4]),
             "pool {pool}, usage {usage:#x}: a level nothing wrote samples black in every round, \
              got {sampled:06x?}"
+        );
+    }
+}
+
+/// A compressed `AUTOGENMIPMAP` texture sampled past level 0 reads level 0's colour.
+///
+/// Nothing generates a block-compressed chain and the application addresses
+/// level 0 alone, so the texture holds that one level, and a sampler clamped
+/// to level 1 reads it, as it reads the generated level 1 of a solid level 0.
+/// A chain held below level 0 would be memory no upload or generation
+/// reached. `Levels` 0 asks for the full chain, the case that held one.
+#[test]
+fn a_compressed_autogen_texture_samples_level_0_past_its_first_level() {
+    let yellow = dxt1_solid_block(YELLOW_565);
+    let h = Harness::new();
+    assert_eq!(h.set_sampler_state(0, D3DSAMP_MIPFILTER, D3DTEXF_POINT), 0);
+    assert_eq!(h.set_sampler_state(0, D3DSAMP_MAXMIPLEVEL, 1), 0);
+    for (pool, levels) in [
+        (D3DPOOL_MANAGED, 0),
+        (D3DPOOL_MANAGED, 1),
+        (D3DPOOL_DEFAULT, 0),
+    ] {
+        let tex = h.create_texture(
+            PROBE_SIDE,
+            PROBE_SIDE,
+            levels,
+            D3DUSAGE_AUTOGENMIPMAP,
+            D3DFMT_DXT1,
+            pool,
+        );
+        assert_eq!(
+            tex.level_count(),
+            1,
+            "pool {pool}, Levels {levels}: GetLevelCount"
+        );
+        if pool == D3DPOOL_MANAGED {
+            lock_dxt1_level(&h, &tex, 0, yellow);
+        } else {
+            update_dxt1_level(&h, &tex, 0, yellow);
+        }
+        let sampled = draw_quadrants(&h, &tex, CLEAR).map(|pixel| pixel & RGB);
+        assert_eq!(
+            sampled,
+            [YELLOW_X8 & RGB; 4],
+            "pool {pool}, Levels {levels}: a sampler clamped to level 1 reads level 0's yellow"
         );
     }
 }

@@ -1159,6 +1159,21 @@ pub fn resolve_mip_levels(requested: u32, natural: u32) -> u32 {
     }
 }
 
+/// The level count of the Metal texture behind a `D3DUSAGE_AUTOGENMIPMAP` create.
+///
+/// The application addresses level 0 alone (`GetLevelCount` reports 1), so
+/// every level below it exists only for the GPU's mip generation to fill. The
+/// whole `natural` chain when that generation runs for the format, and one
+/// level when it does not: a block-compressed format, which Metal's
+/// `generateMipmaps` cannot write, or a format on the `D3DOK_NOAUTOGEN`
+/// fallback ([`uses_noautogen_fallback`]). A level nothing generates is one
+/// no upload reaches either, and sampling it would read memory nothing wrote.
+/// The create's `Levels`, 0 or 1 under `AUTOGENMIPMAP`, does not change this.
+#[must_use]
+pub const fn autogen_backing_levels(noautogen: bool, compressed: bool, natural: u32) -> u32 {
+    if noautogen || compressed { 1 } else { natural }
+}
+
 /// Which allocation shape a standalone surface's VRAM charge covers.
 ///
 /// The two standalone-surface entry points spend memory differently once
