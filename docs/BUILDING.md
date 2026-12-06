@@ -373,6 +373,10 @@ the i686 pair in `wine/i386-windows`, the ARM64X pair in
 `wine/aarch64-windows`, the arm64 `mtld3d.so` in `wine/aarch64-unix`, the
 unmarked `d3d9.dll` of both PE builds under `native/`, and the 32-bit and
 hybrid prefix markers; [`INSTALL.md`](../INSTALL.md) says which goes where.
+After it, `make -o windows-i686 -o unix-arm64 test-e2e-i686 PROD=1` runs
+the i686 leg against the binaries it packed. The `-o` options keep make from
+linking the i686 pair again, which would write another link time into each
+DLL's header, so the leg would test other bytes than the bundle holds.
 
 `make bundle-native-d3d` builds the production `libd3d9.dylib` and packs the
 native build's pair into `windows/target/`, `mtld3d-native-d3d.tar.xz` and
@@ -386,9 +390,10 @@ dylib again from the same static library, which gives the same bytes (the
 Makefile's `native-d3d` says why), and runs the end-to-end suite against it,
 cloned beside the test binary.
 
-CI's release job, on xcode-27, builds the native pair and runs that native
-leg first, then builds the Wine bundle against the arm64 Wine, and drafts the
-release with the four archives only when the leg is green.
+CI's release jobs, on xcode-27, build the native pair and run that native
+leg in one job, and build the Wine bundle against the arm64 Wine and run the
+i686 leg against its binaries in another, in parallel. A last job drafts the
+release with the four archives only when both legs are green.
 
 `make version-check TAG=vX.Y.Z` checks that a tag agrees with the version
 both workspaces carry. The release procedure is in

@@ -497,6 +497,28 @@ class LegTests(FakeWineTestCase):
         self.assertNotEqual(gate, -1, bundle)
         self.assertLess(gate, bundle.index("tar -cJf "), bundle)
 
+    def test_the_release_wine_leg_installs_the_files_the_bundle_packs(self):
+        # The release job runs `make bundle`, then the i686 leg with the build
+        # leaves held as done (`-o`), because the i686 link writes the link
+        # time into each DLL: the leg installs the very files the bundle
+        # copies, and links and compiles nothing of the layer.
+        out = "windows/target/i686-pc-windows-msvc/production"
+        so = "unix/target/aarch64-apple-darwin/production/mtld3d.so"
+        bundle = self.dry_run(self.arm64, "bundle")
+        for name in ("mtld3d.dll", "d3d9.dll"):
+            self.assertRegex(bundle, rf"cp -c {out}/{name}\s+\S+/bundle/wine/i386-windows/")
+        self.assertRegex(bundle, rf"cp -c {so}\s+\S+/bundle/wine/aarch64-unix/")
+        leg = self.dry_run(self.arm64, "-o", "windows-i686", "-o", "unix-arm64", "PROD=1",
+                           "test-e2e-i686")
+        self.assertIn(f"cp -c {out}/mtld3d.dll {out}/mtld3d.pdb {out}/d3d9.dll {out}/d3d9.pdb ", leg)
+        self.assertIn(f"cp -c {so} ", leg)
+        for build in ("lld-link ", "--crate-type "):
+            self.assertNotIn(build, leg)
+        self.assertIn("--target i686-pc-windows-msvc --message-format", leg)
+        self.assertIn("--profile production -p mtld3d-e2e ", leg)
+        # Without `-o` the same leg links the pair again.
+        self.assertIn("lld-link ", self.dry_run(self.arm64, "PROD=1", "test-e2e-i686"))
+
     def test_the_native_bundle_packs_the_library_and_its_symbols_apart(self):
         # A real run on a fake dylib, with the build, the link, the export
         # gate's reader and `dsymutil` faked and the release profile, whose

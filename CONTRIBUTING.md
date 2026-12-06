@@ -706,11 +706,11 @@ directory of their own. Only `build` saves caches, and only those whose key
 missed, so a pull request's run saves only what main's caches lack, and
 `cache-cleanup.yml` deletes a pull request's caches when it closes.
 
-Production bundles are built by the release job only, also on xcode-27, so
-they carry the ARM64X pair beside the i686 build. The same job builds the
-native build's two archives and runs the native end-to-end leg against the
-production dylib they carry before it drafts the release (see "Cutting a
-release"). Every run on `main` has its own concurrency group so pending runs
+Production bundles are built by the release jobs only, also on xcode-27, so
+they carry the ARM64X pair beside the i686 build. Each of the two bundle jobs
+runs one end-to-end leg against the production binaries its archives carry
+before the last job drafts the release (see "Cutting a release"). Every run
+on `main` has its own concurrency group so pending runs
 survive later pushes and every commit keeps its CI result. PR updates cancel
 the superseded run. The test machines carry no toolchain: they install the
 stage (`STAGE=<dir>`) and run the end-to-end and conformance suites, and
@@ -818,17 +818,32 @@ and the report there. A regression it reports is fixed before the tag or named
 in the notes.
 
 Land that commit and wait for its run on `main` to go green. Then push the
-tag. The release job refuses a tag whose version disagrees with either
-workspace, and refuses one whose commit has no green run on `main`; a tag
-pushed while that run is still going is waited on rather than rejected. It
-builds the bundles itself, after the tag exists, because every binary stamps
-`git describe` and one built before the tag names the previous release. The
-native archives come first, then the native end-to-end leg against the
-production `libd3d9.dylib` they hold (`make test-e2e-native-d3d PROD=1`, one
-test at a time as the e2e legs run; it links the dylib again, byte for byte
-the same, and the job compares the two), then the Wine bundle; a red leg
-drafts nothing. Main's run tested the `release` profile; this leg is the
-only test of the file that ships.
+tag. The tag runs three jobs. The bundle jobs build the bundles, after the
+tag exists, because every binary stamps `git describe` and one built before
+the tag names the previous release, and each first refuses a tag whose
+version disagrees with either workspace. They run in parallel, each with one
+end-to-end leg against what it packs, one test at a time as the e2e legs
+run:
+
+- `release-native-d3d`: `make bundle-native-d3d`, then `make
+  test-e2e-native-d3d PROD=1`, which links the dylib again, byte for byte
+  the same, and the job compares the two.
+- `release-wine`: `make bundle`, then the i686 leg (`make -o windows-i686 -o
+  unix-arm64 test-e2e-i686 PROD=1`), which installs the bundle's binaries
+  without linking them again, and the job compares the installed files with
+  the bundle's `wine/` ones.
+
+Each hands its two archives on as an artifact. The last job, `release`,
+needs both: it refuses a commit with no green run on `main`, waiting for a
+run still going rather than rejecting it, and drafts the release with the
+four archives; it builds nothing. A red leg drafts nothing. Main's run tested
+the `release` profile; these legs are the only test of the files that ship.
+The ARM64X pair ships tested in the `release` profile only.
+
+A change to these jobs is run before it lands by dispatching `ci.yml` on its
+branch with `release_dry_run`: `gh workflow run ci.yml --ref <branch> -f
+release_dry_run=true`. That runs the three jobs and none of the matrix, and
+skips the version check, the wait for `main` and the draft.
 
 What is left is the notes and the publish. Group the points into sections rather
 than one flat list, give the two or three headline items a section each, and end
