@@ -6223,8 +6223,8 @@ impl FrameEncoder {
     /// returns otherwise.
     ///
     /// Kept out of line like those two: its only caller is the draw's
-    /// texture loop, and inlined there its probe and its warning took
-    /// registers and set-up from every draw, point-filtered or not.
+    /// texture loop, and inlined there, its probe and warning take registers
+    /// and loop set-up from every draw, point-filtered or not.
     #[inline(never)]
     pub fn get_texture_sample_handle_and_subtexel_by_id(
         &self,
