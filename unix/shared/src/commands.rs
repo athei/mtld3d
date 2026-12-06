@@ -68,8 +68,10 @@ pub enum CommandType {
     /// draws from that buffer, since Metal has no inline-index form.
     DrawIndexedPrimitivesUp = 17,
     // 18 was SetDepthClipMode; the D3D9 depth-clamp rule is realized in the
-    // FF vertex shader now (`pos_fixup.z`), because encoder-level clamp is
-    // not honoured by every Metal device.
+    // FF vertex shader now (`pos_fixup.z`), because the hosted runner's
+    // paravirtual GPU ignores encoder-level clamp under the validation layer
+    // the test legs run (the `Paravirtual: depth clip mode clamp` rows of
+    // `.github/workflows/probe-metal.yml`).
     /// `encoder.setStencilReferenceValue:`
     ///
     /// The reference value the stencil test compares against, and the source

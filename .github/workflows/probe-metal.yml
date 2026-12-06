@@ -876,8 +876,9 @@ jobs:
           exit 0
       # The FF vertex shader clamps an XYZRHW draw's z when the depth test is
       # inactive (`pos_fixup.z`, windows/core/src/dxso/ff.rs) because the
-      # paravirtual device ignored the encoder's `MTLDepthClipMode::Clamp`
-      # and clipped anyway. A full-target triangle at NDC z -0.5 and at 1.5
+      # paravirtual device ignores the encoder's `MTLDepthClipMode::Clamp`
+      # and clips anyway under the validation layer the test legs run. A
+      # full-target triangle at NDC z -0.5 and at 1.5
       # (w 2) is drawn red over black, into a colour-only target and into one
       # with a depth attachment whose test always passes and writes nothing,
       # under `.clip` (the control, which must discard it) and `.clamp`

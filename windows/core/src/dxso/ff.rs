@@ -1181,10 +1181,12 @@ fn emit_vs(out: &mut String, vs: &FfVsKey, entry: &str) {
         // inactive: D3D9 does not z-clip an
         // XYZRHW draw when no depth test can reject it, so out-of-[0,1] z
         // must survive to the raster stage. Clamped here in clip space
-        // instead of via `MTLDepthClipMode::Clamp` because encoder-level
-        // clamp is not honoured by every Metal device (a GitHub runner's
-        // paravirtual GPU clips regardless, failing zenable_test), while a
-        // VS-side clamp behaves identically everywhere: z is unused
+        // instead of via `MTLDepthClipMode::Clamp` because the hosted
+        // runner's paravirtual GPU clips regardless under Metal's validation
+        // layer, which the e2e and conformance legs run (the `Paravirtual:
+        // depth clip mode clamp` rows of `.github/workflows/probe-metal.yml`),
+        // failing zenable_test; a VS-side clamp behaves identically
+        // everywhere at one clamp per RHW vertex: z is unused
         // downstream in this variant (depth test inactive means no depth
         // write either), and the table-fog Z source above reads the
         // unclamped value. `pos_fixup.z != 0` selects it per-draw — the

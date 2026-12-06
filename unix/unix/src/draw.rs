@@ -1054,10 +1054,11 @@ fn emit_draw_view(
     // FixedFunction source, so the FF key's has_rhw covers every RHW draw.
     // Realized as a VS-side clamp selected per-draw through `pos_fixup.z`
     // (emitted below with the half-pixel fixup) rather than
-    // `MTLDepthClipMode::Clamp`: encoder-level clamp is not honoured by
-    // every Metal device (a GitHub runner's paravirtual GPU clips
-    // regardless), while the clamp in the FF vertex shader behaves
-    // identically on all of them.
+    // `MTLDepthClipMode::Clamp`: the hosted runner's paravirtual GPU clips
+    // regardless under Metal's validation layer, which the e2e and
+    // conformance legs run (the `Paravirtual: depth clip mode clamp` rows
+    // of `.github/workflows/probe-metal.yml`), while the clamp in the FF
+    // vertex shader behaves identically on every device.
     let position_transformed =
         matches!(vs, VsSourceView::FixedFunction(FixedVsSource { key, .. }) if key.has_rhw());
     let depth_clamp_z = position_transformed && !(has_depth && render_state.depth_enable());
