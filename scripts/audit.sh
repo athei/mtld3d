@@ -47,6 +47,25 @@ E2E_TESTS_DIR=windows/tests/tests/e2e
 E2E_SPAWN='\.spawn(_scoped)?\(|thread::spawn\(|thread::Builder'
 E2E_SPAWN_MESSAGE='raw thread spawn in an end-to-end test: use mtld3d_tests::spawn_scoped, which names the worker after its test'
 
+# A thread the unix crate spawns itself starts through `scheduling::spawn`,
+# which states its scheduling class where it is created. The other sites
+# start threads off a frame's path at the default class: the threads of
+# `d3d9` (Win32 threads under Wine, and the perf-tracking calibration worker
+# in a native build too), and the prewarm and startup workers of
+# `mtld3d-core`. Unit tests and the test crates (`windows/tests`, `unix/e2e`,
+# `unix/conformance`) start threads of their own and are left out. The
+# patterns: a `thread::` path to `Builder`, `spawn` or `scope`, those names in
+# a one-line `thread::{...}` import, a bare `Builder::new`, and `spawn_scoped`.
+THREAD_SPAWN='thread::Builder|thread::(spawn|scope)([^A-Za-z0-9_]|$)|thread::\{[^}]*(Builder|spawn|scope)|(^|[^A-Za-z0-9_:])Builder::new([^A-Za-z0-9_]|$)|spawn_scoped'
+THREAD_SPAWN_SITES='unix/unix/src/scheduling.rs
+windows/core/src/shader_prewarm.rs
+windows/core/src/startup_work.rs
+windows/d3d9/src/encoder/calibration.rs
+windows/d3d9/src/platform/win32/log_sink.rs
+windows/d3d9/src/device/mem_watch.rs'
+THREAD_SPAWN_EXEMPT='^(windows/tests|unix/e2e|unix/conformance)/|/tests(\.rs$|/)'
+THREAD_SPAWN_MESSAGE='thread started outside unix/unix/src/scheduling.rs: start it through scheduling::spawn with its ThreadClass'
+
 # A thread the PE side starts is waited for through `JoinHandle::is_finished`,
 # never `JoinHandle::join`: Wine can invalidate a thread handle held for a long
 # session, and `join` panics on the failed wait, which aborts the process. The
@@ -491,6 +510,14 @@ used_strays() {
     done
 }
 
+# Every thread spawn outside THREAD_SPAWN_SITES, as `file:line: text`. A line
+# that is a comment is no finding.
+thread_strays() {
+    grep -HnE "$THREAD_SPAWN" "$@" | grep -vE '^[^:]+:[0-9]+:[ \t]*//' | while IFS= read -r line; do
+        printf '%s\n' "$THREAD_SPAWN_SITES" | grep -qxF "${line%%:*}" || printf '%s\n' "$line"
+    done
+}
+
 # Every type deriving Clone and/or Copy, as `path Type Derives`. The committed
 # inventory is diffed against this, so a speculative derive cannot slip in
 # unnoticed: adding one means consciously recording it.
@@ -671,6 +698,11 @@ case "${1:-}" in
         fi
         ;;
     esac
+    if ! printf '%s\n' "$file" | grep -qE "$THREAD_SPAWN_EXEMPT"; then
+        findings=$(thread_strays "$file")
+        [ -z "$findings" ] || report "The native crate's threads state their scheduling class" \
+            "$THREAD_SPAWN_MESSAGE" "$findings"
+    fi
     case $file in
     windows/*.rs)
         if ! printf '%s\n' "$file" | grep -qE "$PE_JOIN_EXEMPT"; then
@@ -747,6 +779,15 @@ e2e_tests=$(git ls-files "$E2E_TESTS_DIR/*.rs" || true)
 if [ -n "$e2e_tests" ]; then
     # shellcheck disable=SC2086
     banned "$E2E_SPAWN" 'Every end-to-end test names itself' "$E2E_SPAWN_MESSAGE" $e2e_tests
+fi
+
+spawn_sources=$(git ls-files '*.rs' | grep -vE "$THREAD_SPAWN_EXEMPT" || true)
+if [ -n "$spawn_sources" ]; then
+    # shellcheck disable=SC2086
+    findings=$(thread_strays $spawn_sources)
+    if [ -n "$findings" ]; then
+        report "The native crate's threads state their scheduling class" "$THREAD_SPAWN_MESSAGE" "$findings"
+    fi
 fi
 
 pe_sources=$(git ls-files 'windows/*.rs' | grep -vE "$PE_JOIN_EXEMPT" || true)

@@ -818,9 +818,7 @@ fn a_grown_fan_pattern_is_counted_in_the_retained_bytes_until_it_drains() {
         None,
         Arc::new(ClockCalibration::new()),
         &context,
-        super::NativeSubmitSpawner {
-            high_priority: false,
-        },
+        super::NativeSubmitSpawner,
     )
     .expect("an encoder on the default device");
 
@@ -906,9 +904,7 @@ fn a_draw_that_fills_the_visibility_buffer_leaves_no_pass_without_a_draw() {
         None,
         Arc::new(ClockCalibration::new()),
         &context,
-        super::NativeSubmitSpawner {
-            high_priority: false,
-        },
+        super::NativeSubmitSpawner,
     )
     .expect("an encoder on the default device");
     // SAFETY: tests; an opaque attachment value, never dereferenced since nothing is submitted.
@@ -1021,9 +1017,7 @@ fn shutdown_destroys_the_visibility_buffers_its_intake_lets_go_of() {
         None,
         Arc::new(ClockCalibration::new()),
         &context,
-        super::NativeSubmitSpawner {
-            high_priority: false,
-        },
+        super::NativeSubmitSpawner,
     )
     .expect("an encoder on the default device");
 
@@ -1102,9 +1096,7 @@ fn encoder_with_record(
         None,
         Arc::new(ClockCalibration::new()),
         &context,
-        super::NativeSubmitSpawner {
-            high_priority: false,
-        },
+        super::NativeSubmitSpawner,
     )
     .expect("an encoder on the default device");
     // SAFETY: `handle` came from `into_handle` above and no thunk names it; the

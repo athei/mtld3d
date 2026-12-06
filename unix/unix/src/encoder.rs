@@ -96,10 +96,13 @@ use super::{
     LOG_TARGET,
     draw::{self, PsKey, ScratchSlice, ShaderRef},
 };
-use crate::metal::{
-    capture_layer_loaded,
-    handle::IntoRetained,
-    submission::{FrameSubmission, RetirementCounter, SubmissionOutcome, SubmitDescription},
+use crate::{
+    metal::{
+        capture_layer_loaded,
+        handle::IntoRetained,
+        submission::{FrameSubmission, RetirementCounter, SubmissionOutcome, SubmitDescription},
+    },
+    scheduling::ThreadClass,
 };
 
 /// Sub-target for the per-draw breadcrumb emitted by `FrameEncoder::maybe_emit_draw_trace`.
@@ -9334,23 +9337,14 @@ pub trait SubmitSpawner: Send + 'static {
     -> std::io::Result<thread::JoinHandle<()>>;
 }
 
-/// The submit worker of a real device, at the class `present.highPriorityThreads` chose.
-struct NativeSubmitSpawner {
-    high_priority: bool,
-}
+struct NativeSubmitSpawner;
 
 impl SubmitSpawner for NativeSubmitSpawner {
     fn spawn(
         self,
         work: impl FnOnce() + Send + 'static,
     ) -> std::io::Result<thread::JoinHandle<()>> {
-        let high_priority = self.high_priority;
-        thread::Builder::new()
-            .name("mtld3d-submit".into())
-            .spawn(move || {
-                crate::thread_qos::frame_thread_start(high_priority);
-                work();
-            })
+        crate::scheduling::spawn("mtld3d-submit", ThreadClass::Frame, work)
     }
 }
 
@@ -9393,10 +9387,14 @@ impl EncoderThread {
         cache_path: Option<PathBuf>,
         startup: crate::encoder_service::EncoderStartup,
     ) -> std::io::Result<Self> {
-        let submit = NativeSubmitSpawner {
-            high_priority: config.present_high_priority_threads,
-        };
-        Self::spawn_with_submit(gpu_caps, config, prewarm_rx, cache_path, startup, submit)
+        Self::spawn_with_submit(
+            gpu_caps,
+            config,
+            prewarm_rx,
+            cache_path,
+            startup,
+            NativeSubmitSpawner,
+        )
     }
 
     /// Start the real encoder and wait for its submit-worker startup result.
@@ -9410,22 +9408,18 @@ impl EncoderThread {
     ) -> std::io::Result<Self> {
         let (sender, receiver) = mpsc::sync_channel::<EncoderMessage>(API_FRAME_CHANNEL_CAP);
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
-        let high_priority = config.present_high_priority_threads;
-        let handle = thread::Builder::new()
-            .name("mtld3d-encoder".into())
-            .spawn(move || {
-                crate::thread_qos::frame_thread_start(high_priority);
-                encoder_thread_main(&receiver, &prewarm_rx, ready_tx, &startup, move |startup| {
-                    FrameEncoder::new(
-                        gpu_caps,
-                        config,
-                        cache_path,
-                        Arc::clone(&startup.clocks.native),
-                        &startup.context,
-                        submit,
-                    )
-                });
-            })?;
+        let handle = crate::scheduling::spawn("mtld3d-encoder", ThreadClass::Frame, move || {
+            encoder_thread_main(&receiver, &prewarm_rx, ready_tx, &startup, move |startup| {
+                FrameEncoder::new(
+                    gpu_caps,
+                    config,
+                    cache_path,
+                    Arc::clone(&startup.clocks.native),
+                    &startup.context,
+                    submit,
+                )
+            });
+        })?;
         match ready_rx.recv() {
             Ok(Ok(())) => Ok(Self {
                 sender,

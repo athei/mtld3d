@@ -68,7 +68,7 @@ pub extern "C" fn init_logger_handler(args: *mut c_void) -> i32 {
         // it keeps the process out of App Nap / display throttling and the
         // compositor keeps cycling the layer even when the on-screen scene is
         // static.
-        metal::declare_latency_critical_activity();
+        crate::scheduling::declare_latency_critical_activity();
     });
     STATUS_SUCCESS
 }
@@ -285,9 +285,7 @@ pub extern "C" fn create_command_queue_handler(args: *mut c_void) -> i32 {
             |path| Some(std::path::PathBuf::from(path)),
         )
     };
-    if let Some(caps) =
-        metal::create_command_queue(gate, params.present_debug, params.presenter_thread)
-    {
+    if let Some(caps) = metal::create_command_queue(gate, params.present_debug) {
         params.device_handle = caps.device_handle;
         params.record_handle = caps.record_handle;
         params.min_linear_texture_align = caps.min_linear_texture_align;

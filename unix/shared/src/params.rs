@@ -3,8 +3,8 @@ use super::{
     mtl::{
         BufferKind, ClientSurfaceRequest, ColorSpacePolicy, CursorOverlayFlags, DestroyKind,
         DeviceCapsFlags, LoadAction, PixelFormat, PresentDebugFlags, PresentWaitPolicy,
-        PresenterThreadFlags, SoftwareCursorPolicy, StorageMode, StoreAction, Swizzle,
-        TextureUsage, VertexFormat, VertexStepFunction,
+        SoftwareCursorPolicy, StorageMode, StoreAction, Swizzle, TextureUsage, VertexFormat,
+        VertexStepFunction,
     },
     mtl_handle::{
         CAMetalLayerKind, MTLBufferKind, MTLDeviceKind, MTLTextureKind, MetalHandle, NSViewKind,
@@ -45,7 +45,6 @@ const _: () = {
     // identical on all targets.
     assert!(core::mem::align_of::<CreateCommandQueueParams>() == 8);
     assert!(core::mem::size_of::<CreateCommandQueueParams>() == 40);
-    assert!(core::mem::offset_of!(CreateCommandQueueParams, presenter_thread) == 20);
     assert!(core::mem::offset_of!(CreateCommandQueueParams, present_debug) == 36);
     assert!(core::mem::size_of::<AttachMetalLayerParams>() == 120);
     assert!(core::mem::offset_of!(AttachMetalLayerParams, screen_sizes_ptr) == 112);
@@ -219,15 +218,14 @@ pub struct CreateCommandQueueParams {
     /// Threaded into `pad_source_stride` so blit-staging `bytes_per_row`
     /// rounds to this floor.
     pub min_linear_texture_align: u32, // out
-    /// How the queue's presenter thread runs (`present.highPriorityThreads`).
-    pub presenter_thread: PresenterThreadFlags, // in
+    pub pad0: u32,
     /// `debug.presentGateFile` as a unix path, `0` = no gate.
     ///
     /// While the named file exists, the queue's presenter parks before
     /// acquiring a drawable. The bytes are valid for the call; the unix
     /// side copies them into the presenter state it creates for this queue.
     pub gate_file_ptr: u64, // in: *const u8
-    pub gate_file_len: u32,                        // in: byte count
+    pub gate_file_len: u32, // in: byte count
     /// The queue's presenter switches, `debug.presentOccluded` among them.
     pub present_debug: PresentDebugFlags, // in
 }

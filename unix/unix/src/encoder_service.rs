@@ -249,9 +249,10 @@ impl CalibrationWorker {
     fn spawn(work: impl FnOnce() -> u64 + Send + 'static) -> Self {
         let clock = Arc::new(mtld3d_shared::clock_calibration::ClockCalibration::new());
         let published = Arc::clone(&clock);
-        let result = std::thread::Builder::new()
-            .name("mtld3d-native-tsc-warmup".into())
-            .spawn(move || {
+        let result = crate::scheduling::spawn(
+            "mtld3d-native-tsc-warmup",
+            crate::scheduling::ThreadClass::Work,
+            move || {
                 struct PublishFailure(Arc<mtld3d_shared::clock_calibration::ClockCalibration>);
                 impl Drop for PublishFailure {
                     fn drop(&mut self) {
@@ -269,7 +270,8 @@ impl CalibrationWorker {
                 unsafe {
                     publication.0.publish_ready(hz);
                 }
-            });
+            },
+        );
         let handle = match result {
             Ok(handle) => Some(handle),
             Err(error) => {

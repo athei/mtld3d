@@ -43,7 +43,6 @@ fn resolved_configuration_preserves_nondefaults() {
     value.pagebox_pool_cap_bytes = u64::MAX - 123;
     value.present_max_fps = 123;
     value.present_max_frame_latency = 17;
-    value.present_high_priority_threads = !value.present_high_priority_threads;
     value.render_scale_percent = 123;
     value.render_lod_bias = !value.render_lod_bias;
     value.render_panel_fit = !value.render_panel_fit;
