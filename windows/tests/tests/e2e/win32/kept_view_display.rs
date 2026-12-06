@@ -32,6 +32,9 @@ const LOG_FILTER: &str = "warn,mtld3d::unix=info,mtld3d::unix::present=trace";
 /// The line the presented-cadence probe writes for each displayed drawable after the first.
 const DISPLAYED: &str = "presented: seq=";
 
+/// The mark of the unix lines on a window's occlusion, read at follow and at every change.
+const OCCLUSION: &str = "(occluded ";
+
 /// Presents before the timed ones, so the window is on screen and the pace has settled.
 const WARMUP: u32 = 15;
 
@@ -139,9 +142,18 @@ fn workload() {
         .len()
         .saturating_sub(displayed_first + 3);
     let presents = usize::try_from(WARMUP + PRESENTS).expect("a present count fits usize");
+    // The occlusion the record read when it followed the window, and every
+    // change the window server reported after, tell a covered window from a
+    // layer that displayed nothing.
+    let window = format!("of window {:#x} ", second.hwnd());
+    let occlusion: Vec<String> = logged_lines(OCCLUSION)
+        .into_iter()
+        .filter(|line| line.contains(&window))
+        .collect();
     assert!(
         displayed_second >= presents / 2,
-        "the window that took the kept view displayed {displayed_second} of its {presents} presents"
+        "the window that took the kept view displayed {displayed_second} of its {presents} \
+         presents; its occlusion: {occlusion:#?}"
     );
     let frame_cap: u32 = FRAME_CAP_ENTRY
         .rsplit_once('=')
