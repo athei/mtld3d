@@ -324,6 +324,28 @@ pub enum ReleasedLevelFill {
     ReadBack,
 }
 
+/// Whether the GPU copy of a level holds pixels a zeroed staging would lack.
+///
+/// The `was_uploaded` both released-level fills ([`released_level_lock_fill`],
+/// [`released_level_write_fill`]) take. An uploaded level holds what its
+/// uploads carried, unless its only upload so far is the zeroed staging its
+/// creation owed ([`new_levels_owe_upload`]): that copy is zero, so a zeroed
+/// staging reproduces it, and a later partial write starts from zero rather
+/// than from a blocking read back. A GPU write into such a level
+/// (`gpu_holds`) gives it pixels of its own again.
+#[must_use]
+pub const fn gpu_copy_holds_pixels(
+    was_uploaded: bool,
+    zero_upload_only: bool,
+    gpu_holds: bool,
+) -> bool {
+    if zero_upload_only {
+        gpu_holds
+    } else {
+        was_uploaded
+    }
+}
+
 /// How a Lock of a released level fills its re-created staging before the pointer goes out.
 ///
 /// A default-pool level whose staging was released keeps its only copy on the

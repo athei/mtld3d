@@ -16,7 +16,9 @@
 //! The `decide_staging_write` cases walk every combination of the write facts and pin the frame
 //! rule on its own. The `staging_lazy_class` cases pin that only a default-pool 2D
 //! render-target or shared texture starts without staging, and that a shared one never
-//! joins the class that releases. The `new_levels_owe_upload` cases pin that every texture the
+//! joins the class that releases. The `gpu_copy_holds_pixels` cases pin that a level uploaded
+//! only with its creation's zeroes fills released staging with zero until a GPU write lands in
+//! it. The `new_levels_owe_upload` cases pin that every texture the
 //! CPU side fills starts owing each level an upload, and that a texture drawn on the GPU and a
 //! depth texture do not. The `snapshot_box` cases pin the box
 //! offset, block rows and pitch alignment and the boxes left to the staging, and the
@@ -1644,6 +1646,63 @@ fn a_never_uploaded_shared_texture_uploads_what_was_written() {
         assert!(
             !first_upload_carries_level(false, false, usage, TextureFlags::SHARED),
             "usage {usage:#x}"
+        );
+    }
+}
+
+// ── gpu_copy_holds_pixels ──
+
+/// A level uploaded only with its creation's zeroes takes zeroed pages for a partial write.
+///
+/// The inputs a static default-pool level has after a bind before its data
+/// arrives: uploaded once, with zeroes. Taking `was_uploaded` alone chose a
+/// read back, a blocking flush and blit that also kept the staging for good.
+#[test]
+fn a_level_uploaded_only_with_zeroes_fills_released_staging_with_zero() {
+    assert_eq!(
+        released_level_write_fill(false, true),
+        ReleasedLevelFill::ReadBack,
+        "an uploaded level read back on its own"
+    );
+    let holds = gpu_copy_holds_pixels(true, true, false);
+    assert!(!holds, "the zero upload leaves the GPU copy zero");
+    assert_eq!(
+        released_level_write_fill(false, holds),
+        ReleasedLevelFill::Zeroed
+    );
+    assert_eq!(
+        released_level_lock_fill(DEFAULT_FLAGS, holds),
+        ReleasedLevelFill::Zeroed
+    );
+    assert_eq!(
+        released_level_write_fill(true, holds),
+        ReleasedLevelFill::AsAllocated
+    );
+}
+
+/// A GPU write into a level uploaded only with zeroes makes a partial write read the level back.
+#[test]
+fn a_gpu_write_after_the_zero_upload_reads_the_level_back() {
+    let holds = gpu_copy_holds_pixels(true, true, true);
+    assert!(holds);
+    assert_eq!(
+        released_level_write_fill(false, holds),
+        ReleasedLevelFill::ReadBack
+    );
+    assert_eq!(
+        released_level_lock_fill(DEFAULT_FLAGS, holds),
+        ReleasedLevelFill::ReadBack
+    );
+}
+
+/// Without a zero-only upload the GPU copy holds pixels exactly when the level was uploaded.
+#[test]
+fn a_level_past_its_zero_upload_holds_what_it_uploaded() {
+    for (was_uploaded, gpu_holds) in [(false, false), (false, true), (true, false), (true, true)] {
+        assert_eq!(
+            gpu_copy_holds_pixels(was_uploaded, false, gpu_holds),
+            was_uploaded,
+            "was_uploaded {was_uploaded}, gpu_holds {gpu_holds}"
         );
     }
 }

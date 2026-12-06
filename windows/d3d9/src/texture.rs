@@ -19,8 +19,9 @@ use mtld3d_core::{
     texture_flags::TextureFlags,
     texture_staging::{
         LockAction, MipShape, PreserveKind, ReleasedLevelFill, StagingWrite, decide_lock_action,
-        decide_staging_write, drawn_on_gpu, first_upload_carries_level, honoured_lock_flags,
-        is_in_flight, new_levels_owe_upload, staging_droppable_class, staging_lazy_class,
+        decide_staging_write, drawn_on_gpu, first_upload_carries_level, gpu_copy_holds_pixels,
+        honoured_lock_flags, is_in_flight, new_levels_owe_upload, staging_droppable_class,
+        staging_lazy_class,
     },
 };
 use mtld3d_shared::{
@@ -299,6 +300,14 @@ pub struct TextureInner {
     /// one it keeps writing, and releasing it again would cost that blocking
     /// read on every later write.
     kept_staging: u32,
+    /// Levels whose only upload so far carried their creation's zeroed staging (bit N = level N).
+    ///
+    /// Set when a level released at creation is bound before any write
+    /// ([`TextureInner::stage_released_level_for_upload`]), cleared by the
+    /// next upload from staging a write filled. Such a level's GPU copy is
+    /// zero, so it refills released staging with zero, not from the GPU
+    /// ([`gpu_copy_holds_pixels`]).
+    zero_uploaded: u32,
     /// Per-level union of the writes that landed since the level's staging was allocated.
     ///
     /// The staging can only be released once the GPU holds every byte of the
@@ -996,14 +1005,24 @@ impl TextureInner {
     /// written in full: the pages go again once the upload is emitted, as a
     /// whole-level write's do.
     fn stage_released_level_for_upload(&mut self, level: usize) -> bool {
-        if self.was_uploaded[level] || self.level_authority.gpu_holds(0, level) {
+        if self.gpu_copy_holds_pixels(level) || self.level_authority.gpu_holds(0, level) {
             return false;
         }
         self.ensure_zeroed_staging(level);
         if let Some(coverage) = self.staging_coverage.get_mut(level) {
             coverage.mark_full();
         }
+        self.zero_uploaded |= 1u32 << level;
         true
+    }
+
+    /// Whether released `level`'s GPU copy holds pixels a zeroed staging would lack.
+    fn gpu_copy_holds_pixels(&self, level: usize) -> bool {
+        gpu_copy_holds_pixels(
+            self.was_uploaded[level],
+            self.zero_uploaded & (1u32 << level) != 0,
+            self.level_authority.gpu_holds(0, level),
+        )
     }
 
     /// Re-materialise `level`'s released staging for a `LockRect`.
@@ -1022,7 +1041,7 @@ impl TextureInner {
         }
         match mtld3d_core::texture_staging::released_level_lock_fill(
             flags,
-            self.was_uploaded[level],
+            self.gpu_copy_holds_pixels(level),
         ) {
             ReleasedLevelFill::AsAllocated => {
                 self.ensure_staging(level);
@@ -1080,7 +1099,7 @@ impl TextureInner {
         }
         match mtld3d_core::texture_staging::released_level_write_fill(
             whole_level,
-            self.was_uploaded[level],
+            self.gpu_copy_holds_pixels(level),
         ) {
             ReleasedLevelFill::AsAllocated => {
                 self.ensure_staging(level);
@@ -1437,10 +1456,10 @@ impl TextureInner {
 
     /// App-visible mip level count.
     ///
-    /// An `AUTOGENMIPMAP` texture exposes a single level (0); the sub-levels
-    /// are runtime-generated and not app-accessible, even though the backing
-    /// Metal texture carries the full chain (`levels`). Non-autogen textures
-    /// expose all `levels`.
+    /// An `AUTOGENMIPMAP` texture exposes a single level (0). The backing
+    /// Metal texture carries the full chain (`levels`) only where the GPU
+    /// generates it, and one level for a compressed or NOAUTOGEN format
+    /// (`autogen_backing_levels`). Non-autogen textures expose all `levels`.
     pub const fn app_level_count(&self) -> u32 {
         if self.flags.contains(TextureFlags::AUTOGEN_MIPMAP) {
             1
@@ -3981,6 +4000,7 @@ fn build_texture_inner(info: TextureCreateInfo) -> *mut TextureInner {
         staging,
         dropped_staging: 0,
         kept_staging: 0,
+        zero_uploaded: 0,
         staging_coverage: Vec::new(),
         upload_generation: Vec::new(),
         dc_open: 0,
@@ -5714,7 +5734,11 @@ fn schedule_upload<const ORDERED: bool>(
     let level_u = level as usize;
     // An `AddDirtyRect` can publish a level no lock exposed; it uploads zero.
     ti.expose_staging(0, level_u);
-    if ti.dropped_staging & (1u32 << level_u) != 0 && !ti.stage_released_level_for_upload(level_u) {
+    let released = ti.dropped_staging & (1u32 << level_u) != 0;
+    if !released {
+        ti.zero_uploaded &= !(1u32 << level_u);
+    }
+    if released && !ti.stage_released_level_for_upload(level_u) {
         // Nothing to upload from: the level's bytes live on the GPU only. A
         // re-upload request (eviction, device rehydration) for it is moot.
         mtld3d_shared::log_once_warn_by!(
