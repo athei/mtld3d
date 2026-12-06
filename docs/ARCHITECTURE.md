@@ -757,7 +757,11 @@ same call, after every check a create without a handle makes:
    to transparent black on the device's queue and waits for the clear on the
    GPU (`clear_new_color_texture_and_wait`): another device's queue may read
    the storage as soon as the handle is out, and nothing the application
-   holds orders this internal clear before that read. The storage is filed in
+   holds orders this internal clear before that read. The clear runs on the
+   device's frame queue, so the wait also covers the command buffers
+   committed ahead of it, at most the frames in flight (the frame latency,
+   three by default); a shared create happens when a resource is made, not
+   once a frame, so it takes no queue of its own. The storage is filed in
    `SharedTextures` with its broker id, and the thunk answers the
    `DXMT_shared_v2_<broker>_<id>` name.
 2. `windows/d3d9/src/shared_texture.rs` builds the record an open reads

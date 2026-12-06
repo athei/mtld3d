@@ -262,6 +262,12 @@ pub fn clear_new_color_textures(
 /// GPU instead. Every other new texture takes [`clear_new_color_textures`].
 /// A clear that fails to encode is logged and leaves the contents undefined,
 /// as there.
+///
+/// `queue_handle` is the device's frame queue, so the wait also covers every
+/// command buffer committed ahead of the clear: at most the frames in flight,
+/// which the frame latency bounds (three by default). That queue is kept
+/// rather than a queue of its own because a shared create happens when a
+/// resource is made, not once a frame.
 pub fn clear_new_color_texture_and_wait(
     queue_handle: MetalHandle<MTLCommandQueueKind>,
     handle: MetalHandle<MTLTextureKind>,

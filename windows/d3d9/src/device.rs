@@ -7357,13 +7357,11 @@ fn create_texture_path(info: &TextureCreateArgs) -> i32 {
         return D3DERR_INVALIDCALL;
     }
     // Every check a create without a handle makes has passed; an open of a
-    // shared texture is now narrowed to the shapes that are implemented, and
-    // a texture asked for shared is created shared only in one of them.
+    // shared texture is now narrowed to the shapes that are implemented.
     if let Some(hr) = shared_slot.and_then(|slot| refuse_shared_open(slot, info)) {
         null_out(texture);
         return hr;
     }
-    let export_slot = export_slot.filter(|_| shares_new_texture(entry_point, info));
     // The app-visible level count (`GetLevelCount`) is 1 whenever AUTOGENMIPMAP is
     // requested — the runtime owns the chain — regardless of format (a DXT5
     // autogen texture still reports 1). So the AUTOGEN
@@ -7488,6 +7486,10 @@ fn create_texture_path(info: &TextureCreateArgs) -> i32 {
         null_out(texture);
         return hr;
     }
+    // A texture asked for shared is created shared only in a shape an open
+    // takes; any other shape is warned as created unshared, here, past the
+    // create's last refusal.
+    let export_slot = export_slot.filter(|_| shares_new_texture(entry_point, info));
     let exported = export_slot.map(|_| crate::shared_texture::export(&share_request));
     let shared = shared_slot.is_some() || exported.as_ref().is_some_and(|exported| exported.filed);
     let mut flags = TextureFlags::empty();

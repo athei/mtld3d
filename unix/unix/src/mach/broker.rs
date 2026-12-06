@@ -55,17 +55,16 @@ const _: () = assert!(SERVICE_LEN == 31 && NAME_LEN == 48);
 const _: () = assert!(NAME_LEN < SHARED_TEXTURE_NAME_LEN);
 const _: () = assert!(size_of::<ReceivedRequest>() == 40);
 
-/// This process's broker, started at the first publish; `None` when it did not start.
-///
-/// A static because the resource is process-wide: one bootstrap registration
-/// and one serving thread answer for every texture any device of the process
-/// shares, and the names the textures' records carry stay valid for as long
-/// as the process runs. A broker that failed to register is kept as `None`,
-/// logged once, and no texture is shared.
-static BROKER: LazyLock<Option<&'static Broker>> = LazyLock::new(Broker::start);
-
 /// The process's broker, started on the first call; `None` when it could not start.
 pub fn broker() -> Option<&'static Broker> {
+    /// This process's broker, started at the first publish; `None` when it did not start.
+    ///
+    /// A static because the resource is process-wide: one bootstrap
+    /// registration and one serving thread answer for every texture any device
+    /// of the process shares, and the names the textures' records carry stay
+    /// valid for as long as the process runs. A broker that failed to register
+    /// is kept as `None`, logged once, and no texture is shared.
+    static BROKER: LazyLock<Option<&'static Broker>> = LazyLock::new(Broker::start);
     *BROKER
 }
 

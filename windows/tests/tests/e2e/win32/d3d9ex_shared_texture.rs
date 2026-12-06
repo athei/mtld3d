@@ -19,16 +19,17 @@
 use core::ffi::c_void;
 
 use mtld3d_tests::{
-    Factory, Harness, HarnessConfig, PosColorVertex, SharedHandle, Texture, TexturedVertex,
+    Factory, Harness, HarnessConfig, PosColorVertex, SharedHandle, Surface, Texture,
+    TexturedVertex,
     os::{D3d11Device, D3d11Texture},
 };
 use mtld3d_types::{
-    D3D_OK, D3DCLEAR_TARGET, D3DCLEAR_ZBUFFER, D3DCMP_LESS, D3DERR_INVALIDCALL, D3DFMT_A8R8G8B8,
-    D3DFMT_D24S8, D3DFMT_X8R8G8B8, D3DFVF_DIFFUSE, D3DFVF_TEX1, D3DFVF_XYZ,
-    D3DKMT_GLOBAL_HANDLE_MASK, D3DLOCK_READONLY, D3DPOOL_DEFAULT, D3DPOOL_SYSTEMMEM,
-    D3DPT_TRIANGLELIST, D3DRS_LIGHTING, D3DRS_ZENABLE, D3DRS_ZFUNC, D3DSAMP_MAGFILTER,
-    D3DSAMP_MINFILTER, D3DTA_ALPHAREPLICATE, D3DTA_DIFFUSE, D3DTA_TEXTURE, D3DTEXF_POINT,
-    D3DTSS_ALPHAARG1, D3DTSS_COLORARG1, D3DUSAGE_RENDERTARGET, D3DZB_TRUE,
+    D3D_OK, D3DCLEAR_TARGET, D3DCLEAR_ZBUFFER, D3DCMP_LESS, D3DERR_INVALIDCALL,
+    D3DERR_NOTAVAILABLE, D3DFMT_A8R8G8B8, D3DFMT_D24S8, D3DFMT_L8, D3DFMT_X8R8G8B8, D3DFVF_DIFFUSE,
+    D3DFVF_TEX1, D3DFVF_XYZ, D3DKMT_GLOBAL_HANDLE_MASK, D3DLOCK_READONLY, D3DPOOL_DEFAULT,
+    D3DPOOL_SYSTEMMEM, D3DPT_TRIANGLELIST, D3DRS_LIGHTING, D3DRS_ZENABLE, D3DRS_ZFUNC,
+    D3DSAMP_MAGFILTER, D3DSAMP_MINFILTER, D3DTA_ALPHAREPLICATE, D3DTA_DIFFUSE, D3DTA_TEXTURE,
+    D3DTEXF_POINT, D3DTSS_ALPHAARG1, D3DTSS_COLORARG1, D3DUSAGE_RENDERTARGET, D3DZB_TRUE,
 };
 
 use crate::{
@@ -650,6 +651,70 @@ fn an_offscreen_plain_surface_created_shared_opens_as_a_texture() {
         sample_center(&other_device, &opened),
         BLUE,
         "what the creating device filled"
+    );
+}
+
+/// A default-pool `CreateOffscreenPlainSurface` on `h` with a slot that holds `handle`.
+fn try_open_plain(h: &Harness, format: u32, handle: *mut c_void) -> (i32, Option<Surface<'_>>) {
+    let mut slot = handle;
+    let answer = {
+        // SAFETY: on a default-pool create the slot's value is a handle, which
+        // the create looks up; nothing is read through it.
+        let shared = unsafe { SharedHandle::to(&mut slot) };
+        h.try_create_offscreen_plain_surface_shared((SIZE, SIZE), format, D3DPOOL_DEFAULT, &shared)
+    };
+    assert_eq!(slot, handle, "the create leaves the slot as it was");
+    answer
+}
+
+/// A default-pool offscreen plain surface whose slot holds a handle opens the shared texture.
+///
+/// The refusals are `CreateTexture`'s: a handle that names no resource is an
+/// invalid call, and a format no shared texture opens as is not available.
+#[test]
+fn an_offscreen_plain_surface_opens_a_shared_texture() {
+    let creator = extended();
+    let other_device = extended();
+    let (created, handle) = created_shared(&creator, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8);
+    fill(&creator, &created, GREEN);
+
+    let (hr, opened) = try_open_plain(&other_device, D3DFMT_A8R8G8B8, handle);
+    assert_eq!(hr, D3D_OK, "an open through CreateOffscreenPlainSurface");
+    let opened = opened.expect("an open hands out a surface");
+    let lock = opened.lock_rect(D3DLOCK_READONLY);
+    let row = usize::try_from(lock.pitch()).expect("positive pitch") / 4;
+    let half = usize::try_from(SIZE / 2).expect("u32 fits usize");
+    let at = row * half + half;
+    assert_eq!(
+        lock.as_u32(at + 1)[at],
+        GREEN,
+        "what the creating device drew"
+    );
+    drop(lock);
+
+    let unknown = core::ptr::without_provenance_mut::<c_void>(UNKNOWN_HANDLE);
+    for (format, stray, expected, what) in [
+        (
+            D3DFMT_A8R8G8B8,
+            unknown,
+            D3DERR_INVALIDCALL,
+            "a handle that names no resource",
+        ),
+        (
+            D3DFMT_L8,
+            handle,
+            D3DERR_NOTAVAILABLE,
+            "a format no shared texture opens as",
+        ),
+    ] {
+        let (hr, surface) = try_open_plain(&other_device, format, stray);
+        assert_eq!((hr, surface.is_none()), (expected, true), "{what}");
+    }
+    other_device.render_once(BLUE, |_| {});
+    assert_eq!(
+        other_device.read_pixel(1, 1),
+        BLUE,
+        "the device renders after the refusals"
     );
 }
 

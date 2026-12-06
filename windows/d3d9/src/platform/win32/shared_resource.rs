@@ -14,7 +14,11 @@
 use core::ffi::c_void;
 
 use mtld3d_core::shared_texture::{RECORD_LEN, RecordReadError, ShareCreateError};
-use mtld3d_types::LUID;
+use mtld3d_types::{
+    D3DKMT_CREATEALLOCATION_CREATE_RESOURCE, D3DKMT_CREATEALLOCATION_CREATE_SHARED,
+    D3DKMT_CREATEALLOCATION_EXISTING_SYS_MEM, D3DKMT_CREATEALLOCATION_STANDARD_ALLOCATION,
+    D3DKMT_STANDARDALLOCATIONTYPE_EXISTINGHEAP, LUID,
+};
 
 use super::adapter::KmtAdapter;
 use crate::LOG_TARGET;
@@ -27,17 +31,6 @@ const _: () = assert!(size_of::<D3dkmtDestroyAllocation>() == pointer_sized(16, 
 const _: () = assert!(size_of::<D3dkmtCreateStandardAllocation>() == pointer_sized(12, 24));
 const _: () = assert!(size_of::<D3dddiAllocationInfo2>() == pointer_sized(56, 96));
 const _: () = assert!(size_of::<D3dkmtCreateAllocation>() == pointer_sized(44, 72));
-
-/// `D3DKMT_CREATEALLOCATIONFLAGS.CreateResource`.
-const CREATE_RESOURCE: u32 = 1 << 0;
-/// `D3DKMT_CREATEALLOCATIONFLAGS.CreateShared`.
-const CREATE_SHARED: u32 = 1 << 1;
-/// `D3DKMT_CREATEALLOCATIONFLAGS.ExistingSysMem`.
-const EXISTING_SYS_MEM: u32 = 1 << 5;
-/// `D3DKMT_CREATEALLOCATIONFLAGS.StandardAllocation`.
-const STANDARD_ALLOCATION: u32 = 1 << 16;
-/// `D3DKMT_STANDARDALLOCATIONTYPE_EXISTINGHEAP`.
-const STANDARD_ALLOCATION_EXISTING_HEAP: u32 = 1;
 
 #[link(name = "gdi32")]
 unsafe extern "system" {
@@ -85,7 +78,7 @@ pub fn create_shared_resource(
 ) -> Result<SharedResource, ShareCreateError> {
     let device = KmtDevice::open().map_err(|status| ShareCreateError::NoDevice { status })?;
     let mut standard = D3dkmtCreateStandardAllocation {
-        kind: STANDARD_ALLOCATION_EXISTING_HEAP,
+        kind: D3DKMT_STANDARDALLOCATIONTYPE_EXISTINGHEAP,
         existing_heap_size: 0,
         flags: 0,
     };
@@ -111,7 +104,10 @@ pub fn create_shared_resource(
         private_driver_data_size: 0,
         num_allocations: 1,
         allocation_info: &raw mut allocation,
-        flags: CREATE_RESOURCE | CREATE_SHARED | EXISTING_SYS_MEM | STANDARD_ALLOCATION,
+        flags: D3DKMT_CREATEALLOCATION_CREATE_RESOURCE
+            | D3DKMT_CREATEALLOCATION_CREATE_SHARED
+            | D3DKMT_CREATEALLOCATION_EXISTING_SYS_MEM
+            | D3DKMT_CREATEALLOCATION_STANDARD_ALLOCATION,
         private_runtime_resource_handle: core::ptr::null_mut(),
     };
     // SAFETY: gdi32 export; every pointer of `create` names a live local or
