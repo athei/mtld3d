@@ -96,10 +96,13 @@ use super::{
     LOG_TARGET,
     draw::{self, PsKey, ScratchSlice, ShaderRef},
 };
-use crate::metal::{
-    capture_layer_loaded,
-    handle::IntoRetained,
-    submission::{FrameSubmission, RetirementCounter, SubmissionOutcome, SubmitDescription},
+use crate::{
+    metal::{
+        capture_layer_loaded,
+        handle::IntoRetained,
+        submission::{FrameSubmission, RetirementCounter, SubmissionOutcome, SubmitDescription},
+    },
+    scheduling::ThreadClass,
 };
 
 /// Sub-target for the per-draw breadcrumb emitted by `FrameEncoder::maybe_emit_draw_trace`.
@@ -9389,9 +9392,7 @@ impl SubmitSpawner for NativeSubmitSpawner {
         self,
         work: impl FnOnce() + Send + 'static,
     ) -> std::io::Result<thread::JoinHandle<()>> {
-        thread::Builder::new()
-            .name("mtld3d-submit".into())
-            .spawn(work)
+        crate::scheduling::spawn("mtld3d-submit", ThreadClass::Frame, work)
     }
 }
 
@@ -9455,20 +9456,18 @@ impl EncoderThread {
     ) -> std::io::Result<Self> {
         let (sender, receiver) = mpsc::sync_channel::<EncoderMessage>(API_FRAME_CHANNEL_CAP);
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
-        let handle = thread::Builder::new()
-            .name("mtld3d-encoder".into())
-            .spawn(move || {
-                encoder_thread_main(&receiver, &prewarm_rx, ready_tx, &startup, move |startup| {
-                    FrameEncoder::new(
-                        gpu_caps,
-                        config,
-                        cache_path,
-                        Arc::clone(&startup.clocks.native),
-                        &startup.context,
-                        submit,
-                    )
-                });
-            })?;
+        let handle = crate::scheduling::spawn("mtld3d-encoder", ThreadClass::Frame, move || {
+            encoder_thread_main(&receiver, &prewarm_rx, ready_tx, &startup, move |startup| {
+                FrameEncoder::new(
+                    gpu_caps,
+                    config,
+                    cache_path,
+                    Arc::clone(&startup.clocks.native),
+                    &startup.context,
+                    submit,
+                )
+            });
+        })?;
         match ready_rx.recv() {
             Ok(Ok(())) => Ok(Self {
                 sender,

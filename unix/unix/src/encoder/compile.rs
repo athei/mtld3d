@@ -57,6 +57,7 @@ use super::{
 use crate::{
     draw::{PsSourceView, ShaderRef, VsSourceView},
     metal::handle::IntoRetained,
+    scheduling::ThreadClass,
 };
 
 pub mod libraries;
@@ -183,10 +184,9 @@ pub fn spawn_workers(
     for _ in 0..COMPILE_WORKERS {
         let queue = Arc::clone(queue);
         let results = results.clone();
-        match thread::Builder::new()
-            .name("mtld3d-compile".into())
-            .spawn(move || worker_main(&queue, &results))
-        {
+        match crate::scheduling::spawn("mtld3d-compile", ThreadClass::Frame, move || {
+            worker_main(&queue, &results);
+        }) {
             Ok(handle) => started.push(handle),
             Err(e) => {
                 mtld3d_shared::log_once_warn!(

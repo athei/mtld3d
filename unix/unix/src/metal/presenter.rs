@@ -62,7 +62,7 @@ use super::{
     record::DeviceRecord,
     texture,
 };
-use crate::LOG_TARGET;
+use crate::{LOG_TARGET, scheduling::ThreadClass};
 
 /// Slots a snapshot can copy into, per queue.
 ///
@@ -490,9 +490,9 @@ fn choose_slot(inner: &Inner) -> SlotChoice {
 pub fn spawn(record: &Arc<DeviceRecord>) -> bool {
     let worker = Arc::clone(record);
     let queue = record.queue();
-    let spawned = thread::Builder::new()
-        .name("mtld3d-present".to_owned())
-        .spawn(move || presenter_main(&worker, queue));
+    let spawned = crate::scheduling::spawn("mtld3d-present", ThreadClass::Frame, move || {
+        presenter_main(&worker, queue);
+    });
     let handle = match spawned {
         Ok(handle) => handle,
         Err(error) => {

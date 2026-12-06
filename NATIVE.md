@@ -79,6 +79,8 @@ process, once:
 - It begins an `NSProcessInfo` activity with `NSActivityUserInteractive` and
   `NSActivityIdleDisplaySleepDisabled` that lasts until the process exits:
   the process stays out of App Nap and the display does not idle to sleep.
+  The activity changes no thread's scheduling class, the host's threads
+  included.
 - It installs no signal or crash handler. The process's signals stay the
   host's.
 - It installs no panic hook. A panic inside the library prints Rust's
@@ -172,7 +174,11 @@ of its run loop.
 
 A device used from more than one thread needs `D3DCREATE_MULTITHREADED`, as
 on Windows. Each device starts threads of its own in the host's process, for
-encoding, submission, presentation and shader compilation.
+encoding, submission, presentation and shader compilation. The ones a frame
+waits on (the encoder, submit and presenter threads and the shader compile
+workers) run at the `QOS_CLASS_USER_INTERACTIVE` scheduling class, which each
+sets for itself as it starts; the others keep the default class. The library
+changes the class of no thread it did not start, the host's threads included.
 
 ## Lock memory
 

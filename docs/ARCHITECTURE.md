@@ -130,6 +130,21 @@ Wine's PE/Unix dispatcher. Rare synchronous submits (`Reset`, mid-frame
 flushes and GPU capture) first drain the submit worker and then submit inline
 on the native encoder; the two paths never submit concurrently.
 
+The encoder, submit and presenter threads and the encoder's compile workers
+are frame threads, which a frame waits on every frame, and run at the
+user-interactive scheduling class; every other native thread keeps the
+default class. A thread `mtld3d-unix` spawns itself starts through
+`scheduling::spawn` (`unix/unix/src/scheduling.rs`), which names its class.
+The shader prewarm and its workers start in `mtld3d-core` at the default
+class: the encoder waits for them once, before its first frames, not every
+frame. `scheduling.rs` also owns the process's `NSProcessInfo` activity,
+which keeps the process out of App Nap, timer throttling and display sleep
+but changes no thread's priority. Each frame thread sets its own class as it
+starts: a new pthread starts at the default class whatever its creator's,
+and macOS does not raise the default-class threads of the foreground app.
+The compile workers are frame threads because the encoder waits for them on
+channels and condition variables, which pass no priority on.
+
 PE-owned packet storage is reusable after replay has stopped borrowing its
 bytes. Resource leases have independent lifetimes: native wrappers and GPU
 work can retain guest-addressable pages after frame replay. Device-local
