@@ -29,10 +29,11 @@ static PAGEBOX_LIVE_BYTES: core::sync::atomic::AtomicU64 = core::sync::atomic::A
 
 /// The most bytes live `PageBox`es have held at once, raised by each allocation.
 ///
-/// Process-wide on the same argument as `PAGEBOX_LIVE_BYTES`: it is the
-/// high-water mark of the one global allocator's page boxes, which the
-/// address-space watch sets beside the heap's own peak, so a log can tell a
-/// heap the allocator kept after a page-box peak from live blocks.
+/// The resource is process-wide: the page boxes of every device come from the
+/// image's one global allocator, and this is the high-water mark of that one
+/// heap's page boxes, not a per-device figure, so no device can own it. The
+/// address-space watch sets it beside the heap's own peak, so a log can tell
+/// a heap the allocator kept after a page-box peak from live blocks.
 static PAGEBOX_PEAK_BYTES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 /// Bytes currently held by live `PageBox`es.
