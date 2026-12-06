@@ -3,8 +3,8 @@ name: ci
 on:
   push:
     branches: [main]
-    # A release is a `v*` tag, and it runs the `release` job alone: see the
-    # comment above that job for why the matrix does not run a second time.
+    # A release is a `v*` tag, and it runs the release jobs alone: see the
+    # comment above them for why the matrix does not run a second time.
     tags: ['v*']
   pull_request:
   # So a branch can be run through the whole matrix before it has a PR. The
@@ -34,6 +34,13 @@ on:
         type: choice
         options: [device, visual, stateblock, d3d9ex]
         default: device
+      release_dry_run:
+        description: >-
+          Run the release jobs instead of the matrix: build and test both
+          production bundles and hand the four archives to the last job,
+          with no version check, no wait for main's run and no draft.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -80,15 +87,15 @@ env:
 # `check` runs the lint, doc and unit legs as steps of one job, with the cheap
 # checks first for earlier feedback, and `check-perf` runs the `PERF=1` lint
 # and unit legs beside it, since they build into a target directory of their
-# own. A tag push runs only `release`, which reads the result the same commit
-# already got on main, builds the production bundles, and runs the native e2e
-# leg once more against the production dylib it ships.
+# own. A tag push runs only the release jobs, which build the production
+# bundles, run one e2e leg against each, and draft the release once the same
+# commit's run on main is green.
 jobs:
   # The layer half of the stage (`make stage-build`): the i686 and ARM64X
   # builds, the unix `.so`, and the e2e and conformance runners. The one job
   # that primes the caches every other compiling job restores.
   build:
-    if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+    if: ${{ !startsWith(github.ref, 'refs/tags/v') && !inputs.release_dry_run }}
     runs-on: xcode-27
     timeout-minutes: 20
     steps:
@@ -113,7 +120,7 @@ jobs:
   # binary beside it. None of them links anything `build` makes, so this runs
   # beside it rather than after it. It restores the caches and saves none.
   build-tests:
-    if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+    if: ${{ !startsWith(github.ref, 'refs/tags/v') && !inputs.release_dry_run }}
     runs-on: xcode-27
     timeout-minutes: 20
     steps:
@@ -139,7 +146,7 @@ jobs:
   # and the disk-cache doc run) need llvm-mingw's headers and the archiver,
   # and windows/shim's build script reads Wine's libwinecrt0.a.
   check:
-    if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+    if: ${{ !startsWith(github.ref, 'refs/tags/v') && !inputs.release_dry_run }}
     runs-on: xcode-27
     timeout-minutes: 30
     steps:
@@ -190,7 +197,7 @@ jobs:
   # for the same reasons as above. Like `check`, every step runs whatever the
   # one before it did, and the job runs on the same events as `check`.
   check-perf:
-    if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+    if: ${{ !startsWith(github.ref, 'refs/tags/v') && !inputs.release_dry_run }}
     runs-on: xcode-27
     timeout-minutes: 30
     steps:
@@ -434,68 +441,235 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
-  # A `v*` tag is a release, and the tag push runs this job on its own. The
-  # matrix is not run a second time: the gate here is main's own run at this
-  # exact commit, which is the same tree, so re-running it would cost half an
-  # hour to learn what merging the commit already established. What this job
-  # adds is the work a release used to take by hand, where each step was only
-  # as reliable as whoever remembered it.
+  # A `v*` tag is a release, and the tag push runs the three release jobs on
+  # their own. The matrix is not run a second time: the gate here is main's
+  # own run at this exact commit, which is the same tree, so re-running it
+  # would cost half an hour to learn what merging the commit already
+  # established. What these jobs add is the work a release used to take by
+  # hand, where each step was only as reliable as whoever remembered it.
   #
   # The tag has to agree with the version both workspaces carry, or the shipped
   # DLLs name a release nobody published: every binary stamps `git describe`,
-  # so the production bundle is built here, after the tag exists.
+  # so the production bundles are built here, after the tag exists.
   #
-  # The release carries four archives: `make bundle`'s pair for Wine and
-  # `make bundle-native-d3d`'s pair for a native host. Main's run tested the
-  # native dylib in the `release` profile, so before drafting this job runs
-  # the native e2e leg against the production dylib the archive holds, and a
-  # red leg drafts nothing.
+  # The release carries four archives in two pairs, `make bundle-native-d3d`'s
+  # for a native host and `make bundle`'s for Wine, and neither pair depends
+  # on the other, so each has a job: `release-native-d3d` and `release-wine`.
+  # Main's run tested the `release` profile, so each job then runs one e2e
+  # leg against the production binaries its pair packs, checks that the files
+  # the leg loaded are the packed ones byte for byte, and hands the pair on as
+  # an artifact. `release` needs both: it waits for main's run, takes the
+  # four archives and drafts, so a red leg in either job drafts nothing. It
+  # builds and stamps nothing itself.
   #
   # It drafts and stops: the body it creates is empty because the notes are
   # written by hand, and the maintainer publishes. CONTRIBUTING.md carries the
-  # procedure around this job.
-  release:
-    if: startsWith(github.ref, 'refs/tags/v')
+  # procedure around these jobs.
+  #
+  # A dispatch with `release_dry_run` runs these three jobs on any branch and
+  # none of the matrix's. It skips what needs a tag or a commit on main (the
+  # version check, the wait for main's run and the draft), so it builds and
+  # tests both pairs and hands the four archives to `release`, which lists
+  # them.
+  release-native-d3d:
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.release_dry_run
     runs-on: xcode-27
-    # Long, because the step below waits up to 45 minutes for main's run when
-    # the tag was pushed on the heels of the commit (main's run takes about
-    # 16), and the rest of the job comes after that wait. Measured on this
-    # image: `prepare` 44 to 81 s and `make bundle` 6.4 to 8.1 min (the
-    # v0.15.3 to v0.15.5 release jobs), the native leg's make step 111 s
-    # replaying a stage and its report 31 s (the e2e native-d3d leg).
-    # Measured locally, where that leg runs in about half the time:
-    # `bundle-native-d3d` from a clean target 32 s, and the leg's cold
-    # compile of the test binary and the production runner 31 s. So about
-    # 15 minutes after the longest wait, whose 90 polls take 45 minutes of
-    # sleep plus their `gh` calls: 60 leaves no margin, 70 about ten minutes.
-    timeout-minutes: 70
-    permissions:
-      # The draft, and the query for main's run.
-      contents: write
-      actions: read
+    # Measured on this image (a release dry run): `prepare` 29 s,
+    # `bundle-native-d3d` 73 s, the leg 140 s with its compile and its report
+    # 16 s, 4.5 minutes for the job. The leg step's own budget is twenty, and
+    # 30 holds a leg that uses all of it.
+    timeout-minutes: 30
     steps:
       # No fetch-tags here: a tag run's checkout fetches the tag it runs for,
       # which is the one tag `git describe` needs for the stamp, so every
       # other tag would only add to the fetch.
       - uses: actions/checkout@v7
-      # The toolchain first, since `version-check` and `make bundle` need the
-      # WINE_SDK the prepare action sets (only the native build's targets run
-      # without it); then the version check, so a tag that disagrees with the
-      # manifests is answered before the wait for main's run and the bundle
-      # build below.
+      # The toolchain first, since `version-check` needs the WINE_SDK the
+      # prepare action sets (only the native build's targets run without it);
+      # then the version check, so a tag that disagrees with the manifests is
+      # answered before the bundle build below.
       - uses: ./.github/actions/prepare
       - name: version-check
+        if: ${{ !inputs.release_dry_run }}
         env:
           TAG: ${{ github.ref_name }}
         run: make version-check TAG="$TAG"
+      # PROD=1 is the bundle targets' default, so the archives carry the
+      # production profile, and each target verifies that every binary it
+      # packs is stamped with the tag before it writes an archive.
+      - name: bundle-native-d3d
+        run: make bundle-native-d3d
+      # PROD=1 names the file `bundle-native-d3d` packed. The leg links it
+      # again from the same static library, which gives the same bytes (the
+      # Makefile's `native-d3d` says why, and the step after the uploads
+      # checks it), and clones it beside the macOS test binary. The flags, the
+      # log directory, the budget and the GPU-hang report are the e2e legs'
+      # (see there); a GPU hang has rerun-gpu-hangs.yml re-run this job and
+      # `release` after it on a fresh machine, as it does a leg.
+      - id: leg
+        name: test-e2e-native-d3d
+        timeout-minutes: 20
+        run: |
+          set -o pipefail
+          make test-e2e-native-d3d PROD=1 JOBS=1 TIMEOUT=120 FAIL_FAST=0 LOG_DIR="$LOG_DIR" | tee "$RUNNER_TEMP/leg-output.txt"
+        env:
+          LOG_DIR: ${{ runner.temp }}
+      - name: Report the leg
+        if: always() && steps.leg.outcome != 'skipped'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: ./.github/actions/leg-report
+        with:
+          outcome: ${{ steps.leg.outcome }}
+          system-log: ${{ runner.temp }}/e2e-system
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.leg.outcome != 'skipped'
+        with:
+          name: e2e-logs-native-d3d
+          path: |
+            ${{ runner.temp }}/*.log
+            ${{ runner.temp }}/*.stderr
+            ${{ runner.temp }}/*.layer-log
+            ${{ runner.temp }}/*.process-log
+          retention-days: 14
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.leg.outcome != 'skipped'
+        with:
+          name: e2e-system-native-d3d
+          path: ${{ runner.temp }}/e2e-system
+          retention-days: 14
+          if-no-files-found: warn
+      # The dylib the leg tested is the one the archive packs, byte for byte.
+      - name: The leg tested the packed dylib
+        run: cmp windows/target/bundle-native-d3d/libd3d9.dylib windows/target/native/e2e-leg/libd3d9.dylib
+      # The pair `release` attaches. The archives are compressed already, so
+      # the artifact stores them as they are.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-archives-native-d3d
+          path: |
+            windows/target/mtld3d-native-d3d.tar.xz
+            windows/target/mtld3d-native-d3d-debug.tar.xz
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+
+  # The Wine pair and its leg, `i686`: the i686 build is the one most games
+  # load, and the leg installs the i686 pair and the arm64 `mtld3d.so`, three
+  # of the bundle's five binaries. The ARM64X pair ships tested in the
+  # `release` profile only, by main's `arm64x` and `arm64` legs.
+  release-wine:
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.release_dry_run
+    runs-on: xcode-27
+    # Measured on this image (a release dry run): `prepare` 57 s, `make
+    # bundle` 5.8 min, the leg 6.3 min with the compile of the i686 test
+    # binaries and the production runner and its report 22 s, 13.6 minutes
+    # for the job. The leg step's own budget is twenty minutes, as an e2e
+    # leg's is, so 40 holds the bundle and a leg that uses all of it.
+    timeout-minutes: 40
+    steps:
+      # The same checkout, toolchain and version check as `release-native-d3d`.
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/prepare
+      - name: version-check
+        if: ${{ !inputs.release_dry_run }}
+        env:
+          TAG: ${{ github.ref_name }}
+        run: make version-check TAG="$TAG"
+      # The bundle carries the ARM64X pair (wine/aarch64-windows and
+      # native/aarch64-windows) beside the i686 build.
+      - name: bundle
+        run: make bundle
+      # The leg installs the files `make bundle` packed and builds none of
+      # the layer: `-o` holds the build leaves it would run again as done, so
+      # what it tests does not rest on a second build giving the same bytes
+      # (the PE links do, `/Brepro`; the cargo build of `mtld3d.so` is not
+      # held to it). The install writes into WINE_SDK's tree, and the flags,
+      # the log directory, the budget and the GPU-hang report are the e2e
+      # legs' (see there).
+      - id: leg
+        name: test-e2e-i686
+        timeout-minutes: 20
+        run: |
+          set -o pipefail
+          make -o windows-i686 -o unix-arm64 test-e2e-i686 PROD=1 JOBS=1 TIMEOUT=120 FAIL_FAST=0 LOG_DIR="$LOG_DIR" | tee "$RUNNER_TEMP/leg-output.txt"
+        env:
+          LOG_DIR: ${{ runner.temp }}
+      - name: Report the leg
+        if: always() && steps.leg.outcome != 'skipped'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: ./.github/actions/leg-report
+        with:
+          outcome: ${{ steps.leg.outcome }}
+          system-log: ${{ runner.temp }}/e2e-system
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.leg.outcome != 'skipped'
+        with:
+          name: e2e-logs-i686
+          path: |
+            ${{ runner.temp }}/*.log
+            ${{ runner.temp }}/*.stderr
+            ${{ runner.temp }}/*.layer-log
+            ${{ runner.temp }}/*.process-log
+          retention-days: 14
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.leg.outcome != 'skipped'
+        with:
+          name: e2e-system-i686
+          path: ${{ runner.temp }}/e2e-system
+          retention-days: 14
+          if-no-files-found: warn
+      # The binaries the leg loaded are the ones the bundle's `wine/` packs,
+      # byte for byte: the install put them into the mtld3d tree of WINE_SDK
+      # (the Makefile's MTLD3D_TREE), with `d3d9.dll` builtin-marked there as
+      # in the bundle.
+      - name: The leg tested the packed binaries
+        run: |
+          tree="$WINE_SDK/lib/wine/d3d9/mtld3d"
+          cmp windows/target/bundle/wine/i386-windows/d3d9.dll "$tree/i386-windows/d3d9.dll"
+          cmp windows/target/bundle/wine/i386-windows/mtld3d.dll "$tree/i386-windows/mtld3d.dll"
+          cmp windows/target/bundle/wine/aarch64-unix/mtld3d.so "$tree/aarch64-unix/mtld3d.so"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-archives-wine
+          path: |
+            windows/target/mtld3d.tar.xz
+            windows/target/mtld3d-debug.tar.xz
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+
+  # The draft. No Mac: it runs `gh` and moves four files, and its wait would
+  # otherwise hold a macOS runner for as long as main's run takes.
+  release:
+    needs: [release-native-d3d, release-wine]
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.release_dry_run
+    runs-on: ubuntu-latest
+    # The wait below polls main's run at most 90 times 30 s apart, 45 minutes
+    # of sleep plus the `gh` calls; main's run takes about 16 minutes and
+    # runs while the bundle jobs do, so the wait is usually short. The
+    # download and the upload of the four archives come after it, and 55
+    # leaves about eight minutes for them.
+    timeout-minutes: 55
+    permissions:
+      # The draft, and the query for main's run.
+      contents: write
+      actions: read
+    steps:
       # The gate that replaces re-running the matrix. A run that has not
       # finished is waited on, since main is pushed and tagged in one sitting;
       # a run that never appears means the tag names a commit that never landed
       # on main, which no amount of waiting fixes, so that gets a short grace
-      # and then a verdict.
+      # and then a verdict. The job has no checkout, so GH_REPO names the
+      # repository for `gh`.
       - name: The ci run for this commit on main is green
+        if: ${{ !inputs.release_dry_run }}
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           missing=0
           for _ in $(seq 90); do
@@ -524,77 +698,37 @@ jobs:
           done
           echo "::error::main's ci run for $GITHUB_SHA had not finished after 45 minutes; re-run this job once it has"
           exit 1
-      # The native pair and its leg come first, so a red leg ends the job
-      # before the Wine bundle's build; neither depends on the other. PROD=1
-      # is the bundle targets' default, so the archives carry the production
-      # profile, and each target verifies that every binary it packs is
-      # stamped with the tag before it writes an archive.
-      - name: bundle-native-d3d
-        run: make bundle-native-d3d
-      # PROD=1 names the file `bundle-native-d3d` packed. The leg links it
-      # again from the same static library, which gives the same bytes (the
-      # Makefile's `native-d3d` says why, and the step after the uploads
-      # checks it), and clones it beside the macOS test binary. The flags, the
-      # log directory, the budget and the GPU-hang report are the e2e legs'
-      # (see there); a GPU hang has rerun-gpu-hangs.yml re-run the job on a
-      # fresh machine as it does a leg.
-      - id: native-leg
-        name: test-e2e-native-d3d
-        timeout-minutes: 20
-        run: |
-          set -o pipefail
-          make test-e2e-native-d3d PROD=1 JOBS=1 TIMEOUT=120 FAIL_FAST=0 LOG_DIR="$LOG_DIR" | tee "$RUNNER_TEMP/leg-output.txt"
-        env:
-          LOG_DIR: ${{ runner.temp }}
-      - name: Report the leg
-        if: always() && steps.native-leg.outcome != 'skipped'
-        continue-on-error: true
-        timeout-minutes: 2
-        uses: ./.github/actions/leg-report
+      # The two pairs, as the bundle jobs packed and tested them, into one
+      # directory.
+      - uses: actions/download-artifact@v8
         with:
-          outcome: ${{ steps.native-leg.outcome }}
-          system-log: ${{ runner.temp }}/e2e-system
-      - uses: actions/upload-artifact@v7
-        if: always() && steps.native-leg.outcome != 'skipped'
-        with:
-          name: e2e-logs-native-d3d
-          path: |
-            ${{ runner.temp }}/*.log
-            ${{ runner.temp }}/*.stderr
-            ${{ runner.temp }}/*.layer-log
-            ${{ runner.temp }}/*.process-log
-          retention-days: 14
-          if-no-files-found: ignore
-      - uses: actions/upload-artifact@v7
-        if: always() && steps.native-leg.outcome != 'skipped'
-        with:
-          name: e2e-system-native-d3d
-          path: ${{ runner.temp }}/e2e-system
-          retention-days: 14
-          if-no-files-found: warn
-      # The dylib the leg tested is the one the archive packs, byte for byte.
-      - name: The leg tested the packed dylib
-        run: cmp windows/target/bundle-native-d3d/libd3d9.dylib windows/target/native/e2e-leg/libd3d9.dylib
-      # The bundle carries the ARM64X pair (wine/aarch64-windows and
-      # native/aarch64-windows) beside the i686 build.
-      - name: bundle
-        run: make bundle
+          pattern: release-archives-*
+          merge-multiple: true
+          path: archives
+      # Every archive the draft attaches is there, which is all a dry run
+      # checks of this job.
+      - name: The four archives
+        working-directory: archives
+        run: ls -l mtld3d.tar.xz mtld3d-debug.tar.xz mtld3d-native-d3d.tar.xz mtld3d-native-d3d-debug.tar.xz
       # Re-running the job after a failed upload finds the draft it already
       # made and replaces the assets, rather than failing on a tag that has a
       # release.
       - name: Draft the release
+        if: ${{ !inputs.release_dry_run }}
+        working-directory: archives
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" --clobber \
-              windows/target/mtld3d.tar.xz windows/target/mtld3d-debug.tar.xz \
-              windows/target/mtld3d-native-d3d.tar.xz windows/target/mtld3d-native-d3d-debug.tar.xz
+              mtld3d.tar.xz mtld3d-debug.tar.xz \
+              mtld3d-native-d3d.tar.xz mtld3d-native-d3d-debug.tar.xz
           else
             gh release create "$TAG" --draft --title "$TAG" --notes "" \
-              windows/target/mtld3d.tar.xz windows/target/mtld3d-debug.tar.xz \
-              windows/target/mtld3d-native-d3d.tar.xz windows/target/mtld3d-native-d3d-debug.tar.xz
+              mtld3d.tar.xz mtld3d-debug.tar.xz \
+              mtld3d-native-d3d.tar.xz mtld3d-native-d3d-debug.tar.xz
           fi
           echo "Drafted $TAG with the four archives. Write the notes, then publish:" >> "$GITHUB_STEP_SUMMARY"
           echo '`gh release edit '"$TAG"' --draft=false --latest`' >> "$GITHUB_STEP_SUMMARY"

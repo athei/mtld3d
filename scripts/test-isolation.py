@@ -451,7 +451,7 @@ class LegTests(FakeWineTestCase):
                     self.assertNotIn("--variant intel", line)
 
     def test_the_release_leg_tests_the_dylib_the_native_bundle_packs(self):
-        # The release job runs `make bundle-native-d3d`, then
+        # The `release-native-d3d` job runs `make bundle-native-d3d`, then
         # `make test-e2e-native-d3d PROD=1`: both build the production dylib,
         # and the leg clones the very file the archive packs beside the test
         # binary, rather than building another.
@@ -477,7 +477,8 @@ class LegTests(FakeWineTestCase):
             self.assertLess(link, output.index("native-export-gate: "), output)
         # The leg links the file again with the very command the bundle's
         # link ran, from the same static library, so it tests the bytes the
-        # archive packs (the release job compares the two files as well).
+        # archive packs (the `release-native-d3d` job compares the two files
+        # as well).
         links = [re.findall(r"^\s*cc --target=.* -dynamiclib .*$", output, re.M) for output in (bundle, test)]
         self.assertEqual(len(links[0]), 1, bundle)
         self.assertEqual(links[1], links[0], test)
@@ -496,6 +497,38 @@ class LegTests(FakeWineTestCase):
         gate = bundle.find("production-assert-gate: ")
         self.assertNotEqual(gate, -1, bundle)
         self.assertLess(gate, bundle.index("tar -cJf "), bundle)
+
+    def test_the_release_wine_leg_installs_the_files_the_bundle_packs(self):
+        # The `release-wine` job runs `make bundle`, then the i686 leg with the
+        # build leaves held as done (`-o`): the leg installs the very files
+        # the bundle copies, and links and compiles nothing of the layer.
+        out = "windows/target/i686-pc-windows-msvc/production"
+        so = "unix/target/aarch64-apple-darwin/production/mtld3d.so"
+        bundle = self.dry_run(self.arm64, "bundle")
+        for name in ("mtld3d.dll", "d3d9.dll"):
+            self.assertRegex(bundle, rf"cp -c {out}/{name}\s+\S+/bundle/wine/i386-windows/")
+        self.assertRegex(bundle, rf"cp -c {so}\s+\S+/bundle/wine/aarch64-unix/")
+        leg = self.dry_run(self.arm64, "-o", "windows-i686", "-o", "unix-arm64", "PROD=1",
+                           "test-e2e-i686")
+        self.assertIn(f"cp -c {out}/mtld3d.dll {out}/mtld3d.pdb {out}/d3d9.dll {out}/d3d9.pdb ", leg)
+        self.assertIn(f"cp -c {so} ", leg)
+        for build in ("lld-link ", "--crate-type "):
+            self.assertNotIn(build, leg)
+        self.assertIn("--target i686-pc-windows-msvc --message-format", leg)
+        self.assertIn("--profile production -p mtld3d-e2e ", leg)
+        # Without `-o` the same leg links the pair again.
+        self.assertIn("lld-link ", self.dry_run(self.arm64, "PROD=1", "test-e2e-i686"))
+
+    def test_every_pe_link_is_reproducible(self):
+        # Each `lld-link` of the i686 and the ARM64X pair, in both profiles,
+        # passes `/Brepro`, so linking the same objects again gives the same
+        # bytes rather than a new link time in the header.
+        for profile in ("PROD=0", "PROD=1"):
+            output = self.dry_run(self.arm64, profile, "windows")
+            links = [line for line in output.splitlines() if re.search(r"lld-link -lldmingw ", line)]
+            self.assertEqual(len(links), 4, output)
+            for line in links:
+                self.assertIn(" /Brepro ", line)
 
     def test_the_native_bundle_packs_the_library_and_its_symbols_apart(self):
         # A real run on a fake dylib, with the build, the link, the export
