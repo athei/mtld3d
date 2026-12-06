@@ -710,12 +710,12 @@ Production bundles are built by the release jobs only, also on xcode-27, so
 they carry the ARM64X pair beside the i686 build. Each of the two bundle jobs
 runs one end-to-end leg against the production binaries its archives carry
 before the last job drafts the release (see "Cutting a release"). Every run
-on `main` has its own concurrency group so pending runs
-survive later pushes and every commit keeps its CI result. PR updates cancel
-the superseded run. The test machines carry no toolchain: they install the
-stage (`STAGE=<dir>`) and run the end-to-end and conformance suites, and
-every leg a pull request runs gates it. The scaled end-to-end and
-conformance legs run their suite at `render.scale = 0.75`, the evidence that
+on `main` has its own concurrency group so pending runs survive later pushes
+and every commit keeps its CI result. PR updates cancel the superseded run.
+The test machines carry no toolchain: they install the stage
+(`STAGE=<dir>`) and run the end-to-end and conformance suites, and every
+leg a pull request runs gates it. The scaled end-to-end and conformance
+legs run their suite at `render.scale = 0.75`, the evidence that
 the coordinates the tests assert on stay in the space D3D9 reports when the
 frame is rasterized smaller; a test that needs single-pixel resolution asks
 `render_scale_is_identity()` and pins its exact shape at the identity rather

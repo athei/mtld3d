@@ -585,12 +585,13 @@ jobs:
       # native/aarch64-windows) beside the i686 build.
       - name: bundle
         run: make bundle
-      # The leg installs the files `make bundle` packed and links nothing:
-      # `-o` holds the build leaves it would run again as done. The i686 link
-      # writes the time of the link into each DLL's header, so a second link
-      # would hand the leg other bytes than the bundle packs. The install
-      # writes into WINE_SDK's tree, and the flags, the log directory, the
-      # budget and the GPU-hang report are the e2e legs' (see there).
+      # The leg installs the files `make bundle` packed and builds none of
+      # the layer: `-o` holds the build leaves it would run again as done, so
+      # what it tests does not rest on a second build giving the same bytes
+      # (the PE links do, `/Brepro`; the cargo build of `mtld3d.so` is not
+      # held to it). The install writes into WINE_SDK's tree, and the flags,
+      # the log directory, the budget and the GPU-hang report are the e2e
+      # legs' (see there).
       - id: leg
         name: test-e2e-i686
         timeout-minutes: 20

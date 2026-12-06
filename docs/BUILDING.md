@@ -375,8 +375,8 @@ unmarked `d3d9.dll` of both PE builds under `native/`, and the 32-bit and
 hybrid prefix markers; [`INSTALL.md`](../INSTALL.md) says which goes where.
 After it, `make -o windows-i686 -o unix-arm64 test-e2e-i686 PROD=1` runs
 the i686 leg against the binaries it packed. The `-o` options keep make from
-linking the i686 pair again, which would write another link time into each
-DLL's header, so the leg would test other bytes than the bundle holds.
+building the i686 pair and `mtld3d.so` again, so the leg tests the files the
+bundle holds rather than a second build of them.
 
 `make bundle-native-d3d` builds the production `libd3d9.dylib` and packs the
 native build's pair into `windows/target/`, `mtld3d-native-d3d.tar.xz` and
