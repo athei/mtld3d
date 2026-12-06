@@ -1,5 +1,9 @@
 //! The shared texture tests that open a texture a Direct3D 11 device of the same process shared.
 //!
+//! The last tests open a texture an extended device created shared instead:
+//! its handle opens on another extended device as the same storage, and
+//! names nothing once the created texture is released.
+//!
 //! The textures to open come from a Direct3D 11 device of the test process,
 //! whose runtime shares its textures through Metal: what it draws an extended
 //! device samples, locks and reads back through the texture it opened, and
@@ -15,21 +19,21 @@
 use core::ffi::c_void;
 
 use mtld3d_tests::{
-    Factory, Harness, HarnessConfig, PosColorVertex, Texture, TexturedVertex,
+    Factory, Harness, HarnessConfig, PosColorVertex, SharedHandle, Texture, TexturedVertex,
     os::{D3d11Device, D3d11Texture},
 };
 use mtld3d_types::{
     D3D_OK, D3DCLEAR_TARGET, D3DCLEAR_ZBUFFER, D3DCMP_LESS, D3DERR_INVALIDCALL, D3DFMT_A8R8G8B8,
     D3DFMT_D24S8, D3DFMT_X8R8G8B8, D3DFVF_DIFFUSE, D3DFVF_TEX1, D3DFVF_XYZ,
-    D3DKMT_GLOBAL_HANDLE_MASK, D3DLOCK_READONLY, D3DPOOL_SYSTEMMEM, D3DPT_TRIANGLELIST,
-    D3DRS_LIGHTING, D3DRS_ZENABLE, D3DRS_ZFUNC, D3DSAMP_MAGFILTER, D3DSAMP_MINFILTER,
-    D3DTA_ALPHAREPLICATE, D3DTA_DIFFUSE, D3DTA_TEXTURE, D3DTEXF_POINT, D3DTSS_ALPHAARG1,
-    D3DTSS_COLORARG1, D3DUSAGE_RENDERTARGET, D3DZB_TRUE,
+    D3DKMT_GLOBAL_HANDLE_MASK, D3DLOCK_READONLY, D3DPOOL_DEFAULT, D3DPOOL_SYSTEMMEM,
+    D3DPT_TRIANGLELIST, D3DRS_LIGHTING, D3DRS_ZENABLE, D3DRS_ZFUNC, D3DSAMP_MAGFILTER,
+    D3DSAMP_MINFILTER, D3DTA_ALPHAREPLICATE, D3DTA_DIFFUSE, D3DTA_TEXTURE, D3DTEXF_POINT,
+    D3DTSS_ALPHAARG1, D3DTSS_COLORARG1, D3DUSAGE_RENDERTARGET, D3DZB_TRUE,
 };
 
 use crate::{
     d3d9ex_resources::extended,
-    d3d9ex_shared_texture::{BLUE, GREEN, SIZE, UNKNOWN_HANDLE, try_open},
+    d3d9ex_shared_texture::{BLUE, GREEN, SIZE, UNKNOWN_HANDLE, try_create_shared, try_open},
 };
 
 const BLACK: u32 = 0xFF00_0000;
@@ -555,4 +559,111 @@ fn an_opened_render_target_at_back_buffer_size_keeps_its_extent_under_render_sca
             "({x}, {y}), {what}"
         );
     }
+}
+
+/// A texture created shared on an extended device; its handle, checked to be a global handle.
+fn created_shared(h: &Harness, usage: u32, format: u32) -> (Texture<'_>, *mut c_void) {
+    let (hr, texture, handle) = try_create_shared(h, (SIZE, SIZE), 1, usage, format);
+    assert_eq!(hr, D3D_OK, "a create with a null slot");
+    assert!(
+        u32::try_from(handle.addr()).is_ok_and(|handle| handle & D3DKMT_GLOBAL_HANDLE_MASK != 0),
+        "the create writes a D3DKMT global handle to the slot, got {handle:p}"
+    );
+    (texture.expect("a create hands out a texture"), handle)
+}
+
+/// A texture an extended device created shared opens on another one as the same storage.
+///
+/// The new texture starts transparent black, as Direct3D 9 leaves a new
+/// default-pool render target.
+#[test]
+fn a_texture_created_shared_opens_on_another_extended_device() {
+    let creator = extended();
+    let other_device = extended();
+    let (created, handle) = created_shared(&creator, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8);
+    let opened = open_shared(&other_device, 0, D3DFMT_A8R8G8B8, handle);
+    assert_eq!(
+        sample_center_as(&other_device, &opened, D3DTA_TEXTURE | D3DTA_ALPHAREPLICATE),
+        BLACK,
+        "the new texture's zero alpha"
+    );
+
+    fill(&creator, &created, GREEN);
+    assert_eq!(
+        sample_center(&other_device, &opened),
+        GREEN,
+        "what the creating device drew"
+    );
+    let painter = open_shared(
+        &other_device,
+        D3DUSAGE_RENDERTARGET,
+        D3DFMT_X8R8G8B8,
+        handle,
+    );
+    fill(&other_device, &painter, RED);
+    assert_eq!(
+        read_back(&creator, &created),
+        RED,
+        "what the opening device drew, read back by the creating one"
+    );
+}
+
+/// An offscreen plain surface created shared opens on another extended device as a texture.
+#[test]
+fn an_offscreen_plain_surface_created_shared_opens_as_a_texture() {
+    let creator = extended();
+    let other_device = extended();
+    let mut handle: *mut c_void = core::ptr::null_mut();
+    let (hr, surface) = {
+        // SAFETY: the slot holds null, a request to share, so nothing is read through it.
+        let shared = unsafe { SharedHandle::to(&mut handle) };
+        creator.try_create_offscreen_plain_surface_shared(
+            (SIZE, SIZE),
+            D3DFMT_X8R8G8B8,
+            D3DPOOL_DEFAULT,
+            &shared,
+        )
+    };
+    assert_eq!(hr, D3D_OK, "a create with a null slot");
+    let surface = surface.expect("a create hands out a surface");
+    assert_ne!(
+        handle,
+        core::ptr::null_mut(),
+        "the create names the surface"
+    );
+
+    assert_eq!(creator.color_fill_hr(&surface, BLUE), D3D_OK, "ColorFill");
+    let lock = surface.lock_rect(D3DLOCK_READONLY);
+    let row = usize::try_from(lock.pitch()).expect("positive pitch") / 4;
+    let half = usize::try_from(SIZE / 2).expect("u32 fits usize");
+    let at = row * half + half;
+    assert_eq!(
+        lock.as_u32(at + 1)[at] | 0xFF00_0000,
+        BLUE,
+        "the fill reached the surface"
+    );
+    drop(lock);
+    let opened = open_shared(&other_device, 0, D3DFMT_X8R8G8B8, handle);
+    assert_eq!(
+        sample_center(&other_device, &opened),
+        BLUE,
+        "what the creating device filled"
+    );
+}
+
+/// A created texture's handle names nothing once the texture's final release has run.
+#[test]
+fn the_handle_of_a_released_shared_texture_opens_nothing() {
+    let h = extended();
+    let (created, handle) = created_shared(&h, 0, D3DFMT_A8R8G8B8);
+    drop(open_shared(&h, 0, D3DFMT_A8R8G8B8, handle));
+    drop(created);
+    let (hr, texture) = try_open(&h, (SIZE, SIZE), 1, 0, D3DFMT_A8R8G8B8, handle);
+    assert_eq!(
+        (hr, texture.is_none()),
+        (D3DERR_INVALIDCALL, true),
+        "an open after the release"
+    );
+    h.render_once(GREEN, |_| {});
+    assert_eq!(h.read_pixel(1, 1), GREEN, "the device renders after it");
 }

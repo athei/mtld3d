@@ -105,6 +105,7 @@ const fn dispatch(code: Thunks) -> UnixCallFn {
         Thunks::SetPresentWaitPolicy => arp!(handlers::set_present_wait_policy_handler),
         Thunks::PresentClientSurface => arp!(handlers::present_client_surface_handler),
         Thunks::OpenSharedTexture => arp!(handlers::open_shared_texture_handler),
+        Thunks::CreateSharedTexture => arp!(handlers::create_shared_texture_handler),
     }
 }
 

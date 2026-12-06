@@ -1,27 +1,31 @@
 //! Shared `D3DPOOL_DEFAULT` textures: what may be opened, and the record a handle names.
 //!
-//! An extended device opens a texture the Direct3D 11 runtime of the same
-//! process shares through the `pSharedHandle` of `CreateTexture`: a non-null
-//! `*pSharedHandle` is the handle of the texture to open. A null one asks for
-//! a new shared texture and its handle, which is not implemented. The handle
-//! is a D3DKMT global handle whose private runtime data is a
-//! [`SharedTextureRecord`]: the 112-byte private runtime data the D3DKMT
-//! resource of a `D3D11_RESOURCE_MISC_SHARED` texture carries, holding the
-//! D3D11 description of the texture and the resource name of a Mach port
-//! through which the Metal texture behind it is opened: the port's own
-//! bootstrap service name, or a broker-form name the port is requested under.
+//! An extended device shares a texture with the Direct3D runtimes of the
+//! process through the `pSharedHandle` of `CreateTexture` and
+//! `CreateOffscreenPlainSurface`: a non-null `*pSharedHandle` is the handle of
+//! the texture to open, and a null one asks for a new shared texture, whose
+//! handle the create writes there. The handle is a D3DKMT global handle whose
+//! private runtime data is a [`SharedTextureRecord`]: the 112-byte private
+//! runtime data the D3DKMT resource of a `D3D11_RESOURCE_MISC_SHARED` texture
+//! carries, holding the D3D11 description of the texture and the resource
+//! name of a Mach port through which the Metal texture behind it is opened:
+//! the port's own bootstrap service name, or a broker-form name the port is
+//! requested under. A texture this layer creates writes the record
+//! [`export_record`] builds, in the broker form.
 //!
-//! This module is the part of that with no platform call in it: which creates
-//! open a share, how a handle value is read, the record's bytes, and what a
-//! failed read of the record answers. The D3DKMT calls are `d3d9.dll`'s and
-//! the Mach and Metal calls `mtld3d.so`'s.
+//! This module is the part of that with no platform call in it: which shapes
+//! share, how a handle value is read, the record's bytes, and what a failed
+//! read of the record answers. The D3DKMT calls are `d3d9.dll`'s and the Mach
+//! and Metal calls `mtld3d.so`'s.
 
 use core::fmt;
 
 use mtld3d_shared::SHARED_TEXTURE_NAME_LEN;
 use mtld3d_types::{
-    D3D11_RESOURCE_DIMENSION_TEXTURE2D, D3DERR_INVALIDCALL, D3DERR_NOTAVAILABLE, D3DFMT_A8R8G8B8,
-    D3DFMT_X8R8G8B8, D3DKMT_GLOBAL_HANDLE_MASK, D3DUSAGE_RENDERTARGET,
+    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_RESOURCE_DIMENSION_TEXTURE2D,
+    D3D11_RESOURCE_MISC_SHARED, D3D11_USAGE_DEFAULT, D3DERR_INVALIDCALL, D3DERR_NOTAVAILABLE,
+    D3DFMT_A8R8G8B8, D3DFMT_X8R8G8B8, D3DKMT_GLOBAL_HANDLE_MASK, D3DUSAGE_RENDERTARGET,
+    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8X8_UNORM,
 };
 
 /// Bytes of a record: the name, two of padding, the dimension, twelve words, a mutex.
@@ -42,11 +46,12 @@ const _: () = assert!(DESC_OFFSET + DESC_WORDS * 4 == MUTEX_OFFSET);
 const _: () = assert!(MUTEX_OFFSET + 4 == RECORD_LEN);
 const _: () = assert!(desc_word::MISC_FLAGS < DESC_WORDS);
 
-/// Why a `CreateTexture` that asks for a share is refused.
+/// Why a texture of a create's shape is not shared.
+///
+/// An open of a texture of such a shape is refused; a create that asks for a
+/// new shared texture of it makes the texture unshared.
 #[derive(Debug, PartialEq, Eq)]
-pub enum CreateRefusal {
-    /// A null handle, which asks for a new shared texture instead of naming one to open.
-    NewTexture,
+pub enum ShapeRefusal {
     /// More or fewer than one level, a runtime-generated chain included.
     Levels,
     /// A usage other than none or `D3DUSAGE_RENDERTARGET`.
@@ -55,15 +60,11 @@ pub enum CreateRefusal {
     Format,
 }
 
-impl CreateRefusal {
+impl ShapeRefusal {
     /// The reason, for the line that reports the refusal.
     #[must_use]
     pub const fn reason(&self) -> &'static str {
         match self {
-            Self::NewTexture => {
-                "creating a shared texture is not implemented, only opening one another runtime \
-                 created"
-            }
             Self::Levels => "a shared texture has exactly one level",
             Self::Usage => "a shared texture takes no usage but D3DUSAGE_RENDERTARGET",
             Self::Format => "only A8R8G8B8 and X8R8G8B8 textures are shared",
@@ -74,10 +75,9 @@ impl CreateRefusal {
     #[must_use]
     pub const fn key(&self) -> u64 {
         match self {
-            Self::NewTexture => 1,
-            Self::Levels => 2,
-            Self::Usage => 3,
-            Self::Format => 4,
+            Self::Levels => 1,
+            Self::Usage => 2,
+            Self::Format => 3,
         }
     }
 }
@@ -152,32 +152,92 @@ impl fmt::Display for RecordReadError {
     }
 }
 
-/// Whether a shared `CreateTexture` of this shape is refused, and why.
+/// Why the D3DKMT resource of a texture this layer shares could not be created.
 ///
-/// `slot` is the value the application's handle slot holds: null asks for a
-/// new shared texture, which only the other runtime creates. A shared texture
-/// is one level of a colour format both runtimes store as the same Metal
-/// format, drawn into by one of them and sampled by the other: no mip chain,
-/// no depth, and none of the usages that make a texture lockable or have the
-/// runtime write it.
+/// `status` is the `NTSTATUS` of the failed D3DKMT call.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ShareCreateError {
+    /// No D3DKMT device could be created to create the resource on.
+    NoDevice { status: i32 },
+    /// `D3DKMTCreateAllocation2` refused the shared resource.
+    CreateFailed { status: i32 },
+}
+
+impl fmt::Display for ShareCreateError {
+    /// The failed step and the status it reported.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoDevice { status } => write!(
+                f,
+                "no D3DKMT device to create the shared resource on (status {status:#x})"
+            ),
+            Self::CreateFailed { status } => write!(
+                f,
+                "D3DKMTCreateAllocation2 created no shared resource (status {status:#x})"
+            ),
+        }
+    }
+}
+
+/// Why a texture of this shape is not shared, `None` when it is.
+///
+/// A shared texture is one level of a colour format both runtimes store as
+/// the same Metal format, drawn into by one of them and sampled by the other:
+/// no mip chain, no depth, and none of the usages that make a texture
+/// lockable or have the runtime write it.
 #[must_use]
-pub const fn create_refusal(
-    slot: usize,
-    levels: u32,
-    usage: u32,
-    d3d_format: u32,
-) -> Option<CreateRefusal> {
-    if slot == 0 {
-        Some(CreateRefusal::NewTexture)
-    } else if levels != 1 {
-        Some(CreateRefusal::Levels)
+pub const fn shape_refusal(levels: u32, usage: u32, d3d_format: u32) -> Option<ShapeRefusal> {
+    if levels != 1 {
+        Some(ShapeRefusal::Levels)
     } else if usage & !D3DUSAGE_RENDERTARGET != 0 {
-        Some(CreateRefusal::Usage)
+        Some(ShapeRefusal::Usage)
     } else if !shares_format(d3d_format) {
-        Some(CreateRefusal::Format)
+        Some(ShapeRefusal::Format)
     } else {
         None
     }
+}
+
+/// The record of a texture this layer shares, `None` for a format no texture is shared in.
+///
+/// `name` is the NUL-terminated name of the Metal texture's port. The
+/// description is the one a Direct3D 11 runtime gives a shared render target
+/// it samples: one level, one slice, one sample, `D3D11_USAGE_DEFAULT`,
+/// shader-resource and render-target binding, `D3D11_RESOURCE_MISC_SHARED`,
+/// in the DXGI format of the D3D9 one, and no keyed mutex.
+#[must_use]
+pub fn export_record(
+    name: &[u8; SHARED_TEXTURE_NAME_LEN],
+    width: u32,
+    height: u32,
+    d3d_format: u32,
+) -> Option<[u8; RECORD_LEN]> {
+    let format = match d3d_format {
+        D3DFMT_A8R8G8B8 => DXGI_FORMAT_B8G8R8A8_UNORM,
+        D3DFMT_X8R8G8B8 => DXGI_FORMAT_B8G8R8X8_UNORM,
+        _ => return None,
+    };
+    let mut desc = [0u32; DESC_WORDS];
+    desc[desc_word::WIDTH] = width;
+    desc[desc_word::HEIGHT] = height;
+    desc[desc_word::MIP_LEVELS] = 1;
+    desc[desc_word::ARRAY_SIZE] = 1;
+    desc[desc_word::FORMAT] = format;
+    desc[desc_word::SAMPLE_COUNT] = 1;
+    desc[desc_word::USAGE] = D3D11_USAGE_DEFAULT;
+    desc[desc_word::BIND_FLAGS] = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+    desc[desc_word::MISC_FLAGS] = D3D11_RESOURCE_MISC_SHARED;
+    let mut bytes = [0u8; RECORD_LEN];
+    bytes[..SHARED_TEXTURE_NAME_LEN].copy_from_slice(name);
+    put_word(
+        &mut bytes,
+        DIMENSION_OFFSET,
+        D3D11_RESOURCE_DIMENSION_TEXTURE2D,
+    );
+    for (index, value) in desc.into_iter().enumerate() {
+        put_word(&mut bytes, DESC_OFFSET + index * 4, value);
+    }
+    Some(bytes)
 }
 
 /// The D3DKMT global handle a non-null `*pSharedHandle` holds, `None` when it holds none.
@@ -325,6 +385,7 @@ mod desc_word {
     pub const ARRAY_SIZE: usize = 3;
     pub const FORMAT: usize = 4;
     pub const SAMPLE_COUNT: usize = 5;
+    pub const USAGE: usize = 7;
     pub const BIND_FLAGS: usize = 8;
     pub const MISC_FLAGS: usize = 10;
 }
@@ -333,6 +394,10 @@ fn word(bytes: &[u8; RECORD_LEN], offset: usize) -> u32 {
     let mut raw = [0; 4];
     raw.copy_from_slice(&bytes[offset..offset + 4]);
     u32::from_le_bytes(raw)
+}
+
+fn put_word(bytes: &mut [u8; RECORD_LEN], offset: usize, value: u32) {
+    bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
 }
 
 #[cfg(test)]

@@ -13,16 +13,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::*;
+use super::{broker::ReceivedRequest, *};
 
 /// `BOOTSTRAP_UNKNOWN_SERVICE` of `<bootstrap.h>`.
 const BOOTSTRAP_UNKNOWN_SERVICE: libc::kern_return_t = 1102;
 /// `MACH_PORT_RIGHT_SEND` of `<mach/port.h>`.
 const MACH_PORT_RIGHT_SEND: u32 = 0;
-/// `MACH_MSG_TYPE_MOVE_SEND_ONCE` of `<mach/message.h>`, which a send-once right arrives as.
-const MACH_MSG_TYPE_MOVE_SEND_ONCE: u32 = 18;
-/// `MACH_MSG_TYPE_MAKE_SEND` of `<mach/message.h>`.
-const MACH_MSG_TYPE_MAKE_SEND: u32 = 20;
 /// `MACH_RCV_TIMED_OUT` of `<mach/message.h>`.
 const MACH_RCV_TIMED_OUT: libc::kern_return_t = 0x1000_4003;
 /// `MACH_SEND_TIMED_OUT` of `<mach/message.h>`.
@@ -39,20 +35,6 @@ const TEST_BROKER_WAIT_MS: u32 = 10_000;
 const MACH_PORT_LIMITS_INFO: c_int = 1;
 
 unsafe extern "C" {
-    /// Register the send right `port` with the bootstrap server under `name`.
-    fn bootstrap_register2(
-        bootstrap: libc::mach_port_t,
-        name: *const c_char,
-        port: libc::mach_port_t,
-        flags: u64,
-    ) -> libc::kern_return_t;
-    /// Give this task the right `right_type` makes from `right` under the name `name`.
-    fn mach_port_insert_right(
-        task: libc::mach_port_t,
-        name: libc::mach_port_t,
-        right: libc::mach_port_t,
-        right_type: u32,
-    ) -> libc::kern_return_t;
     /// The user references this task holds of one right of the port `name`.
     fn mach_port_get_refs(
         task: libc::mach_port_t,
@@ -106,13 +88,6 @@ struct Received {
     id: u64,
 }
 
-/// A request as a broker receives it, with room for the trailer the kernel appends.
-#[repr(C)]
-struct ReceivedRequest {
-    request: BrokerRequest,
-    trailer: [u32; 2],
-}
-
 /// A broker registered under a name of its own, whose receive right the test holds.
 ///
 /// `_registered` is the send right the registration copied. It drops before
@@ -149,13 +124,7 @@ impl TestBroker {
     /// A silent broker holds the request, and with it the reply right, until
     /// `release` disconnects, and then destroys it.
     fn answer_one(&self, answer: &Answer, release: &mpsc::Receiver<()>) -> Received {
-        let mut message = ReceivedRequest {
-            request: BrokerRequest {
-                header: empty_header(),
-                id: 0,
-            },
-            trailer: [0; 2],
-        };
+        let mut message = ReceivedRequest::empty();
         // SAFETY: `message` is a live buffer of the size given, and the
         // broker's receive right is this task's.
         let status = unsafe {
@@ -253,19 +222,7 @@ fn exchange(
 
 /// A send right to `port`, made from its receive right.
 fn make_send(port: &ReceiveRight) -> SendRight {
-    // SAFETY: a Mach call on this task, which holds the receive right `port`.
-    let status = unsafe {
-        mach_port_insert_right(
-            task_self(),
-            port.name(),
-            port.name(),
-            MACH_MSG_TYPE_MAKE_SEND,
-        )
-    };
-    assert_eq!(status, libc::KERN_SUCCESS, "mach_port_insert_right");
-    // SAFETY: the call above made the send right whose user reference the
-    // right takes over.
-    unsafe { SendRight::adopt(port.name()) }.expect("a live port is not MACH_PORT_NULL")
+    port.make_send().expect("mach_port_insert_right")
 }
 
 /// The user references this task holds of the send right `name`.

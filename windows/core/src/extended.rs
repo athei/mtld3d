@@ -59,11 +59,11 @@ pub enum SharedHandleVerdict {
     /// packed initial data for a single-level system-memory texture or
     /// offscreen plain surface.
     UserMemory,
-    /// The handle shares a `D3DPOOL_DEFAULT` texture with another runtime.
+    /// The handle shares a `D3DPOOL_DEFAULT` resource with another runtime.
     ///
-    /// An extended device's `CreateTexture` reads `*pSharedHandle`: a handle
-    /// there names the texture to open, and null asks for a new shared
-    /// texture, which the create refuses.
+    /// The create reads `*pSharedHandle`: a handle there names the resource
+    /// to open, and null asks for a new shared resource. [`default_pool_share`]
+    /// says what the create does with the value.
     Shared,
     /// The create fails with the refusal's code.
     Refuse(SharedRefusal),
@@ -74,7 +74,7 @@ pub enum SharedHandleVerdict {
 pub enum SharedRefusal {
     /// A plain device has neither shared resources nor user memory.
     PlainDevice,
-    /// A shared `D3DPOOL_DEFAULT` resource other than a 2D texture, which is not implemented.
+    /// An open of a shared resource other than a 2D texture, which is not implemented.
     SharedResource,
     /// User memory outside the one shape that takes it, or sharing outside the default pool.
     InvalidCall,
@@ -98,7 +98,9 @@ impl SharedRefusal {
     pub const fn reason(&self) -> &'static str {
         match self {
             Self::PlainDevice => "a plain device has no shared resources or user memory",
-            Self::SharedResource => "only a 2D texture can be a shared resource",
+            Self::SharedResource => {
+                "only a 2D texture or an offscreen plain surface opens a shared resource"
+            }
             Self::InvalidCall => {
                 "user memory is a single-level D3DPOOL_SYSTEMMEM texture or offscreen plain \
                  surface, and sharing needs D3DPOOL_DEFAULT"
@@ -113,10 +115,10 @@ impl SharedRefusal {
 /// A null handle changes nothing on either kind of device. A plain device
 /// refuses any other with `E_NOTIMPL`. An extended device reads it as user
 /// memory for a single-level `D3DPOOL_SYSTEMMEM` 2D texture or offscreen plain
-/// surface, as a shared resource for `D3DPOOL_DEFAULT`, which a 2D texture
-/// opens and every other kind refuses with `D3DERR_NOTAVAILABLE`,
-/// and as an invalid call for every other pool; a vertex or index buffer
-/// outside the default pool answers `D3DERR_NOTAVAILABLE` instead.
+/// surface, as a shared resource of any kind for `D3DPOOL_DEFAULT`
+/// ([`default_pool_share`] takes it from there), and as an invalid call for
+/// every other pool; a vertex or index buffer outside the default pool
+/// answers `D3DERR_NOTAVAILABLE` instead.
 #[must_use]
 pub const fn shared_handle_verdict(
     kind: &CreateKind,
@@ -131,10 +133,7 @@ pub const fn shared_handle_verdict(
         return SharedHandleVerdict::Refuse(SharedRefusal::PlainDevice);
     }
     if pool == D3DPOOL_DEFAULT {
-        return match kind {
-            CreateKind::Texture { .. } => SharedHandleVerdict::Shared,
-            _ => SharedHandleVerdict::Refuse(SharedRefusal::SharedResource),
-        };
+        return SharedHandleVerdict::Shared;
     }
     match kind {
         CreateKind::Texture { levels: 1 } | CreateKind::OffscreenPlain
@@ -151,6 +150,39 @@ pub const fn shared_handle_verdict(
         | CreateKind::RenderTarget
         | CreateKind::DepthStencil
         | CreateKind::OffscreenPlain => SharedHandleVerdict::Refuse(SharedRefusal::InvalidCall),
+    }
+}
+
+/// What a shared `D3DPOOL_DEFAULT` create does with the value its handle slot holds.
+#[derive(Debug, PartialEq, Eq)]
+pub enum DefaultPoolShare {
+    /// Open the shared texture the slot's handle names.
+    Open,
+    /// Create the resource shared and write its handle into the slot.
+    ///
+    /// Only a texture of the shape `shared_texture::shape_refusal` lets
+    /// through is shared; one of any other shape is created unshared.
+    Export,
+    /// Create the resource unshared and leave the slot null.
+    Unshared,
+    /// The create fails with the refusal's code.
+    Refuse(SharedRefusal),
+}
+
+/// Decide what a shared `D3DPOOL_DEFAULT` create of `kind` does with `slot`, its slot's value.
+///
+/// A 2D texture or offscreen plain surface opens the texture a handle names
+/// and is created shared when the slot is null. Every other kind is created
+/// unshared when the slot is null, its slot left null, which is what a
+/// create of a kind no runtime of the process shares answers; an open of one
+/// is refused with `D3DERR_NOTAVAILABLE`.
+#[must_use]
+pub const fn default_pool_share(kind: &CreateKind, slot: usize) -> DefaultPoolShare {
+    match (kind, slot) {
+        (CreateKind::Texture { .. } | CreateKind::OffscreenPlain, 0) => DefaultPoolShare::Export,
+        (CreateKind::Texture { .. } | CreateKind::OffscreenPlain, _) => DefaultPoolShare::Open,
+        (_, 0) => DefaultPoolShare::Unshared,
+        (_, _) => DefaultPoolShare::Refuse(SharedRefusal::SharedResource),
     }
 }
 

@@ -9,7 +9,7 @@
 //! A send right is found two ways: under a name registered with the bootstrap
 //! server ([`look_up`]), or on request from a broker, a port registered there
 //! whose receiver hands out the send rights it publishes, each under a 64-bit
-//! id ([`request_shared_port`]).
+//! id ([`request_shared_port`]). [`broker`] is this process's own broker.
 
 use core::{
     ffi::{CStr, c_char, c_int},
@@ -33,8 +33,12 @@ const MACH_PORT_RIGHT_RECEIVE: u32 = 1;
 const MACH_MSG_TYPE_PORT_SEND: u8 = 17;
 /// `MACH_MSG_TYPE_PORT_SEND_ONCE` of `<mach/message.h>`: a send-once right as a receiver gets it.
 const MACH_MSG_TYPE_PORT_SEND_ONCE: u32 = 18;
+/// `MACH_MSG_TYPE_MOVE_SEND_ONCE` of `<mach/message.h>`, which a send-once right is sent as.
+const MACH_MSG_TYPE_MOVE_SEND_ONCE: u32 = 18;
 /// `MACH_MSG_TYPE_COPY_SEND` of `<mach/message.h>`.
 const MACH_MSG_TYPE_COPY_SEND: u32 = 19;
+/// `MACH_MSG_TYPE_MAKE_SEND` of `<mach/message.h>`.
+const MACH_MSG_TYPE_MAKE_SEND: u32 = 20;
 /// `MACH_MSG_TYPE_MAKE_SEND_ONCE` of `<mach/message.h>`.
 const MACH_MSG_TYPE_MAKE_SEND_ONCE: u32 = 21;
 /// `MACH_MSGH_BITS_COMPLEX` of `<mach/message.h>`: the body carries descriptors.
@@ -89,6 +93,20 @@ unsafe extern "C" {
         bootstrap: libc::mach_port_t,
         name: *const c_char,
         port: *mut libc::mach_port_t,
+    ) -> libc::kern_return_t;
+    /// Register the send right `port` with the bootstrap server under `name`.
+    fn bootstrap_register2(
+        bootstrap: libc::mach_port_t,
+        name: *const c_char,
+        port: libc::mach_port_t,
+        flags: u64,
+    ) -> libc::kern_return_t;
+    /// Give this task the right `right_type` makes from `right` under the name `name`.
+    fn mach_port_insert_right(
+        task: libc::mach_port_t,
+        name: libc::mach_port_t,
+        right: libc::mach_port_t,
+        right_type: u32,
     ) -> libc::kern_return_t;
     fn mach_port_allocate(
         task: libc::mach_port_t,
@@ -429,6 +447,20 @@ impl ReceiveRight {
     const fn name(&self) -> libc::mach_port_t {
         self.name
     }
+
+    /// A send right to this port, made from the receive right.
+    fn make_send(&self) -> Result<SendRight, libc::kern_return_t> {
+        // SAFETY: a Mach call on this task, which holds the receive right `name`.
+        let status = unsafe {
+            mach_port_insert_right(task_self(), self.name, self.name, MACH_MSG_TYPE_MAKE_SEND)
+        };
+        if status != libc::KERN_SUCCESS {
+            return Err(status);
+        }
+        // SAFETY: the call above made the send right whose user reference the
+        // right takes over.
+        unsafe { SendRight::adopt(self.name) }.ok_or(libc::KERN_INVALID_NAME)
+    }
 }
 
 impl Drop for ReceiveRight {
@@ -522,6 +554,8 @@ fn check_reply(reply: &BrokerReply) -> Result<libc::mach_port_t, RequestError> {
         None => Ok(port.name),
     }
 }
+
+pub mod broker;
 
 #[cfg(test)]
 mod tests;

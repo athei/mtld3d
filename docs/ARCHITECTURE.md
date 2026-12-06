@@ -743,6 +743,35 @@ application written for shared handles on Windows does. The storage is filed
 with the device that opened it, so on another device the texture has none
 and draws nothing, warned once.
 
+### A shared texture is created the same way
+
+A slot holding null on the shapes an open takes (one level of A8R8G8B8 or
+X8R8G8B8, usage 0 or `D3DUSAGE_RENDERTARGET`, through `CreateTexture` or a
+default-pool `CreateOffscreenPlainSurface`) creates a shared texture, in the
+same call, after every check a create without a handle makes:
+
+1. The `CreateSharedTexture` thunk (`CreateSharedTextureParams`) makes the
+   storage on the device's `MTLDevice` with `newSharedTextureWithDescriptor:`,
+   a `Private` render target cleared to transparent black, takes its handle's
+   Mach port and publishes the port with the process's broker
+   (`mach/broker.rs`). The storage is filed in `SharedTextures` with its
+   broker id, and the thunk answers the `DXMT_shared_v2_<broker>_<id>` name.
+2. `windows/d3d9/src/shared_texture.rs` builds the record an open reads
+   (`export_record`) and `create_shared_resource` creates a D3DKMT resource
+   carrying it, through `D3DKMTCreateAllocation2`. The resource's global handle
+   goes into the slot.
+3. The texture keeps the D3DKMT resource and the device it was created on
+   until its final release, which destroys both: the handle names nothing
+   after it. The destroy record revokes the broker id with the storage's
+   retain, so a later request for the name is answered with nothing.
+
+The broker serves the DXMT v2 protocol: a 32-byte request carrying the id,
+answered with a copy of the published send right. It registers with the
+bootstrap server under a random name at the first export, on a thread of its
+own (`mtld3d-share-broker`) that lives for the process. An export that fails
+at any step leaves the slot null, warned once, and the create still succeeds. Every other default-pool create with a slot
+holding null is created unshared the same way, as DXVK does.
+
 ## One attachment record per device
 
 D3D9 allows several devices per process, and the e2e suite creates two live ones. Everything the display decides for one device's window therefore lives on a per-device record on the unix side (`metal/macdrv/attachment.rs`), not in process statics: whether the layer carries the HDR configuration, the live EDR headroom, the present throttle, the window's occlusion, the backing scale published to the PE side, the screen's panel size and frame that cap the drawable, and the present-geometry streak that gates the MetalFX route. `AttachMetalLayer` registers the record, keyed by the raw address of the metal view it created, which is the handle the device's later thunks already carry: the presenter looks its record up by the `present_view` each packet carries, once per present, `DestroyCommandQueue` retires it by `view_handle`, `SetDisplaySyncEnabled` finds it by `layer_handle`, and `SetCursorOverlay` names it by the `view_handle` it carries. A thunk whose view has no record warns once and, for a present, uses the defaults a session on no display would (not occluded, headroom 1.0, no throttle, the shader route).

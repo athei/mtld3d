@@ -9,9 +9,10 @@
 #[cfg_attr(not(windows), path = "platform/native.rs")]
 mod imp;
 pub use imp::{
-    ADDRESS_SPACE_WALKS, SurfaceDc, acquire_logger, adapter_luid, address_space_map,
-    apply_device_control_word, ask_missed_resize, caller_holds_loader_lock, capture_hotkey_pressed,
-    client_size, create_surface_dc, current_display_mode, destroy_surface_dc, dispatch_unix_call,
+    ADDRESS_SPACE_WALKS, CREATES_SHARED_RESOURCES, SharedResource, SurfaceDc, acquire_logger,
+    adapter_luid, address_space_map, apply_device_control_word, ask_missed_resize,
+    caller_holds_loader_lock, capture_hotkey_pressed, client_size, create_shared_resource,
+    create_surface_dc, current_display_mode, destroy_surface_dc, dispatch_unix_call,
     enumerate_display_modes, exclusive_fullscreen, free_space, is_device_window, is_maximized,
     lock_pages, main_image_version_blob, note_create_device, primary_monitor, release_logger,
     shared_resource_runtime_data, surface_dcs, unix_path, warn_if_dpi_scaled,

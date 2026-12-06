@@ -33,6 +33,8 @@ use mtld3d_types::{
     D3DUSAGE_RESTRICTED_CONTENT, E_NOTIMPL,
 };
 
+use crate::d3d9ex_shared_texture::UNKNOWN_HANDLE;
+
 const RED: u32 = 0xFFFF_0000;
 const BLUE: u32 = 0xFF00_00FF;
 
@@ -336,29 +338,38 @@ fn refusal<T>((hr, object): (i32, Option<T>)) -> (i32, bool) {
     (hr, object.is_none())
 }
 
-/// Every shared-handle create on `h` in `pool`, each reduced by [`refusal`].
-fn shared_creates(h: &Harness, pool: u32, handle: &SharedHandle<'_>) -> [(i32, bool); 6] {
-    [
-        refusal(h.try_create_texture_shared((16, 16), 1, D3DFMT_A8R8G8B8, pool, handle)),
-        refusal(h.try_create_cube_texture_shared(16, D3DFMT_A8R8G8B8, pool, handle)),
-        refusal(h.try_create_volume_texture_shared([4, 4, 4], D3DFMT_A8R8G8B8, pool, handle)),
-        refusal(h.try_create_vertex_buffer_shared(16, pool, handle)),
-        refusal(h.try_create_index_buffer_shared(16, pool, handle)),
-        refusal(h.try_create_offscreen_plain_surface_shared(
+/// The shared-handle creates, in the order [`shared_create`] numbers them.
+///
+/// The last two take no pool.
+const SHARED_CREATES: [&str; 8] = [
+    "a texture",
+    "a cube texture",
+    "a volume texture",
+    "a vertex buffer",
+    "an index buffer",
+    "an offscreen plain surface",
+    "a render target",
+    "a depth stencil surface",
+];
+
+/// The shared-handle create `index` of [`SHARED_CREATES`] on `h` in `pool`, reduced by [`refusal`].
+fn shared_create(h: &Harness, index: usize, pool: u32, handle: &SharedHandle<'_>) -> (i32, bool) {
+    match index {
+        0 => refusal(h.try_create_texture_shared((16, 16), 1, D3DFMT_A8R8G8B8, pool, handle)),
+        1 => refusal(h.try_create_cube_texture_shared(16, D3DFMT_A8R8G8B8, pool, handle)),
+        2 => refusal(h.try_create_volume_texture_shared([4, 4, 4], D3DFMT_A8R8G8B8, pool, handle)),
+        3 => refusal(h.try_create_vertex_buffer_shared(16, pool, handle)),
+        4 => refusal(h.try_create_index_buffer_shared(16, pool, handle)),
+        5 => refusal(h.try_create_offscreen_plain_surface_shared(
             (16, 16),
             D3DFMT_A8R8G8B8,
             pool,
             handle,
         )),
-    ]
-}
-
-/// The two shared-handle creates that take no pool, each reduced by [`refusal`].
-fn shared_target_creates(h: &Harness, handle: &SharedHandle<'_>) -> [(i32, bool); 2] {
-    [
-        refusal(h.try_create_render_target_shared((16, 16), D3DFMT_A8R8G8B8, handle)),
-        refusal(h.try_create_depth_stencil_surface_shared((16, 16), D3DFMT_D24S8, handle)),
-    ]
+        6 => refusal(h.try_create_render_target_shared((16, 16), D3DFMT_A8R8G8B8, handle)),
+        7 => refusal(h.try_create_depth_stencil_surface_shared((16, 16), D3DFMT_D24S8, handle)),
+        _ => unreachable!("SHARED_CREATES has eight entries"),
+    }
 }
 
 #[test]
@@ -368,29 +379,57 @@ fn a_plain_device_refuses_every_shared_handle_with_e_notimpl() {
     // SAFETY: the slot holds null, a request to share, so nothing is read through it.
     let handle = &unsafe { SharedHandle::to(&mut slot) };
     for pool in [D3DPOOL_DEFAULT, D3DPOOL_SYSTEMMEM] {
-        for (index, answer) in shared_creates(&h, pool, handle).into_iter().enumerate() {
-            assert_eq!(answer, (E_NOTIMPL, true), "create {index}, pool {pool}");
+        for (index, what) in SHARED_CREATES.into_iter().enumerate() {
+            assert_eq!(
+                shared_create(&h, index, pool, handle),
+                (E_NOTIMPL, true),
+                "{what}, pool {pool}"
+            );
         }
-    }
-    for (index, answer) in shared_target_creates(&h, handle).into_iter().enumerate() {
-        assert_eq!(answer, (E_NOTIMPL, true), "target create {index}");
     }
 }
 
+/// A null slot creates every kind of default-pool resource on an extended device.
+///
+/// Every kind but a texture and an offscreen plain surface is created
+/// unshared, its slot left null: no runtime of the process shares one. What
+/// the two that share leave in the slot depends on the build, and
+/// `win32/d3d9ex_shared_texture.rs` opens it.
 #[test]
-fn a_shared_default_pool_resource_is_not_available_on_an_extended_device() {
+fn a_null_slot_creates_every_default_pool_resource_on_an_extended_device() {
     let h = extended();
-    let mut slot: *mut c_void = core::ptr::null_mut();
-    // SAFETY: the slot holds null, a request to share, so nothing is read through it.
-    let handle = &unsafe { SharedHandle::to(&mut slot) };
-    for (index, answer) in shared_creates(&h, D3DPOOL_DEFAULT, handle)
-        .into_iter()
-        .enumerate()
-    {
-        assert_eq!(answer, (D3DERR_NOTAVAILABLE, true), "create {index}");
+    for (index, what) in SHARED_CREATES.into_iter().enumerate() {
+        let mut slot: *mut c_void = core::ptr::null_mut();
+        let answer = {
+            // SAFETY: the slot holds null, a request to share, so nothing is read through it.
+            let handle = unsafe { SharedHandle::to(&mut slot) };
+            shared_create(&h, index, D3DPOOL_DEFAULT, &handle)
+        };
+        assert_eq!(answer, (D3D_OK, false), "{what}");
+        if !matches!(index, 0 | 5) {
+            assert!(slot.is_null(), "{what} is created unshared");
+        }
     }
-    for (index, answer) in shared_target_creates(&h, handle).into_iter().enumerate() {
-        assert_eq!(answer, (D3DERR_NOTAVAILABLE, true), "target create {index}");
+}
+
+/// A slot holding a handle opens no resource of a kind no runtime of the process shares.
+#[test]
+fn an_open_of_a_kind_that_is_never_shared_is_not_available() {
+    let h = extended();
+    let handle = core::ptr::without_provenance_mut::<c_void>(UNKNOWN_HANDLE);
+    for (index, what) in SHARED_CREATES.into_iter().enumerate() {
+        if matches!(index, 0 | 5) {
+            continue;
+        }
+        let mut slot = handle;
+        let answer = {
+            // SAFETY: on a default-pool create the slot's value is a handle,
+            // which the create looks up; nothing is read through it.
+            let shared = unsafe { SharedHandle::to(&mut slot) };
+            shared_create(&h, index, D3DPOOL_DEFAULT, &shared)
+        };
+        assert_eq!(answer, (D3DERR_NOTAVAILABLE, true), "{what}");
+        assert_eq!(slot, handle, "{what} leaves the slot as it was");
     }
 }
 

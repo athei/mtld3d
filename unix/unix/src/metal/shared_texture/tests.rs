@@ -58,26 +58,6 @@ unsafe extern "C" {
     ) -> libc::kern_return_t;
 }
 
-extern_class!(
-    /// `MTLSharedTextureHandle`, declared again to carry the method that publishes its port.
-    #[unsafe(super(NSObject))]
-    #[name = "MTLSharedTextureHandle"]
-    struct PublishedTextureHandle;
-);
-
-impl PublishedTextureHandle {
-    extern_methods!(
-        /// A send right to a port that names the handle's texture to the task that receives it.
-        ///
-        /// # Safety
-        ///
-        /// The handle answers `createMachPort`.
-        #[unsafe(method(createMachPort))]
-        #[unsafe(method_family = none)]
-        unsafe fn create_mach_port(&self) -> libc::mach_port_t;
-    );
-}
-
 /// What `publish` made: the texture and the send right to its port that its creator holds.
 struct Published {
     texture: Retained<ProtocolObject<dyn MTLTexture>>,
@@ -127,7 +107,7 @@ fn publish(device: &ProtocolObject<dyn MTLDevice>, usage: MTLTextureUsage) -> Pu
     let handle = texture
         .newSharedTextureHandle()
         .expect("a shared texture handle")
-        .downcast::<PublishedTextureHandle>()
+        .downcast::<MachPortTextureHandle>()
         .expect("an MTLSharedTextureHandle");
     assert!(
         handle.respondsToSelector(Sel::register(c"createMachPort")),
@@ -191,7 +171,7 @@ fn filed(record: &DeviceRecord, tex_id: u64) -> Option<Retained<ProtocolObject<d
         .shared_textures()
         .lock()
         .get(&tex_id)
-        .and_then(|handle| handle.into_retained())
+        .and_then(|entry| entry.texture.into_retained())
 }
 
 /// The user references this task holds of the send right `name`.
@@ -641,6 +621,97 @@ fn an_open_leaves_the_ports_user_references_as_it_found_them() {
     );
     assert_eq!(after_open, before);
     assert_eq!(after_drop, before);
+}
+
+/// The create of a `WIDTH` by `HEIGHT` `A8R8G8B8` shared texture under `tex_id`.
+fn create_request(tex_id: u64) -> CreateSharedTextureParams {
+    CreateSharedTextureParams {
+        record_handle: DeviceRecordHandle::NULL,
+        tex_id,
+        width: WIDTH,
+        height: HEIGHT,
+        pixel_format: PixelFormat::Bgra8Unorm,
+        pad0: 0,
+        name: [0; SHARED_TEXTURE_NAME_LEN],
+        pad1: [0; 2],
+    }
+}
+
+/// The queue of `record`, on which its creation-time clears run.
+fn record_queue(record: &DeviceRecord) -> Retained<ProtocolObject<dyn MTLCommandQueue>> {
+    record.queue().into_retained().expect("the record's queue")
+}
+
+/// A created texture is the storage a texture of the create's shape needs, cleared.
+#[test]
+fn a_created_texture_is_a_cleared_private_render_target_of_the_create() {
+    let (device, record) = test_record();
+    let name = create_shared_texture(&record, &create_request(0x7901)).expect("a created texture");
+    let created = filed(&record, 0x7901).expect("the create files the texture");
+    assert_eq!(
+        (created.width(), created.height()),
+        (
+            usize::try_from(WIDTH).expect("u32 fits usize"),
+            usize::try_from(HEIGHT).expect("u32 fits usize")
+        )
+    );
+    assert_eq!(created.textureType(), MTLTextureType::Type2D);
+    assert_eq!(created.mipmapLevelCount(), 1);
+    assert_eq!(created.sampleCount(), 1);
+    assert_eq!(created.pixelFormat(), MTLPixelFormat::BGRA8Unorm);
+    assert_eq!(created.storageMode(), MTLStorageMode::Private);
+    assert!(
+        created
+            .usage()
+            .contains(MTLTextureUsage::ShaderRead | MTLTextureUsage::RenderTarget)
+    );
+    assert_eq!(
+        first_texel(&device, &record_queue(&record), &created),
+        [0; 4]
+    );
+    let name = CStr::from_bytes_until_nul(&name).expect("a terminated name");
+    assert!(
+        broker_name(name).is_some(),
+        "{name:?} is a broker-form name"
+    );
+}
+
+/// A created texture opens through the name its create returned, as the same storage.
+///
+/// The open resolves the name through the process's broker, as a runtime of
+/// another process does, and what one queue clears through one texture the
+/// other reads through the other.
+#[test]
+fn a_created_texture_opens_through_its_name_as_the_same_storage() {
+    let (device, record) = test_record();
+    let name = create_shared_texture(&record, &create_request(0x7a01)).expect("a created texture");
+    let created = filed(&record, 0x7a01).expect("the create files the texture");
+
+    let (_, other_device) = test_record();
+    let mut params = request(0x7a02, WIDTH, TextureUsage::RENDER_TARGET);
+    params.name = name;
+    assert!(open_shared_texture(&other_device, &params));
+    let opened = filed(&other_device, 0x7a02).expect("the open files the texture");
+
+    let producer = device.newCommandQueue().expect("a queue");
+    let consumer = device.newCommandQueue().expect("a queue");
+    clear(&producer, &created, 0x50);
+    assert_eq!(first_texel(&device, &consumer, &opened), [0x50; 4]);
+}
+
+/// Releasing a created texture's entry revokes its name, so a later open finds nothing.
+#[test]
+fn releasing_a_created_texture_revokes_its_name() {
+    let (_, record) = test_record();
+    let name = create_shared_texture(&record, &create_request(0x7b01)).expect("a created texture");
+    record.shared_textures().release(0x7b01);
+    assert!(filed(&record, 0x7b01).is_none());
+
+    let (_, other_device) = test_record();
+    let mut params = request(0x7b02, WIDTH, TextureUsage::RENDER_TARGET);
+    params.name = name;
+    assert!(!open_shared_texture(&other_device, &params));
+    assert!(filed(&other_device, 0x7b02).is_none());
 }
 
 /// `V2_VALID` with the byte at `at` replaced by `byte`.

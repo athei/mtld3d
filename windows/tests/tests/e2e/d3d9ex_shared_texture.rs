@@ -3,9 +3,10 @@
 //! `CreateTexture` with a `pSharedHandle` on an extended device's default
 //! pool opens the shared texture whose handle the slot holds. A create whose
 //! arguments D3D9 refuses without a handle answers the same with one. A slot
-//! holding null asks for a new shared texture, which is not available, and so
-//! are the shapes no shared texture has; a slot holding a value that is no
-//! global handle is an invalid call. What a value of a global handle's shape
+//! holding null asks for a new shared texture: the create succeeds, and a
+//! shape no shared texture has is created unshared with the slot left null.
+//! An open of such a shape is not available, and a slot holding a value that
+//! is no global handle is an invalid call. What a value of a global handle's shape
 //! that names no resource answers depends on the build: the PE build asks
 //! Wine's server, the native one opens no shared texture at all. Those tests,
 //! and the ones that open a texture a Direct3D 11 device shared, sit in
@@ -49,36 +50,62 @@ pub fn try_open(
     answer
 }
 
-/// A slot holding null asks for a new shared texture, which only the other runtime creates.
+/// `CreateTexture` on `h` with a slot that holds null, and what the slot holds after it.
+pub fn try_create_shared(
+    h: &Harness,
+    size: (u32, u32),
+    levels: u32,
+    usage: u32,
+    format: u32,
+) -> (i32, Option<Texture<'_>>, *mut c_void) {
+    let mut slot: *mut c_void = core::ptr::null_mut();
+    let (hr, texture) = {
+        // SAFETY: the slot holds null, a request to share, so nothing is read through it.
+        let shared = unsafe { SharedHandle::to(&mut slot) };
+        h.try_create_texture_shared_usage(size, levels, usage, format, D3DPOOL_DEFAULT, &shared)
+    };
+    (hr, texture, slot)
+}
+
+/// A slot holding null creates the texture; one of a shape no shared texture has stays unnamed.
+///
+/// Whether a texture of a shape that shares is named depends on the build:
+/// the PE build names it by a D3DKMT global handle, which
+/// `win32/d3d9ex_shared_texture.rs` opens again, and the native build has
+/// no D3DKMT to name it by.
 #[test]
-fn a_null_handle_slot_is_not_available() {
+fn a_null_handle_slot_creates_the_texture() {
     let h = extended();
-    for (levels, usage, format, what) in [
-        (1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, "a render target"),
-        (1, 0, D3DFMT_X8R8G8B8, "a plain texture"),
-        (0, 0, D3DFMT_A8R8G8B8, "a full mip chain"),
-        (1, D3DUSAGE_DYNAMIC, D3DFMT_A8R8G8B8, "a dynamic texture"),
-        (1, 0, D3DFMT_L8, "L8"),
+    for (levels, usage, format, shares, what) in [
+        (
+            1,
+            D3DUSAGE_RENDERTARGET,
+            D3DFMT_A8R8G8B8,
+            true,
+            "a render target",
+        ),
+        (1, 0, D3DFMT_X8R8G8B8, true, "a plain texture"),
+        (0, 0, D3DFMT_A8R8G8B8, false, "a full mip chain"),
+        (
+            1,
+            D3DUSAGE_DYNAMIC,
+            D3DFMT_A8R8G8B8,
+            false,
+            "a dynamic texture",
+        ),
+        (1, 0, D3DFMT_L8, false, "L8"),
     ] {
-        let (hr, texture) = try_open(
-            &h,
-            (SIZE, SIZE),
-            levels,
-            usage,
-            format,
-            core::ptr::null_mut(),
-        );
-        assert_eq!(
-            (hr, texture.is_none()),
-            (D3DERR_NOTAVAILABLE, true),
-            "{what}"
-        );
+        let (hr, texture, slot) = try_create_shared(&h, (SIZE, SIZE), levels, usage, format);
+        assert_eq!((hr, texture.is_some()), (D3D_OK, true), "{what}");
+        if !shares {
+            assert!(slot.is_null(), "{what} is created unshared");
+        }
     }
     h.render_once(GREEN, |_| {});
     assert_eq!(
         h.read_pixel(1, 1),
         GREEN,
-        "the device renders after the refusals"
+        "the device renders after the creates"
     );
 }
 
@@ -176,7 +203,10 @@ fn a_usage_d3d9_refuses_is_an_invalid_call_with_a_handle_too() {
     }
 }
 
-/// A depth texture D3D9 refuses is refused alike with a handle; one it creates is not available.
+/// A depth texture D3D9 refuses is refused alike with a handle; one it creates opens no handle.
+///
+/// A null slot creates the depth texture D3D9 creates, unshared, and leaves
+/// the slot null.
 #[test]
 fn a_depth_texture_answers_as_without_a_handle_until_its_open_is_refused() {
     let h = extended();
@@ -228,9 +258,17 @@ fn a_depth_texture_answers_as_without_a_handle_until_its_open_is_refused() {
             (without, without != D3D_OK),
             "{what} without a handle"
         );
-        for (slot, which) in [(core::ptr::null_mut(), "a null slot"), (handle, "a handle")] {
-            let (hr, texture) = try_open(&h, (SIZE, SIZE), levels, usage, format, slot);
-            assert_eq!((hr, texture.is_none()), (with, true), "{what} with {which}");
-        }
+        let (hr, texture, slot) = try_create_shared(&h, (SIZE, SIZE), levels, usage, format);
+        assert_eq!(
+            (hr, texture.is_none(), slot.is_null()),
+            (without, without != D3D_OK, true),
+            "{what} with a null slot"
+        );
+        let (hr, texture) = try_open(&h, (SIZE, SIZE), levels, usage, format, handle);
+        assert_eq!(
+            (hr, texture.is_none()),
+            (with, true),
+            "{what} with a handle"
+        );
     }
 }
