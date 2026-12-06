@@ -91,7 +91,7 @@ The shader prewarm and its workers run in the native crate but start in `mtld3d-
 - The threads of `d3d9`: `platform/win32/log_sink.rs` and `device/mem_watch.rs`, Win32 threads under Wine (the native build starts no address-space watch), and `encoder/calibration.rs`, the source-clock calibration worker of a `perf_tracking` build, a Win32 thread under Wine and a pthread in a native build.
 - The shader prewarm and startup workers of `mtld3d-core` (`shader_prewarm.rs`, `startup_work.rs`), described above.
 
-Unit tests (`tests.rs` and `tests/`) and the test crates (`windows/tests`, `unix/e2e`, `unix/conformance`) are left out. A comment line is no finding. An import split over several lines escapes the import pattern, though a bare `Builder::new` it brings in does not. A new site outside the native crate is added to `THREAD_SPAWN_SITES` in `scripts/audit.sh` with its reason in this section.
+Unit tests (`tests.rs` and `tests/`) and the test crates (`windows/tests`, `unix/e2e`, `unix/conformance`) are left out. A comment line is no finding. An import split over several lines escapes the import pattern: a bare `spawn(..)` or `scope(..)` it brings in is not found, a bare `Builder::new` is. A new site outside the native crate is added to `THREAD_SPAWN_SITES` in `scripts/audit.sh` with its reason in this section.
 
 ## Factor pure functionality into `mtld3d-core`; `d3d9` is wiring
 
