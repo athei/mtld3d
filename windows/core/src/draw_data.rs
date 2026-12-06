@@ -519,6 +519,11 @@ impl RenderStatePtr {
 #[derive(Clone, Copy)]
 pub struct StageBindingsPtr {
     mask: u16,
+    /// Bit `b` set ⇒ bound stage `b` is [`crate::sampler_state::point_filtered`].
+    ///
+    /// Built with the token from the immutable array it names, so it can
+    /// never disagree with the sampler states a draw reads.
+    point_filtered: u16,
     bindings: NonNull<StageBinding>,
 }
 
@@ -533,14 +538,31 @@ impl StageBindingsPtr {
     /// ordered by ascending set bit. Keep that storage immutable and allocated
     /// until every copy of this token is forgotten. An empty mask permits a
     /// dangling pointer because iteration never dereferences it.
+    ///
+    /// Reads every bound stage's filters once, here on the encoder thread
+    /// where the record is decoded, rather than on every draw that uses it.
     #[must_use]
-    pub const unsafe fn from_raw_parts(mask: u16, bindings: NonNull<StageBinding>) -> Self {
-        Self { mask, bindings }
+    pub unsafe fn from_raw_parts(mask: u16, bindings: NonNull<StageBinding>) -> Self {
+        let mut stages = Self {
+            mask,
+            point_filtered: 0,
+            bindings,
+        };
+        stages.point_filtered = stages.iter().fold(0, |bits, (stage, binding)| {
+            bits | u16::from(crate::sampler_state::point_filtered(&binding.sampler_state)) << stage
+        });
+        stages
     }
 
     #[must_use]
     pub const fn mask(&self) -> u16 {
         self.mask
+    }
+
+    /// The bound stages that pick texels by point; see the field.
+    #[must_use]
+    pub const fn point_filtered(&self) -> u16 {
+        self.point_filtered
     }
 
     /// Iterator over `(stage_index, &StageBinding)` pairs in ascending stage order.

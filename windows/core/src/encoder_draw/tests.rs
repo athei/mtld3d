@@ -657,6 +657,60 @@ fn packed_stage_and_attribute_arrays_decode_empty_and_publish_only_when_complete
     assert!(second.attrs.as_ref().unwrap().as_slice().is_empty());
 }
 
+/// A decoded stage record's point-filtered bits follow every filter write and a reset.
+#[test]
+fn decoded_stage_records_carry_their_point_filtered_stages() {
+    use mtld3d_types::{
+        D3DSAMP_MAGFILTER, D3DSAMP_MINFILTER, D3DSAMP_MIPFILTER, D3DTEXF_LINEAR as LINEAR,
+        D3DTEXF_POINT as POINT, sampler_state_defaults,
+    };
+
+    use crate::{draw_data::StageBinding, ids::TextureId, sampler_state::point_filtered};
+
+    let binding = |mag, min, mip| {
+        let mut sampler_state = sampler_state_defaults();
+        sampler_state[D3DSAMP_MAGFILTER as usize] = mag;
+        sampler_state[D3DSAMP_MINFILTER as usize] = min;
+        sampler_state[D3DSAMP_MIPFILTER as usize] = mip;
+        StageBinding {
+            texture_id: TextureId::new_unique(),
+            sampler_state,
+        }
+    };
+    let first = [binding(LINEAR, LINEAR, 0), binding(POINT, POINT, 0)];
+    // Stage 0's mip filter and stage 2's magnification filter change; no bit does.
+    let unchanged = [binding(LINEAR, LINEAR, POINT), binding(LINEAR, POINT, 0)];
+    let flipped = [binding(POINT, LINEAR, 0), binding(LINEAR, LINEAR, 0)];
+    let after_reset = [binding(LINEAR, POINT, 0)];
+    let records: [(u16, &[StageBinding], u16, bool); 4] = [
+        (0b0101, &first, 0b0100, false),
+        (0b0101, &unchanged, 0b0100, false),
+        (0b0101, &flipped, 0b0001, false),
+        (0b0100, &after_reset, 0b0100, true),
+    ];
+    // SAFETY: each payload holds only scalar stage fields and is read before its arena drops.
+    let mut decoder = unsafe { DrawReader::new() };
+    for (mask, stages, expected, reset) in records {
+        if reset {
+            decoder.clear();
+            assert!(decoder.snapshot().stage_bindings.is_none());
+        }
+        let delta = SnapshotDelta {
+            stages: Some((mask, stages)),
+            ..SnapshotDelta::default()
+        };
+        let mut slab = ScratchArena::new();
+        let payload = encode_snapshot(&mut slab, &delta);
+        let snapshot = decode_snapshot(&mut decoder, &mut WireReader::new(payload)).unwrap();
+        let stages = snapshot.stage_bindings.as_ref().unwrap();
+        let read = stages.iter().fold(0u16, |bits, (stage, binding)| {
+            bits | u16::from(point_filtered(&binding.sampler_state)) << stage
+        });
+        assert_eq!(stages.point_filtered(), read, "record {mask:#06b}");
+        assert_eq!(read, expected, "record {mask:#06b}");
+    }
+}
+
 #[test]
 #[cfg(debug_assertions)]
 fn canonical_pixel_source_rejects_invalid_bool_before_borrowing() {

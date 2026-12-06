@@ -518,21 +518,17 @@ fn emit_draw_view(
     // The stages whose 2D colour samples move onto D3D's sub-texel grid
     // (`VariantKey::point_filter_mask`): sampled, point-filtered, and none of
     // the kinds whose sample sites keep their coordinate (Fetch4, depth,
-    // volume, cube). Built here rather than on the API thread, so a filter
-    // write neither rebuilds the variant snapshot nor splits the key of a
-    // shader that does not sample that stage.
-    let subtexel_candidates =
-        !(variant.depth_sampler_mask | variant.volume_sampler_mask | variant.cube_sampler_mask);
-    let mut point_filter_mask = 0u16;
+    // volume, cube). Built on the encoder thread rather than on the API
+    // thread, so a filter write neither rebuilds the variant snapshot nor
+    // splits the key of a shader that does not sample that stage; the filters
+    // are read once per stage record, when it is decoded.
+    let point_filter_mask = stage_bindings.point_filtered()
+        & lod_table_mask
+        & !(variant.depth_sampler_mask | variant.volume_sampler_mask | variant.cube_sampler_mask);
     for (stage_u32, b) in stage_bindings {
         let bit = 1u16 << stage_u32;
         if lod_table_mask & bit == 0 {
             continue;
-        }
-        if subtexel_candidates & bit != 0
-            && mtld3d_core::sampler_state::point_filtered(&b.sampler_state)
-        {
-            point_filter_mask |= bit;
         }
         let bias = mtld3d_core::sampler_state::lod_bias(&b.sampler_state) + scale_bias;
         if mtld3d_core::sampler_state::lod_bias_active(bias) {
