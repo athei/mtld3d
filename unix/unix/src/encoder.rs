@@ -6221,6 +6221,11 @@ impl FrameEncoder {
     /// sub-texel grid. The view is the one [`Self::get_texture_handle_by_id_srgb`]
     /// returns when `srgb` is set and [`Self::get_texture_sample_handle_by_id`]
     /// returns otherwise.
+    ///
+    /// Kept out of line like those two: its only caller is the draw's
+    /// texture loop, and inlined there its probe and its warning took
+    /// registers and set-up from every draw, point-filtered or not.
+    #[inline(never)]
     pub fn get_texture_sample_handle_and_subtexel_by_id(
         &self,
         texture_id: mtld3d_core::ids::TextureId,
