@@ -7,15 +7,17 @@
 //! written. A `pSharedHandle` on a single-level
 //! system-memory texture or offscreen plain surface is user memory, copied
 //! into the level once at its row pitch; any other shape is an invalid call,
-//! a system-memory buffer takes none, and a new shared default-pool resource
-//! is not available. A plain device refuses every shared handle with
-//! `E_NOTIMPL`. The extended surface creates take only the restriction
-//! usages, the texture memory figure does not shrink, the frame latency is
-//! stored and reported, and Reset takes FLIPEX and 30 back buffers. Source's
-//! upload path, `UpdateSurface` from system memory into a default-pool DXT
-//! texture and a cube face, works on it, and so do the extended extras:
-//! `StretchRect` between whole default-pool textures, `SetPriority` on the
-//! default pool, and an ATI2 plain surface in the scratch pool alone.
+//! a system-memory buffer takes none, and a default-pool create with a slot
+//! holding null succeeds, shared only for a texture or offscreen plain
+//! surface of the shape that shares. A plain device refuses every shared
+//! handle with `E_NOTIMPL`. The extended surface creates take only the
+//! restriction usages, the texture memory figure does not shrink, the frame
+//! latency is stored and reported, and Reset takes FLIPEX and 30 back
+//! buffers. Source's upload path, `UpdateSurface` from system memory into a
+//! default-pool DXT texture and a cube face, works on it, and so do the
+//! extended extras: `StretchRect` between whole default-pool textures,
+//! `SetPriority` on the default pool, and an ATI2 plain surface in the
+//! scratch pool alone.
 
 use core::ffi::c_void;
 

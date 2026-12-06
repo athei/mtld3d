@@ -95,13 +95,16 @@ const DEFAULT_SIMULTANEOUS_RTS: u32 = D3D_MAX_SIMULTANEOUS_RENDERTARGETS;
 /// with no correction for the display's own response.
 ///
 /// `CANSHARERESOURCE` stays off: the bit promises sharing for every kind of
-/// resource, while only opening a single-level `A8R8G8B8` or `X8R8G8B8`
-/// texture the Direct3D 11 runtime of the same process shared is
-/// implemented. A shared resource is asked for with a non-NULL
-/// `pSharedHandle`, which a plain device refuses with `E_NOTIMPL`. An
-/// extended device refuses a new shared resource (a slot holding null), a
-/// handle on any other kind of `D3DPOOL_DEFAULT` resource and an open of a
-/// texture of another shape with `D3DERR_NOTAVAILABLE`.
+/// resource, while only a single-level `A8R8G8B8` or `X8R8G8B8` texture with
+/// usage 0 or `D3DUSAGE_RENDERTARGET`, or an offscreen plain surface of either
+/// format, is shared. A shared resource is asked for with a non-NULL
+/// `pSharedHandle`, which a plain device refuses with `E_NOTIMPL`. In an
+/// extended device's `D3DPOOL_DEFAULT`, a slot holding null creates that
+/// shape shared and writes its handle into the slot, and creates every other
+/// resource unshared with the slot left null. A slot holding a handle opens
+/// that shape and answers `D3DERR_NOTAVAILABLE` for any other. The native
+/// build has no D3DKMT to name a shared resource by, so a slot holding null
+/// always gets an unshared resource and no open succeeds.
 const CAPS2_DEFAULT: Caps2 = Caps2::CANMANAGERESOURCE
     .union(Caps2::DYNAMICTEXTURES)
     .union(Caps2::FULLSCREENGAMMA)

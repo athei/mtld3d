@@ -521,7 +521,8 @@ impl Harness {
     /// `CreateTexture` with a usage and a `pSharedHandle`, returning the hr and the texture.
     ///
     /// On an extended device's default pool the handle's slot holds the
-    /// handle of a shared texture to open; a slot holding null is refused.
+    /// handle of a shared texture to open; a slot holding null creates it,
+    /// shared only in the shape that shares and never on the native build.
     #[must_use]
     pub fn try_create_texture_shared_usage(
         &self,
