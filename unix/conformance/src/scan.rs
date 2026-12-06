@@ -81,6 +81,32 @@ pub fn reports_failed_mode_restore(output: &str) -> bool {
         .any(|line| line.contains(FAILED_MODE_RESTORE))
 }
 
+/// The `WINEDEBUG` a `d3d8_test.exe` subtest runs under: Wine's module loads alone.
+///
+/// Every load prints one `trace:loaddll:` line, which
+/// [`loaded_mtld3d_d3d8`] reads.
+pub const D3D8_WINEDEBUG: &str = "-all,+loaddll";
+
+/// Whether a `d3d8_test.exe` process, run under [`D3D8_WINEDEBUG`], loaded mtld3d's `d3d8.dll`.
+///
+/// Both `d3d8.dll`s are builtins of the same Windows path, so the loaded
+/// module's own name tells nothing. What tells them apart is what each
+/// imports: mtld3d's runs on mtld3d's `d3d9.dll` and logs through
+/// `mtld3d.dll`, which it imports, and Wine's runs on `wined3d.dll`, and
+/// nothing else in the test process loads `mtld3d.dll`. So the process
+/// loaded mtld3d's `d3d8.dll` exactly when it loaded `d3d8.dll` and
+/// `mtld3d.dll`.
+#[must_use]
+pub fn loaded_mtld3d_d3d8(output: &str) -> bool {
+    let loaded = |module: &str| {
+        output.lines().any(|line| {
+            let line = line.to_ascii_lowercase();
+            line.contains(":loaddll:") && line.contains("loaded") && line.contains(module)
+        })
+    };
+    loaded("\\d3d8.dll\"") && loaded("\\mtld3d.dll\"")
+}
+
 /// Scan combined stdout+stderr for failing sites and a crash bit.
 ///
 /// `signaled` is set when the spawned process died by a fatal signal — a

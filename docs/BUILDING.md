@@ -255,10 +255,15 @@ of those tests, the one the Mach9 release `WINE_RELEASE` pins publishes in
 its `lib/wine/tests`: the baseline names each failing site by its
 `file:line`, which moves between Wine versions. `WINE_TESTS` names that
 directory. Its `{i386,x86_64}-windows/d3d9_test.exe` are the two binaries.
-The i686 leg also runs `i386-windows/d3d8_test.exe`'s `device`, `visual` and
-`stateblock` subtests against `d3d8.dll` (the runner's `--exe8`), whose sites
-the baseline names under `d3d8/`; `d3d8.dll` is built for i686 alone, so the
-ARM64X leg runs none.
+The unscaled i686 leg also runs `i386-windows/d3d8_test.exe`'s `device`,
+`visual` and `stateblock` subtests against `d3d8.dll` (the runner's
+`--exe8`), whose sites the baseline names under `d3d8/`; `d3d8.dll` is built
+for i686 alone, so the ARM64X legs run none, and it draws through the D3D9
+device, whose scaled leg already covers the scaled coordinate space, so the
+scaled legs run none either. The runner runs those subtests with Wine's
+`+loaddll` trace and refuses one whose process loaded no `mtld3d.dll` beside
+`d3d8.dll`: that process ran Wine's own d3d8, which an install without
+`INSTALL_D3D8` leaves in place.
 
 Unless `WINE_TESTS` is given, every conformance target first runs `make
 wine-tests`, which downloads the release's asset with `curl` once, unpacks

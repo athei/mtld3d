@@ -330,7 +330,14 @@ pub fn run_subtest(
         .env("MTL_DEBUG_LAYER_ERROR_MODE", "nslog")
         .env("MTL_DEBUG_LAYER_WARNING_MODE", "ignore")
         .env("MTL_HUD_ENABLED", "0")
-        .env("WINEDEBUG", "-all")
+        .env(
+            "WINEDEBUG",
+            if subtest.is_d3d8() {
+                scan::D3D8_WINEDEBUG
+            } else {
+                "-all"
+            },
+        )
         .env("WINEDLLOVERRIDES", HEADLESS_DLL_OVERRIDES)
         .env("WINEMSYNC", "1")
         .env("RUST_LOG", &launch.log)
@@ -444,6 +451,17 @@ pub fn run_subtest(
     // fails the run.
     if let Some(raw) = &raw {
         raw.save(&combined);
+    }
+
+    // A `d3d8_test.exe` that ran Wine's own `d3d8.dll` measured wined3d, so
+    // its counts say nothing about the layer: an install without
+    // INSTALL_D3D8, or a Wine that searches its own d3d8 first.
+    if subtest.is_d3d8() && !gpu_hang && !scan::loaded_mtld3d_d3d8(&combined) {
+        return Err(format!(
+            "{leg}/{subtest}: the test process loaded no mtld3d.dll beside d3d8.dll, so the \
+             d3d8.dll it ran is not mtld3d's; install with INSTALL_D3D8=1 (the test installs \
+             set it) and check that the Wine searches the mtld3d tree for d3d8"
+        ));
     }
 
     Ok(SubtestRun {

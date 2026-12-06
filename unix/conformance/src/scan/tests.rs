@@ -8,8 +8,27 @@
 //! A refused display-mode restore is recognised by its failure message alone,
 //! and only as a failure: the same words in a todo line or a trace are not one.
 
-use super::{parse_subtest_output, reports_failed_mode_restore};
+use super::{loaded_mtld3d_d3d8, parse_subtest_output, reports_failed_mode_restore};
 use crate::model::Site;
+
+#[test]
+fn only_a_d3d8_process_that_loaded_mtld3d_dll_ran_mtld3ds_d3d8() {
+    let ours = "0024:trace:loaddll:build_module Loaded L\"C:\\\\windows\\\\system32\\\\d3d8.dll\" at 7A800000: builtin\n\
+                0024:trace:loaddll:build_module Loaded L\"C:\\\\windows\\\\system32\\\\d3d9.dll\" at 7A900000: builtin\n\
+                0024:trace:loaddll:build_module Loaded L\"C:\\\\windows\\\\system32\\\\MTLD3D.DLL\" at 7AA00000: builtin\n";
+    assert!(loaded_mtld3d_d3d8(ours));
+    let wines = "0024:trace:loaddll:build_module Loaded L\"C:\\\\windows\\\\system32\\\\d3d8.dll\" at 7A800000: builtin\n\
+                 0024:trace:loaddll:build_module Loaded L\"C:\\\\windows\\\\system32\\\\wined3d.dll\" at 7A900000: builtin\n";
+    assert!(
+        !loaded_mtld3d_d3d8(wines),
+        "Wine's d3d8 loads wined3d, not mtld3d.dll"
+    );
+    assert!(
+        !loaded_mtld3d_d3d8("device.c:10: Test failed: mtld3d.dll\n"),
+        "only a loaddll trace counts"
+    );
+    assert!(!loaded_mtld3d_d3d8(""), "no trace at all is no proof");
+}
 
 #[test]
 fn a_refused_mode_restore_is_recognised_by_its_failure_line() {

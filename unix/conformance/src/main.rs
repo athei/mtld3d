@@ -95,12 +95,20 @@ fn real_main() -> Result<ExitCode, String> {
     );
 
     // `--only` narrows the subtest set; absent = every one the leg runs: the
-    // `d3d8-*` ones only with a `d3d8_test.exe` to run them.
+    // `d3d8-*` ones on the unscaled i686 leg alone, and only with a
+    // `d3d8_test.exe` to run them.
+    if let Some(only) = config.only
+        && !leg.runs(only)
+    {
+        return Err(format!(
+            "{only} runs on the unscaled i686 leg alone, not on {leg}"
+        ));
+    }
     let subtests: Vec<Subtest> = config.only.map_or_else(
         || {
             Subtest::ALL
                 .into_iter()
-                .filter(|s| !s.is_d3d8() || launch.exe8.is_some())
+                .filter(|&s| leg.runs(s) && (!s.is_d3d8() || launch.exe8.is_some()))
                 .collect()
         },
         |s| vec![s],

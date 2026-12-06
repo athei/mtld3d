@@ -971,8 +971,10 @@ fn d3d8_reset_refused_for_a_held_resource_is_device_lost() {
 /// `1.0` as the bits of a declaration constant.
 const ONE: u32 = 0x3F80_0000;
 
-/// `D3DVSD_STREAM(0)`, `D3DVSD_REG(0, FLOAT4)`, `D3DVSD_REG(5, D3DCOLOR)`, then
-/// `D3DVSD_CONST(0, 2)` with `c0` and `c1`, `D3DVSD_END`.
+/// A declaration of a position and a colour in stream 0, and the constants `c0` and `c1`.
+///
+/// `D3DVSD_STREAM(0)`, `D3DVSD_REG(0, FLOAT4)`, `D3DVSD_REG(5, D3DCOLOR)`,
+/// `D3DVSD_CONST(0, 2)` with the eight values, `D3DVSD_END`.
 const fn constant_declaration(c0: [u32; 4], c1: [u32; 4]) -> [u32; 13] {
     [
         0x2000_0000,

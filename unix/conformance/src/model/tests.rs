@@ -143,6 +143,31 @@ fn every_leg_is_listed_once_in_output_order() {
 }
 
 #[test]
+fn only_the_unscaled_i686_leg_runs_the_d3d8_subtests() {
+    for leg in Leg::ALL {
+        let unscaled_i686 = leg.arch == Arch::I686Arm64 && leg.variant == Variant::Native;
+        for subtest in Subtest::ALL {
+            assert_eq!(
+                leg.runs(subtest),
+                !subtest.is_d3d8() || unscaled_i686,
+                "{leg}/{subtest}"
+            );
+        }
+    }
+}
+
+/// The checked-in baseline records the d3d8 subtests on the unscaled i686 leg alone.
+#[test]
+fn checked_in_baseline_has_d3d8_entries_only_where_they_run() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("baseline.txt");
+    let text = std::fs::read_to_string(path).expect("baseline.txt must be readable");
+    let baseline = Baseline::from_text(&text).expect("baseline.txt must parse");
+    for &(leg, subtest) in baseline.entries.keys() {
+        assert!(leg.runs(subtest), "baseline.txt records [{leg}/{subtest}]");
+    }
+}
+
+#[test]
 fn subtest_names_round_trip_and_d3d8_ones_run_their_own_binary() {
     for subtest in Subtest::ALL {
         assert_eq!(subtest.to_string().parse::<Subtest>().unwrap(), subtest);

@@ -13,7 +13,6 @@ crate-type = ["cdylib"]
 [dependencies]
 bitflags = { workspace = true }
 mtld3d-core = { workspace = true }
-mtld3d-hookable = { workspace = true }
 mtld3d-shared = { workspace = true }
 mtld3d-types = { workspace = true }
 log = { workspace = true }
@@ -21,6 +20,9 @@ rustc-hash = { workspace = true }
 snmalloc-rs = { workspace = true }
 xbr = { workspace = true }
 xxhash-rust = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+mtld3d-hookable = { workspace = true }
 
 [target.'cfg(not(windows))'.dependencies]
 mtld3d-lock-memory = { workspace = true }

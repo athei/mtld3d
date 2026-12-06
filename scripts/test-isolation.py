@@ -524,13 +524,14 @@ class LegTests(FakeWineTestCase):
         self.assertIn("lld-link ", self.dry_run(self.arm64, "PROD=1", "test-e2e-i686"))
 
     def test_every_pe_link_is_reproducible(self):
-        # Each `lld-link` of the i686 and the ARM64X pair, in both profiles,
-        # passes `/Brepro`, so linking the same objects again gives the same
-        # bytes rather than a new link time in the header.
+        # Each `lld-link` of the i686 and the ARM64X pair and of the i686
+        # `d3d8.dll`, in both profiles, passes `/Brepro`, so linking the same
+        # objects again gives the same bytes rather than a new link time in
+        # the header.
         for profile in ("PROD=0", "PROD=1"):
             output = self.dry_run(self.arm64, profile, "windows")
             links = [line for line in output.splitlines() if re.search(r"lld-link -lldmingw ", line)]
-            self.assertEqual(len(links), 4, output)
+            self.assertEqual(len(links), 5, output)
             for line in links:
                 self.assertIn(" /Brepro ", line)
 

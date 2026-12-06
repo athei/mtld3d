@@ -229,6 +229,21 @@ impl Leg {
             variant: Variant::Scale,
         },
     ];
+
+    /// Whether the leg runs `subtest`.
+    ///
+    /// Every leg runs the d3d9 subtests. Only the unscaled i686 leg runs the
+    /// `d3d8-*` ones: `d3d8.dll` is built for i686 alone, and it draws through
+    /// the D3D9 device, whose own scaled leg already covers the scaled
+    /// coordinate space.
+    #[must_use]
+    pub const fn runs(self, subtest: Subtest) -> bool {
+        !subtest.is_d3d8()
+            || matches!(
+                (self.arch, self.variant),
+                (Arch::I686Arm64, Variant::Native)
+            )
+    }
 }
 
 impl Subtest {
