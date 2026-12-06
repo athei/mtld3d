@@ -479,9 +479,20 @@ fn install_occlusion_observer_once() {
                 // notifications are delivered on the main thread, where the
                 // `occlusionState` read is valid.
                 let window = unsafe { &*(object_ptr as *const NSWindow) };
-                let occluded = !window.occlusionState().contains(NSWindowOcclusionState::Visible);
+                let state = window.occlusionState();
+                let occluded = !state.contains(NSWindowOcclusionState::Visible);
                 for att in &ours {
                     att.set_window_occluded(occluded);
+                    // AppKit posts this only on a change, so the line follows
+                    // the window server, not the frame rate.
+                    info!(
+                        target: LOG_TARGET,
+                        "present: metal view {:#x} of window {:#x} sees Cocoa window \
+                         {object_ptr:#x} change occlusion state to {:#x} (occluded {occluded})",
+                        att.view(),
+                        att.hwnd(),
+                        state.0,
+                    );
                 }
             });
         });
