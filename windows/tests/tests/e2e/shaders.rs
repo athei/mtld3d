@@ -144,6 +144,30 @@ const VS1_EXPP_FRACTION: [u32; 14] = [
     0x0000_FFFF,
 ];
 
+/// `vs_1_1`: `dcl_position v0; rcp r0, c0; mov oPos, v0; mov oD0, r0;`
+///
+/// The `rcp` source carries no replicate swizzle, so the scalar op reads `c0.w`.
+const VS1_RCP_UNSWIZZLED: [u32; 14] = [
+    0xFFFE_0101,
+    // dcl_position v0
+    0x0000_001F,
+    0x8000_0000,
+    0x900F_0000,
+    // rcp r0, c0
+    0x0000_0006,
+    0x800F_0000,
+    0xA0E4_0000,
+    // mov oPos, v0
+    0x0000_0001,
+    0xC00F_0000,
+    0x90E4_0000,
+    // mov oD0, r0
+    0x0000_0001,
+    0xD00F_0000,
+    0x80E4_0000,
+    0x0000_FFFF,
+];
+
 pub const fn centered_triangle() -> [PosVertex; 3] {
     [
         PosVertex {
@@ -659,6 +683,34 @@ fn vs_1_1_expp_exposes_the_fractional_component() {
         });
         assert_eq!(h.read_pixel(320, 280), expected, "{what}");
     }
+
+    assert_eq!(h.clear_vertex_shader(), 0, "unbind VS");
+    assert_eq!(h.clear_pixel_shader(), 0, "unbind PS");
+}
+
+#[test]
+fn vs_1_1_rcp_without_a_replicate_swizzle_reads_w() {
+    let h = Harness::new();
+    let vs = h.create_vertex_shader(&VS1_RCP_UNSWIZZLED);
+    let ps = h.create_pixel_shader(&PS_COLOR_PASSTHROUGH);
+    assert_eq!(h.set_vertex_shader(&vs), 0, "SetVertexShader");
+    assert_eq!(h.set_pixel_shader(&ps), 0, "SetPixelShader");
+    assert_eq!(h.set_fvf(D3DFVF_XYZ), 0, "SetFVF");
+    // Each component has its own reciprocal: x 0.125, y 0.25, z 1.0, w 0.5.
+    assert_eq!(
+        h.set_vertex_shader_constant_f(0, &[8.0, 4.0, 1.0, 2.0]),
+        0,
+        "SetVSConstF"
+    );
+    let tri = centered_triangle();
+    h.render_once(0xFF00_00FF, |d| {
+        assert_eq!(d.draw_primitive_up(D3DPT_TRIANGLELIST, 1, &tri), 0, "draw");
+    });
+    assert_eq!(
+        h.read_pixel(320, 280),
+        0x8080_8080,
+        "rcp of an unswizzled c0 broadcasts 1 / c0.w"
+    );
 
     assert_eq!(h.clear_vertex_shader(), 0, "unbind VS");
     assert_eq!(h.clear_pixel_shader(), 0, "unbind PS");
