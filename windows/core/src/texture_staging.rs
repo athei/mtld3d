@@ -401,6 +401,26 @@ pub const fn first_upload_carries_level(
     !was_uploaded && !gpu_holds && !drawn_on_gpu(usage, flags)
 }
 
+/// Whether the levels of a new texture owe the GPU an upload before anything reads them.
+///
+/// D3D9 gives every level of a new texture zeroed contents, and the contents
+/// of a new Metal texture are not defined. So each level the application can
+/// address starts dirty for its whole extent, and the first flush that reaches
+/// it uploads its staging, zero wherever nothing wrote: a sampling bind, or a
+/// copy into or out of the texture, which flushes both endpoints before the
+/// copy runs, so the upload lands under a copy into the level. A level the
+/// application writes whole before its first bind uploads nothing more than
+/// the write already scheduled.
+///
+/// A texture drawn on the GPU ([`drawn_on_gpu`]) starts clean: a render target
+/// is cleared when its Metal texture is created, and a shared texture holds
+/// what the other runtime drew. So does a depth format, whose contents D3D9
+/// leaves undefined.
+#[must_use]
+pub const fn new_levels_owe_upload(usage: u32, flags: TextureFlags) -> bool {
+    !drawn_on_gpu(usage, flags) && !flags.contains(TextureFlags::DEPTH_FORMAT)
+}
+
 /// Whether a texture's pixels are drawn on the GPU without the CPU side knowing when.
 ///
 /// A render-target texture is drawn into by the passes it is attached to, and

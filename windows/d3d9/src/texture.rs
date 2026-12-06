@@ -20,7 +20,7 @@ use mtld3d_core::{
     texture_staging::{
         LockAction, MipShape, PreserveKind, ReleasedLevelFill, StagingWrite, decide_lock_action,
         decide_staging_write, drawn_on_gpu, first_upload_carries_level, honoured_lock_flags,
-        is_in_flight, staging_droppable_class, staging_lazy_class,
+        is_in_flight, new_levels_owe_upload, staging_droppable_class, staging_lazy_class,
     },
 };
 use mtld3d_shared::{
@@ -984,6 +984,26 @@ impl TextureInner {
         Arc::get_mut(&mut self.staging[level])
             .expect("re-created staging is unique")
             .zero_logical();
+    }
+
+    /// Give released `level` the staging its upload carries; false when it has none to carry.
+    ///
+    /// A level released after its upload, or one the GPU draws, holds its
+    /// bytes on the GPU alone, so the GPU copy stands. A level released at
+    /// creation and never uploaded still owes its first upload
+    /// ([`new_levels_owe_upload`]) and holds what nothing wrote, zero, so it
+    /// gets zeroed pages. Those hold every texel of the level, which counts as
+    /// written in full: the pages go again once the upload is emitted, as a
+    /// whole-level write's do.
+    fn stage_released_level_for_upload(&mut self, level: usize) -> bool {
+        if self.was_uploaded[level] || self.level_authority.gpu_holds(0, level) {
+            return false;
+        }
+        self.ensure_zeroed_staging(level);
+        if let Some(coverage) = self.staging_coverage.get_mut(level) {
+            coverage.mark_full();
+        }
+        true
     }
 
     /// Re-materialise `level`'s released staging for a `LockRect`.
@@ -3470,6 +3490,30 @@ impl TextureInner {
         }
     }
 
+    /// Mark every level of a new texture that owes the GPU an upload dirty, whole.
+    ///
+    /// The levels the application addresses, every cube face of them, when
+    /// [`new_levels_owe_upload`] says the texture owes them one. An
+    /// `AUTOGENMIPMAP` texture addresses level 0 alone; the upload that
+    /// carries it regenerates the levels below it. Nothing is recorded as
+    /// written: the staging still holds what nothing wrote, which its first
+    /// exposure zeroes.
+    fn mark_new_levels_dirty(&mut self) {
+        if !new_levels_owe_upload(self.d3d_usage, self.flags) {
+            return;
+        }
+        let levels = (self.app_level_count() as usize).min(u32::BITS as usize);
+        for level in 0..levels {
+            if self.cube.is_some() {
+                for face in 0..CUBE_FACE_COUNT {
+                    self.mark_cube_dirty(face, level);
+                }
+            } else {
+                self.mark_upload_whole(level);
+            }
+        }
+    }
+
     /// Schedule an upload of `rect` of in-range `level` without recording a staging write.
     ///
     /// A level already dirty for its whole mip stays whole; partial marks
@@ -3820,9 +3864,10 @@ pub struct TextureCreateInfo {
     ///
     /// True in every pool unless the create filled the staging itself (an
     /// extended device's user-memory texture) or allocated it zeroed. D3D9
-    /// hands out a zeroed system-memory copy, and a new default-pool texture
-    /// reads zero on the GPU, which an upload of the staging must not undo.
-    /// Each subresource is zeroed at its first exposure rather than here.
+    /// hands out zeroed contents for every level of a new texture, and the
+    /// first upload a new level owes carries them to the GPU
+    /// (`new_levels_owe_upload`). Each subresource is zeroed at its first
+    /// exposure rather than here.
     pub staging_unwritten: bool,
     pub mip_widths: Vec<u32>,
     pub mip_heights: Vec<u32>,
@@ -3977,7 +4022,9 @@ fn build_texture_inner(info: TextureCreateInfo) -> *mut TextureInner {
     // GPU, and a streaming engine creates far more textures than it ever
     // writes through this device. Release the pages now and let
     // `ensure_staging` materialize a level on its first write; a whole-level
-    // upload then releases it again ([`schedule_upload`]).
+    // upload then releases it again ([`schedule_upload`]). A level bound
+    // before any write gets zeroed pages for the upload it owes
+    // (`TextureInner::stage_released_level_for_upload`).
     for level in 0..boxed.staging.len() {
         if boxed.staging_droppable(level) {
             boxed.drop_staging(level);
@@ -3994,6 +4041,7 @@ fn build_texture_inner(info: TextureCreateInfo) -> *mut TextureInner {
             boxed.mark_subresource_gpu_authoritative(0, level);
         }
     }
+    boxed.mark_new_levels_dirty();
     let metal_levels = boxed.metal_levels();
     if metal_levels < boxed.levels {
         let (width, height) = boxed.render_extent();
@@ -5666,7 +5714,7 @@ fn schedule_upload<const ORDERED: bool>(
     let level_u = level as usize;
     // An `AddDirtyRect` can publish a level no lock exposed; it uploads zero.
     ti.expose_staging(0, level_u);
-    if ti.dropped_staging & (1u32 << level_u) != 0 {
+    if ti.dropped_staging & (1u32 << level_u) != 0 && !ti.stage_released_level_for_upload(level_u) {
         // Nothing to upload from: the level's bytes live on the GPU only. A
         // re-upload request (eviction, device rehydration) for it is moot.
         mtld3d_shared::log_once_warn_by!(
@@ -6351,8 +6399,8 @@ pub fn publish_gpu_drawn_write(ti: &mut TextureInner, dev: &mut DeviceInner) {
 fn flush_dirty_mips_slow<const ORDERED: bool>(ti: &mut TextureInner, dev: &mut DeviceInner) {
     if ti.is_cpu_only() {
         // No `MTLTexture` to upload into yet. The bits stay set, so the
-        // promotion a sampling bind performs uploads every level the
-        // application has written by then.
+        // promotion a sampling bind performs uploads every level still
+        // dirty from its creation or a write since.
         return;
     }
     // An upload reads the staging a queued read back writes, so the flush

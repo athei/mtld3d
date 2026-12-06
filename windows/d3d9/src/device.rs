@@ -7316,8 +7316,9 @@ fn create_texture_path(info: &TextureCreateArgs) -> i32 {
     // pooled box carries a released resource's bytes. The texture marks
     // the staging as unwritten in every pool, and zeroes each level at its
     // first exposure, so a lock or an upload reads zero where the game
-    // wrote nothing. A level no upload reaches samples whatever the device
-    // gave the `MTLTexture`.
+    // wrote nothing. Each level starts owing its upload, so the `MTLTexture`
+    // receives those zeroes before anything reads it, unless the GPU defines
+    // its pixels: a render target is cleared when it is created.
     // Page alignment satisfies `newBufferWithBytesNoCopy:`'s contract.
     // Each level pops a parked box of its
     // padded size from the page-box pool before it falls back to the
