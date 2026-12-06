@@ -23,7 +23,7 @@ jobs:
       matrix:
         runner: [xcode-27]
     runs-on: ${{ matrix.runner }}
-    # The paravirtual rows compile six programs, churn textures for up to a
+    # The paravirtual rows compile seven programs, churn textures for up to a
     # minute and a half and give each device-creation row up to 150 s.
     timeout-minutes: 25
     steps:
@@ -873,6 +873,88 @@ jobs:
           EOF
           swiftc -swift-version 5 -O -o "$RUNNER_TEMP/aniso" "$RUNNER_TEMP/aniso.swift" || { echo "anisotropy probe failed to compile"; exit 0; }
           MTL_DEBUG_LAYER=1 "$RUNNER_TEMP/aniso" || echo "VERDICT anisotropy: FAULT (the process exited $?)"
+          exit 0
+      # The FF vertex shader clamps an XYZRHW draw's z when the depth test is
+      # inactive (`pos_fixup.z`, windows/core/src/dxso/ff.rs) because the
+      # paravirtual device ignored the encoder's `MTLDepthClipMode::Clamp`
+      # and clipped anyway. A full-target triangle at NDC z -0.5 and at 1.5
+      # (w 2) is drawn red over black, into a colour-only target and into one
+      # with a depth attachment whose test always passes and writes nothing,
+      # under `.clip` (the control, which must discard it) and `.clamp`
+      # (which must keep it). `fixed` when `.clamp` keeps all four draws and
+      # `.clip` discards all four. Validation layer on and off.
+      - name: "Paravirtual: depth clip mode clamp"
+        run: |
+          set +e
+          cat > "$RUNNER_TEMP/clamp.swift" <<'EOF'
+          import Metal
+          guard let d = MTLCreateSystemDefaultDevice() else { print("no device"); exit(3) }
+          let layer = CommandLine.arguments[1]
+          let src = """
+          #include <metal_stdlib>
+          using namespace metal;
+          vertex float4 tri(uint vid [[vertex_id]], constant float &z [[buffer(0)]]) {
+              float2 p = float2(float((vid << 1u) & 2u) * 2.0 - 1.0, float(vid & 2u) * 2.0 - 1.0);
+              return float4(p * 2.0, z * 2.0, 2.0);
+          }
+          fragment float4 red() { return float4(1, 0, 0, 1); }
+          """
+          let lib = try! d.makeLibrary(source: src, options: nil)
+          func pso(_ depth: Bool) -> MTLRenderPipelineState {
+              let p = MTLRenderPipelineDescriptor()
+              p.vertexFunction = lib.makeFunction(name: "tri"); p.fragmentFunction = lib.makeFunction(name: "red")
+              p.colorAttachments[0].pixelFormat = .rgba8Unorm
+              if depth { p.depthAttachmentPixelFormat = .depth32Float }
+              return try! d.makeRenderPipelineState(descriptor: p)
+          }
+          let psos = [false: pso(false), true: pso(true)]
+          let dsd = MTLDepthStencilDescriptor(); dsd.depthCompareFunction = .always; dsd.isDepthWriteEnabled = false
+          let dss = d.makeDepthStencilState(descriptor: dsd)!
+          let queue = d.makeCommandQueue()!
+          let cd = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: 16, height: 16, mipmapped: false)
+          cd.usage = [.renderTarget]; cd.storageMode = .private
+          let colour = d.makeTexture(descriptor: cd)!
+          let dd = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .depth32Float, width: 16, height: 16, mipmapped: false)
+          dd.usage = [.renderTarget]; dd.storageMode = .private
+          let depthTex = d.makeTexture(descriptor: dd)!
+          let out = d.makeBuffer(length: 4, options: [.storageModeShared])!
+          func drawn(_ mode: MTLDepthClipMode, _ depth: Bool, _ z: Float) -> Bool {
+              let cb = queue.makeCommandBuffer()!
+              let rp = MTLRenderPassDescriptor()
+              rp.colorAttachments[0].texture = colour; rp.colorAttachments[0].loadAction = .clear
+              rp.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1); rp.colorAttachments[0].storeAction = .store
+              if depth {
+                  rp.depthAttachment.texture = depthTex; rp.depthAttachment.loadAction = .clear
+                  rp.depthAttachment.clearDepth = 1; rp.depthAttachment.storeAction = .dontCare
+              }
+              let e = cb.makeRenderCommandEncoder(descriptor: rp)!
+              e.setRenderPipelineState(psos[depth]!)
+              if depth { e.setDepthStencilState(dss) }
+              e.setDepthClipMode(mode)
+              var zz = z; e.setVertexBytes(&zz, length: 4, index: 0)
+              e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3); e.endEncoding()
+              let b = cb.makeBlitCommandEncoder()!
+              b.copy(from: colour, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: 8, y: 8, z: 0), sourceSize: MTLSize(width: 1, height: 1, depth: 1), to: out, destinationOffset: 0, destinationBytesPerRow: 4, destinationBytesPerImage: 4)
+              b.endEncoding(); cb.commit(); cb.waitUntilCompleted()
+              if let error = cb.error { print("  command buffer error: \(error)") }
+              return out.contents().load(as: UInt8.self) > 128
+          }
+          var clampKept = 0, clipKept = 0, seen: [String] = []
+          for depth in [false, true] {
+              for z: Float in [-0.5, 1.5] {
+                  let clamp = drawn(.clamp, depth, z), clip = drawn(.clip, depth, z)
+                  if clamp { clampKept += 1 }
+                  if clip { clipKept += 1 }
+                  seen.append("\(depth ? "depth test off" : "colour only") z \(z): clamp \(clamp ? "kept" : "discarded"), clip \(clip ? "kept" : "discarded")")
+              }
+          }
+          let verdict = clampKept == 4 && clipKept == 0 ? "fixed" : clipKept > 0 ? "FAULT (the .clip control kept a draw, so the geometry is not outside)" : "FAULT (.clamp discarded geometry outside [0, w])"
+          print("VERDICT depth clip clamp MTL_DEBUG_LAYER=\(layer): \(verdict) (\(seen.joined(separator: "; ")))")
+          EOF
+          swiftc -swift-version 5 -O -o "$RUNNER_TEMP/clamp" "$RUNNER_TEMP/clamp.swift" || { echo "depth clip clamp probe failed to compile"; exit 0; }
+          for layer in 1 0; do
+            MTL_DEBUG_LAYER=$layer "$RUNNER_TEMP/clamp" "$layer" || echo "VERDICT depth clip clamp MTL_DEBUG_LAYER=$layer: FAULT (the process exited $?)"
+          done
           exit 0
       # The e2e legs ran with `JOBS=1` while device creation aborted or hung
       # when it overlapped on the paravirtual device; these rows are what
