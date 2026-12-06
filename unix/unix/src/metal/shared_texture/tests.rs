@@ -27,8 +27,8 @@ use objc2::{
 };
 use objc2_foundation::NSRange;
 use objc2_metal::{
-    MTLBlitCommandEncoder, MTLBuffer, MTLClearColor, MTLCommandBuffer, MTLCommandEncoder,
-    MTLCreateSystemDefaultDevice, MTLLoadAction, MTLOrigin, MTLPixelFormat,
+    MTLBlitCommandEncoder, MTLBuffer, MTLClearColor, MTLCommandBuffer, MTLCommandBufferStatus,
+    MTLCommandEncoder, MTLCreateSystemDefaultDevice, MTLLoadAction, MTLOrigin, MTLPixelFormat,
     MTLRenderPassDescriptor, MTLResourceOptions, MTLSharedEvent, MTLSize, MTLStoreAction,
     MTLTextureDescriptor, MTLTextureSwizzle, MTLTextureSwizzleChannels,
 };
@@ -188,7 +188,7 @@ fn send_refs(name: libc::mach_port_t) -> u32 {
     refs
 }
 
-/// Clear `texture` to `value` in all four channels on `queue` and wait for the GPU.
+/// Clear `texture` to `value` in all four channels on `queue`, wait for the GPU and check it ran.
 fn clear(
     queue: &ProtocolObject<dyn MTLCommandQueue>,
     texture: &ProtocolObject<dyn MTLTexture>,
@@ -214,9 +214,15 @@ fn clear(
     encoder.endEncoding();
     cmd.commit();
     cmd.waitUntilCompleted();
+    assert_eq!(
+        cmd.status(),
+        MTLCommandBufferStatus::Completed,
+        "the clear: {:?}",
+        cmd.error()
+    );
 }
 
-/// Read the first texel of `texture` on `queue`.
+/// Read the first texel of `texture` on `queue`, checking that the copy ran.
 fn first_texel(
     device: &ProtocolObject<dyn MTLDevice>,
     queue: &ProtocolObject<dyn MTLCommandQueue>,
@@ -248,6 +254,12 @@ fn first_texel(
     blit.endEncoding();
     cmd.commit();
     cmd.waitUntilCompleted();
+    assert_eq!(
+        cmd.status(),
+        MTLCommandBufferStatus::Completed,
+        "the read-back: {:?}",
+        cmd.error()
+    );
     let mut texel = [0u8; 4];
     // SAFETY: a shared-storage buffer of at least four bytes, read after the
     // command buffer that fills it completed.
