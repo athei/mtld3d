@@ -2857,12 +2857,14 @@ impl DeviceInner {
     /// upload is marked dirty again so the next frame's bind-time flush
     /// re-schedules the region, unless a GPU write claimed the subresource
     /// after the upload, and a level that was holding its staging for the
-    /// emitted answer releases it. The declines are applied first, so a
+    /// emitted answer releases it. A texture drawn on the GPU publishes its
+    /// retries in application order here, at the end of the frame, under the
+    /// passes the next frames draw into it. The declines are applied first, so a
     /// level whose later upload was declined is dirty by the time its earlier
     /// release is considered and keeps the pages the retry reads. A texture
     /// released between the answer and this drain has left the registry, and
     /// its entries are dropped with it.
-    fn apply_upload_answers(&self) {
+    fn apply_upload_answers(&mut self) {
         if !self.upload_redirty.has_pending() {
             return;
         }
@@ -2876,6 +2878,7 @@ impl DeviceInner {
             .lock()
             .expect("live_textures mutex poisoned");
         let mut restored = 0u32;
+        let mut retried: Vec<*mut TextureInner> = Vec::new();
         for entry in &declined {
             let Some(&ptr) = live.get(&entry.subresource.texture_id) else {
                 // Released or migrated textures no longer belong to this device.
@@ -2893,6 +2896,9 @@ impl DeviceInner {
                 entry.generation,
             ) {
                 restored += 1;
+                if !retried.contains(&ptr) {
+                    retried.push(ptr);
+                }
             }
         }
         for ack in &released {
@@ -2906,6 +2912,13 @@ impl DeviceInner {
             crate::texture::release_emitted_staging(ti, ack.level as usize, ack.generation);
         }
         drop(live);
+        for ptr in retried {
+            // SAFETY: a snapshot of the registry taken above, as
+            // `evict_managed_resources` takes one: API calls are serialized,
+            // so no release or migration runs between the two loops.
+            let ti = unsafe { &mut *ptr };
+            crate::texture::publish_gpu_drawn_write(ti, self);
+        }
         if !declined.is_empty() {
             mtld3d_shared::log_once_info!(
                 target: TEX_TRACE_TARGET,

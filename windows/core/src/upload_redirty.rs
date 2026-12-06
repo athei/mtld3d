@@ -242,6 +242,34 @@ impl RedirtyQueue {
         core::mem::take(&mut inner.pending)
     }
 
+    /// Take the uploads of `texture` waiting to be marked dirty again, and leave every other one.
+    ///
+    /// A CPU read that reads a subresource back takes its texture's declines
+    /// once the flush before the read made the encoder answer every upload
+    /// sent before it, so a declined write is pending again before the read
+    /// decides which copy answers. The rest wait for the drain.
+    ///
+    /// # Panics
+    ///
+    /// If a previous caller panicked while holding the queue's lock.
+    #[must_use]
+    pub fn take_pending_for(&self, texture: TextureId) -> Vec<RedirtyEntry> {
+        if !self.declined_pending.load(Ordering::Acquire) {
+            return Vec::new();
+        }
+        let mut inner = self.inner.lock().expect("redirty queue mutex poisoned");
+        let taken: Vec<RedirtyEntry> = inner
+            .pending
+            .extract_if(.., |entry| entry.subresource.texture_id == texture)
+            .collect();
+        // Under the lock: a decline queued after it sets the flag again.
+        if inner.pending.is_empty() {
+            self.declined_pending.store(false, Ordering::Release);
+        }
+        drop(inner);
+        taken
+    }
+
     /// Take every emitted upload whose staging may now be released.
     ///
     /// # Panics

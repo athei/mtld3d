@@ -645,15 +645,18 @@ impl TextureInner {
     /// The passes that draw into a render target write its Metal texture and
     /// never its staging, the other runtime writes a shared texture's storage
     /// whenever it draws, and nothing records which pass or which runtime last
-    /// wrote either ([`drawn_on_gpu`]), so every CPU read of one reads it back.
-    /// A subresource holding a CPU write no upload has carried yet keeps its
-    /// staging as the answer: that copy is the newer one, and a read back
-    /// would put the pixels from before the write over it.
+    /// wrote either ([`drawn_on_gpu`]), so every CPU read of one presumes
+    /// they did and reads it back. A subresource holding a CPU write no upload
+    /// has carried yet keeps its staging as the answer: that copy is the newer
+    /// one, and a read back would put the pixels from before the write over
+    /// it. So does one whose upload the encoder declined, which the read back
+    /// finds once its flush has the encoder's answer
+    /// ([`ReadBack::PendingWriteKept`]).
     fn claim_gpu_drawn_for_cpu_read(&mut self, face: u32, level: usize) {
         if !drawn_on_gpu(self.d3d_usage, self.flags) || self.cpu_write_pending(face, level) {
             return;
         }
-        self.level_authority.gpu_wrote(face, level);
+        self.level_authority.gpu_presumed(face, level);
     }
 
     /// Whether `(face, level)` holds a CPU write its next upload has not carried yet.
@@ -687,12 +690,15 @@ impl TextureInner {
         let plan = self.level_authority.plan_write(face, level, whole_level);
         // An overwrite releases the claim only once the caller finishes its write.
         if matches!(plan, WritePlan::ReadBackFirst) {
-            if !materialize_subresource_from_gpu(self, face, level) {
-                return false;
+            match materialize_subresource_from_gpu(self, face, level) {
+                ReadBack::Failed => return false,
+                ReadBack::Read => {
+                    self.staging_overwritten(face, level);
+                    self.level_authority.staging_wrote(face, level);
+                    self.mark_read_back_as_uploaded(face, level);
+                }
+                ReadBack::PendingWriteKept => self.level_authority.staging_wrote(face, level),
             }
-            self.staging_overwritten(face, level);
-            self.level_authority.staging_wrote(face, level);
-            self.mark_read_back_as_uploaded(face, level);
         } else if whole_level {
             self.staging_overwritten(face, level);
         } else {
@@ -4710,7 +4716,12 @@ unsafe fn hand_back_cached_surface(cached: u64, out: *mut *mut c_void) {
 /// GPU authoritative so a later map or partial write retries the readback. A
 /// texture with no Metal texture holds nothing on the GPU, so the claim was
 /// left by an operation the encoder dropped and the staging answers as it is.
-fn materialize_subresource_from_gpu(ti: &mut TextureInner, face: u32, level: usize) -> bool {
+///
+/// The flush also has the encoder answer every upload sent before it, so the
+/// texture's declined uploads are retried here rather than at the next
+/// `Present`. One that leaves `(face, level)` holding a write the GPU never
+/// received behind a presumed claim keeps the staging as the answer.
+fn materialize_subresource_from_gpu(ti: &mut TextureInner, face: u32, level: usize) -> ReadBack {
     let (width, height) = (ti.mip_width(level), ti.mip_height(level));
     let bytes_per_row = ti.mip_bytes_per_row(level);
     let block_rows = height.div_ceil(ti.block_h.max(1));
@@ -4720,13 +4731,13 @@ fn materialize_subresource_from_gpu(ti: &mut TextureInner, face: u32, level: usi
     if device_inner_ptr == 0 || width == 0 || height == 0 || needed == 0 {
         mtld3d_shared::log_once_warn!(target: crate::LOG_TARGET,
             "texture {texture_id:#x}: face {face} level {level} read-back has no device or extent");
-        return false;
+        return ReadBack::Failed;
     }
     // The Metal texture lives encoder-side keyed by texture id, so resolve the
     // handle inside an op and read it back through an atomic slot once the
     // flush has drained the queue. It is resolved before the staging moves, so
     // that a texture with nothing on the GPU keeps the pages it has.
-    let handle = {
+    let (handle, write_kept) = {
         // SAFETY: `device_inner` is the `DeviceInner*` recorded at texture
         // creation (non-zero, checked); the device outlives every texture it
         // owns, and the borrow ends before the staging calls below reach it.
@@ -4738,10 +4749,19 @@ fn materialize_subresource_from_gpu(ti: &mut TextureInner, face: u32, level: usi
             slot_op,
         });
         if dev.flush_current_frame_blocking().is_err() {
-            return false;
+            return ReadBack::Failed;
         }
-        slot.load(Ordering::Acquire)
+        let retried = retry_declined_uploads_now(ti, dev);
+        let write_kept =
+            ti.level_authority.presumed(face, level) && ti.cpu_write_pending(face, level);
+        if retried {
+            publish_gpu_drawn_write(ti, dev);
+        }
+        (slot.load(Ordering::Acquire), write_kept)
     };
+    if write_kept {
+        return ReadBack::PendingWriteKept;
+    }
     if handle == 0 {
         // No Metal texture was ever made for this texture, so no GPU
         // operation reached it. A render-target texture nothing has drawn
@@ -4762,7 +4782,7 @@ fn materialize_subresource_from_gpu(ti: &mut TextureInner, face: u32, level: usi
                  level {level}; the staging keeps the level's pixels");
             ti.expose_staging(face, level);
         }
-        return true;
+        return ReadBack::Read;
     }
     // A cube keeps its faces in the sidecar and never releases one; every other
     // texture kind may have to allocate the level's staging again first.
@@ -4781,16 +4801,16 @@ fn materialize_subresource_from_gpu(ti: &mut TextureInner, face: u32, level: usi
         mtld3d_shared::log_once_warn!(target: crate::LOG_TARGET,
             "texture {texture_id:#x}: face {face} level {level} has no staging to read back \
              into → materialization failed");
-        return false;
+        return ReadBack::Failed;
     };
     if dst_len < needed {
         mtld3d_shared::log_once_warn!(target: crate::LOG_TARGET,
             "texture {texture_id:#x}: face {face} level {level} staging is too small for a \
              read-back ({dst_len} < {needed}) → materialization failed");
-        return false;
+        return ReadBack::Failed;
     }
     if let Some(format) = mtld3d_core::depth_texture::PackedDepth::from_d3d(ti.d3d_format) {
-        return materialize_depth_planes(ti, level, handle, &format);
+        return ReadBack::from_success(materialize_depth_planes(ti, level, handle, &format));
     }
     // SAFETY: as above; the staging calls that reach the device are done.
     let dev = unsafe { &*(device_inner_ptr as *const DeviceInner) };
@@ -4844,7 +4864,7 @@ fn materialize_subresource_from_gpu(ti: &mut TextureInner, face: u32, level: usi
         mtld3d_shared::log_once_warn!(target: crate::LOG_TARGET,
             "texture {texture_id:#x}: face {face} level {level} read-back \
              BlitTextureToBuffer failed status={status:#x} → materialization failed");
-        return false;
+        return ReadBack::Failed;
     }
     if let Some(page) = wide
         && !narrow_widened_read(
@@ -4862,14 +4882,36 @@ fn materialize_subresource_from_gpu(ti: &mut TextureInner, face: u32, level: usi
         mtld3d_shared::log_once_warn!(target: crate::LOG_TARGET,
             "texture {texture_id:#x}: face {face} level {level} read-back could not be \
              narrowed to format {:#x} → materialization failed", ti.d3d_format);
-        return false;
+        return ReadBack::Failed;
     }
     if ti.cube.is_none()
         && let Some(coverage) = ti.staging_coverage.get_mut(level)
     {
         coverage.mark_full();
     }
-    true
+    ReadBack::Read
+}
+
+/// What a read back of a subresource left in its staging.
+enum ReadBack {
+    /// The staging holds the subresource's pixels.
+    ///
+    /// Read from the GPU, or kept where no Metal texture holds any.
+    Read,
+    /// The staging holds a write the GPU never received, and it was kept.
+    ///
+    /// The encoder declined the write's upload and the claim the read found
+    /// was a presumed one ([`LevelAuthorityMask::gpu_presumed`]), so the
+    /// staging is the newer copy and the retry uploads it.
+    PendingWriteKept,
+    /// The read failed; the claim stands for a later read to retry.
+    Failed,
+}
+
+impl ReadBack {
+    const fn from_success(read: bool) -> Self {
+        if read { Self::Read } else { Self::Failed }
+    }
 }
 
 /// The staging rows a read back of a widened level is narrowed into.
@@ -5917,7 +5959,11 @@ fn schedule_cube_upload<const ORDERED: bool>(
 /// command buffer leaves the region unannounced: a writing `UnlockRect`
 /// publishes only the rectangle the game locked, and the level is not
 /// re-announced until the game writes those texels again. Restoring the dirty
-/// state here makes the next bind retry the upload. `rect` is the job's own
+/// state here makes the next bind retry the upload, and the caller publishes
+/// the retry of a texture drawn on the GPU in application order at once
+/// ([`publish_gpu_drawn_write`]), as every CPU write of one is published, so
+/// it lands under the passes drawn into the target after it rather than at
+/// the head of the frame that next samples it. `rect` is the job's own
 /// region, so a first upload the scheduler widened to the whole level
 /// (`TextureInner::upload_rect`) retries whole although the
 /// subresource already counts as uploaded. The rectangle unions with anything
@@ -5933,10 +5979,11 @@ fn schedule_cube_upload<const ORDERED: bool>(
 ///
 /// A GPU write that claimed the subresource after the declined upload was
 /// scheduled (`generation` is the upload's number) drops the retry, and the
-/// call returns false. The retry would run at the head of a later frame, over
-/// that write, and put pixels older than it back on the GPU; dropped, the
-/// GPU's copy keeps the newer write, and the claim has the next map read it
-/// back. What the upload carried outside that write is lost with the decline.
+/// call returns false. The retry would run after that write and put pixels
+/// older than it back on the GPU; dropped, the GPU's copy keeps the newer
+/// write, and the claim has the next map read it back. What the upload
+/// carried outside that write is lost with the decline. A presumed claim
+/// records no write and drops nothing ([`LevelAuthorityMask::gpu_presumed`]).
 pub fn redirty_declined_upload(
     ti: &mut TextureInner,
     face: u32,
@@ -5960,6 +6007,29 @@ pub fn redirty_declined_upload(
         ti.mark_declined_upload(level, rect);
     }
     true
+}
+
+/// Retry the uploads of `ti` the encoder declined, ahead of the `Present` drain.
+///
+/// For a read back, after a flush that had the encoder answer every upload
+/// sent before it: the read has to know which of the texture's writes the GPU
+/// never received before it decides which copy answers. Each decline goes
+/// through [`redirty_declined_upload`], as the drain's would. Returns whether
+/// any retry was scheduled; the caller publishes them once it has read the
+/// dirty state.
+fn retry_declined_uploads_now(ti: &mut TextureInner, dev: &DeviceInner) -> bool {
+    let declined = dev.upload_redirty().take_pending_for(ti.texture_id);
+    let mut retried = false;
+    for entry in &declined {
+        retried |= redirty_declined_upload(
+            ti,
+            entry.face,
+            entry.level as usize,
+            entry.rect,
+            entry.generation,
+        );
+    }
+    retried
 }
 
 /// Release the staging of a level whose upload the encoder emitted.

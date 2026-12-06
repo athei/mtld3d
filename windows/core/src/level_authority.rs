@@ -22,6 +22,12 @@
 //! claim on one clock, so the retry can tell a claim made after its upload,
 //! whose pixels are newer than the ones it carries, from one it was scheduled
 //! under ([`LevelAuthorityMask::claimed_after`]).
+//!
+//! A render-target or a shared texture is drawn into without anything
+//! recording when, so a CPU read of one presumes the GPU drew into it and
+//! reads it back ([`LevelAuthorityMask::gpu_presumed`]). That claim reads no
+//! time off the clock, and a declined write it finds pending stays the newer
+//! copy, as a write whose upload has not run yet does.
 
 /// What a CPU write of a texture subresource has to do about the GPU's copy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +55,8 @@ const FACE_COUNT: u32 = 6;
 #[derive(Debug, Default)]
 pub struct LevelAuthorityMask {
     gpu: [u32; FACE_COUNT as usize],
+    /// The claims in `gpu` that stand for a presumed GPU write, laid out as `gpu` is.
+    presumed: [u32; FACE_COUNT as usize],
     /// The texture's write clock: every scheduled upload and every claim reads the next value.
     clock: u32,
     /// The clock value of each subresource's latest claim, at `level * FACE_COUNT + face`.
@@ -64,6 +72,7 @@ impl LevelAuthorityMask {
     pub const fn new() -> Self {
         Self {
             gpu: [0; FACE_COUNT as usize],
+            presumed: [0; FACE_COUNT as usize],
             clock: 0,
             claimed_at: Vec::new(),
         }
@@ -75,12 +84,34 @@ impl LevelAuthorityMask {
             return;
         }
         self.gpu[face as usize] |= 1u32 << level;
+        self.presumed[face as usize] &= !(1u32 << level);
         let now = self.tick();
         let index = level * FACE_COUNT as usize + face as usize;
         if self.claimed_at.len() <= index {
             self.claimed_at.resize(index + 1, 0);
         }
         self.claimed_at[index] = now;
+    }
+
+    /// Presume the GPU drew into `(face, level)` at a time nothing recorded.
+    ///
+    /// The claim a CPU read of a render-target or a shared texture takes
+    /// before it reads the subresource back. It plans the read back as any
+    /// claim does, but it carries no time on the clock, so it supersedes no
+    /// upload ([`Self::claimed_after`]). A claim already standing is left as
+    /// it is, so a recorded GPU write keeps its time.
+    pub const fn gpu_presumed(&mut self, face: u32, level: usize) {
+        if self.gpu_holds(face, level) || face >= FACE_COUNT || level >= u32::BITS as usize {
+            return;
+        }
+        self.gpu[face as usize] |= 1u32 << level;
+        self.presumed[face as usize] |= 1u32 << level;
+    }
+
+    /// Whether `(face, level)` is held by a presumed GPU write alone ([`Self::gpu_presumed`]).
+    #[must_use]
+    pub const fn presumed(&self, face: u32, level: usize) -> bool {
+        self.gpu_holds(face, level) && self.presumed[face as usize] & (1u32 << level) != 0
     }
 
     /// Number an upload being scheduled now, on the clock the claims read.
@@ -97,11 +128,12 @@ impl LevelAuthorityMask {
     /// upload carries, so the GPU's copy is the newer one: a retry of that
     /// upload would put older pixels over it. A claim the upload was scheduled
     /// under is older than the upload, which lands over it as the application
-    /// ordered them. The clock wraps, and the comparison holds while fewer
-    /// than 2^31 readings separate the claim from the upload.
+    /// ordered them, and so is a presumed claim, which has no time. The clock
+    /// wraps, and the comparison holds while fewer than 2^31 readings separate
+    /// the claim from the upload.
     #[must_use]
     pub fn claimed_after(&self, face: u32, level: usize, upload: u32) -> bool {
-        if !self.gpu_holds(face, level) {
+        if !self.gpu_holds(face, level) || self.presumed(face, level) {
             return false;
         }
         let index = level * FACE_COUNT as usize + face as usize;
@@ -139,6 +171,7 @@ impl LevelAuthorityMask {
     pub const fn staging_wrote(&mut self, face: u32, level: usize) {
         if face < FACE_COUNT && level < u32::BITS as usize {
             self.gpu[face as usize] &= !(1u32 << level);
+            self.presumed[face as usize] &= !(1u32 << level);
         }
     }
 

@@ -343,6 +343,78 @@ fn the_write_clock_compares_across_its_wrap() {
     assert!(!mask.claimed_after(0, 0, later));
 }
 
+/// A CPU read of a texture drawn on the GPU leaves a declined write before it retryable.
+///
+/// The read presumes passes drew into the level and plans a read back, but
+/// it records no GPU write, so the retry of the write's declined upload
+/// stands and the read keeps the staging that holds the write.
+#[test]
+fn a_presumed_claim_supersedes_no_upload() {
+    let mut mask = LevelAuthorityMask::new();
+    let write = mask.number_upload();
+    mask.gpu_presumed(0, 0);
+    assert!(
+        !mask.claimed_after(0, 0, write),
+        "the presumed claim drops the declined write"
+    );
+    assert_eq!(mask.plan_write(0, 0, false), WritePlan::ReadBackFirst);
+    assert!(mask.presumed(0, 0));
+}
+
+/// A presumption over a recorded GPU write keeps that write's time.
+#[test]
+fn a_presumption_keeps_a_recorded_claim_standing() {
+    let mut mask = LevelAuthorityMask::new();
+    let write = mask.number_upload();
+    mask.gpu_wrote(0, 0);
+    mask.gpu_presumed(0, 0);
+    assert!(!mask.presumed(0, 0));
+    assert!(mask.claimed_after(0, 0, write));
+}
+
+/// A recorded GPU write over a presumption supersedes the uploads before it.
+#[test]
+fn a_recorded_claim_replaces_a_presumption() {
+    let mut mask = LevelAuthorityMask::new();
+    let write = mask.number_upload();
+    mask.gpu_presumed(0, 0);
+    mask.gpu_wrote(0, 0);
+    assert!(!mask.presumed(0, 0));
+    assert!(mask.claimed_after(0, 0, write));
+}
+
+/// A presumption does not bring back the time of a claim a staging write released.
+#[test]
+fn a_presumption_does_not_revive_a_released_claim() {
+    let mut mask = LevelAuthorityMask::new();
+    let write = mask.number_upload();
+    mask.gpu_wrote(0, 2);
+    mask.staging_wrote(0, 2);
+    mask.gpu_presumed(0, 2);
+    assert!(!mask.claimed_after(0, 2, write));
+}
+
+/// A staging write releases a presumption as it releases any claim.
+#[test]
+fn a_staging_write_releases_a_presumption() {
+    let mut mask = LevelAuthorityMask::new();
+    mask.gpu_presumed(1, 3);
+    mask.staging_wrote(1, 3);
+    assert!(!mask.gpu_holds(1, 3));
+    assert!(!mask.presumed(1, 3));
+    assert_eq!(mask.plan_write(1, 3, false), WritePlan::WriteStaging);
+}
+
+/// A presumption of a subresource past the mask claims nothing.
+#[test]
+fn a_presumption_past_the_mask_claims_nothing() {
+    let mut mask = LevelAuthorityMask::new();
+    mask.gpu_presumed(FACE_COUNT, 0);
+    mask.gpu_presumed(0, u32::BITS as usize);
+    assert!(!mask.gpu_holds(FACE_COUNT, 0));
+    assert!(!mask.presumed(0, u32::BITS as usize));
+}
+
 /// A subresource past the mask is never claimed, so nothing supersedes its uploads.
 #[test]
 fn a_subresource_past_the_mask_is_never_superseded() {
