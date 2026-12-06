@@ -6710,8 +6710,9 @@ fn fills_over_an_unseen_upload_reach_the_surface_across_frames() {
 /// The copy writes the surface's Metal texture alone and leaves its staging as
 /// allocated, which the fill zeroes, so the fill's upload, the surface's first,
 /// carries the filled rect and nothing more: the copied texels around it stay
-/// as the GPU holds them. The fill's upload leads the frame it is scheduled
-/// in, so the copy goes in an earlier frame for the fill to land over it.
+/// as the GPU holds them. The copy goes in an earlier frame here;
+/// `a_color_fill_after_a_stretch_rect_into_an_offscreen_plain_in_one_frame_lands_over_the_copy`
+/// puts both in one.
 #[test]
 fn a_partial_color_fill_after_a_stretch_rect_into_a_new_offscreen_plain_keeps_the_copy() {
     const YELLOW: u32 = 0xFFFF_FF00;
@@ -6748,6 +6749,57 @@ fn a_partial_color_fill_after_a_stretch_rect_into_a_new_offscreen_plain_keeps_th
         [RED, YELLOW],
         "the fill's left half and the copy's right half"
     );
+}
+
+/// A `ColorFill` of an offscreen-plain surface lands over a `StretchRect` into it in one frame.
+///
+/// The copy, the fill and the copy of the surface to the back buffer are all
+/// recorded before the frame's `Present`, so the fill's upload has to run where
+/// the application issued it, after the copy into the surface: an upload at the
+/// head of the frame would run before the copy, which then covers the fill.
+/// Both the partial fill, which leaves the copied texels around it, and the
+/// whole one, which defines the level alone, are checked.
+#[test]
+fn a_color_fill_after_a_stretch_rect_into_an_offscreen_plain_in_one_frame_lands_over_the_copy() {
+    const YELLOW: u32 = 0xFFFF_FF00;
+    const RED: u32 = 0xFFFF_0000;
+    let h = Harness::new();
+    let back_buffer = h.render_target(0);
+    let cases = [
+        (Some((0, 0, 2, 4)), [RED, YELLOW], "a fill of the left half"),
+        (None, [RED, RED], "a fill of the whole surface"),
+    ];
+    for (rect, expected, what) in cases {
+        let source = h.create_offscreen_plain_surface(4, 4, D3DFMT_X8R8G8B8, D3DPOOL_DEFAULT);
+        let target = h.create_offscreen_plain_surface(4, 4, D3DFMT_X8R8G8B8, D3DPOOL_DEFAULT);
+        assert_eq!(
+            h.color_fill_hr(&source, YELLOW),
+            0,
+            "{what}: fill the source yellow"
+        );
+        assert_eq!(
+            h.stretch_rect(&source, &target, D3DTEXF_POINT),
+            0,
+            "{what}: copy the source into the new surface"
+        );
+        let filled = rect.map_or_else(
+            || h.color_fill_hr(&target, RED),
+            |rect| h.color_fill_rect_hr(&target, rect, RED),
+        );
+        assert_eq!(filled, 0, "{what}: fill the new surface red");
+        h.render_once(BLACK, |d| {
+            assert_eq!(
+                d.stretch_rect(&target, &back_buffer, D3DTEXF_POINT),
+                0,
+                "{what}: StretchRect the surface over the back buffer"
+            );
+        });
+        assert_eq!(
+            [h.read_pixel(160, 240), h.read_pixel(480, 240)],
+            expected,
+            "{what}: the left and right halves of the surface"
+        );
+    }
 }
 
 /// A partial copy, a draw, another partial copy and a draw each sample their own version.
