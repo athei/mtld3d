@@ -420,7 +420,7 @@ extern "system" fn vb_query_interface(
     // SAFETY: vtable thunk; `this`, `riid` and `ppv` are the caller's per the
     // IUnknown::QueryInterface ABI.
     unsafe {
-        crate::com_ref::com_query_interface(
+        crate::private_interface::query_interface(
             this,
             riid,
             ppv,
@@ -431,6 +431,9 @@ extern "system" fn vb_query_interface(
             ],
             vb_add_ref,
             "IDirect3DVertexBuffer9",
+            crate::private_interface::PrivateOps::child(
+                crate::com_ref::com_api_lock::<Direct3DVertexBuffer9>,
+            ),
         )
     }
 }

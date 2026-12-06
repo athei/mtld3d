@@ -1,17 +1,18 @@
 //! Exports whose first bytes are a fixed prologue that inline-hook engines can relocate.
 //!
-//! Overlays and capture tools hook `d3d9.dll` by its exports: they decode the
-//! first instructions of the export with their own length decoder, copy at
-//! least five bytes of whole instructions into a trampoline, and write a
-//! `jmp rel32` over them. A decoder that does not know one of those
-//! instructions skips the hook, and some decoders only know the instruction
-//! forms MSVC emits at a function entry. What the compiler emits for a short
-//! Rust function is neither fixed nor chosen with that in mind, so every
-//! export the d3d9 API defines on i386 is a naked entry that starts with a
-//! prologue of its own and jumps to the Rust function that does the work:
-//! `8B FF 55 8B EC 5D` (`mov edi, edi; push ebp; mov ebp, esp; pop ebp`),
-//! whose first five bytes are the Windows hot-patch prologue. A hook engine
-//! copies the first three instructions, exactly five bytes.
+//! Overlays and capture tools hook `d3d9.dll` and `d3d8.dll` by their
+//! exports: they decode the first instructions of the export with their own
+//! length decoder, copy at least five bytes of whole instructions into a
+//! trampoline, and write a `jmp rel32` over them. A decoder that does not
+//! know one of those instructions skips the hook, and some decoders only know
+//! the instruction forms MSVC emits at a function entry. What the compiler
+//! emits for a short Rust function is neither fixed nor chosen with that in
+//! mind, so every export the d3d9 and d3d8 APIs define on i386 is a naked
+//! entry that starts with a prologue of its own and jumps to the Rust
+//! function that does the work: `8B FF 55 8B EC 5D` (`mov edi, edi; push
+//! ebp; mov ebp, esp; pop ebp`), whose first five bytes are the Windows
+//! hot-patch prologue. A hook engine copies the first three instructions,
+//! exactly five bytes.
 //!
 //! The `jmp` to the body follows the prologue, so no relative branch sits in
 //! the bytes a hook engine displaces. The entry does not touch the arguments
@@ -25,6 +26,13 @@
 //!
 //! The ARM64X build exports the body through a plain wrapper: its code is
 //! ARM64EC or ARM64, which no x86 hook engine decodes either way.
+//!
+//! A crate of its own, holding the macro alone, because both DLL crates
+//! declare their exports with it: the export prologue is DLL wiring, which
+//! `mtld3d-core` (pure logic) and `mtld3d-shared` (transport definitions and
+//! cross-runtime helpers) do not carry.
+
+#![no_std]
 
 /// Export `$body` under the name `$export` behind the fixed hook prologue.
 ///
@@ -32,12 +40,13 @@
 /// same stdcall decoration (`_Name@N`) the body would. `const fn` marks a body
 /// that is a `const fn`: the ARM64X wrapper is then one too, while a naked
 /// entry has no `const` form and ignores it.
+#[macro_export]
 macro_rules! hookable_export {
     ($(#[$attr:meta])* $export:literal => const fn $($rest:tt)*) => {
-        hookable_export!(@entry [const] $(#[$attr])* $export => fn $($rest)*);
+        $crate::hookable_export!(@entry [const] $(#[$attr])* $export => fn $($rest)*);
     };
     ($(#[$attr:meta])* $export:literal => fn $($rest:tt)*) => {
-        hookable_export!(@entry [] $(#[$attr])* $export => fn $($rest)*);
+        $crate::hookable_export!(@entry [] $(#[$attr])* $export => fn $($rest)*);
     };
     (
         @entry [$($qualifier:tt)*]
@@ -59,7 +68,7 @@ macro_rules! hookable_export {
         // body sees the caller's arguments and returns to the caller.
         #[unsafe(naked)]
         pub extern "system" fn $entry($($arg: $ty),*) $(-> $ret)? {
-            core::arch::naked_asm!(
+            ::core::arch::naked_asm!(
                 ".byte 0x8b, 0xff",
                 ".byte 0x55",
                 ".byte 0x8b, 0xec",

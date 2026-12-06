@@ -902,14 +902,26 @@ class InstallLayoutTests(FakeWineTestCase):
         self.assertEqual(self.content(tree / "aarch64-windows/d3d9.dll"), "aarch64-windows")
         self.assertEqual(self.content(tree / "aarch64-windows/mtld3d.dll"), "aarch64-windows")
         self.assertEqual(self.content(tree / "i386-windows/mtld3d.dll"), "i386-windows")
-        self.assertEqual(self.content(tree / "i386-windows/d3d8.dll"), "i386-windows")
-        self.assertFalse((tree / "aarch64-windows/d3d8.dll").exists())
-        # Wine's own d3d8.dll keeps the default directory: no marker replaces it.
-        self.assertFalse((self.arm64 / "lib/wine/i386-windows/d3d8.dll").exists())
+        # A default install leaves Wine's d3d8 to the D3D8 games: none in the tree.
+        self.assertFalse((tree / "i386-windows/d3d8.dll").exists())
+        self.assertFalse((tree / "i386-windows/d3d8.pdb").exists())
         self.assertEqual((tree / "aarch64-unix/mtld3d.so").read_text(), "aarch64-unix")
         self.assertTrue((self.arm64 / "lib/wine/aarch64-windows/d3d9.dll").exists())
         self.assertFalse((self.arm64 / "lib/wine/x86_64-windows/d3d9.dll").exists())
         self.assertFalse(list(self.arm64.rglob("x86_64-unix")))
+
+    def test_install_d3d8_puts_the_i686_d3d8_in_the_tree_and_a_default_install_takes_it_out(self):
+        tree = self.arm64 / "lib/wine/d3d9/mtld3d"
+        self.install("INSTALL_D3D8=1")
+        self.assertEqual(self.content(tree / "i386-windows/d3d8.dll"), "i386-windows")
+        self.assertEqual((tree / "i386-windows/d3d8.pdb").read_text(), "i386-windows")
+        self.assertFalse((tree / "aarch64-windows/d3d8.dll").exists())
+        # Wine's own d3d8.dll keeps the default directory: no marker replaces it.
+        self.assertFalse((self.arm64 / "lib/wine/i386-windows/d3d8.dll").exists())
+        # The next default install does not leave the earlier one behind.
+        self.install()
+        self.assertFalse((tree / "i386-windows/d3d8.dll").exists())
+        self.assertFalse((tree / "i386-windows/d3d8.pdb").exists())
 
     def test_an_x86_64_wine_is_refused_naming_it(self):
         # As WINE_INSTALL_DIR beside the arm64 WINE_SDK, and as WINE_SDK.
@@ -1042,6 +1054,9 @@ class InstallLayoutTests(FakeWineTestCase):
         self.assertEqual(sorted(path.name for path in clones.iterdir()), ["prefix", "sdk", "sdk.source"])
         self.assertEqual(self.content(clones / "sdk/lib/wine/d3d9/mtld3d/aarch64-windows/d3d9.dll"),
                          "aarch64-windows")
+        # The clone is a test tree, so it takes `d3d8.dll` without being asked.
+        self.assertEqual(self.content(clones / "sdk/lib/wine/d3d9/mtld3d/i386-windows/d3d8.dll"),
+                         "i386-windows")
 
     def test_a_leftover_x86_64_unix_dir_is_left_alone(self):
         # An older bundle's `wine/` tree, copied in whole, carried one; the
@@ -1108,6 +1123,8 @@ class InstallLayoutTests(FakeWineTestCase):
         tree = root / "sdk/lib/wine/d3d9/mtld3d"
         self.assertEqual(self.content(tree / "aarch64-windows/d3d9.dll"), "aarch64-windows")
         self.assertEqual(self.content(tree / "i386-windows/d3d9.dll"), "i386-windows")
+        # A leg's own tree is a test tree: it always takes `d3d8.dll`.
+        self.assertEqual(self.content(tree / "i386-windows/d3d8.dll"), "i386-windows")
         self.assertEqual((tree / "aarch64-unix/mtld3d.so").read_text(), "aarch64-unix")
         for name in ("d3d9", "mtld3d"):
             marker = root / f"sdk/lib/wine/aarch64-windows/{name}.dll"

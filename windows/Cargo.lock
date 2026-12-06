@@ -61,10 +61,11 @@ dependencies = [
 
 [[package]]
 name = "d3d8"
-version = "0.16.1"
+version = "0.17.0"
 dependencies = [
  "log",
  "mtld3d-core",
+ "mtld3d-hookable",
  "mtld3d-shared",
  "mtld3d-types",
 ]
@@ -76,6 +77,7 @@ dependencies = [
  "bitflags 2.13.2",
  "log",
  "mtld3d-core",
+ "mtld3d-hookable",
  "mtld3d-lock-memory",
  "mtld3d-shared",
  "mtld3d-types",
@@ -274,6 +276,10 @@ dependencies = [
  "xxhash-rust",
  "zstd",
 ]
+
+[[package]]
+name = "mtld3d-hookable"
+version = "0.17.0"
 
 [[package]]
 name = "mtld3d-lock-memory"

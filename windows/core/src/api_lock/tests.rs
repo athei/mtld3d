@@ -107,6 +107,22 @@ fn noop_guard_touches_nothing() {
     assert!(!is_held(&lock));
 }
 
+#[test]
+fn a_raw_guard_holds_its_level_until_taken_back() {
+    let lock = ApiLock::new();
+    // SAFETY: the guard, raw or not, drops below, before `lock`.
+    let raw = unsafe { lock.enter() }.into_raw();
+    assert_eq!(
+        raw, &raw const lock,
+        "the raw guard names the lock it holds"
+    );
+    assert_eq!(depth(&lock), 1, "giving the guard up does not leave");
+    // SAFETY: `raw` came from `into_raw` on this thread and is taken back once.
+    drop(unsafe { ApiGuard::from_raw(raw) });
+    assert!(!is_held(&lock));
+    assert!(ApiGuard::NOOP.into_raw().is_null());
+}
+
 /// A counter with no synchronisation of its own; the lock is what keeps its sum exact.
 struct Counter(UnsafeCell<u64>);
 

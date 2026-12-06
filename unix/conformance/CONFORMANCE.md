@@ -769,6 +769,60 @@ record. A knob, where one makes sense, is named with its default.
   make. The reference implementations draw them too.
   `visual.c/test_mvp_software_vertex_shaders` 24754 observes it (see its
   cluster below). No knob.
+- **D3D8's `CopyRects` reads video memory back only through
+  `GetRenderTargetData`.** D3D8 copies any surface into system memory;
+  D3D9 reads back a single-sampled render target alone, whole, into a
+  system-memory surface of its size. `d3d8.dll` reads such a source into a
+  system-memory surface its size and copies the rectangles from there, and
+  copies (or resolves) any other video-memory source into a render target
+  first with `StretchRect`. D3D9 refuses that `StretchRect` for a DEFAULT
+  source that is no render target (a level of a plain texture), so that
+  `CopyRects` fails where D3D8 makes it. Reading such a surface would need
+  a read-back path the D3D9 device lacks, which is a `real` gap tracked as
+  its own bug, not a choice; no Wine site observes it. No knob.
+- **D3D8's `CopyRects` between two DEFAULT-pool surfaces is `StretchRect`.**
+  Each rectangle goes through D3D9's `StretchRect` at its own size with
+  `D3DTEXF_NONE`, which copies on the GPU without a read-back. D3D8 copies
+  the bytes between any two video-memory surfaces of one format; a pair
+  `StretchRect` refuses (a destination that is no render target) fails
+  instead. A CPU round trip through system memory would serve every pair at
+  the cost of a GPU stall per call. No knob.
+- **D3D8's cubic filters filter linearly.** `D3DTEXF_FLATCUBIC` and
+  `D3DTEXF_GAUSSIANCUBIC`, which D3D9 dropped and Metal has no sampler for,
+  become `D3DTEXF_LINEAR` (`sampler_value` in `windows/core/src/d3d8.rs`).
+  A filter no Metal sampler runs would need the filter written into every
+  shader that samples the texture. No knob.
+- **D3D8's `D3DRS_ZBIAS` is D3D9's `D3DRS_DEPTHBIAS` at 1/65536 a step.**
+  `ZBIAS` is an integer from 0 to 16 whose depth offset each driver chose;
+  `DEPTHBIAS` is the offset itself. One step is one unit of a 16-bit depth
+  buffer, the format the hardware of D3D8's time drew depth in, and a
+  higher `ZBIAS` draws nearer (`zbias_depth_bias`). A game tuned on a driver
+  with a coarser step can still see its decals fight; no single scale
+  matches every driver. No knob.
+- **D3D8's `GetInfo` gathers nothing.** The defined statistics
+  (`D3DDEVINFOID_*` 4 and above) answer `S_FALSE`, D3D8's answer for a
+  statistic the driver does not gather, and the identifiers below 4, never
+  defined, `E_FAIL`. The statistics came from D3D8's debug runtime and
+  drivers; gathering them would cost every draw. Warned once. No knob.
+- **D3D8's `ResourceManagerDiscardBytes` evicts everything.** It asks for a
+  number of bytes back; D3D9's `EvictManagedResources` evicts every managed
+  resource, and the device has no partial eviction to call. A managed
+  resource evicted early uploads again at its next use, which costs time
+  once and nothing else. No knob.
+- **D3D8's tessellator declaration tokens are refused.** A declaration with
+  `D3DVSD_TESSNORMAL`, `D3DVSD_TESSUV` or a tessellator stream makes
+  `CreateVertexShader` answer `D3DERR_INVALIDCALL`, warned once. Those
+  tokens feed D3D8's N-patch and RT-patch tessellation, which the D3D9
+  device does not implement either ("Legacy remnants" in `docs/STATUS.md`);
+  a game that uses them draws its patches through `DrawRectPatch` and
+  `DrawTriPatch`, which the device does not draw. No knob.
+- **D3D8's ATI2 image surfaces are refused.** `CreateImageSurface` makes a
+  system-memory offscreen plain surface, and the D3D9 device creates an ATI2
+  offscreen plain surface only in `D3DPOOL_SCRATCH` (see "ATI2 in
+  test_resource_access, test_surface_blocks and test_lockrect_offset"), so
+  the create fails where D3D8 makes one. `d3d8/device.c/test_surface_blocks`
+  and `d3d8/device.c/test_resource_access` observe it and record it `real`:
+  the gap is tracked as its own bug. No knob.
 
 ## Range-fog coverage
 

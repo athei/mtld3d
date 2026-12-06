@@ -19,7 +19,7 @@ use mtld3d_types::{
     D3DUSAGE_RENDERTARGET, IDirect3DDevice9Vtbl, IDirect3DSurface9Vtbl, POINT,
 };
 
-use super::{inner, surface_desc};
+use super::{device_api_lock, inner, surface_desc};
 use crate::{LOG_TARGET, com::release9, resource::inner_of};
 
 /// One rectangle of a copy: where it is in the source, and where it goes in the destination.
@@ -85,6 +85,7 @@ pub extern "system" fn copy_rects(
     dst: *mut c_void,
     points: *const c_void,
 ) -> i32 {
+    let _api = device_api_lock(this);
     let (src, dst) = (inner_of(src), inner_of(dst));
     if src.is_null() || dst.is_null() || src == dst {
         return D3DERR_INVALIDCALL;
@@ -114,7 +115,7 @@ pub extern "system" fn copy_rects(
             )
         }),
         CopyRoute::ReadBack => read_back(this, src, &src_desc, dst, &dst_desc, &pieces),
-        CopyRoute::Locked => each(&pieces, |p| locked_copy(src, dst, src_desc.format, p)),
+        CopyRoute::Locked => each(&pieces, |p| copy_locked(src, dst, src_desc.format, p)),
     }
 }
 
@@ -172,7 +173,7 @@ fn staged_upload(
             src: p.src,
             dst: p.src,
         };
-        locked_copy(src, staging, src_desc.format, &in_place)
+        copy_locked(src, staging, src_desc.format, &in_place)
     });
     if hr == D3D_OK {
         hr = each(pieces, |p| upload(this, staging, dst, p));
@@ -219,7 +220,7 @@ fn read_back(
     };
     let mut hr = dev!(this, get_render_target_data, src, staging);
     if hr == D3D_OK {
-        hr = each(pieces, |p| locked_copy(staging, dst, src_desc.format, p));
+        hr = each(pieces, |p| copy_locked(staging, dst, src_desc.format, p));
     }
     release9(staging);
     hr
@@ -284,7 +285,7 @@ fn read_back_resolved(
 }
 
 /// Copy one piece between two lockable surfaces of `format`, row by row.
-fn locked_copy(src: *mut c_void, dst: *mut c_void, format: u32, piece: &Piece) -> i32 {
+fn copy_locked(src: *mut c_void, dst: *mut c_void, format: u32, piece: &Piece) -> i32 {
     let width = (piece.src.x2 - piece.src.x1).cast_unsigned();
     let height = (piece.src.y2 - piece.src.y1).cast_unsigned();
     let Some((row_bytes, rows)) = rect_span(format, width, height) else {

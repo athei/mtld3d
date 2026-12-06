@@ -4239,7 +4239,7 @@ extern "system" fn texture_query_interface(
     // SAFETY: vtable thunk; `this`, `riid` and `ppv` are the caller's per the
     // IUnknown::QueryInterface ABI.
     unsafe {
-        crate::com_ref::com_query_interface(
+        crate::private_interface::query_interface(
             this,
             riid,
             ppv,
@@ -4251,6 +4251,9 @@ extern "system" fn texture_query_interface(
             ],
             texture_add_ref,
             name,
+            crate::private_interface::PrivateOps::child(
+                crate::com_ref::com_api_lock::<Direct3DTexture9>,
+            ),
         )
     }
 }
@@ -6989,13 +6992,14 @@ extern "system" fn volume9_query_interface(
     // SAFETY: `this` is the live volume for the vtable call, `riid` the
     // caller's read-only GUID pointer and `ppv` its out slot, per the ABI.
     unsafe {
-        crate::com_ref::com_query_interface(
+        crate::private_interface::query_interface(
             this,
             riid,
             ppv,
             &[IID_IUNKNOWN, IID_IDIRECT3DVOLUME9],
             volume9_add_ref,
             "IDirect3DVolume9",
+            crate::private_interface::PrivateOps::child(volume9_api_lock),
         )
     }
 }

@@ -30,6 +30,7 @@ use mtld3d_types::{
 
 use crate::{
     LOG_TARGET,
+    api_lock::{ApiGuard, PrivateInterface},
     com::{
         Keeper, add_ref9, null_out, query_interface, read_iid, release9, store_keeper,
         stored_owner, write_out,
@@ -85,6 +86,8 @@ pub struct Child8 {
     inner: *mut c_void,
     /// The device that made the D3D9 object, which outlives every public reference to it.
     device: *mut Device8,
+    /// The private interface of `inner`, through which its entry points take the API lock.
+    private: PrivateInterface,
 }
 
 /// Give a [`Child8`] back to the allocator, once its D3D9 object is destroyed.
@@ -103,29 +106,31 @@ unsafe fn free_child(child: *mut c_void) {
 /// `inner` carries a reference the caller hands over, which becomes the
 /// reference the returned object carries: the two share one count. Null for
 /// a null `inner`.
+///
+/// Runs inside an entry point, under the API lock, so two threads that ask
+/// for the same object get one.
 pub fn wrap(inner: *mut c_void, kind: &Kind, device: *mut Device8) -> *mut c_void {
     if inner.is_null() {
         return core::ptr::null_mut();
     }
-    Device8::while_wrapping(device, || {
-        if let Some(owner) = stored_owner(inner) {
-            return owner;
-        }
-        Device8::hold(device);
-        let mut child = Box::new(Child8 {
-            vtbl: kind.vtbl(),
-            keeper: Keeper::new(core::ptr::null_mut(), free_child),
-            inner,
-            device,
-        });
-        let owner = (&raw mut *child).cast::<c_void>();
-        child.keeper = Keeper::new(owner, free_child);
-        let child = Box::into_raw(child);
-        // SAFETY: `child` is the live allocation `Box::into_raw` just returned.
-        let keeper = unsafe { &raw mut (*child).keeper };
-        store_keeper(inner, keeper);
-        child.cast::<c_void>()
-    })
+    if let Some(owner) = stored_owner(inner) {
+        return owner;
+    }
+    Device8::hold(device);
+    let mut child = Box::new(Child8 {
+        vtbl: kind.vtbl(),
+        keeper: Keeper::new(core::ptr::null_mut(), free_child),
+        inner,
+        device,
+        private: Device8::child_private(device, inner),
+    });
+    let owner = (&raw mut *child).cast::<c_void>();
+    child.keeper = Keeper::new(owner, free_child);
+    let child = Box::into_raw(child);
+    // SAFETY: `child` is the live allocation `Box::into_raw` just returned.
+    let keeper = unsafe { &raw mut (*child).keeper };
+    store_keeper(inner, keeper);
+    child.cast::<c_void>()
 }
 
 /// The D3D8 object for D3D9 resource `inner`, of whatever kind its type says.
@@ -156,6 +161,16 @@ pub fn inner_of(this: *mut c_void) -> *mut c_void {
     unsafe { VtableThis::<Child8>::new(this) }.inner
 }
 
+/// Hold the API lock that covers the D3D9 object behind `this` for an entry point.
+///
+/// Every entry point of a [`Child8`] binds this as its first statement. The
+/// lock is the D3D9 object's own, so a texture whose device is gone or going
+/// still finds it.
+fn child_api_lock(this: *mut c_void) -> ApiGuard {
+    // SAFETY: vtable thunk; `this` is a live `Child8`.
+    unsafe { VtableThis::<Child8>::new(this) }.private.enter()
+}
+
 /// The device behind the D3D8 object `this`.
 fn device_of(this: *mut c_void) -> *mut Device8 {
     // SAFETY: vtable thunk; `this` is a live `Child8`.
@@ -175,10 +190,12 @@ fn child_query_interface(
 }
 
 extern "system" fn child_add_ref(this: *mut c_void) -> u32 {
+    let _api = child_api_lock(this);
     add_ref9(inner_of(this))
 }
 
 extern "system" fn child_release(this: *mut c_void) -> u32 {
+    let _api = child_api_lock(this);
     let device = device_of(this);
     // The release may destroy the D3D9 object and with it `this`: read nothing after.
     let left = release9(inner_of(this));
@@ -189,6 +206,7 @@ extern "system" fn child_release(this: *mut c_void) -> u32 {
 }
 
 extern "system" fn child_get_device(this: *mut c_void, out: *mut *mut c_void) -> i32 {
+    let _api = child_api_lock(this);
     if out.is_null() {
         return D3DERR_INVALIDCALL;
     }
@@ -205,6 +223,7 @@ extern "system" fn child_set_private_data(
     size: u32,
     flags: u32,
 ) -> i32 {
+    let _api = child_api_lock(this);
     d9!(
         IDirect3DPrivateData9Head,
         inner_of(this),
@@ -222,6 +241,7 @@ extern "system" fn child_get_private_data(
     data: *mut c_void,
     size: *mut u32,
 ) -> i32 {
+    let _api = child_api_lock(this);
     d9!(
         IDirect3DPrivateData9Head,
         inner_of(this),
@@ -233,6 +253,7 @@ extern "system" fn child_get_private_data(
 }
 
 extern "system" fn child_free_private_data(this: *mut c_void, guid: *const Guid) -> i32 {
+    let _api = child_api_lock(this);
     d9!(
         IDirect3DPrivateData9Head,
         inner_of(this),
@@ -242,6 +263,7 @@ extern "system" fn child_free_private_data(this: *mut c_void, guid: *const Guid)
 }
 
 extern "system" fn child_set_priority(this: *mut c_void, priority: u32) -> u32 {
+    let _api = child_api_lock(this);
     d9!(
         IDirect3DResource9Head,
         inner_of(this),
@@ -251,26 +273,32 @@ extern "system" fn child_set_priority(this: *mut c_void, priority: u32) -> u32 {
 }
 
 extern "system" fn child_get_priority(this: *mut c_void) -> u32 {
+    let _api = child_api_lock(this);
     d9!(IDirect3DResource9Head, inner_of(this), get_priority)
 }
 
 extern "system" fn child_pre_load(this: *mut c_void) {
+    let _api = child_api_lock(this);
     d9!(IDirect3DResource9Head, inner_of(this), pre_load);
 }
 
 extern "system" fn child_get_type(this: *mut c_void) -> u32 {
+    let _api = child_api_lock(this);
     d9!(IDirect3DResource9Head, inner_of(this), get_type)
 }
 
 extern "system" fn child_set_lod(this: *mut c_void, lod: u32) -> u32 {
+    let _api = child_api_lock(this);
     d9!(IDirect3DBaseTexture9Head, inner_of(this), set_lod, lod)
 }
 
 extern "system" fn child_get_lod(this: *mut c_void) -> u32 {
+    let _api = child_api_lock(this);
     d9!(IDirect3DBaseTexture9Head, inner_of(this), get_lod)
 }
 
 extern "system" fn child_get_level_count(this: *mut c_void) -> u32 {
+    let _api = child_api_lock(this);
     d9!(IDirect3DBaseTexture9Head, inner_of(this), get_level_count)
 }
 
@@ -366,6 +394,7 @@ extern "system" fn texture_query_interface(
     riid: *const Guid,
     out: *mut *mut c_void,
 ) -> i32 {
+    let _api = child_api_lock(this);
     child_query_interface(
         this,
         riid,
@@ -383,6 +412,7 @@ extern "system" fn texture_get_level_desc(
     level: u32,
     out: *mut D3DSURFACE_DESC8,
 ) -> i32 {
+    let _api = child_api_lock(this);
     let mut desc = empty_surface_desc();
     let hr = d9!(
         IDirect3DTexture9Vtbl,
@@ -399,6 +429,7 @@ extern "system" fn texture_get_surface_level(
     level: u32,
     out: *mut *mut c_void,
 ) -> i32 {
+    let _api = child_api_lock(this);
     null_out(out);
     let mut surface: *mut c_void = core::ptr::null_mut();
     let hr = d9!(
@@ -418,6 +449,7 @@ extern "system" fn texture_lock_rect(
     rect: *const c_void,
     flags: u32,
 ) -> i32 {
+    let _api = child_api_lock(this);
     d9!(
         IDirect3DTexture9Vtbl,
         inner_of(this),
@@ -430,10 +462,12 @@ extern "system" fn texture_lock_rect(
 }
 
 extern "system" fn texture_unlock_rect(this: *mut c_void, level: u32) -> i32 {
+    let _api = child_api_lock(this);
     d9!(IDirect3DTexture9Vtbl, inner_of(this), unlock_rect, level)
 }
 
 extern "system" fn texture_add_dirty_rect(this: *mut c_void, rect: *const c_void) -> i32 {
+    let _api = child_api_lock(this);
     d9!(IDirect3DTexture9Vtbl, inner_of(this), add_dirty_rect, rect)
 }
 
@@ -455,6 +489,7 @@ extern "system" fn cube_query_interface(
     riid: *const Guid,
     out: *mut *mut c_void,
 ) -> i32 {
+    let _api = child_api_lock(this);
     child_query_interface(
         this,
         riid,
@@ -472,6 +507,7 @@ extern "system" fn cube_get_level_desc(
     level: u32,
     out: *mut D3DSURFACE_DESC8,
 ) -> i32 {
+    let _api = child_api_lock(this);
     let mut desc = empty_surface_desc();
     let hr = d9!(
         IDirect3DCubeTexture9Vtbl,
@@ -489,6 +525,7 @@ extern "system" fn cube_get_cube_map_surface(
     level: u32,
     out: *mut *mut c_void,
 ) -> i32 {
+    let _api = child_api_lock(this);
     null_out(out);
     let mut surface: *mut c_void = core::ptr::null_mut();
     let hr = d9!(
@@ -529,6 +566,7 @@ extern "system" fn cube_lock_rect(
     rect: *const c_void,
     flags: u32,
 ) -> i32 {
+    let _api = child_api_lock(this);
     let surface = cube_face(inner_of(this), face, level);
     let mut desc = empty_surface_desc();
     let hr = if surface.is_null() {
@@ -559,6 +597,7 @@ extern "system" fn cube_lock_rect(
 
 /// `UnlockRect`: the face's, which D3D8 refuses for a face that is not locked.
 extern "system" fn cube_unlock_rect(this: *mut c_void, face: u32, level: u32) -> i32 {
+    let _api = child_api_lock(this);
     let surface = cube_face(inner_of(this), face, level);
     if surface.is_null() {
         return D3DERR_INVALIDCALL;
@@ -569,6 +608,7 @@ extern "system" fn cube_unlock_rect(this: *mut c_void, face: u32, level: u32) ->
 }
 
 extern "system" fn cube_add_dirty_rect(this: *mut c_void, face: u32, rect: *const c_void) -> i32 {
+    let _api = child_api_lock(this);
     d9!(
         IDirect3DCubeTexture9Vtbl,
         inner_of(this),
@@ -596,6 +636,7 @@ extern "system" fn volume_texture_query_interface(
     riid: *const Guid,
     out: *mut *mut c_void,
 ) -> i32 {
+    let _api = child_api_lock(this);
     child_query_interface(
         this,
         riid,
@@ -613,6 +654,7 @@ extern "system" fn volume_texture_get_level_desc(
     level: u32,
     out: *mut D3DVOLUME_DESC8,
 ) -> i32 {
+    let _api = child_api_lock(this);
     let mut desc = empty_volume_desc();
     let hr = d9!(
         IDirect3DVolumeTexture9Vtbl,
@@ -629,6 +671,7 @@ extern "system" fn volume_texture_get_volume_level(
     level: u32,
     out: *mut *mut c_void,
 ) -> i32 {
+    let _api = child_api_lock(this);
     null_out(out);
     let mut volume: *mut c_void = core::ptr::null_mut();
     let hr = d9!(
@@ -648,6 +691,7 @@ extern "system" fn volume_texture_lock_box(
     bounds: *const c_void,
     flags: u32,
 ) -> i32 {
+    let _api = child_api_lock(this);
     d9!(
         IDirect3DVolumeTexture9Vtbl,
         inner_of(this),
@@ -660,6 +704,7 @@ extern "system" fn volume_texture_lock_box(
 }
 
 extern "system" fn volume_texture_unlock_box(this: *mut c_void, level: u32) -> i32 {
+    let _api = child_api_lock(this);
     d9!(
         IDirect3DVolumeTexture9Vtbl,
         inner_of(this),
@@ -669,6 +714,7 @@ extern "system" fn volume_texture_unlock_box(this: *mut c_void, level: u32) -> i
 }
 
 extern "system" fn volume_texture_add_dirty_box(this: *mut c_void, bounds: *const c_void) -> i32 {
+    let _api = child_api_lock(this);
     d9!(
         IDirect3DVolumeTexture9Vtbl,
         inner_of(this),
@@ -695,6 +741,7 @@ extern "system" fn vertex_buffer_query_interface(
     riid: *const Guid,
     out: *mut *mut c_void,
 ) -> i32 {
+    let _api = child_api_lock(this);
     child_query_interface(
         this,
         riid,
@@ -710,6 +757,7 @@ extern "system" fn vertex_buffer_lock(
     data: *mut *mut u8,
     flags: u32,
 ) -> i32 {
+    let _api = child_api_lock(this);
     d9!(
         IDirect3DVertexBuffer9Vtbl,
         inner_of(this),
@@ -722,11 +770,13 @@ extern "system" fn vertex_buffer_lock(
 }
 
 extern "system" fn vertex_buffer_unlock(this: *mut c_void) -> i32 {
+    let _api = child_api_lock(this);
     d9!(IDirect3DVertexBuffer9Vtbl, inner_of(this), unlock)
 }
 
 /// `GetDesc`: D3D8's `D3DVERTEXBUFFER_DESC` is D3D9's.
 extern "system" fn vertex_buffer_get_desc(this: *mut c_void, out: *mut c_void) -> i32 {
+    let _api = child_api_lock(this);
     d9!(
         IDirect3DVertexBuffer9Vtbl,
         inner_of(this),
@@ -748,6 +798,7 @@ extern "system" fn index_buffer_query_interface(
     riid: *const Guid,
     out: *mut *mut c_void,
 ) -> i32 {
+    let _api = child_api_lock(this);
     child_query_interface(
         this,
         riid,
@@ -763,6 +814,7 @@ extern "system" fn index_buffer_lock(
     data: *mut *mut u8,
     flags: u32,
 ) -> i32 {
+    let _api = child_api_lock(this);
     d9!(
         IDirect3DIndexBuffer9Vtbl,
         inner_of(this),
@@ -775,11 +827,13 @@ extern "system" fn index_buffer_lock(
 }
 
 extern "system" fn index_buffer_unlock(this: *mut c_void) -> i32 {
+    let _api = child_api_lock(this);
     d9!(IDirect3DIndexBuffer9Vtbl, inner_of(this), unlock)
 }
 
 /// `GetDesc`: D3D8's `D3DINDEXBUFFER_DESC` is D3D9's.
 extern "system" fn index_buffer_get_desc(this: *mut c_void, out: *mut c_void) -> i32 {
+    let _api = child_api_lock(this);
     d9!(
         IDirect3DIndexBuffer9Vtbl,
         inner_of(this),
@@ -843,6 +897,7 @@ extern "system" fn surface_query_interface(
     riid: *const Guid,
     out: *mut *mut c_void,
 ) -> i32 {
+    let _api = child_api_lock(this);
     child_query_interface(this, riid, out, &[IID_IDIRECT3DSURFACE8])
 }
 
@@ -855,10 +910,12 @@ extern "system" fn surface_get_container(
     riid: *const Guid,
     out: *mut *mut c_void,
 ) -> i32 {
+    let _api = child_api_lock(this);
     get_container(this, riid, out, surface_container9)
 }
 
 extern "system" fn surface_get_desc(this: *mut c_void, out: *mut D3DSURFACE_DESC8) -> i32 {
+    let _api = child_api_lock(this);
     let mut desc = empty_surface_desc();
     let hr = d9!(
         IDirect3DSurface9Vtbl,
@@ -881,6 +938,7 @@ extern "system" fn surface_lock_rect(
     rect: *const c_void,
     flags: u32,
 ) -> i32 {
+    let _api = child_api_lock(this);
     let mut desc = empty_surface_desc();
     let hr = d9!(
         IDirect3DSurface9Vtbl,
@@ -1005,6 +1063,7 @@ fn lock_checked(
 }
 
 extern "system" fn surface_unlock_rect(this: *mut c_void) -> i32 {
+    let _api = child_api_lock(this);
     d9!(IDirect3DSurface9Vtbl, inner_of(this), unlock_rect)
 }
 
@@ -1025,6 +1084,7 @@ extern "system" fn volume_query_interface(
     riid: *const Guid,
     out: *mut *mut c_void,
 ) -> i32 {
+    let _api = child_api_lock(this);
     child_query_interface(this, riid, out, &[IID_IDIRECT3DVOLUME8])
 }
 
@@ -1037,10 +1097,12 @@ extern "system" fn volume_get_container(
     riid: *const Guid,
     out: *mut *mut c_void,
 ) -> i32 {
+    let _api = child_api_lock(this);
     get_container(this, riid, out, volume_container9)
 }
 
 extern "system" fn volume_get_desc(this: *mut c_void, out: *mut D3DVOLUME_DESC8) -> i32 {
+    let _api = child_api_lock(this);
     let mut desc = empty_volume_desc();
     let hr = d9!(
         IDirect3DVolume9Vtbl,
@@ -1057,6 +1119,7 @@ extern "system" fn volume_lock_box(
     bounds: *const c_void,
     flags: u32,
 ) -> i32 {
+    let _api = child_api_lock(this);
     d9!(
         IDirect3DVolume9Vtbl,
         inner_of(this),
@@ -1068,6 +1131,7 @@ extern "system" fn volume_lock_box(
 }
 
 extern "system" fn volume_unlock_box(this: *mut c_void) -> i32 {
+    let _api = child_api_lock(this);
     d9!(IDirect3DVolume9Vtbl, inner_of(this), unlock_box)
 }
 

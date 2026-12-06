@@ -16,12 +16,19 @@
 //! toward it as D3D8's own children did. When the count reaches `hidden`
 //! nothing outside this library holds the device: the tables are released,
 //! then the device's own reference, and the D3D9 device is destroyed.
+//!
+//! # Threads
+//!
+//! Every entry point holds the D3D9 device's API lock first ([`crate::api_lock`]),
+//! so on a `D3DCREATE_MULTITHREADED` device one thread at a time runs here,
+//! and on any other one the application's single thread does, as D3D8
+//! requires. That is what keeps [`State`] unsynchronised.
 
 use core::{
+    cell::UnsafeCell,
     ffi::c_void,
     sync::atomic::{AtomicBool, AtomicU32, Ordering},
 };
-use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use mtld3d_core::d3d8::{
     D3D8_DEFAULT_STATES, HandleTable, Shadow, ShadowBlock, ShadowSlot, caps8, present_parameters_9,
@@ -29,11 +36,11 @@ use mtld3d_core::d3d8::{
 };
 use mtld3d_shared::{OutPtr, ValueIn, VtableThis};
 use mtld3d_types::{
-    D3D_OK, D3DCAPS8, D3DCAPS9, D3DDEVTYPE_HAL, D3DERR_DEVICELOST, D3DERR_INVALIDCALL,
-    D3DERR_NOTAVAILABLE, D3DERR_UNSUPPORTEDTEXTUREFILTER, D3DFMT_UNKNOWN, D3DPOOL_SYSTEMMEM,
-    D3DPRESENT_PARAMETERS8, D3DSURFACE_DESC, D3DVIEWPORT9, E_FAIL, Guid, IDirect3D9Vtbl,
-    IDirect3DDevice8Vtbl, IDirect3DDevice9Vtbl, IDirect3DSurface9Vtbl, IID_IDIRECT3DDEVICE8,
-    IUnknownVtbl8, S_FALSE,
+    D3D_OK, D3DCAPS8, D3DCAPS9, D3DCREATE_MULTITHREADED, D3DDEVTYPE_HAL, D3DERR_DEVICELOST,
+    D3DERR_INVALIDCALL, D3DERR_NOTAVAILABLE, D3DERR_UNSUPPORTEDTEXTUREFILTER, D3DFMT_UNKNOWN,
+    D3DPOOL_SYSTEMMEM, D3DPRESENT_PARAMETERS8, D3DSURFACE_DESC, D3DVIEWPORT9, E_FAIL, Guid,
+    IDirect3D9Vtbl, IDirect3DDevice8Vtbl, IDirect3DDevice9Vtbl, IDirect3DSurface9Vtbl,
+    IID_IDIRECT3DDEVICE8, IUnknownVtbl8, S_FALSE,
 };
 
 use self::{
@@ -42,6 +49,7 @@ use self::{
 };
 use crate::{
     LOG_TARGET,
+    api_lock::{ApiGuard, PrivateInterface},
     com::{add_ref9, null_out, query_interface, release9, write_out, write_u32},
     direct3d8::Direct3D8,
     resource::{Kind, empty_surface_desc, inner_of, wrap, wrap_resource},
@@ -84,11 +92,12 @@ pub struct Device8 {
     inner: *mut c_void,
     /// The `IDirect3D8` that made the device, one reference of which it holds.
     parent: *mut Direct3D8,
-    state: Mutex<State>,
-    /// Held while a D3D8 object is found or made for a D3D9 one.
-    ///
-    /// Two threads that ask for the same one then get one object.
-    wraps: Mutex<()>,
+    /// The D3D9 device's `IMtld3dPrivate`: its `Reset` answer and its API lock.
+    private: PrivateInterface,
+    /// Whether the device was made with `D3DCREATE_MULTITHREADED`, so its entry points lock.
+    multithreaded: bool,
+    /// Unsynchronised: every access is inside an entry point, which holds the API lock.
+    state: UnsafeCell<State>,
     torn_down: AtomicBool,
     /// What keeps this allocation alive.
     ///
@@ -104,12 +113,23 @@ pub struct Device8 {
 impl Device8 {
     /// A device over `inner`, which carries the reference the application's device holds.
     ///
-    /// Takes a reference on `parent`, as D3D8's devices do.
-    pub fn create(inner: *mut c_void, parent: *mut Direct3D8) -> *mut Self {
+    /// Takes a reference on `parent`, as D3D8's devices do. `behavior_flags`
+    /// are the `D3DCREATE_*` flags the D3D9 device was made with.
+    pub fn create(inner: *mut c_void, parent: *mut Direct3D8, behavior_flags: u32) -> *mut Self {
         // The device's own reference, released last at teardown.
         add_ref9(inner);
         Direct3D8::add_ref(parent);
+        let private = PrivateInterface::query(inner);
+        let multithreaded = behavior_flags & D3DCREATE_MULTITHREADED != 0;
+        // No other thread holds the device before it is handed out, but the
+        // D3D9 calls take the lock all the same, as every D3D8 call's do.
+        let api = if multithreaded {
+            private.enter()
+        } else {
+            ApiGuard::NOOP
+        };
         set_d3d8_defaults(inner);
+        drop(api);
         let state = State {
             vertex_shaders: HandleTable::above_fvf_codes(),
             pixel_shaders: HandleTable::new(),
@@ -122,23 +142,41 @@ impl Device8 {
             vtbl: &raw const VTBL,
             inner,
             parent,
-            state: Mutex::new(state),
-            wraps: Mutex::new(()),
+            private,
+            multithreaded,
+            state: UnsafeCell::new(state),
             torn_down: AtomicBool::new(false),
             holds: AtomicU32::new(1),
         }))
     }
 
-    fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    /// Run `f` on the state, for an entry point of this device or of one of its children.
+    ///
+    /// No `f` runs inside another. A D3D9 call an `f` makes reaches back into
+    /// this library only through a [`crate::com::Keeper`]'s release, which
+    /// frees a child and never touches device state, so nothing else reaches
+    /// the state while `f` runs.
+    fn with_state<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
+        // SAFETY: the entry points that reach here are serialised, by the API
+        // lock on a multithreaded device and by the application's one thread
+        // otherwise, and per the doc above nothing inside `f` reaches the
+        // state, so this is the only reference to it while `f` runs.
+        f(unsafe { &mut *self.state.get() })
     }
 
-    /// Run `f` holding the lock under which [`crate::resource::wrap`] finds or makes a D3D8 object.
-    pub fn while_wrapping<R>(device: *mut Self, f: impl FnOnce() -> R) -> R {
-        // SAFETY: `device` made the D3D9 object being wrapped, which holds it alive.
-        let device = unsafe { VtableThis::<Self>::new(device.cast::<c_void>()) };
-        let _guard = device.wraps.lock().unwrap_or_else(PoisonError::into_inner);
-        f()
+    /// The private interface a child of `device` keeps for the D3D9 object `object9`.
+    ///
+    /// Asked for only on a multithreaded device whose D3D9 device answered
+    /// one: a child of any other device takes no lock.
+    pub fn child_private(device: *mut Self, object9: *mut c_void) -> PrivateInterface {
+        // SAFETY: `device` made the D3D9 object being wrapped, whose D3D8
+        // object holds it allocated.
+        let d = unsafe { VtableThis::<Self>::new(device.cast::<c_void>()) };
+        if d.multithreaded && d.private.is_some() {
+            PrivateInterface::query(object9)
+        } else {
+            PrivateInterface::NONE
+        }
     }
 
     /// Keep the allocation of `device` alive for a D3D8 object made over one of its D3D9 objects.
@@ -175,7 +213,7 @@ impl Device8 {
             if d.torn_down.load(Ordering::Acquire) {
                 return;
             }
-            (d.inner, d.lock().hidden)
+            (d.inner, d.with_state(|s| s.hidden))
         };
         // The device's own reference keeps the D3D9 device alive through the probe.
         add_ref9(inner);
@@ -193,8 +231,7 @@ fn teardown(device: *mut Device8) {
         if d.torn_down.swap(true, Ordering::AcqRel) {
             return;
         }
-        let objects = {
-            let mut state = d.lock();
+        let objects = d.with_state(|state| {
             let mut objects = Vec::new();
             for shader in state.vertex_shaders.drain() {
                 objects.extend(shader.objects());
@@ -202,7 +239,7 @@ fn teardown(device: *mut Device8) {
             objects.extend(state.pixel_shaders.drain().map(|shader| shader.shader9));
             objects.extend(state.blocks.drain().map(|block| block.block9));
             objects
-        };
+        });
         (d.inner, d.parent, objects)
     };
     for object in objects {
@@ -230,11 +267,21 @@ fn inner(this: *mut c_void) -> *mut c_void {
     device(this).inner
 }
 
-/// Run `f` on the state of device `this`.
-fn with_state<R>(this: *mut c_void, f: impl FnOnce(&mut State) -> R) -> R {
+/// Hold the API lock of device `this` for an entry point; nothing on a device without one.
+///
+/// Every `IDirect3DDevice8` entry point binds this as its first statement.
+fn device_api_lock(this: *mut c_void) -> ApiGuard {
     let d = device(this);
-    let mut state = d.lock();
-    f(&mut state)
+    if d.multithreaded {
+        d.private.enter()
+    } else {
+        ApiGuard::NOOP
+    }
+}
+
+/// Run `f` on the state of device `this`, inside one of its entry points.
+fn with_state<R>(this: *mut c_void, f: impl FnOnce(&mut State) -> R) -> R {
+    device(this).with_state(f)
 }
 
 /// Call method `$method` of the D3D9 device behind `$this`.
@@ -357,15 +404,18 @@ extern "system" fn device_query_interface(
     riid: *const Guid,
     out: *mut *mut c_void,
 ) -> i32 {
+    let _api = device_api_lock(this);
     query_interface(this, riid, out, &[IID_IDIRECT3DDEVICE8], device_add_ref)
 }
 
 extern "system" fn device_add_ref(this: *mut c_void) -> u32 {
+    let _api = device_api_lock(this);
     let hidden = with_state(this, |s| s.hidden);
     add_ref9(inner(this)).saturating_sub(hidden)
 }
 
 extern "system" fn device_release(this: *mut c_void) -> u32 {
+    let _api = device_api_lock(this);
     let hidden = with_state(this, |s| s.hidden);
     let left = release9(inner(this));
     if left == hidden {
@@ -377,10 +427,12 @@ extern "system" fn device_release(this: *mut c_void) -> u32 {
 // ── The device and its swap chains ──
 
 extern "system" fn device_test_cooperative_level(this: *mut c_void) -> i32 {
+    let _api = device_api_lock(this);
     dev!(this, test_cooperative_level)
 }
 
 extern "system" fn device_get_available_texture_mem(this: *mut c_void) -> u32 {
+    let _api = device_api_lock(this);
     dev!(this, get_available_texture_mem)
 }
 
@@ -388,10 +440,12 @@ extern "system" fn device_get_available_texture_mem(this: *mut c_void) -> u32 {
 ///
 /// D3D8 asks for some bytes back; D3D9 has no partial eviction.
 extern "system" fn device_resource_manager_discard_bytes(this: *mut c_void, _bytes: u32) -> i32 {
+    let _api = device_api_lock(this);
     dev!(this, evict_managed_resources)
 }
 
 extern "system" fn device_get_direct3d(this: *mut c_void, out: *mut *mut c_void) -> i32 {
+    let _api = device_api_lock(this);
     if out.is_null() {
         return D3DERR_INVALIDCALL;
     }
@@ -402,6 +456,7 @@ extern "system" fn device_get_direct3d(this: *mut c_void, out: *mut *mut c_void)
 }
 
 extern "system" fn device_get_device_caps(this: *mut c_void, out: *mut D3DCAPS8) -> i32 {
+    let _api = device_api_lock(this);
     if out.is_null() {
         return D3DERR_INVALIDCALL;
     }
@@ -417,11 +472,13 @@ extern "system" fn device_get_device_caps(this: *mut c_void, out: *mut D3DCAPS8)
 }
 
 extern "system" fn device_get_display_mode(this: *mut c_void, out: *mut c_void) -> i32 {
+    let _api = device_api_lock(this);
     dev!(this, get_display_mode, 0, out)
 }
 
 /// `GetCreationParameters`: D3D8's `D3DDEVICE_CREATION_PARAMETERS` is D3D9's.
 extern "system" fn device_get_creation_parameters(this: *mut c_void, out: *mut c_void) -> i32 {
+    let _api = device_api_lock(this);
     dev!(this, get_creation_parameters, out)
 }
 
@@ -431,14 +488,17 @@ extern "system" fn device_set_cursor_properties(
     y: u32,
     surface: *mut c_void,
 ) -> i32 {
+    let _api = device_api_lock(this);
     dev!(this, set_cursor_properties, x, y, inner_of(surface))
 }
 
 extern "system" fn device_set_cursor_position(this: *mut c_void, x: i32, y: i32, flags: u32) {
+    let _api = device_api_lock(this);
     dev!(this, set_cursor_position, x, y, flags);
 }
 
 extern "system" fn device_show_cursor(this: *mut c_void, show: i32) -> i32 {
+    let _api = device_api_lock(this);
     dev!(this, show_cursor, show)
 }
 
@@ -465,6 +525,7 @@ extern "system" fn device_create_additional_swap_chain(
     params: *mut D3DPRESENT_PARAMETERS8,
     out: *mut *mut c_void,
 ) -> i32 {
+    let _api = device_api_lock(this);
     null_out(out);
     if out.is_null() {
         return D3DERR_INVALIDCALL;
@@ -496,11 +557,12 @@ fn set_d3d8_defaults(device9: *mut c_void) {
 }
 
 extern "system" fn device_reset(this: *mut c_void, params: *mut D3DPRESENT_PARAMETERS8) -> i32 {
+    let _api = device_api_lock(this);
     let hr = with_present_parameters(params, |pp9| dev!(this, reset, pp9));
     // D3D9 refuses a Reset while the app holds a default-pool resource or an
     // implicit surface with `D3DERR_INVALIDCALL`, as it refuses a malformed
     // one; D3D8 answers that refusal alone with `D3DERR_DEVICELOST`.
-    if hr == D3DERR_INVALIDCALL && crate::platform::reset_was_blocked(inner(this)) {
+    if hr == D3DERR_INVALIDCALL && device(this).private.reset_was_blocked() {
         return D3DERR_DEVICELOST;
     }
     if hr == D3D_OK {
@@ -521,6 +583,7 @@ extern "system" fn device_present(
     window: *mut c_void,
     dirty: *const c_void,
 ) -> i32 {
+    let _api = device_api_lock(this);
     dev!(this, present, src, dst, window, dirty)
 }
 
@@ -530,6 +593,7 @@ extern "system" fn device_get_back_buffer(
     kind: u32,
     out: *mut *mut c_void,
 ) -> i32 {
+    let _api = device_api_lock(this);
     // The device's call nulls the pointer on failure; the swap chain's leaves it.
     null_out(out);
     let mut surface: *mut c_void = core::ptr::null_mut();
@@ -538,14 +602,17 @@ extern "system" fn device_get_back_buffer(
 }
 
 extern "system" fn device_get_raster_status(this: *mut c_void, out: *mut c_void) -> i32 {
+    let _api = device_api_lock(this);
     dev!(this, get_raster_status, 0, out)
 }
 
 extern "system" fn device_set_gamma_ramp(this: *mut c_void, flags: u32, ramp: *const c_void) {
+    let _api = device_api_lock(this);
     dev!(this, set_gamma_ramp, 0, flags, ramp);
 }
 
 extern "system" fn device_get_gamma_ramp(this: *mut c_void, ramp: *mut c_void) {
+    let _api = device_api_lock(this);
     dev!(this, get_gamma_ramp, 0, ramp);
 }
 
@@ -611,6 +678,7 @@ extern "system" fn device_create_texture(
     pool: u32,
     out: *mut *mut c_void,
 ) -> i32 {
+    let _api = device_api_lock(this);
     if format == D3DFMT_UNKNOWN {
         return D3DERR_INVALIDCALL;
     }
@@ -642,6 +710,7 @@ extern "system" fn device_create_volume_texture(
     pool: u32,
     out: *mut *mut c_void,
 ) -> i32 {
+    let _api = device_api_lock(this);
     if format == D3DFMT_UNKNOWN {
         return D3DERR_INVALIDCALL;
     }
@@ -672,6 +741,7 @@ extern "system" fn device_create_cube_texture(
     pool: u32,
     out: *mut *mut c_void,
 ) -> i32 {
+    let _api = device_api_lock(this);
     if format == D3DFMT_UNKNOWN {
         return D3DERR_INVALIDCALL;
     }
@@ -699,6 +769,7 @@ extern "system" fn device_create_vertex_buffer(
     pool: u32,
     out: *mut *mut c_void,
 ) -> i32 {
+    let _api = device_api_lock(this);
     null_out(out);
     let mut buffer: *mut c_void = core::ptr::null_mut();
     let hr = dev!(
@@ -722,6 +793,7 @@ extern "system" fn device_create_index_buffer(
     pool: u32,
     out: *mut *mut c_void,
 ) -> i32 {
+    let _api = device_api_lock(this);
     null_out(out);
     let mut buffer: *mut c_void = core::ptr::null_mut();
     let hr = dev!(
@@ -746,6 +818,7 @@ extern "system" fn device_create_render_target(
     lockable: i32,
     out: *mut *mut c_void,
 ) -> i32 {
+    let _api = device_api_lock(this);
     if format == D3DFMT_UNKNOWN {
         return D3DERR_INVALIDCALL;
     }
@@ -775,6 +848,7 @@ extern "system" fn device_create_depth_stencil_surface(
     multi_sample: u32,
     out: *mut *mut c_void,
 ) -> i32 {
+    let _api = device_api_lock(this);
     if format == D3DFMT_UNKNOWN {
         return D3DERR_INVALIDCALL;
     }
@@ -804,6 +878,7 @@ extern "system" fn device_create_image_surface(
     format: u32,
     out: *mut *mut c_void,
 ) -> i32 {
+    let _api = device_api_lock(this);
     null_out(out);
     let mut surface: *mut c_void = core::ptr::null_mut();
     let hr = dev!(
@@ -824,10 +899,12 @@ extern "system" fn device_update_texture(
     src: *mut c_void,
     dst: *mut c_void,
 ) -> i32 {
+    let _api = device_api_lock(this);
     dev!(this, update_texture, inner_of(src), inner_of(dst))
 }
 
 extern "system" fn device_get_front_buffer(this: *mut c_void, dst: *mut c_void) -> i32 {
+    let _api = device_api_lock(this);
     dev!(this, get_front_buffer_data, 0, inner_of(dst))
 }
 
@@ -840,6 +917,7 @@ extern "system" fn device_set_render_target(
     target: *mut c_void,
     depth: *mut c_void,
 ) -> i32 {
+    let _api = device_api_lock(this);
     let (target9, depth9) = (inner_of(target), inner_of(depth));
     if !depth9.is_null() && !depth_covers(this, target9, depth9) {
         return D3DERR_INVALIDCALL;
@@ -889,6 +967,7 @@ fn depth_covers(this: *mut c_void, target9: *mut c_void, depth9: *mut c_void) ->
 }
 
 extern "system" fn device_get_render_target(this: *mut c_void, out: *mut *mut c_void) -> i32 {
+    let _api = device_api_lock(this);
     null_out(out);
     let mut surface: *mut c_void = core::ptr::null_mut();
     let hr = dev!(this, get_render_target, 0, &raw mut surface);
@@ -899,6 +978,7 @@ extern "system" fn device_get_depth_stencil_surface(
     this: *mut c_void,
     out: *mut *mut c_void,
 ) -> i32 {
+    let _api = device_api_lock(this);
     null_out(out);
     let mut surface: *mut c_void = core::ptr::null_mut();
     let hr = dev!(this, get_depth_stencil_surface, &raw mut surface);
@@ -906,6 +986,7 @@ extern "system" fn device_get_depth_stencil_surface(
 }
 
 extern "system" fn device_get_texture(this: *mut c_void, stage: u32, out: *mut *mut c_void) -> i32 {
+    let _api = device_api_lock(this);
     null_out(out);
     let mut texture: *mut c_void = core::ptr::null_mut();
     let hr = dev!(this, get_texture, stage, &raw mut texture);
@@ -916,6 +997,7 @@ extern "system" fn device_get_texture(this: *mut c_void, stage: u32, out: *mut *
 }
 
 extern "system" fn device_set_texture(this: *mut c_void, stage: u32, texture: *mut c_void) -> i32 {
+    let _api = device_api_lock(this);
     dev!(this, set_texture, stage, inner_of(texture))
 }
 
@@ -925,6 +1007,7 @@ extern "system" fn device_set_stream_source(
     buffer: *mut c_void,
     stride: u32,
 ) -> i32 {
+    let _api = device_api_lock(this);
     dev!(this, set_stream_source, stream, inner_of(buffer), 0, stride)
 }
 
@@ -934,6 +1017,7 @@ extern "system" fn device_get_stream_source(
     out: *mut *mut c_void,
     stride: *mut u32,
 ) -> i32 {
+    let _api = device_api_lock(this);
     null_out(out);
     let mut buffer: *mut c_void = core::ptr::null_mut();
     let mut offset = 0;
@@ -954,6 +1038,7 @@ extern "system" fn device_set_indices(
     buffer: *mut c_void,
     base_vertex: u32,
 ) -> i32 {
+    let _api = device_api_lock(this);
     let hr = dev!(this, set_indices, inner_of(buffer));
     if hr == D3D_OK {
         with_state(this, |s| s.set_shadow(&ShadowSlot::BaseVertex, base_vertex));
@@ -966,6 +1051,7 @@ extern "system" fn device_get_indices(
     out: *mut *mut c_void,
     base_vertex: *mut u32,
 ) -> i32 {
+    let _api = device_api_lock(this);
     null_out(out);
     let mut buffer: *mut c_void = core::ptr::null_mut();
     let hr = dev!(this, get_indices, &raw mut buffer);
@@ -979,10 +1065,12 @@ extern "system" fn device_get_indices(
 // ── Drawing ──
 
 extern "system" fn device_begin_scene(this: *mut c_void) -> i32 {
+    let _api = device_api_lock(this);
     dev!(this, begin_scene)
 }
 
 extern "system" fn device_end_scene(this: *mut c_void) -> i32 {
+    let _api = device_api_lock(this);
     dev!(this, end_scene)
 }
 
@@ -995,6 +1083,7 @@ extern "system" fn device_clear(
     z: f32,
     stencil: u32,
 ) -> i32 {
+    let _api = device_api_lock(this);
     dev!(this, clear, count, rects, flags, color, z, stencil)
 }
 
@@ -1004,6 +1093,7 @@ extern "system" fn device_draw_primitive(
     start: u32,
     count: u32,
 ) -> i32 {
+    let _api = device_api_lock(this);
     dev!(this, draw_primitive, kind, start, count)
 }
 
@@ -1015,6 +1105,7 @@ extern "system" fn device_draw_indexed_primitive(
     start: u32,
     count: u32,
 ) -> i32 {
+    let _api = device_api_lock(this);
     let base = with_state(this, |s| s.shadow.get(&ShadowSlot::BaseVertex));
     dev!(
         this,
@@ -1035,6 +1126,7 @@ extern "system" fn device_draw_primitive_up(
     data: *const c_void,
     stride: u32,
 ) -> i32 {
+    let _api = device_api_lock(this);
     dev!(this, draw_primitive_up, kind, count, data, stride)
 }
 
@@ -1050,6 +1142,7 @@ extern "system" fn device_draw_indexed_primitive_up(
     data: *const c_void,
     stride: u32,
 ) -> i32 {
+    let _api = device_api_lock(this);
     let hr = dev!(
         this,
         draw_indexed_primitive_up,
@@ -1080,6 +1173,7 @@ extern "system" fn device_process_vertices(
     dst: *mut c_void,
     flags: u32,
 ) -> i32 {
+    let _api = device_api_lock(this);
     dev!(
         this,
         process_vertices,
@@ -1098,6 +1192,7 @@ extern "system" fn device_draw_rect_patch(
     segments: *const f32,
     info: *const c_void,
 ) -> i32 {
+    let _api = device_api_lock(this);
     dev!(this, draw_rect_patch, handle, segments, info)
 }
 
@@ -1107,10 +1202,12 @@ extern "system" fn device_draw_tri_patch(
     segments: *const f32,
     info: *const c_void,
 ) -> i32 {
+    let _api = device_api_lock(this);
     dev!(this, draw_tri_patch, handle, segments, info)
 }
 
 extern "system" fn device_delete_patch(this: *mut c_void, handle: u32) -> i32 {
+    let _api = device_api_lock(this);
     dev!(this, delete_patch, handle)
 }
 
@@ -1121,10 +1218,12 @@ extern "system" fn device_set_transform(
     kind: u32,
     matrix: *const c_void,
 ) -> i32 {
+    let _api = device_api_lock(this);
     dev!(this, set_transform, kind, matrix)
 }
 
 extern "system" fn device_get_transform(this: *mut c_void, kind: u32, matrix: *mut c_void) -> i32 {
+    let _api = device_api_lock(this);
     dev!(this, get_transform, kind, matrix)
 }
 
@@ -1133,11 +1232,13 @@ extern "system" fn device_multiply_transform(
     kind: u32,
     matrix: *const c_void,
 ) -> i32 {
+    let _api = device_api_lock(this);
     dev!(this, multiply_transform, kind, matrix)
 }
 
 /// `SetViewport`: D3D9's, after D3D8's check that the viewport lies inside the render target.
 extern "system" fn device_set_viewport(this: *mut c_void, viewport: *const c_void) -> i32 {
+    let _api = device_api_lock(this);
     // SAFETY: per the D3D8 ABI `viewport` is null or a readable
     // `D3DVIEWPORT8`, laid out as `D3DVIEWPORT9`; no alignment is assumed.
     let Some(vp) = (unsafe { ValueIn::<D3DVIEWPORT9>::read_opt(viewport) }) else {
@@ -1155,46 +1256,57 @@ extern "system" fn device_set_viewport(this: *mut c_void, viewport: *const c_voi
 }
 
 extern "system" fn device_get_viewport(this: *mut c_void, viewport: *mut c_void) -> i32 {
+    let _api = device_api_lock(this);
     dev!(this, get_viewport, viewport)
 }
 
 extern "system" fn device_set_material(this: *mut c_void, material: *const c_void) -> i32 {
+    let _api = device_api_lock(this);
     dev!(this, set_material, material)
 }
 
 extern "system" fn device_get_material(this: *mut c_void, material: *mut c_void) -> i32 {
+    let _api = device_api_lock(this);
     dev!(this, get_material, material)
 }
 
 extern "system" fn device_set_light(this: *mut c_void, index: u32, light: *const c_void) -> i32 {
+    let _api = device_api_lock(this);
     dev!(this, set_light, index, light)
 }
 
 extern "system" fn device_get_light(this: *mut c_void, index: u32, light: *mut c_void) -> i32 {
+    let _api = device_api_lock(this);
     dev!(this, get_light, index, light)
 }
 
 extern "system" fn device_light_enable(this: *mut c_void, index: u32, enable: i32) -> i32 {
+    let _api = device_api_lock(this);
     dev!(this, light_enable, index, enable)
 }
 
 extern "system" fn device_get_light_enable(this: *mut c_void, index: u32, enable: *mut i32) -> i32 {
+    let _api = device_api_lock(this);
     dev!(this, get_light_enable, index, enable)
 }
 
 extern "system" fn device_set_clip_plane(this: *mut c_void, index: u32, plane: *const f32) -> i32 {
+    let _api = device_api_lock(this);
     dev!(this, set_clip_plane, index, plane)
 }
 
 extern "system" fn device_get_clip_plane(this: *mut c_void, index: u32, plane: *mut f32) -> i32 {
+    let _api = device_api_lock(this);
     dev!(this, get_clip_plane, index, plane)
 }
 
 extern "system" fn device_set_clip_status(this: *mut c_void, status: *const c_void) -> i32 {
+    let _api = device_api_lock(this);
     dev!(this, set_clip_status, status)
 }
 
 extern "system" fn device_get_clip_status(this: *mut c_void, status: *mut c_void) -> i32 {
+    let _api = device_api_lock(this);
     dev!(this, get_clip_status, status)
 }
 
@@ -1203,6 +1315,7 @@ extern "system" fn device_get_clip_status(this: *mut c_void, status: *mut c_void
 /// D3D8 reports one pass for any `D3DTSS_*FILTER` value; D3D9 refuses some
 /// combinations, and the device draws them with the filter it supports.
 extern "system" fn device_validate_device(this: *mut c_void, passes: *mut u32) -> i32 {
+    let _api = device_api_lock(this);
     let hr = dev!(this, validate_device, passes);
     if hr == D3DERR_UNSUPPORTEDTEXTUREFILTER {
         write_u32(passes, 1);
@@ -1216,11 +1329,12 @@ extern "system" fn device_validate_device(this: *mut c_void, passes: *mut u32) -
 /// The identifiers below 4 were never defined (`E_FAIL`); the defined ones
 /// are not gathered (`S_FALSE`, D3D8's answer for statistics it lacks).
 extern "system" fn device_get_info(
-    _this: *mut c_void,
+    this: *mut c_void,
     id: u32,
     _data: *mut c_void,
     _size: u32,
 ) -> i32 {
+    let _api = device_api_lock(this);
     mtld3d_shared::log_once_warn!(target: LOG_TARGET, "IDirect3DDevice8::GetInfo({id}): no statistics are gathered → S_FALSE");
     if id < 4 { E_FAIL } else { S_FALSE }
 }
@@ -1230,6 +1344,7 @@ extern "system" fn device_set_palette_entries(
     palette: u32,
     entries: *const c_void,
 ) -> i32 {
+    let _api = device_api_lock(this);
     dev!(this, set_palette_entries, palette, entries)
 }
 
@@ -1238,13 +1353,16 @@ extern "system" fn device_get_palette_entries(
     palette: u32,
     entries: *mut c_void,
 ) -> i32 {
+    let _api = device_api_lock(this);
     dev!(this, get_palette_entries, palette, entries)
 }
 
 extern "system" fn device_set_current_texture_palette(this: *mut c_void, palette: u32) -> i32 {
+    let _api = device_api_lock(this);
     dev!(this, set_current_texture_palette, palette)
 }
 
 extern "system" fn device_get_current_texture_palette(this: *mut c_void, palette: *mut u32) -> i32 {
+    let _api = device_api_lock(this);
     dev!(this, get_current_texture_palette, palette)
 }

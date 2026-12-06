@@ -11,16 +11,19 @@
 //! so every test checks that one came in.
 
 use core::ffi::c_void;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use mtld3d_tests::{WindowStyle, create_window, deref_vtbl, destroy_window};
+use mtld3d_tests::{WindowStyle, create_window, deref_vtbl, destroy_window, spawn_scoped};
 use mtld3d_types::{
-    D3D_OK, D3DCAPS8, D3DCLEAR_TARGET, D3DCREATE_HARDWARE_VERTEXPROCESSING, D3DCULL_NONE,
-    D3DDEVTYPE_HAL, D3DERR_DEVICELOST, D3DERR_DEVICENOTRESET, D3DERR_INVALIDCALL, D3DFMT_INDEX16,
-    D3DFMT_X8R8G8B8, D3DFVF_DIFFUSE, D3DFVF_XYZRHW, D3DLOCKED_RECT, D3DPOOL_DEFAULT,
-    D3DPOOL_MANAGED, D3DPRESENT_PARAMETERS8, D3DPT_TRIANGLELIST, D3DPT_TRIANGLESTRIP,
-    D3DRS_CULLMODE, D3DRS8_ZBIAS, D3DSBT_ALL, D3DSURFACE_DESC8, D3DSWAPEFFECT_DISCARD,
-    D3DUSAGE_WRITEONLY, Guid, IDirect3D8Vtbl, IDirect3DBuffer8Vtbl, IDirect3DDevice8Vtbl,
-    IDirect3DSurface8Vtbl, IDirect3DTexture8Vtbl, IID_IDIRECT3DTEXTURE8,
+    D3D_OK, D3DBLEND_ONE, D3DBLENDOP_MAX, D3DCAPS8, D3DCLEAR_TARGET,
+    D3DCREATE_HARDWARE_VERTEXPROCESSING, D3DCREATE_MULTITHREADED, D3DCULL_NONE, D3DDEVTYPE_HAL,
+    D3DERR_DEVICELOST, D3DERR_DEVICENOTRESET, D3DERR_INVALIDCALL, D3DFMT_INDEX16, D3DFMT_X8R8G8B8,
+    D3DFVF_DIFFUSE, D3DFVF_XYZRHW, D3DLOCKED_RECT, D3DPOOL_DEFAULT, D3DPOOL_MANAGED,
+    D3DPRESENT_PARAMETERS8, D3DPT_TRIANGLELIST, D3DPT_TRIANGLESTRIP, D3DRS_ALPHABLENDENABLE,
+    D3DRS_BLENDOP, D3DRS_CULLMODE, D3DRS_DESTBLEND, D3DRS_SRCBLEND, D3DRS8_ZBIAS, D3DSBT_ALL,
+    D3DSURFACE_DESC8, D3DSWAPEFFECT_DISCARD, D3DUSAGE_WRITEONLY, Guid, IDirect3D8Vtbl,
+    IDirect3DBuffer8Vtbl, IDirect3DDevice8Vtbl, IDirect3DSurface8Vtbl, IDirect3DTexture8Vtbl,
+    IID_IDIRECT3DTEXTURE8,
 };
 
 #[link(name = "kernel32")]
@@ -34,14 +37,16 @@ const SIZE: u32 = 64;
 const D3D_SDK_VERSION8: u32 = 220;
 
 /// Call method `$method` of interface `$vtbl` on the live object `$obj`.
+///
+/// A method in a block of shared slots is named by its path (`resource.get_device`).
 macro_rules! call {
-    ($vtbl:ty, $obj:expr, $method:ident $(, $arg:expr)* $(,)?) => {{
+    ($vtbl:ty, $obj:expr, $($method:ident).+ $(, $arg:expr)* $(,)?) => {{
         let obj: *mut c_void = $obj;
         // SAFETY: `obj` is a live object of interface `$vtbl`, handed out by
         // `d3d8.dll` in this test, and the arguments are the method's.
         let vtbl = unsafe { deref_vtbl::<$vtbl>(obj) };
         // SAFETY: as above.
-        unsafe { (vtbl.$method)(obj $(, $arg)*) }
+        unsafe { (vtbl.$($method).+)(obj $(, $arg)*) }
     }};
 }
 
@@ -61,6 +66,11 @@ struct Device8 {
 
 impl Device8 {
     fn new() -> Self {
+        Self::with_flags(D3DCREATE_HARDWARE_VERTEXPROCESSING)
+    }
+
+    /// A device made with the `D3DCREATE_*` flags `behavior_flags`.
+    fn with_flags(behavior_flags: u32) -> Self {
         let d3d = direct3d_create8();
         let window = create_window(SIZE, SIZE, false, &WindowStyle::Borderless);
         let mut params = windowed_params(window);
@@ -72,7 +82,7 @@ impl Device8 {
             0,
             D3DDEVTYPE_HAL,
             window as *mut c_void,
-            D3DCREATE_HARDWARE_VERTEXPROCESSING,
+            behavior_flags,
             &raw mut params,
             &raw mut device
         );
@@ -956,4 +966,432 @@ fn d3d8_reset_refused_for_a_held_resource_is_device_lost() {
     let hr = call!(IDirect3DDevice8Vtbl, d.device, test_cooperative_level);
     assert_eq!(hr, D3D_OK);
     d.finish();
+}
+
+/// `1.0` as the bits of a declaration constant.
+const ONE: u32 = 0x3F80_0000;
+
+/// `D3DVSD_STREAM(0)`, `D3DVSD_REG(0, FLOAT4)`, `D3DVSD_REG(5, D3DCOLOR)`, then
+/// `D3DVSD_CONST(0, 2)` with `c0` and `c1`, `D3DVSD_END`.
+const fn constant_declaration(c0: [u32; 4], c1: [u32; 4]) -> [u32; 13] {
+    [
+        0x2000_0000,
+        0x4003_0000,
+        0x4004_0005,
+        0x8400_0000,
+        c0[0],
+        c0[1],
+        c0[2],
+        c0[3],
+        c1[0],
+        c1[1],
+        c1[2],
+        c1[3],
+        0xFFFF_FFFF,
+    ]
+}
+
+/// vs.1.1: `mov oPos, v0` and `add oD0, v5, c<constant>`.
+const fn add_constant_program(constant: u32) -> [u32; 8] {
+    [
+        0xFFFE_0101,
+        0x0000_0001,
+        0xC00F_0000,
+        0x90E4_0000,
+        0x0000_0002,
+        0xD00F_0000,
+        0x90E4_0005,
+        0xA0E4_0000 | constant,
+    ]
+}
+
+/// A vertex shader handle made on `device` from `declaration` and `program` plus its end token.
+fn vertex_shader(device: *mut c_void, declaration: &[u32], program: &[u32]) -> u32 {
+    let mut function = program.to_vec();
+    function.push(0x0000_FFFF);
+    let mut handle = 0;
+    let hr = call!(
+        IDirect3DDevice8Vtbl,
+        device,
+        create_vertex_shader,
+        declaration.as_ptr(),
+        function.as_ptr(),
+        &raw mut handle,
+        0
+    );
+    assert_eq!(hr, D3D_OK, "CreateVertexShader");
+    handle
+}
+
+/// A managed buffer holding `bytes`: a vertex buffer, or a 16-bit index buffer if `index`.
+fn filled_buffer(device: *mut c_void, bytes: &[u8], index: bool) -> *mut c_void {
+    let length = u32::try_from(bytes.len()).expect("small");
+    let mut buffer: *mut c_void = core::ptr::null_mut();
+    let hr = if index {
+        call!(
+            IDirect3DDevice8Vtbl,
+            device,
+            create_index_buffer,
+            length,
+            D3DUSAGE_WRITEONLY,
+            D3DFMT_INDEX16,
+            D3DPOOL_MANAGED,
+            &raw mut buffer
+        )
+    } else {
+        call!(
+            IDirect3DDevice8Vtbl,
+            device,
+            create_vertex_buffer,
+            length,
+            D3DUSAGE_WRITEONLY,
+            0,
+            D3DPOOL_MANAGED,
+            &raw mut buffer
+        )
+    };
+    assert_eq!(hr, D3D_OK, "Create*Buffer");
+    let mut data: *mut u8 = core::ptr::null_mut();
+    assert_eq!(
+        call!(IDirect3DBuffer8Vtbl, buffer, lock, 0, 0, &raw mut data, 0),
+        D3D_OK
+    );
+    // SAFETY: the lock maps the whole buffer, `length` bytes.
+    unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), data, bytes.len()) };
+    assert_eq!(call!(IDirect3DBuffer8Vtbl, buffer, unlock), D3D_OK);
+    buffer
+}
+
+/// A full-target quad in clip space, each vertex a `FLOAT4` position and a `D3DCOLOR`.
+fn clip_quad(out: &mut Vec<u8>, color: u32) {
+    for (x, y) in [(-1.0_f32, 1.0_f32), (1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)] {
+        for f in [x, y, 0.5, 1.0] {
+            out.extend_from_slice(&f.to_le_bytes());
+        }
+        out.extend_from_slice(&color.to_le_bytes());
+    }
+}
+
+/// Two threads on one multithreaded device: one draws, one switches what it draws with.
+///
+/// The drawer's `DrawIndexedPrimitive` adds the base vertex `SetIndices` gave
+/// to a D3D9 indexed draw, and the switcher's `SetIndices` sets the D3D9
+/// index buffer and that base, and its `SetVertexShader` sets a declaration,
+/// a program and the declaration's constants: compound D3D8 calls, each
+/// several steps over D3D9. Either index buffer with its own base, and either
+/// shader with its own constants, draws green. A draw that lands inside a
+/// switch takes one index buffer with the other's base, which reaches red
+/// vertices, or a program with the other shader's constants, which adds red.
+/// Every draw blends with `MAX` over a black clear, so a single torn one
+/// leaves red in the pixel.
+#[test]
+fn d3d8_multithreaded_device_keeps_compound_calls_whole() {
+    const GREEN: u32 = 0xFF00_FF00;
+    const RED: u32 = 0xFFFF_0000;
+    let d = Device8::with_flags(D3DCREATE_HARDWARE_VERTEXPROCESSING | D3DCREATE_MULTITHREADED);
+    let device = d.device;
+    for (state, value) in [
+        (D3DRS_ALPHABLENDENABLE, 1),
+        (D3DRS_SRCBLEND, D3DBLEND_ONE),
+        (D3DRS_DESTBLEND, D3DBLEND_ONE),
+        (D3DRS_BLENDOP, D3DBLENDOP_MAX),
+    ] {
+        assert_eq!(
+            call!(IDirect3DDevice8Vtbl, device, set_render_state, state, value),
+            D3D_OK
+        );
+    }
+
+    // Vertices 0 to 3 and 8 to 11 are red, 4 to 7 green. `ib_a` at base 4
+    // and `ib_b` at base 0 both reach the green ones.
+    let mut vertices = Vec::new();
+    for color in [RED, GREEN, RED] {
+        clip_quad(&mut vertices, color);
+    }
+    let vb = filled_buffer(device, &vertices, false);
+    let index_bytes = |first: u16| -> Vec<u8> {
+        [0, 1, 2, 2, 1, 3]
+            .iter()
+            .flat_map(|i: &u16| (first + i).to_le_bytes())
+            .collect()
+    };
+    let ib_a = filled_buffer(device, &index_bytes(0), true);
+    let ib_b = filled_buffer(device, &index_bytes(4), true);
+
+    // Shader A adds `c0` and shader B `c1`; each declaration makes its own
+    // shader's constant zero and the other one red.
+    let zero = [0, 0, 0, 0];
+    let red = [ONE, 0, 0, 0];
+    let shader_a = vertex_shader(
+        device,
+        &constant_declaration(zero, red),
+        &add_constant_program(0),
+    );
+    let shader_b = vertex_shader(
+        device,
+        &constant_declaration(red, zero),
+        &add_constant_program(1),
+    );
+
+    assert_eq!(
+        call!(IDirect3DDevice8Vtbl, device, set_stream_source, 0, vb, 20),
+        D3D_OK
+    );
+    assert_eq!(
+        call!(IDirect3DDevice8Vtbl, device, set_indices, ib_a, 4),
+        D3D_OK
+    );
+    assert_eq!(
+        call!(IDirect3DDevice8Vtbl, device, set_vertex_shader, shader_a),
+        D3D_OK
+    );
+
+    let stop = AtomicBool::new(false);
+    // Raw pointers are not `Send`; the switching thread takes the addresses.
+    let device_at = device.expose_provenance();
+    let pairs = [(ib_b, 0, shader_b), (ib_a, 4, shader_a)]
+        .map(|(ib, base, shader)| (ib.expose_provenance(), base, shader));
+    std::thread::scope(|scope| {
+        let switcher = spawn_scoped(scope, || {
+            let device = core::ptr::with_exposed_provenance_mut::<c_void>(device_at);
+            let mut calls = 0_u32;
+            while !stop.load(Ordering::Acquire) {
+                for (ib_at, base, shader) in pairs {
+                    let ib = core::ptr::with_exposed_provenance_mut::<c_void>(ib_at);
+                    let hr = call!(IDirect3DDevice8Vtbl, device, set_indices, ib, base);
+                    assert_eq!(hr, D3D_OK, "SetIndices on the switching thread");
+                    let hr = call!(IDirect3DDevice8Vtbl, device, set_vertex_shader, shader);
+                    assert_eq!(hr, D3D_OK, "SetVertexShader on the switching thread");
+                    calls += 2;
+                }
+            }
+            calls
+        });
+
+        for frame in 0..100 {
+            d.clear(0);
+            assert_eq!(call!(IDirect3DDevice8Vtbl, device, begin_scene), D3D_OK);
+            for draw in 0..50 {
+                let hr = call!(
+                    IDirect3DDevice8Vtbl,
+                    device,
+                    draw_indexed_primitive,
+                    D3DPT_TRIANGLELIST,
+                    0,
+                    8,
+                    0,
+                    2
+                );
+                assert_eq!(hr, D3D_OK, "DrawIndexedPrimitive {draw}, frame {frame}");
+            }
+            assert_eq!(call!(IDirect3DDevice8Vtbl, device, end_scene), D3D_OK);
+            assert_eq!(
+                d.pixel(32, 32),
+                0x0000_FF00,
+                "frame {frame}: a draw saw a switch half done"
+            );
+        }
+        stop.store(true, Ordering::Release);
+        let calls = switcher.join().expect("the switching thread panicked");
+        assert!(calls > 0, "the switching thread made no calls");
+    });
+
+    assert_eq!(
+        call!(
+            IDirect3DDevice8Vtbl,
+            device,
+            set_vertex_shader,
+            D3DFVF_XYZRHW | D3DFVF_DIFFUSE
+        ),
+        D3D_OK
+    );
+    for handle in [shader_a, shader_b] {
+        assert_eq!(
+            call!(IDirect3DDevice8Vtbl, device, delete_vertex_shader, handle),
+            D3D_OK
+        );
+    }
+    assert_eq!(
+        call!(
+            IDirect3DDevice8Vtbl,
+            device,
+            set_indices,
+            core::ptr::null_mut(),
+            0
+        ),
+        D3D_OK
+    );
+    assert_eq!(
+        call!(
+            IDirect3DDevice8Vtbl,
+            device,
+            set_stream_source,
+            0,
+            core::ptr::null_mut(),
+            0
+        ),
+        D3D_OK
+    );
+    assert_eq!(release!(ib_a), 0);
+    assert_eq!(release!(ib_b), 0);
+    assert_eq!(release!(vb), 0);
+    d.finish();
+}
+
+/// The paths that re-enter the lock from inside a D3D8 entry point do not deadlock.
+///
+/// `SetTexture` takes the D3D9 texture's `AddRef` from inside the device's
+/// entry point, a state block's `Apply` goes through the setters, `Reset`
+/// reapplies D3D8's defaults and asks the D3D9 device why a refusal came,
+/// `DeleteVertexShader` of the shader set runs `SetVertexShader`, and
+/// `GetDevice` on a child hands back a reference whose release re-enters the
+/// device. Each holds the lock twice on one thread; a lock that is not
+/// reentrant wedges here and the runner's timeout fails the test. A managed
+/// texture, which holds no device, is then called after its device's last
+/// release, through the lock its own D3D9 object carries.
+#[test]
+fn d3d8_multithreaded_device_reenters_its_lock_on_one_thread() {
+    let d = Device8::with_flags(D3DCREATE_HARDWARE_VERTEXPROCESSING | D3DCREATE_MULTITHREADED);
+    let device = d.device;
+    let mut texture: *mut c_void = core::ptr::null_mut();
+    let hr = call!(
+        IDirect3DDevice8Vtbl,
+        device,
+        create_texture,
+        8,
+        8,
+        1,
+        0,
+        D3DFMT_X8R8G8B8,
+        D3DPOOL_MANAGED,
+        &raw mut texture
+    );
+    assert_eq!(hr, D3D_OK, "CreateTexture");
+    assert_eq!(
+        call!(IDirect3DDevice8Vtbl, device, set_texture, 0, texture),
+        D3D_OK,
+        "SetTexture"
+    );
+
+    let mut block = 0;
+    assert_eq!(
+        call!(
+            IDirect3DDevice8Vtbl,
+            device,
+            create_state_block,
+            D3DSBT_ALL,
+            &raw mut block
+        ),
+        D3D_OK
+    );
+    assert_eq!(
+        call!(IDirect3DDevice8Vtbl, device, capture_state_block, block),
+        D3D_OK
+    );
+    assert_eq!(
+        call!(IDirect3DDevice8Vtbl, device, apply_state_block, block),
+        D3D_OK
+    );
+    assert_eq!(
+        call!(IDirect3DDevice8Vtbl, device, delete_state_block, block),
+        D3D_OK
+    );
+    assert_eq!(
+        call!(
+            IDirect3DDevice8Vtbl,
+            device,
+            set_texture,
+            0,
+            core::ptr::null_mut()
+        ),
+        D3D_OK
+    );
+
+    let handle = vertex_shader(device, &DECLARATION, &VS_PASS[..VS_PASS.len() - 1]);
+    assert_eq!(
+        call!(IDirect3DDevice8Vtbl, device, set_vertex_shader, handle),
+        D3D_OK
+    );
+    assert_eq!(
+        call!(IDirect3DDevice8Vtbl, device, delete_vertex_shader, handle),
+        D3D_OK,
+        "DeleteVertexShader of the shader set"
+    );
+
+    // A held default-pool buffer refuses the Reset; the device's private
+    // interface says why from inside the D3D8 call.
+    let vb = {
+        let mut vb: *mut c_void = core::ptr::null_mut();
+        let hr = call!(
+            IDirect3DDevice8Vtbl,
+            device,
+            create_vertex_buffer,
+            64,
+            D3DUSAGE_WRITEONLY,
+            0,
+            D3DPOOL_DEFAULT,
+            &raw mut vb
+        );
+        assert_eq!(hr, D3D_OK, "CreateVertexBuffer");
+        vb
+    };
+    let mut held = core::ptr::null_mut();
+    assert_eq!(
+        call!(IDirect3DBuffer8Vtbl, vb, resource.get_device, &raw mut held),
+        D3D_OK,
+        "GetDevice"
+    );
+    assert_eq!(held, device, "GetDevice hands back the device");
+    release!(held);
+    let mut params = windowed_params(d.window);
+    let hr = call!(IDirect3DDevice8Vtbl, device, reset, &raw mut params);
+    assert_eq!(
+        hr, D3DERR_DEVICELOST,
+        "Reset with a default-pool buffer held"
+    );
+    assert_eq!(release!(vb), 0);
+    let mut params = windowed_params(d.window);
+    let hr = call!(IDirect3DDevice8Vtbl, device, reset, &raw mut params);
+    assert_eq!(hr, D3D_OK, "same-size Reset");
+
+    assert_eq!(
+        call!(
+            IDirect3DDevice8Vtbl,
+            device,
+            set_vertex_shader,
+            D3DFVF_XYZRHW | D3DFVF_DIFFUSE
+        ),
+        D3D_OK
+    );
+    assert_eq!(
+        call!(
+            IDirect3DDevice8Vtbl,
+            device,
+            set_render_state,
+            D3DRS_CULLMODE,
+            D3DCULL_NONE
+        ),
+        D3D_OK
+    );
+    d.clear(0);
+    d.draw_up(D3DPT_TRIANGLESTRIP, 2, &full_quad(0x0000_FF00), 20);
+    assert_eq!(
+        d.pixel(32, 32),
+        0x0000_FF00,
+        "the device renders after every re-entrant path"
+    );
+
+    assert_eq!(
+        release!(d.device),
+        0,
+        "a managed texture does not hold the device"
+    );
+    assert_eq!(
+        call!(IDirect3DTexture8Vtbl, texture, base.get_level_count),
+        1,
+        "the texture answers after its device is gone"
+    );
+    assert_eq!(release!(texture), 0);
+    assert_eq!(release!(d.d3d), 0);
+    destroy_window(d.window);
 }

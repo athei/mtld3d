@@ -1,0 +1,169 @@
+//! `IMtld3dPrivate`: what `d3d8.dll` asks of the D3D9 objects it stands for.
+//!
+//! The device and every child object answer `QueryInterface` for
+//! [`IID_IMTLD3DPRIVATE`] with a small object of its own, made for the query
+//! (a tear-off). Through it `d3d8.dll` reads whether the device's last
+//! `Reset` was refused for the resources still held, which D3D8 answers
+//! with `D3DERR_DEVICELOST`, and enters and leaves the reentrant API lock
+//! that covers the object, so a D3D8 call that makes several D3D9 calls is
+//! atomic on a `D3DCREATE_MULTITHREADED` device. The lock is entered here,
+//! in `d3d9.dll`, and handed across as an opaque token, so its layout never
+//! leaves this image. On a device without the flag the lock calls do
+//! nothing, as [`crate::device::device_api_lock`] does.
+//!
+//! The tear-off holds no reference on its object: `d3d8.dll` keeps one per
+//! object it wraps for as long as the object lives, and a reference would
+//! keep the object alive forever. It is valid while its object lives.
+
+use core::{
+    ffi::c_void,
+    sync::atomic::{AtomicU32, Ordering},
+};
+
+use mtld3d_core::api_lock::ApiGuard;
+use mtld3d_shared::{ValueIn, VtableThis};
+use mtld3d_types::{
+    D3D_OK, E_NOINTERFACE, Guid, IID_IMTLD3DPRIVATE, IID_IUNKNOWN, IMtld3dPrivateVtbl,
+    IUnknownVtbl8,
+};
+
+/// What an object's tear-off does, in the object's own terms.
+pub struct PrivateOps {
+    /// Enter the API lock that covers the object, the way its own entry points do.
+    pub enter: fn(*mut c_void) -> ApiGuard,
+    /// Whether the object is a device whose last `Reset` was refused for the resources held.
+    pub reset_was_blocked: fn(*mut c_void) -> bool,
+}
+
+impl PrivateOps {
+    /// The operations of a child object: its lock, and never a refused `Reset`.
+    pub const fn child(enter: fn(*mut c_void) -> ApiGuard) -> Self {
+        Self {
+            enter,
+            reset_was_blocked: never_blocked,
+        }
+    }
+}
+
+/// `QueryInterface` for an object that answers for `accepted` and for `IMtld3dPrivate`.
+///
+/// [`crate::com_ref::com_query_interface`] for every other interface.
+///
+/// # Safety
+/// As [`crate::com_ref::com_query_interface`]'s; `ops` operate on `this`.
+pub unsafe fn query_interface(
+    this: *mut c_void,
+    riid: *const Guid,
+    ppv: *mut *mut c_void,
+    accepted: &[Guid],
+    add_ref: extern "system" fn(*mut c_void) -> u32,
+    name: &'static str,
+    ops: PrivateOps,
+) -> i32 {
+    // SAFETY: `riid` is the caller's read-only GUID pointer or null, per the
+    // contract; no alignment is assumed.
+    let asks_private =
+        unsafe { ValueIn::<Guid>::read_opt(riid.cast()) } == Some(IID_IMTLD3DPRIVATE);
+    if asks_private && !ppv.is_null() {
+        let tear_off = Box::new(TearOff {
+            vtbl: &raw const VTBL,
+            refs: AtomicU32::new(1),
+            object: this,
+            ops,
+        });
+        crate::write_out(ppv, Box::into_raw(tear_off).cast::<c_void>());
+        return D3D_OK;
+    }
+    // SAFETY: the caller's contract is `com_query_interface`'s.
+    unsafe { crate::com_ref::com_query_interface(this, riid, ppv, accepted, add_ref, name) }
+}
+
+/// An `IMtld3dPrivate` over `object`, freed at its last `Release`.
+#[repr(C)]
+struct TearOff {
+    vtbl: *const IMtld3dPrivateVtbl,
+    refs: AtomicU32,
+    object: *mut c_void,
+    ops: PrivateOps,
+}
+
+static VTBL: IMtld3dPrivateVtbl = IMtld3dPrivateVtbl {
+    unknown: IUnknownVtbl8 {
+        query_interface: tear_off_query_interface,
+        add_ref: tear_off_add_ref,
+        release: tear_off_release,
+    },
+    reset_was_blocked: tear_off_reset_was_blocked,
+    enter_api_lock: tear_off_enter_api_lock,
+    leave_api_lock: tear_off_leave_api_lock,
+};
+
+const fn never_blocked(_object: *mut c_void) -> bool {
+    false
+}
+
+/// The tear-off `this` names.
+const fn tear_off<'a>(this: *mut c_void) -> VtableThis<'a, TearOff> {
+    // SAFETY: vtable thunk; `this` is a live `TearOff`, the only object with this vtable.
+    unsafe { VtableThis::<TearOff>::new(this) }
+}
+
+/// `QueryInterface` on the tear-off: itself for `IMtld3dPrivate`, nothing else.
+///
+/// The tear-off holds no reference on its object, so it cannot hand the
+/// object's `IUnknown` out; `d3d8.dll` never asks.
+extern "system" fn tear_off_query_interface(
+    this: *mut c_void,
+    riid: *const Guid,
+    ppv: *mut *mut c_void,
+) -> i32 {
+    // SAFETY: `riid` is null or the caller's readable GUID per the COM ABI; no
+    // alignment is assumed.
+    let iid = unsafe { ValueIn::<Guid>::read_opt(riid.cast()) };
+    if iid == Some(IID_IMTLD3DPRIVATE) && !ppv.is_null() {
+        tear_off_add_ref(this);
+        crate::write_out(ppv, this);
+        return D3D_OK;
+    }
+    if iid == Some(IID_IUNKNOWN) {
+        mtld3d_shared::log_once_warn!(
+            target: crate::LOG_TARGET,
+            "IMtld3dPrivate::QueryInterface(IUnknown): the tear-off holds no reference on its object → E_NOINTERFACE"
+        );
+    }
+    crate::null_out(ppv);
+    E_NOINTERFACE
+}
+
+extern "system" fn tear_off_add_ref(this: *mut c_void) -> u32 {
+    tear_off(this).refs.fetch_add(1, Ordering::AcqRel) + 1
+}
+
+extern "system" fn tear_off_release(this: *mut c_void) -> u32 {
+    let left = tear_off(this).refs.fetch_sub(1, Ordering::AcqRel) - 1;
+    if left == 0 {
+        // SAFETY: the last reference is gone, so nothing reaches the tear-off
+        // again; `query_interface` made it with `Box::into_raw`.
+        drop(unsafe { Box::from_raw(this.cast::<TearOff>()) });
+    }
+    left
+}
+
+extern "system" fn tear_off_reset_was_blocked(this: *mut c_void) -> i32 {
+    let tear_off = tear_off(this);
+    i32::from((tear_off.ops.reset_was_blocked)(tear_off.object))
+}
+
+extern "system" fn tear_off_enter_api_lock(this: *mut c_void) -> *mut c_void {
+    let tear_off = tear_off(this);
+    (tear_off.ops.enter)(tear_off.object)
+        .into_raw()
+        .cast_mut()
+        .cast::<c_void>()
+}
+
+extern "system" fn tear_off_leave_api_lock(_this: *mut c_void, token: *mut c_void) {
+    // SAFETY: per the interface's contract `token` is what `enter_api_lock`
+    // returned on this thread, handed back once.
+    drop(unsafe { ApiGuard::from_raw(token.cast_const().cast()) });
+}

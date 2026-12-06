@@ -14,6 +14,7 @@ use mtld3d_types::{
 };
 
 use crate::{
+    api_lock::{ApiGuard, PrivateInterface},
     com::{add_ref9, query_interface, release9},
     device::Device8,
     resource::{Kind, wrap},
@@ -25,6 +26,8 @@ pub struct SwapChain8 {
     vtbl: *const IDirect3DSwapChain8Vtbl,
     inner: *mut c_void,
     device: *mut Device8,
+    /// The private interface of `inner`, through which its entry points take the API lock.
+    private: PrivateInterface,
 }
 
 impl SwapChain8 {
@@ -35,8 +38,17 @@ impl SwapChain8 {
             vtbl: &raw const VTBL,
             inner,
             device,
+            private: Device8::child_private(device, inner),
         }))
     }
+}
+
+/// Hold the API lock that covers the D3D9 swap chain behind `this` for an entry point.
+fn swapchain_api_lock(this: *mut c_void) -> ApiGuard {
+    // SAFETY: vtable thunk; `this` is a live `SwapChain8`.
+    unsafe { VtableThis::<SwapChain8>::new(this) }
+        .private
+        .enter()
 }
 
 static VTBL: IDirect3DSwapChain8Vtbl = IDirect3DSwapChain8Vtbl {
@@ -61,6 +73,7 @@ extern "system" fn swapchain_query_interface(
     riid: *const Guid,
     out: *mut *mut c_void,
 ) -> i32 {
+    let _api = swapchain_api_lock(this);
     query_interface(
         this,
         riid,
@@ -71,10 +84,12 @@ extern "system" fn swapchain_query_interface(
 }
 
 extern "system" fn swapchain_add_ref(this: *mut c_void) -> u32 {
+    let _api = swapchain_api_lock(this);
     add_ref9(parts(this).0)
 }
 
 extern "system" fn swapchain_release(this: *mut c_void) -> u32 {
+    let _api = swapchain_api_lock(this);
     let (inner, device) = parts(this);
     let left = release9(inner);
     if left == 0 {
@@ -94,6 +109,7 @@ extern "system" fn swapchain_present(
     window: *mut c_void,
     dirty: *const c_void,
 ) -> i32 {
+    let _api = swapchain_api_lock(this);
     d9!(
         IDirect3DSwapChain9Vtbl,
         parts(this).0,
@@ -112,6 +128,7 @@ extern "system" fn swapchain_get_back_buffer(
     kind: u32,
     out: *mut *mut c_void,
 ) -> i32 {
+    let _api = swapchain_api_lock(this);
     if out.is_null() {
         return D3DERR_INVALIDCALL;
     }

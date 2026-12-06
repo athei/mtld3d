@@ -1,0 +1,114 @@
+//! The D3D9 API lock, entered through the D3D9 object a D3D8 object stands for.
+//!
+//! A D3D9 device made with `D3DCREATE_MULTITHREADED` serialises its entry
+//! points and its children's on a reentrant lock. Every D3D8 entry point
+//! enters that same lock first, through the `IMtld3dPrivate` interface of
+//! its own D3D9 object, so the D3D9 calls one D3D8 call makes run as one
+//! unit for every other thread, and the state this library keeps beside the
+//! D3D9 device needs no lock of its own. A D3D8 child enters through its own
+//! D3D9 object, never through its device: a D3D9 texture can be called
+//! during or after its device's final `Release`, and carries the lock itself.
+//!
+//! The interface is asked for once, when the device is made or a child
+//! wrapped, and only on a multithreaded device: on any other one the
+//! application calls from one thread, and an entry point pays nothing.
+
+use core::ffi::c_void;
+
+use mtld3d_types::{IID_IMTLD3DPRIVATE, IMtld3dPrivateVtbl, IUnknownVtbl8};
+
+/// The `IMtld3dPrivate` interface of a D3D9 object, or none.
+///
+/// None from a `d3d9.dll` that is not mtld3d's, and for a child of a device
+/// without `D3DCREATE_MULTITHREADED`. Holds one reference on the interface,
+/// which holds none on its object: it lives as long as the D3D8 object that
+/// keeps it, which dies with the D3D9 object.
+pub struct PrivateInterface(*mut c_void);
+
+impl PrivateInterface {
+    /// No interface: the lock calls do nothing, and no `Reset` reads as refused for held resources.
+    pub const NONE: Self = Self(core::ptr::null_mut());
+
+    /// The interface of the live D3D9 object `object9`, or [`Self::NONE`] if it has none.
+    pub fn query(object9: *mut c_void) -> Self {
+        let mut private: *mut c_void = core::ptr::null_mut();
+        let hr = d9!(
+            IUnknownVtbl8,
+            object9,
+            query_interface,
+            &IID_IMTLD3DPRIVATE,
+            &raw mut private
+        );
+        if hr != mtld3d_types::D3D_OK || private.is_null() {
+            mtld3d_shared::log_once_warn!(
+                target: crate::LOG_TARGET,
+                "d3d8: the D3D9 object answers no IMtld3dPrivate ({hr:#x}) → no API lock, D3D9's Reset answers pass on"
+            );
+            return Self::NONE;
+        }
+        Self(private)
+    }
+
+    /// Whether the D3D9 object answered one.
+    pub const fn is_some(&self) -> bool {
+        !self.0.is_null()
+    }
+
+    /// Hold the API lock that covers the D3D9 object until the guard drops.
+    ///
+    /// The guard keeps the interface alive until it leaves, since a `Release`
+    /// in the call it covers may free the D3D8 object that holds this one.
+    pub fn enter(&self) -> ApiGuard {
+        if self.0.is_null() {
+            return ApiGuard::NOOP;
+        }
+        d9!(IUnknownVtbl8, self.0, add_ref);
+        let token = d9!(IMtld3dPrivateVtbl, self.0, enter_api_lock);
+        ApiGuard {
+            private: self.0,
+            token,
+        }
+    }
+
+    /// Whether the D3D9 device's last `Reset` was refused for the resources still held.
+    ///
+    /// False without the interface, so D3D9's answer passes on as it is.
+    pub fn reset_was_blocked(&self) -> bool {
+        !self.0.is_null() && d9!(IMtld3dPrivateVtbl, self.0, reset_was_blocked) != 0
+    }
+}
+
+impl Drop for PrivateInterface {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            d9!(IUnknownVtbl8, self.0, release);
+        }
+    }
+}
+
+/// One level of the D3D9 API lock, left when the guard drops.
+#[must_use = "bind to `_api`; `let _ = ...` leaves the lock at once"]
+pub struct ApiGuard {
+    /// The interface that entered, with a reference of the guard's own; null for [`Self::NOOP`].
+    private: *mut c_void,
+    /// What `enter_api_lock` handed back, given to `leave_api_lock` once.
+    token: *mut c_void,
+}
+
+impl ApiGuard {
+    /// The guard of an object without the lock: dropping it does nothing.
+    pub const NOOP: Self = Self {
+        private: core::ptr::null_mut(),
+        token: core::ptr::null_mut(),
+    };
+}
+
+impl Drop for ApiGuard {
+    fn drop(&mut self) {
+        if self.private.is_null() {
+            return;
+        }
+        d9!(IMtld3dPrivateVtbl, self.private, leave_api_lock, self.token);
+        d9!(IUnknownVtbl8, self.private, release);
+    }
+}

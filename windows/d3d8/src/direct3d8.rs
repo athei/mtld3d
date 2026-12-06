@@ -374,7 +374,7 @@ extern "system" fn d3d8_create_device(
         return hr;
     }
     let parent = this.cast::<Direct3D8>();
-    let device8 = Device8::create(device, parent);
+    let device8 = Device8::create(device, parent, behavior_flags);
     log::info!(
         target: LOG_TARGET,
         "IDirect3D8::CreateDevice: {}x{} format {} {}",

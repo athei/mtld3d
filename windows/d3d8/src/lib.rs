@@ -7,6 +7,7 @@
 
 #[macro_use]
 mod com;
+mod api_lock;
 mod device;
 mod direct3d8;
 mod platform;

@@ -16,7 +16,7 @@ use mtld3d_types::{
     D3D_OK, D3DERR_INVALIDCALL, D3DRS_DEPTHBIAS, IDirect3DDevice9Vtbl, IDirect3DStateBlock9Vtbl,
 };
 
-use super::{inner, with_state};
+use super::{device_api_lock, inner, with_state};
 use crate::com::{release9, write_u32};
 
 /// A D3D8 state block: a D3D9 one, and the D3D8-only state it holds.
@@ -26,6 +26,7 @@ pub struct StateBlock8 {
 }
 
 pub extern "system" fn set_render_state(this: *mut c_void, state: u32, value: u32) -> i32 {
+    let _api = device_api_lock(this);
     match render_state(state) {
         RenderState8::Shared => dev!(this, set_render_state, state, value),
         RenderState8::Kept => {
@@ -55,6 +56,7 @@ pub extern "system" fn set_render_state(this: *mut c_void, state: u32, value: u3
 }
 
 pub extern "system" fn get_render_state(this: *mut c_void, state: u32, out: *mut u32) -> i32 {
+    let _api = device_api_lock(this);
     if out.is_null() {
         return D3DERR_INVALIDCALL;
     }
@@ -80,6 +82,7 @@ pub extern "system" fn set_texture_stage_state(
     kind: u32,
     value: u32,
 ) -> i32 {
+    let _api = device_api_lock(this);
     sampler_state(kind).map_or_else(
         || dev!(this, set_texture_stage_state, stage, kind, value),
         |sampler| {
@@ -100,6 +103,7 @@ pub extern "system" fn get_texture_stage_state(
     kind: u32,
     out: *mut u32,
 ) -> i32 {
+    let _api = device_api_lock(this);
     sampler_state(kind).map_or_else(
         || dev!(this, get_texture_stage_state, stage, kind, out),
         |sampler| dev!(this, get_sampler_state, stage, sampler, out),
@@ -120,6 +124,7 @@ pub extern "system" fn create_state_block(
     block_type: u32,
     out: *mut u32,
 ) -> i32 {
+    let _api = device_api_lock(this);
     if out.is_null() {
         return D3DERR_INVALIDCALL;
     }
@@ -133,6 +138,7 @@ pub extern "system" fn create_state_block(
 }
 
 pub extern "system" fn begin_state_block(this: *mut c_void) -> i32 {
+    let _api = device_api_lock(this);
     let hr = dev!(this, begin_state_block);
     if hr == D3D_OK {
         with_state(this, |s| s.recording = Some(ShadowBlock::recording()));
@@ -141,6 +147,7 @@ pub extern "system" fn begin_state_block(this: *mut c_void) -> i32 {
 }
 
 pub extern "system" fn end_state_block(this: *mut c_void, out: *mut u32) -> i32 {
+    let _api = device_api_lock(this);
     if out.is_null() {
         return D3DERR_INVALIDCALL;
     }
@@ -160,6 +167,7 @@ pub extern "system" fn end_state_block(this: *mut c_void, out: *mut u32) -> i32 
 
 /// `ApplyStateBlock`: handle 0, which names no block, applies nothing and succeeds, as in D3D8.
 pub extern "system" fn apply_state_block(this: *mut c_void, handle: u32) -> i32 {
+    let _api = device_api_lock(this);
     if handle == 0 {
         return D3D_OK;
     }
@@ -176,6 +184,7 @@ pub extern "system" fn apply_state_block(this: *mut c_void, handle: u32) -> i32 
 }
 
 pub extern "system" fn capture_state_block(this: *mut c_void, handle: u32) -> i32 {
+    let _api = device_api_lock(this);
     with_state(this, |s| {
         let Some(block) = s.blocks.get_mut(handle) else {
             return D3DERR_INVALIDCALL;
@@ -189,6 +198,7 @@ pub extern "system" fn capture_state_block(this: *mut c_void, handle: u32) -> i3
 }
 
 pub extern "system" fn delete_state_block(this: *mut c_void, handle: u32) -> i32 {
+    let _api = device_api_lock(this);
     let Some(block) = with_state(this, |s| s.blocks.remove(handle)) else {
         return D3DERR_INVALIDCALL;
     };

@@ -16,7 +16,7 @@ use mtld3d_core::d3d8::{
 use mtld3d_shared::ValueIn;
 use mtld3d_types::{D3D_OK, D3DERR_INVALIDCALL, IDirect3DDevice9Vtbl};
 
-use super::{inner, with_state};
+use super::{device_api_lock, inner, with_state};
 use crate::{
     LOG_TARGET, PS_VERSION_BASE, VS_VERSION_BASE,
     com::{release9, write_u32},
@@ -86,6 +86,7 @@ pub extern "system" fn create_vertex_shader(
     out: *mut u32,
     _usage: u32,
 ) -> i32 {
+    let _api = device_api_lock(this);
     if out.is_null() {
         return D3DERR_INVALIDCALL;
     }
@@ -95,12 +96,12 @@ pub extern "system" fn create_vertex_shader(
     let translated = match declaration9(&declaration) {
         Ok(translated) => translated,
         Err(err) => {
-            log::warn!(target: LOG_TARGET, "CreateVertexShader: declaration not taken ({err:?}) → INVALIDCALL");
+            mtld3d_shared::log_once_warn!(target: LOG_TARGET, "CreateVertexShader: declaration not taken ({err:?}) → INVALIDCALL");
             return D3DERR_INVALIDCALL;
         }
     };
     if function.is_null() && !translated.fixed_function_draws() {
-        log::warn!(target: LOG_TARGET, "CreateVertexShader: the fixed-function pipeline takes only a three-float normal → INVALIDCALL");
+        mtld3d_shared::log_once_warn!(target: LOG_TARGET, "CreateVertexShader: the fixed-function pipeline takes only a three-float normal → INVALIDCALL");
         return D3DERR_INVALIDCALL;
     }
     let function = if function.is_null() {
@@ -154,6 +155,7 @@ pub extern "system" fn create_vertex_shader(
 ///
 /// A shader handle sets its declaration, program and constants.
 pub extern "system" fn set_vertex_shader(this: *mut c_void, handle: u32) -> i32 {
+    let _api = device_api_lock(this);
     if !is_vertex_shader_handle(handle) {
         let hr = dev!(this, set_vertex_shader, core::ptr::null_mut());
         if hr != D3D_OK {
@@ -193,6 +195,7 @@ pub extern "system" fn set_vertex_shader(this: *mut c_void, handle: u32) -> i32 
 }
 
 pub extern "system" fn get_vertex_shader(this: *mut c_void, out: *mut u32) -> i32 {
+    let _api = device_api_lock(this);
     if out.is_null() {
         return D3DERR_INVALIDCALL;
     }
@@ -205,6 +208,7 @@ pub extern "system" fn get_vertex_shader(this: *mut c_void, out: *mut u32) -> i3
 
 /// `DeleteVertexShader`: a shader still set is unset first, leaving FVF 0, as D3D8 does.
 pub extern "system" fn delete_vertex_shader(this: *mut c_void, handle: u32) -> i32 {
+    let _api = device_api_lock(this);
     if !is_vertex_shader_handle(handle) {
         return D3DERR_INVALIDCALL;
     }
@@ -229,6 +233,7 @@ pub extern "system" fn set_vertex_shader_constant(
     data: *const c_void,
     count: u32,
 ) -> i32 {
+    let _api = device_api_lock(this);
     dev!(
         this,
         set_vertex_shader_constant_f,
@@ -244,6 +249,7 @@ pub extern "system" fn get_vertex_shader_constant(
     data: *mut c_void,
     count: u32,
 ) -> i32 {
+    let _api = device_api_lock(this);
     dev!(
         this,
         get_vertex_shader_constant_f,
@@ -259,6 +265,7 @@ pub extern "system" fn get_vertex_shader_declaration(
     data: *mut c_void,
     size: *mut u32,
 ) -> i32 {
+    let _api = device_api_lock(this);
     with_state(this, |s| {
         s.vertex_shaders
             .get(handle)
@@ -274,6 +281,7 @@ pub extern "system" fn get_vertex_shader_function(
     data: *mut c_void,
     size: *mut u32,
 ) -> i32 {
+    let _api = device_api_lock(this);
     with_state(this, |s| {
         s.vertex_shaders
             .get(handle)
@@ -288,6 +296,7 @@ pub extern "system" fn create_pixel_shader(
     function: *const u32,
     out: *mut u32,
 ) -> i32 {
+    let _api = device_api_lock(this);
     if out.is_null() {
         return D3DERR_INVALIDCALL;
     }
@@ -315,6 +324,7 @@ pub extern "system" fn create_pixel_shader(
 
 /// `SetPixelShader`: handle 0 is the fixed-function pipeline.
 pub extern "system" fn set_pixel_shader(this: *mut c_void, handle: u32) -> i32 {
+    let _api = device_api_lock(this);
     with_state(this, |s| {
         let shader9 = if handle == 0 {
             core::ptr::null_mut()
@@ -333,6 +343,7 @@ pub extern "system" fn set_pixel_shader(this: *mut c_void, handle: u32) -> i32 {
 }
 
 pub extern "system" fn get_pixel_shader(this: *mut c_void, out: *mut u32) -> i32 {
+    let _api = device_api_lock(this);
     if out.is_null() {
         return D3DERR_INVALIDCALL;
     }
@@ -345,6 +356,7 @@ pub extern "system" fn get_pixel_shader(this: *mut c_void, out: *mut u32) -> i32
 
 /// `DeletePixelShader`: a shader still set is unset first, as D3D8 does.
 pub extern "system" fn delete_pixel_shader(this: *mut c_void, handle: u32) -> i32 {
+    let _api = device_api_lock(this);
     if handle != 0 && with_state(this, |s| s.shadow.get(&ShadowSlot::PixelShader)) == handle {
         set_pixel_shader(this, 0);
     }
@@ -362,6 +374,7 @@ pub extern "system" fn set_pixel_shader_constant(
     data: *const c_void,
     count: u32,
 ) -> i32 {
+    let _api = device_api_lock(this);
     dev!(
         this,
         set_pixel_shader_constant_f,
@@ -377,6 +390,7 @@ pub extern "system" fn get_pixel_shader_constant(
     data: *mut c_void,
     count: u32,
 ) -> i32 {
+    let _api = device_api_lock(this);
     dev!(
         this,
         get_pixel_shader_constant_f,
@@ -392,6 +406,7 @@ pub extern "system" fn get_pixel_shader_function(
     data: *mut c_void,
     size: *mut u32,
 ) -> i32 {
+    let _api = device_api_lock(this);
     with_state(this, |s| {
         s.pixel_shaders
             .get(handle)

@@ -11,6 +11,7 @@ use core::{
 };
 
 use mtld3d_core::page_box::PageSource;
+use mtld3d_hookable::hookable_export;
 use mtld3d_shared::identity;
 
 use self::crash::{
@@ -18,10 +19,6 @@ use self::crash::{
 };
 // The modules below name these crate-root items through `super::`.
 use crate::{D3D_OK, E_NOINTERFACE, LOG_TARGET, create9, create9_ex, null_out, unix_call};
-
-#[macro_use]
-#[path = "win32/hookable.rs"]
-mod hookable;
 
 #[path = "win32/adapter.rs"]
 mod adapter;
@@ -244,7 +241,7 @@ pub extern "system" fn dll_main(instance: *mut c_void, reason: u32, _reserved: *
 }
 
 // The exports of the d3d9 API. Each is an entry with a fixed prologue that hook
-// engines relocate (`platform/win32/hookable.rs`), and jumps to the function after `=`.
+// engines relocate (`mtld3d-hookable`), and jumps to the function after `=`.
 
 hookable_export! {
     /// `Direct3DCreate9`: an `IDirect3D9`.

@@ -720,6 +720,35 @@ pub const D3DSHADER_PARAM_BIT: u32 = 0x8000_0000;
 /// A destination parameter naming an input register (`D3DSPR_INPUT`) with every component.
 pub const D3DSHADER_INPUT_DEST_ALL: u32 = 0x900F_0000;
 
+/// `IID_IMtld3dPrivate`: `{6D3D9F01-5A7C-4E21-8B3F-1D62C4907E15}`, mtld3d's own.
+///
+/// Not a Windows interface: what `d3d8.dll` asks of the D3D9 objects of
+/// mtld3d's `d3d9.dll` it stands for. Any other `d3d9.dll` answers
+/// `E_NOINTERFACE`.
+pub const IID_IMTLD3DPRIVATE: Guid = Guid {
+    data1: 0x6D3D_9F01,
+    data2: 0x5A7C,
+    data3: 0x4E21,
+    data4: [0x8B, 0x3F, 0x1D, 0x62, 0xC4, 0x90, 0x7E, 0x15],
+};
+
+/// The `IMtld3dPrivate` vtable a D3D9 device and its child objects answer for.
+///
+/// The interface holds no reference on its object and is valid while the
+/// object lives. Its methods run in `d3d9.dll`, so the API lock's layout
+/// stays there: `enter_api_lock` hands back an opaque token, which
+/// `leave_api_lock` takes back exactly once, on the thread that entered.
+#[repr(C)]
+pub struct IMtld3dPrivateVtbl {
+    pub unknown: IUnknownVtbl8,
+    /// `TRUE` if the object is a device whose last `Reset` was refused for resources still held.
+    pub reset_was_blocked: unsafe extern "system" fn(*mut c_void) -> i32,
+    /// Enter the reentrant API lock that covers the object; a no-op token without one.
+    pub enter_api_lock: unsafe extern "system" fn(*mut c_void) -> *mut c_void,
+    /// Leave one level of the lock an `enter_api_lock` token names.
+    pub leave_api_lock: unsafe extern "system" fn(*mut c_void, *mut c_void),
+}
+
 /// The slots every D3D9 resource, surface and volume opens with, through its private data.
 ///
 /// `IDirect3DResource9` and `IDirect3DVolume9` both begin with `IUnknown`,
@@ -759,5 +788,6 @@ pub struct IDirect3DBaseTexture9Head {
     pub get_level_count: unsafe extern "system" fn(*mut c_void) -> u32,
 }
 
+const _: () = assert!(core::mem::size_of::<IMtld3dPrivateVtbl>() == 6 * VTBL_SLOT);
 const _: () = assert!(core::mem::size_of::<IDirect3DResource9Head>() == 11 * VTBL_SLOT);
 const _: () = assert!(core::mem::size_of::<IDirect3DBaseTexture9Head>() == 14 * VTBL_SLOT);

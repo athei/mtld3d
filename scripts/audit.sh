@@ -93,24 +93,31 @@ windows/d3d9/src/query.rs
 windows/d3d9/src/state_block.rs
 windows/d3d9/src/vertex_decl.rs
 windows/d3d9/src/vertex_shader.rs
-windows/d3d9/src/pixel_shader.rs'
+windows/d3d9/src/pixel_shader.rs
+windows/d3d8/src/device.rs
+windows/d3d8/src/device/copy.rs
+windows/d3d8/src/device/shaders.rs
+windows/d3d8/src/device/state.rs
+windows/d3d8/src/resource.rs
+windows/d3d8/src/swapchain.rs'
 API_LOCK_EXEMPT='cursor_wnd_proc'
 
 # A pointer the application hands a PE entry point promises no alignment, so
 # the entry point reaches it only through the alignment-free helpers of
 # `mtld3d_shared::ffi_boundary`. The vectored exception handler is the one
-# `extern "system" fn` whose pointers come from the system instead.
-APP_POINTER_DIR=windows/d3d9/src
+# `extern "system" fn` whose pointers come from the system instead. Both DLL
+# crates' sources are checked.
+APP_POINTER_FILES='^windows/(d3d9|d3d8)/src/.*\.rs$'
 APP_POINTER_EXEMPT='windows/d3d9/src/platform/win32/crash.rs'
 APP_POINTER_INPTR="InPtr(Mut)?(::)?<('[a-z_]+, *)?(mtld3d_types::)?(D3D|Guid|LUID)"
 APP_POINTER_INPTR_MESSAGE='InPtr/InPtrMut over an application struct: read it with ValueIn, write it with OutPtr'
 
-# The system `d3d9` runs on is reached through `platform.rs`, and the Win32
-# implementation lives under `platform/`. Everywhere else in the crate is
-# shared by both builds, so it declares no foreign function and no cfg that
-# tells the builds apart.
-PLATFORM_DIR=windows/d3d9/src
-PLATFORM_HOME='^windows/d3d9/src/platform(\.rs$|/)'
+# The system `d3d9` and `d3d8` run on is reached through each crate's
+# `platform.rs`, and the Win32 implementation lives there or under
+# `platform/`. Everywhere else in either crate is free of it, so it declares
+# no foreign function and no cfg that tells builds apart.
+PLATFORM_FILES='^windows/(d3d9|d3d8)/src/.*\.rs$'
+PLATFORM_HOME='^windows/(d3d9|d3d8)/src/platform(\.rs$|/)'
 
 # The unix crate picks its host once, in `metal/macdrv.rs`, and `lib.rs` names
 # the Wine exports a native build leaves out. No other file of the crate tells
@@ -648,27 +655,19 @@ case "${1:-}" in
         banned "$E2E_SPAWN" 'Every end-to-end test names itself' "$E2E_SPAWN_MESSAGE" "$file"
         ;;
     esac
-    case $file in
-    "$APP_POINTER_DIR"/*.rs)
-        if [ "$file" != "$APP_POINTER_EXEMPT" ]; then
-            findings=$(app_pointer_derefs "$file")
-            [ -z "$findings" ] || report "An application's pointer promises no alignment" \
-                'typed access to an entry point pointer parameter: use ValueIn, OutPtr, slice_from_caller or slice_to_caller' \
-                "$findings"
-            banned "$APP_POINTER_INPTR" "An application's pointer promises no alignment" \
-                "$APP_POINTER_INPTR_MESSAGE" "$file"
-        fi
-        ;;
-    esac
-    case $file in
-    "$PLATFORM_DIR"/*.rs)
-        if ! printf '%s\n' "$file" | grep -qE "$PLATFORM_HOME"; then
-            findings=$(platform_split "$file")
-            [ -z "$findings" ] || report 'Win32 stays behind platform.rs' \
-                'Win32 import or platform cfg outside platform.rs and platform/' "$findings"
-        fi
-        ;;
-    esac
+    if printf '%s\n' "$file" | grep -qE "$APP_POINTER_FILES" && [ "$file" != "$APP_POINTER_EXEMPT" ]; then
+        findings=$(app_pointer_derefs "$file")
+        [ -z "$findings" ] || report "An application's pointer promises no alignment" \
+            'typed access to an entry point pointer parameter: use ValueIn, OutPtr, slice_from_caller or slice_to_caller' \
+            "$findings"
+        banned "$APP_POINTER_INPTR" "An application's pointer promises no alignment" \
+            "$APP_POINTER_INPTR_MESSAGE" "$file"
+    fi
+    if printf '%s\n' "$file" | grep -qE "$PLATFORM_FILES" && ! printf '%s\n' "$file" | grep -qE "$PLATFORM_HOME"; then
+        findings=$(platform_split "$file")
+        [ -z "$findings" ] || report 'Win32 stays behind platform.rs' \
+            'Win32 import or platform cfg outside platform.rs and platform/' "$findings"
+    fi
     case $file in
     "$HOST_DIR"/*.rs)
         if ! printf '%s\n' "$file" | grep -qE "$HOST_HOME"; then
@@ -797,7 +796,7 @@ if [ -n "$pe_sources" ]; then
         "$PE_JOIN_MESSAGE" $pe_sources
 fi
 
-app_sources=$(git ls-files "$APP_POINTER_DIR/*.rs" | grep -vxF "$APP_POINTER_EXEMPT" || true)
+app_sources=$(git ls-files 'windows/*.rs' | grep -E "$APP_POINTER_FILES" | grep -vxF "$APP_POINTER_EXEMPT" || true)
 if [ -n "$app_sources" ]; then
     # shellcheck disable=SC2086
     findings=$(app_pointer_derefs $app_sources)
@@ -811,7 +810,7 @@ if [ -n "$app_sources" ]; then
         "$APP_POINTER_INPTR_MESSAGE" $app_sources
 fi
 
-shared_sources=$(git ls-files "$PLATFORM_DIR/*.rs" | grep -vE "$PLATFORM_HOME" || true)
+shared_sources=$(git ls-files 'windows/*.rs' | grep -E "$PLATFORM_FILES" | grep -vE "$PLATFORM_HOME" || true)
 if [ -n "$shared_sources" ]; then
     # shellcheck disable=SC2086
     findings=$(platform_split $shared_sources)

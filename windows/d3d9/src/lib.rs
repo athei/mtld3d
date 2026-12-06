@@ -13,6 +13,7 @@ mod page_box_pool;
 mod pixel_shader;
 mod platform;
 mod private_data;
+mod private_interface;
 mod query;
 mod shader_bindings;
 mod shared_texture;

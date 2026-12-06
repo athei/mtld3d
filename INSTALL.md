@@ -80,7 +80,8 @@ cp wine/aarch64-windows/d3d9.dll "$T/aarch64-windows/"
 ```
 
 For Direct3D 8 games, also copy `d3d8.dll`, which is built for 32-bit games
-alone and runs on mtld3d's `d3d9.dll`:
+alone and runs on mtld3d's `d3d9.dll`. It then serves every 32-bit D3D8
+game of that Wine in place of Wine's d3d8:
 
 ```sh
 cp wine/i386-windows/d3d8.dll "$T/i386-windows/"

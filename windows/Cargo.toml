@@ -1,5 +1,5 @@
 [workspace]
-members = ["shim", "d3d8", "d3d9", "core", "tests", "types"]
+members = ["shim", "d3d8", "d3d9", "core", "hookable", "tests", "types"]
 resolver = "2"
 
 [workspace.package]
@@ -12,6 +12,7 @@ authors = ["Alexander Theissen <alex.theissen@me.com>"]
 
 [workspace.dependencies]
 mtld3d-core = { path = "core" }
+mtld3d-hookable = { path = "hookable" }
 mtld3d-lock-memory = { path = "../unix/lock-memory" }
 mtld3d-shared = { path = "../unix/shared" }
 mtld3d-types = { path = "types" }

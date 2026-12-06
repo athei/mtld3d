@@ -161,6 +161,8 @@ $(if $(ISOLATED_REGISTRY),$(shell grep -qxF '$(CURDIR)' '$(ISOLATED_REGISTRY)' 2
 endif
 override WINE_SDK := $(ISOLATED_ROOT)/sdk
 override WINE_INSTALL_DIR := $(WINE_SDK)
+# The clone is a test tree: its tests load mtld3d's `d3d8.dll` (INSTALL_D3D8).
+INSTALL_D3D8 ?= 1
 override WINEPREFIX := $(ISOLATED_ROOT)/prefix
 export WINEPREFIX
 $(info ==> ISOLATED=1: WINE_SDK=$(WINE_SDK) WINE_INSTALL_DIR=$(WINE_INSTALL_DIR) WINEPREFIX=$(WINEPREFIX))
@@ -531,6 +533,16 @@ DENY_WARNINGS := --config 'build.warnings="deny"'
 # ISOLATED=1 both name the same clone, a WINE_INSTALL_DIR may name WINE_SDK
 # itself, and the install loops must write each tree once.
 INSTALL_DIRS := $(sort $(abspath $(WINE_SDK)) $(abspath $(WINE_INSTALL_DIR)))
+
+# Set (to anything) to install the i686 `d3d8.dll` into the mtld3d tree as
+# well. Empty by default, so `make install` into a real Mach9 leaves Wine's
+# d3d8 to its D3D8 games: a Mach9 whose compatdb sends d3d9 to mtld3d
+# searches that tree first, and a `d3d8.dll` there would switch every 32-bit
+# D3D8 game to this one. Every install for a test run sets it: ISOLATED=1 by
+# default, the trees a leg sets up for itself (LEG_INSTALL) always, and the
+# CI legs that install into WINE_SDK, so the end-to-end tests and the
+# conformance subtests load mtld3d's `d3d8.dll`.
+INSTALL_D3D8 ?=
 
 # Both overridable, unlike the rest of these. The validation layer is on: it
 # is here to catch Metal misuse on a real GPU. The Metal HUD is off: no test
@@ -996,11 +1008,14 @@ endef
 # Wine directory it goes into, $(4) = the winebuild target of its markers,
 # which HYBRID_MARKER_RULE replaces with the hybrid one where it applies; a
 # hybrid one is held to HYBRID_PLACEHOLDER_CHECK.
-# Installs `d3d9.dll` and `mtld3d.dll` with their `.pdb`s, and in
-# `i386-windows` `d3d8.dll`, which is built for i686 alone. `d3d8.dll` gets
-# no marker of its own: Wine's own `d3d8.dll` stays in the default directory
-# as the name's, so a process compatdb gives Wine's d3d9 keeps Wine's d3d8,
-# while one that searches the mtld3d tree first finds this one there. The
+# $(5) = non-empty to install `d3d8.dll` as well (INSTALL_D3D8).
+# Installs `d3d9.dll` and `mtld3d.dll` with their `.pdb`s, and, given $(5), in
+# `i386-windows` `d3d8.dll`, which is built for i686 alone. Without $(5) it
+# removes a `d3d8.dll` an earlier install left in the tree: a Mach9 whose
+# compatdb sends d3d9 to mtld3d searches that directory first, so one there
+# would switch every 32-bit D3D8 game from Wine's d3d8. `d3d8.dll` gets no
+# marker of its own: Wine's own `d3d8.dll` stays in the default directory as
+# the name's, so a process compatdb gives Wine's d3d9 keeps Wine's d3d8. The
 # markers are
 # stamped into a scratch directory and checked there before anything in the
 # Wine changes, so a winebuild that cannot write them fails the install with
@@ -1019,8 +1034,8 @@ for dll in d3d9 mtld3d; do \
 done ; \
 cp -c $(2)/mtld3d.dll $(2)/mtld3d.pdb $(2)/d3d9.dll $(2)/d3d9.pdb "$$tree/$(3)/" || { rm -rf "$$stamped" ; exit 1 ; } ; \
 $(WINEBUILD) --builtin "$$tree/$(3)/d3d9.dll" || { rm -rf "$$stamped" ; exit 1 ; } ; \
-$(if $(filter i386-windows,$(3)),cp -c $(2)/d3d8.dll $(2)/d3d8.pdb "$$tree/$(3)/" || { rm -rf "$$stamped" ; exit 1 ; } ; \
-$(WINEBUILD) --builtin "$$tree/$(3)/d3d8.dll" || { rm -rf "$$stamped" ; exit 1 ; } ;) \
+$(if $(filter i386-windows,$(3)),$(if $(5),cp -c $(2)/d3d8.dll $(2)/d3d8.pdb "$$tree/$(3)/" || { rm -rf "$$stamped" ; exit 1 ; } ; \
+$(WINEBUILD) --builtin "$$tree/$(3)/d3d8.dll" || { rm -rf "$$stamped" ; exit 1 ; } ;,rm -f "$$tree/$(3)/d3d8.dll" "$$tree/$(3)/d3d8.pdb" ;)) \
 rm -f "$(1)/lib/wine/$(3)/d3d9.pdb" "$(1)/lib/wine/$(3)/mtld3d.pdb" ; \
 mv -f "$$stamped/d3d9.dll" "$$stamped/mtld3d.dll" "$(1)/lib/wine/$(3)/" || { rm -rf "$$stamped" ; exit 1 ; } ; \
 rmdir "$$stamped"
@@ -1104,10 +1119,10 @@ hybrid-winebuild-check:
 	$(HYBRID_WINEBUILD_CHECK)
 
 install-windows-i686: $(if $(STAGE),,windows-i686) hybrid-winebuild-check
-	$(call PRODUCTION_ASSERT_CHECK,$(OUT_i386)/d3d9.dll $(OUT_i386)/d3d8.dll $(OUT_i386)/mtld3d.dll)
+	$(call PRODUCTION_ASSERT_CHECK,$(OUT_i386)/d3d9.dll $(if $(INSTALL_D3D8),$(OUT_i386)/d3d8.dll) $(OUT_i386)/mtld3d.dll)
 	for dir in $(INSTALL_DIRS); do \
 		$(call WINE_ARM64_CHECK,$$dir) ; \
-		$(call PE_PAIR_INSTALL,$$dir,$(OUT_i386),i386-windows,i686-windows) ; \
+		$(call PE_PAIR_INSTALL,$$dir,$(OUT_i386),i386-windows,i686-windows,$(INSTALL_D3D8)) ; \
 	done
 
 # The 64-bit markers in `aarch64-windows` default to AMD64 (`x86_64-windows`),
@@ -1134,10 +1149,10 @@ install-unix-arm64: $(if $(STAGE),,unix-arm64) hybrid-winebuild-check
 # reaches only a prefix created afterwards, and every leg tree creates its own.
 # $(1) = the tree's Wine root, $(2) = the build directory of the i686 pair,
 # $(3) = that of the ARM64X pair, or empty for none, $(4) = that of the
-# `mtld3d.so`.
+# `mtld3d.so`. A leg tree is a test tree, so it always gets `d3d8.dll`.
 define LEG_INSTALL
 dir="$(1)" ; $(call WINE_ARM64_CHECK,$$dir) ; \
-$(call PE_PAIR_INSTALL,$$dir,$(2),i386-windows,i686-windows) ; \
+$(call PE_PAIR_INSTALL,$$dir,$(2),i386-windows,i686-windows,1) ; \
 $(if $(3),$(call PE_PAIR_INSTALL,$$dir,$(3),aarch64-windows,x86_64-windows) ; )\
 $(call UNIX_INSTALL,$$dir,$(4),$(UNIX_WINEDIR_arm64))
 endef

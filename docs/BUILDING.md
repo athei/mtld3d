@@ -125,10 +125,18 @@ targets `x86-64-v2`.
 `WINE_INSTALL_DIR` when that is set, a game's Wine tree, which has to be an
 arm64 Wine too; a `WINE_INSTALL_DIR` naming `WINE_SDK` itself is written
 once. `d3d9.dll` gets Wine's builtin signature there, so it replaces Wine's
-own d3d9 for that tree. The i686 build's `d3d8.dll` goes beside it, also
-signed, into the mtld3d subtree alone: Wine's own `d3d8.dll` keeps the
-default directory, so only a process that loads mtld3d's `d3d9.dll` finds it. The build goes into the Wine's mtld3d subtree
+own d3d9 for that tree. The build goes into the Wine's mtld3d subtree
 (`lib/wine/d3d9/mtld3d`), with markers in the default directories.
+
+The i686 build's `d3d8.dll` goes into that subtree only with
+`INSTALL_D3D8=1`, also signed and with no marker: Wine's own `d3d8.dll`
+keeps the default directory. A Mach9 whose compatdb sends d3d9 to mtld3d
+searches the subtree first, so a `d3d8.dll` there would switch every 32-bit
+D3D8 game from Wine's d3d8 to this one; a default `make install` therefore
+leaves it out, and removes one an earlier install left. Every install for a
+test run sets it: `ISOLATED=1` by default, the trees a leg sets up for
+itself, and the CI legs that install into `WINE_SDK`. Selecting mtld3d's
+`d3d8.dll` in Mach9 with a key of its own is athei/mach9#299.
 
 Each Wine gets the i686 build in `i386-windows`, the ARM64X build in
 `aarch64-windows`, from where an arm64 Wine loads the builtins of an x64
