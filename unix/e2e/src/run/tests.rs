@@ -59,7 +59,7 @@ fn a_gpu_hang_split_across_stderr_writes_stops_the_process() {
         "printf 'Caused GPU Hang Error (00000003:kIOAccelCommandBuffer' >&2\n\
          sleep 0.1\n\
          printf 'CallbackErrorHang)\\n' >&2\n\
-         sleep 30\n",
+         exec sleep 30\n",
     );
     let started = Instant::now();
     let (exit, elapsed, _) = run_script(&path, Duration::from_secs(5));
