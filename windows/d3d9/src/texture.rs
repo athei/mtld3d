@@ -3489,6 +3489,21 @@ impl TextureInner {
         }
     }
 
+    /// Mark the rectangle a `ColorFill` wrote into `level`'s staging dirty.
+    ///
+    /// The dirty marks are the ones `mark_written_region` sets, and the GPU's
+    /// claim on the level stays: the fill reads nothing back, so where the GPU
+    /// holds pixels the staging lacks the upload carries the filled rect alone
+    /// ([`Self::upload_rect`]) and the next map reads the level back, the fill
+    /// and the pixels around it.
+    pub fn mark_filled_region(&mut self, level: usize, rect: DirtyRect) {
+        if self.write_covers_level(level, rect) {
+            self.mark_mip_dirty(level);
+        } else {
+            self.mark_mip_dirty_rect(level, rect);
+        }
+    }
+
     /// Schedule the retry of a declined upload of `rect` of `level`.
     ///
     /// The dirty marks are the ones `mark_written_region` sets. The retry
@@ -5596,7 +5611,8 @@ fn wait_for_snapshot_room(dev: &mut DeviceInner) -> SnapshotRoom {
 ///
 /// The operation holds an `Arc` clone of the staging mip plus a snapshot of
 /// the D3D9 format / pitch / bpp — refcount bump, zero memcpy on the API
-/// thread. The encoder thread runs it in order relative to draw operations.
+/// thread. `ORDERED` runs it in application order, after the passes recorded
+/// before it; otherwise it leads the frame it is recorded in.
 ///
 /// Also stamps the current submit seq onto the mip's `last_submit_seq`
 /// so a later `LockRect` can detect GPU-in-flight contention the same
@@ -5608,12 +5624,7 @@ fn wait_for_snapshot_room(dev: &mut DeviceInner) -> SnapshotRoom {
 /// Caller passes `dev` explicitly to avoid lifting a second `&mut
 /// DeviceInner` from `ti.device_inner` when a parent caller (e.g.
 /// `snapshot_stage_bindings`) already holds one.
-pub fn schedule_upload(ti: &mut TextureInner, dev: &mut DeviceInner, level: u32, rect: DirtyRect) {
-    schedule_upload_with_order::<false>(ti, dev, level, rect);
-}
-
-/// Schedule an upload, specializing its placement for CPU `StretchRect` writes.
-fn schedule_upload_with_order<const ORDERED: bool>(
+fn schedule_upload<const ORDERED: bool>(
     ti: &mut TextureInner,
     dev: &mut DeviceInner,
     level: u32,
@@ -6216,8 +6227,9 @@ pub fn settle_texture_readbacks(tex: *mut Direct3DTexture9, dev: &mut DeviceInne
 
 /// Publish a CPU write of a texture in application order, after the passes before it.
 ///
-/// A CPU `StretchRect` conversion and a write into a render-target texture
-/// take this path; every other write waits for the level's next bind.
+/// A CPU `StretchRect` conversion, a `ColorFill` of an offscreen-plain surface
+/// and a write into a render-target texture take this path; every other write
+/// waits for the level's next bind.
 pub fn flush_converted_mips(ti: &mut TextureInner, dev: &mut DeviceInner) {
     if ti.dirty_mask != 0 {
         flush_dirty_mips_slow::<true>(ti, dev);
@@ -6314,7 +6326,7 @@ fn flush_dirty_mips_slow<const ORDERED: bool>(ti: &mut TextureInner, dev: &mut D
             .get_mut(level_u)
             .and_then(Option::take)
             .unwrap_or_else(|| DirtyRect::full(ti.mip_widths[level_u], ti.mip_heights[level_u]));
-        schedule_upload_with_order::<ORDERED>(ti, dev, level, rect);
+        schedule_upload::<ORDERED>(ti, dev, level, rect);
         dirty_count += 1;
     }
     let texture_id = ti.texture_id;

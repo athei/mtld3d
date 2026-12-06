@@ -11007,10 +11007,11 @@ fn color_fill_render_target(
 /// `ColorFill` a lockable `D3DPOOL_DEFAULT` offscreen-plain surface.
 ///
 /// Its internal Metal texture is created shader-read-only, so it cannot be a
-/// colour attachment, and its read-back is a `LockRect` straight into CPU
-/// staging that no path refreshes from the GPU. The fill therefore lands in
-/// the staging on this thread and rides the ordinary upload to the texture,
-/// exactly like the write half of a `LockRect` / `UnlockRect` pair.
+/// colour attachment. The fill therefore lands in the staging on this thread
+/// and its upload carries it to the texture in application order, after the
+/// GPU writes of the surface recorded before it: a `StretchRect` into the
+/// surface earlier in the frame would otherwise cover the fill, since an
+/// upload left for the frame head runs before every pass of the frame.
 fn color_fill_offscreen_plain(
     dev: &mut DeviceInner,
     parent: *mut Direct3DTexture9,
@@ -11047,7 +11048,8 @@ fn color_fill_offscreen_plain(
             "ColorFill: staging fill of level {level} fell outside the mip → surface left unfilled");
         return D3D_OK;
     }
-    crate::texture::schedule_upload(ti, dev, level, region);
+    ti.mark_filled_region(level as usize, region);
+    crate::texture::flush_converted_mips(ti, dev);
     D3D_OK
 }
 
