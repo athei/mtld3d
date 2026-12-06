@@ -814,12 +814,14 @@ fn is_gpu_hang_line(line: &str) -> bool {
 /// server builds afresh from the display when it starts and drops when it
 /// ends. So a new session is the one way back to the state the leg started
 /// in: a mode-set cannot do it, since the display's own mode need not be one
-/// win32u lists. Under `EmulateModeset` win32u lists every size at 60 Hz and
-/// the display's own rate only above 60, and winemac reports that rate
-/// truncated to whole hertz, so on a display below 60 Hz (a 59.94 Hz monitor
-/// reads 59) the current mode is no listed one and the test's restore of it
-/// is refused. A display at 60 Hz matches the 60 Hz entries, and one above
-/// lists its own rate.
+/// win32u lists. Under `EmulateModeset` upstream Wine's win32u lists every
+/// size at 60 Hz and the display's own rate only above 60, and winemac
+/// reports that rate truncated to whole hertz, so on a display below 60 Hz (a
+/// 59.94 Hz monitor reads 59) the current mode is no listed one and the test's
+/// restore of it is refused. A display at 60 Hz matches the 60 Hz entries, and
+/// one above lists its own rate. Mach9's Wine lists the display's own rate
+/// below 60 Hz too, so the restore passes there; the restart stays for the
+/// Wines that still refuse it.
 ///
 /// The steps are the ones the Makefile ends its prefix configuration with:
 /// end the server, wait for it to go, start a persistent one, boot the prefix
