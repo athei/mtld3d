@@ -30,6 +30,7 @@ the reason for each one.
 | Fallout 3 | New Game starts with the `fallout3` profile, 32-bit |
 | Fallout: New Vegas | New Game starts with the `falloutnv` profile, 32-bit |
 | Counter-Strike: Global Offensive (legacy) | Plays, 32-bit, `csgo` profile |
+| Left 4 Dead | Plays, 32-bit, `left4dead` profile |
 | Battlefield: Bad Company 2 | Plays, 32-bit, with Project Rome |
 | RaceRoom Racing Experience | Not confirmed on this release, 64-bit |
 | 3DMark05 | Runs end to end |
@@ -59,6 +60,12 @@ its window then comes out larger than the screen.
 Fallout 3 in a window keeps the cursor inside it, because the game opens its
 DirectInput mouse in exclusive mode. `bBackground Mouse=1` under `[Controls]`
 in `FalloutPrefs.ini` frees it.
+
+Left 4 Dead asks for fullscreen 640x480 on its first start. Without
+`EmulateModeset` ([`INSTALL.md`](../INSTALL.md#fullscreen)) Wine lists only
+the display's own sizes, which on a MacBook's built-in display include no 4:3
+size. The intro video then fills only the top-left part of the screen, and
+the game's 4:3 resolution list is empty.
 
 RaceRoom Racing Experience draws its scene with a D3D9Ex device and its HUD
 and in-car displays with a Direct3D 11 device of the same process, and

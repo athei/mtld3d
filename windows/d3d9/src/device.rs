@@ -17033,18 +17033,20 @@ pub fn warn_present_params_fields_once(pp: &mtld3d_types::D3DPRESENT_PARAMETERS)
         mtld3d_shared::log_once_warn_by!(
             target: crate::LOG_TARGET,
             key: u64::from(unhandled_present_flags),
-            "CreateDevice: flags={:#x} set but D3DPRESENTFLAG_* bits {:#x} not honoured",
+            "present parameters: flags={:#x} set but D3DPRESENTFLAG_* bits {:#x} not honoured",
             pp.flags, unhandled_present_flags
         );
     }
     if pp.full_screen_refresh_rate_in_hz != 0 {
-        // A fullscreen device takes a monitor-covering window rather than
-        // setting a display mode, so there is no mode for a refresh rate to
-        // select. Presentation pacing follows the panel, capped by
-        // `present.maxFps`.
+        // When the size of a settable mode is not already current, a fullscreen
+        // device asks user32 for it at this rate and retries without it
+        // (`mode_set_attempts`); a size that is already current, or no
+        // settable mode, sets nothing. Either way presentation paces to the
+        // display's current rate, capped by `present.maxFps`.
         mtld3d_shared::log_once_warn!(target: crate::LOG_TARGET,
-            "CreateDevice: full_screen_refresh_rate_in_hz={} requested but the display mode is \
-             never changed — presentation follows the panel's own rate",
+            "present parameters: FullScreen_RefreshRateInHz={} requested; when the size is not \
+             already current the mode-set asks user32 for it and falls back to any rate user32 \
+             lists for the size, and presentation follows the display's current rate",
             pp.full_screen_refresh_rate_in_hz
         );
     }

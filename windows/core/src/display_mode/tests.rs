@@ -1,7 +1,7 @@
 use super::{
     ModeRequest, ModeSetOutcome, RegistryRestore, drop_sizes_above_panel, effective_refresh,
-    listed_modes, mode_set_attempts, select_mode_sizes, served_mode_indices, served_modes,
-    served_sizes,
+    fits_display, listed_modes, mode_set_attempts, select_mode_sizes, served_mode_indices,
+    served_modes, served_sizes,
 };
 
 const MBP: (u32, u32) = (3456, 2234);
@@ -219,6 +219,51 @@ fn a_panel_equal_to_the_desktop_or_unknown_leaves_the_list_alone() {
             "panel {panel:?}"
         );
         assert_eq!(settable, list, "panel {panel:?}");
+    }
+}
+
+#[test]
+fn a_size_fits_the_display_within_the_desktop_and_the_known_panel() {
+    // The Default desktop of a 3456x2234 panel, and the More Space one above it.
+    let default = (1728, 1117);
+    assert!(fits_display((640, 480), default, MBP));
+    assert!(fits_display(default, default, MBP));
+    assert!(!fits_display((1920, 1080), default, MBP));
+    assert!(!fits_display((1280, 1200), default, MBP));
+    assert!(fits_display(MBP, MORE_SPACE, MBP));
+    // Inside the backing store but above the panel: left out of the list.
+    assert!(!fits_display((3840, 2160), MORE_SPACE, MBP));
+    assert!(!fits_display((3200, 2400), MORE_SPACE, MBP));
+    // An unknown panel leaves the desktop as the only bound.
+    for panel in [(0, 0), (MBP.0, 0), (0, MBP.1)] {
+        assert!(
+            fits_display((3840, 2160), MORE_SPACE, panel),
+            "panel {panel:?}"
+        );
+        assert!(
+            !fits_display((4200, 2160), MORE_SPACE, panel),
+            "panel {panel:?}"
+        );
+    }
+}
+
+#[test]
+fn a_listed_size_is_settable_exactly_when_it_fits_the_display() {
+    let extra = [(4200, 2160), (3840, 2700), (0, 480), (640, 0)];
+    let candidates: Vec<(u32, u32)> = MBP_WINE_SIZES.iter().copied().chain(extra).collect();
+    for (desktop, panel) in [(MORE_SPACE, MBP), (MORE_SPACE, (0, 0)), ((1728, 1117), MBP)] {
+        let mut settable = select_mode_sizes(desktop, candidates.iter().copied());
+        drop_sizes_above_panel(&mut settable, panel);
+        for &size in &candidates {
+            if size == desktop || size.0 == 0 || size.1 == 0 {
+                continue;
+            }
+            assert_eq!(
+                settable.contains(&size),
+                fits_display(size, desktop, panel),
+                "{size:?} on {desktop:?} with panel {panel:?}"
+            );
+        }
     }
 }
 
