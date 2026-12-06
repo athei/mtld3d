@@ -1709,11 +1709,11 @@ fn expp_logp_lower_to_full_precision_builtins() {
     ];
     let msl = emit_pair_for_tests(&bc, &red_constant_ps(), VariantKey::default());
     assert!(
-        msl.contains("exp2((in.v0).x)"),
+        msl.contains("exp2((in.v0).w)"),
         "expp must lower to exp2:\n{msl}"
     );
     assert!(
-        msl.contains("log2(abs((in.v0).x))"),
+        msl.contains("log2(abs((in.v0).w))"),
         "logp must lower to log2:\n{msl}"
     );
 }
@@ -1740,8 +1740,8 @@ fn expp_vs_1_1_emits_legacy_four_component_result() {
     metal_compile_or_fail(&msl);
     assert!(
         msl.contains(
-            "float4(exp2(floor(((vs_c[0]).xxxx).x)), ((vs_c[0]).xxxx).x - \
-             floor(((vs_c[0]).xxxx).x), exp2(((vs_c[0]).xxxx).x), 1.0)"
+            "float4(exp2(floor(((vs_c[0]).xxxx).w)), ((vs_c[0]).xxxx).w - \
+             floor(((vs_c[0]).xxxx).w), exp2(((vs_c[0]).xxxx).w), 1.0)"
         ),
         "vs_1_1 expp must keep its four distinct result components:\n{msl}"
     );
@@ -1767,6 +1767,80 @@ fn expp_vs_1_1_emits_legacy_four_component_result() {
         "vs_1_1 expp lost a source modifier, replicate swizzle, or destination mask:\n{masked_msl}"
     );
     metal_compile_or_fail(&masked_msl);
+}
+
+#[test]
+fn vs_1_1_scalar_ops_read_w_without_a_replicate_swizzle() {
+    // vs_1_1 { mov oPos, c1; rcp oD0, c0; } with c0 unswizzled: D3D reads c0.w.
+    let bc = [
+        0xFFFE_0101,
+        0x0000_0001,
+        0xC00F_0000,
+        0xA0E4_0001,
+        0x0000_0006,
+        0xD00F_0000,
+        0xA0E4_0000,
+        END_TOKEN,
+    ];
+    let vs = parse(&bc).expect("vs_1_1 parse");
+    let msl = emit_vs_programmable(&vs).expect("emit vs_1_1");
+    metal_compile_or_fail(&msl);
+    assert!(
+        msl.contains("float4(1.0 / (vs_c[0]).w)"),
+        "rcp with no replicate swizzle must read .w:\n{msl}"
+    );
+}
+
+#[test]
+fn vs_1_1_scalar_ops_read_the_last_swizzle_component() {
+    const OP_RCP: u16 = 6;
+    const OP_RSQ: u16 = 7;
+    const OP_EXP: u16 = 14;
+    const OP_LOG: u16 = 15;
+    // .yzwx selects c0.x last.
+    const SWIZ_YZWX: u8 = 0x39;
+    // vs_1_1 { mov oPos, c1; rsq r0, c0; exp r1, c0; log r2, c0;
+    //          logp r3, c0; rcp r4, c0.yzwx; mov oD0, r0; }
+    let mut bc = vec![
+        0xFFFE_0101,
+        opcode_token(OP_MOV, 0),
+        dst_token(TYPE_RASTOUT, 0, 0xF, false),
+        src_token(TYPE_CONST, 1, SWIZ_IDENTITY, 0),
+    ];
+    for (reg, op) in [(0, OP_RSQ), (1, OP_EXP), (2, OP_LOG), (3, OP_LOGP)] {
+        bc.extend([
+            opcode_token(op, 0),
+            dst_token(TYPE_TEMP, reg, 0xF, false),
+            src_token(TYPE_CONST, 0, SWIZ_IDENTITY, 0),
+        ]);
+    }
+    bc.extend([
+        opcode_token(OP_RCP, 0),
+        dst_token(TYPE_TEMP, 4, 0xF, false),
+        src_token(TYPE_CONST, 0, SWIZ_YZWX, 0),
+        opcode_token(OP_MOV, 0),
+        0xD00F_0000, // oD0
+        src_token(TYPE_TEMP, 0, SWIZ_IDENTITY, 0),
+        END_TOKEN,
+    ]);
+    let vs = parse(&bc).expect("vs_1_1 parse");
+    let msl = emit_vs_programmable(&vs).expect("emit vs_1_1");
+    metal_compile_or_fail(&msl);
+    for expected in [
+        "float4(rsqrt(abs((vs_c[0]).w)))",
+        "float4(exp2((vs_c[0]).w))",
+        "float4(log2(abs((vs_c[0]).w)))",
+        "float4(1.0 / ((vs_c[0]).yzwx).w)",
+    ] {
+        assert!(
+            msl.contains(expected),
+            "a scalar op must read its swizzle's last component, missing {expected}:\n{msl}"
+        );
+    }
+    assert!(
+        !msl.contains("(vs_c[0]).x)"),
+        "no scalar op may read the first component of an unswizzled source:\n{msl}"
+    );
 }
 
 #[test]
