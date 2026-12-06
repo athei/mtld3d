@@ -685,11 +685,12 @@ The description is what survives, and for anything non-trivial it carries:
 5. Verification: the commands you ran and what a reviewer should look for.
 
 CI runs one Wine, the arm64 Wine of the Mach9 release the Makefile pins
-(`WINE_RELEASE`), and runs on one image, xcode-27. Each test leg is named
-after the Makefile target it runs: the e2e legs `i686`, `arm64x`, the
-native ARM64 `arm64` and `native-d3d`, the macOS build against the native
-dylib, the conformance legs `i686` and `arm64x`, and one scaled leg of each
-suite, `i686-scale`. Every conformance leg runs that release's
+(`WINE_RELEASE`), and its macOS jobs run on one image, xcode-27 (the release
+draft job runs on `ubuntu-latest`). Each test leg is named after the
+Makefile target it runs: the e2e legs `i686`, `arm64x`, the native ARM64
+`arm64` and `native-d3d`, the macOS build against the native dylib, the
+conformance legs `i686` and `arm64x`, and one scaled leg of each suite,
+`i686-scale`. Every conformance leg runs that release's
 `d3d9_test.exe`; the `native-d3d` leg runs no Wine and skips its download.
 
 Four jobs compile, and the test machines replay what two of them packed.

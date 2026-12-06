@@ -474,13 +474,10 @@ jobs:
   release-native-d3d:
     if: startsWith(github.ref, 'refs/tags/v') || inputs.release_dry_run
     runs-on: xcode-27
-    # Measured on this image: `prepare` 44 to 81 s (the v0.15.3 to v0.15.5
-    # release jobs), the native leg's make step 111 s replaying a stage and
-    # its report 31 s (the e2e native-d3d leg). Measured locally, where that
-    # leg runs in about half the time: `bundle-native-d3d` from a clean
-    # target 32 s, and the leg's cold compile of the test binary and the
-    # production runner 31 s. So about six minutes; the leg step's own budget
-    # is twenty, and 30 holds a leg that uses all of it.
+    # Measured on this image (a release dry run): `prepare` 29 s,
+    # `bundle-native-d3d` 73 s, the leg 140 s with its compile and its report
+    # 16 s, 4.5 minutes for the job. The leg step's own budget is twenty, and
+    # 30 holds a leg that uses all of it.
     timeout-minutes: 30
     steps:
       # No fetch-tags here: a tag run's checkout fetches the tag it runs for,
@@ -565,12 +562,11 @@ jobs:
   release-wine:
     if: startsWith(github.ref, 'refs/tags/v') || inputs.release_dry_run
     runs-on: xcode-27
-    # Measured on this image: `prepare` 44 to 81 s and `make bundle` 6.4 to
-    # 8.1 min (the v0.15.3 to v0.15.5 release jobs), and a green i686 e2e leg
-    # two to four minutes replaying a stage, to which this leg adds the
-    # compile of the i686 test binaries and the production runner. The leg
-    # step's own budget is twenty minutes, as an e2e leg's is, so 40 holds
-    # the bundle and a leg that uses all of it.
+    # Measured on this image (a release dry run): `prepare` 57 s, `make
+    # bundle` 5.8 min, the leg 6.3 min with the compile of the i686 test
+    # binaries and the production runner and its report 22 s, 13.6 minutes
+    # for the job. The leg step's own budget is twenty minutes, as an e2e
+    # leg's is, so 40 holds the bundle and a leg that uses all of it.
     timeout-minutes: 40
     steps:
       # The same checkout, toolchain and version check as `release-native-d3d`.
