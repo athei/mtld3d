@@ -10,13 +10,13 @@
 
 use std::time::{Duration, Instant};
 
-use mtld3d_tests::{Harness, HarnessConfig, Surface, Texture};
+use mtld3d_tests::{Harness, HarnessConfig, IndexBuffer, Surface, Texture, VertexBuffer};
 use mtld3d_types::{
-    D3D_OK, D3DFMT_A8R8G8B8, D3DFMT_D24S8, D3DFVF_DIFFUSE, D3DFVF_TEX1, D3DFVF_XYZ,
-    D3DLOCK_DISCARD, D3DMULTISAMPLE_2_SAMPLES, D3DPOOL_DEFAULT, D3DPOOL_MANAGED,
+    D3D_OK, D3DFMT_A8R8G8B8, D3DFMT_D24S8, D3DFMT_INDEX16, D3DFVF_DIFFUSE, D3DFVF_TEX1, D3DFVF_XYZ,
+    D3DLOCK_DISCARD, D3DMULTISAMPLE_2_SAMPLES, D3DPOOL_DEFAULT, D3DPOOL_MANAGED, D3DPOOL_SYSTEMMEM,
     D3DPRESENT_INTERVAL_IMMEDIATE, D3DPT_TRIANGLELIST, D3DRS_LIGHTING, D3DTA_TEXTURE,
     D3DTOP_SELECTARG1, D3DTSS_ALPHAARG1, D3DTSS_ALPHAOP, D3DTSS_COLORARG1, D3DTSS_COLOROP,
-    D3DUSAGE_DYNAMIC, D3DUSAGE_RENDERTARGET,
+    D3DUSAGE_DYNAMIC, D3DUSAGE_RENDERTARGET, D3DUSAGE_WRITEONLY,
 };
 
 use super::{
@@ -51,13 +51,16 @@ const HEAP_SLACK_MIB: u64 = 32;
 /// A `Reset` to a smaller multisampled back buffer adds nothing to the heap outside the page boxes.
 ///
 /// The device starts at 1728x1117 with two back buffers and D24S8, draws 300
-/// managed 256x256 textures with full chains, and holds a default-pool render
-/// target texture, a depth-stencil surface and a dynamic texture, which it
-/// releases before the `Reset` and creates again after it, as a `Reset`
-/// requires. It resets to 960x600 with two samples, the shape of a windowed
-/// game going fullscreen at a lower mode, and writes every managed level
-/// again. The heap outside the page boxes after the `Reset` stays within
-/// 8 MiB of what it was before it.
+/// managed 256x256 textures with full chains, and holds the default-pool
+/// resources of [`DefaultPool`], which it releases before the `Reset` and
+/// creates and writes again after it, as a `Reset` requires. It resets to
+/// 960x600 with two samples, the shape of a windowed game going fullscreen at
+/// a lower mode, and writes every managed level again. The default-pool writes
+/// take about 31 MiB of page boxes, which the static resources give up once
+/// uploaded, so they show in the page boxes' peak, at least 24 MiB above the
+/// live texture staging on both lines, rather than in the live total. The
+/// heap outside the page boxes after the `Reset` stays within 8 MiB of what it
+/// was before it.
 #[test]
 fn a_resizing_multisampled_reset_adds_nothing_to_the_heap_outside_page_boxes() {
     if running_as(RESET_CHILD_NAME) {
@@ -103,6 +106,17 @@ fn reset_workload() {
     }
     let _defaults = DefaultPool::create(&h, &textures);
     let after = present_for_next_line(&h, &textures);
+    for line in [&before, &after] {
+        let (peak, staging) = (
+            figure(line, "page boxes peak "),
+            figure(line, "texture staging "),
+        );
+        assert!(
+            peak >= staging + 24,
+            "the page boxes peaked at {peak} MiB with {staging} MiB of texture staging live, \
+             so the default-pool writes did not go through page boxes: {line}"
+        );
+    }
     let (before_mib, after_mib) = (
         figure(&before, "outside page boxes "),
         figure(&after, "outside page boxes "),
@@ -122,16 +136,75 @@ struct DefaultPool<'h> {
     _depth: Surface<'h>,
     /// A 512x512 dynamic texture, written with `DISCARD` and sampled.
     _dynamic: Texture<'h>,
+    /// A static 1024x1024 texture with a full chain, written by `UpdateTexture`.
+    _updated: Texture<'h>,
+    /// A static 1024x1024 texture with a full chain, written through `LockRect`.
+    _locked: Texture<'h>,
+    /// A 16 MiB write-only vertex buffer, written through `Lock`.
+    _vertices: VertexBuffer<'h>,
+    /// A 4 MiB write-only 16-bit index buffer, written through `Lock`.
+    _indices: IndexBuffer<'h>,
 }
 
 impl<'h> DefaultPool<'h> {
-    /// Create the three, draw `textures` into the target and write the dynamic texture.
+    /// Create the seven, write the ones the CPU fills and draw the textures into the target.
     ///
-    /// The back buffer and its depth surface are bound again before this
-    /// returns, and their handles are released, so a `Reset` may follow.
+    /// The static textures are sampled in the target's frame with eight of
+    /// `textures`. The back buffer and its depth surface are bound again
+    /// before this returns, and their handles are released, so a `Reset` may
+    /// follow.
     fn create(h: &'h Harness, textures: &[Texture<'h>]) -> Self {
         const TARGET_SIDE: u32 = 1024;
         const DYNAMIC_SIDE: u32 = 512;
+        const STATIC_SIDE: u32 = 1024;
+        const VERTEX_BYTES: u32 = 16 << 20;
+        const INDEX_BYTES: u32 = 4 << 20;
+        let updated = h.create_texture(
+            STATIC_SIDE,
+            STATIC_SIDE,
+            0,
+            0,
+            D3DFMT_A8R8G8B8,
+            D3DPOOL_DEFAULT,
+        );
+        {
+            let source = h.create_texture(
+                STATIC_SIDE,
+                STATIC_SIDE,
+                0,
+                0,
+                D3DFMT_A8R8G8B8,
+                D3DPOOL_SYSTEMMEM,
+            );
+            fill(&source, STATIC_SIDE, 7);
+            assert_eq!(
+                h.update_texture_hr(&source, &updated),
+                D3D_OK,
+                "UpdateTexture"
+            );
+        }
+        let locked = h.create_texture(
+            STATIC_SIDE,
+            STATIC_SIDE,
+            0,
+            0,
+            D3DFMT_A8R8G8B8,
+            D3DPOOL_DEFAULT,
+        );
+        fill(&locked, STATIC_SIDE, 9);
+        let vertices = h.create_vertex_buffer(VERTEX_BYTES, D3DUSAGE_WRITEONLY, 0, D3DPOOL_DEFAULT);
+        vertices
+            .lock(0, 0, 0)
+            .write(&vec![0x3F80_0000u32; (VERTEX_BYTES / 4) as usize]);
+        let indices = h.create_index_buffer(
+            INDEX_BYTES,
+            D3DUSAGE_WRITEONLY,
+            D3DFMT_INDEX16,
+            D3DPOOL_DEFAULT,
+        );
+        indices
+            .lock(0, 0, 0)
+            .write(&vec![0u16; (INDEX_BYTES / 2) as usize]);
         let target = h.create_texture(
             TARGET_SIDE,
             TARGET_SIDE,
@@ -171,7 +244,10 @@ impl<'h> DefaultPool<'h> {
                 "bind the depth"
             );
             h.render_once(0xFF00_0000, |d| {
-                draw_each(d, textures.iter().take(8).chain(core::iter::once(&dynamic)));
+                draw_each(
+                    d,
+                    textures.iter().take(8).chain([&dynamic, &updated, &locked]),
+                );
             });
             assert_eq!(
                 h.set_render_target(0, &back),
@@ -188,6 +264,10 @@ impl<'h> DefaultPool<'h> {
             _target: target,
             _depth: depth,
             _dynamic: dynamic,
+            _updated: updated,
+            _locked: locked,
+            _vertices: vertices,
+            _indices: indices,
         }
     }
 }
