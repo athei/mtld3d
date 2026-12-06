@@ -17,6 +17,26 @@ An x64 game loads `d3d9.dll` and `mtld3d.dll` as ARM64X images, the form an arm6
 - `d3d9.dll`: D3D9 API implementation. COM vtables, caps, state management
   and application-facing memory. Calls the native runtime through its internal
   `unix_call` caller stub (`windows/d3d9/src/unix_call.rs`).
+- `d3d8.dll`: the D3D8 frontend, i686 only on the PE side; the native build
+  links the same crate into `libd3d9.dylib`, which exports `Direct3DCreate8`.
+  The crate reaches D3D9 through a `Direct3D9Backend` table that its caller
+  passes to `create8`: `d3d8.dll` fills it from its import of `d3d9.dll` and
+  the lookup below, `libd3d9.dylib` with its own functions. Each D3D8 object
+  wraps an object of that D3D9 (mtld3d's `d3d9.dll` on the PE side), reached
+  through its ordinary vtables, and keeps its wrapper in the D3D9 object's
+  private data so a D3D9 getter maps back to the same D3D8 interface. What D3D8 keeps that
+  D3D9 does not (the vertex-shader handles, the base vertex index of
+  `SetIndices`, D3D8's state-block contents, `CopyRects` routed by pool)
+  lives on the D3D8 device; the translations themselves are pure functions
+  in `mtld3d_core::d3d8`. One answer the public interface cannot give it,
+  whether a `Reset` was refused for the resources the app still holds
+  (`D3DERR_DEVICELOST` in D3D8, `D3DERR_INVALIDCALL` in D3D9 like any other
+  refusal), comes from the backend. In `d3d8.dll` that is `d3d9.dll`'s own
+  export `mtld3d_reset_blocked`, looked up in the module behind the device
+  rather than imported, so a proxy `d3d9.dll` in a game's folder does not keep
+  `d3d8.dll` from loading; in `libd3d9.dylib` it is a direct call to the same
+  function. It renders nothing; in `d3d8.dll` its only `unix_call` writes its
+  log lines, and natively it logs through the library's own logger.
 - `mtld3d.dll` — PE shim. Links winecrt0, owns Wine unix-call globals, exports `mtld3d_unix_call()`. Forwards every cross-boundary call from `d3d9.dll` into `mtld3d.so`.
 - `mtld3d.so`: native macOS runtime. Owns Metal integration and is the preferred
   home for deferred D3D9 translation, encoding, compilation, caching and submission.
@@ -74,6 +94,7 @@ Two Cargo workspaces, one per target platform: `windows/` builds the PE side as 
 |---------------------|------------|--------------------------------------------------------|
 | `d3d9`              | `windows/` | `d3d9.dll`, or the native `libd3d9.dylib`              |
 | `mtld3d`            | `windows/` | `mtld3d.dll`, the shim                                 |
+| `d3d8`              | `windows/` | i686 `d3d8.dll`, or linked into `libd3d9.dylib`        |
 | `mtld3d-core`       | `windows/` | rlib linked into `d3d9.dll` and `mtld3d.so`            |
 | `mtld3d-types`      | `windows/` | rlib, D3D9 type definitions shared with the tests      |
 | `mtld3d-tests`      | `windows/` | the end-to-end suite, PE and native                    |

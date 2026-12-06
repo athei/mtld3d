@@ -39,6 +39,10 @@ mod bench_streaming;
 mod bench_wow112;
 mod buffers;
 mod clip_planes;
+// Direct3D 8 is the PE build's `d3d8.dll`, built for i686 alone, and the
+// native build's `Direct3DCreate8`.
+#[cfg(any(target_arch = "x86", target_os = "macos"))]
+mod d3d8;
 mod d3d9ex;
 mod d3d9ex_reset;
 mod d3d9ex_resources;

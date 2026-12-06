@@ -497,6 +497,8 @@ WINE_TESTS ?= $(WINE_TESTS_PINNED)
 WINE_TESTS_FETCH := $(if $(filter file,$(origin WINE_TESTS)),wine-tests)
 D3D9_TEST_i686-arm64 := $(WINE_TESTS)/i386-windows/d3d9_test.exe
 D3D9_TEST_arm64x     := $(WINE_TESTS)/x86_64-windows/d3d9_test.exe
+# `d3d8.dll` is built for i686 alone, so only that leg runs `d3d8_test.exe`.
+D3D8_TEST_i686-arm64 := $(WINE_TESTS)/i386-windows/d3d8_test.exe
 
 # The Wine version the tests were built from, which the baseline's `# Wine:`
 # header records and the runner holds it against (`--tests-wine-version`):
@@ -684,7 +686,7 @@ endef
 windows-i686:
 	$(WINE_SDK_REQUIRE)
 	$(LLVM_MINGW_REQUIRE)
-	cd windows && for crate in mtld3d d3d9; do \
+	cd windows && for crate in mtld3d d3d9 d3d8; do \
 		cargo +$(RUST_STABLE) rustc --profile $(PROFILE) --target $(PE_i386) \
 			-p $$crate --crate-type staticlib $(FRAME_POINTERS) || exit ; \
 	done
@@ -692,6 +694,8 @@ windows-i686:
 	$(call i686_link,mtld3d,shim/mtld3d.def)
 	$(call i686_link,d3d9,d3d9/d3d9.def)
 	$(call EXPORT_ORDINAL_GATE,$(OUT_i386)/d3d9.dll)
+	$(call i686_link,d3d8,d3d8/d3d8.def)
+	$(call EXPORT_ORDINAL_GATE,$(OUT_i386)/d3d8.dll,windows/d3d8/d3d8.def)
 	$(WINEBUILD) --builtin $(OUT_i386)/mtld3d.dll
 	$(WINEBUILD) --fake-module -o $(OUT_i386)/mtld3d.fake.dll -b i686-windows --dll $(OUT_i386)/mtld3d.dll
 
@@ -984,7 +988,12 @@ endef
 # Wine directory it goes into, $(4) = the winebuild target of its markers,
 # which HYBRID_MARKER_RULE replaces with the hybrid one where it applies; a
 # hybrid one is held to HYBRID_PLACEHOLDER_CHECK.
-# Installs `d3d9.dll` and `mtld3d.dll` with their `.pdb`s. The markers are
+# Installs `d3d9.dll` and `mtld3d.dll` with their `.pdb`s, and in
+# `i386-windows` `d3d8.dll`, which is built for i686 alone. `d3d8.dll` gets
+# no marker of its own: Wine's own `d3d8.dll` stays in the default directory
+# as the name's, so a process compatdb gives Wine's d3d9 keeps Wine's d3d8,
+# while one that searches the mtld3d tree first finds this one there. The
+# markers are
 # stamped into a scratch directory and checked there before anything in the
 # Wine changes, so a winebuild that cannot write them fails the install with
 # the Wine's pair and placeholders as they were: overwriting a working AMD64
@@ -1002,6 +1011,8 @@ for dll in d3d9 mtld3d; do \
 done ; \
 cp -c $(2)/mtld3d.dll $(2)/mtld3d.pdb $(2)/d3d9.dll $(2)/d3d9.pdb "$$tree/$(3)/" || { rm -rf "$$stamped" ; exit 1 ; } ; \
 $(WINEBUILD) --builtin "$$tree/$(3)/d3d9.dll" || { rm -rf "$$stamped" ; exit 1 ; } ; \
+$(if $(filter i386-windows,$(3)),cp -c $(2)/d3d8.dll $(2)/d3d8.pdb "$$tree/$(3)/" || { rm -rf "$$stamped" ; exit 1 ; } ; \
+$(WINEBUILD) --builtin "$$tree/$(3)/d3d8.dll" || { rm -rf "$$stamped" ; exit 1 ; } ;) \
 rm -f "$(1)/lib/wine/$(3)/d3d9.pdb" "$(1)/lib/wine/$(3)/mtld3d.pdb" ; \
 mv -f "$$stamped/d3d9.dll" "$$stamped/mtld3d.dll" "$(1)/lib/wine/$(3)/" || { rm -rf "$$stamped" ; exit 1 ; } ; \
 rmdir "$$stamped"
@@ -1047,14 +1058,14 @@ done
 endef
 PRODUCTION_ASSERT_CHECK = $(if $(filter production,$(PROFILE)),$(call PRODUCTION_ASSERT_GATE,$(1)))
 
-ASSERT_GATE_FILES ?= $(OUT_i386)/d3d9.dll $(OUT_i386)/mtld3d.dll \
+ASSERT_GATE_FILES ?= $(OUT_i386)/d3d9.dll $(OUT_i386)/d3d8.dll $(OUT_i386)/mtld3d.dll \
 	$(OUT_arm64x)/d3d9.dll $(OUT_arm64x)/mtld3d.dll $(OUT_unix_arm64)/mtld3d.so
 production-assert-gate:
 	$(if $(filter production,$(PROFILE)),,@echo "production-assert-gate: checks production builds; run it with PROD=1" >&2; exit 2)
 	$(call PRODUCTION_ASSERT_GATE,$(ASSERT_GATE_FILES))
 
-# The check that `d3d9.dll` $(1) exports every entry of `windows/d3d9/d3d9.def`
-# at its ordinal, under its name or under none for a `NONAME` entry, in every
+# The check that the DLL $(1) exports every entry of its `.def`, $(2), by
+# default `windows/d3d9/d3d9.def`, at its ordinal, under its name or under none for a `NONAME` entry, in every
 # half of the image (both halves of an ARM64X one). A linker may drop an entry
 # of the `.def` without a word when it does not name the symbol the compiler
 # exports (the i686 link did, until build.rs gave it decorated names), which
@@ -1062,19 +1073,19 @@ production-assert-gate:
 # Exports the `.def` does not list (`DllMain`) are not checked. Every PE leg
 # runs it on the image it links.
 define EXPORT_ORDINAL_GATE
-dll=$(1) ; tools=$(PRODUCTION_ASSERT_TOOLS) ; \
+dll=$(1) ; def=$(or $(2),windows/d3d9/d3d9.def) ; tools=$(PRODUCTION_ASSERT_TOOLS) ; \
 table=$$($$tools/llvm-readobj --coff-exports $$dll) || { echo "export-ordinal-gate: cannot read the exports of $$dll" >&2; exit 1; } ; \
 halves=$$(printf '%s\n' "$$table" | grep -c '^ *Format: COFF-') ; \
 [ -n "$$table" ] && [ "$$halves" -ge 1 ] || { echo "export-ordinal-gate: no export table read from $$dll" >&2; exit 1; } ; \
 actual=$$(printf '%s\n' "$$table" | awk '/Ordinal:/ { ord = $$2; name = "-" } /Name:/ { if (NF > 1) name = $$2 } \
 	/RVA:/ { if ($$2 != "0x0") print ord, name }') ; \
 expected=$$(awk '/^EXPORTS/ { on = 1; next } on { sub(/;.*/, "") } on && NF == 1 { print "none", $$1 } \
-	on && NF >= 2 { ord = $$2; sub(/^@/, "", ord); print ord, ($$3 == "NONAME" ? "-" : $$1) }' windows/d3d9/d3d9.def) ; \
-[ -n "$$expected" ] || { echo "export-ordinal-gate: windows/d3d9/d3d9.def lists no export" >&2; exit 1; } ; \
+	on && NF >= 2 { ord = $$2; sub(/^@/, "", ord); print ord, ($$3 == "NONAME" ? "-" : $$1) }' $$def) ; \
+[ -n "$$expected" ] || { echo "export-ordinal-gate: $$def lists no export" >&2; exit 1; } ; \
 printf '%s\n' "$$expected" | while read -r ord name; do \
-	[ "$$ord" != none ] || { echo "export-ordinal-gate: windows/d3d9/d3d9.def gives $$name no ordinal" >&2; exit 1; } ; \
+	[ "$$ord" != none ] || { echo "export-ordinal-gate: $$def gives $$name no ordinal" >&2; exit 1; } ; \
 	found=$$(printf '%s\n' "$$actual" | grep -c -x "$$ord $$name") ; \
-	[ "$$found" = "$$halves" ] || { echo "export-ordinal-gate: $$dll exports ordinal $$ord as $$name in $$found of its $$halves halves, as d3d9.def has it:" >&2; \
+	[ "$$found" = "$$halves" ] || { echo "export-ordinal-gate: $$dll exports ordinal $$ord as $$name in $$found of its $$halves halves, as $$def has it:" >&2; \
 		printf '%s\n' "$$actual" | grep -E "^$$ord |[ ]$$name$$" >&2; exit 1; } ; \
 done || exit 1
 endef
@@ -1085,7 +1096,7 @@ hybrid-winebuild-check:
 	$(HYBRID_WINEBUILD_CHECK)
 
 install-windows-i686: $(if $(STAGE),,windows-i686) hybrid-winebuild-check
-	$(call PRODUCTION_ASSERT_CHECK,$(OUT_i386)/d3d9.dll $(OUT_i386)/mtld3d.dll)
+	$(call PRODUCTION_ASSERT_CHECK,$(OUT_i386)/d3d9.dll $(OUT_i386)/d3d8.dll $(OUT_i386)/mtld3d.dll)
 	for dir in $(INSTALL_DIRS); do \
 		$(call WINE_ARM64_CHECK,$$dir) ; \
 		$(call PE_PAIR_INSTALL,$$dir,$(OUT_i386),i386-windows,i686-windows) ; \
@@ -1186,6 +1197,7 @@ bundle: all
 	mkdir -p $(BUNDLE_STAGE)/prefix-markers/system32-arm64
 	cp -c $(OUT_i386)/mtld3d.dll           $(BUNDLE_STAGE)/wine/i386-windows/
 	cp -c $(OUT_i386)/d3d9.dll             $(BUNDLE_STAGE)/wine/i386-windows/
+	cp -c $(OUT_i386)/d3d8.dll             $(BUNDLE_STAGE)/wine/i386-windows/
 	cp -c $(OUT_arm64x)/mtld3d.dll         $(BUNDLE_STAGE)/wine/aarch64-windows/
 	cp -c $(OUT_arm64x)/d3d9.dll           $(BUNDLE_STAGE)/wine/aarch64-windows/
 	# Markers live outside wine/, and already carry the name they need in the
@@ -1196,9 +1208,11 @@ bundle: all
 	cp -c $(OUT_i386)/mtld3d.fake.dll      $(BUNDLE_STAGE)/prefix-markers/syswow64/mtld3d.dll
 	cp -c $(OUT_arm64x)/mtld3d.fake.dll    $(BUNDLE_STAGE)/prefix-markers/system32-arm64/mtld3d.dll
 	$(WINEBUILD) --builtin $(BUNDLE_STAGE)/wine/i386-windows/d3d9.dll
+	$(WINEBUILD) --builtin $(BUNDLE_STAGE)/wine/i386-windows/d3d8.dll
 	$(WINEBUILD) --builtin $(BUNDLE_STAGE)/wine/aarch64-windows/d3d9.dll
 	cp -c $(OUT_unix_arm64)/mtld3d.so      $(BUNDLE_STAGE)/wine/$(UNIX_WINEDIR_arm64)/
 	cp -c $(OUT_i386)/d3d9.dll             $(BUNDLE_STAGE)/native/i386-windows/
+	cp -c $(OUT_i386)/d3d8.dll             $(BUNDLE_STAGE)/native/i386-windows/
 	cp -c $(OUT_arm64x)/d3d9.dll           $(BUNDLE_STAGE)/native/aarch64-windows/
 	cp -c $(CURDIR)/mtld3d.conf            $(BUNDLE_STAGE)/
 	cp -c $(CURDIR)/INSTALL.md             $(BUNDLE_STAGE)/
@@ -1224,6 +1238,7 @@ bundle: all
 	mkdir -p $(DEBUG_STAGE)/$(UNIX_WINEDIR_arm64)
 	echo $(BUILD_ID)                    > $(DEBUG_STAGE)/BUILD
 	cp -c $(OUT_i386)/d3d9.pdb             $(DEBUG_STAGE)/i386-windows/
+	cp -c $(OUT_i386)/d3d8.pdb             $(DEBUG_STAGE)/i386-windows/
 	cp -c $(OUT_i386)/mtld3d.pdb           $(DEBUG_STAGE)/i386-windows/
 	cp -c $(OUT_arm64x)/d3d9.pdb           $(DEBUG_STAGE)/aarch64-windows/
 	cp -c $(OUT_arm64x)/mtld3d.pdb         $(DEBUG_STAGE)/aarch64-windows/
@@ -1240,7 +1255,8 @@ stage-build: all
 	mkdir -p $(STAGE_DIR)/i386-windows $(STAGE_DIR)/aarch64-windows $(STAGE_DIR)/$(UNIX_WINEDIR_arm64)
 	mkdir -p $(STAGE_DIR)/e2e/arm64 $(STAGE_DIR)/conformance/arm64
 	cp -c $(OUT_i386)/mtld3d.dll $(OUT_i386)/mtld3d.pdb $(OUT_i386)/mtld3d.fake.dll \
-		$(OUT_i386)/d3d9.dll $(OUT_i386)/d3d9.pdb $(STAGE_DIR)/i386-windows/
+		$(OUT_i386)/d3d9.dll $(OUT_i386)/d3d9.pdb $(OUT_i386)/d3d8.dll $(OUT_i386)/d3d8.pdb \
+		$(STAGE_DIR)/i386-windows/
 	cp -c $(OUT_arm64x)/mtld3d.dll $(OUT_arm64x)/mtld3d.pdb $(OUT_arm64x)/mtld3d.fake.dll \
 		$(OUT_arm64x)/d3d9.dll $(OUT_arm64x)/d3d9.pdb $(STAGE_DIR)/aarch64-windows/
 	cp -c $(OUT_unix_arm64)/mtld3d.so $(STAGE_DIR)/$(UNIX_WINEDIR_arm64)/
@@ -1710,7 +1726,8 @@ test-e2e-native-d3d: $(if $(STAGE),,native-d3d)
 # against the i686 build, and `arm64x`, the x86_64 binary against the ARM64X
 # build. One leg per runner process, so the two gates are independent jobs,
 # each recording under its leg's name as the `--arch` label. Every leg runs
-# the same four subtests.
+# the same four d3d9 subtests; the i686 leg runs `d3d8_test.exe`'s three
+# beside them (`--exe8`), as `d3d8.dll` is built for i686 alone.
 # From a build here the runner is built and run through cargo; from a stage it
 # is the staged arm64 binary. The assets directory is named
 # explicitly either way: the runner's compiled-in default is the crate path on
@@ -1736,7 +1753,8 @@ CONFORMANCE_RUN = $(CONFORMANCE_BIN) --wine $(WINE_LOADER) --wineserver $(WINE_S
 define conformance_leg
 	$(MAKE) configure-test-prefix
 	test -f $(D3D9_TEST_$(1)) || { echo "$(D3D9_TEST_$(1)) is missing: the conformance legs run the d3d9 test binaries under WINE_TESTS=$(WINE_TESTS), the lib/wine/tests of wine-build's arm64 Wine release" >&2; exit 2; }
-	$(CONFORMANCE_RUN) --arch $(1) --exe $(D3D9_TEST_$(1)) $(2) $(if $(LOG),--log $(LOG))
+	$(if $(D3D8_TEST_$(1)),test -f $(D3D8_TEST_$(1)) || { echo "$(D3D8_TEST_$(1)) is missing: the i686 conformance leg runs the d3d8 test binary under WINE_TESTS=$(WINE_TESTS)" >&2; exit 2; })
+	$(CONFORMANCE_RUN) --arch $(1) --exe $(D3D9_TEST_$(1)) $(if $(D3D8_TEST_$(1)),--exe8 $(D3D8_TEST_$(1))) $(2) $(if $(LOG),--log $(LOG))
 endef
 
 # Fetch the `lib/wine/tests` of WINE_RELEASE into WINE_TESTS_CACHE, and under
@@ -1744,8 +1762,8 @@ endef
 # nothing and prints nothing. The download takes curl, as `setup-nextest` and
 # the CI actions do, and only `wine/lib/wine/tests` of the asset is unpacked,
 # into a directory of its own beside the cache that is removed however the
-# recipe ends. The tests are taken only when they hold both d3d9_test.exe and
-# a VERSION whose first line is a `wine --version` string, and only then
+# recipe ends. The tests are taken only when they hold both d3d9_test.exe,
+# the i386 d3d8_test.exe and a VERSION whose first line is a `wine --version` string, and only then
 # renamed into place, so a failed or cut-short fetch leaves nothing a later
 # run reads as the tests: a `.fetch-*` directory a killed fetch leaves behind
 # is never read, and nothing prunes it. The rename moves the tree into the
@@ -1756,6 +1774,7 @@ endef
 # tests is reported for removal, and no tag directory at all means the rename
 # failed for another reason, such as a cache directory it cannot write.
 wine_tests_complete = [ -f $(1)/i386-windows/d3d9_test.exe ] && [ -f $(1)/x86_64-windows/d3d9_test.exe ] && \
+	[ -f $(1)/i386-windows/d3d8_test.exe ] && \
 	head -n 1 $(1)/VERSION 2>/dev/null | grep -q '^wine-'
 wine-tests:
 	cache='$(WINE_TESTS_CACHE)/$(WINE_RELEASE)' ; \
@@ -1766,7 +1785,7 @@ wine-tests:
 		trap 'rm -rf "$$fetch"' EXIT ; \
 		curl -fsSL -o "$$fetch/asset.tar.xz" '$(WINE_RELEASE_ASSET)' || { echo "wine-tests: downloading $(WINE_RELEASE_ASSET) failed; nothing was kept" >&2 ; exit 2 ; } ; \
 		tar -xJf "$$fetch/asset.tar.xz" -C "$$fetch" wine/lib/wine/tests || { echo "wine-tests: $(WINE_RELEASE_ASSET) unpacks no wine/lib/wine/tests; nothing was kept" >&2 ; exit 2 ; } ; \
-		$(call wine_tests_complete,"$$fetch/wine/lib/wine/tests") || { echo "wine-tests: the lib/wine/tests of $(WINE_RELEASE_ASSET) lack a VERSION naming a Wine version or a d3d9_test.exe; nothing was kept" >&2 ; exit 2 ; } ; \
+		$(call wine_tests_complete,"$$fetch/wine/lib/wine/tests") || { echo "wine-tests: the lib/wine/tests of $(WINE_RELEASE_ASSET) lack a VERSION naming a Wine version, a d3d9_test.exe or the i386 d3d8_test.exe; nothing was kept" >&2 ; exit 2 ; } ; \
 		mv "$$fetch/wine/lib/wine/tests" "$$fetch/$(WINE_RELEASE)" && \
 		{ mv "$$fetch/$(WINE_RELEASE)" '$(WINE_TESTS_CACHE)/' 2>/dev/null || true ; } ; \
 		$(call wine_tests_complete,"$$cache") || { if [ -d "$$cache" ]; then \
@@ -2109,7 +2128,8 @@ bench_layers = $(ISOLATED_ROOT)/layers/$(1)
 define BENCH_TREE_STRIP
 tree="$(call MTLD3D_TREE,$(1))" ; \
 for arch in i386-windows aarch64-windows; do \
-	rm -f "$$tree/$$arch/d3d9.dll" "$$tree/$$arch/mtld3d.dll" "$$tree/$$arch/d3d9.pdb" "$$tree/$$arch/mtld3d.pdb" ; \
+	rm -f "$$tree/$$arch/d3d9.dll" "$$tree/$$arch/mtld3d.dll" "$$tree/$$arch/d3d9.pdb" "$$tree/$$arch/mtld3d.pdb" \
+		"$$tree/$$arch/d3d8.dll" "$$tree/$$arch/d3d8.pdb" ; \
 done ; \
 rm -rf "$$tree/$(UNIX_WINEDIR_arm64)/mtld3d.so" "$$tree/$(UNIX_WINEDIR_arm64)/mtld3d.so.dSYM"
 endef
@@ -2381,8 +2401,8 @@ clippy-perf:
 test-unit-perf:
 	MTLD3D_PERF=1 CARGO_TARGET_DIR=target/perf $(MAKE) PERF= test-unit
 
-# The native build: `d3d9` and the unix side linked into one `libd3d9.dylib`
-# for a macOS host, without Wine. No other leg compiles what
+# The native build: `d3d9`, the `d3d8` frontend and the unix side linked into
+# one `libd3d9.dylib` for a macOS host, without Wine. No other leg compiles what
 # `clippy-native-d3d` lints and `doc-native-d3d` documents, and
 # `test-e2e-native-d3d` runs the e2e suite's macOS binary against it. The legs
 # get their own target dir for the reason `target/perf` does. Every leg unsets
@@ -2408,7 +2428,7 @@ NATIVE_D3D_DYLIB_REL = windows/target/native/$(UNIX_NATIVE_TARGET)/$(PROFILE)/li
 NATIVE_D3D_DYLIB = $(CURDIR)/$(NATIVE_D3D_DYLIB_REL)
 # The symbols `libd3d9.dylib` exports, and the only ones it may: the link
 # exports these and NATIVE_EXPORT_GATE fails a dylib that exports another.
-NATIVE_D3D_EXPORTS := _Direct3DCreate9 _Direct3DCreate9Ex _mtld3d_set_lock_memory_source
+NATIVE_D3D_EXPORTS := _Direct3DCreate9 _Direct3DCreate9Ex _Direct3DCreate8 _mtld3d_set_lock_memory_source
 # Writes the `.dSYM` of a staged or bundled dylib; a variable so the
 # Makefile's own tests can stage a file that is no Mach-O image.
 DSYMUTIL := dsymutil
@@ -2438,7 +2458,7 @@ done ; \
 endef
 
 clippy-native-d3d:
-	cd windows && $(NATIVE_D3D_ENV) cargo +$(RUST_STABLE) clippy -p d3d9 --target $(UNIX_NATIVE_TARGET) $(DENY_WARNINGS)
+	cd windows && $(NATIVE_D3D_ENV) cargo +$(RUST_STABLE) clippy -p d3d9 -p d3d8 --target $(UNIX_NATIVE_TARGET) $(DENY_WARNINGS)
 	cd unix && $(NATIVE_D3D_ENV) cargo +$(RUST_STABLE) clippy -p mtld3d-unix --all-targets $(DENY_WARNINGS)
 	# The macOS arm of the end-to-end harness and the one test binary built
 	# for macOS; the binaries of their own and the examples are Win32 programs.
@@ -2556,7 +2576,7 @@ doc-unix:
 # environment and target dir: `d3d9` for this machine's arch, and `mtld3d-unix`
 # with `cfg(native_d3d)`, which selects its native host.
 doc-native-d3d:
-	cd windows && $(NATIVE_D3D_ENV) cargo +$(RUST_STABLE) doc --no-deps --document-private-items -p d3d9 --target $(UNIX_NATIVE_TARGET) $(DENY_WARNINGS)
+	cd windows && $(NATIVE_D3D_ENV) cargo +$(RUST_STABLE) doc --no-deps --document-private-items -p d3d9 -p d3d8 --target $(UNIX_NATIVE_TARGET) $(DENY_WARNINGS)
 	cd unix && $(NATIVE_D3D_ENV) cargo +$(RUST_STABLE) doc --no-deps --document-private-items -p mtld3d-unix $(DENY_WARNINGS)
 	cd windows && $(NATIVE_D3D_ENV) cargo +$(RUST_STABLE) doc --no-deps --document-private-items -p mtld3d-tests --target $(UNIX_NATIVE_TARGET) $(DENY_WARNINGS)
 

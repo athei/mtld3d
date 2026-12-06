@@ -33,7 +33,7 @@ mod memory;
 #[path = "macos/window.rs"]
 mod window;
 
-pub use factory::{check_layer_loaded, direct3d_create9, direct3d_create9_ex};
+pub use factory::{check_layer_loaded, direct3d_create8, direct3d_create9, direct3d_create9_ex};
 pub use memory::{GuardedSlice, MemorySample};
 pub use window::{client_size, create_window, destroy_window, resize_window};
 

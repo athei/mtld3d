@@ -1,0 +1,23 @@
+[package]
+name = "d3d8"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description.workspace = true
+authors.workspace = true
+
+[lib]
+# A library: the Makefile links `d3d8.dll` from a static library of it
+# (`cargo rustc --crate-type staticlib`), and the native `d3d9` links it
+# into `libd3d9.dylib`, which a `cdylib` crate could not be.
+crate-type = ["rlib"]
+
+[dependencies]
+log = { workspace = true }
+mtld3d-core = { workspace = true }
+mtld3d-shared = { workspace = true }
+mtld3d-types = { workspace = true }
+
+[lints]
+workspace = true
