@@ -347,7 +347,7 @@ fn the_write_clock_compares_across_its_wrap() {
 ///
 /// The read presumes passes drew into the level and plans a read back, but
 /// it records no GPU write, so the retry of the write's declined upload
-/// stands and the read keeps the staging that holds the write.
+/// stands and reaches the GPU before the read back.
 #[test]
 fn a_presumed_claim_supersedes_no_upload() {
     let mut mask = LevelAuthorityMask::new();
@@ -413,6 +413,79 @@ fn a_presumption_past_the_mask_claims_nothing() {
     mask.gpu_presumed(0, u32::BITS as usize);
     assert!(!mask.gpu_holds(FACE_COUNT, 0));
     assert!(!mask.presumed(0, u32::BITS as usize));
+}
+
+/// A binding that ended after an upload drew over it, and the retry yields.
+#[test]
+fn a_draw_stamp_after_an_upload_supersedes_it() {
+    let mut mask = LevelAuthorityMask::new();
+    let write = mask.number_upload();
+    mask.gpu_drew(0, 0);
+    assert!(
+        mask.claimed_after(0, 0, write),
+        "a pass drawn after the upload does not drop its retry"
+    );
+    assert!(!mask.gpu_holds(0, 0), "the stamp claims nothing");
+}
+
+/// A binding that ended before the upload is under it.
+#[test]
+fn a_draw_stamp_before_an_upload_does_not_supersede_it() {
+    let mut mask = LevelAuthorityMask::new();
+    mask.gpu_drew(0, 1);
+    let write = mask.number_upload();
+    assert!(!mask.claimed_after(0, 1, write));
+}
+
+/// A staging write after a draw does not undo the draw.
+#[test]
+fn a_draw_stamp_outlives_a_staging_write() {
+    let mut mask = LevelAuthorityMask::new();
+    let write = mask.number_upload();
+    mask.gpu_drew(0, 0);
+    mask.staging_wrote(0, 0);
+    assert!(mask.claimed_after(0, 0, write));
+}
+
+/// A draw stamp supersedes the uploads of its own subresource alone.
+#[test]
+fn a_draw_stamp_supersedes_only_its_own_subresource() {
+    let mut mask = LevelAuthorityMask::new();
+    let write = mask.number_upload();
+    mask.gpu_drew(4, 2);
+    assert!(mask.claimed_after(4, 2, write));
+    for (face, level) in [(0, 0), (3, 2), (5, 2), (4, 1), (4, 3)] {
+        assert!(
+            !mask.claimed_after(face, level, write),
+            "face {face} level {level}"
+        );
+    }
+}
+
+/// Subresources the stamp's storage grew over carry no stamp, even across the clock's wrap.
+#[test]
+fn an_unstamped_subresource_reads_no_draw_across_the_wrap() {
+    let mut mask = LevelAuthorityMask::new();
+    mask.clock = u32::MAX - 1;
+    let write = mask.number_upload();
+    assert_eq!(write, u32::MAX);
+    mask.gpu_drew(0, 3);
+    assert!(mask.claimed_after(0, 3, write), "the stamp reads 1");
+    assert!(
+        !mask.claimed_after(0, 0, write),
+        "an unstamped subresource reads as a stamp"
+    );
+}
+
+/// A draw stamp past the mask stamps nothing.
+#[test]
+fn a_draw_stamp_past_the_mask_stamps_nothing() {
+    let mut mask = LevelAuthorityMask::new();
+    let write = mask.number_upload();
+    mask.gpu_drew(FACE_COUNT, 0);
+    mask.gpu_drew(0, u32::BITS as usize);
+    assert!(!mask.claimed_after(FACE_COUNT, 0, write));
+    assert!(!mask.claimed_after(0, u32::BITS as usize, write));
 }
 
 /// A subresource past the mask is never claimed, so nothing supersedes its uploads.

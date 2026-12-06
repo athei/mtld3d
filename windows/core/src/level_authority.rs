@@ -17,17 +17,22 @@
 //! it. One that leaves pixels untouched needs the level read back first, or the
 //! staging the next upload pushes holds the GPU's pixels nowhere.
 //!
-//! An upload the encoder declined is retried at a later bind, after GPU writes
-//! the application issued after it. The mask numbers every upload and every
-//! claim on one clock, so the retry can tell a claim made after its upload,
-//! whose pixels are newer than the ones it carries, from one it was scheduled
-//! under ([`LevelAuthorityMask::claimed_after`]).
+//! An upload the encoder declined is retried once the API thread learns of the
+//! decline, after GPU writes the application issued after it. The mask numbers
+//! every upload and every claim on one clock, so the retry can tell a claim
+//! made after its upload, whose pixels are newer than the ones it carries, from
+//! one it was scheduled under ([`LevelAuthorityMask::claimed_after`]).
 //!
-//! A render-target or a shared texture is drawn into without anything
-//! recording when, so a CPU read of one presumes the GPU drew into it and
-//! reads it back ([`LevelAuthorityMask::gpu_presumed`]). That claim reads no
-//! time off the clock, and a declined write it finds pending stays the newer
-//! copy, as a write whose upload has not run yet does.
+//! Passes draw into a level bound as an attachment without claiming it, so
+//! the binding is what the clock reads: a level leaving an attachment slot,
+//! and a level still bound when a retry is weighed, is stamped
+//! ([`LevelAuthorityMask::gpu_drew`]). Every pass that drew into the level
+//! ran before that stamp, so a stamp after an upload supersedes it as a claim
+//! does.
+//!
+//! A CPU read of a render-target or a shared texture presumes the GPU drew
+//! into it and reads it back ([`LevelAuthorityMask::gpu_presumed`]). That
+//! claim reads no time off the clock and drops no retry.
 
 /// What a CPU write of a texture subresource has to do about the GPU's copy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +69,11 @@ pub struct LevelAuthorityMask {
     /// Grown at a subresource's first claim, so a texture nothing claims
     /// carries none.
     claimed_at: Vec<u32>,
+    /// The clock value of each subresource's latest draw stamp, laid out as `claimed_at`.
+    ///
+    /// `None` for a subresource never stamped: a zero would read as a stamp
+    /// after every upload numbered in the half of the clock before it.
+    drawn_at: Vec<Option<u32>>,
 }
 
 impl LevelAuthorityMask {
@@ -75,6 +85,7 @@ impl LevelAuthorityMask {
             presumed: [0; FACE_COUNT as usize],
             clock: 0,
             claimed_at: Vec::new(),
+            drawn_at: Vec::new(),
         }
     }
 
@@ -91,6 +102,27 @@ impl LevelAuthorityMask {
             self.claimed_at.resize(index + 1, 0);
         }
         self.claimed_at[index] = now;
+    }
+
+    /// Stamp that passes may have drawn into `(face, level)` up to now.
+    ///
+    /// Called when the level leaves an attachment slot, and for a level still
+    /// bound when a retry is weighed. A pass draws into a level only while it
+    /// is bound, so every such pass ran before the stamp that closes or cuts
+    /// its binding, and [`Self::claimed_after`] reads the stamp as it reads a
+    /// claim. A binding that drew only before an upload it spans still
+    /// stamps after it, and drops that upload's retry. The stamp claims
+    /// nothing: the read and write plans stay as they were.
+    pub fn gpu_drew(&mut self, face: u32, level: usize) {
+        if face >= FACE_COUNT || level >= u32::BITS as usize {
+            return;
+        }
+        let now = self.tick();
+        let index = level * FACE_COUNT as usize + face as usize;
+        if self.drawn_at.len() <= index {
+            self.drawn_at.resize(index + 1, None);
+        }
+        self.drawn_at[index] = Some(now);
     }
 
     /// Presume the GPU drew into `(face, level)` at a time nothing recorded.
@@ -122,24 +154,37 @@ impl LevelAuthorityMask {
         self.tick()
     }
 
-    /// Whether the GPU holds `(face, level)` by a claim made after the upload numbered `upload`.
+    /// Whether a GPU write recorded after the upload numbered `upload` supersedes it.
     ///
-    /// Such a claim is a GPU write the application issued after the write the
-    /// upload carries, so the GPU's copy is the newer one: a retry of that
-    /// upload would put older pixels over it. A claim the upload was scheduled
-    /// under is older than the upload, which lands over it as the application
-    /// ordered them, and so is a presumed claim, which has no time. The clock
-    /// wraps, and the comparison holds while fewer than 2^31 readings separate
-    /// the claim from the upload.
+    /// A standing claim made after the upload, or a draw stamp after it
+    /// ([`Self::gpu_drew`]), is a GPU write the application issued after the
+    /// write the upload carries, so the GPU's copy is the newer one: a retry
+    /// of that upload would put older pixels over it. A claim or a stamp the
+    /// upload was scheduled after is older than the upload, which lands over it
+    /// as the application ordered them, and a presumed claim has no time. A
+    /// draw stamp outlives a staging write, which does not undo the draw. The
+    /// clock wraps, and the comparison holds while fewer than 2^31 readings
+    /// separate the write from the upload.
     #[must_use]
     pub fn claimed_after(&self, face: u32, level: usize, upload: u32) -> bool {
-        if !self.gpu_holds(face, level) || self.presumed(face, level) {
+        if face >= FACE_COUNT || level >= u32::BITS as usize {
             return false;
         }
+        let after = |stamp: u32| stamp.wrapping_sub(upload).cast_signed() > 0;
         let index = level * FACE_COUNT as usize + face as usize;
-        self.claimed_at
-            .get(index)
-            .is_some_and(|&claim| claim.wrapping_sub(upload).cast_signed() > 0)
+        let claimed = self.gpu_holds(face, level)
+            && !self.presumed(face, level)
+            && self
+                .claimed_at
+                .get(index)
+                .is_some_and(|&claim| after(claim));
+        claimed
+            || self
+                .drawn_at
+                .get(index)
+                .copied()
+                .flatten()
+                .is_some_and(after)
     }
 
     /// Whether the Metal texture holds pixels `(face, level)`'s staging does not.

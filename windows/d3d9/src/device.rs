@@ -2854,12 +2854,10 @@ impl DeviceInner {
     /// Act on what the encoder made of the uploads of the frame just ended.
     ///
     /// Runs once per `Present`, before the frame is stamped: a declined
-    /// upload is marked dirty again so the next frame's bind-time flush
-    /// re-schedules the region, unless a GPU write claimed the subresource
-    /// after the upload, and a level that was holding its staging for the
-    /// emitted answer releases it. A texture drawn on the GPU publishes its
-    /// retries in application order here, at the end of the frame, under the
-    /// passes the next frames draw into it. The declines are applied first, so a
+    /// upload is marked dirty again and published in application order, at
+    /// the end of this frame, unless the GPU wrote the subresource after the
+    /// upload, and a level that was holding its staging for the emitted
+    /// answer releases it. The declines are applied first, so a
     /// level whose later upload was declined is dirty by the time its earlier
     /// release is considered and keeps the pages the retry reads. A texture
     /// released between the answer and this drain has left the registry, and
@@ -2890,6 +2888,7 @@ impl DeviceInner {
             let ti = unsafe { &mut *ptr };
             if crate::texture::redirty_declined_upload(
                 ti,
+                self.bound_rt(),
                 entry.face,
                 entry.level as usize,
                 entry.rect,
@@ -2917,7 +2916,7 @@ impl DeviceInner {
             // `evict_managed_resources` takes one: API calls are serialized,
             // so no release or migration runs between the two loops.
             let ti = unsafe { &mut *ptr };
-            crate::texture::publish_gpu_drawn_write(ti, self);
+            crate::texture::flush_converted_mips(ti, self);
         }
         if !declined.is_empty() {
             mtld3d_shared::log_once_info!(
