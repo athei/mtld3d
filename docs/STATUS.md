@@ -331,8 +331,9 @@ does less than the build Wine loads:
 - `GetDC` is refused.
 - No shared texture is opened.
 - The capture hotkey is not read, which is logged once.
-- Only the `csgo` app profile can match: the others need a field of the PE
-  version resource, which a host has none of.
+- Only the `csgo` and `left4dead` app profiles can match, on the executable
+  name and the Steam app id: the others need a field of the PE version
+  resource, which a host has none of.
 - No adapter monitor, and a zero adapter LUID.
 - Three exported symbols, the factories and `mtld3d_set_lock_memory_source`,
   and one copy of the library per process.

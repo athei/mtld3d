@@ -17038,14 +17038,15 @@ pub fn warn_present_params_fields_once(pp: &mtld3d_types::D3DPRESENT_PARAMETERS)
         );
     }
     if pp.full_screen_refresh_rate_in_hz != 0 {
-        // A fullscreen device asks user32 for a settable mode at this rate and
-        // retries without it (`mode_set_attempts`); a request that is no
-        // settable mode sets nothing. Either way presentation paces to the
+        // When the size of a settable mode is not already current, a fullscreen
+        // device asks user32 for it at this rate and retries without it
+        // (`mode_set_attempts`); a size that is already current, or no
+        // settable mode, sets nothing. Either way presentation paces to the
         // display's current rate, capped by `present.maxFps`.
         mtld3d_shared::log_once_warn!(target: crate::LOG_TARGET,
-            "present parameters: FullScreen_RefreshRateInHz={} requested; the mode-set asks \
-             user32 for it and falls back to any rate user32 lists for the size, and \
-             presentation follows the display's current rate",
+            "present parameters: FullScreen_RefreshRateInHz={} requested; when the size is not \
+             already current the mode-set asks user32 for it and falls back to any rate user32 \
+             lists for the size, and presentation follows the display's current rate",
             pp.full_screen_refresh_rate_in_hz
         );
     }

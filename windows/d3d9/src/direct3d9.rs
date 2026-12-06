@@ -1627,12 +1627,9 @@ pub fn resolve_backbuffer_dims(
 /// With the key on, the request is a size the emulated list leaves out too.
 /// Only a Wine build gets here; the native build refuses fullscreen.
 fn log_unsettable_request(request: (u32, u32), client: (u32, u32)) {
-    let desktop = &ADAPTER_MODES.desktop;
-    if fits_display(
-        request,
-        (desktop.width, desktop.height),
-        device_info().panel,
-    ) {
+    let desktop = (ADAPTER_MODES.desktop.width, ADAPTER_MODES.desktop.height);
+    let panel = device_info().panel;
+    if fits_display(request, desktop, panel) {
         mtld3d_shared::log_once_info!(
             target: LOG_TARGET,
             "fullscreen device: requested {}x{} is no display mode user32 lists, so the back \
@@ -1642,9 +1639,18 @@ fn log_unsettable_request(request: (u32, u32), client: (u32, u32)) {
             request.0, request.1, client.0, client.1,
         );
     } else {
+        // An unknown panel (a zero dimension) bounds nothing; the desktop alone does.
+        let bound = if panel.0 == 0 || panel.1 == 0 {
+            format!("the {}x{} desktop", desktop.0, desktop.1)
+        } else {
+            format!(
+                "the {}x{} panel or the {}x{} desktop",
+                panel.0, panel.1, desktop.0, desktop.1
+            )
+        };
         mtld3d_shared::log_once_info!(
             target: LOG_TARGET,
-            "fullscreen device: requested {}x{} is larger than the display, so the back buffer \
+            "fullscreen device: requested {}x{} is larger than {bound}, so the back buffer \
              follows the window ({}x{}) instead",
             request.0, request.1, client.0, client.1,
         );

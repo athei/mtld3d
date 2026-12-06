@@ -248,6 +248,26 @@ fn a_size_fits_the_display_within_the_desktop_and_the_known_panel() {
 }
 
 #[test]
+fn a_listed_size_is_settable_exactly_when_it_fits_the_display() {
+    let extra = [(4200, 2160), (3840, 2700), (0, 480), (640, 0)];
+    let candidates: Vec<(u32, u32)> = MBP_WINE_SIZES.iter().copied().chain(extra).collect();
+    for (desktop, panel) in [(MORE_SPACE, MBP), (MORE_SPACE, (0, 0)), ((1728, 1117), MBP)] {
+        let mut settable = select_mode_sizes(desktop, candidates.iter().copied());
+        drop_sizes_above_panel(&mut settable, panel);
+        for &size in &candidates {
+            if size == desktop || size.0 == 0 || size.1 == 0 {
+                continue;
+            }
+            assert_eq!(
+                settable.contains(&size),
+                fits_display(size, desktop, panel),
+                "{size:?} on {desktop:?} with panel {panel:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn sizes_in_points_with_retina_mode_off_all_fit_the_panel() {
     // With RetinaMode off the desktop of "More Space" is 2056x1329 points,
     // and every size Wine lists is below the panel's pixels.

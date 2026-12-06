@@ -168,7 +168,7 @@ pub fn select_mode_sizes(
     let (host_w, host_h) = current;
     let mut sizes = vec![current];
     for (w, h) in candidates {
-        if w == 0 || h == 0 || w > host_w || h > host_h || sizes.contains(&(w, h)) {
+        if w == 0 || h == 0 || !fits_within((w, h), (host_w, host_h)) || sizes.contains(&(w, h)) {
             continue;
         }
         sizes.push((w, h));
@@ -188,18 +188,14 @@ pub fn drop_sizes_above_panel(
     settable: &mut Vec<(u32, u32)>,
     panel: (u32, u32),
 ) -> Vec<(u32, u32)> {
-    let (panel_w, panel_h) = panel;
     let Some(&desktop) = settable.first() else {
         return Vec::new();
     };
-    if panel_w == 0 || panel_h == 0 {
-        return Vec::new();
-    }
     let mut dropped = Vec::new();
-    settable.retain(|&(w, h)| {
-        let keep = (w, h) == desktop || (w <= panel_w && h <= panel_h);
+    settable.retain(|&size| {
+        let keep = size == desktop || fits_panel(size, panel);
         if !keep {
-            dropped.push((w, h));
+            dropped.push(size);
         }
         keep
     });
@@ -208,15 +204,13 @@ pub fn drop_sizes_above_panel(
 
 /// Whether `size` fits both `desktop` and, when it is known, `panel` on each axis.
 ///
-/// [`select_mode_sizes`] and [`drop_sizes_above_panel`] keep every size Win32
-/// lists that fits, so a request that fits and is still not settable is one
-/// Win32 does not list. A panel with a zero dimension is unknown and places no
-/// constraint.
+/// The same bounds [`select_mode_sizes`] and [`drop_sizes_above_panel`] apply,
+/// through the same predicates, so a size Win32 lists that fits is settable,
+/// and a request that fits and is still not settable is one Win32 does not
+/// list. A panel with a zero dimension is unknown and places no constraint.
 #[must_use]
 pub const fn fits_display(size: (u32, u32), desktop: (u32, u32), panel: (u32, u32)) -> bool {
-    let (w, h) = size;
-    let panel_known = panel.0 != 0 && panel.1 != 0;
-    w <= desktop.0 && h <= desktop.1 && (!panel_known || (w <= panel.0 && h <= panel.1))
+    fits_within(size, desktop) && fits_panel(size, panel)
 }
 
 /// The sizes `EnumAdapterModes` serves, from the settable ones: smallest first, at most `max`.
@@ -319,6 +313,16 @@ pub fn served_mode_indices(
         .filter(|(_, size)| served.contains(size))
         .filter_map(|(index, _)| u32::try_from(index).ok())
         .collect()
+}
+
+/// Whether `size` is no larger than `bound` on either axis.
+const fn fits_within(size: (u32, u32), bound: (u32, u32)) -> bool {
+    size.0 <= bound.0 && size.1 <= bound.1
+}
+
+/// Whether `size` fits `panel`, which places no constraint while a dimension of it is 0.
+const fn fits_panel(size: (u32, u32), panel: (u32, u32)) -> bool {
+    panel.0 == 0 || panel.1 == 0 || fits_within(size, panel)
 }
 
 fn pixels((w, h): (u32, u32)) -> u64 {
