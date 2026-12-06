@@ -17,17 +17,21 @@
 //! are split again by the class that decides whether the copy can be released
 //! at all, so the line names which holder keeps the space rather than leaving
 //! it to a guess. Beside them goes what `d3d9.dll`'s heap has committed, page
-//! boxes included, which bounds everything else the image allocates.
+//! boxes included, which bounds everything else the image allocates, with the
+//! frame arenas split out of the part outside the page boxes and the peaks of
+//! both the heap and the page boxes, which tell blocks still held from memory
+//! the allocator kept after a peak.
 //!
 //! The walk runs on a thread of the device's own (`mtld3d-mem-watch`), never
 //! on the presenting thread, which pays a counter bump and a load per present
 //! and hands the thread a sample index every `SAMPLE_EVERY` presents
 //! (`mtld3d_core::watch_handoff` holds the protocol). The thread walks,
 //! advances the threshold latches, reads the process-wide holder figures,
-//! formats and logs. Two figures only the API thread can read safely: the
+//! formats and logs. Some figures only the API thread can read safely: the
 //! live textures' footprint (staging the API thread changes without a lock),
-//! the upload leases (behind the encoder's retirement lock) and the
-//! upload-snapshot arena (the API thread's alone). The thread
+//! the upload leases (behind the encoder's retirement lock), the
+//! upload-snapshot arena and the open frame's arena (the API thread's alone),
+//! and the frame arenas in flight (behind the retirement lock). The thread
 //! asks for them only when a line is due, and the next present answers, so a
 //! line is logged a present or two after its walk. When no present answers
 //! within `FIGURES_WAIT`, the threshold lines are logged without those figures
@@ -53,8 +57,8 @@ use std::{
 use log::{debug, info, warn};
 use mtld3d_core::{
     address_space::{
-        FREE_THRESHOLDS_MIB, FreeSpace, LARGEST_THRESHOLDS_MIB, PageBoxHolders, ThresholdReport,
-        UNSAMPLED, cycles_to_micros, threshold_step,
+        FREE_THRESHOLDS_MIB, FreeSpace, HeapFigures, LARGEST_THRESHOLDS_MIB, PageBoxHolders,
+        ThresholdReport, UNSAMPLED, cycles_to_micros, threshold_step,
     },
     hud_stats::largest_free_word,
     thread_wait::wait_until_finished,
@@ -188,6 +192,11 @@ struct DeviceFigures {
     upload_leases: u64,
     /// Chunks of the upload-snapshot arena, which only the API thread changes.
     texture_snapshots: u64,
+    /// Chunks of the device's frame arenas.
+    ///
+    /// The open frame's, which only the API thread changes, and the ones the
+    /// packets in flight and the kept recording storage hold.
+    frame_arenas: u64,
 }
 
 /// One sample's walk, with what it cost.
@@ -322,27 +331,27 @@ impl Watch for AddressSpaceWatch {
                         || {
                             format!(
                                 "no present answered within {} s of the walk, so the device's \
-                                 textures, mip data, texture staging, upload leases and texture \
-                                 snapshots are not counted; {}",
+                                 textures, mip data, texture staging, upload leases, texture \
+                                 snapshots and frame arenas are not counted; {}; {}",
                                 FIGURES_WAIT.as_secs(),
-                                process_page_boxes()
+                                process_page_boxes(),
+                                heap_figures(mtld3d_core::page_box::live_bytes(), None)
                             )
                         },
                         |figures| {
+                            let holders = page_box_holders(figures);
                             format!(
-                                "mtld3d holds {} textures with {} MiB of mip data; {}",
+                                "mtld3d holds {} textures with {} MiB of mip data; {holders}; {}",
                                 figures.footprint.count,
                                 figures.footprint.mip_bytes >> 20,
-                                page_box_holders(figures)
+                                heap_figures(holders.total, Some(figures.frame_arenas))
                             )
                         },
                     );
                     warn!(
                         target: LOG_TARGET,
                         "address space: {what} {value} MiB (below {threshold} MiB); {free} MiB \
-                         free, largest free block {largest} MiB; {device}; d3d9.dll heap {} MiB \
-                         committed",
-                        heap_committed_bytes() >> 20
+                         free, largest free block {largest} MiB; {device}"
                     );
                 }
             }
@@ -465,6 +474,8 @@ impl DeviceInner {
             footprint: self.live_texture_footprint(),
             upload_leases: self.encoder.upload_lease_bytes(),
             texture_snapshots: self.texture_snapshot_bytes(),
+            frame_arenas: self.current_frame.scratch.capacity_bytes()
+                + self.encoder.frame_arena_bytes(),
         }
     }
 
@@ -563,17 +574,17 @@ fn process_page_boxes() -> String {
 fn log_breakdown(space: &str, figures: &DeviceFigures) {
     let fp = &figures.footprint;
     let vbib = mtld3d_core::buffer_backing::live_backing_bytes();
+    let holders = page_box_holders(figures);
     debug!(
         target: LOG_TARGET,
-        "address space: {space}; mtld3d holds {} textures with {} MiB of mip data; {}; \
-         d3d9.dll heap {} MiB committed; texture staging split default static {} / \
+        "address space: {space}; mtld3d holds {} textures with {} MiB of mip data; {holders}; \
+         {}; texture staging split default static {} / \
          render target {} / default dynamic {} / other {}, {} MiB before page rounding; \
          vertex/index backing split writeonly static {} / dynamic {} / other {}; \
          locks on static default textures {}",
         fp.count,
         fp.mip_bytes >> 20,
-        page_box_holders(figures),
-        heap_committed_bytes() >> 20,
+        heap_figures(holders.total, Some(figures.frame_arenas)),
         fp.staging_default_static >> 20,
         fp.staging_render_target >> 20,
         fp.staging_default_dynamic >> 20,
@@ -586,14 +597,22 @@ fn log_breakdown(space: &str, figures: &DeviceFigures) {
     );
 }
 
-/// Bytes `d3d9.dll`'s snmalloc holds committed, its page boxes included.
+/// What `d3d9.dll`'s snmalloc holds committed, set against `page_boxes` and `frame_arenas`.
 ///
 /// snmalloc's backend counts the chunks it has committed and handed to its
-/// allocators, two atomic loads: every heap block of this image, the page
-/// boxes, and what the per-thread caches keep for reuse. It is not the
-/// image's share of the address space, which reserves ahead of commit.
-fn heap_committed_bytes() -> u64 {
-    snmalloc_rs::SnMalloc::memory_stats().current_memory_usage as u64
+/// allocators, and the most it has had at once, two atomic loads: every heap
+/// block of this image, the page boxes, and what the per-thread caches keep
+/// for reuse. It is not the image's share of the address space, which
+/// reserves ahead of commit.
+fn heap_figures(page_boxes: u64, frame_arenas: Option<u64>) -> HeapFigures {
+    let stats = snmalloc_rs::SnMalloc::memory_stats();
+    HeapFigures {
+        committed: stats.current_memory_usage as u64,
+        committed_peak: stats.peak_memory_usage as u64,
+        page_boxes,
+        page_boxes_peak: mtld3d_core::page_box::peak_bytes(),
+        frame_arenas,
+    }
 }
 
 /// Step `latch` over `thresholds` with this sample's `value_mib`, once per process.
