@@ -386,24 +386,16 @@ fn luminance_render_target_draws_reads_back_and_samples() {
             && stretched.g == stretched.b,
         "stretched luminance {stretched:?}"
     );
-    if !h.device_is_paravirtual() {
-        let px = sample_center(&h, &tex);
-        assert!(
-            (126..=130).contains(&px.r) && px.r == px.g && px.g == px.b,
-            "sample {px:?}"
-        );
-    }
+    let px = sample_center(&h, &tex);
+    assert!(
+        (126..=130).contains(&px.r) && px.r == px.g && px.g == px.b,
+        "sample {px:?}"
+    );
 }
 
 #[test]
 fn luminance_format_samples_gray() {
     let h = Harness::new();
-    if h.device_is_paravirtual() {
-        // The paravirtual device samples a swizzle view through the base
-        // texture's lanes, so the lane this format fills by swizzle reads the
-        // stored byte there.
-        return;
-    }
     let tex = h.create_texture(1, 1, 1, 0, D3DFMT_L8, 0);
     tex.lock_rect(0, 0).write::<u8>(&[0x80]);
     let px = sample_center(&h, &tex);
@@ -596,24 +588,6 @@ fn nonzero_texels(locked: &LockedRect<'_>, width: usize, height: usize) -> usize
         .sum()
 }
 
-/// Asserts a sampled X8R8G8B8 pixel, leaving the swizzle-filled alpha lane to physical GPUs.
-///
-/// The colour lanes are the stored bytes and are compared on every device.
-/// Alpha is one only through the view swizzle that fills the X byte. The
-/// paravirtual device samples a swizzle view through the base texture's lanes,
-/// so zeroed staging samples alpha zero there; alpha is left out of the
-/// comparison on that device and required on every physical GPU.
-#[track_caller]
-fn assert_x8_pixel_eq(h: &Harness, actual: u32, expected: u32, context: &str) {
-    const COLOUR: u32 = 0x00FF_FFFF;
-    let mask = if h.device_is_paravirtual() {
-        COLOUR
-    } else {
-        u32::MAX
-    };
-    assert_pixel_eq(actual & mask, expected & mask, context);
-}
-
 /// A whole-level lock that writes part of a new managed level samples black for the rest.
 ///
 /// D3D9 backs a new managed texture's system-memory copy with zeroed memory,
@@ -644,13 +618,8 @@ fn a_partly_written_level_samples_black_where_the_lock_wrote_nothing() {
     let [written, unwritten, last_row] =
         sample_points(&h, &tex, [(320, 60), (320, 300), (320, 476)]);
     assert_pixel_eq(written, GREEN, "the rows the lock wrote");
-    assert_x8_pixel_eq(&h, unwritten, BLACK, "the rows the lock left alone");
-    assert_x8_pixel_eq(
-        &h,
-        last_row,
-        BLACK,
-        "the last row, which the lock left alone",
-    );
+    assert_pixel_eq(unwritten, BLACK, "the rows the lock left alone");
+    assert_pixel_eq(last_row, BLACK, "the last row, which the lock left alone");
 }
 
 /// The first lock of a new managed level reads zero, a `D3DLOCK_READONLY` one included.
@@ -700,8 +669,7 @@ fn add_dirty_rect_after_a_partial_lock_uploads_zero_outside_the_lock() {
     assert_eq!(tex.add_dirty_rect(), 0, "AddDirtyRect");
     let [inside, outside] = sample_points(&h, &tex, [(160, 120), (480, 360)]);
     assert_pixel_eq(inside, GREEN, "the quadrant the lock wrote");
-    assert_x8_pixel_eq(
-        &h,
+    assert_pixel_eq(
         outside,
         BLACK,
         "the quadrants the lock left alone upload as zero",
@@ -732,8 +700,7 @@ fn update_texture_from_a_partly_written_system_memory_source_copies_zero() {
     assert_eq!(h.update_texture_hr(&src, &dst), 0, "UpdateTexture");
     let [inside, outside] = sample_points(&h, &dst, [(160, 120), (480, 360)]);
     assert_pixel_eq(inside, GREEN, "the quadrant the source's lock wrote");
-    assert_x8_pixel_eq(
-        &h,
+    assert_pixel_eq(
         outside,
         BLACK,
         "the quadrants the source's lock left alone copy as zero",
@@ -755,8 +722,8 @@ fn update_texture_from_a_never_written_system_memory_source_copies_zero() {
     let dst = h.create_texture(SIZE.0, SIZE.1, 1, 0, D3DFMT_X8R8G8B8, D3DPOOL_DEFAULT);
     assert_eq!(h.update_texture_hr(&src, &dst), 0, "UpdateTexture");
     let [centre, corner] = sample_points(&h, &dst, [(320, 240), (630, 470)]);
-    assert_x8_pixel_eq(&h, centre, BLACK, "the copied level's centre");
-    assert_x8_pixel_eq(&h, corner, BLACK, "the copied level's last texel");
+    assert_pixel_eq(centre, BLACK, "the copied level's centre");
+    assert_pixel_eq(corner, BLACK, "the copied level's last texel");
 }
 
 /// The first lock of a face of a new managed cube reads zero.
@@ -831,8 +798,8 @@ fn add_dirty_rect_on_a_never_locked_managed_level_uploads_zero() {
     let tex = h.create_texture(SIZE.0, SIZE.1, 1, 0, D3DFMT_X8R8G8B8, D3DPOOL_MANAGED);
     assert_eq!(tex.add_dirty_rect(), 0, "AddDirtyRect");
     let [centre, corner] = sample_points(&h, &tex, [(320, 240), (630, 470)]);
-    assert_x8_pixel_eq(&h, centre, BLACK, "the published level's centre");
-    assert_x8_pixel_eq(&h, corner, BLACK, "the published level's last texel");
+    assert_pixel_eq(centre, BLACK, "the published level's centre");
+    assert_pixel_eq(corner, BLACK, "the published level's last texel");
 }
 
 /// `UpdateTexture` from a new system-memory cube nothing wrote copies zero into every face.
@@ -856,8 +823,7 @@ fn update_texture_from_a_never_written_system_memory_cube_copies_zero() {
     let dst = h.create_cube_texture_owned(EDGE, 1, 0, D3DFMT_X8R8G8B8, D3DPOOL_DEFAULT);
     assert_eq!(h.update_cube_texture_hr(&src, &dst), 0, "UpdateTexture");
     for direction_x in [1.0, -1.0] {
-        assert_x8_pixel_eq(
-            &h,
+        assert_pixel_eq(
             sample_cube_x(&h, &dst, direction_x),
             BLACK,
             &format!("the copied face toward x = {direction_x}"),
@@ -5463,12 +5429,6 @@ fn volume_level_lock_box_writes_reach_the_texture() {
 #[test]
 fn v8u8_signed_texture_samples_nonzero() {
     let h = Harness::new();
-    if h.device_is_paravirtual() {
-        // The paravirtual device samples a swizzle view through the base
-        // texture's lanes, so the lane this format fills by swizzle reads the
-        // stored byte there.
-        return;
-    }
     // Signed bytes: 0x7F = +127 ≈ +1.0 in each channel.
     let tex = h.create_texture(1, 1, 1, 0, D3DFMT_V8U8, 0);
     tex.lock_rect(0, 0).write::<u8>(&[0x7F, 0x7F]);
@@ -6358,12 +6318,6 @@ fn reversed_channel_formats_sample_their_texels() {
 #[test]
 fn x8b8g8r8_samples_alpha_as_one() {
     let h = Harness::new();
-    if h.device_is_paravirtual() {
-        // The paravirtual device samples a swizzle view through the base
-        // texture's lanes, so the lane this format fills by swizzle reads the
-        // stored byte there.
-        return;
-    }
     let tex = h.create_texture(1, 1, 1, 0, D3DFMT_X8B8G8R8, D3DPOOL_MANAGED);
     // R = 0xFF, G = 0x40, B = 0x20, padding byte 0x00.
     tex.lock_rect(0, 0).write_u32(&[0x0020_40FF]);
@@ -7955,44 +7909,6 @@ fn blend_texture_alpha_premultiplied() {
     assert!(failures.is_empty(), "PM failures: {failures:x?}");
 }
 
-/// Asserts a sampled V16U16 pixel, leaving the swizzle-filled blue lane to physical GPUs.
-///
-/// Red and green are the stored signed lanes and are compared on every device,
-/// and so is alpha, which a two-channel format samples as one with or without
-/// a swizzle. Blue is one only through the view swizzle. The paravirtual
-/// device samples a swizzle view through the base texture's lanes, so blue is
-/// left out of the comparison there and required on every physical GPU.
-#[track_caller]
-fn assert_v16u16_pixel(h: &Harness, actual: u32, expected: u32, tol: u8, context: &str) {
-    const BLUE: u32 = 0x0000_00ff;
-    let mask = if h.device_is_paravirtual() {
-        !BLUE
-    } else {
-        u32::MAX
-    };
-    assert_pixel_approx(actual & mask, expected & mask, tol, context);
-}
-
-/// Asserts an exact sampled pixel for a signed format in the shared contract test.
-///
-/// V16U16 takes its blue lane from the view swizzle and goes through
-/// [`assert_v16u16_pixel`]. Q8W8V8U8 stores all four lanes, so every lane is
-/// compared on every device.
-#[track_caller]
-fn assert_signed_texture_pixel(
-    h: &Harness,
-    format: u32,
-    actual: u32,
-    expected: u32,
-    context: &str,
-) {
-    if format == D3DFMT_V16U16 {
-        assert_v16u16_pixel(h, actual, expected, 0, context);
-    } else {
-        assert_pixel_eq(actual, expected, context);
-    }
-}
-
 /// V16U16 preserves signed endpoints and fills missing blue with one.
 #[test]
 fn v16u16_signed_extrema_and_missing_channels() {
@@ -8025,8 +7941,7 @@ fn v16u16_signed_extrema_and_missing_channels() {
     ] {
         let tex = h.create_texture(1, 1, 1, 0, D3DFMT_V16U16, D3DPOOL_MANAGED);
         tex.lock_rect(0, 0).write::<i16>(&[u, v]);
-        assert_v16u16_pixel(
-            &h,
+        assert_pixel_approx(
             sample_center(&h, &tex).to_pixel(),
             expected,
             1,
@@ -8113,8 +8028,7 @@ fn v16u16_native_bytes_mips_and_partial_updates() {
     src.lock_rect(0, 0).write_u32(&[0x0000_7fff; 16]);
     let dst = h.create_texture(4, 4, 1, 0, D3DFMT_V16U16, D3DPOOL_DEFAULT);
     assert_eq!(h.update_texture_hr(&src, &dst), 0);
-    assert_v16u16_pixel(
-        &h,
+    assert_pixel_approx(
         sample_center(&h, &dst).to_pixel(),
         0xffff_00ff,
         0,
@@ -8136,15 +8050,13 @@ fn v16u16_native_bytes_mips_and_partial_updates() {
         ),
         0
     );
-    assert_v16u16_pixel(
-        &h,
+    assert_pixel_approx(
         sample_at(&h, &dst, 400, 300).to_pixel(),
         0xff00_ffff,
         0,
         "partial UpdateSurface",
     );
-    assert_v16u16_pixel(
-        &h,
+    assert_pixel_approx(
         sample_at(&h, &dst, 80, 60).to_pixel(),
         0xffff_00ff,
         0,
@@ -8158,8 +8070,7 @@ fn v16u16_native_bytes_mips_and_partial_updates() {
     assert_eq!(h.set_sampler_state(0, D3DSAMP_MIPFILTER, D3DTEXF_POINT), 0);
     for (level, expected) in [(0, 0xffff_00ff), (1, 0xff00_ffff), (2, 0xffff_ffff)] {
         assert_eq!(h.set_sampler_state(0, D3DSAMP_MAXMIPLEVEL, level), 0);
-        assert_v16u16_pixel(
-            &h,
+        assert_pixel_approx(
             sample_center(&h, &mip).to_pixel(),
             expected,
             0,
@@ -8195,15 +8106,13 @@ fn v16u16_cube_and_volume_updates() {
         } else {
             &src
         };
-        assert_v16u16_pixel(
-            &h,
+        assert_pixel_approx(
             sample_cube_x(&h, sampled, 1.0),
             0xffff_00ff,
             0,
             "positive X cube",
         );
-        assert_v16u16_pixel(
-            &h,
+        assert_pixel_approx(
             sample_cube_x(&h, sampled, -1.0),
             0xff00_ffff,
             0,
@@ -8244,15 +8153,8 @@ fn v16u16_cube_and_volume_updates() {
             h.set_fvf(D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX1 | (D3DFVF_TEXTUREFORMAT3 << 16)),
             0
         );
-        assert_v16u16_pixel(
-            &h,
-            sample_volume_depth(&h, 0.25),
-            0xffff_00ff,
-            0,
-            "first slice",
-        );
-        assert_v16u16_pixel(
-            &h,
+        assert_pixel_approx(sample_volume_depth(&h, 0.25), 0xffff_00ff, 0, "first slice");
+        assert_pixel_approx(
             sample_volume_depth(&h, 0.75),
             0xff00_ffff,
             0,
@@ -8260,13 +8162,7 @@ fn v16u16_cube_and_volume_updates() {
         );
         assert_eq!(h.set_sampler_state(0, D3DSAMP_MIPFILTER, D3DTEXF_POINT), 0);
         assert_eq!(h.set_sampler_state(0, D3DSAMP_MAXMIPLEVEL, 1), 0);
-        assert_v16u16_pixel(
-            &h,
-            sample_volume_depth(&h, 0.5),
-            0xffff_ffff,
-            0,
-            "volume mip",
-        );
+        assert_pixel_approx(sample_volume_depth(&h, 0.5), 0xffff_ffff, 0, "volume mip");
         assert_eq!(h.set_sampler_state(0, D3DSAMP_MAXMIPLEVEL, 0), 0);
         assert_eq!(h.clear_texture(0), 0);
     }
@@ -8381,18 +8277,14 @@ fn signed_texture_queries_and_noautogen<T: Copy>(
             assert_eq!(tex.auto_gen_filter_type(), D3DTEXF_POINT);
             tex.lock_rect(0, 0).write(&[first; 16]);
             tex.generate_mip_sub_levels();
-            assert_signed_texture_pixel(
-                h,
-                format,
+            assert_pixel_eq(
                 sample_center(h, &tex).to_pixel(),
                 first_pixel,
                 "NOAUTOGEN top-level upload",
             );
             tex.lock_rect(0, 0).write(&[second; 16]);
             tex.generate_mip_sub_levels();
-            assert_signed_texture_pixel(
-                h,
-                format,
+            assert_pixel_eq(
                 sample_center(h, &tex).to_pixel(),
                 second_pixel,
                 "NOAUTOGEN second publication",
@@ -8423,9 +8315,7 @@ fn signed_texture_queries_and_noautogen<T: Copy>(
                 cube.lock_rect(0, 0, 0).write(&[first; 16]);
             }
             cube.generate_mip_sub_levels();
-            assert_signed_texture_pixel(
-                h,
-                format,
+            assert_pixel_eq(
                 sample_cube_x(h, &cube, 1.0),
                 first_pixel,
                 "NOAUTOGEN cube publication",

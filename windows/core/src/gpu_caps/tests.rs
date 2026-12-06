@@ -5,9 +5,6 @@
 //! blit-staging `bytes_per_row` floor from that field, so a constructor that drifted from the
 //! hardware would move it with nothing else complaining.
 //!
-//! The resolve-retire test pins `resolve_needs_retire` to the `RESOLVE_NEEDS_RETIRE` bit of the
-//! device's answer.
-//!
 //! The GPU-gate tests pin `unsupported_gpu`, the decision `CreateDevice` makes before it creates
 //! anything: an Apple GPU passes whatever else it reports, any other device is refused with a
 //! line that names it, and a process with no Metal device is refused too.
@@ -21,21 +18,6 @@ fn default_matches_apple_silicon() {
 }
 
 #[test]
-fn resolve_retire_follows_the_device_bit() {
-    assert!(!GpuCaps::apple_silicon_default().resolve_needs_retire());
-    let paravirtual = GpuCaps {
-        device_caps: DeviceCapsFlags::RESOLVE_NEEDS_RETIRE | DeviceCapsFlags::SAMPLE_COUNT_4,
-        ..GpuCaps::apple_silicon_default()
-    };
-    assert!(paravirtual.resolve_needs_retire());
-    let other_bits = GpuCaps {
-        device_caps: DeviceCapsFlags::SAMPLER_BORDER | DeviceCapsFlags::SAMPLE_COUNT_4,
-        ..GpuCaps::apple_silicon_default()
-    };
-    assert!(!other_bits.resolve_needs_retire());
-}
-
-#[test]
 fn an_apple_gpu_passes_the_gate() {
     assert_eq!(
         unsupported_gpu(DeviceCapsFlags::APPLE_GPU, "Apple M2"),
@@ -43,7 +25,7 @@ fn an_apple_gpu_passes_the_gate() {
     );
     assert_eq!(
         unsupported_gpu(
-            DeviceCapsFlags::APPLE_GPU | DeviceCapsFlags::RESOLVE_NEEDS_RETIRE,
+            DeviceCapsFlags::APPLE_GPU | DeviceCapsFlags::SAMPLE_COUNT_4,
             "Apple Paravirtual device"
         ),
         None,

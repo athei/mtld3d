@@ -3007,9 +3007,11 @@ fn xyzrhw_emits_half_pixel_offset_window_to_ndc() {
 fn rhw_emits_pos_fixup_selected_depth_clamp() {
     // The XYZRHW epilogue realizes the D3D9 depth-clamp rule in the shader:
     // `pos_fixup.z != 0` (set per-draw when the depth test is inactive)
-    // clamps clip-space z to [0, w]. Shader-side because encoder-level
-    // `MTLDepthClipMode::Clamp` is not honoured by every Metal device, and
-    // AFTER the `fog_z` write so table fog keeps reading unclamped depth.
+    // clamps clip-space z to [0, w]. Shader-side because the hosted runner's
+    // paravirtual GPU ignores encoder-level `MTLDepthClipMode::Clamp` under
+    // the validation layer (probe-metal.yml's `Paravirtual: depth clip mode
+    // clamp` rows), and AFTER the `fog_z` write so table fog keeps reading
+    // unclamped depth.
     let mut vs = default_vs_key();
     vs.flags.set(FfVsFlags::HAS_RHW, true);
     let msl = emit_vs_ff_named(&vs, DEFAULT_VS_ENTRY);

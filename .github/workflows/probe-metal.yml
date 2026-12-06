@@ -2,7 +2,9 @@ name: probe-metal
 
 # Manual only: what a hosted macOS runner exposes to Metal. The OS, the device
 # and the capability bits mtld3d reads, then a clear pass, the texture-view and
-# depth probes, and the pinned Wine booting a prefix. The e2e and conformance
+# depth probes, the pinned Wine booting a prefix, and one row per fault the
+# layer and the e2e suite work around on a paravirtual device, each printing a
+# `VERDICT <row>: fixed` or `VERDICT <row>: FAULT` line. The e2e and conformance
 # legs of ci.yml run on the one image their `runs-on` names; run this on an
 # image before moving them to it, since an image without a Metal device cannot
 # run those legs at all. xcode-27 stays in the matrix as the reference a new
@@ -21,7 +23,9 @@ jobs:
       matrix:
         runner: [xcode-27]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 10
+    # The paravirtual rows compile seven programs, churn textures for up to a
+    # minute and a half and give each device-creation row up to 150 s.
+    timeout-minutes: 25
     steps:
       # For the Wine pin, which lives in the Makefile alone.
       - uses: actions/checkout@v7
@@ -457,3 +461,624 @@ jobs:
           }
           EOF
           swift "$RUNNER_TEMP/depth.swift" || echo "depth probe failed with exit $?"
+      # The rows below measure the faults the layer gated on a paravirtual
+      # device's name (unix/unix/src/metal/device.rs; the sampler gates stay)
+      # and the e2e suite skipped on it. A row that reads FAULT on a new image
+      # is the case for putting its workaround back. Each
+      # prints `VERDICT <row>: fixed` when the device behaves as a real GPU
+      # does and `VERDICT <row>: FAULT` with what it saw otherwise.
+      #
+      # `supports_sampler_border` and `supports_sampler_mirror_clamp`: each
+      # address mode is created in a process of its own, with Metal's
+      # validation layer on as the test legs run it (the Makefile exports
+      # MTL_DEBUG_LAYER=1) and off, since a descriptor the device rejects ends
+      # the process under the layer. A sampler that is created is then sampled
+      # outside the texture, so a mode the device accepts but ignores shows
+      # too. The texture is two texels, red then green.
+      - name: "Paravirtual: sampler address modes"
+        run: |
+          set +e
+          cat > "$RUNNER_TEMP/sampler.swift" <<'EOF'
+          import Metal
+          let mode = CommandLine.arguments[1]
+          let row = "sampler \(mode) MTL_DEBUG_LAYER=\(CommandLine.arguments[2])"
+          guard let d = MTLCreateSystemDefaultDevice() else { print("no device"); exit(3) }
+          let src = """
+          #include <metal_stdlib>
+          using namespace metal;
+          kernel void probe(texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant float2 *uv [[buffer(1)]], device float4 *out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+              out[i] = t.sample(s, uv[i], level(0.0));
+          }
+          """
+          let lib = try! d.makeLibrary(source: src, options: nil)
+          let pso = try! d.makeComputePipelineState(function: lib.makeFunction(name: "probe")!)
+          let queue = d.makeCommandQueue()!
+          let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: 2, height: 1, mipmapped: false)
+          desc.usage = [.shaderRead]; desc.storageMode = .private
+          let tex = d.makeTexture(descriptor: desc)!
+          let staging = d.makeBuffer(bytes: [UInt8(255), 0, 0, 255, 0, 255, 0, 255], length: 8, options: [.storageModeShared])!
+          let up = queue.makeCommandBuffer()!; let blit = up.makeBlitCommandEncoder()!
+          blit.copy(from: staging, sourceOffset: 0, sourceBytesPerRow: 8, sourceBytesPerImage: 8, sourceSize: MTLSize(width: 2, height: 1, depth: 1), to: tex, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
+          blit.endEncoding(); up.commit(); up.waitUntilCompleted()
+          let green: [Float] = [0, 1, 0, 1]
+          let sd = MTLSamplerDescriptor()
+          sd.minFilter = .nearest; sd.magFilter = .nearest
+          var uvs: [SIMD2<Float>] = [SIMD2(1.5, 0.5)]
+          var want: [[Float]] = []
+          switch mode {
+          case "mirror-clamp":
+              // MirrorClampToEdge reads green at both; MirrorRepeat reads red
+              // at 1.75, ClampToEdge reads red at -0.75.
+              sd.sAddressMode = .mirrorClampToEdge; sd.tAddressMode = .clampToEdge
+              uvs = [SIMD2(1.75, 0.5), SIMD2(-0.75, 0.5)]; want = [green, green]
+          case "border-transparent-black":
+              sd.sAddressMode = .clampToBorderColor; sd.tAddressMode = .clampToBorderColor
+              sd.borderColor = .transparentBlack; want = [[0, 0, 0, 0]]
+          case "border-opaque-black":
+              sd.sAddressMode = .clampToBorderColor; sd.tAddressMode = .clampToBorderColor
+              sd.borderColor = .opaqueBlack; want = [[0, 0, 0, 1]]
+          default:
+              sd.sAddressMode = .clampToBorderColor; sd.tAddressMode = .clampToBorderColor
+              sd.borderColor = .opaqueWhite; want = [[1, 1, 1, 1]]
+          }
+          guard let s = d.makeSamplerState(descriptor: sd) else {
+              print("VERDICT \(row): FAULT (makeSamplerState returned nil)")
+              exit(0)
+          }
+          let out = d.makeBuffer(length: 16 * uvs.count, options: [.storageModeShared])!
+          let uvBuf = d.makeBuffer(bytes: uvs, length: MemoryLayout<SIMD2<Float>>.stride * uvs.count, options: [.storageModeShared])!
+          let cb = queue.makeCommandBuffer()!; let enc = cb.makeComputeCommandEncoder()!
+          enc.setComputePipelineState(pso); enc.setTexture(tex, index: 0); enc.setSamplerState(s, index: 0)
+          enc.setBuffer(out, offset: 0, index: 0); enc.setBuffer(uvBuf, offset: 0, index: 1)
+          enc.dispatchThreads(MTLSize(width: uvs.count, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: uvs.count, height: 1, depth: 1))
+          enc.endEncoding(); cb.commit(); cb.waitUntilCompleted()
+          let got = (0..<uvs.count).map { Array(UnsafeBufferPointer(start: out.contents().assumingMemoryBound(to: Float.self) + $0 * 4, count: 4)) }
+          print("VERDICT \(row): \(got == want ? "fixed (created, and it samples the mode)" : "FAULT (created, but it samples another mode)") got \(got) want \(want)")
+          EOF
+          swiftc -swift-version 5 -O -o "$RUNNER_TEMP/sampler" "$RUNNER_TEMP/sampler.swift" || { echo "sampler probe failed to compile"; exit 0; }
+          for layer in 1 0; do
+            for mode in border-transparent-black border-opaque-black border-opaque-white mirror-clamp; do
+              err="$RUNNER_TEMP/sampler-$mode-$layer.err"
+              MTL_DEBUG_LAYER=$layer "$RUNNER_TEMP/sampler" "$mode" "$layer" 2> "$err"
+              rc=$?
+              if [ "$rc" -ne 0 ]; then
+                echo "VERDICT sampler $mode MTL_DEBUG_LAYER=$layer: FAULT (the process exited $rc)"
+                grep -v '^$' "$err" | tail -n 4 | sed 's/^/  /'
+              fi
+            done
+          done
+          exit 0
+      # The resolve fault (StretchRect waited for a resolve to retire on
+      # this device): a multisample colour pass resolves into a
+      # target in one command buffer, committed without a wait, and the next
+      # command buffer of the same queue reads the target's centre, once by a
+      # blit copy (the layer's same-size StretchRect) and once by a compute
+      # read (a shader sampling it). The resolved colour alternates between red
+      # and green, so a read that sees the target's content from before the
+      # resolve finds the other colour. Validation layer on and off.
+      - name: "Paravirtual: resolve then read in the next command buffer"
+        run: |
+          set +e
+          cat > "$RUNNER_TEMP/resolve.swift" <<'EOF'
+          import Metal
+          let layer = CommandLine.arguments[1]
+          guard let d = MTLCreateSystemDefaultDevice() else { print("no device"); exit(3) }
+          let src = """
+          #include <metal_stdlib>
+          using namespace metal;
+          vertex float4 tri(uint vid [[vertex_id]]) {
+              float2 p = float2(float((vid << 1u) & 2u) * 2.0 - 1.0, float(vid & 2u) * 2.0 - 1.0);
+              return float4(p, 0.5, 1.0);
+          }
+          fragment float4 solid(constant float4 &c [[buffer(0)]]) { return c; }
+          kernel void readback(texture2d<float> t [[texture(0)]], device float4 *out [[buffer(0)]]) { out[0] = t.read(uint2(32, 32)); }
+          """
+          let lib = try! d.makeLibrary(source: src, options: nil)
+          let queue = d.makeCommandQueue()!
+          let W = 64
+          let msd = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: W, height: W, mipmapped: false)
+          msd.textureType = .type2DMultisample; msd.sampleCount = 4; msd.usage = [.renderTarget]; msd.storageMode = .private
+          let ms = d.makeTexture(descriptor: msd)!
+          let rd = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: W, height: W, mipmapped: false)
+          rd.usage = [.renderTarget, .shaderRead]; rd.storageMode = .private
+          let rt = d.makeTexture(descriptor: rd)!
+          let p = MTLRenderPipelineDescriptor()
+          p.vertexFunction = lib.makeFunction(name: "tri"); p.fragmentFunction = lib.makeFunction(name: "solid")
+          p.colorAttachments[0].pixelFormat = .bgra8Unorm; p.rasterSampleCount = 4
+          let pso = try! d.makeRenderPipelineState(descriptor: p)
+          let reader = try! d.makeComputePipelineState(function: lib.makeFunction(name: "readback")!)
+          let colours: [[Float]] = [[1, 0, 0, 1], [0, 1, 0, 1]]
+          // The target starts as the colour the first resolve does not write.
+          let pre = queue.makeCommandBuffer()!
+          let pp = MTLRenderPassDescriptor()
+          pp.colorAttachments[0].texture = rt; pp.colorAttachments[0].loadAction = .clear; pp.colorAttachments[0].storeAction = .store
+          pp.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 1, blue: 0, alpha: 1)
+          pre.makeRenderCommandEncoder(descriptor: pp)!.endEncoding(); pre.commit(); pre.waitUntilCompleted()
+          let out = d.makeBuffer(length: 16, options: [.storageModeShared])!
+          let iterations = 300
+          for variant in ["blit copy", "compute read"] {
+              var stale = 0, other = 0, failed = 0
+              for i in 0..<iterations {
+                  var c = colours[i % 2]
+                  let cb1 = queue.makeCommandBuffer()!
+                  let rp = MTLRenderPassDescriptor()
+                  rp.colorAttachments[0].texture = ms; rp.colorAttachments[0].resolveTexture = rt
+                  rp.colorAttachments[0].loadAction = .clear; rp.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+                  rp.colorAttachments[0].storeAction = .multisampleResolve
+                  let e = cb1.makeRenderCommandEncoder(descriptor: rp)!
+                  e.setRenderPipelineState(pso); e.setFragmentBytes(&c, length: 16, index: 0)
+                  e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3); e.endEncoding()
+                  cb1.commit()
+                  let cb2 = queue.makeCommandBuffer()!
+                  if variant == "blit copy" {
+                      let b = cb2.makeBlitCommandEncoder()!
+                      b.copy(from: rt, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: 32, y: 32, z: 0), sourceSize: MTLSize(width: 1, height: 1, depth: 1), to: out, destinationOffset: 0, destinationBytesPerRow: 4, destinationBytesPerImage: 4)
+                      b.endEncoding()
+                  } else {
+                      let k = cb2.makeComputeCommandEncoder()!
+                      k.setComputePipelineState(reader); k.setTexture(rt, index: 0); k.setBuffer(out, offset: 0, index: 0)
+                      k.dispatchThreads(MTLSize(width: 1, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
+                      k.endEncoding()
+                  }
+                  cb2.commit(); cb2.waitUntilCompleted(); cb1.waitUntilCompleted()
+                  if cb1.status != .completed || cb2.status != .completed { failed += 1; continue }
+                  let got: [Float]
+                  if variant == "blit copy" {
+                      let px = UnsafeBufferPointer(start: out.contents().assumingMemoryBound(to: UInt8.self), count: 4)
+                      got = [Float(px[2]) / 255, Float(px[1]) / 255, Float(px[0]) / 255, Float(px[3]) / 255]
+                  } else {
+                      got = Array(UnsafeBufferPointer(start: out.contents().assumingMemoryBound(to: Float.self), count: 4))
+                  }
+                  if got == colours[(i + 1) % 2] { stale += 1 } else if got != c { other += 1 }
+              }
+              let fixed = stale == 0 && other == 0 && failed == 0
+              print("VERDICT resolve then \(variant) in the next command buffer MTL_DEBUG_LAYER=\(layer): \(fixed ? "fixed" : "FAULT") (\(stale) of \(iterations) reads saw the pre-resolve colour, \(other) saw another colour, \(failed) command buffers failed)")
+          }
+          EOF
+          swiftc -swift-version 5 -O -o "$RUNNER_TEMP/resolve" "$RUNNER_TEMP/resolve.swift" || { echo "resolve probe failed to compile"; exit 0; }
+          for layer in 1 0; do
+            MTL_DEBUG_LAYER=$layer "$RUNNER_TEMP/resolve" "$layer" || echo "VERDICT resolve MTL_DEBUG_LAYER=$layer: FAULT (the process exited $?)"
+          done
+          exit 0
+      # The transient create refusal (texture creates were retried on this
+      # device for up to 255 ms): three processes at once, eight threads
+      # each, create and release textures of the shapes the layer makes
+      # (private storage, with and without render-target usage and mips),
+      # with a channel-swizzle view and an sRGB view of each, and clear some
+      # of them on the GPU meanwhile. Every nil create or view is a refusal.
+      # The validation layer is on, as
+      # in the test legs. Each process stops at 400000 creates or 80 s. Then
+      # the kernel's `Object already exists` lines in the system log, which
+      # accompanied the refusals.
+      - name: "Paravirtual: texture create and release churn"
+        run: |
+          set +e
+          cat > "$RUNNER_TEMP/churn.swift" <<'EOF'
+          import Foundation
+          import Metal
+          final class Tally: @unchecked Sendable {
+              let lock = NSLock()
+              var made = 0, textureRefusals = 0, viewRefusals = 0
+              func add(_ m: Int, _ t: Int, _ v: Int) { lock.lock(); made += m; textureRefusals += t; viewRefusals += v; lock.unlock() }
+          }
+          let tag = CommandLine.arguments[1]
+          guard let d = MTLCreateSystemDefaultDevice() else { print("no device"); exit(3) }
+          let queue = d.makeCommandQueue()!
+          let threads = 8, perThread = 50000
+          let start = Date()
+          let deadline = start.addingTimeInterval(80)
+          let tally = Tally()
+          let sizes = [16, 64, 256, 1024]
+          let formats: [MTLPixelFormat] = [.bgra8Unorm, .rgba8Unorm, .r8Unorm, .rg16Float]
+          let swizzle = MTLTextureSwizzleChannels(red: .red, green: .green, blue: .blue, alpha: .one)
+          DispatchQueue.concurrentPerform(iterations: threads) { t in
+              var made = 0, texNil = 0, viewNil = 0
+              for i in 0..<perThread {
+                  if Date() >= deadline { break }
+                  autoreleasepool {
+                      let size = sizes[(i + t) % sizes.count]
+                      let format = formats[(i / 4 + t) % formats.count]
+                      let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: size, height: size, mipmapped: i % 3 == 0)
+                      let renderTarget = i % 2 == 0
+                      desc.usage = renderTarget ? [.shaderRead, .renderTarget] : [.shaderRead]
+                      desc.storageMode = .private
+                      guard let tex = d.makeTexture(descriptor: desc) else { texNil += 1; return }
+                      made += 1
+                      if tex.makeTextureView(pixelFormat: format, textureType: .type2D, levels: 0..<tex.mipmapLevelCount, slices: 0..<1, swizzle: swizzle) == nil { viewNil += 1 }
+                      if format == .bgra8Unorm || format == .rgba8Unorm {
+                          if tex.makeTextureView(pixelFormat: format == .bgra8Unorm ? .bgra8Unorm_srgb : .rgba8Unorm_srgb) == nil { viewNil += 1 }
+                      }
+                      if renderTarget && i % 8 == 0 {
+                          let cb = queue.makeCommandBuffer()!
+                          let rp = MTLRenderPassDescriptor()
+                          rp.colorAttachments[0].texture = tex; rp.colorAttachments[0].loadAction = .clear; rp.colorAttachments[0].storeAction = .store
+                          cb.makeRenderCommandEncoder(descriptor: rp)!.endEncoding()
+                          cb.commit()
+                      }
+                  }
+              }
+              tally.add(made, texNil, viewNil)
+          }
+          let seconds = Int(Date().timeIntervalSince(start))
+          let fixed = tally.textureRefusals == 0 && tally.viewRefusals == 0
+          print("VERDICT texture churn process \(tag): \(fixed ? "fixed" : "FAULT") (\(tally.textureRefusals) texture and \(tally.viewRefusals) view refusals, \(tally.made) textures created by \(threads) threads in \(seconds) s)")
+          EOF
+          swiftc -swift-version 5 -O -o "$RUNNER_TEMP/churn" "$RUNNER_TEMP/churn.swift" || { echo "churn probe failed to compile"; exit 0; }
+          for p in 1 2 3; do
+            MTL_DEBUG_LAYER=1 "$RUNNER_TEMP/churn" "$p" > "$RUNNER_TEMP/churn-$p.out" 2> "$RUNNER_TEMP/churn-$p.err" &
+          done
+          wait
+          for p in 1 2 3; do
+            grep VERDICT "$RUNNER_TEMP/churn-$p.out" || echo "VERDICT texture churn process $p: FAULT (no verdict; the process died)"
+            grep -v '^$' "$RUNNER_TEMP/churn-$p.err" | tail -n 4 | sed 's/^/  /'
+          done
+          log show --last 5m --style compact --predicate 'eventMessage CONTAINS "Object already exists" AND process != "log"' > "$RUNNER_TEMP/churn-syslog.txt" 2>/dev/null
+          echo "system log lines with 'Object already exists' in the last 5 minutes: $(grep -c 'Object already exists' "$RUNNER_TEMP/churn-syslog.txt")"
+          grep 'Object already exists' "$RUNNER_TEMP/churn-syslog.txt" | head -n 5 | sed 's/^/  /'
+          exit 0
+      # The e2e swizzle skips: the macos-26 device sampled a
+      # channel-swizzle view through the base texture's lanes. One row per
+      # swizzled format those tests sample, created as the layer creates it
+      # (format.rs gives the swizzles, metal/texture.rs the views, never with
+      # `PixelFormatView` usage): a sampling view of the base, the sRGB twin
+      # carrying the swizzle, and the swizzled view of a render target's sRGB
+      # view. Each is compared with an unswizzled view of the same format:
+      # `fixed` when the sample is that view's lanes put through the swizzle,
+      # `FAULT` when it is the unswizzled lanes or anything else.
+      - name: "Paravirtual: swizzle views of the layer's formats"
+        run: |
+          set +e
+          cat > "$RUNNER_TEMP/swizzle.swift" <<'EOF'
+          import Metal
+          guard let d = MTLCreateSystemDefaultDevice() else { print("no device"); exit(3) }
+          let src = """
+          #include <metal_stdlib>
+          using namespace metal;
+          kernel void probe(texture2d<float> t [[texture(0)]], device float4 *out [[buffer(0)]]) {
+              constexpr sampler s(coord::pixel, filter::nearest);
+              out[0] = t.sample(s, float2(0.5, 0.5));
+          }
+          """
+          let lib = try! d.makeLibrary(source: src, options: nil)
+          let pso = try! d.makeComputePipelineState(function: lib.makeFunction(name: "probe")!)
+          let queue = d.makeCommandQueue()!
+          func sample(_ t: MTLTexture) -> [Float] {
+              let out = d.makeBuffer(length: 16, options: [.storageModeShared])!
+              let cb = queue.makeCommandBuffer()!
+              let enc = cb.makeComputeCommandEncoder()!
+              enc.setComputePipelineState(pso); enc.setTexture(t, index: 0); enc.setBuffer(out, offset: 0, index: 0)
+              enc.dispatchThreads(MTLSize(width: 1, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
+              enc.endEncoding(); cb.commit(); cb.waitUntilCompleted()
+              return Array(UnsafeBufferPointer(start: out.contents().assumingMemoryBound(to: Float.self), count: 4))
+          }
+          func texture(_ f: MTLPixelFormat, _ bytes: [UInt8], renderTarget: Bool) -> MTLTexture {
+              let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: f, width: 1, height: 1, mipmapped: false)
+              desc.usage = renderTarget ? [.shaderRead, .renderTarget] : [.shaderRead]
+              desc.storageMode = .private
+              let tex = d.makeTexture(descriptor: desc)!
+              let staging = d.makeBuffer(bytes: bytes, length: bytes.count, options: [.storageModeShared])!
+              let cb = queue.makeCommandBuffer()!; let blit = cb.makeBlitCommandEncoder()!
+              blit.copy(from: staging, sourceOffset: 0, sourceBytesPerRow: bytes.count, sourceBytesPerImage: bytes.count, sourceSize: MTLSize(width: 1, height: 1, depth: 1), to: tex, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
+              blit.endEncoding(); cb.commit(); cb.waitUntilCompleted()
+              return tex
+          }
+          func pick(_ s: [Float], _ c: MTLTextureSwizzle) -> Float {
+              switch c {
+              case .zero: return 0
+              case .one: return 1
+              case .red: return s[0]
+              case .green: return s[1]
+              case .blue: return s[2]
+              case .alpha: return s[3]
+              @unknown default: return -1
+              }
+          }
+          func near(_ a: [Float], _ b: [Float]) -> Bool { zip(a, b).allSatisfy { abs($0 - $1) < 0.002 } }
+          func row(_ name: String, _ base: MTLTexture, _ format: MTLPixelFormat, _ sw: MTLTextureSwizzleChannels) {
+              guard let plain = base.makeTextureView(pixelFormat: format) else { print("VERDICT swizzle \(name): FAULT (the unswizzled view is nil)"); return }
+              let control = sample(plain)
+              let want = [pick(control, sw.red), pick(control, sw.green), pick(control, sw.blue), pick(control, sw.alpha)]
+              guard let view = base.makeTextureView(pixelFormat: format, textureType: .type2D, levels: 0..<1, slices: 0..<1, swizzle: sw) else { print("VERDICT swizzle \(name): FAULT (the swizzle view is nil)"); return }
+              let got = sample(view)
+              let verdict = near(got, want) ? "fixed" : near(got, control) ? "FAULT (sampled through the base lanes)" : "FAULT (neither swizzled nor base lanes)"
+              print("VERDICT swizzle \(name): \(verdict) got \(got) want \(want) unswizzled \(control)")
+          }
+          let x8 = MTLTextureSwizzleChannels(red: .red, green: .green, blue: .blue, alpha: .one)
+          let lum = MTLTextureSwizzleChannels(red: .red, green: .red, blue: .red, alpha: .one)
+          let two = MTLTextureSwizzleChannels(red: .red, green: .green, blue: .one, alpha: .one)
+          let one = MTLTextureSwizzleChannels(red: .red, green: .one, blue: .one, alpha: .one)
+          let al = MTLTextureSwizzleChannels(red: .red, green: .red, blue: .red, alpha: .green)
+          row("L8 (r8Unorm r,r,r,1)", texture(.r8Unorm, [0x80], renderTarget: false), .r8Unorm, lum)
+          row("A8L8 (rg8Unorm r,r,r,g)", texture(.rg8Unorm, [0x80, 0x40], renderTarget: false), .rg8Unorm, al)
+          row("V8U8 (rg8Snorm r,g,1,1)", texture(.rg8Snorm, [0x7F, 0x40], renderTarget: false), .rg8Snorm, two)
+          row("V16U16 (rg16Snorm r,g,1,1)", texture(.rg16Snorm, [0xFF, 0x7F, 0x00, 0x40], renderTarget: false), .rg16Snorm, two)
+          row("G16R16 (rg16Unorm r,g,1,1)", texture(.rg16Unorm, [0x00, 0x80, 0x00, 0x40], renderTarget: false), .rg16Unorm, two)
+          row("X8R8G8B8 (bgra8Unorm r,g,b,1)", texture(.bgra8Unorm, [0x20, 0x40, 0xFF, 0x00], renderTarget: false), .bgra8Unorm, x8)
+          row("X8B8G8R8 (rgba8Unorm r,g,b,1)", texture(.rgba8Unorm, [0xFF, 0x40, 0x20, 0x00], renderTarget: false), .rgba8Unorm, x8)
+          row("X8R8G8B8 sRGB twin (bgra8Unorm_srgb r,g,b,1)", texture(.bgra8Unorm, [0x20, 0x40, 0xFF, 0x00], renderTarget: false), .bgra8Unorm_srgb, x8)
+          row("X8R8G8B8 render target (bgra8Unorm r,g,b,1)", texture(.bgra8Unorm, [0x20, 0x40, 0xFF, 0x00], renderTarget: true), .bgra8Unorm, x8)
+          row("R16F render target (r16Float r,1,1,1)", texture(.r16Float, [0x00, 0x38], renderTarget: true), .r16Float, one)
+          row("G16R16F render target (rg16Float r,g,1,1)", texture(.rg16Float, [0x00, 0x38, 0x00, 0x34], renderTarget: true), .rg16Float, two)
+          let rt = texture(.bgra8Unorm, [0x20, 0x40, 0xFF, 0x00], renderTarget: true)
+          if let srgb = rt.makeTextureView(pixelFormat: .bgra8Unorm_srgb) {
+              row("X8R8G8B8 render target, view of its sRGB view (bgra8Unorm_srgb r,g,b,1)", srgb, .bgra8Unorm_srgb, x8)
+          } else {
+              print("VERDICT swizzle X8R8G8B8 render target, view of its sRGB view: FAULT (the sRGB view is nil)")
+          }
+          EOF
+          swiftc -swift-version 5 -O -o "$RUNNER_TEMP/swizzle" "$RUNNER_TEMP/swizzle.swift" || { echo "swizzle probe failed to compile"; exit 0; }
+          MTL_DEBUG_LAYER=1 "$RUNNER_TEMP/swizzle" || echo "VERDICT swizzle: FAULT (the process exited $?)"
+          exit 0
+      # `max_anisotropy_needs_an_anisotropic_filter` in
+      # windows/tests/tests/e2e/samplers.rs skips itself on a GPU that samples
+      # an anisotropic sampler at the isotropic level, which the paravirtual
+      # device may. A 64x64 texture whose levels carry their index in red is
+      # drawn over an 8x64 target, an 8:1 footprint (8 texels a pixel across,
+      # 1 down), nearest mip: level 3 isotropic, level 0 at 16x anisotropy.
+      - name: "Paravirtual: anisotropic filtering"
+        run: |
+          set +e
+          cat > "$RUNNER_TEMP/aniso.swift" <<'EOF'
+          import Metal
+          guard let d = MTLCreateSystemDefaultDevice() else { print("no device"); exit(3) }
+          let src = """
+          #include <metal_stdlib>
+          using namespace metal;
+          struct V { float4 pos [[position]]; float2 uv; };
+          vertex V tri(uint vid [[vertex_id]]) {
+              float2 p = float2(float((vid << 1u) & 2u) * 2.0 - 1.0, float(vid & 2u) * 2.0 - 1.0);
+              V v; v.pos = float4(p, 0.0, 1.0); v.uv = p * 0.5 + 0.5; return v;
+          }
+          fragment float4 probe(V in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]]) { return t.sample(s, in.uv); }
+          """
+          let lib = try! d.makeLibrary(source: src, options: nil)
+          let p = MTLRenderPipelineDescriptor()
+          p.vertexFunction = lib.makeFunction(name: "tri"); p.fragmentFunction = lib.makeFunction(name: "probe")
+          p.colorAttachments[0].pixelFormat = .rgba8Unorm
+          let pso = try! d.makeRenderPipelineState(descriptor: p)
+          let queue = d.makeCommandQueue()!
+          let td = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: 8, height: 64, mipmapped: false)
+          td.usage = [.renderTarget]; td.storageMode = .private
+          let target = d.makeTexture(descriptor: td)!
+          let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: 64, height: 64, mipmapped: true)
+          desc.usage = [.shaderRead]; desc.storageMode = .private
+          let tex = d.makeTexture(descriptor: desc)!
+          let up = queue.makeCommandBuffer()!; let blit = up.makeBlitCommandEncoder()!
+          for level in 0..<tex.mipmapLevelCount {
+              let size = 64 >> level
+              var bytes = [UInt8]()
+              for _ in 0..<(size * size) { bytes += [UInt8(level * 30), 0, 0, 255] }
+              let staging = d.makeBuffer(bytes: bytes, length: bytes.count, options: [.storageModeShared])!
+              blit.copy(from: staging, sourceOffset: 0, sourceBytesPerRow: size * 4, sourceBytesPerImage: size * size * 4, sourceSize: MTLSize(width: size, height: size, depth: 1), to: tex, destinationSlice: 0, destinationLevel: level, destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
+          }
+          blit.endEncoding(); up.commit(); up.waitUntilCompleted()
+          func level(_ anisotropy: Int) -> Float {
+              let sd = MTLSamplerDescriptor()
+              sd.minFilter = .linear; sd.magFilter = .linear; sd.mipFilter = .nearest; sd.maxAnisotropy = anisotropy
+              let s = d.makeSamplerState(descriptor: sd)!
+              let out = d.makeBuffer(length: 4, options: [.storageModeShared])!
+              let cb = queue.makeCommandBuffer()!
+              let rp = MTLRenderPassDescriptor()
+              rp.colorAttachments[0].texture = target; rp.colorAttachments[0].loadAction = .clear; rp.colorAttachments[0].storeAction = .store
+              let enc = cb.makeRenderCommandEncoder(descriptor: rp)!
+              enc.setRenderPipelineState(pso); enc.setFragmentTexture(tex, index: 0); enc.setFragmentSamplerState(s, index: 0)
+              enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3); enc.endEncoding()
+              let b = cb.makeBlitCommandEncoder()!
+              b.copy(from: target, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: 4, y: 32, z: 0), sourceSize: MTLSize(width: 1, height: 1, depth: 1), to: out, destinationOffset: 0, destinationBytesPerRow: 4, destinationBytesPerImage: 4)
+              b.endEncoding(); cb.commit(); cb.waitUntilCompleted()
+              return Float(out.contents().load(as: UInt8.self)) / 30
+          }
+          let isotropic = level(1), anisotropic = level(16)
+          print("VERDICT anisotropy: \(anisotropic < isotropic - 0.5 ? "fixed" : "FAULT (sampled at the isotropic level)") (level \(isotropic) at 1x, level \(anisotropic) at 16x)")
+          EOF
+          swiftc -swift-version 5 -O -o "$RUNNER_TEMP/aniso" "$RUNNER_TEMP/aniso.swift" || { echo "anisotropy probe failed to compile"; exit 0; }
+          MTL_DEBUG_LAYER=1 "$RUNNER_TEMP/aniso" || echo "VERDICT anisotropy: FAULT (the process exited $?)"
+          exit 0
+      # The FF vertex shader clamps an XYZRHW draw's z when the depth test is
+      # inactive (`pos_fixup.z`, windows/core/src/dxso/ff.rs) because the
+      # paravirtual device ignores the encoder's `MTLDepthClipMode::Clamp`
+      # and clips anyway under the validation layer the test legs run. A
+      # full-target triangle at NDC z -0.5 and at 1.5
+      # (w 2) is drawn red over black, into a colour-only target and into one
+      # with a depth attachment whose test always passes and writes nothing,
+      # under `.clip` (the control, which must discard it) and `.clamp`
+      # (which must keep it). `fixed` when `.clamp` keeps all four draws and
+      # `.clip` discards all four. Validation layer on and off.
+      - name: "Paravirtual: depth clip mode clamp"
+        run: |
+          set +e
+          cat > "$RUNNER_TEMP/clamp.swift" <<'EOF'
+          import Metal
+          guard let d = MTLCreateSystemDefaultDevice() else { print("no device"); exit(3) }
+          let layer = CommandLine.arguments[1]
+          let src = """
+          #include <metal_stdlib>
+          using namespace metal;
+          vertex float4 tri(uint vid [[vertex_id]], constant float &z [[buffer(0)]]) {
+              float2 p = float2(float((vid << 1u) & 2u) * 2.0 - 1.0, float(vid & 2u) * 2.0 - 1.0);
+              return float4(p * 2.0, z * 2.0, 2.0);
+          }
+          fragment float4 red() { return float4(1, 0, 0, 1); }
+          """
+          let lib = try! d.makeLibrary(source: src, options: nil)
+          func pso(_ depth: Bool) -> MTLRenderPipelineState {
+              let p = MTLRenderPipelineDescriptor()
+              p.vertexFunction = lib.makeFunction(name: "tri"); p.fragmentFunction = lib.makeFunction(name: "red")
+              p.colorAttachments[0].pixelFormat = .rgba8Unorm
+              if depth { p.depthAttachmentPixelFormat = .depth32Float }
+              return try! d.makeRenderPipelineState(descriptor: p)
+          }
+          let psos = [false: pso(false), true: pso(true)]
+          let dsd = MTLDepthStencilDescriptor(); dsd.depthCompareFunction = .always; dsd.isDepthWriteEnabled = false
+          let dss = d.makeDepthStencilState(descriptor: dsd)!
+          let queue = d.makeCommandQueue()!
+          let cd = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: 16, height: 16, mipmapped: false)
+          cd.usage = [.renderTarget]; cd.storageMode = .private
+          let colour = d.makeTexture(descriptor: cd)!
+          let dd = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .depth32Float, width: 16, height: 16, mipmapped: false)
+          dd.usage = [.renderTarget]; dd.storageMode = .private
+          let depthTex = d.makeTexture(descriptor: dd)!
+          let out = d.makeBuffer(length: 4, options: [.storageModeShared])!
+          func drawn(_ mode: MTLDepthClipMode, _ depth: Bool, _ z: Float) -> Bool {
+              let cb = queue.makeCommandBuffer()!
+              let rp = MTLRenderPassDescriptor()
+              rp.colorAttachments[0].texture = colour; rp.colorAttachments[0].loadAction = .clear
+              rp.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1); rp.colorAttachments[0].storeAction = .store
+              if depth {
+                  rp.depthAttachment.texture = depthTex; rp.depthAttachment.loadAction = .clear
+                  rp.depthAttachment.clearDepth = 1; rp.depthAttachment.storeAction = .dontCare
+              }
+              let e = cb.makeRenderCommandEncoder(descriptor: rp)!
+              e.setRenderPipelineState(psos[depth]!)
+              if depth { e.setDepthStencilState(dss) }
+              e.setDepthClipMode(mode)
+              var zz = z; e.setVertexBytes(&zz, length: 4, index: 0)
+              e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3); e.endEncoding()
+              let b = cb.makeBlitCommandEncoder()!
+              b.copy(from: colour, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: 8, y: 8, z: 0), sourceSize: MTLSize(width: 1, height: 1, depth: 1), to: out, destinationOffset: 0, destinationBytesPerRow: 4, destinationBytesPerImage: 4)
+              b.endEncoding(); cb.commit(); cb.waitUntilCompleted()
+              if let error = cb.error { print("  command buffer error: \(error)") }
+              return out.contents().load(as: UInt8.self) > 128
+          }
+          var clampKept = 0, clipKept = 0, seen: [String] = []
+          for depth in [false, true] {
+              for z: Float in [-0.5, 1.5] {
+                  let clamp = drawn(.clamp, depth, z), clip = drawn(.clip, depth, z)
+                  if clamp { clampKept += 1 }
+                  if clip { clipKept += 1 }
+                  seen.append("\(depth ? "depth test off" : "colour only") z \(z): clamp \(clamp ? "kept" : "discarded"), clip \(clip ? "kept" : "discarded")")
+              }
+          }
+          let verdict = clampKept == 4 && clipKept == 0 ? "fixed" : clipKept > 0 ? "FAULT (the .clip control kept a draw, so the geometry is not outside)" : "FAULT (.clamp discarded geometry outside [0, w])"
+          print("VERDICT depth clip clamp MTL_DEBUG_LAYER=\(layer): \(verdict) (\(seen.joined(separator: "; ")))")
+          EOF
+          swiftc -swift-version 5 -O -o "$RUNNER_TEMP/clamp" "$RUNNER_TEMP/clamp.swift" || { echo "depth clip clamp probe failed to compile"; exit 0; }
+          for layer in 1 0; do
+            MTL_DEBUG_LAYER=$layer "$RUNNER_TEMP/clamp" "$layer" || echo "VERDICT depth clip clamp MTL_DEBUG_LAYER=$layer: FAULT (the process exited $?)"
+          done
+          exit 0
+      # The e2e legs ran with `JOBS=1` while device creation aborted or hung
+      # when it overlapped on the paravirtual device; these rows are what
+      # lets them run four tests at a time (ci.yml). The runner runs
+      # a test binary's tests as threads of one process (`--test-threads`),
+      # each test creating a D3D device, so this has threads start together,
+      # each doing what the layer does for a new device: the system default
+      # device, a command queue, a 640x480 BGRA8 render-target back buffer
+      # with its sRGB view, a D32F_S8 depth texture, a pipeline compiled from
+      # source, a CAMetalLayer and its drawable, then one cleared and drawn
+      # pass presented and waited on, then everything released. Thirty
+      # rounds; four threads in one process (the local default), eight in
+      # one, and four in each of three processes at once. Each process is
+      # killed after 150 s, which reads as a hang. Validation layer on, as in
+      # the test legs.
+      - name: "Paravirtual: concurrent device creation"
+        run: |
+          set +e
+          cat > "$RUNNER_TEMP/devices.swift" <<'EOF'
+          import Foundation
+          import Metal
+          import QuartzCore
+          final class Tally: @unchecked Sendable {
+              let lock = NSLock()
+              var devices = 0, refused = 0, noDrawable = 0, failed = 0
+              func add(_ r: Int, _ n: Int, _ f: Int) { lock.lock(); devices += 1; refused += r; noDrawable += n; failed += f; lock.unlock() }
+          }
+          let threads = Int(CommandLine.arguments[1])!, rounds = Int(CommandLine.arguments[2])!, tag = CommandLine.arguments[3]
+          let tally = Tally()
+          func source(_ seed: Int) -> String {
+              return """
+              #include <metal_stdlib>
+              using namespace metal;
+              vertex float4 tri(uint vid [[vertex_id]]) {
+                  float2 p = float2(float((vid << 1u) & 2u) * 2.0 - 1.0, float(vid & 2u) * 2.0 - 1.0);
+                  return float4(p, 0.5, 1.0);
+              }
+              fragment float4 solid() { return float4(\(Float(seed % 256) / 255), 0.5, 0.25, 1.0); }
+              """
+          }
+          // One D3D device's worth of Metal objects. Returns (refused creates, nil drawables, failed command buffers).
+          func device(_ seed: Int) -> (Int, Int, Int) {
+              guard let d = MTLCreateSystemDefaultDevice(), let queue = d.makeCommandQueue() else { return (1, 0, 0) }
+              let w = 640, h = 480
+              let cd = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
+              cd.usage = [.shaderRead, .renderTarget]; cd.storageMode = .private
+              let dd = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .depth32Float_stencil8, width: w, height: h, mipmapped: false)
+              dd.usage = [.renderTarget]; dd.storageMode = .private
+              guard let colour = d.makeTexture(descriptor: cd), colour.makeTextureView(pixelFormat: .bgra8Unorm_srgb) != nil,
+                    let depth = d.makeTexture(descriptor: dd) else { return (1, 0, 0) }
+              guard let lib = try? d.makeLibrary(source: source(seed), options: nil) else { return (1, 0, 0) }
+              let p = MTLRenderPipelineDescriptor()
+              p.vertexFunction = lib.makeFunction(name: "tri"); p.fragmentFunction = lib.makeFunction(name: "solid")
+              p.colorAttachments[0].pixelFormat = .bgra8Unorm
+              p.depthAttachmentPixelFormat = .depth32Float_stencil8; p.stencilAttachmentPixelFormat = .depth32Float_stencil8
+              guard let pso = try? d.makeRenderPipelineState(descriptor: p) else { return (1, 0, 0) }
+              CATransaction.begin()
+              defer { CATransaction.commit() }
+              let layer = CAMetalLayer()
+              layer.device = d; layer.pixelFormat = .bgra8Unorm; layer.framebufferOnly = false
+              layer.drawableSize = CGSize(width: w, height: h)
+              guard let cb = queue.makeCommandBuffer() else { return (0, 0, 1) }
+              let rp = MTLRenderPassDescriptor()
+              rp.colorAttachments[0].texture = colour; rp.colorAttachments[0].loadAction = .clear; rp.colorAttachments[0].storeAction = .store
+              rp.depthAttachment.texture = depth; rp.depthAttachment.loadAction = .clear; rp.depthAttachment.storeAction = .dontCare
+              rp.stencilAttachment.texture = depth; rp.stencilAttachment.loadAction = .clear; rp.stencilAttachment.storeAction = .dontCare
+              let e = cb.makeRenderCommandEncoder(descriptor: rp)!
+              e.setRenderPipelineState(pso); e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3); e.endEncoding()
+              let drawable = layer.nextDrawable()
+              if let drawable = drawable {
+                  let b = cb.makeBlitCommandEncoder()!
+                  b.copy(from: colour, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0), sourceSize: MTLSize(width: w, height: h, depth: 1), to: drawable.texture, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
+                  b.endEncoding()
+                  cb.present(drawable)
+              }
+              cb.commit(); cb.waitUntilCompleted()
+              return (0, drawable == nil ? 1 : 0, cb.status == .completed ? 0 : 1)
+          }
+          for round in 0..<rounds {
+              let gate = DispatchGroup(); gate.enter()
+              let done = DispatchGroup()
+              for t in 0..<threads {
+                  done.enter()
+                  Thread {
+                      gate.wait()
+                      autoreleasepool {
+                          let (r, n, f) = device(round * threads + t)
+                          tally.add(r, n, f)
+                      }
+                      done.leave()
+                  }.start()
+              }
+              gate.leave()
+              done.wait()
+          }
+          print("process \(tag): \(tally.devices) devices in \(rounds) rounds of \(threads) threads, \(tally.refused) refused creates, \(tally.noDrawable) nil drawables, \(tally.failed) failed command buffers")
+          exit(tally.refused == 0 && tally.noDrawable == 0 && tally.failed == 0 ? 0 : 2)
+          EOF
+          swiftc -swift-version 5 -O -o "$RUNNER_TEMP/devices" "$RUNNER_TEMP/devices.swift" || { echo "device probe failed to compile"; exit 0; }
+          capped() { perl -e 'alarm shift; exec @ARGV' "$@"; }
+          rows() {
+            procs=$1; threads=$2; pids=""
+            for p in $(seq 1 "$procs"); do
+              MTL_DEBUG_LAYER=1 capped 150 "$RUNNER_TEMP/devices" "$threads" 30 "$p" > "$RUNNER_TEMP/devices-$procs-$threads-$p.out" 2> "$RUNNER_TEMP/devices-$procs-$threads-$p.err" &
+              pids="$pids $!"
+            done
+            codes=""; bad=0
+            for pid in $pids; do
+              wait "$pid"; rc=$?
+              codes="$codes $rc"
+              [ "$rc" -ne 0 ] && bad=1
+            done
+            summary=$(cat "$RUNNER_TEMP"/devices-$procs-$threads-*.out | tr '\n' ';')
+            if [ "$bad" -eq 0 ]; then
+              echo "VERDICT concurrent device creation processes=$procs: fixed ($threads threads each; $summary)"
+            else
+              echo "VERDICT concurrent device creation processes=$procs: FAULT ($threads threads each; exit codes$codes, 142 = still running after 150 s, 134 = aborted, 2 = a create or command buffer failed; $summary)"
+              for p in $(seq 1 "$procs"); do
+                grep -v '^$' "$RUNNER_TEMP/devices-$procs-$threads-$p.err" | grep -v 'API Validation Enabled' | tail -n 4 | sed "s/^/  process $p: /"
+              done
+            fi
+          }
+          rows 1 4
+          rows 1 8
+          rows 3 4
+          exit 0

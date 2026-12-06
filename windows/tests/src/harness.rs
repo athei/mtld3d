@@ -3630,24 +3630,6 @@ impl Harness {
         unsafe { (self.factory_vtbl().get_adapter_count)(self.d3d9) }
     }
 
-    /// Whether the device is the paravirtualized one a hosted runner exposes.
-    ///
-    /// That device implements less than the GPU families it claims. Measured,
-    /// not assumed, by the workflow's
-    /// probe job: it hands back a texture view with a channel swizzle and
-    /// then samples the view through the base texture's lanes, where every
-    /// real GPU family applies the swizzle; and a later encoder of the same
-    /// command buffer that loads or samples a multisample depth resolve
-    /// target sees the content an earlier encoder stored there, not the
-    /// resolve, which is why the layer resolves depth through a transfer
-    /// instead. The renderer keys two sampler fallbacks on the same name. A
-    /// test of a feature the device lacks returns early on it, since its
-    /// assertion would measure the device rather than the layer.
-    #[must_use]
-    pub fn device_is_paravirtual(&self) -> bool {
-        self.adapter_description().contains("Paravirtual")
-    }
-
     /// The adapter's description string, which is the Metal device's name.
     ///
     /// A failure report that carries it says which GPU produced it.

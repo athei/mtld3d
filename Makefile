@@ -1520,9 +1520,7 @@ test-unit:
 # moves or destroys its own deadlocks the process. The report is still
 # right there, because the watchdog charges the hang and runs the rest one
 # at a time, but the suite takes ~130 s instead of ~10 s and JOBS=1 avoids
-# it outright. CI passes JOBS=1 for a reason of its own, that device
-# creation cannot overlap on a paravirtual GPU, so its value says nothing
-# about this default.
+# it outright.
 #
 # TIMEOUT=<secs> is how long a process may go without reporting a result
 # before the runner kills it and charges the hang to the test that was

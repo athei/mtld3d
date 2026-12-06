@@ -552,12 +552,6 @@ fn emit_stretch_rect_blit(
     // surface's retained handle, both of which are `MTLTexture` handles.
     let src_texture = unsafe { MetalHandle::<MTLTextureKind>::new(src_handle) };
     enc.note_msaa_read(src_texture);
-    // A source with a multisampled companion is a resolve target, and a
-    // resolve the last submission stored into it must have completed before
-    // this copy reads it on a device that does not order that itself.
-    if src_info.msaa != 0 {
-        enc.wait_for_resolve_retire();
-    }
     // What the copy writes may be kept for good, and a draw left out of the
     // source would then be baked into it. A copy over a whole colour target
     // rebuilds that target as a clear does.

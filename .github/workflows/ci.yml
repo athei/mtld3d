@@ -258,11 +258,11 @@ jobs:
       - uses: ./.github/actions/runner
         with:
           wine: ${{ matrix.wine }}
-      # One test at a time (`JOBS=1`, against the Makefile's default of four):
-      # concurrent device creation aborts or hangs on the paravirtual GPU
-      # this image has. The whole suite is reported rather than the first
-      # failure, and a test that is only slow there gets four minutes before
-      # it counts as a hang. A dispatch with `e2e_filter` narrows the run.
+      # The Makefile's four tests at a time; the `Paravirtual: concurrent
+      # device creation` rows of probe-metal.yml show this image's GPU creates
+      # devices concurrently. The whole suite is reported rather than the
+      # first failure, and a test that is only slow there gets four minutes
+      # before it counts as a hang. A dispatch with `e2e_filter` narrows the run.
       # The layer's log of every test process, and the whole stderr of every
       # process that died with tests unaccounted for, go under the runner's
       # temp directory, where the log upload below picks them up, rather than
@@ -286,7 +286,7 @@ jobs:
       - id: leg
         run: |
           set -o pipefail
-          make ${{ matrix.target }} STAGE="$STAGE" JOBS=1 TIMEOUT=120 FAIL_FAST=0 SCALE="${{ matrix.scale }}" FILTER="$E2E_FILTER" LOG_DIR="$LOG_DIR" | tee "$RUNNER_TEMP/leg-output.txt"
+          make ${{ matrix.target }} STAGE="$STAGE" TIMEOUT=120 FAIL_FAST=0 SCALE="${{ matrix.scale }}" FILTER="$E2E_FILTER" LOG_DIR="$LOG_DIR" | tee "$RUNNER_TEMP/leg-output.txt"
         env:
           E2E_FILTER: ${{ inputs.e2e_filter }}
           RUST_LOG: ${{ inputs.e2e_log }}
@@ -511,7 +511,7 @@ jobs:
         timeout-minutes: 20
         run: |
           set -o pipefail
-          make test-e2e-native-d3d PROD=1 JOBS=1 TIMEOUT=120 FAIL_FAST=0 LOG_DIR="$LOG_DIR" | tee "$RUNNER_TEMP/leg-output.txt"
+          make test-e2e-native-d3d PROD=1 TIMEOUT=120 FAIL_FAST=0 LOG_DIR="$LOG_DIR" | tee "$RUNNER_TEMP/leg-output.txt"
         env:
           LOG_DIR: ${{ runner.temp }}
       - name: Report the leg
@@ -593,7 +593,7 @@ jobs:
         timeout-minutes: 20
         run: |
           set -o pipefail
-          make -o windows-i686 -o unix-arm64 test-e2e-i686 PROD=1 JOBS=1 TIMEOUT=120 FAIL_FAST=0 LOG_DIR="$LOG_DIR" | tee "$RUNNER_TEMP/leg-output.txt"
+          make -o windows-i686 -o unix-arm64 test-e2e-i686 PROD=1 TIMEOUT=120 FAIL_FAST=0 LOG_DIR="$LOG_DIR" | tee "$RUNNER_TEMP/leg-output.txt"
         env:
           LOG_DIR: ${{ runner.temp }}
       - name: Report the leg

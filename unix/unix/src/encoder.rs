@@ -9324,25 +9324,6 @@ impl FrameEncoder {
             error!(target: LOG_TARGET, "encoder: WaitForGpuRetire(target_seq={target_seq}) failed, no device record; the work it waited for may not have retired");
         }
     }
-
-    /// Hold a copy out of a resolve target until the resolving command buffer has completed.
-    ///
-    /// A no-op unless the device answered `RESOLVE_NEEDS_RETIRE`. There, a
-    /// copy that reads a multisample resolve target from a later command
-    /// buffer can see the content the target held before the resolve, so
-    /// the copy waits for every command buffer submitted so far. The ops of
-    /// a frame run before that frame is submitted, so the last submitted
-    /// command buffer is the one before `current_submit_seq`; the submit
-    /// thread is drained first so that buffer is committed and registered
-    /// for the wait. A resolve recorded in the frame being built is ordered
-    /// by the pass list itself, through `note_msaa_read`.
-    pub fn wait_for_resolve_retire(&mut self) {
-        if !self.gpu_caps.resolve_needs_retire() {
-            return;
-        }
-        self.drain_submit_thread();
-        self.wait_for_gpu_retire(self.current_submit_seq.saturating_sub(1));
-    }
 }
 
 // ── FrameData — bundle sent from API thread to encoder thread ──

@@ -198,19 +198,14 @@ test after test while its sibling legs are green, re-run the failed jobs
 first (`gh run rerun <run-id> --failed`, which lands on a fresh machine) and
 read the command buffer errors in the artifact's log, since a hosted runner's
 GPU can fail that way with no hang line in the job log and nothing else
-tells it from a regression. A hosted runner's paravirtual GPU has refused a
-texture or a view now and then while several threads create and release
-them, with its kernel logging `addObject: Object already exists` in the
-system log, so on a paravirtual device (one whose name contains
-`Paravirtual`, as xcode-27's `Apple Paravirtual device` does) the layer asks
-again for up to a quarter of a second and logs each create it recovers that
-way. A `CreateBackbuffer` failure on CI is therefore read from two lines.
-The unix line names the request and the device; a sane request (the
-window's size, `BGRA8Unorm`, a sample count the device answered for)
-together with the layer's `still refused after` line for it is that runner
-fault outlasting the retries, so re-run the failed jobs and add the leg to
-the issue that tracks the fault. A line naming a zero dimension or a null
-handle is the layer's own bug.
+tells it from a regression. A `CreateBackbuffer` failure on CI is read from
+the unix line, which names the request and the device. A sane request (the
+window's size, `BGRA8Unorm`, a sample count the device answered for) that
+Metal refused is a runner fault: re-run the failed jobs and check the
+system log for the kernel's `addObject: Object already exists`, the refusal
+the probe workflow's `Paravirtual: texture create and release churn` rows
+look for. A line naming a zero dimension or a null handle is the layer's own
+bug.
 
 Two things are worth knowing when a test process looks wrong. Once a device
 has existed, `d3d9.dll` terminates the process from the
@@ -734,9 +729,11 @@ touches the render or shader-emission path.
 image exposes to Metal and whether the pinned Wine boots a prefix there; run
 it on an image before moving the legs to it.
 
-The end-to-end legs run one test at a time in CI on purpose (`JOBS=1`, against
-a local default of four), because parallel device creation aborts on a runner.
-A flake there is not fixed by re-enabling parallelism.
+The end-to-end legs run the Makefile's four tests at a time in CI, as they do
+locally. The probe workflow's `Paravirtual: concurrent device creation` rows
+are the evidence that the runner's GPU creates devices concurrently; when a
+leg fails only under parallelism, read those rows on the image before blaming
+the layer.
 
 A leg a GPU hang cut short (the runner's exit code 3, under "Reading a test
 run") has no verdict, and a hosted machine whose GPU hung stays hung, so the
@@ -823,7 +820,7 @@ tag. The tag runs three jobs. The bundle jobs build the bundles, after the
 tag exists, because every binary stamps `git describe` and one built before
 the tag names the previous release, and each first refuses a tag whose
 version disagrees with either workspace. They run in parallel, each with one
-end-to-end leg against what it packs, one test at a time as the e2e legs
+end-to-end leg against what it packs, four tests at a time as the e2e legs
 run:
 
 - `release-native-d3d`: `make bundle-native-d3d`, then `make
