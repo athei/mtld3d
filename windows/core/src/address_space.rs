@@ -238,5 +238,62 @@ impl fmt::Display for PageBoxHolders {
     }
 }
 
+/// What `d3d9.dll`'s heap has committed, set against the page boxes and frame arenas in it.
+///
+/// `committed` is everything the allocator has committed and handed to its
+/// allocators: live blocks and what it keeps for reuse after they are freed.
+/// The part outside the page boxes is split once more by the frame arenas,
+/// ordinary blocks that keep the size their largest frame grew them to. The
+/// two peaks tell the cases apart:
+/// a heap that stays at its peak after a page-box peak has fallen is memory the
+/// allocator kept, not blocks something still holds.
+pub struct HeapFigures {
+    /// Bytes the heap has committed now.
+    pub committed: u64,
+    /// The most bytes the heap has had committed at once.
+    pub committed_peak: u64,
+    /// Every live page box, the pool's parked ones included.
+    pub page_boxes: u64,
+    /// The most bytes live page boxes have held at once.
+    pub page_boxes_peak: u64,
+    /// The device's frame arenas, current frame, frames in flight and kept storage.
+    ///
+    /// `None` when the device's figures did not come, as in a threshold line
+    /// no present answered.
+    pub frame_arenas: Option<u64>,
+}
+
+impl HeapFigures {
+    /// Committed bytes that are not page boxes: ordinary blocks and the allocator's reserve.
+    #[must_use]
+    pub const fn outside_page_boxes(&self) -> u64 {
+        self.committed.saturating_sub(self.page_boxes)
+    }
+}
+
+impl fmt::Display for HeapFigures {
+    /// One clause for the log line, every figure in MiB.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let outside = self.outside_page_boxes();
+        write!(
+            f,
+            "d3d9.dll heap {} MiB committed, peak {}; outside page boxes {}",
+            self.committed >> 20,
+            self.committed_peak >> 20,
+            outside >> 20
+        )?;
+        match self.frame_arenas {
+            Some(arenas) => write!(
+                f,
+                ": frame arenas {}, the rest {}",
+                arenas >> 20,
+                outside.saturating_sub(arenas) >> 20
+            )?,
+            None => f.write_str(", not split")?,
+        }
+        write!(f, "; page boxes peak {}", self.page_boxes_peak >> 20)
+    }
+}
+
 #[cfg(test)]
 mod tests;

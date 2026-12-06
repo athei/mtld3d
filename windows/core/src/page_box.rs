@@ -27,10 +27,25 @@ use mtld3d_shared::encoder_wire::{LeaseCompletion, LeaseCompletionPtr};
 /// 32-bit game's log says how much of the space is ours.
 static PAGEBOX_LIVE_BYTES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
+/// The most bytes live `PageBox`es have held at once, raised by each allocation.
+///
+/// The resource is process-wide: the page boxes of every device come from the
+/// image's one global allocator, and this is the high-water mark of that one
+/// heap's page boxes, not a per-device figure, so no device can own it. The
+/// address-space watch sets it beside the heap's own peak, so a log can tell
+/// a heap the allocator kept after a page-box peak from live blocks.
+static PAGEBOX_PEAK_BYTES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
 /// Bytes currently held by live `PageBox`es.
 #[must_use]
 pub fn live_bytes() -> u64 {
     PAGEBOX_LIVE_BYTES.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// The most bytes live `PageBox`es have held at once since the process started.
+#[must_use]
+pub fn peak_bytes() -> u64 {
+    PAGEBOX_PEAK_BYTES.load(core::sync::atomic::Ordering::Relaxed)
 }
 
 /// The counter [`live_bytes`] reads, for a reader in another linkage unit.
@@ -431,7 +446,9 @@ impl PageBox {
     /// Wrap a fresh allocation owned as `ownership` and count it.
     fn adopt(ptr: NonNull<u8>, len: usize, logical_len: usize, ownership: PageOwnership) -> Self {
         note_alloc(len);
-        PAGEBOX_LIVE_BYTES.fetch_add(len as u64, core::sync::atomic::Ordering::Relaxed);
+        let live = PAGEBOX_LIVE_BYTES.fetch_add(len as u64, core::sync::atomic::Ordering::Relaxed)
+            + len as u64;
+        PAGEBOX_PEAK_BYTES.fetch_max(live, core::sync::atomic::Ordering::Relaxed);
         Self {
             ptr,
             len,

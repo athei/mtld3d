@@ -250,6 +250,14 @@ impl EncoderThread {
         tally.bytes()
     }
 
+    /// Bytes of frame arena the packets in flight and the kept recording storage hold.
+    ///
+    /// Takes the retirement lock, so it is for the address-space watch's
+    /// samples, not for a frame.
+    pub fn frame_arena_bytes(&self) -> u64 {
+        self.lock_retirement().arena_bytes()
+    }
+
     fn lock_retirement(&self) -> MutexGuard<'_, PacketRetirement> {
         self.retirement
             .lock()

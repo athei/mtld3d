@@ -229,3 +229,49 @@ fn the_holder_clause_names_every_holder_in_mib() {
          encoder leases 2, upload leases 21, texture snapshots 4, pool parked 126, other 246"
     );
 }
+
+const fn heap() -> HeapFigures {
+    HeapFigures {
+        committed: 832 * MIB,
+        committed_peak: 840 * MIB,
+        page_boxes: 489 * MIB,
+        page_boxes_peak: 790 * MIB,
+        frame_arenas: Some(12 * MIB),
+    }
+}
+
+#[test]
+fn the_heap_outside_page_boxes_is_committed_less_page_boxes() {
+    assert_eq!(heap().outside_page_boxes(), 343 * MIB);
+}
+
+#[test]
+fn the_heap_outside_page_boxes_saturates_when_page_boxes_overcount() {
+    let over = HeapFigures {
+        page_boxes: 900 * MIB,
+        ..heap()
+    };
+    assert_eq!(over.outside_page_boxes(), 0);
+}
+
+#[test]
+fn the_heap_clause_splits_the_frame_arenas_out_and_names_both_peaks() {
+    assert_eq!(
+        heap().to_string(),
+        "d3d9.dll heap 832 MiB committed, peak 840; outside page boxes 343: frame arenas 12, \
+         the rest 331; page boxes peak 790"
+    );
+}
+
+#[test]
+fn the_heap_clause_without_the_device_figures_leaves_the_rest_unsplit() {
+    let unanswered = HeapFigures {
+        frame_arenas: None,
+        ..heap()
+    };
+    assert_eq!(
+        unanswered.to_string(),
+        "d3d9.dll heap 832 MiB committed, peak 840; outside page boxes 343, not split; page \
+         boxes peak 790"
+    );
+}

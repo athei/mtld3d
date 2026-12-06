@@ -135,6 +135,25 @@ impl PacketRetirement {
         }
     }
 
+    /// Bytes of frame arena the retained packets and the recovered storage keep.
+    ///
+    /// Each arena keeps the ordinary chunks its largest frame grew it to, so
+    /// this is what the frames in flight and the storage kept for the next
+    /// ones hold of the heap.
+    #[must_use]
+    pub fn arena_bytes(&self) -> u64 {
+        let pending = self
+            .pending
+            .iter()
+            .filter_map(|packet| packet.frame.as_ref())
+            .map(|frame| frame.scratch.capacity_bytes());
+        let stored = self
+            .storage
+            .iter()
+            .map(|(scratch, _)| scratch.capacity_bytes());
+        pending.chain(stored).sum()
+    }
+
     /// Leak every owner native code might still reach, after native destruction failed.
     pub fn forget_native_owners(&mut self) {
         core::mem::forget(core::mem::take(&mut self.pending));
