@@ -60,6 +60,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "d3d8"
+version = "0.16.1"
+dependencies = [
+ "log",
+ "mtld3d-core",
+ "mtld3d-shared",
+ "mtld3d-types",
+]
+
+[[package]]
 name = "d3d9"
 version = "0.17.0"
 dependencies = [

@@ -74,7 +74,7 @@ llvm-mingw nor LLD. Each piece is also a `setup-*` target of its own.
 
 `make` builds every binary that ships:
 
-- `d3d9.dll` and `mtld3d.dll` for i686, under
+- `d3d9.dll`, `d3d8.dll` and `mtld3d.dll` for i686, under
   `windows/target/i686-pc-windows-msvc/<profile>/`
 - `d3d9.dll` and `mtld3d.dll` as ARM64X images, under
   `windows/target/arm64x/<profile>/`: one image with an ARM64EC half, which
@@ -125,7 +125,9 @@ targets `x86-64-v2`.
 `WINE_INSTALL_DIR` when that is set, a game's Wine tree, which has to be an
 arm64 Wine too; a `WINE_INSTALL_DIR` naming `WINE_SDK` itself is written
 once. `d3d9.dll` gets Wine's builtin signature there, so it replaces Wine's
-own d3d9 for that tree. The build goes into the Wine's mtld3d subtree
+own d3d9 for that tree. The i686 build's `d3d8.dll` goes beside it, also
+signed, into the mtld3d subtree alone: Wine's own `d3d8.dll` keeps the
+default directory, so only a process that loads mtld3d's `d3d9.dll` finds it. The build goes into the Wine's mtld3d subtree
 (`lib/wine/d3d9/mtld3d`), with markers in the default directories.
 
 Each Wine gets the i686 build in `i386-windows`, the ARM64X build in
@@ -245,6 +247,10 @@ of those tests, the one the Mach9 release `WINE_RELEASE` pins publishes in
 its `lib/wine/tests`: the baseline names each failing site by its
 `file:line`, which moves between Wine versions. `WINE_TESTS` names that
 directory. Its `{i386,x86_64}-windows/d3d9_test.exe` are the two binaries.
+The i686 leg also runs `i386-windows/d3d8_test.exe`'s `device`, `visual` and
+`stateblock` subtests against `d3d8.dll` (the runner's `--exe8`), whose sites
+the baseline names under `d3d8/`; `d3d8.dll` is built for i686 alone, so the
+ARM64X leg runs none.
 
 Unless `WINE_TESTS` is given, every conformance target first runs `make
 wine-tests`, which downloads the release's asset with `curl` once, unpacks
@@ -321,7 +327,8 @@ one fails naming it when it is unset or points at the wrong thing.
   archives from it, and `make install` and every Wine test, conformance and
   benchmark leg install into it or into a clone of it and run under it.
 - `WINE_TESTS` is read by the conformance targets: the `lib/wine/tests` of
-  the Mach9 release, whose `d3d9_test.exe` binaries every leg runs. Unless
+  the Mach9 release, whose `d3d9_test.exe` binaries every leg runs, with
+  the i386 `d3d8_test.exe` on the i686 leg. Unless
   it is given, the tests of the release `WINE_RELEASE` pins, which `make
   wine-tests` fetches ([Gates and tests](#gates-and-tests)).
 - `LLVM_MINGW` is read by every target that builds, lints or documents for

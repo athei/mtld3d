@@ -183,6 +183,9 @@ divergences from D3D9 it keeps on purpose. The tested games are in
 Each fails cleanly, with an absent cap bit or a documented error return,
 unless its entry says otherwise.
 
+- D3D8's ATI2 image surfaces (`CreateImageSurface`), which D3D8 makes in
+  system memory, where ATI2 offscreen plains are scratch-only.
+
 - Point polygon fill: Metal has no point-fill mode, so the state is warned
   once and drawn solid.
 - Dynamic depth textures outside DEFAULT-pool 2D D16, D24X8 and D24S8,
@@ -359,6 +362,9 @@ does less than the build Wine loads:
 
 ## Deliberately not implemented
 
+- A 64-bit `d3d8.dll`: D3D8 games are 32-bit, so `d3d8.dll` is built for
+  i686 alone, and an x64 process keeps Wine's own.
+
 - D3D9On12: `Direct3DCreate9On12` and `Direct3DCreate9On12Ex` are not
   exported and there is no bridge behind them. It maps a D3D9 device onto a
   D3D12 device, which has no counterpart here. An export that created a
@@ -411,6 +417,14 @@ does less than the build Wine loads:
 - The depth formats `D15S1` and `D24X4S4`, whose one- and four-bit stencil no
   Metal format has: answered `D3DERR_NOTAVAILABLE` and refused by every
   create, as the reference implementations do.
+- Direct3D 8 for 32-bit games, as a `d3d8.dll` that converts each call and
+  runs it on mtld3d's `d3d9.dll`: the D3D8 device, swap chains, resources,
+  state blocks, vertex and pixel shaders (`vs_1_x`, `ps_1_x`, with D3D8's
+  declaration tokens and the fixed-function `SetVertexShader(FVF)`),
+  `CopyRects`, the cursor, gamma and caps cut to the flags D3D8 defines.
+  `ValidateVertexShader` and `ValidatePixelShader` check the version against
+  the caps. Every D3D9 behaviour this list and the next sections give
+  carries over to it, the kept divergences included.
 
 ## Kept divergences
 

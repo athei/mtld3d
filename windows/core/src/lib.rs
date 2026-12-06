@@ -25,6 +25,7 @@ pub mod config;
 pub mod convert;
 pub mod crash_report;
 pub mod cursor;
+pub mod d3d8;
 pub mod departed_textures;
 pub mod depth_plane;
 pub mod depth_stencil_state;

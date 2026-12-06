@@ -282,6 +282,7 @@ windows/types/src/caps.rs TexOpCaps Clone,Copy,Debug,PartialEq,Eq
 windows/types/src/caps.rs TextureCaps Clone,Copy,Debug,PartialEq,Eq
 windows/types/src/caps.rs VtxpCaps Clone,Copy,Debug,PartialEq,Eq
 windows/types/src/cursor.rs POINT Clone,Copy
+windows/types/src/d3d8.rs D3DPRESENT_PARAMETERS8 Clone,Copy
 windows/types/src/device.rs D3DBOX Clone,Copy,Default
 windows/types/src/device.rs D3DDEVICE_CREATION_PARAMETERS Clone,Copy
 windows/types/src/device.rs D3DDISPLAYMODE Clone,Copy

@@ -79,6 +79,13 @@ cp wine/i386-windows/d3d9.dll "$T/i386-windows/"
 cp wine/aarch64-windows/d3d9.dll "$T/aarch64-windows/"
 ```
 
+For Direct3D 8 games, also copy `d3d8.dll`, which is built for 32-bit games
+alone and runs on mtld3d's `d3d9.dll`:
+
+```sh
+cp wine/i386-windows/d3d8.dll "$T/i386-windows/"
+```
+
 ## Stock Wine, native-override route
 
 After the shared steps, run this block. A Mach9 tree `T` also holds a
@@ -115,6 +122,14 @@ builtin:
 
 ```sh
 wine reg add 'HKCU\Software\Wine\DllOverrides' /v d3d9 /d native /f
+```
+
+For a Direct3D 8 game, which is 32-bit, copy `d3d8.dll` beside it and
+override it the same way:
+
+```sh
+cp native/i386-windows/d3d8.dll "$WIN/syswow64/"
+wine reg add 'HKCU\Software\Wine\DllOverrides' /v d3d8 /d native /f
 ```
 
 The native `d3d9.dll` goes into the prefix's system directory because Steam's

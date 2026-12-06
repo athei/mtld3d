@@ -129,6 +129,8 @@ pub struct Launch {
     pub wine: PathBuf,
     /// The `d3d9_test.exe` to run.
     pub exe: PathBuf,
+    /// The `d3d8_test.exe` to run, on a leg that runs one; `None` runs no `d3d8-*` subtest.
+    pub exe8: Option<PathBuf>,
     /// The `RUST_LOG` filter the test process runs under.
     ///
     /// `off` for a gating run: the counts are the measurement and our log is
@@ -153,6 +155,23 @@ pub struct Launch {
     /// server [`restart_session`] ends and starts again; with `None` a session
     /// left in another display mode stays in it, and the run says so.
     pub wineserver: Option<Wineserver>,
+}
+
+impl Launch {
+    /// The test binary that runs `subtest`.
+    ///
+    /// # Errors
+    ///
+    /// A `d3d8-*` subtest on a launch with no `d3d8_test.exe`.
+    pub fn exe_for(&self, subtest: Subtest) -> Result<&Path, String> {
+        if subtest.is_d3d8() {
+            self.exe8.as_deref().ok_or_else(|| {
+                format!("{subtest} needs a d3d8_test.exe (--exe8), which this leg was not given")
+            })
+        } else {
+            Ok(&self.exe)
+        }
+    }
 }
 
 /// The wineserver a timed-out subtest waits on, as the caller names it.
@@ -279,11 +298,12 @@ pub fn run_subtest(
     subtest: Subtest,
     attempt: Option<u32>,
 ) -> Result<SubtestRun, String> {
-    if !launch.exe.is_file() {
+    let exe = launch.exe_for(subtest)?;
+    if !exe.is_file() {
         return Err(format!(
             "test exe not found: {}; an arm64 Wine release from wine-build \
              carries these under lib/wine/tests, the directory WINE_TESTS names",
-            launch.exe.display()
+            exe.display()
         ));
     }
     let raw = launch
@@ -304,7 +324,7 @@ pub fn run_subtest(
     // lines that read exactly like the error lines and bury them. Only errors
     // are reported, so a new validation line means a new misuse.
     let mut child = Command::new(&launch.wine)
-        .arg(&launch.exe)
+        .arg(exe)
         .arg(subtest.arg())
         .env("MTL_DEBUG_LAYER", "1")
         .env("MTL_DEBUG_LAYER_ERROR_MODE", "nslog")
@@ -427,7 +447,8 @@ pub fn run_subtest(
     }
 
     Ok(SubtestRun {
-        result: scan::parse_subtest_output(&combined, signaled),
+        result: scan::parse_subtest_output(&combined, signaled)
+            .with_site_prefix(subtest.site_prefix()),
         validation_errors,
         gpu_hang,
     })
