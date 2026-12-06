@@ -1,0 +1,959 @@
+//! `d3d8.dll`, Direct3D 8 over the layer's Direct3D 9.
+//!
+//! A device, its drawing, its objects' lifetimes.
+//!
+//! `d3d8.dll` is built for i686 alone, so the tree declares this module for
+//! that arch only. Each test loads it, makes an `IDirect3D8` and a device on
+//! a window of its own, and checks what it draws by reading the back buffer
+//! back through `CopyRects` into an image surface, as a D3D8 program would.
+//! The loader finds the layer's `d3d8.dll` because it sits in the layer's
+//! tree beside its `d3d9.dll`; Wine's own `d3d8.dll` loads no `mtld3d.dll`,
+//! so every test checks that one came in.
+
+use core::ffi::c_void;
+
+use mtld3d_tests::{WindowStyle, create_window, deref_vtbl, destroy_window};
+use mtld3d_types::{
+    D3D_OK, D3DCAPS8, D3DCLEAR_TARGET, D3DCREATE_HARDWARE_VERTEXPROCESSING, D3DCULL_NONE,
+    D3DDEVTYPE_HAL, D3DERR_DEVICELOST, D3DERR_DEVICENOTRESET, D3DERR_INVALIDCALL, D3DFMT_INDEX16,
+    D3DFMT_X8R8G8B8, D3DFVF_DIFFUSE, D3DFVF_XYZRHW, D3DLOCKED_RECT, D3DPOOL_DEFAULT,
+    D3DPOOL_MANAGED, D3DPRESENT_PARAMETERS8, D3DPT_TRIANGLELIST, D3DPT_TRIANGLESTRIP,
+    D3DRS_CULLMODE, D3DRS8_ZBIAS, D3DSBT_ALL, D3DSURFACE_DESC8, D3DSWAPEFFECT_DISCARD,
+    D3DUSAGE_WRITEONLY, Guid, IDirect3D8Vtbl, IDirect3DBuffer8Vtbl, IDirect3DDevice8Vtbl,
+    IDirect3DSurface8Vtbl, IDirect3DTexture8Vtbl, IID_IDIRECT3DTEXTURE8,
+};
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn LoadLibraryA(name: *const core::ffi::c_char) -> *mut c_void;
+    fn GetProcAddress(module: *mut c_void, name: *const core::ffi::c_char) -> *mut c_void;
+    fn GetModuleHandleA(name: *const core::ffi::c_char) -> *mut c_void;
+}
+
+const SIZE: u32 = 64;
+const D3D_SDK_VERSION8: u32 = 220;
+
+/// Call method `$method` of interface `$vtbl` on the live object `$obj`.
+macro_rules! call {
+    ($vtbl:ty, $obj:expr, $method:ident $(, $arg:expr)* $(,)?) => {{
+        let obj: *mut c_void = $obj;
+        // SAFETY: `obj` is a live object of interface `$vtbl`, handed out by
+        // `d3d8.dll` in this test, and the arguments are the method's.
+        let vtbl = unsafe { deref_vtbl::<$vtbl>(obj) };
+        // SAFETY: as above.
+        unsafe { (vtbl.$method)(obj $(, $arg)*) }
+    }};
+}
+
+/// The `IUnknown` slots every interface opens with.
+macro_rules! release {
+    ($obj:expr) => {
+        call!(mtld3d_types::IUnknownVtbl8, $obj, release)
+    };
+}
+
+/// A D3D8 device on a window of its own, and the factory that made it.
+struct Device8 {
+    d3d: *mut c_void,
+    device: *mut c_void,
+    window: usize,
+}
+
+impl Device8 {
+    fn new() -> Self {
+        let d3d = direct3d_create8();
+        let window = create_window(SIZE, SIZE, false, &WindowStyle::Borderless);
+        let mut params = windowed_params(window);
+        let mut device: *mut c_void = core::ptr::null_mut();
+        let hr = call!(
+            IDirect3D8Vtbl,
+            d3d,
+            create_device,
+            0,
+            D3DDEVTYPE_HAL,
+            window as *mut c_void,
+            D3DCREATE_HARDWARE_VERTEXPROCESSING,
+            &raw mut params,
+            &raw mut device
+        );
+        assert_eq!(hr, D3D_OK, "IDirect3D8::CreateDevice");
+        assert!(!device.is_null());
+        let hr = call!(
+            IDirect3DDevice8Vtbl,
+            device,
+            set_render_state,
+            D3DRS_CULLMODE,
+            D3DCULL_NONE
+        );
+        assert_eq!(hr, D3D_OK);
+        Self {
+            d3d,
+            device,
+            window,
+        }
+    }
+
+    /// Clear the back buffer to `color`.
+    fn clear(&self, color: u32) {
+        let hr = call!(
+            IDirect3DDevice8Vtbl,
+            self.device,
+            clear,
+            0,
+            core::ptr::null(),
+            D3DCLEAR_TARGET,
+            color,
+            1.0,
+            0
+        );
+        assert_eq!(hr, D3D_OK, "Clear");
+    }
+
+    /// The back buffer's pixel at (`x`, `y`), read back through `CopyRects` into an image surface.
+    fn pixel(&self, x: u32, y: u32) -> u32 {
+        let mut back: *mut c_void = core::ptr::null_mut();
+        let hr = call!(
+            IDirect3DDevice8Vtbl,
+            self.device,
+            get_back_buffer,
+            0,
+            0,
+            &raw mut back
+        );
+        assert_eq!(hr, D3D_OK, "GetBackBuffer");
+        let mut image: *mut c_void = core::ptr::null_mut();
+        let hr = call!(
+            IDirect3DDevice8Vtbl,
+            self.device,
+            create_image_surface,
+            SIZE,
+            SIZE,
+            D3DFMT_X8R8G8B8,
+            &raw mut image
+        );
+        assert_eq!(hr, D3D_OK, "CreateImageSurface");
+        let hr = call!(
+            IDirect3DDevice8Vtbl,
+            self.device,
+            copy_rects,
+            back,
+            core::ptr::null(),
+            0,
+            image,
+            core::ptr::null()
+        );
+        assert_eq!(hr, D3D_OK, "CopyRects back buffer → image surface");
+        let value = read_pixel(image, x, y);
+        release!(image);
+        release!(back);
+        value
+    }
+
+    fn draw_up(&self, kind: u32, count: u32, vertices: &[u8], stride: u32) {
+        let device = self.device;
+        assert_eq!(call!(IDirect3DDevice8Vtbl, device, begin_scene), D3D_OK);
+        let hr = call!(
+            IDirect3DDevice8Vtbl,
+            device,
+            draw_primitive_up,
+            kind,
+            count,
+            vertices.as_ptr().cast(),
+            stride
+        );
+        assert_eq!(hr, D3D_OK, "DrawPrimitiveUP");
+        assert_eq!(call!(IDirect3DDevice8Vtbl, device, end_scene), D3D_OK);
+    }
+
+    /// Release the device and the factory, checking both reach zero.
+    fn finish(self) {
+        assert_eq!(release!(self.device), 0, "the device's last reference");
+        assert_eq!(release!(self.d3d), 0, "the factory's last reference");
+        destroy_window(self.window);
+    }
+}
+
+/// Present parameters for a `SIZE`-square windowed back buffer on `window`.
+const fn windowed_params(window: usize) -> D3DPRESENT_PARAMETERS8 {
+    D3DPRESENT_PARAMETERS8 {
+        back_buffer_width: SIZE,
+        back_buffer_height: SIZE,
+        back_buffer_format: D3DFMT_X8R8G8B8,
+        back_buffer_count: 1,
+        multi_sample_type: 0,
+        swap_effect: D3DSWAPEFFECT_DISCARD,
+        device_window: window,
+        windowed: 1,
+        enable_auto_depth_stencil: 0,
+        auto_depth_stencil_format: 0,
+        flags: 0,
+        full_screen_refresh_rate_in_hz: 0,
+        full_screen_presentation_interval: 0,
+    }
+}
+
+/// An `IDirect3D8` from the layer's `d3d8.dll`.
+fn direct3d_create8() -> *mut c_void {
+    // SAFETY: kernel32 call with a NUL-terminated name.
+    let module = unsafe { LoadLibraryA(c"d3d8.dll".as_ptr()) };
+    assert!(!module.is_null(), "LoadLibrary(d3d8.dll)");
+    // SAFETY: kernel32 call on a loaded module with a NUL-terminated name.
+    let create = unsafe { GetProcAddress(module, c"Direct3DCreate8".as_ptr()) };
+    assert!(!create.is_null(), "d3d8.dll exports Direct3DCreate8");
+    // SAFETY: the export has `Direct3DCreate8`'s signature.
+    let create = unsafe {
+        core::mem::transmute::<*mut c_void, extern "system" fn(u32) -> *mut c_void>(create)
+    };
+    let d3d = create(D3D_SDK_VERSION8);
+    assert!(!d3d.is_null(), "Direct3DCreate8");
+    // SAFETY: kernel32 call with a NUL-terminated name.
+    let bridge = unsafe { GetModuleHandleA(c"mtld3d.dll".as_ptr()) };
+    assert!(
+        !bridge.is_null(),
+        "Direct3DCreate8 answered, but no mtld3d.dll is loaded: this is not the layer's d3d8.dll"
+    );
+    d3d
+}
+
+/// The pixel at (`x`, `y`) of a lockable `X8R8G8B8` surface, without its X byte.
+fn read_pixel(surface: *mut c_void, x: u32, y: u32) -> u32 {
+    let mut locked = D3DLOCKED_RECT {
+        pitch: 0,
+        bits: core::ptr::null_mut(),
+    };
+    let hr = call!(
+        IDirect3DSurface8Vtbl,
+        surface,
+        lock_rect,
+        &raw mut locked,
+        core::ptr::null(),
+        0
+    );
+    assert_eq!(hr, D3D_OK, "LockRect");
+    let offset = y as usize * locked.pitch.unsigned_abs() as usize + x as usize * 4;
+    let at = locked
+        .bits
+        .cast::<u8>()
+        .wrapping_add(offset)
+        .cast::<[u8; 4]>();
+    // SAFETY: the lock maps the whole surface, `pitch` bytes a row, and
+    // (`x`, `y`) is inside it; a byte array needs no alignment.
+    let value = u32::from_le_bytes(unsafe { at.read() });
+    assert_eq!(call!(IDirect3DSurface8Vtbl, surface, unlock_rect), D3D_OK);
+    value & 0x00FF_FFFF
+}
+
+/// A screen-space vertex with a colour (`D3DFVF_XYZRHW | D3DFVF_DIFFUSE`).
+fn rhw_vertex(out: &mut Vec<u8>, x: f32, y: f32, color: u32) {
+    for f in [x, y, 0.5, 1.0] {
+        out.extend_from_slice(&f.to_le_bytes());
+    }
+    out.extend_from_slice(&color.to_le_bytes());
+}
+
+/// Two triangles covering the whole target, as a strip.
+fn full_quad(color: u32) -> Vec<u8> {
+    let mut v = Vec::new();
+    let s = f32::from(u16::try_from(SIZE).expect("small"));
+    for (x, y) in [(0.0, 0.0), (s, 0.0), (0.0, s), (s, s)] {
+        rhw_vertex(&mut v, x, y, color);
+    }
+    v
+}
+
+#[test]
+fn d3d8_factory_reports_adapter_caps_and_modes() {
+    let d3d = direct3d_create8();
+    assert!(call!(IDirect3D8Vtbl, d3d, get_adapter_count) >= 1);
+    let mut caps = core::mem::MaybeUninit::<D3DCAPS8>::zeroed();
+    let hr = call!(
+        IDirect3D8Vtbl,
+        d3d,
+        get_device_caps,
+        0,
+        D3DDEVTYPE_HAL,
+        caps.as_mut_ptr()
+    );
+    assert_eq!(hr, D3D_OK, "GetDeviceCaps");
+    // SAFETY: the call filled the caps, and zeroed caps are valid besides.
+    let caps = unsafe { caps.assume_init() };
+    assert_eq!(caps.device_type, D3DDEVTYPE_HAL);
+    assert!(
+        caps.vertex_shader_version <= 0xFFFE_0101,
+        "D3D8 knows vs.1.1 at most"
+    );
+    assert!(
+        caps.pixel_shader_version <= 0xFFFF_0104,
+        "D3D8 knows ps.1.4 at most"
+    );
+    let modes = call!(IDirect3D8Vtbl, d3d, get_adapter_mode_count, 0);
+    assert!(modes > 0, "the adapter lists display modes");
+    let mut mode = [0_u32; 4];
+    let hr = call!(
+        IDirect3D8Vtbl,
+        d3d,
+        enum_adapter_modes,
+        0,
+        modes - 1,
+        mode.as_mut_ptr().cast()
+    );
+    assert_eq!(hr, D3D_OK, "the last mode listed is there");
+    let hr = call!(
+        IDirect3D8Vtbl,
+        d3d,
+        enum_adapter_modes,
+        0,
+        modes,
+        mode.as_mut_ptr().cast()
+    );
+    assert_eq!(hr, D3DERR_INVALIDCALL, "no mode past the count");
+    assert_eq!(release!(d3d), 0);
+}
+
+#[test]
+fn d3d8_clear_reads_back_through_copy_rects() {
+    let d = Device8::new();
+    d.clear(0x00FF_0000);
+    assert_eq!(d.pixel(10, 10), 0x00FF_0000);
+    d.clear(0x0000_80FF);
+    assert_eq!(d.pixel(SIZE - 1, SIZE - 1), 0x0000_80FF);
+    d.finish();
+}
+
+#[test]
+fn d3d8_fvf_draw_fills_the_target() {
+    let d = Device8::new();
+    d.clear(0);
+    let hr = call!(
+        IDirect3DDevice8Vtbl,
+        d.device,
+        set_vertex_shader,
+        D3DFVF_XYZRHW | D3DFVF_DIFFUSE
+    );
+    assert_eq!(hr, D3D_OK, "SetVertexShader(FVF)");
+    let mut handle = 0;
+    assert_eq!(
+        call!(
+            IDirect3DDevice8Vtbl,
+            d.device,
+            get_vertex_shader,
+            &raw mut handle
+        ),
+        D3D_OK
+    );
+    assert_eq!(
+        handle,
+        D3DFVF_XYZRHW | D3DFVF_DIFFUSE,
+        "GetVertexShader gives the FVF back"
+    );
+    d.draw_up(D3DPT_TRIANGLESTRIP, 2, &full_quad(0x0000_FF00), 20);
+    assert_eq!(d.pixel(32, 32), 0x0000_FF00);
+    d.finish();
+}
+
+/// `D3DVSD_STREAM(0)`, `D3DVSD_REG(0, FLOAT4)`, `D3DVSD_REG(5, D3DCOLOR)`, `D3DVSD_END`.
+const DECLARATION: [u32; 4] = [0x2000_0000, 0x4003_0000, 0x4004_0005, 0xFFFF_FFFF];
+
+/// vs.1.1: `mov oPos, v0` and `mov oD0, v5`.
+const VS_PASS: [u32; 8] = [
+    0xFFFE_0101,
+    0x0000_0001,
+    0xC00F_0000,
+    0x90E4_0000,
+    0x0000_0001,
+    0xD00F_0000,
+    0x90E4_0005,
+    0x0000_FFFF,
+];
+
+#[test]
+fn d3d8_vertex_shader_binds_inputs_by_declaration() {
+    let d = Device8::new();
+    let mut handle = 0;
+    let hr = call!(
+        IDirect3DDevice8Vtbl,
+        d.device,
+        create_vertex_shader,
+        DECLARATION.as_ptr(),
+        VS_PASS.as_ptr(),
+        &raw mut handle,
+        0
+    );
+    assert_eq!(hr, D3D_OK, "CreateVertexShader");
+    assert!(
+        handle > 0xF000_0000,
+        "a shader handle sits above every FVF code"
+    );
+
+    let mut size = 0;
+    let hr = call!(
+        IDirect3DDevice8Vtbl,
+        d.device,
+        get_vertex_shader_declaration,
+        handle,
+        core::ptr::null_mut(),
+        &raw mut size
+    );
+    assert_eq!(
+        (hr, size),
+        (D3D_OK, 16),
+        "GetVertexShaderDeclaration's size"
+    );
+    let mut tokens = [0_u32; 4];
+    let hr = call!(
+        IDirect3DDevice8Vtbl,
+        d.device,
+        get_vertex_shader_declaration,
+        handle,
+        tokens.as_mut_ptr().cast(),
+        &raw mut size
+    );
+    assert_eq!(
+        (hr, tokens),
+        (D3D_OK, DECLARATION),
+        "the declaration comes back as given"
+    );
+
+    d.clear(0);
+    assert_eq!(
+        call!(IDirect3DDevice8Vtbl, d.device, set_vertex_shader, handle),
+        D3D_OK
+    );
+    let mut vertices = Vec::new();
+    for (x, y) in [(-1.0_f32, 1.0_f32), (1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)] {
+        for f in [x, y, 0.5, 1.0] {
+            vertices.extend_from_slice(&f.to_le_bytes());
+        }
+        vertices.extend_from_slice(&0x00FF_00FF_u32.to_le_bytes());
+    }
+    d.draw_up(D3DPT_TRIANGLESTRIP, 2, &vertices, 20);
+    assert_eq!(
+        d.pixel(32, 32),
+        0x00FF_00FF,
+        "the program read v0 and v5 where the declaration put them"
+    );
+
+    assert_eq!(
+        call!(
+            IDirect3DDevice8Vtbl,
+            d.device,
+            set_vertex_shader,
+            D3DFVF_XYZRHW | D3DFVF_DIFFUSE
+        ),
+        D3D_OK
+    );
+    assert_eq!(
+        call!(IDirect3DDevice8Vtbl, d.device, delete_vertex_shader, handle),
+        D3D_OK
+    );
+    assert_eq!(
+        call!(IDirect3DDevice8Vtbl, d.device, delete_vertex_shader, handle),
+        D3DERR_INVALIDCALL
+    );
+    d.finish();
+}
+
+#[test]
+fn d3d8_indexed_draw_takes_the_base_vertex_of_set_indices() {
+    let d = Device8::new();
+    let device = d.device;
+    assert_eq!(
+        call!(
+            IDirect3DDevice8Vtbl,
+            device,
+            set_vertex_shader,
+            D3DFVF_XYZRHW | D3DFVF_DIFFUSE
+        ),
+        D3D_OK
+    );
+    // Four red vertices the indices skip over, then the quad in blue.
+    let mut vertices = full_quad(0x00FF_0000);
+    vertices.extend(full_quad(0x0000_00FF));
+    let mut vb: *mut c_void = core::ptr::null_mut();
+    let length = u32::try_from(vertices.len()).expect("small");
+    let hr = call!(
+        IDirect3DDevice8Vtbl,
+        device,
+        create_vertex_buffer,
+        length,
+        D3DUSAGE_WRITEONLY,
+        0,
+        D3DPOOL_MANAGED,
+        &raw mut vb
+    );
+    assert_eq!(hr, D3D_OK, "CreateVertexBuffer");
+    let mut data: *mut u8 = core::ptr::null_mut();
+    assert_eq!(
+        call!(IDirect3DBuffer8Vtbl, vb, lock, 0, 0, &raw mut data, 0),
+        D3D_OK
+    );
+    // SAFETY: the lock maps the whole buffer, `length` bytes.
+    unsafe { core::ptr::copy_nonoverlapping(vertices.as_ptr(), data, vertices.len()) };
+    assert_eq!(call!(IDirect3DBuffer8Vtbl, vb, unlock), D3D_OK);
+
+    let indices: [u16; 6] = [0, 1, 2, 2, 1, 3];
+    let mut ib: *mut c_void = core::ptr::null_mut();
+    let hr = call!(
+        IDirect3DDevice8Vtbl,
+        device,
+        create_index_buffer,
+        12,
+        D3DUSAGE_WRITEONLY,
+        D3DFMT_INDEX16,
+        D3DPOOL_MANAGED,
+        &raw mut ib
+    );
+    assert_eq!(hr, D3D_OK, "CreateIndexBuffer");
+    assert_eq!(
+        call!(IDirect3DBuffer8Vtbl, ib, lock, 0, 0, &raw mut data, 0),
+        D3D_OK
+    );
+    // SAFETY: the lock maps the whole buffer, 12 bytes.
+    unsafe { core::ptr::copy_nonoverlapping(indices.as_ptr().cast::<u8>(), data, 12) };
+    assert_eq!(call!(IDirect3DBuffer8Vtbl, ib, unlock), D3D_OK);
+
+    assert_eq!(
+        call!(IDirect3DDevice8Vtbl, device, set_stream_source, 0, vb, 20),
+        D3D_OK
+    );
+    assert_eq!(
+        call!(IDirect3DDevice8Vtbl, device, set_indices, ib, 4),
+        D3D_OK
+    );
+    let mut got_ib: *mut c_void = core::ptr::null_mut();
+    let mut base = 0;
+    assert_eq!(
+        call!(
+            IDirect3DDevice8Vtbl,
+            device,
+            get_indices,
+            &raw mut got_ib,
+            &raw mut base
+        ),
+        D3D_OK
+    );
+    assert_eq!(
+        (got_ib, base),
+        (ib, 4),
+        "GetIndices gives the same object and the base vertex back"
+    );
+    release!(got_ib);
+
+    d.clear(0);
+    assert_eq!(call!(IDirect3DDevice8Vtbl, device, begin_scene), D3D_OK);
+    let hr = call!(
+        IDirect3DDevice8Vtbl,
+        device,
+        draw_indexed_primitive,
+        D3DPT_TRIANGLELIST,
+        0,
+        4,
+        0,
+        2
+    );
+    assert_eq!(hr, D3D_OK, "DrawIndexedPrimitive");
+    assert_eq!(call!(IDirect3DDevice8Vtbl, device, end_scene), D3D_OK);
+    assert_eq!(
+        d.pixel(32, 32),
+        0x0000_00FF,
+        "the indices counted from the base vertex"
+    );
+
+    assert_eq!(
+        call!(
+            IDirect3DDevice8Vtbl,
+            device,
+            set_stream_source,
+            0,
+            core::ptr::null_mut(),
+            0
+        ),
+        D3D_OK
+    );
+    assert_eq!(
+        call!(
+            IDirect3DDevice8Vtbl,
+            device,
+            set_indices,
+            core::ptr::null_mut(),
+            0
+        ),
+        D3D_OK
+    );
+    assert_eq!(release!(ib), 0);
+    assert_eq!(release!(vb), 0);
+    d.finish();
+}
+
+#[test]
+fn d3d8_objects_keep_one_identity_and_share_the_d3d9_count() {
+    let d = Device8::new();
+    let device = d.device;
+    let mut texture: *mut c_void = core::ptr::null_mut();
+    let hr = call!(
+        IDirect3DDevice8Vtbl,
+        device,
+        create_texture,
+        16,
+        16,
+        1,
+        0,
+        D3DFMT_X8R8G8B8,
+        D3DPOOL_MANAGED,
+        &raw mut texture
+    );
+    assert_eq!(hr, D3D_OK, "CreateTexture");
+
+    let mut level: *mut c_void = core::ptr::null_mut();
+    let mut again: *mut c_void = core::ptr::null_mut();
+    assert_eq!(
+        call!(
+            IDirect3DTexture8Vtbl,
+            texture,
+            get_surface_level,
+            0,
+            &raw mut level
+        ),
+        D3D_OK
+    );
+    assert_eq!(
+        call!(
+            IDirect3DTexture8Vtbl,
+            texture,
+            get_surface_level,
+            0,
+            &raw mut again
+        ),
+        D3D_OK
+    );
+    assert_eq!(
+        level, again,
+        "a level is one object however often it is asked for"
+    );
+    release!(again);
+
+    let mut desc = core::mem::MaybeUninit::<D3DSURFACE_DESC8>::zeroed();
+    assert_eq!(
+        call!(IDirect3DSurface8Vtbl, level, get_desc, desc.as_mut_ptr()),
+        D3D_OK
+    );
+    // SAFETY: the call filled the description.
+    let desc = unsafe { desc.assume_init() };
+    assert_eq!(
+        (desc.width, desc.height, desc.size),
+        (16, 16, 16 * 16 * 4),
+        "D3D8 describes a level with its size in bytes"
+    );
+
+    let mut container: *mut c_void = core::ptr::null_mut();
+    let iid: Guid = IID_IDIRECT3DTEXTURE8;
+    assert_eq!(
+        call!(
+            IDirect3DSurface8Vtbl,
+            level,
+            get_container,
+            &raw const iid,
+            &raw mut container
+        ),
+        D3D_OK
+    );
+    assert_eq!(
+        container, texture,
+        "GetContainer gives the texture's own object"
+    );
+    release!(container);
+
+    let mut owner: *mut c_void = core::ptr::null_mut();
+    assert_eq!(
+        call!(IDirect3DSurface8Vtbl, level, get_device, &raw mut owner),
+        D3D_OK
+    );
+    assert_eq!(owner, device, "GetDevice gives the device's own object");
+    release!(owner);
+
+    assert_eq!(
+        call!(IDirect3DDevice8Vtbl, device, set_texture, 0, texture),
+        D3D_OK
+    );
+    let mut bound: *mut c_void = core::ptr::null_mut();
+    assert_eq!(
+        call!(IDirect3DDevice8Vtbl, device, get_texture, 0, &raw mut bound),
+        D3D_OK
+    );
+    assert_eq!(bound, texture, "GetTexture gives the texture's own object");
+    release!(bound);
+    assert_eq!(
+        call!(
+            IDirect3DDevice8Vtbl,
+            device,
+            set_texture,
+            0,
+            core::ptr::null_mut()
+        ),
+        D3D_OK
+    );
+
+    release!(level);
+    assert_eq!(release!(texture), 0);
+    d.finish();
+}
+
+#[test]
+fn d3d8_device_outlives_its_last_release_while_a_child_lives() {
+    let d = Device8::new();
+    let mut texture: *mut c_void = core::ptr::null_mut();
+    let hr = call!(
+        IDirect3DDevice8Vtbl,
+        d.device,
+        create_texture,
+        8,
+        8,
+        1,
+        0,
+        D3DFMT_X8R8G8B8,
+        D3DPOOL_DEFAULT,
+        &raw mut texture
+    );
+    assert_eq!(hr, D3D_OK, "CreateTexture");
+    let mut handle = 0;
+    let hr = call!(
+        IDirect3DDevice8Vtbl,
+        d.device,
+        create_vertex_shader,
+        DECLARATION.as_ptr(),
+        VS_PASS.as_ptr(),
+        &raw mut handle,
+        0
+    );
+    assert_eq!(hr, D3D_OK, "CreateVertexShader");
+    // The texture holds the device (a default-pool one does; mtld3d's
+    // managed textures move to the next device and hold none); the shader,
+    // which only the device's tables hold, does not show in its count.
+    assert_eq!(
+        release!(d.device),
+        1,
+        "the texture's reference on the device is what is left"
+    );
+    // The texture's last release takes the device, and its shader, with it.
+    assert_eq!(release!(texture), 0);
+    assert_eq!(
+        release!(d.d3d),
+        0,
+        "the factory's last reference, the device's gone"
+    );
+    destroy_window(d.window);
+}
+
+#[test]
+fn d3d8_zbias_and_kept_states_round_trip_through_state_blocks() {
+    let d = Device8::new();
+    let device = d.device;
+    assert_eq!(
+        call!(
+            IDirect3DDevice8Vtbl,
+            device,
+            set_render_state,
+            D3DRS8_ZBIAS,
+            3
+        ),
+        D3D_OK
+    );
+    let mut block = 0;
+    assert_eq!(
+        call!(
+            IDirect3DDevice8Vtbl,
+            device,
+            create_state_block,
+            D3DSBT_ALL,
+            &raw mut block
+        ),
+        D3D_OK
+    );
+    assert_ne!(block, 0, "a state block handle is never 0");
+    assert_eq!(
+        call!(
+            IDirect3DDevice8Vtbl,
+            device,
+            set_render_state,
+            D3DRS8_ZBIAS,
+            9
+        ),
+        D3D_OK
+    );
+    let mut value = 0;
+    assert_eq!(
+        call!(
+            IDirect3DDevice8Vtbl,
+            device,
+            get_render_state,
+            D3DRS8_ZBIAS,
+            &raw mut value
+        ),
+        D3D_OK
+    );
+    assert_eq!(value, 9, "GetRenderState(ZBIAS) gives the value set");
+    assert_eq!(
+        call!(IDirect3DDevice8Vtbl, device, apply_state_block, block),
+        D3D_OK
+    );
+    assert_eq!(
+        call!(
+            IDirect3DDevice8Vtbl,
+            device,
+            get_render_state,
+            D3DRS8_ZBIAS,
+            &raw mut value
+        ),
+        D3D_OK
+    );
+    assert_eq!(
+        value, 3,
+        "applying the block restores the ZBIAS it captured"
+    );
+
+    // A recorded block holds what was set while recording, and nothing set before.
+    assert_eq!(
+        call!(IDirect3DDevice8Vtbl, device, begin_state_block),
+        D3D_OK
+    );
+    assert_eq!(
+        call!(
+            IDirect3DDevice8Vtbl,
+            device,
+            set_render_state,
+            D3DRS8_ZBIAS,
+            5
+        ),
+        D3D_OK
+    );
+    let mut recorded = 0;
+    assert_eq!(
+        call!(
+            IDirect3DDevice8Vtbl,
+            device,
+            end_state_block,
+            &raw mut recorded
+        ),
+        D3D_OK
+    );
+    assert_eq!(
+        call!(
+            IDirect3DDevice8Vtbl,
+            device,
+            get_render_state,
+            D3DRS8_ZBIAS,
+            &raw mut value
+        ),
+        D3D_OK
+    );
+    assert_eq!(value, 3, "a set made while recording is not applied");
+    assert_eq!(
+        call!(IDirect3DDevice8Vtbl, device, apply_state_block, recorded),
+        D3D_OK
+    );
+    assert_eq!(
+        call!(
+            IDirect3DDevice8Vtbl,
+            device,
+            get_render_state,
+            D3DRS8_ZBIAS,
+            &raw mut value
+        ),
+        D3D_OK
+    );
+    assert_eq!(value, 5);
+
+    assert_eq!(
+        call!(IDirect3DDevice8Vtbl, device, delete_state_block, block),
+        D3D_OK
+    );
+    assert_eq!(
+        call!(IDirect3DDevice8Vtbl, device, delete_state_block, recorded),
+        D3D_OK
+    );
+    assert_eq!(
+        call!(IDirect3DDevice8Vtbl, device, apply_state_block, block),
+        D3DERR_INVALIDCALL
+    );
+    d.finish();
+}
+
+#[test]
+fn d3d8_managed_texture_outlives_its_device() {
+    let d = Device8::new();
+    let mut texture: *mut c_void = core::ptr::null_mut();
+    let hr = call!(
+        IDirect3DDevice8Vtbl,
+        d.device,
+        create_texture,
+        8,
+        8,
+        1,
+        0,
+        D3DFMT_X8R8G8B8,
+        D3DPOOL_MANAGED,
+        &raw mut texture
+    );
+    assert_eq!(hr, D3D_OK, "CreateTexture");
+    // mtld3d's managed textures hold no device reference, so the device goes
+    // at its own last release, and the texture's D3D8 object outlives it.
+    assert_eq!(
+        release!(d.device),
+        0,
+        "a managed texture does not hold the device"
+    );
+    assert_eq!(
+        release!(texture),
+        0,
+        "the texture's last release, after its device's"
+    );
+    assert_eq!(release!(d.d3d), 0);
+    destroy_window(d.window);
+}
+
+#[test]
+fn d3d8_reset_refused_for_a_held_resource_is_device_lost() {
+    let d = Device8::new();
+    let mut texture: *mut c_void = core::ptr::null_mut();
+    let hr = call!(
+        IDirect3DDevice8Vtbl,
+        d.device,
+        create_texture,
+        8,
+        8,
+        1,
+        0,
+        D3DFMT_X8R8G8B8,
+        D3DPOOL_DEFAULT,
+        &raw mut texture
+    );
+    assert_eq!(hr, D3D_OK, "CreateTexture");
+
+    // Malformed parameters are refused before the held texture is looked at,
+    // with D3D9's answer, and leave the device as it was.
+    let mut params = windowed_params(d.window);
+    params.swap_effect = 0;
+    let hr = call!(IDirect3DDevice8Vtbl, d.device, reset, &raw mut params);
+    assert_eq!(hr, D3DERR_INVALIDCALL, "Reset with no swap effect");
+    let hr = call!(IDirect3DDevice8Vtbl, d.device, test_cooperative_level);
+    assert_eq!(hr, D3D_OK, "a malformed Reset leaves the device working");
+
+    // The held default-pool texture refuses a well-formed Reset, which D3D8
+    // answers with DEVICELOST where D3D9 says INVALIDCALL.
+    let mut params = windowed_params(d.window);
+    let hr = call!(IDirect3DDevice8Vtbl, d.device, reset, &raw mut params);
+    assert_eq!(
+        hr, D3DERR_DEVICELOST,
+        "Reset with a default-pool texture held"
+    );
+    let hr = call!(IDirect3DDevice8Vtbl, d.device, test_cooperative_level);
+    assert_eq!(hr, D3DERR_DEVICENOTRESET, "the refused Reset is owed");
+
+    assert_eq!(release!(texture), 0, "the texture's last reference");
+    let mut params = windowed_params(d.window);
+    let hr = call!(IDirect3DDevice8Vtbl, d.device, reset, &raw mut params);
+    assert_eq!(hr, D3D_OK, "Reset once the texture is released");
+    let hr = call!(IDirect3DDevice8Vtbl, d.device, test_cooperative_level);
+    assert_eq!(hr, D3D_OK);
+    d.finish();
+}

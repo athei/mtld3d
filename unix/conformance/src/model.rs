@@ -1,13 +1,13 @@
 //! Data model for the conformance baseline plus its text (de)serializer.
 //!
 //! The on-disk `baseline.txt` is the single source of truth for *which* Wine
-//! `d3d9_test.exe` assertions fail (per `file:line`, with a hit count) and how
-//! often. *Why* a site fails — its classification — lives with the rationale
-//! prose in CONFORMANCE.md and is loaded by [`crate::triage`]; keeping the two
-//! concerns in separate files means the machine can freely rewrite counts on a
-//! re-baseline without ever touching human prose. The format is deliberately a
-//! hand-parsed, diff-friendly text file — see [`Baseline::to_text`] for the
-//! exact shape.
+//! `d3d9_test.exe` and `d3d8_test.exe` assertions fail (per `file:line`, with
+//! a hit count) and how often. *Why* a site fails — its classification —
+//! lives with the rationale prose in CONFORMANCE.md and is loaded by
+//! [`crate::triage`]; keeping the two concerns in separate files means the
+//! machine can freely rewrite counts on a re-baseline without ever touching
+//! human prose. The format is deliberately a hand-parsed, diff-friendly text
+//! file — see [`Baseline::to_text`] for the exact shape.
 
 use std::{
     collections::BTreeMap,
@@ -50,18 +50,28 @@ pub struct Leg {
     pub variant: Variant,
 }
 
-/// The four `d3d9_test.exe` subtests, in baseline-output order.
+/// The subtests, in baseline-output order.
+///
+/// The four of `d3d9_test.exe` come first, then the three of `d3d8_test.exe`.
+/// The `d3d8_test.exe` ones run on the i686 legs alone, since `d3d8.dll` is
+/// built for i686 alone, and only when the caller hands that binary in.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
 pub enum Subtest {
     Device,
     Visual,
     Stateblock,
     D3d9Ex,
+    D3d8Device,
+    D3d8Visual,
+    D3d8Stateblock,
 }
 
 /// A single failing assertion location, e.g. `device.c:792`.
 ///
 /// `file` keeps its source extension (`device.c`); `line` is the source line.
+/// A `d3d8_test.exe` site's file carries the `d3d8/` prefix
+/// (`d3d8/device.c`), since its sources share their names with
+/// `d3d9_test.exe`'s.
 /// `(file, line)` is the stable identity of a Wine test failure — the message
 /// text varies with runtime values, the location does not.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
@@ -132,6 +142,45 @@ pub struct SubtestResult {
 }
 
 impl SubtestResult {
+    /// The result with `prefix` before the file of every site it names.
+    ///
+    /// A `d3d8_test.exe` subtest's sites take `d3d8/` ([`Subtest::site_prefix`])
+    /// so they never meet `d3d9_test.exe`'s, whose sources share their names.
+    #[must_use]
+    pub fn with_site_prefix(self, prefix: &str) -> Self {
+        if prefix.is_empty() {
+            return self;
+        }
+        let prefixed = |site: Site| Site {
+            file: format!("{prefix}{}", site.file),
+            line: site.line,
+        };
+        Self {
+            crash: self.crash,
+            sites: self
+                .sites
+                .into_iter()
+                .map(|(s, n)| (prefixed(s), n))
+                .collect(),
+            panic: self.panic,
+            flaky_marked: self
+                .flaky_marked
+                .into_iter()
+                .map(|(s, n)| (prefixed(s), n))
+                .collect(),
+            todo_marked: self
+                .todo_marked
+                .into_iter()
+                .map(|(s, n)| (prefixed(s), n))
+                .collect(),
+            skipped: self
+                .skipped
+                .into_iter()
+                .map(|(s, why)| (prefixed(s), why))
+                .collect(),
+        }
+    }
+
     /// Evidence that an absent assertion was skipped in a completed subtest.
     ///
     /// A crash cannot excuse a missing failure, and an observed failure takes
@@ -184,17 +233,53 @@ impl Leg {
 
 impl Subtest {
     /// Every subtest, in baseline-output order.
-    pub const ALL: [Self; 4] = [Self::Device, Self::Visual, Self::Stateblock, Self::D3d9Ex];
+    pub const ALL: [Self; 7] = [
+        Self::Device,
+        Self::Visual,
+        Self::Stateblock,
+        Self::D3d9Ex,
+        Self::D3d8Device,
+        Self::D3d8Visual,
+        Self::D3d8Stateblock,
+    ];
 
-    /// The argument passed to `d3d9_test.exe` to select this subtest.
+    /// The argument passed to the test binary to select this subtest.
     #[must_use]
     pub const fn arg(self) -> &'static str {
         match self {
-            Self::Device => "device",
-            Self::Visual => "visual",
-            Self::Stateblock => "stateblock",
+            Self::Device | Self::D3d8Device => "device",
+            Self::Visual | Self::D3d8Visual => "visual",
+            Self::Stateblock | Self::D3d8Stateblock => "stateblock",
             Self::D3d9Ex => "d3d9ex",
         }
+    }
+
+    /// Whether the subtest is one of `d3d8_test.exe`'s.
+    #[must_use]
+    pub const fn is_d3d8(self) -> bool {
+        matches!(
+            self,
+            Self::D3d8Device | Self::D3d8Visual | Self::D3d8Stateblock
+        )
+    }
+
+    /// The name the baseline and the reports give the subtest.
+    ///
+    /// Its argument, with `d3d8-` before a `d3d8_test.exe` one's.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::D3d8Device => "d3d8-device",
+            Self::D3d8Visual => "d3d8-visual",
+            Self::D3d8Stateblock => "d3d8-stateblock",
+            _ => self.arg(),
+        }
+    }
+
+    /// What goes before the file of each of the subtest's sites: `d3d8/` for a `d3d8_test.exe` one.
+    #[must_use]
+    pub const fn site_prefix(self) -> &'static str {
+        if self.is_d3d8() { "d3d8/" } else { "" }
     }
 }
 
@@ -231,7 +316,7 @@ impl fmt::Display for Leg {
 
 impl fmt::Display for Subtest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.arg())
+        f.write_str(self.name())
     }
 }
 
@@ -286,6 +371,9 @@ impl FromStr for Subtest {
             "visual" => Ok(Self::Visual),
             "stateblock" => Ok(Self::Stateblock),
             "d3d9ex" => Ok(Self::D3d9Ex),
+            "d3d8-device" => Ok(Self::D3d8Device),
+            "d3d8-visual" => Ok(Self::D3d8Visual),
+            "d3d8-stateblock" => Ok(Self::D3d8Stateblock),
             other => Err(format!("unknown subtest {other:?}")),
         }
     }

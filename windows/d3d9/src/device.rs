@@ -394,6 +394,14 @@ bitflags::bitflags! {
         /// and clears it. A `Reset` that fails after the attach leaves it set,
         /// since the mode the retry stores is not known yet.
         const LAYER_WITHOUT_RAMP = 1 << 10;
+        /// Set while the last `Reset` was refused for the resources the app still holds.
+        ///
+        /// Every `Reset` clears it on entry, and the refusal on a non-zero
+        /// `outstanding_reset_blockers` sets it. D3D9 answers that refusal with
+        /// `D3DERR_INVALIDCALL` like every other; D3D8 answers it with
+        /// `D3DERR_DEVICELOST`, so `d3d8.dll` reads this through
+        /// [`reset_was_blocked`] to tell it from the rest.
+        const RESET_BLOCKED = 1 << 11;
     }
 }
 
@@ -5581,6 +5589,21 @@ extern "system" fn device_reset(this: *mut c_void, present_params: *mut c_void) 
     reported_state_code(this, hr)
 }
 
+/// Whether the last `Reset` of the device behind `this` was refused for the resources still held.
+///
+/// The body of `d3d9.dll`'s `mtld3d_reset_blocked` export, which `d3d8.dll`
+/// calls after a `Reset` answers `D3DERR_INVALIDCALL`: that refusal is
+/// `D3DERR_DEVICELOST` in D3D8 and every other is `D3DERR_INVALIDCALL` in
+/// both. `TRUE` or `FALSE`; `FALSE` for a null device.
+pub extern "system" fn reset_was_blocked(this: *mut c_void) -> i32 {
+    let _api = device_api_lock(this);
+    // SAFETY: export argument; `this` is null or *mut Direct3DDevice9, the
+    // device `d3d8.dll` wraps.
+    let blocked = unsafe { InPtr::<Direct3DDevice9>::opt(this) }
+        .is_some_and(|obj| obj.inner().flags.contains(DeviceFlags::RESET_BLOCKED));
+    i32::from(blocked)
+}
+
 /// The code the device behind `this` reports for a call that produced `hr`.
 ///
 /// [`DeviceInner::state_code`] for a live device, `hr` itself otherwise.
@@ -5644,6 +5667,7 @@ fn reset_impl(this: *mut c_void, present_params: *mut c_void, call: ResetCall) -
         return D3DERR_INVALIDCALL;
     };
     let dev = obj.inner();
+    dev.flags.remove(DeviceFlags::RESET_BLOCKED);
     // What the line a Reset writes compares against, and whether the device
     // already waits for a successful Reset: a game retries a failing one
     // every frame, and a success then is a recovery.
@@ -5773,6 +5797,7 @@ fn reset_impl(this: *mut c_void, present_params: *mut c_void, call: ResetCall) -
             ),
             ResetFailureEffect::Unchanged,
         );
+        dev.flags.insert(DeviceFlags::RESET_BLOCKED);
         return reject_reset(dev);
     }
     // A lockable back buffer cannot be multisampled. D3D9 refuses that where

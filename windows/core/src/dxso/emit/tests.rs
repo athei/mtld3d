@@ -1709,11 +1709,11 @@ fn expp_logp_lower_to_full_precision_builtins() {
     ];
     let msl = emit_pair_for_tests(&bc, &red_constant_ps(), VariantKey::default());
     assert!(
-        msl.contains("exp2((in.v0).x)"),
+        msl.contains("exp2((in.v0).w)"),
         "expp must lower to exp2:\n{msl}"
     );
     assert!(
-        msl.contains("log2(abs((in.v0).x))"),
+        msl.contains("log2(abs((in.v0).w))"),
         "logp must lower to log2:\n{msl}"
     );
 }
@@ -1740,8 +1740,8 @@ fn expp_vs_1_1_emits_legacy_four_component_result() {
     metal_compile_or_fail(&msl);
     assert!(
         msl.contains(
-            "float4(exp2(floor(((vs_c[0]).xxxx).x)), ((vs_c[0]).xxxx).x - \
-             floor(((vs_c[0]).xxxx).x), exp2(((vs_c[0]).xxxx).x), 1.0)"
+            "float4(exp2(floor(((vs_c[0]).xxxx).w)), ((vs_c[0]).xxxx).w - \
+             floor(((vs_c[0]).xxxx).w), exp2(((vs_c[0]).xxxx).w), 1.0)"
         ),
         "vs_1_1 expp must keep its four distinct result components:\n{msl}"
     );
@@ -1767,6 +1767,28 @@ fn expp_vs_1_1_emits_legacy_four_component_result() {
         "vs_1_1 expp lost a source modifier, replicate swizzle, or destination mask:\n{masked_msl}"
     );
     metal_compile_or_fail(&masked_msl);
+}
+
+#[test]
+fn vs_1_1_scalar_ops_read_w_without_a_replicate_swizzle() {
+    // vs_1_1 { mov oPos, c1; rcp oD0, c0; } with c0 unswizzled: D3D reads c0.w.
+    let bc = [
+        0xFFFE_0101,
+        0x0000_0001,
+        0xC00F_0000,
+        0xA0E4_0001,
+        0x0000_0006,
+        0xD00F_0000,
+        0xA0E4_0000,
+        END_TOKEN,
+    ];
+    let vs = parse(&bc).expect("vs_1_1 parse");
+    let msl = emit_vs_programmable(&vs).expect("emit vs_1_1");
+    metal_compile_or_fail(&msl);
+    assert!(
+        msl.contains("float4(1.0 / (vs_c[0]).w)"),
+        "rcp with no replicate swizzle must read .w:\n{msl}"
+    );
 }
 
 #[test]

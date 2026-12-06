@@ -339,6 +339,16 @@ hookable_export! {
 }
 
 hookable_export! {
+    /// `mtld3d_reset_blocked`: whether a device's last `Reset` was refused for the resources held.
+    ///
+    /// Not a Windows export: `d3d8.dll` looks it up in the module behind the
+    /// device it wraps and turns that refusal into D3D8's `D3DERR_DEVICELOST`
+    /// ([`crate::device::reset_was_blocked`]).
+    #[must_use]
+    "mtld3d_reset_blocked" => fn mtld3d_reset_blocked(device: *mut c_void) -> i32 = crate::device::reset_was_blocked;
+}
+
+hookable_export! {
     /// `Direct3D9EnableMaximizedWindowedModeShim`: an application-compatibility switch; `0`.
     #[must_use]
     "Direct3D9EnableMaximizedWindowedModeShim" => fn direct3d9_enable_maximized_windowed_mode_shim(enable: u32) -> i32 = enable_maximized_windowed_mode_shim;

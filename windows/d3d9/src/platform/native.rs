@@ -52,6 +52,17 @@ pub extern "system" fn direct3d_create9_ex(sdk_version: u32, out: *mut *mut c_vo
     create9_ex(sdk_version, out)
 }
 
+/// `mtld3d_reset_blocked`: whether a device's last `Reset` was refused for the resources held.
+///
+/// The export `d3d8.dll` reads on the PE build
+/// ([`crate::device::reset_was_blocked`]), kept here so a D3D8 frontend over
+/// this library finds it under the same name.
+#[must_use]
+#[unsafe(export_name = "mtld3d_reset_blocked")]
+pub extern "system" fn reset_blocked(device: *mut c_void) -> i32 {
+    crate::device::reset_was_blocked(device)
+}
+
 /// `mtld3d_set_lock_memory_source`: serve the memory `Lock` returns from the host's `reserve`.
 ///
 /// `D3D_OK` once. `D3DERR_INVALIDCALL`, leaving Lock memory where it was,

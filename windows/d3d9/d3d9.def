@@ -1,4 +1,5 @@
-; The exports of d3d9.dll at the ordinals Windows' d3d9.dll gives them.
+; The exports of d3d9.dll at the ordinals Windows' d3d9.dll gives them, and
+; mtld3d's own past them.
 ;
 ; The i686 and ARM64X links (the Makefile's `windows-i686` and
 ; `windows-arm64x`) both read this file; on i386 the link finds each entry
@@ -21,3 +22,5 @@ EXPORTS
     Direct3D9EnableMaximizedWindowedModeShim @36
     Direct3DCreate9 @37
     Direct3DCreate9Ex @38
+    ; mtld3d's own, past Windows' ordinals: what `d3d8.dll` asks of the device it wraps.
+    mtld3d_reset_blocked @100
