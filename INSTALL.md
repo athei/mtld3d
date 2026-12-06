@@ -416,6 +416,14 @@ before launching the game and let the previous session exit first. The game
 window is then scaled onto the display, letterboxed if the aspect differs, with
 mouse input mapped into the mode.
 
+Without the key Wine lists only the display's own sizes, and on a Mac those
+often include no 4:3 size. A game that asks for a size outside that list, such
+as 640x480, 800x600 or 1024x768, gets no mode-set: mtld3d sizes the back
+buffer to the window instead. A game that keeps drawing at the size it asked
+for then fills only the top-left part of the screen, and its resolution menu
+can come up empty for 4:3. The log names the key in the line that starts with
+`fullscreen device: requested`.
+
 ### Sizes that end the game under `EmulateModeset`
 
 With `EmulateModeset` on, a mode-set can abort the game in Wine's `win32u` on

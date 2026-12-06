@@ -206,6 +206,19 @@ pub fn drop_sizes_above_panel(
     dropped
 }
 
+/// Whether `size` fits both `desktop` and, when it is known, `panel` on each axis.
+///
+/// [`select_mode_sizes`] and [`drop_sizes_above_panel`] keep every size Win32
+/// lists that fits, so a request that fits and is still not settable is one
+/// Win32 does not list. A panel with a zero dimension is unknown and places no
+/// constraint.
+#[must_use]
+pub const fn fits_display(size: (u32, u32), desktop: (u32, u32), panel: (u32, u32)) -> bool {
+    let (w, h) = size;
+    let panel_known = panel.0 != 0 && panel.1 != 0;
+    w <= desktop.0 && h <= desktop.1 && (!panel_known || (w <= panel.0 && h <= panel.1))
+}
+
 /// The sizes `EnumAdapterModes` serves, from the settable ones: smallest first, at most `max`.
 ///
 /// Every settable size is served, ordered by width and then height as a
