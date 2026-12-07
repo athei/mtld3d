@@ -210,13 +210,16 @@ extern "system" fn swapchain_query_interface(
     // SAFETY: vtable thunk; `this`, `riid` and `ppv` are the caller's per the
     // IUnknown::QueryInterface ABI.
     unsafe {
-        crate::com_ref::com_query_interface(
+        crate::private_interface::query_interface(
             this,
             riid,
             ppv,
             accepted,
             swapchain_add_ref,
             "IDirect3DSwapChain9",
+            crate::private_interface::PrivateOps::child(
+                crate::com_ref::com_api_lock::<Direct3DSwapChain9>,
+            ),
         )
     }
 }

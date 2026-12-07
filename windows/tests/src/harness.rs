@@ -888,6 +888,41 @@ impl Harness {
         (hr, same, held)
     }
 
+    /// `IUnknown` asked of the device's `IMtld3dPrivate`: the hr, and whether it is the device.
+    ///
+    /// Both references the calls hand out are released again before returning.
+    ///
+    /// # Panics
+    ///
+    /// When the device answers no `IMtld3dPrivate`.
+    pub fn device_private_interface_unknown(&self) -> (i32, bool) {
+        let mut private: *mut c_void = core::ptr::null_mut();
+        // SAFETY: vtable thunk; the IID and `&mut private` are valid for the call.
+        let hr = unsafe {
+            (self.dev_vtbl().query_interface)(
+                self.device,
+                &mtld3d_types::IID_IMTLD3DPRIVATE,
+                &raw mut private,
+            )
+        };
+        assert_eq!(hr, D3D_OK, "the device answers IMtld3dPrivate");
+        // SAFETY: `private` is the live interface the call above handed out.
+        let vtbl = unsafe { deref_vtbl::<mtld3d_types::IUnknownVtbl8>(private) };
+        let mut unknown: *mut c_void = core::ptr::null_mut();
+        // SAFETY: vtable thunk; the IID and `&mut unknown` are valid for the call.
+        let hr = unsafe {
+            (vtbl.query_interface)(private, &mtld3d_types::IID_IUNKNOWN, &raw mut unknown)
+        };
+        let same = unknown == self.device;
+        if !unknown.is_null() {
+            // SAFETY: releases the reference the call above handed out.
+            unsafe { (self.dev_vtbl().release)(unknown) };
+        }
+        // SAFETY: releases the interface's own reference.
+        unsafe { (vtbl.release)(private) };
+        (hr, same)
+    }
+
     /// `IDirect3D9::QueryInterface` for `iid`, shaped like [`Self::device_query_interface`].
     pub fn factory_query_interface(&self, iid: &Guid) -> (i32, bool, u32) {
         let mut out: *mut c_void = core::ptr::null_mut();

@@ -450,6 +450,16 @@ fn query_interface_identity_on_device() {
         base,
         "releasing the QI references balances"
     );
+    // The layer's own interface, which `d3d8.dll` asks for, answers
+    // `IUnknown` with the device itself, as every COM interface must.
+    let (hr, same) = h.device_private_interface_unknown();
+    assert_eq!(hr, D3D_OK, "IMtld3dPrivate::QueryInterface(IUnknown)");
+    assert!(same, "IUnknown of IMtld3dPrivate is the device");
+    assert_eq!(
+        h.device_refcount(),
+        base,
+        "the private interface's references balance"
+    );
 }
 
 /// The factory answers for `IUnknown` and `IDirect3D9`, and for nothing else.

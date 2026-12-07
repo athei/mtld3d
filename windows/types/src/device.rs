@@ -273,6 +273,9 @@ pub const D3DSBT_VERTEXSTATE: u32 = 3;
 
 // ── D3D9 texture formats ──
 
+/// `D3DFMT_UNKNOWN`: no format, which a create call refuses.
+pub const D3DFMT_UNKNOWN: u32 = 0;
+
 pub const D3DFMT_R8G8B8: u32 = 20;
 pub const D3DFMT_R5G6B5: u32 = 23;
 pub const D3DFMT_X1R5G5B5: u32 = 24;

@@ -125,6 +125,7 @@ use super::{
     index_buffer::{Direct3DIndexBuffer9, IndexBufferCreateInfo},
     null_out,
     pixel_shader::Direct3DPixelShader9,
+    private_interface::PrivateOps,
     shader_bindings::{
         BOOL_CONSTANT_COUNT, CONSTANT_ROWS, INT_CONSTANT_ROWS, PS_FLOAT_CONSTANT_LIMIT,
         ShaderBindings,
@@ -394,6 +395,14 @@ bitflags::bitflags! {
         /// and clears it. A `Reset` that fails after the attach leaves it set,
         /// since the mode the retry stores is not known yet.
         const LAYER_WITHOUT_RAMP = 1 << 10;
+        /// Set while the last `Reset` was refused for the resources the app still holds.
+        ///
+        /// Every `Reset` clears it on entry, and the refusal on a non-zero
+        /// `outstanding_reset_blockers` sets it. D3D9 answers that refusal with
+        /// `D3DERR_INVALIDCALL` like every other; D3D8 answers it with
+        /// `D3DERR_DEVICELOST`, so `d3d8.dll` reads this through the private
+        /// interface ([`reset_was_blocked`]) to tell it from the rest.
+        const RESET_BLOCKED = 1 << 11;
     }
 }
 
@@ -4858,15 +4867,19 @@ extern "system" fn device_query_interface(
         ]
     };
     // SAFETY: vtable thunk; `this`, `riid` and `ppv` are the caller's per the
-    // IUnknown::QueryInterface ABI.
+    // IUnknown::QueryInterface ABI, and the operations are the device's own.
     unsafe {
-        crate::com_ref::com_query_interface(
+        crate::private_interface::query_interface(
             this,
             riid,
             ppv,
             accepted,
             device_add_ref,
             "IDirect3DDevice9",
+            PrivateOps {
+                enter: device_api_lock,
+                reset_was_blocked,
+            },
         )
     }
 }
@@ -5638,6 +5651,22 @@ extern "system" fn device_reset(this: *mut c_void, present_params: *mut c_void) 
     reported_state_code(this, hr)
 }
 
+/// Whether the last `Reset` of the device behind `this` was refused for the resources still held.
+///
+/// What the device's private interface answers `d3d8.dll` after a `Reset` answered
+/// `D3DERR_INVALIDCALL` ([`crate::private_interface`]): that refusal is
+/// `D3DERR_DEVICELOST` in D3D8 and every other is `D3DERR_INVALIDCALL` in
+/// both. False for a null device and for one already torn down.
+fn reset_was_blocked(this: *mut c_void) -> bool {
+    let _api = device_api_lock(this);
+    // SAFETY: `this` is null or the *mut Direct3DDevice9 whose private
+    // interface `d3d8.dll` called.
+    let Some(obj) = (unsafe { InPtr::<Direct3DDevice9>::opt(this) }) else {
+        return false;
+    };
+    obj.refcount != 0 && obj.inner().flags.contains(DeviceFlags::RESET_BLOCKED)
+}
+
 /// The code the device behind `this` reports for a call that produced `hr`.
 ///
 /// [`DeviceInner::state_code`] for a live device, `hr` itself otherwise.
@@ -5701,6 +5730,7 @@ fn reset_impl(this: *mut c_void, present_params: *mut c_void, call: ResetCall) -
         return D3DERR_INVALIDCALL;
     };
     let dev = obj.inner();
+    dev.flags.remove(DeviceFlags::RESET_BLOCKED);
     // What the line a Reset writes compares against, and whether the device
     // already waits for a successful Reset: a game retries a failing one
     // every frame, and a success then is a recovery.
@@ -5830,6 +5860,7 @@ fn reset_impl(this: *mut c_void, present_params: *mut c_void, call: ResetCall) -
             ),
             ResetFailureEffect::Unchanged,
         );
+        dev.flags.insert(DeviceFlags::RESET_BLOCKED);
         return reject_reset(dev);
     }
     // A lockable back buffer cannot be multisampled. D3D9 refuses that where

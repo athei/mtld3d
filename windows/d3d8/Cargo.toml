@@ -1,0 +1,21 @@
+[package]
+name = "d3d8"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description.workspace = true
+authors.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+log = { workspace = true }
+mtld3d-core = { workspace = true }
+mtld3d-hookable = { workspace = true }
+mtld3d-shared = { workspace = true }
+mtld3d-types = { workspace = true }
+
+[lints]
+workspace = true

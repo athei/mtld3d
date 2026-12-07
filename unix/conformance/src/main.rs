@@ -1,7 +1,8 @@
 //! Wine d3d9 conformance runner for mtld3d.
 //!
 //! Runs Wine's upstream `d3d9_test.exe` (handed in as `--exe`, alongside the
-//! loader as `--wine`) against our installed builtin `d3d9.dll`, one subtest at
+//! loader as `--wine`, and on the unscaled i686 leg `d3d8_test.exe` as `--exe8`)
+//! against our installed builtin `d3d9.dll` (and `d3d8.dll`), one subtest at
 //! a time, and either diffs the result against the checked-in `baseline.txt` or
 //! re-records it. See the `CONFORMANCE.md` alongside this crate for the triage
 //! prose.
@@ -75,6 +76,7 @@ fn real_main() -> Result<ExitCode, String> {
     let launch = run::Launch {
         wine: config.wine,
         exe: config.exe,
+        exe8: config.exe8,
         log: config.log,
         raw_dir,
         timeout: run::timeout_from_env(),
@@ -92,10 +94,25 @@ fn real_main() -> Result<ExitCode, String> {
             .unwrap_or("an unknown Wine version")
     );
 
-    // `--only` narrows the subtest set; absent = all four.
-    let subtests: Vec<Subtest> = config
-        .only
-        .map_or_else(|| Subtest::ALL.to_vec(), |s| vec![s]);
+    // `--only` narrows the subtest set; absent = every one the leg runs: the
+    // `d3d8-*` ones on the unscaled i686 leg alone, and only with a
+    // `d3d8_test.exe` to run them.
+    if let Some(only) = config.only
+        && !leg.runs(only)
+    {
+        return Err(format!(
+            "{only} runs on the unscaled i686 leg alone, not on {leg}"
+        ));
+    }
+    let subtests: Vec<Subtest> = config.only.map_or_else(
+        || {
+            Subtest::ALL
+                .into_iter()
+                .filter(|&s| leg.runs(s) && (!s.is_d3d8() || launch.exe8.is_some()))
+                .collect()
+        },
+        |s| vec![s],
+    );
 
     // `--repeat N>1` is characterization, not a gate: run each selected subtest N
     // times and print a flap report, then exit 0 regardless of what fluttered.

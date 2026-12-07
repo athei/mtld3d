@@ -198,6 +198,7 @@ fn launch(exe: PathBuf) -> Launch {
     Launch {
         wine: PathBuf::from("/bin/sh"),
         exe,
+        exe8: None,
         log: "off".to_owned(),
         raw_dir: None,
         timeout: DEFAULT_TIMEOUT,
@@ -281,6 +282,58 @@ fn a_run_records_its_exit_code_and_keeps_its_log_beside_the_raw_output() {
     // directory per run, so the layer's retention never prunes across runs.
     let expected = format!("log.dir=Z:{}", dir.join("i686-arm64-device").display());
     assert!(raw.contains(&expected), "{raw}");
+}
+
+/// What Wine's loader traces for mtld3d's `d3d8.dll`, when the script runs under `+loaddll`.
+const MTLD3D_D3D8_LOADS: &str = "if [ \"$WINEDEBUG\" = '-all,+loaddll' ]; then \
+     echo '0024:trace:loaddll:build_module Loaded L\"C:\\\\windows\\\\system32\\\\d3d8.dll\" at 7A800000: builtin' >&2; \
+     echo '0024:trace:loaddll:build_module Loaded L\"C:\\\\windows\\\\system32\\\\mtld3d.dll\" at 7AA00000: builtin' >&2; \
+     fi\n";
+
+#[test]
+fn a_d3d8_subtest_runs_d3d8_test_exe_and_prefixes_its_sites() {
+    let d3d9 = Script::new("d3d8-pair-9", "echo 'device.c:10: Test failed: x'\n");
+    let d3d8 = Script::new(
+        "d3d8-pair-8",
+        &format!("{MTLD3D_D3D8_LOADS}echo 'device.c:20: Test failed: y'; echo '{SUMMARY}'\n"),
+    );
+    let launch = Launch {
+        exe8: Some(d3d8.exe()),
+        ..launch(d3d9.exe())
+    };
+    let run = run_subtest(&launch, LEG, Subtest::D3d8Device, None).expect("spawn sh");
+    let sites: Vec<String> = run.result.sites.keys().map(ToString::to_string).collect();
+    assert_eq!(sites, ["d3d8/device.c:20"]);
+}
+
+#[test]
+fn a_d3d8_subtest_that_ran_wines_own_d3d8_is_refused() {
+    let d3d9 = Script::new("d3d8-wine-9", "exit 0\n");
+    let d3d8 = Script::new(
+        "d3d8-wine-8",
+        &format!(
+            "echo '0024:trace:loaddll:build_module Loaded L\"C:\\\\windows\\\\system32\\\\d3d8.dll\" at 7A800000: builtin' >&2\n\
+             echo '0024:trace:loaddll:build_module Loaded L\"C:\\\\windows\\\\system32\\\\wined3d.dll\" at 7A900000: builtin' >&2\n\
+             echo '{SUMMARY}'\n"
+        ),
+    );
+    let launch = Launch {
+        exe8: Some(d3d8.exe()),
+        ..launch(d3d9.exe())
+    };
+    let err = run_subtest(&launch, LEG, Subtest::D3d8Visual, None)
+        .err()
+        .expect("Wine's d3d8 measured nothing of the layer");
+    assert!(err.contains("not mtld3d's"), "{err}");
+}
+
+#[test]
+fn a_d3d8_subtest_without_d3d8_test_exe_is_refused() {
+    let script = Script::new("d3d8-missing", "exit 0\n");
+    let err = run_subtest(&launch(script.exe()), LEG, Subtest::D3d8Visual, None)
+        .err()
+        .expect("no d3d8_test.exe");
+    assert!(err.contains("--exe8"), "{err}");
 }
 
 #[test]

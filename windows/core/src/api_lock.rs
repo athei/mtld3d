@@ -110,6 +110,26 @@ impl ApiGuard {
     pub const NOOP: Self = Self {
         lock: core::ptr::null(),
     };
+
+    /// Give the guard up without leaving, as the lock it holds; null for [`Self::NOOP`].
+    ///
+    /// For a caller in another image that holds the lock across a call
+    /// boundary as an opaque value and hands it back to [`Self::from_raw`].
+    #[must_use]
+    pub const fn into_raw(self) -> *const ApiLock {
+        let lock = self.lock;
+        core::mem::forget(self);
+        lock
+    }
+
+    /// The guard [`Self::into_raw`] gave up, which leaves its lock on drop.
+    ///
+    /// # Safety
+    /// `lock` came from [`Self::into_raw`] on this thread, and is turned back
+    /// into a guard once.
+    pub const unsafe fn from_raw(lock: *const ApiLock) -> Self {
+        Self { lock }
+    }
 }
 
 impl Drop for ApiGuard {

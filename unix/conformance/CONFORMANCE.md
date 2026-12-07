@@ -9,6 +9,20 @@ source-file stem: `device`, `visual`, `stateblock`, `d3d9ex`.
 Because our `d3d9.dll` is installed as a Wine *builtin* (`make install`), running
 `d3d9_test.exe` exercises our implementation directly.
 
+`d3d8.dll`, the D3D8 frontend over that `d3d9.dll`, is checked the same way
+by Wine's `dlls/d3d8/tests/`, whose `d3d8_test.exe` has three subtests,
+`device`, `visual` and `stateblock`. Only the unscaled i686 leg runs them:
+`d3d8.dll` is built for i686 alone, and it draws through the D3D9 device,
+whose own scaled leg covers the scaled coordinate space. They run against
+`d3d8.dll` only when the install put it into the mtld3d tree
+(`INSTALL_D3D8`, which every test install sets), and the runner refuses a
+d3d8 subtest whose process loaded no `mtld3d.dll` beside `d3d8.dll`
+(Wine's `+loaddll` trace), since that process ran Wine's own d3d8 and its
+counts say nothing about the layer. Their sites carry a `d3d8/` prefix
+(`d3d8/device.c:123`), their baseline entries the subtest names
+`d3d8-device`, `d3d8-visual` and `d3d8-stateblock`, and their clusters below
+the headings `### d3d8/<file>/<function>`.
+
 ## Running
 
 ```
@@ -761,6 +775,60 @@ record. A knob, where one makes sense, is named with its default.
   make. The reference implementations draw them too.
   `visual.c/test_mvp_software_vertex_shaders` 24754 observes it (see its
   cluster below). No knob.
+- **D3D8's `CopyRects` reads video memory back only through
+  `GetRenderTargetData`.** D3D8 copies any surface into system memory;
+  D3D9 reads back a single-sampled render target alone, whole, into a
+  system-memory surface of its size. `d3d8.dll` reads such a source into a
+  system-memory surface its size and copies the rectangles from there, and
+  copies (or resolves) any other video-memory source into a render target
+  first with `StretchRect`. D3D9 refuses that `StretchRect` for a DEFAULT
+  source that is no render target (a level of a plain texture), so that
+  `CopyRects` fails where D3D8 makes it. Reading such a surface would need
+  a read-back path the D3D9 device lacks, which is a `real` gap tracked as
+  its own bug, not a choice; no Wine site observes it. No knob.
+- **D3D8's `CopyRects` between two DEFAULT-pool surfaces is `StretchRect`.**
+  Each rectangle goes through D3D9's `StretchRect` at its own size with
+  `D3DTEXF_NONE`, which copies on the GPU without a read-back. D3D8 copies
+  the bytes between any two video-memory surfaces of one format; a pair
+  `StretchRect` refuses (a destination that is no render target) fails
+  instead. A CPU round trip through system memory would serve every pair at
+  the cost of a GPU stall per call. No knob.
+- **D3D8's cubic filters filter linearly.** `D3DTEXF_FLATCUBIC` and
+  `D3DTEXF_GAUSSIANCUBIC`, which D3D9 dropped and Metal has no sampler for,
+  become `D3DTEXF_LINEAR` (`sampler_value` in `windows/core/src/d3d8.rs`).
+  A filter no Metal sampler runs would need the filter written into every
+  shader that samples the texture. No knob.
+- **D3D8's `D3DRS_ZBIAS` is D3D9's `D3DRS_DEPTHBIAS` at 1/65536 a step.**
+  `ZBIAS` is an integer from 0 to 16 whose depth offset each driver chose;
+  `DEPTHBIAS` is the offset itself. One step is one unit of a 16-bit depth
+  buffer, the format the hardware of D3D8's time drew depth in, and a
+  higher `ZBIAS` draws nearer (`zbias_depth_bias`). A game tuned on a driver
+  with a coarser step can still see its decals fight; no single scale
+  matches every driver. No knob.
+- **D3D8's `GetInfo` gathers nothing.** The defined statistics
+  (`D3DDEVINFOID_*` 4 and above) answer `S_FALSE`, D3D8's answer for a
+  statistic the driver does not gather, and the identifiers below 4, never
+  defined, `E_FAIL`. The statistics came from D3D8's debug runtime and
+  drivers; gathering them would cost every draw. Warned once. No knob.
+- **D3D8's `ResourceManagerDiscardBytes` evicts everything.** It asks for a
+  number of bytes back; D3D9's `EvictManagedResources` evicts every managed
+  resource, and the device has no partial eviction to call. A managed
+  resource evicted early uploads again at its next use, which costs time
+  once and nothing else. No knob.
+- **D3D8's tessellator declaration tokens are refused.** A declaration with
+  `D3DVSD_TESSNORMAL`, `D3DVSD_TESSUV` or a tessellator stream makes
+  `CreateVertexShader` answer `D3DERR_INVALIDCALL`, warned once. Those
+  tokens feed D3D8's N-patch and RT-patch tessellation, which the D3D9
+  device does not implement either ("Legacy remnants" in `docs/STATUS.md`);
+  a game that uses them draws its patches through `DrawRectPatch` and
+  `DrawTriPatch`, which the device does not draw. No knob.
+- **D3D8's ATI2 image surfaces are refused.** `CreateImageSurface` makes a
+  system-memory offscreen plain surface, and the D3D9 device creates an ATI2
+  offscreen plain surface only in `D3DPOOL_SCRATCH` (see "ATI2 in
+  test_resource_access, test_surface_blocks and test_lockrect_offset"), so
+  the create fails where D3D8 makes one. `d3d8/device.c/test_surface_blocks`
+  and `d3d8/device.c/test_resource_access` observe it and record it `real`:
+  the gap is tracked as its own bug. No knob.
 
 ## Range-fog coverage
 
@@ -1088,9 +1156,11 @@ the line is `real`.
 Audit provenance: every cluster below was re-derived on 2026-07-20 from the
 Wine test source, the raw actual-vs-expected failure messages
 (`MTLD3D_CONFORMANCE_RAW_DIR`), and the implementation — independently
-re-checked before retagging. Current classifications, counted from the
-`Sites:` tokens below: 0 `real`, 157 `expected`, 0 `caps`, 5 `ceiling`,
-3 `flaky`, 0 `untriaged`, 165 unique sites in all.
+re-checked before retagging. The `d3d8/` clusters were derived the same
+way, from `dlls/d3d8/tests` of the pinned release's Wine.
+Current classifications, counted from the `Sites:` tokens below: 2 `real`,
+213 `expected`, 0 `caps`, 6 `ceiling`, 4 `flaky`, 0 `untriaged`, 225 unique
+sites in all.
 The 2026-07-20 audit recorded every subtest-leg of Wine 11.0's tests
 `crash=0`; on Wine 11.19's tests some record `crash=1`, as the
 2026-10-18 note below says, and Wine 11.20's, 11.21's and 12.0-rc1's tests
@@ -1359,9 +1429,12 @@ exactly as on any other leg; the legs carry none today.
 
 ### The `real` backlog
 
-None: no failing site is `real` today.
+Every `real` site is a D3D8 one, on the `i686-arm64` key:
+`d3d8/device.c/test_surface_blocks` 6575 and
+`d3d8/device.c/test_resource_access` 10066, where `CreateImageSurface` of
+ATI2 is refused, a kept divergence until it is fixed.
 
-Every failing site is a recorded decision (`expected`), a pin above the
+Every other failing site is a recorded decision (`expected`), a pin above the
 usual read, because the site reads lower on other hardware or flaps below
 it here (`ceiling`), or a known flap (`flaky`), each with its
 rationale in the per-cluster section below.
@@ -2156,6 +2229,169 @@ Sites: 5062=expected 5067=expected
 
 As `device.c/test_pinned_buffers`: a `D3DLOCK_DISCARD` re-lock renames the
 buffer rather than handing back the pinned pointer with its contents.
+
+### d3d8_test.exe clusters
+
+`d3d8.dll` hands each call to mtld3d's `d3d9.dll`, so most d3d8 sites are a
+D3D9 cluster's decision seen through the D3D8 API, and their prose points
+there. The sites keep d3d8's own line numbers under the `d3d8/` prefix, and
+only the `i686-arm64` keys carry them. The D3D8 differences the frontend
+makes itself pass: caps cut to D3D8's flags, the default `D3DRS_POINTSIZE_MIN`
+of 0, the depth surface checked against the target, the viewport checked
+against the target, `CopyRects` by pool, the refused vertex shader whose
+program reads an input its declaration does not supply
+(`d3d8/device.c/test_shader`, `d3d8/visual.c/test_vshader_input`), the
+lock-rectangle checks of a
+non-texture surface, and the refused lock of a back buffer that is not
+lockable. The pinned release's Wine builds no `d3d8_main` subtest, only these
+three.
+
+### d3d8/device.c/test_cursor_pos
+Sites: 1330=ceiling
+
+The test warps the cursor with `SetCursorPos` and the device's
+`SetCursorPosition` and counts the `WM_MOUSEMOVE` its window receives at
+each expected point. It misses one on the CI runners' virtual display and on
+one development Mac, and receives all eight on another, while the `d3d9`
+copy of the test passes on all of them. Wine's own `d3d8.dll` over wined3d
+misses the same message on the same Mac and Wine. Which message is missing
+turns on how the display delivers the moves of a warped cursor, not on the
+device: the device only forwards the position to D3D9's
+`SetCursorPosition`. The pin is CI's count; a display that delivers all
+eight reads zero, below it.
+
+### d3d8/device.c/test_reset
+Sites: 2065=expected 2067=expected 2076=expected 2078=expected
+
+2065/2067 and 2076/2078 are the fullscreen Resets to 32x32 and 801x600,
+which the `d3d8` test makes with the display's format (the `d3d9` copy
+zeroes it, see `device.c/test_reset`), so they succeed: the size is not
+checked against the mode list, and no `DEVICENOTRESET` follows.
+
+### d3d8/device.c/test_wndproc
+Sites: 3175=expected 3179=expected 3203=expected 3213=expected 3217=expected
+Sites: 3242=expected 3247=expected 3251=expected 3268=expected 3293=expected
+Sites: 3365=expected 3368=expected 3373=expected 3416=expected 3450=expected
+Sites: 3470=expected 3474=expected 3485=expected
+
+The `d3d8` copy of `device.c/test_wndproc`, and the same decisions: the
+cursor subclass on the device window rather than a subclass of the focus
+window, no activation or mode messages on focus loss, re-activation or mode
+change, no focus-window minimize, and a device never lost to focus.
+
+### d3d8/device.c/test_wndproc_windowed
+Sites: 3592=expected 3606=expected 3610=expected 3617=expected 3660=expected
+Sites: 3682=expected 3686=expected 3693=expected
+
+As `device.c/test_wndproc_windowed`: two expect the focus window subclassed
+in fullscreen, the other six the device window's procedure unchanged, which
+the cursor subclass changes on purpose.
+
+### d3d8/device.c/test_window_style
+Sites: 4086=expected
+
+As `device.c/test_window_style` 5216: the fullscreen extended style without
+`WS_EX_TOPMOST`, whose z-order change deadlocks Wine's mac driver.
+
+### d3d8/device.c/test_mode_change
+Sites: 4381=expected
+
+The focus window, which the device never touches, reads (0,5)-(400,305)
+for the (0,0)-(400,300) it was created at, after the test's own
+`ChangeDisplaySettingsW` while a fullscreen device is on another window
+(another display reads (0,7)-(400,307)). Wine's own `d3d8.dll` over wined3d
+fails the same assertion with the same rect on the same Wine and display, so
+the move is the mode switch's, not the device's. The `d3d8` copy creates both
+windows `WS_OVERLAPPEDWINDOW | WS_VISIBLE` at (0,0) (its comment: so the
+release restores the mode on a testbot); the `d3d9` copy creates them hidden
+and passes. That Wine's mac driver moves a visible titled window at the top
+of the screen down by the menu bar's share of the emulated mode is
+conjecture. Desktop mode switching is out of scope (`device.c/test_mode_change`).
+
+### d3d8/device.c/test_device_window_reset
+Sites: 4811=expected 4814=expected
+
+As `device.c/test_device_window_reset`: the cursor subclass follows the
+device window across the retarget.
+
+### d3d8/device.c/test_lockrect_invalid
+Sites: 5844=expected
+
+A 2D texture's level takes an invalid rectangle in D3D8 as in D3D9, and the
+lock clamps it, so the offset differs from the test's arithmetic on the
+unclamped rectangle, as `device.c/test_lockrect_invalid` records. 30 hits:
+ten invalid rectangles in each of the three texture pools. The image
+surface and the cube faces refuse the rectangle as D3D8 does.
+
+### d3d8/device.c/test_surface_blocks
+Sites: 6575=real
+
+`CreateImageSurface` of ATI2N, at every size the test tries. A D3D8 image
+surface is a system-memory plain surface, and ATI2 offscreen plains are
+scratch-only (see "ATI2 in test_resource_access, test_surface_blocks and
+test_lockrect_offset"), so the create is refused where D3D8 makes one.
+25 hits, one per size.
+
+### d3d8/device.c/test_pinned_buffers
+Sites: 6852=expected 6857=expected
+
+As `device.c/test_pinned_buffers`: a `D3DLOCK_DISCARD` re-lock renames the
+buffer.
+
+### d3d8/device.c/test_lost_device
+Sites: 8578=expected 8580=expected 8587=expected 8589=expected 8632=expected
+
+As `device.c/test_lost_device`: the device is never lost to focus.
+
+### d3d8/device.c/test_check_device_format
+Sites: 9008=expected 9013=expected
+
+As `device.c/test_check_device_format` 12685/12690: D32 matches, because
+it is backed by `Depth32Float` and works.
+
+### d3d8/device.c/test_miptree_layout
+Sites: 9103=expected 9142=expected
+
+As `device.c/test_miptree_layout`, with the same counts: 96 for the 2D
+chains and 636 for the cube chains.
+
+### d3d8/device.c/test_resource_access
+Sites: 10066=real
+
+The ATI2 rows of `CreateImageSurface`, five pools by usage, refused for the
+reason `d3d8/device.c/test_surface_blocks` gives.
+
+### d3d8/visual.c/z_range_test
+Sites: 2434=expected 2436=expected 2438=expected 2441=expected
+Sites: 2512=expected 2514=expected
+
+As `visual.c/z_range_test`: the depth cleared before a `Present` is not
+stored past it.
+
+### d3d8/visual.c/test_max_index16
+Sites: 10320=expected 10322=expected
+
+As `visual.c/test_max_index16`: Metal restarts the strip at index 0xffff.
+
+### d3d8/visual.c/test_map_synchronisation
+Sites: 10734=flaky
+
+As `visual.c/test_map_synchronisation`: the plain lock of a busy buffer
+writes in place without a stall, and whether the test sees it is a race.
+
+### d3d8/visual.c/test_mipmap_upload
+Sites: 12242=expected
+
+As `visual.c/test_mipmap_upload`: the chain written through the level-0
+pointer, which per-mip staging does not carry to the upper levels.
+
+### d3d8/visual.c/test_map_partial_range
+Sites: 12778=expected
+
+As `visual.c/test_map_partial_range`, with the same seven cases: a static
+`D3DPOOL_DEFAULT` or a `D3DPOOL_SYSTEMMEM` vertex buffer uploads only the
+four bytes its `Lock` named, so the green quad written through the pointer
+does not reach the draw, which reads red (`0x00ff0000`).
 
 ### Wide-format offscreen conversion
 

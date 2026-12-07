@@ -19,6 +19,10 @@ pub struct Config {
     pub wineserver: Option<PathBuf>,
     /// `--exe`: the `d3d9_test.exe` to run.
     pub exe: PathBuf,
+    /// `--exe8`: the `d3d8_test.exe` to run beside it, on the unscaled i686 leg.
+    ///
+    /// `None` runs no `d3d8-*` subtest; `d3d8.dll` is built for i686 alone.
+    pub exe8: Option<PathBuf>,
     /// `--tests-wine-version <version>`: the Wine version `exe` was built from.
     ///
     /// The baseline's `# Wine:` header records the version of the tests, not of
@@ -44,7 +48,7 @@ pub struct Config {
     ///
     /// `None` means "use the crate directory" (resolved by the caller).
     pub assets: Option<PathBuf>,
-    /// `--only <subtest>`: restrict the run to one subtest (`None` = all four).
+    /// `--only <subtest>`: restrict the run to one subtest (`None` = every one the leg runs).
     pub only: Option<Subtest>,
     /// `--repeat <N>`: run each selected subtest N times.
     ///
@@ -73,7 +77,7 @@ impl Config {
 /// Parse CLI args (excluding `argv[0]`).
 ///
 /// Recognised flags: `--update-baseline`, `--wine <path>`, `--wineserver
-/// <path>`, `--exe <path>`, `--tests-wine-version <version>`, `--tests-release
+/// <path>`, `--exe <path>`, `--exe8 <path>`, `--tests-wine-version <version>`, `--tests-release
 /// <tag>`, `--arch <arch>`, `--variant <native|scale>`, `--assets <dir>`, `--only <subtest>`,
 /// `--repeat <N>`, `--log <filter>`.
 /// `--wine`, `--exe` and `--arch` are mandatory: the runner resolves no paths of
@@ -94,6 +98,7 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Config, Stri
     let mut wine: Option<PathBuf> = None;
     let mut wineserver: Option<PathBuf> = None;
     let mut exe: Option<PathBuf> = None;
+    let mut exe8: Option<PathBuf> = None;
     let mut tests_wine_version: Option<String> = None;
     let mut tests_release: Option<String> = None;
     let mut arch: Option<Arch> = None;
@@ -120,6 +125,12 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Config, Stri
             "--exe" => {
                 let value = args.next().ok_or_else(|| "--exe needs a path".to_owned())?;
                 exe = Some(PathBuf::from(value));
+            }
+            "--exe8" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| "--exe8 needs a path".to_owned())?;
+                exe8 = Some(PathBuf::from(value));
             }
             "--tests-wine-version" => {
                 let value = args
@@ -189,6 +200,7 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Config, Stri
         wine,
         wineserver,
         exe,
+        exe8,
         tests_wine_version,
         tests_release,
         arch,

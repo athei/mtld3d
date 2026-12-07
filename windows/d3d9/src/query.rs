@@ -180,7 +180,7 @@ extern "system" fn query_query_interface(
     // SAFETY: vtable thunk; `this`, `riid` and `ppv` are the caller's per the
     // IUnknown::QueryInterface ABI.
     unsafe {
-        crate::com_ref::com_query_interface(
+        crate::private_interface::query_interface(
             this,
             riid,
             ppv,
@@ -190,6 +190,9 @@ extern "system" fn query_query_interface(
             ],
             query_add_ref,
             "IDirect3DQuery9",
+            crate::private_interface::PrivateOps::child(
+                crate::com_ref::com_api_lock::<Direct3DQuery9>,
+            ),
         )
     }
 }

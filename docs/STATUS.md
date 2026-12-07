@@ -177,6 +177,19 @@ divergences from D3D9 it keeps on purpose. The tested games are in
   0. Every export Windows' d3d9.dll has sits at the ordinal Windows gives
   it, on every PE build, and ordinal 16 is the unnamed
   `Direct3D9ForceHybridEnumeration`, which does nothing either.
+- Direct3D 8 for 32-bit games, as a `d3d8.dll` that converts each call and
+  runs it on mtld3d's `d3d9.dll`: the D3D8 device, swap chains, resources,
+  state blocks, vertex and pixel shaders (`vs_1_x`, `ps_1_x`, with D3D8's
+  declaration tokens and the fixed-function `SetVertexShader(FVF)`),
+  `CopyRects`, the cursor, gamma and caps cut to the flags D3D8 defines.
+  `ValidateVertexShader` and `ValidatePixelShader` check the version against
+  the caps. `d3d8.dll` exports Windows' five names at Windows' ordinals;
+  `DebugSetMute` does nothing and `Direct3D8EnableMaximizedWindowedModeShim`
+  answers 0. A `D3DCREATE_MULTITHREADED` device takes the D3D9 device's API
+  lock for each D3D8 call, so a call that makes several D3D9 calls is one
+  unit for other threads. Every D3D9 behaviour this list and the next
+  sections give carries over to it, the kept divergences included. A
+  default `make install` leaves it out of a Wine (`docs/BUILDING.md`).
 
 ## Not implemented yet
 
@@ -359,6 +372,8 @@ does less than the build Wine loads:
 
 ## Deliberately not implemented
 
+- A 64-bit `d3d8.dll`: D3D8 games are 32-bit, and Wine builds no 64-bit
+  d3d8 either, so `d3d8.dll` is built for i686 alone.
 - D3D9On12: `Direct3DCreate9On12` and `Direct3DCreate9On12Ex` are not
   exported and there is no bridge behind them. It maps a D3D9 device onto a
   D3D12 device, which has no counterpart here. An export that created a
@@ -572,3 +587,29 @@ is in [`CONFORMANCE.md`](../unix/conformance/CONFORMANCE.md#kept-divergences).
 - A mixed vertex processing device in hardware mode draws with a vertex
   shader that names a register past `c255`, where D3D9 fails the draw. No
   knob.
+- D3D8's `CopyRects` from a video-memory surface into system memory reads
+  back only through D3D9's `GetRenderTargetData`: a render target directly,
+  any other source after a `StretchRect` into a render target, which D3D9
+  refuses for a DEFAULT source that is not a render target, so that copy
+  fails where D3D8 makes it. No knob.
+- D3D8's `CopyRects` between two DEFAULT-pool surfaces is D3D9's
+  `StretchRect` with no scaling and no filter, so a pair `StretchRect`
+  refuses (a destination that is no render target, a format it does not
+  convert) fails where D3D8 copies the bytes. No knob.
+- D3D8's two cubic texture filters (`D3DTEXF_FLATCUBIC`,
+  `D3DTEXF_GAUSSIANCUBIC`), which D3D9 dropped, filter linearly. No knob.
+- D3D8's `D3DRS_ZBIAS` becomes D3D9's `D3DRS_DEPTHBIAS` at 1/65536 per
+  step, one unit of a 16-bit depth buffer, negative toward the viewer,
+  where a D3D8 driver chose its own scale. No knob.
+- D3D8's `GetInfo` answers `S_FALSE` for every defined statistic, as for
+  one a driver does not gather: the debug runtime's statistics are not
+  kept. No knob.
+- D3D8's `ResourceManagerDiscardBytes` evicts every managed resource,
+  whatever byte count it asks for: D3D9 has no partial eviction. No knob.
+- A D3D8 vertex declaration with tessellator tokens (`D3DVSD_TESSNORMAL`,
+  `D3DVSD_TESSUV`, a tessellator stream) is refused by
+  `CreateVertexShader`, warned once: the N-patch and RT-patch tessellation
+  they feed is not implemented. No knob.
+- D3D8's `CreateImageSurface` of ATI2 is refused: a D3D8 image surface is a
+  system-memory offscreen plain surface, and ATI2 offscreen plains are
+  scratch-only in the D3D9 device. No knob.

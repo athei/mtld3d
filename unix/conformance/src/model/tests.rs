@@ -141,3 +141,67 @@ fn every_leg_is_listed_once_in_output_order() {
         ["i686-arm64", "i686-arm64+scale", "arm64x", "arm64x+scale"]
     );
 }
+
+#[test]
+fn only_the_unscaled_i686_leg_runs_the_d3d8_subtests() {
+    for leg in Leg::ALL {
+        let unscaled_i686 = leg.arch == Arch::I686Arm64 && leg.variant == Variant::Native;
+        for subtest in Subtest::ALL {
+            assert_eq!(
+                leg.runs(subtest),
+                !subtest.is_d3d8() || unscaled_i686,
+                "{leg}/{subtest}"
+            );
+        }
+    }
+}
+
+/// The checked-in baseline records the d3d8 subtests on the unscaled i686 leg alone.
+#[test]
+fn checked_in_baseline_has_d3d8_entries_only_where_they_run() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("baseline.txt");
+    let text = std::fs::read_to_string(path).expect("baseline.txt must be readable");
+    let baseline = Baseline::from_text(&text).expect("baseline.txt must parse");
+    for &(leg, subtest) in baseline.entries.keys() {
+        assert!(leg.runs(subtest), "baseline.txt records [{leg}/{subtest}]");
+    }
+}
+
+#[test]
+fn subtest_names_round_trip_and_d3d8_ones_run_their_own_binary() {
+    for subtest in Subtest::ALL {
+        assert_eq!(subtest.to_string().parse::<Subtest>().unwrap(), subtest);
+    }
+    let names: Vec<String> = Subtest::ALL.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        names,
+        [
+            "device",
+            "visual",
+            "stateblock",
+            "d3d9ex",
+            "d3d8-device",
+            "d3d8-visual",
+            "d3d8-stateblock"
+        ]
+    );
+    assert_eq!(Subtest::D3d8Device.arg(), "device");
+    assert!(Subtest::D3d8Stateblock.is_d3d8() && !Subtest::Stateblock.is_d3d8());
+    let text = "[i686-arm64/d3d8-device] crash=1\n  d3d8/device.c:5821 count=48\n";
+    let baseline = Baseline::from_text(text).unwrap();
+    let sub = &baseline.entries[&(
+        Leg {
+            arch: Arch::I686Arm64,
+            variant: Variant::Native,
+        },
+        Subtest::D3d8Device,
+    )];
+    assert!(sub.crash);
+    assert_eq!(
+        sub.sites[&Site {
+            file: "d3d8/device.c".to_owned(),
+            line: 5821
+        }],
+        48
+    );
+}

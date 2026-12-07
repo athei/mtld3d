@@ -13,6 +13,8 @@ pub const D3D_OK: i32 = 0;
 pub const S_FALSE: i32 = 1;
 pub const E_FAIL: i32 = 0x8000_4005_u32.cast_signed();
 pub const E_NOINTERFACE: i32 = 0x8000_4002_u32.cast_signed();
+/// `E_POINTER`: `QueryInterface` was handed a null pointer where it needs one.
+pub const E_POINTER: i32 = 0x8000_4003_u32.cast_signed();
 /// `E_NOTIMPL` — "not implemented".
 ///
 /// A plain (non-Ex) `IDirect3DDevice9` returns this when a caller passes a
