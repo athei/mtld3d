@@ -28,7 +28,8 @@ use mtld3d_types::{
 /// None from a `d3d9.dll` that is not mtld3d's, and for a child of a device
 /// without `D3DCREATE_MULTITHREADED`. Holds one reference on the interface,
 /// which holds none on its object: it lives as long as the D3D8 object that
-/// keeps it, which dies with the D3D9 object.
+/// keeps it, which dies with the D3D9 object. `CopyRects` asks a source
+/// surface for one on any device and drops it at the end of the call.
 pub struct PrivateInterface(*mut c_void);
 
 impl PrivateInterface {
