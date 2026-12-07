@@ -6,7 +6,10 @@
  * this file once per DLL (D3D_VERSION_RES) and defines D3D_FILE_VERSION
  * (comma separated), D3D_FILE_VERSION_STR (dotted) and D3D_FILE_NAME. The
  * other fields are Wine's: language neutral, VOS_NT_WINDOWS32, VFT_DLL, and a
- * US English, Unicode string table.
+ * US English, Unicode string table. Of Wine's strings, CompanyName and
+ * LegalCopyright are left out: a DirectX version check compares the fixed
+ * version, and no reader of either string on these DLLs is known. Adding one
+ * is a VALUE line in the string table.
  */
 
 LANGUAGE 0, 0

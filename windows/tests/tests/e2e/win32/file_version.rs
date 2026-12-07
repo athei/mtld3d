@@ -4,10 +4,13 @@
 //! than from a loaded module: `GetFileVersionInfoW` and `VerQueryValueW` on
 //! `\`, as the DirectX SDK's `GetDXVersion` does, and compares the fixed
 //! part's numbers. Under Wine that read maps the builtin of the file's name,
-//! so this reads the path the loader reports for the layer's DLL and expects
+//! so this reads the path the loader reports for the DLL and expects
 //! 5.3.1.904 as file and product version, the one `windows/version.rc` gives
-//! both DLLs. The Makefile's `D3D_VERSION_GATE` checks the built files; this
-//! checks what a program reads through the loader.
+//! both DLLs. Wine's own d3d9 and d3d8 carry the same fixed part, so the
+//! test also reads the `ProductName` string, which only the layer's resource
+//! sets to `mtld3d`: a read that reached Wine's DLL fails there. The
+//! Makefile's `D3D_VERSION_GATE` checks the built files; this checks what a
+//! program reads through the loader.
 //!
 //! No shared harness: nothing here needs a device, as in `export_prologues.rs`.
 
@@ -17,7 +20,6 @@ use core::ffi::{CStr, c_char, c_void};
 unsafe extern "system" {
     fn LoadLibraryA(name: *const c_char) -> *mut c_void;
     fn FreeLibrary(module: *mut c_void) -> i32;
-    fn GetModuleHandleA(name: *const c_char) -> *mut c_void;
     fn GetModuleFileNameW(module: *mut c_void, name: *mut u16, size: u32) -> u32;
 }
 
@@ -39,31 +41,26 @@ const FIXED_FILE_INFO_SIGNATURE: u32 = 0xFEEF_04BD;
 /// 5.3.1.904 as `VS_FIXEDFILEINFO` holds it: the high 32 bits (5 and 3) and the low (1 and 904).
 const EXPECTED_VERSION: (u32, u32) = (0x0005_0003, 0x0001_0388);
 
+/// The `ProductName` of the layer's resource; Wine's own d3d9 and d3d8 name Wine there.
+const PRODUCT_NAME: &str = "mtld3d";
+
 #[test]
-fn d3d9_reports_the_file_version_of_wines_d3d9() {
+fn d3d9_file_version_is_wines_from_the_layers_resource() {
     check_file_version(c"d3d9.dll");
 }
 
 /// The layer's `d3d8.dll`, built for i686 alone, reports the same version.
 #[cfg(target_arch = "x86")]
 #[test]
-fn d3d8_reports_the_file_version_of_wines_d3d8() {
+fn d3d8_file_version_is_wines_from_the_layers_resource() {
     check_file_version(c"d3d8.dll");
 }
 
-/// Load `name`, check that it is the layer's, and read its file's version.
+/// Load `name` and read the version resource of the file the loader reports for it.
 fn check_file_version(name: &CStr) {
     // SAFETY: plain kernel32 call with a NUL-terminated name.
     let lib = unsafe { LoadLibraryA(name.as_ptr()) };
     assert!(!lib.is_null(), "LoadLibrary({name:?})");
-    // The layer's `d3d9.dll` loads `mtld3d.dll`, and its `d3d8.dll` loads
-    // that `d3d9.dll`; Wine's own load neither.
-    // SAFETY: plain kernel32 call with a NUL-terminated name.
-    let shim = unsafe { GetModuleHandleA(c"mtld3d.dll".as_ptr()) };
-    assert!(
-        !shim.is_null(),
-        "{name:?} loaded, but no mtld3d.dll is: this is not the layer's {name:?}"
-    );
 
     let mut path = vec![0u16; 1024];
     let capacity = u32::try_from(path.len()).expect("the path buffer's length fits a u32");
@@ -76,8 +73,9 @@ fn check_file_version(name: &CStr) {
     );
     // The buffer was zeroed and the name is shorter than it, so it ends in a NUL.
     let shown = String::from_utf16_lossy(&path[..len]);
+    let block = version_block(&path, &shown);
 
-    let (file, product) = file_and_product_version(&path, &shown);
+    let (file, product) = file_and_product_version(&block, &shown);
     let dotted =
         |(ms, ls): (u32, u32)| format!("{}.{}.{}.{}", ms >> 16, ms & 0xFFFF, ls >> 16, ls & 0xFFFF);
     assert_eq!(
@@ -87,47 +85,96 @@ fn check_file_version(name: &CStr) {
         dotted(file),
         dotted(product)
     );
+    assert_eq!(
+        product_name(&block, &shown),
+        PRODUCT_NAME,
+        "{shown}: the version read did not reach the layer's resource"
+    );
 
     // SAFETY: balancing the LoadLibrary above.
     assert_ne!(unsafe { FreeLibrary(lib) }, 0, "FreeLibrary({name:?})");
 }
 
-/// The file and product version of the file at the NUL-terminated `path`, `shown` in messages.
-fn file_and_product_version(path: &[u16], shown: &str) -> ((u32, u32), (u32, u32)) {
+/// The version block `GetFileVersionInfoW` reads from the file at the NUL-terminated `path`.
+fn version_block(path: &[u16], shown: &str) -> Vec<u8> {
     let mut ignored = 0u32;
     // SAFETY: `path` is NUL-terminated and `ignored` is a live u32.
     let size = unsafe { GetFileVersionInfoSizeW(path.as_ptr(), &raw mut ignored) };
     assert_ne!(size, 0, "{shown} carries no version resource");
-    let mut data = vec![0u8; usize::try_from(size).expect("a u32 fits a usize")];
-    // SAFETY: `data` holds the `size` bytes the call may write.
-    let ok = unsafe { GetFileVersionInfoW(path.as_ptr(), 0, size, data.as_mut_ptr().cast()) };
+    let mut block = vec![0u8; usize::try_from(size).expect("a u32 fits a usize")];
+    // SAFETY: `block` holds the `size` bytes the call may write.
+    let ok = unsafe { GetFileVersionInfoW(path.as_ptr(), 0, size, block.as_mut_ptr().cast()) };
     assert_ne!(ok, 0, "GetFileVersionInfoW({shown})");
+    block
+}
 
-    let root = [u16::from(b'\\'), 0];
-    let mut fixed: *mut c_void = core::ptr::null_mut();
-    let mut fixed_len = 0u32;
-    // SAFETY: `data` is the block GetFileVersionInfoW filled, `root` is
+/// The value `VerQueryValueW` finds under `sub_block` of `block`, and the length it reports.
+///
+/// The address points into `block`. The length counts bytes for a binary
+/// value and UTF-16 units for a string.
+fn query(block: &[u8], sub_block: &str, shown: &str) -> (*const c_void, usize) {
+    let key: Vec<u16> = sub_block.encode_utf16().chain([0]).collect();
+    let mut value: *mut c_void = core::ptr::null_mut();
+    let mut len = 0u32;
+    // SAFETY: `block` is the block GetFileVersionInfoW filled, `key` is
     // NUL-terminated, and both outputs are live.
     let ok = unsafe {
         VerQueryValueW(
-            data.as_ptr().cast(),
-            root.as_ptr(),
-            &raw mut fixed,
-            &raw mut fixed_len,
+            block.as_ptr().cast(),
+            key.as_ptr(),
+            &raw mut value,
+            &raw mut len,
         )
     };
-    assert!(ok != 0 && !fixed.is_null(), "VerQueryValueW({shown}, \\)");
-    let words = core::mem::size_of::<[u32; 6]>();
     assert!(
-        usize::try_from(fixed_len).is_ok_and(|len| len >= words),
+        ok != 0 && !value.is_null(),
+        "VerQueryValueW({shown}, {sub_block})"
+    );
+    (
+        value.cast_const(),
+        usize::try_from(len).expect("a u32 fits a usize"),
+    )
+}
+
+/// The file and product version of the fixed part of `block`, `shown` in messages.
+fn file_and_product_version(block: &[u8], shown: &str) -> ((u32, u32), (u32, u32)) {
+    let (fixed, fixed_len) = query(block, "\\", shown);
+    let fixed_bytes = core::mem::size_of::<[u32; 6]>();
+    assert!(
+        fixed_len >= fixed_bytes,
         "{shown}: the fixed part holds {fixed_len} bytes"
     );
-    // SAFETY: VerQueryValueW points `fixed` into `data`, which is still alive,
-    // at a VS_FIXEDFILEINFO of at least the six words read here.
+    // SAFETY: VerQueryValueW points `fixed` into `block`, which is still
+    // alive, at a VS_FIXEDFILEINFO of at least the `fixed_bytes` read here.
     let fixed = unsafe { core::ptr::read_unaligned(fixed.cast::<[u32; 6]>()) };
     assert_eq!(
         fixed[0], FIXED_FILE_INFO_SIGNATURE,
         "{shown}: the fixed part's signature"
     );
     ((fixed[2], fixed[3]), (fixed[4], fixed[5]))
+}
+
+/// The `ProductName` string of `block`, from the string table its first translation names.
+fn product_name(block: &[u8], shown: &str) -> String {
+    let (translation, translation_len) = query(block, "\\VarFileInfo\\Translation", shown);
+    assert!(
+        translation_len >= 4,
+        "{shown}: the translation list holds {translation_len} bytes"
+    );
+    // SAFETY: VerQueryValueW points `translation` into `block`, at a list of
+    // at least the one language and code page pair read here.
+    let pair = unsafe { core::ptr::read_unaligned(translation.cast::<[u16; 2]>()) };
+    let table = format!(
+        "\\StringFileInfo\\{:04x}{:04x}\\ProductName",
+        pair[0], pair[1]
+    );
+    let (name, units) = query(block, &table, shown);
+    let name = name.cast::<u16>();
+    let text: Vec<u16> = (0..units)
+        // SAFETY: VerQueryValueW points `name` into `block`, at a string of
+        // `units` UTF-16 units.
+        .map(|unit| unsafe { name.wrapping_add(unit).read_unaligned() })
+        .take_while(|&unit| unit != 0)
+        .collect();
+    String::from_utf16_lossy(&text)
 }
