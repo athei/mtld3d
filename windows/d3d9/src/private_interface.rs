@@ -1,8 +1,10 @@
-//! `IMtld3dPrivate`: what `d3d8.dll` asks of the D3D9 objects it stands for.
+//! `IMtld3dPrivate`: what the D3D8 frontend asks of the D3D9 objects it stands for.
 //!
-//! The device and every child object answer `QueryInterface` for
+//! The frontend is `d3d8.dll` on the PE build and the `d3d8` crate linked
+//! into `libd3d9.dylib` on the native one; both reach this interface the
+//! same way. The device and every child object answer `QueryInterface` for
 //! [`IID_IMTLD3DPRIVATE`] with a small object of its own, made for the query
-//! (a tear-off). Through it `d3d8.dll` reads whether the device's last
+//! (a tear-off). Through it the frontend reads whether the device's last
 //! `Reset` was refused for the resources still held, which D3D8 answers
 //! with `D3DERR_DEVICELOST`, and enters and leaves the reentrant API lock
 //! that covers the object, so a D3D8 call that makes several D3D9 calls is
@@ -11,7 +13,7 @@
 //! leaves this image. On a device without the flag the lock calls do
 //! nothing, as [`crate::device::device_api_lock`] does.
 //!
-//! The tear-off holds no reference on its object: `d3d8.dll` keeps one per
+//! The tear-off holds no reference on its object: the frontend keeps one per
 //! object it wraps for as long as the object lives, and a reference would
 //! keep the object alive forever. It is valid while its object lives.
 

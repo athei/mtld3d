@@ -146,6 +146,11 @@ pub struct D3DPRESENT_PARAMETERS8 {
 
 #[cfg(target_pointer_width = "32")]
 const _: () = assert!(core::mem::size_of::<D3DPRESENT_PARAMETERS8>() == 52);
+// The native build's layout, which `NATIVE.md` gives the host.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(core::mem::size_of::<D3DPRESENT_PARAMETERS8>() == 56);
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(core::mem::offset_of!(D3DPRESENT_PARAMETERS8, device_window) == 24);
 
 /// `D3DSURFACE_DESC` as D3D8 defines it: the size in bytes where D3D9 has a quality.
 #[repr(C)]

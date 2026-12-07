@@ -17,7 +17,7 @@ use libloading::Library;
 /// The file name of the native layer, beside the test executable.
 pub const LIBRARY: &str = "libd3d9.dylib";
 
-/// The library beside the running executable and its two factory exports.
+/// The library beside the running executable and its factory exports.
 ///
 /// A static because the resource is process-wide: the process loads the
 /// library once, every harness of every test thread creates its interfaces
@@ -31,6 +31,20 @@ pub fn direct3d_create9(sdk_version: u32) -> *mut c_void {
     // SAFETY: the export takes any version, answering one it does not
     // support with null.
     unsafe { (FACTORY.create9)(sdk_version) }
+}
+
+/// `Direct3DCreate8(sdk_version)` of the library beside the test executable.
+///
+/// # Panics
+///
+/// Panics when the library exports no `Direct3DCreate8`.
+#[must_use]
+pub fn direct3d_create8(sdk_version: u32) -> *mut c_void {
+    let create8 = FACTORY
+        .create8
+        .unwrap_or_else(|| panic!("{} exports no Direct3DCreate8", FACTORY.path.display()));
+    // SAFETY: the export takes any version.
+    unsafe { create8(sdk_version) }
 }
 
 /// `Direct3DCreate9Ex` of the library beside the test executable; `None` without the export.
@@ -106,6 +120,7 @@ struct Factory {
     _library: Library,
     create9: unsafe extern "system" fn(u32) -> *mut c_void,
     create9_ex: Option<unsafe extern "system" fn(u32, *mut *mut c_void) -> i32>,
+    create8: Option<unsafe extern "system" fn(u32) -> *mut c_void>,
     set_lock_memory_source: Option<SetLockMemorySource>,
 }
 
@@ -136,6 +151,12 @@ impl Factory {
         }
         .map(|symbol| *symbol)
         .ok();
+        // SAFETY: the native build's `Direct3DCreate8` has this signature.
+        let create8 = unsafe {
+            library.get::<unsafe extern "system" fn(u32) -> *mut c_void>(b"Direct3DCreate8\0")
+        }
+        .map(|symbol| *symbol)
+        .ok();
         // SAFETY: the native build's `mtld3d_set_lock_memory_source` has this signature.
         let set_lock_memory_source =
             unsafe { library.get::<SetLockMemorySource>(b"mtld3d_set_lock_memory_source\0") }
@@ -146,6 +167,7 @@ impl Factory {
             _library: library,
             create9,
             create9_ex,
+            create8,
             set_lock_memory_source,
         }
     }

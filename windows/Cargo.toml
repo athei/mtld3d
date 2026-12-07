@@ -11,6 +11,7 @@ description = "Direct3D 9 translation layer for Wine on macOS, backed by Metal"
 authors = ["Alexander Theissen <alex.theissen@me.com>"]
 
 [workspace.dependencies]
+d3d8 = { path = "d3d8" }
 mtld3d-core = { path = "core" }
 mtld3d-hookable = { path = "hookable" }
 mtld3d-lock-memory = { path = "../unix/lock-memory" }
