@@ -108,11 +108,13 @@ fn version_block(path: &[u16], shown: &str) -> Vec<u8> {
     block
 }
 
-/// The value `VerQueryValueW` finds under `sub_block` of `block`, and the length it reports.
+/// The bytes `VerQueryValueW` finds under `sub_block` of `block`.
 ///
-/// The address points into `block`. The length counts bytes for a binary
-/// value and UTF-16 units for a string.
-fn query(block: &[u8], sub_block: &str, shown: &str) -> (*const c_void, usize) {
+/// The call reports a length that counts bytes for a binary value and
+/// UTF-16 units for a string, so the caller passes `unit`, the bytes one unit
+/// takes. The value is returned as the part of `block` it covers, the length
+/// checked against the end of `block`.
+fn query<'a>(block: &'a [u8], sub_block: &str, unit: usize, shown: &str) -> &'a [u8] {
     let key: Vec<u16> = sub_block.encode_utf16().chain([0]).collect();
     let mut value: *mut c_void = core::ptr::null_mut();
     let mut len = 0u32;
@@ -130,50 +132,62 @@ fn query(block: &[u8], sub_block: &str, shown: &str) -> (*const c_void, usize) {
         ok != 0 && !value.is_null(),
         "VerQueryValueW({shown}, {sub_block})"
     );
-    (
-        value.cast_const(),
-        usize::try_from(len).expect("a u32 fits a usize"),
-    )
+    let offset = value.addr().wrapping_sub(block.as_ptr().addr());
+    let bytes = usize::try_from(len).map_or(usize::MAX, |units| units.saturating_mul(unit));
+    assert!(
+        offset <= block.len() && bytes <= block.len() - offset,
+        "{shown}: {sub_block} reported {len} units at offset {offset}, past the {} bytes of the block",
+        block.len()
+    );
+    &block[offset..offset + bytes]
+}
+
+/// The `n`th little-endian 16-bit word of `bytes`.
+fn word(bytes: &[u8], n: usize) -> u16 {
+    u16::from_le_bytes([bytes[2 * n], bytes[2 * n + 1]])
+}
+
+/// The `n`th little-endian 32-bit word of `bytes`.
+fn dword(bytes: &[u8], n: usize) -> u32 {
+    u32::from(word(bytes, 2 * n)) | (u32::from(word(bytes, 2 * n + 1)) << 16)
 }
 
 /// The file and product version of the fixed part of `block`, `shown` in messages.
 fn file_and_product_version(block: &[u8], shown: &str) -> ((u32, u32), (u32, u32)) {
-    let (fixed, fixed_len) = query(block, "\\", shown);
+    let fixed = query(block, "\\", 1, shown);
     let fixed_bytes = core::mem::size_of::<[u32; 6]>();
     assert!(
-        fixed_len >= fixed_bytes,
-        "{shown}: the fixed part holds {fixed_len} bytes"
+        fixed.len() >= fixed_bytes,
+        "{shown}: the fixed part holds {} bytes",
+        fixed.len()
     );
-    // SAFETY: VerQueryValueW points `fixed` into `block`, which is still
-    // alive, at a VS_FIXEDFILEINFO of at least the `fixed_bytes` read here.
-    let fixed = unsafe { core::ptr::read_unaligned(fixed.cast::<[u32; 6]>()) };
     assert_eq!(
-        fixed[0], FIXED_FILE_INFO_SIGNATURE,
+        dword(fixed, 0),
+        FIXED_FILE_INFO_SIGNATURE,
         "{shown}: the fixed part's signature"
     );
-    ((fixed[2], fixed[3]), (fixed[4], fixed[5]))
+    (
+        (dword(fixed, 2), dword(fixed, 3)),
+        (dword(fixed, 4), dword(fixed, 5)),
+    )
 }
 
 /// The `ProductName` string of `block`, from the string table its first translation names.
 fn product_name(block: &[u8], shown: &str) -> String {
-    let (translation, translation_len) = query(block, "\\VarFileInfo\\Translation", shown);
+    let translation = query(block, "\\VarFileInfo\\Translation", 1, shown);
     assert!(
-        translation_len >= 4,
-        "{shown}: the translation list holds {translation_len} bytes"
+        translation.len() >= 4,
+        "{shown}: the translation list holds {} bytes",
+        translation.len()
     );
-    // SAFETY: VerQueryValueW points `translation` into `block`, at a list of
-    // at least the one language and code page pair read here.
-    let pair = unsafe { core::ptr::read_unaligned(translation.cast::<[u16; 2]>()) };
     let table = format!(
         "\\StringFileInfo\\{:04x}{:04x}\\ProductName",
-        pair[0], pair[1]
+        word(translation, 0),
+        word(translation, 1)
     );
-    let (name, units) = query(block, &table, shown);
-    let name = name.cast::<u16>();
-    let text: Vec<u16> = (0..units)
-        // SAFETY: VerQueryValueW points `name` into `block`, at a string of
-        // `units` UTF-16 units.
-        .map(|unit| unsafe { name.wrapping_add(unit).read_unaligned() })
+    let name = query(block, &table, 2, shown);
+    let text: Vec<u16> = (0..name.len() / 2)
+        .map(|n| word(name, n))
         .take_while(|&unit| unit != 0)
         .collect();
     String::from_utf16_lossy(&text)
