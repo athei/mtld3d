@@ -17,9 +17,10 @@ whose own scaled leg covers the scaled coordinate space. They run against
 `d3d8.dll` only when the install put it into the `d3d8` family's mtld3d tree
 of a Mach9 v0.7.0 or later and the test process runs under the
 `d3d8=mtld3d` rule the Makefile exports in `WINE_COMPATDB`
-(`docs/BUILDING.md`, Install), and the runner refuses a d3d8 subtest whose process loaded no `mtld3d.dll`
-beside `d3d8.dll` (Wine's `+loaddll` trace), since that process ran Wine's
-own d3d8 and its counts say nothing about the layer. Their sites carry a
+(`docs/BUILDING.md`, Install), and the runner refuses a d3d8 subtest whose
+process loaded no `mtld3d.dll` beside `d3d8.dll` (Wine's `+loaddll` trace),
+since that process ran Wine's own d3d8 and its counts say nothing about the
+layer. Their sites carry a
 `d3d8/` prefix (`d3d8/device.c:123`), their baseline entries the subtest names
 `d3d8-device`, `d3d8-visual` and `d3d8-stateblock`, and their clusters below
 the headings `### d3d8/<file>/<function>`.

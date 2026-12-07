@@ -104,10 +104,12 @@ wine_release_complete = $(call wine_tree_complete,$(1)) && $(call wine_tests_com
 # which `wine-tests` and `setup-wine` run as a recipe and the default WINE_SDK
 # below through `$(shell)`. The download takes curl, as `setup-nextest` and the
 # CI actions do, and the asset is unpacked into a directory of its own beside
-# the cache that is removed however the line ends. The tree is taken only when
-# it is complete, and only then renamed into place, so a failed or cut-short
-# fetch leaves nothing a later run reads as the tree: a `.fetch-*` directory a
-# killed fetch leaves behind is never read, and nothing prunes it. The rename
+# the cache that is removed however the line ends. All of it is unpacked, not
+# `wine/` alone, so a tar that fails (a corrupt download, a full disk) is told
+# apart from an asset that holds no `wine/`. The tree is taken only when it is
+# complete, and only then renamed into place, so a failed or cut-short fetch
+# leaves nothing a later run reads as the tree: a `.fetch-*` directory a killed
+# fetch leaves behind is never read, and nothing prunes it. The rename
 # moves the tree into the cache directory under the tag's name, which rename(2)
 # refuses when the tag's directory already exists, so of two checkouts fetching
 # at once the first rename wins, the second copy goes with its fetch directory,
@@ -123,8 +125,9 @@ if ! { $(call wine_release_complete,"$$tree") ; }; then \
 	mkdir -p '$(WINE_RELEASE_CACHE)' && fetch=$$(mktemp -d '$(WINE_RELEASE_CACHE)/.fetch-$(WINE_RELEASE).XXXXXX') || exit 2 ; \
 	trap 'rm -rf "$$fetch"' EXIT ; \
 	curl -fsSL -o "$$fetch/asset.tar.xz" '$(WINE_RELEASE_ASSET)' || { echo "Mach9 $(WINE_RELEASE): downloading $(WINE_RELEASE_ASSET) failed; nothing was kept" >&2 ; exit 2 ; } ; \
-	tar -xJf "$$fetch/asset.tar.xz" -C "$$fetch" wine || { echo "Mach9 $(WINE_RELEASE): $(WINE_RELEASE_ASSET) unpacks no wine/; nothing was kept" >&2 ; exit 2 ; } ; \
+	tar -xJf "$$fetch/asset.tar.xz" -C "$$fetch" || { echo "Mach9 $(WINE_RELEASE): unpacking $(WINE_RELEASE_ASSET) failed; nothing was kept" >&2 ; exit 2 ; } ; \
 	rm -f "$$fetch/asset.tar.xz" ; \
+	[ -d "$$fetch/wine" ] || { echo "Mach9 $(WINE_RELEASE): $(WINE_RELEASE_ASSET) unpacks no wine/; nothing was kept" >&2 ; exit 2 ; } ; \
 	$(call wine_tree_complete,"$$fetch/wine") || { echo "Mach9 $(WINE_RELEASE): the wine/ of $(WINE_RELEASE_ASSET) lacks bin/wine, bin/wineserver, bin/winebuild or lib/wine/d3d9/mtld3d; nothing was kept" >&2 ; exit 2 ; } ; \
 	$(call wine_tests_complete,"$$fetch/wine/lib/wine/tests") || { echo "Mach9 $(WINE_RELEASE): the lib/wine/tests of $(WINE_RELEASE_ASSET) lack a VERSION naming a Wine version, a d3d9_test.exe or the i386 d3d8_test.exe; nothing was kept" >&2 ; exit 2 ; } ; \
 	mv "$$fetch/wine" "$$fetch/$(WINE_RELEASE)" && \
@@ -138,11 +141,13 @@ endef
 
 # The goals that read nothing in WINE_SDK: the native build's, those that
 # format, audit, clean or set up, `setup-wine` among them, which fetches the
-# pinned release itself. A make naming only these runs with WINE_SDK unset and
-# fetches nothing for it.
+# pinned release itself, `fetch`, which runs only `cargo fetch`, and the two
+# Makefile tests, whose scripts name every Wine their makes use. A make naming
+# only these runs with WINE_SDK unset and fetches nothing for it.
 WINE_FREE_GOALS := native-d3d clippy-native-d3d doc-native-d3d test-e2e-native-d3d bundle-native-d3d \
 	fmt fmt-check audit version-check clean clean-isolated clean-isolated-orphans clean-bench-ab \
-	upgrade upgrade-incompat setup setup-rust setup-nextest setup-dev setup-wine
+	upgrade upgrade-incompat setup setup-rust setup-nextest setup-dev setup-wine fetch \
+	test-isolation test-e2e-discovery
 
 # The default WINE_SDK, fetched here at parse time rather than by a recipe: the
 # Makefile reads WINE_SDK while it parses (WINE_SDK_IDENTITY, the ISOLATED=1
@@ -150,8 +155,16 @@ WINE_FREE_GOALS := native-d3d clippy-native-d3d doc-native-d3d test-e2e-native-d
 # that, on a first run too. The fetch's output goes to stderr, since `$(shell)`
 # keeps stdout, so its one `==>` line shows while it downloads. It runs under
 # `make -n` too, as the ISOLATED=1 clone does.
+#
+# Under CI it refuses instead: every CI job that needs WINE_SDK gets it from
+# the prepare or runner action, which download the release once into CI's
+# cache, so a job without it is missing that action, which a download per job
+# would hide.
 ifeq ($(strip $(WINE_SDK)),)
 ifneq ($(call only_goals,$(WINE_FREE_GOALS)),1)
+ifdef CI
+$(error WINE_SDK is not set under CI; the prepare and runner actions (.github/actions) set it to the pinned release they download, and the Makefile does not fetch it there)
+endif
 ifneq ($(shell { $(WINE_RELEASE_FETCH) ; } >&2 && echo ok),ok)
 $(error WINE_SDK is not set, and its default, the arm64 Wine of Mach9 $(WINE_RELEASE), could not be fetched; WINE_SDK can name an arm64 Wine tree (holding bin/wine and lib/wine) instead)
 endif
@@ -633,15 +646,22 @@ export WINEMSYNC=1
 # without the family gets none: it has no `d3d8` key. compatdb reads one rule
 # per line and a later rule of the same kind wins, so a WINE_COMPATDB the
 # caller set follows the rule and keeps the last word. A sub-make inherits the
-# value with the rule already first and adds no second copy.
+# value with the rule already first and adds no second copy. The caller's
+# value is read through `value` and stored simply expanded, in a sub-make too:
+# a value from the environment or the command line is a recursive variable, so
+# expanding it would turn a `$` in a rule (`env=FOO=$HOME`) into a make
+# reference. Its first line is found by turning newlines into spaces first,
+# since make splits words on spaces and tabs alone.
 D3D8_TEST_RULE := exe=*;d3d8=mtld3d
 define newline
 
 
 endef
 ifneq ($(wildcard $(WINE_SDK)/lib/wine/d3d8),)
-ifneq ($(firstword $(WINE_COMPATDB)),$(D3D8_TEST_RULE))
-override WINE_COMPATDB := $(D3D8_TEST_RULE)$(if $(WINE_COMPATDB),$(newline)$(WINE_COMPATDB))
+ifneq ($(firstword $(subst $(newline), ,$(value WINE_COMPATDB))),$(D3D8_TEST_RULE))
+override WINE_COMPATDB := $(D3D8_TEST_RULE)$(if $(value WINE_COMPATDB),$(newline)$(value WINE_COMPATDB))
+else
+override WINE_COMPATDB := $(value WINE_COMPATDB)
 endif
 export WINE_COMPATDB
 endif

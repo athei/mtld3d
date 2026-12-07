@@ -25,10 +25,10 @@ inputs:
 runs:
   using: composite
   steps:
-    # Every job that uses this action runs targets that need WINE_SDK (the
-    # Makefile fetches the pinned release itself when it is unset, which this
-    # download and its cache replace, and takes wine, wineserver and winebuild
-    # from this one by absolute path).
+    # Every job that uses this action runs targets that need WINE_SDK (under
+    # CI the Makefile stops without it rather than fetching the release once
+    # per job, and takes wine, wineserver and winebuild from this one by
+    # absolute path).
     # Under $HOME rather than the workspace: checkout's `git clean` would take
     # anything inside the workspace with it. The pins leave as step outputs,
     # which the cache keys below read.

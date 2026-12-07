@@ -95,8 +95,8 @@ gives that tree only to a game a rule sets `d3d8=mtld3d` for, such as
 `WINE_COMPATDB='exe=game.exe;d3d8=mtld3d'`, and only beside mtld3d's d3d9;
 every other D3D8 game keeps Wine's d3d8. A Mach9 built without that mtld3d
 tree has `lib/wine/d3d8` but no `T8`: the copy fails, and its D3D8 games
-stay on Wine's d3d8. In any other Wine `T8` is `T`, and
-the copy serves every 32-bit D3D8 game of that Wine in place of Wine's d3d8.
+stay on Wine's d3d8. In any other Wine `T8` is `T`, and the copy serves
+every 32-bit D3D8 game of that Wine in place of Wine's d3d8.
 
 ## Stock Wine, native-override route
 

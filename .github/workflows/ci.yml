@@ -488,7 +488,8 @@ jobs:
       # which is the one tag `git describe` needs for the stamp, so every
       # other tag would only add to the fetch.
       - uses: actions/checkout@v7
-      # The toolchain and the WINE_SDK the bundle build below needs first;
+      # The toolchain and the WINE_SDK the bundle build below needs first
+      # (under CI the Makefile stops without it rather than fetching it);
       # then the version check, so a tag that disagrees with the manifests is
       # answered before that build.
       - uses: ./.github/actions/prepare

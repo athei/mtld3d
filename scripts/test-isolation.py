@@ -142,6 +142,13 @@ class MakeTestCase(unittest.TestCase):
         curl.chmod(0o755)
         self.environment["PATH"] = f"{fake_curl}{os.pathsep}{self.environment['PATH']}"
 
+    def without_wine_sdk(self):
+        # WINE_SDK unset, as on a developer's machine: under CI the Makefile
+        # refuses the default rather than fetching it, and this script runs
+        # under CI too.
+        self.environment.pop("WINE_SDK")
+        self.environment.pop("CI", None)
+
     def fetched(self):
         # The URLs the fake curl was asked for, in order.
         return self.downloads.read_text().splitlines() if self.downloads.exists() else []
@@ -268,7 +275,7 @@ class VariableTests(MakeTestCase):
     def test_without_wine_sdk_a_failed_fetch_of_its_default_names_both(self):
         # No asset to serve: the download fails, nothing is kept, and the
         # Makefile stops naming the asset and WINE_SDK.
-        self.environment.pop("WINE_SDK")
+        self.without_wine_sdk()
         output = self.run_make("inspect", succeeds=False)
         self.assertIn(f"Mach9 {WINE_RELEASE}: downloading {ASSET_URL} failed; nothing was kept", output)
         self.assertIn(f"WINE_SDK is not set, and its default, the arm64 Wine of Mach9 {WINE_RELEASE}, "
@@ -277,7 +284,7 @@ class VariableTests(MakeTestCase):
         self.assert_nothing_kept(output)
 
     def test_without_a_cache_directory_wine_sdk_has_to_be_given(self):
-        self.environment.pop("WINE_SDK")
+        self.without_wine_sdk()
         self.release_cache = ""
         output = self.run_make("inspect", succeeds=False)
         self.assertIn(f"Mach9 {WINE_RELEASE}: git names no directory to keep its Wine in; "
@@ -295,13 +302,14 @@ class VariableTests(MakeTestCase):
         cargo.write_text(f"#!/bin/sh\ntouch {cargo_ran}\nexit 1\n")
         cargo.chmod(0o755)
         self.environment["PATH"] = f"{tools}{os.pathsep}{self.environment['PATH']}"
-        self.environment.pop("WINE_SDK")
+        self.without_wine_sdk()
         self.pack()
         for goals in (("native-d3d",), ("clippy-native-d3d",), ("doc-native-d3d",),
                       ("test-e2e-native-d3d",), ("bundle-native-d3d",),
                       ("native-d3d", "clippy-native-d3d", "doc-native-d3d"),
                       ("fmt-check",), ("clean",), ("audit",), ("clean-isolated",),
-                      ("fmt", "clean", "clean-bench-ab")):
+                      ("fmt", "clean", "clean-bench-ab"),
+                      ("fetch", "test-isolation", "test-e2e-discovery")):
             with self.subTest(goals=goals):
                 output = self.run_make("-n", *goals)
                 self.assertNotIn("WINE_SDK is not set", output)
@@ -314,7 +322,7 @@ class VariableTests(MakeTestCase):
         # The wrapper includes the Makefile first, so a make naming no goal
         # builds the Makefile's own default goal, `all`, with MAKECMDGOALS
         # empty. The first make fetches the tree; the others find it in place.
-        self.environment.pop("WINE_SDK")
+        self.without_wine_sdk()
         self.pack()
         for goals in ((), ("all",), ("inspect",), ("native-d3d", "all"),
                       ("native-d3d", "inspect")):
@@ -328,6 +336,7 @@ class VariableTests(MakeTestCase):
     def test_a_wine_sdk_the_caller_gives_wins_and_fetches_nothing(self):
         # From the environment and from the command line; an empty one names
         # no Wine and takes the default.
+        self.environment.pop("CI", None)
         self.pack()
         sdk = self.sources["WINE_SDK"]
         for arguments in ((), (f"WINE_SDK={sdk}",)):
@@ -339,8 +348,23 @@ class VariableTests(MakeTestCase):
         self.assertEqual(values["WINE_SDK"], str(self.tree))
         self.assertEqual(self.fetched(), [ASSET_URL])
 
+    def test_under_ci_a_missing_wine_sdk_stops_and_fetches_nothing(self):
+        # CI's actions set WINE_SDK; a job without it is missing one, and a
+        # fetch would hide that. The goals that read nothing in it still run.
+        self.without_wine_sdk()
+        self.environment["CI"] = "1"
+        self.pack()
+        for goals in ((), ("inspect",), ("wine-tests",)):
+            with self.subTest(goals=goals):
+                output = self.run_make("-n", *goals, succeeds=False)
+                self.assertIn("WINE_SDK is not set under CI; the prepare and runner actions "
+                              "(.github/actions) set it", output)
+        self.run_make("-n", "native-d3d", "fmt-check", "test-isolation")
+        self.assertEqual(self.fetched(), [])
+        self.assertFalse(self.release_cache.exists())
+
     def test_isolated_without_wine_sdk_is_refused_before_cloning(self):
-        self.environment.pop("WINE_SDK")
+        self.without_wine_sdk()
         output = self.run_make("-n", "ISOLATED=1", "native-d3d", succeeds=False)
         self.assertIn("ISOLATED=1 clones WINE_SDK, which is not set", output)
         self.assertFalse((self.work / ".wine-isolated").exists())
@@ -349,7 +373,7 @@ class VariableTests(MakeTestCase):
     def test_isolated_cleaners_need_no_wine_sdk(self):
         # They remove the clones and make none, so they neither need WINE_SDK
         # nor fetch its default.
-        self.environment.pop("WINE_SDK")
+        self.without_wine_sdk()
         self.pack()
         for goals in (("clean-isolated",), ("clean-isolated-orphans",)):
             with self.subTest(goals=goals):
@@ -900,6 +924,11 @@ class WineReleaseFetchTests(MakeTestCase):
         self.pack(root="other")
         self.assert_refused(f"Mach9 {WINE_RELEASE}: {ASSET_URL} unpacks no wine/; nothing was kept")
 
+    def test_an_asset_tar_cannot_unpack_is_refused_as_such(self):
+        self.asset.write_text("not an xz archive")
+        output = self.assert_refused(f"Mach9 {WINE_RELEASE}: unpacking {ASSET_URL} failed; nothing was kept")
+        self.assertNotIn("unpacks no wine/", output)
+
     def test_a_failed_download_keeps_nothing(self):
         for goal in ("wine-tests", "setup-wine"):
             with self.subTest(goal=goal):
@@ -968,7 +997,7 @@ class WineReleaseFetchTests(MakeTestCase):
         # nothing and print nothing.
         self.assertEqual(self.run_make("wine-tests"), "")
         self.assertEqual(self.run_make("setup-wine"), "")
-        self.environment.pop("WINE_SDK")
+        self.without_wine_sdk()
         self.assertEqual([line for line in self.run_make("inspect").splitlines()
                           if not line.startswith("resolved:")], [])
         self.assertEqual(self.fetched(), [ASSET_URL])
@@ -992,7 +1021,7 @@ class WineReleaseFetchTests(MakeTestCase):
     def test_the_default_wine_sdk_is_fetched_on_first_use(self):
         # The make that needs it fetches it before it parses on, says so in
         # one line, and resolves every path from it; the next make finds it.
-        self.environment.pop("WINE_SDK")
+        self.without_wine_sdk()
         self.pack()
         output = self.run_make("inspect")
         self.assertEqual([line for line in output.splitlines() if not line.startswith("resolved:")],
@@ -1014,14 +1043,14 @@ class WineReleaseFetchTests(MakeTestCase):
         self.run_make("setup-wine")
         (self.tree / "lib/wine/d3d9/mtld3d/i386-windows/marker").write_text("installed")
         (self.tree / "lib/wine/d3d9/mtld3d/i386-windows/d3d9.dll").write_text("installed")
-        self.environment.pop("WINE_SDK")
+        self.without_wine_sdk()
         self.run_make("inspect")
         self.run_make("wine-tests")
         self.assertEqual(self.fetched(), [ASSET_URL])
         self.assertEqual((self.tree / "lib/wine/d3d9/mtld3d/i386-windows/marker").read_text(), "installed")
 
     def test_the_default_wine_sdk_is_what_isolated_clones(self):
-        self.environment.pop("WINE_SDK")
+        self.without_wine_sdk()
         self.pack()
         output = self.run_make("ISOLATED=1", "inspect")
         clone = self.work / ".wine-isolated/sdk"
@@ -1162,6 +1191,36 @@ class InstallLayoutTests(FakeWineTestCase):
         del self.environment["WINE_COMPATDB"]
         output, runs = self.run_i686_leg("WINE_COMPATDB=exe=*;d3d9=wined3d")
         self.assertEqual(runs, expected, output)
+
+    def test_a_dollar_in_the_callers_compatdb_rules_is_kept(self):
+        # A rule may carry a `$` for compatdb itself; make passes it on as
+        # written, to the leg and through a sub-make, from the environment and
+        # from the command line.
+        self.add_d3d8_family(self.arm64)
+        rule = "exe=*;env=FOO=$HOME"
+        expected = [f"runner:WINE_COMPATDB=exe=*;d3d8=mtld3d|{rule}"]
+        wrapper = self.root / "compatdb.mk"
+        wrapper.write_text(f"include {MAKEFILE}\nshow:\n"
+                           "\t@printf 'shown:%s\\n' \"$$(printf '%s' \"$$WINE_COMPATDB\" | tr '\\n' '|')\"\n"
+                           "recurse: show\n"
+                           "\t+$(MAKE) --no-print-directory -f $(firstword $(MAKEFILE_LIST)) show\n")
+        for where in ("environment", "command line"):
+            with self.subTest(where=where):
+                arguments = () if where == "environment" else (f"WINE_COMPATDB={rule}",)
+                if where == "environment":
+                    self.environment["WINE_COMPATDB"] = rule
+                else:
+                    self.environment.pop("WINE_COMPATDB", None)
+                output, runs = self.run_i686_leg(*arguments)
+                self.assertEqual(runs, expected, output)
+                output = subprocess.run(
+                    ["make", "--no-print-directory", "-f", str(wrapper),
+                     f"WINE_RELEASE_CACHE={self.release_cache}", *arguments, "recurse"],
+                    cwd=MAKEFILE.parent, env=self.environment, text=True,
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30, check=True,
+                ).stdout
+                self.assertEqual(self.printed(output, "shown:"),
+                                 [f"shown:exe=*;d3d8=mtld3d|{rule}"] * 2, output)
 
     def test_an_x86_64_wine_is_refused_naming_it(self):
         # As WINE_INSTALL_DIR beside the arm64 WINE_SDK, and as WINE_SDK.

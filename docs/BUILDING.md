@@ -54,12 +54,17 @@ mtld3d tree or the tests, stops the run with a message naming the asset, and
 keeps nothing. A `WINE_SDK` from the environment or the command line always
 wins and is used as it is. A make naming only targets that read nothing in
 it runs with it unset and fetches nothing
-([Which target reads which path](#which-target-reads-which-path)).
+([Which target reads which path](#which-target-reads-which-path)). Under CI
+(`CI` set) the Makefile fetches nothing and stops instead, naming the
+`prepare` and `runner` actions, which set `WINE_SDK` to the release they
+download into CI's cache. `mtld3d-wine-tests/<tag>` in the same directory,
+the tests-only cache of earlier checkouts, is no longer read and can be
+deleted.
 
 With `WINE_SDK` unset, `make install` and the Wine legs install into that
 fetched tree or a clone of it, and `make install` also into
-`WINE_INSTALL_DIR` when that is set. To deploy into the Wine you play from, name it in `WINE_INSTALL_DIR`
-([Install](#install)).
+`WINE_INSTALL_DIR` when that is set. To deploy into the Wine you play from,
+name it in `WINE_INSTALL_DIR` ([Install](#install)).
 
 The variables of the earlier two-Wine layout, `WINE_X86_64`, `WINE_ARM64`
 and `WINE_SDK_ARM64X`, and its switches `EC` and `ARM64` stop the run with a
@@ -382,9 +387,10 @@ naming it when it is unset or points at the wrong thing.
   `native-d3d`, `clippy-native-d3d`, `doc-native-d3d`, `test-e2e-native-d3d`
   and `bundle-native-d3d`, and `fmt`, `fmt-check`, `audit`, `version-check`,
   `clean`, `clean-isolated`, `clean-isolated-orphans`, `clean-bench-ab`,
-  `upgrade`, `upgrade-incompat`, `setup` and its `setup-*` pieces. A make
-  naming only those runs with it unset and fetches nothing; a make naming any
-  other goal, or none, takes the fetched tree when it is unset
+  `upgrade`, `upgrade-incompat`, `setup` and its `setup-*` pieces, `fetch`,
+  `test-isolation` and `test-e2e-discovery`. A make naming only those runs
+  with it unset and fetches nothing; a make naming any other goal, or none,
+  takes the fetched tree when it is unset, and under CI stops
   ([Prerequisites](#prerequisites)). The PE builds, lints and docs take
   `winebuild` and the link archives from it, and `make install` and every
   Wine test, conformance and benchmark leg install into it or into a clone of
