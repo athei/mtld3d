@@ -8,6 +8,7 @@ mod draw;
 mod encoder;
 mod encoder_service;
 mod handlers;
+mod host_clock;
 mod hud_state;
 mod log_file;
 mod mach;
@@ -106,6 +107,7 @@ const fn dispatch(code: Thunks) -> UnixCallFn {
         Thunks::PresentClientSurface => arp!(handlers::present_client_surface_handler),
         Thunks::OpenSharedTexture => arp!(handlers::open_shared_texture_handler),
         Thunks::CreateSharedTexture => arp!(handlers::create_shared_texture_handler),
+        Thunks::HostClock => arp!(handlers::host_clock_handler),
     }
 }
 

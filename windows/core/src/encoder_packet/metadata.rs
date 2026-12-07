@@ -116,6 +116,7 @@ impl MetadataStorage {
             backbuffer_sample_count: u32::from(frame.backbuffer_sample_count),
             backbuffer_contents: frame.backbuffer_contents as u32,
             present_texture: frame.present_texture.raw(),
+            present_schedule: frame.present_schedule,
         };
         let target = frame.scratch.alloc_uninit::<FrameMetadata>();
         // SAFETY: every scalar and explicit reserved field is initialized, and the arena retains it.

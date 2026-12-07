@@ -31,6 +31,7 @@ mod lock_lifetime;
 mod mrt;
 mod multi_device;
 mod panic_report;
+mod present_clock;
 mod render_scale;
 mod render_target;
 mod render_target_staging;

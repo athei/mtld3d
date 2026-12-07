@@ -82,6 +82,10 @@ const _: () = {
     assert!(core::mem::size_of::<CreateBackbufferParams>() == 64);
     assert!(core::mem::size_of::<DestroyCommandQueueParams>() == 40);
     assert!(core::mem::size_of::<SetCursorOverlayParams>() == 56);
+    assert!(core::mem::align_of::<HostClockParams>() == 8);
+    assert!(core::mem::size_of::<HostClockParams>() == 16);
+    assert!(core::mem::offset_of!(HostClockParams, wait_until_ns) == 0);
+    assert!(core::mem::offset_of!(HostClockParams, now_ns) == 8);
     assert!(core::mem::size_of::<PassDescriptor>() == 208);
 };
 
@@ -470,6 +474,24 @@ pub struct SetPresentWaitPolicyParams {
 
 impl Thunk for SetPresentWaitPolicyParams {
     const CODE: u32 = Thunks::SetPresentWaitPolicy as u32;
+}
+
+/// Read the host clock, after sleeping until it reads `wait_until_ns`.
+///
+/// The host clock is `CLOCK_UPTIME_RAW` in nanoseconds, the time base of
+/// `CACurrentMediaTime` and so of a frame's presentation time; Wine's clocks
+/// on the PE side count from other bases. A `wait_until_ns` of `0`, or one
+/// already past, returns at once. The sleep uses a kernel timer without
+/// coalescing, which wakes within tens of microseconds where a Win32 `Sleep`
+/// may be a millisecond late.
+#[repr(C, align(8))]
+pub struct HostClockParams {
+    pub wait_until_ns: u64, // in
+    pub now_ns: u64,        // out
+}
+
+impl Thunk for HostClockParams {
+    const CODE: u32 = Thunks::HostClock as u32;
 }
 
 #[repr(C, align(8))]

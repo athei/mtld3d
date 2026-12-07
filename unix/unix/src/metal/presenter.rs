@@ -19,6 +19,11 @@
 //! that read it has committed: the next copy into it is a later buffer on the
 //! same queue, and Metal executes a queue's buffers in commit order.
 //!
+//! A frame a present clock paces (`present.clock`) takes another route: its
+//! own frame's command buffer copies the back buffer into a slot, and a queue
+//! of its own presents the copy at the time the clock named. The `clock`
+//! module describes it.
+//!
 //! Lock order, top to bottom: a state's `inner`, held across the encode and
 //! commit of one present
 //! or snapshot buffer and never across `nextDrawable`, `waitUntilCompleted`,
@@ -33,7 +38,7 @@ use std::{
     collections::VecDeque,
     path::PathBuf,
     sync::{
-        Arc, Condvar, Mutex, MutexGuard, PoisonError,
+        Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread::{self, JoinHandle},
@@ -63,6 +68,10 @@ use super::{
     texture,
 };
 use crate::{LOG_TARGET, scheduling::ThreadClass};
+
+mod clock;
+mod headroom;
+pub use clock::{ClockPresent, ClockSchedule, copy_for_present};
 
 /// Slots a snapshot can copy into, per queue.
 ///
@@ -136,6 +145,11 @@ pub struct PresentState {
     present_occluded: bool,
     /// The device's frame-latency signal, which the paced presents of this queue hold up.
     frame_signal: Arc<FrameSignal>,
+    /// The queue and events clocked frames present with, made for the device's first one.
+    ///
+    /// `Some(None)` once Metal refused them; the device's clocked frames then
+    /// present as soon as they are finished.
+    clock: OnceLock<Option<ClockPresent>>,
 }
 
 struct Inner {
@@ -179,6 +193,8 @@ pub struct PresentPacket {
     view: usize,
     /// The frame-latency mark of a paced present, resolved when it is presented or dropped.
     mark: Option<PacedMark>,
+    /// When a present clock shows the frame; `ClockSchedule::NONE` when none paces it.
+    schedule: ClockSchedule,
     /// When the frame was ready to present: the submit thread built the packet.
     ///
     /// Before the submit waits for the previous present to commit, so a
@@ -215,8 +231,14 @@ impl PresentPacket {
             slot: None,
             view,
             mark: None,
+            schedule: ClockSchedule::NONE,
             ready_at: Instant::now(),
         }
+    }
+
+    /// Have the frame shown at the time a present clock named for it.
+    pub const fn set_schedule(&mut self, schedule: ClockSchedule) {
+        self.schedule = schedule;
     }
 
     /// Give the packet the frame-latency mark of its paced present.
@@ -248,6 +270,11 @@ struct Slot {
     format: MTLPixelFormat,
     /// Sequence of the packet retargeted at this slot.
     reader: u64,
+    /// The sequence of the last clocked present that read it.
+    ///
+    /// That present runs on the clock's own queue, so a copy into the slot
+    /// on the render queue waits for it on the GPU (0: none yet).
+    shown: u64,
 }
 
 impl Slot {
@@ -371,7 +398,25 @@ impl PresentState {
             stalled: AtomicBool::new(false),
             present_occluded,
             frame_signal: Arc::new(FrameSignal::new()),
+            clock: OnceLock::new(),
         }
+    }
+
+    /// The queue and events clocked frames present with, `None` before the first such frame.
+    pub fn clock(&self) -> Option<&ClockPresent> {
+        self.clock.get().and_then(Option::as_ref)
+    }
+
+    /// The queue and events clocked frames present with, made on `device` the first time.
+    ///
+    /// `None` when Metal refused them (logged once).
+    pub fn clock_on(
+        &self,
+        device: &ProtocolObject<dyn objc2_metal::MTLDevice>,
+    ) -> Option<&ClockPresent> {
+        self.clock
+            .get_or_init(|| ClockPresent::new(device))
+            .as_ref()
     }
 
     /// The device's frame-latency signal.
@@ -666,7 +711,7 @@ pub fn resolve_present_conflict(
                         .unwrap_or_else(PoisonError::into_inner);
                 }
                 SlotChoice::Free(index) => {
-                    if snapshot_into(&mut inner, index, seq, queue) {
+                    if snapshot_into(&mut inner, index, seq, queue, state.clock()) {
                         params.snapshot_flags.insert(SnapshotFlags::TAKEN);
                         break;
                     }
@@ -698,6 +743,7 @@ fn snapshot_into(
     index: usize,
     seq: u64,
     queue: &ProtocolObject<dyn MTLCommandQueue>,
+    clock: Option<&ClockPresent>,
 ) -> bool {
     let Some(source) = inner
         .pending
@@ -707,43 +753,7 @@ fn snapshot_into(
     else {
         return false;
     };
-    let width = u32::try_from(source.width()).expect("a texture width fits u32");
-    let height = u32::try_from(source.height()).expect("a texture height fits u32");
-    let format = source.pixelFormat();
-    let fits = inner.slots[index]
-        .as_ref()
-        .is_some_and(|slot| slot.matches(width, height, format));
-    if !fits {
-        let Some(wire_format) = texture::wire_pixel_format(format) else {
-            mtld3d_shared::log_once_warn!(
-                target: LOG_TARGET,
-                "presenter: {format:?} is not a format a snapshot slot can take",
-            );
-            return false;
-        };
-        let device = queue.device();
-        let Some(handle) = texture::create_upscale_target(&device, width, height, wire_format)
-        else {
-            return false;
-        };
-        if let Some(slot_texture) = handle.into_retained() {
-            let label =
-                objc2_foundation::NSString::from_str(&format!("mtld3d-snapshot-slot-{index}"));
-            slot_texture.setLabel(Some(&label));
-        }
-        // A replaced slot's texture stays alive in the buffers that encoded it.
-        inner.slots[index] = Some(Slot {
-            texture: handle,
-            width,
-            height,
-            format,
-            reader: 0,
-        });
-    }
-    let Some(slot_texture) = inner.slots[index]
-        .as_ref()
-        .and_then(|slot| slot.texture.into_retained())
-    else {
+    let Some(slot_texture) = ensure_slot(inner, index, &source, &queue.device()) else {
         return false;
     };
     let Some(cb) = diagnostics::command_buffer(queue) else {
@@ -755,6 +765,11 @@ fn snapshot_into(
     };
     let label = objc2_foundation::NSString::from_str(&format!("mtld3d-snapshot-{seq:#x}"));
     cb.setLabel(Some(&label));
+    // A clocked present that read the slot runs on the clock's queue, which
+    // the render queue's order does not cover.
+    if let (Some(clock), Some(slot)) = (clock, inner.slots[index].as_ref()) {
+        clock.encode_wait_for_slot(&cb, slot);
+    }
     let Some(blit) = cb.blitCommandEncoder() else {
         mtld3d_shared::log_once_warn!(
             target: LOG_TARGET,
@@ -787,6 +802,54 @@ fn snapshot_into(
         slot.reader = seq;
     }
     true
+}
+
+/// Slot `index`'s texture, made to fit `source` (its size and format) when it does not yet.
+///
+/// `None` when the format is not one a slot takes or the texture cannot be
+/// made (logged once). A replaced slot's texture stays alive in the buffers
+/// that encoded it.
+fn ensure_slot(
+    inner: &mut Inner,
+    index: usize,
+    source: &ProtocolObject<dyn MTLTexture>,
+    device: &ProtocolObject<dyn objc2_metal::MTLDevice>,
+) -> Option<Retained<ProtocolObject<dyn MTLTexture>>> {
+    let width = u32::try_from(source.width()).expect("a texture width fits u32");
+    let height = u32::try_from(source.height()).expect("a texture height fits u32");
+    let format = source.pixelFormat();
+    let fits = inner.slots[index]
+        .as_ref()
+        .is_some_and(|slot| slot.matches(width, height, format));
+    if !fits {
+        let Some(wire_format) = texture::wire_pixel_format(format) else {
+            mtld3d_shared::log_once_warn!(
+                target: LOG_TARGET,
+                "presenter: {format:?} is not a format a snapshot slot can take",
+            );
+            return None;
+        };
+        let handle = texture::create_upscale_target(device, width, height, wire_format)?;
+        if let Some(slot_texture) = handle.into_retained() {
+            let label =
+                objc2_foundation::NSString::from_str(&format!("mtld3d-snapshot-slot-{index}"));
+            slot_texture.setLabel(Some(&label));
+        }
+        // A replaced slot's texture stays alive in the buffers that encoded
+        // it. Its last clocked present read the old texture, so the new one
+        // has nothing to wait for.
+        inner.slots[index] = Some(Slot {
+            texture: handle,
+            width,
+            height,
+            format,
+            reader: 0,
+            shown: 0,
+        });
+    }
+    inner.slots[index]
+        .as_ref()
+        .and_then(|slot| slot.texture.into_retained())
 }
 
 /// Consume a packet that presents nothing.
@@ -897,6 +960,16 @@ fn present_frame(record: &Arc<DeviceRecord>, queue: &ProtocolObject<dyn MTLComma
             }
             state.submit_cv.notify_all();
             return false;
+        }
+        // The newest frame picks the route: a clocked one presents on the
+        // clock's queue, and any frame queued before it gives way there.
+        let clocked = inner
+            .pending
+            .back()
+            .is_some_and(|newest| newest.schedule.clocked());
+        if clocked && let Some(clock) = state.clock() {
+            drop(inner);
+            return clock::present_frame(record, clock);
         }
         let front = inner.pending.front().expect("the wait ended on a packet");
         (
@@ -1023,6 +1096,7 @@ fn present_frame(record: &Arc<DeviceRecord>, queue: &ProtocolObject<dyn MTLComma
             source: &source,
             seq,
             drawable_wait_ns,
+            present_at_ns: 0,
         },
     );
     // A present that waits for the display finishes its frame once it is on

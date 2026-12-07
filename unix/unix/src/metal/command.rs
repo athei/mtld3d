@@ -144,6 +144,8 @@ pub const PRESENT_LOG_TARGET: &str = "mtld3d::unix::present";
 
 /// A presented interval above this is a pause, not a hitch; it reseeds.
 const PRESENTED_MAX_INTERVAL_NS: u64 = 500_000_000;
+/// Nanoseconds in a second, for a host-clock time in `CACurrentMediaTime`'s seconds.
+const NS_PER_SEC: u32 = 1_000_000_000;
 /// Minimum excess over the typical presented interval for a hitch, ns.
 ///
 /// Applied on top of the 1.5x ratio, so jitter on a fast panel stays quiet
@@ -741,7 +743,39 @@ fn encode_frame(
     };
     // Everything is encoded and nothing has committed: settle what the
     // pending present reads before this frame's render work can overwrite it.
-    super::presenter::resolve_present_conflict(record.present(), &queue, outcome, packet.is_some());
+    // A frame a present clock paces ends with a copy its own present reads
+    // instead, so only a present queued before it can still read the back
+    // buffer, and that one is copied rather than waited for: the clock, not
+    // the display, paces this frame.
+    let clock = packet
+        .as_ref()
+        .filter(|_| params.present_schedule.clocked())
+        .and_then(|_| record.present().clock_on(&cmd_buf.device()));
+    super::presenter::resolve_present_conflict(
+        record.present(),
+        &queue,
+        outcome,
+        packet.is_some() && clock.is_none(),
+    );
+    if let (Some(packet), Some(clock)) = (packet.as_mut(), clock) {
+        if super::presenter::copy_for_present(record.present(), clock, &cmd_buf, packet) {
+            packet.set_schedule(super::presenter::ClockSchedule::for_frame(
+                &params.present_schedule,
+            ));
+        } else {
+            mtld3d_shared::log_once_warn!(
+                target: LOG_TARGET,
+                "submit_frame: no copy for a clocked frame's present; the frame is not \
+                 presented",
+            );
+            // Still the clock's route, which drops a frame with no copy:
+            // nothing orders a read of its back buffer.
+            packet.set_schedule(super::presenter::ClockSchedule {
+                at_ns: params.present_schedule.tick_ns,
+                period_ns: params.present_schedule.period_ns,
+            });
+        }
+    }
 
     super::upscale::retire_evicted(&cmd_buf, record.upscale());
 
@@ -749,7 +783,7 @@ fn encode_frame(
     // buffer commits, so a draw counter that reaches this sequence finds it
     // noted; a present that will wait for the display carries the mark that
     // holds the frame unfinished until it is shown.
-    let pacing = packet.as_ref().and_then(|_| {
+    let pacing = packet.as_ref().filter(|_| clock.is_none()).and_then(|_| {
         super::presenter::pacing(
             attachment::find(
                 usize::try_from(params.present_view.raw())
@@ -818,6 +852,11 @@ pub struct PresentEncode<'a> {
     pub seq: u64,
     /// The `nextDrawable` wait of this present, for the cadence probe.
     pub drawable_wait_ns: u64,
+    /// When a present clock shows the frame, host-clock nanoseconds; 0 for a frame none paces.
+    ///
+    /// Presented at that time with no minimum duration: the clock, not the
+    /// display, paces the game.
+    pub present_at_ns: u64,
 }
 
 /// Encode the present of `args.source` into `drawable` and queue its presentation.
@@ -978,8 +1017,16 @@ pub fn encode_present(
     // production rates display at their actual rate. `0.0` means
     // free-run (D3DPRESENT_INTERVAL_IMMEDIATE) — drop the throttle.
     let drawable_obj = ProtocolObject::from_ref(drawable);
-    let min_duration = attachment.map_or(0.0, |att| att.min_present_duration_sec());
-    if min_duration > 0.0 {
+    let min_duration = if args.present_at_ns == 0 {
+        attachment.map_or(0.0, |att| att.min_present_duration_sec())
+    } else {
+        0.0
+    };
+    if args.present_at_ns != 0 {
+        // `CACurrentMediaTime` counts `mach_absolute_time` in seconds, the
+        // clock the frame's time counts in nanoseconds.
+        cmd_buf.presentDrawable_atTime(drawable_obj, host_seconds(args.present_at_ns));
+    } else if min_duration > 0.0 {
         cmd_buf.presentDrawable_afterMinimumDuration(drawable_obj, min_duration);
     } else {
         cmd_buf.presentDrawable(drawable_obj);
@@ -1000,6 +1047,17 @@ pub fn encode_present(
         register_presented_probe(drawable, args.record, args.seq, args.drawable_wait_ns);
     }
     min_duration > 0.0
+}
+
+/// A host-clock time in nanoseconds as `CACurrentMediaTime`'s seconds.
+///
+/// Whole seconds and the nanoseconds past them, each exact in an `f64`; an
+/// uptime past `u32::MAX` seconds (136 years) saturates.
+fn host_seconds(ns: u64) -> f64 {
+    let per_sec = u64::from(NS_PER_SEC);
+    let whole = u32::try_from(ns / per_sec).unwrap_or(u32::MAX);
+    let part = u32::try_from(ns % per_sec).expect("a remainder below a second fits u32");
+    f64::from(whole) + f64::from(part) / f64::from(NS_PER_SEC)
 }
 
 /// The rect of `drawable` the frame fills between `att`'s letterbox bars, `None` for all of it.

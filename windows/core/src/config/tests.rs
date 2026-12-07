@@ -12,6 +12,7 @@
 use mtld3d_shared::mtl::{ColorSpacePolicy, SoftwareCursorPolicy};
 
 use super::{AdapterSpoof, CursorScale, Mtld3dConfig, parse};
+use crate::present_clock::{ClockPeriod, PresentClockSetting};
 
 #[test]
 fn empty_input_returns_defaults() {
@@ -43,6 +44,7 @@ fn defaults_match_documented_values() {
     assert_eq!(d.pagebox_pool_cap_bytes, 128 * 1024 * 1024);
     assert_eq!(d.present_max_fps, 0);
     assert_eq!(d.present_max_frame_latency, 0, "auto");
+    assert_eq!(d.present_clock, PresentClockSetting::Display);
     assert_eq!(d.render_scale_percent, 100);
 }
 
@@ -167,6 +169,77 @@ fn present_max_frame_latency_out_of_range_or_garbage_keeps_the_value() {
             "{invalid} is refused"
         );
     }
+}
+
+const GAME: PresentClockSetting = PresentClockSetting::Game;
+
+fn clock(value: &str) -> PresentClockSetting {
+    parse(None, &format!("present.clock = {value}\n"), None).present_clock
+}
+
+fn period(num: u64, den: u64) -> PresentClockSetting {
+    PresentClockSetting::Period(ClockPeriod::from_hz(num, den).expect("a valid rate"))
+}
+
+#[test]
+fn present_clock_takes_display_and_mode_in_any_case() {
+    assert_eq!(clock("GAME"), GAME);
+    assert_eq!(
+        parse(
+            None,
+            "present.clock = game\npresent.clock = Display\n",
+            None
+        )
+        .present_clock,
+        PresentClockSetting::Display
+    );
+}
+
+#[test]
+fn present_clock_takes_a_rate_as_a_decimal_or_a_ratio() {
+    assert_eq!(clock("50"), period(50, 1));
+    assert_eq!(clock("59.94"), period(5994, 100));
+    assert_eq!(clock("60000/1001"), period(60000, 1001));
+    // The same rate written two ways is the same period.
+    assert_eq!(clock("120/2"), clock("60.0"));
+    assert_eq!(clock("1"), period(1, 1));
+    assert_eq!(clock("1000"), period(1000, 1));
+}
+
+#[test]
+fn present_clock_garbage_or_out_of_range_keeps_the_value() {
+    for invalid in [
+        "0",
+        "0.5",
+        "1000.001",
+        "2000/1",
+        "60/0",
+        "-60",
+        "60hz",
+        "",
+        ".",
+        "60.",
+        "1/2/3",
+        "59.9999999",
+        ".5",
+        "vsync",
+        "game, 5ms",
+        "60, 4ms",
+    ] {
+        let body = format!("present.clock = game\npresent.clock = {invalid}\n");
+        assert_eq!(
+            parse(None, &body, None).present_clock,
+            GAME,
+            "{invalid:?} is refused"
+        );
+    }
+}
+
+#[test]
+fn present_clock_label_names_the_rate() {
+    assert_eq!(PresentClockSetting::Display.label(), "display");
+    assert_eq!(GAME.label(), "game");
+    assert_eq!(clock("60000/1001").label(), "59.940 Hz");
 }
 
 #[test]
@@ -612,6 +685,7 @@ fn env_override_supports_all_keys() {
         ;memory.vbibRetentionCapMB=256\
         ;memory.pageboxPoolCapMB=96\
         ;present.maxFps=72\
+        ;present.clock=game\
         ;render.scale=0.5";
     let cfg = parse(None, "", Some(env));
     assert!(cfg.caps_all);
@@ -626,6 +700,7 @@ fn env_override_supports_all_keys() {
     assert_eq!(cfg.vbib_retention_cap_bytes, 256 * 1024 * 1024);
     assert_eq!(cfg.pagebox_pool_cap_bytes, 96 * 1024 * 1024);
     assert_eq!(cfg.present_max_fps, 72);
+    assert_eq!(cfg.present_clock, PresentClockSetting::Game);
     assert_eq!(cfg.render_scale_percent, 50);
 }
 

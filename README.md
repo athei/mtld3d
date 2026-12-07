@@ -44,7 +44,12 @@ and no game breaks, speed wins. Those trades are listed in
   present. Unlike pacing the game's thread or enabling display sync on the
   Metal layer, this works with ProMotion: the panel follows whatever rate the
   game sustains below its maximum. Vsync follows the game's present interval;
-  the frame cap is off by default.
+  the frame cap is off by default. A present clock, also off by default,
+  keeps a fullscreen game at the refresh rate of the mode it set rather than
+  the panel's: a 60 Hz game on a 120 Hz panel, or a 59.94 Hz one on a 60 Hz
+  panel, returns from `Present` at its own rate, and each frame is shown at
+  the time it would have been, plus a fixed headroom of 6.25 ms for its GPU
+  work.
 - **Upscaling.** Off by default. The game can render below the presented size
   and have MetalFX's spatial scaler upscale the result. A mip LOD bias, on by
   default, keeps texture detail at the presented size; turned off, textures

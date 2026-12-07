@@ -7,6 +7,7 @@ use std::{
 
 use mtld3d_shared::{
     BlitCommand, MetalHandle, PassDescriptor,
+    frame_metadata::PresentSchedule,
     mtl::SnapshotFlags,
     mtl_handle::{CAMetalLayerKind, MTLTextureKind, NSViewKind},
     perf::SubmitTimings,
@@ -71,6 +72,8 @@ pub struct SubmitDescription {
     pub present_layer: MetalHandle<CAMetalLayerKind>,
     pub present_texture: MetalHandle<MTLTextureKind>,
     pub present_view: MetalHandle<NSViewKind>,
+    /// When the frame's present is shown under a present clock (`PresentSchedule::NONE`: none).
+    pub present_schedule: PresentSchedule,
     pub submit_seq: u64,
     pub draw_retirement: RetirementCounter,
     pub upload_retirement: RetirementCounter,

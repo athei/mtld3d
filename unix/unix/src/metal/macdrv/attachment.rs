@@ -233,6 +233,13 @@ pub struct Attachment {
     /// reconciliation, which re-derives it for the panel the window is on
     /// now whenever the display or the pacing a Reset latched moved.
     min_present_duration_bits: AtomicU64,
+    /// Seconds between refreshes of the panel under the window, as `f64::to_bits`; `0.0` = unknown.
+    ///
+    /// `1 / panel_max_hz`: a `ProMotion` panel varies its rate below that
+    /// ceiling, so this is the shortest period. Set with
+    /// `min_present_duration_bits`, at attach and whenever the window moves
+    /// to another panel.
+    refresh_period_bits: AtomicU64,
     /// When the presenter last released a paced present the compositor did not show.
     ///
     /// Nanoseconds after `attached_at`, `0` = none yet. The display paces a
@@ -324,6 +331,7 @@ impl Attachment {
             headroom_refresh_pending: AtomicBool::new(false),
             presents_since_headroom_refresh: AtomicU64::new(HEADROOM_REFRESH_PRESENTS),
             min_present_duration_bits: AtomicU64::new(0),
+            refresh_period_bits: AtomicU64::new(0),
             unshown_release_ns: AtomicU64::new(0),
             undisplayed_paced: AtomicU32::new(0),
             present_pacing_bits: AtomicU64::new(latches.pacing_bits),
@@ -576,6 +584,23 @@ impl Attachment {
     pub fn set_min_present_duration(&self, seconds: f64) {
         self.min_present_duration_bits
             .store(seconds.to_bits(), Ordering::Relaxed);
+    }
+
+    /// The seconds between two refreshes of the panel under the window, `0.0` = unknown.
+    #[must_use]
+    pub fn refresh_period_sec(&self) -> f64 {
+        f64::from_bits(self.refresh_period_bits.load(Ordering::Relaxed))
+    }
+
+    /// Record the refresh ceiling of the panel under the window, `0.0` = unknown.
+    pub fn set_panel_max_hz(&self, panel_max_hz: f64) {
+        let period = if panel_max_hz > 0.0 {
+            1.0 / panel_max_hz
+        } else {
+            0.0
+        };
+        self.refresh_period_bits
+            .store(period.to_bits(), Ordering::Relaxed);
     }
 
     /// When the next paced present into this window may go while the compositor shows none of it.
