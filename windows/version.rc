@@ -1,0 +1,41 @@
+/*
+ * The version resource of d3d9.dll and d3d8.dll. A program that asks a DLL
+ * for its file version (GetFileVersionInfo, as the DirectX SDK's GetDXVersion
+ * does) compares the numbers in VS_FIXEDFILEINFO, so both DLLs carry the file
+ * and product version Wine's own d3d9 and d3d8 carry. The Makefile compiles
+ * this file once per DLL (D3D_VERSION_RES) and defines D3D_FILE_VERSION
+ * (comma separated), D3D_FILE_VERSION_STR (dotted) and D3D_FILE_NAME. The
+ * other fields are Wine's: language neutral, VOS_NT_WINDOWS32, VFT_DLL, and a
+ * US English, Unicode string table. Of Wine's strings, CompanyName and
+ * LegalCopyright are left out: a DirectX version check compares the fixed
+ * version, and no reader of either string on these DLLs is known.
+ */
+
+LANGUAGE 0, 0
+
+1 VERSIONINFO
+FILEVERSION D3D_FILE_VERSION
+PRODUCTVERSION D3D_FILE_VERSION
+FILEFLAGSMASK 0x3f
+FILEFLAGS 0
+FILEOS 0x40004
+FILETYPE 2
+FILESUBTYPE 0
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "FileDescription", "mtld3d Direct3D"
+            VALUE "FileVersion", D3D_FILE_VERSION_STR
+            VALUE "InternalName", D3D_FILE_NAME
+            VALUE "OriginalFilename", D3D_FILE_NAME
+            VALUE "ProductName", "mtld3d"
+            VALUE "ProductVersion", D3D_FILE_VERSION_STR
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 0x04b0
+    END
+END

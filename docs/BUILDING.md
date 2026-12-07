@@ -14,7 +14,8 @@ workflow and points there for the details.
 - `python3`, which the Makefile uses to clone directory trees and which
   `make check` uses for two of its checks. The Command Line Tools provide one.
 - [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) 20260826 or newer,
-  the CRT, import libraries and headers of every PE build. `LLVM_MINGW`
+  the CRT, import libraries and headers of every PE build, and `llvm-rc`,
+  which compiles the version resource of `d3d9.dll` and `d3d8.dll`. `LLVM_MINGW`
   names the install. Its `aarch64-w64-mingw32` sysroot carries the ARM64 and
   ARM64EC halves the ARM64X build links together; an older release keeps
   ARM64EC in a sysroot of its own, which the link does not read.
@@ -108,6 +109,12 @@ neither llvm-mingw nor LLD. Each piece is also a `setup-*` target of its own.
   image (`windows-arm64x`, which says what that takes).
 - `mtld3d.so` for the arm64 host, under
   `unix/target/aarch64-apple-darwin/<profile>/`, with its `.dSYM`
+
+Every `d3d9.dll` and `d3d8.dll` carries a version resource
+([`windows/version.rc`](../windows/version.rc)) with the file version Wine's
+own d3d9 and d3d8 carry, 5.3.1.904, for programs that read the DirectX
+version from the file. The build fails when a linked one lacks it
+(`D3D_VERSION_GATE`), and `make bundle` checks each copy it packs.
 
 The profile is `release` by default. `PROD=1` selects `production`, the
 profile that ships, with fat LTO and no debug assertions. That covers the C
