@@ -758,6 +758,13 @@ pub struct IMtld3dPrivateVtbl {
     /// object that is not a surface.
     pub lock_rect_for_read:
         unsafe extern "system" fn(*mut c_void, *mut D3DLOCKED_RECT, *const c_void) -> i32,
+    /// Create a D3D8 image surface: width, height, format, out slot.
+    ///
+    /// A system-memory offscreen plain surface, made in every format D3D9's
+    /// scratch pool takes, as D3D8's `CreateImageSurface` makes one. A child
+    /// object answers `D3DERR_INVALIDCALL`.
+    pub create_image_surface:
+        unsafe extern "system" fn(*mut c_void, u32, u32, u32, *mut *mut c_void) -> i32,
 }
 
 /// The slots every D3D9 resource, surface and volume opens with, through its private data.
@@ -799,6 +806,6 @@ pub struct IDirect3DBaseTexture9Head {
     pub get_level_count: unsafe extern "system" fn(*mut c_void) -> u32,
 }
 
-const _: () = assert!(core::mem::size_of::<IMtld3dPrivateVtbl>() == 7 * VTBL_SLOT);
+const _: () = assert!(core::mem::size_of::<IMtld3dPrivateVtbl>() == 8 * VTBL_SLOT);
 const _: () = assert!(core::mem::size_of::<IDirect3DResource9Head>() == 11 * VTBL_SLOT);
 const _: () = assert!(core::mem::size_of::<IDirect3DBaseTexture9Head>() == 14 * VTBL_SLOT);

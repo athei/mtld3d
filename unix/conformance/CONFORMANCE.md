@@ -811,13 +811,6 @@ record. A knob, where one makes sense, is named with its default.
   device does not implement either ("Legacy remnants" in `docs/STATUS.md`);
   a game that uses them draws its patches through `DrawRectPatch` and
   `DrawTriPatch`, which the device does not draw. No knob.
-- **D3D8's ATI2 image surfaces are refused.** `CreateImageSurface` makes a
-  system-memory offscreen plain surface, and the D3D9 device creates an ATI2
-  offscreen plain surface only in `D3DPOOL_SCRATCH` (see "ATI2 in
-  test_resource_access, test_surface_blocks and test_lockrect_offset"), so
-  the create fails where D3D8 makes one. `d3d8/device.c/test_surface_blocks`
-  and `d3d8/device.c/test_resource_access` observe it and record it `real`:
-  the gap is tracked as its own bug. No knob.
 
 ## Range-fog coverage
 
@@ -1147,8 +1140,8 @@ Wine test source, the raw actual-vs-expected failure messages
 (`MTLD3D_CONFORMANCE_RAW_DIR`), and the implementation — independently
 re-checked before retagging. The `d3d8/` clusters were derived the same
 way, from `dlls/d3d8/tests` of the pinned release's Wine.
-Current classifications, counted from the `Sites:` tokens below: 2 `real`,
-213 `expected`, 0 `caps`, 6 `ceiling`, 4 `flaky`, 0 `untriaged`, 225 unique
+Current classifications, counted from the `Sites:` tokens below: 0 `real`,
+213 `expected`, 0 `caps`, 6 `ceiling`, 4 `flaky`, 0 `untriaged`, 223 unique
 sites in all.
 The 2026-07-20 audit recorded every subtest-leg of Wine 11.0's tests
 `crash=0`; on Wine 11.19's tests some record `crash=1`, as the
@@ -1418,12 +1411,9 @@ exactly as on any other leg; the legs carry none today.
 
 ### The `real` backlog
 
-Every `real` site is a D3D8 one, on the `i686-arm64` key:
-`d3d8/device.c/test_surface_blocks` 6575 and
-`d3d8/device.c/test_resource_access` 10066, where `CreateImageSurface` of
-ATI2 is refused, a kept divergence until it is fixed.
+None: no failing site is `real` today.
 
-Every other failing site is a recorded decision (`expected`), a pin above the
+Every failing site is a recorded decision (`expected`), a pin above the
 usual read, because the site reads lower on other hardware or flaps below
 it here (`ceiling`), or a known flap (`flaky`), each with its
 rationale in the per-cluster section below.
@@ -2205,6 +2195,13 @@ the plain rows' `todo_wine` checks of the refusal print `Test succeeded
 inside todo block`, which the runner does not count. `test_3dc_formats`
 asks for ATI1 as well and still skips.
 
+D3D8's image surface is the exception: D3D8 makes it in system memory under
+the scratch pool's creation rule, ATI2 included. `d3d8.dll` creates it
+through the D3D9 device's `IMtld3dPrivate` interface, which makes the
+system-memory plain a D3D9 application cannot, so
+`d3d8/device.c/test_surface_blocks` (6575) and
+`d3d8/device.c/test_resource_access` (10066) pass.
+
 ### d3d9ex.c/test_sysmem_draw
 Sites: 4885=expected 4910=expected 4948=expected
 
@@ -2312,15 +2309,6 @@ unclamped rectangle, as `device.c/test_lockrect_invalid` records. 30 hits:
 ten invalid rectangles in each of the three texture pools. The image
 surface and the cube faces refuse the rectangle as D3D8 does.
 
-### d3d8/device.c/test_surface_blocks
-Sites: 6575=real
-
-`CreateImageSurface` of ATI2N, at every size the test tries. A D3D8 image
-surface is a system-memory plain surface, and ATI2 offscreen plains are
-scratch-only (see "ATI2 in test_resource_access, test_surface_blocks and
-test_lockrect_offset"), so the create is refused where D3D8 makes one.
-25 hits, one per size.
-
 ### d3d8/device.c/test_pinned_buffers
 Sites: 6852=expected 6857=expected
 
@@ -2343,12 +2331,6 @@ Sites: 9103=expected 9142=expected
 
 As `device.c/test_miptree_layout`, with the same counts: 96 for the 2D
 chains and 636 for the cube chains.
-
-### d3d8/device.c/test_resource_access
-Sites: 10066=real
-
-The ATI2 rows of `CreateImageSurface`, five pools by usage, refused for the
-reason `d3d8/device.c/test_surface_blocks` gives.
 
 ### d3d8/visual.c/z_range_test
 Sites: 2434=expected 2436=expected 2438=expected 2441=expected

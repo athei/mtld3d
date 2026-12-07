@@ -86,19 +86,45 @@ impl PrivateInterface {
 
     /// Lock the D3D9 surface `D3DLOCK_READONLY` whatever its pool and usage.
     ///
-    /// The surface's `UnlockRect` ends the lock. `D3DERR_INVALIDCALL`
-    /// without the interface, and from an object that is not a surface.
-    pub fn lock_rect_for_read(&self, locked: &mut D3DLOCKED_RECT, rect: &D3DRECT) -> i32 {
+    /// `rect` of it, or all of it for `None`. The surface's `UnlockRect` ends
+    /// the lock. `D3DERR_INVALIDCALL` without the interface, and from an
+    /// object that is not a surface.
+    pub fn lock_rect_for_read(&self, locked: &mut D3DLOCKED_RECT, rect: Option<&D3DRECT>) -> i32 {
         if self.0.is_null() {
             return D3DERR_INVALIDCALL;
         }
+        let rect: *const D3DRECT = rect.map_or(core::ptr::null(), core::ptr::from_ref);
         d9!(
             IMtld3dPrivateVtbl,
             self.0,
             lock_rect_for_read,
             locked,
-            (&raw const *rect).cast()
+            rect.cast()
         )
+    }
+
+    /// The D3D9 device's answer to D3D8's `CreateImageSurface`, or `None` without the interface.
+    ///
+    /// A system-memory offscreen plain surface into `out`, made in every
+    /// format the scratch pool takes, as D3D8 makes one.
+    pub fn create_image_surface(
+        &self,
+        width: u32,
+        height: u32,
+        format: u32,
+        out: *mut *mut c_void,
+    ) -> Option<i32> {
+        (!self.0.is_null()).then(|| {
+            d9!(
+                IMtld3dPrivateVtbl,
+                self.0,
+                create_image_surface,
+                width,
+                height,
+                format,
+                out
+            )
+        })
     }
 }
 

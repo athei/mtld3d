@@ -182,7 +182,6 @@
   d3d8/device.c:4811 count=1
   d3d8/device.c:4814 count=1
   d3d8/device.c:5844 count=30
-  d3d8/device.c:6575 count=25
   d3d8/device.c:6852 count=1
   d3d8/device.c:6857 count=1
   d3d8/device.c:8578 count=1
@@ -194,7 +193,6 @@
   d3d8/device.c:9013 count=1
   d3d8/device.c:9103 count=96
   d3d8/device.c:9142 count=636
-  d3d8/device.c:10066 count=5
 [i686-arm64/d3d8-visual] crash=0
   d3d8/visual.c:2434 count=1
   d3d8/visual.c:2436 count=1

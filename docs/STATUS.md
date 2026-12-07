@@ -56,7 +56,8 @@ divergences from D3D9 it keeps on purpose. The tested games are in
   pool, lock at a byte per texel (pitch `align(W, 4)`) and sample red and
   green as D3D9 reads them. Render-target, sRGB and mip-autogeneration usages
   are unavailable; ATI2 volumes and offscreen plain surfaces are
-  SCRATCH-only. A level of a default-pool ATI2 texture locks without
+  SCRATCH-only, D3D8's system-memory image surfaces aside, which D3D8
+  makes in ATI2. A level of a default-pool ATI2 texture locks without
   `D3DUSAGE_DYNAMIC`, as D3D9 lets it.
 - Compressed (DXT1 to DXT5, ATI1, ATI2), integer and float formats, cube and
   volume textures, auto-generated mipmaps, `StretchRect` with format
@@ -611,6 +612,3 @@ is in [`CONFORMANCE.md`](../unix/conformance/CONFORMANCE.md#kept-divergences).
   `D3DVSD_TESSUV`, a tessellator stream) is refused by
   `CreateVertexShader`, warned once: the N-patch and RT-patch tessellation
   they feed is not implemented. No knob.
-- D3D8's `CreateImageSurface` of ATI2 is refused: a D3D8 image surface is a
-  system-memory offscreen plain surface, and ATI2 offscreen plains are
-  scratch-only in the D3D9 device. No knob.
