@@ -13,7 +13,6 @@ workflow and points there for the details.
   it.
 - `python3`, which the Makefile uses to clone directory trees and which
   `make check` uses for two of its checks. The Command Line Tools provide one.
-- A Wine tree, described below.
 - [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) 20260826 or newer,
   the CRT, import libraries and headers of every PE build. `LLVM_MINGW`
   names the install. Its `aarch64-w64-mingw32` sysroot carries the ARM64 and
@@ -42,11 +41,28 @@ A target that builds, lints or documents for a PE target first checks that
 the Wine holds what it needs and stops naming what is missing; a runtime-only
 Wine is refused.
 
-`WINE_SDK` has no default, and the Makefile stops at once when it is unset,
-unless the make names only the native build's targets
-([Which target reads which path](#which-target-reads-which-path)). The
-variables of the earlier two-Wine layout, `WINE_X86_64`, `WINE_ARM64` and
-`WINE_SDK_ARM64X`, and its switches `EC` and `ARM64` stop the run with a
+No Wine has to be installed for this: `WINE_SDK` defaults to the arm64 Wine
+of the Mach9 release the Makefile pins (`WINE_RELEASE`). When it is unset or
+empty and the make needs it, the Makefile downloads that release's asset with
+`curl`, before it reads anything else, and unpacks its `wine/` into
+`mtld3d-mach9/<tag>` in the directory the repository's worktrees share
+(`git rev-parse --git-common-dir`), where git does not see it and `make
+clean` does not remove it. That happens once per tag: the first fetch prints
+one `==>` line naming the asset and the directory, and later runs find the
+tree and print nothing. A failed download, or an asset without the tools, the
+mtld3d tree or the tests, stops the run with a message naming the asset, and
+keeps nothing. A `WINE_SDK` from the environment or the command line always
+wins and is used as it is. A make naming only targets that read nothing in
+it runs with it unset and fetches nothing
+([Which target reads which path](#which-target-reads-which-path)).
+
+With `WINE_SDK` unset, `make install` and the Wine legs install into that
+fetched tree or a clone of it, and `make install` also into
+`WINE_INSTALL_DIR` when that is set. To deploy into the Wine you play from, name it in `WINE_INSTALL_DIR`
+([Install](#install)).
+
+The variables of the earlier two-Wine layout, `WINE_X86_64`, `WINE_ARM64`
+and `WINE_SDK_ARM64X`, and its switches `EC` and `ARM64` stop the run with a
 message naming `WINE_SDK` when one of them is in the environment or on the
 command line.
 
@@ -67,8 +83,11 @@ and its link alike.
 `make setup` bootstraps a machine once: the Rust toolchains (stable and
 the pinned nightly) and targets (among them `aarch64-pc-windows-msvc` and
 `arm64ec-pc-windows-msvc`, the two halves of the ARM64X build), the PE
-linker symlinks, nextest and cargo-edit. It installs neither Wine,
-llvm-mingw nor LLD. Each piece is also a `setup-*` target of its own.
+linker symlinks, nextest, cargo-edit, and the arm64 Wine of the pinned Mach9
+release (`setup-wine`, the fetch described above, which the first make that
+needs the tree runs too). `setup-wine` fetches it whatever `WINE_SDK` names,
+since the conformance legs run its tests either way. `make setup` installs
+neither llvm-mingw nor LLD. Each piece is also a `setup-*` target of its own.
 
 ## Build
 
@@ -126,7 +145,11 @@ targets `x86-64-v2`.
 arm64 Wine too; a `WINE_INSTALL_DIR` naming `WINE_SDK` itself is written
 once. `d3d9.dll` gets Wine's builtin signature there, so it replaces Wine's
 own d3d9 for that tree. The build goes into the Wine's mtld3d subtree
-(`lib/wine/d3d9/mtld3d`), with markers in the default directories.
+(`lib/wine/d3d9/mtld3d`), with markers in the default directories. With
+`WINE_SDK` unset, the Wine it names is the fetched release tree
+([Prerequisites](#prerequisites)), which no game runs from: a game's Wine
+gets the build only when `WINE_INSTALL_DIR` names it. The install leaves that
+tree's tests and tools as they are, so it is never fetched again.
 
 The i686 build's `d3d8.dll` goes where the Wine keeps Direct3D 8. A Mach9
 from v0.7.0 on has the `d3d8` family, `lib/wine/d3d8`, with a tree per
@@ -284,18 +307,18 @@ scaled legs run none either. The runner runs those subtests with Wine's
 without the `d3d8` family's mtld3d tree, or without the `d3d8=mtld3d` rule
 the Makefile exports ([Install](#install)).
 
-Unless `WINE_TESTS` is given, every conformance target first runs `make
-wine-tests`, which downloads the release's asset with `curl` once, unpacks
-its `lib/wine/tests` alone, and keeps them in `mtld3d-wine-tests/<tag>` in
-the directory the repository's worktrees share (`git rev-parse
---git-common-dir`), where git does not see them and `make clean` does not
-remove them. It keeps them only when they hold both binaries and a
-`VERSION`, so a failed download leaves nothing behind. Under `ISOLATED=1` the
-legs run a clone of them in `.wine-isolated/tests/<tag>`, since the layer
-writes its log beside the test binary. So a `WINE_SDK` newer than the pin
-does not change what the legs compare. CI runs the tests of the release it
-unpacks as its `WINE_SDK`, which is the pinned one, and downloads nothing
-twice.
+Unless `WINE_TESTS` is given, the legs run the `lib/wine/tests` of the
+pinned release's tree in `mtld3d-mach9/<tag>`, and every conformance target
+first runs `make wine-tests`, which fetches that tree as
+[Prerequisites](#prerequisites) describes when it is not in place yet,
+whatever Wine `WINE_SDK` names. So the release is downloaded and kept once,
+whether it serves as `WINE_SDK` too or not. The tree is kept only when its
+tests hold both binaries and a `VERSION`, so a failed download leaves nothing
+behind. Under `ISOLATED=1` the legs run a clone of the tests in
+`.wine-isolated/tests/<tag>`, since the layer writes its log beside the test
+binary. So a `WINE_SDK` newer than the pin does not change what the legs
+compare. CI runs the tests of the release it unpacks as its `WINE_SDK`,
+which is the pinned one, and downloads nothing twice.
 
 The baseline's header names the Wine version those tests were built from,
 and the conformance targets tell the runner that version: the first line of
@@ -338,7 +361,9 @@ process accepts both kinds; a native ARM64 one loads a name only behind a
 hybrid placeholder. A prefix copies the placeholders when it is created and
 takes a changed one on its next `wineboot -u`. A runtime-only arm64 Wine
 without that tree, such as CrossOver Preview's, is refused; `INSTALL.md`
-installs the release bundle into one.
+installs the release bundle into one. The tree of the pinned Mach9 release,
+which the Makefile fetches as the default `WINE_SDK`, is such a Wine, with
+the link archives the builds take.
 
 Under that Wine the PE side of a 32-bit game runs translated, while the
 ARM64X build's ARM64EC half runs as native code, and everything in
@@ -347,22 +372,28 @@ runs as native arm64 code.
 
 ### Which target reads which path
 
-None of these paths has a default, but for `WINE_TESTS`.
-Each comes from the environment or the command line, and a target that needs
-one fails naming it when it is unset or points at the wrong thing.
+Of these paths `WINE_SDK` and `WINE_TESTS` have defaults, both out of the
+tree of the release `WINE_RELEASE` pins; the others have none. Each comes
+from the environment or the command line, and a target that needs one fails
+naming it when it is unset or points at the wrong thing.
 
-- `WINE_SDK` has to be set for every target but the native build's five,
+- `WINE_SDK` is read by every target but those that read nothing in it
+  (`WINE_FREE_GOALS` in the Makefile): the native build's five,
   `native-d3d`, `clippy-native-d3d`, `doc-native-d3d`, `test-e2e-native-d3d`
-  and `bundle-native-d3d`, which read nothing in it and run with it unset
-  when the make names only them; a make naming any other goal, or none,
-  stops. The PE builds, lints and docs take `winebuild` and the link
-  archives from it, and `make install` and every Wine test, conformance and
-  benchmark leg install into it or into a clone of it and run under it.
+  and `bundle-native-d3d`, and `fmt`, `fmt-check`, `audit`, `version-check`,
+  `clean`, `clean-isolated`, `clean-isolated-orphans`, `clean-bench-ab`,
+  `upgrade`, `upgrade-incompat`, `setup` and its `setup-*` pieces. A make
+  naming only those runs with it unset and fetches nothing; a make naming any
+  other goal, or none, takes the fetched tree when it is unset
+  ([Prerequisites](#prerequisites)). The PE builds, lints and docs take
+  `winebuild` and the link archives from it, and `make install` and every
+  Wine test, conformance and benchmark leg install into it or into a clone of
+  it and run under it.
 - `WINE_TESTS` is read by the conformance targets: the `lib/wine/tests` of
   the Mach9 release, whose `d3d9_test.exe` binaries every leg runs, with
   the i386 `d3d8_test.exe` on the i686 leg. Unless
-  it is given, the tests of the release `WINE_RELEASE` pins, which `make
-  wine-tests` fetches ([Gates and tests](#gates-and-tests)).
+  it is given, the tests in the tree of the release `WINE_RELEASE` pins,
+  which `make wine-tests` fetches ([Gates and tests](#gates-and-tests)).
 - `LLVM_MINGW` is read by every target that builds, lints or documents for
   a PE target, `make stage-tests` included, and `ARM64X_LLD` by the ARM64X
   build, which `make`, `make bundle`, `make stage`, `make stage-build` and
@@ -380,7 +411,10 @@ rust-analyzer's included, needs the environment the Makefile exports for it,
 since `windows/.cargo/config.toml` cannot name a path into the llvm-mingw
 install:
 
-- `WINE_SDK`, which the shim's build script reads.
+- `WINE_SDK`, which the shim's build script reads. The Makefile's default is
+  `mtld3d-mach9/<tag>` in the directory `git rev-parse --path-format=absolute
+  --git-common-dir` prints, `<tag>` being `WINE_RELEASE`; `make setup-wine`
+  fetches it.
 - `LLVM_MINGW`, which the end-to-end tests' build script reads.
 - `CC_<target>` and `CXX_<target>`, with the target's dashes as underscores
   (`CC_i686_pc_windows_msvc`), naming `$LLVM_MINGW/bin/clang` and

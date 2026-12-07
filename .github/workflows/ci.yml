@@ -488,10 +488,9 @@ jobs:
       # which is the one tag `git describe` needs for the stamp, so every
       # other tag would only add to the fetch.
       - uses: actions/checkout@v7
-      # The toolchain first, since `version-check` needs the WINE_SDK the
-      # prepare action sets (only the native build's targets run without it);
+      # The toolchain and the WINE_SDK the bundle build below needs first;
       # then the version check, so a tag that disagrees with the manifests is
-      # answered before the bundle build below.
+      # answered before that build.
       - uses: ./.github/actions/prepare
       - name: version-check
         if: ${{ !inputs.release_dry_run }}

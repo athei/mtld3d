@@ -151,13 +151,16 @@ readable. If mtld3d does not seem to load at all, start with the
 ## Building from source
 
 ```sh
-make setup        # once: toolchains and SDKs, but not Wine
+make setup        # once: toolchains and the pinned Mach9 Wine
 make              # build every shipped binary
 make install      # install into the Wine tree WINE_SDK names
 ```
 
 `WINE_SDK` names the Wine the build installs into and builds against: the
-arm64 Wine of a Mach9 release. The ARM64X build also needs
+arm64 Wine of a Mach9 release. Unset, it is the one of the release the
+Makefile pins, which the Makefile fetches into the repository's git
+directory; `make install` then writes into that tree, so name the Wine you
+play from in `WINE_INSTALL_DIR`. The ARM64X build also needs
 [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) 20260826 or newer
 (`LLVM_MINGW`) and LLD 23 or newer (`ARM64X_LLD`).
 [`docs/BUILDING.md`](docs/BUILDING.md) covers the prerequisites, the tests,

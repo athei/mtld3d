@@ -22,6 +22,19 @@ OLD_VARIABLES = ("WINE_X86_64", "WINE_ARM64", "WINE_SDK_ARM64X", "EC", "ARM64")
 # a pin rewritten to another form fails here as well as there.
 RELEASE_PINS = re.findall(r"^WINE_RELEASE := (\S+)$", MAKEFILE.read_text(), re.M)
 WINE_RELEASE = RELEASE_PINS[0] if len(RELEASE_PINS) == 1 else None
+ASSET_URL = (f"https://github.com/athei/mach9/releases/download/{WINE_RELEASE}/"
+             f"wine-{WINE_RELEASE}-macos-arm64.tar.xz")
+# The `lib/wine/tests` of a release, as complete as a conformance leg needs.
+TESTS = {"VERSION": "wine-11.21-54-g501796b0ed\n",
+         "i386-windows/d3d9_test.exe": "i386",
+         "i386-windows/d3d8_test.exe": "i386 d3d8",
+         "x86_64-windows/d3d9_test.exe": "x86_64",
+         "x86_64-windows/d3d8_test.exe": "another test"}
+# A release's `wine/` tree as the fetch takes it: the three tools, the mtld3d
+# tree and those tests.
+RELEASE = {"bin/wine": "#!/bin/sh\n", "bin/wineserver": "#!/bin/sh\n", "bin/winebuild": "#!/bin/sh\n",
+           "lib/wine/d3d9/mtld3d/i386-windows/marker": "mtld3d",
+           **{f"lib/wine/tests/{name}": text for name, text in TESTS.items()}}
 
 # A fake PE image: the PE header at 0x40, as its offset at 0x3c says, with the
 # signature, the COFF machine, the PE32+ magic 24 bytes past the signature
@@ -71,8 +84,10 @@ class MakeTestCase(unittest.TestCase):
         self.root = Path(self.temporary.name).resolve()
         self.work = self.root / "work"
         self.work.mkdir()
-        # Where `wine-tests` keeps what it fetched; never the repository's own.
-        self.tests_cache = self.root / "wine-tests-cache"
+        # Where the pinned release's tree is fetched to; never the repository's
+        # own. The tree of the tag is the default WINE_SDK.
+        self.release_cache = self.root / "mach9-cache"
+        self.tree = self.release_cache / WINE_RELEASE
         self.sources = {
             "WINE_SDK": str(self.root / "sdk-source"),
             "WINE_INSTALL_DIR": str(self.root / "install-source"),
@@ -103,13 +118,60 @@ class MakeTestCase(unittest.TestCase):
                      *self.sources):
             self.environment.pop(name, None)
         self.environment.update(self.sources)
+        # Every fetch goes to a fake curl, which logs the URL and serves
+        # `self.asset` when it exists, so no test reaches the network. When
+        # `self.racer` exists it puts that tree in place as the tag's while it
+        # downloads, as another checkout's fetch finishing meanwhile would; when
+        # `self.lock` exists it takes write permission off the cache directory,
+        # so the rename into it fails with nothing in place.
+        self.asset = self.root / "asset.tar.xz"
+        self.downloads = self.root / "curl.log"
+        self.racer = self.root / "racer"
+        self.lock = self.root / "lock"
+        fake_curl = self.root / "fake-curl"
+        fake_curl.mkdir()
+        curl = fake_curl / "curl"
+        curl.write_text(
+            "#!/bin/sh\nout=\nurl=\n"
+            "while [ $# -gt 0 ]; do case \"$1\" in -o) out=\"$2\"; shift ;; -*) ;; *) url=\"$1\" ;; esac; shift; done\n"
+            f"echo \"$url\" >> '{self.downloads}'\n"
+            f"[ -d '{self.racer}' ] && cp -R '{self.racer}' '{self.tree}'\n"
+            f"[ -f '{self.lock}' ] && chmod 555 '{self.release_cache}'\n"
+            f"[ -f '{self.asset}' ] || exit 22\n"
+            f"cp '{self.asset}' \"$out\"\n")
+        curl.chmod(0o755)
+        self.environment["PATH"] = f"{fake_curl}{os.pathsep}{self.environment['PATH']}"
+
+    def fetched(self):
+        # The URLs the fake curl was asked for, in order.
+        return self.downloads.read_text().splitlines() if self.downloads.exists() else []
+
+    def pack(self, files=RELEASE, root="wine"):
+        # The asset the fake curl serves: `files` under `root`, the tools
+        # executable, with a file outside `root` beside them.
+        with tarfile.open(self.asset, "w:xz") as archive:
+            pack = self.root / "pack"
+            for name, text in files.items():
+                path = pack / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+                path.chmod(0o755 if name.startswith("bin/") else 0o644)
+                archive.add(path, arcname=f"{root}/{name}")
+            (self.root / "readme").write_text("not the tree")
+            archive.add(self.root / "readme", arcname="README")
+
+    def assert_nothing_kept(self, output):
+        # No tag directory a later run could take for the tree, and the
+        # directory the fetch unpacked into is gone.
+        self.assertFalse(self.tree.exists(), output)
+        self.assertEqual(list(self.release_cache.glob(".fetch-*")), [], output)
 
     def run_make(self, *arguments, succeeds=True):
         isolation_root = self.work / ".wine-isolated"
         result = subprocess.run(
             ["make", "--no-print-directory", "-f", str(self.wrapper),
              f"ISOLATED_ROOT={isolation_root}", "ISOLATED_REGISTRY=",
-             f"WINE_TESTS_CACHE={self.tests_cache}",
+             f"WINE_RELEASE_CACHE={self.release_cache}",
              "BUILD_ID=isolation-test", *arguments],
             cwd=MAKEFILE.parent, env=self.environment, text=True,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30,
@@ -203,13 +265,29 @@ class VariableTests(MakeTestCase):
         output = self.run_make("recurse-old", succeeds=False)
         self.assertIn("no longer read: WINE_X86_64 WINE_ARM64 WINE_SDK_ARM64X EC ARM64.", output)
 
-    def test_without_wine_sdk_the_makefile_names_it(self):
+    def test_without_wine_sdk_a_failed_fetch_of_its_default_names_both(self):
+        # No asset to serve: the download fails, nothing is kept, and the
+        # Makefile stops naming the asset and WINE_SDK.
         self.environment.pop("WINE_SDK")
         output = self.run_make("inspect", succeeds=False)
-        self.assertIn("WINE_SDK is not set", output)
+        self.assertIn(f"Mach9 {WINE_RELEASE}: downloading {ASSET_URL} failed; nothing was kept", output)
+        self.assertIn(f"WINE_SDK is not set, and its default, the arm64 Wine of Mach9 {WINE_RELEASE}, "
+                      "could not be fetched; WINE_SDK can name an arm64 Wine tree", output)
+        self.assertNotIn("resolved:", output)
+        self.assert_nothing_kept(output)
 
-    def test_the_native_targets_alone_need_no_wine_sdk(self):
-        # A dry run: a cargo on PATH that records it ran shows nothing built.
+    def test_without_a_cache_directory_wine_sdk_has_to_be_given(self):
+        self.environment.pop("WINE_SDK")
+        self.release_cache = ""
+        output = self.run_make("inspect", succeeds=False)
+        self.assertIn(f"Mach9 {WINE_RELEASE}: git names no directory to keep its Wine in; "
+                      "WINE_SDK can name an arm64 Wine", output)
+        self.assertIn("WINE_SDK is not set, and its default", output)
+        self.assertEqual(self.fetched(), [])
+
+    def test_the_wine_free_goals_alone_fetch_nothing(self):
+        # A dry run: a cargo on PATH that records it ran shows nothing built,
+        # and the fake curl that nothing was fetched, though it could serve.
         tools = self.root / "tools"
         tools.mkdir()
         cargo_ran = self.root / "cargo-ran"
@@ -218,32 +296,67 @@ class VariableTests(MakeTestCase):
         cargo.chmod(0o755)
         self.environment["PATH"] = f"{tools}{os.pathsep}{self.environment['PATH']}"
         self.environment.pop("WINE_SDK")
+        self.pack()
         for goals in (("native-d3d",), ("clippy-native-d3d",), ("doc-native-d3d",),
                       ("test-e2e-native-d3d",), ("bundle-native-d3d",),
-                      ("native-d3d", "clippy-native-d3d", "doc-native-d3d")):
+                      ("native-d3d", "clippy-native-d3d", "doc-native-d3d"),
+                      ("fmt-check",), ("clean",), ("audit",), ("clean-isolated",),
+                      ("fmt", "clean", "clean-bench-ab")):
             with self.subTest(goals=goals):
                 output = self.run_make("-n", *goals)
                 self.assertNotIn("WINE_SDK is not set", output)
+                self.assertNotIn("==> Mach9", output)
         self.assertFalse(cargo_ran.exists())
+        self.assertEqual(self.fetched(), [])
+        self.assertFalse(self.release_cache.exists())
 
-    def test_any_other_goal_or_none_still_needs_wine_sdk(self):
+    def test_any_other_goal_or_none_takes_the_fetched_default(self):
         # The wrapper includes the Makefile first, so a make naming no goal
         # builds the Makefile's own default goal, `all`, with MAKECMDGOALS
-        # empty. The other goals start no sub-make: under `make -n` a
-        # `$(MAKE)` line still runs, and its sub-make would print the message
-        # itself, so only this make's guard can stop these.
+        # empty. The first make fetches the tree; the others find it in place.
         self.environment.pop("WINE_SDK")
+        self.pack()
         for goals in ((), ("all",), ("inspect",), ("native-d3d", "all"),
                       ("native-d3d", "inspect")):
             with self.subTest(goals=goals):
-                output = self.run_make("-n", *goals, succeeds=False)
-                self.assertIn("WINE_SDK is not set", output)
+                output = self.run_make("-n", *goals)
+                if "inspect" in goals:
+                    # `-n` prints the `printf` rather than running it.
+                    self.assertIn(f"'resolved:WINE_SDK={self.tree}'", output)
+        self.assertEqual(self.fetched(), [ASSET_URL])
+
+    def test_a_wine_sdk_the_caller_gives_wins_and_fetches_nothing(self):
+        # From the environment and from the command line; an empty one names
+        # no Wine and takes the default.
+        self.pack()
+        sdk = self.sources["WINE_SDK"]
+        for arguments in ((), (f"WINE_SDK={sdk}",)):
+            with self.subTest(arguments=arguments):
+                self.assertEqual(self.resolved(self.run_make(*arguments, "inspect"))["WINE_SDK"], sdk)
+        self.assertEqual(self.fetched(), [])
+        self.assertFalse(self.release_cache.exists())
+        values = self.resolved(self.run_make("WINE_SDK=", "inspect"))
+        self.assertEqual(values["WINE_SDK"], str(self.tree))
+        self.assertEqual(self.fetched(), [ASSET_URL])
 
     def test_isolated_without_wine_sdk_is_refused_before_cloning(self):
         self.environment.pop("WINE_SDK")
         output = self.run_make("-n", "ISOLATED=1", "native-d3d", succeeds=False)
         self.assertIn("ISOLATED=1 clones WINE_SDK, which is not set", output)
         self.assertFalse((self.work / ".wine-isolated").exists())
+        self.assertEqual(self.fetched(), [])
+
+    def test_isolated_cleaners_need_no_wine_sdk(self):
+        # They remove the clones and make none, so they neither need WINE_SDK
+        # nor fetch its default.
+        self.environment.pop("WINE_SDK")
+        self.pack()
+        for goals in (("clean-isolated",), ("clean-isolated-orphans",)):
+            with self.subTest(goals=goals):
+                output = self.run_make("-n", "ISOLATED=1", *goals)
+                self.assertNotIn("WINE_SDK, which is not set", output)
+        self.assertFalse((self.work / ".wine-isolated").exists())
+        self.assertEqual(self.fetched(), [])
 
     def test_an_install_dir_naming_wine_sdk_is_written_once(self):
         sdk = self.sources["WINE_SDK"]
@@ -597,11 +710,10 @@ class LegTests(FakeWineTestCase):
         # or their clone in the isolated root under ISOLATED=1. A WINE_TESTS
         # that is given is run as it is, with nothing fetched.
         self.assertIsNotNone(WINE_RELEASE, "the Makefile pins WINE_RELEASE once, as `WINE_RELEASE := <tag>`")
-        asset = (f"https://github.com/athei/mach9/releases/download/{WINE_RELEASE}/"
-                 f"wine-{WINE_RELEASE}-macos-arm64.tar.xz")
+        asset = ASSET_URL
         tests = self.root / "arm64-release-tests"
         isolated = self.work / ".wine-isolated/tests" / WINE_RELEASE
-        for arguments, expected, fetched in (((), self.tests_cache / WINE_RELEASE, True),
+        for arguments, expected, fetched in (((), self.tree / "lib/wine/tests", True),
                                              (("ISOLATED=1",), isolated, True),
                                              ((f"WINE_TESTS={tests}",), tests, False)):
             with self.subTest(arguments=arguments):
@@ -634,7 +746,7 @@ class LegTests(FakeWineTestCase):
         stamped = self.root / "tests-stamped"
         stamped.mkdir()
         (stamped / "VERSION").write_text("wine-11.20-stamped\nanything after the first line\n")
-        cached = self.tests_cache / WINE_RELEASE
+        cached = self.tree / "lib/wine/tests"
         cached.mkdir(parents=True)
         (cached / "VERSION").write_text("wine-11.21-cached\n")
         for tests, expected in ((None, "wine-11.21-cached"),
@@ -736,162 +848,188 @@ class LegTests(FakeWineTestCase):
                 self.run_make("ISOLATED=1", "inspect")
 
 
-class WineTestsFetchTests(MakeTestCase):
-    """`wine-tests` run for real, against a fake curl that serves a prepared asset."""
-
-    ASSET_URL = (f"https://github.com/athei/mach9/releases/download/{WINE_RELEASE}/"
-                 f"wine-{WINE_RELEASE}-macos-arm64.tar.xz")
-    COMPLETE = {"VERSION": "wine-11.21-54-g501796b0ed\n",
-                "i386-windows/d3d9_test.exe": "i386",
-                "i386-windows/d3d8_test.exe": "i386 d3d8",
-                "x86_64-windows/d3d9_test.exe": "x86_64",
-                "x86_64-windows/d3d8_test.exe": "another test"}
+class WineReleaseFetchTests(MakeTestCase):
+    """The pinned release's tree fetched for real, from the fake curl: by `wine-tests`,
+    `setup-wine` and the default WINE_SDK."""
 
     def setUp(self):
         super().setUp()
         # Quiet as on a developer's machine, so a run that has nothing to do
         # can be held to printing nothing.
         self.environment.pop("CI", None)
-        self.asset = self.root / "asset.tar.xz"
-        self.downloads = self.root / "curl.log"
-        self.cached = self.tests_cache / WINE_RELEASE
-        # When this directory exists, the fake download puts it in place as the
-        # cached tests, as another checkout's fetch finishing meanwhile would.
-        self.racer = self.root / "racer"
-        # When this file exists, the fake download takes write permission off
-        # the cache directory, so the rename into it fails with nothing in place.
-        self.lock = self.root / "lock"
-        tools = self.root / "tools"
-        tools.mkdir()
-        curl = tools / "curl"
-        curl.write_text(
-            "#!/bin/sh\nout=\nurl=\n"
-            "while [ $# -gt 0 ]; do case \"$1\" in -o) out=\"$2\"; shift ;; -*) ;; *) url=\"$1\" ;; esac; shift; done\n"
-            f"echo \"$url\" >> '{self.downloads}'\n"
-            f"[ -d '{self.racer}' ] && cp -R '{self.racer}' '{self.cached}'\n"
-            f"[ -f '{self.lock}' ] && chmod 555 '{self.tests_cache}'\n"
-            f"[ -f '{self.asset}' ] || exit 22\n"
-            f"cp '{self.asset}' \"$out\"\n")
-        curl.chmod(0o755)
-        self.environment["PATH"] = f"{tools}{os.pathsep}{self.environment['PATH']}"
 
-    def pack(self, files, root="wine/lib/wine/tests"):
-        with tarfile.open(self.asset, "w:xz") as archive:
-            for name, text in files.items():
-                path = self.root / "pack" / name
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(text)
-                archive.add(path, arcname=f"{root}/{name}")
-            # The rest of the release, which is never unpacked.
-            archive.add(self.root / "pack", arcname="wine/bin")
-
-    def assert_refused(self, message):
-        output = self.run_make("wine-tests", succeeds=False)
+    def assert_refused(self, message, goal="wine-tests"):
+        output = self.run_make(goal, succeeds=False)
         self.assertIn(message, output)
-        # Nothing is left that a later run could take for the tests, and the
-        # directory the fetch unpacked into is gone.
-        self.assertFalse(self.cached.exists(), output)
-        self.assertEqual(list(self.tests_cache.glob(".fetch-*")), [], output)
+        self.assert_nothing_kept(output)
         return output
 
+    def assert_tree(self, files=RELEASE):
+        self.assertEqual(sorted(str(path.relative_to(self.tree)) for path in self.tree.rglob("*")
+                                if path.is_file()), sorted(files))
+        self.assertEqual(sorted(path.name for path in self.release_cache.iterdir()), [WINE_RELEASE])
+
     def test_an_asset_whose_tests_lack_a_version_is_refused(self):
-        self.pack({name: text for name, text in self.COMPLETE.items() if name != "VERSION"})
-        self.assert_refused(f"wine-tests: the lib/wine/tests of {self.ASSET_URL} lack a VERSION "
+        self.pack({name: text for name, text in RELEASE.items() if name != "lib/wine/tests/VERSION"})
+        self.assert_refused(f"Mach9 {WINE_RELEASE}: the lib/wine/tests of {ASSET_URL} lack a VERSION "
                             "naming a Wine version, a d3d9_test.exe or the i386 d3d8_test.exe; "
                             "nothing was kept")
 
     def test_an_asset_whose_version_names_no_wine_is_refused(self):
-        self.pack({**self.COMPLETE, "VERSION": "\nwine-11.21\n"})
+        self.pack({**RELEASE, "lib/wine/tests/VERSION": "\nwine-11.21\n"})
         self.assert_refused("lack a VERSION naming a Wine version")
 
     def test_an_asset_without_a_d3d9_test_binary_is_refused(self):
-        self.pack({name: text for name, text in self.COMPLETE.items()
-                   if name != "x86_64-windows/d3d9_test.exe"})
+        self.pack({name: text for name, text in RELEASE.items()
+                   if name != "lib/wine/tests/x86_64-windows/d3d9_test.exe"})
         self.assert_refused("lack a VERSION naming a Wine version, a d3d9_test.exe")
 
     def test_an_asset_without_the_i386_d3d8_test_binary_is_refused(self):
-        self.pack({name: text for name, text in self.COMPLETE.items()
-                   if name != "i386-windows/d3d8_test.exe"})
+        self.pack({name: text for name, text in RELEASE.items()
+                   if name != "lib/wine/tests/i386-windows/d3d8_test.exe"})
         self.assert_refused("or the i386 d3d8_test.exe; nothing was kept")
 
-    def test_an_asset_without_tests_is_refused(self):
-        self.pack(self.COMPLETE, root="wine/share/tests")
-        self.assert_refused(f"wine-tests: {self.ASSET_URL} unpacks no wine/lib/wine/tests")
+    def test_an_asset_without_a_tool_or_the_mtld3d_tree_is_refused(self):
+        for missing in ("bin/winebuild", "lib/wine/d3d9/mtld3d/i386-windows/marker"):
+            with self.subTest(missing=missing):
+                self.pack({name: text for name, text in RELEASE.items() if name != missing})
+                self.assert_refused(f"Mach9 {WINE_RELEASE}: the wine/ of {ASSET_URL} lacks bin/wine, "
+                                    "bin/wineserver, bin/winebuild or lib/wine/d3d9/mtld3d; nothing was kept")
+
+    def test_an_asset_without_wine_is_refused(self):
+        self.pack(root="other")
+        self.assert_refused(f"Mach9 {WINE_RELEASE}: {ASSET_URL} unpacks no wine/; nothing was kept")
 
     def test_a_failed_download_keeps_nothing(self):
-        self.assert_refused(f"wine-tests: downloading {self.ASSET_URL} failed; nothing was kept")
+        for goal in ("wine-tests", "setup-wine"):
+            with self.subTest(goal=goal):
+                self.assert_refused(f"Mach9 {WINE_RELEASE}: downloading {ASSET_URL} failed; nothing was kept",
+                                    goal)
 
     def test_without_a_cache_directory_it_asks_for_wine_tests(self):
-        self.tests_cache = ""
+        self.release_cache = ""
         output = self.run_make("wine-tests", succeeds=False)
-        self.assertIn(f"wine-tests: git names no directory to keep the tests of {WINE_RELEASE} in; "
-                      "give WINE_TESTS", output)
-        self.assertFalse(self.downloads.exists(), output)
+        self.assertIn(f"Mach9 {WINE_RELEASE}: git names no directory to keep its Wine in; WINE_SDK can "
+                      f"name an arm64 Wine, and WINE_TESTS the lib/wine/tests of {WINE_RELEASE}", output)
+        self.assertEqual(self.fetched(), [])
 
-    def test_tests_another_fetch_put_in_place_meanwhile_are_kept(self):
+    def test_a_tree_another_fetch_put_in_place_meanwhile_is_kept(self):
         # The tag's directory appears while this fetch downloads: the rename
         # into the cache is refused, the run ends green on the copy in place,
         # and nothing of its own copy is left, nested or beside it.
-        self.pack(self.COMPLETE)
-        for name, text in {**self.COMPLETE, "VERSION": "wine-11.21-54-gracer00\n"}.items():
+        self.pack()
+        for name, text in {**RELEASE, "lib/wine/tests/VERSION": "wine-11.21-54-gracer00\n"}.items():
             path = self.racer / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
+            path.chmod(0o755)
         self.run_make("wine-tests")
-        self.assertEqual(self.downloads.read_text().splitlines(), [self.ASSET_URL])
-        self.assertEqual((self.cached / "VERSION").read_text(), "wine-11.21-54-gracer00\n")
-        self.assertEqual(sorted(str(path.relative_to(self.cached)) for path in self.cached.rglob("*")
-                                if path.is_file()), sorted(self.COMPLETE))
-        self.assertEqual([path.name for path in self.tests_cache.iterdir()], [WINE_RELEASE])
+        self.assertEqual(self.fetched(), [ASSET_URL])
+        self.assertEqual((self.tree / "lib/wine/tests/VERSION").read_text(), "wine-11.21-54-gracer00\n")
+        self.assert_tree()
 
-    def test_incomplete_tests_another_fetch_put_in_place_are_reported(self):
+    def test_an_incomplete_tree_another_fetch_put_in_place_is_reported(self):
         # The tag's directory that appears during the download lacks a test
         # binary: the rename is refused, and the run names that directory.
-        self.pack(self.COMPLETE)
-        for name, text in self.COMPLETE.items():
-            if name != "i386-windows/d3d9_test.exe":
+        self.pack()
+        for name, text in RELEASE.items():
+            if name != "lib/wine/tests/i386-windows/d3d9_test.exe":
                 path = self.racer / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(text)
+                path.chmod(0o755)
         output = self.run_make("wine-tests", succeeds=False)
-        self.assertIn(f"wine-tests: {self.cached} holds incomplete tests; remove it and run again",
+        self.assertIn(f"Mach9 {WINE_RELEASE}: {self.tree} holds an incomplete tree; remove it and run again",
                       output)
         self.assertNotIn("could not be moved into place", output)
-        self.assertFalse((self.cached / "i386-windows/d3d9_test.exe").exists(), output)
-        self.assertEqual([path.name for path in self.tests_cache.iterdir()], [WINE_RELEASE], output)
+        self.assertFalse((self.tree / "lib/wine/tests/i386-windows/d3d9_test.exe").exists(), output)
+        self.assertEqual([path.name for path in self.release_cache.iterdir()], [WINE_RELEASE], output)
 
-    def test_tests_that_cannot_be_moved_into_place_are_reported(self):
+    def test_a_tree_that_cannot_be_moved_into_place_is_reported(self):
         # The cache directory turns read-only during the download, so the
         # rename fails with no tag directory there to blame.
-        self.pack(self.COMPLETE)
+        self.pack()
         self.lock.touch()
-        self.addCleanup(self.tests_cache.chmod, 0o755)
+        self.addCleanup(self.release_cache.chmod, 0o755)
         output = self.run_make("wine-tests", succeeds=False)
-        self.assertIn(f"wine-tests: the tests of {WINE_RELEASE} could not be moved into place at "
-                      f"{self.cached}; nothing was kept", output)
-        self.assertNotIn("holds incomplete tests", output)
-        self.assertFalse(self.cached.exists(), output)
+        self.assertIn(f"Mach9 {WINE_RELEASE}: the tree could not be moved into place at "
+                      f"{self.tree}; nothing was kept", output)
+        self.assertNotIn("holds an incomplete tree", output)
+        self.assertFalse(self.tree.exists(), output)
 
-    def test_the_pinned_tests_are_fetched_once_and_then_reused(self):
-        self.pack(self.COMPLETE)
-        self.run_make("wine-tests")
-        self.assertEqual(self.downloads.read_text().splitlines(), [self.ASSET_URL])
-        self.assertEqual(sorted(str(path.relative_to(self.cached)) for path in self.cached.rglob("*")
-                                if path.is_file()), sorted(self.COMPLETE))
-        self.assertEqual((self.cached / "VERSION").read_text(), self.COMPLETE["VERSION"])
-        self.assertEqual(sorted(path.name for path in self.tests_cache.iterdir()), [WINE_RELEASE])
-        # A second run downloads nothing and prints nothing.
+    def test_the_pinned_tree_is_fetched_once_and_then_reused(self):
+        self.pack()
+        output = self.run_make("wine-tests")
+        self.assertEqual(output.splitlines(),
+                         [f"==> Mach9 {WINE_RELEASE}: fetching {ASSET_URL} into {self.tree}"])
+        self.assertEqual(self.fetched(), [ASSET_URL])
+        self.assert_tree()
+        # A second run, `setup-wine` and the default WINE_SDK download
+        # nothing and print nothing.
         self.assertEqual(self.run_make("wine-tests"), "")
-        self.assertEqual(self.downloads.read_text().splitlines(), [self.ASSET_URL])
-        # An isolated run clones the cached tests into the isolated root, once.
+        self.assertEqual(self.run_make("setup-wine"), "")
+        self.environment.pop("WINE_SDK")
+        self.assertEqual([line for line in self.run_make("inspect").splitlines()
+                          if not line.startswith("resolved:")], [])
+        self.assertEqual(self.fetched(), [ASSET_URL])
+        # An isolated run clones the tree's tests into the isolated root, once.
         self.run_make("ISOLATED=1", "wine-tests")
         clone = self.work / ".wine-isolated/tests" / WINE_RELEASE
-        self.assertEqual((clone / "VERSION").read_text(), self.COMPLETE["VERSION"])
+        self.assertEqual((clone / "VERSION").read_text(), TESTS["VERSION"])
         self.assertEqual((clone / "i386-windows/d3d9_test.exe").read_text(), "i386")
         output = self.run_make("ISOLATED=1", "wine-tests")
         self.assertEqual([line for line in output.splitlines() if not line.startswith("==> ISOLATED=1:")],
                          [], output)
-        self.assertEqual(self.downloads.read_text().splitlines(), [self.ASSET_URL])
+        self.assertEqual(self.fetched(), [ASSET_URL])
+
+    def test_setup_wine_fetches_the_tree_whatever_wine_sdk_names(self):
+        self.pack()
+        output = self.run_make("setup-wine")
+        self.assertEqual(output.splitlines(),
+                         [f"==> Mach9 {WINE_RELEASE}: fetching {ASSET_URL} into {self.tree}"])
+        self.assert_tree()
+
+    def test_the_default_wine_sdk_is_fetched_on_first_use(self):
+        # The make that needs it fetches it before it parses on, says so in
+        # one line, and resolves every path from it; the next make finds it.
+        self.environment.pop("WINE_SDK")
+        self.pack()
+        output = self.run_make("inspect")
+        self.assertEqual([line for line in output.splitlines() if not line.startswith("resolved:")],
+                         [f"==> Mach9 {WINE_RELEASE}: fetching {ASSET_URL} into {self.tree}"], output)
+        values = self.resolved(output)
+        self.assertEqual(values["WINE_SDK"], str(self.tree))
+        self.assertEqual(values["WINEBUILD"], f"{self.tree}/bin/winebuild")
+        self.assertEqual(values["INSTALL_DIRS"], " ".join(sorted({str(self.tree),
+                                                                  self.sources["WINE_INSTALL_DIR"]})))
+        self.assert_tree()
+        self.assertEqual([line for line in self.run_make("inspect").splitlines()
+                          if not line.startswith("resolved:")], [])
+        self.assertEqual(self.fetched(), [ASSET_URL])
+
+    def test_a_tree_an_install_changed_is_kept_as_it_is(self):
+        # An install into the default WINE_SDK replaces files in its mtld3d
+        # trees and adds others; the tree still counts as fetched.
+        self.pack()
+        self.run_make("setup-wine")
+        (self.tree / "lib/wine/d3d9/mtld3d/i386-windows/marker").write_text("installed")
+        (self.tree / "lib/wine/d3d9/mtld3d/i386-windows/d3d9.dll").write_text("installed")
+        self.environment.pop("WINE_SDK")
+        self.run_make("inspect")
+        self.run_make("wine-tests")
+        self.assertEqual(self.fetched(), [ASSET_URL])
+        self.assertEqual((self.tree / "lib/wine/d3d9/mtld3d/i386-windows/marker").read_text(), "installed")
+
+    def test_the_default_wine_sdk_is_what_isolated_clones(self):
+        self.environment.pop("WINE_SDK")
+        self.pack()
+        output = self.run_make("ISOLATED=1", "inspect")
+        clone = self.work / ".wine-isolated/sdk"
+        self.assertEqual(self.resolved(output)["WINE_SDK"], str(clone))
+        self.assertTrue((clone / "lib/wine/tests/VERSION").is_file())
+        record = (self.work / ".wine-isolated/sdk.source").read_text()
+        self.assertTrue(record.startswith(f"{self.tree} "), record)
+        self.assertEqual(self.fetched(), [ASSET_URL])
 
 
 class InstallLayoutTests(FakeWineTestCase):
