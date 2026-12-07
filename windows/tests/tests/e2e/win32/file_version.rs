@@ -136,7 +136,7 @@ fn query<'a>(block: &'a [u8], sub_block: &str, unit: usize, shown: &str) -> &'a 
     let bytes = usize::try_from(len).map_or(usize::MAX, |units| units.saturating_mul(unit));
     assert!(
         offset <= block.len() && bytes <= block.len() - offset,
-        "{shown}: {sub_block} reported {len} units at offset {offset}, past the {} bytes of the block",
+        "{shown}: {sub_block} reported a length of {len} at offset {offset}, past the {} bytes of the block",
         block.len()
     );
     &block[offset..offset + bytes]
