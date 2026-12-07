@@ -4878,6 +4878,7 @@ extern "system" fn device_query_interface(
             "IDirect3DDevice9",
             PrivateOps {
                 reset_was_blocked,
+                create_image_surface,
                 ..PrivateOps::child(device_api_lock)
             },
         )
@@ -11354,6 +11355,71 @@ extern "system" fn device_create_offscreen_plain_surface(
 ) -> i32 {
     let _api = device_api_lock(this);
     let _timer = device_timer(this, DeviceSubCategory::Misc);
+    create_offscreen_plain(&OffscreenPlainArgs {
+        this,
+        width,
+        height,
+        format,
+        pool,
+        surface,
+        shared_handle,
+        image_surface: false,
+    })
+}
+
+/// D3D8's `CreateImageSurface` on the device behind `this`, for `d3d8.dll`'s private interface.
+///
+/// A system-memory offscreen plain surface, made in every format the scratch
+/// pool takes ([`OffscreenPlainArgs::image_surface`]).
+fn create_image_surface(
+    this: *mut c_void,
+    width: u32,
+    height: u32,
+    format: u32,
+    surface: *mut *mut c_void,
+) -> i32 {
+    let _api = device_api_lock(this);
+    let _timer = device_timer(this, DeviceSubCategory::Misc);
+    create_offscreen_plain(&OffscreenPlainArgs {
+        this,
+        width,
+        height,
+        format,
+        pool: D3DPOOL_SYSTEMMEM,
+        surface,
+        shared_handle: core::ptr::null_mut(),
+        image_surface: true,
+    })
+}
+
+/// Vtable-shaped args bundle for [`create_offscreen_plain`].
+struct OffscreenPlainArgs {
+    this: *mut c_void,
+    width: u32,
+    height: u32,
+    format: u32,
+    pool: u32,
+    surface: *mut *mut c_void,
+    shared_handle: *mut c_void,
+    /// A D3D8 image surface, which D3D8 makes in every format D3D9's scratch pool takes.
+    ///
+    /// D3D9 makes an ATI2 offscreen plain in the scratch pool alone; D3D8's
+    /// image surface is a system-memory one, made in ATI2 all the same.
+    image_surface: bool,
+}
+
+/// `CreateOffscreenPlainSurface`, or D3D8's `CreateImageSurface` with `image_surface` set.
+fn create_offscreen_plain(args: &OffscreenPlainArgs) -> i32 {
+    let &OffscreenPlainArgs {
+        this,
+        width,
+        height,
+        format,
+        pool,
+        surface,
+        shared_handle,
+        image_surface,
+    } = args;
     if surface.is_null() || width == 0 || height == 0 {
         null_out(surface);
         return D3DERR_INVALIDCALL;
@@ -11393,7 +11459,7 @@ extern "system" fn device_create_offscreen_plain_surface(
     let device_inner = obj.inner_ptr();
     // An ATI2 plain exists in the scratch pool alone: D3D9 refuses one in the
     // default and system-memory pools, and the query answers no for it.
-    if format == D3DFMT_ATI2 && pool != D3DPOOL_SCRATCH {
+    if format == D3DFMT_ATI2 && pool != D3DPOOL_SCRATCH && !image_surface {
         mtld3d_shared::log_once_warn!(target: crate::LOG_TARGET,
             "reject CreateOffscreenPlainSurface(format=ATI2, pool={pool}) → INVALIDCALL (an ATI2 \
              plain surface is a D3DPOOL_SCRATCH resource only)");

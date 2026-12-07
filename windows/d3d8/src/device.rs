@@ -878,6 +878,10 @@ extern "system" fn device_create_depth_stencil_surface(
 }
 
 /// `CreateImageSurface`: a system-memory surface, D3D9's offscreen plain one in `SYSTEMMEM`.
+///
+/// Made through the D3D9 device's private interface, since D3D8 makes one in
+/// every format D3D9's scratch pool takes and D3D9's own create refuses ATI2
+/// in system memory.
 extern "system" fn device_create_image_surface(
     this: *mut c_void,
     width: u32,
@@ -888,16 +892,21 @@ extern "system" fn device_create_image_surface(
     let _api = device_api_lock(this);
     null_out(out);
     let mut surface: *mut c_void = core::ptr::null_mut();
-    let hr = dev!(
-        this,
-        create_offscreen_plain_surface,
-        width,
-        height,
-        format,
-        D3DPOOL_SYSTEMMEM,
-        &raw mut surface,
-        core::ptr::null_mut()
-    );
+    let hr = device(this)
+        .private
+        .create_image_surface(width, height, format, &raw mut surface)
+        .unwrap_or_else(|| {
+            dev!(
+                this,
+                create_offscreen_plain_surface,
+                width,
+                height,
+                format,
+                D3DPOOL_SYSTEMMEM,
+                &raw mut surface,
+                core::ptr::null_mut()
+            )
+        });
     hand_out(this, hr, surface, &Kind::Surface, out)
 }
 

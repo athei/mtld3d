@@ -17,9 +17,10 @@ use mtld3d_tests::{WindowStyle, create_window, deref_vtbl, destroy_window, spawn
 use mtld3d_types::{
     D3D_OK, D3DBLEND_ONE, D3DBLENDOP_MAX, D3DCAPS8, D3DCLEAR_TARGET,
     D3DCREATE_HARDWARE_VERTEXPROCESSING, D3DCREATE_MULTITHREADED, D3DCULL_NONE, D3DDEVTYPE_HAL,
-    D3DERR_DEVICELOST, D3DERR_DEVICENOTRESET, D3DERR_INVALIDCALL, D3DFMT_A8R8G8B8, D3DFMT_DXT1,
-    D3DFMT_INDEX16, D3DFMT_V8U8, D3DFMT_X8R8G8B8, D3DFVF_DIFFUSE, D3DFVF_XYZRHW, D3DLOCK_READONLY,
-    D3DLOCKED_RECT, D3DPOOL_DEFAULT, D3DPOOL_MANAGED, D3DPRESENT_PARAMETERS8, D3DPT_TRIANGLELIST,
+    D3DERR_DEVICELOST, D3DERR_DEVICENOTRESET, D3DERR_INVALIDCALL, D3DFMT_A8R8G8B8, D3DFMT_ATI2,
+    D3DFMT_DXT1, D3DFMT_INDEX16, D3DFMT_V8U8, D3DFMT_X8R8G8B8, D3DFVF_DIFFUSE, D3DFVF_XYZRHW,
+    D3DLOCK_READONLY, D3DLOCKED_RECT, D3DPOOL_DEFAULT, D3DPOOL_MANAGED, D3DPOOL_SYSTEMMEM,
+    D3DPRESENT_PARAMETERS8, D3DPT_TRIANGLELIST,
     D3DPT_TRIANGLESTRIP, D3DRS_ALPHABLENDENABLE, D3DRS_BLENDOP, D3DRS_CULLMODE, D3DRS_DESTBLEND,
     D3DRS_SRCBLEND, D3DRS8_ZBIAS, D3DSBT_ALL, D3DSURFACE_DESC8, D3DSWAPEFFECT_DISCARD,
     D3DUSAGE_WRITEONLY, Guid, IDirect3D8Vtbl, IDirect3DBuffer8Vtbl, IDirect3DCubeTexture8Vtbl,
@@ -1264,6 +1265,85 @@ fn d3d8_reset_refused_for_a_held_resource_is_device_lost() {
     let hr = call!(IDirect3DDevice8Vtbl, d.device, test_cooperative_level);
     assert_eq!(hr, D3D_OK);
     d.finish();
+}
+
+#[test]
+fn d3d8_ati2_image_surface_is_system_memory_and_locks() {
+    let d = Device8::new();
+    // D3D8 makes an image surface in ATI2 at any size, off the block grid too,
+    // where a D3D9 system-memory offscreen plain refuses the format.
+    for (width, height, pitch) in [(8_u32, 8_u32, 8_i32), (6, 10, 8)] {
+        let mut image: *mut c_void = core::ptr::null_mut();
+        let hr = call!(
+            IDirect3DDevice8Vtbl,
+            d.device,
+            create_image_surface,
+            width,
+            height,
+            D3DFMT_ATI2,
+            &raw mut image
+        );
+        assert_eq!(hr, D3D_OK, "CreateImageSurface({width}x{height}, ATI2)");
+        assert!(!image.is_null());
+
+        let mut desc = core::mem::MaybeUninit::<D3DSURFACE_DESC8>::zeroed();
+        assert_eq!(
+            call!(IDirect3DSurface8Vtbl, image, get_desc, desc.as_mut_ptr()),
+            D3D_OK
+        );
+        // SAFETY: the call filled the description.
+        let desc = unsafe { desc.assume_init() };
+        assert_eq!(
+            (desc.format, desc.pool, desc.usage, desc.width, desc.height),
+            (D3DFMT_ATI2, D3DPOOL_SYSTEMMEM, 0, width, height),
+            "an image surface is a system-memory surface of the format and size asked for"
+        );
+
+        // The lock reports a byte per texel, the width rounded up to whole
+        // blocks, and keeps what was written through it.
+        let pattern = ati2_pattern(width, height, 3);
+        assert_eq!(
+            write_whole(image, &pattern),
+            pitch,
+            "the {width}x{height} lock's pitch"
+        );
+        assert_eq!(
+            read_whole(image, pattern.len()),
+            pattern,
+            "the surface keeps the blocks written to it"
+        );
+        assert_eq!(release!(image), 0, "the image surface's last reference");
+    }
+    d.finish();
+}
+
+/// Bytes for every block of a `width` x `height` ATI2 surface, counting on from `seed`.
+fn ati2_pattern(width: u32, height: u32, seed: usize) -> Vec<u8> {
+    let len = (width.div_ceil(4) * height.div_ceil(4) * 16) as usize;
+    (0..len)
+        .map(|i| u8::try_from((i * 7 + seed) % 256).expect("below 256"))
+        .collect()
+}
+
+/// Write `bytes` from the start of a whole lock of `surface`, returning the lock's pitch.
+fn write_whole(surface: *mut c_void, bytes: &[u8]) -> i32 {
+    let locked = lock_whole(surface, 0);
+    // SAFETY: the whole lock maps the surface's every block, `bytes.len()`
+    // bytes from its start.
+    unsafe {
+        core::ptr::copy_nonoverlapping(bytes.as_ptr(), locked.bits.cast::<u8>(), bytes.len());
+    }
+    assert_eq!(call!(IDirect3DSurface8Vtbl, surface, unlock_rect), D3D_OK);
+    locked.pitch
+}
+
+/// The first `len` bytes of a whole read-only lock of `surface`.
+fn read_whole(surface: *mut c_void, len: usize) -> Vec<u8> {
+    let locked = lock_whole(surface, D3DLOCK_READONLY);
+    // SAFETY: the whole lock maps at least `len` bytes from its start.
+    let read = unsafe { core::slice::from_raw_parts(locked.bits.cast::<u8>(), len) }.to_vec();
+    assert_eq!(call!(IDirect3DSurface8Vtbl, surface, unlock_rect), D3D_OK);
+    read
 }
 
 /// `1.0` as the bits of a declaration constant.

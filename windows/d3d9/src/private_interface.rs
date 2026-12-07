@@ -14,7 +14,10 @@
 //! into none of its format. The lock is entered here,
 //! in `d3d9.dll`, and handed across as an opaque token, so its layout never
 //! leaves this image. On a device without the flag the lock calls do
-//! nothing, as [`crate::device::device_api_lock`] does.
+//! nothing, as [`crate::device::device_api_lock`] does. A device also
+//! creates D3D8's image surfaces through it: system-memory plains in every
+//! format the scratch pool takes, which D3D9's own create does not make
+//! (ATI2 among them).
 //!
 //! The tear-off holds no reference on its object: the frontend keeps one per
 //! object it wraps for as long as the object lives, and a reference would
@@ -40,15 +43,18 @@ pub struct PrivateOps {
     pub reset_was_blocked: fn(*mut c_void) -> bool,
     /// Lock the object, a surface, `D3DLOCK_READONLY` whatever its pool and usage.
     pub lock_rect_for_read: fn(*mut c_void, *mut D3DLOCKED_RECT, *const c_void) -> i32,
+    /// Create a D3D8 image surface on the object's device: width, height, format, out slot.
+    pub create_image_surface: fn(*mut c_void, u32, u32, u32, *mut *mut c_void) -> i32,
 }
 
 impl PrivateOps {
-    /// The operations of a child object: its lock, never a refused `Reset`, no read lock.
+    /// The operations of a child object: its lock, never a refused `Reset`, no read lock, no surfaces.
     pub const fn child(enter: fn(*mut c_void) -> ApiGuard) -> Self {
         Self {
             enter,
             reset_was_blocked: never_blocked,
             lock_rect_for_read: no_lock_for_read,
+            create_image_surface: no_image_surface,
         }
     }
 }
@@ -105,6 +111,7 @@ static VTBL: IMtld3dPrivateVtbl = IMtld3dPrivateVtbl {
     enter_api_lock: tear_off_enter_api_lock,
     leave_api_lock: tear_off_leave_api_lock,
     lock_rect_for_read: tear_off_lock_rect_for_read,
+    create_image_surface: tear_off_create_image_surface,
 };
 
 const fn never_blocked(_object: *mut c_void) -> bool {
@@ -119,6 +126,20 @@ fn no_lock_for_read(
 ) -> i32 {
     mtld3d_shared::log_once_warn!(target: crate::LOG_TARGET,
         "IMtld3dPrivate::LockRectForRead on an object that is not a surface → INVALIDCALL");
+    D3DERR_INVALIDCALL
+}
+
+/// A child object's answer to an image-surface create: only a device makes surfaces.
+fn no_image_surface(
+    _object: *mut c_void,
+    _width: u32,
+    _height: u32,
+    _format: u32,
+    out: *mut *mut c_void,
+) -> i32 {
+    mtld3d_shared::log_once_warn!(target: crate::LOG_TARGET,
+        "IMtld3dPrivate::CreateImageSurface on a child object → INVALIDCALL (only a device creates one)");
+    crate::null_out(out);
     D3DERR_INVALIDCALL
 }
 
@@ -194,6 +215,17 @@ extern "system" fn tear_off_lock_rect_for_read(
 ) -> i32 {
     let tear_off = tear_off(this);
     (tear_off.ops.lock_rect_for_read)(tear_off.object, locked, rect)
+}
+
+extern "system" fn tear_off_create_image_surface(
+    this: *mut c_void,
+    width: u32,
+    height: u32,
+    format: u32,
+    out: *mut *mut c_void,
+) -> i32 {
+    let tear_off = tear_off(this);
+    (tear_off.ops.create_image_surface)(tear_off.object, width, height, format, out)
 }
 
 extern "system" fn tear_off_leave_api_lock(_this: *mut c_void, token: *mut c_void) {

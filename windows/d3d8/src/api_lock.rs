@@ -100,6 +100,30 @@ impl PrivateInterface {
             (&raw const *rect).cast()
         )
     }
+
+    /// The D3D9 device's answer to D3D8's `CreateImageSurface`, or `None` without the interface.
+    ///
+    /// A system-memory offscreen plain surface into `out`, made in every
+    /// format the scratch pool takes, as D3D8 makes one.
+    pub fn create_image_surface(
+        &self,
+        width: u32,
+        height: u32,
+        format: u32,
+        out: *mut *mut c_void,
+    ) -> Option<i32> {
+        (!self.0.is_null()).then(|| {
+            d9!(
+                IMtld3dPrivateVtbl,
+                self.0,
+                create_image_surface,
+                width,
+                height,
+                format,
+                out
+            )
+        })
+    }
 }
 
 impl Drop for PrivateInterface {
