@@ -659,9 +659,10 @@ endef
 empty :=
 space := $(empty) $(empty)
 tab := $(shell printf '\t')
-# The first line of $(1), whole, as one word. make splits words on spaces and
-# tabs but not on newlines, so the blanks become `|` and then the newlines
-# spaces. The rule holds no `|`, so a first line with a blank in it, or a `|`,
+# The first line of $(1), whole, as one word. GNU Make 3.81 splits words on
+# spaces and tabs but not on newlines (4.x splits on newlines too), so the
+# blanks become `|` and then the newlines spaces, which works on both. The
+# rule holds no `|`, so a first line with a blank in it, or a `|`,
 # never equals the rule: `exe=*;d3d8=mtld3d dpi_aware=false` is not the rule.
 first_line = $(firstword $(subst $(newline), ,$(subst $(tab),|,$(subst $(space),|,$(1)))))
 ifneq ($(wildcard $(WINE_SDK)/lib/wine/d3d8),)
