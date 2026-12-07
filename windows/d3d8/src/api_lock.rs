@@ -13,18 +13,23 @@
 //! it is made, since it also answers why a `Reset` was refused; a child asks
 //! when it is wrapped, and only on a multithreaded device. On any other
 //! device the application calls from one thread, and an entry point pays a
-//! flag test and takes no lock.
+//! flag test and takes no lock. `CopyRects` asks a source surface for it to
+//! lock a level D3D9 locks only when dynamic.
 
 use core::ffi::c_void;
 
-use mtld3d_types::{IID_IMTLD3DPRIVATE, IMtld3dPrivateVtbl, IUnknownVtbl8};
+use mtld3d_types::{
+    D3DERR_INVALIDCALL, D3DLOCKED_RECT, D3DRECT, IID_IMTLD3DPRIVATE, IMtld3dPrivateVtbl,
+    IUnknownVtbl8,
+};
 
 /// The `IMtld3dPrivate` interface of a D3D9 object, or none.
 ///
 /// None from a `d3d9.dll` that is not mtld3d's, and for a child of a device
 /// without `D3DCREATE_MULTITHREADED`. Holds one reference on the interface,
 /// which holds none on its object: it lives as long as the D3D8 object that
-/// keeps it, which dies with the D3D9 object.
+/// keeps it, which dies with the D3D9 object. `CopyRects` asks a source
+/// surface for one on any device and drops it at the end of the call.
 pub struct PrivateInterface(*mut c_void);
 
 impl PrivateInterface {
@@ -77,6 +82,23 @@ impl PrivateInterface {
     /// False without the interface, so D3D9's answer passes on as it is.
     pub fn reset_was_blocked(&self) -> bool {
         !self.0.is_null() && d9!(IMtld3dPrivateVtbl, self.0, reset_was_blocked) != 0
+    }
+
+    /// Lock the D3D9 surface `D3DLOCK_READONLY` whatever its pool and usage.
+    ///
+    /// The surface's `UnlockRect` ends the lock. `D3DERR_INVALIDCALL`
+    /// without the interface, and from an object that is not a surface.
+    pub fn lock_rect_for_read(&self, locked: &mut D3DLOCKED_RECT, rect: &D3DRECT) -> i32 {
+        if self.0.is_null() {
+            return D3DERR_INVALIDCALL;
+        }
+        d9!(
+            IMtld3dPrivateVtbl,
+            self.0,
+            lock_rect_for_read,
+            locked,
+            (&raw const *rect).cast()
+        )
     }
 }
 

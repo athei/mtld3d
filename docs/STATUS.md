@@ -593,11 +593,6 @@ is in [`CONFORMANCE.md`](../unix/conformance/CONFORMANCE.md#kept-divergences).
 - A mixed vertex processing device in hardware mode draws with a vertex
   shader that names a register past `c255`, where D3D9 fails the draw. No
   knob.
-- D3D8's `CopyRects` from a video-memory surface into system memory reads
-  back only through D3D9's `GetRenderTargetData`: a render target directly,
-  any other source after a `StretchRect` into a render target, which D3D9
-  refuses for a DEFAULT source that is not a render target, so that copy
-  fails where D3D8 makes it. No knob.
 - D3D8's `CopyRects` between two DEFAULT-pool surfaces is D3D9's
   `StretchRect` with no scaling and no filter, so a pair `StretchRect`
   refuses (a destination that is no render target, a format it does not

@@ -1,17 +1,19 @@
 //! `CopyRects`: D3D8's one copy between surfaces, which D3D9 split by pool.
 //!
 //! [`copy_route`] picks the D3D9 call for the two surfaces' pools. A copy out
-//! of video memory into a rectangle of system memory goes through a
-//! system-memory surface the size of the source, since D3D9 reads a render
-//! target back whole, and any other video-memory surface is copied (and a
-//! multisampled one resolved) into a render target first; a copy from
-//! a managed surface into video memory goes through one too, since D3D9
+//! of video memory into a rectangle of system memory reads a render target
+//! back through a system-memory surface the size of the source, since D3D9
+//! reads a render target back whole, and [`read_back_route`] says how any
+//! other video-memory surface gets there: copied (and a multisampled one
+//! resolved) into a render target first, or, a texture level of a format no
+//! render target takes, locked for reading. A copy from a managed surface
+//! into video memory goes through a system-memory surface too, since D3D9
 //! uploads only from system memory; a copy between system-memory surfaces
 //! locks both. Depth surfaces are refused, as D3D8 refuses them.
 
 use core::ffi::c_void;
 
-use mtld3d_core::d3d8::{CopyRoute, copy_route, rect_span};
+use mtld3d_core::d3d8::{CopyRoute, ReadBackRoute, copy_route, read_back_route, rect_span};
 use mtld3d_shared::slice_from_caller;
 use mtld3d_types::{
     D3D_OK, D3DERR_INVALIDCALL, D3DLOCK_READONLY, D3DLOCKED_RECT, D3DPOOL_DEFAULT,
@@ -20,12 +22,46 @@ use mtld3d_types::{
 };
 
 use super::{device_api_lock, inner, surface_desc};
-use crate::{LOG_TARGET, com::release9, resource::inner_of};
+use crate::{LOG_TARGET, api_lock::PrivateInterface, com::release9, resource::inner_of};
 
 /// One rectangle of a copy: where it is in the source, and where it goes in the destination.
 struct Piece {
     src: D3DRECT,
     dst: D3DRECT,
+}
+
+/// The surface a locked copy reads from, and how it is locked.
+struct Source {
+    surface: *mut c_void,
+    /// The surface's `IMtld3dPrivate`, whose read lock takes a level of any pool and usage.
+    ///
+    /// None for a surface its own `LockRect` maps.
+    private: Option<PrivateInterface>,
+}
+
+impl Source {
+    /// A surface its own `LockRect` maps.
+    const fn plain(surface: *mut c_void) -> Self {
+        Self {
+            surface,
+            private: None,
+        }
+    }
+
+    /// Lock `rect` of the surface for reading.
+    fn lock(&self, locked: &mut D3DLOCKED_RECT, rect: &D3DRECT) -> i32 {
+        if let Some(private) = &self.private {
+            return private.lock_rect_for_read(locked, rect);
+        }
+        d9!(
+            IDirect3DSurface9Vtbl,
+            self.surface,
+            lock_rect,
+            locked,
+            (&raw const *rect).cast(),
+            D3DLOCK_READONLY
+        )
+    }
 }
 
 /// The pieces of a `CopyRects` call: each rectangle given, or the whole source.
@@ -115,7 +151,10 @@ pub extern "system" fn copy_rects(
             )
         }),
         CopyRoute::ReadBack => read_back(this, src, &src_desc, dst, &dst_desc, &pieces),
-        CopyRoute::Locked => each(&pieces, |p| copy_locked(src, dst, src_desc.format, p)),
+        CopyRoute::Locked => {
+            let src = Source::plain(src);
+            each(&pieces, |p| copy_locked(&src, dst, src_desc.format, p))
+        }
     }
 }
 
@@ -168,12 +207,13 @@ fn staged_upload(
         Ok(surface) => surface,
         Err(hr) => return hr,
     };
+    let src = Source::plain(src);
     let mut hr = each(pieces, |p| {
         let in_place = Piece {
             src: p.src,
             dst: p.src,
         };
-        copy_locked(src, staging, src_desc.format, &in_place)
+        copy_locked(&src, staging, src_desc.format, &in_place)
     });
     if hr == D3D_OK {
         hr = each(pieces, |p| upload(this, staging, dst, p));
@@ -197,6 +237,8 @@ fn each(pieces: &[Piece], mut copy: impl FnMut(&Piece) -> i32) -> i32 {
 /// one of the same size, so a copy of the whole of `src` into such a surface
 /// goes straight there; any other, a managed `dst` included, goes through a
 /// system-memory surface the size of `src`, then piece by piece into `dst`.
+/// A source that is no single-sampled render target goes the way
+/// [`read_back_route`] says.
 fn read_back(
     this: *mut c_void,
     src: *mut c_void,
@@ -205,8 +247,16 @@ fn read_back(
     dst_desc: &D3DSURFACE_DESC,
     pieces: &[Piece],
 ) -> i32 {
-    if src_desc.multi_sample_type != 0 || src_desc.usage & D3DUSAGE_RENDERTARGET == 0 {
-        return read_back_resolved(this, src, src_desc, dst, dst_desc, pieces);
+    match read_back_route(
+        src_desc.usage,
+        src_desc.multi_sample_type != 0,
+        src_desc.format,
+    ) {
+        ReadBackRoute::RenderTarget => {}
+        ReadBackRoute::ThroughRenderTarget => {
+            return read_back_resolved(this, src, src_desc, dst, dst_desc, pieces);
+        }
+        ReadBackRoute::Locked => return read_back_locked(src, src_desc.format, dst, pieces),
     }
     let same_size = src_desc.width == dst_desc.width && src_desc.height == dst_desc.height;
     let whole = matches!(pieces, [p] if p.src.x1 == 0 && p.src.y1 == 0 && p.dst.x1 == 0 && p.dst.y1 == 0
@@ -220,9 +270,29 @@ fn read_back(
     };
     let mut hr = dev!(this, get_render_target_data, src, staging);
     if hr == D3D_OK {
-        hr = each(pieces, |p| copy_locked(staging, dst, src_desc.format, p));
+        let staging = Source::plain(staging);
+        hr = each(pieces, |p| copy_locked(&staging, dst, src_desc.format, p));
     }
     release9(staging);
+    hr
+}
+
+/// Copy video-memory texture level `src` of `format` into system-memory surface `dst`, locked.
+///
+/// The level is locked for reading through `IMtld3dPrivate`, which reads
+/// what the GPU wrote back into the texture's staging first. D3D9 locks a
+/// DEFAULT-pool level only with `D3DUSAGE_DYNAMIC`, and no render target
+/// takes `format`, so neither its `LockRect` nor a render target reads it.
+fn read_back_locked(src: *mut c_void, format: u32, dst: *mut c_void, pieces: &[Piece]) -> i32 {
+    let source = Source {
+        surface: src,
+        private: Some(PrivateInterface::query(src)),
+    };
+    let hr = each(pieces, |p| copy_locked(&source, dst, format, p));
+    if hr != D3D_OK {
+        mtld3d_shared::log_once_warn!(target: LOG_TARGET,
+            "CopyRects: a locked read back of a texture level of format {format:#x} failed ({hr:#x})");
+    }
     hr
 }
 
@@ -232,7 +302,8 @@ fn read_back(
 ///
 /// D3D8 reads back any video-memory surface, a multisampled one resolved;
 /// D3D9's `GetRenderTargetData` takes only a single-sampled render target,
-/// and `StretchRect` copies, and resolves, into one.
+/// and `StretchRect` copies, and resolves, into one: a multisampled render
+/// target, or a level of a texture of a format a render target takes.
 fn read_back_resolved(
     this: *mut c_void,
     src: *mut c_void,
@@ -255,7 +326,9 @@ fn read_back_resolved(
         core::ptr::null_mut()
     );
     if hr != D3D_OK {
-        log::warn!(target: LOG_TARGET, "CopyRects: no render target to resolve a multisampled read-back into ({hr:#x})");
+        log::warn!(target: LOG_TARGET,
+            "CopyRects: no render target of format {:#x} to copy a read back through ({hr:#x})",
+            src_desc.format);
         return hr;
     }
     let mut hr = dev!(
@@ -284,8 +357,8 @@ fn read_back_resolved(
     hr
 }
 
-/// Copy one piece between two lockable surfaces of `format`, row by row.
-fn copy_locked(src: *mut c_void, dst: *mut c_void, format: u32, piece: &Piece) -> i32 {
+/// Copy one piece from `src` into lockable surface `dst`, both of `format`, row by row.
+fn copy_locked(src: &Source, dst: *mut c_void, format: u32, piece: &Piece) -> i32 {
     let width = (piece.src.x2 - piece.src.x1).cast_unsigned();
     let height = (piece.src.y2 - piece.src.y1).cast_unsigned();
     let Some((row_bytes, rows)) = rect_span(format, width, height) else {
@@ -295,14 +368,7 @@ fn copy_locked(src: *mut c_void, dst: *mut c_void, format: u32, piece: &Piece) -
         pitch: 0,
         bits: core::ptr::null_mut(),
     };
-    let hr = d9!(
-        IDirect3DSurface9Vtbl,
-        src,
-        lock_rect,
-        &raw mut from,
-        (&raw const piece.src).cast(),
-        D3DLOCK_READONLY
-    );
+    let hr = src.lock(&mut from, &piece.src);
     if hr != D3D_OK {
         return hr;
     }
@@ -330,6 +396,6 @@ fn copy_locked(src: *mut c_void, dst: *mut c_void, format: u32, piece: &Piece) -
         }
         d9!(IDirect3DSurface9Vtbl, dst, unlock_rect);
     }
-    d9!(IDirect3DSurface9Vtbl, src, unlock_rect);
+    d9!(IDirect3DSurface9Vtbl, src.surface, unlock_rect);
     hr
 }

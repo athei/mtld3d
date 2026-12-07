@@ -752,6 +752,12 @@ pub struct IMtld3dPrivateVtbl {
     pub enter_api_lock: unsafe extern "system" fn(*mut c_void) -> *mut c_void,
     /// Leave one level of the lock an `enter_api_lock` token names.
     pub leave_api_lock: unsafe extern "system" fn(*mut c_void, *mut c_void),
+    /// Lock a surface `D3DLOCK_READONLY` whatever its pool and usage; its `UnlockRect` ends it.
+    ///
+    /// `LockRect`'s arguments but the flags. `D3DERR_INVALIDCALL` from an
+    /// object that is not a surface.
+    pub lock_rect_for_read:
+        unsafe extern "system" fn(*mut c_void, *mut D3DLOCKED_RECT, *const c_void) -> i32,
 }
 
 /// The slots every D3D9 resource, surface and volume opens with, through its private data.
@@ -793,6 +799,6 @@ pub struct IDirect3DBaseTexture9Head {
     pub get_level_count: unsafe extern "system" fn(*mut c_void) -> u32,
 }
 
-const _: () = assert!(core::mem::size_of::<IMtld3dPrivateVtbl>() == 6 * VTBL_SLOT);
+const _: () = assert!(core::mem::size_of::<IMtld3dPrivateVtbl>() == 7 * VTBL_SLOT);
 const _: () = assert!(core::mem::size_of::<IDirect3DResource9Head>() == 11 * VTBL_SLOT);
 const _: () = assert!(core::mem::size_of::<IDirect3DBaseTexture9Head>() == 14 * VTBL_SLOT);

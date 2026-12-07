@@ -34,8 +34,11 @@ An x64 game loads `d3d9.dll` and `mtld3d.dll` as ARM64X images, the form an arm6
   (`windows/d3d9/src/private_interface.rs`), so `d3d9.dll`'s export table
   stays Windows' own: whether a `Reset` was refused for the resources the
   app still holds (`D3DERR_DEVICELOST` in D3D8, `D3DERR_INVALIDCALL` in D3D9
-  like any other refusal), and entering and leaving the API lock that covers
-  an object (§Threading model). A `d3d9.dll` that is not mtld3d's answers
+  like any other refusal), entering and leaving the API lock that covers
+  an object (§Threading model), and a read-only lock of a surface whatever
+  its pool and usage, through which `CopyRects` reads back a texture level
+  of a format no render target takes, where D3D9 locks a DEFAULT-pool level
+  only with `D3DUSAGE_DYNAMIC`. A `d3d9.dll` that is not mtld3d's answers
   `E_NOINTERFACE`, and D3D9's answers pass on as they are. Natively the
   frontend asks the same interface of the same objects. It renders nothing;
   in `d3d8.dll` its only `unix_call` writes its log lines, and natively it

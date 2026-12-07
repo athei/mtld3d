@@ -1742,9 +1742,67 @@ extern "system" fn surface_query_interface(
             ],
             surface_add_ref,
             "IDirect3DSurface9",
-            crate::private_interface::PrivateOps::child(
-                crate::com_ref::com_api_lock::<Direct3DSurface9>,
-            ),
+            crate::private_interface::PrivateOps {
+                lock_rect_for_read: surface_lock_rect_for_read,
+                ..crate::private_interface::PrivateOps::child(
+                    crate::com_ref::com_api_lock::<Direct3DSurface9>,
+                )
+            },
+        )
+    }
+}
+
+/// `LockRect` with `D3DLOCK_READONLY`, of a level of any pool and usage.
+///
+/// D3D9 locks a level of a DEFAULT-pool texture only with `D3DUSAGE_DYNAMIC`.
+/// A read of one is served anyway, through its texture, which reads what the
+/// GPU wrote back first, as for every other lock of a GPU-written level: a 2D
+/// level through `IDirect3DTexture9::LockRect`, which serves it already (a
+/// kept divergence), a cube face through the cube's lock without the usage
+/// rule. Every other surface takes its own `LockRect`. The surface's
+/// `UnlockRect` ends the lock.
+fn surface_lock_rect_for_read(
+    this: *mut c_void,
+    locked: *mut D3DLOCKED_RECT,
+    rect: *const c_void,
+) -> i32 {
+    let _api = crate::com_ref::com_api_lock::<Direct3DSurface9>(this);
+    // SAFETY: the tear-off's object is a live `Direct3DSurface9`; it is valid
+    // only while its surface lives.
+    let Some(obj) = (unsafe { InPtr::<Direct3DSurface9>::opt(this) }) else {
+        return D3DERR_INVALIDCALL;
+    };
+    let parent_tex = obj.inner().parent_texture;
+    if parent_tex.is_null()
+        || obj
+            .inner()
+            .flags
+            .contains(SurfaceFlags::OWNS_PARENT_TEXTURE)
+    {
+        return surface_lock_rect(this, locked, rect, D3DLOCK_READONLY);
+    }
+    let level = obj.inner().mip_level;
+    if obj.inner().cube_face != u32::MAX {
+        return crate::texture::cube_lock_rect_any_usage(
+            parent_tex.cast::<c_void>(),
+            obj.inner().cube_face,
+            level,
+            locked,
+            rect,
+            D3DLOCK_READONLY,
+        );
+    }
+    // SAFETY: `parent_tex` is non-null (checked above) and held live by the surface.
+    let tex_vtbl = unsafe { (*parent_tex).vtbl() };
+    // SAFETY: the texture's own `lock_rect` thunk with the texture as `this`;
+    // `locked` and `rect` are the caller's, as `LockRect`'s are.
+    unsafe {
+        (tex_vtbl.lock_rect)(
+            parent_tex.cast::<c_void>(),
+            level,
+            locked,
+            rect,
+            D3DLOCK_READONLY,
         )
     }
 }

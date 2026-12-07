@@ -4877,8 +4877,8 @@ extern "system" fn device_query_interface(
             device_add_ref,
             "IDirect3DDevice9",
             PrivateOps {
-                enter: device_api_lock,
                 reset_was_blocked,
+                ..PrivateOps::child(device_api_lock)
             },
         )
     }
