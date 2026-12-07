@@ -25,6 +25,7 @@ xxhash-rust = { workspace = true }
 mtld3d-hookable = { workspace = true }
 
 [target.'cfg(not(windows))'.dependencies]
+d3d8 = { workspace = true }
 mtld3d-lock-memory = { workspace = true }
 mtld3d-unix = { workspace = true }
 objc2 = { workspace = true }

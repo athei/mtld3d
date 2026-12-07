@@ -1,6 +1,7 @@
 //! The native side of the platform: `d3d9` linked with the unix side into one host library.
 //!
-//! The first `Direct3DCreate9` or `Direct3DCreate9Ex` does what `DllMain` does
+//! The first `Direct3DCreate9`, `Direct3DCreate9Ex` or `Direct3DCreate8` (which
+//! makes its `IDirect3D9` through `Direct3DCreate9`) does what `DllMain` does
 //! under Wine, once. The host owns the process's signals, so no crash handler
 //! is installed here. Where the native build does less, the items below answer
 //! as the shared code's neutral case.
@@ -69,12 +70,26 @@ pub extern "system" fn direct3d_create9_ex(sdk_version: u32, out: *mut *mut c_vo
     create9_ex(sdk_version, out)
 }
 
+/// `Direct3DCreate8`: an `IDirect3D8` over a new `IDirect3D9` of this library.
+///
+/// The D3D8 frontend is the `d3d8` crate, linked into this library; its
+/// objects wrap this library's D3D9 objects as `d3d8.dll`'s wrap `d3d9.dll`'s,
+/// and reach the `Reset` answer and the API lock through the same private
+/// interface ([`crate::private_interface`]).
+#[must_use]
+#[unsafe(export_name = "Direct3DCreate8")]
+pub extern "system" fn direct3d_create8(sdk_version: u32) -> *mut c_void {
+    d3d8::create8(sdk_version, || {
+        direct3d_create9(mtld3d_types::D3DSDK_VERSION)
+    })
+}
+
 /// `mtld3d_set_lock_memory_source`: serve the memory `Lock` returns from the host's `reserve`.
 ///
 /// `D3D_OK` once. `D3DERR_INVALIDCALL`, leaving Lock memory where it was,
 /// for a null `reserve`, for a second call, and for a call after the first
-/// `Direct3DCreate9` or `Direct3DCreate9Ex`, since page boxes may exist by
-/// then. NATIVE.md gives the host the contract below.
+/// `Direct3DCreate9`, `Direct3DCreate9Ex` or `Direct3DCreate8`, since page
+/// boxes may exist by then. NATIVE.md gives the host the contract below.
 ///
 /// # Safety
 ///

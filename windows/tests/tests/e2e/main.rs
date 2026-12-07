@@ -14,8 +14,9 @@
 //!
 //! The tests that need Win32 live in the `win32` tree, declared once here
 //! under `cfg(windows)`, and the ones that need the native build in the
-//! `native` tree, declared once under `cfg(target_os = "macos")`; every other
-//! module holds on every platform.
+//! `native` tree, declared once under `cfg(target_os = "macos")`. `d3d8` is
+//! declared for the i686 PE build and the native build, the two that carry a
+//! Direct3D 8 frontend; every other module holds on every platform.
 
 mod a2b10g10r10;
 mod a2r10g10b10;
@@ -39,6 +40,10 @@ mod bench_streaming;
 mod bench_wow112;
 mod buffers;
 mod clip_planes;
+// Direct3D 8 is the PE build's `d3d8.dll`, built for i686 alone, and the
+// native build's `Direct3DCreate8`; the x64 and ARM64 PE legs have neither.
+#[cfg(any(target_arch = "x86", target_os = "macos"))]
+mod d3d8;
 mod d3d9ex;
 mod d3d9ex_reset;
 mod d3d9ex_resources;

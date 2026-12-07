@@ -189,7 +189,9 @@ divergences from D3D9 it keeps on purpose. The tested games are in
   lock for each D3D8 call, so a call that makes several D3D9 calls is one
   unit for other threads. Every D3D9 behaviour this list and the next
   sections give carries over to it, the kept divergences included. A
-  default `make install` leaves it out of a Wine (`docs/BUILDING.md`).
+  default `make install` leaves it out of a Wine (`docs/BUILDING.md`). The
+  native `libd3d9.dylib` runs the same frontend over its own D3D9 through
+  `Direct3DCreate8` (`NATIVE.md`).
 
 ## Not implemented yet
 
@@ -361,8 +363,10 @@ does less than the build Wine loads:
   name and the Steam app id: the others need a field of the PE version
   resource, which a host has none of.
 - No adapter monitor, and a zero adapter LUID.
-- Three exported symbols, the factories and `mtld3d_set_lock_memory_source`,
-  and one copy of the library per process.
+- Four exported symbols, the three factories (`Direct3DCreate9`,
+  `Direct3DCreate9Ex`, `Direct3DCreate8`) and
+  `mtld3d_set_lock_memory_source`, and one copy of the library per process.
+  Of `d3d8.dll`'s exports only `Direct3DCreate8` is there.
 - The unix side's latency-critical activity is declared in the host process.
 - No crash handler and no panic hook are installed: the process's signals
   are the host's, and a panic in the library aborts the process.
@@ -373,7 +377,9 @@ does less than the build Wine loads:
 ## Deliberately not implemented
 
 - A 64-bit `d3d8.dll`: D3D8 games are 32-bit, and Wine builds no 64-bit
-  d3d8 either, so `d3d8.dll` is built for i686 alone.
+  d3d8 either, so `d3d8.dll` is built for i686 alone. The native
+  `libd3d9.dylib` exports `Direct3DCreate8` for an arm64 host
+  (`NATIVE.md`).
 - D3D9On12: `Direct3DCreate9On12` and `Direct3DCreate9On12Ex` are not
   exported and there is no bridge behind them. It maps a D3D9 device onto a
   D3D12 device, which has no counterpart here. An export that created a

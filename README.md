@@ -98,7 +98,8 @@ fullscreen game's mode change virtual.
 
 mtld3d also builds as `libd3d9.dylib`, the same Direct3D 9 implementation as
 one native macOS library that runs without Wine, for the native host of a
-statically recompiled game. Each release carries it as
+statically recompiled game. It answers Direct3D 8 as well, through
+`Direct3DCreate8`. Each release carries it as
 `mtld3d-native-d3d.tar.xz`, with its symbols in
 `mtld3d-native-d3d-debug.tar.xz`, on
 [GitHub Releases](https://github.com/athei/mtld3d/releases).

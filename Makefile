@@ -2422,8 +2422,8 @@ clippy-perf:
 test-unit-perf:
 	MTLD3D_PERF=1 CARGO_TARGET_DIR=target/perf $(MAKE) PERF= test-unit
 
-# The native build: `d3d9` and the unix side linked into one `libd3d9.dylib`
-# for a macOS host, without Wine. No other leg compiles what
+# The native build: `d3d9`, the `d3d8` frontend and the unix side linked into
+# one `libd3d9.dylib` for a macOS host, without Wine. No other leg compiles what
 # `clippy-native-d3d` lints and `doc-native-d3d` documents, and
 # `test-e2e-native-d3d` runs the e2e suite's macOS binary against it. The legs
 # get their own target dir for the reason `target/perf` does. Every leg unsets
@@ -2449,7 +2449,7 @@ NATIVE_D3D_DYLIB_REL = windows/target/native/$(UNIX_NATIVE_TARGET)/$(PROFILE)/li
 NATIVE_D3D_DYLIB = $(CURDIR)/$(NATIVE_D3D_DYLIB_REL)
 # The symbols `libd3d9.dylib` exports, and the only ones it may: the link
 # exports these and NATIVE_EXPORT_GATE fails a dylib that exports another.
-NATIVE_D3D_EXPORTS := _Direct3DCreate9 _Direct3DCreate9Ex _mtld3d_set_lock_memory_source
+NATIVE_D3D_EXPORTS := _Direct3DCreate9 _Direct3DCreate9Ex _Direct3DCreate8 _mtld3d_set_lock_memory_source
 # Writes the `.dSYM` of a staged or bundled dylib; a variable so the
 # Makefile's own tests can stage a file that is no Mach-O image.
 DSYMUTIL := dsymutil
@@ -2479,7 +2479,7 @@ done ; \
 endef
 
 clippy-native-d3d:
-	cd windows && $(NATIVE_D3D_ENV) cargo +$(RUST_STABLE) clippy -p d3d9 --target $(UNIX_NATIVE_TARGET) $(DENY_WARNINGS)
+	cd windows && $(NATIVE_D3D_ENV) cargo +$(RUST_STABLE) clippy -p d3d9 -p d3d8 --target $(UNIX_NATIVE_TARGET) $(DENY_WARNINGS)
 	cd unix && $(NATIVE_D3D_ENV) cargo +$(RUST_STABLE) clippy -p mtld3d-unix --all-targets $(DENY_WARNINGS)
 	# The macOS arm of the end-to-end harness and the one test binary built
 	# for macOS; the binaries of their own and the examples are Win32 programs.
@@ -2597,7 +2597,7 @@ doc-unix:
 # environment and target dir: `d3d9` for this machine's arch, and `mtld3d-unix`
 # with `cfg(native_d3d)`, which selects its native host.
 doc-native-d3d:
-	cd windows && $(NATIVE_D3D_ENV) cargo +$(RUST_STABLE) doc --no-deps --document-private-items -p d3d9 --target $(UNIX_NATIVE_TARGET) $(DENY_WARNINGS)
+	cd windows && $(NATIVE_D3D_ENV) cargo +$(RUST_STABLE) doc --no-deps --document-private-items -p d3d9 -p d3d8 --target $(UNIX_NATIVE_TARGET) $(DENY_WARNINGS)
 	cd unix && $(NATIVE_D3D_ENV) cargo +$(RUST_STABLE) doc --no-deps --document-private-items -p mtld3d-unix $(DENY_WARNINGS)
 	cd windows && $(NATIVE_D3D_ENV) cargo +$(RUST_STABLE) doc --no-deps --document-private-items -p mtld3d-tests --target $(UNIX_NATIVE_TARGET) $(DENY_WARNINGS)
 

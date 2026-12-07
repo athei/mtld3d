@@ -400,7 +400,7 @@ bitflags::bitflags! {
         /// Every `Reset` clears it on entry, and the refusal on a non-zero
         /// `outstanding_reset_blockers` sets it. D3D9 answers that refusal with
         /// `D3DERR_INVALIDCALL` like every other; D3D8 answers it with
-        /// `D3DERR_DEVICELOST`, so `d3d8.dll` reads this through the private
+        /// `D3DERR_DEVICELOST`, so the D3D8 frontend reads this through the private
         /// interface ([`reset_was_blocked`]) to tell it from the rest.
         const RESET_BLOCKED = 1 << 11;
     }
@@ -5653,14 +5653,15 @@ extern "system" fn device_reset(this: *mut c_void, present_params: *mut c_void) 
 
 /// Whether the last `Reset` of the device behind `this` was refused for the resources still held.
 ///
-/// What the device's private interface answers `d3d8.dll` after a `Reset` answered
-/// `D3DERR_INVALIDCALL` ([`crate::private_interface`]): that refusal is
-/// `D3DERR_DEVICELOST` in D3D8 and every other is `D3DERR_INVALIDCALL` in
-/// both. False for a null device and for one already torn down.
+/// What the device's private interface answers the D3D8 frontend after a
+/// `Reset` answered `D3DERR_INVALIDCALL` ([`crate::private_interface`]): that
+/// refusal is `D3DERR_DEVICELOST` in D3D8 and every other is
+/// `D3DERR_INVALIDCALL` in both. False for a null device and for one already
+/// torn down.
 fn reset_was_blocked(this: *mut c_void) -> bool {
     let _api = device_api_lock(this);
     // SAFETY: `this` is null or the *mut Direct3DDevice9 whose private
-    // interface `d3d8.dll` called.
+    // interface the D3D8 frontend called.
     let Some(obj) = (unsafe { InPtr::<Direct3DDevice9>::opt(this) }) else {
         return false;
     };

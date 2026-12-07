@@ -29,7 +29,7 @@ const WRAPPER_GUID: Guid = Guid {
 
 /// Call method `$method` of D3D9 interface `$vtbl` on the live D3D9 object `$obj`.
 ///
-/// Every call `d3d8.dll` makes into the D3D9 device goes through here, so
+/// Every call this crate makes into the D3D9 device goes through here, so
 /// the contract is asserted once: `$obj` is a live D3D9 object whose vtable
 /// is a `$vtbl` (the object a D3D8 object was made over, or one a D3D9 call
 /// just returned), and the arguments are the method's, any pointer among them

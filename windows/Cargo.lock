@@ -75,6 +75,7 @@ name = "d3d9"
 version = "0.17.0"
 dependencies = [
  "bitflags 2.13.2",
+ "d3d8",
  "log",
  "mtld3d-core",
  "mtld3d-hookable",
