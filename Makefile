@@ -1,16 +1,18 @@
-# One Wine install, named by WINE_SDK from the environment or the command line,
-# with no default: the directory holding `bin/wine` and `lib/wine`. It is both
-# the Wine every Wine leg runs under and the SDK the PE builds take
-# `bin/winebuild` and Wine's link archives from. `make install` installs into
-# it (and into WINE_INSTALL_DIR, below), `make test`, `make conformance` and
-# the benchmarks run under it, and `windows/shim/build.rs` reads it. The native
-# build's targets read nothing in it and run without it when the make names
-# only them (WINE_FREE_GOALS, below). It is a wine-build arm64 Wine: it runs
-# x86 programs through FEX, keeps mtld3d in `lib/wine/d3d9/mtld3d` and loads
-# it from there through its compatdb.so, and carries the link archives of every
-# PE architecture the builds link: i386 for the i686 build, and aarch64, whose
-# archives hold an ARM64 and an ARM64EC half, for the ARM64X build. An x64
-# game loads the ARM64X build there. An x86_64 Wine, which holds
+# One Wine install, named by WINE_SDK from the environment or the command line:
+# the directory holding `bin/wine` and `lib/wine`. It is both the Wine every
+# Wine leg runs under and the SDK the PE builds take `bin/winebuild` and Wine's
+# link archives from. `make install` installs into it (and into
+# WINE_INSTALL_DIR, below), `make test`, `make conformance` and the benchmarks
+# run under it, and `windows/shim/build.rs` reads it. Unset or empty, it is the
+# arm64 Wine of the Mach9 release WINE_RELEASE pins, fetched once per tag
+# (WINE_RELEASE_TREE, below); a WINE_SDK the caller gives always wins. The
+# goals that read nothing in it run without it, and fetch nothing, when the
+# make names only them (WINE_FREE_GOALS, below). It is a wine-build arm64 Wine:
+# it runs x86 programs through FEX, keeps mtld3d in `lib/wine/d3d9/mtld3d` and
+# loads it from there through its compatdb.so, and carries the link archives of
+# every PE architecture the builds link: i386 for the i686 build, and aarch64,
+# whose archives hold an ARM64 and an ARM64EC half, for the ARM64X build. An
+# x64 game loads the ARM64X build there. An x86_64 Wine, which holds
 # `lib/wine/x86_64-unix` instead, cannot run the ARM64X build and is refused
 # (WINE_ARM64_CHECK, below).
 #
@@ -29,8 +31,8 @@
 #
 # The conformance legs read one more, WINE_TESTS, the `lib/wine/tests` of
 # wine-build's arm64 Wine release, whose d3d9 test binaries every leg runs:
-# those of the release WINE_RELEASE pins, which `wine-tests` fetches, unless it
-# is given (see D3D9_TEST_* below).
+# those of the release WINE_RELEASE pins, in the tree `wine-tests` fetches,
+# unless it is given (see D3D9_TEST_* below).
 #
 # A shell still exporting the variables of the earlier two-Wine layout
 # (WINE_X86_64, WINE_ARM64, WINE_SDK_ARM64X) or its switches (EC, ARM64) would
@@ -47,12 +49,126 @@ endif
 # list $(1), empty otherwise.
 only_goals = $(if $(MAKECMDGOALS),$(if $(filter-out $(1),$(MAKECMDGOALS)),,1))
 
-# The native build's targets, which read nothing in WINE_SDK. A make naming
-# only these runs without it; a make naming any other goal, or none, stops.
-WINE_FREE_GOALS := native-d3d clippy-native-d3d doc-native-d3d test-e2e-native-d3d bundle-native-d3d
+# The Mach9 release (athei/mach9) whose arm64 Wine CI builds, lints, tests and
+# bundles against, whose `lib/wine/tests` every conformance leg runs, and whose
+# Wine is the default WINE_SDK. It is pinned here, as RUST_NIGHTLY is, for
+# developers and CI alike: its `:=` ignores a WINE_RELEASE in the environment,
+# and the CI actions and workflows read this line, so it keeps the form
+# `WINE_RELEASE := <tag>`. A release's asset `wine-<tag>-macos-arm64.tar.xz`
+# unpacks to `wine/`: the runtime, the link archives of every PE architecture,
+# and Wine's test binaries under `lib/wine/tests` with a VERSION file naming the
+# Wine they were built from. It has to be arm64-11.19-2 or later, the first
+# whose winebuild writes hybrid placeholders, which the install requires.
+# v0.7.0 needs macOS 27, carries wine-12.0-rc1-76-gaf7a71d352 and is the first
+# with the `d3d8` family, whose mtld3d tree the d3d8 tests load `d3d8.dll` from.
+#
+# The tag names the release and the baseline's `# Wine:` header the
+# `wine --version` of the Wine its tests came from, the first line of their
+# VERSION; a gating run holds that version against the header and refuses
+# tests of another. So the pin moves in one change with a re-record: the new
+# tag, `make conformance-baseline`, which fetches the new release and writes
+# its tests' version into the header, and the `Sites:` tokens of
+# unix/conformance/CONFORMANCE.md renumbered to match.
+WINE_RELEASE := v0.7.0
+WINE_RELEASE_ASSET = https://github.com/athei/mach9/releases/download/$(WINE_RELEASE)/wine-$(WINE_RELEASE)-macos-arm64.tar.xz
+
+# Where the `wine/` tree of each release fetched is kept, one directory per tag:
+# in the directory every worktree of this repository shares, where
+# ISOLATED_REGISTRY is too, so one download serves every checkout, git never
+# lists it, and `make clean`, which removes cargo output, leaves it. The one
+# tree serves as the default WINE_SDK and, with its `lib/wine/tests`, as the
+# default WINE_TESTS whatever Wine WINE_SDK names, so the release is downloaded
+# and kept once. A release that is no longer pinned stays until removed by
+# hand. Both are empty when git does not answer, and WINE_SDK and WINE_TESTS
+# then have to be given.
+WINE_RELEASE_CACHE := $(patsubst %,%/mtld3d-mach9,$(shell git rev-parse --path-format=absolute --git-common-dir 2>/dev/null))
+WINE_RELEASE_TREE := $(if $(WINE_RELEASE_CACHE),$(WINE_RELEASE_CACHE)/$(WINE_RELEASE))
+
+# Whether $(1) holds the tests every conformance leg runs: both d3d9_test.exe,
+# the i386 d3d8_test.exe and a VERSION whose first line is a `wine --version`
+# string.
+wine_tests_complete = [ -f $(1)/i386-windows/d3d9_test.exe ] && [ -f $(1)/x86_64-windows/d3d9_test.exe ] && \
+	[ -f $(1)/i386-windows/d3d8_test.exe ] && \
+	head -n 1 $(1)/VERSION 2>/dev/null | grep -q '^wine-'
+# Whether the Wine root $(1) holds the three tools and the mtld3d tree; the
+# rest of what a build needs WINE_SDK_REQUIRE checks before it builds.
+wine_tree_complete = [ -x $(1)/bin/wine ] && [ -x $(1)/bin/wineserver ] && [ -x $(1)/bin/winebuild ] && \
+	[ -d $(1)/lib/wine/d3d9/mtld3d ]
+# A release tree as the fetch takes it. `make install` and the test legs write
+# into the tree when it is WINE_SDK, which changes none of these, so a tree an
+# install changed still counts as complete and is never fetched again.
+wine_release_complete = $(call wine_tree_complete,$(1)) && $(call wine_tests_complete,$(1)/lib/wine/tests)
+
+# Fetch the `wine/` of WINE_RELEASE's asset into WINE_RELEASE_TREE; with a
+# complete tree in place it does nothing and prints nothing. One shell line,
+# which `wine-tests` and `setup-wine` run as a recipe and the default WINE_SDK
+# below through `$(shell)`. The download takes curl, as `setup-nextest` and the
+# CI actions do, and the asset is unpacked into a directory of its own beside
+# the cache that is removed however the line ends. All of it is unpacked, not
+# `wine/` alone, so a tar that fails (a corrupt download, a full disk) is told
+# apart from an asset that holds no `wine/`. The tree is taken only when it is
+# complete, and only then renamed into place, so a failed or cut-short fetch
+# leaves nothing a later run reads as the tree: a `.fetch-*` directory a killed
+# fetch leaves behind is never read, and nothing prunes it. The rename
+# moves the tree into the cache directory under the tag's name, which rename(2)
+# refuses when the tag's directory already exists, so of two checkouts fetching
+# at once the first rename wins, the second copy goes with its fetch directory,
+# and the check that follows judges what is in place: a tag directory there
+# that is incomplete is reported for removal, and no tag directory at all means
+# the rename failed for another reason, such as a cache directory it cannot
+# write. A tree in place is never replaced.
+define WINE_RELEASE_FETCH
+tree='$(WINE_RELEASE_TREE)' ; \
+if ! { $(call wine_release_complete,"$$tree") ; }; then \
+	[ -n '$(WINE_RELEASE_CACHE)' ] || { echo "Mach9 $(WINE_RELEASE): git names no directory to keep its Wine in; WINE_SDK can name an arm64 Wine, and WINE_TESTS the lib/wine/tests of $(WINE_RELEASE)" >&2 ; exit 2 ; } ; \
+	echo "==> Mach9 $(WINE_RELEASE): fetching $(WINE_RELEASE_ASSET) into $$tree" ; \
+	mkdir -p '$(WINE_RELEASE_CACHE)' && fetch=$$(mktemp -d '$(WINE_RELEASE_CACHE)/.fetch-$(WINE_RELEASE).XXXXXX') || exit 2 ; \
+	trap 'rm -rf "$$fetch"' EXIT ; \
+	curl -fsSL -o "$$fetch/asset.tar.xz" '$(WINE_RELEASE_ASSET)' || { echo "Mach9 $(WINE_RELEASE): downloading $(WINE_RELEASE_ASSET) failed; nothing was kept" >&2 ; exit 2 ; } ; \
+	tar -xJf "$$fetch/asset.tar.xz" -C "$$fetch" || { echo "Mach9 $(WINE_RELEASE): unpacking $(WINE_RELEASE_ASSET) failed; nothing was kept" >&2 ; exit 2 ; } ; \
+	rm -f "$$fetch/asset.tar.xz" ; \
+	[ -d "$$fetch/wine" ] || { echo "Mach9 $(WINE_RELEASE): $(WINE_RELEASE_ASSET) unpacks no wine/; nothing was kept" >&2 ; exit 2 ; } ; \
+	$(call wine_tree_complete,"$$fetch/wine") || { echo "Mach9 $(WINE_RELEASE): the wine/ of $(WINE_RELEASE_ASSET) lacks bin/wine, bin/wineserver, bin/winebuild or lib/wine/d3d9/mtld3d; nothing was kept" >&2 ; exit 2 ; } ; \
+	$(call wine_tests_complete,"$$fetch/wine/lib/wine/tests") || { echo "Mach9 $(WINE_RELEASE): the lib/wine/tests of $(WINE_RELEASE_ASSET) lack a VERSION naming a Wine version, a d3d9_test.exe or the i386 d3d8_test.exe; nothing was kept" >&2 ; exit 2 ; } ; \
+	mv "$$fetch/wine" "$$fetch/$(WINE_RELEASE)" && \
+	{ mv "$$fetch/$(WINE_RELEASE)" '$(WINE_RELEASE_CACHE)/' 2>/dev/null || true ; } ; \
+	$(call wine_release_complete,"$$tree") || { if [ -d "$$tree" ]; then \
+		echo "Mach9 $(WINE_RELEASE): $$tree holds an incomplete tree; remove it and run again" >&2 ; else \
+		echo "Mach9 $(WINE_RELEASE): the tree could not be moved into place at $$tree; nothing was kept" >&2 ; fi ; \
+		exit 2 ; } ; \
+fi
+endef
+
+# The goals that read nothing in WINE_SDK: the native build's, those that
+# format, audit, clean or set up, `setup-wine` among them, which fetches the
+# pinned release itself, `fetch`, which runs only `cargo fetch`, and the two
+# Makefile tests, whose scripts name every Wine their makes use. A make naming
+# only these runs with WINE_SDK unset and fetches nothing for it.
+WINE_FREE_GOALS := native-d3d clippy-native-d3d doc-native-d3d test-e2e-native-d3d bundle-native-d3d \
+	fmt fmt-check audit version-check clean clean-isolated clean-isolated-orphans clean-bench-ab \
+	upgrade upgrade-incompat setup setup-rust setup-nextest setup-dev setup-wine fetch \
+	test-isolation test-e2e-discovery
+
+# The default WINE_SDK, fetched here at parse time rather than by a recipe: the
+# Makefile reads WINE_SDK while it parses (WINE_SDK_IDENTITY, the ISOLATED=1
+# clone, the tool paths, the d3d8 rule), so the tree has to exist before any of
+# that, on a first run too. The fetch's output goes to stderr, since `$(shell)`
+# keeps stdout, so its one `==>` line shows while it downloads. It runs under
+# `make -n` too, as the ISOLATED=1 clone does.
+#
+# Under CI it refuses instead: every CI job that needs WINE_SDK gets it from
+# the prepare or runner action, which download the release once into CI's
+# cache, so a job without it is missing that action, which a download per job
+# would hide.
 ifeq ($(strip $(WINE_SDK)),)
 ifneq ($(call only_goals,$(WINE_FREE_GOALS)),1)
-$(error WINE_SDK is not set; it names the arm64 Wine tree (holding bin/wine and lib/wine) that the PE builds, the installs and the Wine legs use; a make naming only the native build's targets ($(WINE_FREE_GOALS)) runs without it)
+ifdef CI
+$(error WINE_SDK is not set under CI; the prepare and runner actions (.github/actions) set it to the pinned release they download, and the Makefile does not fetch it there)
+endif
+ifneq ($(shell { $(WINE_RELEASE_FETCH) ; } >&2 && echo ok),ok)
+$(error WINE_SDK is not set, and its default, the arm64 Wine of Mach9 $(WINE_RELEASE), could not be fetched; WINE_SDK can name an arm64 Wine tree (holding bin/wine and lib/wine) instead)
+endif
+override WINE_SDK := $(WINE_RELEASE_TREE)
 endif
 endif
 
@@ -134,10 +250,13 @@ WINE_SDK_IDENTITY := $(abspath $(WINE_SDK)) $(or $(WINE_SDK_SOURCE_HOST),unread)
 	$(or $(shell stat -f %i:%m '$(WINE_SDK)/bin/wineserver' 2>/dev/null),none)
 
 ifeq ($(ISOLATED),1)
-# Only a make of the native build's targets gets here without WINE_SDK, and
-# those install nothing, so there is nothing to clone or to isolate.
+# Only a make of WINE_FREE_GOALS gets here without WINE_SDK, and those install
+# nothing, so there is nothing to clone or to isolate. The cleaners clone
+# nothing either and only remove the clones, which needs no WINE_SDK.
 ifeq ($(strip $(WINE_SDK)),)
-$(error ISOLATED=1 clones WINE_SDK, which is not set; the native build's targets install nothing and run without ISOLATED=1)
+ifneq ($(ISOLATED_CLEANING),1)
+$(error ISOLATED=1 clones WINE_SDK, which is not set; the goals that read nothing in it ($(WINE_FREE_GOALS)) install nothing and run without ISOLATED=1)
+endif
 endif
 ISOLATED_PREFIX_SOURCE := $(or $(WINEPREFIX),$(HOME)/.wine)
 ifneq ($(ISOLATED_CLEANING),1)
@@ -161,8 +280,6 @@ $(if $(ISOLATED_REGISTRY),$(shell grep -qxF '$(CURDIR)' '$(ISOLATED_REGISTRY)' 2
 endif
 override WINE_SDK := $(ISOLATED_ROOT)/sdk
 override WINE_INSTALL_DIR := $(WINE_SDK)
-# The clone is a test tree: its tests load mtld3d's `d3d8.dll` (INSTALL_D3D8).
-INSTALL_D3D8 ?= 1
 override WINEPREFIX := $(ISOLATED_ROOT)/prefix
 export WINEPREFIX
 $(info ==> ISOLATED=1: WINE_SDK=$(WINE_SDK) WINE_INSTALL_DIR=$(WINE_INSTALL_DIR) WINEPREFIX=$(WINEPREFIX))
@@ -455,46 +572,15 @@ endif
 # records as `i686-arm64` (I686_LEG), the 64-bit leg as `arm64x`.
 I686_LEG := i686-arm64
 
-# The Mach9 release (athei/mach9) whose arm64 Wine CI builds, lints, tests and
-# bundles against, and whose `lib/wine/tests` every conformance leg runs. It is
-# pinned here, as RUST_NIGHTLY is, for developers and CI alike: its `:=`
-# ignores a WINE_RELEASE in the environment, and the CI actions and workflows
-# read this line, so it keeps the form `WINE_RELEASE := <tag>`. A release's
-# asset `wine-<tag>-macos-arm64.tar.xz` unpacks to `wine/`: the runtime, the
-# link archives of every PE architecture, and Wine's test binaries under
-# `lib/wine/tests` with a VERSION file naming the Wine they were built from.
-# It has to be arm64-11.19-2 or later, the first whose winebuild writes
-# hybrid placeholders, which the install requires. v0.6.0 needs macOS 27 and
-# carries wine-12.0-rc1-67-g3fa2e261af.
-#
-# The tag names the release and the baseline's `# Wine:` header the
-# `wine --version` of the Wine its tests came from, the first line of their
-# VERSION; a gating run holds that version against the header and refuses
-# tests of another. So the pin moves in one change with a re-record: the new
-# tag, `make conformance-baseline`, which fetches the new release's tests and
-# writes their version into the header, and the `Sites:` tokens of
-# unix/conformance/CONFORMANCE.md renumbered to match.
-WINE_RELEASE := v0.6.0
-WINE_RELEASE_ASSET = https://github.com/athei/mach9/releases/download/$(WINE_RELEASE)/wine-$(WINE_RELEASE)-macos-arm64.tar.xz
-
-# Where `wine-tests` keeps the `lib/wine/tests` of each release it fetched,
-# one directory per tag: in the directory every worktree of this repository
-# shares, where ISOLATED_REGISTRY is too, so one download serves every
-# checkout, git never lists it, and `make clean`, which removes cargo output,
-# leaves it. The tests of a release that is no longer pinned stay until
-# removed by hand. Empty when git does not answer, and `wine-tests` then asks
-# for WINE_TESTS.
-WINE_TESTS_CACHE := $(patsubst %,%/mtld3d-wine-tests,$(shell git rev-parse --path-format=absolute --git-common-dir 2>/dev/null))
-
-# The tests every leg runs unless WINE_TESTS is given: the cached ones, and
-# under ISOLATED=1 a clone of them in the isolated root, since the layer writes
-# its log beside a test binary and an isolated run writes into nothing another
-# checkout reads. So a WINE_SDK ahead of the pin no longer changes what a
-# conformance run compares. Every conformance target fetches them first
-# (WINE_TESTS_FETCH) when WINE_TESTS is this default, and only then. CI names
-# its SDK's own `lib/wine/tests`, the pinned release's, and downloads nothing
-# twice.
-WINE_TESTS_PINNED := $(if $(filter 1,$(ISOLATED)),$(ISOLATED_ROOT)/tests,$(WINE_TESTS_CACHE))/$(WINE_RELEASE)
+# The tests every leg runs unless WINE_TESTS is given: the `lib/wine/tests` of
+# the pinned release's tree (WINE_RELEASE_TREE), and under ISOLATED=1 a clone
+# of them in the isolated root, since the layer writes its log beside a test
+# binary and an isolated run writes into nothing another checkout reads. So a
+# WINE_SDK ahead of the pin no longer changes what a conformance run compares.
+# Every conformance target fetches the tree first (WINE_TESTS_FETCH) when
+# WINE_TESTS is this default, and only then. CI names its SDK's own
+# `lib/wine/tests`, the pinned release's, and downloads nothing twice.
+WINE_TESTS_PINNED := $(if $(filter 1,$(ISOLATED)),$(ISOLATED_ROOT)/tests/$(WINE_RELEASE),$(if $(WINE_RELEASE_TREE),$(WINE_RELEASE_TREE)/lib/wine/tests))
 WINE_TESTS ?= $(WINE_TESTS_PINNED)
 WINE_TESTS_FETCH := $(if $(filter file,$(origin WINE_TESTS)),wine-tests)
 D3D9_TEST_i686-arm64 := $(WINE_TESTS)/i386-windows/d3d9_test.exe
@@ -534,16 +620,6 @@ DENY_WARNINGS := --config 'build.warnings="deny"'
 # itself, and the install loops must write each tree once.
 INSTALL_DIRS := $(sort $(abspath $(WINE_SDK)) $(abspath $(WINE_INSTALL_DIR)))
 
-# Set (to anything) to install the i686 `d3d8.dll` into the mtld3d tree as
-# well. Empty by default, so `make install` into a real Mach9 leaves Wine's
-# d3d8 to its D3D8 games: a Mach9 whose compatdb sends d3d9 to mtld3d
-# searches that tree first, and a `d3d8.dll` there would switch every 32-bit
-# D3D8 game to this one. Every install for a test run sets it: ISOLATED=1 by
-# default, the trees a leg sets up for itself (LEG_INSTALL) always, and the
-# CI legs that install into WINE_SDK, so the end-to-end tests and the
-# conformance subtests load mtld3d's `d3d8.dll`.
-INSTALL_D3D8 ?=
-
 # Both overridable, unlike the rest of these. The validation layer is on: it
 # is here to catch Metal misuse on a real GPU. The Metal HUD is off: no test
 # reads it, and it hooks every drawable present and reads the view's safe-area
@@ -563,6 +639,40 @@ export MTC_CRASH_ON_REPORT ?= 1
 export WINEDLLOVERRIDES = mscoree,mshtml=
 export WINEDEBUG=+msync
 export WINEMSYNC=1
+# A Wine with the `d3d8` family (Mach9 v0.7.0 and later) gives a 32-bit process
+# Wine's d3d8 unless a rule sets `d3d8=mtld3d`, and no built-in rule does. The
+# d3d8 end-to-end tests and conformance subtests are there to run mtld3d's, so
+# every Wine this Makefile starts under such a WINE_SDK gets that rule. A Wine
+# without the family gets none: it has no `d3d8` key. compatdb reads one rule
+# per line and a later rule of the same kind wins, so a WINE_COMPATDB the
+# caller set follows the rule and keeps the last word. A sub-make inherits the
+# value with the rule already first and adds no second copy. The caller's
+# value is read through `value` and stored simply expanded, in a sub-make too:
+# a value from the environment or the command line is a recursive variable, so
+# expanding it would turn a `$` in a rule (`env=FOO=$HOME`) into a make
+# reference.
+D3D8_TEST_RULE := exe=*;d3d8=mtld3d
+define newline
+
+
+endef
+empty :=
+space := $(empty) $(empty)
+tab := $(shell printf '\t')
+# The first line of $(1), whole, as one word. GNU Make 3.81 splits words on
+# spaces and tabs but not on newlines (4.x splits on newlines too), so the
+# blanks become `|` and then the newlines spaces, which works on both. The
+# rule holds no `|`, so a first line with a blank in it, or a `|`,
+# never equals the rule: `exe=*;d3d8=mtld3d dpi_aware=false` is not the rule.
+first_line = $(firstword $(subst $(newline), ,$(subst $(tab),|,$(subst $(space),|,$(1)))))
+ifneq ($(wildcard $(WINE_SDK)/lib/wine/d3d8),)
+ifneq ($(call first_line,$(value WINE_COMPATDB)),$(D3D8_TEST_RULE))
+override WINE_COMPATDB := $(D3D8_TEST_RULE)$(if $(value WINE_COMPATDB),$(newline)$(value WINE_COMPATDB))
+else
+override WINE_COMPATDB := $(value WINE_COMPATDB)
+endif
+export WINE_COMPATDB
+endif
 
 # Quiet locally, echoing under CI: a CI log is read after the fact by someone
 # who cannot re-run the command, so the command line is the most useful thing
@@ -631,7 +741,7 @@ TAG          ?= $(shell git describe --tags --exact-match 2>/dev/null)
 	conformance-baseline-scale-i686 conformance-baseline-scale-arm64x \
 	conformance-isolate wine-tests fmt fmt-check clippy clippy-pe-i686 clippy-pe-arm64x \
 	clippy-host clippy-native-d3d native-d3d bundle-native-d3d clippy-perf test-unit-perf audit test-isolation test-e2e-discovery doc doc-windows doc-unix doc-native-d3d check clean upgrade \
-	upgrade-incompat setup setup-rust setup-nextest setup-dev fetch e2e-example
+	upgrade-incompat setup setup-rust setup-nextest setup-dev setup-wine fetch e2e-example
 
 all: windows unix
 
@@ -924,6 +1034,15 @@ install: install-windows-i686 install-windows-arm64x install-unix-arm64
 # local crash symbolicates against the installed files with no extra flags.
 MTLD3D_TREE = $(1)/lib/wine/d3d9/mtld3d
 
+# The tree of mtld3d's `d3d8.dll` in a Wine whose compatdb has the `d3d8`
+# family, Mach9 v0.7.0 and later: its own `lib/wine/d3d8`, with a tree per
+# implementation that holds `i386-windows` alone, since neither has a 64-bit
+# `d3d8.dll`. compatdb prepends it after the d3d9 tree, so it is searched
+# first, and gives it to an i386 process only under a rule that sets
+# `d3d8=mtld3d` beside `d3d9=mtld3d`; without one the process keeps Wine's
+# d3d8. PE_PAIR_INSTALL says what goes where.
+D3D8_TREE = $(1)/lib/wine/d3d8/mtld3d
+
 # A field of the PE image $(1), in hex: the $(4) bytes at $(2) past the start
 # of its PE header, read as od's type $(3). The PE header starts at the offset
 # stored at 0x3c, with its four-byte `PE\0\0` signature; od reads in the host's
@@ -1008,14 +1127,19 @@ endef
 # Wine directory it goes into, $(4) = the winebuild target of its markers,
 # which HYBRID_MARKER_RULE replaces with the hybrid one where it applies; a
 # hybrid one is held to HYBRID_PLACEHOLDER_CHECK.
-# $(5) = non-empty to install `d3d8.dll` as well (INSTALL_D3D8).
-# Installs `d3d9.dll` and `mtld3d.dll` with their `.pdb`s, and, given $(5), in
-# `i386-windows` `d3d8.dll`, which is built for i686 alone. Without $(5) it
-# removes a `d3d8.dll` an earlier install left in the tree: a Mach9 whose
-# compatdb sends d3d9 to mtld3d searches that directory first, so one there
-# would switch every 32-bit D3D8 game from Wine's d3d8. `d3d8.dll` gets no
-# marker of its own: Wine's own `d3d8.dll` stays in the default directory as
-# the name's, so a process compatdb gives Wine's d3d9 keeps Wine's d3d8. The
+# Installs `d3d9.dll` and `mtld3d.dll` with their `.pdb`s, and in
+# `i386-windows` `d3d8.dll`, which is built for i686 alone, by whether the
+# Wine has D3D8_TREE's `i386-windows`:
+#  - With it, `d3d8.dll` goes there, builtin-signed, and its i386 marker in
+#    the default directory is stamped from it on every install, as the d3d9
+#    pair's are. The Mach9 bundle stamps that marker by the same rule: from
+#    the first tree of its D3D8_IMPLS that has the DLL, mtld3d.
+#  - Without it (no `d3d8` family, or one built without the mtld3d tree),
+#    `d3d8.dll` is left out with a line saying why, and the d3d8 tests then
+#    fail naming it. It never goes into the d3d9 tree: a Mach9 whose compatdb
+#    sends d3d9 to mtld3d searches that tree for d3d8 too, so one there would
+#    switch every 32-bit D3D8 game from Wine's d3d8.
+# Either way a `d3d8.dll` an earlier install left in the d3d9 tree goes. The
 # markers are
 # stamped into a scratch directory and checked there before anything in the
 # Wine changes, so a winebuild that cannot write them fails the install with
@@ -1025,6 +1149,7 @@ define PE_PAIR_INSTALL
 tree="$(call MTLD3D_TREE,$(1))" ; \
 [ -d "$$tree/$(3)" ] || { echo "$$tree/$(3) does not exist; make install writes only into the arch directories a Wine already has" >&2 ; exit 2 ; } ; \
 [ -d "$(1)/lib/wine/$(3)" ] || { echo "$(1)/lib/wine/$(3) does not exist; make install writes only into the arch directories a Wine already has" >&2 ; exit 2 ; } ; \
+$(if $(filter i386-windows,$(3)),d3d8tree="$(call D3D8_TREE,$(1))/$(3)" ;) \
 stamped=$$(mktemp -d "$${TMPDIR:-/tmp}/mtld3d-markers.XXXXXX") || exit ; \
 for dll in d3d9 mtld3d; do \
 	target=$(4) ; \
@@ -1032,12 +1157,15 @@ for dll in d3d9 mtld3d; do \
 	$(WINEBUILD) --fake-module -o "$$stamped/$$dll.dll" -b $$target --dll "$(2)/$$dll.dll" || { rm -rf "$$stamped" ; exit 1 ; } ; \
 	$(if $(filter i386-windows,$(3)),,if [ "$$target" != "$(4)" ]; then $(call HYBRID_PLACEHOLDER_CHECK,$$stamped/$$dll.dll,rm -rf "$$stamped" ;) ; fi ;) \
 done ; \
+$(if $(filter i386-windows,$(3)),[ ! -d "$$d3d8tree" ] || $(WINEBUILD) --fake-module -o "$$stamped/d3d8.dll" -b $(4) --dll "$(2)/d3d8.dll" || { rm -rf "$$stamped" ; exit 1 ; } ;) \
 cp -c $(2)/mtld3d.dll $(2)/mtld3d.pdb $(2)/d3d9.dll $(2)/d3d9.pdb "$$tree/$(3)/" || { rm -rf "$$stamped" ; exit 1 ; } ; \
 $(WINEBUILD) --builtin "$$tree/$(3)/d3d9.dll" || { rm -rf "$$stamped" ; exit 1 ; } ; \
-$(if $(filter i386-windows,$(3)),$(if $(5),cp -c $(2)/d3d8.dll $(2)/d3d8.pdb "$$tree/$(3)/" || { rm -rf "$$stamped" ; exit 1 ; } ; \
-$(WINEBUILD) --builtin "$$tree/$(3)/d3d8.dll" || { rm -rf "$$stamped" ; exit 1 ; } ;,rm -f "$$tree/$(3)/d3d8.dll" "$$tree/$(3)/d3d8.pdb" ;)) \
+$(if $(filter i386-windows,$(3)),rm -f "$$tree/$(3)/d3d8.dll" "$$tree/$(3)/d3d8.pdb" ; \
+if [ -d "$$d3d8tree" ]; then { cp -c $(2)/d3d8.dll $(2)/d3d8.pdb "$$d3d8tree/" && $(WINEBUILD) --builtin "$$d3d8tree/d3d8.dll" ; } || { rm -rf "$$stamped" ; exit 1 ; } ; \
+elif [ -d "$(1)/lib/wine/d3d8" ]; then echo "$(1) gets no d3d8.dll: its d3d8 family has no mtld3d tree ($$d3d8tree)" ; \
+else echo "$(1) gets no d3d8.dll: it has no lib/wine/d3d8 (the d3d8 family of Mach9 v0.7.0 and later) and in its d3d9 tree d3d8.dll would switch every 32-bit D3D8 game from Wine's d3d8" ; fi ;) \
 rm -f "$(1)/lib/wine/$(3)/d3d9.pdb" "$(1)/lib/wine/$(3)/mtld3d.pdb" ; \
-mv -f "$$stamped/d3d9.dll" "$$stamped/mtld3d.dll" "$(1)/lib/wine/$(3)/" || { rm -rf "$$stamped" ; exit 1 ; } ; \
+mv -f "$$stamped"/*.dll "$(1)/lib/wine/$(3)/" || { rm -rf "$$stamped" ; exit 1 ; } ; \
 rmdir "$$stamped"
 endef
 
@@ -1119,10 +1247,10 @@ hybrid-winebuild-check:
 	$(HYBRID_WINEBUILD_CHECK)
 
 install-windows-i686: $(if $(STAGE),,windows-i686) hybrid-winebuild-check
-	$(call PRODUCTION_ASSERT_CHECK,$(OUT_i386)/d3d9.dll $(if $(INSTALL_D3D8),$(OUT_i386)/d3d8.dll) $(OUT_i386)/mtld3d.dll)
+	$(call PRODUCTION_ASSERT_CHECK,$(OUT_i386)/d3d9.dll $(OUT_i386)/d3d8.dll $(OUT_i386)/mtld3d.dll)
 	for dir in $(INSTALL_DIRS); do \
 		$(call WINE_ARM64_CHECK,$$dir) ; \
-		$(call PE_PAIR_INSTALL,$$dir,$(OUT_i386),i386-windows,i686-windows,$(INSTALL_D3D8)) ; \
+		$(call PE_PAIR_INSTALL,$$dir,$(OUT_i386),i386-windows,i686-windows) ; \
 	done
 
 # The 64-bit markers in `aarch64-windows` default to AMD64 (`x86_64-windows`),
@@ -1149,10 +1277,10 @@ install-unix-arm64: $(if $(STAGE),,unix-arm64) hybrid-winebuild-check
 # reaches only a prefix created afterwards, and every leg tree creates its own.
 # $(1) = the tree's Wine root, $(2) = the build directory of the i686 pair,
 # $(3) = that of the ARM64X pair, or empty for none, $(4) = that of the
-# `mtld3d.so`. A leg tree is a test tree, so it always gets `d3d8.dll`.
+# `mtld3d.so`.
 define LEG_INSTALL
 dir="$(1)" ; $(call WINE_ARM64_CHECK,$$dir) ; \
-$(call PE_PAIR_INSTALL,$$dir,$(2),i386-windows,i686-windows,1) ; \
+$(call PE_PAIR_INSTALL,$$dir,$(2),i386-windows,i686-windows) ; \
 $(if $(3),$(call PE_PAIR_INSTALL,$$dir,$(3),aarch64-windows,x86_64-windows) ; )\
 $(call UNIX_INSTALL,$$dir,$(4),$(UNIX_WINEDIR_arm64))
 endef
@@ -1778,45 +1906,14 @@ define conformance_leg
 	$(CONFORMANCE_RUN) --arch $(1) --exe $(D3D9_TEST_$(1)) $(if $(D3D8_TEST_$(1)),--exe8 $(D3D8_TEST_$(1))) $(2) $(if $(LOG),--log $(LOG))
 endef
 
-# Fetch the `lib/wine/tests` of WINE_RELEASE into WINE_TESTS_CACHE, and under
-# ISOLATED=1 clone them into the isolated root; with them in place it does
-# nothing and prints nothing. The download takes curl, as `setup-nextest` and
-# the CI actions do, and only `wine/lib/wine/tests` of the asset is unpacked,
-# into a directory of its own beside the cache that is removed however the
-# recipe ends. The tests are taken only when they hold both d3d9_test.exe,
-# the i386 d3d8_test.exe and a VERSION whose first line is a `wine --version` string, and only then
-# renamed into place, so a failed or cut-short fetch leaves nothing a later
-# run reads as the tests: a `.fetch-*` directory a killed fetch leaves behind
-# is never read, and nothing prunes it. The rename moves the tree into the
-# cache directory under the tag's name, which rename(2) refuses when the tag's
-# directory already exists, so of two checkouts fetching at once the first
-# rename wins, the second copy goes with its fetch directory, and the check
-# that follows judges what is in place: a tag directory there that lacks the
-# tests is reported for removal, and no tag directory at all means the rename
-# failed for another reason, such as a cache directory it cannot write.
-wine_tests_complete = [ -f $(1)/i386-windows/d3d9_test.exe ] && [ -f $(1)/x86_64-windows/d3d9_test.exe ] && \
-	[ -f $(1)/i386-windows/d3d8_test.exe ] && \
-	head -n 1 $(1)/VERSION 2>/dev/null | grep -q '^wine-'
+# Fetch the tree of WINE_RELEASE (WINE_RELEASE_FETCH), whose `lib/wine/tests`
+# the conformance legs run, and under ISOLATED=1 clone those tests into the
+# isolated root; with them in place it does nothing and prints nothing.
 wine-tests:
-	cache='$(WINE_TESTS_CACHE)/$(WINE_RELEASE)' ; \
-	if ! { $(call wine_tests_complete,"$$cache") ; }; then \
-		[ -n '$(WINE_TESTS_CACHE)' ] || { echo "wine-tests: git names no directory to keep the tests of $(WINE_RELEASE) in; give WINE_TESTS, the lib/wine/tests of that release" >&2 ; exit 2 ; } ; \
-		echo "==> wine-tests: the lib/wine/tests of $(WINE_RELEASE) into $$cache" ; \
-		mkdir -p '$(WINE_TESTS_CACHE)' && fetch=$$(mktemp -d '$(WINE_TESTS_CACHE)/.fetch-$(WINE_RELEASE).XXXXXX') || exit 2 ; \
-		trap 'rm -rf "$$fetch"' EXIT ; \
-		curl -fsSL -o "$$fetch/asset.tar.xz" '$(WINE_RELEASE_ASSET)' || { echo "wine-tests: downloading $(WINE_RELEASE_ASSET) failed; nothing was kept" >&2 ; exit 2 ; } ; \
-		tar -xJf "$$fetch/asset.tar.xz" -C "$$fetch" wine/lib/wine/tests || { echo "wine-tests: $(WINE_RELEASE_ASSET) unpacks no wine/lib/wine/tests; nothing was kept" >&2 ; exit 2 ; } ; \
-		$(call wine_tests_complete,"$$fetch/wine/lib/wine/tests") || { echo "wine-tests: the lib/wine/tests of $(WINE_RELEASE_ASSET) lack a VERSION naming a Wine version, a d3d9_test.exe or the i386 d3d8_test.exe; nothing was kept" >&2 ; exit 2 ; } ; \
-		mv "$$fetch/wine/lib/wine/tests" "$$fetch/$(WINE_RELEASE)" && \
-		{ mv "$$fetch/$(WINE_RELEASE)" '$(WINE_TESTS_CACHE)/' 2>/dev/null || true ; } ; \
-		$(call wine_tests_complete,"$$cache") || { if [ -d "$$cache" ]; then \
-			echo "wine-tests: $$cache holds incomplete tests; remove it and run again" >&2 ; else \
-			echo "wine-tests: the tests of $(WINE_RELEASE) could not be moved into place at $$cache; nothing was kept" >&2 ; fi ; \
-			exit 2 ; } ; \
-	fi
+	$(WINE_RELEASE_FETCH)
 	$(if $(filter 1,$(ISOLATED)),clone='$(WINE_TESTS_PINNED)' ; \
 		$(call wine_tests_complete,"$$clone") || { rm -rf "$$clone" "$$clone.new" && \
-		$(call clone_tree,'$(WINE_TESTS_CACHE)/$(WINE_RELEASE)',"$$clone.new") && mv "$$clone.new" "$$clone" ; })
+		$(call clone_tree,'$(WINE_RELEASE_TREE)/lib/wine/tests',"$$clone.new") && mv "$$clone.new" "$$clone" ; })
 
 conformance: conformance-i686 conformance-arm64x
 
@@ -2143,7 +2240,7 @@ BENCH_LEG_BUILD = windows-i686 $(if $(filter arm64x,$(ARCH)),windows-arm64x) uni
 bench_leg_failed = [ $(1) -eq 0 ] || { echo "make bench-ab: the $(2) failed; the end of $(BENCH_AB_OUT)/$(3):" >&2; tail -n 40 '$(BENCH_AB_OUT)/$(3)' >&2; }
 # The layer directory of the leg $(1), `base` or `cand`, in the one tree.
 bench_layers = $(ISOLATED_ROOT)/layers/$(1)
-# $(1) = a Wine root. Takes the layer out of its mtld3d tree and leaves the
+# $(1) = a Wine root. Takes the layer out of its mtld3d trees and leaves the
 # markers in the default directories, so a process finds the layer only in
 # the directory its WINEDLLPATH names, and none without one.
 define BENCH_TREE_STRIP
@@ -2152,6 +2249,7 @@ for arch in i386-windows aarch64-windows; do \
 	rm -f "$$tree/$$arch/d3d9.dll" "$$tree/$$arch/mtld3d.dll" "$$tree/$$arch/d3d9.pdb" "$$tree/$$arch/mtld3d.pdb" \
 		"$$tree/$$arch/d3d8.dll" "$$tree/$$arch/d3d8.pdb" ; \
 done ; \
+rm -f "$(call D3D8_TREE,$(1))/i386-windows/d3d8.dll" "$(call D3D8_TREE,$(1))/i386-windows/d3d8.pdb" ; \
 rm -rf "$$tree/$(UNIX_WINEDIR_arm64)/mtld3d.so" "$$tree/$(UNIX_WINEDIR_arm64)/mtld3d.so.dSYM"
 endef
 # $(1) = a leg's layer directory, $(2) = the checkout whose production outputs
@@ -2798,9 +2896,9 @@ upgrade-incompat:
 # One-time bootstrap for a development machine or a CI runner. Split into leaves
 # for the same reason the test and lint targets are: a host-only leg needs no
 # nextest binary, and a CI leg no cargo-edit, so each piece stands alone and
-# this is the everything-at-once aggregate. Neither Wine nor llvm-mingw is
+# this is the everything-at-once aggregate. Neither llvm-mingw nor LLD is
 # installed here (`docs/BUILDING.md`).
-setup: setup-rust setup-nextest setup-dev
+setup: setup-rust setup-nextest setup-dev setup-wine
 
 setup-rust:
 	@echo "==> rustup: install $(RUST_STABLE) and $(RUST_NIGHTLY) with the cross-compile targets"
@@ -2828,6 +2926,13 @@ setup-rust:
 	mkdir -p $$dest && \
 	ln -sf $$bin/rust-lld $$dest/lld-link && \
 	ln -sf $$bin/llvm-ar $$dest/llvm-lib
+
+# The arm64 Wine of the release WINE_RELEASE pins, into WINE_RELEASE_TREE
+# (WINE_RELEASE_FETCH): the default WINE_SDK and the tests every conformance
+# leg runs. Fetched whatever WINE_SDK names, since the tests come from it
+# either way; with it in place this prints nothing.
+setup-wine:
+	$(WINE_RELEASE_FETCH)
 
 # Tooling only a person uses: cargo-edit backs `upgrade` and `upgrade-incompat`,
 # which no CI leg runs, so it stays out of `setup-rust` rather than being rebuilt

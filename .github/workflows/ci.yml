@@ -283,12 +283,12 @@ jobs:
       # into its own 2, so the step keeps the runner's stdout in
       # leg-output.txt, where the leg-report action below looks for that line
       # (see the conformance step for why the answer is a fresh machine).
-      # The install into WINE_SDK takes `d3d8.dll` (INSTALL_D3D8), which the
-      # d3d8 tests load.
+      # The install puts `d3d8.dll` into WINE_SDK's d3d8 tree, which the d3d8
+      # tests load under the rule the Makefile exports (WINE_COMPATDB).
       - id: leg
         run: |
           set -o pipefail
-          make ${{ matrix.target }} STAGE="$STAGE" INSTALL_D3D8=1 TIMEOUT=120 FAIL_FAST=0 SCALE="${{ matrix.scale }}" FILTER="$E2E_FILTER" LOG_DIR="$LOG_DIR" | tee "$RUNNER_TEMP/leg-output.txt"
+          make ${{ matrix.target }} STAGE="$STAGE" TIMEOUT=120 FAIL_FAST=0 SCALE="${{ matrix.scale }}" FILTER="$E2E_FILTER" LOG_DIR="$LOG_DIR" | tee "$RUNNER_TEMP/leg-output.txt"
         env:
           E2E_FILTER: ${{ inputs.e2e_filter }}
           RUST_LOG: ${{ inputs.e2e_log }}
@@ -389,16 +389,17 @@ jobs:
       # A `conformance_repeat` dispatch runs one subtest that many times in
       # place of the gate, on every job, and leaves the reading to the
       # artifact: each run's raw output ends with how the process ended, and
-      # the layer's debug log sits beside it. The install into WINE_SDK takes
-      # `d3d8.dll` (INSTALL_D3D8), which the d3d8 subtests load.
+      # the layer's debug log sits beside it. The install puts `d3d8.dll`
+      # into WINE_SDK's d3d8 tree, which the d3d8 subtests load under the
+      # rule the Makefile exports (WINE_COMPATDB).
       - id: leg
         run: |
           set -o pipefail
           if [ -n "$CONFORMANCE_REPEAT" ]; then
-            make conformance-isolate ONLY="$CONFORMANCE_ONLY" ARCH=${{ matrix.arch }} REPEAT="$CONFORMANCE_REPEAT" VARIANT=${{ matrix.variant }} LOG=debug STAGE="$STAGE" INSTALL_D3D8=1
+            make conformance-isolate ONLY="$CONFORMANCE_ONLY" ARCH=${{ matrix.arch }} REPEAT="$CONFORMANCE_REPEAT" VARIANT=${{ matrix.variant }} LOG=debug STAGE="$STAGE"
             exit
           fi
-          make ${{ matrix.target }} STAGE="$STAGE" INSTALL_D3D8=1 | tee "$RUNNER_TEMP/leg-output.txt"
+          make ${{ matrix.target }} STAGE="$STAGE" | tee "$RUNNER_TEMP/leg-output.txt"
         env:
           MTLD3D_CONFORMANCE_TIMEOUT_SECS: "600"
           # Every subtest's full output, which is what carries the
@@ -487,10 +488,10 @@ jobs:
       # which is the one tag `git describe` needs for the stamp, so every
       # other tag would only add to the fetch.
       - uses: actions/checkout@v7
-      # The toolchain first, since `version-check` needs the WINE_SDK the
-      # prepare action sets (only the native build's targets run without it);
+      # The toolchain and the WINE_SDK the bundle build below needs first
+      # (under CI the Makefile stops without it rather than fetching it);
       # then the version check, so a tag that disagrees with the manifests is
-      # answered before the bundle build below.
+      # answered before that build.
       - uses: ./.github/actions/prepare
       - name: version-check
         if: ${{ !inputs.release_dry_run }}
@@ -596,7 +597,7 @@ jobs:
         timeout-minutes: 20
         run: |
           set -o pipefail
-          make -o windows-i686 -o unix-arm64 test-e2e-i686 PROD=1 INSTALL_D3D8=1 TIMEOUT=120 FAIL_FAST=0 LOG_DIR="$LOG_DIR" | tee "$RUNNER_TEMP/leg-output.txt"
+          make -o windows-i686 -o unix-arm64 test-e2e-i686 PROD=1 TIMEOUT=120 FAIL_FAST=0 LOG_DIR="$LOG_DIR" | tee "$RUNNER_TEMP/leg-output.txt"
         env:
           LOG_DIR: ${{ runner.temp }}
       - name: Report the leg
@@ -626,14 +627,15 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
       # The binaries the leg loaded are the ones the bundle's `wine/` packs,
-      # byte for byte: the install put them into the mtld3d tree of WINE_SDK
-      # (the Makefile's MTLD3D_TREE), with `d3d9.dll` and `d3d8.dll`
-      # builtin-marked there as in the bundle.
+      # byte for byte: the install put them into the mtld3d trees of WINE_SDK
+      # (the Makefile's MTLD3D_TREE and, for `d3d8.dll`, D3D8_TREE), with
+      # `d3d9.dll` and `d3d8.dll` builtin-marked there as in the bundle.
       - name: The leg tested the packed binaries
         run: |
           tree="$WINE_SDK/lib/wine/d3d9/mtld3d"
+          d3d8tree="$WINE_SDK/lib/wine/d3d8/mtld3d"
           cmp windows/target/bundle/wine/i386-windows/d3d9.dll "$tree/i386-windows/d3d9.dll"
-          cmp windows/target/bundle/wine/i386-windows/d3d8.dll "$tree/i386-windows/d3d8.dll"
+          cmp windows/target/bundle/wine/i386-windows/d3d8.dll "$d3d8tree/i386-windows/d3d8.dll"
           cmp windows/target/bundle/wine/i386-windows/mtld3d.dll "$tree/i386-windows/mtld3d.dll"
           cmp windows/target/bundle/wine/aarch64-unix/mtld3d.so "$tree/aarch64-unix/mtld3d.so"
       - uses: actions/upload-artifact@v7

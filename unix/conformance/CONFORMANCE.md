@@ -14,14 +14,16 @@ by Wine's `dlls/d3d8/tests/`, whose `d3d8_test.exe` has three subtests,
 `device`, `visual` and `stateblock`. Only the unscaled i686 leg runs them:
 `d3d8.dll` is built for i686 alone, and it draws through the D3D9 device,
 whose own scaled leg covers the scaled coordinate space. They run against
-`d3d8.dll` only when the install put it into the mtld3d tree
-(`INSTALL_D3D8`, which every test install sets), and the runner refuses a
-d3d8 subtest whose process loaded no `mtld3d.dll` beside `d3d8.dll`
-(Wine's `+loaddll` trace), since that process ran Wine's own d3d8 and its
-counts say nothing about the layer. Their sites carry a `d3d8/` prefix
-(`d3d8/device.c:123`), their baseline entries the subtest names
-`d3d8-device`, `d3d8-visual` and `d3d8-stateblock`, and their clusters below
-the headings `### d3d8/<file>/<function>`.
+`d3d8.dll` only when the install put it into the `d3d8` family's mtld3d tree
+of a Mach9 v0.7.0 or later and the test process runs under the
+`d3d8=mtld3d` rule the Makefile exports in `WINE_COMPATDB`
+(`docs/BUILDING.md`, Install), and the runner refuses a d3d8 subtest whose
+process loaded no `mtld3d.dll` beside `d3d8.dll` (Wine's `+loaddll` trace),
+since that process ran Wine's own d3d8 and its counts say nothing about the
+layer. Their sites carry a `d3d8/` prefix (`d3d8/device.c:123`), their
+baseline entries the subtest names `d3d8-device`, `d3d8-visual` and
+`d3d8-stateblock`, and their clusters below the headings
+`### d3d8/<file>/<function>`.
 
 ## Running
 
@@ -69,7 +71,7 @@ A key with no entries yet makes its leg's run report every failing site as
 new and fail, and the runner says so in one line naming the key and `make
 conformance-baseline`. The header's `Wine:` line is one for the file and
 names the build of the tests every section was recorded against,
-`wine-12.0-rc1-67-g3fa2e261af`: the version of the Wine the tests were built
+`wine-12.0-rc1-76-gaf7a71d352`: the version of the Wine the tests were built
 from, never of the Wine that runs them. The Makefile tells the runner that
 version (`--tests-wine-version`) from the first of these that answers:
 
@@ -173,7 +175,7 @@ redact it.
 The test binaries are the `{i386,x86_64}-windows/d3d9_test.exe` of the
 pinned Mach9 release (athei/mach9), under its `lib/wine/tests`, and every
 leg runs that one build: a site is named by its `file:line`, which moves
-between Wine versions (v0.6.0 ships Wine 12.0-rc1's tests), so one
+between Wine versions (v0.7.0 ships Wine 12.0-rc1's tests), so one
 classification list can only serve one build of the tests. `WINE_TESTS`
 names the directory. Unless it is given, the conformance targets run the
 tests of the release the Makefile pins (`WINE_RELEASE`), which `make
@@ -1120,7 +1122,7 @@ they disagree. When a re-baseline adds or removes sites, update the matching
 cluster block (and its rationale) in the same commit.
 
 Line numbers refer to the build of the tests the baseline header names,
-Wine 12.0-rc1's (`wine-12.0-rc1-67-g3fa2e261af`, v0.6.0's), including the
+Wine 12.0-rc1's (`wine-12.0-rc1-76-gaf7a71d352`, v0.7.0's), including the
 dated notes below, which were renumbered from Wine 11.0's, then Wine
 11.19's, Wine 11.20's and Wine 11.21's lines with the rest; a note's
 "from <line> to <line>" pair keeps the lines of the two builds it compares.
@@ -1147,6 +1149,16 @@ The 2026-07-20 audit recorded every subtest-leg of Wine 11.0's tests
 `crash=0`; on Wine 11.19's tests some record `crash=1`, as the
 2026-10-18 note below says, and Wine 11.20's, 11.21's and 12.0-rc1's tests
 keep them.
+(The header moved from `wine-12.0-rc1-67-g3fa2e261af`, v0.6.0's, to
+`wine-12.0-rc1-76-gaf7a71d352`, v0.7.0's. `dlls/d3d9/tests` is the same in
+both, and `dlls/d3d8/tests` only gains a generated block of test-selection
+macros before each `START_TEST`, so no site moves. Recorded locally on an
+Apple Silicon machine under v0.7.0's own Wine with its test binaries: the
+arm64 Wine's keys (`i686-arm64`, `arm64x` and their `+scale` forms), with
+`d3d8.dll` loading from the `d3d8` family's mtld3d tree on `i686-arm64`.
+The flaky and ceiling pins kept their values: test_wndproc 4471 and 4476
+and test_cursor_clipping 14946 read 0 on every key, and test_fetch4 15786
+read 3, all tolerated. Every other site read its old count on every key.)
 (Every leg moved to Wine 12.0-rc1's tests, `wine-12.0-rc1-67-g3fa2e261af`,
 the build v0.6.0 of athei/mach9 publishes. Against Wine 11.21's,
 `dlls/d3d9/tests` only gains lines: `device.c` and `stateblock.c` are

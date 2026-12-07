@@ -10,9 +10,9 @@ source repository's `docs/BUILDING.md`. An older bundle installs by the
 - A Mac with Apple Silicon. On any other Metal device `CreateDevice` fails
   with `D3DERR_NOTAVAILABLE`.
 - macOS 26.4 or later, the oldest macOS Mach9 v0.4.0 and CrossOver Preview
-  run on. Mach9 v0.6.0, the release CI pins, needs macOS 27.
+  run on. Mach9 v0.7.0, the release CI pins, needs macOS 27.
 - An arm64 Wine, which brings its own x86 translation: the Wine engine of
-  [Mach9](https://github.com/athei/mach9) v0.6.0, the release CI pins, or an
+  [Mach9](https://github.com/athei/mach9) v0.7.0, the release CI pins, or an
   arm64 bottle of CrossOver Preview. An x86_64 Wine cannot load mtld3d.
 - A 64-bit prefix or bottle. 32-bit games run in it through WoW64.
 
@@ -81,12 +81,22 @@ cp wine/aarch64-windows/d3d9.dll "$T/aarch64-windows/"
 ```
 
 For Direct3D 8 games, also copy `d3d8.dll`, which is built for 32-bit games
-alone and runs on mtld3d's `d3d9.dll`. It then serves every 32-bit D3D8
-game of that Wine in place of Wine's d3d8:
+alone and runs on mtld3d's `d3d9.dll`, into `T8`:
 
 ```sh
-cp wine/i386-windows/d3d8.dll "$T/i386-windows/"
+T8="$WINE/lib/wine/d3d8/mtld3d"; [ -d "$WINE/lib/wine/d3d8" ] || T8="$T"
+cp wine/i386-windows/d3d8.dll "$T8/i386-windows/"
 ```
+
+A Mach9 Wine from v0.7.0 on keeps D3D8 in trees of its own under
+`lib/wine/d3d8`, and its bundle already holds the `d3d8.dll` of the mtld3d
+release it pins in the mtld3d one, which the copy replaces. Its compatdb
+gives that tree only to a game a rule sets `d3d8=mtld3d` for, such as
+`WINE_COMPATDB='exe=game.exe;d3d8=mtld3d'`, and only beside mtld3d's d3d9;
+every other D3D8 game keeps Wine's d3d8. A Mach9 built without that mtld3d
+tree has `lib/wine/d3d8` but no `T8`: the copy fails, and its D3D8 games
+stay on Wine's d3d8. In any other Wine `T8` is `T`, and the copy serves
+every 32-bit D3D8 game of that Wine in place of Wine's d3d8.
 
 ## Stock Wine, native-override route
 
@@ -552,6 +562,8 @@ builtin pair, only when loaded as a builtin.
 `mtld3d.so` goes from `wine/aarch64-unix` to the same directory of `T`,
 whatever the arch of the game. `T` is `$WINE/lib/wine/d3d9/mtld3d` in a Mach9
 Wine, whose subdirectories mirror `lib/wine`, and `$WINE/lib/wine` in any
+other Wine. The builtin `d3d8.dll` goes into `T8/i386-windows`: `T8` is
+`$WINE/lib/wine/d3d8/mtld3d` in a Mach9 Wine from v0.7.0 on, and `T` in any
 other Wine.
 
 - A Mach9 Wine's default `lib/wine` directories hold only placeholders.
@@ -560,7 +572,9 @@ other Wine.
 - An arm64 Wine loads x64 builtins from `aarch64-windows`, never from
   `x86_64-windows`, and runs the ARM64X pair's ARM64EC half as native code.
 - The source tree's `make install` does all of this for a Mach9 Wine and
-  re-stamps the placeholders (see `docs/BUILDING.md`).
+  re-stamps the placeholders (see `docs/BUILDING.md`). Into a Mach9 before
+  v0.7.0 it leaves `d3d8.dll` out, since `T` there would give it to every
+  32-bit D3D8 game.
 
 ### Prefix markers
 
