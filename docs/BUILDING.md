@@ -128,15 +128,26 @@ once. `d3d9.dll` gets Wine's builtin signature there, so it replaces Wine's
 own d3d9 for that tree. The build goes into the Wine's mtld3d subtree
 (`lib/wine/d3d9/mtld3d`), with markers in the default directories.
 
-The i686 build's `d3d8.dll` goes into that subtree only with
-`INSTALL_D3D8=1`, also signed and with no marker: Wine's own `d3d8.dll`
-keeps the default directory. A Mach9 whose compatdb sends d3d9 to mtld3d
-searches the subtree first, so a `d3d8.dll` there would switch every 32-bit
-D3D8 game from Wine's d3d8 to this one; a default `make install` therefore
-leaves it out, and removes one an earlier install left. Every install for a
-test run sets it: `ISOLATED=1` by default, the trees a leg sets up for
-itself, and the CI legs that install into `WINE_SDK`. Selecting mtld3d's
-`d3d8.dll` in Mach9 with a key of its own is athei/mach9#299.
+The i686 build's `d3d8.dll` goes where the Wine keeps Direct3D 8. A Mach9
+from v0.7.0 on has the `d3d8` family, `lib/wine/d3d8`, with a tree per
+implementation; `make install` puts `d3d8.dll` into its mtld3d tree,
+`lib/wine/d3d8/mtld3d/i386-windows`, signed, and stamps its i386 marker in
+the default directory as the Mach9 bundle does. A process gets that tree only
+under a compatdb rule that sets `d3d8=mtld3d`, and only beside mtld3d's d3d9;
+Wine's d3d8 stays the default. A Wine without the family, such as an older
+Mach9, searches the d3d9 subtree for `d3d8.dll` too, so a copy there would
+switch every 32-bit D3D8 game from Wine's d3d8 to this one: `make install`
+leaves it out and says so. Either way the install removes a `d3d8.dll` an
+earlier install left in the d3d9 subtree.
+
+An install for a test run, under `ISOLATED=1` or before a Wine test or
+conformance leg, puts `d3d8.dll` into the d3d9 subtree of `WINE_SDK` when
+that Wine has no family, so the end-to-end tests and the conformance
+subtests load it there, and the trees a leg sets up for itself get it the
+same way. A `WINE_INSTALL_DIR` beside it is a game's Wine and gets a plain
+install. Under a `WINE_SDK` with the family the Makefile exports
+`WINE_COMPATDB=exe=*;d3d8=mtld3d` to every Wine it starts, so the tests load
+it from the d3d8 tree.
 
 Each Wine gets the i686 build in `i386-windows`, the ARM64X build in
 `aarch64-windows`, from where an arm64 Wine loads the builtins of an x64
@@ -264,8 +275,8 @@ for i686 alone, so the ARM64X legs run none, and it draws through the D3D9
 device, whose scaled leg already covers the scaled coordinate space, so the
 scaled legs run none either. The runner runs those subtests with Wine's
 `+loaddll` trace and refuses one whose process loaded no `mtld3d.dll` beside
-`d3d8.dll`: that process ran Wine's own d3d8, which an install without
-`INSTALL_D3D8` leaves in place.
+`d3d8.dll`: that process ran Wine's own d3d8, as one does after an install
+that was not for a test run ([Install](#install)).
 
 Unless `WINE_TESTS` is given, every conformance target first runs `make
 wine-tests`, which downloads the release's asset with `curl` once, unpacks

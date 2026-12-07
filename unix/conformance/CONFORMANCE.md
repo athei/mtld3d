@@ -14,12 +14,12 @@ by Wine's `dlls/d3d8/tests/`, whose `d3d8_test.exe` has three subtests,
 `device`, `visual` and `stateblock`. Only the unscaled i686 leg runs them:
 `d3d8.dll` is built for i686 alone, and it draws through the D3D9 device,
 whose own scaled leg covers the scaled coordinate space. They run against
-`d3d8.dll` only when the install put it into the mtld3d tree
-(`INSTALL_D3D8`, which every test install sets), and the runner refuses a
-d3d8 subtest whose process loaded no `mtld3d.dll` beside `d3d8.dll`
-(Wine's `+loaddll` trace), since that process ran Wine's own d3d8 and its
-counts say nothing about the layer. Their sites carry a `d3d8/` prefix
-(`d3d8/device.c:123`), their baseline entries the subtest names
+`d3d8.dll` only when the install put it where the Wine gives it to the test
+process, which every test install does (`docs/BUILDING.md`, Install), and
+the runner refuses a d3d8 subtest whose process loaded no `mtld3d.dll`
+beside `d3d8.dll` (Wine's `+loaddll` trace), since that process ran Wine's
+own d3d8 and its counts say nothing about the layer. Their sites carry a
+`d3d8/` prefix (`d3d8/device.c:123`), their baseline entries the subtest names
 `d3d8-device`, `d3d8-visual` and `d3d8-stateblock`, and their clusters below
 the headings `### d3d8/<file>/<function>`.
 
