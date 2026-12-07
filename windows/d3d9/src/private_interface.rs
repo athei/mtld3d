@@ -48,7 +48,7 @@ pub struct PrivateOps {
 }
 
 impl PrivateOps {
-    /// The operations of a child object: its lock, never a refused `Reset`, no read lock, no surfaces.
+    /// A child object's operations: its lock, never a refused `Reset`, no read lock, no surfaces.
     pub const fn child(enter: fn(*mut c_void) -> ApiGuard) -> Self {
         Self {
             enter,

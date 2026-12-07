@@ -20,11 +20,11 @@ use mtld3d_types::{
     D3DERR_DEVICELOST, D3DERR_DEVICENOTRESET, D3DERR_INVALIDCALL, D3DFMT_A8R8G8B8, D3DFMT_ATI2,
     D3DFMT_DXT1, D3DFMT_INDEX16, D3DFMT_V8U8, D3DFMT_X8R8G8B8, D3DFVF_DIFFUSE, D3DFVF_XYZRHW,
     D3DLOCK_READONLY, D3DLOCKED_RECT, D3DPOOL_DEFAULT, D3DPOOL_MANAGED, D3DPOOL_SYSTEMMEM,
-    D3DPRESENT_PARAMETERS8, D3DPT_TRIANGLELIST,
-    D3DPT_TRIANGLESTRIP, D3DRS_ALPHABLENDENABLE, D3DRS_BLENDOP, D3DRS_CULLMODE, D3DRS_DESTBLEND,
-    D3DRS_SRCBLEND, D3DRS8_ZBIAS, D3DSBT_ALL, D3DSURFACE_DESC8, D3DSWAPEFFECT_DISCARD,
-    D3DUSAGE_WRITEONLY, Guid, IDirect3D8Vtbl, IDirect3DBuffer8Vtbl, IDirect3DCubeTexture8Vtbl,
-    IDirect3DDevice8Vtbl, IDirect3DSurface8Vtbl, IDirect3DTexture8Vtbl, IID_IDIRECT3DTEXTURE8,
+    D3DPRESENT_PARAMETERS8, D3DPT_TRIANGLELIST, D3DPT_TRIANGLESTRIP, D3DRS_ALPHABLENDENABLE,
+    D3DRS_BLENDOP, D3DRS_CULLMODE, D3DRS_DESTBLEND, D3DRS_SRCBLEND, D3DRS8_ZBIAS, D3DSBT_ALL,
+    D3DSURFACE_DESC8, D3DSWAPEFFECT_DISCARD, D3DUSAGE_WRITEONLY, Guid, IDirect3D8Vtbl,
+    IDirect3DBuffer8Vtbl, IDirect3DCubeTexture8Vtbl, IDirect3DDevice8Vtbl, IDirect3DSurface8Vtbl,
+    IDirect3DTexture8Vtbl, IID_IDIRECT3DTEXTURE8,
 };
 
 const SIZE: u32 = 64;
@@ -1334,24 +1334,24 @@ fn d3d8_copy_rects_moves_ati2_blocks() {
         assert_eq!(hr, D3D_OK, "CreateImageSurface({width}x{height}, ATI2)");
         image
     };
-    let copy = |src: *mut c_void, rect: Option<[i32; 4]>, dst: *mut c_void, at: Option<[i32; 2]>| {
-        let (rects, count): (*const c_void, u32) = rect
-            .as_ref()
-            .map_or((core::ptr::null(), 0), |r| (r.as_ptr().cast(), 1));
-        let points: *const c_void = at
-            .as_ref()
-            .map_or(core::ptr::null(), |p| p.as_ptr().cast());
-        call!(
-            IDirect3DDevice8Vtbl,
-            d.device,
-            copy_rects,
-            src,
-            rects,
-            count,
-            dst,
-            points
-        )
-    };
+    let copy =
+        |src: *mut c_void, rect: Option<[i32; 4]>, dst: *mut c_void, at: Option<[i32; 2]>| {
+            let (rects, count): (*const c_void, u32) = rect
+                .as_ref()
+                .map_or((core::ptr::null(), 0), |r| (r.as_ptr().cast(), 1));
+            let points: *const c_void =
+                at.as_ref().map_or(core::ptr::null(), |p| p.as_ptr().cast());
+            call!(
+                IDirect3DDevice8Vtbl,
+                d.device,
+                copy_rects,
+                src,
+                rects,
+                count,
+                dst,
+                points
+            )
+        };
     // An 8x8 ATI2 surface is four 16-byte blocks, block (x, y) at byte
     // `32 * y + 16 * x`.
     let block = |bytes: &[u8], x: usize, y: usize| bytes[32 * y + 16 * x..][..16].to_vec();
@@ -1374,7 +1374,11 @@ fn d3d8_copy_rects_moves_ati2_blocks() {
         "CopyRects, one block"
     );
     let read = read_whole(part, 64);
-    assert_eq!(block(&read, 0, 1), block(&pattern, 1, 0), "the block copied");
+    assert_eq!(
+        block(&read, 0, 1),
+        block(&pattern, 1, 0),
+        "the block copied"
+    );
     for (x, y) in [(0, 0), (1, 0), (1, 1)] {
         assert_eq!(block(&read, x, y), [0; 16], "block ({x}, {y}) untouched");
     }
