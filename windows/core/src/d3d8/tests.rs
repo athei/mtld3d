@@ -438,12 +438,27 @@ fn whole_lock_block_walk_steps_by_stored_block_rows() {
         whole_lock_block_walk(D3DFMT_ATI2, [4, 4, 8, 8], 8, 8),
         Some((48, 32))
     );
-    // A 6-wide surface stores two blocks a row; a rect may end off the grid.
+    // A 6x10 surface stores two blocks a row; a rect may end off the grid at
+    // the surface's own edge.
     assert_eq!(
         whole_lock_block_walk(D3DFMT_ATI2, [4, 8, 6, 10], 6, 10),
         Some((80, 32))
     );
-    // Off the block grid, or outside the surface.
+    // A right or bottom edge off the grid inside the surface would copy texels
+    // outside the rect.
+    for rect in [[4, 0, 6, 4], [0, 4, 4, 6], [0, 0, 6, 8]] {
+        assert_eq!(
+            whole_lock_block_walk(D3DFMT_ATI2, rect, 8, 8),
+            None,
+            "{rect:?}"
+        );
+    }
+    assert_eq!(
+        whole_lock_block_walk(D3DFMT_ATI2, [0, 4, 4, 6], 6, 10),
+        None,
+        "a bottom edge off the grid above the surface's"
+    );
+    // Off the block grid at the top left, or outside the surface.
     for rect in [
         [2, 0, 6, 4],
         [0, 2, 4, 6],

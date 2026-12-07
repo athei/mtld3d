@@ -839,7 +839,9 @@ pub fn rect_span(format: u32, width: u32, height: u32) -> Option<(usize, usize)>
 /// surface. Returns `(offset, stride)`.
 ///
 /// `None` unless `rect` (left, top, right, bottom) lies inside the `width` x
-/// `height` surface with its top-left corner on the block grid.
+/// `height` surface with every edge on the block grid, a right or bottom edge
+/// at the surface's own edge excepted: a copy moves whole blocks, and a
+/// partial one would write texels outside the rectangle.
 #[must_use]
 pub fn whole_lock_block_walk(
     format: u32,
@@ -853,8 +855,13 @@ pub fn whole_lock_block_walk(
     let mapping = map_d3d_format(format)?;
     let block_width = mapping.block_width().max(1);
     let block_height = mapping.block_height().max(1);
-    let [left, top, ..] = rect.map(i32::unsigned_abs);
-    if !left.is_multiple_of(block_width) || !top.is_multiple_of(block_height) {
+    let [left, top, right, bottom] = rect.map(i32::unsigned_abs);
+    let on_grid = |edge: u32, block: u32, extent: u32| edge.is_multiple_of(block) || edge == extent;
+    if !left.is_multiple_of(block_width)
+        || !top.is_multiple_of(block_height)
+        || !on_grid(right, block_width, width)
+        || !on_grid(bottom, block_height, height)
+    {
         return None;
     }
     let stride = width

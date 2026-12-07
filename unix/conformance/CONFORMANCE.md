@@ -2196,9 +2196,10 @@ inside todo block`, which the runner does not count. `test_3dc_formats`
 asks for ATI1 as well and still skips.
 
 D3D8's image surface is the exception: D3D8 makes it in system memory under
-the scratch pool's creation rule, ATI2 included. `d3d8.dll` creates it through the D3D9 device's `IMtld3dPrivate`
-interface, which makes the system-memory plain a D3D9 application cannot,
-so `d3d8/device.c/test_surface_blocks` (6575) and
+the scratch pool's creation rule, ATI2 included. `d3d8.dll` creates it
+through the D3D9 device's `IMtld3dPrivate` interface, which makes the
+system-memory plain a D3D9 application cannot, so
+`d3d8/device.c/test_surface_blocks` (6575) and
 `d3d8/device.c/test_resource_access` (10066) pass.
 
 ### d3d9ex.c/test_sysmem_draw
