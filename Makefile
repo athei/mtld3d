@@ -792,8 +792,9 @@ I686_CRT      := $(LLVM_MINGW)/i686-w64-mingw32/lib
 I686_SYSLIBS  := mingw32 mingwex ucrt gdi32 advapi32 user32 kernel32 mincore ws2_32 \
 	userenv bcrypt dbghelp synchronization
 
-# $(1) = crate and DLL name, $(2) = its `.def` under `windows/`. The compiler
-# runtime's path is asked of the install's clang when the link runs, after
+# $(1) = crate and DLL name, $(2) = its `.def` under `windows/`, $(3) = its
+# version resource (D3D_VERSION_RES), if it has one. The compiler runtime's
+# path is asked of the install's clang when the link runs, after
 # LLVM_MINGW_REQUIRE has checked the install.
 #
 # Both PE links pass `/Brepro`, so linking the same objects again gives the
@@ -806,7 +807,7 @@ define i686_link
 lld-link -lldmingw /dll /machine:x86 /nodefaultlib /opt:ref,icf /largeaddressaware /Brepro \
 	/entry:DllMainCRTStartup /def:windows/$(2) \
 	/debug /pdb:$(OUT_i386)/$(1).pdb /pdbaltpath:%_PDB% /out:$(OUT_i386)/$(1).dll \
-	$(I686_CRT)/dllcrt2.o $(OUT_i386)/$(1).lib \
+	$(I686_CRT)/dllcrt2.o $(OUT_i386)/$(1).lib $(3) \
 	$(foreach lib,$(I686_SYSLIBS),$(I686_CRT)/lib$(lib).a) \
 	"$$('$(LLVM_MINGW)/bin/clang' --target=i686-w64-mingw32 -print-libgcc-file-name)" \
 	$(WINE_SDK)/lib/wine/i386-windows/libntdll.a
@@ -821,10 +822,14 @@ windows-i686:
 	done
 	$(call SNMALLOC_CHECK_ARCHIVES,$(OUT_i386)/d3d9.lib)
 	$(call i686_link,mtld3d,shim/mtld3d.def)
-	$(call i686_link,d3d9,d3d9/d3d9.def)
+	$(call D3D_VERSION_RES,d3d9,$(OUT_i386)/d3d9.res)
+	$(call i686_link,d3d9,d3d9/d3d9.def,$(OUT_i386)/d3d9.res)
 	$(call EXPORT_ORDINAL_GATE,$(OUT_i386)/d3d9.dll)
-	$(call i686_link,d3d8,d3d8/d3d8.def)
+	$(call D3D_VERSION_GATE,$(OUT_i386)/d3d9.dll)
+	$(call D3D_VERSION_RES,d3d8,$(OUT_i386)/d3d8.res)
+	$(call i686_link,d3d8,d3d8/d3d8.def,$(OUT_i386)/d3d8.res)
 	$(call EXPORT_ORDINAL_GATE,$(OUT_i386)/d3d8.dll,windows/d3d8/d3d8.def)
+	$(call D3D_VERSION_GATE,$(OUT_i386)/d3d8.dll)
 	$(WINEBUILD) --builtin $(OUT_i386)/mtld3d.dll
 	$(WINEBUILD) --fake-module -o $(OUT_i386)/mtld3d.fake.dll -b i686-windows --dll $(OUT_i386)/mtld3d.dll
 
@@ -882,13 +887,14 @@ ARM64X_SYSLIBS     := mingw32 mingwex ucrt kernel32 mincore user32 advapi32 gdi3
 # build-script or link error: an llvm-mingw install of release 20260826 or
 # newer, whose aarch64 sysroot carries the hybrid objects the ARM64X link
 # takes, with the startup objects of every sysroot a PE image links from, the
-# compilers of the C and C++ of build scripts, and the two tools the checks
-# below run. One shell line that exits 2 with a message on the first thing
+# compilers of the C and C++ of build scripts, the two tools the checks below
+# run, and the resource compiler of D3D_VERSION_RES, whose preprocessor is that
+# clang. One shell line that exits 2 with a message on the first thing
 # missing.
 LLVM_MINGW_MIN := 20260826
 define LLVM_MINGW_REQUIRE
 [ -n '$(LLVM_MINGW)' ] || { echo "LLVM_MINGW is not set; it names the llvm-mingw install ($(LLVM_MINGW_MIN) or newer) whose CRT, import libraries and headers every PE build takes" >&2; exit 2; }; \
-for file in bin/llvm-nm bin/llvm-readobj bin/clang bin/clang++ \
+for file in bin/llvm-nm bin/llvm-readobj bin/llvm-rc bin/clang bin/clang++ \
 	i686-w64-mingw32/lib/dllcrt2.o x86_64-w64-mingw32/lib/crt2.o aarch64-w64-mingw32/lib/dllcrt2.o; do \
 	[ -e '$(LLVM_MINGW)/'$$file ] || { echo "LLVM_MINGW=$(LLVM_MINGW) has no $$file; it names an llvm-mingw install, $(LLVM_MINGW_MIN) or newer" >&2; exit 2; }; \
 done; \
@@ -941,13 +947,14 @@ for lib in $(1); do \
 done
 endef
 
-# $(1) = crate and DLL name, $(2) = its `.def` under `windows/`. `/Brepro` as
-# for the i686 link (see `i686_link`).
+# $(1) = crate and DLL name, $(2) = its `.def` under `windows/`, $(3) = its
+# version resource, if it has one, which both views of the image share.
+# `/Brepro` as for the i686 link (see `i686_link`).
 define arm64x_link
 $(ARM64X_LLD) -lldmingw /dll /machine:arm64x /nodefaultlib /opt:ref,icf /Brepro \
 	/entry:DllMainCRTStartup /def:windows/$(2) /defarm64native:windows/$(2) \
 	/debug /pdb:$(OUT_arm64x)/$(1).pdb /out:$(OUT_arm64x)/$(1).dll \
-	$(ARM64X_CRT)/dllcrt2.o $(OUT_arm64)/$(1).lib $(OUT_arm64ec)/$(1).lib \
+	$(ARM64X_CRT)/dllcrt2.o $(OUT_arm64)/$(1).lib $(OUT_arm64ec)/$(1).lib $(3) \
 	$(foreach lib,$(ARM64X_SYSLIBS),$(ARM64X_CRT)/lib$(lib).a) \
 	$(WINE_SDK)/lib/wine/aarch64-windows/libntdll.a
 endef
@@ -966,8 +973,10 @@ windows-arm64x:
 	$(call SNMALLOC_CHECK_ARCHIVES,$(OUT_arm64)/d3d9.lib $(OUT_arm64ec)/d3d9.lib)
 	mkdir -p $(OUT_arm64x)
 	$(call arm64x_link,mtld3d,shim/mtld3d.def)
-	$(call arm64x_link,d3d9,d3d9/d3d9.def)
+	$(call D3D_VERSION_RES,d3d9,$(OUT_arm64x)/d3d9.res)
+	$(call arm64x_link,d3d9,d3d9/d3d9.def,$(OUT_arm64x)/d3d9.res)
 	$(call EXPORT_ORDINAL_GATE,$(OUT_arm64x)/d3d9.dll)
+	$(call D3D_VERSION_GATE,$(OUT_arm64x)/d3d9.dll)
 	$(WINEBUILD) --builtin $(OUT_arm64x)/mtld3d.dll
 	$(WINEBUILD) --fake-module -o $(OUT_arm64x)/mtld3d.fake.dll -b aarch64-windows -marm64x --dll $(OUT_arm64x)/mtld3d.dll
 	$(call HYBRID_PLACEHOLDER_CHECK,$(OUT_arm64x)/mtld3d.fake.dll)
@@ -1241,6 +1250,42 @@ printf '%s\n' "$$expected" | while read -r ord name; do \
 done || exit 1
 endef
 
+# The file and product version of `d3d9.dll` and `d3d8.dll`: the version Wine's
+# own d3d9 and d3d8 carry, so a program that reads the DirectX version from the
+# file (`GetFileVersionInfo`) gets the answer it gets under Wine's d3d9. Each PE
+# leg compiles `windows/version.rc`, which holds the rest of the resource, into
+# one `.res` per DLL (D3D_VERSION_RES: $(1) = the DLL's name, $(2) = the `.res`)
+# and links it in. llvm-rc runs the clang beside it as the preprocessor that
+# fills in the defines. A `.res` holds no time stamp and LLD writes zero for the
+# resource directory's, so a link of the same inputs stays the same bytes.
+D3D_FILE_VERSION := 5.3.1.904
+COMMA := ,
+define D3D_VERSION_RES
+'$(LLVM_MINGW)/bin/llvm-rc' -DD3D_FILE_VERSION=$(subst .,$(COMMA),$(D3D_FILE_VERSION)) \
+	'-DD3D_FILE_VERSION_STR="$(D3D_FILE_VERSION)"' '-DD3D_FILE_NAME="$(1).dll"' \
+	-FO $(2) windows/version.rc
+endef
+
+# The check that the DLL $(1) carries a VERSIONINFO resource whose fixed part
+# gives D3D_FILE_VERSION as both file and product version. It reads the
+# resource data `llvm-readobj` dumps as one hex string and looks for the
+# VS_FIXEDFILEINFO signature followed by its structure version and the two
+# versions. Each version is two little-endian 32-bit halves, so the bytes of
+# each half's low word (the minor or the build number) come first. The PE legs
+# run it on every `d3d9.dll` and `d3d8.dll` they link, and `bundle` on each copy
+# it packs.
+define D3D_VERSION_GATE
+dll=$(1) ; \
+dump=$$($(PRODUCTION_ASSERT_TOOLS)/llvm-readobj --coff-resources $$dll) || { echo "d3d-version-gate: cannot read the resources of $$dll" >&2; exit 1; } ; \
+expected=$$(awk -v v=$(D3D_FILE_VERSION) 'BEGIN { split(v, p, "."); \
+	w = sprintf("%02X%02X%02X%02X%02X%02X%02X%02X", p[2] % 256, int(p[2] / 256), p[1] % 256, int(p[1] / 256), \
+		p[4] % 256, int(p[4] / 256), p[3] % 256, int(p[3] / 256)); \
+	print "BD04EFFE00000100" w w }') ; \
+data=$$(printf '%s\n' "$$dump" | awk '/^ *[0-9A-F]+: / { sub(/^ *[0-9A-F]+: /, ""); sub(/ *\|.*/, ""); gsub(/ /, ""); printf "%s", $$0 }') ; \
+case "$$data" in *"$$expected"*) ;; \
+*) echo "d3d-version-gate: $$dll carries no VERSIONINFO resource with file and product version $(D3D_FILE_VERSION)" >&2; exit 1 ;; esac
+endef
+
 # The probe every install leaf waits for, which make runs once however many
 # leaves an invocation takes.
 hybrid-winebuild-check:
@@ -1365,6 +1410,11 @@ bundle: all
 	cp -c $(OUT_i386)/d3d9.dll             $(BUNDLE_STAGE)/native/i386-windows/
 	cp -c $(OUT_i386)/d3d8.dll             $(BUNDLE_STAGE)/native/i386-windows/
 	cp -c $(OUT_arm64x)/d3d9.dll           $(BUNDLE_STAGE)/native/aarch64-windows/
+	for f in $(BUNDLE_STAGE)/wine/i386-windows/d3d9.dll $(BUNDLE_STAGE)/wine/i386-windows/d3d8.dll \
+	         $(BUNDLE_STAGE)/wine/aarch64-windows/d3d9.dll $(BUNDLE_STAGE)/native/i386-windows/d3d9.dll \
+	         $(BUNDLE_STAGE)/native/i386-windows/d3d8.dll $(BUNDLE_STAGE)/native/aarch64-windows/d3d9.dll ; do \
+		$(call D3D_VERSION_GATE,$$f) ; \
+	done
 	cp -c $(CURDIR)/mtld3d.conf            $(BUNDLE_STAGE)/
 	cp -c $(CURDIR)/INSTALL.md             $(BUNDLE_STAGE)/
 	cp -c $(CURDIR)/LICENSE                $(BUNDLE_STAGE)/
