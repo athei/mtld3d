@@ -1153,13 +1153,12 @@ keep them.
 `wine-12.0-rc1-76-gaf7a71d352`, v0.7.0's. `dlls/d3d9/tests` is the same in
 both, and `dlls/d3d8/tests` only gains a generated block of test-selection
 macros before each `START_TEST`, so no site moves. Recorded locally on an
-Apple Silicon machine under v0.7.0's own Wine with its test binaries, with
-`d3d8.dll` loading from the `d3d8` family's mtld3d tree, on the
-`i686-arm64` key only: every site read its old count, and the flaky and
-ceiling pins kept their values, test_wndproc 4471 and 4476 and
-test_cursor_clipping 14946 reading 0 and test_fetch4 15786 reading 3. The
-`arm64x` key and both `+scale` keys keep their v0.6.0 recordings until they
-are re-recorded.)
+Apple Silicon machine under v0.7.0's own Wine with its test binaries: the
+arm64 Wine's keys (`i686-arm64`, `arm64x` and their `+scale` forms), with
+`d3d8.dll` loading from the `d3d8` family's mtld3d tree on `i686-arm64`.
+The flaky and ceiling pins kept their values: test_wndproc 4471 and 4476
+and test_cursor_clipping 14946 read 0 on every key, and test_fetch4 15786
+read 3, all tolerated. Every other site read its old count on every key.)
 (Every leg moved to Wine 12.0-rc1's tests, `wine-12.0-rc1-67-g3fa2e261af`,
 the build v0.6.0 of athei/mach9 publishes. Against Wine 11.21's,
 `dlls/d3d9/tests` only gains lines: `device.c` and `stateblock.c` are
