@@ -454,14 +454,14 @@ pub fn run_subtest(
     }
 
     // A `d3d8_test.exe` that ran Wine's own `d3d8.dll` measured wined3d, so
-    // its counts say nothing about the layer: an install that was no test
-    // install, or a Wine that searches its own d3d8 first.
+    // its counts say nothing about the layer: a Wine without the d3d8
+    // family's mtld3d tree, or a process without the d3d8=mtld3d rule.
     if subtest.is_d3d8() && !gpu_hang && !scan::loaded_mtld3d_d3d8(&combined) {
         return Err(format!(
             "{leg}/{subtest}: the test process loaded no mtld3d.dll beside d3d8.dll, so the \
-             d3d8.dll it ran is not mtld3d's; run the leg through its make target, whose test \
-             install puts d3d8.dll where the Wine gives it to the test process, and check \
-             that the Wine searches the mtld3d tree for d3d8"
+             d3d8.dll it ran is not mtld3d's; the Wine needs the d3d8 family's mtld3d tree \
+             (Mach9 v0.7.0 or later) with the install's d3d8.dll in it, and the process the \
+             compatdb rule d3d8=mtld3d, which the Makefile exports in WINE_COMPATDB"
         ));
     }
 

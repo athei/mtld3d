@@ -283,8 +283,8 @@ jobs:
       # into its own 2, so the step keeps the runner's stdout in
       # leg-output.txt, where the leg-report action below looks for that line
       # (see the conformance step for why the answer is a fresh machine).
-      # The leg's install into WINE_SDK is a test install, which takes
-      # `d3d8.dll` (the Makefile's TEST_INSTALL); the d3d8 tests load it.
+      # The install puts `d3d8.dll` into WINE_SDK's d3d8 tree, which the d3d8
+      # tests load under the rule the Makefile exports (WINE_COMPATDB).
       - id: leg
         run: |
           set -o pipefail
@@ -389,9 +389,9 @@ jobs:
       # A `conformance_repeat` dispatch runs one subtest that many times in
       # place of the gate, on every job, and leaves the reading to the
       # artifact: each run's raw output ends with how the process ended, and
-      # the layer's debug log sits beside it. The leg's install into WINE_SDK
-      # is a test install, which takes `d3d8.dll` (the Makefile's
-      # TEST_INSTALL); the d3d8 subtests load it.
+      # the layer's debug log sits beside it. The install puts `d3d8.dll`
+      # into WINE_SDK's d3d8 tree, which the d3d8 subtests load under the
+      # rule the Makefile exports (WINE_COMPATDB).
       - id: leg
         run: |
           set -o pipefail
@@ -627,16 +627,13 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
       # The binaries the leg loaded are the ones the bundle's `wine/` packs,
-      # byte for byte: the install put them into the mtld3d tree of WINE_SDK
-      # (the Makefile's MTLD3D_TREE), with `d3d9.dll` and `d3d8.dll`
-      # builtin-marked there as in the bundle. `d3d8.dll` is in the d3d8 tree
-      # (D3D8_TREE) of a Wine with the `d3d8` family, and in the d3d9 tree of
-      # one without it.
+      # byte for byte: the install put them into the mtld3d trees of WINE_SDK
+      # (the Makefile's MTLD3D_TREE and, for `d3d8.dll`, D3D8_TREE), with
+      # `d3d9.dll` and `d3d8.dll` builtin-marked there as in the bundle.
       - name: The leg tested the packed binaries
         run: |
           tree="$WINE_SDK/lib/wine/d3d9/mtld3d"
           d3d8tree="$WINE_SDK/lib/wine/d3d8/mtld3d"
-          [ -d "$WINE_SDK/lib/wine/d3d8" ] || d3d8tree="$tree"
           cmp windows/target/bundle/wine/i386-windows/d3d9.dll "$tree/i386-windows/d3d9.dll"
           cmp windows/target/bundle/wine/i386-windows/d3d8.dll "$d3d8tree/i386-windows/d3d8.dll"
           cmp windows/target/bundle/wine/i386-windows/mtld3d.dll "$tree/i386-windows/mtld3d.dll"

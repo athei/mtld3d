@@ -10,9 +10,9 @@ source repository's `docs/BUILDING.md`. An older bundle installs by the
 - A Mac with Apple Silicon. On any other Metal device `CreateDevice` fails
   with `D3DERR_NOTAVAILABLE`.
 - macOS 26.4 or later, the oldest macOS Mach9 v0.4.0 and CrossOver Preview
-  run on. Mach9 v0.6.0, the release CI pins, needs macOS 27.
+  run on. Mach9 v0.7.0, the release CI pins, needs macOS 27.
 - An arm64 Wine, which brings its own x86 translation: the Wine engine of
-  [Mach9](https://github.com/athei/mach9) v0.6.0, the release CI pins, or an
+  [Mach9](https://github.com/athei/mach9) v0.7.0, the release CI pins, or an
   arm64 bottle of CrossOver Preview. An x86_64 Wine cannot load mtld3d.
 - A 64-bit prefix or bottle. 32-bit games run in it through WoW64.
 
@@ -93,7 +93,9 @@ A Mach9 Wine from v0.7.0 on keeps D3D8 in trees of its own under
 release it pins in the mtld3d one, which the copy replaces. Its compatdb
 gives that tree only to a game a rule sets `d3d8=mtld3d` for, such as
 `WINE_COMPATDB='exe=game.exe;d3d8=mtld3d'`, and only beside mtld3d's d3d9;
-every other D3D8 game keeps Wine's d3d8. In any other Wine `T8` is `T`, and
+every other D3D8 game keeps Wine's d3d8. A Mach9 built without that mtld3d
+tree has `lib/wine/d3d8` but no `T8`: the copy fails, and its D3D8 games
+stay on Wine's d3d8. In any other Wine `T8` is `T`, and
 the copy serves every 32-bit D3D8 game of that Wine in place of Wine's d3d8.
 
 ## Stock Wine, native-override route

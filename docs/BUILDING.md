@@ -54,7 +54,7 @@ The versions CI pins (the stable Rust toolchain, nextest and llvm-mingw) are
 in the `env` block of [`ci.yml`](../.github/workflows/ci.yml). The nightly
 that runs rustfmt (`RUST_NIGHTLY`) and the Mach9 release whose arm64 Wine
 xcode-27 runs and whose tests every conformance leg runs (`WINE_RELEASE`,
-v0.6.0, which needs macOS 27) are pinned in the Makefile for local runs and
+v0.7.0, which needs macOS 27) are pinned in the Makefile for local runs and
 CI alike, and the macOS deployment target, 26.0, is in
 [`unix/.cargo/config.toml`](../unix/.cargo/config.toml). Users need macOS
 26.4 or later, the floor of Mach9 v0.4.0 and CrossOver Preview. The native
@@ -135,19 +135,18 @@ implementation; `make install` puts `d3d8.dll` into its mtld3d tree,
 the default directory as the Mach9 bundle does. A process gets that tree only
 under a compatdb rule that sets `d3d8=mtld3d`, and only beside mtld3d's d3d9;
 Wine's d3d8 stays the default. A Wine without the family, such as an older
-Mach9, searches the d3d9 subtree for `d3d8.dll` too, so a copy there would
-switch every 32-bit D3D8 game from Wine's d3d8 to this one: `make install`
-leaves it out and says so. Either way the install removes a `d3d8.dll` an
-earlier install left in the d3d9 subtree.
+Mach9, or a family without the mtld3d tree, gets no `d3d8.dll`, with one
+line saying why: a Wine without the family searches the d3d9 subtree for
+`d3d8.dll` too, so a copy there would switch every 32-bit D3D8 game from
+Wine's d3d8 to this one. Either way the install removes a `d3d8.dll` an
+earlier install left in the d3d9 subtree. Every install follows these rules,
+a test leg's included.
 
-An install for a test run, under `ISOLATED=1` or before a Wine test or
-conformance leg, puts `d3d8.dll` into the d3d9 subtree of `WINE_SDK` when
-that Wine has no family, so the end-to-end tests and the conformance
-subtests load it there, and the trees a leg sets up for itself get it the
-same way. A `WINE_INSTALL_DIR` beside it is a game's Wine and gets a plain
-install. Under a `WINE_SDK` with the family the Makefile exports
-`WINE_COMPATDB=exe=*;d3d8=mtld3d` to every Wine it starts, so the tests load
-it from the d3d8 tree.
+Under a `WINE_SDK` with the family the Makefile exports `WINE_COMPATDB` to
+every Wine it starts, with the rule `exe=*;d3d8=mtld3d` as its first line, so
+the tests load `d3d8.dll` from the d3d8 tree. A `WINE_COMPATDB` the caller
+sets follows on the next lines; compatdb lets a later rule win, so
+`WINE_COMPATDB='exe=*;d3d9=wined3d' make conformance-i686` still applies.
 
 Each Wine gets the i686 build in `i386-windows`, the ARM64X build in
 `aarch64-windows`, from where an arm64 Wine loads the builtins of an x64
@@ -198,6 +197,12 @@ AMD64 copies it took then, so this leg installs into a private clone of
 `WINE_SDK` with a prefix created after the install, and never writes into
 `WINE_SDK` itself. Its test binaries link like the x86 legs', against
 llvm-mingw's CRT.
+
+The D3D8 tests of the 32-bit legs, and the d3d8 subtests of the i686
+conformance leg, need a `WINE_SDK` with the `d3d8` family and its mtld3d
+tree, Mach9 v0.7.0 or later ([Install](#install)). Under any other the
+install leaves `d3d8.dll` out, and those tests fail, the end-to-end ones with
+`this is not the layer's d3d8.dll`.
 
 `make check` also lints and unit-tests a `PERF=1` build, the only build of a
 gate that compiles the perf telemetry and its tests. It goes into `target/perf`
@@ -275,8 +280,9 @@ for i686 alone, so the ARM64X legs run none, and it draws through the D3D9
 device, whose scaled leg already covers the scaled coordinate space, so the
 scaled legs run none either. The runner runs those subtests with Wine's
 `+loaddll` trace and refuses one whose process loaded no `mtld3d.dll` beside
-`d3d8.dll`: that process ran Wine's own d3d8, as one does after an install
-that was not for a test run ([Install](#install)).
+`d3d8.dll`: that process ran Wine's own d3d8, as one does under a Wine
+without the `d3d8` family's mtld3d tree, or without the `d3d8=mtld3d` rule
+the Makefile exports ([Install](#install)).
 
 Unless `WINE_TESTS` is given, every conformance target first runs `make
 wine-tests`, which downloads the release's asset with `curl` once, unpacks

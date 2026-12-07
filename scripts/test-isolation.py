@@ -910,7 +910,13 @@ class InstallLayoutTests(FakeWineTestCase):
         self.assertFalse((self.arm64 / "lib/wine/x86_64-windows/d3d9.dll").exists())
         self.assertFalse(list(self.arm64.rglob("x86_64-unix")))
 
-    D3D8_SKIPPED = " has no lib/wine/d3d8 (the d3d8 family of Mach9 v0.7.0 and later) and gets no d3d8.dll"
+    # The lines an install that leaves `d3d8.dll` out prints, after the Wine's root.
+    NO_FAMILY = " gets no d3d8.dll: it has no lib/wine/d3d8 (the d3d8 family of Mach9 v0.7.0 and later)"
+    NO_MTLD3D_TREE = " gets no d3d8.dll: its d3d8 family has no mtld3d tree ("
+
+    def skipped(self, output, wine):
+        # Every line saying `wine` gets no d3d8.dll, whatever the reason.
+        return self.printed(output, f"{wine} gets no d3d8.dll: ")
 
     def add_d3d8_family(self, wine):
         # The `d3d8` family of a Mach9 from v0.7.0 on: an i386-only tree per
@@ -919,7 +925,7 @@ class InstallLayoutTests(FakeWineTestCase):
             (wine / f"lib/wine/d3d8/{impl}/i386-windows").mkdir(parents=True)
 
     def leave_d3d8_in_the_d3d9_tree(self, wine):
-        # What an earlier test install left there.
+        # What an earlier install into a Wine without the family left there.
         tree = wine / "lib/wine/d3d9/mtld3d/i386-windows"
         (tree / "d3d8.dll").write_bytes(self.fake_pe(0x014c, "an earlier install"))
         (tree / "d3d8.pdb").write_text("an earlier install")
@@ -930,14 +936,16 @@ class InstallLayoutTests(FakeWineTestCase):
         # install left there.
         self.leave_d3d8_in_the_d3d9_tree(self.arm64)
         output = self.install()
-        self.assertEqual(len(self.printed(output, f"{self.arm64}{self.D3D8_SKIPPED}")), 1, output)
+        self.assertEqual(self.skipped(output, self.arm64), [f"{self.arm64}{self.NO_FAMILY} and in its d3d9 "
+                                                            "tree d3d8.dll would switch every 32-bit D3D8 game "
+                                                            "from Wine's d3d8"], output)
         self.assertEqual(list(self.arm64.rglob("d3d8.*")), [])
 
     def test_a_wine_with_the_d3d8_family_gets_d3d8_in_its_tree_and_not_in_the_d3d9_one(self):
         self.add_d3d8_family(self.arm64)
         self.leave_d3d8_in_the_d3d9_tree(self.arm64)
         output = self.install()
-        self.assertEqual(self.printed(output, f"{self.arm64}{self.D3D8_SKIPPED}"), [], output)
+        self.assertEqual(self.skipped(output, self.arm64), [], output)
         tree = self.arm64 / "lib/wine/d3d8/mtld3d/i386-windows"
         self.assertEqual(self.content(tree / "d3d8.dll"), "i386-windows")
         self.assertEqual((tree / "d3d8.pdb").read_text(), "i386-windows")
@@ -950,36 +958,50 @@ class InstallLayoutTests(FakeWineTestCase):
                           "lib/wine/d3d8/mtld3d/i386-windows/d3d8.pdb",
                           "lib/wine/i386-windows/d3d8.dll"])
 
-    def test_a_d3d8_family_without_the_mtld3d_tree_fails_the_install_and_it_is_not_created(self):
+    def test_a_d3d8_family_without_the_mtld3d_tree_skips_d3d8_and_installs_the_rest(self):
+        # A Mach9 built with wined3d alone in its D3D8_IMPLS: d3d8 is optional,
+        # so the install goes on without it and creates no tree.
         (self.arm64 / "lib/wine/d3d8/wined3d/i386-windows").mkdir(parents=True)
-        before = self.snapshot(self.arm64)
         missing = self.arm64 / "lib/wine/d3d8/mtld3d/i386-windows"
-        output = self.install(succeeds=False)
-        self.assertEqual(len(self.printed(output, f"{missing} does not exist")), 1, output)
-        self.assertEqual(self.snapshot(self.arm64), before)
+        output = self.install()
+        self.assertEqual(self.skipped(output, self.arm64), [f"{self.arm64}{self.NO_MTLD3D_TREE}{missing})"],
+                         output)
+        self.assertFalse(missing.parent.exists())
+        self.assertEqual(list(self.arm64.rglob("d3d8.*")), [])
+        self.assertEqual(self.content(self.arm64 / "lib/wine/d3d9/mtld3d/i386-windows/d3d9.dll"),
+                         "i386-windows")
+
+    def test_a_game_wine_with_the_family_beside_a_wine_sdk_without_it(self):
+        # Each tree is judged by itself.
+        game = self.make_wine("game", self.ARM64_DIRS)
+        self.add_d3d8_family(game)
+        output = self.install(f"WINE_INSTALL_DIR={game}")
+        self.assertEqual(self.content(game / "lib/wine/d3d8/mtld3d/i386-windows/d3d8.dll"), "i386-windows")
+        self.assertEqual(self.skipped(output, game), [], output)
+        self.assertEqual(len(self.skipped(output, self.arm64)), 1, output)
+        self.assertEqual(list(self.arm64.rglob("d3d8.*")), [])
 
     def run_i686_leg(self, *arguments):
         # The i686 e2e leg from a stage whose runner prints the compatdb rules
-        # it was started with, against the fake Wine, whose tools do nothing.
+        # it was started with, one line, against the fake Wine, whose tools do
+        # nothing.
         (self.stage / "tests/i686").mkdir(parents=True, exist_ok=True)
         (self.stage / "tests/i686/e2e-fixture.exe").touch()
         runner = self.stage / "e2e/arm64/mtld3d-e2e"
         runner.parent.mkdir(parents=True, exist_ok=True)
-        runner.write_text("#!/bin/sh\nprintf 'runner:WINE_COMPATDB=%s\\n' \"${WINE_COMPATDB-unset}\"\n")
+        runner.write_text("#!/bin/sh\nprintf 'runner:WINE_COMPATDB=%s\\n' "
+                          "\"$(printf '%s' \"${WINE_COMPATDB-unset}\" | tr '\\n' '|')\"\n")
         runner.chmod(0o755)
         output = self.run_make(f"STAGE={self.stage}", *arguments, "test-e2e-i686")
         return output, self.printed(output, "runner:")
 
-    def test_a_test_leg_takes_d3d8_where_the_wine_gives_it_to_the_tests(self):
-        # Into WINE_SDK, which the tests run under, and not into a game's
-        # WINE_INSTALL_DIR beside it.
-        game = self.make_wine("game", self.ARM64_DIRS)
+    def test_a_test_leg_loads_d3d8_from_the_d3d8_tree_under_the_rule(self):
+        # Without the family the leg's install leaves it out like any other,
+        # and the tests run under no rule of the Makefile's.
         d3d9_tree = self.arm64 / "lib/wine/d3d9/mtld3d/i386-windows"
-        output, runs = self.run_i686_leg(f"WINE_INSTALL_DIR={game}")
-        self.assertEqual(self.content(d3d9_tree / "d3d8.dll"), "i386-windows")
-        self.assertEqual(list(game.rglob("d3d8.*")), [])
-        self.assertEqual(len(self.printed(output, f"{game}{self.D3D8_SKIPPED}")), 1, output)
-        self.assertEqual(self.printed(output, f"{self.arm64}{self.D3D8_SKIPPED}"), [], output)
+        output, runs = self.run_i686_leg()
+        self.assertEqual(list(self.arm64.rglob("d3d8.*")), [])
+        self.assertEqual(len(self.skipped(output, self.arm64)), 1, output)
         self.assertEqual(runs, ["runner:WINE_COMPATDB=unset"], output)
         # With the family the tests load it from the d3d8 tree, under a rule
         # that gives it to every process.
@@ -989,6 +1011,19 @@ class InstallLayoutTests(FakeWineTestCase):
                          "i386-windows")
         self.assertFalse((d3d9_tree / "d3d8.dll").exists())
         self.assertEqual(runs, ["runner:WINE_COMPATDB=exe=*;d3d8=mtld3d"], output)
+
+    def test_the_callers_compatdb_rules_follow_the_d3d8_rule(self):
+        # One rule per line, the caller's after the Makefile's, so a caller's
+        # rule of the same kind still wins; from the environment and from the
+        # command line alike.
+        self.add_d3d8_family(self.arm64)
+        expected = ["runner:WINE_COMPATDB=exe=*;d3d8=mtld3d|exe=*;d3d9=wined3d"]
+        self.environment["WINE_COMPATDB"] = "exe=*;d3d9=wined3d"
+        output, runs = self.run_i686_leg()
+        self.assertEqual(runs, expected, output)
+        del self.environment["WINE_COMPATDB"]
+        output, runs = self.run_i686_leg("WINE_COMPATDB=exe=*;d3d9=wined3d")
+        self.assertEqual(runs, expected, output)
 
     def test_an_x86_64_wine_is_refused_naming_it(self):
         # As WINE_INSTALL_DIR beside the arm64 WINE_SDK, and as WINE_SDK.
@@ -1121,10 +1156,17 @@ class InstallLayoutTests(FakeWineTestCase):
         self.assertEqual(sorted(path.name for path in clones.iterdir()), ["prefix", "sdk", "sdk.source"])
         self.assertEqual(self.content(clones / "sdk/lib/wine/d3d9/mtld3d/aarch64-windows/d3d9.dll"),
                          "aarch64-windows")
-        # The clone is a test tree, so a Wine without the `d3d8` family takes
-        # `d3d8.dll` into the d3d9 tree, where the tests load it.
-        self.assertEqual(self.content(clones / "sdk/lib/wine/d3d9/mtld3d/i386-windows/d3d8.dll"),
-                         "i386-windows")
+        # A clone of a Wine without the `d3d8` family takes no `d3d8.dll`.
+        self.assertEqual(list((clones / "sdk").rglob("d3d8.*")), [])
+
+    def test_an_isolated_install_into_a_wine_with_the_family_fills_the_clones_d3d8_tree(self):
+        self.add_d3d8_family(self.arm64)
+        before = self.snapshot(self.arm64)
+        self.install("ISOLATED=1")
+        self.assertEqual(self.snapshot(self.arm64), before)
+        sdk = self.work / ".wine-isolated/sdk"
+        self.assertEqual(self.content(sdk / "lib/wine/d3d8/mtld3d/i386-windows/d3d8.dll"), "i386-windows")
+        self.assertFalse((sdk / "lib/wine/d3d9/mtld3d/i386-windows/d3d8.dll").exists())
 
     def test_a_leftover_x86_64_unix_dir_is_left_alone(self):
         # An older bundle's `wine/` tree, copied in whole, carried one; the
@@ -1191,9 +1233,9 @@ class InstallLayoutTests(FakeWineTestCase):
         tree = root / "sdk/lib/wine/d3d9/mtld3d"
         self.assertEqual(self.content(tree / "aarch64-windows/d3d9.dll"), "aarch64-windows")
         self.assertEqual(self.content(tree / "i386-windows/d3d9.dll"), "i386-windows")
-        # A leg's own tree is a test tree: it always takes `d3d8.dll`, here
-        # into the d3d9 tree of a Wine without the `d3d8` family.
-        self.assertEqual(self.content(tree / "i386-windows/d3d8.dll"), "i386-windows")
+        # A leg's tree is installed like any other: a clone of a Wine without
+        # the `d3d8` family takes no `d3d8.dll`.
+        self.assertFalse((tree / "i386-windows/d3d8.dll").exists())
         self.assertEqual((tree / "aarch64-unix/mtld3d.so").read_text(), "aarch64-unix")
         for name in ("d3d9", "mtld3d"):
             marker = root / f"sdk/lib/wine/aarch64-windows/{name}.dll"
