@@ -828,6 +828,44 @@ pub fn rect_span(format: u32, width: u32, height: u32) -> Option<(usize, usize)>
     Some((row, rows))
 }
 
+/// Where a rectangle's blocks lie in a whole lock of a surface that locks a byte per texel.
+///
+/// Such a lock ([`crate::format::locks_byte_per_texel`]) reports a pitch of a quarter of a
+/// block row and points a sub-rect lock `y * pitch + x` bytes in, which is not
+/// where the rectangle's blocks are, while the surface holds its blocks row
+/// after row. So a copy locks the whole surface and walks the blocks itself:
+/// the rectangle's first block is `offset` bytes in, and its block rows are
+/// `stride` bytes apart, one stored row of blocks of the `width`-texel
+/// surface. Returns `(offset, stride)`.
+///
+/// `None` unless `rect` (left, top, right, bottom) lies inside the `width` x
+/// `height` surface with its top-left corner on the block grid.
+#[must_use]
+pub fn whole_lock_block_walk(
+    format: u32,
+    rect: [i32; 4],
+    width: u32,
+    height: u32,
+) -> Option<(usize, usize)> {
+    if !lock_rect_fits(rect, width, height) {
+        return None;
+    }
+    let mapping = map_d3d_format(format)?;
+    let block_width = mapping.block_width().max(1);
+    let block_height = mapping.block_height().max(1);
+    let [left, top, ..] = rect.map(i32::unsigned_abs);
+    if !left.is_multiple_of(block_width) || !top.is_multiple_of(block_height) {
+        return None;
+    }
+    let stride = width
+        .div_ceil(block_width)
+        .checked_mul(mapping.block_bytes())?;
+    let offset = (top / block_height)
+        .checked_mul(stride)?
+        .checked_add((left / block_width).checked_mul(mapping.block_bytes())?)?;
+    Some((usize::try_from(offset).ok()?, usize::try_from(stride).ok()?))
+}
+
 /// The render states D3D8 has and D3D9 does not, whose values `d3d8.dll` keeps.
 ///
 /// `ZBIAS` is among them though D3D9 draws it as `DEPTHBIAS`: `GetRenderState`

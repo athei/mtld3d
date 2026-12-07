@@ -424,6 +424,41 @@ fn rect_span_counts_texel_rows_and_block_rows() {
     assert_eq!(rect_span(D3DFMT_DXT1, 6, 5), Some((16, 2)));
 }
 
+/// An ATI2 rectangle's blocks sit a stored block row apart in a whole lock.
+#[test]
+fn whole_lock_block_walk_steps_by_stored_block_rows() {
+    use mtld3d_types::D3DFMT_ATI2;
+
+    // 8x8: two 16-byte blocks a row, 32 bytes, where the lock's pitch is 8.
+    assert_eq!(
+        whole_lock_block_walk(D3DFMT_ATI2, [0, 0, 8, 8], 8, 8),
+        Some((0, 32))
+    );
+    assert_eq!(
+        whole_lock_block_walk(D3DFMT_ATI2, [4, 4, 8, 8], 8, 8),
+        Some((48, 32))
+    );
+    // A 6-wide surface stores two blocks a row; a rect may end off the grid.
+    assert_eq!(
+        whole_lock_block_walk(D3DFMT_ATI2, [4, 8, 6, 10], 6, 10),
+        Some((80, 32))
+    );
+    // Off the block grid, or outside the surface.
+    for rect in [
+        [2, 0, 6, 4],
+        [0, 2, 4, 6],
+        [4, 4, 12, 8],
+        [-4, 0, 4, 4],
+        [4, 0, 4, 4],
+    ] {
+        assert_eq!(
+            whole_lock_block_walk(D3DFMT_ATI2, rect, 8, 8),
+            None,
+            "{rect:?}"
+        );
+    }
+}
+
 #[test]
 fn shadow_starts_at_d3d8_defaults() {
     let shadow = Shadow::new();

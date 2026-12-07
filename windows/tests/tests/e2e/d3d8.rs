@@ -1317,6 +1317,118 @@ fn d3d8_ati2_image_surface_is_system_memory_and_locks() {
     d.finish();
 }
 
+#[test]
+fn d3d8_copy_rects_moves_ati2_blocks() {
+    let d = Device8::new();
+    let image = |width: u32, height: u32| {
+        let mut image: *mut c_void = core::ptr::null_mut();
+        let hr = call!(
+            IDirect3DDevice8Vtbl,
+            d.device,
+            create_image_surface,
+            width,
+            height,
+            D3DFMT_ATI2,
+            &raw mut image
+        );
+        assert_eq!(hr, D3D_OK, "CreateImageSurface({width}x{height}, ATI2)");
+        image
+    };
+    let copy = |src: *mut c_void, rect: Option<[i32; 4]>, dst: *mut c_void, at: Option<[i32; 2]>| {
+        let (rects, count): (*const c_void, u32) = rect
+            .as_ref()
+            .map_or((core::ptr::null(), 0), |r| (r.as_ptr().cast(), 1));
+        let points: *const c_void = at
+            .as_ref()
+            .map_or(core::ptr::null(), |p| p.as_ptr().cast());
+        call!(
+            IDirect3DDevice8Vtbl,
+            d.device,
+            copy_rects,
+            src,
+            rects,
+            count,
+            dst,
+            points
+        )
+    };
+    // An 8x8 ATI2 surface is four 16-byte blocks, block (x, y) at byte
+    // `32 * y + 16 * x`.
+    let block = |bytes: &[u8], x: usize, y: usize| bytes[32 * y + 16 * x..][..16].to_vec();
+    let source = image(8, 8);
+    let pattern = ati2_pattern(8, 8, 3);
+    write_whole(source, &pattern);
+
+    // The whole surface, between two image surfaces.
+    let whole = image(8, 8);
+    write_whole(whole, &[0; 64]);
+    assert_eq!(copy(source, None, whole, None), D3D_OK, "CopyRects, whole");
+    assert_eq!(read_whole(whole, 64), pattern, "the whole surface's blocks");
+
+    // Block (1, 0) to block (0, 1); the other three keep their zeros.
+    let part = image(8, 8);
+    write_whole(part, &[0; 64]);
+    assert_eq!(
+        copy(source, Some([4, 0, 8, 4]), part, Some([0, 4])),
+        D3D_OK,
+        "CopyRects, one block"
+    );
+    let read = read_whole(part, 64);
+    assert_eq!(block(&read, 0, 1), block(&pattern, 1, 0), "the block copied");
+    for (x, y) in [(0, 0), (1, 0), (1, 1)] {
+        assert_eq!(block(&read, x, y), [0; 16], "block ({x}, {y}) untouched");
+    }
+
+    // A managed level into a default-pool one, through system memory.
+    let level = |pool: u32| {
+        let mut texture: *mut c_void = core::ptr::null_mut();
+        let hr = call!(
+            IDirect3DDevice8Vtbl,
+            d.device,
+            create_texture,
+            8,
+            8,
+            1,
+            0,
+            D3DFMT_ATI2,
+            pool,
+            &raw mut texture
+        );
+        assert_eq!(hr, D3D_OK, "CreateTexture(ATI2, pool {pool})");
+        let mut surface: *mut c_void = core::ptr::null_mut();
+        let hr = call!(
+            IDirect3DTexture8Vtbl,
+            texture,
+            get_surface_level,
+            0,
+            &raw mut surface
+        );
+        assert_eq!(hr, D3D_OK, "GetSurfaceLevel");
+        (texture, surface)
+    };
+    let (managed, managed_level) = level(D3DPOOL_MANAGED);
+    let (default, default_level) = level(D3DPOOL_DEFAULT);
+    let uploaded = ati2_pattern(8, 8, 101);
+    write_whole(managed_level, &uploaded);
+    assert_eq!(
+        copy(managed_level, None, default_level, None),
+        D3D_OK,
+        "CopyRects, managed into default"
+    );
+    assert_eq!(
+        read_whole(default_level, 64),
+        uploaded,
+        "the default-pool level's blocks"
+    );
+
+    for surface in [source, whole, part, managed_level, default_level] {
+        release!(surface);
+    }
+    assert_eq!(release!(managed), 0);
+    assert_eq!(release!(default), 0);
+    d.finish();
+}
+
 /// Bytes for every block of a `width` x `height` ATI2 surface, counting on from `seed`.
 fn ati2_pattern(width: u32, height: u32, seed: usize) -> Vec<u8> {
     let len = (width.div_ceil(4) * height.div_ceil(4) * 16) as usize;

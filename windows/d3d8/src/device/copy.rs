@@ -13,7 +13,12 @@
 
 use core::ffi::c_void;
 
-use mtld3d_core::d3d8::{CopyRoute, ReadBackRoute, copy_route, read_back_route, rect_span};
+use mtld3d_core::{
+    d3d8::{
+        CopyRoute, ReadBackRoute, copy_route, read_back_route, rect_span, whole_lock_block_walk,
+    },
+    format::{format_name, locks_byte_per_texel},
+};
 use mtld3d_shared::slice_from_caller;
 use mtld3d_types::{
     D3D_OK, D3DERR_INVALIDCALL, D3DLOCK_READONLY, D3DLOCKED_RECT, D3DPOOL_DEFAULT,
@@ -48,8 +53,8 @@ impl Source {
         }
     }
 
-    /// Lock `rect` of the surface for reading.
-    fn lock(&self, locked: &mut D3DLOCKED_RECT, rect: &D3DRECT) -> i32 {
+    /// Lock `rect` of the surface for reading, or the whole surface for `None`.
+    fn lock(&self, locked: &mut D3DLOCKED_RECT, rect: Option<&D3DRECT>) -> i32 {
         if let Some(private) = &self.private {
             return private.lock_rect_for_read(locked, rect);
         }
@@ -58,10 +63,15 @@ impl Source {
             self.surface,
             lock_rect,
             locked,
-            (&raw const *rect).cast(),
+            rect_ptr(rect),
             D3DLOCK_READONLY
         )
     }
+}
+
+/// `rect` as a `LockRect` argument: null locks the whole surface.
+fn rect_ptr(rect: Option<&D3DRECT>) -> *const c_void {
+    rect.map_or(core::ptr::null(), |r| (&raw const *r).cast())
 }
 
 /// The pieces of a `CopyRects` call: each rectangle given, or the whole source.
@@ -175,18 +185,13 @@ fn upload(this: *mut c_void, src: *mut c_void, dst: *mut c_void, piece: &Piece) 
 }
 
 /// A system-memory surface of `desc`'s size and format, or the failure making it.
+///
+/// Made as an image surface ([`super::create_image_surface9`]), which takes
+/// every format a D3D8 surface can have, ATI2 included.
 fn staging(this: *mut c_void, desc: &D3DSURFACE_DESC) -> Result<*mut c_void, i32> {
     let mut surface: *mut c_void = core::ptr::null_mut();
-    let hr = dev!(
-        this,
-        create_offscreen_plain_surface,
-        desc.width,
-        desc.height,
-        desc.format,
-        D3DPOOL_SYSTEMMEM,
-        &raw mut surface,
-        core::ptr::null_mut()
-    );
+    let hr =
+        super::create_image_surface9(this, desc.width, desc.height, desc.format, &raw mut surface);
     if hr == D3D_OK {
         Ok(surface)
     } else {
@@ -357,6 +362,57 @@ fn read_back_resolved(
     hr
 }
 
+/// Where one side of a locked copy reads or writes its rows.
+struct Walk<'a> {
+    /// The rectangle locked: the piece's own, or `None` for the whole surface.
+    rect: Option<&'a D3DRECT>,
+    /// Where the first row starts in the lock.
+    offset: usize,
+    /// The bytes from one row to the next, or `None` for the lock's pitch.
+    stride: Option<isize>,
+}
+
+impl<'a> Walk<'a> {
+    /// A lock of `rect` itself, its rows a pitch apart.
+    const fn rect(rect: &'a D3DRECT) -> Self {
+        Self {
+            rect: Some(rect),
+            offset: 0,
+            stride: None,
+        }
+    }
+
+    /// A whole lock of `surface`, walked to the blocks of `rect`.
+    ///
+    /// For a format that locks a byte per texel, whose sub-rect lock points
+    /// elsewhere than the rectangle's blocks ([`whole_lock_block_walk`]).
+    /// `None` for a rectangle off the block grid or outside the surface.
+    fn blocks(surface: *mut c_void, format: u32, rect: &D3DRECT) -> Option<Self> {
+        let desc = surface_desc(surface)?;
+        let (offset, stride) = whole_lock_block_walk(
+            format,
+            [rect.x1, rect.y1, rect.x2, rect.y2],
+            desc.width,
+            desc.height,
+        )?;
+        Some(Self {
+            rect: None,
+            offset,
+            stride: Some(isize::try_from(stride).ok()?),
+        })
+    }
+
+    /// Where row `row` starts in the lock `locked` of this side.
+    fn row(&self, locked: &D3DLOCKED_RECT, row: isize) -> *mut u8 {
+        let stride = self.stride.unwrap_or(locked.pitch as isize);
+        locked
+            .bits
+            .cast::<u8>()
+            .wrapping_add(self.offset)
+            .wrapping_offset(row * stride)
+    }
+}
+
 /// Copy one piece from `src` into lockable surface `dst`, both of `format`, row by row.
 fn copy_locked(src: &Source, dst: *mut c_void, format: u32, piece: &Piece) -> i32 {
     let width = (piece.src.x2 - piece.src.x1).cast_unsigned();
@@ -364,11 +420,25 @@ fn copy_locked(src: &Source, dst: *mut c_void, format: u32, piece: &Piece) -> i3
     let Some((row_bytes, rows)) = rect_span(format, width, height) else {
         return D3DERR_INVALIDCALL;
     };
+    let (from_walk, to_walk) = if locks_byte_per_texel(format) {
+        let (Some(from), Some(to)) = (
+            Walk::blocks(src.surface, format, &piece.src),
+            Walk::blocks(dst, format, &piece.dst),
+        ) else {
+            mtld3d_shared::log_once_warn!(target: LOG_TARGET,
+                "CopyRects: {} rectangle off the block grid or outside its surface → INVALIDCALL",
+                format_name(format));
+            return D3DERR_INVALIDCALL;
+        };
+        (from, to)
+    } else {
+        (Walk::rect(&piece.src), Walk::rect(&piece.dst))
+    };
     let mut from = D3DLOCKED_RECT {
         pitch: 0,
         bits: core::ptr::null_mut(),
     };
-    let hr = src.lock(&mut from, &piece.src);
+    let hr = src.lock(&mut from, from_walk.rect);
     if hr != D3D_OK {
         return hr;
     }
@@ -381,17 +451,16 @@ fn copy_locked(src: &Source, dst: *mut c_void, format: u32, piece: &Piece) -> i3
         dst,
         lock_rect,
         &raw mut to,
-        (&raw const piece.dst).cast(),
+        rect_ptr(to_walk.rect),
         0
     );
     if hr == D3D_OK {
-        let (from_pitch, to_pitch) = (from.pitch as isize, to.pitch as isize);
         for row in 0..rows.cast_signed() {
-            let from_row = from.bits.cast::<u8>().wrapping_offset(row * from_pitch);
-            let to_row = to.bits.cast::<u8>().wrapping_offset(row * to_pitch);
+            let from_row = from_walk.row(&from, row);
+            let to_row = to_walk.row(&to, row);
             // SAFETY: both locks map `rows` rows of at least `row_bytes`
-            // bytes, `pitch` apart, starting at `bits`; the two surfaces are
-            // distinct, so the rows do not overlap.
+            // bytes, each walk's stride apart from its start; the two
+            // surfaces are distinct, so the rows do not overlap.
             unsafe { core::ptr::copy_nonoverlapping(from_row, to_row, row_bytes) };
         }
         d9!(IDirect3DSurface9Vtbl, dst, unlock_rect);
