@@ -72,7 +72,8 @@ cp mtld3d.conf "/path/to/MyGame/"
 ## Stock Wine, builtin route
 
 After the shared steps, replace the `d3d9.dll` in `T`. After any Wine update or
-reinstall, run the shared steps and this block again.
+reinstall, run the shared steps, this block and, if installed, the `d3d8.dll`
+copy below again.
 
 ```sh
 cp wine/i386-windows/d3d9.dll "$T/i386-windows/"
@@ -190,8 +191,8 @@ from `win10_64` or another 64-bit template:
 ```
 
 Set `GAME_DIR` to the directory holding the game `.exe`. The builtin-marked
-`d3d9.dll` that `cp -R` brings along is inert: it can never shadow
-CrossOver's own builtin.
+`d3d9.dll` and `d3d8.dll` that `cp -R` brings along are inert: they can never
+shadow CrossOver's own builtins.
 
 ```sh
 tar -xf mtld3d.tar.xz
@@ -234,7 +235,8 @@ Then set the DLL override:
 
 For a Direct3D 8 game, which is 32-bit, also copy `d3d8.dll` into
 `syswow64` and override it the same way. It imports `d3d9.dll` and
-`mtld3d.dll`, so the steps above and the launch below still apply:
+`mtld3d.dll`, so it needs the 32-bit `d3d9.dll` copy and the `d3d9` override
+above, and the launch below:
 
 ```sh
 cp native/i386-windows/d3d8.dll "$WIN/syswow64/"
@@ -533,6 +535,9 @@ LICENSE
   executes it outside its builtin search path, so it cannot be an override.
 - `native/<arch>/d3d9.dll` is an ordinary native PE, loaded through a
   `d3d9=native` override.
+
+`d3d8.dll` comes in the same two forms, for 32-bit games only; the native one
+loads through a `d3d8=native` override.
 
 `mtld3d.dll` has no native form: it reaches `mtld3d.so`, its custom-named
 builtin pair, only when loaded as a builtin.
