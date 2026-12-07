@@ -891,6 +891,10 @@ impl Harness {
     /// `IUnknown` asked of the device's `IMtld3dPrivate`: the hr, and whether it is the device.
     ///
     /// Both references the calls hand out are released again before returning.
+    ///
+    /// # Panics
+    ///
+    /// When the device answers no `IMtld3dPrivate`.
     pub fn device_private_interface_unknown(&self) -> (i32, bool) {
         let mut private: *mut c_void = core::ptr::null_mut();
         // SAFETY: vtable thunk; the IID and `&mut private` are valid for the call.
