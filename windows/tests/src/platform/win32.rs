@@ -125,6 +125,7 @@ unsafe extern "system" {
     fn GetCurrentProcess() -> *mut c_void;
     fn TerminateProcess(process: *mut c_void, exit_code: u32) -> i32;
     fn GetLastError() -> u32;
+    fn QueryPerformanceFrequency(frequency: *mut i64) -> i32;
     fn VirtualQuery(
         address: *const c_void,
         buffer: *mut MemoryBasicInformation,
@@ -202,10 +203,10 @@ pub mod os {
         d3d11::{D3d11Device, D3d11Texture},
         enumerate_display_sizes, enumerate_user32_display_modes, foreground_window,
         harness_ext::{HarnessWin32, SurfaceDcGdi, fullscreen_harness},
-        harness_window_proc, make_topmost, move_window_on_next_display_change, post_quit_message,
-        pump_until_quiet, registry_display_mode, screen_size, send_message,
-        set_opengl_pixel_format, set_parent, set_window_long, set_window_pos, show_window,
-        window_long, window_proc, window_rect,
+        harness_window_proc, make_topmost, move_window_on_next_display_change,
+        performance_frequency, post_quit_message, pump_until_quiet, registry_display_mode,
+        screen_size, send_message, set_opengl_pixel_format, set_parent, set_window_long,
+        set_window_pos, show_window, window_long, window_proc, window_rect,
     };
 }
 
@@ -1799,4 +1800,17 @@ pub fn library_export(module: usize, name: &core::ffi::CStr) -> *mut c_void {
 pub fn module_loaded(name: &core::ffi::CStr) -> bool {
     // SAFETY: kernel32 export with a NUL-terminated module name.
     unsafe { GetModuleHandleA(name.as_ptr()) != 0 }
+}
+
+/// The performance counter's frequency, in counts a second.
+///
+/// # Panics
+/// Panics if the system reports none, which no Windows since XP does.
+#[must_use]
+pub fn performance_frequency() -> u64 {
+    let mut frequency = 0_i64;
+    // SAFETY: kernel32 export writing one LARGE_INTEGER through a valid pointer.
+    let read = unsafe { QueryPerformanceFrequency(&raw mut frequency) };
+    assert_ne!(read, 0, "QueryPerformanceFrequency");
+    u64::try_from(frequency).expect("a positive frequency")
 }

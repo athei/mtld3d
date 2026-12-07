@@ -564,8 +564,11 @@ record. A knob, where one makes sense, is named with its default.
   It is off by default because a game that keeps time by its own clock
   gains nothing from it, and on a panel slower than the mode it shows
   frames unevenly where `display` slows the game down instead. A windowed device shares the desktop's refresh on
-  Windows too, so the clock applies to fullscreen devices only. No site
-  observes it.
+  Windows too, so the clock applies to fullscreen devices only. Under the
+  clock its ticks are the vertical blanks `GetRasterStatus`,
+  `WaitForVBlank` and the present statistics report; a device the display
+  paces reports none, since the panel's refreshes are not the mode's. No
+  site observes it.
 - **A windowed device's `SetGammaRamp` changes nothing on screen**, and only
   the implicit swap chain carries a ramp at all. The ramp is stored and
   `GetGammaRamp` reports it back either way, and it starts applying as soon as

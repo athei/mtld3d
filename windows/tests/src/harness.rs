@@ -1034,7 +1034,21 @@ impl Harness {
         }
     }
 
-    /// `GetRasterStatus` (a documented stub today). Returns the hr.
+    /// `GetRasterStatus` of swap chain 0: the hr, `InVBlank` and `ScanLine`.
+    pub fn raster_status(&self) -> (i32, u32, u32) {
+        let mut status = [0u32; 2];
+        // SAFETY: vtable thunk; `status` covers D3DRASTER_STATUS (BOOL + u32).
+        let hr = unsafe {
+            (self.dev_vtbl().get_raster_status)(
+                self.device,
+                0,
+                status.as_mut_ptr().cast::<c_void>(),
+            )
+        };
+        (hr, status[0], status[1])
+    }
+
+    /// `GetRasterStatus`, the hr alone.
     pub fn get_raster_status_hr(&self) -> i32 {
         let mut status = [0u32; 2];
         // SAFETY: vtable thunk; `status` covers D3DRASTER_STATUS (BOOL + u32).

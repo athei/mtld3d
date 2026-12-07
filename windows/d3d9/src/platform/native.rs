@@ -193,6 +193,11 @@ pub const fn exclusive_fullscreen() -> bool {
     false
 }
 
+/// No Windows performance counter: a native host has no `QueryPerformanceCounter` to share.
+pub const fn performance_counter() -> Option<(u64, u64)> {
+    None
+}
+
 /// No log thread starts: the unix side's logger writes every line itself.
 pub const fn acquire_logger() {}
 

@@ -631,6 +631,13 @@ pub struct DeviceInner {
     /// `Present` starts the clock again as a mode change starts a real
     /// display's refreshes over.
     present_clock: Option<mtld3d_core::present_clock::TickClock>,
+    /// Where the refresh count stood and the last present shown when the last clock ended.
+    ///
+    /// The next clock counts on from it, as a display's refreshes do through
+    /// a mode change.
+    clock_counts: mtld3d_core::present_clock::ClockCounts,
+    /// The number of the device's last `Present`, counted from 1.
+    present_count: u32,
     /// Monotonic submit seq.
     ///
     /// Each `present()` bumps this before stamping it onto the outgoing
@@ -2540,35 +2547,115 @@ impl DeviceInner {
     ///
     /// `None` when the display paces the device: `present.clock` is
     /// `display`, the device is windowed or presents immediately, or the
-    /// host clock cannot be read. A period that differs from the running
-    /// clock's starts a new clock.
+    /// host clock cannot be read. Every `Present` is counted, clocked or not.
     fn take_clock_tick(
         &mut self,
     ) -> Option<(
         mtld3d_core::present_clock::Tick,
         mtld3d_core::present_clock::ClockPeriod,
     )> {
+        self.present_count = self.present_count.wrapping_add(1);
+        let present = self.present_count;
+        let queue_frames = self.frame_latency.enforced();
+        let now = host_clock(0)?;
+        let clock = self.running_clock(now)?;
+        let period = clock.period();
+        Some((clock.next(now, queue_frames, present), period))
+    }
+
+    /// The device's present clock at `now`; `None` while the display paces the device.
+    ///
+    /// Made when a period first applies. A period that differs from the
+    /// running clock's ends that clock and starts a new one.
+    fn running_clock(&mut self, now: u64) -> Option<&mut mtld3d_core::present_clock::TickClock> {
         let Some(period) = mtld3d_core::present_clock::device_clock(
             self.config().present_clock,
             &self.present_params,
         ) else {
-            self.present_clock = None;
+            self.end_clock_at(now);
             return None;
         };
+        if self
+            .present_clock
+            .as_ref()
+            .is_some_and(|clock| clock.period() != period)
+        {
+            self.end_clock_at(now);
+        }
+        if self.present_clock.is_none() {
+            info!(
+                target: LOG_TARGET,
+                "present: clock at {}, {} frames queued",
+                mtld3d_core::present_clock::rate_label(period),
+                self.frame_latency.enforced()
+            );
+        }
+        let counts = self.clock_counts;
+        Some(
+            self.present_clock
+                .get_or_insert_with(|| mtld3d_core::present_clock::TickClock::new(period, counts)),
+        )
+    }
+
+    /// End the running clock, keeping where its counts stood for the next.
+    fn end_clock(&mut self) {
+        if self.present_clock.is_some()
+            && let Some(now) = host_clock(0)
+        {
+            self.end_clock_at(now);
+        }
+        self.present_clock = None;
+    }
+
+    /// End the running clock at `now`, keeping where its counts stood for the next.
+    fn end_clock_at(&mut self, now: u64) {
+        if let Some(mut clock) = self.present_clock.take() {
+            self.clock_counts = clock.counts(now);
+        }
+    }
+
+    /// The raster of the device's clock: `None` while the display paces the device.
+    pub fn clock_raster(&mut self) -> Option<mtld3d_core::present_clock::RasterStatus> {
         let now = host_clock(0)?;
-        let queue_frames = self.frame_latency.enforced();
-        let clock = match &mut self.present_clock {
-            Some(clock) if clock.period() == period => clock,
-            slot => {
-                info!(
-                    target: LOG_TARGET,
-                    "present: clock at {}, {queue_frames} frames queued",
-                    mtld3d_core::present_clock::rate_label(period)
-                );
-                slot.insert(mtld3d_core::present_clock::TickClock::new(period))
-            }
+        let visible_lines = self.present_params.back_buffer_height;
+        let clock = self.running_clock(now)?;
+        clock.start_at(now);
+        clock.raster(now, visible_lines)
+    }
+
+    /// Wait for the clock's next vertical blank; `false` while the display paces the device.
+    pub fn wait_for_clock_vblank(&mut self) -> bool {
+        let Some(now) = host_clock(0) else {
+            return false;
         };
-        Some((clock.next(now, queue_frames), period))
+        let Some(clock) = self.running_clock(now) else {
+            return false;
+        };
+        clock.start_at(now);
+        if let Some(at) = clock.next_tick_after(now) {
+            host_clock(at);
+        }
+        true
+    }
+
+    /// The clock's present statistics; `None` while the display paces the device.
+    ///
+    /// The last `Present`'s number, the last present shown, and the last
+    /// refresh with its host-clock time.
+    pub fn clock_present_stats(&mut self) -> Option<ClockPresentStats> {
+        let now = host_clock(0)?;
+        let presents = self.present_count;
+        let clock = self.running_clock(now)?;
+        clock.start_at(now);
+        let shown = clock.shown(now);
+        let (refresh, refresh_ns) = clock.last_refresh(now)?;
+        Some(ClockPresentStats {
+            presents,
+            shown,
+            refresh,
+            refresh_ns,
+            now_ns: now,
+        })
     }
 
     pub fn perf_mut(&mut self) -> impl DerefMut<Target = ApiPerfState> + '_ {
@@ -3961,6 +4048,8 @@ impl Direct3DDevice9 {
                 info.config.present_max_frame_latency,
             ),
             present_clock: None,
+            clock_counts: mtld3d_core::present_clock::ClockCounts::default(),
+            present_count: 0,
             backbuffer_width: info.backbuffer_width,
             backbuffer_height: info.backbuffer_height,
             render_scale: info.render_scale,
@@ -4485,7 +4574,7 @@ impl DeviceInner {
         pp.back_buffer_count = pp.back_buffer_count.max(1);
         let was_fullscreen = self.is_fullscreen();
         if mtld3d_core::present_clock::restarts(&self.present_params, &pp) {
-            self.present_clock = None;
+            self.end_clock();
         }
         self.present_params = pp;
         // A gamma ramp only applies fullscreen. A mode change keeps the layer,
@@ -4505,6 +4594,20 @@ impl DeviceInner {
             unsafe { (*sc).set_present_params(pp) };
         }
     }
+}
+
+/// A clocked device's present statistics, as [`DeviceInner::clock_present_stats`] reads them.
+pub struct ClockPresentStats {
+    /// The number of the device's last `Present`.
+    pub presents: u32,
+    /// The last present shown.
+    pub shown: mtld3d_core::present_clock::ShownPresent,
+    /// The last refresh at or before `now_ns`.
+    pub refresh: u64,
+    /// That refresh's host-clock time.
+    pub refresh_ns: u64,
+    /// The host clock when the statistics were read.
+    pub now_ns: u64,
 }
 
 /// Sleep until the host clock reads `wait_until_ns`, then read it; `None` when the thunk failed.
@@ -6954,15 +7057,57 @@ extern "system" fn device_get_back_buffer(
     D3D_OK
 }
 
+/// `GetRasterStatus`: where the present clock's raster is; INVALIDCALL while the display paces.
 extern "system" fn device_get_raster_status(
     this: *mut c_void,
-    _swap_chain: u32,
-    _status: *mut c_void,
+    swap_chain: u32,
+    status: *mut c_void,
 ) -> i32 {
     let _api = device_api_lock(this);
     let _timer = device_timer(this, DeviceSubCategory::Misc);
-    mtld3d_shared::log_once_warn!(target: crate::LOG_TARGET, "stub IDirect3DDevice9::GetRasterStatus → INVALIDCALL");
-    D3DERR_INVALIDCALL
+    if swap_chain != 0 {
+        return D3DERR_INVALIDCALL;
+    }
+    // SAFETY: vtable thunk; `this` is *mut Direct3DDevice9 per the ABI.
+    let Some(obj) = (unsafe { InPtr::<Direct3DDevice9>::opt(this) }) else {
+        return D3DERR_INVALIDCALL;
+    };
+    // SAFETY: `status` is null or a writable `D3DRASTER_STATUS` per the ABI.
+    unsafe { write_raster_status(obj.inner(), status.cast()) }
+}
+
+/// Write the device's clocked raster into `status`.
+///
+/// A device the display paces has no raster to report: the panel's refresh
+/// is not the game's, so it keeps answering INVALIDCALL.
+///
+/// # Safety
+/// `status` is null or points to a writable `D3DRASTER_STATUS`.
+pub unsafe fn write_raster_status(
+    device: &mut DeviceInner,
+    status: *mut mtld3d_types::D3DRASTER_STATUS,
+) -> i32 {
+    if status.is_null() {
+        return D3DERR_INVALIDCALL;
+    }
+    let Some(raster) = device.clock_raster() else {
+        mtld3d_shared::log_once_warn!(
+            target: crate::LOG_TARGET,
+            "stub GetRasterStatus → INVALIDCALL (the display paces the device)"
+        );
+        return D3DERR_INVALIDCALL;
+    };
+    // SAFETY: `status` is non-null (checked) and writable per the caller.
+    unsafe {
+        OutPtr::write_opt(
+            status,
+            mtld3d_types::D3DRASTER_STATUS {
+                in_vblank: i32::from(raster.in_vblank),
+                scan_line: raster.scan_line,
+            },
+        );
+    }
+    D3D_OK
 }
 
 extern "system" fn device_set_dialog_box_mode(this: *mut c_void, _enable: i32) -> i32 {

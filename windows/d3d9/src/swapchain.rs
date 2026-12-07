@@ -145,6 +145,18 @@ impl Direct3DSwapChain9 {
         unsafe { self.inner().device_inner.as_ref() }.is_some_and(DeviceInner::is_extended)
     }
 
+    /// The owning device when this is its implicit swap chain; null for an additional one.
+    ///
+    /// The device's clock counts the implicit swap chain's presents.
+    fn implicit_device(&self) -> *mut DeviceInner {
+        let inner = self.inner();
+        if inner.owned_by_device {
+            inner.device_inner
+        } else {
+            core::ptr::null_mut()
+        }
+    }
+
     fn inner(&self) -> &SwapChainInner {
         // SAFETY: `self.inner` was installed by a constructor as a
         // `Box::into_raw` and is dropped only in `swapchain_release` at
@@ -502,10 +514,22 @@ extern "system" fn swapchain_get_back_buffer(
     D3D_OK
 }
 
-extern "system" fn swapchain_get_raster_status(this: *mut c_void, _status: *mut c_void) -> i32 {
+/// `GetRasterStatus` of the implicit swap chain: the device's; INVALIDCALL for any other.
+extern "system" fn swapchain_get_raster_status(this: *mut c_void, status: *mut c_void) -> i32 {
     let _api = crate::com_ref::com_api_lock::<Direct3DSwapChain9>(this);
-    mtld3d_shared::log_once_warn!(target: LOG_TARGET, "stub IDirect3DSwapChain9::GetRasterStatus → INVALIDCALL");
-    D3DERR_INVALIDCALL
+    // SAFETY: vtable thunk; `this` is *mut Direct3DSwapChain9 per the ABI.
+    let Some(obj) = (unsafe { InPtr::<Direct3DSwapChain9>::opt(this) }) else {
+        return D3DERR_INVALIDCALL;
+    };
+    // SAFETY: the implicit chain's device is null or live past its swap chain,
+    // and the API lock is held.
+    let Some(device) = (unsafe { obj.implicit_device().as_mut() }) else {
+        mtld3d_shared::log_once_warn!(target: LOG_TARGET,
+            "stub IDirect3DSwapChain9::GetRasterStatus on an additional swap chain → INVALIDCALL");
+        return D3DERR_INVALIDCALL;
+    };
+    // SAFETY: `status` is null or a writable `D3DRASTER_STATUS` per the ABI.
+    unsafe { crate::device::write_raster_status(device, status.cast()) }
 }
 
 extern "system" fn swapchain_get_display_mode(this: *mut c_void, mode: *mut c_void) -> i32 {
@@ -562,34 +586,61 @@ extern "system" fn swapchain_get_present_parameters(
     D3D_OK
 }
 
+/// `GetLastPresentCount`: the number of the device's last `Present` under its clock, else 0.
 extern "system" fn swapchain_get_last_present_count(this: *mut c_void, count: *mut u32) -> i32 {
     let _api = crate::com_ref::com_api_lock::<Direct3DSwapChain9>(this);
-    mtld3d_shared::log_once_warn!(target: LOG_TARGET,
-        "stub IDirect3DSwapChain9Ex::GetLastPresentCount → 0 (presents are not counted)");
     if count.is_null() {
         return D3DERR_INVALIDCALL;
     }
+    // SAFETY: vtable thunk; `this` is *mut Direct3DSwapChain9 per the ABI.
+    let Some(obj) = (unsafe { InPtr::<Direct3DSwapChain9>::opt(this) }) else {
+        return D3DERR_INVALIDCALL;
+    };
+    // SAFETY: the implicit chain's device is null or live past its swap chain,
+    // and the API lock is held.
+    let clocked =
+        unsafe { obj.implicit_device().as_mut() }.and_then(DeviceInner::clock_present_stats);
+    let presents = clocked.map_or_else(
+        || {
+            mtld3d_shared::log_once_warn!(target: LOG_TARGET,
+                "stub IDirect3DSwapChain9Ex::GetLastPresentCount → 0 (the display paces the device)");
+            0
+        },
+        |stats| stats.presents,
+    );
     // SAFETY: vtable out-param; `count` is non-null (checked) and points to a
     // writable UINT per the IDirect3DSwapChain9Ex ABI.
-    unsafe { OutPtr::write_opt(count, 0) };
+    unsafe { OutPtr::write_opt(count, presents) };
     D3D_OK
 }
 
+/// `GetPresentStats`: the clock's last present shown and its last refresh; zeroed without one.
+///
+/// `PresentCount` and `PresentRefreshCount` are the last present shown and
+/// the tick it was shown on; `SyncRefreshCount` is the last tick and
+/// `SyncQPCTime` its time on the performance counter. `SyncGPUTime` stays 0.
+/// A device the display paces reports all zero.
 extern "system" fn swapchain_get_present_stats(
     this: *mut c_void,
     stats: *mut D3DPRESENTSTATS,
 ) -> i32 {
     let _api = crate::com_ref::com_api_lock::<Direct3DSwapChain9>(this);
-    mtld3d_shared::log_once_warn!(target: LOG_TARGET,
-        "stub IDirect3DSwapChain9Ex::GetPresentStats → zeroed statistics");
     if stats.is_null() {
         return D3DERR_INVALIDCALL;
     }
-    // SAFETY: vtable out-param; `stats` is non-null (checked) and points to a
-    // writable `D3DPRESENTSTATS` per the IDirect3DSwapChain9Ex ABI.
-    unsafe {
-        OutPtr::write_opt(
-            stats,
+    // SAFETY: vtable thunk; `this` is *mut Direct3DSwapChain9 per the ABI.
+    let Some(obj) = (unsafe { InPtr::<Direct3DSwapChain9>::opt(this) }) else {
+        return D3DERR_INVALIDCALL;
+    };
+    // SAFETY: the implicit chain's device is null or live past its swap chain,
+    // and the API lock is held.
+    let clocked =
+        unsafe { obj.implicit_device().as_mut() }.and_then(DeviceInner::clock_present_stats);
+    let out = clocked.map_or_else(
+        || {
+            mtld3d_shared::log_once_warn!(target: LOG_TARGET,
+                "stub IDirect3DSwapChain9Ex::GetPresentStats → zeroed statistics (the display \
+                 paces the device)");
             D3DPRESENTSTATS {
                 present_count: 0,
                 present_refresh_count: 0,
@@ -597,10 +648,48 @@ extern "system" fn swapchain_get_present_stats(
                 pad: [0; mtld3d_types::D3DPRESENTSTATS_PAD_WORDS],
                 sync_qpc_time: [0; 2],
                 sync_gpu_time: [0; 2],
-            },
-        );
-    };
+            }
+        },
+        |clocked| D3DPRESENTSTATS {
+            present_count: clocked.shown.present,
+            present_refresh_count: refresh_count(clocked.shown.refresh),
+            sync_refresh_count: refresh_count(clocked.refresh),
+            pad: [0; mtld3d_types::D3DPRESENTSTATS_PAD_WORDS],
+            sync_qpc_time: split_large_integer(qpc_at(clocked.refresh_ns, clocked.now_ns)),
+            sync_gpu_time: [0; 2],
+        },
+    );
+    // SAFETY: vtable out-param; `stats` is non-null (checked) and points to a
+    // writable `D3DPRESENTSTATS` per the IDirect3DSwapChain9Ex ABI.
+    unsafe { OutPtr::write_opt(stats, out) };
     D3D_OK
+}
+
+/// A refresh number as the UINT `D3DPRESENTSTATS` counts in, wrapping as the display's does.
+const fn refresh_count(refresh: u64) -> u32 {
+    let [b0, b1, b2, b3, ..] = refresh.to_le_bytes();
+    u32::from_le_bytes([b0, b1, b2, b3])
+}
+
+/// The performance counter's reading at host-clock `at_ns`, `now_ns` being the host clock now.
+///
+/// Read against the counter now, so the two clocks need no shared base; 0
+/// when there is no counter.
+fn qpc_at(at_ns: u64, now_ns: u64) -> u64 {
+    let Some((count, frequency)) = crate::platform::performance_counter() else {
+        return 0;
+    };
+    let ago = u128::from(now_ns.saturating_sub(at_ns)) * u128::from(frequency) / 1_000_000_000;
+    count.saturating_sub(u64::try_from(ago).unwrap_or(u64::MAX))
+}
+
+/// A `LARGE_INTEGER` as its `LowPart` and `HighPart` words.
+const fn split_large_integer(value: u64) -> [u32; 2] {
+    let [b0, b1, b2, b3, b4, b5, b6, b7] = value.to_le_bytes();
+    [
+        u32::from_le_bytes([b0, b1, b2, b3]),
+        u32::from_le_bytes([b4, b5, b6, b7]),
+    ]
 }
 
 extern "system" fn swapchain_get_display_mode_ex(

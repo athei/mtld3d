@@ -2,13 +2,14 @@
 //!
 //! Each test takes a device fullscreen at a refresh rate no Mac panel runs
 //! at, presents until its clock has settled, and times the `Present` calls
-//! that follow. They return on the clock's ticks whether or not the window
-//! is shown, since the API thread keeps the clock, so the hidden window the
-//! suite uses measures the same pace a shown one would.
+//! that follow, or reads the clock's raster and present statistics. They
+//! keep the clock's ticks whether or not the window is shown, since the API
+//! thread keeps the clock, so the hidden window the suite uses measures the
+//! same pace a shown one would.
 
 use std::time::{Duration, Instant};
 
-use mtld3d_tests::{Harness, HarnessConfig};
+use mtld3d_tests::{Factory, Harness, HarnessConfig, os::performance_frequency};
 use mtld3d_types::{
     D3D_OK, D3DCLEAR_TARGET, D3DFMT_X8R8G8B8, D3DPRESENT_INTERVAL_ONE, D3DPRESENT_PARAMETERS,
     D3DSWAPEFFECT_DISCARD,
@@ -31,7 +32,13 @@ const MEAN_FLOOR: f64 = 0.95;
 
 /// A device created under `config_entries` and taken fullscreen at `refresh_hz`.
 fn fullscreen_at(config_entries: &'static str, refresh_hz: u32) -> Harness {
+    fullscreen_from(Factory::Plain, config_entries, refresh_hz)
+}
+
+/// A device from `factory` created under `config_entries` and taken fullscreen at `refresh_hz`.
+fn fullscreen_from(factory: Factory, config_entries: &'static str, refresh_hz: u32) -> Harness {
     let h = Harness::create(&HarnessConfig {
+        factory,
         config_entries,
         ..HarnessConfig::default()
     });
@@ -121,5 +128,104 @@ fn a_rational_clock_rate_overrides_the_mode() {
         &intervals,
         Duration::from_micros(10_010),
         "present.clock=100000/1001 over a 50 Hz mode",
+    );
+}
+
+/// The raster runs through the clock's period: a vertical blank, then the mode's visible lines.
+///
+/// Polled until both are seen, so a loaded runner only takes longer.
+#[test]
+fn the_raster_follows_the_clock() {
+    let h = fullscreen_at("present.clock=game", 50);
+    assert_eq!(h.present(), D3D_OK, "Present");
+    let mut blank_seen = false;
+    let mut deepest = None;
+    let until = Instant::now() + Duration::from_secs(5);
+    while !(blank_seen && deepest >= Some(240)) {
+        assert!(
+            Instant::now() < until,
+            "five seconds of polling saw a blank: {blank_seen}, lines down to {deepest:?}"
+        );
+        let (hr, in_vblank, scan_line) = h.raster_status();
+        assert_eq!(hr, D3D_OK, "GetRasterStatus");
+        if in_vblank == 0 {
+            assert!(
+                scan_line < 480,
+                "scan line {scan_line} past a 480-line mode"
+            );
+            deepest = deepest.max(Some(scan_line));
+        } else {
+            assert_eq!(scan_line, 0, "a vertical blank's scan line");
+            blank_seen = true;
+        }
+    }
+}
+
+/// `WaitForVBlank` waits for the clock's ticks: ten of them take at least ten periods.
+///
+/// A wait cannot end before its tick, however loaded the runner; where in
+/// the blank it ends is the clock's own tests' to check.
+#[test]
+fn wait_for_vblank_returns_on_the_clocks_ticks() {
+    let h = fullscreen_from(Factory::Extended, "present.clock=game", 50);
+    assert_eq!(h.present(), D3D_OK, "Present");
+    assert_eq!(h.wait_for_vblank(0), D3D_OK, "WaitForVBlank");
+    let begun = Instant::now();
+    for _ in 0..10 {
+        assert_eq!(h.wait_for_vblank(0), D3D_OK, "WaitForVBlank");
+    }
+    let waited = begun.elapsed();
+    assert!(
+        waited >= Duration::from_millis(190),
+        "ten vertical blanks of a 50 Hz clock took {waited:?}"
+    );
+}
+
+/// The present statistics count the clock's ticks and the presents shown on them.
+#[test]
+fn present_stats_count_the_clocks_ticks() {
+    let h = fullscreen_from(Factory::Extended, "present.clock=game", 50);
+    present_intervals(&h, 20);
+    let chain = h.implicit_swapchain();
+    let (hr, presents) = chain.last_present_count();
+    assert_eq!(hr, D3D_OK, "GetLastPresentCount");
+    let warm_up = u32::try_from(WARM_UP_PRESENTS).expect("small");
+    assert_eq!(presents, warm_up + 21, "every Present counted");
+    let (hr, first) = chain.present_stats();
+    assert_eq!(hr, D3D_OK, "GetPresentStats");
+    assert!(
+        first.present_count <= presents && first.present_count + 3 >= presents,
+        "the last present shown, {}, is within the queue of the last, {presents}",
+        first.present_count
+    );
+    assert!(
+        first.present_refresh_count <= first.sync_refresh_count,
+        "shown on refresh {} after the last, {}",
+        first.present_refresh_count,
+        first.sync_refresh_count
+    );
+    std::thread::sleep(Duration::from_secs(1));
+    let (hr, second) = chain.present_stats();
+    assert_eq!(hr, D3D_OK, "GetPresentStats");
+    assert_eq!(
+        second.present_count, presents,
+        "every present shown once the clock caught up"
+    );
+    // A loaded runner can only sleep longer, which counts more.
+    let refreshes = second.sync_refresh_count - first.sync_refresh_count;
+    assert!(
+        refreshes >= 49,
+        "a second of a 50 Hz clock counted {refreshes} refreshes"
+    );
+    let qpc = |time: [u32; 2]| u64::from(time[0]) | (u64::from(time[1]) << 32);
+    let counts = qpc(second.sync_qpc_time) - qpc(first.sync_qpc_time);
+    let expected = performance_frequency() * u64::from(refreshes) / 50;
+    // The tick's counter reading is taken against the counter's reading now,
+    // so a thread preempted between the two clocks' reads shifts it; 2% of a
+    // second is 20 ms of that.
+    let off = counts.abs_diff(expected);
+    assert!(
+        off * 50 <= expected,
+        "the refreshes' times are {counts} counts apart, {expected} for {refreshes} 20 ms periods"
     );
 }

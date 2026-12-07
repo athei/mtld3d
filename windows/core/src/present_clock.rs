@@ -17,6 +17,8 @@
 //! later than the queue can absorb skips the ticks already past and takes
 //! the next one still to come, as a missed vertical blank does, and the schedule never shifts.
 
+use std::collections::VecDeque;
+
 use mtld3d_types::D3DPRESENT_PARAMETERS;
 
 use crate::present::{DisplaySync, display_sync_for, interval_divisor};
@@ -261,24 +263,76 @@ pub struct Tick {
     pub presented_ns: u64,
 }
 
+/// Vertical-blank lines a clocked display scans after a mode's visible ones.
+///
+/// D3D9's display mode names no total line count, so the vertical blank is
+/// taken as twenty lines, the count Wine's own raster status assumes.
+pub const VBLANK_LINES: u32 = 20;
+
+/// Where a clocked display's raster is, as `GetRasterStatus` reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RasterStatus {
+    /// Whether the raster is in the vertical blank.
+    pub in_vblank: bool,
+    /// The visible line the raster is on, 0 in the vertical blank.
+    pub scan_line: u32,
+}
+
+/// A present a clock has shown: its number and the refresh it was shown on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ShownPresent {
+    /// The `Present`'s number, counted from the device's first.
+    pub present: u32,
+    /// The refresh it was shown on.
+    pub refresh: u64,
+}
+
+/// What a clock hands the next one: where the refresh count stands and the last present shown.
+///
+/// A display's refreshes keep counting through a mode change, so a new
+/// clock's first tick numbers on from the last one's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClockCounts {
+    /// The number the next clock's first tick takes.
+    pub next_refresh: u64,
+    /// The last present shown, all zero before the first.
+    pub shown: ShownPresent,
+}
+
 /// One device's present clock: its period and the ticks its presents have taken.
+///
+/// Each tick is a refresh, numbered on from the clock before it. A present
+/// is shown on the tick its `Present` returns on, or on the first tick after
+/// it came when that has passed.
 #[derive(Debug)]
 pub struct TickClock {
     period: ClockPeriod,
-    /// Tick 0's time; `None` until the first `Present`.
+    /// Tick 0's time; `None` until the first `Present` or the first look at the raster.
     start: Option<u64>,
     /// The tick the last `Present` took.
     k: u64,
+    /// The number tick 0 takes.
+    first_refresh: u64,
+    /// Presents not yet shown, oldest first: each one's number and the tick it is shown on.
+    queued: VecDeque<(u32, u64)>,
+    /// The last present whose tick has come.
+    shown: ShownPresent,
 }
 
 impl TickClock {
     /// A clock ticking at `period` whose first tick is the next `Present`.
+    ///
+    /// Its refreshes count on from `counts`, and its last present shown is
+    /// that one's until it shows one.
     #[must_use]
-    pub const fn new(period: ClockPeriod) -> Self {
+    pub const fn new(period: ClockPeriod, counts: ClockCounts) -> Self {
         Self {
             period,
             start: None,
             k: 0,
+            first_refresh: counts.next_refresh,
+            queued: VecDeque::new(),
+            shown: counts.shown,
         }
     }
 
@@ -288,7 +342,18 @@ impl TickClock {
         self.period
     }
 
-    /// The tick a `Present` at `now` takes, with `queue_frames` frames allowed queued.
+    /// Start the clock at `now` if it has not started.
+    ///
+    /// A game may watch the raster before its first `Present`; the clock's
+    /// ticks then count from that look, and the first `Present` takes the
+    /// next tick to come.
+    pub const fn start_at(&mut self, now: u64) {
+        if self.start.is_none() {
+            self.start = Some(now);
+        }
+    }
+
+    /// The tick `present` at `now` takes, with `queue_frames` frames allowed queued.
     ///
     /// The first `Present` takes tick 0 at `now` and returns at once. Every
     /// later one takes the tick after the last one taken, or, once that has
@@ -299,11 +364,13 @@ impl TickClock {
     /// is what decides which frames a slower display shows, and a frame shown
     /// from when its `Present` came instead would flip that choice back and
     /// forth.
-    pub fn next(&mut self, now: u64, queue_frames: u32) -> Tick {
+    pub fn next(&mut self, now: u64, queue_frames: u32, present: u32) -> Tick {
+        self.settle(now);
         let period = self.period;
         let Some(start) = self.start else {
             self.start = Some(now);
             self.k = 0;
+            self.queued.push_back((present, 0));
             return Tick {
                 release_ns: now,
                 tick_ns: now,
@@ -319,11 +386,123 @@ impl TickClock {
         }
         self.k = k;
         let ahead = u64::from(queue_frames.saturating_sub(1));
-        let returns_on = period.tick(start, k.saturating_sub(ahead));
+        let returns_tick = k.saturating_sub(ahead);
+        let returns_on = period.tick(start, returns_tick);
+        // Shown on the tick it returns on, or, when that has passed, on the
+        // first tick after it came, as a frame that misses a vertical blank
+        // goes out on the next.
+        let mut shown_tick = returns_tick;
+        if returns_on < now {
+            shown_tick = shown_tick.max(period.ticks_in(now - start));
+            while period.tick(start, shown_tick) < now {
+                shown_tick += 1;
+            }
+        }
+        self.queued.push_back((present, shown_tick));
         Tick {
             release_ns: returns_on.max(now),
             tick_ns: returns_on,
             presented_ns: now,
+        }
+    }
+
+    /// The last tick at or before `now`: its number from tick 0 and its time.
+    ///
+    /// `None` before the clock starts.
+    #[must_use]
+    pub fn last_tick(&self, now: u64) -> Option<(u64, u64)> {
+        let start = self.start?;
+        if now < start {
+            return Some((0, start));
+        }
+        let mut k = self.period.ticks_in(now - start);
+        while self.period.tick(start, k + 1) <= now {
+            k += 1;
+        }
+        Some((k, self.period.tick(start, k)))
+    }
+
+    /// When the first tick after `now` falls; `None` before the clock starts.
+    #[must_use]
+    pub fn next_tick_after(&self, now: u64) -> Option<u64> {
+        let start = self.start?;
+        if now < start {
+            return Some(start);
+        }
+        let (k, _) = self.last_tick(now)?;
+        Some(self.period.tick(start, k + 1))
+    }
+
+    /// The refresh number of tick `k`.
+    const fn refresh(&self, k: u64) -> u64 {
+        self.first_refresh.saturating_add(k)
+    }
+
+    /// The last refresh at or before `now`, with its time; `None` before the clock starts.
+    #[must_use]
+    pub fn last_refresh(&self, now: u64) -> Option<(u64, u64)> {
+        self.last_tick(now).map(|(k, at)| (self.refresh(k), at))
+    }
+
+    /// Where the raster of a mode `visible_lines` tall is at `now`; `None` before the clock starts.
+    ///
+    /// A tick is the start of a vertical blank, the moment a vsync
+    /// `Present` returns on, and the visible lines are scanned evenly over
+    /// the rest of the period.
+    #[must_use]
+    pub fn raster(&self, now: u64, visible_lines: u32) -> Option<RasterStatus> {
+        let start = self.start?;
+        let (k, at) = self.last_tick(now)?;
+        let period = self.period.tick(start, k + 1).saturating_sub(at).max(1);
+        let total = u64::from(visible_lines) + u64::from(VBLANK_LINES);
+        let elapsed = now.saturating_sub(at).min(period - 1);
+        let line = u128::from(elapsed) * u128::from(total) / u128::from(period);
+        let line = u32::try_from(line).unwrap_or(u32::MAX);
+        Some(if line < VBLANK_LINES || visible_lines == 0 {
+            RasterStatus {
+                in_vblank: true,
+                scan_line: 0,
+            }
+        } else {
+            RasterStatus {
+                in_vblank: false,
+                scan_line: (line - VBLANK_LINES).min(visible_lines - 1),
+            }
+        })
+    }
+
+    /// The last present shown by `now`.
+    pub fn shown(&mut self, now: u64) -> ShownPresent {
+        self.settle(now);
+        self.shown
+    }
+
+    /// What the clock hands the next one at `now`.
+    pub fn counts(&mut self, now: u64) -> ClockCounts {
+        let shown = self.shown(now);
+        let next_refresh = match self.last_refresh(now) {
+            Some((refresh, _)) => refresh.saturating_add(1),
+            None => self.first_refresh,
+        };
+        ClockCounts {
+            next_refresh,
+            shown,
+        }
+    }
+
+    /// Mark shown every queued present whose tick has come by `now`.
+    fn settle(&mut self, now: u64) {
+        let Some(start) = self.start else {
+            return;
+        };
+        while let Some(&(present, k)) = self.queued.front()
+            && self.period.tick(start, k) <= now
+        {
+            self.shown = ShownPresent {
+                present,
+                refresh: self.refresh(k),
+            };
+            self.queued.pop_front();
         }
     }
 }

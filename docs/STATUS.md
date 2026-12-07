@@ -121,7 +121,14 @@ divergences from D3D9 it keeps on purpose. The tested games are in
   that leaves room for the frame's GPU work. A divided interval returns on
   every second,
   third or fourth tick, and a `Reset` that changes the mode, the interval or
-  windowed starts the clock again.
+  windowed starts the clock again. The clock's ticks are the device's
+  vertical blanks: `GetRasterStatus` reports a 20-line blank starting on
+  each tick and the mode's lines scanned over the rest of the period, an
+  extended device's `WaitForVBlank` returns on the next tick, and
+  `GetLastPresentCount` and `GetPresentStats` count its presents and ticks,
+  a present shown on the tick its `Present` returns on, the refresh count
+  carrying on through a `Reset` and `SyncQPCTime` on the performance
+  counter.
 - A maximum frame latency: `Present` returns only once the frame the
   device's latency counts back from has finished, so at most that many
   presented frames are outstanding: 3 by default, what an extended device's
@@ -170,10 +177,10 @@ divergences from D3D9 it keeps on purpose. The tested games are in
   copies between two whole default-pool surfaces of one format and size,
   and `SetPriority` takes the default pool. The adapter reports its modes,
   its display mode and its LUID through the extended calls. `ComposeRects`,
-  `WaitForVBlank`,
-  `CheckResourceResidency`, the GPU thread priority pair,
-  `GetLastPresentCount` and `GetPresentStats` succeed without doing
-  anything, each logged once, `GetPresentStats` filling the 28 bytes the
+  `CheckResourceResidency` and the GPU thread priority pair succeed
+  without doing anything, as, on a device the display paces rather than a
+  present clock, do `WaitForVBlank`, `GetLastPresentCount` and
+  `GetPresentStats`, each logged once, `GetPresentStats` filling the 28 bytes the
   structure has in a 32-bit process and the 32 it has in a 64-bit one, and
   `SetConvolutionMonoKernel` answers `D3DERR_INVALIDCALL`. Both kinds of
   device take `D3DPOOL_MANAGED_EX` (pool 6) as `D3DPOOL_MANAGED`, and an

@@ -119,6 +119,8 @@ unsafe extern "system" {
     fn TerminateProcess(process: *mut c_void, exit_code: u32) -> i32;
     fn GetCurrentProcess() -> *mut c_void;
     fn GetModuleHandleA(module_name: *const u8) -> *mut c_void;
+    fn QueryPerformanceCounter(count: *mut i64) -> i32;
+    fn QueryPerformanceFrequency(frequency: *mut i64) -> i32;
 }
 
 #[link(name = "mtld3d", kind = "raw-dylib")]
@@ -156,6 +158,21 @@ pub unsafe fn dispatch_unix_call(code: u32, args: *mut c_void) -> i32 {
 /// Exclusive fullscreen is offered: a fullscreen device sets the mode and takes its window.
 pub const fn exclusive_fullscreen() -> bool {
     true
+}
+
+/// The performance counter and its frequency, what `QueryPerformanceCounter` reads.
+pub fn performance_counter() -> Option<(u64, u64)> {
+    let mut count = 0_i64;
+    let mut frequency = 0_i64;
+    // SAFETY: the call writes one LARGE_INTEGER through a valid pointer.
+    if unsafe { QueryPerformanceCounter(&raw mut count) } == 0 {
+        return None;
+    }
+    // SAFETY: the call writes one LARGE_INTEGER through a valid pointer.
+    if unsafe { QueryPerformanceFrequency(&raw mut frequency) } == 0 {
+        return None;
+    }
+    Some((u64::try_from(count).ok()?, u64::try_from(frequency).ok()?))
 }
 
 /// Lock memory comes from the global allocator, in the game's address space.

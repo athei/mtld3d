@@ -1291,6 +1291,17 @@ pub struct D3DDISPLAYMODE {
     pub format: u32,
 }
 
+// ── D3DRASTER_STATUS ──
+
+/// `D3DRASTER_STATUS`, what `GetRasterStatus` fills: a BOOL and the scan line.
+#[repr(C)]
+pub struct D3DRASTER_STATUS {
+    pub in_vblank: i32,
+    pub scan_line: u32,
+}
+
+const _: () = assert!(core::mem::size_of::<D3DRASTER_STATUS>() == 8);
+
 // ── D3DGAMMARAMP ──
 
 // Three 256-entry channel ramps, red then green then blue. Each entry is the

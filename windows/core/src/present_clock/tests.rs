@@ -94,8 +94,8 @@ fn a_divided_period_is_whole_ticks_of_the_rate() {
 
 #[test]
 fn the_first_present_takes_tick_zero_and_returns_at_once() {
-    let mut clock = TickClock::new(ntsc());
-    let tick = clock.next(5 * MS, 3);
+    let mut clock = TickClock::new(ntsc(), ClockCounts::default());
+    let tick = clock.next(5 * MS, 3, 0);
     assert_eq!(
         tick,
         Tick {
@@ -110,12 +110,12 @@ fn the_first_present_takes_tick_zero_and_returns_at_once() {
 #[test]
 fn a_game_ahead_of_the_clock_returns_on_every_tick() {
     let period = ClockPeriod::from_hz(60, 1).expect("a rate");
-    let mut clock = TickClock::new(period);
+    let mut clock = TickClock::new(period, ClockCounts::default());
     let start = 1_000 * MS;
     let mut now = start;
     let mut releases = Vec::new();
     for k in 0..12 {
-        let tick = clock.next(now, 3);
+        let tick = clock.next(now, 3, 0);
         releases.push(tick.release_ns);
         assert_eq!(
             tick.tick_ns,
@@ -142,13 +142,13 @@ fn a_game_ahead_of_the_clock_returns_on_every_tick() {
 #[test]
 fn a_present_a_little_late_keeps_its_tick() {
     let period = ClockPeriod::from_hz(120, 1).expect("a rate");
-    let mut clock = TickClock::new(period);
+    let mut clock = TickClock::new(period, ClockCounts::default());
     let start = 0;
-    clock.next(start, 3);
-    clock.next(start + MS, 3);
-    clock.next(start + 2 * MS, 3);
+    clock.next(start, 3, 0);
+    clock.next(start + MS, 3, 0);
+    clock.next(start + 2 * MS, 3, 0);
     // Tick 3 returns on tick 1 (8.33 ms); the game asks at 9 ms, a little after it.
-    let tick = clock.next(9 * MS, 3);
+    let tick = clock.next(9 * MS, 3, 0);
     assert_eq!(tick.release_ns, 9 * MS, "its return tick passed: at once");
     assert_eq!(
         tick.tick_ns,
@@ -156,7 +156,7 @@ fn a_present_a_little_late_keeps_its_tick() {
         "still shown from its tick"
     );
     assert_eq!(tick.presented_ns, 9 * MS, "the presenter sees it came late");
-    let next = clock.next(10 * MS, 3);
+    let next = clock.next(10 * MS, 3, 0);
     assert_eq!(next.release_ns, period.tick(start, 2), "the schedule holds");
 }
 
@@ -164,20 +164,20 @@ fn a_present_a_little_late_keeps_its_tick() {
 #[test]
 fn a_late_frame_takes_the_first_tick_not_before_now() {
     let period = ntsc();
-    let mut clock = TickClock::new(period);
+    let mut clock = TickClock::new(period, ClockCounts::default());
     let start = 3 * MS;
-    clock.next(start, 3);
+    clock.next(start, 3, 0);
     // A stall of about ten periods.
     let late = period.tick(start, 10) + 1;
-    let tick = clock.next(late, 3);
+    let tick = clock.next(late, 3, 0);
     assert_eq!(tick.release_ns, late, "its return tick passed: at once");
     // It took tick 11, the first still to come at `late`; its return tick is 9.
     assert_eq!(tick.tick_ns, period.tick(start, 9));
     // The next takes tick 12 and returns on tick 10, already past, so at once;
     // the one after takes 13 and returns on tick 11, on the original schedule.
-    let next = clock.next(late + MS, 3);
+    let next = clock.next(late + MS, 3, 0);
     assert_eq!(next.release_ns, late + MS);
-    let after = clock.next(late + 2 * MS, 3);
+    let after = clock.next(late + 2 * MS, 3, 0);
     assert_eq!(after.release_ns, period.tick(start, 11));
     assert_eq!(after.tick_ns, period.tick(start, 11));
 }
@@ -186,11 +186,11 @@ fn a_late_frame_takes_the_first_tick_not_before_now() {
 #[test]
 fn a_present_on_a_tick_takes_it() {
     let period = ClockPeriod::from_hz(50, 1).expect("a rate");
-    let mut clock = TickClock::new(period);
-    clock.next(0, 1);
-    let tick = clock.next(period.tick(0, 5), 1);
+    let mut clock = TickClock::new(period, ClockCounts::default());
+    clock.next(0, 1, 0);
+    let tick = clock.next(period.tick(0, 5), 1, 0);
     assert_eq!(tick.release_ns, period.tick(0, 5));
-    let next = clock.next(period.tick(0, 5) + MS, 1);
+    let next = clock.next(period.tick(0, 5) + MS, 1, 0);
     assert_eq!(next.release_ns, period.tick(0, 6), "a queue of one waits");
 }
 
@@ -198,11 +198,11 @@ fn a_present_on_a_tick_takes_it() {
 #[test]
 fn a_queue_of_one_returns_on_each_frames_own_tick() {
     let period = ClockPeriod::from_hz(100, 1).expect("a rate");
-    let mut clock = TickClock::new(period);
-    clock.next(0, 1);
+    let mut clock = TickClock::new(period, ClockCounts::default());
+    clock.next(0, 1, 0);
     for k in 1..20 {
         let asked = period.tick(0, k - 1) + MS;
-        assert_eq!(clock.next(asked, 1).release_ns, period.tick(0, k));
+        assert_eq!(clock.next(asked, 1, 0).release_ns, period.tick(0, k));
     }
 }
 
@@ -267,4 +267,146 @@ fn a_reset_that_changes_the_mode_restarts_the_clock() {
     changed = before;
     changed.back_buffer_count = 2;
     assert!(!restarts(&before, &changed), "the swap chain alone");
+}
+
+/// The refresh count is the tick number, from a raster look before any `Present` too.
+#[test]
+fn the_raster_counts_ticks_from_its_first_look() {
+    let period = ClockPeriod::from_hz(50, 1).expect("a rate");
+    let mut clock = TickClock::new(period, ClockCounts::default());
+    assert_eq!(clock.last_refresh(MS), None, "not started");
+    assert_eq!(clock.raster(MS, 480), None, "not started");
+    clock.start_at(100 * MS);
+    clock.start_at(200 * MS);
+    assert_eq!(clock.last_refresh(100 * MS), Some((0, 100 * MS)));
+    assert_eq!(clock.last_refresh(119 * MS), Some((0, 100 * MS)));
+    assert_eq!(
+        clock.last_refresh(120 * MS),
+        Some((1, 120 * MS)),
+        "a tick counts at its time"
+    );
+    assert_eq!(clock.next_tick_after(120 * MS), Some(140 * MS));
+    assert_eq!(clock.next_tick_after(139 * MS), Some(140 * MS));
+    // The first `Present` after the look takes the next tick to come.
+    let tick = clock.next(125 * MS, 1, 1);
+    assert_eq!(tick.release_ns, 140 * MS);
+}
+
+/// The vertical blank starts on the tick; the visible lines fill the rest of the period.
+#[test]
+fn the_raster_scans_the_period_after_a_vertical_blank() {
+    let period = ClockPeriod::from_hz(50, 1).expect("a rate");
+    let mut clock = TickClock::new(period, ClockCounts::default());
+    clock.start_at(0);
+    // 480 visible lines and 20 of blank: 500 lines of 40 µs.
+    let line_ns = 40_000;
+    let blank = RasterStatus {
+        in_vblank: true,
+        scan_line: 0,
+    };
+    assert_eq!(clock.raster(0, 480), Some(blank));
+    assert_eq!(clock.raster(20 * line_ns - 1, 480), Some(blank));
+    assert_eq!(
+        clock.raster(20 * line_ns, 480),
+        Some(RasterStatus {
+            in_vblank: false,
+            scan_line: 0,
+        })
+    );
+    assert_eq!(
+        clock.raster(260 * line_ns + 1, 480),
+        Some(RasterStatus {
+            in_vblank: false,
+            scan_line: 240,
+        })
+    );
+    assert_eq!(
+        clock.raster(20 * MS - 1, 480),
+        Some(RasterStatus {
+            in_vblank: false,
+            scan_line: 479,
+        })
+    );
+    assert_eq!(
+        clock.raster(20 * MS, 480),
+        Some(blank),
+        "the next tick blanks again"
+    );
+}
+
+/// A present is shown on the tick its `Present` returns on, once that tick has come.
+#[test]
+fn a_present_is_shown_on_its_return_tick() {
+    let period = ClockPeriod::from_hz(100, 1).expect("a rate");
+    let mut clock = TickClock::new(period, ClockCounts::default());
+    assert_eq!(clock.shown(0), ShownPresent::default());
+    clock.next(0, 3, 1);
+    assert_eq!(
+        clock.shown(0),
+        ShownPresent {
+            present: 1,
+            refresh: 0,
+        },
+        "the first is shown at once"
+    );
+    // Presents 2 and 3 fill the queue and return at once on tick 0, already
+    // past, so they are shown on tick 1, the next after they came. Present 4
+    // returns on tick 1 and present 5 on tick 2.
+    clock.next(MS, 3, 2);
+    clock.next(2 * MS, 3, 3);
+    assert_eq!(clock.next(3 * MS, 3, 4).release_ns, 10 * MS);
+    assert_eq!(
+        clock.shown(10 * MS - 1),
+        ShownPresent {
+            present: 1,
+            refresh: 0,
+        }
+    );
+    assert_eq!(
+        clock.shown(10 * MS),
+        ShownPresent {
+            present: 4,
+            refresh: 1,
+        },
+        "three presents due on one tick: the newest is the one shown"
+    );
+    assert_eq!(clock.next(11 * MS, 3, 5).release_ns, 20 * MS);
+    assert_eq!(
+        clock.shown(20 * MS),
+        ShownPresent {
+            present: 5,
+            refresh: 2,
+        }
+    );
+}
+
+/// A new clock numbers its refreshes on from the last and keeps the last present shown.
+#[test]
+fn refreshes_count_on_through_a_new_clock() {
+    let period = ClockPeriod::from_hz(60, 1).expect("a rate");
+    let mut clock = TickClock::new(period, ClockCounts::default());
+    clock.next(0, 1, 1);
+    let at = period.tick(0, 10) + MS;
+    let counts = clock.counts(at);
+    assert_eq!(
+        counts,
+        ClockCounts {
+            next_refresh: 11,
+            shown: ShownPresent {
+                present: 1,
+                refresh: 0,
+            },
+        }
+    );
+    let mut next = TickClock::new(ClockPeriod::from_hz(50, 1).expect("a rate"), counts);
+    assert_eq!(next.shown(at), counts.shown, "nothing new shown yet");
+    next.next(at, 1, 2);
+    assert_eq!(next.last_refresh(at), Some((11, at)));
+    assert_eq!(
+        next.shown(at),
+        ShownPresent {
+            present: 2,
+            refresh: 11,
+        }
+    );
 }

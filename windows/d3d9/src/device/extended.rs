@@ -116,7 +116,9 @@ pub extern "system" fn set_gpu_thread_priority(this: *mut c_void, priority: i32)
     D3D_OK
 }
 
-/// `WaitForVBlank`: a stub that returns at once for the implicit swap chain.
+/// `WaitForVBlank`: waits for the present clock's next tick.
+///
+/// It returns at once while the display paces the device.
 pub extern "system" fn wait_for_vblank(this: *mut c_void, swap_chain: u32) -> i32 {
     let _api = device_api_lock(this);
     if swap_chain != 0 {
@@ -125,6 +127,13 @@ pub extern "system" fn wait_for_vblank(this: *mut c_void, swap_chain: u32) -> i3
             "reject IDirect3DDevice9Ex::WaitForVBlank(swap_chain={swap_chain}) → INVALIDCALL"
         );
         return D3DERR_INVALIDCALL;
+    }
+    // SAFETY: vtable thunk; `this` is *mut Direct3DDevice9 per the IDirect3DDevice9Ex ABI.
+    let Some(obj) = (unsafe { InPtr::<Direct3DDevice9>::opt(this) }) else {
+        return D3DERR_INVALIDCALL;
+    };
+    if obj.inner().wait_for_clock_vblank() {
+        return D3D_OK;
     }
     mtld3d_shared::log_once_warn!(
         target: LOG_TARGET,
