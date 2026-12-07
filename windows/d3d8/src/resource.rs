@@ -211,6 +211,12 @@ extern "system" fn child_get_device(this: *mut c_void, out: *mut *mut c_void) ->
         return D3DERR_INVALIDCALL;
     }
     let device = device_of(this);
+    // A managed texture outlives its device; once the device is torn down
+    // there is none to hand out, as D3D9's `GetDevice` answers then.
+    if Device8::is_torn_down(device) {
+        null_out(out);
+        return D3DERR_INVALIDCALL;
+    }
     device::add_ref(device);
     write_out(out, device.cast::<c_void>());
     D3D_OK

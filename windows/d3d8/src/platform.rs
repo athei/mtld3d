@@ -160,4 +160,18 @@ hookable_export! {
     "DebugSetMute" => const fn debug_set_mute() = debug_set_mute_body;
 }
 
+hookable_export! {
+    /// `Direct3D8EnableMaximizedWindowedModeShim`: an application-compatibility switch; `0`.
+    #[must_use]
+    "Direct3D8EnableMaximizedWindowedModeShim" => fn direct3d8_enable_maximized_windowed_mode_shim(enable: u32) -> i32 = enable_maximized_windowed_mode_shim;
+}
+
 const extern "system" fn debug_set_mute_body() {}
+
+extern "system" fn enable_maximized_windowed_mode_shim(_enable: u32) -> i32 {
+    mtld3d_shared::log_once_info!(
+        target: LOG_TARGET,
+        "Direct3D8EnableMaximizedWindowedModeShim: no shim to switch → 0"
+    );
+    0
+}

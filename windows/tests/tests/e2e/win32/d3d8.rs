@@ -318,6 +318,20 @@ fn d3d8_factory_reports_adapter_caps_and_modes() {
     );
     assert_eq!(hr, D3DERR_INVALIDCALL, "no mode past the count");
     assert_eq!(release!(d3d), 0);
+
+    // Windows' ordinal 1, an application-compatibility switch, answers 0.
+    // SAFETY: kernel32 call with a NUL-terminated name; `direct3d_create8` loaded it.
+    let module = unsafe { GetModuleHandleA(c"d3d8.dll".as_ptr()) };
+    // SAFETY: kernel32 call on a loaded module with a NUL-terminated name.
+    let shim =
+        unsafe { GetProcAddress(module, c"Direct3D8EnableMaximizedWindowedModeShim".as_ptr()) };
+    assert!(
+        !shim.is_null(),
+        "d3d8.dll exports Direct3D8EnableMaximizedWindowedModeShim"
+    );
+    // SAFETY: the export takes a `BOOL` and returns an `int`, stdcall.
+    let shim = unsafe { core::mem::transmute::<*mut c_void, extern "system" fn(u32) -> i32>(shim) };
+    assert_eq!(shim(1), 0, "Direct3D8EnableMaximizedWindowedModeShim");
 }
 
 #[test]
@@ -962,6 +976,19 @@ fn d3d8_managed_texture_outlives_its_device() {
         0,
         "a managed texture does not hold the device"
     );
+    // The device is gone, so there is none to hand out, as in D3D9.
+    let mut owner = texture;
+    assert_eq!(
+        call!(
+            IDirect3DTexture8Vtbl,
+            texture,
+            resource.get_device,
+            &raw mut owner
+        ),
+        D3DERR_INVALIDCALL,
+        "GetDevice once the device is gone"
+    );
+    assert!(owner.is_null(), "a refused GetDevice nulls its out pointer");
     assert_eq!(
         release!(texture),
         0,

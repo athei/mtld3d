@@ -183,7 +183,9 @@ divergences from D3D9 it keeps on purpose. The tested games are in
   declaration tokens and the fixed-function `SetVertexShader(FVF)`),
   `CopyRects`, the cursor, gamma and caps cut to the flags D3D8 defines.
   `ValidateVertexShader` and `ValidatePixelShader` check the version against
-  the caps. A `D3DCREATE_MULTITHREADED` device takes the D3D9 device's API
+  the caps. `d3d8.dll` exports Windows' five names at Windows' ordinals;
+  `DebugSetMute` does nothing and `Direct3D8EnableMaximizedWindowedModeShim`
+  answers 0. A `D3DCREATE_MULTITHREADED` device takes the D3D9 device's API
   lock for each D3D8 call, so a call that makes several D3D9 calls is one
   unit for other threads. Every D3D9 behaviour this list and the next
   sections give carries over to it, the kept divergences included. A

@@ -179,6 +179,13 @@ impl Device8 {
         }
     }
 
+    /// Whether `device` was torn down, its D3D9 device gone, while a child keeps it allocated.
+    pub fn is_torn_down(device: *mut Self) -> bool {
+        // SAFETY: the caller's child holds `device` allocated.
+        let d = unsafe { VtableThis::<Self>::new(device.cast::<c_void>()) };
+        d.torn_down.load(Ordering::Acquire)
+    }
+
     /// Keep the allocation of `device` alive for a D3D8 object made over one of its D3D9 objects.
     pub fn hold(device: *mut Self) {
         // SAFETY: the device is live: a D3D9 object of it is being wrapped.

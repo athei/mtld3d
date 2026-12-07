@@ -9,9 +9,11 @@
 //! D3D9 object, never through its device: a D3D9 texture can be called
 //! during or after its device's final `Release`, and carries the lock itself.
 //!
-//! The interface is asked for once, when the device is made or a child
-//! wrapped, and only on a multithreaded device: on any other one the
-//! application calls from one thread, and an entry point pays nothing.
+//! The interface is asked for once per object. Every device asks for it when
+//! it is made, since it also answers why a `Reset` was refused; a child asks
+//! when it is wrapped, and only on a multithreaded device. On any other
+//! device the application calls from one thread, and an entry point pays a
+//! flag test and takes no lock.
 
 use core::ffi::c_void;
 

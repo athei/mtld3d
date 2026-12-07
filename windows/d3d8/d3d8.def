@@ -4,7 +4,8 @@
 ; finds each entry under its decorated symbol (`_Name@N`).
 LIBRARY D3D8.DLL
 EXPORTS
-    ValidatePixelShader @1
-    ValidateVertexShader @2
-    DebugSetMute @3
-    Direct3DCreate8 @4
+    Direct3D8EnableMaximizedWindowedModeShim @1
+    ValidatePixelShader @2
+    ValidateVertexShader @3
+    DebugSetMute @4
+    Direct3DCreate8 @5

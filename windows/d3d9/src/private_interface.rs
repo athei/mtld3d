@@ -108,10 +108,11 @@ const fn tear_off<'a>(this: *mut c_void) -> VtableThis<'a, TearOff> {
     unsafe { VtableThis::<TearOff>::new(this) }
 }
 
-/// `QueryInterface` on the tear-off: itself for `IMtld3dPrivate`, nothing else.
+/// `QueryInterface` on the tear-off: itself for `IMtld3dPrivate`, its object for `IUnknown`.
 ///
-/// The tear-off holds no reference on its object, so it cannot hand the
-/// object's `IUnknown` out; `d3d8.dll` never asks.
+/// `IUnknown` is the object's identity, so it is the object's own
+/// `QueryInterface` that answers it, with a reference of the caller's own on
+/// the object. Nothing else is answered.
 extern "system" fn tear_off_query_interface(
     this: *mut c_void,
     riid: *const Guid,
@@ -126,10 +127,14 @@ extern "system" fn tear_off_query_interface(
         return D3D_OK;
     }
     if iid == Some(IID_IUNKNOWN) {
-        mtld3d_shared::log_once_warn!(
-            target: crate::LOG_TARGET,
-            "IMtld3dPrivate::QueryInterface(IUnknown): the tear-off holds no reference on its object → E_NOINTERFACE"
-        );
+        let object = tear_off(this).object;
+        // SAFETY: the tear-off is valid only while its object lives, so
+        // `object` is a live COM object, whose first field is its vtable pointer.
+        let vtbl = unsafe { object.cast::<*const IUnknownVtbl8>().read() };
+        // SAFETY: a live object's vtable pointer is valid and opens with `IUnknown`.
+        let vtbl = unsafe { &*vtbl };
+        // SAFETY: the object's own `QueryInterface`, with the caller's arguments.
+        return unsafe { (vtbl.query_interface)(object, riid, ppv) };
     }
     crate::null_out(ppv);
     E_NOINTERFACE
