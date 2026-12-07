@@ -1,7 +1,7 @@
 //! Wine d3d9 conformance runner for mtld3d.
 //!
 //! Runs Wine's upstream `d3d9_test.exe` (handed in as `--exe`, alongside the
-//! loader as `--wine`, and on the i686 legs `d3d8_test.exe` as `--exe8`)
+//! loader as `--wine`, and on the unscaled i686 leg `d3d8_test.exe` as `--exe8`)
 //! against our installed builtin `d3d9.dll` (and `d3d8.dll`), one subtest at
 //! a time, and either diffs the result against the checked-in `baseline.txt` or
 //! re-records it. See the `CONFORMANCE.md` alongside this crate for the triage

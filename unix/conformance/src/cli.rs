@@ -19,7 +19,7 @@ pub struct Config {
     pub wineserver: Option<PathBuf>,
     /// `--exe`: the `d3d9_test.exe` to run.
     pub exe: PathBuf,
-    /// `--exe8`: the `d3d8_test.exe` to run beside it, on the i686 legs.
+    /// `--exe8`: the `d3d8_test.exe` to run beside it, on the unscaled i686 leg.
     ///
     /// `None` runs no `d3d8-*` subtest; `d3d8.dll` is built for i686 alone.
     pub exe8: Option<PathBuf>,

@@ -53,8 +53,8 @@ pub struct Leg {
 /// The subtests, in baseline-output order.
 ///
 /// The four of `d3d9_test.exe` come first, then the three of `d3d8_test.exe`.
-/// The `d3d8_test.exe` ones run on the i686 legs alone, since `d3d8.dll` is
-/// built for i686 alone, and only when the caller hands that binary in.
+/// The `d3d8_test.exe` ones run on the unscaled i686 leg alone
+/// ([`Leg::runs`]), and only when the caller hands that binary in.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
 pub enum Subtest {
     Device,
