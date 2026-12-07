@@ -524,3 +524,61 @@ fn a_lock_rect_must_lie_inside_the_surface_and_be_non_empty() {
         assert!(!lock_rect_fits(rect, 128, 128), "{rect:?}");
     }
 }
+
+/// vs.1.1: `dp4 oPos.x, v4, c0` through `dp4 oPos.w, v0, c3`, which reads `v0` and `v4`.
+const READS_V0_V4: [u32; 18] = [
+    0xFFFE_0101,
+    0x0000_0009,
+    0xC001_0000,
+    0x90E4_0004,
+    0xA0E4_0000,
+    0x0000_0009,
+    0xC002_0000,
+    0x90E4_0000,
+    0xA0E4_0001,
+    0x0000_0009,
+    0xC004_0000,
+    0x90E4_0000,
+    0xA0E4_0002,
+    0x0000_0009,
+    0xC008_0000,
+    0x90E4_0000,
+    0xA0E4_0003,
+    0x0000_FFFF,
+];
+
+#[test]
+fn a_program_reading_an_undeclared_input_names_it() {
+    assert_eq!(undeclared_inputs(&READS_V0_V4, &[0, 4]), 0, "both declared");
+    assert_eq!(
+        undeclared_inputs(&READS_V0_V4, &[0, 4, 7]),
+        0,
+        "an extra one is no fault"
+    );
+    assert_eq!(
+        undeclared_inputs(&READS_V0_V4, &[0, 3]),
+        1 << 4,
+        "v4 left out"
+    );
+    assert_eq!(undeclared_inputs(&READS_V0_V4, &[]), 1 | (1 << 4));
+}
+
+#[test]
+fn only_source_operands_count_as_reads() {
+    // vs.1.1: `def c0` whose first value has the bits of a `v3` source
+    // parameter, then `mov oPos, c0`. A literal is no read.
+    let program = [
+        0xFFFE_0101,
+        0x0000_0051,
+        0xA00F_0000,
+        0x9000_0003,
+        0,
+        0,
+        0x3F80_0000,
+        0x0000_0001,
+        0xC00F_0000,
+        0xA0E4_0000,
+        0x0000_FFFF,
+    ];
+    assert_eq!(undeclared_inputs(&program, &[]), 0);
+}

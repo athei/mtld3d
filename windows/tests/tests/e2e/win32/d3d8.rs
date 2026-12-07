@@ -463,6 +463,56 @@ fn d3d8_vertex_shader_binds_inputs_by_declaration() {
     d.finish();
 }
 
+/// A vertex shader whose program reads an input its declaration does not supply is refused.
+///
+/// D3D8 answers `D3DERR_INVALIDCALL` and makes no handle; the same program
+/// over a declaration that supplies the input is taken.
+#[test]
+fn d3d8_vertex_shader_reading_an_undeclared_input_is_refused() {
+    let d = Device8::new();
+    // vs.1.1: `mov oPos, v0` and `mov oD0, v4`; `DECLARATION` supplies v0 and v5.
+    let reads_v4 = [
+        0xFFFE_0101,
+        0x0000_0001,
+        0xC00F_0000,
+        0x90E4_0000,
+        0x0000_0001,
+        0xD00F_0000,
+        0x90E4_0004,
+        0x0000_FFFF,
+    ];
+    let mut handle = 0;
+    let hr = call!(
+        IDirect3DDevice8Vtbl,
+        d.device,
+        create_vertex_shader,
+        DECLARATION.as_ptr(),
+        reads_v4.as_ptr(),
+        &raw mut handle,
+        0
+    );
+    assert_eq!(hr, D3DERR_INVALIDCALL, "v4 is not in the declaration");
+    assert_eq!(handle, 0, "a refused create hands out no handle");
+
+    // `D3DVSD_STREAM(0)`, `D3DVSD_REG(0, FLOAT4)`, `D3DVSD_REG(4, D3DCOLOR)`, `D3DVSD_END`.
+    let supplies_v4: [u32; 4] = [0x2000_0000, 0x4003_0000, 0x4004_0004, 0xFFFF_FFFF];
+    let hr = call!(
+        IDirect3DDevice8Vtbl,
+        d.device,
+        create_vertex_shader,
+        supplies_v4.as_ptr(),
+        reads_v4.as_ptr(),
+        &raw mut handle,
+        0
+    );
+    assert_eq!(hr, D3D_OK, "the same program over a declaration with v4");
+    assert_eq!(
+        call!(IDirect3DDevice8Vtbl, d.device, delete_vertex_shader, handle),
+        D3D_OK
+    );
+    d.finish();
+}
+
 #[test]
 fn d3d8_indexed_draw_takes_the_base_vertex_of_set_indices() {
     let d = Device8::new();

@@ -11,7 +11,8 @@
 use core::ffi::c_void;
 
 use mtld3d_core::d3d8::{
-    DeclConstants, ShadowSlot, declaration9, is_vertex_shader_handle, validates, vertex_program9,
+    DeclConstants, ShadowSlot, declaration9, is_vertex_shader_handle, undeclared_inputs, validates,
+    vertex_program9,
 };
 use mtld3d_shared::ValueIn;
 use mtld3d_types::{D3D_OK, D3DERR_INVALIDCALL, IDirect3DDevice9Vtbl};
@@ -112,6 +113,13 @@ pub extern "system" fn create_vertex_shader(
             _ => return D3DERR_INVALIDCALL,
         }
     };
+    if let Some(program) = &function {
+        let missing = undeclared_inputs(program, &translated.registers);
+        if missing != 0 {
+            mtld3d_shared::log_once_warn!(target: LOG_TARGET, "CreateVertexShader: the program reads inputs the declaration does not supply (mask {missing:#x}) → INVALIDCALL");
+            return D3DERR_INVALIDCALL;
+        }
+    }
     let mut decl9: *mut c_void = core::ptr::null_mut();
     let hr = dev!(
         this,

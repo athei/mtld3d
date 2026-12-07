@@ -29,7 +29,10 @@ use mtld3d_types::{
     D3DVSD_TOKENTYPESHIFT, D3DVSDE_NORMAL2, D3DVSDT_SHORT4, d3dps_version, d3dvs_version,
 };
 
-use crate::format::{map_d3d_format, surface_bytes};
+use crate::{
+    dxso::{RegKind, parse},
+    format::{map_d3d_format, surface_bytes},
+};
 
 /// The most tokens a declaration or a shader program is read for before it is refused.
 ///
@@ -566,6 +569,32 @@ pub fn vertex_program9(program: &[u32], registers: &[u8]) -> Vec<u32> {
     }
     out.extend_from_slice(program.get(1..).unwrap_or_default());
     out
+}
+
+/// The input registers a vs.1.x `program` reads that `registers`, its declaration's, leave out.
+///
+/// A mask, bit `n` for `vN`; zero when every input it reads is declared.
+/// D3D8 refuses such a program at `CreateVertexShader`, where D3D9 lets the
+/// register read its default. Every source operand counts, the only way a
+/// vs.1.x program names an input. A program that does not parse reads as
+/// zero: the D3D9 create that follows answers for it.
+#[must_use]
+pub fn undeclared_inputs(program: &[u32], registers: &[u8]) -> u32 {
+    let Ok(parsed) = parse(&vertex_program9(program, &[])) else {
+        return 0;
+    };
+    let read = parsed
+        .instructions
+        .iter()
+        .flat_map(|instruction| instruction.srcs.iter().chain(&instruction.predicate))
+        .filter(|src| matches!(src.reg.kind, RegKind::Input))
+        .fold(0_u32, |mask, src| {
+            mask | 1_u32.checked_shl(u32::from(src.reg.index)).unwrap_or(0)
+        });
+    let declared = registers.iter().fold(0_u32, |mask, &register| {
+        mask | 1_u32.checked_shl(u32::from(register)).unwrap_or(0)
+    });
+    read & !declared
 }
 
 /// Whether `program` is a shader of the kind `version_base` names that D3D8 accepts.

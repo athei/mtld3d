@@ -2,12 +2,12 @@
 //!
 //! The on-disk `baseline.txt` is the single source of truth for *which* Wine
 //! `d3d9_test.exe` and `d3d8_test.exe` assertions fail (per `file:line`, with
-//! a hit count) and how often. *Why* a site fails — its classification —
+//! a hit count) and how often. *Why* a site fails (its classification)
 //! lives with the rationale prose in CONFORMANCE.md and is loaded by
 //! [`crate::triage`]; keeping the two concerns in separate files means the
 //! machine can freely rewrite counts on a re-baseline without ever touching
 //! human prose. The format is deliberately a hand-parsed, diff-friendly text
-//! file — see [`Baseline::to_text`] for the exact shape.
+//! file; [`Baseline::to_text`] gives the exact shape.
 
 use std::{
     collections::BTreeMap,
