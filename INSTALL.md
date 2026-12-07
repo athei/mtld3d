@@ -72,7 +72,8 @@ cp mtld3d.conf "/path/to/MyGame/"
 ## Stock Wine, builtin route
 
 After the shared steps, replace the `d3d9.dll` in `T`. After any Wine update or
-reinstall, run the shared steps and this block again.
+reinstall, run the shared steps, this block and, if installed, the `d3d8.dll`
+copy below again.
 
 ```sh
 cp wine/i386-windows/d3d9.dll "$T/i386-windows/"
@@ -143,8 +144,8 @@ the placeholder, which `native` refuses, so d3d9 fails to load in it. A prefix
 that runs both 32-bit and 64-bit d3d9 games needs both copies.
 
 After an mtld3d upgrade or a Wine update or reinstall, run the shared steps and
-this route's first block again and re-copy `d3d9.dll` into the prefix, all from
-one build.
+this route's first block again and re-copy `d3d9.dll`, and `d3d8.dll` if
+installed, into the prefix, all from one build.
 
 On a Mach9 Wine, a process that a per-game compatdb rule gives another
 d3d9 does not search `T`, finds no `mtld3d.dll` and fails to load the native
@@ -190,8 +191,8 @@ from `win10_64` or another 64-bit template:
 ```
 
 Set `GAME_DIR` to the directory holding the game `.exe`. The builtin-marked
-`d3d9.dll` that `cp -R` brings along is inert: it can never shadow
-CrossOver's own builtin.
+`d3d9.dll` and `d3d8.dll` that `cp -R` brings along are inert: they can never
+shadow CrossOver's own builtins.
 
 ```sh
 tar -xf mtld3d.tar.xz
@@ -230,6 +231,16 @@ Then set the DLL override:
 
 ```sh
 "$CX/bin/wine" --bottle "$NAME" reg add 'HKCU\Software\Wine\DllOverrides' /v d3d9 /d native /f
+```
+
+For a Direct3D 8 game, which is 32-bit, also copy `d3d8.dll` into
+`syswow64` and override it the same way. It imports `d3d9.dll` and
+`mtld3d.dll`, so it needs the 32-bit `d3d9.dll` copy and the `d3d9` override
+above, and the launch below:
+
+```sh
+cp native/i386-windows/d3d8.dll "$WIN/syswow64/"
+"$CX/bin/wine" --bottle "$NAME" reg add 'HKCU\Software\Wine\DllOverrides' /v d3d8 /d native /f
 ```
 
 ### Launching the game
@@ -339,16 +350,18 @@ A 32-bit game prints the same `system32` path, which WoW64 maps to
 
 - Any Graphics setting is fine, including *Auto*: the switch and the database
   *Auto* consults only redirect Wine's builtin search, which `d3d9=native`
-  bypasses. Other Direct3D versions follow the bottle's backend selection.
+  bypasses. Other Direct3D versions follow the bottle's backend selection,
+  except Direct3D 8 once its step above has set `d3d8=native`.
 - CrossOver's compatibility database can ship per-game DLL overrides that
   outrank the bottle's, though no game is known to carry one for d3d9. The sign
   is wined3d `GLSL` fixme lines in the log and no `mtld3d` lines. Adding
   `--cx-log "$HOME/cx.log" --debugmsg +cxcompatdb` to the launch names any
   applied rule in that file.
 - CrossOver updates keep bottles. If one migrates the bottle and refreshes
-  `drive_c/windows`, re-copy the two prefix markers and `d3d9.dll`.
-- To upgrade mtld3d, re-copy `d3d9.dll` and `$BOTTLE/mtld3d`, all from one
-  build.
+  `drive_c/windows`, re-copy the two prefix markers, `d3d9.dll` and, if
+  installed, `d3d8.dll`.
+- To upgrade mtld3d, re-copy `d3d9.dll`, `d3d8.dll` if installed, and
+  `$BOTTLE/mtld3d`, all from one build.
 
 ## Configuration and logging
 
@@ -500,12 +513,13 @@ multiplies on top of it, rendering fewer pixels and upscaling.
 ```
 wine/                  lib/wine-shaped tree, every PE builtin-marked
   i386-windows/        d3d9.dll, Direct3D 9
+                       d3d8.dll, Direct3D 8 on d3d9.dll, 32-bit only
                        mtld3d.dll, PE half of the unix-call bridge
-  aarch64-windows/     the same two as ARM64X images, for x64 games
+  aarch64-windows/     d3d9.dll and mtld3d.dll as ARM64X images, for x64 games
   aarch64-unix/        mtld3d.so, Metal-side unix library
-native/                unmarked d3d9.dll for the DLL-override route
-  i386-windows/
-  aarch64-windows/     ARM64X
+native/                unmarked PEs for the DLL-override route
+  i386-windows/        d3d9.dll, d3d8.dll
+  aarch64-windows/     d3d9.dll, ARM64X
 prefix-markers/        mtld3d.dll stubs for a prefix wineboot never stamped
   syswow64/
   system32-arm64/
@@ -521,6 +535,9 @@ LICENSE
   executes it outside its builtin search path, so it cannot be an override.
 - `native/<arch>/d3d9.dll` is an ordinary native PE, loaded through a
   `d3d9=native` override.
+
+`d3d8.dll` comes in the same two forms, for 32-bit games only; the native one
+loads through a `d3d8=native` override.
 
 `mtld3d.dll` has no native form: it reaches `mtld3d.so`, its custom-named
 builtin pair, only when loaded as a builtin.

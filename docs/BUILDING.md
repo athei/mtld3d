@@ -398,10 +398,11 @@ and how to read the results.
 `make bundle` builds the production profile and packs two archives into
 `windows/target/`: `mtld3d.tar.xz`, the bundle users install, and
 `mtld3d-debug.tar.xz`, the symbols for the same binaries. The bundle carries
-the i686 pair in `wine/i386-windows`, the ARM64X pair in
-`wine/aarch64-windows`, the arm64 `mtld3d.so` in `wine/aarch64-unix`, the
-unmarked `d3d9.dll` of both PE builds under `native/`, and the 32-bit and
-hybrid prefix markers; [`INSTALL.md`](../INSTALL.md) says which goes where.
+the i686 pair and the i686 `d3d8.dll` in `wine/i386-windows`, the ARM64X
+pair in `wine/aarch64-windows`, the arm64 `mtld3d.so` in `wine/aarch64-unix`,
+the unmarked `d3d9.dll` of both PE builds and the unmarked i686 `d3d8.dll`
+under `native/`, and the 32-bit and hybrid prefix markers;
+[`INSTALL.md`](../INSTALL.md) says which goes where.
 After it, `make -o windows-i686 -o unix-arm64 test-e2e-i686 PROD=1` runs
 the i686 leg against the binaries it packed. The `-o` options keep make from
 building the i686 pair and `mtld3d.so` again, so the leg tests the files the
