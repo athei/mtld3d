@@ -20,10 +20,10 @@ of a Mach9 v0.7.0 or later and the test process runs under the
 (`docs/BUILDING.md`, Install), and the runner refuses a d3d8 subtest whose
 process loaded no `mtld3d.dll` beside `d3d8.dll` (Wine's `+loaddll` trace),
 since that process ran Wine's own d3d8 and its counts say nothing about the
-layer. Their sites carry a
-`d3d8/` prefix (`d3d8/device.c:123`), their baseline entries the subtest names
-`d3d8-device`, `d3d8-visual` and `d3d8-stateblock`, and their clusters below
-the headings `### d3d8/<file>/<function>`.
+layer. Their sites carry a `d3d8/` prefix (`d3d8/device.c:123`), their
+baseline entries the subtest names `d3d8-device`, `d3d8-visual` and
+`d3d8-stateblock`, and their clusters below the headings
+`### d3d8/<file>/<function>`.
 
 ## Running
 

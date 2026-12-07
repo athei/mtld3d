@@ -650,15 +650,22 @@ export WINEMSYNC=1
 # value is read through `value` and stored simply expanded, in a sub-make too:
 # a value from the environment or the command line is a recursive variable, so
 # expanding it would turn a `$` in a rule (`env=FOO=$HOME`) into a make
-# reference. Its first line is found by turning newlines into spaces first,
-# since make splits words on spaces and tabs alone.
+# reference.
 D3D8_TEST_RULE := exe=*;d3d8=mtld3d
 define newline
 
 
 endef
+empty :=
+space := $(empty) $(empty)
+tab := $(shell printf '\t')
+# The first line of $(1), whole, as one word. make splits words on spaces and
+# tabs but not on newlines, so the blanks become `|` and then the newlines
+# spaces. The rule holds no `|`, so a first line with a blank in it, or a `|`,
+# never equals the rule: `exe=*;d3d8=mtld3d dpi_aware=false` is not the rule.
+first_line = $(firstword $(subst $(newline), ,$(subst $(tab),|,$(subst $(space),|,$(1)))))
 ifneq ($(wildcard $(WINE_SDK)/lib/wine/d3d8),)
-ifneq ($(firstword $(subst $(newline), ,$(value WINE_COMPATDB))),$(D3D8_TEST_RULE))
+ifneq ($(call first_line,$(value WINE_COMPATDB)),$(D3D8_TEST_RULE))
 override WINE_COMPATDB := $(D3D8_TEST_RULE)$(if $(value WINE_COMPATDB),$(newline)$(value WINE_COMPATDB))
 else
 override WINE_COMPATDB := $(value WINE_COMPATDB)

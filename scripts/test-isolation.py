@@ -1192,20 +1192,24 @@ class InstallLayoutTests(FakeWineTestCase):
         output, runs = self.run_i686_leg("WINE_COMPATDB=exe=*;d3d9=wined3d")
         self.assertEqual(runs, expected, output)
 
-    def test_a_dollar_in_the_callers_compatdb_rules_is_kept(self):
-        # A rule may carry a `$` for compatdb itself; make passes it on as
-        # written, to the leg and through a sub-make, from the environment and
-        # from the command line.
+    def test_the_callers_compatdb_rules_are_kept_as_written(self):
+        # A rule may carry a `$` for compatdb itself, and a first line that is
+        # the Makefile's rule with more after a blank is another rule, which
+        # still gets the Makefile's own before it. make passes the value on as
+        # written, with exactly one copy of its rule first, to the leg and
+        # through a sub-make, from the environment and from the command line.
         self.add_d3d8_family(self.arm64)
-        rule = "exe=*;env=FOO=$HOME"
-        expected = [f"runner:WINE_COMPATDB=exe=*;d3d8=mtld3d|{rule}"]
         wrapper = self.root / "compatdb.mk"
         wrapper.write_text(f"include {MAKEFILE}\nshow:\n"
                            "\t@printf 'shown:%s\\n' \"$$(printf '%s' \"$$WINE_COMPATDB\" | tr '\\n' '|')\"\n"
                            "recurse: show\n"
                            "\t+$(MAKE) --no-print-directory -f $(firstword $(MAKEFILE_LIST)) show\n")
-        for where in ("environment", "command line"):
-            with self.subTest(where=where):
+        for rule, where in ((rule, where) for rule in ("exe=*;env=FOO=$HOME",
+                                                       "exe=*;d3d8=mtld3d dpi_aware=false",
+                                                       "exe=*;d3d8=mtld3d\tdpi_aware=false")
+                            for where in ("environment", "command line")):
+            expected = [f"runner:WINE_COMPATDB=exe=*;d3d8=mtld3d|{rule}"]
+            with self.subTest(rule=rule, where=where):
                 arguments = () if where == "environment" else (f"WINE_COMPATDB={rule}",)
                 if where == "environment":
                     self.environment["WINE_COMPATDB"] = rule
