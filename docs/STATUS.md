@@ -380,7 +380,6 @@ does less than the build Wine loads:
   d3d8 either, so `d3d8.dll` is built for i686 alone. The native
   `libd3d9.dylib` exports `Direct3DCreate8` for an arm64 host
   (`NATIVE.md`).
-
 - D3D9On12: `Direct3DCreate9On12` and `Direct3DCreate9On12Ex` are not
   exported and there is no bridge behind them. It maps a D3D9 device onto a
   D3D12 device, which has no counterpart here. An export that created a

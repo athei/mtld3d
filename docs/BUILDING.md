@@ -197,15 +197,16 @@ minutes and about 5.6 GB of disk (3.3 GB under `windows`, 2.3 GB under
 `unix`). The Makefile says which legs it runs beside `clippy-perf`.
 
 `make native-d3d` builds `d3d9`, the `d3d8` frontend it links on a
-non-Windows target, and the unix side into one `libd3d9.dylib` for
-a macOS host, without Wine, in `windows/target/native`; [Which target reads
-which path](#which-target-reads-which-path) says when it runs without
-`WINE_SDK`. `MTLD3D_NATIVE_D3D=1` sets the `cfg(native_d3d)` that selects the
-unix side's native host; a non-Windows `d3d9` without it fails to build.
-`d3d9` is built as a static library and linked by the Makefile with
-`Direct3DCreate9`, `Direct3DCreate9Ex`, `Direct3DCreate8` and
-`mtld3d_set_lock_memory_source` as its only exports ([`NATIVE.md`](../NATIVE.md)), and the build fails, naming the
-symbol, when the dylib's export trie holds any other (`NATIVE_EXPORT_GATE`).
+non-Windows target, and the unix side into one `libd3d9.dylib` for a macOS
+host, without Wine, in `windows/target/native`; [Which target reads which
+path](#which-target-reads-which-path) says when it runs without `WINE_SDK`.
+`MTLD3D_NATIVE_D3D=1` sets the `cfg(native_d3d)` that selects the unix side's
+native host; a non-Windows `d3d9` without it fails to build. `d3d9` is built
+as a static library and linked by the Makefile with `Direct3DCreate9`,
+`Direct3DCreate9Ex`, `Direct3DCreate8` and `mtld3d_set_lock_memory_source` as
+its only exports ([`NATIVE.md`](../NATIVE.md)), and the build fails, naming
+the symbol, when the dylib's export trie holds any other
+(`NATIVE_EXPORT_GATE`).
 The end-to-end suite's `e2e` binary also builds for macOS, with the
 native-only tests of its `native/` tree
 ([`windows/tests/COVERAGE.md`](../windows/tests/COVERAGE.md)), and opens the
