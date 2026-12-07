@@ -7372,21 +7372,45 @@ pub extern "system" fn cube_lock_rect(
 ) -> i32 {
     let _api = crate::com_ref::com_api_lock::<Direct3DTexture9>(this);
     let _timer = tex_timer(this);
+    // A default-pool face locks only with dynamic usage, but for a format D3D9
+    // locks there whatever the usage (ATI2).
+    // SAFETY: vtable `this` is the live cube wrapper for this call.
+    let refused = (unsafe { InPtr::<Direct3DTexture9>::opt(this) }).is_none_or(|obj| {
+        let ti = obj.inner();
+        ti.d3d_pool == D3DPOOL_DEFAULT
+            && ti.d3d_usage & D3DUSAGE_DYNAMIC == 0
+            && !mtld3d_core::format::locks_in_default_pool_without_dynamic(ti.d3d_format)
+    });
+    if refused {
+        return D3DERR_INVALIDCALL;
+    }
+    cube_lock_rect_any_usage(this, face, level, locked_rect, rect, flags)
+}
+
+/// Lock one cube face subresource, whatever the cube's pool and usage.
+///
+/// `IDirect3DCubeTexture9::LockRect` without its rule for a face of a
+/// DEFAULT-pool cube. A face the GPU wrote is read back into the cube's
+/// staging first, as for every lock. `IMtld3dPrivate`'s read lock serves a
+/// face of a non-dynamic DEFAULT-pool cube through here.
+pub fn cube_lock_rect_any_usage(
+    this: *mut c_void,
+    face: u32,
+    level: u32,
+    locked_rect: *mut D3DLOCKED_RECT,
+    rect: *const c_void,
+    flags: u32,
+) -> i32 {
+    let _api = crate::com_ref::com_api_lock::<Direct3DTexture9>(this);
     if face >= CUBE_FACE_COUNT || locked_rect.is_null() {
         return D3DERR_INVALIDCALL;
     }
-    // SAFETY: vtable `this` is the live cube wrapper for this call.
+    // SAFETY: `this` is a live cube wrapper, the caller's contract.
     let Some(mut obj) = (unsafe { InPtrMut::<Direct3DTexture9>::opt(this) }) else {
         return D3DERR_INVALIDCALL;
     };
     let ti = obj.inner_mut();
-    // A default-pool face locks only with dynamic usage, but for a format D3D9
-    // locks there whatever the usage (ATI2).
-    if level >= ti.app_level_count()
-        || (ti.d3d_pool == D3DPOOL_DEFAULT
-            && ti.d3d_usage & D3DUSAGE_DYNAMIC == 0
-            && !mtld3d_core::format::locks_in_default_pool_without_dynamic(ti.d3d_format))
-    {
+    if level >= ti.app_level_count() {
         return D3DERR_INVALIDCALL;
     }
     // A held device context maps the whole cube, so no face of it can be locked

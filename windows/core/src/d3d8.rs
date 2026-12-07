@@ -23,15 +23,16 @@ use mtld3d_types::{
     D3DSWAPEFFECT_COPY_VSYNC, D3DTEXF_LINEAR, D3DTEXF8_FLATCUBIC, D3DTEXF8_GAUSSIANCUBIC,
     D3DTSS8_ADDRESSU, D3DTSS8_ADDRESSV, D3DTSS8_ADDRESSW, D3DTSS8_BORDERCOLOR, D3DTSS8_MAGFILTER,
     D3DTSS8_MAXANISOTROPY, D3DTSS8_MAXMIPLEVEL, D3DTSS8_MINFILTER, D3DTSS8_MIPFILTER,
-    D3DTSS8_MIPMAPLODBIAS, D3DVERTEXELEMENT9, D3DVOLUME_DESC, D3DVOLUME_DESC8,
-    D3DVSD_DATALOADTYPE_SKIP, D3DVSD_END, D3DVSD_STREAMTESSMASK, D3DVSD_TOKEN_CONSTMEM,
-    D3DVSD_TOKEN_EXT, D3DVSD_TOKEN_NOP, D3DVSD_TOKEN_STREAM, D3DVSD_TOKEN_STREAMDATA,
-    D3DVSD_TOKENTYPESHIFT, D3DVSDE_NORMAL2, D3DVSDT_SHORT4, d3dps_version, d3dvs_version,
+    D3DTSS8_MIPMAPLODBIAS, D3DUSAGE_RENDERTARGET, D3DVERTEXELEMENT9, D3DVOLUME_DESC,
+    D3DVOLUME_DESC8, D3DVSD_DATALOADTYPE_SKIP, D3DVSD_END, D3DVSD_STREAMTESSMASK,
+    D3DVSD_TOKEN_CONSTMEM, D3DVSD_TOKEN_EXT, D3DVSD_TOKEN_NOP, D3DVSD_TOKEN_STREAM,
+    D3DVSD_TOKEN_STREAMDATA, D3DVSD_TOKENTYPESHIFT, D3DVSDE_NORMAL2, D3DVSDT_SHORT4, d3dps_version,
+    d3dvs_version,
 };
 
 use crate::{
     dxso::{RegKind, parse},
-    format::{map_d3d_format, surface_bytes},
+    format::{is_render_target_format, map_d3d_format, surface_bytes},
 };
 
 /// The most tokens a declaration or a shader program is read for before it is refused.
@@ -750,6 +751,40 @@ pub const fn copy_route(src: u32, dst: u32) -> CopyRoute {
         (true, true) => CopyRoute::Blit,
         (true, false) => CopyRoute::ReadBack,
         (false, false) => CopyRoute::Locked,
+    }
+}
+
+/// How a [`CopyRoute::ReadBack`] reads its video-memory source.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReadBackRoute {
+    /// `GetRenderTargetData`, which reads a single-sampled render target alone.
+    RenderTarget,
+    /// A `StretchRect` into a single-sampled render target, then that.
+    ///
+    /// A multisampled source, which the `StretchRect` resolves, or a level of
+    /// a texture without `D3DUSAGE_RENDERTARGET` of a format render targets
+    /// take.
+    ThroughRenderTarget,
+    /// A read-only lock of the source.
+    ///
+    /// A level of a texture of a format no render target takes (a compressed
+    /// or a bump-map format), so no render target can carry it back. D3D9
+    /// locks such a DEFAULT-pool level only with `D3DUSAGE_DYNAMIC`, so the
+    /// lock is `IMtld3dPrivate`'s, which takes any.
+    Locked,
+}
+
+/// How `CopyRects` reads back a video-memory source of `usage` and `format`.
+#[must_use]
+pub const fn read_back_route(usage: u32, multisampled: bool, format: u32) -> ReadBackRoute {
+    if multisampled {
+        ReadBackRoute::ThroughRenderTarget
+    } else if usage & D3DUSAGE_RENDERTARGET != 0 {
+        ReadBackRoute::RenderTarget
+    } else if is_render_target_format(format) {
+        ReadBackRoute::ThroughRenderTarget
+    } else {
+        ReadBackRoute::Locked
     }
 }
 

@@ -17,13 +17,13 @@ use mtld3d_tests::{WindowStyle, create_window, deref_vtbl, destroy_window, spawn
 use mtld3d_types::{
     D3D_OK, D3DBLEND_ONE, D3DBLENDOP_MAX, D3DCAPS8, D3DCLEAR_TARGET,
     D3DCREATE_HARDWARE_VERTEXPROCESSING, D3DCREATE_MULTITHREADED, D3DCULL_NONE, D3DDEVTYPE_HAL,
-    D3DERR_DEVICELOST, D3DERR_DEVICENOTRESET, D3DERR_INVALIDCALL, D3DFMT_INDEX16, D3DFMT_X8R8G8B8,
-    D3DFVF_DIFFUSE, D3DFVF_XYZRHW, D3DLOCKED_RECT, D3DPOOL_DEFAULT, D3DPOOL_MANAGED,
-    D3DPRESENT_PARAMETERS8, D3DPT_TRIANGLELIST, D3DPT_TRIANGLESTRIP, D3DRS_ALPHABLENDENABLE,
-    D3DRS_BLENDOP, D3DRS_CULLMODE, D3DRS_DESTBLEND, D3DRS_SRCBLEND, D3DRS8_ZBIAS, D3DSBT_ALL,
-    D3DSURFACE_DESC8, D3DSWAPEFFECT_DISCARD, D3DUSAGE_WRITEONLY, Guid, IDirect3D8Vtbl,
-    IDirect3DBuffer8Vtbl, IDirect3DDevice8Vtbl, IDirect3DSurface8Vtbl, IDirect3DTexture8Vtbl,
-    IID_IDIRECT3DTEXTURE8,
+    D3DERR_DEVICELOST, D3DERR_DEVICENOTRESET, D3DERR_INVALIDCALL, D3DFMT_A8R8G8B8, D3DFMT_DXT1,
+    D3DFMT_INDEX16, D3DFMT_V8U8, D3DFMT_X8R8G8B8, D3DFVF_DIFFUSE, D3DFVF_XYZRHW, D3DLOCK_READONLY,
+    D3DLOCKED_RECT, D3DPOOL_DEFAULT, D3DPOOL_MANAGED, D3DPRESENT_PARAMETERS8, D3DPT_TRIANGLELIST,
+    D3DPT_TRIANGLESTRIP, D3DRS_ALPHABLENDENABLE, D3DRS_BLENDOP, D3DRS_CULLMODE, D3DRS_DESTBLEND,
+    D3DRS_SRCBLEND, D3DRS8_ZBIAS, D3DSBT_ALL, D3DSURFACE_DESC8, D3DSWAPEFFECT_DISCARD,
+    D3DUSAGE_WRITEONLY, Guid, IDirect3D8Vtbl, IDirect3DBuffer8Vtbl, IDirect3DCubeTexture8Vtbl,
+    IDirect3DDevice8Vtbl, IDirect3DSurface8Vtbl, IDirect3DTexture8Vtbl, IID_IDIRECT3DTEXTURE8,
 };
 
 const SIZE: u32 = 64;
@@ -152,6 +152,29 @@ impl Device8 {
         value
     }
 
+    /// `CopyRects` of `src` into `dst`: the whole surface, or one rectangle to one point.
+    fn copy_rects(
+        &self,
+        src: *mut c_void,
+        rect: Option<[i32; 4]>,
+        dst: *mut c_void,
+        point: Option<[i32; 2]>,
+    ) -> i32 {
+        call!(
+            IDirect3DDevice8Vtbl,
+            self.device,
+            copy_rects,
+            src,
+            rect.as_ref()
+                .map_or(core::ptr::null(), |r| r.as_ptr().cast()),
+            u32::from(rect.is_some()),
+            dst,
+            point
+                .as_ref()
+                .map_or(core::ptr::null(), |p| p.as_ptr().cast())
+        )
+    }
+
     fn draw_up(&self, kind: u32, count: u32, vertices: &[u8], stride: u32) {
         let device = self.device;
         assert_eq!(call!(IDirect3DDevice8Vtbl, device, begin_scene), D3D_OK);
@@ -228,6 +251,224 @@ fn read_pixel(surface: *mut c_void, x: u32, y: u32) -> u32 {
     let value = u32::from_le_bytes(unsafe { at.read() });
     assert_eq!(call!(IDirect3DSurface8Vtbl, surface, unlock_rect), D3D_OK);
     value & 0x00FF_FFFF
+}
+
+/// The edge of the square textures and image surfaces `CopyRects` round-trips.
+const EDGE: u32 = 16;
+
+/// A texture format by the blocks its rows are made of.
+struct Blocks {
+    format: u32,
+    name: &'static str,
+    /// Texels on a side of one block.
+    side: u32,
+    /// Bytes of one block.
+    bytes: usize,
+}
+
+/// A format D3D9 renders into.
+const A8R8G8B8_TEXELS: Blocks = Blocks {
+    format: D3DFMT_A8R8G8B8,
+    name: "A8R8G8B8",
+    side: 1,
+    bytes: 4,
+};
+
+/// A block-compressed format, which no D3D9 device renders into.
+const DXT1_BLOCKS: Blocks = Blocks {
+    format: D3DFMT_DXT1,
+    name: "DXT1",
+    side: 4,
+    bytes: 8,
+};
+
+/// A bump-map format D3D9 does not render into.
+const V8U8_TEXELS: Blocks = Blocks {
+    format: D3DFMT_V8U8,
+    name: "V8U8",
+    side: 1,
+    bytes: 2,
+};
+
+impl Blocks {
+    /// The rows of blocks of an `EDGE`-square surface, byte `b` of row `r` being `byte(r, b)`.
+    fn rows(&self, byte: impl Fn(usize, usize) -> u8) -> Vec<Vec<u8>> {
+        let blocks = (EDGE / self.side) as usize;
+        (0..blocks)
+            .map(|r| (0..blocks * self.bytes).map(|b| byte(r, b)).collect())
+            .collect()
+    }
+}
+
+/// An `EDGE`-square image surface of `format` holding `rows`, its rows of blocks.
+fn image_surface(device: *mut c_void, format: u32, rows: &[Vec<u8>]) -> *mut c_void {
+    let mut image: *mut c_void = core::ptr::null_mut();
+    let hr = call!(
+        IDirect3DDevice8Vtbl,
+        device,
+        create_image_surface,
+        EDGE,
+        EDGE,
+        format,
+        &raw mut image
+    );
+    assert_eq!(hr, D3D_OK, "CreateImageSurface({format:#x})");
+    let locked = lock_whole(image, 0);
+    for (r, row) in rows.iter().enumerate() {
+        let at = locked
+            .bits
+            .cast::<u8>()
+            .wrapping_add(r * locked.pitch.unsigned_abs() as usize);
+        // SAFETY: the lock maps every row of blocks of the surface, `pitch`
+        // bytes apart and `row.len()` bytes long, and `row` is our own memory.
+        unsafe { core::ptr::copy_nonoverlapping(row.as_ptr(), at, row.len()) };
+    }
+    assert_eq!(call!(IDirect3DSurface8Vtbl, image, unlock_rect), D3D_OK);
+    image
+}
+
+/// The rows of blocks of `surface`, in the shape of `like`.
+fn surface_rows(surface: *mut c_void, like: &[Vec<u8>]) -> Vec<Vec<u8>> {
+    let locked = lock_whole(surface, D3DLOCK_READONLY);
+    let rows = like
+        .iter()
+        .enumerate()
+        .map(|(r, row)| {
+            let at = locked
+                .bits
+                .cast::<u8>()
+                .wrapping_add(r * locked.pitch.unsigned_abs() as usize);
+            // SAFETY: as in `image_surface`, read rather than written.
+            unsafe { core::slice::from_raw_parts(at.cast_const(), row.len()) }.to_vec()
+        })
+        .collect();
+    assert_eq!(call!(IDirect3DSurface8Vtbl, surface, unlock_rect), D3D_OK);
+    rows
+}
+
+/// Lock the whole of `surface` with `flags`.
+fn lock_whole(surface: *mut c_void, flags: u32) -> D3DLOCKED_RECT {
+    let mut locked = D3DLOCKED_RECT {
+        pitch: 0,
+        bits: core::ptr::null_mut(),
+    };
+    let hr = call!(
+        IDirect3DSurface8Vtbl,
+        surface,
+        lock_rect,
+        &raw mut locked,
+        core::ptr::null(),
+        flags
+    );
+    assert_eq!(hr, D3D_OK, "LockRect");
+    locked
+}
+
+/// `CopyRects` of `format` into a DEFAULT-pool level and back out, whole and in part.
+///
+/// The level is level 0 of a one-level texture, or face 2 of a one-level cube
+/// texture, made without usage. Its bytes go in from an image surface, come
+/// back whole into another, and one rectangle of it comes back to a third's
+/// corner; each reads as it should, byte for byte.
+fn copy_rects_round_trip(d: &Device8, format: &Blocks, cube: bool) {
+    let what = format!(
+        "{} {}",
+        format.name,
+        if cube { "cube face" } else { "2D level" }
+    );
+    let mut texture: *mut c_void = core::ptr::null_mut();
+    let mut level: *mut c_void = core::ptr::null_mut();
+    if cube {
+        let hr = call!(
+            IDirect3DDevice8Vtbl,
+            d.device,
+            create_cube_texture,
+            EDGE,
+            1,
+            0,
+            format.format,
+            D3DPOOL_DEFAULT,
+            &raw mut texture
+        );
+        assert_eq!(hr, D3D_OK, "{what}: CreateCubeTexture");
+        let hr = call!(
+            IDirect3DCubeTexture8Vtbl,
+            texture,
+            get_cube_map_surface,
+            2,
+            0,
+            &raw mut level
+        );
+        assert_eq!(hr, D3D_OK, "{what}: GetCubeMapSurface");
+    } else {
+        let hr = call!(
+            IDirect3DDevice8Vtbl,
+            d.device,
+            create_texture,
+            EDGE,
+            EDGE,
+            1,
+            0,
+            format.format,
+            D3DPOOL_DEFAULT,
+            &raw mut texture
+        );
+        assert_eq!(hr, D3D_OK, "{what}: CreateTexture");
+        let hr = call!(
+            IDirect3DTexture8Vtbl,
+            texture,
+            get_surface_level,
+            0,
+            &raw mut level
+        );
+        assert_eq!(hr, D3D_OK, "{what}: GetSurfaceLevel");
+    }
+    let pattern = format.rows(|r, b| u8::try_from((r * 37 + b * 11 + 1) % 251).expect("below 251"));
+    let zero = format.rows(|_, _| 0);
+    let source = image_surface(d.device, format.format, &pattern);
+    assert_eq!(
+        d.copy_rects(source, None, level, None),
+        D3D_OK,
+        "{what}: CopyRects image surface → level"
+    );
+
+    let whole = image_surface(d.device, format.format, &zero);
+    assert_eq!(
+        d.copy_rects(level, None, whole, None),
+        D3D_OK,
+        "{what}: CopyRects level → image surface"
+    );
+    assert_eq!(
+        surface_rows(whole, &zero),
+        pattern,
+        "{what}: the whole level"
+    );
+
+    // The middle rows of the right half, to the top-left corner.
+    let (quarter, half) = (EDGE / 4, EDGE / 2);
+    let rect = [half, quarter, EDGE, EDGE - quarter].map(u32::cast_signed);
+    let part = image_surface(d.device, format.format, &zero);
+    assert_eq!(
+        d.copy_rects(level, Some(rect), part, Some([0, 0])),
+        D3D_OK,
+        "{what}: CopyRects one rectangle of the level"
+    );
+    let first_row = (quarter / format.side) as usize;
+    let span = (half / format.side) as usize * format.bytes;
+    let mut expected = zero.clone();
+    for (r, row) in expected
+        .iter_mut()
+        .take((half / format.side) as usize)
+        .enumerate()
+    {
+        row[..span].copy_from_slice(&pattern[first_row + r][span..]);
+    }
+    assert_eq!(surface_rows(part, &zero), expected, "{what}: one rectangle");
+
+    for object in [part, whole, source, level] {
+        release!(object);
+    }
+    assert_eq!(release!(texture), 0, "{what}: the texture's last reference");
 }
 
 /// A screen-space vertex with a colour (`D3DFVF_XYZRHW | D3DFVF_DIFFUSE`).
@@ -959,6 +1200,23 @@ fn d3d8_managed_texture_outlives_its_device() {
     );
     assert_eq!(release!(d.d3d), 0);
     destroy_window(d.window);
+}
+
+#[test]
+fn d3d8_copy_rects_reads_back_default_texture_levels() {
+    let d = Device8::new();
+    // A renderable format reads back through a render target, the others
+    // through a lock of the level; a cube face and a 2D level of each.
+    for (format, cube) in [
+        (&A8R8G8B8_TEXELS, false),
+        (&DXT1_BLOCKS, false),
+        (&V8U8_TEXELS, false),
+        (&A8R8G8B8_TEXELS, true),
+        (&DXT1_BLOCKS, true),
+    ] {
+        copy_rects_round_trip(&d, format, cube);
+    }
+    d.finish();
 }
 
 #[test]

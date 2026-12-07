@@ -775,17 +775,6 @@ record. A knob, where one makes sense, is named with its default.
   make. The reference implementations draw them too.
   `visual.c/test_mvp_software_vertex_shaders` 24754 observes it (see its
   cluster below). No knob.
-- **D3D8's `CopyRects` reads video memory back only through
-  `GetRenderTargetData`.** D3D8 copies any surface into system memory;
-  D3D9 reads back a single-sampled render target alone, whole, into a
-  system-memory surface of its size. `d3d8.dll` reads such a source into a
-  system-memory surface its size and copies the rectangles from there, and
-  copies (or resolves) any other video-memory source into a render target
-  first with `StretchRect`. D3D9 refuses that `StretchRect` for a DEFAULT
-  source that is no render target (a level of a plain texture), so that
-  `CopyRects` fails where D3D8 makes it. Reading such a surface would need
-  a read-back path the D3D9 device lacks, which is a `real` gap tracked as
-  its own bug, not a choice; no Wine site observes it. No knob.
 - **D3D8's `CopyRects` between two DEFAULT-pool surfaces is `StretchRect`.**
   Each rectangle goes through D3D9's `StretchRect` at its own size with
   `D3DTEXF_NONE`, which copies on the GPU without a read-back. D3D8 copies

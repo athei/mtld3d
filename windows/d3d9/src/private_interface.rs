@@ -8,7 +8,10 @@
 //! `Reset` was refused for the resources still held, which D3D8 answers
 //! with `D3DERR_DEVICELOST`, and enters and leaves the reentrant API lock
 //! that covers the object, so a D3D8 call that makes several D3D9 calls is
-//! atomic on a `D3DCREATE_MULTITHREADED` device. The lock is entered here,
+//! atomic on a `D3DCREATE_MULTITHREADED` device. It also locks a surface for
+//! reading whatever its pool and usage, which D3D8's `CopyRects` reads a
+//! texture level of video memory through where D3D9 locks none and renders
+//! into none of its format. The lock is entered here,
 //! in `d3d9.dll`, and handed across as an opaque token, so its layout never
 //! leaves this image. On a device without the flag the lock calls do
 //! nothing, as [`crate::device::device_api_lock`] does.
@@ -25,8 +28,8 @@ use core::{
 use mtld3d_core::api_lock::ApiGuard;
 use mtld3d_shared::{ValueIn, VtableThis};
 use mtld3d_types::{
-    D3D_OK, E_NOINTERFACE, Guid, IID_IMTLD3DPRIVATE, IID_IUNKNOWN, IMtld3dPrivateVtbl,
-    IUnknownVtbl8,
+    D3D_OK, D3DERR_INVALIDCALL, D3DLOCKED_RECT, E_NOINTERFACE, Guid, IID_IMTLD3DPRIVATE,
+    IID_IUNKNOWN, IMtld3dPrivateVtbl, IUnknownVtbl8,
 };
 
 /// What an object's tear-off does, in the object's own terms.
@@ -35,14 +38,17 @@ pub struct PrivateOps {
     pub enter: fn(*mut c_void) -> ApiGuard,
     /// Whether the object is a device whose last `Reset` was refused for the resources held.
     pub reset_was_blocked: fn(*mut c_void) -> bool,
+    /// Lock the object, a surface, `D3DLOCK_READONLY` whatever its pool and usage.
+    pub lock_rect_for_read: fn(*mut c_void, *mut D3DLOCKED_RECT, *const c_void) -> i32,
 }
 
 impl PrivateOps {
-    /// The operations of a child object: its lock, and never a refused `Reset`.
+    /// The operations of a child object: its lock, never a refused `Reset`, no read lock.
     pub const fn child(enter: fn(*mut c_void) -> ApiGuard) -> Self {
         Self {
             enter,
             reset_was_blocked: never_blocked,
+            lock_rect_for_read: no_lock_for_read,
         }
     }
 }
@@ -98,10 +104,22 @@ static VTBL: IMtld3dPrivateVtbl = IMtld3dPrivateVtbl {
     reset_was_blocked: tear_off_reset_was_blocked,
     enter_api_lock: tear_off_enter_api_lock,
     leave_api_lock: tear_off_leave_api_lock,
+    lock_rect_for_read: tear_off_lock_rect_for_read,
 };
 
 const fn never_blocked(_object: *mut c_void) -> bool {
     false
+}
+
+/// The read lock of an object that is not a surface: there is nothing to lock.
+fn no_lock_for_read(
+    _object: *mut c_void,
+    _locked: *mut D3DLOCKED_RECT,
+    _rect: *const c_void,
+) -> i32 {
+    mtld3d_shared::log_once_warn!(target: crate::LOG_TARGET,
+        "IMtld3dPrivate::LockRectForRead on an object that is not a surface → INVALIDCALL");
+    D3DERR_INVALIDCALL
 }
 
 /// The tear-off `this` names.
@@ -167,6 +185,15 @@ extern "system" fn tear_off_enter_api_lock(this: *mut c_void) -> *mut c_void {
         .into_raw()
         .cast_mut()
         .cast::<c_void>()
+}
+
+extern "system" fn tear_off_lock_rect_for_read(
+    this: *mut c_void,
+    locked: *mut D3DLOCKED_RECT,
+    rect: *const c_void,
+) -> i32 {
+    let tear_off = tear_off(this);
+    (tear_off.ops.lock_rect_for_read)(tear_off.object, locked, rect)
 }
 
 extern "system" fn tear_off_leave_api_lock(_this: *mut c_void, token: *mut c_void) {

@@ -1,8 +1,8 @@
 use mtld3d_types::{
     D3DDECLTYPE_D3DCOLOR, D3DDECLTYPE_FLOAT2, D3DDECLTYPE_FLOAT3, D3DFMT_A8R8G8B8, D3DFMT_DXT1,
-    D3DFMT_R5G6B5, D3DPOOL_MANAGED, D3DPOOL_SYSTEMMEM, D3DRS_LIGHTING, D3DRTYPE_SURFACE,
-    D3DRTYPE_VOLUME, D3DSBT_PIXELSTATE, D3DSBT_VERTEXSTATE, D3DSWAPEFFECT_DISCARD, D3DTEXF_POINT,
-    D3DTSS_COLOROP,
+    D3DFMT_R5G6B5, D3DFMT_V8U8, D3DPOOL_MANAGED, D3DPOOL_SYSTEMMEM, D3DRS_LIGHTING,
+    D3DRTYPE_SURFACE, D3DRTYPE_VOLUME, D3DSBT_PIXELSTATE, D3DSBT_VERTEXSTATE,
+    D3DSWAPEFFECT_DISCARD, D3DTEXF_POINT, D3DTSS_COLOROP, D3DUSAGE_DYNAMIC,
 };
 
 use super::*;
@@ -389,6 +389,30 @@ fn copy_rects_takes_the_d3d9_call_of_its_pools() {
     assert_eq!(
         copy_route(D3DPOOL_MANAGED, D3DPOOL_DEFAULT),
         CopyRoute::StagedUpload
+    );
+}
+
+#[test]
+fn copy_rects_reads_back_a_format_no_render_target_takes_through_a_lock() {
+    assert_eq!(
+        read_back_route(D3DUSAGE_RENDERTARGET, false, D3DFMT_X8R8G8B8),
+        ReadBackRoute::RenderTarget
+    );
+    assert_eq!(
+        read_back_route(D3DUSAGE_RENDERTARGET, true, D3DFMT_X8R8G8B8),
+        ReadBackRoute::ThroughRenderTarget
+    );
+    assert_eq!(
+        read_back_route(0, false, D3DFMT_A8R8G8B8),
+        ReadBackRoute::ThroughRenderTarget
+    );
+    assert_eq!(
+        read_back_route(0, false, D3DFMT_DXT1),
+        ReadBackRoute::Locked
+    );
+    assert_eq!(
+        read_back_route(D3DUSAGE_DYNAMIC, false, D3DFMT_V8U8),
+        ReadBackRoute::Locked
     );
 }
 
