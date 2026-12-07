@@ -1425,7 +1425,43 @@ fn d3d8_copy_rects_moves_ati2_blocks() {
         "the default-pool level's blocks"
     );
 
-    for surface in [source, whole, part, managed_level, default_level] {
+    // And back out of the default-pool level, which no render target takes,
+    // so it is read through a lock of the level: whole, then block (1, 1) to
+    // block (0, 0).
+    let back = image(8, 8);
+    write_whole(back, &[0; 64]);
+    assert_eq!(
+        copy(default_level, None, back, None),
+        D3D_OK,
+        "CopyRects, default level out whole"
+    );
+    assert_eq!(read_whole(back, 64), uploaded, "the read-back blocks");
+    let corner = image(8, 8);
+    write_whole(corner, &[0; 64]);
+    assert_eq!(
+        copy(default_level, Some([4, 4, 8, 8]), corner, Some([0, 0])),
+        D3D_OK,
+        "CopyRects, one block out of the default level"
+    );
+    let read = read_whole(corner, 64);
+    assert_eq!(
+        block(&read, 0, 0),
+        block(&uploaded, 1, 1),
+        "the block read back"
+    );
+    for (x, y) in [(1, 0), (0, 1), (1, 1)] {
+        assert_eq!(block(&read, x, y), [0; 16], "block ({x}, {y}) untouched");
+    }
+
+    for surface in [
+        source,
+        whole,
+        part,
+        managed_level,
+        default_level,
+        back,
+        corner,
+    ] {
         release!(surface);
     }
     assert_eq!(release!(managed), 0);
