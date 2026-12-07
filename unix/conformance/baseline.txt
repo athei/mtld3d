@@ -151,7 +151,6 @@
   d3d8/device.c:2067 count=1
   d3d8/device.c:2076 count=1
   d3d8/device.c:2078 count=1
-  d3d8/device.c:2341 count=1
   d3d8/device.c:3175 count=1
   d3d8/device.c:3179 count=1
   d3d8/device.c:3203 count=1
@@ -203,9 +202,6 @@
   d3d8/visual.c:2441 count=1
   d3d8/visual.c:2512 count=1
   d3d8/visual.c:2514 count=1
-  d3d8/visual.c:8363 count=1
-  d3d8/visual.c:8365 count=1
-  d3d8/visual.c:8378 count=1
   d3d8/visual.c:10320 count=1
   d3d8/visual.c:10322 count=1
   d3d8/visual.c:10734 count=1

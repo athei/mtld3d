@@ -1158,8 +1158,8 @@ Wine test source, the raw actual-vs-expected failure messages
 (`MTLD3D_CONFORMANCE_RAW_DIR`), and the implementation — independently
 re-checked before retagging. The `d3d8/` clusters were derived the same
 way, from `dlls/d3d8/tests` of the pinned release's Wine.
-Current classifications, counted from the `Sites:` tokens below: 6 `real`,
-213 `expected`, 0 `caps`, 6 `ceiling`, 4 `flaky`, 0 `untriaged`, 229 unique
+Current classifications, counted from the `Sites:` tokens below: 2 `real`,
+213 `expected`, 0 `caps`, 6 `ceiling`, 4 `flaky`, 0 `untriaged`, 225 unique
 sites in all.
 The 2026-07-20 audit recorded every subtest-leg of Wine 11.0's tests
 `crash=0`; on Wine 11.19's tests some record `crash=1`, as the
@@ -1430,13 +1430,9 @@ exactly as on any other leg; the legs carry none today.
 ### The `real` backlog
 
 Every `real` site is a D3D8 one, on the `i686-arm64` key:
-
-- `d3d8/device.c/test_shader` 2341 and `d3d8/visual.c/test_vshader_input`
-  8363, 8365 and 8378: `CreateVertexShader` takes a program that reads an
-  input register its declaration does not supply, where D3D8 refuses it.
-- `d3d8/device.c/test_surface_blocks` 6575 and
-  `d3d8/device.c/test_resource_access` 10066: `CreateImageSurface` of ATI2
-  is refused, a kept divergence until it is fixed.
+`d3d8/device.c/test_surface_blocks` 6575 and
+`d3d8/device.c/test_resource_access` 10066, where `CreateImageSurface` of
+ATI2 is refused, a kept divergence until it is fixed.
 
 Every other failing site is a recorded decision (`expected`), a pin above the
 usual read, because the site reads lower on other hardware or flaps below
@@ -2242,7 +2238,10 @@ there. The sites keep d3d8's own line numbers under the `d3d8/` prefix, and
 only the `i686-arm64` keys carry them. The D3D8 differences the frontend
 makes itself pass: caps cut to D3D8's flags, the default `D3DRS_POINTSIZE_MIN`
 of 0, the depth surface checked against the target, the viewport checked
-against the target, `CopyRects` by pool, the lock-rectangle checks of a
+against the target, `CopyRects` by pool, the refused vertex shader whose
+program reads an input its declaration does not supply
+(`d3d8/device.c/test_shader`, `d3d8/visual.c/test_vshader_input`), the
+lock-rectangle checks of a
 non-texture surface, and the refused lock of a back buffer that is not
 lockable. The pinned release's Wine builds no `d3d8_main` subtest, only these
 three.
@@ -2268,17 +2267,6 @@ Sites: 2065=expected 2067=expected 2076=expected 2078=expected
 which the `d3d8` test makes with the display's format (the `d3d9` copy
 zeroes it, see `device.c/test_reset`), so they succeed: the size is not
 checked against the mode list, and no `DEVICENOTRESET` follows.
-
-### d3d8/device.c/test_shader
-Sites: 2341=real
-
-`CreateVertexShader` of a `vs_1_1` program that reads an input register its
-declaration does not supply must answer `D3DERR_INVALIDCALL`; the test's
-comment names a game that depends on the refusal. `d3d8.dll` translates the
-declaration and declares to D3D9 only the registers it names, and D3D9
-takes a program that reads another input (the register reads its default),
-so the create succeeds (`Got hr 0`). The same refusal is what
-`d3d8/visual.c/test_vshader_input` checks.
 
 ### d3d8/device.c/test_wndproc
 Sites: 3175=expected 3179=expected 3203=expected 3213=expected 3217=expected
@@ -2384,16 +2372,6 @@ stored past it.
 Sites: 10320=expected 10322=expected
 
 As `visual.c/test_max_index16`: Metal restarts the strip at index 0xffff.
-
-### d3d8/visual.c/test_vshader_input
-Sites: 8363=real 8365=real 8378=real
-
-Three `CreateVertexShader` calls whose program reads an input register the
-declaration does not supply (`v2` and `v3` over a one-texcoord declaration,
-`v1` over one that skips it, `v5` over a position alone) must answer
-`D3DERR_INVALIDCALL` and succeed (`hr 0`), for the reason
-`d3d8/device.c/test_shader` gives. The draws with the shaders the test
-creates successfully pass.
 
 ### d3d8/visual.c/test_map_synchronisation
 Sites: 10734=flaky
