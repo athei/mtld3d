@@ -157,8 +157,7 @@ pub(super) fn read_ps(reader: &mut SnapshotReader<'_>) -> Result<PsSourcePtr, Wi
         if bytes[56] > 1
             || bytes[61] > 1
             || bytes[62..].iter().any(|&b| b != 0)
-            || (0..8)
-                .any(|stage| crate::dxso::FfStageFlags::from_bits(bytes[stage * 7 + 6]).is_none())
+            || (0..8).any(|stage| !crate::dxso::FfStageFlags::is_canonical(bytes[stage * 7 + 6]))
         {
             return Err(WireError::InvalidValue);
         }

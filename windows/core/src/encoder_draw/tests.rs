@@ -739,7 +739,8 @@ fn canonical_pixel_source_rejects_invalid_bool_before_borrowing() {
     for (offset, invalid) in [
         (8, 2),
         (16 + 56, 2),
-        (16 + 6, 128),
+        (16 + 6, 0b0001_1100),
+        (16 + 6, 0b1110_0000),
         (16 + 61, 2),
         (16 + 62, 1),
         (16 + 63, 1),

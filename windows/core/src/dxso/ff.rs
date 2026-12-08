@@ -41,10 +41,11 @@ use mtld3d_types::{
     D3DTA_SPECULAR, D3DTA_TEMP, D3DTA_TEXTURE, D3DTA_TFACTOR, D3DTOP_ADD, D3DTOP_ADDSIGNED,
     D3DTOP_ADDSIGNED2X, D3DTOP_ADDSMOOTH, D3DTOP_BLENDCURRENTALPHA, D3DTOP_BLENDDIFFUSEALPHA,
     D3DTOP_BLENDFACTORALPHA, D3DTOP_BLENDTEXTUREALPHA, D3DTOP_BLENDTEXTUREALPHAPM,
-    D3DTOP_BUMPENVMAP, D3DTOP_BUMPENVMAPLUMINANCE, D3DTOP_DISABLE, D3DTOP_DOTPRODUCT3,
+    D3DTOP_BUMPENVMAP, D3DTOP_BUMPENVMAPLUMINANCE, D3DTOP_DISABLE, D3DTOP_DOTPRODUCT3, D3DTOP_LERP,
     D3DTOP_MODULATE, D3DTOP_MODULATE2X, D3DTOP_MODULATE4X, D3DTOP_MODULATEALPHA_ADDCOLOR,
     D3DTOP_MODULATECOLOR_ADDALPHA, D3DTOP_MODULATEINVALPHA_ADDCOLOR,
-    D3DTOP_MODULATEINVCOLOR_ADDALPHA, D3DTOP_SELECTARG1, D3DTOP_SELECTARG2, D3DTOP_SUBTRACT,
+    D3DTOP_MODULATEINVCOLOR_ADDALPHA, D3DTOP_MULTIPLYADD, D3DTOP_SELECTARG1, D3DTOP_SELECTARG2,
+    D3DTOP_SUBTRACT,
 };
 
 use super::{
@@ -436,16 +437,62 @@ pub const fn is_bump_env_op(op: u32) -> bool {
     matches!(op, D3DTOP_BUMPENVMAP | D3DTOP_BUMPENVMAPLUMINANCE)
 }
 
+/// Whether `op` reads a third argument, `D3DTSS_COLORARG0` or `D3DTSS_ALPHAARG0`.
+///
+/// Only `D3DTOP_MULTIPLYADD` and `D3DTOP_LERP` do. The key builder packs a
+/// stage's ARG0 for these two and leaves its bits zero for every other
+/// operation, so a stage that does not read ARG0 keys as it did without it.
+#[must_use]
+pub const fn op_reads_arg0(op: u32) -> bool {
+    matches!(op, D3DTOP_MULTIPLYADD | D3DTOP_LERP)
+}
+
 bitflags::bitflags! {
-    /// Texture presence and result destination share one byte in the stage key.
-    // Copy keeps the existing seven-byte FfStage value semantics.
+    /// Texture presence, result destination and the ARG0 selectors share one byte in the stage key.
+    ///
+    /// `COLOR_ARG0` and `ALPHA_ARG0` are three-bit fields, not flags: each
+    /// holds the `D3DTA_*` selector of that operation's ARG0, which
+    /// [`FfStage::color_arg0`] and [`FfStage::alpha_arg0`] read back.
+    // Copy keeps the existing FfStage value semantics.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
     #[repr(transparent)]
     pub struct FfStageFlags: u8 {
         const HAS_TEXTURE = 1 << 0;
         const RESULT_TEMP = 1 << 1;
+        const COLOR_ARG0 = ARG0_SELECTOR_MASK << ARG0_COLOR_SELECTOR_SHIFT;
+        const ALPHA_ARG0 = ARG0_SELECTOR_MASK << ARG0_ALPHA_SELECTOR_SHIFT;
     }
 }
+
+impl FfStageFlags {
+    /// Whether `bits` is a flags byte the key builder can produce.
+    ///
+    /// Every bit has a meaning, so the one thing out of range is an ARG0
+    /// selector field holding 7, which no `D3DTA_*` source names.
+    #[must_use]
+    pub fn is_canonical(bits: u8) -> bool {
+        let in_space = |field: u8| u32::from(field) <= D3DTA_CONSTANT;
+        in_space((bits >> ARG0_COLOR_SELECTOR_SHIFT) & ARG0_SELECTOR_MASK)
+            && in_space(bits >> ARG0_ALPHA_SELECTOR_SHIFT)
+    }
+}
+
+/// The bits of a narrowed `D3DTA_*` argument that name its source.
+///
+/// A narrowed argument is a selector no greater than `D3DTA_CONSTANT` plus
+/// `D3DTA_COMPLEMENT` and `D3DTA_ALPHAREPLICATE`, so bits 3, 6 and 7 are
+/// always clear.
+const ARG0_SELECTOR_MASK: u8 = 0b0000_0111;
+/// The modifier bits of a narrowed argument, `D3DTA_COMPLEMENT | D3DTA_ALPHAREPLICATE`.
+const ARG0_MODIFIER_MASK: u8 = 0b0011_0000;
+/// How far a modifier pair moves to sit in the clear top bits of ARG2.
+const ARG0_MODIFIER_SHIFT: u8 = 2;
+/// The bits of an ARG1 or ARG2 byte that hold the argument itself.
+const ARG_BITS: u8 = 0b0011_1111;
+/// Where the colour ARG0 selector sits in [`FfStageFlags`].
+const ARG0_COLOR_SELECTOR_SHIFT: u8 = 2;
+/// Where the alpha ARG0 selector sits in [`FfStageFlags`].
+const ARG0_ALPHA_SELECTOR_SHIFT: u8 = 5;
 
 /// Register receiving one whole texture-stage result.
 // Copy lets the stage setter accept this scalar selector by value.
@@ -463,6 +510,15 @@ pub enum FfStageResult {
 /// stage) so the VS emits the correct coord for each stage into
 /// `Varyings.texcoord[stage]`. The PS then samples stage `N` using
 /// `Varyings.texcoord[N]` — no per-stage indirection needed here.
+///
+/// `D3DTSS_COLORARG0` and `D3DTSS_ALPHAARG0` ride in bits no other field
+/// uses, and only when their operation reads a third argument
+/// ([`op_reads_arg0`]); every other stage leaves those bits zero. An ARG0's
+/// selector sits in [`FfStageFlags::COLOR_ARG0`] or
+/// [`FfStageFlags::ALPHA_ARG0`], and its two modifiers in the top two bits of
+/// `color_arg2` or `alpha_arg2`, which a narrowed argument never sets. Read
+/// and write them with [`Self::color_arg0`], [`Self::set_color_arg0`] and
+/// their alpha twins.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[repr(C)]
 pub struct FfStage {
@@ -502,14 +558,14 @@ impl FfStage {
         let color = if self.color_uses_unbound_fallback() {
             selector == D3DTA_CURRENT
         } else {
-            op_reads_argument(self.color_op, self.color_arg1, self.color_arg2, selector)
+            self.color_reads(selector)
         };
         color
             || (!self.color_writes_alpha()
                 && if self.alpha_uses_unbound_fallback() {
                     selector == D3DTA_CURRENT
                 } else {
-                    op_reads_argument(self.alpha_op, self.alpha_arg1, self.alpha_arg2, selector)
+                    self.alpha_reads(selector)
                 })
     }
 
@@ -518,12 +574,94 @@ impl FfStage {
             .set(FfStageFlags::RESULT_TEMP, result == FfStageResult::Temp);
     }
 
+    /// The colour operation's ARG0, a narrowed `D3DTA_*` value.
+    ///
+    /// Zero unless the operation reads one.
+    #[must_use]
+    pub const fn color_arg0(&self) -> u8 {
+        unpack_arg0(
+            self.flags.bits() >> ARG0_COLOR_SELECTOR_SHIFT,
+            self.color_arg2,
+        )
+    }
+
+    /// The alpha operation's ARG0, a narrowed `D3DTA_*` value.
+    ///
+    /// Zero unless the operation reads one.
+    #[must_use]
+    pub const fn alpha_arg0(&self) -> u8 {
+        unpack_arg0(
+            self.flags.bits() >> ARG0_ALPHA_SELECTOR_SHIFT,
+            self.alpha_arg2,
+        )
+    }
+
+    /// Pack `arg`, a narrowed `D3DTA_*` value, as the colour operation's ARG0.
+    ///
+    /// Call it after `color_arg2` is set: the modifiers share that byte.
+    pub const fn set_color_arg0(&mut self, arg: u8) {
+        self.flags = FfStageFlags::from_bits_retain(pack_arg0_selector(
+            self.flags.bits(),
+            FfStageFlags::COLOR_ARG0.bits(),
+            ARG0_COLOR_SELECTOR_SHIFT,
+            arg,
+        ));
+        self.color_arg2 = pack_arg0_modifiers(self.color_arg2, arg);
+    }
+
+    /// Pack `arg`, a narrowed `D3DTA_*` value, as the alpha operation's ARG0.
+    ///
+    /// Call it after `alpha_arg2` is set: the modifiers share that byte.
+    pub const fn set_alpha_arg0(&mut self, arg: u8) {
+        self.flags = FfStageFlags::from_bits_retain(pack_arg0_selector(
+            self.flags.bits(),
+            FfStageFlags::ALPHA_ARG0.bits(),
+            ARG0_ALPHA_SELECTOR_SHIFT,
+            arg,
+        ));
+        self.alpha_arg2 = pack_arg0_modifiers(self.alpha_arg2, arg);
+    }
+
+    /// The colour operation's arguments, in `[ARG0, ARG1, ARG2]` order, ARG0 unpacked.
+    const fn color_args(self) -> [u8; 3] {
+        [
+            self.color_arg0(),
+            self.color_arg1,
+            self.color_arg2 & ARG_BITS,
+        ]
+    }
+
+    /// The alpha operation's arguments, in `[ARG0, ARG1, ARG2]` order, ARG0 unpacked.
+    const fn alpha_args(self) -> [u8; 3] {
+        [
+            self.alpha_arg0(),
+            self.alpha_arg1,
+            self.alpha_arg2 & ARG_BITS,
+        ]
+    }
+
+    /// Whether the colour operation consumes an argument naming `selector`.
+    ///
+    /// ARG0 is unpacked only for an operation that reads it.
+    fn color_reads(self, selector: u32) -> bool {
+        op_reads_argument(self.color_op, self.color_arg1, self.color_arg2, selector)
+            || (op_reads_arg0(u32::from(self.color_op)) && selects(self.color_arg0(), selector))
+    }
+
+    /// Whether the alpha operation consumes an argument naming `selector`.
+    ///
+    /// ARG0 is unpacked only for an operation that reads it.
+    fn alpha_reads(self, selector: u32) -> bool {
+        op_reads_argument(self.alpha_op, self.alpha_arg1, self.alpha_arg2, selector)
+            || (op_reads_arg0(u32::from(self.alpha_op)) && selects(self.alpha_arg0(), selector))
+    }
+
     fn color_uses_unbound_fallback(self) -> bool {
-        !self.has_texture() && op_reads_texture(self.color_op, self.color_arg1, self.color_arg2)
+        !self.has_texture() && self.color_reads(D3DTA_TEXTURE)
     }
 
     fn alpha_uses_unbound_fallback(self) -> bool {
-        !self.has_texture() && op_reads_texture(self.alpha_op, self.alpha_arg1, self.alpha_arg2)
+        !self.has_texture() && self.alpha_reads(D3DTA_TEXTURE)
     }
 
     fn color_writes_alpha(self) -> bool {
@@ -545,13 +683,17 @@ impl FfStage {
     }
 
     fn references_texture_factor(self) -> bool {
-        let selects_factor = |a: u8| u32::from(a) & D3DTA_SELECTMASK == D3DTA_TFACTOR;
+        let selects_factor = |a: u8| selects(a, D3DTA_TFACTOR);
         u32::from(self.color_op) == D3DTOP_BLENDFACTORALPHA
             || u32::from(self.alpha_op) == D3DTOP_BLENDFACTORALPHA
             || selects_factor(self.color_arg1)
             || selects_factor(self.color_arg2)
+            || (op_reads_arg0(u32::from(self.color_op)) && selects_factor(self.color_arg0()))
             || (u32::from(self.alpha_op) != D3DTOP_DISABLE
-                && (selects_factor(self.alpha_arg1) || selects_factor(self.alpha_arg2)))
+                && (selects_factor(self.alpha_arg1)
+                    || selects_factor(self.alpha_arg2)
+                    || (op_reads_arg0(u32::from(self.alpha_op))
+                        && selects_factor(self.alpha_arg0()))))
     }
 }
 
@@ -2219,9 +2361,8 @@ fn stage_expressions(stage: FfStage, i: usize) -> (String, StageAlpha) {
     let color_expr = if stage.color_uses_unbound_fallback() {
         "current".to_string()
     } else {
-        let c1 = resolve_arg(stage.color_arg1, i, stage.has_texture());
-        let c2 = resolve_arg(stage.color_arg2, i, stage.has_texture());
-        apply_op(stage.color_op, &c1, &c2, i, stage.has_texture())
+        let args = resolve_args(stage.color_op, stage.color_args(), i, stage.has_texture());
+        apply_op(stage.color_op, &args, i, stage.has_texture())
     };
     let alpha = if stage.color_writes_alpha() {
         StageAlpha::FromColor
@@ -2232,12 +2373,10 @@ fn stage_expressions(stage: FfStage, i: usize) -> (String, StageAlpha) {
     } else if is_bump_env_op(u32::from(stage.alpha_op)) {
         StageAlpha::Kept
     } else {
-        let a1 = resolve_arg(stage.alpha_arg1, i, stage.has_texture());
-        let a2 = resolve_arg(stage.alpha_arg2, i, stage.has_texture());
+        let args = resolve_args(stage.alpha_op, stage.alpha_args(), i, stage.has_texture());
         StageAlpha::Op(apply_op_scalar(
             stage.alpha_op,
-            &a1,
-            &a2,
+            &args,
             i,
             stage.has_texture(),
         ))
@@ -2266,26 +2405,62 @@ fn names_local(expr: &str, name: &str) -> bool {
     })
 }
 
-/// Does `op` read a `D3DTA_TEXTURE` argument?
+/// Does `op` consume ARG1 or ARG2 naming `selector`?
 ///
 /// An op that selects only the other slot (SELECTARG1 ignores arg2, SELECTARG2
-/// ignores arg1) does not consume the unread one. Used to detect a texture
-/// stage referencing an unbound texture so it can be rewritten to
-/// SELECTARG1(CURRENT) — the D3D9 default for an unbound-texture stage.
-fn op_reads_texture(op: u8, arg1: u8, arg2: u8) -> bool {
-    op_reads_argument(op, arg1, arg2, D3DTA_TEXTURE)
-}
-
-/// Does `op` consume an argument naming `selector`?
-///
-/// `D3DTOP_DISABLE` consumes none: a disabled colour operation ends the
-/// cascade, and a disabled alpha operation keeps the register's alpha.
+/// ignores arg1) does not consume the unread one. `D3DTOP_DISABLE` consumes
+/// none: a disabled colour operation ends the cascade, and a disabled alpha
+/// operation keeps the register's alpha. ARG0 is the caller's
+/// ([`FfStage::color_reads`]), so a stage whose operation reads none never
+/// unpacks it. A texture stage that reads `D3DTA_TEXTURE` with no texture
+/// bound is rewritten to SELECTARG1(CURRENT), the D3D9 default for an
+/// unbound-texture stage.
 fn op_reads_argument(op: u8, arg1: u8, arg2: u8, selector: u32) -> bool {
     let op = u32::from(op);
-    let selected = |a: u8| u32::from(a) & D3DTA_SELECTMASK == selector;
     op != D3DTOP_DISABLE
-        && ((selected(arg1) && op != D3DTOP_SELECTARG2)
-            || (selected(arg2) && op != D3DTOP_SELECTARG1))
+        && ((selects(arg1, selector) && op != D3DTOP_SELECTARG2)
+            || (selects(arg2, selector) && op != D3DTOP_SELECTARG1))
+}
+
+/// Whether the argument byte `arg` names the source `selector`, whatever its modifiers.
+fn selects(arg: u8, selector: u32) -> bool {
+    u32::from(arg) & D3DTA_SELECTMASK == selector
+}
+
+/// ARG0 from its selector field (in the low three bits of `selector_bits`) and its ARG2 carrier.
+const fn unpack_arg0(selector_bits: u8, carrier: u8) -> u8 {
+    (selector_bits & ARG0_SELECTOR_MASK) | ((carrier >> ARG0_MODIFIER_SHIFT) & ARG0_MODIFIER_MASK)
+}
+
+/// `flags` with the ARG0 selector field `field`, at `shift`, set to `arg`'s selector.
+const fn pack_arg0_selector(flags: u8, field: u8, shift: u8, arg: u8) -> u8 {
+    (flags & !field) | ((arg & ARG0_SELECTOR_MASK) << shift)
+}
+
+/// The ARG2 byte `carrier` with its top two bits set to `arg`'s modifiers.
+const fn pack_arg0_modifiers(carrier: u8, arg: u8) -> u8 {
+    (carrier & ARG_BITS) | ((arg & ARG0_MODIFIER_MASK) << ARG0_MODIFIER_SHIFT)
+}
+
+/// One operation's resolved argument expressions.
+struct OpArgs {
+    /// ARG0, resolved only for an operation [`op_reads_arg0`] names; empty otherwise.
+    arg0: String,
+    arg1: String,
+    arg2: String,
+}
+
+/// Resolve `[ARG0, ARG1, ARG2]` of `op` on stage `stage`.
+fn resolve_args(op: u8, [arg0, arg1, arg2]: [u8; 3], stage: usize, has_texture: bool) -> OpArgs {
+    OpArgs {
+        arg0: if op_reads_arg0(u32::from(op)) {
+            resolve_arg(arg0, stage, has_texture)
+        } else {
+            String::new()
+        },
+        arg1: resolve_arg(arg1, stage, has_texture),
+        arg2: resolve_arg(arg2, stage, has_texture),
+    }
 }
 
 fn resolve_arg(arg: u8, stage: usize, has_texture: bool) -> String {
@@ -2330,7 +2505,8 @@ fn resolve_arg(arg: u8, stage: usize, has_texture: bool) -> String {
     expr
 }
 
-fn apply_op(op: u8, a: &str, b: &str, stage: usize, has_texture: bool) -> String {
+fn apply_op(op: u8, args: &OpArgs, stage: usize, has_texture: bool) -> String {
+    let (a, b) = (args.arg1.as_str(), args.arg2.as_str());
     match u32::from(op) {
         D3DTOP_SELECTARG1 => a.to_string(),
         D3DTOP_SELECTARG2 => b.to_string(),
@@ -2375,6 +2551,13 @@ fn apply_op(op: u8, a: &str, b: &str, stage: usize, has_texture: bool) -> String
         D3DTOP_DOTPRODUCT3 => {
             format!("float4(saturate(4.0 * dot(({a}).rgb - 0.5, ({b}).rgb - 0.5)))")
         }
+        D3DTOP_MULTIPLYADD => format!("saturate({a} * {b} + {})", args.arg0),
+        // result = Arg0 * Arg1 + (1 - Arg0) * Arg2, per channel: ARG0 is the
+        // interpolant, and the result is not clamped.
+        D3DTOP_LERP => {
+            let c = &args.arg0;
+            format!("({c} * {a} + (1.0 - {c}) * {b})")
+        }
         other => {
             mtld3d_shared::log_once_warn!(target: super::LOG_TARGET, "ff-fallback texture-op unhandled={other} → SELECTARG1");
             a.to_string()
@@ -2382,9 +2565,9 @@ fn apply_op(op: u8, a: &str, b: &str, stage: usize, has_texture: bool) -> String
     }
 }
 
-fn apply_op_scalar(op: u8, a: &str, b: &str, stage: usize, has_texture: bool) -> String {
+fn apply_op_scalar(op: u8, args: &OpArgs, stage: usize, has_texture: bool) -> String {
     // Same algebra — MSL handles float4 and scalar uniformly; we take .a below.
-    apply_op(op, a, b, stage, has_texture)
+    apply_op(op, args, stage, has_texture)
 }
 
 #[cfg(test)]

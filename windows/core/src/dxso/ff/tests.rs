@@ -1107,7 +1107,7 @@ impl PsLocalSweep {
 
 /// Every D3D9 texture operation, plus an undefined code for the fallback arm.
 ///
-/// The five operations the emitter answers with its arg1 fallback are among them.
+/// `D3DTOP_PREMODULATE` and the undefined code reach the emitter's arg1 fallback.
 fn ps_sweep_ops() -> Vec<u8> {
     (1u32..=26)
         .chain(std::iter::once(200))
@@ -4670,4 +4670,344 @@ fn bump_env_is_declared_only_for_a_bump_colour_operation() {
     ps.stages[2] = bump_stage(D3DTOP_BUMPENVMAP, true);
     ps.stages[3] = select_texture_stage();
     assert!(!emit_ps_ff_named(&ps, VariantKey::default(), DEFAULT_PS_ENTRY).contains("bump_env"));
+}
+
+/// The pixel key `FfState` builds after `writes`, each `(stage, D3DTSS_*, value)`, and its MSL.
+fn ps_from_stage_states(writes: &[(usize, u32, u32)], bound_texture_mask: u8) -> (FfPsKey, String) {
+    use mtld3d_types::render_state_defaults;
+
+    use crate::ff_state::FfState;
+    let mut state = FfState::new();
+    for &(stage, ty, value) in writes {
+        state.set_texture_stage_state(stage, usize::try_from(ty).expect("fits usize"), value);
+    }
+    let key = state.build_ps_key(&render_state_defaults(), bound_texture_mask);
+    let msl = emit_ps_ff_named(&key, VariantKey::default(), DEFAULT_PS_ENTRY);
+    (key, msl)
+}
+
+#[test]
+fn multiplyadd_adds_arg0_to_the_saturated_product() {
+    use mtld3d_types::{
+        D3DTA_COMPLEMENT, D3DTA_TFACTOR, D3DTOP_MULTIPLYADD, D3DTSS_ALPHAARG0, D3DTSS_ALPHAARG1,
+        D3DTSS_ALPHAARG2, D3DTSS_ALPHAOP, D3DTSS_COLORARG0, D3DTSS_COLORARG1, D3DTSS_COLORARG2,
+        D3DTSS_COLOROP,
+    };
+    // The texture-operation conformance shape: ARG0 diffuse, ARG1 the
+    // texture, ARG2 the texture factor.
+    let color = [
+        (0, D3DTSS_COLOROP, D3DTOP_MULTIPLYADD),
+        (0, D3DTSS_COLORARG0, D3DTA_DIFFUSE),
+        (0, D3DTSS_COLORARG1, D3DTA_TEXTURE),
+        (0, D3DTSS_COLORARG2, D3DTA_TFACTOR),
+    ];
+    let (_, msl) = ps_from_stage_states(&color, 1);
+    assert!(
+        msl.contains("    current = float4((saturate(t0 * ps_c[0] + in.color0)).rgb, (t0).a);"),
+        "{msl}"
+    );
+    // ARG0 takes the argument modifiers as ARG1 and ARG2 do, and the alpha
+    // operation reads ALPHAARG0.
+    let mut writes = color.to_vec();
+    writes[1].2 = D3DTA_DIFFUSE | D3DTA_ALPHAREPLICATE | D3DTA_COMPLEMENT;
+    writes.extend([
+        (0, D3DTSS_ALPHAOP, D3DTOP_MULTIPLYADD),
+        (0, D3DTSS_ALPHAARG0, D3DTA_SPECULAR),
+        (0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE),
+        (0, D3DTSS_ALPHAARG2, D3DTA_DIFFUSE),
+    ]);
+    let (_, msl) = ps_from_stage_states(&writes, 1);
+    assert!(
+        msl.contains(
+            "    current = float4((saturate(t0 * ps_c[0] + (1.0 - in.color0.aaaa))).rgb, \
+             (saturate(t0 * in.color0 + in.color1)).a);"
+        ),
+        "{msl}"
+    );
+}
+
+#[test]
+fn lerp_interpolates_from_arg2_to_arg1_by_arg0() {
+    use mtld3d_types::{
+        D3DTA_TFACTOR, D3DTOP_LERP, D3DTSS_ALPHAARG0, D3DTSS_ALPHAARG1, D3DTSS_ALPHAARG2,
+        D3DTSS_ALPHAOP, D3DTSS_COLORARG0, D3DTSS_COLORARG1, D3DTSS_COLORARG2, D3DTSS_COLOROP,
+    };
+    let (_, msl) = ps_from_stage_states(
+        &[
+            (0, D3DTSS_COLOROP, D3DTOP_LERP),
+            (0, D3DTSS_COLORARG0, D3DTA_DIFFUSE),
+            (0, D3DTSS_COLORARG1, D3DTA_TEXTURE),
+            (0, D3DTSS_COLORARG2, D3DTA_TFACTOR),
+            (0, D3DTSS_ALPHAOP, D3DTOP_LERP),
+            (0, D3DTSS_ALPHAARG0, D3DTA_TFACTOR),
+            (0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE),
+            (0, D3DTSS_ALPHAARG2, D3DTA_DIFFUSE),
+        ],
+        1,
+    );
+    // Per channel, unclamped: ARG0 weighs ARG1 and its complement ARG2.
+    assert!(
+        msl.contains(
+            "    current = float4(((in.color0 * t0 + (1.0 - in.color0) * ps_c[0])).rgb, \
+             ((ps_c[0] * t0 + (1.0 - ps_c[0]) * in.color0)).a);"
+        ),
+        "{msl}"
+    );
+}
+
+#[test]
+fn an_arg0_reading_temp_alone_keeps_the_temp_stage_and_its_sample() {
+    use mtld3d_types::{
+        D3DTA_TEMP, D3DTOP_MULTIPLYADD, D3DTSS_COLORARG0, D3DTSS_COLORARG1, D3DTSS_COLORARG2,
+        D3DTSS_COLOROP, D3DTSS_RESULTARG, D3DTSS_TEXCOORDINDEX,
+    };
+    // Four textured stages: stage 1 writes TEMP, and stage 3's ARG0 is the
+    // only reader of it.
+    let mut writes = Vec::new();
+    for stage in 0..4 {
+        writes.push((stage, D3DTSS_TEXCOORDINDEX, 0));
+    }
+    writes.extend([
+        (0, D3DTSS_COLOROP, D3DTOP_SELECTARG1),
+        (0, D3DTSS_COLORARG1, D3DTA_TEXTURE),
+        (1, D3DTSS_COLOROP, D3DTOP_MODULATE),
+        (1, D3DTSS_COLORARG1, D3DTA_CURRENT),
+        (1, D3DTSS_COLORARG2, D3DTA_TEXTURE),
+        (1, D3DTSS_RESULTARG, D3DTA_TEMP),
+        (2, D3DTSS_COLOROP, D3DTOP_SELECTARG1),
+        (2, D3DTSS_COLORARG1, D3DTA_TEXTURE),
+        (3, D3DTSS_COLOROP, D3DTOP_MULTIPLYADD),
+        (3, D3DTSS_COLORARG0, D3DTA_TEMP),
+        (3, D3DTSS_COLORARG1, D3DTA_CURRENT),
+        (3, D3DTSS_COLORARG2, D3DTA_TEXTURE),
+    ]);
+    let (_, msl) = ps_from_stage_states(&writes, 0b1111);
+    for line in [
+        "    float4 temp = float4(0.0);",
+        "    float4 t1 = s1.sample(samp1, in.texcoord1.xy);",
+        "    temp = float4(((current * t1)).rgb, (temp).a);",
+        "    current = float4((saturate(current * t3 + temp)).rgb, (current).a);",
+    ] {
+        assert!(msl.contains(line), "`{line}` missing:\n{msl}");
+    }
+}
+
+#[test]
+fn arg0_sources_select_like_the_other_arguments() {
+    use mtld3d_types::{
+        D3DTA_CONSTANT, D3DTA_TFACTOR, D3DTOP_LERP, D3DTOP_MULTIPLYADD, D3DTSS_ALPHAARG0,
+        D3DTSS_ALPHAARG1, D3DTSS_ALPHAOP, D3DTSS_COLORARG0, D3DTSS_COLORARG1, D3DTSS_COLORARG2,
+        D3DTSS_COLOROP,
+    };
+    let stage = |arg0: u32| {
+        [
+            (0, D3DTSS_COLOROP, D3DTOP_MULTIPLYADD),
+            (0, D3DTSS_COLORARG0, arg0),
+            (0, D3DTSS_COLORARG1, D3DTA_DIFFUSE),
+            (0, D3DTSS_COLORARG2, D3DTA_CURRENT),
+            (0, D3DTSS_ALPHAARG1, D3DTA_DIFFUSE),
+        ]
+    };
+    // An ARG0 naming a missing texture makes the stage select CURRENT, as
+    // ARG1 and ARG2 do.
+    let (_, msl) = ps_from_stage_states(&stage(D3DTA_TEXTURE), 0);
+    assert!(
+        msl.contains("    current = float4((current).rgb, (in.color0).a);"),
+        "{msl}"
+    );
+    // A constant or texture-factor ARG0 binds the row it reads.
+    let (key, msl) = ps_from_stage_states(&stage(D3DTA_CONSTANT), 0);
+    assert_eq!(key.constant_rows(), 2, "{msl}");
+    assert!(msl.contains("in.color0 * current + ps_c[1])"), "{msl}");
+    let (key, _) = ps_from_stage_states(&stage(D3DTA_TFACTOR), 0);
+    assert_eq!(key.constant_rows(), 1);
+    let mut alpha = stage(D3DTA_DIFFUSE).to_vec();
+    alpha.extend([
+        (0, D3DTSS_ALPHAOP, D3DTOP_LERP),
+        (0, D3DTSS_ALPHAARG0, D3DTA_CONSTANT),
+    ]);
+    let (key, _) = ps_from_stage_states(&alpha, 0);
+    assert_eq!(key.constant_rows(), 2);
+}
+
+#[test]
+fn stages_without_a_three_argument_operation_ignore_arg0() {
+    use mtld3d_types::{
+        D3DTA_COMPLEMENT, D3DTA_TEMP, D3DTA_TFACTOR, D3DTOP_DOTPRODUCT3, D3DTSS_ALPHAARG0,
+        D3DTSS_ALPHAOP, D3DTSS_COLORARG0, D3DTSS_COLOROP,
+    };
+    // Every other operation keys and emits as it does with ARG0 at its
+    // default, whatever ARG0 holds: a TEMP there neither declares the
+    // register nor changes a byte of the key.
+    for op in D3DTOP_SELECTARG1..=D3DTOP_DOTPRODUCT3 {
+        for bound in [0, 0b11] {
+            let base = [
+                (0, D3DTSS_COLOROP, op),
+                (0, D3DTSS_ALPHAOP, op),
+                (1, D3DTSS_COLOROP, D3DTOP_MODULATE),
+            ];
+            let (key, msl) = ps_from_stage_states(&base, bound);
+            let mut writes = base.to_vec();
+            for stage in 0..2 {
+                writes.extend([
+                    (stage, D3DTSS_COLORARG0, D3DTA_TEMP | D3DTA_COMPLEMENT),
+                    (stage, D3DTSS_ALPHAARG0, D3DTA_TFACTOR),
+                ]);
+            }
+            let (written, written_msl) = ps_from_stage_states(&writes, bound);
+            assert_eq!(key, written, "op {op}, textures {bound:#b}");
+            assert_eq!(msl, written_msl, "op {op}, textures {bound:#b}");
+            assert!(!written_msl.contains("temp"), "op {op}:\n{written_msl}");
+        }
+    }
+}
+
+#[test]
+fn an_arg0_naming_the_texture_alone_samples_the_bound_stage() {
+    use mtld3d_types::{
+        D3DTOP_MULTIPLYADD, D3DTSS_ALPHAARG1, D3DTSS_COLORARG0, D3DTSS_COLORARG1, D3DTSS_COLORARG2,
+        D3DTSS_COLOROP,
+    };
+    // Neither ARG1, ARG2 nor the alpha operation names the texture, so ARG0
+    // is the only reader of `t0`.
+    let (_, msl) = ps_from_stage_states(
+        &[
+            (0, D3DTSS_COLOROP, D3DTOP_MULTIPLYADD),
+            (0, D3DTSS_COLORARG0, D3DTA_TEXTURE),
+            (0, D3DTSS_COLORARG1, D3DTA_DIFFUSE),
+            (0, D3DTSS_COLORARG2, D3DTA_CURRENT),
+            (0, D3DTSS_ALPHAARG1, D3DTA_DIFFUSE),
+        ],
+        1,
+    );
+    for line in [
+        "    float4 t0 = s0.sample(samp0, in.texcoord0.xy);",
+        "    current = float4((saturate(in.color0 * current + t0)).rgb, (in.color0).a);",
+    ] {
+        assert!(msl.contains(line), "`{line}` missing:\n{msl}");
+    }
+}
+
+#[test]
+fn arg0_keys_per_channel_for_the_channel_whose_operation_reads_it() {
+    use mtld3d_types::{
+        D3DTA_TFACTOR, D3DTOP_MULTIPLYADD, D3DTSS_ALPHAARG0, D3DTSS_ALPHAOP, D3DTSS_COLORARG0,
+        D3DTSS_COLOROP,
+    };
+    let written = |color_op: u32, alpha_op: u32| {
+        ps_from_stage_states(
+            &[
+                (0, D3DTSS_COLOROP, color_op),
+                (0, D3DTSS_COLORARG0, D3DTA_TFACTOR),
+                (0, D3DTSS_ALPHAOP, alpha_op),
+                (0, D3DTSS_ALPHAARG0, D3DTA_TEXTURE),
+            ],
+            1,
+        )
+        .0
+        .stages[0]
+    };
+    let color = written(D3DTOP_MULTIPLYADD, D3DTOP_MODULATE);
+    assert_eq!(color.color_arg0(), narrow(D3DTA_TFACTOR));
+    assert_eq!(color.alpha_arg0(), 0, "MODULATE alpha keys no ARG0");
+    let alpha = written(D3DTOP_MODULATE, D3DTOP_MULTIPLYADD);
+    assert_eq!(alpha.color_arg0(), 0, "MODULATE colour keys no ARG0");
+    assert_eq!(alpha.alpha_arg0(), narrow(D3DTA_TEXTURE));
+}
+
+/// Every narrowed `D3DTA_*` argument: each source with each modifier pair.
+fn every_narrowed_argument() -> Vec<u8> {
+    use mtld3d_types::{D3DTA_COMPLEMENT, D3DTA_CONSTANT};
+    (0..=D3DTA_CONSTANT)
+        .flat_map(|source| {
+            [
+                0,
+                D3DTA_COMPLEMENT,
+                D3DTA_ALPHAREPLICATE,
+                D3DTA_COMPLEMENT | D3DTA_ALPHAREPLICATE,
+            ]
+            .map(|modifiers| narrow(source | modifiers))
+        })
+        .collect()
+}
+
+#[test]
+fn a_stage_that_reads_no_arg0_keys_the_seven_bytes_it_keyed_before() {
+    use mtld3d_types::{
+        D3DTOP_LERP, D3DTSS_ALPHAARG0, D3DTSS_ALPHAOP, D3DTSS_COLORARG0, D3DTSS_COLORARG2,
+        D3DTSS_COLOROP,
+    };
+    assert_eq!(size_of::<FfStage>(), 7);
+    assert_eq!(size_of::<FfPsKey>(), 58);
+    // The stage key without ARG0: the op and argument bytes as written, and
+    // the flags byte holding only the texture bit.
+    let expected = |op: u32| FfStage {
+        color_op: narrow(op),
+        color_arg1: narrow(D3DTA_TEXTURE),
+        color_arg2: narrow(D3DTA_CURRENT | D3DTA_ALPHAREPLICATE),
+        alpha_op: narrow(op),
+        alpha_arg1: narrow(D3DTA_TEXTURE),
+        alpha_arg2: narrow(D3DTA_CURRENT),
+        flags: FfStageFlags::HAS_TEXTURE,
+    };
+    for op in (D3DTOP_SELECTARG1..=D3DTOP_LERP).filter(|&op| !super::op_reads_arg0(op)) {
+        for arg0 in every_narrowed_argument() {
+            let (key, _) = ps_from_stage_states(
+                &[
+                    (0, D3DTSS_COLOROP, op),
+                    (0, D3DTSS_COLORARG2, D3DTA_CURRENT | D3DTA_ALPHAREPLICATE),
+                    (0, D3DTSS_COLORARG0, u32::from(arg0)),
+                    (0, D3DTSS_ALPHAOP, op),
+                    (0, D3DTSS_ALPHAARG0, u32::from(arg0)),
+                ],
+                1,
+            );
+            assert_eq!(key.stages[0], expected(op), "op {op}, ARG0 {arg0:#x}");
+        }
+    }
+}
+
+#[test]
+fn packed_arg0_round_trips_every_narrowed_argument() {
+    use mtld3d_types::{D3DTA_COMPLEMENT, D3DTA_TEMP, D3DTOP_LERP, D3DTOP_MULTIPLYADD};
+    for color in every_narrowed_argument() {
+        for alpha in every_narrowed_argument() {
+            for (arg2, flags) in [
+                (0, FfStageFlags::empty()),
+                (
+                    narrow(D3DTA_TEMP | D3DTA_COMPLEMENT | D3DTA_ALPHAREPLICATE),
+                    FfStageFlags::HAS_TEXTURE | FfStageFlags::RESULT_TEMP,
+                ),
+            ] {
+                let mut stage = FfStage {
+                    color_op: narrow(D3DTOP_MULTIPLYADD),
+                    color_arg2: arg2,
+                    alpha_op: narrow(D3DTOP_LERP),
+                    alpha_arg2: arg2,
+                    flags,
+                    ..FfStage::default()
+                };
+                stage.set_color_arg0(color);
+                stage.set_alpha_arg0(alpha);
+                let what = format!("ARG0 {color:#x}/{alpha:#x}, ARG2 {arg2:#x}");
+                assert_eq!(stage.color_arg0(), color, "{what}");
+                assert_eq!(stage.alpha_arg0(), alpha, "{what}");
+                assert_eq!(stage.color_args(), [color, 0, arg2], "{what}");
+                assert_eq!(stage.alpha_args(), [alpha, 0, arg2], "{what}");
+                assert_eq!(
+                    stage.flags & (FfStageFlags::HAS_TEXTURE | FfStageFlags::RESULT_TEMP),
+                    flags,
+                    "{what}"
+                );
+                assert!(FfStageFlags::is_canonical(stage.flags.bits()), "{what}");
+                // Packing again over a packed stage replaces, never merges, and
+                // packing zero leaves the bytes as they were before.
+                stage.set_color_arg0(0);
+                stage.set_alpha_arg0(0);
+                assert_eq!(stage.color_arg2, arg2, "{what}");
+                assert_eq!(stage.alpha_arg2, arg2, "{what}");
+                assert_eq!(stage.flags, flags, "{what}");
+            }
+        }
+    }
 }

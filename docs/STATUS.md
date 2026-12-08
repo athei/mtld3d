@@ -14,12 +14,13 @@ divergences from D3D9 it keeps on purpose. The tested games are in
   texture-stage cascade (CURRENT/TEMP registers, per-stage constants,
   DOTPRODUCT3 color and alpha, MODULATEALPHA_ADDCOLOR,
   MODULATECOLOR_ADDALPHA, MODULATEINVALPHA_ADDCOLOR,
-  MODULATEINVCOLOR_ADDALPHA, premultiplied texture-alpha blending, and
-  BUMPENVMAP and BUMPENVMAPLUMINANCE bump-environment mapping, for which
-  `D3DUSAGE_QUERY_LEGACYBUMPMAP` accepts V8U8, V16U16 and Q8W8V8U8 2D
-  textures), vertex blending and range-based
-  vertex fog. Table fog supports Z and W sources with LINEAR,
-  EXP and EXP2; SM3 shaders own their fog.
+  MODULATEINVCOLOR_ADDALPHA, MULTIPLYADD and LERP with their third argument
+  from `D3DTSS_COLORARG0`/`D3DTSS_ALPHAARG0`, premultiplied texture-alpha
+  blending, and BUMPENVMAP and BUMPENVMAPLUMINANCE bump-environment mapping,
+  for which `D3DUSAGE_QUERY_LEGACYBUMPMAP` accepts V8U8, V16U16 and Q8W8V8U8
+  2D textures), vertex blending and range-based vertex fog. Table fog
+  supports Z and W sources with LINEAR, EXP and EXP2; SM3 shaders own their
+  fog.
 - Every draw call and primitive type, point sprites, user clip planes, all
   sixteen vertex streams, hardware instancing.
 - State blocks, occlusion and event queries.
@@ -284,12 +285,9 @@ unless its entry says otherwise.
   NONE, where the fixed-function pixel stage reads its fog factor.
 - Timestamp, timestamp frequency, timestamp disjoint and other niche query
   types: capability probes and creation report `D3DERR_NOTAVAILABLE`.
-- The fixed-function texture operations `D3DTOP_PREMODULATE`,
-  `D3DTOP_MULTIPLYADD` and `D3DTOP_LERP`: absent from `TextureOpCaps`, and a
-  stage that names one is warned once and runs as `D3DTOP_SELECTARG1`.
-  `D3DTSS_COLORARG0` and `D3DTSS_ALPHAARG0`, which only the last two read,
-  are stored and reported back, and warned once when written away from
-  their default.
+- The fixed-function texture operation `D3DTOP_PREMODULATE`: absent from
+  `TextureOpCaps`, and a stage that names it is warned once and runs as
+  `D3DTOP_SELECTARG1`.
 - DEFAULT offscreen cross-format `StretchRect` outside the narrow normalized
   codecs and A16B16G16R16/A32B32G32R32F into A8R8G8B8 returns
   `D3DERR_INVALIDCALL`. Wide-to-wide conversion and offscreen scaling remain
