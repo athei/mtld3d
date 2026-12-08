@@ -1,43 +1,383 @@
 use mtld3d_types::{D3DFMT_X8R8G8B8, D3DPRESENT_PARAMETERS};
 
 use super::{
-    ModeRequest, ModeSetOutcome, RegistryRestore, drop_sizes_above_panel, effective_refresh,
-    fits_display, fullscreen_display_mode, listed_modes, mode_set_attempts, select_mode_sizes,
-    served_mode_indices, served_modes, served_sizes,
+    ModeRequest, ModeSetOutcome, ModeSetPlan, RegistryRestore, drop_sizes_above_panel,
+    effective_refresh, fits_display, fullscreen_display_mode, held_rate, listed_modes,
+    mode_set_plan, registry_mode_current, select_mode_sizes, served_mode_indices, served_modes,
+    served_sizes,
 };
 
 const MBP: (u32, u32) = (3456, 2234);
 
-#[test]
-fn a_request_without_a_rate_is_one_attempt() {
-    let request = ModeRequest {
+/// A 1280x720 request at `refresh_hz`.
+const fn hd_at(refresh_hz: u32) -> ModeRequest {
+    ModeRequest {
         width: 1280,
         height: 720,
-        refresh_hz: 0,
-    };
+        refresh_hz,
+    }
+}
+
+/// A request at the registry mode's size, 1728x1117, at `refresh_hz`.
+const fn desk_at(refresh_hz: u32) -> ModeRequest {
+    ModeRequest {
+        width: 1728,
+        height: 1117,
+        refresh_hz,
+    }
+}
+
+/// The plan for `request` in a session that holds no mode yet, the registry mode [`DESKTOP`].
+const fn fresh_plan(request: ModeRequest, current: Option<((u32, u32), u32)>) -> ModeSetPlan {
+    mode_set_plan(request, current, None, DESKTOP)
+}
+
+/// The attempts a fresh session's plan makes for `request` with `current` the display's mode.
+fn attempts(request: ModeRequest, current: Option<((u32, u32), u32)>) -> Vec<ModeRequest> {
+    fresh_plan(request, current).attempts().collect()
+}
+
+/// The desktop the plan tests set modes against: 1728x1117 at 120 Hz.
+const DESKTOP: Option<((u32, u32), u32)> = Some(((1728, 1117), 120));
+
+/// The registry mode's size at 60 Hz, a rate a session set there.
+const DESKTOP_AT_60: Option<((u32, u32), u32)> = Some(((1728, 1117), 60));
+
+#[test]
+fn another_size_without_a_rate_is_one_attempt() {
+    assert_eq!(attempts(hd_at(0), DESKTOP), vec![hd_at(0)]);
+}
+
+#[test]
+fn another_size_with_a_rate_retries_without_it() {
+    assert_eq!(attempts(hd_at(60), DESKTOP), vec![hd_at(60), hd_at(0)]);
+}
+
+#[test]
+fn an_unreadable_current_mode_counts_as_another_size() {
+    assert_eq!(fresh_plan(hd_at(60), None), ModeSetPlan::Resize(hd_at(60)));
+    assert_eq!(attempts(hd_at(60), None), vec![hd_at(60), hd_at(0)]);
+}
+
+#[test]
+fn a_rate_of_one_is_any_rate_and_never_asked_for() {
+    assert_eq!(attempts(hd_at(1), DESKTOP), vec![hd_at(0)]);
     assert_eq!(
-        mode_set_attempts(request).collect::<Vec<_>>(),
-        vec![request]
+        fresh_plan(hd_at(1), Some(((1280, 720), 120))),
+        ModeSetPlan::Current(hd_at(0))
     );
 }
 
 #[test]
-fn a_request_with_a_rate_retries_without_it() {
-    let request = ModeRequest {
-        width: 1280,
-        height: 720,
-        refresh_hz: 60,
-    };
+fn the_current_size_at_the_current_rate_sets_nothing_and_holds_no_rate() {
+    let current = Some(((1280, 720), 60));
     assert_eq!(
-        mode_set_attempts(request).collect::<Vec<_>>(),
-        vec![
-            request,
-            ModeRequest {
-                refresh_hz: 0,
-                ..request
-            }
-        ]
+        fresh_plan(hd_at(60), current),
+        ModeSetPlan::Current(hd_at(0))
     );
+    assert_eq!(attempts(hd_at(60), current), vec![]);
+    assert_eq!(
+        mode_set_plan(desk_at(120), DESKTOP, None, DESKTOP),
+        ModeSetPlan::Current(desk_at(0))
+    );
+}
+
+#[test]
+fn the_current_size_at_any_rate_sets_nothing() {
+    let current = Some(((1280, 720), 120));
+    assert_eq!(attempts(hd_at(0), current), vec![]);
+    assert_eq!(attempts(hd_at(1), current), vec![]);
+}
+
+#[test]
+fn the_current_size_at_another_rate_asks_for_the_rate_alone() {
+    let current = Some(((1280, 720), 120));
+    assert_eq!(
+        fresh_plan(hd_at(60), current),
+        ModeSetPlan::RateOnly {
+            request: hd_at(60),
+            undo_if_refused: false,
+        }
+    );
+    assert_eq!(attempts(hd_at(60), current), vec![hd_at(60)]);
+}
+
+#[test]
+fn a_current_rate_user32_does_not_know_matches_no_named_rate() {
+    for unknown in [0, 1] {
+        assert_eq!(
+            fresh_plan(hd_at(60), Some(((1280, 720), unknown))),
+            ModeSetPlan::RateOnly {
+                request: hd_at(60),
+                undo_if_refused: false,
+            }
+        );
+        assert_eq!(attempts(hd_at(0), Some(((1280, 720), unknown))), vec![]);
+    }
+}
+
+#[test]
+fn a_refused_rate_alone_keeps_the_mode_and_a_refused_size_falls_back() {
+    let current = Some(((1280, 720), 120));
+    let plan = fresh_plan(hd_at(60), current);
+    assert!(!plan.restores_registry());
+    assert!(matches!(
+        plan.fallback(hd_at(120), false),
+        ModeSetOutcome::RateRefused { requested, ended, restore_failed: false }
+            if requested == hd_at(60) && ended == hd_at(120)
+    ));
+    assert!(matches!(
+        fresh_plan(hd_at(60), DESKTOP).fallback(desk_at(120), false),
+        ModeSetOutcome::Refused(request) if request == hd_at(60)
+    ));
+    assert!(matches!(
+        fresh_plan(hd_at(60), Some(((1280, 720), 60))).fallback(hd_at(60), false),
+        ModeSetOutcome::AlreadyCurrent(request) if request == hd_at(0)
+    ));
+}
+
+#[test]
+fn a_session_holds_a_rate_only_when_it_names_one() {
+    assert_eq!(held_rate(None), 0);
+    assert_eq!(held_rate(Some(desk_at(0))), 0);
+    assert_eq!(held_rate(Some(desk_at(1))), 0);
+    assert_eq!(held_rate(Some(desk_at(60))), 60);
+}
+
+#[test]
+fn the_session_rate_kept_at_the_same_size_and_rate_sets_nothing() {
+    let plan = mode_set_plan(desk_at(60), DESKTOP_AT_60, Some(desk_at(60)), DESKTOP);
+    assert_eq!(plan, ModeSetPlan::Current(desk_at(60)));
+    assert_eq!(plan.attempts().count(), 0);
+    assert!(!plan.restores_registry());
+    assert_eq!(
+        plan.fallback(desk_at(60), false).mode_in_place(),
+        Some(desk_at(60))
+    );
+}
+
+#[test]
+fn any_rate_after_a_session_rate_at_the_registry_size_undoes_it() {
+    for any in [0, 1] {
+        let plan = mode_set_plan(desk_at(any), DESKTOP_AT_60, Some(desk_at(60)), DESKTOP);
+        assert_eq!(plan, ModeSetPlan::UndoRate(desk_at(0)));
+        assert_eq!(plan.attempts().count(), 0);
+        assert!(plan.restores_registry());
+        let outcome = plan.fallback(desk_at(120), false);
+        assert!(matches!(
+            outcome,
+            ModeSetOutcome::RateUndone { requested, ended, restore_failed: false }
+                if requested == desk_at(0) && ended == desk_at(120)
+        ));
+        assert_eq!(outcome.mode_in_place(), Some(desk_at(0)));
+        assert_eq!(outcome.held_after(Some(desk_at(60))), Some(desk_at(0)));
+    }
+}
+
+#[test]
+fn a_failed_undo_keeps_the_session_rate_held() {
+    let undo = mode_set_plan(desk_at(0), DESKTOP_AT_60, Some(desk_at(60)), DESKTOP);
+    let refused = mode_set_plan(desk_at(1000), DESKTOP_AT_60, Some(desk_at(60)), DESKTOP);
+    for plan in [undo, refused] {
+        let outcome = plan.fallback(desk_at(60), true);
+        assert_eq!(
+            outcome.held_after(Some(desk_at(60))),
+            Some(desk_at(60)),
+            "{plan:?}"
+        );
+        assert_eq!(held_rate(outcome.held_after(Some(desk_at(60)))), 60);
+    }
+}
+
+#[test]
+fn a_refused_rate_after_a_session_rate_at_the_registry_size_undoes_it() {
+    let plan = mode_set_plan(desk_at(1000), DESKTOP_AT_60, Some(desk_at(60)), DESKTOP);
+    assert_eq!(
+        plan,
+        ModeSetPlan::RateOnly {
+            request: desk_at(1000),
+            undo_if_refused: true,
+        }
+    );
+    assert_eq!(plan.attempts().collect::<Vec<_>>(), vec![desk_at(1000)]);
+    assert!(plan.restores_registry());
+    let outcome = plan.fallback(desk_at(120), false);
+    assert!(matches!(
+        outcome,
+        ModeSetOutcome::RateRefused { requested, ended, restore_failed: false }
+            if requested == desk_at(1000) && ended == desk_at(120)
+    ));
+    assert_eq!(outcome.mode_in_place(), Some(desk_at(0)));
+    assert_eq!(outcome.held_after(Some(desk_at(60))), Some(desk_at(0)));
+}
+
+#[test]
+fn a_rate_refused_on_a_resize_is_not_held_and_the_same_request_undoes_nothing() {
+    let entered = ModeSetOutcome::Changed {
+        requested: desk_at(75),
+        set: desk_at(0),
+        was: hd_at(0),
+    };
+    let held = entered.held_after(None);
+    assert_eq!(held, Some(desk_at(0)));
+    let plan = mode_set_plan(desk_at(75), DESKTOP, held, DESKTOP);
+    assert_eq!(
+        plan,
+        ModeSetPlan::RateOnly {
+            request: desk_at(75),
+            undo_if_refused: false,
+        }
+    );
+    assert!(!plan.restores_registry());
+    let again = plan.fallback(desk_at(120), false);
+    assert_eq!(again.held_after(held), Some(desk_at(0)));
+}
+
+#[test]
+fn another_listed_rate_after_a_session_rate_is_set() {
+    let plan = mode_set_plan(desk_at(120), DESKTOP_AT_60, Some(desk_at(60)), DESKTOP);
+    assert_eq!(plan.attempts().collect::<Vec<_>>(), vec![desk_at(120)]);
+}
+
+#[test]
+fn another_size_after_a_session_rate_resizes() {
+    assert_eq!(
+        mode_set_plan(hd_at(0), DESKTOP_AT_60, Some(desk_at(60)), DESKTOP),
+        ModeSetPlan::Resize(hd_at(0))
+    );
+}
+
+#[test]
+fn a_session_rate_away_from_the_registry_size_is_left_in_place() {
+    let current = Some(((1280, 720), 60));
+    let plan = mode_set_plan(hd_at(0), current, Some(hd_at(60)), DESKTOP);
+    assert_eq!(plan, ModeSetPlan::Current(hd_at(0)));
+    assert!(!plan.restores_registry());
+    let plan = mode_set_plan(hd_at(1000), current, Some(hd_at(60)), DESKTOP);
+    assert!(!plan.restores_registry());
+    assert!(matches!(
+        plan.fallback(hd_at(60), false),
+        ModeSetOutcome::RateRefused { ended, .. } if ended == hd_at(60)
+    ));
+}
+
+#[test]
+fn no_session_rate_or_no_registry_mode_undoes_nothing() {
+    for held in [None, Some(desk_at(0))] {
+        let plan = mode_set_plan(desk_at(0), DESKTOP_AT_60, held, DESKTOP);
+        assert_eq!(plan, ModeSetPlan::Current(desk_at(0)), "{held:?}");
+        let plan = mode_set_plan(desk_at(1000), DESKTOP_AT_60, held, DESKTOP);
+        assert!(!plan.restores_registry(), "{held:?}");
+    }
+    let plan = mode_set_plan(desk_at(0), DESKTOP_AT_60, Some(desk_at(60)), None);
+    assert_eq!(plan, ModeSetPlan::Current(desk_at(0)));
+}
+
+#[test]
+fn a_held_rate_read_back_one_hz_off_is_in_place() {
+    let read_back_48 = Some(((1728, 1117), 48));
+    assert_eq!(
+        mode_set_plan(desk_at(47), read_back_48, Some(desk_at(47)), DESKTOP),
+        ModeSetPlan::Current(desk_at(47))
+    );
+}
+
+#[test]
+fn a_held_rate_within_one_hz_of_the_registry_rate_is_in_place_after_a_restore() {
+    let at_60 = Some(((1728, 1117), 60));
+    let registry_60 = Some(((1728, 1117), 60));
+    assert_eq!(
+        mode_set_plan(desk_at(59), at_60, Some(desk_at(59)), registry_60),
+        ModeSetPlan::Current(desk_at(59))
+    );
+}
+
+#[test]
+fn a_rate_not_held_is_compared_exactly() {
+    let read_back_48 = Some(((1728, 1117), 48));
+    assert_eq!(
+        mode_set_plan(desk_at(47), read_back_48, None, DESKTOP),
+        ModeSetPlan::RateOnly {
+            request: desk_at(47),
+            undo_if_refused: false,
+        }
+    );
+}
+
+#[test]
+fn a_held_rate_after_a_restore_to_a_rate_further_away_is_set_again() {
+    assert_eq!(
+        mode_set_plan(desk_at(60), DESKTOP, Some(desk_at(60)), DESKTOP),
+        ModeSetPlan::RateOnly {
+            request: desk_at(60),
+            undo_if_refused: true,
+        }
+    );
+}
+
+#[test]
+fn a_rate_the_session_set_at_another_size_is_no_rate_at_this_one() {
+    assert_eq!(
+        mode_set_plan(desk_at(0), DESKTOP_AT_60, Some(hd_at(60)), DESKTOP),
+        ModeSetPlan::Current(desk_at(0))
+    );
+    assert_eq!(
+        mode_set_plan(desk_at(60), DESKTOP_AT_60, Some(hd_at(60)), DESKTOP),
+        ModeSetPlan::Current(desk_at(0))
+    );
+}
+
+#[test]
+fn a_session_rate_that_differs_from_the_registry_rate_is_restored() {
+    assert!(!registry_mode_current(
+        ((1728, 1117), 60),
+        ((1728, 1117), 120),
+        true
+    ));
+}
+
+#[test]
+fn no_session_rate_leaves_differing_rates_alone() {
+    assert!(registry_mode_current(
+        ((1728, 1117), 60),
+        ((1728, 1117), 120),
+        false
+    ));
+}
+
+#[test]
+fn another_size_is_restored_with_or_without_a_session_rate() {
+    for compare_rate in [false, true] {
+        assert!(!registry_mode_current(
+            ((1280, 720), 120),
+            ((1728, 1117), 120),
+            compare_rate
+        ));
+        assert!(!registry_mode_current(
+            ((1280, 720), 60),
+            ((1728, 1117), 0),
+            compare_rate
+        ));
+        assert!(registry_mode_current(
+            ((1728, 1117), 120),
+            ((1728, 1117), 120),
+            compare_rate
+        ));
+    }
+}
+
+#[test]
+fn a_session_rate_against_an_unknown_rate_leaves_the_size_to_decide() {
+    assert!(registry_mode_current(
+        ((1728, 1117), 60),
+        ((1728, 1117), 0),
+        true
+    ));
+    assert!(registry_mode_current(
+        ((1728, 1117), 1),
+        ((1728, 1117), 120),
+        true
+    ));
 }
 
 #[test]
@@ -534,12 +874,19 @@ fn a_mode_request_renders_its_rate_only_when_it_names_one() {
     assert_eq!(any_rate.to_string(), "1280x720");
 }
 
+/// The desktop mode the outcome tests replace, its rate unreported.
+const DESKTOP_MODE: ModeRequest = ModeRequest {
+    width: 1728,
+    height: 1117,
+    refresh_hz: 0,
+};
+
 #[test]
 fn a_mode_set_outcome_names_what_was_set_and_what_it_replaced() {
     let changed = ModeSetOutcome::Changed {
         requested: HD_60,
         set: HD_60,
-        was: (1728, 1117),
+        was: DESKTOP_MODE,
     };
     assert_eq!(
         changed.to_string(),
@@ -551,15 +898,63 @@ fn a_mode_set_outcome_names_what_was_set_and_what_it_replaced() {
             refresh_hz: 0,
             ..HD_60
         },
-        was: (1728, 1117),
+        was: DESKTOP_MODE,
     };
     assert_eq!(
         rate_dropped.to_string(),
         "display mode 1280x720 set for a 1280x720@60Hz request (was 1728x1117)"
     );
+    let rate_only = ModeSetOutcome::Changed {
+        requested: HD_60,
+        set: HD_60,
+        was: hd_at(120),
+    };
+    assert_eq!(
+        rate_only.to_string(),
+        "display mode 1280x720@60Hz set (was 1280x720@120Hz)"
+    );
     assert_eq!(
         ModeSetOutcome::AlreadyCurrent(HD_60).to_string(),
         "display mode 1280x720@60Hz already current"
+    );
+    assert_eq!(
+        ModeSetOutcome::RateRefused {
+            requested: HD_60,
+            ended: hd_at(120),
+            restore_failed: false,
+        }
+        .to_string(),
+        "display mode 1280x720@120Hz in place, 60Hz refused"
+    );
+    assert_eq!(
+        ModeSetOutcome::RateRefused {
+            requested: HD_60,
+            ended: hd_at(75),
+            restore_failed: true,
+        }
+        .to_string(),
+        "display mode 1280x720@75Hz in place, 60Hz refused, undoing the rate this device set \
+         failed"
+    );
+    assert_eq!(
+        ModeSetOutcome::RateUndone {
+            requested: hd_at(0),
+            ended: hd_at(120),
+            restore_failed: false,
+        }
+        .to_string(),
+        "display mode 1280x720@120Hz in place for a 1280x720 request, the rate this device set \
+         undone"
+    );
+    assert_eq!(
+        ModeSetOutcome::RateUndone {
+            requested: hd_at(0),
+            ended: hd_at(75),
+            restore_failed: true,
+        }
+        .to_string(),
+        "display mode 1280x720@75Hz in place for a 1280x720 request, undoing the rate this \
+         device set failed"
     );
     assert_eq!(
         ModeSetOutcome::Refused(HD_60).to_string(),
@@ -569,16 +964,22 @@ fn a_mode_set_outcome_names_what_was_set_and_what_it_replaced() {
 }
 
 #[test]
-fn only_a_mode_that_took_stays_in_place_and_it_is_the_request() {
+fn only_a_mode_that_took_stays_in_place_at_the_rate_that_took() {
     let rate_dropped = ModeSetOutcome::Changed {
         requested: HD_60,
         set: ModeRequest {
             refresh_hz: 0,
             ..HD_60
         },
-        was: (1728, 1117),
+        was: DESKTOP_MODE,
     };
-    assert_eq!(rate_dropped.mode_in_place(), Some(HD_60));
+    assert_eq!(rate_dropped.mode_in_place(), Some(hd_at(0)));
+    let rate_set = ModeSetOutcome::Changed {
+        requested: HD_60,
+        set: HD_60,
+        was: DESKTOP_MODE,
+    };
+    assert_eq!(rate_set.mode_in_place(), Some(HD_60));
     assert_eq!(
         ModeSetOutcome::AlreadyCurrent(HD_60).mode_in_place(),
         Some(HD_60)
@@ -588,25 +989,49 @@ fn only_a_mode_that_took_stays_in_place_and_it_is_the_request() {
 }
 
 #[test]
+fn a_refused_or_undone_rate_holds_the_size_at_any_rate() {
+    let refused = ModeSetOutcome::RateRefused {
+        requested: HD_60,
+        ended: hd_at(120),
+        restore_failed: false,
+    };
+    assert_eq!(refused.mode_in_place(), Some(hd_at(0)));
+    let undone = ModeSetOutcome::RateUndone {
+        requested: hd_at(0),
+        ended: hd_at(120),
+        restore_failed: false,
+    };
+    assert_eq!(undone.mode_in_place(), Some(hd_at(0)));
+}
+
+#[test]
 fn a_registry_restore_names_both_modes_and_a_failure_code() {
     let restored = RegistryRestore::Restored {
-        registry: (1728, 1117),
-        was: (1280, 720),
+        registry: DESKTOP_MODE,
+        was: hd_at(0),
     };
     assert_eq!(
         restored.to_string(),
         "registry display mode 1728x1117 restored (was 1280x720)"
     );
     assert!(!restored.failed());
-    let current = RegistryRestore::AlreadyCurrent((1728, 1117));
+    let rate_restored = RegistryRestore::Restored {
+        registry: hd_at(120),
+        was: HD_60,
+    };
+    assert_eq!(
+        rate_restored.to_string(),
+        "registry display mode 1280x720@120Hz restored (was 1280x720@60Hz)"
+    );
+    let current = RegistryRestore::AlreadyCurrent(DESKTOP_MODE);
     assert_eq!(
         current.to_string(),
         "registry display mode 1728x1117 already current"
     );
     assert!(!current.failed());
     let failed = RegistryRestore::Failed {
-        registry: (1728, 1117),
-        was: (1280, 720),
+        registry: DESKTOP_MODE,
+        was: hd_at(0),
         ret: -1,
     };
     assert_eq!(

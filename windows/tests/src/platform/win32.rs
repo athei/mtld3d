@@ -198,14 +198,14 @@ pub mod os {
         Activation, GWL_STYLE, HARNESS_PROBE_REPLY, OsWindowStyle, Rect, WA_ACTIVE, WA_INACTIVE,
         WM_ACTIVATE, WM_ACTIVATEAPP, WM_HARNESS_PROBE, WM_HARNESS_RESTORE, WM_SIZE, WS_CAPTION,
         WS_CHILD, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, activation, current_display_bits_per_pel,
-        current_display_mode, cursor_is_live, cursor_mask_bits,
+        current_display_mode, current_display_refresh_hz, cursor_is_live, cursor_mask_bits,
         d3d11::{D3d11Device, D3d11Texture},
         enumerate_display_sizes, enumerate_user32_display_modes, foreground_window,
         harness_ext::{HarnessWin32, SurfaceDcGdi, fullscreen_harness},
         harness_window_proc, make_topmost, move_window_on_next_display_change, post_quit_message,
-        pump_until_quiet, registry_display_mode, screen_size, send_message,
-        set_opengl_pixel_format, set_parent, set_window_long, set_window_pos, show_window,
-        window_long, window_proc, window_rect,
+        pump_until_quiet, registry_display_mode, registry_display_refresh_hz, screen_size,
+        send_message, set_opengl_pixel_format, set_parent, set_window_long, set_window_pos,
+        show_window, window_long, window_proc, window_rect,
     };
 }
 
@@ -1225,6 +1225,33 @@ pub fn current_display_mode() -> (u32, u32) {
 pub fn registry_display_mode() -> (u32, u32) {
     const ENUM_REGISTRY_SETTINGS: u32 = 0xFFFF_FFFE;
     display_settings(ENUM_REGISTRY_SETTINGS, "ENUM_REGISTRY_SETTINGS")
+}
+
+/// The refresh rate of the primary display's current mode in Hz, as user32 reports it.
+///
+/// What a fullscreen device's mode-set compares a requested rate against,
+/// and what it leaves behind after setting one.
+///
+/// # Panics
+///
+/// Panics if the query fails, which means the prefix has no display at all.
+#[must_use]
+pub fn current_display_refresh_hz() -> u32 {
+    const ENUM_CURRENT_SETTINGS: u32 = 0xFFFF_FFFF;
+    display_settings_mode(ENUM_CURRENT_SETTINGS, "ENUM_CURRENT_SETTINGS").display_frequency
+}
+
+/// The refresh rate of the primary display's registry mode in Hz, as user32 reports it.
+///
+/// The rate a fullscreen device that set a rate puts back on the way out.
+///
+/// # Panics
+///
+/// Panics if the query fails, which means the prefix has no display at all.
+#[must_use]
+pub fn registry_display_refresh_hz() -> u32 {
+    const ENUM_REGISTRY_SETTINGS: u32 = 0xFFFF_FFFE;
+    display_settings_mode(ENUM_REGISTRY_SETTINGS, "ENUM_REGISTRY_SETTINGS").display_frequency
 }
 
 /// The colour depth of the primary display's current mode, in bits per pixel.

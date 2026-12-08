@@ -111,11 +111,19 @@ divergences from D3D9 it keeps on purpose. The tested games are in
   function, not part of the image the game drew.
 - Every presentation interval: `DEFAULT` and `ONE` pace at the display rate,
   `TWO`, `THREE` and `FOUR` at the reported mode's refresh rate over two,
-  three and four, and `IMMEDIATE` runs free. A fullscreen device with vsync
-  whose mode names a refresh rate presents every Nth refresh when the
-  display's rate is N times that rate, N of 2 or more, within 1 Hz per
-  refresh; on any other display it follows the display's rate.
-  `present.maxFps` lowers any of them.
+  three and four, and `IMMEDIATE` runs free. A fullscreen device whose mode
+  names a refresh rate asks user32 for it, at the desktop's size too, and a
+  rate user32 does not list leaves the mode as it is; without Wine's
+  `EmulateModeset` the display then runs at that rate and vsync paces at it.
+  A `Reset` at the desktop's size that drops a rate the device set, or names
+  one user32 does not list after it, puts the registry mode back, as focus
+  loss and leaving fullscreen do; a rate is restored only when the device
+  set one. A rate this device set counts as in place when user32 reads it
+  back within 1 Hz, so a device holding 59 Hz stays at a 60 Hz desktop rate
+  after a focus round trip. With vsync the device also presents every Nth
+  refresh when the display's rate is N times that rate, N of 2 or more,
+  within 1 Hz per refresh; on any other display it follows the display's
+  rate. `present.maxFps` lowers any of them.
 - A maximum frame latency: `Present` returns only once the frame the
   device's latency counts back from has finished, so at most that many
   presented frames are outstanding: 3 by default, what an extended device's

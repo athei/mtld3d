@@ -3496,6 +3496,13 @@ impl DeviceInner {
             .map(crate::platform::fullscreen::SavedWindow::window)
     }
 
+    /// The display mode the fullscreen session holds, `None` when it holds none or is windowed.
+    pub fn fullscreen_mode(&self) -> Option<mtld3d_core::display_mode::ModeRequest> {
+        self.fullscreen
+            .as_ref()
+            .and_then(crate::platform::fullscreen::held_mode)
+    }
+
     /// Take `hwnd` fullscreen: set `mode`, then borderless, covering the monitor.
     ///
     /// The z-order is left alone. The mode-set keeps the client rect and the
@@ -3504,16 +3511,19 @@ impl DeviceInner {
     /// window untouched, which is what the flag asks for, and still sets the
     /// mode. Called on a device that is already fullscreen it moves the
     /// session onto `hwnd`, leaving the window it was on covering the
-    /// monitor.
+    /// monitor, and the new session sets its mode against the mode the old
+    /// one held.
     pub fn enter_fullscreen(
         &mut self,
         hwnd: *mut c_void,
         mode: Option<mtld3d_core::display_mode::ModeRequest>,
     ) {
+        let held = self.fullscreen_mode();
         self.fullscreen = Some(crate::platform::fullscreen::enter(
             hwnd,
             self.manages_window(),
             mode,
+            held,
         ));
     }
 
@@ -17329,11 +17339,11 @@ pub fn warn_present_params_fields_once(pp: &mtld3d_types::D3DPRESENT_PARAMETERS)
             pp.flags, unhandled_present_flags
         );
     }
-    // When the size of a settable mode is not already current, a fullscreen
-    // device asks user32 for it at this rate and retries without it
-    // (`mode_set_attempts`); a size that is already current, or no settable
-    // mode, sets nothing. Win32 reads a rate of 1 as any rate, as it does 0,
-    // so it paces nothing. Any other rate a fullscreen vsync device hands to
+    // A fullscreen device at a settable size asks user32 for this rate
+    // unless the current mode runs at it already: at another size with a
+    // retry without the rate, at the current size alone (`mode_set_plan`).
+    // Win32 reads a rate of 1 as any rate, as it does 0, so it sets and
+    // paces nothing. Any other rate a fullscreen vsync device also hands to
     // the unix side (`resolve_layer_pacing`), which presents at it when the
     // rate of the display the window is on is a whole multiple of it and at
     // the display's rate otherwise, capped by `present.maxFps`.
@@ -17347,10 +17357,11 @@ pub fn warn_present_params_fields_once(pp: &mtld3d_types::D3DPRESENT_PARAMETERS)
         }
         hz => {
             mtld3d_shared::log_once_warn!(target: crate::LOG_TARGET,
-                "present parameters: FullScreen_RefreshRateInHz={hz} requested; when the size is \
-                 not already current the mode-set asks user32 for it and falls back to any rate \
-                 user32 lists for the size, and a fullscreen vsync device presents at this rate \
-                 when the display's rate is a whole multiple of it, otherwise at the display's"
+                "present parameters: FullScreen_RefreshRateInHz={hz} requested; a fullscreen \
+                 device asks user32 for this rate unless the display runs at it already, and \
+                 takes a rate user32 lists for the size when it lists no such rate; a \
+                 fullscreen vsync device presents at this rate when the display's rate is a \
+                 whole multiple of it, otherwise at the display's"
             );
         }
     }

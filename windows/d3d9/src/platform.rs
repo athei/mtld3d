@@ -91,6 +91,6 @@ pub mod cursor {
 /// A fullscreen device's window and display mode.
 pub mod fullscreen {
     pub use super::imp::fullscreen::{
-        SavedWindow, activate_focus_window, enter, leave, try_leave, update,
+        SavedWindow, activate_focus_window, enter, held_mode, leave, try_leave, update,
     };
 }

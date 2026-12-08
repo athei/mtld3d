@@ -1886,7 +1886,7 @@ fn create_device_impl(args: &CreateDeviceArgs) -> i32 {
             focus_window
         };
         crate::platform::fullscreen::activate_focus_window(focus);
-        crate::platform::fullscreen::enter(hwnd as *mut c_void, manage_window, mode)
+        crate::platform::fullscreen::enter(hwnd as *mut c_void, manage_window, mode, None)
     });
 
     // Resolve the logical backbuffer size against the window now that its
