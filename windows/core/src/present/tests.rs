@@ -1,10 +1,11 @@
 //! Unit tests for the present-interval to layer-pacing mapping.
 //!
 //! Every interval D3D9 names but `IMMEDIATE` asks for vsync, and a bit pattern that names
-//! none takes the `Fallthrough` arm, which still runs at display rate but asks the caller
+//! none takes the `Fallthrough` arm, which still takes `ONE`'s pacing but asks the caller
 //! to warn. The polarity assertions guard `enabled()`, where flipping a single arm would
 //! silently drop vsync for a whole class of intervals. The ceiling tests pin how a divided
-//! interval, the mode's refresh rate and `present.maxFps` fold into one number.
+//! interval, the mode's refresh rate and `present.maxFps` fold into one number. The mode-rate
+//! tests pin which fullscreen request names a rate and that only a vsync interval hands it on.
 
 use mtld3d_types::{
     D3DPRESENT_INTERVAL_DEFAULT, D3DPRESENT_INTERVAL_FOUR, D3DPRESENT_INTERVAL_IMMEDIATE,
@@ -13,13 +14,18 @@ use mtld3d_types::{
 
 use super::{
     DisplaySync, LayerPacing, display_sync_for, effective_max_fps, interval_divisor,
-    intervals_pace_alike, layer_pacing_for, queued_pacing,
+    intervals_pace_alike, layer_pacing_for, queued_pacing, requested_mode_rate,
 };
 
 const fn pacing(display_sync: bool, max_fps: u32) -> LayerPacing {
+    paced_mode(display_sync, max_fps, 0)
+}
+
+const fn paced_mode(display_sync: bool, max_fps: u32, mode_hz: u32) -> LayerPacing {
     LayerPacing {
         display_sync,
         max_fps,
+        mode_hz,
     }
 }
 
@@ -144,6 +150,33 @@ fn an_undivided_interval_leaves_the_configured_ceiling_alone() {
 }
 
 #[test]
+fn a_fullscreen_request_names_its_refresh_rate() {
+    let mut pp = present_params(mtld3d_types::D3DSWAPEFFECT_DISCARD, 1);
+    pp.windowed = 0;
+    for hz in [60, 59] {
+        pp.full_screen_refresh_rate_in_hz = hz;
+        assert_eq!(requested_mode_rate(&pp), hz, "rate {hz}");
+    }
+}
+
+#[test]
+fn a_default_rate_names_no_rate() {
+    let mut pp = present_params(mtld3d_types::D3DSWAPEFFECT_DISCARD, 1);
+    pp.windowed = 0;
+    for hz in [0, 1] {
+        pp.full_screen_refresh_rate_in_hz = hz;
+        assert_eq!(requested_mode_rate(&pp), 0, "rate {hz}");
+    }
+}
+
+#[test]
+fn a_windowed_device_names_no_rate() {
+    let mut pp = present_params(mtld3d_types::D3DSWAPEFFECT_DISCARD, 1);
+    pp.full_screen_refresh_rate_in_hz = 60;
+    assert_eq!(requested_mode_rate(&pp), 0);
+}
+
+#[test]
 fn an_unknown_refresh_rate_divides_nothing() {
     assert_eq!(effective_max_fps(D3DPRESENT_INTERVAL_TWO, 0, 0), 0);
     assert_eq!(effective_max_fps(D3DPRESENT_INTERVAL_TWO, 0, 50), 50);
@@ -152,31 +185,65 @@ fn an_unknown_refresh_rate_divides_nothing() {
 #[test]
 fn layer_pacing_pairs_the_vsync_request_with_the_ceiling() {
     assert_eq!(
-        layer_pacing_for(D3DPRESENT_INTERVAL_DEFAULT, 60, 0),
+        layer_pacing_for(D3DPRESENT_INTERVAL_DEFAULT, 60, 0, 0),
         pacing(true, 0)
     );
     assert_eq!(
-        layer_pacing_for(D3DPRESENT_INTERVAL_ONE, 60, 90),
+        layer_pacing_for(D3DPRESENT_INTERVAL_ONE, 60, 90, 0),
         pacing(true, 90)
     );
     assert_eq!(
-        layer_pacing_for(D3DPRESENT_INTERVAL_TWO, 60, 0),
+        layer_pacing_for(D3DPRESENT_INTERVAL_TWO, 60, 0, 0),
         pacing(true, 30)
     );
     assert_eq!(
-        layer_pacing_for(D3DPRESENT_INTERVAL_THREE, 60, 0),
+        layer_pacing_for(D3DPRESENT_INTERVAL_THREE, 60, 0, 0),
         pacing(true, 20)
     );
     assert_eq!(
-        layer_pacing_for(D3DPRESENT_INTERVAL_FOUR, 60, 10),
+        layer_pacing_for(D3DPRESENT_INTERVAL_FOUR, 60, 10, 0),
         pacing(true, 10)
     );
     assert_eq!(
-        layer_pacing_for(D3DPRESENT_INTERVAL_IMMEDIATE, 60, 0),
+        layer_pacing_for(D3DPRESENT_INTERVAL_IMMEDIATE, 60, 0, 0),
         pacing(false, 0)
     );
     assert_eq!(
-        layer_pacing_for(D3DPRESENT_INTERVAL_IMMEDIATE, 60, 72),
+        layer_pacing_for(D3DPRESENT_INTERVAL_IMMEDIATE, 60, 72, 0),
+        pacing(false, 72)
+    );
+}
+
+#[test]
+fn a_vsync_interval_carries_the_mode_rate_beside_its_ceiling() {
+    for interval in [
+        D3DPRESENT_INTERVAL_DEFAULT,
+        D3DPRESENT_INTERVAL_ONE,
+        0x1234_5678,
+    ] {
+        assert_eq!(
+            layer_pacing_for(interval, 120, 0, 60),
+            paced_mode(true, 0, 60)
+        );
+        assert_eq!(
+            layer_pacing_for(interval, 120, 90, 60),
+            paced_mode(true, 90, 60)
+        );
+    }
+    assert_eq!(
+        layer_pacing_for(D3DPRESENT_INTERVAL_TWO, 120, 0, 60),
+        paced_mode(true, 60, 60)
+    );
+}
+
+#[test]
+fn immediate_drops_the_mode_rate() {
+    assert_eq!(
+        layer_pacing_for(D3DPRESENT_INTERVAL_IMMEDIATE, 120, 0, 60),
+        pacing(false, 0)
+    );
+    assert_eq!(
+        layer_pacing_for(D3DPRESENT_INTERVAL_IMMEDIATE, 120, 72, 60),
         pacing(false, 72)
     );
 }
@@ -210,6 +277,22 @@ fn a_reset_that_moves_only_the_ceiling_queues_the_new_value() {
     assert_eq!(
         queued_pacing(pacing(true, 30), pacing(true, 0)),
         Some(pacing(true, 0))
+    );
+}
+
+#[test]
+fn a_reset_that_moves_only_the_mode_rate_queues_the_new_value() {
+    assert_eq!(
+        queued_pacing(paced_mode(true, 0, 0), paced_mode(true, 0, 60)),
+        Some(paced_mode(true, 0, 60))
+    );
+    assert_eq!(
+        queued_pacing(paced_mode(true, 0, 60), paced_mode(true, 0, 30)),
+        Some(paced_mode(true, 0, 30))
+    );
+    assert_eq!(
+        queued_pacing(paced_mode(true, 0, 60), paced_mode(true, 0, 60)),
+        None
     );
 }
 

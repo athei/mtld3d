@@ -464,6 +464,12 @@ for then fills only the top-left part of the screen, and its resolution menu
 can come up empty for 4:3. The log names the key in the line that starts with
 `fullscreen device: requested`.
 
+A game that names a refresh rate has mtld3d ask user32 for it, at the
+desktop's own resolution too. Without `EmulateModeset` the display really
+switches to that rate. With it Wine only records the rate and the display keeps
+its own, and mtld3d presents every Nth refresh when the display's rate is a
+whole multiple of the game's.
+
 ### Sizes that end the game under `EmulateModeset`
 
 With `EmulateModeset` on, a mode-set can abort the game in Wine's `win32u` on

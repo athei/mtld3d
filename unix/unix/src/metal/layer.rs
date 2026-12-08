@@ -34,6 +34,11 @@ pub struct PresentPacing {
     ///
     /// When both this and vsync are active the lower rate wins.
     pub max_fps: u32,
+    /// The refresh rate a fullscreen vsync device's request names in Hz; `0` = none.
+    ///
+    /// Applies only on a panel whose rate is a whole multiple of it
+    /// ([`mode_refresh_periods`]), unlike `max_fps`, which always holds.
+    pub mode_hz: u32,
 }
 
 /// Derive the present-throttle duration from the panel ceiling and the PE-side pacing request.
@@ -42,39 +47,90 @@ pub struct PresentPacing {
 /// presents at the panel ceiling; on `ProMotion` the system fills the gap
 /// with adaptive cadence below that. A non-zero `max_fps` contributes
 /// `1 / max_fps` regardless of the vsync state. The throttle takes the
-/// longer of the two durations, so the lower frame rate always wins; when
-/// neither contributes (IMMEDIATE + uncapped, or a zero / unknown
+/// longest of the durations, so the lowest frame rate always wins; when
+/// none contributes (IMMEDIATE + uncapped, or a zero / unknown
 /// `panel_max_hz` with no user cap) the result is `0.0` for unthrottled
 /// free-run.
+///
+/// Under vsync, a mode rate the panel's rate is a whole multiple of, two or
+/// more refreshes per frame ([`mode_refresh_periods`]), contributes
+/// `1 / ceil(panel_max_hz / N)`, so the frame lands on every `N`th refresh.
+/// The quotient rounds up because a minimum a little shorter than `N`
+/// periods still lands on the `N`th refresh, while one a little longer slips
+/// to the next. Any other mode rate contributes nothing: on a fixed-rate
+/// panel the minimum would land on the refresh after it, so the game would
+/// present slower than it asked, 48 fps for 60 on a 144 Hz panel.
 pub fn min_present_duration(panel_max_hz: f64, pacing: &PresentPacing) -> f64 {
-    let vsync_duration = if pacing.vsync_requested && panel_max_hz > 0.0 {
-        1.0 / panel_max_hz
-    } else {
-        0.0
-    };
+    let vsync = pacing.vsync_requested && panel_max_hz > 0.0;
+    let vsync_duration = if vsync { 1.0 / panel_max_hz } else { 0.0 };
     let cap_duration = if pacing.max_fps > 0 {
         1.0 / f64::from(pacing.max_fps)
     } else {
         0.0
     };
-    vsync_duration.max(cap_duration)
+    let mode_duration = match mode_refresh_periods(panel_max_hz, pacing.mode_hz) {
+        Some(periods) if vsync && periods >= 2 => 1.0 / (panel_max_hz / f64::from(periods)).ceil(),
+        _ => 0.0,
+    };
+    vsync_duration.max(cap_duration).max(mode_duration)
+}
+
+/// The widest mode rate [`pack_pacing`] keeps, the 31 bits left above the request and the cap.
+const PACKED_MODE_HZ_MAX: u32 = (1 << 31) - 1;
+
+/// How many panel refreshes one frame of a `mode_hz` mode spans, when that is a whole number.
+///
+/// `None` when either rate is 0 or unknown, or when the panel's rate is no
+/// whole multiple of the mode's. The count is the quotient rounded to the
+/// nearest whole number, and the multiple may be off by 1 Hz per refresh it
+/// spans: Win32 names a 59.94 Hz timing 59, so 59 on a 120 Hz panel and 60 on
+/// a 119 Hz one both mean every second refresh.
+pub fn mode_refresh_periods(panel_max_hz: f64, mode_hz: u32) -> Option<u32> {
+    let known = panel_max_hz > 0.0 && mode_hz > 0;
+    if !known {
+        return None;
+    }
+    let mode = f64::from(mode_hz);
+    let periods = bounded_cast::f64_to_u32_saturating((panel_max_hz / mode).round());
+    let span = f64::from(periods);
+    (periods >= 1 && span.mul_add(-mode, panel_max_hz).abs() <= span).then_some(periods)
+}
+
+/// Whether the panel's own period paces a device whose fullscreen mode rate it cannot.
+///
+/// True under vsync when the request names a mode rate, the panel's rate is
+/// known and no whole multiple of it ([`mode_refresh_periods`]), and no
+/// frame-rate ceiling paces slower than the panel. Then presents follow the
+/// panel's rate rather than the requested one, which the user can fix by
+/// setting the display to a whole multiple of it.
+pub fn mode_rate_left_to_the_panel(panel_max_hz: f64, pacing: &PresentPacing) -> bool {
+    let named = pacing.vsync_requested && pacing.mode_hz > 0 && panel_max_hz > 0.0;
+    let panel_paces = pacing.max_fps == 0 || f64::from(pacing.max_fps) >= panel_max_hz;
+    named && panel_paces && mode_refresh_periods(panel_max_hz, pacing.mode_hz).is_none()
 }
 
 /// Fold a [`PresentPacing`] into the one word an attachment record holds for it.
 ///
-/// The vsync request is the low bit and the frame cap rides above it, so the
-/// pair is written and read as a unit.
+/// The vsync request is the low bit, the frame cap the 32 bits above it and
+/// the mode rate the 31 bits above that, so the three are written and read as
+/// a unit. A mode rate past 31 bits saturates: any rate above the panel's is
+/// no whole fraction of it and paces nothing, so the saturated value paces
+/// exactly as the real one would.
 pub fn pack_pacing(pacing: &PresentPacing) -> u64 {
-    (u64::from(pacing.max_fps) << 1) | u64::from(pacing.vsync_requested)
+    (u64::from(pacing.mode_hz.min(PACKED_MODE_HZ_MAX)) << 33)
+        | (u64::from(pacing.max_fps) << 1)
+        | u64::from(pacing.vsync_requested)
 }
 
 /// Read back what [`pack_pacing`] wrote.
 pub fn unpack_pacing(bits: u64) -> PresentPacing {
     let max_fps = u32::try_from((bits >> 1) & u64::from(u32::MAX))
         .expect("masked to u32::MAX on the line above");
+    let mode_hz = u32::try_from(bits >> 33).expect("31 bits remain above the cap");
     PresentPacing {
         vsync_requested: bits & 1 != 0,
         max_fps,
+        mode_hz,
     }
 }
 
@@ -89,7 +145,7 @@ pub struct LayerAttachRequest {
     pub width: u32,
     /// Back-buffer height, for the geometry log line.
     pub height: u32,
-    /// The guest's vsync ask plus the user's frame-rate ceiling.
+    /// The guest's vsync ask, the frame-rate ceiling and the mode rate.
     pub pacing: PresentPacing,
     /// `color.hdr.enable` from `mtld3d.conf`.
     pub hdr_enable: bool,
@@ -343,8 +399,11 @@ pub fn apply_shared_settings(layer: &objc2_quartz_core::CAMetalLayer) {
     // A divided interval (TWO/THREE/FOUR) arrives as a frame-rate
     // ceiling, folded PE-side with the user's `present.maxFps` into
     // the one ceiling that rides the same throttle: the lower rate
-    // wins, and it also bounds the IMMEDIATE free-run. The duration
-    // itself is derived by the caller and kept on the attachment record.
+    // wins, and it also bounds the IMMEDIATE free-run. The refresh rate
+    // a fullscreen request names arrives apart and paces only on a panel
+    // that is a whole multiple of it (`min_present_duration`). The
+    // duration itself is derived by the caller and kept on the
+    // attachment record.
     layer.setDisplaySyncEnabled(false);
     layer.setMaximumDrawableCount(DRAWABLE_POOL_DEPTH);
     // Default true; surface stalls surface as errors, not hangs.

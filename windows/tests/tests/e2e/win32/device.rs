@@ -18,9 +18,9 @@ use mtld3d_tests::{
     os::{
         Activation, HarnessWin32, OsWindowStyle, WM_ACTIVATEAPP, WS_CAPTION, WS_EX_TOPMOST,
         WS_POPUP, WS_VISIBLE, activation, current_display_bits_per_pel, current_display_mode,
-        cursor_is_live, cursor_mask_bits, enumerate_display_sizes, enumerate_user32_display_modes,
-        foreground_window, fullscreen_harness, pump_until_quiet, registry_display_mode,
-        screen_size, window_rect,
+        current_display_refresh_hz, cursor_is_live, cursor_mask_bits, enumerate_display_sizes,
+        enumerate_user32_display_modes, foreground_window, fullscreen_harness, pump_until_quiet,
+        registry_display_mode, registry_display_refresh_hz, screen_size, window_rect,
     },
     spawn_scoped,
 };
@@ -28,13 +28,14 @@ use mtld3d_types::{
     D3D_OK, D3DCLEAR_TARGET, D3DCREATE_HARDWARE_VERTEXPROCESSING, D3DCREATE_NOWINDOWCHANGES,
     D3DDISPLAYMODE, D3DERR_DEVICENOTRESET, D3DERR_INVALIDCALL, D3DFMT_A8R8G8B8, D3DFMT_D24S8,
     D3DFMT_L8, D3DFMT_R5G6B5, D3DFMT_X8R8G8B8, D3DGAMMARAMP, D3DPOOL_SCRATCH,
-    D3DPRESENT_PARAMETERS, D3DSWAPEFFECT_DISCARD, IDirect3D9Vtbl,
+    D3DPRESENT_INTERVAL_IMMEDIATE, D3DPRESENT_INTERVAL_ONE, D3DPRESENT_PARAMETERS,
+    D3DSWAPEFFECT_DISCARD, IDirect3D9Vtbl,
 };
 
 use crate::device::{
     DRAWABLE_LOG_FILTER, PRESENT_OCCLUDED, PRIVATE_LOG_FILTER, await_acquired_drawables,
-    await_logged_lines, logged_lines, run_in_private_log_child, run_in_private_log_child_with,
-    running_as, served_modes_of, windowed_params,
+    await_logged_lines, await_repacings, logged_lines, run_in_private_log_child,
+    run_in_private_log_child_with, running_as, served_modes_of, windowed_params,
 };
 
 #[link(name = "kernel32")]
@@ -788,6 +789,228 @@ fn gamma_windowed_workload() {
         applied.len(),
         1,
         "no table after the windowed Reset: {applied:?}"
+    );
+}
+
+/// The name the workload child of `a_fullscreen_mode_rate_paces_vsync` runs under.
+const MODE_RATE_CHILD_NAME: &str = "fullscreen-mode-rate.exe";
+
+/// A fullscreen device with vsync hands the layer the refresh rate its request names.
+///
+/// This pins what crosses to the layer, the vsync request, the ceiling and
+/// the mode rate of each re-pacing, and not the rate frames reach the screen
+/// at: whether a mode rate paces is the unix side's call per display, pinned
+/// by its unit tests.
+///
+/// Every request is at the display's size, so the window stays as it is.
+/// What the display mode does with each rate is not asserted here;
+/// `a_fullscreen_mode_rate_is_set_at_the_desktop_size` pins it. Each `Reset`
+/// changes the pacing the layer holds, so the `Present` after it writes one
+/// line: `ONE` at half the display's rate and at the display's own rate each
+/// carry that rate as the mode rate and no ceiling, a rate of 0 carries none,
+/// `IMMEDIATE` drops the rate, and the windowed `Reset` names none again. The
+/// lines are read from the log of a process of its own, so the rate the
+/// runner's display runs at changes only the numbers.
+#[test]
+fn a_fullscreen_mode_rate_paces_vsync() {
+    if running_as(MODE_RATE_CHILD_NAME) {
+        mode_rate_workload();
+        return;
+    }
+    run_in_private_log_child(MODE_RATE_CHILD_NAME, PRIVATE_LOG_FILTER);
+}
+
+/// Reset fullscreen at the display's size through several rates and intervals, then windowed.
+fn mode_rate_workload() {
+    let h = Harness::new();
+    h.hold_display_mode();
+    let mut mode = D3DDISPLAYMODE {
+        width: 0,
+        height: 0,
+        refresh_rate: 0,
+        format: 0,
+    };
+    assert_eq!(h.display_mode(&mut mode), D3D_OK, "GetDisplayMode");
+    let display_hz = mode.refresh_rate;
+    let slower = (display_hz / 2).max(2);
+    assert!(
+        slower < display_hz,
+        "a {display_hz} Hz display has no slower rate above 1 to request"
+    );
+    let (screen_w, screen_h) = screen_size();
+    let mut expected = Vec::new();
+    for (interval, hz, vsync, mode_hz) in [
+        (D3DPRESENT_INTERVAL_ONE, slower, "on", slower),
+        (D3DPRESENT_INTERVAL_ONE, 0, "on", 0),
+        (D3DPRESENT_INTERVAL_ONE, display_hz, "on", display_hz),
+        (D3DPRESENT_INTERVAL_IMMEDIATE, slower, "off", 0),
+    ] {
+        let mut pp = fullscreen_params(h.hwnd(), screen_w, screen_h);
+        pp.presentation_interval = interval;
+        pp.full_screen_refresh_rate_in_hz = hz;
+        assert_eq!(
+            h.reset_params(&mut pp),
+            D3D_OK,
+            "fullscreen Reset, interval {interval:#x} at {hz} Hz on a {display_hz} Hz display"
+        );
+        assert_eq!(
+            h.present(),
+            D3D_OK,
+            "the present after the fullscreen Reset, interval {interval:#x} at {hz} Hz"
+        );
+        expected.push((vsync.to_owned(), 0, mode_hz));
+        await_repacings(&expected);
+    }
+    let mut pp = windowed_params(h.hwnd(), screen_w, screen_h);
+    pp.presentation_interval = D3DPRESENT_INTERVAL_ONE;
+    assert_eq!(h.reset_params(&mut pp), D3D_OK, "windowed Reset");
+    assert_eq!(h.present(), D3D_OK, "the present after the windowed Reset");
+    expected.push(("on".to_owned(), 0, 0));
+    await_repacings(&expected);
+}
+
+/// The primary display's current size and refresh rate, as user32 reports them.
+fn current_mode_and_rate() -> ((u32, u32), u32) {
+    (current_display_mode(), current_display_refresh_hz())
+}
+
+/// `Reset` `h` fullscreen at `size` and `hz`, then check the current mode reads `expected`.
+///
+/// The rate may read back 1 Hz off: a display mode with a fractional rate is
+/// listed and read back at different integers (a 47.95 Hz mode is listed as
+/// 47 and reads back as 48 when it is set).
+fn reset_fullscreen_at(
+    h: &Harness,
+    size: (u32, u32),
+    hz: u32,
+    expected: ((u32, u32), u32),
+    why: &str,
+) {
+    let mut pp = fullscreen_params(h.hwnd(), size.0, size.1);
+    pp.full_screen_refresh_rate_in_hz = hz;
+    assert_eq!(
+        h.reset_params(&mut pp),
+        D3D_OK,
+        "fullscreen Reset at {hz} Hz"
+    );
+    let (current, current_hz) = current_mode_and_rate();
+    assert!(
+        current == expected.0 && current_hz.abs_diff(expected.1) <= 1,
+        "{why}: the current mode is {:?}, expected {expected:?}",
+        (current, current_hz)
+    );
+}
+
+/// The gap in Hz a rate to set must exceed from the registry rate.
+///
+/// It is twice the 1 Hz a read-back may be off: at a gap of 2 Hz a read-back
+/// halfway between the two rates would pass both the "set" check and the
+/// "undone" check.
+const RATE_SET_MIN_GAP_HZ: u32 = 2;
+
+/// A fullscreen `Reset` at the desktop's size sets the refresh rate it names, if user32 lists it.
+///
+/// The desktop is the registry mode, the one a device puts back. The rates
+/// come from `EnumAdapterModes` at its size, which is user32's list for it.
+/// Where that list has a rate more than [`RATE_SET_MIN_GAP_HZ`] from the
+/// registry's (60 Hz when listed, else the one furthest from it), the
+/// `Reset` at it leaves the current mode reporting it, a second `Reset` with
+/// the same parameters keeps it (the mode is all this sees; the log's
+/// "already current" line is what shows nothing was set), and each way of
+/// dropping that rate puts the registry's back: a fullscreen `Reset` at a
+/// rate of 0, one at a rate no list carries, and the windowed `Reset`. A
+/// rate read back 1 Hz off counts as set, which is why a rate that close to
+/// the registry's is never the one set. No focus change happens in between,
+/// so each restore is the `Reset`'s own. Where the display lists no such
+/// rate there is nothing to set, and where the current mode differs from the
+/// registry mode before the test there is no baseline to come back to; that
+/// half is skipped then, with a message naming the rates. A rate no list
+/// carries in a session that set none leaves the mode as it was, and the
+/// `Reset` still succeeds: the size is right, so nothing else depends on the
+/// rate.
+#[test]
+fn a_fullscreen_mode_rate_is_set_at_the_desktop_size() {
+    let h = Harness::new();
+    h.hold_display_mode();
+    let desktop = (registry_display_mode(), registry_display_refresh_hz());
+    let before = current_mode_and_rate();
+    let size = desktop.0;
+    let listed: Vec<u32> = served_modes_of(&h)
+        .into_iter()
+        .filter(|&(listed_size, _)| listed_size == size)
+        .map(|(_, hz)| hz)
+        .collect();
+    let unlisted = listed.iter().max().map_or(1000, |&top| top.max(999) + 1);
+    // 60 Hz is what games ask for, so it is the rate set where it is listed
+    // and far enough from the registry's; otherwise the rate furthest from it.
+    let other = if 60_u32.abs_diff(desktop.1) > RATE_SET_MIN_GAP_HZ && listed.contains(&60) {
+        Some(60)
+    } else {
+        listed
+            .iter()
+            .copied()
+            .max_by_key(|&hz| hz.abs_diff(desktop.1))
+    }
+    .filter(|&hz| hz.abs_diff(desktop.1) > RATE_SET_MIN_GAP_HZ);
+    if before != desktop {
+        eprintln!(
+            "the current mode {before:?} differs from the registry mode {desktop:?} before the \
+             test, so the rate-set half is skipped"
+        );
+    } else if let Some(other) = other {
+        let set = (size, other);
+        reset_fullscreen_at(&h, size, other, set, "the listed rate is set");
+        reset_fullscreen_at(
+            &h,
+            size,
+            other,
+            set,
+            "a second Reset with the same parameters keeps the rate",
+        );
+        reset_fullscreen_at(&h, size, 0, desktop, "a rate of 0 undoes the rate set");
+        reset_fullscreen_at(&h, size, other, set, "the listed rate is set again");
+        reset_fullscreen_at(
+            &h,
+            size,
+            unlisted,
+            desktop,
+            "an unlisted rate after a set one undoes the rate set",
+        );
+        reset_fullscreen_at(&h, size, other, set, "the listed rate is set a third time");
+        let mut pp = windowed_params(h.hwnd(), size.0, size.1);
+        assert_eq!(
+            h.reset_params(&mut pp),
+            D3D_OK,
+            "windowed Reset after {other} Hz"
+        );
+        assert_eq!(
+            current_mode_and_rate(),
+            desktop,
+            "leaving fullscreen puts the registry mode back"
+        );
+    } else {
+        eprintln!(
+            "user32 lists {listed:?} Hz at {size:?} and none is more than \
+             {RATE_SET_MIN_GAP_HZ} Hz from the registry rate {} Hz, so the rate-set half is \
+             skipped",
+            desktop.1
+        );
+    }
+    let before = current_mode_and_rate();
+    reset_fullscreen_at(
+        &h,
+        before.0,
+        unlisted,
+        before,
+        "an unlisted rate leaves the mode as it was",
+    );
+    let mut pp = windowed_params(h.hwnd(), before.0.0, before.0.1);
+    assert_eq!(h.reset_params(&mut pp), D3D_OK, "windowed Reset");
+    let expected = if before.0 == size { before } else { desktop };
+    assert_eq!(
+        current_mode_and_rate(),
+        expected,
+        "a session that set no rate puts the registry size back and leaves the rate alone"
     );
 }
 

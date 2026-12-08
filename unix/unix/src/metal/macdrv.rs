@@ -19,7 +19,8 @@ use super::{
     bounded_cast,
     layer::{
         DisplayCaps, LayerAttachRequest, PresentPacing, ScreenPixels, apply_shared_settings,
-        backing_pixels, min_present_duration, natural_drawable_size, pack_pacing, unpack_pacing,
+        backing_pixels, min_present_duration, mode_rate_left_to_the_panel, natural_drawable_size,
+        pack_pacing, unpack_pacing,
     },
 };
 use crate::{LOG_TARGET, metal::handle::IntoRetained};
@@ -287,6 +288,7 @@ fn finish_attach(
         },
     );
     att.set_min_present_duration(min_present_duration);
+    warn_unpaced_mode_rate(hint.panel_max_hz, &request.pacing);
     // One line per attach: the pace a present into this window is held to,
     // by the display when the window is shown and by the presenter when not.
     info!(
@@ -529,6 +531,29 @@ fn min_present_duration_change(
 ) -> Option<f64> {
     let target = min_present_duration(panel_max_hz, pacing);
     (target.to_bits() != applied_seconds.to_bits()).then_some(target)
+}
+
+/// Warn once per rate pair when the panel's own rate paces a fullscreen mode rate it cannot.
+///
+/// [`min_present_duration`] ignores a mode rate the panel's rate is no whole
+/// multiple of, so unless a slower ceiling paces, presents follow the
+/// display's rate ([`mode_rate_left_to_the_panel`]). The line says so and
+/// names the display setting that would give the requested rate. Called
+/// wherever the duration is derived, so a window that reaches such a display
+/// later warns too.
+fn warn_unpaced_mode_rate(panel_max_hz: f64, pacing: &PresentPacing) {
+    if !mode_rate_left_to_the_panel(panel_max_hz, pacing) {
+        return;
+    }
+    let mode_hz = pacing.mode_hz;
+    let panel_hz = bounded_cast::f64_to_u32_saturating(panel_max_hz.round());
+    mtld3d_shared::log_once_warn_by!(
+        target: LOG_TARGET,
+        key: (u64::from(mode_hz) << 32) | u64::from(panel_hz),
+        "present: the fullscreen mode asks for {mode_hz} Hz and the display runs at {panel_hz} Hz, \
+         which is not a whole multiple of it, so presents follow the display's rate; set the \
+         display to a whole multiple of {mode_hz} Hz to get the requested rate",
+    );
 }
 
 /// Round and clamp the layer's `contentsScale` into the range the PE side takes.
@@ -830,18 +855,20 @@ pub fn run_on_main_thread_async<F: FnOnce() + Send + 'static>(f: F) {
 
 /// Apply a runtime change to the guest's vsync request.
 ///
-/// The D3D9 Reset path honouring a `D3DPRESENT_PARAMETERS::PresentationInterval`
-/// flip, run by the encoder thread on the first frame after the Reset. The
-/// layer's `displaySyncEnabled` stays `false` from attach time onward; what
-/// changes is the present-throttle duration on the layer's attachment record,
-/// consulted at the present site. The encoder thread latches the new pacing
-/// on the record (the PE side re-sends the `present.maxFps` cap so it survives
-/// Resets) and queues the same main-thread reconciliation the display-follow
-/// poll uses, which walks to the window's own screen and re-derives the
-/// throttle from the latched pacing ([`follow_screen_present_throttle`]). So
-/// the panel is the one under the window rather than the main screen, nothing
-/// here touches `AppKit` off the main thread, and the new throttle is live
-/// within one present. A device's Reset re-paces that device alone.
+/// The D3D9 Reset path honouring a change of the pacing the PE side resolves
+/// from `D3DPRESENT_PARAMETERS` (the interval, or a fullscreen request's
+/// refresh rate), run by the encoder thread on the first frame after the
+/// Reset. The layer's `displaySyncEnabled` stays `false` from attach time
+/// onward; what changes is the present-throttle duration on the layer's
+/// attachment record, consulted at the present site. The encoder thread
+/// latches the new pacing on the record (the PE side re-sends the
+/// `present.maxFps` cap so it survives Resets) and queues the same
+/// main-thread reconciliation the display-follow poll uses, which walks to
+/// the window's own screen and re-derives the throttle from the latched
+/// pacing ([`follow_screen_present_throttle`]). So the panel is the one under
+/// the window rather than the main screen, nothing here touches `AppKit` off
+/// the main thread, and the new throttle is live within one present. A
+/// device's Reset re-paces that device alone.
 ///
 /// The hop is the asynchronous one, and has to be: the encoder thread is what
 /// the API thread waits on from inside `Present`, and winemac's main thread can
@@ -863,13 +890,14 @@ pub fn set_display_sync_enabled(
     };
     att.set_pacing_bits(pack_pacing(pacing));
     // The counterpart of the attach line, so a log says which present the
-    // guest's interval change reached the layer on. One line per Reset that
-    // changed the interval, off the encoder thread, not per frame.
+    // guest's pacing change reached the layer on. One line per Reset that
+    // changed the pacing, off the encoder thread, not per frame.
     info!(
         target: LOG_TARGET,
-        "present: layer {layer_addr:#x} re-paced (vsync {}, maxFps {})",
+        "present: layer {layer_addr:#x} re-paced (vsync {}, maxFps {}, modeHz {})",
         if pacing.vsync_requested { "on" } else { "off" },
         pacing.max_fps,
+        pacing.mode_hz,
     );
     if att.request_refresh() {
         run_on_main_thread_async(move || refresh_attachment_on_main(&att));
@@ -1492,15 +1520,17 @@ fn follow_screen_layer_mode(
 /// The throttle is a function of the panel's refresh ceiling, so a window
 /// dragged from a 120 Hz panel onto a 60 Hz one keeps presenting at an 8.3 ms
 /// floor until this runs, and the reverse leaves a 16.6 ms floor on a panel
-/// that could show twice as many frames. The guest's vsync request and the
-/// user's frame cap are not what moved, so they come from the pacing latched
-/// at attach and at every Reset.
+/// that could show twice as many frames. A fullscreen mode rate may pace on
+/// one panel and not on the other, so it is re-judged here as well. The
+/// guest's vsync request, the frame cap and the mode rate are not what moved,
+/// so they come from the pacing latched at attach and at every Reset.
 ///
 /// A session that stays on one display derives the duration it already has,
 /// and nothing is stored or logged.
 fn follow_screen_present_throttle(att: &Arc<Attachment>, screen: &objc2_app_kit::NSScreen) {
     let pacing = unpack_pacing(att.pacing_bits());
     let panel_max_hz = screen_max_hz(screen);
+    warn_unpaced_mode_rate(panel_max_hz, &pacing);
     let applied = att.min_present_duration_sec();
     let Some(seconds) = min_present_duration_change(applied, panel_max_hz, &pacing) else {
         return;
@@ -1509,10 +1539,11 @@ fn follow_screen_present_throttle(att: &Arc<Attachment>, screen: &objc2_app_kit:
     info!(
         target: LOG_TARGET,
         "present: '{}' tops out at {panel_max_hz:.0} Hz, minimum present duration \
-         {applied:.5}s -> {seconds:.5}s (vsync={} maxFps={})",
+         {applied:.5}s -> {seconds:.5}s (vsync={} maxFps={} modeHz={})",
         screen.localizedName(),
         pacing.vsync_requested,
         pacing.max_fps,
+        pacing.mode_hz,
     );
 }
 

@@ -2,18 +2,22 @@
 //!
 //! The pure rules behind `IDirect3D9::EnumAdapterModes` and the mode-set a
 //! fullscreen device performs: which of the modes Win32 enumerates a
-//! fullscreen device may set, which of those are served to the game, and how
-//! a mode request is retried. The Win32 calls live in the d3d9 crate; this
-//! module only decides.
+//! fullscreen device may set, which of those are served to the game, how
+//! a mode request is retried, and which mode a fullscreen device reports.
+//! The Win32 calls live in the d3d9 crate; this module only decides.
 
 use core::{cmp::Reverse, fmt};
+
+use mtld3d_types::{D3DDISPLAYMODE, D3DFMT_X8R8G8B8, D3DPRESENT_PARAMETERS};
 
 #[cfg(test)]
 mod tests;
 
-/// A display mode a fullscreen device asks user32 for.
+/// A display mode a fullscreen device asks user32 for, or one user32 reports.
 ///
-/// `refresh_hz` is the game's `FullScreen_RefreshRateInHz`, 0 for "any".
+/// In a request `refresh_hz` is the game's `FullScreen_RefreshRateInHz`, 0
+/// for "any"; in a reported mode it is the rate user32 answers, 0 when it
+/// does not know it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ModeRequest {
     pub width: u32,
@@ -39,16 +43,40 @@ pub enum ModeSetOutcome {
     /// A fullscreen request whose size is no display mode follows the window
     /// instead, and a session that set no mode has none to re-assert.
     NoMode,
-    /// The requested size was the current mode already, so nothing was set.
+    /// The requested size, at the requested rate or any, was the current mode already.
     AlreadyCurrent(ModeRequest),
-    /// User32 set `set` for `requested`, replacing a mode of size `was`.
+    /// User32 set `set` for `requested`, replacing the mode `was`.
     ///
     /// `set` is `requested` without its refresh rate when user32 refused the
-    /// rate and took the retry without it ([`mode_set_attempts`]).
+    /// rate and took the retry without it ([`ModeSetPlan::Resize`]). `was`
+    /// carries its rate, 0 when user32 did not report one, so a change of
+    /// rate alone names both rates.
     Changed {
         requested: ModeRequest,
         set: ModeRequest,
-        was: (u32, u32),
+        was: ModeRequest,
+    },
+    /// The size was current and user32 refused the rate `requested` names.
+    ///
+    /// The display ends at `ended`, a mode of the right size, so the window,
+    /// the back buffer and the mouse space need nothing else. `ended` is the
+    /// mode before the request, or the registry mode when the refusal undid a
+    /// rate the session had set ([`ModeSetPlan::RateOnly`]). `restore_failed`
+    /// is set when that undo was tried and user32 refused it.
+    RateRefused {
+        requested: ModeRequest,
+        ended: ModeRequest,
+        restore_failed: bool,
+    },
+    /// The request names no rate, so the rate the session had set was undone.
+    ///
+    /// [`ModeSetPlan::UndoRate`]: the registry mode was put back and the
+    /// display ends at `ended`, unless user32 refused the restore
+    /// (`restore_failed`).
+    RateUndone {
+        requested: ModeRequest,
+        ended: ModeRequest,
+        restore_failed: bool,
     },
     /// User32 refused every attempt at `requested`.
     Refused(ModeRequest),
@@ -57,13 +85,47 @@ pub enum ModeSetOutcome {
 impl ModeSetOutcome {
     /// The mode the session holds after this outcome, `None` when it set none.
     ///
-    /// It is the request, not the attempt that succeeded, so a re-assert
-    /// asks for the rate the game asked for again.
+    /// It is the request at the rate that took, so a re-assert asks for what
+    /// the game asked for and user32 granted. A refused rate is held without
+    /// it, whether refused alone or on a resize whose retry without it took:
+    /// the same rate would be refused again, the size alone is what the
+    /// session needs back after a deactivation, and a held rate is one this
+    /// device set ([`held_rate`]). An undone rate is held without one too, so
+    /// the registry restore compares the size alone ([`registry_mode_current`]).
     #[must_use]
     pub const fn mode_in_place(&self) -> Option<ModeRequest> {
         match *self {
-            Self::AlreadyCurrent(requested) | Self::Changed { requested, .. } => Some(requested),
+            Self::Changed { requested, set, .. } => Some(ModeRequest {
+                refresh_hz: set.refresh_hz,
+                ..requested
+            }),
+            Self::AlreadyCurrent(requested) | Self::RateUndone { requested, .. } => Some(requested),
+            Self::RateRefused { requested, .. } => Some(ModeRequest {
+                refresh_hz: 0,
+                ..requested
+            }),
             Self::NoMode | Self::Refused(_) => None,
+        }
+    }
+
+    /// The mode a session that held `held` holds after this outcome.
+    ///
+    /// [`Self::mode_in_place`], except that an undo user32 refused keeps
+    /// `held`: the display is still at the rate the session set, and holding
+    /// that rate has the next focus loss or leave try the registry restore
+    /// again with the rate compared ([`registry_mode_current`]).
+    #[must_use]
+    pub const fn held_after(&self, held: Option<ModeRequest>) -> Option<ModeRequest> {
+        match *self {
+            Self::RateRefused {
+                restore_failed: true,
+                ..
+            }
+            | Self::RateUndone {
+                restore_failed: true,
+                ..
+            } => held,
+            _ => self.mode_in_place(),
         }
     }
 }
@@ -82,7 +144,37 @@ impl fmt::Display for ModeSetOutcome {
                 if set != requested {
                     write!(f, " for a {requested} request")?;
                 }
-                write!(f, " (was {}x{})", was.0, was.1)
+                write!(f, " (was {was})")
+            }
+            Self::RateRefused {
+                requested,
+                ended,
+                restore_failed,
+            } => {
+                write!(
+                    f,
+                    "display mode {ended} in place, {}Hz refused",
+                    requested.refresh_hz
+                )?;
+                if *restore_failed {
+                    f.write_str(", undoing the rate this device set failed")?;
+                }
+                Ok(())
+            }
+            Self::RateUndone {
+                requested,
+                ended,
+                restore_failed,
+            } => {
+                write!(
+                    f,
+                    "display mode {ended} in place for a {requested} request, "
+                )?;
+                f.write_str(if *restore_failed {
+                    "undoing the rate this device set failed"
+                } else {
+                    "the rate this device set undone"
+                })
             }
             Self::Refused(mode) => write!(f, "display mode {mode} refused"),
         }
@@ -90,20 +182,22 @@ impl fmt::Display for ModeSetOutcome {
 }
 
 /// What putting the registry display mode back did, as a log line names it.
+///
+/// Each mode carries its rate, 0 when user32 did not report one.
 pub enum RegistryRestore {
     /// The current or the registry mode could not be read, so nothing changed.
     Unreadable,
-    /// The registry mode, of this size, was the current mode already.
-    AlreadyCurrent((u32, u32)),
-    /// The registry mode of size `registry` replaced the mode of size `was`.
+    /// The registry mode was the current mode already ([`registry_mode_current`]).
+    AlreadyCurrent(ModeRequest),
+    /// The registry mode `registry` replaced the mode `was`.
     Restored {
-        registry: (u32, u32),
-        was: (u32, u32),
+        registry: ModeRequest,
+        was: ModeRequest,
     },
     /// `ChangeDisplaySettingsW` answered `ret` putting `registry` back over `was`.
     Failed {
-        registry: (u32, u32),
-        was: (u32, u32),
+        registry: ModeRequest,
+        was: ModeRequest,
         ret: i32,
     },
 }
@@ -120,35 +214,268 @@ impl fmt::Display for RegistryRestore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Unreadable => f.write_str("display mode unreadable, left as it is"),
-            Self::AlreadyCurrent((w, h)) => {
-                write!(f, "registry display mode {w}x{h} already current")
+            Self::AlreadyCurrent(registry) => {
+                write!(f, "registry display mode {registry} already current")
             }
-            Self::Restored { registry, was } => write!(
-                f,
-                "registry display mode {}x{} restored (was {}x{})",
-                registry.0, registry.1, was.0, was.1
-            ),
+            Self::Restored { registry, was } => {
+                write!(f, "registry display mode {registry} restored (was {was})")
+            }
             Self::Failed { registry, was, ret } => write!(
                 f,
-                "restoring the registry display mode {}x{} over {}x{} failed (ret={ret})",
-                registry.0, registry.1, was.0, was.1
+                "restoring the registry display mode {registry} over {was} failed (ret={ret})"
             ),
         }
     }
 }
 
-/// The mode-set attempts for one request, in order.
+/// What a mode-set has to do for one request, against the mode that is current.
 ///
-/// A request with a refresh rate is tried as asked and then without it: the
-/// game picked the rate from a list that need not name the rate the display
-/// runs at, and where a native driver rounds, win32u rejects a rate its mode
-/// list does not carry. A request without a rate is a single attempt.
-pub fn mode_set_attempts(request: ModeRequest) -> impl Iterator<Item = ModeRequest> {
-    let without_rate = (request.refresh_hz != 0).then_some(ModeRequest {
-        refresh_hz: 0,
+/// Each arm carries the request with a rate of 1 read as "any" (0), as Win32
+/// reads it ([`effective_refresh`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModeSetPlan {
+    /// The size is current and the rate is current or "any": nothing to set.
+    ///
+    /// The request keeps its rate only when the session had set that rate;
+    /// a rate the display ran at already was not set by this device, and a
+    /// session holding it would have the registry restore compare a rate it
+    /// never touched ([`registry_mode_current`]). A request for any rate is
+    /// also current when the session had set a rate at a size other than the
+    /// registry mode's: there is no defined rate to go back to there, and the
+    /// mode in place satisfies "any".
+    Current(ModeRequest),
+    /// The size is current and the request names a rate the display does not run at.
+    ///
+    /// One attempt, at that rate. A retry without the rate would set the mode
+    /// that is already there and broadcast `WM_DISPLAYCHANGE` for nothing.
+    /// With `undo_if_refused`, the session had set a rate at the registry
+    /// mode's size; a refusal leaves it holding none, so the registry mode is
+    /// put back rather than leaving the display at a rate nothing asks for.
+    RateOnly {
+        request: ModeRequest,
+        undo_if_refused: bool,
+    },
+    /// The request names no rate and the session had set one at the registry mode's size.
+    ///
+    /// No attempt: the registry mode is put back, so the display leaves the
+    /// rate nothing asks for any more, as it would after one focus change.
+    /// It goes to the registry mode as the size restore does, not to the mode
+    /// current before the device's first rate change: the D3D9 contract
+    /// restores the registry mode, and Wine owns what that mode is.
+    UndoRate(ModeRequest),
+    /// Another size: the request as asked, then, when it names a rate, without it.
+    ///
+    /// The game picked the rate from a list that need not name the rate the
+    /// display runs at, and where a native driver rounds, win32u rejects a
+    /// rate its mode list does not carry.
+    Resize(ModeRequest),
+}
+
+impl ModeSetPlan {
+    /// The request this plan is for, its rate of 1 read as "any".
+    #[must_use]
+    pub const fn request(self) -> ModeRequest {
+        match self {
+            Self::Current(request)
+            | Self::RateOnly { request, .. }
+            | Self::UndoRate(request)
+            | Self::Resize(request) => request,
+        }
+    }
+
+    /// The `ChangeDisplaySettingsW` attempts, in order, until one succeeds.
+    pub fn attempts(self) -> impl Iterator<Item = ModeRequest> {
+        let (first, retry) = match self {
+            Self::Current(_) | Self::UndoRate(_) => (None, None),
+            Self::RateOnly { request, .. } => (Some(request), None),
+            Self::Resize(request) => (
+                Some(request),
+                (request.refresh_hz != 0).then_some(ModeRequest {
+                    refresh_hz: 0,
+                    ..request
+                }),
+            ),
+        };
+        first.into_iter().chain(retry)
+    }
+
+    /// Whether the registry mode is put back when no attempt succeeds.
+    ///
+    /// [`ModeSetPlan::UndoRate`] makes no attempt and always does;
+    /// [`ModeSetPlan::RateOnly`] does when its refusal leaves a rate the
+    /// session set and no longer holds.
+    #[must_use]
+    pub const fn restores_registry(self) -> bool {
+        match self {
+            Self::UndoRate(_) => true,
+            Self::RateOnly {
+                undo_if_refused, ..
+            } => undo_if_refused,
+            Self::Current(_) | Self::Resize(_) => false,
+        }
+    }
+
+    /// The outcome when no attempt succeeded, or there was none to make.
+    ///
+    /// `ended` is the mode the display is at afterwards, read once any
+    /// registry restore ([`Self::restores_registry`]) is done, and
+    /// `restore_failed` says user32 refused that restore. A refused
+    /// rate leaves a mode of the right size in place, so the window, the back
+    /// buffer and the mouse space are right as they are: that is
+    /// [`ModeSetOutcome::RateRefused`], not the monitor-covering fallback of
+    /// [`ModeSetOutcome::Refused`].
+    #[must_use]
+    pub const fn fallback(self, ended: ModeRequest, restore_failed: bool) -> ModeSetOutcome {
+        match self {
+            Self::Current(request) => ModeSetOutcome::AlreadyCurrent(request),
+            Self::UndoRate(requested) => ModeSetOutcome::RateUndone {
+                requested,
+                ended,
+                restore_failed,
+            },
+            Self::RateOnly { request, .. } => ModeSetOutcome::RateRefused {
+                requested: request,
+                ended,
+                restore_failed,
+            },
+            Self::Resize(request) => ModeSetOutcome::Refused(request),
+        }
+    }
+}
+
+/// How far user32's read-back of a rate this device set may be from that rate, in Hz.
+///
+/// [`mode_set_plan`] says why.
+pub const HELD_RATE_READ_BACK_HZ: u32 = 1;
+
+/// Decide what setting `request` takes when `current` is the display's mode.
+///
+/// `current` and `registry` are the size and rate
+/// `EnumDisplaySettingsW(ENUM_CURRENT_SETTINGS)` and `(ENUM_REGISTRY_SETTINGS)`
+/// report, `None` when unread; an unread current mode counts as another size.
+/// `held` is the mode the session holds from its previous mode-set, `None`
+/// for a session that is just starting.
+///
+/// The rate counts as well as the size: a game that asks for 60 Hz at the
+/// desktop's own size is owed the rate, and where Wine's mode-set is real
+/// the display then runs at it. A current rate of 0 or 1 is unknown and
+/// matches no named rate, so a named rate is asked for; this is stricter
+/// than [`registry_mode_current`], where an unknown rate matches any, because
+/// asking costs one attempt while a wrong restore switches the user's
+/// display. winemac reads a CoreGraphics rate of 0 as 60, so under Wine on a
+/// Mac user32 reports no unknown rate.
+///
+/// A session that had set a rate at this size (`held` names one,
+/// [`held_rate`]) and is now asked for any rate, or for one user32 refuses,
+/// holds no rate after it, so the rate it set is undone where the size is
+/// the registry mode's ([`ModeSetPlan::UndoRate`], [`ModeSetPlan::RateOnly`]);
+/// at another size there is no defined rate to go back to and the mode stays
+/// as it is. The same rate again sets nothing and stays held; another rate is
+/// asked for.
+///
+/// The same rate is in place when the current rate is within
+/// [`HELD_RATE_READ_BACK_HZ`] of it: a mode with a fractional rate is listed
+/// and read back at different integers (winemac lists 47.95 Hz as 47 and
+/// reads the mode back as 48), and an exact compare would set it again on
+/// every `Reset` and activation. Only a held rate gets that slack, since the
+/// device knows it set that mode; a rate it did not set is compared exactly,
+/// so a game asking for 59 Hz on a display at 60 still asks user32 for 59. A
+/// held rate within 1 Hz of the registry rate therefore counts as in place
+/// after a focus-loss restore too, and activation sets nothing.
+#[must_use]
+pub const fn mode_set_plan(
+    request: ModeRequest,
+    current: Option<((u32, u32), u32)>,
+    held: Option<ModeRequest>,
+    registry: Option<((u32, u32), u32)>,
+) -> ModeSetPlan {
+    let request = ModeRequest {
+        refresh_hz: effective_refresh(request.refresh_hz, 0),
         ..request
-    });
-    core::iter::once(request).chain(without_rate)
+    };
+    let Some(((width, height), current_hz)) = current else {
+        return ModeSetPlan::Resize(request);
+    };
+    if width != request.width || height != request.height {
+        return ModeSetPlan::Resize(request);
+    }
+    let session_hz = match held {
+        Some(mode) if mode.width == width && mode.height == height => held_rate(held),
+        _ => 0,
+    };
+    let at_registry_size = matches!(
+        registry,
+        Some(((reg_w, reg_h), _)) if reg_w == width && reg_h == height
+    );
+    let undo = session_hz != 0 && at_registry_size;
+    let current_hz = effective_refresh(current_hz, 0);
+    let held_in_place = request.refresh_hz == session_hz
+        && current_hz != 0
+        && current_hz.abs_diff(session_hz) <= HELD_RATE_READ_BACK_HZ;
+    if request.refresh_hz == 0 {
+        if undo {
+            ModeSetPlan::UndoRate(request)
+        } else {
+            ModeSetPlan::Current(request)
+        }
+    } else if request.refresh_hz == current_hz || held_in_place {
+        let refresh_hz = if request.refresh_hz == session_hz {
+            session_hz
+        } else {
+            0
+        };
+        ModeSetPlan::Current(ModeRequest {
+            refresh_hz,
+            ..request
+        })
+    } else {
+        ModeSetPlan::RateOnly {
+            request,
+            undo_if_refused: undo,
+        }
+    }
+}
+
+/// Whether the registry mode is the current mode already, so restoring it would change nothing.
+///
+/// Both modes are `((width, height), refresh_hz)`. The sizes must match. The
+/// rates are compared only with `compare_rate`, which the caller sets when
+/// the session holds a rate this device set: win32u writes the registry mode
+/// when the value is absent and explorer rewrites it from the current mode
+/// when it starts the desktop, but neither follows a host display change while
+/// the wineserver runs, so the two rates can differ without the device having
+/// touched them (the user changed the display's rate meanwhile), and
+/// restoring then would switch the display against the user's setting.
+/// Compared, a rate of 0 or 1
+/// on either side is unknown and leaves the size to decide; a wrong restore
+/// costs more than a missed one ([`mode_set_plan`] is stricter for that
+/// reason).
+#[must_use]
+pub const fn registry_mode_current(
+    current: ((u32, u32), u32),
+    registry: ((u32, u32), u32),
+    compare_rate: bool,
+) -> bool {
+    let ((cur_w, cur_h), cur_hz) = current;
+    let ((reg_w, reg_h), reg_hz) = registry;
+    let (cur_hz, reg_hz) = (effective_refresh(cur_hz, 0), effective_refresh(reg_hz, 0));
+    cur_w == reg_w
+        && cur_h == reg_h
+        && (!compare_rate || cur_hz == 0 || reg_hz == 0 || cur_hz == reg_hz)
+}
+
+/// The rate this device set that a session holds, 0 when it holds none.
+///
+/// `held` is the session's mode in place ([`ModeSetOutcome::mode_in_place`]),
+/// which keeps a rate only when the device set it ([`ModeSetPlan::Current`]).
+/// A non-zero answer is what makes the registry restore compare rates
+/// ([`registry_mode_current`]).
+#[must_use]
+pub const fn held_rate(held: Option<ModeRequest>) -> u32 {
+    match held {
+        Some(mode) => effective_refresh(mode.refresh_hz, 0),
+        None => 0,
+    }
 }
 
 /// The sizes a fullscreen device may set, from Win32's mode list.
@@ -254,6 +581,25 @@ pub fn served_sizes(settable: &[(u32, u32)], max: usize) -> Vec<(u32, u32)> {
 #[must_use]
 pub const fn effective_refresh(hz: u32, fallback: u32) -> u32 {
     if hz > 1 { hz } else { fallback }
+}
+
+/// The display mode a fullscreen device reports for `pp` on a desktop at `desktop_hz`.
+///
+/// A fullscreen device owns the mode, so the back-buffer size is the current
+/// mode. The refresh rate is the requested one, or `desktop_hz` for a
+/// request of 0 or 1, which Win32 reads as "any" ([`effective_refresh`]): a
+/// reported rate of 1 would pace a divided presentation interval at 1 fps.
+#[must_use]
+pub const fn fullscreen_display_mode(
+    pp: &D3DPRESENT_PARAMETERS,
+    desktop_hz: u32,
+) -> D3DDISPLAYMODE {
+    D3DDISPLAYMODE {
+        width: pp.back_buffer_width,
+        height: pp.back_buffer_height,
+        refresh_rate: effective_refresh(pp.full_screen_refresh_rate_in_hz, desktop_hz),
+        format: D3DFMT_X8R8G8B8,
+    }
 }
 
 /// The modes the adapter reads from Win32's list at the desktop's colour depth.

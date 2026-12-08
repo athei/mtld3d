@@ -108,6 +108,39 @@ fn multiple_gamma_changes_retain_each_original_lut_until_replay() {
     assert_eq!(recorder.gamma_tables[1].table[0], 29);
 }
 
+/// The record a `SetLayerPacing` command carries for `mode_hz` on layer 7.
+fn pacing_record(mode_hz: u32) -> LayerPacingRecord {
+    LayerPacingRecord::new(
+        7,
+        crate::present::LayerPacing {
+            display_sync: true,
+            max_fps: 45,
+            mode_hz,
+        },
+    )
+}
+
+#[test]
+fn a_pacing_record_carries_the_mode_rate_beside_the_request_and_the_ceiling() {
+    let record = pacing_record(60);
+    assert_eq!(
+        (
+            record.layer,
+            record.display_sync,
+            record.mode_hz,
+            record.max_fps
+        ),
+        (7, 1, 60, 45)
+    );
+}
+
+#[test]
+fn a_mode_rate_past_16_bits_saturates_in_the_pacing_record() {
+    assert_eq!(pacing_record(u32::from(u16::MAX)).mode_hz, u16::MAX);
+    assert_eq!(pacing_record(u32::from(u16::MAX) + 1).mode_hz, u16::MAX);
+    assert_eq!(pacing_record(u32::MAX).mode_hz, u16::MAX);
+}
+
 #[test]
 fn retired_scratch_forgets_its_perf_pointer_before_reuse() {
     let mut frame = frame();

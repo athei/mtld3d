@@ -1060,16 +1060,17 @@ extern "system" fn cursor_wnd_proc(hwnd: *mut c_void, msg: u32, wp: usize, lp: i
         // pump (see `WM_APP_REACTIVATE_FULLSCREEN`). `WM_ACTIVATEAPP` reaches
         // every top-level window of the thread, so the subclassed device
         // window sees it even when the focus window was the active one.
-        // The deactivation takes the window, not the device: its restore
-        // broadcasts `WM_DISPLAYCHANGE` synchronously, which can re-enter
-        // this procedure and borrow the device mutably.
+        // The deactivation takes the window and the session's mode, not the
+        // device: its restore broadcasts `WM_DISPLAYCHANGE` synchronously,
+        // which can re-enter this procedure and borrow the device mutably.
         // SAFETY: see WM_SETCURSOR branch — `dev_ptr` is live for the
-        // lifetime of the subclass.
-        let fullscreen = unsafe { (*dev_ptr).fullscreen_window() };
+        // lifetime of the subclass. The borrow ends with these two reads.
+        let dev = unsafe { &*dev_ptr };
+        let (fullscreen, held) = (dev.fullscreen_window(), dev.fullscreen_mode());
         if let Some(window) = fullscreen
             && wp == 0
         {
-            super::fullscreen::deactivate(window);
+            super::fullscreen::deactivate(window, held);
         } else if fullscreen.is_some() {
             debug!(
                 target: LOG_TARGET,

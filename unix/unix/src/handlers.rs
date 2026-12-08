@@ -315,6 +315,7 @@ pub extern "C" fn attach_metal_layer_handler(args: *mut c_void) -> i32 {
         pacing: metal::PresentPacing {
             vsync_requested: params.display_sync_enabled != 0,
             max_fps: params.max_fps,
+            mode_hz: params.mode_hz,
         },
         hdr_enable: params.hdr_enable != 0,
         color_space: params.color_space,
@@ -334,13 +335,14 @@ pub extern "C" fn attach_metal_layer_handler(args: *mut c_void) -> i32 {
         (params.backing_width, params.backing_height) = caps.backing.unwrap_or((0, 0));
         info!(
             target: LOG_TARGET,
-            "attached Metal layer {}x{} on window {:#x} (vsync {}, maxFps {}, panel {:?}, \
-             backing {:?})",
+            "attached Metal layer {}x{} on window {:#x} (vsync {}, maxFps {}, modeHz {}, \
+             panel {:?}, backing {:?})",
             params.width,
             params.height,
             params.hwnd,
             if params.display_sync_enabled != 0 { "on" } else { "off" },
             params.max_fps,
+            params.mode_hz,
             caps.panel,
             caps.backing,
         );

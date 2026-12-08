@@ -13,8 +13,8 @@ use mtld3d_core::{
     caps,
     config::{CursorScale, Mtld3dConfig},
     display_mode::{
-        ModeRequest, drop_sizes_above_panel, effective_refresh, fits_display, listed_modes,
-        select_mode_sizes, served_modes, served_sizes,
+        ModeRequest, drop_sizes_above_panel, effective_refresh, fits_display,
+        fullscreen_display_mode, listed_modes, select_mode_sizes, served_modes, served_sizes,
     },
     format_probe::FormatProbeKey,
     multisample,
@@ -120,23 +120,13 @@ pub fn current_adapter_display_mode() -> D3DDISPLAYMODE {
 
 /// The display mode a device or its implicit swap chain reports.
 ///
-/// A fullscreen device owns the mode, so the honored back-buffer size is
-/// the current mode; the refresh rate is the requested one, or the host's
-/// when the request left it zero. A windowed device never owns the mode and
-/// reports the desktop's, exactly like native D3D9.
+/// A fullscreen device owns the mode and reports it through
+/// [`fullscreen_display_mode`], the host's rate standing in for a request
+/// that names none. A windowed device never owns the mode and reports the
+/// desktop's, exactly like native D3D9.
 pub fn reported_display_mode(pp: &D3DPRESENT_PARAMETERS) -> D3DDISPLAYMODE {
     if pp.windowed == 0 {
-        let refresh_rate = if pp.full_screen_refresh_rate_in_hz != 0 {
-            pp.full_screen_refresh_rate_in_hz
-        } else {
-            ADAPTER_MODES.desktop.refresh_rate
-        };
-        D3DDISPLAYMODE {
-            width: pp.back_buffer_width,
-            height: pp.back_buffer_height,
-            refresh_rate,
-            format: D3DFMT_X8R8G8B8,
-        }
+        fullscreen_display_mode(pp, ADAPTER_MODES.desktop.refresh_rate)
     } else {
         current_adapter_display_mode()
     }
@@ -1896,7 +1886,7 @@ fn create_device_impl(args: &CreateDeviceArgs) -> i32 {
             focus_window
         };
         crate::platform::fullscreen::activate_focus_window(focus);
-        crate::platform::fullscreen::enter(hwnd as *mut c_void, manage_window, mode)
+        crate::platform::fullscreen::enter(hwnd as *mut c_void, manage_window, mode, None)
     });
 
     // Resolve the logical backbuffer size against the window now that its
@@ -2225,6 +2215,8 @@ pub fn attach_metal_layer(
         backing_width: 0,
         backing_height: 0,
         screen_sizes_ptr: sinks.screen_sizes_ptr(),
+        mode_hz: pacing.mode_hz,
+        pad0: 0,
     };
     if hwnd != 0 {
         unix_call(&mut layer_params);
@@ -2267,6 +2259,7 @@ pub const fn attached_pacing(layer_params: &AttachMetalLayerParams) -> LayerPaci
     LayerPacing {
         display_sync: layer_params.display_sync_enabled != 0,
         max_fps: layer_params.max_fps,
+        mode_hz: layer_params.mode_hz,
     }
 }
 
