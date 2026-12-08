@@ -46,8 +46,9 @@ const _: () = {
     assert!(core::mem::align_of::<CreateCommandQueueParams>() == 8);
     assert!(core::mem::size_of::<CreateCommandQueueParams>() == 40);
     assert!(core::mem::offset_of!(CreateCommandQueueParams, present_debug) == 36);
-    assert!(core::mem::size_of::<AttachMetalLayerParams>() == 120);
+    assert!(core::mem::size_of::<AttachMetalLayerParams>() == 128);
     assert!(core::mem::offset_of!(AttachMetalLayerParams, screen_sizes_ptr) == 112);
+    assert!(core::mem::offset_of!(AttachMetalLayerParams, mode_hz) == 120);
     assert!(core::mem::offset_of!(AttachMetalLayerParams, client_surface_request_ptr) == 88);
     assert!(core::mem::offset_of!(AttachMetalLayerParams, panel_width) == 96);
     assert!(core::mem::offset_of!(AttachMetalLayerParams, backing_height) == 108);
@@ -368,6 +369,14 @@ pub struct AttachMetalLayerParams {
     /// resized or `Reset`. Same backing contract as `backing_scale_ptr`. `0`
     /// disables it.
     pub screen_sizes_ptr: u64, // in: *const AtomicU64 (device-owned box, stable address)
+    /// The refresh rate a fullscreen vsync device's request names in Hz, `0` = none.
+    ///
+    /// Apart from `max_fps` because it applies differently: the unix side
+    /// paces at it only on a display whose rate is a whole multiple of it
+    /// (`min_present_duration`) and ignores it everywhere else, where a cap
+    /// would always hold.
+    pub mode_hz: u32, // in
+    pub pad0: u32,
 }
 
 impl Thunk for AttachMetalLayerParams {

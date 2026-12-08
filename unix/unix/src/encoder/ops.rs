@@ -62,6 +62,21 @@ pub unsafe fn execute_command(
     Ok(true)
 }
 
+/// The layer pacing a `SetLayerPacing` record asks for, its 16-bit mode rate widened.
+///
+/// # Errors
+/// Returns an error if the vsync flag is anything but 0 or 1.
+fn present_pacing_of(r: &LayerPacingRecord) -> Result<crate::metal::PresentPacing, WireError> {
+    if r.display_sync > 1 {
+        return Err(WireError::InvalidValue);
+    }
+    Ok(crate::metal::PresentPacing {
+        vsync_requested: r.display_sync != 0,
+        max_fps: r.max_fps,
+        mode_hz: u32::from(r.mode_hz),
+    })
+}
+
 fn execute_control(
     enc: &mut FrameEncoder,
     opcode: &EncoderOpcode,
@@ -77,19 +92,11 @@ fn execute_control(
         }
         EncoderOpcode::SetLayerPacing => {
             let r = borrow::<LayerPacingRecord>(payload)?;
-            if r.display_sync > 1 {
-                return Err(WireError::InvalidValue);
-            }
+            let pacing = present_pacing_of(r)?;
             if r.layer != 0 {
                 // SAFETY: the frame retains the layer named by this command through replay.
                 let layer_handle = unsafe { MetalHandle::<CAMetalLayerKind>::new(r.layer) };
-                crate::metal::set_display_sync_enabled(
-                    layer_handle,
-                    &crate::metal::PresentPacing {
-                        vsync_requested: r.display_sync != 0,
-                        max_fps: r.max_fps,
-                    },
-                );
+                crate::metal::set_display_sync_enabled(layer_handle, &pacing);
             }
         }
         EncoderOpcode::SetGamma => {
@@ -1115,3 +1122,6 @@ fn bind_color(enc: &mut FrameEncoder, operand: u16, payload: &[u8]) -> Result<()
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

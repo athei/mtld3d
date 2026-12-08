@@ -111,8 +111,11 @@ divergences from D3D9 it keeps on purpose. The tested games are in
   function, not part of the image the game drew.
 - Every presentation interval: `DEFAULT` and `ONE` pace at the display rate,
   `TWO`, `THREE` and `FOUR` at the reported mode's refresh rate over two,
-  three and four, and `IMMEDIATE` runs free. `present.maxFps` lowers any of
-  them.
+  three and four, and `IMMEDIATE` runs free. A fullscreen device with vsync
+  whose mode names a refresh rate presents every Nth refresh when the
+  display's rate is N times that rate, N of 2 or more, within 1 Hz per
+  refresh; on any other display it follows the display's rate.
+  `present.maxFps` lowers any of them.
 - A maximum frame latency: `Present` returns only once the frame the
   device's latency counts back from has finished, so at most that many
   presented frames are outstanding: 3 by default, what an extended device's

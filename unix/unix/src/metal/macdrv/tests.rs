@@ -90,6 +90,7 @@ fn staying_on_one_panel_never_rederives_the_throttle() {
     let pacing = PresentPacing {
         vsync_requested: true,
         max_fps: 0,
+        mode_hz: 0,
     };
     let applied = min_present_duration(120.0, &pacing);
     assert_eq!(min_present_duration_change(applied, 120.0, &pacing), None);
@@ -100,6 +101,7 @@ fn moving_onto_a_slower_panel_lengthens_the_throttle() {
     let pacing = PresentPacing {
         vsync_requested: true,
         max_fps: 0,
+        mode_hz: 0,
     };
     let applied = min_present_duration(120.0, &pacing);
     let changed = min_present_duration_change(applied, 60.0, &pacing).expect("panel rate moved");
@@ -111,10 +113,28 @@ fn moving_onto_a_faster_panel_shortens_the_throttle() {
     let pacing = PresentPacing {
         vsync_requested: true,
         max_fps: 0,
+        mode_hz: 0,
     };
     let applied = min_present_duration(60.0, &pacing);
     let changed = min_present_duration_change(applied, 120.0, &pacing).expect("panel rate moved");
     assert_eq!(changed.to_bits(), (1.0_f64 / 120.0).to_bits());
+}
+
+#[test]
+fn a_mode_rate_follows_the_panel_it_divides() {
+    // A 60 Hz mode paces every second refresh of a 120 Hz panel and is
+    // ignored on a 144 Hz one, so a move between them re-derives the throttle.
+    let pacing = PresentPacing {
+        vsync_requested: true,
+        max_fps: 0,
+        mode_hz: 60,
+    };
+    let applied = min_present_duration(120.0, &pacing);
+    assert_eq!(applied.to_bits(), (1.0_f64 / 60.0).to_bits());
+    let changed = min_present_duration_change(applied, 144.0, &pacing).expect("panel rate moved");
+    assert_eq!(changed.to_bits(), (1.0_f64 / 144.0).to_bits());
+    let back = min_present_duration_change(changed, 120.0, &pacing).expect("panel rate moved");
+    assert_eq!(back.to_bits(), (1.0_f64 / 60.0).to_bits());
 }
 
 #[test]
@@ -124,6 +144,7 @@ fn a_user_cap_below_both_panels_holds_the_throttle_still() {
     let pacing = PresentPacing {
         vsync_requested: true,
         max_fps: 30,
+        mode_hz: 0,
     };
     let applied = min_present_duration(120.0, &pacing);
     assert_eq!(min_present_duration_change(applied, 60.0, &pacing), None);
@@ -134,6 +155,7 @@ fn a_free_running_session_stays_unthrottled_on_any_panel() {
     let pacing = PresentPacing {
         vsync_requested: false,
         max_fps: 0,
+        mode_hz: 0,
     };
     let applied = min_present_duration(120.0, &pacing);
     assert_eq!(applied.to_bits(), 0.0_f64.to_bits());
@@ -145,12 +167,14 @@ fn a_reset_to_immediate_lifts_the_throttle() {
     let vsync = PresentPacing {
         vsync_requested: true,
         max_fps: 0,
+        mode_hz: 0,
     };
     let applied = min_present_duration(60.0, &vsync);
     assert_eq!(applied.to_bits(), (1.0_f64 / 60.0).to_bits());
     let immediate = PresentPacing {
         vsync_requested: false,
         max_fps: 0,
+        mode_hz: 0,
     };
     let changed = min_present_duration_change(applied, 60.0, &immediate).expect("the pacing moved");
     assert_eq!(changed.to_bits(), 0.0_f64.to_bits());
@@ -161,12 +185,14 @@ fn a_reset_back_to_vsync_restores_the_panel_throttle() {
     let immediate = PresentPacing {
         vsync_requested: false,
         max_fps: 0,
+        mode_hz: 0,
     };
     let applied = min_present_duration(60.0, &immediate);
     assert_eq!(applied.to_bits(), 0.0_f64.to_bits());
     let vsync = PresentPacing {
         vsync_requested: true,
         max_fps: 0,
+        mode_hz: 0,
     };
     let changed = min_present_duration_change(applied, 60.0, &vsync).expect("the pacing moved");
     assert_eq!(changed.to_bits(), (1.0_f64 / 60.0).to_bits());
@@ -179,10 +205,12 @@ fn a_user_cap_holds_the_throttle_through_a_vsync_flip() {
     let capped_vsync = PresentPacing {
         vsync_requested: true,
         max_fps: 30,
+        mode_hz: 0,
     };
     let capped_immediate = PresentPacing {
         vsync_requested: false,
         max_fps: 30,
+        mode_hz: 0,
     };
     let applied = min_present_duration(60.0, &capped_vsync);
     assert_eq!(applied.to_bits(), (1.0_f64 / 30.0).to_bits());

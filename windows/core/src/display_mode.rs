@@ -2,11 +2,13 @@
 //!
 //! The pure rules behind `IDirect3D9::EnumAdapterModes` and the mode-set a
 //! fullscreen device performs: which of the modes Win32 enumerates a
-//! fullscreen device may set, which of those are served to the game, and how
-//! a mode request is retried. The Win32 calls live in the d3d9 crate; this
-//! module only decides.
+//! fullscreen device may set, which of those are served to the game, how
+//! a mode request is retried, and which mode a fullscreen device reports.
+//! The Win32 calls live in the d3d9 crate; this module only decides.
 
 use core::{cmp::Reverse, fmt};
+
+use mtld3d_types::{D3DDISPLAYMODE, D3DFMT_X8R8G8B8, D3DPRESENT_PARAMETERS};
 
 #[cfg(test)]
 mod tests;
@@ -254,6 +256,25 @@ pub fn served_sizes(settable: &[(u32, u32)], max: usize) -> Vec<(u32, u32)> {
 #[must_use]
 pub const fn effective_refresh(hz: u32, fallback: u32) -> u32 {
     if hz > 1 { hz } else { fallback }
+}
+
+/// The display mode a fullscreen device reports for `pp` on a desktop at `desktop_hz`.
+///
+/// A fullscreen device owns the mode, so the back-buffer size is the current
+/// mode. The refresh rate is the requested one, or `desktop_hz` for a
+/// request of 0 or 1, which Win32 reads as "any" ([`effective_refresh`]): a
+/// reported rate of 1 would pace a divided presentation interval at 1 fps.
+#[must_use]
+pub const fn fullscreen_display_mode(
+    pp: &D3DPRESENT_PARAMETERS,
+    desktop_hz: u32,
+) -> D3DDISPLAYMODE {
+    D3DDISPLAYMODE {
+        width: pp.back_buffer_width,
+        height: pp.back_buffer_height,
+        refresh_rate: effective_refresh(pp.full_screen_refresh_rate_in_hz, desktop_hz),
+        format: D3DFMT_X8R8G8B8,
+    }
 }
 
 /// The modes the adapter reads from Win32's list at the desktop's colour depth.

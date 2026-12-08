@@ -2,7 +2,10 @@
 //!
 //! The layer paces presents by a minimum duration alone. An interval
 //! contributes the vsync request, and a divided interval a frame-rate ceiling
-//! on top of it; the user's `present.maxFps` rides the same ceiling.
+//! on top of it; the user's `present.maxFps` rides the same ceiling. A
+//! fullscreen vsync device also hands on the refresh rate its request names,
+//! which the unix side applies only on a display whose rate is a whole
+//! multiple of it.
 
 use mtld3d_types::{
     D3DMULTISAMPLE_NONE, D3DPRESENT_BACK_BUFFERS_MAX, D3DPRESENT_BACK_BUFFERS_MAX_EX,
@@ -12,6 +15,8 @@ use mtld3d_types::{
     D3DSWAPEFFECT_DISCARD, D3DSWAPEFFECT_FLIPEX,
 };
 
+use crate::display_mode::effective_refresh;
+
 /// The side of an additional swap chain whose request and window both leave it zero.
 pub const EMPTY_CLIENT_BACK_BUFFER_EXTENT: u32 = 8;
 
@@ -19,8 +24,8 @@ pub const EMPTY_CLIENT_BACK_BUFFER_EXTENT: u32 = 8;
 ///
 /// `Fallthrough` carries the same boolean as a supported choice but
 /// signals the caller to fire a `log_once_warn_by!` keyed on the raw
-/// input: a bit pattern that names no interval takes this path and runs at
-/// display rate.
+/// input: a bit pattern that names no interval takes this path and paces as
+/// `ONE` does, the refresh rate a fullscreen request names included.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DisplaySync {
     On,
@@ -35,15 +40,22 @@ impl DisplaySync {
     }
 }
 
-/// The pacing a device hands its layer: the vsync request and the frame-rate ceiling.
+/// The pacing a device hands its layer: vsync request, frame-rate ceiling and mode rate.
 ///
 /// `max_fps` is in Hz and `0` means no ceiling. It is the effective ceiling
 /// ([`effective_max_fps`]), so a divided interval and `present.maxFps` are
 /// already folded into it and the unix side sees one number.
+///
+/// `mode_hz` is the refresh rate a fullscreen vsync device's request names
+/// ([`requested_mode_rate`]), `0` for none. It stays apart from the ceiling
+/// because the two apply differently: a ceiling always holds, while the mode
+/// rate holds only on a display whose rate is a whole multiple of it, which
+/// only the unix side knows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LayerPacing {
     pub display_sync: bool,
     pub max_fps: u32,
+    pub mode_hz: u32,
 }
 
 /// Validate the swap-effect, back-buffer-count and presentation-interval fields.
@@ -155,7 +167,9 @@ pub const fn display_sync_for(interval: u32) -> DisplaySync {
 ///
 /// `TWO`, `THREE` and `FOUR` answer 2, 3 and 4. Every other value answers 1:
 /// display rate for `DEFAULT` and `ONE`, and nothing to divide for
-/// `IMMEDIATE` or a pattern that names no interval.
+/// `IMMEDIATE` or a pattern that names no interval. The refresh rate a
+/// fullscreen request names is no divisor: it travels apart as
+/// [`LayerPacing::mode_hz`].
 #[must_use]
 pub const fn interval_divisor(interval: u32) -> u32 {
     match interval {
@@ -166,10 +180,26 @@ pub const fn interval_divisor(interval: u32) -> u32 {
     }
 }
 
-/// Whether two intervals ask the layer for the same pacing.
+/// The refresh rate a fullscreen request names, `0` for none.
 ///
-/// `DEFAULT` and `ONE` do, as does a pattern that names no interval, which runs
-/// at display rate.
+/// A windowed device names no mode, and a rate of 0 or 1 is Win32's "any"
+/// ([`effective_refresh`]). The unix side decides per display whether the
+/// rate applies: a fullscreen vsync device presents at it only where the
+/// display's rate is a whole multiple of it, as a game counting presents
+/// would see on a display set to that mode, and at the display's rate
+/// everywhere else.
+#[must_use]
+pub const fn requested_mode_rate(pp: &D3DPRESENT_PARAMETERS) -> u32 {
+    if pp.windowed != 0 {
+        return 0;
+    }
+    effective_refresh(pp.full_screen_refresh_rate_in_hz, 0)
+}
+
+/// Whether two intervals ask the layer for the same pacing under one set of present parameters.
+///
+/// `DEFAULT` and `ONE` do, as does a pattern that names no interval: each
+/// asks for vsync with no divisor and hands on the same mode rate.
 #[must_use]
 pub const fn intervals_pace_alike(a: u32, b: u32) -> bool {
     display_sync_for(a).enabled() == display_sync_for(b).enabled()
@@ -200,11 +230,22 @@ pub const fn effective_max_fps(interval: u32, refresh_hz: u32, configured: u32) 
 }
 
 /// The pacing `interval` asks for on a `refresh_hz` mode under a `configured` ceiling.
+///
+/// `mode_hz` is the rate a fullscreen request names ([`requested_mode_rate`]).
+/// It goes out only with vsync: `IMMEDIATE` presents as soon as a frame is
+/// ready, so a rate there would change nothing and only queue a record.
 #[must_use]
-pub const fn layer_pacing_for(interval: u32, refresh_hz: u32, configured: u32) -> LayerPacing {
+pub const fn layer_pacing_for(
+    interval: u32,
+    refresh_hz: u32,
+    configured: u32,
+    mode_hz: u32,
+) -> LayerPacing {
+    let display_sync = display_sync_for(interval).enabled();
     LayerPacing {
-        display_sync: display_sync_for(interval).enabled(),
+        display_sync,
         max_fps: effective_max_fps(interval, refresh_hz, configured),
+        mode_hz: if display_sync { mode_hz } else { 0 },
     }
 }
 
@@ -217,7 +258,10 @@ pub const fn layer_pacing_for(interval: u32, refresh_hz: u32, configured: u32) -
 /// dropped rather than written back as the value the layer never left.
 #[must_use]
 pub const fn queued_pacing(held: LayerPacing, want: LayerPacing) -> Option<LayerPacing> {
-    if want.display_sync == held.display_sync && want.max_fps == held.max_fps {
+    if want.display_sync == held.display_sync
+        && want.max_fps == held.max_fps
+        && want.mode_hz == held.mode_hz
+    {
         None
     } else {
         Some(want)

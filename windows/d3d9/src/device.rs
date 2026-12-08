@@ -3438,7 +3438,7 @@ impl DeviceInner {
             != self.render_scale
     }
 
-    /// Queue a `PresentationInterval` change unless the layer paces that way already.
+    /// Queue a pacing change unless the layer paces that way already.
     ///
     /// A queued change is drained by `stamp_and_swap` onto the frame it hands
     /// over, which is the spec-compliant timing: a synchronous layer-property
@@ -3447,8 +3447,9 @@ impl DeviceInner {
     /// the device already runs on off that path entirely: the thunk, the
     /// store on the attachment record and the main-thread walk it queues
     /// would all write the pacing the layer holds. A flip between `ONE` and a
-    /// divided interval keeps the vsync request and moves the ceiling, so the
-    /// comparison is over the pair.
+    /// divided interval keeps the vsync request and moves the ceiling, and a
+    /// fullscreen `Reset` that changes only the requested refresh rate moves
+    /// the mode rate alone, so the comparison is over all three.
     pub const fn queue_pacing_change(&mut self, pacing: LayerPacing) {
         self.pending_pacing = mtld3d_core::present::queued_pacing(self.layer_pacing, pacing);
     }
@@ -6140,13 +6141,14 @@ fn reset_impl(this: *mut c_void, present_params: *mut c_void, call: ResetCall) -
     }
     dev.flags.remove(DeviceFlags::NOT_RESET);
 
-    // 9. On the existing attachment, defer the PresentationInterval change
-    //    to a later frame's first `nextDrawable`. Mutating the attachment
-    //    synchronously here races the encoder's in-flight submission. A
-    //    retarget's fresh attach already latched these presentation params.
-    //    A Reset that leaves the interval where it was queues nothing: the
-    //    layer would be written the value it holds, and the write costs a
-    //    thunk, a store on the attachment record and a main-thread walk.
+    // 9. On the existing attachment, defer the pacing change (interval or
+    //    requested refresh rate) to a later frame's first `nextDrawable`.
+    //    Mutating the attachment synchronously here races the encoder's
+    //    in-flight submission. A retarget's fresh attach already latched these
+    //    presentation params. A Reset that leaves the pacing where it was
+    //    queues nothing: the layer would be written the value it holds, and
+    //    the write costs a thunk, a store on the attachment record and a
+    //    main-thread walk.
     if !retargeted && !dev.layer_handle.is_null() {
         dev.queue_pacing_change(resolve_layer_pacing(&pp, &dev.config));
     }
@@ -17327,18 +17329,30 @@ pub fn warn_present_params_fields_once(pp: &mtld3d_types::D3DPRESENT_PARAMETERS)
             pp.flags, unhandled_present_flags
         );
     }
-    if pp.full_screen_refresh_rate_in_hz != 0 {
-        // When the size of a settable mode is not already current, a fullscreen
-        // device asks user32 for it at this rate and retries without it
-        // (`mode_set_attempts`); a size that is already current, or no
-        // settable mode, sets nothing. Either way presentation paces to the
-        // display's current rate, capped by `present.maxFps`.
-        mtld3d_shared::log_once_warn!(target: crate::LOG_TARGET,
-            "present parameters: FullScreen_RefreshRateInHz={} requested; when the size is not \
-             already current the mode-set asks user32 for it and falls back to any rate user32 \
-             lists for the size, and presentation follows the display's current rate",
-            pp.full_screen_refresh_rate_in_hz
-        );
+    // When the size of a settable mode is not already current, a fullscreen
+    // device asks user32 for it at this rate and retries without it
+    // (`mode_set_attempts`); a size that is already current, or no settable
+    // mode, sets nothing. Win32 reads a rate of 1 as any rate, as it does 0,
+    // so it paces nothing. Any other rate a fullscreen vsync device hands to
+    // the unix side (`resolve_layer_pacing`), which presents at it when the
+    // rate of the display the window is on is a whole multiple of it and at
+    // the display's rate otherwise, capped by `present.maxFps`.
+    match pp.full_screen_refresh_rate_in_hz {
+        0 => {}
+        hz if mtld3d_core::display_mode::effective_refresh(hz, 0) == 0 => {
+            mtld3d_shared::log_once_warn!(target: crate::LOG_TARGET,
+                "present parameters: FullScreen_RefreshRateInHz={hz} requested, read as any rate, \
+                 as 0 is, so presents follow the display's rate"
+            );
+        }
+        hz => {
+            mtld3d_shared::log_once_warn!(target: crate::LOG_TARGET,
+                "present parameters: FullScreen_RefreshRateInHz={hz} requested; when the size is \
+                 not already current the mode-set asks user32 for it and falls back to any rate \
+                 user32 lists for the size, and a fullscreen vsync device presents at this rate \
+                 when the display's rate is a whole multiple of it, otherwise at the display's"
+            );
+        }
     }
     // presentation_interval is honoured at the AttachMetalLayer call site via
     // resolve_layer_pacing, which fires its own log_once_warn_by! for a value
@@ -17352,6 +17366,11 @@ pub fn warn_present_params_fields_once(pp: &mtld3d_types::D3DPRESENT_PARAMETERS)
 /// rate over two, three and four, folded with `present.maxFps` into the one
 /// ceiling that crosses the PE/Unix boundary. The rate divided is the one
 /// `GetDisplayMode` reports for `pp`, which is the one the application saw.
+/// A fullscreen vsync device also hands on the refresh rate its request
+/// names, apart from the ceiling ([`mtld3d_core::present::requested_mode_rate`]):
+/// the unix side presents every Nth refresh where the display's rate is N
+/// times it, N of 2 or more, so a game that counts presents runs at the rate
+/// it asked for, and keeps the display's pacing everywhere else.
 ///
 /// Pure mapping lives in `mtld3d_core::present`; this wrapper supplies the
 /// reported mode and layers the project's logging policy on top so the
@@ -17360,13 +17379,15 @@ pub fn resolve_layer_pacing(
     pp: &mtld3d_types::D3DPRESENT_PARAMETERS,
     cfg: &Mtld3dConfig,
 ) -> LayerPacing {
-    use mtld3d_core::present::{DisplaySync, display_sync_for, interval_divisor, layer_pacing_for};
+    use mtld3d_core::present::{
+        DisplaySync, display_sync_for, interval_divisor, layer_pacing_for, requested_mode_rate,
+    };
     let interval = pp.presentation_interval;
     if matches!(display_sync_for(interval), DisplaySync::Fallthrough) {
         mtld3d_shared::log_once_warn_by!(
             target: crate::LOG_TARGET,
             key: u64::from(interval),
-            "PresentationInterval={interval:#x} names no interval; falling through to display-rate vsync"
+            "PresentationInterval={interval:#x} names no interval; falling through to ONE's pacing"
         );
     }
     // The reported mode of a windowed device is a Win32 query, so only an
@@ -17384,5 +17405,10 @@ pub fn resolve_layer_pacing(
     } else {
         0
     };
-    layer_pacing_for(interval, refresh_hz, cfg.present_max_fps)
+    layer_pacing_for(
+        interval,
+        refresh_hz,
+        cfg.present_max_fps,
+        requested_mode_rate(pp),
+    )
 }

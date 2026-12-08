@@ -1596,7 +1596,8 @@ fn reset_to_a_divided_interval_moves_the_ceiling() {
 /// request would send nothing. Each Present here has to write one line, and
 /// the ceiling it names is the refresh rate `GetDisplayMode` reports over the
 /// interval's count, rounded up. The suite configures no `present.maxFps`, so
-/// the Reset back to `ONE` names no ceiling at all.
+/// the Reset back to `ONE` names no ceiling at all, and a windowed device
+/// names no mode rate.
 fn presentation_ceiling_workload() {
     let h = Harness::new();
     assert_eq!(h.present(), D3D_OK, "a present at the created interval");
@@ -1615,25 +1616,25 @@ fn presentation_ceiling_workload() {
         pp.presentation_interval = interval;
         assert_eq!(h.reset_params(&mut pp), D3D_OK, "Reset to {name}");
         assert_eq!(h.present(), D3D_OK, "the present that carries {name}");
-        expected.push(("on".to_owned(), mode.refresh_rate.div_ceil(count)));
-        await_ceilings(&expected);
+        expected.push(("on".to_owned(), mode.refresh_rate.div_ceil(count), 0));
+        await_repacings(&expected);
     }
     let mut pp = windowed_params(h.hwnd(), 640, 480);
     pp.presentation_interval = D3DPRESENT_INTERVAL_ONE;
     assert_eq!(h.reset_params(&mut pp), D3D_OK, "Reset back to ONE");
     assert_eq!(h.present(), D3D_OK, "the present that carries ONE");
-    expected.push(("on".to_owned(), 0));
-    await_ceilings(&expected);
+    expected.push(("on".to_owned(), 0, 0));
+    await_repacings(&expected);
 }
 
 /// Wait until the process log carries exactly the re-pacings `expected`, oldest first.
 ///
-/// Each entry is the vsync state and the ceiling in Hz of one line. The wait
-/// is the one `await_pacing` documents.
-fn await_ceilings(expected: &[(String, u32)]) {
+/// Each entry is the vsync state, the ceiling and the mode rate in Hz of one
+/// line. The wait is the one `await_pacing` documents.
+pub fn await_repacings(expected: &[(String, u32, u32)]) {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
-        let logged = logged_ceilings();
+        let logged = logged_repacings();
         if logged == expected {
             return;
         }
@@ -1645,19 +1646,22 @@ fn await_ceilings(expected: &[(String, u32)]) {
     }
 }
 
-/// The vsync state and ceiling of every re-pacing this process has logged, oldest first.
-fn logged_ceilings() -> Vec<(String, u32)> {
+/// The vsync state, ceiling and mode rate of every re-pacing this process logged, oldest first.
+fn logged_repacings() -> Vec<(String, u32, u32)> {
     logged_lines("re-paced (vsync ")
         .iter()
-        .filter_map(|line| line.split_once("re-paced (vsync "))
-        .filter_map(|(_, rest)| rest.split_once(", maxFps "))
-        .map(|(vsync, rest)| {
-            let ceiling = rest
-                .trim_end()
-                .trim_end_matches(')')
-                .parse()
-                .expect("the re-paced line ends in its ceiling");
-            (vsync.to_owned(), ceiling)
+        .map(|line| {
+            let fields = line
+                .split_once("re-paced (vsync ")
+                .and_then(|(_, rest)| rest.split_once(", maxFps "))
+                .and_then(|(vsync, rest)| {
+                    let (ceiling, rest) = rest.split_once(", modeHz ")?;
+                    let mode = rest.trim_end().trim_end_matches(')');
+                    Some((vsync.to_owned(), ceiling.parse().ok()?, mode.parse().ok()?))
+                });
+            fields.unwrap_or_else(|| {
+                panic!("a re-paced line without vsync, maxFps and modeHz: {line}")
+            })
         })
         .collect()
 }

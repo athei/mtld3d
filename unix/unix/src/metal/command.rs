@@ -972,11 +972,14 @@ pub fn encode_present(
 
     mtld3d_shared::crumb!("submit:present", args.drawable_wait_ns);
     // Throttle presents to `1/panel_max_hz` when the guest asked
-    // for vsync (PE-side `D3DPRESENT_INTERVAL_*` mapping). On a
-    // ProMotion panel the system adapts the panel rate to whatever
-    // sub-max cadence we sustain under the cap, so fractional
-    // production rates display at their actual rate. `0.0` means
-    // free-run (D3DPRESENT_INTERVAL_IMMEDIATE) — drop the throttle.
+    // for vsync (PE-side `D3DPRESENT_INTERVAL_*` mapping), or to the
+    // longer period of a frame-rate ceiling (a divided interval,
+    // `present.maxFps`) or of a fullscreen mode's rate the panel is a
+    // whole multiple of. On a ProMotion panel the system adapts the
+    // panel rate to whatever sub-max cadence we sustain under the cap,
+    // so fractional production rates display at their actual rate.
+    // `0.0` means free-run (D3DPRESENT_INTERVAL_IMMEDIATE): drop the
+    // throttle.
     let drawable_obj = ProtocolObject::from_ref(drawable);
     let min_duration = attachment.map_or(0.0, |att| att.min_present_duration_sec());
     if min_duration > 0.0 {

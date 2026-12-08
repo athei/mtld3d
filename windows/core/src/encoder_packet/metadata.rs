@@ -30,12 +30,32 @@ pub struct VbibRetentionRecord {
     pub page: GuestOwnedPageDescriptor,
 }
 
+/// The pacing a `Reset` hands a layer, as the `SetLayerPacing` command carries it.
+///
+/// `mode_hz` is the rate a fullscreen vsync request names, held in 16 bits so
+/// the record keeps its 16 bytes; a rate past `u16::MAX` saturates, which
+/// paces alike, since no panel is a whole multiple of a rate that high.
 #[repr(C, align(8))]
 pub struct LayerPacingRecord {
     pub layer: u64,
-    pub display_sync: u32,
+    pub display_sync: u16,
+    pub mode_hz: u16,
     pub max_fps: u32,
 }
+
+impl LayerPacingRecord {
+    /// The record for `layer` taking `pacing`, the mode rate saturated to its 16 bits.
+    #[must_use]
+    pub fn new(layer: u64, pacing: crate::present::LayerPacing) -> Self {
+        Self {
+            layer,
+            display_sync: u16::from(pacing.display_sync),
+            mode_hz: u16::try_from(pacing.mode_hz).unwrap_or(u16::MAX),
+            max_fps: pacing.max_fps,
+        }
+    }
+}
+
 #[repr(C, align(8))]
 pub struct GammaRecord {
     pub layer: u64,
@@ -216,11 +236,7 @@ impl FrameRecorder {
         self.metadata_command(
             scratch,
             mtld3d_shared::encoder_protocol::EncoderOpcode::SetLayerPacing,
-            LayerPacingRecord {
-                layer,
-                display_sync: u32::from(pacing.display_sync),
-                max_fps: pacing.max_fps,
-            },
+            LayerPacingRecord::new(layer, pacing),
         );
     }
     /// Capture a gamma change and retain its original LUT until replay finishes.
@@ -481,6 +497,7 @@ const _: () = {
     assert!(align_of::<LayerPacingRecord>() == 8);
     assert!(core::mem::offset_of!(LayerPacingRecord, layer) == 0);
     assert!(core::mem::offset_of!(LayerPacingRecord, display_sync) == 8);
+    assert!(core::mem::offset_of!(LayerPacingRecord, mode_hz) == 10);
     assert!(core::mem::offset_of!(LayerPacingRecord, max_fps) == 12);
     assert!(size_of::<GammaRecord>() == 24);
     assert!(align_of::<GammaRecord>() == 8);

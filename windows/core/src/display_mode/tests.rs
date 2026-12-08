@@ -1,7 +1,9 @@
+use mtld3d_types::{D3DFMT_X8R8G8B8, D3DPRESENT_PARAMETERS};
+
 use super::{
     ModeRequest, ModeSetOutcome, RegistryRestore, drop_sizes_above_panel, effective_refresh,
-    fits_display, listed_modes, mode_set_attempts, select_mode_sizes, served_mode_indices,
-    served_modes, served_sizes,
+    fits_display, fullscreen_display_mode, listed_modes, mode_set_attempts, select_mode_sizes,
+    served_mode_indices, served_modes, served_sizes,
 };
 
 const MBP: (u32, u32) = (3456, 2234);
@@ -442,6 +444,46 @@ fn a_known_rate_passes_through_and_an_unknown_one_takes_the_fallback() {
     assert_eq!(effective_refresh(2, 60), 2);
     assert_eq!(effective_refresh(1, 60), 60);
     assert_eq!(effective_refresh(0, 75), 75);
+}
+
+fn fullscreen_params(refresh_hz: u32) -> D3DPRESENT_PARAMETERS {
+    D3DPRESENT_PARAMETERS {
+        back_buffer_width: 1280,
+        back_buffer_height: 720,
+        back_buffer_format: 0,
+        back_buffer_count: 1,
+        multi_sample_type: 0,
+        multi_sample_quality: 0,
+        swap_effect: 0,
+        device_window: 0,
+        windowed: 0,
+        enable_auto_depth_stencil: 0,
+        auto_depth_stencil_format: 0,
+        flags: 0,
+        full_screen_refresh_rate_in_hz: refresh_hz,
+        presentation_interval: 0,
+    }
+}
+
+#[test]
+fn a_fullscreen_device_reports_its_size_and_requested_rate() {
+    let mode = fullscreen_display_mode(&fullscreen_params(60), 120);
+    assert_eq!(
+        (mode.width, mode.height, mode.refresh_rate, mode.format),
+        (1280, 720, 60, D3DFMT_X8R8G8B8)
+    );
+}
+
+#[test]
+fn a_fullscreen_request_of_zero_or_one_reports_the_desktop_rate() {
+    assert_eq!(
+        fullscreen_display_mode(&fullscreen_params(0), 120).refresh_rate,
+        120
+    );
+    assert_eq!(
+        fullscreen_display_mode(&fullscreen_params(1), 120).refresh_rate,
+        120
+    );
 }
 
 #[test]

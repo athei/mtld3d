@@ -69,6 +69,7 @@ fn latches(
         pacing_bits: pack_pacing(&PresentPacing {
             vsync_requested: true,
             max_fps: 60,
+            mode_hz: 0,
         }),
         backing_scale,
         backing_scale_sink,
@@ -207,6 +208,7 @@ fn each_record_seeds_its_own_defaults() {
     let pacing = PresentPacing {
         vsync_requested: false,
         max_fps: 144,
+        mode_hz: 0,
     };
     let att = register(
         view,
@@ -283,6 +285,7 @@ fn derived_state_is_per_record() {
     a.set_pacing_bits(pack_pacing(&PresentPacing {
         vsync_requested: false,
         max_fps: 0,
+        mode_hz: 0,
     }));
 
     assert!(!b.hdr_active());
@@ -297,6 +300,7 @@ fn derived_state_is_per_record() {
         pack_pacing(&PresentPacing {
             vsync_requested: true,
             max_fps: 60,
+            mode_hz: 0,
         }),
     );
     assert!(a.hdr_active() && a.window_occluded());
@@ -572,6 +576,7 @@ fn a_reset_repaces_one_record_only() {
     let immediate = pack_pacing(&PresentPacing {
         vsync_requested: false,
         max_fps: 0,
+        mode_hz: 0,
     });
     a.set_pacing_bits(immediate);
     assert!(a.request_refresh(), "A's Reset queues A's refresh");
@@ -581,6 +586,7 @@ fn a_reset_repaces_one_record_only() {
         pack_pacing(&PresentPacing {
             vsync_requested: true,
             max_fps: 60,
+            mode_hz: 0,
         }),
         "B keeps the pacing its own attach latched"
     );

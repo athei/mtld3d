@@ -1214,6 +1214,7 @@ fn fixed_metadata_records_keep_alignment_across_chunk_rollover() {
             LayerPacing {
                 display_sync: true,
                 max_fps: 60,
+                mode_hz: 0,
             },
         );
     }

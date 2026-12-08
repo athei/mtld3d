@@ -28,13 +28,14 @@ use mtld3d_types::{
     D3D_OK, D3DCLEAR_TARGET, D3DCREATE_HARDWARE_VERTEXPROCESSING, D3DCREATE_NOWINDOWCHANGES,
     D3DDISPLAYMODE, D3DERR_DEVICENOTRESET, D3DERR_INVALIDCALL, D3DFMT_A8R8G8B8, D3DFMT_D24S8,
     D3DFMT_L8, D3DFMT_R5G6B5, D3DFMT_X8R8G8B8, D3DGAMMARAMP, D3DPOOL_SCRATCH,
-    D3DPRESENT_PARAMETERS, D3DSWAPEFFECT_DISCARD, IDirect3D9Vtbl,
+    D3DPRESENT_INTERVAL_IMMEDIATE, D3DPRESENT_INTERVAL_ONE, D3DPRESENT_PARAMETERS,
+    D3DSWAPEFFECT_DISCARD, IDirect3D9Vtbl,
 };
 
 use crate::device::{
     DRAWABLE_LOG_FILTER, PRESENT_OCCLUDED, PRIVATE_LOG_FILTER, await_acquired_drawables,
-    await_logged_lines, logged_lines, run_in_private_log_child, run_in_private_log_child_with,
-    running_as, served_modes_of, windowed_params,
+    await_logged_lines, await_repacings, logged_lines, run_in_private_log_child,
+    run_in_private_log_child_with, running_as, served_modes_of, windowed_params,
 };
 
 #[link(name = "kernel32")]
@@ -789,6 +790,82 @@ fn gamma_windowed_workload() {
         1,
         "no table after the windowed Reset: {applied:?}"
     );
+}
+
+/// The name the workload child of `a_fullscreen_mode_rate_paces_vsync` runs under.
+const MODE_RATE_CHILD_NAME: &str = "fullscreen-mode-rate.exe";
+
+/// A fullscreen device with vsync hands the layer the refresh rate its request names.
+///
+/// This pins what crosses to the layer, the vsync request, the ceiling and
+/// the mode rate of each re-pacing, and not the rate frames reach the screen
+/// at: whether a mode rate paces is the unix side's call per display, pinned
+/// by its unit tests.
+///
+/// Every request is at the display's size, which is already current, so no
+/// mode is set and only the pacing moves. Each `Reset` changes the pacing the
+/// layer holds, so the `Present` after it writes one line: `ONE` at half the
+/// display's rate and at the display's own rate each carry that rate as the
+/// mode rate and no ceiling, a rate of 0 carries none, `IMMEDIATE` drops the
+/// rate, and the windowed `Reset` names none again. The lines are read from
+/// the log of a process of its own, so the rate the runner's display runs at
+/// changes only the numbers.
+#[test]
+fn a_fullscreen_mode_rate_paces_vsync() {
+    if running_as(MODE_RATE_CHILD_NAME) {
+        mode_rate_workload();
+        return;
+    }
+    run_in_private_log_child(MODE_RATE_CHILD_NAME, PRIVATE_LOG_FILTER);
+}
+
+/// Reset fullscreen at the display's size through several rates and intervals, then windowed.
+fn mode_rate_workload() {
+    let h = Harness::new();
+    h.hold_display_mode();
+    let mut mode = D3DDISPLAYMODE {
+        width: 0,
+        height: 0,
+        refresh_rate: 0,
+        format: 0,
+    };
+    assert_eq!(h.display_mode(&mut mode), D3D_OK, "GetDisplayMode");
+    let display_hz = mode.refresh_rate;
+    let slower = (display_hz / 2).max(2);
+    assert!(
+        slower < display_hz,
+        "a {display_hz} Hz display has no slower rate above 1 to request"
+    );
+    let (screen_w, screen_h) = screen_size();
+    let mut expected = Vec::new();
+    for (interval, hz, vsync, mode_hz) in [
+        (D3DPRESENT_INTERVAL_ONE, slower, "on", slower),
+        (D3DPRESENT_INTERVAL_ONE, 0, "on", 0),
+        (D3DPRESENT_INTERVAL_ONE, display_hz, "on", display_hz),
+        (D3DPRESENT_INTERVAL_IMMEDIATE, slower, "off", 0),
+    ] {
+        let mut pp = fullscreen_params(h.hwnd(), screen_w, screen_h);
+        pp.presentation_interval = interval;
+        pp.full_screen_refresh_rate_in_hz = hz;
+        assert_eq!(
+            h.reset_params(&mut pp),
+            D3D_OK,
+            "fullscreen Reset, interval {interval:#x} at {hz} Hz on a {display_hz} Hz display"
+        );
+        assert_eq!(
+            h.present(),
+            D3D_OK,
+            "the present after the fullscreen Reset, interval {interval:#x} at {hz} Hz"
+        );
+        expected.push((vsync.to_owned(), 0, mode_hz));
+        await_repacings(&expected);
+    }
+    let mut pp = windowed_params(h.hwnd(), screen_w, screen_h);
+    pp.presentation_interval = D3DPRESENT_INTERVAL_ONE;
+    assert_eq!(h.reset_params(&mut pp), D3D_OK, "windowed Reset");
+    assert_eq!(h.present(), D3D_OK, "the present after the windowed Reset");
+    expected.push(("on".to_owned(), 0, 0));
+    await_repacings(&expected);
 }
 
 /// A windowed `Reset` naming another device window moves the device onto it.
