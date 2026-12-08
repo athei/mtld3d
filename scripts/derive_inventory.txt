@@ -15,6 +15,7 @@ unix/shared/src/commands.rs NullTextureKind Clone,Copy,Debug,PartialEq,Eq,FromRe
 unix/shared/src/encoder_protocol.rs EncoderSubmitMode Clone,Copy,PartialEq,Eq,FromRepr
 unix/shared/src/encoder_wire.rs WireError Clone,Copy,Debug,PartialEq,Eq
 unix/shared/src/ffi_boundary/tests.rs Point Copy,Clone,Debug,PartialEq,Eq
+unix/shared/src/frame_metadata.rs PresentSchedule Clone,Copy,Debug,Default,PartialEq,Eq
 unix/shared/src/lib.rs Thunks Clone,Copy,EnumCount,VariantArray
 unix/shared/src/mtl.rs AddressMode Clone,Copy,Debug,PartialEq,Eq,Hash,FromRepr
 unix/shared/src/mtl.rs BlendFactor Clone,Copy,Debug,PartialEq,Eq,Hash,FromRepr
@@ -81,6 +82,7 @@ unix/unix/src/metal/null_texture.rs NullTextures Clone,Copy
 unix/unix/src/metal/present.rs GammaStage Clone,Copy,PartialEq,Eq,Hash
 unix/unix/src/metal/present.rs PresentPipelines Clone,Copy
 unix/unix/src/metal/presenter.rs PresenterFlags Clone,Copy,Debug,Default,PartialEq,Eq
+unix/unix/src/metal/presenter/clock.rs ClockSchedule Clone,Copy,Debug,Default,PartialEq,Eq
 unix/unix/src/metal/submission.rs RetirementCounter Clone,Copy
 unix/unix/src/metal/upscale.rs ScalerKey Clone,Copy,PartialEq,Eq,Hash
 unix/unix/src/metal/upscale.rs ScratchKey Clone,Copy,PartialEq,Eq,Hash
@@ -201,6 +203,8 @@ windows/core/src/pipeline_state.rs PipelineSnapshot Clone
 windows/core/src/pipeline_state.rs StreamLayout Clone,Copy,Debug,PartialEq,Eq,Hash
 windows/core/src/present.rs DisplaySync Clone,Copy,Debug,PartialEq,Eq
 windows/core/src/present.rs LayerPacing Clone,Copy,Debug,PartialEq,Eq
+windows/core/src/present_clock.rs ClockPeriod Clone,Copy,Debug,PartialEq,Eq
+windows/core/src/present_clock.rs PresentClockSetting Clone,Copy,Debug,PartialEq,Eq
 windows/core/src/readback.rs ReadbackReject Clone,Copy,Debug,PartialEq,Eq
 windows/core/src/render_scale.rs RenderScale Debug,Clone,Copy,PartialEq,Eq
 windows/core/src/reset_summary.rs ResetDone Clone,Copy,PartialEq,Eq

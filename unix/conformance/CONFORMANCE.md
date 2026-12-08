@@ -553,6 +553,21 @@ record. A knob, where one makes sense, is named with its default.
   dropdown of 32 buttons, and Wine's emulated list of forty-odd sizes made
   opening Video Options fail with a Lua error. The `wow` profile sets 32. No
   site observes it.
+- **A fullscreen `Present` returns at the panel's refresh, not the mode's.**
+  On Windows a fullscreen mode sets the display's refresh rate, and `Present`
+  with a vsync interval returns once per refresh of it. A Mac panel keeps its
+  own rate, so by default `Present` returns at that rate: a 60 Hz mode on a
+  120 Hz ProMotion panel returns twice as often, and a 59.94 Hz mode on a
+  60 Hz panel 0.1% faster. A game that counts presents to keep time runs fast
+  by that much. `present.clock = game` closes it: `Present` returns on a
+  clock at the mode's rate kept on the host clock with a rational period, so
+  it never drifts, and each frame is shown at its tick's time, which a panel
+  of any rate approximates by showing every frame or skipping the surplus.
+  It is off by default because a game that keeps time by its own clock
+  gains nothing from it, and on a panel slower than the mode it shows
+  frames unevenly where `display` slows the game down instead. A windowed device shares the desktop's refresh on
+  Windows too, so the clock applies to fullscreen devices only. No site
+  observes it.
 - **A windowed device's `SetGammaRamp` changes nothing on screen**, and only
   the implicit swap chain carries a ramp at all. The ramp is stored and
   `GetGammaRamp` reports it back either way, and it starts applying as soon as

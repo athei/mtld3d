@@ -64,6 +64,7 @@ use mtld3d_shared::{
     CopyBufferToTextureInfo, CopyTextureSubRectInfo, ExtraColorDesc, MetalHandle, PassDescriptor,
     TextureCreateDesc,
     encoder_protocol::EncoderSubmitMode,
+    frame_metadata::PresentSchedule,
     mtl::{
         BufferKind, ClearQuadFlags, CullMode, DestroyKind, LoadAction, PRESENT_PIPELINE_DEPTH,
         PixelFormat, PresentWaitPolicy, PrimitiveType, StorageMode, StoreAction, Swizzle,
@@ -10397,6 +10398,11 @@ fn finalize_submit(
             MetalHandle::NULL
         } else {
             frame.view_handle()
+        },
+        present_schedule: if no_present {
+            PresentSchedule::NONE
+        } else {
+            frame.header().present_schedule
         },
         submit_seq: frame.header().submit_seq,
         // SAFETY: the device retains these atomics through encoder/submit joins,

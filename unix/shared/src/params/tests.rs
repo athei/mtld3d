@@ -172,6 +172,15 @@ fn present_sync_param_layouts_match_wow64() {
 }
 
 #[test]
+fn host_clock_layout_matches_wow64() {
+    use super::HostClockParams;
+    // 8 wait_until_ns + 8 now_ns = 16
+    assert_eq!(core::mem::align_of::<HostClockParams>(), 8);
+    assert_eq!(core::mem::size_of::<HostClockParams>(), 16);
+    assert_eq!(core::mem::offset_of!(HostClockParams, now_ns), 8);
+}
+
+#[test]
 fn create_command_queue_layout_matches_wow64() {
     use super::CreateCommandQueueParams;
     // 8 device_handle + 8 record_handle + 4 min_linear_texture_align

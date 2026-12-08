@@ -72,8 +72,9 @@ use mtld3d_core::{
 };
 use mtld3d_shared::{
     BlitTextureToBufferParams, CreateColorTargetParams, CreateDepthTextureParams,
-    DestroyCommandQueueParams, InPtr, InPtrMut, MetalHandle, OutPtr, SetPresentWaitPolicyParams,
-    ValueIn, VtableThis,
+    DestroyCommandQueueParams, HostClockParams, InPtr, InPtrMut, MetalHandle, OutPtr,
+    SetPresentWaitPolicyParams, ValueIn, VtableThis,
+    frame_metadata::PresentSchedule,
     mtl::PresentWaitPolicy,
     mtl_handle::{CAMetalLayerKind, MTLDeviceKind, MTLTextureKind, NSViewKind},
     record_handle::DeviceRecordHandle,
@@ -623,6 +624,13 @@ pub struct DeviceInner {
     outstanding_reset_blockers: AtomicU32,
     /// The frame-latency bound `Present` enforces, and what `GetMaximumFrameLatency` reports.
     frame_latency: mtld3d_core::frame_latency::FrameLatency,
+    /// The clock `Present` returns on under `present.clock`; `None` while the display paces it.
+    ///
+    /// Made at the first `Present` its period applies to, and dropped by a
+    /// `Reset` that changes the mode, the interval or windowed, so the next
+    /// `Present` starts the clock again as a mode change starts a real
+    /// display's refreshes over.
+    present_clock: Option<mtld3d_core::present_clock::TickClock>,
     /// Monotonic submit seq.
     ///
     /// Each `present()` bumps this before stamping it onto the outgoing
@@ -2141,11 +2149,12 @@ impl DeviceInner {
     /// the policy back when the request that follows ends: the flush arm once
     /// its own submission has committed, the visibility intake, the upload
     /// retirement and the `CommitSubmitted` request once their drain is done.
-    /// The one thunk this side issues off the device lifecycle, and only on a
-    /// path that already blocks on the GPU: a blocking flush, such as a
-    /// synchronous read-back's, a retention-cap submit, an occlusion query's
-    /// wait for its result, the settle of a queued read-back whose frame is
-    /// unfinished, or a full upload-snapshot arena.
+    /// Besides the present clock's `HostClock`, the one thunk this side issues
+    /// off the device lifecycle, and only on a path that already blocks on
+    /// the GPU: a blocking flush, such as a synchronous read-back's, a
+    /// retention-cap submit, an occlusion query's wait for its result, the
+    /// settle of a queued read-back whose frame is unfinished, or a full
+    /// upload-snapshot arena.
     pub fn hurry_presentation(&self) -> Result<(), i32> {
         if self.record_handle.is_null() {
             return Ok(());
@@ -2457,6 +2466,16 @@ impl DeviceInner {
         }
         let (mut frame, seq) = self.stamp_and_swap(new_frame, false);
         frame.present_texture = texture;
+        let tick = self.take_clock_tick();
+        if let Some((tick, period)) = &tick {
+            frame.present_schedule = PresentSchedule {
+                tick_ns: tick.tick_ns,
+                presented_ns: tick.presented_ns,
+                period_ns: period.whole_ns(),
+                queue_frames: self.frame_latency.enforced(),
+                reserved: 0,
+            };
+        }
 
         // The block we measure belongs to the frame that will next be
         // observed by the encoder — the one we just swapped in. The
@@ -2492,7 +2511,10 @@ impl DeviceInner {
         // The frame-latency bound: before the game records another frame, the
         // frame the device's maximum latency counts back from this one has to
         // have finished. A CPU-bound game finds it finished and pays two loads.
+        // A present clock bounds the queue itself, a tick per frame, and its
+        // frames are shown on their ticks however soon the GPU finishes them.
         if let Some(target) = self.frame_latency.record_present(seq)
+            && tick.is_none()
             && !self.encoder.frame_finished(target)
         {
             let waited =
@@ -2507,7 +2529,46 @@ impl DeviceInner {
         // Outside the stall. The address-space walk runs on the watch thread;
         // this only hands it a sample and answers its request for figures.
         self.mem_watch_present();
+        // The clock's own bound: `Present` returns on its tick.
+        if let Some((tick, _)) = tick {
+            host_clock(tick.release_ns);
+        }
         mtld3d_types::D3D_OK
+    }
+
+    /// The tick of the device's present clock this `Present` takes, with the clock's period.
+    ///
+    /// `None` when the display paces the device: `present.clock` is
+    /// `display`, the device is windowed or presents immediately, or the
+    /// host clock cannot be read. A period that differs from the running
+    /// clock's starts a new clock.
+    fn take_clock_tick(
+        &mut self,
+    ) -> Option<(
+        mtld3d_core::present_clock::Tick,
+        mtld3d_core::present_clock::ClockPeriod,
+    )> {
+        let Some(period) = mtld3d_core::present_clock::device_clock(
+            self.config().present_clock,
+            &self.present_params,
+        ) else {
+            self.present_clock = None;
+            return None;
+        };
+        let now = host_clock(0)?;
+        let queue_frames = self.frame_latency.enforced();
+        let clock = match &mut self.present_clock {
+            Some(clock) if clock.period() == period => clock,
+            slot => {
+                info!(
+                    target: LOG_TARGET,
+                    "present: clock at {}, {queue_frames} frames queued",
+                    mtld3d_core::present_clock::rate_label(period)
+                );
+                slot.insert(mtld3d_core::present_clock::TickClock::new(period))
+            }
+        };
+        Some((clock.next(now, queue_frames), period))
     }
 
     pub fn perf_mut(&mut self) -> impl DerefMut<Target = ApiPerfState> + '_ {
@@ -3910,6 +3971,7 @@ impl Direct3DDevice9 {
             frame_latency: mtld3d_core::frame_latency::FrameLatency::new(
                 info.config.present_max_frame_latency,
             ),
+            present_clock: None,
             backbuffer_width: info.backbuffer_width,
             backbuffer_height: info.backbuffer_height,
             render_scale: info.render_scale,
@@ -4433,6 +4495,9 @@ impl DeviceInner {
     pub fn set_present_params(&mut self, mut pp: D3DPRESENT_PARAMETERS) {
         pp.back_buffer_count = pp.back_buffer_count.max(1);
         let was_fullscreen = self.is_fullscreen();
+        if mtld3d_core::present_clock::restarts(&self.present_params, &pp) {
+            self.present_clock = None;
+        }
         self.present_params = pp;
         // A gamma ramp only applies fullscreen. A mode change keeps the layer,
         // and with it the table the layer carries, so entering fullscreen
@@ -4451,6 +4516,27 @@ impl DeviceInner {
             unsafe { (*sc).set_present_params(pp) };
         }
     }
+}
+
+/// Sleep until the host clock reads `wait_until_ns`, then read it; `None` when the thunk failed.
+///
+/// The host clock counts in the time base of a frame's presentation time,
+/// which none of Wine's clocks share. A `wait_until_ns` of `0` reads it
+/// without waiting.
+fn host_clock(wait_until_ns: u64) -> Option<u64> {
+    let mut params = HostClockParams {
+        wait_until_ns,
+        now_ns: 0,
+    };
+    let status = unix_call(&mut params);
+    if status != D3D_OK {
+        mtld3d_shared::log_once_warn!(
+            target: LOG_TARGET,
+            "present: host clock thunk failed {status:#x} → the display paces Present"
+        );
+        return None;
+    }
+    Some(params.now_ns)
 }
 
 // ── RtBinding — attachment info captured on API thread for pass break ──
@@ -17361,7 +17447,7 @@ pub fn warn_present_params_fields_once(pp: &mtld3d_types::D3DPRESENT_PARAMETERS)
                  device asks user32 for this rate unless the display runs at it already, and \
                  takes a rate user32 lists for the size when it lists no such rate; a \
                  fullscreen vsync device presents at this rate when the display's rate is a \
-                 whole multiple of it, otherwise at the display's"
+                 whole multiple of it, otherwise at the display's, unless present.clock sets a clock"
             );
         }
     }

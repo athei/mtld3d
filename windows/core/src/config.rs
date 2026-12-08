@@ -12,7 +12,7 @@ use mtld3d_shared::{
     mtl::{ColorSpacePolicy, SoftwareCursorPolicy},
 };
 
-use crate::app_profile::AppProfile;
+use crate::{app_profile::AppProfile, present_clock::PresentClockSetting};
 
 /// Byte cap of the `PageBox` recycle pool when `memory.pageboxPoolCapMB` is not set.
 ///
@@ -263,6 +263,19 @@ pub struct Mtld3dConfig {
     /// whose frame times vary. Default: `auto`. File key:
     /// `present.maxFrameLatency`.
     pub present_max_frame_latency: u32,
+    /// What paces a fullscreen device's `Present`: the display, or a clock at the mode's rate.
+    ///
+    /// `display` returns from `Present` at the panel's refresh, whatever
+    /// refresh rate the game's mode asked for. `game` returns at the game's
+    /// `FullScreen_RefreshRateInHz` (`0` read as 60) and shows each frame at
+    /// the time its tick names, so a game that times itself by its presents
+    /// runs at its own speed on any panel. A rate in hertz, decimal or a
+    /// ratio of integers (`59.94`, `60000/1001`), paces at that rate
+    /// whatever the mode. A frame is shown 6.25 ms after its tick, its
+    /// headroom. Only a fullscreen device whose
+    /// interval waits for vertical blanks is paced by a clock. Default: `display`. File key:
+    /// `present.clock`.
+    pub present_clock: PresentClockSetting,
     /// Render resolution as a percentage of the reported back buffer, `MetalFX`-upscaled.
     ///
     /// `100` (the default) renders at the size the game sees, which is an
@@ -403,6 +416,7 @@ impl Default for Mtld3dConfig {
             pagebox_pool_cap_bytes: DEFAULT_PAGEBOX_POOL_CAP_BYTES,
             present_max_fps: 0,
             present_max_frame_latency: 0,
+            present_clock: PresentClockSetting::Display,
             render_scale_percent: 100,
             render_lod_bias: true,
             render_panel_fit: true,
@@ -583,6 +597,11 @@ pub fn log_options(cfg: &Mtld3dConfig) {
     );
     info!(
         target: crate::LOG_TARGET,
+        "config: present.clock = {}",
+        cfg.present_clock.label()
+    );
+    info!(
+        target: crate::LOG_TARGET,
         "config: render.scale = {}",
         f64::from(cfg.render_scale_percent) / 100.0
     );
@@ -675,6 +694,7 @@ fn apply(cfg: &mut Mtld3dConfig, source: &str, key: &str, value: &str) {
         "present.maxFrameLatency" => {
             assign_frame_latency(source, value, &mut cfg.present_max_frame_latency);
         }
+        "present.clock" => assign_present_clock(source, value, &mut cfg.present_clock),
         "render.scale" => assign_render_scale(source, value, &mut cfg.render_scale_percent),
         "render.lodBias" => assign_bool(source, key, value, &mut cfg.render_lod_bias),
         "render.panelFit" => assign_bool(source, key, value, &mut cfg.render_panel_fit),
@@ -805,6 +825,20 @@ fn assign_frame_latency(source: &str, value: &str, slot: &mut u32) {
             max = crate::extended::MAX_FRAME_LATENCY,
             kept = frame_latency_label(*slot)
         ),
+    }
+}
+
+fn assign_present_clock(source: &str, value: &str, slot: &mut PresentClockSetting) {
+    if let Some(setting) = PresentClockSetting::parse(value) {
+        *slot = setting;
+    } else {
+        log_once_warn!(
+            target: crate::LOG_TARGET,
+            "{source}: 'present.clock = {value}' is not 'display', or 'game' or a rate from 1 \
+             to 1000 Hz (decimal or n/d) with an optional ', <headroom>ms' above zero and below \
+             one period → kept {kept}",
+            kept = slot.label()
+        );
     }
 }
 

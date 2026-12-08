@@ -289,6 +289,7 @@ fn finish_attach(
     );
     att.set_min_present_duration(min_present_duration);
     warn_unpaced_mode_rate(hint.panel_max_hz, &request.pacing);
+    att.set_panel_max_hz(hint.panel_max_hz);
     // One line per attach: the pace a present into this window is held to,
     // by the display when the window is shown and by the presenter when not.
     info!(
@@ -1531,6 +1532,7 @@ fn follow_screen_present_throttle(att: &Arc<Attachment>, screen: &objc2_app_kit:
     let pacing = unpack_pacing(att.pacing_bits());
     let panel_max_hz = screen_max_hz(screen);
     warn_unpaced_mode_rate(panel_max_hz, &pacing);
+    att.set_panel_max_hz(panel_max_hz);
     let applied = att.min_present_duration_sec();
     let Some(seconds) = min_present_duration_change(applied, panel_max_hz, &pacing) else {
         return;
