@@ -1011,6 +1011,28 @@ assertions at visual.c:10355 to :10369. Its luminance half still skips at
 visual.c:10384, because it needs an L6V5U5 texture. The twelve BUMPENVMAP
 rows of test_texture_blending run as well.
 
+## Fixed-function MULTIPLYADD and LERP
+
+`D3DTOP_MULTIPLYADD` and `D3DTOP_LERP` are advertised, on D3D9 and through
+the shared caps on D3D8. Their third argument is `D3DTSS_COLORARG0` or
+`D3DTSS_ALPHAARG0`, resolved with the same sources and modifiers as ARG1 and
+ARG2:
+
+- MULTIPLYADD emits `saturate(arg1 * arg2 + arg0)`.
+- LERP emits `arg0 * arg1 + (1 - arg0) * arg2` per channel, unclamped, as
+  wined3d's `mix(arg2, arg1, arg0)` and DXVK's do.
+- An unbound stage whose ARG0 names `D3DTA_TEXTURE` takes the existing
+  unbound-texture rule, `SELECTARG1(CURRENT)`, as wined3d's `is_invalid_op`
+  and DXVK's unbound check both include ARG0 for these two operations.
+- `FfStage` packs ARG0 into bits no other field uses (the upper six bits of
+  its flags byte and the top two bits of each ARG2) and only for these two
+  operations, so every other stage setup keeps its key bytes and its MSL.
+
+texop_test's MULTIPLYADD and LERP rows (0x00ff3300 and 0x00003333) no
+longer skip at visual.c:12818 on the d3d9 legs or at d3d8/visual.c:3311 in
+the `d3d8-visual` subtest of the i686-arm64 leg. A failing row shows as a
+new site at visual.c:12835 or d3d8/visual.c:3328.
+
 ## What the baseline records — and where classes live
 
 Each datum has exactly one authoritative home, split by who writes it:

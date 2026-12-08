@@ -2639,6 +2639,145 @@ fn modulate_inv_color_add_alpha_stage_constants_preserve_queued_draws() {
     );
 }
 
+/// MULTIPLYADD and LERP read ARG0 as their third argument.
+///
+/// ARG0 is diffuse 0x55ff0000, ARG1 the texture 0x9900ff00 and ARG2 the
+/// factor 0xdd333333. MULTIPLYADD is `saturate(ARG1 * ARG2 + ARG0)`, so red
+/// comes from ARG0 alone and green from the product: 0xff3300. LERP is
+/// `ARG0 * ARG1 + (1 - ARG0) * ARG2` per channel, so red takes ARG1's zero
+/// and green and blue take ARG2's 0x33: 0x003333. SELECTARG1 would give the
+/// texture's 0x00ff00 for both.
+#[test]
+fn multiplyadd_and_lerp_read_arg0() {
+    use mtld3d_types::{D3DTOP_LERP, D3DTOP_MULTIPLYADD, D3DTSS_COLORARG0};
+    let h = Harness::new();
+    let tex = solid_texture(&h, 0x9900_ff00);
+    assert_eq!(h.set_render_state(D3DRS_TEXTUREFACTOR, 0xdd33_3333), 0);
+    assert_eq!(
+        h.set_texture_stage_state(0, D3DTSS_COLORARG0, D3DTA_DIFFUSE),
+        0
+    );
+    for (op, name, expected) in [
+        (D3DTOP_MULTIPLYADD, "MULTIPLYADD", 0x00ff_3300),
+        (D3DTOP_LERP, "LERP", 0x0000_3333),
+    ] {
+        let pixel = render_stage(&h, &tex, op, D3DTA_TEXTURE, D3DTA_TFACTOR, 0x55ff_0000);
+        assert!(
+            rgb_near(pixel, Rgba8::from_pixel(expected), 3),
+            "{name} expected RGB {expected:#08x}, got {pixel:?}"
+        );
+    }
+}
+
+/// The alpha halves of MULTIPLYADD and LERP read ALPHAARG0.
+///
+/// The colour selects the white factor and the frame blends it over black by
+/// the stage's alpha, so red reads the alpha. With diffuse alpha 0x55, texture
+/// alpha 0x99 and factor alpha 0x40: MULTIPLYADD of (texture, factor, diffuse)
+/// is 0.6 * 0.25 + 0.333 = 123/255, and LERP by the factor from diffuse to the
+/// texture is 0.25 * 0.6 + 0.75 * 0.333 = 102/255.
+#[test]
+fn multiplyadd_and_lerp_alpha_read_alphaarg0() {
+    use mtld3d_types::{
+        D3DBLEND_INVSRCALPHA, D3DBLEND_SRCALPHA, D3DRS_ALPHABLENDENABLE, D3DRS_DESTBLEND,
+        D3DRS_SRCBLEND, D3DTOP_LERP, D3DTOP_MULTIPLYADD, D3DTSS_ALPHAARG0, D3DTSS_ALPHAARG2,
+    };
+    let h = Harness::new();
+    let tex = solid_texture(&h, 0x9900_ff00);
+    assert_eq!(h.set_texture(0, &tex), 0, "SetTexture");
+    for (state, value) in [
+        (D3DRS_LIGHTING, 0),
+        (D3DRS_TEXTUREFACTOR, 0x40ff_ffff),
+        (D3DRS_ALPHABLENDENABLE, 1),
+        (D3DRS_SRCBLEND, D3DBLEND_SRCALPHA),
+        (D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA),
+    ] {
+        assert_eq!(h.set_render_state(state, value), 0);
+    }
+    assert_eq!(h.set_fvf(D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX1), 0);
+    for (op, arg0, arg1, arg2, expected) in [
+        (
+            D3DTOP_MULTIPLYADD,
+            D3DTA_DIFFUSE,
+            D3DTA_TEXTURE,
+            D3DTA_TFACTOR,
+            123,
+        ),
+        (
+            D3DTOP_LERP,
+            D3DTA_TFACTOR,
+            D3DTA_TEXTURE,
+            D3DTA_DIFFUSE,
+            102,
+        ),
+    ] {
+        for (state, value) in [
+            (D3DTSS_COLOROP, D3DTOP_SELECTARG1),
+            (D3DTSS_COLORARG1, D3DTA_TFACTOR),
+            (D3DTSS_ALPHAOP, op),
+            (D3DTSS_ALPHAARG0, arg0),
+            (D3DTSS_ALPHAARG1, arg1),
+            (D3DTSS_ALPHAARG2, arg2),
+        ] {
+            assert_eq!(h.set_texture_stage_state(0, state, value), 0);
+        }
+        h.render_once(BLACK, |d| {
+            assert_eq!(
+                d.draw_primitive_up(D3DPT_TRIANGLELIST, 2, &quad(0x55ff_ffff)),
+                0
+            );
+        });
+        let red = Rgba8::from_pixel(h.read_pixel(320, 240)).r;
+        assert!(
+            red.abs_diff(expected) <= 3,
+            "D3DTOP {op} alpha expected {expected}, red {red}"
+        );
+    }
+}
+
+/// A four-stage cascade whose only TEMP reader is a MULTIPLYADD's ARG0.
+///
+/// Stage 0 selects texture 0, stage 1 modulates it by texture 1 into TEMP,
+/// stage 2 selects texture 2, and stage 3 adds TEMP to CURRENT times texture
+/// 3. TEMP is 0x40 0x80 0x20 and the product 0x20 0x40 0x80, so the sum is
+/// 0x60c0a0. A cascade that dropped the TEMP stage as unread would add zero
+/// (0x204080); one that ran stage 3 as SELECTARG1 would give texture 2.
+#[test]
+fn multiplyadd_arg0_reads_temp_written_two_stages_earlier() {
+    use mtld3d_types::{
+        D3DTA_CURRENT, D3DTA_TEMP, D3DTOP_MULTIPLYADD, D3DTSS_COLORARG0, D3DTSS_RESULTARG,
+        D3DTSS_TEXCOORDINDEX,
+    };
+    let h = Harness::new();
+    let textures =
+        [0xff80_8080, 0xff80_ff40, 0xff40_80ff, 0xff80_8080].map(|argb| solid_texture(&h, argb));
+    for (stage, tex) in (0..).zip(&textures) {
+        assert_eq!(h.set_texture(stage, tex), 0, "SetTexture {stage}");
+        assert_eq!(h.set_texture_stage_state(stage, D3DTSS_TEXCOORDINDEX, 0), 0);
+    }
+    for (stage, state, value) in [
+        (0, D3DTSS_COLOROP, D3DTOP_SELECTARG1),
+        (0, D3DTSS_COLORARG1, D3DTA_TEXTURE),
+        (1, D3DTSS_COLOROP, D3DTOP_MODULATE),
+        (1, D3DTSS_COLORARG1, D3DTA_TEXTURE),
+        (1, D3DTSS_COLORARG2, D3DTA_CURRENT),
+        (1, D3DTSS_RESULTARG, D3DTA_TEMP),
+        (2, D3DTSS_COLOROP, D3DTOP_SELECTARG1),
+        (2, D3DTSS_COLORARG1, D3DTA_TEXTURE),
+        (3, D3DTSS_COLOROP, D3DTOP_MULTIPLYADD),
+        (3, D3DTSS_COLORARG0, D3DTA_TEMP),
+        (3, D3DTSS_COLORARG1, D3DTA_CURRENT),
+        (3, D3DTSS_COLORARG2, D3DTA_TEXTURE),
+    ] {
+        assert_eq!(h.set_texture_stage_state(stage, state, value), 0);
+    }
+    let pixel = Rgba8::from_pixel(temp_probe_pixel(&h, 0xffff_ffff));
+    assert!(
+        rgb_near(pixel, Rgba8::from_pixel(0x0060_c0a0), 3),
+        "expected RGB 0x60c0a0, got {pixel:?}"
+    );
+}
+
 /// Draw stage 0 selecting `diffuse` into CURRENT and stage 1 enabled by COLOROP alone.
 ///
 /// Stage 1 leaves `D3DTSS_ALPHAOP` at its `D3DTOP_DISABLE` default and names

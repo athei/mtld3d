@@ -349,7 +349,12 @@ mod source;
 /// `82` adds `VariantKey::point_filter_mask`, which moves every PS key hash
 /// and grows the pixel variant in the recipe by two bytes: a 2D colour sample
 /// on a point-filtered slot moves its coordinate onto D3D's sub-texel grid.
-pub const SHADER_CACHE_SCHEMA_VERSION: u32 = 82;
+///
+/// `83` packs `D3DTOP_MULTIPLYADD` and `D3DTOP_LERP`'s ARG0 into the
+/// fixed-function stage key: the upper six bits of `FfStageFlags` and the top
+/// two bits of each ARG2 byte gain a meaning, and a stage with either
+/// operation now emits that operation instead of SELECTARG1.
+pub const SHADER_CACHE_SCHEMA_VERSION: u32 = 83;
 
 /// Source-derived identity of MSL emission, independent of persistent DXSO and shader keys.
 pub const SHADER_EMITTER_VERSION: u64 = include!(concat!(env!("OUT_DIR"), "/emitter_version.rs"));
