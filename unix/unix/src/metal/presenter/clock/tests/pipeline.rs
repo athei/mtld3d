@@ -8,11 +8,12 @@
 //! takes. The rest is a model: a drawable comes back when the display shows
 //! the one after it, of a pool of [`DRAWABLE_POOL_DEPTH`]; a present is shown
 //! at the first refresh at or after its asked-for time plus the compositor's
-//! latency, one per refresh, in commit order; a copy frees its slot a fixed
-//! time after its commit. With that latency the pool runs dry, as on the
-//! 120 Hz panel the traces came from, where the show thread waited for most
-//! of its drawables. A replay drives the same ring and queue with the
-//! drawable times a trace logged instead of the model's.
+//! latency, one per refresh, in commit order; a copy frees its slot at its
+//! commit (`ClockInner::copy_committed`) and completes a fixed time after it.
+//! With that latency the pool runs dry, as on the 120 Hz panel the traces
+//! came from, where the show thread waited for most of its drawables. A
+//! replay drives the same ring and queue with the drawable times a trace
+//! logged instead of the model's.
 
 use std::collections::VecDeque;
 
@@ -23,6 +24,8 @@ use crate::metal::layer::DRAWABLE_POOL_DEPTH;
 const COMPOSITOR_LATENCY: Duration = Duration::from_millis(16);
 /// From a copy's commit to its completion on a GPU with nothing queued.
 const FAST_COPY: Duration = Duration::from_millis(1);
+/// From a copy's commit to its completion behind the next frame's draws, as the trace implies.
+const SLOW_COPY: Duration = Duration::from_millis(10);
 /// From a frame's tick to the game's next frame being ready.
 const READY_AFTER_TICK: Duration = Duration::from_micros(45);
 /// The panel the traces came from.
@@ -134,8 +137,8 @@ struct Run<S> {
     idle_from: Instant,
     /// The frame the show thread waits for a drawable for, and when it gets one.
     holding: Option<(ClockFrame, Instant)>,
-    /// Copies committed and not completed: when each completes, and its slot.
-    copies: Vec<(Instant, usize)>,
+    /// When each copy committed and not completed completes.
+    copies: Vec<Instant>,
     /// Each shown frame: its `seq`, its tick, and when the display showed it.
     shown: Vec<(u64, Instant, Instant)>,
     /// Each frame dropped after the rate rule, with why.
@@ -172,7 +175,11 @@ impl<S: Screen> Run<S> {
                 let at = frame.clock.show_target(frame.tick, drawable_at);
                 let shown = self.screen.present(drawable_at, at);
                 self.shown.push((frame.seq, frame.tick, shown));
-                self.copies.push((drawable_at + self.copy, frame.slot));
+                self.copies.push(drawable_at + self.copy);
+                let mut inner = self.state.lock();
+                inner.copies += 1;
+                inner.copy_committed(&frame);
+                drop(inner);
                 self.idle_from = drawable_at;
                 continue;
             }
@@ -184,14 +191,10 @@ impl<S: Screen> Run<S> {
             let drawable_at = self.screen.next_drawable(frame.seq, taken);
             self.holding = Some((frame, drawable_at));
         }
-        let (done, running): (Vec<_>, Vec<_>) = self
-            .copies
-            .iter()
-            .partition(|&&(completes, _)| completes <= to);
-        self.copies = running;
-        let mut inner = self.state.lock();
-        for (_, slot) in done {
-            inner.free(&self.att, slot);
+        let running = self.copies.len();
+        self.copies.retain(|&completes| completes > to);
+        for _ in self.copies.len()..running {
+            self.state.copy_completed();
         }
     }
 
@@ -238,8 +241,20 @@ fn run_clock(
     seconds: u32,
     start: Instant,
 ) -> Run<Display> {
+    run_clock_with(hwnd, clock, display, seconds, start, FAST_COPY)
+}
+
+/// [`run_clock`] with copies that each complete `copy` after their commit.
+fn run_clock_with(
+    hwnd: u64,
+    clock: PresentClock,
+    display: Display,
+    seconds: u32,
+    start: Instant,
+    copy: Duration,
+) -> Run<Display> {
     let (view, att) = window(hwnd);
-    let mut run = Run::new(att, display, FAST_COPY, start);
+    let mut run = Run::new(att, display, copy, start);
     let mut ready = start;
     let frames = clock.rate_micro_hz / 1_000_000 * seconds;
     for seq in 0..u64::from(frames) {
@@ -314,34 +329,33 @@ fn a_clock_above_the_panel_rate_fills_every_refresh_without_a_backlog() {
 ///
 /// The clock gives the panel one frame less than it has refreshes every
 /// 56 seconds, so one refresh per crossing has no new frame; nothing else
-/// is lost, and the latency stays in its settled range.
+/// is lost, and the latency stays in its settled range. A copy that
+/// completes behind the next frame's draws changes nothing: its slot was
+/// free at its commit.
 #[test]
 fn a_clock_just_below_the_panel_rate_drops_nothing_at_a_phase_crossing() {
     let start = Instant::now();
     let refresh = Duration::from_secs_f64(1.0 / f64::from(PANEL_HZ));
-    let run = run_clock(
-        0x72,
-        clock_at(119_982_180),
-        Display::at(start, 3),
-        130,
-        start,
-    );
-    assert_eq!(run.dropped, []);
-    let crossings = refreshes_without_a_frame(&run.shown, refresh, start);
-    assert_eq!(crossings.len(), 2, "{crossings:?}");
-    assert!(
-        crossings
+    for (copy, hwnd) in [(FAST_COPY, 0x72), (SLOW_COPY, 0x78)] {
+        let clock = clock_at(119_982_180);
+        let run = run_clock_with(hwnd, clock, Display::at(start, 3), 130, start, copy);
+        assert_eq!(run.dropped, [], "{copy:?}");
+        let crossings = refreshes_without_a_frame(&run.shown, refresh, start);
+        assert_eq!(crossings.len(), 2, "{copy:?}: {crossings:?}");
+        assert!(
+            crossings
+                .iter()
+                .all(|(_, gap)| gap.abs_diff(refresh * 2) <= Duration::from_micros(1)),
+            "{copy:?}: {crossings:?}"
+        );
+        let worst = run
+            .shown
             .iter()
-            .all(|(_, gap)| gap.abs_diff(refresh * 2) <= Duration::from_micros(1)),
-        "{crossings:?}"
-    );
-    let worst = run
-        .shown
-        .iter()
-        .map(|frame| frame.2 - frame.1)
-        .max()
-        .expect("frames shown");
-    assert!(worst <= SETTLED_LATENCY, "{worst:?}");
+            .map(|frame| frame.2 - frame.1)
+            .max()
+            .expect("frames shown");
+        assert!(worst <= SETTLED_LATENCY, "{copy:?}: {worst:?}");
+    }
 }
 
 /// What a stall of the panel leaves: the stale frames shown after it, and when the last one is.
@@ -438,18 +452,16 @@ const TRACE_TICK_BEFORE: u64 = 62_573;
 
 /// Replay the trace with each copy completing `copy` after its commit.
 ///
-/// The drawable times are the logged ones, or, with `shifted`, those of the
-/// frame after from 1744 on, as if 1744 were shown in the drawable 1745 got.
-fn replay(hwnd: u64, copy: Duration, shifted: bool) -> Run<Script> {
+/// The drawables are the logged ones, handed out in order: from 1744 on each
+/// frame gets the one the frame after it got, as if 1744 were shown in the
+/// drawable 1745 got. 1744's claim comes before any of those, so it finds
+/// the ring as the trace left it.
+fn replay(hwnd: u64, copy: Duration) -> Run<Script> {
     let start = Instant::now();
     let at = |us: u64| start + Duration::from_micros(us);
-    let drawables: Vec<u64> = TRACE
-        .iter()
-        .filter_map(|&(_, _, drawable)| drawable)
-        .collect();
+    let drawables = TRACE.iter().filter_map(|&(_, _, drawable)| drawable);
     let script = TRACE
         .iter()
-        .filter(|&&(seq, _, _)| shifted || seq != 1744)
         .zip(drawables)
         .map(|(&(seq, _, _), drawable)| (seq, at(drawable)))
         .collect();
@@ -466,29 +478,23 @@ fn replay(hwnd: u64, copy: Duration, shifted: bool) -> Run<Script> {
     run
 }
 
-/// The trace replayed with no late drop: 1741 to 1743 are shown, and 1744 still finds no slot.
+/// The trace replayed drops nothing: 1744 finds a slot whatever the copies take.
 ///
-/// Every slot is showing at 1744's claim: 1743 is waiting for its
-/// drawable, and the copies of 1742 and 1741, committed 0.2 and 8.5 ms
-/// before, have not completed. The trace implies that (the claims before
-/// found a slot free only if the copies took between 8.5 and 15 ms), so
-/// the replay completes each copy 10 ms after its commit, behind the next
-/// frame's draws on the GPU. Copies that complete within a millisecond
-/// leave a slot free and nothing is dropped; the backlog that 1744's drop
-/// cleared then stays, every frame shown a refresh late, until the clock's
-/// drift takes it back.
+/// In the trace 1744 found every slot held: 1743 waiting for its drawable,
+/// and the copies of 1742 and 1741, committed 0.2 and 8.5 ms before, not
+/// completed (the claims before found a slot only if the copies took
+/// between 8.5 and 15 ms). A slot is free at its copy's commit, so 1744
+/// takes 1742's, with copies of a millisecond or of 10 or 15 ms. The
+/// backlog that 1744's drop cleared then stays, every frame shown a
+/// refresh late, until the clock's drift takes it back.
 #[test]
-fn the_traced_phase_crossing_replayed_drops_only_the_frame_the_full_ring_drops() {
-    let as_logged = replay(0x75, Duration::from_millis(10), false);
-    assert_eq!(as_logged.dropped, [(1744, "drop-full")]);
-    let shown: Vec<u64> = as_logged.shown.iter().map(|frame| frame.0).collect();
-    assert_eq!(
-        shown,
-        [
-            1736, 1737, 1738, 1739, 1740, 1741, 1742, 1743, 1745, 1746, 1747
-        ]
-    );
-    let fast = replay(0x76, FAST_COPY, true);
-    assert_eq!(fast.dropped, []);
-    assert_eq!(fast.shown.len(), TRACE.len());
+fn the_traced_phase_crossing_replayed_drops_nothing() {
+    let copies = [FAST_COPY, SLOW_COPY, Duration::from_millis(15)];
+    for (copy, hwnd) in copies.into_iter().zip(0x75..) {
+        let run = replay(hwnd, copy);
+        assert_eq!(run.dropped, [], "{copy:?}");
+        let shown: Vec<u64> = run.shown.iter().map(|frame| frame.0).collect();
+        let traced: Vec<u64> = TRACE.iter().map(|&(seq, _, _)| seq).collect();
+        assert_eq!(shown, traced, "{copy:?}");
+    }
 }

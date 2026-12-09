@@ -5,8 +5,9 @@
 //! others touch no Metal object. What is pinned is which slot a claim takes
 //! and which frame gives way when none is free, and that none does while one
 //! is; that leaving the clock and an idle wait drop the queued frames and
-//! wait for the one being shown, which another thread frees, and that
-//! leaving waits out the last show time; and the rate rule. `pipeline` runs
+//! wait for the one being shown, which another thread frees, that only an
+//! idle wait waits for a committed copy to complete, and that leaving waits
+//! out the last show time; and the rate rule. `pipeline` runs
 //! the ring and the queue against a model of the display.
 
 use std::{sync::mpsc, thread, time::Duration};
@@ -293,6 +294,34 @@ fn an_idle_wait_drops_the_queue_and_waits_for_the_frame_being_shown() {
     assert_eq!(clock.lock().showing, 0);
     unregister(view_a);
     unregister(view_b);
+}
+
+/// A committed copy frees its slot at once; an idle wait still waits for it to complete.
+#[test]
+fn an_idle_wait_waits_for_a_committed_copy_and_leaving_does_not() {
+    let (view, att) = window(0x5d);
+    let clock = ClockState::new();
+    queue(&clock, &att, 9, 0);
+    let taken = clock.lock().take_front().expect("a queued frame");
+    {
+        let mut inner = clock.lock();
+        inner.copies += 1;
+        inner.copy_committed(&taken);
+    }
+    assert_eq!(uses_of(&att)[0], SlotUse::Free, "the commit freed the slot");
+    assert_eq!(clock.lock().showing, 0);
+    settle(&clock, Some(&att));
+    let (sender, receiver) = mpsc::channel();
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            settle(&clock, None);
+            let _ = sender.send(());
+        });
+        assert!(receiver.recv_timeout(PARKED).is_err(), "a copy is running");
+        clock.copy_completed();
+        assert_eq!(receiver.recv_timeout(WOKEN), Ok(()));
+    });
+    unregister(view);
 }
 
 /// A stop ends a wait for a frame being shown, which the stopped thread may never free.

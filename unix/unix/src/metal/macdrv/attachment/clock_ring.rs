@@ -17,18 +17,18 @@ use crate::{
 
 /// Ring slots per clocked window.
 ///
-/// A slot is held from the presenter's claim until the show thread's copy
-/// out of it completes. The copy completes behind whatever the queue holds
-/// when it is committed, which under GPU load is the next frame's draws, so
-/// a slot can stay held for a GPU frame after its own pass. The three holds
-/// are the frame the presenter writes, the frame the show thread holds
-/// while it waits for a drawable, and one more: a frame queued behind that
-/// wait, or a copy committed and not yet completed. A ring that is full
-/// costs a frame, never the pace: the oldest frame not yet taken gives way,
-/// or the new frame is dropped, and either is still held to its tick. That
-/// is the only place a frame is dropped for being late, so the ring's depth
-/// is the bound on how far the shown frames can fall behind their ticks: a
-/// deeper ring would let a backlog grow by a refresh per slot.
+/// A slot is held from the presenter's claim until the show thread commits
+/// the copy out of it, not until the copy completes: the next pass into the
+/// slot is committed after the copy on the same queue, and the texture is
+/// tracked, so the GPU runs the write after the read. Held to completion, a
+/// slot stayed held behind the next frame's draws, a GPU frame and more.
+/// The three holds are the frame the presenter writes, the frame the show
+/// thread holds while it waits for a drawable, and a frame queued behind
+/// that wait. A ring that is full costs a frame, never the pace: the oldest
+/// frame not yet taken gives way, or the new frame is dropped, and either is
+/// still held to its tick. The ring's depth bounds how far the shown frames
+/// can fall behind their ticks: a deeper ring would let a backlog grow by a
+/// refresh per slot.
 pub const CLOCK_SLOTS: usize = 3;
 
 /// A window's ring of clocked frames, kept on its attachment record.
@@ -45,7 +45,7 @@ pub enum SlotUse {
     Free,
     /// Claimed by the presenter, or in the queue: the show thread has not taken it.
     Queued,
-    /// Taken by the show thread, until its copy completes.
+    /// Taken by the show thread, until its copy is committed.
     Showing,
 }
 
