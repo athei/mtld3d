@@ -32,8 +32,8 @@
 //! drift, a frame on the first tick at or after it was ready and after the
 //! previous frame's, a restart on a new rate or an index about to overflow,
 //! and one schedule per record; and the two drop rules, a clock that outruns
-//! the display shows one frame per refresh, and a frame a period late gives
-//! way to a newer one.
+//! the display shows one frame per refresh, and a frame gives way to a newer
+//! one whose tick is due.
 
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::{
@@ -1307,15 +1307,17 @@ fn a_pause_saves_up_one_refresh_at_most() {
 }
 
 #[test]
-fn a_frame_a_period_late_gives_way_to_a_newer_one_only() {
+fn a_frame_gives_way_only_to_a_newer_one_that_is_due() {
     let tick = Instant::now();
-    let period = Duration::from_millis(20);
-    let gives_way_at =
-        |late_ms, newer| gives_way(tick, tick + Duration::from_millis(late_ms), period, newer);
-    assert!(gives_way_at(20, true));
-    assert!(gives_way_at(45, true));
-    assert!(!gives_way_at(19, true), "its successor's tick is not due");
-    assert!(!gives_way_at(45, false), "nothing newer to show");
+    let newer_tick = tick + Duration::from_millis(20);
+    let gives_way_at = |taken_ms, newer| gives_way(tick + Duration::from_millis(taken_ms), newer);
+    assert!(gives_way_at(20, Some(newer_tick)));
+    assert!(gives_way_at(45, Some(newer_tick)));
+    assert!(
+        !gives_way_at(19, Some(newer_tick)),
+        "its successor's tick is not due"
+    );
+    assert!(!gives_way_at(45, None), "nothing newer to show");
 }
 
 #[test]

@@ -833,6 +833,13 @@ pub fn next_clock_tick(
 /// is shown and books a refresh from the later of `free_at` and one refresh
 /// before its tick, so a pause in the frames saves up one refresh at most; an
 /// earlier frame is dropped.
+///
+/// `free_at` advances by `refresh`, whole nanoseconds, while the ticks are
+/// computed from their start, so the two drift apart by less than half a
+/// nanosecond a refresh. The boundary moves past a tick after a clock period
+/// of drift, at 240 Hz on a 120 Hz display after 8 million refreshes (19
+/// hours) at the soonest, and costs one frame there. A pause in the frames of a refresh
+/// or more books from a tick again and clears the drift.
 pub fn takes_refresh(free_at: &mut Option<Instant>, tick: Instant, refresh: Duration) -> bool {
     if free_at.is_some_and(|free| tick < free) {
         return false;
@@ -843,13 +850,17 @@ pub fn takes_refresh(free_at: &mut Option<Instant>, tick: Instant, refresh: Dura
     true
 }
 
-/// Whether a clocked frame taken at `taken` gives way to the newer frame queued behind it.
+/// Whether a clocked frame taken at `taken` gives way to the next frame of its window queued.
 ///
-/// True when it is taken a full clock `period` or more after its `tick`, so
-/// the next frame's tick is due already: after a stall the frames ready
-/// meanwhile reach the `Present` count, and only the newest the screen.
-pub fn gives_way(tick: Instant, taken: Instant, period: Duration, newer_queued: bool) -> bool {
-    newer_queued && taken.saturating_duration_since(tick) >= period
+/// True when that frame's tick, `newer_tick`, is at or before `taken`, so it
+/// is due already: after a stall the frames ready meanwhile reach the
+/// `Present` count, and only the newest the screen. A newer frame whose tick
+/// is still ahead leaves the old one to be shown, however late: under a
+/// clock that outruns the display the next frame the rate rule let through
+/// is a refresh after it, and dropping the old one would leave its booked
+/// refresh without a frame.
+pub fn gives_way(taken: Instant, newer_tick: Option<Instant>) -> bool {
+    newer_tick.is_some_and(|tick| tick <= taken)
 }
 
 /// The tick [`next_clock_tick`] hands a frame `ready` on `schedule`, `None` on index overflow.

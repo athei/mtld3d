@@ -25,7 +25,7 @@ use std::{
     collections::VecDeque,
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
     thread::{self, JoinHandle},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 use block2::RcBlock;
@@ -542,15 +542,16 @@ fn show(
 
 /// `drop-late` when `frame`, taken at `now`, gives way to a newer frame of its window.
 ///
-/// See [`attachment::gives_way`].
+/// The queue is in tick order, so the window's first queued frame is the
+/// next one. See [`attachment::gives_way`].
 fn late_rule(clock: &ClockState, frame: &ClockFrame, now: Instant) -> Result<(), &'static str> {
-    let newer_queued = clock
+    let newer_tick = clock
         .lock()
         .queue
         .iter()
-        .any(|queued| Arc::ptr_eq(&queued.att, &frame.att));
-    let period = Duration::try_from_secs_f64(frame.clock.period_secs()).ok();
-    if period.is_some_and(|period| attachment::gives_way(frame.tick, now, period, newer_queued)) {
+        .find(|queued| Arc::ptr_eq(&queued.att, &frame.att))
+        .map(|queued| queued.tick);
+    if attachment::gives_way(now, newer_tick) {
         Err("drop-late")
     } else {
         Ok(())

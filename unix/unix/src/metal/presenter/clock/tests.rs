@@ -8,7 +8,7 @@
 //! another thread frees, and that leaving waits out the last show time; and
 //! the rules that drop a frame the show thread took.
 
-use std::{sync::mpsc, thread};
+use std::{sync::mpsc, thread, time::Duration};
 
 use mtld3d_shared::mtl::ColorSpacePolicy;
 use objc2_metal::MTLCreateSystemDefaultDevice;
@@ -85,9 +85,14 @@ fn frame(att: &Arc<Attachment>, seq: u64, slot: usize) -> ClockFrame {
 
 /// Queue `att`'s frame `seq` in `slot`, as a claim and a push leave it.
 fn queue(clock: &ClockState, att: &Arc<Attachment>, seq: u64, slot: usize) {
+    queue_frame_of(clock, frame(att, seq, slot));
+}
+
+/// Queue `frame`, as a claim and a push leave it.
+fn queue_frame_of(clock: &ClockState, frame: ClockFrame) {
     let mut inner = clock.lock();
-    att.clock_ring().set_use(slot, SlotUse::Queued);
-    inner.queue.push_back(frame(att, seq, slot));
+    frame.att.clock_ring().set_use(frame.slot, SlotUse::Queued);
+    inner.queue.push_back(frame);
 }
 
 /// Mark `att`'s slot `slot` showing, as the show thread's take does.
@@ -312,30 +317,73 @@ fn a_stop_frees_the_slots_of_the_queued_frames() {
     unregister(view);
 }
 
-/// A frame taken a clock period after its tick gives way to a newer frame of its window.
+/// Under a clock the display keeps up with, a frame taken after its successor's tick gives way.
 #[test]
 fn a_late_frame_with_a_newer_one_queued_is_dropped() {
     let (view_a, a) = window(0x5c);
     let (view_b, b) = window(0x5d);
     let clock = ClockState::new();
     let tick = Instant::now();
+    let next_tick = tick + Duration::from_millis(20);
     let late = tick + Duration::from_millis(25);
     let taken = frame_at(&a, 9, 0, tick, PAL_CLOCK);
-    queue(&clock, &b, 10, 0);
+    queue_frame_of(&clock, frame_at(&b, 10, 0, next_tick, PAL_CLOCK));
     assert_eq!(
         late_rule(&clock, &taken, late),
         Ok(()),
         "only another window's frame is queued"
     );
-    queue(&clock, &a, 11, 1);
+    queue_frame_of(&clock, frame_at(&a, 11, 1, next_tick, PAL_CLOCK));
     assert_eq!(late_rule(&clock, &taken, late), Err("drop-late"));
     assert_eq!(
         late_rule(&clock, &taken, tick + Duration::from_millis(19)),
         Ok(()),
-        "less than a period late"
+        "the newer frame's tick is not due"
     );
     unregister(view_a);
     unregister(view_b);
+}
+
+/// At 240 on 120 a frame taken past its own period is shown while its successor's tick is ahead.
+///
+/// The rate rule let the successor through a refresh later, two clock
+/// periods after the frame; dropping the frame would leave its booked
+/// refresh without one.
+#[test]
+fn a_frame_the_rate_rule_passed_is_kept_while_its_successor_is_not_due() {
+    let (view, att) = window(0x62);
+    let fast = clock_on(240, 120);
+    let clock = ClockState::new();
+    let tick = Instant::now();
+    let refresh = fast.outrun_refresh().expect("240 outruns 120");
+    let taken = frame_at(&att, 20, 0, tick, fast);
+    queue_frame_of(&clock, frame_at(&att, 22, 1, tick + refresh, fast));
+    for after_us in [4_200, 6_000, 8_000] {
+        assert_eq!(
+            late_rule(&clock, &taken, tick + Duration::from_micros(after_us)),
+            Ok(()),
+            "taken {after_us} us after its tick"
+        );
+    }
+    unregister(view);
+}
+
+/// After a stall, with two newer frames of the window already due, the old frame gives way.
+#[test]
+fn a_frame_behind_two_due_frames_is_dropped() {
+    let (view, att) = window(0x63);
+    let fast = clock_on(240, 120);
+    let period = Duration::from_secs_f64(fast.period_secs());
+    let clock = ClockState::new();
+    let tick = Instant::now();
+    let taken = frame_at(&att, 30, 0, tick, fast);
+    queue_frame_of(&clock, frame_at(&att, 31, 1, tick + period, fast));
+    queue_frame_of(&clock, frame_at(&att, 32, 2, tick + period * 2, fast));
+    assert_eq!(
+        late_rule(&clock, &taken, tick + period * 3),
+        Err("drop-late")
+    );
+    unregister(view);
 }
 
 /// A clock that outruns the display drops the frames that find no refresh free.
