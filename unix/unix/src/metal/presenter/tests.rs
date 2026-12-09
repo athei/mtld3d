@@ -67,6 +67,7 @@ fn state_with(inner: Inner) -> Arc<PresentState> {
         present_occluded: false,
         frame_signal: Arc::new(FrameSignal::new()),
         timer: WakeTimer::new().expect("a kqueue"),
+        clock: ClockState::new(),
     })
 }
 

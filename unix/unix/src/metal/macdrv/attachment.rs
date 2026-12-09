@@ -36,7 +36,7 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::{
-    sync::{Arc, LazyLock, Mutex},
+    sync::{Arc, LazyLock, Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -48,6 +48,7 @@ use objc2::{MainThreadMarker, rc::Retained};
 use rustc_hash::FxHashMap;
 
 use crate::metal::{
+    bounded_cast,
     command::{GeometryStreak, PresentGeometry},
     layer::{PresentClock, ScreenPixels},
     letterbox::PictureMargins,
@@ -260,6 +261,12 @@ pub struct Attachment {
     /// reconciliation that finds the window on another display; each writes
     /// its own half. Read by the presenter per present.
     present_clock_bits: AtomicU64,
+    /// Where the present clock's ticks are counted from, `None` until the first clocked present.
+    ///
+    /// Locked by the presenter of the device that owns the view, for a tick,
+    /// and by its show thread, for a refresh booking; each holds it for one
+    /// computation and takes nothing under it.
+    clock_schedule: Mutex<Option<ClockSchedule>>,
     /// Present pacing latched from the PE side, encoded by `pack_pacing`.
     ///
     /// Attach and the D3D9 Reset path both write it, and the display-follow
@@ -337,6 +344,7 @@ impl Attachment {
             unshown_release_ns: AtomicU64::new(0),
             undisplayed_paced: AtomicU32::new(0),
             present_clock_bits: AtomicU64::new(0),
+            clock_schedule: Mutex::new(None),
             present_pacing_bits: AtomicU64::new(latches.pacing_bits),
             current_backing_scale: AtomicU32::new(latches.backing_scale),
             present_streak: GeometryStreak::new(),
@@ -671,6 +679,31 @@ impl Attachment {
         before
     }
 
+    /// The tick a frame `ready` at that instant is released at under `clock`.
+    ///
+    /// What [`next_clock_tick`] answers on this record's schedule, which it
+    /// then advances.
+    pub fn clock_tick(&self, clock: PresentClock, ready: Instant) -> Instant {
+        let mut schedule = self
+            .clock_schedule
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        next_clock_tick(&mut schedule, clock, ready)
+    }
+
+    /// Whether the display has a refresh free for the frame with tick `tick`, booked if so.
+    ///
+    /// What [`takes_refresh`] answers on this record's schedule.
+    pub fn take_refresh(&self, tick: Instant, refresh: Duration) -> bool {
+        let mut schedule = self
+            .clock_schedule
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        schedule
+            .as_mut()
+            .is_none_or(|schedule| takes_refresh(&mut schedule.free_at, tick, refresh))
+    }
+
     /// The pacing word `pack_pacing` produced.
     #[must_use]
     pub fn pacing_bits(&self) -> u64 {
@@ -731,6 +764,96 @@ fn is_live(map: &FxHashMap<usize, Arc<Attachment>>, att: &Arc<Attachment>) -> bo
 pub fn next_unshown_release(last: Option<Instant>, ready: Instant, duration: Duration) -> Instant {
     last.and_then(|last| last.checked_add(duration))
         .map_or(ready, |at| at.max(ready))
+}
+
+/// Where a present clock's ticks are counted from, one per attachment.
+pub struct ClockSchedule {
+    /// The rate the ticks belong to, in micro-hertz; another one restarts the schedule.
+    rate_micro_hz: u32,
+    /// Tick 0.
+    start: Instant,
+    /// The index of the tick the last released frame took.
+    last: u32,
+    /// The earliest tick that finds a display refresh free ([`takes_refresh`]), `None` = any.
+    free_at: Option<Instant>,
+}
+
+/// When a frame `ready` at that instant is released under `clock`.
+///
+/// Tick `k` is `start + k * period`, computed from `start` in `f64` seconds
+/// each time rather than summed, so a 59.94 Hz clock does not drift however
+/// long it runs. A frame takes the first tick at or after the time it was
+/// ready, never one at or before the tick the previous frame took, so the
+/// schedule itself never shifts. The schedule restarts with tick 0 at
+/// `ready` on the first clocked present, when the clock's rate changes, and
+/// when the index would overflow. The display's rate is no part of it: a
+/// window moved to another display keeps its ticks.
+pub fn next_clock_tick(
+    schedule: &mut Option<ClockSchedule>,
+    clock: PresentClock,
+    ready: Instant,
+) -> Instant {
+    if let Some(current) = schedule
+        .as_mut()
+        .filter(|current| current.rate_micro_hz == clock.rate_micro_hz)
+        && let Some(at) = advance_clock_schedule(current, clock, ready)
+    {
+        return at;
+    }
+    *schedule = Some(ClockSchedule {
+        rate_micro_hz: clock.rate_micro_hz,
+        start: ready,
+        last: 0,
+        free_at: None,
+    });
+    ready
+}
+
+/// Whether the display has a refresh free for a frame with tick `tick`, booking it if so.
+///
+/// For a clock that outruns the display, which has one refresh per `refresh`
+/// period, tracked on tick times. A frame whose tick is at or after `free_at`
+/// is shown and books a refresh from the later of `free_at` and one refresh
+/// before its tick, so a pause in the frames saves up one refresh at most; an
+/// earlier frame is dropped.
+pub fn takes_refresh(free_at: &mut Option<Instant>, tick: Instant, refresh: Duration) -> bool {
+    if free_at.is_some_and(|free| tick < free) {
+        return false;
+    }
+    let earliest = tick.checked_sub(refresh).unwrap_or(tick);
+    let from = free_at.map_or(earliest, |free| free.max(earliest));
+    *free_at = from.checked_add(refresh);
+    true
+}
+
+/// Whether a clocked frame taken at `taken` gives way to the newer frame queued behind it.
+///
+/// True when it is taken a full clock `period` or more after its `tick`, so
+/// the next frame's tick is due already: after a stall the frames ready
+/// meanwhile reach the `Present` count, and only the newest the screen.
+pub fn gives_way(tick: Instant, taken: Instant, period: Duration, newer_queued: bool) -> bool {
+    newer_queued && taken.saturating_duration_since(tick) >= period
+}
+
+/// The tick [`next_clock_tick`] hands a frame `ready` on `schedule`, `None` on index overflow.
+fn advance_clock_schedule(
+    schedule: &mut ClockSchedule,
+    clock: PresentClock,
+    ready: Instant,
+) -> Option<Instant> {
+    let period = clock.period_secs();
+    let elapsed = ready
+        .saturating_duration_since(schedule.start)
+        .as_secs_f64();
+    let due = bounded_cast::f64_to_u32_saturating((elapsed / period).ceil());
+    let tick = due.max(schedule.last.checked_add(1)?);
+    if tick == u32::MAX {
+        return None;
+    }
+    let offset = Duration::try_from_secs_f64(f64::from(tick) * period).ok()?;
+    let at = schedule.start.checked_add(offset)?;
+    schedule.last = tick;
+    Some(at)
 }
 
 /// How one paced present moves a run of undisplayed ones that stood at `before`.

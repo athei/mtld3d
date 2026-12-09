@@ -10,14 +10,16 @@
 //! holds each paced present to that duration on its own clock before it
 //! skips the drawable, or acquires one under `debug.presentOccluded`; into a
 //! visible window whose recent paced presents all came back undisplayed it
-//! holds them the same way and still presents them. An `IMMEDIATE` present
-//! without a frame cap counts GPU completion alone.
+//! holds them the same way and still presents them. A frame under a present
+//! clock finishes at its tick. An `IMMEDIATE` present without a frame cap
+//! counts GPU completion alone.
 //!
 //! The paced half is the device's [`FrameSignal`]: the submit thread notes
 //! each submission before its draw buffer commits, the presenter resolves a
-//! paced present when the drawable is presented or the packet is dropped,
-//! and the signal publishes into a PE-owned counter the sequence below which
-//! nothing paced is outstanding, so a `Present` whose target has finished
+//! paced present when the drawable is presented, the packet is dropped, or
+//! its clock tick comes, and the signal publishes into a PE-owned counter
+//! the sequence below which nothing paced is outstanding, so a `Present`
+//! whose target has finished
 //! never crosses into native code. The wait itself runs on the API thread
 //! and wakes on every event that can end it: a draw buffer retiring, a paced
 //! present resolving, a `Reset`, a present the presenter drops because the

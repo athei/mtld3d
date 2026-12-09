@@ -82,7 +82,13 @@ objc2-metal = { version = "0.3", features = [
     "MTLVertexDescriptor",
 ] }
 objc2-metal-fx = { version = "0.3", features = ["MTLFXSpatialScaler"] }
-objc2-quartz-core = { version = "0.3", features = ["CAMetalLayer", "CATransaction", "objc2-metal"] }
+objc2-quartz-core = { version = "0.3", features = [
+    "CABase",
+    "CAMetalLayer",
+    "CATransaction",
+    "objc2-core-foundation",
+    "objc2-metal",
+] }
 rustc-hash = "2"
 # The global allocator of the native dylib, with the `build_cc` configuration
 # the PE side ships (windows/Cargo.toml). Both lockfiles resolve the same
