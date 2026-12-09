@@ -1153,7 +1153,9 @@ fn pop_front(inner: &mut Inner, seq: u64, committed: bool) -> Option<PresentPack
 ///
 /// The frame takes its tick from the window's schedule. Into an occluded
 /// window it is held to the tick and dropped, as an unshown present is held
-/// to its pace. Otherwise the present pass writes a ring slot of the
+/// to its pace. A frame the display has no refresh for is dropped by the
+/// rate rule ([`clock::rate_rule`]) before it claims a slot. Otherwise the
+/// present pass writes a ring slot of the
 /// drawable's size and format, its buffer commits as a present's does, and
 /// the show thread gets the frame. Shown or dropped, the frame then ends in
 /// [`release_at_tick`], so its `Present` returns on the clock either way, and
@@ -1188,6 +1190,7 @@ fn present_clocked(
         }
     };
     let outcome = prepared.and_then(|(layer, size)| {
+        clock::rate_rule(att, present_clock, tick)?;
         let (slot, target) = clock::claim(
             &state.clock,
             att,

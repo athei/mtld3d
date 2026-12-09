@@ -939,14 +939,19 @@ pub fn set_display_sync_enabled(
     att.set_clock_rate(clock_micro_hz);
     // The counterpart of the attach line, so a log says which present the
     // guest's pacing change reached the layer on. One line per Reset that
-    // changed the pacing, off the encoder thread, not per frame.
+    // changed the pacing, off the encoder thread, not per frame. A layer
+    // without a clock logs the line it always did.
+    let clock = if clock_micro_hz == 0 {
+        String::new()
+    } else {
+        format!(", clock {}", micro_hertz::hz(clock_micro_hz))
+    };
     info!(
         target: LOG_TARGET,
-        "present: layer {layer_addr:#x} re-paced (vsync {}, maxFps {}, modeHz {}, clock {})",
+        "present: layer {layer_addr:#x} re-paced (vsync {}, maxFps {}, modeHz {}{clock})",
         if pacing.vsync_requested { "on" } else { "off" },
         pacing.max_fps,
         pacing.mode_hz,
-        micro_hertz::hz(clock_micro_hz),
     );
     if att.request_refresh() {
         run_on_main_thread_async(move || refresh_attachment_on_main(&att));

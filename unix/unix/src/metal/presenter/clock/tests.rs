@@ -344,10 +344,7 @@ fn a_frame_that_finds_no_refresh_is_dropped() {
     let (view, att) = window(0x5e);
     let start = Instant::now();
     att.clock_tick(FAST_CLOCK, start);
-    let rule = |ms: u64| {
-        let tick = start + Duration::from_millis(ms);
-        rate_rule(&frame_at(&att, ms, 0, tick, FAST_CLOCK))
-    };
+    let rule = |ms: u64| rate_rule(&att, FAST_CLOCK, start + Duration::from_millis(ms));
     assert_eq!(rule(0), Ok(()));
     assert_eq!(
         rule(8),
@@ -356,33 +353,99 @@ fn a_frame_that_finds_no_refresh_is_dropped() {
     );
     assert_eq!(rule(12), Err("drop-rate"));
     assert_eq!(rule(17), Ok(()));
-    let keeps_up = frame_at(&att, 1, 0, start, PAL_CLOCK);
     assert_eq!(
-        rate_rule(&keeps_up),
+        rate_rule(&att, PAL_CLOCK, start),
         Ok(()),
         "a display that keeps up drops nothing"
     );
     unregister(view);
 }
 
-/// Only a frame that reaches the rate rule books its refresh.
+/// A clock of `rate_hz` on a display of `display_hz`.
+fn clock_on(rate_hz: u32, display_hz: u32) -> PresentClock {
+    PresentClock {
+        rate_micro_hz: rate_hz * 1_000_000,
+        display_micro_hz: display_hz * 1_000_000,
+    }
+}
+
+/// The ticks of a minute of a game that is always ready under `clock` that pass the rate rule.
 ///
-/// A frame dropped before it leaves the refresh to the next.
-#[test]
-fn a_frame_dropped_before_the_rate_rule_books_no_refresh() {
-    let (view, att) = window(0x5f);
-    let start = Instant::now();
-    att.clock_tick(FAST_CLOCK, start);
-    let rule = |ms: u64| {
-        let tick = start + Duration::from_millis(ms);
-        rate_rule(&frame_at(&att, ms, 0, tick, FAST_CLOCK))
-    };
-    assert_eq!(rule(0), Ok(()));
-    assert_eq!(rule(8), Ok(()));
-    assert_eq!(
-        rule(25),
-        Ok(()),
-        "the frames at 17 ms and 21 ms were dropped earlier and booked nothing"
-    );
+/// Every tick reaches the rule, as on the presenter, which decides before a
+/// frame claims a slot.
+fn ticks_shown_in_a_minute(hwnd: u64, clock: PresentClock) -> Vec<Instant> {
+    let (view, att) = window(hwnd);
+    let ready = Instant::now();
+    let frames = clock.rate_micro_hz / 1_000_000 * 60;
+    let shown = (0..frames)
+        .map(|_| att.clock_tick(clock, ready))
+        .filter(|&tick| rate_rule(&att, clock, tick).is_ok())
+        .collect();
     unregister(view);
+    shown
+}
+
+/// 240 on 120 shows every other tick, one per display refresh, whatever the display's phase.
+#[test]
+fn a_clock_at_twice_the_display_shows_one_frame_per_refresh_for_a_minute() {
+    let clock = clock_on(240, 120);
+    let shown = ticks_shown_in_a_minute(0x60, clock);
+    assert_eq!(
+        shown.len(),
+        7201,
+        "one per refresh, and the refresh before the first tick"
+    );
+    let refresh = clock.outrun_refresh().expect("240 outruns 120");
+    let period = Duration::from_secs_f64(clock.period_secs());
+    // The first tick and the next both pass: the first books the refresh
+    // before its tick.
+    let steady = &shown[1..];
+    let gaps: Vec<Duration> = steady[1..]
+        .windows(2)
+        .map(|pair| pair[1] - pair[0])
+        .collect();
+    assert!(
+        gaps.iter()
+            .all(|gap| gap.abs_diff(period * 2) <= Duration::from_nanos(1)),
+        "after the start, the frames are two ticks apart: {:?}",
+        gaps.iter()
+            .find(|gap| gap.abs_diff(period * 2) > Duration::from_nanos(1))
+    );
+    for eighth in 0..8_u32 {
+        let phase = steady[1]
+            .checked_sub(refresh * (2 * eighth + 1) / 16)
+            .expect("the test started more than a refresh after boot");
+        let mut per_refresh = vec![0_u32; 7200];
+        for &tick in &steady[1..] {
+            let index = (tick - phase).as_nanos() / refresh.as_nanos();
+            if let Some(count) = per_refresh.get_mut(usize::try_from(index).expect("fits usize")) {
+                *count += 1;
+            }
+        }
+        let full = &per_refresh[..7190];
+        assert!(
+            full.iter().all(|&count| count == 1),
+            "display phase {eighth}/8: a refresh without a frame or with two: {:?}",
+            full.iter().position(|&count| count != 1)
+        );
+    }
+}
+
+/// 144 on 120 drops one tick in six and never two in a row.
+#[test]
+fn a_clock_at_144_on_120_shows_one_frame_per_refresh_for_a_minute() {
+    let clock = clock_on(144, 120);
+    let shown = ticks_shown_in_a_minute(0x61, clock);
+    assert_eq!(
+        shown.len(),
+        7201,
+        "one per refresh, and the refresh before the first tick"
+    );
+    let period = Duration::from_secs_f64(clock.period_secs());
+    assert!(
+        shown
+            .windows(2)
+            .all(|pair| pair[1] - pair[0] <= period * 2 + Duration::from_nanos(1)),
+        "no two ticks in a row are dropped"
+    );
 }

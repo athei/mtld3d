@@ -362,6 +362,23 @@ pub fn trace(seq: u64, tick: Instant, outcome: &str) {
     );
 }
 
+/// `drop-rate` when `clock` outruns the display and no refresh is free for `att`'s frame at `tick`.
+///
+/// Decided on the presenter, from the tick times alone, before the frame
+/// claims a slot: a frame the display has no refresh for costs no pass and
+/// no slot, so every frame of the clock reaches the rule and the frames it
+/// lets through are a refresh apart. Decided on the show thread instead, it
+/// saw only the frames the full ring and the late rule had left, and paired
+/// adjacent ticks half a refresh apart. A frame that passes books its
+/// refresh ([`attachment::Attachment::take_refresh`]), which stays booked if
+/// the frame is dropped later.
+pub fn rate_rule(att: &Attachment, clock: PresentClock, tick: Instant) -> Result<(), &'static str> {
+    match clock.outrun_refresh() {
+        Some(refresh) if !att.take_refresh(tick, refresh) => Err("drop-rate"),
+        _ => Ok(()),
+    }
+}
+
 /// Start `record`'s show thread unless it runs; `false` when it cannot start, logged once.
 ///
 /// A frame thread: every clocked frame's show time depends on it.
@@ -444,10 +461,10 @@ fn take(clock: &ClockState) -> Option<ClockFrame> {
 /// framebuffer-only, so the copy is a render pass
 /// ([`command::encode_exact_copy`]); a drawable of another size or format
 /// than the slot, after a resize or a display change, drops the frame and the
-/// next one is written at the new size. The rate rule
-/// ([`rate_rule`]) books a refresh only for a frame that is presented. The
-/// buffer commits at once, mostly a period or more before the frame's time:
-/// committing near the tick left the display's intervals uneven. The copy's
+/// next one is written at the new size. The rate rule ([`rate_rule`]) ran
+/// on the presenter before the frame got here. The buffer commits at once,
+/// mostly a period or more before the frame's time: committing near the
+/// tick left the display's intervals uneven. The copy's
 /// completion frees the slot. The buffer is not registered for the
 /// retirement waits: an idle wait waits for the slots instead ([`settle`]).
 fn show(
@@ -487,7 +504,6 @@ fn show(
     if !command::encode_exact_copy(&cb, &slot_texture, &PresentTarget::whole(&target)) {
         return Err("drop-copy");
     }
-    rate_rule(frame)?;
     let (now, host_now) = host_clock_now();
     let show_target = frame.clock.show_target(frame.tick, now);
     let show_at = host_seconds_at(show_target, now, host_now);
@@ -538,17 +554,6 @@ fn late_rule(clock: &ClockState, frame: &ClockFrame, now: Instant) -> Result<(),
         Err("drop-late")
     } else {
         Ok(())
-    }
-}
-
-/// `drop-rate` when the clock outruns the display and no refresh is free for `frame`.
-///
-/// A frame that passes books its refresh
-/// ([`attachment::Attachment::take_refresh`]).
-fn rate_rule(frame: &ClockFrame) -> Result<(), &'static str> {
-    match frame.clock.outrun_refresh() {
-        Some(refresh) if !frame.att.take_refresh(frame.tick, refresh) => Err("drop-rate"),
-        _ => Ok(()),
     }
 }
 
