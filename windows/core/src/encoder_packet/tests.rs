@@ -1241,9 +1241,11 @@ fn fixed_metadata_records_keep_alignment_across_chunk_rollover() {
     .unwrap()
     {}
     assert_eq!(seen, 3);
+    // A 24-byte record and its 8-byte header make a 32-byte command, so every
+    // payload, before the rollover and after it, sits 8 bytes past a 16-byte line.
     assert_eq!(
-        alignment_residues & !(1 | (1 << 8)),
-        0,
+        alignment_residues,
+        1 << 8,
         "every payload is 8-byte aligned, on both sides of the rollover"
     );
     drop(
