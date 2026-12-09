@@ -150,8 +150,11 @@ divergences from D3D9 it keeps on purpose. The tested games are in
   presenter thread, so while it holds a clocked window's frame to its tick,
   or a hidden window's paced frame to its pace, a present into another
   window of the same device (an additional swap chain) waits behind it and
-  goes no faster than that window's rate. A device with one window is
-  unaffected ([#1397](https://github.com/athei/mtld3d/issues/1397)).
+  goes no faster than that window's rate. It has one show thread too, so
+  while one clocked window's `nextDrawable` waits out its 1 s timeout, the
+  frames of the device's other clocked windows wait behind it. A device
+  with one window is unaffected
+  ([#1397](https://github.com/athei/mtld3d/issues/1397)).
 - `D3DCREATE_MULTITHREADED`: a device created with it, and every object it
   creates, may be called from any thread; each entry point holds a reentrant
   per-device lock, and a device created without the flag pays nothing.

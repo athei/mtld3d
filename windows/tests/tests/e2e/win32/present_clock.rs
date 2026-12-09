@@ -7,7 +7,8 @@
 //! runs in a child with a private log and reads back the clock line the
 //! attachment logged for each window and the drawables the show thread
 //! acquired for it. A window that acquires no drawable (a locked screen, or
-//! a display that shows no window) is not timed, with a note.
+//! a display that shows no window) is timed all the same, with a note: its
+//! frames are held to their ticks unshown.
 
 use std::time::{Duration, Instant};
 
@@ -55,9 +56,7 @@ fn a_present_clock_paces_one_and_two_and_leaves_immediate_alone() {
 }
 
 fn workload() {
-    if !assert_clock_pace(D3DPRESENT_INTERVAL_ONE, 50, Duration::from_millis(20)) {
-        return;
-    }
+    assert_clock_pace(D3DPRESENT_INTERVAL_ONE, 50, Duration::from_millis(20));
     assert_clock_pace(D3DPRESENT_INTERVAL_TWO, 25, Duration::from_millis(40));
     let h = shown_window(D3DPRESENT_INTERVAL_IMMEDIATE);
     for _ in 0..IMMEDIATE_PRESENTS {
@@ -95,12 +94,14 @@ fn clock_lines(hwnd: usize) -> Vec<String> {
     logged_lines(&format!("window {hwnd:#x} clocked at"))
 }
 
-/// Time a window's presents at `interval` against `period`; `false` when it was not timed.
+/// Time a window's presents at `interval` against `period`.
 ///
 /// The clock line has to name `rate_hz`, the mean has to be within 5 % of
-/// `period` and the median within 10 %. A window that acquired no drawable
-/// is not timed, with a note.
-fn assert_clock_pace(interval: u32, rate_hz: u32, period: Duration) -> bool {
+/// `period` and the median within 10 %. A frame the show thread cannot show
+/// is held to its tick all the same, so the pace holds without a drawable;
+/// a window that acquired none (a locked screen, or a display that shows no
+/// window) gets a note that its frames were not shown.
+fn assert_clock_pace(interval: u32, rate_hz: u32, period: Duration) {
     let h = shown_window(interval);
     for _ in 0..WARMUP {
         present(&h);
@@ -120,9 +121,8 @@ fn assert_clock_pace(interval: u32, rate_hz: u32, period: Duration) -> bool {
     if drawables == 0 {
         eprintln!(
             "{rate_hz} Hz: the shown window acquired no drawable (a locked screen, or a display \
-             that shows no window); not timed"
+             that shows no window); its frames were held to their ticks unshown"
         );
-        return false;
     }
     let clocked = clock_lines(hwnd);
     assert!(
@@ -148,5 +148,4 @@ fn assert_clock_pace(interval: u32, rate_hz: u32, period: Duration) -> bool {
         median >= period.mul_f64(0.9) && median <= period.mul_f64(1.1),
         "{report}: the median is off"
     );
-    true
 }
