@@ -9,6 +9,7 @@
 use log::info;
 use mtld3d_shared::{
     log_once_warn,
+    micro_hertz::{self, MICRO_HZ_PER_HZ},
     mtl::{ColorSpacePolicy, SoftwareCursorPolicy},
 };
 
@@ -19,6 +20,18 @@ use crate::app_profile::AppProfile;
 /// The pool is constructed before any configuration is resolved and sized
 /// from this, so the number lives here and nowhere else.
 pub const DEFAULT_PAGEBOX_POOL_CAP_BYTES: u64 = 128 * 1024 * 1024;
+
+/// Decimal places `present.clock` keeps: the rate is stored in micro-hertz.
+const CLOCK_PLACES: u32 = 6;
+
+/// The lowest non-zero `present.clock`, 1 Hz.
+///
+/// A clock below one frame a second is a typo rather than a frame rate, and
+/// the frame-latency wait scales its timeout with the clock's period.
+const CLOCK_MIN_MICRO_HZ: u32 = MICRO_HZ_PER_HZ;
+
+/// The highest `present.clock`, 1000 Hz, which keeps the micro-hertz value inside a `u32`.
+const CLOCK_MAX_MICRO_HZ: u32 = 1000 * MICRO_HZ_PER_HZ;
 
 /// Resolved runtime configuration.
 ///
@@ -254,6 +267,16 @@ pub struct Mtld3dConfig {
     /// otherwise-unthrottled free-run. `0` = uncapped. Default: `0`.
     /// File key: `present.maxFps`.
     pub present_max_fps: u32,
+    /// The rate presents are released at in micro-hertz, `0` = no clock.
+    ///
+    /// For games that count presents to time themselves. A swap chain at
+    /// `DEFAULT` or `ONE` presents once per tick, one at `TWO` to `FOUR` once
+    /// per second to fourth tick, also on a display that runs the rate itself;
+    /// `IMMEDIATE` is not clocked. Under a clock, `present.maxFps` and a
+    /// fullscreen mode's rate pace only `IMMEDIATE`. The file takes `0` or a
+    /// rate from 1 to 1000 Hz, decimals allowed up to six places (`59.94` is
+    /// `59_940_000`). Default: `0`. File key: `present.clock`.
+    pub present_clock_micro_hz: u32,
     /// Frames the GPU may fall behind `Present`, overriding the game's own request.
     ///
     /// `0` is `auto`: an extended device enforces what its
@@ -402,6 +425,7 @@ impl Default for Mtld3dConfig {
             },
             pagebox_pool_cap_bytes: DEFAULT_PAGEBOX_POOL_CAP_BYTES,
             present_max_fps: 0,
+            present_clock_micro_hz: 0,
             present_max_frame_latency: 0,
             render_scale_percent: 100,
             render_lod_bias: true,
@@ -578,6 +602,18 @@ pub fn log_options(cfg: &Mtld3dConfig) {
     );
     info!(
         target: crate::LOG_TARGET,
+        "config: present.clock = {}",
+        micro_hertz::hz(cfg.present_clock_micro_hz)
+    );
+    if cfg.present_clock_micro_hz != 0 && cfg.present_max_fps != 0 {
+        log_once_warn!(
+            target: crate::LOG_TARGET,
+            "config: present.clock is set, so present.maxFps = {} caps IMMEDIATE presents only",
+            cfg.present_max_fps
+        );
+    }
+    info!(
+        target: crate::LOG_TARGET,
         "config: present.maxFrameLatency = {}",
         frame_latency_label(cfg.present_max_frame_latency)
     );
@@ -672,6 +708,7 @@ fn apply(cfg: &mut Mtld3dConfig, source: &str, key: &str, value: &str) {
             assign_cap_mb(source, key, value, &mut cfg.pagebox_pool_cap_bytes);
         }
         "present.maxFps" => assign_max_fps(source, value, &mut cfg.present_max_fps),
+        "present.clock" => assign_clock(source, value, &mut cfg.present_clock_micro_hz),
         "present.maxFrameLatency" => {
             assign_frame_latency(source, value, &mut cfg.present_max_frame_latency);
         }
@@ -790,6 +827,26 @@ fn assign_max_fps(source: &str, value: &str, slot: &mut u32) {
     }
 }
 
+fn assign_clock(source: &str, value: &str, slot: &mut u32) {
+    // `0` means no clock; any other value is a rate in Hz, written as a
+    // decimal and stored in micro-hertz.
+    let micro_hz = parse_decimal(value, CLOCK_PLACES).filter(|&micro_hz| {
+        micro_hz == 0 || (CLOCK_MIN_MICRO_HZ..=CLOCK_MAX_MICRO_HZ).contains(&micro_hz)
+    });
+    if let Some(micro_hz) = micro_hz {
+        *slot = micro_hz;
+    } else {
+        log_once_warn!(
+            target: crate::LOG_TARGET,
+            "{source}: 'present.clock = {value}' is not 0 or a rate from {min} to {max} Hz → \
+             kept {kept}",
+            min = micro_hertz::hz(CLOCK_MIN_MICRO_HZ),
+            max = micro_hertz::hz(CLOCK_MAX_MICRO_HZ),
+            kept = micro_hertz::hz(*slot)
+        );
+    }
+}
+
 fn assign_frame_latency(source: &str, value: &str, slot: &mut u32) {
     // `auto` (stored as 0) follows the game; a number replaces it.
     if value.eq_ignore_ascii_case("auto") {
@@ -827,7 +884,7 @@ fn assign_render_scale(source: &str, value: &str, slot: &mut u32) {
     // Written as a decimal (`0.75`) because that is how a resolution scale
     // reads, stored as a percentage because everything downstream is integer
     // arithmetic.
-    let percent = parse_hundredths(value)
+    let percent = parse_decimal(value, 2)
         .filter(|p| (RENDER_SCALE_MIN_PERCENT..=RENDER_SCALE_MAX_PERCENT).contains(p));
     if let Some(p) = percent {
         *slot = p;
@@ -842,34 +899,38 @@ fn assign_render_scale(source: &str, value: &str, slot: &mut u32) {
     }
 }
 
-/// Parse a non-negative decimal such as `0.75` into hundredths (`75`).
+/// Parse a non-negative decimal into units of `10^-places`: `59.94` at six places is `59_940_000`.
 ///
-/// Deliberately integer-only. Going through `f32` would need a float-to-int
-/// cast that no bound check can make total, and it would put the exactness of
-/// a user-visible setting at the mercy of binary rounding. Digits past the
-/// hundredths place are truncated; anything that is not a plain decimal
-/// (`-1`, `1e20`, `inf`, `NaN`, `half`) fails the digit parse and returns
-/// `None`.
-fn parse_hundredths(value: &str) -> Option<u32> {
+/// Deliberately integer-only. Going through a float would need a
+/// float-to-int cast that no bound check can make total, and it would put the
+/// exactness of a user-visible setting at the mercy of binary rounding.
+/// Digits past `places` are truncated, and fewer are padded (`0.5` at two
+/// places is `50`, `60.` is `60` whole units). Anything that is not a plain
+/// decimal (`-1`, `1e20`, `inf`, `NaN`, `half`, an empty string) fails the
+/// digit parse and returns `None`, as does a value past `u32::MAX` units.
+fn parse_decimal(value: &str, places: u32) -> Option<u32> {
     let trimmed = value.trim();
     let (int_part, frac_part) = trimmed.split_once('.').unwrap_or((trimmed, ""));
+    if int_part.is_empty() && frac_part.is_empty() {
+        return None;
+    }
     let units: u32 = if int_part.is_empty() {
         0
     } else {
         int_part.parse().ok()?
     };
-    let mut hundredths = 0;
-    for (i, ch) in frac_part.chars().enumerate() {
+    let mut fraction: u32 = 0;
+    let mut taken = 0;
+    for ch in frac_part.chars() {
         let digit = ch.to_digit(10)?;
-        if i < 2 {
-            hundredths = hundredths * 10 + digit;
+        if taken < places {
+            fraction = fraction * 10 + digit;
+            taken += 1;
         }
     }
-    // Pad a single fractional digit out to hundredths (`0.5` → 50).
-    if frac_part.len() == 1 {
-        hundredths *= 10;
-    }
-    units.checked_mul(100)?.checked_add(hundredths)
+    let scale = 10_u32.checked_pow(places)?;
+    let fraction = fraction.checked_mul(10_u32.checked_pow(places - taken)?)?;
+    units.checked_mul(scale)?.checked_add(fraction)
 }
 
 fn assign_bool(source: &str, key: &str, value: &str, slot: &mut bool) {

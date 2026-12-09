@@ -28,7 +28,7 @@ fn attach_metal_layer_layout() {
     // 2*u64 + 2*u32 + 2*u64 + 2*u32 + 1*u32 + 1*ColorSpacePolicy
     // + 2*u32 + 1*u64 + 1*SoftwareCursorPolicy + 1*u32 + 2*u64 + 4*u32 + 1*u64 + 2*u32
     // = 16 + 8 + 16 + 8 + 4 + 4 + 8 + 8 + 4 + 4 + 16 + 16 + 8 + 8 = 128 (the 4-byte
-    // fields pair up on both sides of each u64, and `pad0` pairs `mode_hz`).
+    // fields pair up on both sides of each u64, and `clock_micro_hz` pairs `mode_hz`).
     assert_eq!(core::mem::align_of::<AttachMetalLayerParams>(), 8);
     assert_eq!(core::mem::size_of::<AttachMetalLayerParams>(), 128);
     assert_eq!(
@@ -56,7 +56,10 @@ fn attach_metal_layer_layout() {
         112
     );
     assert_eq!(core::mem::offset_of!(AttachMetalLayerParams, mode_hz), 120);
-    assert_eq!(core::mem::offset_of!(AttachMetalLayerParams, pad0), 124);
+    assert_eq!(
+        core::mem::offset_of!(AttachMetalLayerParams, clock_micro_hz),
+        124
+    );
 }
 
 #[test]

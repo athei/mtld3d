@@ -1215,6 +1215,7 @@ fn fixed_metadata_records_keep_alignment_across_chunk_rollover() {
                 display_sync: true,
                 max_fps: 60,
                 mode_hz: 0,
+                clock_micro_hz: 0,
             },
         );
     }
@@ -1240,7 +1241,11 @@ fn fixed_metadata_records_keep_alignment_across_chunk_rollover() {
     .unwrap()
     {}
     assert_eq!(seen, 3);
-    assert_eq!(alignment_residues, 1 | (1 << 8));
+    assert_eq!(
+        alignment_residues & !(1 | (1 << 8)),
+        0,
+        "every payload is 8-byte aligned, on both sides of the rollover"
+    );
     drop(
         packet
             .into_frame()

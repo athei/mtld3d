@@ -49,7 +49,7 @@ use rustc_hash::FxHashMap;
 
 use crate::metal::{
     command::{GeometryStreak, PresentGeometry},
-    layer::ScreenPixels,
+    layer::{PresentClock, ScreenPixels},
     letterbox::PictureMargins,
 };
 
@@ -253,6 +253,13 @@ pub struct Attachment {
     /// window counts as unshown although it reads visible
     /// ([`Attachment::displays_nothing`]).
     undisplayed_paced: AtomicU32,
+    /// The present clock's rate and the display's precise rate, as `PresentClock::to_bits`.
+    ///
+    /// The rate, `0` for no clock, is written by attach and by the D3D9
+    /// Reset path, the display's rate by attach and by the main-thread
+    /// reconciliation that finds the window on another display; each writes
+    /// its own half. Read by the presenter per present.
+    present_clock_bits: AtomicU64,
     /// Present pacing latched from the PE side, encoded by `pack_pacing`.
     ///
     /// Attach and the D3D9 Reset path both write it, and the display-follow
@@ -329,6 +336,7 @@ impl Attachment {
             min_present_duration_bits: AtomicU64::new(0),
             unshown_release_ns: AtomicU64::new(0),
             undisplayed_paced: AtomicU32::new(0),
+            present_clock_bits: AtomicU64::new(0),
             present_pacing_bits: AtomicU64::new(latches.pacing_bits),
             current_backing_scale: AtomicU32::new(latches.backing_scale),
             present_streak: GeometryStreak::new(),
@@ -627,6 +635,40 @@ impl Attachment {
     #[must_use]
     pub fn displays_nothing(&self) -> bool {
         self.undisplayed_paced.load(Ordering::Relaxed) >= UNDISPLAYED_PACED_LIMIT
+    }
+
+    /// The clock the window's presents are released on, `None` while the window has none.
+    #[must_use]
+    pub fn present_clock(&self) -> Option<PresentClock> {
+        PresentClock::from_bits(self.present_clock_bits.load(Ordering::Relaxed))
+    }
+
+    /// Set the clock's rate in micro-hertz, `0` for none, and keep the display's rate.
+    pub fn set_clock_rate(&self, rate_micro_hz: u32) {
+        self.update_clock(|_, display| (rate_micro_hz, display));
+    }
+
+    /// Set the display's precise rate in micro-hertz, and keep the clock's; `true` when it moved.
+    pub fn set_display_rate(&self, display_micro_hz: u32) -> bool {
+        let before = self.update_clock(|rate, _| (rate, display_micro_hz));
+        before & u64::from(u32::MAX) != u64::from(display_micro_hz)
+    }
+
+    /// Rewrite the clock word's halves with `update(rate, display)`; returns the word before.
+    ///
+    /// A compare-and-swap loop, so the Reset path writing the rate and the
+    /// main thread writing the display's rate never lose each other's half.
+    fn update_clock(&self, update: impl Fn(u32, u32) -> (u32, u32)) -> u64 {
+        let (Ok(before) | Err(before)) =
+            self.present_clock_bits
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |bits| {
+                    let rate = u32::try_from(bits >> 32).expect("32 bits remain above the shift");
+                    let display =
+                        u32::try_from(bits & u64::from(u32::MAX)).expect("masked to u32::MAX");
+                    let (rate, display) = update(rate, display);
+                    Some(PresentClock::to_bits(rate, display))
+                });
+        before
     }
 
     /// The pacing word `pack_pacing` produced.

@@ -5,7 +5,8 @@
 //! on top of it; the user's `present.maxFps` rides the same ceiling. A
 //! fullscreen vsync device also hands on the refresh rate its request names,
 //! which the unix side applies only on a display whose rate is a whole
-//! multiple of it.
+//! multiple of it. Under `present.clock` the layer is paced by a clock
+//! instead, at a rate the interval sets ([`clock_rate_for`]).
 
 use mtld3d_types::{
     D3DMULTISAMPLE_NONE, D3DPRESENT_BACK_BUFFERS_MAX, D3DPRESENT_BACK_BUFFERS_MAX_EX,
@@ -51,11 +52,16 @@ impl DisplaySync {
 /// because the two apply differently: a ceiling always holds, while the mode
 /// rate holds only on a display whose rate is a whole multiple of it, which
 /// only the unix side knows.
+///
+/// `clock_micro_hz` is the rate of the present clock ([`clock_rate_for`]),
+/// `0` for none. A clocked layer carries no ceiling and no mode rate: the
+/// clock alone paces it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LayerPacing {
     pub display_sync: bool,
     pub max_fps: u32,
     pub mode_hz: u32,
+    pub clock_micro_hz: u32,
 }
 
 /// Validate the swap-effect, back-buffer-count and presentation-interval fields.
@@ -229,23 +235,52 @@ pub const fn effective_max_fps(interval: u32, refresh_hz: u32, configured: u32) 
     }
 }
 
+/// The present clock's rate for `interval` under `present.clock` at `clock_micro_hz`, `0` for none.
+///
+/// `DEFAULT`, `ONE` and a pattern that names no interval present once per
+/// tick, at the clock's rate. `TWO` to `FOUR` present once per second to
+/// fourth tick, at the rate divided by the interval and rounded to the
+/// nearest micro-hertz. `IMMEDIATE` is not clocked.
+#[must_use]
+pub const fn clock_rate_for(interval: u32, clock_micro_hz: u32) -> u32 {
+    if !display_sync_for(interval).enabled() {
+        return 0;
+    }
+    let divisor = interval_divisor(interval);
+    clock_micro_hz.saturating_add(divisor / 2) / divisor
+}
+
 /// The pacing `interval` asks for on a `refresh_hz` mode under a `configured` ceiling.
 ///
 /// `mode_hz` is the rate a fullscreen request names ([`requested_mode_rate`]).
 /// It goes out only with vsync: `IMMEDIATE` presents as soon as a frame is
 /// ready, so a rate there would change nothing and only queue a record.
+/// `clock_micro_hz` is `present.clock`: an interval it clocks
+/// ([`clock_rate_for`]) carries the clock's rate and neither the ceiling
+/// nor the mode rate, which the clock replaces.
 #[must_use]
 pub const fn layer_pacing_for(
     interval: u32,
     refresh_hz: u32,
     configured: u32,
     mode_hz: u32,
+    clock_micro_hz: u32,
 ) -> LayerPacing {
     let display_sync = display_sync_for(interval).enabled();
+    let clock_micro_hz = clock_rate_for(interval, clock_micro_hz);
+    if clock_micro_hz != 0 {
+        return LayerPacing {
+            display_sync,
+            max_fps: 0,
+            mode_hz: 0,
+            clock_micro_hz,
+        };
+    }
     LayerPacing {
         display_sync,
         max_fps: effective_max_fps(interval, refresh_hz, configured),
         mode_hz: if display_sync { mode_hz } else { 0 },
+        clock_micro_hz: 0,
     }
 }
 
@@ -261,6 +296,7 @@ pub const fn queued_pacing(held: LayerPacing, want: LayerPacing) -> Option<Layer
     if want.display_sync == held.display_sync
         && want.max_fps == held.max_fps
         && want.mode_hz == held.mode_hz
+        && want.clock_micro_hz == held.clock_micro_hz
     {
         None
     } else {

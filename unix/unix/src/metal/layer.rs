@@ -6,7 +6,10 @@
 //! sizes a back buffer with too. None of it depends on Wine or `AppKit`.
 
 use log::debug;
-use mtld3d_shared::mtl::{ColorSpacePolicy, SoftwareCursorPolicy};
+use mtld3d_shared::{
+    micro_hertz::MICRO_HZ_PER_HZ,
+    mtl::{ColorSpacePolicy, SoftwareCursorPolicy},
+};
 
 use super::bounded_cast;
 
@@ -109,6 +112,47 @@ pub fn mode_rate_left_to_the_panel(panel_max_hz: f64, pacing: &PresentPacing) ->
     named && panel_paces && mode_refresh_periods(panel_max_hz, pacing.mode_hz).is_none()
 }
 
+/// The present clock a window's presents are released on, beside the display's rate.
+///
+/// Eight bytes, so an attachment record holds it in one atomic word
+/// ([`PresentClock::to_bits`]) and a present never reads one clock's rate
+/// beside another display's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PresentClock {
+    /// The rate presents are released at, in micro-hertz; never 0.
+    pub rate_micro_hz: u32,
+    /// The precise rate of the display under the window, in micro-hertz; 0 = unknown.
+    pub display_micro_hz: u32,
+}
+
+impl PresentClock {
+    /// The word an attachment record holds for a clock at `rate_micro_hz` on `display_micro_hz`.
+    ///
+    /// The rate is the high half, so a rate of 0 reads back as no clock
+    /// ([`Self::from_bits`]) while the display's rate stays known.
+    #[must_use]
+    pub fn to_bits(rate_micro_hz: u32, display_micro_hz: u32) -> u64 {
+        (u64::from(rate_micro_hz) << 32) | u64::from(display_micro_hz)
+    }
+
+    /// Read back what [`Self::to_bits`] wrote; `None` when the rate is 0.
+    #[must_use]
+    pub fn from_bits(bits: u64) -> Option<Self> {
+        let rate_micro_hz = u32::try_from(bits >> 32).expect("32 bits remain above the shift");
+        let display_micro_hz =
+            u32::try_from(bits & u64::from(u32::MAX)).expect("masked to u32::MAX");
+        (rate_micro_hz != 0).then_some(Self {
+            rate_micro_hz,
+            display_micro_hz,
+        })
+    }
+}
+
+/// A rate in hertz as micro-hertz, rounded and saturated; 0 for an unknown or negative rate.
+pub fn micro_hz(hz: f64) -> u32 {
+    bounded_cast::f64_to_u32_saturating((hz * f64::from(MICRO_HZ_PER_HZ)).round())
+}
+
 /// Fold a [`PresentPacing`] into the one word an attachment record holds for it.
 ///
 /// The vsync request is the low bit, the frame cap the 32 bits above it and
@@ -147,6 +191,8 @@ pub struct LayerAttachRequest {
     pub height: u32,
     /// The guest's vsync ask, the frame-rate ceiling and the mode rate.
     pub pacing: PresentPacing,
+    /// The present clock's rate in micro-hertz, `0` = no clock.
+    pub clock_micro_hz: u32,
     /// `color.hdr.enable` from `mtld3d.conf`.
     pub hdr_enable: bool,
     /// `color.space` from `mtld3d.conf`.

@@ -116,6 +116,7 @@ fn pacing_record(mode_hz: u32) -> LayerPacingRecord {
             display_sync: true,
             max_fps: 45,
             mode_hz,
+            clock_micro_hz: 0,
         },
     )
 }

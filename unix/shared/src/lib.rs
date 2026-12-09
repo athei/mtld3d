@@ -17,6 +17,7 @@ pub mod identity;
 mod log_filter;
 mod log_helpers;
 pub mod log_paths;
+pub mod micro_hertz;
 #[cfg(target_os = "windows")]
 mod msvc_crt;
 pub mod mtl;

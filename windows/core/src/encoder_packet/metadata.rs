@@ -32,15 +32,18 @@ pub struct VbibRetentionRecord {
 
 /// The pacing a `Reset` hands a layer, as the `SetLayerPacing` command carries it.
 ///
-/// `mode_hz` is the rate a fullscreen vsync request names, held in 16 bits so
-/// the record keeps its 16 bytes; a rate past `u16::MAX` saturates, which
-/// paces alike, since no panel is a whole multiple of a rate that high.
+/// `mode_hz` is the rate a fullscreen vsync request names, held in 16 bits; a
+/// rate past `u16::MAX` saturates, which paces alike, since no panel is a
+/// whole multiple of a rate that high. `clock_micro_hz` is the present
+/// clock's rate, `0` for none.
 #[repr(C, align(8))]
 pub struct LayerPacingRecord {
     pub layer: u64,
     pub display_sync: u16,
     pub mode_hz: u16,
     pub max_fps: u32,
+    pub clock_micro_hz: u32,
+    pub pad0: u32,
 }
 
 impl LayerPacingRecord {
@@ -52,6 +55,8 @@ impl LayerPacingRecord {
             display_sync: u16::from(pacing.display_sync),
             mode_hz: u16::try_from(pacing.mode_hz).unwrap_or(u16::MAX),
             max_fps: pacing.max_fps,
+            clock_micro_hz: pacing.clock_micro_hz,
+            pad0: 0,
         }
     }
 }
@@ -69,7 +74,7 @@ pub struct GammaRecord {
 unsafe impl crate::encoder_records::CommandRecord for BufferWarmupRecord {}
 // SAFETY: every byte belongs to initialized u64 fields, including the page descriptor.
 unsafe impl crate::encoder_records::CommandRecord for VbibRetentionRecord {}
-// SAFETY: this 16-byte integer record has no padding or invalid bit patterns.
+// SAFETY: this 24-byte integer record has no implicit padding or invalid bit patterns.
 unsafe impl crate::encoder_records::CommandRecord for LayerPacingRecord {}
 // SAFETY: this 24-byte integer record has no padding or invalid bit patterns.
 unsafe impl crate::encoder_records::CommandRecord for GammaRecord {}
@@ -493,12 +498,14 @@ const _: () = {
 };
 
 const _: () = {
-    assert!(size_of::<LayerPacingRecord>() == 16);
+    assert!(size_of::<LayerPacingRecord>() == 24);
     assert!(align_of::<LayerPacingRecord>() == 8);
     assert!(core::mem::offset_of!(LayerPacingRecord, layer) == 0);
     assert!(core::mem::offset_of!(LayerPacingRecord, display_sync) == 8);
     assert!(core::mem::offset_of!(LayerPacingRecord, mode_hz) == 10);
     assert!(core::mem::offset_of!(LayerPacingRecord, max_fps) == 12);
+    assert!(core::mem::offset_of!(LayerPacingRecord, clock_micro_hz) == 16);
+    assert!(core::mem::offset_of!(LayerPacingRecord, pad0) == 20);
     assert!(size_of::<GammaRecord>() == 24);
     assert!(align_of::<GammaRecord>() == 8);
     assert!(core::mem::offset_of!(GammaRecord, layer) == 0);
