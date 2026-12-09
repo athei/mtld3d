@@ -74,6 +74,7 @@ unix/unix/src/metal/macdrv.rs ColorspaceFlags Clone,Copy,Debug,Default,PartialEq
 unix/unix/src/metal/macdrv.rs LayerColorRefs Clone,Copy
 unix/unix/src/metal/macdrv.rs LayerMode Clone,Copy,Debug,PartialEq,Eq
 unix/unix/src/metal/macdrv/attachment.rs AttachFlags Clone,Copy,Debug,Default,PartialEq,Eq
+unix/unix/src/metal/macdrv/attachment/clock_ring.rs SlotUse Clone,Copy,Debug,PartialEq,Eq
 unix/unix/src/metal/macdrv/cursor_overlay.rs Content Clone,Debug,PartialEq
 unix/unix/src/metal/macdrv/cursor_overlay.rs SpriteGeometry Clone,Debug,Default,PartialEq
 unix/unix/src/metal/macdrv/cursor_overlay.rs VisibilityInputs Clone,Copy,Debug,Default,PartialEq,Eq
@@ -82,7 +83,6 @@ unix/unix/src/metal/null_texture.rs NullTextures Clone,Copy
 unix/unix/src/metal/present.rs GammaStage Clone,Copy,PartialEq,Eq,Hash
 unix/unix/src/metal/present.rs PresentPipelines Clone,Copy
 unix/unix/src/metal/presenter.rs PresenterFlags Clone,Copy,Debug,Default,PartialEq,Eq
-unix/unix/src/metal/presenter/clock.rs SlotUse Clone,Copy,Debug,PartialEq,Eq
 unix/unix/src/metal/submission.rs RetirementCounter Clone,Copy
 unix/unix/src/metal/upscale.rs ScalerKey Clone,Copy,PartialEq,Eq,Hash
 unix/unix/src/metal/upscale.rs ScratchKey Clone,Copy,PartialEq,Eq,Hash

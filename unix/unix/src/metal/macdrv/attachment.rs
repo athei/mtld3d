@@ -52,8 +52,11 @@ use crate::metal::{
     command::{GeometryStreak, PresentGeometry},
     layer::{PresentClock, ScreenPixels},
     letterbox::PictureMargins,
-    presenter::clock::ClockRing,
 };
+
+pub mod clock_ring;
+
+use clock_ring::ClockRing;
 
 /// How many presents may pass between headroom refreshes.
 ///
@@ -673,16 +676,17 @@ impl Attachment {
     ///
     /// A compare-and-swap loop, so the Reset path writing the rate and the
     /// main thread writing the display's rate never lose each other's half.
+    /// The update never declines, so the result is always `Ok`.
     fn update_clock(&self, update: impl Fn(u32, u32) -> (u32, u32)) {
-        let (Ok(_) | Err(_)) =
-            self.present_clock_bits
-                .try_update(Ordering::Relaxed, Ordering::Relaxed, |bits| {
-                    let rate = u32::try_from(bits >> 32).expect("32 bits remain above the shift");
-                    let display =
-                        u32::try_from(bits & u64::from(u32::MAX)).expect("masked to u32::MAX");
-                    let (rate, display) = update(rate, display);
-                    Some(PresentClock::to_bits(rate, display))
-                });
+        let _ = self
+            .present_clock_bits
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |bits| {
+                let rate = u32::try_from(bits >> 32).expect("32 bits remain above the shift");
+                let display =
+                    u32::try_from(bits & u64::from(u32::MAX)).expect("masked to u32::MAX");
+                let (rate, display) = update(rate, display);
+                Some(PresentClock::to_bits(rate, display))
+            });
     }
 
     /// The tick a frame `ready` at that instant is released at under `clock`.

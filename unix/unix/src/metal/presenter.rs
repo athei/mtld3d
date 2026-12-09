@@ -141,12 +141,12 @@ pub struct PresentState {
     /// sequence.
     present_retired: AtomicU64,
     thread: Mutex<Option<JoinHandle<()>>>,
-    /// Whether the last drawable acquisition failed, for the stall dump.
+    /// Whether the presenter's last drawable acquisition failed, for the stall dump.
     ///
-    /// Written by this device's presenter thread, and by its show thread for
-    /// the clocked frames; an atomic because the record it lives on is
-    /// shared. Per device so two presenters do not clear each other's edge
-    /// and swallow the dump.
+    /// Written by this device's presenter thread alone; an atomic because
+    /// the record it lives on is shared. Per device so two presenters do not
+    /// clear each other's edge and swallow the dump; the show thread keeps
+    /// its own edge ([`clock::ClockState`]).
     stalled: AtomicBool,
     /// `debug.presentOccluded`: acquire a drawable for a window that reads as occluded.
     ///
@@ -416,17 +416,11 @@ impl PresentState {
         &self.frame_signal
     }
 
-    /// Dump the recent crumb ring on each edge of this device's stall condition.
+    /// Note whether the presenter's current present failed to acquire its drawable.
     ///
-    /// An intermittent present stall then self-documents in the log with no
-    /// manual timing. `stalled` is whether the current present failed to
-    /// acquire its drawable; the ring is written when that flips in either
-    /// direction, so the rising edge captures the lead-up and the falling
-    /// edge the whole episode.
+    /// See [`note_stall_edge`].
     fn note_stall(&self, stalled: bool) {
-        if self.stalled.swap(stalled, Ordering::Relaxed) != stalled {
-            mtld3d_shared::crumb::dump_recent(512);
-        }
+        note_stall_edge(&self.stalled, stalled);
     }
 }
 
@@ -1059,6 +1053,19 @@ fn present_frame(record: &Arc<DeviceRecord>, queue: &ProtocolObject<dyn MTLComma
     true
 }
 
+/// Dump the recent crumb ring on each edge of one thread's stall condition, kept in `edge`.
+///
+/// An intermittent present stall then self-documents in the log with no
+/// manual timing. `stalled` is whether the thread's current present failed
+/// to acquire its drawable; the ring is written when that flips in either
+/// direction, so the rising edge captures the lead-up and the falling edge
+/// the whole episode.
+fn note_stall_edge(edge: &AtomicBool, stalled: bool) {
+    if edge.swap(stalled, Ordering::Relaxed) != stalled {
+        mtld3d_shared::crumb::dump_recent(512);
+    }
+}
+
 /// Retain a present's layer and size its drawable for the screen under `attachment`'s window.
 ///
 /// `None` when the layer cannot be retained. The sizes are `None` when the
@@ -1181,8 +1188,19 @@ fn present_clocked(
         }
     };
     let outcome = prepared.and_then(|(layer, size)| {
+        let (slot, target) = clock::claim(
+            &state.clock,
+            att,
+            size,
+            layer.pixelFormat(),
+            &queue.device(),
+        )?;
         let inner = state.lock();
-        let slot = pass_into_ring(record, queue, &inner, att, &layer, size, seq)?;
+        if let Err(outcome) = pass_into_slot(record, queue, &inner, att, &target, seq) {
+            drop(inner);
+            clock::free_slot(&state.clock, att, slot);
+            return Err(outcome);
+        }
         let source = (
             usize::try_from(source_size.0).expect("a u32 fits usize"),
             usize::try_from(source_size.1).expect("a u32 fits usize"),
@@ -1211,32 +1229,23 @@ fn present_clocked(
     }
 }
 
-/// Write the front packet's present pass into a slot of `att`'s ring and commit it.
+/// Write the front packet's present pass into the ring texture `target` of `att` and commit it.
 ///
-/// Under the caller's lock, as a direct present encodes and commits. The
-/// slot is `layer`'s drawable `size` and format. `Ok` is the slot; `Err`
-/// names why there is no pass.
-fn pass_into_ring(
+/// Under the caller's lock, as a direct present encodes and commits; the
+/// slot is claimed before it, so its texture is made with no lock held.
+/// `Err` names why there is no pass.
+fn pass_into_slot(
     record: &Arc<DeviceRecord>,
     queue: &ProtocolObject<dyn MTLCommandQueue>,
     inner: &Inner,
     att: &Arc<attachment::Attachment>,
-    layer: &CAMetalLayer,
-    size: (u32, u32),
+    target: &ProtocolObject<dyn MTLTexture>,
     seq: u64,
-) -> Result<usize, &'static str> {
+) -> Result<(), &'static str> {
     let (source, cb) = present_inputs(inner, queue, seq)?;
-    let device = queue.device();
-    let (slot, target) = clock::claim(
-        &record.present().clock,
-        att,
-        size,
-        layer.pixelFormat(),
-        &device,
-    )?;
     command::encode_present_into(
         &cb,
-        &target,
+        target,
         &PresentEncode {
             record,
             attachment: Some(att),
@@ -1247,7 +1256,7 @@ fn pass_into_ring(
     );
     super::upscale::retire_evicted(&cb, record.upscale());
     commit_present(record, &cb, seq);
-    Ok(slot)
+    Ok(())
 }
 
 /// End a clocked frame: take its packet out, hold to its tick, then resolve its mark.

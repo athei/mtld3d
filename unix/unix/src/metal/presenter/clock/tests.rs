@@ -15,7 +15,7 @@ use objc2_metal::MTLCreateSystemDefaultDevice;
 
 use super::*;
 use crate::metal::macdrv::attachment::{
-    AttachFlags, AttachLatches, register, test_address_block, unregister,
+    AttachFlags, AttachLatches, clock_ring::CLOCK_SLOTS, register, test_address_block, unregister,
 };
 
 /// A 50 Hz clock on a 60 Hz display, which keeps up with it.
@@ -86,19 +86,25 @@ fn frame(att: &Arc<Attachment>, seq: u64, slot: usize) -> ClockFrame {
 /// Queue `att`'s frame `seq` in `slot`, as a claim and a push leave it.
 fn queue(clock: &ClockState, att: &Arc<Attachment>, seq: u64, slot: usize) {
     let mut inner = clock.lock();
-    att.clock_ring().uses[slot] = SlotUse::Queued;
+    att.clock_ring().set_use(slot, SlotUse::Queued);
     inner.queue.push_back(frame(att, seq, slot));
 }
 
 /// Mark `att`'s slot `slot` showing, as the show thread's take does.
 fn showing(clock: &ClockState, att: &Arc<Attachment>, slot: usize) {
     let mut inner = clock.lock();
-    att.clock_ring().uses[slot] = SlotUse::Showing;
+    att.clock_ring().set_use(slot, SlotUse::Showing);
     inner.showing += 1;
 }
 
+/// What each of `att`'s slots is doing, read by setting each back to what it was.
 fn uses_of(att: &Arc<Attachment>) -> [SlotUse; CLOCK_SLOTS] {
-    att.clock_ring().uses
+    let mut ring = att.clock_ring();
+    core::array::from_fn(|slot| {
+        let slot_use = ring.set_use(slot, SlotUse::Free);
+        ring.set_use(slot, slot_use);
+        slot_use
+    })
 }
 
 fn queued_seqs(clock: &ClockState) -> Vec<u64> {
@@ -106,7 +112,8 @@ fn queued_seqs(clock: &ClockState) -> Vec<u64> {
 }
 
 fn has_textures(att: &Arc<Attachment>) -> bool {
-    att.clock_ring().textures.iter().any(Option::is_some)
+    let ring = att.clock_ring();
+    (0..CLOCK_SLOTS).any(|slot| ring.texture(slot).is_some())
 }
 
 #[test]
@@ -235,7 +242,7 @@ fn leaving_the_clock_waits_out_the_last_show_time() {
     let (view, att) = window(0x57);
     let clock = ClockState::new();
     let until = Instant::now() + PARKED;
-    att.clock_ring().shown_until = Some(until);
+    att.clock_ring().set_shown_until(until);
     settle(&clock, Some(&att));
     assert!(Instant::now() >= until);
     assert!(att.clock_ring().is_idle(), "the show time is spent");
