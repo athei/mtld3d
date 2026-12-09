@@ -103,6 +103,7 @@ fn queue_frame_of(clock: &ClockState, frame: ClockFrame) {
         .ring(key)
         .set_use(frame.slot, SlotUse::Queued);
     inner.note_window(&frame.att);
+    clock.has_rings.store(true, Ordering::Relaxed);
     inner.queue.push_back(frame);
 }
 
@@ -111,6 +112,7 @@ fn shown_until(clock: &ClockState, att: &Arc<Attachment>, until: Instant) {
     let mut inner = clock.lock();
     let key = inner.key();
     att.clock_rings().ring(key).set_shown_until(until);
+    clock.has_rings.store(true, Ordering::Relaxed);
     inner.note_window(att);
 }
 
@@ -125,6 +127,8 @@ fn showing(clock: &ClockState, att: &Arc<Attachment>, slot: usize) {
     let mut inner = clock.lock();
     let key = inner.key();
     att.clock_rings().ring(key).set_use(slot, SlotUse::Showing);
+    inner.note_window(att);
+    clock.has_rings.store(true, Ordering::Relaxed);
     inner.showing += 1;
 }
 
@@ -288,13 +292,32 @@ fn leaving_the_clock_waits_out_the_last_show_time() {
     unregister(view);
 }
 
+/// Check that a present of `att` off the clock returns while `clock`'s lock is held elsewhere.
+fn leaves_without_the_lock(clock: &ClockState, att: &Arc<Attachment>) {
+    let (sender, receiver) = mpsc::channel();
+    thread::scope(|scope| {
+        let inner = clock.lock();
+        scope.spawn(|| {
+            settle(clock, Some(att));
+            let _ = sender.send(());
+        });
+        let left = receiver.recv_timeout(WOKEN);
+        drop(inner);
+        assert_eq!(left, Ok(()), "a device with no ring skips its clock lock");
+    });
+}
+
+/// A device with no ring on any window leaves without its lock, again once its last ring is gone.
 #[test]
-fn a_window_with_nothing_in_its_ring_leaves_at_once() {
+fn a_device_without_rings_leaves_without_taking_its_lock() {
     let (view, att) = window(0x58);
     let clock = ClockState::new();
+    leaves_without_the_lock(&clock, &att);
+    assert!(!has_ring(&clock, &att));
+    queue(&clock, &att, 5, 0);
     settle(&clock, Some(&att));
     assert!(!has_ring(&clock, &att));
-    assert!(!has_textures(&clock, &att));
+    leaves_without_the_lock(&clock, &att);
     unregister(view);
 }
 

@@ -23,7 +23,7 @@
 //! state's `inner`, so a wait on its condition variable sees every change.
 //! None is held across `nextDrawable`, a texture's creation or a GPU wait.
 
-use core::sync::atomic::AtomicBool;
+use core::sync::atomic::{AtomicBool, Ordering};
 use std::{
     collections::VecDeque,
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak},
@@ -59,6 +59,9 @@ use crate::{
 /// A claimed ring slot and its texture, retained for the pass that writes it.
 pub type ClaimedSlot = (usize, Retained<ProtocolObject<dyn MTLTexture>>);
 
+/// Rings taken off their windows, each with its window, to be dropped with no lock held.
+type TakenRings = Vec<(Arc<Attachment>, Option<ClockRing>)>;
+
 /// The show thread's state, one per presenter.
 pub struct ClockState {
     inner: Mutex<ClockInner>,
@@ -72,6 +75,11 @@ pub struct ClockState {
     /// with a clocked and a direct window does not clear the edge the other
     /// thread set and swallow its dump.
     stalled: AtomicBool,
+    /// Whether this device may have a ring on a window, so a present off the clock skips the lock.
+    ///
+    /// Set by a claim, cleared when a leave takes the device's last ring.
+    /// Both run on the presenter thread, which alone reads it ([`settle`]).
+    has_rings: AtomicBool,
 }
 
 /// A frame released on the clock, from the presenter's claim to the show thread's copy.
@@ -114,6 +122,7 @@ impl ClockState {
             changed: Condvar::new(),
             thread: Mutex::new(None),
             stalled: AtomicBool::new(false),
+            has_rings: AtomicBool::new(false),
         }
     }
 
@@ -267,18 +276,27 @@ impl ClockInner {
     }
 
     /// Take this device's ring off `att`, or off every window for `None`, for the caller to drop.
-    fn take_rings(&mut self, att: Option<&Arc<Attachment>>) -> Vec<ClockRing> {
+    ///
+    /// Each ring comes with its window, which the caller drops after this
+    /// lock: the window may be the last hold on its record, whose drop frees
+    /// other devices' rings too. Answers whether the device has a ring left.
+    fn take_rings(&mut self, att: Option<&Arc<Attachment>>) -> (TakenRings, bool) {
         let key = self.key();
-        let (taken, kept): (Vec<_>, Vec<_>) = self
+        let (taken, mut kept): (Vec<_>, Vec<_>) = self
             .windows
             .drain(..)
             .partition(|window| att.is_none_or(|att| window.as_ptr() == Arc::as_ptr(att)));
+        kept.retain(|window| window.strong_count() > 0);
         self.windows = kept;
-        taken
+        let rings = taken
             .iter()
             .filter_map(Weak::upgrade)
-            .filter_map(|window| window.clock_rings().take(key))
-            .collect()
+            .map(|window| {
+                let ring = window.clock_rings().take(key);
+                (window, ring)
+            })
+            .collect();
+        (rings, !self.windows.is_empty())
     }
 }
 
@@ -319,6 +337,7 @@ pub fn claim(
     device: &ProtocolObject<dyn MTLDevice>,
 ) -> Result<ClaimedSlot, &'static str> {
     let mut inner = clock.lock();
+    clock.has_rings.store(true, Ordering::Relaxed);
     let (index, overtaken) = inner.claim_slot(att).inspect_err(|_| {
         mtld3d_shared::log_once_warn!(
             target: LOG_TARGET,
@@ -390,9 +409,13 @@ pub fn queue_frame(record: &Arc<DeviceRecord>, frame: ClockFrame) {
 /// shown at has passed, so no direct present into the window is shown
 /// before it, and this device's ring on it is freed. That wait needs no copy
 /// to complete: a direct present is committed after it on the same queue,
-/// and its command buffer keeps the textures alive. A window with no ring of
-/// this device costs two locks. A stop ends the wait.
+/// and its command buffer keeps the textures alive. A device with no ring on
+/// any window costs a load; one with a ring elsewhere, two locks. A stop
+/// ends the wait.
 pub fn settle(clock: &ClockState, att: Option<&Arc<Attachment>>) {
+    if att.is_some() && !clock.has_rings.load(Ordering::Relaxed) {
+        return;
+    }
     let mut inner = clock.lock();
     if let Some(att) = att {
         let key = inner.key();
@@ -408,9 +431,15 @@ pub fn settle(clock: &ClockState, att: Option<&Arc<Attachment>>) {
             !inner.stop && (inner.showing(att) || copying)
         })
         .unwrap_or_else(PoisonError::into_inner);
-    let mut rings = att.map_or_else(Vec::new, |att| inner.take_rings(Some(att)));
+    let mut rings = att.map_or_else(Vec::new, |att| {
+        let (rings, left) = inner.take_rings(Some(att));
+        clock.has_rings.store(left, Ordering::Relaxed);
+        rings
+    });
     drop(inner);
-    let shown_until = rings.iter_mut().find_map(ClockRing::take_shown_until);
+    let shown_until = rings
+        .iter_mut()
+        .find_map(|(_, ring)| ring.as_mut()?.take_shown_until());
     drop(rings);
     let outcome = if att.is_some() {
         "drop-unclocked"
@@ -457,7 +486,8 @@ pub fn stop_and_join(clock: &ClockState) {
     {
         log::error!(target: LOG_TARGET, "presenter: the show thread panicked");
     }
-    let rings = clock.lock().take_rings(None);
+    let (rings, _) = clock.lock().take_rings(None);
+    clock.has_rings.store(false, Ordering::Relaxed);
     drop(rings);
 }
 
