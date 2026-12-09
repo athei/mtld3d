@@ -127,6 +127,27 @@ fn a_presented_paced_present_wakes_the_waiter() {
     assert_eq!(waiter.recv_timeout(WOKEN), Ok(FrameWait::Finished));
 }
 
+/// A paced present resolved before its draws retire finishes its frame only when they do.
+///
+/// The presenter resolves a clocked frame's mark at its tick, which can come
+/// before the GPU has finished the frame's draws.
+#[test]
+fn a_mark_resolved_before_the_draws_retire_waits_for_them() {
+    let draw = shared_counter();
+    let floor = AtomicU64::new(0);
+    let signal = attached(&floor);
+    let mark = signal.note_submission(4, Some(PACING)).expect("a mark");
+    let waiter = spawn_waiter(&signal, &draw, 4);
+    mark.resolve();
+    assert!(
+        waiter.recv_timeout(PARKED).is_err(),
+        "the frame's draws still run"
+    );
+    draw.store(4, Ordering::Release);
+    signal.retired();
+    assert_eq!(waiter.recv_timeout(WOKEN), Ok(FrameWait::Finished));
+}
+
 /// A packet dropped unpresented, or a handler Metal releases uncalled, resolves through its drop.
 #[test]
 fn a_dropped_mark_wakes_the_waiter() {

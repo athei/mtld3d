@@ -17,10 +17,17 @@
 //! `backing_pixels` takes the screen's frame to the layer's scale, and
 //! `ScreenPixels` round-trips through its one word. The panel cap itself is
 //! tested where it lives, in `mtld3d_shared::render_size`.
+//!
+//! `PresentClock` round-trips through its one word, drops frames for the
+//! rate only when it outruns the display, and asks to show a frame at its
+//! tick plus the headroom, never more than a period and never in the past.
+
+use std::time::{Duration, Instant};
 
 use super::{
-    PACKED_MODE_HZ_MAX, PresentPacing, ScreenPixels, backing_pixels, min_present_duration,
-    mode_rate_left_to_the_panel, mode_refresh_periods, pack_pacing, unpack_pacing,
+    PACKED_MODE_HZ_MAX, PresentClock, PresentPacing, ScreenPixels, backing_pixels, host_seconds_at,
+    micro_hz, min_present_duration, mode_rate_left_to_the_panel, mode_refresh_periods, pack_pacing,
+    unpack_pacing,
 };
 
 /// A 1470x956 "looks like" mode on a 2560x1664 panel: its frame in points.
@@ -28,6 +35,105 @@ const AIR_POINTS: (u32, u32) = (1470, 956);
 /// That frame in retina mode, at scale 2.
 const AIR_BACKING: (u32, u32) = (2940, 1912);
 const AIR_PANEL: (u32, u32) = (2560, 1664);
+/// A 59.94 Hz display as `CGDisplayModeGetRefreshRate` gives it, 60000/1001.
+const NTSC_HZ: f64 = 60_000.0 / 1001.0;
+
+/// A clock at `rate_hz` on a display at `display_hz`, 0 for unknown.
+fn clock(rate_hz: f64, display_hz: f64) -> PresentClock {
+    PresentClock {
+        rate_micro_hz: micro_hz(rate_hz),
+        display_micro_hz: micro_hz(display_hz),
+    }
+}
+
+#[test]
+fn only_a_clock_that_outruns_the_display_drops_for_the_rate() {
+    for (rate_hz, display_hz, refresh_hz) in [
+        (60.0, NTSC_HZ, Some(NTSC_HZ)),
+        (120.0, 60.0, Some(60.0)),
+        (144.0, 120.0, Some(120.0)),
+        (119.982_18, 120.0, None),
+        (120.0, 119.9994, None),
+        (60.0, 60.0, None),
+        (50.0, 60.0, None),
+        (144.0, 0.0, None),
+    ] {
+        let refresh = clock(rate_hz, display_hz).outrun_refresh();
+        assert_eq!(
+            refresh.map(|refresh| (1.0 / refresh.as_secs_f64()).round()),
+            refresh_hz.map(f64::round),
+            "{rate_hz} Hz on a {display_hz} Hz display"
+        );
+    }
+}
+
+#[test]
+fn a_clocked_frame_is_shown_its_headroom_after_its_tick() {
+    let ms = |ms: u64| Duration::from_millis(ms);
+    let earlier = Instant::now();
+    let now = earlier + ms(10);
+    let target = |clock: PresentClock, tick| clock.show_at(tick, now, 0.0).to_bits();
+    let secs = |secs: f64| secs.to_bits();
+    let pal = clock(50.0, 60.0);
+    assert_eq!(target(pal, now + ms(5)), secs(0.009));
+    assert_eq!(
+        target(pal, earlier + ms(8)),
+        secs(0.002),
+        "a frame late by less than the headroom keeps the target its tick set"
+    );
+    assert_eq!(
+        target(pal, earlier),
+        secs(0.0),
+        "a later one is shown at the next refresh, never in the past"
+    );
+    assert_eq!(
+        target(clock(1000.0, 60.0), now),
+        secs(0.001),
+        "the headroom is never more than a clock period"
+    );
+    assert_eq!(
+        target(clock(50.0, 0.0), now),
+        secs(0.004),
+        "an unknown display rate changes nothing"
+    );
+}
+
+#[test]
+fn an_instant_converts_to_host_time_through_one_moment() {
+    let earlier = Instant::now();
+    let micros = |us: u64| Duration::from_micros(us);
+    let now = earlier + micros(1500);
+    assert!((host_seconds_at(now + micros(1500), now, 2.0) - 2.0015).abs() < 1e-12);
+    assert!((host_seconds_at(earlier, now, 2.0) - 1.9985).abs() < 1e-12);
+}
+
+/// The rate and the display's rate share one word, each in its half.
+#[test]
+fn a_clock_survives_the_round_trip_through_one_word() {
+    for (rate, display) in [(59_940_000, 120_000_000), (1, 0), (u32::MAX, u32::MAX)] {
+        assert_eq!(
+            PresentClock::from_bits(PresentClock::to_bits(rate, display)),
+            Some(PresentClock {
+                rate_micro_hz: rate,
+                display_micro_hz: display,
+            })
+        );
+    }
+    assert_eq!(
+        PresentClock::from_bits(PresentClock::to_bits(0, 60_000_000)),
+        None,
+        "no rate, no clock, whatever the display"
+    );
+}
+
+#[test]
+fn a_rate_in_hertz_rounds_to_micro_hertz() {
+    assert_eq!(micro_hz(NTSC_HZ), 59_940_060);
+    assert_eq!(micro_hz(119.9994), 119_999_400);
+    assert_eq!(micro_hz(0.0), 0);
+    assert_eq!(micro_hz(-1.0), 0);
+    assert_eq!(micro_hz(f64::NAN), 0);
+}
 
 #[test]
 fn vsync_only_paces_at_panel_rate() {

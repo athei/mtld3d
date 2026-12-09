@@ -135,6 +135,25 @@ fn a_pacing_record_carries_the_mode_rate_beside_the_request_and_the_ceiling() {
     );
 }
 
+/// The clock's rate crosses whole in the record, its padding zero.
+#[test]
+fn a_pacing_record_carries_the_clock_rate() {
+    let record = LayerPacingRecord::new(
+        7,
+        crate::present::LayerPacing {
+            display_sync: true,
+            max_fps: 0,
+            mode_hz: 0,
+            clock_micro_hz: 119_982_180,
+        },
+    );
+    assert_eq!(
+        (record.display_sync, record.clock_micro_hz, record.pad0),
+        (1, 119_982_180, 0)
+    );
+    assert_eq!(pacing_record(60).clock_micro_hz, 0, "no clock");
+}
+
 #[test]
 fn a_mode_rate_past_16_bits_saturates_in_the_pacing_record() {
     assert_eq!(pacing_record(u32::from(u16::MAX)).mode_hz, u16::MAX);

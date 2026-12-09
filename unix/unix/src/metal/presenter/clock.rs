@@ -709,3 +709,6 @@ fn free_slot(clock: &ClockState, att: &Arc<Attachment>, slot: usize) {
     clock.lock().set_use(att, slot, SlotUse::Free);
     clock.changed.notify_all();
 }
+
+#[cfg(test)]
+mod tests;

@@ -27,6 +27,13 @@
 //! next displayed one. And they pin that a record following its view into
 //! another window takes that window's occlusion in place of the old one's,
 //! and that a view in no window clears both the window and the occlusion.
+//! Last, they pin the present clock: its rate and the display's rate written
+//! apart into one word; its tick schedule, computed from its start without
+//! drift, a frame on the first tick at or after it was ready and after the
+//! previous frame's, a restart on a new rate or an index about to overflow,
+//! and one schedule per record; and the two drop rules, a clock that outruns
+//! the display shows one frame per refresh, and a frame a period late gives
+//! way to a newer one.
 
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::{
@@ -40,15 +47,27 @@ use mtld3d_shared::{
 };
 
 use super::{
-    AttachFlags, AttachLatches, Attachment, HEADROOM_REFRESH_PRESENTS, NewestSurface,
-    UNDISPLAYED_PACED_LIMIT, find, find_by_layer, live, next_unshown_release,
-    publish_backing_scale, publish_screen_sizes, register, request_client_surface,
-    request_cursor_kick_all, retain_newest_surface_on, test_address_block, undisplayed_run_edge,
-    unregister,
+    AttachFlags, AttachLatches, Attachment, ClockSchedule, HEADROOM_REFRESH_PRESENTS,
+    NewestSurface, UNDISPLAYED_PACED_LIMIT, find, find_by_layer, gives_way, live, next_clock_tick,
+    next_unshown_release, publish_backing_scale, publish_screen_sizes, register,
+    request_client_surface, request_cursor_kick_all, retain_newest_surface_on, takes_refresh,
+    test_address_block, undisplayed_run_edge, unregister,
 };
 use crate::metal::{
     command::PresentGeometry,
-    layer::{PresentPacing, pack_pacing},
+    layer::{PresentClock, PresentPacing, pack_pacing},
+};
+
+/// A 59.94 Hz clock, 60000/1001 in micro-hertz.
+const NTSC_CLOCK: PresentClock = PresentClock {
+    rate_micro_hz: 59_940_060,
+    display_micro_hz: 120_000_000,
+};
+
+/// A 50 Hz clock: 20 ms between ticks.
+const PAL_CLOCK: PresentClock = PresentClock {
+    rate_micro_hz: 50_000_000,
+    display_micro_hz: 120_000_000,
 };
 
 fn latches(
@@ -1055,5 +1074,285 @@ fn a_record_without_a_request_word_asks_nothing() {
         true,
         None
     ));
+    unregister(view);
+}
+
+/// The Reset path writes the rate and the main thread the display's rate, each its own half.
+#[test]
+fn the_clock_rate_and_the_display_rate_are_written_apart() {
+    let view = test_address_block();
+    let att = register(view, view + 8, &latches(AttachFlags::empty(), 1, None));
+    assert_eq!(att.present_clock(), None, "a new record has no clock");
+    assert!(
+        att.set_display_rate(120_000_000),
+        "the display's rate moved"
+    );
+    assert!(!att.set_display_rate(120_000_000), "and stays");
+    assert_eq!(att.present_clock(), None, "a display rate is no clock");
+    att.set_clock_rate(PAL_CLOCK.rate_micro_hz);
+    assert_eq!(att.present_clock(), Some(PAL_CLOCK));
+    assert!(att.set_display_rate(59_940_060));
+    assert_eq!(
+        att.present_clock(),
+        Some(PresentClock {
+            display_micro_hz: 59_940_060,
+            ..PAL_CLOCK
+        }),
+        "the rate stays"
+    );
+    att.set_clock_rate(0);
+    assert_eq!(att.present_clock(), None, "a Reset off the clock");
+    att.set_clock_rate(PAL_CLOCK.rate_micro_hz);
+    assert_eq!(
+        att.present_clock().map(|clock| clock.display_micro_hz),
+        Some(59_940_060),
+        "the display's rate outlived the clock"
+    );
+    unregister(view);
+}
+
+/// Tick `k` of a schedule that started at `start`, computed as the schedule does.
+fn tick(start: Instant, clock: PresentClock, k: u32) -> Instant {
+    start + Duration::from_secs_f64(f64::from(k) * clock.period_secs())
+}
+
+#[test]
+fn the_first_clocked_frame_goes_when_it_is_ready_and_starts_the_schedule() {
+    let start = Instant::now();
+    let mut schedule = None;
+    assert_eq!(next_clock_tick(&mut schedule, PAL_CLOCK, start), start);
+    assert_eq!(
+        next_clock_tick(&mut schedule, PAL_CLOCK, start),
+        tick(start, PAL_CLOCK, 1),
+        "a frame ready at once waits for the next tick"
+    );
+    assert_eq!(
+        next_clock_tick(&mut schedule, PAL_CLOCK, start + Duration::from_millis(30)),
+        tick(start, PAL_CLOCK, 2),
+        "a frame ready between two ticks takes the later one"
+    );
+}
+
+#[test]
+fn the_ticks_do_not_drift_at_59_94_hz() {
+    let start = Instant::now();
+    let mut schedule = None;
+    next_clock_tick(&mut schedule, NTSC_CLOCK, start);
+    let period = NTSC_CLOCK.period_secs();
+    let ready = start + Duration::from_secs_f64((10_000_000.0 - 0.5) * period);
+    let at = next_clock_tick(&mut schedule, NTSC_CLOCK, ready);
+    // 10^7 periods of 1 / 59.940060 Hz, in whole nanoseconds.
+    let exact = Duration::from_nanos(166_833_333_166_500);
+    assert!(
+        (at - start).abs_diff(exact) <= Duration::from_micros(1),
+        "tick 10^7 lands {:?} from start, {exact:?} exact",
+        at - start
+    );
+    let next = next_clock_tick(&mut schedule, NTSC_CLOCK, ready);
+    assert!(
+        (next - at).abs_diff(Duration::from_secs_f64(period)) <= Duration::from_micros(1),
+        "the tick after it is one period later"
+    );
+}
+
+#[test]
+fn a_late_frame_takes_the_first_tick_at_or_after_it_was_ready() {
+    let start = Instant::now();
+    let mut schedule = None;
+    next_clock_tick(&mut schedule, PAL_CLOCK, start);
+    let late = start + Duration::from_millis(50);
+    assert_eq!(
+        next_clock_tick(&mut schedule, PAL_CLOCK, late),
+        tick(start, PAL_CLOCK, 3),
+        "ticks 1 and 2 passed before the frame was ready"
+    );
+    assert_eq!(
+        next_clock_tick(&mut schedule, PAL_CLOCK, late),
+        tick(start, PAL_CLOCK, 4),
+        "the schedule did not shift to the late frame"
+    );
+}
+
+#[test]
+fn a_new_rate_restarts_the_schedule_and_a_new_display_does_not() {
+    let start = Instant::now();
+    let mut schedule = None;
+    next_clock_tick(&mut schedule, PAL_CLOCK, start);
+    next_clock_tick(&mut schedule, PAL_CLOCK, start);
+    let ready = start + Duration::from_millis(7);
+    assert_eq!(
+        next_clock_tick(&mut schedule, NTSC_CLOCK, ready),
+        ready,
+        "the new rate counts from the frame that brought it"
+    );
+    assert_eq!(
+        next_clock_tick(&mut schedule, NTSC_CLOCK, ready),
+        tick(ready, NTSC_CLOCK, 1)
+    );
+    let other_display = PresentClock {
+        display_micro_hz: 60_000_000,
+        ..NTSC_CLOCK
+    };
+    assert_eq!(
+        next_clock_tick(&mut schedule, other_display, ready),
+        tick(ready, NTSC_CLOCK, 2),
+        "a window moved to another display keeps its ticks"
+    );
+}
+
+#[test]
+fn an_index_about_to_overflow_restarts_the_schedule() {
+    let start = Instant::now();
+    let mut schedule = Some(ClockSchedule {
+        rate_micro_hz: PAL_CLOCK.rate_micro_hz,
+        start,
+        last: u32::MAX - 1,
+        free_at: None,
+    });
+    let ready = start + Duration::from_millis(1);
+    assert_eq!(next_clock_tick(&mut schedule, PAL_CLOCK, ready), ready);
+    assert_eq!(
+        next_clock_tick(&mut schedule, PAL_CLOCK, ready),
+        tick(ready, PAL_CLOCK, 1)
+    );
+}
+
+#[test]
+fn each_record_keeps_its_own_clock_schedule() {
+    let view_a = test_address_block();
+    let view_b = view_a + 0x1000;
+    let a = register(view_a, view_a + 8, &latches(AttachFlags::empty(), 1, None));
+    let b = register(view_b, view_b + 8, &latches(AttachFlags::empty(), 1, None));
+    let now = Instant::now() + Duration::from_secs(1);
+    assert_eq!(a.clock_tick(PAL_CLOCK, now), now);
+    assert_eq!(a.clock_tick(PAL_CLOCK, now), tick(now, PAL_CLOCK, 1));
+    let later = now + Duration::from_millis(3);
+    assert_eq!(
+        b.clock_tick(PAL_CLOCK, later),
+        later,
+        "the other record starts its own schedule"
+    );
+    assert_eq!(a.clock_tick(PAL_CLOCK, now), tick(now, PAL_CLOCK, 2));
+    unregister(view_a);
+    unregister(view_b);
+}
+
+/// How many of `frames` ticks `tick_ns` apart find a refresh of a display `refresh_ns` apart.
+///
+/// Whole nanoseconds, so a tick that meets a refresh exactly meets it on every run.
+fn frames_shown(tick_ns: u64, refresh_ns: u64, frames: u32) -> usize {
+    let start = Instant::now();
+    let refresh = Duration::from_nanos(refresh_ns);
+    let mut free_at = None;
+    (0..frames)
+        .filter(|&k| {
+            let tick = start + Duration::from_nanos(tick_ns * u64::from(k));
+            takes_refresh(&mut free_at, tick, refresh)
+        })
+        .count()
+}
+
+#[test]
+fn a_clock_that_outruns_the_display_drops_what_finds_no_refresh() {
+    // The first frame also finds the refresh before its tick free: 301, 601.
+    assert_eq!(
+        frames_shown(8_333_333, 16_666_666, 600),
+        301,
+        "120 on 60: every other frame"
+    );
+    assert_eq!(
+        frames_shown(6_944_444, 8_333_333, 720),
+        601,
+        "144 on 120: one frame in six dropped"
+    );
+    assert_eq!(
+        frames_shown(16_666_667, 16_683_333, 1000),
+        1000,
+        "60 on 59.94: no drop in the first 16.7 s"
+    );
+    assert_eq!(
+        frames_shown(16_666_667, 16_683_333, 2003),
+        2002,
+        "60 on 59.94: one drop in the next 16.7 s"
+    );
+}
+
+#[test]
+fn a_clock_the_display_keeps_up_with_drops_nothing() {
+    assert_eq!(frames_shown(8_334_571, 8_333_333, 7200), 7200);
+}
+
+#[test]
+fn a_pause_saves_up_one_refresh_at_most() {
+    let start = Instant::now();
+    let refresh = Duration::from_millis(10);
+    let mut free_at = None;
+    assert!(takes_refresh(&mut free_at, start, refresh));
+    let after_pause = start + Duration::from_millis(100);
+    assert!(takes_refresh(&mut free_at, after_pause, refresh));
+    assert!(
+        takes_refresh(
+            &mut free_at,
+            after_pause + Duration::from_millis(1),
+            refresh
+        ),
+        "the refresh saved up during the pause"
+    );
+    assert!(!takes_refresh(
+        &mut free_at,
+        after_pause + Duration::from_millis(2),
+        refresh
+    ));
+    assert!(takes_refresh(
+        &mut free_at,
+        after_pause + Duration::from_millis(10),
+        refresh
+    ));
+}
+
+#[test]
+fn a_frame_a_period_late_gives_way_to_a_newer_one_only() {
+    let tick = Instant::now();
+    let period = Duration::from_millis(20);
+    let gives_way_at =
+        |late_ms, newer| gives_way(tick, tick + Duration::from_millis(late_ms), period, newer);
+    assert!(gives_way_at(20, true));
+    assert!(gives_way_at(45, true));
+    assert!(!gives_way_at(19, true), "its successor's tick is not due");
+    assert!(!gives_way_at(45, false), "nothing newer to show");
+}
+
+#[test]
+fn a_restarted_schedule_frees_every_refresh() {
+    let start = Instant::now();
+    let mut schedule = None;
+    next_clock_tick(&mut schedule, PAL_CLOCK, start);
+    let current = schedule.as_mut().expect("started");
+    let refresh = Duration::from_secs(1);
+    let ms = |ms| start + Duration::from_millis(ms);
+    assert!(takes_refresh(&mut current.free_at, ms(0), refresh));
+    assert!(takes_refresh(&mut current.free_at, ms(1), refresh));
+    assert!(!takes_refresh(&mut current.free_at, ms(2), refresh));
+    next_clock_tick(&mut schedule, NTSC_CLOCK, start);
+    let current = schedule.as_mut().expect("restarted");
+    assert!(takes_refresh(&mut current.free_at, ms(2), refresh));
+}
+
+/// A record with no schedule yet books no refresh and refuses none.
+#[test]
+fn a_record_without_a_schedule_takes_every_refresh() {
+    let view = test_address_block();
+    let att = register(view, view + 8, &latches(AttachFlags::empty(), 1, None));
+    let now = Instant::now();
+    let refresh = Duration::from_millis(10);
+    assert!(att.take_refresh(now, refresh));
+    assert!(att.take_refresh(now, refresh), "nothing was booked");
+    att.clock_tick(PAL_CLOCK, now);
+    assert!(att.take_refresh(now, refresh));
+    assert!(
+        att.take_refresh(now, refresh),
+        "the refresh before the tick"
+    );
+    assert!(!att.take_refresh(now, refresh), "the schedule booked both");
     unregister(view);
 }

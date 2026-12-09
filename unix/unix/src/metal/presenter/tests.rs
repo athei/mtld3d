@@ -676,3 +676,80 @@ fn an_occluded_drop_keeps_the_presents_behind_it_owed() {
     assert_eq!(floor.load(Ordering::Acquire), 5);
     drop(committed);
 }
+
+/// A window under a present clock is paced at the clock's period, in place of its duration.
+#[test]
+fn a_clocked_window_is_paced_at_the_clock_period() {
+    let view = super::attachment::test_address_block();
+    let att = super::attachment::register(
+        view,
+        view + 8,
+        &super::attachment::AttachLatches {
+            hwnd: 0x42,
+            flags: super::attachment::AttachFlags::empty(),
+            color_space: mtld3d_shared::mtl::ColorSpacePolicy::Passthrough,
+            pacing_bits: 0,
+            backing_scale: 1,
+            backing_scale_sink: 0,
+            cursor_kick_sink: 0,
+            client_surface_request_sink: 0,
+            screen_sizes_sink: 0,
+            client_surface: 0,
+        },
+    );
+    let cap = Duration::from_secs_f64(1.0 / 30.0);
+    att.set_min_present_duration(cap.as_secs_f64());
+    att.set_display_rate(120_000_000);
+    att.set_clock_rate(50_000_000);
+    assert_eq!(pacing(Some(&att)), Some(Duration::from_millis(20)));
+    att.set_window_occluded(true);
+    assert_eq!(
+        own_clock_pace(&att),
+        Some(Duration::from_millis(20)),
+        "an occluded window is held to the clock too"
+    );
+    att.set_clock_rate(0);
+    assert_eq!(pacing(Some(&att)), Some(cap), "off the clock");
+    super::attachment::unregister(view);
+}
+
+/// A clocked frame that is not shown is held to its tick, then dropped with its mark resolved.
+///
+/// Its `Present` returns on the clock as a shown frame's does.
+#[test]
+fn an_unshown_clocked_frame_is_held_to_its_tick() {
+    use super::super::submission::RetirementCounter;
+
+    let floor = AtomicU64::new(0);
+    let state = state_with(empty_inner());
+    // SAFETY: `floor` outlives every use of the signal in this test.
+    state
+        .frame_signal()
+        .attach(unsafe { RetirementCounter::from_address(core::ptr::from_ref(&floor) as u64) });
+    let mut clocked = packet(4, None);
+    clocked.set_mark(state.frame_signal().note_submission(4, Some(PACING)));
+    state.lock().pending.push_back(clocked);
+    let start = Instant::now();
+    drop_at_tick(&state, 4, start + PACING, "drop-size", drop_front);
+    assert!(start.elapsed() >= PACING, "held to the tick");
+    assert!(state.lock().pending.is_empty(), "then dropped");
+    assert_eq!(floor.load(Ordering::Acquire), 4, "its mark resolved");
+}
+
+/// A stopped presenter drops an unshown clocked frame at once.
+#[test]
+fn a_stop_drops_an_unshown_clocked_frame_at_once() {
+    let state = state_with(empty_inner());
+    state.lock().pending.push_back(packet(4, None));
+    state.lock().flags.insert(PresenterFlags::STOP);
+    let start = Instant::now();
+    drop_at_tick(
+        &state,
+        4,
+        start + Duration::from_secs(60),
+        "drop-size",
+        drop_front,
+    );
+    assert!(start.elapsed() < Duration::from_secs(30));
+    assert!(state.lock().pending.is_empty());
+}
