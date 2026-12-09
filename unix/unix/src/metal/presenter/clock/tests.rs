@@ -1,15 +1,17 @@
-//! The present clock's ring and queue, without a device.
+//! The present clock's ring and queue.
 //!
-//! Frames carry a null layer, which their `Drop` accepts, and the rings are
-//! built without textures, so no Metal object is touched. What is pinned is
-//! which slot a claim takes and which frame gives way when none is free; that
-//! leaving the clock and an idle wait drop the queued frames and wait for the
-//! one being shown, which another thread frees; and the two rules that drop a
-//! frame the show thread took.
+//! Frames carry a null layer, which their `Drop` accepts. The claim tests
+//! make their slot textures on the default device and skip without one; the
+//! others touch no Metal object. What is pinned is which slot a claim takes
+//! and which frame gives way when none is free; that leaving the clock and an
+//! idle wait drop the queued frames and wait for the one being shown, which
+//! another thread frees, and that leaving waits out the last show time; and
+//! the rules that drop a frame the show thread took.
 
 use std::{sync::mpsc, thread};
 
 use mtld3d_shared::mtl::ColorSpacePolicy;
+use objc2_metal::MTLCreateSystemDefaultDevice;
 
 use super::*;
 use crate::metal::macdrv::attachment::{
@@ -32,6 +34,9 @@ const FAST_CLOCK: PresentClock = PresentClock {
 const PARKED: Duration = Duration::from_millis(50);
 /// How long a test waits for a woken waiter to report.
 const WOKEN: Duration = Duration::from_secs(5);
+/// The size and format of the slot textures the claim tests make.
+const SIZE: (u32, u32) = (64, 32);
+const FORMAT: MTLPixelFormat = MTLPixelFormat::BGRA8Unorm;
 
 /// A registered record for window `hwnd`, and the view address that unregisters it.
 fn window(hwnd: u64) -> (usize, Arc<Attachment>) {
@@ -78,92 +83,131 @@ fn frame(att: &Arc<Attachment>, seq: u64, slot: usize) -> ClockFrame {
     frame_at(att, seq, slot, Instant::now(), PAL_CLOCK)
 }
 
-/// `att`'s ring with `uses`, made as a claim makes it.
-fn set_uses(clock: &ClockState, att: &Arc<Attachment>, uses: [SlotUse; CLOCK_SLOTS]) {
-    clock.lock().ring_of(att).uses = uses;
+/// Queue `att`'s frame `seq` in `slot`, as a claim and a push leave it.
+fn queue(clock: &ClockState, att: &Arc<Attachment>, seq: u64, slot: usize) {
+    let mut inner = clock.lock();
+    att.clock_ring().uses[slot] = SlotUse::Queued;
+    inner.queue.push_back(frame(att, seq, slot));
 }
 
-fn uses_of(clock: &ClockState, att: &Arc<Attachment>) -> Option<[SlotUse; CLOCK_SLOTS]> {
-    clock.lock().ring_mut(att).map(|ring| ring.uses)
+/// Mark `att`'s slot `slot` showing, as the show thread's take does.
+fn showing(clock: &ClockState, att: &Arc<Attachment>, slot: usize) {
+    let mut inner = clock.lock();
+    att.clock_ring().uses[slot] = SlotUse::Showing;
+    inner.showing += 1;
+}
+
+fn uses_of(att: &Arc<Attachment>) -> [SlotUse; CLOCK_SLOTS] {
+    att.clock_ring().uses
 }
 
 fn queued_seqs(clock: &ClockState) -> Vec<u64> {
     clock.lock().queue.iter().map(|frame| frame.seq).collect()
 }
 
-#[test]
-fn a_claim_takes_the_lowest_free_slot() {
-    let mut uses = [SlotUse::Showing; CLOCK_SLOTS];
-    uses[3] = SlotUse::Free;
-    uses[1] = SlotUse::Free;
-    assert_eq!(pick_slot(uses, Some(0)), SlotPick::Free(1));
-    assert_eq!(
-        pick_slot([SlotUse::Free; CLOCK_SLOTS], None),
-        SlotPick::Free(0)
-    );
+fn has_textures(att: &Arc<Attachment>) -> bool {
+    att.clock_ring().textures.iter().any(Option::is_some)
 }
 
 #[test]
-fn with_no_slot_free_the_oldest_queued_frame_gives_way() {
-    let mut uses = [SlotUse::Showing; CLOCK_SLOTS];
-    uses[2] = SlotUse::Queued;
-    uses[4] = SlotUse::Queued;
-    assert_eq!(pick_slot(uses, Some(4)), SlotPick::GiveWay(4));
-    assert_eq!(
-        pick_slot([SlotUse::Showing; CLOCK_SLOTS], None),
-        SlotPick::Full,
-        "every slot is showing"
+fn a_claim_takes_the_lowest_free_slot_and_keeps_a_fitting_texture() {
+    let Some(device) = MTLCreateSystemDefaultDevice() else {
+        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+        return;
+    };
+    let (view, att) = window(0x50);
+    let clock = ClockState::new();
+    showing(&clock, &att, 0);
+    let (slot, first) = claim(&clock, &att, SIZE, FORMAT, &device).expect("a free slot");
+    assert_eq!(slot, 1);
+    assert_eq!((first.width(), first.height()), (64, 32));
+    assert_eq!(uses_of(&att)[1], SlotUse::Queued);
+    clock.lock().free(&att, 1);
+    let (slot, again) = claim(&clock, &att, SIZE, FORMAT, &device).expect("a free slot");
+    assert_eq!(slot, 1);
+    assert!(
+        core::ptr::eq(Retained::as_ptr(&first), Retained::as_ptr(&again)),
+        "a texture of the same size and format is kept"
     );
+    let (_, resized) = claim(&clock, &att, (32, 32), FORMAT, &device).expect("a free slot");
+    assert_eq!(resized.width(), 32, "another size makes a new texture");
+    unregister(view);
 }
 
 /// The frame that gives way is the window's oldest in the queue; another window's stays.
 #[test]
-fn a_give_way_takes_the_windows_oldest_frame_out_of_the_queue() {
-    let (view_a, a) = window(0x50);
-    let (view_b, b) = window(0x51);
+fn with_no_slot_free_the_windows_oldest_queued_frame_gives_way() {
+    let Some(device) = MTLCreateSystemDefaultDevice() else {
+        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+        return;
+    };
+    let (view_a, a) = window(0x51);
+    let (view_b, b) = window(0x52);
     let clock = ClockState::new();
-    let mut uses = [SlotUse::Showing; CLOCK_SLOTS];
-    uses[2] = SlotUse::Queued;
-    uses[3] = SlotUse::Queued;
-    set_uses(&clock, &a, uses);
-    {
-        let mut inner = clock.lock();
-        inner.queue.push_back(frame(&b, 1, 0));
-        inner.queue.push_back(frame(&a, 2, 3));
-        inner.queue.push_back(frame(&a, 3, 2));
-    }
-    let (pick, victim) = clock.lock().pick(&a);
-    assert_eq!(pick, SlotPick::GiveWay(3));
-    assert_eq!(victim.map(|victim| victim.seq), Some(2));
+    queue(&clock, &b, 1, 0);
+    showing(&clock, &a, 0);
+    queue(&clock, &a, 2, 2);
+    queue(&clock, &a, 3, 1);
+    let (slot, _) = claim(&clock, &a, SIZE, FORMAT, &device).expect("a slot given way");
+    assert_eq!(slot, 2, "the slot of the window's oldest frame");
     assert_eq!(queued_seqs(&clock), [1, 3]);
     assert_eq!(
-        uses_of(&clock, &a).map(|uses| uses[3]),
-        Some(SlotUse::Free),
-        "the slot is free for the claim"
+        uses_of(&a),
+        [SlotUse::Showing, SlotUse::Queued, SlotUse::Queued]
     );
     unregister(view_a);
     unregister(view_b);
 }
 
+#[test]
+fn with_every_slot_showing_the_claim_fails() {
+    let Some(device) = MTLCreateSystemDefaultDevice() else {
+        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+        return;
+    };
+    let (view, att) = window(0x53);
+    let clock = ClockState::new();
+    for slot in 0..CLOCK_SLOTS {
+        showing(&clock, &att, slot);
+    }
+    assert_eq!(
+        claim(&clock, &att, SIZE, FORMAT, &device).err(),
+        Some("drop-full")
+    );
+    unregister(view);
+}
+
+/// A slot whose texture cannot be made is not left claimed, and the failure is no full ring.
+#[test]
+fn a_claim_without_a_texture_frees_its_slot() {
+    let Some(device) = MTLCreateSystemDefaultDevice() else {
+        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+        return;
+    };
+    let (view, att) = window(0x54);
+    let clock = ClockState::new();
+    assert_eq!(
+        claim(&clock, &att, SIZE, MTLPixelFormat::Invalid, &device).err(),
+        Some("drop-texture")
+    );
+    assert_eq!(uses_of(&att), [SlotUse::Free; CLOCK_SLOTS]);
+    unregister(view);
+}
+
 /// A window leaving the clock drops its queued frames and waits for the one being shown.
 #[test]
 fn leaving_the_clock_waits_for_the_frame_being_shown() {
-    let (view_a, a) = window(0x52);
-    let (view_b, b) = window(0x53);
+    let (view_a, a) = window(0x55);
+    let (view_b, b) = window(0x56);
     let clock = ClockState::new();
-    let mut uses = [SlotUse::Free; CLOCK_SLOTS];
-    uses[0] = SlotUse::Showing;
-    uses[1] = SlotUse::Queued;
-    set_uses(&clock, &a, uses);
-    {
-        let mut inner = clock.lock();
-        inner.queue.push_back(frame(&a, 5, 1));
-        inner.queue.push_back(frame(&b, 6, 0));
-    }
+    showing(&clock, &a, 0);
+    queue(&clock, &a, 5, 1);
+    queue(&clock, &b, 6, 0);
+    showing(&clock, &b, 1);
     let (sender, receiver) = mpsc::channel();
     thread::scope(|scope| {
         scope.spawn(|| {
-            leave(&clock, &a);
+            settle(&clock, Some(&a));
             let _ = sender.send(());
         });
         assert!(receiver.recv_timeout(PARKED).is_err(), "a frame is showing");
@@ -173,44 +217,54 @@ fn leaving_the_clock_waits_for_the_frame_being_shown() {
             "the window's frame left the queue"
         );
         free_slot(&clock, &a, 0);
-        assert_eq!(receiver.recv_timeout(WOKEN), Ok(()));
+        assert_eq!(
+            receiver.recv_timeout(WOKEN),
+            Ok(()),
+            "another window's frame being shown is not waited for"
+        );
     });
-    assert_eq!(uses_of(&clock, &a), None, "the ring is gone");
+    assert_eq!(uses_of(&a), [SlotUse::Free; CLOCK_SLOTS]);
     assert_eq!(queued_seqs(&clock), [6], "the other window's frame stays");
     unregister(view_a);
     unregister(view_b);
 }
 
+/// A direct present after leaving is never shown before the last clocked frame's show time.
 #[test]
-fn a_window_that_never_had_a_ring_leaves_at_once() {
-    let (view, att) = window(0x54);
+fn leaving_the_clock_waits_out_the_last_show_time() {
+    let (view, att) = window(0x57);
     let clock = ClockState::new();
-    leave(&clock, &att);
-    assert_eq!(uses_of(&clock, &att), None);
+    let until = Instant::now() + PARKED;
+    att.clock_ring().shown_until = Some(until);
+    settle(&clock, Some(&att));
+    assert!(Instant::now() >= until);
+    assert!(att.clock_ring().is_idle(), "the show time is spent");
+    unregister(view);
+}
+
+#[test]
+fn a_window_with_nothing_in_its_ring_leaves_at_once() {
+    let (view, att) = window(0x58);
+    let clock = ClockState::new();
+    settle(&clock, Some(&att));
+    assert!(att.clock_ring().is_idle());
+    assert!(!has_textures(&att));
     unregister(view);
 }
 
 /// An idle wait drops every queued frame and returns once no frame is showing.
 #[test]
 fn an_idle_wait_drops_the_queue_and_waits_for_the_frame_being_shown() {
-    let (view_a, a) = window(0x55);
-    let (view_b, b) = window(0x56);
+    let (view_a, a) = window(0x59);
+    let (view_b, b) = window(0x5a);
     let clock = ClockState::new();
-    let mut uses = [SlotUse::Free; CLOCK_SLOTS];
-    uses[0] = SlotUse::Queued;
-    set_uses(&clock, &a, uses);
-    uses[0] = SlotUse::Showing;
-    uses[1] = SlotUse::Queued;
-    set_uses(&clock, &b, uses);
-    {
-        let mut inner = clock.lock();
-        inner.queue.push_back(frame(&a, 7, 0));
-        inner.queue.push_back(frame(&b, 8, 1));
-    }
+    queue(&clock, &a, 7, 0);
+    showing(&clock, &b, 0);
+    queue(&clock, &b, 8, 1);
     let (sender, receiver) = mpsc::channel();
     thread::scope(|scope| {
         scope.spawn(|| {
-            drain(&clock);
+            settle(&clock, None);
             let _ = sender.send(());
         });
         assert!(receiver.recv_timeout(PARKED).is_err(), "a frame is showing");
@@ -219,47 +273,58 @@ fn an_idle_wait_drops_the_queue_and_waits_for_the_frame_being_shown() {
     });
     assert_eq!(queued_seqs(&clock), [] as [u64; 0]);
     for att in [&a, &b] {
-        assert_eq!(uses_of(&clock, att), Some([SlotUse::Free; CLOCK_SLOTS]));
+        assert_eq!(uses_of(att), [SlotUse::Free; CLOCK_SLOTS]);
     }
+    assert_eq!(clock.lock().showing, 0);
     unregister(view_a);
     unregister(view_b);
 }
 
 /// A stop ends a wait for a frame being shown, which the stopped thread may never free.
 #[test]
-fn a_stop_ends_the_idle_wait() {
-    let (view, att) = window(0x57);
+fn a_stop_ends_the_wait_for_the_frame_being_shown() {
+    let (view, att) = window(0x5b);
     let clock = ClockState::new();
-    let mut uses = [SlotUse::Free; CLOCK_SLOTS];
-    uses[0] = SlotUse::Showing;
-    set_uses(&clock, &att, uses);
+    showing(&clock, &att, 0);
     clock.lock().stop = true;
-    drain(&clock);
-    leave(&clock, &att);
-    assert_eq!(uses_of(&clock, &att), None);
+    settle(&clock, None);
+    settle(&clock, Some(&att));
+    unregister(view);
+}
+
+/// A device's teardown frees the slots of its queued frames in rings that outlive it.
+#[test]
+fn a_stop_frees_the_slots_of_the_queued_frames() {
+    let (view, att) = window(0x60);
+    let clock = ClockState::new();
+    queue(&clock, &att, 12, 0);
+    queue(&clock, &att, 13, 2);
+    stop_and_join(&clock);
+    assert_eq!(queued_seqs(&clock), [] as [u64; 0]);
+    assert_eq!(uses_of(&att), [SlotUse::Free; CLOCK_SLOTS]);
     unregister(view);
 }
 
 /// A frame taken a clock period after its tick gives way to a newer frame of its window.
 #[test]
 fn a_late_frame_with_a_newer_one_queued_is_dropped() {
-    let (view_a, a) = window(0x58);
-    let (view_b, b) = window(0x59);
+    let (view_a, a) = window(0x5c);
+    let (view_b, b) = window(0x5d);
     let clock = ClockState::new();
     let tick = Instant::now();
     let late = tick + Duration::from_millis(25);
     let taken = frame_at(&a, 9, 0, tick, PAL_CLOCK);
-    clock.lock().queue.push_back(frame(&b, 10, 0));
+    queue(&clock, &b, 10, 0);
     assert_eq!(
-        drop_rule(&clock, &taken, late),
-        None,
+        late_rule(&clock, &taken, late),
+        Ok(()),
         "only another window's frame is queued"
     );
-    clock.lock().queue.push_back(frame(&a, 11, 1));
-    assert_eq!(drop_rule(&clock, &taken, late), Some("drop-late"));
+    queue(&clock, &a, 11, 1);
+    assert_eq!(late_rule(&clock, &taken, late), Err("drop-late"));
     assert_eq!(
-        drop_rule(&clock, &taken, tick + Duration::from_millis(19)),
-        None,
+        late_rule(&clock, &taken, tick + Duration::from_millis(19)),
+        Ok(()),
         "less than a period late"
     );
     unregister(view_a);
@@ -269,23 +334,48 @@ fn a_late_frame_with_a_newer_one_queued_is_dropped() {
 /// A clock that outruns the display drops the frames that find no refresh free.
 #[test]
 fn a_frame_that_finds_no_refresh_is_dropped() {
-    let (view, att) = window(0x5a);
-    let clock = ClockState::new();
+    let (view, att) = window(0x5e);
     let start = Instant::now();
     att.clock_tick(FAST_CLOCK, start);
     let rule = |ms: u64| {
         let tick = start + Duration::from_millis(ms);
-        drop_rule(&clock, &frame_at(&att, ms, 0, tick, FAST_CLOCK), tick)
+        rate_rule(&frame_at(&att, ms, 0, tick, FAST_CLOCK))
     };
-    assert_eq!(rule(0), None);
-    assert_eq!(rule(8), None, "the refresh before the first tick was free");
-    assert_eq!(rule(12), Some("drop-rate"));
-    assert_eq!(rule(17), None);
+    assert_eq!(rule(0), Ok(()));
+    assert_eq!(
+        rule(8),
+        Ok(()),
+        "the refresh before the first tick was free"
+    );
+    assert_eq!(rule(12), Err("drop-rate"));
+    assert_eq!(rule(17), Ok(()));
     let keeps_up = frame_at(&att, 1, 0, start, PAL_CLOCK);
     assert_eq!(
-        drop_rule(&clock, &keeps_up, start),
-        None,
+        rate_rule(&keeps_up),
+        Ok(()),
         "a display that keeps up drops nothing"
+    );
+    unregister(view);
+}
+
+/// Only a frame that reaches the rate rule books its refresh.
+///
+/// A frame dropped before it leaves the refresh to the next.
+#[test]
+fn a_frame_dropped_before_the_rate_rule_books_no_refresh() {
+    let (view, att) = window(0x5f);
+    let start = Instant::now();
+    att.clock_tick(FAST_CLOCK, start);
+    let rule = |ms: u64| {
+        let tick = start + Duration::from_millis(ms);
+        rate_rule(&frame_at(&att, ms, 0, tick, FAST_CLOCK))
+    };
+    assert_eq!(rule(0), Ok(()));
+    assert_eq!(rule(8), Ok(()));
+    assert_eq!(
+        rule(25),
+        Ok(()),
+        "the frames at 17 ms and 21 ms were dropped earlier and booked nothing"
     );
     unregister(view);
 }

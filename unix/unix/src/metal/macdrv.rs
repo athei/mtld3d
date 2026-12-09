@@ -561,7 +561,7 @@ fn warn_unpaced_mode_rate(panel_max_hz: f64, pacing: &PresentPacing) {
     );
 }
 
-/// Log the window's present clock, or that it has none; one line per attach, Reset or display move.
+/// Log the window's present clock at attach, or that it has none.
 fn log_present_clock(att: &Attachment) {
     let hwnd = att.hwnd();
     match att.present_clock() {
@@ -1584,9 +1584,7 @@ fn follow_screen_layer_mode(
 fn follow_screen_present_throttle(att: &Arc<Attachment>, screen: &objc2_app_kit::NSScreen) {
     let pacing = unpack_pacing(att.pacing_bits());
     let panel_max_hz = screen_max_hz(screen);
-    if att.set_display_rate(micro_hz(screen_refresh_hz(screen))) {
-        log_present_clock(att);
-    }
+    att.set_display_rate(micro_hz(screen_refresh_hz(screen)));
     warn_unpaced_mode_rate(panel_max_hz, &pacing);
     let applied = att.min_present_duration_sec();
     let Some(seconds) = min_present_duration_change(applied, panel_max_hz, &pacing) else {

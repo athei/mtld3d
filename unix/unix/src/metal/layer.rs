@@ -27,7 +27,7 @@ const RATE_TOLERANCE: f64 = 50e-6;
 /// The show thread commits a frame as soon as it has a drawable, mostly a
 /// period or more before the tick, so the target time follows from the tick
 /// alone and the commit's jitter does not pick the refresh. Never more than
-/// one clock period ([`PresentClock::show_at`]). Measured against 6.25 ms
+/// one clock period ([`PresentClock::show_target`]). Measured against 6.25 ms
 /// with the early commit: no fewer off-pattern intervals, and 2.5 ms less
 /// from tick to screen.
 const CLOCK_SHOW_HEADROOM: Duration = Duration::from_millis(4);
@@ -191,21 +191,18 @@ impl PresentClock {
         Duration::try_from_secs_f64(refresh_secs).ok()
     }
 
-    /// When a frame with tick `tick` asks to be shown, as a `CACurrentMediaTime` host time.
+    /// When a frame with tick `tick`, committed at `now`, asks to be shown.
     ///
-    /// `now` and `host_now` are one moment on both clocks ([`host_clock_now`]).
-    /// The target is the tick plus [`CLOCK_SHOW_HEADROOM`], capped at one
-    /// clock period, so it follows from the tick alone. A frame shown later
-    /// than that targets `host_now`, the next refresh: never a time in the
-    /// past.
+    /// The tick plus [`CLOCK_SHOW_HEADROOM`], capped at one clock period, so
+    /// the target follows from the tick alone. A frame committed later than
+    /// that targets `now`, the next refresh: never a time in the past.
     #[must_use]
-    pub fn show_at(self, tick: Instant, now: Instant, host_now: f64) -> f64 {
+    pub fn show_target(self, tick: Instant, now: Instant) -> Instant {
         let headroom = Duration::try_from_secs_f64(self.period_secs())
             .map_or(CLOCK_SHOW_HEADROOM, |period| {
                 period.min(CLOCK_SHOW_HEADROOM)
             });
-        let target = tick.checked_add(headroom).unwrap_or(tick);
-        host_now + target.saturating_duration_since(now).as_secs_f64()
+        tick.checked_add(headroom).unwrap_or(tick).max(now)
     }
 }
 

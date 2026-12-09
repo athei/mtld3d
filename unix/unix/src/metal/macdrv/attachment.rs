@@ -36,7 +36,7 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::{
-    sync::{Arc, LazyLock, Mutex, PoisonError},
+    sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -52,6 +52,7 @@ use crate::metal::{
     command::{GeometryStreak, PresentGeometry},
     layer::{PresentClock, ScreenPixels},
     letterbox::PictureMargins,
+    presenter::clock::ClockRing,
 };
 
 /// How many presents may pass between headroom refreshes.
@@ -267,6 +268,12 @@ pub struct Attachment {
     /// and by its show thread, for a refresh booking; each holds it for one
     /// computation and takes nothing under it.
     clock_schedule: Mutex<Option<ClockSchedule>>,
+    /// The textures the window's clocked frames are written into and what each slot holds.
+    ///
+    /// Changed only under the presenter's clock state, which the waits on it
+    /// sleep on; freed with the record, so a destroyed window's textures go
+    /// with the last frame that names it.
+    clock_ring: Mutex<ClockRing>,
     /// Present pacing latched from the PE side, encoded by `pack_pacing`.
     ///
     /// Attach and the D3D9 Reset path both write it, and the display-follow
@@ -345,6 +352,7 @@ impl Attachment {
             undisplayed_paced: AtomicU32::new(0),
             present_clock_bits: AtomicU64::new(0),
             clock_schedule: Mutex::new(None),
+            clock_ring: Mutex::new(ClockRing::new()),
             present_pacing_bits: AtomicU64::new(latches.pacing_bits),
             current_backing_scale: AtomicU32::new(latches.backing_scale),
             present_streak: GeometryStreak::new(),
@@ -656,18 +664,17 @@ impl Attachment {
         self.update_clock(|_, display| (rate_micro_hz, display));
     }
 
-    /// Set the display's precise rate in micro-hertz, and keep the clock's; `true` when it moved.
-    pub fn set_display_rate(&self, display_micro_hz: u32) -> bool {
-        let before = self.update_clock(|rate, _| (rate, display_micro_hz));
-        before & u64::from(u32::MAX) != u64::from(display_micro_hz)
+    /// Set the display's precise rate in micro-hertz, and keep the clock's.
+    pub fn set_display_rate(&self, display_micro_hz: u32) {
+        self.update_clock(|rate, _| (rate, display_micro_hz));
     }
 
-    /// Rewrite the clock word's halves with `update(rate, display)`; returns the word before.
+    /// Rewrite the clock word's halves with `update(rate, display)`.
     ///
     /// A compare-and-swap loop, so the Reset path writing the rate and the
     /// main thread writing the display's rate never lose each other's half.
-    fn update_clock(&self, update: impl Fn(u32, u32) -> (u32, u32)) -> u64 {
-        let (Ok(before) | Err(before)) =
+    fn update_clock(&self, update: impl Fn(u32, u32) -> (u32, u32)) {
+        let (Ok(_) | Err(_)) =
             self.present_clock_bits
                 .try_update(Ordering::Relaxed, Ordering::Relaxed, |bits| {
                     let rate = u32::try_from(bits >> 32).expect("32 bits remain above the shift");
@@ -676,7 +683,6 @@ impl Attachment {
                     let (rate, display) = update(rate, display);
                     Some(PresentClock::to_bits(rate, display))
                 });
-        before
     }
 
     /// The tick a frame `ready` at that instant is released at under `clock`.
@@ -689,6 +695,13 @@ impl Attachment {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         next_clock_tick(&mut schedule, clock, ready)
+    }
+
+    /// The window's clock ring, locked.
+    pub fn clock_ring(&self) -> MutexGuard<'_, ClockRing> {
+        self.clock_ring
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Whether the display has a refresh free for the frame with tick `tick`, booked if so.

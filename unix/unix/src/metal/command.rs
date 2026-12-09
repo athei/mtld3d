@@ -854,49 +854,40 @@ pub fn encode_present(
     }
     note_drawable(
         drawable,
-        &DrawableNote {
-            record: args.record,
-            hwnd: attachment.map_or(0, |att| att.hwnd()),
-            seq: args.seq,
-            source: (args.source.width(), args.source.height()),
-            drawable_wait_ns: args.drawable_wait_ns,
-        },
+        args.record,
+        attachment.map_or(0, |att| att.hwnd()),
+        args.seq,
+        (args.source.width(), args.source.height()),
+        args.drawable_wait_ns,
     );
     min_duration > 0.0
 }
 
-/// A presented drawable as the log reports it.
-pub struct DrawableNote<'a> {
-    /// The device presenting, for its cadence probe.
-    pub record: &'a Arc<DeviceRecord>,
-    /// The window the drawable is for.
-    pub hwnd: u64,
-    pub seq: u64,
-    /// The width and height of the frame the drawable shows.
-    pub source: (usize, usize),
-    /// The `nextDrawable` wait of this present.
-    pub drawable_wait_ns: u64,
-}
-
 /// Log a drawable about to be presented and register the cadence probe on it, at debug only.
 ///
-/// One line per drawable presented, which is what a test counts to know its
-/// presents reached `nextDrawable` rather than being skipped. The per-frame
-/// block allocation and handler registration are skipped when the target is
-/// off.
-pub fn note_drawable(drawable: &ProtocolObject<dyn CAMetalDrawable>, note: &DrawableNote<'_>) {
+/// One line per drawable presented for `seq` into window `hwnd`, showing a
+/// `source` frame of that width and height after a `nextDrawable` wait of
+/// `drawable_wait_ns`: what a test counts to know its presents reached
+/// `nextDrawable` rather than being skipped. The per-frame block allocation
+/// and handler registration are skipped when the target is off.
+pub fn note_drawable(
+    drawable: &ProtocolObject<dyn CAMetalDrawable>,
+    record: &Arc<DeviceRecord>,
+    hwnd: u64,
+    seq: u64,
+    source: (usize, usize),
+    drawable_wait_ns: u64,
+) {
     if !log::log_enabled!(target: PRESENT_LOG_TARGET, log::Level::Debug) {
         return;
     }
     debug!(
         target: PRESENT_LOG_TARGET,
-        "present: drawable acquired on window {:#x} for seq={} from {}x{}",
-        note.hwnd,
-        note.seq,
-        note.source.0,
-        note.source.1,
+        "present: drawable acquired on window {hwnd:#x} for seq={seq} from {}x{}",
+        source.0,
+        source.1,
     );
-    register_presented_probe(drawable, note.record, note.seq, note.drawable_wait_ns);
+    register_presented_probe(drawable, record, seq, drawable_wait_ns);
 }
 
 /// Encode the present pass of `args.source` onto `target`: scale, gamma, HDR and letterbox.

@@ -72,28 +72,27 @@ fn a_clocked_frame_is_shown_its_headroom_after_its_tick() {
     let ms = |ms: u64| Duration::from_millis(ms);
     let earlier = Instant::now();
     let now = earlier + ms(10);
-    let target = |clock: PresentClock, tick| clock.show_at(tick, now, 0.0).to_bits();
-    let secs = |secs: f64| secs.to_bits();
+    let target = |clock: PresentClock, tick| clock.show_target(tick, now);
     let pal = clock(50.0, 60.0);
-    assert_eq!(target(pal, now + ms(5)), secs(0.009));
+    assert_eq!(target(pal, now + ms(5)), now + ms(9));
     assert_eq!(
         target(pal, earlier + ms(8)),
-        secs(0.002),
+        now + ms(2),
         "a frame late by less than the headroom keeps the target its tick set"
     );
     assert_eq!(
         target(pal, earlier),
-        secs(0.0),
+        now,
         "a later one is shown at the next refresh, never in the past"
     );
     assert_eq!(
         target(clock(1000.0, 60.0), now),
-        secs(0.001),
+        now + ms(1),
         "the headroom is never more than a clock period"
     );
     assert_eq!(
         target(clock(50.0, 0.0), now),
-        secs(0.004),
+        now + ms(4),
         "an unknown display rate changes nothing"
     );
 }

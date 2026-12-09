@@ -60,7 +60,8 @@ impl WakeTimer {
     /// The error `kqueue` or `kevent` answered, or one naming
     /// `mach_timebase_info` when it gave no usable fraction.
     pub fn new() -> io::Result<Self> {
-        // SAFETY: `kqueue` takes no arguments and answers a new descriptor or -1.
+        // SAFETY: `kqueue` has no preconditions: it takes no pointer and
+        // answers a new descriptor this call owns, or -1, which is checked.
         let fd = unsafe { libc::kqueue() };
         if fd < 0 {
             return Err(io::Error::last_os_error());
@@ -113,7 +114,8 @@ impl WakeTimer {
         if left.is_zero() {
             return true;
         }
-        // SAFETY: `mach_absolute_time` takes no arguments and reads the host clock.
+        // SAFETY: `mach_absolute_time` has no preconditions: it takes no
+        // pointer, touches no memory of ours and cannot fail.
         let now = unsafe { mach_absolute_time() };
         let at = now.saturating_add(self.ticks(left));
         let timer = event(
