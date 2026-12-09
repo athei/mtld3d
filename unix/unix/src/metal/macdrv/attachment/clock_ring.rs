@@ -1,8 +1,8 @@
-//! A window's ring of clocked frames: the textures its present passes are written into.
+//! A window's rings of clocked frames: the textures its present passes are written into.
 //!
-//! The record owns the ring so its textures go with the window; the
-//! presenter's clock (`metal::presenter::clock`) decides what each slot
-//! holds, under its own lock.
+//! The record owns the rings so their textures go with the window; each
+//! device's presenter clock (`metal::presenter::clock`) decides what each
+//! slot of its own ring holds, under its own lock.
 
 use std::time::Instant;
 
@@ -18,29 +18,75 @@ use crate::{
 /// Ring slots per clocked window.
 ///
 /// A slot is held from the presenter's claim until the show thread commits
-/// the copy out of it, for a pass committed on the queue the copy was: that
-/// pass is committed after the copy on the same queue, and the texture is
-/// tracked, so the GPU runs the write after the read. A copy completes
-/// behind the next frame's draws, a GPU frame and more after its commit.
-/// For a pass on another queue, a second device presenting into the window,
-/// nothing orders the two, so the slot stays held until every copy out of it
-/// has completed ([`ClockRing::free_slot`]). The three holds are the frame
-/// the presenter writes, the frame the show thread holds while it waits for
-/// a drawable, and a frame queued behind that wait. A ring that is full
+/// the copy out of it, not until the copy completes, which is behind the
+/// next frame's draws, a GPU frame and more after its commit. Every pass
+/// into a ring and every copy out of it is committed on one queue, its
+/// device's: each device presenting into a window has a ring of its own
+/// there ([`ClockRings`]). So the next pass into a slot is committed after
+/// the copy that reads it, and the texture is tracked, so the GPU runs the
+/// write after the read. The three holds are the frame the presenter
+/// writes, the frame the show thread holds while it waits for a drawable,
+/// and a frame queued behind that wait. A ring that is full
 /// costs a frame, never the pace: the oldest frame not yet taken gives way,
 /// or the new frame is dropped, and either is still held to its tick. The
 /// ring's depth bounds how far the shown frames can fall behind their
 /// ticks: a deeper ring would let a backlog grow by a refresh per slot.
 pub const CLOCK_SLOTS: usize = 3;
 
-/// A window's ring of clocked frames, kept on its attachment record.
+/// A window's rings of clocked frames, one per device presenting into it, kept on its record.
+///
+/// Each ring is keyed by its device's clock state
+/// (`metal::presenter::clock`), so a slot is only ever written and read on
+/// that device's queue. A ring goes when its device's presenter stops or
+/// the window leaves its clock, and every ring goes with the record.
+pub struct ClockRings(Vec<(usize, ClockRing)>);
+
+/// One device's ring of clocked frames on a window.
 pub struct ClockRing {
     uses: [SlotUse; CLOCK_SLOTS],
     textures: [Option<SlotTexture>; CLOCK_SLOTS],
     /// When the last frame the show thread presented from the ring asked to be shown.
     shown_until: Option<Instant>,
-    /// Per slot, the queue its last copy was committed on and how many of its copies run.
-    copies: [(usize, u32); CLOCK_SLOTS],
+}
+
+impl ClockRings {
+    pub const fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    /// The ring of the device `owner`, made empty on first use.
+    pub fn ring(&mut self, owner: usize) -> &mut ClockRing {
+        let index = self
+            .0
+            .iter()
+            .position(|(key, _)| *key == owner)
+            .unwrap_or_else(|| {
+                self.0.push((owner, ClockRing::new()));
+                self.0.len() - 1
+            });
+        &mut self.0[index].1
+    }
+
+    /// The ring of the device `owner`, if it has one.
+    #[must_use]
+    pub fn get(&self, owner: usize) -> Option<&ClockRing> {
+        self.0
+            .iter()
+            .find(|(key, _)| *key == owner)
+            .map(|(_, ring)| ring)
+    }
+
+    /// Take the ring of the device `owner` off the window, for the caller to drop.
+    pub fn take(&mut self, owner: usize) -> Option<ClockRing> {
+        let index = self.0.iter().position(|(key, _)| *key == owner)?;
+        Some(self.0.swap_remove(index).1)
+    }
+}
+
+impl Default for ClockRings {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// What a ring slot is doing.
@@ -66,31 +112,13 @@ impl ClockRing {
             uses: [SlotUse::Free; CLOCK_SLOTS],
             textures: [const { None }; CLOCK_SLOTS],
             shown_until: None,
-            copies: [(0, 0); CLOCK_SLOTS],
         }
     }
 
-    /// The lowest slot free for a pass committed on `queue`, if any.
-    ///
-    /// A slot whose copies were committed on another queue and have not all
-    /// completed is not free for it: nothing orders that queue's read before
-    /// this one's write. See [`CLOCK_SLOTS`].
+    /// The lowest free slot, if any.
     #[must_use]
-    pub fn free_slot(&self, queue: usize) -> Option<usize> {
-        (0..CLOCK_SLOTS).find(|&slot| {
-            let (copied_on, copies) = self.copies[slot];
-            self.uses[slot] == SlotUse::Free && (copies == 0 || copied_on == queue)
-        })
-    }
-
-    /// Count a copy out of `slot` committed on `queue`, until [`Self::copy_completed`].
-    pub const fn copy_committed(&mut self, slot: usize, queue: usize) {
-        self.copies[slot] = (queue, self.copies[slot].1.saturating_add(1));
-    }
-
-    /// Count a copy out of `slot` completed.
-    pub const fn copy_completed(&mut self, slot: usize) {
-        self.copies[slot].1 = self.copies[slot].1.saturating_sub(1);
+    pub fn free_slot(&self) -> Option<usize> {
+        self.uses.iter().position(|slot| *slot == SlotUse::Free)
     }
 
     /// Set what `slot` is doing; answers what it did before.
@@ -127,11 +155,6 @@ impl ClockRing {
     /// Give `slot` the texture `texture`; answers the one it replaces, for the caller to drop.
     pub const fn install(&mut self, slot: usize, texture: SlotTexture) -> Option<SlotTexture> {
         self.textures[slot].replace(texture)
-    }
-
-    /// Take every texture out of the ring, for the caller to drop.
-    pub const fn take_textures(&mut self) -> [Option<SlotTexture>; CLOCK_SLOTS] {
-        core::mem::replace(&mut self.textures, [const { None }; CLOCK_SLOTS])
     }
 
     /// Note the time the last frame presented from the ring asked to be shown at.

@@ -56,7 +56,7 @@ use crate::metal::{
 
 pub mod clock_ring;
 
-use clock_ring::ClockRing;
+use clock_ring::ClockRings;
 
 /// How many presents may pass between headroom refreshes.
 ///
@@ -271,12 +271,12 @@ pub struct Attachment {
     /// and by its show thread, for a refresh booking; each holds it for one
     /// computation and takes nothing under it.
     clock_schedule: Mutex<Option<ClockSchedule>>,
-    /// The textures the window's clocked frames are written into and what each slot holds.
+    /// The textures the window's clocked frames are written into, a ring per device.
     ///
-    /// Changed only under the presenter's clock state, which the waits on it
-    /// sleep on; freed with the record, so a destroyed window's textures go
-    /// with the last frame that names it.
-    clock_ring: Mutex<ClockRing>,
+    /// A ring changes only under its device's clock state, which the waits
+    /// on it sleep on; freed with the record, so a destroyed window's
+    /// textures go with the last frame that names it.
+    clock_rings: Mutex<ClockRings>,
     /// Present pacing latched from the PE side, encoded by `pack_pacing`.
     ///
     /// Attach and the D3D9 Reset path both write it, and the display-follow
@@ -355,7 +355,7 @@ impl Attachment {
             undisplayed_paced: AtomicU32::new(0),
             present_clock_bits: AtomicU64::new(0),
             clock_schedule: Mutex::new(None),
-            clock_ring: Mutex::new(ClockRing::new()),
+            clock_rings: Mutex::new(ClockRings::new()),
             present_pacing_bits: AtomicU64::new(latches.pacing_bits),
             current_backing_scale: AtomicU32::new(latches.backing_scale),
             present_streak: GeometryStreak::new(),
@@ -701,9 +701,9 @@ impl Attachment {
         next_clock_tick(&mut schedule, clock, ready)
     }
 
-    /// The window's clock ring, locked.
-    pub fn clock_ring(&self) -> MutexGuard<'_, ClockRing> {
-        self.clock_ring
+    /// The window's clock rings, locked.
+    pub fn clock_rings(&self) -> MutexGuard<'_, ClockRings> {
+        self.clock_rings
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }

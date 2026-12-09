@@ -9,11 +9,12 @@
 //! the one after it, of a pool of [`DRAWABLE_POOL_DEPTH`]; a present is shown
 //! at the first refresh at or after its asked-for time plus the compositor's
 //! latency, one per refresh, in commit order; a copy is committed through the
-//! real `commit_copy` and completes a fixed time after it. Where the slot is
-//! held to is a parameter ([`Hold`]). With that latency the pool runs dry,
-//! as on the 120 Hz panel the traces came from, where the show thread waited
-//! for most of its drawables. A replay drives the same ring and queue with
-//! the drawable times a trace logged instead of the model's.
+//! real `commit_copy`, which frees its slot, and completes a fixed time after
+//! it, or, as a parameter ([`Hold`]), holds its slot until then. With that
+//! latency the pool runs dry, as on the 120 Hz panel the traces came from,
+//! where the show thread waited for most of its drawables. A replay drives
+//! the same ring and queue with the drawable times a trace logged instead of
+//! the model's.
 
 use std::collections::VecDeque;
 
@@ -37,9 +38,9 @@ const SETTLED_LATENCY: Duration = Duration::from_micros(16_000 + 4_000 + 8_334);
 
 /// Until when a slot the show thread copied out of stays held from the presenter's claims.
 enum Hold {
-    /// The copy's commit: claims and copies on one queue.
+    /// The copy's commit, as the clock holds it (`commit_copy`).
     Commit,
-    /// The copy's completion: the copies on another queue than the claims.
+    /// The copy's completion: what holding every slot that long would cost.
     Completion,
 }
 
@@ -150,8 +151,8 @@ struct Run<S> {
     state: ClockState,
     screen: S,
     copy: Duration,
-    /// The queue the show thread commits its copies on; the claims are on [`QUEUE`].
-    copy_queue: usize,
+    /// Whether a slot stays held until its copy completes, not only until its commit.
+    held_to_completion: bool,
     /// When each queued frame was queued, oldest first, beside the real queue.
     queued_at: VecDeque<Instant>,
     /// When the show thread finished its last frame.
@@ -175,10 +176,7 @@ impl<S: Screen> Run<S> {
             state: ClockState::new(),
             screen,
             copy,
-            copy_queue: match hold {
-                Hold::Commit => QUEUE,
-                Hold::Completion => OTHER_QUEUE,
-            },
+            held_to_completion: matches!(hold, Hold::Completion),
             queued_at: VecDeque::new(),
             idle_from: start,
             holding: None,
@@ -201,7 +199,11 @@ impl<S: Screen> Run<S> {
                 let shown = self.screen.present(drawable_at, at);
                 self.shown.push((frame.seq, frame.tick, shown));
                 self.copies.push((drawable_at + self.copy, frame.slot));
-                commit_copy(&self.state, &frame, self.copy_queue, || {});
+                if self.held_to_completion {
+                    self.state.lock().copies += 1;
+                } else {
+                    commit_copy(&self.state, &frame, || {});
+                }
                 self.idle_from = drawable_at;
                 continue;
             }
@@ -219,7 +221,10 @@ impl<S: Screen> Run<S> {
             .partition(|&&(completes, _)| completes <= to);
         self.copies = running;
         for (_, slot) in done {
-            self.state.copy_completed(&self.att, slot);
+            self.state.copy_completed();
+            if self.held_to_completion {
+                free_slot(&self.state, &self.att, slot);
+            }
         }
     }
 
@@ -229,7 +234,7 @@ impl<S: Screen> Run<S> {
         let claimed = {
             let mut inner = self.state.lock();
             self.most_queued = self.most_queued.max(inner.queue.len());
-            let claimed = inner.claim_slot(&self.att, QUEUE);
+            let claimed = inner.claim_slot(&self.att);
             if let Ok((slot, _)) = claimed {
                 inner
                     .queue

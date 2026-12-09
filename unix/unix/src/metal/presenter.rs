@@ -1194,7 +1194,6 @@ fn present_clocked(
         let (slot, target) = clock::claim(
             &state.clock,
             att,
-            clock::queue_id(queue),
             size,
             layer.pixelFormat(),
             &queue.device(),
