@@ -31,6 +31,7 @@
 
 use std::{
     collections::VecDeque,
+    io,
     path::PathBuf,
     sync::{
         Arc, Condvar, Mutex, MutexGuard, PoisonError,
@@ -52,6 +53,7 @@ use objc2_metal::{
     MTLCommandQueue, MTLDrawable, MTLOrigin, MTLPixelFormat, MTLResource, MTLSize, MTLTexture,
 };
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
+use wake_timer::WakeTimer;
 
 use super::{
     command::{self, PresentEncode, diagnostics},
@@ -136,6 +138,8 @@ pub struct PresentState {
     present_occluded: bool,
     /// The device's frame-latency signal, which the paced presents of this queue hold up.
     frame_signal: Arc<FrameSignal>,
+    /// What a hold waits on: its deadline, or a stop or an idle wait waking it.
+    timer: WakeTimer,
 }
 
 struct Inner {
@@ -339,7 +343,13 @@ impl PresentState {
     ///
     /// The thread starts separately, once the record that owns this state
     /// exists, since the thread holds a reference to it.
-    pub fn new(gate: Option<PathBuf>, debug: PresentDebugFlags) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// The error the hold's kqueue answered: a presenter cannot hold a
+    /// present without it.
+    pub fn new(gate: Option<PathBuf>, debug: PresentDebugFlags) -> io::Result<Self> {
+        let timer = WakeTimer::new()?;
         if let Some(path) = &gate {
             log::info!(
                 target: LOG_TARGET,
@@ -354,7 +364,7 @@ impl PresentState {
                 "presenter: presents into occluded windows too (debug.presentOccluded)",
             );
         }
-        Self {
+        Ok(Self {
             inner: Mutex::new(Inner {
                 pending: VecDeque::new(),
                 committed_present_seq: 0,
@@ -371,7 +381,8 @@ impl PresentState {
             stalled: AtomicBool::new(false),
             present_occluded,
             frame_signal: Arc::new(FrameSignal::new()),
-        }
+            timer,
+        })
     }
 
     /// The device's frame-latency signal.
@@ -527,6 +538,7 @@ pub fn stop_and_join(state: &PresentState) {
     state.lock().flags.insert(PresenterFlags::STOP);
     state.presenter_cv.notify_all();
     state.submit_cv.notify_all();
+    state.timer.wake();
     let handle = state
         .thread
         .lock()
@@ -576,6 +588,7 @@ pub fn wait_for_present_idle(record: &DeviceRecord) {
         let mut inner = state.lock();
         inner.flags.insert(PresenterFlags::DRAIN);
         state.presenter_cv.notify_all();
+        state.timer.wake();
         inner = state
             .submit_cv
             .wait_while(inner, |inner| {
@@ -837,28 +850,21 @@ fn drop_occluded(state: &PresentState, seq: u64) {
 
 /// Park the presenter until `at`; `false` when the queue stopped meanwhile.
 ///
-/// Waits on the presenter's condition variable, which a stop and an idle
-/// wait notify: a stop ends the hold, and an idle wait releases the present
-/// at once, so neither sits out a slow frame cap. A push wakes it too, and
-/// the wait goes on.
+/// Waits on the state's kqueue timer ([`WakeTimer`]), which a stop and an
+/// idle wait wake: a stop ends the hold, and an idle wait releases the
+/// present at once, so neither sits out a slow frame cap. The flags are read
+/// under the lock before each wait, and a wake-up set after that read is
+/// still pending when the wait starts, so none is lost.
 fn hold_until(state: &PresentState, at: Instant) -> bool {
-    let mut inner = state.lock();
     loop {
-        if inner.flags.contains(PresenterFlags::STOP) {
+        let flags = state.lock().flags;
+        if flags.contains(PresenterFlags::STOP) {
             return false;
         }
-        if inner.flags.contains(PresenterFlags::DRAIN) {
+        if flags.contains(PresenterFlags::DRAIN) || at <= Instant::now() {
             return true;
         }
-        let left = at.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return true;
-        }
-        inner = state
-            .presenter_cv
-            .wait_timeout(inner, left)
-            .unwrap_or_else(PoisonError::into_inner)
-            .0;
+        state.timer.wait_until(at);
     }
 }
 
@@ -1175,6 +1181,8 @@ fn pop_and_drop(inner: &mut MutexGuard<'_, Inner>, state: &PresentState) {
     }
     state.submit_cv.notify_all();
 }
+
+mod wake_timer;
 
 #[cfg(test)]
 mod tests;

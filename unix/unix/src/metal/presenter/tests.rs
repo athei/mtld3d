@@ -66,6 +66,7 @@ fn state_with(inner: Inner) -> Arc<PresentState> {
         stalled: AtomicBool::new(false),
         present_occluded: false,
         frame_signal: Arc::new(FrameSignal::new()),
+        timer: WakeTimer::new().expect("a kqueue"),
     })
 }
 
@@ -89,7 +90,8 @@ fn a_record_keeps_the_queue_alive_for_its_thread() {
     // and releases when it drops at the end of this test.
     let handle =
         unsafe { MetalHandle::<MTLCommandQueueKind>::new(Retained::into_raw(queue) as u64) };
-    let record = DeviceRecord::new(handle, None, PresentDebugFlags::empty());
+    let record =
+        DeviceRecord::new(handle, None, PresentDebugFlags::empty()).expect("a presenter kqueue");
     assert!(spawn(&record), "the presenter thread starts");
     stop_and_join(record.present());
 }
@@ -97,8 +99,9 @@ fn a_record_keeps_the_queue_alive_for_its_thread() {
 /// `debug.presentOccluded` reaches the state the presenter reads, and nothing else sets it.
 #[test]
 fn present_occluded_comes_from_the_queue_flags_alone() {
-    assert!(!PresentState::new(None, PresentDebugFlags::empty()).present_occluded);
-    assert!(PresentState::new(None, PresentDebugFlags::PRESENT_OCCLUDED).present_occluded);
+    let state = |debug| PresentState::new(None, debug).expect("a presenter kqueue");
+    assert!(!state(PresentDebugFlags::empty()).present_occluded);
+    assert!(state(PresentDebugFlags::PRESENT_OCCLUDED).present_occluded);
 }
 
 /// A handle round-trips to its record, and only the destroying caller ends it.
@@ -112,7 +115,8 @@ fn a_record_handle_round_trips_and_only_consume_ends_it() {
         MetalHandle::<MTLCommandQueueKind>::NULL,
         None,
         PresentDebugFlags::empty(),
-    );
+    )
+    .expect("a presenter kqueue");
     let handle = Arc::clone(&record).into_handle();
     {
         // SAFETY: the handle came from `into_handle` above and has not been
@@ -596,7 +600,7 @@ fn the_presenter_paces_a_window_that_displays_nothing() {
     super::attachment::unregister(view);
 }
 
-/// A hold lasts until its deadline, and a stop ends it early.
+/// A hold lasts until its deadline, and a stop wakes the kqueue and ends it early.
 #[test]
 fn a_hold_ends_at_its_deadline_or_at_a_stop() {
     let state = state_with(empty_inner());
@@ -604,28 +608,37 @@ fn a_hold_ends_at_its_deadline_or_at_a_stop() {
     assert!(hold_until(&state, start + PACING), "the deadline passes");
     assert!(start.elapsed() >= PACING, "the hold lasted its duration");
 
+    let started = Instant::now();
     let holder = {
         let state = Arc::clone(&state);
-        thread::spawn(move || hold_until(&state, Instant::now() + Duration::from_secs(30)))
+        thread::spawn(move || hold_until(&state, started + Duration::from_secs(60)))
     };
     thread::sleep(Duration::from_millis(50));
-    state.lock().flags.insert(PresenterFlags::STOP);
-    state.presenter_cv.notify_all();
+    stop_and_join(&state);
     assert!(!holder.join().unwrap(), "the stop ended the hold");
+    assert!(
+        started.elapsed() < Duration::from_secs(30),
+        "well before the deadline"
+    );
 }
 
-/// An idle wait releases a held present at once rather than sitting out its pace.
+/// An idle wait wakes the kqueue and releases a held present rather than sitting out its pace.
 #[test]
 fn an_idle_wait_releases_a_held_present() {
     let state = state_with(empty_inner());
+    let started = Instant::now();
     let holder = {
         let state = Arc::clone(&state);
-        thread::spawn(move || hold_until(&state, Instant::now() + Duration::from_secs(30)))
+        thread::spawn(move || hold_until(&state, started + Duration::from_secs(60)))
     };
     thread::sleep(Duration::from_millis(50));
     state.lock().flags.insert(PresenterFlags::DRAIN);
-    state.presenter_cv.notify_all();
+    state.timer.wake();
     assert!(holder.join().unwrap(), "the drain released the present");
+    assert!(
+        started.elapsed() < Duration::from_secs(30),
+        "well before the deadline"
+    );
 }
 
 /// An occluded drop releases the presents at or below it and keeps the ones behind it owed.

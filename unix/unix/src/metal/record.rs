@@ -15,6 +15,7 @@
 //! last instruction.
 
 use std::{
+    io,
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
@@ -78,14 +79,21 @@ impl Drop for DeviceRecord {
 
 impl DeviceRecord {
     /// Build the record for a queue whose retain it takes over.
+    ///
+    /// # Errors
+    ///
+    /// The error the presentation state answered ([`PresentState::new`]).
+    /// The record takes the queue's retain only when it is built, so the
+    /// caller still owns it on an error.
     pub fn new(
         queue: MetalHandle<MTLCommandQueueKind>,
         gate: Option<PathBuf>,
         present_debug: PresentDebugFlags,
-    ) -> Arc<Self> {
-        Arc::new(Self {
+    ) -> io::Result<Arc<Self>> {
+        let present = PresentState::new(gate, present_debug)?;
+        Ok(Arc::new(Self {
             queue,
-            present: PresentState::new(gate, present_debug),
+            present,
             presented: Presented::new(),
             upscale: UpscaleCache::new(),
             pending: PendingCmdBufs::new(),
@@ -93,7 +101,7 @@ impl DeviceRecord {
             depth_planes: Mutex::new(PlanePool::default()),
             gpu_time: GpuTime::new(),
             shared_textures: SharedTextures::new(),
-        })
+        }))
     }
 
     /// The device's command queue. Every submit, readback and present uses it.
