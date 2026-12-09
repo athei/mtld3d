@@ -3,10 +3,11 @@
 //! Frames carry a null layer, which their `Drop` accepts. The claim tests
 //! make their slot textures on the default device and skip without one; the
 //! others touch no Metal object. What is pinned is which slot a claim takes
-//! and which frame gives way when none is free; that leaving the clock and an
-//! idle wait drop the queued frames and wait for the one being shown, which
-//! another thread frees, and that leaving waits out the last show time; and
-//! the rules that drop a frame the show thread took.
+//! and which frame gives way when none is free, and that none does while one
+//! is; that leaving the clock and an idle wait drop the queued frames and
+//! wait for the one being shown, which another thread frees, and that
+//! leaving waits out the last show time; and the rate rule. `pipeline` runs
+//! the ring and the queue against a model of the display.
 
 use std::{sync::mpsc, thread, time::Duration};
 
@@ -17,6 +18,8 @@ use super::*;
 use crate::metal::macdrv::attachment::{
     AttachFlags, AttachLatches, clock_ring::CLOCK_SLOTS, register, test_address_block, unregister,
 };
+
+mod pipeline;
 
 /// A 50 Hz clock on a 60 Hz display, which keeps up with it.
 const PAL_CLOCK: PresentClock = PresentClock {
@@ -317,72 +320,20 @@ fn a_stop_frees_the_slots_of_the_queued_frames() {
     unregister(view);
 }
 
-/// Under a clock the display keeps up with, a frame taken after its successor's tick gives way.
+/// While a slot is free a claim drops nothing, however far behind the queued frames are.
 #[test]
-fn a_late_frame_with_a_newer_one_queued_is_dropped() {
-    let (view_a, a) = window(0x5c);
-    let (view_b, b) = window(0x5d);
+fn a_claim_with_a_slot_free_keeps_every_queued_frame() {
+    let (view, att) = window(0x5c);
     let clock = ClockState::new();
-    let tick = Instant::now();
-    let next_tick = tick + Duration::from_millis(20);
-    let late = tick + Duration::from_millis(25);
-    let taken = frame_at(&a, 9, 0, tick, PAL_CLOCK);
-    queue_frame_of(&clock, frame_at(&b, 10, 0, next_tick, PAL_CLOCK));
-    assert_eq!(
-        late_rule(&clock, &taken, late),
-        Ok(()),
-        "only another window's frame is queued"
-    );
-    queue_frame_of(&clock, frame_at(&a, 11, 1, next_tick, PAL_CLOCK));
-    assert_eq!(late_rule(&clock, &taken, late), Err("drop-late"));
-    assert_eq!(
-        late_rule(&clock, &taken, tick + Duration::from_millis(19)),
-        Ok(()),
-        "the newer frame's tick is not due"
-    );
-    unregister(view_a);
-    unregister(view_b);
-}
-
-/// At 240 on 120 a frame taken past its own period is shown while its successor's tick is ahead.
-///
-/// The rate rule let the successor through a refresh later, two clock
-/// periods after the frame; dropping the frame would leave its booked
-/// refresh without one.
-#[test]
-fn a_frame_the_rate_rule_passed_is_kept_while_its_successor_is_not_due() {
-    let (view, att) = window(0x62);
-    let fast = clock_on(240, 120);
-    let clock = ClockState::new();
-    let tick = Instant::now();
-    let refresh = fast.outrun_refresh().expect("240 outruns 120");
-    let taken = frame_at(&att, 20, 0, tick, fast);
-    queue_frame_of(&clock, frame_at(&att, 22, 1, tick + refresh, fast));
-    for after_us in [4_200, 6_000, 8_000] {
-        assert_eq!(
-            late_rule(&clock, &taken, tick + Duration::from_micros(after_us)),
-            Ok(()),
-            "taken {after_us} us after its tick"
-        );
-    }
-    unregister(view);
-}
-
-/// After a stall, with two newer frames of the window already due, the old frame gives way.
-#[test]
-fn a_frame_behind_two_due_frames_is_dropped() {
-    let (view, att) = window(0x63);
-    let fast = clock_on(240, 120);
-    let period = Duration::from_secs_f64(fast.period_secs());
-    let clock = ClockState::new();
-    let tick = Instant::now();
-    let taken = frame_at(&att, 30, 0, tick, fast);
-    queue_frame_of(&clock, frame_at(&att, 31, 1, tick + period, fast));
-    queue_frame_of(&clock, frame_at(&att, 32, 2, tick + period * 2, fast));
-    assert_eq!(
-        late_rule(&clock, &taken, tick + period * 3),
-        Err("drop-late")
-    );
+    let long_ago = Instant::now()
+        .checked_sub(Duration::from_secs(1))
+        .expect("the test started a second after boot");
+    queue_frame_of(&clock, frame_at(&att, 9, 0, long_ago, PAL_CLOCK));
+    queue_frame_of(&clock, frame_at(&att, 10, 1, long_ago, PAL_CLOCK));
+    let (slot, overtaken) = clock.lock().claim_slot(&att).expect("slot 2 is free");
+    assert_eq!(slot, 2);
+    assert!(overtaken.is_none());
+    assert_eq!(queued_seqs(&clock), [9, 10]);
     unregister(view);
 }
 

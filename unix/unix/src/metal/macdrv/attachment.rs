@@ -850,19 +850,6 @@ pub fn takes_refresh(free_at: &mut Option<Instant>, tick: Instant, refresh: Dura
     true
 }
 
-/// Whether a clocked frame taken at `taken` gives way to the next frame of its window queued.
-///
-/// True when that frame's tick, `newer_tick`, is at or before `taken`, so it
-/// is due already: after a stall the frames ready meanwhile reach the
-/// `Present` count, and only the newest the screen. A newer frame whose tick
-/// is still ahead leaves the old one to be shown, however late: under a
-/// clock that outruns the display the next frame the rate rule let through
-/// is a refresh after it, and dropping the old one would leave its booked
-/// refresh without a frame.
-pub fn gives_way(taken: Instant, newer_tick: Option<Instant>) -> bool {
-    newer_tick.is_some_and(|tick| tick <= taken)
-}
-
 /// The tick [`next_clock_tick`] hands a frame `ready` on `schedule`, `None` on index overflow.
 fn advance_clock_schedule(
     schedule: &mut ClockSchedule,

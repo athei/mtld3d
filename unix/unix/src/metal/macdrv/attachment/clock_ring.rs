@@ -24,10 +24,11 @@ use crate::{
 /// are the frame the presenter writes, the frame the show thread holds
 /// while it waits for a drawable, and one more: a frame queued behind that
 /// wait, or a copy committed and not yet completed. A ring that is full
-/// anyway costs a frame, never the pace: the oldest frame not yet taken
-/// gives way, or the new frame is dropped, and either is still held to its
-/// tick. A deeper ring would only keep older frames waiting, which the late
-/// rule drops ([`super::gives_way`]).
+/// costs a frame, never the pace: the oldest frame not yet taken gives way,
+/// or the new frame is dropped, and either is still held to its tick. That
+/// is the only place a frame is dropped for being late, so the ring's depth
+/// is the bound on how far the shown frames can fall behind their ticks: a
+/// deeper ring would let a backlog grow by a refresh per slot.
 pub const CLOCK_SLOTS: usize = 3;
 
 /// A window's ring of clocked frames, kept on its attachment record.

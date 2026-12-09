@@ -31,9 +31,8 @@
 //! apart into one word; its tick schedule, computed from its start without
 //! drift, a frame on the first tick at or after it was ready and after the
 //! previous frame's, a restart on a new rate or an index about to overflow,
-//! and one schedule per record; and the two drop rules, a clock that outruns
-//! the display shows one frame per refresh, and a frame gives way to a newer
-//! one whose tick is due.
+//! and one schedule per record; and that a clock that outruns the display
+//! shows one frame per refresh.
 
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::{
@@ -48,7 +47,7 @@ use mtld3d_shared::{
 
 use super::{
     AttachFlags, AttachLatches, Attachment, ClockSchedule, HEADROOM_REFRESH_PRESENTS,
-    NewestSurface, UNDISPLAYED_PACED_LIMIT, find, find_by_layer, gives_way, live, next_clock_tick,
+    NewestSurface, UNDISPLAYED_PACED_LIMIT, find, find_by_layer, live, next_clock_tick,
     next_unshown_release, publish_backing_scale, publish_screen_sizes, register,
     request_client_surface, request_cursor_kick_all, retain_newest_surface_on, takes_refresh,
     test_address_block, undisplayed_run_edge, unregister,
@@ -1304,20 +1303,6 @@ fn a_pause_saves_up_one_refresh_at_most() {
         after_pause + Duration::from_millis(10),
         refresh
     ));
-}
-
-#[test]
-fn a_frame_gives_way_only_to_a_newer_one_that_is_due() {
-    let tick = Instant::now();
-    let newer_tick = tick + Duration::from_millis(20);
-    let gives_way_at = |taken_ms, newer| gives_way(tick + Duration::from_millis(taken_ms), newer);
-    assert!(gives_way_at(20, Some(newer_tick)));
-    assert!(gives_way_at(45, Some(newer_tick)));
-    assert!(
-        !gives_way_at(19, Some(newer_tick)),
-        "its successor's tick is not due"
-    );
-    assert!(!gives_way_at(45, None), "nothing newer to show");
 }
 
 #[test]
