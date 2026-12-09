@@ -12,7 +12,8 @@
 //! The ring is the window's, on its attachment record
 //! ([`crate::metal::macdrv::attachment::clock_ring`]). A slot is queued from
 //! the presenter's claim until the show thread takes the frame, and showing
-//! until the copy out of it is committed. The presenter never waits for
+//! until the copy out of it is committed; for a pass from another device's
+//! queue, until that copy has completed. The presenter never waits for
 //! a slot: when none is free, the window's oldest frame not yet taken gives
 //! way. That is the one place a frame is dropped for being behind; the show
 //! thread shows every frame it takes, however late.
@@ -117,10 +118,11 @@ impl ClockState {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Count a copy's command buffer completed and wake the idle wait.
-    fn copy_completed(&self) {
+    /// Count the copy out of `att`'s slot `slot` completed, and wake the idle wait.
+    fn copy_completed(&self, att: &Attachment, slot: usize) {
         let mut inner = self.lock();
         inner.copies = inner.copies.saturating_sub(1);
+        att.clock_ring().copy_completed(slot);
         drop(inner);
         self.changed.notify_all();
     }
@@ -196,15 +198,17 @@ impl ClockInner {
 
     /// Mark a slot of `att`'s ring queued for the presenter: a free one, else the oldest frame's.
     ///
-    /// The window's oldest frame the show thread has not taken gives way and
-    /// is returned, to be traced as overtaken. `drop-full` when every slot is
-    /// showing. See [`claim`].
+    /// Free for a pass committed on `queue` ([`queue_id`]). The window's
+    /// oldest frame the show thread has not taken gives way and is returned,
+    /// to be traced as overtaken. `drop-full` when every slot is showing or
+    /// held. See [`claim`].
     fn claim_slot(
         &mut self,
         att: &Arc<Attachment>,
+        queue: usize,
     ) -> Result<(usize, Option<ClockFrame>), &'static str> {
         let mut ring = att.clock_ring();
-        let (index, overtaken) = if let Some(index) = ring.free_slot() {
+        let (index, overtaken) = if let Some(index) = ring.free_slot(queue) {
             (index, None)
         } else {
             let oldest = self
@@ -221,6 +225,12 @@ impl ClockInner {
         Ok((index, overtaken))
     }
 
+    /// Count a copy out of `frame`'s slot committed on `queue`, for the idle wait and on the ring.
+    fn count_copy(&mut self, frame: &ClockFrame, queue: usize) {
+        self.copies += 1;
+        frame.att.clock_ring().copy_committed(frame.slot, queue);
+    }
+
     /// The oldest queued frame, its slot marked showing.
     fn take_front(&mut self) -> Option<ClockFrame> {
         let frame = self.queue.pop_front()?;
@@ -228,30 +238,45 @@ impl ClockInner {
         self.showing += 1;
         Some(frame)
     }
+}
 
-    /// Free `frame`'s slot once the copy out of it is committed.
-    ///
-    /// The slot can take the next frame's pass at once: that pass is
-    /// committed after the copy, on the same queue, so it runs after the copy
-    /// has read the slot, and the slot texture is tracked (made by
-    /// `newTextureWithDescriptor:`, not on a heap), so Metal orders the write
-    /// after the read. A texture a resize replaces stays retained by the
-    /// copy's command buffer, which retains its references.
-    fn copy_committed(&mut self, frame: &ClockFrame) {
-        self.free(&frame.att, frame.slot);
-    }
+/// The identity of `queue` on a ring: its address.
+///
+/// A command buffer retains its queue, so no other queue takes the address
+/// while a copy committed on this one runs.
+pub fn queue_id(queue: &ProtocolObject<dyn MTLCommandQueue>) -> usize {
+    core::ptr::from_ref(queue).addr()
+}
+
+/// Commit the copy out of `frame`'s slot on `queue` with `commit`, then free the slot.
+///
+/// The copy is counted first, for the idle wait and on the slot, so its
+/// completion never comes before its count. The slot is freed after the
+/// commit, so the next pass into it from the same queue is committed behind
+/// the copy and runs after the copy has read the slot: the slot texture is
+/// tracked (made by `newTextureWithDescriptor:`, not on a heap), so Metal
+/// orders the write after the read. A pass from another queue waits for the
+/// copy to complete ([`ClockRing::free_slot`]). A texture a resize replaces
+/// stays retained by the copy's command buffer, which retains its references.
+///
+/// [`ClockRing::free_slot`]: crate::metal::macdrv::attachment::clock_ring::ClockRing::free_slot
+fn commit_copy(clock: &ClockState, frame: &ClockFrame, queue: usize, commit: impl FnOnce()) {
+    clock.lock().count_copy(frame, queue);
+    commit();
+    free_slot(clock, &frame.att, frame.slot);
 }
 
 /// Claim a slot of `att`'s ring for a frame of `size` and `format`, with its texture.
 ///
-/// A free slot first, else the slot of the window's oldest frame the show
-/// thread has not taken, which gives way: it leaves the queue and is traced
-/// as overtaken. Its `Present` returned at its tick already. This is the one
-/// place a frame is dropped for being behind: a frame the show thread took
-/// is shown however late, so a backlog costs a refresh of latency per frame
-/// in it and the ring bounds it. `Err` names why no slot could be had: every
-/// slot is showing (`drop-full`), or no texture of that size and format
-/// could be made (`drop-texture`). A slot whose texture is of another size
+/// A slot free for a pass committed on `queue` first, else the slot of the
+/// window's oldest frame the show thread has not taken, which gives way: it
+/// leaves the queue and is traced as overtaken. Its `Present` returned at
+/// its tick already. This is the one place a frame is dropped for being
+/// behind: a frame the show thread took is shown however late, so a backlog
+/// costs a refresh of latency per frame in it and the ring bounds it. `Err`
+/// names why no slot could be had: every slot is showing or held for
+/// another queue's copy (`drop-full`), or no texture of that size and
+/// format could be made (`drop-texture`). A slot whose texture is of another size
 /// or format gets a new one, made with no lock held: the claimed slot is the
 /// presenter's until it queues the frame, and only the presenter thread
 /// gives a ring textures or takes them away. The old one stays alive in the
@@ -259,12 +284,13 @@ impl ClockInner {
 pub fn claim(
     clock: &ClockState,
     att: &Arc<Attachment>,
+    queue: usize,
     size: (u32, u32),
     format: MTLPixelFormat,
     device: &ProtocolObject<dyn MTLDevice>,
 ) -> Result<ClaimedSlot, &'static str> {
     let mut inner = clock.lock();
-    let (index, overtaken) = inner.claim_slot(att).inspect_err(|_| {
+    let (index, overtaken) = inner.claim_slot(att, queue).inspect_err(|_| {
         mtld3d_shared::log_once_warn!(
             target: LOG_TARGET,
             "presenter: every clock slot of window {:#x} is being shown; the frame is dropped",
@@ -517,7 +543,7 @@ fn take(clock: &ClockState) -> Option<ClockFrame> {
 /// on the presenter before the frame got here. The buffer commits at once,
 /// mostly a period or more before the frame's time: committing near the
 /// tick left the display's intervals uneven. The commit frees the slot
-/// ([`ClockInner::copy_committed`]). The buffer is not registered for the
+/// ([`commit_copy`]). The buffer is not registered for the
 /// retirement waits: an idle wait counts the copies in flight instead
 /// ([`settle`]).
 fn show(
@@ -569,9 +595,11 @@ fn show(
         drawable_wait_ns,
     );
     let owner = Arc::clone(record);
+    let att = Arc::clone(&frame.att);
+    let slot = frame.slot;
     let handler = RcBlock::new(
         move |_cb: core::ptr::NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
-            owner.present().clock.copy_completed();
+            owner.present().clock.copy_completed(&att, slot);
         },
     );
     // SAFETY: objc2 typed binding; Metal retains the block on registration,
@@ -585,11 +613,7 @@ fn show(
         );
         trace(frame.seq, frame.tick, &outcome);
     }
-    // Counted before the commit, so its completion never comes first.
-    state.clock.lock().copies += 1;
-    cb.commit();
-    state.clock.lock().copy_committed(frame);
-    state.clock.changed.notify_all();
+    commit_copy(&state.clock, frame, queue_id(queue), || cb.commit());
     Ok(())
 }
 

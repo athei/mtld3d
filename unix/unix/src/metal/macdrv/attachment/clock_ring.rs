@@ -18,17 +18,19 @@ use crate::{
 /// Ring slots per clocked window.
 ///
 /// A slot is held from the presenter's claim until the show thread commits
-/// the copy out of it, not until the copy completes: the next pass into the
-/// slot is committed after the copy on the same queue, and the texture is
-/// tracked, so the GPU runs the write after the read. Held to completion, a
-/// slot stayed held behind the next frame's draws, a GPU frame and more.
-/// The three holds are the frame the presenter writes, the frame the show
-/// thread holds while it waits for a drawable, and a frame queued behind
-/// that wait. A ring that is full costs a frame, never the pace: the oldest
-/// frame not yet taken gives way, or the new frame is dropped, and either is
-/// still held to its tick. The ring's depth bounds how far the shown frames
-/// can fall behind their ticks: a deeper ring would let a backlog grow by a
-/// refresh per slot.
+/// the copy out of it, for a pass committed on the queue the copy was: that
+/// pass is committed after the copy on the same queue, and the texture is
+/// tracked, so the GPU runs the write after the read. A copy completes
+/// behind the next frame's draws, a GPU frame and more after its commit.
+/// For a pass on another queue, a second device presenting into the window,
+/// nothing orders the two, so the slot stays held until every copy out of it
+/// has completed ([`ClockRing::free_slot`]). The three holds are the frame
+/// the presenter writes, the frame the show thread holds while it waits for
+/// a drawable, and a frame queued behind that wait. A ring that is full
+/// costs a frame, never the pace: the oldest frame not yet taken gives way,
+/// or the new frame is dropped, and either is still held to its tick. The
+/// ring's depth bounds how far the shown frames can fall behind their
+/// ticks: a deeper ring would let a backlog grow by a refresh per slot.
 pub const CLOCK_SLOTS: usize = 3;
 
 /// A window's ring of clocked frames, kept on its attachment record.
@@ -37,6 +39,8 @@ pub struct ClockRing {
     textures: [Option<SlotTexture>; CLOCK_SLOTS],
     /// When the last frame the show thread presented from the ring asked to be shown.
     shown_until: Option<Instant>,
+    /// Per slot, the queue its last copy was committed on and how many of its copies run.
+    copies: [(usize, u32); CLOCK_SLOTS],
 }
 
 /// What a ring slot is doing.
@@ -62,13 +66,31 @@ impl ClockRing {
             uses: [SlotUse::Free; CLOCK_SLOTS],
             textures: [const { None }; CLOCK_SLOTS],
             shown_until: None,
+            copies: [(0, 0); CLOCK_SLOTS],
         }
     }
 
-    /// The lowest free slot, if any.
+    /// The lowest slot free for a pass committed on `queue`, if any.
+    ///
+    /// A slot whose copies were committed on another queue and have not all
+    /// completed is not free for it: nothing orders that queue's read before
+    /// this one's write. See [`CLOCK_SLOTS`].
     #[must_use]
-    pub fn free_slot(&self) -> Option<usize> {
-        self.uses.iter().position(|slot| *slot == SlotUse::Free)
+    pub fn free_slot(&self, queue: usize) -> Option<usize> {
+        (0..CLOCK_SLOTS).find(|&slot| {
+            let (copied_on, copies) = self.copies[slot];
+            self.uses[slot] == SlotUse::Free && (copies == 0 || copied_on == queue)
+        })
+    }
+
+    /// Count a copy out of `slot` committed on `queue`, until [`Self::copy_completed`].
+    pub const fn copy_committed(&mut self, slot: usize, queue: usize) {
+        self.copies[slot] = (queue, self.copies[slot].1.saturating_add(1));
+    }
+
+    /// Count a copy out of `slot` completed.
+    pub const fn copy_completed(&mut self, slot: usize) {
+        self.copies[slot].1 = self.copies[slot].1.saturating_sub(1);
     }
 
     /// Set what `slot` is doing; answers what it did before.

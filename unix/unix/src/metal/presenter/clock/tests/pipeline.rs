@@ -8,12 +8,12 @@
 //! takes. The rest is a model: a drawable comes back when the display shows
 //! the one after it, of a pool of [`DRAWABLE_POOL_DEPTH`]; a present is shown
 //! at the first refresh at or after its asked-for time plus the compositor's
-//! latency, one per refresh, in commit order; a copy frees its slot at its
-//! commit (`ClockInner::copy_committed`) and completes a fixed time after it.
-//! With that latency the pool runs dry, as on the 120 Hz panel the traces
-//! came from, where the show thread waited for most of its drawables. A
-//! replay drives the same ring and queue with the drawable times a trace
-//! logged instead of the model's.
+//! latency, one per refresh, in commit order; a copy is committed through the
+//! real `commit_copy` and completes a fixed time after it. Where the slot is
+//! held to is a parameter ([`Hold`]). With that latency the pool runs dry,
+//! as on the 120 Hz panel the traces came from, where the show thread waited
+//! for most of its drawables. A replay drives the same ring and queue with
+//! the drawable times a trace logged instead of the model's.
 
 use std::collections::VecDeque;
 
@@ -34,6 +34,14 @@ const PANEL_HZ: u32 = 120;
 ///
 /// The compositor's latency, the show headroom, and a refresh for the phase.
 const SETTLED_LATENCY: Duration = Duration::from_micros(16_000 + 4_000 + 8_334);
+
+/// Until when a slot the show thread copied out of stays held from the presenter's claims.
+enum Hold {
+    /// The copy's commit: claims and copies on one queue.
+    Commit,
+    /// The copy's completion: the copies on another queue than the claims.
+    Completion,
+}
 
 /// Where the show thread's drawables come from and its presents go.
 trait Screen {
@@ -68,6 +76,19 @@ impl Display {
             stall: None,
         }
     }
+
+    /// The panel's first refresh at or after `at`.
+    fn refresh_at_or_after(&self, at: Instant) -> Instant {
+        let since = at.saturating_duration_since(self.first_vsync);
+        let index = since.as_nanos().div_ceil(self.refresh.as_nanos());
+        self.first_vsync + self.refresh * u32::try_from(index).expect("fits u32")
+    }
+
+    /// How much later than the earliest refresh its tick allows a frame shown at `shown` was.
+    fn behind(&self, clock: PresentClock, tick: Instant, shown: Instant) -> Duration {
+        let earliest = self.refresh_at_or_after(clock.show_target(tick, tick) + COMPOSITOR_LATENCY);
+        shown.saturating_duration_since(earliest)
+    }
 }
 
 impl Screen for Display {
@@ -99,9 +120,7 @@ impl Screen for Display {
         if let Some(&last) = self.shown_at.last() {
             earliest = earliest.max(last + self.refresh / 2);
         }
-        let since = earliest.saturating_duration_since(self.first_vsync);
-        let index = since.as_nanos().div_ceil(self.refresh.as_nanos());
-        let shown = self.first_vsync + self.refresh * u32::try_from(index).expect("fits u32");
+        let shown = self.refresh_at_or_after(earliest);
         self.shown_at.push(shown);
         shown
     }
@@ -131,14 +150,16 @@ struct Run<S> {
     state: ClockState,
     screen: S,
     copy: Duration,
+    /// The queue the show thread commits its copies on; the claims are on [`QUEUE`].
+    copy_queue: usize,
     /// When each queued frame was queued, oldest first, beside the real queue.
     queued_at: VecDeque<Instant>,
     /// When the show thread finished its last frame.
     idle_from: Instant,
     /// The frame the show thread waits for a drawable for, and when it gets one.
     holding: Option<(ClockFrame, Instant)>,
-    /// When each copy committed and not completed completes.
-    copies: Vec<Instant>,
+    /// When each copy committed and not completed completes, and its slot.
+    copies: Vec<(Instant, usize)>,
     /// Each shown frame: its `seq`, its tick, and when the display showed it.
     shown: Vec<(u64, Instant, Instant)>,
     /// Each frame dropped after the rate rule, with why.
@@ -148,12 +169,16 @@ struct Run<S> {
 }
 
 impl<S: Screen> Run<S> {
-    fn new(att: Arc<Attachment>, screen: S, copy: Duration, start: Instant) -> Self {
+    fn new(att: Arc<Attachment>, screen: S, copy: Duration, hold: &Hold, start: Instant) -> Self {
         Self {
             att,
             state: ClockState::new(),
             screen,
             copy,
+            copy_queue: match hold {
+                Hold::Commit => QUEUE,
+                Hold::Completion => OTHER_QUEUE,
+            },
             queued_at: VecDeque::new(),
             idle_from: start,
             holding: None,
@@ -175,11 +200,8 @@ impl<S: Screen> Run<S> {
                 let at = frame.clock.show_target(frame.tick, drawable_at);
                 let shown = self.screen.present(drawable_at, at);
                 self.shown.push((frame.seq, frame.tick, shown));
-                self.copies.push(drawable_at + self.copy);
-                let mut inner = self.state.lock();
-                inner.copies += 1;
-                inner.copy_committed(&frame);
-                drop(inner);
+                self.copies.push((drawable_at + self.copy, frame.slot));
+                commit_copy(&self.state, &frame, self.copy_queue, || {});
                 self.idle_from = drawable_at;
                 continue;
             }
@@ -191,10 +213,13 @@ impl<S: Screen> Run<S> {
             let drawable_at = self.screen.next_drawable(frame.seq, taken);
             self.holding = Some((frame, drawable_at));
         }
-        let running = self.copies.len();
-        self.copies.retain(|&completes| completes > to);
-        for _ in self.copies.len()..running {
-            self.state.copy_completed();
+        let (done, running): (Vec<_>, Vec<_>) = self
+            .copies
+            .iter()
+            .partition(|&&(completes, _)| completes <= to);
+        self.copies = running;
+        for (_, slot) in done {
+            self.state.copy_completed(&self.att, slot);
         }
     }
 
@@ -204,7 +229,7 @@ impl<S: Screen> Run<S> {
         let claimed = {
             let mut inner = self.state.lock();
             self.most_queued = self.most_queued.max(inner.queue.len());
-            let claimed = inner.claim_slot(&self.att);
+            let claimed = inner.claim_slot(&self.att, QUEUE);
             if let Ok((slot, _)) = claimed {
                 inner
                     .queue
@@ -254,7 +279,7 @@ fn run_clock_with(
     copy: Duration,
 ) -> Run<Display> {
     let (view, att) = window(hwnd);
-    let mut run = Run::new(att, display, copy, start);
+    let mut run = Run::new(att, display, copy, &Hold::Commit, start);
     let mut ready = start;
     let frames = clock.rate_micro_hz / 1_000_000 * seconds;
     for seq in 0..u64::from(frames) {
@@ -284,12 +309,10 @@ fn refreshes_without_a_frame(
 
 /// A clock that outruns the panel shows a frame every refresh, whatever the panel's phase.
 ///
-/// The late rule once cleared frames here when the show thread fell behind;
-/// without it none is dropped after the first second, the latency holds
-/// within a refresh (a backlog would add one), and at most two frames wait
-/// in the ring.
+/// No frame is dropped after the first second, the latency varies by less
+/// than a refresh over the minute, and at most two frames wait in the ring.
 #[test]
-fn a_clock_above_the_panel_rate_fills_every_refresh_without_a_backlog() {
+fn a_clock_above_the_panel_rate_fills_every_refresh_at_a_steady_latency() {
     let start = Instant::now();
     let refresh = Duration::from_secs_f64(1.0 / f64::from(PANEL_HZ));
     let settled = start + Duration::from_secs(1);
@@ -325,6 +348,65 @@ fn a_clock_above_the_panel_rate_fills_every_refresh_without_a_backlog() {
     }
 }
 
+/// A clock that outruns the panel keeps the backlog a stall leaves: nothing drains it.
+///
+/// The rate rule lets one frame through per refresh and the show thread
+/// shows one per refresh, so a backlog stays until the ring overflows, and
+/// here the ring never fills. 240 on 120 runs a refresh behind the earliest
+/// refresh each tick allows from its start; after a 50 ms stall it runs a
+/// refresh behind again, two at one phase of the panel, to the end of the
+/// run, and no frame is dropped. Accepted until it is measured on the panel.
+#[test]
+fn after_a_stall_a_clock_above_the_panel_rate_keeps_a_refresh_of_backlog() {
+    let clock = clock_at(240_000_000);
+    for eighths in 0..8 {
+        let start = Instant::now();
+        let mut display = Display::at(start, eighths);
+        let from = start + Duration::from_secs(10);
+        display.stall = Some((from, from + Duration::from_millis(50)));
+        let run = run_clock(0x7a, clock, display, 20, start);
+        let refresh = run.screen.refresh;
+        let past = from + Duration::from_millis(200);
+        let behind: Vec<Duration> = run
+            .shown
+            .iter()
+            .filter(|frame| frame.1 >= past)
+            .map(|frame| run.screen.behind(clock, frame.1, frame.2))
+            .collect();
+        assert!(
+            behind.len() > 1_150,
+            "panel phase {eighths}/8: {}",
+            behind.len()
+        );
+        let before: Vec<Duration> = run
+            .shown
+            .iter()
+            .filter(|frame| frame.1 >= start + Duration::from_secs(1) && frame.2 < from)
+            .map(|frame| run.screen.behind(clock, frame.1, frame.2))
+            .collect();
+        let refreshes = |late: &[Duration], count: u32| {
+            late.iter()
+                .all(|late| late.abs_diff(refresh * count) < Duration::from_micros(1))
+        };
+        assert!(refreshes(&before, 1), "panel phase {eighths}/8: {before:?}");
+        let after_stall = if eighths == 4 { 2 } else { 1 };
+        assert!(
+            refreshes(&behind, after_stall),
+            "panel phase {eighths}/8: {behind:?}"
+        );
+        let first_past = run
+            .shown
+            .iter()
+            .find(|frame| frame.1 >= past)
+            .map_or(u64::MAX, |frame| frame.0);
+        assert!(
+            run.dropped.iter().all(|&(seq, _)| seq < first_past),
+            "panel phase {eighths}/8: {:?}",
+            run.dropped
+        );
+    }
+}
+
 /// 119.98218 on 120 drops nothing: each phase crossing shows one frame for two refreshes.
 ///
 /// The clock gives the panel one frame less than it has refreshes every
@@ -336,7 +418,7 @@ fn a_clock_above_the_panel_rate_fills_every_refresh_without_a_backlog() {
 fn a_clock_just_below_the_panel_rate_drops_nothing_at_a_phase_crossing() {
     let start = Instant::now();
     let refresh = Duration::from_secs_f64(1.0 / f64::from(PANEL_HZ));
-    for (copy, hwnd) in [(FAST_COPY, 0x72), (SLOW_COPY, 0x78)] {
+    for (copy, hwnd) in [(FAST_COPY, 0x72), (SLOW_COPY, 0x79)] {
         let clock = clock_at(119_982_180);
         let run = run_clock_with(hwnd, clock, Display::at(start, 3), 130, start, copy);
         assert_eq!(run.dropped, [], "{copy:?}");
@@ -450,23 +532,25 @@ const TRACE: [(u64, u64, Option<u64>); 12] = [
 /// The tick before the trace's first frame, in us.
 const TRACE_TICK_BEFORE: u64 = 62_573;
 
-/// Replay the trace with each copy completing `copy` after its commit.
+/// Replay the trace with each copy completing `copy` after its commit, its slot held to `hold`.
 ///
-/// The drawables are the logged ones, handed out in order: from 1744 on each
-/// frame gets the one the frame after it got, as if 1744 were shown in the
-/// drawable 1745 got. 1744's claim comes before any of those, so it finds
-/// the ring as the trace left it.
-fn replay(hwnd: u64, copy: Duration) -> Run<Script> {
+/// Held to completion, as the trace's slots were, each frame gets the
+/// drawable it logged. Held to commit, the logged drawables are handed out
+/// in order: from 1744 on each frame gets the one the frame after it got, as
+/// if 1744 were shown in the drawable 1745 got. 1744's claim comes before
+/// any of those, so it finds the ring as the trace left it either way.
+fn replay(hwnd: u64, copy: Duration, hold: &Hold) -> Run<Script> {
     let start = Instant::now();
     let at = |us: u64| start + Duration::from_micros(us);
     let drawables = TRACE.iter().filter_map(|&(_, _, drawable)| drawable);
     let script = TRACE
         .iter()
+        .filter(|&&(_, _, drawable)| matches!(hold, Hold::Commit) || drawable.is_some())
         .zip(drawables)
         .map(|(&(seq, _, _), drawable)| (seq, at(drawable)))
         .collect();
     let (view, att) = window(hwnd);
-    let mut run = Run::new(att, Script(script), copy, start);
+    let mut run = Run::new(att, Script(script), copy, hold, start);
     let clock = clock_at(119_982_180);
     let mut previous_tick = TRACE_TICK_BEFORE;
     for &(seq, tick, _) in &TRACE {
@@ -478,23 +562,55 @@ fn replay(hwnd: u64, copy: Duration) -> Run<Script> {
     run
 }
 
-/// The trace replayed drops nothing: 1744 finds a slot whatever the copies take.
+/// How long after its tick each frame of `seqs` was committed, in the order shown.
+fn committed_after_tick(run: &Run<Script>, seqs: core::ops::RangeInclusive<u64>) -> Vec<Duration> {
+    run.shown
+        .iter()
+        .filter(|frame| seqs.contains(&frame.0))
+        .map(|frame| frame.2.saturating_duration_since(frame.1))
+        .collect()
+}
+
+/// The traced crossing replayed: slots held to copy completion drop 1744, held to commit none.
 ///
 /// In the trace 1744 found every slot held: 1743 waiting for its drawable,
 /// and the copies of 1742 and 1741, committed 0.2 and 8.5 ms before, not
 /// completed (the claims before found a slot only if the copies took
-/// between 8.5 and 15 ms). A slot is free at its copy's commit, so 1744
-/// takes 1742's, with copies of a millisecond or of 10 or 15 ms. The
-/// backlog that 1744's drop cleared then stays, every frame shown a
-/// refresh late, until the clock's drift takes it back.
+/// between 8.5 and 15 ms). Held to completion with 10 ms copies, the replay
+/// drops 1744 as the trace did, and the frames after it are committed by
+/// their ticks. Held to commit, 1744 takes 1742's slot with copies of 1, 10
+/// or 15 ms, and the backlog 1744's drop cleared stays: 1744 to 1746 are
+/// committed a refresh after their ticks, so each is shown a refresh late.
 #[test]
-fn the_traced_phase_crossing_replayed_drops_nothing() {
+fn the_traced_phase_crossing_replayed_drops_only_with_slots_held_to_completion() {
+    let traced: Vec<u64> = TRACE.iter().map(|&(seq, _, _)| seq).collect();
+    let refresh = Duration::from_secs_f64(1.0 / f64::from(PANEL_HZ));
+    let held = replay(0x75, SLOW_COPY, &Hold::Completion);
+    assert_eq!(held.dropped, [(1744, "drop-full")]);
+    let shown: Vec<u64> = held.shown.iter().map(|frame| frame.0).collect();
+    let kept: Vec<u64> = traced.iter().copied().filter(|&seq| seq != 1744).collect();
+    assert_eq!(shown, kept);
+    assert!(
+        held.shown
+            .iter()
+            .filter(|frame| frame.0 > 1744)
+            .all(|frame| frame.2 <= frame.1),
+        "{:?}",
+        held.shown
+    );
     let copies = [FAST_COPY, SLOW_COPY, Duration::from_millis(15)];
-    for (copy, hwnd) in copies.into_iter().zip(0x75..) {
-        let run = replay(hwnd, copy);
+    for (copy, hwnd) in copies.into_iter().zip(0x76..) {
+        let run = replay(hwnd, copy, &Hold::Commit);
         assert_eq!(run.dropped, [], "{copy:?}");
         let shown: Vec<u64> = run.shown.iter().map(|frame| frame.0).collect();
-        let traced: Vec<u64> = TRACE.iter().map(|&(seq, _, _)| seq).collect();
         assert_eq!(shown, traced, "{copy:?}");
+        let late = committed_after_tick(&run, 1744..=1746);
+        assert_eq!(late.len(), 3, "{copy:?}");
+        assert!(
+            late.iter().all(
+                |&after| refresh.abs_diff(after) < Duration::from_micros(500) && after < refresh
+            ),
+            "{copy:?}: {late:?}"
+        );
     }
 }

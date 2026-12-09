@@ -6,7 +6,8 @@
 //! and which frame gives way when none is free, and that none does while one
 //! is; that leaving the clock and an idle wait drop the queued frames and
 //! wait for the one being shown, which another thread frees, that only an
-//! idle wait waits for a committed copy to complete, and that leaving waits
+//! idle wait waits for a committed copy to complete, that another queue's
+//! pass waits for it too, and that leaving waits
 //! out the last show time; and the rate rule. `pipeline` runs
 //! the ring and the queue against a model of the display.
 
@@ -33,6 +34,11 @@ const FAST_CLOCK: PresentClock = PresentClock {
     rate_micro_hz: 120_000_000,
     display_micro_hz: 60_000_000,
 };
+
+/// The queue a test's passes and copies are committed on ([`queue_id`]).
+const QUEUE: usize = 1;
+/// Another device's queue.
+const OTHER_QUEUE: usize = 2;
 
 /// How long a test lets a waiter run before it reads it as parked.
 const PARKED: Duration = Duration::from_millis(50);
@@ -134,18 +140,18 @@ fn a_claim_takes_the_lowest_free_slot_and_keeps_a_fitting_texture() {
     let (view, att) = window(0x50);
     let clock = ClockState::new();
     showing(&clock, &att, 0);
-    let (slot, first) = claim(&clock, &att, SIZE, FORMAT, &device).expect("a free slot");
+    let (slot, first) = claim(&clock, &att, QUEUE, SIZE, FORMAT, &device).expect("a free slot");
     assert_eq!(slot, 1);
     assert_eq!((first.width(), first.height()), (64, 32));
     assert_eq!(uses_of(&att)[1], SlotUse::Queued);
     clock.lock().free(&att, 1);
-    let (slot, again) = claim(&clock, &att, SIZE, FORMAT, &device).expect("a free slot");
+    let (slot, again) = claim(&clock, &att, QUEUE, SIZE, FORMAT, &device).expect("a free slot");
     assert_eq!(slot, 1);
     assert!(
         core::ptr::eq(Retained::as_ptr(&first), Retained::as_ptr(&again)),
         "a texture of the same size and format is kept"
     );
-    let (_, resized) = claim(&clock, &att, (32, 32), FORMAT, &device).expect("a free slot");
+    let (_, resized) = claim(&clock, &att, QUEUE, (32, 32), FORMAT, &device).expect("a free slot");
     assert_eq!(resized.width(), 32, "another size makes a new texture");
     unregister(view);
 }
@@ -164,7 +170,7 @@ fn with_no_slot_free_the_windows_oldest_queued_frame_gives_way() {
     showing(&clock, &a, 0);
     queue(&clock, &a, 2, 2);
     queue(&clock, &a, 3, 1);
-    let (slot, _) = claim(&clock, &a, SIZE, FORMAT, &device).expect("a slot given way");
+    let (slot, _) = claim(&clock, &a, QUEUE, SIZE, FORMAT, &device).expect("a slot given way");
     assert_eq!(slot, 2, "the slot of the window's oldest frame");
     assert_eq!(queued_seqs(&clock), [1, 3]);
     assert_eq!(
@@ -187,7 +193,7 @@ fn with_every_slot_showing_the_claim_fails() {
         showing(&clock, &att, slot);
     }
     assert_eq!(
-        claim(&clock, &att, SIZE, FORMAT, &device).err(),
+        claim(&clock, &att, QUEUE, SIZE, FORMAT, &device).err(),
         Some("drop-full")
     );
     unregister(view);
@@ -203,7 +209,7 @@ fn a_claim_without_a_texture_frees_its_slot() {
     let (view, att) = window(0x54);
     let clock = ClockState::new();
     assert_eq!(
-        claim(&clock, &att, SIZE, MTLPixelFormat::Invalid, &device).err(),
+        claim(&clock, &att, QUEUE, SIZE, MTLPixelFormat::Invalid, &device).err(),
         Some("drop-texture")
     );
     assert_eq!(uses_of(&att), [SlotUse::Free; CLOCK_SLOTS]);
@@ -296,18 +302,26 @@ fn an_idle_wait_drops_the_queue_and_waits_for_the_frame_being_shown() {
     unregister(view_b);
 }
 
+/// Take `att`'s frame `seq` in `slot` and commit its copy on `queue`, as the show thread does.
+fn commit_copy_of(clock: &ClockState, att: &Arc<Attachment>, seq: u64, slot: usize, queue: usize) {
+    queue_frame_of(clock, frame(att, seq, slot));
+    let taken = clock.lock().take_front().expect("a queued frame");
+    commit_copy(clock, &taken, queue, || {
+        assert_eq!(
+            uses_of(att)[slot],
+            SlotUse::Showing,
+            "freed after the commit"
+        );
+        assert!(clock.lock().copies > 0, "counted before the commit");
+    });
+}
+
 /// A committed copy frees its slot at once; an idle wait still waits for it to complete.
 #[test]
 fn an_idle_wait_waits_for_a_committed_copy_and_leaving_does_not() {
     let (view, att) = window(0x5d);
     let clock = ClockState::new();
-    queue(&clock, &att, 9, 0);
-    let taken = clock.lock().take_front().expect("a queued frame");
-    {
-        let mut inner = clock.lock();
-        inner.copies += 1;
-        inner.copy_committed(&taken);
-    }
+    commit_copy_of(&clock, &att, 9, 0, QUEUE);
     assert_eq!(uses_of(&att)[0], SlotUse::Free, "the commit freed the slot");
     assert_eq!(clock.lock().showing, 0);
     settle(&clock, Some(&att));
@@ -318,9 +332,40 @@ fn an_idle_wait_waits_for_a_committed_copy_and_leaving_does_not() {
             let _ = sender.send(());
         });
         assert!(receiver.recv_timeout(PARKED).is_err(), "a copy is running");
-        clock.copy_completed();
+        clock.copy_completed(&att, 0);
         assert_eq!(receiver.recv_timeout(WOKEN), Ok(()));
     });
+    unregister(view);
+}
+
+/// A slot whose copy runs on one queue is free for that queue's next pass, not another's.
+///
+/// Two devices presenting into one window share its ring: device B's pass
+/// into a slot device A's copy still reads would not be ordered after it.
+#[test]
+fn a_slot_is_held_from_another_queue_until_its_copy_completes() {
+    let (view, att) = window(0x5f);
+    let device_a = ClockState::new();
+    let device_b = ClockState::new();
+    for (slot, seq) in (0..CLOCK_SLOTS).zip(10..) {
+        commit_copy_of(&device_a, &att, seq, slot, QUEUE);
+    }
+    assert_eq!(
+        device_b.lock().claim_slot(&att, OTHER_QUEUE).err(),
+        Some("drop-full"),
+        "every slot is read by a running copy of queue A"
+    );
+    let (slot, _) = device_a
+        .lock()
+        .claim_slot(&att, QUEUE)
+        .expect("queue A orders its own pass");
+    assert_eq!(slot, 0);
+    device_a.copy_completed(&att, 1);
+    let (slot, _) = device_b
+        .lock()
+        .claim_slot(&att, OTHER_QUEUE)
+        .expect("slot 1's copy completed");
+    assert_eq!(slot, 1);
     unregister(view);
 }
 
@@ -359,7 +404,10 @@ fn a_claim_with_a_slot_free_keeps_every_queued_frame() {
         .expect("the test started a second after boot");
     queue_frame_of(&clock, frame_at(&att, 9, 0, long_ago, PAL_CLOCK));
     queue_frame_of(&clock, frame_at(&att, 10, 1, long_ago, PAL_CLOCK));
-    let (slot, overtaken) = clock.lock().claim_slot(&att).expect("slot 2 is free");
+    let (slot, overtaken) = clock
+        .lock()
+        .claim_slot(&att, QUEUE)
+        .expect("slot 2 is free");
     assert_eq!(slot, 2);
     assert!(overtaken.is_none());
     assert_eq!(queued_seqs(&clock), [9, 10]);
