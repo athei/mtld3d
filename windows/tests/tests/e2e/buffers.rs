@@ -313,8 +313,10 @@ fn dynamic_index32_buffer_partial_lock_preserves_queued_indices() {
     let vb = h.create_vertex_buffer(stride() * 6, D3DUSAGE_WRITEONLY, FVF, D3DPOOL_DEFAULT);
     vb.lock(0, 0, 0).write(&side_by_side_triangles(RED, GREEN));
     let ib = h.create_index_buffer(24, D3DUSAGE_DYNAMIC, D3DFMT_INDEX32, D3DPOOL_DEFAULT);
+    // The first three indices are a degenerate triangle no draw reads; they
+    // are nonzero so the readback tells a preserved copy from fresh zeros.
     ib.lock(0, 0, D3DLOCK_DISCARD)
-        .write(&[0_u32, 0, 0, 0, 1, 2]);
+        .write(&[1_u32, 1, 1, 0, 1, 2]);
     arm_two_triangles(&h, &vb);
     assert_eq!(h.set_indices(&ib), D3D_OK);
     h.render_once(BLUE, |d| {
@@ -340,7 +342,7 @@ fn dynamic_index32_buffer_partial_lock_preserves_queued_indices() {
     );
     assert_eq!(
         ib.lock(0, 0, D3DLOCK_READONLY).read::<u32>(6),
-        [0, 0, 0, 3, 4, 5],
+        [1, 1, 1, 3, 4, 5],
         "the indices outside the lock window survive the rename"
     );
 }
