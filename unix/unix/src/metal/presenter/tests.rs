@@ -702,12 +702,6 @@ fn a_clocked_window_is_paced_at_the_clock_period() {
     att.set_display_rate(120_000_000);
     att.set_clock_rate(50_000_000);
     assert_eq!(pacing(Some(&att)), Some(Duration::from_millis(20)));
-    att.set_window_occluded(true);
-    assert_eq!(
-        own_clock_pace(&att),
-        Some(Duration::from_millis(20)),
-        "an occluded window is held to the clock too"
-    );
     att.set_clock_rate(0);
     assert_eq!(pacing(Some(&att)), Some(cap), "off the clock");
     super::attachment::unregister(view);

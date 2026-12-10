@@ -27,9 +27,8 @@ const RATE_TOLERANCE: f64 = 50e-6;
 /// The show thread commits a frame as soon as it has a drawable, mostly a
 /// period or more before the tick, so the target time follows from the tick
 /// alone and the commit's jitter does not pick the refresh. Never more than
-/// one clock period ([`PresentClock::show_target`]). Measured against 6.25 ms
-/// with the early commit: no fewer off-pattern intervals, and 2.5 ms less
-/// from tick to screen.
+/// one clock period ([`PresentClock::show_target`]). 6.25 ms is no steadier
+/// and 2.5 ms later to the screen.
 const CLOCK_SHOW_HEADROOM: Duration = Duration::from_millis(4);
 
 /// Drawables the layer hands out before one has to come back from the display.

@@ -197,7 +197,13 @@ impl SlotTexture {
             );
             return None;
         };
-        let handle = texture::create_upscale_target(device, size.0, size.1, wire_format)?;
+        let handle = texture::create_upscale_target(
+            device,
+            size.0,
+            size.1,
+            wire_format,
+            "mtld3d-clock-slot",
+        )?;
         Some(Self {
             handle,
             size,

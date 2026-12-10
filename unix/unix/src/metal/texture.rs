@@ -478,7 +478,7 @@ pub fn create_color_target(
     ))
 }
 
-/// Creates the colour texture a `MetalFX` upscale reads or writes.
+/// Creates a colour texture labelled `label` for a `MetalFX` upscale or a present slot.
 ///
 /// Same shape as [`create_color_target`] without the sRGB twin: nothing
 /// samples the scratch through a transfer function. `MTLFXSpatialScaler`
@@ -493,14 +493,9 @@ pub fn create_upscale_target(
     width: u32,
     height: u32,
     pixel_format: PixelFormat,
+    label: &'static str,
 ) -> Option<MetalHandle<MTLTextureKind>> {
-    let texture = create_color_texture(
-        device,
-        width,
-        height,
-        pixel_format,
-        "mtld3d-upscale-scratch",
-    )?;
+    let texture = create_color_texture(device, width, height, pixel_format, label)?;
     // SAFETY: `Retained::into_raw` transfers the retain; `MetalHandle::new`
     // adopts it as canonical.
     Some(unsafe { MetalHandle::<MTLTextureKind>::new(mint(texture)) })

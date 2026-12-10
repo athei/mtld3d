@@ -762,8 +762,13 @@ fn snapshot_into(
             return false;
         };
         let device = queue.device();
-        let Some(handle) = texture::create_upscale_target(&device, width, height, wire_format)
-        else {
+        let Some(handle) = texture::create_upscale_target(
+            &device,
+            width,
+            height,
+            wire_format,
+            "mtld3d-snapshot-slot",
+        ) else {
             return false;
         };
         if let Some(slot_texture) = handle.into_retained() {
@@ -1204,12 +1209,14 @@ fn present_clocked(
             clock::free_slot(&state.clock, att, slot);
             return Err(outcome);
         }
+        drop(inner);
         let source = (
             usize::try_from(source_size.0).expect("a u32 fits usize"),
             usize::try_from(source_size.1).expect("a u32 fits usize"),
         );
-        // Queued before the packet leaves the presenter's queue, so an idle
-        // wait finds the frame in one queue or the other.
+        // Queued before `release_at_tick` takes the packet out, so an idle
+        // wait, which waits for the presenter's queue to empty, finds the
+        // frame in one queue or the other.
         clock::queue_frame(
             record,
             ClockFrame::new(
@@ -1222,7 +1229,6 @@ fn present_clocked(
                 source,
             ),
         );
-        drop(inner);
         Ok(())
     });
     let counted = outcome.is_ok();

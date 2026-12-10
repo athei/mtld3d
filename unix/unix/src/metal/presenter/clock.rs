@@ -515,9 +515,9 @@ pub fn trace(seq: u64, tick: Instant, outcome: &str) {
 /// Decided on the presenter, from the tick times alone, before the frame
 /// claims a slot: a frame the display has no refresh for costs no pass and
 /// no slot, so every frame of the clock reaches the rule and the frames it
-/// lets through are a refresh apart. Decided on the show thread instead, it
-/// saw only the frames the full ring had left, and paired adjacent ticks
-/// half a refresh apart. A frame that passes books its refresh
+/// lets through are a refresh apart; on the show thread it would see only
+/// the frames a full ring left and pair adjacent ticks. A frame that passes
+/// books its refresh
 /// ([`Attachment::take_refresh`]), which stays booked if the frame is
 /// dropped later.
 pub fn rate_rule(att: &Attachment, clock: PresentClock, tick: Instant) -> Result<(), &'static str> {
@@ -597,21 +597,20 @@ fn take(clock: &ClockState) -> Option<ClockFrame> {
 
 /// Copy `frame`'s slot onto a drawable of its layer and present it at the frame's time.
 ///
-/// `Err` names why the frame is dropped instead. A window that shows nothing
-/// gets no drawable, as an unclocked present into it does not: `nextDrawable`
-/// would wait out its timeout for every frame and hold up every other
-/// window's. A frame is shown however late it is taken or gets its drawable:
-/// only the presenter's claim drops a frame for being behind ([`claim`]).
+/// `Err` names why the frame is dropped instead. An occluded window gets no
+/// drawable, as an unclocked present into it does not: `nextDrawable` would
+/// wait out its timeout for every frame and hold up every other window's. A
+/// frame is shown however late it is taken or gets its drawable: only the
+/// presenter's claim drops a frame for being behind ([`claim`]).
 /// The drawable is framebuffer-only, so the copy is a render pass
 /// ([`command::encode_exact_copy`]); a drawable of another size or format
 /// than the slot, after a resize or a display change, drops the frame and the
 /// next one is written at the new size. The rate rule ([`rate_rule`]) ran
 /// on the presenter before the frame got here. The buffer commits at once,
-/// mostly a period or more before the frame's time: committing near the
-/// tick left the display's intervals uneven. The commit frees the slot
-/// ([`commit_copy`]). The buffer is not registered for the
-/// retirement waits: an idle wait counts the copies in flight instead
-/// ([`settle`]).
+/// mostly a period or more before the frame's time; a commit near the tick
+/// makes the display's intervals uneven. The commit frees the slot
+/// ([`commit_copy`]). The buffer is not registered for the retirement
+/// waits: an idle wait counts the copies in flight instead ([`settle`]).
 fn show(
     record: &Arc<DeviceRecord>,
     queue: &ProtocolObject<dyn MTLCommandQueue>,

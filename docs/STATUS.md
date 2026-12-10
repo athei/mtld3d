@@ -162,7 +162,9 @@ divergences from D3D9 it keeps on purpose. The tested games are in
   while one clocked window's `nextDrawable` waits out its 1 s timeout, the
   frames of the device's other clocked windows wait behind it. A device
   with one window is unaffected
-  ([#1397](https://github.com/athei/mtld3d/issues/1397)).
+  ([#1397](https://github.com/athei/mtld3d/issues/1397)). A window's clock
+  schedule is the window's, not a device's, so two devices presenting into
+  one clocked window take alternate ticks, each at half the rate.
 - `D3DCREATE_MULTITHREADED`: a device created with it, and every object it
   creates, may be called from any thread; each entry point holds a reentrant
   per-device lock, and a device created without the flag pays nothing.

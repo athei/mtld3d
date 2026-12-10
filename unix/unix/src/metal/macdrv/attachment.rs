@@ -267,9 +267,10 @@ pub struct Attachment {
     present_clock_bits: AtomicU64,
     /// Where the present clock's ticks are counted from, `None` until the first clocked present.
     ///
-    /// Locked by the presenter of the device that owns the view, for a tick,
-    /// and by its show thread, for a refresh booking; each holds it for one
-    /// computation and takes nothing under it.
+    /// Locked by the presenter of each device presenting into the window, for
+    /// a tick and for the rate rule's refresh booking; each holds it for one
+    /// computation and takes nothing under it. One schedule for the window,
+    /// so two devices presenting into it take alternate ticks.
     clock_schedule: Mutex<Option<ClockSchedule>>,
     /// The textures the window's clocked frames are written into, a ring per device.
     ///

@@ -832,8 +832,14 @@ pub fn scratch_target(
     let handle = {
         let mut scratch = cache.scratch.lock().ok()?;
         scratch_in(&mut scratch, key, || {
-            super::texture::create_upscale_target(device, width, height, format)
-                .map(MetalHandle::raw)
+            super::texture::create_upscale_target(
+                device,
+                width,
+                height,
+                format,
+                "mtld3d-upscale-scratch",
+            )
+            .map(MetalHandle::raw)
         })?
     };
     // SAFETY: the handle came from `create_upscale_target`, which adopted the
