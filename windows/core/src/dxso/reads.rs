@@ -74,13 +74,16 @@ impl ProgramReads {
     ///
     /// It declares a sampler for each sampled stage alone, projects by its own
     /// key rather than the variant, writes `oC0` and no depth. Its colour
-    /// inputs and their shade mode stay keyed.
+    /// inputs and their shade mode stay keyed. Its emitter reads no colour
+    /// output mask: it always writes `oC0` alone, and its sRGB encode follows
+    /// `SRGB_WRITE`, which the draw clears when render target 0 takes the
+    /// write through its attachment view.
     #[must_use]
     pub const fn fixed_function(sampled_stage_mask: u16) -> Self {
         Self {
             sampler_mask: sampled_stage_mask,
             explicit_lod_mask: 0,
-            color_out_keep: 1 | (1 << 4),
+            color_out_keep: 0,
             projected_mask: 0,
             unread_flags: VariantFlags::NO_DEPTH_ATTACHMENT,
         }

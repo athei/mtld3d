@@ -3611,6 +3611,56 @@ fn the_fixed_function_reads_narrow_the_variant_to_the_sampled_stages() {
     }
 }
 
+/// The fixed-function reads drop the colour output mask and the depth attachment only.
+///
+/// The emitter writes `oC0` alone and no depth, so every colour output mask,
+/// the linear bit of `oC0` under an sRGB write included, and a pass without
+/// depth emit the text of the default key and narrow to it. A field it reads
+/// stays and changes the text.
+#[test]
+fn the_fixed_function_reads_drop_the_colour_outputs_and_the_depth_attachment() {
+    use crate::dxso::ProgramReads;
+    let (_, key) = ps_keys(&[], 0b1);
+    let reads = ProgramReads::fixed_function(key.sampled_stage_mask());
+    let emit = |variant| emit_ps_ff_named(&key, variant, DEFAULT_PS_ENTRY);
+    let with = |flags| VariantKey {
+        flags,
+        ..VariantKey::default()
+    };
+    for base in [VariantKey::default(), with(VariantFlags::SRGB_WRITE)] {
+        let unread = [0x01, 0x02, 0x0E, 0x10, 0x11, 0xF1]
+            .map(|color_out_mask| VariantKey {
+                color_out_mask,
+                ..base
+            })
+            .into_iter()
+            .chain([VariantKey {
+                flags: base.flags | VariantFlags::NO_DEPTH_ATTACHMENT,
+                ..base
+            }]);
+        for state in unread {
+            assert_eq!(reads.narrow_ps_variant(state), base, "{state:?}");
+            assert_eq!(emit(state), emit(base), "{state:?}");
+        }
+    }
+    let read = [
+        with(VariantFlags::FLAT_SHADE),
+        with(VariantFlags::SRGB_WRITE),
+        VariantKey {
+            sample_mask: 5,
+            ..with(VariantFlags::SAMPLE_MASK)
+        },
+        VariantKey {
+            alpha_func: 5,
+            ..VariantKey::default()
+        },
+    ];
+    for state in read {
+        assert_eq!(reads.narrow_ps_variant(state), state, "{state:?}");
+        assert_ne!(emit(state), emit(VariantKey::default()), "{state:?}");
+    }
+}
+
 /// One field of a shader key: its name with any index, its name without, and its value.
 type KeyField = (String, String, u64);
 
@@ -4050,6 +4100,7 @@ fn no_two_fixed_function_pixel_keys_emit_one_shader() {
                 "{}",
                 case.what
             );
+            assert_eq!(key.canonical(), key, "{}", case.what);
             let mut fields = ps_key_fields(&key);
             fields.extend(variant_fields(&variant));
             sweep.record(text, fields, &case.what);

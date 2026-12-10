@@ -5040,6 +5040,20 @@ fn a_stage_that_reads_no_arg0_keys_the_seven_bytes_it_keyed_before() {
         .0
         .stages[0]
     };
+    // MODULATE of the default TEXTURE and the written CURRENT | ALPHAREPLICATE,
+    // its alpha MODULATE of the default TEXTURE and CURRENT, on a sampled stage.
+    assert_eq!(
+        expected(D3DTOP_MODULATE),
+        FfStage {
+            color_op: 4,
+            color_arg1: 0x02,
+            color_arg2: 0x21,
+            alpha_op: 4,
+            alpha_arg1: 0x02,
+            alpha_arg2: 0x01,
+            flags: FfStageFlags::HAS_TEXTURE,
+        }
+    );
     for op in (D3DTOP_SELECTARG1..=D3DTOP_LERP).filter(|&op| !super::op_reads_arg0(op)) {
         let expected_stage = expected(op);
         assert_eq!(expected_stage.color_arg0(), 0, "op {op}");

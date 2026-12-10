@@ -564,23 +564,23 @@ fn emit_draw_view(
     // pass. A change ends the current one, since the views are frozen at
     // pass open.
     enc.set_srgb_write_enabled(variant.flags.contains(VariantFlags::SRGB_WRITE));
-    // The render pass decides which colour outputs the PS may export, and
-    // that is only known here on the encoder thread. Patch a PS-only copy so
-    // the VS key, which shares `variant`, is untouched; the FF PS writes one
-    // output and keeps the default so its library index never fragments.
-    //
-    // A fragment function declaring a depth output against a pass with no
+    // The PS keys a copy of `variant`, so the VS key, which shares it, is
+    // untouched. The render pass decides which colour outputs a programmable
+    // PS may export, and that is only known here on the encoder thread. A
+    // fragment function declaring a depth output against a pass with no
     // depth attachment is a Metal pipeline error, so a programmable PS drops
     // its depth export when no depth buffer is bound (D3D9 discards the
-    // write). The FF PS never writes depth and keeps the default key.
+    // write).
     //
-    // The programmable copy then keeps only the fields the program reads, so
-    // draws that differ in a stage, an attachment or a shade mode the shader
-    // ignores share its library. The fields set below it stay within what
-    // the program reads by construction: the sRGB linear bits cover the
-    // narrowed exported outputs, and the point-filter mask, which replaces
-    // the narrowed one, covers sampled stages only. The binds below read the
-    // full `variant`.
+    // Either copy then keeps only the fields its shader reads, so draws that
+    // differ in a stage, an attachment or a shade mode the shader ignores
+    // share its library. The FF PS writes `oC0` alone and no depth, so it
+    // keys neither an output mask nor the depth attachment, and samples only
+    // the stages its cascade reads. The fields set below stay within what the
+    // shader reads by construction: the sRGB linear bits cover the narrowed
+    // exported outputs of a programmable PS, and the point-filter mask, which
+    // replaces the narrowed one, covers sampled stages only. The binds below
+    // read the full `variant`.
     let extra_attachments = enc.current_extra_color_attachments();
     let mut ps_variant = match ps {
         PsSourceView::Programmable(_) => {
