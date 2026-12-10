@@ -18,6 +18,7 @@ use mtld3d_core::{
     dirty_range::DirtyRange,
     ids::BufferId,
     page_box::PageBox,
+    pending_reads::PendingReads,
 };
 use mtld3d_shared::{InPtr, InPtrMut, OutPtr, ValueIn};
 use mtld3d_types::{
@@ -91,13 +92,14 @@ pub struct IndexBufferInner {
     /// back off the GPU instead and pins what it installs.
     backing: BufferBacking,
     last_submit_seq: u64,
-    /// `Direct` only: the bounding span of the index bytes queued draws may still read.
+    /// `Direct` only: the index bytes queued draws may still read, one span per submit seq.
     ///
     /// It may over-cover but never under-cover, since a missed byte lets a
-    /// plain partial `Lock` write under a draw that reads it. Cleared
-    /// wherever `last_submit_seq` is reset, as no queued draw reads the
-    /// backing then.
-    pending_reads: DirtyRange,
+    /// plain partial `Lock` write under a draw that reads it. `ib_lock`
+    /// drops the spans of retired seqs before it decides, and the record is
+    /// cleared wherever `last_submit_seq` is reset, as no queued draw reads
+    /// the backing then.
+    pending_reads: PendingReads,
     /// Number of `Lock`s not yet ended by an `Unlock`.
     ///
     /// D3D9 lets a locked buffer be locked again, and every pointer handed
@@ -247,18 +249,13 @@ impl IndexBufferInner {
     /// Stamp a draw's submit seq and, on a `Direct` backing, the index bytes it reads.
     ///
     /// `[offset, offset + size)`, with `size == 0` meaning to the end of the
-    /// buffer, as [`DirtyRange::conjoin`] takes it.
+    /// buffer, as [`PendingReads::note`] takes it, recorded under the draw's
+    /// seq. Spans of retired seqs are dropped at `Lock`, so a draw never
+    /// reads the GPU's progress.
     pub fn note_draw(&mut self, dev: &DeviceInner, offset: u32, size: u32) {
         let seq = dev.current_seq();
         if matches!(self.map_mode, BufferMapMode::Direct) {
-            // Every draw counted in the span so far belongs to a retired
-            // frame, so none of them reads the backing any more.
-            if seq != self.last_submit_seq
-                && self.last_submit_seq <= dev.coherent_seq_arc().load(Ordering::Acquire)
-            {
-                self.pending_reads.clear();
-            }
-            self.pending_reads.conjoin(offset, size, self.length);
+            self.pending_reads.note(seq, offset, size, self.length);
         }
         if seq > self.last_submit_seq {
             self.last_submit_seq = seq;
@@ -313,7 +310,7 @@ impl Direct3DIndexBuffer9 {
             draw_time_upload: staged && info.draw_time_upload,
             backing,
             last_submit_seq: 0,
-            pending_reads: DirtyRange::empty(),
+            pending_reads: PendingReads::empty(),
             lock_count: 0,
             state_block_refs: 0,
             priority: 0,
@@ -714,9 +711,10 @@ extern "system" fn ib_lock(
             inner.last_submit_seq,
             coh,
         );
+        inner.pending_reads.retire_through(coh);
         match refine_index_lock(
             plan,
-            inner.pending_reads,
+            &inner.pending_reads,
             offset_to_lock,
             size_to_lock,
             inner.length,

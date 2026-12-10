@@ -6,16 +6,17 @@
 //! and preserves, and a contended partial lock is `ContendedPartial`, which a vertex buffer
 //! writes in place so an append-only batcher is not renamed per call. `refine_index_lock` is
 //! pinned on that arm: a window that misses the queued reads writes in place, one that
-//! overlaps them renames with a CPU preserve, or waits while another lock is open, and every
-//! other plan passes through. `classify_map_mode` pins `Direct` to `DEFAULT` plus `DYNAMIC`
-//! alone. `may_trust_lock_bounds` is pinned over every pool/usage pair that reaches `Staged`,
-//! under both `buffer.ignoreLockBounds` positions: off it trusts every announcement, on it
-//! trusts none of them, `MANAGED` and `DYNAMIC` included. The two cases where there is no
-//! narrower announcement to disbelieve (`D3DLOCK_DISCARD` and a zero `SizeToLock`) and the
-//! flags that are no part of the rule are pinned in both positions too. `records_dirty_range`
-//! is pinned per pool: `D3DLOCK_READONLY` suppresses the range only on `MANAGED`,
-//! `D3DLOCK_NO_DIRTY_UPDATE` suppresses it nowhere, and any other lock
-//! records its range in every pool.
+//! overlaps them renames with a CPU preserve, or waits while another lock is open, a window
+//! over reads whose seq has retired writes in place, and every other plan passes through.
+//! `classify_map_mode` pins `Direct` to `DEFAULT` plus `DYNAMIC` alone.
+//! `may_trust_lock_bounds` is pinned over every pool/usage pair that reaches `Staged`, under
+//! both `buffer.ignoreLockBounds` positions: off it trusts every announcement, on it trusts
+//! none of them, `MANAGED` and `DYNAMIC` included. The two cases where there is no narrower
+//! announcement to disbelieve (`D3DLOCK_DISCARD` and a zero `SizeToLock`) and the flags that
+//! are no part of the rule are pinned in both positions too. `records_dirty_range` is pinned
+//! per pool: `D3DLOCK_READONLY` suppresses the range only on `MANAGED`,
+//! `D3DLOCK_NO_DIRTY_UPDATE` suppresses it nowhere, and any other lock records its range in
+//! every pool.
 
 use mtld3d_types::{D3DLOCK_NO_DIRTY_UPDATE, D3DUSAGE_WRITEONLY};
 
@@ -280,10 +281,11 @@ fn size_clamped_to_buffer_end_is_contended_partial() {
 
 // ── refine_index_lock ──
 
-/// Queued draws read bytes `[1024, 2048)` of the buffer.
-fn pending_reads() -> DirtyRange {
-    let mut reads = DirtyRange::empty();
-    reads.conjoin(1024, 1024, LEN);
+/// Queued draws read bytes `[1024, 2048)` of the buffer, split over two in-flight seqs.
+fn pending_reads() -> PendingReads {
+    let mut reads = PendingReads::empty();
+    reads.note(IN_FLIGHT_SEQ - 1, 1024, 512, LEN);
+    reads.note(IN_FLIGHT_SEQ, 1536, 512, LEN);
     reads
 }
 
@@ -324,7 +326,7 @@ fn plan_index_lock_at(
             last_submit_seq,
             COHERENT,
         ),
-        pending_reads(),
+        &pending_reads(),
         offset_to_lock,
         size_to_lock,
         LEN,
@@ -395,7 +397,7 @@ fn index_lock_with_no_queued_reads_writes_in_place() {
         assert_eq!(
             refine_index_lock(
                 LockPlan::ContendedPartial,
-                DirtyRange::empty(),
+                &PendingReads::empty(),
                 0,
                 0,
                 LEN,
@@ -405,6 +407,47 @@ fn index_lock_with_no_queued_reads_writes_in_place() {
             "another_lock_open={another_lock_open}"
         );
     }
+}
+
+/// A lock over bytes only retired draws read writes in place while later draws are queued.
+///
+/// `ib_lock` retires the spans through the coherent seq before it decides;
+/// without that the retired frame's span would still force a rename.
+#[test]
+fn index_lock_over_retired_reads_writes_in_place() {
+    let mut reads = PendingReads::empty();
+    reads.note(RETIRED_SEQ, 0, 1024, LEN);
+    reads.note(IN_FLIGHT_SEQ, 2048, 1024, LEN);
+    let plan = plan_lock(
+        DEFAULT_FLAGS,
+        NO_USAGE,
+        LEN,
+        256,
+        256,
+        IN_FLIGHT_SEQ,
+        COHERENT,
+    );
+    assert_eq!(plan, LockPlan::ContendedPartial);
+    assert_eq!(
+        refine_index_lock(plan, &reads, 256, 256, LEN, false),
+        IndexLockPlan::Rename {
+            preserve: PreserveKind::Cpu
+        },
+        "before the retire"
+    );
+    reads.retire_through(COHERENT);
+    assert_eq!(
+        refine_index_lock(plan, &reads, 256, 256, LEN, false),
+        IndexLockPlan::WriteInPlace,
+        "after the retire"
+    );
+    assert_eq!(
+        refine_index_lock(plan, &reads, 2048, 256, LEN, false),
+        IndexLockPlan::Rename {
+            preserve: PreserveKind::Cpu
+        },
+        "the in-flight span still counts"
+    );
 }
 
 /// `D3DLOCK_NOOVERWRITE` and `D3DLOCK_READONLY` over the queued reads write in place.

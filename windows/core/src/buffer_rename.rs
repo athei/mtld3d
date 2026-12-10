@@ -33,11 +33,12 @@
 //!     here: an indexed draw's vertex range is known only from below
 //!     (`indexed_vb_range_lower_bound`), so every window above a draw's
 //!     base vertex would overlap and a batcher would rename on every lock.
-//!   - An index buffer knows the bytes its queued draws read, so
-//!     `refine_index_lock` keeps the D3D9 contract for this lock: a
-//!     window that misses them writes in place, one that overlaps them
-//!     renames with a CPU preserve, or waits for those draws while
-//!     another lock is open.
+//!   - An index buffer knows the bytes its queued draws read, per submit
+//!     seq (`PendingReads`), so `refine_index_lock` keeps the D3D9
+//!     contract for this lock: a window that misses the bytes of draws
+//!     not yet retired writes in place, one that overlaps them renames
+//!     with a CPU preserve, or waits for those draws while another lock
+//!     is open.
 //!
 //! A DISCARD or whole-buffer Lock taken while another Lock of the buffer
 //! is open renames like any other, for both buffer kinds, so the earlier
@@ -65,7 +66,7 @@ use mtld3d_types::{
     D3DUSAGE_DYNAMIC,
 };
 
-use crate::dirty_range::DirtyRange;
+use crate::pending_reads::PendingReads;
 
 /// What the caller should do with the old backing's contents on a rename.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -203,18 +204,19 @@ pub fn plan_lock(
 /// waits for the draws instead (see [`IndexLockPlan::AwaitQueuedDraws`]).
 /// Every other plan keeps its `plan_lock` verdict, open lock or not.
 ///
-/// - `pending_reads` bounds the index bytes queued draws may still read.
-///   It may over-cover but never under-cover, or a write lands under a
-///   draw that reads it.
+/// - `pending_reads` holds the index bytes draws not yet retired may
+///   still read, with the spans of retired seqs already dropped
+///   ([`PendingReads::retire_through`]). It may over-cover but never
+///   under-cover, or a write lands under a draw that reads it.
 /// - `offset_to_lock` / `size_to_lock` are the lock window, a
 ///   `size_to_lock` of 0 meaning to end of buffer per D3D9, and
 ///   `logical_len` is the buffer's D3D9-visible length.
 /// - `another_lock_open` is whether a `Lock` on the buffer has not yet
 ///   been ended by its `Unlock`.
 #[must_use]
-pub const fn refine_index_lock(
+pub fn refine_index_lock(
     plan: LockPlan,
-    pending_reads: DirtyRange,
+    pending_reads: &PendingReads,
     offset_to_lock: u32,
     size_to_lock: u32,
     logical_len: u32,
