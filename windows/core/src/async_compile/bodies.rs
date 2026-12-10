@@ -161,13 +161,10 @@ impl<H: Copy> BodyTable<H> {
     fn settle(&self, id: BodyId, built: Option<H>) {
         let mut state = self.lock();
         if let Some(body) = state.bodies.get_mut(&id) {
-            body.state = match built {
-                Some(handles) => {
-                    self.held.fetch_add(1, Ordering::Relaxed);
-                    BodyState::Ready(handles)
-                }
-                None => BodyState::Failed,
-            };
+            body.state = built.map_or(BodyState::Failed, BodyState::Ready);
+            if built.is_some() {
+                self.held.fetch_add(1, Ordering::Relaxed);
+            }
         }
         drop(state);
         self.settled.notify_all();
