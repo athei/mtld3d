@@ -537,7 +537,6 @@ pub fn emit_vs_programmable_with(
         &mut out,
         vs,
         &VsFunctionKey {
-            entry: VS_ENTRY,
             provided_mask,
             clip_plane_count,
             sampler_kinds,
@@ -635,7 +634,7 @@ pub fn emit_ps_programmable(ps: &DxsoProgram, variant: VariantKey) -> Result<Str
     if variant.flags.contains(VariantFlags::VPOS_SCALE) && ps.reads_vpos() {
         w(&mut out, crate::ps_draw::PS_DRAW_MSL);
     }
-    emit_ps_function(&mut out, ps, variant, PS_ENTRY, &inputs)?;
+    emit_ps_function(&mut out, ps, variant, &inputs)?;
     Ok(out)
 }
 
@@ -768,13 +767,12 @@ fn emit_varyings(out: &mut String, flat: bool, clip_planes: u8, extras: &[Semant
 
 /// Per-variant inputs to [`emit_vs_function`].
 ///
-/// The vertex signature depends on more than the parsed program: the entry
-/// name, which vertex attributes the declaration provides, how many user clip
-/// planes the draw enables, and the texture kind bound at each vertex fetch
-/// slot. Bundled so the emitter takes one parameter instead of four positional
-/// integers of near-identical type.
-struct VsFunctionKey<'a> {
-    entry: &'a str,
+/// The vertex signature depends on more than the parsed program: which vertex
+/// attributes the declaration provides, how many user clip planes the draw
+/// enables, and the texture kind bound at each vertex fetch slot. Bundled so
+/// the emitter takes one parameter instead of three positional integers of
+/// near-identical type.
+struct VsFunctionKey {
     provided_mask: u16,
     clip_plane_count: u8,
     sampler_kinds: VsSamplerKinds,
@@ -783,13 +781,12 @@ struct VsFunctionKey<'a> {
 fn emit_vs_function(
     out: &mut String,
     vs: &DxsoProgram,
-    key: &VsFunctionKey<'_>,
+    key: &VsFunctionKey,
     outputs: Option<&VsOutputs>,
 ) -> Result<(), EmitError> {
-    let entry = key.entry;
     let provided_mask = key.provided_mask;
     let clip_plane_count = key.clip_plane_count;
-    let _ = writeln!(out, "vertex Varyings {entry}(");
+    let _ = writeln!(out, "vertex Varyings {VS_ENTRY}(");
     w(out, "    VertexIn in [[stage_in]],\n");
     let _ = write!(
         out,
@@ -1220,7 +1217,6 @@ fn emit_ps_function(
     out: &mut String,
     ps: &DxsoProgram,
     variant: VariantKey,
-    entry: &str,
     inputs: &PsInputs,
 ) -> Result<(), EmitError> {
     // PS 2.0 DCL usage is structural only — the register kind fixes the
@@ -1309,9 +1305,9 @@ fn emit_ps_function(
         .any(|i| matches!(i.opcode, Opcode::TexBem | Opcode::TexBemL | Opcode::Bem));
 
     if returns_struct {
-        let _ = writeln!(out, "fragment PsOut {entry}(");
+        let _ = writeln!(out, "fragment PsOut {PS_ENTRY}(");
     } else {
-        let _ = writeln!(out, "fragment float4 {entry}(");
+        let _ = writeln!(out, "fragment float4 {PS_ENTRY}(");
     }
     let point_sprite = variant.flags.contains(VariantFlags::POINT_SPRITE);
     if point_sprite {

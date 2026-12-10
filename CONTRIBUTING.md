@@ -416,11 +416,11 @@ older base, `cold_start`'s `prewarm.shaders` reads 98 in the base and 92 in
 the candidate. Since #1050 an unlit fixed-function draw no longer keys
 `D3DRS_SPECULARENABLE` into its vertex shader (`canonicalize_lighting`,
 part of `FfVsKey::canonical` in `windows/core/src/dxso/ff.rs`), and the
-benchmark's 24 fixed-function
-combinations toggle specular on 12 unlit ones, so six pairs of them share
-one shader. Nothing goes unprepared: both legs pre-warm 196 pipelines with
-none failed or skipped, and every shader the candidate's cache holds is
-pre-warmed. Such a run takes `ACCEPT=prewarm.shaders`.
+benchmark's 24 fixed-function combinations toggle specular on 12 unlit
+ones, so six pairs of them share one shader. Nothing goes unprepared: both
+legs pre-warm 196 pipelines with none failed or skipped, and every shader
+the candidate's cache holds is pre-warmed. Such a run takes
+`ACCEPT=prewarm.shaders`.
 
 Against a base that compiles one library per shader key, the shader keys
 whose MSL is identical share one library and, through its function, one

@@ -1129,7 +1129,7 @@ pub fn emit_vs_ff(vs_key: &FfVsKey) -> String {
     if reads_eye_normal(vs_key) && vs_key.vertex_blend_count == 0 {
         emit_normal_matrix_helpers(&mut out);
     }
-    emit_vs(&mut out, vs_key, super::VS_ENTRY);
+    emit_vs(&mut out, vs_key);
     out
 }
 
@@ -1461,7 +1461,7 @@ pub fn emit_ps_ff(ps_key: &FfPsKey, variant: VariantKey) -> String {
     if variant.flags.contains(VariantFlags::SRGB_WRITE) {
         super::emit::emit_srgb_write_helper(&mut out);
     }
-    emit_ps(&mut out, ps_key, variant, super::PS_ENTRY);
+    emit_ps(&mut out, ps_key, variant);
     out
 }
 
@@ -1791,8 +1791,8 @@ fn emit_vertex_blend(out: &mut String, vs: &FfVsKey, needs_normal: bool) {
 //
 // The encoder-side builder in `windows/d3d9/src/ff_state.rs` packs this layout;
 // changes here must stay in sync.
-fn emit_vs(out: &mut String, vs: &FfVsKey, entry: &str) {
-    let _ = writeln!(out, "vertex Varyings {entry}(");
+fn emit_vs(out: &mut String, vs: &FfVsKey) {
+    let _ = writeln!(out, "vertex Varyings {}(", super::VS_ENTRY);
     out.push_str("    VertexIn in [[stage_in]],\n");
     let _ = writeln!(
         out,
@@ -2476,7 +2476,7 @@ const fn source_reads_vertex_colour(source: u8, flags: MatColorFlags) -> bool {
 // Alpha reference lives in a dedicated scalar buffer on slot 14 and fog
 // color in a dedicated float4 on slot 13 — same contract as the
 // user-shader path in `emit.rs::emit_ps_function`.
-fn emit_ps(out: &mut String, ps: &FfPsKey, variant: VariantKey, entry: &str) {
+fn emit_ps(out: &mut String, ps: &FfPsKey, variant: VariantKey) {
     // The cascade ends at the first DISABLE colour operation. Each stage's
     // expressions are built once; a bump-environment stage has none, since it
     // writes no register.
@@ -2508,9 +2508,9 @@ fn emit_ps(out: &mut String, ps: &FfPsKey, variant: VariantKey, entry: &str) {
     if writes_sample_mask {
         out.push_str("struct FfPsOut {\n    float4 oC0 [[color(0)]];\n");
         out.push_str("    uint oMask [[sample_mask]];\n};\n\n");
-        let _ = writeln!(out, "fragment FfPsOut {entry}(");
+        let _ = writeln!(out, "fragment FfPsOut {}(", super::PS_ENTRY);
     } else {
-        let _ = writeln!(out, "fragment float4 {entry}(");
+        let _ = writeln!(out, "fragment float4 {}(", super::PS_ENTRY);
     }
     let point_sprite = variant.flags.contains(VariantFlags::POINT_SPRITE);
     if point_sprite {
