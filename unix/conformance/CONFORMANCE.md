@@ -393,7 +393,7 @@ record. A knob, where one makes sense, is named with its default.
   clearing reads undefined values. Sites: `z_range_test` and `texdepth_test`
   below. No knob: the gates are compile-time constants in
   `windows/core/src/passes.rs`.
-- **A partial `Lock` of a dynamic vertex or index buffer without
+- **A partial `Lock` of a dynamic vertex buffer without
   `D3DLOCK_DISCARD` returns a pointer into memory a queued draw may still
   read.** D3D9 keeps the game's writes from landing under a draw the GPU has
   not reached; here `D3DLOCK_NOOVERWRITE` semantics apply by default. Matching
@@ -1988,7 +1988,7 @@ still clamps at `c255`), and the runner counts none of them.
 Sites: 25296=flaky
 
 The failing config is exactly the plain (no DISCARD/NOOVERWRITE) PARTIAL
-lock of a contended Direct buffer, which native stalls for. Our buffer-
+lock of a contended Direct vertex buffer, which native stalls for. Our buffer-
 rename design deliberately removed that stall (`plan_lock` → WriteInPlace);
 re-adding it is the only fix and is a rejected perf regression. Whether the
 test observes the divergence is a per-run CPU-vs-GPU race (the probe's Lock

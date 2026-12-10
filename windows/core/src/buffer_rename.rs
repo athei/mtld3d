@@ -18,17 +18,9 @@
 //!   reading. Preserve the old contents only if the buffer wasn't
 //!   created `D3DUSAGE_WRITEONLY` (game might read what it didn't
 //!   write).
-//! - Partial non-DISCARD contended: `WriteInPlace`. The (DYNAMIC) game
-//!   opted into the "I manage timing" contract (DISCARD/NOOVERWRITE
-//!   discipline), the same one non-persistent mapped-buffer APIs (e.g.
-//!   OpenGL `glBufferSubData`) make implicitly. Append-only UI batchers
-//!   live here; renaming them on every call drives
-//!   memory-allocation-failure symptoms. D3D9 promises no such thing on
-//!   a plain Lock, so this arm is a deliberate divergence:
-//!   `docs/STATUS.md#kept-divergences` lists it and
-//!   `unix/conformance/CONFORMANCE.md` carries its conformance-site
-//!   rationale. It is also the only arm with no other side effect, so
-//!   `d3d9` counts it into a perf row.
+//! - Partial non-DISCARD contended: the index-buffer caller checks its pending
+//!   draw range and preserves the backing when a write can overlap. Vertex
+//!   buffers write in place (see `docs/STATUS.md#kept-divergences`).
 //!
 //! `Staged` buffers get their own two rules here. `records_dirty_range`
 //! decides whether a `Lock` widens the pending-upload range at all, which
@@ -141,13 +133,7 @@ pub fn plan_lock(
         };
     }
 
-    // Partial non-DISCARD non-NOOVERWRITE contended Lock. `plan_lock`
-    // now serves only `Direct` (DYNAMIC) buffers, where the game opted
-    // into the DISCARD/NOOVERWRITE timing contract — trust it and hand
-    // back the existing pointer. (Non-DYNAMIC buffers are `Staged`: their
-    // partial writes upload only the dirtied range to a separate device
-    // buffer on Unlock and never reach `plan_lock`, so there is no
-    // partial-rename race to guard against here.)
+    // Index buffers refine this plan with the range their draws may still read.
     LockPlan::WriteInPlace
 }
 

@@ -971,21 +971,14 @@ struct FrameCounters {
     ib_discards: u32,
     /// Count of VB/IB Lock calls this frame that took the synchronous CPU-memcpy preserve path.
     ///
-    /// Whole-buffer non-WRITEONLY contended Locks (the game might read
-    /// the entire buffer through the Lock pointer). The bump sits next to
-    /// the memcpy itself, so a non-zero count means the preserve actually
-    /// ran — not merely that a rename was planned.
+    /// A plain contended lock copies the backing when it renames, including
+    /// partial index writes whose untouched bytes must survive.
     vbib_preserve_cpu: u32,
     /// Contended partial VB/IB Locks this frame that were handed back in place.
     ///
-    /// The plain (no `DISCARD`, no `NOOVERWRITE`) partial Lock of a
-    /// DYNAMIC buffer a queued draw may still be reading. `plan_lock`
-    /// answers `WriteInPlace` on the strength of the DYNAMIC timing
-    /// contract rather than renaming, the divergence listed in
-    /// `docs/STATUS.md#kept-divergences`. The arm has no other side effect,
-    /// so this count is the only signal that a game leans on it.
-    /// `NOOVERWRITE` / `READONLY` and uncontended Locks are excluded:
-    /// handing those back in place is the specified behaviour.
+    /// Includes disjoint index writes and the vertex-buffer divergence in
+    /// `docs/STATUS.md#kept-divergences`. Explicit `NOOVERWRITE` and
+    /// `READONLY` locks bypass the contention check.
     vbib_write_in_place_contended: u32,
     /// VB/IB rename allocs that found retained bytes at the cap.
     ///
@@ -1954,21 +1947,12 @@ impl ApiPerfState {
         self.counters.vbib_pool_misses = self.counters.vbib_pool_misses.saturating_add(1);
     }
 
-    /// Whole-buffer non-WRITEONLY contended Lock.
-    ///
-    /// Fresh `PageBox` + inline `memcpy` from the old box (game might
-    /// read the whole buffer through the Lock pointer). Rare; bump exists
-    /// so the `preserve` row stays informative if it ever fires.
+    /// A buffer rename copied the previous logical contents to the new backing.
     pub const fn bump_vbib_preserve_cpu(&mut self) {
         self.counters.vbib_preserve_cpu = self.counters.vbib_preserve_cpu.saturating_add(1);
     }
 
     /// Contended partial Lock of a DYNAMIC VB/IB handed back in place.
-    ///
-    /// The kept divergence: no rename, no preserve, no stall, so the
-    /// count is the only trace the arm leaves. Corrupted geometry with
-    /// nothing in the log is its symptom, and this row is where to look
-    /// for whether it fired.
     pub const fn bump_vbib_write_in_place_contended(&mut self) {
         self.counters.vbib_write_in_place_contended = self
             .counters
@@ -3748,9 +3732,6 @@ struct PerfWindow {
     ib_discards: Stat,
     vbib_preserve_cpu: Stat,
     /// Contended partial Locks handed back in place (sum only).
-    ///
-    /// Counts the kept divergence firing, not work done: the arm
-    /// allocates nothing and stalls nothing.
     vbib_write_in_place_contended: Stat,
     /// `Staged` VB/IB dirty-range upload blits.
     ///
@@ -5928,7 +5909,7 @@ impl<'a> Summary<'a> {
                 pk_vb = w.vb_rename.max,
                 pk_ib = w.ib_rename.max,
             )),
-            "API: PageBox alloc on contended Lock(DISCARD) or whole-buffer Lock",
+            "API: fresh PageBox on a contended buffer Lock",
         );
         // `rename = discards + preserve` invariant — the child rows
         // partition every rename by which preserve branch fired.
@@ -5948,7 +5929,7 @@ impl<'a> Summary<'a> {
             "  preserve",
             &format!("{c}", c = w.vbib_preserve_cpu.sum),
             None,
-            "API: rename + sync memcpy (whole-buffer non-WRITEONLY contended — game may read back)",
+            "API: rename copied the previous logical contents",
         );
         let rename_kb = u64_to_f64_exact(w.vbib_rename_bytes.sum) / 1024.0;
         let rename_peak_kb = u64_to_f64_exact(w.vbib_rename_bytes.max) / 1024.0;
@@ -5967,7 +5948,7 @@ impl<'a> Summary<'a> {
             "in-place",
             &format!("{c}", c = w.vbib_write_in_place_contended.sum),
             None,
-            "API: contended partial Lock handed back live (kept divergence; no rename, no stall)",
+            "API: contended partial Lock kept its backing",
         );
         self.res_row(
             out,

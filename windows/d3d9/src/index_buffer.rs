@@ -86,6 +86,8 @@ pub struct IndexBufferInner {
     /// back off the GPU instead and pins what it installs.
     backing: BufferBacking,
     last_submit_seq: u64,
+    /// Bounding span of the indices pending draws may still read from a direct backing.
+    pending_reads: DirtyRange,
     /// Number of `Lock`s not yet ended by an `Unlock`.
     ///
     /// D3D9 lets a locked buffer be locked again, and every pointer handed
@@ -232,10 +234,18 @@ impl IndexBufferInner {
         self.backing.padded_len()
     }
 
-    pub const fn stamp_submit_seq(&mut self, seq: u64) {
-        if seq > self.last_submit_seq {
-            self.last_submit_seq = seq;
+    /// Record a queued draw and the bytes it may still read from a direct backing.
+    pub fn note_draw(&mut self, dev: &DeviceInner, offset: u32, size: u32) {
+        let seq = dev.current_seq();
+        if matches!(self.map_mode, BufferMapMode::Direct) {
+            if seq != self.last_submit_seq
+                && self.last_submit_seq <= dev.coherent_seq_arc().load(Ordering::Acquire)
+            {
+                self.pending_reads.clear();
+            }
+            self.pending_reads.conjoin(offset, size, self.length);
         }
+        self.last_submit_seq = seq;
     }
 }
 
@@ -286,6 +296,7 @@ impl Direct3DIndexBuffer9 {
             draw_time_upload: staged && info.draw_time_upload,
             backing,
             last_submit_seq: 0,
+            pending_reads: DirtyRange::empty(),
             lock_count: 0,
             state_block_refs: 0,
             priority: 0,
@@ -680,7 +691,7 @@ extern "system" fn ib_lock(
         // turn a legal in-place write into an unnecessary rename, never
         // the reverse.
         let contended = inner.last_submit_seq > coh;
-        match plan_lock(
+        let plan = match plan_lock(
             flags,
             inner.usage,
             inner.length,
@@ -689,6 +700,32 @@ extern "system" fn ib_lock(
             inner.last_submit_seq,
             coh,
         ) {
+            LockPlan::WriteInPlace if contended => {
+                let end = if size_to_lock == 0 {
+                    inner.length
+                } else {
+                    offset_to_lock.saturating_add(size_to_lock)
+                };
+                if inner.pending_reads.overlaps(offset_to_lock, end) {
+                    LockPlan::Rename {
+                        preserve: PreserveKind::Cpu,
+                    }
+                } else {
+                    LockPlan::WriteInPlace
+                }
+            }
+            other => other,
+        };
+        match plan {
+            LockPlan::Rename { .. } if inner.lock_count != 0 => {
+                // An earlier lock still exposes this backing. Retire its draws
+                // before handing out another pointer into the same pages.
+                if let Err(hr) = super::device::await_frame_seq(dev, inner.last_submit_seq) {
+                    return hr;
+                }
+                inner.last_submit_seq = 0;
+                inner.pending_reads.clear();
+            }
             LockPlan::Rename { preserve } => {
                 let buffer_id = inner.buffer_id;
                 let old_seq = inner.last_submit_seq;
@@ -711,10 +748,8 @@ extern "system" fn ib_lock(
                         dev.perf_mut().bump_ib_discard();
                     }
                     PreserveKind::Cpu => {
-                        // Whole-buffer non-WRITEONLY contended: the game
-                        // might read the whole buffer through the Lock
-                        // pointer, so carry the old bytes across
-                        // synchronously.
+                        // A partial lock preserves the untouched indices. A readable
+                        // whole-buffer lock can also observe the previous contents.
                         dev.perf_mut().bump_vbib_preserve_cpu();
                         let dst = inner
                             .backing
@@ -733,18 +768,11 @@ extern "system" fn ib_lock(
                 dev.perf_mut().bump_vbib_rename_bytes(renamed_bytes);
                 dev.queue_vbib_retention(buffer_id, old_box, old_seq);
                 inner.last_submit_seq = 0;
+                inner.pending_reads.clear();
             }
             LockPlan::WriteInPlace => {
-                // Count the kept divergence: a contended partial Lock
-                // without DISCARD or NOOVERWRITE hands back a pointer
-                // into the backing a queued draw may still be reading
-                // (`docs/STATUS.md#kept-divergences`). Counted and not
-                // warned because it is a by-design no-op on a per-frame
-                // batcher path, not a stub or a fallback. The other two
-                // ways to reach `WriteInPlace` (NOOVERWRITE/READONLY,
-                // uncontended) are conformant, so it takes both tests to
-                // select this arm.
-                if contended && !bypass_rename {
+                // Count a disjoint write that kept a busy backing.
+                if contended {
                     dev.perf_mut().bump_vbib_write_in_place_contended();
                 }
             }

@@ -10156,7 +10156,7 @@ impl QueuedReadback {
 /// finished meanwhile. The wait for the frame itself runs on this thread on
 /// the device's frame signal, which a draw buffer retiring wakes. A device
 /// without the signal waits through `retire_uploads_through`.
-fn await_frame_seq(dev: &mut DeviceInner, seq: u64) -> Result<(), i32> {
+pub fn await_frame_seq(dev: &mut DeviceInner, seq: u64) -> Result<(), i32> {
     dev.encoder_status()?;
     let finished = |dev: &DeviceInner| frame_finished(dev, seq);
     if finished(dev) {
@@ -13990,7 +13990,7 @@ extern "system" fn device_draw_indexed_primitive(
             .recording_status()
             .map_or_else(|hr| hr, |()| D3D_OK);
     };
-    let Some(index_source) = snapshot_bound_index_source(dev, start_index) else {
+    let Some(index_source) = snapshot_bound_index_source(dev, start_index, index_count) else {
         std::hint::cold_path();
         if let Err(hr) = obj.inner().recording_status() {
             return hr;
@@ -14139,12 +14139,15 @@ fn snapshot_stream_binding(bound: &BoundBuffers, stream: u32, seq: u64) -> Optio
 ///
 /// Mirrors `snapshot_bound_vertex_source`: stamps the current submit seq and
 /// collapses the draw's `start_index` into a byte offset.
-fn snapshot_bound_index_source(dev: &DeviceInner, start_index: u32) -> Option<IndexBuffer> {
+fn snapshot_bound_index_source(
+    dev: &DeviceInner,
+    start_index: u32,
+    index_count: u32,
+) -> Option<IndexBuffer> {
     let ptr = dev.bound_buffers().index_buffer();
     if ptr.is_null() {
         return None;
     }
-    let seq = dev.current_seq();
     // SAFETY: `ptr` is non-null (checked above) and points to a live
     // `Direct3DIndexBuffer9` whose refcount keeps it alive while bound
     // on the device.
@@ -14162,13 +14165,14 @@ fn snapshot_bound_index_source(dev: &DeviceInner, start_index: u32) -> Option<In
             return None;
         }
     };
-    inner.stamp_submit_seq(seq);
+    let offset = start_index * index_stride;
+    inner.note_draw(dev, offset, index_count.saturating_mul(index_stride));
     Some(IndexBuffer {
         buffer: inner.buffer_id().raw(),
         address: inner.current_backing_ptr() as u64,
         length: inner.current_backing_len() as u64,
         generation: inner.current_backing_generation(),
-        offset: start_index * index_stride,
+        offset,
         kind: index_type as u8,
         reserved: [0; 3],
     })
