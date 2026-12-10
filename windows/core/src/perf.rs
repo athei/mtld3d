@@ -962,23 +962,32 @@ struct FrameCounters {
     vbib_pool_misses: u32,
     /// Subset of `vb_rename` / `ib_rename` that took the no-preserve branch.
     ///
-    /// Either explicit `D3DLOCK_DISCARD`, or whole-buffer
-    /// `D3DUSAGE_WRITEONLY` contended (game writes every byte; old
-    /// contents need not survive). Partitions every rename together
+    /// An explicit `D3DLOCK_DISCARD`; a plain whole-buffer Lock preserves
+    /// even on a `D3DUSAGE_WRITEONLY` buffer. Partitions every rename together
     /// with the preserve counter: `rename = discards + preserve_cpu` is
     /// an invariant.
     vb_discards: u32,
     ib_discards: u32,
     /// Count of VB/IB Lock calls this frame that took the synchronous CPU-memcpy preserve path.
     ///
-    /// A plain contended lock copies the backing when it renames, including
-    /// partial index writes whose untouched bytes must survive.
+    /// Whole-buffer contended Locks of either kind (the game might read
+    /// the entire buffer through the Lock pointer), and partial index
+    /// buffer Locks over bytes queued draws still read, whose untouched
+    /// bytes must survive. The bump sits next to the memcpy itself, so a
+    /// non-zero count means the preserve actually ran, not merely that a
+    /// rename was planned.
     vbib_preserve_cpu: u32,
-    /// Contended partial VB/IB Locks this frame that were handed back in place.
+    /// Contended partial vertex-buffer Locks this frame that were handed back in place.
     ///
-    /// Includes disjoint index writes and the vertex-buffer divergence in
-    /// `docs/STATUS.md#kept-divergences`. Explicit `NOOVERWRITE` and
-    /// `READONLY` locks bypass the contention check.
+    /// The plain (no `DISCARD`, no `NOOVERWRITE`) partial Lock of a
+    /// DYNAMIC vertex buffer a queued draw may still be reading. `d3d9`
+    /// answers `plan_lock`'s `ContendedPartial` by writing in place on the
+    /// strength of the DYNAMIC timing contract rather than renaming, the
+    /// divergence listed in `docs/STATUS.md#kept-divergences`. The arm has
+    /// no other side effect, so this count is the only signal that a game
+    /// leans on it. `NOOVERWRITE` / `READONLY` and uncontended Locks are
+    /// excluded: handing those back in place is the specified behaviour.
+    /// So are index buffers, which keep the specified behaviour here.
     vbib_write_in_place_contended: u32,
     /// VB/IB rename allocs that found retained bytes at the cap.
     ///
@@ -1146,6 +1155,13 @@ struct FrameCounters {
     texture_snapshot_wait_recording: u32,
     /// TSC cycles the API thread spent blocked in `texture_snapshot_waits`.
     texture_snapshot_wait_cycles: u64,
+    /// Index-buffer Locks this frame that waited for the GPU to finish the buffer's queued draws.
+    ///
+    /// A contended plain partial Lock over bytes those draws read, taken
+    /// while another Lock of the buffer is open (`IndexLockPlan::AwaitQueuedDraws`).
+    /// Each one submits the frame being recorded if the draws are in it,
+    /// and blocks the API thread until the GPU retires them.
+    ib_lock_waits: u32,
 }
 
 #[cfg(perf_tracking)]
@@ -1175,6 +1191,7 @@ impl FrameCounters {
             texture_snapshot_waits: 0,
             texture_snapshot_wait_recording: 0,
             texture_snapshot_wait_cycles: 0,
+            ib_lock_waits: 0,
             texture_pool_hits: 0,
             texture_pool_misses: 0,
             reset_epoch: 0,
@@ -1947,17 +1964,32 @@ impl ApiPerfState {
         self.counters.vbib_pool_misses = self.counters.vbib_pool_misses.saturating_add(1);
     }
 
-    /// A buffer rename copied the previous logical contents to the new backing.
+    /// Contended VB/IB Lock that renamed and carried the old bytes across.
+    ///
+    /// Fresh `PageBox` + inline `memcpy` from the old box: a whole-buffer
+    /// Lock (game might read the whole buffer through the Lock pointer) or
+    /// a partial index-buffer Lock over bytes queued draws read. Bumped
+    /// next to the memcpy so the `preserve` row counts copies that ran.
     pub const fn bump_vbib_preserve_cpu(&mut self) {
         self.counters.vbib_preserve_cpu = self.counters.vbib_preserve_cpu.saturating_add(1);
     }
 
-    /// Contended partial Lock of a DYNAMIC VB/IB handed back in place.
+    /// Contended partial Lock of a DYNAMIC vertex buffer handed back in place.
+    ///
+    /// The kept divergence: no rename, no preserve, no stall, so the
+    /// count is the only trace the arm leaves. Corrupted geometry with
+    /// nothing in the log is its symptom, and this row is where to look
+    /// for whether it fired.
     pub const fn bump_vbib_write_in_place_contended(&mut self) {
         self.counters.vbib_write_in_place_contended = self
             .counters
             .vbib_write_in_place_contended
             .saturating_add(1);
+    }
+
+    /// Index-buffer Lock that waited for the GPU to finish the buffer's queued draws.
+    pub const fn bump_ib_lock_wait(&mut self) {
+        self.counters.ib_lock_waits = self.counters.ib_lock_waits.saturating_add(1);
     }
 
     /// Bump when the retention cap forced a `DrainRetiredNow`.
@@ -2261,6 +2293,8 @@ impl ApiPerfState {
     pub const fn bump_vbib_preserve_cpu(&mut self) {}
     #[inline]
     pub const fn bump_vbib_write_in_place_contended(&mut self) {}
+    #[inline]
+    pub const fn bump_ib_lock_wait(&mut self) {}
     #[inline]
     pub const fn bump_retention_cap_drain(&mut self) {}
     #[inline]
@@ -3731,8 +3765,13 @@ struct PerfWindow {
     vb_discards: Stat,
     ib_discards: Stat,
     vbib_preserve_cpu: Stat,
-    /// Contended partial Locks handed back in place (sum only).
+    /// Contended partial vertex-buffer Locks handed back in place (sum only).
+    ///
+    /// Counts the kept divergence firing, not work done: the arm
+    /// allocates nothing and stalls nothing.
     vbib_write_in_place_contended: Stat,
+    /// Index-buffer Locks that waited for the buffer's queued draws (sum only).
+    ib_lock_waits: Stat,
     /// `Staged` VB/IB dirty-range upload blits.
     ///
     /// The separate-staging path's headline counter (replaces renames for
@@ -4018,6 +4057,7 @@ impl PerfWindow {
             .add(u64::from(s.counters.vbib_preserve_cpu));
         self.vbib_write_in_place_contended
             .add(u64::from(s.counters.vbib_write_in_place_contended));
+        self.ib_lock_waits.add(u64::from(s.counters.ib_lock_waits));
         self.vbib_staging_uploads
             .add(u64::from(s.enc.vbib_staging_uploads));
         self.vbib_mid_pass_reorders
@@ -5922,7 +5962,7 @@ impl<'a> Summary<'a> {
                 ib = w.ib_discards.sum,
             ),
             None,
-            "API: rename, no preserve (DISCARD or whole-buffer WRITEONLY)",
+            "API: rename, no preserve (DISCARD)",
         );
         self.res_row(
             out,
@@ -5948,7 +5988,16 @@ impl<'a> Summary<'a> {
             "in-place",
             &format!("{c}", c = w.vbib_write_in_place_contended.sum),
             None,
-            "API: contended partial Lock kept its backing",
+            "API: contended partial VB Lock handed back live (kept divergence; no rename, no stall)",
+        );
+        // Not a rename child either: the Lock writes in place once the
+        // GPU has caught up.
+        self.res_row(
+            out,
+            "lock wait",
+            &format!("{c}", c = w.ib_lock_waits.sum),
+            None,
+            "API: partial IB Lock over queued draws' indices with another Lock open; waited for the GPU",
         );
         self.res_row(
             out,
@@ -6956,6 +7005,7 @@ fn render_kv(w: &PerfWindow, c: &PerfWindow, caches: &CacheSizes, window_secs: f
     kv.total("vbib_preserve_cpu", c.vbib_preserve_cpu.sum);
     kv.total("vbib_rename_bytes", c.vbib_rename_bytes.sum);
     kv.total("vbib_in_place", c.vbib_write_in_place_contended.sum);
+    kv.total("ib_lock_wait", c.ib_lock_waits.sum);
     kv.total("vbib_staging_uploads", c.vbib_staging_uploads.sum);
     kv.total("vbib_reorder", c.vbib_mid_pass_reorders.sum);
     kv.total("vbib_full_skip", c.vbib_full_upload_skips.sum);
@@ -7111,7 +7161,7 @@ const _: () = {
 
 #[cfg(perf_tracking)]
 const _: () = {
-    assert!(size_of::<FrameCounters>() == 1008);
+    assert!(size_of::<FrameCounters>() == 1016);
     assert!(align_of::<FrameCounters>() == 8);
     assert!(core::mem::offset_of!(FrameCounters, reset_epoch) == 0);
     assert!(core::mem::offset_of!(FrameCounters, inverse_view) == 8);
@@ -7177,6 +7227,7 @@ const _: () = {
     assert!(core::mem::offset_of!(FrameCounters, texture_snapshot_waits) == 992);
     assert!(core::mem::offset_of!(FrameCounters, texture_snapshot_wait_recording) == 996);
     assert!(core::mem::offset_of!(FrameCounters, texture_snapshot_wait_cycles) == 1000);
+    assert!(core::mem::offset_of!(FrameCounters, ib_lock_waits) == 1008);
     assert!(size_of::<FrameTiming>() == 32);
     assert!(align_of::<FrameTiming>() == 8);
     assert!(core::mem::offset_of!(FrameTiming, present_block_cycles) == 0);
@@ -7184,8 +7235,8 @@ const _: () = {
     assert!(core::mem::offset_of!(FrameTiming, latency_wait_cycles) == 16);
     assert!(core::mem::offset_of!(FrameTiming, latency_waits) == 24);
     assert!(core::mem::offset_of!(FrameTiming, frames_in_flight) == 28);
-    assert!(size_of::<FramePerfPayload>() == 1040);
+    assert!(size_of::<FramePerfPayload>() == 1048);
     assert!(align_of::<FramePerfPayload>() == 8);
     assert!(core::mem::offset_of!(FramePerfPayload, counters) == 0);
-    assert!(core::mem::offset_of!(FramePerfPayload, timing) == 1008);
+    assert!(core::mem::offset_of!(FramePerfPayload, timing) == 1016);
 };

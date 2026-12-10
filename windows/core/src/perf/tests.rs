@@ -430,6 +430,7 @@ fn api_perf_drain_moves_and_resets() {
     api.bump_vb_rename();
     api.bump_vbib_preserve_cpu();
     api.bump_vbib_write_in_place_contended();
+    api.bump_ib_lock_wait();
 
     let mut p = FramePerfPayload::new();
     api.drain_into_payload(&mut p, true);
@@ -445,6 +446,7 @@ fn api_perf_drain_moves_and_resets() {
     assert_eq!(p.counters.vb_rename, 2);
     assert_eq!(p.counters.vbib_preserve_cpu, 1);
     assert_eq!(p.counters.vbib_write_in_place_contended, 1);
+    assert_eq!(p.counters.ib_lock_waits, 1);
     assert_eq!(
         p.timing.frame_total_cycles, 0,
         "first frame has no predecessor"
@@ -458,6 +460,7 @@ fn api_perf_drain_moves_and_resets() {
     assert_eq!(api.counters.vb_rename, 0);
     assert_eq!(api.counters.vbib_preserve_cpu, 0);
     assert_eq!(api.counters.vbib_write_in_place_contended, 0);
+    assert_eq!(api.counters.ib_lock_waits, 0);
 
     // Second drain should report a real frame_total (tsc moved).
     let mut p2 = FramePerfPayload::new();
@@ -700,10 +703,11 @@ fn summary_golden_layout() {
         "\n",
         "Resources (VB/IB)  — window totals; depth/retention averaged\n",
         "rename      VB=12     IB=3          peak/frame VB=12  IB=3      API: fresh PageBox on a contended buffer Lock\n",
-        "  discards  VB=10     IB=3                                      API: rename, no preserve (DISCARD or whole-buffer WRITEONLY)\n",
+        "  discards  VB=10     IB=3                                      API: rename, no preserve (DISCARD)\n",
         "  preserve  2                                                   API: rename copied the previous logical contents\n",
         "  bytes     720 KB                  peak/frame 720 KB           API: fresh PageBox bytes behind rename (16 KiB-padded; what the allocator serves)\n",
-        "in-place    3                                                   API: contended partial Lock kept its backing\n",
+        "in-place    3                                                   API: contended partial VB Lock handed back live (kept divergence; no rename, no stall)\n",
+        "lock wait   1                                                   API: partial IB Lock over queued draws' indices with another Lock open; waited for the GPU\n",
         "staging up  4                                                   encoder: Staged (non-DYNAMIC) dirty-range upload blits — separate-staging path; high here with rename≈0 is the goal\n",
         "reorder     3                                                   encoder: successful overlap renames (full skip + GPU copy)\n",
         "  full skip count=1 bytes=16384                                 encoder: exact allocation overwritten; preservation omitted\n",
@@ -906,7 +910,7 @@ fn kv_golden_line() {
         " gpu_upload_ms=0.300 gpu_upload_cbs_total=1 gpu_present_ms=0.200",
         " gpu_present_cbs_total=1 vb_rename_total=12 ib_rename_total=3",
         " vb_discard_total=10 ib_discard_total=3 vbib_preserve_cpu_total=2",
-        " vbib_rename_bytes_total=737280 vbib_in_place_total=3",
+        " vbib_rename_bytes_total=737280 vbib_in_place_total=3 ib_lock_wait_total=1",
         " vbib_staging_uploads_total=4 vbib_reorder_total=3 vbib_full_skip_total=1",
         " vbib_full_skip_bytes_total=16384 vbib_gpu_copy_total=2",
         " vbib_gpu_copy_bytes_total=49152 vbib_alloc_fail_total=1 vbib_destroy_total=1",
@@ -1287,8 +1291,8 @@ fn sample_window() -> PerfWindow {
             vbib_pool_misses: 1,
             vb_discards: 10,
             ib_discards: 3,
-            // Two whole-buffer non-WRITEONLY contended Locks took the
-            // CPU-memcpy preserve path. Surfaces in the `preserve` row.
+            // Two contended plain Locks renamed and took the CPU-memcpy
+            // preserve path. Surfaces in the `preserve` row.
             // `rename = discards + preserve_cpu` holds (12 = 10 + 2 for VB).
             vbib_preserve_cpu: 2,
             // Three contended partial Locks took the kept-divergence
@@ -1368,6 +1372,9 @@ fn sample_window() -> PerfWindow {
             texture_snapshot_waits: 1,
             texture_snapshot_wait_recording: 1,
             texture_snapshot_wait_cycles: 500_000,
+            // One index-buffer Lock waited for its queued draws: outside the
+            // rename partition, since it wrote in place after the wait.
+            ib_lock_waits: 1,
         },
         timing: FrameTiming {
             present_block_cycles: 3_200_000,
