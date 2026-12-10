@@ -66,6 +66,8 @@ fn state_with(inner: Inner) -> Arc<PresentState> {
         stalled: AtomicBool::new(false),
         present_occluded: false,
         frame_signal: Arc::new(FrameSignal::new()),
+        timer: WakeTimer::new().expect("a kqueue"),
+        clock: ClockState::new(),
     })
 }
 
@@ -89,7 +91,8 @@ fn a_record_keeps_the_queue_alive_for_its_thread() {
     // and releases when it drops at the end of this test.
     let handle =
         unsafe { MetalHandle::<MTLCommandQueueKind>::new(Retained::into_raw(queue) as u64) };
-    let record = DeviceRecord::new(handle, None, PresentDebugFlags::empty());
+    let record =
+        DeviceRecord::new(handle, None, PresentDebugFlags::empty()).expect("a presenter kqueue");
     assert!(spawn(&record), "the presenter thread starts");
     stop_and_join(record.present());
 }
@@ -97,8 +100,9 @@ fn a_record_keeps_the_queue_alive_for_its_thread() {
 /// `debug.presentOccluded` reaches the state the presenter reads, and nothing else sets it.
 #[test]
 fn present_occluded_comes_from_the_queue_flags_alone() {
-    assert!(!PresentState::new(None, PresentDebugFlags::empty()).present_occluded);
-    assert!(PresentState::new(None, PresentDebugFlags::PRESENT_OCCLUDED).present_occluded);
+    let state = |debug| PresentState::new(None, debug).expect("a presenter kqueue");
+    assert!(!state(PresentDebugFlags::empty()).present_occluded);
+    assert!(state(PresentDebugFlags::PRESENT_OCCLUDED).present_occluded);
 }
 
 /// A handle round-trips to its record, and only the destroying caller ends it.
@@ -112,7 +116,8 @@ fn a_record_handle_round_trips_and_only_consume_ends_it() {
         MetalHandle::<MTLCommandQueueKind>::NULL,
         None,
         PresentDebugFlags::empty(),
-    );
+    )
+    .expect("a presenter kqueue");
     let handle = Arc::clone(&record).into_handle();
     {
         // SAFETY: the handle came from `into_handle` above and has not been
@@ -596,7 +601,7 @@ fn the_presenter_paces_a_window_that_displays_nothing() {
     super::attachment::unregister(view);
 }
 
-/// A hold lasts until its deadline, and a stop ends it early.
+/// A hold lasts until its deadline, and a stop wakes the kqueue and ends it early.
 #[test]
 fn a_hold_ends_at_its_deadline_or_at_a_stop() {
     let state = state_with(empty_inner());
@@ -604,28 +609,37 @@ fn a_hold_ends_at_its_deadline_or_at_a_stop() {
     assert!(hold_until(&state, start + PACING), "the deadline passes");
     assert!(start.elapsed() >= PACING, "the hold lasted its duration");
 
+    let started = Instant::now();
     let holder = {
         let state = Arc::clone(&state);
-        thread::spawn(move || hold_until(&state, Instant::now() + Duration::from_secs(30)))
+        thread::spawn(move || hold_until(&state, started + Duration::from_secs(60)))
     };
     thread::sleep(Duration::from_millis(50));
-    state.lock().flags.insert(PresenterFlags::STOP);
-    state.presenter_cv.notify_all();
+    stop_and_join(&state);
     assert!(!holder.join().unwrap(), "the stop ended the hold");
+    assert!(
+        started.elapsed() < Duration::from_secs(30),
+        "well before the deadline"
+    );
 }
 
-/// An idle wait releases a held present at once rather than sitting out its pace.
+/// An idle wait wakes the kqueue and releases a held present rather than sitting out its pace.
 #[test]
 fn an_idle_wait_releases_a_held_present() {
     let state = state_with(empty_inner());
+    let started = Instant::now();
     let holder = {
         let state = Arc::clone(&state);
-        thread::spawn(move || hold_until(&state, Instant::now() + Duration::from_secs(30)))
+        thread::spawn(move || hold_until(&state, started + Duration::from_secs(60)))
     };
     thread::sleep(Duration::from_millis(50));
     state.lock().flags.insert(PresenterFlags::DRAIN);
-    state.presenter_cv.notify_all();
+    state.timer.wake();
     assert!(holder.join().unwrap(), "the drain released the present");
+    assert!(
+        started.elapsed() < Duration::from_secs(30),
+        "well before the deadline"
+    );
 }
 
 /// An occluded drop releases the presents at or below it and keeps the ones behind it owed.
@@ -661,4 +675,126 @@ fn an_occluded_drop_keeps_the_presents_behind_it_owed() {
     drop_front(&state, 5);
     assert_eq!(floor.load(Ordering::Acquire), 5);
     drop(committed);
+}
+
+/// A window under a present clock is paced at the clock's period, in place of its duration.
+#[test]
+fn a_clocked_window_is_paced_at_the_clock_period() {
+    let view = super::attachment::test_address_block();
+    let att = super::attachment::register(
+        view,
+        view + 8,
+        &super::attachment::AttachLatches {
+            hwnd: 0x42,
+            flags: super::attachment::AttachFlags::empty(),
+            color_space: mtld3d_shared::mtl::ColorSpacePolicy::Passthrough,
+            pacing_bits: 0,
+            backing_scale: 1,
+            backing_scale_sink: 0,
+            cursor_kick_sink: 0,
+            client_surface_request_sink: 0,
+            screen_sizes_sink: 0,
+            client_surface: 0,
+        },
+    );
+    let cap = Duration::from_secs_f64(1.0 / 30.0);
+    att.set_min_present_duration(cap.as_secs_f64());
+    att.set_display_rate(120_000_000);
+    att.set_clock_rate(50_000_000);
+    assert_eq!(pacing(Some(&att)), Some(Duration::from_millis(20)));
+    att.set_clock_rate(0);
+    assert_eq!(pacing(Some(&att)), Some(cap), "off the clock");
+    super::attachment::unregister(view);
+}
+
+/// Queue clocked packet `seq` on `state` with a paced mark that resolves `floor`.
+fn queue_clocked(state: &PresentState, floor: &AtomicU64, seq: u64) {
+    use super::super::submission::RetirementCounter;
+
+    // SAFETY: every caller's `floor` outlives the state it attaches to.
+    state
+        .frame_signal()
+        .attach(unsafe { RetirementCounter::from_address(core::ptr::from_ref(floor) as u64) });
+    let mut clocked = packet(seq, None);
+    clocked.set_mark(state.frame_signal().note_submission(seq, Some(PACING)));
+    state.lock().pending.push_back(clocked);
+}
+
+/// A clocked frame is held to its tick whether its pass committed or not, then its mark resolves.
+///
+/// Its `Present` returns on the clock either way. Only a committed pass is
+/// what an idle wait retires.
+#[test]
+fn a_clocked_frame_is_held_to_its_tick_then_its_mark_resolves() {
+    for (outcome, presented) in [(Ok(()), 4), (Err("drop-size"), 0)] {
+        let floor = AtomicU64::new(0);
+        let state = state_with(empty_inner());
+        queue_clocked(&state, &floor, 4);
+        let start = Instant::now();
+        release_at_tick(&state, 4, start + PACING, outcome);
+        assert!(start.elapsed() >= PACING, "held to the tick");
+        let inner = state.lock();
+        assert!(inner.pending.is_empty(), "the packet left");
+        assert_eq!(inner.committed_present_seq, 4);
+        assert_eq!(inner.presented_seq, presented, "{outcome:?}");
+        assert!(!inner.flags.contains(PresenterFlags::HOLD));
+        drop(inner);
+        assert_eq!(floor.load(Ordering::Acquire), 4, "its mark resolved");
+    }
+}
+
+/// An idle wait ends a clocked hold at once, and returns only once the frame's mark resolved.
+#[test]
+fn an_idle_wait_ends_a_clocked_hold_and_waits_for_its_mark() {
+    let floor = AtomicU64::new(0);
+    let record = DeviceRecord::new(
+        MetalHandle::<MTLCommandQueueKind>::NULL,
+        None,
+        PresentDebugFlags::empty(),
+    )
+    .expect("a presenter kqueue");
+    let state = record.present();
+    queue_clocked(state, &floor, 4);
+    let start = Instant::now();
+    thread::scope(|scope| {
+        let holder = scope.spawn(|| {
+            let tick = start + Duration::from_secs(60);
+            release_at_tick(state, 4, tick, Err("drop-occluded"));
+        });
+        let inner = state
+            .submit_cv
+            .wait_while(state.lock(), |inner| {
+                !inner.flags.contains(PresenterFlags::HOLD)
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        assert!(inner.pending.is_empty(), "the packet left before the hold");
+        drop(inner);
+        assert!(
+            floor.load(Ordering::Acquire) < 4,
+            "the mark waits for the tick"
+        );
+        wait_for_present_idle(&record);
+        assert_eq!(
+            floor.load(Ordering::Acquire),
+            4,
+            "the mark resolved before the wait returned"
+        );
+        assert!(start.elapsed() < Duration::from_secs(30), "the hold ended");
+        holder.join().expect("the holder returns");
+    });
+}
+
+/// A stopped presenter releases a clocked frame at once.
+#[test]
+fn a_stop_releases_a_clocked_frame_at_once() {
+    let floor = AtomicU64::new(0);
+    let state = state_with(empty_inner());
+    queue_clocked(&state, &floor, 4);
+    state.lock().flags.insert(PresenterFlags::STOP);
+    let start = Instant::now();
+    let tick = start + Duration::from_secs(60);
+    release_at_tick(&state, 4, tick, Err("drop-size"));
+    assert!(start.elapsed() < Duration::from_secs(30));
+    assert!(state.lock().pending.is_empty());
+    assert_eq!(floor.load(Ordering::Acquire), 4);
 }

@@ -468,7 +468,10 @@ A game that names a refresh rate has mtld3d ask user32 for it, at the
 desktop's own resolution too. Without `EmulateModeset` the display really
 switches to that rate. With it Wine only records the rate and the display keeps
 its own, and mtld3d presents every Nth refresh when the display's rate is a
-whole multiple of the game's.
+whole multiple of the game's. A game that counts presents as its clock and runs
+too fast or too slow at the display's rate needs `present.clock` set to the
+rate it expects (`mtld3d.conf`); the log line `clocked at` names the rate a
+window runs at.
 
 ### Sizes that end the game under `EmulateModeset`
 

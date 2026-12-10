@@ -125,6 +125,22 @@ divergences from D3D9 it keeps on purpose. The tested games are in
   refresh when the display's rate is N times that rate, N of 2 or more,
   within 1 Hz per refresh; on any other display it follows the display's
   rate. `present.maxFps` lowers any of them.
+- `present.clock`, off by default, for a game that counts presents as its
+  clock: a vsync present (`DEFAULT` or `ONE`) is held to a clock at the
+  configured rate, `TWO` to `FOUR` to every second to fourth tick, whatever
+  the display runs, and `Present` returns on the ticks. The display shows
+  each frame on its first refresh 4 ms or more after the tick; a clock
+  faster than the display shows one frame per refresh and drops the rest.
+  A frame that falls behind is still shown, a refresh late, and the frames
+  after it with it; a frame is dropped for being behind only when the
+  window's ring of 3 frames is full. Measured on a 120 Hz panel, a clock
+  below the display's rate shows a frame 4 to 6 ms after its tick and
+  drains a backlog by itself, 1 ms/s at a clock 1000 ppm below. A clock at
+  or above the display's rate (120, 144 or 240 Hz on 120 Hz) has no spare
+  refresh, so after a display hiccup it stays up to about 3.5 refreshes
+  behind its ticks. `IMMEDIATE` is not clocked. Under the clock
+  `present.maxFps` and a fullscreen mode's rate do not pace a vsync
+  present.
 - A maximum frame latency: `Present` returns only once the frame the
   device's latency counts back from has finished, so at most that many
   presented frames are outstanding: 3 by default, what an extended device's
@@ -133,11 +149,22 @@ divergences from D3D9 it keeps on purpose. The tested games are in
   work and, when its present is paced (vsync, a divided interval or
   `present.maxFps`), once that present was shown or discarded, waited for at
   most a second after the GPU work, or three present durations under a
-  slower `present.maxFps`. A hidden, minimised or covered window shows
+  slower `present.maxFps`; a present under `present.clock` finishes at its
+  tick. A hidden, minimised or covered window shows
   nothing, so the display does not pace it; mtld3d holds its paced presents
   to the same pace itself, so such a window presents no faster than a shown
   one. So it does for a window that reads visible while the display shows
-  none of its last paced presents, until it shows one.
+  none of its last paced presents, until it shows one. A device has one
+  presenter thread, so while it holds a clocked window's frame to its tick,
+  or a hidden window's paced frame to its pace, a present into another
+  window of the same device (an additional swap chain) waits behind it and
+  goes no faster than that window's rate. It has one show thread too, so
+  while one clocked window's `nextDrawable` waits out its 1 s timeout, the
+  frames of the device's other clocked windows wait behind it. A device
+  with one window is unaffected
+  ([#1397](https://github.com/athei/mtld3d/issues/1397)). A window's clock
+  schedule is the window's, not a device's, so two devices presenting into
+  one clocked window take alternate ticks, each at half the rate.
 - `D3DCREATE_MULTITHREADED`: a device created with it, and every object it
   creates, may be called from any thread; each entry point holds a reentrant
   per-device lock, and a device created without the flag pays nothing.

@@ -10,23 +10,25 @@
 //! holds each paced present to that duration on its own clock before it
 //! skips the drawable, or acquires one under `debug.presentOccluded`; into a
 //! visible window whose recent paced presents all came back undisplayed it
-//! holds them the same way and still presents them. An `IMMEDIATE` present
-//! without a frame cap counts GPU completion alone.
+//! holds them the same way and still presents them. A frame under a present
+//! clock finishes at its tick. An `IMMEDIATE` present without a frame cap
+//! counts GPU completion alone.
 //!
 //! The paced half is the device's [`FrameSignal`]: the submit thread notes
 //! each submission before its draw buffer commits, the presenter resolves a
-//! paced present when the drawable is presented or the packet is dropped,
-//! and the signal publishes into a PE-owned counter the sequence below which
-//! nothing paced is outstanding, so a `Present` whose target has finished
-//! never crosses into native code. The wait itself runs on the API thread
-//! and wakes on every event that can end it: a draw buffer retiring, a paced
-//! present resolving, a `Reset`, a present the presenter drops because the
-//! window is covered or no drawable came, a failure that ends the encoder,
-//! and teardown. The paced half of a wait is also capped at
-//! [`PACED_PRESENT_CAP`], or three of the present's minimum durations when
-//! that is longer, logged once when it fires, since what shows a present is
-//! the compositor's and not ours; the presents it gave up on are released,
-//! so the `Present` after it does not wait for them again.
+//! paced present when the drawable is presented, the packet is dropped, or
+//! its clock tick comes, and the signal publishes into a PE-owned counter
+//! the sequence below which nothing paced is outstanding, so a `Present`
+//! whose target has finished never crosses into native code. The wait
+//! itself runs on the API thread and wakes on every event that can end it:
+//! a draw buffer retiring, a paced present resolving, a `Reset`, a present
+//! the presenter drops because the window is covered or no drawable came, a
+//! failure that ends the encoder, and teardown. The paced half of a wait is
+//! also capped at [`PACED_PRESENT_CAP`], or three of the present's minimum
+//! durations when that is longer, logged once when it fires, since what
+//! shows a present is the compositor's and not ours; the presents it gave
+//! up on are released, so the `Present` after it does not wait for them
+//! again.
 
 use std::{
     collections::VecDeque,
