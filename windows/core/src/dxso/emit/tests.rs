@@ -16,8 +16,8 @@ use mtld3d_types::{
 };
 
 use super::{
-    DEFAULT_PS_ENTRY, DEFAULT_VS_ENTRY, POS_FIXUP_MSL, VariantFlags, VariantKey, VsSamplerKinds,
-    declared_ps_samplers, emit_ps_programmable, emit_vs_programmable, emit_vs_programmable_named,
+    POS_FIXUP_MSL, VariantFlags, VariantKey, VsSamplerKinds, declared_ps_samplers,
+    emit_ps_programmable, emit_vs_programmable, emit_vs_programmable_with,
 };
 use crate::{
     dxso::{
@@ -2154,7 +2154,7 @@ fn ps_sampler_index_8_emits_slot_8_binding_and_compiles() {
 
 #[test]
 fn fog_msl_compiles_under_metal() {
-    use crate::dxso::ff::{FfPsKey, FfStage, emit_ps_ff_named};
+    use crate::dxso::ff::{FfPsKey, FfStage, emit_ps_ff};
     // Every fog blend shape through a real Metal compile: `precise::exp`,
     // the `in.position` fragcoord read, and the two-row `fog_data` binding
     // must all be valid MSL on both the FF and programmable PS emitters.
@@ -2182,7 +2182,7 @@ fn fog_msl_compiles_under_metal() {
             flags,
             ..VariantKey::default()
         };
-        metal_compile_or_fail(&emit_ps_ff_named(&ps_key, variant, DEFAULT_PS_ENTRY));
+        metal_compile_or_fail(&emit_ps_ff(&ps_key, variant));
         let ps = parse(&red_constant_ps()).expect("PS parse");
         let msl = emit_ps_programmable(&ps, variant).expect("emit PS");
         metal_compile_or_fail(&msl);
@@ -3959,7 +3959,7 @@ fn dp3_emits_plain_dot() {
 
 #[test]
 fn vertex_blend_msl_compiles_under_metal() {
-    use crate::dxso::ff::{FfVsFlags, FfVsKey, emit_vs_ff_named};
+    use crate::dxso::ff::{FfVsFlags, FfVsKey, emit_vs_ff};
     // Exercise the three blend shapes through a real Metal compile so the
     // emitted code is syntactically and semantically valid MSL — same
     // discipline as `every_emitted_msl_compiles_under_metal` for the SM3
@@ -3985,14 +3985,14 @@ fn vertex_blend_msl_compiles_under_metal() {
         clip_plane_count: 0,
         passthrough: [0; 8],
     };
-    metal_compile_or_fail(&emit_vs_ff_named(&sequential, DEFAULT_VS_ENTRY));
+    metal_compile_or_fail(&emit_vs_ff(&sequential));
 
     sequential.vertex_blend_count = 4;
     sequential
         .flags
         .insert(FfVsFlags::VERTEX_BLEND_INDEXED | FfVsFlags::DECLARED_INDICES);
     sequential.declared_weights_count = 3;
-    metal_compile_or_fail(&emit_vs_ff_named(&sequential, DEFAULT_VS_ENTRY));
+    metal_compile_or_fail(&emit_vs_ff(&sequential));
 
     let indexed_only = FfVsKey {
         vertex_blend_count: 1,
@@ -4001,12 +4001,12 @@ fn vertex_blend_msl_compiles_under_metal() {
         passthrough: [0; 8],
         ..sequential
     };
-    metal_compile_or_fail(&emit_vs_ff_named(&indexed_only, DEFAULT_VS_ENTRY));
+    metal_compile_or_fail(&emit_vs_ff(&indexed_only));
 }
 
 #[test]
 fn ff_vs_lit_specular_msl_compiles_under_metal() {
-    use crate::dxso::ff::{FfVsFlags, FfVsKey, emit_vs_ff_named};
+    use crate::dxso::ff::{FfVsFlags, FfVsKey, emit_vs_ff};
     // Lit + specular + one directional, one point, and one spot light,
     // through a real Metal compile — covers the Blinn-Phong block, the
     // per-light specular-row reads, and the spot cone factor.
@@ -4034,12 +4034,12 @@ fn ff_vs_lit_specular_msl_compiles_under_metal() {
         clip_plane_count: 0,
         passthrough: [0; 8],
     };
-    metal_compile_or_fail(&emit_vs_ff_named(&key, DEFAULT_VS_ENTRY));
+    metal_compile_or_fail(&emit_vs_ff(&key));
 }
 
 #[test]
 fn ff_vs_with_clip_planes_emits_clip_distances_and_compiles() {
-    use crate::dxso::ff::{FfVsFlags, FfVsKey, emit_vs_ff_named};
+    use crate::dxso::ff::{FfVsFlags, FfVsKey, emit_vs_ff};
     // Two enabled planes: the VS-only Varyings member carries two lanes (MSL
     // wants the attribute between the name and the dimension), the world
     // position comes back through the inverse view, and one distance is
@@ -4065,7 +4065,7 @@ fn ff_vs_with_clip_planes_emits_clip_distances_and_compiles() {
         clip_plane_count: 2,
         passthrough: [0; 8],
     };
-    let msl = emit_vs_ff_named(&key, DEFAULT_VS_ENTRY);
+    let msl = emit_vs_ff(&key);
     assert!(
         msl.contains("float clip_distance [[clip_distance]] [2];"),
         "VS Varyings must declare two clip lanes:\n{msl}"
@@ -4085,7 +4085,7 @@ fn ff_vs_with_clip_planes_emits_clip_distances_and_compiles() {
         ..key
     };
     assert!(
-        !emit_vs_ff_named(&no_clip, DEFAULT_VS_ENTRY).contains("clip_distance"),
+        !emit_vs_ff(&no_clip).contains("clip_distance"),
         "a draw without planes pays nothing"
     );
 }
@@ -4106,8 +4106,7 @@ fn programmable_vs_with_clip_planes_emits_clip_distances_and_compiles() {
         END_TOKEN,
     ];
     let vs = parse(&bc).expect("vs_1_1 parse");
-    let msl = emit_vs_programmable_named(&vs, "clip_vs", u16::MAX, 3, VsSamplerKinds::default())
-        .expect("emit");
+    let msl = emit_vs_programmable_with(&vs, u16::MAX, 3, VsSamplerKinds::default()).expect("emit");
     assert!(
         msl.contains("float clip_distance [[clip_distance]] [3];"),
         "VS Varyings must declare three clip lanes:\n{msl}"
@@ -4133,7 +4132,7 @@ fn programmable_vs_with_clip_planes_emits_clip_distances_and_compiles() {
 
 #[test]
 fn ff_ps_specular_add_msl_compiles_under_metal() {
-    use crate::dxso::ff::{FfPsKey, FfStage, emit_ps_ff_named};
+    use crate::dxso::ff::{FfPsKey, FfStage, emit_ps_ff};
     // End-of-cascade specular add plus a D3DTA_SPECULAR stage argument,
     // through a real Metal compile.
     let mut stages = [FfStage {
@@ -4152,11 +4151,7 @@ fn ff_ps_specular_add_msl_compiles_under_metal() {
         specular_add: true,
         tt_projected_mask: 0,
     };
-    metal_compile_or_fail(&emit_ps_ff_named(
-        &key,
-        VariantKey::default(),
-        DEFAULT_PS_ENTRY,
-    ));
+    metal_compile_or_fail(&emit_ps_ff(&key, VariantKey::default()));
 }
 
 #[test]
@@ -5660,7 +5655,7 @@ fn ff_depth_samples_under_the_lod_table_compile_under_metal() {
     // level, and the cascade must still compile with the table declared.
     use mtld3d_types::D3DTA_TEXTURE;
 
-    use crate::dxso::{FfPsKey, FfStage, FfStageFlags, emit_ps_ff_named};
+    use crate::dxso::{FfPsKey, FfStage, FfStageFlags, emit_ps_ff};
     let mut stages = [FfStage {
         color_op: narrow(D3DTOP_DISABLE),
         ..FfStage::default()
@@ -5679,7 +5674,7 @@ fn ff_depth_samples_under_the_lod_table_compile_under_metal() {
         tt_projected_mask: 0,
     };
     for (fetch, red) in [(0, 0), (1, 0), (1, 1)] {
-        let msl = emit_ps_ff_named(
+        let msl = emit_ps_ff(
             &ps_key,
             VariantKey {
                 depth_sampler_mask: 1,
@@ -5688,7 +5683,6 @@ fn ff_depth_samples_under_the_lod_table_compile_under_metal() {
                 flags: VariantFlags::LOD_BIAS,
                 ..VariantKey::default()
             },
-            DEFAULT_PS_ENTRY,
         );
         assert!(
             msl.contains("level(max(lod_bias[0].w, 0.0))"),
@@ -5929,7 +5923,7 @@ fn an_unread_sub_texel_table_still_compiles() {
 fn a_point_filtered_ff_stage_compiles_under_metal() {
     use mtld3d_types::D3DTA_TEXTURE;
 
-    use crate::dxso::{FfPsKey, FfStage, FfStageFlags, emit_ps_ff_named};
+    use crate::dxso::{FfPsKey, FfStage, FfStageFlags, emit_ps_ff};
     let mut stages = [FfStage {
         color_op: narrow(D3DTOP_DISABLE),
         ..FfStage::default()
@@ -5948,7 +5942,7 @@ fn a_point_filtered_ff_stage_compiles_under_metal() {
         tt_projected_mask: 0,
     };
     for flags in [VariantFlags::empty(), VariantFlags::LOD_BIAS] {
-        let msl = emit_ps_ff_named(&ps_key, point_filter_variant(flags), DEFAULT_PS_ENTRY);
+        let msl = emit_ps_ff(&ps_key, point_filter_variant(flags));
         assert!(msl.contains("+ subtexel[0])"), "{msl}");
         metal_compile_or_fail(&msl);
     }
@@ -6113,7 +6107,7 @@ fn vertex_fetch_slot_bound_to_a_volume_texture_types_the_argument_3d() {
         volume_mask: 0b0001,
         ..VsSamplerKinds::default()
     };
-    let msl = emit_vs_programmable_named(&vs, "vtf_vs", u16::MAX, 0, kinds).expect("emit");
+    let msl = emit_vs_programmable_with(&vs, u16::MAX, 0, kinds).expect("emit");
     assert!(
         msl.contains("texture3d<float> s0 [[texture(0)]]"),
         "a volume binding types the argument texture3d:\n{msl}"
@@ -6132,8 +6126,7 @@ fn vertex_fetch_slot_bound_to_a_2d_texture_types_the_argument_2d() {
     // `texture3d<float>` sampled with a `float2`, which does not even
     // compile, so the whole vertex library would be lost.
     let vs = parse(&vertex_fetch_shader(0xa000_0000)).expect("vs_3_0 parse");
-    let msl = emit_vs_programmable_named(&vs, "vtf_vs", u16::MAX, 0, VsSamplerKinds::default())
-        .expect("emit");
+    let msl = emit_vs_programmable_with(&vs, u16::MAX, 0, VsSamplerKinds::default()).expect("emit");
     assert!(
         msl.contains("texture2d<float> s0 [[texture(0)]]"),
         "a 2D binding types the argument texture2d:\n{msl}"
@@ -6152,7 +6145,7 @@ fn vertex_fetch_slot_bound_to_a_cube_texture_types_the_argument_cube() {
         cube_mask: 0b0001,
         ..VsSamplerKinds::default()
     };
-    let msl = emit_vs_programmable_named(&vs, "vtf_vs", u16::MAX, 0, kinds).expect("emit");
+    let msl = emit_vs_programmable_with(&vs, u16::MAX, 0, kinds).expect("emit");
     assert!(
         msl.contains("texturecube<float> s0 [[texture(0)]]"),
         "a cube binding types the argument texturecube:\n{msl}"
@@ -6171,8 +6164,8 @@ fn vertex_texldl_reads_its_row_of_the_lod_table_only_under_the_table() {
     // counts from the texture LOD plus the bias, and is clamped by the slot's
     // finest level. Without it the shader is unchanged and declares no table.
     let vs = parse(&vertex_fetch_shader(0x9000_0000)).expect("vs_3_0 parse");
-    let plain = emit_vs_programmable_named(&vs, "vtf_vs", u16::MAX, 0, VsSamplerKinds::default())
-        .expect("emit");
+    let plain =
+        emit_vs_programmable_with(&vs, u16::MAX, 0, VsSamplerKinds::default()).expect("emit");
     assert!(
         !plain.contains("vs_lod"),
         "no table without the key bit:\n{plain}"
@@ -6181,7 +6174,7 @@ fn vertex_texldl_reads_its_row_of_the_lod_table_only_under_the_table() {
         lod_table: true,
         ..VsSamplerKinds::default()
     };
-    let msl = emit_vs_programmable_named(&vs, "vtf_vs", u16::MAX, 0, kinds).expect("emit");
+    let msl = emit_vs_programmable_with(&vs, u16::MAX, 0, kinds).expect("emit");
     assert!(
         msl.contains(&format!(
             "constant float2 *vs_lod [[buffer({VS_LOD_SLOT})]]"
@@ -6216,7 +6209,7 @@ fn a_vertex_shader_without_samplers_declares_no_lod_table() {
         lod_table: true,
         ..VsSamplerKinds::default()
     };
-    let msl = emit_vs_programmable_named(&vs, "plain_vs", u16::MAX, 0, kinds).expect("emit");
+    let msl = emit_vs_programmable_with(&vs, u16::MAX, 0, kinds).expect("emit");
     assert!(!msl.contains("vs_lod"), "no sampler, no table:\n{msl}");
 }
 
@@ -6263,7 +6256,7 @@ fn ff_temp_register_compiles_with_simultaneous_color_alpha_updates() {
         D3DTA_ALPHAREPLICATE, D3DTA_COMPLEMENT, D3DTA_TEMP, D3DTOP_DISABLE, D3DTOP_SELECTARG1,
     };
 
-    use crate::dxso::{FfPsKey, FfStage, FfStageResult, emit_ps_ff_named};
+    use crate::dxso::{FfPsKey, FfStage, FfStageResult, emit_ps_ff};
     let narrow = |value| u8::try_from(value).expect("D3D stage value fits one byte");
     let mut stages = [FfStage {
         color_op: narrow(D3DTOP_DISABLE),
@@ -6284,23 +6277,11 @@ fn ff_temp_register_compiles_with_simultaneous_color_alpha_updates() {
         specular_add: false,
         tt_projected_mask: 0,
     };
-    metal_compile_or_fail(&emit_ps_ff_named(
-        &key,
-        VariantKey::default(),
-        DEFAULT_PS_ENTRY,
-    ));
+    metal_compile_or_fail(&emit_ps_ff(&key, VariantKey::default()));
     key.stages[0].color_op = narrow(mtld3d_types::D3DTOP_DOTPRODUCT3);
-    metal_compile_or_fail(&emit_ps_ff_named(
-        &key,
-        VariantKey::default(),
-        DEFAULT_PS_ENTRY,
-    ));
+    metal_compile_or_fail(&emit_ps_ff(&key, VariantKey::default()));
     key.stages[0].color_arg1 = narrow(mtld3d_types::D3DTA_TEXTURE);
-    metal_compile_or_fail(&emit_ps_ff_named(
-        &key,
-        VariantKey::default(),
-        DEFAULT_PS_ENTRY,
-    ));
+    metal_compile_or_fail(&emit_ps_ff(&key, VariantKey::default()));
 }
 
 #[test]
@@ -6310,7 +6291,7 @@ fn ff_disabled_alpha_keeping_the_register_alpha_compiles() {
         D3DTOP_SELECTARG1,
     };
 
-    use crate::dxso::{FfPsKey, FfStage, FfStageFlags, FfStageResult, emit_ps_ff_named};
+    use crate::dxso::{FfPsKey, FfStage, FfStageFlags, FfStageResult, emit_ps_ff};
     let narrow = |value| u8::try_from(value).expect("D3D stage value fits one byte");
     let mut stages = [FfStage {
         color_op: narrow(D3DTOP_DISABLE),
@@ -6338,18 +6319,10 @@ fn ff_disabled_alpha_keeping_the_register_alpha_compiles() {
         specular_add: false,
         tt_projected_mask: 0,
     };
-    metal_compile_or_fail(&emit_ps_ff_named(
-        &key,
-        VariantKey::default(),
-        DEFAULT_PS_ENTRY,
-    ));
+    metal_compile_or_fail(&emit_ps_ff(&key, VariantKey::default()));
     key.stages[0].set_result(FfStageResult::Temp);
     key.stages[1].set_result(FfStageResult::Temp);
-    metal_compile_or_fail(&emit_ps_ff_named(
-        &key,
-        VariantKey::default(),
-        DEFAULT_PS_ENTRY,
-    ));
+    metal_compile_or_fail(&emit_ps_ff(&key, VariantKey::default()));
 }
 
 /// A pixel shader reading `oDepth` as a source parses, and the emitter rejects it.

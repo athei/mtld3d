@@ -31,7 +31,7 @@ use mtld3d_core::{
     draw_data::{FixedPsSource, FixedVsSource, ProgrammablePsSource, ProgrammableVsSource},
     dxso::{
         DxsoProgram, FfPsKey, FfVsKey, LOG_TARGET as MSL_TRACE_TARGET, VariantKey, VsSamplerKinds,
-        emit_ps_ff_named, emit_ps_programmable_named, emit_vs_ff_named, emit_vs_programmable_named,
+        emit_ps_ff, emit_ps_programmable, emit_vs_ff, emit_vs_programmable_with,
     },
     ids::{BodyId, ProgramId},
     perf::{
@@ -467,9 +467,8 @@ fn build_library(job: LibraryJob, bodies: &BodyTable<StageLibHandles>) -> Librar
             sampler_kinds,
             ..
         } => (
-            emit_vs_programmable_named(
+            emit_vs_programmable_with(
                 program,
-                entry_name,
                 *provided_input_mask,
                 *clip_plane_count,
                 *sampler_kinds,
@@ -480,23 +479,19 @@ fn build_library(job: LibraryJob, bodies: &BodyTable<StageLibHandles>) -> Librar
         ),
         LibraryInput::FixedFunctionVs { key } => {
             mtld3d_shared::crumb!("ffvs:emit", reference.key(), u64::from(key.tex_coord_count));
-            (
-                Some(emit_vs_ff_named(key, entry_name)),
-                Some(CompileBucket::Ff),
-            )
+            (Some(emit_vs_ff(key)), Some(CompileBucket::Ff))
         }
         LibraryInput::ProgrammablePs {
             program, variant, ..
         } => (
-            emit_ps_programmable_named(program, *variant, entry_name)
+            emit_ps_programmable(program, *variant)
                 .map_err(|e| error!(target: LOG_TARGET, "emit_ps_programmable failed: {e:?}"))
                 .ok(),
             CompileBucket::from_sm_major(program.major),
         ),
-        LibraryInput::FixedFunctionPs { key, variant } => (
-            Some(emit_ps_ff_named(key, *variant, entry_name)),
-            Some(CompileBucket::Ff),
-        ),
+        LibraryInput::FixedFunctionPs { key, variant } => {
+            (Some(emit_ps_ff(key, *variant)), Some(CompileBucket::Ff))
+        }
     };
     drop(emission);
     let mut origin = LibraryOrigin::Failed;

@@ -13,8 +13,8 @@ use mtld3d_types::{
 use super::*;
 use crate::{
     dxso::{
-        FfPsKey, FfStage, FfVsFlags, FfVsKey, MAX_LINKED_INPUTS, VariantKey, emit_ps_ff_named,
-        emit_ps_programmable_named, emit_vs_ff_named, parse,
+        FfPsKey, FfStage, FfVsFlags, FfVsKey, MAX_LINKED_INPUTS, VariantKey, emit_ps_ff,
+        emit_ps_programmable, emit_vs_ff, parse,
     },
     ids::ProgramId,
     pipeline_state::{ExtraColorAttachments, PipelineAttachFlags, PipelineRsBits, StreamLayout},
@@ -71,7 +71,7 @@ fn ff_ps_key(first_stage: FfStage) -> FfPsKey {
 fn msl_body_id_reads_one_emitted_shader_as_one_body_and_two_as_two() {
     let vs = |clip_planes: u8| {
         let kind = CachedKind::FfVs;
-        let msl = emit_vs_ff_named(&ff_vs_key(clip_planes), kind.entry_name());
+        let msl = emit_vs_ff(&ff_vs_key(clip_planes));
         msl_body_id(kind, &msl)
     };
     let a = vs(0);
@@ -93,7 +93,7 @@ fn msl_body_id_reads_one_emitted_shader_as_one_body_and_two_as_two() {
     };
     let ps = |stage: FfStage| {
         let kind = CachedKind::FfPs;
-        let msl = emit_ps_ff_named(&ff_ps_key(stage), VariantKey::default(), kind.entry_name());
+        let msl = emit_ps_ff(&ff_ps_key(stage), VariantKey::default());
         msl_body_id(kind, &msl)
     };
     let a = ps(tfactor);
@@ -144,8 +144,7 @@ fn programs_that_differ_only_by_a_comment_emit_one_body() {
     let kind = CachedKind::Sm2Ps;
     let body = |tokens: &[u32]| {
         let program = parse(tokens).expect("the stream parses");
-        let msl = emit_ps_programmable_named(&program, VariantKey::default(), kind.entry_name())
-            .expect("the program emits");
+        let msl = emit_ps_programmable(&program, VariantKey::default()).expect("the program emits");
         msl_body_id(kind, &msl)
     };
     let (a, b) = (body(&plain), body(&commented));

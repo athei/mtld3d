@@ -43,9 +43,6 @@ use crate::{
     metal::handle::IntoRetained,
 };
 
-#[cfg(test)]
-mod tests;
-
 /// Start prewarm for one device and return its startup barrier.
 ///
 /// Every device owns its libraries and pipelines. The worker's result reaches
@@ -488,3 +485,6 @@ fn record_pipeline(
         );
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -116,7 +116,6 @@ use crate::{
 /// emitter and its output share one knob.
 const DRAW_TRACE_TARGET: &str = "mtld3d::d3d9::draw";
 
-pub const STAGE_COUNT: usize = 16;
 const CONSTANT_ROWS: usize = 256;
 
 mod blit_retention;
@@ -1178,7 +1177,7 @@ pub struct FrameEncoder {
     /// state almost never changes between consecutive draws). Never
     /// invalidated: `sampler_cache` entries live until encoder shutdown,
     /// so a memoized handle can't dangle.
-    sampler_resolve_memo: [Option<SamplerResolveMemo>; crate::encoder::STAGE_COUNT],
+    sampler_resolve_memo: [Option<SamplerResolveMemo>; mtld3d_core::draw_data::STAGE_COUNT],
     /// Vertex texture fetch slots 0..3, mirrored from the device via ops.
     ///
     /// `SetTexture` / `SetSamplerState` on `D3DVERTEXTEXTURESAMPLER0..3`
@@ -5836,12 +5835,13 @@ impl FrameEncoder {
     /// Each entry serves subsequent live miss lookups keyed by the same
     /// `disk_key`. The body table adopts the built bodies and their retains,
     /// so a live miss whose MSL matches one reuses it, and `lib_cache` takes
-    /// the per-record routes, which own nothing. Called once from `encoder_thread_main` after the
-    /// dedicated prewarm channel resolves, *before* any `EncoderMessage` is
-    /// processed; the call also flips `cache_ready`, allowing subsequent
-    /// miss-compiles to append records to `mtld3d_shaders.bin` — unless
-    /// `writes_disabled` is set, in which case `cache_disabled` latches so
-    /// the rest of the session skips the open/append entirely.
+    /// the per-record routes, which own nothing. Called once from
+    /// `encoder_thread_main` after the dedicated prewarm channel resolves,
+    /// *before* any `EncoderMessage` is processed; the call also flips
+    /// `cache_ready`, allowing subsequent miss-compiles to append records to
+    /// `mtld3d_shaders.bin`, unless `writes_disabled` is set, in which case
+    /// `cache_disabled` latches so the rest of the session skips the
+    /// open/append entirely.
     pub fn ingest_warm_cache(&mut self, mut warm: WarmCache, writes_disabled: bool) {
         for body in warm.bodies.drain(..) {
             self.bodies.adopt_ready(body.id, body.len, body.handles);

@@ -156,7 +156,7 @@ fn a_draw_without_points_keys_the_fixed_function_source_without_point_scale() {
 
     use crate::{
         convert::{FfVsLayout, FfVsLayoutFlags},
-        dxso::{DEFAULT_VS_ENTRY, emit_vs_ff_named},
+        dxso::emit_vs_ff,
         ff_state::FfState,
     };
     let source = |scale: u32| {
@@ -184,8 +184,8 @@ fn a_draw_without_points_keys_the_fixed_function_source_without_point_scale() {
     assert_eq!(keyed.key, source(0).key);
     assert_eq!(keyed.max_row_count, scaled.max_row_count);
     assert_ne!(
-        emit_vs_ff_named(&scaled.key, DEFAULT_VS_ENTRY),
-        emit_vs_ff_named(&keyed.key, DEFAULT_VS_ENTRY),
+        emit_vs_ff(&scaled.key),
+        emit_vs_ff(&keyed.key),
         "the copy is a library of its own"
     );
 }

@@ -414,8 +414,9 @@ base from before that change, so such a run names it in `ACCEPT`, and only
 that run: the next change to the count fails again. Against v0.11.0 or an
 older base, `cold_start`'s `prewarm.shaders` reads 98 in the base and 92 in
 the candidate. Since #1050 an unlit fixed-function draw no longer keys
-`D3DRS_SPECULARENABLE` into its vertex shader (`build_vs_flags` in
-`windows/core/src/ff_state.rs`), and the benchmark's 24 fixed-function
+`D3DRS_SPECULARENABLE` into its vertex shader (`canonicalize_lighting`,
+part of `FfVsKey::canonical` in `windows/core/src/dxso/ff.rs`), and the
+benchmark's 24 fixed-function
 combinations toggle specular on 12 unlit ones, so six pairs of them share
 one shader. Nothing goes unprepared: both legs pre-warm 196 pipelines with
 none failed or skipped, and every shader the candidate's cache holds is
@@ -423,9 +424,15 @@ pre-warmed. Such a run takes `ACCEPT=prewarm.shaders`.
 
 Against a base that compiles one library per shader key, the shader keys
 whose MSL is identical share one library and, through its function, one
-pipeline. `perf.cache_libs_count` and `prewarm.shaders` still count keys and
-do not move. `perf.cache_bodies_count`, the libraries, is new in the
-candidate. `perf.cache_pipelines_count` and `cold_start`'s
+pipeline. Body sharing leaves the per-key counts alone:
+`perf.cache_libs_count` and `prewarm.shaders` still count keys.
+`perf.cache_bodies_count`, the libraries, is new in the candidate. Against a
+base from before the canonical fixed-function keys and the narrowed
+variants, a benchmark whose draws differ only in state their shaders do not
+read makes fewer keys, so `perf.cache_libs_count`, `prewarm.shaders`,
+`cache.shaders`, `cache.ff_shaders`, `cache.pipelines`, `prewarm.pipelines`
+and `perf.cache_pipelines_count` can read lower; that comparison names them
+in `ACCEPT` too. `perf.cache_pipelines_count` and `cold_start`'s
 `prewarm.pipelines` read lower in a benchmark whose keys share a body, by the
 pipelines that differed only in which key's function they named, and
 `prewarm.duplicates` reads higher by as many. Such a run takes

@@ -35,6 +35,9 @@ pub struct BodyTable<H: Copy> {
     /// Woken whenever a build ends, for the threads waiting on a body.
     settled: Condvar,
     /// How many handle pairs the table holds, readable without the lock.
+    ///
+    /// Written only under the lock, with the change it counts, so it never
+    /// counts a handle pair a drain already took or misses one it left.
     held: AtomicUsize,
 }
 
@@ -103,8 +106,10 @@ impl<H: Copy> BodyTable<H> {
 
     /// Take ownership of a build no body answers for, the build of a collision.
     pub fn keep_unshared(&self, handles: H) {
-        self.lock().unshared.push(handles);
+        let mut state = self.lock();
+        state.unshared.push(handles);
         self.held.fetch_add(1, Ordering::Relaxed);
+        drop(state);
     }
 
     /// Take ownership of a body built elsewhere, so later claims of it answer `Ready`.
@@ -121,8 +126,8 @@ impl<H: Copy> BodyTable<H> {
         } else {
             state.unshared.push(handles);
         }
-        drop(state);
         self.held.fetch_add(1, Ordering::Relaxed);
+        drop(state);
     }
 
     /// Forget every failed build, so the next claim of such a body builds it again.
@@ -149,8 +154,8 @@ impl<H: Copy> BodyTable<H> {
                     BodyState::Building | BodyState::Failed => None,
                 }),
         );
-        drop(state);
         self.held.store(0, Ordering::Relaxed);
+        drop(state);
         handles
     }
 
@@ -181,10 +186,10 @@ impl<H: Copy> BodyTable<H> {
                 }
             }
         }
-        drop(state);
         if built.is_some() {
             self.held.fetch_add(1, Ordering::Relaxed);
         }
+        drop(state);
         self.settled.notify_all();
     }
 

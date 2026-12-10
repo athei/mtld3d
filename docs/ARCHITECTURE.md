@@ -1725,7 +1725,7 @@ Slot layout (8 bytes each, 128-byte map):
 | `0x20` | any | `(thunk_code << 32) \| (status << 8) \| marker` — `0xEE` mid-call, `0xDD` returned |
 | `0x28` | any | `unix_call` `params` pointer at entry |
 | `0x30` | API | `(seq << 32) \| (tcc_max << 16) \| tcc_last` — `FfVsKey::tex_coord_count` at draw-snapshot capture |
-| `0x38` | encoder | same shape, same field at `emit_vs_ff_named` dispatch |
+| `0x38` | encoder | same shape, same field at `emit_vs_ff` dispatch |
 | `0x40` | API | address of the captured `&FfVsKey` (PE frame storage) |
 | `0x48` | encoder | address of the dispatched `&FfVsKey` |
 | `0x50` | API | wrapping byte-sum + rotate fingerprint of all FfVsKey bytes at capture |

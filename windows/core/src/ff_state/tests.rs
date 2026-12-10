@@ -38,10 +38,7 @@ use super::{
 };
 use crate::{
     convert::FfVsLayoutFlags,
-    dxso::{
-        DEFAULT_PS_ENTRY, DEFAULT_VS_ENTRY, FfPsKey, FfStage, FfVsKey, MAX_LINKED_INPUTS,
-        emit_ps_ff_named, emit_vs_ff_named,
-    },
+    dxso::{FfPsKey, FfStage, FfVsKey, MAX_LINKED_INPUTS, emit_ps_ff, emit_vs_ff},
 };
 
 fn rs() -> [u32; RENDER_STATE_COUNT] {
@@ -1214,8 +1211,8 @@ fn the_palette_section_carries_unset_world_matrices_as_identity() {
 // ─────────────────────────────────────────────────────────────────────
 
 fn emitter_high_water(key: &super::FfVsKey) -> u16 {
-    use crate::dxso::{DEFAULT_VS_ENTRY, emit_vs_ff_named};
-    let msl = emit_vs_ff_named(key, DEFAULT_VS_ENTRY);
+    use crate::dxso::emit_vs_ff;
+    let msl = emit_vs_ff(key);
     let mut max: u16 = 0;
     let mut scanner = msl.as_str();
     while let Some(pos) = scanner.find("vs_c[") {
@@ -3224,7 +3221,7 @@ fn ps_keys(writes: &[StageWrite], bound: u8) -> (FfPsKey, FfPsKey) {
 }
 
 fn emit_ps(key: &FfPsKey) -> String {
-    emit_ps_ff_named(key, VariantKey::default(), DEFAULT_PS_ENTRY)
+    emit_ps_ff(key, VariantKey::default())
 }
 
 /// Two states that differ in one field the cascade does not read build one key.
@@ -3592,10 +3589,7 @@ fn the_fixed_function_reads_narrow_the_variant_to_the_sampled_stages() {
     ];
     for variant in variants {
         let narrowed = reads.narrow_ps_variant(variant);
-        assert_eq!(
-            emit_ps_ff_named(&key, narrowed, DEFAULT_PS_ENTRY),
-            emit_ps_ff_named(&key, variant, DEFAULT_PS_ENTRY)
-        );
+        assert_eq!(emit_ps_ff(&key, narrowed), emit_ps_ff(&key, variant));
         let masks = narrowed.depth_sampler_mask
             | narrowed.depth_fetch_mask
             | narrowed.fetch4_mask
@@ -3622,7 +3616,7 @@ fn the_fixed_function_reads_drop_the_colour_outputs_and_the_depth_attachment() {
     use crate::dxso::ProgramReads;
     let (_, key) = ps_keys(&[], 0b1);
     let reads = ProgramReads::fixed_function(key.sampled_stage_mask());
-    let emit = |variant| emit_ps_ff_named(&key, variant, DEFAULT_PS_ENTRY);
+    let emit = |variant| emit_ps_ff(&key, variant);
     let with = |flags| VariantKey {
         flags,
         ..VariantKey::default()
@@ -4093,13 +4087,8 @@ fn no_two_fixed_function_pixel_keys_emit_one_shader() {
     for base in ps_guard_bases() {
         for case in ps_guard_neighbours(&base) {
             let (raw, key, variant) = case.keys();
-            let text = emit_ps_ff_named(&key, variant, DEFAULT_PS_ENTRY);
-            assert_eq!(
-                emit_ps_ff_named(&raw, variant, DEFAULT_PS_ENTRY),
-                text,
-                "{}",
-                case.what
-            );
+            let text = emit_ps_ff(&key, variant);
+            assert_eq!(emit_ps_ff(&raw, variant), text, "{}", case.what);
             assert_eq!(key.canonical(), key, "{}", case.what);
             let mut fields = ps_key_fields(&key);
             fields.extend(variant_fields(&variant));
@@ -4220,7 +4209,7 @@ impl VsCase {
 }
 
 fn emit_vs(key: &FfVsKey) -> String {
-    emit_vs_ff_named(key, DEFAULT_VS_ENTRY)
+    emit_vs_ff(key)
 }
 
 /// Two vertex states that differ in a value the function does not read build one key.

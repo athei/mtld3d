@@ -239,31 +239,27 @@ impl Shader {
     }
 
     fn emit(&self) -> Result<String, String> {
-        let entry = self.kind().entry_name();
         match &self.input {
-            Input::FfVs(key) => Ok(dxso::emit_vs_ff_named(key, entry)),
-            Input::FfPs(key, variant) => Ok(dxso::emit_ps_ff_named(key, *variant, entry)),
+            Input::FfVs(key) => Ok(dxso::emit_vs_ff(key)),
+            Input::FfPs(key, variant) => Ok(dxso::emit_ps_ff(key, *variant)),
             Input::Synthetic {
                 program,
                 specialization,
                 ..
             } => match specialization {
-                Specialization::Vertex { clip_planes } => dxso::emit_vs_programmable_named(
+                Specialization::Vertex { clip_planes } => dxso::emit_vs_programmable_with(
                     program,
-                    entry,
                     u16::MAX,
                     *clip_planes,
                     VsSamplerKinds::default(),
                 ),
-                Specialization::Pixel(variant) => {
-                    dxso::emit_ps_programmable_named(program, *variant, entry)
-                }
+                Specialization::Pixel(variant) => dxso::emit_ps_programmable(program, *variant),
             }
             .map_err(|error| format!("MSL emission: {error:?}")),
             Input::Record(record) => record
                 .source()
                 .ok_or_else(|| "record keeps no DXSO".to_owned())?
-                .emit(entry),
+                .emit(),
         }
     }
 }

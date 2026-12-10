@@ -9,8 +9,8 @@ use mtld3d_core::{
         resolve_attrs_for_ff, rhw_passthrough,
     },
     dxso::{
-        LinkInputs, SemanticSet, VariantKey, emit_ps_ff_named, emit_ps_programmable_named,
-        emit_vs_ff_named, parse,
+        LinkInputs, PS_ENTRY, SemanticSet, VS_ENTRY, VariantKey, emit_ps_ff, emit_ps_programmable,
+        emit_vs_ff, parse,
     },
     ff_state::FfState,
     pipeline_state::{
@@ -72,12 +72,8 @@ fn ff_blend_pipeline_builds(
     let passthrough = rhw_passthrough(elements);
     let vs_key = ff.build_vs_key(&states, layout, 0, passthrough);
     assert!(vs_key.vertex_blend_count > 0 && vs_key.declared_indices());
-    let vs_msl = emit_vs_ff_named(&vs_key, "blend_probe_vs");
-    let ps_msl = emit_ps_ff_named(
-        &ff.build_ps_key(&states, 0),
-        VariantKey::default(),
-        "blend_probe_ps",
-    );
+    let vs_msl = emit_vs_ff(&vs_key);
+    let ps_msl = emit_ps_ff(&ff.build_ps_key(&states, 0), VariantKey::default());
     let resolved = resolve_attrs_for_ff(elements, &passthrough);
     pipeline_builds(
         device,
@@ -89,24 +85,21 @@ fn ff_blend_pipeline_builds(
 
 /// Compile both stages and build their pipeline over `resolved`; `true` when Metal accepts it.
 ///
-/// Each stage is its entry name and MSL. A stage that does not compile
-/// fails the test with its source.
+/// Each stage is a tag for its label and its MSL. A stage that does not
+/// compile fails the test with its source.
 fn pipeline_builds(
     device: MetalHandle<MTLDeviceKind>,
-    (vs_entry, vs_msl): (&str, &str),
-    (ps_entry, ps_msl): (&str, &str),
+    (vs_tag, vs_msl): (&str, &str),
+    (ps_tag, ps_msl): (&str, &str),
     resolved: &ResolvedAttrs,
 ) -> bool {
     let mut shader_timings = ShaderTimings::new();
-    let (vs_label, ps_label) = (
-        format!("mtld3d-vs-{vs_entry}"),
-        format!("mtld3d-ps-{ps_entry}"),
-    );
+    let (vs_label, ps_label) = (format!("mtld3d-vs-{vs_tag}"), format!("mtld3d-ps-{ps_tag}"));
     let (vs_lib, vs_fn) =
-        compile_shader_library(device, vs_msl, vs_entry, &vs_label, &mut shader_timings)
+        compile_shader_library(device, vs_msl, VS_ENTRY, &vs_label, &mut shader_timings)
             .unwrap_or_else(|| panic!("VS compiles\n{vs_msl}"));
     let (ps_lib, ps_fn) =
-        compile_shader_library(device, ps_msl, ps_entry, &ps_label, &mut shader_timings)
+        compile_shader_library(device, ps_msl, PS_ENTRY, &ps_label, &mut shader_timings)
             .unwrap_or_else(|| panic!("PS compiles\n{ps_msl}"));
     let layouts = [VertexBufferLayoutDesc {
         buffer_index: 0,
@@ -323,10 +316,10 @@ fn every_ff_bump_environment_shape_builds_a_pipeline() {
                         }
                     }
                     let vs_key = ff.build_vs_key(&states, layout, bound, passthrough);
-                    let vs_msl = emit_vs_ff_named(&vs_key, "bump_probe_vs");
+                    let vs_msl = emit_vs_ff(&vs_key);
                     let ps_key = ff.build_ps_key(&states, bound);
                     for (name, variant) in destinations {
-                        let ps_msl = emit_ps_ff_named(&ps_key, variant, "bump_probe_ps");
+                        let ps_msl = emit_ps_ff(&ps_key, variant);
                         if !pipeline_builds(
                             handle,
                             ("bump_probe_vs", &vs_msl),
@@ -379,7 +372,7 @@ fn a_pretransformed_layout_builds_a_pipeline_with_each_sm3_input() {
         0,
         rhw_passthrough(&elements),
     );
-    let vs_msl = emit_vs_ff_named(&vs_key, "passthrough_vs");
+    let vs_msl = emit_vs_ff(&vs_key);
     let resolved = resolve_attrs_for_ff(&elements, &vs_key.passthrough);
     let outputs = SemanticSet::passthrough_outputs(&vs_key.passthrough);
     let mut refused = Vec::new();
@@ -409,8 +402,7 @@ fn a_pretransformed_layout_builds_a_pipeline_with_each_sm3_input() {
             linked_input_mask: LinkInputs::ps_inputs(&program).mask_against(&outputs),
             ..VariantKey::default()
         };
-        let ps_msl =
-            emit_ps_programmable_named(&program, variant, "passthrough_ps").expect("ps_3_0 emits");
+        let ps_msl = emit_ps_programmable(&program, variant).expect("ps_3_0 emits");
         let reads_member = ps_msl.contains(&format!("in.{member}"));
         if !reads_member
             || !pipeline_builds(

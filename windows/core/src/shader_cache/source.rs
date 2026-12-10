@@ -143,7 +143,7 @@ impl ShaderSource {
     /// # Errors
     ///
     /// Returns the parser or emitter diagnostic when this translator cannot rebuild the source.
-    pub fn emit(&self, entry: &str) -> Result<String, String> {
+    pub fn emit(&self) -> Result<String, String> {
         let program =
             dxso::parse(&self.tokens).map_err(|error| format!("DXSO parse: {error:?}"))?;
         let result = match self.specialization {
@@ -151,16 +151,13 @@ impl ShaderSource {
                 provided_input_mask,
                 clip_plane_count,
                 sampler_kinds,
-            } => dxso::emit_vs_programmable_named(
+            } => dxso::emit_vs_programmable_with(
                 &program,
-                entry,
                 provided_input_mask,
                 clip_plane_count,
                 sampler_kinds,
             ),
-            Specialization::Pixel(variant) => {
-                dxso::emit_ps_programmable_named(&program, variant, entry)
-            }
+            Specialization::Pixel(variant) => dxso::emit_ps_programmable(&program, variant),
         };
         result.map_err(|error| format!("MSL emission: {error:?}"))
     }

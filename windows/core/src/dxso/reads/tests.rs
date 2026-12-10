@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, btree_map::Entry};
 
 use super::{
     super::{
-        DxsoProgram, VsSamplerKinds, emit_ps_programmable, emit_vs_programmable_named,
+        DxsoProgram, VsSamplerKinds, emit_ps_programmable, emit_vs_programmable_with,
         link::PsInputs, parse,
     },
     ProgramReads, VariantFlags, VariantKey,
@@ -1116,7 +1116,7 @@ fn a_vertex_slot_the_shader_does_not_declare_keeps_no_texture_kind() {
     let vs = vertex_fetch_shader();
     let reads = ProgramReads::of(&vs);
     let emit = |kinds: VsSamplerKinds| {
-        emit_vs_programmable_named(&vs, "vs", u16::MAX, 0, kinds).expect("emit vs_3_0")
+        emit_vs_programmable_with(&vs, u16::MAX, 0, kinds).expect("emit vs_3_0")
     };
     let other_slots = VsSamplerKinds {
         volume_mask: 0b0100,

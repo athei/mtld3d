@@ -117,8 +117,8 @@ impl CachedKind {
     #[must_use]
     pub const fn entry_name(self) -> &'static str {
         match self {
-            Self::FfVs | Self::Sm1Vs | Self::Sm2Vs | Self::Sm3Vs => crate::dxso::DEFAULT_VS_ENTRY,
-            Self::FfPs | Self::Sm1Ps | Self::Sm2Ps | Self::Sm3Ps => crate::dxso::DEFAULT_PS_ENTRY,
+            Self::FfVs | Self::Sm1Vs | Self::Sm2Vs | Self::Sm3Vs => crate::dxso::VS_ENTRY,
+            Self::FfPs | Self::Sm1Ps | Self::Sm2Ps | Self::Sm3Ps => crate::dxso::PS_ENTRY,
         }
     }
 }

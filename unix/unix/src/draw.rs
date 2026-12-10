@@ -15,6 +15,7 @@ use mtld3d_core::{
     dirty_range::{indexed_vb_range_lower_bound, nonindexed_vb_range},
     draw_data::{
         AttrSnapshot, FixedPsSource, FixedVsSource, ProgrammablePsSource, ProgrammableVsSource,
+        STAGE_COUNT,
     },
     dxso::{ProgramReads, VariantFlags, VariantKey, VsSamplerKinds, bound_sampler_type},
     encoder_draw::draw_record::{
@@ -59,7 +60,7 @@ static VS_DRAW_DEFAULT: std::sync::LazyLock<[u8; VS_DRAW_BYTES]> = std::sync::La
     )
 });
 
-use super::encoder::{FrameEncoder, STAGE_COUNT, StageLibHandles};
+use super::encoder::{FrameEncoder, StageLibHandles};
 
 /// Sub-target for the per-`(VS, PS, state)` diagnostic from the depth-bias site below.
 ///

@@ -490,28 +490,19 @@ pub const POS_FIXUP_DEPTH_BIAS_MSL: &str = concat!(
 /// apart: keys whose shaders emit the same text emit the same MSL and share
 /// one library (`CachedKind::entry_name`). Xcode tells the libraries apart by
 /// their labels, which carry the body id.
-pub const DEFAULT_VS_ENTRY: &str = "mtld3d_vs";
-pub const DEFAULT_PS_ENTRY: &str = "mtld3d_ps";
+pub const VS_ENTRY: &str = "mtld3d_vs";
+pub const PS_ENTRY: &str = "mtld3d_ps";
 
-/// Emit MSL for a vertex shader using the default `mtld3d_vs` entry name.
+/// Emit MSL for a vertex shader with every input provided, no clip planes and 2D vertex samplers.
 ///
 /// # Errors
 ///
-/// See [`emit_vs_programmable_named`].
+/// See [`emit_vs_programmable_with`].
 pub fn emit_vs_programmable(vs: &DxsoProgram) -> Result<String, EmitError> {
-    emit_vs_programmable_named(vs, DEFAULT_VS_ENTRY, u16::MAX, 0, VsSamplerKinds::default())
+    emit_vs_programmable_with(vs, u16::MAX, 0, VsSamplerKinds::default())
 }
 
-/// Emit MSL for a pixel shader using the default `mtld3d_ps` entry name.
-///
-/// # Errors
-///
-/// See [`emit_ps_programmable_named`].
-pub fn emit_ps_programmable(ps: &DxsoProgram, variant: VariantKey) -> Result<String, EmitError> {
-    emit_ps_programmable_named(ps, variant, DEFAULT_PS_ENTRY)
-}
-
-/// Emit MSL for a vertex shader, naming the function `entry`.
+/// Emit MSL for a vertex shader under the draw's inputs, clip planes and vertex sampler kinds.
 ///
 /// # Errors
 ///
@@ -519,9 +510,8 @@ pub fn emit_ps_programmable(ps: &DxsoProgram, variant: VariantKey) -> Result<Str
 /// [`EmitError::UnsupportedInstruction`] for opcodes not yet lowered;
 /// [`EmitError::UnsupportedRegisterKind`] for register classes outside the
 /// SM2/SM3 set we model.
-pub fn emit_vs_programmable_named(
+pub fn emit_vs_programmable_with(
     vs: &DxsoProgram,
-    entry: &str,
     provided_mask: u16,
     clip_plane_count: u8,
     sampler_kinds: VsSamplerKinds,
@@ -547,7 +537,7 @@ pub fn emit_vs_programmable_named(
         &mut out,
         vs,
         &VsFunctionKey {
-            entry,
+            entry: VS_ENTRY,
             provided_mask,
             clip_plane_count,
             sampler_kinds,
@@ -617,18 +607,14 @@ fn relative_float_register_ceiling(prog: &DxsoProgram) -> u32 {
     }
 }
 
-/// Emit MSL for a pixel shader, naming the function `entry`.
+/// Emit MSL for a pixel shader under `variant`.
 ///
 /// # Errors
 ///
 /// [`EmitError::WrongShaderType`] if `ps.shader_type` isn't [`ShaderType::Pixel`];
 /// [`EmitError::UnsupportedInstruction`] / [`EmitError::UnsupportedRegisterKind`]
-/// per [`emit_vs_programmable_named`].
-pub fn emit_ps_programmable_named(
-    ps: &DxsoProgram,
-    variant: VariantKey,
-    entry: &str,
-) -> Result<String, EmitError> {
+/// per [`emit_vs_programmable_with`].
+pub fn emit_ps_programmable(ps: &DxsoProgram, variant: VariantKey) -> Result<String, EmitError> {
     if ps.shader_type != ShaderType::Pixel {
         return Err(EmitError::WrongShaderType);
     }
@@ -649,7 +635,7 @@ pub fn emit_ps_programmable_named(
     if variant.flags.contains(VariantFlags::VPOS_SCALE) && ps.reads_vpos() {
         w(&mut out, crate::ps_draw::PS_DRAW_MSL);
     }
-    emit_ps_function(&mut out, ps, variant, entry, &inputs)?;
+    emit_ps_function(&mut out, ps, variant, PS_ENTRY, &inputs)?;
     Ok(out)
 }
 
@@ -668,7 +654,7 @@ fn w(out: &mut String, s: &str) {
 /// `select(hi, lo, cond)` returns `cond ? lo : hi` per component; the `pow`
 /// domain is guarded with `max(c, 0)` so a negative lane never yields a NaN
 /// (that lane always selects the linear branch anyway). Shared by the FF PS
-/// emitter (`ff::emit_ps_ff_named`).
+/// emitter (`ff::emit_ps_ff`).
 pub fn emit_srgb_write_helper(out: &mut String) {
     w(
         out,

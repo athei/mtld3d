@@ -1111,8 +1111,9 @@ pub const fn ff_attr_index_for_semantic(usage: u8, usage_index: u8) -> Option<u1
     }
 }
 
+/// Emit the MSL of the fixed-function vertex shader for `vs_key`.
 #[must_use]
-pub fn emit_vs_ff_named(vs_key: &FfVsKey, entry: &str) -> String {
+pub fn emit_vs_ff(vs_key: &FfVsKey) -> String {
     let mut out = String::new();
     out.push_str("#include <metal_stdlib>\n");
     out.push_str("using namespace metal;\n\n");
@@ -1128,7 +1129,7 @@ pub fn emit_vs_ff_named(vs_key: &FfVsKey, entry: &str) -> String {
     if reads_eye_normal(vs_key) && vs_key.vertex_blend_count == 0 {
         emit_normal_matrix_helpers(&mut out);
     }
-    emit_vs(&mut out, vs_key, entry);
+    emit_vs(&mut out, vs_key, super::VS_ENTRY);
     out
 }
 
@@ -1445,8 +1446,9 @@ fn emit_normal_matrix_helpers(out: &mut String) {
     out.push_str("}\n\n");
 }
 
+/// Emit the MSL of the fixed-function pixel shader for `ps_key` under `variant`.
 #[must_use]
-pub fn emit_ps_ff_named(ps_key: &FfPsKey, variant: VariantKey, entry: &str) -> String {
+pub fn emit_ps_ff(ps_key: &FfPsKey, variant: VariantKey) -> String {
     let mut out = String::new();
     out.push_str("#include <metal_stdlib>\n");
     out.push_str("using namespace metal;\n\n");
@@ -1459,7 +1461,7 @@ pub fn emit_ps_ff_named(ps_key: &FfPsKey, variant: VariantKey, entry: &str) -> S
     if variant.flags.contains(VariantFlags::SRGB_WRITE) {
         super::emit::emit_srgb_write_helper(&mut out);
     }
-    emit_ps(&mut out, ps_key, variant, entry);
+    emit_ps(&mut out, ps_key, variant, super::PS_ENTRY);
     out
 }
 

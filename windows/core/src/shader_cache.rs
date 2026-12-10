@@ -486,7 +486,7 @@ impl CacheEntry {
             .source
             .as_ref()
             .ok_or("stale shader has no retained DXSO")?;
-        let msl = source.emit(self.kind.entry_name())?;
+        let msl = source.emit()?;
         self.msl = msl;
         self.emitter_version = SHADER_EMITTER_VERSION;
         Ok(true)
