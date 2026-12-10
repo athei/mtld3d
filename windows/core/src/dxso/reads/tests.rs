@@ -49,6 +49,8 @@ const OP_TEXM3X2PAD: u32 = 71;
 const OP_DEF: u32 = 81;
 const OP_TEXM3X2DEPTH: u32 = 84;
 const OP_TEXDEPTH: u32 = 87;
+/// The `ps_1_4` marker between the two texture-addressing passes.
+const OP_PHASE: u32 = 0xFFFD;
 
 /// The `dcl` usage token of a sampler: `D3DSTT_2D`, `D3DSTT_CUBE`, `D3DSTT_VOLUME`.
 const DCL_2D: u32 = 0x9000_0000;
@@ -100,7 +102,7 @@ fn def_c0() -> [u32; 6] {
 
 const PS_1_1_TEX: &str = "ps_1_1 tex t0; mul r0, t0, v0";
 const PS_1_1_TEXBEM: &str = "ps_1_1 tex t0; texbem t1, t0; mov r0, t1";
-const PS_1_3_TEXDEPTH: &str = "ps_1_3 tex t0; texdepth r5";
+const PS_1_4_TEXDEPTH: &str = "ps_1_4 texld r0, t0; phase; texdepth r5";
 const PS_1_3_TEXM3X2DEPTH: &str = "ps_1_3 tex t0; texm3x2pad t1, t0; texm3x2depth t2, t0";
 const PS_1_4_TEXLD: &str = "ps_1_4 texld r0, t0; mul r0, r0, v0";
 const PS_2_0_2D: &str = "ps_2_0 dcl_2d s0; texld r0, t0, s0";
@@ -113,6 +115,7 @@ const PS_3_0_SHARED: &str = "ps_3_0 dcl_color0 v0.xy; dcl_texcoord0 v0.zw; mov o
 const PS_3_0_TEXCOORD: &str = "ps_3_0 dcl_texcoord0 v0; mov oC0, v0";
 const PS_3_0_NORMAL: &str = "ps_3_0 dcl_normal0 v0; mov oC0, v0";
 const PS_3_0_CONSTANT: &str = "ps_3_0 mov oC0, c0";
+/// Reads `v1` with no `dcl`: `ps_3_0` validation requires one, the parser accepts the stream.
 const PS_3_0_SUBROUTINE: &str = "ps_3_0 call l0; l0: mov oC0, v1; mov oDepth, c0.x";
 const PS_3_0_VPOS: &str = "ps_3_0 dcl_position vPos; mov oC0, vPos";
 
@@ -149,11 +152,13 @@ fn pixel_streams() -> Vec<(&'static str, Vec<u32>)> {
             ],
         ),
         (
-            PS_1_3_TEXDEPTH,
+            PS_1_4_TEXDEPTH,
             vec![
-                PS_1_3,
-                op(OP_TEX, 1),
-                dst(TEXTURE, 0, 0xF),
+                PS_1_4,
+                op(OP_TEX, 2),
+                dst(TEMP, 0, 0xF),
+                src(TEXTURE, 0),
+                op(OP_PHASE, 0),
                 op(OP_TEXDEPTH, 1),
                 dst(TEMP, 5, 0xF),
                 END,
@@ -854,7 +859,7 @@ fn each_program_records_what_it_reads() {
             VariantFlags::NO_DEPTH_ATTACHMENT,
         ),
         (PS_1_1_TEXBEM, 0b11, 0b11, 0x11, both),
-        (PS_1_3_TEXDEPTH, 0b1, 0b1, 0x11, VariantFlags::FLAT_SHADE),
+        (PS_1_4_TEXDEPTH, 0b1, 0, 0x11, VariantFlags::FLAT_SHADE),
         (
             PS_1_3_TEXM3X2DEPTH,
             0b1,
@@ -968,7 +973,7 @@ fn no_depth_attachment_is_dropped_for_a_program_that_writes_no_depth() {
     assert_unread(PS_1_1_TEX, VariantKey::DEFAULT, no_depth);
     for name in [
         PS_3_0_DEPTH,
-        PS_1_3_TEXDEPTH,
+        PS_1_4_TEXDEPTH,
         PS_1_3_TEXM3X2DEPTH,
         PS_3_0_SUBROUTINE,
     ] {
