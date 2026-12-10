@@ -45,6 +45,11 @@
 //! `unknown`), beside the build stamp, arch, profile and debug assertions.
 //! A cache corpus's file also carries `corpus <name>`, which tells a
 //! comparison that a build unable to read that cache may lack the file.
+//!
+//! `emit_corpus --inventory <cache or directory> ...` times nothing and writes
+//! no metrics: it reports, per cache, how many stored records hold the same
+//! shader body, which `make cache-inventory` runs. [`inventory`] says what it
+//! counts.
 
 use std::{
     env, fmt, fs,
@@ -74,6 +79,10 @@ use mtld3d_types::{
     D3DTSS_ALPHAARG2, D3DTSS_ALPHAOP, D3DTSS_COLORARG1, D3DTSS_COLORARG2, D3DTSS_COLOROP,
     texture_stage_state_defaults,
 };
+
+// A file directly under `examples/` would be built as an example of its own.
+#[path = "emit_corpus/inventory.rs"]
+mod inventory;
 
 /// Wall time a measurement runs for at least when `--iters` is not given.
 const TARGET: Duration = Duration::from_millis(200);
@@ -344,6 +353,8 @@ struct Report {
 struct Args {
     iters: Option<u32>,
     metrics: Option<PathBuf>,
+    /// `--inventory`: report duplicate shader bodies instead of timing.
+    inventory: bool,
     caches: Vec<PathBuf>,
 }
 
@@ -361,9 +372,13 @@ fn main() -> ExitCode {
         Err(error) => {
             eprintln!("{error}");
             eprintln!("usage: emit_corpus [--iters N] [--metrics DIR] [mtld3d_shaders.bin ...]");
+            eprintln!("       emit_corpus --inventory <mtld3d_shaders.bin or directory> ...");
             return ExitCode::from(2);
         }
     };
+    if args.inventory {
+        return inventory::run(&args.caches);
+    }
     let mut corpora = vec![
         Corpus::new("synthetic_ff".to_owned(), synthetic_ff()),
         Corpus::new("synthetic_sm".to_owned(), synthetic_sm()),
@@ -449,6 +464,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut parsed = Args {
         iters: None,
         metrics: None,
+        inventory: false,
         caches: Vec::new(),
     };
     while let Some(arg) = args.next() {
@@ -465,8 +481,17 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--metrics" => {
                 parsed.metrics = Some(args.next().ok_or("--metrics needs a directory")?.into());
             }
+            "--inventory" => parsed.inventory = true,
             flag if flag.starts_with("--") => return Err(format!("unknown option {flag}")),
             _ => parsed.caches.push(arg.into()),
+        }
+    }
+    if parsed.inventory {
+        if parsed.iters.is_some() || parsed.metrics.is_some() {
+            return Err("--inventory times nothing and takes no --iters or --metrics".to_owned());
+        }
+        if parsed.caches.is_empty() {
+            return Err("--inventory needs a cache or a directory of caches".to_owned());
         }
     }
     Ok(parsed)

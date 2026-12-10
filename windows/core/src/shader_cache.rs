@@ -48,6 +48,7 @@
 //! [`crate::shader_key`].
 
 use std::{
+    fmt,
     fs::{self, File, OpenOptions},
     hash::Hasher,
     path::{Path, PathBuf},
@@ -414,6 +415,9 @@ const ZSTD_APPEND_LEVEL: i32 = 3;
 /// for a dense long-lived form.
 const ZSTD_BUNDLE_LEVEL: i32 = 19;
 
+/// What [`msl_body_id`] puts in place of a record's entry-point name.
+const MSL_BODY_ENTRY_TOKEN: &str = "mtld3d_entry";
+
 pub use source::ShaderSource;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -446,6 +450,12 @@ impl CacheEntry {
     #[must_use]
     pub const fn source(&self) -> Option<&ShaderSource> {
         self.source.as_ref()
+    }
+
+    /// Fingerprint of the emitter that wrote `msl`, [`SHADER_EMITTER_VERSION`] of that build.
+    #[must_use]
+    pub const fn emitter_version(&self) -> u64 {
+        self.emitter_version
     }
 
     #[must_use]
@@ -945,6 +955,93 @@ pub fn read_stats(bytes: &[u8]) -> Result<CacheStats, &'static str> {
         pipelines: records.pipelines.len(),
         needs_compaction: records.needs_compaction,
     })
+}
+
+/// Every record a cache stores, whatever emitter fingerprint wrote it.
+pub struct CacheInventory {
+    /// Shader records and pipeline recipes, deduplicated by identity as the runtime reader does.
+    ///
+    /// A shader record keeps its MSL, emitter fingerprint and retained
+    /// source; a fixed-function record of another emitter is kept rather
+    /// than dropped. Recipes naming an absent shader record are left out.
+    pub records: CacheRecords,
+    /// No torn, corrupt or malformed chunk and no recipe naming an absent shader record.
+    pub intact: bool,
+}
+
+/// Why [`read_inventory`] or [`read_inventory_file`] returned no records.
+#[derive(Debug)]
+pub enum InventoryError {
+    /// The file could not be read.
+    Io(std::io::Error),
+    /// Shorter than the header, or the magic is not `MTLD3DSH`.
+    WrongMagic,
+    /// The header names a container format or shader schema this build does not read.
+    Incompatible(CacheHeader),
+}
+
+impl fmt::Display for InventoryError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(error) => write!(f, "{error}"),
+            Self::WrongMagic => f.write_str("not an mtld3d shader cache (no MTLD3DSH header)"),
+            Self::Incompatible(header) => write!(
+                f,
+                "container format {}, shader schema {} (this build reads format \
+                 {CACHE_FORMAT_VERSION}, schema {SHADER_CACHE_SCHEMA_VERSION})",
+                header.format_version, header.shader_schema_version
+            ),
+        }
+    }
+}
+
+/// Read every stored record of a cache image, for diagnostics.
+///
+/// Parses with the runtime's checksums and payload validation but keeps
+/// records of every emitter fingerprint, and reports damage through
+/// [`CacheInventory::intact`] rather than refusing the records before it.
+///
+/// # Errors
+///
+/// [`InventoryError::WrongMagic`] or [`InventoryError::Incompatible`] for a
+/// header this build cannot read; the latter carries the versions found.
+pub fn read_inventory(bytes: &[u8]) -> Result<CacheInventory, InventoryError> {
+    let header =
+        read_header(bytes).map_err(|CacheReadError::WrongMagic| InventoryError::WrongMagic)?;
+    if header != CacheHeader::CURRENT {
+        return Err(InventoryError::Incompatible(header));
+    }
+    let (records, intact) = parse_records(bytes, RecordMode::StoredInventory);
+    Ok(CacheInventory { records, intact })
+}
+
+/// Read every stored record of the cache file at `path`, for diagnostics.
+///
+/// The file is opened read-only and the sidecar lock is neither created nor
+/// taken, so unlike [`load`] this never truncates a torn tail, removes a file
+/// of another version or leaves a lock file beside it.
+///
+/// # Errors
+///
+/// [`InventoryError::Io`] when the file cannot be read, otherwise as
+/// [`read_inventory`].
+pub fn read_inventory_file(path: &Path) -> Result<CacheInventory, InventoryError> {
+    let bytes = fs::read(path).map_err(InventoryError::Io)?;
+    read_inventory(&bytes)
+}
+
+/// Content identity of a shader record's MSL with its entry-point name taken out.
+///
+/// The emitter writes [`CachedKind::entry_name`] of the record's key into the
+/// function signature, so two records whose MSL differs only in that name
+/// compile to the same code and share an id. Only the first occurrence is
+/// replaced, as the name is written once.
+#[must_use]
+pub fn msl_body_id(kind: CachedKind, key: u64, msl: &str) -> u64 {
+    let body = msl.replacen(&kind.entry_name(key), MSL_BODY_ENTRY_TOKEN, 1);
+    let mut hash = Xxh3::new();
+    hash.write(body.as_bytes());
+    hash.finish()
 }
 
 enum RecordMode {

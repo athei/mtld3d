@@ -51,6 +51,75 @@ impl ShaderSource {
         &self.tokens
     }
 
+    /// Each specialization input by name, in a fixed order per stage, for diagnostics.
+    ///
+    /// A vertex source lists its input mask, clip-plane count and sampler
+    /// kinds; a pixel source every `VariantKey` field, with one entry per
+    /// `VariantFlags` flag named as the flag is.
+    #[must_use]
+    pub fn specialization_fields(&self) -> Vec<(&'static str, u64)> {
+        match self.specialization {
+            Specialization::Vertex {
+                provided_input_mask,
+                clip_plane_count,
+                sampler_kinds:
+                    VsSamplerKinds {
+                        volume_mask,
+                        cube_mask,
+                        lod_table,
+                    },
+            } => vec![
+                ("provided_input_mask", u64::from(provided_input_mask)),
+                ("clip_plane_count", u64::from(clip_plane_count)),
+                ("sampler_kinds.volume_mask", u64::from(volume_mask)),
+                ("sampler_kinds.cube_mask", u64::from(cube_mask)),
+                ("sampler_kinds.lod_table", u64::from(lod_table)),
+            ],
+            Specialization::Pixel(VariantKey {
+                linked_input_mask,
+                alpha_func,
+                fog_mode,
+                fog_table_mode,
+                depth_sampler_mask,
+                depth_fetch_mask,
+                fetch4_mask,
+                fetch4_alpha_mask,
+                raw_depth_red_mask,
+                volume_sampler_mask,
+                cube_sampler_mask,
+                point_filter_mask,
+                tt_projected_mask,
+                color_out_mask,
+                sample_mask,
+                flags,
+            }) => {
+                let mut fields = vec![
+                    ("linked_input_mask", u64::from(linked_input_mask)),
+                    ("alpha_func", u64::from(alpha_func)),
+                    ("fog_mode", u64::from(fog_mode)),
+                    ("fog_table_mode", u64::from(fog_table_mode)),
+                    ("depth_sampler_mask", u64::from(depth_sampler_mask)),
+                    ("depth_fetch_mask", u64::from(depth_fetch_mask)),
+                    ("fetch4_mask", u64::from(fetch4_mask)),
+                    ("fetch4_alpha_mask", u64::from(fetch4_alpha_mask)),
+                    ("raw_depth_red_mask", u64::from(raw_depth_red_mask)),
+                    ("volume_sampler_mask", u64::from(volume_sampler_mask)),
+                    ("cube_sampler_mask", u64::from(cube_sampler_mask)),
+                    ("point_filter_mask", u64::from(point_filter_mask)),
+                    ("tt_projected_mask", u64::from(tt_projected_mask)),
+                    ("color_out_mask", u64::from(color_out_mask)),
+                    ("sample_mask", u64::from(sample_mask)),
+                ];
+                fields.extend(
+                    VariantFlags::all()
+                        .iter_names()
+                        .map(|(name, flag)| (name, u64::from(flags.contains(flag)))),
+                );
+                fields
+            }
+        }
+    }
+
     #[must_use]
     pub fn disk_key(&self) -> u64 {
         let id = ProgramId::from_tokens(&self.tokens);
