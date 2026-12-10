@@ -496,9 +496,10 @@ is in [`CONFORMANCE.md`](../unix/conformance/CONFORMANCE.md#kept-divergences).
   undefined values. No knob.
 - A partial `Lock` of a dynamic vertex buffer without
   `D3DLOCK_DISCARD` returns a pointer a queued draw may still read. On an
-  index buffer the same partial lock over the bytes queued indexed draws
-  read gets a fresh backing with every byte copied, or waits for those draws
-  while another lock is open, and one beside them stays in place. A DISCARD
+  index buffer the same partial lock over the bytes that indexed draws the
+  GPU has not yet retired read gets a fresh backing with every byte copied,
+  or waits for those draws while another lock is open, and one beside them
+  stays in place. A DISCARD
   or whole-buffer lock of either kind taken while another lock is open gets
   a fresh backing, so the earlier lock's pointer no longer addresses the
   live one. No knob.

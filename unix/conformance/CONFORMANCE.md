@@ -402,8 +402,9 @@ record. A knob, where one makes sense, is named with its default.
   frame. The rename path has been measured peaking near 1.4 GB of retained
   backings, which is why `memory.vbibRetentionCapMB` exists. Index buffers
   keep D3D9's behaviour for this lock (`refine_index_lock` in
-  `windows/core/src/buffer_rename.rs`): each one records the bytes its queued
-  indexed draws read, and a plain partial lock over them gets a fresh backing
+  `windows/core/src/buffer_rename.rs`): each one records the bytes its
+  indexed draws read per submission, drops those of submissions the GPU has
+  retired, and a plain partial lock over what remains gets a fresh backing
   with every byte copied, or waits for those draws while another lock is
   open, while a lock beside them stays in place. A vertex buffer cannot make
   that test: an indexed draw's vertex range is known only from below
@@ -2004,7 +2005,7 @@ lock of a contended Direct vertex buffer, which native stalls for. Our buffer-
 rename design deliberately removed that stall (`plan_lock` →
 `ContendedPartial`, which `vb_lock` writes in place); re-adding it is the
 only fix and is a rejected perf regression. An index buffer settles the same
-lock against the bytes its queued draws read (`refine_index_lock`), which
+lock against the bytes its unretired draws read (`refine_index_lock`), which
 needs no stall unless another lock is open, but a vertex buffer has no such
 bound (see the kept divergence above). Whether the
 test observes the divergence is a per-run CPU-vs-GPU race (the probe's Lock
