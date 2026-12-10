@@ -8,6 +8,8 @@ use std::fmt::Write as _;
 
 use mtld3d_shared::perf::perf_enabled;
 
+use crate::shader_compile_stats::SkipCause;
+
 #[cfg(perf_tracking)]
 const SLOW_NS: u64 = 2_000_000;
 #[cfg(perf_tracking)]
@@ -119,14 +121,15 @@ impl CompilationPerf {
 
     /// Count a draw left out of its frame because its build was still in flight.
     #[cfg(perf_tracking)]
-    pub fn note_skipped_draw(&mut self) {
+    pub fn note_skipped_draw(&mut self, cause: SkipCause) {
         if perf_enabled() {
-            self.asynchronous.skipped = self.asynchronous.skipped.saturating_add(1);
+            let slot = &mut self.asynchronous.skipped[cause.index()];
+            *slot = slot.saturating_add(1);
         }
     }
 
     #[cfg(not(perf_tracking))]
-    pub const fn note_skipped_draw(&mut self) {}
+    pub const fn note_skipped_draw(&mut self, _cause: SkipCause) {}
 
     /// Count a draw encoded with a placeholder pipeline, its builds waited for at submission.
     #[cfg(perf_tracking)]
@@ -393,7 +396,13 @@ impl CompilationPerf {
             }
         }
         let metrics = &self.asynchronous;
-        kv.total("comp_async_skipped_draws", metrics.skipped);
+        kv.total("comp_async_skipped_draws", metrics.skipped_total());
+        for cause in SkipCause::ALL {
+            kv.total(
+                format_args!("comp_async_skipped_draws_{}", cause.label()),
+                metrics.skipped[cause.index()],
+            );
+        }
         kv.count("comp_async_pending_peak", metrics.pending_peak);
         kv.total("comp_async_installs", metrics.installs);
         kv.per_event_ms(
@@ -540,8 +549,8 @@ impl Metric {
 #[cfg(perf_tracking)]
 #[derive(Default)]
 struct AsyncMetrics {
-    /// Draws left out of their frame while a build they needed was in flight.
-    skipped: u64,
+    /// Draws left out of their frame while a build they needed was in flight, per [`SkipCause`].
+    skipped: [u64; SkipCause::COUNT],
     /// Most builds queued or running at once.
     pending_peak: u64,
     /// Builds installed, and their summed and longest enqueue-to-install latency.
@@ -565,7 +574,7 @@ struct AsyncMetrics {
 impl AsyncMetrics {
     const fn new() -> Self {
         Self {
-            skipped: 0,
+            skipped: [0; SkipCause::COUNT],
             pending_peak: 0,
             installs: 0,
             latency_cycles: 0,
@@ -581,8 +590,12 @@ impl AsyncMetrics {
         }
     }
 
-    const fn is_idle(&self) -> bool {
-        self.skipped == 0
+    fn skipped_total(&self) -> u64 {
+        self.skipped.iter().sum()
+    }
+
+    fn is_idle(&self) -> bool {
+        self.skipped_total() == 0
             && self.deferred == 0
             && self.installs == 0
             && self.urgent_waits == 0
@@ -595,8 +608,12 @@ impl AsyncMetrics {
         }
         let _ = writeln!(
             output,
-            "  async: draws skipped={}  pending peak={}  installs={}  latency avg {:.3} ms  max {:.3} ms",
-            self.skipped,
+            "  async: draws skipped={} ({}={} {}={})  pending peak={}  installs={}  latency avg {:.3} ms  max {:.3} ms",
+            self.skipped_total(),
+            SkipCause::Library.label(),
+            self.skipped[SkipCause::Library.index()],
+            SkipCause::Pipeline.label(),
+            self.skipped[SkipCause::Pipeline.index()],
             self.pending_peak,
             self.installs,
             ms(self.latency_ns) / mtld3d_shared::tsc::u64_to_f64_exact(self.installs.max(1)),

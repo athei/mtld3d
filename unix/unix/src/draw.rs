@@ -28,6 +28,7 @@ use mtld3d_core::{
     },
     perf::{CycleAddTimer, OpSub, OpSubDetail},
     pipeline_state::{ExtraColorAttachments, PipelineAttachFlags, PipelineSnapshot, StreamLayout},
+    shader_compile_stats::SkipCause,
     streams::{
         CrossingFetch, crossing_read_size, instance_count, instanced_stream_read_bytes,
         is_instance_data, offset_shift, slot_binding_offset, stream_shifts,
@@ -173,7 +174,7 @@ fn resolve_libraries_slow(
             );
             return None;
         }
-        if enc.skip_pending_draw(planes) {
+        if enc.skip_pending_draw(planes, SkipCause::Library) {
             return None;
         }
         if may_defer {
@@ -256,7 +257,7 @@ fn resolve_pipeline_slow(
                     );
                     return None;
                 }
-                if enc.skip_pending_draw(planes) {
+                if enc.skip_pending_draw(planes, SkipCause::Pipeline) {
                     return None;
                 }
                 // A `NULL` render target 0 has no colour retry to decide on,

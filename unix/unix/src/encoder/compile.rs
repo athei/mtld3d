@@ -38,7 +38,7 @@ use mtld3d_core::{
     },
     pipeline_state::{self, PipelineBuildInputs, PipelineKey, PipelineSnapshot},
     shader_cache::{self, PipelineRecipe, ShaderRecordRef},
-    shader_compile_stats::CompileBucket,
+    shader_compile_stats::{CompileBucket, CompileStage, SkipCause},
     shader_key::CachedKind,
 };
 use mtld3d_shared::{
@@ -1136,7 +1136,7 @@ impl FrameEncoder {
     /// targets and the depth and stencil planes in `planes`, the ones the
     /// draw tests or writes.
     /// Reached only from a pending resolve, so none of it costs a draw whose
-    /// builds are done. A skip is counted and logged
+    /// builds are done. A skip is counted under `cause` and logged
     /// once; the caller drops the draw.
     ///
     /// The occlusion guard keeps a counted draw in its count. A depth-only
@@ -1144,7 +1144,7 @@ impl FrameEncoder {
     /// the counted draws after it pass depth tests they would have failed,
     /// so that frame's count is high, never low: the application sees the
     /// object as more visible for one frame.
-    pub fn skip_pending_draw(&mut self, planes: ClearPlanes) -> bool {
+    pub fn skip_pending_draw(&mut self, planes: ClearPlanes, cause: SkipCause) -> bool {
         if !self.flags.contains(FrameEncoderFlags::ASYNC_COMPILE)
             || self.visibility.active_count() != 0
             || !self.targets_rebuilt(planes)
@@ -1156,8 +1156,8 @@ impl FrameEncoder {
             "encoder: leaving draws out of their frame while their shader or pipeline builds \
              (shader.asyncCompile); they appear once the build lands"
         );
-        self.compile_stats.record_skipped_draw();
-        self.perf.compilation_mut().note_skipped_draw();
+        self.compile_stats.record_skipped_draw(cause);
+        self.perf.compilation_mut().note_skipped_draw(cause);
         true
     }
 
@@ -1623,7 +1623,12 @@ impl FrameEncoder {
         if let Some(handles) = handles {
             self.lib_cache.insert(reference, handles);
             if let Some(bucket) = bucket {
-                self.compile_stats.record(bucket, elapsed);
+                let compile_stage = if input.is_vertex() {
+                    CompileStage::Vs
+                } else {
+                    CompileStage::Ps
+                };
+                self.compile_stats.record(bucket, compile_stage, elapsed);
             }
         } else {
             warn!(
@@ -1752,6 +1757,7 @@ impl FrameEncoder {
             );
         }
         if let Some(handle) = handle {
+            self.compile_stats.record_pipeline();
             if let Some(primary) = sibling_of {
                 self.no_color_pipeline_alt.insert(primary, handle);
             }

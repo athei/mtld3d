@@ -1484,7 +1484,7 @@ in its row, and every family carries the suffixes its row names.
 | `unix_heap_bytes` | `unix heap`: what `mtld3d.so`'s snmalloc has committed and handed to its allocators, sampled at the summary with two atomic loads, the same figure the address-space watch reports for `d3d9.dll`. It is every Rust allocation of the native runtime, for every device of the process, and what its per-thread caches keep for reuse. What the system frameworks allocate through `malloc`, Metal's libraries and pipeline states among them, is not in it, so a footprint that grows while this stays flat grew in Wine, the translator, the game, the frameworks or the driver. |
 | `malloc_in_use_bytes` | `malloc`: the bytes in use in every `malloc` zone of the process (`malloc_zone_statistics` with a null zone), sampled at the summary. It is the whole process's `malloc`, not this layer's: Wine's unix side and every system framework allocate there, and so do the Objective-C and Metal objects the frameworks create for this layer, so most of the host memory of a pipeline or shader library in the encoder's caches lands here rather than in `unix_heap_bytes`. The footprint less this figure is mostly mapped memory: `unix_heap_bytes` (snmalloc maps its own memory rather than calling `malloc`), the translator, Wine's virtual memory (the 32-bit game's address space included) and the driver's IOKit mappings. The read takes each zone's lock in turn on the encoder thread once per window: 10 to 25 microseconds with about 100 MB in use, about 160 microseconds on the first call, as measured on an x86_64 Wine and not re-measured on the arm64 Wine. |
 | `comp_<x>_ms`, `_peak_ms`, `comp_<x>_calls_total`, `comp_<x>_failed_total` | The `Compilation` rows: `vs_miss`, `ps_miss`, `emit_vs`, `emit_ps`, `shader_setup`, `metal_library`, `function_lookup`, `shader_cache_persist`, `pso_primary`, `pso_sibling`, `pso_setup`, `pso_build`, `pso_cache_persist`, `depth_state`; and `resolve_remainder`, `pipeline_remainder` with `_ms` and `_peak_ms` only, since they are computed rather than counted. Written in every window, idle or not. |
-| `comp_async_skipped_draws_total`, `comp_async_pending_peak_count`, `comp_async_installs_total`, `comp_async_latency_avg_ms`, `comp_async_latency_peak_ms` | The first `async:` row: skipped draws, most builds in flight, installs, and the average and longest enqueue-to-install latency. |
+| `comp_async_skipped_draws_total`, `comp_async_skipped_draws_library_total`, `comp_async_skipped_draws_pipeline_total`, `comp_async_pending_peak_count`, `comp_async_installs_total`, `comp_async_latency_avg_ms`, `comp_async_latency_peak_ms` | The first `async:` row: skipped draws, then those waiting on a library and those waiting on a pipeline, most builds in flight, installs, and the average and longest enqueue-to-install latency. |
 | `comp_async_deferred_draws_total`, `comp_async_urgent_waits_total`, `comp_async_urgent_wait_ms`, `comp_async_stolen_total`, `comp_async_misses_total`, `comp_async_miss_ms` | The second `async:` row: deferred draws, urgent waits and their time, stolen jobs, misses and the encoder time they cost. Unlike that row, which prints the wait as a window total and the miss cost per miss, both `_ms` keys are per-frame averages. |
 
 ### Buffer recycle-pool diagnostics
@@ -1567,16 +1567,39 @@ duration does not come out of the resolve and pipeline phases, and the two
 remainders read low while builds are asynchronous.
 
 Two `async:` rows follow the table. The first counts the draws left out of
-their frame, the most builds queued or running at once, the installs, and
-their enqueue-to-install latency, average and longest. The second counts the
-draws encoded with a placeholder pipeline, the encoder's waits for builds a
-draw could not skip (a submission's wait for its placeholders is one wait,
-however many draws it covers), their summed time and the jobs it built
-itself while waiting, and the encoder's own time per miss (the probe, the
-key and the enqueue). Outside PERF, the debounced `shaders: N
-compiled` line ends with `, N compiled async, M draws skipped` once either is
-nonzero, and the first skipped draw logs one info line, so no draw is left
-out silently.
+their frame, split by what they waited on (`library`, a shader library, or
+`pipeline`, the pipeline of built libraries), the most builds queued or
+running at once, the installs, and their enqueue-to-install latency, average
+and longest. The second counts the draws encoded with a placeholder pipeline,
+the encoder's waits for builds a draw could not skip (a submission's wait for
+its placeholders is one wait, however many draws it covers), their summed
+time and the jobs it built itself while waiting, and the encoder's own time
+per miss (the probe, the key and the enqueue).
+
+Outside PERF, each device logs one info line once its build counters have
+held still for a second:
+
+```text
+shaders:   42 compiled in 1224ms (FF:   4 VS   8 PS, SM1:   0 VS   0 PS, SM2:  10 VS  20 PS, SM3:   0 VS   0 PS,    9 pipelines,   745 shaders total), 12 compiled async, 20 draws skipped (14 library, 6 pipeline)
+```
+
+- The leading count and time are the libraries built and their emission and
+  compile time; the parentheses split that count by bucket and stage.
+- `pipelines` counts the render pipelines built, primaries and no-colour
+  siblings alike. Their build time is not in the line.
+- `N reused a compiled body` follows the pipelines when a shader key was
+  served by a library already built from the same source body, and is left
+  out at zero.
+- `shaders total` is every library the device holds.
+- The tail after the parentheses prints once a library was built with no
+  draw waiting or a draw was skipped, and splits the skipped draws by what
+  they waited on.
+
+A burst that only builds pipelines or only skips draws prints too, and the
+first skipped draw logs one info line, so no draw is left out silently. The
+pre-warm logs the same line with `pre-warmed` for `compiled`, followed by its
+own `shader_cache: pre-warmed N render pipelines` line, which also gives the
+no-colour mappings, the startup time and whether the pre-warm was cancelled.
 
 Native phase durations cross the PE/Unix boundary as nanoseconds in fixed
 `repr(C)` output fields, including on failure. Unreached or disabled phases

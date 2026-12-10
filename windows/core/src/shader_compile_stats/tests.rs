@@ -1,16 +1,46 @@
-//! Unit tests for the shader-compile counters and their burst debounce.
+//! Unit tests for the build counters and their burst debounce.
 //!
 //! `CompileBucket::from_sm_major` is pinned on both sides: majors 1/2/3 map to `Sm1`/`Sm2`/`Sm3`,
 //! anything else yields `None`. `format_summary` is checked against exact strings so the
-//! fixed-column layout stays stable across emits: all four buckets print, zeros included, and the
-//! verb substitutes in place. Two tests round-trip `record` and `poll_drain`, one of them over two
-//! `CompileStats` at once, and five walk `BurstTracker` through the zero state, arm, growth reset,
+//! fixed-column layout stays stable across emits: all four buckets print with their VS and PS
+//! counts, zeros included, then the pipelines, the shared-body hits only when there are any, the
+//! total, and the asynchronous tail with its skip causes only when it has something to say. The
+//! `record*` methods round-trip through `poll_drain`, over two `CompileStats` at once too; a burst
+//! of pipelines alone, of skips alone and of shared-body hits alone each drains, and an idle
+//! encoder stays silent. Five tests walk `BurstTracker` through the zero state, arm, growth reset,
 //! fire and disarm. No test needs a lock: the counters are owned, not shared.
 
 use super::*;
 
 /// Enough idle cycles for `poll_drain` to answer, given the fixed readings below.
 const IDLE: u64 = 1000;
+
+/// A snapshot of `[vs, ps]` libraries and `ms` per bucket, the time split evenly over them.
+fn built(libraries: [[u32; 2]; 4], ms: [u64; 4], pipelines: u32) -> Snapshot {
+    let mut snap = Snapshot::new();
+    for (bucket, ([vs, ps], ms)) in ORDER.into_iter().zip(libraries.into_iter().zip(ms)) {
+        let count = vs + ps;
+        for _ in 0..vs {
+            snap.add_library(bucket, CompileStage::Vs, ms * 1_000_000 / u64::from(count));
+        }
+        for _ in 0..ps {
+            snap.add_library(bucket, CompileStage::Ps, ms * 1_000_000 / u64::from(count));
+        }
+    }
+    snap.add_pipelines(pipelines);
+    snap
+}
+
+/// Drain `stats` across one idle window starting at `start`, which must hold a burst.
+fn drain(stats: &mut CompileStats, start: u64) -> Snapshot {
+    assert!(
+        stats.poll_drain(start, IDLE).is_none(),
+        "the burst just armed"
+    );
+    stats
+        .poll_drain(start + IDLE + 1, IDLE)
+        .expect("burst idle long enough to emit")
+}
 
 #[test]
 fn from_sm_major_maps_valid_versions() {
@@ -28,68 +58,120 @@ fn from_sm_major_rejects_out_of_range() {
 
 #[test]
 fn format_multi_bucket_orders_ff_sm1_sm2_sm3() {
-    let snap = Snapshot {
-        counts: [12, 0, 30, 0],
-        duration_ns: [200_000_000, 0, 1_034_000_000, 0],
-    };
+    let snap = built([[4, 8], [0, 0], [10, 20], [0, 0]], [204, 0, 1_020, 0], 9);
     assert_eq!(
         format_summary(&snap, "compiled", 156),
-        "shaders:   42 compiled in 1234ms (FF:  12, SM1:   0, SM2:  30, SM3:   0,   156 total)"
+        "shaders:   42 compiled in 1224ms (FF:   4 VS   8 PS, SM1:   0 VS   0 PS, \
+         SM2:  10 VS  20 PS, SM3:   0 VS   0 PS,    9 pipelines,   156 shaders total)"
     );
 }
 
 #[test]
 fn format_single_bucket_still_names_it() {
-    let snap = Snapshot {
-        counts: [0, 0, 4, 0],
-        duration_ns: [0, 0, 88_000_000, 0],
-    };
+    let snap = built([[0, 0], [0, 0], [0, 4], [0, 0]], [0, 0, 88, 0], 0);
     assert_eq!(
         format_summary(&snap, "compiled", 157),
-        "shaders:    4 compiled in   88ms (FF:   0, SM1:   0, SM2:   4, SM3:   0,   157 total)"
+        "shaders:    4 compiled in   88ms (FF:   0 VS   0 PS, SM1:   0 VS   0 PS, \
+         SM2:   0 VS   4 PS, SM3:   0 VS   0 PS,    0 pipelines,   157 shaders total)"
     );
 }
 
 #[test]
 fn format_all_buckets_present() {
-    let snap = Snapshot {
-        counts: [1, 2, 3, 4],
-        duration_ns: [1_000_000, 2_000_000, 3_000_000, 4_000_000],
-    };
+    let snap = built([[1, 0], [1, 1], [2, 1], [3, 1]], [1, 2, 3, 4], 12);
     assert_eq!(
         format_summary(&snap, "compiled", 10),
-        "shaders:   10 compiled in   10ms (FF:   1, SM1:   2, SM2:   3, SM3:   4,    10 total)"
+        "shaders:   10 compiled in   10ms (FF:   1 VS   0 PS, SM1:   1 VS   1 PS, \
+         SM2:   2 VS   1 PS, SM3:   3 VS   1 PS,   12 pipelines,    10 shaders total)"
     );
 }
 
 #[test]
 fn format_pre_warmed_verb_substitutes_in_place() {
-    let snap = Snapshot {
-        counts: [12, 0, 30, 0],
-        duration_ns: [200_000_000, 0, 1_034_000_000, 0],
-    };
+    let snap = built([[4, 8], [0, 0], [10, 20], [0, 0]], [204, 0, 1_020, 0], 196);
     assert_eq!(
         format_summary(&snap, "pre-warmed", 42),
-        "shaders:   42 pre-warmed in 1234ms (FF:  12, SM1:   0, SM2:  30, SM3:   0,    42 total)"
+        "shaders:   42 pre-warmed in 1224ms (FF:   4 VS   8 PS, SM1:   0 VS   0 PS, \
+         SM2:  10 VS  20 PS, SM3:   0 VS   0 PS,  196 pipelines,    42 shaders total)"
     );
+}
+
+/// The shared-body count is left out at zero and printed, before the total, once it is not.
+#[test]
+fn shared_bodies_print_only_when_nonzero() {
+    let mut stats = CompileStats::new();
+    stats.record(
+        CompileBucket::Ff,
+        CompileStage::Vs,
+        Duration::from_millis(3),
+    );
+    let snap = drain(&mut stats, 100);
+    assert_eq!(
+        format_summary(&snap, "compiled", 1),
+        "shaders:    1 compiled in    3ms (FF:   1 VS   0 PS, SM1:   0 VS   0 PS, \
+         SM2:   0 VS   0 PS, SM3:   0 VS   0 PS,    0 pipelines,     1 shaders total)",
+        "no shared body, no field"
+    );
+    stats.record(
+        CompileBucket::Sm2,
+        CompileStage::Ps,
+        Duration::from_millis(5),
+    );
+    stats.record_shared();
+    stats.record_shared();
+    let snap = drain(&mut stats, 5000);
+    assert_eq!(
+        format_summary(&snap, "compiled", 2),
+        "shaders:    1 compiled in    5ms (FF:   0 VS   0 PS, SM1:   0 VS   0 PS, \
+         SM2:   0 VS   1 PS, SM3:   0 VS   0 PS,    0 pipelines, \
+         2 reused a compiled body,     2 shaders total)"
+    );
+}
+
+/// A shared-body hit alone is a burst of its own.
+#[test]
+fn shared_body_burst_prints() {
+    let mut stats = CompileStats::new();
+    stats.record_shared();
+    let snap = drain(&mut stats, 100);
+    assert_eq!(snap.shared, 1);
+    assert_eq!(snap.library_count(), 0);
 }
 
 #[test]
 fn record_drain_round_trip() {
     let mut stats = CompileStats::new();
 
-    stats.record(CompileBucket::Sm2, Duration::from_millis(10));
-    stats.record(CompileBucket::Sm2, Duration::from_millis(15));
-    stats.record(CompileBucket::Ff, Duration::from_millis(2));
+    stats.record(
+        CompileBucket::Sm2,
+        CompileStage::Vs,
+        Duration::from_millis(10),
+    );
+    stats.record(
+        CompileBucket::Sm2,
+        CompileStage::Ps,
+        Duration::from_millis(15),
+    );
+    stats.record(
+        CompileBucket::Sm2,
+        CompileStage::Ps,
+        Duration::from_millis(1),
+    );
+    stats.record(
+        CompileBucket::Ff,
+        CompileStage::Ps,
+        Duration::from_millis(2),
+    );
+    stats.record_pipeline();
 
-    // Still growing as far as the debounce is concerned: no answer yet.
-    assert!(stats.poll_drain(100, IDLE).is_none());
-
-    let snap = stats
-        .poll_drain(100 + IDLE + 1, IDLE)
-        .expect("burst idle long enough to emit");
-    assert_eq!(snap.counts, [1, 0, 2, 0]);
-    assert_eq!(snap.duration_ns, [2_000_000, 0, 25_000_000, 0]);
+    let snap = drain(&mut stats, 100);
+    assert_eq!(snap.libraries, [[0, 1], [0, 0], [1, 2], [0, 0]]);
+    assert_eq!(
+        snap.library_ns,
+        [[0, 2_000_000], [0, 0], [10_000_000, 16_000_000], [0, 0]]
+    );
+    assert_eq!(snap.pipelines, 1);
+    assert_eq!(snap.library_count(), 4);
 
     // Drained: nothing left to report.
     assert!(stats.poll_drain(100 + 2 * IDLE + 2, IDLE).is_none());
@@ -100,94 +182,175 @@ fn two_encoders_do_not_see_each_others_compiles() {
     let mut first = CompileStats::new();
     let mut second = CompileStats::new();
 
-    first.record(CompileBucket::Sm2, Duration::from_millis(10));
-    second.record(CompileBucket::Ff, Duration::from_millis(4));
-    second.record(CompileBucket::Sm3, Duration::from_millis(6));
+    first.record(
+        CompileBucket::Sm2,
+        CompileStage::Vs,
+        Duration::from_millis(10),
+    );
+    second.record(
+        CompileBucket::Ff,
+        CompileStage::Vs,
+        Duration::from_millis(4),
+    );
+    second.record(
+        CompileBucket::Sm3,
+        CompileStage::Ps,
+        Duration::from_millis(6),
+    );
+    second.record_pipeline();
+    second.record_skipped_draw(SkipCause::Pipeline);
 
-    let first_snap = {
-        assert!(first.poll_drain(100, IDLE).is_none());
-        first
-            .poll_drain(100 + IDLE + 1, IDLE)
-            .expect("first encoder's burst went idle")
-    };
-    assert_eq!(first_snap.counts, [0, 0, 1, 0], "only its own compile");
-    assert_eq!(first_snap.duration_ns, [0, 0, 10_000_000, 0]);
+    let first_snap = drain(&mut first, 100);
+    assert_eq!(
+        first_snap.libraries,
+        [[0, 0], [0, 0], [1, 0], [0, 0]],
+        "only its own compile"
+    );
+    assert_eq!(
+        first_snap.library_ns,
+        [[0, 0], [0, 0], [10_000_000, 0], [0, 0]]
+    );
+    assert_eq!((first_snap.pipelines, first_snap.skipped), (0, [0, 0]));
 
     // Draining the first leaves the second's counts untouched.
-    let second_snap = {
-        assert!(second.poll_drain(100, IDLE).is_none());
-        second
-            .poll_drain(100 + IDLE + 1, IDLE)
-            .expect("second encoder's burst went idle")
-    };
-    assert_eq!(second_snap.counts, [1, 0, 0, 1]);
-    assert_eq!(second_snap.duration_ns, [4_000_000, 0, 0, 6_000_000]);
+    let second_snap = drain(&mut second, 100);
+    assert_eq!(second_snap.libraries, [[1, 0], [0, 0], [0, 0], [0, 1]]);
+    assert_eq!(
+        second_snap.library_ns,
+        [[4_000_000, 0], [0, 0], [0, 0], [0, 6_000_000]]
+    );
+    assert_eq!((second_snap.pipelines, second_snap.skipped), (1, [0, 1]));
 }
 
+/// A burst that builds pipelines and no library prints once the counts hold still.
 #[test]
-fn burst_tracker_does_not_fire_while_zero() {
-    let mut t = BurstTracker::new();
-    assert!(!t.poll([0, 0, 0, 0], 0, 1000));
-    assert!(!t.poll([0, 0, 0, 0], 5000, 1000));
+fn pipeline_only_burst_prints() {
+    let mut stats = CompileStats::new();
+    stats.record_pipeline();
+    assert!(stats.poll_drain(100, IDLE).is_none(), "armed");
+    stats.record_pipeline();
+    assert!(
+        stats.poll_drain(100 + IDLE + 1, IDLE).is_none(),
+        "a new pipeline restarts the idle window"
+    );
+    let snap = stats
+        .poll_drain(100 + 2 * IDLE + 2, IDLE)
+        .expect("a pipeline-only burst drains");
+    assert_eq!(snap.pipelines, 2);
+    assert_eq!(snap.library_count(), 0);
+    assert_eq!(
+        format_summary(&snap, "compiled", 7),
+        "shaders:    0 compiled in    0ms (FF:   0 VS   0 PS, SM1:   0 VS   0 PS, \
+         SM2:   0 VS   0 PS, SM3:   0 VS   0 PS,    2 pipelines,     7 shaders total)"
+    );
+    assert!(stats.poll_drain(100 + 3 * IDLE + 3, IDLE).is_none());
 }
 
+/// A burst that only skips draws prints, with its causes, once the counts hold still.
 #[test]
-fn burst_tracker_arms_on_first_nonzero_then_holds_off_briefly() {
-    let mut t = BurstTracker::new();
-    // First nonzero observation arms the timer.
-    assert!(!t.poll([1, 0, 0, 0], 100, 1000));
-    // Same counts, only 500 cycles later — still within idle window.
-    assert!(!t.poll([1, 0, 0, 0], 600, 1000));
+fn skip_only_burst_prints() {
+    let mut stats = CompileStats::new();
+    stats.record_skipped_draw(SkipCause::Library);
+    stats.record_skipped_draw(SkipCause::Pipeline);
+    stats.record_skipped_draw(SkipCause::Library);
+    let snap = drain(&mut stats, 100);
+    assert_eq!(snap.skipped, [2, 1]);
+    assert_eq!(
+        format_summary(&snap, "compiled", 7),
+        "shaders:    0 compiled in    0ms (FF:   0 VS   0 PS, SM1:   0 VS   0 PS, \
+         SM2:   0 VS   0 PS, SM3:   0 VS   0 PS,    0 pipelines,     7 shaders total), \
+         0 compiled async, 3 draws skipped (2 library, 1 pipeline)"
+    );
 }
 
+/// An encoder that records nothing never answers, however long it is polled.
 #[test]
-fn burst_tracker_fires_after_idle_threshold() {
-    let mut t = BurstTracker::new();
-    assert!(!t.poll([1, 0, 0, 0], 100, 1000));
-    assert!(t.poll([1, 0, 0, 0], 1101, 1000));
-}
-
-#[test]
-fn burst_tracker_growing_counts_reset_idle_window() {
-    let mut t = BurstTracker::new();
-    assert!(!t.poll([1, 0, 0, 0], 100, 1000));
-    // Counts grew → reset.
-    assert!(!t.poll([2, 0, 0, 0], 600, 1000));
-    // 500 cycles after reset — still inside.
-    assert!(!t.poll([2, 0, 0, 0], 1100, 1000));
-    // Now past the idle threshold.
-    assert!(t.poll([2, 0, 0, 0], 1700, 1000));
-}
-
-#[test]
-fn burst_tracker_disarms_after_emit() {
-    let mut t = BurstTracker::new();
-    assert!(!t.poll([1, 0, 0, 0], 100, 1000));
-    assert!(t.poll([1, 0, 0, 0], 1500, 1000));
-    // After the caller drains, the next observation will be [0;4].
-    assert!(!t.poll([0, 0, 0, 0], 2000, 1000));
-    // Subsequent burst arms freshly.
-    assert!(!t.poll([1, 0, 0, 0], 3000, 1000));
-    assert!(t.poll([1, 0, 0, 0], 4500, 1000));
+fn idle_tracker_stays_silent() {
+    let mut stats = CompileStats::new();
+    for frame in 0..10 {
+        assert!(stats.poll_drain(frame * IDLE * 2, IDLE).is_none());
+    }
 }
 
 /// The asynchronous tail prints only when there is something to say, and draining zeroes it.
 #[test]
 fn async_counts_print_once_and_drain_to_zero() {
     let mut stats = CompileStats::new();
-    assert_eq!(format_async_suffix(&stats.take_async()), "");
+    stats.record(
+        CompileBucket::Sm2,
+        CompileStage::Vs,
+        Duration::from_millis(4),
+    );
+    stats.record(
+        CompileBucket::Sm2,
+        CompileStage::Ps,
+        Duration::from_millis(4),
+    );
     stats.record_async_compile();
     stats.record_async_compile();
-    stats.record_skipped_draw();
+    stats.record_skipped_draw(SkipCause::Pipeline);
+    let snap = drain(&mut stats, 100);
     assert_eq!(
-        format_async_suffix(&stats.take_async()),
-        ", 2 compiled async, 1 draws skipped"
+        format_summary(&snap, "compiled", 2),
+        "shaders:    2 compiled in    8ms (FF:   0 VS   0 PS, SM1:   0 VS   0 PS, \
+         SM2:   1 VS   1 PS, SM3:   0 VS   0 PS,    0 pipelines,     2 shaders total), \
+         2 compiled async, 1 draws skipped (0 library, 1 pipeline)"
     );
-    assert_eq!(format_async_suffix(&stats.take_async()), "");
-    stats.record_skipped_draw();
-    assert_eq!(
-        format_async_suffix(&stats.take_async()),
-        ", 0 compiled async, 1 draws skipped",
-        "a skip alone is never silent"
+    stats.record(
+        CompileBucket::Sm2,
+        CompileStage::Vs,
+        Duration::from_millis(4),
     );
+    let snap = drain(&mut stats, 5000);
+    assert!(
+        format_summary(&snap, "compiled", 3).ends_with("3 shaders total)"),
+        "a drained tail does not come back"
+    );
+}
+
+#[test]
+fn burst_tracker_does_not_fire_while_zero() {
+    let mut t = BurstTracker::new();
+    assert!(!t.poll(0, 0, 1000));
+    assert!(!t.poll(0, 5000, 1000));
+}
+
+#[test]
+fn burst_tracker_arms_on_first_nonzero_then_holds_off_briefly() {
+    let mut t = BurstTracker::new();
+    // First nonzero observation arms the timer.
+    assert!(!t.poll(1, 100, 1000));
+    // Same count, only 500 cycles later: still within the idle window.
+    assert!(!t.poll(1, 600, 1000));
+}
+
+#[test]
+fn burst_tracker_fires_after_idle_threshold() {
+    let mut t = BurstTracker::new();
+    assert!(!t.poll(1, 100, 1000));
+    assert!(t.poll(1, 1101, 1000));
+}
+
+#[test]
+fn burst_tracker_growing_counts_reset_idle_window() {
+    let mut t = BurstTracker::new();
+    assert!(!t.poll(1, 100, 1000));
+    // Count grew → reset.
+    assert!(!t.poll(2, 600, 1000));
+    // 500 cycles after reset, still inside.
+    assert!(!t.poll(2, 1100, 1000));
+    // Now past the idle threshold.
+    assert!(t.poll(2, 1700, 1000));
+}
+
+#[test]
+fn burst_tracker_disarms_after_emit() {
+    let mut t = BurstTracker::new();
+    assert!(!t.poll(1, 100, 1000));
+    assert!(t.poll(1, 1500, 1000));
+    // After the caller drains, the next observation is zero.
+    assert!(!t.poll(0, 2000, 1000));
+    // Subsequent burst arms freshly.
+    assert!(!t.poll(1, 3000, 1000));
+    assert!(t.poll(1, 4500, 1000));
 }

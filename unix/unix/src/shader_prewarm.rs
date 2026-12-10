@@ -23,7 +23,7 @@ use mtld3d_core::{
     },
     pipeline_state::{self, PipelineBuildInputs},
     shader_cache::{self, CacheLoad, ShaderRecordRef},
-    shader_compile_stats::{CompileBucket, Snapshot, format_summary},
+    shader_compile_stats::{Snapshot, format_summary},
     shader_prewarm::PrewarmHandle,
     startup_work,
 };
@@ -106,8 +106,7 @@ fn run(
 
     let mut compilation = mtld3d_core::perf::compilation::CompilationPerf::new();
     let mut libraries = FxHashMap::default();
-    let mut counts = [0u32; 4];
-    let mut duration_ns = [0u64; 4];
+    let mut built = Snapshot::new();
 
     let mut refreshed = 0u32;
     let mut ready_shaders = Vec::with_capacity(records.shaders.len());
@@ -163,16 +162,17 @@ fn run(
         let Some(handles) = handles else {
             continue;
         };
-        let idx = bucket_index(entry.kind.compile_bucket());
-        counts[idx] += 1;
-        duration_ns[idx] += elapsed_ns;
+        built.add_library(
+            entry.kind.compile_bucket(),
+            entry.kind.compile_stage(),
+            elapsed_ns,
+        );
         libraries.insert(ShaderRecordRef::new(entry.kind, entry.key), handles);
     }
 
     if refreshed != 0 {
         info!(target: LOG_TARGET, "shader_cache: regenerated MSL for {refreshed} retained DXSO variants");
     }
-    let total: u32 = counts.iter().sum();
     let cached = u32::try_from(libraries.len()).unwrap_or(u32::MAX);
     let mut pipelines: FxHashMap<
         mtld3d_core::pipeline_state::PipelineKey,
@@ -266,12 +266,9 @@ fn run(
 
     let pipeline_count = pipelines.len();
     compilation.log_startup(device_handle.raw());
-    if total > 0 {
-        let snap = Snapshot {
-            counts,
-            duration_ns,
-        };
-        info!(target: LOG_TARGET, "{}", format_summary(&snap, "pre-warmed", cached));
+    if built.library_count() > 0 {
+        built.add_pipelines(u32::try_from(pipeline_count).unwrap_or(u32::MAX));
+        info!(target: LOG_TARGET, "{}", format_summary(&built, "pre-warmed", cached));
     }
     info!(
         target: LOG_TARGET,
@@ -423,14 +420,5 @@ fn record_pipeline(
             0,
             identity,
         );
-    }
-}
-
-const fn bucket_index(bucket: CompileBucket) -> usize {
-    match bucket {
-        CompileBucket::Ff => 0,
-        CompileBucket::Sm1 => 1,
-        CompileBucket::Sm2 => 2,
-        CompileBucket::Sm3 => 3,
     }
 }

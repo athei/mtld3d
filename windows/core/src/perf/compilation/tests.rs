@@ -2,6 +2,8 @@
 use super::{CompilationPerf, Identity, Kind};
 #[cfg(perf_tracking)]
 use crate::perf::KvLine;
+#[cfg(perf_tracking)]
+use crate::shader_compile_stats::SkipCause;
 
 #[cfg(perf_tracking)]
 fn identity() -> Identity {
@@ -82,7 +84,8 @@ fn empty_windows_reset_remainders() {
 #[cfg(perf_tracking)]
 fn async_rows_print_with_no_compilation_row_and_reset_with_the_window() {
     let mut perf = CompilationPerf::new();
-    perf.asynchronous.skipped = 3;
+    perf.asynchronous.skipped[SkipCause::Library.index()] = 2;
+    perf.asynchronous.skipped[SkipCause::Pipeline.index()] = 1;
     perf.asynchronous.pending_peak = 2;
     perf.asynchronous.installs = 2;
     perf.asynchronous.latency_ns = 30_000_000;
@@ -95,7 +98,7 @@ fn async_rows_print_with_no_compilation_row_and_reset_with_the_window() {
     perf.asynchronous.miss_ns = 400_000;
     let mut output = String::new();
     perf.append_window(&mut output, 1, 1);
-    assert!(output.contains("draws skipped=3  pending peak=2  installs=2"));
+    assert!(output.contains("draws skipped=3 (library=2 pipeline=1)  pending peak=2  installs=2"));
     assert!(output.contains("latency avg 15.000 ms  max 20.000 ms"));
     assert!(output.contains("draws deferred=2  urgent waits=1  waited 5.000 ms  stolen=1"));
     assert!(output.contains("encoder per miss 0.100 ms  misses=4"));
@@ -120,7 +123,8 @@ fn kv_values_follow_the_window_and_keys_stay_when_it_is_idle() {
     perf.finish_frame(0, 0, 0);
     perf.record_enabled(Kind::Library, 1_000_000, false, 2, identity);
     perf.finish_frame(0, 0, 0);
-    perf.asynchronous.skipped = 3;
+    perf.asynchronous.skipped[SkipCause::Library.index()] = 2;
+    perf.asynchronous.skipped[SkipCause::Pipeline.index()] = 1;
     perf.asynchronous.installs = 2;
     perf.asynchronous.latency_ns = 30_000_000;
     perf.asynchronous.latency_peak_ns = 20_000_000;
@@ -136,7 +140,10 @@ fn kv_values_follow_the_window_and_keys_stay_when_it_is_idle() {
         busy.contains(" comp_resolve_remainder_ms=0.000 comp_resolve_remainder_peak_ms=0.000 ")
     );
     assert!(!busy.contains("comp_resolve_remainder_calls_total"));
-    assert!(busy.contains(" comp_async_skipped_draws_total=3 "));
+    assert!(busy.contains(
+        " comp_async_skipped_draws_total=3 comp_async_skipped_draws_library_total=2 \
+         comp_async_skipped_draws_pipeline_total=1 "
+    ));
     assert!(busy.contains(" comp_async_latency_avg_ms=15.000 comp_async_latency_peak_ms=20.000 "));
     assert!(busy.contains(" comp_async_urgent_wait_ms=2.500 "));
     assert_eq!(

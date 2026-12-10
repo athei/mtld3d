@@ -1,24 +1,27 @@
-//! Per-bucket counters for shader compiles.
+//! Per-encoder counters for shader and pipeline builds and the draws they held back.
 //!
 //! One `CompileStats` lives on each `FrameEncoder`, so the numbers a device
 //! reports are its own: a process with two devices compiles on two encoder
 //! threads, and a shared counter would have each of them draining the
 //! other's work into its summary line.
 //!
-//! `record()` accumulates count + busy-compile time per bucket, called from
-//! the cold path of the encoder's own shader resolution. `poll_drain()` runs
-//! once per frame and answers with a `Snapshot` once the burst has been
-//! stable and nonzero for ≥1 second, which is when the encoder emits its
-//! `shaders: N compiled in Tms (FF: …, SMx: …, M total)` info line. The
-//! wall-clock source stays with the caller (`rdtsc()` + `secs_to_cycles(1)`)
-//! so this module is plain fields and pure functions: no thread, no mutex,
-//! no atomics, no `OnceLock`.
+//! The `record*` methods count libraries per bucket and stage with their
+//! busy-compile time, pipelines, shared-body hits, libraries built ahead of
+//! any draw, and draws skipped per cause, all from the cold path of the
+//! encoder's own builds. `poll_drain()` runs once per frame and answers with
+//! a `Snapshot` once nothing has been recorded for one second, which is when
+//! the encoder emits its `shaders: N compiled in Tms (…)` info line. A burst
+//! that only builds pipelines or only skips draws prints too. The wall-clock
+//! source stays with the caller (`rdtsc()` + `secs_to_cycles(1)`) so this
+//! module is plain fields and pure functions: no thread, no mutex, no
+//! atomics, no `OnceLock`.
 
 use std::{fmt::Write as _, time::Duration};
 
 use super::LOG_TARGET;
 
 const BUCKET_COUNT: usize = 4;
+const STAGE_COUNT: usize = 2;
 const ORDER: [CompileBucket; BUCKET_COUNT] = [
     CompileBucket::Ff,
     CompileBucket::Sm1,
@@ -75,19 +78,65 @@ impl CompileBucket {
     }
 }
 
-/// One encoder's compile counters and the debounce that decides when to emit.
+/// The shader stage a library was built for.
+pub enum CompileStage {
+    Vs,
+    Ps,
+}
+
+impl CompileStage {
+    const fn index(self) -> usize {
+        match self {
+            Self::Vs => 0,
+            Self::Ps => 1,
+        }
+    }
+}
+
+/// Why a draw was left out of its frame under `shader.asyncCompile`.
+#[derive(Clone, Copy)]
+pub enum SkipCause {
+    /// A shader library the draw needs was still building.
+    Library,
+    /// Its libraries were built, its pipeline was still building.
+    Pipeline,
+}
+
+impl SkipCause {
+    pub const COUNT: usize = 2;
+    pub const ALL: [Self; Self::COUNT] = [Self::Library, Self::Pipeline];
+
+    #[must_use]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Library => 0,
+            Self::Pipeline => 1,
+        }
+    }
+
+    /// The cause's name in the summary line and in the PERF rows and keys.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Library => "library",
+            Self::Pipeline => "pipeline",
+        }
+    }
+}
+
+/// One encoder's build counters and the debounce that decides when to emit.
 ///
 /// Owned by the `FrameEncoder` that does the compiling, so every value it
 /// reports was produced by its own device. Single-threaded by construction:
 /// the encoder thread both records and drains, which is why the counters are
 /// plain integers.
 pub struct CompileStats {
-    counts: [u32; BUCKET_COUNT],
-    duration_ns: [u64; BUCKET_COUNT],
-    /// Libraries a worker thread built with no draw waiting on them, since the last drain.
-    async_compiled: u32,
-    /// Draws left out of their frame because a build they needed was still in flight.
-    draws_skipped: u32,
+    pending: Snapshot,
+    /// Every record since the last drain, the one number the debounce compares.
+    ///
+    /// Each `record*` method bumps it, so a frame with nothing recorded costs
+    /// one compare however many counters there are.
+    events: u32,
     burst: BurstTracker,
 }
 
@@ -101,90 +150,127 @@ impl CompileStats {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            counts: [0; BUCKET_COUNT],
-            duration_ns: [0; BUCKET_COUNT],
-            async_compiled: 0,
-            draws_skipped: 0,
+            pending: Snapshot::new(),
+            events: 0,
             burst: BurstTracker::new(),
         }
     }
 
+    /// Record one library built from its emitted source.
+    ///
+    /// Three adds and no allocation, on the cold path of a shader resolution
+    /// that just compiled.
+    pub fn record(&mut self, bucket: CompileBucket, stage: CompileStage, elapsed: Duration) {
+        // u128 nanos → u64: saturates at ~584 years; single compile fits trivially.
+        let ns = u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX);
+        self.pending.add_library(bucket, stage, ns);
+        self.note_event();
+    }
+
+    /// Count one render pipeline built, primary or no-colour sibling.
+    pub const fn record_pipeline(&mut self) {
+        self.pending.add_pipelines(1);
+        self.note_event();
+    }
+
+    /// Count one shader key served by a library already built from the same source body.
+    pub const fn record_shared(&mut self) {
+        self.pending.shared = self.pending.shared.saturating_add(1);
+        self.note_event();
+    }
+
     /// Count one library a worker built while no draw waited for it.
     pub const fn record_async_compile(&mut self) {
-        self.async_compiled = self.async_compiled.saturating_add(1);
+        self.pending.compiled_async = self.pending.compiled_async.saturating_add(1);
+        self.note_event();
     }
 
     /// Count one draw left out of its frame for a build still in flight.
-    pub const fn record_skipped_draw(&mut self) {
-        self.draws_skipped = self.draws_skipped.saturating_add(1);
+    pub const fn record_skipped_draw(&mut self, cause: SkipCause) {
+        let slot = &mut self.pending.skipped[cause.index()];
+        *slot = slot.saturating_add(1);
+        self.note_event();
     }
 
-    /// Take the asynchronous-build counts, leaving both at zero.
-    ///
-    /// Called when [`Self::poll_drain`] answers, so the counts ride the same
-    /// debounced summary line as the compiles they belong to.
-    pub const fn take_async(&mut self) -> AsyncCounts {
-        let counts = AsyncCounts {
-            compiled: self.async_compiled,
-            skipped: self.draws_skipped,
-        };
-        self.async_compiled = 0;
-        self.draws_skipped = 0;
-        counts
-    }
-
-    /// Record one finished compile.
-    ///
-    /// Two adds and no allocation, on the cold path of a shader resolution
-    /// that just compiled.
-    pub fn record(&mut self, bucket: CompileBucket, elapsed: Duration) {
-        let i = bucket.index();
-        self.counts[i] = self.counts[i].saturating_add(1);
-        // u128 nanos → u64: saturates at ~584 years; single compile fits trivially.
-        let ns = u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX);
-        self.duration_ns[i] = self.duration_ns[i].saturating_add(ns);
-    }
-
-    /// Drain the counters once the burst has been idle for `idle_cycles`.
+    /// Drain the counters once nothing has been recorded for `idle_cycles`.
     ///
     /// Called once per frame with the current TSC reading. `None` means the
     /// burst is still growing, has not gone quiet yet, or there is nothing
-    /// to report; `Some` leaves every bucket back at zero.
+    /// to report; `Some` leaves every counter back at zero.
     pub fn poll_drain(&mut self, now_tsc: u64, idle_cycles: u64) -> Option<Snapshot> {
-        if !self.burst.poll(self.counts, now_tsc, idle_cycles) {
+        if !self.burst.poll(self.events, now_tsc, idle_cycles) {
             return None;
         }
-        let snap = Snapshot {
-            counts: self.counts,
-            duration_ns: self.duration_ns,
-        };
-        self.counts = [0; BUCKET_COUNT];
-        self.duration_ns = [0; BUCKET_COUNT];
-        Some(snap)
+        self.events = 0;
+        Some(core::mem::take(&mut self.pending))
+    }
+
+    const fn note_event(&mut self) {
+        self.events = self.events.saturating_add(1);
     }
 }
 
-/// The asynchronous-build side of one summary, from [`CompileStats::take_async`].
-pub struct AsyncCounts {
-    /// Libraries a worker built while no draw waited for them.
-    pub compiled: u32,
-    /// Draws left out of their frame while a build they needed was in flight.
-    pub skipped: u32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What one summary line reports: the builds and skips of a burst, or of a pre-warm.
 pub struct Snapshot {
-    pub counts: [u32; BUCKET_COUNT],
-    pub duration_ns: [u64; BUCKET_COUNT],
+    /// Libraries built, per bucket and stage.
+    libraries: [[u32; STAGE_COUNT]; BUCKET_COUNT],
+    /// Their emission-through-compile time, per bucket and stage.
+    library_ns: [[u64; STAGE_COUNT]; BUCKET_COUNT],
+    /// Render pipelines built, primaries and no-colour siblings alike.
+    pipelines: u32,
+    /// Shader keys served by a library already built from the same source body.
+    shared: u32,
+    /// Libraries a worker built while no draw waited for them.
+    compiled_async: u32,
+    /// Draws left out of their frame, per [`SkipCause`].
+    skipped: [u32; SkipCause::COUNT],
 }
 
-/// Pure debounce state for "burst has gone idle for ≥ `idle_cycles`".
+impl Default for Snapshot {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Snapshot {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            libraries: [[0; STAGE_COUNT]; BUCKET_COUNT],
+            library_ns: [[0; STAGE_COUNT]; BUCKET_COUNT],
+            pipelines: 0,
+            shared: 0,
+            compiled_async: 0,
+            skipped: [0; SkipCause::COUNT],
+        }
+    }
+
+    /// Count one library built in `ns` nanoseconds.
+    pub const fn add_library(&mut self, bucket: CompileBucket, stage: CompileStage, ns: u64) {
+        let (b, s) = (bucket.index(), stage.index());
+        self.libraries[b][s] = self.libraries[b][s].saturating_add(1);
+        self.library_ns[b][s] = self.library_ns[b][s].saturating_add(ns);
+    }
+
+    /// Count `count` render pipelines built.
+    pub const fn add_pipelines(&mut self, count: u32) {
+        self.pipelines = self.pipelines.saturating_add(count);
+    }
+
+    /// Libraries built, over every bucket and stage: the `N` the line opens with.
+    #[must_use]
+    pub fn library_count(&self) -> u32 {
+        self.libraries.iter().flatten().sum()
+    }
+}
+
+/// Pure debounce state for "nothing recorded for ≥ `idle_cycles`".
 ///
 /// Half of [`CompileStats`], which owns it. Tracking with `rdtsc` cycles
 /// instead of `Instant::now()` so the per-frame poll cost stays in the
 /// few-cycle range.
 struct BurstTracker {
-    last_seen: [u32; BUCKET_COUNT],
+    last_seen: u32,
     last_change_tsc: u64,
     armed: bool,
 }
@@ -192,27 +278,27 @@ struct BurstTracker {
 impl BurstTracker {
     const fn new() -> Self {
         Self {
-            last_seen: [0; BUCKET_COUNT],
+            last_seen: 0,
             last_change_tsc: 0,
             armed: false,
         }
     }
 
-    /// Returns `true` once the current burst has gone idle for `idle_cycles`.
+    /// Returns `true` once `events` has held still and nonzero for `idle_cycles`.
     ///
     /// Signalling the owner should drain and emit. Resets internal state on
-    /// emit so subsequent compiles start a fresh burst.
-    fn poll(&mut self, current: [u32; BUCKET_COUNT], now_tsc: u64, idle_cycles: u64) -> bool {
-        if current.iter().all(|&c| c == 0) {
+    /// emit so subsequent records start a fresh burst.
+    const fn poll(&mut self, events: u32, now_tsc: u64, idle_cycles: u64) -> bool {
+        if events == 0 {
             // No work to emit. Clear armed state so a future burst
             // starts clean even if the previous one was reset by an
             // external drain.
             self.armed = false;
-            self.last_seen = [0; BUCKET_COUNT];
+            self.last_seen = 0;
             return false;
         }
-        if !self.armed || current != self.last_seen {
-            self.last_seen = current;
+        if !self.armed || events != self.last_seen {
+            self.last_seen = events;
             self.last_change_tsc = now_tsc;
             self.armed = true;
             return false;
@@ -222,50 +308,54 @@ impl BurstTracker {
         }
         // Idle long enough: caller will drain. Disarm so we don't
         // re-emit the (post-drain) zero state immediately.
-        self.last_seen = [0; BUCKET_COUNT];
+        self.last_seen = 0;
         self.last_change_tsc = 0;
         self.armed = false;
         true
     }
 }
 
+/// The summary line of one snapshot.
+///
+/// `verb` is what happened to the libraries (`compiled`, `pre-warmed`) and
+/// `total` how many libraries the device holds. The asynchronous tail, `, N
+/// compiled async, M draws skipped (L library, P pipeline)`, follows only
+/// when either count is nonzero.
 #[must_use]
 pub fn format_summary(snap: &Snapshot, verb: &str, total: u32) -> String {
-    let total_count: u32 = snap.counts.iter().sum();
-    let total_ms: u64 = snap.duration_ns.iter().sum::<u64>() / 1_000_000;
+    let total_count = snap.library_count();
+    let total_ms: u64 = snap.library_ns.iter().flatten().sum::<u64>() / 1_000_000;
     // Fixed-column layout so consecutive lines stack readably.
     // Always show every bucket (FF, SM1, SM2, SM3) — hiding zeros made
     // the line widths jitter every emit. Widths cover the realistic
     // ranges (counts up to 9999, ms up to 9999, total up to 99999);
     // larger values still print, just past the column edge.
     let mut out = format!("shaders: {total_count:>4} {verb} in {total_ms:>4}ms (");
-    let mut first = true;
-    for bucket in &ORDER {
-        if !first {
-            out.push_str(", ");
-        }
-        first = false;
+    for bucket in ORDER {
+        let [vs, ps] = snap.libraries[bucket.index()];
+        let _ = write!(out, "{}: {vs:>3} VS {ps:>3} PS, ", bucket.label());
+    }
+    let _ = write!(out, "{:>4} pipelines, ", snap.pipelines);
+    if snap.shared != 0 {
+        let _ = write!(out, "{} reused a compiled body, ", snap.shared);
+    }
+    let _ = write!(out, "{total:>5} shaders total)");
+    let skipped: u32 = snap.skipped.iter().sum();
+    if snap.compiled_async != 0 || skipped != 0 {
         let _ = write!(
             out,
-            "{}: {:>3}",
-            bucket.label(),
-            snap.counts[bucket.index()]
+            ", {} compiled async, {skipped} draws skipped (",
+            snap.compiled_async
         );
+        for (i, cause) in SkipCause::ALL.into_iter().enumerate() {
+            if i != 0 {
+                out.push_str(", ");
+            }
+            let _ = write!(out, "{} {}", snap.skipped[cause.index()], cause.label());
+        }
+        out.push(')');
     }
-    let _ = write!(out, ", {total:>5} total)");
     out
-}
-
-/// The `, N compiled async, M draws skipped` tail of a summary, empty when both are zero.
-#[must_use]
-pub fn format_async_suffix(counts: &AsyncCounts) -> String {
-    if counts.compiled == 0 && counts.skipped == 0 {
-        return String::new();
-    }
-    format!(
-        ", {} compiled async, {} draws skipped",
-        counts.compiled, counts.skipped
-    )
 }
 
 #[cfg(test)]

@@ -489,6 +489,21 @@ fn pipeline_cache_replays_after_process_restart() {
                 }),
                 "all four libraries prewarmed: {log}"
             );
+            // Fixed-function records keep no DXSO to regenerate from, so the
+            // stale cache pre-warms the programmable pair and its pipelines alone.
+            let summary = log
+                .lines()
+                .find(|line| line.contains(" pre-warmed in "))
+                .expect("pre-warm summary line");
+            let (fixed_function, pipelines) = if regenerate {
+                ("(FF:   0 VS   0 PS, ", ",    3 pipelines, ")
+            } else {
+                ("(FF:   1 VS   1 PS, ", ",    6 pipelines, ")
+            };
+            assert!(
+                summary.contains(fixed_function) && summary.contains(pipelines),
+                "the summary counts each stage and the pipelines: {summary}"
+            );
             if regenerate {
                 assert!(
                     log.contains("regenerated MSL for 2 retained DXSO variants"),

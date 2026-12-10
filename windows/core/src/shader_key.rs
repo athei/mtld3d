@@ -11,7 +11,7 @@ use xxhash_rust::xxh3::Xxh3;
 use crate::{
     dxso::{VariantKey, VsSamplerKinds},
     ids::ProgramId,
-    shader_compile_stats::CompileBucket,
+    shader_compile_stats::{CompileBucket, CompileStage},
 };
 
 /// On-disk record kind.
@@ -62,6 +62,16 @@ impl CachedKind {
             Self::Sm1Vs | Self::Sm1Ps => CompileBucket::Sm1,
             Self::Sm2Vs | Self::Sm2Ps => CompileBucket::Sm2,
             Self::Sm3Vs | Self::Sm3Ps => CompileBucket::Sm3,
+        }
+    }
+
+    /// The stage the summary line counts this record's library under.
+    #[must_use]
+    pub const fn compile_stage(self) -> CompileStage {
+        if self.is_vertex() {
+            CompileStage::Vs
+        } else {
+            CompileStage::Ps
         }
     }
 

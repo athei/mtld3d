@@ -214,7 +214,7 @@ windows/core/src/shader_cache.rs ShaderRecordRef Clone,Copy,PartialEq,Eq,Hash
 windows/core/src/shader_cache/source.rs ShaderSource Clone,Debug,PartialEq,Eq
 windows/core/src/shader_cache/source.rs Specialization Clone,Debug,PartialEq,Eq
 windows/core/src/shader_compile_stats.rs CompileBucket Clone,Copy,Debug,PartialEq,Eq
-windows/core/src/shader_compile_stats.rs Snapshot Clone,Copy,Debug,PartialEq,Eq
+windows/core/src/shader_compile_stats.rs SkipCause Clone,Copy
 windows/core/src/shader_key.rs CachedKind Clone,Copy,Debug,PartialEq,Eq,Hash
 windows/core/src/staging_coverage.rs CoverageState Debug,Clone,Copy,PartialEq,Eq
 windows/core/src/stretch_rect.rs RejectReason Clone,Copy,Debug,PartialEq,Eq

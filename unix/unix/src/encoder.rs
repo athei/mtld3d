@@ -5913,13 +5913,13 @@ impl FrameEncoder {
     /// Total distinct shader-cache entries known to this encoder.
     ///
     /// Used by `maybe_emit_compile_summary` for the burst log's
-    /// `… N total)` field — the source of truth is the cache itself,
+    /// `… N shaders total)` field. The source of truth is the cache itself,
     /// no separate counter.
     fn shader_cache_total(&self) -> u32 {
         u32::try_from(self.lib_cache.len()).unwrap_or(u32::MAX)
     }
 
-    /// Emit the live `shaders: N compiled in Tms (...)` line once a burst has gone idle.
+    /// Emit the live `shaders: N compiled in Tms (...)` line once the counts hold still.
     ///
     /// Polled once per frame from `run_frame`. Debounce uses TSC cycles
     /// (calibrated via `tsc_hz()` in `core/src/tsc.rs`) so the per-frame
@@ -5934,12 +5934,10 @@ impl FrameEncoder {
             return;
         };
         let total = self.shader_cache_total();
-        let asynchronous = self.compile_stats.take_async();
         log::info!(
             target: LOG_TARGET,
-            "{}{}",
+            "{}",
             shader_compile_stats::format_summary(&snap, "compiled", total),
-            shader_compile_stats::format_async_suffix(&asynchronous),
         );
     }
 
