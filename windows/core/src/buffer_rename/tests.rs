@@ -3,14 +3,17 @@
 //! A matrix over lock flags, usage, lock range and submit-seq contention pins every arm of
 //! `plan_lock`: `D3DLOCK_NOOVERWRITE` / `D3DLOCK_READONLY` and uncontended locks write in
 //! place, `D3DLOCK_DISCARD` renames with no preserve, a contended whole-buffer lock renames
-//! and preserves, and a contended partial lock stays in place so an append-only batcher is
-//! not renamed per call. `classify_map_mode` pins `Direct` to `DEFAULT` plus `DYNAMIC` alone.
-//! `may_trust_lock_bounds` is pinned over every pool/usage pair that reaches `Staged`, under
-//! both `buffer.ignoreLockBounds` positions: off it trusts every announcement, on it trusts
-//! none of them, `MANAGED` and `DYNAMIC` included. The two cases where there is no narrower
-//! announcement to disbelieve (`D3DLOCK_DISCARD` and a zero `SizeToLock`) and the flags that
-//! are no part of the rule are pinned in both positions too. `records_dirty_range` is pinned
-//! per pool: `D3DLOCK_READONLY` suppresses the range only on `MANAGED`,
+//! and preserves, and a contended partial lock is `ContendedPartial`, which a vertex buffer
+//! writes in place so an append-only batcher is not renamed per call. `refine_index_lock` is
+//! pinned on that arm: a window that misses the queued reads writes in place, one that
+//! overlaps them renames with a CPU preserve, or waits while another lock is open, and every
+//! other plan passes through. `classify_map_mode` pins `Direct` to `DEFAULT` plus `DYNAMIC`
+//! alone. `may_trust_lock_bounds` is pinned over every pool/usage pair that reaches `Staged`,
+//! under both `buffer.ignoreLockBounds` positions: off it trusts every announcement, on it
+//! trusts none of them, `MANAGED` and `DYNAMIC` included. The two cases where there is no
+//! narrower announcement to disbelieve (`D3DLOCK_DISCARD` and a zero `SizeToLock`) and the
+//! flags that are no part of the rule are pinned in both positions too. `records_dirty_range`
+//! is pinned per pool: `D3DLOCK_READONLY` suppresses the range only on `MANAGED`,
 //! `D3DLOCK_NO_DIRTY_UPDATE` suppresses it nowhere, and any other lock
 //! records its range in every pool.
 
@@ -83,14 +86,14 @@ fn discard_contended_renames_with_no_preserve() {
     );
 }
 
-/// Partial non-DISCARD non-NOOVERWRITE contended Locks are `WriteInPlace`, regardless of usage.
+/// Partial plain contended Locks are `ContendedPartial`, regardless of usage.
 ///
 /// `plan_lock` serves only `Direct` (DYNAMIC) buffers, which manage
 /// write/draw timing via DISCARD/NOOVERWRITE; non-DYNAMIC buffers are
 /// `Staged` and never reach here (their partial writes upload a dirty
 /// range instead).
 #[test]
-fn partial_contended_lock_is_write_in_place() {
+fn partial_contended_lock_is_contended_partial() {
     for usage in [NO_USAGE, D3DUSAGE_DYNAMIC, D3DUSAGE_WRITEONLY] {
         assert_eq!(
             plan_lock(
@@ -102,7 +105,7 @@ fn partial_contended_lock_is_write_in_place() {
                 IN_FLIGHT_SEQ,
                 COHERENT
             ),
-            LockPlan::WriteInPlace,
+            LockPlan::ContendedPartial,
             "usage={usage:#x}"
         );
     }
@@ -176,9 +179,9 @@ fn writeonly_zero_size_is_whole_buffer() {
 
 /// Zero size from a nonzero offset reaches end of buffer but not the start.
 ///
-/// Still partial, so `WriteInPlace`.
+/// Still partial, so `ContendedPartial`.
 #[test]
-fn zero_size_with_nonzero_offset_is_partial_write_in_place() {
+fn zero_size_with_nonzero_offset_is_contended_partial() {
     assert_eq!(
         plan_lock(
             DEFAULT_FLAGS,
@@ -189,7 +192,7 @@ fn zero_size_with_nonzero_offset_is_partial_write_in_place() {
             IN_FLIGHT_SEQ,
             COHERENT
         ),
-        LockPlan::WriteInPlace
+        LockPlan::ContendedPartial
     );
 }
 
@@ -248,19 +251,19 @@ fn unknown_high_bits_do_not_affect_decision() {
             preserve: PreserveKind::None
         }
     );
-    // No recognized flags + partial contended → WriteInPlace; the
+    // No recognized flags + partial contended → ContendedPartial; the
     // unknown bit is ignored and doesn't perturb the decision.
     assert_eq!(
         plan_lock(unknown, NO_USAGE, LEN, 0, 1024, IN_FLIGHT_SEQ, COHERENT),
-        LockPlan::WriteInPlace
+        LockPlan::ContendedPartial
     );
 }
 
 /// A lock range that runs past the buffer end clamps to the remaining bytes.
 ///
-/// Still partial, so `WriteInPlace`.
+/// Still partial, so `ContendedPartial`.
 #[test]
-fn size_clamped_to_buffer_end_is_partial_write_in_place() {
+fn size_clamped_to_buffer_end_is_contended_partial() {
     assert_eq!(
         plan_lock(
             DEFAULT_FLAGS,
@@ -271,8 +274,227 @@ fn size_clamped_to_buffer_end_is_partial_write_in_place() {
             IN_FLIGHT_SEQ,
             COHERENT
         ),
-        LockPlan::WriteInPlace
+        LockPlan::ContendedPartial
     );
+}
+
+// ── refine_index_lock ──
+
+/// Queued draws read bytes `[1024, 2048)` of the buffer.
+fn pending_reads() -> DirtyRange {
+    let mut reads = DirtyRange::empty();
+    reads.conjoin(1024, 1024, LEN);
+    reads
+}
+
+/// `plan_lock` then `refine_index_lock`, as `ib_lock` calls them, on a contended buffer.
+fn plan_index_lock(
+    flags: u32,
+    usage: u32,
+    offset_to_lock: u32,
+    size_to_lock: u32,
+    another_lock_open: bool,
+) -> IndexLockPlan {
+    plan_index_lock_at(
+        flags,
+        usage,
+        offset_to_lock,
+        size_to_lock,
+        IN_FLIGHT_SEQ,
+        another_lock_open,
+    )
+}
+
+/// As [`plan_index_lock`], with the buffer's last submit seq given.
+fn plan_index_lock_at(
+    flags: u32,
+    usage: u32,
+    offset_to_lock: u32,
+    size_to_lock: u32,
+    last_submit_seq: u64,
+    another_lock_open: bool,
+) -> IndexLockPlan {
+    refine_index_lock(
+        plan_lock(
+            flags,
+            usage,
+            LEN,
+            offset_to_lock,
+            size_to_lock,
+            last_submit_seq,
+            COHERENT,
+        ),
+        pending_reads(),
+        offset_to_lock,
+        size_to_lock,
+        LEN,
+        another_lock_open,
+    )
+}
+
+/// A plain partial lock over bytes a queued draw reads renames and carries the rest across.
+#[test]
+fn index_lock_over_queued_reads_renames_with_cpu_preserve() {
+    for (offset, size) in [(1536, 256), (512, 1024), (2047, 1), (0, 1025)] {
+        assert_eq!(
+            plan_index_lock(DEFAULT_FLAGS, NO_USAGE, offset, size, false),
+            IndexLockPlan::Rename {
+                preserve: PreserveKind::Cpu
+            },
+            "offset={offset} size={size}"
+        );
+    }
+}
+
+/// A plain partial lock that misses every byte a queued draw reads writes in place.
+#[test]
+fn index_lock_beside_queued_reads_writes_in_place() {
+    for (offset, size) in [(0, 1024), (2048, 1024), (3072, 1024), (2048, 0)] {
+        assert_eq!(
+            plan_index_lock(DEFAULT_FLAGS, NO_USAGE, offset, size, false),
+            IndexLockPlan::WriteInPlace,
+            "offset={offset} size={size}"
+        );
+    }
+}
+
+/// A zero `SizeToLock` reaches the end of the buffer, so from below the reads it overlaps them.
+#[test]
+fn index_lock_of_zero_size_reaches_the_end_of_the_buffer() {
+    assert_eq!(
+        plan_index_lock(DEFAULT_FLAGS, NO_USAGE, 256, 0, false),
+        IndexLockPlan::Rename {
+            preserve: PreserveKind::Cpu
+        }
+    );
+    assert_eq!(
+        plan_index_lock(DEFAULT_FLAGS, NO_USAGE, 2048, 0, false),
+        IndexLockPlan::WriteInPlace
+    );
+}
+
+/// A window running past the end is clamped there before the overlap test.
+#[test]
+fn index_lock_window_is_clamped_to_the_buffer() {
+    assert_eq!(
+        plan_index_lock(DEFAULT_FLAGS, NO_USAGE, LEN - 256, u32::MAX, false),
+        IndexLockPlan::WriteInPlace
+    );
+    assert_eq!(
+        plan_index_lock(DEFAULT_FLAGS, NO_USAGE, 1536, u32::MAX, false),
+        IndexLockPlan::Rename {
+            preserve: PreserveKind::Cpu
+        }
+    );
+}
+
+/// With no queued reads recorded, a plain partial lock writes in place.
+#[test]
+fn index_lock_with_no_queued_reads_writes_in_place() {
+    for another_lock_open in [false, true] {
+        assert_eq!(
+            refine_index_lock(
+                LockPlan::ContendedPartial,
+                DirtyRange::empty(),
+                0,
+                0,
+                LEN,
+                another_lock_open,
+            ),
+            IndexLockPlan::WriteInPlace,
+            "another_lock_open={another_lock_open}"
+        );
+    }
+}
+
+/// `D3DLOCK_NOOVERWRITE` and `D3DLOCK_READONLY` over the queued reads write in place.
+///
+/// The flags promise the write misses every queued draw, or that there is
+/// no write, so the queued reads are never consulted.
+#[test]
+fn index_lock_nooverwrite_or_readonly_over_queued_reads_writes_in_place() {
+    for flags in [D3DLOCK_NOOVERWRITE, D3DLOCK_READONLY] {
+        for another_lock_open in [false, true] {
+            assert_eq!(
+                plan_index_lock(flags, NO_USAGE, 1024, 1024, another_lock_open),
+                IndexLockPlan::WriteInPlace,
+                "flags={flags:#x} another_lock_open={another_lock_open}"
+            );
+        }
+    }
+}
+
+/// An uncontended lock over the recorded reads writes in place: the draws have finished.
+#[test]
+fn uncontended_index_lock_over_queued_reads_writes_in_place() {
+    for last_submit_seq in [0, RETIRED_SEQ, COHERENT] {
+        for another_lock_open in [false, true] {
+            assert_eq!(
+                plan_index_lock_at(
+                    DEFAULT_FLAGS,
+                    NO_USAGE,
+                    1024,
+                    1024,
+                    last_submit_seq,
+                    another_lock_open,
+                ),
+                IndexLockPlan::WriteInPlace,
+                "last_submit_seq={last_submit_seq} another_lock_open={another_lock_open}"
+            );
+        }
+    }
+}
+
+/// `D3DUSAGE_WRITEONLY` does not drop the preserve: the bytes outside the window are live.
+#[test]
+fn writeonly_index_lock_over_queued_reads_still_preserves() {
+    assert_eq!(
+        plan_index_lock(
+            DEFAULT_FLAGS,
+            D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY,
+            1536,
+            256,
+            false
+        ),
+        IndexLockPlan::Rename {
+            preserve: PreserveKind::Cpu
+        }
+    );
+}
+
+/// With another lock open, a plain partial lock over the queued reads waits for them.
+#[test]
+fn index_lock_over_queued_reads_with_another_lock_open_waits() {
+    assert_eq!(
+        plan_index_lock(DEFAULT_FLAGS, NO_USAGE, 1536, 256, true),
+        IndexLockPlan::AwaitQueuedDraws
+    );
+    assert_eq!(
+        plan_index_lock(DEFAULT_FLAGS, NO_USAGE, 2048, 256, true),
+        IndexLockPlan::WriteInPlace,
+        "a window beside the reads needs no wait"
+    );
+}
+
+/// A DISCARD or whole-buffer lock renames as `plan_lock` says, whether or not another is open.
+#[test]
+fn index_lock_rename_ignores_another_open_lock() {
+    for another_lock_open in [false, true] {
+        assert_eq!(
+            plan_index_lock(D3DLOCK_DISCARD, NO_USAGE, 1536, 256, another_lock_open),
+            IndexLockPlan::Rename {
+                preserve: PreserveKind::None
+            },
+            "DISCARD, another_lock_open={another_lock_open}"
+        );
+        assert_eq!(
+            plan_index_lock(DEFAULT_FLAGS, NO_USAGE, 0, 0, another_lock_open),
+            IndexLockPlan::Rename {
+                preserve: PreserveKind::Cpu
+            },
+            "whole buffer, another_lock_open={another_lock_open}"
+        );
+    }
 }
 
 // ── classify_map_mode ──

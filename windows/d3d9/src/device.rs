@@ -14138,8 +14138,9 @@ fn snapshot_stream_binding(bound: &BoundBuffers, stream: u32, seq: u64) -> Optio
 
 /// Snapshot the bound index buffer directly into its fixed draw record.
 ///
-/// Mirrors `snapshot_bound_vertex_source`: stamps the current submit seq and
-/// collapses the draw's `start_index` into a byte offset.
+/// Mirrors `snapshot_bound_vertex_source`: stamps the current submit seq,
+/// records the index bytes the draw reads, and collapses the draw's
+/// `start_index` into a byte offset.
 fn snapshot_bound_index_source(
     dev: &DeviceInner,
     start_index: u32,

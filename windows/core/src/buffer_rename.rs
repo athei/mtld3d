@@ -18,9 +18,25 @@
 //!   reading. Preserve the old contents only if the buffer wasn't
 //!   created `D3DUSAGE_WRITEONLY` (game might read what it didn't
 //!   write).
-//! - Partial non-DISCARD contended: the index-buffer caller checks its pending
-//!   draw range and preserves the backing when a write can overlap. Vertex
-//!   buffers write in place (see `docs/STATUS.md#kept-divergences`).
+//! - Partial non-DISCARD contended: `ContendedPartial`, which each buffer
+//!   kind settles its own way.
+//!   - A vertex buffer writes in place. The (DYNAMIC) game opted into the
+//!     "I manage timing" contract (DISCARD/NOOVERWRITE discipline), the
+//!     same one non-persistent mapped-buffer APIs (e.g. OpenGL
+//!     `glBufferSubData`) make implicitly. Append-only UI batchers live
+//!     here; renaming them on every call drives memory-allocation-failure
+//!     symptoms. D3D9 promises no such thing on a plain Lock, so this is a
+//!     deliberate divergence: `docs/STATUS.md#kept-divergences` lists it
+//!     and `unix/conformance/CONFORMANCE.md` carries its conformance-site
+//!     rationale. It has no other side effect, so `d3d9` counts it into a
+//!     perf row. The overlap test the index buffer makes cannot serve
+//!     here: an indexed draw's vertex range is known only from below
+//!     (`indexed_vb_range_lower_bound`), so every window above a draw's
+//!     base vertex would overlap and a batcher would rename on every lock.
+//!   - An index buffer knows the bytes its queued draws read, so
+//!     `refine_index_lock` keeps the D3D9 contract: a window that misses
+//!     them writes in place, one that overlaps them renames with a CPU
+//!     preserve, or waits for those draws while another lock is open.
 //!
 //! `Staged` buffers get their own two rules here. `records_dirty_range`
 //! decides whether a `Lock` widens the pending-upload range at all, which
@@ -36,13 +52,15 @@
 //! `SizeToLock`.
 //!
 //! Side effects (allocate `PageBox`, sync memcpy preserve, queue
-//! retention, bump perf counters) stay in `d3d9`; this module just
-//! returns a verdict.
+//! retention, wait for queued draws, bump perf counters) stay in `d3d9`;
+//! this module just returns a verdict.
 
 use mtld3d_types::{
     D3DLOCK_DISCARD, D3DLOCK_NOOVERWRITE, D3DLOCK_READONLY, D3DPOOL_DEFAULT, D3DPOOL_MANAGED,
     D3DUSAGE_DYNAMIC,
 };
+
+use crate::dirty_range::DirtyRange;
 
 /// What the caller should do with the old backing's contents on a rename.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,8 +72,11 @@ pub enum PreserveKind {
     /// Carry the old bytes across via synchronous memcpy inside the `Lock` call.
     ///
     /// Reached by every whole-buffer non-DISCARD contended Lock (the game
-    /// may read the whole buffer via the Lock pointer — D3D9 does not
-    /// discard on a plain Lock, even for a `D3DUSAGE_WRITEONLY` buffer).
+    /// may read the whole buffer via the Lock pointer, and D3D9 does not
+    /// discard on a plain Lock, even for a `D3DUSAGE_WRITEONLY` buffer),
+    /// and by a partial index-buffer Lock whose window overlaps bytes
+    /// queued draws still read (`refine_index_lock`), whose untouched
+    /// bytes must survive in the new backing.
     /// The memcpy is synchronous because the game is allowed to read back
     /// via CPU, and a deferred GPU blit would not be visible in time.
     Cpu,
@@ -66,15 +87,35 @@ pub enum PreserveKind {
 pub enum LockPlan {
     /// Hand back a pointer into the existing backing.
     ///
-    /// Either uncontended, the caller promised no in-flight overlap
-    /// (NOOVERWRITE / READONLY), or the lock range is partial enough that
-    /// a well-behaved game won't write bytes any in-flight draw reads.
+    /// Either uncontended, or the caller promised no in-flight overlap
+    /// (NOOVERWRITE / READONLY).
     WriteInPlace,
+    /// A plain partial Lock of a backing queued draws may still read.
+    ///
+    /// D3D9 keeps the write from reaching those draws. A vertex buffer
+    /// writes in place anyway, the kept divergence the module doc
+    /// describes; an index buffer settles it with `refine_index_lock`.
+    ContendedPartial,
     /// Swap the buffer's current backing for a fresh allocation and apply `preserve`.
     ///
     /// Caller must queue the old backing for seq-gated retention before
     /// returning the Lock pointer.
     Rename { preserve: PreserveKind },
+}
+
+/// Decision for a single `Lock` call on a `Direct` index buffer.
+#[derive(Debug, PartialEq, Eq)]
+pub enum IndexLockPlan {
+    /// Hand back a pointer into the existing backing.
+    WriteInPlace,
+    /// As [`LockPlan::Rename`].
+    Rename { preserve: PreserveKind },
+    /// Wait until the GPU has finished the buffer's queued draws, then write in place.
+    ///
+    /// Another lock's pointer still maps the current backing, and what the
+    /// game writes through it after this call has to reach the backing
+    /// later draws read, which a rename would leave behind.
+    AwaitQueuedDraws,
 }
 
 /// Decide how to handle a `Lock` given the buffer's state and the caller's flags.
@@ -133,8 +174,64 @@ pub fn plan_lock(
         };
     }
 
-    // Index buffers refine this plan with the range their draws may still read.
-    LockPlan::WriteInPlace
+    // Partial non-DISCARD non-NOOVERWRITE contended Lock. `plan_lock`
+    // serves only `Direct` (DYNAMIC) buffers, where the game opted into
+    // the DISCARD/NOOVERWRITE timing contract, and the caller decides
+    // what that contract buys for its buffer kind. (Non-DYNAMIC buffers
+    // are `Staged`: their partial writes upload only the dirtied range to
+    // a separate device buffer on Unlock and never reach `plan_lock`, so
+    // there is no partial-rename race to guard against here.)
+    LockPlan::ContendedPartial
+}
+
+/// Settle a `Direct` index buffer's `Lock` against the bytes its queued draws read.
+///
+/// Only [`LockPlan::ContendedPartial`] changes: a window that misses
+/// `pending_reads` writes in place, since D3D9 keeps queued draws from
+/// seeing a write and these draws read none of its bytes. One that
+/// overlaps them renames with a CPU preserve, which carries the bytes
+/// outside the window into the new backing. While another lock is open it
+/// waits for the draws instead (see [`IndexLockPlan::AwaitQueuedDraws`]).
+/// Every other plan keeps its `plan_lock` verdict, open lock or not.
+///
+/// - `pending_reads` bounds the index bytes queued draws may still read.
+///   It may over-cover but never under-cover, or a write lands under a
+///   draw that reads it.
+/// - `offset_to_lock` / `size_to_lock` are the lock window, a
+///   `size_to_lock` of 0 meaning to end of buffer per D3D9, and
+///   `logical_len` is the buffer's D3D9-visible length.
+/// - `another_lock_open` is whether a `Lock` on the buffer has not yet
+///   been ended by its `Unlock`.
+#[must_use]
+pub const fn refine_index_lock(
+    plan: LockPlan,
+    pending_reads: DirtyRange,
+    offset_to_lock: u32,
+    size_to_lock: u32,
+    logical_len: u32,
+    another_lock_open: bool,
+) -> IndexLockPlan {
+    match plan {
+        LockPlan::WriteInPlace => IndexLockPlan::WriteInPlace,
+        LockPlan::Rename { preserve } => IndexLockPlan::Rename { preserve },
+        LockPlan::ContendedPartial => {
+            let requested_end = offset_to_lock.saturating_add(size_to_lock);
+            let end = if size_to_lock == 0 || requested_end > logical_len {
+                logical_len
+            } else {
+                requested_end
+            };
+            if !pending_reads.overlaps(offset_to_lock, end) {
+                IndexLockPlan::WriteInPlace
+            } else if another_lock_open {
+                IndexLockPlan::AwaitQueuedDraws
+            } else {
+                IndexLockPlan::Rename {
+                    preserve: PreserveKind::Cpu,
+                }
+            }
+        }
+    }
 }
 
 /// How a VB/IB's CPU writes reach the GPU — chosen once at creation.
