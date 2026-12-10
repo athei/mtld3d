@@ -1069,6 +1069,12 @@ impl PsLocalSweep {
 
     fn check(&mut self, ps: &FfPsKey, variant: VariantKey) {
         let msl = emit_ps_ff_named(ps, variant, DEFAULT_PS_ENTRY);
+        assert_eq!(
+            (ps.sampled_stage_mask(), ps.reads_temp()),
+            text_sampled_stages_and_temp(ps),
+            "the key's sampled stages and temporary reader differ from the text's for {ps:?}:\n{msl}"
+        );
+        assert_canonical_emits_the_same(ps, variant, &msl);
         if self.checked.contains(&msl) {
             return;
         }
@@ -1103,6 +1109,92 @@ impl PsLocalSweep {
             "locals declared without a reader, each with one key that declares it:\n{report}"
         );
     }
+}
+
+/// Does an emitted stage expression read the local called `name`?
+///
+/// The identifier itself: a longer name that merely contains it is not a read,
+/// and neither is a field of something else.
+fn names_local(expr: &str, name: &str) -> bool {
+    let bytes = expr.as_bytes();
+    let boundary = |b: u8| !(b.is_ascii_alphanumeric() || b == b'_');
+    expr.match_indices(name).any(|(at, _)| {
+        let before = at == 0 || (boundary(bytes[at - 1]) && bytes[at - 1] != b'.');
+        let end = at + name.len();
+        before && (end == bytes.len() || boundary(bytes[end]))
+    })
+}
+
+/// The oracle for [`FfPsKey::sampled_stage_mask`] and `reads_temp`, read off the emitted text.
+///
+/// A stage with expressions samples when one of them names its texture local,
+/// unless it writes a temporary nothing reads. A bump-environment stage, which
+/// has no expressions, samples when it has a texture and the next stage
+/// samples. The temporary is read when any expression names it.
+fn text_sampled_stages_and_temp(ps: &FfPsKey) -> (u16, bool) {
+    use super::{FfStageResult, StageAlpha, stage_expressions};
+    let active = ps.active_stages();
+    let exprs: Vec<Option<(String, StageAlpha)>> = active
+        .iter()
+        .enumerate()
+        .map(|(i, stage)| (!stage.is_bump_env()).then(|| stage_expressions(*stage, i)))
+        .collect();
+    let alpha_names =
+        |alpha: &StageAlpha, name: &str| matches!(alpha, StageAlpha::Op(e) if names_local(e, name));
+    let reads_temp = exprs
+        .iter()
+        .flatten()
+        .any(|(color, alpha)| names_local(color, "temp") || alpha_names(alpha, "temp"));
+    let mut mask = 0u16;
+    for (i, (stage, expressions)) in active.iter().zip(&exprs).enumerate().rev() {
+        let samples = match expressions {
+            None => stage.has_texture() && mask & (1u16 << (i + 1)) != 0,
+            Some(_) if stage.result() == FfStageResult::Temp && !reads_temp => false,
+            Some((color, alpha)) => {
+                let texture = format!("t{i}");
+                names_local(color, &texture) || alpha_names(alpha, &texture)
+            }
+        };
+        if samples {
+            mask |= 1u16 << i;
+        }
+    }
+    (mask, reads_temp)
+}
+
+/// The highest `ps_c` row the emitted text reads, plus one.
+fn constant_rows_read(msl: &str) -> u8 {
+    msl.match_indices("ps_c[")
+        .map(|(at, open)| {
+            let digits: String = msl[at + open.len()..]
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
+            digits.parse::<u8>().expect("a ps_c row is a literal") + 1
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// The canonical form of `ps` emits `msl`, is its own canonical form, and binds every row it reads.
+fn assert_canonical_emits_the_same(ps: &FfPsKey, variant: VariantKey, msl: &str) {
+    let canonical = ps.canonical();
+    assert_eq!(
+        emit_ps_ff_named(&canonical, variant, DEFAULT_PS_ENTRY),
+        msl,
+        "the canonical key {canonical:?} emits other text than {ps:?}"
+    );
+    assert_eq!(canonical.canonical(), canonical, "{ps:?}");
+    assert!(
+        canonical.constant_rows() >= constant_rows_read(msl),
+        "{canonical:?} binds {} constant rows and the text reads more:\n{msl}",
+        canonical.constant_rows()
+    );
+    assert_eq!(
+        canonical.sampled_stage_mask(),
+        ps.sampled_stage_mask(),
+        "{ps:?}"
+    );
 }
 
 /// Every D3D9 texture operation, plus an undefined code for the fallback arm.
@@ -2232,16 +2324,11 @@ fn a_texture_sample_and_a_temporary_nothing_reads_are_not_emitted() {
     assert!(!dropped.contains("float4 t0 ="), "{dropped}");
     assert!(!dropped.contains("s0.sample"), "{dropped}");
     assert!(!dropped.contains("temp"), "{dropped}");
-    // The texture and sampler arguments are the binding layout, not a local,
-    // so they stay exactly where the encoder expects them.
-    assert!(
-        dropped.contains("texture2d<float> s0 [[texture(0)]]"),
-        "{dropped}"
-    );
-    assert!(
-        dropped.contains("sampler samp0 [[sampler(0)]]"),
-        "{dropped}"
-    );
+    // The texture and sampler arguments follow the sampled stages, the set the
+    // encoder binds, so an unsampled texture is not declared either.
+    assert_eq!(ps.sampled_stage_mask(), 0);
+    assert!(!dropped.contains("[[texture(0)]]"), "{dropped}");
+    assert!(!dropped.contains("[[sampler(0)]]"), "{dropped}");
     assert!(
         dropped.contains("current = float4((current).rgb, (current).a);"),
         "{dropped}"
@@ -3731,8 +3818,9 @@ fn disabled_alpha_samples_no_texture_the_color_does_not_read() {
         msl.contains("current = float4((current).rgb, (current).a);"),
         "{msl}"
     );
-    // The declaration follows the bound texture, not the operations.
-    assert_eq!(key.sampled_stage_mask(), 0b10);
+    // The declaration follows the sample, not the bound texture.
+    assert_eq!(key.sampled_stage_mask(), 0);
+    assert!(!msl.contains("[[texture(1)]]"), "{msl}");
 }
 
 #[test]
@@ -4939,18 +5027,23 @@ fn a_stage_that_reads_no_arg0_keys_the_seven_bytes_it_keyed_before() {
     };
     assert_eq!(size_of::<FfStage>(), 7);
     assert_eq!(size_of::<FfPsKey>(), 58);
-    // The stage key without ARG0: the op and argument bytes as written, and
-    // the flags byte holding only the texture bit.
-    let expected = |op: u32| FfStage {
-        color_op: narrow(op),
-        color_arg1: narrow(D3DTA_TEXTURE),
-        color_arg2: narrow(D3DTA_CURRENT | D3DTA_ALPHAREPLICATE),
-        alpha_op: narrow(op),
-        alpha_arg1: narrow(D3DTA_TEXTURE),
-        alpha_arg2: narrow(D3DTA_CURRENT),
-        flags: FfStageFlags::HAS_TEXTURE,
+    // The stage key built with no ARG0 state at all.
+    let expected = |op: u32| {
+        ps_from_stage_states(
+            &[
+                (0, D3DTSS_COLOROP, op),
+                (0, D3DTSS_COLORARG2, D3DTA_CURRENT | D3DTA_ALPHAREPLICATE),
+                (0, D3DTSS_ALPHAOP, op),
+            ],
+            1,
+        )
+        .0
+        .stages[0]
     };
     for op in (D3DTOP_SELECTARG1..=D3DTOP_LERP).filter(|&op| !super::op_reads_arg0(op)) {
+        let expected_stage = expected(op);
+        assert_eq!(expected_stage.color_arg0(), 0, "op {op}");
+        assert_eq!(expected_stage.alpha_arg0(), 0, "op {op}");
         for arg0 in every_narrowed_argument() {
             let (key, _) = ps_from_stage_states(
                 &[
@@ -4962,7 +5055,7 @@ fn a_stage_that_reads_no_arg0_keys_the_seven_bytes_it_keyed_before() {
                 ],
                 1,
             );
-            assert_eq!(key.stages[0], expected(op), "op {op}, ARG0 {arg0:#x}");
+            assert_eq!(key.stages[0], expected_stage, "op {op}, ARG0 {arg0:#x}");
         }
     }
 }

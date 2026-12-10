@@ -29,13 +29,17 @@ use mtld3d_types::{
     D3DTSS_BUMPENVMAT11, D3DTSS_COLORARG0, D3DTSS_COLOROP, D3DTSS_CONSTANT, D3DTSS_TEXCOORDINDEX,
     D3DTSS_TEXTURETRANSFORMFLAGS, D3DTSS8_ADDRESSU, RENDER_STATE_COUNT, render_state_defaults,
 };
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{
     FfState, FfVsLayout, LAST_TEXTURE_STAGE, TssWriteFeeds, VariantFlags, VariantKey,
     build_fog_color_bytes, clamp_texture_stage_state, stage_enum_value,
     texture_stage_state_in_table, tss_write_feeds, variant_alpha_func,
 };
-use crate::convert::FfVsLayoutFlags;
+use crate::{
+    convert::FfVsLayoutFlags,
+    dxso::{DEFAULT_PS_ENTRY, FfPsKey, FfStage, emit_ps_ff_named},
+};
 
 fn rs() -> [u32; RENDER_STATE_COUNT] {
     render_state_defaults()
@@ -626,7 +630,7 @@ fn texture_op_outside_the_space_reads_the_stage_default() {
         let mut state = FfState::new();
         state.set_texture_stage_state(0, D3DTSS_COLOROP as usize, op);
         assert!(!state.texture_op_warn_fired(D3DTSS_COLOROP as usize, op));
-        let key = state.build_ps_key(&rs(), 0);
+        let key = state.build_raw_ps_key(&rs(), 0);
         assert_eq!(u32::from(key.stages[0].color_op), D3DTOP_MODULATE);
     }
 }
@@ -2132,7 +2136,7 @@ fn resultarg_narrows_to_the_typed_destination_and_preserves_raw_state() {
     let rs = render_state_defaults();
     for value in [D3DTA_TEMP, D3DTA_CURRENT, 0, 0x105, u32::MAX] {
         state.set_texture_stage_state(0, D3DTSS_RESULTARG as usize, value);
-        let key = state.build_ps_key(&rs, 1);
+        let key = state.build_raw_ps_key(&rs, 1);
         assert_eq!(
             state.texture_stage_states[0][D3DTSS_RESULTARG as usize],
             value
@@ -2148,7 +2152,7 @@ fn resultarg_narrows_to_the_typed_destination_and_preserves_raw_state() {
         assert!(key.stages[0].has_texture());
     }
     assert_eq!(
-        FfState::new().build_ps_key(&rs, 0).stages[0].result(),
+        FfState::new().build_raw_ps_key(&rs, 0).stages[0].result(),
         FfStageResult::Current
     );
 }
@@ -3199,4 +3203,807 @@ fn ps_key_with_stage_zero_disabled_keys_no_stage_state() {
     assert_eq!(plain.build_ps_key(&rs(), 0), key);
     assert_eq!(key.tt_projected_mask, 0);
     assert_eq!(key.sampled_stage_mask(), 0);
+}
+
+/// One stage-state write: stage, `D3DTSS_*` type and value.
+type StageWrite = (usize, u32, u32);
+
+/// The raw and canonical pixel keys of `writes` on a fresh state with the `bound` textures.
+fn ps_keys(writes: &[StageWrite], bound: u8) -> (FfPsKey, FfPsKey) {
+    let mut ff = FfState::new();
+    for &(stage, ty, value) in writes {
+        ff.set_texture_stage_state(stage, ty as usize, value);
+    }
+    (
+        ff.build_raw_ps_key(&rs(), bound),
+        ff.build_ps_key(&rs(), bound),
+    )
+}
+
+fn emit_ps(key: &FfPsKey) -> String {
+    emit_ps_ff_named(key, VariantKey::default(), DEFAULT_PS_ENTRY)
+}
+
+/// Two states that differ in one field the cascade does not read build one key.
+///
+/// That key emits the text each state's raw key emits.
+fn assert_one_ps_key(a: (&[StageWrite], u8), b: (&[StageWrite], u8)) {
+    let (raw_a, key_a) = ps_keys(a.0, a.1);
+    let (raw_b, key_b) = ps_keys(b.0, b.1);
+    assert_ne!(
+        raw_a, raw_b,
+        "the two states key apart before the canonical pass"
+    );
+    assert_eq!(key_a, key_b);
+    assert_eq!(emit_ps(&key_a), emit_ps(&raw_a));
+    assert_eq!(emit_ps(&key_b), emit_ps(&raw_b));
+}
+
+/// Two states that differ in one field the cascade reads build two keys and two shaders.
+fn assert_ps_keys_apart(a: (&[StageWrite], u8), b: (&[StageWrite], u8)) {
+    let (raw_a, key_a) = ps_keys(a.0, a.1);
+    let (raw_b, key_b) = ps_keys(b.0, b.1);
+    assert_ne!(key_a, key_b);
+    assert_ne!(emit_ps(&key_a), emit_ps(&key_b));
+    assert_eq!(emit_ps(&key_a), emit_ps(&raw_a));
+    assert_eq!(emit_ps(&key_b), emit_ps(&raw_b));
+}
+
+#[test]
+fn an_argument_the_operation_does_not_read_keys_nothing() {
+    use mtld3d_types::{D3DTA_DIFFUSE, D3DTA_SPECULAR, D3DTOP_SELECTARG1, D3DTSS_COLORARG2};
+    let with = |op: u32, arg2: u32| [(0, D3DTSS_COLOROP, op), (0, D3DTSS_COLORARG2, arg2)];
+    assert_one_ps_key(
+        (&with(D3DTOP_SELECTARG1, D3DTA_DIFFUSE), 1),
+        (&with(D3DTOP_SELECTARG1, D3DTA_SPECULAR), 1),
+    );
+    assert_ps_keys_apart(
+        (&with(D3DTOP_MODULATE, D3DTA_DIFFUSE), 1),
+        (&with(D3DTOP_MODULATE, D3DTA_SPECULAR), 1),
+    );
+}
+
+#[test]
+fn a_stage_reading_a_missing_texture_keys_as_a_select_of_current() {
+    use mtld3d_types::{
+        D3DTA_CURRENT, D3DTA_DIFFUSE, D3DTA_SPECULAR, D3DTOP_ADD, D3DTOP_LERP, D3DTOP_SELECTARG1,
+        D3DTSS_ALPHAARG1, D3DTSS_COLORARG1, D3DTSS_COLORARG2,
+    };
+    let modulate = [(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE)];
+    let add = [
+        (0, D3DTSS_COLOROP, D3DTOP_ADD),
+        (0, D3DTSS_COLORARG2, D3DTA_SPECULAR),
+    ];
+    let lerp = [
+        (0, D3DTSS_COLOROP, D3DTOP_LERP),
+        (0, D3DTSS_COLORARG0, D3DTA_SPECULAR),
+    ];
+    let select_current = [
+        (0, D3DTSS_COLOROP, D3DTOP_SELECTARG1),
+        (0, D3DTSS_COLORARG1, D3DTA_CURRENT),
+        (0, D3DTSS_ALPHAARG1, D3DTA_CURRENT),
+    ];
+    assert_one_ps_key((&modulate, 0), (&add, 0));
+    assert_one_ps_key((&modulate, 0), (&lerp, 0));
+    assert_one_ps_key((&modulate, 0), (&select_current, 0));
+    assert_ps_keys_apart((&modulate, 1), (&add, 1));
+}
+
+#[test]
+fn an_alpha_the_stage_keeps_or_the_colour_writes_keys_nothing() {
+    use mtld3d_types::{
+        D3DTA_DIFFUSE, D3DTA_SPECULAR, D3DTOP_ADD, D3DTOP_DISABLE, D3DTOP_DOTPRODUCT3,
+        D3DTSS_ALPHAARG1,
+    };
+    let disabled = |arg1: u32| {
+        [
+            (0, D3DTSS_ALPHAOP, D3DTOP_DISABLE),
+            (0, D3DTSS_ALPHAARG1, arg1),
+        ]
+    };
+    assert_one_ps_key(
+        (&disabled(D3DTA_DIFFUSE), 1),
+        (&disabled(D3DTA_SPECULAR), 1),
+    );
+    let enabled = |arg1: u32| {
+        [
+            (0, D3DTSS_ALPHAOP, D3DTOP_MODULATE),
+            (0, D3DTSS_ALPHAARG1, arg1),
+        ]
+    };
+    assert_ps_keys_apart((&enabled(D3DTA_DIFFUSE), 1), (&enabled(D3DTA_SPECULAR), 1));
+    let dot3 = |alpha_op: u32| {
+        [
+            (0, D3DTSS_COLOROP, D3DTOP_DOTPRODUCT3),
+            (0, D3DTSS_ALPHAOP, alpha_op),
+        ]
+    };
+    assert_one_ps_key((&dot3(D3DTOP_MODULATE), 1), (&dot3(D3DTOP_ADD), 1));
+    let modulate = |alpha_op: u32| [(0, D3DTSS_ALPHAOP, alpha_op)];
+    assert_ps_keys_apart((&modulate(D3DTOP_MODULATE), 1), (&modulate(D3DTOP_ADD), 1));
+}
+
+#[test]
+fn an_alpha_writing_its_own_register_back_keys_as_a_kept_alpha() {
+    use mtld3d_types::{
+        D3DTA_CURRENT, D3DTA_DIFFUSE, D3DTA_TEMP, D3DTOP_ADD, D3DTOP_DISABLE, D3DTOP_SELECTARG1,
+        D3DTSS_ALPHAARG1, D3DTSS_COLORARG1, D3DTSS_RESULTARG,
+    };
+    let alpha = |op: u32, arg1: u32| [(0, D3DTSS_ALPHAOP, op), (0, D3DTSS_ALPHAARG1, arg1)];
+    assert_one_ps_key(
+        (&alpha(D3DTOP_SELECTARG1, D3DTA_CURRENT), 1),
+        (&alpha(D3DTOP_DISABLE, D3DTA_CURRENT), 1),
+    );
+    assert_ps_keys_apart(
+        (&alpha(D3DTOP_SELECTARG1, D3DTA_DIFFUSE), 1),
+        (&alpha(D3DTOP_DISABLE, D3DTA_DIFFUSE), 1),
+    );
+    // A temporary whose only reader is such an alpha stays read, so the stage
+    // writing it stays emitted.
+    let temp = |op: u32| {
+        [
+            (0, D3DTSS_RESULTARG, D3DTA_TEMP),
+            (0, D3DTSS_ALPHAOP, op),
+            (0, D3DTSS_ALPHAARG1, D3DTA_TEMP),
+            (1, D3DTSS_COLOROP, D3DTOP_ADD),
+            (1, D3DTSS_COLORARG1, D3DTA_DIFFUSE),
+            (1, D3DTSS_RESULTARG, D3DTA_TEMP),
+            (1, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1),
+            (1, D3DTSS_ALPHAARG1, D3DTA_TEMP),
+        ]
+    };
+    let (_, key) = ps_keys(&temp(D3DTOP_SELECTARG1), 1);
+    assert!(emit_ps(&key).contains("float4 temp = "));
+    assert_one_ps_key((&temp(D3DTOP_SELECTARG1), 1), (&temp(D3DTOP_DISABLE), 1));
+    // With another reader, every such alpha keys as kept.
+    let reads_temp = [
+        (1, D3DTSS_COLOROP, D3DTOP_SELECTARG1),
+        (1, D3DTSS_COLORARG1, D3DTA_TEMP),
+    ];
+    let with_reader = |op: u32| [temp(op).as_slice(), &reads_temp].concat();
+    assert_one_ps_key(
+        (&with_reader(D3DTOP_SELECTARG1), 1),
+        (&with_reader(D3DTOP_DISABLE), 1),
+    );
+    // The temporary is not a stage writing CURRENT's own register.
+    let current = |op: u32| [(0, D3DTSS_ALPHAOP, op), (0, D3DTSS_ALPHAARG1, D3DTA_TEMP)];
+    assert_ps_keys_apart(
+        (&current(D3DTOP_SELECTARG1), 1),
+        (&current(D3DTOP_DISABLE), 1),
+    );
+}
+
+#[test]
+fn a_texture_the_cascade_does_not_sample_keys_nothing() {
+    use mtld3d_types::{
+        D3DTA_DIFFUSE, D3DTOP_SELECTARG1, D3DTSS_ALPHAARG1, D3DTSS_COLORARG1, D3DTTFF_COUNT3,
+        D3DTTFF_PROJECTED,
+    };
+    let select = |arg: u32| {
+        [
+            (0, D3DTSS_COLOROP, D3DTOP_SELECTARG1),
+            (0, D3DTSS_COLORARG1, arg),
+            (0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1),
+            (0, D3DTSS_ALPHAARG1, arg),
+        ]
+    };
+    assert_one_ps_key((&select(D3DTA_DIFFUSE), 1), (&select(D3DTA_DIFFUSE), 0));
+    assert_ps_keys_apart((&select(D3DTA_TEXTURE), 1), (&select(D3DTA_TEXTURE), 0));
+    // Only the sampled stages bind and declare a texture.
+    assert_eq!(ps_keys(&select(D3DTA_DIFFUSE), 1).1.sampled_stage_mask(), 0);
+    assert_eq!(ps_keys(&select(D3DTA_TEXTURE), 1).1.sampled_stage_mask(), 1);
+    // Only a sampled stage divides its coordinate.
+    let projected = |arg: u32| {
+        [
+            select(arg).as_slice(),
+            &[(
+                0,
+                D3DTSS_TEXTURETRANSFORMFLAGS,
+                D3DTTFF_COUNT3 | D3DTTFF_PROJECTED,
+            )],
+        ]
+        .concat()
+    };
+    assert_one_ps_key((&select(D3DTA_DIFFUSE), 1), (&projected(D3DTA_DIFFUSE), 1));
+    assert_ps_keys_apart((&select(D3DTA_TEXTURE), 1), (&projected(D3DTA_TEXTURE), 1));
+}
+
+#[test]
+fn a_bump_stage_whose_next_stage_does_not_sample_keys_as_a_silent_stage() {
+    use mtld3d_types::{D3DTA_DIFFUSE, D3DTOP_SELECTARG1, D3DTSS_COLORARG1};
+    // The bump stage's own argument names no texture, so it stays a bump
+    // stage with or without one.
+    let pair = |bump: u32, next_arg: u32| {
+        [
+            (0, D3DTSS_COLOROP, bump),
+            (0, D3DTSS_COLORARG1, D3DTA_DIFFUSE),
+            (1, D3DTSS_COLOROP, D3DTOP_SELECTARG1),
+            (1, D3DTSS_COLORARG1, next_arg),
+        ]
+    };
+    assert_one_ps_key(
+        (&pair(D3DTOP_BUMPENVMAP, D3DTA_DIFFUSE), 0b11),
+        (&pair(D3DTOP_BUMPENVMAPLUMINANCE, D3DTA_DIFFUSE), 0b11),
+    );
+    assert_one_ps_key(
+        (&pair(D3DTOP_BUMPENVMAP, D3DTA_DIFFUSE), 0b11),
+        (&pair(D3DTOP_BUMPENVMAP, D3DTA_DIFFUSE), 0b10),
+    );
+    assert_ps_keys_apart(
+        (&pair(D3DTOP_BUMPENVMAP, D3DTA_TEXTURE), 0b11),
+        (&pair(D3DTOP_BUMPENVMAPLUMINANCE, D3DTA_TEXTURE), 0b11),
+    );
+    assert_ps_keys_apart(
+        (&pair(D3DTOP_BUMPENVMAP, D3DTA_TEXTURE), 0b11),
+        (&pair(D3DTOP_BUMPENVMAP, D3DTA_TEXTURE), 0b10),
+    );
+}
+
+#[test]
+fn a_stage_writing_a_temporary_nothing_reads_keys_as_a_silent_stage() {
+    use mtld3d_types::{
+        D3DTA_DIFFUSE, D3DTA_SPECULAR, D3DTA_TEMP, D3DTOP_ADD, D3DTOP_SELECTARG1, D3DTSS_COLORARG1,
+        D3DTSS_COLORARG2, D3DTSS_RESULTARG,
+    };
+    let temp = |op: u32, arg2: u32| {
+        [
+            (0, D3DTSS_COLOROP, op),
+            (0, D3DTSS_COLORARG2, arg2),
+            (0, D3DTSS_RESULTARG, D3DTA_TEMP),
+            (1, D3DTSS_COLOROP, D3DTOP_SELECTARG1),
+            (1, D3DTSS_COLORARG1, D3DTA_DIFFUSE),
+        ]
+    };
+    assert_one_ps_key(
+        (&temp(D3DTOP_MODULATE, D3DTA_DIFFUSE), 1),
+        (&temp(D3DTOP_ADD, D3DTA_SPECULAR), 0),
+    );
+    let read = |op: u32, arg2: u32| {
+        [
+            temp(op, arg2).as_slice(),
+            &[(1, D3DTSS_COLORARG1, D3DTA_TEMP)],
+        ]
+        .concat()
+    };
+    assert_ps_keys_apart(
+        (&read(D3DTOP_MODULATE, D3DTA_DIFFUSE), 1),
+        (&read(D3DTOP_ADD, D3DTA_SPECULAR), 1),
+    );
+}
+
+#[test]
+fn operations_written_as_another_key_as_that_operation() {
+    use mtld3d_types::{
+        D3DTA_DIFFUSE, D3DTA_SPECULAR, D3DTA_TFACTOR, D3DTOP_ADD, D3DTOP_BLENDTEXTUREALPHA,
+        D3DTOP_BLENDTEXTUREALPHAPM, D3DTOP_SELECTARG1, D3DTOP_SELECTARG2, D3DTSS_COLORARG1,
+        D3DTSS_COLORARG2,
+    };
+    let op = |op: u32, arg1: u32, arg2: u32| {
+        [
+            (0, D3DTSS_COLOROP, op),
+            (0, D3DTSS_COLORARG1, arg1),
+            (0, D3DTSS_COLORARG2, arg2),
+        ]
+    };
+    // The emitter renders PREMODULATE as its first argument.
+    assert_one_ps_key(
+        (&op(D3DTOP_PREMODULATE, D3DTA_DIFFUSE, D3DTA_SPECULAR), 1),
+        (&op(D3DTOP_PREMODULATE, D3DTA_DIFFUSE, D3DTA_TFACTOR), 1),
+    );
+    assert_one_ps_key(
+        (&op(D3DTOP_PREMODULATE, D3DTA_DIFFUSE, D3DTA_SPECULAR), 1),
+        (&op(D3DTOP_SELECTARG1, D3DTA_DIFFUSE, D3DTA_TFACTOR), 1),
+    );
+    assert_one_ps_key(
+        (&op(D3DTOP_SELECTARG2, D3DTA_SPECULAR, D3DTA_DIFFUSE), 1),
+        (&op(D3DTOP_SELECTARG1, D3DTA_DIFFUSE, D3DTA_TFACTOR), 1),
+    );
+    // Without a texture the texture alpha is zero: BLENDTEXTUREALPHA selects
+    // its second argument and BLENDTEXTUREALPHAPM adds its two.
+    assert_one_ps_key(
+        (
+            &op(D3DTOP_BLENDTEXTUREALPHA, D3DTA_DIFFUSE, D3DTA_SPECULAR),
+            0,
+        ),
+        (
+            &op(D3DTOP_BLENDTEXTUREALPHA, D3DTA_TFACTOR, D3DTA_SPECULAR),
+            0,
+        ),
+    );
+    assert_one_ps_key(
+        (
+            &op(D3DTOP_BLENDTEXTUREALPHA, D3DTA_DIFFUSE, D3DTA_SPECULAR),
+            0,
+        ),
+        (&op(D3DTOP_SELECTARG1, D3DTA_SPECULAR, D3DTA_TFACTOR), 0),
+    );
+    assert_ps_keys_apart(
+        (
+            &op(D3DTOP_BLENDTEXTUREALPHA, D3DTA_DIFFUSE, D3DTA_SPECULAR),
+            1,
+        ),
+        (
+            &op(D3DTOP_BLENDTEXTUREALPHA, D3DTA_TFACTOR, D3DTA_SPECULAR),
+            1,
+        ),
+    );
+    assert_one_ps_key(
+        (
+            &op(D3DTOP_BLENDTEXTUREALPHAPM, D3DTA_DIFFUSE, D3DTA_SPECULAR),
+            0,
+        ),
+        (&op(D3DTOP_ADD, D3DTA_DIFFUSE, D3DTA_SPECULAR), 0),
+    );
+    assert_ps_keys_apart(
+        (
+            &op(D3DTOP_BLENDTEXTUREALPHAPM, D3DTA_DIFFUSE, D3DTA_SPECULAR),
+            1,
+        ),
+        (&op(D3DTOP_ADD, D3DTA_DIFFUSE, D3DTA_SPECULAR), 1),
+    );
+}
+
+/// One field of a shader key: its name with any index, its name without, and its value.
+type KeyField = (String, String, u64);
+
+/// Push every flag of `flags` as a field of its own, by the flag's name.
+fn push_flag_fields<F: bitflags::Flags>(fields: &mut Vec<KeyField>, prefix: &str, flags: &F)
+where
+    F::Bits: Into<u64>,
+{
+    for flag in F::FLAGS {
+        let name = format!("{prefix}.{}", flag.name());
+        let value = flags.bits() & flag.value().bits();
+        fields.push((name.clone(), name, value.into()));
+    }
+}
+
+/// Push `value` as a field `name[i]` per element, aggregated as `name`.
+fn push_array_fields(fields: &mut Vec<KeyField>, name: &str, values: &[u8]) {
+    for (i, value) in values.iter().enumerate() {
+        fields.push((format!("{name}[{i}]"), name.to_string(), u64::from(*value)));
+    }
+}
+
+/// Every field of a pixel key, by name.
+///
+/// Destructured without a rest pattern, so a new field fails to compile here
+/// until the guard sweep reports it.
+fn ps_key_fields(key: &FfPsKey) -> Vec<KeyField> {
+    let FfPsKey {
+        stages,
+        specular_add,
+        tt_projected_mask,
+    } = key;
+    let mut fields = Vec::new();
+    for (i, stage) in stages.iter().enumerate() {
+        let FfStage {
+            color_op,
+            color_arg1,
+            color_arg2,
+            alpha_op,
+            alpha_arg1,
+            alpha_arg2,
+            flags,
+        } = stage;
+        for (name, value) in [
+            ("stages.color_op", color_op),
+            ("stages.color_arg1", color_arg1),
+            ("stages.color_arg2", color_arg2),
+            ("stages.alpha_op", alpha_op),
+            ("stages.alpha_arg1", alpha_arg1),
+            ("stages.alpha_arg2", alpha_arg2),
+        ] {
+            fields.push((format!("{name}[{i}]"), name.to_string(), u64::from(*value)));
+        }
+        let mut stage_flags = Vec::new();
+        push_flag_fields(&mut stage_flags, "stages.flags", flags);
+        fields.extend(
+            stage_flags
+                .into_iter()
+                .map(|(name, aggregate, value)| (format!("{name}[{i}]"), aggregate, value)),
+        );
+    }
+    fields.push((
+        "specular_add".to_string(),
+        "specular_add".to_string(),
+        u64::from(*specular_add),
+    ));
+    let bits: Vec<u8> = (0..8).map(|i| (tt_projected_mask >> i) & 1).collect();
+    push_array_fields(&mut fields, "tt_projected_mask", &bits);
+    fields
+}
+
+/// Every field of a variant key, by name; destructured as [`ps_key_fields`] is.
+fn variant_fields(variant: &VariantKey) -> Vec<KeyField> {
+    let VariantKey {
+        alpha_func,
+        fog_mode,
+        fog_table_mode,
+        linked_input_mask,
+        depth_sampler_mask,
+        depth_fetch_mask,
+        fetch4_mask,
+        fetch4_alpha_mask,
+        raw_depth_red_mask,
+        volume_sampler_mask,
+        cube_sampler_mask,
+        point_filter_mask,
+        tt_projected_mask,
+        color_out_mask,
+        sample_mask,
+        flags,
+    } = *variant;
+    let mut fields: Vec<KeyField> = [
+        ("variant.alpha_func", u64::from(alpha_func)),
+        ("variant.fog_mode", u64::from(fog_mode)),
+        ("variant.fog_table_mode", u64::from(fog_table_mode)),
+        ("variant.linked_input_mask", u64::from(linked_input_mask)),
+        ("variant.depth_sampler_mask", u64::from(depth_sampler_mask)),
+        ("variant.depth_fetch_mask", u64::from(depth_fetch_mask)),
+        ("variant.fetch4_mask", u64::from(fetch4_mask)),
+        ("variant.fetch4_alpha_mask", u64::from(fetch4_alpha_mask)),
+        ("variant.raw_depth_red_mask", u64::from(raw_depth_red_mask)),
+        (
+            "variant.volume_sampler_mask",
+            u64::from(volume_sampler_mask),
+        ),
+        ("variant.cube_sampler_mask", u64::from(cube_sampler_mask)),
+        ("variant.point_filter_mask", u64::from(point_filter_mask)),
+        ("variant.tt_projected_mask", u64::from(tt_projected_mask)),
+        ("variant.color_out_mask", u64::from(color_out_mask)),
+        ("variant.sample_mask", u64::from(sample_mask)),
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.to_string(), name.to_string(), value))
+    .collect();
+    push_flag_fields(&mut fields, "variant.flags", &flags);
+    fields
+}
+
+/// A guard sweep: states that each emit a shader, checked for two keys emitting one text.
+struct GuardSweep {
+    /// The first state that emitted each text, with its key fields.
+    seen: FxHashMap<String, (Vec<KeyField>, String)>,
+    /// Every value each field took, by the field's name without an index.
+    values: FxHashMap<String, FxHashSet<u64>>,
+    /// Pairs of states with different keys and one text.
+    collisions: Vec<String>,
+}
+
+impl GuardSweep {
+    fn new() -> Self {
+        Self {
+            seen: FxHashMap::default(),
+            values: FxHashMap::default(),
+            collisions: Vec::new(),
+        }
+    }
+
+    fn record(&mut self, text: String, fields: Vec<KeyField>, what: &str) {
+        for (_, name, value) in &fields {
+            self.values.entry(name.clone()).or_default().insert(*value);
+        }
+        match self.seen.get(&text) {
+            Some((other, other_what)) if *other != fields => {
+                let diff = other
+                    .iter()
+                    .zip(&fields)
+                    .filter(|(a, b)| a.2 != b.2)
+                    .map(|(a, b)| format!("{} {} / {}", a.0, a.2, b.2))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                self.collisions
+                    .push(format!("{other_what} / {what}: {diff}"));
+            }
+            Some(_) => {}
+            None => {
+                self.seen.insert(text, (fields, what.to_string()));
+            }
+        }
+    }
+
+    /// No two keys emitted one text, and every field not `excluded` took two values or more.
+    fn assert_sound(&self, excluded: &[(&str, &str)]) {
+        assert!(
+            self.collisions.is_empty(),
+            "{} pairs of keys emit one shader, each with the fields they differ in:\n{}",
+            self.collisions.len(),
+            self.collisions
+                .iter()
+                .take(40)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        for (name, reason) in excluded {
+            assert!(
+                self.values.contains_key(*name),
+                "`{name}` is excluded ({reason}) but is no key field"
+            );
+        }
+        let mut unswept: Vec<&String> = self
+            .values
+            .iter()
+            .filter(|(name, values)| values.len() < 2 && !excluded.iter().any(|(e, _)| e == name))
+            .map(|(name, _)| name)
+            .collect();
+        unswept.sort();
+        assert!(
+            unswept.is_empty(),
+            "fields the sweep never varies, to sweep or to exclude with a reason: {unswept:?}"
+        );
+    }
+}
+
+/// Every narrowed `D3DTA_*` argument: each source with each modifier pair.
+fn narrowed_arguments() -> Vec<u32> {
+    use mtld3d_types::{D3DTA_ALPHAREPLICATE, D3DTA_COMPLEMENT, D3DTA_CONSTANT};
+    (0..=D3DTA_CONSTANT)
+        .flat_map(|source| {
+            [
+                0,
+                D3DTA_COMPLEMENT,
+                D3DTA_ALPHAREPLICATE,
+                D3DTA_COMPLEMENT | D3DTA_ALPHAREPLICATE,
+            ]
+            .map(|modifiers| source | modifiers)
+        })
+        .collect()
+}
+
+/// One pixel state of the guard sweep.
+struct PsGuardCase {
+    what: String,
+    stages: Vec<StageWrite>,
+    render: Vec<(u32, u32)>,
+    bound: u8,
+    perspective: bool,
+}
+
+impl PsGuardCase {
+    fn with(&self, what: &str, stages: &[StageWrite], render: &[(u32, u32)]) -> Self {
+        Self {
+            what: format!("{} + {what}", self.what),
+            stages: [self.stages.as_slice(), stages].concat(),
+            render: [self.render.as_slice(), render].concat(),
+            bound: self.bound,
+            perspective: self.perspective,
+        }
+    }
+
+    /// This state's raw key, canonical key and variant.
+    fn keys(&self) -> (FfPsKey, FfPsKey, VariantKey) {
+        let mut ff = FfState::new();
+        for &(stage, ty, value) in &self.stages {
+            ff.set_texture_stage_state(stage, ty as usize, value);
+        }
+        if self.perspective {
+            let mut projection = D3DMATRIX::IDENTITY;
+            projection.m[15] = 1.01;
+            ff.set_transform(mtld3d_types::D3DTS_PROJECTION, &projection);
+        }
+        let mut states = rs();
+        for &(state, value) in &self.render {
+            states[state as usize] = value;
+        }
+        (
+            ff.build_raw_ps_key(&states, self.bound),
+            ff.build_ps_key(&states, self.bound),
+            ff.variant_key(&states, false, true),
+        )
+    }
+}
+
+/// The base pixel states of the guard sweep.
+///
+/// One textured stage, a missing texture, a bump cascade, a temporary, the
+/// three-argument operations and a DOTPRODUCT3 stage.
+fn ps_guard_bases() -> Vec<PsGuardCase> {
+    use mtld3d_types::{
+        D3DTA_CURRENT, D3DTA_DIFFUSE, D3DTA_SPECULAR, D3DTA_TEMP, D3DTA_TFACTOR, D3DTOP_ADD,
+        D3DTOP_DISABLE, D3DTOP_DOTPRODUCT3, D3DTOP_SELECTARG1, D3DTSS_ALPHAARG1, D3DTSS_ALPHAARG2,
+        D3DTSS_COLORARG1, D3DTSS_COLORARG2, D3DTSS_RESULTARG,
+    };
+    let base = |what: &str, stages: Vec<StageWrite>, bound: u8| PsGuardCase {
+        what: what.to_string(),
+        stages,
+        render: Vec::new(),
+        bound,
+        perspective: false,
+    };
+    vec![
+        base("one textured stage", Vec::new(), 0b1),
+        base(
+            "a missing texture",
+            vec![(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE)],
+            0,
+        ),
+        base(
+            "a bump cascade",
+            vec![
+                (0, D3DTSS_COLOROP, D3DTOP_BUMPENVMAP),
+                (1, D3DTSS_COLOROP, D3DTOP_MODULATE),
+                (1, D3DTSS_COLORARG1, D3DTA_TEXTURE),
+                (1, D3DTSS_COLORARG2, D3DTA_CURRENT),
+                (1, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1),
+                (1, D3DTSS_ALPHAARG1, D3DTA_TEXTURE),
+                (2, D3DTSS_COLOROP, D3DTOP_ADD),
+                (2, D3DTSS_COLORARG1, D3DTA_CURRENT),
+                (2, D3DTSS_COLORARG2, D3DTA_SPECULAR),
+                (2, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1),
+                (2, D3DTSS_ALPHAARG1, D3DTA_CURRENT),
+            ],
+            0b011,
+        ),
+        base(
+            "a temporary",
+            vec![
+                (0, D3DTSS_RESULTARG, D3DTA_TEMP),
+                (1, D3DTSS_COLOROP, D3DTOP_ADD),
+                (1, D3DTSS_COLORARG1, D3DTA_TEMP),
+                (1, D3DTSS_COLORARG2, D3DTA_DIFFUSE),
+                (1, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1),
+                (1, D3DTSS_ALPHAARG1, D3DTA_TEMP),
+            ],
+            0b1,
+        ),
+        base(
+            "three arguments",
+            vec![
+                (0, D3DTSS_COLOROP, D3DTOP_LERP),
+                (0, D3DTSS_COLORARG0, D3DTA_TEXTURE),
+                (0, D3DTSS_COLORARG1, D3DTA_DIFFUSE),
+                (0, D3DTSS_COLORARG2, D3DTA_SPECULAR),
+                (0, D3DTSS_ALPHAOP, D3DTOP_MULTIPLYADD),
+                (0, D3DTSS_ALPHAARG0, D3DTA_TFACTOR),
+                (0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE),
+                (0, D3DTSS_ALPHAARG2, D3DTA_DIFFUSE),
+            ],
+            0b1,
+        ),
+        base(
+            "a DOTPRODUCT3 stage",
+            vec![
+                (0, D3DTSS_COLOROP, D3DTOP_DOTPRODUCT3),
+                (0, D3DTSS_COLORARG2, D3DTA_DIFFUSE),
+                (1, D3DTSS_COLOROP, D3DTOP_MODULATE),
+                (1, D3DTSS_COLORARG1, D3DTA_CURRENT),
+                (1, D3DTSS_COLORARG2, D3DTA_TFACTOR),
+                (1, D3DTSS_ALPHAOP, D3DTOP_DISABLE),
+            ],
+            0b1,
+        ),
+    ]
+}
+
+/// `base` and every state one stage state, bound texture or pixel render state away from it.
+fn ps_guard_neighbours(base: &PsGuardCase) -> Vec<PsGuardCase> {
+    use mtld3d_types::{
+        D3DCMP_NEVER, D3DFOG_NONE, D3DRS_POINTSPRITEENABLE, D3DRS_SHADEMODE, D3DRS_SPECULARENABLE,
+        D3DRS_SRGBWRITEENABLE, D3DSHADE_FLAT, D3DTA_CURRENT, D3DTA_TEMP, D3DTSS_ALPHAARG1,
+        D3DTSS_ALPHAARG2, D3DTSS_COLORARG1, D3DTSS_COLORARG2, D3DTSS_RESULTARG, D3DTTFF_COUNT3,
+        D3DTTFF_PROJECTED,
+    };
+    let ops: Vec<u32> = (1..=D3DTOP_LERP).collect();
+    let args = narrowed_arguments();
+    let stage_fields: [(u32, &str, &[u32]); 10] = [
+        (D3DTSS_COLOROP, "COLOROP", &ops),
+        (D3DTSS_COLORARG0, "COLORARG0", &args),
+        (D3DTSS_COLORARG1, "COLORARG1", &args),
+        (D3DTSS_COLORARG2, "COLORARG2", &args),
+        (D3DTSS_ALPHAOP, "ALPHAOP", &ops),
+        (D3DTSS_ALPHAARG0, "ALPHAARG0", &args),
+        (D3DTSS_ALPHAARG1, "ALPHAARG1", &args),
+        (D3DTSS_ALPHAARG2, "ALPHAARG2", &args),
+        (D3DTSS_RESULTARG, "RESULTARG", &[D3DTA_CURRENT, D3DTA_TEMP]),
+        (
+            D3DTSS_TEXTURETRANSFORMFLAGS,
+            "TEXTURETRANSFORMFLAGS",
+            &[0, D3DTTFF_COUNT3 | D3DTTFF_PROJECTED],
+        ),
+    ];
+    let mut cases = vec![base.with("nothing", &[], &[])];
+    for stage in 0..4 {
+        for (ty, name, values) in &stage_fields {
+            for &value in *values {
+                cases.push(base.with(
+                    &format!("stage {stage} {name} {value:#x}"),
+                    &[(stage, *ty, value)],
+                    &[],
+                ));
+            }
+        }
+        let mut toggled = base.with(&format!("stage {stage} texture toggled"), &[], &[]);
+        toggled.bound ^= 1 << stage;
+        cases.push(toggled);
+    }
+    let mut render: Vec<(String, Vec<(u32, u32)>)> = vec![
+        (
+            "SPECULARENABLE".to_string(),
+            vec![(D3DRS_SPECULARENABLE, 1)],
+        ),
+        (
+            "SHADEMODE flat".to_string(),
+            vec![(D3DRS_SHADEMODE, D3DSHADE_FLAT)],
+        ),
+        (
+            "SRGBWRITEENABLE".to_string(),
+            vec![(D3DRS_SRGBWRITEENABLE, 1)],
+        ),
+        (
+            "POINTSPRITEENABLE".to_string(),
+            vec![(D3DRS_POINTSPRITEENABLE, 1)],
+        ),
+    ];
+    for func in D3DCMP_NEVER..=D3DCMP_ALWAYS {
+        render.push((
+            format!("ALPHAFUNC {func}"),
+            vec![(D3DRS_ALPHATESTENABLE, 1), (D3DRS_ALPHAFUNC, func)],
+        ));
+    }
+    for table in [D3DFOG_NONE, D3DFOG_EXP, D3DFOG_EXP2, D3DFOG_LINEAR] {
+        for vertex in [D3DFOG_NONE, D3DFOG_LINEAR] {
+            render.push((
+                format!("fog table {table} vertex {vertex}"),
+                vec![
+                    (D3DRS_FOGENABLE, 1),
+                    (D3DRS_FOGTABLEMODE, table),
+                    (D3DRS_FOGVERTEXMODE, vertex),
+                ],
+            ));
+        }
+    }
+    for (what, writes) in render {
+        cases.push(base.with(&what, &[], &writes));
+        let mut perspective = base.with(&format!("{what}, perspective"), &[], &writes);
+        perspective.perspective = true;
+        cases.push(perspective);
+    }
+    cases
+}
+
+/// No two fixed-function pixel keys the key builders produce emit one shader.
+///
+/// Each base state, and every state one field away from it, builds its key and
+/// variant through `build_ps_key` and `variant_key`; its canonical key emits
+/// the text its raw key emits. The fields a fixed-function draw cannot vary
+/// through these builders are excluded by name.
+#[test]
+fn no_two_fixed_function_pixel_keys_emit_one_shader() {
+    let mut sweep = GuardSweep::new();
+    for base in ps_guard_bases() {
+        for case in ps_guard_neighbours(&base) {
+            let (raw, key, variant) = case.keys();
+            let text = emit_ps_ff_named(&key, variant, DEFAULT_PS_ENTRY);
+            assert_eq!(
+                emit_ps_ff_named(&raw, variant, DEFAULT_PS_ENTRY),
+                text,
+                "{}",
+                case.what
+            );
+            let mut fields = ps_key_fields(&key);
+            fields.extend(variant_fields(&variant));
+            sweep.record(text, fields, &case.what);
+        }
+    }
+    let draw = "set by the draw from the bound textures and the pass, not by variant_key";
+    sweep.assert_sound(&[
+        ("variant.linked_input_mask", draw),
+        ("variant.depth_sampler_mask", draw),
+        ("variant.depth_fetch_mask", draw),
+        ("variant.fetch4_mask", draw),
+        ("variant.fetch4_alpha_mask", draw),
+        ("variant.raw_depth_red_mask", draw),
+        ("variant.volume_sampler_mask", draw),
+        ("variant.cube_sampler_mask", draw),
+        ("variant.point_filter_mask", draw),
+        ("variant.tt_projected_mask", draw),
+        ("variant.color_out_mask", draw),
+        ("variant.sample_mask", draw),
+        ("variant.flags.NO_DEPTH_ATTACHMENT", draw),
+        ("variant.flags.LOD_BIAS", draw),
+        ("variant.flags.SAMPLE_MASK", draw),
+        ("variant.flags.VPOS_SCALE", draw),
+    ]);
 }

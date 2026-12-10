@@ -44,8 +44,8 @@ use mtld3d_types::{
     D3DTOP_BUMPENVMAP, D3DTOP_BUMPENVMAPLUMINANCE, D3DTOP_DISABLE, D3DTOP_DOTPRODUCT3, D3DTOP_LERP,
     D3DTOP_MODULATE, D3DTOP_MODULATE2X, D3DTOP_MODULATE4X, D3DTOP_MODULATEALPHA_ADDCOLOR,
     D3DTOP_MODULATECOLOR_ADDALPHA, D3DTOP_MODULATEINVALPHA_ADDCOLOR,
-    D3DTOP_MODULATEINVCOLOR_ADDALPHA, D3DTOP_MULTIPLYADD, D3DTOP_SELECTARG1, D3DTOP_SELECTARG2,
-    D3DTOP_SUBTRACT,
+    D3DTOP_MODULATEINVCOLOR_ADDALPHA, D3DTOP_MULTIPLYADD, D3DTOP_PREMODULATE, D3DTOP_SELECTARG1,
+    D3DTOP_SELECTARG2, D3DTOP_SUBTRACT,
 };
 
 use super::{
@@ -494,6 +494,62 @@ const ARG0_COLOR_SELECTOR_SHIFT: u8 = 2;
 /// Where the alpha ARG0 selector sits in [`FfStageFlags`].
 const ARG0_ALPHA_SELECTOR_SHIFT: u8 = 5;
 
+/// `D3DTOP_DISABLE` as a stage key byte.
+const DISABLE_BYTE: u8 = D3DTOP_DISABLE.to_le_bytes()[0];
+/// `D3DTOP_SELECTARG1` as a stage key byte.
+const SELECT_ARG1_BYTE: u8 = D3DTOP_SELECTARG1.to_le_bytes()[0];
+/// `D3DTOP_ADD` as a stage key byte.
+const ADD_BYTE: u8 = D3DTOP_ADD.to_le_bytes()[0];
+/// `D3DTOP_SELECTARG1` of `D3DTA_CURRENT`, the operation a missing texture's reader takes.
+const SELECT_CURRENT: (u8, [u8; 3]) = (SELECT_ARG1_BYTE, [0, D3DTA_CURRENT.to_le_bytes()[0], 0]);
+
+/// A stage at or past the end of the cascade, as the key holds it.
+const DISABLED_STAGE: FfStage = FfStage {
+    color_op: DISABLE_BYTE,
+    color_arg1: 0,
+    color_arg2: 0,
+    alpha_op: 0,
+    alpha_arg1: 0,
+    alpha_arg2: 0,
+    flags: FfStageFlags::empty(),
+};
+
+/// The canonical stage for every active stage the emitter writes nothing for.
+///
+/// Two kinds exist: a stage writing a temporary nothing reads, and a
+/// bump-environment stage that neither displaces nor scales the next stage's
+/// sample. A `D3DTOP_BUMPENVMAP` stage without a texture is the second kind
+/// wherever it stands, so it stands for both.
+const SILENT_STAGE: FfStage = FfStage {
+    color_op: D3DTOP_BUMPENVMAP.to_le_bytes()[0],
+    color_arg1: 0,
+    color_arg2: 0,
+    alpha_op: DISABLE_BYTE,
+    alpha_arg1: 0,
+    alpha_arg2: 0,
+    flags: FfStageFlags::empty(),
+};
+
+/// Where one texture stage's result alpha comes from.
+enum AlphaRole {
+    /// The colour operation writes all four channels (`D3DTOP_DOTPRODUCT3`).
+    FromColor,
+    /// The register keeps its alpha: a disabled or bump-environment alpha operation.
+    Kept,
+    /// The alpha operation reads a missing texture and takes CURRENT.
+    Fallback,
+    /// The alpha operation's own expression.
+    Op,
+}
+
+/// A stage-local value whose readers decide whether the emitter writes it.
+enum StageLocal {
+    /// The stage's texture sample, `t{i}`.
+    Texture,
+    /// The temporary register, `temp`.
+    Temp,
+}
+
 /// Register receiving one whole texture-stage result.
 // Copy lets the stage setter accept this scalar selector by value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -682,6 +738,103 @@ impl FfStage {
         u32::from(self.color_op) == D3DTOP_BUMPENVMAPLUMINANCE && self.is_bump_env()
     }
 
+    /// Where this stage's result alpha comes from, which [`stage_expressions`] emits.
+    fn alpha_role(self) -> AlphaRole {
+        if self.color_writes_alpha() {
+            AlphaRole::FromColor
+        } else if u32::from(self.alpha_op) == D3DTOP_DISABLE {
+            AlphaRole::Kept
+        } else if self.alpha_uses_unbound_fallback() {
+            AlphaRole::Fallback
+        } else if is_bump_env_op(u32::from(self.alpha_op)) {
+            AlphaRole::Kept
+        } else {
+            AlphaRole::Op
+        }
+    }
+
+    /// Whether this stage's emitted expressions name `local`.
+    ///
+    /// Meaningful for a stage with expressions, one that is not a
+    /// bump-environment stage. A side taking the unbound-texture rule reads
+    /// CURRENT alone, and an alpha the colour writes or the stage keeps names
+    /// nothing.
+    fn expressions_read(self, local: &StageLocal) -> bool {
+        let reads = |(op, args)| op_reads_local(op, args, self.has_texture(), local);
+        (!self.color_uses_unbound_fallback() && reads(self.color_operation()))
+            || (matches!(self.alpha_role(), AlphaRole::Op) && reads(self.alpha_operation()))
+    }
+
+    /// The colour operation and arguments the emitter writes ([`emitted_operation`]).
+    fn color_operation(self) -> (u8, [u8; 3]) {
+        emitted_operation(self.color_op, self.color_args(), self.has_texture())
+    }
+
+    /// The alpha operation and arguments the emitter writes ([`emitted_operation`]).
+    fn alpha_operation(self) -> (u8, [u8; 3]) {
+        emitted_operation(self.alpha_op, self.alpha_args(), self.has_texture())
+    }
+
+    /// This stage as the operations its expressions are written from.
+    ///
+    /// Each side keys the operation and arguments the emitter writes
+    /// ([`emitted_operation`]). A side that takes the unbound-texture rule
+    /// reads CURRENT whatever its operation and arguments, which is the text
+    /// of `D3DTOP_SELECTARG1` of `D3DTA_CURRENT`. An alpha the colour operation
+    /// writes or the stage keeps keys as `D3DTOP_DISABLE`. A bump-environment
+    /// stage writes no register, and with no argument it names no missing
+    /// texture, so it keys its colour operation and its texture alone.
+    fn canonical(self) -> Self {
+        let mut out = Self {
+            color_op: self.color_op,
+            alpha_op: DISABLE_BYTE,
+            flags: self
+                .flags
+                .intersection(FfStageFlags::HAS_TEXTURE | FfStageFlags::RESULT_TEMP),
+            ..Self::default()
+        };
+        if self.is_bump_env() {
+            out.flags.remove(FfStageFlags::RESULT_TEMP);
+            return out;
+        }
+        let (color_op, [arg0, arg1, arg2]) = if self.color_uses_unbound_fallback() {
+            SELECT_CURRENT
+        } else {
+            self.color_operation()
+        };
+        out.color_op = color_op;
+        out.color_arg1 = arg1;
+        out.color_arg2 = arg2;
+        out.set_color_arg0(arg0);
+        let alpha = match self.alpha_role() {
+            AlphaRole::FromColor | AlphaRole::Kept => None,
+            AlphaRole::Fallback => Some(SELECT_CURRENT),
+            AlphaRole::Op => Some(self.alpha_operation()),
+        };
+        if let Some((alpha_op, [arg0, arg1, arg2])) = alpha {
+            out.alpha_op = alpha_op;
+            out.alpha_arg1 = arg1;
+            out.alpha_arg2 = arg2;
+            out.set_alpha_arg0(arg0);
+        }
+        out
+    }
+
+    /// Whether the alpha side's text is the stage's own result register, bare.
+    ///
+    /// Such an alpha writes the register's alpha back to itself, the text a
+    /// kept alpha writes.
+    fn alpha_selects_own_register(self) -> bool {
+        let own = match self.result() {
+            FfStageResult::Current => D3DTA_CURRENT,
+            FfStageResult::Temp => D3DTA_TEMP,
+        };
+        let (op, [_, arg1, _]) = self.alpha_operation();
+        matches!(self.alpha_role(), AlphaRole::Op)
+            && op == SELECT_ARG1_BYTE
+            && u32::from(arg1) == own
+    }
+
     fn references_texture_factor(self) -> bool {
         let selects_factor = |a: u8| selects(a, D3DTA_TFACTOR);
         u32::from(self.color_op) == D3DTOP_BLENDFACTORALPHA
@@ -720,25 +873,150 @@ pub struct FfPsKey {
 }
 
 impl FfPsKey {
-    /// Stages the emitted fragment function declares a texture and sampler for.
+    /// The stages of the active cascade, ahead of the first `D3DTOP_DISABLE` colour operation.
+    fn active_stages(&self) -> &[FfStage] {
+        let count = self
+            .stages
+            .iter()
+            .take_while(|s| u32::from(s.color_op) != D3DTOP_DISABLE)
+            .count();
+        &self.stages[..count]
+    }
+
+    /// Whether a stage's expressions read the temporary register.
     ///
-    /// Bit `i` is set for every stage ahead of the first `D3DTOP_DISABLE` that
-    /// carries a bound texture, which is exactly the set `emit_ps` writes
-    /// `[[texture(i)]]` / `[[sampler(i)]]` arguments for. A stage outside the
-    /// mask is one the shader never samples, so binding the game's texture
+    /// The register is a local of the fragment function whose readers are the
+    /// active cascade's own expressions. With no reader, the register and every
+    /// stage writing it are dead.
+    fn reads_temp(&self) -> bool {
+        self.active_stages()
+            .iter()
+            .any(|stage| !stage.is_bump_env() && stage.expressions_read(&StageLocal::Temp))
+    }
+
+    /// Stages whose texture the emitted fragment function samples, as a bit mask.
+    ///
+    /// Bit `i` is set for exactly the stages `emit_ps` declares
+    /// `[[texture(i)]]` / `[[sampler(i)]]` arguments for and samples. A stage
+    /// with expressions samples when one of them names its texture, unless it
+    /// writes a temporary nothing reads, which is never emitted. A
+    /// bump-environment stage samples when it has a texture and the next stage
+    /// samples, since its texel feeds that stage's lookup and nothing else. The
+    /// walk runs from the last active stage back so the next stage's bit is
+    /// known first, which also covers consecutive bump stages. A stage outside
+    /// the mask is one the shader never samples, so binding the game's texture
     /// there costs encoder work no draw reads.
     #[must_use]
     pub fn sampled_stage_mask(&self) -> u16 {
+        let reads_temp = self.reads_temp();
         let mut mask = 0u16;
-        for (i, stage) in self.stages.iter().enumerate() {
-            if u32::from(stage.color_op) == D3DTOP_DISABLE {
-                break;
-            }
-            if stage.has_texture() {
-                mask |= 1u16 << i;
-            }
+        for (i, stage) in self.active_stages().iter().enumerate().rev() {
+            let samples = if stage.is_bump_env() {
+                stage.has_texture() && mask & (1u16 << (i + 1)) != 0
+            } else {
+                (stage.result() == FfStageResult::Current || reads_temp)
+                    && stage.expressions_read(&StageLocal::Texture)
+            };
+            mask |= u16::from(samples) << i;
         }
         mask
+    }
+
+    /// This key as the fragment function it emits, so two keys that emit one function are one key.
+    ///
+    /// State the cascade never reads then forks no shader:
+    ///
+    /// - Each active stage keys the operations its expressions are written
+    ///   from, as the emitter rewrites them.
+    /// - An alpha that writes its own register's alpha back keys as a kept
+    ///   alpha, which writes the same line. A kept alpha does not read the
+    ///   temporary, so where such alphas are the temporary's only readers,
+    ///   the first of them keeps reading it and the rest key as kept.
+    /// - A stage the emitter writes nothing for keys as one silent stage: a
+    ///   stage writing a temporary nothing reads, and a bump-environment stage
+    ///   whose next stage does not sample, or that has neither a texture to
+    ///   displace with nor a luminance scale. Silent stages that end the
+    ///   cascade end it at the first of them instead.
+    /// - A stage keeps its texture only where the function samples it
+    ///   ([`Self::sampled_stage_mask`]): any other stage's texture is neither
+    ///   declared nor named. Only a sampled stage's coordinate is divided, so
+    ///   only its projected bit stays.
+    /// - Every stage past the cascade is a bare `D3DTOP_DISABLE`.
+    #[must_use]
+    pub fn canonical(&self) -> Self {
+        let active = self.active_stages().len();
+        let mut stages = [DISABLED_STAGE; 8];
+        for (out, stage) in stages.iter_mut().zip(self.active_stages()) {
+            *out = stage.canonical();
+        }
+        let mut key = Self {
+            stages,
+            specular_add: self.specular_add,
+            tt_projected_mask: self.tt_projected_mask,
+        };
+        key.keep_own_register_alphas();
+        let reads_temp = key.reads_temp();
+        let sampled = key.sampled_stage_mask();
+        for (i, stage) in key.stages[..active].iter_mut().enumerate() {
+            let next_sampled = sampled & (1u16 << (i + 1)) != 0;
+            let silent = if stage.is_bump_env() {
+                !next_sampled || !(stage.has_texture() || stage.is_bump_env_luminance())
+            } else {
+                stage.result() == FfStageResult::Temp && !reads_temp
+            };
+            if silent {
+                *stage = SILENT_STAGE;
+            }
+            stage
+                .flags
+                .set(FfStageFlags::HAS_TEXTURE, sampled & (1u16 << i) != 0);
+        }
+        for stage in key.stages[..active].iter_mut().rev() {
+            if *stage != SILENT_STAGE {
+                break;
+            }
+            *stage = DISABLED_STAGE;
+        }
+        key.tt_projected_mask &= sampled.to_le_bytes()[0];
+        key
+    }
+
+    /// Key every alpha that writes its own register's alpha back as a kept alpha, the same line.
+    ///
+    /// A kept alpha reads no register, while one selecting the temporary is a
+    /// reader that keeps the temporary and its writers emitted. Where the
+    /// temporary has no other reader, the first such alpha on a stage writing
+    /// it stays a reader, so the temporary stays live.
+    fn keep_own_register_alphas(&mut self) {
+        let active = self.active_stages().len();
+        let mut temp_reader = None;
+        for (i, stage) in self.stages[..active].iter_mut().enumerate() {
+            if stage.is_bump_env() || matches!(stage.alpha_role(), AlphaRole::FromColor) {
+                continue;
+            }
+            let own_temp = stage.result() == FfStageResult::Temp;
+            if stage.alpha_selects_own_register() {
+                if own_temp && temp_reader.is_none() {
+                    temp_reader = Some(i);
+                }
+                stage.alpha_op = DISABLE_BYTE;
+                stage.alpha_arg1 = 0;
+            }
+        }
+        if let Some(i) = temp_reader
+            && !self.reads_temp()
+        {
+            let first_kept = self.stages[..active]
+                .iter()
+                .position(|s| {
+                    !s.is_bump_env()
+                        && s.result() == FfStageResult::Temp
+                        && matches!(s.alpha_role(), AlphaRole::Kept)
+                })
+                .unwrap_or(i);
+            self.stages[first_kept].alpha_op = SELECT_ARG1_BYTE;
+            self.stages[first_kept].alpha_arg1 = D3DTA_TEMP.to_le_bytes()[0];
+        }
     }
 
     /// Number of fragment constant rows read by the active combiner cascade.
@@ -1901,33 +2179,20 @@ fn emit_ps(out: &mut String, ps: &FfPsKey, variant: VariantKey, entry: &str) {
     // The cascade ends at the first DISABLE colour operation. Each stage's
     // expressions are built once; a bump-environment stage has none, since it
     // writes no register.
-    let active_count = ps
-        .stages
-        .iter()
-        .take_while(|s| u32::from(s.color_op) != D3DTOP_DISABLE)
-        .count();
-    let active = &ps.stages[..active_count];
+    let active = ps.active_stages();
     let exprs: Vec<Option<(String, StageAlpha)>> = active
         .iter()
         .enumerate()
         .map(|(i, stage)| (!stage.is_bump_env()).then(|| stage_expressions(*stage, i)))
         .collect();
-    // The temporary register is a local of this fragment invocation, not a
-    // texture or a draw. Its readers are the cascade's own expressions, which
-    // end at the first DISABLE, so a stage behind that one is not a reader and
-    // neither is an argument the operation discards. A stage whose result is
-    // the temporary contributes nothing else, so with no reader at all the
-    // register and every write to it are dead, and the declaration would be a
-    // local nothing reads, which Metal's compiler warns about. A stage that
-    // reads the temporary makes the register live and is therefore never one
-    // of the writes this drops. A stage that keeps its result register's alpha
-    // does not read that register: the value it keeps is already the
-    // register's own.
-    let reads_temp = exprs
-        .iter()
-        .flatten()
-        .any(|(color_expr, alpha)| names_local(color_expr, "temp") || alpha.names_local("temp"));
-    let sampled = cascade_sampled_stages(active, &exprs, reads_temp);
+    // With no reader the temporary's declaration would be a local nothing
+    // reads, which Metal's compiler warns about, so it and every write to it
+    // are dropped. A stage that reads the temporary makes the register live
+    // and is therefore never one of the writes this drops. A stage that keeps
+    // its result register's alpha does not read that register: the value it
+    // keeps is already the register's own.
+    let reads_temp = ps.reads_temp();
+    let sampled = ps.sampled_stage_mask();
     // A bump-environment stage reads its matrix and luminance terms only for a
     // next stage that samples: the matrix when its own texture displaces that
     // sample, the luminance terms when it scales it.
@@ -1991,11 +2256,8 @@ fn emit_ps(out: &mut String, ps: &FfPsKey, variant: VariantKey, entry: &str) {
             ",\n    constant float2 *subtexel [[buffer({PS_SUBTEXEL_SLOT})]]"
         );
     }
-    for (i, stage) in ps.stages.iter().enumerate() {
-        if u32::from(stage.color_op) == D3DTOP_DISABLE {
-            break;
-        }
-        if stage.has_texture() {
+    for i in 0..active.len() {
+        if sampled & (1u16 << i) != 0 {
             // A depth-format texture bound to this slot (sampleable shadow
             // map) must be declared `depth2d<float>` — Metal rejects binding a
             // `Depth32Float` texture to a `texture2d<float>` slot. Mirrors the
@@ -2126,37 +2388,6 @@ fn emit_ps(out: &mut String, ps: &FfPsKey, variant: VariantKey, entry: &str) {
         out.push_str("    return oC0;\n");
     }
     out.push_str("}\n");
-}
-
-/// The stages of the active cascade whose texture the fragment function samples, as a bit mask.
-///
-/// A stage with expressions samples when one of them names its texture local,
-/// unless it writes a temporary nothing reads, which is never emitted. A
-/// bump-environment stage (`None` in `exprs`) samples when it has a texture
-/// and the next stage samples, since its texel feeds that stage's lookup and
-/// nothing else. The walk runs from the last active stage back so the next
-/// stage's bit is known first, which also covers consecutive bump stages: each
-/// one displaces the next one's own bump sample.
-fn cascade_sampled_stages(
-    active: &[FfStage],
-    exprs: &[Option<(String, StageAlpha)>],
-    reads_temp: bool,
-) -> u16 {
-    let mut mask = 0u16;
-    for (i, (stage, expressions)) in active.iter().zip(exprs).enumerate().rev() {
-        let samples = match expressions {
-            None => stage.has_texture() && mask & (1u16 << (i + 1)) != 0,
-            Some(_) if stage.result() == FfStageResult::Temp && !reads_temp => false,
-            Some((color_expr, alpha)) => {
-                let texture_local = format!("t{i}");
-                names_local(color_expr, &texture_local) || alpha.names_local(&texture_local)
-            }
-        };
-        if samples {
-            mask |= 1u16 << i;
-        }
-    }
-    mask
 }
 
 /// Emit stage `i`'s `t{i}` sample.
@@ -2337,15 +2568,6 @@ enum StageAlpha {
     Op(String),
 }
 
-impl StageAlpha {
-    fn names_local(&self, name: &str) -> bool {
-        match self {
-            Self::FromColor | Self::Kept => false,
-            Self::Op(expr) => names_local(expr, name),
-        }
-    }
-}
-
 /// The colour and alpha expressions one texture stage's result is assembled from.
 ///
 /// Unbound-texture "invalid op" handling: a stage with NO bound texture whose
@@ -2356,53 +2578,26 @@ impl StageAlpha {
 /// disabled alpha operation reads no argument, so it never takes that fallback.
 /// A bump-environment alpha operation that reads no missing texture keeps the
 /// alpha. A bump-environment colour operation has no expressions; the caller
-/// emits that stage itself.
+/// emits that stage itself. Every other operation is written as
+/// [`emitted_operation`] rewrites it.
 fn stage_expressions(stage: FfStage, i: usize) -> (String, StageAlpha) {
+    let has_texture = stage.has_texture();
     let color_expr = if stage.color_uses_unbound_fallback() {
         "current".to_string()
     } else {
-        let args = resolve_args(stage.color_op, stage.color_args(), i, stage.has_texture());
-        apply_op(stage.color_op, &args, i, stage.has_texture())
+        let (op, args) = stage.color_operation();
+        apply_op(op, &resolve_args(args, i, has_texture), i)
     };
-    let alpha = if stage.color_writes_alpha() {
-        StageAlpha::FromColor
-    } else if u32::from(stage.alpha_op) == D3DTOP_DISABLE {
-        StageAlpha::Kept
-    } else if stage.alpha_uses_unbound_fallback() {
-        StageAlpha::Op("current".to_string())
-    } else if is_bump_env_op(u32::from(stage.alpha_op)) {
-        StageAlpha::Kept
-    } else {
-        let args = resolve_args(stage.alpha_op, stage.alpha_args(), i, stage.has_texture());
-        StageAlpha::Op(apply_op_scalar(
-            stage.alpha_op,
-            &args,
-            i,
-            stage.has_texture(),
-        ))
+    let alpha = match stage.alpha_role() {
+        AlphaRole::FromColor => StageAlpha::FromColor,
+        AlphaRole::Kept => StageAlpha::Kept,
+        AlphaRole::Fallback => StageAlpha::Op("current".to_string()),
+        AlphaRole::Op => {
+            let (op, args) = stage.alpha_operation();
+            StageAlpha::Op(apply_op_scalar(op, &resolve_args(args, i, has_texture), i))
+        }
     };
     (color_expr, alpha)
-}
-
-/// Does an emitted stage expression read the local called `name`?
-///
-/// The identifier itself: a longer name that merely contains it is not a read,
-/// and neither is a field of something else. Taken off the emitted text rather
-/// than off the operation table because the two disagree. An argument the
-/// operation discards is resolved and then dropped (`D3DTOP_SELECTARG1`
-/// resolves arg2 and never emits it), an operation the emitter has no arm for
-/// keeps only its first argument, and `D3DTOP_BLENDTEXTUREALPHA` and
-/// `D3DTOP_BLENDTEXTUREALPHAPM` read the texture's alpha whether or not an
-/// argument names it. The text is what the function compiles, so an operation
-/// that names a local cannot read one the function never declared.
-fn names_local(expr: &str, name: &str) -> bool {
-    let bytes = expr.as_bytes();
-    let boundary = |b: u8| !(b.is_ascii_alphanumeric() || b == b'_');
-    expr.match_indices(name).any(|(at, _)| {
-        let before = at == 0 || (boundary(bytes[at - 1]) && bytes[at - 1] != b'.');
-        let end = at + name.len();
-        before && (end == bytes.len() || boundary(bytes[end]))
-    })
 }
 
 /// Does `op` consume ARG1 or ARG2 naming `selector`?
@@ -2420,6 +2615,66 @@ fn op_reads_argument(op: u8, arg1: u8, arg2: u8, selector: u32) -> bool {
     op != D3DTOP_DISABLE
         && ((selects(arg1, selector) && op != D3DTOP_SELECTARG2)
             || (selects(arg2, selector) && op != D3DTOP_SELECTARG1))
+}
+
+/// The operation and `[ARG0, ARG1, ARG2]` whose text the emitter writes for `op` over `args`.
+///
+/// Every slot the text does not contain is cleared, so an argument the
+/// operation discards forks no shader. An operation whose text is one of its
+/// arguments is `D3DTOP_SELECTARG1` of that argument: `D3DTOP_SELECTARG2`,
+/// `D3DTOP_PREMODULATE`, which the emitter does not implement and renders as
+/// its first argument, and `D3DTOP_BLENDTEXTUREALPHA` without a texture, whose
+/// zero texture alpha selects its second. `D3DTOP_BLENDTEXTUREALPHAPM` without
+/// a texture is the clamped sum of `D3DTOP_ADD`. These rewrites differ from
+/// [`op_reads_argument`], which decides the unbound-texture rule on the
+/// operation as set; a caller applies that rule first.
+fn emitted_operation(op: u8, [arg0, arg1, arg2]: [u8; 3], has_texture: bool) -> (u8, [u8; 3]) {
+    match u32::from(op) {
+        D3DTOP_SELECTARG2 => (SELECT_ARG1_BYTE, [0, arg2, 0]),
+        D3DTOP_BLENDTEXTUREALPHA if !has_texture => (SELECT_ARG1_BYTE, [0, arg2, 0]),
+        D3DTOP_BLENDTEXTUREALPHAPM if !has_texture => (ADD_BYTE, [0, arg1, arg2]),
+        D3DTOP_PREMODULATE => (SELECT_ARG1_BYTE, [0, arg1, 0]),
+        D3DTOP_MULTIPLYADD | D3DTOP_LERP => (op, [arg0, arg1, arg2]),
+        D3DTOP_MODULATE
+        | D3DTOP_MODULATE2X
+        | D3DTOP_MODULATE4X
+        | D3DTOP_ADD
+        | D3DTOP_ADDSIGNED
+        | D3DTOP_ADDSIGNED2X
+        | D3DTOP_SUBTRACT
+        | D3DTOP_ADDSMOOTH
+        | D3DTOP_BLENDDIFFUSEALPHA
+        | D3DTOP_BLENDTEXTUREALPHA
+        | D3DTOP_BLENDFACTORALPHA
+        | D3DTOP_BLENDTEXTUREALPHAPM
+        | D3DTOP_BLENDCURRENTALPHA
+        | D3DTOP_MODULATEALPHA_ADDCOLOR
+        | D3DTOP_MODULATECOLOR_ADDALPHA
+        | D3DTOP_MODULATEINVALPHA_ADDCOLOR
+        | D3DTOP_MODULATEINVCOLOR_ADDALPHA
+        | D3DTOP_DOTPRODUCT3 => (op, [0, arg1, arg2]),
+        _ => (op, [0, arg1, 0]),
+    }
+}
+
+/// Whether the text of `op` over `args`, both as [`emitted_operation`] returns them, names `local`.
+///
+/// A texture argument of a stage without a texture resolves to a constant,
+/// and the two texture-alpha blends name the texture whether or not an
+/// argument does.
+fn op_reads_local(op: u8, args: [u8; 3], has_texture: bool, local: &StageLocal) -> bool {
+    let names = |selector: u32| args.iter().any(|arg| selects(*arg, selector));
+    match local {
+        StageLocal::Temp => names(D3DTA_TEMP),
+        StageLocal::Texture => {
+            has_texture
+                && (names(D3DTA_TEXTURE)
+                    || matches!(
+                        u32::from(op),
+                        D3DTOP_BLENDTEXTUREALPHA | D3DTOP_BLENDTEXTUREALPHAPM
+                    ))
+        }
+    }
 }
 
 /// Whether the argument byte `arg` names the source `selector`, whatever its modifiers.
@@ -2444,23 +2699,15 @@ const fn pack_arg0_modifiers(carrier: u8, arg: u8) -> u8 {
 
 /// One operation's resolved argument expressions.
 struct OpArgs {
-    /// ARG0, resolved only for an operation [`op_reads_arg0`] names; empty otherwise.
     arg0: String,
     arg1: String,
     arg2: String,
 }
 
-/// Resolve `[ARG0, ARG1, ARG2]` of `op` on stage `stage`.
-fn resolve_args(op: u8, [arg0, arg1, arg2]: [u8; 3], stage: usize, has_texture: bool) -> OpArgs {
-    OpArgs {
-        arg0: if op_reads_arg0(u32::from(op)) {
-            resolve_arg(arg0, stage, has_texture)
-        } else {
-            String::new()
-        },
-        arg1: resolve_arg(arg1, stage, has_texture),
-        arg2: resolve_arg(arg2, stage, has_texture),
-    }
+/// Resolve `[ARG0, ARG1, ARG2]` on stage `stage`, as [`emitted_operation`] returns them.
+fn resolve_args(selectors: [u8; 3], stage: usize, has_texture: bool) -> OpArgs {
+    let [arg0, arg1, arg2] = selectors.map(|arg| resolve_arg(arg, stage, has_texture));
+    OpArgs { arg0, arg1, arg2 }
 }
 
 fn resolve_arg(arg: u8, stage: usize, has_texture: bool) -> String {
@@ -2505,11 +2752,13 @@ fn resolve_arg(arg: u8, stage: usize, has_texture: bool) -> String {
     expr
 }
 
-fn apply_op(op: u8, args: &OpArgs, stage: usize, has_texture: bool) -> String {
+/// The expression of `op`, an operation as [`emitted_operation`] returns it.
+///
+/// The two texture-alpha blends reach here only with a texture bound.
+fn apply_op(op: u8, args: &OpArgs, stage: usize) -> String {
     let (a, b) = (args.arg1.as_str(), args.arg2.as_str());
     match u32::from(op) {
         D3DTOP_SELECTARG1 => a.to_string(),
-        D3DTOP_SELECTARG2 => b.to_string(),
         D3DTOP_MODULATE => format!("({a} * {b})"),
         D3DTOP_MODULATE2X => format!("saturate(2.0 * {a} * {b})"),
         D3DTOP_MODULATE4X => format!("saturate(4.0 * {a} * {b})"),
@@ -2525,24 +2774,8 @@ fn apply_op(op: u8, args: &OpArgs, stage: usize, has_texture: bool) -> String {
         D3DTOP_BLENDDIFFUSEALPHA => {
             format!("({a} * in.color0.a + {b} * (1.0 - in.color0.a))")
         }
-        D3DTOP_BLENDTEXTUREALPHA => {
-            if has_texture {
-                format!("({a} * t{stage}.a + {b} * (1.0 - t{stage}.a))")
-            } else {
-                // Implicit-only missing textures use zero alpha, as in the
-                // premultiplied arm below, so the blend selects arg2.
-                b.to_string()
-            }
-        }
-        D3DTOP_BLENDTEXTUREALPHAPM => {
-            if has_texture {
-                format!("saturate({a} + {b} * (1.0 - t{stage}.a))")
-            } else {
-                // Implicit-only missing textures use zero alpha. Explicit
-                // missing-texture arguments have already taken their fallback.
-                format!("saturate({a} + {b})")
-            }
-        }
+        D3DTOP_BLENDTEXTUREALPHA => format!("({a} * t{stage}.a + {b} * (1.0 - t{stage}.a))"),
+        D3DTOP_BLENDTEXTUREALPHAPM => format!("saturate({a} + {b} * (1.0 - t{stage}.a))"),
         D3DTOP_BLENDFACTORALPHA => format!("({a} * ps_c[0].a + {b} * (1.0 - ps_c[0].a))"),
         D3DTOP_BLENDCURRENTALPHA => format!("({a} * current.a + {b} * (1.0 - current.a))"),
         // result = saturate(4 * dot(Arg1.rgb - 0.5, Arg2.rgb - 0.5)), broadcast
@@ -2565,9 +2798,9 @@ fn apply_op(op: u8, args: &OpArgs, stage: usize, has_texture: bool) -> String {
     }
 }
 
-fn apply_op_scalar(op: u8, args: &OpArgs, stage: usize, has_texture: bool) -> String {
+fn apply_op_scalar(op: u8, args: &OpArgs, stage: usize) -> String {
     // Same algebra — MSL handles float4 and scalar uniformly; we take .a below.
-    apply_op(op, args, stage, has_texture)
+    apply_op(op, args, stage)
 }
 
 #[cfg(test)]

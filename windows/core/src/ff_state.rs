@@ -1446,14 +1446,23 @@ impl FfState {
         }
     }
 
+    /// The fixed-function pixel key of the current state.
+    ///
     /// `bound_texture_mask` has bit `i` set if stage `i` has a texture bound.
-    ///
-    /// # Panics
-    ///
-    /// Panics if a stage index exceeds `u8::MAX` — unreachable, the array
-    /// holds the eight D3D9 stages.
+    /// The key is canonical ([`FfPsKey::canonical`]): two states whose
+    /// cascades emit one fragment function build one key.
     #[must_use]
     pub fn build_ps_key(
+        &self,
+        render_states: &[u32; RENDER_STATE_COUNT],
+        bound_texture_mask: u8,
+    ) -> FfPsKey {
+        self.build_raw_ps_key(render_states, bound_texture_mask)
+            .canonical()
+    }
+
+    /// The pixel key before the canonical pass, holding the active stage states as set.
+    fn build_raw_ps_key(
         &self,
         render_states: &[u32; RENDER_STATE_COUNT],
         bound_texture_mask: u8,
