@@ -73,6 +73,7 @@ use crate::{
     shader_key::CachedKind,
 };
 
+mod inventory;
 mod source;
 
 /// Bumped for incompatible shader keys or pipeline-translation semantics.
@@ -415,9 +416,9 @@ const ZSTD_APPEND_LEVEL: i32 = 3;
 /// for a dense long-lived form.
 const ZSTD_BUNDLE_LEVEL: i32 = 19;
 
-/// What [`msl_body_id`] puts in place of a record's entry-point name.
-const MSL_BODY_ENTRY_TOKEN: &str = "mtld3d_entry";
-
+pub use inventory::{
+    KeyCount, MslBody, PipelineRule, count_pipeline_keys, count_recipes_by_body, msl_body_id,
+};
 pub use source::ShaderSource;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1028,20 +1029,6 @@ pub fn read_inventory(bytes: &[u8]) -> Result<CacheInventory, InventoryError> {
 pub fn read_inventory_file(path: &Path) -> Result<CacheInventory, InventoryError> {
     let bytes = fs::read(path).map_err(InventoryError::Io)?;
     read_inventory(&bytes)
-}
-
-/// Content identity of a shader record's MSL with its entry-point name taken out.
-///
-/// The emitter writes [`CachedKind::entry_name`] of the record's key into the
-/// function signature, so two records whose MSL differs only in that name
-/// compile to the same code and share an id. Only the first occurrence is
-/// replaced, as the name is written once.
-#[must_use]
-pub fn msl_body_id(kind: CachedKind, key: u64, msl: &str) -> u64 {
-    let body = msl.replacen(&kind.entry_name(key), MSL_BODY_ENTRY_TOKEN, 1);
-    let mut hash = Xxh3::new();
-    hash.write(body.as_bytes());
-    hash.finish()
 }
 
 enum RecordMode {

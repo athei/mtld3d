@@ -2498,16 +2498,17 @@ bench-host: bench-host-build
 # in the default profile, and runs it with `--inventory`, which times nothing
 # and writes no file. Per cache it prints how many stored shader records hold
 # the same MSL body under different keys, how many pipeline recipes are left
-# once recipes name their shaders by body and under a few candidate recipe
-# rules, and which specialization inputs differ between records of one
-# program that share a body (`windows/core/examples/emit_corpus/inventory.rs`
-# says what each row counts). Each CACHE entry is a `mtld3d_shaders.bin`, or a
-# directory: its own `mtld3d_shaders.bin` or, without one, the one in each
-# directory directly under it. CACHE is split at spaces, so a cache whose path
-# has a space is copied into a directory first, one `<name>/mtld3d_shaders.bin`
-# apiece, and that directory is named. A cache whose header this build cannot
-# read gets one line with the versions it found. A passing run prints the
-# report and nothing else.
+# once recipes name their shaders by body, how many distinct pipeline keys
+# they build, also under a few candidate recipe rules, and which
+# specialization inputs differ between records of one program that share a
+# body (`windows/core/examples/emit_corpus/inventory.rs` says what each row
+# counts). Each CACHE entry is a `mtld3d_shaders.bin`, or a directory: its own
+# `mtld3d_shaders.bin` or, without one, the one in each directory directly
+# under it. CACHE is split at spaces: to read a cache whose path has a space,
+# copy it into a directory whose path has none, one
+# `<name>/mtld3d_shaders.bin` apiece, and name that directory. A cache whose
+# header this build cannot read gets one line with the versions it found. A
+# passing run prints the report and nothing else.
 ifneq ($(filter cache-inventory,$(MAKECMDGOALS)),)
 ifeq ($(strip $(CACHE)),)
 $(error cache-inventory: CACHE names no cache; run make cache-inventory CACHE='<cache or directory> ...')

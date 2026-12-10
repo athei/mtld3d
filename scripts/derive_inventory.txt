@@ -162,6 +162,7 @@ windows/core/src/format.rs StandaloneSurfaceKind Clone,Copy
 windows/core/src/fullscreen_resize.rs ExternalResizeAction Clone,Copy,Debug,PartialEq,Eq
 windows/core/src/gpu_caps.rs GpuCaps Clone,Copy,Debug
 windows/core/src/guest_completions.rs CompletionPool Clone
+windows/core/src/ids.rs BodyId Clone,Copy,PartialEq,Eq,Hash,Debug
 windows/core/src/ids.rs BufferId Clone,Copy,PartialEq,Eq,Hash,Debug
 windows/core/src/ids.rs ProgramId Clone,Copy,PartialEq,Eq,Hash,Debug
 windows/core/src/ids.rs TextureId Clone,Copy,PartialEq,Eq,Hash,Debug

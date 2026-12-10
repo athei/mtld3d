@@ -442,15 +442,6 @@ other difference in what a benchmark ran, such as its own configuration
 entries or the depth path it took, stops the comparison: only the build and
 the run may differ between the legs.
 
-`make cache-inventory CACHE='<path> <path>'` runs the same host emitter with
-`--inventory`, which times nothing: per cache, it counts the shader records
-that hold the same MSL body under different keys and the pipeline recipes
-left once recipes name their shaders by body. A cache whose path has a space
-is copied into a directory first and the directory is named; the Makefile
-target's comment gives the forms `CACHE` takes. It reads only caches of this
-build's container format and shader schema, and names the versions of any
-other.
-
 After its timed rounds, each scene benchmark (one whose metrics declare its
 frame in `shape` lines) runs once more per leg with the pass trace on
 (`mtld3d::d3d9::passes=trace`, the rest of the layer at warn but for the
@@ -492,6 +483,16 @@ game's count, but never closer than 5. A `shape` line without the state keys
 still parses: its state mix prints as not reported and is not judged. Run it
 by hand when building or reshaping a scene that stands for a game; it is no
 gate.
+
+`make cache-inventory CACHE='<path> <path>'` runs the host emitter of `make
+bench-host` with `--inventory`, which times nothing: per cache, it counts the
+shader records that hold the same MSL body under different keys, the
+pipeline recipes left once recipes name their shaders by body, and the
+distinct pipeline keys among them. To read a cache whose path has a space,
+copy it into a directory whose path has none and name that directory; the
+Makefile target's comment gives the forms `CACHE` takes. It reads only
+caches of this build's container format and shader schema, and names the
+versions of any other.
 
 Bench numbers come from `PROD=1 PERF=1` builds only; `make bench-ab` builds
 both legs that way and refuses any other profile, since `release` carries

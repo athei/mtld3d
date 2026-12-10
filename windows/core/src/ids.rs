@@ -45,6 +45,13 @@ pub struct BufferId(u64);
 #[derive(PartialEq, Eq, Hash, Debug)]
 pub struct VertexAttrsHash(u64);
 
+/// Content identity of a shader body: MSL text with its entry-point name taken out.
+///
+/// Two shader records with one body compile to the same code. A diagnostic
+/// identity with no compare behind it, so it is an xxh3 content hash.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct BodyId(u64);
+
 impl ProgramId {
     /// Recover the content identity returned by native shader creation.
     #[must_use]
@@ -152,6 +159,14 @@ impl VertexAttrsHash {
     }
 }
 
+impl BodyId {
+    /// Hash MSL text as given; the caller takes the entry-point name out first.
+    #[must_use]
+    pub fn of_msl(msl: &str) -> Self {
+        Self(xxh3_64(msl.as_bytes()))
+    }
+}
+
 impl fmt::LowerHex for ProgramId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::LowerHex::fmt(&self.0, f)
@@ -176,6 +191,12 @@ impl fmt::LowerHex for VertexAttrsHash {
     }
 }
 
+impl fmt::LowerHex for BodyId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::LowerHex::fmt(&self.0, f)
+    }
+}
+
 /// Bytes one attribute contributes to a [`VertexAttrsHash`].
 const ATTR_BYTES: usize = 16;
 
@@ -191,3 +212,6 @@ fn attr_bytes(attr: &VertexAttrDesc) -> [u8; ATTR_BYTES] {
 
 static NEXT_TEXTURE_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_BUFFER_ID: AtomicU64 = AtomicU64::new(1);
+
+#[cfg(test)]
+mod tests;

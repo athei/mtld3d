@@ -1249,27 +1249,6 @@ fn read_inventory_file_leaves_a_torn_or_foreign_file_untouched() {
 }
 
 #[test]
-fn msl_body_id_ignores_the_entry_name_and_nothing_else() {
-    let kind = CachedKind::Sm2Ps;
-    let body = |key: u64, value: &str| {
-        format!(
-            "#include <metal_stdlib>\nfragment float4 {}(float4 p [[position]]) {{ return \
-             float4({value}); }}\n",
-            kind.entry_name(key)
-        )
-    };
-    let id = |key: u64, value: &str| msl_body_id(kind, key, &body(key, value));
-    assert_eq!(id(0x1234, "1.0"), id(0xFEDC_BA98_7654_3210, "1.0"));
-    assert_ne!(id(0x1234, "1.0"), id(0x1234, "0.5"));
-    assert_ne!(id(0x1234, "1.0"), id(0xFEDC_BA98_7654_3210, "0.5"));
-    // A name that is not this record's own stays part of the body.
-    assert_ne!(
-        msl_body_id(kind, 0x1234, &body(0x1234, "1.0")),
-        msl_body_id(kind, 0x5678, &body(0x1234, "1.0"))
-    );
-}
-
-#[test]
 fn specialization_fields_name_each_input_that_differs() {
     use crate::dxso::{VariantFlags, VariantKey, parse};
 

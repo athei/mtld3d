@@ -1,30 +1,33 @@
 //! The `--inventory` report: how many records of a shader cache hold the same shader body.
 //!
 //! A body is a record's MSL with its entry-point name taken out
-//! ([`msl_body_id`]): the name carries the record's key, and is the only text
-//! in which two records of one body differ. Per cache the report gives:
+//! ([`msl_body_id`]). Per cache the report gives:
 //!
+//! - the distinct emitter fingerprints among the shader records, and the
+//!   records whose MSL lacks their own entry-point name;
 //! - per `CachedKind`, the records, the distinct bodies, the records beyond
 //!   the first of each body, and the MSL bytes those extra records hold;
-//! - the pipeline recipes, the count left once each recipe names its two
-//!   shaders by body instead of by key (recipes that then encode alike count
-//!   once), and the count left under each recipe rule applied alone on top
-//!   of that;
+//! - the pipeline recipes as stored, and the recipes left once each names its
+//!   two shaders by body ([`count_recipes_by_body`]);
+//! - the pipeline keys: the distinct pairs of body ids with the pipeline key
+//!   the runtime builds from a recipe, and that count under each recipe rule
+//!   applied alone, with the recipes whose key the rule changed
+//!   ([`count_pipeline_keys`]);
 //! - for each body that two or more programmable records of one DXSO program
 //!   share, which specialization inputs differ inside the group, as the
 //!   number of such groups each input differs in.
 //!
-//! The recipe rules: (a) blending on with `ONE`/`ZERO`/`ADD` on the colour and
-//! the alpha equation counts as blending off when no colour target of the
-//! recipe has a float format; (b) the blend state counts as off when no colour
-//! target is written ([`PipelineSnapshot::writes_no_color`]); (c) the vertex
-//! attributes compare as a set ordered by attribute index, the last of a
-//! repeated index winning; (d) a per-instance stream layout counts as a
-//! constant one. Blending off is the form the pipeline key gives it: `ONE`,
-//! `ZERO`, `ADD` on both equations with separate alpha clear. A recipe stores
-//! the blend states as the draw left them, so a blend-off recipe whose stale
-//! states differ from that form stays apart under (a) and (b); the `ref` row
-//! counts the recipes left when only those stale states are ignored.
+//! The recipe rules ([`PipelineRule`]): (a) blending on with `ONE`/`ZERO`/
+//! `ADD` on the colour and the alpha equation counts as blending off when no
+//! colour target of the recipe has a float format; (b) blending counts as off
+//! when no colour target is written; (c) the vertex attributes compare as a
+//! set ordered by index, the last of a repeated index winning; (d) a
+//! per-instance stream layout counts as a constant one. (d) is an upper bound:
+//! a recipe does not record whether its draw was instanced, so it also merges
+//! the pipelines of draws that were. Each rule rewrites the snapshot or
+//! attribute list the pipeline key is built from, and the key reads every
+//! blend state as off once blending is, so no rule is undone by the key; a
+//! rule whose `rewritten` column reads 0 changed no recipe of that cache.
 //!
 //! A cache whose header this build cannot read gets one line naming the
 //! versions found. A directory argument stands for its own
@@ -38,47 +41,17 @@ use std::{
 };
 
 use mtld3d_core::{
-    ids::ProgramId,
-    pipeline_state::{PipelineRsBits, PipelineRsFlags, PipelineSnapshot},
+    ids::{BodyId, ProgramId},
     shader_cache::{
-        CacheInventory, InventoryError, PipelineRecipe, ShaderRecordRef, ShaderSource, msl_body_id,
-        read_inventory_file,
+        CacheInventory, InventoryError, PipelineRule, ShaderRecordRef, ShaderSource,
+        count_pipeline_keys, count_recipes_by_body, msl_body_id, read_inventory_file,
     },
     shader_key::CachedKind,
 };
-use mtld3d_shared::{
-    MetalHandle, VertexAttrDesc,
-    mtl::{PixelFormat, VertexStepFunction},
-};
-use mtld3d_types::{D3DBLEND_ONE, D3DBLEND_ZERO, D3DBLENDOP_ADD};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 /// The file name a cache has beside the game.
 const CACHE_FILE: &str = "mtld3d_shaders.bin";
-
-/// The recipe rules, each applied alone after the shader references are replaced by body ids.
-const RULES: [Rule; 5] = [
-    Rule {
-        name: "(a) ONE/ZERO/ADD blending as off, no float target",
-        apply: identity_blend_as_off,
-    },
-    Rule {
-        name: "(b) blend state ignored without a colour write",
-        apply: blend_ignored_without_color_write,
-    },
-    Rule {
-        name: "(c) vertex attributes as a set by index",
-        apply: attributes_as_set,
-    },
-    Rule {
-        name: "(d) per-instance streams as constant",
-        apply: instancing_as_constant,
-    },
-    Rule {
-        name: "ref: stale blend states ignored while blending is off",
-        apply: stale_blend_ignored,
-    },
-];
 
 /// Report every cache that `args` names, and fail when one cannot be read at all.
 pub fn run(args: &[PathBuf]) -> ExitCode {
@@ -116,18 +89,6 @@ struct KindRow {
     bodies: usize,
     extra: usize,
     extra_bytes: usize,
-}
-
-/// One recipe rule and the row name the report gives it.
-struct Rule {
-    name: &'static str,
-    apply: fn(&mut RecipeParts),
-}
-
-/// A recipe's pipeline state and attribute list, as a rule rewrites them.
-struct RecipeParts {
-    snapshot: PipelineSnapshot,
-    attrs: Vec<VertexAttrDesc>,
 }
 
 /// The caches a command-line argument names: a file, or a directory as the module says.
@@ -171,29 +132,47 @@ fn report(path: &Path, inventory: &CacheInventory) {
         extra: 0,
         extra_bytes: 0,
     });
-    let mut body_of: FxHashMap<ShaderRecordRef, u64> = FxHashMap::default();
-    let mut seen: FxHashSet<ShaderRecordRef> = FxHashSet::default();
+    let mut bodies: FxHashMap<ShaderRecordRef, BodyId> = FxHashMap::default();
+    let mut seen: FxHashSet<(CachedKind, BodyId)> = FxHashSet::default();
+    let mut emitters: FxHashSet<u64> = FxHashSet::default();
+    let mut unnamed = 0;
     // Programmable records by (kind, DXSO program, body).
-    let mut groups: FxHashMap<(CachedKind, u64, u64), Vec<&ShaderSource>> = FxHashMap::default();
+    let mut groups: FxHashMap<(CachedKind, ProgramId, BodyId), Vec<&ShaderSource>> =
+        FxHashMap::default();
     for entry in &records.shaders {
         let body = msl_body_id(entry.kind, entry.key, &entry.msl);
-        body_of.insert(ShaderRecordRef::new(entry.kind, entry.key), body);
+        if !body.entry_found {
+            unnamed += 1;
+        }
+        emitters.insert(entry.emitter_version());
+        bodies.insert(ShaderRecordRef::new(entry.kind, entry.key), body.id);
         let row = &mut rows[entry.kind as usize];
         row.records += 1;
-        if seen.insert(ShaderRecordRef::new(entry.kind, body)) {
+        if seen.insert((entry.kind, body.id)) {
             row.bodies += 1;
         } else {
             row.extra += 1;
             row.extra_bytes += entry.msl.len();
         }
         if let Some(source) = entry.source() {
-            let program = ProgramId::from_tokens(source.tokens()).raw();
+            let program = ProgramId::from_tokens(source.tokens());
             groups
-                .entry((entry.kind, program, body))
+                .entry((entry.kind, program, body.id))
                 .or_default()
                 .push(source);
         }
     }
+
+    println!("  {:<56} {:>8}", "emitter fingerprints", emitters.len());
+    if emitters.len() > 1 {
+        println!(
+            "    records of different emitters share a body only where both wrote the same MSL"
+        );
+    }
+    println!(
+        "  {:<56} {:>8}",
+        "records without their own entry-point name", unnamed
+    );
 
     println!(
         "  {:<8} {:>8} {:>8} {:>8} {:>12}",
@@ -228,6 +207,9 @@ fn report(path: &Path, inventory: &CacheInventory) {
         "total", total.records, total.bodies, total.extra, total.extra_bytes
     );
 
+    // The cache reader drops recipes naming an absent shader record.
+    let body_of = |reference: ShaderRecordRef| bodies[&reference];
+    println!("  {:<56} {:>8} {:>9}", "", "count", "rewritten");
     println!(
         "  {:<56} {:>8}",
         "pipeline recipes",
@@ -235,14 +217,21 @@ fn report(path: &Path, inventory: &CacheInventory) {
     );
     println!(
         "  {:<56} {:>8}",
-        "shader references replaced by body ids",
-        distinct_recipes(&records.pipelines, &body_of, None)
+        "recipes naming shaders by body",
+        count_recipes_by_body(&records.pipelines, body_of)
     );
-    for rule in &RULES {
+    println!(
+        "  {:<56} {:>8}",
+        "pipeline keys",
+        count_pipeline_keys(&records.pipelines, body_of, None).distinct
+    );
+    for rule in &PipelineRule::ALL {
+        let count = count_pipeline_keys(&records.pipelines, body_of, Some(rule));
         println!(
-            "  {:<56} {:>8}",
-            rule.name,
-            distinct_recipes(&records.pipelines, &body_of, Some(rule))
+            "  {:<56} {:>8} {:>9}",
+            rule.label(),
+            count.distinct,
+            count.rewritten
         );
     }
 
@@ -257,43 +246,11 @@ fn report(path: &Path, inventory: &CacheInventory) {
     }
 }
 
-/// The recipes left once shader references name bodies and `rule`, if any, has run.
-fn distinct_recipes(
-    recipes: &[PipelineRecipe],
-    body_of: &FxHashMap<ShaderRecordRef, u64>,
-    rule: Option<&Rule>,
-) -> usize {
-    let by_body = |reference: ShaderRecordRef| {
-        let body = body_of
-            .get(&reference)
-            .expect("the cache reader drops recipes naming an absent shader record");
-        ShaderRecordRef::new(reference.kind(), *body)
-    };
-    let mut keys = FxHashSet::default();
-    for recipe in recipes {
-        let mut parts = RecipeParts {
-            snapshot: recipe.resolve(MetalHandle::NULL, MetalHandle::NULL),
-            attrs: recipe.vertex_attrs().to_vec(),
-        };
-        if let Some(rule) = rule {
-            (rule.apply)(&mut parts);
-        }
-        let rebuilt = PipelineRecipe::from_snapshot(
-            by_body(recipe.vs()),
-            by_body(recipe.ps()),
-            &parts.snapshot,
-            &parts.attrs,
-        );
-        keys.insert(rebuilt.disk_key());
-    }
-    keys.len()
-}
-
 /// Per specialization input, the shared-body groups it differs in, most first.
 ///
 /// Also returns how many groups hold two or more records, and how many records they hold.
 fn differing_fields(
-    groups: &FxHashMap<(CachedKind, u64, u64), Vec<&ShaderSource>>,
+    groups: &FxHashMap<(CachedKind, ProgramId, BodyId), Vec<&ShaderSource>>,
 ) -> ((usize, usize), Vec<(&'static str, usize)>) {
     let mut shared = (0, 0);
     let mut tally: FxHashMap<&'static str, usize> = FxHashMap::default();
@@ -313,95 +270,4 @@ fn differing_fields(
     let mut tally: Vec<(&'static str, usize)> = tally.into_iter().collect();
     tally.sort_by(|left, right| right.1.cmp(&left.1).then(left.0.cmp(right.0)));
     (shared, tally)
-}
-
-/// Whether a colour target the recipe declares has a float format.
-fn has_float_target(snapshot: &PipelineSnapshot) -> bool {
-    let float = |format: PixelFormat| {
-        matches!(
-            format,
-            PixelFormat::R16Float
-                | PixelFormat::R32Float
-                | PixelFormat::Rg16Float
-                | PixelFormat::Rg32Float
-                | PixelFormat::Rgba16Float
-                | PixelFormat::Rgba32Float
-        )
-    };
-    (snapshot.has_color_output() && float(snapshot.color_format))
-        || (0..3)
-            .any(|index| snapshot.extra.is_present(index) && float(snapshot.extra.formats[index]))
-}
-
-/// Turn blending off in the form the pipeline key gives it.
-fn blend_off(rs: &mut PipelineRsBits) {
-    let one = u8::try_from(D3DBLEND_ONE).expect("D3DBLEND values fit u8");
-    let zero = u8::try_from(D3DBLEND_ZERO).expect("D3DBLEND values fit u8");
-    let add = u8::try_from(D3DBLENDOP_ADD).expect("D3DBLENDOP values fit u8");
-    rs.flags
-        .remove(PipelineRsFlags::BLEND_ENABLE | PipelineRsFlags::SEPARATE_ALPHA_BLEND);
-    rs.src_blend = one;
-    rs.dst_blend = zero;
-    rs.blend_op = add;
-    rs.src_blend_alpha = one;
-    rs.dst_blend_alpha = zero;
-    rs.blend_op_alpha = add;
-}
-
-/// Rule (a).
-///
-/// Without separate alpha the alpha equation is the colour one (D3D9 spec).
-/// `BOTH*` source factors and `MIN`/`MAX` never read as `ONE`/`ZERO`/`ADD`.
-fn identity_blend_as_off(parts: &mut RecipeParts) {
-    let identity = |src: u8, dst: u8, op: u8| {
-        u32::from(src) == D3DBLEND_ONE
-            && u32::from(dst) == D3DBLEND_ZERO
-            && u32::from(op) == D3DBLENDOP_ADD
-    };
-    let rs = &parts.snapshot.rs;
-    let alpha_identity = !rs.separate_alpha_blend_enable()
-        || identity(rs.src_blend_alpha, rs.dst_blend_alpha, rs.blend_op_alpha);
-    if rs.blend_enable()
-        && identity(rs.src_blend, rs.dst_blend, rs.blend_op)
-        && alpha_identity
-        && !has_float_target(&parts.snapshot)
-    {
-        blend_off(&mut parts.snapshot.rs);
-    }
-}
-
-/// Rule (b).
-fn blend_ignored_without_color_write(parts: &mut RecipeParts) {
-    if parts.snapshot.writes_no_color() {
-        blend_off(&mut parts.snapshot.rs);
-    }
-}
-
-/// Rule (c): a vertex descriptor holds one attribute per index, the last one set.
-fn attributes_as_set(parts: &mut RecipeParts) {
-    let mut set: Vec<VertexAttrDesc> = Vec::with_capacity(parts.attrs.len());
-    for attr in parts.attrs.iter().rev() {
-        if !set.iter().any(|kept| kept.attr_index == attr.attr_index) {
-            set.push(*attr);
-        }
-    }
-    set.sort_by_key(|attr| attr.attr_index);
-    parts.attrs = set;
-}
-
-/// Rule (d).
-fn instancing_as_constant(parts: &mut RecipeParts) {
-    for layout in &mut parts.snapshot.stream_layouts {
-        if matches!(layout.step, VertexStepFunction::PerInstance) {
-            layout.step = VertexStepFunction::Constant;
-            layout.step_rate = 0;
-        }
-    }
-}
-
-/// The reference row: the condition under which the pipeline key reads blending as off.
-fn stale_blend_ignored(parts: &mut RecipeParts) {
-    if !parts.snapshot.rs.blend_enable() || !parts.snapshot.has_color_output() {
-        blend_off(&mut parts.snapshot.rs);
-    }
 }
