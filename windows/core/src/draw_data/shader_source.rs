@@ -4,7 +4,7 @@ use core::ptr::NonNull;
 
 use super::{PsKey, VsKey, ps_source_disk_key_ff, vs_source_disk_key_ff};
 use crate::{
-    dxso::{FfPsKey, FfVsKey, VariantKey, VsSamplerKinds},
+    dxso::{FfPsKey, FfVsFlags, FfVsKey, VariantKey, VsSamplerKinds},
     ids::ProgramId,
     shader_key::{ps_source_disk_key_programmable, vs_source_disk_key_programmable},
 };
@@ -104,6 +104,26 @@ pub struct FixedVsSource {
     pub key: FfVsKey,
     pub max_row_count: u16,
     pub reserved: [u8; 6],
+}
+
+impl FixedVsSource {
+    /// This source keyed for a draw that rasterizes no points; `None` when the key scales no size.
+    ///
+    /// `D3DRS_POINTSCALEENABLE` scales the point size the vertex function
+    /// writes, and the rasterizer reads that size for point primitives alone,
+    /// so a line or triangle draw keys the function without the scale.
+    #[must_use]
+    pub fn without_point_scale(&self) -> Option<Self> {
+        self.key.point_scale().then(|| {
+            let mut key = self.key.clone();
+            key.flags.remove(FfVsFlags::POINT_SCALE);
+            Self {
+                key,
+                max_row_count: self.max_row_count,
+                reserved: [0; 6],
+            }
+        })
+    }
 }
 
 /// Canonical fixed-function pixel source.

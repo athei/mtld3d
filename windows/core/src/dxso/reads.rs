@@ -70,6 +70,22 @@ impl ProgramReads {
         }
     }
 
+    /// What the fixed-function pixel shader of a cascade sampling `sampled_stage_mask` reads.
+    ///
+    /// It declares a sampler for each sampled stage alone, projects by its own
+    /// key rather than the variant, writes `oC0` and no depth. Its colour
+    /// inputs and their shade mode stay keyed.
+    #[must_use]
+    pub const fn fixed_function(sampled_stage_mask: u16) -> Self {
+        Self {
+            sampler_mask: sampled_stage_mask,
+            explicit_lod_mask: 0,
+            color_out_keep: 1 | (1 << 4),
+            projected_mask: 0,
+            unread_flags: VariantFlags::NO_DEPTH_ATTACHMENT,
+        }
+    }
+
     /// Slots this program declares a sampler for but `bound_mask` leaves unbound.
     #[must_use]
     pub const fn unbound(self, bound_mask: u16) -> u16 {

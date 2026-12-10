@@ -382,9 +382,12 @@ fn emit_draw_view(
     // through the vertex LOD table. The VS key carries the table only for a
     // shader whose `texldl` samples such a slot, and the texture kinds of
     // the slots the shader declares alone; a draw that differs only in other
-    // slots keeps its library. The keyed copy is a local, so the memo lookup
-    // names the snapshot record alongside it.
+    // slots keeps its library. A fixed-function key drops its point scale on
+    // a draw that rasterizes no points, the one primitive that reads the
+    // size. The keyed copy is a local, so the memo lookup names the snapshot
+    // record alongside it.
     let vs_keyed_source;
+    let ff_vs_keyed_source;
     let vs = match vs_snapshot {
         VsSourceView::Programmable(source) => {
             let kinds = vs_reads.narrow_vs_kinds(VsSamplerKinds {
@@ -398,7 +401,16 @@ fn emit_draw_view(
                 VsSourceView::Programmable(&vs_keyed_source)
             }
         }
-        VsSourceView::FixedFunction(_) => vs_snapshot,
+        VsSourceView::FixedFunction(source) => {
+            if metal_prim != PrimitiveType::Point
+                && let Some(keyed) = source.without_point_scale()
+            {
+                ff_vs_keyed_source = keyed;
+                VsSourceView::FixedFunction(&ff_vs_keyed_source)
+            } else {
+                vs_snapshot
+            }
+        }
     };
     let ps: PsSourceView<'_> = snap
         .ps
@@ -491,14 +503,11 @@ fn emit_draw_view(
     // slot, whose samples pin a level.
     let ps_reads = match ps {
         PsSourceView::Programmable(ProgrammablePsSource { ps_id, .. }) => enc.program_reads(*ps_id),
-        PsSourceView::FixedFunction(_) => ProgramReads::default(),
-    };
-    let (ps_sampled_mask, texldl_mask) = match ps {
-        PsSourceView::Programmable(_) => (ps_reads.sampler_mask(), ps_reads.explicit_lod_mask()),
         PsSourceView::FixedFunction(FixedPsSource {
             sampled_stage_mask, ..
-        }) => (*sampled_stage_mask, 0),
+        }) => ProgramReads::fixed_function(*sampled_stage_mask),
     };
+    let (ps_sampled_mask, texldl_mask) = (ps_reads.sampler_mask(), ps_reads.explicit_lod_mask());
     let lod_table_mask = ps_sampled_mask & !variant.fetch4_mask;
     let explicit_lod_mask = (texldl_mask | variant.depth_sampler_mask) & lod_table_mask;
     // `D3DSAMP_MIPMAPLODBIAS` has no Metal sampler equivalent, so the bias
@@ -585,7 +594,7 @@ fn emit_draw_view(
             );
             ps_reads.narrow_ps_variant(keyed)
         }
-        PsSourceView::FixedFunction(_) => variant,
+        PsSourceView::FixedFunction(_) => ps_reads.narrow_ps_variant(variant),
     };
     // Coverage consumes the fragment alpha instead of applying ALPHAFUNC.
     // Resolve from the current target so switching back to one sample restores

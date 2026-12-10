@@ -324,18 +324,22 @@ fn vs_record(source: VsSourceView<'_>) -> usize {
     }
 }
 
-/// The memo identity of a draw's VS source: the snapshot record, tagged for the vertex LOD table.
+/// The memo identity of a draw's VS source: the snapshot record, tagged for the draw's own key.
 ///
-/// `vs` is `snapshot` itself or its copy keyed for the draw: the sampler
-/// kinds narrowed to the declared slots, which depends on the record alone,
-/// and `VsSamplerKinds::lod_table` set or not. The copy is a local of the
-/// draw, so its address names no shader; the snapshot record's address does,
-/// and bit 1 (free, the records being 8-aligned) tells the two keys of one
-/// record apart.
+/// `vs` is `snapshot` itself or its copy keyed for the draw. A programmable
+/// copy narrows the sampler kinds to the declared slots, which depends on the
+/// record alone, and sets `VsSamplerKinds::lod_table` or not. A
+/// fixed-function copy drops the point scale for a draw that rasterizes no
+/// points, and exists only then. The copy is a local of the draw, so its
+/// address names no shader; the snapshot record's address does, and bit 1
+/// (free, the records being 8-aligned) tells the two keys of one record apart.
 fn vs_memo_identity(vs: VsSourceView<'_>, snapshot: VsSourceView<'_>) -> usize {
-    let lod_table =
-        matches!(vs, VsSourceView::Programmable(value) if value.sampler_kinds.lod_table);
-    vs_record(snapshot) | (usize::from(lod_table) << 1)
+    let record = vs_record(snapshot);
+    let keyed = match vs {
+        VsSourceView::Programmable(value) => value.sampler_kinds.lod_table,
+        VsSourceView::FixedFunction(_) => vs_record(vs) != record,
+    };
+    record | (usize::from(keyed) << 1)
 }
 
 /// The identity of a PS source record, tagged like [`vs_record`].

@@ -227,7 +227,13 @@ program): the pixel variant drops the sampler kinds of undeclared slots, the
 projection flags of stages no instruction projects, the colour outputs and
 depth export the shader does not write and flat shading when it reads no
 colour, and the vertex key drops the kinds of undeclared vertex fetch slots, so
-draws that differ only there share a library. A record address names one
+draws that differ only there share a library. A fixed-function pixel variant
+keeps the sampler kinds of the stages its cascade samples alone
+(`ProgramReads::fixed_function`), and a fixed-function vertex key drops its
+point scale on a draw that rasterizes no points. The fixed-function keys
+themselves are canonical where the API thread builds them
+(`FfVsKey::canonical`, `FfPsKey::canonical`): two states whose functions emit
+the same text build one key. A record address names one
 immutable record only while its packet replays, so `begin_frame` forgets the
 entry before each packet, as does every write to a library index. The
 depth-stencil resolve keeps the previous draw's `DepthStencilSnapshot` and

@@ -559,3 +559,17 @@ fn lod_table_copies_at_one_address_answer_for_their_own_snapshot_records() {
         )
     );
 }
+
+#[test]
+fn a_fixed_function_record_keyed_without_point_scale_is_a_memo_identity_of_its_own() {
+    let mut record = fixed_vs(0);
+    record.key.flags.insert(FfVsFlags::POINT_SCALE);
+    let keyed = record
+        .without_point_scale()
+        .expect("a scaled key has a copy");
+    let identity = |vs| vs_memo_identity(vs, VsSourceView::FixedFunction(&record));
+    let own = identity(VsSourceView::FixedFunction(&record));
+    let copy = identity(VsSourceView::FixedFunction(&keyed));
+    assert_eq!(own, vs_record(VsSourceView::FixedFunction(&record)));
+    assert_eq!(copy, own | 0b10);
+}

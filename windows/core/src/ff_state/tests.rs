@@ -3546,6 +3546,71 @@ fn operations_written_as_another_key_as_that_operation() {
     );
 }
 
+/// The fixed-function reads narrow a variant to the stages the cascade samples.
+///
+/// The narrowed variant emits the text of the full one, keeps no sampler bit
+/// of an unsampled stage and no projected stage (the key projects), and keeps
+/// the shade mode the colour inputs read.
+#[test]
+fn the_fixed_function_reads_narrow_the_variant_to_the_sampled_stages() {
+    use crate::dxso::ProgramReads;
+    let (_, key) = ps_keys(&[], 0b111);
+    let sampled = key.sampled_stage_mask();
+    assert_eq!(sampled, 0b1);
+    let reads = ProgramReads::fixed_function(sampled);
+    let all = 0b111;
+    let base = VariantKey {
+        tt_projected_mask: 0b111,
+        point_filter_mask: all,
+        flags: VariantFlags::NO_DEPTH_ATTACHMENT | VariantFlags::FLAT_SHADE,
+        ..VariantKey::default()
+    };
+    let variants = [
+        VariantKey {
+            depth_sampler_mask: all,
+            ..base
+        },
+        VariantKey {
+            depth_fetch_mask: all,
+            raw_depth_red_mask: all,
+            ..base
+        },
+        VariantKey {
+            fetch4_mask: all,
+            fetch4_alpha_mask: all,
+            depth_sampler_mask: all,
+            ..base
+        },
+        VariantKey {
+            volume_sampler_mask: all,
+            ..base
+        },
+        VariantKey {
+            cube_sampler_mask: all,
+            ..base
+        },
+    ];
+    for variant in variants {
+        let narrowed = reads.narrow_ps_variant(variant);
+        assert_eq!(
+            emit_ps_ff_named(&key, narrowed, DEFAULT_PS_ENTRY),
+            emit_ps_ff_named(&key, variant, DEFAULT_PS_ENTRY)
+        );
+        let masks = narrowed.depth_sampler_mask
+            | narrowed.depth_fetch_mask
+            | narrowed.fetch4_mask
+            | narrowed.fetch4_alpha_mask
+            | narrowed.raw_depth_red_mask
+            | narrowed.volume_sampler_mask
+            | narrowed.cube_sampler_mask
+            | narrowed.point_filter_mask;
+        assert_eq!(masks & !sampled, 0, "{variant:?}");
+        assert_ne!(masks, 0, "the sampled stage keeps its kind: {variant:?}");
+        assert_eq!(narrowed.tt_projected_mask, 0);
+        assert_eq!(narrowed.flags, VariantFlags::FLAT_SHADE);
+    }
+}
+
 /// One field of a shader key: its name with any index, its name without, and its value.
 type KeyField = (String, String, u64);
 

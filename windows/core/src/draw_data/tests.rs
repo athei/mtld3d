@@ -151,6 +151,46 @@ fn a_keyed_source_takes_its_sampler_kinds_and_keeps_every_other_field() {
 }
 
 #[test]
+fn a_draw_without_points_keys_the_fixed_function_source_without_point_scale() {
+    use mtld3d_types::{D3DRS_POINTSCALEENABLE, render_state_defaults};
+
+    use crate::{
+        convert::{FfVsLayout, FfVsLayoutFlags},
+        dxso::{DEFAULT_VS_ENTRY, emit_vs_ff_named},
+        ff_state::FfState,
+    };
+    let source = |scale: u32| {
+        let mut states = render_state_defaults();
+        states[D3DRS_POINTSCALEENABLE as usize] = scale;
+        let layout = FfVsLayout {
+            flags: FfVsLayoutFlags::HAS_NORMAL,
+            tex_coord_count: 1,
+            tex_coord_dims: [2, 0, 0, 0, 0, 0, 0, 0],
+            declared_weights_count: 0,
+        };
+        let key = FfState::new().build_vs_key(&states, layout, 0b1, [0; 8]);
+        FixedVsSource {
+            key,
+            max_row_count: 11,
+            reserved: [0; 6],
+        }
+    };
+    assert!(source(0).without_point_scale().is_none());
+    let scaled = source(1);
+    assert!(scaled.key.point_scale());
+    let keyed = scaled
+        .without_point_scale()
+        .expect("a scaled key has a copy");
+    assert_eq!(keyed.key, source(0).key);
+    assert_eq!(keyed.max_row_count, scaled.max_row_count);
+    assert_ne!(
+        emit_vs_ff_named(&scaled.key, DEFAULT_VS_ENTRY),
+        emit_vs_ff_named(&keyed.key, DEFAULT_VS_ENTRY),
+        "the copy is a library of its own"
+    );
+}
+
+#[test]
 fn a_zero_padded_copy_keeps_the_bytes_and_zeroes_the_tail() {
     let mut arena = ScratchArena::new();
     // Dirty the region first: a reused arena chunk carries stale bytes.
