@@ -12,7 +12,9 @@ use std::{
 use log::{Level, debug, error, info, log_enabled, trace};
 pub use mtld3d_core::encoder_data::FrameDataFlags;
 use mtld3d_core::{
-    async_compile::{ClearHistory, ClearPlanes, DeferredPipelineId, JobTicket, TicketSource},
+    async_compile::{
+        ClearHistory, ClearPlanes, DeferredPipelineId, JobTicket, TicketSource, bodies::BodyTable,
+    },
     buffer_rename::{BufferMapMode, stage_upload_needs_preserve},
     build_index::BuildIndex,
     config::Mtld3dConfig,
@@ -28,7 +30,7 @@ use mtld3d_core::{
     gpu_caps::GpuCaps,
     guest_pages::GuestOwnedPage,
     hud_stats::{HudFrameStats, HudSample, hud_rows},
-    ids::{BufferId, DepthStencilKey, ProgramId, SamplerKey, TextureId},
+    ids::{BodyId, BufferId, DepthStencilKey, ProgramId, SamplerKey, TextureId},
     page_box::{PageBox, PageBoxRead},
     passes::{
         ColorClearOutcome, ColorLoad, DepthClearOutcome, DepthLoad, DrawWrites, ExtraColorSlot,
@@ -557,10 +559,11 @@ struct UploadPassInputs {
 /// Resolved handles for a compiled per-stage MSL library.
 ///
 /// Each library contains a single entry point (`mtld3d_vs` for VS libraries,
-/// `mtld3d_ps` for PS libraries). Both handles are retained so encoder shutdown
-/// can release them — pipelines hold strong refs to the function, the function
-/// holds a strong ref to its library; we destroy functions before libraries so
-/// the refcount graph drains leaf-first.
+/// `mtld3d_ps` for PS libraries) and serves every shader key of its body.
+/// Both handles carry one retain, which the encoder's body table owns; every
+/// other copy is a route that owns nothing. Pipelines hold strong refs to the
+/// function and the function to its library, so shutdown destroys functions
+/// before libraries and the refcount graph drains leaf-first.
 #[derive(Clone, Copy)]
 pub struct StageLibHandles {
     pub library: MetalHandle<mtld3d_shared::mtl_handle::MTLLibraryKind>,
@@ -1130,17 +1133,12 @@ pub struct FrameEncoder {
     /// The other half of `linked_input_mask`: a vertex shader with no entry
     /// outputs none, which every fixed-function, SM1 and SM2 one shares.
     prog_link_outputs: FxHashMap<ProgramId, SemanticSet>,
-    /// Compiled `MTLLibrary` handles keyed by content hash (`disk_key`).
+    /// The library of each shader record (`disk_key`), a route into `bodies` that owns nothing.
     ///
-    /// One entry per unique shader source; a single shader compiled
-    /// for multiple `VsKey` / `PsKey` variants shares the same entry
-    /// because variants either don't change MSL (VS) or do change it
-    /// (PS) — and either way the `disk_key` derivation matches the MSL
-    /// the shader will produce. Pre-warm ingest and live miss-compile
-    /// both populate it; lookups happen by `disk_key`. No longer the
-    /// per-draw lookup path — that goes through the source-keyed indices
-    /// below; `lib_cache` is now the warm-load landing zone + disk-write
-    /// index, consulted only on an index miss (≈ once per shader).
+    /// One entry per shader key with a library; keys of one body route to
+    /// the same handles. Pre-warm ingest and installed builds populate it,
+    /// and a source-index miss consults it (about once per shader) before
+    /// queueing a build; the per-draw lookup goes through `libraries`.
     lib_cache: FxHashMap<ShaderRecordRef, StageLibHandles>,
     /// Per-draw shader-library lookup by source key, with a memo of the previous draw's answer.
     ///
@@ -1221,6 +1219,12 @@ pub struct FrameEncoder {
     compile_stats: CompileStats,
     /// The builds waiting for a compile worker, shared with this encoder's workers.
     compile_queue: Arc<compile::CompileQueue>,
+    /// Every shader library this encoder holds, one per body, and the owner of their retains.
+    ///
+    /// Shared with the compile workers, which claim a body before they
+    /// compile it, so keys of one body build once. Touched only on a library
+    /// miss; teardown destroys what it holds, after the workers joined.
+    bodies: Arc<BodyTable<StageLibHandles>>,
     /// Finished builds coming back from the workers, installed by `drain_compile_results`.
     compile_results: mpsc::Receiver<compile::CompileResult>,
     /// The shader records a worker is building, by the ticket of the job building each.
@@ -1643,8 +1647,9 @@ impl FrameEncoder {
             submit_thread_main(submit_record.as_ref(), &submit_work_rx, &submit_return_tx);
         })?;
         let compile_queue = Arc::new(compile::CompileQueue::new());
+        let bodies = Arc::new(BodyTable::new());
         let (compile_results_tx, compile_results) = mpsc::channel();
-        let compile_threads = compile::spawn_workers(&compile_queue, &compile_results_tx);
+        let compile_threads = compile::spawn_workers(&compile_queue, &bodies, &compile_results_tx);
         drop(compile_results_tx);
         let mut flags = if config.shader_cache_enable && cache_path.is_some() {
             FrameEncoderFlags::empty()
@@ -1763,6 +1768,7 @@ impl FrameEncoder {
             visibility: VisibilityQueryState::new(gpu_caps.visibility_buffer_slots()),
             compile_stats: CompileStats::new(),
             compile_queue,
+            bodies,
             compile_results,
             pending_libs: FxHashMap::default(),
             pending_pipelines: FxHashMap::default(),
@@ -2489,6 +2495,7 @@ impl FrameEncoder {
             samplers: self.sampler_cache.len(),
             programs: self.program_cache.len(),
             libs: self.lib_cache.len(),
+            bodies: self.bodies.ready_count(),
             depth_states: self.depth_stencil_cache.len(),
             scratch_small_blocks: payload.scratch.small_chunk_count(),
             scratch_oversized_blocks: payload.scratch.oversized_chunk_count(),
@@ -5827,13 +5834,18 @@ impl FrameEncoder {
     /// Absorb all objects produced before the prewarm barrier.
     ///
     /// Each entry serves subsequent live miss lookups keyed by the same
-    /// `disk_key`. Called once from `encoder_thread_main` after the
+    /// `disk_key`. The body table adopts the built bodies and their retains,
+    /// so a live miss whose MSL matches one reuses it, and `lib_cache` takes
+    /// the per-record routes, which own nothing. Called once from `encoder_thread_main` after the
     /// dedicated prewarm channel resolves, *before* any `EncoderMessage` is
     /// processed; the call also flips `cache_ready`, allowing subsequent
     /// miss-compiles to append records to `mtld3d_shaders.bin` — unless
     /// `writes_disabled` is set, in which case `cache_disabled` latches so
     /// the rest of the session skips the open/append entirely.
     pub fn ingest_warm_cache(&mut self, mut warm: WarmCache, writes_disabled: bool) {
+        for body in warm.bodies.drain(..) {
+            self.bodies.adopt_ready(body.id, body.len, body.handles);
+        }
         for (reference, handles) in warm.libraries.drain(..) {
             self.lib_cache.insert(reference, handles);
         }
@@ -5849,13 +5861,16 @@ impl FrameEncoder {
         }
     }
 
-    /// Total distinct shader-cache entries known to this encoder.
+    /// Shader keys with a library and the libraries behind them, for the burst log.
     ///
-    /// Used by `maybe_emit_compile_summary` for the burst log's
-    /// `… N shaders total)` field. The source of truth is the cache itself,
-    /// no separate counter.
-    fn shader_cache_total(&self) -> u32 {
-        u32::try_from(self.lib_cache.len()).unwrap_or(u32::MAX)
+    /// The `… N shaders total, B bodies)` fields of
+    /// `maybe_emit_compile_summary`, read from the caches themselves.
+    fn shader_cache_totals(&self) -> (u32, u32) {
+        let narrow = |count: usize| u32::try_from(count).unwrap_or(u32::MAX);
+        (
+            narrow(self.lib_cache.len()),
+            narrow(self.bodies.ready_count()),
+        )
     }
 
     /// Emit the live `shaders: N compiled in Tms (...)` line once the counts hold still.
@@ -5872,11 +5887,11 @@ impl FrameEncoder {
         let Some(snap) = self.compile_stats.poll_drain(rdtsc(), idle) else {
             return;
         };
-        let total = self.shader_cache_total();
+        let (total, bodies) = self.shader_cache_totals();
         log::info!(
             target: LOG_TARGET,
             "{}",
-            shader_compile_stats::format_summary(&snap, "compiled", total),
+            shader_compile_stats::format_summary(&snap, "compiled", total, bodies),
         );
     }
 
@@ -8991,14 +9006,16 @@ impl FrameEncoder {
         );
 
         let pipelines: Vec<u64> = self.pipeline_cache.ready().map(MetalHandle::raw).collect();
-        let libraries: Vec<u64> = self
-            .lib_cache
-            .values()
+        // The body table owns each library and function once, however many
+        // keys route to it; the workers have joined, so no build can still
+        // add to it.
+        let owned = self.bodies.drain_ready();
+        let libraries: Vec<u64> = owned
+            .iter()
             .filter_map(|h| (!h.library.is_null()).then_some(h.library.raw()))
             .collect();
-        let functions: Vec<u64> = self
-            .lib_cache
-            .values()
+        let functions: Vec<u64> = owned
+            .iter()
             .filter_map(|h| (!h.func.is_null()).then_some(h.func.raw()))
             .collect();
         let samplers: Vec<u64> = self.sampler_cache.values().map(|h| h.raw()).collect();
@@ -9080,9 +9097,9 @@ impl FrameEncoder {
         self.texture_cache.clear();
         self.snapshot_wrappers.clear();
         self.pipeline_cache.clear();
+        // Routes into the libraries destroyed above from the body table: only
+        // the handle copies go.
         self.lib_cache.clear();
-        // Non-owning indices into the libraries destroyed above via `lib_cache`
-        // — just drop the handle copies.
         self.libraries.clear();
         self.sampler_cache.clear();
         self.depth_stencil_memo = None;
@@ -9125,6 +9142,7 @@ impl FrameEncoder {
         // descriptor fails again at the cost of one build, a build the compiler
         // service dropped goes through.
         self.libraries.forget_failures();
+        self.bodies.forget_failures();
         self.pipeline_cache.forget_failures();
         // The implicit surfaces the caller is about to destroy never pass
         // through the retention queue, so this is their only chance to leave
@@ -9279,9 +9297,20 @@ pub struct EncoderThread {
 
 /// Device-local objects created from the persistent cache before frame intake.
 pub struct WarmCache {
+    /// Each record's route to the library of its body; owns nothing.
     pub libraries: Vec<(ShaderRecordRef, StageLibHandles)>,
+    /// The libraries built, one per body, and the owner of their retains.
+    pub bodies: Vec<WarmBody>,
     pub pipelines: Vec<(PipelineKey, MetalHandle<MTLRenderPipelineStateKind>)>,
     pub no_color_siblings: Vec<(u64, MetalHandle<MTLRenderPipelineStateKind>)>,
+}
+
+/// One body the pre-warm built: its identity in the body table and its handles.
+pub struct WarmBody {
+    pub id: BodyId,
+    /// Byte length of the body's MSL, which the body table compares on a claim.
+    pub len: usize,
+    pub handles: StageLibHandles,
 }
 
 impl WarmCache {
@@ -9289,6 +9318,7 @@ impl WarmCache {
     pub const fn empty() -> Self {
         Self {
             libraries: Vec::new(),
+            bodies: Vec::new(),
             pipelines: Vec::new(),
             no_color_siblings: Vec::new(),
         }
@@ -9329,16 +9359,18 @@ impl WarmCache {
             .map(|(_, handle)| handle.raw())
             .collect();
         let functions: Vec<_> = self
-            .libraries
+            .bodies
             .iter()
-            .map(|(_, handles)| handles.func.raw())
+            .map(|body| body.handles.func.raw())
             .collect();
         let libraries: Vec<_> = self
-            .libraries
+            .bodies
             .drain(..)
-            .map(|(_, handles)| handles.library.raw())
+            .map(|body| body.handles.library.raw())
             .collect();
-        // These mappings borrow entries in pipelines; they own no additional retain.
+        // The routes and these mappings borrow entries of bodies and
+        // pipelines; they own no additional retain.
+        self.libraries.clear();
         self.no_color_siblings.clear();
         destroy(DestroyKind::RenderPipeline, &pipelines);
         destroy(DestroyKind::ShaderFunction, &functions);

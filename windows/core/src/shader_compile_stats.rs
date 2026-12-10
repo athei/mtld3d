@@ -5,10 +5,11 @@
 //! threads, and a shared counter would have each of them draining the
 //! other's work into its summary line.
 //!
-//! The `record*` methods count libraries per bucket and stage with their
-//! busy-compile time, pipelines, shared-body hits, libraries built ahead of
-//! any draw, and draws skipped per cause, all from the cold path of the
-//! encoder's own builds. `poll_drain()` runs once per frame and answers with
+//! The `record*` methods count shader keys per bucket and stage with the
+//! busy-compile time of the ones built, pipelines, shared-body hits,
+//! libraries built ahead of any draw, and draws skipped per cause, all from
+//! the cold path of the encoder's own builds. `poll_drain()` runs once per
+//! frame and answers with
 //! a `Snapshot` once nothing has been recorded for one second, which is when
 //! the encoder emits its `shaders: N compiled in Tms (…)` info line. A burst
 //! that only builds pipelines or only skips draws prints too. The wall-clock
@@ -160,9 +161,12 @@ impl CompileStats {
         self.note_event();
     }
 
-    /// Count one shader key served by a library already built from the same source body.
-    pub const fn record_shared(&mut self) {
-        self.pending.shared = self.pending.shared.saturating_add(1);
+    /// Count one shader key served by a library already built from the same body.
+    ///
+    /// The key counts in its bucket and stage as a built one does, with no
+    /// time, so the line's counts stay per key.
+    pub const fn record_shared(&mut self, bucket: CompileBucket, stage: &ShaderStage) {
+        self.pending.add_shared(bucket, stage);
         self.note_event();
     }
 
@@ -199,15 +203,15 @@ impl CompileStats {
 
 /// What one summary line reports: the builds and skips of a burst, or of a pre-warm.
 pub struct Snapshot {
-    /// Libraries built, per bucket and stage.
+    /// Shader keys that got a library, built or shared, per bucket and stage.
     libraries: [[u32; STAGE_COUNT]; BUCKET_COUNT],
-    /// Their build time, per bucket and stage.
+    /// The build time of the libraries built, per bucket and stage.
     ///
     /// Emission through compile for a live build, the compile alone in a pre-warm.
     library_ns: [[u64; STAGE_COUNT]; BUCKET_COUNT],
     /// Render pipelines built, primaries and no-color siblings alike.
     pipelines: u32,
-    /// Shader keys served by a library already built from the same source body.
+    /// Shader keys served by a library already built from the same body.
     shared: u32,
     /// Libraries a worker built while no draw waited for them.
     compiled_async: u32,
@@ -241,12 +245,19 @@ impl Snapshot {
         self.library_ns[b][s] = self.library_ns[b][s].saturating_add(ns);
     }
 
+    /// Count one shader key served by a library already built from the same body.
+    pub const fn add_shared(&mut self, bucket: CompileBucket, stage: &ShaderStage) {
+        let (b, s) = (bucket.index(), stage_index(stage));
+        self.libraries[b][s] = self.libraries[b][s].saturating_add(1);
+        self.shared = self.shared.saturating_add(1);
+    }
+
     /// Count `count` render pipelines built.
     pub const fn add_pipelines(&mut self, count: u32) {
         self.pipelines = self.pipelines.saturating_add(count);
     }
 
-    /// Libraries built, over every bucket and stage: the `N` the line opens with.
+    /// Shader keys that got a library, over every bucket and stage: the `N` the line opens with.
     #[must_use]
     pub fn library_count(&self) -> u32 {
         self.libraries.iter().flatten().sum()
@@ -306,12 +317,13 @@ impl BurstTracker {
 
 /// The summary line of one snapshot.
 ///
-/// `verb` is what happened to the libraries (`compiled`, `pre-warmed`) and
-/// `total` how many libraries the device holds. The asynchronous tail, `, N
-/// compiled async, M draws skipped (L library, P pipeline)`, follows only
-/// when either count is nonzero.
+/// `verb` is what happened to the libraries (`compiled`, `pre-warmed`),
+/// `total` how many shader keys the device holds a library for and `bodies`
+/// how many libraries it holds, one per distinct body. The asynchronous
+/// tail, `, N compiled async, M draws skipped (L library, P pipeline)`,
+/// follows only when either count is nonzero.
 #[must_use]
-pub fn format_summary(snap: &Snapshot, verb: &str, total: u32) -> String {
+pub fn format_summary(snap: &Snapshot, verb: &str, total: u32, bodies: u32) -> String {
     let total_count = snap.library_count();
     let total_ms: u64 = snap.library_ns.iter().flatten().sum::<u64>() / 1_000_000;
     // Every bucket prints, zeros included, and every number has a fixed
@@ -328,7 +340,7 @@ pub fn format_summary(snap: &Snapshot, verb: &str, total: u32) -> String {
     if snap.shared != 0 {
         let _ = write!(out, "{} shaders shared a library, ", snap.shared);
     }
-    let _ = write!(out, "{total:>5} shaders total)");
+    let _ = write!(out, "{total:>5} shaders total, {bodies:>5} bodies)");
     let skipped: u32 = snap.skipped.iter().sum();
     if snap.compiled_async != 0 || skipped != 0 {
         let _ = write!(

@@ -2460,7 +2460,10 @@ pub struct CacheSizes {
     pub pipelines: usize,
     pub samplers: usize,
     pub programs: usize,
+    /// Shader keys with a library, built or shared.
     pub libs: usize,
+    /// The libraries behind `libs`, one per distinct body.
+    pub bodies: usize,
     pub depth_states: usize,
     /// Small bump-packed scratch chunks (`ScratchArena::small_chunk_count`).
     ///
@@ -7044,6 +7047,7 @@ fn render_kv(w: &PerfWindow, c: &PerfWindow, caches: &CacheSizes, window_secs: f
     kv.count("cache_samplers", widen(caches.samplers));
     kv.count("cache_programs", widen(caches.programs));
     kv.count("cache_libs", widen(caches.libs));
+    kv.count("cache_bodies", widen(caches.bodies));
     kv.count("cache_depth_states", widen(caches.depth_states));
     kv.count("metal_capture_layer", u64::from(caches.capture_layer));
     if let Some(memory) = &caches.memory {

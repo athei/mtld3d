@@ -1,6 +1,7 @@
 use std::sync::mpsc;
 
 use mtld3d_core::{
+    ids::BodyId,
     pipeline_state::{
         ExtraColorAttachments, PipelineAttachFlags, PipelineRsBits, PipelineSnapshot, StreamLayout,
     },
@@ -21,7 +22,7 @@ use objc2_metal::{
 
 use super::{
     BufferGpuState, DepthSnapshot, DestroyKind, MipStagingBuffer, StageLibHandles, StretchScratch,
-    TextureGpuState, WarmCache, cached_buffer_handles, destroy_resources_bulk,
+    TextureGpuState, WarmBody, WarmCache, cached_buffer_handles, destroy_resources_bulk,
     drain_source_scratch, staging_wrapped_bytes, take_released_buffer,
     take_released_staging_wrapper, take_source_scratch, take_staging_wrapper,
 };
@@ -71,6 +72,7 @@ impl NativeObjects {
         ]
     }
 
+    /// A payload whose two shader records route to one body, which alone owns the library.
     fn warm(&self) -> WarmCache {
         // SAFETY: each handle owns the real object's extra retain transferred by into_raw.
         let library = unsafe { MetalHandle::new(Retained::into_raw(self.library.clone()) as u64) };
@@ -91,11 +93,17 @@ impl NativeObjects {
             ps_color_out_mask: 0,
             sample_count: 1,
         };
+        let handles = StageLibHandles { library, func };
         WarmCache {
-            libraries: vec![(
-                ShaderRecordRef::new(CachedKind::Sm2Vs, 1),
-                StageLibHandles { library, func },
-            )],
+            libraries: vec![
+                (ShaderRecordRef::new(CachedKind::Sm2Vs, 1), handles),
+                (ShaderRecordRef::new(CachedKind::Sm2Vs, 2), handles),
+            ],
+            bodies: vec![WarmBody {
+                id: BodyId::of_msl("one body"),
+                len: 8,
+                handles,
+            }],
             pipelines: vec![(
                 mtld3d_core::pipeline_state::key_from_snapshot(&snapshot, &[]),
                 pipeline,
@@ -148,6 +156,7 @@ fn adopted_prewarm_retains_transfer_once_and_release_in_dependency_order() {
         let retained = objects.counts();
         let mut destination = WarmCache {
             libraries: std::mem::take(&mut source.libraries),
+            bodies: std::mem::take(&mut source.bodies),
             pipelines: std::mem::take(&mut source.pipelines),
             no_color_siblings: std::mem::take(&mut source.no_color_siblings),
         };
@@ -157,6 +166,7 @@ fn adopted_prewarm_retains_transfer_once_and_release_in_dependency_order() {
             retained,
             "adoption leaves the old owner empty"
         );
+        assert_eq!(destination.libraries.len(), 2, "two routes over one body");
         let mut releases = Vec::new();
         destination.release_with(|kind, handles| {
             releases.push((kind, handles.to_vec()));

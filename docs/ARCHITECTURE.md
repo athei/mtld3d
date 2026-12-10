@@ -217,6 +217,8 @@ A window under `present.clock` is paced by a clock on the unix side instead (`me
 
 Four native compile workers (`mtld3d-compile`, per device, `encoder/compile.rs`) build the shader libraries and render pipelines a draw names for the first time. The encoder keeps the part of a miss that has to be answered at once: the probe of the source-keyed index, the content key, the warm-cache bridge that answers from what prewarm built, and the enqueue, which records the build as pending under its job's ticket in a map of its own, apart from the source-keyed indices, so a draw whose library is built probes exactly what it did before builds went to workers. A worker does the rest: the MSL emission (from an `Arc` of the parsed program, or its own copy of the fixed-function key), direct native `CompileShaderLibrary` or `CreateRenderPipeline` backend call, and the cache append through `CacheWriter`, whose sidecar lock serializes it against every other writer. Its result comes back over a channel and the encoder installs it, bookkeeping only, at `begin_frame` and when a draw's probe finds a build in flight, before it decides; an append that failed latches the cache off there. Whether a job appends is decided when it is queued, so jobs queued before a failure still append afterwards, and each failure after the first is absorbed without another warning. Each worker uses the platform default native thread stack and owns its temporary allocations. Startup prewarm and its bounded compilation workers also run on Unix. The PE creation path resolves the game-relative cache path once and passes its native path to the device runtime. Native logs write through the native logger; these workers do not use the PE logging queue.
 
+A library is built once per shader body, the MSL a key emits, however many shader keys emit it. Every entry point is `mtld3d_vs` or `mtld3d_ps`, so keys whose shaders emit the same text emit the same MSL: a key can hash state the text does not read, and two programs can differ only in tokens the parser skips, such as comments. A worker hashes the MSL it emitted (`BodyId`, xxh3) and claims the body in the encoder's `BodyTable` (`mtld3d_core::async_compile::bodies`), which the encoder shares with its workers through an `Arc`. A body built before answers with its handles and the key routes to them without a compile; a body another thread is building makes the claim wait for that build, which waits for no other thread, so the wait ends; only a new body compiles. The table is touched only on a library miss, never on the draw path. A body is its id and its byte length, without a text compare: a second text of another length under one id builds apart, owned by the table all the same, and logs once. The table owns every library and function it holds. `lib_cache`, the source-keyed indices and the pre-warm's per-record list are routes to those handles that own nothing; teardown destroys from the table alone, after the workers joined, and the reset cleanup forgets the table's failed bodies with the indices' failed keys. Every key that reaches handles, built or shared, appends its own record to the cache file, after the body is published to waiting claims. Pipeline keys hold the function handles, so keys of one body build one pipeline, and a key that shares a body appends no pipeline recipe of its own when its pipeline key matches one already built. The pre-warm hashes the records' MSL after regenerating it, compiles each body once, routes every record to its body, and hands the built bodies to the encoder, which adopts them into its table at ingest; a body whose pre-warm build failed is not adopted, so a live miss tries it again.
+
 Before a draw's resolve reaches a cache, the encoder answers it from three memos
 of the draws before it. `StageLibraries` (`encoder/compile/libraries.rs`) keeps
 one entry per stage keyed on the address of the stage's source record (and, for
@@ -1101,6 +1103,8 @@ How a present is timed decides direct-to-display as well. On an M5 Max with macO
 
 Every `MTLDevice.new*…`, `MTLCommandQueue.commandBuffer()`, `MTLCommandBuffer.{render,blit}CommandEncoder*`, and per-stage descriptor that produces a Metal-side state object must get a `setLabel:` call before it's handed back across the boundary or used. Strings start with `mtld3d-` followed by the role and an identifying suffix — `mtld3d-tex-{tex_id:#x}`, `mtld3d-vbib-{buffer_id:#x}`, `mtld3d-frame-{submit_seq:#x}`, `mtld3d-pass-{idx}`, `mtld3d-samp-{key:#x}`, `mtld3d-backbuffer`, `mtld3d-depth`, `mtld3d-readback`, `mtld3d-mipgen`, …
 
+A shader library and its function carry the label of their body, `mtld3d-vs-{body:016x}` or `mtld3d-ps-{body:016x}` (`BodyId::label`), since every function is named `mtld3d_vs` or `mtld3d_ps` and one library serves every key of its body. A render pipeline's label is its two function labels joined by ` + `, followed by ` no-color` for a pipeline without a colour output and ` mrt=…` for extra colour targets.
+
 Xcode GPU frame captures, Metal validation logs, and the Metal HUD display these labels everywhere they show a Metal object. Without them every handle shows up as `Buffer (8KB)` / `RenderCommandEncoder` / `Texture (BGRA8 1024×1024)`, which makes any handle-recycle / cross-device-alias / contention investigation start with "and which one is this?". With them the mapping back to a mtld3d-side identity (`TextureId` / `BufferId` / `submit_seq` / pass index / packed-bits state key) is one column in the resource browser.
 
 How to apply:
@@ -1482,7 +1486,7 @@ in its row, and every family carries the suffixes its row names.
 | `tex_wrapper_create_total`, `tex_wrapper_retire_total` | Texture `churn`: staging wrappers created, per level and one per chunk of the texture upload-snapshot arena, and queued for their destroy (at a backing change, an upload that releases its level's staging, or the texture's release; a chunk's wrapper lives until shutdown). |
 | `tex_staging_wrapped_bytes` | Texture `wrapped`: the padded staging under the encoder's cached per-level `bytesNoCopy` wrappers, sampled at the summary. A cached wrapper keeps its upload lease, and so the guest pages, alive on the PE side. |
 | `tex_dirtyrect_calls_total`, `tex_dirtyrect_partial_total` | `dirtyrect` calls and the partial ones. |
-| `cache_<x>_count` | `Caches` at the summary: `textures`, `pipelines`, `samplers`, `programs`, `libs`, `depth_states`. |
+| `cache_<x>_count` | `Caches` at the summary: `textures`, `pipelines`, `samplers`, `programs`, `libs` (shader keys with a library), `bodies` (the libraries behind them, one per distinct body), `depth_states`. |
 | `metal_capture_layer_count` | 1 when Metal's capture layer was loaded as the encoder started (`MTL_CAPTURE_ENABLED=1`), 0 otherwise; the grid adds a line under its header in a window measured with it. The layer sits under every Metal call, so the submit and GPU rows of such a window are not comparable with one without it. |
 | `metal_allocated_bytes` | `metal alloc`: the `MTLDevice`'s `currentAllocatedSize`, sampled at the summary. The device is the process's one device, so it counts every Metal allocation of the process, not this layer's alone. |
 | `passes_total`, `commands_total`, `draws_total`, `pipeline_memo_hits_total`, `pipeline_memo_calls_total`, `fan_generated_total`, `up_indexed_total`, `up_oversized_total` | `Commands / passes`. |
@@ -1593,19 +1597,22 @@ Outside PERF, each device logs one info line once its build counters have
 held still for a second:
 
 ```text
-shaders:   42 compiled in 1224ms (FF:   4 VS   8 PS, SM1:   0 VS   0 PS, SM2:  10 VS  20 PS, SM3:   0 VS   0 PS,    9 pipelines,   745 shaders total), 12 compiled async, 20 draws skipped (14 library, 6 pipeline)
+shaders:   42 compiled in 1224ms (FF:   4 VS   8 PS, SM1:   0 VS   0 PS, SM2:  10 VS  20 PS, SM3:   0 VS   0 PS,    9 pipelines, 6 shaders shared a library,   745 shaders total,   690 bodies), 12 compiled async, 20 draws skipped (14 library, 6 pipeline)
 ```
 
-- The leading count and time are the libraries built and their emission and
-  compile time; the parentheses split that count by bucket and stage. In the
-  pre-warm line the time is compile time alone: the pre-warm builds from the
-  cached MSL, and MSL it regenerates first is not timed.
+- The leading count is the shader keys that got a library, and the
+  parentheses split it by bucket and stage. The time is that of the libraries
+  compiled, emission and compile; a key served by a library already built
+  counts in its bucket and adds no time. In the pre-warm line the time is
+  compile time alone: the pre-warm builds from the cached MSL, and MSL it
+  regenerates first is not timed.
 - `pipelines` counts the render pipelines built, primaries and no-color
   siblings alike. Their build time is not in the line.
-- `N shaders shared a library` follows the pipelines when a shader key was
-  served by a library already built from the same source body, and is left
-  out at zero.
-- `shaders total` is every library the device holds.
+- `N shaders shared a library` follows the pipelines when keys of the leading
+  count were served by a library already built from the same body, and is
+  left out at zero.
+- `shaders total` is every shader key the device holds a library for, and
+  `bodies` the libraries behind them, one per distinct body.
 - The tail after the parentheses prints once a library was built with no
   draw waiting or a draw was skipped, and splits the skipped draws by what
   they waited on.
@@ -1621,7 +1628,8 @@ Native phase durations cross the PE/Unix boundary as nanoseconds in fixed
 are zero. `NanosSetTimer` measures each duration in its owning runtime; raw PE
 and native ticks are never subtracted.
 Collection and slow-event storage also compile out. The prewarm thread recreates
-the deduplicated shader libraries and recorded render pipelines. Native creation
+the shader libraries, one per distinct body however many records share it,
+and the recorded render pipelines. Native creation
 uses device-local batches capped at eight callers, including the coordinator,
 and further limited by available CPUs and batch length. Regeneration and cache
 appends stay serial. The library batch completes before dependent PSOs are

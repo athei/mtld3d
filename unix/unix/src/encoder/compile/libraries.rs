@@ -44,7 +44,7 @@ use crate::{
 /// outcome lands here. The encoder's reset cleanup forgets the failures (it
 /// runs when the device replaces its implicit surfaces or moves its window,
 /// not on every Reset), shutdown forgets everything. The indexes do not own
-/// the libraries: `lib_cache` does.
+/// the libraries: the encoder's body table does.
 #[derive(Default)]
 pub struct StageLibraries {
     ff_vs: BuildIndex<FfVsKey, StageLibHandles>,

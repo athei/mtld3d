@@ -23,7 +23,9 @@ use log::{Level, debug, error, log_enabled, trace, warn};
 use mtld3d_core::{
     async_compile::{
         ClearPlanes, CompileLanes, DeferredPipelineId, DeferredPipelines, DeferredState, JobTicket,
-        LibrarySlot, Resolution, mark_kept_reads, may_skip_draw,
+        LibrarySlot, Resolution,
+        bodies::{BodyTable, Claim},
+        mark_kept_reads, may_skip_draw,
     },
     build_index::BuildLookup,
     draw_data::{FixedPsSource, FixedVsSource, ProgrammablePsSource, ProgrammableVsSource},
@@ -176,16 +178,19 @@ impl CompileQueue {
 /// Start the encoder's native compile workers and retain their join handles.
 ///
 /// The encoder closes the queue and joins these workers before device teardown.
+/// Each worker claims the bodies it builds in `bodies`, the encoder's table.
 pub fn spawn_workers(
     queue: &Arc<CompileQueue>,
+    bodies: &Arc<BodyTable<StageLibHandles>>,
     results: &mpsc::Sender<CompileResult>,
 ) -> Vec<thread::JoinHandle<()>> {
     let mut started = Vec::new();
     for _ in 0..COMPILE_WORKERS {
         let queue = Arc::clone(queue);
+        let bodies = Arc::clone(bodies);
         let results = results.clone();
         match crate::scheduling::spawn("mtld3d-compile", ThreadClass::Frame, move || {
-            worker_main(&queue, &results);
+            worker_main(&queue, &bodies, &results);
         }) {
             Ok(handle) => started.push(handle),
             Err(e) => {
@@ -199,10 +204,14 @@ pub fn spawn_workers(
     started
 }
 
-fn worker_main(queue: &CompileQueue, results: &mpsc::Sender<CompileResult>) {
+fn worker_main(
+    queue: &CompileQueue,
+    bodies: &BodyTable<StageLibHandles>,
+    results: &mpsc::Sender<CompileResult>,
+) {
     mtld3d_shared::crumb::init();
     worker_main_with(queue, |ticket, job| {
-        results.send(run_job(ticket, job, true)).is_ok()
+        results.send(run_job(ticket, job, true, bodies)).is_ok()
     });
 }
 
@@ -369,7 +378,8 @@ pub struct CompileResult {
 }
 
 enum Outcome {
-    Library(LibraryOutcome),
+    /// Boxed: with its input, timings and origin, an outcome outweighs a box many times over.
+    Library(Box<LibraryOutcome>),
     /// Boxed for the same reason as [`CompileJob::Pipeline`].
     Pipeline(Box<PipelineOutcome>),
 }
@@ -378,6 +388,9 @@ struct LibraryOutcome {
     input: LibraryInput,
     reference: ShaderRecordRef,
     handles: Option<StageLibHandles>,
+    origin: LibraryOrigin,
+    /// The body the emitted MSL hashes to; `None` when emission failed.
+    body: Option<BodyId>,
     /// Whether the emitter produced MSL, the success of the emission row.
     emitted: bool,
     bucket: Option<CompileBucket>,
@@ -388,6 +401,18 @@ struct LibraryOutcome {
     persist_ns: u64,
     native: ShaderTimings,
     persist_error: Option<std::io::Error>,
+}
+
+/// How a library job got its library, which decides what the compile counters record.
+enum LibraryOrigin {
+    /// This job compiled the library.
+    Compiled,
+    /// Another key of the same body had built it.
+    Shared,
+    /// Emission or this job's compile failed.
+    Failed,
+    /// Another key of the same body had failed to build it.
+    SharedFailure,
 }
 
 struct PipelineOutcome {
@@ -403,10 +428,15 @@ struct PipelineOutcome {
     persist_error: Option<std::io::Error>,
 }
 
-fn run_job(ticket: JobTicket, queued: QueuedJob, on_worker: bool) -> CompileResult {
+fn run_job(
+    ticket: JobTicket,
+    queued: QueuedJob,
+    on_worker: bool,
+    bodies: &BodyTable<StageLibHandles>,
+) -> CompileResult {
     let QueuedJob { job, enqueued_tsc } = queued;
     let outcome = match job {
-        CompileJob::Library(job) => Outcome::Library(build_library(job)),
+        CompileJob::Library(job) => Outcome::Library(Box::new(build_library(job, bodies))),
         CompileJob::Pipeline(job) => Outcome::Pipeline(Box::new(build_pipeline(*job))),
     };
     CompileResult {
@@ -417,7 +447,11 @@ fn run_job(ticket: JobTicket, queued: QueuedJob, on_worker: bool) -> CompileResu
     }
 }
 
-fn build_library(job: LibraryJob) -> LibraryOutcome {
+/// Emit a library job's MSL and get its library from `bodies`, building it when the body is new.
+///
+/// The record is appended for every key that got a library, built or
+/// shared, so a later run's pre-warm finds each key on disk.
+fn build_library(job: LibraryJob, bodies: &BodyTable<StageLibHandles>) -> LibraryOutcome {
     let LibraryJob {
         input,
         reference,
@@ -476,6 +510,8 @@ fn build_library(job: LibraryJob) -> LibraryOutcome {
         ),
     };
     drop(emission);
+    let mut origin = LibraryOrigin::Failed;
+    let mut body = None;
     let handles = msl.and_then(|msl| {
         emitted = true;
         let stage = input.stage();
@@ -483,8 +519,37 @@ fn build_library(job: LibraryJob) -> LibraryOutcome {
             let tag = reference_tag(reference);
             trace!(target: MSL_TRACE_TARGET, "── {stage} MSL {tag} ──\n{msl}\n── /{stage} MSL {tag} ──");
         }
-        let label = BodyId::of_msl(&msl).label(&reference.kind().shader_stage());
-        let handles = compile_stage_library(device, &msl, entry_name, &label, &mut native)?;
+        let id = BodyId::of_msl(&msl);
+        body = Some(id);
+        let compile = |native: &mut ShaderTimings| {
+            let label = id.label(&reference.kind().shader_stage());
+            compile_stage_library(device, &msl, entry_name, &label, native)
+        };
+        // `finish` publishes the body before the record is written below, so
+        // a claim waiting on it does not wait for the file too.
+        let handles = match bodies.claim(id, msl.len()) {
+            Claim::Ready(handles) => {
+                origin = LibraryOrigin::Shared;
+                handles
+            }
+            Claim::Failed => {
+                origin = LibraryOrigin::SharedFailure;
+                return None;
+            }
+            Claim::Build(guard) => {
+                let built = compile(&mut native);
+                guard.finish(built);
+                let built = built?;
+                origin = LibraryOrigin::Compiled;
+                built
+            }
+            Claim::Collision => {
+                let built = compile(&mut native)?;
+                bodies.keep_unshared(built);
+                origin = LibraryOrigin::Compiled;
+                built
+            }
+        };
         elapsed = started.elapsed();
         if persist {
             let _persist = NanosSetTimer::start(&raw mut persist_ns);
@@ -521,6 +586,8 @@ fn build_library(job: LibraryJob) -> LibraryOutcome {
         input,
         reference,
         handles,
+        origin,
+        body,
         emitted,
         bucket,
         elapsed,
@@ -728,10 +795,9 @@ impl FrameEncoder {
             }
             VsSourceView::FixedFunction(_) => (Some(CachedKind::FfVs), None),
         };
-        // `lib_cache` owns every library built from here, and device
-        // teardown destroys what it holds. A shader with no cache kind would
-        // build into the non-owning indexes alone and outlive its device, so
-        // it is not built; the parser admits no such model today.
+        // A build is addressed by its cache record (`lib_cache` routes it,
+        // the stage names its entry point), so a shader with no cache kind
+        // is not built; the parser admits no such model today.
         let Some(kind) = kind else {
             mtld3d_shared::log_once_warn!(
                 target: LOG_TARGET,
@@ -1310,7 +1376,7 @@ impl FrameEncoder {
                 .or_else(|| self.compile_queue.steal_urgent(share));
             if let Some((ticket, job)) = unstarted {
                 stolen += 1;
-                let result = run_job(ticket, job, false);
+                let result = run_job(ticket, job, false, &self.bodies);
                 self.install_compile(result, tickets.contains(&ticket));
                 continue;
             }
@@ -1338,7 +1404,7 @@ impl FrameEncoder {
                 if cancel_unstarted {
                     self.compile_in_flight.remove(&ticket);
                 } else {
-                    let result = run_job(ticket, job, false);
+                    let result = run_job(ticket, job, false, &self.bodies);
                     self.install_compile(result, true);
                 }
                 continue;
@@ -1387,11 +1453,11 @@ impl FrameEncoder {
             .note_install(enqueued_tsc, rdtsc());
         match outcome {
             Outcome::Library(outcome) => {
-                if on_worker && !waited && outcome.handles.is_some() {
+                if on_worker && !waited && matches!(outcome.origin, LibraryOrigin::Compiled) {
                     self.compile_stats.record_async_compile();
                 }
                 let function = outcome.handles.map(|handles| handles.func);
-                self.install_library(outcome);
+                self.install_library(*outcome);
                 if !self.deferred.pipelines.is_empty() {
                     self.advance_deferred(|deferred| deferred.on_library(ticket, function));
                 }
@@ -1608,6 +1674,8 @@ impl FrameEncoder {
             input,
             reference,
             handles,
+            origin,
+            body,
             emitted,
             bucket,
             elapsed,
@@ -1621,18 +1689,29 @@ impl FrameEncoder {
             self.disable_cache_after_write_failure(&error);
         }
         let stage = input.stage();
+        let shader_stage = reference.kind().shader_stage();
         if let Some(handles) = handles {
             self.lib_cache.insert(reference, handles);
-            if let Some(bucket) = bucket {
-                self.compile_stats
-                    .record(bucket, &reference.kind().shader_stage(), elapsed);
+        }
+        match (&origin, bucket) {
+            (LibraryOrigin::Compiled, Some(bucket)) => {
+                self.compile_stats.record(bucket, &shader_stage, elapsed);
             }
-        } else {
-            warn!(
-                target: LOG_TARGET,
-                "encoder: {stage} library {} failed to build, its draws are dropped without another attempt",
-                reference_tag(reference)
-            );
+            (LibraryOrigin::Shared, Some(bucket)) => {
+                self.compile_stats.record_shared(bucket, &shader_stage);
+            }
+            (LibraryOrigin::Failed | LibraryOrigin::SharedFailure, _) => {
+                let body = body.map_or_else(String::new, |id| {
+                    format!(" (body {})", id.label(&shader_stage))
+                });
+                warn!(
+                    target: LOG_TARGET,
+                    "encoder: {stage} library {}{body} failed to build, its draws are dropped \
+                     without another attempt",
+                    reference_tag(reference)
+                );
+            }
+            (LibraryOrigin::Compiled | LibraryOrigin::Shared, None) => {}
         }
         let device = self.device_handle.raw();
         let seq = self.current_submit_seq;
@@ -1653,9 +1732,13 @@ impl FrameEncoder {
         let success = handles.is_some();
         let cache_disabled = self.flags.contains(FrameEncoderFlags::CACHE_DISABLED);
         let perf = self.perf.compilation_mut();
-        perf.record(total_kind, total_ns, success, seq, identity);
+        // A key served by another key's build, or by its failure, compiled
+        // nothing: only its emission is a cost of its own.
+        if matches!(origin, LibraryOrigin::Compiled | LibraryOrigin::Failed) {
+            perf.record(total_kind, total_ns, success, seq, identity);
+            perf.shader_parts(&native, success, seq, identity);
+        }
         perf.record(emit_kind, emit_ns, emitted, seq, identity);
-        perf.shader_parts(&native, success, seq, identity);
         if persist_ns != 0 {
             perf.record(
                 CompileKind::CacheWrite,

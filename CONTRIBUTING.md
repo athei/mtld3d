@@ -421,6 +421,16 @@ one shader. Nothing goes unprepared: both legs pre-warm 196 pipelines with
 none failed or skipped, and every shader the candidate's cache holds is
 pre-warmed. Such a run takes `ACCEPT=prewarm.shaders`.
 
+Against a base that compiles one library per shader key, the shader keys
+whose MSL is identical share one library and, through its function, one
+pipeline. `perf.cache_libs_count` and `prewarm.shaders` still count keys and
+do not move. `perf.cache_bodies_count`, the libraries, is new in the
+candidate. `perf.cache_pipelines_count` and `cold_start`'s
+`prewarm.pipelines` read lower in a benchmark whose keys share a body, by the
+pipelines that differed only in which key's function they named, and
+`prewarm.duplicates` reads higher by as many. Such a run takes
+`ACCEPT=` naming the counts that moved.
+
 `make bench-host` is the one benchmark that needs no Wine: it times DXSO
 parsing and MSL emission on this machine over two synthetic corpora and any
 shader cache `BENCH_CORPUS` names, and writes its metrics into the `host`

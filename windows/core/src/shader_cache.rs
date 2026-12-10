@@ -1,8 +1,10 @@
 //! On-disk shader and render-pipeline cache in `mtld3d_shaders.bin` next to the host EXE.
 //!
-//! Each successful MSL or render-pipeline compile appends one *Single* chunk.
-//! The startup prewarm thread recreates the recorded objects and atomically
-//! compacts the file into one *Bundle* chunk when needed.
+//! Each shader key that gets a library, and each render pipeline built,
+//! appends one *Single* chunk. Records whose MSL is the same text, one body,
+//! stay one record per key. The startup prewarm thread recreates the recorded
+//! objects, one library per body, and atomically compacts the file into one
+//! *Bundle* chunk when needed.
 //!
 //! ## File layout ([`CACHE_FORMAT_VERSION`])
 //!
