@@ -2963,6 +2963,8 @@ fn register_read_expr(reg: Register, ctx: &EmitContext) -> Result<String, EmitEr
                     "float4(0.0)".to_owned()
                 }
             } else {
+                // An input no `dcl` names reads colour `N`, which
+                // `DxsoProgram::reads_color_input` counts as a colour read.
                 ctx.ps_input_map
                     .and_then(|m| m.get(&reg.index))
                     .cloned()

@@ -30,8 +30,8 @@ use crate::{
     streams::{bound_stream_layout, layout_stride},
 };
 
-/// Pixel sampler stages represented by captured stage bindings.
-pub const STAGE_COUNT: usize = 16;
+/// Pixel sampler stages represented by captured stage bindings, one per declarable sampler.
+pub const STAGE_COUNT: usize = crate::dxso::SAMPLER_SLOTS;
 
 /// Rows in each captured floating-point shader constant file.
 pub const CONSTANT_ROWS: usize = 256;

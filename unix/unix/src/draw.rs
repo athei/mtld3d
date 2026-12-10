@@ -567,7 +567,11 @@ fn emit_draw_view(
     //
     // The programmable copy then keeps only the fields the program reads, so
     // draws that differ in a stage, an attachment or a shade mode the shader
-    // ignores share its library. The binds below read the full `variant`.
+    // ignores share its library. The fields set below it stay within what
+    // the program reads by construction: the sRGB linear bits cover the
+    // narrowed exported outputs, and the point-filter mask, which replaces
+    // the narrowed one, covers sampled stages only. The binds below read the
+    // full `variant`.
     let extra_attachments = enc.current_extra_color_attachments();
     let mut ps_variant = match ps {
         PsSourceView::Programmable(_) => {

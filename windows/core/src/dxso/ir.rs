@@ -594,6 +594,11 @@ impl DxsoProgram {
     /// two varyings interpolate (`VariantFlags::FLAT_SHADE`), so it means
     /// nothing to a shader that reads neither. Always `false` for a vertex
     /// shader.
+    ///
+    /// This restates the mapping of `link::PsInputs::build` and the emitter's
+    /// fallback for an undeclared input; a test in `dxso::reads` checks it
+    /// against the emitted MSL. An SM3 `dcl_color0` or `dcl_color1` counts
+    /// even when no instruction reads it, which keeps the flag for nothing.
     #[must_use]
     pub fn reads_color_input(&self) -> bool {
         if self.shader_type != ShaderType::Pixel {

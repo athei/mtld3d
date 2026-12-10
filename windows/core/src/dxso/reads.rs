@@ -13,7 +13,11 @@ use super::{
 };
 
 /// Sampler slots a D3D9 pixel shader can declare, `s0` to `s15`.
-const SAMPLER_SLOTS: u16 = 16;
+///
+/// Also the texture stages a draw captures (`draw_data::STAGE_COUNT`). It
+/// lives here because the emitter fingerprint hashes this module, and a
+/// declared slot past it keys nothing.
+pub const SAMPLER_SLOTS: usize = 16;
 
 /// The parts of a draw's state a parsed program reads, computed once per program.
 ///
@@ -48,7 +52,7 @@ impl ProgramReads {
     pub fn of(program: &DxsoProgram) -> Self {
         let sampler_mask = declared_ps_samplers(program)
             .keys()
-            .filter(|slot| **slot < SAMPLER_SLOTS)
+            .filter(|slot| usize::from(**slot) < SAMPLER_SLOTS)
             .fold(0, |mask, slot| mask | (1u16 << slot));
         let written = program.color_out_mask();
         let mut unread_flags = VariantFlags::empty();

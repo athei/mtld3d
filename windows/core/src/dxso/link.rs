@@ -500,6 +500,10 @@ pub struct PsInputs {
 
 impl PsInputs {
     /// Plan the inputs of `ps` given which of its extra semantics the bound vertex shader outputs.
+    ///
+    /// Which registers this maps to `in.color0` / `in.color1` is restated by
+    /// `DxsoProgram::reads_color_input`, which decides whether flat shading
+    /// can change the shader; a test in `dxso::reads` holds the two together.
     #[must_use]
     pub fn build(ps: &DxsoProgram, linked_input_mask: u8) -> Self {
         let mut plan = Self {
