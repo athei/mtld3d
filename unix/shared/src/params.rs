@@ -49,6 +49,7 @@ const _: () = {
     assert!(core::mem::size_of::<AttachMetalLayerParams>() == 128);
     assert!(core::mem::offset_of!(AttachMetalLayerParams, screen_sizes_ptr) == 112);
     assert!(core::mem::offset_of!(AttachMetalLayerParams, mode_hz) == 120);
+    assert!(core::mem::offset_of!(AttachMetalLayerParams, clock_micro_hz) == 124);
     assert!(core::mem::offset_of!(AttachMetalLayerParams, client_surface_request_ptr) == 88);
     assert!(core::mem::offset_of!(AttachMetalLayerParams, panel_width) == 96);
     assert!(core::mem::offset_of!(AttachMetalLayerParams, backing_height) == 108);
@@ -376,7 +377,12 @@ pub struct AttachMetalLayerParams {
     /// (`min_present_duration`) and ignores it everywhere else, where a cap
     /// would always hold.
     pub mode_hz: u32, // in
-    pub pad0: u32,
+    /// The present clock's rate in micro-hertz, `0` = no clock.
+    ///
+    /// `present.clock` resolved against the interval on the PE side
+    /// (`mtld3d_core::present::clock_rate_for`). A clocked layer carries no
+    /// `max_fps` and no `mode_hz`: the clock alone paces it.
+    pub clock_micro_hz: u32, // in
 }
 
 impl Thunk for AttachMetalLayerParams {

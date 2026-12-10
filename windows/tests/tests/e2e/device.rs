@@ -1647,6 +1647,9 @@ pub fn await_repacings(expected: &[(String, u32, u32)]) {
 }
 
 /// The vsync state, ceiling and mode rate of every re-pacing this process logged, oldest first.
+///
+/// A layer under `present.clock` adds `, clock N` after the mode rate, which
+/// is not read here.
 fn logged_repacings() -> Vec<(String, u32, u32)> {
     logged_lines("re-paced (vsync ")
         .iter()
@@ -1656,7 +1659,7 @@ fn logged_repacings() -> Vec<(String, u32, u32)> {
                 .and_then(|(_, rest)| rest.split_once(", maxFps "))
                 .and_then(|(vsync, rest)| {
                     let (ceiling, rest) = rest.split_once(", modeHz ")?;
-                    let mode = rest.trim_end().trim_end_matches(')');
+                    let mode = rest.split([',', ')']).next().unwrap_or_default().trim();
                     Some((vsync.to_owned(), ceiling.parse().ok()?, mode.parse().ok()?))
                 });
             fields.unwrap_or_else(|| {

@@ -916,7 +916,7 @@ fn test_record(queue: &ProtocolObject<dyn MTLCommandQueue>) -> Arc<DeviceRecord>
     // SAFETY: `Retained::into_raw` transfers this test's extra retain into the
     // handle, which the record's `Drop` releases.
     let handle = unsafe { MetalHandle::new(Retained::into_raw(retained) as u64) };
-    DeviceRecord::new(handle, None, PresentDebugFlags::empty())
+    DeviceRecord::new(handle, None, PresentDebugFlags::empty()).expect("a presenter kqueue")
 }
 
 fn test_submit_params(

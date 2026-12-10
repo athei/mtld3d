@@ -5,10 +5,31 @@
 //! panel cap itself is `mtld3d_shared::render_size`'s, which the API side
 //! sizes a back buffer with too. None of it depends on Wine or `AppKit`.
 
+use std::time::{Duration, Instant};
+
 use log::debug;
-use mtld3d_shared::mtl::{ColorSpacePolicy, SoftwareCursorPolicy};
+use mtld3d_shared::{
+    micro_hertz::{self, MICRO_HZ_PER_HZ},
+    mtl::{ColorSpacePolicy, SoftwareCursorPolicy},
+};
 
 use super::bounded_cast;
+
+/// How far apart a clock's period and the display's may be and still count as one rate, relative.
+///
+/// 50 ppm: a 59.94 Hz clock on a display at 60000/1001 Hz (1 ppm off) has a
+/// refresh for every frame, a 120 Hz clock on a 119.9994 Hz one does too
+/// (5 ppm), a 144 Hz clock on a 120 Hz one does not.
+const RATE_TOLERANCE: f64 = 50e-6;
+
+/// How long after its tick a clocked frame asks the display to show it.
+///
+/// The show thread commits a frame as soon as it has a drawable, mostly a
+/// period or more before the tick, so the target time follows from the tick
+/// alone and the commit's jitter does not pick the refresh. Never more than
+/// one clock period ([`PresentClock::show_target`]). 6.25 ms is no steadier
+/// and 2.5 ms later to the screen.
+const CLOCK_SHOW_HEADROOM: Duration = Duration::from_millis(4);
 
 /// Drawables the layer hands out before one has to come back from the display.
 ///
@@ -109,6 +130,103 @@ pub fn mode_rate_left_to_the_panel(panel_max_hz: f64, pacing: &PresentPacing) ->
     named && panel_paces && mode_refresh_periods(panel_max_hz, pacing.mode_hz).is_none()
 }
 
+/// The present clock a window's presents are released on, beside the display's rate.
+///
+/// Eight bytes, so an attachment record holds it in one atomic word
+/// ([`PresentClock::to_bits`]) and a present never reads one clock's rate
+/// beside another display's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PresentClock {
+    /// The rate presents are released at, in micro-hertz; never 0.
+    pub rate_micro_hz: u32,
+    /// The precise rate of the display under the window, in micro-hertz; 0 = unknown.
+    pub display_micro_hz: u32,
+}
+
+impl PresentClock {
+    /// The word an attachment record holds for a clock at `rate_micro_hz` on `display_micro_hz`.
+    ///
+    /// The rate is the high half, so a rate of 0 reads back as no clock
+    /// ([`Self::from_bits`]) while the display's rate stays known.
+    #[must_use]
+    pub fn to_bits(rate_micro_hz: u32, display_micro_hz: u32) -> u64 {
+        (u64::from(rate_micro_hz) << 32) | u64::from(display_micro_hz)
+    }
+
+    /// Read back what [`Self::to_bits`] wrote; `None` when the rate is 0.
+    #[must_use]
+    pub fn from_bits(bits: u64) -> Option<Self> {
+        let rate_micro_hz = u32::try_from(bits >> 32).expect("32 bits remain above the shift");
+        let display_micro_hz =
+            u32::try_from(bits & u64::from(u32::MAX)).expect("masked to u32::MAX");
+        (rate_micro_hz != 0).then_some(Self {
+            rate_micro_hz,
+            display_micro_hz,
+        })
+    }
+
+    /// Seconds between two ticks.
+    #[must_use]
+    pub fn period_secs(self) -> f64 {
+        1.0 / micro_hertz::hz(self.rate_micro_hz)
+    }
+
+    /// The display's refresh period when the clock outruns the display, `None` otherwise.
+    ///
+    /// A clock whose period is shorter than the display's beyond
+    /// [`RATE_TOLERANCE`] releases more frames than the display has
+    /// refreshes, so a frame that finds no refresh free is dropped
+    /// (`attachment::takes_refresh`). `None` while the display's rate is
+    /// unknown.
+    #[must_use]
+    pub fn outrun_refresh(self) -> Option<Duration> {
+        if self.display_micro_hz == 0 {
+            return None;
+        }
+        let refresh_secs = 1.0 / micro_hertz::hz(self.display_micro_hz);
+        if self.period_secs() >= refresh_secs * (1.0 - RATE_TOLERANCE) {
+            return None;
+        }
+        Duration::try_from_secs_f64(refresh_secs).ok()
+    }
+
+    /// When a frame with tick `tick`, committed at `now`, asks to be shown.
+    ///
+    /// The tick plus [`CLOCK_SHOW_HEADROOM`], capped at one clock period, so
+    /// the target follows from the tick alone. A frame committed later than
+    /// that targets `now`, the next refresh: never a time in the past.
+    #[must_use]
+    pub fn show_target(self, tick: Instant, now: Instant) -> Instant {
+        let headroom = Duration::try_from_secs_f64(self.period_secs())
+            .map_or(CLOCK_SHOW_HEADROOM, |period| {
+                period.min(CLOCK_SHOW_HEADROOM)
+            });
+        tick.checked_add(headroom).unwrap_or(tick).max(now)
+    }
+}
+
+/// The current moment on the presenter's clock and as a `CACurrentMediaTime` host time.
+///
+/// Read back to back, so an `Instant` converts to host time through the pair
+/// ([`host_seconds_at`]).
+pub fn host_clock_now() -> (Instant, f64) {
+    (Instant::now(), objc2_quartz_core::CACurrentMediaTime())
+}
+
+/// `at` as a `CACurrentMediaTime` host time, through one moment `now` read as `host_now`.
+pub fn host_seconds_at(at: Instant, now: Instant, host_now: f64) -> f64 {
+    if at >= now {
+        host_now + at.duration_since(now).as_secs_f64()
+    } else {
+        host_now - now.duration_since(at).as_secs_f64()
+    }
+}
+
+/// A rate in hertz as micro-hertz, rounded and saturated; 0 for an unknown or negative rate.
+pub fn micro_hz(hz: f64) -> u32 {
+    bounded_cast::f64_to_u32_saturating((hz * f64::from(MICRO_HZ_PER_HZ)).round())
+}
+
 /// Fold a [`PresentPacing`] into the one word an attachment record holds for it.
 ///
 /// The vsync request is the low bit, the frame cap the 32 bits above it and
@@ -147,6 +265,8 @@ pub struct LayerAttachRequest {
     pub height: u32,
     /// The guest's vsync ask, the frame-rate ceiling and the mode rate.
     pub pacing: PresentPacing,
+    /// The present clock's rate in micro-hertz, `0` = no clock.
+    pub clock_micro_hz: u32,
     /// `color.hdr.enable` from `mtld3d.conf`.
     pub hdr_enable: bool,
     /// `color.space` from `mtld3d.conf`.

@@ -17425,5 +17425,6 @@ pub fn resolve_layer_pacing(
         refresh_hz,
         cfg.present_max_fps,
         requested_mode_rate(pp),
+        cfg.present_clock_micro_hz,
     )
 }

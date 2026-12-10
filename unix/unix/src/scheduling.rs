@@ -9,7 +9,10 @@
 //! starts ([`ThreadClass::Frame`]). Those threads block on channels and
 //! condition variables, which pass no priority on to the thread that wakes
 //! them, so a thread a frame thread waits on every frame is a frame thread
-//! too: the compile workers the encoder waits for are.
+//! too: the compile workers the encoder waits for are. The frame threads are
+//! the encoder, the submit thread, the compile workers, the presenter, and
+//! the presenter's show thread, which puts every frame of a window under a
+//! present clock on the display at its time.
 //!
 //! A thread the crate spawns itself starts through [`spawn`], which names its
 //! class where it is created; `make audit` holds that. The shader prewarm and

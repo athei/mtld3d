@@ -42,6 +42,7 @@ fn defaults_match_documented_values() {
     assert_eq!(d.vbib_retention_cap_bytes, 512 * 1024 * 1024);
     assert_eq!(d.pagebox_pool_cap_bytes, 128 * 1024 * 1024);
     assert_eq!(d.present_max_fps, 0);
+    assert_eq!(d.present_clock_micro_hz, 0, "no clock");
     assert_eq!(d.present_max_frame_latency, 0, "auto");
     assert_eq!(d.render_scale_percent, 100);
 }
@@ -114,6 +115,49 @@ fn present_max_fps_zero_means_uncapped() {
 fn present_max_fps_garbage_keeps_default() {
     let cfg = parse(None, "present.maxFps = fast\n", None);
     assert_eq!(cfg.present_max_fps, 0);
+}
+
+/// `present.clock` reads a decimal rate into micro-hertz, without a float on the way.
+#[test]
+fn present_clock_decimal_rate_becomes_micro_hertz() {
+    let clock = |src: &str| parse(None, src, None).present_clock_micro_hz;
+    assert_eq!(clock("present.clock = 50\n"), 50_000_000);
+    assert_eq!(clock("present.clock = 59.94\n"), 59_940_000);
+    assert_eq!(clock("present.clock = 59.940060\n"), 59_940_060);
+    assert_eq!(clock("present.clock = 119.98218\n"), 119_982_180);
+    assert_eq!(clock("present.clock = .5e0\n"), 0, "not a decimal");
+    assert_eq!(
+        clock("present.clock = 60.0000009\n"),
+        60_000_000,
+        "places past the sixth are cut"
+    );
+}
+
+#[test]
+fn present_clock_accepts_its_bounds_and_zero_turns_it_off() {
+    let clock = |src: &str| parse(None, src, None).present_clock_micro_hz;
+    assert_eq!(clock("present.clock = 1\n"), 1_000_000);
+    assert_eq!(clock("present.clock = 1000\n"), 1_000_000_000);
+    assert_eq!(clock("present.clock = 50\npresent.clock = 0\n"), 0);
+}
+
+#[test]
+fn present_clock_out_of_range_or_garbage_keeps_the_value() {
+    for src in [
+        "present.clock = 50\npresent.clock = 0.5\n",
+        "present.clock = 50\npresent.clock = 1000.000001\n",
+        "present.clock = 50\npresent.clock = 5000000\n",
+        "present.clock = 50\npresent.clock = -60\n",
+        "present.clock = 50\npresent.clock = 60Hz\n",
+        "present.clock = 50\npresent.clock = .\n",
+        "present.clock = 50\npresent.clock = \n",
+    ] {
+        assert_eq!(
+            parse(None, src, None).present_clock_micro_hz,
+            50_000_000,
+            "{src:?}"
+        );
+    }
 }
 
 #[test]

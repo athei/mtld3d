@@ -77,7 +77,7 @@ fn test_record() -> (Retained<ProtocolObject<dyn MTLDevice>>, Arc<DeviceRecord>)
     let handle = unsafe { MetalHandle::new(Retained::into_raw(queue) as u64) };
     (
         device,
-        DeviceRecord::new(handle, None, PresentDebugFlags::empty()),
+        DeviceRecord::new(handle, None, PresentDebugFlags::empty()).expect("a presenter kqueue"),
     )
 }
 

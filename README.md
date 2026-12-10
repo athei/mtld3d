@@ -47,7 +47,10 @@ and no game breaks, speed wins. Those trades are listed in
   and in fullscreen the refresh rate the game asked for: it is set as the
   display mode's rate, and where the display keeps its own, frames land on
   every Nth refresh when the display's rate is a whole multiple of it; the
-  frame cap is off by default.
+  frame cap is off by default. For a game that counts presents as its clock,
+  `present.clock` releases each present on a clock at the rate the game
+  expects, such as 59.94 Hz, whatever the display runs; it is off by
+  default.
 - **Upscaling.** Off by default. The game can render below the presented size
   and have MetalFX's spatial scaler upscale the result. A mip LOD bias, on by
   default, keeps texture detail at the presented size; turned off, textures

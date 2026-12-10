@@ -822,13 +822,11 @@ pub struct PresentEncode<'a> {
 
 /// Encode the present of `args.source` into `drawable` and queue its presentation.
 ///
-/// One of two routes (`present_route`) with their fallbacks, then the
-/// throttled `presentDrawable`. Every route writes the framebuffer-only
-/// drawable through a render pass, and a frame no pass could encode
-/// presents a cleared drawable. Runs on the presenter thread under its
-/// state's lock; reads the attachment record's atomics and touches no
-/// `AppKit` object. Returns whether the present waits for the display, i.e.
-/// carries a minimum duration (vsync, a divided interval or the frame cap).
+/// The present pass ([`encode_present_into`]), then the throttled
+/// `presentDrawable`. Runs on the presenter thread under its state's lock;
+/// reads the attachment record's atomics and touches no `AppKit` object.
+/// Returns whether the present waits for the display, i.e. carries a minimum
+/// duration (vsync, a divided interval or the frame cap).
 pub fn encode_present(
     cmd_buf: &ProtocolObject<dyn MTLCommandBuffer>,
     drawable: &ProtocolObject<dyn CAMetalDrawable>,
@@ -836,6 +834,76 @@ pub fn encode_present(
 ) -> bool {
     let attachment = args.attachment;
     let drawable_texture = drawable.texture();
+    encode_present_into(cmd_buf, &drawable_texture, args);
+    mtld3d_shared::crumb!("submit:present", args.drawable_wait_ns);
+    // Throttle presents to `1/panel_max_hz` when the guest asked
+    // for vsync (PE-side `D3DPRESENT_INTERVAL_*` mapping), or to the
+    // longer period of a frame-rate ceiling (a divided interval,
+    // `present.maxFps`) or of a fullscreen mode's rate the panel is a
+    // whole multiple of. On a ProMotion panel the system adapts the
+    // panel rate to whatever sub-max cadence we sustain under the cap,
+    // so fractional production rates display at their actual rate.
+    // `0.0` means free-run (D3DPRESENT_INTERVAL_IMMEDIATE): drop the
+    // throttle.
+    let drawable_obj = ProtocolObject::from_ref(drawable);
+    let min_duration = attachment.map_or(0.0, |att| att.min_present_duration_sec());
+    if min_duration > 0.0 {
+        cmd_buf.presentDrawable_afterMinimumDuration(drawable_obj, min_duration);
+    } else {
+        cmd_buf.presentDrawable(drawable_obj);
+    }
+    note_drawable(
+        drawable,
+        args.record,
+        attachment.map_or(0, |att| att.hwnd()),
+        args.seq,
+        (args.source.width(), args.source.height()),
+        args.drawable_wait_ns,
+    );
+    min_duration > 0.0
+}
+
+/// Log a drawable about to be presented and register the cadence probe on it, at debug only.
+///
+/// One line per drawable presented for `seq` into window `hwnd`, showing a
+/// `source` frame of that width and height after a `nextDrawable` wait of
+/// `drawable_wait_ns`: what a test counts to know its presents reached
+/// `nextDrawable` rather than being skipped. The per-frame block allocation
+/// and handler registration are skipped when the target is off.
+pub fn note_drawable(
+    drawable: &ProtocolObject<dyn CAMetalDrawable>,
+    record: &Arc<DeviceRecord>,
+    hwnd: u64,
+    seq: u64,
+    source: (usize, usize),
+    drawable_wait_ns: u64,
+) {
+    if !log::log_enabled!(target: PRESENT_LOG_TARGET, log::Level::Debug) {
+        return;
+    }
+    debug!(
+        target: PRESENT_LOG_TARGET,
+        "present: drawable acquired on window {hwnd:#x} for seq={seq} from {}x{}",
+        source.0,
+        source.1,
+    );
+    register_presented_probe(drawable, record, seq, drawable_wait_ns);
+}
+
+/// Encode the present pass of `args.source` onto `target`: scale, gamma, HDR and letterbox.
+///
+/// One of two routes (`present_route`) with their fallbacks. Every route
+/// writes the target through a render pass, so a framebuffer-only drawable
+/// takes it, and a frame no pass could encode leaves a cleared target. The
+/// target is the drawable, or for a window under a present clock a texture
+/// of the drawable's size and format that the show thread copies onto the
+/// drawable at the frame's time.
+pub fn encode_present_into(
+    cmd_buf: &ProtocolObject<dyn MTLCommandBuffer>,
+    drawable_texture: &ProtocolObject<dyn MTLTexture>,
+    args: &PresentEncode<'_>,
+) {
+    let attachment = args.attachment;
 
     // HDR present: when the layer is configured for EDR
     // (RGBA16Float + an extended-linear colorspace + wantsEDR),
@@ -868,8 +936,8 @@ pub fn encode_present(
     // A letterboxed fullscreen view covers the screen, bars and all, and
     // the frame fills the rect between the bars.
     let target = PresentTarget {
-        texture: &drawable_texture,
-        picture: attachment.and_then(|att| picture_in(att, &drawable_texture)),
+        texture: drawable_texture,
+        picture: attachment.and_then(|att| picture_in(att, drawable_texture)),
     };
     let geometry = PresentGeometry {
         src: (args.source.width(), args.source.height()),
@@ -967,42 +1035,8 @@ pub fn encode_present(
             geometry.src.0, geometry.src.1, geometry.dst.0, geometry.dst.1,
             drawable_texture.pixelFormat(),
         );
-        clear_drawable(cmd_buf, &drawable_texture);
+        clear_drawable(cmd_buf, drawable_texture);
     }
-
-    mtld3d_shared::crumb!("submit:present", args.drawable_wait_ns);
-    // Throttle presents to `1/panel_max_hz` when the guest asked
-    // for vsync (PE-side `D3DPRESENT_INTERVAL_*` mapping), or to the
-    // longer period of a frame-rate ceiling (a divided interval,
-    // `present.maxFps`) or of a fullscreen mode's rate the panel is a
-    // whole multiple of. On a ProMotion panel the system adapts the
-    // panel rate to whatever sub-max cadence we sustain under the cap,
-    // so fractional production rates display at their actual rate.
-    // `0.0` means free-run (D3DPRESENT_INTERVAL_IMMEDIATE): drop the
-    // throttle.
-    let drawable_obj = ProtocolObject::from_ref(drawable);
-    let min_duration = attachment.map_or(0.0, |att| att.min_present_duration_sec());
-    if min_duration > 0.0 {
-        cmd_buf.presentDrawable_afterMinimumDuration(drawable_obj, min_duration);
-    } else {
-        cmd_buf.presentDrawable(drawable_obj);
-    }
-    // Debug and trace output only, so the per-frame block allocation
-    // and handler registration are skipped when the target is off.
-    if log::log_enabled!(target: PRESENT_LOG_TARGET, log::Level::Debug) {
-        // One line per drawable presented, which is what a test counts to
-        // know its presents reached `nextDrawable` rather than being skipped.
-        debug!(
-            target: PRESENT_LOG_TARGET,
-            "present: drawable acquired on window {:#x} for seq={} from {}x{}",
-            attachment.map_or(0, |att| att.hwnd()),
-            args.seq,
-            geometry.src.0,
-            geometry.src.1,
-        );
-        register_presented_probe(drawable, args.record, args.seq, args.drawable_wait_ns);
-    }
-    min_duration > 0.0
 }
 
 /// The rect of `drawable` the frame fills between `att`'s letterbox bars, `None` for all of it.

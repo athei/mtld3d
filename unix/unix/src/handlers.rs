@@ -317,6 +317,7 @@ pub extern "C" fn attach_metal_layer_handler(args: *mut c_void) -> i32 {
             max_fps: params.max_fps,
             mode_hz: params.mode_hz,
         },
+        clock_micro_hz: params.clock_micro_hz,
         hdr_enable: params.hdr_enable != 0,
         color_space: params.color_space,
         backing_scale_sink_ptr: params.backing_scale_ptr,
