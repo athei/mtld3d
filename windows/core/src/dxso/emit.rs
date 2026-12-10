@@ -484,14 +484,12 @@ pub const POS_FIXUP_DEPTH_BIAS_MSL: &str = concat!(
     "    out.position = _pos;\n",
 );
 
-/// Default VS / PS entry-point names used when callers don't supply one.
+/// The VS / PS entry-point names of every library the layer builds.
 ///
-/// Those callers are the tests and the offline `disasm` tool.
-///
-/// Production paths route through the `_named` variants with stable
-/// per-shader-id strings so each Metal pipeline state in Xcode's capture
-/// inspector shows a distinct function name (`mtld3d_vs_ff_5f3a0001`,
-/// `mtld3d_ps_sm3_a2b1c4d8`, …).
+/// One name per stage keeps the entry point out of what tells two bodies
+/// apart: keys whose shaders emit the same text emit the same MSL and share
+/// one library (`CachedKind::entry_name`). Xcode tells the libraries apart by
+/// their labels, which carry the body id.
 pub const DEFAULT_VS_ENTRY: &str = "mtld3d_vs";
 pub const DEFAULT_PS_ENTRY: &str = "mtld3d_ps";
 

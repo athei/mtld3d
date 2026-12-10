@@ -14,8 +14,9 @@ use super::*;
 use crate::{
     dxso::{
         FfPsKey, FfStage, FfVsFlags, FfVsKey, MAX_LINKED_INPUTS, VariantKey, emit_ps_ff_named,
-        emit_vs_ff_named,
+        emit_ps_programmable_named, emit_vs_ff_named, parse,
     },
+    ids::ProgramId,
     pipeline_state::{ExtraColorAttachments, PipelineAttachFlags, PipelineRsBits, StreamLayout},
 };
 
@@ -67,17 +68,17 @@ fn ff_ps_key(first_stage: FfStage) -> FfPsKey {
 }
 
 #[test]
-fn msl_body_id_reads_one_emitted_shader_under_two_entry_names_as_one_body() {
-    let (key_a, key_b) = (0x1234, 0xFEDC_BA98_7654_3210);
-    let vs = |kind: CachedKind, key: u64, clip_planes: u8| {
-        let msl = emit_vs_ff_named(&ff_vs_key(clip_planes), &kind.entry_name(key));
-        msl_body_id(kind, key, &msl)
+fn msl_body_id_reads_one_emitted_shader_as_one_body_and_two_as_two() {
+    let vs = |clip_planes: u8| {
+        let kind = CachedKind::FfVs;
+        let msl = emit_vs_ff_named(&ff_vs_key(clip_planes), kind.entry_name());
+        msl_body_id(kind, &msl)
     };
-    let a = vs(CachedKind::FfVs, key_a, 0);
-    let b = vs(CachedKind::FfVs, key_b, 0);
+    let a = vs(0);
+    let b = vs(0);
     assert!(a.entry_found && b.entry_found);
-    assert_eq!(a.id, b.id, "one VS emitted under two entry names");
-    assert_ne!(a.id, vs(CachedKind::FfVs, key_b, 1).id, "two VS keys");
+    assert_eq!(a.id, b.id, "one VS emitted twice");
+    assert_ne!(a.id, vs(1).id, "two VS keys");
 
     let tfactor = FfStage {
         color_op: narrow(D3DTOP_SELECTARG1),
@@ -90,37 +91,66 @@ fn msl_body_id_reads_one_emitted_shader_under_two_entry_names_as_one_body() {
         color_op: narrow(D3DTOP_DISABLE),
         ..FfStage::default()
     };
-    let ps = |key: u64, stage: FfStage| {
+    let ps = |stage: FfStage| {
         let kind = CachedKind::FfPs;
-        let msl = emit_ps_ff_named(
-            &ff_ps_key(stage),
-            VariantKey::default(),
-            &kind.entry_name(key),
-        );
-        msl_body_id(kind, key, &msl)
+        let msl = emit_ps_ff_named(&ff_ps_key(stage), VariantKey::default(), kind.entry_name());
+        msl_body_id(kind, &msl)
     };
-    let a = ps(key_a, tfactor);
-    let b = ps(key_b, tfactor);
+    let a = ps(tfactor);
+    let b = ps(tfactor);
     assert!(a.entry_found && b.entry_found);
-    assert_eq!(a.id, b.id, "one PS emitted under two entry names");
-    assert_ne!(a.id, ps(key_b, disabled).id, "two PS keys");
+    assert_eq!(a.id, b.id, "one PS emitted twice");
+    assert_ne!(a.id, ps(disabled).id, "two PS keys");
 }
 
 #[test]
-fn msl_body_id_replaces_every_occurrence_and_reports_a_missing_name() {
+fn msl_body_id_hashes_the_text_as_stored_and_reports_a_missing_entry_point() {
+    let msl = "fragment float4 mtld3d_ps() { return float4(1.0); }\n";
+    let body = msl_body_id(CachedKind::Sm2Ps, msl);
+    assert!(body.entry_found);
+    assert_eq!(body.id, BodyId::of_msl(msl));
+    let vertex = msl_body_id(CachedKind::Sm2Vs, msl);
+    assert!(
+        !vertex.entry_found,
+        "a pixel entry point in a vertex record"
+    );
+    assert_eq!(vertex.id, body.id, "the kind does not enter the id");
+}
+
+/// Two `ps_2_0` streams that differ only by a comment token: two programs, one body.
+///
+/// `mov oC0, c0`, the second with a one-word comment ahead of the
+/// instruction. The parser skips comments and the program id hashes every
+/// token, so the keys differ and the text does not.
+#[test]
+fn programs_that_differ_only_by_a_comment_emit_one_body() {
+    const MOV_OC0_C0: [u32; 3] = [
+        (1) | (2 << 24),
+        (1 << 11) | (0xF << 16),
+        (2 << 28) | (0xE4 << 16),
+    ];
+    let plain: Vec<u32> = [&[0xFFFF_0200][..], &MOV_OC0_C0, &[0x0000_FFFF]].concat();
+    let commented: Vec<u32> = [
+        &[0xFFFF_0200, 0x0001_FFFE, 0x1234_5678][..],
+        &MOV_OC0_C0,
+        &[0x0000_FFFF],
+    ]
+    .concat();
+    assert_ne!(
+        ProgramId::from_tokens(&plain),
+        ProgramId::from_tokens(&commented),
+        "the comment is part of the program id"
+    );
     let kind = CachedKind::Sm2Ps;
-    let msl = |key: u64| {
-        let name = kind.entry_name(key);
-        format!("fragment float4 {name}() {{ return float4(1.0); }}\n// {name}\n")
+    let body = |tokens: &[u32]| {
+        let program = parse(tokens).expect("the stream parses");
+        let msl = emit_ps_programmable_named(&program, VariantKey::default(), kind.entry_name())
+            .expect("the program emits");
+        msl_body_id(kind, &msl)
     };
-    let a = msl_body_id(kind, 0x1234, &msl(0x1234));
-    assert_eq!(a.id, msl_body_id(kind, 0x5678, &msl(0x5678)).id);
-    assert!(a.entry_found);
-    // Another record's name stays part of the body.
-    let foreign = msl_body_id(kind, 0x5678, &msl(0x1234));
-    assert!(!foreign.entry_found);
-    assert_eq!(foreign.id, BodyId::of_msl(&msl(0x1234)));
-    assert_ne!(foreign.id, a.id);
+    let (a, b) = (body(&plain), body(&commented));
+    assert!(a.entry_found && b.entry_found);
+    assert_eq!(a.id, b.id, "the comment leaves the MSL unchanged");
 }
 
 /// A colour-and-depth pipeline over one stream of two attributes, with blending off.

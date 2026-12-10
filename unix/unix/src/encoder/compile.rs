@@ -31,7 +31,7 @@ use mtld3d_core::{
         DxsoProgram, FfPsKey, FfVsKey, LOG_TARGET as MSL_TRACE_TARGET, VariantKey, VsSamplerKinds,
         emit_ps_ff_named, emit_ps_programmable_named, emit_vs_ff_named, emit_vs_programmable_named,
     },
-    ids::ProgramId,
+    ids::{BodyId, ProgramId},
     perf::{
         PairShaderId,
         compilation::{Identity as CompileIdentity, Kind as CompileKind},
@@ -231,7 +231,7 @@ enum CompileJob {
 /// Everything a worker needs to emit, compile and persist one stage library.
 struct LibraryJob {
     input: LibraryInput,
-    /// The on-disk identity, which also names the MSL entry point.
+    /// The on-disk identity, under which the record is appended.
     reference: ShaderRecordRef,
     device: MetalHandle<MTLDeviceKind>,
     /// Whether to append the record to the shader cache.
@@ -433,7 +433,7 @@ fn build_library(job: LibraryJob) -> LibraryOutcome {
     let mut elapsed = Duration::ZERO;
     let mut emitted = false;
     let total_timer = NanosSetTimer::start(&raw mut total_ns);
-    let entry_name = reference.kind().entry_name(reference.key());
+    let entry_name = reference.kind().entry_name();
     let started = Instant::now();
     let emission = NanosSetTimer::start(&raw mut emit_ns);
     let (msl, bucket) = match &input {
@@ -446,7 +446,7 @@ fn build_library(job: LibraryJob) -> LibraryOutcome {
         } => (
             emit_vs_programmable_named(
                 program,
-                &entry_name,
+                entry_name,
                 *provided_input_mask,
                 *clip_plane_count,
                 *sampler_kinds,
@@ -458,20 +458,20 @@ fn build_library(job: LibraryJob) -> LibraryOutcome {
         LibraryInput::FixedFunctionVs { key } => {
             mtld3d_shared::crumb!("ffvs:emit", reference.key(), u64::from(key.tex_coord_count));
             (
-                Some(emit_vs_ff_named(key, &entry_name)),
+                Some(emit_vs_ff_named(key, entry_name)),
                 Some(CompileBucket::Ff),
             )
         }
         LibraryInput::ProgrammablePs {
             program, variant, ..
         } => (
-            emit_ps_programmable_named(program, *variant, &entry_name)
+            emit_ps_programmable_named(program, *variant, entry_name)
                 .map_err(|e| error!(target: LOG_TARGET, "emit_ps_programmable failed: {e:?}"))
                 .ok(),
             CompileBucket::from_sm_major(program.major),
         ),
         LibraryInput::FixedFunctionPs { key, variant } => (
-            Some(emit_ps_ff_named(key, *variant, &entry_name)),
+            Some(emit_ps_ff_named(key, *variant, entry_name)),
             Some(CompileBucket::Ff),
         ),
     };
@@ -483,7 +483,8 @@ fn build_library(job: LibraryJob) -> LibraryOutcome {
             let tag = reference_tag(reference);
             trace!(target: MSL_TRACE_TARGET, "── {stage} MSL {tag} ──\n{msl}\n── /{stage} MSL {tag} ──");
         }
-        let handles = compile_stage_library(device, &msl, &entry_name, &mut native)?;
+        let label = BodyId::of_msl(&msl).label(&reference.kind().shader_stage());
+        let handles = compile_stage_library(device, &msl, entry_name, &label, &mut native)?;
         elapsed = started.elapsed();
         if persist {
             let _persist = NanosSetTimer::start(&raw mut persist_ns);

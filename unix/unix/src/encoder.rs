@@ -9614,13 +9614,15 @@ enum EncoderMessage {
 
 /// Compile one stage's MSL into a native library and entry function.
 ///
-/// `entry` must match the function name in the MSL source. This build has a
+/// `entry` must match the function name in the MSL source; `label` goes on
+/// the library and the function (`BodyId::label`). This build has a
 /// bounded autorelease pool; returned handles own canonical retains.
 /// Returns `None` on empty input, missing entry or Metal compile failure.
 pub fn compile_stage_library(
     device_handle: MetalHandle<MTLDeviceKind>,
     msl: &str,
     entry: &str,
+    label: &str,
     timings: &mut ShaderTimings,
 ) -> Option<StageLibHandles> {
     let result = autoreleasepool(|_| {
@@ -9632,11 +9634,11 @@ pub fn compile_stage_library(
             log::warn!(target: LOG_TARGET, "CompileShaderLibrary: empty entry name");
             None
         } else {
-            crate::metal::compile_shader_library(device_handle, msl, entry, timings)
+            crate::metal::compile_shader_library(device_handle, msl, entry, label, timings)
         }
     });
     let Some((library, func)) = result else {
-        error!(target: LOG_TARGET, "encoder: CompileShaderLibrary failed (entry={entry})");
+        error!(target: LOG_TARGET, "encoder: CompileShaderLibrary failed ({label})");
         return None;
     };
     Some(StageLibHandles { library, func })

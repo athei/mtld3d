@@ -17,6 +17,7 @@ use std::{
 
 use log::{error, info};
 use mtld3d_core::{
+    ids::BodyId,
     perf::{
         PairShaderId,
         compilation::{Identity as CompileIdentity, Kind as CompileKind},
@@ -296,10 +297,16 @@ fn compile_library(
     device: MetalHandle<MTLDeviceKind>,
     entry: &shader_cache::CacheEntry,
 ) -> LibraryCompilation {
-    let entry_name = entry.kind.entry_name(entry.key);
+    let label = BodyId::of_msl(&entry.msl).label(&entry.kind.shader_stage());
     let started = Instant::now();
     let mut timings = mtld3d_shared::perf::ShaderTimings::new();
-    let handles = compile_stage_library(device, &entry.msl, &entry_name, &mut timings);
+    let handles = compile_stage_library(
+        device,
+        &entry.msl,
+        entry.kind.entry_name(),
+        &label,
+        &mut timings,
+    );
     LibraryCompilation {
         handles,
         timings,

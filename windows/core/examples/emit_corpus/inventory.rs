@@ -1,19 +1,19 @@
 //! The `--inventory` report: how many records of a shader cache hold the same shader body.
 //!
-//! A body is a record's MSL with its entry-point name taken out
-//! ([`msl_body_id`]). Per cache the report gives:
+//! A body is a record's MSL ([`msl_body_id`]), the text the runtime builds
+//! one library for. Per cache the report gives:
 //!
 //! - the distinct emitter fingerprints among the shader records, and the
-//!   records whose MSL lacks their own entry-point name;
+//!   records whose MSL lacks the entry-point name of their kind;
 //! - per `CachedKind`, the records, the distinct bodies, the records beyond
 //!   the first of each body, and the MSL bytes those extra records hold;
 //! - the pipeline recipes as stored, and the recipes left once each names its
 //!   two shaders by body ([`count_recipes_by_body`]);
 //! - the pipelines: the distinct pairs of shader records with the pipeline
-//!   key the runtime builds from a recipe, which is what pre-warm builds
-//!   today, then the same with shaders named by body, and that count under
-//!   each recipe rule applied alone, with the recipes whose key the rule
-//!   changed ([`count_pipeline_keys`]);
+//!   key the runtime builds from a recipe, then the same with shaders named
+//!   by body, which is what pre-warm builds, and that count under each
+//!   recipe rule applied alone, with the recipes whose key the rule changed
+//!   ([`count_pipeline_keys`]);
 //! - for each body that two or more programmable records of one DXSO program
 //!   share, which specialization inputs differ inside the group, as the
 //!   number of such groups each input differs in.
@@ -141,7 +141,7 @@ fn report(path: &Path, inventory: &CacheInventory) {
     let mut groups: FxHashMap<(CachedKind, ProgramId, BodyId), Vec<&ShaderSource>> =
         FxHashMap::default();
     for entry in &records.shaders {
-        let body = msl_body_id(entry.kind, entry.key, &entry.msl);
+        let body = msl_body_id(entry.kind, &entry.msl);
         if !body.entry_found {
             unnamed += 1;
         }
@@ -172,7 +172,7 @@ fn report(path: &Path, inventory: &CacheInventory) {
     }
     println!(
         "  {:<56} {:>8}",
-        "records without their own entry-point name", unnamed
+        "records without their kind's entry-point name", unnamed
     );
 
     println!(
@@ -223,12 +223,12 @@ fn report(path: &Path, inventory: &CacheInventory) {
     );
     println!(
         "  {:<56} {:>8}",
-        "pipelines by shader record (pre-warm today)",
+        "pipelines by shader record",
         count_pipeline_keys(&records.pipelines, |reference| reference, None).distinct
     );
     println!(
         "  {:<56} {:>8}",
-        "pipelines by shader body",
+        "pipelines by shader body (what pre-warm builds)",
         count_pipeline_keys(&records.pipelines, body_of, None).distinct
     );
     for rule in &PipelineRule::ALL {

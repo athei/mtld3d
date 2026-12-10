@@ -39,7 +39,7 @@ use mtld3d_types::{
     D3DVERTEXELEMENT9, render_state_defaults,
 };
 use objc2::rc::Retained;
-use objc2_metal::MTLCreateSystemDefaultDevice;
+use objc2_metal::{MTLCreateSystemDefaultDevice, MTLRenderPipelineState};
 
 use super::{create_render_pipeline, destroy_render_pipeline};
 use crate::metal::{
@@ -98,10 +98,16 @@ fn pipeline_builds(
     resolved: &ResolvedAttrs,
 ) -> bool {
     let mut shader_timings = ShaderTimings::new();
-    let (vs_lib, vs_fn) = compile_shader_library(device, vs_msl, vs_entry, &mut shader_timings)
-        .unwrap_or_else(|| panic!("VS compiles\n{vs_msl}"));
-    let (ps_lib, ps_fn) = compile_shader_library(device, ps_msl, ps_entry, &mut shader_timings)
-        .unwrap_or_else(|| panic!("PS compiles\n{ps_msl}"));
+    let (vs_label, ps_label) = (
+        format!("mtld3d-vs-{vs_entry}"),
+        format!("mtld3d-ps-{ps_entry}"),
+    );
+    let (vs_lib, vs_fn) =
+        compile_shader_library(device, vs_msl, vs_entry, &vs_label, &mut shader_timings)
+            .unwrap_or_else(|| panic!("VS compiles\n{vs_msl}"));
+    let (ps_lib, ps_fn) =
+        compile_shader_library(device, ps_msl, ps_entry, &ps_label, &mut shader_timings)
+            .unwrap_or_else(|| panic!("PS compiles\n{ps_msl}"));
     let layouts = [VertexBufferLayoutDesc {
         buffer_index: 0,
         stride: resolved.extents[0],
@@ -142,6 +148,13 @@ fn pipeline_builds(
     );
     let built = pipeline.is_some();
     if let Some(pipeline) = pipeline {
+        let state = pipeline.into_retained().expect("live pipeline");
+        assert_eq!(
+            state.label().expect("pipeline label").to_string(),
+            format!("{vs_label} + {ps_label}"),
+            "the pipeline is named by its functions' labels"
+        );
+        drop(state);
         destroy_render_pipeline(pipeline.raw());
     }
     destroy_function(vs_fn.raw());

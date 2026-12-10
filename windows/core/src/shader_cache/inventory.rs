@@ -1,8 +1,8 @@
 //! Diagnostic counts over a cache's records: shared shader bodies and the pipelines they build.
 //!
-//! A body is a record's MSL with its entry-point name taken out
-//! ([`msl_body_id`]): the name carries the record's key, and is the only text
-//! in which two records of one body differ. [`count_recipes_by_body`] counts
+//! A body is a record's MSL ([`msl_body_id`]): entry points are named by
+//! stage alone, so two records of one body hold the same text, and the
+//! runtime builds one library for them. [`count_recipes_by_body`] counts
 //! the recipes left once each names its shaders by body, and
 //! [`count_pipeline_keys`] the distinct pipelines among the recipes: the pair
 //! of shader records or of body ids with the [`PipelineKey`] the runtime
@@ -29,16 +29,13 @@ use crate::{
     shader_key::CachedKind,
 };
 
-/// What [`msl_body_id`] puts in place of a record's entry-point name.
-const MSL_BODY_ENTRY_TOKEN: &str = "mtld3d_entry";
-
 /// A shader record's body identity, as [`msl_body_id`] reads it.
 pub struct MslBody {
     pub id: BodyId,
-    /// Whether the MSL holds the record's entry-point name at all.
+    /// Whether the MSL holds its kind's entry-point name at all.
     ///
-    /// Without it the id is that of the MSL as stored, which shares a body
-    /// only with byte-identical MSL.
+    /// A record without it was not written by an emitter that names entry
+    /// points by stage, and its library would not resolve its function.
     pub entry_found: bool,
 }
 
@@ -128,21 +125,17 @@ impl PipelineRule {
     }
 }
 
-/// Body identity of a shader record's MSL: every occurrence of its entry-point name replaced.
+/// Body identity of a shader record's MSL, and whether it holds its kind's entry-point name.
 ///
-/// The emitter writes [`CachedKind::entry_name`] of the record's key into the
-/// function signature, so two records whose MSL differs only in that name
-/// compile to the same code and share an id.
+/// The emitter names every entry point of a stage alike
+/// ([`CachedKind::entry_name`]), so the id is that of the text as stored, the
+/// id the runtime builds its libraries by.
 #[must_use]
-pub fn msl_body_id(kind: CachedKind, key: u64, msl: &str) -> MslBody {
-    let name = kind.entry_name(key);
-    let entry_found = msl.contains(&name);
-    let id = if entry_found {
-        BodyId::of_msl(&msl.replace(&name, MSL_BODY_ENTRY_TOKEN))
-    } else {
-        BodyId::of_msl(msl)
-    };
-    MslBody { id, entry_found }
+pub fn msl_body_id(kind: CachedKind, msl: &str) -> MslBody {
+    MslBody {
+        id: BodyId::of_msl(msl),
+        entry_found: msl.contains(kind.entry_name()),
+    }
 }
 
 /// The recipes left once each names its two shaders by body instead of by record.

@@ -776,9 +776,8 @@ impl VsKey {
     /// On-disk shader-cache identifier.
     ///
     /// Exactly the value `FrameEncoder::resolve_vs_library` keys `lib_cache`
-    /// on, so the same u64 also drives `CachedKind::entry_name` (Xcode
-    /// pipeline label) and `debug.bytecodeDumpDir`'s `vs_<hash>.dxso`
-    /// filename.
+    /// on, so the same u64 also names `debug.bytecodeDumpDir`'s
+    /// `vs_<hash>.dxso` file.
     #[must_use]
     pub fn disk_key(&self) -> u64 {
         match self {
@@ -801,10 +800,8 @@ impl VsKey {
     /// Type-erased identity for the perf module's per-pair stats and pass-shader dedup set.
     ///
     /// `hash` is the on-disk shader-cache key (`disk_key`), so the value
-    /// printed in the pass×shader log (`pass RT … VS prog/ff 0x…`) matches
-    /// the truncated hex baked into the Metal entry-point name
-    /// (`mtld3d_vs_*_<8hex>`) shown by Xcode's Pipeline State inspector and
-    /// Frame Capture timeline.
+    /// printed in the pass×shader log (`pass RT … VS prog/ff 0x…`) names the
+    /// shader record the cache file keeps for it.
     #[must_use]
     pub fn pair_id(&self) -> PairShaderId {
         PairShaderId {

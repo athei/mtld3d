@@ -883,7 +883,7 @@ fn programmable_entry(kind: CachedKind) -> CacheEntry {
         )
     };
     let key = source.disk_key();
-    let msl = source.emit(&kind.entry_name(key)).expect("emit fixture");
+    let msl = source.emit(kind.entry_name()).expect("emit fixture");
     CacheEntry::new(kind, key, msl, Some(source))
 }
 
@@ -1053,7 +1053,7 @@ fn retained_dxso_accepts_the_parsers_end_opcode_encoding() {
             };
             let key = source.disk_key();
             let expected = source
-                .emit(&kind.entry_name(key))
+                .emit(kind.entry_name())
                 .expect("emit accepted shader");
             let mut entry = CacheEntry::new(kind, key, "stale MSL".into(), Some(source));
             entry.emitter_version ^= 1;

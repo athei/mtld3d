@@ -698,11 +698,9 @@ impl std::fmt::Display for Identity {
                 "device={device:#x} stage={stage} shader={}",
                 shader.tag()
             ),
-            Self::Prewarm { device, kind, key } => write!(
-                f,
-                "device={device:#x} shader={} disk={key:#x}",
-                kind.entry_name(*key)
-            ),
+            Self::Prewarm { device, kind, key } => {
+                write!(f, "device={device:#x} shader={kind:?} disk={key:#x}")
+            }
             Self::Pipeline {
                 device,
                 vs,

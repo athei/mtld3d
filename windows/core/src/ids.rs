@@ -11,7 +11,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use mtld3d_shared::VertexAttrDesc;
+use mtld3d_shared::{VertexAttrDesc, shader_create::ShaderStage};
 use xxhash_rust::xxh3::{Xxh3, xxh3_64};
 
 pub use crate::{depth_stencil_state::DepthStencilKey, sampler_state::SamplerKey};
@@ -45,11 +45,12 @@ pub struct BufferId(u64);
 #[derive(PartialEq, Eq, Hash, Debug)]
 pub struct VertexAttrsHash(u64);
 
-/// Content identity of a shader body: MSL text with its entry-point name taken out.
+/// Content identity of a shader body: the MSL text a shader key emits.
 ///
-/// Two shader records with one body compile to the same code. The id is the
-/// xxh3 of the text, and equal ids are taken as equal bodies without
-/// comparing the text.
+/// Every library's entry point is named for its stage alone, so two shader
+/// records with one body hold the same text and compile to the same code.
+/// The id is the xxh3 of the text; the body table takes equal ids of equal
+/// length as one body without comparing the text.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct BodyId(u64);
 
@@ -161,10 +162,23 @@ impl VertexAttrsHash {
 }
 
 impl BodyId {
-    /// Hash MSL text as given; the caller takes the entry-point name out first.
+    /// Hash MSL text as given.
     #[must_use]
     pub fn of_msl(msl: &str) -> Self {
         Self(xxh3_64(msl.as_bytes()))
+    }
+
+    /// The Metal label of the library and function built from this body.
+    ///
+    /// `mtld3d-vs-` or `mtld3d-ps-` and the id in sixteen hex digits: one
+    /// library serves every key of its body, so the body is what names it.
+    #[must_use]
+    pub fn label(self, stage: &ShaderStage) -> String {
+        let stage = match stage {
+            ShaderStage::Vertex => "vs",
+            ShaderStage::Pixel => "ps",
+        };
+        format!("mtld3d-{stage}-{:016x}", self.0)
     }
 }
 

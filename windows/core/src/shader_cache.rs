@@ -4,7 +4,7 @@
 //! The startup prewarm thread recreates the recorded objects and atomically
 //! compacts the file into one *Bundle* chunk when needed.
 //!
-//! ## File layout (v19)
+//! ## File layout ([`CACHE_FORMAT_VERSION`])
 //!
 //! ```text
 //! [file header  16B]  MTLD3DSH | format u32 LE | shader/translation schema u32 LE
@@ -356,7 +356,11 @@ mod source;
 /// fixed-function stage key: the upper six bits of `FfStageFlags` and the top
 /// two bits of each ARG2 byte gain a meaning, and a stage with either
 /// operation now emits that operation instead of SELECTARG1.
-pub const SHADER_CACHE_SCHEMA_VERSION: u32 = 83;
+///
+/// `84` names every entry point `mtld3d_vs` or `mtld3d_ps` instead of after
+/// its kind and key, so every record's MSL changes and records of one body
+/// hold the same text.
+pub const SHADER_CACHE_SCHEMA_VERSION: u32 = 84;
 
 /// Source-derived identity of MSL emission, independent of persistent DXSO and shader keys.
 pub const SHADER_EMITTER_VERSION: u64 = include!(concat!(env!("OUT_DIR"), "/emitter_version.rs"));
@@ -480,7 +484,7 @@ impl CacheEntry {
             .source
             .as_ref()
             .ok_or("stale shader has no retained DXSO")?;
-        let msl = source.emit(&self.kind.entry_name(self.key))?;
+        let msl = source.emit(self.kind.entry_name())?;
         self.msl = msl;
         self.emitter_version = SHADER_EMITTER_VERSION;
         Ok(true)

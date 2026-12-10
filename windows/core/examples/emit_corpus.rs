@@ -7,9 +7,9 @@
 //! vertex keys and fifty pixel keys shaped like the ones a fixed-function game
 //! prewarms, and `synthetic_sm`, a handful of hand-assembled SM1/SM2/SM3 token
 //! streams with the variants a draw specializes them into. A synthetic shader
-//! that fails to emit fails the run, since that input is this tree's own, and
-//! synthetic shaders are named by position in fixed-width names, so the MSL
-//! sizes change only when the emitted code does. Each cache file named
+//! that fails to emit fails the run, since that input is this tree's own.
+//! Every shader takes the entry-point name the layer gives its stage, so the
+//! MSL sizes change only when the emitted code does. Each cache file named
 //! on the command line adds a corpus named after its directory, holding every
 //! programmable record; fixed-function records keep no emission inputs on disk,
 //! so a cache contributes only its programmable half.
@@ -158,10 +158,9 @@ const SHIFT_X2: u32 = 1 << 24;
 /// Source-token flag selecting relative addressing, followed by the address token.
 const RELATIVE: u32 = 1 << 13;
 
-/// One shader and the entry-point name the layer would give it.
+/// One shader, emitted under the entry-point name the layer gives its kind.
 struct Shader {
     input: Input,
-    entry: String,
 }
 
 /// What an emit starts from.
@@ -185,18 +184,15 @@ enum Specialization {
 }
 
 impl Shader {
-    // Synthetic shaders are named by `fixed_names` once their corpus is built.
     const fn ff_vs(key: FfVsKey) -> Self {
         Self {
             input: Input::FfVs(key),
-            entry: String::new(),
         }
     }
 
     const fn ff_ps(key: FfPsKey, variant: VariantKey) -> Self {
         Self {
             input: Input::FfPs(key, variant),
-            entry: String::new(),
         }
     }
 
@@ -208,17 +204,14 @@ impl Shader {
                 program,
                 specialization,
             },
-            entry: String::new(),
         }
     }
 
     /// A cached record, or `None` for one that keeps no emission inputs.
     fn record(entry: CacheEntry) -> Option<Self> {
         entry.source()?;
-        let name = entry.kind.entry_name(entry.key);
         Some(Self {
             input: Input::Record(entry),
-            entry: name,
         })
     }
 
@@ -246,7 +239,7 @@ impl Shader {
     }
 
     fn emit(&self) -> Result<String, String> {
-        let entry = &self.entry;
+        let entry = self.kind().entry_name();
         match &self.input {
             Input::FfVs(key) => Ok(dxso::emit_vs_ff_named(key, entry)),
             Input::FfPs(key, variant) => Ok(dxso::emit_ps_ff_named(key, *variant, entry)),
@@ -303,7 +296,12 @@ impl Corpus {
                 }
                 Err(error) => {
                     if corpus.failures == 0 {
-                        eprintln!("{}: {}: {error}", corpus.name, shader.entry);
+                        eprintln!(
+                            "{}: {:?} #{}: {error}",
+                            corpus.name,
+                            shader.kind(),
+                            corpus.shaders.len() + corpus.failures
+                        );
                     }
                     corpus.failures += 1;
                 }
@@ -752,19 +750,6 @@ enum Geometry {
     Rhw { tex: u8 },
 }
 
-/// Name every shader of a synthetic corpus by its position, in fixed-width names.
-///
-/// A name derived from the key hash would change width with the hash, and the
-/// MSL sizes with it, without any change to the emitter. `u64::MAX - index`
-/// always prints as sixteen hex digits.
-fn fixed_names(mut shaders: Vec<Shader>) -> Vec<Shader> {
-    for (index, shader) in shaders.iter_mut().enumerate() {
-        let index = u64::try_from(index).expect("corpus index fits u64");
-        shader.entry = shader.kind().entry_name(u64::MAX - index);
-    }
-    shaders
-}
-
 /// About sixty fixed-function vertex keys and fifty pixel keys.
 ///
 /// Lit world geometry with one or two texture sets under zero to four lights
@@ -843,7 +828,7 @@ fn synthetic_ff() -> Vec<Shader> {
             }
         }
     }
-    fixed_names(shaders)
+    shaders
 }
 
 fn vs_key(shape: &VsShape) -> FfVsKey {
@@ -1083,7 +1068,7 @@ fn synthetic_sm() -> Vec<Shader> {
             }),
         ));
     }
-    fixed_names(shaders)
+    shaders
 }
 
 /// `vs_1_1`: transformed, lit world geometry with a scrolled second coordinate set.
