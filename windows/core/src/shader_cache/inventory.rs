@@ -4,13 +4,16 @@
 //! ([`msl_body_id`]): the name carries the record's key, and is the only text
 //! in which two records of one body differ. [`count_recipes_by_body`] counts
 //! the recipes left once each names its shaders by body, and
-//! [`count_pipeline_keys`] the distinct pipelines among them: the pair of body
-//! ids with the [`PipelineKey`] the runtime derives from the recipe, which
+//! [`count_pipeline_keys`] the distinct pipelines among the recipes: the pair
+//! of shader records or of body ids with the [`PipelineKey`] the runtime
+//! derives from the recipe, which
 //! already reads the declaration identity, stale blend states and the state of
 //! absent targets as one. A [`PipelineRule`] rewrites the inputs of that key
 //! to show how many more pipelines a candidate rule would merge.
 //!
 //! [`PipelineKey`]: crate::pipeline_state::PipelineKey
+
+use std::hash::Hash;
 
 use mtld3d_shared::{
     MetalHandle, VertexAttrDesc,
@@ -41,7 +44,7 @@ pub struct MslBody {
 
 /// How many distinct pipeline keys a set of recipes builds, see [`count_pipeline_keys`].
 pub struct KeyCount {
-    /// Distinct pairs of shader body ids with a pipeline key.
+    /// Distinct pairs of shader identities with a pipeline key.
     pub distinct: usize,
     /// Recipes whose pipeline key the rule changed; 0 without a rule.
     pub rewritten: usize,
@@ -167,16 +170,18 @@ pub fn count_recipes_by_body(
     distinct.len()
 }
 
-/// The distinct pipelines among `recipes` once shaders are named by body, after `rule` if any.
+/// The distinct pipelines among `recipes`, shaders named by `shader_of`, after `rule` if any.
 ///
-/// `body_of` gives the body of each shader record a recipe names. A pipeline
-/// is the pair of body ids with the key [`key_from_snapshot`] builds from the
+/// A pipeline is the pair of shader identities `shader_of` gives the two
+/// records a recipe names, with the key [`key_from_snapshot`] builds from the
 /// recipe's snapshot and attributes, its function handles left null since
-/// the body ids stand in for them.
+/// the shader identities stand in for them. The record reference itself
+/// counts the pipelines pre-warm builds; a body id counts them once records
+/// of one body share a function.
 #[must_use]
-pub fn count_pipeline_keys(
+pub fn count_pipeline_keys<T: Hash + Eq>(
     recipes: &[PipelineRecipe],
-    body_of: impl Fn(ShaderRecordRef) -> BodyId,
+    shader_of: impl Fn(ShaderRecordRef) -> T,
     rule: Option<&PipelineRule>,
 ) -> KeyCount {
     let mut distinct = FxHashSet::default();
@@ -193,7 +198,7 @@ pub fn count_pipeline_keys(
                 key = ruled;
             }
         }
-        distinct.insert((body_of(recipe.vs), body_of(recipe.ps), key));
+        distinct.insert((shader_of(recipe.vs), shader_of(recipe.ps), key));
     }
     KeyCount {
         distinct: distinct.len(),

@@ -47,8 +47,9 @@ pub struct VertexAttrsHash(u64);
 
 /// Content identity of a shader body: MSL text with its entry-point name taken out.
 ///
-/// Two shader records with one body compile to the same code. A diagnostic
-/// identity with no compare behind it, so it is an xxh3 content hash.
+/// Two shader records with one body compile to the same code. The id is the
+/// xxh3 of the text, and equal ids are taken as equal bodies without
+/// comparing the text.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct BodyId(u64);
 

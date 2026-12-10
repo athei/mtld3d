@@ -9,10 +9,11 @@
 //!   the first of each body, and the MSL bytes those extra records hold;
 //! - the pipeline recipes as stored, and the recipes left once each names its
 //!   two shaders by body ([`count_recipes_by_body`]);
-//! - the pipeline keys: the distinct pairs of body ids with the pipeline key
-//!   the runtime builds from a recipe, and that count under each recipe rule
-//!   applied alone, with the recipes whose key the rule changed
-//!   ([`count_pipeline_keys`]);
+//! - the pipelines: the distinct pairs of shader records with the pipeline
+//!   key the runtime builds from a recipe, which is what pre-warm builds
+//!   today, then the same with shaders named by body, and that count under
+//!   each recipe rule applied alone, with the recipes whose key the rule
+//!   changed ([`count_pipeline_keys`]);
 //! - for each body that two or more programmable records of one DXSO program
 //!   share, which specialization inputs differ inside the group, as the
 //!   number of such groups each input differs in.
@@ -222,7 +223,12 @@ fn report(path: &Path, inventory: &CacheInventory) {
     );
     println!(
         "  {:<56} {:>8}",
-        "pipeline keys",
+        "pipelines by shader record (pre-warm today)",
+        count_pipeline_keys(&records.pipelines, |reference| reference, None).distinct
+    );
+    println!(
+        "  {:<56} {:>8}",
+        "pipelines by shader body",
         count_pipeline_keys(&records.pipelines, body_of, None).distinct
     );
     for rule in &PipelineRule::ALL {

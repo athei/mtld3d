@@ -203,7 +203,9 @@ fn recipes_whose_shaders_share_a_body_count_once_by_body() {
         recipe(PS_TWIN, &snapshot(), &attrs()),
     ];
     assert_eq!(count_recipes_by_body(&recipes, body_of), 1);
-    assert_eq!(counts(&recipes).0, 1);
+    let by_record = count_pipeline_keys(&recipes, |reference| reference, None);
+    assert_eq!(by_record.distinct, 2, "two records build two pipelines");
+    assert_eq!(counts(&recipes).0, 1, "one body builds one pipeline");
 }
 
 #[test]
