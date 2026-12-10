@@ -1,9 +1,18 @@
 //! Display mode and device-window management for a fullscreen device.
 //!
-//! A fullscreen `CreateDevice` activates the focus window, sets the display
-//! mode the game asked for through user32, exactly as native D3D9 does, then
-//! strips the window's decoration and stretches it over the monitor rect. What
-//! it deliberately does **not** do is make the window topmost.
+//! A fullscreen `CreateDevice` activates the focus window, strips the window's
+//! decoration and sizes it to the requested mode at the monitor's origin, sets
+//! the display mode the game asked for through user32, as native D3D9 does,
+//! and stretches the window over the monitor rect, which is now the mode's.
+//! What it deliberately does **not** do is make the window topmost.
+//!
+//! The decoration goes before the mode-set. A mode change that leaves a
+//! titled window larger than the screen has `AppKit` resize it, and Wine's
+//! mac driver asks the window's thread about that resize from inside the
+//! mode change, while win32u holds its display lock; a driver that reads a
+//! display metric there waits on that lock forever (Wine bug 60968). `AppKit`
+//! keeps only a titled window on the screen, so a borderless one is never
+//! resized there.
 //!
 //! The mode-set is what keeps the game's coordinate spaces in agreement. A
 //! game sizes its rendering and its mouse handling from the mode it picked;
@@ -1003,11 +1012,13 @@ pub fn activate_focus_window(focus: *mut c_void) {
     }
 }
 
-/// Take `hwnd` fullscreen: set `mode`, then no decoration, covering the monitor.
+/// Take `hwnd` fullscreen: no decoration at the mode's size, then set `mode`.
 ///
 /// The window's pre-fullscreen style and rect are captured first so [`leave`]
 /// can put it back, in the desktop mode's coordinates since the mode-set
-/// comes after. The z-order is deliberately untouched; see the module docs.
+/// comes after. The window is made borderless at the mode's size before the
+/// mode-set ([`prepare_fullscreen_window`]) and covers the monitor after it.
+/// The z-order is deliberately untouched; see the module docs.
 /// With `manage_window` false (`D3DCREATE_NOWINDOWCHANGES`) the window half
 /// is skipped: the state is captured, the window is left to the app, and
 /// every later window transition is a no-op. The mode is set either way.
@@ -1034,12 +1045,16 @@ pub fn enter(
         mode: None,
         manage_window,
     };
+    let manage = !window_changes_suppressed(&saved);
+    if manage {
+        prepare_fullscreen_window(hwnd, &saved, mode);
+    }
     let outcome = set_requested_mode(mode, held);
     saved.mode = outcome.held_after(held);
-    let placement = if window_changes_suppressed(&saved) {
-        WindowPlacement::AppOwned
-    } else {
+    let placement = if manage {
         apply_fullscreen_window(hwnd, &saved)
+    } else {
+        WindowPlacement::AppOwned
     };
     info!(
         target: LOG_TARGET,
@@ -1208,18 +1223,53 @@ const fn fullscreen_exstyle(exstyle: u32) -> u32 {
     exstyle & !(WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE)
 }
 
-/// Strip the decoration and stretch `hwnd` over the primary monitor.
+/// Strip the decoration and size `hwnd` to `mode` at the primary monitor's origin.
 ///
-/// Runs after any mode-set: win32u recomputes a window's physical rect only
-/// on its next `SetWindowPos`, so this is also what puts the `NSWindow` onto
-/// the physical monitor once the mode is in place. Returns where the window
-/// went, for the caller's transition line.
-fn apply_fullscreen_window(hwnd: *mut c_void, saved: &SavedWindow) -> WindowPlacement {
+/// [`enter`] runs this before its mode-set, so the mode change finds a
+/// borderless window (the module docs say why), and the window's `WM_SIZE`
+/// names the back-buffer size the game asked for rather than the desktop's.
+/// A request that names no settable mode follows the window, so there the
+/// window covers the monitor. [`apply_fullscreen_window`] places the window
+/// again after the mode-set, onto the rect the mode-set left, whether it
+/// changed the mode, failed, or was emulated.
+fn prepare_fullscreen_window(hwnd: *mut c_void, saved: &SavedWindow, mode: Option<ModeRequest>) {
     let _driving = DrivingGuard::new(hwnd);
+    strip_decoration(hwnd, saved);
+    let Some(monitor) = primary_monitor_rect() else {
+        return;
+    };
+    let rect = mode.map_or(monitor, |mode| Rect {
+        right: monitor.left.saturating_add_unsigned(mode.width),
+        bottom: monitor.top.saturating_add_unsigned(mode.height),
+        ..monitor
+    });
+    set_window_pos(
+        hwnd,
+        core::ptr::null_mut(),
+        rect,
+        SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOZORDER,
+    );
+}
+
+/// Give `hwnd` the fullscreen style and extended style of its saved windowed ones.
+fn strip_decoration(hwnd: *mut c_void, saved: &SavedWindow) -> (u32, u32) {
     let style = fullscreen_style(saved.style);
     let exstyle = fullscreen_exstyle(saved.exstyle);
     set_window_long(hwnd, GWL_STYLE, style);
     set_window_long(hwnd, GWL_EXSTYLE, exstyle);
+    (style, exstyle)
+}
+
+/// Strip the decoration and stretch `hwnd` over the primary monitor.
+///
+/// Runs after the mode-set of [`enter`], [`update`] and [`reactivate`], and
+/// on an external resize ([`reassert_cover`]). win32u recomputes a window's
+/// physical rect only on its next `SetWindowPos`, so this is also what puts
+/// the `NSWindow` onto the physical monitor once the mode is in place.
+/// Returns where the window went, for the caller's transition line.
+fn apply_fullscreen_window(hwnd: *mut c_void, saved: &SavedWindow) -> WindowPlacement {
+    let _driving = DrivingGuard::new(hwnd);
+    let (style, exstyle) = strip_decoration(hwnd, saved);
 
     let Some(rect) = primary_monitor_rect() else {
         warn!(target: LOG_TARGET, "GetMonitorInfo failed — device window not resized to the monitor");

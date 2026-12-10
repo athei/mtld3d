@@ -183,6 +183,23 @@ CrossOver Preview's `win32u` lacks the 16-bit ratio fix, so with
 `EmulateModeset` on some fullscreen sizes end the game; *Sizes that end the
 game under `EmulateModeset`* under *Fullscreen* names them.
 
+Its mac driver also lacks the fix for
+[Wine bug 60968](https://bugs.winehq.org/show_bug.cgi?id=60968): on macOS 27
+a mode-set that leaves a window with a title bar larger than the new mode
+hangs the game inside `ChangeDisplaySettingsW`. mtld3d takes the device window
+borderless before the mode-set of a fullscreen create or of a `Reset` from
+windowed. It can still hang when the mode changes while any window has a title
+bar:
+
+- another window of the game, such as a separate focus window;
+- a fullscreen window the game gave its title bar back, at a `Reset` to
+  another mode or when the game is activated again;
+- a device window under `D3DCREATE_NOWINDOWCHANGES`;
+- a mode-set the game makes itself.
+
+Keep the game at the desktop's size, or set `EmulateModeset`, which makes no
+display mode-set at all.
+
 All blocks below run in one terminal, in the bundle's directory, because they
 share its variables. Set `CX` and `NAME` first. `MyBottle` is a placeholder
 for the bottle's name, as the window lists it under *Bottles*. Keep the
