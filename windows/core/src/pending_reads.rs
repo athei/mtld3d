@@ -21,14 +21,7 @@ use crate::dirty_range::DirtyRange;
 /// one, so four spans keep each in-flight frame's reads apart.
 const CAPACITY: usize = 4;
 
-/// The index bytes the draws of one submit seq read.
-#[derive(Clone, Copy)]
-struct PendingSpan {
-    /// The seq after whose retirement no draw counted in `range` reads the backing.
-    seq: u64,
-    range: DirtyRange,
-}
-
+/// The filler of an unused slot, never read past `len`.
 const NO_SPAN: PendingSpan = PendingSpan {
     seq: 0,
     range: DirtyRange::empty(),
@@ -77,16 +70,6 @@ impl PendingReads {
         self.len += 1;
     }
 
-    /// Fold the oldest span into the second oldest, freeing the last slot.
-    fn merge_two_oldest(&mut self) {
-        let oldest = self.spans[0];
-        let next = &mut self.spans[1];
-        next.seq = next.seq.max(oldest.seq);
-        next.range.conjoin_range(oldest.range);
-        self.spans.copy_within(1..self.len, 0);
-        self.len -= 1;
-    }
-
     /// Drop every span whose seq is at or below `coherent_seq`, the last seq the GPU retired.
     pub fn retire_through(&mut self, coherent_seq: u64) {
         let retired = self.spans[..self.len].partition_point(|span| span.seq <= coherent_seq);
@@ -106,6 +89,24 @@ impl PendingReads {
     pub const fn clear(&mut self) {
         self.len = 0;
     }
+
+    /// Fold the oldest span into the second oldest, freeing the last slot.
+    fn merge_two_oldest(&mut self) {
+        let oldest = self.spans[0];
+        let next = &mut self.spans[1];
+        next.seq = next.seq.max(oldest.seq);
+        next.range.conjoin_range(oldest.range);
+        self.spans.copy_within(1..self.len, 0);
+        self.len -= 1;
+    }
+}
+
+/// The index bytes the draws of one submit seq read.
+#[derive(Clone, Copy)]
+struct PendingSpan {
+    /// The seq after whose retirement no draw counted in `range` reads the backing.
+    seq: u64,
+    range: DirtyRange,
 }
 
 #[cfg(test)]
