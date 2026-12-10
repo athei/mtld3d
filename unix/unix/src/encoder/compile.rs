@@ -24,7 +24,7 @@ use mtld3d_core::{
     async_compile::{
         ClearPlanes, CompileLanes, DeferredPipelineId, DeferredPipelines, DeferredState, JobTicket,
         LibrarySlot, Resolution,
-        bodies::{BodyTable, Claim},
+        bodies::{BodyTable, LibraryOrigin, library_for},
         mark_kept_reads, may_skip_draw,
     },
     build_index::BuildLookup,
@@ -388,6 +388,7 @@ struct LibraryOutcome {
     input: LibraryInput,
     reference: ShaderRecordRef,
     handles: Option<StageLibHandles>,
+    /// How the key got its library; `Failed` too when emission failed.
     origin: LibraryOrigin,
     /// The body the emitted MSL hashes to; `None` when emission failed.
     body: Option<BodyId>,
@@ -401,18 +402,6 @@ struct LibraryOutcome {
     persist_ns: u64,
     native: ShaderTimings,
     persist_error: Option<std::io::Error>,
-}
-
-/// How a library job got its library, which decides what the compile counters record.
-enum LibraryOrigin {
-    /// This job compiled the library.
-    Compiled,
-    /// Another key of the same body had built it.
-    Shared,
-    /// Emission or this job's compile failed.
-    Failed,
-    /// Another key of the same body had failed to build it.
-    SharedFailure,
 }
 
 struct PipelineOutcome {
@@ -521,35 +510,14 @@ fn build_library(job: LibraryJob, bodies: &BodyTable<StageLibHandles>) -> Librar
         }
         let id = BodyId::of_msl(&msl);
         body = Some(id);
-        let compile = |native: &mut ShaderTimings| {
+        // The body is published before the record is written below, so a
+        // claim waiting on it does not wait for the file too.
+        let (handles, got) = library_for(bodies, id, msl.len(), || {
             let label = id.label(&reference.kind().shader_stage());
-            compile_stage_library(device, &msl, entry_name, &label, native)
-        };
-        // `finish` publishes the body before the record is written below, so
-        // a claim waiting on it does not wait for the file too.
-        let handles = match bodies.claim(id, msl.len()) {
-            Claim::Ready(handles) => {
-                origin = LibraryOrigin::Shared;
-                handles
-            }
-            Claim::Failed => {
-                origin = LibraryOrigin::SharedFailure;
-                return None;
-            }
-            Claim::Build(guard) => {
-                let built = compile(&mut native);
-                guard.finish(built);
-                let built = built?;
-                origin = LibraryOrigin::Compiled;
-                built
-            }
-            Claim::Collision => {
-                let built = compile(&mut native)?;
-                bodies.keep_unshared(built);
-                origin = LibraryOrigin::Compiled;
-                built
-            }
-        };
+            compile_stage_library(device, &msl, entry_name, &label, &mut native)
+        });
+        origin = got;
+        let handles = handles?;
         elapsed = started.elapsed();
         if persist {
             let _persist = NanosSetTimer::start(&raw mut persist_ns);

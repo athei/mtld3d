@@ -429,7 +429,10 @@ candidate. `perf.cache_pipelines_count` and `cold_start`'s
 `prewarm.pipelines` read lower in a benchmark whose keys share a body, by the
 pipelines that differed only in which key's function they named, and
 `prewarm.duplicates` reads higher by as many. Such a run takes
-`ACCEPT=` naming the counts that moved.
+`ACCEPT=` naming the counts that moved. In `make bench-host`, every
+`host_emit_<corpus>` row's exact `msl.bytes_total` and `msl.bytes_max` read
+lower against a base that names entry points after kind and key, whether or
+not any keys share a body: every entry name got shorter.
 
 `make bench-host` is the one benchmark that needs no Wine: it times DXSO
 parsing and MSL emission on this machine over two synthetic corpora and any

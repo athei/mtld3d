@@ -80,11 +80,12 @@ impl<H: Copy> BodyTable<H> {
                 });
             };
             if body.len != len {
+                let held = body.len;
+                drop(state);
                 mtld3d_shared::log_once_warn!(
                     target: LOG_TARGET,
-                    "shader body {id:x}: a text of {len} bytes has the id of one of {} bytes; \
-                     it builds a library of its own",
-                    body.len
+                    "shader body {id:x}: a text of {len} bytes has the id of one of {held} bytes; \
+                     it builds a library of its own"
                 );
                 return Claim::Collision;
             }
@@ -133,8 +134,9 @@ impl<H: Copy> BodyTable<H> {
 
     /// Hand back every handle pair the table owns, each once, and leave the table empty.
     ///
-    /// For teardown, once no build runs: a build still running would find
-    /// its body gone and keep nothing.
+    /// For teardown, which joins every thread that builds before it drains,
+    /// so the drain sees every build. A build that ends after a drain is kept
+    /// as unshared and a later drain returns it.
     pub fn drain_ready(&self) -> Vec<H> {
         let mut state = self.lock();
         let mut handles = core::mem::take(&mut state.unshared);
@@ -153,20 +155,36 @@ impl<H: Copy> BodyTable<H> {
     }
 
     /// How many handle pairs the table owns: the libraries its encoder holds.
+    ///
+    /// Every body built or adopted, and every handle pair kept as unshared:
+    /// a collision's build, a pre-warmed body whose id was already held, a
+    /// build whose entry was gone when it ended. Without the last two, that
+    /// is one per distinct body text.
     pub fn ready_count(&self) -> usize {
         self.held.load(Ordering::Relaxed)
     }
 
     /// Record the end of the build of `id`, and wake its waiters.
+    ///
+    /// The built handles go to the body's entry while it is still building.
+    /// An entry a drain took, or another build of the same id settled first,
+    /// cannot take them, so they are kept as unshared and still released once.
     fn settle(&self, id: BodyId, built: Option<H>) {
         let mut state = self.lock();
-        if let Some(body) = state.bodies.get_mut(&id) {
-            body.state = built.map_or(BodyState::Failed, BodyState::Ready);
-            if built.is_some() {
-                self.held.fetch_add(1, Ordering::Relaxed);
+        match state.bodies.get_mut(&id) {
+            Some(body) if matches!(body.state, BodyState::Building) => {
+                body.state = built.map_or(BodyState::Failed, BodyState::Ready);
+            }
+            _ => {
+                if let Some(handles) = built {
+                    state.unshared.push(handles);
+                }
             }
         }
         drop(state);
+        if built.is_some() {
+            self.held.fetch_add(1, Ordering::Relaxed);
+        }
         self.settled.notify_all();
     }
 
@@ -176,6 +194,54 @@ impl<H: Copy> BodyTable<H> {
         // holds a consistent table.
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// How [`library_for`] got a key its library, which decides what the compile counters record.
+pub enum LibraryOrigin {
+    /// This call built the library.
+    Compiled,
+    /// Another key of the same body had built it.
+    Shared,
+    /// This call's build failed.
+    Failed,
+    /// Another key of the same body had failed to build it.
+    SharedFailure,
+}
+
+/// The library of the body `id` whose text is `len` bytes, calling `compile` only for a new body.
+///
+/// A body built before answers without a build, a body another thread is
+/// building waits for that build, and a failed body answers `None`. A
+/// collision is built apart and its success kept unshared, so the table
+/// owns every handle pair `compile` returns.
+pub fn library_for<H: Copy>(
+    bodies: &BodyTable<H>,
+    id: BodyId,
+    len: usize,
+    compile: impl FnOnce() -> Option<H>,
+) -> (Option<H>, LibraryOrigin) {
+    let compiled = match bodies.claim(id, len) {
+        Claim::Ready(handles) => return (Some(handles), LibraryOrigin::Shared),
+        Claim::Failed => return (None, LibraryOrigin::SharedFailure),
+        Claim::Build(guard) => {
+            let compiled = compile();
+            guard.finish(compiled);
+            compiled
+        }
+        Claim::Collision => {
+            let compiled = compile();
+            if let Some(handles) = compiled {
+                bodies.keep_unshared(handles);
+            }
+            compiled
+        }
+    };
+    let origin = if compiled.is_some() {
+        LibraryOrigin::Compiled
+    } else {
+        LibraryOrigin::Failed
+    };
+    (compiled, origin)
 }
 
 /// What [`BodyTable::claim`] answers for one body.

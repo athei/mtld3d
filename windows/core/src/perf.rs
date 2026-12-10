@@ -2462,7 +2462,7 @@ pub struct CacheSizes {
     pub programs: usize,
     /// Shader keys with a library, built or shared.
     pub libs: usize,
-    /// The libraries behind `libs`, one per distinct body.
+    /// The libraries the encoder's body table holds, collision builds included.
     pub bodies: usize,
     pub depth_states: usize,
     /// Small bump-packed scratch chunks (`ScratchArena::small_chunk_count`).

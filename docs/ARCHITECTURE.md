@@ -1486,7 +1486,7 @@ in its row, and every family carries the suffixes its row names.
 | `tex_wrapper_create_total`, `tex_wrapper_retire_total` | Texture `churn`: staging wrappers created, per level and one per chunk of the texture upload-snapshot arena, and queued for their destroy (at a backing change, an upload that releases its level's staging, or the texture's release; a chunk's wrapper lives until shutdown). |
 | `tex_staging_wrapped_bytes` | Texture `wrapped`: the padded staging under the encoder's cached per-level `bytesNoCopy` wrappers, sampled at the summary. A cached wrapper keeps its upload lease, and so the guest pages, alive on the PE side. |
 | `tex_dirtyrect_calls_total`, `tex_dirtyrect_partial_total` | `dirtyrect` calls and the partial ones. |
-| `cache_<x>_count` | `Caches` at the summary: `textures`, `pipelines`, `samplers`, `programs`, `libs` (shader keys with a library), `bodies` (the libraries behind them, one per distinct body), `depth_states`. |
+| `cache_<x>_count` | `Caches` at the summary: `textures`, `pipelines`, `samplers`, `programs`, `libs` (shader keys with a library), `bodies` (the libraries the encoder's body table holds, collision builds included), `depth_states`. |
 | `metal_capture_layer_count` | 1 when Metal's capture layer was loaded as the encoder started (`MTL_CAPTURE_ENABLED=1`), 0 otherwise; the grid adds a line under its header in a window measured with it. The layer sits under every Metal call, so the submit and GPU rows of such a window are not comparable with one without it. |
 | `metal_allocated_bytes` | `metal alloc`: the `MTLDevice`'s `currentAllocatedSize`, sampled at the summary. The device is the process's one device, so it counts every Metal allocation of the process, not this layer's alone. |
 | `passes_total`, `commands_total`, `draws_total`, `pipeline_memo_hits_total`, `pipeline_memo_calls_total`, `fan_generated_total`, `up_indexed_total`, `up_oversized_total` | `Commands / passes`. |
@@ -1612,7 +1612,8 @@ shaders:   42 compiled in 1224ms (FF:   4 VS   8 PS, SM1:   0 VS   0 PS, SM2:  1
   count were served by a library already built from the same body, and is
   left out at zero.
 - `shaders total` is every shader key the device holds a library for, and
-  `bodies` the libraries behind them, one per distinct body.
+  `bodies` the libraries the device's body table holds, collision builds
+  included. In the pre-warm line it is the libraries the pre-warm built.
 - The tail after the parentheses prints once a library was built with no
   draw waiting or a draw was skipped, and splits the skipped draws by what
   they waited on.

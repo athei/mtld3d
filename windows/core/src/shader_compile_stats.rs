@@ -319,7 +319,8 @@ impl BurstTracker {
 ///
 /// `verb` is what happened to the libraries (`compiled`, `pre-warmed`),
 /// `total` how many shader keys the device holds a library for and `bodies`
-/// how many libraries it holds, one per distinct body. The asynchronous
+/// how many libraries the device's body table holds, collision builds
+/// included (`BodyTable::ready_count`). The asynchronous
 /// tail, `, N compiled async, M draws skipped (L library, P pipeline)`,
 /// follows only when either count is nonzero.
 #[must_use]
