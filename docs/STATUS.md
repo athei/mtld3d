@@ -132,15 +132,15 @@ divergences from D3D9 it keeps on purpose. The tested games are in
   each frame on its first refresh 4 ms or more after the tick; a clock
   faster than the display shows one frame per refresh and drops the rest.
   A frame that falls behind is still shown, a refresh late, and the frames
-  after it with it: a frame is dropped for being behind only when the
-  window's ring of 3 frames is full, so a backlog adds at most a few
-  refreshes of latency. A clock just below the display's rate (119.98 Hz on
-  120 Hz) can keep such a backlog for up to a minute, until its drift takes
-  it back. A clock faster than the display (240 or 144 Hz on 120 Hz) keeps
-  it until the ring overflows, which a steady game does not do: the display
-  gets one frame per refresh and shows one, so such a game can run a refresh
-  or two behind its ticks for as long as it runs. `IMMEDIATE` is not clocked. Under the clock `present.maxFps` and a
-  fullscreen mode's rate do not pace a vsync present.
+  after it with it; a frame is dropped for being behind only when the
+  window's ring of 3 frames is full. Measured on a 120 Hz panel, a clock
+  below the display's rate shows a frame 4 to 6 ms after its tick and
+  drains a backlog by itself, 1 ms/s at a clock 1000 ppm below. A clock at
+  or above the display's rate (120, 144 or 240 Hz on 120 Hz) has no spare
+  refresh, so after a display hiccup it stays up to about 3.5 refreshes
+  behind its ticks. `IMMEDIATE` is not clocked. Under the clock
+  `present.maxFps` and a fullscreen mode's rate do not pace a vsync
+  present.
 - A maximum frame latency: `Present` returns only once the frame the
   device's latency counts back from has finished, so at most that many
   presented frames are outstanding: 3 by default, what an extended device's
