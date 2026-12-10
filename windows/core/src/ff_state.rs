@@ -1225,17 +1225,31 @@ impl FfState {
         Some(D3DMATRIX { m: r })
     }
 
-    /// `bound_texture_mask` has bit `i` set if stage `i` has a texture bound.
+    /// The fixed-function vertex key of the current state.
     ///
-    /// Mirrors `build_ps_key`; used to decide which stages need a VS output
-    /// varying.
+    /// `bound_texture_mask` has bit `i` set if stage `i` has a texture bound,
+    /// which decides the stages that need a texture coordinate varying. The
+    /// key is canonical ([`FfVsKey::canonical`]): two states whose vertex
+    /// functions emit the same text build one key.
+    #[must_use]
+    pub fn build_vs_key(
+        &self,
+        render_states: &[u32; RENDER_STATE_COUNT],
+        layout: FfVsLayout,
+        bound_texture_mask: u8,
+        passthrough: [u8; MAX_LINKED_INPUTS],
+    ) -> FfVsKey {
+        self.build_raw_vs_key(render_states, layout, bound_texture_mask, passthrough)
+            .canonical()
+    }
+
+    /// The vertex key before the canonical pass, holding the render and stage states as set.
     ///
     /// # Panics
     ///
-    /// Panics if a stage's TCI mode falls outside the documented 0..=4 range
-    /// — clamped by the decoder upstream, so unreachable on real D3D9 state.
-    #[must_use]
-    pub fn build_vs_key(
+    /// Panics if the texture coordinate count exceeds 8, which the clamp
+    /// below rules out.
+    fn build_raw_vs_key(
         &self,
         render_states: &[u32; RENDER_STATE_COUNT],
         layout: FfVsLayout,
@@ -1351,11 +1365,6 @@ impl FfState {
             tex_coord_count <= 8,
             "FfState::build_vs_key clamp violated: tex_coord_count={tex_coord_count}"
         );
-        // A stage at or past `tex_coord_count` writes a zero coordinate
-        // whatever its TCI and transform flags, so they leave the key: a
-        // stale flag on a stage the draw does not reach forks no shader.
-        tci[usize::from(tex_coord_count)..].fill(0);
-        tt_flags[usize::from(tex_coord_count)..].fill(0);
 
         // Indexed blending needs the indices it is named for: without a
         // BLENDINDICES element the draw blends the sequential matrices.
@@ -1367,31 +1376,13 @@ impl FfState {
             vertex_blend_indexed,
         );
 
-        let mut flags = build_vs_flags(
+        let flags = build_vs_flags(
             render_states,
             layout,
             lighting_enabled,
             vertex_blend_indexed,
         );
         let fog_mode = resolve_fog_config(render_states, layout.has_rhw(), true).vertex_mode;
-        flags.set(
-            FfVsFlags::RANGE_FOG,
-            matches!(fog_mode, 1..=3) && render_states[D3DRS_RANGEFOGENABLE as usize] != 0,
-        );
-        // D3DRS_NORMALIZENORMALS only affects a draw that reads the eye
-        // normal: lighting, or a texgen stage the VS emits that generates
-        // from the normal. Gate the variant fork on those so the other draws
-        // don't multiply pipelines.
-        let texgen_reads_normal = !layout.has_rhw()
-            && tci[..usize::from(tex_coord_count)]
-                .iter()
-                .any(|&entry| matches!(entry >> 4, 1 | 3 | 4));
-        flags.set(
-            FfVsFlags::NORMALIZE_NORMALS,
-            (lighting_enabled || texgen_reads_normal)
-                && layout.has_normal()
-                && render_states[D3DRS_NORMALIZENORMALS as usize] != 0,
-        );
 
         FfVsKey {
             reserved: 0,
@@ -1403,25 +1394,21 @@ impl FfState {
             light_spot_mask,
             diffuse_source: material_source(
                 render_states,
-                flags,
                 D3DRS_DIFFUSEMATERIALSOURCE,
                 "DIFFUSEMATERIALSOURCE",
             ),
             ambient_source: material_source(
                 render_states,
-                flags,
                 D3DRS_AMBIENTMATERIALSOURCE,
                 "AMBIENTMATERIALSOURCE",
             ),
             specular_source: material_source(
                 render_states,
-                flags,
                 D3DRS_SPECULARMATERIALSOURCE,
                 "SPECULARMATERIALSOURCE",
             ),
             emissive_source: material_source(
                 render_states,
-                flags,
                 D3DRS_EMISSIVEMATERIALSOURCE,
                 "EMISSIVEMATERIALSOURCE",
             ),
@@ -2207,35 +2194,19 @@ fn build_vs_flags(
     flags.set(FfVsFlags::HAS_COLOR1, layout.has_color1());
     flags.set(FfVsFlags::LIGHTING_ENABLED, lighting_enabled);
     flags.set(FfVsFlags::HAS_RHW, layout.has_rhw());
-    // Canonicalized: only the lit branch reads either, so an unlit draw
-    // keys neither and toggling them between unlit draws forks no variant.
+    let enabled = |state: u32| render_states[state as usize] != 0;
+    flags.set(FfVsFlags::COLOR_VERTEX, enabled(D3DRS_COLORVERTEX));
+    flags.set(FfVsFlags::SPECULAR_ENABLE, enabled(D3DRS_SPECULARENABLE));
+    flags.set(FfVsFlags::LOCAL_VIEWER, enabled(D3DRS_LOCALVIEWER));
     flags.set(
-        FfVsFlags::COLOR_VERTEX,
-        lighting_enabled && render_states[D3DRS_COLORVERTEX as usize] != 0,
-    );
-    flags.set(
-        FfVsFlags::SPECULAR_ENABLE,
-        lighting_enabled && render_states[D3DRS_SPECULARENABLE as usize] != 0,
-    );
-    // Canonicalized: the emitter only computes V when lighting + specular
-    // are both on, so the bit stays clear otherwise and toggling
-    // D3DRS_LOCALVIEWER on a non-specular draw doesn't fork a variant.
-    flags.set(
-        FfVsFlags::LOCAL_VIEWER,
-        lighting_enabled
-            && render_states[D3DRS_SPECULARENABLE as usize] != 0
-            && render_states[D3DRS_LOCALVIEWER as usize] != 0,
+        FfVsFlags::NORMALIZE_NORMALS,
+        enabled(D3DRS_NORMALIZENORMALS),
     );
     flags.set(FfVsFlags::VERTEX_BLEND_INDEXED, vertex_blend_indexed);
     flags.set(FfVsFlags::DECLARED_INDICES, layout.declared_indices());
     flags.set(FfVsFlags::HAS_PSIZE, layout.has_psize());
-    // Eye-distance point scaling needs an eye-space position, which a
-    // pre-transformed layout does not have; keep the bit clear there so RHW
-    // draws don't fork a variant on the render state.
-    flags.set(
-        FfVsFlags::POINT_SCALE,
-        !layout.has_rhw() && render_states[D3DRS_POINTSCALEENABLE as usize] != 0,
-    );
+    flags.set(FfVsFlags::POINT_SCALE, enabled(D3DRS_POINTSCALEENABLE));
+    flags.set(FfVsFlags::RANGE_FOG, enabled(D3DRS_RANGEFOGENABLE));
     flags
 }
 
@@ -2317,30 +2288,13 @@ fn stage_enum_value_outside(
     default.to_le_bytes()[0]
 }
 
-/// The key's material source for `state`, `MCS_MATERIAL` wherever no vertex colour can apply.
-///
-/// The emitter reads a source only on a lit draw under `D3DRS_COLORVERTEX`,
-/// and takes the material constant otherwise, so every other draw keys the
-/// material and the render state forks no variant there.
-fn material_source(
-    render_states: &[u32; RENDER_STATE_COUNT],
-    flags: FfVsFlags,
-    state: u32,
-    which: &str,
-) -> u8 {
-    if flags.contains(FfVsFlags::COLOR_VERTEX) {
-        clamp_material_source(render_states[state as usize], which)
-    } else {
-        0
-    }
-}
-
-/// Clamp a raw D3DRS_*MATERIALSOURCE value into the [0..2] range.
+/// The `D3DRS_*MATERIALSOURCE` render state `state`, clamped into the [0..2] range.
 ///
 /// That is the range `resolve_mat` in the DXSO FF emitter understands. D3D9
 /// only defines MATERIAL=0 / COLOR1=1 / COLOR2=2; anything outside that is a
 /// garbage write and surfaces once.
-fn clamp_material_source(value: u32, which: &str) -> u8 {
+fn material_source(render_states: &[u32; RENDER_STATE_COUNT], state: u32, which: &str) -> u8 {
+    let value = render_states[state as usize];
     if value > 2 {
         mtld3d_shared::log_once_warn!(target: crate::LOG_TARGET,
             "FF: D3DRS_{which} = {value} out of range (expected 0..2) → MCS_MATERIAL"

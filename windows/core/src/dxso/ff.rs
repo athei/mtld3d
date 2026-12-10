@@ -54,8 +54,8 @@ use super::{
         write_fog_blend, write_point_sprite_prologue,
     },
     link::{
-        MAX_LINKED_INPUTS, Semantic, passthrough_extras, write_extra_members,
-        write_passthrough_inputs, write_passthrough_outputs,
+        MAX_LINKED_INPUTS, Semantic, passthrough_carries_fog, passthrough_extras,
+        write_extra_members, write_passthrough_inputs, write_passthrough_outputs,
     },
 };
 
@@ -105,6 +105,9 @@ bitflags::bitflags! {
     #[repr(transparent)]
     pub struct FfVsFlags: u16 {
         /// Vertex declaration has a NORMAL element.
+        ///
+        /// Canonicalized at key build: clear on a pre-transformed layout,
+        /// which reads no normal.
         const HAS_NORMAL = 1 << 0;
         /// Vertex declaration has a COLOR0 element (diffuse).
         const HAS_COLOR0 = 1 << 1;
@@ -125,7 +128,8 @@ bitflags::bitflags! {
         ///
         /// When clear, the resolver ignores `*_source` and always reads
         /// from the material constant. Canonicalized at key build: only set
-        /// on a lit draw, the one branch that reads it.
+        /// on a lit draw with a material source that reads a vertex colour
+        /// the vertex carries.
         const COLOR_VERTEX = 1 << 5;
         /// `D3DRS_SPECULARENABLE`.
         ///
@@ -140,19 +144,21 @@ bitflags::bitflags! {
         /// `world_palette[idx[i]]`; when clear, sequential matrices
         /// `world_palette[0..count]` are used. Only set when the declaration
         /// carries BLENDINDICES (`DECLARED_INDICES`): without them the
-        /// render state blends the sequential matrices.
+        /// render state blends the sequential matrices. Canonicalized at key
+        /// build: clear without blending.
         const VERTEX_BLEND_INDEXED = 1 << 7;
         /// Vertex declaration has a BLENDINDICES element.
         ///
         /// Mirrored into the key so adding the indices attribute triggers a
-        /// fresh shader variant.
+        /// fresh shader variant. Canonicalized at key build: clear without
+        /// blending, which declares no indices attribute.
         const DECLARED_INDICES = 1 << 8;
         /// `D3DRS_LOCALVIEWER` — selects the specular view-vector model.
         ///
         /// Per-vertex `normalize(-posEye)` when set (the D3D9 default), the
         /// constant infinite-viewer `(0, 0, -1)` when clear. Canonicalized at
-        /// key build: only set when lighting + specular are both on, so draws
-        /// that never read V don't fork variants.
+        /// key build: only set on a lit, specular draw with a normal and an
+        /// active light, the one case that computes V.
         const LOCAL_VIEWER = 1 << 9;
         // Bit 10 was DIFFUSE_DECLARED_UNBOUND: a COLOR0 on a stream nothing
         // feeds now reaches the shader as zeros through the stream's
@@ -227,8 +233,9 @@ pub struct FfVsKey {
     ///
     /// Routed through `resolve_mat` at the diffuse modulation site. This and
     /// the other three sources are canonicalized at key build to
-    /// `MCS_MATERIAL` unless `COLOR_VERTEX` is set, the only case that reads
-    /// them.
+    /// `MCS_MATERIAL` unless the draw is lit, `COLOR_VERTEX` is set and the
+    /// vertex carries the colour the source names, the only case that reads
+    /// a vertex colour.
     pub diffuse_source: u8,
     /// `D3DRS_AMBIENTMATERIALSOURCE`.
     ///
@@ -238,7 +245,8 @@ pub struct FfVsKey {
     /// `D3DRS_SPECULARMATERIALSOURCE`.
     ///
     /// Routed through `resolve_mat` to weight the specular sum after the
-    /// light loop; canonicalized as `diffuse_source` is.
+    /// light loop; canonicalized as `diffuse_source` is, and to
+    /// `MCS_MATERIAL` without `SPECULAR_ENABLE`, which computes no sum.
     pub specular_source: u8,
     /// `D3DRS_EMISSIVEMATERIALSOURCE`.
     ///
@@ -252,7 +260,9 @@ pub struct FfVsKey {
     /// and both `D3DRS_FOGVERTEXMODE` and `D3DRS_FOGTABLEMODE` are
     /// `D3DFOG_NONE`. A non-`NONE` table mode fogs per-pixel and holds this at
     /// 0. XYZRHW vertices bypass the vertex-fog computation, so a `HAS_RHW`
-    /// draw carries either 0 (fog off, or table fog) or 4.
+    /// draw carries either 0 (fog off, or table fog) or 4. Canonicalized at
+    /// key build: 4 without a specular colour reads the unfogged default and
+    /// keys as 0, unless a pre-transformed draw passes `FOG0` through.
     pub fog_mode: u8,
     /// Per-stage `D3DTSS_TEXCOORDINDEX`, narrowed to a byte by [`tci_entry`].
     ///
@@ -263,7 +273,10 @@ pub struct FfVsKey {
     /// (0..7), the two halves the D3D9 value itself carries. Read them with
     /// [`FfVsKey::tci_mode`] and [`FfVsKey::tci_set`]. Canonicalized at key
     /// build: zero for every stage at or past `tex_coord_count`, which the
-    /// shader writes as a zero coordinate whatever its TCI.
+    /// shader writes as a zero coordinate whatever its TCI; set 0 for a
+    /// generated coordinate; mode 0 for a pre-transformed vertex and an
+    /// undefined mode; set 7 for a stage that reads a zero coordinate, from
+    /// a set the stream lacks or a normal the vertex lacks.
     pub tci: [u8; 8],
     /// The declaration elements a pre-transformed draw passes to the pixel stage by semantic.
     ///
@@ -276,18 +289,26 @@ pub struct FfVsKey {
     /// Indexed by coord-set (= `usage_index`); `0` if the set is absent.
     /// Mirrors `FfVsLayout::tex_coord_dims`. The texcoord-transform emission
     /// uses this to expand a `FLOATn` coordinate per the D3D9 fixed-function
-    /// rule before the per-stage texture matrix multiply.
+    /// rule before the per-stage texture matrix multiply. Canonicalized at
+    /// key build: zero for every set no emitted stage passes through.
     pub tex_coord_dims: [u8; 8],
     /// Per-stage texture-transform flags packed: low 3 bits = count, bit 4 = `D3DTTFF_PROJECTED`.
     ///
     /// Canonicalized at key build: zero for every stage at or past
-    /// `tex_coord_count`, as `tci` is.
+    /// `tex_coord_count`, as `tci` is, and on a pre-transformed vertex;
+    /// `PROJECTED` clear where no component carries a divisor (`COUNT4`, or
+    /// a passed-through coordinate with no component).
     pub tt_flags: [u8; 8],
     /// Number of world matrices blended per vertex. `0` disables blending.
     ///
-    /// Derived from `D3DRS_VERTEXBLEND`.
+    /// Derived from `D3DRS_VERTEXBLEND`; canonicalized at key build to 0 on a
+    /// pre-transformed vertex, which is never blended.
     pub vertex_blend_count: u8,
     /// Number of weight lanes the vertex decl declares.
+    ///
+    /// Canonicalized at key build to 0 without blending and to 1 with it:
+    /// the function declares the weights attribute when there is one, and
+    /// the blend mode alone picks the lanes it reads.
     pub declared_weights_count: u8,
     /// User clip planes the draw applies (`vs_draw::clip_plane_count`), 0..=6.
     ///
@@ -1104,6 +1125,202 @@ fn reads_eye_normal(vs: &FfVsKey) -> bool {
     vs.has_normal() && !vs.has_rhw() && (texgen_reads_normal || lit_reads_normal)
 }
 
+/// The input coordinate set a stage reading no set keys, past every set a stream can carry.
+const ABSENT_SET: u8 = 7;
+
+impl FfVsKey {
+    /// Whether the lit vertex reads the specular material power and the view vector `V`.
+    ///
+    /// Their readers are the half-angle and the power term inside the
+    /// per-light block, so they need an active light slot as much as they
+    /// need a normal and `D3DRS_SPECULARENABLE`.
+    const fn lit_specular(&self) -> bool {
+        self.lighting_enabled()
+            && self.has_normal()
+            && self.specular_enable()
+            && self.light_active_mask != 0
+    }
+
+    /// The vertex colours the material sources may read, and whether they may read one.
+    fn material_color_flags(&self) -> MatColorFlags {
+        let mut flags = MatColorFlags::empty();
+        flags.set(MatColorFlags::COLOR_VERTEX, self.color_vertex());
+        flags.set(MatColorFlags::HAS_COLOR0, self.has_color0());
+        flags.set(MatColorFlags::HAS_COLOR1, self.has_color1());
+        flags
+    }
+
+    /// The key with every value the emitted vertex function does not read cleared.
+    ///
+    /// Two states whose keys share a canonical form emit one function, so
+    /// they share one shader and one pipeline. Each rule follows a branch of
+    /// the emitter, and the readers of the constant sections only lose rows
+    /// the function never reads.
+    #[must_use]
+    pub fn canonical(&self) -> Self {
+        let mut key = self.clone();
+        key.canonicalize_lighting();
+        key.canonicalize_inputs();
+        key.canonicalize_coordinates();
+        key.canonicalize_fog();
+        key
+    }
+
+    /// Clear the lighting state an unlit draw, a missing normal or no light leaves unread.
+    fn canonicalize_lighting(&mut self) {
+        let lit = self.lighting_enabled();
+        self.flags
+            .set(FfVsFlags::SPECULAR_ENABLE, lit && self.specular_enable());
+        let colours = self.material_color_flags();
+        let read = |source: u8| {
+            if lit && source_reads_vertex_colour(source, colours) {
+                source
+            } else {
+                0
+            }
+        };
+        self.diffuse_source = read(self.diffuse_source);
+        self.ambient_source = read(self.ambient_source);
+        self.emissive_source = read(self.emissive_source);
+        // Without specular lighting the specular colour leaves the material out.
+        self.specular_source = if self.specular_enable() {
+            read(self.specular_source)
+        } else {
+            0
+        };
+        let reads_vertex_colour = [
+            self.diffuse_source,
+            self.ambient_source,
+            self.specular_source,
+            self.emissive_source,
+        ] != [0; 4];
+        self.flags.set(FfVsFlags::COLOR_VERTEX, reads_vertex_colour);
+        self.flags.set(
+            FfVsFlags::LOCAL_VIEWER,
+            self.local_viewer() && self.lit_specular(),
+        );
+        self.flags.set(
+            FfVsFlags::NORMALIZE_NORMALS,
+            self.normalize_normals() && reads_eye_normal(self),
+        );
+    }
+
+    /// Clear the normal, blend and point-scale state the function does not read.
+    ///
+    /// A pre-transformed vertex is neither lit, generated nor blended, and
+    /// has no eye-space distance to scale a point size by. With
+    /// blending on, the function declares the weights when the vertex has any,
+    /// whatever their count, since the blend mode alone picks the lanes it reads.
+    fn canonicalize_inputs(&mut self) {
+        if self.has_rhw() {
+            self.flags
+                .remove(FfVsFlags::HAS_NORMAL | FfVsFlags::POINT_SCALE);
+            self.vertex_blend_count = 0;
+        }
+        if self.vertex_blend_count == 0 {
+            self.declared_weights_count = 0;
+            self.flags
+                .remove(FfVsFlags::DECLARED_INDICES | FfVsFlags::VERTEX_BLEND_INDEXED);
+        } else {
+            self.declared_weights_count = self.declared_weights_count.min(1);
+        }
+    }
+
+    /// Key each stage by the coordinate it writes, and each set by whether a stage reads it.
+    ///
+    /// A stage past `tex_coord_count` writes a zero coordinate. A generated
+    /// coordinate reads no set; a pre-transformed vertex passes every mode
+    /// through with no transform; an undefined mode passes the set through.
+    /// A set the stream lacks reads as zero whichever it is, and a projected
+    /// flag no component carries divides by nothing.
+    fn canonicalize_coordinates(&mut self) {
+        let active = usize::from(self.tex_coord_count).min(8);
+        let rhw = self.has_rhw();
+        let mut routed = 0u8;
+        for stage in 0..8 {
+            if stage >= active {
+                self.tci[stage] = 0;
+                self.tt_flags[stage] = 0;
+                continue;
+            }
+            let mode = self.tci_mode(stage);
+            if rhw && matches!(mode, 1..=4) {
+                mtld3d_shared::log_once_warn!(target: super::LOG_TARGET,
+                    "dxso FF: TCI mode {mode} on XYZRHW stage {stage}: eye space undefined, falling back to passthru"
+                );
+            } else if mode > 4 {
+                mtld3d_shared::log_once_warn!(target: super::LOG_TARGET, "dxso FF: TCI mode {mode} is undefined → passthru");
+            }
+            if !rhw && matches!(mode, 1..=4) {
+                let flags = canonical_tt_flags(self.tt_flags[stage], 3);
+                // A normal-less vertex generates a zero normal, the coordinate
+                // an absent set reads; only the transform and the projected
+                // divisor tell the two apart, by the generated dimension.
+                let zero = mode == 1 && !self.has_normal() && flags == 0;
+                self.tci[stage] = if zero && self.input_tex_coord_count <= ABSENT_SET {
+                    tci_entry(0, ABSENT_SET)
+                } else {
+                    tci_entry(mode, 0)
+                };
+                self.tt_flags[stage] = flags;
+                continue;
+            }
+            let mut set = self.tci_set(stage);
+            let dim = input_dim(self, u32::from(set));
+            if dim == 0 {
+                if self.input_tex_coord_count <= ABSENT_SET {
+                    set = ABSENT_SET;
+                }
+            } else {
+                routed |= 1 << set;
+            }
+            self.tci[stage] = tci_entry(0, set);
+            self.tt_flags[stage] = if rhw {
+                0
+            } else {
+                canonical_tt_flags(self.tt_flags[stage], dim)
+            };
+        }
+        for (set, dim) in self.tex_coord_dims.iter_mut().enumerate() {
+            if routed & (1 << set) == 0 {
+                *dim = 0;
+            }
+        }
+    }
+
+    /// Clear a supplied fog factor the vertex lacks, and the range flag outside computed fog.
+    ///
+    /// Without a specular colour the supplied factor is the unfogged default,
+    /// as it is with fog off, unless a passed-through `FOG0` would take the
+    /// fog member that the supplied factor otherwise holds.
+    fn canonicalize_fog(&mut self) {
+        if self.fog_mode == 4 && !self.has_color1() && !passthrough_carries_fog(self.passthrough) {
+            self.fog_mode = 0;
+        }
+        self.flags.set(
+            FfVsFlags::RANGE_FOG,
+            self.flags.contains(FfVsFlags::RANGE_FOG) && matches!(self.fog_mode, 1..=3),
+        );
+    }
+}
+
+/// A stage's texture-transform flags as the emitter reads them.
+///
+/// `dim` is the dimension of the stage's raw coordinate, 0 when it reads
+/// none. A count outside 2..=4 passes the coordinate through. `COUNT4` keeps
+/// all four transformed components whether projected or not, and a
+/// passed-through coordinate with no component has no divisor to copy.
+fn canonical_tt_flags(flags: u8, dim: u8) -> u8 {
+    let count = tt_count(flags);
+    let count = if (2..=4).contains(&count) { count } else { 0 };
+    let reads_projected = if count == 0 { dim >= 1 } else { count != 4 };
+    if tt_projected(flags) && reads_projected {
+        count | 0x10
+    } else {
+        count
+    }
+}
+
 /// Emit the generalised cross product the FF VS builds its normal matrix from.
 ///
 /// `mtld3d_cross4(u, v, w)` is the 4-vector `x` with `dot(x, t) ==
@@ -1555,12 +1772,6 @@ fn emit_vs(out: &mut String, vs: &FfVsKey, entry: &str) {
         // We still honour the coord-set selector so a stage reading a
         // non-default set picks the right attribute.
         for i in 0..vs.tex_coord_count as usize {
-            let mode = vs.tci_mode(i);
-            if matches!(mode, 1..=4) {
-                mtld3d_shared::log_once_warn!(target: super::LOG_TARGET,
-                    "dxso FF: TCI mode {mode} on XYZRHW stage {i} — eye-space undefined, falling back to passthru"
-                );
-            }
             let src = u32::from(vs.tci_set(i));
             let n = input_dim(vs, src);
             let raw = masked_input_rhs(vs, i, src);
@@ -1632,13 +1843,7 @@ fn emit_vs(out: &mut String, vs: &FfVsKey, entry: &str) {
     // emitter takes a normal-less arm.
     let active = vs.tex_coord_count as usize;
     let needs_normal = reads_eye_normal(vs);
-    // The specular material power and view vector `V`: their readers are the
-    // half-angle and the power term inside the per-light block, so they need
-    // an active light slot as much as they need a normal.
-    let lit_specular = vs.lighting_enabled()
-        && vs.has_normal()
-        && vs.specular_enable()
-        && vs.light_active_mask != 0;
+    let lit_specular = vs.lit_specular();
     // The eye-space position: texgen reads it for CAMERASPACEPOSITION,
     // CAMERASPACEREFLECTIONVECTOR and SPHEREMAP. Lighting reads it for the
     // vertex-to-light vector of a POINT or SPOT slot and for the
@@ -1755,10 +1960,7 @@ fn emit_vs(out: &mut String, vs: &FfVsKey, entry: &str) {
         // math; everything else (material resolution, emissive, global and
         // per-light ambient) applies regardless.
         let has_n = vs.has_normal();
-        let mut mat_flags = MatColorFlags::empty();
-        mat_flags.set(MatColorFlags::COLOR_VERTEX, vs.color_vertex());
-        mat_flags.set(MatColorFlags::HAS_COLOR0, vs.has_color0());
-        mat_flags.set(MatColorFlags::HAS_COLOR1, vs.has_color1());
+        let mat_flags = vs.material_color_flags();
         let mat_diffuse = resolve_mat(vs.diffuse_source, 10, mat_flags);
         let mat_ambient = resolve_mat(vs.ambient_source, 11, mat_flags);
         let mat_specular = resolve_mat(vs.specular_source, 12, mat_flags);
@@ -2014,8 +2216,7 @@ fn emit_vs(out: &mut String, vs: &FfVsKey, entry: &str) {
                 let _ = writeln!(out, "    }}");
             }
             _ => {
-                // Modes above SPHEREMAP are undefined.
-                mtld3d_shared::log_once_warn!(target: super::LOG_TARGET, "dxso FF: TCI mode {mode} is undefined → passthru");
+                // Modes above SPHEREMAP are undefined and pass the set through.
                 n = input_dim(vs, src);
                 let _ = writeln!(out, "    float4 raw{i} = {};", masked_input_rhs(vs, i, src));
             }
@@ -2155,18 +2356,23 @@ bitflags::bitflags! {
 /// no colour of the kind the field names. A colour the declaration names on a
 /// stream nothing feeds is carried, and reads zero.
 fn resolve_mat(source: u8, mat_slot: u32, flags: MatColorFlags) -> String {
-    if flags.contains(MatColorFlags::COLOR_VERTEX) {
-        if source == 1 && flags.contains(MatColorFlags::HAS_COLOR0) {
-            return "in.v2".to_string();
-        }
-        if source == 2 && flags.contains(MatColorFlags::HAS_COLOR1) {
-            return "in.v3".to_string();
-        }
-        if source > 2 {
-            mtld3d_shared::log_once_warn!(target: super::LOG_TARGET, "dxso FF: unknown material source {source} → MCS_MATERIAL");
-        }
+    if source_reads_vertex_colour(source, flags) {
+        return if source == 1 { "in.v2" } else { "in.v3" }.to_string();
+    }
+    if flags.contains(MatColorFlags::COLOR_VERTEX) && source > 2 {
+        mtld3d_shared::log_once_warn!(target: super::LOG_TARGET, "dxso FF: unknown material source {source} → MCS_MATERIAL");
     }
     format!("vs_c[{mat_slot}]")
+}
+
+/// Whether a material source reads a vertex colour rather than the material constant.
+///
+/// `MCS_COLOR1` reads the diffuse and `MCS_COLOR2` the specular vertex colour,
+/// under `D3DRS_COLORVERTEX` and only when the vertex carries that colour.
+const fn source_reads_vertex_colour(source: u8, flags: MatColorFlags) -> bool {
+    flags.contains(MatColorFlags::COLOR_VERTEX)
+        && ((source == 1 && flags.contains(MatColorFlags::HAS_COLOR0))
+            || (source == 2 && flags.contains(MatColorFlags::HAS_COLOR1)))
 }
 
 // ── PS ──

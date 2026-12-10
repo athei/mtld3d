@@ -38,7 +38,10 @@ use super::{
 };
 use crate::{
     convert::FfVsLayoutFlags,
-    dxso::{DEFAULT_PS_ENTRY, FfPsKey, FfStage, emit_ps_ff_named},
+    dxso::{
+        DEFAULT_PS_ENTRY, DEFAULT_VS_ENTRY, FfPsKey, FfStage, FfVsKey, MAX_LINKED_INPUTS,
+        emit_ps_ff_named, emit_vs_ff_named,
+    },
 };
 
 fn rs() -> [u32; RENDER_STATE_COUNT] {
@@ -290,7 +293,7 @@ fn spheremap_texgen_mode_reaches_the_vs_key() {
         tex_coord_dims: [0; 8],
         declared_weights_count: 0,
     };
-    let key = ff.build_vs_key(&rs(), layout, 0b0000_0001, [0; 8]);
+    let key = ff.build_raw_vs_key(&rs(), layout, 0b0000_0001, [0; 8]);
     assert_eq!(key.tci_mode(0), 4);
     assert_eq!(key.tci_set(0), 1);
 }
@@ -326,7 +329,7 @@ fn tci_indices_preserved_past_colorop_disable_terminator() {
     let layout = FfVsLayout {
         flags: FfVsLayoutFlags::HAS_COLOR0,
         tex_coord_count: 3,
-        tex_coord_dims: [0; 8],
+        tex_coord_dims: [2, 2, 2, 0, 0, 0, 0, 0],
         declared_weights_count: 0,
     };
     // bound_texture_mask = stages 0/1/2 all have textures bound.
@@ -438,7 +441,7 @@ fn normalize_normals_flag_follows_every_eye_normal_reader() {
     };
     let normal = layout(FfVsLayoutFlags::HAS_NORMAL);
     let flag = |lighting: u32, tci: u32, layout: FfVsLayout| {
-        let mut ff = FfState::new();
+        let mut ff = lit_state();
         ff.set_texture_stage_state(0, D3DTSS_TEXCOORDINDEX as usize, tci);
         let mut states = rs();
         states[D3DRS_LIGHTING as usize] = lighting;
@@ -471,7 +474,7 @@ fn normalize_normals_flag_follows_every_eye_normal_reader() {
 #[test]
 fn local_viewer_flag_canonicalizes_on_lighting_and_specular() {
     use mtld3d_types::{D3DRS_LIGHTING, D3DRS_LOCALVIEWER, D3DRS_SPECULARENABLE};
-    let ff = FfState::new();
+    let ff = lit_state();
     let layout = FfVsLayout {
         flags: FfVsLayoutFlags::HAS_NORMAL,
         tex_coord_count: 0,
@@ -4006,4 +4009,585 @@ fn no_two_fixed_function_pixel_keys_emit_one_shader() {
         ("variant.flags.SAMPLE_MASK", draw),
         ("variant.flags.VPOS_SCALE", draw),
     ]);
+}
+
+/// A vertex layout with `flags`, one texture coordinate set per entry of `dims`, and `weights`.
+fn vs_layout(flags: FfVsLayoutFlags, dims: &[u8], weights: u8) -> FfVsLayout {
+    let mut tex_coord_dims = [0; 8];
+    tex_coord_dims[..dims.len()].copy_from_slice(dims);
+    FfVsLayout {
+        flags,
+        tex_coord_count: u8::try_from(dims.len()).expect("at most eight sets"),
+        tex_coord_dims,
+        declared_weights_count: weights,
+    }
+}
+
+/// One vertex state of the row tests and the guard sweep.
+struct VsCase {
+    what: String,
+    layout: FfVsLayout,
+    render: Vec<(u32, u32)>,
+    stages: Vec<StageWrite>,
+    /// The lights enabled: none, a POINT and a SPOT ([`lit_state`]), or those and a DIRECTIONAL.
+    lights: u8,
+    bound: u8,
+    passthrough: [u8; MAX_LINKED_INPUTS],
+}
+
+impl VsCase {
+    /// An unlit state with stage 0 textured, on the default render and stage states.
+    fn new(what: &str, layout: FfVsLayout) -> Self {
+        Self {
+            what: what.to_string(),
+            layout,
+            render: vec![(mtld3d_types::D3DRS_LIGHTING, 0)],
+            stages: Vec::new(),
+            lights: 0,
+            bound: 0b1,
+            passthrough: [0; MAX_LINKED_INPUTS],
+        }
+    }
+
+    /// A copy of this state, named `what`.
+    fn with(&self, what: &str) -> Self {
+        Self {
+            what: format!("{} + {what}", self.what),
+            layout: self.layout,
+            render: self.render.clone(),
+            stages: self.stages.clone(),
+            lights: self.lights,
+            bound: self.bound,
+            passthrough: self.passthrough,
+        }
+    }
+
+    fn render(mut self, state: u32, value: u32) -> Self {
+        self.render.push((state, value));
+        self
+    }
+
+    fn stage(mut self, stage: usize, ty: u32, value: u32) -> Self {
+        self.stages.push((stage, ty, value));
+        self
+    }
+
+    /// The same state lit by `lights` (see [`VsCase::lights`]).
+    fn lit(self, lights: u8) -> Self {
+        let mut lit = self.render(mtld3d_types::D3DRS_LIGHTING, 1);
+        lit.lights = lights;
+        lit
+    }
+
+    /// This state's raw and canonical vertex keys.
+    fn keys(&self) -> (FfVsKey, FfVsKey) {
+        let mut ff = if self.lights == 0 {
+            FfState::new()
+        } else {
+            lit_state()
+        };
+        if self.lights == 2 {
+            ff.set_light_enabled_at(2, true);
+        }
+        for &(stage, ty, value) in &self.stages {
+            ff.set_texture_stage_state(stage, ty as usize, value);
+        }
+        let mut states = rs();
+        for &(state, value) in &self.render {
+            states[state as usize] = value;
+        }
+        (
+            ff.build_raw_vs_key(&states, self.layout, self.bound, self.passthrough),
+            ff.build_vs_key(&states, self.layout, self.bound, self.passthrough),
+        )
+    }
+}
+
+fn emit_vs(key: &FfVsKey) -> String {
+    emit_vs_ff_named(key, DEFAULT_VS_ENTRY)
+}
+
+/// Two vertex states that differ in a value the function does not read build one key.
+///
+/// That key emits the text each state's raw key emits.
+fn assert_one_vs_key(a: &VsCase, b: &VsCase) {
+    let (raw_a, key_a) = a.keys();
+    let (raw_b, key_b) = b.keys();
+    assert_ne!(
+        raw_a, raw_b,
+        "{} and {} key apart before the canonical pass",
+        a.what, b.what
+    );
+    assert_eq!(key_a, key_b, "{} / {}", a.what, b.what);
+    assert_eq!(emit_vs(&key_a), emit_vs(&raw_a), "{}", a.what);
+    assert_eq!(emit_vs(&key_b), emit_vs(&raw_b), "{}", b.what);
+}
+
+/// Two vertex states that differ in a value the function reads build two keys and two shaders.
+fn assert_vs_keys_apart(a: &VsCase, b: &VsCase) {
+    let (raw_a, key_a) = a.keys();
+    let (raw_b, key_b) = b.keys();
+    assert_ne!(key_a, key_b, "{} / {}", a.what, b.what);
+    assert_ne!(emit_vs(&key_a), emit_vs(&key_b), "{} / {}", a.what, b.what);
+    assert_eq!(emit_vs(&key_a), emit_vs(&raw_a), "{}", a.what);
+    assert_eq!(emit_vs(&key_b), emit_vs(&raw_b), "{}", b.what);
+}
+
+#[test]
+fn a_coordinate_set_no_stage_routes_keys_no_dimension() {
+    let case = |dims: &[u8]| {
+        VsCase::new("dims", vs_layout(FfVsLayoutFlags::empty(), dims, 0)).stage(
+            1,
+            D3DTSS_TEXCOORDINDEX,
+            0,
+        )
+    };
+    assert_one_vs_key(&case(&[2, 3]), &case(&[2, 4]));
+    assert_vs_keys_apart(&case(&[2, 3]), &case(&[3, 3]));
+}
+
+#[test]
+fn blend_inputs_without_blending_key_nothing() {
+    use mtld3d_types::{
+        D3DRS_INDEXEDVERTEXBLENDENABLE, D3DRS_VERTEXBLEND, D3DVBF_0WEIGHTS, D3DVBF_1WEIGHTS,
+    };
+    let case = |flags, weights, blend| {
+        VsCase::new("blend", vs_layout(flags, &[2], weights))
+            .render(D3DRS_INDEXEDVERTEXBLENDENABLE, 1)
+            .render(D3DRS_VERTEXBLEND, blend)
+    };
+    let indices = FfVsLayoutFlags::DECLARED_INDICES;
+    let none = FfVsLayoutFlags::empty();
+    assert_one_vs_key(&case(none, 0, 0), &case(indices, 3, 0));
+    assert_one_vs_key(
+        &case(none, 1, D3DVBF_1WEIGHTS),
+        &case(none, 3, D3DVBF_1WEIGHTS),
+    );
+    assert_vs_keys_apart(&case(none, 0, 0), &case(none, 1, D3DVBF_1WEIGHTS));
+    assert_vs_keys_apart(
+        &case(indices, 0, D3DVBF_0WEIGHTS),
+        &case(indices, 1, D3DVBF_0WEIGHTS),
+    );
+    assert_vs_keys_apart(
+        &case(none, 1, D3DVBF_1WEIGHTS),
+        &case(indices, 1, D3DVBF_1WEIGHTS),
+    );
+}
+
+#[test]
+fn a_pretransformed_vertex_keys_no_normal_and_no_blend() {
+    use mtld3d_types::{D3DRS_VERTEXBLEND, D3DVBF_1WEIGHTS};
+    let case = |flags| VsCase::new("normal", vs_layout(flags, &[2], 1));
+    let rhw = FfVsLayoutFlags::HAS_RHW;
+    assert_one_vs_key(&case(rhw), &case(rhw | FfVsLayoutFlags::HAS_NORMAL));
+    assert_one_vs_key(
+        &case(rhw),
+        &case(rhw).render(D3DRS_VERTEXBLEND, D3DVBF_1WEIGHTS),
+    );
+    assert_vs_keys_apart(
+        &case(FfVsLayoutFlags::empty()),
+        &case(FfVsLayoutFlags::HAS_NORMAL),
+    );
+}
+
+#[test]
+fn the_local_viewer_without_a_specular_light_keys_nothing() {
+    use mtld3d_types::{D3DRS_LOCALVIEWER, D3DRS_SPECULARENABLE};
+    let case = |flags, lights, viewer| {
+        VsCase::new("viewer", vs_layout(flags, &[2], 0))
+            .lit(lights)
+            .render(D3DRS_SPECULARENABLE, 1)
+            .render(D3DRS_LOCALVIEWER, viewer)
+    };
+    let normal = FfVsLayoutFlags::HAS_NORMAL;
+    let none = FfVsLayoutFlags::empty();
+    assert_one_vs_key(&case(normal, 0, 0), &case(normal, 0, 1));
+    assert_one_vs_key(&case(none, 1, 0), &case(none, 1, 1));
+    assert_vs_keys_apart(&case(normal, 1, 0), &case(normal, 1, 1));
+}
+
+#[test]
+fn normalize_normals_without_a_light_keys_nothing() {
+    use mtld3d_types::D3DRS_NORMALIZENORMALS;
+    let case = |lights, normalize| {
+        VsCase::new("normalize", vs_layout(FfVsLayoutFlags::HAS_NORMAL, &[2], 0))
+            .lit(lights)
+            .render(D3DRS_NORMALIZENORMALS, normalize)
+    };
+    assert_one_vs_key(&case(0, 0), &case(0, 1));
+    assert_vs_keys_apart(&case(1, 0), &case(1, 1));
+}
+
+#[test]
+fn a_material_source_reading_the_material_keys_as_the_material() {
+    use mtld3d_types::{
+        D3DMCS_COLOR1, D3DMCS_COLOR2, D3DMCS_MATERIAL, D3DRS_COLORVERTEX,
+        D3DRS_DIFFUSEMATERIALSOURCE, D3DRS_SPECULARENABLE, D3DRS_SPECULARMATERIALSOURCE,
+    };
+    let case = |flags, colour_vertex, diffuse, specular| {
+        VsCase::new("material", vs_layout(flags, &[2], 0))
+            .lit(1)
+            .render(D3DRS_COLORVERTEX, colour_vertex)
+            .render(D3DRS_DIFFUSEMATERIALSOURCE, diffuse)
+            .render(D3DRS_SPECULARMATERIALSOURCE, specular)
+    };
+    let plain = FfVsLayoutFlags::HAS_NORMAL;
+    let colours = plain | FfVsLayoutFlags::HAS_COLOR0 | FfVsLayoutFlags::HAS_COLOR1;
+    assert_one_vs_key(
+        &case(plain, 1, D3DMCS_COLOR1, D3DMCS_COLOR2),
+        &case(plain, 0, D3DMCS_COLOR1, D3DMCS_COLOR2),
+    );
+    assert_one_vs_key(
+        &case(plain, 1, D3DMCS_COLOR1, D3DMCS_MATERIAL),
+        &case(plain, 1, D3DMCS_MATERIAL, D3DMCS_MATERIAL),
+    );
+    assert_one_vs_key(
+        &case(colours, 1, D3DMCS_COLOR1, D3DMCS_COLOR2),
+        &case(colours, 1, D3DMCS_COLOR1, D3DMCS_MATERIAL),
+    );
+    assert_vs_keys_apart(
+        &case(colours, 1, D3DMCS_COLOR1, D3DMCS_MATERIAL),
+        &case(colours, 1, D3DMCS_MATERIAL, D3DMCS_MATERIAL),
+    );
+    assert_vs_keys_apart(
+        &case(colours, 1, D3DMCS_COLOR1, D3DMCS_COLOR2).render(D3DRS_SPECULARENABLE, 1),
+        &case(colours, 1, D3DMCS_COLOR1, D3DMCS_MATERIAL).render(D3DRS_SPECULARENABLE, 1),
+    );
+}
+
+#[test]
+fn a_supplied_fog_factor_the_vertex_lacks_keys_as_no_fog() {
+    use mtld3d_types::D3DFOG_NONE;
+    let case = |flags, fog: u32| {
+        VsCase::new("fog", vs_layout(flags, &[2], 0))
+            .render(D3DRS_FOGENABLE, fog)
+            .render(D3DRS_FOGVERTEXMODE, D3DFOG_NONE)
+    };
+    let fog0 = |mut case: VsCase, code| {
+        case.passthrough[0] = code;
+        case
+    };
+    let none = FfVsLayoutFlags::empty();
+    let rhw = FfVsLayoutFlags::HAS_RHW;
+    let specular = FfVsLayoutFlags::HAS_COLOR1;
+    assert_one_vs_key(&case(none, 0), &case(none, 1));
+    assert_one_vs_key(&case(rhw, 0), &case(rhw, 1));
+    assert_vs_keys_apart(&case(specular, 0), &case(specular, 1));
+    // FOG0 is usage 11, index 0.
+    assert_vs_keys_apart(&fog0(case(rhw, 0), 0xB0), &fog0(case(rhw, 1), 0xB0));
+}
+
+#[test]
+fn a_pretransformed_stage_keys_no_texgen_mode_and_no_transform() {
+    use mtld3d_types::{D3DTSS_TCI_CAMERASPACEPOSITION, D3DTTFF_COUNT2};
+    let case = |flags, tci, ttff| {
+        VsCase::new("rhw tci", vs_layout(flags, &[2], 0))
+            .stage(0, D3DTSS_TEXCOORDINDEX, tci)
+            .stage(0, D3DTSS_TEXTURETRANSFORMFLAGS, ttff)
+    };
+    let rhw = FfVsLayoutFlags::HAS_RHW;
+    let none = FfVsLayoutFlags::empty();
+    assert_one_vs_key(
+        &case(rhw, 0, 0),
+        &case(rhw, D3DTSS_TCI_CAMERASPACEPOSITION, 0),
+    );
+    assert_one_vs_key(&case(rhw, 0, 0), &case(rhw, 0, D3DTTFF_COUNT2));
+    assert_vs_keys_apart(
+        &case(none, 0, 0),
+        &case(none, D3DTSS_TCI_CAMERASPACEPOSITION, 0),
+    );
+    assert_vs_keys_apart(&case(none, 0, 0), &case(none, 0, D3DTTFF_COUNT2));
+}
+
+#[test]
+fn a_generated_coordinate_keys_no_set_and_an_undefined_mode_keys_as_passthru() {
+    use mtld3d_types::{D3DTSS_TCI_CAMERASPACENORMAL, D3DTSS_TCI_SPHEREMAP};
+    let case = |tci| {
+        VsCase::new("texgen", vs_layout(FfVsLayoutFlags::HAS_NORMAL, &[2, 2], 0)).stage(
+            0,
+            D3DTSS_TEXCOORDINDEX,
+            tci,
+        )
+    };
+    assert_one_vs_key(&case(D3DTSS_TCI_SPHEREMAP), &case(D3DTSS_TCI_SPHEREMAP | 1));
+    assert_one_vs_key(&case(1), &case((5 << 16) | 1));
+    assert_vs_keys_apart(&case(0), &case(1));
+    assert_vs_keys_apart(&case(0), &case(D3DTSS_TCI_CAMERASPACENORMAL));
+}
+
+#[test]
+fn a_stage_reading_a_zero_coordinate_keys_as_one_absent_set() {
+    use mtld3d_types::{
+        D3DTSS_TCI_CAMERASPACENORMAL, D3DTTFF_COUNT2, D3DTTFF_COUNT4, D3DTTFF_PROJECTED,
+    };
+    let case = |flags, tci, ttff| {
+        VsCase::new("zero", vs_layout(flags, &[2], 0))
+            .stage(0, D3DTSS_TEXCOORDINDEX, tci)
+            .stage(0, D3DTSS_TEXTURETRANSFORMFLAGS, ttff)
+    };
+    let none = FfVsLayoutFlags::empty();
+    let normal = FfVsLayoutFlags::HAS_NORMAL;
+    assert_one_vs_key(&case(none, 3, 0), &case(none, 5, 0));
+    assert_one_vs_key(&case(none, 3, 0), &case(none, 3, D3DTTFF_PROJECTED));
+    assert_one_vs_key(
+        &case(none, 3, 0),
+        &case(none, D3DTSS_TCI_CAMERASPACENORMAL, 0),
+    );
+    assert_one_vs_key(
+        &case(none, 0, D3DTTFF_COUNT4),
+        &case(none, 0, D3DTTFF_COUNT4 | D3DTTFF_PROJECTED),
+    );
+    assert_vs_keys_apart(&case(none, 0, 0), &case(none, 0, D3DTTFF_PROJECTED));
+    assert_vs_keys_apart(
+        &case(none, 0, D3DTTFF_COUNT2),
+        &case(none, 0, D3DTTFF_COUNT2 | D3DTTFF_PROJECTED),
+    );
+    assert_vs_keys_apart(
+        &case(normal, 3, 0),
+        &case(normal, D3DTSS_TCI_CAMERASPACENORMAL, 0),
+    );
+    assert_vs_keys_apart(
+        &case(none, 3, D3DTTFF_PROJECTED),
+        &case(none, D3DTSS_TCI_CAMERASPACENORMAL, D3DTTFF_PROJECTED),
+    );
+}
+
+/// Every field of a vertex key, by name; destructured as [`ps_key_fields`] is.
+fn vs_key_fields(key: &FfVsKey) -> Vec<KeyField> {
+    let FfVsKey {
+        flags,
+        input_tex_coord_count,
+        tex_coord_count,
+        light_active_mask,
+        light_directional_mask,
+        light_spot_mask,
+        diffuse_source,
+        ambient_source,
+        specular_source,
+        emissive_source,
+        fog_mode,
+        tci,
+        passthrough,
+        tex_coord_dims,
+        tt_flags,
+        vertex_blend_count,
+        declared_weights_count,
+        clip_plane_count,
+        reserved,
+    } = key;
+    let mut fields: Vec<KeyField> = [
+        ("input_tex_coord_count", input_tex_coord_count),
+        ("tex_coord_count", tex_coord_count),
+        ("light_active_mask", light_active_mask),
+        ("light_directional_mask", light_directional_mask),
+        ("light_spot_mask", light_spot_mask),
+        ("diffuse_source", diffuse_source),
+        ("ambient_source", ambient_source),
+        ("specular_source", specular_source),
+        ("emissive_source", emissive_source),
+        ("fog_mode", fog_mode),
+        ("vertex_blend_count", vertex_blend_count),
+        ("declared_weights_count", declared_weights_count),
+        ("clip_plane_count", clip_plane_count),
+        ("reserved", reserved),
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.to_string(), name.to_string(), u64::from(*value)))
+    .collect();
+    push_flag_fields(&mut fields, "flags", flags);
+    push_array_fields(&mut fields, "tci", tci);
+    push_array_fields(&mut fields, "passthrough", passthrough);
+    push_array_fields(&mut fields, "tex_coord_dims", tex_coord_dims);
+    push_array_fields(&mut fields, "tt_flags", tt_flags);
+    fields
+}
+
+/// The base vertex states of the guard sweep.
+///
+/// Unlit pre-transformed, lit with normals, indexed vertex blending, texgen,
+/// a plain unlit vertex without a normal, and a pre-transformed vertex
+/// passing `FOG0` through.
+fn vs_guard_bases() -> Vec<VsCase> {
+    use mtld3d_types::{
+        D3DFOG_LINEAR, D3DRS_INDEXEDVERTEXBLENDENABLE, D3DRS_SPECULARENABLE, D3DRS_VERTEXBLEND,
+        D3DTSS_TCI_CAMERASPACEREFLECTIONVECTOR, D3DTSS_TCI_SPHEREMAP, D3DTTFF_COUNT3,
+        D3DTTFF_PROJECTED, D3DVBF_2WEIGHTS,
+    };
+    let colours = FfVsLayoutFlags::HAS_COLOR0 | FfVsLayoutFlags::HAS_COLOR1;
+    let rhw = FfVsLayoutFlags::HAS_RHW | colours;
+    let normal = FfVsLayoutFlags::HAS_NORMAL | colours;
+    let mut fog_through = VsCase::new("rhw FOG0", vs_layout(rhw, &[2], 0));
+    fog_through.passthrough[0] = 0xB0;
+    vec![
+        VsCase::new("rhw", vs_layout(rhw, &[2, 3], 0)),
+        VsCase::new("lit", vs_layout(normal, &[2], 0))
+            .lit(2)
+            .render(D3DRS_SPECULARENABLE, 1)
+            .render(D3DRS_FOGENABLE, 1)
+            .render(D3DRS_FOGVERTEXMODE, D3DFOG_LINEAR),
+        VsCase::new(
+            "blend",
+            vs_layout(normal | FfVsLayoutFlags::DECLARED_INDICES, &[2], 3),
+        )
+        .lit(1)
+        .render(D3DRS_VERTEXBLEND, D3DVBF_2WEIGHTS)
+        .render(D3DRS_INDEXEDVERTEXBLENDENABLE, 1),
+        VsCase::new("texgen", vs_layout(normal, &[2, 2], 0))
+            .stage(
+                0,
+                D3DTSS_TEXCOORDINDEX,
+                D3DTSS_TCI_CAMERASPACEREFLECTIONVECTOR | 1,
+            )
+            .stage(
+                0,
+                D3DTSS_TEXTURETRANSFORMFLAGS,
+                D3DTTFF_COUNT3 | D3DTTFF_PROJECTED,
+            )
+            .stage(1, D3DTSS_TEXCOORDINDEX, D3DTSS_TCI_SPHEREMAP),
+        VsCase::new("plain", vs_layout(FfVsLayoutFlags::HAS_COLOR0, &[2], 0)),
+        fog_through,
+    ]
+}
+
+/// The render states the vertex sweep sets one at a time, with the values each takes.
+fn vs_guard_render_states() -> Vec<(&'static str, u32, Vec<u32>)> {
+    use mtld3d_types::{
+        D3DRS_AMBIENTMATERIALSOURCE, D3DRS_CLIPPING, D3DRS_CLIPPLANEENABLE, D3DRS_COLORVERTEX,
+        D3DRS_DIFFUSEMATERIALSOURCE, D3DRS_EMISSIVEMATERIALSOURCE, D3DRS_INDEXEDVERTEXBLENDENABLE,
+        D3DRS_LIGHTING, D3DRS_LOCALVIEWER, D3DRS_NORMALIZENORMALS, D3DRS_POINTSCALEENABLE,
+        D3DRS_RANGEFOGENABLE, D3DRS_SPECULARENABLE, D3DRS_SPECULARMATERIALSOURCE,
+        D3DRS_VERTEXBLEND,
+    };
+    let toggle = || vec![0, 1];
+    let source = || vec![0, 1, 2];
+    vec![
+        ("LIGHTING", D3DRS_LIGHTING, toggle()),
+        ("SPECULARENABLE", D3DRS_SPECULARENABLE, toggle()),
+        ("COLORVERTEX", D3DRS_COLORVERTEX, toggle()),
+        ("LOCALVIEWER", D3DRS_LOCALVIEWER, toggle()),
+        ("NORMALIZENORMALS", D3DRS_NORMALIZENORMALS, toggle()),
+        (
+            "DIFFUSEMATERIALSOURCE",
+            D3DRS_DIFFUSEMATERIALSOURCE,
+            source(),
+        ),
+        (
+            "AMBIENTMATERIALSOURCE",
+            D3DRS_AMBIENTMATERIALSOURCE,
+            source(),
+        ),
+        (
+            "SPECULARMATERIALSOURCE",
+            D3DRS_SPECULARMATERIALSOURCE,
+            source(),
+        ),
+        (
+            "EMISSIVEMATERIALSOURCE",
+            D3DRS_EMISSIVEMATERIALSOURCE,
+            source(),
+        ),
+        ("FOGENABLE", D3DRS_FOGENABLE, toggle()),
+        ("FOGVERTEXMODE", D3DRS_FOGVERTEXMODE, vec![0, 1, 2, 3]),
+        ("FOGTABLEMODE", D3DRS_FOGTABLEMODE, vec![0, 1, 2, 3]),
+        ("RANGEFOGENABLE", D3DRS_RANGEFOGENABLE, toggle()),
+        ("VERTEXBLEND", D3DRS_VERTEXBLEND, vec![0, 1, 2, 3, 255, 256]),
+        (
+            "INDEXEDVERTEXBLENDENABLE",
+            D3DRS_INDEXEDVERTEXBLENDENABLE,
+            toggle(),
+        ),
+        ("POINTSCALEENABLE", D3DRS_POINTSCALEENABLE, toggle()),
+        ("CLIPPING", D3DRS_CLIPPING, toggle()),
+        ("CLIPPLANEENABLE", D3DRS_CLIPPLANEENABLE, vec![0, 1, 0b11]),
+    ]
+}
+
+/// Every vertex state one value away from `base`.
+///
+/// The value is a render state, a stage state, a layout value, the bound
+/// textures, the lights or the passed-through elements.
+fn vs_guard_neighbours(base: &VsCase) -> Vec<VsCase> {
+    use mtld3d_types::D3DTTFF_PROJECTED;
+    let mut cases = vec![base.with("nothing")];
+    for (name, state, values) in vs_guard_render_states() {
+        for value in values {
+            cases.push(base.with(&format!("{name} {value}")).render(state, value));
+        }
+    }
+    for stage in 0..3 {
+        for mode in 0..=5u32 {
+            for set in 0..=3 {
+                cases.push(base.with(&format!("stage {stage} TCI {mode}/{set}")).stage(
+                    stage,
+                    D3DTSS_TEXCOORDINDEX,
+                    (mode << 16) | set,
+                ));
+            }
+        }
+        for count in 0..=5 {
+            for projected in [0, D3DTTFF_PROJECTED] {
+                cases.push(
+                    base.with(&format!("stage {stage} TTFF {count}/{projected:#x}"))
+                        .stage(stage, D3DTSS_TEXTURETRANSFORMFLAGS, count | projected),
+                );
+            }
+        }
+        let mut toggled = base.with(&format!("stage {stage} texture toggled"));
+        toggled.bound ^= 1 << stage;
+        cases.push(toggled);
+    }
+    for flag in FfVsLayoutFlags::all().iter() {
+        let mut toggled = base.with(&format!("layout {flag:?} toggled"));
+        toggled.layout.flags ^= flag;
+        cases.push(toggled);
+    }
+    for count in 0..=3 {
+        let mut sets = base.with(&format!("{count} coordinate sets"));
+        sets.layout.tex_coord_count = count;
+        cases.push(sets);
+    }
+    for set in 0..3 {
+        for dim in 0..=4 {
+            let mut dims = base.with(&format!("set {set} dimension {dim}"));
+            dims.layout.tex_coord_dims[set] = dim;
+            cases.push(dims);
+        }
+    }
+    for weights in 0..=4 {
+        let mut layout = base.with(&format!("{weights} weights"));
+        layout.layout.declared_weights_count = weights;
+        cases.push(layout);
+    }
+    for lights in 0..=2 {
+        let mut lit = base.with(&format!("lights {lights}"));
+        lit.lights = lights;
+        cases.push(lit);
+    }
+    // FOG0, COLOR2 and the secondary position, each passed through alone.
+    for code in [0, 0xB0, 0xA2, 0x01] {
+        let mut through = base.with(&format!("passthrough {code:#x}"));
+        through.passthrough = [0; MAX_LINKED_INPUTS];
+        through.passthrough[0] = code;
+        cases.push(through);
+    }
+    cases
+}
+
+/// No two fixed-function vertex keys `build_vs_key` produces emit one shader.
+///
+/// Each base state, and every state one value away from it, builds its key
+/// through `build_vs_key`; its canonical key emits the text its raw key emits.
+#[test]
+fn no_two_fixed_function_vertex_keys_emit_one_shader() {
+    let mut sweep = GuardSweep::new();
+    for base in vs_guard_bases() {
+        for case in vs_guard_neighbours(&base) {
+            let (raw, key) = case.keys();
+            let text = emit_vs(&key);
+            assert_eq!(emit_vs(&raw), text, "{}", case.what);
+            assert_eq!(key.canonical(), key, "{}", case.what);
+            sweep.record(text, vs_key_fields(&key), &case.what);
+        }
+    }
+    sweep.assert_sound(&[("reserved", "padding the hash skips, not shader state")]);
 }
