@@ -1,0 +1,245 @@
+//! One library per shader body, whatever number of shader keys emit it.
+//!
+//! Two shader keys can emit the same MSL: a key can hash state the text does
+//! not read, and two DXSO programs can differ only in tokens the parser
+//! skips. A [`BodyTable`] maps each body to the one build made from it, so the
+//! second key reuses the first key's library, and with its function the
+//! pipelines built from it. An encoder and its compile workers share one
+//! table. The table owns every handle it holds; the encoder's per-key indices
+//! route to those handles without owning them.
+//!
+//! A thread that claims a body another thread is building waits on the
+//! table's condition variable until that build ends. The lock is held for a
+//! lookup or an update, never across a build, so a builder never waits for
+//! another thread.
+
+use std::{
+    collections::hash_map::Entry,
+    sync::{
+        Condvar, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+use rustc_hash::{FxBuildHasher, FxHashMap};
+
+use crate::{LOG_TARGET, ids::BodyId};
+
+/// The shader bodies one encoder holds or is building, by body id.
+///
+/// `H` is the handle pair a build makes. A body is identified by its id and
+/// the byte length of its text; a second text under one id is a collision
+/// and is built apart from the first (`Claim::Collision`).
+pub struct BodyTable<H: Copy> {
+    state: Mutex<TableState<H>>,
+    /// Woken whenever a build ends, for the threads waiting on a body.
+    settled: Condvar,
+    /// How many handle pairs the table holds, readable without the lock.
+    held: AtomicUsize,
+}
+
+impl<H: Copy> Default for BodyTable<H> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<H: Copy> BodyTable<H> {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            state: Mutex::new(TableState {
+                bodies: FxHashMap::with_hasher(FxBuildHasher),
+                unshared: Vec::new(),
+            }),
+            settled: Condvar::new(),
+            held: AtomicUsize::new(0),
+        }
+    }
+
+    /// The body `id` whose text is `len` bytes: built, failed, to build, or a collision.
+    ///
+    /// Blocks while another thread builds the body, and answers what that
+    /// build left. Only a thread inside a build holds a [`BuildGuard`], and a
+    /// build waits for no other thread, so every wait ends.
+    pub fn claim(&self, id: BodyId, len: usize) -> Claim<'_, H> {
+        let mut state = self.lock();
+        loop {
+            let Some(body) = state.bodies.get(&id) else {
+                state.bodies.insert(
+                    id,
+                    Body {
+                        len,
+                        state: BodyState::Building,
+                    },
+                );
+                return Claim::Build(BuildGuard {
+                    table: self,
+                    id,
+                    settled: false,
+                });
+            };
+            if body.len != len {
+                mtld3d_shared::log_once_warn!(
+                    target: LOG_TARGET,
+                    "shader body {id:x}: a text of {len} bytes has the id of one of {} bytes; \
+                     it builds a library of its own",
+                    body.len
+                );
+                return Claim::Collision;
+            }
+            match body.state {
+                BodyState::Ready(handles) => return Claim::Ready(handles),
+                BodyState::Failed => return Claim::Failed,
+                BodyState::Building => {}
+            }
+            state = self
+                .settled
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// Take ownership of a build no body answers for, the build of a collision.
+    pub fn keep_unshared(&self, handles: H) {
+        self.lock().unshared.push(handles);
+        self.held.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Take ownership of a body built elsewhere, so later claims of it answer `Ready`.
+    ///
+    /// For the bodies pre-warm built. An id already present keeps its entry
+    /// and the handles are kept as unshared, so the table still owns them.
+    pub fn adopt_ready(&self, id: BodyId, len: usize, handles: H) {
+        let mut state = self.lock();
+        if let Entry::Vacant(slot) = state.bodies.entry(id) {
+            slot.insert(Body {
+                len,
+                state: BodyState::Ready(handles),
+            });
+        } else {
+            state.unshared.push(handles);
+        }
+        drop(state);
+        self.held.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Forget every failed build, so the next claim of such a body builds it again.
+    pub fn forget_failures(&self) {
+        self.lock()
+            .bodies
+            .retain(|_, body| !matches!(body.state, BodyState::Failed));
+    }
+
+    /// Hand back every handle pair the table owns, each once, and leave the table empty.
+    ///
+    /// For teardown, once no build runs: a build still running would find
+    /// its body gone and keep nothing.
+    pub fn drain_ready(&self) -> Vec<H> {
+        let mut state = self.lock();
+        let mut handles = core::mem::take(&mut state.unshared);
+        handles.extend(
+            state
+                .bodies
+                .drain()
+                .filter_map(|(_, body)| match body.state {
+                    BodyState::Ready(handles) => Some(handles),
+                    BodyState::Building | BodyState::Failed => None,
+                }),
+        );
+        drop(state);
+        self.held.store(0, Ordering::Relaxed);
+        handles
+    }
+
+    /// How many handle pairs the table owns: the libraries its encoder holds.
+    pub fn ready_count(&self) -> usize {
+        self.held.load(Ordering::Relaxed)
+    }
+
+    /// Record the end of the build of `id`, and wake its waiters.
+    fn settle(&self, id: BodyId, built: Option<H>) {
+        let mut state = self.lock();
+        if let Some(body) = state.bodies.get_mut(&id) {
+            body.state = match built {
+                Some(handles) => {
+                    self.held.fetch_add(1, Ordering::Relaxed);
+                    BodyState::Ready(handles)
+                }
+                None => BodyState::Failed,
+            };
+        }
+        drop(state);
+        self.settled.notify_all();
+    }
+
+    fn lock(&self) -> MutexGuard<'_, TableState<H>> {
+        // Nothing panics while holding the lock (the builds run outside it),
+        // and a panic aborts the process anyway, so a poisoned guard still
+        // holds a consistent table.
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// What [`BodyTable::claim`] answers for one body.
+pub enum Claim<'a, H: Copy> {
+    /// Built before; the table owns the handles.
+    Ready(H),
+    /// Its build failed, and it is not built again until [`BodyTable::forget_failures`].
+    Failed,
+    /// No thread has built it: the caller builds it and hands the result to the guard.
+    Build(BuildGuard<'a, H>),
+    /// The id names a text of another length.
+    ///
+    /// The caller builds its own text without the table and hands a success
+    /// to [`BodyTable::keep_unshared`], so the table still owns it.
+    Collision,
+}
+
+/// The claim of one body's build; the body's waiters wake when it ends.
+///
+/// Dropping the guard without [`Self::finish`] records the build as failed,
+/// so a build that ends early on any path still releases its waiters.
+pub struct BuildGuard<'a, H: Copy> {
+    table: &'a BodyTable<H>,
+    id: BodyId,
+    /// Set by `finish`, so the drop records nothing more.
+    settled: bool,
+}
+
+impl<H: Copy> BuildGuard<'_, H> {
+    /// Record what the build made, `None` for a failure, and wake the body's waiters.
+    pub fn finish(mut self, built: Option<H>) {
+        self.settled = true;
+        self.table.settle(self.id, built);
+    }
+}
+
+impl<H: Copy> Drop for BuildGuard<'_, H> {
+    fn drop(&mut self) {
+        if !self.settled {
+            self.table.settle(self.id, None);
+        }
+    }
+}
+
+struct TableState<H> {
+    bodies: FxHashMap<BodyId, Body<H>>,
+    /// Handle pairs built for a text whose id a text of another length holds.
+    unshared: Vec<H>,
+}
+
+struct Body<H> {
+    /// Byte length of the body's text, compared on every claim.
+    len: usize,
+    state: BodyState<H>,
+}
+
+enum BodyState<H> {
+    Building,
+    Ready(H),
+    Failed,
+}
+
+#[cfg(test)]
+mod tests;
