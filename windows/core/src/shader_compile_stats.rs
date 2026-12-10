@@ -18,6 +18,8 @@
 
 use std::{fmt::Write as _, time::Duration};
 
+use mtld3d_shared::shader_create::ShaderStage;
+
 use super::LOG_TARGET;
 
 const BUCKET_COUNT: usize = 4;
@@ -74,21 +76,6 @@ impl CompileBucket {
             Self::Sm1 => "SM1",
             Self::Sm2 => "SM2",
             Self::Sm3 => "SM3",
-        }
-    }
-}
-
-/// The shader stage a library was built for.
-pub enum CompileStage {
-    Vs,
-    Ps,
-}
-
-impl CompileStage {
-    const fn index(self) -> usize {
-        match self {
-            Self::Vs => 0,
-            Self::Ps => 1,
         }
     }
 }
@@ -160,14 +147,14 @@ impl CompileStats {
     ///
     /// Three adds and no allocation, on the cold path of a shader resolution
     /// that just compiled.
-    pub fn record(&mut self, bucket: CompileBucket, stage: CompileStage, elapsed: Duration) {
+    pub fn record(&mut self, bucket: CompileBucket, stage: &ShaderStage, elapsed: Duration) {
         // u128 nanos → u64: saturates at ~584 years; single compile fits trivially.
         let ns = u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX);
         self.pending.add_library(bucket, stage, ns);
         self.note_event();
     }
 
-    /// Count one render pipeline built, primary or no-colour sibling.
+    /// Count one render pipeline built, primary or no-color sibling.
     pub const fn record_pipeline(&mut self) {
         self.pending.add_pipelines(1);
         self.note_event();
@@ -214,9 +201,11 @@ impl CompileStats {
 pub struct Snapshot {
     /// Libraries built, per bucket and stage.
     libraries: [[u32; STAGE_COUNT]; BUCKET_COUNT],
-    /// Their emission-through-compile time, per bucket and stage.
+    /// Their build time, per bucket and stage.
+    ///
+    /// Emission through compile for a live build, the compile alone in a pre-warm.
     library_ns: [[u64; STAGE_COUNT]; BUCKET_COUNT],
-    /// Render pipelines built, primaries and no-colour siblings alike.
+    /// Render pipelines built, primaries and no-color siblings alike.
     pipelines: u32,
     /// Shader keys served by a library already built from the same source body.
     shared: u32,
@@ -246,8 +235,8 @@ impl Snapshot {
     }
 
     /// Count one library built in `ns` nanoseconds.
-    pub const fn add_library(&mut self, bucket: CompileBucket, stage: CompileStage, ns: u64) {
-        let (b, s) = (bucket.index(), stage.index());
+    pub const fn add_library(&mut self, bucket: CompileBucket, stage: &ShaderStage, ns: u64) {
+        let (b, s) = (bucket.index(), stage_index(stage));
         self.libraries[b][s] = self.libraries[b][s].saturating_add(1);
         self.library_ns[b][s] = self.library_ns[b][s].saturating_add(ns);
     }
@@ -325,19 +314,19 @@ impl BurstTracker {
 pub fn format_summary(snap: &Snapshot, verb: &str, total: u32) -> String {
     let total_count = snap.library_count();
     let total_ms: u64 = snap.library_ns.iter().flatten().sum::<u64>() / 1_000_000;
-    // Fixed-column layout so consecutive lines stack readably.
-    // Always show every bucket (FF, SM1, SM2, SM3) — hiding zeros made
-    // the line widths jitter every emit. Widths cover the realistic
-    // ranges (counts up to 9999, ms up to 9999, total up to 99999);
-    // larger values still print, just past the column edge.
+    // Every bucket prints, zeros included, and every number has a fixed
+    // width, so consecutive lines stack in columns. A number wider than its
+    // field still prints in full and shifts the rest of that line.
     let mut out = format!("shaders: {total_count:>4} {verb} in {total_ms:>4}ms (");
     for bucket in ORDER {
-        let [vs, ps] = snap.libraries[bucket.index()];
+        let row = &snap.libraries[bucket.index()];
+        let vs = row[stage_index(&ShaderStage::Vertex)];
+        let ps = row[stage_index(&ShaderStage::Pixel)];
         let _ = write!(out, "{}: {vs:>3} VS {ps:>3} PS, ", bucket.label());
     }
     let _ = write!(out, "{:>4} pipelines, ", snap.pipelines);
     if snap.shared != 0 {
-        let _ = write!(out, "{} reused a compiled body, ", snap.shared);
+        let _ = write!(out, "{} shaders shared a library, ", snap.shared);
     }
     let _ = write!(out, "{total:>5} shaders total)");
     let skipped: u32 = snap.skipped.iter().sum();
@@ -356,6 +345,14 @@ pub fn format_summary(snap: &Snapshot, verb: &str, total: u32) -> String {
         out.push(')');
     }
     out
+}
+
+/// The per-stage column of a library counter.
+const fn stage_index(stage: &ShaderStage) -> usize {
+    match stage {
+        ShaderStage::Vertex => 0,
+        ShaderStage::Pixel => 1,
+    }
 }
 
 #[cfg(test)]

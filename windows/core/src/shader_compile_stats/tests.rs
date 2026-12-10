@@ -21,10 +21,18 @@ fn built(libraries: [[u32; 2]; 4], ms: [u64; 4], pipelines: u32) -> Snapshot {
     for (bucket, ([vs, ps], ms)) in ORDER.into_iter().zip(libraries.into_iter().zip(ms)) {
         let count = vs + ps;
         for _ in 0..vs {
-            snap.add_library(bucket, CompileStage::Vs, ms * 1_000_000 / u64::from(count));
+            snap.add_library(
+                bucket,
+                &ShaderStage::Vertex,
+                ms * 1_000_000 / u64::from(count),
+            );
         }
         for _ in 0..ps {
-            snap.add_library(bucket, CompileStage::Ps, ms * 1_000_000 / u64::from(count));
+            snap.add_library(
+                bucket,
+                &ShaderStage::Pixel,
+                ms * 1_000_000 / u64::from(count),
+            );
         }
     }
     snap.add_pipelines(pipelines);
@@ -102,7 +110,7 @@ fn shared_bodies_print_only_when_nonzero() {
     let mut stats = CompileStats::new();
     stats.record(
         CompileBucket::Ff,
-        CompileStage::Vs,
+        &ShaderStage::Vertex,
         Duration::from_millis(3),
     );
     let snap = drain(&mut stats, 100);
@@ -114,7 +122,7 @@ fn shared_bodies_print_only_when_nonzero() {
     );
     stats.record(
         CompileBucket::Sm2,
-        CompileStage::Ps,
+        &ShaderStage::Pixel,
         Duration::from_millis(5),
     );
     stats.record_shared();
@@ -124,7 +132,7 @@ fn shared_bodies_print_only_when_nonzero() {
         format_summary(&snap, "compiled", 2),
         "shaders:    1 compiled in    5ms (FF:   0 VS   0 PS, SM1:   0 VS   0 PS, \
          SM2:   0 VS   1 PS, SM3:   0 VS   0 PS,    0 pipelines, \
-         2 reused a compiled body,     2 shaders total)"
+         2 shaders shared a library,     2 shaders total)"
     );
 }
 
@@ -144,22 +152,22 @@ fn record_drain_round_trip() {
 
     stats.record(
         CompileBucket::Sm2,
-        CompileStage::Vs,
+        &ShaderStage::Vertex,
         Duration::from_millis(10),
     );
     stats.record(
         CompileBucket::Sm2,
-        CompileStage::Ps,
+        &ShaderStage::Pixel,
         Duration::from_millis(15),
     );
     stats.record(
         CompileBucket::Sm2,
-        CompileStage::Ps,
+        &ShaderStage::Pixel,
         Duration::from_millis(1),
     );
     stats.record(
         CompileBucket::Ff,
-        CompileStage::Ps,
+        &ShaderStage::Pixel,
         Duration::from_millis(2),
     );
     stats.record_pipeline();
@@ -184,17 +192,17 @@ fn two_encoders_do_not_see_each_others_compiles() {
 
     first.record(
         CompileBucket::Sm2,
-        CompileStage::Vs,
+        &ShaderStage::Vertex,
         Duration::from_millis(10),
     );
     second.record(
         CompileBucket::Ff,
-        CompileStage::Vs,
+        &ShaderStage::Vertex,
         Duration::from_millis(4),
     );
     second.record(
         CompileBucket::Sm3,
-        CompileStage::Ps,
+        &ShaderStage::Pixel,
         Duration::from_millis(6),
     );
     second.record_pipeline();
@@ -278,12 +286,12 @@ fn async_counts_print_once_and_drain_to_zero() {
     let mut stats = CompileStats::new();
     stats.record(
         CompileBucket::Sm2,
-        CompileStage::Vs,
+        &ShaderStage::Vertex,
         Duration::from_millis(4),
     );
     stats.record(
         CompileBucket::Sm2,
-        CompileStage::Ps,
+        &ShaderStage::Pixel,
         Duration::from_millis(4),
     );
     stats.record_async_compile();
@@ -298,7 +306,7 @@ fn async_counts_print_once_and_drain_to_zero() {
     );
     stats.record(
         CompileBucket::Sm2,
-        CompileStage::Vs,
+        &ShaderStage::Vertex,
         Duration::from_millis(4),
     );
     let snap = drain(&mut stats, 5000);

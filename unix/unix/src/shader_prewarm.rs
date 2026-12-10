@@ -164,7 +164,7 @@ fn run(
         };
         built.add_library(
             entry.kind.compile_bucket(),
-            entry.kind.compile_stage(),
+            &entry.kind.shader_stage(),
             elapsed_ns,
         );
         libraries.insert(ShaderRecordRef::new(entry.kind, entry.key), handles);

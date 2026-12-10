@@ -38,7 +38,7 @@ use mtld3d_core::{
     },
     pipeline_state::{self, PipelineBuildInputs, PipelineKey, PipelineSnapshot},
     shader_cache::{self, PipelineRecipe, ShaderRecordRef},
-    shader_compile_stats::{CompileBucket, CompileStage, SkipCause},
+    shader_compile_stats::{CompileBucket, SkipCause},
     shader_key::CachedKind,
 };
 use mtld3d_shared::{
@@ -1623,12 +1623,8 @@ impl FrameEncoder {
         if let Some(handles) = handles {
             self.lib_cache.insert(reference, handles);
             if let Some(bucket) = bucket {
-                let compile_stage = if input.is_vertex() {
-                    CompileStage::Vs
-                } else {
-                    CompileStage::Ps
-                };
-                self.compile_stats.record(bucket, compile_stage, elapsed);
+                self.compile_stats
+                    .record(bucket, &reference.kind().shader_stage(), elapsed);
             }
         } else {
             warn!(

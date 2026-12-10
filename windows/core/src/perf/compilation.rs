@@ -606,14 +606,16 @@ impl AsyncMetrics {
         if self.is_idle() {
             return;
         }
+        let _ = write!(output, "  async: draws skipped={} (", self.skipped_total());
+        for (i, cause) in SkipCause::ALL.into_iter().enumerate() {
+            if i != 0 {
+                output.push(' ');
+            }
+            let _ = write!(output, "{}={}", cause.label(), self.skipped[cause.index()]);
+        }
         let _ = writeln!(
             output,
-            "  async: draws skipped={} ({}={} {}={})  pending peak={}  installs={}  latency avg {:.3} ms  max {:.3} ms",
-            self.skipped_total(),
-            SkipCause::Library.label(),
-            self.skipped[SkipCause::Library.index()],
-            SkipCause::Pipeline.label(),
-            self.skipped[SkipCause::Pipeline.index()],
+            ")  pending peak={}  installs={}  latency avg {:.3} ms  max {:.3} ms",
             self.pending_peak,
             self.installs,
             ms(self.latency_ns) / mtld3d_shared::tsc::u64_to_f64_exact(self.installs.max(1)),

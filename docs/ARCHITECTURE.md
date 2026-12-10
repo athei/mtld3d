@@ -1584,10 +1584,12 @@ shaders:   42 compiled in 1224ms (FF:   4 VS   8 PS, SM1:   0 VS   0 PS, SM2:  1
 ```
 
 - The leading count and time are the libraries built and their emission and
-  compile time; the parentheses split that count by bucket and stage.
-- `pipelines` counts the render pipelines built, primaries and no-colour
+  compile time; the parentheses split that count by bucket and stage. In the
+  pre-warm line the time is compile time alone: the pre-warm builds from the
+  cached MSL, and MSL it regenerates first is not timed.
+- `pipelines` counts the render pipelines built, primaries and no-color
   siblings alike. Their build time is not in the line.
-- `N reused a compiled body` follows the pipelines when a shader key was
+- `N shaders shared a library` follows the pipelines when a shader key was
   served by a library already built from the same source body, and is left
   out at zero.
 - `shaders total` is every library the device holds.
@@ -1599,7 +1601,7 @@ A burst that only builds pipelines or only skips draws prints too, and the
 first skipped draw logs one info line, so no draw is left out silently. The
 pre-warm logs the same line with `pre-warmed` for `compiled`, followed by its
 own `shader_cache: pre-warmed N render pipelines` line, which also gives the
-no-colour mappings, the startup time and whether the pre-warm was cancelled.
+no-color mappings, the startup time and whether the pre-warm was cancelled.
 
 Native phase durations cross the PE/Unix boundary as nanoseconds in fixed
 `repr(C)` output fields, including on failure. Unreached or disabled phases

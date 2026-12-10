@@ -6,12 +6,13 @@
 
 use std::hash::{Hash, Hasher};
 
+use mtld3d_shared::shader_create::ShaderStage;
 use xxhash_rust::xxh3::Xxh3;
 
 use crate::{
     dxso::{VariantKey, VsSamplerKinds},
     ids::ProgramId,
-    shader_compile_stats::{CompileBucket, CompileStage},
+    shader_compile_stats::CompileBucket,
 };
 
 /// On-disk record kind.
@@ -67,11 +68,11 @@ impl CachedKind {
 
     /// The stage the summary line counts this record's library under.
     #[must_use]
-    pub const fn compile_stage(self) -> CompileStage {
+    pub const fn shader_stage(self) -> ShaderStage {
         if self.is_vertex() {
-            CompileStage::Vs
+            ShaderStage::Vertex
         } else {
-            CompileStage::Ps
+            ShaderStage::Pixel
         }
     }
 
