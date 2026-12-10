@@ -3503,9 +3503,10 @@ impl DeviceInner {
             .and_then(crate::platform::fullscreen::held_mode)
     }
 
-    /// Take `hwnd` fullscreen: set `mode`, then borderless, covering the monitor.
+    /// Take `hwnd` fullscreen: borderless at the mode's size, then set `mode`.
     ///
-    /// The z-order is left alone. The mode-set keeps the client rect and the
+    /// The window covers the monitor once the mode is set, and the z-order
+    /// is left alone. The mode-set keeps the client rect and the
     /// back buffer in one space; present scales the back buffer to the
     /// display. A device created with `D3DCREATE_NOWINDOWCHANGES` leaves the
     /// window untouched, which is what the flag asks for, and still sets the

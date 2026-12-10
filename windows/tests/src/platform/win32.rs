@@ -105,6 +105,7 @@ unsafe extern "system" {
     fn SetPropA(hwnd: usize, name: *const c_char, data: usize) -> i32;
     fn GetPropA(hwnd: usize, name: *const c_char) -> usize;
     fn RemovePropA(hwnd: usize, name: *const c_char) -> usize;
+    fn InSendMessage() -> i32;
     fn SetParent(hwnd: usize, parent: usize) -> usize;
     fn ShowWindow(hwnd: usize, cmd: i32) -> i32;
 }
@@ -203,9 +204,10 @@ pub mod os {
         enumerate_display_sizes, enumerate_user32_display_modes, foreground_window,
         harness_ext::{HarnessWin32, SurfaceDcGdi, fullscreen_harness},
         harness_window_proc, make_topmost, move_window_on_next_display_change, post_quit_message,
-        pump_until_quiet, registry_display_mode, registry_display_refresh_hz, screen_size,
-        send_message, set_opengl_pixel_format, set_parent, set_window_long, set_window_pos,
-        show_window, window_long, window_proc, window_rect,
+        pump_until_quiet, record_window_at_next_display_change, registry_display_mode,
+        registry_display_refresh_hz, screen_size, send_message, set_opengl_pixel_format,
+        set_parent, set_window_long, set_window_pos, show_window, window_at_display_change,
+        window_long, window_proc, window_rect,
     };
 }
 
@@ -625,6 +627,7 @@ extern "system" fn wnd_proc(hwnd: usize, msg: u32, wparam: usize, lparam: isize)
         return 0;
     }
     if msg == WM_DISPLAYCHANGE {
+        record_armed_display_change(hwnd);
         move_to_armed_top(hwnd);
     }
     if msg == WM_DESTROY {
@@ -878,6 +881,21 @@ const SCRIPT_HIDES: &core::ffi::CStr = c"mtld3d_test_script_hides";
 /// The window property holding what the last scripted `ShowCursor(FALSE)` returned.
 const SCRIPT_LAST_HIDE: &core::ffi::CStr = c"mtld3d_test_script_last_hide";
 
+/// The window property saying whether the next `WM_DISPLAYCHANGE` is recorded, or was.
+const DISPLAY_CHANGE_STATE: &core::ffi::CStr = c"mtld3d_test_display_change_state";
+/// [`DISPLAY_CHANGE_STATE`] of a window whose next `WM_DISPLAYCHANGE` is recorded.
+const DISPLAY_CHANGE_ARMED: usize = 1;
+/// [`DISPLAY_CHANGE_STATE`] of a window that recorded a `WM_DISPLAYCHANGE`.
+const DISPLAY_CHANGE_RECORDED: usize = 2;
+/// The window properties of a record: the style, then the rect's left, top, right and bottom.
+const DISPLAY_CHANGE_VALUES: [&core::ffi::CStr; 5] = [
+    c"mtld3d_test_display_change_style",
+    c"mtld3d_test_display_change_left",
+    c"mtld3d_test_display_change_top",
+    c"mtld3d_test_display_change_right",
+    c"mtld3d_test_display_change_bottom",
+];
+
 /// Have the window's own procedure hide `device`'s cursor whenever it receives `hide_on`.
 ///
 /// The procedure calls `IDirect3DDevice9::ShowCursor(FALSE)` from inside its
@@ -1087,6 +1105,93 @@ fn move_to_armed_top(hwnd: usize) {
             SWP_NOZORDER | SWP_NOACTIVATE,
         );
     }
+}
+
+/// Have the window's procedure record its style and rect at its thread's next mode change.
+///
+/// A mode change sends the message from inside the mode-set, to the windows
+/// of the thread that makes it by a direct call before the mode-set returns,
+/// so what the procedure reads there is the window as the mode-set found it.
+/// The message another thread's or process's mode change sends is not
+/// recorded: a thread waiting for its turn at the display mode answers those.
+/// [`window_at_display_change`] answers the record; one record per call.
+///
+/// # Panics
+///
+/// Panics if `SetPropA` fails, which for a live window means it is out of memory.
+pub fn record_window_at_next_display_change(hwnd: usize) {
+    // SAFETY: Win32 thunk; `hwnd` is a window this process created and the
+    // name is a NUL-terminated string valid for the call.
+    let set = unsafe { SetPropA(hwnd, DISPLAY_CHANGE_STATE.as_ptr(), DISPLAY_CHANGE_ARMED) };
+    assert!(set != 0, "SetPropA failed");
+}
+
+/// The style and rect the window had at the `WM_DISPLAYCHANGE` it was armed for.
+///
+/// `None` while no mode change reached the window since
+/// [`record_window_at_next_display_change`]. Reading the record ends it.
+///
+/// # Panics
+///
+/// Panics if a recorded value does not fit 32 bits, which the recorder never stores.
+#[must_use]
+pub fn window_at_display_change(hwnd: usize) -> Option<(u32, Rect)> {
+    // SAFETY: Win32 thunk; `hwnd` is a window this process created and every
+    // name is a NUL-terminated string valid for the call.
+    let state = unsafe { RemovePropA(hwnd, DISPLAY_CHANGE_STATE.as_ptr()) };
+    let [style, left, top, right, bottom] = DISPLAY_CHANGE_VALUES.map(|name| {
+        // SAFETY: as above.
+        let value = unsafe { RemovePropA(hwnd, name.as_ptr()) };
+        u32::try_from(value).expect("a recorded value is a 32-bit one")
+    });
+    (state == DISPLAY_CHANGE_RECORDED).then(|| {
+        let rect = Rect {
+            left: left.cast_signed(),
+            top: top.cast_signed(),
+            right: right.cast_signed(),
+            bottom: bottom.cast_signed(),
+        };
+        (style, rect)
+    })
+}
+
+/// Record the window as [`record_window_at_next_display_change`] armed it to, once.
+fn record_armed_display_change(hwnd: usize) {
+    // SAFETY: Win32 thunk; `hwnd` is the window this procedure runs for and
+    // the name is a NUL-terminated string valid for the call.
+    if unsafe { GetPropA(hwnd, DISPLAY_CHANGE_STATE.as_ptr()) } != DISPLAY_CHANGE_ARMED {
+        return;
+    }
+    // SAFETY: Win32 thunk with no arguments.
+    if unsafe { InSendMessage() } != 0 {
+        return;
+    }
+    let mut rect = Rect {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    // SAFETY: Win32 thunk; `hwnd` is live for the call and `rect` is an owned out-param.
+    if unsafe { GetWindowRect(hwnd, &raw mut rect) } == 0 {
+        return;
+    }
+    let style = window_long(hwnd, GWL_STYLE);
+    let values = [
+        style,
+        rect.left.cast_unsigned(),
+        rect.top.cast_unsigned(),
+        rect.right.cast_unsigned(),
+        rect.bottom.cast_unsigned(),
+    ];
+    for (name, value) in DISPLAY_CHANGE_VALUES.iter().zip(values) {
+        let value = usize::try_from(value).expect("a u32 fits usize");
+        // SAFETY: Win32 thunk; `hwnd` is live for the call and `name` a
+        // NUL-terminated string valid for the call.
+        unsafe { SetPropA(hwnd, name.as_ptr(), value) };
+    }
+    // SAFETY: as above.
+    unsafe { SetPropA(hwnd, DISPLAY_CHANGE_STATE.as_ptr(), DISPLAY_CHANGE_RECORDED) };
 }
 
 /// The procedure the harness window class registers, as an address.
