@@ -1455,7 +1455,7 @@ in its row, and every family carries the suffixes its row names.
 | `submit_ms`, `submit_<x>_ms`, `present_wait_ms`, each with `_peak_ms` | `Submit thread` (present wait included), its `Encode+commit` children (`blits`, `passes`, `commit`, `resid`) and `Present wait`. |
 | `snapshots_total`, `slot_waits_total` | `Snapshots` and `Slot waits`. |
 | `gpu_ms`, `gpu_<x>_ms`, `gpu_<x>_cbs_total` | `GPU` time in all and per role (`frame`, `upload`, `present`), and the command buffers behind each role. No peak, as in the grid. |
-| `vb_rename_total`, `ib_rename_total`, `vb_discard_total`, `ib_discard_total`, `vbib_preserve_cpu_total`, `vbib_rename_bytes_total`, `vbib_in_place_total` | VB/IB `rename`, its `discards`, `preserve` and `bytes`, and `in-place`. |
+| `vb_rename_total`, `ib_rename_total`, `vb_discard_total`, `ib_discard_total`, `vbib_preserve_cpu_total`, `vbib_rename_bytes_total`, `vbib_in_place_total`, `ib_lock_wait_total` | VB/IB `rename`, its `discards`, `preserve` and `bytes`, `in-place`, and `lock wait`. `in-place` counts the vertex-buffer partial locks written in place under a queued draw; `lock wait` counts the index-buffer locks that waited for queued draws instead. |
 | `vbib_staging_uploads_total` | `staging up`. |
 | `vbib_reorder_total`, `vbib_full_skip_total`, `vbib_full_skip_bytes_total`, `vbib_gpu_copy_total`, `vbib_gpu_copy_bytes_total`, `vbib_alloc_fail_total` | `reorder`, `full skip`, `GPU copy`, `allocfail`. |
 | `vbib_destroy_total`, `vbib_ret_cap_drain_total`, `vbib_ret_cap_submit_total` | VB/IB `destroys` and `ret cap`. |

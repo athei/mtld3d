@@ -494,8 +494,15 @@ is in [`CONFORMANCE.md`](../unix/conformance/CONFORMANCE.md#kept-divergences).
   a load of the depth surface every frame on a tile-based GPU. A game that
   tests against an earlier frame's depth or stencil without clearing reads
   undefined values. No knob.
-- A partial `Lock` of a dynamic vertex or index buffer without
-  `D3DLOCK_DISCARD` returns a pointer a queued draw may still read. No knob.
+- A partial `Lock` of a dynamic vertex buffer without
+  `D3DLOCK_DISCARD` returns a pointer a queued draw may still read. On an
+  index buffer the same partial lock over the bytes that indexed draws the
+  GPU has not yet retired read gets a fresh backing with every byte copied,
+  or waits for those draws while another lock is open, and one beside them
+  stays in place. A DISCARD or whole-buffer lock of either kind taken while
+  another lock is open, and while a queued draw still reads the buffer, gets
+  a fresh backing, so the earlier lock's pointer no longer addresses the
+  live one. No knob.
 - A `D3DLOCK_DISCARD` lock of a DEFAULT-pool texture level, cube face or
   offscreen plain surface whose pages an upload still reads hands out fresh
   pages that hold a released resource's bytes, and the whole level uploads,

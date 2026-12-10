@@ -666,10 +666,12 @@ extern "system" fn vb_get_type(this: *mut c_void) -> u32 {
 ///   backing pointer.
 /// - Contended `DISCARD`: swap the backing for a fresh uninit
 ///   `PageBox`; old goes to seq-gated retention.
-/// - Contended whole-buffer (any flag combo): same swap. If the
-///   buffer is non-WRITEONLY, memcpy the old bytes across (game
-///   might read the whole buffer through the Lock pointer).
-/// - Contended partial non-DISCARD, `D3DUSAGE_DYNAMIC`: `WriteInPlace`.
+/// - Contended whole-buffer, no `DISCARD`: same swap, and memcpy the old
+///   bytes across even on a `D3DUSAGE_WRITEONLY` buffer (D3D9 does not
+///   discard on a plain Lock; the game might read the whole buffer
+///   through the Lock pointer).
+/// - Contended partial non-DISCARD, `D3DUSAGE_DYNAMIC`: `ContendedPartial`,
+///   which this function writes in place.
 ///   The game opted into the DISCARD/NOOVERWRITE timing contract, the
 ///   same one non-persistent mapped-buffer APIs (e.g. OpenGL
 ///   `glBufferSubData`) make implicitly. This is the divergence listed
@@ -788,14 +790,11 @@ extern "system" fn vb_lock(
         // live `DeviceInner`; the device outlives all its child
         // resources per D3D9 lifetime rules.
         let dev = unsafe { &mut *inner.device_inner };
+        // A stale `coh` is a lower bound on GPU progress (only the unix
+        // side raises it, with a `fetch_max` once the GPU retires the
+        // frame), so it can turn a legal in-place write into an
+        // unnecessary rename, never the reverse.
         let coh = dev.coherent_seq_arc().load(Ordering::Acquire);
-        // The same contention test `plan_lock` applies, named here so
-        // both it and the plan read one sampled `coh`. A stale `coh` is
-        // a lower bound on GPU progress (only the unix side raises it,
-        // with a `fetch_max` once the GPU retires the frame), so it can
-        // turn a legal in-place write into an unnecessary rename, never
-        // the reverse.
-        let contended = inner.last_submit_seq > coh;
         match plan_lock(
             flags,
             inner.usage,
@@ -822,14 +821,14 @@ extern "system" fn vb_lock(
                 };
                 match preserve {
                     PreserveKind::None => {
-                        // Rename without preserve. Either explicit DISCARD
-                        // or whole-buffer WRITEONLY contended (game writes
-                        // every byte; old contents need not survive).
+                        // Rename without preserve: an explicit DISCARD, the
+                        // game's promise that the old bytes are gone.
                         dev.perf_mut().bump_vb_discard();
                     }
                     PreserveKind::Cpu => {
-                        // Whole-buffer non-WRITEONLY contended: the game
-                        // might read the whole buffer through the Lock
+                        // Whole-buffer plain contended Lock, WRITEONLY or
+                        // not: D3D9 does not discard on a plain Lock and the
+                        // game might read the whole buffer through the Lock
                         // pointer, so carry the old bytes across
                         // synchronously.
                         dev.perf_mut().bump_vbib_preserve_cpu();
@@ -851,19 +850,15 @@ extern "system" fn vb_lock(
                 dev.queue_vbib_retention(buffer_id, old_box, old_seq);
                 inner.last_submit_seq = 0;
             }
-            LockPlan::WriteInPlace => {
+            LockPlan::WriteInPlace => {}
+            LockPlan::ContendedPartial => {
                 // Count the kept divergence: a contended partial Lock
                 // without DISCARD or NOOVERWRITE hands back a pointer
                 // into the backing a queued draw may still be reading
                 // (`docs/STATUS.md#kept-divergences`). Counted and not
                 // warned because it is a by-design no-op on a per-frame
-                // batcher path, not a stub or a fallback. The other two
-                // ways to reach `WriteInPlace` (NOOVERWRITE/READONLY,
-                // uncontended) are conformant, so it takes both tests to
-                // select this arm.
-                if contended && !bypass_rename {
-                    dev.perf_mut().bump_vbib_write_in_place_contended();
-                }
+                // batcher path, not a stub or a fallback.
+                dev.perf_mut().bump_vbib_write_in_place_contended();
             }
         }
     }

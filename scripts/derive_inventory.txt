@@ -180,6 +180,7 @@ windows/core/src/passes.rs PassDepthFlags Clone,Copy,Debug,Default,PartialEq,Eq
 windows/core/src/passes.rs StencilClearOutcome Clone,Copy,Debug,PartialEq,Eq
 windows/core/src/passes.rs StencilLoad Clone,Copy,Debug,PartialEq,Eq
 windows/core/src/passes.rs StoreAction Clone,Copy,Debug,PartialEq,Eq
+windows/core/src/pending_reads.rs PendingSpan Clone,Copy
 windows/core/src/perf.rs ApiCategory Clone,Copy,Debug,strum::EnumCount
 windows/core/src/perf.rs BindSubCategory Clone,Copy,Debug,strum::EnumCount
 windows/core/src/perf.rs Bottleneck Clone,Copy,PartialEq,Eq,Debug

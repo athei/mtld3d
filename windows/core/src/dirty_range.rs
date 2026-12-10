@@ -102,6 +102,25 @@ impl DirtyRange {
             self.max = end;
         }
     }
+
+    /// Widen the range to include every byte of `other` as well.
+    ///
+    /// An empty `other` contributes nothing.
+    pub const fn conjoin_range(&mut self, other: Self) {
+        if other.is_empty() {
+            return;
+        }
+        if self.is_empty() {
+            *self = other;
+            return;
+        }
+        if other.min < self.min {
+            self.min = other.min;
+        }
+        if other.max > self.max {
+            self.max = other.max;
+        }
+    }
 }
 
 /// The vertex-buffer byte sub-range a non-indexed draw reads, as `(offset, size)`.

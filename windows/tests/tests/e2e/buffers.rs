@@ -5,10 +5,10 @@
 
 use mtld3d_tests::{Harness, Vertex, VertexBuffer};
 use mtld3d_types::{
-    D3D_OK, D3DCULL_NONE, D3DERR_INVALIDCALL, D3DFMT_INDEX16, D3DFVF_DIFFUSE, D3DFVF_XYZ,
-    D3DLOCK_DISCARD, D3DPOOL_DEFAULT, D3DPOOL_MANAGED, D3DPT_TRIANGLELIST, D3DRS_CULLMODE,
-    D3DRS_LIGHTING, D3DRTYPE_INDEXBUFFER, D3DRTYPE_VERTEXBUFFER, D3DUSAGE_DYNAMIC,
-    D3DUSAGE_WRITEONLY,
+    D3D_OK, D3DCULL_NONE, D3DERR_INVALIDCALL, D3DFMT_INDEX16, D3DFMT_INDEX32, D3DFVF_DIFFUSE,
+    D3DFVF_XYZ, D3DLOCK_DISCARD, D3DLOCK_NOOVERWRITE, D3DLOCK_READONLY, D3DPOOL_DEFAULT,
+    D3DPOOL_MANAGED, D3DPT_TRIANGLELIST, D3DRS_CULLMODE, D3DRS_LIGHTING, D3DRTYPE_INDEXBUFFER,
+    D3DRTYPE_VERTEXBUFFER, D3DUSAGE_DYNAMIC, D3DUSAGE_WRITEONLY,
 };
 
 use super::device::{await_logged_lines, run_in_private_log_child, running_as};
@@ -134,6 +134,217 @@ fn draw_indexed_primitive_from_buffers() {
         "indexed quad renders magenta"
     );
     assert_eq!(h.read_pixel(10, 10), BLUE, "outside quad stays background");
+}
+
+/// Two queued draws retain the indices each saw across an overlapping plain partial lock.
+#[test]
+fn dynamic_index_buffer_partial_lock_preserves_queued_indices() {
+    let h = Harness::new();
+    let vb = h.create_vertex_buffer(stride() * 6, D3DUSAGE_WRITEONLY, FVF, D3DPOOL_DEFAULT);
+    vb.lock(0, 0, 0).write(&side_by_side_triangles(RED, GREEN));
+    let ib = h.create_index_buffer(
+        12,
+        D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY,
+        D3DFMT_INDEX16,
+        D3DPOOL_DEFAULT,
+    );
+    ib.lock(0, 0, D3DLOCK_DISCARD)
+        .write(&[0_u16, 0, 0, 0, 1, 2]);
+    arm_two_triangles(&h, &vb);
+    assert_eq!(h.set_indices(&ib), D3D_OK);
+    h.render_once(BLUE, |d| {
+        assert_eq!(
+            d.draw_indexed_primitive(D3DPT_TRIANGLELIST, 0, 0, 6, 3, 1),
+            D3D_OK
+        );
+        ib.lock(6, 6, 0).write(&[3_u16, 4, 5]);
+        assert_eq!(
+            d.draw_indexed_primitive(D3DPT_TRIANGLELIST, 0, 0, 6, 3, 1),
+            D3D_OK
+        );
+    });
+    assert_eq!(
+        h.read_pixel(160, 280),
+        RED,
+        "the first draw keeps its left triangle"
+    );
+    assert_eq!(
+        h.read_pixel(480, 280),
+        GREEN,
+        "the second draw reads its right triangle"
+    );
+}
+
+/// A still-open append lock remains writable after an overlapping nested lock.
+#[test]
+fn dynamic_index_buffer_nested_partial_lock_keeps_the_open_mapping() {
+    let h = Harness::new();
+    let vb = h.create_vertex_buffer(stride() * 6, D3DUSAGE_WRITEONLY, FVF, D3DPOOL_DEFAULT);
+    vb.lock(0, 0, 0).write(&side_by_side_triangles(RED, GREEN));
+    let ib = h.create_index_buffer(12, D3DUSAGE_DYNAMIC, D3DFMT_INDEX16, D3DPOOL_DEFAULT);
+    ib.lock(0, 0, D3DLOCK_DISCARD)
+        .write(&[0_u16, 1, 2, 0, 0, 0]);
+    arm_two_triangles(&h, &vb);
+    assert_eq!(h.set_indices(&ib), D3D_OK);
+    h.render_once(BLUE, |d| {
+        assert_eq!(
+            d.draw_indexed_primitive(D3DPT_TRIANGLELIST, 0, 0, 6, 0, 1),
+            D3D_OK
+        );
+        let mut tail = ib.lock(6, 6, D3DLOCK_NOOVERWRITE);
+        ib.lock(2, 2, 0).write(&[0_u16]);
+        tail.write(&[3_u16, 4, 5]);
+        drop(tail);
+        assert_eq!(
+            d.draw_indexed_primitive(D3DPT_TRIANGLELIST, 0, 0, 6, 3, 1),
+            D3D_OK
+        );
+    });
+    assert_eq!(h.read_pixel(160, 280), RED);
+    assert_eq!(h.read_pixel(480, 280), GREEN);
+    assert_eq!(
+        ib.lock(0, 0, D3DLOCK_READONLY).read::<u16>(6),
+        [0, 0, 2, 3, 4, 5]
+    );
+}
+
+/// A plain partial lock beside the indices a queued draw reads keeps the buffer's backing.
+#[test]
+fn dynamic_index_buffer_partial_lock_beside_queued_indices_writes_in_place() {
+    let h = Harness::new();
+    let vb = h.create_vertex_buffer(stride() * 6, D3DUSAGE_WRITEONLY, FVF, D3DPOOL_DEFAULT);
+    vb.lock(0, 0, 0).write(&side_by_side_triangles(RED, GREEN));
+    let ib = h.create_index_buffer(
+        12,
+        D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY,
+        D3DFMT_INDEX16,
+        D3DPOOL_DEFAULT,
+    );
+    let mut fill = ib.lock(0, 0, D3DLOCK_DISCARD);
+    fill.write(&[0_u16, 1, 2, 0, 0, 0]);
+    let base = fill.mapped();
+    drop(fill);
+    arm_two_triangles(&h, &vb);
+    assert_eq!(h.set_indices(&ib), D3D_OK);
+    h.render_once(BLUE, |d| {
+        assert_eq!(
+            d.draw_indexed_primitive(D3DPT_TRIANGLELIST, 0, 0, 6, 0, 1),
+            D3D_OK
+        );
+        let mut tail = ib.lock(6, 6, 0);
+        assert_eq!(
+            tail.mapped(),
+            base.wrapping_add(6),
+            "a lock beside the queued indices maps the backing they live in"
+        );
+        tail.write(&[3_u16, 4, 5]);
+        drop(tail);
+        assert_eq!(
+            d.draw_indexed_primitive(D3DPT_TRIANGLELIST, 0, 0, 6, 3, 1),
+            D3D_OK
+        );
+    });
+    assert_eq!(
+        h.read_pixel(160, 280),
+        RED,
+        "the first draw reads its left triangle"
+    );
+    assert_eq!(
+        h.read_pixel(480, 280),
+        GREEN,
+        "the second draw reads the indices written beside the first"
+    );
+}
+
+/// A DISCARD lock taken while another lock is open still moves the buffer to fresh pages.
+#[test]
+fn dynamic_index_buffer_discard_lock_under_an_open_lock_renames() {
+    let h = Harness::new();
+    let vb = h.create_vertex_buffer(stride() * 6, D3DUSAGE_WRITEONLY, FVF, D3DPOOL_DEFAULT);
+    vb.lock(0, 0, 0).write(&side_by_side_triangles(RED, GREEN));
+    let ib = h.create_index_buffer(
+        12,
+        D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY,
+        D3DFMT_INDEX16,
+        D3DPOOL_DEFAULT,
+    );
+    let mut fill = ib.lock(0, 0, D3DLOCK_DISCARD);
+    fill.write(&[0_u16, 1, 2, 0, 0, 0]);
+    let base = fill.mapped();
+    drop(fill);
+    arm_two_triangles(&h, &vb);
+    assert_eq!(h.set_indices(&ib), D3D_OK);
+    h.render_once(BLUE, |d| {
+        assert_eq!(
+            d.draw_indexed_primitive(D3DPT_TRIANGLELIST, 0, 0, 6, 0, 1),
+            D3D_OK
+        );
+        let open = ib.lock(6, 6, D3DLOCK_NOOVERWRITE);
+        let mut refill = ib.lock(0, 0, D3DLOCK_DISCARD);
+        assert_ne!(
+            refill.mapped(),
+            base,
+            "a DISCARD lock over a queued draw maps fresh pages, another lock open or not"
+        );
+        refill.write(&[0_u16, 0, 0, 3, 4, 5]);
+        drop(refill);
+        drop(open);
+        assert_eq!(
+            d.draw_indexed_primitive(D3DPT_TRIANGLELIST, 0, 0, 6, 3, 1),
+            D3D_OK
+        );
+    });
+    assert_eq!(
+        h.read_pixel(160, 280),
+        RED,
+        "the first draw keeps the indices of the pages it was queued against"
+    );
+    assert_eq!(
+        h.read_pixel(480, 280),
+        GREEN,
+        "the second draw reads the refilled pages"
+    );
+}
+
+/// A 32-bit index buffer's overlapping plain partial lock keeps each queued draw's indices.
+#[test]
+fn dynamic_index32_buffer_partial_lock_preserves_queued_indices() {
+    let h = Harness::new();
+    let vb = h.create_vertex_buffer(stride() * 6, D3DUSAGE_WRITEONLY, FVF, D3DPOOL_DEFAULT);
+    vb.lock(0, 0, 0).write(&side_by_side_triangles(RED, GREEN));
+    let ib = h.create_index_buffer(24, D3DUSAGE_DYNAMIC, D3DFMT_INDEX32, D3DPOOL_DEFAULT);
+    // The first three indices are a degenerate triangle no draw reads; they
+    // are nonzero so the readback tells a preserved copy from fresh zeros.
+    ib.lock(0, 0, D3DLOCK_DISCARD)
+        .write(&[1_u32, 1, 1, 0, 1, 2]);
+    arm_two_triangles(&h, &vb);
+    assert_eq!(h.set_indices(&ib), D3D_OK);
+    h.render_once(BLUE, |d| {
+        assert_eq!(
+            d.draw_indexed_primitive(D3DPT_TRIANGLELIST, 0, 0, 6, 3, 1),
+            D3D_OK
+        );
+        ib.lock(12, 12, 0).write(&[3_u32, 4, 5]);
+        assert_eq!(
+            d.draw_indexed_primitive(D3DPT_TRIANGLELIST, 0, 0, 6, 3, 1),
+            D3D_OK
+        );
+    });
+    assert_eq!(
+        h.read_pixel(160, 280),
+        RED,
+        "the first draw keeps its left triangle"
+    );
+    assert_eq!(
+        h.read_pixel(480, 280),
+        GREEN,
+        "the second draw reads its right triangle"
+    );
+    assert_eq!(
+        ib.lock(0, 0, D3DLOCK_READONLY).read::<u32>(6),
+        [1, 1, 1, 3, 4, 5],
+        "the indices outside the lock window survive the rename"
+    );
 }
 
 /// A managed index buffer stores its priority the way a managed vertex buffer does.

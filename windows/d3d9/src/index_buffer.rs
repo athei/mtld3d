@@ -1,7 +1,10 @@
 //! `IDirect3DIndexBuffer9` COM wrapper.
 //!
 //! Mirrors `vertex_buffer.rs`; the vtable type, the `fvf` → `format` field
-//! swap and the reported resource type differ.
+//! swap and the reported resource type differ, and so does a contended
+//! plain partial `Lock` of a `Direct` buffer, which is settled against the
+//! index bytes queued draws read (`refine_index_lock`) rather than handed
+//! back in place.
 
 use core::ffi::c_void;
 use std::sync::atomic::Ordering;
@@ -9,12 +12,13 @@ use std::sync::atomic::Ordering;
 use mtld3d_core::{
     buffer_backing::{BackingState, BufferBacking, classify_backing, may_release_backing},
     buffer_rename::{
-        BufferMapMode, LockPlan, PreserveKind, classify_map_mode, may_trust_lock_bounds, plan_lock,
-        records_dirty_range,
+        BufferMapMode, IndexLockPlan, PreserveKind, classify_map_mode, may_trust_lock_bounds,
+        plan_lock, records_dirty_range, refine_index_lock,
     },
     dirty_range::DirtyRange,
     ids::BufferId,
     page_box::PageBox,
+    pending_reads::PendingReads,
 };
 use mtld3d_shared::{InPtr, InPtrMut, OutPtr, ValueIn};
 use mtld3d_types::{
@@ -23,7 +27,9 @@ use mtld3d_types::{
 };
 
 use super::{
-    D3D_OK, D3DERR_INVALIDCALL, com_ref::ComUnknown, device::DeviceInner,
+    D3D_OK, D3DERR_INVALIDCALL,
+    com_ref::ComUnknown,
+    device::{DeviceInner, await_frame_seq},
     private_data::PrivateDataStore,
 };
 
@@ -86,6 +92,14 @@ pub struct IndexBufferInner {
     /// back off the GPU instead and pins what it installs.
     backing: BufferBacking,
     last_submit_seq: u64,
+    /// `Direct` only: the index bytes queued draws may still read, one span per submit seq.
+    ///
+    /// It may over-cover but never under-cover, since a missed byte lets a
+    /// plain partial `Lock` write under a draw that reads it. `ib_lock`
+    /// drops the spans of retired seqs before it decides, and the record is
+    /// cleared wherever `last_submit_seq` is reset, as no queued draw reads
+    /// the backing then.
+    pending_reads: PendingReads,
     /// Number of `Lock`s not yet ended by an `Unlock`.
     ///
     /// D3D9 lets a locked buffer be locked again, and every pointer handed
@@ -232,7 +246,17 @@ impl IndexBufferInner {
         self.backing.padded_len()
     }
 
-    pub const fn stamp_submit_seq(&mut self, seq: u64) {
+    /// Stamp a draw's submit seq and, on a `Direct` backing, the index bytes it reads.
+    ///
+    /// `[offset, offset + size)`, with `size == 0` meaning to the end of the
+    /// buffer, as [`PendingReads::note`] takes it, recorded under the draw's
+    /// seq. Spans of retired seqs are dropped at `Lock`, so a draw never
+    /// reads the GPU's progress.
+    pub fn note_draw(&mut self, dev: &DeviceInner, offset: u32, size: u32) {
+        let seq = dev.current_seq();
+        if matches!(self.map_mode, BufferMapMode::Direct) {
+            self.pending_reads.note(seq, offset, size, self.length);
+        }
         if seq > self.last_submit_seq {
             self.last_submit_seq = seq;
         }
@@ -286,6 +310,7 @@ impl Direct3DIndexBuffer9 {
             draw_time_upload: staged && info.draw_time_upload,
             backing,
             last_submit_seq: 0,
+            pending_reads: PendingReads::empty(),
             lock_count: 0,
             state_block_refs: 0,
             priority: 0,
@@ -672,15 +697,12 @@ extern "system" fn ib_lock(
         // live `DeviceInner`; the device outlives all its child
         // resources per D3D9 lifetime rules.
         let dev = unsafe { &mut *inner.device_inner };
+        // A stale `coh` is a lower bound on GPU progress (only the unix
+        // side raises it, with a `fetch_max` once the GPU retires the
+        // frame), so it can turn a legal in-place write into an
+        // unnecessary rename or wait, never the reverse.
         let coh = dev.coherent_seq_arc().load(Ordering::Acquire);
-        // The same contention test `plan_lock` applies, named here so
-        // both it and the plan read one sampled `coh`. A stale `coh` is
-        // a lower bound on GPU progress (only the unix side raises it,
-        // with a `fetch_max` once the GPU retires the frame), so it can
-        // turn a legal in-place write into an unnecessary rename, never
-        // the reverse.
-        let contended = inner.last_submit_seq > coh;
-        match plan_lock(
+        let plan = plan_lock(
             flags,
             inner.usage,
             inner.length,
@@ -688,33 +710,62 @@ extern "system" fn ib_lock(
             size_to_lock,
             inner.last_submit_seq,
             coh,
+        );
+        inner.pending_reads.retire_through(coh);
+        match refine_index_lock(
+            plan,
+            &inner.pending_reads,
+            offset_to_lock,
+            size_to_lock,
+            inner.length,
+            inner.lock_count != 0,
         ) {
-            LockPlan::Rename { preserve } => {
+            IndexLockPlan::WriteInPlace => {}
+            IndexLockPlan::AwaitQueuedDraws => {
+                dev.perf_mut().bump_ib_lock_wait();
+                if let Err(hr) = await_frame_seq(dev, inner.last_submit_seq) {
+                    // SAFETY: `pp_data` is non-null (checked above) and per the D3D9 ABI points
+                    // to a writable `*mut c_void` slot owned by the caller; alignment is not
+                    // assumed.
+                    unsafe { OutPtr::write_opt(pp_data, core::ptr::null_mut()) };
+                    return hr;
+                }
+                inner.last_submit_seq = 0;
+                inner.pending_reads.clear();
+            }
+            IndexLockPlan::Rename { preserve } => {
                 let buffer_id = inner.buffer_id;
                 let old_seq = inner.last_submit_seq;
                 let logical_len = inner.length as usize;
                 let fresh = match dev.alloc_pagebox_capped(logical_len) {
                     Ok(value) => value,
-                    Err(hr) => return hr,
+                    Err(hr) => {
+                        // SAFETY: `pp_data` is non-null (checked above) and per the D3D9 ABI
+                        // points to a writable `*mut c_void` slot owned by the caller;
+                        // alignment is not assumed.
+                        unsafe { OutPtr::write_opt(pp_data, core::ptr::null_mut()) };
+                        return hr;
+                    }
                 };
                 // `Direct` buffers never release their backing (the GPU
                 // reads it), so the swap always hands the old one back.
                 let Some(old_box) = inner.backing.replace(fresh) else {
                     mtld3d_shared::log_once_warn!(target: crate::LOG_TARGET,
                         "ib_lock: rename found no backing to retain");
+                    // SAFETY: `pp_data` is non-null (checked above) and per the D3D9 ABI points
+                    // to a writable `*mut c_void` slot owned by the caller; alignment is not
+                    // assumed.
+                    unsafe { OutPtr::write_opt(pp_data, core::ptr::null_mut()) };
                     return D3DERR_INVALIDCALL;
                 };
                 match preserve {
                     PreserveKind::None => {
-                        // Rename without preserve. Either explicit DISCARD
-                        // or whole-buffer WRITEONLY contended.
                         dev.perf_mut().bump_ib_discard();
                     }
                     PreserveKind::Cpu => {
-                        // Whole-buffer non-WRITEONLY contended: the game
-                        // might read the whole buffer through the Lock
-                        // pointer, so carry the old bytes across
-                        // synchronously.
+                        // D3D9 does not discard on a plain Lock: the game may
+                        // read any byte through the pointer, and the bytes a
+                        // partial lock leaves alone are what later draws read.
                         dev.perf_mut().bump_vbib_preserve_cpu();
                         let dst = inner
                             .backing
@@ -733,20 +784,7 @@ extern "system" fn ib_lock(
                 dev.perf_mut().bump_vbib_rename_bytes(renamed_bytes);
                 dev.queue_vbib_retention(buffer_id, old_box, old_seq);
                 inner.last_submit_seq = 0;
-            }
-            LockPlan::WriteInPlace => {
-                // Count the kept divergence: a contended partial Lock
-                // without DISCARD or NOOVERWRITE hands back a pointer
-                // into the backing a queued draw may still be reading
-                // (`docs/STATUS.md#kept-divergences`). Counted and not
-                // warned because it is a by-design no-op on a per-frame
-                // batcher path, not a stub or a fallback. The other two
-                // ways to reach `WriteInPlace` (NOOVERWRITE/READONLY,
-                // uncontended) are conformant, so it takes both tests to
-                // select this arm.
-                if contended && !bypass_rename {
-                    dev.perf_mut().bump_vbib_write_in_place_contended();
-                }
+                inner.pending_reads.clear();
             }
         }
     }

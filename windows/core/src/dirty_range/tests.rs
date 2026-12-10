@@ -114,6 +114,27 @@ fn size_clamped_to_buffer_end() {
     assert_eq!(d.span(), Some((LEN - 256, LEN)));
 }
 
+/// `conjoin_range` widens to the hull of both ranges, and an empty side contributes nothing.
+#[test]
+fn conjoin_range_takes_the_hull() {
+    let mut low = DirtyRange::empty();
+    low.conjoin(0, 256, LEN);
+    let mut high = DirtyRange::empty();
+    high.conjoin(2048, 256, LEN);
+
+    let mut d = low;
+    d.conjoin_range(high);
+    assert_eq!(d.span(), Some((0, 2304)));
+
+    let mut d = high;
+    d.conjoin_range(DirtyRange::empty());
+    assert_eq!(d.span(), Some((2048, 2304)));
+
+    let mut d = DirtyRange::empty();
+    d.conjoin_range(low);
+    assert_eq!(d.span(), Some((0, 256)));
+}
+
 #[test]
 fn clear_resets() {
     let mut d = DirtyRange::empty();
