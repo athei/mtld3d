@@ -666,10 +666,12 @@ extern "system" fn vb_get_type(this: *mut c_void) -> u32 {
 ///   backing pointer.
 /// - Contended `DISCARD`: swap the backing for a fresh uninit
 ///   `PageBox`; old goes to seq-gated retention.
-/// - Contended whole-buffer (any flag combo): same swap. If the
-///   buffer is non-WRITEONLY, memcpy the old bytes across (game
-///   might read the whole buffer through the Lock pointer).
-/// - Contended partial non-DISCARD, `D3DUSAGE_DYNAMIC`: `WriteInPlace`.
+/// - Contended whole-buffer, no `DISCARD`: same swap, and memcpy the old
+///   bytes across even on a `D3DUSAGE_WRITEONLY` buffer (D3D9 does not
+///   discard on a plain Lock; the game might read the whole buffer
+///   through the Lock pointer).
+/// - Contended partial non-DISCARD, `D3DUSAGE_DYNAMIC`: `ContendedPartial`,
+///   which this function writes in place.
 ///   The game opted into the DISCARD/NOOVERWRITE timing contract, the
 ///   same one non-persistent mapped-buffer APIs (e.g. OpenGL
 ///   `glBufferSubData`) make implicitly. This is the divergence listed
@@ -819,14 +821,14 @@ extern "system" fn vb_lock(
                 };
                 match preserve {
                     PreserveKind::None => {
-                        // Rename without preserve. Either explicit DISCARD
-                        // or whole-buffer WRITEONLY contended (game writes
-                        // every byte; old contents need not survive).
+                        // Rename without preserve: an explicit DISCARD, the
+                        // game's promise that the old bytes are gone.
                         dev.perf_mut().bump_vb_discard();
                     }
                     PreserveKind::Cpu => {
-                        // Whole-buffer non-WRITEONLY contended: the game
-                        // might read the whole buffer through the Lock
+                        // Whole-buffer plain contended Lock, WRITEONLY or
+                        // not: D3D9 does not discard on a plain Lock and the
+                        // game might read the whole buffer through the Lock
                         // pointer, so carry the old bytes across
                         // synchronously.
                         dev.perf_mut().bump_vbib_preserve_cpu();

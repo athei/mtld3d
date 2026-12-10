@@ -15,9 +15,9 @@
 //!   bytes are gone).
 //! - Whole-buffer contended: Rename, because the game has access to
 //!   every byte and might overwrite anything the GPU is currently
-//!   reading. Preserve the old contents only if the buffer wasn't
-//!   created `D3DUSAGE_WRITEONLY` (game might read what it didn't
-//!   write).
+//!   reading. Preserve the old contents, even on a `D3DUSAGE_WRITEONLY`
+//!   buffer: D3D9 does not discard on a plain Lock, so the game may
+//!   rely on bytes it did not write.
 //! - Partial non-DISCARD contended: `ContendedPartial`, which each buffer
 //!   kind settles its own way.
 //!   - A vertex buffer writes in place. The (DYNAMIC) game opted into the
@@ -34,9 +34,14 @@
 //!     (`indexed_vb_range_lower_bound`), so every window above a draw's
 //!     base vertex would overlap and a batcher would rename on every lock.
 //!   - An index buffer knows the bytes its queued draws read, so
-//!     `refine_index_lock` keeps the D3D9 contract: a window that misses
-//!     them writes in place, one that overlaps them renames with a CPU
-//!     preserve, or waits for those draws while another lock is open.
+//!     `refine_index_lock` keeps the D3D9 contract for this lock: a
+//!     window that misses them writes in place, one that overlaps them
+//!     renames with a CPU preserve, or waits for those draws while
+//!     another lock is open.
+//!
+//! A DISCARD or whole-buffer Lock taken while another Lock of the buffer
+//! is open renames like any other, for both buffer kinds, so the earlier
+//! Lock's pointer no longer addresses the live backing.
 //!
 //! `Staged` buffers get their own two rules here. `records_dirty_range`
 //! decides whether a `Lock` widens the pending-upload range at all, which
@@ -112,9 +117,13 @@ pub enum IndexLockPlan {
     Rename { preserve: PreserveKind },
     /// Wait until the GPU has finished the buffer's queued draws, then write in place.
     ///
-    /// Another lock's pointer still maps the current backing, and what the
+    /// Only a contended plain partial Lock over bytes those draws read,
+    /// taken while another Lock of the buffer is open, gets this verdict.
+    /// That Lock's pointer still maps the current backing, and what the
     /// game writes through it after this call has to reach the backing
-    /// later draws read, which a rename would leave behind.
+    /// later draws read, which a rename would leave behind. A DISCARD or
+    /// whole-buffer Lock in the same position renames instead, and the
+    /// open Lock's pointer then no longer addresses the live backing.
     AwaitQueuedDraws,
 }
 

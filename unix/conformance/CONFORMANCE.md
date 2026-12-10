@@ -401,7 +401,7 @@ record. A knob, where one makes sense, is named with its default.
   dynamic buffer is what a UI or particle batcher locks dozens of times per
   frame. The rename path has been measured peaking near 1.4 GB of retained
   backings, which is why `memory.vbibRetentionCapMB` exists. Index buffers
-  keep D3D9's behaviour (`refine_index_lock` in
+  keep D3D9's behaviour for this lock (`refine_index_lock` in
   `windows/core/src/buffer_rename.rs`): each one records the bytes its queued
   indexed draws read, and a plain partial lock over them gets a fresh backing
   with every byte copied, or waits for those draws while another lock is
@@ -409,7 +409,10 @@ record. A knob, where one makes sense, is named with its default.
   that test: an indexed draw's vertex range is known only from below
   (`indexed_vb_range_lower_bound` in `windows/core/src/dirty_range.rs`), so
   every lock above a draw's base vertex would overlap and a batcher would
-  rename on every lock. Site: `test_map_synchronisation` below. No knob.
+  rename on every lock. A DISCARD or whole-buffer lock of either kind taken
+  while another lock is open gets a fresh backing, so the earlier lock's
+  pointer no longer addresses the live one. Site: `test_map_synchronisation`
+  below. No knob.
 - **A contended `D3DLOCK_DISCARD` lock of a DEFAULT-pool texture level, cube
   face or offscreen plain surface hands out a released resource's bytes.**
   DISCARD is honoured on every whole-level DEFAULT-pool `LockRect` whatever
