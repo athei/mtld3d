@@ -60,7 +60,6 @@ unix/shared/src/shader_create.rs DeclUsage Clone,Copy,Debug,PartialEq,Eq
 unix/unix/src/encoder.rs ClearQuadKey Hash,PartialEq,Eq,Clone,Copy
 unix/unix/src/encoder.rs FrameEncoderFlags Clone,Copy,Debug,Default,PartialEq,Eq
 unix/unix/src/encoder.rs MipStagingBuffer Clone,Default
-unix/unix/src/encoder.rs PsSamplerDecls Clone,Copy,Default
 unix/unix/src/encoder.rs StageLibHandles Clone,Copy
 unix/unix/src/encoder.rs SubmitMode Clone,Copy,PartialEq,Eq
 unix/unix/src/metal/clear_quad.rs ClearQuadKey Hash,PartialEq,Eq,Clone,Copy
@@ -150,6 +149,7 @@ windows/core/src/dxso/ir.rs WriteMask Clone,Copy,Debug,PartialEq,Eq
 windows/core/src/dxso/link.rs Element Clone,Copy
 windows/core/src/dxso/link.rs Semantic Clone,Copy,Debug,PartialEq,Eq
 windows/core/src/dxso/opcode.rs Opcode Clone,Copy,Debug,PartialEq,Eq
+windows/core/src/dxso/reads.rs ProgramReads Clone,Copy,Default
 windows/core/src/encoder_data.rs DepthBinding Clone
 windows/core/src/encoder_data.rs FrameDataFlags Clone,Copy,Debug,Default,PartialEq,Eq
 windows/core/src/encoder_data.rs RtBinding Clone

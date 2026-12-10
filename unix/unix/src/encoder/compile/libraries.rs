@@ -326,10 +326,12 @@ fn vs_record(source: VsSourceView<'_>) -> usize {
 
 /// The memo identity of a draw's VS source: the snapshot record, tagged for the vertex LOD table.
 ///
-/// `vs` is `snapshot` itself or its copy with `VsSamplerKinds::lod_table`
-/// set. The copy is a local of the draw, so its address names no shader;
-/// the snapshot record's address does, and bit 1 (free, the records being
-/// 8-aligned) tells the two keys of one record apart.
+/// `vs` is `snapshot` itself or its copy keyed for the draw: the sampler
+/// kinds narrowed to the declared slots, which depends on the record alone,
+/// and `VsSamplerKinds::lod_table` set or not. The copy is a local of the
+/// draw, so its address names no shader; the snapshot record's address does,
+/// and bit 1 (free, the records being 8-aligned) tells the two keys of one
+/// record apart.
 fn vs_memo_identity(vs: VsSourceView<'_>, snapshot: VsSourceView<'_>) -> usize {
     let lod_table =
         matches!(vs, VsSourceView::Programmable(value) if value.sampler_kinds.lod_table);

@@ -34,21 +34,19 @@ pub struct ProgrammableVsSource {
 }
 
 impl ProgrammableVsSource {
-    /// This source keyed for a draw that binds the vertex LOD table.
+    /// This source keyed with the sampler kinds the draw resolved.
     ///
-    /// Sets [`VsSamplerKinds::lod_table`], which the API leaves false.
+    /// The draw sets [`VsSamplerKinds::lod_table`], which the API leaves
+    /// false, and clears the kinds of the slots the shader does not declare.
     #[must_use]
-    pub const fn with_lod_table(&self) -> Self {
+    pub const fn with_sampler_kinds(&self, sampler_kinds: VsSamplerKinds) -> Self {
         Self {
             vs_id: self.vs_id,
             max_const_used: self.max_const_used,
             provided_input_mask: self.provided_input_mask,
             flags: ShaderSourceFlags::from_bits_retain(self.flags.bits()),
             clip_plane_count: self.clip_plane_count,
-            sampler_kinds: VsSamplerKinds {
-                lod_table: true,
-                ..self.sampler_kinds
-            },
+            sampler_kinds,
             reserved: [0; 7],
         }
     }

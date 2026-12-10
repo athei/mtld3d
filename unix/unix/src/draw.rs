@@ -16,7 +16,7 @@ use mtld3d_core::{
     draw_data::{
         AttrSnapshot, FixedPsSource, FixedVsSource, ProgrammablePsSource, ProgrammableVsSource,
     },
-    dxso::{VariantFlags, VariantKey, bound_sampler_type},
+    dxso::{ProgramReads, VariantFlags, VariantKey, VsSamplerKinds, bound_sampler_type},
     encoder_draw::draw_record::{
         DrawView, IndexView, StreamRecord, StreamViewFeed as VertexFeed, VertexView,
         stream_layouts_view,
@@ -59,7 +59,7 @@ static VS_DRAW_DEFAULT: std::sync::LazyLock<[u8; VS_DRAW_BYTES]> = std::sync::La
     )
 });
 
-use super::encoder::{FrameEncoder, PsSamplerDecls, STAGE_COUNT, StageLibHandles};
+use super::encoder::{FrameEncoder, STAGE_COUNT, StageLibHandles};
 
 /// Sub-target for the per-`(VS, PS, state)` diagnostic from the depth-bias site below.
 ///
@@ -370,30 +370,35 @@ fn emit_draw_view(
         .as_ref()
         .expect("emit_draw: vs not populated")
         .as_ref();
-    // The samplers a programmable VS declares, read once for the key below
-    // and for the vertex texture binds.
-    let vs_decls = match vs_snapshot {
-        VsSourceView::Programmable(ProgrammableVsSource { vs_id, .. }) => {
-            enc.ps_declared_samplers(*vs_id)
-        }
-        VsSourceView::FixedFunction(_) => PsSamplerDecls::default(),
+    // What a programmable VS reads, read once for the key below and for the
+    // vertex texture binds.
+    let vs_reads = match vs_snapshot {
+        VsSourceView::Programmable(ProgrammableVsSource { vs_id, .. }) => enc.program_reads(*vs_id),
+        VsSourceView::FixedFunction(_) => ProgramReads::default(),
     };
     // Every vertex sample names its level, and Metal applies no sampler LOD
     // clamp to an explicit level, so a vertex slot whose state moves that
     // level (a texture LOD, a LOD bias, a finest level) reaches the shader
     // through the vertex LOD table. The VS key carries the table only for a
-    // shader whose `texldl` samples such a slot; a draw with no such slot
-    // keeps its library. The keyed copy is a local, so the memo lookup
+    // shader whose `texldl` samples such a slot, and the texture kinds of
+    // the slots the shader declares alone; a draw that differs only in other
+    // slots keeps its library. The keyed copy is a local, so the memo lookup
     // names the snapshot record alongside it.
-    let vs_lod_source;
+    let vs_keyed_source;
     let vs = match vs_snapshot {
-        VsSourceView::Programmable(source)
-            if vs_decls.explicit_lod_mask() & u16::from(enc.vertex_lod_mask()) != 0 =>
-        {
-            vs_lod_source = source.with_lod_table();
-            VsSourceView::Programmable(&vs_lod_source)
+        VsSourceView::Programmable(source) => {
+            let kinds = vs_reads.narrow_vs_kinds(VsSamplerKinds {
+                lod_table: vs_reads.explicit_lod_mask() & u16::from(enc.vertex_lod_mask()) != 0,
+                ..source.sampler_kinds
+            });
+            if kinds == source.sampler_kinds {
+                vs_snapshot
+            } else {
+                vs_keyed_source = source.with_sampler_kinds(kinds);
+                VsSourceView::Programmable(&vs_keyed_source)
+            }
         }
-        other => other,
+        VsSourceView::FixedFunction(_) => vs_snapshot,
     };
     let ps: PsSourceView<'_> = snap
         .ps
@@ -484,11 +489,12 @@ fn emit_draw_view(
     // to apply itself, since Metal ignores sampler LOD clamps at an explicit
     // level: the `texldl` samplers of a programmable shader and every depth
     // slot, whose samples pin a level.
+    let ps_reads = match ps {
+        PsSourceView::Programmable(ProgrammablePsSource { ps_id, .. }) => enc.program_reads(*ps_id),
+        PsSourceView::FixedFunction(_) => ProgramReads::default(),
+    };
     let (ps_sampled_mask, texldl_mask) = match ps {
-        PsSourceView::Programmable(ProgrammablePsSource { ps_id, .. }) => {
-            let decls = enc.ps_declared_samplers(*ps_id);
-            (decls.mask(), decls.explicit_lod_mask())
-        }
+        PsSourceView::Programmable(_) => (ps_reads.sampler_mask(), ps_reads.explicit_lod_mask()),
         PsSourceView::FixedFunction(FixedPsSource {
             sampled_stage_mask, ..
         }) => (*sampled_stage_mask, 0),
@@ -553,12 +559,28 @@ fn emit_draw_view(
     // that is only known here on the encoder thread. Patch a PS-only copy so
     // the VS key, which shares `variant`, is untouched; the FF PS writes one
     // output and keeps the default so its library index never fragments.
+    //
+    // A fragment function declaring a depth output against a pass with no
+    // depth attachment is a Metal pipeline error, so a programmable PS drops
+    // its depth export when no depth buffer is bound (D3D9 discards the
+    // write). The FF PS never writes depth and keeps the default key.
+    //
+    // The programmable copy then keeps only the fields the program reads, so
+    // draws that differ in a stage, an attachment or a shade mode the shader
+    // ignores share its library. The binds below read the full `variant`.
     let extra_attachments = enc.current_extra_color_attachments();
     let mut ps_variant = match ps {
-        PsSourceView::Programmable(_) => VariantKey {
-            color_out_mask: extra_attachments.present_mask << 1,
-            ..variant
-        },
+        PsSourceView::Programmable(_) => {
+            let mut keyed = VariantKey {
+                color_out_mask: extra_attachments.present_mask << 1,
+                ..variant
+            };
+            keyed.flags.set(
+                VariantFlags::NO_DEPTH_ATTACHMENT,
+                !snap.depth_stencil.contains(DepthStencilFlags::HAS_DEPTH),
+            );
+            ps_reads.narrow_ps_variant(keyed)
+        }
         PsSourceView::FixedFunction(_) => variant,
     };
     // Coverage consumes the fragment alpha instead of applying ALPHAFUNC.
@@ -591,16 +613,6 @@ fn emit_draw_view(
         } else if matches!(ps, PsSourceView::Programmable(_)) {
             ps_variant.color_out_mask |= (exported & !encode) << 4;
         }
-    }
-    // A fragment function declaring a depth output against a pass with no
-    // depth attachment is a Metal pipeline error, so a programmable PS drops
-    // its depth export when no depth buffer is bound (D3D9 discards the
-    // write). The FF PS never writes depth and keeps the default key.
-    if matches!(ps, PsSourceView::Programmable(_)) {
-        ps_variant.flags.set(
-            VariantFlags::NO_DEPTH_ATTACHMENT,
-            !snap.depth_stencil.contains(DepthStencilFlags::HAS_DEPTH),
-        );
     }
     // Both emitters honour the table, so the flag rides on the shared PS key.
     ps_variant.flags.set(VariantFlags::LOD_BIAS, any_lod_table);
@@ -1269,9 +1281,8 @@ fn emit_draw_view(
     // black texture (of the declared type) plus a default sampler to each such
     // slot. Only the programmable path can declare-without-binding; the FF PS
     // only declares samplers for stages it actually samples a bound texture on.
-    if let PsSourceView::Programmable(ProgrammablePsSource { ps_id, .. }) = ps {
-        let decls = enc.ps_declared_samplers(*ps_id);
-        let mut unbound = decls.unbound(bound_mask);
+    if let PsSourceView::Programmable(_) = ps {
+        let mut unbound = ps_reads.unbound(bound_mask);
         while unbound != 0 {
             let stage = unbound.trailing_zeros();
             unbound &= unbound - 1;
@@ -1312,7 +1323,7 @@ fn emit_draw_view(
                 VS_LOD_SLOT,
             ));
         }
-        let mut mask = vs_decls.unbound(0) & 0xF;
+        let mut mask = vs_reads.unbound(0) & 0xF;
         while mask != 0 {
             let slot = mask.trailing_zeros();
             mask &= mask - 1;

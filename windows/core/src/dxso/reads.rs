@@ -1,0 +1,155 @@
+//! What a parsed program reads of the per-draw state its variants key on.
+//!
+//! A pixel variant collects state from the whole device: every bound stage's
+//! texture kind and filter, every colour attachment, the depth attachment, the
+//! shade mode. A program reads only part of it, so two draws that differ in
+//! the rest compile the same MSL. [`ProgramReads`] records that part once per
+//! program and narrows each draw's key to it, so those draws share one
+//! library.
+
+use super::{
+    emit::{VariantFlags, VariantKey, VsSamplerKinds, declared_ps_samplers, explicit_lod_samplers},
+    ir::{DxsoProgram, ShaderType},
+};
+
+/// Sampler slots a D3D9 pixel shader can declare, `s0` to `s15`.
+const SAMPLER_SLOTS: u16 = 16;
+
+/// The parts of a draw's state a parsed program reads, computed once per program.
+///
+/// Copied out of the encoder's per-program map once per stage of a draw, so
+/// it stays a few bytes wide.
+#[derive(Clone, Copy, Default)]
+pub struct ProgramReads {
+    /// Bit `i` set when the program declares sampler `s<i>`.
+    sampler_mask: u16,
+    /// Declared slots the program samples at an explicit level (`texldl`).
+    explicit_lod_mask: u16,
+    /// [`VariantKey::color_out_mask`] bits the program can read.
+    ///
+    /// The colour outputs it writes, and in bits 4..7 the linear flags of the
+    /// outputs it can export: the written ones and `oC0`, which every pixel
+    /// shader exports.
+    color_out_keep: u8,
+    /// Stages whose `D3DTTFF_PROJECTED` flag an instruction reads.
+    projected_mask: u8,
+    /// Variant flags whose only reader the program lacks.
+    unread_flags: VariantFlags,
+}
+
+impl ProgramReads {
+    /// Collect what `program` reads, pixel or vertex.
+    ///
+    /// The sampler slots come from [`declared_ps_samplers`], the source the
+    /// emitter builds the function signature from, so the bind side cannot
+    /// drift from it. A `vs_3_0` reports its vertex fetch slots `s0` to `s3`
+    /// there too. The pixel facts are empty for a vertex shader.
+    #[must_use]
+    pub fn of(program: &DxsoProgram) -> Self {
+        let sampler_mask = declared_ps_samplers(program)
+            .keys()
+            .filter(|slot| **slot < SAMPLER_SLOTS)
+            .fold(0, |mask, slot| mask | (1u16 << slot));
+        let written = program.color_out_mask();
+        let mut unread_flags = VariantFlags::empty();
+        unread_flags.set(
+            VariantFlags::NO_DEPTH_ATTACHMENT,
+            program.shader_type != ShaderType::Pixel || !program.writes_depth(),
+        );
+        unread_flags.set(VariantFlags::FLAT_SHADE, !program.reads_color_input());
+        Self {
+            sampler_mask,
+            explicit_lod_mask: explicit_lod_samplers(program) & sampler_mask,
+            color_out_keep: written | ((written | 1) << 4),
+            projected_mask: program.projected_stage_mask(),
+            unread_flags,
+        }
+    }
+
+    /// Slots this program declares a sampler for but `bound_mask` leaves unbound.
+    #[must_use]
+    pub const fn unbound(self, bound_mask: u16) -> u16 {
+        self.sampler_mask & !bound_mask
+    }
+
+    /// Every slot this program declares a sampler for.
+    ///
+    /// The draw path binds a texture and a sampler only inside this mask: a
+    /// stage the game bound a texture to that the program declares no sampler
+    /// for is a binding no draw reads.
+    #[must_use]
+    pub const fn sampler_mask(self) -> u16 {
+        self.sampler_mask
+    }
+
+    /// Declared slots the program samples at an explicit level (`texldl`).
+    ///
+    /// Metal ignores sampler LOD clamps there, so the stage's clamp reaches
+    /// these samples through the LOD table only.
+    #[must_use]
+    pub const fn explicit_lod_mask(self) -> u16 {
+        self.explicit_lod_mask
+    }
+
+    /// `variant` with every field this pixel shader cannot read cleared.
+    ///
+    /// Each field keeps the bits some emitted line depends on:
+    ///
+    /// - The sampler masks keep the declared slots, the only ones with a
+    ///   sample site. A Fetch4 slot gathers before any raw-depth read, so it
+    ///   drops the raw-depth bits.
+    /// - `tt_projected_mask` keeps the stages an instruction projects, less
+    ///   the slots bound to a cube, which take no divide.
+    /// - `color_out_mask` keeps the outputs the program writes and the linear
+    ///   flags of the outputs it exports.
+    /// - `NO_DEPTH_ATTACHMENT` stays only for a program that writes depth, and
+    ///   `FLAT_SHADE` only for one that reads a colour input.
+    ///
+    /// Every other field reaches the emitted text whatever the program, or is
+    /// held canonical where the variant is built. The result emits the same
+    /// MSL as `variant`, apart from a `[[flat]]` qualifier on a colour input
+    /// the program never reads.
+    #[must_use]
+    #[inline]
+    pub const fn narrow_ps_variant(self, variant: VariantKey) -> VariantKey {
+        let declared = self.sampler_mask;
+        let fetch4 = variant.fetch4_mask & declared;
+        let cube = variant.cube_sampler_mask & !variant.volume_sampler_mask;
+        VariantKey {
+            depth_sampler_mask: variant.depth_sampler_mask & declared,
+            depth_fetch_mask: variant.depth_fetch_mask & declared & !fetch4,
+            fetch4_mask: fetch4,
+            fetch4_alpha_mask: variant.fetch4_alpha_mask & fetch4,
+            raw_depth_red_mask: variant.raw_depth_red_mask & declared & !fetch4,
+            volume_sampler_mask: variant.volume_sampler_mask & declared,
+            cube_sampler_mask: variant.cube_sampler_mask & declared,
+            point_filter_mask: variant.point_filter_mask & declared,
+            tt_projected_mask: variant.tt_projected_mask
+                & self.projected_mask
+                & !cube.to_le_bytes()[0],
+            color_out_mask: variant.color_out_mask & self.color_out_keep,
+            flags: variant.flags.difference(self.unread_flags),
+            ..variant
+        }
+    }
+
+    /// `kinds` without the texture kinds of vertex slots this vertex shader does not declare.
+    ///
+    /// The vertex emitter types only the declared slots and the draw binds
+    /// only those, so the kind bound at any other slot cannot change the
+    /// library.
+    #[must_use]
+    #[inline]
+    pub const fn narrow_vs_kinds(self, kinds: VsSamplerKinds) -> VsSamplerKinds {
+        let slots = (1u16 << VsSamplerKinds::SLOT_COUNT) - 1;
+        let declared = (self.sampler_mask & slots).to_le_bytes()[0];
+        VsSamplerKinds {
+            volume_mask: kinds.volume_mask & declared,
+            cube_mask: kinds.cube_mask & declared,
+            lod_table: kinds.lod_table,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

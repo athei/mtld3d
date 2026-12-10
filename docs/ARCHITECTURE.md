@@ -221,8 +221,14 @@ Before a draw's resolve reaches a cache, the encoder answers it from three memos
 of the draws before it. `StageLibraries` (`encoder/compile/libraries.rs`) keeps
 one entry per stage keyed on the address of the stage's source record (and, for
 the pixel stage, the draw's variant), since a snapshot re-sends a stage's record
-only when the application changed it; a record address names one immutable
-record only while its packet replays, so `begin_frame` forgets the entry before
+only when the application changed it. A programmable stage's key keeps only the
+state its program reads (`mtld3d_core::dxso::ProgramReads`, computed once per
+program): the pixel variant drops the sampler kinds of undeclared slots, the
+projection flags of stages no instruction projects, the colour outputs and
+depth export the shader does not write and flat shading when it reads no
+colour, and the vertex key drops the kinds of undeclared vertex fetch slots, so
+draws that differ only there share a library. A record address names one
+immutable record only while its packet replays, so `begin_frame` forgets the entry before
 each packet, as does every write to a library index. The depth-stencil resolve
 keeps the previous draw's `DepthStencilSnapshot` and state. `PipelineMemo`
 (`windows/core/src/pipeline_memo.rs`) keeps the last 24 built pipeline snapshots

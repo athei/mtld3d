@@ -59,7 +59,8 @@ bitflags::bitflags! {
         /// the `[[flat]]` interpolation qualifier so the diffuse/specular
         /// colours come from the provoking (first) vertex instead of being
         /// perspective-interpolated. Folded into the PS cache key so FLAT and
-        /// GOURAUD draws get distinct libraries.
+        /// GOURAUD draws get distinct libraries; a programmable PS that reads
+        /// neither colour keys without it.
         const FLAT_SHADE = 1 << 1;
         /// `D3DRS_SRGBWRITEENABLE != 0` on a target that takes the write through its linear view.
         ///
@@ -92,7 +93,8 @@ bitflags::bitflags! {
         /// A PS writing `oDepth` computes the value but does not export it:
         /// D3D9 discards the write, while Metal rejects a pipeline whose
         /// fragment function declares a depth output against no depth
-        /// attachment. Folded into the PS cache key.
+        /// attachment. Folded into the PS cache key of a PS that writes
+        /// depth only.
         const NO_DEPTH_ATTACHMENT = 1 << 4;
         /// A sampler slot this draw binds carries a LOD bias or an explicit-LOD clamp.
         ///
@@ -132,9 +134,14 @@ bitflags::bitflags! {
 ///
 /// Covers the features that aren't part of the per-stage pixel combiner state.
 ///
-/// `alpha_func` is the D3DCMP_* value for the alpha test; `fog_mode` mirrors
-/// `FfVsKey::fog_mode` and gates the PS-side fog blend (0 = no blend
-/// emitted).
+/// `alpha_func` is the D3DCMP_* value for the alpha test, `D3DCMP_NEVER` to
+/// `D3DCMP_GREATEREQUAL`, or 0 for no test (a disabled test, `D3DCMP_ALWAYS`
+/// and an out-of-range value alike). `fog_mode` is 1 when the PS blends the
+/// interpolated vertex fog factor and 0 when it does not; the vertex formula
+/// lives in `FfVsKey::fog_mode`, which the PS never reads.
+///
+/// A programmable PS keys on the subset its program reads:
+/// [`super::ProgramReads::narrow_ps_variant`] clears the rest per draw.
 // Copy is required by the encoder's pass-specific key adjustment and cache-key probes.
 // The key contains only narrow masks and flags; no resource or heap storage is copied.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -212,14 +219,16 @@ pub struct VariantKey {
     /// IMPLICIT per-pixel projective divide (coord ÷ its `.w`) before sampling
     /// that stage; `ps_1_4` projects via DZ/DW modifiers and `ps_2_0`+ ignore
     /// TTFF, so the SM1 emitter consumes this only for `shader_minor < 4`.
-    /// Folded in at draw time (the FF PS uses its own `FfPsKey` mask). Part of
-    /// the PS cache key.
+    /// Folded in at draw time (the FF PS uses its own `FfPsKey` mask), and
+    /// for a programmable PS only for the stages an instruction projects
+    /// that are not bound to a cube. Part of the PS cache key.
     pub tt_projected_mask: u8,
-    /// Bit `i` set ⇒ colour attachment `i` is present in the render pass.
+    /// Bit `i` set ⇒ colour attachment `i` is present in the render pass and the PS writes `oCi`.
     ///
     /// The programmable PS exports `[[color(i)]]` only for attachments that
     /// are both present here and written by the shader (see
-    /// `DxsoProgram::color_out_mask`); a write to any other `oCi` sinks into
+    /// `DxsoProgram::color_out_mask`), so the draw keys the present
+    /// attachments the shader writes; a write to any other `oCi` sinks into
     /// a plain local. Metal rejects a pipeline whose fragment function writes
     /// a colour slot the pass leaves unbound, so the mask must match the
     /// pass exactly. Bit 0 is implied: the emitter ORs it in, so the
@@ -1271,16 +1280,10 @@ fn emit_ps_function(
     // both `oC0 [[color(0)]]` and `oDepth [[depth(any)]]` instead of
     // a bare float4. Pre-scan so we only pay the struct cost when the
     // shader actually writes oDepth (most don't). A write inside a
-    // subroutine counts: `call` inline-expands it into this function.
-    let has_depth_out = ps.all_instructions().any(|i| {
-        // Explicit `oDepth` write, or an SM1 op that writes fragment depth
-        // as a side effect (`texdepth`, `texm3x2depth`) — both route through
-        // the `_depth_storage` / `PsOut` path below.
-        matches!(i.opcode, Opcode::TexDepth | Opcode::TexM3x2Depth)
-            || i.dst
-                .as_ref()
-                .is_some_and(|d| d.reg.kind == RegKind::DepthOut)
-    });
+    // subroutine counts: `call` inline-expands it into this function. Both
+    // the explicit write and the SM1 side-effect ops route through the
+    // `_depth_storage` / `PsOut` path below.
+    let has_depth_out = ps.writes_depth();
     // The value is still computed (writes route through `_depth_storage`),
     // but it only reaches `[[depth(any)]]` when the pass has a depth
     // attachment: see `VariantFlags::NO_DEPTH_ATTACHMENT`.
@@ -1995,17 +1998,22 @@ impl<'a> EmitContext<'a> {
         idx < 16 && (self.ps_depth_fetch_mask & (1u16 << idx)) != 0
     }
 
-    /// True when texture stage `idx` has `D3DTTFF_PROJECTED`.
+    /// True when `inst` divides its coordinate by `.w` before sampling.
     ///
-    /// The SM1 emitter should apply the implicit per-pixel projective divide
-    /// before sampling.
-    fn is_tt_projected(&self, idx: u16) -> bool {
-        idx < 8
-            && (self.ps_tt_projected_mask & (1u8 << idx)) != 0
-            && !matches!(
-                self.samplers.and_then(|m| m.get(&idx)),
-                Some(TextureType::TextureCube)
-            )
+    /// The instruction must read a stage's `D3DTTFF_PROJECTED` flag
+    /// ([`Instruction::projected_stage`], which also decides which stages a
+    /// variant keeps the flag for), the stage must have the flag, and the
+    /// stage must not be bound to a cube, whose direction takes no divide.
+    fn is_tt_projected(&self, inst: &Instruction) -> bool {
+        inst.projected_stage(self.shader_major, self.shader_minor)
+            .is_some_and(|idx| {
+                idx < 8
+                    && (self.ps_tt_projected_mask & (1u8 << idx)) != 0
+                    && !matches!(
+                        self.samplers.and_then(|m| m.get(&idx)),
+                        Some(TextureType::TextureCube)
+                    )
+            })
     }
 
     /// True for Shader Model 1 (`vs_1_1` / `ps_1_0`..`1_4`).
@@ -2226,7 +2234,7 @@ fn translate_instruction(
                 // origin (matching the FF PS path + the reference's divisor-0
                 // → black).
                 let raw = register_read_expr(dst.reg, ctx)?;
-                if ctx.is_tt_projected(sampler_idx) {
+                if ctx.is_tt_projected(inst) {
                     format!(
                         "((({raw}).w != 0.0) ? float4(({raw}).xyz / ({raw}).w, 1.0) \
                          : float4(0.0, 0.0, 0.0, 1.0))"
@@ -2390,7 +2398,7 @@ fn translate_instruction(
             // so divide `.xyz` by it before perturbing (a `.w` of 0 reads the
             // origin), matching the implicit divide the plain `tex`/`texld` path
             // applies; the divided coordinate's `.w` is 1.
-            let (bx, by, bz, bw) = if ctx.is_tt_projected(n) {
+            let (bx, by, bz, bw) = if ctx.is_tt_projected(inst) {
                 let divided =
                     |c: char| format!("((({coord}).w != 0.0) ? ({coord}).{c} / ({coord}).w : 0.0)");
                 (

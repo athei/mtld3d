@@ -1695,3 +1695,56 @@ fn an_upload_pass_into_a_sampled_shared_texture_is_ordered_and_keeps_its_storage
     );
     enc.shutdown_cleanup();
 }
+
+#[test]
+fn a_registered_program_reports_what_it_reads_and_an_unknown_one_nothing() {
+    use std::sync::atomic::AtomicU64;
+
+    use mtld3d_core::{
+        dxso::{VariantFlags, VariantKey, parse},
+        ids::ProgramId,
+    };
+
+    let Some(device) = MTLCreateSystemDefaultDevice() else {
+        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+        return;
+    };
+    let counters = [AtomicU64::new(0), AtomicU64::new(0)];
+    let (mut enc, _record) = encoder_with_record(&device, &counters);
+    // ps_2_0 { dcl t0; dcl_2d s3; texld r0, t0, s3; mov oC0, r0; }
+    let tokens = [
+        0xFFFF_0200,
+        0x0200_001F,
+        0x8000_0000,
+        0xB00F_0000,
+        0x0200_001F,
+        0x9000_0000,
+        0xA00F_0803,
+        0x0300_0042,
+        0x800F_0000,
+        0xB0E4_0000,
+        0xA0E4_0803,
+        0x0200_0001,
+        0x800F_0800,
+        0x80E4_0000,
+        0x0000_FFFF,
+    ];
+    let id = ProgramId::from_tokens(&tokens);
+    enc.register_program(id, parse(&tokens).expect("ps_2_0"));
+    let reads = enc.program_reads(id);
+    assert_eq!(reads.sampler_mask(), 1 << 3);
+    let unread = VariantKey {
+        volume_sampler_mask: 1 << 5,
+        color_out_mask: 0b0110,
+        flags: VariantFlags::FLAT_SHADE | VariantFlags::NO_DEPTH_ATTACHMENT,
+        ..VariantKey::DEFAULT
+    };
+    assert_eq!(reads.narrow_ps_variant(unread), VariantKey::DEFAULT);
+    let unknown = enc.program_reads(ProgramId::from_tokens(&[0xFFFF_0200, 0x0000_FFFF]));
+    assert_eq!(
+        unknown.sampler_mask(),
+        0,
+        "an unregistered id declares no sampler"
+    );
+    enc.shutdown_cleanup();
+}

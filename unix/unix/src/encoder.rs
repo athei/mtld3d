@@ -21,7 +21,7 @@ use mtld3d_core::{
     draw_data::VsSourceView,
     dxso::{
         DxsoProgram, FF_VS_PALETTE_BASE_ROW, LinkInputs, MAX_VERTEX_BLEND_MATRIX_INDEX,
-        SemanticSet, declared_ps_samplers,
+        ProgramReads, SemanticSet,
     },
     encoder_packet::NativeVbibRetention,
     format::map_d3d_format,
@@ -783,19 +783,6 @@ bitflags::bitflags! {
     }
 }
 
-/// The sampler slots a programmable shader declares.
-///
-/// `mask` has a bit set for every stage the shader declares a sampler for. The
-/// declaration decides only which slots exist: both emitters type each one
-/// from the texture bound to it, so the draw path takes the kind of the
-/// opaque-black fallback it binds to an unbound slot from the same live
-/// bindings rather than from here.
-#[derive(Clone, Copy, Default)]
-pub struct PsSamplerDecls {
-    mask: u16,
-    explicit_lod_mask: u16,
-}
-
 /// One vertex-sampler slot's binding, mirrored from the device.
 struct VertexTexBinding {
     /// Bound texture, or `None` for an empty slot.
@@ -809,53 +796,6 @@ impl Default for VertexTexBinding {
             texture_id: None,
             sampler_state: mtld3d_types::sampler_state_defaults(),
         }
-    }
-}
-
-impl PsSamplerDecls {
-    /// Collect the declared samplers from a parsed program, pixel or vertex.
-    ///
-    /// Uses `declared_ps_samplers`, the same source the emitter builds the
-    /// fragment-function signature from, so the bind side cannot drift from it.
-    /// It reads every `dcl_<dim> sN`, so a `vs_3_0` reports its vertex fetch
-    /// slots s0..s3 here too. Stages at or past `STAGE_COUNT` are ignored (a
-    /// D3D9 PS declares s0..s15).
-    fn from_program(program: &DxsoProgram) -> Self {
-        let mut decls = Self::default();
-        for &slot in declared_ps_samplers(program).keys() {
-            let slot = slot as usize;
-            if slot >= crate::encoder::STAGE_COUNT {
-                continue;
-            }
-            decls.mask |= 1u16 << slot;
-        }
-        decls.explicit_lod_mask = mtld3d_core::dxso::explicit_lod_samplers(program) & decls.mask;
-        decls
-    }
-
-    /// Slots this shader declares a sampler for but `bound_mask` leaves unbound.
-    #[must_use]
-    pub const fn unbound(self, bound_mask: u16) -> u16 {
-        self.mask & !bound_mask
-    }
-
-    /// Every slot this shader declares a sampler for.
-    ///
-    /// The draw path binds a texture and a sampler only inside this mask: a
-    /// stage the game bound a texture to that the shader declares no sampler
-    /// for is a binding no draw reads.
-    #[must_use]
-    pub const fn mask(self) -> u16 {
-        self.mask
-    }
-
-    /// Declared slots the shader samples at an explicit level (`texldl`).
-    ///
-    /// Metal ignores sampler LOD clamps there, so the stage's clamp reaches
-    /// these samples through the LOD table only.
-    #[must_use]
-    pub const fn explicit_lod_mask(self) -> u16 {
-        self.explicit_lod_mask
     }
 }
 
@@ -1167,12 +1107,13 @@ pub struct FrameEncoder {
     pipeline_memo: mtld3d_core::pipeline_memo::PipelineMemo,
     /// Parsed programs by content-hash id, shared with the compile jobs that emit from them.
     program_cache: FxHashMap<ProgramId, Arc<DxsoProgram>>,
-    /// Per-PS declared sampler slots + types, computed once at registration.
+    /// What each program reads of the draw state, computed once at registration.
     ///
-    /// Read on every programmable draw to bind an opaque-black fallback to any
-    /// declared sampler the game left unbound. Only PS programs get an entry;
-    /// VS programs (no samplers) fall through to the empty default.
-    prog_sampler_decls: FxHashMap<ProgramId, PsSamplerDecls>,
+    /// Read on every programmable draw: its declared sampler slots confine
+    /// the binds and get the opaque-black fallback when unbound, and the rest
+    /// narrows the draw's pixel variant and vertex sampler kinds to the state
+    /// the program reads.
+    prog_reads: FxHashMap<ProgramId, ProgramReads>,
     /// The pixel shaders that declare `vPos`.
     ///
     /// Read on every programmable draw into a scaled target: only such a
@@ -1801,7 +1742,7 @@ impl FrameEncoder {
             no_color_pipeline_alt: FxHashMap::default(),
             pipeline_memo: mtld3d_core::pipeline_memo::PipelineMemo::default(),
             program_cache: FxHashMap::default(),
-            prog_sampler_decls: FxHashMap::default(),
+            prog_reads: FxHashMap::default(),
             prog_reads_vpos: FxHashSet::default(),
             prog_link_inputs: FxHashMap::default(),
             prog_link_outputs: FxHashMap::default(),
@@ -5767,11 +5708,10 @@ impl FrameEncoder {
     /// the first draw that could reference them. Idempotent — a second
     /// register for the same id (identical bytecode re-create) is a no-op.
     pub fn register_program(&mut self, shader_id: ProgramId, program: DxsoProgram) {
-        // Precompute the declared sampler slots so the draw path never scans the
-        // program. A PS with no samplers, and every VS, stores the empty default.
-        self.prog_sampler_decls
+        // Precompute what the program reads so the draw path never scans it.
+        self.prog_reads
             .entry(shader_id)
-            .or_insert_with(|| PsSamplerDecls::from_program(&program));
+            .or_insert_with(|| ProgramReads::of(&program));
         if program.reads_vpos() {
             self.prog_reads_vpos.insert(shader_id);
         }
@@ -5819,15 +5759,14 @@ impl FrameEncoder {
         self.prog_reads_vpos.contains(&ps_id)
     }
 
-    /// The declared sampler slots + types for a programmable pixel shader.
+    /// What the programmable shader `program_id` reads of the draw state, pixel or vertex.
     ///
-    /// Empty for an unregistered id (the draw path then binds no fallback).
-    /// Also serves vertex shaders: `register_program` collects
-    /// `Declaration::Sampler` entries for every program, so a `vs_3_0`
+    /// Empty for an unregistered id: no declared sampler (the draw path then
+    /// binds no fallback) and nothing a variant field depends on. A `vs_3_0`
     /// using vertex texture fetch reports its slots here too.
-    pub fn ps_declared_samplers(&self, ps_id: ProgramId) -> PsSamplerDecls {
-        self.prog_sampler_decls
-            .get(&ps_id)
+    pub fn program_reads(&self, program_id: ProgramId) -> ProgramReads {
+        self.prog_reads
+            .get(&program_id)
             .copied()
             .unwrap_or_default()
     }

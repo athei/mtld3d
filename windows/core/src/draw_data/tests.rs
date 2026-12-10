@@ -104,7 +104,7 @@ fn a_missing_depth_texture_falls_back_to_the_depth_kind() {
 }
 
 #[test]
-fn a_lod_table_source_keys_apart_and_keeps_every_other_field() {
+fn a_keyed_source_takes_its_sampler_kinds_and_keeps_every_other_field() {
     let source = ProgrammableVsSource {
         vs_id: ProgramId::from_tokens(&[0xFFFE_0300, 0xFFFF]),
         max_const_used: 12,
@@ -118,8 +118,13 @@ fn a_lod_table_source_keys_apart_and_keeps_every_other_field() {
         },
         reserved: [0; 7],
     };
-    let tabled = source.with_lod_table();
-    assert!(tabled.sampler_kinds.lod_table);
+    let kinds = crate::dxso::VsSamplerKinds {
+        volume_mask: 0b0010,
+        cube_mask: 0,
+        lod_table: true,
+    };
+    let tabled = source.with_sampler_kinds(kinds);
+    assert_eq!(tabled.sampler_kinds, kinds);
     assert_eq!(
         (
             tabled.vs_id,
@@ -127,8 +132,6 @@ fn a_lod_table_source_keys_apart_and_keeps_every_other_field() {
             tabled.provided_input_mask,
             tabled.flags.bits(),
             tabled.clip_plane_count,
-            tabled.sampler_kinds.volume_mask,
-            tabled.sampler_kinds.cube_mask,
             tabled.reserved,
         ),
         (
@@ -137,15 +140,13 @@ fn a_lod_table_source_keys_apart_and_keeps_every_other_field() {
             source.provided_input_mask,
             source.flags.bits(),
             source.clip_plane_count,
-            source.sampler_kinds.volume_mask,
-            source.sampler_kinds.cube_mask,
             source.reserved,
         )
     );
     assert_ne!(
         VsSourceView::Programmable(&tabled).disk_key(),
         VsSourceView::Programmable(&source).disk_key(),
-        "a shader reading the table is a library of its own"
+        "other sampler kinds are a library of their own"
     );
 }
 

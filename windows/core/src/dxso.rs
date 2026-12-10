@@ -13,6 +13,7 @@ mod ir;
 mod link;
 mod opcode;
 mod parser;
+mod reads;
 
 /// `log` target used by every call inside this module.
 ///
@@ -38,6 +39,7 @@ pub use ir::{
 };
 pub use link::{LinkInputs, MAX_LINKED_INPUTS, SemanticSet, decl_passthrough_code};
 pub use parser::{operand_token_count, parse};
+pub use reads::ProgramReads;
 
 #[cfg(test)]
 mod tests;

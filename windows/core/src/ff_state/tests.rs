@@ -19,20 +19,21 @@
 use std::sync::Mutex;
 
 use mtld3d_types::{
-    D3DFOG_EXP, D3DFOG_LINEAR, D3DMATRIX, D3DRS_DEPTHBIAS, D3DRS_FOGCOLOR, D3DRS_FOGDENSITY,
-    D3DRS_FOGENABLE, D3DRS_FOGEND, D3DRS_FOGSTART, D3DRS_FOGTABLEMODE, D3DRS_FOGVERTEXMODE,
-    D3DRS_TEXTUREFACTOR, D3DTA_TEXTURE, D3DTOP_BUMPENVMAP, D3DTOP_BUMPENVMAPLUMINANCE, D3DTOP_LERP,
-    D3DTOP_MODULATE, D3DTOP_MULTIPLYADD, D3DTOP_PREMODULATE, D3DTSS_ALPHAARG0, D3DTSS_ALPHAOP,
-    D3DTSS_BUMPENVLOFFSET, D3DTSS_BUMPENVLSCALE, D3DTSS_BUMPENVMAT00, D3DTSS_BUMPENVMAT01,
-    D3DTSS_BUMPENVMAT10, D3DTSS_BUMPENVMAT11, D3DTSS_COLORARG0, D3DTSS_COLOROP, D3DTSS_CONSTANT,
-    D3DTSS_TEXCOORDINDEX, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTSS8_ADDRESSU, RENDER_STATE_COUNT,
-    render_state_defaults,
+    D3DCMP_ALWAYS, D3DCMP_GREATER, D3DCMP_GREATEREQUAL, D3DCMP_NEVER, D3DFOG_EXP, D3DFOG_EXP2,
+    D3DFOG_LINEAR, D3DMATRIX, D3DRS_ALPHAFUNC, D3DRS_ALPHATESTENABLE, D3DRS_DEPTHBIAS,
+    D3DRS_FOGCOLOR, D3DRS_FOGDENSITY, D3DRS_FOGENABLE, D3DRS_FOGEND, D3DRS_FOGSTART,
+    D3DRS_FOGTABLEMODE, D3DRS_FOGVERTEXMODE, D3DRS_TEXTUREFACTOR, D3DTA_TEXTURE, D3DTOP_BUMPENVMAP,
+    D3DTOP_BUMPENVMAPLUMINANCE, D3DTOP_LERP, D3DTOP_MODULATE, D3DTOP_MULTIPLYADD,
+    D3DTOP_PREMODULATE, D3DTSS_ALPHAARG0, D3DTSS_ALPHAOP, D3DTSS_BUMPENVLOFFSET,
+    D3DTSS_BUMPENVLSCALE, D3DTSS_BUMPENVMAT00, D3DTSS_BUMPENVMAT01, D3DTSS_BUMPENVMAT10,
+    D3DTSS_BUMPENVMAT11, D3DTSS_COLORARG0, D3DTSS_COLOROP, D3DTSS_CONSTANT, D3DTSS_TEXCOORDINDEX,
+    D3DTSS_TEXTURETRANSFORMFLAGS, D3DTSS8_ADDRESSU, RENDER_STATE_COUNT, render_state_defaults,
 };
 
 use super::{
     FfState, FfVsLayout, LAST_TEXTURE_STAGE, TssWriteFeeds, VariantFlags, VariantKey,
     build_fog_color_bytes, clamp_texture_stage_state, stage_enum_value,
-    texture_stage_state_in_table, tss_write_feeds,
+    texture_stage_state_in_table, tss_write_feeds, variant_alpha_func,
 };
 use crate::convert::FfVsLayoutFlags;
 
@@ -128,6 +129,41 @@ fn table_fog_wins_over_vertex_mode_and_keys_source_on_projection() {
     assert_eq!(variant.fog_mode, 1);
     assert_eq!(variant.fog_table_mode, 0);
     assert!(!variant.flags.contains(VariantFlags::FOG_SOURCE_W));
+}
+
+#[test]
+fn every_vertex_fog_mode_keys_the_pixel_variant_alike() {
+    let mut states = rs();
+    states[D3DRS_FOGENABLE as usize] = 1;
+    let ff = FfState::new();
+    for mode in [D3DFOG_EXP, D3DFOG_EXP2, D3DFOG_LINEAR] {
+        states[D3DRS_FOGVERTEXMODE as usize] = mode;
+        let variant = ff.variant_key(&states, false, true);
+        assert_eq!(variant.fog_mode, 1, "vertex fog mode {mode}");
+    }
+}
+
+#[test]
+fn an_alpha_test_that_passes_everything_keys_as_no_test() {
+    let mut states = rs();
+    states[D3DRS_ALPHATESTENABLE as usize] = 1;
+    let ff = FfState::new();
+    for (func, keyed) in [
+        (D3DCMP_NEVER, 1),
+        (D3DCMP_GREATER, 5),
+        (D3DCMP_GREATEREQUAL, 7),
+        (D3DCMP_ALWAYS, 0),
+    ] {
+        states[D3DRS_ALPHAFUNC as usize] = func;
+        assert_eq!(
+            ff.variant_key(&states, false, true).alpha_func,
+            keyed,
+            "D3DRS_ALPHAFUNC {func}"
+        );
+    }
+    for (func, keyed) in [(0, 0), (3, 3), (8, 0), (9, 0), (u8::MAX, 0)] {
+        assert_eq!(variant_alpha_func(func), keyed, "ALPHAFUNC value {func}");
+    }
 }
 
 /// `restore_filtered` writes back only the FF state owned by the block type.

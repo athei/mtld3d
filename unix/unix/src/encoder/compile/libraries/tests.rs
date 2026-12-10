@@ -33,6 +33,14 @@ const fn programmable_vs(id: u64) -> ProgrammableVsSource {
     }
 }
 
+/// `source` keyed as a draw that binds the vertex LOD table keys it.
+const fn with_lod_table(source: &ProgrammableVsSource) -> ProgrammableVsSource {
+    source.with_sampler_kinds(VsSamplerKinds {
+        lod_table: true,
+        ..source.sampler_kinds
+    })
+}
+
 const fn programmable_ps(id: u64) -> ProgrammablePsSource {
     ProgrammablePsSource {
         ps_id: ProgramId::from_shader_reply(id),
@@ -506,16 +514,16 @@ fn lod_table_copies_at_one_address_answer_for_their_own_snapshot_records() {
     let ps_view = PsSourceView::Programmable(&ps);
     libraries.record_ps(ps_view, variant(0), Some(handles(20)));
     libraries.record_vs(
-        VsSourceView::Programmable(&first.with_lod_table()),
+        VsSourceView::Programmable(&with_lod_table(&first)),
         Some(handles(10)),
     );
     libraries.record_vs(
-        VsSourceView::Programmable(&second.with_lod_table()),
+        VsSourceView::Programmable(&with_lod_table(&second)),
         Some(handles(30)),
     );
     libraries.record_vs(VsSourceView::Programmable(&first), Some(handles(50)));
 
-    let mut slot = first.with_lod_table();
+    let mut slot = with_lod_table(&first);
     let answer = |libraries: &mut StageLibraries, keyed: &ProgrammableVsSource, record| {
         libraries
             .lookup_ready(
@@ -527,14 +535,14 @@ fn lod_table_copies_at_one_address_answer_for_their_own_snapshot_records() {
             .map(raw_pair)
     };
     assert_eq!(answer(&mut libraries, &slot, &first), Some((10, 20)));
-    slot = second.with_lod_table();
+    slot = with_lod_table(&second);
     assert_eq!(
         answer(&mut libraries, &slot, &second),
         Some((30, 20)),
         "the second shader's copy at the first one's address gets its own library"
     );
     assert_eq!(answer(&mut libraries, &first, &first), Some((50, 20)));
-    slot = first.with_lod_table();
+    slot = with_lod_table(&first);
     assert_eq!(
         answer(&mut libraries, &slot, &first),
         Some((10, 20)),
