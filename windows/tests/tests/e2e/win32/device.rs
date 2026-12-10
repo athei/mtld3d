@@ -20,7 +20,8 @@ use mtld3d_tests::{
         WS_POPUP, WS_VISIBLE, activation, current_display_bits_per_pel, current_display_mode,
         current_display_refresh_hz, cursor_is_live, cursor_mask_bits, enumerate_display_sizes,
         enumerate_user32_display_modes, foreground_window, fullscreen_harness, pump_until_quiet,
-        registry_display_mode, registry_display_refresh_hz, screen_size, window_rect,
+        record_window_at_next_display_change, registry_display_mode, registry_display_refresh_hz,
+        screen_size, window_at_display_change, window_rect,
     },
     spawn_scoped,
 };
@@ -410,6 +411,69 @@ fn reset_fullscreen_adopts_monitor_rect_and_restores() {
         windowed_style & !WS_VISIBLE,
         "leaving fullscreen restores the window style",
     );
+}
+
+/// Check the window as the 640x480 mode-set found it: borderless and 640x480.
+///
+/// The mode-set sends `WM_DISPLAYCHANGE` to the window from inside the mode
+/// change, so the record is the window before the mode-set returned. A window
+/// that still had its caption there is one Wine's mac driver resizes inside
+/// the mode change, which deadlocks a driver without the fix for Wine bug
+/// 60968. One at the desktop's size has sent the game a `WM_SIZE` for a size
+/// it never asked for. Only the size is checked: the mac driver keeps a
+/// window that does not cover the screen below the menu bar, so the window
+/// placed at the monitor origin can read lower.
+fn assert_restyled_before_the_mode_set(window: usize, entry: &str) {
+    let (style, rect) = window_at_display_change(window)
+        .unwrap_or_else(|| panic!("{entry} at 640x480 changed no display mode"));
+    assert_eq!(
+        style & WS_CAPTION,
+        0,
+        "{entry}: the window still had its caption at the mode-set (style {style:#010x})",
+    );
+    assert_ne!(
+        style & WS_POPUP,
+        0,
+        "{entry}: the window was no popup yet at the mode-set (style {style:#010x})",
+    );
+    assert_eq!(
+        (rect.right - rect.left, rect.bottom - rect.top),
+        (640, 480),
+        "{entry}: the window was not the back buffer's size at the mode-set ({rect:?})",
+    );
+}
+
+#[test]
+fn fullscreen_create_restyles_the_window_before_the_mode_set() {
+    if !display_lists_640x480() {
+        return;
+    }
+    let window = create_window(320, 240, false, &WindowStyle::Framed);
+    record_window_at_next_display_change(window);
+    let h = Harness::create(&HarnessConfig {
+        windowed: 0,
+        device_window: window,
+        ..HarnessConfig::default()
+    });
+    assert_restyled_before_the_mode_set(window, "fullscreen create");
+    drop(h);
+    destroy_window(window);
+}
+
+#[test]
+fn fullscreen_reset_restyles_the_window_before_the_mode_set() {
+    if !display_lists_640x480() {
+        return;
+    }
+    let h = Harness::create(&HarnessConfig {
+        window_style: WindowStyle::Framed,
+        ..HarnessConfig::default()
+    });
+    h.hold_display_mode();
+    record_window_at_next_display_change(h.hwnd());
+    let mut pp = fullscreen_params(h.hwnd(), 640, 480);
+    assert_eq!(h.reset_params(&mut pp), D3D_OK, "fullscreen Reset");
+    assert_restyled_before_the_mode_set(h.hwnd(), "fullscreen Reset");
 }
 
 /// `D3DCREATE_NOWINDOWCHANGES` hands window management to the app.

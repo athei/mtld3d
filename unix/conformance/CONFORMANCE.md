@@ -1327,8 +1327,9 @@ pin). Every other tag is documentation, so a correction between `real`,
 
 #### Desktop mode switching, and how fullscreen honors the requested size
 
-A fullscreen device sets the display mode the app asked for through user32,
-as native does, then takes a borderless window over the monitor. The
+A fullscreen device takes the window borderless at the mode's size, sets the
+display mode the app asked for through user32, as native does, and covers
+the monitor in that mode. The
 mode-set is meant to stay virtual: with Wine's `EmulateModeset` on (the
 harness pins it, and so does the launcher) win32u leaves the physical display
 alone, answers the desktop mode, `GetSystemMetrics`, `GetMonitorInfo`, the
