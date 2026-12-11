@@ -114,17 +114,18 @@ fn a_departing_device_leaves_an_undrawn_siblings_surface_to_its_first_frame() {
 /// The child runs the test this thread runs, and its note is repeated when
 /// it could not hide the view.
 fn run_opengl_child(child_name: &str) {
-    let (output, dir) = spawn_private_log_child(child_name, CLIENT_SURFACE_LOG_FILTER, "");
+    let child = spawn_private_log_child(child_name, CLIENT_SURFACE_LOG_FILTER, "");
+    let output = child.output();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success(),
         "workload child {child_name} failed: {stderr}"
     );
-    assert_child_passed_one_test(&output, child_name);
+    assert_child_passed_one_test(output, child_name);
     if let Some(note) = stderr.lines().find(|line| line.contains(NO_OPENGL_NOTE)) {
         eprintln!("{note}");
     }
-    std::fs::remove_dir_all(&dir).expect("remove the child's private directory");
+    child.remove();
 }
 
 /// Have Wine hide the device's client view with an OpenGL pixel format on its window.

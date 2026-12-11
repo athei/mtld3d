@@ -1732,27 +1732,62 @@ pub fn run_in_private_log_child(child_name: &str, filter: &str) {
 /// `entries` are `key=value` entries, `;`-separated, for every interface the
 /// child creates; empty adds none.
 pub fn run_in_private_log_child_with(child_name: &str, filter: &str, entries: &str) {
-    let (output, dir) = spawn_private_log_child(child_name, filter, entries);
+    let child = spawn_private_log_child(child_name, filter, entries);
+    let output = child.output();
     assert!(
         output.status.success(),
         "workload child {child_name} failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_child_passed_one_test(&output, child_name);
-    std::fs::remove_dir_all(&dir).expect("remove the child's private directory");
+    assert_child_passed_one_test(output, child_name);
+    child.remove();
 }
 
-/// Run the calling test as [`run_in_private_log_child_with`] does; return output and directory.
+/// A workload child that has ended, with the private directory it logged into.
 ///
-/// The child's log lands in the directory, which the caller removes. Nothing
-/// here judges the child's exit, so a test whose child is meant to die reads
-/// what it left behind; the child has to have started the one test, which
+/// The child's log is copied into this process's log directory the moment
+/// the child ends, because a failed check ends this process at once (the
+/// harness's panic hook) and nothing after it runs: the copy is how the log
+/// of a child whose test failed reaches the directory a run collects, which
+/// is the `e2e-logs-<leg>` artifact on CI. [`Self::remove`] takes the copy
+/// and the private directory away once every check has passed.
+pub struct PrivateLogChild {
+    /// The child's exit status and captured streams.
+    output: std::process::Output,
+    /// The directory only the child logged into.
+    dir: std::path::PathBuf,
+    /// The copies of the child's logs in this process's log directory.
+    kept: Vec<std::path::PathBuf>,
+}
+
+impl PrivateLogChild {
+    /// The child's exit status and captured streams.
+    pub const fn output(&self) -> &std::process::Output {
+        &self.output
+    }
+
+    /// The directory the child's log is in.
+    pub const fn dir(&self) -> &std::path::PathBuf {
+        &self.dir
+    }
+
+    /// Remove the private directory and the kept copies, for a child whose test passed.
+    pub fn remove(self) {
+        for kept in &self.kept {
+            std::fs::remove_file(kept).expect("remove the kept copy of the child's log");
+        }
+        std::fs::remove_dir_all(&self.dir).expect("remove the child's private directory");
+    }
+}
+
+/// Run the calling test as [`run_in_private_log_child_with`] does, and hand the ended child back.
+///
+/// The child's log lands in its private directory, which the caller removes
+/// with [`PrivateLogChild::remove`] after its last check. Nothing here
+/// judges the child's exit, so a test whose child is meant to die reads what
+/// it left behind; the child has to have started the one test, which
 /// libtest reports before it runs it.
-pub fn spawn_private_log_child(
-    child_name: &str,
-    filter: &str,
-    entries: &str,
-) -> (std::process::Output, std::path::PathBuf) {
+pub fn spawn_private_log_child(child_name: &str, filter: &str, entries: &str) -> PrivateLogChild {
     let test = current_test_path();
     let _factory = Harness::factory_only();
     let stamp = std::time::SystemTime::now()
@@ -1782,9 +1817,40 @@ pub fn spawn_private_log_child(
     if !entries.is_empty() {
         config = format!("{entries};{config}");
     }
-    let output = run_child(&mut command, &config).expect("run the workload child");
+    let output = run_child(&mut command, &config);
+    let kept = keep_child_logs(&dir, &test);
+    let output = output.expect("run the workload child");
     assert_child_started_one_test(&output, child_name);
-    (output, dir)
+    PrivateLogChild { output, dir, kept }
+}
+
+/// Copy every log a workload child left in `dir` into this process's log directory.
+///
+/// A copy is `<test>.<log stem>.layer-log`, the test's path with `.` for
+/// `::` (no Windows file name holds a `:`) and the child's own log name
+/// without its `.log`, which names the child's executable and pid. The
+/// extension is the one the e2e runner gives the layer log of a process
+/// that failed: CI uploads it, the runner keeps the newest ten, and the
+/// layer's retention, which reads only `<exe>-<pid>.log` names, leaves it
+/// alone. Returns the copies' paths.
+fn keep_child_logs(dir: &std::path::Path, test: &str) -> Vec<std::path::PathBuf> {
+    let logs = log_directory();
+    std::fs::create_dir_all(&logs).expect("create this process's log directory");
+    let test = test.replace("::", ".");
+    std::fs::read_dir(dir)
+        .expect("read the child's private directory")
+        .map(|entry| entry.expect("read a directory entry").path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "log"))
+        .map(|log| {
+            let stem = log
+                .file_stem()
+                .expect("a log file has a name")
+                .to_string_lossy();
+            let kept = logs.join(format!("{test}.{stem}.layer-log"));
+            std::fs::copy(&log, &kept).expect("copy the child's log into the log directory");
+            kept
+        })
+        .collect()
 }
 
 /// Flip `PresentationInterval` twice, one Present after each Reset.

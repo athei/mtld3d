@@ -194,7 +194,12 @@ In CI every end-to-end leg uploads all four kinds of file as its
 `e2e-logs-<leg>` artifact on every run, kept fourteen days; the directory
 holds the ten newest `.stderr`, `.layer-log` and `.process-log` files and
 the ten newest logs of each test binary, so a leg that restarted more than
-ten processes hands back the accounts of its last ten. They are the layer's
+ten processes hands back the accounts of its last ten. A test that runs its
+workload in a child with a private log directory (`spawn_private_log_child`
+in `windows/tests/tests/e2e/device.rs`) copies the child's log there as
+`<test>.<child>-<pid>.layer-log` when the child ends and removes the copy
+once the test has passed, so a failed test leaves its child's log in the
+artifact beside its own `.stderr`. These files are the layer's
 side of a red leg, which the job log lacks: when one leg reads back black on
 test after test while its sibling legs are green, re-run the failed jobs
 first (`gh run rerun <run-id> --failed`, which lands on a fresh machine) and
