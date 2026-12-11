@@ -13,7 +13,7 @@ use super::{
         DxsoProgram, VsSamplerKinds, emit_ps_programmable, emit_vs_programmable_with,
         link::PsInputs, parse,
     },
-    ProgramReads, VariantFlags, VariantKey,
+    ProgramReads, VariantFlags, VariantKey, keyed_alpha_func,
 };
 
 const PS_1_1: u32 = 0xFFFF_0101;
@@ -646,13 +646,12 @@ fn draw_states(ps: &DxsoProgram) -> Vec<VariantKey> {
     let mut states = vec![base];
     for (field, _) in key_fields(&base) {
         let moved: Vec<VariantKey> = match field {
-            "alpha_func" => (1..=7)
+            "alpha_func" => (1..=8)
                 .map(|alpha_func| VariantKey { alpha_func, ..base })
                 .collect(),
-            "fog_mode" => vec![VariantKey {
-                fog_mode: 1,
-                ..base
-            }],
+            "fog_mode" => (1..=4)
+                .map(|fog_mode| VariantKey { fog_mode, ..base })
+                .collect(),
             "fog_table_mode" => (1..=3)
                 .map(|fog_table_mode| VariantKey {
                     fog_table_mode,
@@ -1004,28 +1003,42 @@ fn the_vertex_fog_formula_never_reaches_the_pixel_shader() {
         fog_mode,
         ..VariantKey::DEFAULT
     };
-    let ps = pixel_program(PS_2_0_2D);
-    assert_eq!(
-        emit(&ps, fog(1)),
-        emit(&ps, fog(3)),
-        "any vertex fog mode blends the same factor"
-    );
+    for name in [PS_2_0_2D, PS_1_1_TEX, PS_3_0_COLOR] {
+        for mode in 2..=4 {
+            assert_unread(name, fog(1), fog(mode));
+        }
+    }
     assert_read(PS_2_0_2D, fog(0), fog(1));
+    assert_read(PS_2_0_2D, fog(0), fog(3));
 }
 
 #[test]
-fn an_alpha_test_that_passes_everything_emits_no_test() {
+fn an_alpha_test_that_passes_everything_keys_as_no_test() {
     let alpha = |alpha_func: u8| VariantKey {
         alpha_func,
         ..VariantKey::DEFAULT
     };
+    for name in [PS_2_0_2D, PS_1_1_TEX, PS_3_0_COLOR] {
+        assert_unread(name, alpha(0), alpha(8));
+    }
     let ps = pixel_program(PS_2_0_2D);
-    assert_eq!(emit(&ps, alpha(0)), emit(&ps, alpha(8)), "D3DCMP_ALWAYS");
     assert!(
         emit(&ps, alpha(9)).contains("if (!(true)) discard_fragment();"),
         "a value outside D3DCMPFUNC discards nothing"
     );
+    let reads = ProgramReads::of(&ps);
+    for func in [9, u8::MAX] {
+        assert_eq!(reads.narrow_ps_variant(alpha(func)), VariantKey::DEFAULT);
+    }
     assert_read(PS_2_0_2D, alpha(0), alpha(5));
+    assert_read(PS_2_0_2D, alpha(1), alpha(7));
+}
+
+#[test]
+fn the_keyed_alpha_function_keeps_the_tests_that_can_discard() {
+    for (func, keyed) in [(0, 0), (1, 1), (3, 3), (7, 7), (8, 0), (9, 0), (u8::MAX, 0)] {
+        assert_eq!(keyed_alpha_func(func), keyed, "ALPHAFUNC value {func}");
+    }
 }
 
 #[test]

@@ -106,7 +106,7 @@ bitflags::bitflags! {
     pub struct FfVsFlags: u16 {
         /// Vertex declaration has a NORMAL element.
         ///
-        /// Canonicalized at key build: clear on a pre-transformed layout,
+        /// Canonicalized on the encoder: clear on a pre-transformed layout,
         /// which reads no normal.
         const HAS_NORMAL = 1 << 0;
         /// Vertex declaration has a COLOR0 element (diffuse).
@@ -127,7 +127,7 @@ bitflags::bitflags! {
         /// `D3DRS_COLORVERTEX`, which gates the material-source override.
         ///
         /// When clear, the resolver ignores `*_source` and always reads
-        /// from the material constant. Canonicalized at key build: only set
+        /// from the material constant. Canonicalized on the encoder: only set
         /// on a lit draw with a material source that reads a vertex colour
         /// the vertex carries.
         const COLOR_VERTEX = 1 << 5;
@@ -135,7 +135,7 @@ bitflags::bitflags! {
         ///
         /// Gates per-light Blinn-Phong specular emission into `color1`; when
         /// clear, a lit `color1` is the vertex specular colour, or zero
-        /// without one. Canonicalized at key build: only set on a lit draw,
+        /// without one. Canonicalized on the encoder: only set on a lit draw,
         /// since the unlit `color1` is the vertex specular colour either way.
         const SPECULAR_ENABLE = 1 << 6;
         /// `D3DRS_INDEXEDVERTEXBLENDENABLE`: the world-matrix index source.
@@ -150,7 +150,7 @@ bitflags::bitflags! {
         /// Vertex declaration has a BLENDINDICES element.
         ///
         /// Mirrored into the key so adding the indices attribute triggers a
-        /// fresh shader variant. Canonicalized at key build: clear without
+        /// fresh shader variant. Canonicalized on the encoder: clear without
         /// blending, which declares no indices attribute.
         const DECLARED_INDICES = 1 << 8;
         /// `D3DRS_LOCALVIEWER` — selects the specular view-vector model.
@@ -172,7 +172,7 @@ bitflags::bitflags! {
         /// The FF VS then renormalizes the eye-space normal that lighting and
         /// texgen share; when clear (the D3D9 default) the transformed normal
         /// keeps its magnitude, so a non-unit normal scales the lighting and
-        /// the generated coordinates. Canonicalized at key build: only set
+        /// the generated coordinates. Canonicalized on the encoder: only set
         /// when something reads the normal.
         const NORMALIZE_NORMALS = 1 << 12;
         /// Vertex declaration has a PSIZE element (`D3DFVF_PSIZE`).
@@ -232,7 +232,7 @@ pub struct FfVsKey {
     /// `D3DRS_DIFFUSEMATERIALSOURCE` (0 = `MCS_MATERIAL`, 1 = `MCS_COLOR1`, 2 = `MCS_COLOR2`).
     ///
     /// Routed through `resolve_mat` at the diffuse modulation site. This and
-    /// the other three sources are canonicalized at key build to
+    /// the other three sources are canonicalized on the encoder to
     /// `MCS_MATERIAL` unless the draw is lit, `COLOR_VERTEX` is set and the
     /// vertex carries the colour the source names, the only case that reads
     /// a vertex colour.
@@ -294,19 +294,19 @@ pub struct FfVsKey {
     pub tex_coord_dims: [u8; 8],
     /// Per-stage texture-transform flags packed: low 3 bits = count, bit 4 = `D3DTTFF_PROJECTED`.
     ///
-    /// Canonicalized at key build: zero for every stage at or past
+    /// Canonicalized on the encoder: zero for every stage at or past
     /// `tex_coord_count`, as `tci` is, and on a pre-transformed vertex;
     /// `PROJECTED` clear where no component carries a divisor (`COUNT4`, or
     /// a passed-through coordinate with no component).
     pub tt_flags: [u8; 8],
     /// Number of world matrices blended per vertex. `0` disables blending.
     ///
-    /// Derived from `D3DRS_VERTEXBLEND`; canonicalized at key build to 0 on a
+    /// Derived from `D3DRS_VERTEXBLEND`; canonicalized on the encoder to 0 on a
     /// pre-transformed vertex, which is never blended.
     pub vertex_blend_count: u8,
     /// Number of weight lanes the vertex decl declares.
     ///
-    /// Canonicalized at key build to 0 without blending and to 1 with it:
+    /// Canonicalized on the encoder to 0 without blending and to 1 with it:
     /// the function declares the weights attribute when there is one, and
     /// the blend mode alone picks the lanes it reads.
     pub declared_weights_count: u8,
@@ -923,6 +923,27 @@ impl FfPsKey {
             .any(|stage| !stage.is_bump_env() && stage.expressions_read(&StageLocal::Temp))
     }
 
+    /// Stages ahead of the first `D3DTOP_DISABLE` that carry a bound texture, as a bit mask.
+    ///
+    /// On a canonical key ([`Self::canonical`]) these are exactly the stages
+    /// the emitted fragment function samples, since the pass keeps a stage's
+    /// texture only where the function samples it. A stage outside the mask
+    /// is one the shader never samples, so binding the game's texture there
+    /// costs encoder work no draw reads.
+    #[must_use]
+    pub fn sampled_stage_mask(&self) -> u16 {
+        let mut mask = 0u16;
+        for (i, stage) in self.stages.iter().enumerate() {
+            if u32::from(stage.color_op) == D3DTOP_DISABLE {
+                break;
+            }
+            if stage.has_texture() {
+                mask |= 1u16 << i;
+            }
+        }
+        mask
+    }
+
     /// Stages whose texture the emitted fragment function samples, as a bit mask.
     ///
     /// Bit `i` is set for exactly the stages `emit_ps` declares
@@ -932,11 +953,8 @@ impl FfPsKey {
     /// bump-environment stage samples when it has a texture and the next stage
     /// samples, since its texel feeds that stage's lookup and nothing else. The
     /// walk runs from the last active stage back so the next stage's bit is
-    /// known first, which also covers consecutive bump stages. A stage outside
-    /// the mask is one the shader never samples, so binding the game's texture
-    /// there costs encoder work no draw reads.
-    #[must_use]
-    pub fn sampled_stage_mask(&self) -> u16 {
+    /// known first, which also covers consecutive bump stages.
+    fn emitted_stage_mask(&self) -> u16 {
         let reads_temp = self.reads_temp();
         let mut mask = 0u16;
         for (i, stage) in self.active_stages().iter().enumerate().rev() {
@@ -966,7 +984,7 @@ impl FfPsKey {
     ///   displace with nor a luminance scale. Silent stages that end the
     ///   cascade end it at the first of them instead.
     /// - A stage keeps its texture only where the function samples it
-    ///   ([`Self::sampled_stage_mask`]): any other stage's texture is neither
+    ///   (`emitted_stage_mask`): any other stage's texture is neither
     ///   declared nor named. Only a sampled stage's coordinate is divided, so
     ///   only its projected bit stays.
     /// - Every stage past the cascade is a bare `D3DTOP_DISABLE`.
@@ -984,7 +1002,7 @@ impl FfPsKey {
         };
         key.keep_own_register_alphas();
         let reads_temp = key.reads_temp();
-        let sampled = key.sampled_stage_mask();
+        let sampled = key.emitted_stage_mask();
         let silent = (0..active).fold(0u16, |mask, i| {
             let stage = key.stages[i];
             let writes_nothing = if stage.is_bump_env() {
@@ -1054,7 +1072,7 @@ impl FfPsKey {
     ///
     /// It displaces the next stage's coordinate with its own texel and scales
     /// the next stage's sample by its luminance terms, so it feeds that sample
-    /// when the next stage samples (`sampled`, [`Self::sampled_stage_mask`])
+    /// when the next stage samples (`sampled`, [`Self::emitted_stage_mask`])
     /// and it has a texture or a luminance scale. Otherwise the emitter writes
     /// nothing for it and binds no bump-environment uniform for it.
     fn bump_env_feeds_next(&self, stage: usize, sampled: u16) -> bool {
@@ -1071,7 +1089,10 @@ impl FfPsKey {
     #[must_use]
     pub fn constant_rows(&self) -> u8 {
         let mut rows = 0;
-        for (extent, stage) in (2u8..).zip(self.active_stages()) {
+        for (extent, stage) in (2u8..).zip(&self.stages) {
+            if u32::from(stage.color_op) == D3DTOP_DISABLE {
+                break;
+            }
             if stage.reads_argument(D3DTA_CONSTANT) {
                 rows = extent;
             } else if rows == 0 && stage.references_texture_factor() {
@@ -2493,7 +2514,7 @@ fn emit_ps(out: &mut String, ps: &FfPsKey, variant: VariantKey) {
     // its result register's alpha does not read that register: the value it
     // keeps is already the register's own.
     let reads_temp = ps.reads_temp();
-    let sampled = ps.sampled_stage_mask();
+    let sampled = ps.emitted_stage_mask();
     // A bump-environment stage reads its matrix and luminance terms only for a
     // next stage that samples: the matrix when its own texture displaces that
     // sample, the luminance terms when it scales it.

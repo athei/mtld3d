@@ -168,7 +168,9 @@ fn a_draw_without_points_keys_the_fixed_function_source_without_point_scale() {
             tex_coord_dims: [2, 0, 0, 0, 0, 0, 0, 0],
             declared_weights_count: 0,
         };
-        let key = FfState::new().build_vs_key(&states, layout, 0b1, [0; 8]);
+        let key = FfState::new()
+            .build_vs_key(&states, layout, 0b1, [0; 8])
+            .canonical();
         FixedVsSource {
             key,
             max_row_count: 11,

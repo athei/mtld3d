@@ -100,6 +100,40 @@ fn variant(alpha_func: u8) -> VariantKey {
     }
 }
 
+/// The sources a draw keys by when its snapshot records are `vs` and `ps` as they stand.
+fn as_sources<'a>(vs: VsSourceView<'a>, ps: PsSourceView<'a>) -> DrawSources<'a> {
+    DrawSources {
+        vs,
+        ps,
+        vs_record: vs_record(vs),
+        ps_record: ps_record(ps),
+    }
+}
+
+/// [`StageLibraries::lookup_ready`] for records that are their own sources.
+trait LookupViews {
+    /// The handles for `vs`, keyed from the snapshot record `vs_snapshot`, and `ps`.
+    fn lookup_views(
+        &mut self,
+        vs: VsSourceView<'_>,
+        vs_snapshot: VsSourceView<'_>,
+        ps: PsSourceView<'_>,
+        variant: VariantKey,
+    ) -> Option<(StageLibHandles, StageLibHandles)>;
+}
+
+impl LookupViews for StageLibraries {
+    fn lookup_views(
+        &mut self,
+        vs: VsSourceView<'_>,
+        vs_snapshot: VsSourceView<'_>,
+        ps: PsSourceView<'_>,
+        variant: VariantKey,
+    ) -> Option<(StageLibHandles, StageLibHandles)> {
+        self.lookup_ready(&as_sources(vs_snapshot, ps), vs, variant)
+    }
+}
+
 /// A programmable VS and PS whose libraries are both built.
 fn built_pair(
     libraries: &mut StageLibraries,
@@ -129,14 +163,14 @@ fn repeated_records_answer_from_the_memo() {
         "recording leaves the memo empty"
     );
     let first = libraries
-        .lookup_ready(vs_view, vs_view, ps_view, variant(0))
+        .lookup_views(vs_view, vs_view, ps_view, variant(0))
         .map(raw_pair);
     assert_eq!(first, Some((10, 20)));
     assert_eq!(libraries.memo.vs_record, vs_record(vs_view));
     assert_eq!(libraries.memo.ps_record, ps_record(ps_view));
     assert_eq!(
         libraries
-            .lookup_ready(vs_view, vs_view, ps_view, variant(0))
+            .lookup_views(vs_view, vs_view, ps_view, variant(0))
             .map(raw_pair),
         first,
         "a draw naming the same records gets the same libraries"
@@ -155,7 +189,7 @@ fn a_rebound_shader_probes_the_index_for_its_own_record() {
     for (vs, expected) in [(&first_vs, 10), (&second_vs, 30), (&first_vs, 10)] {
         assert_eq!(
             libraries
-                .lookup_ready(
+                .lookup_views(
                     VsSourceView::Programmable(vs),
                     VsSourceView::Programmable(vs),
                     ps_view,
@@ -172,7 +206,7 @@ fn a_rebound_shader_probes_the_index_for_its_own_record() {
     let view = VsSourceView::Programmable(&resent);
     assert_eq!(
         libraries
-            .lookup_ready(view, view, ps_view, variant(0))
+            .lookup_views(view, view, ps_view, variant(0))
             .map(raw_pair),
         Some((10, 20))
     );
@@ -191,7 +225,7 @@ fn a_changed_variant_probes_the_pixel_index() {
     for (key, expected) in [(variant(0), 20), (variant(4), 40), (variant(0), 20)] {
         assert_eq!(
             libraries
-                .lookup_ready(vs_view, vs_view, ps_view, key)
+                .lookup_views(vs_view, vs_view, ps_view, key)
                 .map(raw_pair),
             Some((10, expected)),
             "the pixel library follows the draw's variant on an unchanged record"
@@ -203,7 +237,7 @@ fn a_changed_variant_probes_the_pixel_index() {
     };
     assert_eq!(
         libraries
-            .lookup_ready(vs_view, vs_view, ps_view, flagged)
+            .lookup_views(vs_view, vs_view, ps_view, flagged)
             .map(|_| ()),
         None,
         "a variant that was never built is no memo hit"
@@ -222,7 +256,7 @@ fn a_rebuild_or_an_adopted_library_replaces_the_memoised_handles() {
     );
     assert_eq!(
         libraries
-            .lookup_ready(vs_view, vs_view, ps_view, variant(0))
+            .lookup_views(vs_view, vs_view, ps_view, variant(0))
             .map(raw_pair),
         Some((10, 20))
     );
@@ -234,7 +268,7 @@ fn a_rebuild_or_an_adopted_library_replaces_the_memoised_handles() {
     );
     assert_eq!(
         libraries
-            .lookup_ready(vs_view, vs_view, ps_view, variant(0))
+            .lookup_views(vs_view, vs_view, ps_view, variant(0))
             .map(raw_pair),
         Some((50, 20))
     );
@@ -242,7 +276,7 @@ fn a_rebuild_or_an_adopted_library_replaces_the_memoised_handles() {
     libraries.record_ps(ps_view, variant(0), Some(handles(60)));
     assert_eq!(
         libraries
-            .lookup_ready(vs_view, vs_view, ps_view, variant(0))
+            .lookup_views(vs_view, vs_view, ps_view, variant(0))
             .map(raw_pair),
         Some((50, 60))
     );
@@ -250,7 +284,7 @@ fn a_rebuild_or_an_adopted_library_replaces_the_memoised_handles() {
     libraries.record_programmable_ps(ps.ps_id, variant(0), None);
     assert_eq!(
         libraries
-            .lookup_ready(vs_view, vs_view, ps_view, variant(0))
+            .lookup_views(vs_view, vs_view, ps_view, variant(0))
             .map(|_| ()),
         None
     );
@@ -269,7 +303,7 @@ fn a_recycled_record_address_misses_after_the_packet_boundary() {
     let address = vs_record(VsSourceView::Programmable(&vs));
     assert_eq!(
         libraries
-            .lookup_ready(
+            .lookup_views(
                 VsSourceView::Programmable(&vs),
                 VsSourceView::Programmable(&vs),
                 ps_view,
@@ -289,7 +323,7 @@ fn a_recycled_record_address_misses_after_the_packet_boundary() {
     );
     assert_eq!(
         libraries
-            .lookup_ready(view, view, ps_view, variant(0))
+            .lookup_views(view, view, ps_view, variant(0))
             .map(raw_pair),
         Some((70, 20)),
         "the recycled address answers for the record now stored there"
@@ -305,14 +339,14 @@ fn a_recycled_record_without_the_packet_boundary_trips_the_memo_check() {
     let mut vs = programmable_vs(1);
     built_pair(&mut libraries, &vs, &ps);
     let ps_view = PsSourceView::Programmable(&ps);
-    let _ = libraries.lookup_ready(
+    let _ = libraries.lookup_views(
         VsSourceView::Programmable(&vs),
         VsSourceView::Programmable(&vs),
         ps_view,
         variant(0),
     );
     vs.vs_id = ProgramId::from_shader_reply(9);
-    let _ = libraries.lookup_ready(
+    let _ = libraries.lookup_views(
         VsSourceView::Programmable(&vs),
         VsSourceView::Programmable(&vs),
         ps_view,
@@ -334,7 +368,7 @@ fn a_device_reset_forgets_the_memo_and_the_failures() {
     );
     assert_eq!(
         libraries
-            .lookup_ready(vs_view, vs_view, ps_view, variant(0))
+            .lookup_views(vs_view, vs_view, ps_view, variant(0))
             .map(raw_pair),
         Some((10, 20))
     );
@@ -348,7 +382,7 @@ fn a_device_reset_forgets_the_memo_and_the_failures() {
     );
     assert_eq!(
         libraries
-            .lookup_ready(vs_view, vs_view, ps_view, variant(0))
+            .lookup_views(vs_view, vs_view, ps_view, variant(0))
             .map(raw_pair),
         Some((10, 20)),
         "built libraries survive the reset"
@@ -357,7 +391,7 @@ fn a_device_reset_forgets_the_memo_and_the_failures() {
     assert_eq!((libraries.memo.vs_record, libraries.memo.ps_record), (0, 0));
     assert_eq!(
         libraries
-            .lookup_ready(vs_view, vs_view, ps_view, variant(0))
+            .lookup_views(vs_view, vs_view, ps_view, variant(0))
             .map(|_| ()),
         None
     );
@@ -383,7 +417,7 @@ fn fixed_function_records_are_tagged_and_keyed_by_content() {
     for (source, expected) in [(&vs, 80), (&fogged, 82), (&vs, 80)] {
         assert_eq!(
             libraries
-                .lookup_ready(
+                .lookup_views(
                     VsSourceView::FixedFunction(source),
                     VsSourceView::FixedFunction(source),
                     ps_view,
@@ -396,7 +430,7 @@ fn fixed_function_records_are_tagged_and_keyed_by_content() {
     let specular = fixed_ps(true);
     assert_eq!(
         libraries
-            .lookup_ready(
+            .lookup_views(
                 view,
                 view,
                 PsSourceView::FixedFunction(&specular),
@@ -526,7 +560,7 @@ fn lod_table_copies_at_one_address_answer_for_their_own_snapshot_records() {
     let mut slot = with_lod_table(&first);
     let answer = |libraries: &mut StageLibraries, keyed: &ProgrammableVsSource, record| {
         libraries
-            .lookup_ready(
+            .lookup_views(
                 VsSourceView::Programmable(keyed),
                 VsSourceView::Programmable(record),
                 ps_view,
@@ -548,15 +582,10 @@ fn lod_table_copies_at_one_address_answer_for_their_own_snapshot_records() {
         Some((10, 20)),
         "one record keyed with and without the table is two memo identities"
     );
+    let record = VsSourceView::Programmable(&first);
     assert_ne!(
-        vs_memo_identity(
-            VsSourceView::Programmable(&slot),
-            VsSourceView::Programmable(&first)
-        ),
-        vs_memo_identity(
-            VsSourceView::Programmable(&first),
-            VsSourceView::Programmable(&first)
-        )
+        vs_memo_identity(VsSourceView::Programmable(&slot), record, vs_record(record)),
+        vs_memo_identity(record, record, vs_record(record))
     );
 }
 
@@ -564,12 +593,184 @@ fn lod_table_copies_at_one_address_answer_for_their_own_snapshot_records() {
 fn a_fixed_function_record_keyed_without_point_scale_is_a_memo_identity_of_its_own() {
     let mut record = fixed_vs(0);
     record.key.flags.insert(FfVsFlags::POINT_SCALE);
-    let keyed = record
+    let snapshot = VsSourceView::FixedFunction(&record);
+    let ps = fixed_ps(false);
+    let mut sources = CanonicalSources::default();
+    let draw = sources.resolve(snapshot, PsSourceView::FixedFunction(&ps));
+    let VsSourceView::FixedFunction(canonical) = draw.vs else {
+        panic!("a fixed-function record resolves to a fixed-function source");
+    };
+    let keyed = canonical
         .without_point_scale()
         .expect("a scaled key has a copy");
-    let identity = |vs| vs_memo_identity(vs, VsSourceView::FixedFunction(&record));
-    let own = identity(VsSourceView::FixedFunction(&record));
+    let identity = |vs| vs_memo_identity(vs, draw.vs, draw.vs_record);
+    let own = identity(draw.vs);
     let copy = identity(VsSourceView::FixedFunction(&keyed));
-    assert_eq!(own, vs_record(VsSourceView::FixedFunction(&record)));
+    assert_eq!(
+        own,
+        vs_record(snapshot),
+        "the snapshot record names the source"
+    );
     assert_eq!(copy, own | 0b10);
+}
+
+/// An unlit fixed-function vertex source, with `D3DRS_COLORVERTEX` as given.
+fn unlit_vs(color_vertex: bool) -> FixedVsSource {
+    let mut source = fixed_vs(0);
+    source.key.flags.set(FfVsFlags::COLOR_VERTEX, color_vertex);
+    source
+}
+
+#[test]
+fn raw_keys_that_differ_in_an_unread_state_share_one_library_and_one_disk_key() {
+    // An unlit vertex function reads no material source, so the vertex
+    // colour switch is state the API thread sends and the shader never reads.
+    let (plain, coloured) = (unlit_vs(false), unlit_vs(true));
+    assert_ne!(plain.key, coloured.key, "the raw keys differ");
+    let ps = fixed_ps(false);
+    let ps_view = PsSourceView::FixedFunction(&ps);
+    let mut libraries = StageLibraries::default();
+    libraries.record_ff_ps(ps.key.canonical(), variant(0), Some(handles(90)));
+
+    let mut sources = CanonicalSources::default();
+    let draw = sources.resolve(VsSourceView::FixedFunction(&plain), ps_view);
+    let plain_disk_key = draw.vs.disk_key();
+    libraries.record_vs(draw.vs, Some(handles(80)));
+    assert_eq!(
+        libraries
+            .lookup_ready(&draw, draw.vs, variant(0))
+            .map(raw_pair),
+        Some((80, 90))
+    );
+
+    libraries.begin_packet();
+    let mut sources = CanonicalSources::default();
+    let draw = sources.resolve(VsSourceView::FixedFunction(&coloured), ps_view);
+    assert_eq!(draw.vs.disk_key(), plain_disk_key, "one disk record");
+    assert_eq!(
+        libraries
+            .lookup_ready(&draw, draw.vs, variant(0))
+            .map(raw_pair),
+        Some((80, 90)),
+        "the other raw key finds the library the first one built"
+    );
+}
+
+/// The canonical vertex key the slot holds.
+fn held_vs_key(sources: &CanonicalSources) -> &FfVsKey {
+    &sources.vs.as_ref().expect("a resolved slot").source.key
+}
+
+/// The canonical pixel key the slot holds.
+fn held_ps_key(sources: &CanonicalSources) -> &FfPsKey {
+    &sources.ps.as_ref().expect("a resolved slot").source.key
+}
+
+#[test]
+fn a_resolved_record_does_not_run_the_canonical_pass_again() {
+    let (vs, ps) = (unlit_vs(true), fixed_ps(false));
+    let (vs_view, ps_view) = (
+        VsSourceView::FixedFunction(&vs),
+        PsSourceView::FixedFunction(&ps),
+    );
+    let mut sources = CanonicalSources::default();
+    let _ = sources.resolve(vs_view, ps_view);
+    assert_eq!(*held_vs_key(&sources), vs.key.canonical());
+    assert_eq!(*held_ps_key(&sources), ps.key.canonical());
+    // A pass that ran again would overwrite these marks with the canonical keys.
+    let vs_mark = fixed_vs(5).key;
+    let ps_mark = FfPsKey {
+        tt_projected_mask: 0x80,
+        ..fixed_ps(true).key
+    };
+    sources.vs.as_mut().expect("a resolved slot").source.key = vs_mark.clone();
+    sources.ps.as_mut().expect("a resolved slot").source.key = ps_mark.clone();
+    let draw = sources.resolve(vs_view, ps_view);
+    assert_eq!(draw.vs_record, vs_record(vs_view));
+    assert_eq!(draw.ps_record, ps_record(ps_view));
+    assert_eq!(
+        *held_vs_key(&sources),
+        vs_mark,
+        "the same record reads the copy"
+    );
+    assert_eq!(*held_ps_key(&sources), ps_mark);
+
+    // A snapshot that re-sends unchanged states puts equal keys at new
+    // addresses: the copies answer for them without the pass.
+    let vertex_again = unlit_vs(true);
+    let mut pixel_again = fixed_ps(false);
+    pixel_again.bump_env = true;
+    let resent = (
+        VsSourceView::FixedFunction(&vertex_again),
+        PsSourceView::FixedFunction(&pixel_again),
+    );
+    let draw = sources.resolve(resent.0, resent.1);
+    assert_eq!(draw.vs_record, vs_record(resent.0));
+    assert_eq!(draw.ps_record, ps_record(resent.1));
+    let PsSourceView::FixedFunction(source) = draw.ps else {
+        panic!("a fixed-function record resolves to a fixed-function source");
+    };
+    assert!(
+        source.bump_env,
+        "the record's own bump flag reaches the copy"
+    );
+    assert_eq!(
+        *held_vs_key(&sources),
+        vs_mark,
+        "an equal raw key reads the copy"
+    );
+    assert_eq!(*held_ps_key(&sources), ps_mark);
+    let _ = sources.resolve(resent.0, resent.1);
+    assert_eq!(
+        *held_vs_key(&sources),
+        vs_mark,
+        "the new address is the slot's"
+    );
+
+    // A record whose key differs runs the pass.
+    let fogged = fixed_vs(3);
+    let specular = fixed_ps(true);
+    let _ = sources.resolve(
+        VsSourceView::FixedFunction(&fogged),
+        PsSourceView::FixedFunction(&specular),
+    );
+    assert_eq!(*held_vs_key(&sources), fogged.key.canonical());
+    assert_eq!(*held_ps_key(&sources), specular.key.canonical());
+}
+
+#[test]
+fn a_programmable_record_is_its_own_source() {
+    let (vs, ps) = (programmable_vs(1), programmable_ps(2));
+    let (vs_view, ps_view) = (
+        VsSourceView::Programmable(&vs),
+        PsSourceView::Programmable(&ps),
+    );
+    let mut sources = CanonicalSources::default();
+    let draw = sources.resolve(vs_view, ps_view);
+    assert_eq!(vs_record(draw.vs), vs_record(vs_view));
+    assert_eq!(ps_record(draw.ps), ps_record(ps_view));
+    assert_eq!(
+        (draw.vs_record, draw.ps_record),
+        (vs_record(vs_view), ps_record(ps_view))
+    );
+    assert!(sources.vs.is_none() && sources.ps.is_none());
+}
+
+#[test]
+fn the_canonical_pixel_copy_binds_what_its_cascade_reads() {
+    let mut ps = fixed_ps(false);
+    ps.sampled_stage_mask = 0xFF;
+    ps.constant_rows = 9;
+    let canonical = ps.key.canonical();
+    let vs = fixed_vs(0);
+    let mut sources = CanonicalSources::default();
+    let draw = sources.resolve(
+        VsSourceView::FixedFunction(&vs),
+        PsSourceView::FixedFunction(&ps),
+    );
+    let PsSourceView::FixedFunction(source) = draw.ps else {
+        panic!("a fixed-function record resolves to a fixed-function source");
+    };
+    assert_eq!(source.sampled_stage_mask, canonical.sampled_stage_mask());
+    assert_eq!(source.constant_rows, canonical.constant_rows());
 }

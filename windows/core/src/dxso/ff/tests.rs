@@ -87,7 +87,7 @@ fn premultiplied_blend_reads_unmodified_texture_alpha_for_both_channels() {
         alpha_arg2: narrow(D3DTA_CURRENT),
         flags: FfStageFlags::HAS_TEXTURE,
     };
-    assert_eq!(ps.sampled_stage_mask(), 1);
+    assert_eq!(ps.emitted_stage_mask(), 1);
     assert_eq!(
         ps.constant_rows(),
         1,
@@ -108,7 +108,7 @@ fn premultiplied_blend_reads_unmodified_texture_alpha_for_both_channels() {
     );
 
     ps.stages[0].flags.remove(FfStageFlags::HAS_TEXTURE);
-    assert_eq!(ps.sampled_stage_mask(), 0);
+    assert_eq!(ps.emitted_stage_mask(), 0);
     let missing = emit_ps_ff(&ps, VariantKey::default());
     assert!(!missing.contains("[[texture(0)]]"), "{missing}");
     assert!(
@@ -145,7 +145,7 @@ fn implicit_texture_alpha_blend_without_a_texture_selects_arg2() {
         alpha_arg2: narrow(D3DTA_TFACTOR),
         flags: FfStageFlags::empty(),
     };
-    assert_eq!(ps.sampled_stage_mask(), 0);
+    assert_eq!(ps.emitted_stage_mask(), 0);
     let missing = emit_ps_ff(&ps, VariantKey::default());
     assert!(!missing.contains("[[texture(0)]]"), "{missing}");
     assert!(
@@ -1070,7 +1070,7 @@ impl PsLocalSweep {
     fn check(&mut self, ps: &FfPsKey, variant: VariantKey) {
         let msl = emit_ps_ff(ps, variant);
         assert_eq!(
-            (ps.sampled_stage_mask(), ps.reads_temp()),
+            (ps.emitted_stage_mask(), ps.reads_temp()),
             text_sampled_stages_and_temp(ps),
             "the key's sampled stages and temporary reader differ from the text's for {ps:?}:\n{msl}"
         );
@@ -1177,6 +1177,11 @@ fn constant_rows_read(msl: &str) -> u8 {
 }
 
 /// The canonical form of `ps` emits `msl`, is its own canonical form, and binds every row it reads.
+///
+/// The raw key binds at least the canonical key's rows, since the API thread
+/// sizes the constant upload from the raw key and the encoder binds the
+/// canonical key's count. The canonical key's bound textures are the stages
+/// the function samples.
 fn assert_canonical_emits_the_same(ps: &FfPsKey, variant: VariantKey, msl: &str) {
     let canonical = ps.canonical();
     assert_eq!(
@@ -1190,9 +1195,18 @@ fn assert_canonical_emits_the_same(ps: &FfPsKey, variant: VariantKey, msl: &str)
         "{canonical:?} binds {} constant rows and the text reads more:\n{msl}",
         canonical.constant_rows()
     );
+    assert!(
+        ps.constant_rows() >= canonical.constant_rows(),
+        "the raw key {ps:?} uploads fewer rows than {canonical:?} binds"
+    );
+    assert_eq!(
+        canonical.emitted_stage_mask(),
+        ps.emitted_stage_mask(),
+        "{ps:?}"
+    );
     assert_eq!(
         canonical.sampled_stage_mask(),
-        ps.sampled_stage_mask(),
+        ps.emitted_stage_mask(),
         "{ps:?}"
     );
 }
@@ -2326,7 +2340,7 @@ fn a_texture_sample_and_a_temporary_nothing_reads_are_not_emitted() {
     assert!(!dropped.contains("temp"), "{dropped}");
     // The texture and sampler arguments follow the sampled stages, the set the
     // encoder binds, so an unsampled texture is not declared either.
-    assert_eq!(ps.sampled_stage_mask(), 0);
+    assert_eq!(ps.emitted_stage_mask(), 0);
     assert!(!dropped.contains("[[texture(0)]]"), "{dropped}");
     assert!(!dropped.contains("[[sampler(0)]]"), "{dropped}");
     assert!(
@@ -3797,7 +3811,7 @@ fn disabled_alpha_samples_no_texture_the_color_does_not_read() {
         "{msl}"
     );
     // The declaration follows the sample, not the bound texture.
-    assert_eq!(key.sampled_stage_mask(), 0);
+    assert_eq!(key.emitted_stage_mask(), 0);
     assert!(!msl.contains("[[texture(1)]]"), "{msl}");
 }
 
@@ -3856,7 +3870,7 @@ fn modulate_alpha_add_color_nontexture_inputs_add_no_sampler_or_uniform() {
     assert!(!msl.contains("[[texture("));
     assert!(!msl.contains("[[sampler("));
     assert_eq!(key.constant_rows(), 0);
-    assert_eq!(key.sampled_stage_mask(), 0);
+    assert_eq!(key.emitted_stage_mask(), 0);
     assert!(msl.contains("saturate((1.0 - in.color0) + ((1.0 - in.color0)).a * current)"));
 }
 
@@ -3945,7 +3959,7 @@ fn modulate_color_add_alpha_nontexture_inputs_add_no_sampler_or_uniform() {
     assert!(!msl.contains("[[texture("));
     assert!(!msl.contains("[[sampler("));
     assert_eq!(key.constant_rows(), 0);
-    assert_eq!(key.sampled_stage_mask(), 0);
+    assert_eq!(key.emitted_stage_mask(), 0);
     assert!(msl.contains("saturate((1.0 - in.color0) * current + ((1.0 - in.color0)).a)"));
 }
 
@@ -4156,7 +4170,7 @@ fn modulate_inv_color_add_alpha_nontexture_inputs_add_no_resource() {
     assert!(!msl.contains("[[texture("));
     assert!(!msl.contains("[[sampler("));
     assert_eq!(key.constant_rows(), 0);
-    assert_eq!(key.sampled_stage_mask(), 0);
+    assert_eq!(key.emitted_stage_mask(), 0);
     assert!(msl.contains("saturate((1.0 - (1.0 - in.color0)) * current + ((1.0 - in.color0)).a)"));
 }
 

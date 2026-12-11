@@ -19,6 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use libraries::DrawSources;
 use log::{Level, debug, error, log_enabled, trace, warn};
 use mtld3d_core::{
     async_compile::{
@@ -675,12 +676,11 @@ impl FrameEncoder {
     #[inline]
     pub fn lookup_libraries(
         &mut self,
+        sources: &DrawSources<'_>,
         vs: VsSourceView<'_>,
-        vs_snapshot: VsSourceView<'_>,
-        ps: PsSourceView<'_>,
         variant: VariantKey,
     ) -> Option<(StageLibHandles, StageLibHandles)> {
-        self.libraries.lookup_ready(vs, vs_snapshot, ps, variant)
+        self.libraries.lookup_ready(sources, vs, variant)
     }
 
     /// Resolve the VS library for a draw.

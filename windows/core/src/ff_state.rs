@@ -17,21 +17,21 @@ use std::collections::BTreeMap;
 
 use bitflags::bitflags;
 use mtld3d_types::{
-    D3DCMP_GREATEREQUAL, D3DCMP_NEVER, D3DCOLORVALUE, D3DLIGHT_DIRECTIONAL, D3DLIGHT_POINT,
-    D3DLIGHT_SPOT, D3DLIGHT9, D3DMATERIAL9, D3DMATRIX, D3DRS_ALPHAFUNC, D3DRS_ALPHAREF,
-    D3DRS_ALPHATESTENABLE, D3DRS_AMBIENT, D3DRS_AMBIENTMATERIALSOURCE, D3DRS_COLORVERTEX,
-    D3DRS_DEPTHBIAS, D3DRS_DIFFUSEMATERIALSOURCE, D3DRS_EMISSIVEMATERIALSOURCE, D3DRS_FOGCOLOR,
-    D3DRS_FOGDENSITY, D3DRS_FOGENABLE, D3DRS_FOGEND, D3DRS_FOGSTART, D3DRS_FOGTABLEMODE,
-    D3DRS_FOGVERTEXMODE, D3DRS_INDEXEDVERTEXBLENDENABLE, D3DRS_LIGHTING, D3DRS_LOCALVIEWER,
-    D3DRS_NORMALIZENORMALS, D3DRS_POINTSCALEENABLE, D3DRS_POINTSPRITEENABLE, D3DRS_RANGEFOGENABLE,
-    D3DRS_SPECULARENABLE, D3DRS_SPECULARMATERIALSOURCE, D3DRS_TEXTUREFACTOR, D3DRS_VERTEXBLEND,
-    D3DTA_ALPHAREPLICATE, D3DTA_COMPLEMENT, D3DTA_CONSTANT, D3DTA_CURRENT, D3DTA_TEMP,
-    D3DTOP_DISABLE, D3DTOP_LERP, D3DTSS_ALPHAARG0, D3DTSS_ALPHAARG1, D3DTSS_ALPHAARG2,
-    D3DTSS_ALPHAOP, D3DTSS_BUMPENVLOFFSET, D3DTSS_BUMPENVLSCALE, D3DTSS_BUMPENVMAT00,
-    D3DTSS_BUMPENVMAT01, D3DTSS_BUMPENVMAT10, D3DTSS_BUMPENVMAT11, D3DTSS_COLORARG0,
-    D3DTSS_COLORARG1, D3DTSS_COLORARG2, D3DTSS_COLOROP, D3DTSS_CONSTANT, D3DTSS_RESULTARG,
-    D3DTSS_TEXCOORDINDEX, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_PROJECTED, RENDER_STATE_COUNT,
-    StateBlockType, TEXTURE_STAGE_STATE_COUNT, texture_stage_state_defaults,
+    D3DCOLORVALUE, D3DLIGHT_DIRECTIONAL, D3DLIGHT_POINT, D3DLIGHT_SPOT, D3DLIGHT9, D3DMATERIAL9,
+    D3DMATRIX, D3DRS_ALPHAFUNC, D3DRS_ALPHAREF, D3DRS_ALPHATESTENABLE, D3DRS_AMBIENT,
+    D3DRS_AMBIENTMATERIALSOURCE, D3DRS_COLORVERTEX, D3DRS_DEPTHBIAS, D3DRS_DIFFUSEMATERIALSOURCE,
+    D3DRS_EMISSIVEMATERIALSOURCE, D3DRS_FOGCOLOR, D3DRS_FOGDENSITY, D3DRS_FOGENABLE, D3DRS_FOGEND,
+    D3DRS_FOGSTART, D3DRS_FOGTABLEMODE, D3DRS_FOGVERTEXMODE, D3DRS_INDEXEDVERTEXBLENDENABLE,
+    D3DRS_LIGHTING, D3DRS_LOCALVIEWER, D3DRS_NORMALIZENORMALS, D3DRS_POINTSCALEENABLE,
+    D3DRS_POINTSPRITEENABLE, D3DRS_RANGEFOGENABLE, D3DRS_SPECULARENABLE,
+    D3DRS_SPECULARMATERIALSOURCE, D3DRS_TEXTUREFACTOR, D3DRS_VERTEXBLEND, D3DTA_ALPHAREPLICATE,
+    D3DTA_COMPLEMENT, D3DTA_CONSTANT, D3DTA_CURRENT, D3DTA_TEMP, D3DTOP_DISABLE, D3DTOP_LERP,
+    D3DTSS_ALPHAARG0, D3DTSS_ALPHAARG1, D3DTSS_ALPHAARG2, D3DTSS_ALPHAOP, D3DTSS_BUMPENVLOFFSET,
+    D3DTSS_BUMPENVLSCALE, D3DTSS_BUMPENVMAT00, D3DTSS_BUMPENVMAT01, D3DTSS_BUMPENVMAT10,
+    D3DTSS_BUMPENVMAT11, D3DTSS_COLORARG0, D3DTSS_COLORARG1, D3DTSS_COLORARG2, D3DTSS_COLOROP,
+    D3DTSS_CONSTANT, D3DTSS_RESULTARG, D3DTSS_TEXCOORDINDEX, D3DTSS_TEXTURETRANSFORMFLAGS,
+    D3DTTFF_PROJECTED, RENDER_STATE_COUNT, StateBlockType, TEXTURE_STAGE_STATE_COUNT,
+    texture_stage_state_defaults,
 };
 
 use crate::{
@@ -1225,31 +1225,20 @@ impl FfState {
         Some(D3DMATRIX { m: r })
     }
 
-    /// The fixed-function vertex key of the current state.
+    /// The fixed-function vertex key of the render and stage states as set.
     ///
     /// `bound_texture_mask` has bit `i` set if stage `i` has a texture bound,
     /// which decides the stages that need a texture coordinate varying. The
-    /// key is canonical ([`FfVsKey::canonical`]): two states whose vertex
-    /// functions emit the same text build one key.
-    #[must_use]
-    pub fn build_vs_key(
-        &self,
-        render_states: &[u32; RENDER_STATE_COUNT],
-        layout: FfVsLayout,
-        bound_texture_mask: u8,
-        passthrough: [u8; MAX_LINKED_INPUTS],
-    ) -> FfVsKey {
-        self.build_raw_vs_key(render_states, layout, bound_texture_mask, passthrough)
-            .canonical()
-    }
-
-    /// The vertex key before the canonical pass, holding the render and stage states as set.
+    /// encoder keys the shader by the canonical form of this key
+    /// ([`FfVsKey::canonical`]), so the API thread spends nothing on the
+    /// values the vertex function does not read.
     ///
     /// # Panics
     ///
     /// Panics if the texture coordinate count exceeds 8, which the clamp
     /// below rules out.
-    fn build_raw_vs_key(
+    #[must_use]
+    pub fn build_vs_key(
         &self,
         render_states: &[u32; RENDER_STATE_COUNT],
         layout: FfVsLayout,
@@ -1433,23 +1422,18 @@ impl FfState {
         }
     }
 
-    /// The fixed-function pixel key of the current state.
+    /// The fixed-function pixel key of the active stage states as set.
     ///
     /// `bound_texture_mask` has bit `i` set if stage `i` has a texture bound.
-    /// The key is canonical ([`FfPsKey::canonical`]): two states whose
-    /// cascades emit one fragment function build one key.
+    /// The encoder keys the shader by the canonical form of this key
+    /// ([`FfPsKey::canonical`]).
+    ///
+    /// # Panics
+    ///
+    /// Panics if a stage index exceeds `u8::MAX`, which is unreachable: the
+    /// array holds the eight D3D9 stages.
     #[must_use]
     pub fn build_ps_key(
-        &self,
-        render_states: &[u32; RENDER_STATE_COUNT],
-        bound_texture_mask: u8,
-    ) -> FfPsKey {
-        self.build_raw_ps_key(render_states, bound_texture_mask)
-            .canonical()
-    }
-
-    /// The pixel key before the canonical pass, holding the active stage states as set.
-    fn build_raw_ps_key(
         &self,
         render_states: &[u32; RENDER_STATE_COUNT],
         bound_texture_mask: u8,
@@ -1567,16 +1551,11 @@ impl FfState {
             // Derived on the encoder thread from the draw's two shaders.
             linked_input_mask: 0,
             alpha_func: if alpha_test_on {
-                variant_alpha_func(crate::render_state::enum_value(
-                    render_states,
-                    D3DRS_ALPHAFUNC,
-                ))
+                crate::render_state::enum_value(render_states, D3DRS_ALPHAFUNC)
             } else {
                 0
             },
-            // The pixel shader blends the interpolated vertex factor whatever
-            // formula the vertex stage used, so it keys on the blend alone.
-            fog_mode: u8::from(fog.vertex_mode != 0),
+            fog_mode: fog.vertex_mode,
             fog_table_mode: fog.table_mode,
             // depth_sampler_mask / depth_fetch_mask / volume_sampler_mask /
             // tt_projected_mask are per-bind-state / texture-stage properties
@@ -2060,19 +2039,6 @@ impl FfState {
             *chunk = v.to_le_bytes();
         }
         bytes
-    }
-}
-
-/// The `D3DRS_ALPHAFUNC` value a variant keys on while the alpha test is on.
-///
-/// `D3DCMP_NEVER` to `D3DCMP_GREATEREQUAL` each compile a test of their own.
-/// `D3DCMP_ALWAYS` discards nothing, as a disabled test does, and both pixel
-/// emitters pass every fragment for a value outside `D3DCMPFUNC`, so all of
-/// those key as 0, the variant without a test.
-fn variant_alpha_func(func: u8) -> u8 {
-    match u32::from(func) {
-        D3DCMP_NEVER..=D3DCMP_GREATEREQUAL => func,
-        _ => 0,
     }
 }
 

@@ -60,7 +60,7 @@ static VS_DRAW_DEFAULT: std::sync::LazyLock<[u8; VS_DRAW_BYTES]> = std::sync::La
     )
 });
 
-use super::encoder::{FrameEncoder, StageLibHandles};
+use super::encoder::{CanonicalSources, FrameEncoder, StageLibHandles};
 
 /// Sub-target for the per-`(VS, PS, state)` diagnostic from the depth-bias site below.
 ///
@@ -320,14 +320,23 @@ fn resolve_pipeline_slow(
 /// [`DrawView::new`] has already rejected malformed draw fields, so nothing
 /// here fails.
 ///
+/// `sources` holds the canonical copies of the packet's fixed-function
+/// records, and lives for the packet.
+///
 /// # Safety
 /// The view must belong to the authentic admitted packet. Its captured bytes and
 /// backing allocations remain immutable and retained until submit completion. The
 /// tokens in `snap` must have been decoded from records retained by that packet.
-pub unsafe fn emit_draw(enc: &mut FrameEncoder, snap: &CurrentSnapshot, draw: &DrawView<'_>) {
+pub unsafe fn emit_draw(
+    enc: &mut FrameEncoder,
+    snap: &CurrentSnapshot,
+    sources: &mut CanonicalSources,
+    draw: &DrawView<'_>,
+) {
     emit_draw_view(
         enc,
         snap,
+        sources,
         draw.metal_primitive(),
         draw.vertices(),
         draw.indices(),
@@ -337,6 +346,7 @@ pub unsafe fn emit_draw(enc: &mut FrameEncoder, snap: &CurrentSnapshot, draw: &D
 fn emit_draw_view(
     enc: &mut FrameEncoder,
     snap: &CurrentSnapshot,
+    sources: &mut CanonicalSources,
     metal_prim: PrimitiveType,
     vertex_source: &VertexView<'_>,
     index_source: &IndexView<'_>,
@@ -364,13 +374,20 @@ fn emit_draw_view(
         .as_ref()
         .expect("emit_draw: stage_bindings not populated");
     let attrs = snap.attrs.expect("emit_draw: attrs not populated");
-    // The snapshot's own VS record. Its address is the record's identity in
-    // the library memo, which `vs` below may not keep.
-    let vs_snapshot: VsSourceView<'_> = snap
-        .vs
-        .as_ref()
-        .expect("emit_draw: vs not populated")
-        .as_ref();
+    // The snapshot's two records, each fixed-function key in its canonical
+    // form. The records' addresses stay their identities in the library memo,
+    // which neither the canonical copies nor `vs` below keep.
+    let draw_sources = sources.resolve(
+        snap.vs
+            .as_ref()
+            .expect("emit_draw: vs not populated")
+            .as_ref(),
+        snap.ps
+            .as_ref()
+            .expect("emit_draw: ps not populated")
+            .as_ref(),
+    );
+    let vs_snapshot = draw_sources.vs;
     // What a programmable VS reads, read once for the key below and for the
     // vertex texture binds.
     let vs_reads = match vs_snapshot {
@@ -385,8 +402,8 @@ fn emit_draw_view(
     // the slots the shader declares alone; a draw that differs only in other
     // slots keeps its library. A fixed-function key drops its point scale on
     // a draw that rasterizes no points, the one primitive that reads the
-    // size. The keyed copy is a local, so the memo lookup names the snapshot
-    // record alongside it.
+    // size. The keyed copy is a local, so the memo lookup names the draw's
+    // sources alongside it.
     let vs_keyed_source;
     let ff_vs_keyed_source;
     let vs = match vs_snapshot {
@@ -413,11 +430,7 @@ fn emit_draw_view(
             }
         }
     };
-    let ps: PsSourceView<'_> = snap
-        .ps
-        .as_ref()
-        .expect("emit_draw: ps not populated")
-        .as_ref();
+    let ps = draw_sources.ps;
     let variant = snap.variant.expect("emit_draw: variant not populated");
     // The snapshot records what the app bound; the pass records what Metal
     // will accept. A depth surface that disagrees with render target 0 on
@@ -873,7 +886,7 @@ fn emit_draw_view(
     //    installs finished builds before probing again and queues both
     //    stages before deciding whether to wait, defer or skip the draw.
     let t_lookup = CycleAddTimer::start(enc.op_sub_detail_ptr(OpSubDetail::RLookup));
-    let libraries = enc.lookup_libraries(vs, vs_snapshot, ps, ps_variant);
+    let libraries = enc.lookup_libraries(&draw_sources, vs, ps_variant);
     let Some((vs_handles, ps_handles)) = libraries.or_else(|| {
         resolve_libraries_slow(
             enc,

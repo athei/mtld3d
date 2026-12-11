@@ -232,10 +232,14 @@ colour, and the vertex key drops the kinds of undeclared vertex fetch slots, so
 draws that differ only there share a library. A fixed-function pixel variant
 keeps the sampler kinds of the stages its cascade samples alone
 (`ProgramReads::fixed_function`), and a fixed-function vertex key drops its
-point scale on a draw that rasterizes no points. The fixed-function keys
-themselves are canonical where the API thread builds them
-(`FfVsKey::canonical`, `FfPsKey::canonical`): two states whose functions emit
-the same text build one key. A record address names one
+point scale on a draw that rasterizes no points. Every pixel variant keys any
+vertex fog formula as one and an alpha test that discards nothing as no test.
+The API thread sends the fixed-function keys as the state set them; the
+encoder replaces each with its canonical form (`FfVsKey::canonical`,
+`FfPsKey::canonical`, through `CanonicalSources` in
+`unix/unix/src/encoder/compile/libraries.rs`) the first time a packet's draw
+names its record, so two states whose functions emit the same text share one
+key, library, disk record and pipeline. A record address names one
 immutable record only while its packet replays, so `begin_frame` forgets the
 entry before each packet, as does every write to a library index. The
 depth-stencil resolve keeps the previous draw's `DepthStencilSnapshot` and

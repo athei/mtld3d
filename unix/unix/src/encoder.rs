@@ -123,7 +123,7 @@ mod compile;
 mod depth;
 
 mod upload_view;
-pub use compile::StretchCopyTargets;
+pub use compile::{StretchCopyTargets, libraries::CanonicalSources};
 pub use mtld3d_core::encoder_data::{
     BlitSide, ColorFillTarget, ColorRegionUpdate, ColorRtBinding, DepthTransfer, ResampledUpload,
     RetiredColorTarget, TextureUploadJob,
@@ -10004,6 +10004,8 @@ fn run_frame(
     {
         let _ops = mtld3d_core::perf::CycleSetTimer::start(enc.perf.op_cycles_ptr());
         let mut idx = 0usize;
+        // Keyed by record address, which names one record only within this packet.
+        let mut sources = CanonicalSources::default();
         loop {
             let consume =
                 |command: mtld3d_core::encoder_packet::CommandView<'_>,
@@ -10074,7 +10076,14 @@ fn run_frame(
                                 .count_draw(matches!(draw.vertices(), VertexView::Up { .. }));
                             // SAFETY: this packet retains authentic capture and backing addresses
                             // through the final submit CPU reader, including failure quarantine.
-                            unsafe { draw::emit_draw(enc, state.draw_reader().snapshot(), &draw) };
+                            unsafe {
+                                draw::emit_draw(
+                                    enc,
+                                    state.draw_reader().snapshot(),
+                                    &mut sources,
+                                    &draw,
+                                );
+                            };
                         }
                         EncoderOpcode::AdoptProgram => {
                             let record = mtld3d_core::encoder_records::borrow::<

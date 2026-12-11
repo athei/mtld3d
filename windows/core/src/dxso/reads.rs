@@ -7,6 +7,8 @@
 //! program and narrows each draw's key to it, so those draws share one
 //! library.
 
+use mtld3d_types::{D3DCMP_GREATEREQUAL, D3DCMP_NEVER};
+
 use super::{
     emit::{VariantFlags, VariantKey, VsSamplerKinds, declared_ps_samplers, explicit_lod_samplers},
     ir::{DxsoProgram, ShaderType},
@@ -127,11 +129,16 @@ impl ProgramReads {
     ///   flags of the outputs it exports.
     /// - `NO_DEPTH_ATTACHMENT` stays only for a program that writes depth, and
     ///   `FLAT_SHADE` only for one that reads a colour input.
+    /// - `fog_mode` keeps whether vertex fog is on: every pixel shader blends
+    ///   the interpolated vertex factor whatever formula, or specular alpha,
+    ///   the vertex stage took it from.
+    /// - `alpha_func` keeps the tests that can discard: `D3DCMP_ALWAYS` and a
+    ///   value outside `D3DCMPFUNC` pass every fragment and key as no test.
     ///
     /// Every other field reaches the emitted text whatever the program, or is
     /// held canonical where the variant is built. The result emits the same
     /// MSL as `variant`, apart from a `[[flat]]` qualifier on a colour input
-    /// the program never reads.
+    /// the program never reads and a test that passes every fragment.
     #[must_use]
     #[inline]
     pub const fn narrow_ps_variant(self, variant: VariantKey) -> VariantKey {
@@ -139,6 +146,8 @@ impl ProgramReads {
         let fetch4 = variant.fetch4_mask & declared;
         let cube = variant.cube_sampler_mask & !variant.volume_sampler_mask;
         VariantKey {
+            alpha_func: keyed_alpha_func(variant.alpha_func),
+            fog_mode: if variant.fog_mode == 0 { 0 } else { 1 },
             depth_sampler_mask: variant.depth_sampler_mask & declared,
             depth_fetch_mask: variant.depth_fetch_mask & declared & !fetch4,
             fetch4_mask: fetch4,
@@ -171,6 +180,21 @@ impl ProgramReads {
             cube_mask: kinds.cube_mask & declared,
             lod_table: kinds.lod_table,
         }
+    }
+}
+
+/// The `D3DRS_ALPHAFUNC` value a pixel variant keys on, 0 for no alpha test.
+///
+/// `D3DCMP_NEVER` to `D3DCMP_GREATEREQUAL` each compile a test of their own.
+/// `D3DCMP_ALWAYS` discards nothing, as a disabled test does, and both pixel
+/// emitters pass every fragment for a value outside `D3DCMPFUNC`, so all of
+/// those key as 0, the variant without a test.
+const fn keyed_alpha_func(func: u8) -> u8 {
+    const NEVER: u8 = D3DCMP_NEVER.to_le_bytes()[0];
+    const GREATER_EQUAL: u8 = D3DCMP_GREATEREQUAL.to_le_bytes()[0];
+    match func {
+        NEVER..=GREATER_EQUAL => func,
+        _ => 0,
     }
 }
 

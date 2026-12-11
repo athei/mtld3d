@@ -34,11 +34,11 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::{
     FfState, FfVsLayout, LAST_TEXTURE_STAGE, TssWriteFeeds, VariantFlags, VariantKey,
     build_fog_color_bytes, clamp_texture_stage_state, stage_enum_value,
-    texture_stage_state_in_table, tss_write_feeds, variant_alpha_func,
+    texture_stage_state_in_table, tss_write_feeds,
 };
 use crate::{
     convert::FfVsLayoutFlags,
-    dxso::{FfPsKey, FfStage, FfVsKey, MAX_LINKED_INPUTS, emit_ps_ff, emit_vs_ff},
+    dxso::{FfPsKey, FfStage, FfVsKey, MAX_LINKED_INPUTS, ProgramReads, emit_ps_ff, emit_vs_ff},
 };
 
 fn rs() -> [u32; RENDER_STATE_COUNT] {
@@ -135,6 +135,11 @@ fn table_fog_wins_over_vertex_mode_and_keys_source_on_projection() {
     assert!(!variant.flags.contains(VariantFlags::FOG_SOURCE_W));
 }
 
+/// The variant `ff` builds for `states`, narrowed as the encoder narrows a fixed-function one.
+fn narrowed_variant(ff: &FfState, states: &[u32; RENDER_STATE_COUNT]) -> VariantKey {
+    ProgramReads::fixed_function(0).narrow_ps_variant(ff.variant_key(states, false, true))
+}
+
 #[test]
 fn every_vertex_fog_mode_keys_the_pixel_variant_alike() {
     let mut states = rs();
@@ -142,7 +147,12 @@ fn every_vertex_fog_mode_keys_the_pixel_variant_alike() {
     let ff = FfState::new();
     for mode in [D3DFOG_EXP, D3DFOG_EXP2, D3DFOG_LINEAR] {
         states[D3DRS_FOGVERTEXMODE as usize] = mode;
-        let variant = ff.variant_key(&states, false, true);
+        assert_eq!(
+            ff.variant_key(&states, false, true).fog_mode,
+            u8::try_from(mode).expect("a fog mode fits u8"),
+            "the API thread keys the formula as set"
+        );
+        let variant = narrowed_variant(&ff, &states);
         assert_eq!(variant.fog_mode, 1, "vertex fog mode {mode}");
     }
 }
@@ -160,13 +170,10 @@ fn an_alpha_test_that_passes_everything_keys_as_no_test() {
     ] {
         states[D3DRS_ALPHAFUNC as usize] = func;
         assert_eq!(
-            ff.variant_key(&states, false, true).alpha_func,
+            narrowed_variant(&ff, &states).alpha_func,
             keyed,
             "D3DRS_ALPHAFUNC {func}"
         );
-    }
-    for (func, keyed) in [(0, 0), (3, 3), (8, 0), (9, 0), (u8::MAX, 0)] {
-        assert_eq!(variant_alpha_func(func), keyed, "ALPHAFUNC value {func}");
     }
 }
 
@@ -290,7 +297,7 @@ fn spheremap_texgen_mode_reaches_the_vs_key() {
         tex_coord_dims: [0; 8],
         declared_weights_count: 0,
     };
-    let key = ff.build_raw_vs_key(&rs(), layout, 0b0000_0001, [0; 8]);
+    let key = ff.build_vs_key(&rs(), layout, 0b0000_0001, [0; 8]);
     assert_eq!(key.tci_mode(0), 4);
     assert_eq!(key.tci_set(0), 1);
 }
@@ -330,7 +337,9 @@ fn tci_indices_preserved_past_colorop_disable_terminator() {
         declared_weights_count: 0,
     };
     // bound_texture_mask = stages 0/1/2 all have textures bound.
-    let key = ff.build_vs_key(&rs(), layout, 0b0000_0111, [0; 8]);
+    let key = ff
+        .build_vs_key(&rs(), layout, 0b0000_0111, [0; 8])
+        .canonical();
 
     // D3D9 spec default for `D3DTSS_TEXCOORDINDEX` is the stage index.
     // The fix preserves that for stages past the FF PS chain
@@ -376,6 +385,7 @@ fn tex_coord_count_covers_routed_and_generated_stages_past_colorop_disable() {
             "stage 1 keeps its default DISABLE"
         );
         ff.build_vs_key(&rs(), layout, 0b0000_0011, [0; 8])
+            .canonical()
             .tex_coord_count
     };
     let plain = one_set(FfVsLayoutFlags::empty());
@@ -444,6 +454,7 @@ fn normalize_normals_flag_follows_every_eye_normal_reader() {
         states[D3DRS_LIGHTING as usize] = lighting;
         states[D3DRS_NORMALIZENORMALS as usize] = 1;
         ff.build_vs_key(&states, layout, 0b1, [0; 8])
+            .canonical()
             .normalize_normals()
     };
     assert!(flag(1, 0, normal), "lit");
@@ -482,23 +493,23 @@ fn local_viewer_flag_canonicalizes_on_lighting_and_specular() {
     // RS defaults: LIGHTING=1, LOCALVIEWER=1, SPECULARENABLE=0 — the
     // bit stays clear while no specular term reads V.
     let mut states = rs();
-    let key = ff.build_vs_key(&states, layout, 0, [0; 8]);
+    let key = ff.build_vs_key(&states, layout, 0, [0; 8]).canonical();
     assert!(!key.local_viewer(), "no specular → no LOCAL_VIEWER bit");
 
     // Specular on + default LOCALVIEWER=1 → set.
     states[D3DRS_SPECULARENABLE as usize] = 1;
-    let key = ff.build_vs_key(&states, layout, 0, [0; 8]);
+    let key = ff.build_vs_key(&states, layout, 0, [0; 8]).canonical();
     assert!(key.local_viewer(), "specular + RS default → set");
 
     // Explicit LOCALVIEWER=0 → infinite viewer.
     states[D3DRS_LOCALVIEWER as usize] = 0;
-    let key = ff.build_vs_key(&states, layout, 0, [0; 8]);
+    let key = ff.build_vs_key(&states, layout, 0, [0; 8]).canonical();
     assert!(!key.local_viewer(), "RS off → infinite viewer");
 
     // Lighting off clears it even with specular + localviewer on.
     states[D3DRS_LOCALVIEWER as usize] = 1;
     states[D3DRS_LIGHTING as usize] = 0;
-    let key = ff.build_vs_key(&states, layout, 0, [0; 8]);
+    let key = ff.build_vs_key(&states, layout, 0, [0; 8]).canonical();
     assert!(!key.local_viewer(), "unlit → no LOCAL_VIEWER bit");
 }
 
@@ -630,7 +641,7 @@ fn texture_op_outside_the_space_reads_the_stage_default() {
         let mut state = FfState::new();
         state.set_texture_stage_state(0, D3DTSS_COLOROP as usize, op);
         assert!(!state.texture_op_warn_fired(D3DTSS_COLOROP as usize, op));
-        let key = state.build_raw_ps_key(&rs(), 0);
+        let key = state.build_ps_key(&rs(), 0);
         assert_eq!(u32::from(key.stages[0].color_op), D3DTOP_MODULATE);
     }
 }
@@ -1344,7 +1355,9 @@ fn indexed_blending_without_indices_blends_the_sequential_matrices() {
     let mut states = rs();
     states[D3DRS_VERTEXBLEND as usize] = D3DVBF_2WEIGHTS;
     states[D3DRS_INDEXEDVERTEXBLENDENABLE as usize] = 1;
-    let key = FfState::new().build_vs_key(&states, weights_only, 0, [0; 8]);
+    let key = FfState::new()
+        .build_vs_key(&states, weights_only, 0, [0; 8])
+        .canonical();
     assert_eq!(
         key.vertex_blend_count, 3,
         "two weights and the implicit third"
@@ -1355,7 +1368,9 @@ fn indexed_blending_without_indices_blends_the_sequential_matrices() {
         flags: FfVsLayoutFlags::DECLARED_INDICES,
         ..weights_only
     };
-    let key = FfState::new().build_vs_key(&states, with_indices, 0, [0; 8]);
+    let key = FfState::new()
+        .build_vs_key(&states, with_indices, 0, [0; 8])
+        .canonical();
     assert_eq!(key.vertex_blend_count, 3);
     assert!(key.flags.contains(FfVsFlags::VERTEX_BLEND_INDEXED));
 }
@@ -1396,7 +1411,7 @@ fn a_light_of_no_valid_type_contributes_nothing() {
         tex_coord_dims: [0; 8],
         declared_weights_count: 0,
     };
-    let key = state.build_vs_key(&states, layout, 0, [0; 8]);
+    let key = state.build_vs_key(&states, layout, 0, [0; 8]).canonical();
     assert_eq!(key.light_active_mask, 0);
     assert_eq!(FfState::lights_section_rows(&key), 0);
 }
@@ -1420,7 +1435,9 @@ fn unread_vs_state_leaves_the_key() {
     };
     let mut unlit_default = rs();
     unlit_default[D3DRS_LIGHTING as usize] = 0;
-    let base = FfState::new().build_vs_key(&unlit_default, layout, 0b1, [0; 8]);
+    let base = FfState::new()
+        .build_vs_key(&unlit_default, layout, 0b1, [0; 8])
+        .canonical();
     assert_eq!(base.tex_coord_count, 1);
 
     let mut unlit = unlit_default;
@@ -1430,14 +1447,21 @@ fn unread_vs_state_leaves_the_key() {
     let mut stale = FfState::new();
     stale.set_texture_stage_state(1, D3DTSS_TEXTURETRANSFORMFLAGS as usize, D3DTTFF_COUNT2);
     stale.set_texture_stage_state(5, D3DTSS_TEXCOORDINDEX as usize, 3);
-    assert_eq!(stale.build_vs_key(&unlit, layout, 0b1, [0; 8]), base);
+    assert_eq!(
+        stale.build_vs_key(&unlit, layout, 0b1, [0; 8]).canonical(),
+        base
+    );
 
     // Lit, the same states are read and key their shader.
     let mut lit = unlit;
     lit[D3DRS_LIGHTING as usize] = 1;
     assert_ne!(
-        FfState::new().build_vs_key(&lit, layout, 0b1, [0; 8]),
-        FfState::new().build_vs_key(&rs(), layout, 0b1, [0; 8])
+        FfState::new()
+            .build_vs_key(&lit, layout, 0b1, [0; 8])
+            .canonical(),
+        FfState::new()
+            .build_vs_key(&rs(), layout, 0b1, [0; 8])
+            .canonical()
     );
 }
 
@@ -1484,7 +1508,7 @@ fn lit_vs_key(state: &FfState) -> super::FfVsKey {
         tex_coord_dims: [0; 8],
         declared_weights_count: 0,
     };
-    state.build_vs_key(&rs, layout, 0, [0; 8])
+    state.build_vs_key(&rs, layout, 0, [0; 8]).canonical()
 }
 
 #[test]
@@ -2082,9 +2106,9 @@ fn range_fog_keys_only_computed_vertex_fog() {
             states[D3DRS_FOGTABLEMODE as usize] = table;
             let mut layout = FfVsLayout::default();
             layout.flags.set(FfVsLayoutFlags::HAS_RHW, rhw);
-            let ordinary = ff.build_vs_key(&states, layout, 0, [0; 8]);
+            let ordinary = ff.build_vs_key(&states, layout, 0, [0; 8]).canonical();
             states[D3DRS_RANGEFOGENABLE as usize] = 1;
-            let mut range = ff.build_vs_key(&states, layout, 0, [0; 8]);
+            let mut range = ff.build_vs_key(&states, layout, 0, [0; 8]).canonical();
             let active = mode != 0 && enabled != 0 && table == 0 && !rhw;
             assert_eq!(range.flags.contains(FfVsFlags::RANGE_FOG), active);
             range.flags.remove(FfVsFlags::RANGE_FOG);
@@ -2136,7 +2160,7 @@ fn resultarg_narrows_to_the_typed_destination_and_preserves_raw_state() {
     let rs = render_state_defaults();
     for value in [D3DTA_TEMP, D3DTA_CURRENT, 0, 0x105, u32::MAX] {
         state.set_texture_stage_state(0, D3DTSS_RESULTARG as usize, value);
-        let key = state.build_raw_ps_key(&rs, 1);
+        let key = state.build_ps_key(&rs, 1);
         assert_eq!(
             state.texture_stage_states[0][D3DTSS_RESULTARG as usize],
             value
@@ -2152,7 +2176,7 @@ fn resultarg_narrows_to_the_typed_destination_and_preserves_raw_state() {
         assert!(key.stages[0].has_texture());
     }
     assert_eq!(
-        FfState::new().build_raw_ps_key(&rs, 0).stages[0].result(),
+        FfState::new().build_ps_key(&rs, 0).stages[0].result(),
         FfStageResult::Current
     );
 }
@@ -2170,7 +2194,7 @@ fn per_stage_constants_pack_fresh_prefix_without_changing_keys() {
         ff.set_texture_stage_state(stage, D3DTSS_COLORARG1 as usize, D3DTA_CONSTANT);
         ff.set_texture_stage_state(stage, D3DTSS_CONSTANT as usize, 0x8040_2010);
     }
-    let key = ff.build_ps_key(&states, 0);
+    let key = ff.build_ps_key(&states, 0).canonical();
     let mut scratch = ScratchArena::new();
     let ptr = ff.build_ps_stage_constants(&states, key.constant_rows(), &mut scratch);
     // SAFETY: the builder initialized nine 16-byte rows retained in scratch.
@@ -2185,7 +2209,7 @@ fn per_stage_constants_pack_fresh_prefix_without_changing_keys() {
     ff.set_texture_stage_state(7, D3DTSS_CONSTANT as usize, 0xFF12_3456);
     assert_eq!(
         key,
-        ff.build_ps_key(&states, 0),
+        ff.build_ps_key(&states, 0).canonical(),
         "values are not shader identity"
     );
     let next = ff.build_ps_stage_constants(&states, 9, &mut scratch);
@@ -2510,7 +2534,7 @@ fn vs_sources(state: &FfState) -> Vec<(super::FfVsKey, u16)> {
     [(unlit, plain), (lit, plain), (blend, blended)]
         .iter()
         .map(|(states, layout)| {
-            let key = state.build_vs_key(states, *layout, 0b1, [0; 8]);
+            let key = state.build_vs_key(states, *layout, 0b1, [0; 8]).canonical();
             let rows = state.ff_vs_row_count(&key);
             (key, rows)
         })
@@ -3146,8 +3170,8 @@ fn ps_key_ignores_stages_past_the_first_disable() {
     );
     leftover(&mut stale, 2);
     assert_eq!(
-        plain.build_ps_key(&rs(), 0b001),
-        stale.build_ps_key(&rs(), 0b111),
+        plain.build_ps_key(&rs(), 0b001).canonical(),
+        stale.build_ps_key(&rs(), 0b111).canonical(),
         "stages 1.. past stage 1's DISABLE"
     );
 }
@@ -3161,8 +3185,8 @@ fn ps_key_keeps_stages_before_the_first_disable() {
     let mut changed = FfState::new();
     changed.set_texture_stage_state(0, D3DTSS_COLOROP as usize, D3DTOP_ADD);
     assert_ne!(
-        plain.build_ps_key(&rs(), 0b1),
-        changed.build_ps_key(&rs(), 0b1),
+        plain.build_ps_key(&rs(), 0b1).canonical(),
+        changed.build_ps_key(&rs(), 0b1).canonical(),
         "stage 0's operation"
     );
     let mut projected = FfState::new();
@@ -3172,12 +3196,12 @@ fn ps_key_keeps_stages_before_the_first_disable() {
         D3DTSS_TEXTURETRANSFORMFLAGS as usize,
         D3DTTFF_COUNT3 | D3DTTFF_PROJECTED,
     );
-    let key = projected.build_ps_key(&rs(), 0b1);
+    let key = projected.build_ps_key(&rs(), 0b1).canonical();
     assert_eq!(key.tt_projected_mask, 0b1, "stage 0's projected bit");
-    assert_ne!(plain.build_ps_key(&rs(), 0b1), key);
+    assert_ne!(plain.build_ps_key(&rs(), 0b1).canonical(), key);
     assert_ne!(
-        plain.build_ps_key(&rs(), 0b0),
-        plain.build_ps_key(&rs(), 0b1),
+        plain.build_ps_key(&rs(), 0b0).canonical(),
+        plain.build_ps_key(&rs(), 0b1).canonical(),
         "stage 0's bound texture"
     );
 }
@@ -3199,8 +3223,8 @@ fn ps_key_with_stage_zero_disabled_keys_no_stage_state() {
         D3DTTFF_COUNT2 | D3DTTFF_PROJECTED,
     );
     stale.set_texture_stage_state(1, D3DTSS_COLOROP as usize, D3DTOP_ADD);
-    let key = stale.build_ps_key(&rs(), 0b11);
-    assert_eq!(plain.build_ps_key(&rs(), 0), key);
+    let key = stale.build_ps_key(&rs(), 0b11).canonical();
+    assert_eq!(plain.build_ps_key(&rs(), 0).canonical(), key);
     assert_eq!(key.tt_projected_mask, 0);
     assert_eq!(key.sampled_stage_mask(), 0);
 }
@@ -3215,8 +3239,8 @@ fn ps_keys(writes: &[StageWrite], bound: u8) -> (FfPsKey, FfPsKey) {
         ff.set_texture_stage_state(stage, ty as usize, value);
     }
     (
-        ff.build_raw_ps_key(&rs(), bound),
         ff.build_ps_key(&rs(), bound),
+        ff.build_ps_key(&rs(), bound).canonical(),
     )
 }
 
@@ -3550,7 +3574,6 @@ fn operations_written_as_another_key_as_that_operation() {
 /// the shade mode the colour inputs read.
 #[test]
 fn the_fixed_function_reads_narrow_the_variant_to_the_sampled_stages() {
-    use crate::dxso::ProgramReads;
     let (_, key) = ps_keys(&[], 0b111);
     let sampled = key.sampled_stage_mask();
     assert_eq!(sampled, 0b1);
@@ -3613,7 +3636,6 @@ fn the_fixed_function_reads_narrow_the_variant_to_the_sampled_stages() {
 /// stays and changes the text.
 #[test]
 fn the_fixed_function_reads_drop_the_colour_outputs_and_the_depth_attachment() {
-    use crate::dxso::ProgramReads;
     let (_, key) = ps_keys(&[], 0b1);
     let reads = ProgramReads::fixed_function(key.sampled_stage_mask());
     let emit = |variant| emit_ps_ff(&key, variant);
@@ -3884,7 +3906,7 @@ impl PsGuardCase {
         }
     }
 
-    /// This state's raw key, canonical key and variant.
+    /// This state's raw key, canonical key and variant, narrowed as the encoder narrows it.
     fn keys(&self) -> (FfPsKey, FfPsKey, VariantKey) {
         let mut ff = FfState::new();
         for &(stage, ty, value) in &self.stages {
@@ -3899,11 +3921,11 @@ impl PsGuardCase {
         for &(state, value) in &self.render {
             states[state as usize] = value;
         }
-        (
-            ff.build_raw_ps_key(&states, self.bound),
-            ff.build_ps_key(&states, self.bound),
-            ff.variant_key(&states, false, true),
-        )
+        let raw = ff.build_ps_key(&states, self.bound);
+        let key = raw.canonical();
+        let variant = ProgramReads::fixed_function(key.sampled_stage_mask())
+            .narrow_ps_variant(ff.variant_key(&states, false, true));
+        (raw, key, variant)
     }
 }
 
@@ -4078,9 +4100,10 @@ fn ps_guard_neighbours(base: &PsGuardCase) -> Vec<PsGuardCase> {
 /// No two fixed-function pixel keys the key builders produce emit one shader.
 ///
 /// Each base state, and every state one field away from it, builds its key and
-/// variant through `build_ps_key` and `variant_key`; its canonical key emits
-/// the text its raw key emits. The fields a fixed-function draw cannot vary
-/// through these builders are excluded by name.
+/// variant through `build_ps_key` and `variant_key`, and the encoder's
+/// canonical pass and variant narrowing; its canonical key emits the text its
+/// raw key emits. The fields a fixed-function draw cannot vary through these
+/// builders are excluded by name.
 #[test]
 fn no_two_fixed_function_pixel_keys_emit_one_shader() {
     let mut sweep = GuardSweep::new();
@@ -4202,8 +4225,9 @@ impl VsCase {
             states[state as usize] = value;
         }
         (
-            ff.build_raw_vs_key(&states, self.layout, self.bound, self.passthrough),
             ff.build_vs_key(&states, self.layout, self.bound, self.passthrough),
+            ff.build_vs_key(&states, self.layout, self.bound, self.passthrough)
+                .canonical(),
         )
     }
 }
@@ -4678,10 +4702,11 @@ fn vs_guard_neighbours(base: &VsCase) -> Vec<VsCase> {
     cases
 }
 
-/// No two fixed-function vertex keys `build_vs_key` produces emit one shader.
+/// No two canonical forms of the vertex keys `build_vs_key` produces emit one shader.
 ///
 /// Each base state, and every state one value away from it, builds its key
-/// through `build_vs_key`; its canonical key emits the text its raw key emits.
+/// through `build_vs_key` and the encoder's canonical pass; its canonical key
+/// emits the text its raw key emits.
 #[test]
 fn no_two_fixed_function_vertex_keys_emit_one_shader() {
     let mut sweep = GuardSweep::new();

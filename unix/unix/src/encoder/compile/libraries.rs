@@ -2,10 +2,12 @@
 //!
 //! A draw names each stage's library by its source record: the canonical
 //! fixed-function key or the programmable identity, plus the pixel stage's
-//! variant. Consecutive draws almost always name the same records, because a
-//! snapshot re-sends a stage's record only when the application changed it,
-//! so the memo answers a repeat from the record's address without hashing
-//! or comparing the key again.
+//! variant. The API thread sends the fixed-function keys as the device state
+//! set them, and [`CanonicalSources`] runs the canonical pass here, once per
+//! record that carries a key it has not just seen. Consecutive draws almost
+//! always name the same records, because a snapshot re-sends a stage's record
+//! only when the application changed it, so the memo answers a repeat from
+//! the record's address without hashing or comparing the key again.
 //!
 //! A record's address names one immutable record only while the packet that
 //! carries it replays: the packet retains its command storage until the
@@ -61,26 +63,26 @@ impl StageLibraries {
     /// call answered for takes the memoised handles; any other goes to its
     /// index and, when built, replaces the memo's slot.
     ///
-    /// `vs_snapshot` is the snapshot's own VS record, whose address
-    /// identifies the source in the memo. `vs` is that record, or a copy of
-    /// it the draw keyed for the vertex LOD table, which lives wherever the
-    /// draw put it; see [`vs_memo_identity`].
+    /// `sources` holds the draw's two sources as the encoder keys them and
+    /// the identities of the snapshot records they came from. `vs` is
+    /// `sources.vs`, or a copy of it the draw keyed for the vertex LOD table
+    /// or without the point scale, which lives wherever the draw put it; see
+    /// [`vs_memo_identity`].
     #[inline]
     pub fn lookup_ready(
         &mut self,
+        sources: &DrawSources<'_>,
         vs: VsSourceView<'_>,
-        vs_snapshot: VsSourceView<'_>,
-        ps: PsSourceView<'_>,
         variant: VariantKey,
     ) -> Option<(StageLibHandles, StageLibHandles)> {
-        let vs_record = vs_memo_identity(vs, vs_snapshot);
+        let vs_record = vs_memo_identity(vs, sources.vs, sources.vs_record);
         let vs_handles = if self.memo.vs_record == vs_record {
             self.debug_assert_memo_vs(vs);
             self.memo.vs
         } else {
             self.memo_vs(vs, vs_record)?
         };
-        let ps_record = ps_record(ps);
+        let (ps, ps_record) = (sources.ps, sources.ps_record);
         let ps_handles = if self.memo.holds_ps(ps_record, &variant) {
             self.debug_assert_memo_ps(ps, variant);
             self.memo.ps
@@ -313,6 +315,176 @@ impl Default for LibraryMemo {
     }
 }
 
+/// A draw's two shader sources as the encoder keys them, with the identities of their records.
+///
+/// A programmable source is the snapshot record itself. A fixed-function
+/// source is the canonical copy [`CanonicalSources`] holds for the record,
+/// whose address is the same for every record of a packet, so the memo names
+/// each source by its snapshot record ([`vs_record`], [`ps_record`]).
+pub struct DrawSources<'a> {
+    pub vs: VsSourceView<'a>,
+    pub ps: PsSourceView<'a>,
+    vs_record: usize,
+    ps_record: usize,
+}
+
+/// The canonical copies of the fixed-function source records one packet's draws read.
+///
+/// The API thread sends each fixed-function key as the device state set it.
+/// The encoder keys the libraries, the disk records and the pipelines by its
+/// canonical form ([`FfVsKey::canonical`], [`FfPsKey::canonical`]), so two
+/// states whose shaders emit the same text share one library, and binds the
+/// stages and constant rows the canonical cascade reads.
+///
+/// Each stage keeps one slot: the snapshot record it canonicalized last, the
+/// raw key it read there and the canonical copy. A draw naming that record
+/// again reads the copy after one address compare, and a new record whose key
+/// equals the last raw key takes the copy without running the pass. What
+/// depends on more than the key, a vertex record's constant row count and a
+/// pixel record's bump-environment flag, comes from each record. A record's
+/// address names one record only while its packet replays, so a value of
+/// this type lives for one packet.
+#[derive(Default)]
+pub struct CanonicalSources {
+    vs: Option<CanonicalVs>,
+    ps: Option<CanonicalPs>,
+}
+
+impl CanonicalSources {
+    /// The sources a draw keys its libraries by, for the snapshot's two records.
+    ///
+    /// A programmable record passes through; a fixed-function one gives way
+    /// to its canonical copy.
+    #[inline]
+    pub fn resolve<'a>(
+        &'a mut self,
+        vs: VsSourceView<'a>,
+        ps: PsSourceView<'a>,
+    ) -> DrawSources<'a> {
+        let (vs_record, ps_record) = (vs_record(vs), ps_record(ps));
+        let vs = match vs {
+            VsSourceView::FixedFunction(record) => {
+                VsSourceView::FixedFunction(canonical_vs(&mut self.vs, record))
+            }
+            VsSourceView::Programmable(_) => vs,
+        };
+        let ps = match ps {
+            PsSourceView::FixedFunction(record) => {
+                PsSourceView::FixedFunction(canonical_ps(&mut self.ps, record))
+            }
+            PsSourceView::Programmable(_) => ps,
+        };
+        DrawSources {
+            vs,
+            ps,
+            vs_record,
+            ps_record,
+        }
+    }
+}
+
+/// The vertex slot of [`CanonicalSources`].
+struct CanonicalVs {
+    /// The address of the snapshot record the copy answers for.
+    record: usize,
+    /// That record's key, before the pass.
+    raw: FfVsKey,
+    source: FixedVsSource,
+}
+
+/// The pixel slot of [`CanonicalSources`].
+struct CanonicalPs {
+    /// The address of the snapshot record the copy answers for.
+    record: usize,
+    /// That record's key, before the pass.
+    raw: FfPsKey,
+    source: FixedPsSource,
+}
+
+/// The canonical copy of `record`, held in `slot`.
+#[inline]
+fn canonical_vs<'a>(
+    slot: &'a mut Option<CanonicalVs>,
+    record: &FixedVsSource,
+) -> &'a FixedVsSource {
+    let address = core::ptr::from_ref(record).addr();
+    if slot.as_ref().is_none_or(|held| held.record != address) {
+        refill_vs(slot, record, address);
+    }
+    let Some(held) = slot else {
+        unreachable!("a refilled vertex slot holds a copy");
+    };
+    &held.source
+}
+
+/// Make `slot` answer for a record it does not hold, running the pass for a new key only.
+#[cold]
+#[inline(never)]
+fn refill_vs(slot: &mut Option<CanonicalVs>, record: &FixedVsSource, address: usize) {
+    if let Some(held) = slot
+        && held.raw == record.key
+    {
+        held.record = address;
+        held.source.max_row_count = record.max_row_count;
+    } else {
+        *slot = Some(CanonicalVs {
+            record: address,
+            raw: record.key.clone(),
+            source: FixedVsSource {
+                key: record.key.canonical(),
+                max_row_count: record.max_row_count,
+                reserved: [0; 6],
+            },
+        });
+    }
+}
+
+/// The canonical copy of `record`, held in `slot`.
+#[inline]
+fn canonical_ps<'a>(
+    slot: &'a mut Option<CanonicalPs>,
+    record: &FixedPsSource,
+) -> &'a FixedPsSource {
+    let address = core::ptr::from_ref(record).addr();
+    if slot.as_ref().is_none_or(|held| held.record != address) {
+        refill_ps(slot, record, address);
+    }
+    let Some(held) = slot else {
+        unreachable!("a refilled pixel slot holds a copy");
+    };
+    &held.source
+}
+
+/// Make `slot` answer for a record it does not hold, running the pass for a new key only.
+///
+/// The copy samples the stages the canonical cascade reads, which are the
+/// stages its key keeps a texture on, and binds the constant rows the
+/// canonical cascade reads; the record's own counts cover the raw key.
+#[cold]
+#[inline(never)]
+fn refill_ps(slot: &mut Option<CanonicalPs>, record: &FixedPsSource, address: usize) {
+    if let Some(held) = slot
+        && held.raw == record.key
+    {
+        held.record = address;
+        held.source.bump_env = record.bump_env;
+    } else {
+        let key = record.key.canonical();
+        let (sampled_stage_mask, constant_rows) = (key.sampled_stage_mask(), key.constant_rows());
+        *slot = Some(CanonicalPs {
+            record: address,
+            raw: record.key.clone(),
+            source: FixedPsSource {
+                key,
+                sampled_stage_mask,
+                constant_rows,
+                bump_env: record.bump_env,
+                reserved: [0; 2],
+            },
+        });
+    }
+}
+
 /// The identity of a VS source record: its address, with the low bit set for a fixed-function one.
 ///
 /// Source records are 8-aligned, so the tag bit never collides with an
@@ -326,18 +498,19 @@ fn vs_record(source: VsSourceView<'_>) -> usize {
 
 /// The memo identity of a draw's VS source: the snapshot record, tagged for the draw's own key.
 ///
-/// `vs` is `snapshot` itself or its copy keyed for the draw. A programmable
-/// copy narrows the sampler kinds to the declared slots, which depends on the
-/// record alone, and sets `VsSamplerKinds::lod_table` or not. A
-/// fixed-function copy drops the point scale for a draw that rasterizes no
-/// points, and exists only then. The copy is a local of the draw, so its
-/// address names no shader; the snapshot record's address does, and bit 1
-/// (free, the records being 8-aligned) tells the two keys of one record apart.
-fn vs_memo_identity(vs: VsSourceView<'_>, snapshot: VsSourceView<'_>) -> usize {
-    let record = vs_record(snapshot);
+/// `record` is the snapshot record's identity ([`vs_record`]) and `source`
+/// the source keyed from it: the record itself, or for a fixed-function
+/// record its canonical copy. `vs` is `source` or its copy keyed for the
+/// draw. A programmable copy narrows the sampler kinds to the declared slots,
+/// which depends on the record alone, and sets `VsSamplerKinds::lod_table` or
+/// not. A fixed-function copy drops the point scale for a draw that
+/// rasterizes no points, and exists only then. Neither copy's address names
+/// a shader; the snapshot record's address does, and bit 1 (free, the
+/// records being 8-aligned) tells the two keys of one record apart.
+fn vs_memo_identity(vs: VsSourceView<'_>, source: VsSourceView<'_>, record: usize) -> usize {
     let keyed = match vs {
         VsSourceView::Programmable(value) => value.sampler_kinds.lod_table,
-        VsSourceView::FixedFunction(_) => vs_record(vs) != record,
+        VsSourceView::FixedFunction(_) => vs_record(vs) != vs_record(source),
     };
     record | (usize::from(keyed) << 1)
 }
