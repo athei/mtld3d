@@ -37,6 +37,27 @@ const WARMUP: u32 = 15;
 /// Timed presents per clocked window.
 const PRESENTS: u32 = 100;
 
+/// Timed intervals over [`LONG_INTERVAL_PERIODS`] periods a clocked window may have.
+///
+/// A stall of the test thread or the presenter gives one long interval
+/// however long it lasts, and the presents queued behind it return early by
+/// up to about two periods: the mean of the hundred rises by the stall less
+/// that, this count by one. Hosted runners stall a run now and then; five in
+/// a hundred lets a run through that a few stalls hit. A clock that skips one
+/// tick in ten gives about ten intervals of two periods and fails here.
+const LONG_INTERVALS_ALLOWED: usize = 5;
+
+/// Periods past which an interval counts towards [`LONG_INTERVALS_ALLOWED`].
+///
+/// A skipped tick gives two periods give or take the timer's jitter, a few
+/// milliseconds, so it always counts. A late wake the presenter recovers
+/// from stays below: about one and a half periods at most for a test process
+/// in the background.
+const LONG_INTERVAL_PERIODS: f64 = 1.75;
+
+/// The slowest presents a pace report names.
+const SLOWEST_REPORTED: usize = 5;
+
 /// Presents of the `IMMEDIATE` window, which only has to show it is not clocked.
 const IMMEDIATE_PRESENTS: u32 = 30;
 
@@ -96,24 +117,36 @@ fn clock_lines(hwnd: usize) -> Vec<String> {
 
 /// Time a window's presents at `interval` against `period`.
 ///
-/// The clock line has to name `rate_hz`, the mean has to be within 5 % of
-/// `period` and the median within 10 %. A frame the show thread cannot show
-/// is held to its tick all the same, so the pace holds without a drawable;
-/// a window that acquired none (a locked screen, or a display that shows no
+/// The clock line has to name `rate_hz`, the median interval has to be
+/// within 5 % of `period`, at most [`LONG_INTERVALS_ALLOWED`] intervals may
+/// be longer than [`LONG_INTERVAL_PERIODS`] periods, and the mean may not be
+/// shorter than `period` by more than 5 %. A stall lengthens one interval and
+/// the presents queued behind it return early, so it raises the mean, adds
+/// one to the count and leaves the median alone; a clock that runs fast
+/// lowers the mean, one that runs more than 5 % slow moves the median, and
+/// one that skips ticks fills the count. A failure names the
+/// [`SLOWEST_REPORTED`] slowest presents. A frame the show thread cannot show
+/// is held to its tick all the same, so the pace holds without a drawable; a
+/// window that acquired none (a locked screen, or a display that shows no
 /// window) gets a note that its frames were not shown.
 fn assert_clock_pace(interval: u32, rate_hz: u32, period: Duration) {
     let h = shown_window(interval);
     for _ in 0..WARMUP {
         present(&h);
     }
-    let mut last = Instant::now();
-    let mut intervals: Vec<Duration> = (0..PRESENTS)
+    let start = Instant::now();
+    let returned: Vec<Duration> = (0..PRESENTS)
         .map(|_| {
             present(&h);
-            let now = Instant::now();
-            let interval = now - last;
-            last = now;
-            interval
+            start.elapsed()
+        })
+        .collect();
+    let intervals: Vec<Duration> = returned
+        .iter()
+        .scan(Duration::ZERO, |last, &at| {
+            let interval = at.saturating_sub(*last);
+            *last = at;
+            Some(interval)
         })
         .collect();
     let hwnd = h.hwnd();
@@ -132,20 +165,53 @@ fn assert_clock_pace(interval: u32, rate_hz: u32, period: Duration) {
         "no clock line at {rate_hz} Hz for window {hwnd:#x}: {clocked:?}"
     );
     let mean = intervals.iter().sum::<Duration>() / PRESENTS;
-    intervals.sort_unstable();
-    let median = intervals[intervals.len() / 2];
+    let mut sorted = intervals.clone();
+    sorted.sort_unstable();
+    let median = sorted[sorted.len() / 2];
+    let long_bound = period.mul_f64(LONG_INTERVAL_PERIODS);
+    let long = intervals.iter().filter(|&&i| i > long_bound).count();
     let report = format!(
         "{rate_hz} Hz: presents {mean:?} apart (median {median:?}, p10 {:?}, p90 {:?}) against \
-         {period:?}; {drawables} drawables acquired",
-        intervals[intervals.len() / 10],
-        intervals[intervals.len() * 9 / 10],
+         {period:?}, {long} longer than {long_bound:?}; {drawables} drawables acquired; slowest: \
+         {}",
+        sorted[sorted.len() / 10],
+        sorted[sorted.len() * 9 / 10],
+        slowest(&intervals, &returned),
     );
     assert!(
-        mean >= period.mul_f64(0.95) && mean <= period.mul_f64(1.05),
-        "{report}: the mean is off"
-    );
-    assert!(
-        median >= period.mul_f64(0.9) && median <= period.mul_f64(1.1),
+        median >= period.mul_f64(0.95) && median <= period.mul_f64(1.05),
         "{report}: the median is off"
     );
+    assert!(
+        long <= LONG_INTERVALS_ALLOWED,
+        "{report}: more than {LONG_INTERVALS_ALLOWED} intervals are longer than \
+         {LONG_INTERVAL_PERIODS} periods"
+    );
+    assert!(
+        mean >= period.mul_f64(0.95),
+        "{report}: the mean is shorter than the period"
+    );
+}
+
+/// The [`SLOWEST_REPORTED`] longest of `intervals`, slowest first.
+///
+/// Each names its present, counted from 1 among the timed ones, the
+/// interval that ended with it, and when it returned after the first timed
+/// present was called (`returned`), so a failure says when the stall was.
+fn slowest(intervals: &[Duration], returned: &[Duration]) -> String {
+    let mut order: Vec<usize> = (0..intervals.len()).collect();
+    order.sort_unstable_by_key(|&index| core::cmp::Reverse(intervals[index]));
+    order
+        .iter()
+        .take(SLOWEST_REPORTED)
+        .map(|&index| {
+            format!(
+                "present {} took {:?} and returned at {:?}",
+                index + 1,
+                intervals[index],
+                returned[index]
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
