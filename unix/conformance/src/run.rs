@@ -91,6 +91,26 @@ const DRAIN_GRACE: Duration = Duration::from_secs(1);
 /// [`restart_session`].
 const SESSION_RESTART_BUDGET: Duration = Duration::from_secs(120);
 
+/// How long a killed process may take to be reaped.
+///
+/// SIGKILL ends a process within milliseconds unless a thread of it sits in a
+/// kernel wait the signal does not interrupt: the process then starts its exit
+/// and never finishes it, and a wait for its status never returns. Every kill
+/// the runner makes is followed by a wait of at most this long. A subtest
+/// still unreaped after it ends the leg (see [`report_unreaped`]); a helper
+/// tool's is reported where its output would have been.
+const REAP_BUDGET: Duration = Duration::from_secs(10);
+
+/// How long one run of a helper tool (`ps`, `lsof`, `wine --version`) may take.
+///
+/// Each answers within a few seconds, `lsof` over every process the slowest. A
+/// caller with a closer deadline of its own, such as the sample budget, passes
+/// that one instead.
+const TOOL_BUDGET: Duration = Duration::from_secs(20);
+
+/// How often a running child is asked whether it has ended.
+const POLL: Duration = Duration::from_millis(50);
+
 /// The driver's codes for a hung GPU, as Metal prints them to stderr.
 ///
 /// The first names the command buffer that hung the GPU, the second every
@@ -232,17 +252,18 @@ pub fn timeout_from_env() -> Duration {
         .map_or(DEFAULT_TIMEOUT, Duration::from_secs)
 }
 
-/// `wine --version`, or `"unknown"` if it can't be determined.
+/// `wine --version`, or `"unknown"` if it can't be determined within [`TOOL_BUDGET`].
 #[must_use]
 pub fn wine_version(wine: &Path) -> String {
-    Command::new(wine)
-        .arg("--version")
-        .output()
-        .ok()
-        .filter(|out| out.status.success())
-        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "unknown".to_owned())
+    run_bounded(
+        Command::new(wine).arg("--version"),
+        Instant::now() + TOOL_BUDGET,
+    )
+    .ok()
+    .filter(|run| run.status.as_ref().is_ok_and(ExitStatus::success))
+    .map(|run| String::from_utf8_lossy(&run.stdout.bytes).trim().to_owned())
+    .filter(|s| !s.is_empty())
+    .unwrap_or_else(|| "unknown".to_owned())
 }
 
 /// Run one subtest in its own process and interpret its output.
@@ -285,13 +306,23 @@ pub fn wine_version(wine: &Path) -> String {
 /// A process still running at `launch.timeout` is sampled before its group is
 /// killed, and so is the wineserver of its prefix when the caller named one.
 /// Both samples are kept beside the raw output, or printed when nothing is
-/// kept. The raw log of a hang ends in its `TIMED OUT` line and says nothing
-/// about where the process was; the samples are that account, and a process
-/// waiting on a reply is only half of it.
+/// kept, before the kill, so whatever the kill leads to cannot lose them. The
+/// raw log of a hang ends in its `TIMED OUT` line and says nothing about where
+/// the process was; the samples are that account, and a process waiting on a
+/// reply is only half of it.
+///
+/// A kill, for the hang or for the budget, is followed by a wait of at most
+/// [`REAP_BUDGET`] for the process to end. One that has not ended by then is
+/// stuck in its exit, which no later subtest of the prefix's session can be
+/// trusted to run beside: the Wine processes still running are listed and
+/// sampled on stderr and in the raw log ([`report_unreaped`]). A process killed
+/// at its budget then fails the run with an error naming it; one killed on the
+/// GPU-hang line keeps the hang's verdict ([`unreaped_outcome`]).
 ///
 /// # Errors
 ///
-/// Returns a message when `exe` is not a file or `wine` fails to spawn.
+/// Returns a message when `exe` is not a file, `wine` fails to spawn, or a
+/// subtest process killed at its budget does not end within [`REAP_BUDGET`].
 pub fn run_subtest(
     launch: &Launch,
     leg: Leg,
@@ -350,17 +381,19 @@ pub fn run_subtest(
 
     // Drain stdout/stderr on their own threads so a full pipe buffer can't
     // wedge the child while we poll for the timeout.
-    let out_chunks = drain_on_thread(child.stdout.take().expect("stdout piped"));
     let hung = Arc::new(AtomicBool::new(false));
-    let err_chunks = drain_stderr_on_thread(
-        child.stderr.take().expect("stderr piped"),
-        Arc::clone(&hung),
-    );
+    let pipes = Pipes {
+        out: drain_on_thread(child.stdout.take().expect("stdout piped")),
+        err: drain_stderr_on_thread(
+            child.stderr.take().expect("stderr piped"),
+            Arc::clone(&hung),
+        ),
+    };
 
     let timeout = launch.timeout;
     let start = Instant::now();
-    // The samples of a process that ran out of budget, taken before its kill.
-    let mut timed_out: Option<TimeoutSamples> = None;
+    // Whether the process ran out of budget and was killed for it.
+    let mut timed_out = false;
     let status = loop {
         if let Some(status) = child
             .try_wait()
@@ -368,25 +401,33 @@ pub fn run_subtest(
         {
             break status;
         }
-        if hung.load(Ordering::Relaxed) {
-            kill_group(&child);
-            break child
-                .wait()
-                .map_err(|e| format!("reap of hung {} failed: {e}", launch.wine.display()))?;
+        let killed_on_hang = hung.load(Ordering::Relaxed);
+        let killed_for = if killed_on_hang {
+            "on the driver's GPU-hang line"
+        } else if start.elapsed() >= timeout {
+            let samples = sample_timed_out(child.id(), launch.wineserver.as_ref());
+            report_timeout(leg, subtest, timeout, &samples, raw.as_ref());
+            timed_out = true;
+            "at the end of its budget"
+        } else {
+            thread::sleep(POLL);
+            continue;
+        };
+        kill_group(&child);
+        match reap(&mut child, REAP_BUDGET) {
+            Ok(status) => break status,
+            Err(why) => {
+                let pid = child.id();
+                let step = format!("the subtest process {pid} was killed {killed_for} and {why}");
+                let error = report_unreaped(launch, leg, subtest, raw.as_ref(), &pipes, pid, &step);
+                return unreaped_outcome(killed_on_hang, leg, subtest, error);
+            }
         }
-        if start.elapsed() >= timeout {
-            timed_out = Some(sample_timed_out(child.id(), launch.wineserver.as_ref()));
-            kill_group(&child);
-            break child
-                .wait()
-                .map_err(|e| format!("reap of timed-out {} failed: {e}", launch.wine.display()))?;
-        }
-        thread::sleep(Duration::from_millis(50));
     };
     // Each pipe from here on is a bounded collection, not a wait for its end:
     // the process is gone and what still holds a pipe is not it.
-    let stdout = collect_pipe(&out_chunks, Instant::now() + DRAIN_GRACE);
-    let stderr = collect_pipe(&err_chunks, Instant::now() + DRAIN_GRACE);
+    let stdout = collect_pipe(&pipes.out, Instant::now() + DRAIN_GRACE);
+    let stderr = collect_pipe(&pipes.err, Instant::now() + DRAIN_GRACE);
     // Read after the collection, so a line the process printed just before
     // ending on its own counts too: its later reads were zeros all the same.
     let gpu_hang = hung.load(Ordering::Relaxed);
@@ -401,7 +442,7 @@ pub fn run_subtest(
     // A timeout is a hang: treat it like a fatal signal so it surfaces as a
     // crash (and a regression vs a clean baseline) rather than a silent count.
     // A GPU hang is one too: the counts stop meaning anything at its line.
-    let signaled = timed_out.is_some() || gpu_hang || status.signal().is_some();
+    let signaled = timed_out || gpu_hang || status.signal().is_some();
     let mut combined = String::from_utf8_lossy(&stdout.bytes).into_owned();
     combined.push_str(&String::from_utf8_lossy(&stderr.bytes));
     if !stdout.complete || !stderr.complete {
@@ -413,7 +454,7 @@ pub fn run_subtest(
         eprintln!("  [{leg}/{subtest}] {note}");
         let _ = write!(combined, "\n[conformance] {note}\n");
     }
-    if let Some(samples) = &timed_out {
+    if timed_out {
         let _ = write!(
             combined,
             "\n[conformance] subtest TIMED OUT after {}s and was killed{}\n",
@@ -426,7 +467,6 @@ pub fn run_subtest(
                 )
             })
         );
-        report_timeout(leg, subtest, timeout, samples, raw.as_ref());
     } else {
         let _ = write!(combined, "\n{}\n", exit_trailer(status));
     }
@@ -494,6 +534,12 @@ fn drain_on_thread(mut reader: impl Read + Send + 'static) -> mpsc::Receiver<Vec
     received
 }
 
+/// The chunks of a subtest's stdout and stderr, as their drain threads hand them over.
+struct Pipes {
+    out: mpsc::Receiver<Vec<u8>>,
+    err: mpsc::Receiver<Vec<u8>>,
+}
+
 /// Everything a pipe delivered inside the grace, and whether its end was seen.
 struct Drained {
     bytes: Vec<u8>,
@@ -549,6 +595,284 @@ fn report_cut_short(leg: Leg, subtest: Subtest, combined: &mut String) {
     );
 }
 
+/// Wait for `child` to end until `deadline`; `Ok(None)` while it still runs.
+///
+/// # Errors
+///
+/// Returns the error of a wait that failed.
+fn wait_until(child: &mut Child, deadline: Instant) -> std::io::Result<Option<ExitStatus>> {
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Ok(None);
+        }
+        thread::sleep(POLL.min(remaining));
+    }
+}
+
+/// Reap a child the caller has just killed, waiting at most `budget`.
+///
+/// # Errors
+///
+/// Returns why the child was not reaped: it had not ended by the end of
+/// `budget`, or the wait failed.
+fn reap(child: &mut Child, budget: Duration) -> Result<ExitStatus, String> {
+    match wait_until(child, Instant::now() + budget) {
+        Ok(Some(status)) => Ok(status),
+        Ok(None) => Err(format!(
+            "did not exit within {}s of SIGKILL",
+            budget.as_secs()
+        )),
+        Err(e) => Err(format!("could not be waited for: {e}")),
+    }
+}
+
+/// A helper tool's output, and how it ended.
+struct ToolRun {
+    /// Its exit status, or why there is none.
+    ///
+    /// The tool was killed at its deadline, or the wait for it failed.
+    status: Result<ExitStatus, String>,
+    stdout: Drained,
+    stderr: Drained,
+}
+
+/// Run a helper tool to its end or to `deadline`, whichever comes first.
+///
+/// stdin is closed and both outputs are read as they arrive, so a full pipe
+/// never holds the tool. A tool still running at `deadline` is killed and
+/// reaped within [`REAP_BUDGET`], and its status says so; whatever it printed
+/// until then is kept.
+///
+/// # Errors
+///
+/// Returns why the tool was never started: `deadline` had already passed, or
+/// the spawn failed.
+fn run_bounded(command: &mut Command, deadline: Instant) -> Result<ToolRun, String> {
+    if Instant::now() >= deadline {
+        return Err("was not started: its deadline had passed".to_owned());
+    }
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("could not be started: {e}"))?;
+    let out_chunks = drain_on_thread(child.stdout.take().expect("stdout piped"));
+    let err_chunks = drain_on_thread(child.stderr.take().expect("stderr piped"));
+    let status = match wait_until(&mut child, deadline) {
+        Ok(Some(status)) => Ok(status),
+        Ok(None) => {
+            let _ = child.kill();
+            Err(match reap(&mut child, REAP_BUDGET) {
+                Ok(_) => "was still running at its deadline and was killed".to_owned(),
+                Err(why) => format!("was still running at its deadline, was killed and {why}"),
+            })
+        }
+        Err(e) => Err(format!("could not be waited for: {e}")),
+    };
+    let stdout = collect_pipe(&out_chunks, Instant::now() + DRAIN_GRACE);
+    let stderr = collect_pipe(&err_chunks, Instant::now() + DRAIN_GRACE);
+    Ok(ToolRun {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+/// Give up on a killed subtest process that did not end, and say where the session stands.
+///
+/// `step` names the process and what it did not do. The line goes to stderr
+/// with the Wine processes still running and a sample of each
+/// ([`session_report`]); with a raw dir the raw log keeps what the pipes
+/// delivered, then the same line and report. Returns the run's error.
+fn report_unreaped(
+    launch: &Launch,
+    leg: Leg,
+    subtest: Subtest,
+    raw: Option<&RawTarget>,
+    pipes: &Pipes,
+    pid: u32,
+    step: &str,
+) -> String {
+    eprintln!("  [{leg}/{subtest}] {step}; the Wine processes still running:");
+    let report = session_report(launch, pid);
+    eprint!("{report}");
+    if let Some(raw) = raw {
+        let stdout = collect_pipe(&pipes.out, Instant::now() + DRAIN_GRACE);
+        let stderr = collect_pipe(&pipes.err, Instant::now() + DRAIN_GRACE);
+        let mut combined = String::from_utf8_lossy(&stdout.bytes).into_owned();
+        combined.push_str(&String::from_utf8_lossy(&stderr.bytes));
+        let _ = write!(
+            combined,
+            "\n[conformance] {step}; the leg stops here. The Wine processes still running:\n{report}"
+        );
+        raw.save(&combined);
+    }
+    format!(
+        "{leg}/{subtest}: {step}, so the leg stops here; the Wine processes still running are \
+         listed above"
+    )
+}
+
+/// The run's outcome once a killed subtest process could not be reaped.
+///
+/// A process killed on the driver's GPU-hang line keeps the hang's verdict:
+/// the run reads as a GPU hang, so the caller ends the leg with
+/// [`GPU_HANG_EXIT`] and CI's rerun on a fresh machine still applies; the
+/// process that did not end is one more sign of the hung GPU, and its account
+/// is already on stderr and in the raw log. A process killed at its budget
+/// fails the run with `error`.
+///
+/// # Errors
+///
+/// Returns `error` for a process that was not killed on the hang line.
+fn unreaped_outcome(
+    killed_on_hang: bool,
+    leg: Leg,
+    subtest: Subtest,
+    error: String,
+) -> Result<SubtestRun, String> {
+    if !killed_on_hang {
+        return Err(error);
+    }
+    eprintln!(
+        "  [{leg}/{subtest}] GPU hang: the driver reported it and the subtest it stopped did not \
+         end; the leg ends here"
+    );
+    Ok(SubtestRun {
+        result: scan::parse_subtest_output("", true).with_site_prefix(subtest.site_prefix()),
+        validation_errors: 0,
+        gpu_hang: true,
+    })
+}
+
+/// The processes of the run's Wine session, with their state and a sample of each.
+///
+/// A process belongs to the session when, as `lsof` reports it, it was
+/// exec'd from the loader or the wineserver the caller named, or works from a
+/// directory in the prefix: a Wine process carries its Windows path as its
+/// command, which says nothing about which Wine it is. The process the caller
+/// gave up on is listed in any case, since one stuck in its exit may no longer
+/// show either. `ps` gives each one's state (`E` is a process in its exit);
+/// the samples run at the same time and share one [`SAMPLE_BUDGET`], and each
+/// tool is bounded, so the report itself cannot park the run.
+fn session_report(launch: &Launch, stuck: u32) -> String {
+    let mut text = String::new();
+    let server = launch.wineserver.as_ref();
+    let marks = SessionMarks {
+        images: [Some(launch.wine.as_path()), server.map(|s| s.exe.as_path())]
+            .into_iter()
+            .flatten()
+            .filter_map(|image| fs::canonicalize(image).ok())
+            .collect(),
+        dirs: server
+            .and_then(|s| session_dir(&s.prefix))
+            .into_iter()
+            .collect(),
+    };
+    let mut pids = BTreeSet::from([stuck]);
+    let tool_deadline = Instant::now() + TOOL_BUDGET;
+    match run_bounded(
+        Command::new("lsof").args(["-n", "-P", "-w", "-d", "cwd,txt", "-F", "pn"]),
+        tool_deadline,
+    ) {
+        Ok(run) => {
+            pids.extend(marks.pids(&String::from_utf8_lossy(&run.stdout.bytes)));
+            if let Err(how) = run.status {
+                let _ = writeln!(text, "[conformance] lsof {how}; the list may be short");
+            }
+        }
+        Err(why) => {
+            let _ = writeln!(
+                text,
+                "[conformance] lsof {why}; only the subtest process is listed"
+            );
+        }
+    }
+    let list = pids
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    match run_bounded(
+        Command::new("ps").args(["-o", "pid,ppid,stat,etime,command", "-p", list.as_str()]),
+        tool_deadline,
+    ) {
+        Ok(run) => text.push_str(&String::from_utf8_lossy(&run.stdout.bytes)),
+        Err(why) => {
+            let _ = writeln!(text, "[conformance] ps {why}: {list}");
+        }
+    }
+    let sample_deadline = Instant::now() + SAMPLE_BUDGET;
+    let samplers: Vec<_> = pids
+        .iter()
+        .map(|&pid| {
+            (
+                pid,
+                thread::spawn(move || sample_process(pid, sample_deadline)),
+            )
+        })
+        .collect();
+    for (pid, sampler) in samplers {
+        let sample = sampler
+            .join()
+            .unwrap_or_else(|_| "[conformance] the sampler panicked\n".to_owned());
+        let _ = write!(text, "[conformance] sample of {pid}:\n{sample}");
+    }
+    text
+}
+
+/// What tells the session's processes from the rest of the machine's, as `lsof` spells paths.
+///
+/// `lsof` reports resolved paths, so both sets are resolved: the loader the
+/// caller names is a link to the image Wine's processes are exec'd from.
+struct SessionMarks {
+    /// The binaries a session's process is exec'd from: the loader and the wineserver.
+    images: Vec<PathBuf>,
+    /// The directories a session's process may work from: the prefix.
+    dirs: Vec<PathBuf>,
+}
+
+impl SessionMarks {
+    /// The pids in an `lsof -F pn` report that run one of the images or work in one of the dirs.
+    ///
+    /// The report is a `p<pid>` line per process followed by an `n<path>`
+    /// line per file; other field lines are skipped.
+    fn pids(&self, report: &str) -> BTreeSet<u32> {
+        let mut pids = BTreeSet::new();
+        let mut current = None;
+        for line in report.lines() {
+            if let Some(pid) = line.strip_prefix('p') {
+                current = pid.parse().ok();
+            } else if let (Some(pid), Some(path)) = (current, line.strip_prefix('n'))
+                && self.marks(Path::new(path))
+            {
+                pids.insert(pid);
+            }
+        }
+        pids
+    }
+
+    /// Whether `path` is one of the images or lies in one of the dirs.
+    fn marks(&self, path: &Path) -> bool {
+        self.images.iter().any(|image| path == image)
+            || self.dirs.iter().any(|dir| path.starts_with(dir))
+    }
+}
+
+/// A directory the session's processes are recognised in, resolved.
+///
+/// The filesystem root is none: every process works from somewhere under it.
+fn session_dir(dir: &Path) -> Option<PathBuf> {
+    fs::canonicalize(dir)
+        .ok()
+        .filter(|dir| dir.parent().is_some())
+}
+
 /// What was sampled before a timed-out subtest's group was killed.
 struct TimeoutSamples {
     /// The subtest process itself.
@@ -592,7 +916,7 @@ fn sample_timed_out(pid: u32, wineserver: Option<&Wineserver>) -> TimeoutSamples
 /// theirs. A server that cannot be found leaves the text saying so, since a
 /// missing second account must not cost the run its first one.
 fn sample_wineserver(exe: &Path, prefix: &Path, deadline: Instant) -> String {
-    match find_wineserver(exe, prefix) {
+    match find_wineserver(exe, prefix, deadline) {
         Ok(pid) => format!(
             "[conformance] wineserver {pid} ({}) serving {}\n{}",
             exe.display(),
@@ -610,18 +934,19 @@ fn sample_wineserver(exe: &Path, prefix: &Path, deadline: Instant) -> String {
 /// server of another Wine install (or of another checkout's isolated clone of
 /// one) is not read on the strength of its name. And its working directory has
 /// to be this prefix's server directory, which is the server's own statement
-/// of what it serves (see [`server_dir_for`]).
+/// of what it serves (see [`server_dir_for`]). Both tools run until `deadline`
+/// at the latest.
 ///
 /// # Errors
 ///
 /// Returns why no server was found: the prefix could not be read, `ps` could
 /// not be run, or nothing matched both conditions.
-fn find_wineserver(exe: &Path, prefix: &Path) -> Result<u32, String> {
+fn find_wineserver(exe: &Path, prefix: &Path, deadline: Instant) -> Result<u32, String> {
     let dir = server_dir_name(prefix)?;
-    let table = process_table()?;
+    let table = process_table(deadline)?;
     wineserver_pids(&table, exe)
         .into_iter()
-        .find(|&pid| serves_server_dir(pid, &dir))
+        .find(|&pid| serves_server_dir(pid, &dir, deadline))
         .ok_or_else(|| {
             format!(
                 "no {} runs with the server directory {dir} of {}",
@@ -635,17 +960,17 @@ fn find_wineserver(exe: &Path, prefix: &Path) -> Result<u32, String> {
 ///
 /// # Errors
 ///
-/// Returns why the process table could not be read.
-fn process_table() -> Result<String, String> {
-    let out = Command::new("ps")
-        .args(["-Ao", "pid=,comm="])
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("ps could not be run: {e}"))?;
-    if !out.status.success() {
-        return Err(format!("ps ended with {}", out.status));
+/// Returns why the process table could not be read by `deadline`.
+fn process_table(deadline: Instant) -> Result<String, String> {
+    let run = run_bounded(Command::new("ps").args(["-Ao", "pid=,comm="]), deadline)
+        .map_err(|why| format!("ps {why}"))?;
+    match run.status {
+        Ok(status) if status.success() => {
+            Ok(String::from_utf8_lossy(&run.stdout.bytes).into_owned())
+        }
+        Ok(status) => Err(format!("ps ended with {status}")),
+        Err(how) => Err(format!("ps {how}")),
     }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// The pids in a `ps -Ao pid=,comm=` table whose executable is exactly `exe`.
@@ -668,17 +993,17 @@ fn wineserver_pids(table: &str, exe: &Path) -> Vec<u32> {
 /// Read through `lsof`, which reports the directory a process is in whether or
 /// not it still holds anything else. A process that cannot be read at all is
 /// not this prefix's server as far as the search goes: the caller then reports
-/// that none was found rather than sampling one it could not identify.
-fn serves_server_dir(pid: u32, dir: &str) -> bool {
+/// that none was found rather than sampling one it could not identify, and so
+/// is one `lsof` could not report on by `deadline`.
+fn serves_server_dir(pid: u32, dir: &str, deadline: Instant) -> bool {
     let pid = pid.to_string();
-    let Ok(out) = Command::new("lsof")
-        .args(["-w", "-a", "-d", "cwd", "-Fn", "-p", pid.as_str()])
-        .stdin(Stdio::null())
-        .output()
-    else {
+    let Ok(run) = run_bounded(
+        Command::new("lsof").args(["-w", "-a", "-d", "cwd", "-Fn", "-p", pid.as_str()]),
+        deadline,
+    ) else {
         return false;
     };
-    cwd_is_server_dir(&String::from_utf8_lossy(&out.stdout), dir)
+    cwd_is_server_dir(&String::from_utf8_lossy(&run.stdout.bytes), dir)
 }
 
 /// Whether an `lsof -Fn` report of one process's cwd names `dir`.
@@ -725,40 +1050,21 @@ fn server_dir_for(dev: u64, ino: u64) -> String {
 /// is killed and the text says so.
 fn sample_process(pid: u32, deadline: Instant) -> String {
     let pid = pid.to_string();
-    let mut child = match Command::new("sample")
-        .args([
+    let run = match run_bounded(
+        Command::new("sample").args([
             pid.as_str(),
             SAMPLE_SECONDS,
             "-mayDie",
             "-file",
             SAMPLE_REPORT,
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-    {
-        Ok(child) => child,
-        Err(e) => return format!("[conformance] sample could not be started: {e}\n"),
+        ]),
+        deadline,
+    ) {
+        Ok(run) => run,
+        Err(why) => return format!("[conformance] sample {why}\n"),
     };
-    let out_chunks = drain_on_thread(child.stdout.take().expect("stdout piped"));
-    let err_chunks = drain_on_thread(child.stderr.take().expect("stderr piped"));
-    let ended = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Ok(status),
-            Ok(None) if Instant::now() < deadline => {
-                thread::sleep(Duration::from_millis(50));
-            }
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break Err(format!("was killed after {}s", SAMPLE_BUDGET.as_secs()));
-            }
-            Err(e) => break Err(format!("could not be waited for: {e}")),
-        }
-    };
-    let out = collect_pipe(&out_chunks, Instant::now() + DRAIN_GRACE);
-    let err = collect_pipe(&err_chunks, Instant::now() + DRAIN_GRACE);
+    let ended = run.status;
+    let (out, err) = (run.stdout, run.stderr);
     let mut text = String::from_utf8_lossy(&out.bytes).into_owned();
     let stderr = String::from_utf8_lossy(&err.bytes).into_owned();
     if !out.complete || !err.complete {
@@ -1003,7 +1309,8 @@ fn retry_lock(
 /// started here is the one the next subtest attaches to; the boot also gets
 /// the subtest's debug and DLL-override settings, so it installs nothing and
 /// prints nothing. A step still running at `deadline` is killed, the step
-/// itself and not what it started, and `budget` is only named in the reason.
+/// itself and not what it started, and reaped within [`REAP_BUDGET`]; `budget`
+/// is only named in the reason.
 fn run_tool(
     tool: &Path,
     arg: &str,
@@ -1022,20 +1329,18 @@ fn run_tool(
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("could not be started: {e}"))?;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return Ok(status),
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(50)),
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!(
-                    "was still running at the end of the restart's {}s budget and was killed",
-                    budget.as_secs()
-                ));
-            }
-            Err(e) => return Err(format!("could not be waited for: {e}")),
+    match wait_until(&mut child, deadline) {
+        Ok(Some(status)) => Ok(status),
+        Ok(None) => {
+            let _ = child.kill();
+            let unreaped = reap(&mut child, REAP_BUDGET)
+                .map_or_else(|why| format!(", and it {why}"), |_| String::new());
+            Err(format!(
+                "was still running at the end of the restart's {}s budget and was killed{unreaped}",
+                budget.as_secs()
+            ))
         }
+        Err(e) => Err(format!("could not be waited for: {e}")),
     }
 }
 

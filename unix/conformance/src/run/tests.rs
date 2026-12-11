@@ -38,18 +38,29 @@
 //! own processes: a name alone must never pick another checkout's server, and
 //! a server counts as this prefix's only when the directory it works from is
 //! the one that prefix's device and inode name.
+//!
+//! Every wait the runner makes after a kill, and every helper tool it runs,
+//! ends at a bound: a killed process that has not ended by its reap budget is
+//! given up on with a reason, and a tool past its deadline is killed with what
+//! it printed kept. The processes a stuck subtest's session is reported with
+//! are picked from an `lsof` report by the exact loader and server images and
+//! by the prefix, never by a name that only starts like one, nor by the
+//! filesystem root.
 
 use std::{
+    collections::BTreeSet,
     fs,
     io::{BufRead as _, BufReader},
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
+    process::Command,
     time::{Duration, Instant, SystemTime},
 };
 
 use super::{
-    DEFAULT_TIMEOUT, Launch, PREFIX_LOCK_FILE, Wineserver, cwd_is_server_dir, is_gpu_hang_line,
-    normalize_numbers, restart_session, retry_lock, run_subtest, server_dir_for, validation_errors,
+    DEFAULT_TIMEOUT, Launch, PREFIX_LOCK_FILE, SessionMarks, Wineserver, cwd_is_server_dir,
+    is_gpu_hang_line, normalize_numbers, reap, restart_session, retry_lock, run_bounded,
+    run_subtest, server_dir_for, session_dir, unreaped_outcome, validation_errors,
     validation_gate_failed, wineserver_pids,
 };
 use crate::model::{Arch, Leg, Subtest, Variant};
@@ -840,5 +851,175 @@ fn without_a_wineserver_the_run_says_the_mode_stays() {
     assert!(
         raw.contains("the runner was given no wineserver to restart"),
         "{raw}"
+    );
+}
+
+#[test]
+fn a_killed_process_that_does_not_end_is_given_up_on() {
+    // A process left running stands in for one a SIGKILL could not end: to
+    // the wait both look the same, a status that never arrives.
+    let mut child = Command::new("sleep").arg("30").spawn().expect("sleep");
+    let started = Instant::now();
+    let reaped = reap(&mut child, Duration::from_secs(1));
+    let elapsed = started.elapsed();
+    let _ = child.kill();
+    let _ = child.wait();
+    let why = reaped.expect_err("a process that runs on is not reaped");
+    assert_eq!(why, "did not exit within 1s of SIGKILL");
+    assert!(
+        elapsed < PROMPT,
+        "took {elapsed:?}: the wait outlived its budget"
+    );
+}
+
+#[test]
+fn an_unreaped_process_killed_on_the_hang_line_keeps_the_hang_verdict() {
+    let run = unreaped_outcome(true, LEG, Subtest::Visual, "stuck".to_owned())
+        .expect("a hang is a verdict, not a runner error");
+    assert!(
+        run.gpu_hang,
+        "the caller ends the leg with the GPU-hang exit"
+    );
+    assert!(run.result.crash, "a leg cut short is not a clean count");
+
+    let why = unreaped_outcome(false, LEG, Subtest::Visual, "stuck".to_owned())
+        .err()
+        .expect("a process killed at its budget fails the run");
+    assert_eq!(why, "stuck");
+}
+
+#[test]
+fn a_killed_process_is_reaped_with_its_status() {
+    let mut child = Command::new("sleep").arg("30").spawn().expect("sleep");
+    let _ = child.kill();
+    let status = reap(&mut child, PROMPT).expect("a killed sleep ends");
+    assert!(!status.success());
+}
+
+#[test]
+fn a_tool_past_its_deadline_is_killed_and_what_it_printed_is_kept() {
+    let started = Instant::now();
+    let run = run_bounded(
+        Command::new("/bin/sh").args(["-c", "echo early; exec sleep 30"]),
+        Instant::now() + Duration::from_secs(2),
+    )
+    .expect("sh starts");
+    let elapsed = started.elapsed();
+    assert_eq!(
+        run.status.expect_err("the tool ran past its deadline"),
+        "was still running at its deadline and was killed"
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout.bytes), "early\n");
+    assert!(
+        elapsed < PROMPT,
+        "took {elapsed:?}: the tool was waited for, not killed"
+    );
+}
+
+#[test]
+fn a_tool_that_ends_in_time_reports_its_status_and_output() {
+    let run = run_bounded(
+        Command::new("/bin/sh").args(["-c", "echo out; echo err >&2; exit 4"]),
+        Instant::now() + PROMPT,
+    )
+    .expect("sh starts");
+    assert_eq!(run.status.expect("ended").code(), Some(4));
+    assert_eq!(String::from_utf8_lossy(&run.stdout.bytes), "out\n");
+    assert_eq!(String::from_utf8_lossy(&run.stderr.bytes), "err\n");
+}
+
+#[test]
+fn a_tool_is_not_started_past_its_deadline() {
+    let why = run_bounded(
+        Command::new("/bin/sh").arg("-c").arg("exit 0"),
+        Instant::now(),
+    )
+    .err()
+    .expect("no time left to run it");
+    assert_eq!(why, "was not started: its deadline had passed");
+}
+
+/// The image the loader of the first checkout links to.
+const LOADER_IMAGE: &str = "/work/one/sdk/lib/wine/aarch64-unix/wine.app/Contents/MacOS/wine";
+
+/// An `lsof -n -P -w -d cwd,txt -F pn` report of a stuck subtest's session and its neighbours.
+///
+/// The subtest runs the loader from the checkout, a service process runs it
+/// from the prefix's system directory, and the server runs from its own
+/// directory. Another checkout's Wine has a service of its own; an unrelated
+/// process works from a directory whose name only starts like the prefix's,
+/// and another runs a binary whose name only starts like the server's.
+const LSOF_REPORT: &str = "p431
+fcwd
+n/
+ftxt
+n/usr/sbin/cfprefsd
+p10472
+fcwd
+n/work/one
+ftxt
+n/work/one/sdk/lib/wine/aarch64-unix/wine.app/Contents/MacOS/wine
+ftxt
+n/work/one/sdk/lib/wine/aarch64-unix/ntdll.so
+p10480
+fcwd
+n/work/one/prefix/drive_c/windows/system32
+ftxt
+n/work/one/sdk/lib/wine/aarch64-unix/wine.app/Contents/MacOS/wine
+p10490
+fcwd
+n/private/tmp/.wine-501/server-1000011-8ac256f
+ftxt
+n/work/one/sdk/bin/wineserver
+p20001
+fcwd
+n/work/two/prefix/drive_c/windows/system32
+ftxt
+n/work/two/sdk/lib/wine/aarch64-unix/wine.app/Contents/MacOS/wine
+p30001
+fcwd
+n/work/one/prefix-old
+ftxt
+n/usr/bin/vim
+p30002
+fcwd
+n/work/one
+ftxt
+n/work/one/sdk/bin/wineserver-old
+";
+
+#[test]
+fn the_session_is_what_runs_its_loader_or_server_or_works_in_its_prefix() {
+    let marks = SessionMarks {
+        images: vec![
+            PathBuf::from(LOADER_IMAGE),
+            PathBuf::from("/work/one/sdk/bin/wineserver"),
+        ],
+        dirs: vec![PathBuf::from("/work/one/prefix")],
+    };
+    assert_eq!(
+        marks.pids(LSOF_REPORT),
+        BTreeSet::from([10472, 10480, 10490]),
+        "another checkout's Wine, lookalike names and a system process are not the session"
+    );
+    let none = SessionMarks {
+        images: Vec::new(),
+        dirs: Vec::new(),
+    };
+    assert!(none.pids(LSOF_REPORT).is_empty());
+}
+
+#[test]
+fn the_filesystem_root_is_no_session_directory() {
+    assert_eq!(
+        session_dir(Path::new("/")),
+        None,
+        "every process works from under it"
+    );
+    let temp = std::env::temp_dir();
+    assert_eq!(
+        session_dir(&temp),
+        Some(fs::canonicalize(&temp).expect("temp dir")),
+        "a directory is spelled as lsof spells paths, resolved"
     );
 }
