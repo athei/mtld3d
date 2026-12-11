@@ -1,9 +1,28 @@
-//! When a backing a rename replaced reaches retention, and with which seq.
+//! When a replaced backing reaches retention, with which seq, and what holds it until then.
+//!
+//! The open-lock gauge is process-wide and `cargo test` runs tests as threads
+//! of one process. Only these tests charge it, and every one that keeps a
+//! backing holds `GAUGE` while it does, so the test that asserts deltas on the
+//! gauge sees no other test's bytes.
+
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use super::*;
+use crate::{held_pages::live_open_lock_bytes, page_box::PAGE_SIZE};
 
 /// What a retention queue that was handed nothing holds.
 const NOTHING_QUEUED: [(usize, u64); 0] = [];
+
+/// The lock every test that keeps a backing holds.
+///
+/// A `static` because the resource is process-wide: the open-lock gauge is,
+/// and the tests share the process.
+static GAUGE: Mutex<()> = Mutex::new(());
+
+/// Hold the open-lock gauge for the calling test.
+fn gauge() -> MutexGuard<'static, ()> {
+    GAUGE.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// A one-page backing, told apart from the others by its address.
 fn backing() -> PageBox {
@@ -34,6 +53,7 @@ fn a_rename_with_no_lock_open_retains_at_once() {
 /// A rename under an open lock keeps the old backing until the last `Unlock`.
 #[test]
 fn a_rename_under_an_open_lock_retains_at_the_last_unlock() {
+    let _gauge = gauge();
     let mut locks = OpenLocks::default();
     let mut queue = Queue::default();
     locks.begin();
@@ -64,6 +84,7 @@ fn a_rename_under_an_open_lock_retains_at_the_last_unlock() {
 /// A buffer released while locked queues what it kept.
 #[test]
 fn a_release_while_locked_retains_the_kept_backings() {
+    let _gauge = gauge();
     let mut locks = OpenLocks::default();
     let mut queue = Queue::default();
     locks.begin();
@@ -73,4 +94,32 @@ fn a_release_while_locked_retains_the_kept_backings() {
     assert_eq!(queue.0, NOTHING_QUEUED, "the lock is still open");
     locks.release(queue.retain());
     assert_eq!(queue.0, [(addr, 9)]);
+}
+
+/// A kept backing is charged to the open-lock gauge until it is handed to retention.
+#[test]
+fn a_kept_backing_is_charged_to_the_open_lock_gauge_until_handed_on() {
+    let _gauge = gauge();
+    let before = live_open_lock_bytes();
+    let mut locks = OpenLocks::default();
+    let mut queue = Queue::default();
+    locks.begin();
+    locks.retire_replaced(backing(), 1, queue.retain());
+    assert_eq!(
+        live_open_lock_bytes() - before,
+        PAGE_SIZE as u64,
+        "the kept backing's padded bytes are charged"
+    );
+    assert_eq!(locks.end(queue.retain()), LockEnd::Closed);
+    assert_eq!(
+        live_open_lock_bytes(),
+        before,
+        "the charge returns as the backing goes to retention"
+    );
+    locks.retire_replaced(backing(), 2, queue.retain());
+    assert_eq!(
+        live_open_lock_bytes(),
+        before,
+        "a backing handed on at once is never charged"
+    );
 }

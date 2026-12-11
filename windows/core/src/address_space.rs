@@ -186,6 +186,11 @@ pub struct PageBoxHolders {
     /// Kept until the encoder acknowledges its last use, which follows the
     /// GPU retiring the frame that read them.
     pub encoder_leases: u64,
+    /// Replaced vertex/index backings an open `Lock`'s pointer still addresses.
+    ///
+    /// Kept until the buffer's last `Unlock` hands them to retention
+    /// (`crate::open_locks`), after which they count as encoder leases.
+    pub open_locks: u64,
     /// Texture staging only upload leases still keep, after the texture let go of it.
     ///
     /// Kept until native code drops its last owner of the pages (the upload
@@ -211,6 +216,7 @@ impl PageBoxHolders {
                 .saturating_add(self.surfaces)
                 .saturating_add(self.vertex_index_backing)
                 .saturating_add(self.encoder_leases)
+                .saturating_add(self.open_locks)
                 .saturating_add(self.upload_leases)
                 .saturating_add(self.texture_snapshots)
                 .saturating_add(self.pool_parked),
@@ -224,12 +230,14 @@ impl fmt::Display for PageBoxHolders {
         write!(
             f,
             "page boxes {} MiB: texture staging {}, surfaces {}, vertex/index backing {}, \
-             encoder leases {}, upload leases {}, texture snapshots {}, pool parked {}, other {}",
+             encoder leases {}, open locks {}, upload leases {}, texture snapshots {}, pool \
+             parked {}, other {}",
             self.total >> 20,
             self.texture_staging >> 20,
             self.surfaces >> 20,
             self.vertex_index_backing >> 20,
             self.encoder_leases >> 20,
+            self.open_locks >> 20,
             self.upload_leases >> 20,
             self.texture_snapshots >> 20,
             self.pool_parked >> 20,
