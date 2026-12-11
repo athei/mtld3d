@@ -106,6 +106,7 @@ const fn dispatch(code: Thunks) -> UnixCallFn {
         Thunks::PresentClientSurface => arp!(handlers::present_client_surface_handler),
         Thunks::OpenSharedTexture => arp!(handlers::open_shared_texture_handler),
         Thunks::CreateSharedTexture => arp!(handlers::create_shared_texture_handler),
+        Thunks::RevokeSharedTexture => arp!(handlers::revoke_shared_texture_handler),
     }
 }
 

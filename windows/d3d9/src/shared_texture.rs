@@ -12,6 +12,7 @@
 //! runs them the other way: the unix side creates the storage, publishes its
 //! port and files it, and the platform creates the D3DKMT resource whose
 //! record names the port, whose global handle the create hands back.
+//! [`revoke`] ends that port's publication at the texture's final release.
 //!
 //! Nothing orders the two runtimes' GPU work on the texture: each submits to
 //! its own Metal command queue, and Metal orders no work between two queues.
@@ -26,7 +27,8 @@ use mtld3d_core::{
     shared_texture::{SharedTextureRecord, export_record, global_handle},
 };
 use mtld3d_shared::{
-    CreateSharedTextureParams, OpenSharedTextureParams, SHARED_TEXTURE_NAME_LEN,
+    CreateSharedTextureParams, OpenSharedTextureParams, RevokeSharedTextureParams,
+    SHARED_TEXTURE_NAME_LEN,
     mtl::{PixelFormat, TextureUsage},
     record_handle::DeviceRecordHandle,
 };
@@ -142,6 +144,30 @@ pub fn open(request: &ShareRequest, slot: usize) -> Result<(), i32> {
         record.mip_levels()
     );
     Ok(())
+}
+
+/// End the name of the texture `texture_id` a device of `record_handle` created shared.
+///
+/// The texture's final release calls it before it destroys the texture's
+/// D3DKMT resource. Under Wine every process created with handle inheritance
+/// while the texture lived holds a reference on that resource, which keeps its
+/// global handle resolving until the process exits; with the port's
+/// publication revoked here, an open of the handle still finds no storage once
+/// `Release` returns. A failed revoke is logged once.
+pub fn revoke(record_handle: DeviceRecordHandle, texture_id: TextureId) {
+    let mut params = RevokeSharedTextureParams {
+        record_handle,
+        tex_id: texture_id.raw(),
+    };
+    let status = unix_call(&mut params);
+    if status != 0 {
+        mtld3d_shared::log_once_warn!(
+            target: LOG_TARGET,
+            "Release of shared texture {:#x}: the name of its storage was not revoked (status \
+             {status:#x}); it lasts until the texture's destroy reaches the encoder",
+            texture_id.raw()
+        );
+    }
 }
 
 /// What a create that asked for a new shared texture made.

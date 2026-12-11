@@ -189,8 +189,11 @@ const GUARD_SPAN: usize = 16 * 1024;
 /// The directory of the machine-wide display-mode lock, relative to the user's home.
 const MODESET_LOCK_DIR: &str = r"Library\Caches\mtld3d";
 
+/// Win32 `CREATE_SUSPENDED`: the new process's first thread starts suspended.
+const CREATE_SUSPENDED: u32 = 0x0000_0004;
+
 pub mod os {
-    //! What only the Win32 tests reach: user32 windows, messages, display modes, Direct3D 11.
+    //! What only the Win32 tests reach: windows, messages, display modes, Direct3D 11, processes.
     //!
     //! The [`HarnessWin32`] and [`SurfaceDcGdi`] traits carry the harness's
     //! Win32-only methods; a test that calls them brings the trait into scope.
@@ -206,8 +209,8 @@ pub mod os {
         harness_window_proc, make_topmost, move_window_on_next_display_change, post_quit_message,
         pump_until_quiet, record_window_at_next_display_change, registry_display_mode,
         registry_display_refresh_hz, screen_size, send_message, set_opengl_pixel_format,
-        set_parent, set_window_long, set_window_pos, show_window, window_at_display_change,
-        window_long, window_proc, window_rect,
+        set_parent, set_window_long, set_window_pos, show_window, spawn_suspended_child,
+        window_at_display_change, window_long, window_proc, window_rect,
     };
 }
 
@@ -227,6 +230,26 @@ pub fn terminate(code: u32) -> ! {
     // self-terminate form.
     unsafe { TerminateProcess(process, code) };
     unreachable!("TerminateProcess of the current process returned")
+}
+
+/// A suspended copy of this test executable, created with handle inheritance.
+///
+/// `std::process::Command` creates every child with `bInheritHandles` set, as
+/// the workload children of other tests are, so the child holds a reference on
+/// every inheritable handle this process has open while it lives, without
+/// running any code. The caller kills and waits for it.
+///
+/// # Panics
+///
+/// Panics when the executable's path is unknown or the process is not created.
+#[must_use]
+pub fn spawn_suspended_child() -> std::process::Child {
+    use std::os::windows::process::CommandExt;
+    let exe = std::env::current_exe().expect("the test executable's path");
+    std::process::Command::new(exe)
+        .creation_flags(CREATE_SUSPENDED)
+        .spawn()
+        .expect("create a suspended copy of the test executable")
 }
 
 /// `Direct3DCreate9(sdk_version)` of the `d3d9.dll` the process loaded.

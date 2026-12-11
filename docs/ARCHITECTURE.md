@@ -829,9 +829,16 @@ same call, after every check a create without a handle makes:
    carrying it, through `D3DKMTCreateAllocation2`. The resource's global handle
    goes into the slot.
 3. The texture keeps the D3DKMT resource and the device it was created on
-   until its final release, which destroys both: the handle names nothing
-   after it. The destroy record revokes the broker id with the storage's
-   retain, so a later request for the name is answered with nothing.
+   until its final release. That release first sends the
+   `RevokeSharedTexture` thunk (`RevokeSharedTextureParams`), which revokes
+   the broker id at once, so a request for the name is answered with nothing
+   once `Release` returns, then destroys both. Destroying the resource alone
+   does not end the handle under Wine: the server hands out D3DKMT handles as
+   inheritable, so every process created with handle inheritance while the
+   texture lived keeps the resource, and its global handle and record, until
+   it exits. An open of the handle then reads the record and finds no
+   storage. The destroy record, which follows the frames that use the
+   texture, releases the storage's retain.
 
 The broker serves the DXMT v2 protocol: a 32-byte request carrying the id,
 answered with a copy of the published send right. It registers with the

@@ -760,6 +760,41 @@ fn releasing_a_created_texture_revokes_its_name() {
     assert!(filed(&other_device, 0x7b02).is_none());
 }
 
+/// A revoke ends a created texture's name at once and leaves the entry's storage filed.
+///
+/// The entry's later release finds the publication gone and revokes nothing a
+/// second time; an opened texture, which publishes nothing, revokes nothing.
+#[test]
+fn a_revoke_ends_a_created_textures_name_and_keeps_its_storage() {
+    let (_, record) = test_record();
+    let name = create_shared_texture(&record, &create_request(0x7d01)).expect("a created texture");
+    let (_, other_device) = test_record();
+    let mut params = request(0x7d04, WIDTH, TextureUsage::RENDER_TARGET);
+    params.name = name;
+    assert!(open_shared_texture(&other_device, &params));
+    assert!(
+        !other_device.shared_textures().revoke(0x7d04),
+        "an opened texture publishes nothing to revoke"
+    );
+
+    assert!(record.shared_textures().revoke(0x7d01));
+    assert!(filed(&record, 0x7d01).is_some(), "the storage stays filed");
+    params.tex_id = 0x7d02;
+    assert!(!open_shared_texture(&other_device, &params));
+    assert!(filed(&other_device, 0x7d02).is_none());
+
+    assert!(
+        !record.shared_textures().revoke(0x7d01),
+        "a second revoke finds nothing"
+    );
+    assert!(
+        !record.shared_textures().revoke(0x7d03),
+        "an id the table does not hold"
+    );
+    record.shared_textures().release(0x7d01);
+    assert!(filed(&record, 0x7d01).is_none());
+}
+
 /// `V2_VALID` with the byte at `at` replaced by `byte`.
 fn v2_with(at: usize, byte: u8) -> CString {
     let mut name = *V2_VALID;

@@ -502,7 +502,10 @@ pub struct TextureInner {
     /// The D3DKMT resource whose global handle names this texture to the other runtimes.
     ///
     /// Set for a texture an extended device created shared, and destroyed
-    /// with the texture at its final release, which ends the handle.
+    /// with the texture at its final release, which first revokes its
+    /// storage's name (`shared_texture::revoke`): under Wine a process that
+    /// inherited the resource's handle keeps the global handle resolving, so
+    /// the revoke is what ends what an open of the handle finds.
     shared_resource: Option<crate::platform::SharedResource>,
 }
 
@@ -4312,6 +4315,11 @@ unsafe fn finalize_texture(this: *mut Direct3DTexture9) {
     // registry to drop from. Just free the PE-side allocations.
     if dev_inner_raw != 0 {
         let dev = DeviceInner::from_ptr(dev_inner_raw);
+        // The storage's name ends with the release, not with the destroy the
+        // encoder reaches later; the D3DKMT resource drops with the inner below.
+        if ti.shared_resource.is_some() {
+            crate::shared_texture::revoke(dev.record_handle(), texture_id);
+        }
         // Push cleanup operation to encoder thread — it owns the Metal handle
         dev.push_control(crate::device::DestroyTextureOp { tex_id: texture_id });
         // Drop from the live-textures registry before freeing the
