@@ -196,16 +196,19 @@ holds the ten newest `.stderr`, `.layer-log` and `.process-log` files and
 the ten newest logs of each test binary, so a leg that restarted more than
 ten processes hands back the accounts of its last ten. A test that runs its
 workload in a child process logging into a directory of its own
-(`KeptChildLogs` in `windows/tests/tests/e2e/device.rs`) copies the child's
-log there as `<test>.<child>-<pid>.layer-log` when the child ends and
-removes the copy once its checks have passed, so a failed test leaves its
-child's log in the artifact beside its own `.stderr`. These files are the layer's
-side of a red leg, which the job log lacks: when one leg reads back black on
-test after test while its sibling legs are green, re-run the failed jobs
-first (`gh run rerun <run-id> --failed`, which lands on a fresh machine) and
-read the command buffer errors in the artifact's log, since a hosted runner's
-GPU can fail that way with no hang line in the job log and nothing else
-tells it from a regression. A `CreateBackbuffer` failure on CI is read from
+(`run_child_keeping_logs` in `windows/tests/tests/e2e/device.rs`) copies
+the child's log into the log directory as `<test>.<child>-<pid>.layer-log`
+when the child ends and removes the copy once its checks have passed, so a
+failed test leaves its child's log in the artifact beside its own
+`.stderr`. A child still running after `CHILD_BOUND`, which
+`windows/tests/src/harness.rs` sets below the runner's `TIMEOUT`, is
+killed, its log kept the same way, and the test fails. These files are the layer's side of a red leg, which the job log
+lacks: when one leg reads back black on test after test while its sibling
+legs are green, re-run the failed jobs first
+(`gh run rerun <run-id> --failed`, which lands on a fresh machine) and read
+the command buffer errors in the artifact's log, since a hosted runner's GPU
+can fail that way with no hang line in the job log and nothing else tells it
+from a regression. A `CreateBackbuffer` failure on CI is read from
 the unix line, which names the request and the device. A sane request (the
 window's size, `BGRA8Unorm`, a sample count the device answered for) that
 Metal refused is a runner fault: re-run the failed jobs and check the

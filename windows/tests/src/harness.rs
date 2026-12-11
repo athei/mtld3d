@@ -22,6 +22,7 @@ use mtld3d_types::{
 use crate::{
     check::expect_ok,
     failure_exit::install_failure_exit_hook,
+    in_flight::spawn_scoped,
     platform::{self, WindowStyle},
     resource::{
         CubeTexture, IndexBuffer, PixelShader, Query, StateBlock, Surface, SwapChain, Texture,
@@ -52,8 +53,22 @@ static ENVIRONMENT: RwLock<()> = RwLock::new(());
 /// test sets holds.
 pub const UNWRITTEN: u32 = 0xDEAD_BEEF;
 
+/// How long a child of a test process may run before [`run_child`] kills it.
+///
+/// The e2e runner kills a test process that reports no result for its
+/// `TIMEOUT`: 60 s by default (`TIMEOUT ?= 60` in the Makefile), 120 s on CI.
+/// Nothing the parent would do after that runs, so a hung child would take
+/// its account of the hang with it. Killed at this bound, the child leaves
+/// the parent a quarter of the default to wait for it, keep its logs and
+/// fail with them named. A child workload that passes ends within seconds,
+/// and one that waits longer than this already outlasts the default.
+pub const CHILD_BOUND: Duration = Duration::from_secs(45);
+
 /// The environment variable the layer reads its configuration overrides from.
 const CONFIG_VAR: &str = "MTLD3D_CONFIG";
+
+/// How often [`run_child`] looks whether its child has exited.
+const CHILD_POLL: Duration = Duration::from_millis(20);
 
 /// The display mode, held by one harness of the machine at a time.
 ///
@@ -387,14 +402,14 @@ pub fn config_var() -> Option<String> {
 ///
 /// The child gets the pipes and the null standard input that
 /// `Command::output` would have given it, and the caller gets its captured
-/// output.
+/// output. A child still running after [`CHILD_BOUND`] is killed, waited for
+/// and reported as [`ChildEnd::Killed`] with what it wrote until then, so the
+/// caller can keep what the child left while the runner still has this
+/// process.
 ///
 /// # Errors
 /// Returns the spawn or wait error, for the caller to name its child in.
-pub fn run_child(
-    command: &mut std::process::Command,
-    entries: &str,
-) -> std::io::Result<std::process::Output> {
+pub fn run_child(command: &mut std::process::Command, entries: &str) -> std::io::Result<ChildEnd> {
     let suite = config_var().unwrap_or_default();
     let config = if entries.is_empty() {
         suite
@@ -406,8 +421,69 @@ pub fn run_child(
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    let child = with_suite_environment(|| command.spawn())?;
-    child.wait_with_output()
+    let mut child = with_suite_environment(|| command.spawn())?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    std::thread::scope(|scope| {
+        // Both pipes drain while the child runs, as `wait_with_output` drains
+        // them, so a child that fills one never blocks on it.
+        let stdout = spawn_scoped(scope, move || read_pipe(stdout));
+        let stderr = spawn_scoped(scope, move || read_pipe(stderr));
+        let (status, killed) = wait_within(&mut child, CHILD_BOUND)?;
+        let output = std::process::Output {
+            status,
+            stdout: stdout.join().expect("the stdout reader returns")?,
+            stderr: stderr.join().expect("the stderr reader returns")?,
+        };
+        Ok(if killed {
+            ChildEnd::Killed(output)
+        } else {
+            ChildEnd::Exited(output)
+        })
+    })
+}
+
+/// How a child [`run_child`] ran ended, with what it wrote.
+pub enum ChildEnd {
+    /// The child exited on its own.
+    Exited(std::process::Output),
+    /// The child outlived [`CHILD_BOUND`] and was killed; the output is what it wrote until then.
+    Killed(std::process::Output),
+}
+
+/// Wait for `child` to exit, killing it once `bound` has passed; whether it was killed.
+///
+/// A child that cannot be looked at is killed too, so the pipes its readers
+/// drain close and the caller's scope can end.
+fn wait_within(
+    child: &mut std::process::Child,
+    bound: Duration,
+) -> std::io::Result<(std::process::ExitStatus, bool)> {
+    let deadline = Instant::now() + bound;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok((status, false)),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(CHILD_POLL),
+            Ok(None) => {
+                child.kill()?;
+                return Ok((child.wait()?, true));
+            }
+            Err(error) => {
+                child.kill()?;
+                child.wait()?;
+                return Err(error);
+            }
+        }
+    }
+}
+
+/// Everything a child writes into `pipe` until it closes; nothing for a pipe the child never had.
+fn read_pipe(pipe: Option<impl std::io::Read>) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    if let Some(mut pipe) = pipe {
+        pipe.read_to_end(&mut bytes)?;
+    }
+    Ok(bytes)
 }
 
 /// Fail unless a child that runs one test of this executable started exactly one.

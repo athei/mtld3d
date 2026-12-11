@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use mtld3d_core::display_mode::{served_modes, served_sizes};
 use mtld3d_tests::{
-    Harness, PosVertex, StateBlock, Texture, TexturedVertex, assert_child_passed_one_test,
-    assert_child_started_one_test, assert_pixel_eq, config_var, copy_test_executable,
-    current_test_path, run_child, spawn_scoped,
+    CHILD_BOUND, ChildEnd, Harness, PosVertex, StateBlock, Texture, TexturedVertex,
+    assert_child_passed_one_test, assert_child_started_one_test, assert_pixel_eq, config_var,
+    copy_test_executable, current_test_path, run_child, spawn_scoped,
 };
 use mtld3d_types::{
     D3D_OK, D3DDISPLAYMODE, D3DERR_DEVICENOTRESET, D3DERR_INVALIDCALL, D3DERR_NOTAVAILABLE,
@@ -1872,11 +1872,36 @@ pub fn spawn_private_log_child(child_name: &str, filter: &str, entries: &str) ->
     if !entries.is_empty() {
         config = format!("{entries};{config}");
     }
-    let output = run_child(&mut command, &config);
-    let kept = KeptChildLogs::of(&dir);
-    let output = output.expect("run the workload child");
+    let (output, kept) = run_child_keeping_logs(&mut command, &config, &dir, child_name);
     assert_child_started_one_test(&output, child_name);
     PrivateLogChild { output, dir, kept }
+}
+
+/// Run a workload child to its end, keep the logs it left in `logs`, and hand back its output.
+///
+/// The logs are kept ([`KeptChildLogs`]) before anything judges the child,
+/// and the caller removes them after its last check. A child that outlives
+/// [`CHILD_BOUND`] is killed ([`run_child`]) and fails the calling test with
+/// the bound and the kept logs named, while the runner still has this
+/// process. `child` names the child in a failure.
+pub fn run_child_keeping_logs(
+    command: &mut std::process::Command,
+    entries: &str,
+    logs: &std::path::Path,
+    child: &str,
+) -> (std::process::Output, KeptChildLogs) {
+    let end = run_child(command, entries);
+    let kept = KeptChildLogs::of(logs);
+    match end.unwrap_or_else(|error| panic!("run the workload child {child}: {error}")) {
+        ChildEnd::Exited(output) => (output, kept),
+        ChildEnd::Killed(output) => panic!(
+            "workload child {child} did not end within {CHILD_BOUND:?} and was killed; its log is \
+             kept as {:?}\n{}\n{}",
+            kept.copies,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ),
+    }
 }
 
 /// Flip `PresentationInterval` twice, one Present after each Reset.
