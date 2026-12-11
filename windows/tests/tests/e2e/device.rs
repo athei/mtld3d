@@ -1776,7 +1776,7 @@ impl PrivateLogChild {
         for kept in &self.kept {
             std::fs::remove_file(kept).expect("remove the kept copy of the child's log");
         }
-        std::fs::remove_dir_all(&self.dir).expect("remove the child's private directory");
+        std::fs::remove_dir_all(self.dir()).expect("remove the child's private directory");
     }
 }
 
