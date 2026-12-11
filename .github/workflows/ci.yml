@@ -165,6 +165,9 @@ jobs:
       - name: test-e2e-discovery
         if: ${{ !cancelled() }}
         run: make test-e2e-discovery
+      - name: test-clock-measure
+        if: ${{ !cancelled() }}
+        run: make test-clock-measure
       - name: doc-unix
         if: ${{ !cancelled() }}
         run: make doc-unix

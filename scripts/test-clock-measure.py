@@ -1,0 +1,346 @@
+#!/usr/bin/env python3
+"""Test scripts/clock-measure.py: its analyzer on generated traces, its runs against stand-ins.
+
+The runs go through the driver in this process, with a stand-in `wine`
+that copies a prepared run into the directory `log.dir` names and stand-in
+`wineserver`, `osascript`, `lsappinfo`, `pgrep`, `ps` and `caffeinate`
+first on PATH, so nothing reaches Wine, the window server or the display,
+and no process of the machine's own changes the outcome. The driver's
+waits are shortened to keep a run near a second.
+"""
+
+import argparse
+import contextlib
+import importlib.util
+import io
+import json
+import math
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+
+SCRIPT = Path(__file__).resolve().parent / "clock-measure.py"
+SPEC = importlib.util.spec_from_file_location("clock_measure", SCRIPT)
+clock = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(clock)
+
+
+def outcome_steady(seq):
+    """The outcome of a 120 Hz run with some frames dropped, some unpresented and some never shown."""
+    if seq % 100 == 0:
+        return "drop-overtaken"
+    if seq % 150 == 7:
+        return "shown-unpresented"
+    if seq % 170 == 3:
+        return "released-only"
+    return "shown"
+
+
+def write_run(d, case="full_120hz", rate=120.0, display=120.0, warm=12, measured=600,
+              build=("v-base", "IMG-B"), latency_us=30_000, outcome=lambda seq: "shown",
+              meta_case=None, logs=1):
+    """Write the files one probe run leaves: the layer's log, `meta.txt` and `returns-us.txt`.
+
+    Ticks fall on the clock's period and each shown frame reaches the
+    screen `latency_us` later, on the display's next refresh when the two
+    rates differ.
+    """
+    d.mkdir(parents=True, exist_ok=True)
+    period = 1e6 / rate
+    refresh = 1e6 / display if display else period
+    lines = [f"[T INFO  mtld3d::unix] mtld3d.so {build[0]} {build[1]} initialized as aarch64",
+             f"[T INFO  mtld3d::unix] present: window 0x1 clocked at {rate:g} Hz (display at {display:g} Hz)"]
+    previous = None
+    for seq in range(1, warm + measured + 1):
+        tick = 1_000_000 + round(seq * period)
+        kind = outcome(seq)
+        lines.append(f"[T TRACE mtld3d::unix::present] clock: seq={seq} tick_us={tick} late_us=10 released")
+        if kind == "released-only":
+            continue
+        shown = "shown" if kind.startswith("shown") else kind
+        lines.append(f"[T TRACE mtld3d::unix::present] clock: seq={seq} tick_us={tick} late_us=10 {shown}")
+        if kind != "shown":
+            continue
+        t = tick + latency_us
+        if display and display != rate:
+            t = round(math.ceil(t / refresh - 1e-9) * refresh)
+        interval = t - previous if previous else round(refresh)
+        previous = t
+        lines.append(f"[T TRACE mtld3d::unix::present] presented: seq={seq} interval_us={interval} "
+                     f"wait_us=0 t_us={t}")
+    for n in range(logs):
+        (d / f"clock_measure-{n}.log").write_text("\n".join(lines) + "\n")
+    (d / "meta.txt").write_text(
+        f"case {meta_case or case} entries 'present.clock={rate:g}' mode Some(0) interval 0x1 640x480 "
+        f"foreground true warm {warm} measured {measured} layers 0\n")
+    (d / "returns-us.txt").write_text("".join(f"{k * period:.1f}\n" for k in range(measured + 1)))
+
+
+class AnalyzerTests(unittest.TestCase):
+    """The numbers `analyze` reads from a trace, and the traces it refuses."""
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix="clock-measure-")
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+
+    def test_every_outcome_but_shown_counts_as_not_shown(self):
+        write_run(self.root / "run", outcome=outcome_steady)
+        r = clock.analyze(self.root / "run")
+        lost = r["not_shown_per_min"]
+        self.assertNotIn("shown", lost)
+        self.assertAlmostEqual(lost["drop-overtaken"], 72.0, places=3)
+        self.assertAlmostEqual(lost["shown-unpresented"], 48.0, places=3)
+        self.assertAlmostEqual(lost["released-only"], 36.0, places=3)
+        self.assertEqual(r["t2s"], (30.0, 30.0, 30.0))
+        self.assertAlmostEqual(r["empty_per_min"], 156.0, places=3)
+        self.assertAlmostEqual(r["offpattern_per_min"], 156.0, places=3)
+        self.assertEqual((r["stamp"], r["image"]), ("v-base", "IMG-B"))
+
+    def test_a_clock_below_the_display_counts_no_empty_refreshes(self):
+        write_run(self.root / "run", rate=50.0, display=60.0, measured=300)
+        r = clock.analyze(self.root / "run")
+        self.assertIsNone(r["empty_per_min"])
+        self.assertEqual(r["offpattern_per_min"], 0.0)
+        self.assertEqual(r["not_shown_per_min"], {})
+
+    def test_a_display_at_zero_hz_is_refused(self):
+        write_run(self.root / "run", display=0.0)
+        with self.assertRaisesRegex(clock.AnalysisError, "display at 0 Hz"):
+            clock.analyze(self.root / "run")
+
+    def test_fewer_than_three_returns_are_refused(self):
+        write_run(self.root / "run")
+        (self.root / "run/returns-us.txt").write_text("0.0\n8333.3\n")
+        with self.assertRaisesRegex(clock.AnalysisError, "2 returns"):
+            clock.analyze(self.root / "run")
+
+    def test_each_leg_loads_one_image_and_two_legs_two(self):
+        self.assertEqual(clock.check_images({"base": {"B"}, "cand": {"C"}}, False), [])
+        self.assertEqual(clock.check_images({"base": {"B"}, "cand": {"B"}}, True), [])
+        self.assertRegex(" ".join(clock.check_images({"base": {"B"}, "cand": {"B"}}, False)),
+                         "Both legs loaded the image B")
+        self.assertRegex(" ".join(clock.check_images({"base": {"B", "X"}, "cand": {"C"}}, False)),
+                         "base leg's runs loaded 2 images")
+
+
+class RunTests(unittest.TestCase):
+    """What `run` starts, in which order, and which runs it fails."""
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix="clock-measure-")
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.tools = self.root / "tools"
+        self.tools.mkdir()
+        self.templates = self.root / "templates"
+        for name, value in (("IDLE_INTERVAL", 0.05), ("IDLE_TIMEOUT", 5.0), ("CPU_WINDOW", 0.02),
+                            ("FRONT_POLL", 0.3), ("FRONT_SETTLE", 0.1)):
+            self.addCleanup(setattr, clock, name, getattr(clock, name))
+            setattr(clock, name, value)
+        path = os.environ["PATH"]
+        self.addCleanup(os.environ.__setitem__, "PATH", path)
+        os.environ["PATH"] = f"{self.tools}{os.pathsep}{path}"
+        self.tool("wine", f"""#!{sys.executable} -I
+import os, re, shutil, sys, time
+from pathlib import Path
+tools = Path({str(self.tools)!r})
+exe, case = sys.argv[1], sys.argv[2]
+dlls = os.environ.get("WINEDLLPATH", "")
+with open(tools / "calls.log", "a") as calls:
+    calls.write(f"{{case}} {{dlls}}\\n")
+if case == "--list":
+    print("full_120hz\\nfull_50hz\\nfull_60hz\\ntwo_logs_120hz\\nwrong_120hz\\nzero_120hz\\n"
+          "crash_120hz\\ndbg_120hz")
+    sys.exit(0)
+(tools / "front.pid").write_text(str(os.getpid()))
+shown = tools / "front-shown.pid"
+shown.unlink(missing_ok=True)
+if case == "full_60hz":
+    shown.write_text("1")
+out = Path(re.search(r"log\\.dir=Z:([^;]+)", os.environ["MTLD3D_CONFIG"]).group(1))
+files = sorted((Path({str(self.templates)!r}) / f"{{case}}@{{Path(dlls).name}}").iterdir())
+for f in files:
+    if f.name != "meta.txt":
+        shutil.copy(f, out / f.name)
+time.sleep(3.0 if case == "full_60hz" else 1.5)
+for f in files:
+    if f.name == "meta.txt":
+        shutil.copy(f, out / f.name)
+if case == "dbg_120hz":
+    (tools / "winedbg").write_text("999 winedbg --auto 0024\\n")
+if case == "crash_120hz":
+    print("wine: Unhandled page fault on read access to 00000000 at address 00401000", file=sys.stderr)
+    sys.exit(3)
+""")
+        self.tool("wineserver", f"""#!/bin/sh
+[ "$1" = "-k" ] && rm -f '{self.tools}/winedbg'
+exit 0
+""")
+        self.tool("pgrep", f"""#!{sys.executable} -I
+import os, sys
+from pathlib import Path
+tools = Path({str(self.tools)!r})
+if "winedbg" in sys.argv[1:]:
+    dbg = tools / "winedbg"
+    sys.stdout.write(dbg.read_text() if dbg.exists() else "")
+    sys.exit(0 if dbg.exists() else 1)
+pid = int((tools / "front.pid").read_text()) if (tools / "front.pid").exists() else 0
+if not pid:
+    sys.exit(1)
+try:
+    os.kill(pid, 0)
+except OSError:
+    sys.exit(1)
+print(pid)
+""")
+        self.tool("lsappinfo", f"""#!{sys.executable} -I
+import sys
+from pathlib import Path
+tools = Path({str(self.tools)!r})
+pid = (tools / "front.pid").read_text().strip() if (tools / "front.pid").exists() else ""
+shown = tools / "front-shown.pid"
+shown = shown.read_text().strip() if shown.exists() else pid
+if sys.argv[1] == "find":
+    print("ASN:0x0-0x1:" if sys.argv[2] == f"pid={{pid}}" else "")
+elif sys.argv[1] == "front":
+    print("ASN:0x0-0x1:")
+else:
+    print(f'"probe" ASN:0x0-0x1:\\n    pid = {{shown}}')
+""")
+        self.tool("osascript", f"""#!/bin/sh
+echo "$@" >> '{self.tools}/osascript.log'
+[ -f '{self.tools}/deny' ] && {{ echo "Not authorized to send Apple events to System Events. (-1743)" >&2; exit 1; }}
+exit 0
+""")
+        self.tool("ps", f"""#!{sys.executable} -I
+from pathlib import Path
+tools = Path({str(self.tools)!r})
+busy, count, quiet = tools / "busy", tools / "ps.count", tools / "quiet"
+if quiet.exists():
+    print(quiet.read_text().strip())
+if busy.exists():
+    n = int(count.read_text()) + 1 if count.exists() else 1
+    count.write_text(str(n))
+    pid, command = busy.read_text().split(None, 1)
+    print(f"{{pid}} {{n}}:00:00.00 {{command.strip()}}")
+""")
+        self.tool("caffeinate", f"#!/bin/sh\necho \"$@\" > '{self.tools}/caffeinate.log'\nexec sleep 600\n")
+        for leg, build in (("base", ("v-base", "IMG-B")), ("cand", ("v-cand", "IMG-C"))):
+            for case, rate, display in (("full_120hz", 120.0, 120.0), ("full_50hz", 50.0, 60.0),
+                                        ("full_60hz", 60.0, 60.0)):
+                write_run(self.templates / f"{case}@{leg}", case=case, rate=rate, display=display,
+                          measured=300, build=build)
+            write_run(self.templates / f"two_logs_120hz@{leg}", case="two_logs_120hz", build=build, logs=2)
+            write_run(self.templates / f"wrong_120hz@{leg}", case="wrong_120hz", build=build,
+                      meta_case="full_120hz")
+            write_run(self.templates / f"zero_120hz@{leg}", case="zero_120hz", build=build, display=0.0)
+            for case in ("crash_120hz", "dbg_120hz"):
+                write_run(self.templates / f"{case}@{leg}", case=case, build=build)
+
+    def tool(self, name, text):
+        path = self.tools / name
+        path.write_text(text)
+        path.chmod(0o755)
+
+    def run_batch(self, cases, *legs, allow_same_image=False):
+        """Run the driver's `run` on the stand-ins; its exit status, and the batch directory."""
+        out = self.root / "batch"
+        args = argparse.Namespace(
+            out=str(out), wine=str(self.tools / "wine"), prefix=str(self.root / "prefix"),
+            exe=str(self.root / "bin/clock_measure.exe"), cases=cases, rounds=1, config="a=b",
+            log_filter="trace", leg=[list(leg) for leg in legs], allow_same_image=allow_same_image)
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as done:
+            clock.command_run(args)
+        return done.exception.code, out
+
+    def statuses(self, out):
+        return sorted((json.loads(p.read_text()) for p in (out / "runs").glob("*/run.json")),
+                      key=lambda s: s["index"])
+
+    def calls(self):
+        return (self.tools / "calls.log").read_text().splitlines()
+
+    def test_the_legs_alternate_and_list_runs_with_the_first_legs_layer(self):
+        code, out = self.run_batch("full_120hz full_50hz", ("base", "v-base", "/x/base"),
+                                   ("cand", "v-cand", "/x/cand"))
+        self.assertEqual(self.calls(), ["--list /x/base", "full_120hz /x/base", "full_120hz /x/cand",
+                                        "full_50hz /x/cand", "full_50hz /x/base"])
+        self.assertEqual([s["errors"] for s in self.statuses(out)], [[], [], [], []])
+        self.assertEqual(code, 0)
+        self.assertIn("count processes", (self.tools / "osascript.log").read_text())
+        self.assertIn("-d", (self.tools / "caffeinate.log").read_text())
+        report = (out / "report.md").read_text()
+        self.assertIn("| full_50hz | cand | 3 | 60 |", report)
+
+    def test_a_run_of_another_case_two_logs_no_rate_or_lost_focus_fails(self):
+        code, out = self.run_batch("two_logs_120hz wrong_120hz zero_120hz full_60hz",
+                                   ("this", "v-base", "/x/base"))
+        self.assertEqual(code, 1)
+        errors = [" ".join(s["errors"]) for s in self.statuses(out)]
+        self.assertIn("2 layer logs", errors[0])
+        self.assertIn("meta.txt names full_120hz, not wrong_120hz", errors[1])
+        self.assertIn("display at 0 Hz", errors[2])
+        self.assertGreater(self.statuses(out)[3]["front_lost"], 0)
+        self.assertIn("not frontmost", errors[3])
+
+    def test_a_crash_in_the_output_fails_the_run_and_stops_the_batch(self):
+        code, out = self.run_batch("crash_120hz full_120hz", ("this", "v-base", "/x/base"))
+        self.assertEqual(code, 1)
+        statuses = self.statuses(out)
+        self.assertEqual(len(statuses), 1)
+        self.assertIn("crashed: wine: Unhandled page fault", " ".join(statuses[0]["errors"]))
+
+    def test_a_winedbg_the_session_end_would_kill_fails_the_run_and_stops_the_batch(self):
+        code, out = self.run_batch("dbg_120hz full_120hz", ("this", "v-base", "/x/base"))
+        self.assertEqual(code, 1)
+        statuses = self.statuses(out)
+        self.assertEqual(len(statuses), 1)
+        self.assertEqual(statuses[0]["winedbg"], ["999 winedbg --auto 0024"])
+        self.assertFalse((self.tools / "winedbg").exists())
+
+    def test_another_build_fails_the_run(self):
+        code, out = self.run_batch("full_120hz", ("this", "v-other", "/x/base"))
+        self.assertEqual(code, 1)
+        self.assertIn("loaded v-base, the this leg is v-other", " ".join(self.statuses(out)[0]["errors"]))
+
+    def test_two_legs_of_one_image_fail_unless_the_run_is_an_a_a_run(self):
+        (self.templates / "full_120hz@twin").symlink_to(self.templates / "full_120hz@base")
+        legs = (("base", "v-base", "/x/base"), ("cand", "v-base", "/x/twin"))
+        code, out = self.run_batch("full_120hz", *legs)
+        self.assertEqual(code, 1)
+        self.assertIn("Both legs loaded the image IMG-B", (out / "report.md").read_text())
+        code, _ = self.run_batch("full_120hz", *legs, allow_same_image=True)
+        self.assertEqual(code, 0)
+
+    def test_a_busy_machine_stops_the_batch(self):
+        (self.tools / "busy").write_text("4242 /usr/bin/yes\n")
+        clock.IDLE_TIMEOUT = 0.2
+        code, out = self.run_batch("full_120hz full_50hz", ("this", "v-base", "/x/base"))
+        self.assertEqual(code, 1)
+        statuses = self.statuses(out)
+        self.assertEqual(len(statuses), 1)
+        self.assertIn("not idle within", statuses[0]["errors"][0])
+        self.assertIn("/usr/bin/yes", statuses[0]["errors"][0])
+        self.assertEqual(self.calls(), ["--list /x/base"])
+
+    def test_busy_means_cpu_used_over_the_window_not_cpu_used_before(self):
+        (self.tools / "quiet").write_text("4243 1-02:03:04.50 /usr/bin/old\n")
+        self.assertEqual(clock.busy_processes(), [])
+        (self.tools / "busy").write_text("4242 /usr/bin/yes\n")
+        self.assertEqual([(command, pid) for _, command, pid in clock.busy_processes()],
+                         [("/usr/bin/yes", 4242)])
+        self.assertEqual(clock.cpu_seconds("1-02:03:04.50"), 93_784.5)
+
+    def test_without_automation_permission_nothing_runs(self):
+        (self.tools / "deny").touch()
+        code, _ = self.run_batch("full_120hz", ("this", "v-base", "/x/base"))
+        self.assertIn("Automation", str(code))
+        self.assertFalse((self.tools / "calls.log").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
