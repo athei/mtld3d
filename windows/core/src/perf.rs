@@ -1157,10 +1157,14 @@ struct FrameCounters {
     texture_snapshot_wait_cycles: u64,
     /// Index-buffer Locks this frame that waited for the GPU to finish the buffer's queued draws.
     ///
-    /// A contended plain partial Lock over bytes those draws read, taken
-    /// while another Lock of the buffer is open (`IndexLockPlan::AwaitQueuedDraws`).
-    /// Each one submits the frame being recorded if the draws are in it,
-    /// and blocks the API thread until the GPU retires them.
+    /// A contended plain partial Lock over bytes those draws read, or a
+    /// NOOVERWRITE Lock over bytes the draws queued before the last Lock
+    /// without that flag read, taken while another Lock of the buffer is
+    /// open (`IndexLockPlan::AwaitQueuedDraws`). The plain Lock waits for
+    /// the buffer's last submit seq, the NOOVERWRITE Lock for the newest seq
+    /// of those earlier reads. Each one submits the frame being recorded if
+    /// the seq is that frame's, and blocks the API thread until the GPU
+    /// retires it.
     ib_lock_waits: u32,
 }
 
@@ -6000,7 +6004,7 @@ impl<'a> Summary<'a> {
             "lock wait",
             &format!("{c}", c = w.ib_lock_waits.sum),
             None,
-            "API: partial IB Lock over queued draws' indices with another Lock open; waited for the GPU",
+            "API: IB Lock over queued draws' indices with another Lock open; waited for the GPU",
         );
         self.res_row(
             out,

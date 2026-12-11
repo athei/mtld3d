@@ -2,9 +2,11 @@
 //!
 //! Pins how spans are kept (same seq conjoins, a new seq appends, a full record merges its two
 //! oldest spans under the higher seq, a lower seq folds into the newest span), that
-//! `retire_through` drops only spans at or below the retired seq, and that `overlaps` consults
-//! every span. A deterministic run of notes and retires against a plain list of every noted
-//! range pins the invariant: the record never under-covers.
+//! `retire_through` drops only spans at or below the retired seq, that `overlaps` consults
+//! every span, that `newest_seq` is never below a noted seq, and that `snapshot_from` copies
+//! spans and seqs that later notes do not widen. A deterministic run of notes and retires
+//! against a plain list of every noted range pins the invariant: the record never
+//! under-covers.
 
 use super::*;
 
@@ -28,6 +30,44 @@ fn empty_records_nothing() {
     let reads = PendingReads::empty();
     assert_eq!(reads.len, 0);
     assert!(!reads.overlaps(0, LEN));
+}
+
+/// `newest_seq` covers every noted seq through a fold and a merge, and is `None` when empty.
+#[test]
+fn newest_seq_covers_every_noted_seq() {
+    let mut reads = PendingReads::empty();
+    assert_eq!(reads.newest_seq(), None);
+    for seq in 1..=6 {
+        reads.note(seq, 0, 6, LEN);
+    }
+    reads.note(3, 12, 6, LEN);
+    assert_eq!(reads.len, CAPACITY, "the record merged its oldest spans");
+    assert_eq!(reads.newest_seq(), Some(6));
+    reads.retire_through(5);
+    assert_eq!(reads.newest_seq(), Some(6));
+    reads.retire_through(6);
+    assert_eq!(reads.newest_seq(), None);
+}
+
+/// `snapshot_from` copies spans and seqs, and later notes to the source leave the copy alone.
+///
+/// A note of the same seq after the snapshot widens only the source, the
+/// copy retires by its own seqs, and a snapshot of an empty record is empty.
+#[test]
+fn snapshot_from_copies_spans_and_seqs_but_not_later_notes() {
+    let mut reads = PendingReads::empty();
+    reads.note(1, 0, 6, LEN);
+    reads.note(2, 48, 6, LEN);
+    let mut before = PendingReads::empty();
+    before.snapshot_from(&reads);
+    reads.note(2, 12, 6, LEN);
+    assert!(!before.overlaps(12, 18));
+    before.retire_through(1);
+    assert!(!before.overlaps(0, 6));
+    assert!(before.overlaps(48, 54));
+    reads.clear();
+    before.snapshot_from(&reads);
+    assert!(before.is_empty());
 }
 
 /// Draws of one seq share a span, widened to cover each of them.
