@@ -1688,14 +1688,16 @@ class ConfigureTests(MakeTestCase):
                          ["sub-make configure-test-prefix-session"])
 
     def session(self, reg, *arguments, succeeds=True):
-        # `configure-test-prefix-session` with a `wineserver` that does nothing
-        # and a `wine` that runs the shell text `reg` for `wine reg` and does
-        # nothing for anything else. The processes it records in `self.pids`
-        # are killed when the test ends.
+        # `configure-test-prefix-session` with a `wineserver` that only records
+        # its arguments in `self.server_calls` and a `wine` that runs the shell
+        # text `reg` for `wine reg` and does nothing for anything else. The
+        # processes it records in `self.pids` are killed when the test ends.
         self.pids = self.root / "pids"
+        self.server_calls = self.root / "wineserver.log"
+        self.server_calls.unlink(missing_ok=True)
         self.addCleanup(self.kill_recorded)
         wineserver = self.work / "wineserver"
-        wineserver.write_text("#!/bin/sh\nexit 0\n")
+        wineserver.write_text(f"#!/bin/sh\necho \"$*\" >> '{self.server_calls}'\nexit 0\n")
         wine = self.work / "wine"
         wine.write_text(f"#!/bin/sh\n[ \"$1\" = reg ] || exit 0\n{reg}")
         for script in (wineserver, wine):
@@ -1713,12 +1715,19 @@ class ConfigureTests(MakeTestCase):
     def recorded(self):
         return [int(line) for line in self.pids.read_text().split()] if self.pids.exists() else []
 
+    def server_called(self):
+        return self.server_calls.read_text().splitlines() if self.server_calls.exists() else []
+
     def test_a_reg_add_is_quiet_when_it_works_and_shows_its_output_when_it_fails(self):
         output = self.session("echo 'reg said this'\nexit 0\n")
         self.assertNotIn("reg said this", output)
         output = self.session("echo 'reg said this'\nexit 1\n", succeeds=False)
         self.assertIn("failed:", output)
         self.assertIn("reg said this", output)
+
+    def test_a_failed_reg_add_ends_the_session_it_booted(self):
+        self.session("exit 1\n", succeeds=False)
+        self.assertEqual(self.server_called(), ["-k"])
 
     def test_a_process_left_holding_the_output_of_reg_add_does_not_hold_the_target(self):
         # What a resident of the session does: it inherits the stderr of the
@@ -1737,6 +1746,7 @@ class ConfigureTests(MakeTestCase):
         self.assertIn("reg said this", output)
         self.assertRegex(output, rf"(?m)^\s*{pid}\s.*sleep 25")
         self.assertIn(f"sample of {pid}", output)
+        self.assertEqual(self.server_called(), ["-k"])
         # Killed rather than left to run out its sleep.
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:

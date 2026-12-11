@@ -1558,32 +1558,36 @@ MTLD3D_TEST_ENV_NATIVE := MTLD3D_CONFIG='$(MTLD3D_CONF_TEST_NATIVE)'
 # parent's stderr, and wineserver keeps its own, so every process of the
 # session the call boots holds the write end, and a pipe would end only when
 # the whole session has, never when `reg` has. A session that does not end
-# would hold it forever. With the file, `reg` returning is the end of the call,
-# and the session is ended by the `wineserver -k` that follows.
+# would hold it forever. With the file, `reg` returning is the end of the call.
+# A call that succeeds leaves the session to the `wineserver -k` the recipe
+# runs after it; one that fails ends the session itself with `wineserver -k`,
+# which kills a server that does not exit within about ten seconds.
 #
 # Bounded by WINE_REG_ADD_TIMEOUT seconds. Past it the call prints what `reg`
 # said so far, lists and samples the Wine processes still running
-# (WINE_SESSION_REPORT), kills `reg`, ends the session with `wineserver -k`
-# (which kills a server that does not exit within about ten seconds) and
-# fails. The state is polled through ps rather than `kill -0`, which reports a
-# child that has exited but is not yet reaped as running.
+# (WINE_SESSION_REPORT), kills `reg` and fails. The state is polled through ps
+# rather than `kill -0`, which reports a child that has exited but is not yet
+# reaped as running.
 # $(1) = the `reg add` arguments.
 define WINE_REG_ADD
 log=$$(mktemp "$${TMPDIR:-/tmp}/mtld3d-reg-add.XXXXXX") || exit 1; \
-$(WINE_LOADER) reg add $(1) </dev/null >"$$log" 2>&1 & pid=$$!; \
+$(WINE_LOADER) reg add $(1) </dev/null >"$$log" 2>&1 & pid=$$!; timed_out=; \
 deadline=$$(($$(date +%s) + $(WINE_REG_ADD_TIMEOUT))); \
 while :; do \
 	case "$$(ps -o stat= -p $$pid 2>/dev/null)" in ''|Z*) break ;; esac; \
 	[ "$$(date +%s)" -lt $$deadline ] || { \
 		echo "wine reg add $(1) did not finish in $(WINE_REG_ADD_TIMEOUT) s; what it said so far:" >&2; cat "$$log" >&2; \
 		$(WINE_SESSION_REPORT); \
-		kill -9 $$pid 2>/dev/null; $(WINE_SERVER) -k >/dev/null 2>&1; rm -f "$$log"; exit 1; \
+		kill -9 $$pid 2>/dev/null; timed_out=1; break; \
 	}; \
 	sleep 0.2; \
 done; \
 wait $$pid; status=$$?; \
-[ $$status -eq 0 ] || { echo "wine reg add $(1) failed:" >&2; cat "$$log" >&2; }; \
-rm -f "$$log"; exit $$status
+if [ -n "$$timed_out" ]; then status=1; \
+elif [ $$status -ne 0 ]; then echo "wine reg add $(1) failed:" >&2; cat "$$log" >&2; fi; \
+rm -f "$$log"; \
+[ $$status -eq 0 ] || $(WINE_SERVER) -k >/dev/null 2>&1; \
+exit $$status
 endef
 
 # How long one `reg add` of `configure-test-prefix-session` may take. The first
