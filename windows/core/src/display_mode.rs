@@ -181,6 +181,71 @@ impl fmt::Display for ModeSetOutcome {
     }
 }
 
+/// One `ChangeDisplaySettingsW` call of a mode-set, as the line logged before the call names it.
+///
+/// The line is written before the call, so a mode-set that never returns
+/// still names the mode it asked for, the call's flags, and the mode it was
+/// leaving. Every line starts with `display: setting`.
+pub struct ModeSetAttempt {
+    kind: AttemptKind,
+    mode: ModeRequest,
+    was: ModeRequest,
+}
+
+impl ModeSetAttempt {
+    /// A fullscreen device's attempt at `attempt` over the current mode `was`.
+    #[must_use]
+    pub const fn fullscreen(attempt: ModeRequest, was: ModeRequest) -> Self {
+        Self {
+            kind: AttemptKind::Fullscreen,
+            mode: attempt,
+            was,
+        }
+    }
+
+    /// Putting the registry mode `registry` back over the current mode `was`.
+    #[must_use]
+    pub const fn registry(registry: ModeRequest, was: ModeRequest) -> Self {
+        Self {
+            kind: AttemptKind::Registry,
+            mode: registry,
+            was,
+        }
+    }
+
+    /// Putting the fullscreen mode `snapshot` back over `was` after a rejected leave.
+    #[must_use]
+    pub const fn rollback(snapshot: ModeRequest, was: ModeRequest) -> Self {
+        Self {
+            kind: AttemptKind::Rollback,
+            mode: snapshot,
+            was,
+        }
+    }
+}
+
+impl fmt::Display for ModeSetAttempt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (mode, was) = (self.mode, self.was);
+        match self.kind {
+            AttemptKind::Fullscreen => write!(
+                f,
+                "display: setting {mode} with ChangeDisplaySettingsW(CDS_FULLSCREEN) (was {was})"
+            ),
+            AttemptKind::Registry => write!(
+                f,
+                "display: setting the registry mode {mode} with ChangeDisplaySettingsW(NULL, 0) \
+                 (was {was})"
+            ),
+            AttemptKind::Rollback => write!(
+                f,
+                "display: setting {mode} back with ChangeDisplaySettingsW(CDS_FULLSCREEN) (was \
+                 {was})"
+            ),
+        }
+    }
+}
+
 /// What putting the registry display mode back did, as a log line names it.
 ///
 /// Each mode carries its rate, 0 when user32 did not report one.
@@ -673,4 +738,14 @@ const fn fits_panel(size: (u32, u32), panel: (u32, u32)) -> bool {
 
 fn pixels((w, h): (u32, u32)) -> u64 {
     u64::from(w) * u64::from(h)
+}
+
+/// Which `ChangeDisplaySettingsW` call a [`ModeSetAttempt`] line is for.
+enum AttemptKind {
+    /// A fullscreen device's mode, `CDS_FULLSCREEN`.
+    Fullscreen,
+    /// The registry mode put back, a null mode with no flags.
+    Registry,
+    /// A rejected windowed `Reset` putting the fullscreen mode back, `CDS_FULLSCREEN`.
+    Rollback,
 }

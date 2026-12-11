@@ -1,10 +1,10 @@
 use mtld3d_types::{D3DFMT_X8R8G8B8, D3DPRESENT_PARAMETERS};
 
 use super::{
-    ModeRequest, ModeSetOutcome, ModeSetPlan, RegistryRestore, drop_sizes_above_panel,
-    effective_refresh, fits_display, fullscreen_display_mode, held_rate, listed_modes,
-    mode_set_plan, registry_mode_current, select_mode_sizes, served_mode_indices, served_modes,
-    served_sizes,
+    ModeRequest, ModeSetAttempt, ModeSetOutcome, ModeSetPlan, RegistryRestore,
+    drop_sizes_above_panel, effective_refresh, fits_display, fullscreen_display_mode, held_rate,
+    listed_modes, mode_set_plan, registry_mode_current, select_mode_sizes, served_mode_indices,
+    served_modes, served_sizes,
 };
 
 const MBP: (u32, u32) = (3456, 2234);
@@ -961,6 +961,38 @@ fn a_mode_set_outcome_names_what_was_set_and_what_it_replaced() {
         "display mode 1280x720@60Hz refused"
     );
     assert_eq!(ModeSetOutcome::NoMode.to_string(), "no display mode set");
+}
+
+#[test]
+fn each_mode_set_attempt_names_its_mode_and_the_mode_it_leaves() {
+    let was = desk_at(120);
+    let lines: Vec<String> = attempts(HD_60, DESKTOP)
+        .into_iter()
+        .map(|attempt| ModeSetAttempt::fullscreen(attempt, was).to_string())
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "display: setting 1280x720@60Hz with ChangeDisplaySettingsW(CDS_FULLSCREEN) (was \
+             1728x1117@120Hz)",
+            "display: setting 1280x720 with ChangeDisplaySettingsW(CDS_FULLSCREEN) (was \
+             1728x1117@120Hz)",
+        ]
+    );
+}
+
+#[test]
+fn a_registry_restore_and_a_rollback_name_their_call_before_it() {
+    assert_eq!(
+        ModeSetAttempt::registry(desk_at(120), HD_60).to_string(),
+        "display: setting the registry mode 1728x1117@120Hz with ChangeDisplaySettingsW(NULL, 0) \
+         (was 1280x720@60Hz)"
+    );
+    assert_eq!(
+        ModeSetAttempt::rollback(HD_60, desk_at(120)).to_string(),
+        "display: setting 1280x720@60Hz back with ChangeDisplaySettingsW(CDS_FULLSCREEN) (was \
+         1728x1117@120Hz)"
+    );
 }
 
 #[test]
