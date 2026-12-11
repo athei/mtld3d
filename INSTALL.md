@@ -477,7 +477,7 @@ window is then scaled onto the display, letterboxed if the aspect differs, with
 mouse input mapped into the mode.
 
 On CrossOver Preview under macOS 27, a fullscreen size other than the
-desktop's can hang the game before its first frame
+desktop's can hang the game at a mode-set
 ([Wine bug 60968](https://bugs.winehq.org/show_bug.cgi?id=60968)). Keep the
 game at the desktop's size or set `EmulateModeset`, minding the sizes below
 that end the game under it. *CrossOver Preview* above says when the hang

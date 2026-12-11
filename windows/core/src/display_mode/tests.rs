@@ -968,7 +968,7 @@ fn each_mode_set_attempt_names_its_mode_and_the_mode_it_leaves() {
     let was = desk_at(120);
     let lines: Vec<String> = attempts(HD_60, DESKTOP)
         .into_iter()
-        .map(|attempt| ModeSetAttempt::new(attempt, was).to_string())
+        .map(|attempt| ModeSetAttempt::fullscreen(attempt, was).to_string())
         .collect();
     assert_eq!(
         lines,
@@ -978,6 +978,20 @@ fn each_mode_set_attempt_names_its_mode_and_the_mode_it_leaves() {
             "display: setting 1280x720 with ChangeDisplaySettingsW(CDS_FULLSCREEN) (was \
              1728x1117@120Hz)",
         ]
+    );
+}
+
+#[test]
+fn a_registry_restore_and_a_rollback_name_their_call_before_it() {
+    assert_eq!(
+        ModeSetAttempt::registry(desk_at(120), HD_60).to_string(),
+        "display: setting the registry mode 1728x1117@120Hz with ChangeDisplaySettingsW(NULL, 0) \
+         (was 1280x720@60Hz)"
+    );
+    assert_eq!(
+        ModeSetAttempt::rollback(HD_60, desk_at(120)).to_string(),
+        "display: setting 1280x720@60Hz back with ChangeDisplaySettingsW(CDS_FULLSCREEN) (was \
+         1728x1117@120Hz)"
     );
 }
 

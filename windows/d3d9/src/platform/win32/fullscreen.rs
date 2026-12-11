@@ -430,7 +430,7 @@ fn set_display_mode(request: ModeRequest, held: Option<ModeRequest>) -> ModeSetO
             dm.fields |= DM_DISPLAYFREQUENCY;
             dm.display_frequency = attempt.refresh_hz;
         }
-        info!(target: LOG_TARGET, "{}", ModeSetAttempt::new(attempt, was));
+        info!(target: LOG_TARGET, "{}", ModeSetAttempt::fullscreen(attempt, was));
         ret = change_display_settings(Some(&mut dm), CDS_FULLSCREEN);
         if ret == DISP_CHANGE_SUCCESSFUL {
             return ModeSetOutcome::Changed {
@@ -515,8 +515,8 @@ fn set_requested_mode(requested: Option<ModeRequest>, held: Option<ModeRequest>)
 /// the desktop's rate back, and a session that set none leaves a rate the
 /// user chose alone. Compared, a rate either view reports as 0 or 1 is
 /// unknown and leaves the size to decide ([`registry_mode_current`]). The
-/// caller names the outcome in its own line, which says why the mode went
-/// back.
+/// call is logged at info before it is made ([`ModeSetAttempt`]); the caller
+/// names the outcome in its own line, which says why the mode went back.
 fn restore_registry_mode(session_rate: bool) -> RegistryRestore {
     let Some(cur) = query_display_mode(ENUM_CURRENT_SETTINGS) else {
         return RegistryRestore::Unreadable;
@@ -532,6 +532,7 @@ fn restore_registry_mode(session_rate: bool) -> RegistryRestore {
         return RegistryRestore::AlreadyCurrent(reported_mode(reg));
     }
     let (was, registry) = (reported_mode(cur), reported_mode(reg));
+    info!(target: LOG_TARGET, "{}", ModeSetAttempt::registry(registry, was));
     let ret = change_display_settings(None, 0);
     if ret == DISP_CHANGE_SUCCESSFUL {
         RegistryRestore::Restored { registry, was }
@@ -1309,7 +1310,9 @@ fn apply_fullscreen_window(hwnd: *mut c_void, saved: &SavedWindow) -> WindowPlac
 /// Client-area validation must see the restored window. Keep the original
 /// session intact for a retry, and roll back to the actual display mode and
 /// window state, which the application may have changed while fullscreen.
-/// A failed snapshot rejects the transition before anything moves.
+/// A failed snapshot rejects the transition before anything moves. The
+/// rollback's mode-set is logged at info before it is made
+/// ([`ModeSetAttempt`]).
 pub fn try_leave(saved: &SavedWindow, kind: LeaveKind, accept: impl FnOnce() -> bool) -> bool {
     let mut mode = empty_devmode();
     if !enum_display_settings(ENUM_CURRENT_SETTINGS, &mut mode) {
@@ -1334,6 +1337,9 @@ pub fn try_leave(saved: &SavedWindow, kind: LeaveKind, accept: impl FnOnce() -> 
     if accept() {
         return true;
     }
+    let snapshot = reported_mode(display_mode_from_devmode(&mode));
+    let was = query_display_mode(ENUM_CURRENT_SETTINGS).map_or(UNREAD_MODE, reported_mode);
+    info!(target: LOG_TARGET, "{}", ModeSetAttempt::rollback(snapshot, was));
     let result = change_display_settings(Some(&mut mode), CDS_FULLSCREEN);
     // A window with no snapshot was the app's or was already destroyed, and
     // is left as it is.
@@ -1353,7 +1359,6 @@ pub fn try_leave(saved: &SavedWindow, kind: LeaveKind, accept: impl FnOnce() -> 
         );
         WindowPlacement::Placed(rect.label())
     });
-    let snapshot = reported_mode(display_mode_from_devmode(&mode));
     if result == DISP_CHANGE_SUCCESSFUL {
         info!(
             target: LOG_TARGET,
