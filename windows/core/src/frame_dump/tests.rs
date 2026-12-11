@@ -1,6 +1,7 @@
 use mtld3d_shared::{
     MetalHandle,
     mtl::{PixelFormat, Swizzle, TextureCreateFlags, TextureUsage},
+    mtl_handle::MTLTextureKind,
 };
 
 use super::{color_target_label, depth_target_label};
@@ -27,6 +28,18 @@ fn texture() -> TextureInfo {
     }
 }
 
+/// The device's auto depth-stencil texture.
+fn auto_depth() -> MetalHandle<MTLTextureKind> {
+    // SAFETY: an opaque test value; the labels only compare and print it.
+    unsafe { MetalHandle::new(0x1000) }
+}
+
+/// A depth surface the game created with `CreateDepthStencilSurface`.
+fn game_depth() -> MetalHandle<MTLTextureKind> {
+    // SAFETY: an opaque test value; the labels only compare and print it.
+    unsafe { MetalHandle::new(0x2000) }
+}
+
 fn back_buffer(width: u32, height: u32) -> RtBinding {
     RtBinding::Backbuffer {
         handle: MetalHandle::NULL,
@@ -41,7 +54,7 @@ fn back_buffer(width: u32, height: u32) -> RtBinding {
 #[test]
 fn a_device_that_never_rebinds_labels_the_back_buffer_and_the_auto_depth() {
     assert_eq!(color_target_label(None, BACK_BUFFER), "backbuffer 800x600");
-    assert_eq!(depth_target_label(None, true), "default");
+    assert_eq!(depth_target_label(None, auto_depth()), "default");
 }
 
 #[test]
@@ -55,18 +68,35 @@ fn the_implicit_back_buffer_prints_as_a_bound_one() {
 
 #[test]
 fn an_explicit_null_depth_bind_labels_none() {
-    assert_eq!(depth_target_label(Some(&DepthBinding::None), true), "none");
+    assert_eq!(
+        depth_target_label(Some(&DepthBinding::None), auto_depth()),
+        "none"
+    );
 }
 
 #[test]
 fn a_device_without_auto_depth_labels_its_implicit_depth_none() {
-    assert_eq!(depth_target_label(None, false), "none");
+    assert_eq!(depth_target_label(None, MetalHandle::NULL), "none");
 }
 
 #[test]
-fn a_bound_standalone_depth_surface_labels_default() {
-    let eager = DepthBinding::Eager(MetalHandle::NULL, BACK_BUFFER, RenderScale::IDENTITY);
-    assert_eq!(depth_target_label(Some(&eager), true), "default");
+fn the_auto_depth_surface_bound_again_labels_default() {
+    let rebound = DepthBinding::Eager(auto_depth(), BACK_BUFFER, RenderScale::IDENTITY);
+    assert_eq!(depth_target_label(Some(&rebound), auto_depth()), "default");
+}
+
+#[test]
+fn a_game_created_depth_surface_labels_its_extent_and_texture() {
+    let surface = DepthBinding::Eager(game_depth(), (1024, 1024), RenderScale::IDENTITY);
+    assert_eq!(
+        depth_target_label(Some(&surface), auto_depth()),
+        "surface 1024x1024 0x2000"
+    );
+    // Without an auto depth-stencil, no surface is the default one.
+    assert_eq!(
+        depth_target_label(Some(&surface), MetalHandle::NULL),
+        "surface 1024x1024 0x2000"
+    );
 }
 
 #[test]
@@ -109,7 +139,7 @@ fn bound_targets_print_their_binding() {
         "surface Bgra8Unorm 512x512"
     );
     assert_eq!(
-        depth_target_label(Some(&depth), true),
+        depth_target_label(Some(&depth), auto_depth()),
         format!("{depth_id} level=2")
     );
 }

@@ -6,6 +6,8 @@
 //! the implicit back buffer and its auto depth-stencil surface, and the
 //! labels name those.
 
+use mtld3d_shared::{MetalHandle, mtl_handle::MTLTextureKind};
+
 use crate::encoder_data::{DepthBinding, RtBinding};
 
 /// The dump label of render target 0's colour binding.
@@ -45,16 +47,31 @@ pub fn color_target_label(binding: Option<&RtBinding>, back_buffer: (u32, u32)) 
 ///
 /// `None` is the implicit depth-stencil, in effect until
 /// `SetDepthStencilSurface` binds one and again after `Reset`: the device's
-/// auto depth-stencil surface when it has one (`has_auto_depth`), which
-/// prints as a bound standalone depth surface does, and no depth otherwise.
-/// `DepthBinding::None` is an explicit `SetDepthStencilSurface(NULL)`.
+/// auto depth-stencil surface when it has one (`auto_depth` is its texture,
+/// null without one), and no depth otherwise. `DepthBinding::None` is an
+/// explicit `SetDepthStencilSurface(NULL)`.
+///
+/// The auto depth-stencil prints `default` whether implicit or bound again
+/// through the surface `GetDepthStencilSurface` returns, which binds its
+/// texture. Any other standalone depth surface prints the extent and the
+/// handle of its texture, so two of one size stay apart; the handle is the
+/// one a `pass-open` trace line prints as `depth=`.
 #[must_use]
-pub fn depth_target_label(binding: Option<&DepthBinding>, has_auto_depth: bool) -> String {
+pub fn depth_target_label(
+    binding: Option<&DepthBinding>,
+    auto_depth: MetalHandle<MTLTextureKind>,
+) -> String {
+    let has_auto_depth = !auto_depth.is_null();
     match binding {
         Some(DepthBinding::Lazy(info, level, _)) => {
             format!("{:?} level={level}", info.texture_id)
         }
-        Some(DepthBinding::Eager(..)) => String::from("default"),
+        Some(DepthBinding::Eager(handle, ..)) if has_auto_depth && *handle == auto_depth => {
+            String::from("default")
+        }
+        Some(DepthBinding::Eager(handle, (width, height), _)) => {
+            format!("surface {width}x{height} {handle:#x}")
+        }
         None if has_auto_depth => String::from("default"),
         Some(DepthBinding::None) | None => String::from("none"),
     }

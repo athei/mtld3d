@@ -190,7 +190,7 @@ impl DeviceInner {
             self.last_depth_binding
                 .as_ref()
                 .map(|(binding, ..)| binding),
-            !self.depth_stencil_handle.is_null(),
+            self.depth_stencil_handle,
         );
         (rt, ds)
     }
