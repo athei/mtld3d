@@ -131,10 +131,13 @@ or release of the same page count on another test's thread can take the box
 a test just parked or park one above it. So a test whose precondition is
 that its create took a released texture's staging back repeats the release
 and the create until one does, and fails when none does in its bound
-(`on_released_staging` in `textures.rs`, the rounds of
-`unwritten_levels.rs`). In a process that runs one test at a time, as a
-run with `JOBS=1` does, nothing else reaches the pool between the two, so
-`on_released_staging` makes one attempt there and fails when it misses
+(`on_released_memory` in `textures.rs`, the rounds of
+`unwritten_levels.rs`). The system-memory surface test in `textures.rs`
+goes through the same helper: its memory comes from the allocator, which
+beside other tests does not always hand a released block back. In a
+process that runs one test at a time, as a run with `JOBS=1` does, nothing
+else reaches the pool between the two, so `on_released_memory` makes one
+attempt there and fails when it misses
 (`tests_run_one_at_a_time` in [`in_flight.rs`](src/in_flight.rs)).
 
 ## Covered behaviour by file

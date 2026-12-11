@@ -21,7 +21,7 @@ fn defaults_fill_in_behind_the_mandatory_pair() {
     let config = parse_args(args(&["--wine", "/w", "--", "/a.exe", "/b.exe"])).unwrap();
     assert_eq!(config.loader, Loader::Wine(PathBuf::from("/w")));
     assert_eq!(config.jobs, 1);
-    assert_eq!(config.timeout, Duration::from_mins(1));
+    assert_eq!(config.timeout, Duration::from_mins(2));
     assert!(config.fail_fast);
     assert_eq!(config.filter, [] as [String; 0]);
     assert_eq!(config.skip, [] as [String; 0]);

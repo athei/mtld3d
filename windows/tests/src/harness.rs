@@ -55,14 +55,15 @@ pub const UNWRITTEN: u32 = 0xDEAD_BEEF;
 
 /// How long a child of a test process may run before [`run_child`] kills it.
 ///
-/// The e2e runner kills a test process once its `TIMEOUT` has passed since
-/// the process's last line on stdout: 60 s by default (`TIMEOUT ?= 60` in
-/// the Makefile), 120 s on CI. Nothing the parent would do after that runs,
-/// so a hung child would take its account of the hang with it. A child
-/// workload that passes ends within seconds (the slowest about 13 s), and a
-/// child killed at this bound leaves the parent 15 s under the default to
-/// wait for it, keep its logs and fail with them named.
-pub const CHILD_BOUND: Duration = Duration::from_secs(45);
+/// The slowest workload child takes up to about 45 s on a hosted runner's
+/// Wine legs, and the bound leaves about twice that. It stays below the e2e
+/// runner's `TIMEOUT`, 120 s (its own default, `TIMEOUT ?= 120` in the
+/// Makefile, and what CI passes), after which the runner kills a test
+/// process that has printed no line on stdout. Nothing the parent would do
+/// after that runs, so a hung child would take its account of the hang with
+/// it. A child killed at this bound leaves the parent 20 s to wait for it,
+/// keep its logs and fail with them named.
+pub const CHILD_BOUND: Duration = Duration::from_secs(100);
 
 /// The environment variable the layer reads its configuration overrides from.
 const CONFIG_VAR: &str = "MTLD3D_CONFIG";

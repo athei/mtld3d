@@ -40,7 +40,7 @@ pub struct Config {
 /// Exactly one of `--wine` (PE binaries, started by that loader) and
 /// `--native` (macOS binaries, started directly) and at least one binary
 /// are mandatory; `--jobs` defaults to 1,
-/// `--timeout` to 60 seconds, and the log directory to the one the layer
+/// `--timeout` to 120 seconds, and the log directory to the one the layer
 /// writes its own per-process logs to, `mtld3d-logs` beside the test binary.
 /// Without `--ignored` the tests marked `#[ignore]` are reported as ignored
 /// and never run; with it they are the only ones that run.
@@ -53,7 +53,7 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Config, Stri
     let mut wine: Option<PathBuf> = None;
     let mut native = false;
     let mut jobs = 1;
-    let mut timeout = Duration::from_mins(1);
+    let mut timeout = Duration::from_mins(2);
     let mut fail_fast = true;
     let mut filter = Vec::new();
     let mut skip = Vec::new();
