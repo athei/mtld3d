@@ -1552,9 +1552,72 @@ MTLD3D_TEST_ENV_NATIVE := MTLD3D_CONFIG='$(MTLD3D_CONF_TEST_NATIVE)'
 # wine.inf's `11,,*` wildcard stamps its marker along with every other builtin.
 # A prefix that predates the install does not get one and cannot load mtld3d;
 # `wineboot -u`, or deleting it and re-running, fixes that.
-# $(1) = the `reg add` arguments. Captured and shown only on failure.
+#
+# The output goes to a file and is shown only on failure. Not to a pipe: Wine
+# hands a new process the stdin and stdout its parent asks for but always its
+# parent's stderr, and wineserver keeps its own, so every process of the
+# session the call boots holds the write end, and a pipe would end only when
+# the whole session has, never when `reg` has. A session that does not end
+# would hold it forever. With the file, `reg` returning is the end of the call.
+# A call that succeeds leaves the session to the `wineserver -k` the recipe
+# runs after it; one that fails ends the session itself with `wineserver -k`,
+# which kills a server that does not exit within about ten seconds.
+#
+# Bounded by WINE_REG_ADD_TIMEOUT seconds. Past it the call prints what `reg`
+# said so far, lists and samples the Wine processes still running
+# (WINE_SESSION_REPORT), kills `reg` and fails. The state is polled through ps
+# rather than `kill -0`, which reports a child that has exited but is not yet
+# reaped as running.
+# $(1) = the `reg add` arguments.
 define WINE_REG_ADD
-out=$$($(WINE_LOADER) reg add $(1) 2>&1) || { echo "wine reg add $(1) failed:" >&2; echo "$$out" >&2; exit 1; }
+log=$$(mktemp "$${TMPDIR:-/tmp}/mtld3d-reg-add.XXXXXX") || exit 1; \
+$(WINE_LOADER) reg add $(1) </dev/null >"$$log" 2>&1 & pid=$$!; timed_out=; \
+deadline=$$(($$(date +%s) + $(WINE_REG_ADD_TIMEOUT))); \
+while :; do \
+	case "$$(ps -o stat= -p $$pid 2>/dev/null)" in ''|Z*) break ;; esac; \
+	[ "$$(date +%s)" -lt $$deadline ] || { \
+		echo "wine reg add $(1) did not finish in $(WINE_REG_ADD_TIMEOUT) s; what it said so far:" >&2; cat "$$log" >&2; \
+		$(WINE_SESSION_REPORT); \
+		kill -9 $$pid 2>/dev/null; timed_out=1; break; \
+	}; \
+	sleep 0.2; \
+done; \
+wait $$pid 2>/dev/null; status=$$?; \
+if [ -n "$$timed_out" ]; then status=1; \
+elif [ $$status -ne 0 ]; then echo "wine reg add $(1) failed:" >&2; cat "$$log" >&2; fi; \
+rm -f "$$log"; \
+[ $$status -eq 0 ] || $(WINE_SERVER) -k >/dev/null 2>&1; \
+exit $$status
+endef
+
+# How long one `reg add` of `configure-test-prefix-session` may take. The first
+# one creates the prefix, which takes up to 24 s on a hosted runner; this is
+# about three times that, so a creation that hangs fails the leg with an
+# account of where it waits, well inside the job's budget.
+WINE_REG_ADD_TIMEOUT := 70
+
+# Lists on stderr the processes of the Wine session in TEST_PREFIX, with a
+# `sample` of each. A process belongs to it when its cwd is in the prefix or it
+# maps an image out of the Wine tree WINE_LOADER is in: a service process
+# carries a Windows path as its name, which says nothing (`clean_isolated_at`
+# recognises them the same way). Both paths are resolved first, since lsof
+# reports resolved ones. One logical shell line.
+define WINE_SESSION_REPORT
+prefix=$$(cd '$(TEST_PREFIX)' 2>/dev/null && pwd -P); \
+tree=$$(cd '$(dir $(WINE_LOADER))..' 2>/dev/null && pwd -P); \
+pids=$$(lsof -n -P -w -d cwd,txt -F pn 2>/dev/null \
+	| awk -v prefix="$$prefix" -v tree="$$tree" 'function under(path, root) { return root != "" && (path == root || index(path, root "/") == 1) } /^p/ { pid = substr($$0, 2); next } /^n/ { path = substr($$0, 2); if (under(path, prefix) || under(path, tree)) print pid }' \
+	| sort -un); \
+if [ -z "$$pids" ]; then echo "no process of the Wine session in $(TEST_PREFIX) is running" >&2; else \
+	echo "the processes of the Wine session in $(TEST_PREFIX):" >&2; \
+	ps -o pid,ppid,stat,etime,command -p "$$(echo $$pids | tr ' ' ',')" >&2; \
+	sampled=$$(mktemp "$${TMPDIR:-/tmp}/mtld3d-sample.XXXXXX") || exit 1; \
+	for p in $$pids; do \
+		echo "== sample of $$p" >&2; \
+		sample $$p 1 -mayDie -file "$$sampled" >/dev/null 2>&1 && cat "$$sampled" >&2 || echo "sample of $$p failed" >&2; \
+	done; \
+	rm -f "$$sampled"; \
+fi
 endef
 
 # Reads one value back through the running wineserver, so the answer is the
