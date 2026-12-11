@@ -25,6 +25,8 @@ use mtld3d_types::{
     D3DUSAGE_DEPTHSTENCIL, D3DUSAGE_RENDERTARGET,
 };
 
+use super::shaders::PS_DEPTH_WRITE_BC;
+
 /// Edge of the standalone render targets, small enough to keep the readback cheap.
 pub const RT_SIZE: u32 = 64;
 /// [`RT_SIZE`] as the vertex positions state it.
@@ -33,6 +35,7 @@ const RT_SIZE_F: f32 = 64.0;
 const BLACK: u32 = 0xFF00_0000;
 const WHITE: u32 = 0xFFFF_FFFF;
 const BLUE: u32 = 0xFF00_00FF;
+const RED: u32 = 0xFFFF_0000;
 
 /// `ps_2_0`: `mov oC0, c0;`.
 const COVERAGE_PS: [u32; 5] = [
@@ -793,6 +796,55 @@ fn a_single_sampled_depth_surface_drops_beside_a_multisampled_target() {
         row[INSIDE_X as usize],
         WHITE,
         "a pixel clear of every edge carries the draw",
+    );
+}
+
+#[test]
+fn a_depth_writing_pixel_shader_draws_where_a_mismatched_depth_surface_drops() {
+    // The pass leaves the single-sampled depth surface out, as in the test
+    // above, so a pixel shader that writes `oDepth` has nowhere to export it.
+    // D3D9 discards a depth write with no depth buffer; the fragment function
+    // has to drop the export too, or Metal rejects its pipeline against a pass
+    // with no depth attachment and the colour output never lands.
+    let h = harness(D3DMULTISAMPLE_NONE, Some(D3DFMT_D24S8));
+    let (width, height) = h.dims();
+    let (width_f, height_f) = back_buffer_extent(&h);
+    let rt = h.create_render_target_ms(
+        (width, height),
+        D3DFMT_X8R8G8B8,
+        (D3DMULTISAMPLE_4_SAMPLES, 0),
+    );
+    assert_eq!(h.set_render_target(0, &rt), 0, "SetRenderTarget(4x)");
+    arm(&h);
+    let ps = h.create_pixel_shader(&PS_DEPTH_WRITE_BC);
+    assert_eq!(h.set_pixel_shader(&ps), 0, "SetPixelShader");
+    assert_eq!(h.set_render_state(D3DRS_ZENABLE, 1), 0, "depth test on");
+
+    assert!(h.pump(), "WM_QUIT before render");
+    assert_eq!(h.begin_scene(), 0, "BeginScene");
+    assert_eq!(
+        h.clear(D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, BLACK, 1.0, 0),
+        0,
+        "clear colour + depth"
+    );
+    assert_eq!(
+        h.draw_primitive_up(
+            D3DPT_TRIANGLELIST,
+            1,
+            &diagonal(width_f, height_f, 0.5, WHITE)
+        ),
+        0,
+        "DrawPrimitiveUP",
+    );
+    assert_eq!(h.end_scene(), 0, "EndScene");
+
+    let plain = h.create_render_target(width, height, D3DFMT_X8R8G8B8);
+    assert_eq!(h.stretch_rect(&rt, &plain, D3DTEXF_NONE), 0, "resolve");
+    let row = surface_row(&h, &plain, (width, height));
+    assert_pixel_eq(
+        row[INSIDE_X as usize],
+        RED,
+        "the shader's colour lands although it writes oDepth",
     );
 }
 

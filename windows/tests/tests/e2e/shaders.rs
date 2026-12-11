@@ -1516,7 +1516,7 @@ fn int_shader_constant_drives_loop_count_in_pixel_shader() {
 }
 
 /// `ps_2_0`: `def c0, 1,0,0,1; mov oDepth, c0.x; mov oC0, c0;`
-const PS_DEPTH_WRITE_BC: [u32; 14] = [
+pub const PS_DEPTH_WRITE_BC: [u32; 14] = [
     0xFFFF_0200,
     0x0500_0051,
     0xA00F_0000,

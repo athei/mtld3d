@@ -583,8 +583,9 @@ fn emit_draw_view(
     // PS may export, and that is only known here on the encoder thread. A
     // fragment function declaring a depth output against a pass with no
     // depth attachment is a Metal pipeline error, so a programmable PS drops
-    // its depth export when no depth buffer is bound (D3D9 discards the
-    // write).
+    // its depth export whenever the pass binds no depth attachment: no depth
+    // surface is bound (D3D9 discards the write), or the bound one was left
+    // out for a sample-count mismatch (`has_depth` above).
     //
     // Either copy then keeps only the fields its shader reads, so draws that
     // differ in a stage, an attachment or a shade mode the shader ignores
@@ -602,10 +603,9 @@ fn emit_draw_view(
                 color_out_mask: extra_attachments.present_mask << 1,
                 ..variant
             };
-            keyed.flags.set(
-                VariantFlags::NO_DEPTH_ATTACHMENT,
-                !snap.depth_stencil.contains(DepthStencilFlags::HAS_DEPTH),
-            );
+            keyed
+                .flags
+                .set(VariantFlags::NO_DEPTH_ATTACHMENT, !has_depth);
             ps_reads.narrow_ps_variant(keyed)
         }
         PsSourceView::FixedFunction(_) => ps_reads.narrow_ps_variant(variant),
