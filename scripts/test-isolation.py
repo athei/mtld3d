@@ -874,6 +874,25 @@ class LegTests(FakeWineTestCase):
         output = self.run_make("clock-measure", "test", succeeds=False)
         self.assertIn("`make clock-measure` runs alone", output)
 
+    def test_clock_measure_runs_only_in_an_isolated_prefix(self):
+        # Each run ends with `wineserver -k`, which would end every Wine
+        # process of a shared prefix.
+        output = self.run_make(f"WINE_SDK={self.arm64}", "-n", "clock-measure", succeeds=False)
+        self.assertIn("run it with ISOLATED=1", output)
+
+    def test_a_clock_measure_ab_base_without_the_clock_trace_is_refused(self):
+        # A commit of the empty tree, which no ref names: a BASE that has no
+        # presenter, so no `clock:` lines, whatever the depth of the clone.
+        git = dict(os.environ, GIT_AUTHOR_NAME="test", GIT_AUTHOR_EMAIL="test@example.invalid",
+                   GIT_COMMITTER_NAME="test", GIT_COMMITTER_EMAIL="test@example.invalid")
+        tree = subprocess.run(["git", "mktree"], input="", cwd=MAKEFILE.parent, env=git, text=True,
+                              capture_output=True, check=True).stdout.strip()
+        base = subprocess.run(["git", "commit-tree", tree, "-m", "no presenter"], cwd=MAKEFILE.parent,
+                              env=git, text=True, capture_output=True, check=True).stdout.strip()
+        output = self.run_make(f"WINE_SDK={self.arm64}", "-n", f"BASE={base}", "clock-measure-ab",
+                               succeeds=False)
+        self.assertIn("traces no `clock: seq= tick_us=` lines", output)
+
     def test_an_isolated_clone_of_another_wine_is_refused(self):
         clone = self.work / ".wine-isolated/sdk"
         self.run_make("ISOLATED=1", "inspect")

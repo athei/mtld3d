@@ -5,10 +5,11 @@
 //! presents for a warm-up and then for its measured span, and writes three
 //! files into the directory `log.dir` names, beside the layer's own log:
 //! `meta.txt` (the case, the warm-up and measured `Present` counts, and each
-//! event with the measured `Present` it came before), `returns-us.txt` (each
-//! measured `Present`'s return, in µs from the first) and `parts-us.txt`
-//! (per measured `Present`: the time from the previous return to the call,
-//! the call itself, and its return). `make clock-measure` runs it and
+//! event with the measured `Present` it came before), `returns-us.txt` (the
+//! last warm-up `Present`'s return, `0`, then each measured `Present`'s
+//! return, in µs from it) and `parts-us.txt` (per measured `Present`: the
+//! time from the previous return to the call, the call itself, and its
+//! return). `make clock-measure` runs it and
 //! `scripts/clock-measure.py` reads those files with the layer's
 //! `mtld3d::unix::present` trace; `docs/BUILDING.md` says how to read the
 //! numbers.
@@ -24,11 +25,10 @@ use mtld3d_tests::{
     os::{HarnessWin32, screen_size, set_window_pos, show_window},
 };
 use mtld3d_types::{
-    D3D_OK, D3DBLEND_INVSRCALPHA, D3DBLEND_SRCALPHA, D3DCULL_NONE, D3DFMT_X8R8G8B8,
-    D3DFVF_DIFFUSE, D3DFVF_XYZRHW, D3DPRESENT_INTERVAL_IMMEDIATE, D3DPRESENT_INTERVAL_ONE,
-    D3DPRESENT_INTERVAL_TWO, D3DPRESENT_PARAMETERS, D3DPT_TRIANGLELIST, D3DRS_ALPHABLENDENABLE,
-    D3DRS_CULLMODE, D3DRS_DESTBLEND, D3DRS_LIGHTING, D3DRS_SRCBLEND, D3DRS_ZENABLE,
-    D3DSWAPEFFECT_DISCARD,
+    D3D_OK, D3DBLEND_INVSRCALPHA, D3DBLEND_SRCALPHA, D3DCULL_NONE, D3DFMT_X8R8G8B8, D3DFVF_DIFFUSE,
+    D3DFVF_XYZRHW, D3DPRESENT_INTERVAL_IMMEDIATE, D3DPRESENT_INTERVAL_ONE, D3DPRESENT_INTERVAL_TWO,
+    D3DPRESENT_PARAMETERS, D3DPT_TRIANGLELIST, D3DRS_ALPHABLENDENABLE, D3DRS_CULLMODE,
+    D3DRS_DESTBLEND, D3DRS_LIGHTING, D3DRS_SRCBLEND, D3DRS_ZENABLE, D3DSWAPEFFECT_DISCARD,
 };
 
 /// How long a case presents before its measured span starts.
@@ -73,7 +73,7 @@ struct Case {
     name: &'static str,
     /// The configuration entries of the case's interface, its `present.clock` among them.
     entries: &'static str,
-    /// The refresh rate the fullscreen `Reset` asks for, `0` for the mode's own; `None` is windowed.
+    /// The refresh rate the fullscreen `Reset` asks for, `0` the mode's own; `None` is windowed.
     fullscreen_hz: Option<u32>,
     /// `D3DPRESENT_PARAMETERS.PresentationInterval`.
     interval: u32,
@@ -99,7 +99,12 @@ const CASES: [Case; 20] = [
     full("full_240hz", "present.clock=240", 0),
     windowed("window_50hz", "present.clock=50", Event::None, MINUTE),
     windowed("window_59_94hz", "present.clock=59.94", Event::None, MINUTE),
-    windowed("window_119_98hz", "present.clock=119.98218", Event::None, MINUTE),
+    windowed(
+        "window_119_98hz",
+        "present.clock=119.98218",
+        Event::None,
+        MINUTE,
+    ),
     windowed("window_240hz", "present.clock=240", Event::None, MINUTE),
     Case {
         measure: Duration::from_mins(3),
@@ -107,7 +112,12 @@ const CASES: [Case; 20] = [
     },
     Case {
         interval: D3DPRESENT_INTERVAL_IMMEDIATE,
-        ..windowed("immediate_50hz", "present.clock=50", Event::None, Duration::from_secs(20))
+        ..windowed(
+            "immediate_50hz",
+            "present.clock=50",
+            Event::None,
+            Duration::from_secs(20),
+        )
     },
     Case {
         interval: D3DPRESENT_INTERVAL_TWO,
@@ -120,7 +130,12 @@ const CASES: [Case; 20] = [
         Event::ResetImmediate(20, 30),
         Duration::from_secs(40),
     ),
-    windowed("resize_50hz", "present.clock=50", Event::Resize(20, 30), Duration::from_secs(40)),
+    windowed(
+        "resize_50hz",
+        "present.clock=50",
+        Event::Resize(20, 30),
+        Duration::from_secs(40),
+    ),
     Case {
         event: Event::Heavy(HEAVY_LAYERS),
         ..full("heavy_59_94hz", "present.clock=59.94", 60)
@@ -135,13 +150,13 @@ fn main() {
                 println!("{}", case.name);
             }
         }
-        [name] => match CASES.iter().find(|case| case.name == name) {
-            Some(case) => run(case),
-            None => {
+        [name] => {
+            let Some(case) = CASES.iter().find(|case| case.name == name) else {
                 eprintln!("clock_measure: no case {name:?}; `--list` names them");
                 std::process::exit(2);
-            }
-        },
+            };
+            run(case);
+        }
         _ => {
             eprintln!("usage: clock_measure.exe <case> | --list");
             std::process::exit(2);
@@ -226,7 +241,10 @@ fn run(case: &Case) {
         assert_eq!(h.clear_target(color), D3D_OK);
         assert_eq!(h.begin_scene(), D3D_OK);
         for i in 0..layers {
-            let quad = full_quad(size, 0x2000_0000 | (i.wrapping_mul(0x0001_0307) & 0x00FF_FFFF));
+            let quad = full_quad(
+                size,
+                0x2000_0000 | (i.wrapping_mul(0x0001_0307) & 0x00FF_FFFF),
+            );
             assert_eq!(h.draw_primitive_up(D3DPT_TRIANGLELIST, 2, &quad), D3D_OK);
         }
         assert_eq!(h.end_scene(), D3D_OK);
@@ -234,18 +252,19 @@ fn run(case: &Case) {
         assert_eq!(h.present(), D3D_OK);
         call.elapsed()
     };
-    let mut warm = 0_usize;
-    let warm_start = Instant::now();
-    while warm_start.elapsed() < WARM {
-        h.pump();
-        present(&h, layers);
-        warm += 1;
-    }
     let mut returns: Vec<f64> = Vec::with_capacity(32_000);
     let mut events = String::new();
     let mut parts = String::with_capacity(32_000 * 32);
+    let mut warm = 0_usize;
+    let warm_start = Instant::now();
+    let mut start = warm_start;
+    while warm_start.elapsed() < WARM {
+        h.pump();
+        present(&h, layers);
+        start = Instant::now();
+        warm += 1;
+    }
     let mut step = 0_u8;
-    let start = Instant::now();
     returns.push(0.0);
     while start.elapsed() < case.measure {
         h.pump();
@@ -341,13 +360,10 @@ fn event_step(case: &Case, h: &Harness, second: u64, step: &mut u8) -> Option<St
 
 /// The present parameters of `case` with `interval`: fullscreen at the screen's size, or 640x480.
 fn params(case: &Case, h: &Harness, interval: u32) -> D3DPRESENT_PARAMETERS {
-    let (width, height, windowed, hz) = match case.fullscreen_hz {
-        Some(hz) => {
-            let (w, ht) = screen_size();
-            (w, ht, 0, hz)
-        }
-        None => (640, 480, 1, 0),
-    };
+    let (width, height, windowed, hz) = case.fullscreen_hz.map_or((640, 480, 1, 0), |hz| {
+        let (w, ht) = screen_size();
+        (w, ht, 0, hz)
+    });
     D3DPRESENT_PARAMETERS {
         back_buffer_width: width,
         back_buffer_height: height,

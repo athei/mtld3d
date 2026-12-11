@@ -406,7 +406,8 @@ naming it when it is unset or points at the wrong thing.
   and `bundle-native-d3d`, and `fmt`, `fmt-check`, `audit`, `version-check`,
   `clean`, `clean-isolated`, `clean-isolated-orphans`, `clean-bench-ab`,
   `upgrade`, `upgrade-incompat`, `setup` and its `setup-*` pieces, `fetch`,
-  `test-isolation` and `test-e2e-discovery`. A make naming only those runs
+  `test-isolation`, `test-e2e-discovery`, `test-clock-measure` and
+  `clock-measure-report`. A make naming only those runs
   with it unset and fetches nothing; a make naming any other goal, or none,
   takes the fetched tree when it is unset, and under CI stops
   ([Prerequisites](#prerequisites)). The PE builds, lints and docs take
@@ -479,43 +480,57 @@ case to case. This is how a change to the clock or the presenter is compared
 against main:
 
 ```sh
-make clock-measure ISOLATED=1                 # the default cases, this checkout
-make clock-measure-ab BASE=origin/main        # this checkout against main
-make clock-measure-ab BASE=origin/main CLOCK_CASES='full_120hz long_120hz' CLOCK_ROUNDS=2
-make clock-measure-report CLOCK_DIR=<run directory>   # print a run's table again
+make clock-measure ISOLATED=1           # the default cases, this checkout
+make clock-measure-ab BASE=origin/main  # this checkout against main
+make clock-measure-ab BASE=origin/main \
+    CLOCK_CASES='full_120hz long_120hz' CLOCK_ROUNDS=2
+make clock-measure-report CLOCK_DIR=<run directory>  # the table again
 ```
 
 Each case is one run of the probe `windows/tests/examples/clock_measure.rs`:
 a visible window, fullscreen or windowed, presenting under one
-`present.clock` rate for a 15 s warm-up and then a measured span, one minute
-by default and three for `long_120hz`. `clock_measure.exe --list` names the
-cases; a case name says the mode and the rate (`full_59_94hz` is fullscreen
-at 59.94 Hz). The run's directory, under `.codex/evidence/clock-measure` in
-the main checkout, holds a directory per run with the layer's log and
+`present.clock` rate for a 15 s warm-up and then a measured span. `CASES` in
+that file lists the cases; a name says the mode and the rate
+(`full_59_94hz` is fullscreen at 59.94 Hz). A one-minute case takes about
+90 s with the Wine session's start and the wait for an idle machine, and
+`long_120hz` about 3.5 minutes, so the default cases take about 14 minutes
+a leg: `clock-measure-ab` runs about 28 minutes after its two production
+builds. The run's directory, under `.codex/evidence/clock-measure` in the
+main checkout, holds a directory per run with the layer's log and
 `summary.txt`, and `report.md` with one row per run:
 
 | Column | What it is |
 | --- | --- |
 | panel Hz | the display's rate, from the run's own `display at <N> Hz` log line |
 | Present ppm | how far the rate `Present` returned at lies from the clock's rate |
-| drops/min | clocked frames dropped, by the outcome the layer traced (`drop-rate`, `drop-overtaken`, `drop-paced`) |
-| empty refreshes/min | refreshes that showed no new frame, where the clock is at or above the panel's rate |
+| frames not shown/min | clocked frames the display never showed, by outcome: each `drop-*` outcome the layer traced, `shown-unpresented` (shown, no `presented:` line), `released-only` (released, no outcome) |
+| empty refreshes/min | refreshes that showed no new frame; only for a clock at or above the panel's rate |
 | off-pattern/min | screen intervals other than the one or two refresh counts the clock's period lies between |
 | tick-to-screen ms | p50, p99 and max of a frame's display time less its clock tick |
-| display events | intervals of 1.5 frames or more; per event, whether tick-to-screen came back to within 1 ms of its level before it, and how long that took |
+| display events | intervals of 1.5 frames or more, warm-up included; per event, whether tick-to-screen came back to within 1 ms of its level before it, and how long that took |
+| errors | why a run does not count (below) |
 
 A clock below the panel's rate should drop nothing and show each frame for
 one of the two whole refresh counts its period lies between; above it, the
 expected drops per minute are the difference of the two rates times 60.
 
-The measurement needs the screen to itself. The Wine window has to stay
-frontmost for the whole run: the driver keeps it there, and the `flags`
-column names a run where it was not, and a process above a quarter of a core
-before a run. A run that leaves a `winedbg` behind stops the batch. The
-display stays awake and nothing else runs meanwhile. On a MacBook with a ProMotion panel the display runs at 120 Hz
-and lowers its rate when frames come slower, so a clock below 120 Hz goes
-through that adaptive path and measures differently than on a fixed-rate
-external display; compare legs on the same display only.
+The measurement needs the screen to itself. A run counts only when:
+
+- the machine was idle before it: no process above a quarter of a core for
+  three samples in a row, within two minutes (a timeout stops the batch);
+- the Wine window stayed frontmost. The driver keeps it there through
+  System Events, so the terminal running make needs the Automation
+  permission for System Events (System Settings, Privacy & Security,
+  Automation); without it the driver stops before the first case;
+- the layer it loaded carries its leg's stamp, every run of a leg loaded one
+  `mtld3d.so` image, and the two legs loaded two, except in an A/A run;
+- it left no `winedbg` behind, which also stops the batch.
+
+The driver keeps the display awake (`caffeinate -d`) while it runs. On a
+MacBook with a ProMotion panel the display runs at 120 Hz and lowers its
+rate when frames come slower, so a clock below 120 Hz goes through that
+adaptive path and measures differently than on a fixed-rate external
+display; compare legs on the same display only.
 
 ## Release bundle
 

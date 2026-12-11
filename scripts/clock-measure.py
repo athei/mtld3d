@@ -3,17 +3,17 @@
 
 `run` runs the probe (`windows/tests/examples/clock_measure.rs`) once per
 case and leg into a batch directory, the legs alternating which goes first
-from case to case (ABBA), and ends with `report`. `report` prints the
-per-case table of a batch directory and writes it to `report.md` there.
-`analyze` prints the full summary of run directories. `front` keeps a Wine
-process frontmost, which `run` does for every run on a thread of its own.
+from case to case (ABBA), and ends with `report`. Before each run it waits
+for the machine to go idle, and while the probe runs it keeps the probe's
+window frontmost. `report` writes each run's `summary.txt` and the batch's
+`report.md`, the per-case table, and prints the table.
 
 Every number comes from three sources: the layer's log at
 `mtld3d::unix::present=trace` (`clock: seq= tick_us= late_us= <outcome>`
 per clocked frame, `presented: seq= interval_us= wait_us= t_us=` per frame
 the display showed, and `display at <N> Hz` for the panel's rate), and the
 probe's `meta.txt` and `returns-us.txt`. docs/BUILDING.md says how to read
-the table.
+the table. `scripts/test-clock-measure.py` tests it.
 """
 
 import argparse
@@ -31,13 +31,22 @@ import threading
 import time
 
 
-# A process above this share of one core when a run starts is reported.
+# A process above this share of one core keeps the machine from counting as idle.
 BUSY_PERCENT = 25.0
+# Consecutive idle samples, this far apart, that a run waits for before it
+# starts, and how long it waits for them, as `make bench-ab`'s `--wait-idle`
+# does. `ps` reports a decaying average, so a process that just stopped
+# takes some seconds to fall below BUSY_PERCENT.
+IDLE_SAMPLES = 3
+IDLE_INTERVAL = 2.0
+IDLE_TIMEOUT = 120.0
 # How long one run may take before it is killed: the longest case's warm-up
 # and span (15 s and 180 s) and the Wine session's start, with room to spare.
 RUN_TIMEOUT = 600
-# How often the front helper checks which app is frontmost.
-FRONT_POLL = 5.0
+# How often the front helper checks which app is frontmost, and how long it
+# lets a new window settle before it first makes it frontmost.
+FRONT_POLL = 2.0
+FRONT_SETTLE = 1.0
 # A frame's screen time and the clock's tick count as back to the level before
 # an event when the median of a quarter second is within this many ms of it.
 RECOVERED_MS = 1.0
@@ -48,7 +57,7 @@ PRESENTED = re.compile(r"presented: seq=(\d+) interval_us=(\d+) wait_us=(\d+) t_
 CLOCK = re.compile(r"clock: seq=(\d+) tick_us=(\d+) late_us=(-?\d+) (\S+)(.*)")
 SUFFIX = re.compile(r"(\w+)=(-?\d+)")
 DISPLAY = re.compile(r"display at ([\d.]+) Hz")
-STAMP = re.compile(r"mtld3d\.so (\S+) \S+ initialized as")
+STAMP = re.compile(r"mtld3d\.so (\S+) (\S+) initialized as")
 
 
 class AnalysisError(Exception):
@@ -91,7 +100,11 @@ def find_log(d):
 
 
 def read_log(path):
-    """The trace of one run: screen times, clocked frames, display rates, stamp, warnings."""
+    """The trace of one run: screen times, clocked frames, display rates, build, warnings.
+
+    The build is the `git describe` stamp and the image id of the
+    `mtld3d.so` the process loaded, from the line `log_identity` writes.
+    """
     presented, frames, rates, notes, seen = {}, {}, [], [], set()
     stamp = None
     with open(path, encoding="utf-8", errors="replace") as log:
@@ -119,7 +132,7 @@ def read_log(path):
                 rates.append(float(m.group(1)))
             m = STAMP.search(line)
             if m and stamp is None:
-                stamp = m.group(1)
+                stamp = (m.group(1), m.group(2))
             if ("WARN" in line or "ERROR" in line or "clocked at" in line
                     or "dropped a clocked frame" in line or "left the present clock" in line):
                 key = re.sub(r"\d", "", line[22:])[:80]
@@ -151,21 +164,29 @@ def analyze(d):
         raise AnalysisError(f"{d}: the layer logged no `clock:` line; "
                             "RUST_LOG needs mtld3d::unix::present=trace")
     display_hz = rates[-1]
+    if display_hz <= 0 or rate <= 0:
+        raise AnalysisError(f"{d}: a display at {display_hz:g} Hz or a clock at {rate:g} Hz has no period")
+    ts = [float(x) for x in returns]
+    if len(ts) < 3 or ts[-1] <= ts[0]:
+        raise AnalysisError(f"{d}: returns-us.txt holds {len(ts)} returns over no time; "
+                            "a rate needs three or more")
     refresh = 1e6 / display_hz
     period = 1e6 / rate
     r = {"case": case.group(1), "dir": str(d), "rate": rate, "display_hz": display_hz,
-         "display_rates": sorted(set(rates)), "stamp": stamp}
+         "display_rates": sorted(set(rates)), "stamp": stamp[0] if stamp else None,
+         "image": stamp[1] if stamp else None}
     out = [meta.strip(), f"DISPLAY {display_hz:g} Hz (the log's last `display at` line)"]
     if len(r["display_rates"]) > 1:
         out.append(f"  the log names several display rates: {r['display_rates']}")
     if stamp:
-        out.append(f"  VER {stamp}")
+        out.append(f"  VER {stamp[0]} image {stamp[1]}")
     out.extend("  LOG " + n for n in notes[:28])
 
-    ts = [float(x) for x in returns]
     iv = [b - a for a, b in zip(ts, ts[1:])]
     minutes = (ts[-1] - ts[0]) / 60e6
     b, se = slope(ts)
+    if b <= 0:
+        raise AnalysisError(f"{d}: returns-us.txt does not advance")
     r["present_hz"] = 1e6 / b
     r["ppm"] = (b - period) / period * 1e6
     r["minutes"] = minutes
@@ -191,7 +212,7 @@ def analyze(d):
             k = drops[0] if drops else "released-only"
         outcomes[k] = outcomes.get(k, 0) + 1
     r["outcomes_per_min"] = {k: v / minutes for k, v in sorted(outcomes.items())}
-    r["drops_per_min"] = {k: v for k, v in r["outcomes_per_min"].items() if k.startswith("drop")}
+    r["not_shown_per_min"] = {k: v for k, v in r["outcomes_per_min"].items() if k != "shown"}
     out.append(f"FRAMES {len(win)} OUTCOMES/min " + " ".join(
         f"{k}={v:.1f}" for k, v in r["outcomes_per_min"].items()))
     out.append(f"EXPECTED drops/min={(rate - display_hz) * 60 if rate > display_hz else 0.0:.1f}")
@@ -243,7 +264,9 @@ def grid(r, out, pin, piv, frames, presented, rate, display_hz, minutes):
     the refresh grid. An interval is off-pattern when its length in grid
     units is neither of the two whole numbers the clock's period lies
     between. An empty refresh is a refresh-grid interval's units past the
-    first: a refresh that showed no new frame.
+    first: a refresh that showed no new frame. A clock slower than the
+    display leaves refreshes without a new frame by design, so the table
+    counts empty refreshes only for a clock at or above the display's rate.
     """
     refresh = 1e6 / display_hz
     period = 1e6 / rate
@@ -296,7 +319,7 @@ def grid(r, out, pin, piv, frames, presented, rate, display_hz, minutes):
         f"units={dict(sorted(hist.items()))}")
     doubles = sum(n for (g_name, u), n in hist.items() if g_name == "F" and u >= 2)
     empty = sum(n * (u - 1) for (g_name, u), n in hist.items() if g_name == "F" and u >= 2)
-    r["empty_per_min"] = empty / minutes
+    r["empty_per_min"] = None if rate < display_hz else empty / minutes
     r["offpattern_per_min"] = len(slips) / minutes
     out.append(f"FULL-GRID double-or-longer intervals/min={doubles / minutes:.1f} "
                f"empty refreshes/min={empty / minutes:.1f}")
@@ -468,6 +491,47 @@ def busy_processes():
     return sorted(busy, reverse=True)
 
 
+def wait_idle(path):
+    """Wait for IDLE_SAMPLES idle samples in a row, logging each sample to `path`; None or the error.
+
+    Every sample goes into the file, so a timeout names what kept the
+    machine busy.
+    """
+    deadline = time.monotonic() + IDLE_TIMEOUT
+    quiet = 0
+    with open(path, "w", encoding="utf-8") as log:
+        while True:
+            busy = busy_processes()
+            named = ", ".join(f"{cpu:.0f}% {command} ({pid})" for cpu, command, pid in busy[:3])
+            log.write(f"{time.strftime('%H:%M:%S')} {named or 'idle'}\n")
+            log.flush()
+            quiet = 0 if busy else quiet + 1
+            if quiet >= IDLE_SAMPLES:
+                return None
+            if time.monotonic() + IDLE_INTERVAL > deadline:
+                return f"not idle within {IDLE_TIMEOUT:.0f} s: {named}"
+            time.sleep(IDLE_INTERVAL)
+
+
+def check_automation():
+    """Exit unless this process may send Apple Events to System Events, which keeps Wine frontmost.
+
+    macOS asks for the permission on the first event and denies it while
+    nobody answers, so a batch that would lose the window after its first
+    case stops before it starts.
+    """
+    try:
+        done = subprocess.run(["osascript", "-e", 'tell application "System Events" to count processes'],
+                              capture_output=True, text=True, check=False, timeout=120)
+    except subprocess.TimeoutExpired:
+        done = None
+    if done is None or done.returncode != 0:
+        detail = done.stderr.strip() if done else "no answer within 120 s"
+        sys.exit("clock-measure: the terminal may not control System Events, which keeps the Wine window "
+                 "frontmost; allow it in System Settings, Privacy & Security, Automation "
+                 f"({detail})")
+
+
 def winedbg_processes():
     """The `winedbg` processes running: a Wine process crashed."""
     found = subprocess.run(["pgrep", "-lf", "winedbg"], capture_output=True, text=True, check=False)
@@ -524,7 +588,7 @@ def keep_front(pattern, log, stop, wait_for=600.0):
         log(f"no app matching {pattern}")
         return
     log(f"pid {pid}")
-    stop.wait(2.0)
+    stop.wait(FRONT_SETTLE)
     set_front(pid, log)
     while not stop.wait(FRONT_POLL):
         if subprocess.run(["kill", "-0", str(pid)], capture_output=True, check=False).returncode != 0:
@@ -580,11 +644,15 @@ def stop_wine(args):
         pass
 
 
-def list_cases(args, out):
-    """The case names the probe knows, from its own `--list`."""
+def list_cases(args, out, dlls):
+    """The case names the probe knows, from its own `--list` run with the layer directory `dlls`.
+
+    The probe links `d3d9.dll`, which a tree set up for two legs holds only
+    in each leg's directory.
+    """
     listing = out / "cases.txt"
     with open(listing, "w") as f:
-        done = subprocess.run([args.wine, args.exe, "--list"], env=wine_env(args, out, None),
+        done = subprocess.run([args.wine, args.exe, "--list"], env=wine_env(args, out, dlls),
                               stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT,
                               check=False, timeout=RUN_TIMEOUT)
     stop_wine(args)
@@ -603,12 +671,14 @@ def run_one(args, index, total, round_, case, leg, out):
         shutil.rmtree(rundir)
     rundir.mkdir(parents=True)
     status = {"index": index, "round": round_, "case": case, "leg": name, "expected_stamp": stamp,
-              "errors": [], "flags": []}
-    busy = busy_processes()
-    status["busy"] = [f"{cpu:.0f}% {command} ({pid})" for cpu, command, pid in busy]
-    (rundir / "cpu-before.txt").write_text("".join(line + "\n" for line in status["busy"]))
+              "errors": [], "winedbg": [], "image": None}
+    busy = wait_idle(rundir / "cpu-before.txt")
     if busy:
-        status["flags"].append("busy: " + ", ".join(status["busy"][:3]))
+        status["errors"].append(busy)
+        status["idle_timeout"] = True
+        (rundir / "run.json").write_text(json.dumps(status, indent=1) + "\n")
+        print(f"[{index + 1}/{total}] {case} {name}: {busy}", flush=True)
+        return status
     log = FrontLog(rundir / "front.txt")
     stop = threading.Event()
     helper = threading.Thread(target=keep_front, args=(Path(args.exe).name, log, stop), daemon=True)
@@ -633,14 +703,16 @@ def run_one(args, index, total, round_, case, leg, out):
     status["winedbg"] = winedbg_processes()
     if status["winedbg"]:
         status["errors"].append("winedbg: " + "; ".join(status["winedbg"]))
-    # The last poll before the probe ends can find its window already gone
-    # while the process still tears down; that sample says nothing of the run.
+    # The last polls before the probe ends can find its window already gone
+    # while the process still tears down; those samples say nothing of the run.
     lost = [line for at, line in log.lines
-            if ("NOT-FRONT" in line and at < ended - FRONT_POLL - 1) or "no app matching" in line]
+            if ("NOT-FRONT" in line and at < ended - 2 * FRONT_POLL) or "no app matching" in line]
     status["front_samples"] = sum(1 for _, line in log.lines if line.endswith(" FRONT"))
     status["front_lost"] = len(lost)
     if lost:
-        status["flags"].append(f"not frontmost {len(lost)}x")
+        status["errors"].append(f"not frontmost {len(lost)}x (front.txt)")
+    elif not status["front_samples"]:
+        status["errors"].append("never seen frontmost (front.txt)")
     result = None
     if check_one_case(status, rundir, case):
         try:
@@ -650,10 +722,11 @@ def run_one(args, index, total, round_, case, leg, out):
     if result:
         (rundir / "summary.txt").write_text("\n".join(result["lines"]) + "\n")
         status["stamp"] = result["stamp"]
+        status["image"] = result["image"]
         if stamp and result["stamp"] != stamp:
             status["errors"].append(f"loaded {result['stamp']}, the {name} leg is {stamp}")
     (rundir / "run.json").write_text(json.dumps(status, indent=1) + "\n")
-    verdict = "; ".join(status["errors"] + status["flags"]) or "ok"
+    verdict = "; ".join(status["errors"]) or "ok"
     t2s = result["t2s"] if result else None
     shown = f"t2s p50 {t2s[0]:.2f} ms" if t2s else "no t2s"
     print(f"[{index + 1}/{total}] {case} {name}: {status['seconds']:.0f} s, {shown}; {verdict}", flush=True)
@@ -689,7 +762,8 @@ def command_run(args):
             for leg in args.leg]
     if len({leg[0] for leg in legs}) != len(legs):
         sys.exit(f"clock-measure: two legs share a name: {[leg[0] for leg in legs]}")
-    known = list_cases(args, out)
+    check_automation()
+    known = list_cases(args, out, legs[0][2])
     cases = args.cases.split()
     unknown = [c for c in cases if c not in known]
     if unknown or not cases:
@@ -701,22 +775,30 @@ def command_run(args):
             plan.extend((round_, case, leg) for leg in order)
     (out / "plan.json").write_text(json.dumps(
         {"legs": legs, "cases": cases, "rounds": args.rounds, "wine": args.wine, "prefix": args.prefix,
-         "config": args.config, "log_filter": args.log_filter,
+         "config": args.config, "log_filter": args.log_filter, "allow_same_image": args.allow_same_image,
          "runs": [[r, c, leg[0]] for r, c, leg in plan]}, indent=1) + "\n")
-    failed = 0
+    awake = subprocess.Popen(["caffeinate", "-d", "-w", str(os.getpid())])
+    try:
+        run_plan(args, plan, out)
+    finally:
+        awake.terminate()
+        awake.wait()
+    sys.exit(1 if command_report(argparse.Namespace(dir=str(out))) else 0)
+
+
+def run_plan(args, plan, out):
+    """Run the plan in order; stop at a `winedbg` or a machine that does not go idle."""
     for index, (round_, case, leg) in enumerate(plan):
         if winedbg_processes():
             print(f"clock-measure: winedbg is running before run {index + 1}; stopping", flush=True)
-            failed += 1
-            break
+            return
         status = run_one(args, index, len(plan), round_, case, leg, out)
-        if status["errors"]:
-            failed += 1
         if status["winedbg"]:
             print("clock-measure: a Wine process crashed (winedbg is up); stopping", flush=True)
-            break
-    report = command_report(argparse.Namespace(dir=str(out)))
-    sys.exit(1 if failed or report else 0)
+            return
+        if status.get("idle_timeout"):
+            print("clock-measure: the machine did not go idle; stopping", flush=True)
+            return
 
 
 # --- reporting ---------------------------------------------------------------
@@ -728,12 +810,12 @@ def fmt(value, spec):
 
 
 def table_row(status, r):
-    """One row of the report: a run's numbers and its flags."""
-    flags = "; ".join(status.get("errors", []) + status.get("flags", [])) or ""
+    """One row of the report: a run's numbers and its errors."""
+    flags = "; ".join(status.get("errors", []))
     if r is None:
         return f"| {status['case']} | {status['leg']} | {status['index'] + 1} | " + " | ".join(
             ["-"] * 7) + f" | {flags} |"
-    drops = " ".join(f"{k}={v:.1f}" for k, v in r["drops_per_min"].items()) or "0"
+    drops = " ".join(f"{k}={v:.1f}" for k, v in r["not_shown_per_min"].items()) or "0"
     t2s = "/".join(f"{x:.2f}" for x in r["t2s"]) if r["t2s"] else "-"
     ev = r["events_summary"]
     if ev:
@@ -759,11 +841,12 @@ def command_report(args):
         lines.append(f"- {name}: {stamp or 'unstamped'}" + (f", layer from `{dlls}`" if dlls else ""))
     lines += [f"- Wine: `{plan['wine']}`, prefix `{plan['prefix']}`",
               f"- configuration: `{plan['config']}`", ""]
-    lines += ["| case | leg | run | panel Hz | Present ppm | drops/min | empty refreshes/min | "
-              "off-pattern/min | tick-to-screen p50/p99/max ms | display events: back to pre (median/max), not | flags |",
+    lines += ["| case | leg | run | panel Hz | Present ppm | frames not shown/min | empty refreshes/min | "
+              "off-pattern/min | tick-to-screen p50/p99/max ms | display events: back to pre (median/max), not | errors |",
               "| --- | --- | ---: | ---: | ---: | --- | ---: | ---: | --- | --- | --- |"]
     details = []
     failed = 0
+    images = {}
     by_case = {}
     for status in statuses:
         by_case.setdefault(status["case"], []).append(status)
@@ -776,6 +859,9 @@ def command_report(args):
                 r = None
                 if not status["errors"]:
                     status["errors"].append(str(error))
+            if r:
+                (rundir / "summary.txt").write_text("\n".join(r["lines"]) + "\n")
+                images.setdefault(status["leg"], set()).add(r["image"])
             if status["errors"]:
                 failed += 1
             lines.append(table_row(status, r))
@@ -790,35 +876,37 @@ def command_report(args):
     missing = len(plan["runs"]) - len(statuses)
     if missing:
         lines += ["", f"{missing} of {len(plan['runs'])} planned runs did not run."]
+    image_errors = check_images(images, plan.get("allow_same_image", False))
+    if image_errors:
+        lines += [""] + image_errors
     if details:
         lines += ["", "## Display events", ""] + details
     text = "\n".join(lines).rstrip() + "\n"
     (out / "report.md").write_text(text)
     print(text, end="")
     print(f"clock-measure: report in {out / 'report.md'}")
-    return failed or missing
+    return failed or missing or len(image_errors)
 
 
-def command_analyze(args):
-    """Print the summary of each run directory."""
-    for d in args.dirs:
-        try:
-            print("\n".join(analyze(d)["lines"]))
-        except AnalysisError as error:
-            print(f"clock-measure: {error}", file=sys.stderr)
-            return 1
-    return 0
+def check_images(images, allow_same_image):
+    """The errors of the `mtld3d.so` images each leg's runs loaded, by leg name.
 
-
-def command_front(args):
-    """Keep the app matching the pattern frontmost for the given seconds, logging to a file."""
-    log = FrontLog(Path(args.log))
-    stop = threading.Event()
-    timer = threading.Timer(args.seconds, stop.set)
-    timer.start()
-    keep_front(args.pattern, log, stop, wait_for=args.seconds)
-    timer.cancel()
-    return 0
+    Every run of a leg loads its one build, and two legs load two builds,
+    except in an A/A run (BASE is this checkout's commit and nothing in the
+    tree differs), where a deterministic build may give both the same image,
+    as `make bench-ab` allows with `--allow-same-image`.
+    """
+    errors = []
+    for leg, ids in sorted(images.items()):
+        if None in ids:
+            errors.append(f"A run of the {leg} leg logged no `mtld3d.so ... initialized` line.")
+        if len(ids - {None}) > 1:
+            errors.append(f"The {leg} leg's runs loaded {len(ids - {None})} images: {sorted(ids - {None})}.")
+    single = {leg: next(iter(ids)) for leg, ids in images.items() if len(ids) == 1 and None not in ids}
+    if len(images) == 2 and len(single) == 2 and len(set(single.values())) == 1 and not allow_same_image:
+        errors.append(f"Both legs loaded the image {next(iter(single.values()))}; "
+                      "only an A/A run of a clean tree may.")
+    return errors
 
 
 def main():
@@ -836,23 +924,15 @@ def main():
     run.add_argument("--leg", nargs="+", action="append", required=True,
                      metavar="NAME [STAMP [DLLDIR]]",
                      help="a leg: its name, the build stamp its log must carry, its WINEDLLPATH")
-    report = sub.add_parser("report", help="the table of a batch directory")
+    run.add_argument("--allow-same-image", action="store_true",
+                     help="an A/A run: both legs may load the same mtld3d.so image")
+    report = sub.add_parser("report", help="the table of a batch directory, each run's summary.txt rewritten")
     report.add_argument("dir")
-    analyze_parser = sub.add_parser("analyze", help="the full summary of run directories")
-    analyze_parser.add_argument("dirs", nargs="+")
-    front = sub.add_parser("front", help="keep a Wine app frontmost")
-    front.add_argument("pattern")
-    front.add_argument("seconds", type=float)
-    front.add_argument("log")
     args = parser.parse_args()
     if args.command == "run":
         command_run(args)
-    elif args.command == "report":
-        sys.exit(1 if command_report(args) else 0)
-    elif args.command == "analyze":
-        sys.exit(command_analyze(args))
     else:
-        sys.exit(command_front(args))
+        sys.exit(1 if command_report(args) else 0)
 
 
 if __name__ == "__main__":

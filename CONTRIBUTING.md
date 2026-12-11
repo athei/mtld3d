@@ -33,7 +33,8 @@ Two commands, both green before you commit:
 
 - `make check` is `cargo fmt --check`, clippy with `nursery` and `pedantic`,
   `make audit`, the Makefile's own tests (`test-isolation` and
-  `test-e2e-discovery`), and `make doc`. Its clippy and doc legs include
+  `test-e2e-discovery`), the present clock driver's (`test-clock-measure`),
+  and `make doc`. Its clippy and doc legs include
   `clippy-native-d3d` and `doc-native-d3d`, the native build. It also runs
   the host (`clippy-host`) and i686 clippy legs again, and the host-native
   unit tests that `make test` runs, on a `PERF=1` build (`clippy-perf` and

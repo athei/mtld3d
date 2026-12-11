@@ -143,12 +143,13 @@ endef
 # format, audit, clean or set up, `setup-wine` among them, which fetches the
 # pinned release itself, `fetch`, which runs only `cargo fetch`, the two
 # Makefile tests, whose scripts name every Wine their makes use, and
-# `clock-measure-report`, which reads logs. A make naming only these runs with
-# WINE_SDK unset and fetches nothing for it.
+# `clock-measure-report` and `test-clock-measure`, which read logs and run a
+# stand-in Wine. A make naming only these runs with WINE_SDK unset and
+# fetches nothing for it.
 WINE_FREE_GOALS := native-d3d clippy-native-d3d doc-native-d3d test-e2e-native-d3d bundle-native-d3d \
 	fmt fmt-check audit version-check clean clean-isolated clean-isolated-orphans clean-bench-ab \
 	upgrade upgrade-incompat setup setup-rust setup-nextest setup-dev setup-wine fetch \
-	test-isolation test-e2e-discovery clock-measure-report
+	test-isolation test-e2e-discovery clock-measure-report test-clock-measure
 
 # The default WINE_SDK, fetched here at parse time rather than by a recipe: the
 # Makefile reads WINE_SDK while it parses (WINE_SDK_IDENTITY, the ISOLATED=1
@@ -753,7 +754,7 @@ TAG          ?= $(shell git describe --tags --exact-match 2>/dev/null)
 	hybrid-winebuild-check test test-unit test-e2e-i686 test-e2e-x86_64 test-e2e-arm64 \
 	test-e2e-native-d3d \
 	bench bench-ab bench-compare bench-shape clean-bench-ab bench-host bench-host-build \
-	clock-measure clock-measure-ab clock-measure-report \
+	clock-measure clock-measure-ab clock-measure-report test-clock-measure \
 	cache-inventory \
 	conformance conformance-i686 conformance-x86_64 \
 	conformance-baseline conformance-baseline-i686 conformance-baseline-x86_64 \
@@ -2535,25 +2536,33 @@ bench-compare:
 # Wine process of its own that takes the case by its exact name, and
 # CLOCK_ROUNDS (default 1) is how many rounds run. The probe is an example of
 # the test crate, so neither `make test` nor CI builds or runs it.
-# `scripts/clock-measure.py` runs it, keeps the Wine window frontmost, notes a
-# process above a quarter of a core before each run, fails a run that left a
-# `winedbg`, a log of another build or more than one case's output, and
-# reads the numbers from the layer's `mtld3d::unix::present` trace. The
-# configuration is the benchmarks' (BENCH_CONF) without the Main Thread
-# Checker, then BENCH_CONFIG as for `make bench`. Each run's files, and
-# `report.md` with the table, go under LOG_DIR (default
-# `.codex/evidence/clock-measure` in the main checkout). It installs a
-# PROD=1 build into WINE_SDK the way `make test` installs one, so run it with
+# `scripts/clock-measure.py` runs it under `caffeinate -d`, waits for an
+# idle machine before each run, keeps the Wine window frontmost, fails a run
+# that lost the window, left a `winedbg`, loaded another build or holds more
+# than one case's output, and reads the numbers from the layer's
+# `mtld3d::unix::present` trace. The configuration is the benchmarks'
+# (BENCH_CONF) without the Main Thread Checker, then BENCH_CONFIG as for
+# `make bench`. Each run's files, and `report.md` with the table, go under
+# LOG_DIR (default `.codex/evidence/clock-measure` in the main checkout). It
+# installs a PROD=1 build into WINE_SDK the way `make test` installs one and
+# ends the prefix's Wine session after each run, so it runs only with
 # ISOLATED=1. Exit 1 when a run failed or was not measured.
 #
 # `make clock-measure-ab BASE=<ref>` runs the same cases against BASE and this
 # checkout, both built PROD=1 without the perf summary, in the one Wine tree
 # `make bench-ab` sets up (BENCH_TREE_SETUP) and in its base worktree. The
 # leg that goes first alternates from case to case (ABBA). It sets up its own
-# tree and refuses ISOLATED=1.
+# tree and refuses ISOLATED=1, and a BASE whose presenter traces no clock
+# ticks. The two legs must load two `mtld3d.so` images, except in an A/A run
+# (BENCH_SAME_IMAGE).
+#
+# The A/B loop, the stamp check and the idle wait repeat what the runner's
+# `bench-ab` does (`unix/e2e/src/bench/ab.rs`); that runner is built around
+# test binaries, their metrics files and ratio verdicts, none of which a
+# run of the probe has.
 #
 # `make clock-measure-report CLOCK_DIR=<dir>` prints the table of a run's
-# directory again and rewrites its `report.md`.
+# directory again and rewrites its `report.md` and each run's `summary.txt`.
 #
 # The screen, the display's rate and the window's focus are part of what
 # they measure: nothing else may run meanwhile, and the display stays awake.
@@ -2579,14 +2588,24 @@ ifneq ($(ARCH),i686)
 $(error ARCH=$(ARCH): the present clock probe is the i686 program against the i686 build; run it without ARCH)
 endif
 endif
+# The driver ends each run's Wine session with `wineserver -k`, which in a
+# shared prefix would also end the Wine processes a game or another
+# checkout runs there.
 ifneq ($(filter clock-measure,$(MAKECMDGOALS)),)
+ifneq ($(ISOLATED),1)
+$(error `make clock-measure` ends every Wine process of its prefix after each run; run it with ISOLATED=1)
+endif
 CLOCK_STAMP := $(shell git describe --tags --always)
 CLOCK_OUT := $(CLOCK_ROOT)/$(shell git rev-parse --short=12 HEAD)$(if $(shell git status --porcelain --untracked-files=no),-dirty)-$(shell date +%Y%m%d-%H%M%S)
 endif
+# A BASE whose presenter traces no clock ticks has nothing for the driver to read.
+ifneq ($(filter clock-measure-ab,$(MAKECMDGOALS)),)
+ifeq ($(shell git show $(BENCH_BASE_SHA):unix/unix/src/metal/presenter/clock.rs 2>/dev/null | grep -q 'tick_us=' && echo 1),)
+$(error `make clock-measure-ab`: BASE $(BENCH_BASE_SHORT) traces no `clock: seq= tick_us=` lines, so it has no present clock to measure)
+endif
+endif
 clock-measure: install-windows-i686 install-unix-arm64
 	$(MAKE) configure-test-prefix
-	$(WINE_SDK_REQUIRE)
-	$(LLVM_MINGW_REQUIRE)
 	cd windows && $(CLOCK_EXAMPLE_BUILD)
 	mkdir -p '$(CLOCK_OUT)' && $(call clock_bin_copy,$(CLOCK_OUT))
 	$(call clock_run,$(CLOCK_OUT)) --wine '$(WINE_LOADER)' --prefix '$(TEST_PREFIX)' --leg this '$(CLOCK_STAMP)'
@@ -2606,7 +2625,6 @@ clock-measure-ab:
 		$(call bench_leg_failed,$$base,base leg's build,build-base.log); \
 		[ $$base -eq 0 ] && [ $$cand -eq 0 ] || exit 2; \
 		echo "make clock-measure-ab: base leg built; its output is in $(BENCH_AB_OUT)/build-base.log"
-	$(LLVM_MINGW_REQUIRE)
 	( $(BENCH_TREE_SETUP) ) > '$(BENCH_AB_OUT)/configure.log' 2>&1 & tree=$$!; \
 		( cd windows && $(CLOCK_EXAMPLE_BUILD) ); built=$$?; \
 		wait $$tree; tree=$$?; \
@@ -2616,11 +2634,16 @@ clock-measure-ab:
 	$(BENCH_STOP_SERVERS); trap stop_servers EXIT; \
 		$(call clock_run,$(BENCH_AB_OUT)) --wine '$(ISOLATED_ROOT)/sdk/bin/wine' --prefix '$(ISOLATED_ROOT)/prefix' \
 		--leg base '$(BENCH_BASE_STAMP)' '$(call bench_layers,base)' \
-		--leg cand '$(BENCH_CAND_STAMP)' '$(call bench_layers,cand)'
+		--leg cand '$(BENCH_CAND_STAMP)' '$(call bench_layers,cand)' $(BENCH_SAME_IMAGE)
 
 clock-measure-report:
 	test -n '$(CLOCK_DIR)' || { echo "make clock-measure-report needs CLOCK_DIR=<a directory make clock-measure wrote>" >&2; exit 2; }
 	$(CLOCK_SCRIPT) report '$(abspath $(CLOCK_DIR))'
+
+# The driver's own tests, against a stand-in Wine and stand-in macOS tools:
+# the ABBA order, the checks that fail a run, and the analyzer's numbers.
+test-clock-measure:
+	python3 -I scripts/test-clock-measure.py
 
 # `make bench-shape GAME_LOG=<layer log> BENCH_METRICS=<bench-<name>.metrics>`
 # calibrates a benchmark's scene against a game: it reads the last complete
@@ -2976,6 +2999,7 @@ check:
 	$(MAKE) audit
 	$(MAKE) test-isolation
 	$(MAKE) test-e2e-discovery
+	$(MAKE) test-clock-measure
 	$(MAKE) test-unit-perf
 	$(MAKE) doc
 
