@@ -53,13 +53,16 @@ pub fn color_target_label(binding: Option<&RtBinding>, back_buffer: (u32, u32)) 
 ///
 /// The auto depth-stencil prints `default` whether implicit or bound again
 /// through the surface `GetDepthStencilSurface` returns, which binds its
-/// texture. Any other standalone depth surface prints the extent and the
-/// handle of its texture, so two of one size stay apart; the handle is the
-/// one a `pass-open` trace line prints as `depth=`.
+/// texture. Any other standalone depth surface prints `surface_size`, the
+/// size D3D9 reports for the bound surface (the size the colour labels
+/// print), and the handle of its texture, so two of one size stay apart;
+/// the handle is the one a `pass-open` trace line prints as `depth=`.
+/// `surface_size` is read for no other binding.
 #[must_use]
 pub fn depth_target_label(
     binding: Option<&DepthBinding>,
     auto_depth: MetalHandle<MTLTextureKind>,
+    surface_size: (u32, u32),
 ) -> String {
     let has_auto_depth = !auto_depth.is_null();
     match binding {
@@ -69,7 +72,8 @@ pub fn depth_target_label(
         Some(DepthBinding::Eager(handle, ..)) if has_auto_depth && *handle == auto_depth => {
             String::from("default")
         }
-        Some(DepthBinding::Eager(handle, (width, height), _)) => {
+        Some(DepthBinding::Eager(handle, ..)) => {
+            let (width, height) = surface_size;
             format!("surface {width}x{height} {handle:#x}")
         }
         None if has_auto_depth => String::from("default"),

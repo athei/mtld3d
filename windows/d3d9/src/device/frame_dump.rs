@@ -186,11 +186,22 @@ impl DeviceInner {
                 (self.backbuffer_width, self.backbuffer_height),
             )
         };
+        // A standalone depth surface is named by the size D3D9 reports for
+        // it, as the colour targets are; its binding carries the size of the
+        // texture it is rasterized at.
+        let bound_ds = self.bound_rt().depth_stencil();
+        let ds_size = if bound_ds.is_null() {
+            (0, 0)
+        } else {
+            // SAFETY: a bound depth-stencil surface is kept live by its binding.
+            unsafe { &*bound_ds }.reported_extent().0
+        };
         let ds = depth_target_label(
             self.last_depth_binding
                 .as_ref()
                 .map(|(binding, ..)| binding),
             self.depth_stencil_handle,
+            ds_size,
         );
         (rt, ds)
     }
