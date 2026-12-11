@@ -45,8 +45,9 @@ Two commands, both green before you commit:
 - `make test` is the host-native unit tests, `test-e2e-native-d3d` (the
   suite's macOS build against the native `libd3d9.dylib`, without Wine), and
   the end-to-end suite under the arm64 Wine `WINE_SDK` names, one leg per
-  build a game loads there: `test-e2e-i686`, the 32-bit suite against the
-  i686 build, and `test-e2e-arm64x`, the x64 suite against the ARM64X build.
+  build a game loads there, each named after its test binaries:
+  `test-e2e-i686`, the 32-bit suite against the i686 build, and
+  `test-e2e-x86_64`, the x64 suite against the ARM64X build.
   A third Wine leg, `test-e2e-arm64`, runs the suite as native ARM64
   processes against the ARM64X build's ARM64 half, in a private clone of
   `WINE_SDK` and a prefix made after its install. The native leg's known
@@ -356,7 +357,7 @@ moves it by 8 %.
 `make bench` and `make bench-ab` run under the Wine `WINE_SDK` names and
 measure one build: `ARCH=i686`, the default, the i686 build under the i686
 benchmark binary, the path World of Warcraft 1.12 and 3.3.5a take, whose x86
-translator runs our 32-bit DLLs, and `ARCH=arm64x` the ARM64X build under the
+translator runs our 32-bit DLLs, and `ARCH=x86_64` the ARM64X build under the
 x86_64 benchmark binary. `bench-ab` gets a private clone of that Wine with
 a fresh prefix, as `test-e2e-arm64` does, and both legs run in it, so they
 share one prefix and one wineserver. The clone's own mtld3d tree holds no
@@ -366,7 +367,7 @@ leg's processes its directory as `WINEDLLPATH`, which the loader searches
 after the clone's own directories. A process that misses it finds no
 `d3d9.dll`, and the runner fails a run whose legs loaded one image of a
 binary while their directories hold two different files of it, or the other
-way round. `ARCH=arm64x make bench-ab` needs a `BASE` whose Makefile has
+way round. `ARCH=x86_64 make bench-ab` needs a `BASE` whose Makefile has
 `windows-arm64x`: it stops with a message naming `BASE` otherwise. A `BASE`
 whose Makefile predates `WINE_SDK` as the one Wine is given the variables of
 its own layout as well, all naming `WINE_SDK`, so `make bench-ab BASE=<an
@@ -614,9 +615,9 @@ instead of quietly simplifying.
 ## Working on conformance
 
 ```sh
-make conformance                       # both legs (i686 and arm64x), diffed against the baseline
+make conformance                       # both legs (i686 and x86_64), diffed against the baseline
 make conformance-i686                  # one leg, one runner process
-make conformance-isolate ONLY=visual ARCH=arm64x REPEAT=1
+make conformance-isolate ONLY=visual ARCH=x86_64 REPEAT=1
 make conformance-isolate ONLY=device ARCH=i686 REPEAT=20 VARIANT=scale LOG=debug
 make conformance-baseline-i686         # re-record this leg's entries
 ```
@@ -724,11 +725,12 @@ The description is what survives, and for anything non-trivial it carries:
 CI runs one Wine, the arm64 Wine of the Mach9 release the Makefile pins
 (`WINE_RELEASE`), and its macOS jobs run on one image, xcode-27 (the release
 draft job runs on `ubuntu-latest`). Each test leg is named after the
-Makefile target it runs: the e2e legs `i686`, `arm64x`, the native ARM64
-`arm64` and `native-d3d`, the macOS build against the native dylib, the
-conformance legs `i686` and `arm64x`, and one scaled leg of each suite,
-`i686-scale`. Every conformance leg runs that release's
-`d3d9_test.exe`; the `native-d3d` leg runs no Wine and skips its download.
+Makefile target it runs, and a Wine leg after its test binary: the e2e legs
+`i686`, `x86_64`, the native ARM64 `arm64` and `native-d3d`, the macOS build
+against the native dylib, the conformance legs `i686` and `x86_64`, and one
+scaled leg of each suite, `i686-scale`. Every conformance leg runs that
+release's `d3d9_test.exe`; the `native-d3d` leg runs no Wine and skips its
+download.
 
 Four jobs compile, and the test machines replay what two of them packed.
 `build` packs the layer half of the stage (`make stage-build`: the i686 and
