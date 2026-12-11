@@ -212,16 +212,17 @@ jobs:
         run: make test-unit-perf
 
   # The end-to-end suite: the staged test binaries against a Metal device.
-  # Each leg is named after the Makefile target it runs: `i686` runs the i686
-  # binaries against the i686 build (`test-e2e-i686`), `arm64x` the x86_64
-  # binaries against the ARM64X build, whose ARM64EC half their processes run
-  # (`test-e2e-arm64x`), and `arm64` the native ARM64 binaries against the
-  # ARM64X build's ARM64 half (`test-e2e-arm64`), each under the pinned arm64
-  # Wine. `native-d3d` runs the macOS binary against the native
-  # `libd3d9.dylib` with no Wine (`test-e2e-native-d3d`), with the known
-  # failures `windows/tests/known-failures/native-d3d.txt` lists; it skips the
-  # Wine download, and the runner's GPU-hang report and exit code 3 are the
-  # same as on the other legs.
+  # Each leg is named after the Makefile target it runs, which is named after
+  # its test binaries: `i686` runs the i686 binaries against the i686 build
+  # (`test-e2e-i686`), `x86_64` the x86_64 binaries against the ARM64X build,
+  # whose ARM64EC half their processes run (`test-e2e-x86_64`), and `arm64`
+  # the native ARM64 binaries against the ARM64X build's ARM64 half
+  # (`test-e2e-arm64`), each under the pinned arm64 Wine. `native-d3d` runs
+  # the macOS binary against the native `libd3d9.dylib` with no Wine
+  # (`test-e2e-native-d3d`), with the known failures
+  # `windows/tests/known-failures/native-d3d.txt` lists; it skips the Wine
+  # download, and the runner's GPU-hang report and exit code 3 are the same
+  # as on the other legs.
   #
   # One more leg, `i686-scale`, runs the i686 suite at `render.scale = 0.75`:
   # the back buffer rasterized smaller than the resolution D3D9 reports and
@@ -249,7 +250,7 @@ jobs:
       matrix:
         include:
           - {leg: i686, target: test-e2e-i686}
-          - {leg: arm64x, target: test-e2e-arm64x}
+          - {leg: x86_64, target: test-e2e-x86_64}
           - {leg: arm64, target: test-e2e-arm64}
           - {leg: i686-scale, target: test-e2e-i686, scale: '0.75'}
           - {leg: native-d3d, target: test-e2e-native-d3d, wine: 'false'}
@@ -340,8 +341,8 @@ jobs:
   # baseline (also fatal, see CONFORMANCE.md). The desktop-mode sites that
   # fail on a real Mac because macdrv rejects the tests' mode changes read
   # zero on this display; those carry the `ceiling` class, whose pin is a
-  # cross-environment maximum. The legs `i686` and `arm64x` read the baseline
-  # keys `i686-arm64` and `arm64x`. A key baseline.txt has no entries for
+  # cross-environment maximum. The legs `i686` and `x86_64` read the baseline
+  # keys of their names. A key baseline.txt has no entries for
   # fails the leg with the runner's line naming it and
   # `make conformance-baseline`.
   # One more leg, `i686-scale`, runs the `scale` variant, the suite at
@@ -362,7 +363,7 @@ jobs:
       matrix:
         include:
           - {leg: i686, target: conformance-i686, arch: i686, variant: native}
-          - {leg: arm64x, target: conformance-arm64x, arch: arm64x, variant: native}
+          - {leg: x86_64, target: conformance-x86_64, arch: x86_64, variant: native}
           - {leg: i686-scale, target: conformance-scale-i686, arch: i686, variant: scale}
     steps:
       - uses: actions/checkout@v7
@@ -562,7 +563,7 @@ jobs:
   # The Wine pair and its leg, `i686`: the i686 build is the one most games
   # load, and the leg installs the i686 pair and the arm64 `mtld3d.so`, three
   # of the bundle's five binaries. The ARM64X pair ships tested in the
-  # `release` profile only, by main's `arm64x` and `arm64` legs.
+  # `release` profile only, by main's `x86_64` and `arm64` legs.
   release-wine:
     if: startsWith(github.ref, 'refs/tags/v') || inputs.release_dry_run
     runs-on: xcode-27

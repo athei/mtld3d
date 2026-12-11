@@ -45,7 +45,7 @@ fn sample() -> Baseline {
     entries.insert(
         (
             Leg {
-                arch: Arch::I686Arm64,
+                arch: Arch::I686,
                 variant: Variant::Native,
             },
             Subtest::Device,
@@ -55,7 +55,7 @@ fn sample() -> Baseline {
     entries.insert(
         (
             Leg {
-                arch: Arch::Arm64x,
+                arch: Arch::X86_64,
                 variant: Variant::Scale,
             },
             Subtest::D3d9Ex,
@@ -79,7 +79,7 @@ fn model_text_roundtrip_is_canonical() {
 
 #[test]
 fn parse_reads_wine_version() {
-    let baseline = Baseline::from_text("# Wine: wine-11.0-6\n[arm64x/device] crash=0\n").unwrap();
+    let baseline = Baseline::from_text("# Wine: wine-11.0-6\n[x86_64/device] crash=0\n").unwrap();
     assert_eq!(baseline.wine_version, "wine-11.0-6");
 }
 
@@ -91,14 +91,14 @@ fn parse_rejects_site_before_header() {
 
 #[test]
 fn parse_rejects_legacy_class_token() {
-    let err = Baseline::from_text("[arm64x/device] crash=0\n  device.c:1 count=1 class=real\n")
+    let err = Baseline::from_text("[x86_64/device] crash=0\n  device.c:1 count=1 class=real\n")
         .unwrap_err();
     assert!(err.contains("classes moved to CONFORMANCE.md"), "{err}");
 }
 
 #[test]
 fn parse_rejects_bad_crash_token() {
-    let err = Baseline::from_text("[arm64x/device] crash=maybe\n").unwrap_err();
+    let err = Baseline::from_text("[x86_64/device] crash=maybe\n").unwrap_err();
     assert!(err.contains("crash=0|1"), "{err}");
 }
 
@@ -114,19 +114,19 @@ fn checked_in_baseline_is_canonical() {
 #[test]
 fn leg_names_round_trip_with_implicit_native() {
     for (text, arch, variant) in [
-        ("arm64x", Arch::Arm64x, Variant::Native),
-        ("arm64x+scale", Arch::Arm64x, Variant::Scale),
-        ("i686-arm64", Arch::I686Arm64, Variant::Native),
-        ("i686-arm64+scale", Arch::I686Arm64, Variant::Scale),
+        ("x86_64", Arch::X86_64, Variant::Native),
+        ("x86_64+scale", Arch::X86_64, Variant::Scale),
+        ("i686", Arch::I686, Variant::Native),
+        ("i686+scale", Arch::I686, Variant::Scale),
     ] {
         let leg = Leg { arch, variant };
         assert_eq!(leg.to_string(), text);
         assert_eq!(text.parse::<Leg>().unwrap(), leg);
     }
-    assert!("i686".parse::<Leg>().is_err());
-    assert!("x86_64".parse::<Leg>().is_err());
-    assert!("arm64x+intel".parse::<Leg>().is_err());
-    assert!("arm64x@mac2".parse::<Leg>().is_err());
+    assert!("i686-arm64".parse::<Leg>().is_err());
+    assert!("arm64x".parse::<Leg>().is_err());
+    assert!("x86_64+intel".parse::<Leg>().is_err());
+    assert!("x86_64@mac2".parse::<Leg>().is_err());
 }
 
 #[test]
@@ -136,16 +136,13 @@ fn every_leg_is_listed_once_in_output_order() {
     assert_eq!(seen.len(), Leg::ALL.len());
     assert!(Leg::ALL.windows(2).all(|pair| pair[0] < pair[1]));
     let names: Vec<String> = Leg::ALL.iter().map(ToString::to_string).collect();
-    assert_eq!(
-        names,
-        ["i686-arm64", "i686-arm64+scale", "arm64x", "arm64x+scale"]
-    );
+    assert_eq!(names, ["i686", "i686+scale", "x86_64", "x86_64+scale"]);
 }
 
 #[test]
 fn only_the_unscaled_i686_leg_runs_the_d3d8_subtests() {
     for leg in Leg::ALL {
-        let unscaled_i686 = leg.arch == Arch::I686Arm64 && leg.variant == Variant::Native;
+        let unscaled_i686 = leg.arch == Arch::I686 && leg.variant == Variant::Native;
         for subtest in Subtest::ALL {
             assert_eq!(
                 leg.runs(subtest),
@@ -187,11 +184,11 @@ fn subtest_names_round_trip_and_d3d8_ones_run_their_own_binary() {
     );
     assert_eq!(Subtest::D3d8Device.arg(), "device");
     assert!(Subtest::D3d8Stateblock.is_d3d8() && !Subtest::Stateblock.is_d3d8());
-    let text = "[i686-arm64/d3d8-device] crash=1\n  d3d8/device.c:5821 count=48\n";
+    let text = "[i686/d3d8-device] crash=1\n  d3d8/device.c:5821 count=48\n";
     let baseline = Baseline::from_text(text).unwrap();
     let sub = &baseline.entries[&(
         Leg {
-            arch: Arch::I686Arm64,
+            arch: Arch::I686,
             variant: Variant::Native,
         },
         Subtest::D3d8Device,

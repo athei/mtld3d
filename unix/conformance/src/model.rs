@@ -15,17 +15,17 @@ use std::{
     str::FromStr,
 };
 
-/// The PE builds the suite runs against, in baseline-output order.
+/// The test binaries the suite runs, in baseline-output order.
 ///
-/// Each names a test binary and the build it runs against under the arm64
-/// Wine. `I686Arm64` is the i386 binary against the i686 build, run through
-/// the Wine's x86 translator, which moves counts of its own. `Arm64x` is the
+/// Each is named after its test binary and runs against one build under the
+/// arm64 Wine. `I686` is the i386 binary against the i686 build, run through
+/// the Wine's x86 translator, which moves counts of its own. `X86_64` is the
 /// `x86_64` binary against the ARM64X build, which the arm64 Wine loads into
 /// an x64 process.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
 pub enum Arch {
-    I686Arm64,
-    Arm64x,
+    I686,
+    X86_64,
 }
 
 /// Which configuration the run was measured under, in baseline-output order.
@@ -213,19 +213,19 @@ impl Leg {
     /// Every leg, in baseline-output order: every variant of each architecture.
     pub const ALL: [Self; 4] = [
         Self {
-            arch: Arch::I686Arm64,
+            arch: Arch::I686,
             variant: Variant::Native,
         },
         Self {
-            arch: Arch::I686Arm64,
+            arch: Arch::I686,
             variant: Variant::Scale,
         },
         Self {
-            arch: Arch::Arm64x,
+            arch: Arch::X86_64,
             variant: Variant::Native,
         },
         Self {
-            arch: Arch::Arm64x,
+            arch: Arch::X86_64,
             variant: Variant::Scale,
         },
     ];
@@ -238,11 +238,7 @@ impl Leg {
     /// coordinate space.
     #[must_use]
     pub const fn runs(self, subtest: Subtest) -> bool {
-        !subtest.is_d3d8()
-            || matches!(
-                (self.arch, self.variant),
-                (Arch::I686Arm64, Variant::Native)
-            )
+        !subtest.is_d3d8() || matches!((self.arch, self.variant), (Arch::I686, Variant::Native))
     }
 }
 
@@ -301,8 +297,8 @@ impl Subtest {
 impl fmt::Display for Arch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::I686Arm64 => "i686-arm64",
-            Self::Arm64x => "arm64x",
+            Self::I686 => "i686",
+            Self::X86_64 => "x86_64",
         })
     }
 }
@@ -316,7 +312,7 @@ impl fmt::Display for Variant {
     }
 }
 
-/// `arm64x` for the native leg, `arm64x+scale` for the scaled one.
+/// `x86_64` for the native leg, `x86_64+scale` for the scaled one.
 ///
 /// The native form is the bare architecture, so the common leg needs no suffix.
 impl fmt::Display for Leg {
@@ -346,8 +342,8 @@ impl FromStr for Arch {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
-            "i686-arm64" => Ok(Self::I686Arm64),
-            "arm64x" => Ok(Self::Arm64x),
+            "i686" => Ok(Self::I686),
+            "x86_64" => Ok(Self::X86_64),
             other => Err(format!("unknown arch {other:?}")),
         }
     }

@@ -413,10 +413,11 @@ class VariableTests(MakeTestCase):
                     self.assertNotIn(assignment, cand)
                     self.assertEqual(assignment in base, not one_wine, base)
 
-    def test_a_benchmark_takes_the_i686_or_the_arm64x_build(self):
-        output = self.run_make("ARCH=x86_64", "BASE=HEAD", "bench-ab", succeeds=False)
-        self.assertIn("ARCH=x86_64: a benchmark measures the i686 build (ARCH=i686) or the ARM64X "
-                      "build (ARCH=arm64x)", output)
+    def test_a_benchmark_takes_the_i686_or_the_x86_64_leg(self):
+        output = self.run_make("ARCH=arm64x", "BASE=HEAD", "bench-ab", succeeds=False)
+        self.assertIn("ARCH=arm64x: a benchmark runs the i686 binary against the i686 build "
+                      "(ARCH=i686) or the x86_64 binary against the ARM64X build (ARCH=x86_64)",
+                      output)
 
 
 class FakeWineTestCase(MakeTestCase):
@@ -521,7 +522,7 @@ class LegTests(FakeWineTestCase):
                 # The refusal messages name `lib/wine/x86_64-unix`, no path under it.
                 for word in ("x86_64-apple-darwin", "x86_64-unix/", "x86_64-windows", "rosetta"):
                     self.assertNotIn(word, output)
-        # The stage builds the x64 test binaries, which the arm64x legs run.
+        # The stage builds the x64 test binaries, which the x86_64 legs run.
         self.assertIn("--target x86_64-pc-windows-msvc --message-format",
                       self.dry_run(self.arm64, "-o", "all", "stage"))
         self.assertNotIn("x86_64-pc-windows-msvc", self.dry_run(self.arm64, "windows"))
@@ -588,7 +589,7 @@ class LegTests(FakeWineTestCase):
             with self.subTest(goal=goal):
                 runs = [line for line in self.dry_run(self.arm64, goal).splitlines() if "--arch " in line]
                 self.assertEqual([re.search(r"--arch (\S+)", line)[1] for line in runs],
-                                 ["i686-arm64", "arm64x"] * rounds)
+                                 ["i686", "x86_64"] * rounds)
                 for line in runs:
                     self.assertIn(variant, line)
                     self.assertNotIn("--variant intel", line)
@@ -791,14 +792,17 @@ class LegTests(FakeWineTestCase):
                             self.assertNotIn("--tests-wine-version", line)
 
     def test_conformance_isolate_takes_one_of_the_two_legs(self):
-        output = self.run_make("ARCH=x86_64", "-n", "conformance-isolate", succeeds=False)
-        self.assertIn("ARCH=x86_64: `make conformance-isolate` runs a leg of its own, "
-                      "ARCH=i686 or ARCH=arm64x", output)
-        labels = [re.search(r"--arch (\S+)", line)[1]
-                  for arch in ("i686", "arm64x")
-                  for line in self.dry_run(self.arm64, f"ARCH={arch}", "conformance-isolate").splitlines()
-                  if "--arch " in line]
-        self.assertEqual(labels, ["i686-arm64", "arm64x"])
+        output = self.run_make("ARCH=arm64x", "-n", "conformance-isolate", succeeds=False)
+        self.assertIn("ARCH=arm64x: `make conformance-isolate` runs a leg of its own, "
+                      "ARCH=i686 or ARCH=x86_64", output)
+        labels = []
+        for arch in ("i686", "x86_64"):
+            output = self.dry_run(self.arm64, f"ARCH={arch}", "conformance-isolate")
+            labels += [re.search(r"--arch (\S+)", line)[1]
+                       for line in output.splitlines() if "--arch " in line]
+            # The x86_64 binary loads the ARM64X build, so that leg installs it.
+            self.assertEqual("arm64x/release/d3d9.dll" in output, arch == "x86_64", output)
+        self.assertEqual(labels, ["i686", "x86_64"])
 
     def test_a_pe_build_needs_llvm_mingw(self):
         # Without an llvm-mingw install the build stops naming LLVM_MINGW,

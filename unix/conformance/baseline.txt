@@ -7,7 +7,7 @@
 #         "  <file>.c:<line> count=<n>". A leg of the form
 #         "<arch>+scale" is the run at render.scale = 0.75.
 
-[i686-arm64/device] crash=1
+[i686/device] crash=1
   device.c:3681 count=2
   device.c:3696 count=2
   device.c:4215 count=2
@@ -59,7 +59,7 @@
   device.c:15146 count=1
   device.c:15218 count=1
   device.c:15399 count=1
-[i686-arm64/visual] crash=0
+[i686/visual] crash=0
   visual.c:3919 count=1
   visual.c:3921 count=1
   visual.c:3923 count=1
@@ -83,8 +83,8 @@
   visual.c:27834 count=5
   visual.c:28186 count=2
   visual.c:29610 count=7
-[i686-arm64/stateblock] crash=0
-[i686-arm64/d3d9ex] crash=0
+[i686/stateblock] crash=0
+[i686/d3d9ex] crash=0
   d3d9ex.c:775 count=1
   d3d9ex.c:806 count=1
   d3d9ex.c:819 count=1
@@ -145,7 +145,7 @@
   d3d9ex.c:4948 count=1
   d3d9ex.c:5062 count=1
   d3d9ex.c:5067 count=1
-[i686-arm64/d3d8-device] crash=0
+[i686/d3d8-device] crash=0
   d3d8/device.c:1330 count=1
   d3d8/device.c:2065 count=1
   d3d8/device.c:2067 count=1
@@ -193,7 +193,7 @@
   d3d8/device.c:9013 count=1
   d3d8/device.c:9103 count=96
   d3d8/device.c:9142 count=636
-[i686-arm64/d3d8-visual] crash=0
+[i686/d3d8-visual] crash=0
   d3d8/visual.c:2434 count=1
   d3d8/visual.c:2436 count=1
   d3d8/visual.c:2438 count=1
@@ -205,8 +205,8 @@
   d3d8/visual.c:10734 count=1
   d3d8/visual.c:12242 count=5
   d3d8/visual.c:12778 count=7
-[i686-arm64/d3d8-stateblock] crash=0
-[i686-arm64+scale/device] crash=1
+[i686/d3d8-stateblock] crash=0
+[i686+scale/device] crash=1
   device.c:3681 count=2
   device.c:3696 count=2
   device.c:4215 count=2
@@ -258,7 +258,7 @@
   device.c:15146 count=1
   device.c:15218 count=1
   device.c:15399 count=1
-[i686-arm64+scale/visual] crash=0
+[i686+scale/visual] crash=0
   visual.c:199 count=8
   visual.c:3919 count=1
   visual.c:3921 count=1
@@ -313,8 +313,8 @@
   visual.c:28397 count=2
   visual.c:28421 count=2
   visual.c:29610 count=7
-[i686-arm64+scale/stateblock] crash=0
-[i686-arm64+scale/d3d9ex] crash=0
+[i686+scale/stateblock] crash=0
+[i686+scale/d3d9ex] crash=0
   d3d9ex.c:775 count=1
   d3d9ex.c:806 count=1
   d3d9ex.c:819 count=1
@@ -375,7 +375,7 @@
   d3d9ex.c:4948 count=1
   d3d9ex.c:5062 count=1
   d3d9ex.c:5067 count=1
-[arm64x/device] crash=0
+[x86_64/device] crash=0
   device.c:3681 count=2
   device.c:3696 count=2
   device.c:4215 count=2
@@ -426,7 +426,7 @@
   device.c:14946 count=1
   device.c:15146 count=1
   device.c:15218 count=1
-[arm64x/visual] crash=0
+[x86_64/visual] crash=0
   visual.c:3919 count=1
   visual.c:3921 count=1
   visual.c:3923 count=1
@@ -450,8 +450,8 @@
   visual.c:27834 count=5
   visual.c:28186 count=2
   visual.c:29610 count=7
-[arm64x/stateblock] crash=0
-[arm64x/d3d9ex] crash=0
+[x86_64/stateblock] crash=0
+[x86_64/d3d9ex] crash=0
   d3d9ex.c:775 count=1
   d3d9ex.c:806 count=1
   d3d9ex.c:819 count=1
@@ -512,7 +512,7 @@
   d3d9ex.c:4948 count=1
   d3d9ex.c:5062 count=1
   d3d9ex.c:5067 count=1
-[arm64x+scale/device] crash=0
+[x86_64+scale/device] crash=0
   device.c:3681 count=2
   device.c:3696 count=2
   device.c:4215 count=2
@@ -563,7 +563,7 @@
   device.c:14946 count=1
   device.c:15146 count=1
   device.c:15218 count=1
-[arm64x+scale/visual] crash=0
+[x86_64+scale/visual] crash=0
   visual.c:199 count=8
   visual.c:3919 count=1
   visual.c:3921 count=1
@@ -618,8 +618,8 @@
   visual.c:28397 count=2
   visual.c:28421 count=2
   visual.c:29610 count=7
-[arm64x+scale/stateblock] crash=0
-[arm64x+scale/d3d9ex] crash=0
+[x86_64+scale/stateblock] crash=0
+[x86_64+scale/d3d9ex] crash=0
   d3d9ex.c:775 count=1
   d3d9ex.c:806 count=1
   d3d9ex.c:819 count=1

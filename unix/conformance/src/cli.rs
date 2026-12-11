@@ -36,7 +36,7 @@ pub struct Config {
     /// Named in the message a gating run stops with when the tests' version
     /// differs from the baseline's header; it decides nothing.
     pub tests_release: Option<String>,
-    /// `--arch`: which build `exe` runs against, i.e. the label results record under.
+    /// `--arch`: the arch of the test binary `exe`, i.e. the label results record under.
     pub arch: Arch,
     /// `--variant`: which configuration the run is measured under.
     ///
@@ -194,7 +194,7 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Config, Stri
     }
     let wine = wine.ok_or_else(|| "missing --wine <path to the wine loader>".to_owned())?;
     let exe = exe.ok_or_else(|| "missing --exe <path to d3d9_test.exe>".to_owned())?;
-    let arch = arch.ok_or_else(|| "missing --arch <i686-arm64|arm64x>".to_owned())?;
+    let arch = arch.ok_or_else(|| "missing --arch <i686|x86_64>".to_owned())?;
     Ok(Config {
         update,
         wine,
