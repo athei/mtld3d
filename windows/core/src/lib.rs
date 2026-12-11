@@ -65,6 +65,7 @@ pub mod multisample;
 pub mod page_box;
 pub mod page_box_pool;
 pub mod passes;
+pub mod pending_reads;
 pub mod perf;
 pub mod pipeline_memo;
 pub mod pipeline_state;

@@ -393,15 +393,27 @@ record. A knob, where one makes sense, is named with its default.
   clearing reads undefined values. Sites: `z_range_test` and `texdepth_test`
   below. No knob: the gates are compile-time constants in
   `windows/core/src/passes.rs`.
-- **A partial `Lock` of a dynamic vertex or index buffer without
+- **A partial `Lock` of a dynamic vertex buffer without
   `D3DLOCK_DISCARD` returns a pointer into memory a queued draw may still
   read.** D3D9 keeps the game's writes from landing under a draw the GPU has
   not reached; here `D3DLOCK_NOOVERWRITE` semantics apply by default. Matching
   D3D9 means stalling or renaming the backing on every such lock, and a
   dynamic buffer is what a UI or particle batcher locks dozens of times per
   frame. The rename path has been measured peaking near 1.4 GB of retained
-  backings, which is why `memory.vbibRetentionCapMB` exists. Site:
-  `test_map_synchronisation` below. No knob.
+  backings, which is why `memory.vbibRetentionCapMB` exists. Index buffers
+  keep D3D9's behaviour for this lock (`refine_index_lock` in
+  `windows/core/src/buffer_rename.rs`): each one records the bytes its
+  indexed draws read per submission, drops those of submissions the GPU has
+  retired, and a plain partial lock over what remains gets a fresh backing
+  with every byte copied, or waits for those draws while another lock is
+  open, while a lock beside them stays in place. A vertex buffer cannot make
+  that test: an indexed draw's vertex range is known only from below
+  (`indexed_vb_range_lower_bound` in `windows/core/src/dirty_range.rs`), so
+  every lock above a draw's base vertex would overlap and a batcher would
+  rename on every lock. A DISCARD or whole-buffer lock of either kind taken
+  while another lock is open, and while a queued draw still reads the
+  buffer, gets a fresh backing, so the earlier lock's pointer no longer
+  addresses the live one. Site: `test_map_synchronisation` below. No knob.
 - **A contended `D3DLOCK_DISCARD` lock of a DEFAULT-pool texture level, cube
   face or offscreen plain surface hands out a released resource's bytes.**
   DISCARD is honoured on every whole-level DEFAULT-pool `LockRect` whatever
@@ -1989,9 +2001,13 @@ still clamps at `c255`), and the runner counts none of them.
 Sites: 25296=flaky
 
 The failing config is exactly the plain (no DISCARD/NOOVERWRITE) PARTIAL
-lock of a contended Direct buffer, which native stalls for. Our buffer-
-rename design deliberately removed that stall (`plan_lock` → WriteInPlace);
-re-adding it is the only fix and is a rejected perf regression. Whether the
+lock of a contended Direct vertex buffer, which native stalls for. Our buffer-
+rename design deliberately removed that stall (`plan_lock` →
+`ContendedPartial`, which `vb_lock` writes in place); re-adding it is the
+only fix and is a rejected perf regression. An index buffer settles the same
+lock against the bytes its unretired draws read (`refine_index_lock`), which
+needs no stall unless another lock is open, but a vertex buffer has no such
+bound (see the kept divergence above). Whether the
 test observes the divergence is a per-run CPU-vs-GPU race (the probe's Lock
 write lands before or after the GPU consumes the in-flight draw), so the
 count flutters between 0 and 1 across runs of the same binary; it read 0 on
@@ -2382,8 +2398,9 @@ As `visual.c/test_max_index16`: Metal restarts the strip at index 0xffff.
 ### d3d8/visual.c/test_map_synchronisation
 Sites: 10734=flaky
 
-As `visual.c/test_map_synchronisation`: the plain lock of a busy buffer
-writes in place without a stall, and whether the test sees it is a race.
+As `visual.c/test_map_synchronisation`: the plain partial lock of a busy
+vertex buffer writes in place without a stall, and whether the test sees it
+is a race.
 
 ### d3d8/visual.c/test_mipmap_upload
 Sites: 12242=expected
