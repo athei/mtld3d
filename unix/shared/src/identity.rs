@@ -18,7 +18,9 @@
 //! `version_blob` answers the other identity question, and about a different
 //! image: who the host application is. It hands back the raw `VS_VERSIONINFO`
 //! resource of a mapped PE, which is where a built-in app profile reads the
-//! vendor's own `CompanyName` and `ProductName` from.
+//! vendor's own `CompanyName` and `ProductName` from. `image_stamp` hands back
+//! that image's link stamp and size, which name one build of an image that
+//! carries no version resource.
 
 /// Release identity, stamped by `build.rs` from `git describe --tags --always`.
 ///
@@ -50,7 +52,7 @@ pub const ARCH: &str = if cfg!(target_arch = "x86") {
 pub use platform::LoadedImage;
 pub use platform::image_id;
 #[cfg(target_family = "windows")]
-pub use platform::{image_size, version_blob};
+pub use platform::{image_size, image_stamp, version_blob};
 
 #[cfg(target_family = "windows")]
 mod platform {
@@ -72,6 +74,11 @@ mod platform {
     const NUM_RVA_PE32_PLUS: usize = 0x6c;
     /// Offset of `SizeOfImage` within an optional header, PE32 and PE32+ alike.
     const SIZE_OF_IMAGE: usize = 0x38;
+    /// Offset of `TimeDateStamp` from the start of the NT headers.
+    ///
+    /// The four-byte `PE\0\0` signature, then the `IMAGE_FILE_HEADER`'s
+    /// `Machine` and `NumberOfSections` words.
+    const TIME_DATE_STAMP: usize = 0x8;
     /// Index of the debug directory among the data directories.
     const DIRECTORY_DEBUG: usize = 6;
     /// Index of the resource directory among the data directories.
@@ -177,6 +184,33 @@ mod platform {
         let size = unsafe { img.u32(leaf + 4) }? as usize;
         // SAFETY: as above.
         unsafe { img.utf16(data, size) }
+    }
+
+    /// The link stamp and extent of a mapped image: `TimeDateStamp` and `SizeOfImage`.
+    ///
+    /// The pair names one exact build, which is how a built-in app profile
+    /// recognises an image that carries no version resource. Returns `None`
+    /// when either is zero: a linker asked for a reproducible build writes a
+    /// zero stamp, which then names no build at all. Two reads of the mapped
+    /// headers, like [`image_size`], and no file access.
+    ///
+    /// # Safety
+    ///
+    /// `module` must be the `HMODULE` of an image the loader has mapped, so
+    /// that its headers are readable.
+    #[must_use]
+    pub unsafe fn image_stamp(module: *mut c_void) -> Option<(u32, u32)> {
+        let base = module as usize;
+        if base == 0 {
+            return None;
+        }
+        // SAFETY: a loaded image has its DOS header mapped.
+        let nt = base + unsafe { read_u32(base + E_LFANEW) } as usize;
+        // SAFETY: `nt` is the mapped NT header; the stamp is a file-header dword.
+        let stamp = unsafe { read_u32(nt + TIME_DATE_STAMP) };
+        // SAFETY: same mapped NT header; `SizeOfImage` sits in the optional header.
+        let size = unsafe { read_u32(nt + OPTIONAL_HEADER + SIZE_OF_IMAGE) };
+        (stamp != 0 && size != 0).then_some((stamp, size))
     }
 
     /// Scan the debug directory for the `CodeView` entry and format its GUID.

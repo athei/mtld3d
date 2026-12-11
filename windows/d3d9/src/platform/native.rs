@@ -144,6 +144,11 @@ pub const fn main_image_version_blob() -> Option<Vec<u16>> {
     None
 }
 
+/// A native executable has no PE header to read a link stamp from.
+pub const fn main_image_stamp() -> Option<(u32, u32)> {
+    None
+}
+
 /// Host paths are already the unix side's, so a UTF-8 path is passed on as it is.
 pub fn unix_path(path: &Path) -> Option<String> {
     path.to_str().map(str::to_owned)

@@ -397,9 +397,9 @@ does less than the build Wine loads:
 - No shared texture is opened or created: a slot holding null creates the
   resource unshared and leaves the slot null.
 - The capture hotkey is not read, which is logged once.
-- Only the `csgo` and `left4dead` app profiles can match, on the executable
-  name and the Steam app id: the others need a field of the PE version
-  resource, which a host has none of.
+- App profiles match only by a Steam app id: a host has no PE version
+  resource and no PE header, so only the `csgo`, `left4dead` and `postal2`
+  profiles can match, `postal2` by its Steam identity alone.
 - No adapter monitor, and a zero adapter LUID.
 - Four exported symbols, the three factories (`Direct3DCreate9`,
   `Direct3DCreate9Ex`, `Direct3DCreate8`) and

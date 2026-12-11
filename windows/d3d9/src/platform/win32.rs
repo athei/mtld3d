@@ -194,6 +194,15 @@ pub fn main_image_version_blob() -> Option<Vec<u16>> {
     unsafe { identity::version_blob(main) }
 }
 
+/// The main image's `TimeDateStamp` and `SizeOfImage`, which an app profile can pin one build on.
+pub fn main_image_stamp() -> Option<(u32, u32)> {
+    // SAFETY: the call takes a null name and returns the main image's handle.
+    let main = unsafe { GetModuleHandleA(core::ptr::null()) };
+    // SAFETY: `main` is a handle the loader owns, so the image's headers are
+    // mapped for the life of the process.
+    unsafe { identity::image_stamp(main) }
+}
+
 #[unsafe(export_name = "DllMain")]
 pub extern "system" fn dll_main(instance: *mut c_void, reason: u32, _reserved: *mut c_void) -> i32 {
     if reason == DLL_PROCESS_DETACH && USED.load(Ordering::Relaxed) {

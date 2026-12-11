@@ -1,4 +1,4 @@
-use super::{AppIdentity, AppProfile, PROFILES, builtin, lookup, steam_app_id};
+use super::{AppIdentity, AppProfile, PROFILES, Pin, builtin, lookup, steam_app_id};
 use crate::config::{AdapterSpoof, CursorScale, parse};
 
 /// The three fields read out of the shipped `GTAIV.exe`.
@@ -72,7 +72,57 @@ fn blob(entries: &[(&str, &str)]) -> Vec<u16> {
 
 /// An identity from a name and a version resource, started outside Steam.
 fn identity(exe: &str, version_blob: Option<&[u16]>) -> AppIdentity {
-    AppIdentity::new(exe.to_owned(), version_blob, None)
+    AppIdentity::new(exe.to_owned(), version_blob, None, None)
+}
+
+/// An identity from a name and a `SteamAppId` value, with no version resource.
+fn steam(exe: &str, app: &str) -> AppIdentity {
+    AppIdentity::new(exe.to_owned(), None, Some(app), None)
+}
+
+/// The process that carries exactly `pins` under the executable name `exe`.
+///
+/// Version pins become string entries of a version resource, a Steam pin the
+/// `SteamAppId` value and an image pin the image's stamp and size, so nothing
+/// the pins do not name is set. A later Steam or image pin replaces an earlier
+/// one, as a process carries only one of each.
+fn process<'a>(exe: &str, pins: impl IntoIterator<Item = &'a Pin>) -> AppIdentity {
+    let mut entries = Vec::new();
+    let mut app = None;
+    let mut image = None;
+    for pin in pins {
+        match pin {
+            Pin::Company(value) => entries.push(("CompanyName", *value)),
+            Pin::Product(value) => entries.push(("ProductName", *value)),
+            Pin::OriginalFilename(value) => entries.push(("OriginalFilename", *value)),
+            Pin::SteamApp(id) => app = Some(id.to_string()),
+            Pin::Image { stamp, size } => image = Some((*stamp, *size)),
+        }
+    }
+    let version = (!entries.is_empty()).then(|| blob(&entries));
+    AppIdentity::new(exe.to_owned(), version.as_deref(), app.as_deref(), image)
+}
+
+/// The pins of an identity as the match line prints them.
+fn describe<'a>(pins: impl IntoIterator<Item = &'a Pin>) -> String {
+    pins.into_iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Whether a pin narrows the processes it holds for.
+///
+/// An empty string is a substring of every field, no process carries Steam
+/// app id 0, and the image reader reports no pair with a zero stamp or size.
+const fn pin_proves_something(pin: &Pin) -> bool {
+    match pin {
+        Pin::Company(value) | Pin::Product(value) | Pin::OriginalFilename(value) => {
+            !value.is_empty()
+        }
+        Pin::SteamApp(id) => *id != 0,
+        Pin::Image { stamp, size } => *stamp != 0 && *size != 0,
+    }
 }
 
 #[test]
@@ -110,9 +160,9 @@ fn a_steam_app_id_is_decimal_digits_that_name_an_app() {
     assert_eq!(steam_app_id("730"), Some(730));
     assert_eq!(steam_app_id("4465480"), Some(4_465_480));
     assert_eq!(steam_app_id("4294967295"), Some(u32::MAX));
-    let id = AppIdentity::new("csgo.exe".to_owned(), None, Some("4465480"));
+    let id = AppIdentity::new("csgo.exe".to_owned(), None, Some("4465480"), None);
     assert_eq!(id.steam_app, Some(4_465_480));
-    let unset = AppIdentity::new("csgo.exe".to_owned(), None, None);
+    let unset = AppIdentity::new("csgo.exe".to_owned(), None, None, None);
     assert_eq!(unset.steam_app, None);
 }
 
@@ -120,7 +170,7 @@ fn a_steam_app_id_is_decimal_digits_that_name_an_app() {
 fn the_csgo_profile_matches_the_legacy_build_under_either_app_id() {
     for exe in ["csgo.exe", "CSGO.EXE"] {
         for app in ["4465480", "730"] {
-            let id = AppIdentity::new(exe.to_owned(), None, Some(app));
+            let id = AppIdentity::new(exe.to_owned(), None, Some(app), None);
             assert_eq!(
                 lookup(&id).map(AppProfile::name),
                 Some("csgo"),
@@ -133,21 +183,21 @@ fn the_csgo_profile_matches_the_legacy_build_under_either_app_id() {
 #[test]
 fn the_csgo_profile_needs_its_app_id_and_its_executable() {
     for app in [None, Some(""), Some("0"), Some("440"), Some("abc")] {
-        let id = AppIdentity::new("csgo.exe".to_owned(), None, app);
+        let id = AppIdentity::new("csgo.exe".to_owned(), None, app, None);
         assert!(lookup(&id).is_none(), "{app:?}");
     }
     // Counter-Strike 2 shares the 730 app id.
-    let cs2 = AppIdentity::new("cs2.exe".to_owned(), None, Some("730"));
+    let cs2 = AppIdentity::new("cs2.exe".to_owned(), None, Some("730"), None);
     assert!(lookup(&cs2).is_none());
     // Another executable started under the legacy build's id keeps the stock
     // identity too.
-    let steam = AppIdentity::new("steam.exe".to_owned(), None, Some("4465480"));
+    let steam = AppIdentity::new("steam.exe".to_owned(), None, Some("4465480"), None);
     assert!(lookup(&steam).is_none());
 }
 
 #[test]
 fn the_csgo_profile_resolves_to_the_options_it_names() {
-    let id = AppIdentity::new("csgo.exe".to_owned(), None, Some("4465480"));
+    let id = AppIdentity::new("csgo.exe".to_owned(), None, Some("4465480"), None);
     let profile = lookup(&id).expect("the csgo profile matches");
     let stock = parse(None, "", None);
     assert_eq!(stock.adapter_spoof, AdapterSpoof::None);
@@ -163,7 +213,7 @@ fn the_csgo_profile_resolves_to_the_options_it_names() {
 #[test]
 fn the_left4dead_profile_resolves_from_its_app_id_to_the_options_it_names() {
     for exe in ["left4dead.exe", "LEFT4DEAD.EXE"] {
-        let id = AppIdentity::new(exe.to_owned(), None, Some("500"));
+        let id = AppIdentity::new(exe.to_owned(), None, Some("500"), None);
         let profile = lookup(&id).expect("the left4dead profile matches");
         assert_eq!(profile.name(), "left4dead", "{exe}");
         // A typo in the settings string would keep Apple's vendor id, which
@@ -178,18 +228,18 @@ fn the_left4dead_profile_resolves_from_its_app_id_to_the_options_it_names() {
 #[test]
 fn the_left4dead_profile_needs_its_app_id_and_its_executable() {
     for app in [None, Some(""), Some("0"), Some("550"), Some("abc")] {
-        let id = AppIdentity::new("left4dead.exe".to_owned(), None, app);
+        let id = AppIdentity::new("left4dead.exe".to_owned(), None, app, None);
         assert!(lookup(&id).is_none(), "{app:?}");
     }
     // Another executable started under the game's id keeps the stock identity.
-    let steam = AppIdentity::new("steam.exe".to_owned(), None, Some("500"));
+    let steam = AppIdentity::new("steam.exe".to_owned(), None, Some("500"), None);
     assert!(lookup(&steam).is_none());
 }
 
 #[test]
 fn a_version_pinned_profile_ignores_the_steam_app_id() {
     for app in [None, Some("4465480"), Some("730"), Some("12210")] {
-        let id = AppIdentity::new("GTAIV.exe".to_owned(), Some(&blob(&GTA_IV)), app);
+        let id = AppIdentity::new("GTAIV.exe".to_owned(), Some(&blob(&GTA_IV)), app, None);
         assert_eq!(lookup(&id).map(AppProfile::name), Some("gta-iv"), "{app:?}");
     }
 }
@@ -392,19 +442,20 @@ fn every_profile_is_uniquely_named_and_pins_more_than_its_executable() {
             profile.name
         );
         assert!(
-            profile.company.is_some()
-                || profile.product.is_some()
-                || profile.original_filename.is_some()
-                || !profile.steam_apps.is_empty(),
-            "{} matches on its executable alone",
+            !profile.identities.is_empty(),
+            "{} has no identity, so it can never match",
             profile.name
         );
-        // No process carries app id 0, so such an entry could never match.
-        assert!(
-            !profile.steam_apps.contains(&0),
-            "{} lists Steam app id 0",
-            profile.name
-        );
+        for pins in profile.identities {
+            assert!(
+                !pins.is_empty(),
+                "{} has an empty identity, which never matches",
+                profile.name
+            );
+            for pin in *pins {
+                assert!(pin_proves_something(pin), "{} pins {pin}", profile.name);
+            }
+        }
     }
     let mut names: Vec<&str> = PROFILES.iter().map(|p| p.name).collect();
     names.sort_unstable();
@@ -415,54 +466,207 @@ fn every_profile_is_uniquely_named_and_pins_more_than_its_executable() {
 
 #[test]
 fn no_two_profiles_can_match_the_same_application() {
-    // Each identity is tried with no app id and with every id any profile
-    // lists, so a version-pinned profile and an app-id-pinned one for the same
-    // executable cannot both match a process that carries both pins.
-    let apps: Vec<Option<String>> = core::iter::once(None)
-        .chain(
-            PROFILES
-                .iter()
-                .flat_map(|p| p.steam_apps)
-                .map(|app| Some(app.to_string())),
-        )
+    // A Steam app id and an image pair sit outside the version resource, so a
+    // process can carry one beside any version strings. Each identity is
+    // therefore also tried with every such pin any profile names, so a
+    // version-pinned profile and an app-id-pinned one for the same executable
+    // cannot both match a process that carries both pins.
+    let outside: Vec<&Pin> = PROFILES
+        .iter()
+        .flat_map(|p| p.identities.iter().copied().flatten())
+        .filter(|pin| matches!(pin, Pin::SteamApp(_) | Pin::Image { .. }))
         .collect();
     for (i, profile) in PROFILES.iter().enumerate() {
-        // The widest identity this profile accepts: its own pins, nothing else.
-        let mut entries: Vec<(&str, &str)> = Vec::new();
-        if let Some(company) = profile.company {
-            entries.push(("CompanyName", company));
-        }
-        if let Some(product) = profile.product {
-            entries.push(("ProductName", product));
-        }
-        if let Some(original) = profile.original_filename {
-            entries.push(("OriginalFilename", original));
-        }
-        let mut own = 0;
-        for exe in profile.exes {
-            for app in &apps {
-                let id = AppIdentity::new((*exe).to_owned(), Some(&blob(&entries)), app.as_deref());
-                if !profile.matches(&id) {
-                    // An app id this profile does not accept: not its identity.
-                    continue;
+        for pins in profile.identities {
+            for exe in profile.exes {
+                // The widest process this identity accepts: its own pins,
+                // nothing else.
+                let own = process(exe, pins.iter());
+                assert!(
+                    profile.matches(&own).is_some(),
+                    "{} does not match its own identity {} under {exe}",
+                    profile.name,
+                    describe(pins.iter())
+                );
+                for extra in &outside {
+                    let id = process(exe, pins.iter().chain([*extra]));
+                    if profile.matches(&id).is_none() {
+                        // A second app id or image replaced the identity's
+                        // own: not this identity's process.
+                        continue;
+                    }
+                    for (j, other) in PROFILES.iter().enumerate() {
+                        assert!(
+                            i == j || other.matches(&id).is_none(),
+                            "{} and {} both match {exe} carrying {} and {extra}",
+                            profile.name,
+                            other.name,
+                            describe(pins.iter())
+                        );
+                    }
                 }
-                own += 1;
-                for (j, other) in PROFILES.iter().enumerate() {
+            }
+        }
+    }
+}
+
+#[test]
+fn every_identity_misses_with_any_one_of_its_pins_removed() {
+    for profile in PROFILES {
+        for pins in profile.identities {
+            for removed in 0..pins.len() {
+                let rest = || {
+                    pins.iter()
+                        .enumerate()
+                        .filter(move |&(k, _)| k != removed)
+                        .map(|(_, pin)| pin)
+                };
+                for exe in profile.exes {
+                    let id = process(exe, rest());
                     assert!(
-                        i == j || !other.matches(&id),
-                        "{} and {} both match {exe} under {app:?}",
+                        profile.matches(&id).is_none(),
+                        "{} matches {exe} carrying only {}",
                         profile.name,
-                        other.name
+                        describe(rest())
                     );
                 }
             }
         }
-        assert!(
-            own > 0,
-            "{} matches none of its own identities",
-            profile.name
-        );
     }
+}
+
+#[test]
+fn every_ported_profile_resolves_from_the_evidence_it_did_before() {
+    let wow = blob(&[
+        ("CompanyName", "Blizzard Entertainment"),
+        ("ProductName", "World of Warcraft"),
+    ]);
+    let halo2 = blob(&[
+        ("CompanyName", "Microsoft Corporation"),
+        ("ProductName", "Halo 2 for Windows Vista"),
+        ("OriginalFilename", "Halo2.exe"),
+    ]);
+    let cases = [
+        ("csgo", steam("csgo.exe", "4465480")),
+        ("csgo", steam("csgo.exe", "730")),
+        ("left4dead", steam("left4dead.exe", "500")),
+        ("fallout3", identity("Fallout3.exe", Some(&blob(&FALLOUT3)))),
+        (
+            "fallout3",
+            identity("FalloutLauncher.exe", Some(&blob(&FALLOUT3_LAUNCHER))),
+        ),
+        (
+            "falloutnv",
+            identity("FalloutNV.exe", Some(&blob(&FALLOUTNV))),
+        ),
+        (
+            "falloutnv",
+            identity("FalloutNVLauncher.exe", Some(&blob(&FALLOUTNV_LAUNCHER))),
+        ),
+        ("gta-iv", identity("GTAIV.exe", Some(&blob(&GTA_IV)))),
+        ("oblivion", identity("Oblivion.exe", Some(&blob(&OBLIVION)))),
+        ("wow", identity("WoW.exe", Some(&wow))),
+        ("halo2", identity("halo2.exe", Some(&halo2))),
+    ];
+    for (name, id) in &cases {
+        assert_eq!(lookup(id).map(AppProfile::name), Some(*name), "{}", id.exe);
+    }
+}
+
+/// The GOG release of POSTAL 2, patch 5100: its `TimeDateStamp` and `SizeOfImage`.
+const POSTAL2_GOG_5100: (u32, u32) = (0x643F_FE0D, 0x5_F000);
+
+#[test]
+fn the_postal2_profile_matches_the_steam_release_and_the_gog_patch_5100_build() {
+    assert!(parse(None, "", None).shader_async_compile);
+    for exe in ["Postal2.exe", "POSTAL2.EXE"] {
+        // Neither carries version strings.
+        for id in [
+            AppIdentity::new(exe.to_owned(), None, Some("223470"), None),
+            AppIdentity::new(exe.to_owned(), None, None, Some(POSTAL2_GOG_5100)),
+        ] {
+            let profile = lookup(&id).expect("the postal2 profile matches");
+            assert_eq!(profile.name(), "postal2", "{exe}");
+            // A typo in the settings string would keep the default, under
+            // which surfaces drop out while their shaders build.
+            assert!(
+                !parse(Some(profile), "", None).shader_async_compile,
+                "{exe}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_postal2_profile_needs_its_app_id_or_its_exact_image() {
+    let (stamp, size) = POSTAL2_GOG_5100;
+    for app in [None, Some(""), Some("0"), Some("223471")] {
+        for image in [
+            None,
+            Some((stamp + 1, size)),
+            Some((stamp - 1, size)),
+            Some((stamp, size + 1)),
+            Some((stamp, size - 1)),
+        ] {
+            let id = AppIdentity::new("Postal2.exe".to_owned(), None, app, image);
+            assert!(lookup(&id).is_none(), "{app:?} {image:x?}");
+        }
+    }
+    // Another executable of the game's install, or Steam itself, keeps the
+    // defaults under either identity.
+    for exe in ["UCC.exe", "steam.exe"] {
+        let by_app = AppIdentity::new(exe.to_owned(), None, Some("223470"), None);
+        assert!(lookup(&by_app).is_none(), "{exe}");
+        let by_image = AppIdentity::new(exe.to_owned(), None, None, Some(POSTAL2_GOG_5100));
+        assert!(lookup(&by_image).is_none(), "{exe}");
+    }
+}
+
+#[test]
+fn a_profile_with_two_identities_matches_either_and_not_a_mix_of_them() {
+    let two = AppProfile {
+        name: "two",
+        exes: &["two.exe"],
+        identities: &[
+            &[Pin::Company("Vendor"), Pin::Product("Game")],
+            &[Pin::SteamApp(7), Pin::Image { stamp: 1, size: 2 }],
+        ],
+        settings: "",
+    };
+    for pins in two.identities {
+        let id = process("two.exe", pins.iter());
+        assert!(two.matches(&id).is_some(), "{}", describe(pins.iter()));
+    }
+    for mix in [
+        [&Pin::Company("Vendor"), &Pin::SteamApp(7)],
+        [&Pin::Product("Game"), &Pin::Image { stamp: 1, size: 2 }],
+    ] {
+        let id = process("two.exe", mix);
+        assert!(two.matches(&id).is_none(), "{}", describe(mix));
+    }
+}
+
+#[test]
+fn an_empty_identity_never_matches() {
+    let empty = AppProfile {
+        name: "empty",
+        exes: &["empty.exe"],
+        identities: &[&[]],
+        settings: "",
+    };
+    let blob = blob(&[("CompanyName", "Vendor"), ("ProductName", "Game")]);
+    for id in [
+        identity("empty.exe", None),
+        identity("empty.exe", Some(&blob)),
+        AppIdentity::new("empty.exe".to_owned(), None, Some("7"), Some((1, 2))),
+    ] {
+        assert!(empty.matches(&id).is_none());
+    }
+    let none = AppProfile {
+        identities: &[],
+        ..empty
+    };
+    assert!(none.matches(&identity("empty.exe", None)).is_none());
 }
 
 #[test]
@@ -514,10 +718,7 @@ fn the_oblivion_profile_resolves_to_the_nvidia_identity() {
 const PROBE: AppProfile = AppProfile {
     name: "probe",
     exes: &["probe.exe"],
-    company: Some("Probe"),
-    product: None,
-    original_filename: None,
-    steam_apps: &[],
+    identities: &[&[Pin::Company("Probe")]],
     settings: "cursor.scale=4;present.maxFps=30",
 };
 
