@@ -1,3 +1,13 @@
+# A test still running after 60 s is reported SLOW. At 180 s nextest sends
+# SIGTERM to its process group, and SIGKILL after the default 10 s grace period
+# if it is still running; either way the test fails as TIMEOUT. The slowest
+# unit test takes a few seconds on a hosted runner, so the limit leaves a wide
+# margin, and a test that never returns fails the run within minutes under its
+# own name instead of holding the CI job until its time limit. No retries are
+# configured, since a retry that passes would hide a hang.
+[profile.default]
+slow-timeout = { period = "60s", terminate-after = 3 }
+
 # The shared-texture tests run one at a time. On the paravirtual Metal device
 # of the hosted macOS runners, a texture opened over a shared texture's Mach
 # port can come back over other, zeroed storage while another process opens
