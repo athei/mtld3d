@@ -37,15 +37,23 @@ const WARMUP: u32 = 15;
 /// Timed presents per clocked window.
 const PRESENTS: u32 = 100;
 
-/// Intervals longer than two periods a clocked window's timed presents may have.
+/// Timed intervals over [`LONG_INTERVAL_PERIODS`] periods a clocked window may have.
 ///
-/// A stall of the test thread or the presenter makes the present after it
-/// take a later tick, and the presents after that keep the schedule: one
-/// stall is one long interval however long it lasts, which raises the mean of
-/// the hundred by as much as its length and this count by one. Hosted runners
-/// stall a run now and then; five in a hundred lets a run through that a few
-/// stalls hit, while a clock that skips every other tick fails the median.
+/// A stall of the test thread or the presenter gives one long interval
+/// however long it lasts, and the presents queued behind it return early by
+/// up to about two periods: the mean of the hundred rises by the stall less
+/// that, this count by one. Hosted runners stall a run now and then; five in
+/// a hundred lets a run through that a few stalls hit. A clock that skips one
+/// tick in ten gives about ten intervals of two periods and fails here.
 const LONG_INTERVALS_ALLOWED: usize = 5;
+
+/// Periods past which an interval counts towards [`LONG_INTERVALS_ALLOWED`].
+///
+/// A skipped tick gives two periods give or take the timer's jitter, a few
+/// milliseconds, so it always counts. A late wake the presenter recovers
+/// from stays below: about one and a half periods at most for a test process
+/// in the background.
+const LONG_INTERVAL_PERIODS: f64 = 1.75;
 
 /// The slowest presents a pace report names.
 const SLOWEST_REPORTED: usize = 5;
@@ -110,12 +118,13 @@ fn clock_lines(hwnd: usize) -> Vec<String> {
 /// Time a window's presents at `interval` against `period`.
 ///
 /// The clock line has to name `rate_hz`, the median interval has to be
-/// within 10 % of `period`, at most [`LONG_INTERVALS_ALLOWED`] intervals may
-/// be longer than two periods, and the mean may not be shorter than `period`
-/// by more than 5 %. A stall lengthens one interval and the presents after it
-/// keep the schedule, so a stall raises the mean by as much as its length,
-/// the count by one and the median not at all; a clock that runs fast moves
-/// the mean down, one that runs slow moves the median. A failure names the
+/// within 5 % of `period`, at most [`LONG_INTERVALS_ALLOWED`] intervals may
+/// be longer than [`LONG_INTERVAL_PERIODS`] periods, and the mean may not be
+/// shorter than `period` by more than 5 %. A stall lengthens one interval and
+/// the presents queued behind it return early, so it raises the mean, adds
+/// one to the count and leaves the median alone; a clock that runs fast
+/// lowers the mean, one that runs more than 5 % slow moves the median, and
+/// one that skips ticks fills the count. A failure names the
 /// [`SLOWEST_REPORTED`] slowest presents. A frame the show thread cannot show
 /// is held to its tick all the same, so the pace holds without a drawable; a
 /// window that acquired none (a locked screen, or a display that shows no
@@ -159,22 +168,24 @@ fn assert_clock_pace(interval: u32, rate_hz: u32, period: Duration) {
     let mut sorted = intervals.clone();
     sorted.sort_unstable();
     let median = sorted[sorted.len() / 2];
-    let long = intervals.iter().filter(|&&i| i > period * 2).count();
+    let long_bound = period.mul_f64(LONG_INTERVAL_PERIODS);
+    let long = intervals.iter().filter(|&&i| i > long_bound).count();
     let report = format!(
         "{rate_hz} Hz: presents {mean:?} apart (median {median:?}, p10 {:?}, p90 {:?}) against \
-         {period:?}, {long} longer than {:?}; {drawables} drawables acquired; slowest: {}",
+         {period:?}, {long} longer than {long_bound:?}; {drawables} drawables acquired; slowest: \
+         {}",
         sorted[sorted.len() / 10],
         sorted[sorted.len() * 9 / 10],
-        period * 2,
         slowest(&intervals, &returned),
     );
     assert!(
-        median >= period.mul_f64(0.9) && median <= period.mul_f64(1.1),
+        median >= period.mul_f64(0.95) && median <= period.mul_f64(1.05),
         "{report}: the median is off"
     );
     assert!(
         long <= LONG_INTERVALS_ALLOWED,
-        "{report}: more than {LONG_INTERVALS_ALLOWED} intervals are longer than two periods"
+        "{report}: more than {LONG_INTERVALS_ALLOWED} intervals are longer than \
+         {LONG_INTERVAL_PERIODS} periods"
     );
     assert!(
         mean >= period.mul_f64(0.95),
