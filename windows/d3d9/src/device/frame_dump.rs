@@ -20,6 +20,7 @@
 use core::ffi::c_void;
 
 use log::info;
+use mtld3d_core::frame_dump::{color_target_label, depth_target_label};
 use mtld3d_types::{
     D3DRS_ALPHABLENDENABLE, D3DRS_ALPHAFUNC, D3DRS_ALPHAREF, D3DRS_ALPHATESTENABLE, D3DRS_BLENDOP,
     D3DRS_BLENDOPALPHA, D3DRS_CCW_STENCILFAIL, D3DRS_CCW_STENCILFUNC, D3DRS_CCW_STENCILPASS,
@@ -32,7 +33,7 @@ use mtld3d_types::{
     D3DRS_ZFUNC, D3DRS_ZWRITEENABLE,
 };
 
-use super::{DepthBinding, DeviceInner, RtBinding};
+use super::DeviceInner;
 use crate::{
     LOG_TARGET,
     draw::{PsSource, VsSource},
@@ -178,49 +179,31 @@ impl DeviceInner {
             let ((width, height), _) = unsafe { &*rt0 }.reported_extent();
             format!("NULL {width}x{height}")
         } else {
-            self.color_rt_label()
+            color_target_label(
+                self.last_color_rt_binding
+                    .as_ref()
+                    .map(|(binding, _)| binding),
+                (self.backbuffer_width, self.backbuffer_height),
+            )
         };
-        let ds = match &self.last_depth_binding {
-            Some((DepthBinding::Lazy(info, level, _), ..)) => {
-                format!("{:?} level={level}", info.texture_id)
-            }
-            Some((DepthBinding::Eager(..), ..)) => String::from("default"),
-            Some((DepthBinding::None, ..)) | None => String::from("none"),
+        // A standalone depth surface is named by the size D3D9 reports for
+        // it, as the colour targets are; its binding carries the size of the
+        // texture it is rasterized at.
+        let bound_ds = self.bound_rt().depth_stencil();
+        let ds_size = if bound_ds.is_null() {
+            (0, 0)
+        } else {
+            // SAFETY: a bound depth-stencil surface is kept live by its binding.
+            unsafe { &*bound_ds }.reported_extent().0
         };
+        let ds = depth_target_label(
+            self.last_depth_binding
+                .as_ref()
+                .map(|(binding, ..)| binding),
+            self.depth_stencil_handle,
+            ds_size,
+        );
         (rt, ds)
-    }
-
-    /// The dump label of the colour binding render target 0 last sent to the encoder.
-    fn color_rt_label(&self) -> String {
-        match &self.last_color_rt_binding {
-            Some((RtBinding::Backbuffer { width, height, .. }, _)) => {
-                format!("backbuffer {width}x{height}")
-            }
-            Some((
-                RtBinding::StandaloneColor {
-                    format,
-                    width,
-                    height,
-                    ..
-                },
-                _,
-            )) => format!("surface {format:?} {width}x{height}"),
-            Some((
-                RtBinding::Texture {
-                    info,
-                    width,
-                    height,
-                    slice,
-                    level,
-                    ..
-                },
-                _,
-            )) => format!(
-                "texture {:?} {:?} {width}x{height} slice={slice} level={level}",
-                info.texture_id, info.pixel_format
-            ),
-            None => String::from("none"),
-        }
     }
 
     /// Log the assembled draw state; called once per draw while a dump runs.
