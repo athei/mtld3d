@@ -12,7 +12,9 @@ use std::{
 use log::{Level, debug, error, info, log_enabled, trace};
 pub use mtld3d_core::encoder_data::FrameDataFlags;
 use mtld3d_core::{
-    async_compile::{ClearHistory, ClearPlanes, DeferredPipelineId, JobTicket, TicketSource},
+    async_compile::{
+        ClearHistory, ClearPlanes, DeferredPipelineId, JobTicket, TicketSource, bodies::BodyTable,
+    },
     buffer_rename::{BufferMapMode, stage_upload_needs_preserve},
     build_index::BuildIndex,
     config::Mtld3dConfig,
@@ -21,14 +23,14 @@ use mtld3d_core::{
     draw_data::VsSourceView,
     dxso::{
         DxsoProgram, FF_VS_PALETTE_BASE_ROW, LinkInputs, MAX_VERTEX_BLEND_MATRIX_INDEX,
-        SemanticSet, declared_ps_samplers,
+        ProgramReads, SemanticSet,
     },
     encoder_packet::NativeVbibRetention,
     format::map_d3d_format,
     gpu_caps::GpuCaps,
     guest_pages::GuestOwnedPage,
     hud_stats::{HudFrameStats, HudSample, hud_rows},
-    ids::{BufferId, DepthStencilKey, ProgramId, SamplerKey, TextureId},
+    ids::{BodyId, BufferId, DepthStencilKey, ProgramId, SamplerKey, TextureId},
     page_box::{PageBox, PageBoxRead},
     passes::{
         ColorClearOutcome, ColorLoad, DepthClearOutcome, DepthLoad, DrawWrites, ExtraColorSlot,
@@ -114,7 +116,6 @@ use crate::{
 /// emitter and its output share one knob.
 const DRAW_TRACE_TARGET: &str = "mtld3d::d3d9::draw";
 
-pub const STAGE_COUNT: usize = 16;
 const CONSTANT_ROWS: usize = 256;
 
 mod blit_retention;
@@ -122,7 +123,7 @@ mod compile;
 mod depth;
 
 mod upload_view;
-pub use compile::StretchCopyTargets;
+pub use compile::{StretchCopyTargets, libraries::CanonicalSources};
 pub use mtld3d_core::encoder_data::{
     BlitSide, ColorFillTarget, ColorRegionUpdate, ColorRtBinding, DepthTransfer, ResampledUpload,
     RetiredColorTarget, TextureUploadJob,
@@ -557,10 +558,11 @@ struct UploadPassInputs {
 /// Resolved handles for a compiled per-stage MSL library.
 ///
 /// Each library contains a single entry point (`mtld3d_vs` for VS libraries,
-/// `mtld3d_ps` for PS libraries). Both handles are retained so encoder shutdown
-/// can release them — pipelines hold strong refs to the function, the function
-/// holds a strong ref to its library; we destroy functions before libraries so
-/// the refcount graph drains leaf-first.
+/// `mtld3d_ps` for PS libraries) and serves every shader key of its body.
+/// Both handles carry one retain, which the encoder's body table owns; every
+/// other copy is a route that owns nothing. Pipelines hold strong refs to the
+/// function and the function to its library, so shutdown destroys functions
+/// before libraries and the refcount graph drains leaf-first.
 #[derive(Clone, Copy)]
 pub struct StageLibHandles {
     pub library: MetalHandle<mtld3d_shared::mtl_handle::MTLLibraryKind>,
@@ -783,19 +785,6 @@ bitflags::bitflags! {
     }
 }
 
-/// The sampler slots a programmable shader declares.
-///
-/// `mask` has a bit set for every stage the shader declares a sampler for. The
-/// declaration decides only which slots exist: both emitters type each one
-/// from the texture bound to it, so the draw path takes the kind of the
-/// opaque-black fallback it binds to an unbound slot from the same live
-/// bindings rather than from here.
-#[derive(Clone, Copy, Default)]
-pub struct PsSamplerDecls {
-    mask: u16,
-    explicit_lod_mask: u16,
-}
-
 /// One vertex-sampler slot's binding, mirrored from the device.
 struct VertexTexBinding {
     /// Bound texture, or `None` for an empty slot.
@@ -809,53 +798,6 @@ impl Default for VertexTexBinding {
             texture_id: None,
             sampler_state: mtld3d_types::sampler_state_defaults(),
         }
-    }
-}
-
-impl PsSamplerDecls {
-    /// Collect the declared samplers from a parsed program, pixel or vertex.
-    ///
-    /// Uses `declared_ps_samplers`, the same source the emitter builds the
-    /// fragment-function signature from, so the bind side cannot drift from it.
-    /// It reads every `dcl_<dim> sN`, so a `vs_3_0` reports its vertex fetch
-    /// slots s0..s3 here too. Stages at or past `STAGE_COUNT` are ignored (a
-    /// D3D9 PS declares s0..s15).
-    fn from_program(program: &DxsoProgram) -> Self {
-        let mut decls = Self::default();
-        for &slot in declared_ps_samplers(program).keys() {
-            let slot = slot as usize;
-            if slot >= crate::encoder::STAGE_COUNT {
-                continue;
-            }
-            decls.mask |= 1u16 << slot;
-        }
-        decls.explicit_lod_mask = mtld3d_core::dxso::explicit_lod_samplers(program) & decls.mask;
-        decls
-    }
-
-    /// Slots this shader declares a sampler for but `bound_mask` leaves unbound.
-    #[must_use]
-    pub const fn unbound(self, bound_mask: u16) -> u16 {
-        self.mask & !bound_mask
-    }
-
-    /// Every slot this shader declares a sampler for.
-    ///
-    /// The draw path binds a texture and a sampler only inside this mask: a
-    /// stage the game bound a texture to that the shader declares no sampler
-    /// for is a binding no draw reads.
-    #[must_use]
-    pub const fn mask(self) -> u16 {
-        self.mask
-    }
-
-    /// Declared slots the shader samples at an explicit level (`texldl`).
-    ///
-    /// Metal ignores sampler LOD clamps there, so the stage's clamp reaches
-    /// these samples through the LOD table only.
-    #[must_use]
-    pub const fn explicit_lod_mask(self) -> u16 {
-        self.explicit_lod_mask
     }
 }
 
@@ -1167,12 +1109,13 @@ pub struct FrameEncoder {
     pipeline_memo: mtld3d_core::pipeline_memo::PipelineMemo,
     /// Parsed programs by content-hash id, shared with the compile jobs that emit from them.
     program_cache: FxHashMap<ProgramId, Arc<DxsoProgram>>,
-    /// Per-PS declared sampler slots + types, computed once at registration.
+    /// What each program reads of the draw state, computed once at registration.
     ///
-    /// Read on every programmable draw to bind an opaque-black fallback to any
-    /// declared sampler the game left unbound. Only PS programs get an entry;
-    /// VS programs (no samplers) fall through to the empty default.
-    prog_sampler_decls: FxHashMap<ProgramId, PsSamplerDecls>,
+    /// Read on every programmable draw: its declared sampler slots confine
+    /// the binds and get the opaque-black fallback when unbound, and the rest
+    /// narrows the draw's pixel variant and vertex sampler kinds to the state
+    /// the program reads.
+    prog_reads: FxHashMap<ProgramId, ProgramReads>,
     /// The pixel shaders that declare `vPos`.
     ///
     /// Read on every programmable draw into a scaled target: only such a
@@ -1189,17 +1132,12 @@ pub struct FrameEncoder {
     /// The other half of `linked_input_mask`: a vertex shader with no entry
     /// outputs none, which every fixed-function, SM1 and SM2 one shares.
     prog_link_outputs: FxHashMap<ProgramId, SemanticSet>,
-    /// Compiled `MTLLibrary` handles keyed by content hash (`disk_key`).
+    /// The library of each shader record (`disk_key`), a route into `bodies` that owns nothing.
     ///
-    /// One entry per unique shader source; a single shader compiled
-    /// for multiple `VsKey` / `PsKey` variants shares the same entry
-    /// because variants either don't change MSL (VS) or do change it
-    /// (PS) — and either way the `disk_key` derivation matches the MSL
-    /// the shader will produce. Pre-warm ingest and live miss-compile
-    /// both populate it; lookups happen by `disk_key`. No longer the
-    /// per-draw lookup path — that goes through the source-keyed indices
-    /// below; `lib_cache` is now the warm-load landing zone + disk-write
-    /// index, consulted only on an index miss (≈ once per shader).
+    /// One entry per shader key with a library; keys of one body route to
+    /// the same handles. Pre-warm ingest and installed builds populate it,
+    /// and a source-index miss consults it (about once per shader) before
+    /// queueing a build; the per-draw lookup goes through `libraries`.
     lib_cache: FxHashMap<ShaderRecordRef, StageLibHandles>,
     /// Per-draw shader-library lookup by source key, with a memo of the previous draw's answer.
     ///
@@ -1239,7 +1177,7 @@ pub struct FrameEncoder {
     /// state almost never changes between consecutive draws). Never
     /// invalidated: `sampler_cache` entries live until encoder shutdown,
     /// so a memoized handle can't dangle.
-    sampler_resolve_memo: [Option<SamplerResolveMemo>; crate::encoder::STAGE_COUNT],
+    sampler_resolve_memo: [Option<SamplerResolveMemo>; mtld3d_core::draw_data::STAGE_COUNT],
     /// Vertex texture fetch slots 0..3, mirrored from the device via ops.
     ///
     /// `SetTexture` / `SetSamplerState` on `D3DVERTEXTEXTURESAMPLER0..3`
@@ -1280,6 +1218,12 @@ pub struct FrameEncoder {
     compile_stats: CompileStats,
     /// The builds waiting for a compile worker, shared with this encoder's workers.
     compile_queue: Arc<compile::CompileQueue>,
+    /// Every shader library this encoder holds, one per body, and the owner of their retains.
+    ///
+    /// Shared with the compile workers, which claim a body before they
+    /// compile it, so keys of one body build once. Touched only on a library
+    /// miss; teardown destroys what it holds, after the workers joined.
+    bodies: Arc<BodyTable<StageLibHandles>>,
     /// Finished builds coming back from the workers, installed by `drain_compile_results`.
     compile_results: mpsc::Receiver<compile::CompileResult>,
     /// The shader records a worker is building, by the ticket of the job building each.
@@ -1702,8 +1646,9 @@ impl FrameEncoder {
             submit_thread_main(submit_record.as_ref(), &submit_work_rx, &submit_return_tx);
         })?;
         let compile_queue = Arc::new(compile::CompileQueue::new());
+        let bodies = Arc::new(BodyTable::new());
         let (compile_results_tx, compile_results) = mpsc::channel();
-        let compile_threads = compile::spawn_workers(&compile_queue, &compile_results_tx);
+        let compile_threads = compile::spawn_workers(&compile_queue, &bodies, &compile_results_tx);
         drop(compile_results_tx);
         let mut flags = if config.shader_cache_enable && cache_path.is_some() {
             FrameEncoderFlags::empty()
@@ -1801,7 +1746,7 @@ impl FrameEncoder {
             no_color_pipeline_alt: FxHashMap::default(),
             pipeline_memo: mtld3d_core::pipeline_memo::PipelineMemo::default(),
             program_cache: FxHashMap::default(),
-            prog_sampler_decls: FxHashMap::default(),
+            prog_reads: FxHashMap::default(),
             prog_reads_vpos: FxHashSet::default(),
             prog_link_inputs: FxHashMap::default(),
             prog_link_outputs: FxHashMap::default(),
@@ -1822,6 +1767,7 @@ impl FrameEncoder {
             visibility: VisibilityQueryState::new(gpu_caps.visibility_buffer_slots()),
             compile_stats: CompileStats::new(),
             compile_queue,
+            bodies,
             compile_results,
             pending_libs: FxHashMap::default(),
             pending_pipelines: FxHashMap::default(),
@@ -2548,6 +2494,7 @@ impl FrameEncoder {
             samplers: self.sampler_cache.len(),
             programs: self.program_cache.len(),
             libs: self.lib_cache.len(),
+            bodies: self.bodies.ready_count(),
             depth_states: self.depth_stencil_cache.len(),
             scratch_small_blocks: payload.scratch.small_chunk_count(),
             scratch_oversized_blocks: payload.scratch.oversized_chunk_count(),
@@ -5767,11 +5714,10 @@ impl FrameEncoder {
     /// the first draw that could reference them. Idempotent — a second
     /// register for the same id (identical bytecode re-create) is a no-op.
     pub fn register_program(&mut self, shader_id: ProgramId, program: DxsoProgram) {
-        // Precompute the declared sampler slots so the draw path never scans the
-        // program. A PS with no samplers, and every VS, stores the empty default.
-        self.prog_sampler_decls
+        // Precompute what the program reads so the draw path never scans it.
+        self.prog_reads
             .entry(shader_id)
-            .or_insert_with(|| PsSamplerDecls::from_program(&program));
+            .or_insert_with(|| ProgramReads::of(&program));
         if program.reads_vpos() {
             self.prog_reads_vpos.insert(shader_id);
         }
@@ -5819,15 +5765,14 @@ impl FrameEncoder {
         self.prog_reads_vpos.contains(&ps_id)
     }
 
-    /// The declared sampler slots + types for a programmable pixel shader.
+    /// What the programmable shader `program_id` reads of the draw state, pixel or vertex.
     ///
-    /// Empty for an unregistered id (the draw path then binds no fallback).
-    /// Also serves vertex shaders: `register_program` collects
-    /// `Declaration::Sampler` entries for every program, so a `vs_3_0`
+    /// Empty for an unregistered id: no declared sampler (the draw path then
+    /// binds no fallback) and nothing a variant field depends on. A `vs_3_0`
     /// using vertex texture fetch reports its slots here too.
-    pub fn ps_declared_samplers(&self, ps_id: ProgramId) -> PsSamplerDecls {
-        self.prog_sampler_decls
-            .get(&ps_id)
+    pub fn program_reads(&self, program_id: ProgramId) -> ProgramReads {
+        self.prog_reads
+            .get(&program_id)
             .copied()
             .unwrap_or_default()
     }
@@ -5888,13 +5833,19 @@ impl FrameEncoder {
     /// Absorb all objects produced before the prewarm barrier.
     ///
     /// Each entry serves subsequent live miss lookups keyed by the same
-    /// `disk_key`. Called once from `encoder_thread_main` after the
-    /// dedicated prewarm channel resolves, *before* any `EncoderMessage` is
-    /// processed; the call also flips `cache_ready`, allowing subsequent
-    /// miss-compiles to append records to `mtld3d_shaders.bin` — unless
-    /// `writes_disabled` is set, in which case `cache_disabled` latches so
-    /// the rest of the session skips the open/append entirely.
+    /// `disk_key`. The body table adopts the built bodies and their retains,
+    /// so a live miss whose MSL matches one reuses it, and `lib_cache` takes
+    /// the per-record routes, which own nothing. Called once from
+    /// `encoder_thread_main` after the dedicated prewarm channel resolves,
+    /// *before* any `EncoderMessage` is processed; the call also flips
+    /// `cache_ready`, allowing subsequent miss-compiles to append records to
+    /// `mtld3d_shaders.bin`, unless `writes_disabled` is set, in which case
+    /// `cache_disabled` latches so the rest of the session skips the
+    /// open/append entirely.
     pub fn ingest_warm_cache(&mut self, mut warm: WarmCache, writes_disabled: bool) {
+        for body in warm.bodies.drain(..) {
+            self.bodies.adopt_ready(body.id, body.len, body.handles);
+        }
         for (reference, handles) in warm.libraries.drain(..) {
             self.lib_cache.insert(reference, handles);
         }
@@ -5910,16 +5861,19 @@ impl FrameEncoder {
         }
     }
 
-    /// Total distinct shader-cache entries known to this encoder.
+    /// Shader keys with a library and the libraries behind them, for the burst log.
     ///
-    /// Used by `maybe_emit_compile_summary` for the burst log's
-    /// `… N total)` field — the source of truth is the cache itself,
-    /// no separate counter.
-    fn shader_cache_total(&self) -> u32 {
-        u32::try_from(self.lib_cache.len()).unwrap_or(u32::MAX)
+    /// The `… N shaders total, B bodies)` fields of
+    /// `maybe_emit_compile_summary`, read from the caches themselves.
+    fn shader_cache_totals(&self) -> (u32, u32) {
+        let narrow = |count: usize| u32::try_from(count).unwrap_or(u32::MAX);
+        (
+            narrow(self.lib_cache.len()),
+            narrow(self.bodies.ready_count()),
+        )
     }
 
-    /// Emit the live `shaders: N compiled in Tms (...)` line once a burst has gone idle.
+    /// Emit the live `shaders: N compiled in Tms (...)` line once the counts hold still.
     ///
     /// Polled once per frame from `run_frame`. Debounce uses TSC cycles
     /// (calibrated via `tsc_hz()` in `core/src/tsc.rs`) so the per-frame
@@ -5933,13 +5887,11 @@ impl FrameEncoder {
         let Some(snap) = self.compile_stats.poll_drain(rdtsc(), idle) else {
             return;
         };
-        let total = self.shader_cache_total();
-        let asynchronous = self.compile_stats.take_async();
+        let (total, bodies) = self.shader_cache_totals();
         log::info!(
             target: LOG_TARGET,
-            "{}{}",
-            shader_compile_stats::format_summary(&snap, "compiled", total),
-            shader_compile_stats::format_async_suffix(&asynchronous),
+            "{}",
+            shader_compile_stats::format_summary(&snap, "compiled", total, bodies),
         );
     }
 
@@ -9054,14 +9006,16 @@ impl FrameEncoder {
         );
 
         let pipelines: Vec<u64> = self.pipeline_cache.ready().map(MetalHandle::raw).collect();
-        let libraries: Vec<u64> = self
-            .lib_cache
-            .values()
+        // The body table owns each library and function once, however many
+        // keys route to it; the workers have joined, so no build can still
+        // add to it.
+        let owned = self.bodies.drain_ready();
+        let libraries: Vec<u64> = owned
+            .iter()
             .filter_map(|h| (!h.library.is_null()).then_some(h.library.raw()))
             .collect();
-        let functions: Vec<u64> = self
-            .lib_cache
-            .values()
+        let functions: Vec<u64> = owned
+            .iter()
             .filter_map(|h| (!h.func.is_null()).then_some(h.func.raw()))
             .collect();
         let samplers: Vec<u64> = self.sampler_cache.values().map(|h| h.raw()).collect();
@@ -9143,9 +9097,9 @@ impl FrameEncoder {
         self.texture_cache.clear();
         self.snapshot_wrappers.clear();
         self.pipeline_cache.clear();
+        // Routes into the libraries destroyed above from the body table: only
+        // the handle copies go.
         self.lib_cache.clear();
-        // Non-owning indices into the libraries destroyed above via `lib_cache`
-        // — just drop the handle copies.
         self.libraries.clear();
         self.sampler_cache.clear();
         self.depth_stencil_memo = None;
@@ -9188,6 +9142,7 @@ impl FrameEncoder {
         // descriptor fails again at the cost of one build, a build the compiler
         // service dropped goes through.
         self.libraries.forget_failures();
+        self.bodies.forget_failures();
         self.pipeline_cache.forget_failures();
         // The implicit surfaces the caller is about to destroy never pass
         // through the retention queue, so this is their only chance to leave
@@ -9342,9 +9297,20 @@ pub struct EncoderThread {
 
 /// Device-local objects created from the persistent cache before frame intake.
 pub struct WarmCache {
+    /// Each record's route to the library of its body; owns nothing.
     pub libraries: Vec<(ShaderRecordRef, StageLibHandles)>,
+    /// The libraries built, one per body, and the owner of their retains.
+    pub bodies: Vec<WarmBody>,
     pub pipelines: Vec<(PipelineKey, MetalHandle<MTLRenderPipelineStateKind>)>,
     pub no_color_siblings: Vec<(u64, MetalHandle<MTLRenderPipelineStateKind>)>,
+}
+
+/// One body the pre-warm built: its identity in the body table and its handles.
+pub struct WarmBody {
+    pub id: BodyId,
+    /// Byte length of the body's MSL, which the body table compares on a claim.
+    pub len: usize,
+    pub handles: StageLibHandles,
 }
 
 impl WarmCache {
@@ -9352,6 +9318,7 @@ impl WarmCache {
     pub const fn empty() -> Self {
         Self {
             libraries: Vec::new(),
+            bodies: Vec::new(),
             pipelines: Vec::new(),
             no_color_siblings: Vec::new(),
         }
@@ -9392,16 +9359,18 @@ impl WarmCache {
             .map(|(_, handle)| handle.raw())
             .collect();
         let functions: Vec<_> = self
-            .libraries
+            .bodies
             .iter()
-            .map(|(_, handles)| handles.func.raw())
+            .map(|body| body.handles.func.raw())
             .collect();
         let libraries: Vec<_> = self
-            .libraries
+            .bodies
             .drain(..)
-            .map(|(_, handles)| handles.library.raw())
+            .map(|body| body.handles.library.raw())
             .collect();
-        // These mappings borrow entries in pipelines; they own no additional retain.
+        // The routes and these mappings borrow entries of bodies and
+        // pipelines; they own no additional retain.
+        self.libraries.clear();
         self.no_color_siblings.clear();
         destroy(DestroyKind::RenderPipeline, &pipelines);
         destroy(DestroyKind::ShaderFunction, &functions);
@@ -9677,13 +9646,15 @@ enum EncoderMessage {
 
 /// Compile one stage's MSL into a native library and entry function.
 ///
-/// `entry` must match the function name in the MSL source. This build has a
+/// `entry` must match the function name in the MSL source; `label` goes on
+/// the library and the function (`BodyId::label`). This build has a
 /// bounded autorelease pool; returned handles own canonical retains.
 /// Returns `None` on empty input, missing entry or Metal compile failure.
 pub fn compile_stage_library(
     device_handle: MetalHandle<MTLDeviceKind>,
     msl: &str,
     entry: &str,
+    label: &str,
     timings: &mut ShaderTimings,
 ) -> Option<StageLibHandles> {
     let result = autoreleasepool(|_| {
@@ -9695,11 +9666,11 @@ pub fn compile_stage_library(
             log::warn!(target: LOG_TARGET, "CompileShaderLibrary: empty entry name");
             None
         } else {
-            crate::metal::compile_shader_library(device_handle, msl, entry, timings)
+            crate::metal::compile_shader_library(device_handle, msl, entry, label, timings)
         }
     });
     let Some((library, func)) = result else {
-        error!(target: LOG_TARGET, "encoder: CompileShaderLibrary failed (entry={entry})");
+        error!(target: LOG_TARGET, "encoder: CompileShaderLibrary failed ({label})");
         return None;
     };
     Some(StageLibHandles { library, func })
@@ -10033,6 +10004,8 @@ fn run_frame(
     {
         let _ops = mtld3d_core::perf::CycleSetTimer::start(enc.perf.op_cycles_ptr());
         let mut idx = 0usize;
+        // Keyed by record address, which names one record only within this packet.
+        let mut sources = CanonicalSources::default();
         loop {
             let consume =
                 |command: mtld3d_core::encoder_packet::CommandView<'_>,
@@ -10103,7 +10076,14 @@ fn run_frame(
                                 .count_draw(matches!(draw.vertices(), VertexView::Up { .. }));
                             // SAFETY: this packet retains authentic capture and backing addresses
                             // through the final submit CPU reader, including failure quarantine.
-                            unsafe { draw::emit_draw(enc, state.draw_reader().snapshot(), &draw) };
+                            unsafe {
+                                draw::emit_draw(
+                                    enc,
+                                    state.draw_reader().snapshot(),
+                                    &mut sources,
+                                    &draw,
+                                );
+                            };
                         }
                         EncoderOpcode::AdoptProgram => {
                             let record = mtld3d_core::encoder_records::borrow::<

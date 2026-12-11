@@ -1,10 +1,12 @@
 //! On-disk shader and render-pipeline cache in `mtld3d_shaders.bin` next to the host EXE.
 //!
-//! Each successful MSL or render-pipeline compile appends one *Single* chunk.
-//! The startup prewarm thread recreates the recorded objects and atomically
-//! compacts the file into one *Bundle* chunk when needed.
+//! Each shader key that gets a library, and each render pipeline built,
+//! appends one *Single* chunk. Records whose MSL is the same text, one body,
+//! stay one record per key. The startup prewarm thread recreates the recorded
+//! objects, one library per body, and atomically compacts the file into one
+//! *Bundle* chunk when needed.
 //!
-//! ## File layout (v19)
+//! ## File layout ([`CACHE_FORMAT_VERSION`])
 //!
 //! ```text
 //! [file header  16B]  MTLD3DSH | format u32 LE | shader/translation schema u32 LE
@@ -48,6 +50,7 @@
 //! [`crate::shader_key`].
 
 use std::{
+    fmt,
     fs::{self, File, OpenOptions},
     hash::Hasher,
     path::{Path, PathBuf},
@@ -72,6 +75,7 @@ use crate::{
     shader_key::CachedKind,
 };
 
+mod inventory;
 mod source;
 
 /// Bumped for incompatible shader keys or pipeline-translation semantics.
@@ -354,7 +358,11 @@ mod source;
 /// fixed-function stage key: the upper six bits of `FfStageFlags` and the top
 /// two bits of each ARG2 byte gain a meaning, and a stage with either
 /// operation now emits that operation instead of SELECTARG1.
-pub const SHADER_CACHE_SCHEMA_VERSION: u32 = 83;
+///
+/// `84` names every entry point `mtld3d_vs` or `mtld3d_ps` instead of after
+/// its kind and key, so every record's MSL changes and records of one body
+/// hold the same text.
+pub const SHADER_CACHE_SCHEMA_VERSION: u32 = 84;
 
 /// Source-derived identity of MSL emission, independent of persistent DXSO and shader keys.
 pub const SHADER_EMITTER_VERSION: u64 = include!(concat!(env!("OUT_DIR"), "/emitter_version.rs"));
@@ -414,6 +422,9 @@ const ZSTD_APPEND_LEVEL: i32 = 3;
 /// for a dense long-lived form.
 const ZSTD_BUNDLE_LEVEL: i32 = 19;
 
+pub use inventory::{
+    KeyCount, MslBody, PipelineRule, count_pipeline_keys, count_recipes_by_body, msl_body_id,
+};
 pub use source::ShaderSource;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -448,6 +459,12 @@ impl CacheEntry {
         self.source.as_ref()
     }
 
+    /// Fingerprint of the emitter that wrote `msl`, [`SHADER_EMITTER_VERSION`] of that build.
+    #[must_use]
+    pub const fn emitter_version(&self) -> u64 {
+        self.emitter_version
+    }
+
     #[must_use]
     pub const fn needs_regeneration(&self) -> bool {
         self.emitter_version != SHADER_EMITTER_VERSION
@@ -469,7 +486,7 @@ impl CacheEntry {
             .source
             .as_ref()
             .ok_or("stale shader has no retained DXSO")?;
-        let msl = source.emit(&self.kind.entry_name(self.key))?;
+        let msl = source.emit()?;
         self.msl = msl;
         self.emitter_version = SHADER_EMITTER_VERSION;
         Ok(true)
@@ -945,6 +962,79 @@ pub fn read_stats(bytes: &[u8]) -> Result<CacheStats, &'static str> {
         pipelines: records.pipelines.len(),
         needs_compaction: records.needs_compaction,
     })
+}
+
+/// Every record a cache stores, whatever emitter fingerprint wrote it.
+pub struct CacheInventory {
+    /// Shader records and pipeline recipes, deduplicated by identity as the runtime reader does.
+    ///
+    /// A shader record keeps its MSL, emitter fingerprint and retained
+    /// source; a fixed-function record of another emitter is kept rather
+    /// than dropped. Recipes naming an absent shader record are left out.
+    pub records: CacheRecords,
+    /// No torn, corrupt or malformed chunk and no recipe naming an absent shader record.
+    pub intact: bool,
+}
+
+/// Why [`read_inventory`] or [`read_inventory_file`] returned no records.
+#[derive(Debug)]
+pub enum InventoryError {
+    /// The file could not be read.
+    Io(std::io::Error),
+    /// Shorter than the header, or the magic is not `MTLD3DSH`.
+    WrongMagic,
+    /// The header names a container format or shader schema this build does not read.
+    Incompatible(CacheHeader),
+}
+
+impl fmt::Display for InventoryError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(error) => write!(f, "{error}"),
+            Self::WrongMagic => f.write_str("not an mtld3d shader cache (no MTLD3DSH header)"),
+            Self::Incompatible(header) => write!(
+                f,
+                "container format {}, shader schema {} (this build reads format \
+                 {CACHE_FORMAT_VERSION}, schema {SHADER_CACHE_SCHEMA_VERSION})",
+                header.format_version, header.shader_schema_version
+            ),
+        }
+    }
+}
+
+/// Read every stored record of a cache image, for diagnostics.
+///
+/// Parses with the runtime's checksums and payload validation but keeps
+/// records of every emitter fingerprint, and reports damage through
+/// [`CacheInventory::intact`] rather than refusing the records before it.
+///
+/// # Errors
+///
+/// [`InventoryError::WrongMagic`] or [`InventoryError::Incompatible`] for a
+/// header this build cannot read; the latter carries the versions found.
+pub fn read_inventory(bytes: &[u8]) -> Result<CacheInventory, InventoryError> {
+    let header =
+        read_header(bytes).map_err(|CacheReadError::WrongMagic| InventoryError::WrongMagic)?;
+    if header != CacheHeader::CURRENT {
+        return Err(InventoryError::Incompatible(header));
+    }
+    let (records, intact) = parse_records(bytes, RecordMode::StoredInventory);
+    Ok(CacheInventory { records, intact })
+}
+
+/// Read every stored record of the cache file at `path`, for diagnostics.
+///
+/// The file is opened read-only and the sidecar lock is neither created nor
+/// taken, so unlike [`load`] this never truncates a torn tail, removes a file
+/// of another version or leaves a lock file beside it.
+///
+/// # Errors
+///
+/// [`InventoryError::Io`] when the file cannot be read, otherwise as
+/// [`read_inventory`].
+pub fn read_inventory_file(path: &Path) -> Result<CacheInventory, InventoryError> {
+    let bytes = fs::read(path).map_err(InventoryError::Io)?;
+    read_inventory(&bytes)
 }
 
 enum RecordMode {

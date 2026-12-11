@@ -217,26 +217,48 @@ A window under `present.clock` is paced by a clock on the unix side instead (`me
 
 Four native compile workers (`mtld3d-compile`, per device, `encoder/compile.rs`) build the shader libraries and render pipelines a draw names for the first time. The encoder keeps the part of a miss that has to be answered at once: the probe of the source-keyed index, the content key, the warm-cache bridge that answers from what prewarm built, and the enqueue, which records the build as pending under its job's ticket in a map of its own, apart from the source-keyed indices, so a draw whose library is built probes exactly what it did before builds went to workers. A worker does the rest: the MSL emission (from an `Arc` of the parsed program, or its own copy of the fixed-function key), direct native `CompileShaderLibrary` or `CreateRenderPipeline` backend call, and the cache append through `CacheWriter`, whose sidecar lock serializes it against every other writer. Its result comes back over a channel and the encoder installs it, bookkeeping only, at `begin_frame` and when a draw's probe finds a build in flight, before it decides; an append that failed latches the cache off there. Whether a job appends is decided when it is queued, so jobs queued before a failure still append afterwards, and each failure after the first is absorbed without another warning. Each worker uses the platform default native thread stack and owns its temporary allocations. Startup prewarm and its bounded compilation workers also run on Unix. The PE creation path resolves the game-relative cache path once and passes its native path to the device runtime. Native logs write through the native logger; these workers do not use the PE logging queue.
 
+A library is built once per shader body, the MSL a key emits, however many shader keys emit it. Every entry point is `mtld3d_vs` or `mtld3d_ps`, so keys whose shaders emit the same text emit the same MSL: a key can hash state the text does not read, and two programs can differ only in tokens the parser skips, such as comments. A worker hashes the MSL it emitted (`BodyId`, xxh3) and claims the body in the encoder's `BodyTable` (`mtld3d_core::async_compile::bodies`), which the encoder shares with its workers through an `Arc`. A body built before answers with its handles and the key routes to them without a compile; a body another thread is building makes the claim wait for that build, which waits for no other thread, so the wait ends; only a new body compiles. The table is touched only on a library miss, never on the draw path. A body is its id and its byte length, without a text compare: a second text of another length under one id builds apart, owned by the table all the same, and logs once. The table owns every library and function it holds. `lib_cache`, the source-keyed indices and the pre-warm's per-record list are routes to those handles that own nothing; teardown destroys from the table alone, after the workers joined, and the reset cleanup forgets the table's failed bodies with the indices' failed keys. Every key that reaches handles, built or shared, appends its own record to the cache file, after the body is published to waiting claims. Pipeline keys hold the function handles, so keys of one body build one pipeline, and a key that shares a body appends no pipeline recipe of its own when its pipeline key matches one already built. The pre-warm hashes the records' MSL after regenerating it, compiles each body once, routes every record to its body, and hands the built bodies to the encoder, which adopts them into its table at ingest; a body whose pre-warm build failed is not adopted, so a live miss tries it again.
+
 Before a draw's resolve reaches a cache, the encoder answers it from three memos
 of the draws before it. `StageLibraries` (`encoder/compile/libraries.rs`) keeps
 one entry per stage keyed on the address of the stage's source record (and, for
 the pixel stage, the draw's variant), since a snapshot re-sends a stage's record
-only when the application changed it; a record address names one immutable
-record only while its packet replays, so `begin_frame` forgets the entry before
-each packet, as does every write to a library index. The depth-stencil resolve
-keeps the previous draw's `DepthStencilSnapshot` and state. `PipelineMemo`
-(`windows/core/src/pipeline_memo.rs`) keeps the last 24 built pipeline snapshots
-with their handles, with least-recently-used replacement, so a draw whose
-snapshot equals one of them skips building the `PipelineKey` and probing the
-pipeline cache. 24 entries do not hold every pipeline of a busy frame, only
-the ones its draws alternate among: the `wow112` benchmark builds 88 pipeline
-states and the memo answers 98.6 % of its draws, against 97.8 % in the World
-of Warcraft 1.12 window that scene is calibrated on. The memos hold built
-states only, so a pending or failed key goes to its cache on every draw, and
-the pipeline memo is never invalidated because the pipeline cache it fronts
-never evicts. Builds with debug assertions check each library and
-depth-stencil answer against its cache. `pipeline_memo_hits_total` and
-`pipeline_memo_calls_total` in the `perf-kv` line count the pipeline memo.
+only when the application changed it. A programmable stage's key keeps only the
+state its program reads (`mtld3d_core::dxso::ProgramReads`, computed once per
+program): the pixel variant drops the sampler kinds of undeclared slots, the
+projection flags of stages no instruction projects, the colour outputs and
+depth export the shader does not write and flat shading when it reads no
+colour, and the vertex key drops the kinds of undeclared vertex fetch slots, so
+draws that differ only there share a library. A fixed-function pixel variant
+keeps the sampler kinds of the stages its cascade samples alone
+(`ProgramReads::fixed_function`), and a fixed-function vertex key drops its
+point scale on a draw that rasterizes no points. Every pixel variant keys any
+vertex fog formula as one and an alpha test that discards nothing as no test.
+The API thread sends the fixed-function keys before the canonical pass; the
+encoder replaces each with its canonical form (`FfVsKey::canonical`,
+`FfPsKey::canonical`), so two states whose functions emit the same text share
+one key, library, disk record and pipeline. `CanonicalSources` in
+`unix/unix/src/encoder/compile/libraries.rs` keeps the last record per stage:
+a draw naming that record reads the copy, and a new record runs the pass only
+when its raw key differs from the last one, so two alternating keys run it at
+every switch. The count is bounded by the records the API thread sends, not by
+the draws. A record address names one
+immutable record only while its packet replays, so `begin_frame` forgets the
+entry before each packet, as does every write to a library index. The
+depth-stencil resolve keeps the previous draw's `DepthStencilSnapshot` and
+state. `PipelineMemo` (`windows/core/src/pipeline_memo.rs`) keeps the last 24
+built pipeline snapshots with their handles, with least-recently-used
+replacement, so a draw whose snapshot equals one of them skips building the
+`PipelineKey` and probing the pipeline cache. 24 entries do not hold every
+pipeline of a busy frame, only the ones its draws alternate among: the
+`wow112` benchmark builds 88 pipeline states and the memo answers 98.6 % of
+its draws, against 97.8 % in the World of Warcraft 1.12 window that scene is
+calibrated on. The memos hold built states only, so a pending or failed key
+goes to its cache on every draw, and the pipeline memo is never invalidated
+because the pipeline cache it fronts never evicts. Builds with debug
+assertions check each library and depth-stencil answer against its cache.
+`pipeline_memo_hits_total` and `pipeline_memo_calls_total` in the `perf-kv`
+line count the pipeline memo.
 
 A draw whose library or pipeline is pending is left out of its frame only when leaving it out loses nothing for good, which `mtld3d_core::async_compile::may_skip_draw` decides from what the draw depends on: every colour target the pass attaches has to be the back buffer under the discard swap effect (or its multisampled companion), which starts undefined every frame the implicit swap chain's `Present` began (another chain's `Present` leaves it as the frame drew it), or a target a whole `Clear` reached in this presented frame and the one before; and the depth and stencil planes the draw tests or writes have to have been cleared in both frames too, each plane on its own. The encoder's clear paths record into a `ClearHistory`, which keeps per texture, subresource and plane the last two frames that cleared it and forgets an attachment once a frame goes by without its clear. Texture handles are addresses Metal hands out again, so a texture is forgotten when it is retired, and a `Reset` forgets them all. One clear is not enough: a target cleared and drawn once (a baked shadow map, an impostor, a UI cache, a thumbnail read back later) is cleared exactly when its shaders are cold, and a skip would lose it for good. A back buffer the swap chain keeps across `Present` (`FLIP`, `COPY`) is judged by its clears like any other target. A swap chain that flips draws into each of its buffers once per turn of the ring, every second frame with one back buffer and every 31st with 30, so the history records which texture each frame's header names as its back buffer, in 32 turn slots (`BACK_BUFFER_TURN_SLOTS`, one more than the longest ring), and for that texture "the frame before" is the last frame it was the back buffer (`ClearHistory::previous_turn`); for every other texture it stays the previous frame. A rebuilt target also has to be read only by work that is rebuilt: the history marks a texture as feeding kept content, for the next 600 presented frames (`FEED_MEMORY_FRAMES`, so a periodic kept read keeps its mark between reads), when it is the source of a `StretchRect` into a destination that is not itself rebuilt (a `StretchRect` over a whole colour target counts toward that target's streak as a clear does), or when a pass whose own targets are not rebuilt samples it; such a texture counts as kept. Which pass samples which texture is recorded by the pass state as one push per texture bind (the bind dedup keeps that to one per texture change), indexed from the first application pass so an upload pass spliced in ahead does not shift it, and judged once per submission (`mark_kept_reads`) before any pass rule removes or merges a pass: a pass whose colour targets, depth plane, or a stencil plane it writes are kept marks each texture it read that has a recent clear, and marking repeats until nothing new is marked, so a chain of scratch targets that sample each other into a kept one is marked in the submission that reads it. A `StretchRect` link is judged when the copy runs, against the marks made by then, and a link across a mid-frame flush is judged in the later submission, so each such link in a chain can leave one more frame unprotected. `UpdateSurface` and `UpdateTexture` need no mark: their source is system memory, which no draw writes. A read-back to system memory (`GetRenderTargetData`, `GetFrontBufferData`, a back-buffer `LockRect`) marks nothing either: a mark protects only later frames, a one-off read-back (a screenshot) sees its own frame's skipped draws whether or not it marks, and a read-back repeated every frame (a probe or picking buffer) takes a fresh copy each time, so marking would only cost such a target its skipping. None of this is on the path of a draw whose builds are done: the skip test runs only on a pending resolve, and the miss and slow paths of the library and pipeline resolves are out of line. The residual is the first frame of a kept read: marks are made at the end of the submission that reads, so a draw left out of the back buffer or a scratch target in that frame, or in the frames before a periodic read first happens, is missing from the kept copy that frame makes. No draw is left out while an occlusion query is counting, since the application reads that count back; a depth prepass left out before the query began can still make that one frame's count high, never low. Any draw that fails the test is kept, and its builds are waited for at the end of the submission rather than at the draw. The draw is encoded with a placeholder in its `SetRenderPipelineState`: the top bit of the handle, which no user-space address has, over a per-submission `DeferredPipelineId` naming a record (`mtld3d_core::async_compile::DeferredPipelines`) of what is still building, and its jobs move to the urgent lane at once. A library that lands, at a draw's drain or later, queues the pipeline it completes. `finalize_submit`, the one producer of every submission's payload, then waits for exactly the tickets its records still name, installing each build as it lands, so the stall is the slowest library plus the slowest pipeline instead of their sum over the draws, and rewrites every placeholder to its real handle before the debug replay of the draw states and before any pass rule reads the commands (Rule H looks up a no-colour sibling by the real handle, Rules H and J move command indices). A placeholder whose library or pipeline failed is removed together with the draws bound under it, up to the next pipeline bind; the binds they emitted stay, since later draws rely on them through the dedup. The records are cleared with the sweep, so none crosses a submission. A draw that leaves a 1x1 render target 0 out (`rt0_drop`) still waits at the draw, because its failed no-colour pipeline retries with render target 0 attached, which has to be decided before its pass opens. A draw through a `NULL` render target 0 takes the placeholder like any other: it has no colour attachment to retry with, so a failed pipeline drops it, and its pass attaches no colour target for the skip test to judge, only the depth and stencil planes. Workers take the queue's urgent lane first, then the pipelines whose libraries are built, then every other job, each lane in the order it was queued: a pipeline is queued only once both its functions exist, builds in a few milliseconds, and every draw that needs it is otherwise ready, while a library takes tens of milliseconds and its draw waits for a pipeline after it anyway, so a burst of new shaders cannot hold back the pipeline of a draw whose libraries have landed (the no-colour sibling, which nothing waits for, keeps the normal lane). A wait moves its jobs to the urgent lane of the queue, takes back any a worker has not started and builds it on the encoder thread, and blocks on the result channel only for a job a worker is already running. The submission's wait leaves the oldest urgent jobs, as many as there are idle workers, to those workers rather than taking them back, so the pipelines of several landed libraries build side by side instead of one after another on the encoder; a draw's own wait takes its jobs back first, as it always did. `shader.asyncCompile = false` makes every pending draw keep its frame this way; the same queue and workers serve both modes. The no-colour sibling of a pipeline builds asynchronously and nothing waits for it: until its mapping lands, Rule H keeps the pass's colour. `Reset` builds whatever is still queued, inline on the encoder thread, before it forgets the failures, and teardown drops the jobs no worker started and waits for the running ones, so every handle a worker made reaches the caches that destroy it. The workers are spawned from the encoder thread's startup, never from `DllMain`. Teardown closes their queue and joins every worker before releasing device resources.
 
@@ -1088,6 +1110,8 @@ How a present is timed decides direct-to-display as well. On an M5 Max with macO
 
 Every `MTLDevice.new*…`, `MTLCommandQueue.commandBuffer()`, `MTLCommandBuffer.{render,blit}CommandEncoder*`, and per-stage descriptor that produces a Metal-side state object must get a `setLabel:` call before it's handed back across the boundary or used. Strings start with `mtld3d-` followed by the role and an identifying suffix — `mtld3d-tex-{tex_id:#x}`, `mtld3d-vbib-{buffer_id:#x}`, `mtld3d-frame-{submit_seq:#x}`, `mtld3d-pass-{idx}`, `mtld3d-samp-{key:#x}`, `mtld3d-backbuffer`, `mtld3d-depth`, `mtld3d-readback`, `mtld3d-mipgen`, …
 
+A shader library and its function carry the label of their body, `mtld3d-vs-{body:016x}` or `mtld3d-ps-{body:016x}` (`BodyId::label`), since every function is named `mtld3d_vs` or `mtld3d_ps` and one library serves every key of its body. A render pipeline's label is its two function labels joined by ` + `, followed by ` no-color` for a pipeline without a colour output and ` mrt=…` for extra colour targets.
+
 Xcode GPU frame captures, Metal validation logs, and the Metal HUD display these labels everywhere they show a Metal object. Without them every handle shows up as `Buffer (8KB)` / `RenderCommandEncoder` / `Texture (BGRA8 1024×1024)`, which makes any handle-recycle / cross-device-alias / contention investigation start with "and which one is this?". With them the mapping back to a mtld3d-side identity (`TextureId` / `BufferId` / `submit_seq` / pass index / packed-bits state key) is one column in the resource browser.
 
 How to apply:
@@ -1469,7 +1493,7 @@ in its row, and every family carries the suffixes its row names.
 | `tex_wrapper_create_total`, `tex_wrapper_retire_total` | Texture `churn`: staging wrappers created, per level and one per chunk of the texture upload-snapshot arena, and queued for their destroy (at a backing change, an upload that releases its level's staging, or the texture's release; a chunk's wrapper lives until shutdown). |
 | `tex_staging_wrapped_bytes` | Texture `wrapped`: the padded staging under the encoder's cached per-level `bytesNoCopy` wrappers, sampled at the summary. A cached wrapper keeps its upload lease, and so the guest pages, alive on the PE side. |
 | `tex_dirtyrect_calls_total`, `tex_dirtyrect_partial_total` | `dirtyrect` calls and the partial ones. |
-| `cache_<x>_count` | `Caches` at the summary: `textures`, `pipelines`, `samplers`, `programs`, `libs`, `depth_states`. |
+| `cache_<x>_count` | `Caches` at the summary: `textures`, `pipelines`, `samplers`, `programs`, `libs` (shader keys with a library), `bodies` (the libraries the encoder's body table holds, collision builds included), `depth_states`. |
 | `metal_capture_layer_count` | 1 when Metal's capture layer was loaded as the encoder started (`MTL_CAPTURE_ENABLED=1`), 0 otherwise; the grid adds a line under its header in a window measured with it. The layer sits under every Metal call, so the submit and GPU rows of such a window are not comparable with one without it. |
 | `metal_allocated_bytes` | `metal alloc`: the `MTLDevice`'s `currentAllocatedSize`, sampled at the summary. The device is the process's one device, so it counts every Metal allocation of the process, not this layer's alone. |
 | `passes_total`, `commands_total`, `draws_total`, `pipeline_memo_hits_total`, `pipeline_memo_calls_total`, `fan_generated_total`, `up_indexed_total`, `up_oversized_total` | `Commands / passes`. |
@@ -1484,7 +1508,7 @@ in its row, and every family carries the suffixes its row names.
 | `unix_heap_bytes` | `unix heap`: what `mtld3d.so`'s snmalloc has committed and handed to its allocators, sampled at the summary with two atomic loads, the same figure the address-space watch reports for `d3d9.dll`. It is every Rust allocation of the native runtime, for every device of the process, and what its per-thread caches keep for reuse. What the system frameworks allocate through `malloc`, Metal's libraries and pipeline states among them, is not in it, so a footprint that grows while this stays flat grew in Wine, the translator, the game, the frameworks or the driver. |
 | `malloc_in_use_bytes` | `malloc`: the bytes in use in every `malloc` zone of the process (`malloc_zone_statistics` with a null zone), sampled at the summary. It is the whole process's `malloc`, not this layer's: Wine's unix side and every system framework allocate there, and so do the Objective-C and Metal objects the frameworks create for this layer, so most of the host memory of a pipeline or shader library in the encoder's caches lands here rather than in `unix_heap_bytes`. The footprint less this figure is mostly mapped memory: `unix_heap_bytes` (snmalloc maps its own memory rather than calling `malloc`), the translator, Wine's virtual memory (the 32-bit game's address space included) and the driver's IOKit mappings. The read takes each zone's lock in turn on the encoder thread once per window: 10 to 25 microseconds with about 100 MB in use, about 160 microseconds on the first call, as measured on an x86_64 Wine and not re-measured on the arm64 Wine. |
 | `comp_<x>_ms`, `_peak_ms`, `comp_<x>_calls_total`, `comp_<x>_failed_total` | The `Compilation` rows: `vs_miss`, `ps_miss`, `emit_vs`, `emit_ps`, `shader_setup`, `metal_library`, `function_lookup`, `shader_cache_persist`, `pso_primary`, `pso_sibling`, `pso_setup`, `pso_build`, `pso_cache_persist`, `depth_state`; and `resolve_remainder`, `pipeline_remainder` with `_ms` and `_peak_ms` only, since they are computed rather than counted. Written in every window, idle or not. |
-| `comp_async_skipped_draws_total`, `comp_async_pending_peak_count`, `comp_async_installs_total`, `comp_async_latency_avg_ms`, `comp_async_latency_peak_ms` | The first `async:` row: skipped draws, most builds in flight, installs, and the average and longest enqueue-to-install latency. |
+| `comp_async_skipped_draws_total`, `comp_async_skipped_draws_library_total`, `comp_async_skipped_draws_pipeline_total`, `comp_async_pending_peak_count`, `comp_async_installs_total`, `comp_async_latency_avg_ms`, `comp_async_latency_peak_ms` | The first `async:` row: skipped draws, then those waiting on a library and those waiting on a pipeline, most builds in flight, installs, and the average and longest enqueue-to-install latency. |
 | `comp_async_deferred_draws_total`, `comp_async_urgent_waits_total`, `comp_async_urgent_wait_ms`, `comp_async_stolen_total`, `comp_async_misses_total`, `comp_async_miss_ms` | The second `async:` row: deferred draws, urgent waits and their time, stolen jobs, misses and the encoder time they cost. Unlike that row, which prints the wait as a window total and the miss cost per miss, both `_ms` keys are per-frame averages. |
 
 ### Buffer recycle-pool diagnostics
@@ -1567,23 +1591,53 @@ duration does not come out of the resolve and pipeline phases, and the two
 remainders read low while builds are asynchronous.
 
 Two `async:` rows follow the table. The first counts the draws left out of
-their frame, the most builds queued or running at once, the installs, and
-their enqueue-to-install latency, average and longest. The second counts the
-draws encoded with a placeholder pipeline, the encoder's waits for builds a
-draw could not skip (a submission's wait for its placeholders is one wait,
-however many draws it covers), their summed time and the jobs it built
-itself while waiting, and the encoder's own time per miss (the probe, the
-key and the enqueue). Outside PERF, the debounced `shaders: N
-compiled` line ends with `, N compiled async, M draws skipped` once either is
-nonzero, and the first skipped draw logs one info line, so no draw is left
-out silently.
+their frame, split by what they waited on (`library`, a shader library, or
+`pipeline`, the pipeline of built libraries), the most builds queued or
+running at once, the installs, and their enqueue-to-install latency, average
+and longest. The second counts the draws encoded with a placeholder pipeline,
+the encoder's waits for builds a draw could not skip (a submission's wait for
+its placeholders is one wait, however many draws it covers), their summed
+time and the jobs it built itself while waiting, and the encoder's own time
+per miss (the probe, the key and the enqueue).
+
+Outside PERF, each device logs one info line once its build counters have
+held still for a second:
+
+```text
+shaders:   42 compiled in 1224ms (FF:   4 VS   8 PS, SM1:   0 VS   0 PS, SM2:  10 VS  20 PS, SM3:   0 VS   0 PS,    9 pipelines, 6 shaders shared a library,   745 shaders total,   690 bodies), 12 compiled async, 20 draws skipped (14 library, 6 pipeline)
+```
+
+- The leading count is the shader keys that got a library, and the
+  parentheses split it by bucket and stage. The time is that of the libraries
+  compiled, emission and compile; a key served by a library already built
+  counts in its bucket and adds no time. In the pre-warm line the time is
+  compile time alone: the pre-warm builds from the cached MSL, and MSL it
+  regenerates first is not timed.
+- `pipelines` counts the render pipelines built, primaries and no-color
+  siblings alike. Their build time is not in the line.
+- `N shaders shared a library` follows the pipelines when keys of the leading
+  count were served by a library already built from the same body, and is
+  left out at zero.
+- `shaders total` is every shader key the device holds a library for, and
+  `bodies` the libraries the device's body table holds, collision builds
+  included. In the pre-warm line it is the libraries the pre-warm built.
+- The tail after the parentheses prints once a library was built with no
+  draw waiting or a draw was skipped, and splits the skipped draws by what
+  they waited on.
+
+A burst that only builds pipelines or only skips draws prints too, and the
+first skipped draw logs one info line, so no draw is left out silently. The
+pre-warm logs the same line with `pre-warmed` for `compiled`, followed by its
+own `shader_cache: pre-warmed N render pipelines` line, which also gives the
+no-color mappings, the startup time and whether the pre-warm was cancelled.
 
 Native phase durations cross the PE/Unix boundary as nanoseconds in fixed
 `repr(C)` output fields, including on failure. Unreached or disabled phases
 are zero. `NanosSetTimer` measures each duration in its owning runtime; raw PE
 and native ticks are never subtracted.
 Collection and slow-event storage also compile out. The prewarm thread recreates
-the deduplicated shader libraries and recorded render pipelines. Native creation
+the shader libraries, one per distinct body however many records share it,
+and the recorded render pipelines. Native creation
 uses device-local batches capped at eight callers, including the coordinator,
 and further limited by available CPUs and batch length. Regeneration and cache
 appends stay serial. The library batch completes before dependent PSOs are
@@ -1678,7 +1732,7 @@ Slot layout (8 bytes each, 128-byte map):
 | `0x20` | any | `(thunk_code << 32) \| (status << 8) \| marker` — `0xEE` mid-call, `0xDD` returned |
 | `0x28` | any | `unix_call` `params` pointer at entry |
 | `0x30` | API | `(seq << 32) \| (tcc_max << 16) \| tcc_last` — `FfVsKey::tex_coord_count` at draw-snapshot capture |
-| `0x38` | encoder | same shape, same field at `emit_vs_ff_named` dispatch |
+| `0x38` | encoder | same shape, same field at `emit_vs_ff` dispatch |
 | `0x40` | API | address of the captured `&FfVsKey` (PE frame storage) |
 | `0x48` | encoder | address of the dispatched `&FfVsKey` |
 | `0x50` | API | wrapping byte-sum + rotate fingerprint of all FfVsKey bytes at capture |

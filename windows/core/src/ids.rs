@@ -11,7 +11,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use mtld3d_shared::VertexAttrDesc;
+use mtld3d_shared::{VertexAttrDesc, shader_create::ShaderStage};
 use xxhash_rust::xxh3::{Xxh3, xxh3_64};
 
 pub use crate::{depth_stencil_state::DepthStencilKey, sampler_state::SamplerKey};
@@ -44,6 +44,15 @@ pub struct BufferId(u64);
 /// it, so it is an xxh3 content hash.
 #[derive(PartialEq, Eq, Hash, Debug)]
 pub struct VertexAttrsHash(u64);
+
+/// Content identity of a shader body: the MSL text a shader key emits.
+///
+/// Every library's entry point is named for its stage alone, so two shader
+/// records with one body hold the same text and compile to the same code.
+/// The id is the xxh3 of the text; the body table takes equal ids of equal
+/// length as one body without comparing the text.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct BodyId(u64);
 
 impl ProgramId {
     /// Recover the content identity returned by native shader creation.
@@ -152,6 +161,27 @@ impl VertexAttrsHash {
     }
 }
 
+impl BodyId {
+    /// Hash MSL text as given.
+    #[must_use]
+    pub fn of_msl(msl: &str) -> Self {
+        Self(xxh3_64(msl.as_bytes()))
+    }
+
+    /// The Metal label of the library and function built from this body.
+    ///
+    /// `mtld3d-vs-` or `mtld3d-ps-` and the id in sixteen hex digits: one
+    /// library serves every key of its body, so the body is what names it.
+    #[must_use]
+    pub fn label(self, stage: &ShaderStage) -> String {
+        let stage = match stage {
+            ShaderStage::Vertex => "vs",
+            ShaderStage::Pixel => "ps",
+        };
+        format!("mtld3d-{stage}-{:016x}", self.0)
+    }
+}
+
 impl fmt::LowerHex for ProgramId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::LowerHex::fmt(&self.0, f)
@@ -176,6 +206,12 @@ impl fmt::LowerHex for VertexAttrsHash {
     }
 }
 
+impl fmt::LowerHex for BodyId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::LowerHex::fmt(&self.0, f)
+    }
+}
+
 /// Bytes one attribute contributes to a [`VertexAttrsHash`].
 const ATTR_BYTES: usize = 16;
 
@@ -191,3 +227,6 @@ fn attr_bytes(attr: &VertexAttrDesc) -> [u8; ATTR_BYTES] {
 
 static NEXT_TEXTURE_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_BUFFER_ID: AtomicU64 = AtomicU64::new(1);
+
+#[cfg(test)]
+mod tests;

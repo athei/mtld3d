@@ -4,7 +4,7 @@ use core::ptr::NonNull;
 
 use super::{PsKey, VsKey, ps_source_disk_key_ff, vs_source_disk_key_ff};
 use crate::{
-    dxso::{FfPsKey, FfVsKey, VariantKey, VsSamplerKinds},
+    dxso::{FfPsKey, FfVsFlags, FfVsKey, VariantKey, VsSamplerKinds},
     ids::ProgramId,
     shader_key::{ps_source_disk_key_programmable, vs_source_disk_key_programmable},
 };
@@ -34,21 +34,19 @@ pub struct ProgrammableVsSource {
 }
 
 impl ProgrammableVsSource {
-    /// This source keyed for a draw that binds the vertex LOD table.
+    /// This source keyed with the sampler kinds the draw resolved.
     ///
-    /// Sets [`VsSamplerKinds::lod_table`], which the API leaves false.
+    /// The draw sets [`VsSamplerKinds::lod_table`], which the API leaves
+    /// false, and clears the kinds of the slots the shader does not declare.
     #[must_use]
-    pub const fn with_lod_table(&self) -> Self {
+    pub const fn with_sampler_kinds(&self, sampler_kinds: VsSamplerKinds) -> Self {
         Self {
             vs_id: self.vs_id,
             max_const_used: self.max_const_used,
             provided_input_mask: self.provided_input_mask,
             flags: ShaderSourceFlags::from_bits_retain(self.flags.bits()),
             clip_plane_count: self.clip_plane_count,
-            sampler_kinds: VsSamplerKinds {
-                lod_table: true,
-                ..self.sampler_kinds
-            },
+            sampler_kinds,
             reserved: [0; 7],
         }
     }
@@ -100,7 +98,10 @@ impl ProgrammablePsSource {
     }
 }
 
-/// Canonical fixed-function vertex source.
+/// Fixed-function vertex source record, with initialized reserved bytes.
+///
+/// The API thread sends the key as it built it; the encoder keys the shader
+/// by a copy holding the key's canonical form ([`FfVsKey::canonical`]).
 #[repr(C, align(8))]
 pub struct FixedVsSource {
     pub key: FfVsKey,
@@ -108,7 +109,32 @@ pub struct FixedVsSource {
     pub reserved: [u8; 6],
 }
 
-/// Canonical fixed-function pixel source.
+impl FixedVsSource {
+    /// This source keyed for a draw that rasterizes no points; `None` when the key scales no size.
+    ///
+    /// `D3DRS_POINTSCALEENABLE` scales the point size the vertex function
+    /// writes, and the rasterizer reads that size for point primitives alone,
+    /// so a line or triangle draw keys the function without the scale.
+    #[must_use]
+    pub fn without_point_scale(&self) -> Option<Self> {
+        self.key.point_scale().then(|| {
+            let mut key = self.key.clone();
+            key.flags.remove(FfVsFlags::POINT_SCALE);
+            Self {
+                key,
+                max_row_count: self.max_row_count,
+                reserved: [0; 6],
+            }
+        })
+    }
+}
+
+/// Fixed-function pixel source record, with initialized reserved bytes.
+///
+/// The API thread sends the key as it built it, with the stages and constant
+/// rows that key reads; the encoder keys the shader by a copy holding the
+/// key's canonical form ([`FfPsKey::canonical`]) and the stages and rows it
+/// reads.
 #[repr(C, align(8))]
 pub struct FixedPsSource {
     pub key: FfPsKey,

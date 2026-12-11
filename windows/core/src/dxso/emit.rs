@@ -59,7 +59,8 @@ bitflags::bitflags! {
         /// the `[[flat]]` interpolation qualifier so the diffuse/specular
         /// colours come from the provoking (first) vertex instead of being
         /// perspective-interpolated. Folded into the PS cache key so FLAT and
-        /// GOURAUD draws get distinct libraries.
+        /// GOURAUD draws get distinct libraries; a programmable PS that reads
+        /// neither colour keys without it.
         const FLAT_SHADE = 1 << 1;
         /// `D3DRS_SRGBWRITEENABLE != 0` on a target that takes the write through its linear view.
         ///
@@ -92,7 +93,8 @@ bitflags::bitflags! {
         /// A PS writing `oDepth` computes the value but does not export it:
         /// D3D9 discards the write, while Metal rejects a pipeline whose
         /// fragment function declares a depth output against no depth
-        /// attachment. Folded into the PS cache key.
+        /// attachment. Folded into the PS cache key of a PS that writes
+        /// depth only.
         const NO_DEPTH_ATTACHMENT = 1 << 4;
         /// A sampler slot this draw binds carries a LOD bias or an explicit-LOD clamp.
         ///
@@ -132,9 +134,14 @@ bitflags::bitflags! {
 ///
 /// Covers the features that aren't part of the per-stage pixel combiner state.
 ///
-/// `alpha_func` is the D3DCMP_* value for the alpha test; `fog_mode` mirrors
-/// `FfVsKey::fog_mode` and gates the PS-side fog blend (0 = no blend
-/// emitted).
+/// `alpha_func` is the D3DCMP_* value for the alpha test, `D3DCMP_NEVER` to
+/// `D3DCMP_GREATEREQUAL`, or 0 for no test (a disabled test, `D3DCMP_ALWAYS`
+/// and an out-of-range value alike). `fog_mode` is 1 when the PS blends the
+/// interpolated vertex fog factor and 0 when it does not; the vertex formula
+/// lives in `FfVsKey::fog_mode`, which the PS never reads.
+///
+/// A programmable PS keys on the subset its program reads:
+/// [`super::ProgramReads::narrow_ps_variant`] clears the rest per draw.
 // Copy is required by the encoder's pass-specific key adjustment and cache-key probes.
 // The key contains only narrow masks and flags; no resource or heap storage is copied.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -212,14 +219,16 @@ pub struct VariantKey {
     /// IMPLICIT per-pixel projective divide (coord ÷ its `.w`) before sampling
     /// that stage; `ps_1_4` projects via DZ/DW modifiers and `ps_2_0`+ ignore
     /// TTFF, so the SM1 emitter consumes this only for `shader_minor < 4`.
-    /// Folded in at draw time (the FF PS uses its own `FfPsKey` mask). Part of
-    /// the PS cache key.
+    /// Folded in at draw time (the FF PS uses its own `FfPsKey` mask), and
+    /// for a programmable PS only for the stages an instruction projects
+    /// that are not bound to a cube. Part of the PS cache key.
     pub tt_projected_mask: u8,
-    /// Bit `i` set ⇒ colour attachment `i` is present in the render pass.
+    /// Bit `i` set ⇒ colour attachment `i` is present in the render pass and the PS writes `oCi`.
     ///
     /// The programmable PS exports `[[color(i)]]` only for attachments that
     /// are both present here and written by the shader (see
-    /// `DxsoProgram::color_out_mask`); a write to any other `oCi` sinks into
+    /// `DxsoProgram::color_out_mask`), so the draw keys the present
+    /// attachments the shader writes; a write to any other `oCi` sinks into
     /// a plain local. Metal rejects a pipeline whose fragment function writes
     /// a colour slot the pass leaves unbound, so the mask must match the
     /// pass exactly. Bit 0 is implied: the emitter ORs it in, so the
@@ -475,36 +484,25 @@ pub const POS_FIXUP_DEPTH_BIAS_MSL: &str = concat!(
     "    out.position = _pos;\n",
 );
 
-/// Default VS / PS entry-point names used when callers don't supply one.
+/// The VS / PS entry-point names of every library the layer builds.
 ///
-/// Those callers are the tests and the offline `disasm` tool.
-///
-/// Production paths route through the `_named` variants with stable
-/// per-shader-id strings so each Metal pipeline state in Xcode's capture
-/// inspector shows a distinct function name (`mtld3d_vs_ff_5f3a0001`,
-/// `mtld3d_ps_sm3_a2b1c4d8`, …).
-pub const DEFAULT_VS_ENTRY: &str = "mtld3d_vs";
-pub const DEFAULT_PS_ENTRY: &str = "mtld3d_ps";
+/// One name per stage keeps the entry point out of what tells two bodies
+/// apart: keys whose shaders emit the same text emit the same MSL and share
+/// one library (`CachedKind::entry_name`). Xcode tells the libraries apart by
+/// their labels, which carry the body id.
+pub const VS_ENTRY: &str = "mtld3d_vs";
+pub const PS_ENTRY: &str = "mtld3d_ps";
 
-/// Emit MSL for a vertex shader using the default `mtld3d_vs` entry name.
+/// Emit MSL for a vertex shader with every input provided, no clip planes and 2D vertex samplers.
 ///
 /// # Errors
 ///
-/// See [`emit_vs_programmable_named`].
+/// See [`emit_vs_programmable_with`].
 pub fn emit_vs_programmable(vs: &DxsoProgram) -> Result<String, EmitError> {
-    emit_vs_programmable_named(vs, DEFAULT_VS_ENTRY, u16::MAX, 0, VsSamplerKinds::default())
+    emit_vs_programmable_with(vs, u16::MAX, 0, VsSamplerKinds::default())
 }
 
-/// Emit MSL for a pixel shader using the default `mtld3d_ps` entry name.
-///
-/// # Errors
-///
-/// See [`emit_ps_programmable_named`].
-pub fn emit_ps_programmable(ps: &DxsoProgram, variant: VariantKey) -> Result<String, EmitError> {
-    emit_ps_programmable_named(ps, variant, DEFAULT_PS_ENTRY)
-}
-
-/// Emit MSL for a vertex shader, naming the function `entry`.
+/// Emit MSL for a vertex shader under the draw's inputs, clip planes and vertex sampler kinds.
 ///
 /// # Errors
 ///
@@ -512,9 +510,8 @@ pub fn emit_ps_programmable(ps: &DxsoProgram, variant: VariantKey) -> Result<Str
 /// [`EmitError::UnsupportedInstruction`] for opcodes not yet lowered;
 /// [`EmitError::UnsupportedRegisterKind`] for register classes outside the
 /// SM2/SM3 set we model.
-pub fn emit_vs_programmable_named(
+pub fn emit_vs_programmable_with(
     vs: &DxsoProgram,
-    entry: &str,
     provided_mask: u16,
     clip_plane_count: u8,
     sampler_kinds: VsSamplerKinds,
@@ -540,7 +537,6 @@ pub fn emit_vs_programmable_named(
         &mut out,
         vs,
         &VsFunctionKey {
-            entry,
             provided_mask,
             clip_plane_count,
             sampler_kinds,
@@ -610,18 +606,14 @@ fn relative_float_register_ceiling(prog: &DxsoProgram) -> u32 {
     }
 }
 
-/// Emit MSL for a pixel shader, naming the function `entry`.
+/// Emit MSL for a pixel shader under `variant`.
 ///
 /// # Errors
 ///
 /// [`EmitError::WrongShaderType`] if `ps.shader_type` isn't [`ShaderType::Pixel`];
 /// [`EmitError::UnsupportedInstruction`] / [`EmitError::UnsupportedRegisterKind`]
-/// per [`emit_vs_programmable_named`].
-pub fn emit_ps_programmable_named(
-    ps: &DxsoProgram,
-    variant: VariantKey,
-    entry: &str,
-) -> Result<String, EmitError> {
+/// per [`emit_vs_programmable_with`].
+pub fn emit_ps_programmable(ps: &DxsoProgram, variant: VariantKey) -> Result<String, EmitError> {
     if ps.shader_type != ShaderType::Pixel {
         return Err(EmitError::WrongShaderType);
     }
@@ -642,7 +634,7 @@ pub fn emit_ps_programmable_named(
     if variant.flags.contains(VariantFlags::VPOS_SCALE) && ps.reads_vpos() {
         w(&mut out, crate::ps_draw::PS_DRAW_MSL);
     }
-    emit_ps_function(&mut out, ps, variant, entry, &inputs)?;
+    emit_ps_function(&mut out, ps, variant, &inputs)?;
     Ok(out)
 }
 
@@ -661,7 +653,7 @@ fn w(out: &mut String, s: &str) {
 /// `select(hi, lo, cond)` returns `cond ? lo : hi` per component; the `pow`
 /// domain is guarded with `max(c, 0)` so a negative lane never yields a NaN
 /// (that lane always selects the linear branch anyway). Shared by the FF PS
-/// emitter (`ff::emit_ps_ff_named`).
+/// emitter (`ff::emit_ps_ff`).
 pub fn emit_srgb_write_helper(out: &mut String) {
     w(
         out,
@@ -775,13 +767,12 @@ fn emit_varyings(out: &mut String, flat: bool, clip_planes: u8, extras: &[Semant
 
 /// Per-variant inputs to [`emit_vs_function`].
 ///
-/// The vertex signature depends on more than the parsed program: the entry
-/// name, which vertex attributes the declaration provides, how many user clip
-/// planes the draw enables, and the texture kind bound at each vertex fetch
-/// slot. Bundled so the emitter takes one parameter instead of four positional
-/// integers of near-identical type.
-struct VsFunctionKey<'a> {
-    entry: &'a str,
+/// The vertex signature depends on more than the parsed program: which vertex
+/// attributes the declaration provides, how many user clip planes the draw
+/// enables, and the texture kind bound at each vertex fetch slot. Bundled so
+/// the emitter takes one parameter instead of three positional integers of
+/// near-identical type.
+struct VsFunctionKey {
     provided_mask: u16,
     clip_plane_count: u8,
     sampler_kinds: VsSamplerKinds,
@@ -790,13 +781,12 @@ struct VsFunctionKey<'a> {
 fn emit_vs_function(
     out: &mut String,
     vs: &DxsoProgram,
-    key: &VsFunctionKey<'_>,
+    key: &VsFunctionKey,
     outputs: Option<&VsOutputs>,
 ) -> Result<(), EmitError> {
-    let entry = key.entry;
     let provided_mask = key.provided_mask;
     let clip_plane_count = key.clip_plane_count;
-    let _ = writeln!(out, "vertex Varyings {entry}(");
+    let _ = writeln!(out, "vertex Varyings {VS_ENTRY}(");
     w(out, "    VertexIn in [[stage_in]],\n");
     let _ = write!(
         out,
@@ -1227,7 +1217,6 @@ fn emit_ps_function(
     out: &mut String,
     ps: &DxsoProgram,
     variant: VariantKey,
-    entry: &str,
     inputs: &PsInputs,
 ) -> Result<(), EmitError> {
     // PS 2.0 DCL usage is structural only — the register kind fixes the
@@ -1271,16 +1260,10 @@ fn emit_ps_function(
     // both `oC0 [[color(0)]]` and `oDepth [[depth(any)]]` instead of
     // a bare float4. Pre-scan so we only pay the struct cost when the
     // shader actually writes oDepth (most don't). A write inside a
-    // subroutine counts: `call` inline-expands it into this function.
-    let has_depth_out = ps.all_instructions().any(|i| {
-        // Explicit `oDepth` write, or an SM1 op that writes fragment depth
-        // as a side effect (`texdepth`, `texm3x2depth`) — both route through
-        // the `_depth_storage` / `PsOut` path below.
-        matches!(i.opcode, Opcode::TexDepth | Opcode::TexM3x2Depth)
-            || i.dst
-                .as_ref()
-                .is_some_and(|d| d.reg.kind == RegKind::DepthOut)
-    });
+    // subroutine counts: `call` inline-expands it into this function. Both
+    // the explicit write and the SM1 side-effect ops route through the
+    // `_depth_storage` / `PsOut` path below.
+    let has_depth_out = ps.writes_depth();
     // The value is still computed (writes route through `_depth_storage`),
     // but it only reaches `[[depth(any)]]` when the pass has a depth
     // attachment: see `VariantFlags::NO_DEPTH_ATTACHMENT`.
@@ -1322,9 +1305,9 @@ fn emit_ps_function(
         .any(|i| matches!(i.opcode, Opcode::TexBem | Opcode::TexBemL | Opcode::Bem));
 
     if returns_struct {
-        let _ = writeln!(out, "fragment PsOut {entry}(");
+        let _ = writeln!(out, "fragment PsOut {PS_ENTRY}(");
     } else {
-        let _ = writeln!(out, "fragment float4 {entry}(");
+        let _ = writeln!(out, "fragment float4 {PS_ENTRY}(");
     }
     let point_sprite = variant.flags.contains(VariantFlags::POINT_SPRITE);
     if point_sprite {
@@ -1995,17 +1978,22 @@ impl<'a> EmitContext<'a> {
         idx < 16 && (self.ps_depth_fetch_mask & (1u16 << idx)) != 0
     }
 
-    /// True when texture stage `idx` has `D3DTTFF_PROJECTED`.
+    /// True when `inst` divides its coordinate by `.w` before sampling.
     ///
-    /// The SM1 emitter should apply the implicit per-pixel projective divide
-    /// before sampling.
-    fn is_tt_projected(&self, idx: u16) -> bool {
-        idx < 8
-            && (self.ps_tt_projected_mask & (1u8 << idx)) != 0
-            && !matches!(
-                self.samplers.and_then(|m| m.get(&idx)),
-                Some(TextureType::TextureCube)
-            )
+    /// The instruction must read a stage's `D3DTTFF_PROJECTED` flag
+    /// ([`Instruction::projected_stage`], which also decides which stages a
+    /// variant keeps the flag for), the stage must have the flag, and the
+    /// stage must not be bound to a cube, whose direction takes no divide.
+    fn is_tt_projected(&self, inst: &Instruction) -> bool {
+        inst.projected_stage(self.shader_major, self.shader_minor)
+            .is_some_and(|idx| {
+                idx < 8
+                    && (self.ps_tt_projected_mask & (1u8 << idx)) != 0
+                    && !matches!(
+                        self.samplers.and_then(|m| m.get(&idx)),
+                        Some(TextureType::TextureCube)
+                    )
+            })
     }
 
     /// True for Shader Model 1 (`vs_1_1` / `ps_1_0`..`1_4`).
@@ -2226,7 +2214,7 @@ fn translate_instruction(
                 // origin (matching the FF PS path + the reference's divisor-0
                 // → black).
                 let raw = register_read_expr(dst.reg, ctx)?;
-                if ctx.is_tt_projected(sampler_idx) {
+                if ctx.is_tt_projected(inst) {
                     format!(
                         "((({raw}).w != 0.0) ? float4(({raw}).xyz / ({raw}).w, 1.0) \
                          : float4(0.0, 0.0, 0.0, 1.0))"
@@ -2390,7 +2378,7 @@ fn translate_instruction(
             // so divide `.xyz` by it before perturbing (a `.w` of 0 reads the
             // origin), matching the implicit divide the plain `tex`/`texld` path
             // applies; the divided coordinate's `.w` is 1.
-            let (bx, by, bz, bw) = if ctx.is_tt_projected(n) {
+            let (bx, by, bz, bw) = if ctx.is_tt_projected(inst) {
                 let divided =
                     |c: char| format!("((({coord}).w != 0.0) ? ({coord}).{c} / ({coord}).w : 0.0)");
                 (
@@ -2955,6 +2943,8 @@ fn register_read_expr(reg: Register, ctx: &EmitContext) -> Result<String, EmitEr
                     "float4(0.0)".to_owned()
                 }
             } else {
+                // An input no `dcl` names reads colour `N`, which
+                // `DxsoProgram::reads_color_input` counts as a colour read.
                 ctx.ps_input_map
                     .and_then(|m| m.get(&reg.index))
                     .cloned()

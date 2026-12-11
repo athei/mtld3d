@@ -78,14 +78,16 @@ pub fn create_render_pipeline(
     desc.setRasterSampleCount(params.sample_count.max(1) as usize);
     desc.setAlphaToCoverageEnabled(params.flags.contains(PipelineRsFlags::ALPHA_TO_COVERAGE));
 
-    // Pipeline-state label = `<vs_name> + <ps_name>`. Surfaces in Xcode's
-    // Frame Capture timeline + pipeline-state list views as the per-shader
-    // identifier; without this every pipeline shows the generic Metal
-    // default. The function names already carry kind+id (e.g.
-    // `mtld3d_vs_ff_5f3a0001`), so the concatenation is unambiguous.
+    // The functions' labels name their bodies (`mtld3d-vs-<body>`), where
+    // their names are one per stage, so the pipeline label joins the labels.
+    // A function built without one falls back to its name.
     {
-        let vs_name = vertex_function.name();
-        let ps_name = fragment_function.name();
+        let vs_name = vertex_function
+            .label()
+            .unwrap_or_else(|| vertex_function.name());
+        let ps_name = fragment_function
+            .label()
+            .unwrap_or_else(|| fragment_function.name());
         let suffix = if params
             .attach
             .contains(PipelineAttachFlags::HAS_COLOR_OUTPUT)

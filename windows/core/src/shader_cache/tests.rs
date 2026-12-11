@@ -5,7 +5,8 @@
 //! header-only file. Every one of those but the scrambled-frame case pins the
 //! `needs_compaction` verdict the pre-warm rewrite keys off. The file-level tests write real
 //! files under the system temp root and pin that many writers reaching a cold cache together
-//! still produce one header. Further tests cover header validation.
+//! still produce one header. Further tests cover header validation and the read-only inventory
+//! reader.
 
 use super::*;
 use crate::shader_key::vs_source_disk_key_programmable;
@@ -882,7 +883,7 @@ fn programmable_entry(kind: CachedKind) -> CacheEntry {
         )
     };
     let key = source.disk_key();
-    let msl = source.emit(&kind.entry_name(key)).expect("emit fixture");
+    let msl = source.emit().expect("emit fixture");
     CacheEntry::new(kind, key, msl, Some(source))
 }
 
@@ -1051,9 +1052,7 @@ fn retained_dxso_accepts_the_parsers_end_opcode_encoding() {
                 ShaderSource::pixel(&program, VariantKey::default())
             };
             let key = source.disk_key();
-            let expected = source
-                .emit(&kind.entry_name(key))
-                .expect("emit accepted shader");
+            let expected = source.emit().expect("emit accepted shader");
             let mut entry = CacheEntry::new(kind, key, "stale MSL".into(), Some(source));
             entry.emitter_version ^= 1;
             let mut records = read_records(&write_file(&[vec![entry]], true));
@@ -1118,4 +1117,173 @@ fn inventory_rejects_checksum_schema_and_payload_damage() {
     let frame = zstd::encode_all(&[0xff][..], ZSTD_APPEND_LEVEL).unwrap();
     push_chunk(&mut malformed, RECORD_KIND_BUNDLE, 0, &frame);
     assert!(read_stats(&malformed).is_err());
+}
+
+#[test]
+fn read_inventory_returns_every_record_of_every_emitter_with_its_source() {
+    let old_emitter = SHADER_EMITTER_VERSION ^ 1;
+    let mut entries = sample_entries();
+    entries.push(programmable_entry(CachedKind::Sm3Vs));
+    entries.push(programmable_entry(CachedKind::Sm2Ps));
+    for entry in entries.iter_mut().step_by(2) {
+        entry.emitter_version = old_emitter;
+    }
+    let mut recipe = sample_recipe();
+    recipe.ps = ShaderRecordRef::new(entries[1].kind, entries[1].key);
+    let recipe_key = recipe.disk_key();
+    for bundle in [false, true] {
+        let mut bytes = Vec::new();
+        write_header(&mut bytes);
+        if bundle {
+            write_bundle(&mut bytes, &entries, std::slice::from_ref(&recipe));
+        } else {
+            for entry in &entries {
+                write_record(&mut bytes, entry);
+            }
+            write_pipeline_record(&mut bytes, &recipe);
+        }
+        let inventory = read_inventory(&bytes).expect("current header");
+        assert!(inventory.intact);
+        assert_eq!(
+            inventory.records.shaders, entries,
+            "kind, key, MSL and source"
+        );
+        let fingerprints: Vec<u64> = inventory
+            .records
+            .shaders
+            .iter()
+            .map(CacheEntry::emitter_version)
+            .collect();
+        assert_eq!(
+            fingerprints,
+            [
+                old_emitter,
+                SHADER_EMITTER_VERSION,
+                old_emitter,
+                SHADER_EMITTER_VERSION,
+                old_emitter
+            ]
+        );
+        assert!(inventory.records.shaders[3].source().is_some());
+        assert!(inventory.records.shaders[4].source().is_some());
+        assert_eq!(inventory.records.pipelines.len(), 1);
+        assert_eq!(inventory.records.pipelines[0].disk_key(), recipe_key);
+        assert_eq!(
+            read_records(&bytes).shaders.len(),
+            3,
+            "the runtime reader drops source-less records of another emitter"
+        );
+    }
+}
+
+#[test]
+fn read_inventory_reports_damage_without_refusing_the_records_before_it() {
+    let bytes = write_file(&[sample_entries()], false);
+    let inventory = read_inventory(&bytes[..bytes.len() - 1]).expect("current header");
+    assert!(!inventory.intact);
+    assert_eq!(inventory.records.shaders, sample_entries()[..2]);
+}
+
+#[test]
+fn read_inventory_rejects_a_foreign_header_with_the_versions_found() {
+    let original = write_file(&[sample_entries()], true);
+    let mut schema = original.clone();
+    schema[12..16].copy_from_slice(&(SHADER_CACHE_SCHEMA_VERSION - 1).to_le_bytes());
+    let mut format = original.clone();
+    format[8..12].copy_from_slice(&(CACHE_FORMAT_VERSION + 1).to_le_bytes());
+    for (bytes, expected) in [
+        (
+            schema,
+            CacheHeader {
+                format_version: CACHE_FORMAT_VERSION,
+                shader_schema_version: SHADER_CACHE_SCHEMA_VERSION - 1,
+            },
+        ),
+        (
+            format,
+            CacheHeader {
+                format_version: CACHE_FORMAT_VERSION + 1,
+                shader_schema_version: SHADER_CACHE_SCHEMA_VERSION,
+            },
+        ),
+    ] {
+        match read_inventory(&bytes) {
+            Err(InventoryError::Incompatible(found)) => assert_eq!(found, expected),
+            Err(error) => panic!("wrong error: {error}"),
+            Ok(_) => panic!("a foreign header must not be read"),
+        }
+    }
+    let mut magic = original;
+    magic[0] ^= 1;
+    assert!(matches!(
+        read_inventory(&magic),
+        Err(InventoryError::WrongMagic)
+    ));
+    assert!(matches!(
+        read_inventory(&magic[..HEADER_LEN - 1]),
+        Err(InventoryError::WrongMagic)
+    ));
+}
+
+#[test]
+fn read_inventory_file_leaves_a_torn_or_foreign_file_untouched() {
+    let dir = scratch_dir("inventory-read-only");
+    let path = dir.join("mtld3d_shaders.bin");
+    let torn = write_file(&[sample_entries(), sample_entries()], false);
+    let torn = &torn[..torn.len() - 1];
+    let mut foreign = write_file(&[sample_entries()], true);
+    foreign[12] ^= 1;
+    for bytes in [torn, foreign.as_slice()] {
+        std::fs::write(&path, bytes).expect("write fixture");
+        let _ = read_inventory_file(&path);
+        assert_eq!(std::fs::read(&path).expect("file still there"), bytes);
+        assert!(!lock_path(&path).exists(), "no sidecar lock is created");
+    }
+    assert!(matches!(
+        read_inventory_file(&dir.join("absent.bin")),
+        Err(InventoryError::Io(_))
+    ));
+    std::fs::remove_dir_all(&dir).expect("remove scratch dir");
+}
+
+#[test]
+fn specialization_fields_name_each_input_that_differs() {
+    use crate::dxso::{VariantFlags, VariantKey, parse};
+
+    let program = parse(&[0xFFFF_0200, 0x0000_FFFF]).expect("parse DXSO");
+    let base = VariantKey::default();
+    let changed = VariantKey {
+        fog_mode: 1,
+        flags: VariantFlags::FLAT_SHADE,
+        ..base
+    };
+    let left = ShaderSource::pixel(&program, base).specialization_fields();
+    let right = ShaderSource::pixel(&program, changed).specialization_fields();
+    let differing: Vec<&str> = left
+        .iter()
+        .zip(&right)
+        .filter(|(l, r)| l.1 != r.1)
+        .map(|(l, r)| {
+            assert_eq!(l.0, r.0, "one order per stage");
+            l.0
+        })
+        .collect();
+    assert_eq!(differing, ["fog_mode", "FLAT_SHADE"]);
+    let vertex = parse(&[0xFFFE_0200, 0x0000_FFFF]).expect("parse DXSO");
+    let names: Vec<&str> =
+        ShaderSource::vertex(&vertex, 1, 2, crate::dxso::VsSamplerKinds::default())
+            .specialization_fields()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+    assert_eq!(
+        names,
+        [
+            "provided_input_mask",
+            "clip_plane_count",
+            "sampler_kinds.volume_mask",
+            "sampler_kinds.cube_mask",
+            "sampler_kinds.lod_table"
+        ]
+    );
 }

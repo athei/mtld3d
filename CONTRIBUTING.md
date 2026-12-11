@@ -414,12 +414,32 @@ base from before that change, so such a run names it in `ACCEPT`, and only
 that run: the next change to the count fails again. Against v0.11.0 or an
 older base, `cold_start`'s `prewarm.shaders` reads 98 in the base and 92 in
 the candidate. Since #1050 an unlit fixed-function draw no longer keys
-`D3DRS_SPECULARENABLE` into its vertex shader (`build_vs_flags` in
-`windows/core/src/ff_state.rs`), and the benchmark's 24 fixed-function
-combinations toggle specular on 12 unlit ones, so six pairs of them share
-one shader. Nothing goes unprepared: both legs pre-warm 196 pipelines with
-none failed or skipped, and every shader the candidate's cache holds is
-pre-warmed. Such a run takes `ACCEPT=prewarm.shaders`.
+`D3DRS_SPECULARENABLE` into its vertex shader (`canonicalize_lighting`,
+part of `FfVsKey::canonical` in `windows/core/src/dxso/ff.rs`), and the
+benchmark's 24 fixed-function combinations toggle specular on 12 unlit
+ones, so six pairs of them share one shader. Nothing goes unprepared: both
+legs pre-warm 196 pipelines with none failed or skipped, and every shader
+the candidate's cache holds is pre-warmed. Such a run takes
+`ACCEPT=prewarm.shaders`.
+
+Against a base that compiles one library per shader key, the shader keys
+whose MSL is identical share one library and, through its function, one
+pipeline. Body sharing leaves the per-key counts alone:
+`perf.cache_libs_count` and `prewarm.shaders` still count keys.
+`perf.cache_bodies_count`, the libraries, is new in the candidate. Against a
+base from before the canonical fixed-function keys and the narrowed
+variants, a benchmark whose draws differ only in state their shaders do not
+read makes fewer keys, so `perf.cache_libs_count`, `prewarm.shaders`,
+`cache.shaders`, `cache.ff_shaders`, `cache.pipelines`, `prewarm.pipelines`
+and `perf.cache_pipelines_count` can read lower; that comparison names them
+in `ACCEPT` too. `perf.cache_pipelines_count` and `cold_start`'s
+`prewarm.pipelines` read lower in a benchmark whose keys share a body, by the
+pipelines that differed only in which key's function they named, and
+`prewarm.duplicates` reads higher by as many. Such a run takes
+`ACCEPT=` naming the counts that moved. In `make bench-host`, every
+`host_emit_<corpus>` row's exact `msl.bytes_total` and `msl.bytes_max` read
+lower against a base that names entry points after kind and key, whether or
+not any keys share a body: every entry name got shorter.
 
 `make bench-host` is the one benchmark that needs no Wine: it times DXSO
 parsing and MSL emission on this machine over two synthetic corpora and any
@@ -483,6 +503,16 @@ game's count, but never closer than 5. A `shape` line without the state keys
 still parses: its state mix prints as not reported and is not judged. Run it
 by hand when building or reshaping a scene that stands for a game; it is no
 gate.
+
+`make cache-inventory CACHE='<path> <path>'` runs the host emitter of `make
+bench-host` with `--inventory`, which times nothing: per cache, it counts the
+shader records that hold the same MSL body under different keys, the
+pipeline recipes left once recipes name their shaders by body, and the
+distinct pipeline keys among them. To read a cache whose path has a space,
+copy it into a directory whose path has none and name that directory; the
+Makefile target's comment gives the forms `CACHE` takes. It reads only
+caches of this build's container format and shader schema, and names the
+versions of any other.
 
 Bench numbers come from `PROD=1 PERF=1` builds only; `make bench-ab` builds
 both legs that way and refuses any other profile, since `release` carries

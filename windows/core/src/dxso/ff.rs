@@ -44,8 +44,8 @@ use mtld3d_types::{
     D3DTOP_BUMPENVMAP, D3DTOP_BUMPENVMAPLUMINANCE, D3DTOP_DISABLE, D3DTOP_DOTPRODUCT3, D3DTOP_LERP,
     D3DTOP_MODULATE, D3DTOP_MODULATE2X, D3DTOP_MODULATE4X, D3DTOP_MODULATEALPHA_ADDCOLOR,
     D3DTOP_MODULATECOLOR_ADDALPHA, D3DTOP_MODULATEINVALPHA_ADDCOLOR,
-    D3DTOP_MODULATEINVCOLOR_ADDALPHA, D3DTOP_MULTIPLYADD, D3DTOP_SELECTARG1, D3DTOP_SELECTARG2,
-    D3DTOP_SUBTRACT,
+    D3DTOP_MODULATEINVCOLOR_ADDALPHA, D3DTOP_MULTIPLYADD, D3DTOP_PREMODULATE, D3DTOP_SELECTARG1,
+    D3DTOP_SELECTARG2, D3DTOP_SUBTRACT,
 };
 
 use super::{
@@ -54,8 +54,8 @@ use super::{
         write_fog_blend, write_point_sprite_prologue,
     },
     link::{
-        MAX_LINKED_INPUTS, Semantic, passthrough_extras, write_extra_members,
-        write_passthrough_inputs, write_passthrough_outputs,
+        MAX_LINKED_INPUTS, Semantic, passthrough_carries_fog, passthrough_extras,
+        write_extra_members, write_passthrough_inputs, write_passthrough_outputs,
     },
 };
 
@@ -105,6 +105,9 @@ bitflags::bitflags! {
     #[repr(transparent)]
     pub struct FfVsFlags: u16 {
         /// Vertex declaration has a NORMAL element.
+        ///
+        /// Canonicalized on the encoder: clear on a pre-transformed layout,
+        /// which reads no normal.
         const HAS_NORMAL = 1 << 0;
         /// Vertex declaration has a COLOR0 element (diffuse).
         const HAS_COLOR0 = 1 << 1;
@@ -124,14 +127,15 @@ bitflags::bitflags! {
         /// `D3DRS_COLORVERTEX`, which gates the material-source override.
         ///
         /// When clear, the resolver ignores `*_source` and always reads
-        /// from the material constant. Canonicalized at key build: only set
-        /// on a lit draw, the one branch that reads it.
+        /// from the material constant. Canonicalized on the encoder: only set
+        /// on a lit draw with a material source that reads a vertex colour
+        /// the vertex carries.
         const COLOR_VERTEX = 1 << 5;
         /// `D3DRS_SPECULARENABLE`.
         ///
         /// Gates per-light Blinn-Phong specular emission into `color1`; when
         /// clear, a lit `color1` is the vertex specular colour, or zero
-        /// without one. Canonicalized at key build: only set on a lit draw,
+        /// without one. Canonicalized on the encoder: only set on a lit draw,
         /// since the unlit `color1` is the vertex specular colour either way.
         const SPECULAR_ENABLE = 1 << 6;
         /// `D3DRS_INDEXEDVERTEXBLENDENABLE`: the world-matrix index source.
@@ -140,19 +144,21 @@ bitflags::bitflags! {
         /// `world_palette[idx[i]]`; when clear, sequential matrices
         /// `world_palette[0..count]` are used. Only set when the declaration
         /// carries BLENDINDICES (`DECLARED_INDICES`): without them the
-        /// render state blends the sequential matrices.
+        /// render state blends the sequential matrices. Canonicalized on the
+        /// encoder: clear without blending.
         const VERTEX_BLEND_INDEXED = 1 << 7;
         /// Vertex declaration has a BLENDINDICES element.
         ///
         /// Mirrored into the key so adding the indices attribute triggers a
-        /// fresh shader variant.
+        /// fresh shader variant. Canonicalized on the encoder: clear without
+        /// blending, which declares no indices attribute.
         const DECLARED_INDICES = 1 << 8;
         /// `D3DRS_LOCALVIEWER` — selects the specular view-vector model.
         ///
         /// Per-vertex `normalize(-posEye)` when set (the D3D9 default), the
-        /// constant infinite-viewer `(0, 0, -1)` when clear. Canonicalized at
-        /// key build: only set when lighting + specular are both on, so draws
-        /// that never read V don't fork variants.
+        /// constant infinite-viewer `(0, 0, -1)` when clear. Canonicalized on
+        /// the encoder: only set on a lit, specular draw with a normal and an
+        /// active light, the one case that computes V.
         const LOCAL_VIEWER = 1 << 9;
         // Bit 10 was DIFFUSE_DECLARED_UNBOUND: a COLOR0 on a stream nothing
         // feeds now reaches the shader as zeros through the stream's
@@ -166,7 +172,7 @@ bitflags::bitflags! {
         /// The FF VS then renormalizes the eye-space normal that lighting and
         /// texgen share; when clear (the D3D9 default) the transformed normal
         /// keeps its magnitude, so a non-unit normal scales the lighting and
-        /// the generated coordinates. Canonicalized at key build: only set
+        /// the generated coordinates. Canonicalized on the encoder: only set
         /// when something reads the normal.
         const NORMALIZE_NORMALS = 1 << 12;
         /// Vertex declaration has a PSIZE element (`D3DFVF_PSIZE`).
@@ -176,8 +182,8 @@ bitflags::bitflags! {
         const HAS_PSIZE = 1 << 13;
         /// `D3DRS_POINTSCALEENABLE`: the point size is attenuated by eye distance.
         ///
-        /// Only ever set on an untransformed layout; pre-transformed vertices
-        /// have no eye-space distance to scale by.
+        /// Canonicalized on the encoder: clear on a pre-transformed layout,
+        /// which has no eye-space distance to scale by.
         const POINT_SCALE = 1 << 14;
         /// Computed vertex fog uses distance from the eye instead of Z.
         ///
@@ -226,9 +232,10 @@ pub struct FfVsKey {
     /// `D3DRS_DIFFUSEMATERIALSOURCE` (0 = `MCS_MATERIAL`, 1 = `MCS_COLOR1`, 2 = `MCS_COLOR2`).
     ///
     /// Routed through `resolve_mat` at the diffuse modulation site. This and
-    /// the other three sources are canonicalized at key build to
-    /// `MCS_MATERIAL` unless `COLOR_VERTEX` is set, the only case that reads
-    /// them.
+    /// the other three sources are canonicalized on the encoder to
+    /// `MCS_MATERIAL` unless the draw is lit, `COLOR_VERTEX` is set and the
+    /// vertex carries the colour the source names, the only case that reads
+    /// a vertex colour.
     pub diffuse_source: u8,
     /// `D3DRS_AMBIENTMATERIALSOURCE`.
     ///
@@ -238,7 +245,8 @@ pub struct FfVsKey {
     /// `D3DRS_SPECULARMATERIALSOURCE`.
     ///
     /// Routed through `resolve_mat` to weight the specular sum after the
-    /// light loop; canonicalized as `diffuse_source` is.
+    /// light loop; canonicalized as `diffuse_source` is, and to
+    /// `MCS_MATERIAL` without `SPECULAR_ENABLE`, which computes no sum.
     pub specular_source: u8,
     /// `D3DRS_EMISSIVEMATERIALSOURCE`.
     ///
@@ -252,7 +260,9 @@ pub struct FfVsKey {
     /// and both `D3DRS_FOGVERTEXMODE` and `D3DRS_FOGTABLEMODE` are
     /// `D3DFOG_NONE`. A non-`NONE` table mode fogs per-pixel and holds this at
     /// 0. XYZRHW vertices bypass the vertex-fog computation, so a `HAS_RHW`
-    /// draw carries either 0 (fog off, or table fog) or 4.
+    /// draw carries either 0 (fog off, or table fog) or 4. Canonicalized on
+    /// the encoder: 4 without a specular colour reads the unfogged default and
+    /// keys as 0, unless a pre-transformed draw passes `FOG0` through.
     pub fog_mode: u8,
     /// Per-stage `D3DTSS_TEXCOORDINDEX`, narrowed to a byte by [`tci_entry`].
     ///
@@ -261,9 +271,12 @@ pub struct FfVsKey {
     /// 4 = SPHEREMAP; higher values are undefined and fall back to passthru
     /// with a one-shot warn), the low nibble the input coordinate set
     /// (0..7), the two halves the D3D9 value itself carries. Read them with
-    /// [`FfVsKey::tci_mode`] and [`FfVsKey::tci_set`]. Canonicalized at key
-    /// build: zero for every stage at or past `tex_coord_count`, which the
-    /// shader writes as a zero coordinate whatever its TCI.
+    /// [`FfVsKey::tci_mode`] and [`FfVsKey::tci_set`]. Canonicalized on the
+    /// encoder: zero for every stage at or past `tex_coord_count`, which the
+    /// shader writes as a zero coordinate whatever its TCI; set 0 for a
+    /// generated coordinate; mode 0 for a pre-transformed vertex and an
+    /// undefined mode; set 7 for a stage that reads a zero coordinate, from
+    /// a set the stream lacks or a normal the vertex lacks.
     pub tci: [u8; 8],
     /// The declaration elements a pre-transformed draw passes to the pixel stage by semantic.
     ///
@@ -276,18 +289,26 @@ pub struct FfVsKey {
     /// Indexed by coord-set (= `usage_index`); `0` if the set is absent.
     /// Mirrors `FfVsLayout::tex_coord_dims`. The texcoord-transform emission
     /// uses this to expand a `FLOATn` coordinate per the D3D9 fixed-function
-    /// rule before the per-stage texture matrix multiply.
+    /// rule before the per-stage texture matrix multiply. Canonicalized on
+    /// the encoder: zero for every set no emitted stage passes through.
     pub tex_coord_dims: [u8; 8],
     /// Per-stage texture-transform flags packed: low 3 bits = count, bit 4 = `D3DTTFF_PROJECTED`.
     ///
-    /// Canonicalized at key build: zero for every stage at or past
-    /// `tex_coord_count`, as `tci` is.
+    /// Canonicalized on the encoder: zero for every stage at or past
+    /// `tex_coord_count`, as `tci` is, and on a pre-transformed vertex;
+    /// `PROJECTED` clear where no component carries a divisor (`COUNT4`, or
+    /// a passed-through coordinate with no component).
     pub tt_flags: [u8; 8],
     /// Number of world matrices blended per vertex. `0` disables blending.
     ///
-    /// Derived from `D3DRS_VERTEXBLEND`.
+    /// Derived from `D3DRS_VERTEXBLEND`; canonicalized on the encoder to 0 on a
+    /// pre-transformed vertex, which is never blended.
     pub vertex_blend_count: u8,
     /// Number of weight lanes the vertex decl declares.
+    ///
+    /// Canonicalized on the encoder to 0 without blending and to 1 with it:
+    /// the function declares the weights attribute when there is one, and
+    /// the blend mode alone picks the lanes it reads.
     pub declared_weights_count: u8,
     /// User clip planes the draw applies (`vs_draw::clip_plane_count`), 0..=6.
     ///
@@ -494,6 +515,62 @@ const ARG0_COLOR_SELECTOR_SHIFT: u8 = 2;
 /// Where the alpha ARG0 selector sits in [`FfStageFlags`].
 const ARG0_ALPHA_SELECTOR_SHIFT: u8 = 5;
 
+/// `D3DTOP_DISABLE` as a stage key byte.
+const DISABLE_BYTE: u8 = D3DTOP_DISABLE.to_le_bytes()[0];
+/// `D3DTOP_SELECTARG1` as a stage key byte.
+const SELECT_ARG1_BYTE: u8 = D3DTOP_SELECTARG1.to_le_bytes()[0];
+/// `D3DTOP_ADD` as a stage key byte.
+const ADD_BYTE: u8 = D3DTOP_ADD.to_le_bytes()[0];
+/// `D3DTOP_SELECTARG1` of `D3DTA_CURRENT`, the operation a missing texture's reader takes.
+const SELECT_CURRENT: (u8, [u8; 3]) = (SELECT_ARG1_BYTE, [0, D3DTA_CURRENT.to_le_bytes()[0], 0]);
+
+/// A stage at or past the end of the cascade, as the key holds it.
+const DISABLED_STAGE: FfStage = FfStage {
+    color_op: DISABLE_BYTE,
+    color_arg1: 0,
+    color_arg2: 0,
+    alpha_op: 0,
+    alpha_arg1: 0,
+    alpha_arg2: 0,
+    flags: FfStageFlags::empty(),
+};
+
+/// The canonical stage for every active stage the emitter writes nothing for.
+///
+/// Two kinds exist: a stage writing a temporary nothing reads, and a
+/// bump-environment stage that neither displaces nor scales the next stage's
+/// sample. A `D3DTOP_BUMPENVMAP` stage without a texture is the second kind
+/// wherever it stands, so it stands for both.
+const SILENT_STAGE: FfStage = FfStage {
+    color_op: D3DTOP_BUMPENVMAP.to_le_bytes()[0],
+    color_arg1: 0,
+    color_arg2: 0,
+    alpha_op: DISABLE_BYTE,
+    alpha_arg1: 0,
+    alpha_arg2: 0,
+    flags: FfStageFlags::empty(),
+};
+
+/// Where one texture stage's result alpha comes from.
+enum AlphaRole {
+    /// The colour operation writes all four channels (`D3DTOP_DOTPRODUCT3`).
+    FromColor,
+    /// The register keeps its alpha: a disabled or bump-environment alpha operation.
+    Kept,
+    /// The alpha operation reads a missing texture and takes CURRENT.
+    Fallback,
+    /// The alpha operation's own expression.
+    Op,
+}
+
+/// A stage-local value whose readers decide whether the emitter writes it.
+enum StageLocal {
+    /// The stage's texture sample, `t{i}`.
+    Texture,
+    /// The temporary register, `temp`.
+    Temp,
+}
+
 /// Register receiving one whole texture-stage result.
 // Copy lets the stage setter accept this scalar selector by value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -682,6 +759,111 @@ impl FfStage {
         u32::from(self.color_op) == D3DTOP_BUMPENVMAPLUMINANCE && self.is_bump_env()
     }
 
+    /// Where this stage's result alpha comes from, which [`stage_expressions`] emits.
+    fn alpha_role(self) -> AlphaRole {
+        if self.color_writes_alpha() {
+            AlphaRole::FromColor
+        } else if u32::from(self.alpha_op) == D3DTOP_DISABLE {
+            AlphaRole::Kept
+        } else if self.alpha_uses_unbound_fallback() {
+            AlphaRole::Fallback
+        } else if is_bump_env_op(u32::from(self.alpha_op)) {
+            AlphaRole::Kept
+        } else {
+            AlphaRole::Op
+        }
+    }
+
+    /// Whether this stage's emitted expressions name `local`.
+    ///
+    /// Meaningful for a stage with expressions, one that is not a
+    /// bump-environment stage. A side taking the unbound-texture rule reads
+    /// CURRENT alone, and an alpha the colour writes or the stage keeps names
+    /// nothing.
+    fn expressions_read(self, local: &StageLocal) -> bool {
+        let reads = |(op, args)| op_reads_local(op, args, self.has_texture(), local);
+        (!self.color_uses_unbound_fallback() && reads(self.color_operation()))
+            || (matches!(self.alpha_role(), AlphaRole::Op) && reads(self.alpha_operation()))
+    }
+
+    /// The colour operation and arguments the emitter writes ([`emitted_operation`]).
+    fn color_operation(self) -> (u8, [u8; 3]) {
+        emitted_operation(self.color_op, self.color_args(), self.has_texture())
+    }
+
+    /// The alpha operation and arguments the emitter writes ([`emitted_operation`]).
+    fn alpha_operation(self) -> (u8, [u8; 3]) {
+        emitted_operation(self.alpha_op, self.alpha_args(), self.has_texture())
+    }
+
+    /// This stage as the operations its expressions are written from.
+    ///
+    /// Each side keys the operation and arguments the emitter writes
+    /// ([`emitted_operation`]). A side that takes the unbound-texture rule
+    /// reads CURRENT whatever its operation and arguments, which is the text
+    /// of `D3DTOP_SELECTARG1` of `D3DTA_CURRENT`. An alpha the colour operation
+    /// writes or the stage keeps keys as `D3DTOP_DISABLE`. A bump-environment
+    /// stage writes no register, and with no argument it names no missing
+    /// texture, so it keys its colour operation and its texture alone.
+    fn canonical(self) -> Self {
+        let mut out = Self {
+            color_op: self.color_op,
+            alpha_op: DISABLE_BYTE,
+            flags: self
+                .flags
+                .intersection(FfStageFlags::HAS_TEXTURE | FfStageFlags::RESULT_TEMP),
+            ..Self::default()
+        };
+        if self.is_bump_env() {
+            out.flags.remove(FfStageFlags::RESULT_TEMP);
+            return out;
+        }
+        let (color_op, [arg0, arg1, arg2]) = if self.color_uses_unbound_fallback() {
+            SELECT_CURRENT
+        } else {
+            self.color_operation()
+        };
+        out.color_op = color_op;
+        out.color_arg1 = arg1;
+        out.color_arg2 = arg2;
+        out.set_color_arg0(arg0);
+        let alpha = match self.alpha_role() {
+            AlphaRole::FromColor | AlphaRole::Kept => None,
+            AlphaRole::Fallback => Some(SELECT_CURRENT),
+            AlphaRole::Op => Some(self.alpha_operation()),
+        };
+        if let Some((alpha_op, [arg0, arg1, arg2])) = alpha {
+            out.alpha_op = alpha_op;
+            out.alpha_arg1 = arg1;
+            out.alpha_arg2 = arg2;
+            out.set_alpha_arg0(arg0);
+        }
+        out
+    }
+
+    /// Whether the stage writes the temporary register while nothing reads it.
+    ///
+    /// Such a write is dead: the emitter writes nothing for the stage, its
+    /// sample included. `reads_temp` is [`FfPsKey::reads_temp`] of the cascade.
+    const fn writes_dead_temp(self, reads_temp: bool) -> bool {
+        matches!(self.result(), FfStageResult::Temp) && !reads_temp
+    }
+
+    /// Whether the alpha side's text is the stage's own result register, bare.
+    ///
+    /// Such an alpha writes the register's alpha back to itself, the text a
+    /// kept alpha writes.
+    fn alpha_selects_own_register(self) -> bool {
+        let own = match self.result() {
+            FfStageResult::Current => D3DTA_CURRENT,
+            FfStageResult::Temp => D3DTA_TEMP,
+        };
+        let (op, [_, arg1, _]) = self.alpha_operation();
+        matches!(self.alpha_role(), AlphaRole::Op)
+            && op == SELECT_ARG1_BYTE
+            && u32::from(arg1) == own
+    }
+
     fn references_texture_factor(self) -> bool {
         let selects_factor = |a: u8| selects(a, D3DTA_TFACTOR);
         u32::from(self.color_op) == D3DTOP_BLENDFACTORALPHA
@@ -720,13 +902,34 @@ pub struct FfPsKey {
 }
 
 impl FfPsKey {
-    /// Stages the emitted fragment function declares a texture and sampler for.
+    /// The stages of the active cascade, ahead of the first `D3DTOP_DISABLE` colour operation.
+    fn active_stages(&self) -> &[FfStage] {
+        let count = self
+            .stages
+            .iter()
+            .take_while(|s| u32::from(s.color_op) != D3DTOP_DISABLE)
+            .count();
+        &self.stages[..count]
+    }
+
+    /// Whether a stage's expressions read the temporary register.
     ///
-    /// Bit `i` is set for every stage ahead of the first `D3DTOP_DISABLE` that
-    /// carries a bound texture, which is exactly the set `emit_ps` writes
-    /// `[[texture(i)]]` / `[[sampler(i)]]` arguments for. A stage outside the
-    /// mask is one the shader never samples, so binding the game's texture
-    /// there costs encoder work no draw reads.
+    /// The register is a local of the fragment function whose readers are the
+    /// active cascade's own expressions. With no reader, the register and every
+    /// stage writing it are dead.
+    fn reads_temp(&self) -> bool {
+        self.active_stages()
+            .iter()
+            .any(|stage| !stage.is_bump_env() && stage.expressions_read(&StageLocal::Temp))
+    }
+
+    /// Stages ahead of the first `D3DTOP_DISABLE` that carry a bound texture, as a bit mask.
+    ///
+    /// On a canonical key ([`Self::canonical`]) these are exactly the stages
+    /// the emitted fragment function samples, since the pass keeps a stage's
+    /// texture only where the function samples it. A stage outside the mask
+    /// is one the shader never samples, so binding the game's texture there
+    /// costs encoder work no draw reads.
     #[must_use]
     pub fn sampled_stage_mask(&self) -> u16 {
         let mut mask = 0u16;
@@ -739,6 +942,144 @@ impl FfPsKey {
             }
         }
         mask
+    }
+
+    /// Stages whose texture the emitted fragment function samples, as a bit mask.
+    ///
+    /// Bit `i` is set for exactly the stages `emit_ps` declares
+    /// `[[texture(i)]]` / `[[sampler(i)]]` arguments for and samples. A stage
+    /// with expressions samples when one of them names its texture, unless it
+    /// writes a temporary nothing reads, which is never emitted. A
+    /// bump-environment stage samples when it has a texture and the next stage
+    /// samples, since its texel feeds that stage's lookup and nothing else. The
+    /// walk runs from the last active stage back so the next stage's bit is
+    /// known first, which also covers consecutive bump stages.
+    fn emitted_stage_mask(&self) -> u16 {
+        let reads_temp = self.reads_temp();
+        let mut mask = 0u16;
+        for (i, stage) in self.active_stages().iter().enumerate().rev() {
+            let samples = if stage.is_bump_env() {
+                stage.has_texture() && mask & (1u16 << (i + 1)) != 0
+            } else {
+                !stage.writes_dead_temp(reads_temp) && stage.expressions_read(&StageLocal::Texture)
+            };
+            mask |= u16::from(samples) << i;
+        }
+        mask
+    }
+
+    /// This key as the fragment function it emits, so two keys that emit one function are one key.
+    ///
+    /// State the cascade never reads then forks no shader:
+    ///
+    /// - Each active stage keys the operations its expressions are written
+    ///   from, as the emitter rewrites them.
+    /// - An alpha that writes its own register's alpha back keys as a kept
+    ///   alpha, which writes the same line. A kept alpha does not read the
+    ///   temporary, so where such alphas are the temporary's only readers,
+    ///   the first of them keeps reading it and the rest key as kept.
+    /// - A stage the emitter writes nothing for keys as one silent stage: a
+    ///   stage writing a temporary nothing reads, and a bump-environment stage
+    ///   whose next stage does not sample, or that has neither a texture to
+    ///   displace with nor a luminance scale. Silent stages that end the
+    ///   cascade end it at the first of them instead.
+    /// - A stage keeps its texture only where the function samples it
+    ///   (`emitted_stage_mask`): any other stage's texture is neither
+    ///   declared nor named. Only a sampled stage's coordinate is divided, so
+    ///   only its projected bit stays.
+    /// - Every stage past the cascade is a bare `D3DTOP_DISABLE`.
+    #[must_use]
+    pub fn canonical(&self) -> Self {
+        let active = self.active_stages().len();
+        let mut stages = [DISABLED_STAGE; 8];
+        for (out, stage) in stages.iter_mut().zip(self.active_stages()) {
+            *out = stage.canonical();
+        }
+        let mut key = Self {
+            stages,
+            specular_add: self.specular_add,
+            tt_projected_mask: self.tt_projected_mask,
+        };
+        key.keep_own_register_alphas();
+        let reads_temp = key.reads_temp();
+        let sampled = key.emitted_stage_mask();
+        let silent = (0..active).fold(0u16, |mask, i| {
+            let stage = key.stages[i];
+            let writes_nothing = if stage.is_bump_env() {
+                !key.bump_env_feeds_next(i, sampled)
+            } else {
+                stage.writes_dead_temp(reads_temp)
+            };
+            mask | (u16::from(writes_nothing) << i)
+        });
+        for (i, stage) in key.stages[..active].iter_mut().enumerate() {
+            if silent & (1u16 << i) != 0 {
+                *stage = SILENT_STAGE;
+            }
+            stage
+                .flags
+                .set(FfStageFlags::HAS_TEXTURE, sampled & (1u16 << i) != 0);
+        }
+        for stage in key.stages[..active].iter_mut().rev() {
+            if *stage != SILENT_STAGE {
+                break;
+            }
+            *stage = DISABLED_STAGE;
+        }
+        key.tt_projected_mask &= sampled.to_le_bytes()[0];
+        key
+    }
+
+    /// Key every alpha that writes its own register's alpha back as a kept alpha, the same line.
+    ///
+    /// A kept alpha reads no register, while one selecting the temporary is a
+    /// reader that keeps the temporary and its writers emitted. Where the
+    /// temporary has no other reader, the first such alpha on a stage writing
+    /// it stays a reader, so the temporary stays live.
+    fn keep_own_register_alphas(&mut self) {
+        let active = self.active_stages().len();
+        let mut temp_reader = None;
+        for (i, stage) in self.stages[..active].iter_mut().enumerate() {
+            if stage.is_bump_env() || matches!(stage.alpha_role(), AlphaRole::FromColor) {
+                continue;
+            }
+            let own_temp = stage.result() == FfStageResult::Temp;
+            if stage.alpha_selects_own_register() {
+                if own_temp && temp_reader.is_none() {
+                    temp_reader = Some(i);
+                }
+                stage.alpha_op = DISABLE_BYTE;
+                stage.alpha_arg1 = 0;
+            }
+        }
+        if let Some(i) = temp_reader
+            && !self.reads_temp()
+        {
+            let first_kept = self.stages[..active]
+                .iter()
+                .position(|s| {
+                    !s.is_bump_env()
+                        && s.result() == FfStageResult::Temp
+                        && matches!(s.alpha_role(), AlphaRole::Kept)
+                })
+                .unwrap_or(i);
+            self.stages[first_kept].alpha_op = SELECT_ARG1_BYTE;
+            self.stages[first_kept].alpha_arg1 = D3DTA_TEMP.to_le_bytes()[0];
+        }
+    }
+
+    /// Whether bump-environment stage `stage` displaces or scales the next stage's sample.
+    ///
+    /// It displaces the next stage's coordinate with its own texel and scales
+    /// the next stage's sample by its luminance terms, so it feeds that sample
+    /// when the next stage samples (`sampled`, [`Self::emitted_stage_mask`])
+    /// and it has a texture or a luminance scale. Otherwise the emitter writes
+    /// nothing for it and binds no bump-environment uniform for it.
+    fn bump_env_feeds_next(&self, stage: usize, sampled: u16) -> bool {
+        let bump = self.stages[stage];
+        bump.is_bump_env()
+            && sampled & (1u16 << (stage + 1)) != 0
+            && (bump.has_texture() || bump.is_bump_env_luminance())
     }
 
     /// Number of fragment constant rows read by the active combiner cascade.
@@ -791,8 +1132,9 @@ pub const fn ff_attr_index_for_semantic(usage: u8, usage_index: u8) -> Option<u1
     }
 }
 
+/// Emit the MSL of the fixed-function vertex shader for `vs_key`.
 #[must_use]
-pub fn emit_vs_ff_named(vs_key: &FfVsKey, entry: &str) -> String {
+pub fn emit_vs_ff(vs_key: &FfVsKey) -> String {
     let mut out = String::new();
     out.push_str("#include <metal_stdlib>\n");
     out.push_str("using namespace metal;\n\n");
@@ -808,7 +1150,7 @@ pub fn emit_vs_ff_named(vs_key: &FfVsKey, entry: &str) -> String {
     if reads_eye_normal(vs_key) && vs_key.vertex_blend_count == 0 {
         emit_normal_matrix_helpers(&mut out);
     }
-    emit_vs(&mut out, vs_key, entry);
+    emit_vs(&mut out, vs_key);
     out
 }
 
@@ -824,6 +1166,286 @@ fn reads_eye_normal(vs: &FfVsKey) -> bool {
     let texgen_reads_normal = (0..active).any(|stage| matches!(vs.tci_mode(stage), 1 | 3 | 4));
     let lit_reads_normal = vs.lighting_enabled() && vs.light_active_mask != 0;
     vs.has_normal() && !vs.has_rhw() && (texgen_reads_normal || lit_reads_normal)
+}
+
+/// The input coordinate set a stage reading no set keys, past every set a stream can carry.
+const ABSENT_SET: u8 = 7;
+
+/// The MSL of a raw texture coordinate that reads zero.
+const ZERO_COORDINATE: &str = "float4(0.0)";
+
+/// The raw coordinate a stage's TCI writes before the texture transform.
+enum RawCoordinate {
+    /// Input set `set` of dimension `dim`; 0 when the stream lacks it, which reads zero.
+    Set { set: u8, dim: u8 },
+    /// A coordinate the TCI mode generates, of three components.
+    Generated(TexGen),
+    /// `CAMERASPACENORMAL` of a vertex without a normal: the zero normal, of three components.
+    ZeroNormal,
+}
+
+/// A texture coordinate generation mode, the high word of `D3DTSS_TEXCOORDINDEX`.
+///
+/// One variant per mode the emitter writes text for, so a mode added here
+/// needs its text in `emit_vs` before the match there compiles.
+enum TexGen {
+    /// `D3DTSS_TCI_CAMERASPACENORMAL`, mode 1.
+    CameraSpaceNormal,
+    /// `D3DTSS_TCI_CAMERASPACEPOSITION`, mode 2.
+    CameraSpacePosition,
+    /// `D3DTSS_TCI_CAMERASPACEREFLECTIONVECTOR`, mode 3.
+    CameraSpaceReflection,
+    /// `D3DTSS_TCI_SPHEREMAP`, mode 4.
+    SphereMap,
+}
+
+impl TexGen {
+    /// The generation mode TCI mode `mode` names; `None` for passthrough and the undefined modes.
+    const fn from_tci_mode(mode: u8) -> Option<Self> {
+        match mode {
+            1 => Some(Self::CameraSpaceNormal),
+            2 => Some(Self::CameraSpacePosition),
+            3 => Some(Self::CameraSpaceReflection),
+            4 => Some(Self::SphereMap),
+            _ => None,
+        }
+    }
+
+    /// The TCI mode nibble the canonical key keeps for this mode.
+    const fn tci_mode(self) -> u8 {
+        match self {
+            Self::CameraSpaceNormal => 1,
+            Self::CameraSpacePosition => 2,
+            Self::CameraSpaceReflection => 3,
+            Self::SphereMap => 4,
+        }
+    }
+}
+
+impl RawCoordinate {
+    /// The coordinate's dimension, which the texture transform pads and projects by.
+    const fn dim(&self) -> u8 {
+        match self {
+            Self::Set { dim, .. } => *dim,
+            Self::Generated(_) | Self::ZeroNormal => 3,
+        }
+    }
+
+    /// Whether the coordinate is [`ZERO_COORDINATE`].
+    const fn reads_zero(&self) -> bool {
+        matches!(self, Self::Set { dim: 0, .. } | Self::ZeroNormal)
+    }
+}
+
+impl FfVsKey {
+    /// Whether the lit vertex reads the specular material power and the view vector `V`.
+    ///
+    /// Their readers are the half-angle and the power term inside the
+    /// per-light block, so they need an active light slot as much as they
+    /// need a normal and `D3DRS_SPECULARENABLE`.
+    const fn lit_specular(&self) -> bool {
+        self.lighting_enabled()
+            && self.has_normal()
+            && self.specular_enable()
+            && self.light_active_mask != 0
+    }
+
+    /// The vertex colours the material sources may read, and whether they may read one.
+    fn material_color_flags(&self) -> MatColorFlags {
+        let mut flags = MatColorFlags::empty();
+        flags.set(MatColorFlags::COLOR_VERTEX, self.color_vertex());
+        flags.set(MatColorFlags::HAS_COLOR0, self.has_color0());
+        flags.set(MatColorFlags::HAS_COLOR1, self.has_color1());
+        flags
+    }
+
+    /// The raw coordinate stage `stage` writes.
+    ///
+    /// A pre-transformed vertex has no eye space and passes every mode
+    /// through, as an untransformed one passes an undefined mode through.
+    fn raw_coordinate(&self, stage: usize) -> RawCoordinate {
+        let generated = if self.has_rhw() {
+            None
+        } else {
+            TexGen::from_tci_mode(self.tci_mode(stage))
+        };
+        match generated {
+            Some(TexGen::CameraSpaceNormal) if !self.has_normal() => RawCoordinate::ZeroNormal,
+            Some(mode) => RawCoordinate::Generated(mode),
+            None => {
+                let set = self.tci_set(stage);
+                RawCoordinate::Set {
+                    set,
+                    dim: input_dim(self, u32::from(set)),
+                }
+            }
+        }
+    }
+
+    /// The key with every value the emitted vertex function does not read cleared.
+    ///
+    /// Two states whose keys share a canonical form emit one function, so
+    /// they share one shader and one pipeline. Each rule follows a branch of
+    /// the emitter, and the readers of the constant sections only lose rows
+    /// the function never reads.
+    #[must_use]
+    pub fn canonical(&self) -> Self {
+        let mut key = self.clone();
+        key.canonicalize_lighting();
+        key.canonicalize_inputs();
+        key.canonicalize_coordinates();
+        key.canonicalize_fog();
+        key
+    }
+
+    /// Clear the lighting state an unlit draw, a missing normal or no light leaves unread.
+    fn canonicalize_lighting(&mut self) {
+        let lit = self.lighting_enabled();
+        self.flags
+            .set(FfVsFlags::SPECULAR_ENABLE, lit && self.specular_enable());
+        let colours = self.material_color_flags();
+        let read = |source: u8| {
+            if lit && source_reads_vertex_colour(source, colours) {
+                source
+            } else {
+                0
+            }
+        };
+        self.diffuse_source = read(self.diffuse_source);
+        self.ambient_source = read(self.ambient_source);
+        self.emissive_source = read(self.emissive_source);
+        // Without specular lighting the specular colour leaves the material out.
+        self.specular_source = if self.specular_enable() {
+            read(self.specular_source)
+        } else {
+            0
+        };
+        let reads_vertex_colour = [
+            self.diffuse_source,
+            self.ambient_source,
+            self.specular_source,
+            self.emissive_source,
+        ] != [0; 4];
+        self.flags.set(FfVsFlags::COLOR_VERTEX, reads_vertex_colour);
+        self.flags.set(
+            FfVsFlags::LOCAL_VIEWER,
+            self.local_viewer() && self.lit_specular(),
+        );
+        self.flags.set(
+            FfVsFlags::NORMALIZE_NORMALS,
+            self.normalize_normals() && reads_eye_normal(self),
+        );
+    }
+
+    /// Clear the normal, blend and point-scale state the function does not read.
+    ///
+    /// A pre-transformed vertex is neither lit, generated nor blended, and
+    /// has no eye-space distance to scale a point size by. With
+    /// blending on, the function declares the weights when the vertex has any,
+    /// whatever their count, since the blend mode alone picks the lanes it reads.
+    fn canonicalize_inputs(&mut self) {
+        if self.has_rhw() {
+            self.flags
+                .remove(FfVsFlags::HAS_NORMAL | FfVsFlags::POINT_SCALE);
+            self.vertex_blend_count = 0;
+        }
+        if self.vertex_blend_count == 0 {
+            self.declared_weights_count = 0;
+            self.flags
+                .remove(FfVsFlags::DECLARED_INDICES | FfVsFlags::VERTEX_BLEND_INDEXED);
+        } else {
+            self.declared_weights_count = self.declared_weights_count.min(1);
+        }
+    }
+
+    /// Key each stage by the coordinate it writes, and each set by whether a stage reads it.
+    ///
+    /// A stage past `tex_coord_count` writes a zero coordinate. A generated
+    /// coordinate reads no set; a pre-transformed vertex passes every mode
+    /// through with no transform; an undefined mode passes the set through.
+    /// A set the stream lacks reads as zero whichever it is, and a projected
+    /// flag no component carries divides by nothing.
+    fn canonicalize_coordinates(&mut self) {
+        let active = usize::from(self.tex_coord_count).min(8);
+        let rhw = self.has_rhw();
+        let mut routed = 0u8;
+        for stage in 0..8 {
+            if stage >= active {
+                self.tci[stage] = 0;
+                self.tt_flags[stage] = 0;
+                continue;
+            }
+            let mode = self.tci_mode(stage);
+            if rhw && matches!(mode, 1..=4) {
+                mtld3d_shared::log_once_warn!(target: super::LOG_TARGET,
+                    "dxso FF: TCI mode {mode} on XYZRHW stage {stage}: eye space undefined, falling back to passthru"
+                );
+            } else if mode > 4 {
+                mtld3d_shared::log_once_warn!(target: super::LOG_TARGET, "dxso FF: TCI mode {mode} is undefined → passthru");
+            }
+            let coordinate = self.raw_coordinate(stage);
+            let dim = coordinate.dim();
+            let flags = if rhw {
+                0
+            } else {
+                canonical_tt_flags(self.tt_flags[stage], dim)
+            };
+            // The zero normal writes the absent set's text unless a transform
+            // pads its third component, which an absent set does not have.
+            let absent = coordinate.reads_zero()
+                && (dim == 0 || flags == 0)
+                && self.input_tex_coord_count <= ABSENT_SET;
+            self.tci[stage] = match coordinate {
+                _ if absent => tci_entry(0, ABSENT_SET),
+                RawCoordinate::Generated(mode) => tci_entry(mode.tci_mode(), 0),
+                RawCoordinate::ZeroNormal => tci_entry(1, 0),
+                RawCoordinate::Set { set, .. } => {
+                    if dim != 0 {
+                        routed |= 1 << set;
+                    }
+                    tci_entry(0, set)
+                }
+            };
+            self.tt_flags[stage] = flags;
+        }
+        for (set, dim) in self.tex_coord_dims.iter_mut().enumerate() {
+            if routed & (1 << set) == 0 {
+                *dim = 0;
+            }
+        }
+    }
+
+    /// Clear a supplied fog factor the vertex lacks, and the range flag outside computed fog.
+    ///
+    /// Without a specular colour the supplied factor is the unfogged default,
+    /// as it is with fog off, unless a passed-through `FOG0` would take the
+    /// fog member that the supplied factor otherwise holds.
+    fn canonicalize_fog(&mut self) {
+        if self.fog_mode == 4 && !self.has_color1() && !passthrough_carries_fog(self.passthrough) {
+            self.fog_mode = 0;
+        }
+        self.flags.set(
+            FfVsFlags::RANGE_FOG,
+            self.flags.contains(FfVsFlags::RANGE_FOG) && matches!(self.fog_mode, 1..=3),
+        );
+    }
+}
+
+/// A stage's texture-transform flags as the emitter reads them.
+///
+/// `dim` is the dimension of the stage's raw coordinate, 0 when it reads
+/// none. A count outside 2..=4 passes the coordinate through. `COUNT4` keeps
+/// all four transformed components whether projected or not, and a
+/// passed-through coordinate with no component has no divisor to copy.
+fn canonical_tt_flags(flags: u8, dim: u8) -> u8 {
+    let count = tt_count(flags);
+    let count = if (2..=4).contains(&count) { count } else { 0 };
+    let reads_projected = if count == 0 { dim >= 1 } else { count != 4 };
+    if tt_projected(flags) && reads_projected {
+        count | 0x10
+    } else {
+        count
+    }
 }
 
 /// Emit the generalised cross product the FF VS builds its normal matrix from.
@@ -845,8 +1467,9 @@ fn emit_normal_matrix_helpers(out: &mut String) {
     out.push_str("}\n\n");
 }
 
+/// Emit the MSL of the fixed-function pixel shader for `ps_key` under `variant`.
 #[must_use]
-pub fn emit_ps_ff_named(ps_key: &FfPsKey, variant: VariantKey, entry: &str) -> String {
+pub fn emit_ps_ff(ps_key: &FfPsKey, variant: VariantKey) -> String {
     let mut out = String::new();
     out.push_str("#include <metal_stdlib>\n");
     out.push_str("using namespace metal;\n\n");
@@ -859,7 +1482,7 @@ pub fn emit_ps_ff_named(ps_key: &FfPsKey, variant: VariantKey, entry: &str) -> S
     if variant.flags.contains(VariantFlags::SRGB_WRITE) {
         super::emit::emit_srgb_write_helper(&mut out);
     }
-    emit_ps(&mut out, ps_key, variant, entry);
+    emit_ps(&mut out, ps_key, variant);
     out
 }
 
@@ -937,7 +1560,7 @@ fn masked_input_rhs(vs: &FfVsKey, stage: usize, src: u32) -> String {
                 "dxso FF: stage {stage} passthru coord-set {src} not in vertex stream (input_tex_coord_count={}) → float4(0)",
                 vs.input_tex_coord_count
             );
-            "float4(0.0)".to_string()
+            ZERO_COORDINATE.to_string()
         }
     }
 }
@@ -1189,8 +1812,8 @@ fn emit_vertex_blend(out: &mut String, vs: &FfVsKey, needs_normal: bool) {
 //
 // The encoder-side builder in `windows/d3d9/src/ff_state.rs` packs this layout;
 // changes here must stay in sync.
-fn emit_vs(out: &mut String, vs: &FfVsKey, entry: &str) {
-    let _ = writeln!(out, "vertex Varyings {entry}(");
+fn emit_vs(out: &mut String, vs: &FfVsKey) {
+    let _ = writeln!(out, "vertex Varyings {}(", super::VS_ENTRY);
     out.push_str("    VertexIn in [[stage_in]],\n");
     let _ = writeln!(
         out,
@@ -1277,12 +1900,6 @@ fn emit_vs(out: &mut String, vs: &FfVsKey, entry: &str) {
         // We still honour the coord-set selector so a stage reading a
         // non-default set picks the right attribute.
         for i in 0..vs.tex_coord_count as usize {
-            let mode = vs.tci_mode(i);
-            if matches!(mode, 1..=4) {
-                mtld3d_shared::log_once_warn!(target: super::LOG_TARGET,
-                    "dxso FF: TCI mode {mode} on XYZRHW stage {i} — eye-space undefined, falling back to passthru"
-                );
-            }
             let src = u32::from(vs.tci_set(i));
             let n = input_dim(vs, src);
             let raw = masked_input_rhs(vs, i, src);
@@ -1354,13 +1971,7 @@ fn emit_vs(out: &mut String, vs: &FfVsKey, entry: &str) {
     // emitter takes a normal-less arm.
     let active = vs.tex_coord_count as usize;
     let needs_normal = reads_eye_normal(vs);
-    // The specular material power and view vector `V`: their readers are the
-    // half-angle and the power term inside the per-light block, so they need
-    // an active light slot as much as they need a normal.
-    let lit_specular = vs.lighting_enabled()
-        && vs.has_normal()
-        && vs.specular_enable()
-        && vs.light_active_mask != 0;
+    let lit_specular = vs.lit_specular();
     // The eye-space position: texgen reads it for CAMERASPACEPOSITION,
     // CAMERASPACEREFLECTIONVECTOR and SPHEREMAP. Lighting reads it for the
     // vertex-to-light vector of a POINT or SPOT slot and for the
@@ -1477,10 +2088,7 @@ fn emit_vs(out: &mut String, vs: &FfVsKey, entry: &str) {
         // math; everything else (material resolution, emissive, global and
         // per-light ambient) applies regardless.
         let has_n = vs.has_normal();
-        let mut mat_flags = MatColorFlags::empty();
-        mat_flags.set(MatColorFlags::COLOR_VERTEX, vs.color_vertex());
-        mat_flags.set(MatColorFlags::HAS_COLOR0, vs.has_color0());
-        mat_flags.set(MatColorFlags::HAS_COLOR1, vs.has_color1());
+        let mat_flags = vs.material_color_flags();
         let mat_diffuse = resolve_mat(vs.diffuse_source, 10, mat_flags);
         let mat_ambient = resolve_mat(vs.ambient_source, 11, mat_flags);
         let mat_specular = resolve_mat(vs.specular_source, 12, mat_flags);
@@ -1665,40 +2273,33 @@ fn emit_vs(out: &mut String, vs: &FfVsKey, entry: &str) {
     // must happen at sample time, not here). Implements the D3D9 D3DTTFF
     // texture-coordinate transform per the spec.
     for i in 0..vs.tex_coord_count as usize {
-        let mode = vs.tci_mode(i);
-        let src = u32::from(vs.tci_set(i));
-        let tt = vs.tt_flags[i];
-        let count = tt_count(tt); // 0 (passthru) or 2/3/4 (matrix transform)
-        let projected = tt_projected(tt);
-
         // Raw source coordinate `raw{i}` (components beyond its dimension `n`
         // already zeroed) and its dimension `n`.
-        let n: u8;
-        match mode {
-            0 => {
-                n = input_dim(vs, src);
+        let coordinate = vs.raw_coordinate(i);
+        let n = coordinate.dim();
+        let tt = canonical_tt_flags(vs.tt_flags[i], n);
+        let count = tt_count(tt); // 0 (passthru) or 2/3/4 (matrix transform)
+        let projected = tt_projected(tt);
+        match coordinate {
+            RawCoordinate::Set { set, .. } => {
+                let src = u32::from(set);
                 let _ = writeln!(out, "    float4 raw{i} = {};", masked_input_rhs(vs, i, src));
             }
-            1 => {
-                // A vertex without a normal reads a zero normal.
-                n = 3;
-                if vs.has_normal() {
-                    let _ = writeln!(out, "    float4 raw{i} = float4(n, 0.0);");
-                } else {
-                    let _ = writeln!(out, "    float4 raw{i} = float4(0.0);");
-                }
+            RawCoordinate::ZeroNormal => {
+                let _ = writeln!(out, "    float4 raw{i} = {ZERO_COORDINATE};");
             }
-            2 => {
-                n = 3;
+            RawCoordinate::Generated(TexGen::CameraSpaceNormal) => {
+                let _ = writeln!(out, "    float4 raw{i} = float4(n, 0.0);");
+            }
+            RawCoordinate::Generated(TexGen::CameraSpacePosition) => {
                 let _ = writeln!(out, "    float4 raw{i} = float4(posEye, 0.0);");
             }
-            3 => {
+            RawCoordinate::Generated(TexGen::CameraSpaceReflection) => {
                 // D3D9 defines R = 2 (E.N) N - E with E the unit vector from
                 // the vertex to the eye. `posEye` is the vertex in camera
                 // space, so `E_tci` = normalize(posEye) points the other way
                 // and R = E_tci - 2 (E_tci.N) N = reflect(E_tci, N). A vertex
                 // without a normal reads a zero normal, which leaves R = E.
-                n = 3;
                 let _ = writeln!(out, "    float4 raw{i};");
                 let _ = writeln!(out, "    {{");
                 out.push_str("        float3 E_tci = normalize(posEye);\n");
@@ -1710,14 +2311,13 @@ fn emit_vs(out: &mut String, vs: &FfVsKey, entry: &str) {
                 let _ = writeln!(out, "        raw{i} = float4(R_tci, 0.0);");
                 let _ = writeln!(out, "    }}");
             }
-            4 => {
-                // Sphere map of the reflection vector R = reflect(E, N), with
-                // E the unit eye-to-vertex direction:
+            RawCoordinate::Generated(TexGen::SphereMap) => {
+                // A sphere map of the reflection vector
+                // R = reflect(E, N), with E the unit eye-to-vertex direction:
                 // m = 2 * |R + (0, 0, -1)|, (u, v) = R.xy / m + 0.5. The
                 // coordinate has dimension 3 like the other generated modes,
                 // so a texture transform multiplies (u, v, 0, 1). A vertex
                 // without a normal reads a zero normal, which leaves R = E.
-                n = 3;
                 let _ = writeln!(out, "    float4 raw{i};");
                 let _ = writeln!(out, "    {{");
                 out.push_str("        float3 E_tci = normalize(posEye);\n");
@@ -1735,15 +2335,9 @@ fn emit_vs(out: &mut String, vs: &FfVsKey, entry: &str) {
                 );
                 let _ = writeln!(out, "    }}");
             }
-            _ => {
-                // Modes above SPHEREMAP are undefined.
-                mtld3d_shared::log_once_warn!(target: super::LOG_TARGET, "dxso FF: TCI mode {mode} is undefined → passthru");
-                n = input_dim(vs, src);
-                let _ = writeln!(out, "    float4 raw{i} = {};", masked_input_rhs(vs, i, src));
-            }
         }
 
-        if (2..=4).contains(&count) {
+        if count != 0 {
             // D3DTTFF_COUNT2..4: pad the first unbacked component to 1.0,
             // multiply by the texture matrix, keep `count` components (zero
             // the rest), and — when PROJECTED — copy the last kept component
@@ -1772,8 +2366,9 @@ fn emit_vs(out: &mut String, vs: &FfVsKey, entry: &str) {
         } else {
             // Passthru (DISABLE / COUNT1 / count > COUNT4): the masked raw
             // coordinate unchanged. PROJECTED copies the last provided
-            // component (index n-1) into `.w` as the divisor.
-            if projected && n >= 1 {
+            // component (index n-1) into `.w` as the divisor; a coordinate
+            // with no component keeps no projected flag.
+            if projected {
                 let comp = ['x', 'y', 'z', 'w'][(n - 1) as usize];
                 let _ = writeln!(
                     out,
@@ -1877,18 +2472,23 @@ bitflags::bitflags! {
 /// no colour of the kind the field names. A colour the declaration names on a
 /// stream nothing feeds is carried, and reads zero.
 fn resolve_mat(source: u8, mat_slot: u32, flags: MatColorFlags) -> String {
-    if flags.contains(MatColorFlags::COLOR_VERTEX) {
-        if source == 1 && flags.contains(MatColorFlags::HAS_COLOR0) {
-            return "in.v2".to_string();
-        }
-        if source == 2 && flags.contains(MatColorFlags::HAS_COLOR1) {
-            return "in.v3".to_string();
-        }
-        if source > 2 {
-            mtld3d_shared::log_once_warn!(target: super::LOG_TARGET, "dxso FF: unknown material source {source} → MCS_MATERIAL");
-        }
+    if source_reads_vertex_colour(source, flags) {
+        return if source == 1 { "in.v2" } else { "in.v3" }.to_string();
+    }
+    if flags.contains(MatColorFlags::COLOR_VERTEX) && source > 2 {
+        mtld3d_shared::log_once_warn!(target: super::LOG_TARGET, "dxso FF: unknown material source {source} → MCS_MATERIAL");
     }
     format!("vs_c[{mat_slot}]")
+}
+
+/// Whether a material source reads a vertex colour rather than the material constant.
+///
+/// `MCS_COLOR1` reads the diffuse and `MCS_COLOR2` the specular vertex colour,
+/// under `D3DRS_COLORVERTEX` and only when the vertex carries that colour.
+const fn source_reads_vertex_colour(source: u8, flags: MatColorFlags) -> bool {
+    flags.contains(MatColorFlags::COLOR_VERTEX)
+        && ((source == 1 && flags.contains(MatColorFlags::HAS_COLOR0))
+            || (source == 2 && flags.contains(MatColorFlags::HAS_COLOR1)))
 }
 
 // ── PS ──
@@ -1897,45 +2497,28 @@ fn resolve_mat(source: u8, mat_slot: u32, flags: MatColorFlags) -> String {
 // Alpha reference lives in a dedicated scalar buffer on slot 14 and fog
 // color in a dedicated float4 on slot 13 — same contract as the
 // user-shader path in `emit.rs::emit_ps_function`.
-fn emit_ps(out: &mut String, ps: &FfPsKey, variant: VariantKey, entry: &str) {
+fn emit_ps(out: &mut String, ps: &FfPsKey, variant: VariantKey) {
     // The cascade ends at the first DISABLE colour operation. Each stage's
     // expressions are built once; a bump-environment stage has none, since it
     // writes no register.
-    let active_count = ps
-        .stages
-        .iter()
-        .take_while(|s| u32::from(s.color_op) != D3DTOP_DISABLE)
-        .count();
-    let active = &ps.stages[..active_count];
+    let active = ps.active_stages();
     let exprs: Vec<Option<(String, StageAlpha)>> = active
         .iter()
         .enumerate()
         .map(|(i, stage)| (!stage.is_bump_env()).then(|| stage_expressions(*stage, i)))
         .collect();
-    // The temporary register is a local of this fragment invocation, not a
-    // texture or a draw. Its readers are the cascade's own expressions, which
-    // end at the first DISABLE, so a stage behind that one is not a reader and
-    // neither is an argument the operation discards. A stage whose result is
-    // the temporary contributes nothing else, so with no reader at all the
-    // register and every write to it are dead, and the declaration would be a
-    // local nothing reads, which Metal's compiler warns about. A stage that
-    // reads the temporary makes the register live and is therefore never one
-    // of the writes this drops. A stage that keeps its result register's alpha
-    // does not read that register: the value it keeps is already the
-    // register's own.
-    let reads_temp = exprs
-        .iter()
-        .flatten()
-        .any(|(color_expr, alpha)| names_local(color_expr, "temp") || alpha.names_local("temp"));
-    let sampled = cascade_sampled_stages(active, &exprs, reads_temp);
+    // With no reader the temporary's declaration would be a local nothing
+    // reads, which Metal's compiler warns about, so it and every write to it
+    // are dropped. A stage that reads the temporary makes the register live
+    // and is therefore never one of the writes this drops. A stage that keeps
+    // its result register's alpha does not read that register: the value it
+    // keeps is already the register's own.
+    let reads_temp = ps.reads_temp();
+    let sampled = ps.emitted_stage_mask();
     // A bump-environment stage reads its matrix and luminance terms only for a
     // next stage that samples: the matrix when its own texture displaces that
     // sample, the luminance terms when it scales it.
-    let reads_bump_env = active.windows(2).zip(1..).any(|(pair, next)| {
-        pair[0].is_bump_env()
-            && sampled & (1u16 << next) != 0
-            && (pair[0].has_texture() || pair[0].is_bump_env_luminance())
-    });
+    let reads_bump_env = (0..active.len()).any(|i| ps.bump_env_feeds_next(i, sampled));
     // Discover which stages sample a texture so we know which textures+samplers
     // to declare in the entry-point signature.
     // `D3DRS_MULTISAMPLEMASK` has no pipeline-state equivalent on Metal, so a
@@ -1946,9 +2529,9 @@ fn emit_ps(out: &mut String, ps: &FfPsKey, variant: VariantKey, entry: &str) {
     if writes_sample_mask {
         out.push_str("struct FfPsOut {\n    float4 oC0 [[color(0)]];\n");
         out.push_str("    uint oMask [[sample_mask]];\n};\n\n");
-        let _ = writeln!(out, "fragment FfPsOut {entry}(");
+        let _ = writeln!(out, "fragment FfPsOut {}(", super::PS_ENTRY);
     } else {
-        let _ = writeln!(out, "fragment float4 {entry}(");
+        let _ = writeln!(out, "fragment float4 {}(", super::PS_ENTRY);
     }
     let point_sprite = variant.flags.contains(VariantFlags::POINT_SPRITE);
     if point_sprite {
@@ -1991,11 +2574,8 @@ fn emit_ps(out: &mut String, ps: &FfPsKey, variant: VariantKey, entry: &str) {
             ",\n    constant float2 *subtexel [[buffer({PS_SUBTEXEL_SLOT})]]"
         );
     }
-    for (i, stage) in ps.stages.iter().enumerate() {
-        if u32::from(stage.color_op) == D3DTOP_DISABLE {
-            break;
-        }
-        if stage.has_texture() {
+    for i in 0..active.len() {
+        if sampled & (1u16 << i) != 0 {
             // A depth-format texture bound to this slot (sampleable shadow
             // map) must be declared `depth2d<float>` — Metal rejects binding a
             // `Depth32Float` texture to a `texture2d<float>` slot. Mirrors the
@@ -2040,7 +2620,7 @@ fn emit_ps(out: &mut String, ps: &FfPsKey, variant: VariantKey, entry: &str) {
             }
             continue;
         };
-        if stage.result() == FfStageResult::Temp && !reads_temp {
+        if stage.writes_dead_temp(reads_temp) {
             continue;
         }
         let result = match stage.result() {
@@ -2126,37 +2706,6 @@ fn emit_ps(out: &mut String, ps: &FfPsKey, variant: VariantKey, entry: &str) {
         out.push_str("    return oC0;\n");
     }
     out.push_str("}\n");
-}
-
-/// The stages of the active cascade whose texture the fragment function samples, as a bit mask.
-///
-/// A stage with expressions samples when one of them names its texture local,
-/// unless it writes a temporary nothing reads, which is never emitted. A
-/// bump-environment stage (`None` in `exprs`) samples when it has a texture
-/// and the next stage samples, since its texel feeds that stage's lookup and
-/// nothing else. The walk runs from the last active stage back so the next
-/// stage's bit is known first, which also covers consecutive bump stages: each
-/// one displaces the next one's own bump sample.
-fn cascade_sampled_stages(
-    active: &[FfStage],
-    exprs: &[Option<(String, StageAlpha)>],
-    reads_temp: bool,
-) -> u16 {
-    let mut mask = 0u16;
-    for (i, (stage, expressions)) in active.iter().zip(exprs).enumerate().rev() {
-        let samples = match expressions {
-            None => stage.has_texture() && mask & (1u16 << (i + 1)) != 0,
-            Some(_) if stage.result() == FfStageResult::Temp && !reads_temp => false,
-            Some((color_expr, alpha)) => {
-                let texture_local = format!("t{i}");
-                names_local(color_expr, &texture_local) || alpha.names_local(&texture_local)
-            }
-        };
-        if samples {
-            mask |= 1u16 << i;
-        }
-    }
-    mask
 }
 
 /// Emit stage `i`'s `t{i}` sample.
@@ -2337,15 +2886,6 @@ enum StageAlpha {
     Op(String),
 }
 
-impl StageAlpha {
-    fn names_local(&self, name: &str) -> bool {
-        match self {
-            Self::FromColor | Self::Kept => false,
-            Self::Op(expr) => names_local(expr, name),
-        }
-    }
-}
-
 /// The colour and alpha expressions one texture stage's result is assembled from.
 ///
 /// Unbound-texture "invalid op" handling: a stage with NO bound texture whose
@@ -2356,53 +2896,26 @@ impl StageAlpha {
 /// disabled alpha operation reads no argument, so it never takes that fallback.
 /// A bump-environment alpha operation that reads no missing texture keeps the
 /// alpha. A bump-environment colour operation has no expressions; the caller
-/// emits that stage itself.
+/// emits that stage itself. Every other operation is written as
+/// [`emitted_operation`] rewrites it.
 fn stage_expressions(stage: FfStage, i: usize) -> (String, StageAlpha) {
+    let has_texture = stage.has_texture();
     let color_expr = if stage.color_uses_unbound_fallback() {
         "current".to_string()
     } else {
-        let args = resolve_args(stage.color_op, stage.color_args(), i, stage.has_texture());
-        apply_op(stage.color_op, &args, i, stage.has_texture())
+        let (op, args) = stage.color_operation();
+        apply_op(op, &resolve_args(args, i, has_texture), i)
     };
-    let alpha = if stage.color_writes_alpha() {
-        StageAlpha::FromColor
-    } else if u32::from(stage.alpha_op) == D3DTOP_DISABLE {
-        StageAlpha::Kept
-    } else if stage.alpha_uses_unbound_fallback() {
-        StageAlpha::Op("current".to_string())
-    } else if is_bump_env_op(u32::from(stage.alpha_op)) {
-        StageAlpha::Kept
-    } else {
-        let args = resolve_args(stage.alpha_op, stage.alpha_args(), i, stage.has_texture());
-        StageAlpha::Op(apply_op_scalar(
-            stage.alpha_op,
-            &args,
-            i,
-            stage.has_texture(),
-        ))
+    let alpha = match stage.alpha_role() {
+        AlphaRole::FromColor => StageAlpha::FromColor,
+        AlphaRole::Kept => StageAlpha::Kept,
+        AlphaRole::Fallback => StageAlpha::Op("current".to_string()),
+        AlphaRole::Op => {
+            let (op, args) = stage.alpha_operation();
+            StageAlpha::Op(apply_op_scalar(op, &resolve_args(args, i, has_texture), i))
+        }
     };
     (color_expr, alpha)
-}
-
-/// Does an emitted stage expression read the local called `name`?
-///
-/// The identifier itself: a longer name that merely contains it is not a read,
-/// and neither is a field of something else. Taken off the emitted text rather
-/// than off the operation table because the two disagree. An argument the
-/// operation discards is resolved and then dropped (`D3DTOP_SELECTARG1`
-/// resolves arg2 and never emits it), an operation the emitter has no arm for
-/// keeps only its first argument, and `D3DTOP_BLENDTEXTUREALPHA` and
-/// `D3DTOP_BLENDTEXTUREALPHAPM` read the texture's alpha whether or not an
-/// argument names it. The text is what the function compiles, so an operation
-/// that names a local cannot read one the function never declared.
-fn names_local(expr: &str, name: &str) -> bool {
-    let bytes = expr.as_bytes();
-    let boundary = |b: u8| !(b.is_ascii_alphanumeric() || b == b'_');
-    expr.match_indices(name).any(|(at, _)| {
-        let before = at == 0 || (boundary(bytes[at - 1]) && bytes[at - 1] != b'.');
-        let end = at + name.len();
-        before && (end == bytes.len() || boundary(bytes[end]))
-    })
 }
 
 /// Does `op` consume ARG1 or ARG2 naming `selector`?
@@ -2420,6 +2933,66 @@ fn op_reads_argument(op: u8, arg1: u8, arg2: u8, selector: u32) -> bool {
     op != D3DTOP_DISABLE
         && ((selects(arg1, selector) && op != D3DTOP_SELECTARG2)
             || (selects(arg2, selector) && op != D3DTOP_SELECTARG1))
+}
+
+/// The operation and `[ARG0, ARG1, ARG2]` whose text the emitter writes for `op` over `args`.
+///
+/// Every slot the text does not contain is cleared, so an argument the
+/// operation discards forks no shader. An operation whose text is one of its
+/// arguments is `D3DTOP_SELECTARG1` of that argument: `D3DTOP_SELECTARG2`,
+/// `D3DTOP_PREMODULATE`, which the emitter does not implement and renders as
+/// its first argument, and `D3DTOP_BLENDTEXTUREALPHA` without a texture, whose
+/// zero texture alpha selects its second. `D3DTOP_BLENDTEXTUREALPHAPM` without
+/// a texture is the clamped sum of `D3DTOP_ADD`. These rewrites differ from
+/// [`op_reads_argument`], which decides the unbound-texture rule on the
+/// operation as set; a caller applies that rule first.
+fn emitted_operation(op: u8, [arg0, arg1, arg2]: [u8; 3], has_texture: bool) -> (u8, [u8; 3]) {
+    match u32::from(op) {
+        D3DTOP_SELECTARG2 => (SELECT_ARG1_BYTE, [0, arg2, 0]),
+        D3DTOP_BLENDTEXTUREALPHA if !has_texture => (SELECT_ARG1_BYTE, [0, arg2, 0]),
+        D3DTOP_BLENDTEXTUREALPHAPM if !has_texture => (ADD_BYTE, [0, arg1, arg2]),
+        D3DTOP_PREMODULATE => (SELECT_ARG1_BYTE, [0, arg1, 0]),
+        D3DTOP_MULTIPLYADD | D3DTOP_LERP => (op, [arg0, arg1, arg2]),
+        D3DTOP_MODULATE
+        | D3DTOP_MODULATE2X
+        | D3DTOP_MODULATE4X
+        | D3DTOP_ADD
+        | D3DTOP_ADDSIGNED
+        | D3DTOP_ADDSIGNED2X
+        | D3DTOP_SUBTRACT
+        | D3DTOP_ADDSMOOTH
+        | D3DTOP_BLENDDIFFUSEALPHA
+        | D3DTOP_BLENDTEXTUREALPHA
+        | D3DTOP_BLENDFACTORALPHA
+        | D3DTOP_BLENDTEXTUREALPHAPM
+        | D3DTOP_BLENDCURRENTALPHA
+        | D3DTOP_MODULATEALPHA_ADDCOLOR
+        | D3DTOP_MODULATECOLOR_ADDALPHA
+        | D3DTOP_MODULATEINVALPHA_ADDCOLOR
+        | D3DTOP_MODULATEINVCOLOR_ADDALPHA
+        | D3DTOP_DOTPRODUCT3 => (op, [0, arg1, arg2]),
+        _ => (op, [0, arg1, 0]),
+    }
+}
+
+/// Whether the text of `op` over `args`, both as [`emitted_operation`] returns them, names `local`.
+///
+/// A texture argument of a stage without a texture resolves to a constant,
+/// and the two texture-alpha blends name the texture whether or not an
+/// argument does.
+fn op_reads_local(op: u8, args: [u8; 3], has_texture: bool, local: &StageLocal) -> bool {
+    let names = |selector: u32| args.iter().any(|arg| selects(*arg, selector));
+    match local {
+        StageLocal::Temp => names(D3DTA_TEMP),
+        StageLocal::Texture => {
+            has_texture
+                && (names(D3DTA_TEXTURE)
+                    || matches!(
+                        u32::from(op),
+                        D3DTOP_BLENDTEXTUREALPHA | D3DTOP_BLENDTEXTUREALPHAPM
+                    ))
+        }
+    }
 }
 
 /// Whether the argument byte `arg` names the source `selector`, whatever its modifiers.
@@ -2444,23 +3017,15 @@ const fn pack_arg0_modifiers(carrier: u8, arg: u8) -> u8 {
 
 /// One operation's resolved argument expressions.
 struct OpArgs {
-    /// ARG0, resolved only for an operation [`op_reads_arg0`] names; empty otherwise.
     arg0: String,
     arg1: String,
     arg2: String,
 }
 
-/// Resolve `[ARG0, ARG1, ARG2]` of `op` on stage `stage`.
-fn resolve_args(op: u8, [arg0, arg1, arg2]: [u8; 3], stage: usize, has_texture: bool) -> OpArgs {
-    OpArgs {
-        arg0: if op_reads_arg0(u32::from(op)) {
-            resolve_arg(arg0, stage, has_texture)
-        } else {
-            String::new()
-        },
-        arg1: resolve_arg(arg1, stage, has_texture),
-        arg2: resolve_arg(arg2, stage, has_texture),
-    }
+/// Resolve `[ARG0, ARG1, ARG2]` on stage `stage`, as [`emitted_operation`] returns them.
+fn resolve_args(selectors: [u8; 3], stage: usize, has_texture: bool) -> OpArgs {
+    let [arg0, arg1, arg2] = selectors.map(|arg| resolve_arg(arg, stage, has_texture));
+    OpArgs { arg0, arg1, arg2 }
 }
 
 fn resolve_arg(arg: u8, stage: usize, has_texture: bool) -> String {
@@ -2505,11 +3070,13 @@ fn resolve_arg(arg: u8, stage: usize, has_texture: bool) -> String {
     expr
 }
 
-fn apply_op(op: u8, args: &OpArgs, stage: usize, has_texture: bool) -> String {
+/// The expression of `op`, an operation as [`emitted_operation`] returns it.
+///
+/// The two texture-alpha blends reach here only with a texture bound.
+fn apply_op(op: u8, args: &OpArgs, stage: usize) -> String {
     let (a, b) = (args.arg1.as_str(), args.arg2.as_str());
     match u32::from(op) {
         D3DTOP_SELECTARG1 => a.to_string(),
-        D3DTOP_SELECTARG2 => b.to_string(),
         D3DTOP_MODULATE => format!("({a} * {b})"),
         D3DTOP_MODULATE2X => format!("saturate(2.0 * {a} * {b})"),
         D3DTOP_MODULATE4X => format!("saturate(4.0 * {a} * {b})"),
@@ -2525,24 +3092,8 @@ fn apply_op(op: u8, args: &OpArgs, stage: usize, has_texture: bool) -> String {
         D3DTOP_BLENDDIFFUSEALPHA => {
             format!("({a} * in.color0.a + {b} * (1.0 - in.color0.a))")
         }
-        D3DTOP_BLENDTEXTUREALPHA => {
-            if has_texture {
-                format!("({a} * t{stage}.a + {b} * (1.0 - t{stage}.a))")
-            } else {
-                // Implicit-only missing textures use zero alpha, as in the
-                // premultiplied arm below, so the blend selects arg2.
-                b.to_string()
-            }
-        }
-        D3DTOP_BLENDTEXTUREALPHAPM => {
-            if has_texture {
-                format!("saturate({a} + {b} * (1.0 - t{stage}.a))")
-            } else {
-                // Implicit-only missing textures use zero alpha. Explicit
-                // missing-texture arguments have already taken their fallback.
-                format!("saturate({a} + {b})")
-            }
-        }
+        D3DTOP_BLENDTEXTUREALPHA => format!("({a} * t{stage}.a + {b} * (1.0 - t{stage}.a))"),
+        D3DTOP_BLENDTEXTUREALPHAPM => format!("saturate({a} + {b} * (1.0 - t{stage}.a))"),
         D3DTOP_BLENDFACTORALPHA => format!("({a} * ps_c[0].a + {b} * (1.0 - ps_c[0].a))"),
         D3DTOP_BLENDCURRENTALPHA => format!("({a} * current.a + {b} * (1.0 - current.a))"),
         // result = saturate(4 * dot(Arg1.rgb - 0.5, Arg2.rgb - 0.5)), broadcast
@@ -2565,9 +3116,9 @@ fn apply_op(op: u8, args: &OpArgs, stage: usize, has_texture: bool) -> String {
     }
 }
 
-fn apply_op_scalar(op: u8, args: &OpArgs, stage: usize, has_texture: bool) -> String {
+fn apply_op_scalar(op: u8, args: &OpArgs, stage: usize) -> String {
     // Same algebra — MSL handles float4 and scalar uniformly; we take .a below.
-    apply_op(op, args, stage, has_texture)
+    apply_op(op, args, stage)
 }
 
 #[cfg(test)]

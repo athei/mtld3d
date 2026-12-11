@@ -15,8 +15,9 @@ use mtld3d_core::{
     dirty_range::{indexed_vb_range_lower_bound, nonindexed_vb_range},
     draw_data::{
         AttrSnapshot, FixedPsSource, FixedVsSource, ProgrammablePsSource, ProgrammableVsSource,
+        STAGE_COUNT,
     },
-    dxso::{VariantFlags, VariantKey, bound_sampler_type},
+    dxso::{ProgramReads, VariantFlags, VariantKey, VsSamplerKinds, bound_sampler_type},
     encoder_draw::draw_record::{
         DrawView, IndexView, StreamRecord, StreamViewFeed as VertexFeed, VertexView,
         stream_layouts_view,
@@ -28,6 +29,7 @@ use mtld3d_core::{
     },
     perf::{CycleAddTimer, OpSub, OpSubDetail},
     pipeline_state::{ExtraColorAttachments, PipelineAttachFlags, PipelineSnapshot, StreamLayout},
+    shader_compile_stats::SkipCause,
     streams::{
         CrossingFetch, crossing_read_size, instance_count, instanced_stream_read_bytes,
         is_instance_data, offset_shift, slot_binding_offset, stream_shifts,
@@ -58,7 +60,7 @@ static VS_DRAW_DEFAULT: std::sync::LazyLock<[u8; VS_DRAW_BYTES]> = std::sync::La
     )
 });
 
-use super::encoder::{FrameEncoder, PsSamplerDecls, STAGE_COUNT, StageLibHandles};
+use super::encoder::{CanonicalSources, FrameEncoder, StageLibHandles};
 
 /// Sub-target for the per-`(VS, PS, state)` diagnostic from the depth-bias site below.
 ///
@@ -173,7 +175,7 @@ fn resolve_libraries_slow(
             );
             return None;
         }
-        if enc.skip_pending_draw(planes) {
+        if enc.skip_pending_draw(planes, SkipCause::Library) {
             return None;
         }
         if may_defer {
@@ -256,7 +258,7 @@ fn resolve_pipeline_slow(
                     );
                     return None;
                 }
-                if enc.skip_pending_draw(planes) {
+                if enc.skip_pending_draw(planes, SkipCause::Pipeline) {
                     return None;
                 }
                 // A `NULL` render target 0 has no colour retry to decide on,
@@ -318,14 +320,23 @@ fn resolve_pipeline_slow(
 /// [`DrawView::new`] has already rejected malformed draw fields, so nothing
 /// here fails.
 ///
+/// `sources` holds the canonical copies of the packet's fixed-function
+/// records, and lives for the packet.
+///
 /// # Safety
 /// The view must belong to the authentic admitted packet. Its captured bytes and
 /// backing allocations remain immutable and retained until submit completion. The
 /// tokens in `snap` must have been decoded from records retained by that packet.
-pub unsafe fn emit_draw(enc: &mut FrameEncoder, snap: &CurrentSnapshot, draw: &DrawView<'_>) {
+pub unsafe fn emit_draw(
+    enc: &mut FrameEncoder,
+    snap: &CurrentSnapshot,
+    sources: &mut CanonicalSources,
+    draw: &DrawView<'_>,
+) {
     emit_draw_view(
         enc,
         snap,
+        sources,
         draw.metal_primitive(),
         draw.vertices(),
         draw.indices(),
@@ -335,6 +346,7 @@ pub unsafe fn emit_draw(enc: &mut FrameEncoder, snap: &CurrentSnapshot, draw: &D
 fn emit_draw_view(
     enc: &mut FrameEncoder,
     snap: &CurrentSnapshot,
+    sources: &mut CanonicalSources,
     metal_prim: PrimitiveType,
     vertex_source: &VertexView<'_>,
     index_source: &IndexView<'_>,
@@ -362,43 +374,63 @@ fn emit_draw_view(
         .as_ref()
         .expect("emit_draw: stage_bindings not populated");
     let attrs = snap.attrs.expect("emit_draw: attrs not populated");
-    // The snapshot's own VS record. Its address is the record's identity in
-    // the library memo, which `vs` below may not keep.
-    let vs_snapshot: VsSourceView<'_> = snap
-        .vs
-        .as_ref()
-        .expect("emit_draw: vs not populated")
-        .as_ref();
-    // The samplers a programmable VS declares, read once for the key below
-    // and for the vertex texture binds.
-    let vs_decls = match vs_snapshot {
-        VsSourceView::Programmable(ProgrammableVsSource { vs_id, .. }) => {
-            enc.ps_declared_samplers(*vs_id)
-        }
-        VsSourceView::FixedFunction(_) => PsSamplerDecls::default(),
+    // The snapshot's two records, each fixed-function key in its canonical
+    // form. The records' addresses stay their identities in the library memo,
+    // which neither the canonical copies nor `vs` below keep.
+    let draw_sources = sources.resolve(
+        snap.vs
+            .as_ref()
+            .expect("emit_draw: vs not populated")
+            .as_ref(),
+        snap.ps
+            .as_ref()
+            .expect("emit_draw: ps not populated")
+            .as_ref(),
+    );
+    let vs_snapshot = draw_sources.vs;
+    // What a programmable VS reads, read once for the key below and for the
+    // vertex texture binds.
+    let vs_reads = match vs_snapshot {
+        VsSourceView::Programmable(ProgrammableVsSource { vs_id, .. }) => enc.program_reads(*vs_id),
+        VsSourceView::FixedFunction(_) => ProgramReads::default(),
     };
     // Every vertex sample names its level, and Metal applies no sampler LOD
     // clamp to an explicit level, so a vertex slot whose state moves that
     // level (a texture LOD, a LOD bias, a finest level) reaches the shader
     // through the vertex LOD table. The VS key carries the table only for a
-    // shader whose `texldl` samples such a slot; a draw with no such slot
-    // keeps its library. The keyed copy is a local, so the memo lookup
-    // names the snapshot record alongside it.
-    let vs_lod_source;
+    // shader whose `texldl` samples such a slot, and the texture kinds of
+    // the slots the shader declares alone; a draw that differs only in other
+    // slots keeps its library. A fixed-function key drops its point scale on
+    // a draw that rasterizes no points, the one primitive that reads the
+    // size. The keyed copy is a local, so the memo lookup names the draw's
+    // sources alongside it.
+    let vs_keyed_source;
+    let ff_vs_keyed_source;
     let vs = match vs_snapshot {
-        VsSourceView::Programmable(source)
-            if vs_decls.explicit_lod_mask() & u16::from(enc.vertex_lod_mask()) != 0 =>
-        {
-            vs_lod_source = source.with_lod_table();
-            VsSourceView::Programmable(&vs_lod_source)
+        VsSourceView::Programmable(source) => {
+            let kinds = vs_reads.narrow_vs_kinds(VsSamplerKinds {
+                lod_table: vs_reads.explicit_lod_mask() & u16::from(enc.vertex_lod_mask()) != 0,
+                ..source.sampler_kinds
+            });
+            if kinds == source.sampler_kinds {
+                vs_snapshot
+            } else {
+                vs_keyed_source = source.with_sampler_kinds(kinds);
+                VsSourceView::Programmable(&vs_keyed_source)
+            }
         }
-        other => other,
+        VsSourceView::FixedFunction(source) => {
+            if metal_prim != PrimitiveType::Point
+                && let Some(keyed) = source.without_point_scale()
+            {
+                ff_vs_keyed_source = keyed;
+                VsSourceView::FixedFunction(&ff_vs_keyed_source)
+            } else {
+                vs_snapshot
+            }
+        }
     };
-    let ps: PsSourceView<'_> = snap
-        .ps
-        .as_ref()
-        .expect("emit_draw: ps not populated")
-        .as_ref();
+    let ps = draw_sources.ps;
     let variant = snap.variant.expect("emit_draw: variant not populated");
     // The snapshot records what the app bound; the pass records what Metal
     // will accept. A depth surface that disagrees with render target 0 on
@@ -483,15 +515,13 @@ fn emit_draw_view(
     // to apply itself, since Metal ignores sampler LOD clamps at an explicit
     // level: the `texldl` samplers of a programmable shader and every depth
     // slot, whose samples pin a level.
-    let (ps_sampled_mask, texldl_mask) = match ps {
-        PsSourceView::Programmable(ProgrammablePsSource { ps_id, .. }) => {
-            let decls = enc.ps_declared_samplers(*ps_id);
-            (decls.mask(), decls.explicit_lod_mask())
-        }
+    let ps_reads = match ps {
+        PsSourceView::Programmable(ProgrammablePsSource { ps_id, .. }) => enc.program_reads(*ps_id),
         PsSourceView::FixedFunction(FixedPsSource {
             sampled_stage_mask, ..
-        }) => (*sampled_stage_mask, 0),
+        }) => ProgramReads::fixed_function(*sampled_stage_mask),
     };
+    let (ps_sampled_mask, texldl_mask) = (ps_reads.sampler_mask(), ps_reads.explicit_lod_mask());
     let lod_table_mask = ps_sampled_mask & !variant.fetch4_mask;
     let explicit_lod_mask = (texldl_mask | variant.depth_sampler_mask) & lod_table_mask;
     // `D3DSAMP_MIPMAPLODBIAS` has no Metal sampler equivalent, so the bias
@@ -548,17 +578,37 @@ fn emit_draw_view(
     // pass. A change ends the current one, since the views are frozen at
     // pass open.
     enc.set_srgb_write_enabled(variant.flags.contains(VariantFlags::SRGB_WRITE));
-    // The render pass decides which colour outputs the PS may export, and
-    // that is only known here on the encoder thread. Patch a PS-only copy so
-    // the VS key, which shares `variant`, is untouched; the FF PS writes one
-    // output and keeps the default so its library index never fragments.
+    // The PS keys a copy of `variant`, so the VS key, which shares it, is
+    // untouched. The render pass decides which colour outputs a programmable
+    // PS may export, and that is only known here on the encoder thread. A
+    // fragment function declaring a depth output against a pass with no
+    // depth attachment is a Metal pipeline error, so a programmable PS drops
+    // its depth export when no depth buffer is bound (D3D9 discards the
+    // write).
+    //
+    // Either copy then keeps only the fields its shader reads, so draws that
+    // differ in a stage, an attachment or a shade mode the shader ignores
+    // share its library. The FF PS writes `oC0` alone and no depth, so it
+    // keys neither an output mask nor the depth attachment, and samples only
+    // the stages its cascade reads. The fields set below stay within what the
+    // shader reads by construction: the sRGB linear bits cover the narrowed
+    // exported outputs of a programmable PS, and the point-filter mask, which
+    // replaces the narrowed one, covers sampled stages only. The binds below
+    // read the full `variant`.
     let extra_attachments = enc.current_extra_color_attachments();
     let mut ps_variant = match ps {
-        PsSourceView::Programmable(_) => VariantKey {
-            color_out_mask: extra_attachments.present_mask << 1,
-            ..variant
-        },
-        PsSourceView::FixedFunction(_) => variant,
+        PsSourceView::Programmable(_) => {
+            let mut keyed = VariantKey {
+                color_out_mask: extra_attachments.present_mask << 1,
+                ..variant
+            };
+            keyed.flags.set(
+                VariantFlags::NO_DEPTH_ATTACHMENT,
+                !snap.depth_stencil.contains(DepthStencilFlags::HAS_DEPTH),
+            );
+            ps_reads.narrow_ps_variant(keyed)
+        }
+        PsSourceView::FixedFunction(_) => ps_reads.narrow_ps_variant(variant),
     };
     // Coverage consumes the fragment alpha instead of applying ALPHAFUNC.
     // Resolve from the current target so switching back to one sample restores
@@ -590,16 +640,6 @@ fn emit_draw_view(
         } else if matches!(ps, PsSourceView::Programmable(_)) {
             ps_variant.color_out_mask |= (exported & !encode) << 4;
         }
-    }
-    // A fragment function declaring a depth output against a pass with no
-    // depth attachment is a Metal pipeline error, so a programmable PS drops
-    // its depth export when no depth buffer is bound (D3D9 discards the
-    // write). The FF PS never writes depth and keeps the default key.
-    if matches!(ps, PsSourceView::Programmable(_)) {
-        ps_variant.flags.set(
-            VariantFlags::NO_DEPTH_ATTACHMENT,
-            !snap.depth_stencil.contains(DepthStencilFlags::HAS_DEPTH),
-        );
     }
     // Both emitters honour the table, so the flag rides on the shared PS key.
     ps_variant.flags.set(VariantFlags::LOD_BIAS, any_lod_table);
@@ -846,7 +886,7 @@ fn emit_draw_view(
     //    installs finished builds before probing again and queues both
     //    stages before deciding whether to wait, defer or skip the draw.
     let t_lookup = CycleAddTimer::start(enc.op_sub_detail_ptr(OpSubDetail::RLookup));
-    let libraries = enc.lookup_libraries(vs, vs_snapshot, ps, ps_variant);
+    let libraries = enc.lookup_libraries(&draw_sources, vs, ps_variant);
     let Some((vs_handles, ps_handles)) = libraries.or_else(|| {
         resolve_libraries_slow(
             enc,
@@ -1268,9 +1308,8 @@ fn emit_draw_view(
     // black texture (of the declared type) plus a default sampler to each such
     // slot. Only the programmable path can declare-without-binding; the FF PS
     // only declares samplers for stages it actually samples a bound texture on.
-    if let PsSourceView::Programmable(ProgrammablePsSource { ps_id, .. }) = ps {
-        let decls = enc.ps_declared_samplers(*ps_id);
-        let mut unbound = decls.unbound(bound_mask);
+    if let PsSourceView::Programmable(_) = ps {
+        let mut unbound = ps_reads.unbound(bound_mask);
         while unbound != 0 {
             let stage = unbound.trailing_zeros();
             unbound &= unbound - 1;
@@ -1311,7 +1350,7 @@ fn emit_draw_view(
                 VS_LOD_SLOT,
             ));
         }
-        let mut mask = vs_decls.unbound(0) & 0xF;
+        let mut mask = vs_reads.unbound(0) & 0xF;
         while mask != 0 {
             let slot = mask.trailing_zeros();
             mask &= mask - 1;

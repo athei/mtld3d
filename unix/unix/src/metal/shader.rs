@@ -4,7 +4,9 @@ use mtld3d_shared::{
     mtl_handle::{MTLDeviceKind, MTLFunctionKind, MTLLibraryKind},
 };
 use objc2::rc::Retained;
-use objc2_metal::{MTLCompileOptions, MTLDevice, MTLLanguageVersion, MTLLibrary, MTLMathMode};
+use objc2_metal::{
+    MTLCompileOptions, MTLDevice, MTLFunction, MTLLanguageVersion, MTLLibrary, MTLMathMode,
+};
 
 use crate::{
     LOG_TARGET,
@@ -20,7 +22,8 @@ mod tests;
 /// must match the `vertex Varyings <entry>(...)` / `fragment ... <entry>(...)`
 /// declaration in the MSL. A render pipeline can mix functions from
 /// independently compiled VS and PS libraries, so each stage is its own
-/// library.
+/// library. `label` goes on the library and the function: every function of
+/// a stage has one name, so the label is what tells them apart in a capture.
 ///
 /// MSL pinned to 2.4 so the language the emitted source is compiled against
 /// does not move with the host: without the pin, Metal picks a default that
@@ -30,6 +33,7 @@ pub fn compile_shader_library(
     device_handle: MetalHandle<MTLDeviceKind>,
     msl: &str,
     entry: &str,
+    label: &str,
     timings: &mut mtld3d_shared::perf::ShaderTimings,
 ) -> Option<(MetalHandle<MTLLibraryKind>, MetalHandle<MTLFunctionKind>)> {
     timings.reset();
@@ -65,15 +69,12 @@ pub fn compile_shader_library(
 
     let function = mtld3d_shared::perf::NanosSetTimer::start(&raw mut timings.function_ns);
     let name = objc2_foundation::NSString::from_str(entry);
-    // `setLabel` makes the per-shader entry name surface in Xcode views
-    // that show the library/object identity rather than the function-source
-    // text — at minimum the GPU-trace timeline's pipeline-state list and
-    // the resource browser. Same string as the function name keeps
-    // captures self-consistent across all Xcode tabs.
-    library.setLabel(Some(&name));
+    let label = objc2_foundation::NSString::from_str(label);
+    library.setLabel(Some(&label));
     let resolved = library.newFunctionWithName(&name);
     drop(function);
     let func = resolved?;
+    func.setLabel(Some(&label));
 
     // SAFETY: `Retained::into_raw` transfers the canonical retain into the
     // typed library handle.

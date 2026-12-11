@@ -8,7 +8,7 @@
 //! the job tickets, the two-lane queue, the record of which attachments
 //! recent frames cleared, the skip predicate, and the records of the draws
 //! whose pipeline is bound as a placeholder until their submission waits
-//! for it.
+//! for it. [`bodies`] holds the table that builds each shader body once.
 
 use std::collections::VecDeque;
 
@@ -16,6 +16,8 @@ use mtld3d_shared::{MetalHandle, mtl_handle::MTLTextureKind};
 use rustc_hash::FxHashMap;
 
 use crate::passes::PassState;
+
+pub mod bodies;
 
 /// Presented frames a texture stays marked as feeding kept content after its last such read.
 ///

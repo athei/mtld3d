@@ -1225,15 +1225,19 @@ impl FfState {
         Some(D3DMATRIX { m: r })
     }
 
-    /// `bound_texture_mask` has bit `i` set if stage `i` has a texture bound.
+    /// The fixed-function vertex key of the render and stage states, before the canonical pass.
     ///
-    /// Mirrors `build_ps_key`; used to decide which stages need a VS output
-    /// varying.
+    /// `bound_texture_mask` has bit `i` set if stage `i` has a texture bound,
+    /// which decides the stages that need a texture coordinate varying. The
+    /// encoder keys the shader by the canonical form of this key
+    /// ([`FfVsKey::canonical`]). The builder skips reading a state only where
+    /// that saves work, such as the lighting states of an unlit draw; the
+    /// canonical pass does not rely on those skips.
     ///
     /// # Panics
     ///
-    /// Panics if a stage's TCI mode falls outside the documented 0..=4 range
-    /// — clamped by the decoder upstream, so unreachable on real D3D9 state.
+    /// Panics if the texture coordinate count exceeds 8, which the clamp
+    /// below rules out.
     #[must_use]
     pub fn build_vs_key(
         &self,
@@ -1351,11 +1355,6 @@ impl FfState {
             tex_coord_count <= 8,
             "FfState::build_vs_key clamp violated: tex_coord_count={tex_coord_count}"
         );
-        // A stage at or past `tex_coord_count` writes a zero coordinate
-        // whatever its TCI and transform flags, so they leave the key: a
-        // stale flag on a stage the draw does not reach forks no shader.
-        tci[usize::from(tex_coord_count)..].fill(0);
-        tt_flags[usize::from(tex_coord_count)..].fill(0);
 
         // Indexed blending needs the indices it is named for: without a
         // BLENDINDICES element the draw blends the sequential matrices.
@@ -1378,17 +1377,11 @@ impl FfState {
             FfVsFlags::RANGE_FOG,
             matches!(fog_mode, 1..=3) && render_states[D3DRS_RANGEFOGENABLE as usize] != 0,
         );
-        // D3DRS_NORMALIZENORMALS only affects a draw that reads the eye
-        // normal: lighting, or a texgen stage the VS emits that generates
-        // from the normal. Gate the variant fork on those so the other draws
-        // don't multiply pipelines.
-        let texgen_reads_normal = !layout.has_rhw()
-            && tci[..usize::from(tex_coord_count)]
-                .iter()
-                .any(|&entry| matches!(entry >> 4, 1 | 3 | 4));
+        // A pre-transformed vertex or one without a normal has no eye normal
+        // to normalize, so the state is not read there.
         flags.set(
             FfVsFlags::NORMALIZE_NORMALS,
-            (lighting_enabled || texgen_reads_normal)
+            !layout.has_rhw()
                 && layout.has_normal()
                 && render_states[D3DRS_NORMALIZENORMALS as usize] != 0,
         );
@@ -1446,12 +1439,16 @@ impl FfState {
         }
     }
 
+    /// The fixed-function pixel key of the active stage states as set.
+    ///
     /// `bound_texture_mask` has bit `i` set if stage `i` has a texture bound.
+    /// The encoder keys the shader by the canonical form of this key
+    /// ([`FfPsKey::canonical`]).
     ///
     /// # Panics
     ///
-    /// Panics if a stage index exceeds `u8::MAX` — unreachable, the array
-    /// holds the eight D3D9 stages.
+    /// Panics if a stage index exceeds `u8::MAX`, which is unreachable: the
+    /// array holds the eight D3D9 stages.
     #[must_use]
     pub fn build_ps_key(
         &self,
@@ -2180,8 +2177,7 @@ fn build_vs_flags(
     flags.set(FfVsFlags::HAS_COLOR1, layout.has_color1());
     flags.set(FfVsFlags::LIGHTING_ENABLED, lighting_enabled);
     flags.set(FfVsFlags::HAS_RHW, layout.has_rhw());
-    // Canonicalized: only the lit branch reads either, so an unlit draw
-    // keys neither and toggling them between unlit draws forks no variant.
+    // Only the lit branch reads these, so an unlit draw skips the reads.
     flags.set(
         FfVsFlags::COLOR_VERTEX,
         lighting_enabled && render_states[D3DRS_COLORVERTEX as usize] != 0,
@@ -2190,9 +2186,6 @@ fn build_vs_flags(
         FfVsFlags::SPECULAR_ENABLE,
         lighting_enabled && render_states[D3DRS_SPECULARENABLE as usize] != 0,
     );
-    // Canonicalized: the emitter only computes V when lighting + specular
-    // are both on, so the bit stays clear otherwise and toggling
-    // D3DRS_LOCALVIEWER on a non-specular draw doesn't fork a variant.
     flags.set(
         FfVsFlags::LOCAL_VIEWER,
         lighting_enabled
@@ -2202,9 +2195,7 @@ fn build_vs_flags(
     flags.set(FfVsFlags::VERTEX_BLEND_INDEXED, vertex_blend_indexed);
     flags.set(FfVsFlags::DECLARED_INDICES, layout.declared_indices());
     flags.set(FfVsFlags::HAS_PSIZE, layout.has_psize());
-    // Eye-distance point scaling needs an eye-space position, which a
-    // pre-transformed layout does not have; keep the bit clear there so RHW
-    // draws don't fork a variant on the render state.
+    // A pre-transformed vertex has no eye-space distance to scale by.
     flags.set(
         FfVsFlags::POINT_SCALE,
         !layout.has_rhw() && render_states[D3DRS_POINTSCALEENABLE as usize] != 0,
@@ -2293,8 +2284,7 @@ fn stage_enum_value_outside(
 /// The key's material source for `state`, `MCS_MATERIAL` wherever no vertex colour can apply.
 ///
 /// The emitter reads a source only on a lit draw under `D3DRS_COLORVERTEX`,
-/// and takes the material constant otherwise, so every other draw keys the
-/// material and the render state forks no variant there.
+/// so every other draw skips the read and keys the material.
 fn material_source(
     render_states: &[u32; RENDER_STATE_COUNT],
     flags: FfVsFlags,

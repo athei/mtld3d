@@ -6,6 +6,7 @@
 
 use std::hash::{Hash, Hasher};
 
+use mtld3d_shared::shader_create::ShaderStage;
 use xxhash_rust::xxh3::Xxh3;
 
 use crate::{
@@ -65,6 +66,16 @@ impl CachedKind {
         }
     }
 
+    /// The stage the summary line counts this record's library under.
+    #[must_use]
+    pub const fn shader_stage(self) -> ShaderStage {
+        if self.is_vertex() {
+            ShaderStage::Vertex
+        } else {
+            ShaderStage::Pixel
+        }
+    }
+
     #[must_use]
     pub const fn is_vertex(self) -> bool {
         matches!(self, Self::FfVs | Self::Sm1Vs | Self::Sm2Vs | Self::Sm3Vs)
@@ -96,26 +107,19 @@ impl CachedKind {
         }
     }
 
-    /// Per-shader Metal entry-point name, e.g. `mtld3d_vs_ff_5f3a0001`, `mtld3d_ps_sm3_a2b1c4d8`.
+    /// The Metal entry-point name of a library of this kind: `mtld3d_vs` or `mtld3d_ps`.
     ///
-    /// The same string is written into the MSL function definition by the
-    /// emitter and looked up via `newFunctionWithName:` on the unix side,
-    /// so each compiled `MTLFunction` reports a distinct name in Xcode's
-    /// pipeline-state inspector. Live-path (`encoder.rs`) and cache-load
-    /// (`shader_prewarm.rs`) must share this helper to stay consistent.
+    /// One name per stage, so two keys whose shaders emit the same text emit
+    /// the same MSL and build one library. The emitter writes it into the
+    /// function definition and the unix side looks it up with
+    /// `newFunctionWithName:`; the library and function labels name the body
+    /// instead (`BodyId::label`).
     #[must_use]
-    pub fn entry_name(self, disk_key: u64) -> String {
-        let stage = match self {
-            Self::FfVs | Self::Sm1Vs | Self::Sm2Vs | Self::Sm3Vs => "vs",
-            Self::FfPs | Self::Sm1Ps | Self::Sm2Ps | Self::Sm3Ps => "ps",
-        };
-        let kind_label = match self {
-            Self::FfVs | Self::FfPs => "ff",
-            Self::Sm1Vs | Self::Sm1Ps => "sm1",
-            Self::Sm2Vs | Self::Sm2Ps => "sm2",
-            Self::Sm3Vs | Self::Sm3Ps => "sm3",
-        };
-        format!("mtld3d_{stage}_{kind_label}_{disk_key:08x}")
+    pub const fn entry_name(self) -> &'static str {
+        match self {
+            Self::FfVs | Self::Sm1Vs | Self::Sm2Vs | Self::Sm3Vs => crate::dxso::VS_ENTRY,
+            Self::FfPs | Self::Sm1Ps | Self::Sm2Ps | Self::Sm3Ps => crate::dxso::PS_ENTRY,
+        }
     }
 }
 

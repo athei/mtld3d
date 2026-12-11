@@ -1,7 +1,8 @@
 //! Shader and render-pipeline cache prewarm thread.
 //!
 //! Spawned once at `CreateDevice`, reads `<host-exe-dir>/mtld3d_shaders.bin`,
-//! recreates every valid shader library and render pipeline, and ships the
+//! recreates every valid shader library, one per distinct body however many
+//! records emit it, and every render pipeline, and ships the
 //! resulting device-local handles to the encoder over a dedicated one-shot
 //! completion channel. The encoder blocks on that channel before draining
 //! any `EncoderMessage`, so live miss-compiles cannot duplicate prewarm work.
@@ -17,13 +18,14 @@ use std::{
 
 use log::{error, info};
 use mtld3d_core::{
+    ids::BodyId,
     perf::{
         PairShaderId,
         compilation::{Identity as CompileIdentity, Kind as CompileKind},
     },
     pipeline_state::{self, PipelineBuildInputs},
     shader_cache::{self, CacheLoad, ShaderRecordRef},
-    shader_compile_stats::{CompileBucket, Snapshot, format_summary},
+    shader_compile_stats::{Snapshot, format_summary},
     shader_prewarm::PrewarmHandle,
     startup_work,
 };
@@ -37,7 +39,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
     LOG_TARGET,
-    encoder::{StageLibHandles, WarmCache, compile_stage_library},
+    encoder::{StageLibHandles, WarmBody, WarmCache, compile_stage_library},
     metal::handle::IntoRetained,
 };
 
@@ -106,8 +108,7 @@ fn run(
 
     let mut compilation = mtld3d_core::perf::compilation::CompilationPerf::new();
     let mut libraries = FxHashMap::default();
-    let mut counts = [0u32; 4];
-    let mut duration_ns = [0u64; 4];
+    let mut built = Snapshot::new();
 
     let mut refreshed = 0u32;
     let mut ready_shaders = Vec::with_capacity(records.shaders.len());
@@ -141,12 +142,16 @@ fn run(
         ready_shaders.push(&*entry);
     }
 
+    let shared = SharedBodies::of(&ready_shaders);
     // Regeneration and persistence keep disk order. Native calls share only the
     // device and immutable source; all admitted calls finish before PSO work.
-    let compiled = startup_work::map(&ready_shaders, stop, |entry| {
-        compile_library(device_handle, entry)
+    let compiled = startup_work::map(&shared.builders, stop, |&(index, id)| {
+        compile_library(device_handle, ready_shaders[index], id)
     });
-    for (index, result) in compiled {
+    let mut bodies = Vec::with_capacity(shared.builders.len());
+    let mut body_handles = vec![None; shared.builders.len()];
+    for (slot, result) in compiled {
+        let (index, id) = shared.builders[slot];
         let entry = ready_shaders[index];
         let LibraryCompilation {
             handles,
@@ -163,17 +168,33 @@ fn run(
         let Some(handles) = handles else {
             continue;
         };
-        let idx = bucket_index(entry.kind.compile_bucket());
-        counts[idx] += 1;
-        duration_ns[idx] += elapsed_ns;
+        built.add_library(
+            entry.kind.compile_bucket(),
+            &entry.kind.shader_stage(),
+            elapsed_ns,
+        );
+        bodies.push(WarmBody {
+            id,
+            len: entry.msl.len(),
+            handles,
+        });
+        body_handles[slot] = Some(handles);
+    }
+    for (index, (entry, &slot)) in ready_shaders.iter().zip(&shared.body_of).enumerate() {
+        let Some(handles) = body_handles[slot] else {
+            continue;
+        };
+        if shared.builders[slot].0 != index {
+            built.add_shared(entry.kind.compile_bucket(), &entry.kind.shader_stage());
+        }
         libraries.insert(ShaderRecordRef::new(entry.kind, entry.key), handles);
     }
 
     if refreshed != 0 {
         info!(target: LOG_TARGET, "shader_cache: regenerated MSL for {refreshed} retained DXSO variants");
     }
-    let total: u32 = counts.iter().sum();
     let cached = u32::try_from(libraries.len()).unwrap_or(u32::MAX);
+    let body_count = u32::try_from(bodies.len()).unwrap_or(u32::MAX);
     let mut pipelines: FxHashMap<
         mtld3d_core::pipeline_state::PipelineKey,
         MetalHandle<MTLRenderPipelineStateKind>,
@@ -266,12 +287,13 @@ fn run(
 
     let pipeline_count = pipelines.len();
     compilation.log_startup(device_handle.raw());
-    if total > 0 {
-        let snap = Snapshot {
-            counts,
-            duration_ns,
-        };
-        info!(target: LOG_TARGET, "{}", format_summary(&snap, "pre-warmed", cached));
+    if built.library_count() > 0 {
+        built.add_pipelines(u32::try_from(pipeline_count).unwrap_or(u32::MAX));
+        info!(
+            target: LOG_TARGET,
+            "{}",
+            format_summary(&built, "pre-warmed", cached, body_count)
+        );
     }
     info!(
         target: LOG_TARGET,
@@ -283,9 +305,40 @@ fn run(
     );
     Some(WarmCache {
         libraries: libraries.into_iter().collect(),
+        bodies,
         pipelines: pipelines.into_iter().collect(),
         no_color_siblings,
     })
+}
+
+/// The cached shaders grouped by the body their MSL hashes to, so each body compiles once.
+///
+/// Bodies are told apart by id and MSL length, as the encoder's body table
+/// tells them apart on a claim.
+struct SharedBodies {
+    /// Per body, the index of the first shader that emits it, which builds it, and its id.
+    builders: Vec<(usize, BodyId)>,
+    /// Per shader, its body's index into `builders`.
+    body_of: Vec<usize>,
+}
+
+impl SharedBodies {
+    fn of(shaders: &[&shader_cache::CacheEntry]) -> Self {
+        let mut slots = FxHashMap::default();
+        let mut builders = Vec::new();
+        let body_of = shaders
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| {
+                let id = BodyId::of_msl(&entry.msl);
+                *slots.entry((id, entry.msl.len())).or_insert_with(|| {
+                    builders.push((index, id));
+                    builders.len() - 1
+                })
+            })
+            .collect();
+        Self { builders, body_of }
+    }
 }
 
 /// One native shader result, retained until the coordinator records it.
@@ -298,11 +351,18 @@ struct LibraryCompilation {
 fn compile_library(
     device: MetalHandle<MTLDeviceKind>,
     entry: &shader_cache::CacheEntry,
+    body: BodyId,
 ) -> LibraryCompilation {
-    let entry_name = entry.kind.entry_name(entry.key);
+    let label = body.label(&entry.kind.shader_stage());
     let started = Instant::now();
     let mut timings = mtld3d_shared::perf::ShaderTimings::new();
-    let handles = compile_stage_library(device, &entry.msl, &entry_name, &mut timings);
+    let handles = compile_stage_library(
+        device,
+        &entry.msl,
+        entry.kind.entry_name(),
+        &label,
+        &mut timings,
+    );
     LibraryCompilation {
         handles,
         timings,
@@ -426,11 +486,5 @@ fn record_pipeline(
     }
 }
 
-const fn bucket_index(bucket: CompileBucket) -> usize {
-    match bucket {
-        CompileBucket::Ff => 0,
-        CompileBucket::Sm1 => 1,
-        CompileBucket::Sm2 => 2,
-        CompileBucket::Sm3 => 3,
-    }
-}
+#[cfg(test)]
+mod tests;

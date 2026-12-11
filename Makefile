@@ -735,6 +735,7 @@ TAG          ?= $(shell git describe --tags --exact-match 2>/dev/null)
 	hybrid-winebuild-check test test-unit test-e2e-i686 test-e2e-arm64x test-e2e-arm64 \
 	test-e2e-native-d3d \
 	bench bench-ab bench-compare bench-shape clean-bench-ab bench-host bench-host-build \
+	cache-inventory \
 	conformance conformance-i686 conformance-arm64x \
 	conformance-baseline conformance-baseline-i686 conformance-baseline-arm64x \
 	conformance-scale conformance-scale-i686 conformance-scale-arm64x \
@@ -2481,15 +2482,41 @@ clean-bench-ab:
 BENCH_HOST_DIR := $(BENCH_DIR)/host
 # The benchmark `bench-host-build` builds in the checkout $(1).
 BENCH_HOST_EXE = $(1)/windows/target/$(UNIX_NATIVE_TARGET)/$(PROFILE)/examples/emit_corpus
+BENCH_HOST_BUILD = cd windows && cargo +$(RUST_STABLE) build --profile $(PROFILE) -p mtld3d-core \
+	--features mtld3d-core/disk-cache --target $(UNIX_NATIVE_TARGET) --example emit_corpus
 bench-host-build:
-	cd windows && cargo +$(RUST_STABLE) build --profile $(PROFILE) -p mtld3d-core \
-		--features mtld3d-core/disk-cache --target $(UNIX_NATIVE_TARGET) --example emit_corpus
+	$(BENCH_HOST_BUILD)
 
 bench-host: bench-host-build
 	mkdir -p '$(BENCH_HOST_DIR)' && rm -f '$(BENCH_HOST_DIR)'/bench-host_emit_*.metrics
 	$(call bench_stage_corpus,$(BENCH_HOST_DIR))
 	'$(call BENCH_HOST_EXE,$(CURDIR))' --metrics '$(abspath $(BENCH_HOST_DIR))' \
 		$(foreach f,$(BENCH_CORPUS),'$(call bench_corpus_copy,$(BENCH_HOST_DIR),$(f))')
+
+# The shader cache inventory (no benchmark, no Wine): `make cache-inventory
+# CACHE='<path> <path>'` builds the host emitter as `bench-host-build` does,
+# in the default profile, and runs it with `--inventory`, which times nothing
+# and writes no file. Per cache it prints how many stored shader records hold
+# the same MSL body under different keys, how many pipeline recipes are left
+# once recipes name their shaders by body, how many distinct pipeline keys
+# they build, also under a few candidate recipe rules, and which
+# specialization inputs differ between records of one program that share a
+# body (`windows/core/examples/emit_corpus/inventory.rs` says what each row
+# counts). Each CACHE entry is a `mtld3d_shaders.bin`, or a directory: its own
+# `mtld3d_shaders.bin` or, without one, the one in each directory directly
+# under it. CACHE is split at spaces: to read a cache whose path has a space,
+# copy it into a directory whose path has none, one
+# `<name>/mtld3d_shaders.bin` apiece, and name that directory. A cache whose
+# header this build cannot read gets one line with the versions it found. A
+# passing run prints the report and nothing else.
+ifneq ($(filter cache-inventory,$(MAKECMDGOALS)),)
+ifeq ($(strip $(CACHE)),)
+$(error cache-inventory: CACHE names no cache; run make cache-inventory CACHE='<cache or directory> ...')
+endif
+endif
+cache-inventory:
+	@$(BENCH_HOST_BUILD) --quiet
+	@'$(call BENCH_HOST_EXE,$(CURDIR))' --inventory $(foreach f,$(CACHE),'$(abspath $(f))')
 
 fmt:
 	cd windows && cargo +$(RUST_NIGHTLY) fmt

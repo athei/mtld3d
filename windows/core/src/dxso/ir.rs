@@ -275,6 +275,36 @@ pub struct Instruction {
     pub cmp_func: Option<CmpFunc>,
 }
 
+impl Instruction {
+    /// The texture stage whose `D3DTTFF_PROJECTED` flag this instruction reads, if any.
+    ///
+    /// `ps_1_0` to `ps_1_3` divide a `tex` coordinate by its `.w` when the
+    /// stage's flag is set, and `texbem` / `texbeml` divide the coordinate of
+    /// the stage they sample, whatever the version: only those versions carry
+    /// the two opcodes. `ps_1_4` projects through the DZ/DW source modifiers
+    /// and SM2 and later ignore the flag. The stage is the destination
+    /// register's number.
+    pub(super) fn projected_stage(&self, major: u8, minor: u8) -> Option<u16> {
+        let reads_flag = match self.opcode {
+            Opcode::TexLd => major == 1 && minor < 4,
+            Opcode::TexBem | Opcode::TexBemL => true,
+            _ => false,
+        };
+        if !reads_flag {
+            return None;
+        }
+        self.dst.as_ref().map(|dst| dst.reg.index)
+    }
+
+    /// The registers the instruction names: its destination, then its sources.
+    fn registers(&self) -> impl Iterator<Item = Register> + '_ {
+        self.dst
+            .iter()
+            .map(|dst| dst.reg)
+            .chain(self.srcs.iter().map(|src| src.reg))
+    }
+}
+
 #[derive(Debug)]
 pub struct DxsoProgram {
     /// Original tokens shared with `GetFunction` and persistent cache recipes.
@@ -520,6 +550,88 @@ impl DxsoProgram {
             matches!(decl, Declaration::Semantic { reg, .. }
                 if reg.kind == RegKind::MiscType && reg.index == 0)
         })
+    }
+
+    /// Whether the pixel shader writes the fragment depth.
+    ///
+    /// An `oDepth` destination, or an SM1 op that writes the depth as a side
+    /// effect (`texdepth`, `texm3x2depth`). The emitter declares a depth
+    /// output only for such a shader, so a key flag that drops the output
+    /// (`VariantFlags::NO_DEPTH_ATTACHMENT`) means nothing to any other.
+    #[must_use]
+    pub fn writes_depth(&self) -> bool {
+        self.all_instructions().any(|inst| {
+            matches!(inst.opcode, Opcode::TexDepth | Opcode::TexM3x2Depth)
+                || inst
+                    .dst
+                    .as_ref()
+                    .is_some_and(|dst| dst.reg.kind == RegKind::DepthOut)
+        })
+    }
+
+    /// Bit `i` set when an instruction reads texture stage `i`'s `D3DTTFF_PROJECTED` flag.
+    ///
+    /// `ps_1_0` to `ps_1_3` `tex` reads it for its destination stage, and
+    /// `texbem` / `texbeml` for the stage they sample. Zero for a vertex
+    /// shader and for every pixel shader from `ps_1_4` on.
+    #[must_use]
+    pub fn projected_stage_mask(&self) -> u8 {
+        if self.shader_type != ShaderType::Pixel {
+            return 0;
+        }
+        self.all_instructions()
+            .filter_map(|inst| inst.projected_stage(self.major, self.minor))
+            .filter(|stage| *stage < 8)
+            .fold(0, |mask, stage| mask | (1 << stage))
+    }
+
+    /// Whether the pixel shader reads the diffuse or specular colour varying.
+    ///
+    /// SM1 and SM2 read input register `vN` as colour `N` with or without a
+    /// `dcl`, so any input operand counts. SM3 reads a colour through a
+    /// `dcl_color0` or `dcl_color1` input, and reads an input register no
+    /// `dcl` names as colour `N` too. `D3DSHADE_FLAT` changes only how those
+    /// two varyings interpolate (`VariantFlags::FLAT_SHADE`), so it means
+    /// nothing to a shader that reads neither. Always `false` for a vertex
+    /// shader.
+    ///
+    /// This restates the mapping of `link::PsInputs::build` and the emitter's
+    /// fallback for an undeclared input; a test in `dxso::reads` checks it
+    /// against the emitted MSL. An SM3 `dcl_color0` or `dcl_color1` counts
+    /// even when no instruction reads it, which keeps the flag for nothing.
+    #[must_use]
+    pub fn reads_color_input(&self) -> bool {
+        if self.shader_type != ShaderType::Pixel {
+            return false;
+        }
+        let mut inputs = self
+            .all_instructions()
+            .flat_map(Instruction::registers)
+            .filter(|reg| reg.kind == RegKind::Input);
+        if self.major != 3 {
+            return inputs.next().is_some();
+        }
+        let declares = |index: u16| {
+            self.declarations.iter().any(|decl| {
+                matches!(decl, Declaration::Semantic { reg, .. }
+                    if reg.kind == RegKind::Input && reg.index == index)
+            })
+        };
+        let declares_color = self.declarations.iter().any(|decl| {
+            matches!(
+                decl,
+                Declaration::Semantic {
+                    usage: DeclUsage::Color,
+                    usage_index: 0 | 1,
+                    reg: Register {
+                        kind: RegKind::Input,
+                        ..
+                    },
+                    ..
+                }
+            )
+        });
+        declares_color || inputs.any(|reg| !declares(reg.index))
     }
 
     /// Whether any instruction reads an integer-constant register (`iN`) not declared by `defi`.

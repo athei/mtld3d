@@ -89,6 +89,11 @@ impl Semantic {
         Some(Self::from_code((usage << 4) | (usage_index & 0xF)))
     }
 
+    /// Whether the semantic is `FOG0`, the member that also carries the vertex fog factor.
+    const fn is_fog_factor(self) -> bool {
+        matches!((self.usage, self.index), (DeclUsage::Fog, 0))
+    }
+
     /// Whether a pre-transformed draw's vertex stage passes an element of this semantic through.
     ///
     /// With no vertex shader in the way, D3D9 feeds each `ps_3_0` input from
@@ -500,6 +505,10 @@ pub struct PsInputs {
 
 impl PsInputs {
     /// Plan the inputs of `ps` given which of its extra semantics the bound vertex shader outputs.
+    ///
+    /// Which registers this maps to `in.color0` / `in.color1` is restated by
+    /// `DxsoProgram::reads_color_input`, which decides whether flat shading
+    /// can change the shader; a test in `dxso::reads` holds the two together.
     #[must_use]
     pub fn build(ps: &DxsoProgram, linked_input_mask: u8) -> Self {
         let mut plan = Self {
@@ -661,11 +670,17 @@ pub fn write_passthrough_outputs(
     write_fog: bool,
 ) {
     for (k, semantic) in passthrough_entries(&passthrough) {
-        if (semantic.usage, semantic.index) == (DeclUsage::Fog, 0) && !write_fog {
+        if semantic.is_fog_factor() && !write_fog {
             continue;
         }
         let _ = writeln!(out, "    out.{} = in.p{k};", semantic.member());
     }
+}
+
+/// Whether a passthrough list carries `FOG0`, which lands in the vertex fog factor's member.
+#[must_use]
+pub fn passthrough_carries_fog(passthrough: [u8; MAX_LINKED_INPUTS]) -> bool {
+    passthrough_entries(&passthrough).any(|(_, semantic)| semantic.is_fog_factor())
 }
 
 /// The occupied slots of a passthrough list with their semantics.

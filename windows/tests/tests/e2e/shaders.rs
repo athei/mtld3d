@@ -20,7 +20,7 @@ use mtld3d_types::{
     D3DTOP_SELECTARG1, D3DTSS_COLORARG1, D3DTSS_COLOROP, D3DVERTEXELEMENT9,
 };
 
-use super::device::{run_in_private_log_child, running_as};
+use super::device::{PRIVATE_LOG_FILTER, await_logged_lines, run_in_private_log_child, running_as};
 
 /// `vs_2_0`: `dcl_position v0; mov oPos, v0;`
 const VS_BC: [u32; 8] = [
@@ -37,6 +37,17 @@ const VS_BC: [u32; 8] = [
 /// `ps_2_0`: `mov oC0, c0;` (c0 supplied via the constant buffer).
 const PS_BC: [u32; 5] = [
     0xFFFF_0200,
+    (1) | (2 << 24),
+    (1 << 11) | (0xF << 16),
+    (2 << 28) | (0xE4 << 16),
+    0x0000_FFFF,
+];
+
+/// [`PS_BC`] with a one-word comment token after the version, which changes no instruction.
+const PS_BC_COMMENTED: [u32; 7] = [
+    0xFFFF_0200,
+    0x0001_FFFE,
+    0x1234_5678,
     (1) | (2 << 24),
     (1 << 11) | (0xF << 16),
     (2 << 28) | (0xE4 << 16),
@@ -408,6 +419,108 @@ fn first_draw_replay_workload() {
     }
 }
 
+/// The name the workload child of the shared-body test runs under.
+const BODY_SHARE_CHILD_NAME: &str = "shader-body-share.exe";
+
+#[test]
+fn pixel_shaders_that_differ_only_by_a_comment_share_one_library() {
+    if running_as(BODY_SHARE_CHILD_NAME) {
+        body_share_workload();
+        return;
+    }
+    run_in_private_log_child(BODY_SHARE_CHILD_NAME, PRIVATE_LOG_FILTER);
+}
+
+/// Draw `ps` over [`VS_BC`] with `color` in `c0` and read the centre pixel back.
+fn draw_with_pixel_shader(h: &Harness, ps: &[u32], color: [f32; 4]) -> u32 {
+    let vs = h.create_vertex_shader(&VS_BC);
+    let ps = h.create_pixel_shader(ps);
+    assert_eq!(h.set_vertex_shader(&vs), 0, "SetVertexShader");
+    assert_eq!(h.set_pixel_shader(&ps), 0, "SetPixelShader");
+    assert_eq!(h.set_fvf(D3DFVF_XYZ), 0, "SetFVF");
+    assert_eq!(h.set_pixel_shader_constant_f(0, &color), 0, "SetPSConstF");
+    h.render_once(0xFF00_00FF, |device| {
+        assert_eq!(
+            device.draw_primitive_up(D3DPT_TRIANGLELIST, 1, &centered_triangle()),
+            0,
+            "draw"
+        );
+    });
+    let pixel = h.read_pixel(320, 280);
+    assert_eq!(h.clear_vertex_shader(), 0, "unbind VS");
+    assert_eq!(h.clear_pixel_shader(), 0, "unbind PS");
+    pixel
+}
+
+/// Two pixel shaders of one body draw their own colours live and after a pre-warm.
+///
+/// Each keeps a cache record of its own; the pre-warm builds one library for
+/// the two and one pipeline for both draws.
+fn body_share_workload() {
+    const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+    const GREEN: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
+    let cache = std::env::current_exe()
+        .expect("resolve test executable")
+        .parent()
+        .expect("test executable has a parent")
+        .join("mtld3d_shaders.bin");
+
+    let first = Harness::with_config("shaderCache.enable=true");
+    assert_eq!(
+        draw_with_pixel_shader(&first, &PS_BC, RED),
+        0xFFFF_0000,
+        "plain shader, live"
+    );
+    assert_eq!(
+        draw_with_pixel_shader(&first, &PS_BC_COMMENTED, GREEN),
+        0xFF00_FF00,
+        "commented shader, live"
+    );
+    assert_eq!(first.release_device(), 0, "release first device");
+
+    let mtld3d_core::shader_cache::CacheLoad::Current(records) =
+        mtld3d_core::shader_cache::load(&cache).expect("load cache after first device")
+    else {
+        panic!("first device did not leave a current cache");
+    };
+    assert_eq!(records.shaders.len(), 3, "one VS and two PS records");
+    let pixel: Vec<_> = records
+        .shaders
+        .iter()
+        .filter(|entry| !entry.kind.is_vertex())
+        .collect();
+    assert_eq!(pixel.len(), 2, "two PS records");
+    assert_ne!(pixel[0].key, pixel[1].key, "the two shaders keep two keys");
+    assert_eq!(pixel[0].msl, pixel[1].msl, "the two shaders emit one body");
+    assert_eq!(records.pipelines.len(), 1, "both draws use one pipeline");
+
+    let h = Harness::with_config("shaderCache.enable=true");
+    let _ = h.read_pixel(0, 0);
+    let summary = await_logged_lines(" pre-warmed in ", 1);
+    assert!(
+        summary[0].contains("SM2:   1 VS   2 PS, ")
+            && summary[0].contains("1 shaders shared a library, ")
+            && summary[0].contains("    3 shaders total,     2 bodies)"),
+        "three keys pre-warm over two libraries: {summary:?}"
+    );
+    let before_draw = std::fs::read(&cache).expect("read compacted prewarm cache");
+    assert_eq!(
+        draw_with_pixel_shader(&h, &PS_BC, RED),
+        0xFFFF_0000,
+        "plain shader, pre-warmed"
+    );
+    assert_eq!(
+        draw_with_pixel_shader(&h, &PS_BC_COMMENTED, GREEN),
+        0xFF00_FF00,
+        "commented shader, pre-warmed"
+    );
+    assert_eq!(
+        std::fs::read(&cache).expect("read cache after the draws"),
+        before_draw,
+        "pre-warmed shaders append no record"
+    );
+}
+
 #[test]
 fn pipeline_cache_replays_after_process_restart() {
     const CHILD_NAME: &str = "pipeline-cache-replay.exe";
@@ -488,6 +601,21 @@ fn pipeline_cache_replays_after_process_restart() {
                     "shaders:    4 pre-warmed"
                 }),
                 "all four libraries prewarmed: {log}"
+            );
+            // Fixed-function records keep no DXSO to regenerate from, so the
+            // stale cache pre-warms the programmable pair and its pipelines alone.
+            let summary = log
+                .lines()
+                .find(|line| line.contains(" pre-warmed in "))
+                .expect("pre-warm summary line");
+            let (fixed_function, pipelines) = if regenerate {
+                ("(FF:   0 VS   0 PS, ", ",    3 pipelines, ")
+            } else {
+                ("(FF:   1 VS   1 PS, ", ",    6 pipelines, ")
+            };
+            assert!(
+                summary.contains(fixed_function) && summary.contains(pipelines),
+                "the summary counts each stage and the pipelines: {summary}"
             );
             if regenerate {
                 assert!(

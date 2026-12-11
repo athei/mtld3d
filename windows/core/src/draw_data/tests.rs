@@ -104,7 +104,7 @@ fn a_missing_depth_texture_falls_back_to_the_depth_kind() {
 }
 
 #[test]
-fn a_lod_table_source_keys_apart_and_keeps_every_other_field() {
+fn a_keyed_source_takes_its_sampler_kinds_and_keeps_every_other_field() {
     let source = ProgrammableVsSource {
         vs_id: ProgramId::from_tokens(&[0xFFFE_0300, 0xFFFF]),
         max_const_used: 12,
@@ -118,8 +118,13 @@ fn a_lod_table_source_keys_apart_and_keeps_every_other_field() {
         },
         reserved: [0; 7],
     };
-    let tabled = source.with_lod_table();
-    assert!(tabled.sampler_kinds.lod_table);
+    let kinds = crate::dxso::VsSamplerKinds {
+        volume_mask: 0b0010,
+        cube_mask: 0,
+        lod_table: true,
+    };
+    let tabled = source.with_sampler_kinds(kinds);
+    assert_eq!(tabled.sampler_kinds, kinds);
     assert_eq!(
         (
             tabled.vs_id,
@@ -127,8 +132,6 @@ fn a_lod_table_source_keys_apart_and_keeps_every_other_field() {
             tabled.provided_input_mask,
             tabled.flags.bits(),
             tabled.clip_plane_count,
-            tabled.sampler_kinds.volume_mask,
-            tabled.sampler_kinds.cube_mask,
             tabled.reserved,
         ),
         (
@@ -137,15 +140,55 @@ fn a_lod_table_source_keys_apart_and_keeps_every_other_field() {
             source.provided_input_mask,
             source.flags.bits(),
             source.clip_plane_count,
-            source.sampler_kinds.volume_mask,
-            source.sampler_kinds.cube_mask,
             source.reserved,
         )
     );
     assert_ne!(
         VsSourceView::Programmable(&tabled).disk_key(),
         VsSourceView::Programmable(&source).disk_key(),
-        "a shader reading the table is a library of its own"
+        "other sampler kinds are a library of their own"
+    );
+}
+
+#[test]
+fn a_draw_without_points_keys_the_fixed_function_source_without_point_scale() {
+    use mtld3d_types::{D3DRS_POINTSCALEENABLE, render_state_defaults};
+
+    use crate::{
+        convert::{FfVsLayout, FfVsLayoutFlags},
+        dxso::emit_vs_ff,
+        ff_state::FfState,
+    };
+    let source = |scale: u32| {
+        let mut states = render_state_defaults();
+        states[D3DRS_POINTSCALEENABLE as usize] = scale;
+        let layout = FfVsLayout {
+            flags: FfVsLayoutFlags::HAS_NORMAL,
+            tex_coord_count: 1,
+            tex_coord_dims: [2, 0, 0, 0, 0, 0, 0, 0],
+            declared_weights_count: 0,
+        };
+        let key = FfState::new()
+            .build_vs_key(&states, layout, 0b1, [0; 8])
+            .canonical();
+        FixedVsSource {
+            key,
+            max_row_count: 11,
+            reserved: [0; 6],
+        }
+    };
+    assert!(source(0).without_point_scale().is_none());
+    let scaled = source(1);
+    assert!(scaled.key.point_scale());
+    let keyed = scaled
+        .without_point_scale()
+        .expect("a scaled key has a copy");
+    assert_eq!(keyed.key, source(0).key);
+    assert_eq!(keyed.max_row_count, scaled.max_row_count);
+    assert_ne!(
+        emit_vs_ff(&scaled.key),
+        emit_vs_ff(&keyed.key),
+        "the copy is a library of its own"
     );
 }
 

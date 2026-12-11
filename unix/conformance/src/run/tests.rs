@@ -54,12 +54,12 @@ use super::{
 };
 use crate::model::{Arch, Leg, Subtest, Variant};
 
-/// The two draw errors the mismatched-sampler-type case logged, verbatim.
+/// The two draw errors the mismatched-sampler-type case logs, with the layer's pixel entry point.
 const MISMATCHED_SAMPLER: &str = "\
 0000:err:d3d9: something unrelated\n\
 2026-08-28 11:59:31.778 wine[27403:71732] Draw Errors Validation\n\
-Fragment Function(mtld3d_ps_sm3_29b0ab41fc8da9b1): incorrect type of texture (MTLTextureType2D) bound at Texture binding at index 0 (expect MTLTextureType3D) for s0[0].\n\
-Fragment Function(mtld3d_ps_sm3_fab23e4e59af0b3b): incorrect type of texture (MTLTextureType3D) bound at Texture binding at index 0 (expect MTLTextureType2D) for s0[0].\n";
+Fragment Function(mtld3d_ps): incorrect type of texture (MTLTextureType2D) bound at Texture binding at index 0 (expect MTLTextureType3D) for s0[0].\n\
+Fragment Function(mtld3d_ps): incorrect type of texture (MTLTextureType3D) bound at Texture binding at index 0 (expect MTLTextureType2D) for s0[0].\n";
 
 /// The rejected sampler descriptor a paravirtual GPU logged, verbatim.
 const REJECTED_SAMPLER_DESCRIPTOR: &str = "\

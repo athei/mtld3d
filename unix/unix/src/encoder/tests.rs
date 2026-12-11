@@ -1,6 +1,7 @@
 use std::sync::mpsc;
 
 use mtld3d_core::{
+    ids::BodyId,
     pipeline_state::{
         ExtraColorAttachments, PipelineAttachFlags, PipelineRsBits, PipelineSnapshot, StreamLayout,
     },
@@ -21,7 +22,7 @@ use objc2_metal::{
 
 use super::{
     BufferGpuState, DepthSnapshot, DestroyKind, MipStagingBuffer, StageLibHandles, StretchScratch,
-    TextureGpuState, WarmCache, cached_buffer_handles, destroy_resources_bulk,
+    TextureGpuState, WarmBody, WarmCache, cached_buffer_handles, destroy_resources_bulk,
     drain_source_scratch, staging_wrapped_bytes, take_released_buffer,
     take_released_staging_wrapper, take_source_scratch, take_staging_wrapper,
 };
@@ -71,6 +72,7 @@ impl NativeObjects {
         ]
     }
 
+    /// A payload whose two shader records route to one body, which alone owns the library.
     fn warm(&self) -> WarmCache {
         // SAFETY: each handle owns the real object's extra retain transferred by into_raw.
         let library = unsafe { MetalHandle::new(Retained::into_raw(self.library.clone()) as u64) };
@@ -91,11 +93,17 @@ impl NativeObjects {
             ps_color_out_mask: 0,
             sample_count: 1,
         };
+        let handles = StageLibHandles { library, func };
         WarmCache {
-            libraries: vec![(
-                ShaderRecordRef::new(CachedKind::Sm2Vs, 1),
-                StageLibHandles { library, func },
-            )],
+            libraries: vec![
+                (ShaderRecordRef::new(CachedKind::Sm2Vs, 1), handles),
+                (ShaderRecordRef::new(CachedKind::Sm2Vs, 2), handles),
+            ],
+            bodies: vec![WarmBody {
+                id: BodyId::of_msl("one body"),
+                len: 8,
+                handles,
+            }],
             pipelines: vec![(
                 mtld3d_core::pipeline_state::key_from_snapshot(&snapshot, &[]),
                 pipeline,
@@ -148,6 +156,7 @@ fn adopted_prewarm_retains_transfer_once_and_release_in_dependency_order() {
         let retained = objects.counts();
         let mut destination = WarmCache {
             libraries: std::mem::take(&mut source.libraries),
+            bodies: std::mem::take(&mut source.bodies),
             pipelines: std::mem::take(&mut source.pipelines),
             no_color_siblings: std::mem::take(&mut source.no_color_siblings),
         };
@@ -157,6 +166,7 @@ fn adopted_prewarm_retains_transfer_once_and_release_in_dependency_order() {
             retained,
             "adoption leaves the old owner empty"
         );
+        assert_eq!(destination.libraries.len(), 2, "two routes over one body");
         let mut releases = Vec::new();
         destination.release_with(|kind, handles| {
             releases.push((kind, handles.to_vec()));
@@ -196,8 +206,14 @@ fn native_shader_build_resets_empty_inputs_and_retains_outputs_after_pool_drain(
                 function_ns: u64::MAX,
             };
             assert!(
-                super::compile_stage_library(MetalHandle::NULL, source, entry, &mut timings)
-                    .is_none()
+                super::compile_stage_library(
+                    MetalHandle::NULL,
+                    source,
+                    entry,
+                    "mtld3d-vs-probe",
+                    &mut timings
+                )
+                .is_none()
             );
             assert_eq!(
                 (
@@ -214,17 +230,34 @@ fn native_shader_build_resets_empty_inputs_and_retains_outputs_after_pool_drain(
         // SAFETY: device owns this live Metal device until the build completes.
         let device_handle = unsafe { MetalHandle::new(Retained::as_ptr(&device) as u64) };
         let source = "#include <metal_stdlib>\nusing namespace metal;\nvertex float4 probe(uint id [[vertex_id]]) { return float4(float(id), 0, 0, 1); }";
-        let handles =
-            super::compile_stage_library(device_handle, source, "probe", &mut ShaderTimings::new())
-                .expect("native shader build succeeds");
+        let handles = super::compile_stage_library(
+            device_handle,
+            source,
+            "probe",
+            "mtld3d-vs-probe",
+            &mut ShaderTimings::new(),
+        )
+        .expect("native shader build succeeds");
         // The build's inner pool has drained; only canonical output retains remain.
         let library = handles
             .library
             .into_retained()
             .expect("live library output");
         let function = handles.func.into_retained().expect("live function output");
-        assert_eq!(library.label().expect("library label").to_string(), "probe");
-        assert_eq!(function.name().to_string(), "probe");
+        assert_eq!(
+            library.label().expect("library label").to_string(),
+            "mtld3d-vs-probe"
+        );
+        assert_eq!(
+            function.label().expect("function label").to_string(),
+            "mtld3d-vs-probe",
+            "the function carries the body's label too"
+        );
+        assert_eq!(
+            function.name().to_string(),
+            "probe",
+            "the entry point keeps its name"
+        );
         drop(function);
         drop(library);
         destroy_resources_bulk(DestroyKind::ShaderFunction, &[handles.func.raw()]);
@@ -1692,6 +1725,59 @@ fn an_upload_pass_into_a_sampled_shared_texture_is_ordered_and_keeps_its_storage
         targets,
         [0x1000, shared, 0x1000],
         "the upload pass sits between the sampling draw's pass and the next draw's"
+    );
+    enc.shutdown_cleanup();
+}
+
+#[test]
+fn a_registered_program_reports_what_it_reads_and_an_unknown_one_nothing() {
+    use std::sync::atomic::AtomicU64;
+
+    use mtld3d_core::{
+        dxso::{VariantFlags, VariantKey, parse},
+        ids::ProgramId,
+    };
+
+    let Some(device) = MTLCreateSystemDefaultDevice() else {
+        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+        return;
+    };
+    let counters = [AtomicU64::new(0), AtomicU64::new(0)];
+    let (mut enc, _record) = encoder_with_record(&device, &counters);
+    // ps_2_0 { dcl t0; dcl_2d s3; texld r0, t0, s3; mov oC0, r0; }
+    let tokens = [
+        0xFFFF_0200,
+        0x0200_001F,
+        0x8000_0000,
+        0xB00F_0000,
+        0x0200_001F,
+        0x9000_0000,
+        0xA00F_0803,
+        0x0300_0042,
+        0x800F_0000,
+        0xB0E4_0000,
+        0xA0E4_0803,
+        0x0200_0001,
+        0x800F_0800,
+        0x80E4_0000,
+        0x0000_FFFF,
+    ];
+    let id = ProgramId::from_tokens(&tokens);
+    enc.register_program(id, parse(&tokens).expect("ps_2_0"));
+    let reads = enc.program_reads(id);
+    assert_eq!(reads.sampler_mask(), 1 << 3);
+    let unread = VariantKey {
+        volume_sampler_mask: 1 << 5,
+        color_out_mask: 0b0110,
+        flags: VariantFlags::FLAT_SHADE | VariantFlags::NO_DEPTH_ATTACHMENT,
+        ..VariantKey::DEFAULT
+    };
+    assert_eq!(reads.narrow_ps_variant(unread), VariantKey::DEFAULT);
+    let unknown = enc.program_reads(ProgramId::from_tokens(&[0xFFFF_0200, 0x0000_FFFF]));
+    assert_eq!(
+        unknown.sampler_mask(),
+        0,
+        "an unregistered id declares no sampler"
     );
     enc.shutdown_cleanup();
 }
