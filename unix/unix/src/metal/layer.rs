@@ -381,11 +381,11 @@ pub fn natural_drawable_size(layer: &objc2_quartz_core::CAMetalLayer) -> (u32, u
     points_to_pixels(bounds.size.width, bounds.size.height, layer.contentsScale())
 }
 
-/// The size [`sync_drawable_size`] gave the drawable, beside the layer's own.
+/// The drawable size the layer's geometry asks for ([`drawable_sizes`]), beside the layer's own.
 pub struct DrawableSizes {
     /// The layer's `bounds × contentsScale`.
     pub natural: (u32, u32),
-    /// What the drawable is now: `natural`, or the panel cap of it.
+    /// The size the layer's geometry asks for: `natural`, or its panel cap.
     pub drawable: (u32, u32),
     /// The screen's frame at the layer's scale, the backing the cap was taken against.
     pub backing: Option<(u32, u32)>,
