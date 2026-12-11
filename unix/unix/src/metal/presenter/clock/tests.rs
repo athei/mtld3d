@@ -9,7 +9,8 @@
 //! idle wait waits for a committed copy to complete, and that leaving waits
 //! out the last show time; that two devices on one window keep rings of
 //! their own and a stop takes its device's away; and the rate rule.
-//! `pipeline` runs the ring and the queue against a model of the display.
+//! `pipeline` runs the ring and the queue against a model of the display;
+//! `resize` resizes a clocked window while a thread waits in `nextDrawable`.
 
 use std::{sync::mpsc, thread, time::Duration};
 
@@ -22,6 +23,7 @@ use crate::metal::macdrv::attachment::{
 };
 
 mod pipeline;
+mod resize;
 
 /// A 50 Hz clock on a 60 Hz display, which keeps up with it.
 const PAL_CLOCK: PresentClock = PresentClock {

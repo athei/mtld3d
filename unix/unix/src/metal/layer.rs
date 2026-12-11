@@ -399,37 +399,41 @@ pub struct DrawableSizes {
 /// `bounds` beside a `0x0` `drawableSize`. So the value has to be pushed,
 /// and pushed again whenever the window resizes.
 ///
-/// Present calls this before every `nextDrawable`, which is what keeps the
-/// drawable equal to the backing store without waiting for a `WM_SIZE` to
-/// make its way through the guest. Pushing is not free (the layer drops its
-/// drawable pool), hence the compare first. Degenerate geometry is left
-/// alone rather than written as a zero size Metal would reject, and answers
-/// `None`.
-///
-/// `screen` and `source` feed
-/// [`panel_drawable_size`](mtld3d_shared::render_size::panel_drawable_size):
-/// in a scaled display mode the drawable is the panel's share of the layer
-/// rather than the backing store's, when the frame fits it.
-///
-/// The presenter calls this on its own thread. It touches the layer alone,
-/// never the view it backs: `drawableSize` is `CAMetalLayer`'s own and asks
-/// the view for no action, unlike an animatable property, so the write needs
-/// no main-thread hop. A layer write off the main thread would open an
-/// implicit transaction there, and the presenter thread has no run loop to
-/// commit one, so the write rides an explicit transaction of its own,
-/// committed at once with actions off; only a resize pays for it, since the
-/// compare before it returns first on every other present. Reading
-/// `bounds`/`contentsScale` off the main thread races an in-flight `AppKit`
-/// resize; the cost of losing that race is one frame at the previous size,
-/// corrected on the next present.
+/// A direct present calls this before every `nextDrawable`, which is what
+/// keeps the drawable equal to the backing store without waiting for a
+/// `WM_SIZE` to make its way through the guest. The size is
+/// [`drawable_sizes`]'s, written by [`apply_drawable_size`]. Degenerate
+/// geometry is left alone rather than written as a zero size Metal would
+/// reject, and answers `None`.
 pub fn sync_drawable_size(
     layer: &objc2_quartz_core::CAMetalLayer,
     screen: &ScreenPixels,
     source: Option<(u32, u32)>,
 ) -> Option<DrawableSizes> {
-    use objc2_core_foundation::CGSize;
-    use objc2_quartz_core::CATransaction;
+    let sizes = drawable_sizes(layer, screen, source)?;
+    apply_drawable_size(layer, sizes.drawable);
+    Some(sizes)
+}
 
+/// The drawable size the layer's geometry asks for, capped at the panel; reads the layer only.
+///
+/// `None` for degenerate geometry. `screen` and `source` feed
+/// [`panel_drawable_size`](mtld3d_shared::render_size::panel_drawable_size):
+/// in a scaled display mode the drawable is the panel's share of the layer
+/// rather than the backing store's, when the frame fits it.
+///
+/// No setter: a clocked present measures here on the presenter thread and
+/// leaves the write to the show thread ([`apply_drawable_size`]), because
+/// `setDrawableSize:` with a new size waits while another thread is inside
+/// `nextDrawable` on the same layer, and these getters do not. Reading
+/// `bounds`/`contentsScale` off the main thread races an in-flight `AppKit`
+/// resize; the cost of losing that race is one frame at the previous size,
+/// corrected on the next present.
+pub fn drawable_sizes(
+    layer: &objc2_quartz_core::CAMetalLayer,
+    screen: &ScreenPixels,
+    source: Option<(u32, u32)>,
+) -> Option<DrawableSizes> {
     let bounds = layer.bounds();
     let scale = layer.contentsScale();
     let natural = points_to_pixels(bounds.size.width, bounds.size.height, scale);
@@ -439,17 +443,36 @@ pub fn sync_drawable_size(
     let backing = backing_pixels(screen.frame, scale);
     let drawable =
         mtld3d_shared::render_size::panel_drawable_size(natural, backing, screen.panel, source);
-    let sizes = DrawableSizes {
+    Some(DrawableSizes {
         natural,
         drawable,
         backing,
-    };
-    let (native_w, native_h) = drawable;
+    })
+}
+
+/// Write `size` into the layer's `drawableSize` unless it is that already.
+///
+/// Called on the thread that next calls `nextDrawable` on the layer, before
+/// it: the presenter for a direct present, the show thread for a clocked
+/// one. Writing is not free (the layer drops its drawable pool), hence the
+/// compare first. It touches the layer alone, never the view it backs:
+/// `drawableSize` is `CAMetalLayer`'s own and asks the view for no action,
+/// unlike an animatable property, so the write needs no main-thread hop. A
+/// layer write off the main thread would open an implicit transaction there,
+/// and neither thread has a run loop to commit one, so the write rides an
+/// explicit transaction of its own, committed at once with actions off; only
+/// a resize pays for it, since the compare returns first on every other
+/// present.
+pub fn apply_drawable_size(layer: &objc2_quartz_core::CAMetalLayer, size: (u32, u32)) {
+    use objc2_core_foundation::CGSize;
+    use objc2_quartz_core::CATransaction;
+
+    let (native_w, native_h) = size;
     let current = layer.drawableSize();
     let width = f64::from(native_w);
     let height = f64::from(native_h);
     if (current.width - width).abs() <= 0.0 && (current.height - height).abs() <= 0.0 {
-        return Some(sizes);
+        return;
     }
     debug!(
         target: super::command::PRESENT_LOG_TARGET,
@@ -461,7 +484,6 @@ pub fn sync_drawable_size(
     CATransaction::setDisableActions(true);
     layer.setDrawableSize(CGSize { width, height });
     CATransaction::commit();
-    Some(sizes)
 }
 
 /// A size in points at `scale`, rounded to whole pixels and saturated to `u32`.

@@ -4,10 +4,11 @@
 //! pass written into a texture of its ring rather than into a drawable, so
 //! the presenter never waits in `nextDrawable` for a clocked frame: it hands
 //! the frame to the show thread and holds it to its tick, where its `Present`
-//! returns. The show thread acquires a drawable on the frame's own layer,
-//! copies the ring texture onto it and presents it at the tick plus a
-//! headroom, on the queue the pass was committed on, so the queue orders the
-//! copy after the pass.
+//! returns. The presenter makes no `CAMetalLayer` setter call for a clocked
+//! frame either. The show thread sizes the frame's own layer's drawable to
+//! the frame's slot, acquires a drawable on it, copies the ring texture onto
+//! it and presents it at the tick plus a headroom, on the queue the pass was
+//! committed on, so the queue orders the copy after the pass.
 //!
 //! The ring is this device's on the window, kept on its attachment record
 //! ([`crate::metal::macdrv::attachment::clock_ring`]), so every pass into it
@@ -21,7 +22,8 @@
 //! Lock order: this state's `inner`, then a window's rings; the presenter's
 //! `inner` is above both. This device's ring changes only under this
 //! state's `inner`, so a wait on its condition variable sees every change.
-//! None is held across `nextDrawable`, a texture's creation or a GPU wait.
+//! None is held across `setDrawableSize:`, `nextDrawable`, a texture's
+//! creation or a GPU wait.
 
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::{
@@ -45,7 +47,9 @@ use crate::{
     metal::{
         command::{self, diagnostics},
         handle::{IntoRetained, IntoRetainedLayer, ReleaseRetain},
-        layer::{PresentClock, host_clock_now, host_seconds_at, host_seconds_to_ns},
+        layer::{
+            PresentClock, apply_drawable_size, host_clock_now, host_seconds_at, host_seconds_to_ns,
+        },
         letterbox::PresentTarget,
         macdrv::attachment::{
             Attachment,
@@ -602,10 +606,15 @@ fn take(clock: &ClockState) -> Option<ClockFrame> {
 /// wait out its timeout for every frame and hold up every other window's. A
 /// frame is shown however late it is taken or gets its drawable: only the
 /// presenter's claim drops a frame for being behind ([`claim`]).
-/// The drawable is framebuffer-only, so the copy is a render pass
-/// ([`command::encode_exact_copy`]); a drawable of another size or format
-/// than the slot, after a resize or a display change, drops the frame and the
-/// next one is written at the new size. The rate rule ([`rate_rule`]) ran
+/// The drawable is sized to the frame's slot here, before `nextDrawable`,
+/// rather than on the presenter, which measures the layer but never writes
+/// it: `setDrawableSize:` with a new size waits while another thread is
+/// inside `nextDrawable` on the same layer, and that would hold the frame's
+/// `Present` past its tick. Frames queued before a resize are shown at their
+/// own size. The drawable is framebuffer-only, so the copy is a render pass
+/// ([`command::encode_exact_copy`]); a drawable that does not fit the slot,
+/// of another format after a display change, drops the frame and the next
+/// one is written in the new format. The rate rule ([`rate_rule`]) ran
 /// on the presenter before the frame got here. The buffer commits at once,
 /// mostly a period or more before the frame's time; a commit near the tick
 /// makes the display's intervals uneven. The commit frees the slot
@@ -621,13 +630,6 @@ fn show(
         return Err("drop-occluded");
     }
     let layer = IntoRetainedLayer::into_retained(frame.layer).ok_or("drop-layer")?;
-    let mut drawable_wait_ns: u64 = 0;
-    let drawable = {
-        let _wait = NanosSetTimer::start(&raw mut drawable_wait_ns);
-        layer.nextDrawable()
-    };
-    super::note_stall_edge(&state.clock.stalled, drawable.is_none());
-    let drawable = drawable.ok_or("drop-nodrawable")?;
     let key = state.clock.lock().key();
     let slot_texture = frame
         .att
@@ -635,6 +637,18 @@ fn show(
         .ring(key)
         .texture(frame.slot)
         .ok_or("drop-slot")?;
+    let slot_size = (
+        u32::try_from(slot_texture.width()).expect("a slot is made from a u32 size"),
+        u32::try_from(slot_texture.height()).expect("a slot is made from a u32 size"),
+    );
+    apply_drawable_size(&layer, slot_size);
+    let mut drawable_wait_ns: u64 = 0;
+    let drawable = {
+        let _wait = NanosSetTimer::start(&raw mut drawable_wait_ns);
+        layer.nextDrawable()
+    };
+    super::note_stall_edge(&state.clock.stalled, drawable.is_none());
+    let drawable = drawable.ok_or("drop-nodrawable")?;
     let target = drawable.texture();
     let fits = slot_texture.width() == target.width()
         && slot_texture.height() == target.height()
