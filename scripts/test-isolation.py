@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 
 
@@ -1685,6 +1686,67 @@ class ConfigureTests(MakeTestCase):
         # file is not trusted while a server may be about to rewrite it.
         self.assertEqual(self.configure_decision(True, USER_REG.format(retina="Y")),
                          ["sub-make configure-test-prefix-session"])
+
+    def session(self, reg, *arguments, succeeds=True):
+        # `configure-test-prefix-session` with a `wineserver` that does nothing
+        # and a `wine` that runs the shell text `reg` for `wine reg` and does
+        # nothing for anything else. The processes it records in `self.pids`
+        # are killed when the test ends.
+        self.pids = self.root / "pids"
+        self.addCleanup(self.kill_recorded)
+        wineserver = self.work / "wineserver"
+        wineserver.write_text("#!/bin/sh\nexit 0\n")
+        wine = self.work / "wine"
+        wine.write_text(f"#!/bin/sh\n[ \"$1\" = reg ] || exit 0\n{reg}")
+        for script in (wineserver, wine):
+            script.chmod(0o755)
+        return self.run_make(f"WINE_SERVER={wineserver}", f"WINE_LOADER={wine}", *arguments,
+                             "configure-test-prefix-session", succeeds=succeeds)
+
+    def kill_recorded(self):
+        for pid in self.recorded():
+            try:
+                os.kill(pid, 9)
+            except ProcessLookupError:
+                pass
+
+    def recorded(self):
+        return [int(line) for line in self.pids.read_text().split()] if self.pids.exists() else []
+
+    def test_a_reg_add_is_quiet_when_it_works_and_shows_its_output_when_it_fails(self):
+        output = self.session("echo 'reg said this'\nexit 0\n")
+        self.assertNotIn("reg said this", output)
+        output = self.session("echo 'reg said this'\nexit 1\n", succeeds=False)
+        self.assertIn("failed:", output)
+        self.assertIn("reg said this", output)
+
+    def test_a_process_left_holding_the_output_of_reg_add_does_not_hold_the_target(self):
+        # What a resident of the session does: it inherits the stderr of the
+        # `wine` that started it and outlives it.
+        started = time.monotonic()
+        self.session(f"sleep 25 &\necho $! >> '{self.root / 'pids'}'\nexit 0\n")
+        self.assertLess(time.monotonic() - started, 15)
+
+    def test_a_reg_add_past_its_bound_fails_listing_and_sampling_the_session(self):
+        prefix = self.sources["WINEPREFIX"]
+        output = self.session(f"cd '{prefix}' || exit 1\necho 'reg said this'\n"
+                              f"echo $$ >> '{self.root / 'pids'}'\nexec sleep 25\n",
+                              "WINE_REG_ADD_TIMEOUT=1", succeeds=False)
+        [pid] = self.recorded()
+        self.assertIn("did not finish in 1 s", output)
+        self.assertIn("reg said this", output)
+        self.assertRegex(output, rf"(?m)^\s*{pid}\s.*sleep 25")
+        self.assertIn(f"sample of {pid}", output)
+        # Killed rather than left to run out its sleep.
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        else:
+            self.fail(f"{pid} still runs after the target failed")
 
 
 if __name__ == "__main__":
