@@ -38,9 +38,11 @@
 //!     contract for this lock: a window that misses the bytes of draws
 //!     not yet retired writes in place, one that overlaps them renames
 //!     with a CPU preserve, or waits for those draws while another lock
-//!     is open.
+//!     is open. For a NOOVERWRITE lock the index buffer checks only reads
+//!     predating the last lock without that flag. Later draws are covered
+//!     by the application's promise.
 //!
-//! A DISCARD or whole-buffer Lock taken while another Lock of the buffer
+//! A DISCARD or plain whole-buffer Lock taken while another Lock of the buffer
 //! is open renames like any other, for both buffer kinds, so the earlier
 //! Lock's pointer no longer addresses the live backing.
 //!
@@ -96,7 +98,7 @@ pub enum LockPlan {
     /// Either uncontended, or the caller promised no in-flight overlap
     /// (NOOVERWRITE / READONLY).
     WriteInPlace,
-    /// A plain partial Lock of a backing queued draws may still read.
+    /// Check the lock window against the bytes queued draws may still read.
     ///
     /// D3D9 keeps the write from reaching those draws. A vertex buffer
     /// writes in place anyway, the kept divergence the module doc
@@ -118,12 +120,12 @@ pub enum IndexLockPlan {
     Rename { preserve: PreserveKind },
     /// Wait until the GPU has finished the buffer's queued draws, then write in place.
     ///
-    /// Only a contended plain partial Lock over bytes those draws read,
-    /// taken while another Lock of the buffer is open, gets this verdict.
+    /// A partial plain lock or a NOOVERWRITE lock reaching an earlier
+    /// lock's queued reads takes this path while another lock is open.
     /// That Lock's pointer still maps the current backing, and what the
     /// game writes through it after this call has to reach the backing
     /// later draws read, which a rename would leave behind. A DISCARD or
-    /// whole-buffer Lock in the same position renames instead, and the
+    /// plain whole-buffer Lock in the same position renames instead, and the
     /// open Lock's pointer then no longer addresses the live backing.
     AwaitQueuedDraws,
 }
@@ -204,8 +206,11 @@ pub fn plan_lock(
 /// waits for the draws instead (see [`IndexLockPlan::AwaitQueuedDraws`]).
 /// Every other plan keeps its `plan_lock` verdict, open lock or not.
 ///
-/// - `pending_reads` holds the index bytes draws not yet retired may
-///   still read, with the spans of retired seqs already dropped
+/// - For NOOVERWRITE, the caller passes `ContendedPartial` and the spans
+///   recorded at the last lock without that flag, even for a whole-buffer
+///   write. The earlier draws need the same overlap protection.
+/// - `pending_reads` holds the ranges these draws may still read,
+///   with the spans of retired seqs already dropped
 ///   ([`PendingReads::retire_through`]). It may over-cover but never
 ///   under-cover, or a write lands under a draw that reads it.
 /// - `offset_to_lock` / `size_to_lock` are the lock window, a

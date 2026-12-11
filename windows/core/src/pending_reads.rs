@@ -90,6 +90,20 @@ impl PendingReads {
         self.len = 0;
     }
 
+    /// Whether any submit still has reads recorded.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Remember the current live spans at a lock boundary.
+    ///
+    /// Later draws, even in the same submit, must not widen the copied spans.
+    pub fn snapshot_from(&mut self, reads: &Self) {
+        self.len = reads.len;
+        self.spans[..self.len].copy_from_slice(&reads.spans[..self.len]);
+    }
+
     /// Fold the oldest span into the second oldest, freeing the last slot.
     fn merge_two_oldest(&mut self) {
         let oldest = self.spans[0];

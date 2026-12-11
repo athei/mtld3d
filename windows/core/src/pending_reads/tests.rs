@@ -30,6 +30,24 @@ fn empty_records_nothing() {
     assert!(!reads.overlaps(0, LEN));
 }
 
+/// Appends in the same submit do not extend the reads from before the lock.
+#[test]
+fn reads_before_lock_keep_their_ranges_and_retirement_seqs() {
+    let mut reads = PendingReads::empty();
+    reads.note(1, 0, 6, LEN);
+    reads.note(2, 48, 6, LEN);
+    let mut before = PendingReads::empty();
+    before.snapshot_from(&reads);
+    reads.note(2, 12, 6, LEN);
+    assert!(!before.overlaps(12, 18));
+    before.retire_through(1);
+    assert!(!before.overlaps(0, 6));
+    assert!(before.overlaps(48, 54));
+    reads.clear();
+    before.snapshot_from(&reads);
+    assert!(before.is_empty());
+}
+
 /// Draws of one seq share a span, widened to cover each of them.
 #[test]
 fn same_seq_conjoins() {

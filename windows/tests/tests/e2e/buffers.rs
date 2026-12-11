@@ -175,6 +175,60 @@ fn dynamic_index_buffer_partial_lock_preserves_queued_indices() {
     );
 }
 
+/// NOOVERWRITE may reuse indices drawn before the last lock without that flag.
+fn reuse_indices_after_lock(flags: u32) {
+    let h = Harness::new();
+    let vb = h.create_vertex_buffer(stride() * 6, D3DUSAGE_WRITEONLY, FVF, D3DPOOL_DEFAULT);
+    vb.lock(0, 0, 0).write(&side_by_side_triangles(RED, GREEN));
+    let ib = h.create_index_buffer(64, D3DUSAGE_DYNAMIC, D3DFMT_INDEX16, D3DPOOL_DEFAULT);
+    let mut indices = [0_u16; 32];
+    indices[24..27].copy_from_slice(&[0, 1, 2]);
+    ib.lock(0, 0, D3DLOCK_DISCARD).write(&indices);
+    arm_two_triangles(&h, &vb);
+    assert_eq!(h.set_indices(&ib), D3D_OK);
+    h.render_once(BLUE, |d| {
+        let draw = |start| {
+            assert_eq!(
+                d.draw_indexed_primitive(D3DPT_TRIANGLELIST, 0, 0, 6, start, 1),
+                D3D_OK
+            );
+        };
+        draw(24);
+        // This nonzero window misses the old draw. Only the degenerate
+        // triangle at index 6 has been drawn since this lock.
+        let mut head = ib.lock(12, 6, flags);
+        if flags == D3DLOCK_READONLY {
+            assert_eq!(head.read::<u16>(3), [0; 3]);
+        } else {
+            head.write(&[0_u16; 3]);
+        }
+        drop(head);
+        draw(6);
+        ib.lock(48, 6, D3DLOCK_NOOVERWRITE).write(&[3_u16, 4, 5]);
+        draw(24);
+    });
+    assert_eq!(
+        h.read_pixel(160, 280),
+        RED,
+        "the first draw keeps its indices"
+    );
+    assert_eq!(
+        h.read_pixel(480, 280),
+        GREEN,
+        "the later draw reads the refill"
+    );
+}
+
+#[test]
+fn dynamic_index_buffer_nooverwrite_after_plain_lock() {
+    reuse_indices_after_lock(0);
+}
+
+#[test]
+fn dynamic_index_buffer_nooverwrite_after_readonly_lock() {
+    reuse_indices_after_lock(D3DLOCK_READONLY);
+}
+
 /// A still-open append lock remains writable after an overlapping nested lock.
 #[test]
 fn dynamic_index_buffer_nested_partial_lock_keeps_the_open_mapping() {

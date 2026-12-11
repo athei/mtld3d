@@ -452,8 +452,7 @@ fn index_lock_over_retired_reads_writes_in_place() {
 
 /// `D3DLOCK_NOOVERWRITE` and `D3DLOCK_READONLY` over the queued reads write in place.
 ///
-/// The flags promise the write misses every queued draw, or that there is
-/// no write, so the queued reads are never consulted.
+/// These draws are all from after the last lock without NOOVERWRITE.
 #[test]
 fn index_lock_nooverwrite_or_readonly_over_queued_reads_writes_in_place() {
     for flags in [D3DLOCK_NOOVERWRITE, D3DLOCK_READONLY] {

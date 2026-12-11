@@ -12,8 +12,8 @@ use std::sync::atomic::Ordering;
 use mtld3d_core::{
     buffer_backing::{BackingState, BufferBacking, classify_backing, may_release_backing},
     buffer_rename::{
-        BufferMapMode, IndexLockPlan, PreserveKind, classify_map_mode, may_trust_lock_bounds,
-        plan_lock, records_dirty_range, refine_index_lock,
+        BufferMapMode, IndexLockPlan, LockPlan, PreserveKind, classify_map_mode,
+        may_trust_lock_bounds, plan_lock, records_dirty_range, refine_index_lock,
     },
     dirty_range::DirtyRange,
     ids::BufferId,
@@ -100,6 +100,11 @@ pub struct IndexBufferInner {
     /// cleared wherever `last_submit_seq` is reset, as no queued draw reads
     /// the backing then.
     pending_reads: PendingReads,
+    /// Reads on this backing from before the last lock without NOOVERWRITE.
+    ///
+    /// A later NOOVERWRITE write can legally reuse those indices. Draws
+    /// after that lock are covered by the caller's promise.
+    reads_before_lock: PendingReads,
     /// Number of `Lock`s not yet ended by an `Unlock`.
     ///
     /// D3D9 lets a locked buffer be locked again, and every pointer handed
@@ -311,6 +316,7 @@ impl Direct3DIndexBuffer9 {
             backing,
             last_submit_seq: 0,
             pending_reads: PendingReads::empty(),
+            reads_before_lock: PendingReads::empty(),
             lock_count: 0,
             state_block_refs: 0,
             priority: 0,
@@ -681,7 +687,9 @@ extern "system" fn ib_lock(
         }
     }
 
-    let bypass_rename = flags & (D3DLOCK_NOOVERWRITE | D3DLOCK_READONLY) != 0;
+    let nooverwrite = flags & D3DLOCK_NOOVERWRITE != 0;
+    let bypass_rename =
+        flags & D3DLOCK_READONLY != 0 || (nooverwrite && inner.reads_before_lock.is_empty());
     if matches!(inner.map_mode, BufferMapMode::Direct)
         && !bypass_rename
         && inner.device_inner.is_null()
@@ -702,19 +710,24 @@ extern "system" fn ib_lock(
         // frame), so it can turn a legal in-place write into an
         // unnecessary rename or wait, never the reverse.
         let coh = dev.coherent_seq_arc().load(Ordering::Acquire);
-        let plan = plan_lock(
-            flags,
-            inner.usage,
-            inner.length,
-            offset_to_lock,
-            size_to_lock,
-            inner.last_submit_seq,
-            coh,
-        );
-        inner.pending_reads.retire_through(coh);
+        let (plan, reads) = if nooverwrite {
+            (LockPlan::ContendedPartial, &mut inner.reads_before_lock)
+        } else {
+            let plan = plan_lock(
+                flags,
+                inner.usage,
+                inner.length,
+                offset_to_lock,
+                size_to_lock,
+                inner.last_submit_seq,
+                coh,
+            );
+            (plan, &mut inner.pending_reads)
+        };
+        reads.retire_through(coh);
         match refine_index_lock(
             plan,
-            &inner.pending_reads,
+            reads,
             offset_to_lock,
             size_to_lock,
             inner.length,
@@ -732,6 +745,7 @@ extern "system" fn ib_lock(
                 }
                 inner.last_submit_seq = 0;
                 inner.pending_reads.clear();
+                inner.reads_before_lock.clear();
             }
             IndexLockPlan::Rename { preserve } => {
                 let buffer_id = inner.buffer_id;
@@ -785,6 +799,7 @@ extern "system" fn ib_lock(
                 dev.queue_vbib_retention(buffer_id, old_box, old_seq);
                 inner.last_submit_seq = 0;
                 inner.pending_reads.clear();
+                inner.reads_before_lock.clear();
             }
         }
     }
@@ -802,8 +817,11 @@ extern "system" fn ib_lock(
         unsafe { OutPtr::write_opt(pp_data, core::ptr::null_mut()) };
         return D3DERR_INVALIDCALL;
     };
-    // Counted only once the pointer exists: a refused Lock maps nothing for
-    // an Unlock to end.
+    // A refused lock neither starts a new NOOVERWRITE promise nor adds
+    // a mapping for Unlock to end.
+    if !nooverwrite && matches!(inner.map_mode, BufferMapMode::Direct) {
+        inner.reads_before_lock.snapshot_from(&inner.pending_reads);
+    }
     inner.lock_count = inner.lock_count.saturating_add(1);
     // SAFETY: `pp_data` is non-null (checked above) and per the D3D9
     // ABI points to a writable `*mut c_void` slot owned by the caller; alignment is not assumed.
