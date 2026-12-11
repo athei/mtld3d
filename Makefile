@@ -1582,7 +1582,7 @@ while :; do \
 	}; \
 	sleep 0.2; \
 done; \
-wait $$pid; status=$$?; \
+wait $$pid 2>/dev/null; status=$$?; \
 if [ -n "$$timed_out" ]; then status=1; \
 elif [ $$status -ne 0 ]; then echo "wine reg add $(1) failed:" >&2; cat "$$log" >&2; fi; \
 rm -f "$$log"; \
