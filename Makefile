@@ -1813,15 +1813,18 @@ test-unit:
 # round), so a window torn down on one thread while another thread creates,
 # moves or destroys its own deadlocks the process. The report is still
 # right there, because the watchdog charges the hang and runs the rest one
-# at a time, but the suite takes ~130 s instead of ~10 s and JOBS=1 avoids
+# at a time, but the suite takes minutes instead of ~10 s and JOBS=1 avoids
 # it outright.
 #
 # TIMEOUT=<secs> is how long a process may go without reporting a result
 # before the runner kills it and charges the hang to the test that was
-# running (default 60); the same bound covers a process that has closed
-# stdout but will not exit. A process tree that keeps stderr open after the
-# process is gone gets a one-second grace, not the bound: nothing it says
-# after that is the test's.
+# running (default 120, as in CI); the same bound covers a process that has
+# closed stdout but will not exit. It stays above the harness's bound on one
+# workload child (`CHILD_BOUND` in windows/tests/src/harness.rs), so a hung
+# child is killed and reported by its test, with its log kept, before the
+# runner kills the whole process. A process tree that keeps stderr open
+# after the process is gone gets a one-second grace, not the bound: nothing
+# it says after that is the test's.
 #
 # A scaled run reports the whole suite instead of stopping at the first
 # failure, and FAIL_FAST=0 asks for that on any run. The point of `SCALE` is
@@ -1835,7 +1838,7 @@ test-unit:
 # whitespace-separated patterns: `msaa::` is one file, `stencil` every test
 # with the word. A filter that selects nothing passes.
 JOBS ?= 4
-TIMEOUT ?= 60
+TIMEOUT ?= 120
 E2E_FLAGS := --jobs $(JOBS) --timeout $(TIMEOUT) $(if $(filter 0,$(FAIL_FAST))$(SCALE),--no-fail-fast) $(if $(FILTER),--filter '$(FILTER)') $(if $(LOG_DIR),--log-dir '$(LOG_DIR)')
 
 # The test binaries of one PE arch, from cargo's own account of what it built:

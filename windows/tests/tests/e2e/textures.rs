@@ -532,27 +532,29 @@ fn released_filled_level(h: &Harness, (width, height): (u32, u32), pool: u32) ->
 
 /// Release-then-probe attempts a test makes beside other tests before its reuse precondition fails.
 ///
-/// The page-box pool is one per process, and between a test's release and
-/// its create another test in flight can take the parked box away: its
-/// device teardown drains the whole staging lane, its create of the same
-/// page count pops the box, its release of that page count parks a box the
-/// create pops first, or its parked boxes fill the pool's cap or its staging
-/// share so the release parks nothing. Each attempt starts again from a
-/// release.
+/// A texture's staging comes from the page-box pool, which is one per
+/// process, and between a test's release and its create another test in
+/// flight can take the parked box away: its device teardown drains the
+/// whole staging lane, its create of the same page count pops the box, its
+/// release of that page count parks a box the create pops first, or its
+/// parked boxes fill the pool's cap or its staging share so the release
+/// parks nothing. A system-memory surface's memory comes from the
+/// allocator, which usually hands a block just released back to the next
+/// request of its size and beside other tests sometimes does not. Each
+/// attempt starts again from a release.
 const REUSE_ATTEMPTS: usize = 8;
 
-/// Run `release` then `probe` until the probe's staging is one `release` parked, answer its result.
+/// Run `release` then `probe` until the probe's memory is one `release` freed, answer its result.
 ///
-/// `release` fills and releases textures and answers their staging
-/// addresses. `probe` creates the texture under test, takes its first
+/// `release` fills and releases resources and answers the addresses of
+/// their memory. `probe` creates the resource under test, takes its first
 /// lock, and answers the lock's address with what the test asserts on, so
-/// the assertions see the first lock of a texture whose staging held
+/// the assertions see the first lock of a resource whose memory held
 /// released bytes, the case these tests are about. A process that runs
-/// one test at a time gets one attempt, since nothing else there reaches
-/// the pool between the two; with tests beside it, up to
-/// [`REUSE_ATTEMPTS`].
+/// one test at a time gets one attempt, since no other test runs there
+/// between the two; with tests beside it, up to [`REUSE_ATTEMPTS`].
 #[track_caller]
-fn on_released_staging<T>(
+fn on_released_memory<T>(
     mut release: impl FnMut() -> Vec<usize>,
     mut probe: impl FnMut() -> (usize, T),
 ) -> T {
@@ -568,10 +570,7 @@ fn on_released_staging<T>(
             return result;
         }
     }
-    panic!(
-        "precondition: no create took a released texture's staging back from the page-box pool \
-         (attempts: {attempts})"
-    );
+    panic!("precondition: no create took a released resource's memory back (attempts: {attempts})");
 }
 
 /// The texels of a `width` x `height` whole-level lock that are not zero.
@@ -601,7 +600,7 @@ fn a_partly_written_level_samples_black_where_the_lock_wrote_nothing() {
     const GREEN: u32 = 0xFF00_FF00;
     let width = SIZE.0 as usize;
     let h = Harness::new();
-    let tex = on_released_staging(
+    let tex = on_released_memory(
         || vec![released_filled_level(&h, SIZE, D3DPOOL_MANAGED)],
         || {
             let tex = h.create_texture(SIZE.0, SIZE.1, 1, 0, D3DFMT_X8R8G8B8, D3DPOOL_MANAGED);
@@ -627,7 +626,7 @@ fn a_partly_written_level_samples_black_where_the_lock_wrote_nothing() {
 fn a_read_only_first_lock_of_a_new_managed_level_reads_zero() {
     const SIZE: (u32, u32) = (128, 128);
     let h = Harness::new();
-    let nonzero = on_released_staging(
+    let nonzero = on_released_memory(
         || vec![released_filled_level(&h, SIZE, D3DPOOL_MANAGED)],
         || {
             let tex = h.create_texture(SIZE.0, SIZE.1, 1, 0, D3DFMT_X8R8G8B8, D3DPOOL_MANAGED);
@@ -653,7 +652,7 @@ fn add_dirty_rect_after_a_partial_lock_uploads_zero_outside_the_lock() {
     const GREEN: u32 = 0xFF00_FF00;
     let (half_w, half_h) = (SIZE.0 as usize / 2, SIZE.1 as usize / 2);
     let h = Harness::new();
-    let tex = on_released_staging(
+    let tex = on_released_memory(
         || vec![released_filled_level(&h, SIZE, D3DPOOL_MANAGED)],
         || {
             let tex = h.create_texture(SIZE.0, SIZE.1, 1, 0, D3DFMT_X8R8G8B8, D3DPOOL_MANAGED);
@@ -683,7 +682,7 @@ fn update_texture_from_a_partly_written_system_memory_source_copies_zero() {
     const GREEN: u32 = 0xFF00_FF00;
     let (half_w, half_h) = (SIZE.0 as usize / 2, SIZE.1 as usize / 2);
     let h = Harness::new();
-    let src = on_released_staging(
+    let src = on_released_memory(
         || vec![released_filled_level(&h, SIZE, D3DPOOL_SYSTEMMEM)],
         || {
             let src = h.create_texture(SIZE.0, SIZE.1, 1, 0, D3DFMT_X8R8G8B8, D3DPOOL_SYSTEMMEM);
@@ -732,7 +731,7 @@ fn a_first_lock_of_a_new_managed_cube_face_reads_zero() {
     const EDGE: u32 = 176;
     let edge = EDGE as usize;
     let h = Harness::new();
-    let nonzero = on_released_staging(
+    let nonzero = on_released_memory(
         || {
             let cube = h.create_cube_texture_owned(EDGE, 1, 0, D3DFMT_X8R8G8B8, D3DPOOL_MANAGED);
             (0..6)
@@ -767,7 +766,7 @@ fn a_first_lock_box_of_a_new_managed_volume_reads_zero() {
         assert_eq!(hr, 0, "CreateVolumeTexture");
         volume.expect("a volume texture")
     };
-    let nonzero = on_released_staging(
+    let nonzero = on_released_memory(
         || {
             let volume = create();
             volume.write_u32(0, &vec![RELEASED_FILL; texels]);
@@ -876,7 +875,7 @@ fn get_render_target_data_into_a_new_system_memory_level_leaves_its_padding_zero
     const SIZE: (u32, u32) = (33, 3100);
     let (width, height) = (SIZE.0 as usize, SIZE.1 as usize);
     let h = Harness::new();
-    let (pitch, bytes) = on_released_staging(
+    let (pitch, bytes) = on_released_memory(
         || {
             let tex = h.create_texture(SIZE.0, SIZE.1, 1, 0, D3DFMT_R5G6B5, D3DPOOL_SYSTEMMEM);
             let mut locked = tex.lock_rect(0, 0);
@@ -903,37 +902,37 @@ fn get_render_target_data_into_a_new_system_memory_level_leaves_its_padding_zero
 /// `GetRenderTargetData` into a new system-memory offscreen surface leaves its row padding zero.
 ///
 /// The surface counterpart of the test above. A surface's memory comes from
-/// the allocator rather than the page-box pool, which hands a block of the
-/// size just freed back to the next request of that size; the test checks
-/// that it did.
+/// the allocator rather than the page-box pool, which usually hands a block
+/// of the size just freed back to the next request of that size; the
+/// padding is checked on a surface whose memory is the released one.
 #[test]
 fn get_render_target_data_into_a_new_system_memory_surface_leaves_its_padding_zero() {
     const SIZE: (u32, u32) = (33, 3100);
     let (width, height) = (SIZE.0 as usize, SIZE.1 as usize);
     let h = Harness::new();
-    let released = {
-        let surface =
-            h.create_offscreen_plain_surface(SIZE.0, SIZE.1, D3DFMT_R5G6B5, D3DPOOL_SYSTEMMEM);
-        let mut locked = surface.lock_rect(0);
-        let pitch = usize::try_from(locked.pitch()).expect("positive pitch");
-        locked.write::<u8>(&vec![0xAB; pitch * height]);
-        locked.bits_ptr().addr()
-    };
-    let dst = h.create_offscreen_plain_surface(SIZE.0, SIZE.1, D3DFMT_R5G6B5, D3DPOOL_SYSTEMMEM);
-    let rt = h.create_render_target(SIZE.0, SIZE.1, D3DFMT_R5G6B5);
-    assert_eq!(h.color_fill_hr(&rt, 0xFFFF_0000), 0, "ColorFill");
-    assert_eq!(
-        h.get_render_target_data_hr(&rt, &dst),
-        0,
-        "GetRenderTargetData"
+    let (pitch, bytes) = on_released_memory(
+        || {
+            let surface =
+                h.create_offscreen_plain_surface(SIZE.0, SIZE.1, D3DFMT_R5G6B5, D3DPOOL_SYSTEMMEM);
+            let mut locked = surface.lock_rect(0);
+            let pitch = usize::try_from(locked.pitch()).expect("positive pitch");
+            locked.write::<u8>(&vec![0xAB; pitch * height]);
+            vec![locked.bits_ptr().addr()]
+        },
+        || {
+            let dst =
+                h.create_offscreen_plain_surface(SIZE.0, SIZE.1, D3DFMT_R5G6B5, D3DPOOL_SYSTEMMEM);
+            let rt = h.create_render_target(SIZE.0, SIZE.1, D3DFMT_R5G6B5);
+            assert_eq!(h.color_fill_hr(&rt, 0xFFFF_0000), 0, "ColorFill");
+            assert_eq!(
+                h.get_render_target_data_hr(&rt, &dst),
+                0,
+                "GetRenderTargetData"
+            );
+            let locked = dst.lock_rect(D3DLOCK_READONLY);
+            (locked.bits_ptr().addr(), read_back_rows(&locked, height))
+        },
     );
-    let locked = dst.lock_rect(D3DLOCK_READONLY);
-    assert_eq!(
-        locked.bits_ptr().addr(),
-        released,
-        "precondition: the allocator handed the released surface's memory back"
-    );
-    let (pitch, bytes) = read_back_rows(&locked, height);
     check_read_back_padding(pitch, &bytes, width, height);
 }
 
