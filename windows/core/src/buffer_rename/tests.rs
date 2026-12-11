@@ -884,45 +884,26 @@ fn wait_below_the_last_submit_seq_keeps_it_when_no_span_is_left() {
 
 // ── record_lock_boundary ──
 
-/// A DISCARD lock leaves an empty snapshot, so the next NOOVERWRITE lock skips every check.
+/// A settled DISCARD lock retires the queued reads, so the next NOOVERWRITE lock skips them.
 ///
-/// Contended, it renames and the caller clears both records; uncontended,
-/// it retires every span. Either way nothing is left to snapshot.
+/// With every queued seq retired, the DISCARD lock writes in place and
+/// empties `pending_reads`; the snapshot taken from it replaces the older
+/// `reads_before_lock` and is empty, so [`index_lock_skips_reads`] lets the
+/// next NOOVERWRITE lock through.
 #[test]
-fn discard_lock_leaves_an_empty_snapshot() {
+fn settled_discard_lock_leaves_an_empty_snapshot() {
     let mut live = live_reads();
     let mut before = reads_before_lock();
+    let mut settled = params(D3DLOCK_DISCARD, 0, 0, false);
+    settled.coherent_seq = IN_FLIGHT_SEQ;
     assert_eq!(
-        settle_index_lock(
-            &params(D3DLOCK_DISCARD, 0, 0, false),
-            &mut live,
-            &mut before
-        ),
-        IndexLockPlan::Rename {
-            preserve: PreserveKind::None
-        }
-    );
-    live.clear();
-    before.clear();
-    record_lock_boundary(D3DLOCK_DISCARD, BufferMapMode::Direct, &live, &mut before);
-    assert!(
-        index_lock_skips_reads(D3DLOCK_NOOVERWRITE, &before),
-        "contended"
-    );
-
-    let mut live = live_reads();
-    let mut before = reads_before_lock();
-    let mut uncontended = params(D3DLOCK_DISCARD, 0, 0, false);
-    uncontended.coherent_seq = IN_FLIGHT_SEQ;
-    assert_eq!(
-        settle_index_lock(&uncontended, &mut live, &mut before),
+        settle_index_lock(&settled, &mut live, &mut before),
         IndexLockPlan::WriteInPlace
     );
+    assert!(live.is_empty());
     record_lock_boundary(D3DLOCK_DISCARD, BufferMapMode::Direct, &live, &mut before);
-    assert!(
-        index_lock_skips_reads(D3DLOCK_NOOVERWRITE, &before),
-        "uncontended"
-    );
+    assert!(before.is_empty());
+    assert!(index_lock_skips_reads(D3DLOCK_NOOVERWRITE, &before));
 }
 
 /// A plain lock beside the queued reads that wrote in place snapshots exactly those reads.
