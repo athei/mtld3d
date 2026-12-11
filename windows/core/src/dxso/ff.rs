@@ -144,8 +144,8 @@ bitflags::bitflags! {
         /// `world_palette[idx[i]]`; when clear, sequential matrices
         /// `world_palette[0..count]` are used. Only set when the declaration
         /// carries BLENDINDICES (`DECLARED_INDICES`): without them the
-        /// render state blends the sequential matrices. Canonicalized at key
-        /// build: clear without blending.
+        /// render state blends the sequential matrices. Canonicalized on the
+        /// encoder: clear without blending.
         const VERTEX_BLEND_INDEXED = 1 << 7;
         /// Vertex declaration has a BLENDINDICES element.
         ///
@@ -156,8 +156,8 @@ bitflags::bitflags! {
         /// `D3DRS_LOCALVIEWER` — selects the specular view-vector model.
         ///
         /// Per-vertex `normalize(-posEye)` when set (the D3D9 default), the
-        /// constant infinite-viewer `(0, 0, -1)` when clear. Canonicalized at
-        /// key build: only set on a lit, specular draw with a normal and an
+        /// constant infinite-viewer `(0, 0, -1)` when clear. Canonicalized on
+        /// the encoder: only set on a lit, specular draw with a normal and an
         /// active light, the one case that computes V.
         const LOCAL_VIEWER = 1 << 9;
         // Bit 10 was DIFFUSE_DECLARED_UNBOUND: a COLOR0 on a stream nothing
@@ -182,8 +182,8 @@ bitflags::bitflags! {
         const HAS_PSIZE = 1 << 13;
         /// `D3DRS_POINTSCALEENABLE`: the point size is attenuated by eye distance.
         ///
-        /// Only ever set on an untransformed layout; pre-transformed vertices
-        /// have no eye-space distance to scale by.
+        /// Canonicalized on the encoder: clear on a pre-transformed layout,
+        /// which has no eye-space distance to scale by.
         const POINT_SCALE = 1 << 14;
         /// Computed vertex fog uses distance from the eye instead of Z.
         ///
@@ -260,8 +260,8 @@ pub struct FfVsKey {
     /// and both `D3DRS_FOGVERTEXMODE` and `D3DRS_FOGTABLEMODE` are
     /// `D3DFOG_NONE`. A non-`NONE` table mode fogs per-pixel and holds this at
     /// 0. XYZRHW vertices bypass the vertex-fog computation, so a `HAS_RHW`
-    /// draw carries either 0 (fog off, or table fog) or 4. Canonicalized at
-    /// key build: 4 without a specular colour reads the unfogged default and
+    /// draw carries either 0 (fog off, or table fog) or 4. Canonicalized on
+    /// the encoder: 4 without a specular colour reads the unfogged default and
     /// keys as 0, unless a pre-transformed draw passes `FOG0` through.
     pub fog_mode: u8,
     /// Per-stage `D3DTSS_TEXCOORDINDEX`, narrowed to a byte by [`tci_entry`].
@@ -271,8 +271,8 @@ pub struct FfVsKey {
     /// 4 = SPHEREMAP; higher values are undefined and fall back to passthru
     /// with a one-shot warn), the low nibble the input coordinate set
     /// (0..7), the two halves the D3D9 value itself carries. Read them with
-    /// [`FfVsKey::tci_mode`] and [`FfVsKey::tci_set`]. Canonicalized at key
-    /// build: zero for every stage at or past `tex_coord_count`, which the
+    /// [`FfVsKey::tci_mode`] and [`FfVsKey::tci_set`]. Canonicalized on the
+    /// encoder: zero for every stage at or past `tex_coord_count`, which the
     /// shader writes as a zero coordinate whatever its TCI; set 0 for a
     /// generated coordinate; mode 0 for a pre-transformed vertex and an
     /// undefined mode; set 7 for a stage that reads a zero coordinate, from
@@ -289,8 +289,8 @@ pub struct FfVsKey {
     /// Indexed by coord-set (= `usage_index`); `0` if the set is absent.
     /// Mirrors `FfVsLayout::tex_coord_dims`. The texcoord-transform emission
     /// uses this to expand a `FLOATn` coordinate per the D3D9 fixed-function
-    /// rule before the per-stage texture matrix multiply. Canonicalized at
-    /// key build: zero for every set no emitted stage passes through.
+    /// rule before the per-stage texture matrix multiply. Canonicalized on
+    /// the encoder: zero for every set no emitted stage passes through.
     pub tex_coord_dims: [u8; 8],
     /// Per-stage texture-transform flags packed: low 3 bits = count, bit 4 = `D3DTTFF_PROJECTED`.
     ///

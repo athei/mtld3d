@@ -234,12 +234,15 @@ keeps the sampler kinds of the stages its cascade samples alone
 (`ProgramReads::fixed_function`), and a fixed-function vertex key drops its
 point scale on a draw that rasterizes no points. Every pixel variant keys any
 vertex fog formula as one and an alpha test that discards nothing as no test.
-The API thread sends the fixed-function keys as the state set them; the
+The API thread sends the fixed-function keys before the canonical pass; the
 encoder replaces each with its canonical form (`FfVsKey::canonical`,
-`FfPsKey::canonical`, through `CanonicalSources` in
-`unix/unix/src/encoder/compile/libraries.rs`) the first time a packet's draw
-names its record, so two states whose functions emit the same text share one
-key, library, disk record and pipeline. A record address names one
+`FfPsKey::canonical`), so two states whose functions emit the same text share
+one key, library, disk record and pipeline. `CanonicalSources` in
+`unix/unix/src/encoder/compile/libraries.rs` keeps the last record per stage:
+a draw naming that record reads the copy, and a new record runs the pass only
+when its raw key differs from the last one, so two alternating keys run it at
+every switch. The count is bounded by the records the API thread sends, not by
+the draws. A record address names one
 immutable record only while its packet replays, so `begin_frame` forgets the
 entry before each packet, as does every write to a library index. The
 depth-stencil resolve keeps the previous draw's `DepthStencilSnapshot` and

@@ -697,7 +697,8 @@ fn a_resolved_record_does_not_run_the_canonical_pass_again() {
 
     // A snapshot that re-sends unchanged states puts equal keys at new
     // addresses: the copies answer for them without the pass.
-    let vertex_again = unlit_vs(true);
+    let mut vertex_again = unlit_vs(true);
+    vertex_again.max_row_count = vs.max_row_count + 3;
     let mut pixel_again = fixed_ps(false);
     pixel_again.bump_env = true;
     let resent = (
@@ -707,6 +708,13 @@ fn a_resolved_record_does_not_run_the_canonical_pass_again() {
     let draw = sources.resolve(resent.0, resent.1);
     assert_eq!(draw.vs_record, vs_record(resent.0));
     assert_eq!(draw.ps_record, ps_record(resent.1));
+    let VsSourceView::FixedFunction(vertex) = draw.vs else {
+        panic!("a fixed-function record resolves to a fixed-function source");
+    };
+    assert_eq!(
+        vertex.max_row_count, vertex_again.max_row_count,
+        "the record's own row count reaches the copy"
+    );
     let PsSourceView::FixedFunction(source) = draw.ps else {
         panic!("a fixed-function record resolves to a fixed-function source");
     };

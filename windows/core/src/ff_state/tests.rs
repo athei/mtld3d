@@ -2502,7 +2502,7 @@ const fn no_inputs(_: &FfState) -> u64 {
     0
 }
 
-/// The FF VS sources a draw could build from `state`: key and row count.
+/// The FF VS sources a draw could build from `state`: key and row count, as the API sends them.
 ///
 /// One unlit, one lit with specular, and one lit with indexed three-weight
 /// blending over a declaration with weights and indices, so every
@@ -2534,7 +2534,7 @@ fn vs_sources(state: &FfState) -> Vec<(super::FfVsKey, u16)> {
     [(unlit, plain), (lit, plain), (blend, blended)]
         .iter()
         .map(|(states, layout)| {
-            let key = state.build_vs_key(states, *layout, 0b1, [0; 8]).canonical();
+            let key = state.build_vs_key(states, *layout, 0b1, [0; 8]);
             let rows = state.ff_vs_row_count(&key);
             (key, rows)
         })
@@ -3169,11 +3169,12 @@ fn ps_key_ignores_stages_past_the_first_disable() {
         D3DTTFF_COUNT3 | D3DTTFF_PROJECTED,
     );
     leftover(&mut stale, 2);
-    assert_eq!(
-        plain.build_ps_key(&rs(), 0b001).canonical(),
-        stale.build_ps_key(&rs(), 0b111).canonical(),
-        "stages 1.. past stage 1's DISABLE"
+    let (plain, stale) = (
+        plain.build_ps_key(&rs(), 0b001),
+        stale.build_ps_key(&rs(), 0b111),
     );
+    assert_eq!(plain, stale, "stages 1.. past stage 1's DISABLE");
+    assert_eq!(plain.canonical(), stale.canonical());
 }
 
 /// The same state before the first `D3DTOP_DISABLE` keys a different pixel shader.
@@ -3223,7 +3224,11 @@ fn ps_key_with_stage_zero_disabled_keys_no_stage_state() {
         D3DTTFF_COUNT2 | D3DTTFF_PROJECTED,
     );
     stale.set_texture_stage_state(1, D3DTSS_COLOROP as usize, D3DTOP_ADD);
-    let key = stale.build_ps_key(&rs(), 0b11).canonical();
+    let raw = stale.build_ps_key(&rs(), 0b11);
+    assert_eq!(plain.build_ps_key(&rs(), 0), raw);
+    assert_eq!(raw.tt_projected_mask, 0);
+    assert_eq!(raw.sampled_stage_mask(), 0);
+    let key = raw.canonical();
     assert_eq!(plain.build_ps_key(&rs(), 0).canonical(), key);
     assert_eq!(key.tt_projected_mask, 0);
     assert_eq!(key.sampled_stage_mask(), 0);
@@ -4209,6 +4214,13 @@ impl VsCase {
 
     /// This state's raw and canonical vertex keys.
     fn keys(&self) -> (FfVsKey, FfVsKey) {
+        let (_, raw) = self.raw_key();
+        let key = raw.canonical();
+        (raw, key)
+    }
+
+    /// The `FfState` this case sets up and the vertex key it builds, before the canonical pass.
+    fn raw_key(&self) -> (FfState, FfVsKey) {
         let mut ff = if self.lights == 0 {
             FfState::new()
         } else {
@@ -4224,11 +4236,8 @@ impl VsCase {
         for &(state, value) in &self.render {
             states[state as usize] = value;
         }
-        (
-            ff.build_vs_key(&states, self.layout, self.bound, self.passthrough),
-            ff.build_vs_key(&states, self.layout, self.bound, self.passthrough)
-                .canonical(),
-        )
+        let raw = ff.build_vs_key(&states, self.layout, self.bound, self.passthrough);
+        (ff, raw)
     }
 }
 
@@ -4706,16 +4715,23 @@ fn vs_guard_neighbours(base: &VsCase) -> Vec<VsCase> {
 ///
 /// Each base state, and every state one value away from it, builds its key
 /// through `build_vs_key` and the encoder's canonical pass; its canonical key
-/// emits the text its raw key emits.
+/// emits the text its raw key emits, and the raw key's constant row count,
+/// which sizes the upload, covers the canonical key's.
 #[test]
 fn no_two_fixed_function_vertex_keys_emit_one_shader() {
     let mut sweep = GuardSweep::new();
     for base in vs_guard_bases() {
         for case in vs_guard_neighbours(&base) {
-            let (raw, key) = case.keys();
+            let (ff, raw) = case.raw_key();
+            let key = raw.canonical();
             let text = emit_vs(&key);
             assert_eq!(emit_vs(&raw), text, "{}", case.what);
             assert_eq!(key.canonical(), key, "{}", case.what);
+            assert!(
+                ff.ff_vs_row_count(&raw) >= ff.ff_vs_row_count(&key),
+                "{}: the API thread uploads fewer rows than the canonical key reads",
+                case.what
+            );
             sweep.record(text, vs_key_fields(&key), &case.what);
         }
     }

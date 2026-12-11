@@ -1225,13 +1225,14 @@ impl FfState {
         Some(D3DMATRIX { m: r })
     }
 
-    /// The fixed-function vertex key of the render and stage states as set.
+    /// The fixed-function vertex key of the render and stage states, before the canonical pass.
     ///
     /// `bound_texture_mask` has bit `i` set if stage `i` has a texture bound,
     /// which decides the stages that need a texture coordinate varying. The
     /// encoder keys the shader by the canonical form of this key
-    /// ([`FfVsKey::canonical`]), so the API thread spends nothing on the
-    /// values the vertex function does not read.
+    /// ([`FfVsKey::canonical`]). The builder skips reading a state only where
+    /// that saves work, such as the lighting states of an unlit draw; the
+    /// canonical pass does not rely on those skips.
     ///
     /// # Panics
     ///
@@ -1365,13 +1366,25 @@ impl FfState {
             vertex_blend_indexed,
         );
 
-        let flags = build_vs_flags(
+        let mut flags = build_vs_flags(
             render_states,
             layout,
             lighting_enabled,
             vertex_blend_indexed,
         );
         let fog_mode = resolve_fog_config(render_states, layout.has_rhw(), true).vertex_mode;
+        flags.set(
+            FfVsFlags::RANGE_FOG,
+            matches!(fog_mode, 1..=3) && render_states[D3DRS_RANGEFOGENABLE as usize] != 0,
+        );
+        // A pre-transformed vertex or one without a normal has no eye normal
+        // to normalize, so the state is not read there.
+        flags.set(
+            FfVsFlags::NORMALIZE_NORMALS,
+            !layout.has_rhw()
+                && layout.has_normal()
+                && render_states[D3DRS_NORMALIZENORMALS as usize] != 0,
+        );
 
         FfVsKey {
             reserved: 0,
@@ -1383,21 +1396,25 @@ impl FfState {
             light_spot_mask,
             diffuse_source: material_source(
                 render_states,
+                flags,
                 D3DRS_DIFFUSEMATERIALSOURCE,
                 "DIFFUSEMATERIALSOURCE",
             ),
             ambient_source: material_source(
                 render_states,
+                flags,
                 D3DRS_AMBIENTMATERIALSOURCE,
                 "AMBIENTMATERIALSOURCE",
             ),
             specular_source: material_source(
                 render_states,
+                flags,
                 D3DRS_SPECULARMATERIALSOURCE,
                 "SPECULARMATERIALSOURCE",
             ),
             emissive_source: material_source(
                 render_states,
+                flags,
                 D3DRS_EMISSIVEMATERIALSOURCE,
                 "EMISSIVEMATERIALSOURCE",
             ),
@@ -2160,19 +2177,29 @@ fn build_vs_flags(
     flags.set(FfVsFlags::HAS_COLOR1, layout.has_color1());
     flags.set(FfVsFlags::LIGHTING_ENABLED, lighting_enabled);
     flags.set(FfVsFlags::HAS_RHW, layout.has_rhw());
-    let enabled = |state: u32| render_states[state as usize] != 0;
-    flags.set(FfVsFlags::COLOR_VERTEX, enabled(D3DRS_COLORVERTEX));
-    flags.set(FfVsFlags::SPECULAR_ENABLE, enabled(D3DRS_SPECULARENABLE));
-    flags.set(FfVsFlags::LOCAL_VIEWER, enabled(D3DRS_LOCALVIEWER));
+    // Only the lit branch reads these, so an unlit draw skips the reads.
     flags.set(
-        FfVsFlags::NORMALIZE_NORMALS,
-        enabled(D3DRS_NORMALIZENORMALS),
+        FfVsFlags::COLOR_VERTEX,
+        lighting_enabled && render_states[D3DRS_COLORVERTEX as usize] != 0,
+    );
+    flags.set(
+        FfVsFlags::SPECULAR_ENABLE,
+        lighting_enabled && render_states[D3DRS_SPECULARENABLE as usize] != 0,
+    );
+    flags.set(
+        FfVsFlags::LOCAL_VIEWER,
+        lighting_enabled
+            && render_states[D3DRS_SPECULARENABLE as usize] != 0
+            && render_states[D3DRS_LOCALVIEWER as usize] != 0,
     );
     flags.set(FfVsFlags::VERTEX_BLEND_INDEXED, vertex_blend_indexed);
     flags.set(FfVsFlags::DECLARED_INDICES, layout.declared_indices());
     flags.set(FfVsFlags::HAS_PSIZE, layout.has_psize());
-    flags.set(FfVsFlags::POINT_SCALE, enabled(D3DRS_POINTSCALEENABLE));
-    flags.set(FfVsFlags::RANGE_FOG, enabled(D3DRS_RANGEFOGENABLE));
+    // A pre-transformed vertex has no eye-space distance to scale by.
+    flags.set(
+        FfVsFlags::POINT_SCALE,
+        !layout.has_rhw() && render_states[D3DRS_POINTSCALEENABLE as usize] != 0,
+    );
     flags
 }
 
@@ -2254,13 +2281,29 @@ fn stage_enum_value_outside(
     default.to_le_bytes()[0]
 }
 
-/// The `D3DRS_*MATERIALSOURCE` render state `state`, clamped into the [0..2] range.
+/// The key's material source for `state`, `MCS_MATERIAL` wherever no vertex colour can apply.
+///
+/// The emitter reads a source only on a lit draw under `D3DRS_COLORVERTEX`,
+/// so every other draw skips the read and keys the material.
+fn material_source(
+    render_states: &[u32; RENDER_STATE_COUNT],
+    flags: FfVsFlags,
+    state: u32,
+    which: &str,
+) -> u8 {
+    if flags.contains(FfVsFlags::COLOR_VERTEX) {
+        clamp_material_source(render_states[state as usize], which)
+    } else {
+        0
+    }
+}
+
+/// Clamp a raw D3DRS_*MATERIALSOURCE value into the [0..2] range.
 ///
 /// That is the range `resolve_mat` in the DXSO FF emitter understands. D3D9
 /// only defines MATERIAL=0 / COLOR1=1 / COLOR2=2; anything outside that is a
 /// garbage write and surfaces once.
-fn material_source(render_states: &[u32; RENDER_STATE_COUNT], state: u32, which: &str) -> u8 {
-    let value = render_states[state as usize];
+fn clamp_material_source(value: u32, which: &str) -> u8 {
     if value > 2 {
         mtld3d_shared::log_once_warn!(target: crate::LOG_TARGET,
             "FF: D3DRS_{which} = {value} out of range (expected 0..2) → MCS_MATERIAL"

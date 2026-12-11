@@ -98,7 +98,10 @@ impl ProgrammablePsSource {
     }
 }
 
-/// Canonical fixed-function vertex source.
+/// Fixed-function vertex source record, with initialized reserved bytes.
+///
+/// The API thread sends the key as it built it; the encoder keys the shader
+/// by a copy holding the key's canonical form ([`FfVsKey::canonical`]).
 #[repr(C, align(8))]
 pub struct FixedVsSource {
     pub key: FfVsKey,
@@ -126,7 +129,12 @@ impl FixedVsSource {
     }
 }
 
-/// Canonical fixed-function pixel source.
+/// Fixed-function pixel source record, with initialized reserved bytes.
+///
+/// The API thread sends the key as it built it, with the stages and constant
+/// rows that key reads; the encoder keys the shader by a copy holding the
+/// key's canonical form ([`FfPsKey::canonical`]) and the stages and rows it
+/// reads.
 #[repr(C, align(8))]
 pub struct FixedPsSource {
     pub key: FfPsKey,
