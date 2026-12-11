@@ -411,18 +411,21 @@ record. A knob, where one makes sense, is named with its default.
   dynamic buffer is what a UI or particle batcher locks dozens of times per
   frame. The rename path has been measured peaking near 1.4 GB of retained
   backings, which is why `memory.vbibRetentionCapMB` exists. Index buffers
-  keep D3D9's behaviour for this lock (`refine_index_lock` in
+  keep D3D9's behaviour for this lock (`settle_index_lock` in
   `windows/core/src/buffer_rename.rs`): each one records the bytes its
   indexed draws read per submission, drops those of submissions the GPU has
   retired, and a plain partial lock over what remains gets a fresh backing
   with every byte copied, or waits for those draws while another lock is
-  open, while a lock beside them stays in place. A vertex buffer cannot make
-  that test: an indexed draw's vertex range is known only from below
-  (`indexed_vb_range_lower_bound` in `windows/core/src/dirty_range.rs`), so
-  every lock above a draw's base vertex would overlap and a batcher would
-  rename on every lock. A DISCARD or whole-buffer lock of either kind taken
-  while another lock is open, and while a queued draw still reads the
-  buffer, gets a fresh backing, so the earlier lock's pointer no longer
+  open, while a lock beside them stays in place. A NOOVERWRITE lock is
+  checked the same way against the reads recorded at the last lock without
+  that flag, since its promise covers only the draws after that lock. A
+  vertex buffer cannot make that test: an indexed draw's vertex range is
+  known only from below (`indexed_vb_range_lower_bound` in
+  `windows/core/src/dirty_range.rs`), so every lock above a draw's base
+  vertex would overlap and a batcher would rename on every lock. A DISCARD
+  or plain whole-buffer lock of either kind taken while another lock is
+  open, and while a queued draw still reads the buffer, gets a fresh
+  backing, so the earlier lock's pointer no longer
   addresses the live one; the old backing stays allocated until the last
   `Unlock` (`windows/core/src/open_locks.rs`), so the pointer stays valid
   but what is written through it reaches no later draw. Site:
