@@ -245,9 +245,11 @@ class IsolationTests(MakeTestCase):
                 self.assertFalse((self.work / ".wine-isolated").exists())
 
     def test_bench_ab_refuses_isolation_before_cloning(self):
-        output = self.run_make("ISOLATED=1", "BASE=HEAD", "bench-ab", succeeds=False)
-        self.assertIn("run it without ISOLATED=1", output)
-        self.assertFalse((self.work / ".wine-isolated").exists())
+        for goal in ("bench-ab", "clock-measure-ab"):
+            with self.subTest(goal=goal):
+                output = self.run_make("ISOLATED=1", "BASE=HEAD", goal, succeeds=False)
+                self.assertIn(f"`make {goal}` sets up an isolated tree of its own", output)
+                self.assertFalse((self.work / ".wine-isolated").exists())
 
 
 class VariableTests(MakeTestCase):
@@ -310,7 +312,8 @@ class VariableTests(MakeTestCase):
                       ("native-d3d", "clippy-native-d3d", "doc-native-d3d"),
                       ("fmt-check",), ("clean",), ("audit",), ("clean-isolated",),
                       ("fmt", "clean", "clean-bench-ab"),
-                      ("fetch", "test-isolation", "test-e2e-discovery")):
+                      ("fetch", "test-isolation", "test-e2e-discovery"),
+                      ("clock-measure-report",)):
             with self.subTest(goals=goals):
                 output = self.run_make("-n", *goals)
                 self.assertNotIn("WINE_SDK is not set", output)
@@ -846,6 +849,30 @@ class LegTests(FakeWineTestCase):
         self.assertLess(output.index("configure-test-prefix"), strip)
         self.assertLess(strip, output.index(f"mkdir -p '{tree}/layers/base/i386-windows'"))
         self.assertNotIn("configure-base.log", output)
+
+    def test_both_clock_measure_ab_legs_run_in_the_bench_ab_tree_built_without_perf(self):
+        # The tree and layer directories of `bench-ab`, each leg's build in
+        # the shipped profile without the perf summary, and the probe given
+        # each leg's directory and stamp.
+        output = self.dry_run(self.arm64, "BASE=HEAD", "clock-measure-ab")
+        tree = self.work / ".wine-isolated"
+        for leg in ("base", "cand"):
+            self.assertRegex(output, rf"--leg {leg} '[^']+' '{re.escape(str(tree))}/layers/{leg}'")
+            self.assertIn(f"mkdir -p '{tree}/layers/{leg}/i386-windows'", output)
+        self.assertIn(f"--wine '{tree}/sdk/bin/wine' --prefix '{tree}/prefix'", output)
+        builds = [line for line in output.splitlines() if "windows-i686 unix-arm64" in line]
+        self.assertTrue(builds)
+        for line in builds:
+            self.assertIn("PROD=1 PERF=0", line)
+        self.assertIn("--example clock_measure", output)
+
+    def test_clock_measure_takes_the_i686_leg_and_the_ab_the_shipped_profile(self):
+        output = self.run_make("ARCH=x86_64", "clock-measure", succeeds=False)
+        self.assertIn("the present clock probe is the i686 program", output)
+        output = self.run_make("PERF=1", "BASE=HEAD", "clock-measure-ab", succeeds=False)
+        self.assertIn("builds both legs with PROD=1 and no perf summary", output)
+        output = self.run_make("clock-measure", "test", succeeds=False)
+        self.assertIn("`make clock-measure` runs alone", output)
 
     def test_an_isolated_clone_of_another_wine_is_refused(self):
         clone = self.work / ".wine-isolated/sdk"

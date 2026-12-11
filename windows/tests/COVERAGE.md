@@ -356,3 +356,13 @@ It starts with Win32 `ShowCursor(FALSE)`, restores the native arrow, hides with
 `SetCursor(NULL)`, then restores the arrow again. Capture the stationary pointer
 and focus returns during both hidden phases; no native arrow should appear there.
 Both visible phases must show the native arrow. No overlay window is created.
+
+## Present clock probe
+
+`examples/clock_measure.rs` is a visible probe of `present.clock`, run by
+`make clock-measure` and `make clock-measure-ab` (docs/BUILDING.md, Present
+clock) rather than by hand. Each process runs the one case its argument
+names, in a window that stays frontmost, and writes its `Present` return
+times beside the layer's log. It asserts only that the device calls succeed:
+`scripts/clock-measure.py` reads the numbers from the trace, and the suite's
+`win32/present_clock.rs` pins the clock's pacing in a short run.

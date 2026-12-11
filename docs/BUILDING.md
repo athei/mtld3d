@@ -468,6 +468,55 @@ production profile, and `bench-ab` adds the perf telemetry.
 [`CONTRIBUTING.md`](../CONTRIBUTING.md#benchmarks) explains how to run them
 and how to read the results.
 
+## Present clock
+
+`make clock-measure` measures the opt-in present clock (`present.clock`) on
+the screen: how long a clocked frame takes from its tick to the display, and
+how many frames the clock drops or the display repeats. `make
+clock-measure-ab BASE=<ref>` measures `BASE` and this checkout the same way,
+in one Wine tree as `bench-ab` does, the leg that goes first alternating from
+case to case. This is how a change to the clock or the presenter is compared
+against main:
+
+```sh
+make clock-measure ISOLATED=1                 # the default cases, this checkout
+make clock-measure-ab BASE=origin/main        # this checkout against main
+make clock-measure-ab BASE=origin/main CLOCK_CASES='full_120hz long_120hz' CLOCK_ROUNDS=2
+make clock-measure-report CLOCK_DIR=<run directory>   # print a run's table again
+```
+
+Each case is one run of the probe `windows/tests/examples/clock_measure.rs`:
+a visible window, fullscreen or windowed, presenting under one
+`present.clock` rate for a 15 s warm-up and then a measured span, one minute
+by default and three for `long_120hz`. `clock_measure.exe --list` names the
+cases; a case name says the mode and the rate (`full_59_94hz` is fullscreen
+at 59.94 Hz). The run's directory, under `.codex/evidence/clock-measure` in
+the main checkout, holds a directory per run with the layer's log and
+`summary.txt`, and `report.md` with one row per run:
+
+| Column | What it is |
+| --- | --- |
+| panel Hz | the display's rate, from the run's own `display at <N> Hz` log line |
+| Present ppm | how far the rate `Present` returned at lies from the clock's rate |
+| drops/min | clocked frames dropped, by the outcome the layer traced (`drop-rate`, `drop-overtaken`, `drop-paced`) |
+| empty refreshes/min | refreshes that showed no new frame, where the clock is at or above the panel's rate |
+| off-pattern/min | screen intervals other than the one or two refresh counts the clock's period lies between |
+| tick-to-screen ms | p50, p99 and max of a frame's display time less its clock tick |
+| display events | intervals of 1.5 frames or more; per event, whether tick-to-screen came back to within 1 ms of its level before it, and how long that took |
+
+A clock below the panel's rate should drop nothing and show each frame for
+one of the two whole refresh counts its period lies between; above it, the
+expected drops per minute are the difference of the two rates times 60.
+
+The measurement needs the screen to itself. The Wine window has to stay
+frontmost for the whole run: the driver keeps it there, and the `flags`
+column names a run where it was not, and a process above a quarter of a core
+before a run. A run that leaves a `winedbg` behind stops the batch. The
+display stays awake and nothing else runs meanwhile. On a MacBook with a ProMotion panel the display runs at 120 Hz
+and lowers its rate when frames come slower, so a clock below 120 Hz goes
+through that adaptive path and measures differently than on a fixed-rate
+external display; compare legs on the same display only.
+
 ## Release bundle
 
 `make bundle` builds the production profile and packs two archives into
