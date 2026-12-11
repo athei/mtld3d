@@ -10,7 +10,7 @@ name: cache-cleanup
 # policy allows it, and `pull_request` gives a fork's pull request a read-only
 # token, which cannot delete caches. A push to main would miss a pull request
 # closed without merging. So a closed pull request's caches live at most a
-# day. It checks nothing out and reads only the API.
+# day. It checks nothing out and uses only the API.
 on:
   schedule:
     - cron: '23 4 * * *'
@@ -32,6 +32,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          set -o pipefail
           prs=$(gh cache list --limit 1000 --json ref --jq '.[].ref' \
             | sed -n 's|^refs/pull/\([0-9][0-9]*\)/merge$|\1|p' | sort -un)
           for pr in $prs; do
