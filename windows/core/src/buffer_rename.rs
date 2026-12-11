@@ -38,9 +38,10 @@
 //!     contract for this lock: a window that misses the bytes of draws
 //!     not yet retired writes in place, one that overlaps them renames
 //!     with a CPU preserve, or waits for those draws while another lock
-//!     is open. For a NOOVERWRITE lock the index buffer checks only reads
-//!     predating the last lock without that flag. Later draws are covered
-//!     by the application's promise.
+//!     is open. A NOOVERWRITE lock of an index buffer is checked the same
+//!     way against the reads queued before the last lock without that
+//!     flag, since the promise covers only the draws after it
+//!     (`settle_index_lock`).
 //!
 //! A DISCARD or plain whole-buffer Lock taken while another Lock of the
 //! buffer is open renames like any other, for both buffer kinds. The earlier
@@ -64,7 +65,8 @@
 //!
 //! Side effects (allocate `PageBox`, sync memcpy preserve, queue or keep
 //! the old backing, wait for queued draws, bump perf counters) stay in `d3d9`;
-//! this module just returns a verdict.
+//! this module returns a verdict, and drops the retired spans of the read
+//! record it consults.
 
 use mtld3d_types::{
     D3DLOCK_DISCARD, D3DLOCK_NOOVERWRITE, D3DLOCK_READONLY, D3DPOOL_DEFAULT, D3DPOOL_MANAGED,
@@ -122,10 +124,14 @@ pub enum IndexLockPlan {
     WriteInPlace,
     /// As [`LockPlan::Rename`].
     Rename { preserve: PreserveKind },
-    /// Wait until the GPU has finished the buffer's queued draws, then write in place.
+    /// Wait until the GPU has finished submit seq `seq`, then write in place.
     ///
     /// A partial plain lock or a NOOVERWRITE lock reaching an earlier
     /// lock's queued reads takes this path while another lock is open.
+    /// A plain lock waits for the buffer's last submit seq. A NOOVERWRITE
+    /// lock waits only for the newest seq of the reads queued before the
+    /// last lock without that flag: the draws after it are covered by the
+    /// promise, and a wait for the frame being recorded would flush it.
     /// That Lock's pointer still maps the current backing, and what the
     /// game writes through it after this call has to reach the backing
     /// later draws read, which a rename would leave behind. A DISCARD or
@@ -133,7 +139,7 @@ pub enum IndexLockPlan {
     /// Lock's pointer then addresses the backing the rename replaced, which
     /// stays allocated until that Lock's `Unlock`, and its writes no longer
     /// reach the backing later draws read.
-    AwaitQueuedDraws,
+    AwaitQueuedDraws { seq: u64 },
 }
 
 /// Decide how to handle a `Lock` given the buffer's state and the caller's flags.
@@ -212,9 +218,6 @@ pub fn plan_lock(
 /// waits for the draws instead (see [`IndexLockPlan::AwaitQueuedDraws`]).
 /// Every other plan keeps its `plan_lock` verdict, open lock or not.
 ///
-/// - For NOOVERWRITE, the caller passes `ContendedPartial` and the spans
-///   recorded at the last lock without that flag, even for a whole-buffer
-///   write. The earlier draws need the same overlap protection.
 /// - `pending_reads` holds the ranges these draws may still read,
 ///   with the spans of retired seqs already dropped
 ///   ([`PendingReads::retire_through`]). It may over-cover but never
@@ -224,6 +227,8 @@ pub fn plan_lock(
 ///   `logical_len` is the buffer's D3D9-visible length.
 /// - `another_lock_open` is whether a `Lock` on the buffer has not yet
 ///   been ended by its `Unlock`.
+/// - `await_seq` is the submit seq a wait has to reach, after which no
+///   draw `pending_reads` counts reads the backing.
 #[must_use]
 pub fn refine_index_lock(
     plan: LockPlan,
@@ -232,6 +237,7 @@ pub fn refine_index_lock(
     size_to_lock: u32,
     logical_len: u32,
     another_lock_open: bool,
+    await_seq: u64,
 ) -> IndexLockPlan {
     match plan {
         LockPlan::WriteInPlace => IndexLockPlan::WriteInPlace,
@@ -246,7 +252,7 @@ pub fn refine_index_lock(
             if !pending_reads.overlaps(offset_to_lock, end) {
                 IndexLockPlan::WriteInPlace
             } else if another_lock_open {
-                IndexLockPlan::AwaitQueuedDraws
+                IndexLockPlan::AwaitQueuedDraws { seq: await_seq }
             } else {
                 IndexLockPlan::Rename {
                     preserve: PreserveKind::Cpu,
@@ -254,6 +260,111 @@ pub fn refine_index_lock(
             }
         }
     }
+}
+
+/// The lock request and buffer state a `Direct` index buffer's `Lock` is settled on.
+pub struct IndexLockParams {
+    /// The raw `D3DLOCK_*` bitfield from the game.
+    pub flags: u32,
+    /// The buffer's creation `D3DUSAGE_*` bitfield, passed on to [`plan_lock`].
+    pub usage: u32,
+    /// The buffer's D3D9-visible length in bytes.
+    pub logical_len: u32,
+    /// The start of the lock window.
+    pub offset_to_lock: u32,
+    /// The size of the lock window, 0 meaning to end of buffer per D3D9.
+    pub size_to_lock: u32,
+    /// The submit seq of the buffer's last GPU-visible draw, 0 if never submitted.
+    pub last_submit_seq: u64,
+    /// The last submit seq the GPU retired.
+    pub coherent_seq: u64,
+    /// Whether a `Lock` on the buffer has not yet been ended by its `Unlock`.
+    pub another_lock_open: bool,
+}
+
+/// Whether a `Direct` index buffer's `Lock` writes in place without consulting any queued reads.
+///
+/// `D3DLOCK_READONLY` promises no write. `D3DLOCK_NOOVERWRITE` promises to
+/// miss the bytes of every draw since the last lock without that flag, so
+/// when no read was queued before that lock (`reads_before_lock` is empty)
+/// nothing is left to check. The caller asks this before it reaches the
+/// device, which keeps a NOOVERWRITE append to flag tests and one length
+/// test.
+#[must_use]
+pub const fn index_lock_skips_reads(flags: u32, reads_before_lock: &PendingReads) -> bool {
+    flags & D3DLOCK_READONLY != 0
+        || (flags & D3DLOCK_NOOVERWRITE != 0 && reads_before_lock.is_empty())
+}
+
+/// Whether a successful `Lock` with these flags starts a new `D3DLOCK_NOOVERWRITE` promise.
+///
+/// NOOVERWRITE promises only that the write misses the draws issued since
+/// the last lock without that flag. Every such lock, plain, READONLY or
+/// DISCARD, moves that boundary: the draws queued before it are the ones a
+/// later NOOVERWRITE lock may still overwrite, so the caller records their
+/// reads as `reads_before_lock` once the lock has succeeded.
+#[must_use]
+pub const fn starts_nooverwrite_promise(flags: u32) -> bool {
+    flags & D3DLOCK_NOOVERWRITE == 0
+}
+
+/// Decide a `Direct` index buffer's `Lock` against the queued reads it may reach.
+///
+/// A lock [`index_lock_skips_reads`] lets through writes in place. A
+/// `D3DLOCK_NOOVERWRITE` lock, with `D3DLOCK_DISCARD` or without, is checked
+/// as [`LockPlan::ContendedPartial`] against `reads_before_lock` whatever its
+/// window, since its promise covers only the draws after the last lock
+/// without the flag. Any other lock takes [`plan_lock`]'s verdict, checked
+/// against `pending_reads`. The record consulted first drops the spans of
+/// seqs the GPU has retired ([`PendingReads::retire_through`]), and
+/// [`refine_index_lock`] then decides. A wait is for the buffer's last
+/// submit seq, or for a NOOVERWRITE lock the newest seq left in
+/// `reads_before_lock` (see [`IndexLockPlan::AwaitQueuedDraws`]); after it
+/// the caller empties `reads_before_lock` and retires `pending_reads`
+/// through that seq.
+///
+/// - `pending_reads` holds the index bytes every draw not yet retired may
+///   still read.
+/// - `reads_before_lock` holds those of the draws queued before the last
+///   lock without `D3DLOCK_NOOVERWRITE`.
+#[must_use]
+pub fn settle_index_lock(
+    params: &IndexLockParams,
+    pending_reads: &mut PendingReads,
+    reads_before_lock: &mut PendingReads,
+) -> IndexLockPlan {
+    if index_lock_skips_reads(params.flags, reads_before_lock) {
+        return IndexLockPlan::WriteInPlace;
+    }
+    let (plan, reads, await_seq) = if params.flags & D3DLOCK_NOOVERWRITE != 0 {
+        reads_before_lock.retire_through(params.coherent_seq);
+        // An empty record overlaps no window, so the fallback is never waited for.
+        let await_seq = reads_before_lock
+            .newest_seq()
+            .unwrap_or(params.last_submit_seq);
+        (LockPlan::ContendedPartial, &*reads_before_lock, await_seq)
+    } else {
+        pending_reads.retire_through(params.coherent_seq);
+        let plan = plan_lock(
+            params.flags,
+            params.usage,
+            params.logical_len,
+            params.offset_to_lock,
+            params.size_to_lock,
+            params.last_submit_seq,
+            params.coherent_seq,
+        );
+        (plan, &*pending_reads, params.last_submit_seq)
+    };
+    refine_index_lock(
+        plan,
+        reads,
+        params.offset_to_lock,
+        params.size_to_lock,
+        params.logical_len,
+        params.another_lock_open,
+        await_seq,
+    )
 }
 
 /// How a VB/IB's CPU writes reach the GPU — chosen once at creation.

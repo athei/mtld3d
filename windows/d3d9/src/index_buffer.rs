@@ -3,8 +3,10 @@
 //! Mirrors `vertex_buffer.rs`; the vtable type, the `fvf` → `format` field
 //! swap and the reported resource type differ, and so does a contended
 //! plain partial `Lock` of a `Direct` buffer, which is settled against the
-//! index bytes queued draws read (`refine_index_lock`) rather than handed
-//! back in place.
+//! index bytes queued draws read rather than handed back in place. A
+//! `D3DLOCK_NOOVERWRITE` `Lock` is settled the same way against the reads
+//! queued before the last `Lock` without that flag, which its promise does
+//! not cover (`settle_index_lock`).
 
 use core::ffi::c_void;
 use std::sync::atomic::Ordering;
@@ -12,8 +14,9 @@ use std::sync::atomic::Ordering;
 use mtld3d_core::{
     buffer_backing::{BackingState, BufferBacking, classify_backing, may_release_backing},
     buffer_rename::{
-        BufferMapMode, IndexLockPlan, LockPlan, PreserveKind, classify_map_mode,
-        may_trust_lock_bounds, plan_lock, records_dirty_range, refine_index_lock,
+        BufferMapMode, IndexLockParams, IndexLockPlan, PreserveKind, classify_map_mode,
+        index_lock_skips_reads, may_trust_lock_bounds, records_dirty_range, settle_index_lock,
+        starts_nooverwrite_promise,
     },
     dirty_range::DirtyRange,
     ids::BufferId,
@@ -23,8 +26,8 @@ use mtld3d_core::{
 };
 use mtld3d_shared::{InPtr, InPtrMut, OutPtr, ValueIn};
 use mtld3d_types::{
-    D3DINDEXBUFFER_DESC, D3DLOCK_DISCARD, D3DLOCK_KNOWN_BITS, D3DLOCK_NOOVERWRITE,
-    D3DLOCK_READONLY, D3DRTYPE_INDEXBUFFER, Guid, IDirect3DIndexBuffer9Vtbl,
+    D3DINDEXBUFFER_DESC, D3DLOCK_DISCARD, D3DLOCK_KNOWN_BITS, D3DLOCK_READONLY,
+    D3DRTYPE_INDEXBUFFER, Guid, IDirect3DIndexBuffer9Vtbl,
 };
 
 use super::{
@@ -101,10 +104,13 @@ pub struct IndexBufferInner {
     /// cleared wherever `last_submit_seq` is reset, as no queued draw reads
     /// the backing then.
     pending_reads: PendingReads,
-    /// Reads on this backing from before the last lock without NOOVERWRITE.
+    /// `Direct` only: `pending_reads` as of the last successful lock without NOOVERWRITE.
     ///
-    /// A later NOOVERWRITE write can legally reuse those indices. Draws
-    /// after that lock are covered by the caller's promise.
+    /// A later NOOVERWRITE lock may overwrite the indices these draws read,
+    /// since its promise covers only the draws after that lock, so it is
+    /// settled against this record. Only a `Direct` buffer's lock takes it.
+    /// A rename or a wait empties it: a rename clears `pending_reads` too,
+    /// and a wait retires `pending_reads` through the seq it waited for.
     reads_before_lock: PendingReads,
     /// The `Lock`s not yet ended by an `Unlock`, and the backings renamed under them.
     ///
@@ -694,65 +700,58 @@ extern "system" fn ib_lock(
         }
     }
 
-    let nooverwrite = flags & D3DLOCK_NOOVERWRITE != 0;
-    let bypass_rename =
-        flags & D3DLOCK_READONLY != 0 || (nooverwrite && inner.reads_before_lock.is_empty());
+    let skips_reads = index_lock_skips_reads(flags, &inner.reads_before_lock);
     if matches!(inner.map_mode, BufferMapMode::Direct)
-        && !bypass_rename
+        && !skips_reads
         && inner.device_inner.is_null()
     {
         mtld3d_shared::log_once_warn!(target: crate::LOG_TARGET, "ib_lock: device_inner null on rename path");
     }
 
     if matches!(inner.map_mode, BufferMapMode::Direct)
-        && !bypass_rename
+        && !skips_reads
         && !inner.device_inner.is_null()
     {
         // SAFETY: `inner.device_inner` was stamped at `Self::new` from a
         // live `DeviceInner`; the device outlives all its child
         // resources per D3D9 lifetime rules.
         let dev = unsafe { &mut *inner.device_inner };
-        // A stale `coh` is a lower bound on GPU progress (only the unix
-        // side raises it, with a `fetch_max` once the GPU retires the
+        // A stale coherent seq is a lower bound on GPU progress (only the
+        // unix side raises it, with a `fetch_max` once the GPU retires the
         // frame), so it can turn a legal in-place write into an
         // unnecessary rename or wait, never the reverse.
-        let coh = dev.coherent_seq_arc().load(Ordering::Acquire);
-        let (plan, reads) = if nooverwrite {
-            (LockPlan::ContendedPartial, &mut inner.reads_before_lock)
-        } else {
-            let plan = plan_lock(
-                flags,
-                inner.usage,
-                inner.length,
-                offset_to_lock,
-                size_to_lock,
-                inner.last_submit_seq,
-                coh,
-            );
-            (plan, &mut inner.pending_reads)
-        };
-        reads.retire_through(coh);
-        match refine_index_lock(
-            plan,
-            reads,
+        let params = IndexLockParams {
+            flags,
+            usage: inner.usage,
+            logical_len: inner.length,
             offset_to_lock,
             size_to_lock,
-            inner.length,
-            inner.locks.is_open(),
+            last_submit_seq: inner.last_submit_seq,
+            coherent_seq: dev.coherent_seq_arc().load(Ordering::Acquire),
+            another_lock_open: inner.locks.is_open(),
+        };
+        match settle_index_lock(
+            &params,
+            &mut inner.pending_reads,
+            &mut inner.reads_before_lock,
         ) {
             IndexLockPlan::WriteInPlace => {}
-            IndexLockPlan::AwaitQueuedDraws => {
+            IndexLockPlan::AwaitQueuedDraws { seq } => {
                 dev.perf_mut().bump_ib_lock_wait();
-                if let Err(hr) = await_frame_seq(dev, inner.last_submit_seq) {
+                if let Err(hr) = await_frame_seq(dev, seq) {
                     // SAFETY: `pp_data` is non-null (checked above) and per the D3D9 ABI points
                     // to a writable `*mut c_void` slot owned by the caller; alignment is not
                     // assumed.
                     unsafe { OutPtr::write_opt(pp_data, core::ptr::null_mut()) };
                     return hr;
                 }
-                inner.last_submit_seq = 0;
-                inner.pending_reads.clear();
+                // A NOOVERWRITE lock waits only for the reads before the last
+                // lock without that flag, so the draws after it stay queued.
                 inner.reads_before_lock.clear();
+                inner.pending_reads.retire_through(seq);
+                if inner.pending_reads.is_empty() {
+                    inner.last_submit_seq = 0;
+                }
             }
             IndexLockPlan::Rename { preserve } => {
                 let buffer_id = inner.buffer_id;
@@ -832,7 +831,7 @@ extern "system" fn ib_lock(
     };
     // A refused lock neither starts a new NOOVERWRITE promise nor adds
     // a mapping for Unlock to end.
-    if !nooverwrite && matches!(inner.map_mode, BufferMapMode::Direct) {
+    if matches!(inner.map_mode, BufferMapMode::Direct) && starts_nooverwrite_promise(flags) {
         inner.reads_before_lock.snapshot_from(&inner.pending_reads);
     }
     inner.locks.begin();

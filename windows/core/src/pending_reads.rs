@@ -90,10 +90,20 @@ impl PendingReads {
         self.len = 0;
     }
 
-    /// Whether any submit still has reads recorded.
+    /// Whether no submit has reads recorded.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.len == 0
+    }
+
+    /// The seq after whose retirement no recorded draw reads the backing, `None` when empty.
+    ///
+    /// Every span carries a seq at or above each draw it counts, a merge or a
+    /// fold keeping the higher one, so waiting for this seq never stops short
+    /// of a recorded read.
+    #[must_use]
+    pub fn newest_seq(&self) -> Option<u64> {
+        self.spans[..self.len].last().map(|span| span.seq)
     }
 
     /// Remember the current live spans at a lock boundary.
