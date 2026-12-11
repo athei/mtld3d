@@ -81,6 +81,10 @@ const _: () = {
     assert!(core::mem::offset_of!(CreateSharedTextureParams, pad0) == 28);
     assert!(core::mem::offset_of!(CreateSharedTextureParams, name) == 32);
     assert!(core::mem::offset_of!(CreateSharedTextureParams, pad1) == 86);
+    assert!(core::mem::align_of::<RevokeSharedTextureParams>() == 8);
+    assert!(core::mem::size_of::<RevokeSharedTextureParams>() == 16);
+    assert!(core::mem::offset_of!(RevokeSharedTextureParams, record_handle) == 0);
+    assert!(core::mem::offset_of!(RevokeSharedTextureParams, tex_id) == 8);
     assert!(core::mem::size_of::<CreateBackbufferParams>() == 64);
     assert!(core::mem::size_of::<DestroyCommandQueueParams>() == 40);
     assert!(core::mem::size_of::<SetCursorOverlayParams>() == 56);
@@ -849,6 +853,26 @@ pub struct CreateSharedTextureParams {
 
 impl Thunk for CreateSharedTextureParams {
     const CODE: u32 = Thunks::CreateSharedTexture as u32;
+}
+
+/// Stop publishing the port of a shared texture the D3D9 device created, at its final release.
+///
+/// The unix side revokes the broker publication of the texture filed under
+/// `tex_id`, so no runtime resolves its name after `Release` returns,
+/// whatever still holds the texture's D3DKMT resource open. The table keeps
+/// the storage until the texture's destroy record reaches the encoder. The
+/// thunk returns `STATUS_SUCCESS` when it revoked a publication and
+/// `STATUS_UNSUCCESSFUL` when the table held none under `tex_id`.
+#[repr(C, align(8))]
+pub struct RevokeSharedTextureParams {
+    /// The device whose record filed the texture.
+    pub record_handle: DeviceRecordHandle, // in
+    /// The texture's `TextureId`, the key of its entry in the table.
+    pub tex_id: u64, // in
+}
+
+impl Thunk for RevokeSharedTextureParams {
+    const CODE: u32 = Thunks::RevokeSharedTexture as u32;
 }
 
 /// One native texture creation description.

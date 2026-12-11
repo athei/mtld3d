@@ -138,6 +138,19 @@ fn create_shared_texture_layout() {
 }
 
 #[test]
+fn revoke_shared_texture_layout() {
+    use super::RevokeSharedTextureParams;
+    // 1*DeviceRecordHandle + 1*u64 = 8 + 8 = 16
+    assert_eq!(core::mem::align_of::<RevokeSharedTextureParams>(), 8);
+    assert_eq!(core::mem::size_of::<RevokeSharedTextureParams>(), 16);
+    assert_eq!(
+        core::mem::offset_of!(RevokeSharedTextureParams, record_handle),
+        0
+    );
+    assert_eq!(core::mem::offset_of!(RevokeSharedTextureParams, tex_id), 8);
+}
+
+#[test]
 fn set_cursor_overlay_layout() {
     use super::SetCursorOverlayParams;
     // 2*u64 + 7*u32 + 1*CursorOverlayFlags + 1*MetalHandle = 16 + 28 + 4 + 8 = 56

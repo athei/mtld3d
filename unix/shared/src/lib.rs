@@ -48,8 +48,9 @@ pub use params::{
     CreateSharedTextureParams, DestroyCommandQueueParams, DestroyResourcesBulkParams,
     DetachMetalLayerParams, ExtraColorDesc, GetDeviceInfoParams, InitLoggerParams, LogLineKind,
     OpenLogParams, OpenSharedTextureParams, PassDescriptor, PresentClientSurfaceParams,
-    SHARED_TEXTURE_NAME_LEN, SetCursorOverlayParams, SetPresentWaitPolicyParams, TextureCreateDesc,
-    VertexAttrDesc, VertexBufferLayoutDesc, WriteLogParams,
+    RevokeSharedTextureParams, SHARED_TEXTURE_NAME_LEN, SetCursorOverlayParams,
+    SetPresentWaitPolicyParams, TextureCreateDesc, VertexAttrDesc, VertexBufferLayoutDesc,
+    WriteLogParams,
 };
 pub use record_handle::DeviceRecordHandle;
 
@@ -80,6 +81,7 @@ pub enum Thunks {
     PresentClientSurface,
     OpenSharedTexture,
     CreateSharedTexture,
+    RevokeSharedTexture,
 }
 
 pub trait Thunk {

@@ -73,7 +73,10 @@ const V2_NAME_LEN: usize = broker::NAME_LEN;
 /// One texture of the table: a retain of its storage, and the broker id of a created one.
 struct Entry {
     texture: MetalHandle<MTLTextureKind>,
-    /// The id the process's broker publishes the storage's port under; `None` for an opened one.
+    /// The id the process's broker publishes the storage's port under.
+    ///
+    /// `None` for an opened texture, and for a created one whose publication
+    /// [`SharedTextures::revoke`] already ended.
     published: Option<u64>,
 }
 
@@ -102,8 +105,9 @@ impl Entry {
 /// [`Self::storage`] each time it creates the texture from that record, and
 /// gives the entry back with [`Self::release`] when the texture's destroy
 /// record arrives. Every entry owns one retain of its texture, and a created
-/// one the publication of its port; dropping the table, with the device
-/// record, releases the ones left.
+/// one the publication of its port until [`Self::revoke`] ends it at the
+/// texture's final release; dropping the table, with the device record,
+/// releases the ones left.
 pub struct SharedTextures {
     textures: Mutex<FxHashMap<u64, Entry>>,
     /// How many entries `textures` holds, so [`Self::release`] can skip the lock at zero.
@@ -202,6 +206,29 @@ impl SharedTextures {
             .and_then(|entry| entry.texture.into_retained())
     }
 
+    /// Stop publishing the port of the texture created under `tex_id`; the entry keeps its storage.
+    ///
+    /// The texture's final release calls it on the API thread, so no request
+    /// for its name is answered after `Release` returns, while the destroy
+    /// record that gives the entry back still follows the frames that use the
+    /// storage. Returns whether a publication was revoked: an opened texture,
+    /// an id the table does not hold and a second call revoke nothing.
+    pub fn revoke(&self, tex_id: u64) -> bool {
+        let published = self
+            .lock()
+            .get_mut(&tex_id)
+            .and_then(|entry| entry.published.take());
+        let Some(id) = published else {
+            return false;
+        };
+        if let Some(broker) = broker::broker() {
+            broker.revoke(id);
+        }
+        log::debug!(target: LOG_TARGET,
+            "shared texture {tex_id:#x}: released; its name is revoked");
+        true
+    }
+
     /// Remove the entry of `tex_id` and release its retain, if the table has one.
     ///
     /// The encoder calls it for every texture it destroys, shared or not, so
@@ -284,7 +311,8 @@ pub fn open_shared_texture(record: &DeviceRecord, params: &OpenSharedTexturePara
 /// cleared to transparent black on the device's queue. Its port is published
 /// through the process's broker and the texture filed in `record`'s table
 /// under `params.tex_id`, so the encoder adopts it as it adopts an opened
-/// texture; releasing the entry revokes the port.
+/// texture; [`SharedTextures::revoke`] at the texture's final release revokes
+/// the port, and releasing the entry does when nothing revoked it first.
 ///
 /// Returns the broker-form name of the port, which the texture's D3DKMT
 /// record carries, or `None` with the reason logged.
