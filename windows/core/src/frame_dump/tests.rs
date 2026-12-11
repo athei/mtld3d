@@ -113,9 +113,13 @@ fn a_game_created_depth_surface_labels_its_size_and_texture() {
 #[test]
 fn a_scaled_depth_surface_labels_the_size_the_game_sees() {
     // Rasterized at half scale: the texture is 1280x720, D3D9 reports 2560x1440.
-    let surface = DepthBinding::Eager(game_depth(), (1280, 720), RenderScale::IDENTITY);
+    let half = RenderScale::from_percent(50);
+    let reported = (2560, 1440);
+    let extent = half.size(reported);
+    assert_eq!(extent, (1280, 720));
+    let surface = DepthBinding::Eager(game_depth(), extent, half);
     assert_eq!(
-        depth_target_label(Some(&surface), auto_depth(), (2560, 1440)),
+        depth_target_label(Some(&surface), auto_depth(), reported),
         "surface 2560x1440 0x2000"
     );
 }
