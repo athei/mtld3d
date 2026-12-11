@@ -306,6 +306,134 @@ fn dynamic_index_buffer_discard_lock_under_an_open_lock_renames() {
     );
 }
 
+/// Presents after a rename, so the draw that read the replaced pages retires.
+///
+/// The read-back before them waits for the frame of the rename, and the frames
+/// after it give the encoder the turns it takes to retire what that frame
+/// queued.
+const RETIRE_PRESENTS: usize = 3;
+
+/// Let the frames so far retire on the GPU and their retention run.
+fn retire_queued_frames(h: &Harness) {
+    let _ = h.read_pixel(0, 0);
+    for _ in 0..RETIRE_PRESENTS {
+        h.render_once(BLUE, |_| {});
+    }
+}
+
+/// A NOOVERWRITE lock's pointer stays usable after a DISCARD lock renames the buffer under it.
+///
+/// The DISCARD lock comes while a draw of the same frame still reads the
+/// buffer, so it moves the buffer to fresh pages, and the open lock's pointer
+/// addresses the pages it replaced. Those stay allocated until that lock's
+/// `Unlock`, frames after the draw that read them retired, and what is written
+/// through the pointer reaches no later draw.
+#[test]
+fn dynamic_vertex_buffer_lock_pointer_outlives_a_rename_under_it() {
+    let h = Harness::new();
+    let vb = h.create_vertex_buffer(
+        stride() * 3,
+        D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY,
+        FVF,
+        D3DPOOL_DEFAULT,
+    );
+    vb.lock(0, 0, D3DLOCK_DISCARD).write(&solid_triangle(GREEN));
+    arm_diffuse(&h);
+    assert_eq!(h.set_stream_source(0, &vb, 0, stride()), D3D_OK);
+    let mut open = vb.lock(0, 0, D3DLOCK_NOOVERWRITE);
+    let base = open.mapped();
+    h.render_once(BLUE, |d| {
+        assert_eq!(d.draw_primitive(D3DPT_TRIANGLELIST, 0, 1), D3D_OK);
+        let mut refill = vb.lock(0, 0, D3DLOCK_DISCARD);
+        assert_ne!(
+            refill.mapped(),
+            base,
+            "a DISCARD lock over a queued draw maps fresh pages"
+        );
+        refill.write(&solid_triangle(RED));
+        assert_eq!(refill.unlock(), D3D_OK, "the DISCARD lock's Unlock");
+    });
+    retire_queued_frames(&h);
+
+    open.write(&solid_triangle(MAGENTA));
+    assert!(
+        open.read::<Vertex>(3).iter().all(|v| v.color == MAGENTA),
+        "the open lock's pointer reads back what was written through it"
+    );
+    assert_eq!(open.unlock(), D3D_OK, "the last Unlock");
+
+    h.render_once(BLUE, |d| {
+        assert_eq!(d.draw_primitive(D3DPT_TRIANGLELIST, 0, 1), D3D_OK);
+    });
+    assert_eq!(
+        h.read_pixel(320, 280),
+        RED,
+        "the draw reads the DISCARD refill, not the pages the rename replaced"
+    );
+    retire_queued_frames(&h);
+}
+
+/// The index-buffer form of [`dynamic_vertex_buffer_lock_pointer_outlives_a_rename_under_it`].
+#[test]
+fn dynamic_index_buffer_lock_pointer_outlives_a_rename_under_it() {
+    let h = Harness::new();
+    let vb = h.create_vertex_buffer(stride() * 6, D3DUSAGE_WRITEONLY, FVF, D3DPOOL_DEFAULT);
+    vb.lock(0, 0, 0).write(&side_by_side_triangles(RED, GREEN));
+    let ib = h.create_index_buffer(
+        12,
+        D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY,
+        D3DFMT_INDEX16,
+        D3DPOOL_DEFAULT,
+    );
+    ib.lock(0, 0, D3DLOCK_DISCARD)
+        .write(&[0_u16, 1, 2, 0, 1, 2]);
+    arm_two_triangles(&h, &vb);
+    assert_eq!(h.set_indices(&ib), D3D_OK);
+    let mut open = ib.lock(0, 0, D3DLOCK_NOOVERWRITE);
+    let base = open.mapped();
+    h.render_once(BLUE, |d| {
+        assert_eq!(
+            d.draw_indexed_primitive(D3DPT_TRIANGLELIST, 0, 0, 6, 0, 1),
+            D3D_OK
+        );
+        let mut refill = ib.lock(0, 0, D3DLOCK_DISCARD);
+        assert_ne!(
+            refill.mapped(),
+            base,
+            "a DISCARD lock over a queued draw maps fresh pages"
+        );
+        refill.write(&[3_u16, 4, 5, 3, 4, 5]);
+        assert_eq!(refill.unlock(), D3D_OK, "the DISCARD lock's Unlock");
+    });
+    retire_queued_frames(&h);
+
+    open.write(&[0_u16, 1, 2, 0, 1, 2]);
+    assert_eq!(
+        open.read::<u16>(6),
+        [0, 1, 2, 0, 1, 2],
+        "the open lock's pointer reads back what was written through it"
+    );
+    assert_eq!(open.unlock(), D3D_OK, "the last Unlock");
+
+    h.render_once(BLUE, |d| {
+        assert_eq!(
+            d.draw_indexed_primitive(D3DPT_TRIANGLELIST, 0, 0, 6, 0, 1),
+            D3D_OK
+        );
+    });
+    assert_eq!(
+        h.read_pixel(480, 280),
+        GREEN,
+        "the draw reads the DISCARD refill"
+    );
+    assert_eq!(
+        h.read_pixel(160, 280),
+        BLUE,
+        "the indices written through the open lock stay in the replaced pages"
+    );
+    retire_queued_frames(&h);
+}
+
 /// A 32-bit index buffer's overlapping plain partial lock keeps each queued draw's indices.
 #[test]
 fn dynamic_index32_buffer_partial_lock_preserves_queued_indices() {

@@ -503,7 +503,9 @@ is in [`CONFORMANCE.md`](../unix/conformance/CONFORMANCE.md#kept-divergences).
   stays in place. A DISCARD or whole-buffer lock of either kind taken while
   another lock is open, and while a queued draw still reads the buffer, gets
   a fresh backing, so the earlier lock's pointer no longer addresses the
-  live one. No knob.
+  live one: it keeps addressing the old backing, which stays allocated until
+  the last `Unlock`, and what the game writes through it reaches no later
+  draw. No knob.
 - A `D3DLOCK_DISCARD` lock of a DEFAULT-pool texture level, cube face or
   offscreen plain surface whose pages an upload still reads hands out fresh
   pages that hold a released resource's bytes, and the whole level uploads,
