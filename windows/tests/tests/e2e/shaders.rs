@@ -7,7 +7,7 @@ use core::ffi::c_void;
 
 use mtld3d_tests::{
     Harness, HarnessConfig, PosColorVertex, PosVertex, VolumeVertex, assert_child_passed_one_test,
-    assert_pixel_approx, copy_test_executable, current_test_path, run_child,
+    assert_pixel_approx, copy_test_executable, current_test_path,
 };
 use mtld3d_types::{
     D3DCLEAR_STENCIL, D3DCLEAR_ZBUFFER, D3DDECL_END_STREAM, D3DDECLTYPE_D3DCOLOR,
@@ -20,7 +20,10 @@ use mtld3d_types::{
     D3DTOP_SELECTARG1, D3DTSS_COLORARG1, D3DTSS_COLOROP, D3DVERTEXELEMENT9,
 };
 
-use super::device::{PRIVATE_LOG_FILTER, await_logged_lines, run_in_private_log_child, running_as};
+use super::device::{
+    PRIVATE_LOG_FILTER, await_logged_lines, run_child_keeping_logs, run_in_private_log_child,
+    running_as,
+};
 
 /// `vs_2_0`: `dcl_position v0; mov oPos, v0;`
 const VS_BC: [u32; 8] = [
@@ -560,14 +563,14 @@ fn pipeline_cache_replays_after_process_restart() {
         // the rest is the suite's. What it must not run under is the merged
         // window a harness on another thread of this process holds open while
         // it creates an interface of its own.
-        let output = run_child(&mut command, "").expect("run replay child");
+        let logs = dir.join("mtld3d-logs");
+        let (output, kept) = run_child_keeping_logs(&mut command, "", &logs, CHILD_NAME);
         assert!(
             output.status.success(),
             "replay child failed: {}",
             String::from_utf8_lossy(&output.stderr)
         );
         assert_child_passed_one_test(&output, CHILD_NAME);
-        let logs = dir.join("mtld3d-logs");
         let entries: Vec<_> = std::fs::read_dir(&logs)
             .expect("list replay logs")
             .map(|entry| entry.expect("read replay log entry").path())
@@ -657,6 +660,7 @@ fn pipeline_cache_replays_after_process_restart() {
             );
         }
         std::fs::remove_file(&entries[0]).expect("remove checked replay log");
+        kept.remove();
     }
     std::fs::remove_dir_all(&dir).expect("remove private replay directory");
 }

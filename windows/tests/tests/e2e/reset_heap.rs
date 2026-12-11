@@ -396,7 +396,11 @@ fn fill(texture: &Texture<'_>, top: u32, seed: usize) {
 /// returned. Later frames draw eight of the textures each.
 fn present_for_next_line(h: &Harness, textures: &[Texture<'_>]) -> String {
     /// How long the workload presents before it gives up on the line.
-    const BOUND: Duration = Duration::from_secs(60);
+    ///
+    /// Below the bound at which the parent kills its child
+    /// (`mtld3d_tests::CHILD_BOUND`), so a line that never comes fails here
+    /// with its own message.
+    const BOUND: Duration = Duration::from_secs(30);
     h.render_once(0xFF00_0000, |d| draw_each(d, textures.iter()));
     let logged = logged_lines(BREAKDOWN).len();
     let deadline = Instant::now() + BOUND;
