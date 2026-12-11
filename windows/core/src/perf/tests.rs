@@ -707,7 +707,7 @@ fn summary_golden_layout() {
         "  preserve  2                                                   API: rename copied the previous logical contents\n",
         "  bytes     720 KB                  peak/frame 720 KB           API: fresh PageBox bytes behind rename (16 KiB-padded; what the allocator serves)\n",
         "in-place    3                                                   API: contended partial VB Lock handed back live (kept divergence; no rename, no stall)\n",
-        "lock wait   1                                                   API: partial IB Lock over queued draws' indices with another Lock open; waited for the GPU\n",
+        "lock wait   1                                                   API: IB Lock over queued draws' indices with another Lock open; waited for the GPU\n",
         "staging up  4                                                   encoder: Staged (non-DYNAMIC) dirty-range upload blits — separate-staging path; high here with rename≈0 is the goal\n",
         "reorder     3                                                   encoder: successful overlap renames (full skip + GPU copy)\n",
         "  full skip count=1 bytes=16384                                 encoder: exact allocation overwritten; preservation omitted\n",
