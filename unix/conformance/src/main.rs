@@ -17,7 +17,7 @@
 //!
 //! Exit codes: 0 for a leg that holds its baseline, 1 for a regression, a
 //! stale baseline or a Metal-validation error, 2 for a usage or spawn error,
-//! for a subtest process that did not end after its kill, and for a gating
+//! for a subtest process killed at its budget that did not end, and for a gating
 //! run refused before its first subtest because its tests come from another
 //! Wine version than the baseline's header, and
 //! [`run::GPU_HANG_EXIT`] for a leg cut short by a GPU hang, which has no

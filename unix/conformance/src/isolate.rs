@@ -76,7 +76,8 @@ struct Aggregate {
 /// # Errors
 ///
 /// Propagates a spawn/wait error from [`run::run_subtest`] (a missing
-/// `d3d9_test.exe`, or `wine` failing to launch).
+/// `d3d9_test.exe`, `wine` failing to launch, or a subtest process killed at
+/// its budget that did not end after the kill).
 pub fn run_flap(
     launch: &Launch,
     leg: Leg,

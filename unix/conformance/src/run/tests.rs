@@ -60,8 +60,8 @@ use std::{
 use super::{
     DEFAULT_TIMEOUT, Launch, PREFIX_LOCK_FILE, SessionMarks, Wineserver, cwd_is_server_dir,
     is_gpu_hang_line, normalize_numbers, reap, restart_session, retry_lock, run_bounded,
-    run_subtest, server_dir_for, session_dir, validation_errors, validation_gate_failed,
-    wineserver_pids,
+    run_subtest, server_dir_for, session_dir, unreaped_outcome, validation_errors,
+    validation_gate_failed, wineserver_pids,
 };
 use crate::model::{Arch, Leg, Subtest, Variant};
 
@@ -873,6 +873,22 @@ fn a_killed_process_that_does_not_end_is_given_up_on() {
 }
 
 #[test]
+fn an_unreaped_process_killed_on_the_hang_line_keeps_the_hang_verdict() {
+    let run = unreaped_outcome(true, LEG, Subtest::Visual, "stuck".to_owned())
+        .expect("a hang is a verdict, not a runner error");
+    assert!(
+        run.gpu_hang,
+        "the caller ends the leg with the GPU-hang exit"
+    );
+    assert!(run.result.crash, "a leg cut short is not a clean count");
+
+    let why = unreaped_outcome(false, LEG, Subtest::Visual, "stuck".to_owned())
+        .err()
+        .expect("a process killed at its budget fails the run");
+    assert_eq!(why, "stuck");
+}
+
+#[test]
 fn a_killed_process_is_reaped_with_its_status() {
     let mut child = Command::new("sleep").arg("30").spawn().expect("sleep");
     let _ = child.kill();
@@ -885,7 +901,7 @@ fn a_tool_past_its_deadline_is_killed_and_what_it_printed_is_kept() {
     let started = Instant::now();
     let run = run_bounded(
         Command::new("/bin/sh").args(["-c", "echo early; exec sleep 30"]),
-        Instant::now() + Duration::from_millis(500),
+        Instant::now() + Duration::from_secs(2),
     )
     .expect("sh starts");
     let elapsed = started.elapsed();

@@ -315,13 +315,14 @@ pub fn wine_version(wine: &Path) -> String {
 /// [`REAP_BUDGET`] for the process to end. One that has not ended by then is
 /// stuck in its exit, which no later subtest of the prefix's session can be
 /// trusted to run beside: the Wine processes still running are listed and
-/// sampled on stderr and in the raw log ([`report_unreaped`]), and the run
-/// fails with an error naming the process.
+/// sampled on stderr and in the raw log ([`report_unreaped`]). A process killed
+/// at its budget then fails the run with an error naming it; one killed on the
+/// GPU-hang line keeps the hang's verdict ([`unreaped_outcome`]).
 ///
 /// # Errors
 ///
 /// Returns a message when `exe` is not a file, `wine` fails to spawn, or a
-/// killed subtest process does not end within [`REAP_BUDGET`].
+/// subtest process killed at its budget does not end within [`REAP_BUDGET`].
 pub fn run_subtest(
     launch: &Launch,
     leg: Leg,
@@ -400,7 +401,8 @@ pub fn run_subtest(
         {
             break status;
         }
-        let killed_for = if hung.load(Ordering::Relaxed) {
+        let killed_on_hang = hung.load(Ordering::Relaxed);
+        let killed_for = if killed_on_hang {
             "on the driver's GPU-hang line"
         } else if start.elapsed() >= timeout {
             let samples = sample_timed_out(child.id(), launch.wineserver.as_ref());
@@ -417,15 +419,8 @@ pub fn run_subtest(
             Err(why) => {
                 let pid = child.id();
                 let step = format!("the subtest process {pid} was killed {killed_for} and {why}");
-                return Err(report_unreaped(
-                    launch,
-                    leg,
-                    subtest,
-                    raw.as_ref(),
-                    &pipes,
-                    pid,
-                    &step,
-                ));
+                let error = report_unreaped(launch, leg, subtest, raw.as_ref(), &pipes, pid, &step);
+                return unreaped_outcome(killed_on_hang, leg, subtest, error);
             }
         }
     };
@@ -721,6 +716,38 @@ fn report_unreaped(
         "{leg}/{subtest}: {step}, so the leg stops here; the Wine processes still running are \
          listed above"
     )
+}
+
+/// The run's outcome once a killed subtest process could not be reaped.
+///
+/// A process killed on the driver's GPU-hang line keeps the hang's verdict:
+/// the run reads as a GPU hang, so the caller ends the leg with
+/// [`GPU_HANG_EXIT`] and CI's rerun on a fresh machine still applies; the
+/// process that did not end is one more sign of the hung GPU, and its account
+/// is already on stderr and in the raw log. A process killed at its budget
+/// fails the run with `error`.
+///
+/// # Errors
+///
+/// Returns `error` for a process that was not killed on the hang line.
+fn unreaped_outcome(
+    killed_on_hang: bool,
+    leg: Leg,
+    subtest: Subtest,
+    error: String,
+) -> Result<SubtestRun, String> {
+    if !killed_on_hang {
+        return Err(error);
+    }
+    eprintln!(
+        "  [{leg}/{subtest}] GPU hang: the driver reported it and the subtest it stopped did not \
+         end; the leg ends here"
+    );
+    Ok(SubtestRun {
+        result: scan::parse_subtest_output("", true).with_site_prefix(subtest.site_prefix()),
+        validation_errors: 0,
+        gpu_hang: true,
+    })
 }
 
 /// The processes of the run's Wine session, with their state and a sample of each.
