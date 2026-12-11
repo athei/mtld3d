@@ -138,7 +138,17 @@ prefix's is ever read: the binary it was exec'd from, which the Makefile names
 with `--wineserver` out of the same Wine as the loader, and the directory
 it works from, which wineserver names after the device and inode of the prefix
 it serves. When no such server is running, the file says so instead of failing
-the leg. A run without the framework's `tests executed` summary is a crash
+the leg. Both samples are written before the kill. A killed process, for its
+budget or for a GPU-hang line, that has not ended 10 s after the SIGKILL is
+stuck in its exit, in a kernel wait the signal does not interrupt: the runner
+stops waiting for it, prints a line naming the process and what it was killed
+for, lists the Wine processes still running (`ps` state, where `E` is a
+process in its exit) with a `sample` of each, keeps the same account at the
+end of the raw log, and ends the leg with exit code 2. Every other wait of
+the runner is bounded too: each helper tool (`sample`, `ps`, `lsof`,
+`wine --version`, the session restart's steps) is killed at its deadline
+and reaped within the same 10 s.
+A run without the framework's `tests executed` summary is a crash
 whatever else it holds, and this line is what tells an unhandled Win32
 exception (Wine ends the process with the exception code, of which unix keeps
 the low byte: `code 5` is an access violation) from a signal (11 `SIGSEGV`,
