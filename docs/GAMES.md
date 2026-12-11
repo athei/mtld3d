@@ -33,6 +33,7 @@ the reason for each one.
 | Left 4 Dead | Plays, 32-bit, `left4dead` profile |
 | Battlefield: Bad Company 2 | Plays, 32-bit, with Project Rome |
 | RaceRoom Racing Experience | Not confirmed on this release, 64-bit |
+| Max Payne | Plays, 32-bit, Direct3D 8 |
 | 3DMark05 | Runs end to end |
 | Unigine Tropics | Runs |
 | Gunmetal | Starts and benchmarks |

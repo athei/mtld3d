@@ -155,16 +155,17 @@ divergences from D3D9 it keeps on purpose. The tested games are in
   to the same pace itself, so such a window presents no faster than a shown
   one. So it does for a window that reads visible while the display shows
   none of its last paced presents, until it shows one. A device has one
-  presenter thread, so while it holds a clocked window's frame to its tick,
-  or a hidden window's paced frame to its pace, a present into another
-  window of the same device (an additional swap chain) waits behind it and
-  goes no faster than that window's rate. It has one show thread too, so
-  while one clocked window's `nextDrawable` waits out its 1 s timeout, the
-  frames of the device's other clocked windows wait behind it. A device
-  with one window is unaffected
-  ([#1397](https://github.com/athei/mtld3d/issues/1397)). A window's clock
-  schedule is the window's, not a device's, so two devices presenting into
-  one clocked window take alternate ticks, each at half the rate.
+  presenter thread and one show thread, so once a device presents into more
+  than one window, a frame held to a clocked window's tick or to a hidden
+  window's pace, or a clocked window's `nextDrawable` waiting out its 1 s
+  timeout, would hold back the presents into its other windows. That delay
+  is latent: a device has one layer, so every present goes into the device
+  window (Additional swap chains under *Not implemented yet*). It becomes
+  reachable with [#1198](https://github.com/athei/mtld3d/issues/1198), and
+  [#1397](https://github.com/athei/mtld3d/issues/1397) tracks it. A
+  window's clock schedule is the window's, not a device's, so two devices
+  presenting into one clocked window take alternate ticks, each at half the
+  rate.
 - `D3DCREATE_MULTITHREADED`: a device created with it, and every object it
   creates, may be called from any thread; each entry point holds a reentrant
   per-device lock, and a device created without the flag pays nothing.

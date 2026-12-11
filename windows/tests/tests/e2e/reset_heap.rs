@@ -5,8 +5,10 @@
 //! own device's. The heap outside the page boxes is what `d3d9.dll`'s
 //! allocator has committed beyond the live page boxes: a `Reset` adds nothing
 //! to it, and freed page boxes stay in it, reused by the next allocations, so
-//! the heap stays within the most the page boxes ever held plus what the
-//! image held besides them at load.
+//! the heap stays within the most the page boxes ever held plus the heap
+//! outside them on the last breakdown before the page boxes reached that peak
+//! (the page boxes' peak, not the heap's; the first breakdown when none was
+//! logged before it).
 
 use std::time::{Duration, Instant};
 
@@ -36,15 +38,23 @@ const RESET_CHILD_NAME: &str = "reset-heap.exe";
 /// The executable name the freed-texture workload runs under.
 const FREED_CHILD_NAME: &str = "freed-page-boxes-heap.exe";
 
-/// What the heap's peak may hold beyond the page boxes' peak and the image's other blocks at load.
+/// What the heap's peak may hold beyond the page boxes' peak and the heap outside them before it.
 ///
 /// The reopen criterion of the heap clause: a log whose heap peaks higher than
-/// the page boxes' peak, plus the heap outside the page boxes at load, plus
+/// the page boxes' peak, plus the heap outside the page boxes on the last
+/// breakdown before the page boxes reached their peak (the page boxes' peak,
+/// not the heap's; the first breakdown when none was logged before it), plus
 /// this, holds memory that retention of the page-box peak does not explain.
-/// In the freed-texture workload the heap peaks 10 MiB above the page boxes'
-/// peak with 11 MiB outside them at load on the 32-bit leg, and 25 above with
-/// 24 at load on the native leg, whose heap also holds the encoder's blocks.
-/// What the allocator keeps of the released boxes is over 80 MiB after each
+/// It reads that line and not the first, because a game's other heap blocks
+/// grow with what it loads. The freed-texture workload fills its first 600
+/// textures before its first present, so when that fill sets the page boxes'
+/// peak the criterion reads the log's first breakdown. The workload holds
+/// every line to the figure on the first line it reads, which is sampled after
+/// that fill and before the first release: the same state as the criterion's
+/// line, not the same line. There the heap peaks 10 MiB above the page boxes'
+/// peak with 11 MiB outside them on that line on the 32-bit leg, and 25 above
+/// with 24 on the native leg, whose heap also holds the encoder's blocks. What
+/// the allocator keeps of the released boxes is over 80 MiB after each
 /// release, so the bound still tells reuse from growth.
 const HEAP_SLACK_MIB: u64 = 32;
 
