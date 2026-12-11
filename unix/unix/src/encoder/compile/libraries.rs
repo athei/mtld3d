@@ -2,8 +2,8 @@
 //!
 //! A draw names each stage's library by its source record: the canonical
 //! fixed-function key or the programmable identity, plus the pixel stage's
-//! variant. The API thread sends the fixed-function keys as the device state
-//! set them, and [`CanonicalSources`] runs the canonical pass here, once per
+//! variant. The API thread sends the fixed-function keys before the canonical
+//! pass, and [`CanonicalSources`] runs that pass here, once per
 //! record that carries a key it has not just seen. Consecutive draws almost
 //! always name the same records, because a snapshot re-sends a stage's record
 //! only when the application changed it, so the memo answers a repeat from
@@ -330,7 +330,7 @@ pub struct DrawSources<'a> {
 
 /// The canonical copies of the fixed-function source records one packet's draws read.
 ///
-/// The API thread sends each fixed-function key as the device state set it.
+/// The API thread sends each fixed-function key before the canonical pass.
 /// The encoder keys the libraries, the disk records and the pipelines by its
 /// canonical form ([`FfVsKey::canonical`], [`FfPsKey::canonical`]), so two
 /// states whose shaders emit the same text share one library, and binds the
