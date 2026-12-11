@@ -193,7 +193,23 @@ fn dynamic_index_buffer_partial_lock_preserves_queued_indices() {
     );
 }
 
-/// NOOVERWRITE may reuse indices drawn before the last lock without that flag.
+/// A NOOVERWRITE refill of indices a draw read before a lock without that flag.
+///
+/// In one frame:
+///
+/// 1. Draw the left triangle from indices 24 to 26 (bytes 48 to 54).
+/// 2. Lock bytes 12 to 18 with `flags`, plain or `D3DLOCK_READONLY`, and
+///    write or read them. The window misses the first draw's indices, so the
+///    lock maps the backing in place, and as a lock without NOOVERWRITE it
+///    leaves the first draw outside the promise of every later NOOVERWRITE
+///    lock.
+/// 3. Draw the degenerate triangle at index 6, which shows nothing. It is
+///    the draw since that lock, the one the promise covers.
+/// 4. Rewrite the first draw's indices with the right triangle through a
+///    NOOVERWRITE lock. D3D9 allows it, since that draw came before the lock
+///    of step 2, and the first draw still reads the indices it was issued
+///    with.
+/// 5. Draw from index 24 again, which reads the refill.
 fn reuse_indices_after_lock(flags: u32) {
     let h = Harness::new();
     let vb = h.create_vertex_buffer(stride() * 6, D3DUSAGE_WRITEONLY, FVF, D3DPOOL_DEFAULT);
@@ -212,8 +228,6 @@ fn reuse_indices_after_lock(flags: u32) {
             );
         };
         draw(24);
-        // This nonzero window misses the old draw. Only the degenerate
-        // triangle at index 6 has been drawn since this lock.
         let mut head = ib.lock(12, 6, flags);
         if flags == D3DLOCK_READONLY {
             assert_eq!(head.read::<u16>(3), [0; 3]);
@@ -237,14 +251,120 @@ fn reuse_indices_after_lock(flags: u32) {
     );
 }
 
+/// A NOOVERWRITE refill after a plain lock keeps the indices of the draw queued before it.
 #[test]
-fn dynamic_index_buffer_nooverwrite_after_plain_lock() {
+fn dynamic_index_buffer_nooverwrite_after_plain_lock_preserves_queued_indices() {
     reuse_indices_after_lock(0);
 }
 
+/// A NOOVERWRITE refill after a read-only lock keeps the indices of the draw queued before it.
 #[test]
-fn dynamic_index_buffer_nooverwrite_after_readonly_lock() {
+fn dynamic_index_buffer_nooverwrite_after_readonly_lock_preserves_queued_indices() {
     reuse_indices_after_lock(D3DLOCK_READONLY);
+}
+
+/// A NOOVERWRITE refill under an open NOOVERWRITE lock waits and keeps the open mapping.
+///
+/// The refill rewrites the indices of a draw queued before a plain lock
+/// while another NOOVERWRITE lock is open, so it waits for that draw rather
+/// than moving the buffer to fresh pages: the refill maps the backing in
+/// place, the first draw keeps its triangle, and what the open lock writes
+/// after the refill reaches the next draw.
+#[test]
+fn dynamic_index_buffer_nooverwrite_refill_under_an_open_lock_keeps_the_open_mapping() {
+    let h = Harness::new();
+    let vb = h.create_vertex_buffer(stride() * 6, D3DUSAGE_WRITEONLY, FVF, D3DPOOL_DEFAULT);
+    vb.lock(0, 0, 0).write(&side_by_side_triangles(RED, GREEN));
+    let ib = h.create_index_buffer(64, D3DUSAGE_DYNAMIC, D3DFMT_INDEX16, D3DPOOL_DEFAULT);
+    let mut indices = [0_u16; 32];
+    indices[24..27].copy_from_slice(&[0, 1, 2]);
+    let mut fill = ib.lock(0, 0, D3DLOCK_DISCARD);
+    fill.write(&indices);
+    let base = fill.mapped();
+    drop(fill);
+    arm_two_triangles(&h, &vb);
+    assert_eq!(h.set_indices(&ib), D3D_OK);
+    h.render_once(BLUE, |d| {
+        assert_eq!(
+            d.draw_indexed_primitive(D3DPT_TRIANGLELIST, 0, 0, 6, 24, 1),
+            D3D_OK
+        );
+        ib.lock(12, 6, 0).write(&[0_u16; 3]);
+        let mut open = ib.lock(0, 6, D3DLOCK_NOOVERWRITE);
+        let mut refill = ib.lock(48, 6, D3DLOCK_NOOVERWRITE);
+        assert_eq!(
+            refill.mapped(),
+            base.wrapping_add(48),
+            "a refill under an open lock maps the backing the open lock maps"
+        );
+        refill.write(&[3_u16, 4, 5]);
+        drop(refill);
+        open.write(&[3_u16, 4, 5]);
+        drop(open);
+        assert_eq!(
+            d.draw_indexed_primitive(D3DPT_TRIANGLELIST, 0, 0, 6, 0, 1),
+            D3D_OK
+        );
+    });
+    assert_eq!(
+        h.read_pixel(160, 280),
+        RED,
+        "the first draw keeps the indices it was issued with"
+    );
+    assert_eq!(
+        h.read_pixel(480, 280),
+        GREEN,
+        "the next draw reads what the open lock wrote after the refill"
+    );
+    let after = ib.lock(0, 0, D3DLOCK_READONLY).read::<u16>(27);
+    assert_eq!(after[..3], [3, 4, 5], "the open lock's write");
+    assert_eq!(after[24..], [3, 4, 5], "the refill");
+}
+
+/// A NOOVERWRITE lock beside the indices a draw read before a plain lock keeps the backing.
+#[test]
+fn dynamic_index_buffer_nooverwrite_lock_beside_reads_before_a_plain_lock_writes_in_place() {
+    let h = Harness::new();
+    let vb = h.create_vertex_buffer(stride() * 6, D3DUSAGE_WRITEONLY, FVF, D3DPOOL_DEFAULT);
+    vb.lock(0, 0, 0).write(&side_by_side_triangles(RED, GREEN));
+    let ib = h.create_index_buffer(64, D3DUSAGE_DYNAMIC, D3DFMT_INDEX16, D3DPOOL_DEFAULT);
+    let mut indices = [0_u16; 32];
+    indices[24..27].copy_from_slice(&[0, 1, 2]);
+    let mut fill = ib.lock(0, 0, D3DLOCK_DISCARD);
+    fill.write(&indices);
+    let base = fill.mapped();
+    drop(fill);
+    arm_two_triangles(&h, &vb);
+    assert_eq!(h.set_indices(&ib), D3D_OK);
+    h.render_once(BLUE, |d| {
+        assert_eq!(
+            d.draw_indexed_primitive(D3DPT_TRIANGLELIST, 0, 0, 6, 24, 1),
+            D3D_OK
+        );
+        ib.lock(12, 6, 0).write(&[0_u16; 3]);
+        let mut append = ib.lock(30, 6, D3DLOCK_NOOVERWRITE);
+        assert_eq!(
+            append.mapped(),
+            base.wrapping_add(30),
+            "a NOOVERWRITE lock beside the earlier draw's indices maps the backing they live in"
+        );
+        append.write(&[3_u16, 4, 5]);
+        drop(append);
+        assert_eq!(
+            d.draw_indexed_primitive(D3DPT_TRIANGLELIST, 0, 0, 6, 15, 1),
+            D3D_OK
+        );
+    });
+    assert_eq!(
+        h.read_pixel(160, 280),
+        RED,
+        "the draw before the plain lock reads its left triangle"
+    );
+    assert_eq!(
+        h.read_pixel(480, 280),
+        GREEN,
+        "the draw after the NOOVERWRITE lock reads its right triangle"
+    );
 }
 
 /// A still-open append lock remains writable after an overlapping nested lock.
