@@ -287,9 +287,10 @@ pub struct IndexLockParams {
 /// `D3DLOCK_READONLY` promises no write. `D3DLOCK_NOOVERWRITE` promises to
 /// miss the bytes of every draw since the last lock without that flag, so
 /// when no read was queued before that lock (`reads_before_lock` is empty)
-/// nothing is left to check. The caller asks this before it reaches the
-/// device, which keeps a NOOVERWRITE append to flag tests and one length
-/// test.
+/// nothing is left to check. The caller asks this before the map mode, the
+/// device and its coherent seq, so a NOOVERWRITE append with an empty
+/// snapshot costs the READONLY and NOOVERWRITE flag tests and one length
+/// test here, then one flag test in [`record_lock_boundary`].
 #[must_use]
 pub const fn index_lock_skips_reads(flags: u32, reads_before_lock: &PendingReads) -> bool {
     flags & D3DLOCK_READONLY != 0
@@ -320,8 +321,7 @@ pub const fn starts_nooverwrite_promise(flags: u32) -> bool {
 /// [`refine_index_lock`] then decides. A wait is for the buffer's last
 /// submit seq, or for a NOOVERWRITE lock the newest seq left in
 /// `reads_before_lock` (see [`IndexLockPlan::AwaitQueuedDraws`]); after it
-/// the caller empties `reads_before_lock` and retires `pending_reads`
-/// through that seq.
+/// the caller updates both records with [`retire_awaited_reads`].
 ///
 /// - `pending_reads` holds the index bytes every draw not yet retired may
 ///   still read.
@@ -365,6 +365,47 @@ pub fn settle_index_lock(
         params.another_lock_open,
         await_seq,
     )
+}
+
+/// Update a `Direct` index buffer's read records once its `Lock` has waited for submit seq `seq`.
+///
+/// The wait answers for every read the snapshot holds, so it empties.
+/// `pending_reads` drops only the spans at or below `seq`: a NOOVERWRITE
+/// lock waits for the reads before the last lock without that flag, and the
+/// draws after it stay queued. `last_submit_seq` goes to 0 only when the
+/// wait reached it, which also empties `pending_reads`, since no span's seq
+/// is above it. A draw that recorded no span (its window starts past the
+/// buffer's end) still raises `last_submit_seq`, so an empty `pending_reads`
+/// alone does not say that no draw is queued.
+pub fn retire_awaited_reads(
+    seq: u64,
+    pending_reads: &mut PendingReads,
+    reads_before_lock: &mut PendingReads,
+    last_submit_seq: &mut u64,
+) {
+    reads_before_lock.clear();
+    pending_reads.retire_through(seq);
+    if seq >= *last_submit_seq {
+        *last_submit_seq = 0;
+    }
+}
+
+/// Take the snapshot a successful `Lock` leaves for the next `D3DLOCK_NOOVERWRITE` lock.
+///
+/// A lock that [`starts_nooverwrite_promise`] on a `Direct` buffer copies
+/// `pending_reads`, as the lock left it, into `reads_before_lock`; any other
+/// leaves the snapshot alone. The flags are tested before the map mode, so
+/// a NOOVERWRITE append stops at the flag test. The caller runs this only
+/// once the lock has succeeded: a refused lock starts no promise.
+pub fn record_lock_boundary(
+    flags: u32,
+    map_mode: BufferMapMode,
+    pending_reads: &PendingReads,
+    reads_before_lock: &mut PendingReads,
+) {
+    if starts_nooverwrite_promise(flags) && matches!(map_mode, BufferMapMode::Direct) {
+        reads_before_lock.snapshot_from(pending_reads);
+    }
 }
 
 /// How a VB/IB's CPU writes reach the GPU — chosen once at creation.

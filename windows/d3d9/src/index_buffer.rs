@@ -15,8 +15,8 @@ use mtld3d_core::{
     buffer_backing::{BackingState, BufferBacking, classify_backing, may_release_backing},
     buffer_rename::{
         BufferMapMode, IndexLockParams, IndexLockPlan, PreserveKind, classify_map_mode,
-        index_lock_skips_reads, may_trust_lock_bounds, records_dirty_range, settle_index_lock,
-        starts_nooverwrite_promise,
+        index_lock_skips_reads, may_trust_lock_bounds, record_lock_boundary, records_dirty_range,
+        retire_awaited_reads, settle_index_lock,
     },
     dirty_range::DirtyRange,
     ids::BufferId,
@@ -99,10 +99,10 @@ pub struct IndexBufferInner {
     /// `Direct` only: the index bytes queued draws may still read, one span per submit seq.
     ///
     /// It may over-cover but never under-cover, since a missed byte lets a
-    /// plain partial `Lock` write under a draw that reads it. `ib_lock`
-    /// drops the spans of retired seqs before it decides, and the record is
-    /// cleared wherever `last_submit_seq` is reset, as no queued draw reads
-    /// the backing then.
+    /// plain partial `Lock` write under a draw that reads it. A lock without
+    /// NOOVERWRITE drops the spans of retired seqs before it decides, while a
+    /// NOOVERWRITE lock retires only `reads_before_lock`. A rename clears the
+    /// record, and a wait retires it through the seq it waited for.
     pending_reads: PendingReads,
     /// `Direct` only: `pending_reads` as of the last successful lock without NOOVERWRITE.
     ///
@@ -701,15 +701,15 @@ extern "system" fn ib_lock(
     }
 
     let skips_reads = index_lock_skips_reads(flags, &inner.reads_before_lock);
-    if matches!(inner.map_mode, BufferMapMode::Direct)
-        && !skips_reads
+    if !skips_reads
+        && matches!(inner.map_mode, BufferMapMode::Direct)
         && inner.device_inner.is_null()
     {
         mtld3d_shared::log_once_warn!(target: crate::LOG_TARGET, "ib_lock: device_inner null on rename path");
     }
 
-    if matches!(inner.map_mode, BufferMapMode::Direct)
-        && !skips_reads
+    if !skips_reads
+        && matches!(inner.map_mode, BufferMapMode::Direct)
         && !inner.device_inner.is_null()
     {
         // SAFETY: `inner.device_inner` was stamped at `Self::new` from a
@@ -745,13 +745,12 @@ extern "system" fn ib_lock(
                     unsafe { OutPtr::write_opt(pp_data, core::ptr::null_mut()) };
                     return hr;
                 }
-                // A NOOVERWRITE lock waits only for the reads before the last
-                // lock without that flag, so the draws after it stay queued.
-                inner.reads_before_lock.clear();
-                inner.pending_reads.retire_through(seq);
-                if inner.pending_reads.is_empty() {
-                    inner.last_submit_seq = 0;
-                }
+                retire_awaited_reads(
+                    seq,
+                    &mut inner.pending_reads,
+                    &mut inner.reads_before_lock,
+                    &mut inner.last_submit_seq,
+                );
             }
             IndexLockPlan::Rename { preserve } => {
                 let buffer_id = inner.buffer_id;
@@ -831,9 +830,12 @@ extern "system" fn ib_lock(
     };
     // A refused lock neither starts a new NOOVERWRITE promise nor adds
     // a mapping for Unlock to end.
-    if matches!(inner.map_mode, BufferMapMode::Direct) && starts_nooverwrite_promise(flags) {
-        inner.reads_before_lock.snapshot_from(&inner.pending_reads);
-    }
+    record_lock_boundary(
+        flags,
+        inner.map_mode,
+        &inner.pending_reads,
+        &mut inner.reads_before_lock,
+    );
     inner.locks.begin();
     // SAFETY: `pp_data` is non-null (checked above) and per the D3D9
     // ABI points to a writable `*mut c_void` slot owned by the caller; alignment is not assumed.

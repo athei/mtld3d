@@ -13,6 +13,8 @@
 //! the live reads, READONLY none) and on the seq a wait is for: the newest seq of the snapshot
 //! for NOOVERWRITE, the last submit seq otherwise. `index_lock_skips_reads` and
 //! `starts_nooverwrite_promise` are pinned on the flags and the empty record they key on.
+//! `retire_awaited_reads` is pinned on what a wait leaves queued and when it resets the last
+//! submit seq, and `record_lock_boundary` on which locks replace the snapshot.
 //! `classify_map_mode` pins `Direct` to `DEFAULT` plus `DYNAMIC` alone.
 //! `may_trust_lock_bounds` is pinned over every pool/usage pair that reaches `Staged`, under
 //! both `buffer.ignoreLockBounds` positions: off it trusts every announcement, on it trusts
@@ -785,6 +787,183 @@ fn only_a_lock_without_nooverwrite_starts_a_new_promise() {
     }
     for flags in [D3DLOCK_NOOVERWRITE, D3DLOCK_READONLY | D3DLOCK_NOOVERWRITE] {
         assert!(!starts_nooverwrite_promise(flags), "flags={flags:#x}");
+    }
+}
+
+/// A plain partial lock over a span whose seq has retired writes in place and drops it.
+///
+/// A later draw that recorded no span keeps the buffer contended, so only the
+/// retirement of `pending_reads` lets the lock through.
+#[test]
+fn plain_index_lock_over_retired_live_reads_writes_in_place_and_retires_them() {
+    let mut live = PendingReads::empty();
+    live.note(RETIRED_SEQ, 1024, 512, LEN);
+    assert_eq!(
+        settle_index_lock(
+            &params(DEFAULT_FLAGS, 1024, 256, false),
+            &mut live,
+            &mut PendingReads::empty(),
+        ),
+        IndexLockPlan::WriteInPlace
+    );
+    assert!(live.is_empty());
+}
+
+// ── retire_awaited_reads ──
+
+/// A plain lock's wait for the last submit seq empties both records and resets the seq.
+#[test]
+fn wait_for_the_last_submit_seq_empties_both_records() {
+    let mut live = live_reads();
+    let mut before = reads_before_lock();
+    let mut last_submit_seq = IN_FLIGHT_SEQ;
+    retire_awaited_reads(IN_FLIGHT_SEQ, &mut live, &mut before, &mut last_submit_seq);
+    assert!(live.is_empty());
+    assert!(before.is_empty());
+    assert_eq!(last_submit_seq, 0);
+}
+
+/// A NOOVERWRITE wait for an older seq keeps the newer reads queued and contended.
+///
+/// The span drawn after the plain lock stays in `pending_reads`, the last
+/// submit seq stays, and a later plain partial lock over that span still
+/// renames, or waits for the last submit seq while another lock is open.
+#[test]
+fn wait_for_an_older_seq_keeps_the_newer_reads_queued() {
+    let mut live = live_reads();
+    let mut before = reads_before_lock();
+    let mut last_submit_seq = IN_FLIGHT_SEQ;
+    retire_awaited_reads(
+        IN_FLIGHT_SEQ - 1,
+        &mut live,
+        &mut before,
+        &mut last_submit_seq,
+    );
+    assert!(before.is_empty());
+    assert_eq!(last_submit_seq, IN_FLIGHT_SEQ);
+    assert!(!live.overlaps(1024, 1536), "the awaited span retired");
+    assert_eq!(
+        settle_index_lock(
+            &params(DEFAULT_FLAGS, 2048, 256, false),
+            &mut live,
+            &mut before,
+        ),
+        IndexLockPlan::Rename {
+            preserve: PreserveKind::Cpu
+        }
+    );
+    assert_eq!(
+        settle_index_lock(
+            &params(DEFAULT_FLAGS, 2048, 256, true),
+            &mut live,
+            &mut before,
+        ),
+        IndexLockPlan::AwaitQueuedDraws { seq: IN_FLIGHT_SEQ }
+    );
+}
+
+/// A wait below the last submit seq keeps that seq, even when it leaves no span behind.
+///
+/// A draw whose window starts past the buffer's end records no span but
+/// still raises the last submit seq, and that draw is still queued.
+#[test]
+fn wait_below_the_last_submit_seq_keeps_it_when_no_span_is_left() {
+    let mut live = reads_before_lock();
+    let mut before = reads_before_lock();
+    let mut last_submit_seq = IN_FLIGHT_SEQ;
+    retire_awaited_reads(
+        IN_FLIGHT_SEQ - 1,
+        &mut live,
+        &mut before,
+        &mut last_submit_seq,
+    );
+    assert!(live.is_empty());
+    assert!(before.is_empty());
+    assert_eq!(last_submit_seq, IN_FLIGHT_SEQ);
+}
+
+// ── record_lock_boundary ──
+
+/// A DISCARD lock leaves an empty snapshot, so the next NOOVERWRITE lock skips every check.
+///
+/// Contended, it renames and the caller clears both records; uncontended,
+/// it retires every span. Either way nothing is left to snapshot.
+#[test]
+fn discard_lock_leaves_an_empty_snapshot() {
+    let mut live = live_reads();
+    let mut before = reads_before_lock();
+    assert_eq!(
+        settle_index_lock(
+            &params(D3DLOCK_DISCARD, 0, 0, false),
+            &mut live,
+            &mut before
+        ),
+        IndexLockPlan::Rename {
+            preserve: PreserveKind::None
+        }
+    );
+    live.clear();
+    before.clear();
+    record_lock_boundary(D3DLOCK_DISCARD, BufferMapMode::Direct, &live, &mut before);
+    assert!(
+        index_lock_skips_reads(D3DLOCK_NOOVERWRITE, &before),
+        "contended"
+    );
+
+    let mut live = live_reads();
+    let mut before = reads_before_lock();
+    let mut uncontended = params(D3DLOCK_DISCARD, 0, 0, false);
+    uncontended.coherent_seq = IN_FLIGHT_SEQ;
+    assert_eq!(
+        settle_index_lock(&uncontended, &mut live, &mut before),
+        IndexLockPlan::WriteInPlace
+    );
+    record_lock_boundary(D3DLOCK_DISCARD, BufferMapMode::Direct, &live, &mut before);
+    assert!(
+        index_lock_skips_reads(D3DLOCK_NOOVERWRITE, &before),
+        "uncontended"
+    );
+}
+
+/// A plain lock beside the queued reads that wrote in place snapshots exactly those reads.
+#[test]
+fn plain_lock_in_place_snapshots_the_queued_reads() {
+    let mut live = live_reads();
+    let mut before = PendingReads::empty();
+    assert_eq!(
+        settle_index_lock(
+            &params(DEFAULT_FLAGS, 0, 1024, false),
+            &mut live,
+            &mut before
+        ),
+        IndexLockPlan::WriteInPlace
+    );
+    record_lock_boundary(DEFAULT_FLAGS, BufferMapMode::Direct, &live, &mut before);
+    assert!(before.overlaps(1024, 1536));
+    assert!(before.overlaps(2048, 2560));
+    assert!(!before.overlaps(1536, 2048));
+    assert_eq!(before.newest_seq(), live.newest_seq());
+}
+
+/// A NOOVERWRITE lock, or any lock of a `Staged` buffer, leaves the snapshot alone.
+#[test]
+fn nooverwrite_or_staged_lock_leaves_the_snapshot_alone() {
+    let live = live_reads();
+    for (flags, map_mode) in [
+        (D3DLOCK_NOOVERWRITE, BufferMapMode::Direct),
+        (
+            D3DLOCK_READONLY | D3DLOCK_NOOVERWRITE,
+            BufferMapMode::Direct,
+        ),
+        (DEFAULT_FLAGS, BufferMapMode::Staged),
+    ] {
+        let mut before = reads_before_lock();
+        record_lock_boundary(flags, map_mode, &live, &mut before);
+        assert!(
+            !before.overlaps(2048, 2560),
+            "flags={flags:#x} map_mode={map_mode:?}"
+        );
+        assert_eq!(before.newest_seq(), Some(IN_FLIGHT_SEQ - 1));
     }
 }
 
