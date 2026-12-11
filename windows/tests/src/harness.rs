@@ -55,13 +55,13 @@ pub const UNWRITTEN: u32 = 0xDEAD_BEEF;
 
 /// How long a child of a test process may run before [`run_child`] kills it.
 ///
-/// The e2e runner kills a test process that reports no result for its
-/// `TIMEOUT`: 60 s by default (`TIMEOUT ?= 60` in the Makefile), 120 s on CI.
-/// Nothing the parent would do after that runs, so a hung child would take
-/// its account of the hang with it. Killed at this bound, the child leaves
-/// the parent a quarter of the default to wait for it, keep its logs and
-/// fail with them named. A child workload that passes ends within seconds,
-/// and one that waits longer than this already outlasts the default.
+/// The e2e runner kills a test process once its `TIMEOUT` has passed since
+/// the process's last line on stdout: 60 s by default (`TIMEOUT ?= 60` in
+/// the Makefile), 120 s on CI. Nothing the parent would do after that runs,
+/// so a hung child would take its account of the hang with it. A child
+/// workload that passes ends within seconds (the slowest about 13 s), and a
+/// child killed at this bound leaves the parent 15 s under the default to
+/// wait for it, keep its logs and fail with them named.
 pub const CHILD_BOUND: Duration = Duration::from_secs(45);
 
 /// The environment variable the layer reads its configuration overrides from.
