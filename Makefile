@@ -2538,9 +2538,9 @@ bench-compare:
 # the test crate, so neither `make test` nor CI builds or runs it.
 # `scripts/clock-measure.py` runs it under `caffeinate -d`, waits for an
 # idle machine before each run, keeps the Wine window frontmost, fails a run
-# that lost the window, left a `winedbg`, loaded another build or holds more
-# than one case's output, and reads the numbers from the layer's
-# `mtld3d::unix::present` trace. The configuration is the benchmarks'
+# that lost the window, crashed, loaded another build or holds more than one
+# case's output, stops the batch at a crash, and reads the numbers from the
+# layer's `mtld3d::unix::present` trace. The configuration is the benchmarks'
 # (BENCH_CONF) without the Main Thread Checker, then BENCH_CONFIG as for
 # `make bench`. Each run's files, and `report.md` with the table, go under
 # LOG_DIR (default `.codex/evidence/clock-measure` in the main checkout). It
@@ -2557,9 +2557,9 @@ bench-compare:
 # (BENCH_SAME_IMAGE).
 #
 # The A/B loop, the stamp check and the idle wait repeat what the runner's
-# `bench-ab` does (`unix/e2e/src/bench/ab.rs`); that runner is built around
-# test binaries, their metrics files and ratio verdicts, none of which a
-# run of the probe has.
+# `bench-ab` does (`unix/e2e/src/bench/ab.rs` and `bench/machine.rs`); that
+# runner is built around test binaries, their metrics files and ratio
+# verdicts, none of which a run of the probe has.
 #
 # `make clock-measure-report CLOCK_DIR=<dir>` prints the table of a run's
 # directory again and rewrites its `report.md` and each run's `summary.txt`.

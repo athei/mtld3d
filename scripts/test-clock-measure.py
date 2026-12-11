@@ -3,9 +3,10 @@
 
 The runs go through the driver in this process, with a stand-in `wine`
 that copies a prepared run into the directory `log.dir` names and stand-in
-`osascript`, `lsappinfo`, `ps` and `caffeinate` first on PATH, so nothing
-reaches Wine, the window server or the display. The driver's waits are
-shortened to keep a run near a second.
+`wineserver`, `osascript`, `lsappinfo`, `pgrep`, `ps` and `caffeinate`
+first on PATH, so nothing reaches Wine, the window server or the display,
+and no process of the machine's own changes the outcome. The driver's
+waits are shortened to keep a run near a second.
 """
 
 import argparse
@@ -136,8 +137,8 @@ class RunTests(unittest.TestCase):
         self.tools = self.root / "tools"
         self.tools.mkdir()
         self.templates = self.root / "templates"
-        for name, value in (("IDLE_INTERVAL", 0.05), ("IDLE_TIMEOUT", 5.0), ("FRONT_POLL", 0.3),
-                            ("FRONT_SETTLE", 0.1)):
+        for name, value in (("IDLE_INTERVAL", 0.05), ("IDLE_TIMEOUT", 5.0), ("CPU_WINDOW", 0.02),
+                            ("FRONT_POLL", 0.3), ("FRONT_SETTLE", 0.1)):
             self.addCleanup(setattr, clock, name, getattr(clock, name))
             setattr(clock, name, value)
         path = os.environ["PATH"]
@@ -152,7 +153,8 @@ dlls = os.environ.get("WINEDLLPATH", "")
 with open(tools / "calls.log", "a") as calls:
     calls.write(f"{{case}} {{dlls}}\\n")
 if case == "--list":
-    print("full_120hz\\nfull_50hz\\nfull_60hz\\ntwo_logs_120hz\\nwrong_120hz\\nzero_120hz")
+    print("full_120hz\\nfull_50hz\\nfull_60hz\\ntwo_logs_120hz\\nwrong_120hz\\nzero_120hz\\n"
+          "crash_120hz\\ndbg_120hz")
     sys.exit(0)
 (tools / "front.pid").write_text(str(os.getpid()))
 shown = tools / "front-shown.pid"
@@ -160,9 +162,40 @@ shown.unlink(missing_ok=True)
 if case == "full_60hz":
     shown.write_text("1")
 out = Path(re.search(r"log\\.dir=Z:([^;]+)", os.environ["MTLD3D_CONFIG"]).group(1))
-for f in (Path({str(self.templates)!r}) / f"{{case}}@{{Path(dlls).name}}").iterdir():
-    shutil.copy(f, out / f.name)
-time.sleep(1.5)
+files = sorted((Path({str(self.templates)!r}) / f"{{case}}@{{Path(dlls).name}}").iterdir())
+for f in files:
+    if f.name != "meta.txt":
+        shutil.copy(f, out / f.name)
+time.sleep(3.0 if case == "full_60hz" else 1.5)
+for f in files:
+    if f.name == "meta.txt":
+        shutil.copy(f, out / f.name)
+if case == "dbg_120hz":
+    (tools / "winedbg").write_text("999 winedbg --auto 0024\\n")
+if case == "crash_120hz":
+    print("wine: Unhandled page fault on read access to 00000000 at address 00401000", file=sys.stderr)
+    sys.exit(3)
+""")
+        self.tool("wineserver", f"""#!/bin/sh
+[ "$1" = "-k" ] && rm -f '{self.tools}/winedbg'
+exit 0
+""")
+        self.tool("pgrep", f"""#!{sys.executable} -I
+import os, sys
+from pathlib import Path
+tools = Path({str(self.tools)!r})
+if "winedbg" in sys.argv[1:]:
+    dbg = tools / "winedbg"
+    sys.stdout.write(dbg.read_text() if dbg.exists() else "")
+    sys.exit(0 if dbg.exists() else 1)
+pid = int((tools / "front.pid").read_text()) if (tools / "front.pid").exists() else 0
+if not pid:
+    sys.exit(1)
+try:
+    os.kill(pid, 0)
+except OSError:
+    sys.exit(1)
+print(pid)
 """)
         self.tool("lsappinfo", f"""#!{sys.executable} -I
 import sys
@@ -183,7 +216,18 @@ echo "$@" >> '{self.tools}/osascript.log'
 [ -f '{self.tools}/deny' ] && {{ echo "Not authorized to send Apple events to System Events. (-1743)" >&2; exit 1; }}
 exit 0
 """)
-        self.tool("ps", f"#!/bin/sh\n[ -f '{self.tools}/busy' ] && cat '{self.tools}/busy'\nexit 0\n")
+        self.tool("ps", f"""#!{sys.executable} -I
+from pathlib import Path
+tools = Path({str(self.tools)!r})
+busy, count, quiet = tools / "busy", tools / "ps.count", tools / "quiet"
+if quiet.exists():
+    print(quiet.read_text().strip())
+if busy.exists():
+    n = int(count.read_text()) + 1 if count.exists() else 1
+    count.write_text(str(n))
+    pid, command = busy.read_text().split(None, 1)
+    print(f"{{pid}} {{n}}:00:00.00 {{command.strip()}}")
+""")
         self.tool("caffeinate", f"#!/bin/sh\necho \"$@\" > '{self.tools}/caffeinate.log'\nexec sleep 600\n")
         for leg, build in (("base", ("v-base", "IMG-B")), ("cand", ("v-cand", "IMG-C"))):
             for case, rate, display in (("full_120hz", 120.0, 120.0), ("full_50hz", 50.0, 60.0),
@@ -194,6 +238,8 @@ exit 0
             write_run(self.templates / f"wrong_120hz@{leg}", case="wrong_120hz", build=build,
                       meta_case="full_120hz")
             write_run(self.templates / f"zero_120hz@{leg}", case="zero_120hz", build=build, display=0.0)
+            for case in ("crash_120hz", "dbg_120hz"):
+                write_run(self.templates / f"{case}@{leg}", case=case, build=build)
 
     def tool(self, name, text):
         path = self.tools / name
@@ -238,7 +284,23 @@ exit 0
         self.assertIn("2 layer logs", errors[0])
         self.assertIn("meta.txt names full_120hz, not wrong_120hz", errors[1])
         self.assertIn("display at 0 Hz", errors[2])
+        self.assertGreater(self.statuses(out)[3]["front_lost"], 0)
         self.assertIn("not frontmost", errors[3])
+
+    def test_a_crash_in_the_output_fails_the_run_and_stops_the_batch(self):
+        code, out = self.run_batch("crash_120hz full_120hz", ("this", "v-base", "/x/base"))
+        self.assertEqual(code, 1)
+        statuses = self.statuses(out)
+        self.assertEqual(len(statuses), 1)
+        self.assertIn("crashed: wine: Unhandled page fault", " ".join(statuses[0]["errors"]))
+
+    def test_a_winedbg_the_session_end_would_kill_fails_the_run_and_stops_the_batch(self):
+        code, out = self.run_batch("dbg_120hz full_120hz", ("this", "v-base", "/x/base"))
+        self.assertEqual(code, 1)
+        statuses = self.statuses(out)
+        self.assertEqual(len(statuses), 1)
+        self.assertEqual(statuses[0]["winedbg"], ["999 winedbg --auto 0024"])
+        self.assertFalse((self.tools / "winedbg").exists())
 
     def test_another_build_fails_the_run(self):
         code, out = self.run_batch("full_120hz", ("this", "v-other", "/x/base"))
@@ -255,7 +317,7 @@ exit 0
         self.assertEqual(code, 0)
 
     def test_a_busy_machine_stops_the_batch(self):
-        (self.tools / "busy").write_text("4242 97.0 /usr/bin/yes\n")
+        (self.tools / "busy").write_text("4242 /usr/bin/yes\n")
         clock.IDLE_TIMEOUT = 0.2
         code, out = self.run_batch("full_120hz full_50hz", ("this", "v-base", "/x/base"))
         self.assertEqual(code, 1)
@@ -264,6 +326,14 @@ exit 0
         self.assertIn("not idle within", statuses[0]["errors"][0])
         self.assertIn("/usr/bin/yes", statuses[0]["errors"][0])
         self.assertEqual(self.calls(), ["--list /x/base"])
+
+    def test_busy_means_cpu_used_over_the_window_not_cpu_used_before(self):
+        (self.tools / "quiet").write_text("4243 1-02:03:04.50 /usr/bin/old\n")
+        self.assertEqual(clock.busy_processes(), [])
+        (self.tools / "busy").write_text("4242 /usr/bin/yes\n")
+        self.assertEqual([(command, pid) for _, command, pid in clock.busy_processes()],
+                         [("/usr/bin/yes", 4242)])
+        self.assertEqual(clock.cpu_seconds("1-02:03:04.50"), 93_784.5)
 
     def test_without_automation_permission_nothing_runs(self):
         (self.tools / "deny").touch()

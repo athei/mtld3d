@@ -516,15 +516,18 @@ expected drops per minute are the difference of the two rates times 60.
 
 The measurement needs the screen to itself. A run counts only when:
 
-- the machine was idle before it: no process above a quarter of a core for
-  three samples in a row, within two minutes (a timeout stops the batch);
+- the machine was idle before it: no process used more than a quarter of a
+  core over half a second, three samples in a row, within two minutes (a
+  timeout stops the batch);
 - the Wine window stayed frontmost. The driver keeps it there through
   System Events, so the terminal running make needs the Automation
   permission for System Events (System Settings, Privacy & Security,
   Automation); without it the driver stops before the first case;
 - the layer it loaded carries its leg's stamp, every run of a leg loaded one
   `mtld3d.so` image, and the two legs loaded two, except in an A/A run;
-- it left no `winedbg` behind, which also stops the batch.
+- no Wine process crashed: its output (`wine.txt`) has no `Unhandled
+  exception` or `Unhandled page fault` line and no `winedbg` ran when it
+  ended. A crash also stops the batch.
 
 The driver keeps the display awake (`caffeinate -d`) while it runs. On a
 MacBook with a ProMotion panel the display runs at 120 Hz and lowers its

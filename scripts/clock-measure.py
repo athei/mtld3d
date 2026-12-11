@@ -34,12 +34,13 @@ import time
 # A process above this share of one core keeps the machine from counting as idle.
 BUSY_PERCENT = 25.0
 # Consecutive idle samples, this far apart, that a run waits for before it
-# starts, and how long it waits for them, as `make bench-ab`'s `--wait-idle`
-# does. `ps` reports a decaying average, so a process that just stopped
-# takes some seconds to fall below BUSY_PERCENT.
+# starts, and how long it waits for them. Each sample is the CPU time every
+# process used over CPU_WINDOW, as `make bench-ab --wait-idle` measures it,
+# not `ps`'s `%cpu`, a decaying average that still holds a load that ended.
 IDLE_SAMPLES = 3
 IDLE_INTERVAL = 2.0
 IDLE_TIMEOUT = 120.0
+CPU_WINDOW = 0.5
 # How long one run may take before it is killed: the longest case's warm-up
 # and span (15 s and 180 s) and the Wine session's start, with room to spare.
 RUN_TIMEOUT = 600
@@ -58,6 +59,8 @@ CLOCK = re.compile(r"clock: seq=(\d+) tick_us=(\d+) late_us=(-?\d+) (\S+)(.*)")
 SUFFIX = re.compile(r"(\w+)=(-?\d+)")
 DISPLAY = re.compile(r"display at ([\d.]+) Hz")
 STAMP = re.compile(r"mtld3d\.so (\S+) (\S+) initialized as")
+# What Wine, or the `winedbg` it starts, prints when a process dies on an exception.
+CRASH = re.compile(r"Unhandled (exception|page fault|stack overflow|illegal instruction)")
 
 
 class AnalysisError(Exception):
@@ -469,23 +472,49 @@ def event_line(e):
 # --- running -----------------------------------------------------------------
 
 
-def busy_processes():
-    """The processes above BUSY_PERCENT of a core, this one and `ps` aside, busiest first.
+def cpu_seconds(time_text):
+    """The seconds of a `ps` CPU time, `[[dd-]hh:]mm:ss.ss`, or None."""
+    days, _, clock = time_text.rpartition("-")
+    try:
+        seconds = 0.0
+        for part in clock.split(":"):
+            seconds = seconds * 60.0 + float(part)
+        return seconds + float(days or 0) * 86_400.0
+    except ValueError:
+        return None
 
-    `ps` reports a decaying average of the last minute, so a process that
-    just went quiet still shows; the report names what it saw rather than
-    deciding for the reader.
-    """
-    listing = subprocess.run(["ps", "-A", "-o", "pid=,pcpu=,comm="], capture_output=True,
+
+def cpu_times():
+    """Every process's CPU seconds so far, by pid, with its command."""
+    listing = subprocess.run(["ps", "-A", "-o", "pid=,cputime=,comm="], capture_output=True,
                              text=True, check=False).stdout
-    busy = []
+    times = {}
     for line in listing.splitlines():
         parts = line.split(None, 2)
-        if len(parts) < 3:
+        if len(parts) < 3 or not parts[0].isdigit():
             continue
-        pid, cpu, command = int(parts[0]), float(parts[1]), parts[2]
+        seconds = cpu_seconds(parts[1])
+        if seconds is not None:
+            times[int(parts[0])] = (seconds, parts[2])
+    return times
+
+
+def busy_processes():
+    """The processes above BUSY_PERCENT of a core over CPU_WINDOW, busiest first; this one and `ps` aside.
+
+    Two reads of each process's CPU time, CPU_WINDOW apart: a process the
+    first read missed counts all its time, one only the first saw has ended.
+    """
+    before = cpu_times()
+    first = time.monotonic()
+    time.sleep(CPU_WINDOW)
+    after = cpu_times()
+    elapsed = max(time.monotonic() - first, 1e-6)
+    busy = []
+    for pid, (seconds, command) in after.items():
         if pid == os.getpid() or command.endswith("/ps") or command == "ps":
             continue
+        cpu = max(seconds - before.get(pid, (0.0, ""))[0], 0.0) / elapsed * 100.0
         if cpu > BUSY_PERCENT:
             busy.append((cpu, command, pid))
     return sorted(busy, reverse=True)
@@ -603,7 +632,7 @@ def keep_front(pattern, log, stop, wait_for=600.0):
 
 
 class FrontLog:
-    """The front helper's lines, timestamped, in a file and in memory with their monotonic time."""
+    """The front helper's lines, timestamped, in a file and in memory with their wall-clock time."""
 
     def __init__(self, path):
         self.path = path
@@ -613,7 +642,7 @@ class FrontLog:
     def __call__(self, text):
         line = f"{time.strftime('%H:%M:%S')} {text}"
         with self.lock:
-            self.lines.append((time.monotonic(), line))
+            self.lines.append((time.time(), line))
             with open(self.path, "a", encoding="utf-8") as f:
                 f.write(line + "\n")
 
@@ -671,7 +700,7 @@ def run_one(args, index, total, round_, case, leg, out):
         shutil.rmtree(rundir)
     rundir.mkdir(parents=True)
     status = {"index": index, "round": round_, "case": case, "leg": name, "expected_stamp": stamp,
-              "errors": [], "winedbg": [], "image": None}
+              "errors": [], "winedbg": [], "crashed": False, "image": None}
     busy = wait_idle(rundir / "cpu-before.txt")
     if busy:
         status["errors"].append(busy)
@@ -697,16 +726,17 @@ def run_one(args, index, total, round_, case, leg, out):
     status["seconds"] = round(ended - started, 1)
     stop.set()
     helper.join(timeout=30)
+    status["winedbg"] = winedbg_processes()
     stop_wine(args)
     if status["exit"] != 0:
         status["errors"].append(f"exit {status['exit']}")
-    status["winedbg"] = winedbg_processes()
+    crash = crash_lines(rundir / "wine.txt")
+    status["crashed"] = bool(status["winedbg"] or crash)
     if status["winedbg"]:
         status["errors"].append("winedbg: " + "; ".join(status["winedbg"]))
-    # The last polls before the probe ends can find its window already gone
-    # while the process still tears down; those samples say nothing of the run.
-    lost = [line for at, line in log.lines
-            if ("NOT-FRONT" in line and at < ended - 2 * FRONT_POLL) or "no app matching" in line]
+    if crash:
+        status["errors"].append(f"crashed: {crash[0]} (wine.txt)")
+    lost = focus_lost(log.lines, rundir / "meta.txt")
     status["front_samples"] = sum(1 for _, line in log.lines if line.endswith(" FRONT"))
     status["front_lost"] = len(lost)
     if lost:
@@ -731,6 +761,26 @@ def run_one(args, index, total, round_, case, leg, out):
     shown = f"t2s p50 {t2s[0]:.2f} ms" if t2s else "no t2s"
     print(f"[{index + 1}/{total}] {case} {name}: {status['seconds']:.0f} s, {shown}; {verdict}", flush=True)
     return status
+
+
+def crash_lines(path):
+    """The lines of the run's Wine output that say a process died on an exception."""
+    if not path.exists():
+        return []
+    text = path.read_text(errors="replace")
+    return [line.strip() for line in text.splitlines() if CRASH.search(line)]
+
+
+def focus_lost(lines, meta):
+    """The front helper's lines that say the probe was not frontmost while it measured.
+
+    The probe writes `meta.txt` once it stops measuring; a later sample can
+    find its window already gone while the process tears down. Without the
+    file every sample counts.
+    """
+    cutoff = meta.stat().st_mtime if meta.exists() else float("inf")
+    return [line for at, line in lines
+            if ("NOT-FRONT" in line and at <= cutoff) or "no app matching" in line]
 
 
 def check_one_case(status, rundir, case):
@@ -787,14 +837,14 @@ def command_run(args):
 
 
 def run_plan(args, plan, out):
-    """Run the plan in order; stop at a `winedbg` or a machine that does not go idle."""
+    """Run the plan in order; stop at a crash, a `winedbg` or a machine that does not go idle."""
     for index, (round_, case, leg) in enumerate(plan):
         if winedbg_processes():
             print(f"clock-measure: winedbg is running before run {index + 1}; stopping", flush=True)
             return
         status = run_one(args, index, len(plan), round_, case, leg, out)
-        if status["winedbg"]:
-            print("clock-measure: a Wine process crashed (winedbg is up); stopping", flush=True)
+        if status["crashed"]:
+            print("clock-measure: a Wine process crashed (run.json names how); stopping", flush=True)
             return
         if status.get("idle_timeout"):
             print("clock-measure: the machine did not go idle; stopping", flush=True)

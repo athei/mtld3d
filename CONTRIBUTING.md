@@ -34,14 +34,14 @@ Two commands, both green before you commit:
 - `make check` is `cargo fmt --check`, clippy with `nursery` and `pedantic`,
   `make audit`, the Makefile's own tests (`test-isolation` and
   `test-e2e-discovery`), the present clock driver's (`test-clock-measure`),
-  and `make doc`. Its clippy and doc legs include
-  `clippy-native-d3d` and `doc-native-d3d`, the native build. It also runs
-  the host (`clippy-host`) and i686 clippy legs again, and the host-native
-  unit tests that `make test` runs, on a `PERF=1` build (`clippy-perf` and
-  `test-unit-perf`), since no other gate compiles the perf telemetry or the
-  tests behind `cfg(perf_tracking)`. Only the check legs deny warnings, so a
-  plain `cargo clippy` in an editor reports without failing. Each audit
-  finding names the section of `docs/CONVENTIONS.md` behind it; read that
+  and `make doc`. Its clippy and doc legs include `clippy-native-d3d` and
+  `doc-native-d3d`, the native build. It also runs the host (`clippy-host`)
+  and i686 clippy legs again, and the host-native unit tests that `make test`
+  runs, on a `PERF=1` build (`clippy-perf` and `test-unit-perf`), since no
+  other gate compiles the perf telemetry or the tests behind
+  `cfg(perf_tracking)`. Only the check legs deny warnings, so a plain
+  `cargo clippy` in an editor reports without failing. Each audit finding
+  names the section of `docs/CONVENTIONS.md` behind it; read that
   section rather than pattern-matching your way past the grep.
 - `make test` is the host-native unit tests, `test-e2e-native-d3d` (the
   suite's macOS build against the native `libd3d9.dylib`, without Wine), and
