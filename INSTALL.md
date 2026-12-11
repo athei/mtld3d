@@ -198,7 +198,10 @@ bar:
 - a mode-set the game makes itself.
 
 Keep the game at the desktop's size, or set `EmulateModeset`, which makes no
-display mode-set at all.
+display mode-set at all. When the hung mode-set is mtld3d's, the log ends with
+the line that starts with `display: setting`, which names the mode asked for
+and the mode it was replacing. Mach9 from v0.4.0 on carries the fix and is not
+affected.
 
 All blocks below run in one terminal, in the bundle's directory, because they
 share its variables. Set `CX` and `NAME` first. `MyBottle` is a placeholder
@@ -472,6 +475,13 @@ win32u reads the key whatever the driver, once per Wine session, so set it
 before launching the game and let the previous session exit first. The game
 window is then scaled onto the display, letterboxed if the aspect differs, with
 mouse input mapped into the mode.
+
+On CrossOver Preview under macOS 27, a fullscreen size other than the
+desktop's can hang the game before its first frame
+([Wine bug 60968](https://bugs.winehq.org/show_bug.cgi?id=60968)). Keep the
+game at the desktop's size or set `EmulateModeset`, minding the sizes below
+that end the game under it. *CrossOver Preview* above says when the hang
+happens. Mach9 from v0.4.0 on is not affected.
 
 Without the key Wine lists only the display's own sizes, and on a Mac those
 often include no 4:3 size. A game that asks for a size outside that list, such

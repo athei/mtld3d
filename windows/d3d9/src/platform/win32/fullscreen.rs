@@ -102,8 +102,8 @@ use std::sync::{LazyLock, Mutex};
 use log::{Level, debug, info, log, warn};
 use mtld3d_core::{
     display_mode::{
-        ModeRequest, ModeSetOutcome, RegistryRestore, effective_refresh, held_rate, mode_set_plan,
-        registry_mode_current,
+        ModeRequest, ModeSetAttempt, ModeSetOutcome, RegistryRestore, effective_refresh, held_rate,
+        mode_set_plan, registry_mode_current,
     },
     fullscreen_log::{LeaveReason, RectLabel, SessionMode, WindowPlacement},
     fullscreen_resize::REASSERTS_LOGGED_AT_INFO,
@@ -400,12 +400,14 @@ pub fn warn_if_dpi_scaled(hwnd: *mut c_void) {
 /// broadcast. A request at the current size that names another rate asks for
 /// that rate alone ([`mode_set_plan`]). Each attempt is a `CDS_FULLSCREEN`
 /// change (temporary, so the registry mode stays the desktop's for
-/// [`restore_registry_mode`]). A refused size is warned about once and the
-/// caller keeps the monitor-covering window as the fallback; a refused rate
-/// leaves a mode of the right size in place and is noted once. `held` is the
-/// session's mode before this request: a rate it set at the registry mode's
-/// size that the request drops or user32 refuses is undone by restoring the
-/// registry mode. The caller names the outcome in its transition line.
+/// [`restore_registry_mode`]), logged at info before the call
+/// ([`ModeSetAttempt`]) so a mode-set that never returns still names its
+/// mode. A refused size is warned about once and the caller keeps the
+/// monitor-covering window as the fallback; a refused rate leaves a mode of
+/// the right size in place and is noted once. `held` is the session's mode
+/// before this request: a rate it set at the registry mode's size that the
+/// request drops or user32 refuses is undone by restoring the registry mode.
+/// The caller names the outcome in its transition line.
 fn set_display_mode(request: ModeRequest, held: Option<ModeRequest>) -> ModeSetOutcome {
     let current = query_display_mode(ENUM_CURRENT_SETTINGS);
     let registry = query_display_mode(ENUM_REGISTRY_SETTINGS);
@@ -428,6 +430,7 @@ fn set_display_mode(request: ModeRequest, held: Option<ModeRequest>) -> ModeSetO
             dm.fields |= DM_DISPLAYFREQUENCY;
             dm.display_frequency = attempt.refresh_hz;
         }
+        info!(target: LOG_TARGET, "{}", ModeSetAttempt::new(attempt, was));
         ret = change_display_settings(Some(&mut dm), CDS_FULLSCREEN);
         if ret == DISP_CHANGE_SUCCESSFUL {
             return ModeSetOutcome::Changed {

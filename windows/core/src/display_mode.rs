@@ -181,6 +181,33 @@ impl fmt::Display for ModeSetOutcome {
     }
 }
 
+/// One `ChangeDisplaySettingsW` attempt of a mode-set, as the line logged before the call names it.
+///
+/// The line is written before the call, so a mode-set that never returns
+/// still names the mode it asked for and the mode it was leaving.
+pub struct ModeSetAttempt {
+    attempt: ModeRequest,
+    was: ModeRequest,
+}
+
+impl ModeSetAttempt {
+    /// Label the attempt at `attempt` over the current mode `was`.
+    #[must_use]
+    pub const fn new(attempt: ModeRequest, was: ModeRequest) -> Self {
+        Self { attempt, was }
+    }
+}
+
+impl fmt::Display for ModeSetAttempt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "display: setting {} with ChangeDisplaySettingsW(CDS_FULLSCREEN) (was {})",
+            self.attempt, self.was
+        )
+    }
+}
+
 /// What putting the registry display mode back did, as a log line names it.
 ///
 /// Each mode carries its rate, 0 when user32 did not report one.
