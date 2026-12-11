@@ -425,7 +425,10 @@ record. A knob, where one makes sense, is named with its default.
   rename on every lock. A DISCARD or whole-buffer lock of either kind taken
   while another lock is open, and while a queued draw still reads the
   buffer, gets a fresh backing, so the earlier lock's pointer no longer
-  addresses the live one. Site: `test_map_synchronisation` below. No knob.
+  addresses the live one; the old backing stays allocated until the last
+  `Unlock` (`windows/core/src/open_locks.rs`), so the pointer stays valid
+  but what is written through it reaches no later draw. Site:
+  `test_map_synchronisation` below. No knob.
 - **A contended `D3DLOCK_DISCARD` lock of a DEFAULT-pool texture level, cube
   face or offscreen plain surface hands out a released resource's bytes.**
   DISCARD is honoured on every whole-level DEFAULT-pool `LockRect` whatever

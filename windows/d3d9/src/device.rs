@@ -1704,8 +1704,10 @@ impl DeviceInner {
 
     /// Push a VB/IB backing into the retention pipeline.
     ///
-    /// Called from `vb_lock` / `ib_lock` rename paths and from VB/IB release
-    /// on refcount→0. Drained into `FrameData` at `present()` and from there
+    /// Called from `vb_lock` / `ib_lock` rename paths, from the `Unlock` that
+    /// ends a buffer's last open lock (for the backings renamed under it, see
+    /// `mtld3d_core::open_locks`), and from VB/IB release on refcount→0.
+    /// Drained into `FrameData` at `present()` and from there
     /// into the encoder's retention queue; destruction of the wrapped
     /// `MTLBuffer` + drop of the `PageBox` happens once
     /// `coherent_seq >= last_submit_seq`.

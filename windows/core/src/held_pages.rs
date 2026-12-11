@@ -1,9 +1,9 @@
 //! Page boxes charged to a live-bytes gauge for as long as their holder keeps them.
 //!
 //! The address-space watch walks the texture registry for texture staging and
-//! reads the vertex/index backing gauge, but two more holders keep page boxes
-//! in the 32-bit address space that neither sees, so their pages would be
-//! counted only in the page-box total. [`HeldPages`] charges a box to its
+//! reads the vertex/index backing gauge, but three more holders keep page
+//! boxes in the 32-bit address space that neither sees, so their pages would
+//! be counted only in the page-box total. [`HeldPages`] charges a box to its
 //! holder's gauge while held:
 //!
 //! - [`PageHolder::Surface`]: the backing of a system-memory or scratch
@@ -11,6 +11,9 @@
 //!   read-back page a back-buffer `LockRect` or `GetDC` holds until released.
 //! - [`PageHolder::EncoderLease`]: a renamed vertex/index backing or an upload
 //!   snapshot the PE side keeps until the encoder acknowledges its last read.
+//! - [`PageHolder::OpenLock`]: a vertex/index backing a rename replaced while
+//!   an earlier `Lock` of the buffer was open, kept until its last `Unlock`
+//!   hands it to retention (`crate::open_locks`).
 
 use core::{
     ops::{Deref, DerefMut},
@@ -35,12 +38,21 @@ static SURFACE_BYTES: AtomicU64 = AtomicU64::new(0);
 /// it has no device record to reach at that point.
 static ENCODER_LEASE_BYTES: AtomicU64 = AtomicU64::new(0);
 
+/// Padded bytes of every live [`HeldPages`] an open buffer lock keeps.
+///
+/// Process-wide on the same argument as [`SURFACE_BYTES`]: the 32-bit
+/// address space is one resource, and the `crate::open_locks::OpenLocks`
+/// that charges it lives on a buffer and holds no device record to reach.
+static OPEN_LOCK_BYTES: AtomicU64 = AtomicU64::new(0);
+
 /// Who holds a [`HeldPages`], and so which gauge it is charged to.
 pub enum PageHolder {
     /// A surface's system-memory backing, lockable staging or read-back page.
     Surface,
     /// A retired backing or upload snapshot awaiting the encoder's last read.
     EncoderLease,
+    /// A replaced vertex/index backing an open `Lock`'s pointer still addresses.
+    OpenLock,
 }
 
 impl PageHolder {
@@ -48,6 +60,7 @@ impl PageHolder {
         match self {
             Self::Surface => &SURFACE_BYTES,
             Self::EncoderLease => &ENCODER_LEASE_BYTES,
+            Self::OpenLock => &OPEN_LOCK_BYTES,
         }
     }
 }
@@ -62,6 +75,12 @@ pub fn live_surface_bytes() -> u64 {
 #[must_use]
 pub fn live_encoder_lease_bytes() -> u64 {
     ENCODER_LEASE_BYTES.load(Ordering::Relaxed)
+}
+
+/// Padded bytes the open buffer locks keep in replaced backings now.
+#[must_use]
+pub fn live_open_lock_bytes() -> u64 {
+    OPEN_LOCK_BYTES.load(Ordering::Relaxed)
 }
 
 /// A page box charged to its holder's gauge until it drops or is handed back.
