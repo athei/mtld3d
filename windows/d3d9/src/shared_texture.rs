@@ -153,7 +153,11 @@ pub fn open(request: &ShareRequest, slot: usize) -> Result<(), i32> {
 /// while the texture lived holds a reference on that resource, which keeps its
 /// global handle resolving until the process exits; with the port's
 /// publication revoked here, an open of the handle still finds no storage once
-/// `Release` returns. A failed revoke is logged once.
+/// `Release` returns.
+///
+/// A texture adopted on a device other than its creator's has no publication
+/// under that device's record, so its revoke finds none and ends no name here.
+/// That outcome is logged at debug.
 pub fn revoke(record_handle: DeviceRecordHandle, texture_id: TextureId) {
     let mut params = RevokeSharedTextureParams {
         record_handle,
@@ -161,10 +165,10 @@ pub fn revoke(record_handle: DeviceRecordHandle, texture_id: TextureId) {
     };
     let status = unix_call(&mut params);
     if status != 0 {
-        mtld3d_shared::log_once_warn!(
+        log::debug!(
             target: LOG_TARGET,
-            "Release of shared texture {:#x}: the name of its storage was not revoked (status \
-             {status:#x}); it lasts until the texture's destroy reaches the encoder",
+            "Release of shared texture {:#x}: no publication under this device's record (status \
+             {status:#x})",
             texture_id.raw()
         );
     }

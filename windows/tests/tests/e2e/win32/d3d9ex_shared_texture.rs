@@ -742,24 +742,22 @@ fn the_handle_of_a_released_shared_texture_opens_nothing() {
 /// process created with handle inheritance while the texture lives, as every
 /// `std::process::Command` child is, keeps the resource and its global handle
 /// alive until it exits. The child here is a suspended copy of this
-/// executable, killed before any assertion, so a failure leaves no process
-/// behind.
+/// executable; the guard [`spawn_suspended_child`] returns ends it when it
+/// drops or when the test process exits, so a failure leaves no process behind.
 #[test]
 fn a_child_process_keeps_no_released_shared_texture_open() {
     let h = extended();
     let (created, handle) = created_shared(&h, 0, D3DFMT_A8R8G8B8);
-    let mut child = spawn_suspended_child();
+    let child = spawn_suspended_child();
     drop(created);
     let (hr, texture) = try_open(&h, (SIZE, SIZE), 1, 0, D3DFMT_A8R8G8B8, handle);
-    let while_the_child_runs = (hr, texture.is_none());
-    drop(texture);
-    child.kill().expect("kill the child");
-    child.wait().expect("wait for the child");
     assert_eq!(
-        while_the_child_runs,
+        (hr, texture.is_none()),
         (D3DERR_INVALIDCALL, true),
         "an open after the release, while the child holds the resource's handle"
     );
+    drop(texture);
+    drop(child);
     let (hr, texture) = try_open(&h, (SIZE, SIZE), 1, 0, D3DFMT_A8R8G8B8, handle);
     assert_eq!(
         (hr, texture.is_none()),
