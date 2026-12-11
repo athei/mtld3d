@@ -1,0 +1,64 @@
+//! Labels the Ctrl+Shift+P frame dump prints for the bound colour and depth targets.
+//!
+//! The dump's draw and clear lines name render target 0 and the
+//! depth-stencil attachment by the binding the device last sent the encoder.
+//! A device that never rebinds a target has no such binding: it draws into
+//! the implicit back buffer and its auto depth-stencil surface, and the
+//! labels name those.
+
+use crate::encoder_data::{DepthBinding, RtBinding};
+
+/// The dump label of render target 0's colour binding.
+///
+/// `None` is the implicit back buffer, which render target 0 is until
+/// `SetRenderTarget` binds it and again after `Reset`; `back_buffer` is its
+/// extent. It prints as a bound back buffer does.
+#[must_use]
+pub fn color_target_label(binding: Option<&RtBinding>, back_buffer: (u32, u32)) -> String {
+    let Some(binding) = binding else {
+        let (width, height) = back_buffer;
+        return format!("backbuffer {width}x{height}");
+    };
+    match binding {
+        RtBinding::Backbuffer { width, height, .. } => format!("backbuffer {width}x{height}"),
+        RtBinding::StandaloneColor {
+            format,
+            width,
+            height,
+            ..
+        } => format!("surface {format:?} {width}x{height}"),
+        RtBinding::Texture {
+            info,
+            width,
+            height,
+            slice,
+            level,
+            ..
+        } => format!(
+            "texture {:?} {:?} {width}x{height} slice={slice} level={level}",
+            info.texture_id, info.pixel_format
+        ),
+    }
+}
+
+/// The dump label of the depth-stencil binding.
+///
+/// `None` is the implicit depth-stencil, in effect until
+/// `SetDepthStencilSurface` binds one and again after `Reset`: the device's
+/// auto depth-stencil surface when it has one (`has_auto_depth`), which
+/// prints as a bound standalone depth surface does, and no depth otherwise.
+/// `DepthBinding::None` is an explicit `SetDepthStencilSurface(NULL)`.
+#[must_use]
+pub fn depth_target_label(binding: Option<&DepthBinding>, has_auto_depth: bool) -> String {
+    match binding {
+        Some(DepthBinding::Lazy(info, level, _)) => {
+            format!("{:?} level={level}", info.texture_id)
+        }
+        Some(DepthBinding::Eager(..)) => String::from("default"),
+        None if has_auto_depth => String::from("default"),
+        Some(DepthBinding::None) | None => String::from("none"),
+    }
+}
+
+#[cfg(test)]
+mod tests;
