@@ -732,7 +732,8 @@ steps of one job, and `check-perf` runs the `PERF=1` Clippy and unit-test
 legs of `make check` in parallel with it, since those build into a target
 directory of their own. Only `build` saves caches, and only those whose key
 missed, so a pull request's run saves only what main's caches lack, and
-`cache-cleanup.yml` deletes a pull request's caches when it closes.
+`cache-cleanup.yml` deletes the caches of closed pull requests in a daily
+sweep, so they live at most a day after the close.
 
 Production bundles are built by the release jobs only, also on xcode-27, so
 they carry the ARM64X pair beside the i686 build. Each of the two bundle jobs
