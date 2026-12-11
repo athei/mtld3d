@@ -31,6 +31,7 @@ the reason for each one.
 | Fallout: New Vegas | New Game starts with the `falloutnv` profile, 32-bit |
 | Counter-Strike: Global Offensive (legacy) | Plays, 32-bit, `csgo` profile |
 | Left 4 Dead | Plays, 32-bit, `left4dead` profile |
+| POSTAL 2 | Plays, 32-bit, D3D8, `postal2` profile |
 | Battlefield: Bad Company 2 | Plays, 32-bit, with Project Rome |
 | RaceRoom Racing Experience | Not confirmed on this release, 64-bit |
 | Max Payne | Plays, 32-bit, Direct3D 8 |

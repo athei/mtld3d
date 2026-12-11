@@ -38,18 +38,29 @@
 //! own processes: a name alone must never pick another checkout's server, and
 //! a server counts as this prefix's only when the directory it works from is
 //! the one that prefix's device and inode name.
+//!
+//! Every wait the runner makes after a kill, and every helper tool it runs,
+//! ends at a bound: a killed process that has not ended by its reap budget is
+//! given up on with a reason, and a tool past its deadline is killed with what
+//! it printed kept. The processes a stuck subtest's session is reported with
+//! are picked from an `lsof` report by the exact loader and server images and
+//! by the prefix, never by a name that only starts like one, nor by the
+//! filesystem root.
 
 use std::{
+    collections::BTreeSet,
     fs,
     io::{BufRead as _, BufReader},
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
+    process::Command,
     time::{Duration, Instant, SystemTime},
 };
 
 use super::{
-    DEFAULT_TIMEOUT, Launch, PREFIX_LOCK_FILE, Wineserver, cwd_is_server_dir, is_gpu_hang_line,
-    normalize_numbers, restart_session, retry_lock, run_subtest, server_dir_for, validation_errors,
+    DEFAULT_TIMEOUT, Launch, PREFIX_LOCK_FILE, SessionMarks, Wineserver, cwd_is_server_dir,
+    is_gpu_hang_line, normalize_numbers, reap, restart_session, retry_lock, run_bounded,
+    run_subtest, server_dir_for, session_dir, unreaped_outcome, validation_errors,
     validation_gate_failed, wineserver_pids,
 };
 use crate::model::{Arch, Leg, Subtest, Variant};
@@ -216,7 +227,7 @@ fn launch_kept(exe: PathBuf) -> Launch {
 }
 
 const LEG: Leg = Leg {
-    arch: Arch::I686Arm64,
+    arch: Arch::I686,
     variant: Variant::Native,
 };
 
@@ -272,7 +283,7 @@ fn a_run_records_its_exit_code_and_keeps_its_log_beside_the_raw_output() {
     let run = run_subtest(&launch, LEG, Subtest::Device, None).expect("spawn sh");
     assert!(!run.result.crash);
 
-    let raw = fs::read_to_string(dir.join("i686-arm64-device.log")).expect("raw log kept");
+    let raw = fs::read_to_string(dir.join("i686-device.log")).expect("raw log kept");
     assert!(
         raw.trim_end()
             .ends_with("[conformance] subtest exited: code 5"),
@@ -280,7 +291,7 @@ fn a_run_records_its_exit_code_and_keeps_its_log_beside_the_raw_output() {
     );
     // The process is told the same directory as a Windows path, one
     // directory per run, so the layer's retention never prunes across runs.
-    let expected = format!("log.dir=Z:{}", dir.join("i686-arm64-device").display());
+    let expected = format!("log.dir=Z:{}", dir.join("i686-device").display());
     assert!(raw.contains(&expected), "{raw}");
 }
 
@@ -346,7 +357,7 @@ fn a_run_ended_by_a_signal_records_the_number_and_is_a_crash() {
     let dir = launch.raw_dir.clone().expect("kept");
     let run = run_subtest(&launch, LEG, Subtest::Device, None).expect("spawn sh");
     assert!(run.result.crash);
-    let raw = fs::read_to_string(dir.join("i686-arm64-device.log")).expect("raw log kept");
+    let raw = fs::read_to_string(dir.join("i686-device.log")).expect("raw log kept");
     assert!(
         raw.trim_end()
             .ends_with("[conformance] subtest exited: signal 11"),
@@ -400,7 +411,7 @@ fn a_subtest_past_its_budget_is_sampled_before_the_kill() {
     let run = run_subtest(&launch, LEG, Subtest::Device, None).expect("spawn sh");
     assert!(run.result.crash, "a process killed at its budget is a hang");
 
-    let raw = fs::read_to_string(dir.join("i686-arm64-device.log")).expect("raw log kept");
+    let raw = fs::read_to_string(dir.join("i686-device.log")).expect("raw log kept");
     let pid: u32 = raw
         .lines()
         .find_map(|line| line.strip_prefix("subtest pid "))
@@ -411,11 +422,11 @@ fn a_subtest_past_its_budget_is_sampled_before_the_kill() {
     let trailer = raw.trim_end().lines().last().expect("trailer");
     assert!(
         trailer.starts_with("[conformance] subtest TIMED OUT after 1s and was killed")
-            && trailer.contains("i686-arm64-device.sample.txt")
-            && trailer.ends_with("i686-arm64-device.wineserver-sample.txt"),
+            && trailer.contains("i686-device.sample.txt")
+            && trailer.ends_with("i686-device.wineserver-sample.txt"),
         "{trailer}"
     );
-    let sample = fs::read_to_string(dir.join("i686-arm64-device.sample.txt"))
+    let sample = fs::read_to_string(dir.join("i686-device.sample.txt"))
         .expect("sample kept beside the raw log");
     assert!(
         sample.contains(&format!("(pid {pid})")) && sample.contains("Call graph:"),
@@ -429,7 +440,7 @@ fn a_subtest_past_its_budget_is_sampled_before_the_kill() {
     // This spawn names no wineserver, so the second file says that rather
     // than being absent: a reader must not have to tell a server that was
     // never looked for from one that was and could not be found.
-    let server = fs::read_to_string(dir.join("i686-arm64-device.wineserver-sample.txt"))
+    let server = fs::read_to_string(dir.join("i686-device.wineserver-sample.txt"))
         .expect("wineserver sample kept beside the process's");
     assert!(
         server.contains("no wineserver was sampled"),
@@ -544,7 +555,7 @@ fn a_pipe_held_past_the_exit_does_not_park_the_run() {
         !run.result.crash,
         "the subtest printed its summary and exited"
     );
-    let raw = fs::read_to_string(dir.join("i686-arm64-device.log")).expect("raw log kept");
+    let raw = fs::read_to_string(dir.join("i686-device.log")).expect("raw log kept");
     assert!(
         raw.contains("[conformance] output cut short after"),
         "a collection that stopped early has to say so: {raw}"
@@ -559,9 +570,9 @@ fn a_repeat_run_keeps_one_raw_log_per_attempt() {
     for attempt in 1..=2 {
         run_subtest(&launch, LEG, Subtest::Visual, Some(attempt)).expect("spawn sh");
     }
-    assert!(dir.join("i686-arm64-visual-1.log").is_file());
-    assert!(dir.join("i686-arm64-visual-2.log").is_file());
-    assert!(!dir.join("i686-arm64-visual.log").exists());
+    assert!(dir.join("i686-visual-1.log").is_file());
+    assert!(dir.join("i686-visual-2.log").is_file());
+    assert!(!dir.join("i686-visual.log").exists());
 }
 
 #[test]
@@ -572,7 +583,7 @@ fn nothing_is_kept_and_no_log_dir_is_named_without_a_raw_dir() {
     );
     let dir = script.dir().to_path_buf();
     run_subtest(&launch(script.exe()), LEG, Subtest::Device, None).expect("spawn sh");
-    assert!(!dir.join("i686-arm64-device.log").exists());
+    assert!(!dir.join("i686-device.log").exists());
 }
 
 /// The failure line `test_mode_change` prints for a refused restore.
@@ -651,7 +662,7 @@ fn a_refused_mode_restore_starts_the_session_again() {
         format!("{} 1", dir.display()),
         "the tools are told the prefix and the subtests' WINEMSYNC"
     );
-    let raw = fs::read_to_string(dir.join("i686-arm64-device.log")).expect("raw log kept");
+    let raw = fs::read_to_string(dir.join("i686-device.log")).expect("raw log kept");
     assert!(
         raw.contains("[conformance] the subtest could not restore the display modes it changed, so the prefix's wineserver session was started again"),
         "{raw}"
@@ -694,7 +705,7 @@ fn a_failed_restart_is_reported_and_the_run_goes_on() {
         calls, "wineserver -k\nwineserver -w\nwineserver -p\n",
         "an end that finds no server is no failure; a start that fails stops before the boot"
     );
-    let raw = fs::read_to_string(dir.join("i686-arm64-device.log")).expect("raw log kept");
+    let raw = fs::read_to_string(dir.join("i686-device.log")).expect("raw log kept");
     assert!(
         raw.contains("restarting the prefix's wineserver session failed: `")
             && raw.contains("wineserver -p` ended with exit status: 3"),
@@ -836,9 +847,179 @@ fn without_a_wineserver_the_run_says_the_mode_stays() {
     let launch = launch_kept(script.exe());
     let dir = launch.raw_dir.clone().expect("kept");
     run_subtest(&launch, LEG, Subtest::Device, None).expect("spawn sh");
-    let raw = fs::read_to_string(dir.join("i686-arm64-device.log")).expect("raw log kept");
+    let raw = fs::read_to_string(dir.join("i686-device.log")).expect("raw log kept");
     assert!(
         raw.contains("the runner was given no wineserver to restart"),
         "{raw}"
+    );
+}
+
+#[test]
+fn a_killed_process_that_does_not_end_is_given_up_on() {
+    // A process left running stands in for one a SIGKILL could not end: to
+    // the wait both look the same, a status that never arrives.
+    let mut child = Command::new("sleep").arg("30").spawn().expect("sleep");
+    let started = Instant::now();
+    let reaped = reap(&mut child, Duration::from_secs(1));
+    let elapsed = started.elapsed();
+    let _ = child.kill();
+    let _ = child.wait();
+    let why = reaped.expect_err("a process that runs on is not reaped");
+    assert_eq!(why, "did not exit within 1s of SIGKILL");
+    assert!(
+        elapsed < PROMPT,
+        "took {elapsed:?}: the wait outlived its budget"
+    );
+}
+
+#[test]
+fn an_unreaped_process_killed_on_the_hang_line_keeps_the_hang_verdict() {
+    let run = unreaped_outcome(true, LEG, Subtest::Visual, "stuck".to_owned())
+        .expect("a hang is a verdict, not a runner error");
+    assert!(
+        run.gpu_hang,
+        "the caller ends the leg with the GPU-hang exit"
+    );
+    assert!(run.result.crash, "a leg cut short is not a clean count");
+
+    let why = unreaped_outcome(false, LEG, Subtest::Visual, "stuck".to_owned())
+        .err()
+        .expect("a process killed at its budget fails the run");
+    assert_eq!(why, "stuck");
+}
+
+#[test]
+fn a_killed_process_is_reaped_with_its_status() {
+    let mut child = Command::new("sleep").arg("30").spawn().expect("sleep");
+    let _ = child.kill();
+    let status = reap(&mut child, PROMPT).expect("a killed sleep ends");
+    assert!(!status.success());
+}
+
+#[test]
+fn a_tool_past_its_deadline_is_killed_and_what_it_printed_is_kept() {
+    let started = Instant::now();
+    let run = run_bounded(
+        Command::new("/bin/sh").args(["-c", "echo early; exec sleep 30"]),
+        Instant::now() + Duration::from_secs(2),
+    )
+    .expect("sh starts");
+    let elapsed = started.elapsed();
+    assert_eq!(
+        run.status.expect_err("the tool ran past its deadline"),
+        "was still running at its deadline and was killed"
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout.bytes), "early\n");
+    assert!(
+        elapsed < PROMPT,
+        "took {elapsed:?}: the tool was waited for, not killed"
+    );
+}
+
+#[test]
+fn a_tool_that_ends_in_time_reports_its_status_and_output() {
+    let run = run_bounded(
+        Command::new("/bin/sh").args(["-c", "echo out; echo err >&2; exit 4"]),
+        Instant::now() + PROMPT,
+    )
+    .expect("sh starts");
+    assert_eq!(run.status.expect("ended").code(), Some(4));
+    assert_eq!(String::from_utf8_lossy(&run.stdout.bytes), "out\n");
+    assert_eq!(String::from_utf8_lossy(&run.stderr.bytes), "err\n");
+}
+
+#[test]
+fn a_tool_is_not_started_past_its_deadline() {
+    let why = run_bounded(
+        Command::new("/bin/sh").arg("-c").arg("exit 0"),
+        Instant::now(),
+    )
+    .err()
+    .expect("no time left to run it");
+    assert_eq!(why, "was not started: its deadline had passed");
+}
+
+/// The image the loader of the first checkout links to.
+const LOADER_IMAGE: &str = "/work/one/sdk/lib/wine/aarch64-unix/wine.app/Contents/MacOS/wine";
+
+/// An `lsof -n -P -w -d cwd,txt -F pn` report of a stuck subtest's session and its neighbours.
+///
+/// The subtest runs the loader from the checkout, a service process runs it
+/// from the prefix's system directory, and the server runs from its own
+/// directory. Another checkout's Wine has a service of its own; an unrelated
+/// process works from a directory whose name only starts like the prefix's,
+/// and another runs a binary whose name only starts like the server's.
+const LSOF_REPORT: &str = "p431
+fcwd
+n/
+ftxt
+n/usr/sbin/cfprefsd
+p10472
+fcwd
+n/work/one
+ftxt
+n/work/one/sdk/lib/wine/aarch64-unix/wine.app/Contents/MacOS/wine
+ftxt
+n/work/one/sdk/lib/wine/aarch64-unix/ntdll.so
+p10480
+fcwd
+n/work/one/prefix/drive_c/windows/system32
+ftxt
+n/work/one/sdk/lib/wine/aarch64-unix/wine.app/Contents/MacOS/wine
+p10490
+fcwd
+n/private/tmp/.wine-501/server-1000011-8ac256f
+ftxt
+n/work/one/sdk/bin/wineserver
+p20001
+fcwd
+n/work/two/prefix/drive_c/windows/system32
+ftxt
+n/work/two/sdk/lib/wine/aarch64-unix/wine.app/Contents/MacOS/wine
+p30001
+fcwd
+n/work/one/prefix-old
+ftxt
+n/usr/bin/vim
+p30002
+fcwd
+n/work/one
+ftxt
+n/work/one/sdk/bin/wineserver-old
+";
+
+#[test]
+fn the_session_is_what_runs_its_loader_or_server_or_works_in_its_prefix() {
+    let marks = SessionMarks {
+        images: vec![
+            PathBuf::from(LOADER_IMAGE),
+            PathBuf::from("/work/one/sdk/bin/wineserver"),
+        ],
+        dirs: vec![PathBuf::from("/work/one/prefix")],
+    };
+    assert_eq!(
+        marks.pids(LSOF_REPORT),
+        BTreeSet::from([10472, 10480, 10490]),
+        "another checkout's Wine, lookalike names and a system process are not the session"
+    );
+    let none = SessionMarks {
+        images: Vec::new(),
+        dirs: Vec::new(),
+    };
+    assert!(none.pids(LSOF_REPORT).is_empty());
+}
+
+#[test]
+fn the_filesystem_root_is_no_session_directory() {
+    assert_eq!(
+        session_dir(Path::new("/")),
+        None,
+        "every process works from under it"
+    );
+    let temp = std::env::temp_dir();
+    assert_eq!(
+        session_dir(&temp),
+        Some(fs::canonicalize(&temp).expect("temp dir")),
+        "a directory is spelled as lsof spells paths, resolved"
     );
 }

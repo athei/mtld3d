@@ -397,9 +397,9 @@ does less than the build Wine loads:
 - No shared texture is opened or created: a slot holding null creates the
   resource unshared and leaves the slot null.
 - The capture hotkey is not read, which is logged once.
-- Only the `csgo` and `left4dead` app profiles can match, on the executable
-  name and the Steam app id: the others need a field of the PE version
-  resource, which a host has none of.
+- App profiles match only by a Steam app id: a host has no PE version
+  resource and no PE header, so only the `csgo`, `left4dead` and `postal2`
+  profiles can match, `postal2` by its Steam identity alone.
 - No adapter monitor, and a zero adapter LUID.
 - Four exported symbols, the three factories (`Direct3DCreate9`,
   `Direct3DCreate9Ex`, `Direct3DCreate8`) and
@@ -505,7 +505,9 @@ is in [`CONFORMANCE.md`](../unix/conformance/CONFORMANCE.md#kept-divergences).
   plain whole-buffer lock of either kind taken while
   another lock is open, and while a queued draw still reads the buffer, gets
   a fresh backing, so the earlier lock's pointer no longer addresses the
-  live one. No knob.
+  live one: it keeps addressing the old backing, which stays allocated until
+  the last `Unlock`, and what the game writes through it reaches no later
+  draw. No knob.
 - A `D3DLOCK_DISCARD` lock of a DEFAULT-pool texture level, cube face or
   offscreen plain surface whose pages an upload still reads hands out fresh
   pages that hold a released resource's bytes, and the whole level uploads,

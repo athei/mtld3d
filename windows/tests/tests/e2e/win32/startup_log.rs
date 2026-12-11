@@ -41,9 +41,9 @@ fn a_process_ending_right_after_direct3dcreate9_keeps_its_startup_lines() {
         exit_after_create_workload();
         return;
     }
-    let (output, dir) = spawn_private_log_child(CHILD_NAME, "info", "");
-    let log = private_log(&dir);
-    std::fs::remove_dir_all(&dir).expect("remove the child's private directory");
+    let child = spawn_private_log_child(CHILD_NAME, "info", "");
+    let output = child.output();
+    let log = private_log(child.dir());
     assert!(
         output.status.success(),
         "the child failed before it ended: {}",
@@ -66,6 +66,7 @@ fn a_process_ending_right_after_direct3dcreate9_keeps_its_startup_lines() {
         .split_once(" initialized as ")
         .expect("found by that text");
     assert_eq!(execution, "aarch64", "mtld3d.so names its arch: {unix}");
+    child.remove();
 }
 
 /// Create the interface and end the process at once, with nothing released.

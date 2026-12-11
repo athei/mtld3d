@@ -1074,22 +1074,41 @@ fn note_stall_edge(edge: &AtomicBool, stalled: bool) {
 /// Retain a present's layer and size its drawable for the screen under `attachment`'s window.
 ///
 /// `None` when the layer cannot be retained. The sizes are `None` when the
-/// layer has no bounds to size the drawable from; a cap at the panel is
-/// logged when it starts or ends.
+/// layer has no bounds to size the drawable from. For a direct present,
+/// whose `nextDrawable` follows on this thread.
 fn retain_and_size(
     layer: MetalHandle<CAMetalLayerKind>,
     attachment: Option<&Arc<attachment::Attachment>>,
     source_size: (u32, u32),
 ) -> Option<(Retained<CAMetalLayer>, Option<DrawableSizes>)> {
-    let layer = IntoRetainedLayer::into_retained(layer)?;
     // Re-point the drawable at the layer's backing store before acquiring
     // one. A window resize changes the layer under us and `drawableSize`
     // does not follow on its own, so without this the frames between the
     // resize and the guest's own reaction would be composited at the old
     // size, which means rescaled. In a scaled display mode it is capped at
     // the panel's pixels, once the main thread has published them.
+    let (layer, sizes) = retain_and_measure(layer, attachment, source_size)?;
+    if let Some(sizes) = sizes.as_ref() {
+        super::layer::apply_drawable_size(&layer, sizes.drawable);
+    }
+    Some((layer, sizes))
+}
+
+/// Retain a present's layer and read the drawable size it asks for, without writing it.
+///
+/// As [`retain_and_size`], with getters only: a clocked present's drawable
+/// is sized by the show thread before its own `nextDrawable`
+/// (`clock::show`), since `setDrawableSize:` with a new size waits while
+/// that thread is inside `nextDrawable` on the layer. A cap at the panel is
+/// logged when it starts or ends.
+fn retain_and_measure(
+    layer: MetalHandle<CAMetalLayerKind>,
+    attachment: Option<&Arc<attachment::Attachment>>,
+    source_size: (u32, u32),
+) -> Option<(Retained<CAMetalLayer>, Option<DrawableSizes>)> {
+    let layer = IntoRetainedLayer::into_retained(layer)?;
     let screen = attachment.map_or(ScreenPixels::UNKNOWN, |att| att.screen_pixels());
-    let sizes = super::layer::sync_drawable_size(&layer, &screen, Some(source_size));
+    let sizes = super::layer::drawable_sizes(&layer, &screen, Some(source_size));
     if let (Some(att), Some(sizes)) = (attachment, sizes.as_ref()) {
         log_drawable_cap(att, sizes, &screen);
     }
@@ -1188,7 +1207,7 @@ fn present_clocked(
         mtld3d_shared::crumb!("present:occluded-skip", layer.raw());
         Err("drop-occluded")
     } else {
-        match retain_and_size(layer, Some(att), source_size) {
+        match retain_and_measure(layer, Some(att), source_size) {
             None => Err("drop-layer"),
             Some((_, None)) => Err("drop-size"),
             Some((layer, Some(sizes))) => Ok((layer, sizes.drawable)),

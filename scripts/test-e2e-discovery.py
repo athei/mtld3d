@@ -16,10 +16,10 @@ PE_TARGETS = {
     "x86_64": "x86_64-pc-windows-msvc",
     "aarch64": "aarch64-pc-windows-msvc",
 }
-# The legs of `make test` that share WINE_SDK, each with the PE target of the
-# test binaries it runs: the 64-bit leg runs the x86_64 binaries against the
-# ARM64X build.
-LEGS = {"i686": PE_TARGETS["i686"], "arm64x": PE_TARGETS["x86_64"]}
+# The legs of `make test` that share WINE_SDK, each named after its test
+# binaries, with the build it installs and the PE target of those binaries:
+# the x86_64 leg runs the x86_64 binaries against the ARM64X build.
+LEGS = {"i686": ("i686", PE_TARGETS["i686"]), "x86_64": ("arm64x", PE_TARGETS["x86_64"])}
 # The variables of the two-Wine layout, which the Makefile refuses; a shell
 # that still exports one would stop every run here.
 OLD_VARIABLES = ("WINE_X86_64", "WINE_ARM64", "WINE_SDK_ARM64X", "EC", "ARM64")
@@ -113,7 +113,7 @@ class E2eDiscoveryTests(unittest.TestCase):
         self.assertIn("Error 23", result.stdout)
 
     def test_partial_output_does_not_reach_either_runner(self):
-        for leg, target in LEGS.items():
+        for leg, (build, target) in LEGS.items():
             with self.subTest(leg=leg):
                 runner_marker = self.root / f"runner-{leg}-ran"
                 runner = self.root / f"runner-{leg}"
@@ -121,7 +121,7 @@ class E2eDiscoveryTests(unittest.TestCase):
                 runner.chmod(0o755)
                 result = self.run_make(
                     "-o",
-                    f"install-windows-{leg}",
+                    f"install-windows-{build}",
                     "-o",
                     "install-unix-arm64",
                     "MAKE=true",
@@ -203,7 +203,7 @@ class E2eDiscoveryTests(unittest.TestCase):
 
     def test_partial_output_is_not_staged(self):
         # The test binaries `stage-tests` takes, in its order: the i686 ones,
-        # the x86_64 ones run by the arm64x legs, the aarch64 ones the
+        # the x86_64 ones run by the x86_64 legs, the aarch64 ones the
         # native ARM64 leg runs, then the macOS one with the native dylib
         # beside it. A run with no failure stages all four.
         order = ["i686", "x86_64", "aarch64", "native"]

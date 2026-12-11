@@ -42,9 +42,12 @@
 //!     predating the last lock without that flag. Later draws are covered
 //!     by the application's promise.
 //!
-//! A DISCARD or plain whole-buffer Lock taken while another Lock of the buffer
-//! is open renames like any other, for both buffer kinds, so the earlier
-//! Lock's pointer no longer addresses the live backing.
+//! A DISCARD or plain whole-buffer Lock taken while another Lock of the
+//! buffer is open renames like any other, for both buffer kinds. The earlier
+//! Lock's pointer then addresses the backing the rename replaced, not the
+//! live one, and stays valid until its `Unlock`: the caller keeps that
+//! backing out of retention while any Lock is open
+//! ([`crate::open_locks::OpenLocks`]).
 //!
 //! `Staged` buffers get their own two rules here. `records_dirty_range`
 //! decides whether a `Lock` widens the pending-upload range at all, which
@@ -59,8 +62,8 @@
 //! lock shapes that name no narrower window, `D3DLOCK_DISCARD` and a zero
 //! `SizeToLock`.
 //!
-//! Side effects (allocate `PageBox`, sync memcpy preserve, queue
-//! retention, wait for queued draws, bump perf counters) stay in `d3d9`;
+//! Side effects (allocate `PageBox`, sync memcpy preserve, queue or keep
+//! the old backing, wait for queued draws, bump perf counters) stay in `d3d9`;
 //! this module just returns a verdict.
 
 use mtld3d_types::{
@@ -106,8 +109,9 @@ pub enum LockPlan {
     ContendedPartial,
     /// Swap the buffer's current backing for a fresh allocation and apply `preserve`.
     ///
-    /// Caller must queue the old backing for seq-gated retention before
-    /// returning the Lock pointer.
+    /// Caller must hand the old backing to seq-gated retention through
+    /// [`crate::open_locks::OpenLocks::retire_replaced`] before returning the
+    /// Lock pointer, which keeps it allocated while another Lock is open.
     Rename { preserve: PreserveKind },
 }
 
@@ -125,8 +129,10 @@ pub enum IndexLockPlan {
     /// That Lock's pointer still maps the current backing, and what the
     /// game writes through it after this call has to reach the backing
     /// later draws read, which a rename would leave behind. A DISCARD or
-    /// plain whole-buffer Lock in the same position renames instead, and the
-    /// open Lock's pointer then no longer addresses the live backing.
+    /// plain whole-buffer Lock in the same position renames instead: the open
+    /// Lock's pointer then addresses the backing the rename replaced, which
+    /// stays allocated until that Lock's `Unlock`, and its writes no longer
+    /// reach the backing later draws read.
     AwaitQueuedDraws,
 }
 

@@ -53,7 +53,7 @@ fn report_separates_flapping_from_stable_and_lists_upstream_flaky() {
     agg.flaky_marked.insert(site(5406), 37);
 
     let leg = Leg {
-        arch: Arch::I686Arm64,
+        arch: Arch::I686,
         variant: Variant::Native,
     };
     let text = render(leg, Subtest::Device, &agg);

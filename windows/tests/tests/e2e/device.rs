@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use mtld3d_core::display_mode::{served_modes, served_sizes};
 use mtld3d_tests::{
-    Harness, PosVertex, StateBlock, Texture, TexturedVertex, assert_child_passed_one_test,
-    assert_child_started_one_test, assert_pixel_eq, config_var, copy_test_executable,
-    current_test_path, run_child, spawn_scoped,
+    CHILD_BOUND, ChildEnd, Harness, PosVertex, StateBlock, Texture, TexturedVertex,
+    assert_child_passed_one_test, assert_child_started_one_test, assert_pixel_eq, config_var,
+    copy_test_executable, current_test_path, run_child, spawn_scoped,
 };
 use mtld3d_types::{
     D3D_OK, D3DDISPLAYMODE, D3DERR_DEVICENOTRESET, D3DERR_INVALIDCALL, D3DERR_NOTAVAILABLE,
@@ -1732,27 +1732,117 @@ pub fn run_in_private_log_child(child_name: &str, filter: &str) {
 /// `entries` are `key=value` entries, `;`-separated, for every interface the
 /// child creates; empty adds none.
 pub fn run_in_private_log_child_with(child_name: &str, filter: &str, entries: &str) {
-    let (output, dir) = spawn_private_log_child(child_name, filter, entries);
+    let child = spawn_private_log_child(child_name, filter, entries);
+    let output = child.output();
     assert!(
         output.status.success(),
         "workload child {child_name} failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_child_passed_one_test(&output, child_name);
-    std::fs::remove_dir_all(&dir).expect("remove the child's private directory");
+    assert_child_passed_one_test(output, child_name);
+    child.remove();
 }
 
-/// Run the calling test as [`run_in_private_log_child_with`] does; return output and directory.
+/// A workload child that has ended, with the private directory it logged into.
 ///
-/// The child's log lands in the directory, which the caller removes. Nothing
-/// here judges the child's exit, so a test whose child is meant to die reads
-/// what it left behind; the child has to have started the one test, which
+/// The child's log is kept in this process's log directory from the moment
+/// the child ends ([`KeptChildLogs`]). [`Self::remove`] takes the copy and
+/// the private directory away once every check has passed.
+pub struct PrivateLogChild {
+    /// The child's exit status and captured streams.
+    output: std::process::Output,
+    /// The directory only the child logged into.
+    dir: std::path::PathBuf,
+    /// The copies of the child's logs in this process's log directory.
+    kept: KeptChildLogs,
+}
+
+/// The copies of a workload child's logs in this process's log directory, until its checks pass.
+///
+/// A child logs into a directory of its own, which no run collects. A
+/// failed check ends this process at once (the harness's panic hook), and
+/// nothing after it runs, so the copy is made the moment the child ends,
+/// before any check, and [`Self::remove`] takes it away after the last one:
+/// a test that fails leaves its child's log in the directory a run collects,
+/// the `e2e-logs-<leg>` artifact on CI and `mtld3d-logs` beside the test
+/// executable locally.
+pub struct KeptChildLogs {
+    /// The copies' paths.
+    copies: Vec<std::path::PathBuf>,
+}
+
+impl PrivateLogChild {
+    /// The child's exit status and captured streams.
+    pub const fn output(&self) -> &std::process::Output {
+        &self.output
+    }
+
+    /// The directory the child's log is in.
+    pub const fn dir(&self) -> &std::path::PathBuf {
+        &self.dir
+    }
+
+    /// Remove the private directory and the kept copies, for a child whose test passed.
+    pub fn remove(self) {
+        std::fs::remove_dir_all(self.dir()).expect("remove the child's private directory");
+        self.kept.remove();
+    }
+}
+
+impl KeptChildLogs {
+    /// Copy the logs a workload child left in `dir` into this process's log directory.
+    ///
+    /// A copy is `<test>.<log stem>.layer-log`, the test's path with `.` for
+    /// `::` (no Windows file name holds a `:`) and the child's own log name
+    /// without its `.log`, which names the child's executable and pid. The
+    /// extension is the one the e2e runner gives the layer log of a process
+    /// that failed: CI uploads it, the runner keeps the newest ten, and the
+    /// layer's retention, which reads only `<exe>-<pid>.log` names, leaves it
+    /// alone. A `dir` the child never created, since it logged nothing,
+    /// keeps nothing.
+    pub fn of(dir: &std::path::Path) -> Self {
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Self { copies: Vec::new() };
+            }
+            Err(error) => panic!("read the child's log directory {}: {error}", dir.display()),
+        };
+        let logs = log_directory();
+        std::fs::create_dir_all(&logs).expect("create this process's log directory");
+        let test = current_test_path().replace("::", ".");
+        let copies = entries
+            .map(|entry| entry.expect("read a directory entry").path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "log"))
+            .map(|log| {
+                let stem = log
+                    .file_stem()
+                    .expect("a log file has a name")
+                    .to_string_lossy();
+                let kept = logs.join(format!("{test}.{stem}.layer-log"));
+                std::fs::copy(&log, &kept).expect("copy the child's log into the log directory");
+                kept
+            })
+            .collect();
+        Self { copies }
+    }
+
+    /// Remove the copies, for a child whose checks passed.
+    pub fn remove(self) {
+        for copy in &self.copies {
+            std::fs::remove_file(copy).expect("remove the kept copy of the child's log");
+        }
+    }
+}
+
+/// Run the calling test as [`run_in_private_log_child_with`] does, and hand the ended child back.
+///
+/// The child's log lands in its private directory, which the caller removes
+/// with [`PrivateLogChild::remove`] after its last check. Nothing here
+/// judges the child's exit, so a test whose child is meant to die reads what
+/// it left behind; the child has to have started the one test, which
 /// libtest reports before it runs it.
-pub fn spawn_private_log_child(
-    child_name: &str,
-    filter: &str,
-    entries: &str,
-) -> (std::process::Output, std::path::PathBuf) {
+pub fn spawn_private_log_child(child_name: &str, filter: &str, entries: &str) -> PrivateLogChild {
     let test = current_test_path();
     let _factory = Harness::factory_only();
     let stamp = std::time::SystemTime::now()
@@ -1782,9 +1872,36 @@ pub fn spawn_private_log_child(
     if !entries.is_empty() {
         config = format!("{entries};{config}");
     }
-    let output = run_child(&mut command, &config).expect("run the workload child");
+    let (output, kept) = run_child_keeping_logs(&mut command, &config, &dir, child_name);
     assert_child_started_one_test(&output, child_name);
-    (output, dir)
+    PrivateLogChild { output, dir, kept }
+}
+
+/// Run a workload child to its end, keep the logs it left in `logs`, and hand back its output.
+///
+/// The logs are kept ([`KeptChildLogs`]) before anything judges the child,
+/// and the caller removes them after its last check. A child that outlives
+/// [`CHILD_BOUND`] is killed ([`run_child`]) and fails the calling test with
+/// the bound and the kept logs named, while the runner still has this
+/// process. `child` names the child in a failure.
+pub fn run_child_keeping_logs(
+    command: &mut std::process::Command,
+    entries: &str,
+    logs: &std::path::Path,
+    child: &str,
+) -> (std::process::Output, KeptChildLogs) {
+    let end = run_child(command, entries);
+    let kept = KeptChildLogs::of(logs);
+    match end.unwrap_or_else(|error| panic!("run the workload child {child}: {error}")) {
+        ChildEnd::Exited(output) => (output, kept),
+        ChildEnd::Killed(output) => panic!(
+            "workload child {child} did not end within {CHILD_BOUND:?} and was killed; its log is \
+             kept as {:?}\n{}\n{}",
+            kept.copies,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ),
+    }
 }
 
 /// Flip `PresentationInterval` twice, one Present after each Reset.

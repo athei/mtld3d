@@ -45,8 +45,9 @@ Two commands, both green before you commit:
 - `make test` is the host-native unit tests, `test-e2e-native-d3d` (the
   suite's macOS build against the native `libd3d9.dylib`, without Wine), and
   the end-to-end suite under the arm64 Wine `WINE_SDK` names, one leg per
-  build a game loads there: `test-e2e-i686`, the 32-bit suite against the
-  i686 build, and `test-e2e-arm64x`, the x64 suite against the ARM64X build.
+  build a game loads there, each named after its test binaries:
+  `test-e2e-i686`, the 32-bit suite against the i686 build, and
+  `test-e2e-x86_64`, the x64 suite against the ARM64X build.
   A third Wine leg, `test-e2e-arm64`, runs the suite as native ARM64
   processes against the ARM64X build's ARM64 half, in a private clone of
   `WINE_SDK` and a prefix made after its install. The native leg's known
@@ -194,20 +195,28 @@ In CI every end-to-end leg uploads all four kinds of file as its
 `e2e-logs-<leg>` artifact on every run, kept fourteen days; the directory
 holds the ten newest `.stderr`, `.layer-log` and `.process-log` files and
 the ten newest logs of each test binary, so a leg that restarted more than
-ten processes hands back the accounts of its last ten. They are the layer's
-side of a red leg, which the job log lacks: when one leg reads back black on
-test after test while its sibling legs are green, re-run the failed jobs
-first (`gh run rerun <run-id> --failed`, which lands on a fresh machine) and
-read the command buffer errors in the artifact's log, since a hosted runner's
-GPU can fail that way with no hang line in the job log and nothing else
-tells it from a regression. A `CreateBackbuffer` failure on CI is read from
-the unix line, which names the request and the device. A sane request (the
-window's size, `BGRA8Unorm`, a sample count the device answered for) that
-Metal refused is a runner fault: re-run the failed jobs and check the
-system log for the kernel's `addObject: Object already exists`, the refusal
-the probe workflow's `Paravirtual: texture create and release churn` rows
-look for. A line naming a zero dimension or a null handle is the layer's own
-bug.
+ten processes hands back the accounts of its last ten. A test that runs its
+workload in a child process logging into a directory of its own
+(`run_child_keeping_logs` in `windows/tests/tests/e2e/device.rs`) copies
+the child's log into the log directory as `<test>.<child>-<pid>.layer-log`
+when the child ends and removes the copy once its checks have passed, so a
+failed test leaves its child's log in the artifact beside its own
+`.stderr`. A child still running after `CHILD_BOUND`, which
+`windows/tests/src/harness.rs` sets below the runner's `TIMEOUT`, is
+killed, its log kept the same way, and the test fails. These files are the
+layer's side of a red leg, which the job log lacks: when one leg reads back
+black on test after test while its sibling legs are green, re-run the
+failed jobs first (`gh run rerun <run-id> --failed`, which lands on a fresh
+machine) and read the command buffer errors in the artifact's log, since a
+hosted runner's GPU can fail that way with no hang line in the job log and
+nothing else tells it from a regression. A `CreateBackbuffer` failure on CI
+is read from the unix line, which names the request and the device. A sane
+request (the window's size, `BGRA8Unorm`, a sample count the device
+answered for) that Metal refused is a runner fault: re-run the failed jobs
+and check the system log for the kernel's
+`addObject: Object already exists`, the refusal the probe workflow's
+`Paravirtual: texture create and release churn` rows look for. A line
+naming a zero dimension or a null handle is the layer's own bug.
 
 Two things are worth knowing when a test process looks wrong. Once a device
 has existed, `d3d9.dll` terminates the process from the
@@ -348,7 +357,7 @@ moves it by 8 %.
 `make bench` and `make bench-ab` run under the Wine `WINE_SDK` names and
 measure one build: `ARCH=i686`, the default, the i686 build under the i686
 benchmark binary, the path World of Warcraft 1.12 and 3.3.5a take, whose x86
-translator runs our 32-bit DLLs, and `ARCH=arm64x` the ARM64X build under the
+translator runs our 32-bit DLLs, and `ARCH=x86_64` the ARM64X build under the
 x86_64 benchmark binary. `bench-ab` gets a private clone of that Wine with
 a fresh prefix, as `test-e2e-arm64` does, and both legs run in it, so they
 share one prefix and one wineserver. The clone's own mtld3d tree holds no
@@ -358,7 +367,7 @@ leg's processes its directory as `WINEDLLPATH`, which the loader searches
 after the clone's own directories. A process that misses it finds no
 `d3d9.dll`, and the runner fails a run whose legs loaded one image of a
 binary while their directories hold two different files of it, or the other
-way round. `ARCH=arm64x make bench-ab` needs a `BASE` whose Makefile has
+way round. `ARCH=x86_64 make bench-ab` needs a `BASE` whose Makefile has
 `windows-arm64x`: it stops with a message naming `BASE` otherwise. A `BASE`
 whose Makefile predates `WINE_SDK` as the one Wine is given the variables of
 its own layout as well, all naming `WINE_SDK`, so `make bench-ab BASE=<an
@@ -606,9 +615,9 @@ instead of quietly simplifying.
 ## Working on conformance
 
 ```sh
-make conformance                       # both legs (i686 and arm64x), diffed against the baseline
+make conformance                       # both legs (i686 and x86_64), diffed against the baseline
 make conformance-i686                  # one leg, one runner process
-make conformance-isolate ONLY=visual ARCH=arm64x REPEAT=1
+make conformance-isolate ONLY=visual ARCH=x86_64 REPEAT=1
 make conformance-isolate ONLY=device ARCH=i686 REPEAT=20 VARIANT=scale LOG=debug
 make conformance-baseline-i686         # re-record this leg's entries
 ```
@@ -657,12 +666,14 @@ Each of these rots silently when it is left for later:
   the `mtld3d.conf` sample with the default and a short why.
 - A new built-in app profile ships with the rationale for every key it sets as
   the comment on its entry in `windows/core/src/app_profile.rs` and a test that
-  resolves it from the version strings the shipped binary actually carries,
-  or from its Steam app id when the binary carries no version resource.
+  resolves it from each of its identities: the version strings the shipped
+  binary actually carries, its Steam app id when the binary carries no
+  version resource, or, for a build with neither, the image's
+  `TimeDateStamp` and `SizeOfImage`, which match that one build only.
   `docs/GAMES.md` names a game's profile in its row; the settings and
   reasons stay in `app_profile.rs`.
-  A profile that pins neither a version field nor a Steam app id is not a
-  profile, it is a name collision waiting to happen.
+  An identity that pins nothing beyond the executable's name is not an
+  identity, it is a name collision waiting to happen.
 - A new `Clone` or `Copy` derive updates `scripts/derive_inventory.txt`
   (`scripts/audit.sh --update-derives`).
 
@@ -714,11 +725,12 @@ The description is what survives, and for anything non-trivial it carries:
 CI runs one Wine, the arm64 Wine of the Mach9 release the Makefile pins
 (`WINE_RELEASE`), and its macOS jobs run on one image, xcode-27 (the release
 draft job runs on `ubuntu-latest`). Each test leg is named after the
-Makefile target it runs: the e2e legs `i686`, `arm64x`, the native ARM64
-`arm64` and `native-d3d`, the macOS build against the native dylib, the
-conformance legs `i686` and `arm64x`, and one scaled leg of each suite,
-`i686-scale`. Every conformance leg runs that release's
-`d3d9_test.exe`; the `native-d3d` leg runs no Wine and skips its download.
+Makefile target it runs, and a Wine leg after its test binary: the e2e legs
+`i686`, `x86_64`, the native ARM64 `arm64` and `native-d3d`, the macOS build
+against the native dylib, the conformance legs `i686` and `x86_64`, and one
+scaled leg of each suite, `i686-scale`. Every conformance leg runs that
+release's `d3d9_test.exe`; the `native-d3d` leg runs no Wine and skips its
+download.
 
 Four jobs compile, and the test machines replay what two of them packed.
 `build` packs the layer half of the stage (`make stage-build`: the i686 and

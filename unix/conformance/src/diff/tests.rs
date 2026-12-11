@@ -24,7 +24,7 @@ const DEVICE_SUMMARY: &str = "00dc:device: 58913 tests executed (75 marked as to
 fn key() -> (Leg, Subtest) {
     (
         Leg {
-            arch: Arch::I686Arm64,
+            arch: Arch::I686,
             variant: Variant::Native,
         },
         Subtest::Device,
@@ -344,14 +344,14 @@ fn a_leg_the_baseline_never_recorded_is_named_and_its_sites_regress() {
         unrecorded_legs(&base, &current_with(&[(6776, 1)], false)),
         Vec::<Leg>::new()
     );
-    let arm64x = Leg {
-        arch: Arch::Arm64x,
+    let x86_64 = Leg {
+        arch: Arch::X86_64,
         variant: Variant::Native,
     };
     let mut cur = current_with(&[(6776, 1)], false);
     let result = cur.remove(&key()).expect("current_with fills key()");
-    cur.insert((arm64x, Subtest::Device), result);
-    assert_eq!(unrecorded_legs(&base, &cur), vec![arm64x]);
+    cur.insert((x86_64, Subtest::Device), result);
+    assert_eq!(unrecorded_legs(&base, &cur), vec![x86_64]);
     let report = diff(
         &base,
         &classes_with(&[(6776, Classification::Expected)]),

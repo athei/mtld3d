@@ -196,11 +196,12 @@ fn cycles_convert_to_whole_microseconds() {
 
 fn holders() -> PageBoxHolders {
     PageBoxHolders {
-        total: 1042 * MIB,
+        total: 1043 * MIB,
         texture_staging: 600 * MIB,
         surfaces: 40 * MIB,
         vertex_index_backing: 3 * MIB,
         encoder_leases: 2 * MIB,
+        open_locks: MIB,
         upload_leases: 21 * MIB,
         texture_snapshots: 4 * MIB,
         pool_parked: 126 * MIB,
@@ -225,8 +226,9 @@ fn other_saturates_when_the_holders_overcount() {
 fn the_holder_clause_names_every_holder_in_mib() {
     assert_eq!(
         holders().to_string(),
-        "page boxes 1042 MiB: texture staging 600, surfaces 40, vertex/index backing 3, \
-         encoder leases 2, upload leases 21, texture snapshots 4, pool parked 126, other 246"
+        "page boxes 1043 MiB: texture staging 600, surfaces 40, vertex/index backing 3, \
+         encoder leases 2, open locks 1, upload leases 21, texture snapshots 4, pool parked 126, \
+         other 246"
     );
 }
 

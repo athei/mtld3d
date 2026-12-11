@@ -547,6 +547,7 @@ fn page_box_holders(figures: &DeviceFigures) -> PageBoxHolders {
         surfaces: mtld3d_core::held_pages::live_surface_bytes(),
         vertex_index_backing: mtld3d_core::buffer_backing::live_backing_bytes().total(),
         encoder_leases: mtld3d_core::held_pages::live_encoder_lease_bytes(),
+        open_locks: mtld3d_core::held_pages::live_open_lock_bytes(),
         upload_leases: figures.upload_leases,
         texture_snapshots: figures.texture_snapshots,
         pool_parked: crate::page_box_pool::PAGEBOX_POOL.pooled_bytes() as u64,
@@ -560,12 +561,13 @@ fn page_box_holders(figures: &DeviceFigures) -> PageBoxHolders {
 /// names no `other` and says the rest is not split.
 fn process_page_boxes() -> String {
     format!(
-        "page boxes {} MiB: surfaces {}, vertex/index backing {}, encoder leases {}, pool \
-         parked {}, the rest not split",
+        "page boxes {} MiB: surfaces {}, vertex/index backing {}, encoder leases {}, open \
+         locks {}, pool parked {}, the rest not split",
         mtld3d_core::page_box::live_bytes() >> 20,
         mtld3d_core::held_pages::live_surface_bytes() >> 20,
         mtld3d_core::buffer_backing::live_backing_bytes().total() >> 20,
         mtld3d_core::held_pages::live_encoder_lease_bytes() >> 20,
+        mtld3d_core::held_pages::live_open_lock_bytes() >> 20,
         crate::page_box_pool::PAGEBOX_POOL.pooled_bytes() >> 20
     )
 }

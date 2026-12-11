@@ -218,8 +218,8 @@ releases shared textures.
 
 `make test` runs the end-to-end suite four times: once against the native
 build, without Wine (`test-e2e-native-d3d`, below), and three times under
-`WINE_SDK`. `test-e2e-i686`
-runs the 32-bit suite against the i686 build, and `test-e2e-arm64x` the x64
+`WINE_SDK`, each leg named after its test binaries. `test-e2e-i686`
+runs the 32-bit suite against the i686 build, and `test-e2e-x86_64` the x64
 suite against the ARM64X build, whose ARM64EC half its processes run. Both
 install into the one tree and share one prefix, since the two builds go into
 different directories. The third leg, `test-e2e-arm64`, runs the suite built
@@ -303,7 +303,7 @@ dylib alone, in the profile `stage-build` builds the PE DLLs in.
 `make conformance` runs Wine's own d3d9 test suite against the installed
 builds and compares the failures per site against a baseline: the i386
 `d3d9_test.exe` against the i686 build (`conformance-i686`) and the x86_64
-one against the ARM64X build (`conformance-arm64x`). Both legs run one build
+one against the ARM64X build (`conformance-x86_64`). Both legs run one build
 of those tests, the one the Mach9 release `WINE_RELEASE` pins publishes in
 its `lib/wine/tests`: the baseline names each failing site by its
 `file:line`, which moves between Wine versions. `WINE_TESTS` names that
@@ -311,7 +311,7 @@ directory. Its `{i386,x86_64}-windows/d3d9_test.exe` are the two binaries.
 The unscaled i686 leg also runs `i386-windows/d3d8_test.exe`'s `device`,
 `visual` and `stateblock` subtests against `d3d8.dll` (the runner's
 `--exe8`), whose sites the baseline names under `d3d8/`; `d3d8.dll` is built
-for i686 alone, so the ARM64X legs run none, and it draws through the D3D9
+for i686 alone, so the x86_64 legs run none, and it draws through the D3D9
 device, whose scaled leg already covers the scaled coordinate space, so the
 scaled legs run none either. The runner runs those subtests with Wine's
 `+loaddll` trace and refuses one whose process loaded no `mtld3d.dll` beside
@@ -451,9 +451,9 @@ visible probes `windows/tests/COVERAGE.md` describes, builds with
 benchmarks against both in one Wine tree and prefix, each leg loading its
 own build, in alternating rounds, after one unmeasured round
 of both that the comparison leaves out, which is how a change is checked
-for a slowdown. Both measure the i686 build by default and the
-ARM64X build with `ARCH=arm64x`. Both build the production profile, and
-`bench-ab` adds the perf telemetry.
+for a slowdown. Both measure the i686 build by default and the ARM64X build,
+under the x86_64 benchmark binary, with `ARCH=x86_64`. Both build the
+production profile, and `bench-ab` adds the perf telemetry.
 [`CONTRIBUTING.md`](../CONTRIBUTING.md#benchmarks) explains how to run them
 and how to read the results.
 

@@ -345,10 +345,12 @@ default. In a native host:
 - A host whose own files in the log directory are named
   `<stem>-<number>.log` has them counted in the library's log retention (the
   comment on `log.dir`), so it gives the library a directory of its own.
-- Of the built-in game profiles only `csgo` and `left4dead` can match, since
-  the others need a Windows version resource: `csgo` matches an executable
-  named `csgo.exe` whose `SteamAppId` environment variable is `4465480` or
-  `730`, and `left4dead` one named `left4dead.exe` under `500`.
+- Of the built-in game profiles only `csgo`, `left4dead` and `postal2` can
+  match, by their Steam identities, since the others need a Windows version
+  resource or a PE header: `csgo` matches an executable named `csgo.exe`
+  whose `SteamAppId` environment variable is `4465480` or `730`, `left4dead`
+  one named `left4dead.exe` under `500`, and `postal2` one named
+  `Postal2.exe` under `223470`.
 
 ## Differences from Direct3D 9 on Windows
 

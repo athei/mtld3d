@@ -57,17 +57,31 @@ const HELD_PRESENT_WATCH: Duration = Duration::from_millis(500);
 /// A gate file of this test's own under the prefix's temp directory, and the entry naming it.
 ///
 /// Created here, so the queue that resolves the path at creation finds it.
-/// The entry is leaked: `HarnessConfig::config_entries` is `&'static str`,
-/// and a test runs once per process. The path carries no `;`, the entry
-/// separator.
+/// The file is created new: tests of one tag run in parallel in one process,
+/// and the clock's stamp alone does not tell them apart (a macOS clock reads
+/// whole microseconds), so a name already taken gets the next suffix rather
+/// than a gate another test lifts. The entry is leaked:
+/// `HarnessConfig::config_entries` is `&'static str`. The path carries no
+/// `;`, the entry separator.
 pub fn gate_file(tag: &str) -> (PathBuf, &'static str) {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("clock follows Unix epoch")
         .as_nanos();
-    let path =
-        std::env::temp_dir().join(format!("present-gate-{tag}-{}-{stamp}", std::process::id()));
-    std::fs::File::create(&path).expect("create the presenter gate file");
+    let base = format!("present-gate-{tag}-{}-{stamp}", std::process::id());
+    let mut suffix = 0u32;
+    let path = loop {
+        let path = std::env::temp_dir().join(format!("{base}-{suffix}"));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(_) => break path,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => suffix += 1,
+            Err(error) => panic!("create the presenter gate file {}: {error}", path.display()),
+        }
+    };
     let entry = format!("debug.presentGateFile={}", path.display());
     (path, Box::leak(entry.into_boxed_str()))
 }

@@ -7,8 +7,8 @@ use mtld3d_shared::{
     CreateColorTargetParams, CreateCommandQueueParams, CreateDepthTextureParams,
     CreateSharedTextureParams, DestroyCommandQueueParams, DestroyResourcesBulkParams,
     DetachMetalLayerParams, GetDeviceInfoParams, InPtr, InPtrMut, LogLineKind, MetalHandle,
-    OpenLogParams, OpenSharedTextureParams, PresentClientSurfaceParams, SetCursorOverlayParams,
-    SetPresentWaitPolicyParams, WriteLogParams, identity,
+    OpenLogParams, OpenSharedTextureParams, PresentClientSurfaceParams, RevokeSharedTextureParams,
+    SetCursorOverlayParams, SetPresentWaitPolicyParams, WriteLogParams, identity,
     mtl::{CursorOverlayFlags, DestroyKind},
     mtl_handle::MTLTextureKind,
     record_handle::DeviceRecordHandle,
@@ -802,6 +802,26 @@ pub extern "C" fn create_shared_texture_handler(args: *mut c_void) -> i32 {
     };
     params.name = name;
     STATUS_SUCCESS
+}
+
+/// `RevokeSharedTexture`: end the port's publication of a created shared texture at its release.
+///
+/// Synchronous, on the API thread: once `Release` returns, a request for the
+/// texture's name is answered with nothing. The storage stays filed until the
+/// texture's destroy record reaches the encoder.
+pub extern "C" fn revoke_shared_texture_handler(args: *mut c_void) -> i32 {
+    // SAFETY: unix-call handler params; PE side passes *const RevokeSharedTextureParams.
+    let Some(params) = (unsafe { InPtr::<RevokeSharedTextureParams>::opt(args.cast()) }) else {
+        return -1;
+    };
+    let Some(record) = device_record(params.record_handle, "RevokeSharedTexture") else {
+        return STATUS_UNSUCCESSFUL;
+    };
+    if record.shared_textures().revoke(params.tex_id) {
+        STATUS_SUCCESS
+    } else {
+        STATUS_UNSUCCESSFUL
+    }
 }
 
 pub extern "C" fn destroy_resources_bulk_handler(args: *mut c_void) -> i32 {

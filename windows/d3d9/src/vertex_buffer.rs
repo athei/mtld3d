@@ -3,7 +3,8 @@
 //! Per-buffer `PageBox` backing: a Lock that renames swaps the backing
 //! for a fresh uninit `PageBox`; the old one goes onto the device's
 //! retention pipeline, picked up by the encoder and paired with its
-//! wrapped `MTLBuffer` for GPU-retirement-gated destruction. Renaming
+//! wrapped `MTLBuffer` for GPU-retirement-gated destruction, once no
+//! earlier Lock's pointer addresses it (`mtld3d_core::open_locks`). Renaming
 //! takes contention (`last_submit_seq > coherent_seq`, without
 //! `NOOVERWRITE` or `READONLY`) plus either `DISCARD` or a whole-buffer
 //! range: a contended *partial* Lock keeps the live pointer, the
@@ -26,6 +27,7 @@ use mtld3d_core::{
     },
     dirty_range::DirtyRange,
     ids::BufferId,
+    open_locks::{LockEnd, OpenLocks},
     page_box::PageBox,
 };
 use mtld3d_shared::{InPtr, InPtrMut, OutPtr, ValueIn};
@@ -109,12 +111,14 @@ pub struct VertexBufferInner {
     /// Stamped at Draw snapshot time; read by `lock` to decide whether
     /// a rename is needed.
     last_submit_seq: u64,
-    /// Number of `Lock`s not yet ended by an `Unlock`.
+    /// The `Lock`s not yet ended by an `Unlock`, and the backings renamed under them.
     ///
     /// D3D9 lets a locked buffer be locked again, and every pointer handed
     /// out stays valid until the last `Unlock`, which is the one that
-    /// publishes the writes. An `Unlock` with no lock out is logged once.
-    lock_count: u32,
+    /// publishes the writes. A backing a rename replaces while a lock is
+    /// open is kept here until then. An `Unlock` with no lock out is logged
+    /// once.
+    locks: OpenLocks,
     /// References state blocks hold on this vertex buffer.
     ///
     /// A `D3DPOOL_DEFAULT` vertex buffer a state block keeps alive is a `Reset`
@@ -234,7 +238,7 @@ impl VertexBufferInner {
     /// unless `Staged` + dirty and either locked or under that key.
     #[inline]
     pub fn flush_staged_before_draw(&mut self, dev: &mut DeviceInner) {
-        if self.lock_count == 0 && (!self.draw_time_upload || self.dirty.is_empty()) {
+        if !self.locks.is_open() && (!self.draw_time_upload || self.dirty.is_empty()) {
             return;
         }
         if !matches!(self.map_mode, BufferMapMode::Staged) {
@@ -273,7 +277,7 @@ impl VertexBufferInner {
         dev.push_stage_upload(self.buffer_id, transient, min, max - min);
         // An unlocked buffer has no `Unlock` left to carry the span, so it is
         // done once the upload is queued; a locked one keeps it for its `Unlock`.
-        if self.lock_count == 0 && dev.encoder_status().is_ok() {
+        if !self.locks.is_open() && dev.encoder_status().is_ok() {
             self.dirty.clear();
         }
     }
@@ -365,7 +369,7 @@ impl Direct3DVertexBuffer9 {
             draw_time_upload: staged && info.draw_time_upload,
             backing,
             last_submit_seq: 0,
-            lock_count: 0,
+            locks: OpenLocks::default(),
             state_block_refs: 0,
             priority: 0,
         }));
@@ -483,6 +487,7 @@ unsafe fn finalize_vertex_buffer(this: *mut Direct3DVertexBuffer9) {
         device_inner,
         buffer_id,
         last_submit_seq,
+        mut locks,
         ..
     } = *inner_box;
     if !device_inner.is_null() {
@@ -490,6 +495,9 @@ unsafe fn finalize_vertex_buffer(this: *mut Direct3DVertexBuffer9) {
         // live `DeviceInner`; the device outlives all its child
         // resources per D3D9 lifetime rules.
         let dev = unsafe { &mut *device_inner };
+        // A buffer released while locked still holds the backings renamed
+        // under its open locks.
+        locks.release(|page_box, seq| dev.queue_vbib_retention(buffer_id, page_box, seq));
         dev.retire_released_buffer(buffer_id, current_box, last_submit_seq);
     }
     // SAFETY: both counters reached zero; `this` is the original
@@ -847,7 +855,13 @@ extern "system" fn vb_lock(
                 dev.perf_mut().bump_vb_rename();
                 let renamed_bytes = inner.backing.padded_len();
                 dev.perf_mut().bump_vbib_rename_bytes(renamed_bytes);
-                dev.queue_vbib_retention(buffer_id, old_box, old_seq);
+                // An earlier Lock's pointer may still address the old backing,
+                // which then stays allocated until the last Unlock.
+                inner
+                    .locks
+                    .retire_replaced(old_box, old_seq, |page_box, seq| {
+                        dev.queue_vbib_retention(buffer_id, page_box, seq);
+                    });
                 inner.last_submit_seq = 0;
             }
             LockPlan::WriteInPlace => {}
@@ -878,7 +892,7 @@ extern "system" fn vb_lock(
     };
     // Counted only once the pointer exists: a refused Lock maps nothing for
     // an Unlock to end.
-    inner.lock_count = inner.lock_count.saturating_add(1);
+    inner.locks.begin();
     // SAFETY: `pp_data` is non-null (checked above) and per the D3D9
     // ABI points to a writable `*mut c_void` slot owned by the caller; alignment is not assumed.
     unsafe { OutPtr::write_opt(pp_data, ptr.cast::<c_void>()) };
@@ -893,16 +907,24 @@ extern "system" fn vb_unlock(this: *mut c_void) -> i32 {
         return D3DERR_INVALIDCALL;
     };
     let inner = obj.inner_mut();
-    if inner.lock_count == 0 {
-        mtld3d_shared::log_once_warn!(target: crate::LOG_TARGET, "vb_unlock: Unlock without matching Lock → S_OK");
-    } else {
-        inner.lock_count -= 1;
-        if inner.lock_count != 0 {
-            // An earlier lock is still out and its pointer maps this
-            // backing: the writes publish at the Unlock that ends the last
-            // lock, as D3D9 counts them.
-            return D3D_OK;
+    let buffer_id = inner.buffer_id;
+    // SAFETY: `inner.device_inner` is null or was stamped at `Self::new` from
+    // a live `DeviceInner` that outlives its children.
+    let mut dev = unsafe { inner.device_inner.as_mut() };
+    // A buffer that outlived its device's teardown has no queued draw left
+    // to read a kept backing, so with no device the backing is just dropped.
+    match inner.locks.end(|page_box, seq| {
+        if let Some(dev) = dev.as_deref_mut() {
+            dev.queue_vbib_retention(buffer_id, page_box, seq);
         }
+    }) {
+        LockEnd::Unbalanced => {
+            mtld3d_shared::log_once_warn!(target: crate::LOG_TARGET, "vb_unlock: Unlock without matching Lock → S_OK");
+        }
+        // An earlier lock is still out: the writes publish at the Unlock that
+        // ends the last lock, as D3D9 counts them.
+        LockEnd::StillOpen => return D3D_OK,
+        LockEnd::Closed => {}
     }
     if inner.draw_time_upload {
         // The next draw that reads the buffer uploads `dirty`, so what the
@@ -983,7 +1005,7 @@ fn release_backing_after_upload(inner: &mut VertexBufferInner) {
     // announces, and the only way to carry those writes is to upload the whole
     // buffer out of the CPU copy. Releasing the copy would leave that upload
     // nothing true to carry, so the knob keeps it.
-    if inner.lock_count != 0
+    if inner.locks.is_open()
         || ignore_lock_bounds(inner)
         || !may_release_backing(inner.usage, inner.pool)
         || !inner.backing.may_widen_upload()

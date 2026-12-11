@@ -3,7 +3,7 @@
 //! Plus the stream/index getter round-trip. Streams beyond stream 0 and
 //! `SetStreamSourceFreq` are exercised in `streams.rs`.
 
-use mtld3d_tests::{Harness, Vertex, VertexBuffer};
+use mtld3d_tests::{Harness, IndexBuffer, Vertex, VertexBuffer};
 use mtld3d_types::{
     D3D_OK, D3DCULL_NONE, D3DERR_INVALIDCALL, D3DFMT_INDEX16, D3DFMT_INDEX32, D3DFVF_DIFFUSE,
     D3DFVF_XYZ, D3DLOCK_DISCARD, D3DLOCK_NOOVERWRITE, D3DLOCK_READONLY, D3DPOOL_DEFAULT,
@@ -18,6 +18,24 @@ const BLUE: u32 = 0xFF00_00FF;
 const MAGENTA: u32 = 0xFFFF_00FF;
 const GREEN: u32 = 0xFF00_FF00;
 const RED: u32 = 0xFFFF_0000;
+const YELLOW: u32 = 0xFFFF_FF00;
+/// Presents after a rename, so the draw that read the replaced pages retires.
+///
+/// The read-back before them waits for the frame of the rename, and the frames
+/// after it give the encoder the turns it takes to retire what that frame
+/// queued and the PE side the turns it takes to drop what the encoder let go.
+const RETIRE_PRESENTS: usize = 3;
+/// `PageBox`'s page, the unit the page-box pool sorts parked boxes by.
+const PAGE_BYTES: u32 = 16 * 1024;
+/// Pages of the vertex buffer whose pointer must outlive a rename under it.
+///
+/// No other e2e buffer pads to this many pages, so its class in the
+/// page-box pool holds only the pages this test's renames park.
+const RENAMED_VB_PAGES: u32 = 37;
+/// Pages of the index buffer whose pointer must outlive a rename under it.
+///
+/// A pool class no other e2e buffer uses either.
+const RENAMED_IB_PAGES: u32 = 41;
 
 fn stride() -> u32 {
     u32::try_from(size_of::<Vertex>()).expect("vertex stride fits u32")
@@ -358,6 +376,147 @@ fn dynamic_index_buffer_discard_lock_under_an_open_lock_renames() {
         GREEN,
         "the second draw reads the refilled pages"
     );
+}
+
+/// Let the frames so far retire on the GPU and their retention run.
+fn retire_queued_frames(h: &Harness) {
+    let _ = h.read_pixel(0, 0);
+    for _ in 0..RETIRE_PRESENTS {
+        h.render_once(BLUE, |_| {});
+    }
+}
+
+/// Draw from the bound vertex buffer, then refill it through a DISCARD lock that draw contends.
+///
+/// The refill must map pages other than `open`, the pages an earlier lock
+/// still holds open: a recycled allocation handed out there would alias the
+/// open lock's pointer with the live backing.
+fn draw_then_refill_vertices(h: &Harness, vb: &VertexBuffer<'_>, open: *mut u8, color: u32) {
+    h.render_once(BLUE, |d| {
+        assert_eq!(d.draw_primitive(D3DPT_TRIANGLELIST, 0, 1), D3D_OK);
+        let mut refill = vb.lock(0, 0, D3DLOCK_DISCARD);
+        assert_ne!(
+            refill.mapped(),
+            open,
+            "a DISCARD lock over a queued draw maps pages the open lock does not address"
+        );
+        refill.write(&solid_triangle(color));
+        assert_eq!(refill.unlock(), D3D_OK, "the DISCARD lock's Unlock");
+    });
+}
+
+/// A NOOVERWRITE lock's pointer stays usable after a DISCARD lock renames the buffer under it.
+///
+/// The DISCARD lock comes while a draw of the same frame still reads the
+/// buffer, so it moves the buffer to fresh pages, and the open lock's pointer
+/// addresses the pages it replaced. Those stay allocated until that lock's
+/// `Unlock`, frames after the draw that read them retired. Freed early, they
+/// would go back to the page-box pool, and the next rename of a buffer this
+/// size would take them as its fresh pages; the second rename here checks
+/// that it does not, and that the open lock's writes reach no later draw.
+/// The buffer has a pool class of its own, so no other test's rename can
+/// take the freed pages first.
+#[test]
+fn dynamic_vertex_buffer_lock_pointer_outlives_a_rename_under_it() {
+    let h = Harness::new();
+    let vb = h.create_vertex_buffer(
+        RENAMED_VB_PAGES * PAGE_BYTES,
+        D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY,
+        FVF,
+        D3DPOOL_DEFAULT,
+    );
+    vb.lock(0, 0, D3DLOCK_DISCARD).write(&solid_triangle(GREEN));
+    arm_diffuse(&h);
+    assert_eq!(h.set_stream_source(0, &vb, 0, stride()), D3D_OK);
+    let mut open = vb.lock(0, 0, D3DLOCK_NOOVERWRITE);
+    let base = open.mapped();
+    draw_then_refill_vertices(&h, &vb, base, RED);
+    retire_queued_frames(&h);
+    draw_then_refill_vertices(&h, &vb, base, YELLOW);
+
+    open.write(&solid_triangle(MAGENTA));
+    assert!(
+        open.read::<Vertex>(3).iter().all(|v| v.color == MAGENTA),
+        "the open lock's pointer reads back what was written through it"
+    );
+    assert_eq!(open.unlock(), D3D_OK, "the last Unlock");
+
+    h.render_once(BLUE, |d| {
+        assert_eq!(d.draw_primitive(D3DPT_TRIANGLELIST, 0, 1), D3D_OK);
+    });
+    assert_eq!(
+        h.read_pixel(320, 280),
+        YELLOW,
+        "the draw reads the last DISCARD refill, not what the open lock wrote"
+    );
+    retire_queued_frames(&h);
+}
+
+/// The index-buffer form of [`dynamic_vertex_buffer_lock_pointer_outlives_a_rename_under_it`].
+#[test]
+fn dynamic_index_buffer_lock_pointer_outlives_a_rename_under_it() {
+    let h = Harness::new();
+    let vb = h.create_vertex_buffer(stride() * 6, D3DUSAGE_WRITEONLY, FVF, D3DPOOL_DEFAULT);
+    vb.lock(0, 0, 0).write(&side_by_side_triangles(RED, GREEN));
+    let ib = h.create_index_buffer(
+        RENAMED_IB_PAGES * PAGE_BYTES,
+        D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY,
+        D3DFMT_INDEX16,
+        D3DPOOL_DEFAULT,
+    );
+    ib.lock(0, 0, D3DLOCK_DISCARD)
+        .write(&[0_u16, 1, 2, 0, 1, 2]);
+    arm_two_triangles(&h, &vb);
+    assert_eq!(h.set_indices(&ib), D3D_OK);
+    let mut open = ib.lock(0, 0, D3DLOCK_NOOVERWRITE);
+    let base = open.mapped();
+    draw_then_refill_indices(&h, &ib, base, &[3, 4, 5, 3, 4, 5]);
+    retire_queued_frames(&h);
+    draw_then_refill_indices(&h, &ib, base, &[0, 1, 2, 0, 1, 2]);
+
+    open.write(&[3_u16, 4, 5, 3, 4, 5]);
+    assert_eq!(
+        open.read::<u16>(6),
+        [3, 4, 5, 3, 4, 5],
+        "the open lock's pointer reads back what was written through it"
+    );
+    assert_eq!(open.unlock(), D3D_OK, "the last Unlock");
+
+    h.render_once(BLUE, |d| {
+        assert_eq!(
+            d.draw_indexed_primitive(D3DPT_TRIANGLELIST, 0, 0, 6, 0, 1),
+            D3D_OK
+        );
+    });
+    assert_eq!(
+        h.read_pixel(160, 280),
+        RED,
+        "the draw reads the last DISCARD refill"
+    );
+    assert_eq!(
+        h.read_pixel(480, 280),
+        BLUE,
+        "the indices written through the open lock stay in the replaced pages"
+    );
+    retire_queued_frames(&h);
+}
+
+/// The index-buffer form of [`draw_then_refill_vertices`], drawing the first triangle of `ib`.
+fn draw_then_refill_indices(h: &Harness, ib: &IndexBuffer<'_>, open: *mut u8, indices: &[u16]) {
+    h.render_once(BLUE, |d| {
+        assert_eq!(
+            d.draw_indexed_primitive(D3DPT_TRIANGLELIST, 0, 0, 6, 0, 1),
+            D3D_OK
+        );
+        let mut refill = ib.lock(0, 0, D3DLOCK_DISCARD);
+        assert_ne!(
+            refill.mapped(),
+            open,
+            "a DISCARD lock over a queued draw maps pages the open lock does not address"
+        );
+        refill.write(indices);
+        assert_eq!(refill.unlock(), D3D_OK, "the DISCARD lock's Unlock");
+    });
 }
 
 /// A 32-bit index buffer's overlapping plain partial lock keeps each queued draw's indices.

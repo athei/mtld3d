@@ -2,7 +2,8 @@
 //!
 //! The last tests open a texture an extended device created shared instead:
 //! its handle opens on another extended device as the same storage, and
-//! names nothing once the created texture is released.
+//! names nothing once the created texture is released, even while a process
+//! that inherited the handle's resource runs.
 //!
 //! The textures to open come from a Direct3D 11 device of the test process,
 //! whose runtime shares its textures through Metal: what it draws an extended
@@ -21,7 +22,7 @@ use core::ffi::c_void;
 use mtld3d_tests::{
     Factory, Harness, HarnessConfig, PosColorVertex, SharedHandle, Surface, Texture,
     TexturedVertex,
-    os::{D3d11Device, D3d11Texture},
+    os::{D3d11Device, D3d11Texture, spawn_suspended_child},
 };
 use mtld3d_types::{
     D3D_OK, D3DCLEAR_TARGET, D3DCLEAR_ZBUFFER, D3DCMP_LESS, D3DERR_INVALIDCALL,
@@ -730,6 +731,38 @@ fn the_handle_of_a_released_shared_texture_opens_nothing() {
         (hr, texture.is_none()),
         (D3DERR_INVALIDCALL, true),
         "an open after the release"
+    );
+    h.render_once(GREEN, |_| {});
+    assert_eq!(h.read_pixel(1, 1), GREEN, "the device renders after it");
+}
+
+/// A released texture's handle opens nothing while a process created during its life runs.
+///
+/// Wine hands out the texture's D3DKMT resource handle as inheritable, so a
+/// process created with handle inheritance while the texture lives, as every
+/// `std::process::Command` child is, keeps the resource and its global handle
+/// alive until it exits. The child here is a suspended copy of this
+/// executable; the guard [`spawn_suspended_child`] returns ends it when it
+/// drops or when the test process exits, so a failure leaves no process behind.
+#[test]
+fn a_child_process_keeps_no_released_shared_texture_open() {
+    let h = extended();
+    let (created, handle) = created_shared(&h, 0, D3DFMT_A8R8G8B8);
+    let child = spawn_suspended_child();
+    drop(created);
+    let (hr, texture) = try_open(&h, (SIZE, SIZE), 1, 0, D3DFMT_A8R8G8B8, handle);
+    assert_eq!(
+        (hr, texture.is_none()),
+        (D3DERR_INVALIDCALL, true),
+        "an open after the release, while the child holds the resource's handle"
+    );
+    drop(texture);
+    drop(child);
+    let (hr, texture) = try_open(&h, (SIZE, SIZE), 1, 0, D3DFMT_A8R8G8B8, handle);
+    assert_eq!(
+        (hr, texture.is_none()),
+        (D3DERR_INVALIDCALL, true),
+        "an open after the child exited"
     );
     h.render_once(GREEN, |_| {});
     assert_eq!(h.read_pixel(1, 1), GREEN, "the device renders after it");
