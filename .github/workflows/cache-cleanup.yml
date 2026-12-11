@@ -1,30 +1,45 @@
 name: cache-cleanup
 
-# Deletes every Actions cache a pull request's runs saved once the pull
-# request closes, merged or not. Those caches are scoped to the pull request's
-# merge ref, which no other run can restore from, so they only take room from
-# main's caches under the repository's cache limit until GitHub evicts them.
+# Deletes every Actions cache a closed pull request's runs saved, merged or
+# not. Those caches are scoped to the pull request's merge ref, which no other
+# run can restore from, so they only take room from main's caches under the
+# repository's cache limit until GitHub evicts them.
 #
-# `pull_request_target` rather than `pull_request`: a fork's pull request gets
-# a read-only token under `pull_request`, which cannot delete caches. This
-# runs from the default branch, checks nothing out and runs none of the pull
-# request's code, so the write token it gets is safe to hold.
+# A daily sweep rather than a trigger on the pull request's close: GitHub
+# refuses `pull_request_target` on a public repository unless an Actions
+# policy allows it, and `pull_request` gives a fork's pull request a read-only
+# token, which cannot delete caches. A push to main would miss a pull request
+# closed without merging. So a closed pull request's caches live at most a
+# day. It checks nothing out and reads only the API.
 on:
-  pull_request_target:
-    types: [closed]
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_dispatch:
 
 permissions:
-  # The cache deletion.
+  # Listing and deleting the caches.
   actions: write
+  # Each pull request's state.
+  pull-requests: read
 
 jobs:
-  delete:
+  sweep:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Delete the pull request's caches
+      - name: Delete the caches of closed pull requests
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: gh cache delete --all --ref "refs/pull/$PR_NUMBER/merge" --succeed-on-no-caches
+        run: |
+          prs=$(gh cache list --limit 1000 --json ref --jq '.[].ref' \
+            | sed -n 's|^refs/pull/\([0-9][0-9]*\)/merge$|\1|p' | sort -un)
+          for pr in $prs; do
+            state=$(gh pr view "$pr" --json state --jq .state)
+            if [ "$state" = OPEN ]; then
+              echo "#$pr is open; its caches stay"
+              continue
+            fi
+            gh cache delete --all --ref "refs/pull/$pr/merge" --succeed-on-no-caches
+            echo "#$pr is $state; deleted its caches"
+          done
