@@ -10,15 +10,21 @@
 //! `MTLD3D_CONFIG` both beat it key by key, so a user can take one option back
 //! without losing the rest of the profile.
 //!
-//! A profile is keyed by the version resource the vendor linked into the image,
-//! not by a path, so it follows the game wherever it is installed and cannot
-//! catch an unrelated program that happens to share a file name. An image that
-//! carries no version resource is keyed by the Steam app id instead, which
-//! Steam sets in the environment of every game it starts.
+//! A profile is keyed by the executable's name and by facts about the process
+//! that only the game carries, not by a path, so it follows the game wherever
+//! it is installed and cannot catch an unrelated program that happens to share
+//! a file name. A profile lists one or more identities, and any one of them
+//! proves the process is the game. An identity is a set of pins that must all
+//! hold: fields of the version resource the vendor linked into the image, the
+//! Steam app id Steam sets in the environment of every game it starts, or, for
+//! an image with neither, the image's link stamp and size, which name one
+//! exact build.
 //!
 //! Pure logic: the PE side supplies the executable's name, the raw
-//! `VS_VERSIONINFO` blob and the `SteamAppId` variable, so everything here is
-//! host-testable.
+//! `VS_VERSIONINFO` blob, the `SteamAppId` variable and the image's
+//! `TimeDateStamp` and `SizeOfImage`, so everything here is host-testable.
+
+use core::fmt;
 
 use log::info;
 
@@ -26,9 +32,10 @@ use super::LOG_TARGET;
 
 /// The profiles mtld3d ships.
 ///
-/// Every entry pins at least one version-resource field, or a Steam app id for
-/// an image without a version resource, so a rule can never fire on a
-/// same-named program from someone else.
+/// Every entry lists at least one identity and every identity at least one
+/// pin: a version-resource field, a Steam app id, or, for an image with
+/// neither, its link stamp and size. So a rule can never fire on a same-named
+/// program from someone else.
 static PROFILES: &[AppProfile] = &[
     // Counter-Strike: Global Offensive, the legacy build.
     //
@@ -49,10 +56,7 @@ static PROFILES: &[AppProfile] = &[
     AppProfile {
         name: "csgo",
         exes: &["csgo.exe"],
-        company: None,
-        product: None,
-        original_filename: None,
-        steam_apps: &[4_465_480, 730],
+        identities: &[&[Pin::SteamApp(4_465_480)], &[Pin::SteamApp(730)]],
         settings: "adapter.spoof=amd;buffer.drawTimeUpload=true",
     },
     // Fallout 3.
@@ -83,10 +87,10 @@ static PROFILES: &[AppProfile] = &[
     AppProfile {
         name: "fallout3",
         exes: &["Fallout3.exe", "FalloutLauncher.exe"],
-        company: Some("Bethesda Softworks"),
-        product: Some("Fallout 3"),
-        original_filename: None,
-        steam_apps: &[],
+        identities: &[&[
+            Pin::Company("Bethesda Softworks"),
+            Pin::Product("Fallout 3"),
+        ]],
         settings: "adapter.spoof=nvidia",
     },
     // Fallout: New Vegas.
@@ -98,10 +102,10 @@ static PROFILES: &[AppProfile] = &[
     AppProfile {
         name: "falloutnv",
         exes: &["FalloutNV.exe", "FalloutNVLauncher.exe"],
-        company: Some("Bethesda Softworks"),
-        product: Some("New Vegas"),
-        original_filename: None,
-        steam_apps: &[],
+        identities: &[&[
+            Pin::Company("Bethesda Softworks"),
+            Pin::Product("New Vegas"),
+        ]],
         settings: "adapter.spoof=nvidia",
     },
     // Grand Theft Auto IV.
@@ -120,10 +124,10 @@ static PROFILES: &[AppProfile] = &[
     AppProfile {
         name: "gta-iv",
         exes: &["GTAIV.exe"],
-        company: Some("Rockstar Games"),
-        product: Some("Grand Theft Auto IV"),
-        original_filename: None,
-        steam_apps: &[],
+        identities: &[&[
+            Pin::Company("Rockstar Games"),
+            Pin::Product("Grand Theft Auto IV"),
+        ]],
         settings: "adapter.spoof=amd;caps.dfFormats=false;depth.aliasSameSize=true",
     },
     // Halo 2.
@@ -135,10 +139,11 @@ static PROFILES: &[AppProfile] = &[
     AppProfile {
         name: "halo2",
         exes: &["halo2.exe"],
-        company: Some("Microsoft Corporation"),
-        product: Some("Halo 2 for Windows Vista"),
-        original_filename: Some("Halo2.exe"),
-        steam_apps: &[],
+        identities: &[&[
+            Pin::Company("Microsoft Corporation"),
+            Pin::Product("Halo 2 for Windows Vista"),
+            Pin::OriginalFilename("Halo2.exe"),
+        ]],
         settings: "buffer.ignoreLockBounds=true",
     },
     // Left 4 Dead.
@@ -159,10 +164,7 @@ static PROFILES: &[AppProfile] = &[
     AppProfile {
         name: "left4dead",
         exes: &["left4dead.exe"],
-        company: None,
-        product: None,
-        original_filename: None,
-        steam_apps: &[500],
+        identities: &[&[Pin::SteamApp(500)]],
         settings: "adapter.spoof=amd;buffer.drawTimeUpload=true",
     },
     // The Elder Scrolls IV: Oblivion.
@@ -185,11 +187,39 @@ static PROFILES: &[AppProfile] = &[
     AppProfile {
         name: "oblivion",
         exes: &["Oblivion.exe"],
-        company: Some("Bethesda Softworks"),
-        product: Some("TES4: Oblivion"),
-        original_filename: None,
-        steam_apps: &[],
+        identities: &[&[
+            Pin::Company("Bethesda Softworks"),
+            Pin::Product("TES4: Oblivion"),
+        ]],
         settings: "adapter.spoof=nvidia",
+    },
+    // POSTAL 2.
+    //
+    // Every area it loads brings fixed-function state it has not drawn with
+    // before, and each new combination is a shader library and a pipeline of
+    // its own. Under `shader.asyncCompile` a draw whose build is still running
+    // is left out of its frame when everything it draws into is rebuilt every
+    // frame. The game draws into the back buffer under the discard swap effect
+    // and clears depth and stencil whole every frame, so every such draw is
+    // left out, and surfaces flicker or drop out for a moment in each new
+    // area. With the option off the frame waits for the build instead: a short
+    // stutter the first time an area needs new shaders, and no surface goes
+    // missing.
+    //
+    // The GOG release of patch 5100 carries no version resource and does not
+    // run under Steam, so it is pinned on its image's link stamp and size. The
+    // Steam release is pinned on its app id.
+    AppProfile {
+        name: "postal2",
+        exes: &["Postal2.exe"],
+        identities: &[
+            &[Pin::SteamApp(223_470)],
+            &[Pin::Image {
+                stamp: 0x643F_FE0D,
+                size: 0x5_F000,
+            }],
+        ],
+        settings: "shader.asyncCompile=false",
     },
     // World of Warcraft, the 1.12 and 3.3.5 clients alike.
     //
@@ -220,10 +250,10 @@ static PROFILES: &[AppProfile] = &[
     AppProfile {
         name: "wow",
         exes: &["WoW.exe"],
-        company: Some("Blizzard Entertainment"),
-        product: Some("World of Warcraft"),
-        original_filename: None,
-        steam_apps: &[],
+        identities: &[&[
+            Pin::Company("Blizzard Entertainment"),
+            Pin::Product("World of Warcraft"),
+        ]],
         settings: "query.flushImmediate=true;query.eventImmediate=true;display.maxResolutions=32",
     },
 ];
@@ -235,12 +265,10 @@ static PROFILES: &[AppProfile] = &[
 /// every present and future key is available to one without new code.
 pub struct AppProfile {
     name: &'static str,
+    /// The game's executables that get the settings.
     exes: &'static [&'static str],
-    company: Option<&'static str>,
-    product: Option<&'static str>,
-    original_filename: Option<&'static str>,
-    /// The Steam app ids the profile accepts; empty places no constraint.
-    steam_apps: &'static [u32],
+    /// Any one identity proves the process belongs to the game.
+    identities: &'static [&'static [Pin]],
     settings: &'static str,
 }
 
@@ -257,50 +285,101 @@ impl AppProfile {
         self.settings
     }
 
-    /// Whether this profile applies to `id`.
+    /// The identity that proves `id` is this profile's game, if one does.
     ///
     /// The executable name has to equal one of the profile's names,
-    /// case-insensitively. Each version field the profile pins is an additional
-    /// case-insensitive substring test, so `Rockstar Games` also matches a
-    /// `CompanyName` of `Rockstar Games, Inc.`. A profile that lists Steam app
-    /// ids also needs the process to carry one of them. The pins hold for every
+    /// case-insensitively, and then one identity has to hold: every pin in it
+    /// holds. An empty identity never holds. The identities hold for every
     /// listed executable alike.
-    fn matches(&self, id: &AppIdentity) -> bool {
-        self.exes.iter().any(|exe| id.exe.eq_ignore_ascii_case(exe))
-            && field_matches(self.company, &id.company)
-            && field_matches(self.product, &id.product)
-            && field_matches(self.original_filename, &id.original_filename)
-            && (self.steam_apps.is_empty()
-                || id
-                    .steam_app
-                    .is_some_and(|app| self.steam_apps.contains(&app)))
+    fn matches(&self, id: &AppIdentity) -> Option<&'static [Pin]> {
+        if !self.exes.iter().any(|exe| id.exe.eq_ignore_ascii_case(exe)) {
+            return None;
+        }
+        self.identities
+            .iter()
+            .copied()
+            .find(|pins| !pins.is_empty() && pins.iter().all(|pin| pin.holds(id)))
+    }
+}
+
+/// One fact about the process; every pin of an identity must hold.
+enum Pin {
+    /// A case-insensitive substring of the version resource's `CompanyName`.
+    Company(&'static str),
+    /// A case-insensitive substring of the version resource's `ProductName`.
+    Product(&'static str),
+    /// A case-insensitive substring of the version resource's `OriginalFilename`.
+    OriginalFilename(&'static str),
+    /// The Steam app id the process was started under.
+    SteamApp(u32),
+    /// The image's `TimeDateStamp` and `SizeOfImage`, which name one exact build.
+    ///
+    /// The last resort, for an image with no version strings and no Steam app
+    /// id: it matches that one build and no other.
+    Image { stamp: u32, size: u32 },
+}
+
+impl Pin {
+    /// Whether this fact is true of `id`.
+    ///
+    /// A version field is a substring test, so `Rockstar Games` also matches a
+    /// `CompanyName` of `Rockstar Games, Inc.`.
+    fn holds(&self, id: &AppIdentity) -> bool {
+        match self {
+            Self::Company(want) => contains_ignore_case(&id.company, want),
+            Self::Product(want) => contains_ignore_case(&id.product, want),
+            Self::OriginalFilename(want) => contains_ignore_case(&id.original_filename, want),
+            Self::SteamApp(app) => id.steam_app == Some(*app),
+            Self::Image { stamp, size } => id.image == Some((*stamp, *size)),
+        }
+    }
+}
+
+impl fmt::Display for Pin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Company(want) => write!(f, "company {want:?}"),
+            Self::Product(want) => write!(f, "product {want:?}"),
+            Self::OriginalFilename(want) => write!(f, "original filename {want:?}"),
+            Self::SteamApp(app) => write!(f, "steam app {app}"),
+            Self::Image { stamp, size } => write!(f, "image {}", image_text(*stamp, *size)),
+        }
     }
 }
 
 /// Who the running application is.
 ///
 /// The executable's file name, the three `VS_VERSIONINFO` strings a vendor
-/// sets at link time, and the Steam app id the process was started under. The
-/// version strings are empty when the image carries no version resource, which
-/// leaves it matchable by name alone.
+/// sets at link time, the Steam app id the process was started under, and the
+/// image's link stamp and size. The version strings are empty when the image
+/// carries no version resource.
 pub struct AppIdentity {
     exe: String,
     company: String,
     product: String,
     original_filename: String,
     steam_app: Option<u32>,
+    /// `TimeDateStamp` and `SizeOfImage` of the main image, `None` when unread.
+    image: Option<(u32, u32)>,
 }
 
 impl AppIdentity {
-    /// Build an identity from the executable's name, version resource and Steam app id.
+    /// Build an identity from the executable's name, version resource, Steam app id and image.
     ///
     /// `version_blob` is the raw `RT_VERSION` resource as UTF-16 units, or
     /// `None` for an image that has none. `steam_app_id_var` is the value of
     /// the `SteamAppId` environment variable, or `None` when it is unset. A
     /// value that is empty, 0, or anything but decimal digits that fit a `u32`
-    /// carries no id (`steam_app_id`).
+    /// carries no id (`steam_app_id`). `image` is the main image's
+    /// `TimeDateStamp` and `SizeOfImage`, or `None` where there is no PE header
+    /// to read or its stamp or size is zero.
     #[must_use]
-    pub fn new(exe: String, version_blob: Option<&[u16]>, steam_app_id_var: Option<&str>) -> Self {
+    pub fn new(
+        exe: String,
+        version_blob: Option<&[u16]>,
+        steam_app_id_var: Option<&str>,
+        image: Option<(u32, u32)>,
+    ) -> Self {
         let runs = version_blob.map_or_default(utf16_runs);
         Self {
             exe,
@@ -308,36 +387,50 @@ impl AppIdentity {
             product: value_after(&runs, "ProductName"),
             original_filename: value_after(&runs, "OriginalFilename"),
             steam_app: steam_app_id_var.and_then(steam_app_id),
+            image,
         }
     }
 }
 
 /// The built-in profile for this application, if it has one.
 ///
-/// Logs the outcome either way: which profile took effect and the options it
-/// sets, or that none did. Both answers are the first thing to establish when a
-/// game behaves differently than its options say it should. A miss also logs
-/// the image's company and product and the Steam app id, so a new profile can
-/// be keyed from a user's log.
+/// Logs the outcome either way: which profile took effect, the identity that
+/// proved it and the options it sets, or that none did. Both answers are the
+/// first thing to establish when a game behaves differently than its options
+/// say it should. A miss also logs every fact a pin can test, so a new profile
+/// can be keyed from a user's log.
 #[must_use]
 pub fn lookup(id: &AppIdentity) -> Option<&'static AppProfile> {
-    let profile = PROFILES.iter().find(|p| p.matches(id));
-    let steam_app = id
-        .steam_app
-        .map_or_else(|| "none".to_owned(), |app| app.to_string());
-    match profile {
-        Some(p) => info!(
+    let found = PROFILES
+        .iter()
+        .find_map(|p| p.matches(id).map(|pins| (p, pins)));
+    let Some((profile, pins)) = found else {
+        let steam_app = id
+            .steam_app
+            .map_or_else(|| "none".to_owned(), |app| app.to_string());
+        let image = id.image.map_or_else(
+            || "none".to_owned(),
+            |(stamp, size)| image_text(stamp, size),
+        );
+        info!(
             target: LOG_TARGET,
-            "app profile: {} matched {} ({}, {}, steam app {steam_app}): {}",
-            p.name, id.exe, id.company, id.product, p.settings
-        ),
-        None => info!(
-            target: LOG_TARGET,
-            "app profile: none for {} ({:?}, {:?}, steam app {steam_app})",
-            id.exe, id.company, id.product
-        ),
-    }
-    profile
+            "app profile: none for {} (company {:?}, product {:?}, original filename {:?}, \
+             steam app {steam_app}, image {image})",
+            id.exe, id.company, id.product, id.original_filename
+        );
+        return None;
+    };
+    let held = pins
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    info!(
+        target: LOG_TARGET,
+        "app profile: {} matched {} by {held}: {}",
+        profile.name, id.exe, profile.settings
+    );
+    Some(profile)
 }
 
 /// The built-in profile called `name`, whatever application it matches.
@@ -360,15 +453,16 @@ fn steam_app_id(digits: &str) -> Option<u32> {
     digits.parse().ok().filter(|&id| id != 0)
 }
 
-/// Whether an optional substring constraint holds, case-insensitively.
-///
-/// A profile that leaves the field unset places no constraint at all.
-fn field_matches(constraint: Option<&str>, actual: &str) -> bool {
-    constraint.is_none_or(|want| {
-        actual
-            .to_ascii_lowercase()
-            .contains(&want.to_ascii_lowercase())
-    })
+/// Whether `actual` contains `want`, case-insensitively.
+fn contains_ignore_case(actual: &str, want: &str) -> bool {
+    actual
+        .to_ascii_lowercase()
+        .contains(&want.to_ascii_lowercase())
+}
+
+/// An image's link stamp and size as the log prints them and a pin names them.
+fn image_text(stamp: u32, size: u32) -> String {
+    format!("stamp {stamp:#010x} size {size:#x}")
 }
 
 /// The value a `VS_VERSIONINFO` string entry carries under `key`.
