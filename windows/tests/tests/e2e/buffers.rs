@@ -25,6 +25,17 @@ const YELLOW: u32 = 0xFFFF_FF00;
 /// after it give the encoder the turns it takes to retire what that frame
 /// queued and the PE side the turns it takes to drop what the encoder let go.
 const RETIRE_PRESENTS: usize = 3;
+/// `PageBox`'s page, the unit the page-box pool sorts parked boxes by.
+const PAGE_BYTES: u32 = 16 * 1024;
+/// Pages of the vertex buffer whose pointer must outlive a rename under it.
+///
+/// No other e2e buffer pads to this many pages, so its class in the
+/// page-box pool holds only the pages this test's renames park.
+const RENAMED_VB_PAGES: u32 = 37;
+/// Pages of the index buffer whose pointer must outlive a rename under it.
+///
+/// A pool class no other e2e buffer uses either.
+const RENAMED_IB_PAGES: u32 = 41;
 
 fn stride() -> u32 {
     u32::try_from(size_of::<Vertex>()).expect("vertex stride fits u32")
@@ -349,11 +360,13 @@ fn draw_then_refill_vertices(h: &Harness, vb: &VertexBuffer<'_>, open: *mut u8, 
 /// would go back to the page-box pool, and the next rename of a buffer this
 /// size would take them as its fresh pages; the second rename here checks
 /// that it does not, and that the open lock's writes reach no later draw.
+/// The buffer has a pool class of its own, so no other test's rename can
+/// take the freed pages first.
 #[test]
 fn dynamic_vertex_buffer_lock_pointer_outlives_a_rename_under_it() {
     let h = Harness::new();
     let vb = h.create_vertex_buffer(
-        stride() * 3,
+        RENAMED_VB_PAGES * PAGE_BYTES,
         D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY,
         FVF,
         D3DPOOL_DEFAULT,
@@ -392,7 +405,7 @@ fn dynamic_index_buffer_lock_pointer_outlives_a_rename_under_it() {
     let vb = h.create_vertex_buffer(stride() * 6, D3DUSAGE_WRITEONLY, FVF, D3DPOOL_DEFAULT);
     vb.lock(0, 0, 0).write(&side_by_side_triangles(RED, GREEN));
     let ib = h.create_index_buffer(
-        12,
+        RENAMED_IB_PAGES * PAGE_BYTES,
         D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY,
         D3DFMT_INDEX16,
         D3DPOOL_DEFAULT,

@@ -2,8 +2,8 @@
 //!
 //! The open-lock gauge is process-wide and `cargo test` runs tests as threads
 //! of one process. Only these tests charge it, and every one that keeps a
-//! backing holds `GAUGE` while it does, so the test that asserts deltas on the
-//! gauge sees no other test's bytes.
+//! backing holds the lock `gauge()` takes while it does, so the test that
+//! asserts deltas on the gauge sees no other test's bytes.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -13,14 +13,13 @@ use crate::{held_pages::live_open_lock_bytes, page_box::PAGE_SIZE};
 /// What a retention queue that was handed nothing holds.
 const NOTHING_QUEUED: [(usize, u64); 0] = [];
 
-/// The lock every test that keeps a backing holds.
-///
-/// A `static` because the resource is process-wide: the open-lock gauge is,
-/// and the tests share the process.
-static GAUGE: Mutex<()> = Mutex::new(());
-
 /// Hold the open-lock gauge for the calling test.
 fn gauge() -> MutexGuard<'static, ()> {
+    /// The lock every test that keeps a backing holds.
+    ///
+    /// A `static` because the resource is process-wide: the open-lock gauge
+    /// is, and the tests share the process.
+    static GAUGE: Mutex<()> = Mutex::new(());
     GAUGE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
