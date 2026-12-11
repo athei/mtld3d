@@ -1745,19 +1745,30 @@ pub fn run_in_private_log_child_with(child_name: &str, filter: &str, entries: &s
 
 /// A workload child that has ended, with the private directory it logged into.
 ///
-/// The child's log is copied into this process's log directory the moment
-/// the child ends, because a failed check ends this process at once (the
-/// harness's panic hook) and nothing after it runs: the copy is how the log
-/// of a child whose test failed reaches the directory a run collects, which
-/// is the `e2e-logs-<leg>` artifact on CI. [`Self::remove`] takes the copy
-/// and the private directory away once every check has passed.
+/// The child's log is kept in this process's log directory from the moment
+/// the child ends ([`KeptChildLogs`]). [`Self::remove`] takes the copy and
+/// the private directory away once every check has passed.
 pub struct PrivateLogChild {
     /// The child's exit status and captured streams.
     output: std::process::Output,
     /// The directory only the child logged into.
     dir: std::path::PathBuf,
     /// The copies of the child's logs in this process's log directory.
-    kept: Vec<std::path::PathBuf>,
+    kept: KeptChildLogs,
+}
+
+/// The copies of a workload child's logs in this process's log directory, until its checks pass.
+///
+/// A child logs into a directory of its own, which no run collects. A
+/// failed check ends this process at once (the harness's panic hook), and
+/// nothing after it runs, so the copy is made the moment the child ends,
+/// before any check, and [`Self::remove`] takes it away after the last one:
+/// a test that fails leaves its child's log in the directory a run collects,
+/// the `e2e-logs-<leg>` artifact on CI and `mtld3d-logs` beside the test
+/// executable locally.
+pub struct KeptChildLogs {
+    /// The copies' paths.
+    copies: Vec<std::path::PathBuf>,
 }
 
 impl PrivateLogChild {
@@ -1773,10 +1784,54 @@ impl PrivateLogChild {
 
     /// Remove the private directory and the kept copies, for a child whose test passed.
     pub fn remove(self) {
-        for kept in &self.kept {
-            std::fs::remove_file(kept).expect("remove the kept copy of the child's log");
-        }
         std::fs::remove_dir_all(self.dir()).expect("remove the child's private directory");
+        self.kept.remove();
+    }
+}
+
+impl KeptChildLogs {
+    /// Copy the logs a workload child left in `dir` into this process's log directory.
+    ///
+    /// A copy is `<test>.<log stem>.layer-log`, the test's path with `.` for
+    /// `::` (no Windows file name holds a `:`) and the child's own log name
+    /// without its `.log`, which names the child's executable and pid. The
+    /// extension is the one the e2e runner gives the layer log of a process
+    /// that failed: CI uploads it, the runner keeps the newest ten, and the
+    /// layer's retention, which reads only `<exe>-<pid>.log` names, leaves it
+    /// alone. A `dir` the child never created, since it logged nothing,
+    /// keeps nothing.
+    pub fn of(dir: &std::path::Path) -> Self {
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Self { copies: Vec::new() };
+            }
+            Err(error) => panic!("read the child's log directory {}: {error}", dir.display()),
+        };
+        let logs = log_directory();
+        std::fs::create_dir_all(&logs).expect("create this process's log directory");
+        let test = current_test_path().replace("::", ".");
+        let copies = entries
+            .map(|entry| entry.expect("read a directory entry").path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "log"))
+            .map(|log| {
+                let stem = log
+                    .file_stem()
+                    .expect("a log file has a name")
+                    .to_string_lossy();
+                let kept = logs.join(format!("{test}.{stem}.layer-log"));
+                std::fs::copy(&log, &kept).expect("copy the child's log into the log directory");
+                kept
+            })
+            .collect();
+        Self { copies }
+    }
+
+    /// Remove the copies, for a child whose checks passed.
+    pub fn remove(self) {
+        for copy in &self.copies {
+            std::fs::remove_file(copy).expect("remove the kept copy of the child's log");
+        }
     }
 }
 
@@ -1818,39 +1873,10 @@ pub fn spawn_private_log_child(child_name: &str, filter: &str, entries: &str) ->
         config = format!("{entries};{config}");
     }
     let output = run_child(&mut command, &config);
-    let kept = keep_child_logs(&dir, &test);
+    let kept = KeptChildLogs::of(&dir);
     let output = output.expect("run the workload child");
     assert_child_started_one_test(&output, child_name);
     PrivateLogChild { output, dir, kept }
-}
-
-/// Copy every log a workload child left in `dir` into this process's log directory.
-///
-/// A copy is `<test>.<log stem>.layer-log`, the test's path with `.` for
-/// `::` (no Windows file name holds a `:`) and the child's own log name
-/// without its `.log`, which names the child's executable and pid. The
-/// extension is the one the e2e runner gives the layer log of a process
-/// that failed: CI uploads it, the runner keeps the newest ten, and the
-/// layer's retention, which reads only `<exe>-<pid>.log` names, leaves it
-/// alone. Returns the copies' paths.
-fn keep_child_logs(dir: &std::path::Path, test: &str) -> Vec<std::path::PathBuf> {
-    let logs = log_directory();
-    std::fs::create_dir_all(&logs).expect("create this process's log directory");
-    let test = test.replace("::", ".");
-    std::fs::read_dir(dir)
-        .expect("read the child's private directory")
-        .map(|entry| entry.expect("read a directory entry").path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "log"))
-        .map(|log| {
-            let stem = log
-                .file_stem()
-                .expect("a log file has a name")
-                .to_string_lossy();
-            let kept = logs.join(format!("{test}.{stem}.layer-log"));
-            std::fs::copy(&log, &kept).expect("copy the child's log into the log directory");
-            kept
-        })
-        .collect()
 }
 
 /// Flip `PresentationInterval` twice, one Present after each Reset.

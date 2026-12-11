@@ -74,10 +74,13 @@ use mtld3d_types::{
     D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_COUNT2, D3DTTFF_DISABLE, D3DUSAGE_WRITEONLY,
 };
 
-use crate::bench::{
-    Class, Direction, IDENTITY_ROWS, LayerLog, Metrics, Model, STRIDE, TEXTURED_DECL, TscClock,
-    Value, grid, log_dir, material_ps, material_vs, ms, nearest_rank, ok, pattern_texture, ratio,
-    rs, world_rows, write_report,
+use crate::{
+    bench::{
+        Class, Direction, IDENTITY_ROWS, LayerLog, Metrics, Model, STRIDE, TEXTURED_DECL, TscClock,
+        Value, grid, log_dir, material_ps, material_vs, ms, nearest_rank, ok, pattern_texture,
+        ratio, rs, world_rows, write_report,
+    },
+    device::KeptChildLogs,
 };
 
 const WIDTH: u32 = 1280;
@@ -834,6 +837,8 @@ struct Measured {
 /// The copy runs this test ([`current_test_path`]), which picks its part by
 /// the copy's name. Its layer log is the one file in `mtld3d-logs` beside
 /// it; it is read and removed, so the next process's is the only one again.
+/// A copy stays in this process's log directory ([`KeptChildLogs`]) until
+/// the checks here pass.
 ///
 /// # Panics
 /// Panics if the child fails, does not report exactly one test passed, or
@@ -846,6 +851,8 @@ fn spawn(exe: &Path, dir: &Path) -> Child {
         .env("RUST_LOG", CHILD_LOG_FILTER);
     let spawned = SystemTime::now();
     let output = run_child(&mut command, CHILD_ENTRIES).expect("run a cold-start child");
+    let logs = dir.join("mtld3d-logs");
+    let kept = KeptChildLogs::of(&logs);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success(),
@@ -863,7 +870,6 @@ fn spawn(exe: &Path, dir: &Path) -> Child {
                 exe.display()
             )
         });
-    let logs = dir.join("mtld3d-logs");
     let entries: Vec<PathBuf> = fs::read_dir(&logs)
         .expect("list the child's logs")
         .flatten()
@@ -882,6 +888,7 @@ fn spawn(exe: &Path, dir: &Path) -> Child {
     let log =
         String::from_utf8_lossy(&fs::read(&entries[0]).expect("read the child's log")).into_owned();
     fs::remove_file(&entries[0]).expect("remove the child's log");
+    kept.remove();
     let since = |at: u64| {
         let spawned = unix_nanos(spawned);
         Duration::from_nanos(at.saturating_sub(spawned))

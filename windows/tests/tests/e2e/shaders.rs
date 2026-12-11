@@ -20,7 +20,9 @@ use mtld3d_types::{
     D3DTOP_SELECTARG1, D3DTSS_COLORARG1, D3DTSS_COLOROP, D3DVERTEXELEMENT9,
 };
 
-use super::device::{PRIVATE_LOG_FILTER, await_logged_lines, run_in_private_log_child, running_as};
+use super::device::{
+    KeptChildLogs, PRIVATE_LOG_FILTER, await_logged_lines, run_in_private_log_child, running_as,
+};
 
 /// `vs_2_0`: `dcl_position v0; mov oPos, v0;`
 const VS_BC: [u32; 8] = [
@@ -561,13 +563,14 @@ fn pipeline_cache_replays_after_process_restart() {
         // window a harness on another thread of this process holds open while
         // it creates an interface of its own.
         let output = run_child(&mut command, "").expect("run replay child");
+        let logs = dir.join("mtld3d-logs");
+        let kept = KeptChildLogs::of(&logs);
         assert!(
             output.status.success(),
             "replay child failed: {}",
             String::from_utf8_lossy(&output.stderr)
         );
         assert_child_passed_one_test(&output, CHILD_NAME);
-        let logs = dir.join("mtld3d-logs");
         let entries: Vec<_> = std::fs::read_dir(&logs)
             .expect("list replay logs")
             .map(|entry| entry.expect("read replay log entry").path())
@@ -657,6 +660,7 @@ fn pipeline_cache_replays_after_process_restart() {
             );
         }
         std::fs::remove_file(&entries[0]).expect("remove checked replay log");
+        kept.remove();
     }
     std::fs::remove_dir_all(&dir).expect("remove private replay directory");
 }
