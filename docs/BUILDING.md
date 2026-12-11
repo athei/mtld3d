@@ -216,6 +216,17 @@ the hosted runners, a texture opened over a shared texture's Mach port can
 come back over other, zeroed storage while another process opens and
 releases shared textures.
 
+Each workspace's `.config/nextest.toml` also sets a per-test limit, so a
+plain `cargo nextest run` gets it as well as `make test-unit`. A test still
+running after 60 s prints a `SLOW` line. At 180 s nextest prints
+`TERMINATING` and sends SIGTERM to the test's process group, then SIGKILL
+after the default 10 s grace period if it is still running, so a test that
+ignores SIGTERM ends at about 190 s. It then prints `TIMEOUT` with the test's
+name and counts it as failed. The run starts no new tests, lets the running
+ones finish and fails, so a test that never returns ends the leg within
+minutes instead of at the CI job's time limit. The slowest unit test takes a
+few seconds on a hosted runner.
+
 `make test` runs the end-to-end suite four times: once against the native
 build, without Wine (`test-e2e-native-d3d`, below), and three times under
 `WINE_SDK`, each leg named after its test binaries. `test-e2e-i686`
