@@ -430,10 +430,11 @@ pub fn run_child(command: &mut std::process::Command, entries: &str) -> std::io:
         let stdout = spawn_scoped(scope, move || read_pipe(stdout));
         let stderr = spawn_scoped(scope, move || read_pipe(stderr));
         let (status, killed) = wait_within(&mut child, CHILD_BOUND)?;
+        let reader_panicked = |_| std::io::Error::other("a pipe reader panicked");
         let output = std::process::Output {
             status,
-            stdout: stdout.join().expect("the stdout reader returns")?,
-            stderr: stderr.join().expect("the stderr reader returns")?,
+            stdout: stdout.join().map_err(reader_panicked)??,
+            stderr: stderr.join().map_err(reader_panicked)??,
         };
         Ok(if killed {
             ChildEnd::Killed(output)
