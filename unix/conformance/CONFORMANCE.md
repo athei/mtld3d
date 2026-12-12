@@ -389,8 +389,8 @@ record. A knob, where one makes sense, is named with its default.
   turns it on for `gxFixLag`, which took 3.3.5a from 120 FPS to 77 with the
   same GPU time per frame; through 0.9.0 every EVENT poll answered at once
   on both clients. Knob: `query.eventImmediate`, default `false`.
-- **Depth and stencil are discarded at every `Present` on a surface nothing
-  samples.** D3D9 keeps a depth-stencil surface's contents across `Present`
+- **Depth is discarded at every `Present` on a surface nothing samples.**
+  D3D9 keeps a depth-stencil surface's contents across `Present`
   and leaves them undefined only when the game asks for it:
   `D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL` on the implicit surface, or
   `Discard = TRUE` passed to `CreateDepthStencilSurface`. We consult neither.
@@ -399,9 +399,11 @@ record. A knob, where one makes sense, is named with its default.
   (Rule A), unless the surface is sampleable or has been bound as a texture.
   Preserving depth costs a store and a load of every depth surface on every
   frame of every game that clears it anyway, which is all tested ones.
-  Content that tests against depth or stencil from an earlier frame without
-  clearing reads undefined values. Sites: `z_range_test` and `texdepth_test`
-  below. No knob: the gates are compile-time constants in
+  Content that tests against depth from an earlier frame without clearing
+  reads undefined values. A stencil plane anything has written is kept: its
+  store and its next frame's load stay, since content draws a stencil mask
+  once and tests against it in later frames. Sites: `z_range_test` and
+  `texdepth_test` below. No knob: the gates are compile-time constants in
   `windows/core/src/passes.rs`.
 - **A partial `Lock` of a dynamic vertex buffer without
   `D3DLOCK_DISCARD` returns a pointer into memory a queued draw may still

@@ -1661,6 +1661,59 @@ fn rule_a_first_use_stencil_is_dontcare_and_later_use_loads() {
 }
 
 #[test]
+fn a_written_stencil_plane_carries_across_present() {
+    // D3D9 keeps a depth-stencil surface's contents across Present: a mask
+    // drawn into the stencil plane in one frame and only tested in later ones
+    // is stored at the end of every frame and loaded at the start of the next,
+    // through a frame that never touches stencil. Depth still takes Rule A's
+    // and Rule B's discards.
+    let op = |v: u32| u8::try_from(v).expect("D3D9 enum fits u8");
+    // The mask: depth test NEVER passes, so the stencil plane is written
+    // through the depth-fail op alone.
+    let mask = DepthStencilSnapshot {
+        depth_enable: 1,
+        depth_func: op(mtld3d_types::D3DCMP_NEVER),
+        stencil_enable: 1,
+        front: StencilFaceState {
+            func: op(mtld3d_types::D3DCMP_ALWAYS),
+            fail_op: op(mtld3d_types::D3DSTENCILOP_REPLACE),
+            depth_fail_op: op(mtld3d_types::D3DSTENCILOP_REPLACE),
+            pass_op: op(mtld3d_types::D3DSTENCILOP_REPLACE),
+        },
+        write_mask: STENCIL_MASK_BITS,
+        ..DepthStencilSnapshot::inert()
+    };
+    let test = DepthStencilSnapshot {
+        stencil_enable: 1,
+        front: StencilFaceState {
+            func: op(mtld3d_types::D3DCMP_EQUAL),
+            ..DepthStencilSnapshot::inert().front
+        },
+        ..DepthStencilSnapshot::inert()
+    };
+    let mut s = fresh_with_stencil();
+    s.note_draw_depth_stencil(&mask, BOTH_PLANES);
+    s.emit_command(dummy_draw());
+    s.end_current_pass("test");
+    s.finalize_store_actions(false, true);
+    assert_eq!(s.passes()[0].stencil_store(), StoreAction::Store);
+    assert_eq!(s.passes()[0].depth_store(), StoreAction::DontCare);
+
+    reset_frame_with_stencil(&mut s);
+    depthless_draw(&mut s);
+    s.end_current_pass("test");
+    s.finalize_store_actions(false, true);
+    assert_eq!(s.passes()[0].stencil_load(), StencilLoad::Load);
+    assert_eq!(s.passes()[0].stencil_store(), StoreAction::Store);
+
+    reset_frame_with_stencil(&mut s);
+    s.note_draw_depth_stencil(&test, BOTH_PLANES);
+    s.emit_command(dummy_draw());
+    assert_eq!(s.passes()[0].stencil_load(), StencilLoad::Load);
+    assert_eq!(s.passes()[0].depth_load(), DepthLoad::DontCare);
+}
+
+#[test]
 fn rule_a_pending_stencil_clear_beats_dontcare() {
     let ds = tex(0x3300);
     let mut s = fresh();
@@ -8428,6 +8481,12 @@ fn dead_draw_alone_before_resz_leaves_rule_i_free_to_drop_the_clear() {
 /// A frame whose default depth surface carries a stencil plane (D24S8).
 fn fresh_with_stencil() -> PassState {
     let mut s = PassState::new();
+    reset_frame_with_stencil(&mut s);
+    s
+}
+
+/// Start the next frame on the default depth surface with a stencil plane.
+fn reset_frame_with_stencil(s: &mut PassState) {
     s.reset_frame(&FrameReset {
         backbuffer: backbuffer(),
         backbuffer_srgb: backbuffer_srgb(),
@@ -8443,7 +8502,6 @@ fn fresh_with_stencil() -> PassState {
         render_scale: RenderScale::IDENTITY,
         continues_frame: false,
     });
-    s
 }
 
 const BOTH_PLANES: PipelineAttachFlags =
@@ -8920,11 +8978,14 @@ fn a_last_pass_that_never_uses_depth_discards_its_loads() {
     let last = s.passes().last().unwrap();
     assert_eq!(last.depth_store(), StoreAction::DontCare, "Rule B");
     assert_eq!(last.depth_load(), DepthLoad::DontCare);
-    assert_eq!(last.stencil_load(), StencilLoad::DontCare);
     assert_eq!(s.passes()[0].depth_load(), DepthLoad::DontCare, "Rule A");
-    // Nothing after pass 0 uses depth or stencil, so its stores go as well.
+    // Nothing after pass 0 uses depth, so its depth store goes as well.
     assert_eq!(s.passes()[0].depth_store(), StoreAction::DontCare);
-    assert_eq!(s.passes()[0].stencil_store(), StoreAction::DontCare);
+    // The stencil pass 0 wrote outlives the frame (D3D9 keeps a depth-stencil
+    // surface's contents across Present): every pass carries it through.
+    assert_eq!(s.passes()[0].stencil_store(), StoreAction::Store);
+    assert_eq!(last.stencil_load(), StencilLoad::Load);
+    assert_eq!(last.stencil_store(), StoreAction::Store);
 }
 
 #[test]
