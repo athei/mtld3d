@@ -1008,9 +1008,13 @@ windows-arm64x:
 # an MSVC `.pdb`. Run it on a copy already named `mtld3d.so`, because it
 # stamps the inner DWARF file after the input's basename and lldb looks it up
 # by that name — renaming the bundle afterwards produces one lldb won't find.
+# UNIX_FEATURES=<features> builds the unix library with them, as `presentation-pacer`
+# (unix/unix/Cargo.toml) for the experimental frame pacer.
+UNIX_FEATURES ?=
 unix-arm64:
 	cd unix && cargo +$(RUST_STABLE) rustc --profile $(PROFILE) --target $(UNIX_TARGET_arm64) \
-		-p mtld3d-unix --crate-type cdylib $(FRAME_POINTERS) -- -C link-arg=-Wl,-install_name,@rpath/mtld3d.so
+		-p mtld3d-unix $(if $(UNIX_FEATURES),--features '$(UNIX_FEATURES)') --crate-type cdylib $(FRAME_POINTERS) \
+		-- -C link-arg=-Wl,-install_name,@rpath/mtld3d.so
 	cp -c $(OUT_unix_arm64)/libmtld3d_unix.dylib $(OUT_unix_arm64)/mtld3d.so
 	rm -rf $(OUT_unix_arm64)/mtld3d.so.dSYM
 	dsymutil $(OUT_unix_arm64)/mtld3d.so
@@ -1768,10 +1772,12 @@ test: test-unit test-e2e-native-d3d test-e2e-i686 test-e2e-x86_64 test-e2e-arm64
 # workspace singles out mtld3d-core (its other members are PE-only and can't
 # build for the host target) and must override its i686 default, and turns on
 # its `disk-cache` feature so the shader cache's tests run; the unix workspace
-# already defaults to the host, so just run all of it.
+# already defaults to the host, so just run all of it, and again with the
+# experimental `presentation-pacer` feature, which is off by default.
 test-unit:
 	cd windows && cargo +$(RUST_STABLE) nextest run -p mtld3d-core -p mtld3d-types --features mtld3d-core/disk-cache --target $(UNIX_NATIVE_TARGET)
 	cd unix && cargo +$(RUST_STABLE) nextest run
+	cd unix && cargo +$(RUST_STABLE) nextest run -p mtld3d-unix --features presentation-pacer
 
 # The e2e suite, one leg per build a game loads from WINE_SDK, each named
 # after its test binaries: the i686 binaries against the i686 build
@@ -2784,6 +2790,7 @@ clippy-pe-arm64x:
 clippy-host:
 	cd windows && cargo +$(RUST_STABLE) clippy -p mtld3d-core --features mtld3d-core/disk-cache --target $(UNIX_NATIVE_TARGET) --all-targets $(DENY_WARNINGS)
 	cd unix && cargo +$(RUST_STABLE) clippy --all-targets $(DENY_WARNINGS)
+	cd unix && cargo +$(RUST_STABLE) clippy -p mtld3d-unix --features presentation-pacer --all-targets $(DENY_WARNINGS)
 
 # The legs above and `test-unit` build without `cfg(perf_tracking)`, so the code
 # a PERF=1 build adds (the perf telemetry in mtld3d-core, mtld3d-d3d9,

@@ -1204,6 +1204,8 @@ fn refresh_attachment_on_main(att: &Arc<Attachment>) {
         follow_screen_pixels(att, screen, mtm);
         follow_screen_layer_mode(att, screen, mtm);
         follow_screen_present_throttle(att, screen);
+        #[cfg(feature = "presentation-pacer")]
+        crate::metal::presenter::clock::presentation_pacer::follow_display(att, screen, mtm);
         follow_layer_backing_scale(att, mtm);
         if rescaled {
             let asked = attachment::request_client_surface(
