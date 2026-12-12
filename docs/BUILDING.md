@@ -487,6 +487,10 @@ make clock-measure-ab BASE=origin/main \
 make clock-measure-report CLOCK_DIR=<run directory>  # the table again
 ```
 
+The experimental frame pacer (`unix/unix/src/metal/presenter/clock/presentation_pacer/`)
+is off by default; `make UNIX_FEATURES=presentation-pacer` builds the unix library with
+it, and the same variable on `make clock-measure-ab` measures it.
+
 Each case is one run of the probe `windows/tests/examples/clock_measure.rs`:
 a visible window, fullscreen or windowed, presenting under one
 `present.clock` rate for a 15 s warm-up and then a measured span. `CASES` in

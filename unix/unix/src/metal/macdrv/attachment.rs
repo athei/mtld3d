@@ -278,6 +278,9 @@ pub struct Attachment {
     /// on it sleep on; freed with the record, so a destroyed window's
     /// textures go with the last frame that names it.
     clock_rings: Mutex<ClockRings>,
+    /// What the presentation pacer reads of the window's display.
+    #[cfg(feature = "presentation-pacer")]
+    presentation_pacer: crate::metal::presenter::clock::presentation_pacer::DisplayFacts,
     /// Present pacing latched from the PE side, encoded by `pack_pacing`.
     ///
     /// Attach and the D3D9 Reset path both write it, and the display-follow
@@ -357,6 +360,9 @@ impl Attachment {
             present_clock_bits: AtomicU64::new(0),
             clock_schedule: Mutex::new(None),
             clock_rings: Mutex::new(ClockRings::new()),
+            #[cfg(feature = "presentation-pacer")]
+            presentation_pacer:
+                crate::metal::presenter::clock::presentation_pacer::DisplayFacts::new(),
             present_pacing_bits: AtomicU64::new(latches.pacing_bits),
             current_backing_scale: AtomicU32::new(latches.backing_scale),
             present_streak: GeometryStreak::new(),
@@ -707,6 +713,24 @@ impl Attachment {
         self.clock_rings
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What the presentation pacer reads of the window's display.
+    #[cfg(feature = "presentation-pacer")]
+    pub const fn presentation_pacer(
+        &self,
+    ) -> &crate::metal::presenter::clock::presentation_pacer::DisplayFacts {
+        &self.presentation_pacer
+    }
+
+    /// `f` on the time the rate rule's next refresh is free from; `None` before the first tick.
+    #[cfg(feature = "presentation-pacer")]
+    pub fn with_free_refresh<R>(&self, f: impl FnOnce(&mut Option<Instant>) -> R) -> Option<R> {
+        self.clock_schedule
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+            .map(|schedule| f(&mut schedule.free_at))
     }
 
     /// Whether the display has a refresh free for the frame with tick `tick`, booked if so.

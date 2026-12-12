@@ -10,6 +10,13 @@ authors.workspace = true
 [lib]
 crate-type = ["rlib"]
 
+[features]
+# An experimental frame pacer for the show thread (`presenter/clock/presentation_pacer`), opt-in:
+# `make UNIX_FEATURES=presentation-pacer`. Without it the show thread shows each clocked frame at its
+# tick plus `CLOCK_SHOW_HEADROOM`, in order.
+default = []
+presentation-pacer = []
+
 [dependencies]
 mtld3d-core = { path = "../../windows/core", features = ["disk-cache"] }
 mtld3d-types = { path = "../../windows/types" }
