@@ -59,7 +59,17 @@ unsafe extern "system" {
         wp: usize,
         lp: isize,
     ) -> isize;
+    fn CallWindowProcA(
+        prev_proc: *mut c_void,
+        hwnd: *mut c_void,
+        msg: u32,
+        wp: usize,
+        lp: isize,
+    ) -> isize;
     fn DefWindowProcW(hwnd: *mut c_void, msg: u32, wp: usize, lp: isize) -> isize;
+    fn DefWindowProcA(hwnd: *mut c_void, msg: u32, wp: usize, lp: isize) -> isize;
+    fn IsWindowUnicode(hwnd: *mut c_void) -> i32;
+    fn IsWindow(hwnd: *mut c_void) -> i32;
     fn PostMessageW(hwnd: *mut c_void, msg: u32, wp: usize, lp: isize) -> i32;
     fn GetCursor() -> *mut c_void;
     fn GetCursorInfo(info: *mut CURSORINFO) -> i32;
@@ -82,6 +92,22 @@ unsafe extern "system" {
 unsafe extern "system" {
     #[link_name = "GetClassLongW"]
     fn GetClassLongPtrW(hwnd: *mut c_void, index: i32) -> usize;
+}
+
+// `SetWindowLongPtrA` only exists on 64-bit Windows; 32-bit user32 exports
+// `SetWindowLongA`. One Rust-side symbol per arch, as for the `W` call in
+// `fullscreen.rs`.
+#[cfg(target_pointer_width = "64")]
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn SetWindowLongPtrA(hwnd: *mut c_void, index: i32, new_long: isize) -> isize;
+}
+
+#[cfg(target_pointer_width = "32")]
+#[link(name = "user32")]
+unsafe extern "system" {
+    #[link_name = "SetWindowLongA"]
+    fn SetWindowLongPtrA(hwnd: *mut c_void, index: i32, new_long: isize) -> isize;
 }
 
 #[link(name = "kernel32")]
@@ -181,10 +207,45 @@ fn window_thread_id(hwnd: *mut c_void) -> u32 {
     unsafe { GetWindowThreadProcessId(hwnd, null_mut()) }
 }
 
-fn def_window_proc(hwnd: *mut c_void, msg: u32, wp: usize, lp: isize) -> isize {
-    // SAFETY: DefWindowProcW is the documented Win32 fallback — accepts any
-    // HWND/msg/wp/lp tuple.
-    unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+/// Whether `hwnd`'s current procedure is an ANSI one.
+///
+/// An invalid window reads as Unicode, the kind every call here used before
+/// the two were told apart.
+fn window_is_ansi(hwnd: *mut c_void) -> bool {
+    // SAFETY: IsWindowUnicode accepts any HWND and returns FALSE for an
+    // invalid one.
+    let unicode = unsafe { IsWindowUnicode(hwnd) } != 0;
+    // SAFETY: IsWindow accepts any HWND; it tells an invalid window apart
+    // from an ANSI one.
+    let valid = unsafe { IsWindow(hwnd) } != 0;
+    valid && !unicode
+}
+
+/// Replace `hwnd`'s window procedure with one of the kind `ansi` names, returning the previous one.
+///
+/// The call has to match the window. user32 hands a procedure of the other
+/// character set out as a handle, not as an address, both from the `Set` call
+/// and from every later `GetWindowLong`. A game that calls what it read
+/// without `CallWindowProc` then jumps to the handle.
+fn set_window_proc(hwnd: *mut c_void, ansi: bool, new: isize) -> isize {
+    if ansi {
+        // SAFETY: SetWindowLongPtrA (or SetWindowLongA on 32-bit) accepts any
+        // HWND and isize; documented to return the previous value.
+        unsafe { SetWindowLongPtrA(hwnd, GWLP_WNDPROC, new) }
+    } else {
+        set_window_long_ptr(hwnd, GWLP_WNDPROC, new)
+    }
+}
+
+fn def_window_proc(ansi: bool, hwnd: *mut c_void, msg: u32, wp: usize, lp: isize) -> isize {
+    if ansi {
+        // SAFETY: DefWindowProcA is the documented Win32 fallback and accepts
+        // any HWND/msg/wp/lp tuple.
+        unsafe { DefWindowProcA(hwnd, msg, wp, lp) }
+    } else {
+        // SAFETY: as for DefWindowProcA above.
+        unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+    }
 }
 
 fn post_message(hwnd: *mut c_void, msg: u32, wp: usize, lp: isize) {
@@ -196,16 +257,22 @@ fn post_message(hwnd: *mut c_void, msg: u32, wp: usize, lp: isize) {
 }
 
 fn call_window_proc(
+    ansi: bool,
     prev_proc: *mut c_void,
     hwnd: *mut c_void,
     msg: u32,
     wp: usize,
     lp: isize,
 ) -> isize {
-    // SAFETY: CallWindowProcW forwards to a documented WNDPROC; the
-    // subclass-install path stored `prev_proc` from a prior
-    // GetWindowLongPtrW call.
-    unsafe { CallWindowProcW(prev_proc, hwnd, msg, wp, lp) }
+    if ansi {
+        // SAFETY: CallWindowProcA forwards to a documented WNDPROC; the
+        // subclass-install path stored `prev_proc` from the
+        // `SetWindowLongPtrA` call.
+        unsafe { CallWindowProcA(prev_proc, hwnd, msg, wp, lp) }
+    } else {
+        // SAFETY: as above, with `prev_proc` from `SetWindowLongPtrW`.
+        unsafe { CallWindowProcW(prev_proc, hwnd, msg, wp, lp) }
+    }
 }
 
 fn create_icon_indirect(info: &ICONINFO) -> *mut c_void {
@@ -737,6 +804,13 @@ impl SystemCursorOps for SystemCursor {
             return;
         }
         let mut prev_wndproc = 0;
+        // The hook is installed as a procedure of the window's own kind.
+        let ansi = window_is_ansi(self.hwnd);
+        let hook = if ansi {
+            cursor_wnd_proc_a as *const () as isize
+        } else {
+            cursor_wnd_proc as *const () as isize
+        };
         // The lock is held across the procedure swap so that a device leaving
         // the window on another thread cannot restore the game's procedure in
         // between, and the hook never takes itself for the procedure it wraps.
@@ -745,17 +819,12 @@ impl SystemCursorOps for SystemCursor {
             .lock()
             .expect("device-instances mutex poisoned")
             .register(self.hwnd as usize, dev_ptr as usize, || {
-                prev_wndproc = set_window_long_ptr(
-                    self.hwnd,
-                    GWLP_WNDPROC,
-                    cursor_wnd_proc as *const () as isize,
-                )
-                .cast_unsigned();
+                prev_wndproc = set_window_proc(self.hwnd, ansi, hook).cast_unsigned();
                 prev_wndproc
             });
         debug!(
             target: LOG_TARGET,
-            "install_subclass: hwnd={:p} dev={:p} installed={installed} prev_wndproc={prev_wndproc:#x} scale={} window_tid={} caller_tid={}",
+            "install_subclass: hwnd={:p} dev={:p} installed={installed} ansi={ansi} prev_wndproc={prev_wndproc:#x} scale={} window_tid={} caller_tid={}",
             self.hwnd,
             dev_ptr,
             scale,
@@ -774,7 +843,10 @@ impl SystemCursorOps for SystemCursor {
             .expect("device-instances mutex poisoned")
             .unregister(self.hwnd as usize, dev_ptr as usize, |original| {
                 if original != 0 {
-                    set_window_long_ptr(self.hwnd, GWLP_WNDPROC, original.cast_signed());
+                    // The kind the hook was installed as: the hook is still
+                    // the window's procedure, so the window still reads as it.
+                    let ansi = window_is_ansi(self.hwnd);
+                    set_window_proc(self.hwnd, ansi, original.cast_signed());
                 }
             });
         debug!(
@@ -914,6 +986,19 @@ impl SystemCursorOps for SystemCursor {
 /// draws, resets or releases the device under the flag is the residual, and
 /// native D3D9's window hook leaves the same one.
 extern "system" fn cursor_wnd_proc(hwnd: *mut c_void, msg: u32, wp: usize, lp: isize) -> isize {
+    hook_wnd_proc(false, hwnd, msg, wp, lp)
+}
+
+/// [`cursor_wnd_proc`] for an ANSI window, which forwards through the `A` calls.
+extern "system" fn cursor_wnd_proc_a(hwnd: *mut c_void, msg: u32, wp: usize, lp: isize) -> isize {
+    hook_wnd_proc(true, hwnd, msg, wp, lp)
+}
+
+/// The body of both hooks; `ansi` is the kind of the one that was called.
+///
+/// None of the messages handled here carries text, so they read the same in
+/// both kinds, and only the forwarding differs.
+fn hook_wnd_proc(ansi: bool, hwnd: *mut c_void, msg: u32, wp: usize, lp: isize) -> isize {
     // Resolve the device for *this* window, and the procedure the hook
     // replaced. A window may still be subclassed briefly after its last
     // device left (or never have been registered); fall back to the default
@@ -924,7 +1009,7 @@ extern "system" fn cursor_wnd_proc(hwnd: *mut c_void, msg: u32, wp: usize, lp: i
         .expect("device-instances mutex poisoned")
         .enter(hwnd as usize);
     let Some((device, original_wndproc)) = route else {
-        return def_window_proc(hwnd, msg, wp, lp);
+        return def_window_proc(ansi, hwnd, msg, wp, lp);
     };
     let _call = HookCall {
         window: hwnd as usize,
@@ -976,7 +1061,7 @@ extern "system" fn cursor_wnd_proc(hwnd: *mut c_void, msg: u32, wp: usize, lp: i
     // Games answer `WM_SIZE` by calling `Reset`, which would recurse into
     // the transition that sent it.
     if super::fullscreen::driving_window(hwnd) && msg != WM_DISPLAYCHANGE {
-        return def_window_proc(hwnd, msg, wp, lp);
+        return def_window_proc(ansi, hwnd, msg, wp, lp);
     }
 
     if msg == WM_SETCURSOR {
@@ -1157,7 +1242,7 @@ extern "system" fn cursor_wnd_proc(hwnd: *mut c_void, msg: u32, wp: usize, lp: i
     }
 
     let _app_call = super::fullscreen::app_procedure_call(hwnd);
-    call_window_proc(original_wndproc, hwnd, msg, wp, lp)
+    call_window_proc(ansi, original_wndproc, hwnd, msg, wp, lp)
 }
 
 /// One call of `cursor_wnd_proc` the window's registration counted, ended when it drops.

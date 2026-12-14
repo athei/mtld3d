@@ -210,8 +210,8 @@ pub mod os {
         Activation, GWL_STYLE, HARNESS_PROBE_REPLY, OsWindowStyle, Rect, SuspendedChild, WA_ACTIVE,
         WA_INACTIVE, WM_ACTIVATE, WM_ACTIVATEAPP, WM_HARNESS_PROBE, WM_HARNESS_RESTORE, WM_SIZE,
         WS_CAPTION, WS_CHILD, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, activation,
-        current_display_bits_per_pel, current_display_mode, current_display_refresh_hz,
-        cursor_is_live, cursor_mask_bits,
+        call_procedure_directly, current_display_bits_per_pel, current_display_mode,
+        current_display_refresh_hz, cursor_is_live, cursor_mask_bits,
         d3d11::{D3d11Device, D3d11Texture},
         enumerate_display_sizes, enumerate_user32_display_modes, foreground_window,
         harness_ext::{HarnessWin32, SurfaceDcGdi, fullscreen_harness},
@@ -1163,6 +1163,30 @@ pub fn window_proc(hwnd: usize) -> usize {
         )
         .expect("a 32-bit procedure address fits usize")
     }
+}
+
+/// Call the window procedure at `address` as a game does that never heard of `CallWindowProc`.
+///
+/// # Safety
+///
+/// `address` must be the address of a window procedure, which a handle
+/// user32 hands out in place of one is not.
+#[must_use]
+pub unsafe fn call_procedure_directly(
+    address: usize,
+    hwnd: usize,
+    msg: u32,
+    wparam: usize,
+    lparam: isize,
+) -> isize {
+    // SAFETY: the caller passes the address of a window procedure, and a
+    // function pointer has the size of the `usize` it is made from.
+    let procedure = unsafe {
+        core::mem::transmute::<usize, extern "system" fn(usize, u32, usize, isize) -> isize>(
+            address,
+        )
+    };
+    procedure(hwnd, msg, wparam, lparam)
 }
 
 /// Have the window's own procedure move its top edge to `top` on the next `WM_DISPLAYCHANGE`.
