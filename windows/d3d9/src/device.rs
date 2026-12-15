@@ -780,15 +780,14 @@ pub struct DeviceInner {
     cur_autogen_rt_ids: [Option<TextureId>; RENDER_TARGET_SLOTS],
     /// The depth/stencil attachment most recently applied via `SetDepthStencilSurface`.
     ///
-    /// Holds binding + `is_sampleable` + `depth_has_stencil`. `None` means the
+    /// Holds the binding, its flags and its sample count. `None` means the
     /// implicit auto-depth default is in effect. Like `last_color_rt_binding`,
     /// re-pushed after a mid-frame flush: the encoder's per-frame reset
     /// re-attaches the implicit depth-stencil, but a draw issued after
     /// `SetDepthStencilSurface(NULL)` + readback would then carry a depth
     /// attachment the pipeline declares no format for (Metal rejects the
     /// pipeline-vs-framebuffer depth/stencil mismatch and drops the draw).
-    /// `(binding, is_sampleable, has_stencil, sample_count)`.
-    last_depth_binding: Option<(DepthBinding, bool, bool, u8)>,
+    last_depth_binding: Option<(DepthBinding, BindDepthOpFlags, u8)>,
     /// The depth plane of passes through an unscaled render target over a scaled depth surface.
     ///
     /// `device/depth_plane.rs` opens and closes its spans; the bindings
@@ -1973,10 +1972,8 @@ impl DeviceInner {
                 self.push_color_rt_binding_op(slot, info, scale);
             }
         }
-        if let Some((binding, is_sampleable, has_stencil, sample_count)) =
-            self.last_depth_binding.clone()
-        {
-            self.push_depth_binding_op(binding, is_sampleable, has_stencil, sample_count);
+        if let Some((binding, flags, sample_count)) = self.last_depth_binding.clone() {
+            self.push_depth_binding_op(binding, flags, sample_count);
         }
     }
 
@@ -2186,19 +2183,13 @@ impl DeviceInner {
     fn push_depth_binding_op(
         &mut self,
         binding: DepthBinding,
-        is_sampleable: bool,
-        depth_has_stencil: bool,
+        flags: BindDepthOpFlags,
         sample_count: u8,
     ) {
         self.push_control(crate::device::BindDepthOp {
             binding,
             sample_count,
-            flags: {
-                let mut flags = BindDepthOpFlags::empty();
-                flags.set(BindDepthOpFlags::SAMPLEABLE, is_sampleable);
-                flags.set(BindDepthOpFlags::HAS_STENCIL, depth_has_stencil);
-                flags
-            },
+            flags,
         });
     }
 
@@ -2419,14 +2410,24 @@ impl DeviceInner {
     /// Present's `send_frame`) is stashed into the incoming fresh frame so
     /// the encoder's next summary can read it.
     pub fn present(&mut self) -> i32 {
-        self.present_texture(MetalHandle::NULL)
+        let discard_depth_stencil =
+            mtld3d_core::present::discards_depth_stencil(&self.present_params);
+        self.present_texture(MetalHandle::NULL, discard_depth_stencil)
     }
 
     /// [`Self::present`] showing `texture` in place of the back buffer, unless it is NULL.
     ///
     /// The texture rides the outgoing frame alone, so a `Present` that returns
-    /// early leaves nothing behind for the next one.
-    pub fn present_texture(&mut self, texture: MetalHandle<MTLTextureKind>) -> i32 {
+    /// early leaves nothing behind for the next one. So does
+    /// `discard_depth_stencil`, the presenting swap chain's
+    /// `D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL`: D3D9 drops the depth-stencil
+    /// contents at a `Present` of a chain created with it, whichever chain
+    /// the device's own present parameters describe.
+    pub fn present_texture(
+        &mut self,
+        texture: MetalHandle<MTLTextureKind>,
+        discard_depth_stencil: bool,
+    ) -> i32 {
         if let Err(hr) = self.encoder.status() {
             self.discard_unsendable_frame();
             return hr;
@@ -2459,6 +2460,7 @@ impl DeviceInner {
         }
         let (mut frame, seq) = self.stamp_and_swap(new_frame, false);
         frame.present_texture = texture;
+        frame.set_discard_depth_stencil(discard_depth_stencil);
 
         // The block we measure belongs to the frame that will next be
         // observed by the encoder — the one we just swapped in. The
@@ -4194,6 +4196,18 @@ impl DeviceInner {
         }
         // SAFETY: non-null check passed; the bound-RT refcount holds it live.
         depth_format_has_stencil(unsafe { (*bound).depth_attachment_format() })
+    }
+
+    /// Whether the bound depth-stencil surface was created with `Discard = TRUE`.
+    ///
+    /// The surface's own half of D3D9's discard at `Present`. The other
+    /// half, `D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL`, belongs to the swap chain
+    /// that presents and rides the frame (`FrameData::set_discard_depth_stencil`).
+    /// False for the implicit surface and with nothing bound.
+    pub fn depth_stencil_created_with_discard(&self) -> bool {
+        let bound = self.bound_rt.depth_stencil();
+        // SAFETY: non-null check passed; the bound-RT refcount holds it live.
+        !bound.is_null() && unsafe { (*bound).created_with_discard() }
     }
 
     /// The device's default depth-stencil format (`D3DFMT_*`), or `0` when none.
@@ -8996,7 +9010,7 @@ extern "system" fn device_create_depth_stencil_surface(
     format: u32,
     multi_sample: u32,
     multi_sample_quality: u32,
-    _discard: i32,
+    discard: i32,
     surface: *mut *mut c_void,
     shared_handle: *mut c_void,
 ) -> i32 {
@@ -9087,11 +9101,11 @@ extern "system" fn device_create_depth_stencil_surface(
     let surf = Direct3DSurface9::new_depth_stencil(
         obj.inner_ptr(),
         params.texture_handle,
-        width,
-        height,
+        (width, height),
         format,
         scale,
         multi_sample,
+        discard != 0,
     );
     // Same accounting as a standalone colour target: a real Metal depth
     // texture with no `TextureInner` behind it, charged at the extent it was
@@ -12104,6 +12118,16 @@ extern "system" fn device_set_depth_stencil_surface(
     // format, since a D24S8 shadow map binds a combined-stencil Metal texture
     // just like a standalone D24S8 surface does.
     let depth_has_stencil = dev.depth_stencil_has_stencil();
+    // `Discard = TRUE` lets the pass machine discard the stencil plane across
+    // `Present` too. Read from the slot updated above, as `depth_has_stencil`
+    // is.
+    let mut flags = BindDepthOpFlags::empty();
+    flags.set(BindDepthOpFlags::SAMPLEABLE, is_sampleable);
+    flags.set(BindDepthOpFlags::HAS_STENCIL, depth_has_stencil);
+    flags.set(
+        BindDepthOpFlags::DISCARD,
+        dev.depth_stencil_created_with_discard(),
+    );
     // Remember the binding so a mid-frame readback flush can re-assert it (the
     // encoder's pass state re-attaches the implicit auto-depth each frame; a
     // D3D9 depth bind — including an explicit unbind — outlives an internal
@@ -12116,18 +12140,8 @@ extern "system" fn device_set_depth_stencil_surface(
         // SAFETY: `surf` is non-null (checked) and a live `Direct3DSurface9`.
         unsafe { (*surf).multi_sample() }.sample_count
     };
-    dev.last_depth_binding = Some((
-        binding.clone(),
-        is_sampleable,
-        depth_has_stencil,
-        depth_sample_count,
-    ));
-    dev.push_depth_binding_op(
-        binding,
-        is_sampleable,
-        depth_has_stencil,
-        depth_sample_count,
-    );
+    dev.last_depth_binding = Some((binding.clone(), flags, depth_sample_count));
+    dev.push_depth_binding_op(binding, flags, depth_sample_count);
     // A `NULL` render target 0 is shaped after the depth surface behind it.
     if dev.rt0_is_null_target() {
         dev.rebind_null_rt0();

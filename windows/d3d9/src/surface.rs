@@ -301,15 +301,19 @@ impl Direct3DSurface9 {
     /// and its `MTLTexture` is allocated `RenderTarget`-only to match. That
     /// is what `depth_is_sampleable` reports, and why binding one carries no
     /// keep-Store exemption.
+    ///
+    /// `discard` is the creation's `Discard` argument.
     pub fn new_depth_stencil(
         device_inner: *mut DeviceInner,
         metal_depth_handle: MetalHandle<MTLTextureKind>,
-        width: u32,
-        height: u32,
+        (width, height): (u32, u32),
         format: u32,
         render_scale: RenderScale,
         multi_sample: SurfaceMultiSample,
+        discard: bool,
     ) -> Self {
+        let mut flags = SurfaceFlags::empty();
+        flags.set(SurfaceFlags::DISCARD_AT_PRESENT, discard);
         let inner = Box::into_raw(Box::new(SurfaceInner {
             device_inner,
             parent_texture: core::ptr::null_mut(),
@@ -331,7 +335,7 @@ impl Direct3DSurface9 {
             readback: None,
             system_memory: None,
             queued_readback: None,
-            flags: SurfaceFlags::empty(),
+            flags,
             private_data: PrivateDataStore::default(),
             dc_lock: DcLockState::default(),
             lock_flags: 0,
@@ -883,6 +887,18 @@ impl Direct3DSurface9 {
         unsafe { (*parent).is_depth_format() }
     }
 
+    /// Whether this surface was created with `Discard = TRUE`.
+    ///
+    /// D3D9 then drops its contents at every `Present` it is bound for. The
+    /// present parameters' `D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL` does the same
+    /// for any bound surface, and travels with the frame instead. The implicit
+    /// surface and a level of a depth texture have no such switch.
+    pub fn created_with_discard(&self) -> bool {
+        self.inner()
+            .flags
+            .contains(SurfaceFlags::DISCARD_AT_PRESENT)
+    }
+
     /// D3D9 format of a surface with no parent texture (D3DFMT_*).
     ///
     /// The format a standalone surface was created with, or the device's
@@ -1270,6 +1286,12 @@ bitflags::bitflags! {
         /// submission stores into. A failure before the frame was submitted is
         /// not told apart and leaks them too.
         const READBACK_UNSETTLED = 1 << 5;
+        /// A `CreateDepthStencilSurface` surface created with `Discard = TRUE`.
+        ///
+        /// D3D9 leaves its contents undefined after every `Present` it is
+        /// bound for, so the pass optimiser discards its stencil plane across
+        /// `Present` as it does its depth plane.
+        const DISCARD_AT_PRESENT = 1 << 6;
     }
 }
 

@@ -28,9 +28,18 @@ use crate::{
 };
 
 bitflags::bitflags! {
+    /// What a depth bind attaches: the surface's properties, restated by every bind of it.
+    #[derive(Clone, Copy)]
     pub struct BindDepthOpFlags: u8 {
         const SAMPLEABLE = 1 << 0;
         const HAS_STENCIL = 1 << 1;
+        /// The surface was created with `Discard = TRUE`, so it loses its contents at `Present`.
+        ///
+        /// The presenting swap chain's `D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL`,
+        /// which covers every surface, rides the frame instead
+        /// (`FrameDataFlags::DISCARD_DEPTH_STENCIL`). See
+        /// `CurrentAttachmentFlags::DEPTH_DISCARD`.
+        const DISCARD = 1 << 2;
     }
 }
 
@@ -884,6 +893,13 @@ bitflags::bitflags! {
         ///
         /// The paired decoder consumes this transport bit before rendering.
         const VALIDATION_INVENTORY = 1 << 4;
+        /// The swap chain this frame's `Present` shows has `D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL`.
+        ///
+        /// D3D9 then drops the contents of every depth-stencil surface the
+        /// frame leaves bound or switches away from. Set at `Present` from the
+        /// presenting chain's parameters, so a frame that ends any other way
+        /// keeps them; forwarded through `FrameReset::discard_depth_stencil`.
+        const DISCARD_DEPTH_STENCIL = 1 << 5;
     }
 }
 
@@ -1149,6 +1165,15 @@ impl FrameData {
             self.flags.union(FrameDataFlags::NO_PRESENT)
         } else {
             self.flags.difference(FrameDataFlags::NO_PRESENT)
+        };
+    }
+
+    /// Declare whether the presenting swap chain discards depth-stencil contents at `Present`.
+    pub const fn set_discard_depth_stencil(&mut self, discard: bool) {
+        self.flags = if discard {
+            self.flags.union(FrameDataFlags::DISCARD_DEPTH_STENCIL)
+        } else {
+            self.flags.difference(FrameDataFlags::DISCARD_DEPTH_STENCIL)
         };
     }
 

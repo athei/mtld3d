@@ -407,7 +407,9 @@ extern "system" fn swapchain_present(
     if dev.needs_reset() {
         return D3DERR_DEVICENOTRESET;
     }
-    let hr = dev.present_texture(obj.present_texture());
+    let discard_depth_stencil =
+        mtld3d_core::present::discards_depth_stencil(&obj.inner().present_params);
+    let hr = dev.present_texture(obj.present_texture(), discard_depth_stencil);
     dev.state_code(hr)
 }
 

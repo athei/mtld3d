@@ -2921,6 +2921,20 @@ impl Harness {
         height: u32,
         format: u32,
     ) -> Surface<'_> {
+        self.create_depth_stencil_surface_with_discard((width, height), format, false)
+    }
+
+    /// `CreateDepthStencilSurface` with its `Discard` argument, asserting success.
+    ///
+    /// # Panics
+    /// Panics if creation fails.
+    #[must_use]
+    pub fn create_depth_stencil_surface_with_discard(
+        &self,
+        (width, height): (u32, u32),
+        format: u32,
+        discard: bool,
+    ) -> Surface<'_> {
         let mut out: *mut c_void = core::ptr::null_mut();
         // SAFETY: vtable thunk; `&mut out` is writable, null shared-handle allowed.
         let hr = unsafe {
@@ -2931,7 +2945,7 @@ impl Harness {
                 format,
                 0,
                 0,
-                0,
+                i32::from(discard),
                 &raw mut out,
                 core::ptr::null_mut(),
             )

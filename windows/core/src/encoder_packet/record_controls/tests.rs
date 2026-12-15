@@ -145,6 +145,41 @@ fn a_depth_transfer_names_a_texture_end_by_its_texture_and_level() {
 }
 
 #[test]
+fn a_depth_bind_carries_the_discard_flag_the_decoder_accepts() {
+    use mtld3d_shared::MetalHandle;
+
+    use crate::{
+        encoder_data::{BindDepthOp, BindDepthOpFlags},
+        render_scale::RenderScale,
+    };
+
+    // SAFETY: an opaque test value nothing dereferences.
+    let surface = unsafe { MetalHandle::new(0x30) };
+    let flags = BindDepthOpFlags::HAS_STENCIL | BindDepthOpFlags::DISCARD;
+    let mut scratch = ScratchArena::new();
+    let mut recorder = FrameRecorder::new();
+    recorder
+        .record_typed(
+            &mut scratch,
+            BindDepthOp {
+                binding: DepthBinding::Eager(surface, (320, 240), RenderScale::IDENTITY),
+                sample_count: 1,
+                flags,
+            },
+        )
+        .unwrap();
+    let record = first_payload::<BindDepthEagerRecord>(&mut scratch);
+    assert_eq!(record.handle, 0x30);
+    assert_eq!(record.flags, u32::from(flags.bits()));
+    let decoded = u8::try_from(record.flags)
+        .ok()
+        .and_then(BindDepthOpFlags::from_bits)
+        .expect("every bit the PE side sets is one the decoder knows");
+    assert!(decoded.contains(BindDepthOpFlags::DISCARD));
+    assert!(recorder.rejected_ops.is_empty());
+}
+
+#[test]
 fn latched_failure_retains_typed_owner_without_publishing_command() {
     let mut scratch = ScratchArena::new();
     let mut recorder = FrameRecorder::new();

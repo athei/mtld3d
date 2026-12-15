@@ -59,6 +59,7 @@ fn reset_test_frame(s: &mut PassState) {
         depth_has_stencil: false,
         render_scale: RenderScale::IDENTITY,
         continues_frame: false,
+        discard_depth_stencil: false,
     });
 }
 
@@ -79,6 +80,7 @@ fn fresh_scaled() -> PassState {
         depth_has_stencil: false,
         render_scale: RenderScale::from_percent(50),
         continues_frame: false,
+        discard_depth_stencil: false,
     });
     s
 }
@@ -123,6 +125,7 @@ fn a_non_uniform_scale_pins_each_viewport_axis() {
         depth_has_stencil: false,
         render_scale: scale,
         continues_frame: false,
+        discard_depth_stencil: false,
     });
     assert_eq!(s.current_color_size, (2560, 1664));
     s.set_viewport(0, 0, logical.0, logical.1, 0.0, 1.0);
@@ -306,6 +309,7 @@ fn frame_sampled_textures_clears_on_reset_frame() {
             depth_has_stencil: false,
             render_scale: RenderScale::IDENTITY,
             continues_frame: false,
+            discard_depth_stencil: false,
         });
         // Per-frame set resets: a next-frame upload before the first
         // sample goes to the live texture again.
@@ -637,6 +641,7 @@ fn reset_frame_with_backbuffer_contents(s: &mut PassState, contents: BackbufferC
         depth_has_stencil: false,
         render_scale: RenderScale::IDENTITY,
         continues_frame: false,
+        discard_depth_stencil: false,
     });
 }
 
@@ -766,6 +771,7 @@ fn reset_frame_drops_pending_clears() {
         depth_has_stencil: false,
         render_scale: RenderScale::IDENTITY,
         continues_frame: false,
+        discard_depth_stencil: false,
     });
     assert!(s.pending_color_clear().is_none());
     assert!(s.passes().is_empty());
@@ -1553,6 +1559,7 @@ fn rule_a_reset_frame_re_arms_dontcare() {
         depth_has_stencil: false,
         render_scale: RenderScale::IDENTITY,
         continues_frame: false,
+        discard_depth_stencil: false,
     });
     s.emit_command(dummy_draw());
     assert_eq!(s.passes().len(), 1);
@@ -1661,6 +1668,32 @@ fn rule_a_first_use_stencil_is_dontcare_and_later_use_loads() {
 }
 
 #[test]
+fn a_written_stencil_plane_carries_across_present() {
+    // D3D9 keeps a depth-stencil surface's contents across Present: a mask
+    // drawn into the stencil plane in one frame and only tested in later ones
+    // is stored at the end of every frame and loaded at the start of the next,
+    // through a frame that never touches stencil. Depth still takes Rule A's
+    // and Rule B's discards.
+    let mut s = fresh_with_stencil();
+    mask_stamping_draw(&mut s);
+    s.end_current_pass("test");
+    s.finalize_store_actions(false, true);
+    assert_eq!(s.passes()[0].stencil_store(), StoreAction::Store);
+    assert_eq!(s.passes()[0].depth_store(), StoreAction::DontCare);
+
+    reset_frame_with_stencil(&mut s);
+    depthless_draw(&mut s);
+    s.end_current_pass("test");
+    s.finalize_store_actions(false, true);
+    assert_eq!(s.passes()[0].stencil_load(), StencilLoad::Load);
+    assert_eq!(s.passes()[0].stencil_store(), StoreAction::Store);
+
+    reset_frame_with_stencil(&mut s);
+    mask_testing_draw(&mut s);
+    assert_eq!(s.passes()[0].depth_load(), DepthLoad::DontCare);
+}
+
+#[test]
 fn rule_a_pending_stencil_clear_beats_dontcare() {
     let ds = tex(0x3300);
     let mut s = fresh();
@@ -1697,6 +1730,7 @@ fn rule_a_reset_frame_re_arms_stencil_dontcare() {
         depth_has_stencil: true,
         render_scale: RenderScale::IDENTITY,
         continues_frame: false,
+        discard_depth_stencil: false,
     });
     s.emit_command(dummy_draw());
     assert_eq!(s.passes().len(), 1);
@@ -4240,6 +4274,7 @@ fn colour_reuse_after_sample(retire: bool, bind: Command) -> StoreAction {
         depth_has_stencil: false,
         render_scale: RenderScale::IDENTITY,
         continues_frame: false,
+        discard_depth_stencil: false,
     });
     s.set_color_render_target(rt, 256, 256, RT_FORMAT, RenderScale::IDENTITY);
     s.emit_command(dummy_draw());
@@ -4375,6 +4410,7 @@ fn a_replaced_backbuffer_view_retires_the_old_registration() {
         depth_has_stencil: false,
         render_scale: RenderScale::IDENTITY,
         continues_frame: false,
+        discard_depth_stencil: false,
     });
     assert_eq!(
         s.twin_of(backbuffer()),
@@ -5052,6 +5088,7 @@ fn blit_written_set_resets_with_the_frame() {
         depth_has_stencil: false,
         render_scale: RenderScale::IDENTITY,
         continues_frame: false,
+        discard_depth_stencil: false,
     });
     s.emit_command(dummy_draw());
     assert_eq!(s.passes()[0].color_texture(), backbuffer());
@@ -5084,6 +5121,7 @@ fn blit_written_set_survives_a_mid_frame_flush() {
         depth_has_stencil: false,
         render_scale: RenderScale::IDENTITY,
         continues_frame: true,
+        discard_depth_stencil: false,
     });
     s.emit_command(dummy_draw());
     assert_eq!(s.passes()[0].color_texture(), backbuffer());
@@ -5233,6 +5271,7 @@ fn continuation_loads_targets_drawn_before_the_flush() {
         depth_has_stencil: false,
         render_scale: RenderScale::IDENTITY,
         continues_frame: true,
+        discard_depth_stencil: false,
     });
     s.emit_command(dummy_draw());
     assert_eq!(
@@ -5269,6 +5308,7 @@ fn a_real_present_still_dontcares_first_use() {
         depth_has_stencil: false,
         render_scale: RenderScale::IDENTITY,
         continues_frame: false,
+        discard_depth_stencil: false,
     });
     s.emit_command(dummy_draw());
     assert_eq!(s.passes()[0].color_load(), ColorLoad::DontCare);
@@ -5492,6 +5532,7 @@ fn srgb_twin_bind_marks_the_base_texture_sampled() {
             depth_has_stencil: false,
             render_scale: RenderScale::IDENTITY,
             continues_frame: false,
+            discard_depth_stencil: false,
         });
         assert!(!s.texture_sampled_this_frame(base), "{stage:?}");
         assert!(!s.texture_sampled_this_frame(twin), "{stage:?}");
@@ -5822,6 +5863,7 @@ fn replacing_the_backbuffer_forgets_the_retired_twin() {
         depth_has_stencil: false,
         render_scale: RenderScale::IDENTITY,
         continues_frame: false,
+        discard_depth_stencil: false,
     });
     s.set_srgb_write_enabled(true);
     s.ensure_pass_open();
@@ -6003,6 +6045,7 @@ fn fresh_multisampled() -> PassState {
         depth_has_stencil: false,
         render_scale: RenderScale::IDENTITY,
         continues_frame: false,
+        discard_depth_stencil: false,
     });
     s
 }
@@ -8428,6 +8471,20 @@ fn dead_draw_alone_before_resz_leaves_rule_i_free_to_drop_the_clear() {
 /// A frame whose default depth surface carries a stencil plane (D24S8).
 fn fresh_with_stencil() -> PassState {
     let mut s = PassState::new();
+    reset_frame_with_stencil(&mut s);
+    s
+}
+
+/// Start the next frame on the default depth surface with a stencil plane.
+fn reset_frame_with_stencil(s: &mut PassState) {
+    reset_frame_presenting(s, false);
+}
+
+/// [`reset_frame_with_stencil`], ending in a `Present` that may discard depth-stencil contents.
+///
+/// `discard_depth_stencil` is the presenting swap chain's
+/// `D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL`.
+fn reset_frame_presenting(s: &mut PassState, discard_depth_stencil: bool) {
     s.reset_frame(&FrameReset {
         backbuffer: backbuffer(),
         backbuffer_srgb: backbuffer_srgb(),
@@ -8442,8 +8499,8 @@ fn fresh_with_stencil() -> PassState {
         depth_has_stencil: true,
         render_scale: RenderScale::IDENTITY,
         continues_frame: false,
+        discard_depth_stencil,
     });
-    s
 }
 
 const BOTH_PLANES: PipelineAttachFlags =
@@ -8464,6 +8521,47 @@ fn stencil_writing_draw(s: &mut PassState) {
 /// A draw with depth and stencil both off, like an interface draw.
 fn depthless_draw(s: &mut PassState) {
     s.note_draw_depth_stencil(&DepthStencilSnapshot::inert(), BOTH_PLANES);
+    s.emit_command(dummy_draw());
+}
+
+/// A D3D9 compare function or stencil op as the snapshot stores it.
+fn d3d_op(value: u32) -> u8 {
+    u8::try_from(value).expect("D3D9 enum fits u8")
+}
+
+/// A draw that stamps a stencil mask.
+///
+/// The depth test never passes, so the stencil plane is written through the
+/// depth-fail op alone, as content does to stamp a mask without touching depth.
+fn mask_stamping_draw(s: &mut PassState) {
+    let state = DepthStencilSnapshot {
+        depth_enable: 1,
+        depth_func: d3d_op(mtld3d_types::D3DCMP_NEVER),
+        stencil_enable: 1,
+        front: StencilFaceState {
+            func: d3d_op(mtld3d_types::D3DCMP_ALWAYS),
+            fail_op: d3d_op(mtld3d_types::D3DSTENCILOP_REPLACE),
+            depth_fail_op: d3d_op(mtld3d_types::D3DSTENCILOP_REPLACE),
+            pass_op: d3d_op(mtld3d_types::D3DSTENCILOP_REPLACE),
+        },
+        write_mask: STENCIL_MASK_BITS,
+        ..DepthStencilSnapshot::inert()
+    };
+    s.note_draw_depth_stencil(&state, BOTH_PLANES);
+    s.emit_command(dummy_draw());
+}
+
+/// A draw that tests the stencil mask with `EQUAL` and writes nothing.
+fn mask_testing_draw(s: &mut PassState) {
+    let state = DepthStencilSnapshot {
+        stencil_enable: 1,
+        front: StencilFaceState {
+            func: d3d_op(mtld3d_types::D3DCMP_EQUAL),
+            ..DepthStencilSnapshot::inert().front
+        },
+        ..DepthStencilSnapshot::inert()
+    };
+    s.note_draw_depth_stencil(&state, BOTH_PLANES);
     s.emit_command(dummy_draw());
 }
 
@@ -8841,6 +8939,7 @@ fn a_stencil_write_survives_into_the_next_submission() {
         depth_has_stencil: true,
         render_scale: RenderScale::IDENTITY,
         continues_frame: true,
+        discard_depth_stencil: false,
     });
     let keep_ops_test = DepthStencilSnapshot {
         stencil_enable: 1,
@@ -8858,6 +8957,288 @@ fn a_stencil_write_survives_into_the_next_submission() {
         !s.stencil_written_textures.contains(&depth()),
         "a destroyed texture's address may come back as a fresh surface"
     );
+}
+
+// A stencil plane across `Present`.
+
+#[test]
+fn a_never_written_stencil_plane_is_discarded_at_present() {
+    // Rule B on: nothing wrote the plane, so it holds nothing D3D9 defines
+    // and neither end of the frame keeps it.
+    let mut s = fresh_with_stencil();
+    depth_draw(&mut s);
+    s.end_current_pass("test");
+    s.finalize_store_actions(false, true);
+    assert_eq!(s.passes()[0].stencil_load(), StencilLoad::DontCare);
+    assert_eq!(s.passes()[0].stencil_store(), StoreAction::DontCare);
+    assert_eq!(s.passes()[0].depth_store(), StoreAction::DontCare);
+}
+
+#[test]
+fn stencil_writes_are_noted_apart_from_the_unwritten_stencil_discard() {
+    // Rule A reads `stencil_written_textures` to keep a written plane's load
+    // across `Present`, so the set is filled by a step of its own that runs
+    // whatever `ENABLE_UNWRITTEN_STENCIL_DONTCARE` says. The constant cannot
+    // be varied here, so this drives that step alone, without the gated
+    // discard, and checks what the next frame's first use loads.
+    let mut s = fresh_with_stencil();
+    mask_stamping_draw(&mut s);
+    s.end_current_pass("test");
+    s.note_stencil_writes();
+    assert!(s.stencil_written_textures.contains(&depth()));
+
+    reset_frame_with_stencil(&mut s);
+    mask_testing_draw(&mut s);
+    assert_eq!(s.passes()[0].stencil_load(), StencilLoad::Load);
+}
+
+#[test]
+fn a_fresh_surface_at_a_retired_address_opens_stencil_dontcare() {
+    let mut s = fresh_with_stencil();
+    mask_stamping_draw(&mut s);
+    s.end_current_pass("test");
+    s.finalize_store_actions(false, true);
+    s.unregister_texture(depth());
+
+    reset_frame_with_stencil(&mut s);
+    mask_testing_draw(&mut s);
+    assert_eq!(s.passes()[0].stencil_load(), StencilLoad::DontCare);
+}
+
+#[test]
+fn a_stencil_mask_survives_present_through_every_submit_rule() {
+    // Frame 1 clears stencil and stamps the mask, frame 2 draws over the
+    // whole target without stencil, frame 3 tests the mask. Every rule the
+    // encoder applies at submit runs on each frame.
+    let mut s = fresh_with_stencil();
+    open_clearing_pass(&mut s, None, Some(0));
+    mask_stamping_draw(&mut s);
+    s.end_current_pass("test");
+    apply_submit_rules(&mut s);
+    assert_eq!(s.passes().len(), 1);
+    assert_eq!(s.passes()[0].stencil_store(), StoreAction::Store);
+
+    reset_frame_with_stencil(&mut s);
+    depthless_draw(&mut s);
+    s.end_current_pass("test");
+    apply_submit_rules(&mut s);
+    assert_eq!(s.passes()[0].stencil_load(), StencilLoad::Load);
+    assert_eq!(s.passes()[0].stencil_store(), StoreAction::Store);
+
+    reset_frame_with_stencil(&mut s);
+    mask_testing_draw(&mut s);
+    s.end_current_pass("test");
+    apply_submit_rules(&mut s);
+    assert_eq!(s.passes()[0].stencil_load(), StencilLoad::Load);
+    assert_eq!(s.passes()[0].depth_load(), DepthLoad::DontCare);
+}
+
+#[test]
+fn a_present_under_the_discard_flag_drops_the_bound_surface_stencil() {
+    // The presenting swap chain's `D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL`
+    // reaches the pass state through `FrameReset`, and covers whichever
+    // surface is bound at `Present`: the implicit one, or one the game made.
+    // Rule B drops its stencil store at the end of the frame, and the next
+    // frame, presented without the flag, loads the plane `DontCare` at its
+    // first use.
+    let ds = tex(0x3300);
+    for implicit in [true, false] {
+        let mut s = PassState::new();
+        reset_frame_presenting(&mut s, true);
+        if !implicit {
+            s.set_depth_stencil_attachment(ds, BB_SIZE, false, true);
+        }
+        open_clearing_pass(&mut s, None, Some(0));
+        mask_stamping_draw(&mut s);
+        s.end_current_pass("test");
+        s.finalize_store_actions(false, true);
+        assert_eq!(
+            s.passes()[0].stencil_store(),
+            StoreAction::DontCare,
+            "Rule B (implicit={implicit})"
+        );
+
+        reset_frame_with_stencil(&mut s);
+        if !implicit {
+            s.set_depth_stencil_attachment(ds, BB_SIZE, false, true);
+        }
+        mask_testing_draw(&mut s);
+        assert_eq!(
+            s.passes()[0].stencil_load(),
+            StencilLoad::DontCare,
+            "Rule A (implicit={implicit})"
+        );
+    }
+}
+
+#[test]
+fn a_surface_created_to_discard_drops_its_written_stencil() {
+    // `Discard = TRUE` reaches the pass state through the surface's bind.
+    // Rule B drops the stencil store at the end of the frame, with no flag
+    // on the `Present`, and Rule A loads the plane `DontCare` at the next
+    // frame's first use.
+    let ds = tex(0x3300);
+    let bind_discarded = |s: &mut PassState| {
+        s.set_depth_stencil_attachment(ds, BB_SIZE, false, true);
+        s.set_depth_discard(true);
+    };
+    let mut s = fresh_with_stencil();
+    bind_discarded(&mut s);
+    open_clearing_pass(&mut s, None, Some(0));
+    mask_stamping_draw(&mut s);
+    s.end_current_pass("test");
+    s.finalize_store_actions(false, true);
+    assert_eq!(s.passes()[0].stencil_store(), StoreAction::DontCare);
+
+    reset_frame_with_stencil(&mut s);
+    bind_discarded(&mut s);
+    mask_testing_draw(&mut s);
+    assert_eq!(s.passes()[0].stencil_load(), StencilLoad::DontCare);
+}
+
+#[test]
+fn a_blit_after_a_discarded_surface_last_pass_keeps_its_stencil() {
+    // D3D9 drops a `Discard = TRUE` surface's contents when the game binds
+    // another surface. A depth transfer into it after that, leading a later
+    // pass on another surface or trailing the frame, survives `Present`, so
+    // the next frame's first use loads the plane.
+    let ds = tex(0x3300);
+    let bind_discarded = |s: &mut PassState| {
+        s.set_depth_stencil_attachment(ds, BB_SIZE, false, true);
+        s.set_depth_discard(true);
+    };
+    for name in ["leading", "trailing"] {
+        let mut s = fresh_with_stencil();
+        bind_discarded(&mut s);
+        mask_stamping_draw(&mut s);
+        s.set_depth_stencil_attachment(depth(), BB_SIZE, false, true);
+        if name == "leading" {
+            s.push_pending_leading_blit(depth_transfer(depth(), ds));
+        }
+        depth_draw(&mut s);
+        s.end_current_pass("test");
+        if name == "trailing" {
+            s.push_pending_leading_blit(depth_transfer(depth(), ds));
+        }
+        s.finalize_store_actions(false, true);
+        assert_eq!(s.passes()[0].depth_texture(), ds, "{name}");
+        assert_eq!(
+            s.passes()[0].stencil_store(),
+            StoreAction::DontCare,
+            "{name}"
+        );
+
+        s.take_pending_leading_blits();
+        reset_frame_with_stencil(&mut s);
+        bind_discarded(&mut s);
+        mask_testing_draw(&mut s);
+        assert_eq!(s.passes()[0].stencil_load(), StencilLoad::Load, "{name}");
+    }
+}
+
+#[test]
+fn the_first_stencil_load_follows_the_previous_present() {
+    // A frame presented without the flag keeps the plane, so the next frame
+    // loads it even when that frame's own `Present` will discard it: what
+    // the plane holds at a frame's start is decided by the `Present` before.
+    let mut s = fresh_with_stencil();
+    mask_stamping_draw(&mut s);
+    s.end_current_pass("test");
+    s.finalize_store_actions(false, true);
+    assert_eq!(s.passes()[0].stencil_store(), StoreAction::Store);
+
+    reset_frame_presenting(&mut s, true);
+    mask_testing_draw(&mut s);
+    assert_eq!(s.passes()[0].stencil_load(), StencilLoad::Load);
+}
+
+#[test]
+fn the_present_flag_spares_a_surface_bound_before_it() {
+    // D3D9 drops the surface bound at `Present`. A surface the frame
+    // switched away from earlier keeps its stencil here: the drop D3D9 does
+    // on that switch is not modelled, which only keeps what it could have
+    // discarded.
+    let other = tex(0x3300);
+    let mut s = PassState::new();
+    reset_frame_presenting(&mut s, true);
+    s.set_depth_stencil_attachment(other, BB_SIZE, false, true);
+    mask_stamping_draw(&mut s);
+    s.set_depth_stencil_attachment(depth(), BB_SIZE, false, true);
+    mask_stamping_draw(&mut s);
+    s.end_current_pass("test");
+    s.finalize_store_actions(false, true);
+    assert_eq!(s.passes()[0].depth_texture(), other);
+    assert_eq!(s.passes()[0].stencil_store(), StoreAction::Store);
+    assert_eq!(s.passes()[1].stencil_store(), StoreAction::DontCare);
+}
+
+#[test]
+fn a_mid_frame_flush_keeps_a_discarded_surface_stencil() {
+    // The surface is discarded at `Present`, not at a flush in the middle of
+    // the frame: the submission after it still loads the mask.
+    let mut s = PassState::new();
+    reset_frame_presenting(&mut s, true);
+    mask_stamping_draw(&mut s);
+    s.end_current_pass("test");
+    s.finalize_store_actions(true, false);
+    assert_eq!(s.passes()[0].stencil_store(), StoreAction::Store);
+
+    s.reset_frame(&FrameReset {
+        backbuffer: backbuffer(),
+        backbuffer_srgb: backbuffer_srgb(),
+        backbuffer_msaa: MetalHandle::NULL,
+        backbuffer_msaa_srgb: MetalHandle::NULL,
+        backbuffer_sample_count: 1,
+        backbuffer_size: BB_SIZE,
+        backbuffer_format: BB_FORMAT,
+        backbuffer_contents: BackbufferContents::Undefined,
+        depth_texture: depth(),
+        depth_size: BB_SIZE,
+        depth_has_stencil: true,
+        render_scale: RenderScale::IDENTITY,
+        continues_frame: true,
+        discard_depth_stencil: true,
+    });
+    mask_testing_draw(&mut s);
+    assert_eq!(s.passes()[0].stencil_load(), StencilLoad::Load);
+}
+
+#[test]
+fn a_discarded_surface_drops_its_stencil_along_an_unused_tail() {
+    // The pass that stamps the mask is followed by one that never uses depth
+    // or stencil: on a discarded surface both give up their stencil, the
+    // unused one its load as well.
+    let mut s = PassState::new();
+    reset_frame_presenting(&mut s, true);
+    mask_stamping_draw(&mut s);
+    break_pass_via(&mut s, tex(0x3000));
+    depthless_draw(&mut s);
+    s.end_current_pass("test");
+    s.finalize_store_actions(false, true);
+    let last = s.passes().last().unwrap();
+    assert_eq!(last.stencil_store(), StoreAction::DontCare);
+    assert_eq!(last.stencil_load(), StencilLoad::DontCare);
+    assert_eq!(s.passes()[0].stencil_store(), StoreAction::DontCare);
+}
+
+#[test]
+fn the_discard_flag_belongs_to_the_bound_surface() {
+    // A change of depth attachment and a new frame both clear the
+    // `Discard = TRUE` bit, so a surface nobody declared discarded keeps its
+    // stencil.
+    let other = tex(0x3300);
+    let mut s = fresh_with_stencil();
+    s.set_depth_discard(true);
+    assert!(s.current_depth_discard());
+    s.set_depth_stencil_attachment(other, BB_SIZE, false, true);
+    assert!(!s.current_depth_discard(), "a new attachment");
+    s.set_depth_discard(true);
+    reset_frame_with_stencil(&mut s);
+    assert!(!s.current_depth_discard(), "a new frame");
+    mask_stamping_draw(&mut s);
+    s.end_current_pass("test");
+    s.finalize_store_actions(false, true);
+    assert_eq!(s.passes()[0].stencil_store(), StoreAction::Store);
 }
 
 #[test]
@@ -8909,7 +9290,7 @@ fn a_clear_only_pass_that_keeps_only_its_stencil_survives_the_cull() {
 // A pass that never uses depth.
 
 #[test]
-fn a_last_pass_that_never_uses_depth_discards_its_loads() {
+fn a_last_pass_that_never_uses_depth_discards_its_depth_load() {
     let mut s = fresh_with_stencil();
     stencil_writing_draw(&mut s);
     depth_draw(&mut s);
@@ -8920,11 +9301,14 @@ fn a_last_pass_that_never_uses_depth_discards_its_loads() {
     let last = s.passes().last().unwrap();
     assert_eq!(last.depth_store(), StoreAction::DontCare, "Rule B");
     assert_eq!(last.depth_load(), DepthLoad::DontCare);
-    assert_eq!(last.stencil_load(), StencilLoad::DontCare);
     assert_eq!(s.passes()[0].depth_load(), DepthLoad::DontCare, "Rule A");
-    // Nothing after pass 0 uses depth or stencil, so its stores go as well.
+    // Nothing after pass 0 uses depth, so its depth store goes as well.
     assert_eq!(s.passes()[0].depth_store(), StoreAction::DontCare);
-    assert_eq!(s.passes()[0].stencil_store(), StoreAction::DontCare);
+    // The stencil pass 0 wrote outlives the frame (D3D9 keeps a depth-stencil
+    // surface's contents across Present): every pass carries it through.
+    assert_eq!(s.passes()[0].stencil_store(), StoreAction::Store);
+    assert_eq!(last.stencil_load(), StencilLoad::Load);
+    assert_eq!(last.stencil_store(), StoreAction::Store);
 }
 
 #[test]
@@ -9012,6 +9396,8 @@ fn an_unused_pass_keeps_a_clear_load() {
         s.passes()[0].stencil_load(),
         StencilLoad::Clear { value: 0 }
     );
+    // A stencil clear is a write, so the cleared plane outlives `Present`.
+    assert_eq!(s.passes()[0].stencil_store(), StoreAction::Store);
 }
 
 /// A draw with the depth test on but always passing, depth writes off: a `WoW` interface draw.
@@ -9229,6 +9615,7 @@ fn the_multisampled_back_buffer_keeps_its_samples_unless_presented_under_discard
         depth_has_stencil: false,
         render_scale: RenderScale::IDENTITY,
         continues_frame: false,
+        discard_depth_stencil: false,
     });
     preserved.emit_command(dummy_draw());
     preserved.end_current_pass("test");
@@ -11067,6 +11454,7 @@ fn a_kept_back_buffer_is_not_a_discarded_one() {
         depth_has_stencil: false,
         render_scale: RenderScale::IDENTITY,
         continues_frame: false,
+        discard_depth_stencil: false,
     });
     assert!(!s.is_discarded_back_buffer(backbuffer()));
 }

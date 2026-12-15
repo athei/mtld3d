@@ -488,13 +488,15 @@ is in [`CONFORMANCE.md`](../unix/conformance/CONFORMANCE.md#kept-divergences).
   so a caller polling before Present can make progress. No knob.
 - An EVENT query poll can answer completed at once instead of waiting for
   the GPU. `query.eventImmediate`, off by default.
-- Depth and stencil are discarded at every `Present` on a surface nothing
-  samples. D3D9 keeps them unless the game sets
-  `D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL` or creates the surface with
-  `Discard = TRUE`, and neither is consulted. Keeping them costs a store and
-  a load of the depth surface every frame on a tile-based GPU. A game that
-  tests against an earlier frame's depth or stencil without clearing reads
-  undefined values. No knob.
+- Depth is discarded at every `Present` on a surface nothing samples. D3D9
+  keeps it unless the game sets `D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL` or
+  creates the surface with `Discard = TRUE`. Keeping it costs a store and a
+  load of the depth surface every frame on a tile-based GPU. A game that
+  tests against an earlier frame's depth without clearing reads undefined
+  values. Stencil is not part of this divergence: a stencil plane written
+  since its surface was created (a stencil clear counts) is kept across
+  `Present`, and dropped only on a surface created with `Discard = TRUE` or
+  on the surface bound when a swap chain with the flag presents. No knob.
 - A partial `Lock` of a dynamic vertex buffer without
   `D3DLOCK_DISCARD` returns a pointer a queued draw may still read. Index
   buffers are not part of this divergence and keep D3D9's behaviour: such a

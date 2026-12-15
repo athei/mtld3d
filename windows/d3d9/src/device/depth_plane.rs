@@ -32,7 +32,8 @@ use mtld3d_core::{
 use mtld3d_shared::{CreateDepthTextureParams, MetalHandle, mtl_handle::MTLTextureKind};
 
 use super::{
-    DepthBinding, DeviceFlags, DeviceInner, LOG_TARGET, ResolveDepthSurfaceOp, SnapshotDirty,
+    BindDepthOpFlags, DepthBinding, DeviceFlags, DeviceInner, LOG_TARGET, ResolveDepthSurfaceOp,
+    SnapshotDirty,
 };
 use crate::unix_call::unix_call;
 
@@ -137,10 +138,13 @@ impl DeviceInner {
             self.frame_dump_event("depth plane: span opened");
         }
         self.push_control(ResolveDepthSurfaceOp { transfer });
+        // The plane stands in for the surface only until the span closes and
+        // carries it back, so it is never discarded at `Present`.
+        let mut flags = BindDepthOpFlags::empty();
+        flags.set(BindDepthOpFlags::HAS_STENCIL, has_stencil);
         self.push_depth_binding_op(
             DepthBinding::Eager(plane, logical_size, RenderScale::IDENTITY),
-            false,
-            has_stencil,
+            flags,
             1,
         );
     }
@@ -159,11 +163,16 @@ impl DeviceInner {
             self.frame_dump_event("depth plane: span closed");
         }
         self.push_control(ResolveDepthSurfaceOp { transfer });
-        let has_stencil = surface.has_stencil();
-        let sampleable = surface.is_sampleable();
         // The binding `SetDepthStencilSurface` made for the surface, sampleable
-        // flag included.
-        self.push_depth_binding_op(surface.binding(), sampleable, has_stencil, 1);
+        // and discard flags included: the surface is still the bound one.
+        let mut flags = BindDepthOpFlags::empty();
+        flags.set(BindDepthOpFlags::HAS_STENCIL, surface.has_stencil());
+        flags.set(BindDepthOpFlags::SAMPLEABLE, surface.is_sampleable());
+        flags.set(
+            BindDepthOpFlags::DISCARD,
+            self.depth_stencil_created_with_discard(),
+        );
+        self.push_depth_binding_op(surface.binding(), flags, 1);
         self.mark_snapshot_dirty(SnapshotDirty::RT_DS);
     }
 

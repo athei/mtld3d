@@ -2362,53 +2362,24 @@ impl FrameEncoder {
         // frame's own slot allocator and buffer.
         self.visibility.resume_open_spans(self.current_submit_seq);
         mtld3d_shared::crumb!("phase:BfPassRst");
-        // The frame's default depth attachment is created at the rasterized
-        // back-buffer size so it matches the colour one exactly, and `Clear`
-        // measures the viewport against that.
-        let depth_size = if frame.depth_texture().is_null() {
-            (0, 0)
-        } else {
-            frame.render_scale().size((
-                frame.header().backbuffer_width,
-                frame.header().backbuffer_height,
-            ))
-        };
-        let depth_has_stencil = frame.flags().contains(FrameDataFlags::DEPTH_HAS_STENCIL);
+        // Keep the seen-rt sets when the previous submit was a mid-frame flush
+        // (the D3D9 frame did not end there); `finalize_submit` consumes the
+        // flag by the time this reads it.
+        let reset = frame_reset(&frame, self.prev_submit_no_present);
         // The default attachment arrives with the frame, not through a
         // `BindDepth` op, so its descriptor is set here; a bind later in the
         // frame replaces both. Without it a RESZ of the implicit surface
         // would measure a descriptor left at zero or by an earlier bind.
         self.set_depth_attachment_desc(
-            depth_size.0,
-            depth_size.1,
-            if depth_has_stencil {
+            reset.depth_size.0,
+            reset.depth_size.1,
+            if reset.depth_has_stencil {
                 PixelFormat::Depth32FloatStencil8
             } else {
                 PixelFormat::Depth32Float
             },
         );
-        // Keep the seen-rt sets when the previous submit was a mid-frame flush
-        // (the D3D9 frame did not end there); `finalize_submit` consumes the
-        // flag by the time this reads it.
-        self.pass_state
-            .reset_frame(&mtld3d_core::passes::FrameReset {
-                backbuffer: frame.backbuffer_handle(),
-                backbuffer_srgb: frame.backbuffer_srgb_handle(),
-                backbuffer_msaa: frame.backbuffer_msaa_handle(),
-                backbuffer_msaa_srgb: frame.backbuffer_msaa_srgb_handle(),
-                backbuffer_sample_count: frame.sample_count(),
-                backbuffer_size: (
-                    frame.header().backbuffer_width,
-                    frame.header().backbuffer_height,
-                ),
-                backbuffer_format: frame.backbuffer_format(),
-                backbuffer_contents: frame.backbuffer_contents(),
-                depth_texture: frame.depth_texture(),
-                depth_size,
-                depth_has_stencil,
-                render_scale: frame.render_scale(),
-                continues_frame: self.prev_submit_no_present,
-            });
+        self.pass_state.reset_frame(&reset);
         // After `reset_frame`: a replayed upload is a frame-leading blit,
         // and the rename-at-overlap bookkeeping it must not trip on still
         // holds the previous frame's draws until the reset above runs.
@@ -3853,6 +3824,7 @@ impl FrameEncoder {
         let prev_depth_has_stencil = self.pass_state.current_depth_has_stencil();
         let prev_depth_sample_count = self.pass_state.current_depth_sample_count();
         let prev_depth_unscaled = self.pass_state.current_depth_unscaled();
+        let prev_depth_discard = self.pass_state.current_depth_discard();
         for slot in 1..4usize {
             if saved.extra_matches_rt0(slot) {
                 continue;
@@ -3896,6 +3868,7 @@ impl FrameEncoder {
         // The unscaled bit was reset with the count and comes back the same
         // way; left cleared, the device's depth surface would read as scaled.
         self.pass_state.set_depth_unscaled(prev_depth_unscaled);
+        self.pass_state.set_depth_discard(prev_depth_discard);
         self.pass_state.restore_color_attachments(saved);
     }
 
@@ -3977,6 +3950,14 @@ impl FrameEncoder {
     /// clears it.
     pub fn set_depth_unscaled(&mut self, unscaled: bool) {
         self.pass_state.set_depth_unscaled(unscaled);
+    }
+
+    /// Declare whether the bound depth surface was created with `Discard = TRUE`.
+    ///
+    /// Called in lockstep with `set_depth_stencil_attachment_level`, which
+    /// clears it.
+    pub fn set_depth_discard(&mut self, discard: bool) {
+        self.pass_state.set_depth_discard(discard);
     }
 
     /// Apply a whole-target colour `Clear` whose viewport covers target 0.
@@ -4839,6 +4820,7 @@ impl FrameEncoder {
         let prev_depth_has_stencil = self.pass_state.current_depth_has_stencil();
         let prev_depth_sample_count = self.pass_state.current_depth_sample_count();
         let prev_depth_unscaled = self.pass_state.current_depth_unscaled();
+        let prev_depth_discard = self.pass_state.current_depth_discard();
         let prev_viewport = self.pass_state.viewport();
         let (prev_min_z, prev_max_z) = self.pass_state.viewport_depth_range();
 
@@ -4943,6 +4925,7 @@ impl FrameEncoder {
         // The unscaled bit was reset with the count and comes back the same
         // way; left cleared, the device's depth surface would read as scaled.
         self.pass_state.set_depth_unscaled(prev_depth_unscaled);
+        self.pass_state.set_depth_discard(prev_depth_discard);
         let (pvx, pvy, pvw, pvh) = prev_viewport;
         self.pass_state
             .set_viewport(pvx, pvy, pvw, pvh, prev_min_z, prev_max_z);
@@ -4991,6 +4974,7 @@ impl FrameEncoder {
         let prev_depth_has_stencil = self.pass_state.current_depth_has_stencil();
         let prev_depth_sample_count = self.pass_state.current_depth_sample_count();
         let prev_depth_unscaled = self.pass_state.current_depth_unscaled();
+        let prev_depth_discard = self.pass_state.current_depth_discard();
         let prev_viewport = self.pass_state.viewport();
         let (prev_min_z, prev_max_z) = self.pass_state.viewport_depth_range();
 
@@ -5048,6 +5032,7 @@ impl FrameEncoder {
         // The unscaled bit was reset with the count and comes back the same
         // way; left cleared, the device's depth surface would read as scaled.
         self.pass_state.set_depth_unscaled(prev_depth_unscaled);
+        self.pass_state.set_depth_discard(prev_depth_discard);
         let (pvx, pvy, pvw, pvh) = prev_viewport;
         self.pass_state
             .set_viewport(pvx, pvy, pvw, pvh, prev_min_z, prev_max_z);
@@ -10144,6 +10129,45 @@ fn run_frame(
     mtld3d_shared::crumb!("phase:Submit");
     mtld3d_shared::crumb!("phase:FrameDone");
     Ok(())
+}
+
+/// The pass state's reset for the submission `frame` opens.
+///
+/// `continues_frame` says whether the submission before it was a mid-frame
+/// flush. The frame's default depth attachment is created at the rasterized
+/// back-buffer size so it matches the colour one exactly, and `Clear`
+/// measures the viewport against that.
+fn frame_reset(
+    frame: &mtld3d_core::encoder_packet::metadata::FrameView<'_>,
+    continues_frame: bool,
+) -> mtld3d_core::passes::FrameReset {
+    let backbuffer_size = (
+        frame.header().backbuffer_width,
+        frame.header().backbuffer_height,
+    );
+    let depth_size = if frame.depth_texture().is_null() {
+        (0, 0)
+    } else {
+        frame.render_scale().size(backbuffer_size)
+    };
+    mtld3d_core::passes::FrameReset {
+        backbuffer: frame.backbuffer_handle(),
+        backbuffer_srgb: frame.backbuffer_srgb_handle(),
+        backbuffer_msaa: frame.backbuffer_msaa_handle(),
+        backbuffer_msaa_srgb: frame.backbuffer_msaa_srgb_handle(),
+        backbuffer_sample_count: frame.sample_count(),
+        backbuffer_size,
+        backbuffer_format: frame.backbuffer_format(),
+        backbuffer_contents: frame.backbuffer_contents(),
+        depth_texture: frame.depth_texture(),
+        depth_size,
+        depth_has_stencil: frame.flags().contains(FrameDataFlags::DEPTH_HAS_STENCIL),
+        render_scale: frame.render_scale(),
+        continues_frame,
+        discard_depth_stencil: frame
+            .flags()
+            .contains(FrameDataFlags::DISCARD_DEPTH_STENCIL),
+    }
 }
 
 /// Finalize the frame, submit it through the native backend, and recycle the payload.
