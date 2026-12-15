@@ -9097,6 +9097,46 @@ fn a_surface_created_to_discard_drops_its_written_stencil() {
 }
 
 #[test]
+fn a_blit_after_a_discarded_surface_last_pass_keeps_its_stencil() {
+    // D3D9 drops a `Discard = TRUE` surface's contents when the game binds
+    // another surface. A depth transfer into it after that, leading a later
+    // pass on another surface or trailing the frame, survives `Present`, so
+    // the next frame's first use loads the plane.
+    let ds = tex(0x3300);
+    let bind_discarded = |s: &mut PassState| {
+        s.set_depth_stencil_attachment(ds, BB_SIZE, false, true);
+        s.set_depth_discard(true);
+    };
+    for name in ["leading", "trailing"] {
+        let mut s = fresh_with_stencil();
+        bind_discarded(&mut s);
+        mask_stamping_draw(&mut s);
+        s.set_depth_stencil_attachment(depth(), BB_SIZE, false, true);
+        if name == "leading" {
+            s.push_pending_leading_blit(depth_transfer(depth(), ds));
+        }
+        depth_draw(&mut s);
+        s.end_current_pass("test");
+        if name == "trailing" {
+            s.push_pending_leading_blit(depth_transfer(depth(), ds));
+        }
+        s.finalize_store_actions(false, true);
+        assert_eq!(s.passes()[0].depth_texture(), ds, "{name}");
+        assert_eq!(
+            s.passes()[0].stencil_store(),
+            StoreAction::DontCare,
+            "{name}"
+        );
+
+        s.take_pending_leading_blits();
+        reset_frame_with_stencil(&mut s);
+        bind_discarded(&mut s);
+        mask_testing_draw(&mut s);
+        assert_eq!(s.passes()[0].stencil_load(), StencilLoad::Load, "{name}");
+    }
+}
+
+#[test]
 fn the_first_stencil_load_follows_the_previous_present() {
     // A frame presented without the flag keeps the plane, so the next frame
     // loads it even when that frame's own `Present` will discard it: what

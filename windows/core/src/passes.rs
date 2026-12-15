@@ -1885,6 +1885,13 @@ pub struct PassState {
     /// that could have been dropped. Filled whatever
     /// [`ENABLE_UNWRITTEN_STENCIL_DONTCARE`] says, since Rule A reads it too.
     stencil_written_textures: FxHashSet<MetalHandle<MTLTextureKind>>,
+    /// Textures whose stencil plane Rule B dropped at `Present`, to leave the written set.
+    ///
+    /// Filled by `discard_last_depth_stores` and drained by
+    /// `finalize_store_actions` once every store rule has run, since
+    /// `discard_unwritten_stencil` reads the set for this frame's passes.
+    /// Kept on the state so the drain reuses its capacity every `Present`.
+    stencil_dropped_at_present: Vec<MetalHandle<MTLTextureKind>>,
     /// Texture handles bound as a sampler input so far THIS frame, in op-stream order.
     ///
     /// Populated at the `emit_command` funnel beside
@@ -2078,6 +2085,7 @@ impl PassState {
             backbuffer_logical_size: (0, 0),
             seen_sampled_textures: FxHashSet::with_capacity_and_hasher(8, FxBuildHasher),
             stencil_written_textures: FxHashSet::with_capacity_and_hasher(2, FxBuildHasher),
+            stencil_dropped_at_present: Vec::new(),
             frame_sampled_textures: FxHashSet::with_capacity_and_hasher(64, FxBuildHasher),
             pass_reads: None,
             texture_view_to_base: FxHashMap::with_capacity_and_hasher(8, FxBuildHasher),
@@ -6306,33 +6314,23 @@ impl PassState {
         if ENABLE_UNUSED_DEPTH_LOAD_DONTCARE {
             self.discard_unused_depth_loads();
         }
-        if !frame_continues {
-            self.forget_stencil_dropped_at_frame_end();
+        // A plane Rule B dropped holds nothing D3D9 defines after the frame,
+        // so the next frame's first use loads it `DontCare` (Rule A).
+        for texture in self.stencil_dropped_at_present.drain(..) {
+            self.stencil_written_textures.remove(&texture);
         }
         self.assign_multisample_resolves(presents_backbuffer);
     }
 
-    /// Forget the stencil writes of each texture whose frame ends on a `DontCare` stencil store.
+    /// Whether a blit after pass `index` writes `texture`.
     ///
-    /// Its plane holds nothing D3D9 defines after the frame, so the next
-    /// frame's first use loads it `DontCare` (Rule A) and a frame that writes
-    /// no stencil into it discards it outright. Only Rule B on a surface that
-    /// loses its contents at `Present` reaches this with a written plane. Runs
-    /// after every store rule, since `discard_unwritten_stencil` reads the
-    /// set for the passes of this frame.
-    fn forget_stencil_dropped_at_frame_end(&mut self) {
-        let mut decided: FxHashSet<MetalHandle<MTLTextureKind>> =
-            FxHashSet::with_capacity_and_hasher(self.seen_depth_rts.len(), FxBuildHasher);
-        for pass in self.passes.iter().rev() {
-            if pass.depth_texture.is_null() || !decided.insert(pass.depth_texture) {
-                continue;
-            }
-            if pass.depth_flags.contains(PassDepthFlags::HAS_STENCIL)
-                && matches!(pass.stencil_store, StoreAction::DontCare)
-            {
-                self.stencil_written_textures.remove(&pass.depth_texture);
-            }
-        }
+    /// The leading blits of every later pass, and the blits queued after the
+    /// last pass, which the submit carries in a blit-only pass of their own.
+    fn blit_writes_after(&self, index: usize, texture: MetalHandle<MTLTextureKind>) -> bool {
+        self.passes[index + 1..]
+            .iter()
+            .any(|pass| blit_list_writes(&pass.leading_blits, texture))
+            || blit_list_writes(&self.pending_leading_blits, texture)
     }
 
     /// Rule B: discard the depth stores nothing later in the frame reads.
@@ -6362,7 +6360,9 @@ impl PassState {
     /// (`CurrentAttachmentFlags::DISCARD_AT_PRESENT`). Its passes on the
     /// chain discard the stencil store with the depth one, so
     /// `discard_unused_depth_loads` drops the stencil loads of its unused
-    /// passes too.
+    /// passes too. Its last pass enters it in `stencil_dropped_at_present`,
+    /// so the next frame loads the plane `DontCare`, unless a blit after that
+    /// pass writes the plane (`blit_writes_after`).
     fn discard_last_depth_stores(&mut self) {
         let discarded_at_present = if self
             .current_attachments
@@ -6389,6 +6389,15 @@ impl PassState {
                 }
                 Some(_) => None,
             };
+            let flags = self.passes[i].depth_flags;
+            let drops_stencil_at_present = flags.contains(PassDepthFlags::HAS_STENCIL)
+                && (flags.contains(PassDepthFlags::DISCARD) || texture == discarded_at_present);
+            // D3D9 drops a discarded surface's contents when the game binds
+            // another one, so a blit into its plane after its last pass is
+            // still there at the next frame's first use.
+            let forget_stencil = drops_stencil_at_present
+                && !unused_tail.contains_key(&texture)
+                && !self.blit_writes_after(i, texture);
             let pass = &mut self.passes[i];
             let mut discarded = false;
             if let Some(reason) = reason {
@@ -6409,10 +6418,12 @@ impl PassState {
                 } else {
                     pass.depth_store = StoreAction::DontCare;
                     if !pass.depth_flags.contains(PassDepthFlags::HAS_STENCIL)
-                        || pass.depth_flags.contains(PassDepthFlags::DISCARD)
-                        || texture == discarded_at_present
+                        || drops_stencil_at_present
                     {
                         pass.stencil_store = StoreAction::DontCare;
+                    }
+                    if forget_stencil {
+                        self.stencil_dropped_at_present.push(texture);
                     }
                     discarded = true;
                     if log_enabled!(target: TRACE_TARGET, Level::Trace) {
