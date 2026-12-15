@@ -392,8 +392,9 @@ record. A knob, where one makes sense, is named with its default.
 - **Depth is discarded at every `Present` on a surface nothing samples.**
   D3D9 keeps a depth-stencil surface's contents across `Present`
   and leaves them undefined only when the game asks for it:
-  `D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL` on the implicit surface, or
-  `Discard = TRUE` passed to `CreateDepthStencilSurface`. For depth we
+  `D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL` on the presenting swap chain, for
+  whichever surface is bound at that `Present`, or `Discard = TRUE` passed
+  to `CreateDepthStencilSurface`. For depth we
   consult neither. The last pass of a frame to use a depth surface stores
   no depth (store-action Rule B) and the first pass of the next frame loads
   none (Rule A), unless the surface is sampleable or has been bound as a
@@ -409,7 +410,9 @@ record. A knob, where one makes sense, is named with its default.
   surface bound. The next frame's first stencil load stays too, unless that
   frame opens with a stencil clear. A surface the game asked to discard (by
   either of the two above) drops its stencil at `Present` and loads it as
-  undefined in the next frame. Sites: `z_range_test` and `texdepth_test`
+  undefined in the next frame. D3D9 also drops a surface the game switches
+  away from while the flag is set; that drop is not modelled, so such a
+  surface keeps its stencil. Sites: `z_range_test` and `texdepth_test`
   below, and `d3d8/visual.c/z_range_test`. No knob: the gates are
   compile-time constants in `windows/core/src/passes.rs`.
 - **A partial `Lock` of a dynamic vertex buffer without

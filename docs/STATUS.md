@@ -493,11 +493,10 @@ is in [`CONFORMANCE.md`](../unix/conformance/CONFORMANCE.md#kept-divergences).
   creates the surface with `Discard = TRUE`. Keeping it costs a store and a
   load of the depth surface every frame on a tile-based GPU. A game that
   tests against an earlier frame's depth without clearing reads undefined
-  values. No knob.
-- Stencil follows D3D9: a stencil plane written since its surface was
-  created (a stencil clear counts) is kept across `Present`, and dropped only
-  on a surface the game asked to discard (`Discard = TRUE`, or the flag on
-  the implicit surface). A plane nothing wrote is not kept.
+  values. Stencil is not part of this divergence: a stencil plane written
+  since its surface was created (a stencil clear counts) is kept across
+  `Present`, and dropped only on a surface created with `Discard = TRUE` or
+  on the surface bound when a swap chain with the flag presents. No knob.
 - A partial `Lock` of a dynamic vertex buffer without
   `D3DLOCK_DISCARD` returns a pointer a queued draw may still read. Index
   buffers are not part of this divergence and keep D3D9's behaviour: such a
