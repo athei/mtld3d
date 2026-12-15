@@ -54,13 +54,20 @@ only_goals = $(if $(MAKECMDGOALS),$(if $(filter-out $(1),$(MAKECMDGOALS)),,1))
 # Wine is the default WINE_SDK. It is pinned here, as RUST_NIGHTLY is, for
 # developers and CI alike: its `:=` ignores a WINE_RELEASE in the environment,
 # and the CI actions and workflows read this line, so it keeps the form
-# `WINE_RELEASE := <tag>`. A release's asset `wine-<tag>-macos-arm64.tar.xz`
+# `WINE_RELEASE := <tag>`. A release's asset `wine-<tag>-macos-arm64-dev.tar.xz`
 # unpacks to `wine/`: the runtime, the link archives of every PE architecture,
 # and Wine's test binaries under `lib/wine/tests` with a VERSION file naming the
-# Wine they were built from. It has to be arm64-11.19-2 or later, the first
-# whose winebuild writes hybrid placeholders, which the install requires.
-# v0.7.0 needs macOS 27, carries wine-12.0-rc1-76-gaf7a71d352 and is the first
-# with the `d3d8` family, whose mtld3d tree the d3d8 tests load `d3d8.dll` from.
+# Wine they were built from. The asset without `-dev` is the runtime alone,
+# with neither tests nor link archives. `wine/` holds `wine.app`, and its
+# `bin`, `lib`, `share` and `include` are relative links into
+# `wine.app/Contents/SharedSupport/wine`, so the paths below read through them
+# and a clone of the tree (`clone_tree`) keeps them as links. It has to be
+# arm64-11.19-2 or later, the first whose winebuild writes hybrid placeholders,
+# which the install requires, and v0.7.0 or later, the first with the `d3d8`
+# family, whose mtld3d tree the d3d8 tests load `d3d8.dll` from. v0.8.0 needs
+# macOS 27, carries wine-12.0-rc2-99-gba2c1c0c41e, and its compatdb's built-in
+# `emulate_modeset` rule keeps the display mode changes of every process
+# virtual, which the test legs rely on (configure-test-prefix).
 #
 # The tag names the release and the baseline's `# Wine:` header the
 # `wine --version` of the Wine its tests came from, the first line of their
@@ -69,8 +76,8 @@ only_goals = $(if $(MAKECMDGOALS),$(if $(filter-out $(1),$(MAKECMDGOALS)),,1))
 # tag, `make conformance-baseline`, which fetches the new release and writes
 # its tests' version into the header, and the `Sites:` tokens of
 # unix/conformance/CONFORMANCE.md renumbered to match.
-WINE_RELEASE := v0.7.0
-WINE_RELEASE_ASSET = https://github.com/athei/mach9/releases/download/$(WINE_RELEASE)/wine-$(WINE_RELEASE)-macos-arm64.tar.xz
+WINE_RELEASE := v0.8.0
+WINE_RELEASE_ASSET = https://github.com/athei/mach9/releases/download/$(WINE_RELEASE)/wine-$(WINE_RELEASE)-macos-arm64-dev.tar.xz
 
 # Where the `wine/` tree of each release fetched is kept, one directory per tag:
 # in the directory every worktree of this repository shares, where
@@ -3031,7 +3038,10 @@ clean:
 # already gone is still taken down, and how one that did not answer `-k` ends:
 # SIGTERM, five seconds, SIGKILL. A server is recognised by its executable path
 # (`ps -o comm=`, one field however many spaces it holds), never by splitting a
-# command line into words.
+# command line into words. In a Mach9 tree from v0.8.0 on that path is either
+# the clone's `bin/wineserver`, for a server started by that name, or the one
+# inside its `wine.app` (WINE_APP_BIN), for one the loader started: the loader
+# finds the server beside its own libraries, whose path it resolves.
 #
 # Whatever is left is matched by what it holds open. A service process carries
 # the Windows path `C:\windows\system32\winedevice.exe` as its `comm`, so its
@@ -3051,6 +3061,7 @@ clean:
 # that fails the call, naming the processes that hold files under it (an
 # `lsof +D` walk, affordable only on that path) or saying that none does. One logical shell line, so a caller that found a root of its own
 # can run it inside a loop; $(1) arrives unquoted and is quoted here.
+WINE_APP_BIN := wine.app/Contents/SharedSupport/wine/bin
 define clean_isolated_at
 iso_root="$(1)" ; \
 holds_isolated() { \
@@ -3067,8 +3078,9 @@ if [ -x "$$iso_root/sdk/bin/wineserver" ]; then \
 	kill -9 $$ender 2>/dev/null || true ; \
 	wait $$ender 2>/dev/null || true ; \
 fi ; \
-for pid in $$(pgrep -f '/\.wine-isolated/sdk/bin/wineserver'); do \
-	[ "$$(ps -o comm= -p $$pid 2>/dev/null)" = "$$iso_root/sdk/bin/wineserver" ] || continue ; \
+for pid in $$(pgrep -f '/\.wine-isolated/sdk/.*bin/wineserver'); do \
+	comm=$$(ps -o comm= -p $$pid 2>/dev/null) ; \
+	[ "$$comm" = "$$iso_root/sdk/bin/wineserver" ] || [ "$$comm" = "$$iso_root/sdk/$(WINE_APP_BIN)/wineserver" ] || continue ; \
 	kill $$pid 2>/dev/null || true ; \
 	for i in 1 2 3 4 5 6 7 8 9 10; do \
 		kill -0 $$pid 2>/dev/null || break ; \

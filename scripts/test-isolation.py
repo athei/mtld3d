@@ -24,7 +24,7 @@ OLD_VARIABLES = ("WINE_X86_64", "WINE_ARM64", "WINE_SDK_ARM64X", "EC", "ARM64")
 RELEASE_PINS = re.findall(r"^WINE_RELEASE := (\S+)$", MAKEFILE.read_text(), re.M)
 WINE_RELEASE = RELEASE_PINS[0] if len(RELEASE_PINS) == 1 else None
 ASSET_URL = (f"https://github.com/athei/mach9/releases/download/{WINE_RELEASE}/"
-             f"wine-{WINE_RELEASE}-macos-arm64.tar.xz")
+             f"wine-{WINE_RELEASE}-macos-arm64-dev.tar.xz")
 # The `lib/wine/tests` of a release, as complete as a conformance leg needs.
 TESTS = {"VERSION": "wine-11.21-54-g501796b0ed\n",
          "i386-windows/d3d9_test.exe": "i386",

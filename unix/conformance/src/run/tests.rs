@@ -452,12 +452,14 @@ fn a_subtest_past_its_budget_is_sampled_before_the_kill() {
 ///
 /// Two checkouts each run a server out of their own isolated clone of a Wine
 /// SDK, a third install has one of its own, and the loader of the first
-/// checkout is running too.
+/// checkout is running too. The first checkout also runs a server the loader
+/// started from inside the clone's `wine.app`, where its `bin` link leads.
 const PROCESS_TABLE: &str = "  431 /usr/sbin/cfprefsd
  43903 /work/one/.wine-isolated/sdk/bin/wineserver
  44438 /work/two/.wine-isolated/sdk/bin/wineserver
  49324 /Applications/Other.app/Contents/Resources/wine/bin/wineserver
  50001 /work/one/.wine-isolated/sdk/bin/wine
+ 51000 /work/one/.wine-isolated/sdk/wine.app/Contents/SharedSupport/wine/bin/wineserver
 ";
 
 #[test]
@@ -465,14 +467,34 @@ fn only_the_named_wineserver_binary_matches() {
     assert_eq!(
         wineserver_pids(
             PROCESS_TABLE,
-            Path::new("/work/one/.wine-isolated/sdk/bin/wineserver")
+            &[Path::new("/work/one/.wine-isolated/sdk/bin/wineserver")]
         ),
         vec![43903],
         "another checkout's server, another install's, and the loader itself          all carry the same name"
     );
     assert!(
-        wineserver_pids(PROCESS_TABLE, Path::new("/work/three/sdk/bin/wineserver")).is_empty(),
+        wineserver_pids(
+            PROCESS_TABLE,
+            &[Path::new("/work/three/sdk/bin/wineserver")]
+        )
+        .is_empty(),
         "a binary nothing was exec'd from matches nothing"
+    );
+}
+
+#[test]
+fn a_wineserver_matches_by_its_link_and_by_the_path_the_link_resolves_to() {
+    assert_eq!(
+        wineserver_pids(
+            PROCESS_TABLE,
+            &[
+                Path::new("/work/one/.wine-isolated/sdk/bin/wineserver"),
+                Path::new(
+                    "/work/one/.wine-isolated/sdk/wine.app/Contents/SharedSupport/wine/bin/wineserver"
+                ),
+            ]
+        ),
+        vec![43903, 51000]
     );
 }
 

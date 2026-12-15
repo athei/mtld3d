@@ -44,8 +44,10 @@ Wine is refused.
 
 No Wine has to be installed for this: `WINE_SDK` defaults to the arm64 Wine
 of the Mach9 release the Makefile pins (`WINE_RELEASE`). When it is unset or
-empty and the make needs it, the Makefile downloads that release's asset with
-`curl`, before it reads anything else, and unpacks its `wine/` into
+empty and the make needs it, the Makefile downloads that release's
+`wine-<tag>-macos-arm64-dev.tar.xz`, the asset that carries the link archives
+and the tests beside the runtime, with `curl`, before it reads anything else,
+and unpacks its `wine/` into
 `mtld3d-mach9/<tag>` in the directory the repository's worktrees share
 (`git rev-parse --git-common-dir`), where git does not see it and `make
 clean` does not remove it. That happens once per tag: the first fetch prints
@@ -76,7 +78,7 @@ The versions CI pins (the stable Rust toolchain, nextest and llvm-mingw) are
 in the `env` block of [`ci.yml`](../.github/workflows/ci.yml). The nightly
 that runs rustfmt (`RUST_NIGHTLY`) and the Mach9 release whose arm64 Wine
 xcode-27 runs and whose tests every conformance leg runs (`WINE_RELEASE`,
-v0.7.0, which needs macOS 27) are pinned in the Makefile for local runs and
+v0.8.0, which needs macOS 27) are pinned in the Makefile for local runs and
 CI alike, and the macOS deployment target, 26.0, is in
 [`unix/.cargo/config.toml`](../unix/.cargo/config.toml). Users need macOS
 26.4 or later, the floor of Mach9 v0.4.0 and CrossOver Preview. The native
@@ -161,7 +163,10 @@ own d3d9 for that tree. The build goes into the Wine's mtld3d subtree
 `WINE_SDK` unset, the Wine it names is the fetched release tree
 ([Prerequisites](#prerequisites)), which no game runs from: a game's Wine
 gets the build only when `WINE_INSTALL_DIR` names it. The install leaves that
-tree's tests and tools as they are, so it is never fetched again.
+tree's tests and tools as they are, so it is never fetched again. In a Mach9
+tree from v0.8.0 on, `lib` leads into `wine.app`, so the install breaks that
+bundle's seal; Wine still starts, since the kernel checks the signature of
+each Mach-O file, not the bundle's.
 
 The i686 build's `d3d8.dll` goes where the Wine keeps Direct3D 8. A Mach9
 from v0.7.0 on has the `d3d8` family, `lib/wine/d3d8`, with a tree per
