@@ -12,14 +12,14 @@ use mtld3d_types::{
     D3DCLEAR_ZBUFFER, D3DCMP_ALWAYS, D3DCMP_EQUAL, D3DCMP_LESS, D3DCMP_LESSEQUAL, D3DCULL_CCW,
     D3DCULL_CW, D3DCULL_NONE, D3DFILL_SOLID, D3DFILL_WIREFRAME, D3DFMT_A8R8G8B8, D3DFMT_D24S8,
     D3DFMT_INTZ, D3DFMT_X8R8G8B8, D3DFVF_DIFFUSE, D3DFVF_TEX1, D3DFVF_XYZ, D3DPOOL_DEFAULT,
-    D3DPT_TRIANGLELIST, D3DRECT, D3DRS_ALPHABLENDENABLE, D3DRS_BLENDOP, D3DRS_COLORWRITEENABLE,
-    D3DRS_CULLMODE, D3DRS_DEPTHBIAS, D3DRS_DESTBLEND, D3DRS_FILLMODE, D3DRS_LIGHTING,
-    D3DRS_SCISSORTESTENABLE, D3DRS_SLOPESCALEDEPTHBIAS, D3DRS_SRCBLEND, D3DRS_SRGBWRITEENABLE,
-    D3DRS_STENCILENABLE, D3DRS_STENCILFUNC, D3DRS_STENCILMASK, D3DRS_STENCILPASS, D3DRS_STENCILREF,
-    D3DRS_ZENABLE, D3DRS_ZFUNC, D3DRS_ZWRITEENABLE, D3DRTYPE_TEXTURE, D3DSAMP_ADDRESSU,
-    D3DSAMP_ADDRESSV, D3DSAMP_MAGFILTER, D3DSAMP_MINFILTER, D3DSTENCILOP_KEEP,
-    D3DSTENCILOP_REPLACE, D3DTADDRESS_CLAMP, D3DTEXF_POINT, D3DUSAGE_DEPTHSTENCIL,
-    D3DUSAGE_RENDERTARGET, render_state_defaults,
+    D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL, D3DPT_TRIANGLELIST, D3DRECT, D3DRS_ALPHABLENDENABLE,
+    D3DRS_BLENDOP, D3DRS_COLORWRITEENABLE, D3DRS_CULLMODE, D3DRS_DEPTHBIAS, D3DRS_DESTBLEND,
+    D3DRS_FILLMODE, D3DRS_LIGHTING, D3DRS_SCISSORTESTENABLE, D3DRS_SLOPESCALEDEPTHBIAS,
+    D3DRS_SRCBLEND, D3DRS_SRGBWRITEENABLE, D3DRS_STENCILENABLE, D3DRS_STENCILFUNC,
+    D3DRS_STENCILMASK, D3DRS_STENCILPASS, D3DRS_STENCILREF, D3DRS_ZENABLE, D3DRS_ZFUNC,
+    D3DRS_ZWRITEENABLE, D3DRTYPE_TEXTURE, D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV, D3DSAMP_MAGFILTER,
+    D3DSAMP_MINFILTER, D3DSTENCILOP_KEEP, D3DSTENCILOP_REPLACE, D3DTADDRESS_CLAMP, D3DTEXF_POINT,
+    D3DUSAGE_DEPTHSTENCIL, D3DUSAGE_RENDERTARGET, render_state_defaults,
 };
 
 const BLACK: u32 = 0xFF00_0000;
@@ -794,7 +794,40 @@ fn stencil_test_gates_rendering() {
 #[test]
 fn stencil_stamped_before_a_mid_frame_readback_gates_the_continuation() {
     let h = Harness::with_depth();
-    arm_diffuse(&h);
+    stamp_then_gate_across_a_readback(&h);
+}
+
+/// The mid-frame readback stencil test under `D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL`.
+///
+/// As [`stencil_stamped_before_a_mid_frame_readback_gates_the_continuation`].
+/// The flag drops the surface's contents at `Present`, not at the readback in
+/// the middle of the frame, so the continuation still loads the mask.
+#[test]
+fn stencil_survives_a_mid_frame_readback_under_the_discard_present_flag() {
+    let h = Harness::create(&HarnessConfig {
+        depth_format: Some(D3DFMT_D24S8),
+        present_flags: D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL,
+        ..HarnessConfig::default()
+    });
+    stamp_then_gate_across_a_readback(&h);
+}
+
+/// The mid-frame readback stencil test on a surface created with `Discard = TRUE`.
+///
+/// As [`stencil_stamped_before_a_mid_frame_readback_gates_the_continuation`].
+/// Such a surface loses its contents at `Present`, not at the readback in
+/// the middle of the frame, so the continuation still loads the mask.
+#[test]
+fn stencil_survives_a_mid_frame_readback_on_a_surface_created_to_discard() {
+    let h = Harness::with_depth();
+    let depth = h.create_depth_stencil_surface_with_discard((640, 480), D3DFMT_D24S8, true);
+    assert_eq!(h.set_depth_stencil_surface(&depth), 0, "bind the surface");
+    stamp_then_gate_across_a_readback(&h);
+}
+
+/// Stamp a stencil mask, read the back buffer back mid-frame, then draw gated by the mask.
+fn stamp_then_gate_across_a_readback(h: &Harness) {
+    arm_diffuse(h);
     assert!(h.pump(), "WM_QUIT before render");
     assert_eq!(h.begin_scene(), 0);
     assert_eq!(
