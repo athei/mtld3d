@@ -1379,10 +1379,10 @@ pin). Every other tag is documentation, so a correction between `real`,
 
 A fullscreen device takes the window borderless at the mode's size, sets the
 display mode the app asked for through user32, as native does, and covers
-the monitor in that mode. The
-mode-set is meant to stay virtual: with Wine's `EmulateModeset` on (the
-harness pins it, and so does the launcher) win32u leaves the physical display
-alone, answers the desktop mode, `GetSystemMetrics`, `GetMonitorInfo`, the
+the monitor in that mode. The mode-set is meant to stay virtual: with Wine's
+`EmulateModeset` on (compatdb's built-in `emulate_modeset` rule sets it in
+every process from Mach9 v0.8.0 on, which the harness requires, and the
+launcher sets it) win32u leaves the physical display alone, answers the desktop mode, `GetSystemMetrics`, `GetMonitorInfo`, the
 client rect and every mouse coordinate in the mode, and scales the window
 onto the physical monitor; without it the mac driver would hand the change to
 `CGDisplaySetDisplayMode` and switch the whole desktop. Before the mode-set
@@ -1425,20 +1425,21 @@ such a request, which is the one `expected` site left in this area.
 
 The focus half follows native too: `WM_ACTIVATEAPP FALSE` puts the registry
 mode back and `WM_ACTIVATEAPP TRUE` sets the mode and re-covers the monitor
-again; the window is never minimised and the device is never lost. The
-harness pins emulated mode switching and Retina mode so window-management
-assertions use a stable physical-pixel coordinate space.
+again; the window is never minimised and the device is never lost.
+Window-management assertions rely on two settings for a stable
+physical-pixel coordinate space: emulated mode switching, from compatdb's
+built-in rule above, and Retina mode, which the harness pins.
 
-Both pins are registry values, and a wineserver session enumerates the display
-once, when its desktop starts, and serves that geometry to every process in it
-afterwards. A pin therefore only takes effect in a session that started after
-it was written, and the session that creates a prefix predates them by
-construction, so `configure-test-prefix` ends that session once the keys are
-in. Without it the first leg in a fresh prefix runs against monitor geometry
-in the point space: `test_window_position` 15081 and `test_reset_fullscreen`
-4899 fail outright, and the desktop-mode `ceiling` sites read 0 because the
-mode change the test asks for is accepted, exactly as on the CI runner's
-virtual display.
+The Retina pin is a registry value, and a wineserver session enumerates the
+display once, when its desktop starts, and serves that geometry to every
+process in it afterwards. The pin therefore only takes effect in a session
+that started after it was written, and the session that creates a prefix
+predates it by construction, so `configure-test-prefix` ends that session
+once the keys are in. Without it the first leg in a fresh prefix runs
+against monitor geometry in the point space: `test_window_position` 15081
+and `test_reset_fullscreen` 4899 fail outright, and the desktop-mode
+`ceiling` sites read 0 because the mode change the test asks for is
+accepted, exactly as on the CI runner's virtual display.
 
 Two refinements landed 2026-08 after the CI runner exposed them (its virtual
 display accepts the mode changes this machine's macdrv rejects, so the tests

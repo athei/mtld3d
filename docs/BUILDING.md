@@ -42,6 +42,15 @@ A target that builds, lints or documents for a PE target first checks that
 the Wine holds what it needs and stops naming what is missing; a runtime-only
 Wine is refused.
 
+The targets that run Wine in a test prefix (`make test`, the conformance
+legs, the benchmarks and `clock-measure`) also refuse a Wine before Mach9
+v0.8.0, with one line naming the tree, before they touch the prefix. They
+rely on compatdb's built-in `emulate_modeset` rule to keep their mode-sets
+off the display, and the Makefile tells such a Wine by whether its
+`lib/wine/aarch64-unix/compatdb.so` knows that key. Mach9 v0.7.0 does not,
+and CrossOver's Wine has no compatdb.so; running mtld3d under CrossOver
+Preview as `INSTALL.md` describes is not affected.
+
 No Wine has to be installed for this: `WINE_SDK` defaults to the arm64 Wine
 of the Mach9 release the Makefile pins (`WINE_RELEASE`). When it is unset or
 empty and the make needs it, the Makefile downloads that release's
@@ -251,7 +260,8 @@ llvm-mingw's CRT.
 
 The D3D8 tests of the 32-bit legs, and the d3d8 subtests of the i686
 conformance leg, need a `WINE_SDK` with the `d3d8` family and its mtld3d
-tree, Mach9 v0.7.0 or later ([Install](#install)). Under any other the
+tree ([Install](#install)), which every Mach9 the legs accept (v0.8.0 or
+later, [Prerequisites](#prerequisites)) has. In a tree without it the
 install leaves `d3d8.dll` out, and those tests fail, the end-to-end ones with
 `this is not the layer's d3d8.dll`.
 

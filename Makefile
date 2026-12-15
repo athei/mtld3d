@@ -17,7 +17,8 @@
 # (WINE_ARM64_CHECK, below).
 #
 # WINE_SDK_REQUIRE below lists what it has to hold; a runtime-only Wine is
-# refused.
+# refused. The legs that run Wine in a test prefix also refuse a Wine before
+# Mach9 v0.8.0 (WINE_MODESET_REQUIRE, below).
 #
 # The PE builds read two more paths with no default, each failing the build
 # naming it when it is unset or points at the wrong thing:
@@ -317,6 +318,21 @@ for file in $(WINE_SDK_FILES); do \
 	[ -f '$(WINE_SDK)/'$$file ] || { echo "WINE_SDK=$(WINE_SDK) holds no $$file; it names $(WINE_SDK_KIND), which carries it" >&2; exit 2; }; \
 done; \
 [ -d '$(WINE_SDK)/lib/wine/d3d9/mtld3d' ] || { echo "WINE_SDK=$(WINE_SDK) has no lib/wine/d3d9/mtld3d tree; it names a wine-build arm64 Wine, which loads mtld3d from there" >&2; exit 2; }
+endef
+
+# What `configure-test-prefix`, and so every leg that runs Wine in a test
+# prefix (the e2e, conformance and benchmark legs and clock-measure), checks
+# of the Wine tree $(1): that it is Mach9 v0.8.0 or later, whose compatdb's
+# built-in `emulate_modeset` rule keeps the tests' mode-sets off the physical
+# display, since the prefix sets no EmulateModeset. The check is the
+# capability itself: compatdb.so names its `emulate_modeset` key, which no
+# earlier Mach9 knows, and a Wine without compatdb.so, such as CrossOver's,
+# has no such rule at all. A version would not do: a Mach9 tree holds no file
+# naming its release, and the Wine version it carries says nothing about
+# compatdb. One shell line that exits 2 with a message when it fails.
+WINE_MODESET_RELEASE := v0.8.0
+define WINE_MODESET_REQUIRE
+grep -qF emulate_modeset "$(1)/lib/wine/aarch64-unix/compatdb.so" 2>/dev/null || { echo "$(1) is no Mach9 $(WINE_MODESET_RELEASE) or later: it has no lib/wine/aarch64-unix/compatdb.so that knows the emulate_modeset rule, which keeps the test legs' mode-sets off the display; the test, conformance and benchmark legs and clock-measure need Mach9 $(WINE_MODESET_RELEASE) or later" >&2; exit 2; }
 endef
 
 # The prefix the test legs boot, named unconditionally: ISOLATED=1 points it at
@@ -1689,8 +1705,14 @@ endef
 # as the session's desktop (unix/conformance/CONFORMANCE.md, "The test
 # binaries"). The lock keeps a configure from booting a second server beside
 # it, but the restart still ends the session for every run in this prefix.
+#
+# A Wine before Mach9 v0.8.0 is refused before the prefix is touched
+# (WINE_MODESET_REQUIRE): nothing would keep the tests' mode-sets off the
+# display. The tree checked is the loader's, so a leg in a tree of its own
+# is checked against its clone.
 configure-test-prefix:
 	[ -x '$(WINE_LOADER)' ] || { echo "$(WINE_LOADER) is no Wine loader; WINE_SDK names the Wine the test, conformance and benchmark legs run under" >&2; exit 2; }
+	tree=$$(dirname "$$(dirname '$(WINE_LOADER)')"); $(call WINE_MODESET_REQUIRE,$$tree)
 	mkdir -p $(TEST_PREFIX)
 	lockf -k $(TEST_PREFIX_LOCK) $(MAKE) configure-test-prefix-locked
 
@@ -3036,6 +3058,9 @@ clean:
 	cd windows && cargo +$(RUST_STABLE) clean
 	cd unix && cargo +$(RUST_STABLE) clean
 
+# Where a Mach9 tree from v0.8.0 on keeps its tools, below its root.
+WINE_APP_BIN := wine.app/Contents/SharedSupport/wine/bin
+
 # Take down what ISOLATED=1 left under the isolated root $(1): the Wine session
 # of its private prefix first, then the clones. Three steps, because a session
 # is more than its server. Signalling the server alone leaves the service
@@ -3080,7 +3105,6 @@ clean:
 # that fails the call, naming the processes that hold files under it (an
 # `lsof +D` walk, affordable only on that path) or saying that none does. One logical shell line, so a caller that found a root of its own
 # can run it inside a loop; $(1) arrives unquoted and is quoted here.
-WINE_APP_BIN := wine.app/Contents/SharedSupport/wine/bin
 define clean_isolated_at
 iso_root="$(1)" ; \
 holds_isolated() { \

@@ -1820,7 +1820,8 @@ fn fullscreen_window_reasserts_monitor_rect_after_external_resize() {
 
 /// A fullscreen device sets the requested mode through user32, like native.
 ///
-/// The test prefix runs with Wine's `EmulateModeset`, so the mode-set is
+/// The test legs run with Wine's `EmulateModeset`, which compatdb's built-in
+/// `emulate_modeset` rule sets in every process, so the mode-set is
 /// virtual: win32u answers every metric in the mode and maps mouse input
 /// into it. The invariant that keeps a game's clicks on its UI is the client
 /// rect equalling the back buffer, which only a mode-set can produce while
