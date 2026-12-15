@@ -1695,7 +1695,7 @@ configure-test-prefix:
 	lockf -k $(TEST_PREFIX_LOCK) $(MAKE) configure-test-prefix-locked
 
 # Runs only while that lock is held. A prefix whose persistent wineserver is up
-# and whose three keys read back through it is configured, and there is nothing
+# and whose two keys read back through it is configured, and there is nothing
 # to restart. `wineserver -k0` is the server probe: it sends signal 0 to
 # whatever holds the server's lock file, so it reports whether a server runs
 # without touching one and without blocking, which `-w` cannot do here since
@@ -1705,7 +1705,7 @@ configure-test-prefix:
 # that finds no server also proves this prefix has no test process attached to
 # one.
 #
-# A prefix with no server whose registry file already holds the three values
+# A prefix with no server whose registry file already holds the two values
 # (a clone of a configured prefix, or one whose server a finished run stopped)
 # needs no session to write them and so no restart: the server it boots reads
 # them before it enumerates the display. It only needs its persistent server
@@ -1714,12 +1714,10 @@ configure-test-prefix:
 configure-test-prefix-locked:
 	if $(WINE_SERVER) -k0 >/dev/null 2>&1 \
 		&& $(call WINE_REG_IS,'HKCU\Software\Wine\WineDbg',ShowCrashDialog,0x0) \
-		&& $(call WINE_REG_IS,'HKCU\Software\Wine\X11 Driver',EmulateModeset,Y) \
 		&& $(call WINE_REG_IS,'HKCU\Software\Wine\Mac Driver',RetinaMode,Y); \
 	then exit 0; fi; \
 	if ! $(WINE_SERVER) -k0 >/dev/null 2>&1 \
 		&& $(call WINE_REG_FILE_IS,Software\\Wine\\WineDbg,"ShowCrashDialog"=dword:00000000) \
-		&& $(call WINE_REG_FILE_IS,Software\\Wine\\X11 Driver,"EmulateModeset"="Y") \
 		&& $(call WINE_REG_FILE_IS,Software\\Wine\\Mac Driver,"RetinaMode"="Y"); \
 	then $(MAKE) configure-test-prefix-boot; exit; fi; \
 	$(MAKE) configure-test-prefix-session
@@ -1738,14 +1736,15 @@ configure-test-prefix-boot:
 
 configure-test-prefix-session:
 	# Keep automated tests non-interactive and independent of mutable prefix
-	# display settings. EmulateModeset prevents physical host mode changes;
-	# RetinaMode keeps Win32 monitor geometry in the same physical-pixel space
-	# as mtld3d's adapter modes. The first `reg add` also creates the prefix if
-	# it does not exist yet, which is the case on a fresh machine. Quiet when
-	# it works, since the prefix boot chatters; everything Wine said when it
-	# does not, since that is the only account of why.
+	# display settings. RetinaMode keeps Win32 monitor geometry in the same
+	# physical-pixel space as mtld3d's adapter modes. No registry value keeps
+	# the tests' mode-sets off the physical display: compatdb's built-in
+	# `emulate_modeset` rule (Mach9 v0.8.0 and later) does, in every process,
+	# and wins over the registry's EmulateModeset. The first `reg add` also
+	# creates the prefix if it does not exist yet, which is the case on a fresh
+	# machine. Quiet when it works, since the prefix boot chatters; everything
+	# Wine said when it does not, since that is the only account of why.
 	$(call WINE_REG_ADD,'HKCU\Software\Wine\WineDbg' /v ShowCrashDialog /t REG_DWORD /d 0 /f)
-	$(call WINE_REG_ADD,'HKCU\Software\Wine\X11 Driver' /v EmulateModeset /t REG_SZ /d Y /f)
 	$(call WINE_REG_ADD,'HKCU\Software\Wine\Mac Driver' /v RetinaMode /t REG_SZ /d Y /f)
 	# A wineserver session enumerates the display once, when its desktop
 	# starts, and serves that geometry to every process in it afterwards. The
@@ -2574,9 +2573,25 @@ bench-compare:
 # `make clock-measure-report CLOCK_DIR=<dir>` prints the table of a run's
 # directory again and rewrites its `report.md` and each run's `summary.txt`.
 #
+# CLOCK_MODESET=1 runs the cases of either target with real mode-sets: the
+# driver adds the compatdb rule `exe=*;emulate_modeset=false` after the
+# WINE_COMPATDB rules of every Wine process it starts, so a fullscreen case's
+# rate switches the display, and each run starts a Wine session of its own,
+# whose desktop builds the display's own mode list under the rule. It fails a
+# run whose Wine output lacks compatdb's line for the rule, which a Wine
+# before Mach9 v0.8.0 does not print. Its default cases are the fixed-rate
+# ones (CLOCK_MODESET_CASES): fullscreen at 50, 59.94 and 60 Hz, each with a
+# clock at the rate and about a thousandth below and above it. Without it
+# every process keeps compatdb's built-in rule, which keeps mode-sets
+# virtual, as `make test` does. Either way a run after which the main display
+# is not back in the mode the batch started in fails and stops the batch.
+#
 # The screen, the display's rate and the window's focus are part of what
 # they measure: nothing else may run meanwhile, and the display stays awake.
-CLOCK_CASES ?= full_50hz full_59_94hz full_60hz full_119_98hz full_120hz full_144hz full_240hz long_120hz
+CLOCK_MODESET ?=
+CLOCK_MODESET_CASES := full50_49_95hz full50_50hz full50_50_05hz full59_59_88hz full59_59_94hz full59_60hz \
+	full60_59_94hz full60_60hz full60_60_06hz
+CLOCK_CASES ?= $(if $(filter 1,$(CLOCK_MODESET)),$(CLOCK_MODESET_CASES),full_50hz full_59_94hz full_60hz full_119_98hz full_120hz full_144hz full_240hz long_120hz)
 CLOCK_ROUNDS ?= 1
 CLOCK_CONF := $(BENCH_CONF);debug.mainThreadChecker=false$(if $(BENCH_CONFIG),;$(BENCH_CONFIG))
 CLOCK_LOG_FILTER := warn,mtld3d::unix=info,mtld3d::unix::present=trace
@@ -2592,10 +2607,14 @@ clock_bin_copy = rm -rf '$(1)/bin' && mkdir -p '$(1)/bin' && \
 # $(1) = a run's directory. The driver's `run` command; each target adds its
 # Wine, prefix and legs.
 clock_run = $(CLOCK_SCRIPT) run --out '$(1)' --exe '$(1)/bin/clock_measure.exe' --cases '$(CLOCK_CASES)' \
-	--rounds $(CLOCK_ROUNDS) --config '$(CLOCK_CONF)' --log-filter '$(CLOCK_LOG_FILTER)'
+	--rounds $(CLOCK_ROUNDS) --config '$(CLOCK_CONF)' --log-filter '$(CLOCK_LOG_FILTER)' \
+	$(if $(filter 1,$(CLOCK_MODESET)),--modeset)
 ifneq ($(filter clock-measure clock-measure-ab,$(MAKECMDGOALS)),)
 ifneq ($(ARCH),i686)
 $(error ARCH=$(ARCH): the present clock probe is the i686 program against the i686 build; run it without ARCH)
+endif
+ifneq ($(filter-out 1,$(CLOCK_MODESET)),)
+$(error CLOCK_MODESET=$(CLOCK_MODESET): 1 runs the cases with real mode-sets, and empty with emulated ones)
 endif
 endif
 # The driver ends each run's Wine session with `wineserver -k`, which in a

@@ -14,10 +14,21 @@ per clocked frame, `presented: seq= interval_us= wait_us= t_us=` per frame
 the display showed, and `display at <N> Hz` for the panel's rate), and the
 probe's `meta.txt` and `returns-us.txt`. docs/BUILDING.md says how to read
 the table. `scripts/test-clock-measure.py` tests it.
+
+`run --modeset` lets the probe's mode-sets switch the display: every Wine
+process it starts gets the compatdb rule MODESET_RULE after the caller's
+`WINE_COMPATDB`. The probe's `--list` process and every run end their Wine
+session (`stop_wine`), so each run starts a session of its own, whose
+desktop, which builds the mode list every process of the session reads,
+gets the rule too. compatdb's line in the run's Wine output says it applied
+the rule. After every run the main display has to be back in the mode the
+batch started in, read through CoreGraphics; a display left in another mode
+fails the run and stops the batch, since every later run would measure it.
 """
 
 import argparse
 import bisect
+import ctypes
 import json
 import math
 import os
@@ -53,6 +64,17 @@ FRONT_SETTLE = 1.0
 RECOVERED_MS = 1.0
 # How many display events a run lists, its summary and the report alike.
 EVENTS_LISTED = 40
+# How long the display gets, after a run's Wine session has ended, to return
+# to the mode the batch started in, and how often it is read meanwhile.
+DISPLAY_SETTLE = 10.0
+DISPLAY_POLL = 0.25
+
+# The compatdb rule (Mach9 v0.8.0 and later) that hands every process's mode
+# changes to the display. A later rule wins, so it goes after the caller's.
+MODESET_RULE = "exe=*;emulate_modeset=false"
+# The line compatdb writes to a process's stderr when it applied that rule.
+MODESET_APPLIED = re.compile(r"compatdb: +emulate_modeset = false, WINE_COMPATDB line \d+")
+COREGRAPHICS = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
 
 PRESENTED = re.compile(r"presented: seq=(\d+) interval_us=(\d+) wait_us=(\d+) t_us=(\d+)")
 CLOCK = re.compile(r"clock: seq=(\d+) tick_us=(\d+) late_us=(-?\d+) (\S+)(.*)")
@@ -647,8 +669,48 @@ class FrontLog:
                 f.write(line + "\n")
 
 
+def main_display_mode():
+    """The main display's mode as `<width>x<height> px @ <rate> Hz`, or None when CoreGraphics does not answer."""
+    try:
+        cg = ctypes.CDLL(COREGRAPHICS)
+    except OSError:
+        return None
+    cg.CGMainDisplayID.restype = ctypes.c_uint32
+    cg.CGDisplayCopyDisplayMode.argtypes = (ctypes.c_uint32,)
+    cg.CGDisplayCopyDisplayMode.restype = ctypes.c_void_p
+    for name in ("CGDisplayModeGetPixelWidth", "CGDisplayModeGetPixelHeight"):
+        getattr(cg, name).argtypes = (ctypes.c_void_p,)
+        getattr(cg, name).restype = ctypes.c_size_t
+    cg.CGDisplayModeGetRefreshRate.argtypes = (ctypes.c_void_p,)
+    cg.CGDisplayModeGetRefreshRate.restype = ctypes.c_double
+    cg.CGDisplayModeRelease.argtypes = (ctypes.c_void_p,)
+    mode = cg.CGDisplayCopyDisplayMode(cg.CGMainDisplayID())
+    if not mode:
+        return None
+    try:
+        return (f"{cg.CGDisplayModeGetPixelWidth(mode)}x{cg.CGDisplayModeGetPixelHeight(mode)} px "
+                f"@ {cg.CGDisplayModeGetRefreshRate(mode):g} Hz")
+    finally:
+        cg.CGDisplayModeRelease(mode)
+
+
+def wait_display(mode):
+    """Wait up to DISPLAY_SETTLE for the main display to be in `mode`; None when it is, else the mode it is in.
+
+    A display whose mode cannot be read counts as back.
+    """
+    deadline = time.monotonic() + DISPLAY_SETTLE
+    while True:
+        now = main_display_mode()
+        if now is None or now == mode:
+            return None
+        if time.monotonic() >= deadline:
+            return now
+        time.sleep(DISPLAY_POLL)
+
+
 def wine_env(args, rundir, dlls):
-    """The environment of one run: its prefix, its layer directory, its log and its quiet Metal."""
+    """The environment of one run: its prefix, its layer directory, its log, its quiet Metal and its mode-sets."""
     env = dict(os.environ)
     env.update(WINEPREFIX=args.prefix, WINEDEBUG="", MTL_DEBUG_LAYER="0", MTL_HUD_ENABLED="0",
                FEX_DYNAMICL1CACHE="0", RUST_LOG=args.log_filter,
@@ -657,6 +719,9 @@ def wine_env(args, rundir, dlls):
     env.pop("WINEDLLPATH", None)
     if dlls:
         env["WINEDLLPATH"] = dlls
+    if args.modeset:
+        rules = env.get("WINE_COMPATDB", "")
+        env["WINE_COMPATDB"] = f"{rules}\n{MODESET_RULE}" if rules else MODESET_RULE
     return env
 
 
@@ -692,15 +757,19 @@ def list_cases(args, out, dlls):
     return names
 
 
-def run_one(args, index, total, round_, case, leg, out):
-    """Run `case` once on `leg` into a directory of its own, and judge what it left."""
+def run_one(args, index, total, round_, case, leg, out, display):
+    """Run `case` once on `leg` into a directory of its own, and judge what it left.
+
+    `display` is the main display's mode when the batch started, which the
+    display has to be back in once the run's Wine session has ended.
+    """
     name, stamp, dlls = leg
     rundir = out / "runs" / f"{index:02d}-{case}-{name}"
     if rundir.exists():
         shutil.rmtree(rundir)
     rundir.mkdir(parents=True)
     status = {"index": index, "round": round_, "case": case, "leg": name, "expected_stamp": stamp,
-              "errors": [], "winedbg": [], "crashed": False, "image": None}
+              "errors": [], "winedbg": [], "crashed": False, "image": None, "display_left": None}
     busy = wait_idle(rundir / "cpu-before.txt")
     if busy:
         status["errors"].append(busy)
@@ -728,8 +797,16 @@ def run_one(args, index, total, round_, case, leg, out):
     helper.join(timeout=30)
     status["winedbg"] = winedbg_processes()
     stop_wine(args)
+    if display:
+        status["display_left"] = wait_display(display)
+    if status["display_left"]:
+        status["errors"].append(f"the display stayed at {status['display_left']} after the run, "
+                                f"not {display} as the batch began")
     if status["exit"] != 0:
         status["errors"].append(f"exit {status['exit']}")
+    if args.modeset and not modeset_applied(rundir / "wine.txt"):
+        status["errors"].append("compatdb did not report emulate_modeset = false from WINE_COMPATDB "
+                                "(wine.txt); real mode sets need Mach9 v0.8.0 or later")
     crash = crash_lines(rundir / "wine.txt")
     status["crashed"] = bool(status["winedbg"] or crash)
     if status["winedbg"]:
@@ -769,6 +846,11 @@ def crash_lines(path):
         return []
     text = path.read_text(errors="replace")
     return [line.strip() for line in text.splitlines() if CRASH.search(line)]
+
+
+def modeset_applied(path):
+    """Whether the run's Wine output holds compatdb's line that it applied MODESET_RULE."""
+    return path.exists() and bool(MODESET_APPLIED.search(path.read_text(errors="replace")))
 
 
 def focus_lost(lines, meta):
@@ -813,6 +895,7 @@ def command_run(args):
     if len({leg[0] for leg in legs}) != len(legs):
         sys.exit(f"clock-measure: two legs share a name: {[leg[0] for leg in legs]}")
     check_automation()
+    display = main_display_mode()
     known = list_cases(args, out, legs[0][2])
     cases = args.cases.split()
     unknown = [c for c in cases if c not in known]
@@ -826,25 +909,30 @@ def command_run(args):
     (out / "plan.json").write_text(json.dumps(
         {"legs": legs, "cases": cases, "rounds": args.rounds, "wine": args.wine, "prefix": args.prefix,
          "config": args.config, "log_filter": args.log_filter, "allow_same_image": args.allow_same_image,
+         "modeset": args.modeset, "display": display,
          "runs": [[r, c, leg[0]] for r, c, leg in plan]}, indent=1) + "\n")
     awake = subprocess.Popen(["caffeinate", "-d", "-w", str(os.getpid())])
     try:
-        run_plan(args, plan, out)
+        run_plan(args, plan, out, display)
     finally:
         awake.terminate()
         awake.wait()
     sys.exit(1 if command_report(argparse.Namespace(dir=str(out))) else 0)
 
 
-def run_plan(args, plan, out):
-    """Run the plan in order; stop at a crash, a `winedbg` or a machine that does not go idle."""
+def run_plan(args, plan, out, display):
+    """Run the plan in order; stop at a crash, a `winedbg`, a display left in another mode or a busy machine."""
     for index, (round_, case, leg) in enumerate(plan):
         if winedbg_processes():
             print(f"clock-measure: winedbg is running before run {index + 1}; stopping", flush=True)
             return
-        status = run_one(args, index, len(plan), round_, case, leg, out)
+        status = run_one(args, index, len(plan), round_, case, leg, out, display)
         if status["crashed"]:
             print("clock-measure: a Wine process crashed (run.json names how); stopping", flush=True)
+            return
+        if status["display_left"]:
+            print(f"clock-measure: the display stayed at {status['display_left']}, not {display}; "
+                  "every later run would measure that mode; stopping", flush=True)
             return
         if status.get("idle_timeout"):
             print("clock-measure: the machine did not go idle; stopping", flush=True)
@@ -890,7 +978,9 @@ def command_report(args):
     for name, stamp, dlls in plan["legs"]:
         lines.append(f"- {name}: {stamp or 'unstamped'}" + (f", layer from `{dlls}`" if dlls else ""))
     lines += [f"- Wine: `{plan['wine']}`, prefix `{plan['prefix']}`",
-              f"- configuration: `{plan['config']}`", ""]
+              f"- configuration: `{plan['config']}`",
+              "- mode-sets: " + (f"real, `{MODESET_RULE}`" if plan.get("modeset") else "emulated"),
+              f"- display at the start: {plan.get('display') or 'unread'}", ""]
     lines += ["| case | leg | run | panel Hz | Present ppm | frames not shown/min | empty refreshes/min | "
               "off-pattern/min | tick-to-screen p50/p99/max ms | display events: back to pre (median/max), not | errors |",
               "| --- | --- | ---: | ---: | ---: | --- | ---: | ---: | --- | --- | --- |"]
@@ -976,6 +1066,8 @@ def main():
                      help="a leg: its name, the build stamp its log must carry, its WINEDLLPATH")
     run.add_argument("--allow-same-image", action="store_true",
                      help="an A/A run: both legs may load the same mtld3d.so image")
+    run.add_argument("--modeset", action="store_true",
+                     help=f"real mode-sets: add `{MODESET_RULE}` to WINE_COMPATDB")
     report = sub.add_parser("report", help="the table of a batch directory, each run's summary.txt rewritten")
     report.add_argument("dir")
     args = parser.parse_args()

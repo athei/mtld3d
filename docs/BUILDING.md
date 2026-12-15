@@ -532,13 +532,40 @@ The measurement needs the screen to itself. A run counts only when:
   `mtld3d.so` image, and the two legs loaded two, except in an A/A run;
 - no Wine process crashed: its output (`wine.txt`) has no `Unhandled
   exception` or `Unhandled page fault` line and no `winedbg` ran when it
-  ended. A crash also stops the batch.
+  ended. A crash also stops the batch;
+- the main display was back in the mode the batch started in within 10 s of
+  the run's Wine session ending, as CoreGraphics reports it (the report's
+  header names that mode). A display left in another mode also stops the
+  batch, since every later run would measure that mode;
+- under `CLOCK_MODESET=1`, compatdb said in `wine.txt` that it applied the
+  rule below (`emulate_modeset = false, WINE_COMPATDB line <n>`).
 
 The driver keeps the display awake (`caffeinate -d`) while it runs. On a
 MacBook with a ProMotion panel the display runs at 120 Hz and lowers its
 rate when frames come slower, so a clock below 120 Hz goes through that
 adaptive path and measures differently than on a fixed-rate external
 display; compare legs on the same display only.
+
+`CLOCK_MODESET=1` measures fixed display rates on such a panel, which lists
+fixed modes at 60, 59.94, 50 and 48 Hz. The test prefix keeps mode-sets
+virtual through compatdb's built-in `emulate_modeset` rule (Mach9 v0.8.0 and
+later), so a fullscreen case that asks for 60 Hz otherwise runs on the
+panel's 120 Hz. With `CLOCK_MODESET=1` the driver adds the rule
+`exe=*;emulate_modeset=false` after the `WINE_COMPATDB` rules of every Wine
+process it starts, and each run starts a Wine session of its own, so the
+session's desktop builds the display's own mode list and the mode-set
+switches the panel to the case's rate. The default cases are then the
+fixed-rate ones (`CLOCK_MODESET_CASES` in the Makefile): `full50_*`,
+`full59_*` and `full60_*` ask for 50, 59 (Wine's name for the 59.94 Hz mode)
+and 60 Hz, each with a clock at the rate and about a thousandth below and
+above it. `panel Hz` shows the rate the layer read, so a case whose mode-set
+did not take shows the panel's own rate there. `make test` keeps the
+built-in rule.
+
+```sh
+make clock-measure ISOLATED=1 CLOCK_MODESET=1
+make clock-measure-ab BASE=origin/main CLOCK_MODESET=1 CLOCK_CASES='full60_60hz full59_60hz'
+```
 
 ## Release bundle
 

@@ -866,6 +866,25 @@ class LegTests(FakeWineTestCase):
             self.assertIn("PROD=1 PERF=0", line)
         self.assertIn("--example clock_measure", output)
 
+    def test_clock_modeset_runs_the_fixed_rate_cases_with_real_mode_sets(self):
+        output = self.dry_run(self.arm64, "BASE=HEAD", "CLOCK_MODESET=1", "clock-measure-ab")
+        [run] = [line for line in output.splitlines() if "clock-measure.py' run " in line]
+        self.assertIn(" --modeset", run)
+        self.assertIn("--cases 'full50_49_95hz full50_50hz full50_50_05hz full59_59_88hz full59_59_94hz "
+                      "full59_60hz full60_59_94hz full60_60hz full60_60_06hz'", run)
+        output = self.dry_run(self.arm64, "BASE=HEAD", "CLOCK_MODESET=1", "CLOCK_CASES=window_50hz",
+                              "clock-measure-ab")
+        [run] = [line for line in output.splitlines() if "clock-measure.py' run " in line]
+        self.assertIn("--cases 'window_50hz'", run)
+        self.assertIn(" --modeset", run)
+        output = self.dry_run(self.arm64, "BASE=HEAD", "clock-measure-ab")
+        [run] = [line for line in output.splitlines() if "clock-measure.py' run " in line]
+        self.assertNotIn("--modeset", run)
+        self.assertIn("--cases 'full_50hz ", run)
+        output = self.run_make(f"WINE_SDK={self.arm64}", "-n", "CLOCK_MODESET=yes", "clock-measure",
+                               succeeds=False)
+        self.assertIn("CLOCK_MODESET=yes: 1 runs the cases with real mode-sets", output)
+
     def test_clock_measure_takes_the_i686_leg_and_the_ab_the_shipped_profile(self):
         output = self.run_make("ARCH=x86_64", "clock-measure", succeeds=False)
         self.assertIn("the present clock probe is the i686 program", output)
@@ -1553,10 +1572,6 @@ USER_REG = """WINE REGISTRY Version 2
 [Software\\\\Wine\\\\WineDbg] 1787047719
 #time=1dd2ef98a532d16
 "ShowCrashDialog"=dword:00000000
-
-[Software\\\\Wine\\\\X11 Driver] 1787051373
-#time=1dd2f020c8a89fc
-"EmulateModeset"="Y"
 """
 
 
@@ -1705,6 +1720,11 @@ class ConfigureTests(MakeTestCase):
     def test_a_prefix_whose_file_holds_the_keys_only_boots(self):
         self.assertEqual(self.configure_decision(False, USER_REG.format(retina="Y")),
                          ["sub-make configure-test-prefix-boot"])
+
+    def test_the_session_writes_no_emulate_modeset(self):
+        # compatdb's built-in rule keeps mode-sets virtual, so the session
+        # writes no registry value for it.
+        self.assertNotIn("/v EmulateModeset", self.run_make("-n", "configure-test-prefix-session"))
 
     def test_a_prefix_missing_a_key_or_its_file_is_configured(self):
         self.assertEqual(self.configure_decision(False, USER_REG.format(retina="N")),

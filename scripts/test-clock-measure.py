@@ -4,7 +4,8 @@
 The runs go through the driver in this process, with a stand-in `wine`
 that copies a prepared run into the directory `log.dir` names and stand-in
 `wineserver`, `osascript`, `lsappinfo`, `pgrep`, `ps` and `caffeinate`
-first on PATH, so nothing reaches Wine, the window server or the display,
+first on PATH, and the display's mode read from a file instead of
+CoreGraphics, so nothing reaches Wine, the window server or the display,
 and no process of the machine's own changes the outcome. The driver's
 waits are shortened to keep a run near a second.
 """
@@ -130,6 +131,9 @@ class AnalyzerTests(unittest.TestCase):
 class RunTests(unittest.TestCase):
     """What `run` starts, in which order, and which runs it fails."""
 
+    START_MODE = "3456x2234 px @ 120 Hz"
+    STUCK_MODE = "3456x2234 px @ 60 Hz"
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="clock-measure-")
         self.addCleanup(self.temporary.cleanup)
@@ -137,21 +141,38 @@ class RunTests(unittest.TestCase):
         self.tools = self.root / "tools"
         self.tools.mkdir()
         self.templates = self.root / "templates"
+        self.display = self.tools / "display"
+        self.display.write_text(self.START_MODE)
         for name, value in (("IDLE_INTERVAL", 0.05), ("IDLE_TIMEOUT", 5.0), ("CPU_WINDOW", 0.02),
-                            ("FRONT_POLL", 0.3), ("FRONT_SETTLE", 0.1)):
+                            ("FRONT_POLL", 0.3), ("FRONT_SETTLE", 0.1), ("DISPLAY_SETTLE", 0.3),
+                            ("DISPLAY_POLL", 0.05), ("main_display_mode", self.display.read_text)):
             self.addCleanup(setattr, clock, name, getattr(clock, name))
             setattr(clock, name, value)
         path = os.environ["PATH"]
         self.addCleanup(os.environ.__setitem__, "PATH", path)
         os.environ["PATH"] = f"{self.tools}{os.pathsep}{path}"
+        rules = os.environ.pop("WINE_COMPATDB", None)
+        if rules is not None:
+            self.addCleanup(os.environ.__setitem__, "WINE_COMPATDB", rules)
+        self.addCleanup(os.environ.pop, "WINE_COMPATDB", None)
+        # Writes compatdb's line for the rule as compatdb does unless `old-wine`
+        # is there, and leaves the display in another mode when `stuck` is.
         self.tool("wine", f"""#!{sys.executable} -I
 import os, re, shutil, sys, time
 from pathlib import Path
 tools = Path({str(self.tools)!r})
 exe, case = sys.argv[1], sys.argv[2]
 dlls = os.environ.get("WINEDLLPATH", "")
+rules = os.environ.get("WINE_COMPATDB", "unset").split("\\n")
 with open(tools / "calls.log", "a") as calls:
     calls.write(f"{{case}} {{dlls}}\\n")
+with open(tools / "compatdb.log", "a") as log:
+    log.write("|".join(rules) + "\\n")
+if {clock.MODESET_RULE!r} in rules and not (tools / "old-wine").exists():
+    line = len(rules) - rules[::-1].index({clock.MODESET_RULE!r})
+    print(f"compatdb:   emulate_modeset = false, WINE_COMPATDB line {{line}}", file=sys.stderr)
+if (tools / "stuck").exists() and case != "--list":
+    (tools / "display").write_text({self.STUCK_MODE!r})
 if case == "--list":
     print("full_120hz\\nfull_50hz\\nfull_60hz\\ntwo_logs_120hz\\nwrong_120hz\\nzero_120hz\\n"
           "crash_120hz\\ndbg_120hz")
@@ -246,13 +267,14 @@ if busy.exists():
         path.write_text(text)
         path.chmod(0o755)
 
-    def run_batch(self, cases, *legs, allow_same_image=False):
+    def run_batch(self, cases, *legs, allow_same_image=False, modeset=False):
         """Run the driver's `run` on the stand-ins; its exit status, and the batch directory."""
         out = self.root / "batch"
         args = argparse.Namespace(
             out=str(out), wine=str(self.tools / "wine"), prefix=str(self.root / "prefix"),
             exe=str(self.root / "bin/clock_measure.exe"), cases=cases, rounds=1, config="a=b",
-            log_filter="trace", leg=[list(leg) for leg in legs], allow_same_image=allow_same_image)
+            log_filter="trace", leg=[list(leg) for leg in legs], allow_same_image=allow_same_image,
+            modeset=modeset)
         with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as done:
             clock.command_run(args)
         return done.exception.code, out
@@ -334,6 +356,48 @@ if busy.exists():
         self.assertEqual([(command, pid) for _, command, pid in clock.busy_processes()],
                          [("/usr/bin/yes", 4242)])
         self.assertEqual(clock.cpu_seconds("1-02:03:04.50"), 93_784.5)
+
+    def compatdb_rules(self):
+        return (self.tools / "compatdb.log").read_text().splitlines()
+
+    def test_modeset_adds_the_rule_after_the_callers_and_holds_the_run_to_compatdbs_line(self):
+        os.environ["WINE_COMPATDB"] = "exe=*;d3d8=mtld3d"
+        code, out = self.run_batch("full_120hz", ("this", "v-base", "/x/base"), modeset=True)
+        self.assertEqual(code, 0, [s["errors"] for s in self.statuses(out)])
+        self.assertEqual(self.compatdb_rules(), ["exe=*;d3d8=mtld3d|exe=*;emulate_modeset=false"] * 2)
+        report = (out / "report.md").read_text()
+        self.assertIn("- mode-sets: real, `exe=*;emulate_modeset=false`", report)
+        self.assertIn(f"- display at the start: {self.START_MODE}", report)
+        self.assertTrue(json.loads((out / "plan.json").read_text())["modeset"])
+
+    def test_modeset_with_no_rules_of_the_callers_sets_the_rule_alone(self):
+        code, _ = self.run_batch("full_120hz", ("this", "v-base", "/x/base"), modeset=True)
+        self.assertEqual(code, 0)
+        self.assertEqual(self.compatdb_rules(), ["exe=*;emulate_modeset=false"] * 2)
+
+    def test_without_modeset_the_rules_are_the_callers(self):
+        os.environ["WINE_COMPATDB"] = "exe=*;d3d8=mtld3d"
+        code, out = self.run_batch("full_120hz", ("this", "v-base", "/x/base"))
+        self.assertEqual(code, 0)
+        self.assertEqual(self.compatdb_rules(), ["exe=*;d3d8=mtld3d"] * 2)
+        self.assertIn("- mode-sets: emulated", (out / "report.md").read_text())
+
+    def test_a_wine_whose_compatdb_does_not_apply_the_rule_fails_the_run(self):
+        (self.tools / "old-wine").touch()
+        code, out = self.run_batch("full_120hz", ("this", "v-base", "/x/base"), modeset=True)
+        self.assertEqual(code, 1)
+        self.assertIn("compatdb did not report emulate_modeset = false",
+                      " ".join(self.statuses(out)[0]["errors"]))
+
+    def test_a_display_left_in_another_mode_fails_the_run_and_stops_the_batch(self):
+        (self.tools / "stuck").touch()
+        code, out = self.run_batch("full_120hz full_50hz", ("this", "v-base", "/x/base"), modeset=True)
+        self.assertEqual(code, 1)
+        statuses = self.statuses(out)
+        self.assertEqual(len(statuses), 1)
+        self.assertEqual(statuses[0]["display_left"], self.STUCK_MODE)
+        self.assertIn(f"the display stayed at {self.STUCK_MODE} after the run, not {self.START_MODE}",
+                      " ".join(statuses[0]["errors"]))
 
     def test_without_automation_permission_nothing_runs(self):
         (self.tools / "deny").touch()
