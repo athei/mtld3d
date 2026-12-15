@@ -55,6 +55,10 @@ unsafe extern "system" {
     ) -> usize;
     fn DestroyWindow(hwnd: usize) -> i32;
     fn DefWindowProcA(hwnd: usize, msg: u32, wparam: usize, lparam: isize) -> isize;
+    fn DefWindowProcW(hwnd: usize, msg: u32, wparam: usize, lparam: isize) -> isize;
+    fn CallWindowProcA(prev: usize, hwnd: usize, msg: u32, wparam: usize, lparam: isize) -> isize;
+    fn CallWindowProcW(prev: usize, hwnd: usize, msg: u32, wparam: usize, lparam: isize) -> isize;
+    fn IsWindowUnicode(hwnd: usize) -> i32;
     fn PeekMessageA(
         msg: *mut Msg,
         hwnd: usize,
@@ -110,12 +114,23 @@ unsafe extern "system" {
     fn ShowWindow(hwnd: usize, cmd: i32) -> i32;
 }
 
-// `GetWindowLongPtrA` is a 64-bit export only; 32-bit user32 answers the
-// same query through `GetWindowLongA`, which the header aliases it to.
+// The `*WindowLongPtr*` calls are 64-bit exports only; 32-bit user32 answers
+// the same calls through `GetWindowLongA`, `GetWindowLongW`, `SetWindowLongA`
+// and `SetWindowLongW`, which the header aliases them to.
 #[cfg(target_pointer_width = "64")]
 #[link(name = "user32")]
 unsafe extern "system" {
     fn GetWindowLongPtrA(hwnd: usize, index: i32) -> isize;
+    fn GetWindowLongPtrW(hwnd: usize, index: i32) -> isize;
+    fn SetWindowLongPtrA(hwnd: usize, index: i32, new_long: isize) -> isize;
+    fn SetWindowLongPtrW(hwnd: usize, index: i32, new_long: isize) -> isize;
+}
+
+#[cfg(target_pointer_width = "32")]
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn GetWindowLongW(hwnd: usize, index: i32) -> i32;
+    fn SetWindowLongW(hwnd: usize, index: i32, new_long: i32) -> i32;
 }
 
 #[link(name = "kernel32")]
@@ -207,19 +222,21 @@ pub mod os {
     //! Win32-only methods; a test that calls them brings the trait into scope.
 
     pub use super::{
-        Activation, GWL_STYLE, HARNESS_PROBE_REPLY, OsWindowStyle, Rect, SuspendedChild, WA_ACTIVE,
-        WA_INACTIVE, WM_ACTIVATE, WM_ACTIVATEAPP, WM_HARNESS_PROBE, WM_HARNESS_RESTORE, WM_SIZE,
-        WS_CAPTION, WS_CHILD, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, activation,
-        call_procedure_directly, current_display_bits_per_pel, current_display_mode,
-        current_display_refresh_hz, cursor_is_live, cursor_mask_bits,
+        Activation, GWL_STYLE, HARNESS_PROBE_REPLY, OsWindowStyle, Rect, SUBCLASS_PROBE_REPLY,
+        SuspendedChild, WA_ACTIVE, WA_INACTIVE, WM_ACTIVATE, WM_ACTIVATEAPP, WM_HARNESS_PROBE,
+        WM_HARNESS_RESTORE, WM_SIZE, WM_SUBCLASS_PROBE, WS_CAPTION, WS_CHILD, WS_EX_TOPMOST,
+        WS_POPUP, WS_VISIBLE, activation, call_procedure_directly, current_display_bits_per_pel,
+        current_display_mode, current_display_refresh_hz, cursor_is_live, cursor_mask_bits,
         d3d11::{D3d11Device, D3d11Texture},
         enumerate_display_sizes, enumerate_user32_display_modes, foreground_window,
         harness_ext::{HarnessWin32, SurfaceDcGdi, fullscreen_harness},
-        harness_window_proc, make_topmost, move_window_on_next_display_change, post_quit_message,
+        harness_window_proc, harness_window_proc_w, is_window_unicode, make_topmost,
+        make_window_unicode, move_window_on_next_display_change, post_quit_message,
         pump_until_quiet, record_window_at_next_display_change, registry_display_mode,
         registry_display_refresh_hz, screen_size, send_message, set_opengl_pixel_format,
         set_parent, set_window_long, set_window_pos, show_window, spawn_suspended_child,
-        window_at_display_change, window_long, window_proc, window_rect,
+        subclass_window, subclass_window_proc, window_at_display_change, window_long, window_proc,
+        window_proc_w, window_rect,
     };
 }
 
@@ -960,6 +977,21 @@ pub const WM_HARNESS_PROBE: u32 = 0x8000 + 0x0E2E;
 /// What the harness window's procedure answers [`WM_HARNESS_PROBE`] with.
 pub const HARNESS_PROBE_REPLY: isize = 0x6D74_6C64;
 
+/// A private message the [`subclass_window`] subclass answers with [`SUBCLASS_PROBE_REPLY`].
+///
+/// It tells whether that subclass still runs in front of the window: it
+/// answers the message itself and forwards nothing. `WM_APP` range.
+pub const WM_SUBCLASS_PROBE: u32 = 0x8000 + 0x0E30;
+
+/// What the [`subclass_window`] subclass answers [`WM_SUBCLASS_PROBE`] with.
+pub const SUBCLASS_PROBE_REPLY: isize = 0x7375_6263;
+
+/// The window property holding the procedure a [`subclass_window`] subclass forwards to.
+const SUBCLASS_PREVIOUS: &core::ffi::CStr = c"mtld3d_test_subclass_previous";
+
+/// `WM_NCDESTROY`: the last message a window's procedure receives.
+const WM_NCDESTROY: u32 = 0x0082;
+
 /// A private message the harness window's procedure answers the way Wine restores a window.
 ///
 /// Wine delivers a restore as one `WM_SYSCOMMAND` (`SC_RESTORE`): inside it
@@ -1165,12 +1197,179 @@ pub fn window_proc(hwnd: usize) -> usize {
     }
 }
 
+/// The procedure `hwnd` currently runs, as the Unicode `GetWindowLong(Ptr)W` reads it.
+///
+/// A Unicode procedure reads back as its address, an ANSI one as a handle.
+///
+/// # Panics
+///
+/// Panics if a 32-bit target's procedure address does not fit `usize`, which
+/// it always does.
+#[must_use]
+pub fn window_proc_w(hwnd: usize) -> usize {
+    #[cfg(target_pointer_width = "64")]
+    {
+        // SAFETY: Win32 thunk; `hwnd` is a window this process created and
+        // the index is the documented `GWLP_WNDPROC`.
+        unsafe { GetWindowLongPtrW(hwnd, GWLP_WNDPROC) }.cast_unsigned()
+    }
+    #[cfg(target_pointer_width = "32")]
+    {
+        usize::try_from(
+            // SAFETY: Win32 thunk; `hwnd` is a window this process created and
+            // the index is the documented `GWLP_WNDPROC`, a 32-bit long here.
+            unsafe { GetWindowLongW(hwnd, GWLP_WNDPROC) }.cast_unsigned(),
+        )
+        .expect("a 32-bit procedure address fits usize")
+    }
+}
+
+/// Whether `hwnd` is a Unicode window, the kind of the procedure it runs.
+#[must_use]
+pub fn is_window_unicode(hwnd: usize) -> bool {
+    // SAFETY: Win32 thunk; any window handle is accepted.
+    unsafe { IsWindowUnicode(hwnd) != 0 }
+}
+
+/// Make the harness window `hwnd` a Unicode window that runs [`harness_window_proc_w`].
+///
+/// Installing a Unicode procedure through `SetWindowLong(Ptr)W` makes the
+/// window Unicode. The procedure answers [`WM_HARNESS_PROBE`] as the harness
+/// window's own does and hands every other message to the default procedure.
+pub fn make_window_unicode(hwnd: usize) {
+    // SAFETY: `wnd_proc_w` is a `WNDPROC` of this executable, installed as the
+    // Unicode procedure it is.
+    unsafe { set_window_proc(hwnd, false, wnd_proc_w as *const () as usize) };
+}
+
+/// The procedure [`make_window_unicode`] installs, as an address.
+#[must_use]
+pub fn harness_window_proc_w() -> usize {
+    wnd_proc_w as *const () as usize
+}
+
+/// Put an application subclass of the kind `ansi` names on top of whatever `hwnd` runs.
+///
+/// The subclass answers [`WM_SUBCLASS_PROBE`] itself and forwards every
+/// other message, with the `CallWindowProc` of its own kind, to the
+/// procedure its `SetWindowLong(Ptr)` call returned, as a game's subclass
+/// does. A Unicode subclass makes the window Unicode.
+///
+/// # Panics
+///
+/// Panics if `SetPropA` fails, which for a live window means it is out of memory.
+pub fn subclass_window(hwnd: usize, ansi: bool) {
+    let procedure = if ansi {
+        subclass_proc_a as *const () as usize
+    } else {
+        subclass_proc_w as *const () as usize
+    };
+    // SAFETY: `procedure` is a `WNDPROC` of this executable, installed as the
+    // kind it is.
+    let previous = unsafe { set_window_proc(hwnd, ansi, procedure) };
+    // SAFETY: Win32 thunk; `hwnd` is a window this process created and the
+    // name is a NUL-terminated string valid for the call.
+    let set = unsafe { SetPropA(hwnd, SUBCLASS_PREVIOUS.as_ptr(), previous) };
+    assert!(set != 0, "SetPropA failed");
+}
+
+/// The procedure [`subclass_window`] installs for the kind `ansi` names, as an address.
+#[must_use]
+pub fn subclass_window_proc(ansi: bool) -> usize {
+    if ansi {
+        subclass_proc_a as *const () as usize
+    } else {
+        subclass_proc_w as *const () as usize
+    }
+}
+
+/// Replace `hwnd`'s procedure through the `SetWindowLong(Ptr)` of the kind `ansi` names.
+///
+/// Returns the previous procedure as that call hands it out.
+///
+/// # Safety
+///
+/// `procedure` must be the address of a `WNDPROC` that stays callable while
+/// it is the window's procedure.
+unsafe fn set_window_proc(hwnd: usize, ansi: bool, procedure: usize) -> usize {
+    #[cfg(target_pointer_width = "64")]
+    {
+        let procedure = procedure.cast_signed();
+        let previous = if ansi {
+            // SAFETY: Win32 thunk; the caller vouches for `procedure`.
+            unsafe { SetWindowLongPtrA(hwnd, GWLP_WNDPROC, procedure) }
+        } else {
+            // SAFETY: as above.
+            unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, procedure) }
+        };
+        previous.cast_unsigned()
+    }
+    #[cfg(target_pointer_width = "32")]
+    {
+        let procedure = i32::try_from(procedure.cast_signed()).expect("a 32-bit address fits i32");
+        let previous = if ansi {
+            // SAFETY: Win32 thunk; the caller vouches for `procedure`.
+            unsafe { SetWindowLongA(hwnd, GWLP_WNDPROC, procedure) }
+        } else {
+            // SAFETY: as above.
+            unsafe { SetWindowLongW(hwnd, GWLP_WNDPROC, procedure) }
+        };
+        usize::try_from(previous.cast_unsigned()).expect("a 32-bit procedure fits usize")
+    }
+}
+
+/// The Unicode procedure [`make_window_unicode`] installs.
+extern "system" fn wnd_proc_w(hwnd: usize, msg: u32, wparam: usize, lparam: isize) -> isize {
+    if msg == WM_HARNESS_PROBE {
+        return HARNESS_PROBE_REPLY;
+    }
+    // SAFETY: Win32 message-loop thunk; the arguments are forwarded verbatim.
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+/// The ANSI subclass [`subclass_window`] installs.
+extern "system" fn subclass_proc_a(hwnd: usize, msg: u32, wparam: usize, lparam: isize) -> isize {
+    subclass_proc(true, hwnd, msg, wparam, lparam)
+}
+
+/// The Unicode subclass [`subclass_window`] installs.
+extern "system" fn subclass_proc_w(hwnd: usize, msg: u32, wparam: usize, lparam: isize) -> isize {
+    subclass_proc(false, hwnd, msg, wparam, lparam)
+}
+
+/// The body of both subclasses; `ansi` is the kind of the one that was called.
+fn subclass_proc(ansi: bool, hwnd: usize, msg: u32, wparam: usize, lparam: isize) -> isize {
+    if msg == WM_SUBCLASS_PROBE {
+        return SUBCLASS_PROBE_REPLY;
+    }
+    // SAFETY: Win32 thunk; `hwnd` is the window this procedure runs for and
+    // the name is a NUL-terminated string valid for the call.
+    let previous = unsafe { GetPropA(hwnd, SUBCLASS_PREVIOUS.as_ptr()) };
+    if msg == WM_NCDESTROY {
+        // SAFETY: as above.
+        unsafe { RemovePropA(hwnd, SUBCLASS_PREVIOUS.as_ptr()) };
+    }
+    if ansi {
+        // SAFETY: Win32 thunk; `previous` is what the ANSI `SetWindowLong(Ptr)`
+        // call that installed this subclass returned, which CallWindowProcA
+        // calls whether it is an address or a handle.
+        unsafe { CallWindowProcA(previous, hwnd, msg, wparam, lparam) }
+    } else {
+        // SAFETY: as above, from the Unicode call.
+        unsafe { CallWindowProcW(previous, hwnd, msg, wparam, lparam) }
+    }
+}
+
 /// Call the window procedure at `address` as a game does that never heard of `CallWindowProc`.
 ///
 /// # Safety
 ///
 /// `address` must be the address of a window procedure, which a handle
 /// user32 hands out in place of one is not.
+///
+/// # Panics
+///
+/// Panics if `address` is 0.
 #[must_use]
 pub unsafe fn call_procedure_directly(
     address: usize,
@@ -1179,14 +1378,15 @@ pub unsafe fn call_procedure_directly(
     wparam: usize,
     lparam: isize,
 ) -> isize {
-    // SAFETY: the caller passes the address of a window procedure, and a
-    // function pointer has the size of the `usize` it is made from.
+    // SAFETY: the caller passes the address of a window procedure or 0, and
+    // `Option` of a function pointer has the size of the `usize` it is made
+    // from, with 0 as `None`.
     let procedure = unsafe {
-        core::mem::transmute::<usize, extern "system" fn(usize, u32, usize, isize) -> isize>(
+        core::mem::transmute::<usize, Option<extern "system" fn(usize, u32, usize, isize) -> isize>>(
             address,
         )
     };
-    procedure(hwnd, msg, wparam, lparam)
+    procedure.expect("a window procedure address is not null")(hwnd, msg, wparam, lparam)
 }
 
 /// Have the window's own procedure move its top edge to `top` on the next `WM_DISPLAYCHANGE`.
