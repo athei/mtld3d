@@ -126,6 +126,21 @@ class AnalyzerTests(unittest.TestCase):
         self.assertEqual(r["display_hz"], 59.94006)
         self.assertEqual(r["display_rates"], [59.94006, 120.0])
 
+    def test_a_requested_whole_rate_takes_a_display_rate_from_it_up_to_the_next(self):
+        # Wine cuts a mode's rate to whole hertz when it lists the mode and
+        # when it matches a request, so `mode Some(hz)` is met by [hz, hz + 1).
+        for hz, display, passes in ((59, 60.0, False), (60, 59.94, False), (59, 59.94006, True),
+                                    (60, 60.0, True), (60, 61.0, False), (59, 59.0, True),
+                                    (60, 59.999, False)):
+            with self.subTest(hz=hz, display=display):
+                run = self.root / f"run-{hz}-{display:g}"
+                run.mkdir()
+                (run / "meta.txt").write_text(f"case full{hz}_{hz}hz mode Some({hz}) interval 0x1\n")
+                errors = clock.modeset_errors(run, {"display_hz": display})
+                self.assertEqual(errors == [], passes, errors)
+                if not passes:
+                    self.assertIn(f"asked for the {hz} Hz mode", errors[0])
+
     def test_fewer_than_three_returns_are_refused(self):
         write_run(self.root / "run")
         (self.root / "run/returns-us.txt").write_text("0.0\n8333.3\n")
@@ -144,10 +159,11 @@ class AnalyzerTests(unittest.TestCase):
 class DisplayModeTests(unittest.TestCase):
     """The real CoreGraphics read, which RunTests replaces with a file."""
 
-    def test_the_main_display_mode_is_none_or_pixels_at_a_rate(self):
+    def test_the_main_display_mode_is_pixels_at_a_rate(self):
         mode = clock.main_display_mode()
-        if mode is not None:
-            self.assertRegex(mode, r"^\d+x\d+ px @ [\d.]+ Hz$")
+        if mode is None:
+            self.skipTest("CoreGraphics reports no mode for the main display here (no display session)")
+        self.assertRegex(mode, r"^\d+x\d+ px @ [\d.]+ Hz$")
 
 
 class RunTests(unittest.TestCase):

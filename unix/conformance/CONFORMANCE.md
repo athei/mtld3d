@@ -1382,9 +1382,10 @@ display mode the app asked for through user32, as native does, and covers
 the monitor in that mode. The mode-set is meant to stay virtual: with Wine's
 `EmulateModeset` on (compatdb's built-in `emulate_modeset` rule sets it in
 every process from Mach9 v0.8.0 on, which the harness requires, and the
-launcher sets it) win32u leaves the physical display alone, answers the desktop mode, `GetSystemMetrics`, `GetMonitorInfo`, the
-client rect and every mouse coordinate in the mode, and scales the window
-onto the physical monitor; without it the mac driver would hand the change to
+launcher sets it) win32u leaves the physical display alone, answers the
+desktop mode, `GetSystemMetrics`, `GetMonitorInfo`, the client rect and
+every mouse coordinate in the mode, and scales the window onto the physical
+monitor; without it the mac driver would hand the change to
 `CGDisplaySetDisplayMode` and switch the whole desktop. Before the mode-set
 the device activates the focus window, as native does, which raises it to the
 top of the windows that are not topmost (test_wndproc 4203). It never makes

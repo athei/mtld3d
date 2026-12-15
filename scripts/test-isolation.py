@@ -893,6 +893,16 @@ class LegTests(FakeWineTestCase):
             self.assertIn("PROD=1 PERF=0", line)
         self.assertIn("--example clock_measure", output)
 
+    def test_the_ab_runs_check_the_wine_before_they_build_either_leg(self):
+        # An old Wine stops them before the base worktree and the two
+        # production builds, not after.
+        check = f'grep -qF emulate_modeset "{self.arm64}/lib/wine/aarch64-unix/compatdb.so"'
+        for goal in ("bench-ab", "clock-measure-ab"):
+            with self.subTest(goal=goal):
+                output = self.dry_run(self.arm64, "BASE=HEAD", goal)
+                self.assertLess(output.index(check), output.index("git worktree add"))
+                self.assertLess(output.index(check), output.index("build-base.log"))
+
     def test_clock_modeset_runs_the_fixed_rate_cases_with_real_mode_sets(self):
         output = self.dry_run(self.arm64, "BASE=HEAD", "CLOCK_MODESET=1", "clock-measure-ab")
         [run] = [line for line in output.splitlines() if "clock-measure.py' run " in line]
@@ -1611,6 +1621,14 @@ class InstallLayoutTests(FakeWineTestCase):
         self.assertEqual(len(runs), 1, output)
         self.assertIn(f"--wine {root}/sdk/bin/wine", runs[0])
         self.assertIn(f"{self.stage}/tests/aarch64/e2e-fixture.exe", runs[0])
+
+    def test_a_leg_tree_refuses_an_old_wine_before_it_clones_it(self):
+        # LEG_TREE_SETUP checks WINE_SDK itself, so a Mach9 v0.7.0 stops the
+        # leg before the clone, the install and the prefix's boot.
+        (self.arm64 / "lib/wine/aarch64-unix/compatdb.so").write_text(COMPATDB_V070)
+        output = self.run_make(f"STAGE={self.stage}", "LEG_SUBMAKE=true", "test-e2e-arm64", succeeds=False)
+        self.assertIn(f"{self.arm64} is no Mach9 v0.8.0 or later", output)
+        self.assertFalse((self.work / ".wine-isolated/leg-arm64").exists())
 
     def test_the_staged_native_leg_runs_the_staged_binary_and_builds_nothing(self):
         # The staged macOS binary with the staged dylib beside it, through the

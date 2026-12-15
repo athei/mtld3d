@@ -84,10 +84,10 @@ MODESET_APPLIED = re.compile(r"compatdb: +emulate_modeset = false, WINE_COMPATDB
 # into `meta.txt`: `mode Some(<hz>)`, with `Some(0)` for the mode's own rate
 # and `None` for a windowed case.
 REQUESTED_HZ = re.compile(r"\bmode Some\((\d+)\)")
-# Wine lists a mode's rate cut to whole hertz (59.94 Hz as 59), so the precise
-# rate of the mode a case asked for lies in [hz, hz + 1). The slack below takes
-# a whole rate CoreGraphics reports a hair under the whole number.
-MODE_RATE_SLACK = 1e-3
+# Wine cuts a mode's rate to whole hertz both when it lists the mode and when
+# it matches a requested rate against one (winemac.drv's display.c), so a
+# request for `hz` takes a mode whose precise rate lies in [hz, hz + 1) and no
+# other: 59.94 Hz is 59, and a 59.999 Hz mode would be 59 too.
 # What the layer logs when the fullscreen mode set did not give the case's
 # rate (`set_display_mode`, windows/d3d9/src/platform/win32/fullscreen.rs):
 # user32 lists no such rate at the size, or refused the size itself.
@@ -914,7 +914,7 @@ def modeset_errors(rundir, result):
     meta = rundir / "meta.txt"
     asked = REQUESTED_HZ.search(meta.read_text()) if meta.exists() else None
     hz = int(asked.group(1)) if asked else 0
-    if hz and result and not hz - MODE_RATE_SLACK <= result["display_hz"] < hz + 1:
+    if hz and result and not hz <= result["display_hz"] < hz + 1:
         errors.append(f"the case asked for the {hz} Hz mode and the layer's last `display at` line "
                       f"names {result['display_hz']:g} Hz")
     return errors

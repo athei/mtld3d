@@ -330,6 +330,8 @@ endef
 # has no such rule at all. A version would not do: a Mach9 tree holds no file
 # naming its release, and the Wine version it carries says nothing about
 # compatdb. One shell line that exits 2 with a message when it fails.
+# LEG_TREE_SETUP, `bench-ab` and `clock-measure-ab` also run it on WINE_SDK
+# first, before they clone, build or boot anything.
 WINE_MODESET_RELEASE := v0.8.0
 define WINE_MODESET_REQUIRE
 grep -qF emulate_modeset "$(1)/lib/wine/aarch64-unix/compatdb.so" 2>/dev/null || { echo "$(1) is no Mach9 $(WINE_MODESET_RELEASE) or later: it has no lib/wine/aarch64-unix/compatdb.so that knows the emulate_modeset rule, which keeps the test legs' mode-sets off the display; the test, conformance and benchmark legs and clock-measure need Mach9 $(WINE_MODESET_RELEASE) or later" >&2; exit 2; }
@@ -1974,12 +1976,14 @@ leg_root = $(ISOLATED_ROOT)/leg-$(1)
 # delete a tree and boot Wine.
 LEG_SUBMAKE = $(MAKE)
 # $(1) = the tree, holding `sdk` and `prefix`; $(2) = the shell commands that
-# install into its `sdk` (a LEG_INSTALL of `$(1)/sdk`). Takes down what an
-# earlier run left, clones WINE_SDK, installs into the clone, boots the prefix
-# and configures it. The boot's output goes to a file beside the prefix and is
-# shown when it fails.
+# install into its `sdk` (a LEG_INSTALL of `$(1)/sdk`). Refuses a WINE_SDK
+# before Mach9 v0.8.0 (WINE_MODESET_REQUIRE) before it clones or boots
+# anything, then takes down what an earlier run left, clones WINE_SDK, installs
+# into the clone, boots the prefix and configures it. The boot's output goes to
+# a file beside the prefix and is shown when it fails.
 define LEG_TREE_SETUP
 $(WINE_SDK_REQUIRE) ; \
+$(call WINE_MODESET_REQUIRE,$(WINE_SDK)) ; \
 root='$(1)' ; \
 [ ! -x "$$root/sdk/bin/wineserver" ] || [ ! -d "$$root/prefix" ] || WINEPREFIX="$$root/prefix" "$$root/sdk/bin/wineserver" -k >/dev/null 2>&1 ; \
 rm -rf "$$root" && $(call clone_tree,$(WINE_SDK),$$root/sdk) && printf '%s\n' '$(WINE_SDK_IDENTITY)' > "$$root/sdk.source" || exit ; \
@@ -2472,6 +2476,9 @@ stop_servers() { [ -x '$(ISOLATED_ROOT)/sdk/bin/wineserver' ] && \
 endef
 # `make bench-ab` and `make clock-measure-ab` take BASE, its worktree, both
 # stamps and the run's directory from here; AB_GOAL names the one that runs.
+# Each recipe refuses a WINE_SDK before Mach9 v0.8.0 (WINE_MODESET_REQUIRE)
+# on its first line, so an old Wine stops the run before two production
+# builds rather than after them.
 ifneq ($(filter bench-ab clock-measure-ab,$(MAKECMDGOALS)),)
 AB_GOAL := $(firstword $(filter bench-ab clock-measure-ab,$(MAKECMDGOALS)))
 ifeq ($(strip $(BENCH_SET)),)
@@ -2517,6 +2524,7 @@ BENCH_HOST_FLAGS = $(if $(BENCH_HOST_RUN),--base-host '$(call BENCH_HOST_EXE,$(B
 	--cand-host '$(call BENCH_HOST_EXE,$(CURDIR))' $(foreach f,$(BENCH_CORPUS),--host-corpus '$(call bench_corpus_copy,$(BENCH_AB_OUT),$(f))'))
 endif
 bench-ab:
+	$(call WINE_MODESET_REQUIRE,$(WINE_SDK))
 	git -C '$(BENCH_CHECKOUT)' check-ignore -q '$(BENCH_BASE_DIR)' || \
 		{ echo "make bench-ab: $(BENCH_CHECKOUT)/.codex is not ignored; add .codex/ to .git/info/exclude" >&2; exit 2; }
 	[ -d '$(BENCH_BASE_DIR)' ] || git worktree add --detach '$(BENCH_BASE_DIR)' $(BENCH_BASE_SHA)
@@ -2608,10 +2616,10 @@ bench-compare:
 # and stops the batch, as one left in another mode does. Its default cases
 # are the fixed-rate ones (CLOCK_MODESET_CASES): fullscreen at 50, 59.94 and
 # 60 Hz, each with a clock at the rate and about a thousandth below and above
-# it. Without it
-# every process keeps compatdb's built-in rule, which keeps mode-sets
-# virtual, as `make test` does. Either way a run after which the main display
-# is not back in the mode the batch started in fails and stops the batch.
+# it. Without it every process keeps compatdb's built-in rule, which keeps
+# mode-sets virtual, as `make test` does. Either way a run after which the
+# main display is not back in the mode the batch started in fails and stops
+# the batch.
 #
 # The screen, the display's rate and the window's focus are part of what
 # they measure: nothing else may run meanwhile, and the display stays awake.
@@ -2670,6 +2678,7 @@ clock-measure: install-windows-i686 install-unix-arm64
 	$(call clock_run,$(CLOCK_OUT)) --wine '$(WINE_LOADER)' --prefix '$(TEST_PREFIX)' --leg this '$(CLOCK_STAMP)'
 
 clock-measure-ab:
+	$(call WINE_MODESET_REQUIRE,$(WINE_SDK))
 	git -C '$(BENCH_CHECKOUT)' check-ignore -q '$(BENCH_BASE_DIR)' || \
 		{ echo "make clock-measure-ab: $(BENCH_CHECKOUT)/.codex is not ignored; add .codex/ to .git/info/exclude" >&2; exit 2; }
 	[ -d '$(BENCH_BASE_DIR)' ] || git worktree add --detach '$(BENCH_BASE_DIR)' $(BENCH_BASE_SHA)

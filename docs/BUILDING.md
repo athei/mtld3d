@@ -44,9 +44,10 @@ Wine is refused.
 
 The targets that run Wine in a test prefix (`make test`, the conformance
 legs, the benchmarks and `clock-measure`) also refuse a Wine before Mach9
-v0.8.0, with one line naming the tree, before they touch the prefix. They
-rely on compatdb's built-in `emulate_modeset` rule to keep their mode-sets
-off the display, and the Makefile tells such a Wine by whether its
+v0.8.0, with one line naming the tree, before they touch the prefix;
+`bench-ab` and `clock-measure-ab` refuse it before they build either leg.
+They rely on compatdb's built-in `emulate_modeset` rule to keep their
+mode-sets off the display, and the Makefile tells such a Wine by whether its
 `lib/wine/aarch64-unix/compatdb.so` knows that key. Mach9 v0.7.0 does not,
 and CrossOver's Wine has no compatdb.so; running mtld3d under CrossOver
 Preview as `INSTALL.md` describes is not affected.
@@ -557,8 +558,9 @@ The measurement needs the screen to itself. A run counts only when:
   ignored` does not count;
 - under `CLOCK_MODESET=1`, a case that asks for a rate (`mode Some(<hz>)` in
   `meta.txt`) measured that mode: the layer's last `display at <N> Hz` line
-  names a rate from the requested whole rate up to the next one (59.94 Hz
-  for 59, since Wine lists a mode's rate cut to whole hertz), and the layer
+  names a rate at or above the requested whole rate and below the next one,
+  since Wine cuts a mode's rate to whole hertz both when it lists the mode
+  and when it matches a request (59 takes the 59.94 Hz mode), and the layer
   did not log that the mode set was refused (`user32 lists no such rate at
   this size` or `ChangeDisplaySettingsW(...) failed`).
 
@@ -584,9 +586,9 @@ above it. `panel Hz` shows the last rate the layer read: the layer logs
 `display at <N> Hz` at attach and again whenever the display under the
 window changes its rate, so a mode set that took shows the rate it switched
 to, and one that did not take shows the panel's own rate and fails the run
-(above). A batch whose display mode
-CoreGraphics does not report at its start stops before the first run, since
-no run could be held to restoring it. `make test` keeps the built-in rule.
+(above). A batch whose display mode CoreGraphics does not report at its
+start stops before the first run, since no run could be held to restoring
+it. `make test` keeps the built-in rule.
 
 ```sh
 make clock-measure ISOLATED=1 CLOCK_MODESET=1
