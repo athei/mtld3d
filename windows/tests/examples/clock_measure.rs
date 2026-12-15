@@ -4,7 +4,9 @@
 //! A case creates a visible device under its own `present.clock` entry,
 //! presents for a warm-up and then for its measured span, and writes three
 //! files into the directory `log.dir` names, beside the layer's own log:
-//! `meta.txt` (the case, the warm-up and measured `Present` counts, and each
+//! `meta.txt` (the case, the rate its fullscreen `Reset` asked for as
+//! `mode Some(<hz>)`, which a `--modeset` run holds the display's rate to,
+//! the warm-up and measured `Present` counts, and each
 //! event with the measured `Present` it came before), `returns-us.txt` (the
 //! last warm-up `Present`'s return, `0`, then each measured `Present`'s
 //! return, in µs from it) and `parts-us.txt` (per measured `Present`: the

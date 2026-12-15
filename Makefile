@@ -2601,9 +2601,14 @@ bench-compare:
 # rate switches the display, and each run starts a Wine session of its own,
 # whose desktop builds the display's own mode list under the rule. It fails a
 # run whose Wine output lacks compatdb's line for the rule, which a Wine
-# before Mach9 v0.8.0 does not print. Its default cases are the fixed-rate
-# ones (CLOCK_MODESET_CASES): fullscreen at 50, 59.94 and 60 Hz, each with a
-# clock at the rate and about a thousandth below and above it. Without it
+# before Mach9 v0.8.0 does not print, a run whose layer logged that the mode
+# set was refused, and a run of a case that asks for a rate whose layer's last
+# `display at <N> Hz` line names another, as it does after an emulated mode
+# set. A display whose mode CoreGraphics stops reporting after a run fails it
+# and stops the batch, as one left in another mode does. Its default cases
+# are the fixed-rate ones (CLOCK_MODESET_CASES): fullscreen at 50, 59.94 and
+# 60 Hz, each with a clock at the rate and about a thousandth below and above
+# it. Without it
 # every process keeps compatdb's built-in rule, which keeps mode-sets
 # virtual, as `make test` does. Either way a run after which the main display
 # is not back in the mode the batch started in fails and stops the batch.
@@ -2616,7 +2621,10 @@ CLOCK_MODESET_CASES := full50_49_95hz full50_50hz full50_50_05hz full59_59_88hz 
 CLOCK_CASES ?= $(if $(filter 1,$(CLOCK_MODESET)),$(CLOCK_MODESET_CASES),full_50hz full_59_94hz full_60hz full_119_98hz full_120hz full_144hz full_240hz long_120hz)
 CLOCK_ROUNDS ?= 1
 CLOCK_CONF := $(BENCH_CONF);debug.mainThreadChecker=false$(if $(BENCH_CONFIG),;$(BENCH_CONFIG))
-CLOCK_LOG_FILTER := warn,mtld3d::unix=info,mtld3d::unix::present=trace
+# `mtld3d::d3d9::display=info` keeps the mode-set lines, among them the one
+# that says the rate a case asked for is not listed, which fails a
+# CLOCK_MODESET=1 run.
+CLOCK_LOG_FILTER := warn,mtld3d::unix=info,mtld3d::unix::present=trace,mtld3d::d3d9::display=info
 CLOCK_SCRIPT := python3 -I '$(CURDIR)/scripts/clock-measure.py'
 # The variables each leg's build sub-make is given, as BENCH_LEG_MAKE.
 CLOCK_LEG_MAKE = PROD=1 PERF=0 WINE_SDK='$(WINE_SDK)'

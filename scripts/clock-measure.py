@@ -21,9 +21,13 @@ process it starts gets the compatdb rule MODESET_RULE after the caller's
 session (`stop_wine`), so each run starts a session of its own, whose
 desktop, which builds the mode list every process of the session reads,
 gets the rule too. compatdb's line in the run's Wine output says it applied
-the rule. After every run the main display has to be back in the mode the
-batch started in, read through CoreGraphics; a display left in another mode
-fails the run and stops the batch, since every later run would measure it.
+the rule. A fullscreen case that asks for a rate has to measure it: the
+layer's last `display at <N> Hz` line has to name the mode the case asked
+for, and the layer must not have logged that the mode set was refused.
+After every run the main display has to be back in the mode the batch
+started in, read through CoreGraphics; a display left in another mode, or
+in one CoreGraphics does not report, fails the run and stops the batch,
+since every later run would measure it.
 """
 
 import argparse
@@ -76,6 +80,20 @@ MODESET_RULE = "exe=*;emulate_modeset=false"
 # It ends there: the same line followed by `: ntdll lacks
 # set_compat_emulate_modeset, ignored` says the rule did not apply.
 MODESET_APPLIED = re.compile(r"compatdb: +emulate_modeset = false, WINE_COMPATDB line \d+\r?$", re.M)
+# The whole rate a fullscreen case's `Reset` asks for, as the probe writes it
+# into `meta.txt`: `mode Some(<hz>)`, with `Some(0)` for the mode's own rate
+# and `None` for a windowed case.
+REQUESTED_HZ = re.compile(r"\bmode Some\((\d+)\)")
+# Wine lists a mode's rate cut to whole hertz (59.94 Hz as 59), so the precise
+# rate of the mode a case asked for lies in [hz, hz + 1). The slack below takes
+# a whole rate CoreGraphics reports a hair under the whole number.
+MODE_RATE_SLACK = 1e-3
+# What the layer logs when the fullscreen mode set did not give the case's
+# rate (`set_display_mode`, windows/d3d9/src/platform/win32/fullscreen.rs):
+# user32 lists no such rate at the size, or refused the size itself.
+MODESET_REFUSED = re.compile(r"user32 lists no such rate at this size|ChangeDisplaySettingsW\(\d+x\d+\) failed")
+# What `wait_display` names a display whose mode CoreGraphics stopped reporting.
+UNREAD_DISPLAY = "a mode CoreGraphics does not report"
 COREGRAPHICS = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
 
 PRESENTED = re.compile(r"presented: seq=(\d+) interval_us=(\d+) wait_us=(\d+) t_us=(\d+)")
@@ -706,18 +724,20 @@ def main_display_mode():
         cg.CGDisplayModeRelease(mode)
 
 
-def wait_display(mode):
+def wait_display(mode, modeset):
     """Wait up to DISPLAY_SETTLE for the main display to be in `mode`; None when it is, else the mode it is in.
 
-    A display whose mode cannot be read counts as back.
+    A display whose mode cannot be read counts as back, unless `modeset`:
+    a real mode set may be what left it unreadable, so it gets the same wait
+    and otherwise counts as UNREAD_DISPLAY, a mode the batch did not start in.
     """
     deadline = time.monotonic() + DISPLAY_SETTLE
     while True:
         now = main_display_mode()
-        if now is None or now == mode:
+        if now == mode or (now is None and not modeset):
             return None
         if time.monotonic() >= deadline:
-            return now
+            return now or UNREAD_DISPLAY
         time.sleep(DISPLAY_POLL)
 
 
@@ -820,7 +840,7 @@ def run_one(args, index, total, round_, case, leg, out, display):
     status["winedbg"] = winedbg_processes()
     stop_wine(args, rundir / "wineserver.txt")
     if display:
-        status["display_left"] = wait_display(display)
+        status["display_left"] = wait_display(display, args.modeset)
     if status["display_left"]:
         status["errors"].append(f"the display stayed at {status['display_left']} after the run, "
                                 f"not {display} as the batch began (wineserver.txt)")
@@ -854,6 +874,8 @@ def run_one(args, index, total, round_, case, leg, out, display):
         status["image"] = result["image"]
         if stamp and result["stamp"] != stamp:
             status["errors"].append(f"loaded {result['stamp']}, the {name} leg is {stamp}")
+    if args.modeset:
+        status["errors"].extend(modeset_errors(rundir, result))
     (rundir / "run.json").write_text(json.dumps(status, indent=1) + "\n")
     verdict = "; ".join(status["errors"]) or "ok"
     t2s = result["t2s"] if result else None
@@ -873,6 +895,29 @@ def crash_lines(path):
 def modeset_applied(path):
     """Whether the run's Wine output holds compatdb's line that it applied MODESET_RULE."""
     return path.exists() and bool(MODESET_APPLIED.search(path.read_text(errors="replace")))
+
+
+def modeset_errors(rundir, result):
+    """Why a `--modeset` run did not measure the mode its case asked for.
+
+    The layer logged that the mode set was refused, or its last `display
+    at <N> Hz` line (`result`, the run's analysis, None when it had none)
+    names a rate other than the mode's. A case that asks for the mode's own
+    rate, and a windowed one, ask for no rate to compare.
+    """
+    errors = []
+    for log in sorted(rundir.glob("*.log")):
+        refused = [line.strip() for line in log.read_text(errors="replace").splitlines()
+                   if MODESET_REFUSED.search(line)]
+        if refused:
+            errors.append(f"the mode set did not take: {refused[0][:200]} ({log.name})")
+    meta = rundir / "meta.txt"
+    asked = REQUESTED_HZ.search(meta.read_text()) if meta.exists() else None
+    hz = int(asked.group(1)) if asked else 0
+    if hz and result and not hz - MODE_RATE_SLACK <= result["display_hz"] < hz + 1:
+        errors.append(f"the case asked for the {hz} Hz mode and the layer's last `display at` line "
+                      f"names {result['display_hz']:g} Hz")
+    return errors
 
 
 def focus_lost(lines, meta):

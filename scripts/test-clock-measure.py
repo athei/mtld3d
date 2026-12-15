@@ -42,18 +42,25 @@ def outcome_steady(seq):
 
 def write_run(d, case="full_120hz", rate=120.0, display=120.0, warm=12, measured=600,
               build=("v-base", "IMG-B"), latency_us=30_000, outcome=lambda seq: "shown",
-              meta_case=None, logs=1):
+              meta_case=None, logs=1, mode=0, attach_display=None, layer_lines=()):
     """Write the files one probe run leaves: the layer's log, `meta.txt` and `returns-us.txt`.
 
     Ticks fall on the clock's period and each shown frame reaches the
     screen `latency_us` later, on the display's next refresh when the two
-    rates differ.
+    rates differ. `mode` is the rate the case's `Reset` asked for. With
+    `attach_display` the window attaches on a display at that rate, which
+    then changes to `display`; `layer_lines` go in after the attach.
     """
     d.mkdir(parents=True, exist_ok=True)
     period = 1e6 / rate
     refresh = 1e6 / display if display else period
     lines = [f"[T INFO  mtld3d::unix] mtld3d.so {build[0]} {build[1]} initialized as aarch64",
-             f"[T INFO  mtld3d::unix] present: window 0x1 clocked at {rate:g} Hz (display at {display:g} Hz)"]
+             f"[T INFO  mtld3d::unix] present: window 0x1 clocked at {rate:g} Hz "
+             f"(display at {attach_display or display:g} Hz)"]
+    if attach_display:
+        lines.append(f"[T INFO  mtld3d::unix] present: 'Built-in Retina Display' display at {display:.5f} Hz "
+                     f"(was {attach_display:.5f} Hz)")
+    lines.extend(layer_lines)
     previous = None
     for seq in range(1, warm + measured + 1):
         tick = 1_000_000 + round(seq * period)
@@ -75,7 +82,7 @@ def write_run(d, case="full_120hz", rate=120.0, display=120.0, warm=12, measured
     for n in range(logs):
         (d / f"clock_measure-{n}.log").write_text("\n".join(lines) + "\n")
     (d / "meta.txt").write_text(
-        f"case {meta_case or case} entries 'present.clock={rate:g}' mode Some(0) interval 0x1 640x480 "
+        f"case {meta_case or case} entries 'present.clock={rate:g}' mode Some({mode}) interval 0x1 640x480 "
         f"foreground true warm {warm} measured {measured} layers 0\n")
     (d / "returns-us.txt").write_text("".join(f"{k * period:.1f}\n" for k in range(measured + 1)))
 
@@ -112,6 +119,12 @@ class AnalyzerTests(unittest.TestCase):
         write_run(self.root / "run", display=0.0)
         with self.assertRaisesRegex(clock.AnalysisError, "display at 0 Hz"):
             clock.analyze(self.root / "run")
+
+    def test_the_rate_a_mode_set_switched_the_display_to_wins_over_the_attach(self):
+        write_run(self.root / "run", rate=59.94, display=59.94006, attach_display=120.0, measured=300)
+        r = clock.analyze(self.root / "run")
+        self.assertEqual(r["display_hz"], 59.94006)
+        self.assertEqual(r["display_rates"], [59.94006, 120.0])
 
     def test_fewer_than_three_returns_are_refused(self):
         write_run(self.root / "run")
@@ -154,7 +167,8 @@ class RunTests(unittest.TestCase):
         self.display.write_text(self.START_MODE)
         for name, value in (("IDLE_INTERVAL", 0.05), ("IDLE_TIMEOUT", 5.0), ("CPU_WINDOW", 0.02),
                             ("FRONT_POLL", 0.3), ("FRONT_SETTLE", 0.1), ("DISPLAY_SETTLE", 0.3),
-                            ("DISPLAY_POLL", 0.05), ("main_display_mode", self.display.read_text)):
+                            ("DISPLAY_POLL", 0.05),
+                            ("main_display_mode", lambda: self.display.read_text() or None)):
             self.addCleanup(setattr, clock, name, getattr(clock, name))
             setattr(clock, name, value)
         path = os.environ["PATH"]
@@ -165,7 +179,8 @@ class RunTests(unittest.TestCase):
             self.addCleanup(os.environ.__setitem__, "WINE_COMPATDB", rules)
         self.addCleanup(os.environ.pop, "WINE_COMPATDB", None)
         # Writes compatdb's line for the rule as compatdb does unless `old-wine`
-        # is there, and leaves the display in another mode when `stuck` is.
+        # is there, leaves the display in another mode when `stuck` is, and in
+        # one CoreGraphics does not report when `unread` is.
         self.tool("wine", f"""#!{sys.executable} -I
 import os, re, shutil, sys, time
 from pathlib import Path
@@ -183,9 +198,11 @@ if {clock.MODESET_RULE!r} in rules and not (tools / "old-wine").exists():
     print(f"compatdb:   emulate_modeset = false, WINE_COMPATDB line {{line}}{{ignored}}", file=sys.stderr)
 if (tools / "stuck").exists() and case != "--list":
     (tools / "display").write_text({self.STUCK_MODE!r})
+if (tools / "unread").exists() and case != "--list":
+    (tools / "display").write_text("")
 if case == "--list":
     print("full_120hz\\nfull_50hz\\nfull_60hz\\ntwo_logs_120hz\\nwrong_120hz\\nzero_120hz\\n"
-          "crash_120hz\\ndbg_120hz")
+          "crash_120hz\\ndbg_120hz\\nfull59_59_94hz\\nfull60_60hz\\npanel60_60hz\\nrefused60_60hz")
     sys.exit(0)
 (tools / "front.pid").write_text(str(os.getpid()))
 shown = tools / "front-shown.pid"
@@ -272,6 +289,26 @@ if busy.exists():
             write_run(self.templates / f"zero_120hz@{leg}", case="zero_120hz", build=build, display=0.0)
             for case in ("crash_120hz", "dbg_120hz"):
                 write_run(self.templates / f"{case}@{leg}", case=case, build=build)
+            # Mode sets that switched the panel from 120 Hz to the case's mode,
+            # and one that left it at 120 Hz, as an emulated mode set does.
+            for case, rate, display, attach in (("full59_59_94hz", 59.94, 59.94006, 120.0),
+                                                ("full60_60hz", 60.0, 60.0, 120.0),
+                                                ("panel60_60hz", 60.0, 120.0, None)):
+                write_run(self.templates / f"{case}@{leg}", case=case, rate=rate, display=display,
+                          attach_display=attach, mode=math.floor(rate), measured=300, build=build)
+            self.refused_run(leg, build, self.RATE_REFUSED)
+
+    RATE_REFUSED = ("[T INFO  mtld3d::d3d9::display] display: the game asks for 60 Hz at 3456x2234 and user32 "
+                    "lists no such rate at this size (ret=-2), so the display runs at 120 Hz; with Wine's "
+                    "EmulateModeset on, Wine lists each size at 60 Hz and at the display's own rate only")
+    SIZE_REFUSED = ("[T WARN  mtld3d::d3d9::display] ChangeDisplaySettingsW(3456x2234) failed (ret=-2); the "
+                    "window covers the monitor instead and present scales the frame, so mouse coordinates stay "
+                    "in monitor space")
+
+    def refused_run(self, leg, build, line):
+        """The `refused60_60hz` run of `leg`: the layer logs `line` and the display's rate matches the mode."""
+        write_run(self.templates / f"refused60_60hz@{leg}", case="refused60_60hz", rate=60.0, display=60.0,
+                  attach_display=120.0, mode=60, measured=300, build=build, layer_lines=(line,))
 
     def tool(self, name, text):
         path = self.tools / name
@@ -447,6 +484,51 @@ if busy.exists():
         self.assertEqual(statuses[0]["display_left"], self.STUCK_MODE)
         self.assertIn(f"the display stayed at {self.STUCK_MODE} after the run, not {self.START_MODE}",
                       " ".join(statuses[0]["errors"]))
+
+    def test_a_display_mode_unread_after_a_modeset_run_fails_it_and_stops_the_batch(self):
+        (self.tools / "unread").touch()
+        code, out = self.run_batch("full_120hz full_50hz", ("this", "v-base", "/x/base"), modeset=True)
+        self.assertEqual(code, 1)
+        statuses = self.statuses(out)
+        self.assertEqual(len(statuses), 1)
+        self.assertEqual(statuses[0]["display_left"], clock.UNREAD_DISPLAY)
+        self.assertIn(f"the display stayed at {clock.UNREAD_DISPLAY} after the run",
+                      " ".join(statuses[0]["errors"]))
+
+    def test_a_display_mode_unread_after_an_emulated_run_counts_as_back(self):
+        (self.tools / "unread").touch()
+        code, out = self.run_batch("full_120hz full_50hz", ("this", "v-base", "/x/base"))
+        self.assertEqual(code, 0, [s["errors"] for s in self.statuses(out)])
+        self.assertEqual([s["display_left"] for s in self.statuses(out)], [None, None])
+
+    def test_a_modeset_run_whose_display_switched_to_the_asked_mode_passes(self):
+        code, out = self.run_batch("full59_59_94hz full60_60hz", ("this", "v-base", "/x/base"), modeset=True)
+        self.assertEqual(code, 0, [s["errors"] for s in self.statuses(out)])
+        report = (out / "report.md").read_text()
+        self.assertIn("| full59_59_94hz | this | 1 | 59.9401 |", report)
+        self.assertIn("| full60_60hz | this | 2 | 60 |", report)
+
+    def test_a_modeset_run_left_on_the_panels_rate_fails(self):
+        code, out = self.run_batch("panel60_60hz", ("this", "v-base", "/x/base"), modeset=True)
+        self.assertEqual(code, 1)
+        self.assertIn("the case asked for the 60 Hz mode and the layer's last `display at` line names 120 Hz",
+                      " ".join(self.statuses(out)[0]["errors"]))
+
+    def test_an_emulated_run_is_not_held_to_the_asked_mode(self):
+        code, out = self.run_batch("panel60_60hz", ("this", "v-base", "/x/base"))
+        self.assertEqual(code, 0, [s["errors"] for s in self.statuses(out)])
+
+    def test_a_modeset_run_whose_layer_logged_a_refused_mode_set_fails(self):
+        for line, says in ((self.RATE_REFUSED, "user32 lists no such rate at this size"),
+                           (self.SIZE_REFUSED, "ChangeDisplaySettingsW(3456x2234) failed")):
+            with self.subTest(says=says):
+                self.refused_run("base", ("v-base", "IMG-B"), line)
+                code, out = self.run_batch("refused60_60hz", ("this", "v-base", "/x/base"), modeset=True)
+                self.assertEqual(code, 1)
+                [errors] = [" ".join(s["errors"]) for s in self.statuses(out)]
+                self.assertIn("the mode set did not take: ", errors)
+                self.assertIn(says, errors)
+                self.assertNotIn("the case asked for", errors)
 
     def test_without_automation_permission_nothing_runs(self):
         (self.tools / "deny").touch()

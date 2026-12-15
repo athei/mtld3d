@@ -516,7 +516,7 @@ main checkout, holds a directory per run with the layer's log and
 
 | Column | What it is |
 | --- | --- |
-| panel Hz | the display's rate, from the run's own `display at <N> Hz` log line |
+| panel Hz | the display's rate, from the run's last `display at <N> Hz` log line |
 | Present ppm | how far the rate `Present` returned at lies from the clock's rate |
 | frames not shown/min | clocked frames the display never showed, by outcome: each `drop-*` outcome the layer traced, `shown-unpresented` (shown, no `presented:` line), `released-only` (released, no outcome) |
 | empty refreshes/min | refreshes that showed no new frame; only for a clock at or above the panel's rate |
@@ -546,13 +546,21 @@ The measurement needs the screen to itself. A run counts only when:
 - the main display was back in the mode the batch started in within 10 s of
   the run's Wine session ending, as CoreGraphics reports it (the report's
   header names that mode). A display left in another mode also stops the
-  batch, since every later run would measure that mode. What `wineserver -k`
+  batch, since every later run would measure that mode. Under
+  `CLOCK_MODESET=1` so does a display whose mode CoreGraphics stopped
+  reporting; without it such a display counts as back. What `wineserver -k`
   and `-w` said when they ended the session, and their exit codes, are in
   the run's `wineserver.txt`;
 - under `CLOCK_MODESET=1`, compatdb said in `wine.txt` that it applied the
   rule below: a line ending in `emulate_modeset = false, WINE_COMPATDB line
   <n>`. The same line followed by `ntdll lacks set_compat_emulate_modeset,
-  ignored` does not count.
+  ignored` does not count;
+- under `CLOCK_MODESET=1`, a case that asks for a rate (`mode Some(<hz>)` in
+  `meta.txt`) measured that mode: the layer's last `display at <N> Hz` line
+  names a rate from the requested whole rate up to the next one (59.94 Hz
+  for 59, since Wine lists a mode's rate cut to whole hertz), and the layer
+  did not log that the mode set was refused (`user32 lists no such rate at
+  this size` or `ChangeDisplaySettingsW(...) failed`).
 
 The driver keeps the display awake (`caffeinate -d`) while it runs. On a
 MacBook with a ProMotion panel the display runs at 120 Hz and lowers its
@@ -572,8 +580,11 @@ switches the panel to the case's rate. The default cases are then the
 fixed-rate ones (`CLOCK_MODESET_CASES` in the Makefile): `full50_*`,
 `full59_*` and `full60_*` ask for 50, 59 (Wine's name for the 59.94 Hz mode)
 and 60 Hz, each with a clock at the rate and about a thousandth below and
-above it. `panel Hz` shows the rate the layer read, so a case whose mode-set
-did not take shows the panel's own rate there. A batch whose display mode
+above it. `panel Hz` shows the last rate the layer read: the layer logs
+`display at <N> Hz` at attach and again whenever the display under the
+window changes its rate, so a mode set that took shows the rate it switched
+to, and one that did not take shows the panel's own rate and fails the run
+(above). A batch whose display mode
 CoreGraphics does not report at its start stops before the first run, since
 no run could be held to restoring it. `make test` keeps the built-in rule.
 
