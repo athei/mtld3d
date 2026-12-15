@@ -541,14 +541,18 @@ The measurement needs the screen to itself. A run counts only when:
 - the layer it loaded carries its leg's stamp, every run of a leg loaded one
   `mtld3d.so` image, and the two legs loaded two, except in an A/A run;
 - no Wine process crashed: its output (`wine.txt`) has no `Unhandled
-  exception` or `Unhandled page fault` line and no `winedbg` ran when it
-  ended. A crash also stops the batch;
+  exception` or `Unhandled page fault` line and no process named `winedbg`
+  or `winedbg.exe` ran when it ended. A crash also stops the batch;
 - the main display was back in the mode the batch started in within 10 s of
   the run's Wine session ending, as CoreGraphics reports it (the report's
   header names that mode). A display left in another mode also stops the
-  batch, since every later run would measure that mode;
+  batch, since every later run would measure that mode. What `wineserver -k`
+  and `-w` said when they ended the session, and their exit codes, are in
+  the run's `wineserver.txt`;
 - under `CLOCK_MODESET=1`, compatdb said in `wine.txt` that it applied the
-  rule below (`emulate_modeset = false, WINE_COMPATDB line <n>`).
+  rule below: a line ending in `emulate_modeset = false, WINE_COMPATDB line
+  <n>`. The same line followed by `ntdll lacks set_compat_emulate_modeset,
+  ignored` does not count.
 
 The driver keeps the display awake (`caffeinate -d`) while it runs. On a
 MacBook with a ProMotion panel the display runs at 120 Hz and lowers its
@@ -569,8 +573,9 @@ fixed-rate ones (`CLOCK_MODESET_CASES` in the Makefile): `full50_*`,
 `full59_*` and `full60_*` ask for 50, 59 (Wine's name for the 59.94 Hz mode)
 and 60 Hz, each with a clock at the rate and about a thousandth below and
 above it. `panel Hz` shows the rate the layer read, so a case whose mode-set
-did not take shows the panel's own rate there. `make test` keeps the
-built-in rule.
+did not take shows the panel's own rate there. A batch whose display mode
+CoreGraphics does not report at its start stops before the first run, since
+no run could be held to restoring it. `make test` keeps the built-in rule.
 
 ```sh
 make clock-measure ISOLATED=1 CLOCK_MODESET=1

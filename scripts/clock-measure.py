@@ -73,7 +73,9 @@ DISPLAY_POLL = 0.25
 # changes to the display. A later rule wins, so it goes after the caller's.
 MODESET_RULE = "exe=*;emulate_modeset=false"
 # The line compatdb writes to a process's stderr when it applied that rule.
-MODESET_APPLIED = re.compile(r"compatdb: +emulate_modeset = false, WINE_COMPATDB line \d+")
+# It ends there: the same line followed by `: ntdll lacks
+# set_compat_emulate_modeset, ignored` says the rule did not apply.
+MODESET_APPLIED = re.compile(r"compatdb: +emulate_modeset = false, WINE_COMPATDB line \d+\r?$", re.M)
 COREGRAPHICS = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
 
 PRESENTED = re.compile(r"presented: seq=(\d+) interval_us=(\d+) wait_us=(\d+) t_us=(\d+)")
@@ -584,9 +586,19 @@ def check_automation():
 
 
 def winedbg_processes():
-    """The `winedbg` processes running: a Wine process crashed."""
-    found = subprocess.run(["pgrep", "-lf", "winedbg"], capture_output=True, text=True, check=False)
-    return [line for line in found.stdout.splitlines() if line.strip()]
+    """The `winedbg` processes running, as `<pid> <comm>`: a Wine process crashed.
+
+    A process counts by the last component of its `comm`, which `ps` reads
+    from its argv[0] and Wine sets to the Windows path,
+    `C:\\windows\\system32\\winedbg.exe`. A process whose arguments merely
+    hold the word, such as a shell watching for it, is no `winedbg`.
+    """
+    found = []
+    for pid, (_, command) in sorted(cpu_times().items()):
+        name = re.split(r"[/\\]", command)[-1].lower()
+        if name in ("winedbg", "winedbg.exe"):
+            found.append(f"{pid} {command}")
+    return found
 
 
 def app_pid(pattern):
@@ -725,17 +737,27 @@ def wine_env(args, rundir, dlls):
     return env
 
 
-def stop_wine(args):
-    """End the run's Wine session, so the next run starts one of its own."""
+def stop_wine(args, record):
+    """End the run's Wine session, so the next run starts one of its own.
+
+    What `wineserver -k` and `-w` said and how each ended goes into the file
+    `record`, the account of a session that did not end or a display mode
+    that was not restored.
+    """
     server = str(Path(args.wine).parent / "wineserver")
-    if not os.access(server, os.X_OK):
-        return
-    env = dict(os.environ, WINEPREFIX=args.prefix)
-    subprocess.run([server, "-k"], env=env, capture_output=True, check=False)
-    try:
-        subprocess.run([server, "-w"], env=env, capture_output=True, check=False, timeout=30)
-    except subprocess.TimeoutExpired:
-        pass
+    with open(record, "w", encoding="utf-8") as log:
+        if not os.access(server, os.X_OK):
+            log.write(f"{server} is not executable; no session ended\n")
+            return
+        env = dict(os.environ, WINEPREFIX=args.prefix)
+        for flag, timeout in (("-k", None), ("-w", 30)):
+            try:
+                done = subprocess.run([server, flag], env=env, capture_output=True, text=True, errors="replace",
+                                      check=False, timeout=timeout)
+                log.write(f"{time.strftime('%H:%M:%S')} wineserver {flag}: exit {done.returncode}\n")
+                log.write(done.stdout + done.stderr)
+            except subprocess.TimeoutExpired:
+                log.write(f"{time.strftime('%H:%M:%S')} wineserver {flag}: no exit within {timeout} s\n")
 
 
 def list_cases(args, out, dlls):
@@ -749,7 +771,7 @@ def list_cases(args, out, dlls):
         done = subprocess.run([args.wine, args.exe, "--list"], env=wine_env(args, out, dlls),
                               stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT,
                               check=False, timeout=RUN_TIMEOUT)
-    stop_wine(args)
+    stop_wine(args, out / "wineserver.txt")
     names = [line.strip() for line in listing.read_text().splitlines() if line.strip()]
     if done.returncode != 0:
         sys.exit(f"clock-measure: `clock_measure.exe --list` ended with {done.returncode}:\n"
@@ -796,12 +818,12 @@ def run_one(args, index, total, round_, case, leg, out, display):
     stop.set()
     helper.join(timeout=30)
     status["winedbg"] = winedbg_processes()
-    stop_wine(args)
+    stop_wine(args, rundir / "wineserver.txt")
     if display:
         status["display_left"] = wait_display(display)
     if status["display_left"]:
         status["errors"].append(f"the display stayed at {status['display_left']} after the run, "
-                                f"not {display} as the batch began")
+                                f"not {display} as the batch began (wineserver.txt)")
     if status["exit"] != 0:
         status["errors"].append(f"exit {status['exit']}")
     if args.modeset and not modeset_applied(rundir / "wine.txt"):
@@ -896,6 +918,9 @@ def command_run(args):
         sys.exit(f"clock-measure: two legs share a name: {[leg[0] for leg in legs]}")
     check_automation()
     display = main_display_mode()
+    if args.modeset and display is None:
+        sys.exit("clock-measure: --modeset: CoreGraphics does not report the main display's mode, so no run "
+                 "could be checked for leaving the display in another mode; nothing ran")
     known = list_cases(args, out, legs[0][2])
     cases = args.cases.split()
     unknown = [c for c in cases if c not in known]

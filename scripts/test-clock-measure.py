@@ -128,6 +128,15 @@ class AnalyzerTests(unittest.TestCase):
                          "base leg's runs loaded 2 images")
 
 
+class DisplayModeTests(unittest.TestCase):
+    """The real CoreGraphics read, which RunTests replaces with a file."""
+
+    def test_the_main_display_mode_is_none_or_pixels_at_a_rate(self):
+        mode = clock.main_display_mode()
+        if mode is not None:
+            self.assertRegex(mode, r"^\d+x\d+ px @ [\d.]+ Hz$")
+
+
 class RunTests(unittest.TestCase):
     """What `run` starts, in which order, and which runs it fails."""
 
@@ -170,7 +179,8 @@ with open(tools / "compatdb.log", "a") as log:
     log.write("|".join(rules) + "\\n")
 if {clock.MODESET_RULE!r} in rules and not (tools / "old-wine").exists():
     line = len(rules) - rules[::-1].index({clock.MODESET_RULE!r})
-    print(f"compatdb:   emulate_modeset = false, WINE_COMPATDB line {{line}}", file=sys.stderr)
+    ignored = ": ntdll lacks set_compat_emulate_modeset, ignored" if (tools / "no-hook").exists() else ""
+    print(f"compatdb:   emulate_modeset = false, WINE_COMPATDB line {{line}}{{ignored}}", file=sys.stderr)
 if (tools / "stuck").exists() and case != "--list":
     (tools / "display").write_text({self.STUCK_MODE!r})
 if case == "--list":
@@ -192,23 +202,22 @@ for f in files:
     if f.name == "meta.txt":
         shutil.copy(f, out / f.name)
 if case == "dbg_120hz":
-    (tools / "winedbg").write_text("999 winedbg --auto 0024\\n")
+    (tools / "winedbg").write_text("999 0:00.00 C:\\\\windows\\\\system32\\\\winedbg.exe\\n")
 if case == "crash_120hz":
     print("wine: Unhandled page fault on read access to 00000000 at address 00401000", file=sys.stderr)
     sys.exit(3)
 """)
+        # Says something and, when `server-fails` is there, exits 3.
         self.tool("wineserver", f"""#!/bin/sh
 [ "$1" = "-k" ] && rm -f '{self.tools}/winedbg'
+echo "wineserver $1 said this"
+[ -f '{self.tools}/server-fails' ] && exit 3
 exit 0
 """)
         self.tool("pgrep", f"""#!{sys.executable} -I
 import os, sys
 from pathlib import Path
 tools = Path({str(self.tools)!r})
-if "winedbg" in sys.argv[1:]:
-    dbg = tools / "winedbg"
-    sys.stdout.write(dbg.read_text() if dbg.exists() else "")
-    sys.exit(0 if dbg.exists() else 1)
 pid = int((tools / "front.pid").read_text()) if (tools / "front.pid").exists() else 0
 if not pid:
     sys.exit(1)
@@ -240,9 +249,11 @@ exit 0
         self.tool("ps", f"""#!{sys.executable} -I
 from pathlib import Path
 tools = Path({str(self.tools)!r})
-busy, count, quiet = tools / "busy", tools / "ps.count", tools / "quiet"
+busy, count, quiet, dbg = tools / "busy", tools / "ps.count", tools / "quiet", tools / "winedbg"
 if quiet.exists():
     print(quiet.read_text().strip())
+if dbg.exists():
+    print(dbg.read_text().strip())
 if busy.exists():
     n = int(count.read_text()) + 1 if count.exists() else 1
     count.write_text(str(n))
@@ -321,8 +332,28 @@ if busy.exists():
         self.assertEqual(code, 1)
         statuses = self.statuses(out)
         self.assertEqual(len(statuses), 1)
-        self.assertEqual(statuses[0]["winedbg"], ["999 winedbg --auto 0024"])
+        self.assertEqual(statuses[0]["winedbg"], ["999 C:\\windows\\system32\\winedbg.exe"])
         self.assertFalse((self.tools / "winedbg").exists())
+
+    def test_winedbg_is_matched_by_its_process_name_not_by_its_arguments(self):
+        # A shell watching for winedbg holds the word in its arguments only;
+        # a path that merely contains it names another program.
+        (self.tools / "quiet").write_text(
+            "4250 0:00.00 /bin/zsh\n4251 0:00.00 /Users/me/watch-winedbg\n"
+            "4252 0:00.00 C:\\windows\\system32\\winedbg.exe\n4253 0:00.00 /opt/winedbg/bin/sh\n"
+            "4254 0:00.00 /opt/wine/bin/winedbg\n")
+        self.assertEqual(clock.winedbg_processes(),
+                         ["4252 C:\\windows\\system32\\winedbg.exe", "4254 /opt/wine/bin/winedbg"])
+
+    def test_what_ending_each_session_said_is_kept(self):
+        (self.tools / "server-fails").touch()
+        code, out = self.run_batch("full_120hz", ("this", "v-base", "/x/base"))
+        self.assertEqual(code, 0, [s["errors"] for s in self.statuses(out)])
+        for record in (out / "wineserver.txt", *(out / "runs").glob("*/wineserver.txt")):
+            text = record.read_text()
+            self.assertRegex(text, r"(?m) wineserver -k: exit 3\nwineserver -k said this\n")
+            self.assertRegex(text, r"(?m) wineserver -w: exit 3\nwineserver -w said this\n")
+        self.assertEqual(len(list((out / "runs").glob("*/wineserver.txt"))), 1)
 
     def test_another_build_fails_the_run(self):
         code, out = self.run_batch("full_120hz", ("this", "v-other", "/x/base"))
@@ -388,6 +419,24 @@ if busy.exists():
         self.assertEqual(code, 1)
         self.assertIn("compatdb did not report emulate_modeset = false",
                       " ".join(self.statuses(out)[0]["errors"]))
+
+    def test_a_rule_compatdb_ignored_fails_the_run(self):
+        # compatdb names the rule and then says its ntdll had no hook for it.
+        (self.tools / "no-hook").touch()
+        code, out = self.run_batch("full_120hz", ("this", "v-base", "/x/base"), modeset=True)
+        self.assertEqual(code, 1)
+        [wine] = (out / "runs").glob("*/wine.txt")
+        self.assertIn("ntdll lacks set_compat_emulate_modeset", wine.read_text())
+        self.assertIn("compatdb did not report emulate_modeset = false",
+                      " ".join(self.statuses(out)[0]["errors"]))
+
+    def test_modeset_without_a_readable_display_mode_runs_nothing(self):
+        clock.main_display_mode = lambda: None
+        code, _ = self.run_batch("full_120hz", ("this", "v-base", "/x/base"), modeset=True)
+        self.assertIn("CoreGraphics does not report the main display's mode", str(code))
+        self.assertFalse((self.tools / "calls.log").exists())
+        code, _ = self.run_batch("full_120hz", ("this", "v-base", "/x/base"))
+        self.assertEqual(code, 0)
 
     def test_a_display_left_in_another_mode_fails_the_run_and_stops_the_batch(self):
         (self.tools / "stuck").touch()
