@@ -461,6 +461,7 @@ fn recording_passes() -> PassState {
         depth_has_stencil: false,
         render_scale: RenderScale::IDENTITY,
         continues_frame: false,
+        discard_depth_stencil: false,
     });
     passes.record_pass_reads(true);
     passes

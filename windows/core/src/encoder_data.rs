@@ -33,10 +33,11 @@ bitflags::bitflags! {
     pub struct BindDepthOpFlags: u8 {
         const SAMPLEABLE = 1 << 0;
         const HAS_STENCIL = 1 << 1;
-        /// The surface loses its contents at `Present`: it was created with `Discard = TRUE`.
+        /// The surface was created with `Discard = TRUE`, so it loses its contents at `Present`.
         ///
-        /// Or it is the implicit surface of a device whose present parameters
-        /// carry `D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL`. See
+        /// The presenting swap chain's `D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL`,
+        /// which covers every surface, rides the frame instead
+        /// (`FrameDataFlags::DISCARD_DEPTH_STENCIL`). See
         /// `CurrentAttachmentFlags::DEPTH_DISCARD`.
         const DISCARD = 1 << 2;
     }
@@ -892,12 +893,13 @@ bitflags::bitflags! {
         ///
         /// The paired decoder consumes this transport bit before rendering.
         const VALIDATION_INVENTORY = 1 << 4;
-        /// `depth_texture` loses its contents at `Present`.
+        /// The swap chain this frame's `Present` shows has `D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL`.
         ///
-        /// Set from `D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL` in the device's
-        /// present parameters, and forwarded to `PassState::set_depth_discard`
-        /// with the frame's own depth surface.
-        const DEPTH_DISCARD = 1 << 5;
+        /// D3D9 then drops the contents of every depth-stencil surface the
+        /// frame leaves bound or switches away from. Set at `Present` from the
+        /// presenting chain's parameters, so a frame that ends any other way
+        /// keeps them; forwarded through `FrameReset::discard_depth_stencil`.
+        const DISCARD_DEPTH_STENCIL = 1 << 5;
     }
 }
 
@@ -1166,12 +1168,12 @@ impl FrameData {
         };
     }
 
-    /// Declare whether the frame's own depth surface loses its contents at `Present`.
-    pub const fn set_depth_discard(&mut self, discard: bool) {
+    /// Declare whether the presenting swap chain discards depth-stencil contents at `Present`.
+    pub const fn set_discard_depth_stencil(&mut self, discard: bool) {
         self.flags = if discard {
-            self.flags.union(FrameDataFlags::DEPTH_DISCARD)
+            self.flags.union(FrameDataFlags::DISCARD_DEPTH_STENCIL)
         } else {
-            self.flags.difference(FrameDataFlags::DEPTH_DISCARD)
+            self.flags.difference(FrameDataFlags::DISCARD_DEPTH_STENCIL)
         };
     }
 

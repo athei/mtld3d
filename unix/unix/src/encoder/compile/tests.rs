@@ -239,6 +239,7 @@ fn a_null_render_target_0_is_judged_by_its_depth_and_stencil_planes() {
         depth_has_stencil: true,
         render_scale: RenderScale::IDENTITY,
         continues_frame: false,
+        discard_depth_stencil: false,
     });
     let planes = ClearPlanes::DEPTH | ClearPlanes::STENCIL;
     enc.pass_state.set_color_render_target(

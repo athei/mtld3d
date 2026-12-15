@@ -960,6 +960,7 @@ fn a_draw_that_fills_the_visibility_buffer_leaves_no_pass_without_a_draw() {
         depth_has_stencil: false,
         render_scale: RenderScale::IDENTITY,
         continues_frame: false,
+        discard_depth_stencil: false,
     });
     let draw = || Command::draw_primitives(PrimitiveType::Triangle, 0, 3);
 
@@ -1526,6 +1527,7 @@ fn reset_test_frame(enc: &mut super::FrameEncoder) {
         depth_has_stencil: false,
         render_scale: RenderScale::IDENTITY,
         continues_frame: false,
+        discard_depth_stencil: false,
     });
 }
 
@@ -1780,4 +1782,181 @@ fn a_registered_program_reports_what_it_reads_and_an_unknown_one_nothing() {
         "an unregistered id declares no sampler"
     );
     enc.shutdown_cleanup();
+}
+
+/// A draw that stamps a stencil mask on the bound depth surface and ends its pass.
+fn stamp_stencil_mask(pass_state: &mut mtld3d_core::passes::PassState) {
+    use mtld3d_core::depth_stencil_state::{
+        DepthStencilSnapshot, STENCIL_MASK_BITS, StencilFaceState,
+    };
+    use mtld3d_shared::{Command, mtl::PrimitiveType};
+
+    let op = |value: u32| u8::try_from(value).expect("D3D9 enum fits u8");
+    let state = DepthStencilSnapshot {
+        stencil_enable: 1,
+        front: StencilFaceState {
+            func: op(mtld3d_types::D3DCMP_ALWAYS),
+            fail_op: op(mtld3d_types::D3DSTENCILOP_REPLACE),
+            depth_fail_op: op(mtld3d_types::D3DSTENCILOP_REPLACE),
+            pass_op: op(mtld3d_types::D3DSTENCILOP_REPLACE),
+        },
+        write_mask: STENCIL_MASK_BITS,
+        ..DepthStencilSnapshot::inert()
+    };
+    pass_state.note_draw_depth_stencil(
+        &state,
+        PipelineAttachFlags::HAS_DEPTH | PipelineAttachFlags::HAS_STENCIL,
+    );
+    pass_state.emit_command(Command::draw_primitives(PrimitiveType::Triangle, 0, 3));
+    pass_state.end_current_pass("test");
+}
+
+/// A `Discard = TRUE` bind survives a `ColorFill` that saves and restores the depth binding.
+///
+/// The bind arrives as a `BindDepth` record and the fill binds its own
+/// target without depth, then puts the device's binding back. A pass on the
+/// restored binding still discards its written stencil at `Present`, which
+/// only the surface's discard bit causes.
+#[test]
+fn a_discard_bind_survives_a_colour_fill_that_rebinds_depth() {
+    use std::sync::atomic::AtomicU64;
+
+    use mtld3d_core::{
+        encoder_data::{BindDepthOpFlags, ColorFillTarget},
+        encoder_records::BindDepthEagerRecord,
+        guest_queries::QueryLeaseCache,
+        passes::StoreAction,
+        render_scale::RenderScale,
+    };
+    use mtld3d_shared::{encoder_protocol::EncoderOpcode, render_size::RenderScaleWire};
+
+    let Some(device) = MTLCreateSystemDefaultDevice() else {
+        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+        return;
+    };
+    let counters = [AtomicU64::new(0), AtomicU64::new(0)];
+    let (mut enc, _record) = encoder_with_record(&device, &counters);
+    reset_test_frame(&mut enc);
+    let flags = BindDepthOpFlags::HAS_STENCIL | BindDepthOpFlags::DISCARD;
+    let bind = BindDepthEagerRecord {
+        handle: 0x3000,
+        width: 640,
+        height: 480,
+        scale: RenderScaleWire::IDENTITY,
+        sample_count: 1,
+        flags: u32::from(flags.bits()),
+    };
+    // SAFETY: `bind` is an initialized record of exactly this many bytes, and
+    // aligned as the record type requires; the slice lives no longer than it.
+    let payload = unsafe {
+        core::slice::from_raw_parts(
+            core::ptr::from_ref(&bind).cast::<u8>(),
+            size_of::<BindDepthEagerRecord>(),
+        )
+    };
+    let mut queries = QueryLeaseCache::default();
+    // SAFETY: the record names an opaque handle nothing dereferences, since
+    // nothing is submitted, and owns no allocation.
+    let consumed = unsafe {
+        super::ops::execute_command(
+            &mut enc,
+            &EncoderOpcode::BindDepth,
+            1,
+            payload,
+            &mut queries,
+        )
+    }
+    .expect("a valid depth bind");
+    assert!(consumed);
+    assert!(enc.pass_state.current_depth_discard(), "the bind's bit");
+
+    enc.color_fill_target(&ColorFillTarget {
+        // SAFETY: tests; an opaque attachment value nothing dereferences.
+        texture: unsafe { MetalHandle::new(0x4000) },
+        logical_size: (64, 64),
+        texture_size: (64, 64),
+        format: PixelFormat::Bgra8Unorm,
+        scale: RenderScale::IDENTITY,
+        subresource: (0, 0),
+        rect: (0, 0, 64, 64),
+        rgba: (0, 0, 0, 0),
+        msaa: MetalHandle::NULL,
+        msaa_srgb: MetalHandle::NULL,
+        sample_count: 1,
+        regenerate_mipmaps: false,
+    });
+    stamp_stencil_mask(&mut enc.pass_state);
+    enc.pass_state.finalize_store_actions(false, true);
+    let last = enc.pass_state.passes().last().expect("the stamping pass");
+    assert_eq!(last.depth_texture().raw(), 0x3000, "the restored binding");
+    assert_eq!(last.stencil_store(), StoreAction::DontCare);
+    enc.shutdown_cleanup();
+}
+
+/// A frame presented under `D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL` drops its written stencil.
+///
+/// The flag crosses in the sealed frame's header, and `frame_reset` carries
+/// it into the pass state, whose Rule B then discards the written stencil of
+/// the frame's depth surface, bound at `Present`. Without the flag the same
+/// frame keeps it.
+#[test]
+fn a_frame_presented_under_the_discard_flag_drops_its_stencil() {
+    use mtld3d_core::{
+        encoder_data::{FrameData, FrameInit},
+        encoder_packet::{
+            FrameRecorder,
+            metadata::{FrameView, MetadataStorage},
+        },
+        passes::{BackbufferContents, PassState, StoreAction},
+        render_scale::RenderScale,
+    };
+    use mtld3d_shared::record_handle::DeviceRecordHandle;
+
+    for discard in [false, true] {
+        let mut frame = FrameData::new(&FrameInit {
+            device_handle: MetalHandle::NULL,
+            record_handle: DeviceRecordHandle::NULL,
+            // SAFETY: tests; opaque attachment values nothing dereferences.
+            backbuffer_handle: unsafe { MetalHandle::new(0x1000) },
+            backbuffer_srgb_handle: MetalHandle::NULL,
+            backbuffer_msaa_handle: MetalHandle::NULL,
+            backbuffer_msaa_srgb_handle: MetalHandle::NULL,
+            backbuffer_sample_count: 1,
+            layer_handle: MetalHandle::NULL,
+            view_handle: MetalHandle::NULL,
+            backbuffer_width: 640,
+            backbuffer_height: 480,
+            backbuffer_format: PixelFormat::Bgra8Unorm,
+            render_scale: RenderScale::IDENTITY,
+            backbuffer_contents: BackbufferContents::Undefined,
+            // SAFETY: as above.
+            depth_texture: unsafe { MetalHandle::new(0x2000) },
+            depth_has_stencil: true,
+        });
+        frame.set_discard_depth_stencil(discard);
+        let recorder = FrameRecorder::new();
+        let mut metadata = MetadataStorage::new();
+        metadata
+            .seal(&mut frame, &recorder)
+            .expect("a sealed frame");
+        // SAFETY: frame and recorder retain the initialized header and its only optional payload.
+        let bytes = unsafe { metadata.as_bytes() };
+        // SAFETY: the retained frame contains the initialized canonical header.
+        let view = unsafe { FrameView::from_bytes(bytes) }.expect("a valid header");
+
+        let mut pass_state = PassState::new();
+        pass_state.reset_frame(&super::frame_reset(&view, false));
+        stamp_stencil_mask(&mut pass_state);
+        pass_state.finalize_store_actions(false, true);
+        let expected = if discard {
+            StoreAction::DontCare
+        } else {
+            StoreAction::Store
+        };
+        assert_eq!(
+            pass_state.passes()[0].stencil_store(),
+            expected,
+            "discard={discard}"
+        );
+    }
 }

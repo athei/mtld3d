@@ -59,6 +59,7 @@ fn reset_test_frame(s: &mut PassState) {
         depth_has_stencil: false,
         render_scale: RenderScale::IDENTITY,
         continues_frame: false,
+        discard_depth_stencil: false,
     });
 }
 
@@ -79,6 +80,7 @@ fn fresh_scaled() -> PassState {
         depth_has_stencil: false,
         render_scale: RenderScale::from_percent(50),
         continues_frame: false,
+        discard_depth_stencil: false,
     });
     s
 }
@@ -123,6 +125,7 @@ fn a_non_uniform_scale_pins_each_viewport_axis() {
         depth_has_stencil: false,
         render_scale: scale,
         continues_frame: false,
+        discard_depth_stencil: false,
     });
     assert_eq!(s.current_color_size, (2560, 1664));
     s.set_viewport(0, 0, logical.0, logical.1, 0.0, 1.0);
@@ -306,6 +309,7 @@ fn frame_sampled_textures_clears_on_reset_frame() {
             depth_has_stencil: false,
             render_scale: RenderScale::IDENTITY,
             continues_frame: false,
+            discard_depth_stencil: false,
         });
         // Per-frame set resets: a next-frame upload before the first
         // sample goes to the live texture again.
@@ -637,6 +641,7 @@ fn reset_frame_with_backbuffer_contents(s: &mut PassState, contents: BackbufferC
         depth_has_stencil: false,
         render_scale: RenderScale::IDENTITY,
         continues_frame: false,
+        discard_depth_stencil: false,
     });
 }
 
@@ -766,6 +771,7 @@ fn reset_frame_drops_pending_clears() {
         depth_has_stencil: false,
         render_scale: RenderScale::IDENTITY,
         continues_frame: false,
+        discard_depth_stencil: false,
     });
     assert!(s.pending_color_clear().is_none());
     assert!(s.passes().is_empty());
@@ -1553,6 +1559,7 @@ fn rule_a_reset_frame_re_arms_dontcare() {
         depth_has_stencil: false,
         render_scale: RenderScale::IDENTITY,
         continues_frame: false,
+        discard_depth_stencil: false,
     });
     s.emit_command(dummy_draw());
     assert_eq!(s.passes().len(), 1);
@@ -1723,6 +1730,7 @@ fn rule_a_reset_frame_re_arms_stencil_dontcare() {
         depth_has_stencil: true,
         render_scale: RenderScale::IDENTITY,
         continues_frame: false,
+        discard_depth_stencil: false,
     });
     s.emit_command(dummy_draw());
     assert_eq!(s.passes().len(), 1);
@@ -4266,6 +4274,7 @@ fn colour_reuse_after_sample(retire: bool, bind: Command) -> StoreAction {
         depth_has_stencil: false,
         render_scale: RenderScale::IDENTITY,
         continues_frame: false,
+        discard_depth_stencil: false,
     });
     s.set_color_render_target(rt, 256, 256, RT_FORMAT, RenderScale::IDENTITY);
     s.emit_command(dummy_draw());
@@ -4401,6 +4410,7 @@ fn a_replaced_backbuffer_view_retires_the_old_registration() {
         depth_has_stencil: false,
         render_scale: RenderScale::IDENTITY,
         continues_frame: false,
+        discard_depth_stencil: false,
     });
     assert_eq!(
         s.twin_of(backbuffer()),
@@ -5078,6 +5088,7 @@ fn blit_written_set_resets_with_the_frame() {
         depth_has_stencil: false,
         render_scale: RenderScale::IDENTITY,
         continues_frame: false,
+        discard_depth_stencil: false,
     });
     s.emit_command(dummy_draw());
     assert_eq!(s.passes()[0].color_texture(), backbuffer());
@@ -5110,6 +5121,7 @@ fn blit_written_set_survives_a_mid_frame_flush() {
         depth_has_stencil: false,
         render_scale: RenderScale::IDENTITY,
         continues_frame: true,
+        discard_depth_stencil: false,
     });
     s.emit_command(dummy_draw());
     assert_eq!(s.passes()[0].color_texture(), backbuffer());
@@ -5259,6 +5271,7 @@ fn continuation_loads_targets_drawn_before_the_flush() {
         depth_has_stencil: false,
         render_scale: RenderScale::IDENTITY,
         continues_frame: true,
+        discard_depth_stencil: false,
     });
     s.emit_command(dummy_draw());
     assert_eq!(
@@ -5295,6 +5308,7 @@ fn a_real_present_still_dontcares_first_use() {
         depth_has_stencil: false,
         render_scale: RenderScale::IDENTITY,
         continues_frame: false,
+        discard_depth_stencil: false,
     });
     s.emit_command(dummy_draw());
     assert_eq!(s.passes()[0].color_load(), ColorLoad::DontCare);
@@ -5518,6 +5532,7 @@ fn srgb_twin_bind_marks_the_base_texture_sampled() {
             depth_has_stencil: false,
             render_scale: RenderScale::IDENTITY,
             continues_frame: false,
+            discard_depth_stencil: false,
         });
         assert!(!s.texture_sampled_this_frame(base), "{stage:?}");
         assert!(!s.texture_sampled_this_frame(twin), "{stage:?}");
@@ -5848,6 +5863,7 @@ fn replacing_the_backbuffer_forgets_the_retired_twin() {
         depth_has_stencil: false,
         render_scale: RenderScale::IDENTITY,
         continues_frame: false,
+        discard_depth_stencil: false,
     });
     s.set_srgb_write_enabled(true);
     s.ensure_pass_open();
@@ -6029,6 +6045,7 @@ fn fresh_multisampled() -> PassState {
         depth_has_stencil: false,
         render_scale: RenderScale::IDENTITY,
         continues_frame: false,
+        discard_depth_stencil: false,
     });
     s
 }
@@ -8460,6 +8477,14 @@ fn fresh_with_stencil() -> PassState {
 
 /// Start the next frame on the default depth surface with a stencil plane.
 fn reset_frame_with_stencil(s: &mut PassState) {
+    reset_frame_presenting(s, false);
+}
+
+/// [`reset_frame_with_stencil`], ending in a `Present` that may discard depth-stencil contents.
+///
+/// `discard_depth_stencil` is the presenting swap chain's
+/// `D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL`.
+fn reset_frame_presenting(s: &mut PassState, discard_depth_stencil: bool) {
     s.reset_frame(&FrameReset {
         backbuffer: backbuffer(),
         backbuffer_srgb: backbuffer_srgb(),
@@ -8474,6 +8499,7 @@ fn reset_frame_with_stencil(s: &mut PassState) {
         depth_has_stencil: true,
         render_scale: RenderScale::IDENTITY,
         continues_frame: false,
+        discard_depth_stencil,
     });
 }
 
@@ -8537,15 +8563,6 @@ fn mask_testing_draw(s: &mut PassState) {
     };
     s.note_draw_depth_stencil(&state, BOTH_PLANES);
     s.emit_command(dummy_draw());
-}
-
-/// Start the next frame on a default depth surface that loses its contents at `Present`.
-///
-/// The encoder restates the frame's `DEPTH_DISCARD` flag right after
-/// `reset_frame`, as this does.
-fn reset_frame_with_discarded_stencil(s: &mut PassState) {
-    reset_frame_with_stencil(s);
-    s.set_depth_discard(true);
 }
 
 /// Bounce render target 0 to `other` and back, ending the pass on the back buffer.
@@ -8922,6 +8939,7 @@ fn a_stencil_write_survives_into_the_next_submission() {
         depth_has_stencil: true,
         render_scale: RenderScale::IDENTITY,
         continues_frame: true,
+        discard_depth_stencil: false,
     });
     let keep_ops_test = DepthStencilSnapshot {
         stencil_enable: 1,
@@ -9016,23 +9034,19 @@ fn a_stencil_mask_survives_present_through_every_submit_rule() {
 }
 
 #[test]
-fn a_surface_discarded_at_present_drops_its_written_stencil() {
-    // `D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL` on the implicit surface reaches
-    // the pass state through `reset_frame` and the frame's flag; `Discard =
-    // TRUE` on a bound surface through its bind. Either way Rule B drops the
-    // stencil store at the end of the frame and Rule A loads the plane
-    // `DontCare` at the next frame's first use, written or not.
+fn a_present_under_the_discard_flag_drops_the_bound_surface_stencil() {
+    // The presenting swap chain's `D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL`
+    // reaches the pass state through `FrameReset`, and covers whichever
+    // surface is bound at `Present`: the implicit one, or one the game made.
+    // Rule B drops its stencil store at the end of the frame, and the next
+    // frame, presented without the flag, loads the plane `DontCare` at its
+    // first use.
     let ds = tex(0x3300);
-    let bind_discarded = |s: &mut PassState| {
-        s.set_depth_stencil_attachment(ds, BB_SIZE, false, true);
-        s.set_depth_discard(true);
-    };
     for implicit in [true, false] {
-        let mut s = fresh_with_stencil();
-        if implicit {
-            s.set_depth_discard(true);
-        } else {
-            bind_discarded(&mut s);
+        let mut s = PassState::new();
+        reset_frame_presenting(&mut s, true);
+        if !implicit {
+            s.set_depth_stencil_attachment(ds, BB_SIZE, false, true);
         }
         open_clearing_pass(&mut s, None, Some(0));
         mask_stamping_draw(&mut s);
@@ -9044,11 +9058,9 @@ fn a_surface_discarded_at_present_drops_its_written_stencil() {
             "Rule B (implicit={implicit})"
         );
 
-        if implicit {
-            reset_frame_with_discarded_stencil(&mut s);
-        } else {
-            reset_frame_with_stencil(&mut s);
-            bind_discarded(&mut s);
+        reset_frame_with_stencil(&mut s);
+        if !implicit {
+            s.set_depth_stencil_attachment(ds, BB_SIZE, false, true);
         }
         mask_testing_draw(&mut s);
         assert_eq!(
@@ -9060,12 +9072,104 @@ fn a_surface_discarded_at_present_drops_its_written_stencil() {
 }
 
 #[test]
+fn a_surface_created_to_discard_drops_its_written_stencil() {
+    // `Discard = TRUE` reaches the pass state through the surface's bind.
+    // Rule B drops the stencil store at the end of the frame, with no flag
+    // on the `Present`, and Rule A loads the plane `DontCare` at the next
+    // frame's first use.
+    let ds = tex(0x3300);
+    let bind_discarded = |s: &mut PassState| {
+        s.set_depth_stencil_attachment(ds, BB_SIZE, false, true);
+        s.set_depth_discard(true);
+    };
+    let mut s = fresh_with_stencil();
+    bind_discarded(&mut s);
+    open_clearing_pass(&mut s, None, Some(0));
+    mask_stamping_draw(&mut s);
+    s.end_current_pass("test");
+    s.finalize_store_actions(false, true);
+    assert_eq!(s.passes()[0].stencil_store(), StoreAction::DontCare);
+
+    reset_frame_with_stencil(&mut s);
+    bind_discarded(&mut s);
+    mask_testing_draw(&mut s);
+    assert_eq!(s.passes()[0].stencil_load(), StencilLoad::DontCare);
+}
+
+#[test]
+fn the_first_stencil_load_follows_the_previous_present() {
+    // A frame presented without the flag keeps the plane, so the next frame
+    // loads it even when that frame's own `Present` will discard it: what
+    // the plane holds at a frame's start is decided by the `Present` before.
+    let mut s = fresh_with_stencil();
+    mask_stamping_draw(&mut s);
+    s.end_current_pass("test");
+    s.finalize_store_actions(false, true);
+    assert_eq!(s.passes()[0].stencil_store(), StoreAction::Store);
+
+    reset_frame_presenting(&mut s, true);
+    mask_testing_draw(&mut s);
+    assert_eq!(s.passes()[0].stencil_load(), StencilLoad::Load);
+}
+
+#[test]
+fn the_present_flag_spares_a_surface_bound_before_it() {
+    // D3D9 drops the surface bound at `Present`. A surface the frame
+    // switched away from earlier keeps its stencil here: the drop D3D9 does
+    // on that switch is not modelled, which only keeps what it could have
+    // discarded.
+    let other = tex(0x3300);
+    let mut s = PassState::new();
+    reset_frame_presenting(&mut s, true);
+    s.set_depth_stencil_attachment(other, BB_SIZE, false, true);
+    mask_stamping_draw(&mut s);
+    s.set_depth_stencil_attachment(depth(), BB_SIZE, false, true);
+    mask_stamping_draw(&mut s);
+    s.end_current_pass("test");
+    s.finalize_store_actions(false, true);
+    assert_eq!(s.passes()[0].depth_texture(), other);
+    assert_eq!(s.passes()[0].stencil_store(), StoreAction::Store);
+    assert_eq!(s.passes()[1].stencil_store(), StoreAction::DontCare);
+}
+
+#[test]
+fn a_mid_frame_flush_keeps_a_discarded_surface_stencil() {
+    // The surface is discarded at `Present`, not at a flush in the middle of
+    // the frame: the submission after it still loads the mask.
+    let mut s = PassState::new();
+    reset_frame_presenting(&mut s, true);
+    mask_stamping_draw(&mut s);
+    s.end_current_pass("test");
+    s.finalize_store_actions(true, false);
+    assert_eq!(s.passes()[0].stencil_store(), StoreAction::Store);
+
+    s.reset_frame(&FrameReset {
+        backbuffer: backbuffer(),
+        backbuffer_srgb: backbuffer_srgb(),
+        backbuffer_msaa: MetalHandle::NULL,
+        backbuffer_msaa_srgb: MetalHandle::NULL,
+        backbuffer_sample_count: 1,
+        backbuffer_size: BB_SIZE,
+        backbuffer_format: BB_FORMAT,
+        backbuffer_contents: BackbufferContents::Undefined,
+        depth_texture: depth(),
+        depth_size: BB_SIZE,
+        depth_has_stencil: true,
+        render_scale: RenderScale::IDENTITY,
+        continues_frame: true,
+        discard_depth_stencil: true,
+    });
+    mask_testing_draw(&mut s);
+    assert_eq!(s.passes()[0].stencil_load(), StencilLoad::Load);
+}
+
+#[test]
 fn a_discarded_surface_drops_its_stencil_along_an_unused_tail() {
     // The pass that stamps the mask is followed by one that never uses depth
     // or stencil: on a discarded surface both give up their stencil, the
     // unused one its load as well.
-    let mut s = fresh_with_stencil();
-    s.set_depth_discard(true);
+    let mut s = PassState::new();
+    reset_frame_presenting(&mut s, true);
     mask_stamping_draw(&mut s);
     break_pass_via(&mut s, tex(0x3000));
     depthless_draw(&mut s);
@@ -9079,8 +9183,9 @@ fn a_discarded_surface_drops_its_stencil_along_an_unused_tail() {
 
 #[test]
 fn the_discard_flag_belongs_to_the_bound_surface() {
-    // A change of depth attachment and a new frame both clear the flag, so a
-    // surface nobody declared discarded keeps its stencil.
+    // A change of depth attachment and a new frame both clear the
+    // `Discard = TRUE` bit, so a surface nobody declared discarded keeps its
+    // stencil.
     let other = tex(0x3300);
     let mut s = fresh_with_stencil();
     s.set_depth_discard(true);
@@ -9470,6 +9575,7 @@ fn the_multisampled_back_buffer_keeps_its_samples_unless_presented_under_discard
         depth_has_stencil: false,
         render_scale: RenderScale::IDENTITY,
         continues_frame: false,
+        discard_depth_stencil: false,
     });
     preserved.emit_command(dummy_draw());
     preserved.end_current_pass("test");
@@ -11308,6 +11414,7 @@ fn a_kept_back_buffer_is_not_a_discarded_one() {
         depth_has_stencil: false,
         render_scale: RenderScale::IDENTITY,
         continues_frame: false,
+        discard_depth_stencil: false,
     });
     assert!(!s.is_discarded_back_buffer(backbuffer()));
 }

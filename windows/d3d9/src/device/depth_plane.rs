@@ -170,7 +170,7 @@ impl DeviceInner {
         flags.set(BindDepthOpFlags::SAMPLEABLE, surface.is_sampleable());
         flags.set(
             BindDepthOpFlags::DISCARD,
-            self.depth_stencil_discards_at_present(),
+            self.depth_stencil_created_with_discard(),
         );
         self.push_depth_binding_op(surface.binding(), flags, 1);
         self.mark_snapshot_dirty(SnapshotDirty::RT_DS);
