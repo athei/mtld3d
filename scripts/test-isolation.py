@@ -903,6 +903,20 @@ class LegTests(FakeWineTestCase):
                 self.assertLess(output.index(check), output.index("git worktree add"))
                 self.assertLess(output.index(check), output.index("build-base.log"))
 
+    def test_the_goals_that_build_before_the_prefix_check_the_wine_before_the_build(self):
+        # Their builds and installs are prerequisites, which run before any
+        # recipe line, so the check has to come before them, not in the recipe.
+        clone = self.work / ".wine-isolated/sdk"
+        for goals, wine in ((("ISOLATED=1", "clock-measure"), clone), (("bench",), self.arm64),
+                            (("conformance-i686",), self.arm64), (("conformance-isolate",), self.arm64)):
+            with self.subTest(goals=goals):
+                output = self.dry_run(self.arm64, *goals)
+                check = f'grep -qF emulate_modeset "{wine}/lib/wine/aarch64-unix/compatdb.so"'
+                self.assertLess(output.index(check), output.index("--crate-type staticlib"))
+                self.assertLess(output.index(check), output.index("configure-test-prefix"))
+        output = self.dry_run(self.arm64, "windows-i686")
+        self.assertNotIn("grep -qF emulate_modeset", output)
+
     def test_clock_modeset_runs_the_fixed_rate_cases_with_real_mode_sets(self):
         output = self.dry_run(self.arm64, "BASE=HEAD", "CLOCK_MODESET=1", "clock-measure-ab")
         [run] = [line for line in output.splitlines() if "clock-measure.py' run " in line]

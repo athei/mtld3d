@@ -331,7 +331,9 @@ endef
 # naming its release, and the Wine version it carries says nothing about
 # compatdb. One shell line that exits 2 with a message when it fails.
 # LEG_TREE_SETUP, `bench-ab` and `clock-measure-ab` also run it on WINE_SDK
-# first, before they clone, build or boot anything.
+# first, before they clone, build or boot anything, and so does
+# `wine-modeset-require` for the goals that build before they configure the
+# prefix.
 WINE_MODESET_RELEASE := v0.8.0
 define WINE_MODESET_REQUIRE
 grep -qF emulate_modeset "$(1)/lib/wine/aarch64-unix/compatdb.so" 2>/dev/null || { echo "$(1) is no Mach9 $(WINE_MODESET_RELEASE) or later: it has no lib/wine/aarch64-unix/compatdb.so that knows the emulate_modeset rule, which keeps the test legs' mode-sets off the display; the test, conformance and benchmark legs and clock-measure need Mach9 $(WINE_MODESET_RELEASE) or later" >&2; exit 2; }
@@ -775,7 +777,7 @@ TAG          ?= $(shell git describe --tags --exact-match 2>/dev/null)
 	bundle version-check production-assert-gate stage stage-build stage-tests \
 	clean-isolated clean-isolated-orphans \
 	configure-test-prefix configure-test-prefix-locked configure-test-prefix-session \
-	configure-test-prefix-boot \
+	configure-test-prefix-boot wine-modeset-require \
 	hybrid-winebuild-check test test-unit test-e2e-i686 test-e2e-x86_64 test-e2e-arm64 \
 	test-e2e-native-d3d \
 	bench bench-ab bench-compare bench-shape clean-bench-ab bench-host bench-host-build \
@@ -1717,6 +1719,19 @@ configure-test-prefix:
 	tree=$$(dirname "$$(dirname '$(WINE_LOADER)')"); $(call WINE_MODESET_REQUIRE,$$tree)
 	mkdir -p $(TEST_PREFIX)
 	lockf -k $(TEST_PREFIX_LOCK) $(MAKE) configure-test-prefix-locked
+
+# `bench`, `clock-measure` and the conformance legs build and install as
+# prerequisites, which make runs before the first line of any recipe, so a
+# check there would come after the build. For these goals every build,
+# install and fetch waits for this one instead, which refuses a WINE_SDK
+# before Mach9 v0.8.0 before any of them starts, under -j too.
+WINE_MODESET_FIRST_GOALS := bench clock-measure conformance conformance-%
+ifneq ($(filter $(WINE_MODESET_FIRST_GOALS),$(MAKECMDGOALS)),)
+windows-i686 windows-arm64x unix-arm64 hybrid-winebuild-check install-windows-i686 \
+	install-windows-arm64x install-unix-arm64 wine-tests: | wine-modeset-require
+endif
+wine-modeset-require:
+	$(call WINE_MODESET_REQUIRE,$(WINE_SDK))
 
 # Runs only while that lock is held. A prefix whose persistent wineserver is up
 # and whose two keys read back through it is configured, and there is nothing

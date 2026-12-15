@@ -220,17 +220,35 @@ if case == "--list":
     print("full_120hz\\nfull_50hz\\nfull_60hz\\ntwo_logs_120hz\\nwrong_120hz\\nzero_120hz\\n"
           "crash_120hz\\ndbg_120hz\\nfull59_59_94hz\\nfull60_60hz\\npanel60_60hz\\nrefused60_60hz")
     sys.exit(0)
-(tools / "front.pid").write_text(str(os.getpid()))
+def frontmost_calls():
+    log = tools / "osascript.log"
+    return log.read_text().count("frontmost") if log.exists() else 0
+# The driver's front helper finds this process through front.pid, so what it
+# has sampled and set counts from here on.
+sampled = tools / "front-sampled"
+sampled.unlink(missing_ok=True)
+set_before = frontmost_calls()
 shown = tools / "front-shown.pid"
 shown.unlink(missing_ok=True)
 if case == "full_60hz":
     shown.write_text("1")
+(tools / "front.pid").write_text(str(os.getpid()))
 out = Path(re.search(r"log\\.dir=Z:([^;]+)", os.environ["MTLD3D_CONFIG"]).group(1))
 files = sorted((Path({str(self.templates)!r}) / f"{{case}}@{{Path(dlls).name}}").iterdir())
 for f in files:
     if f.name != "meta.txt":
         shutil.copy(f, out / f.name)
-time.sleep(3.0 if case == "full_60hz" else 1.5)
+# Stays up until the helper has sampled the front app once, which it logs as
+# FRONT before it next checks for the stop; for full_60hz until it has also
+# made the probe frontmost again after a NOT-FRONT, which it logs first. A
+# fixed time loses to a loaded machine. The bound only ends a hang.
+def ready():
+    if case == "full_60hz":
+        return frontmost_calls() >= set_before + 2
+    return sampled.exists()
+deadline = time.monotonic() + 60
+while not ready() and time.monotonic() < deadline:
+    time.sleep(0.01)
 for f in files:
     if f.name == "meta.txt":
         shutil.copy(f, out / f.name)
@@ -272,6 +290,7 @@ if sys.argv[1] == "find":
 elif sys.argv[1] == "front":
     print("ASN:0x0-0x1:")
 else:
+    (tools / "front-sampled").touch()
     print(f'"probe" ASN:0x0-0x1:\\n    pid = {{shown}}')
 """)
         self.tool("osascript", f"""#!/bin/sh
