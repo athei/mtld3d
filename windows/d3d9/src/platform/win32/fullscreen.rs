@@ -692,13 +692,12 @@ fn primary_monitor_rect() -> Option<Rect> {
 
 /// One of a window's 32-bit `GWL_*` longs, as a bit mask; 0 for an invalid window.
 ///
-/// # Panics
-///
-/// If `index` names a pointer-sized long whose value does not fit 32 bits.
+/// The value is the low 32 bits of the pointer-sized read, which a 64-bit
+/// user32 may hand out sign-extended or zero-extended.
 fn window_long(hwnd: *mut c_void, index: i32) -> u32 {
-    i32::try_from(window_long_ptr(hwnd, index))
-        .expect("a GWL_* long is a 32-bit LONG")
-        .cast_unsigned()
+    let value = u64::try_from(window_long_ptr(hwnd, index).cast_unsigned())
+        .expect("a pointer-sized long fits u64");
+    u32::try_from(value & 0xFFFF_FFFF).expect("the low 32 bits fit u32")
 }
 
 fn set_window_long(hwnd: *mut c_void, index: i32, value: u32) {
