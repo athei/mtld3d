@@ -663,6 +663,16 @@ impl Attachment {
         PresentClock::from_bits(self.present_clock_bits.load(Ordering::Relaxed))
     }
 
+    /// The display's precise rate in micro-hertz, `0` while unknown.
+    ///
+    /// Held whether or not the window has a clock, where
+    /// [`Self::present_clock`] answers `None`.
+    #[must_use]
+    pub fn display_rate(&self) -> u32 {
+        let bits = self.present_clock_bits.load(Ordering::Relaxed);
+        u32::try_from(bits & u64::from(u32::MAX)).expect("masked to u32::MAX")
+    }
+
     /// Set the clock's rate in micro-hertz, `0` for none, and keep the display's rate.
     pub fn set_clock_rate(&self, rate_micro_hz: u32) {
         self.update_clock(|_, display| (rate_micro_hz, display));

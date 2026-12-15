@@ -1082,8 +1082,10 @@ fn the_clock_rate_and_the_display_rate_are_written_apart() {
     let view = test_address_block();
     let att = register(view, view + 8, &latches(AttachFlags::empty(), 1, None));
     assert_eq!(att.present_clock(), None, "a new record has no clock");
+    assert_eq!(att.display_rate(), 0, "a new record knows no display rate");
     att.set_display_rate(120_000_000);
     assert_eq!(att.present_clock(), None, "a display rate is no clock");
+    assert_eq!(att.display_rate(), 120_000_000, "read back without a clock");
     att.set_clock_rate(PAL_CLOCK.rate_micro_hz);
     assert_eq!(att.present_clock(), Some(PAL_CLOCK));
     att.set_display_rate(59_940_060);
@@ -1097,6 +1099,11 @@ fn the_clock_rate_and_the_display_rate_are_written_apart() {
     );
     att.set_clock_rate(0);
     assert_eq!(att.present_clock(), None, "a Reset off the clock");
+    assert_eq!(
+        att.display_rate(),
+        59_940_060,
+        "the display's rate outlived the clock"
+    );
     att.set_clock_rate(PAL_CLOCK.rate_micro_hz);
     assert_eq!(
         att.present_clock().map(|clock| clock.display_micro_hz),
