@@ -393,18 +393,25 @@ record. A knob, where one makes sense, is named with its default.
   D3D9 keeps a depth-stencil surface's contents across `Present`
   and leaves them undefined only when the game asks for it:
   `D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL` on the implicit surface, or
-  `Discard = TRUE` passed to `CreateDepthStencilSurface`. We consult neither.
-  The last pass of a frame to use a depth surface stores nothing
-  (store-action Rule B) and the first pass of the next frame loads nothing
-  (Rule A), unless the surface is sampleable or has been bound as a texture.
-  Preserving depth costs a store and a load of every depth surface on every
-  frame of every game that clears it anyway, which is all tested ones.
-  Content that tests against depth from an earlier frame without clearing
-  reads undefined values. A stencil plane anything has written is kept: its
-  store and its next frame's load stay, since content draws a stencil mask
-  once and tests against it in later frames. Sites: `z_range_test` and
-  `texdepth_test` below. No knob: the gates are compile-time constants in
-  `windows/core/src/passes.rs`.
+  `Discard = TRUE` passed to `CreateDepthStencilSurface`. For depth we
+  consult neither. The last pass of a frame to use a depth surface stores
+  no depth (store-action Rule B) and the first pass of the next frame loads
+  none (Rule A), unless the surface is sampleable or has been bound as a
+  texture. Preserving depth costs a store and a load of every depth surface
+  on every frame of every game that clears it anyway, which is all tested
+  ones. Content that tests against depth from an earlier frame without
+  clearing reads undefined values.
+  Stencil follows D3D9. A stencil plane written since its surface was
+  created is kept, and a stencil clear counts as a write, since content
+  draws a stencil mask once and tests against it in later frames. Keeping
+  it costs a stencil store at the end of each frame, plus a stencil load
+  and store on every pass after the last depth use that still has the depth
+  surface bound. The next frame's first stencil load stays too, unless that
+  frame opens with a stencil clear. A surface the game asked to discard (by
+  either of the two above) drops its stencil at `Present` and loads it as
+  undefined in the next frame. Sites: `z_range_test` and `texdepth_test`
+  below, and `d3d8/visual.c/z_range_test`. No knob: the gates are
+  compile-time constants in `windows/core/src/passes.rs`.
 - **A partial `Lock` of a dynamic vertex buffer without
   `D3DLOCK_DISCARD` returns a pointer into memory a queued draw may still
   read.** D3D9 keeps the game's writes from landing under a draw the GPU has
