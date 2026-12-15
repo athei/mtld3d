@@ -441,6 +441,8 @@ class VariableTests(MakeTestCase):
                     self.assertEqual(assignment in base, not one_wine, base)
 
     def test_a_benchmark_takes_the_i686_or_the_x86_64_leg(self):
+        # A WINE_SDK whose compatdb.so knows the rule, so the Wine check passes.
+        make_tree(Path(self.sources["WINE_SDK"]), {"lib/wine/aarch64-unix/compatdb.so": COMPATDB_V080})
         output = self.run_make("ARCH=arm64x", "BASE=HEAD", "bench-ab", succeeds=False)
         self.assertIn("ARCH=arm64x: a benchmark runs the i686 binary against the i686 build "
                       "(ARCH=i686) or the x86_64 binary against the ARM64X build (ARCH=x86_64)",
@@ -893,29 +895,57 @@ class LegTests(FakeWineTestCase):
             self.assertIn("PROD=1 PERF=0", line)
         self.assertIn("--example clock_measure", output)
 
-    def test_the_ab_runs_check_the_wine_before_they_build_either_leg(self):
-        # An old Wine stops them before the base worktree and the two
-        # production builds, not after.
-        check = f'grep -qF emulate_modeset "{self.arm64}/lib/wine/aarch64-unix/compatdb.so"'
-        for goal in ("bench-ab", "clock-measure-ab"):
-            with self.subTest(goal=goal):
-                output = self.dry_run(self.arm64, "BASE=HEAD", goal)
-                self.assertLess(output.index(check), output.index("git worktree add"))
-                self.assertLess(output.index(check), output.index("build-base.log"))
+    # Goals that run Wine in a test prefix, each with what it needs besides.
+    WINE_GOALS = (("test",), ("test-e2e-i686",), ("ISOLATED=1", "clock-measure"),
+                  ("conformance-i686",), ("BASE=HEAD", "bench-ab"))
 
-    def test_the_goals_that_build_before_the_prefix_check_the_wine_before_the_build(self):
-        # Their builds and installs are prerequisites, which run before any
-        # recipe line, so the check has to come before them, not in the recipe.
-        clone = self.work / ".wine-isolated/sdk"
-        for goals, wine in ((("ISOLATED=1", "clock-measure"), clone), (("bench",), self.arm64),
-                            (("conformance-i686",), self.arm64), (("conformance-isolate",), self.arm64)):
+    def release_tree(self, name, compatdb, app=False):
+        # A Mach9 tree WINE_SDK_REQUIRE accepts, with the compatdb.so given.
+        files = {**RELEASE, **{file: "" for file in self.SDK_FILES},
+                 "lib/wine/aarch64-unix/compatdb.so": compatdb}
+        return make_tree(self.root / name, files, app=app)
+
+    def assert_refused_alone(self, output, message):
+        # Refused while the Makefile parses: the one line make stops with and
+        # no recipe line, so nothing built, cloned or added as a worktree, and
+        # no isolated or leg tree made.
+        lines = output.strip().splitlines()
+        self.assertEqual(len(lines), 1, output)
+        self.assertIn("*** ", lines[0])
+        self.assertIn(message, lines[0])
+        self.assertFalse((self.work / ".wine-isolated").exists(), output)
+
+    def test_the_wine_goals_refuse_a_wine_before_v080_before_anything_runs(self):
+        old = self.release_tree("v0.7.0", COMPATDB_V070)
+        for goals in self.WINE_GOALS:
             with self.subTest(goals=goals):
-                output = self.dry_run(self.arm64, *goals)
-                check = f'grep -qF emulate_modeset "{wine}/lib/wine/aarch64-unix/compatdb.so"'
-                self.assertLess(output.index(check), output.index("--crate-type staticlib"))
-                self.assertLess(output.index(check), output.index("configure-test-prefix"))
-        output = self.dry_run(self.arm64, "windows-i686")
-        self.assertNotIn("grep -qF emulate_modeset", output)
+                output = self.run_make(f"WINE_SDK={old}", "-n", *goals, succeeds=False)
+                self.assert_refused_alone(output, f"{old} is no Mach9 v0.8.0 or later: it has no "
+                                                  "lib/wine/aarch64-unix/compatdb.so that knows the "
+                                                  "emulate_modeset rule")
+
+    def test_the_wine_goals_take_a_wine_from_v080_on(self):
+        new = self.release_tree("v0.8.0", COMPATDB_V080, app=True)
+        for goals in self.WINE_GOALS:
+            with self.subTest(goals=goals):
+                # The dry run succeeds; the recipe of `configure-test-prefix`
+                # holds the message's text, so it is the stop line that is checked.
+                self.assertNotIn("*** ", self.dry_run(new, *goals))
+
+    def test_a_build_alone_never_checks_the_wine_for_the_rule(self):
+        old = self.release_tree("v0.7.0", COMPATDB_V070)
+        for goal in ("windows-i686", "unix-arm64"):
+            with self.subTest(goal=goal):
+                self.assertNotIn("emulate_modeset", self.dry_run(old, goal))
+
+    def test_a_missing_wine_sdk_is_named_as_missing_not_as_too_old(self):
+        missing = self.root / "no-wine"
+        for goals in self.WINE_GOALS:
+            with self.subTest(goals=goals):
+                output = self.run_make(f"WINE_SDK={missing}", "-n", *goals, succeeds=False)
+                self.assert_refused_alone(output, f"WINE_SDK={missing} has no bin/wine; it names a "
+                                                  "wine-build arm64 Wine")
+                self.assertNotIn("is no Mach9", output)
 
     def test_clock_modeset_runs_the_fixed_rate_cases_with_real_mode_sets(self):
         output = self.dry_run(self.arm64, "BASE=HEAD", "CLOCK_MODESET=1", "clock-measure-ab")
@@ -1637,8 +1667,8 @@ class InstallLayoutTests(FakeWineTestCase):
         self.assertIn(f"{self.stage}/tests/aarch64/e2e-fixture.exe", runs[0])
 
     def test_a_leg_tree_refuses_an_old_wine_before_it_clones_it(self):
-        # LEG_TREE_SETUP checks WINE_SDK itself, so a Mach9 v0.7.0 stops the
-        # leg before the clone, the install and the prefix's boot.
+        # A run, not a dry run: the parse-time check stops a Mach9 v0.7.0
+        # before the clone, the install and the prefix's boot.
         (self.arm64 / "lib/wine/aarch64-unix/compatdb.so").write_text(COMPATDB_V070)
         output = self.run_make(f"STAGE={self.stage}", "LEG_SUBMAKE=true", "test-e2e-arm64", succeeds=False)
         self.assertIn(f"{self.arm64} is no Mach9 v0.8.0 or later", output)

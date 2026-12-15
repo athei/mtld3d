@@ -17,8 +17,9 @@
 # (WINE_ARM64_CHECK, below).
 #
 # WINE_SDK_REQUIRE below lists what it has to hold; a runtime-only Wine is
-# refused. The legs that run Wine in a test prefix also refuse a Wine before
-# Mach9 v0.8.0 (WINE_MODESET_REQUIRE, below).
+# refused. A make naming a goal that runs Wine in a test prefix also refuses a
+# Wine before Mach9 v0.8.0 while it parses, before anything is built or cloned
+# (WINE_MODESET_GOALS, below).
 #
 # The PE builds read two more paths with no default, each failing the build
 # naming it when it is unset or points at the wrong thing:
@@ -236,6 +237,65 @@ $(error `make $(firstword $(filter bench-ab clock-measure-ab,$(MAKECMDGOALS)))` 
 endif
 endif
 
+# What a target that builds, lints, documents or sets up a tree from WINE_SDK
+# checks first, so that a Wine that cannot serve is named instead of surfacing
+# as a build-script, link or loader error: the three tools, the link archives
+# of each PE architecture the builds link, the compatdb.so that loads the
+# mtld3d tree, that tree itself and the ARM64X `libntdll.a` the ARM64X link
+# takes. A runtime-only Wine, such as CrossOver's, has no winebuild or
+# archives, and an x86_64 Wine has no compatdb.so. One shell line that exits 2
+# with a message on the first thing missing.
+WINE_SDK_FILES := lib/wine/aarch64-unix/compatdb.so lib/wine/i386-windows/libwinecrt0.a \
+	lib/wine/aarch64-windows/libwinecrt0.a lib/wine/aarch64-windows/libntdll.a
+WINE_SDK_KIND  := a wine-build arm64 Wine built with its link libraries (an x86_64 Wine holds lib/wine/x86_64-unix and cannot run the ARM64X build)
+define WINE_SDK_REQUIRE
+for tool in wine wineserver winebuild; do \
+	[ -x '$(WINE_SDK)/bin/'$$tool ] || { echo "WINE_SDK=$(WINE_SDK) has no bin/$$tool; it names $(WINE_SDK_KIND)" >&2; exit 2; }; \
+done; \
+for file in $(WINE_SDK_FILES); do \
+	[ -f '$(WINE_SDK)/'$$file ] || { echo "WINE_SDK=$(WINE_SDK) holds no $$file; it names $(WINE_SDK_KIND), which carries it" >&2; exit 2; }; \
+done; \
+[ -d '$(WINE_SDK)/lib/wine/d3d9/mtld3d' ] || { echo "WINE_SDK=$(WINE_SDK) has no lib/wine/d3d9/mtld3d tree; it names a wine-build arm64 Wine, which loads mtld3d from there" >&2; exit 2; }
+endef
+
+# Whether the Wine tree $(1) is Mach9 v0.8.0 or later, whose compatdb's
+# built-in `emulate_modeset` rule keeps the tests' mode-sets off the physical
+# display, since the test prefix sets no EmulateModeset. The check is the
+# capability itself: compatdb.so names its `emulate_modeset` key, which no
+# earlier Mach9 knows, and a Wine without compatdb.so, such as CrossOver's,
+# has no such rule at all. A version would not do: a Mach9 tree holds no file
+# naming its release, and the Wine version it carries says nothing about
+# compatdb. WINE_MODESET_REQUIRE is the same check as one shell line that
+# exits 2 with a message when it fails; `configure-test-prefix` runs it on the
+# tree of its loader, and the parse-time check below on WINE_SDK.
+WINE_MODESET_RELEASE := v0.8.0
+WINE_MODESET_KNOWN = grep -qF emulate_modeset "$(1)/lib/wine/aarch64-unix/compatdb.so" 2>/dev/null
+define WINE_MODESET_REQUIRE
+$(call WINE_MODESET_KNOWN,$(1)) || { echo "$(1) is no Mach9 $(WINE_MODESET_RELEASE) or later: it has no lib/wine/aarch64-unix/compatdb.so that knows the emulate_modeset rule, which keeps the test legs' mode-sets off the display; the test, conformance and benchmark legs and clock-measure need Mach9 $(WINE_MODESET_RELEASE) or later" >&2; exit 2; }
+endef
+
+# The goals that run Wine in a test prefix. A make naming one refuses a
+# WINE_SDK before Mach9 v0.8.0 here, while it parses: before make runs any
+# prerequisite that builds or installs, before the ISOLATED=1 clone below, and
+# before `bench-ab` and `clock-measure-ab` add their base worktree or a leg
+# clones its tree. A tree that is not even what WINE_SDK_REQUIRE asks for, a
+# missing one included, is named by that check's message instead, which is
+# read only when the modeset check fails. Only the top-level make checks: the
+# one sub-make of these goals this file runs, a `conformance-baseline` leg,
+# has a parent that checked. `configure-test-prefix` still checks the tree of
+# the loader it runs, which covers a WINE_LOADER given apart from WINE_SDK and
+# a make started by another make.
+WINE_MODESET_GOALS := test test-e2e-i686 test-e2e-x86_64 test-e2e-arm64 bench bench-ab \
+	clock-measure clock-measure-ab conformance conformance-%
+ifeq ($(MAKELEVEL),0)
+ifneq ($(filter $(WINE_MODESET_GOALS),$(MAKECMDGOALS)),)
+WINE_MODESET_REFUSAL := $(shell { $(call WINE_MODESET_KNOWN,$(WINE_SDK)) || { $(WINE_SDK_REQUIRE) ; $(call WINE_MODESET_REQUIRE,$(WINE_SDK)) ; } ; } 2>&1 >/dev/null)
+ifneq ($(WINE_MODESET_REFUSAL),)
+$(error $(WINE_MODESET_REFUSAL))
+endif
+endif
+endif
+
 # Fails unless the Wine root $(1) is one mtld3d installs into: an arm64 Wine,
 # whose `lib/wine` holds `aarch64-unix`, with the mtld3d subtree of a
 # wine-build arm64 bundle. An x86_64 Wine is named as one, since it cannot run
@@ -298,46 +358,6 @@ endif
 # `windows/shim/build.rs` reads it for the link archives of whichever PE target
 # it builds for.
 export WINE_SDK
-
-# What a target that builds, lints, documents or sets up a tree from WINE_SDK
-# checks first, so that a Wine that cannot serve is named instead of surfacing
-# as a build-script, link or loader error: the three tools, the link archives
-# of each PE architecture the builds link, the compatdb.so that loads the
-# mtld3d tree, that tree itself and the ARM64X `libntdll.a` the ARM64X link
-# takes. A runtime-only Wine, such as CrossOver's, has no winebuild or
-# archives, and an x86_64 Wine has no compatdb.so. One shell line that exits 2
-# with a message on the first thing missing.
-WINE_SDK_FILES := lib/wine/aarch64-unix/compatdb.so lib/wine/i386-windows/libwinecrt0.a \
-	lib/wine/aarch64-windows/libwinecrt0.a lib/wine/aarch64-windows/libntdll.a
-WINE_SDK_KIND  := a wine-build arm64 Wine built with its link libraries (an x86_64 Wine holds lib/wine/x86_64-unix and cannot run the ARM64X build)
-define WINE_SDK_REQUIRE
-for tool in wine wineserver winebuild; do \
-	[ -x '$(WINE_SDK)/bin/'$$tool ] || { echo "WINE_SDK=$(WINE_SDK) has no bin/$$tool; it names $(WINE_SDK_KIND)" >&2; exit 2; }; \
-done; \
-for file in $(WINE_SDK_FILES); do \
-	[ -f '$(WINE_SDK)/'$$file ] || { echo "WINE_SDK=$(WINE_SDK) holds no $$file; it names $(WINE_SDK_KIND), which carries it" >&2; exit 2; }; \
-done; \
-[ -d '$(WINE_SDK)/lib/wine/d3d9/mtld3d' ] || { echo "WINE_SDK=$(WINE_SDK) has no lib/wine/d3d9/mtld3d tree; it names a wine-build arm64 Wine, which loads mtld3d from there" >&2; exit 2; }
-endef
-
-# What `configure-test-prefix`, and so every leg that runs Wine in a test
-# prefix (the e2e, conformance and benchmark legs and clock-measure), checks
-# of the Wine tree $(1): that it is Mach9 v0.8.0 or later, whose compatdb's
-# built-in `emulate_modeset` rule keeps the tests' mode-sets off the physical
-# display, since the prefix sets no EmulateModeset. The check is the
-# capability itself: compatdb.so names its `emulate_modeset` key, which no
-# earlier Mach9 knows, and a Wine without compatdb.so, such as CrossOver's,
-# has no such rule at all. A version would not do: a Mach9 tree holds no file
-# naming its release, and the Wine version it carries says nothing about
-# compatdb. One shell line that exits 2 with a message when it fails.
-# LEG_TREE_SETUP, `bench-ab` and `clock-measure-ab` also run it on WINE_SDK
-# first, before they clone, build or boot anything, and so does
-# `wine-modeset-require` for the goals that build before they configure the
-# prefix.
-WINE_MODESET_RELEASE := v0.8.0
-define WINE_MODESET_REQUIRE
-grep -qF emulate_modeset "$(1)/lib/wine/aarch64-unix/compatdb.so" 2>/dev/null || { echo "$(1) is no Mach9 $(WINE_MODESET_RELEASE) or later: it has no lib/wine/aarch64-unix/compatdb.so that knows the emulate_modeset rule, which keeps the test legs' mode-sets off the display; the test, conformance and benchmark legs and clock-measure need Mach9 $(WINE_MODESET_RELEASE) or later" >&2; exit 2; }
-endef
 
 # The prefix the test legs boot, named unconditionally: ISOLATED=1 points it at
 # the clone above, otherwise it is the ambient `WINEPREFIX` or Wine's default.
@@ -777,7 +797,7 @@ TAG          ?= $(shell git describe --tags --exact-match 2>/dev/null)
 	bundle version-check production-assert-gate stage stage-build stage-tests \
 	clean-isolated clean-isolated-orphans \
 	configure-test-prefix configure-test-prefix-locked configure-test-prefix-session \
-	configure-test-prefix-boot wine-modeset-require \
+	configure-test-prefix-boot \
 	hybrid-winebuild-check test test-unit test-e2e-i686 test-e2e-x86_64 test-e2e-arm64 \
 	test-e2e-native-d3d \
 	bench bench-ab bench-compare bench-shape clean-bench-ab bench-host bench-host-build \
@@ -1712,26 +1732,15 @@ endef
 #
 # A Wine before Mach9 v0.8.0 is refused before the prefix is touched
 # (WINE_MODESET_REQUIRE): nothing would keep the tests' mode-sets off the
-# display. The tree checked is the loader's, so a leg in a tree of its own
-# is checked against its clone.
+# display. A make naming one of WINE_MODESET_GOALS refused it while it parsed;
+# this check reads the loader's tree instead, so a leg in a tree of its own is
+# checked against its clone, and a WINE_LOADER given apart from WINE_SDK
+# against the Wine it names.
 configure-test-prefix:
 	[ -x '$(WINE_LOADER)' ] || { echo "$(WINE_LOADER) is no Wine loader; WINE_SDK names the Wine the test, conformance and benchmark legs run under" >&2; exit 2; }
 	tree=$$(dirname "$$(dirname '$(WINE_LOADER)')"); $(call WINE_MODESET_REQUIRE,$$tree)
 	mkdir -p $(TEST_PREFIX)
 	lockf -k $(TEST_PREFIX_LOCK) $(MAKE) configure-test-prefix-locked
-
-# `bench`, `clock-measure` and the conformance legs build and install as
-# prerequisites, which make runs before the first line of any recipe, so a
-# check there would come after the build. For these goals every build,
-# install and fetch waits for this one instead, which refuses a WINE_SDK
-# before Mach9 v0.8.0 before any of them starts, under -j too.
-WINE_MODESET_FIRST_GOALS := bench clock-measure conformance conformance-%
-ifneq ($(filter $(WINE_MODESET_FIRST_GOALS),$(MAKECMDGOALS)),)
-windows-i686 windows-arm64x unix-arm64 hybrid-winebuild-check install-windows-i686 \
-	install-windows-arm64x install-unix-arm64 wine-tests: | wine-modeset-require
-endif
-wine-modeset-require:
-	$(call WINE_MODESET_REQUIRE,$(WINE_SDK))
 
 # Runs only while that lock is held. A prefix whose persistent wineserver is up
 # and whose two keys read back through it is configured, and there is nothing
@@ -1991,14 +2000,13 @@ leg_root = $(ISOLATED_ROOT)/leg-$(1)
 # delete a tree and boot Wine.
 LEG_SUBMAKE = $(MAKE)
 # $(1) = the tree, holding `sdk` and `prefix`; $(2) = the shell commands that
-# install into its `sdk` (a LEG_INSTALL of `$(1)/sdk`). Refuses a WINE_SDK
-# before Mach9 v0.8.0 (WINE_MODESET_REQUIRE) before it clones or boots
-# anything, then takes down what an earlier run left, clones WINE_SDK, installs
-# into the clone, boots the prefix and configures it. The boot's output goes to
-# a file beside the prefix and is shown when it fails.
+# install into its `sdk` (a LEG_INSTALL of `$(1)/sdk`). Takes down what an
+# earlier run left, clones WINE_SDK, installs into the clone, boots the prefix
+# and configures it. The boot's output goes to a file beside the prefix and is
+# shown when it fails. A make naming a goal that runs it refuses a
+# WINE_SDK before Mach9 v0.8.0 before this starts (WINE_MODESET_GOALS).
 define LEG_TREE_SETUP
 $(WINE_SDK_REQUIRE) ; \
-$(call WINE_MODESET_REQUIRE,$(WINE_SDK)) ; \
 root='$(1)' ; \
 [ ! -x "$$root/sdk/bin/wineserver" ] || [ ! -d "$$root/prefix" ] || WINEPREFIX="$$root/prefix" "$$root/sdk/bin/wineserver" -k >/dev/null 2>&1 ; \
 rm -rf "$$root" && $(call clone_tree,$(WINE_SDK),$$root/sdk) && printf '%s\n' '$(WINE_SDK_IDENTITY)' > "$$root/sdk.source" || exit ; \
@@ -2491,9 +2499,6 @@ stop_servers() { [ -x '$(ISOLATED_ROOT)/sdk/bin/wineserver' ] && \
 endef
 # `make bench-ab` and `make clock-measure-ab` take BASE, its worktree, both
 # stamps and the run's directory from here; AB_GOAL names the one that runs.
-# Each recipe refuses a WINE_SDK before Mach9 v0.8.0 (WINE_MODESET_REQUIRE)
-# on its first line, so an old Wine stops the run before two production
-# builds rather than after them.
 ifneq ($(filter bench-ab clock-measure-ab,$(MAKECMDGOALS)),)
 AB_GOAL := $(firstword $(filter bench-ab clock-measure-ab,$(MAKECMDGOALS)))
 ifeq ($(strip $(BENCH_SET)),)
@@ -2539,7 +2544,6 @@ BENCH_HOST_FLAGS = $(if $(BENCH_HOST_RUN),--base-host '$(call BENCH_HOST_EXE,$(B
 	--cand-host '$(call BENCH_HOST_EXE,$(CURDIR))' $(foreach f,$(BENCH_CORPUS),--host-corpus '$(call bench_corpus_copy,$(BENCH_AB_OUT),$(f))'))
 endif
 bench-ab:
-	$(call WINE_MODESET_REQUIRE,$(WINE_SDK))
 	git -C '$(BENCH_CHECKOUT)' check-ignore -q '$(BENCH_BASE_DIR)' || \
 		{ echo "make bench-ab: $(BENCH_CHECKOUT)/.codex is not ignored; add .codex/ to .git/info/exclude" >&2; exit 2; }
 	[ -d '$(BENCH_BASE_DIR)' ] || git worktree add --detach '$(BENCH_BASE_DIR)' $(BENCH_BASE_SHA)
@@ -2693,7 +2697,6 @@ clock-measure: install-windows-i686 install-unix-arm64
 	$(call clock_run,$(CLOCK_OUT)) --wine '$(WINE_LOADER)' --prefix '$(TEST_PREFIX)' --leg this '$(CLOCK_STAMP)'
 
 clock-measure-ab:
-	$(call WINE_MODESET_REQUIRE,$(WINE_SDK))
 	git -C '$(BENCH_CHECKOUT)' check-ignore -q '$(BENCH_BASE_DIR)' || \
 		{ echo "make clock-measure-ab: $(BENCH_CHECKOUT)/.codex is not ignored; add .codex/ to .git/info/exclude" >&2; exit 2; }
 	[ -d '$(BENCH_BASE_DIR)' ] || git worktree add --detach '$(BENCH_BASE_DIR)' $(BENCH_BASE_SHA)
