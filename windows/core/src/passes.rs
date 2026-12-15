@@ -6392,9 +6392,11 @@ impl PassState {
             let flags = self.passes[i].depth_flags;
             let drops_stencil_at_present = flags.contains(PassDepthFlags::HAS_STENCIL)
                 && (flags.contains(PassDepthFlags::DISCARD) || texture == discarded_at_present);
-            // D3D9 drops a discarded surface's contents when the game binds
-            // another one, so a blit into its plane after its last pass is
-            // still there at the next frame's first use.
+            // D3D9 drops a `Discard = TRUE` surface's contents when the game
+            // binds another one, so a blit into its plane after its last pass
+            // is still there at the next frame's first use. The surface bound
+            // under the present flag loses that blit at `Present`; keeping it
+            // there only costs the next frame a load.
             let forget_stencil = drops_stencil_at_present
                 && !unused_tail.contains_key(&texture)
                 && !self.blit_writes_after(i, texture);
