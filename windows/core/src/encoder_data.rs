@@ -28,9 +28,17 @@ use crate::{
 };
 
 bitflags::bitflags! {
+    /// What a depth bind attaches: the surface's properties, restated by every bind of it.
+    #[derive(Clone, Copy)]
     pub struct BindDepthOpFlags: u8 {
         const SAMPLEABLE = 1 << 0;
         const HAS_STENCIL = 1 << 1;
+        /// The surface loses its contents at `Present`: it was created with `Discard = TRUE`.
+        ///
+        /// Or it is the implicit surface of a device whose present parameters
+        /// carry `D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL`. See
+        /// `CurrentAttachmentFlags::DEPTH_DISCARD`.
+        const DISCARD = 1 << 2;
     }
 }
 
@@ -884,6 +892,12 @@ bitflags::bitflags! {
         ///
         /// The paired decoder consumes this transport bit before rendering.
         const VALIDATION_INVENTORY = 1 << 4;
+        /// `depth_texture` loses its contents at `Present`.
+        ///
+        /// Set from `D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL` in the device's
+        /// present parameters, and forwarded to `PassState::set_depth_discard`
+        /// with the frame's own depth surface.
+        const DEPTH_DISCARD = 1 << 5;
     }
 }
 
@@ -1149,6 +1163,15 @@ impl FrameData {
             self.flags.union(FrameDataFlags::NO_PRESENT)
         } else {
             self.flags.difference(FrameDataFlags::NO_PRESENT)
+        };
+    }
+
+    /// Declare whether the frame's own depth surface loses its contents at `Present`.
+    pub const fn set_depth_discard(&mut self, discard: bool) {
+        self.flags = if discard {
+            self.flags.union(FrameDataFlags::DEPTH_DISCARD)
+        } else {
+            self.flags.difference(FrameDataFlags::DEPTH_DISCARD)
         };
     }
 

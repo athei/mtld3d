@@ -117,24 +117,29 @@ const ENABLE_FIRST_USE_DONTCARE: bool = true;
 /// The stencil plane shares the depth texture, so its first use in a frame
 /// takes the same `DontCare` the depth plane takes, under the same
 /// predicate, as long as nothing has written the plane yet
-/// (`stencil_written_textures`). A written stencil plane outlives `Present`,
-/// as D3D9 keeps it: a game may draw a stencil mask once and test against it
-/// in later frames, and Rule B keeps the store that this load reads. Flip to
-/// `false` for a single-line hotfix if a game surfaces that reads a stencil
-/// plane on first use of frame N that only an earlier frame's clear wrote.
+/// (`stencil_written_textures`, where a stencil clear counts as a write) or
+/// the surface loses its contents at `Present` (`Discard = TRUE`, or the
+/// implicit surface under `D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL`). Any other
+/// written stencil plane outlives `Present`, as D3D9 keeps it: a game may
+/// draw a stencil mask once and test against it in later frames, and Rule B
+/// keeps the store that this load reads. Flip to `false` for a single-line
+/// hotfix if a game surfaces that reads, on first use of a frame, a stencil
+/// plane written through a path `stencil_written_textures` does not see, or
+/// one on a surface it asked to discard.
 const ENABLE_FIRST_USE_STENCIL_DONTCARE: bool = true;
 
 /// Compile-time gate for Rule B (last-use depth `DontCare`).
 ///
 /// Together with Rule A's first-use `DontCare`, this discards the depth
-/// contents of every surface nothing samples at each `Present`; a stencil
-/// plane anything has written keeps its store and its next frame's load. D3D9
-/// leaves depth undefined after `Present` only when the game asks for it:
+/// contents of every surface nothing samples at each `Present`. D3D9 leaves
+/// depth undefined after `Present` only when the game asks for it:
 /// `D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL` on the implicit surface, or `Discard
-/// = TRUE` passed to `CreateDepthStencilSurface`. Neither is consulted. The
-/// discard is a kept divergence for the store and load bandwidth it saves on
-/// a tile-based GPU; a game that tests against depth left from an earlier
-/// frame without clearing it reads undefined values. Depth that is sampleable
+/// = TRUE` passed to `CreateDepthStencilSurface`. Depth is discarded either
+/// way, a kept divergence for the store and load bandwidth it saves on a
+/// tile-based GPU; a game that tests against depth left from an earlier frame
+/// without clearing it reads undefined values. The stencil plane follows
+/// D3D9: it keeps its store and its next frame's load, and is discarded only
+/// on a surface the game asked to discard. Depth that is sampleable
 /// or has been bound as a texture keeps `Store`. The same discard reaches
 /// back over the texture's trailing passes that neither read nor write depth
 /// or stencil (an interface pass with the depth test off or always passing),
@@ -892,21 +897,21 @@ pub struct Pass {
     ///
     /// Flipped to `DontCare` by `finalize_store_actions` on the *last*
     /// pass with each depth texture in the frame (Rule B), unless the texture
-    /// is sampleable or sampled. D3D9 keeps depth and stencil across
-    /// `Present` unless the game asked to discard them; dropping them anyway
-    /// is a kept divergence, see [`ENABLE_LAST_USE_DEPTH_DONTCARE`]. Also
-    /// flipped when the next pass on the same texture and level clears the
-    /// depth plane in full (Rule C's depth arm).
+    /// is sampleable or sampled. D3D9 keeps depth across `Present` unless the
+    /// game asked to discard it; dropping it anyway is a kept divergence, see
+    /// [`ENABLE_LAST_USE_DEPTH_DONTCARE`]. Also flipped when the next pass on
+    /// the same texture and level clears the depth plane in full (Rule C's
+    /// depth arm).
     depth_store: StoreAction,
     /// Store action of the stencil plane of a combined texture; defaults to `Store`.
     ///
     /// Decided apart from `depth_store`, since each plane of a
     /// `Depth32Float_Stencil8` attachment takes its own store action: Rule B
-    /// discards stencil only when nothing has written it, Rule C's depth arm
-    /// discards the plane the next pass clears, and a stencil plane nothing
-    /// has written is discarded outright (see
-    /// [`ENABLE_UNWRITTEN_STENCIL_DONTCARE`]). Inert on a texture with no
-    /// stencil plane.
+    /// discards stencil only on a surface that loses its contents at
+    /// `Present` (`PassDepthFlags::DISCARD`), Rule C's depth arm discards the
+    /// plane the next pass clears, and a stencil plane nothing has written is
+    /// discarded outright (see [`ENABLE_UNWRITTEN_STENCIL_DONTCARE`]). Inert
+    /// on a texture with no stencil plane.
     stencil_store: StoreAction,
     viewport: (u32, u32, u32, u32),
     commands: Vec<Command>,
@@ -1468,6 +1473,17 @@ bitflags::bitflags! {
         /// depth surface.
         /// `end_current_pass` clears it, so no other opener can inherit it.
         const RT0_DROPPED = 1 << 4;
+        /// Set when the bound depth surface loses its contents at `Present`.
+        ///
+        /// D3D9 leaves a depth-stencil surface undefined after `Present` when
+        /// it was created with `Discard = TRUE`, or when it is the implicit
+        /// surface of a device whose present parameters carry
+        /// `D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL`. Rules A and B then discard
+        /// its stencil plane across `Present` as they do its depth plane.
+        /// Cleared by every change of depth attachment and by `reset_frame`,
+        /// and restated in lockstep by `set_depth_discard`, so an attachment
+        /// nobody vouched for keeps its stencil.
+        const DEPTH_DISCARD = 1 << 5;
     }
 }
 
@@ -1487,7 +1503,7 @@ pub enum Rt0DropCandidate {
 bitflags::bitflags! {
     /// What a pass's depth attachment is, and what the pass did with it.
     ///
-    /// `SAMPLEABLE` and `HAS_STENCIL` are folded from
+    /// `SAMPLEABLE`, `HAS_STENCIL` and `DISCARD` are folded from
     /// [`CurrentAttachmentFlags`] when the pass opens; `USED` and
     /// `STENCIL_WRITTEN` are set while the pass records, by the draw path and
     /// the depth-stencil clear-quad.
@@ -1512,6 +1528,10 @@ bitflags::bitflags! {
         const USED = 1 << 2;
         /// A draw or clear-quad in the pass can write the stencil plane.
         const STENCIL_WRITTEN = 1 << 3;
+        /// The depth attachment loses its contents at `Present` (`Discard = TRUE` or the flag).
+        ///
+        /// See [`CurrentAttachmentFlags::DEPTH_DISCARD`].
+        const DISCARD = 1 << 4;
     }
 }
 
@@ -1847,7 +1867,8 @@ pub struct PassState {
     /// entry leaves only through `unregister_texture`, once the GPU has
     /// retired every submission that names the handle. A stale entry for a
     /// reused address only keeps a store, and the next frame's first load,
-    /// that could have been dropped.
+    /// that could have been dropped. Filled whatever
+    /// [`ENABLE_UNWRITTEN_STENCIL_DONTCARE`] says, since Rule A reads it too.
     stencil_written_textures: FxHashSet<MetalHandle<MTLTextureKind>>,
     /// Texture handles bound as a sampler input so far THIS frame, in op-stream order.
     ///
@@ -2162,6 +2183,8 @@ impl PassState {
             .remove(CurrentAttachmentFlags::DEPTH_SAMPLEABLE);
         self.current_attachments
             .set(CurrentAttachmentFlags::DEPTH_HAS_STENCIL, depth_has_stencil);
+        self.current_attachments
+            .remove(CurrentAttachmentFlags::DEPTH_DISCARD);
         // The frame's depth surface is sized with the back buffer, so the
         // back buffer's scale reaches it too.
         self.current_attachments.set(
@@ -2602,6 +2625,26 @@ impl PassState {
     pub const fn current_depth_unscaled(&self) -> bool {
         self.current_attachments
             .contains(CurrentAttachmentFlags::DEPTH_UNSCALED)
+    }
+
+    /// Declare whether the bound depth surface loses its contents at `Present`.
+    ///
+    /// Called in lockstep with `reset_frame` for the frame's own depth
+    /// surface and with `set_depth_stencil_attachment*` for a bound one, which
+    /// all clear it. See [`CurrentAttachmentFlags::DEPTH_DISCARD`].
+    pub fn set_depth_discard(&mut self, discard: bool) {
+        self.current_attachments
+            .set(CurrentAttachmentFlags::DEPTH_DISCARD, discard);
+    }
+
+    /// Whether the bound depth surface loses its contents at `Present`.
+    ///
+    /// Read by callers that bind their own attachments for a scoped pass and
+    /// put the device's binding back afterwards, beside the unscaled bit.
+    #[must_use]
+    pub const fn current_depth_discard(&self) -> bool {
+        self.current_attachments
+            .contains(CurrentAttachmentFlags::DEPTH_DISCARD)
     }
 
     /// Whether the bindings let render target 0 be left out so the depth surface sets the extent.
@@ -3663,6 +3706,12 @@ impl PassState {
         {
             flags = flags.union(PassDepthFlags::HAS_STENCIL);
         }
+        if self
+            .current_attachments
+            .contains(CurrentAttachmentFlags::DEPTH_DISCARD)
+        {
+            flags = flags.union(PassDepthFlags::DISCARD);
+        }
         flags
     }
 
@@ -3907,7 +3956,10 @@ impl PassState {
             Some(value) => StencilLoad::Clear { value },
             None if ENABLE_FIRST_USE_STENCIL_DONTCARE
                 && depth_first_use
-                && !self.stencil_written_textures.contains(&depth_texture) =>
+                && (self
+                    .current_attachments
+                    .contains(CurrentAttachmentFlags::DEPTH_DISCARD)
+                    || !self.stencil_written_textures.contains(&depth_texture)) =>
             {
                 StencilLoad::DontCare
             }
@@ -4557,7 +4609,7 @@ impl PassState {
         // target 0 in every pass.
         self.current_depth_sample_count = 1;
         self.current_attachments
-            .remove(CurrentAttachmentFlags::DEPTH_UNSCALED);
+            .remove(CurrentAttachmentFlags::DEPTH_UNSCALED | CurrentAttachmentFlags::DEPTH_DISCARD);
         self.current_attachments
             .set(CurrentAttachmentFlags::DEPTH_HAS_STENCIL, has_stencil);
         self.current_attachments
@@ -6141,10 +6193,10 @@ impl PassState {
     ///
     /// Scoped to this frame. D3D9 keeps depth and stencil across `Present`
     /// unless the game set `D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL` or created
-    /// the surface with `Discard = TRUE`; this rule discards depth regardless,
-    /// and stencil only when nothing has written it,
+    /// the surface with `Discard = TRUE`. Rule B discards depth regardless,
     /// as a kept divergence that saves the final flush back to device memory
-    /// on TBDR (see `ENABLE_LAST_USE_DEPTH_DONTCARE`).
+    /// on TBDR (see `ENABLE_LAST_USE_DEPTH_DONTCARE`), and stencil only on a
+    /// surface the game asked to discard.
     ///
     /// Also flips `color_store` to `DontCare` on a pass whose very
     /// next consumer of the same color rt this frame begins with a
@@ -6163,9 +6215,9 @@ impl PassState {
     ///
     /// Each rule is one reverse walk over `passes`:
     /// - Rule B (`discard_last_depth_stores`): the first pass we see with a
-    ///   given `depth_texture` is the last in forward order; flip it, and
-    ///   keep flipping earlier passes on the texture while every pass after
-    ///   them uses neither depth nor stencil.
+    ///   given `depth_texture` is the last in forward order; flip its depth
+    ///   store, and keep flipping earlier passes on the texture while every
+    ///   pass after them uses neither depth nor stencil.
     /// - Rule C: maintain `next_color_use: HashMap<u64, usize>` from
     ///   color texture to the most-recently-seen pass (i.e. the next
     ///   in forward order). For pass `i`, if `next_color_use[i.color]`
@@ -6195,6 +6247,7 @@ impl PassState {
             !(frame_continues && presents_backbuffer),
             "a mid-frame flush presents nothing"
         );
+        self.note_stencil_writes();
         if ENABLE_LAST_USE_DEPTH_DONTCARE && !frame_continues {
             self.discard_last_depth_stores();
         }
@@ -6243,18 +6296,28 @@ impl PassState {
     /// Rule B: discard the depth stores nothing later in the frame reads.
     ///
     /// Walked back to front. A depth texture's last pass discards its depth
-    /// store, and its stencil store only when the texture has no stencil
-    /// plane, since a stencil plane outlives the frame. An earlier pass on it
-    /// discards the same when every later pass on the texture discards its
-    /// stores and leaves depth and stencil unused (not tagged `USED`), and
-    /// nothing running in between touches the texture
-    /// (`depth_touched_between`): those later passes read nothing of what it
-    /// stores, and `discard_unused_depth_loads` then drops their loads too.
-    /// The chain stops at the first pass from the end that uses a plane,
-    /// which keeps its `Store` for the passes before it. Sampleable and
+    /// store. An earlier pass on it discards the same when every later pass
+    /// on the texture discards its depth store and leaves depth and stencil
+    /// unused (not tagged `USED`), and nothing running in between touches the
+    /// texture (`depth_touched_between`): those later passes read nothing of
+    /// what it stores, and `discard_unused_depth_loads` then drops their
+    /// loads too. The chain stops at the first pass from the end that uses a
+    /// plane, which keeps its `Store` for the passes before it. Sampleable and
     /// ever-sampled textures keep every store: a sampler, a blit source or a
     /// readback reads device memory. The caller skips this on a mid-frame
     /// flush, where the frame goes on.
+    ///
+    /// A stencil plane outlives the frame, as D3D9 keeps it: a game may draw
+    /// a stencil mask once and test against it in later frames, redrawing it
+    /// only when its shape changes. So every pass on a texture with a stencil
+    /// plane keeps its stencil store here, on the chain or off it, and the
+    /// unused passes of the chain keep loading it; a dead plane's store is
+    /// left to the rules that know it is dead (`discard_unwritten_stencil`,
+    /// `discard_depth_stores_before_clears`). The one exception is a surface
+    /// that loses its contents at `Present` (`PassDepthFlags::DISCARD`), whose
+    /// passes on the chain discard the stencil store with the depth one, so
+    /// `discard_unused_depth_loads` drops the stencil loads of its unused
+    /// passes too.
     fn discard_last_depth_stores(&mut self) {
         // Value: the next pass on the texture in forward order while every
         // pass on it from there on discards its stores and uses neither plane,
@@ -6291,15 +6354,10 @@ impl PassState {
                         );
                     }
                 } else {
-                    // A stencil plane outlives the frame: D3D9 keeps a depth-stencil surface's
-                    // contents across Present, and a game may draw a stencil mask once and keep
-                    // testing against it in later frames, redrawing it only when its shape
-                    // changes. Its store is left to the rules that know the plane is dead:
-                    // never written (`discard_unwritten_stencil`) or cleared next
-                    // (`discard_depth_stores_before_clears`). The passes before on this texture
-                    // keep their stencil stores too, since every one passes here.
                     pass.depth_store = StoreAction::DontCare;
-                    if !pass.depth_flags.contains(PassDepthFlags::HAS_STENCIL) {
+                    if !pass.depth_flags.contains(PassDepthFlags::HAS_STENCIL)
+                        || pass.depth_flags.contains(PassDepthFlags::DISCARD)
+                    {
                         pass.stencil_store = StoreAction::DontCare;
                     }
                     discarded = true;
@@ -6400,16 +6458,13 @@ impl PassState {
         })
     }
 
-    /// Discard the stencil plane of every pass on a texture whose stencil nothing has written.
+    /// Enter each texture this submission writes stencil into in `stencil_written_textures`.
     ///
-    /// First enters every texture a pass of this submission writes stencil
-    /// into (a stencil `Clear` load, or a draw or clear-quad tagged
-    /// `STENCIL_WRITTEN`) into `stencil_written_textures`, so a write
-    /// anywhere in the submission keeps every pass on that texture as it was.
-    /// A pass whose texture has a stencil plane and is still absent then
-    /// loads and stores that plane `DontCare`: the plane holds nothing D3D9
-    /// defines, and no pass reads it.
-    fn discard_unwritten_stencil(&mut self) {
+    /// A write is a stencil `Clear` load, or a draw or clear-quad tagged
+    /// `STENCIL_WRITTEN`. Runs whatever the gates say: Rule A reads the set
+    /// to keep a written plane's load across `Present`, so it has to be
+    /// filled even with [`ENABLE_UNWRITTEN_STENCIL_DONTCARE`] off.
+    fn note_stencil_writes(&mut self) {
         for pass in &self.passes {
             if !pass.depth_texture.is_null()
                 && (pass.depth_flags.contains(PassDepthFlags::STENCIL_WRITTEN)
@@ -6418,6 +6473,16 @@ impl PassState {
                 self.stencil_written_textures.insert(pass.depth_texture);
             }
         }
+    }
+
+    /// Discard the stencil plane of every pass on a texture whose stencil nothing has written.
+    ///
+    /// Runs after [`Self::note_stencil_writes`], so a write anywhere in the
+    /// submission keeps every pass on that texture as it was. A pass whose
+    /// texture has a stencil plane and is still absent from
+    /// `stencil_written_textures` loads and stores that plane `DontCare`: the
+    /// plane holds nothing D3D9 defines, and no pass reads it.
+    fn discard_unwritten_stencil(&mut self) {
         for pass in &mut self.passes {
             if pass.depth_texture.is_null()
                 || !pass.depth_flags.contains(PassDepthFlags::HAS_STENCIL)
@@ -6694,6 +6759,10 @@ fn merge_join(
 /// only while it is bound: a stripped attachment keeps its old extent and
 /// format, which no pass descriptor reads.
 fn attachments_match(a: &Pass, b: &Pass) -> bool {
+    // What the depth attachment is, as opposed to what the pass did with it.
+    const ATTACHMENT_DEPTH_FLAGS: PassDepthFlags = PassDepthFlags::SAMPLEABLE
+        .union(PassDepthFlags::HAS_STENCIL)
+        .union(PassDepthFlags::DISCARD);
     let color = a.color_texture == b.color_texture
         && (a.color_texture.is_null()
             || (a.color_srgb_texture == b.color_srgb_texture
@@ -6716,10 +6785,8 @@ fn attachments_match(a: &Pass, b: &Pass) -> bool {
         && (a.depth_texture.is_null()
             || (a.depth_level == b.depth_level
                 && a.depth_size == b.depth_size
-                && a.depth_flags
-                    .intersection(PassDepthFlags::SAMPLEABLE | PassDepthFlags::HAS_STENCIL)
-                    == b.depth_flags
-                        .intersection(PassDepthFlags::SAMPLEABLE | PassDepthFlags::HAS_STENCIL)));
+                && a.depth_flags.intersection(ATTACHMENT_DEPTH_FLAGS)
+                    == b.depth_flags.intersection(ATTACHMENT_DEPTH_FLAGS)));
     let binds_any = !a.color_texture.is_null()
         || !a.depth_texture.is_null()
         || a.extra_color.iter().any(PassColorAttachment::is_bound);

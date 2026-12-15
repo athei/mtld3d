@@ -2078,26 +2078,30 @@ fn create_device_impl(args: &CreateDeviceArgs) -> i32 {
         render_scale,
         back_buffer_scale,
         encoder,
-        current_frame: FrameData::new(&FrameInit {
-            device_handle: cq_params.device_handle,
-            record_handle: cq_params.record_handle,
-            backbuffer_handle: back_buffer_zero.color,
-            backbuffer_srgb_handle: back_buffer_zero.srgb,
-            backbuffer_msaa_handle: back_buffer_zero.msaa,
-            backbuffer_msaa_srgb_handle: back_buffer_zero.msaa_srgb,
-            backbuffer_sample_count: sample_count,
-            layer_handle: layer_params.layer_handle,
-            view_handle: layer_params.view_handle,
-            // Logical, paired with the scale below: `PassState::reset_frame`
-            // derives the rasterized extent from the two.
-            backbuffer_width: pp.back_buffer_width,
-            backbuffer_height: pp.back_buffer_height,
-            backbuffer_format: mtld3d_shared::mtl::PixelFormat::Bgra8Unorm,
-            render_scale,
-            backbuffer_contents: BackbufferContents::from_swap_effect(pp.swap_effect),
-            depth_texture: depth_handle,
-            depth_has_stencil: depth_format_has_stencil(pp.auto_depth_stencil_format),
-        }),
+        current_frame: {
+            let mut frame = FrameData::new(&FrameInit {
+                device_handle: cq_params.device_handle,
+                record_handle: cq_params.record_handle,
+                backbuffer_handle: back_buffer_zero.color,
+                backbuffer_srgb_handle: back_buffer_zero.srgb,
+                backbuffer_msaa_handle: back_buffer_zero.msaa,
+                backbuffer_msaa_srgb_handle: back_buffer_zero.msaa_srgb,
+                backbuffer_sample_count: sample_count,
+                layer_handle: layer_params.layer_handle,
+                view_handle: layer_params.view_handle,
+                // Logical, paired with the scale below: `PassState::reset_frame`
+                // derives the rasterized extent from the two.
+                backbuffer_width: pp.back_buffer_width,
+                backbuffer_height: pp.back_buffer_height,
+                backbuffer_format: mtld3d_shared::mtl::PixelFormat::Bgra8Unorm,
+                render_scale,
+                backbuffer_contents: BackbufferContents::from_swap_effect(pp.swap_effect),
+                depth_texture: depth_handle,
+                depth_has_stencil: depth_format_has_stencil(pp.auto_depth_stencil_format),
+            });
+            frame.set_depth_discard(mtld3d_core::present::discards_depth_stencil(&pp));
+            frame
+        },
         render_states,
         sampler_states: [mtld3d_types::sampler_state_defaults(); STAGE_COUNT],
         direct3d: this as u64,

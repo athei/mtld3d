@@ -1018,6 +1018,7 @@ fn bind_depth(enc: &mut FrameEncoder, operand: u16, payload: &[u8]) -> Result<()
     );
     enc.set_depth_sample_count(byte(samples)?);
     enc.set_depth_unscaled(unscaled);
+    enc.set_depth_discard(flags.contains(BindDepthOpFlags::DISCARD));
     Ok(())
 }
 

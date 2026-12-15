@@ -576,6 +576,23 @@ fn a_lockable_back_buffer_is_refused_only_when_multisampled() {
 }
 
 #[test]
+fn only_the_discard_flag_discards_the_implicit_depth_stencil() {
+    use mtld3d_types::{
+        D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL, D3DPRESENTFLAG_LOCKABLE_BACKBUFFER,
+        D3DSWAPEFFECT_DISCARD,
+    };
+
+    use super::discards_depth_stencil;
+    let mut pp = present_params(D3DSWAPEFFECT_DISCARD, 1);
+    pp.flags = 0;
+    assert!(!discards_depth_stencil(&pp));
+    pp.flags = D3DPRESENTFLAG_LOCKABLE_BACKBUFFER;
+    assert!(!discards_depth_stencil(&pp));
+    pp.flags = D3DPRESENTFLAG_LOCKABLE_BACKBUFFER | D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL;
+    assert!(discards_depth_stencil(&pp));
+}
+
+#[test]
 fn copy_and_a_windowed_single_buffer_discard_chain_keep_one_buffer() {
     use mtld3d_types::{D3DSWAPEFFECT_COPY, D3DSWAPEFFECT_DISCARD};
 

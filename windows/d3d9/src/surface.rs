@@ -883,6 +883,27 @@ impl Direct3DSurface9 {
         unsafe { (*parent).is_depth_format() }
     }
 
+    /// Whether binding this surface as depth/stencil attaches contents D3D9 drops at `Present`.
+    ///
+    /// True for a `CreateDepthStencilSurface` surface created with
+    /// `Discard = TRUE`, and for the implicit depth-stencil while the device's
+    /// present parameters carry `D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL`. A level
+    /// of a depth texture has no such switch and answers false.
+    pub fn depth_discards_at_present(&self) -> bool {
+        self.inner().live_discards_at_present()
+    }
+
+    /// Mark a standalone depth-stencil surface as created with `Discard = TRUE`.
+    pub fn set_discards_at_present(&mut self) {
+        // SAFETY: `self.inner` is the live `SurfaceInner` for this wrapper,
+        // freshly created by `new_depth_stencil` (refcount 1); access is
+        // exclusive: D3D9 objects are single-threaded, or serialised by the
+        // device `ApiLock` under `D3DCREATE_MULTITHREADED`.
+        unsafe { &mut *self.inner }
+            .flags
+            .insert(SurfaceFlags::DISCARD_AT_PRESENT);
+    }
+
     /// D3D9 format of a surface with no parent texture (D3DFMT_*).
     ///
     /// The format a standalone surface was created with, or the device's
@@ -1270,6 +1291,13 @@ bitflags::bitflags! {
         /// submission stores into. A failure before the frame was submitted is
         /// not told apart and leaks them too.
         const READBACK_UNSETTLED = 1 << 5;
+        /// A `CreateDepthStencilSurface` surface created with `Discard = TRUE`.
+        ///
+        /// D3D9 leaves its contents undefined after every `Present`, so the
+        /// pass optimiser discards its stencil plane across `Present` as it
+        /// does its depth plane. The implicit surface answers from the
+        /// device's present parameters instead.
+        const DISCARD_AT_PRESENT = 1 << 6;
     }
 }
 
@@ -1623,6 +1651,21 @@ impl SurfaceInner {
             };
         }
         self.multi_sample
+    }
+
+    /// Whether the surface loses its contents at every `Present`.
+    ///
+    /// The device's present parameters answer for the implicit
+    /// `DepthStencil` surface (`D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL`), the
+    /// creation's `Discard` argument for a standalone one.
+    fn live_discards_at_present(&self) -> bool {
+        if self.implicit_kind == ImplicitKind::DepthStencil && !self.device_inner.is_null() {
+            // SAFETY: `device_inner` is the live owning device (see above).
+            let device = unsafe { &*self.device_inner };
+            mtld3d_core::present::discards_depth_stencil(device.present_params())
+        } else {
+            self.flags.contains(SurfaceFlags::DISCARD_AT_PRESENT)
+        }
     }
 
     /// Live Metal depth handle.

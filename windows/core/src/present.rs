@@ -12,8 +12,8 @@ use mtld3d_types::{
     D3DMULTISAMPLE_NONE, D3DPRESENT_BACK_BUFFERS_MAX, D3DPRESENT_BACK_BUFFERS_MAX_EX,
     D3DPRESENT_INTERVAL_DEFAULT, D3DPRESENT_INTERVAL_FOUR, D3DPRESENT_INTERVAL_IMMEDIATE,
     D3DPRESENT_INTERVAL_ONE, D3DPRESENT_INTERVAL_THREE, D3DPRESENT_INTERVAL_TWO,
-    D3DPRESENT_PARAMETERS, D3DPRESENTFLAG_LOCKABLE_BACKBUFFER, D3DSWAPEFFECT_COPY,
-    D3DSWAPEFFECT_DISCARD, D3DSWAPEFFECT_FLIPEX,
+    D3DPRESENT_PARAMETERS, D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL, D3DPRESENTFLAG_LOCKABLE_BACKBUFFER,
+    D3DSWAPEFFECT_COPY, D3DSWAPEFFECT_DISCARD, D3DSWAPEFFECT_FLIPEX,
 };
 
 use crate::display_mode::effective_refresh;
@@ -114,6 +114,15 @@ pub const fn present_params_are_valid(pp: &D3DPRESENT_PARAMETERS, extended: bool
 pub const fn present_flags_are_valid(pp: &D3DPRESENT_PARAMETERS) -> bool {
     pp.flags & D3DPRESENTFLAG_LOCKABLE_BACKBUFFER == 0
         || pp.multi_sample_type == D3DMULTISAMPLE_NONE
+}
+
+/// Whether the implicit depth-stencil surface loses its contents at every `Present`.
+///
+/// `D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL` asks for it; without the flag D3D9
+/// keeps the surface's contents across `Present`.
+#[must_use]
+pub const fn discards_depth_stencil(pp: &D3DPRESENT_PARAMETERS) -> bool {
+    pp.flags & D3DPRESENTFLAG_DISCARD_DEPTHSTENCIL != 0
 }
 
 /// Whether the implicit swap chain rotates its buffers at every `Present`.

@@ -2409,6 +2409,8 @@ impl FrameEncoder {
                 render_scale: frame.render_scale(),
                 continues_frame: self.prev_submit_no_present,
             });
+        self.pass_state
+            .set_depth_discard(frame.flags().contains(FrameDataFlags::DEPTH_DISCARD));
         // After `reset_frame`: a replayed upload is a frame-leading blit,
         // and the rename-at-overlap bookkeeping it must not trip on still
         // holds the previous frame's draws until the reset above runs.
@@ -3853,6 +3855,7 @@ impl FrameEncoder {
         let prev_depth_has_stencil = self.pass_state.current_depth_has_stencil();
         let prev_depth_sample_count = self.pass_state.current_depth_sample_count();
         let prev_depth_unscaled = self.pass_state.current_depth_unscaled();
+        let prev_depth_discard = self.pass_state.current_depth_discard();
         for slot in 1..4usize {
             if saved.extra_matches_rt0(slot) {
                 continue;
@@ -3896,6 +3899,7 @@ impl FrameEncoder {
         // The unscaled bit was reset with the count and comes back the same
         // way; left cleared, the device's depth surface would read as scaled.
         self.pass_state.set_depth_unscaled(prev_depth_unscaled);
+        self.pass_state.set_depth_discard(prev_depth_discard);
         self.pass_state.restore_color_attachments(saved);
     }
 
@@ -3977,6 +3981,14 @@ impl FrameEncoder {
     /// clears it.
     pub fn set_depth_unscaled(&mut self, unscaled: bool) {
         self.pass_state.set_depth_unscaled(unscaled);
+    }
+
+    /// Declare whether the bound depth surface loses its contents at `Present`.
+    ///
+    /// Called in lockstep with `set_depth_stencil_attachment_level`, which
+    /// clears it.
+    pub fn set_depth_discard(&mut self, discard: bool) {
+        self.pass_state.set_depth_discard(discard);
     }
 
     /// Apply a whole-target colour `Clear` whose viewport covers target 0.
@@ -4839,6 +4851,7 @@ impl FrameEncoder {
         let prev_depth_has_stencil = self.pass_state.current_depth_has_stencil();
         let prev_depth_sample_count = self.pass_state.current_depth_sample_count();
         let prev_depth_unscaled = self.pass_state.current_depth_unscaled();
+        let prev_depth_discard = self.pass_state.current_depth_discard();
         let prev_viewport = self.pass_state.viewport();
         let (prev_min_z, prev_max_z) = self.pass_state.viewport_depth_range();
 
@@ -4943,6 +4956,7 @@ impl FrameEncoder {
         // The unscaled bit was reset with the count and comes back the same
         // way; left cleared, the device's depth surface would read as scaled.
         self.pass_state.set_depth_unscaled(prev_depth_unscaled);
+        self.pass_state.set_depth_discard(prev_depth_discard);
         let (pvx, pvy, pvw, pvh) = prev_viewport;
         self.pass_state
             .set_viewport(pvx, pvy, pvw, pvh, prev_min_z, prev_max_z);
@@ -4991,6 +5005,7 @@ impl FrameEncoder {
         let prev_depth_has_stencil = self.pass_state.current_depth_has_stencil();
         let prev_depth_sample_count = self.pass_state.current_depth_sample_count();
         let prev_depth_unscaled = self.pass_state.current_depth_unscaled();
+        let prev_depth_discard = self.pass_state.current_depth_discard();
         let prev_viewport = self.pass_state.viewport();
         let (prev_min_z, prev_max_z) = self.pass_state.viewport_depth_range();
 
@@ -5048,6 +5063,7 @@ impl FrameEncoder {
         // The unscaled bit was reset with the count and comes back the same
         // way; left cleared, the device's depth surface would read as scaled.
         self.pass_state.set_depth_unscaled(prev_depth_unscaled);
+        self.pass_state.set_depth_discard(prev_depth_discard);
         let (pvx, pvy, pvw, pvh) = prev_viewport;
         self.pass_state
             .set_viewport(pvx, pvy, pvw, pvh, prev_min_z, prev_max_z);
