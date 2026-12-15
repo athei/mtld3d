@@ -834,6 +834,66 @@ fn stencil_stamped_before_a_mid_frame_readback_gates_the_continuation() {
     assert_eq!(h.read_pixel(10, 10), BLACK, "outside the stamp");
 }
 
+/// A stencil mask stamped in one frame gates a draw two `Present`s later.
+///
+/// D3D9 keeps a depth-stencil surface's contents across `Present`, and content
+/// draws a stencil mask once and tests against it in later frames. The frame
+/// in between draws over the whole target with stencil off and the depth
+/// surface still bound, so its pass has to carry the plane on rather than
+/// drop it as unused. The depth test is off throughout, so depth, which is
+/// discarded at `Present`, plays no part. The full-screen draws of the later
+/// frames cover every tile, so a probe left holding the clear colour shows the
+/// stencil test rejected it.
+#[test]
+fn a_stencil_mask_gates_a_draw_two_presents_later() {
+    let h = Harness::with_depth();
+    arm_diffuse(&h);
+    assert_eq!(h.set_render_state(D3DRS_ZENABLE, 0), 0, "depth test off");
+    h.render_once(BLACK, |d| {
+        assert_eq!(d.clear(D3DCLEAR_STENCIL, 0, 1.0, 0), 0, "stencil clear");
+        assert_eq!(d.set_render_state(D3DRS_STENCILENABLE, 1), 0);
+        assert_eq!(d.set_render_state(D3DRS_STENCILFUNC, D3DCMP_ALWAYS), 0);
+        assert_eq!(
+            d.set_render_state(D3DRS_STENCILPASS, D3DSTENCILOP_REPLACE),
+            0
+        );
+        assert_eq!(d.set_render_state(D3DRS_STENCILREF, 1), 0);
+        assert_eq!(
+            d.draw_primitive_up(D3DPT_TRIANGLELIST, 1, &centered_triangle(BLUE)),
+            0,
+            "stamp draw"
+        );
+    });
+    h.render_once(BLACK, |d| {
+        assert_eq!(d.set_render_state(D3DRS_STENCILENABLE, 0), 0);
+        assert_eq!(
+            d.draw_primitive_up(D3DPT_TRIANGLELIST, 2, &fill_quad(RED)),
+            0,
+            "full-screen draw without stencil"
+        );
+    });
+    h.render_once(BLACK, |d| {
+        assert_eq!(d.set_render_state(D3DRS_STENCILENABLE, 1), 0);
+        assert_eq!(d.set_render_state(D3DRS_STENCILFUNC, D3DCMP_EQUAL), 0);
+        assert_eq!(d.set_render_state(D3DRS_STENCILPASS, D3DSTENCILOP_KEEP), 0);
+        assert_eq!(
+            d.draw_primitive_up(D3DPT_TRIANGLELIST, 2, &fill_quad(GREEN)),
+            0,
+            "gated draw"
+        );
+    });
+    assert_eq!(h.set_render_state(D3DRS_STENCILENABLE, 0), 0);
+    assert_eq!(h.read_pixel(320, 240), GREEN, "inside the stamp");
+    assert_eq!(h.read_pixel(10, 10), BLACK, "a corner outside the stamp");
+    // Eight pixels left of the triangle's left edge, in a tile the edge
+    // crosses, so the tile holds both stamped and unstamped stencil.
+    assert_eq!(
+        h.read_pixel(240, 228),
+        BLACK,
+        "beside the stamp's edge, outside it"
+    );
+}
+
 #[test]
 fn additive_pass_selected_by_depth_equal_reaches_the_target() {
     // A renderer that writes depth in one pass and adds light in a second
