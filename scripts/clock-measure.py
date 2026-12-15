@@ -11,9 +11,10 @@ window frontmost. `report` writes each run's `summary.txt` and the batch's
 Every number comes from three sources: the layer's log at
 `mtld3d::unix::present=trace` (`clock: seq= tick_us= late_us= <outcome>`
 per clocked frame, `presented: seq= interval_us= wait_us= t_us=` per frame
-the display showed, and `display at <N> Hz` for the panel's rate), and the
-probe's `meta.txt` and `returns-us.txt`. docs/BUILDING.md says how to read
-the table. `scripts/test-clock-measure.py` tests it.
+the display showed, and `display at <N> Hz` for the panel's rate, the one in
+force at the first measured frame), and the probe's `meta.txt` and
+`returns-us.txt`. docs/BUILDING.md says how to read the table.
+`scripts/test-clock-measure.py` tests it.
 
 `run --modeset` lets the probe's mode-sets switch the display: every Wine
 process it starts gets the compatdb rule MODESET_RULE after the caller's
@@ -22,8 +23,10 @@ session (`stop_wine`), so each run starts a session of its own, whose
 desktop, which builds the mode list every process of the session reads,
 gets the rule too. compatdb's line in the run's Wine output says it applied
 the rule. A fullscreen case that asks for a rate has to measure it: the
-layer's last `display at <N> Hz` line has to name the mode the case asked
-for, and the layer must not have logged that the mode set was refused.
+rate in force at the first measured frame, the layer's last `display at <N>
+Hz` line before it, has to be the mode the case asked for, the display must
+not change rate before the last measured frame, and the layer must not have
+logged that the mode set was refused.
 After every run the main display has to be back in the mode the batch
 started in, read through CoreGraphics; a display left in another mode, or
 in one CoreGraphics does not report, fails the run and stops the batch,
@@ -92,6 +95,10 @@ REQUESTED_HZ = re.compile(r"\bmode Some\((\d+)\)")
 # rate (`set_display_mode`, windows/d3d9/src/platform/win32/fullscreen.rs):
 # user32 lists no such rate at the size, or refused the size itself.
 MODESET_REFUSED = re.compile(r"user32 lists no such rate at this size|ChangeDisplaySettingsW\(\d+x\d+\) failed")
+# How each error `modeset_errors` finds starts. `report` reads the logs again
+# and replaces a run's errors that start so with what it finds now.
+MODESET_ERRORS = ("the mode set did not take: ", "the case asked for the ",
+                  "the display changed rate inside the measured window: ")
 # What `wait_display` names a display whose mode CoreGraphics stopped reporting.
 UNREAD_DISPLAY = "a mode CoreGraphics does not report"
 COREGRAPHICS = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
@@ -149,11 +156,15 @@ def read_log(path):
 
     The build is the `git describe` stamp and the image id of the
     `mtld3d.so` the process loaded, from the line `log_identity` writes.
+    Each display rate comes with its line number, and each clocked frame
+    with the numbers of its first and last `clock:` lines (`line`, `end`),
+    so a rate can be placed against the frames: the layer logs `display at`
+    again on every rate change, the restore at device release included.
     """
     presented, frames, rates, notes, seen = {}, {}, [], [], set()
     stamp = None
     with open(path, encoding="utf-8", errors="replace") as log:
-        for line in log:
+        for number, line in enumerate(log, 1):
             m = PRESENTED.search(line)
             if m:
                 presented[int(m.group(1))] = (int(m.group(2)), int(m.group(3)), int(m.group(4)))
@@ -161,7 +172,8 @@ def read_log(path):
             m = CLOCK.search(line)
             if m:
                 seq = int(m.group(1))
-                frame = frames.setdefault(seq, {"tick": int(m.group(2)), "out": []})
+                frame = frames.setdefault(seq, {"tick": int(m.group(2)), "out": [], "line": number})
+                frame["end"] = number
                 outcome = m.group(4)
                 frame["out"].append(outcome)
                 if outcome == "released":
@@ -174,7 +186,7 @@ def read_log(path):
                 continue
             m = DISPLAY.search(line)
             if m:
-                rates.append(float(m.group(1)))
+                rates.append((number, float(m.group(1))))
             m = STAMP.search(line)
             if m and stamp is None:
                 stamp = (m.group(1), m.group(2))
@@ -208,7 +220,18 @@ def analyze(d):
     if not frames:
         raise AnalysisError(f"{d}: the layer logged no `clock:` line; "
                             "RUST_LOG needs mtld3d::unix::present=trace")
-    display_hz = rates[-1]
+    seqs = sorted(frames)
+    win = seqs[warm:warm + measured]
+    if not win:
+        raise AnalysisError(f"{d}: {len(seqs)} clocked frames, none after the {warm} of the warm-up")
+    # The rate the measured frames ran at: the last one logged before the
+    # first of them, and any the display switched to before the last.
+    first, last = frames[win[0]]["line"], frames[win[-1]]["end"]
+    before = [hz for number, hz in rates if number < first]
+    if not before:
+        raise AnalysisError(f"{d}: the layer logged no `display at <N> Hz` before the first measured frame")
+    display_hz = before[-1]
+    window_rates = sorted({display_hz} | {hz for number, hz in rates if first < number <= last})
     if display_hz <= 0 or rate <= 0:
         raise AnalysisError(f"{d}: a display at {display_hz:g} Hz or a clock at {rate:g} Hz has no period")
     ts = [float(x) for x in returns]
@@ -218,9 +241,11 @@ def analyze(d):
     refresh = 1e6 / display_hz
     period = 1e6 / rate
     r = {"case": case.group(1), "dir": str(d), "rate": rate, "display_hz": display_hz,
-         "display_rates": sorted(set(rates)), "stamp": stamp[0] if stamp else None,
-         "image": stamp[1] if stamp else None}
-    out = [meta.strip(), f"DISPLAY {display_hz:g} Hz (the log's last `display at` line)"]
+         "window_rates": window_rates, "display_rates": sorted({hz for _, hz in rates}),
+         "stamp": stamp[0] if stamp else None, "image": stamp[1] if stamp else None}
+    out = [meta.strip(), f"DISPLAY {display_hz:g} Hz (the `display at` line before the first measured frame)"]
+    if len(window_rates) > 1:
+        out.append(f"  the display changed rate inside the measured window: {window_rates}")
     if len(r["display_rates"]) > 1:
         out.append(f"  the log names several display rates: {r['display_rates']}")
     if stamp:
@@ -242,10 +267,6 @@ def analyze(d):
         f"min={min(iv) / 1000:.3f} ms; long calls {len(big)} "
         + " ".join(f"[{ts[i] / 1e6:.2f}s i={i} {x / 1000:.1f}ms]" for i, x in big[:6]))
 
-    seqs = sorted(frames)
-    win = seqs[warm:warm + measured]
-    if not win:
-        raise AnalysisError(f"{d}: {len(seqs)} clocked frames, none after the {warm} of the warm-up")
     lo, hi = win[0], win[-1]
     outcomes = {}
     for s in win:
@@ -900,23 +921,27 @@ def modeset_applied(path):
 def modeset_errors(rundir, result):
     """Why a `--modeset` run did not measure the mode its case asked for.
 
-    The layer logged that the mode set was refused, or its last `display
-    at <N> Hz` line (`result`, the run's analysis, None when it had none)
-    names a rate other than the mode's. A case that asks for the mode's own
-    rate, and a windowed one, ask for no rate to compare.
+    The layer logged that the mode set was refused, the rate in force at
+    the first measured frame (`result`, the run's analysis, None when it
+    had none) is not the mode's, or the display changed rate before the
+    last measured frame, which leaves the numbers without one refresh grid.
+    A case that asks for the mode's own rate, and a windowed one, ask for
+    no rate to compare. Each error starts with one of MODESET_ERRORS.
     """
     errors = []
     for log in sorted(rundir.glob("*.log")):
         refused = [line.strip() for line in log.read_text(errors="replace").splitlines()
                    if MODESET_REFUSED.search(line)]
         if refused:
-            errors.append(f"the mode set did not take: {refused[0][:200]} ({log.name})")
+            errors.append(f"{MODESET_ERRORS[0]}{refused[0][:200]} ({log.name})")
     meta = rundir / "meta.txt"
     asked = REQUESTED_HZ.search(meta.read_text()) if meta.exists() else None
     hz = int(asked.group(1)) if asked else 0
     if hz and result and not hz <= result["display_hz"] < hz + 1:
-        errors.append(f"the case asked for the {hz} Hz mode and the layer's last `display at` line "
-                      f"names {result['display_hz']:g} Hz")
+        errors.append(f"{MODESET_ERRORS[1]}{hz} Hz mode and the display ran at "
+                      f"{result['display_hz']:g} Hz when the measured frames began")
+    if result and len(result["window_rates"]) > 1:
+        errors.append(f"{MODESET_ERRORS[2]}{' '.join(f'{x:g}' for x in result['window_rates'])} Hz")
     return errors
 
 
@@ -1069,6 +1094,11 @@ def command_report(args):
                 r = None
                 if not status["errors"]:
                     status["errors"].append(str(error))
+            if plan.get("modeset"):
+                # The errors read from the logs follow this analyzer, not the
+                # one that wrote run.json.
+                status["errors"] = ([e for e in status["errors"] if not e.startswith(MODESET_ERRORS)]
+                                    + modeset_errors(rundir, r))
             if r:
                 (rundir / "summary.txt").write_text("\n".join(r["lines"]) + "\n")
                 images.setdefault(status["leg"], set()).add(r["image"])

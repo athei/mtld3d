@@ -42,14 +42,18 @@ def outcome_steady(seq):
 
 def write_run(d, case="full_120hz", rate=120.0, display=120.0, warm=12, measured=600,
               build=("v-base", "IMG-B"), latency_us=30_000, outcome=lambda seq: "shown",
-              meta_case=None, logs=1, mode=0, attach_display=None, layer_lines=()):
+              meta_case=None, logs=1, mode=0, attach_display=None, layer_lines=(), change=None,
+              restore_display=None):
     """Write the files one probe run leaves: the layer's log, `meta.txt` and `returns-us.txt`.
 
     Ticks fall on the clock's period and each shown frame reaches the
     screen `latency_us` later, on the display's next refresh when the two
     rates differ. `mode` is the rate the case's `Reset` asked for. With
     `attach_display` the window attaches on a display at that rate, which
-    then changes to `display`; `layer_lines` go in after the attach.
+    then changes to `display`; `layer_lines` go in after the attach. A
+    `change` of `(seq, hz)` switches the display to `hz` before frame
+    `seq`. With `restore_display` the device release after the last frame
+    restores the display to that rate, as a real mode set's run ends.
     """
     d.mkdir(parents=True, exist_ok=True)
     period = 1e6 / rate
@@ -65,6 +69,9 @@ def write_run(d, case="full_120hz", rate=120.0, display=120.0, warm=12, measured
     for seq in range(1, warm + measured + 1):
         tick = 1_000_000 + round(seq * period)
         kind = outcome(seq)
+        if change and change[0] == seq:
+            lines.append(f"[T INFO  mtld3d::unix] present: 'Built-in Retina Display' display at "
+                         f"{change[1]:.5f} Hz (was {display:.5f} Hz)")
         lines.append(f"[T TRACE mtld3d::unix::present] clock: seq={seq} tick_us={tick} late_us=10 released")
         if kind == "released-only":
             continue
@@ -79,6 +86,12 @@ def write_run(d, case="full_120hz", rate=120.0, display=120.0, warm=12, measured
         previous = t
         lines.append(f"[T TRACE mtld3d::unix::present] presented: seq={seq} interval_us={interval} "
                      f"wait_us=0 t_us={t}")
+    if restore_display:
+        lines.append(f"[T INFO  mtld3d::unix] present: 'Built-in Retina Display' display at "
+                     f"{restore_display:.5f} Hz (was {display:.5f} Hz)")
+        lines.append(f"[T INFO  mtld3d::d3d9::display] fullscreen left (device release) on window 0x1: "
+                     f"registry display mode 3456x2234@{restore_display:g}Hz restored "
+                     f"(was 3456x2234@{display:g}Hz); window 640x480 at (64, 64)")
     for n in range(logs):
         (d / f"clock_measure-{n}.log").write_text("\n".join(lines) + "\n")
     (d / "meta.txt").write_text(
@@ -126,6 +139,42 @@ class AnalyzerTests(unittest.TestCase):
         self.assertEqual(r["display_hz"], 59.94006)
         self.assertEqual(r["display_rates"], [59.94006, 120.0])
 
+    def test_the_rate_of_the_measured_frames_wins_over_the_restore_at_device_release(self):
+        write_run(self.root / "run", case="full50_50hz", rate=50.0, display=50.0, attach_display=120.0,
+                  restore_display=120.0, mode=50, measured=300)
+        r = clock.analyze(self.root / "run")
+        self.assertEqual(r["display_hz"], 50.0)
+        self.assertEqual(r["window_rates"], [50.0])
+        self.assertEqual(r["display_rates"], [50.0, 120.0])
+        # On the 120 Hz grid a 50 Hz clock would count no empty refreshes at all.
+        self.assertEqual((r["empty_per_min"], r["offpattern_per_min"]), (0.0, 0.0))
+        self.assertEqual(clock.modeset_errors(self.root / "run", r), [])
+
+    def test_a_rate_change_inside_the_measured_window_fails_a_modeset_run(self):
+        # The numbers then have no one refresh grid; the rate at the first
+        # measured frame still names the panel.
+        write_run(self.root / "run", case="full50_50hz", rate=50.0, display=50.0, attach_display=120.0,
+                  restore_display=120.0, mode=50, measured=300, change=(100, 60.0))
+        r = clock.analyze(self.root / "run")
+        self.assertEqual(r["display_hz"], 50.0)
+        self.assertEqual(r["window_rates"], [50.0, 60.0])
+        self.assertIn("changed rate inside the measured window", "\n".join(r["lines"]))
+        self.assertEqual(clock.modeset_errors(self.root / "run", r),
+                         ["the display changed rate inside the measured window: 50 60 Hz"])
+
+    def test_a_rate_change_in_the_warm_up_is_the_rate_of_the_measured_frames(self):
+        write_run(self.root / "run", case="full50_50hz", rate=50.0, display=50.0, attach_display=120.0,
+                  mode=50, measured=300, change=(5, 48.0))
+        r = clock.analyze(self.root / "run")
+        self.assertEqual((r["display_hz"], r["window_rates"]), (48.0, [48.0]))
+        self.assertIn("the display ran at 48 Hz when the measured frames began",
+                      " ".join(clock.modeset_errors(self.root / "run", r)))
+
+    def test_an_emulated_run_reads_its_attach_line(self):
+        write_run(self.root / "run", rate=50.0, display=60.0, measured=300)
+        r = clock.analyze(self.root / "run")
+        self.assertEqual((r["display_hz"], r["window_rates"], r["display_rates"]), (60.0, [60.0], [60.0]))
+
     def test_a_requested_whole_rate_takes_a_display_rate_from_it_up_to_the_next(self):
         # Wine cuts a mode's rate to whole hertz when it lists the mode and
         # when it matches a request, so `mode Some(hz)` is met by [hz, hz + 1).
@@ -136,7 +185,7 @@ class AnalyzerTests(unittest.TestCase):
                 run = self.root / f"run-{hz}-{display:g}"
                 run.mkdir()
                 (run / "meta.txt").write_text(f"case full{hz}_{hz}hz mode Some({hz}) interval 0x1\n")
-                errors = clock.modeset_errors(run, {"display_hz": display})
+                errors = clock.modeset_errors(run, {"display_hz": display, "window_rates": [display]})
                 self.assertEqual(errors == [], passes, errors)
                 if not passes:
                     self.assertIn(f"asked for the {hz} Hz mode", errors[0])
@@ -218,7 +267,8 @@ if (tools / "unread").exists() and case != "--list":
     (tools / "display").write_text("")
 if case == "--list":
     print("full_120hz\\nfull_50hz\\nfull_60hz\\ntwo_logs_120hz\\nwrong_120hz\\nzero_120hz\\n"
-          "crash_120hz\\ndbg_120hz\\nfull59_59_94hz\\nfull60_60hz\\npanel60_60hz\\nrefused60_60hz")
+          "crash_120hz\\ndbg_120hz\\nfull59_59_94hz\\nfull60_60hz\\npanel60_60hz\\nrefused60_60hz\\n"
+          "full50_50hz\\nchange50_50hz")
     sys.exit(0)
 def frontmost_calls():
     log = tools / "osascript.log"
@@ -331,6 +381,12 @@ if busy.exists():
                                                 ("panel60_60hz", 60.0, 120.0, None)):
                 write_run(self.templates / f"{case}@{leg}", case=case, rate=rate, display=display,
                           attach_display=attach, mode=math.floor(rate), measured=300, build=build)
+            # Mode sets whose device release restored the panel's 120 Hz, one
+            # of them with the display switching rate between measured frames.
+            for case, change in (("full50_50hz", None), ("change50_50hz", (100, 60.0))):
+                write_run(self.templates / f"{case}@{leg}", case=case, rate=50.0, display=50.0,
+                          attach_display=120.0, restore_display=120.0, change=change, mode=50,
+                          measured=300, build=build)
             self.refused_run(leg, build, self.RATE_REFUSED)
 
     RATE_REFUSED = ("[T INFO  mtld3d::d3d9::display] display: the game asks for 60 Hz at 3456x2234 and user32 "
@@ -546,8 +602,37 @@ if busy.exists():
     def test_a_modeset_run_left_on_the_panels_rate_fails(self):
         code, out = self.run_batch("panel60_60hz", ("this", "v-base", "/x/base"), modeset=True)
         self.assertEqual(code, 1)
-        self.assertIn("the case asked for the 60 Hz mode and the layer's last `display at` line names 120 Hz",
-                      " ".join(self.statuses(out)[0]["errors"]))
+        self.assertIn("the case asked for the 60 Hz mode and the display ran at 120 Hz when the measured "
+                      "frames began", " ".join(self.statuses(out)[0]["errors"]))
+
+    def test_a_modeset_run_restored_at_device_release_shows_the_rate_it_measured(self):
+        code, out = self.run_batch("full50_50hz", ("this", "v-base", "/x/base"), modeset=True)
+        self.assertEqual(code, 0, [s["errors"] for s in self.statuses(out)])
+        self.assertIn("| full50_50hz | this | 1 | 50 |", (out / "report.md").read_text())
+
+    def test_a_modeset_run_whose_display_changed_rate_while_measured_fails(self):
+        code, out = self.run_batch("change50_50hz", ("this", "v-base", "/x/base"), modeset=True)
+        self.assertEqual(code, 1)
+        self.assertEqual(self.statuses(out)[0]["errors"],
+                         ["the display changed rate inside the measured window: 50 60 Hz"])
+        self.assertIn("| change50_50hz | this | 1 | 50 |", (out / "report.md").read_text())
+
+    def test_the_report_reads_the_mode_errors_from_the_logs_again(self):
+        # A run.json written by an analyzer that took the log's last rate.
+        code, out = self.run_batch("full50_50hz", ("this", "v-base", "/x/base"), modeset=True)
+        self.assertEqual(code, 0)
+        [path] = (out / "runs").glob("*/run.json")
+        status = json.loads(path.read_text())
+        stale = "the case asked for the 50 Hz mode and the layer's last `display at` line names 120 Hz"
+        status["errors"] = [stale, "exit 1"]
+        path.write_text(json.dumps(status))
+        with contextlib.redirect_stdout(io.StringIO()):
+            failed = clock.command_report(argparse.Namespace(dir=str(out)))
+        self.assertEqual(failed, 1)
+        report = (out / "report.md").read_text()
+        self.assertNotIn(stale, report)
+        self.assertIn("| full50_50hz | this | 1 | 50 |", report)
+        self.assertIn("| exit 1 |", report)
 
     def test_an_emulated_run_is_not_held_to_the_asked_mode(self):
         code, out = self.run_batch("panel60_60hz", ("this", "v-base", "/x/base"))

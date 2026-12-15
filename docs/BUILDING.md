@@ -521,7 +521,7 @@ main checkout, holds a directory per run with the layer's log and
 
 | Column | What it is |
 | --- | --- |
-| panel Hz | the display's rate, from the run's last `display at <N> Hz` log line |
+| panel Hz | the display's rate at the first measured frame, from the last `display at <N> Hz` log line before it |
 | Present ppm | how far the rate `Present` returned at lies from the clock's rate |
 | frames not shown/min | clocked frames the display never showed, by outcome: each `drop-*` outcome the layer traced, `shown-unpresented` (shown, no `presented:` line), `released-only` (released, no outcome) |
 | empty refreshes/min | refreshes that showed no new frame; only for a clock at or above the panel's rate |
@@ -561,12 +561,14 @@ The measurement needs the screen to itself. A run counts only when:
   <n>`. The same line followed by `ntdll lacks set_compat_emulate_modeset,
   ignored` does not count;
 - under `CLOCK_MODESET=1`, a case that asks for a rate (`mode Some(<hz>)` in
-  `meta.txt`) measured that mode: the layer's last `display at <N> Hz` line
-  names a rate at or above the requested whole rate and below the next one,
+  `meta.txt`) measured that mode: the rate in force at the first measured
+  frame lies at or above the requested whole rate and below the next one,
   since Wine cuts a mode's rate to whole hertz both when it lists the mode
-  and when it matches a request (59 takes the 59.94 Hz mode), and the layer
-  did not log that the mode set was refused (`user32 lists no such rate at
-  this size` or `ChangeDisplaySettingsW(...) failed`).
+  and when it matches a request (59 takes the 59.94 Hz mode), the display
+  logged no other rate before the last measured frame, and the layer did
+  not log that the mode set was refused (`user32 lists no such rate at this
+  size` or `ChangeDisplaySettingsW(...) failed`). The report checks these
+  against the logs again, `make clock-measure-report` included.
 
 The driver keeps the display awake (`caffeinate -d`) while it runs. On a
 MacBook with a ProMotion panel the display runs at 120 Hz and lowers its
@@ -586,13 +588,14 @@ switches the panel to the case's rate. The default cases are then the
 fixed-rate ones (`CLOCK_MODESET_CASES` in the Makefile): `full50_*`,
 `full59_*` and `full60_*` ask for 50, 59 (Wine's name for the 59.94 Hz mode)
 and 60 Hz, each with a clock at the rate and about a thousandth below and
-above it. `panel Hz` shows the last rate the layer read: the layer logs
-`display at <N> Hz` at attach and again whenever the display under the
-window changes its rate, so a mode set that took shows the rate it switched
-to, and one that did not take shows the panel's own rate and fails the run
-(above). A batch whose display mode CoreGraphics does not report at its
-start stops before the first run, since no run could be held to restoring
-it. `make test` keeps the built-in rule.
+above it. The layer logs `display at <N> Hz` at attach and again whenever
+the display under the window changes its rate, the restore at device
+release included, so `panel Hz` shows the rate in force at the first
+measured frame: a mode set that took shows the rate it switched to, and one
+that did not take shows the panel's own rate and fails the run (above). A
+batch whose display mode CoreGraphics does not report at its start stops
+before the first run, since no run could be held to restoring it. `make
+test` keeps the built-in rule.
 
 ```sh
 make clock-measure ISOLATED=1 CLOCK_MODESET=1
