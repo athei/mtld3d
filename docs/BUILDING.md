@@ -46,7 +46,9 @@ The targets that run Wine in a test prefix (`make test`, its e2e legs, the
 conformance legs, the benchmarks and `clock-measure`) also refuse a Wine
 before Mach9 v0.8.0, with one line naming the tree, before anything is built
 or cloned: the Makefile checks while it parses, so a dry run (`make -n`)
-stops there too. A `WINE_SDK` that is missing or incomplete is named by the
+stops there too. This check runs only in the top-level make (`MAKELEVEL` 0);
+a make started by another make is refused later by `configure-test-prefix`,
+after its build. A `WINE_SDK` that is missing or incomplete is named by the
 check above instead. These targets rely on compatdb's built-in
 `emulate_modeset` rule to keep their mode-sets off the display, and the
 Makefile tells such a Wine by whether its `lib/wine/aarch64-unix/compatdb.so`
