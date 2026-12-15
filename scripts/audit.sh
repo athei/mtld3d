@@ -78,8 +78,9 @@ PE_JOIN_EXEMPT='^windows/tests/|/tests(\.rs$|/)'
 
 # The COM entry points that hold the device's API lock: every
 # `extern "system" fn` defined in these files opens with `let _api =`. The
-# cursor window procedure is the one exception, by name: it runs on the window
-# thread, which a thunk holding the lock sends synchronous messages to.
+# cursor window procedure is the one exception, by the names of its Unicode and
+# ANSI entries: it runs on the window thread, which a thunk holding the lock
+# sends synchronous messages to.
 API_LOCK_FILES='windows/d3d9/src/device.rs
 windows/d3d9/src/device/extended.rs
 windows/d3d9/src/device/cursor.rs
@@ -100,7 +101,7 @@ windows/d3d8/src/device/shaders.rs
 windows/d3d8/src/device/state.rs
 windows/d3d8/src/resource.rs
 windows/d3d8/src/swapchain.rs'
-API_LOCK_EXEMPT='cursor_wnd_proc'
+API_LOCK_EXEMPT='cursor_wnd_proc cursor_wnd_proc_a'
 
 # A pointer the application hands a PE entry point promises no alignment, so
 # the entry point reaches it only through the alignment-free helpers of
@@ -269,7 +270,7 @@ api_lock_first() {
             sub(/^.*extern "system" fn /, "", name)
             sub(/\(.*/, "", name)
             hdr = FNR
-            state = (name == exempt) ? 0 : 1
+            state = index(" " exempt " ", " " name " ") ? 0 : 1
         }
         state == 1 {
             if ($0 ~ /\{[ \t]*$/) state = 2
