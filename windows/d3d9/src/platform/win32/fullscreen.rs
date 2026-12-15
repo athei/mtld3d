@@ -747,7 +747,8 @@ fn set_window_pos(hwnd: *mut c_void, insert_after: *mut c_void, rect: Rect, flag
     }
 }
 
-fn is_window(hwnd: *mut c_void) -> bool {
+/// Whether `hwnd` names a live window; sends the window no message.
+pub(super) fn is_window(hwnd: *mut c_void) -> bool {
     // SAFETY: IsWindow accepts any pointer-shaped handle, valid or not —
     // that is the entire point of the call.
     unsafe { IsWindow(hwnd) != 0 }

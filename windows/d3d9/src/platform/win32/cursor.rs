@@ -27,7 +27,7 @@ use std::{
 use log::{Level, debug, error, log_enabled, trace, warn};
 use mtld3d_core::{
     cursor::BitmapLayout,
-    window_subclass::{Route, Unregistered, WindowSubclasses},
+    window_subclass::{Registered, Route, WindowSubclasses},
 };
 use mtld3d_shared::{
     MetalHandle, PresentClientSurfaceParams,
@@ -38,7 +38,7 @@ use mtld3d_shared::{
 use mtld3d_types::{CURSOR_SHOWING, CURSORINFO, ICONINFO, POINT};
 
 use super::fullscreen::{
-    set_window_long_ptr, set_window_long_ptr_a, window_long_ptr, window_long_ptr_a,
+    is_window, set_window_long_ptr, set_window_long_ptr_a, window_long_ptr, window_long_ptr_a,
 };
 use crate::{
     device::{
@@ -838,7 +838,7 @@ impl SystemCursorOps for SystemCursor {
         // the window on another thread cannot restore the game's procedure in
         // between, and the hook never takes itself for the procedure it wraps.
         // Replacing `GWLP_WNDPROC` sends the window no message.
-        let installed = DEVICE_INSTANCES
+        let registered = DEVICE_INSTANCES
             .lock()
             .expect("device-instances mutex poisoned")
             .register(self.hwnd as usize, dev_ptr as usize, || {
@@ -849,28 +849,28 @@ impl SystemCursorOps for SystemCursor {
                 prev_wndproc = previous.cast_unsigned();
                 prev_wndproc
             });
-        if installed {
-            let kind = if ansi { "ansi" } else { "unicode" };
-            debug!(
+        if registered == Registered::Rejoined && hook_kind(self.hwnd).is_none() {
+            mtld3d_shared::log_once_warn!(
                 target: LOG_TARGET,
-                "install_subclass: hwnd={:p} dev={:p} installed=true kind={kind} prev_wndproc={prev_wndproc:#x} scale={} window_tid={} caller_tid={}",
+                "install_subclass: hwnd={:p} joined a hook another procedure sits on top of; \
+                 the device gets the window's messages only while that procedure forwards them",
                 self.hwnd,
-                dev_ptr,
-                scale,
-                window_thread_id(self.hwnd),
-                current_thread_id(),
-            );
-        } else {
-            debug!(
-                target: LOG_TARGET,
-                "install_subclass: hwnd={:p} dev={:p} installed=false (joined the window's hook) scale={} window_tid={} caller_tid={}",
-                self.hwnd,
-                dev_ptr,
-                scale,
-                window_thread_id(self.hwnd),
-                current_thread_id(),
             );
         }
+        let installed = match registered {
+            Registered::Installed if ansi => "kind=ansi",
+            Registered::Installed => "kind=unicode",
+            Registered::Joined | Registered::Rejoined => "joined the window's hook",
+        };
+        debug!(
+            target: LOG_TARGET,
+            "install_subclass: hwnd={:p} dev={:p} outcome={registered:?} ({installed}) prev_wndproc={prev_wndproc:#x} scale={} window_tid={} caller_tid={}",
+            self.hwnd,
+            dev_ptr,
+            scale,
+            window_thread_id(self.hwnd),
+            current_thread_id(),
+        );
     }
 
     /// Unregister `dev_ptr` from this window, restoring the game's wndproc when no device is left.
@@ -879,6 +879,7 @@ impl SystemCursorOps for SystemCursor {
     /// procedure, and with the kind it is installed as. A procedure the game
     /// put on top of the hook forwards to it, so the hook stays, and the
     /// window's entry with it, forwarding to the game's original procedure.
+    /// A window that no longer exists drops its entry without a restore.
     ///
     /// Call from the device-release path before freeing `DeviceInner`, and
     /// before a retarget moves the device to another window.
@@ -888,8 +889,20 @@ impl SystemCursorOps for SystemCursor {
             .lock()
             .expect("device-instances mutex poisoned")
             .unregister(self.hwnd as usize, dev_ptr as usize, |original| {
-                restore_kind = hook_kind(self.hwnd);
-                let Some(ansi) = restore_kind else {
+                if !is_window(self.hwnd) {
+                    // A window destroyed without its `WM_NCDESTROY` reaching
+                    // the hook runs nothing more; its entry must go, or a
+                    // later window given the same handle would join it.
+                    restore_kind = Some("destroyed");
+                    return true;
+                }
+                let kind = hook_kind(self.hwnd);
+                restore_kind = Some(match kind {
+                    Some(true) => "ansi",
+                    Some(false) => "unicode",
+                    None => "none",
+                });
+                let Some(ansi) = kind else {
                     // An install that failed stored 0 and left the window's
                     // procedure alone, so its entry has nothing to keep.
                     return original == 0;
@@ -902,15 +915,10 @@ impl SystemCursorOps for SystemCursor {
                 }
                 true
             });
-        let kind = match restore_kind {
-            Some(true) => "ansi",
-            Some(false) => "unicode",
-            None => "none",
-        };
-        let refused = outcome == Unregistered::Orphaned;
+        let restore = restore_kind.map_or_else(String::new, |kind| format!(" restore_kind={kind}"));
         debug!(
             target: LOG_TARGET,
-            "uninstall_subclass: hwnd={:p} dev={dev_ptr:p} outcome={outcome:?} restore_kind={kind} refused={refused} cache_entries={}",
+            "uninstall_subclass: hwnd={:p} dev={dev_ptr:p} outcome={outcome:?}{restore} cache_entries={}",
             self.hwnd,
             self.cache.len(),
         );

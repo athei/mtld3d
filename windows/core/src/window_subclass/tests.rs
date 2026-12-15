@@ -66,8 +66,14 @@ const ORPHAN: Option<Route> = Some(Route::Orphan {
 fn a_second_device_joins_the_hook_instead_of_hooking_the_hook() {
     let mut proc = WindowProc::new();
     let mut subclasses = WindowSubclasses::default();
-    assert!(subclasses.register(WINDOW, FIRST, || proc.hook()));
-    assert!(!subclasses.register(WINDOW, SECOND, || proc.hook()));
+    assert_eq!(
+        subclasses.register(WINDOW, FIRST, || proc.hook()),
+        Registered::Installed
+    );
+    assert_eq!(
+        subclasses.register(WINDOW, SECOND, || proc.hook()),
+        Registered::Joined
+    );
     assert_eq!(
         proc.writes, 1,
         "only the first device replaces the procedure"
@@ -343,6 +349,27 @@ fn a_hook_call_with_no_device_forwards_and_is_counted() {
 }
 
 #[test]
+fn a_hold_whose_device_leaves_with_the_restore_refused_names_nobody() {
+    let mut proc = WindowProc::new();
+    let mut subclasses = WindowSubclasses::default();
+    subclasses.register(WINDOW, FIRST, || proc.hook());
+    proc.subclass();
+
+    subclasses.enter(WINDOW);
+    subclasses.hold_until_dispatch_ends(WINDOW, FIRST);
+    assert_eq!(
+        subclasses.unregister(WINDOW, FIRST, |original| proc.restore(original)),
+        Unregistered::Orphaned
+    );
+    assert_eq!(
+        subclasses.leave(WINDOW),
+        None,
+        "the holder left, though the entry stays"
+    );
+    assert_eq!(subclasses.route(WINDOW), ORPHAN);
+}
+
+#[test]
 fn a_device_rejoining_a_window_with_no_device_installs_nothing() {
     let mut proc = WindowProc::new();
     let mut subclasses = WindowSubclasses::default();
@@ -351,8 +378,9 @@ fn a_device_rejoining_a_window_with_no_device_installs_nothing() {
     subclasses.unregister(WINDOW, FIRST, |original| proc.restore(original));
     let writes = proc.writes;
 
-    assert!(
-        !subclasses.register(WINDOW, SECOND, || proc.hook()),
+    assert_eq!(
+        subclasses.register(WINDOW, SECOND, || proc.hook()),
+        Registered::Rejoined,
         "the hook still runs on the window, so the device joins it"
     );
     assert_eq!(proc.writes, writes, "the procedure is not replaced again");
@@ -399,7 +427,10 @@ fn a_destroyed_window_drops_its_entry() {
 
     // A new window under the same handle value installs the hook again.
     let mut reused = WindowProc::new();
-    assert!(subclasses.register(WINDOW, SECOND, || reused.hook()));
+    assert_eq!(
+        subclasses.register(WINDOW, SECOND, || reused.hook()),
+        Registered::Installed
+    );
     assert_eq!(reused.current, HOOK);
     assert_eq!(subclasses.forget(OTHER_WINDOW), None, "an unknown window");
 }

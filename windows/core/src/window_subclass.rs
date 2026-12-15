@@ -57,6 +57,21 @@ pub enum Route {
     Orphan { original: usize },
 }
 
+/// What [`WindowSubclasses::register`] did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Registered {
+    /// The window had no entry; the hook was installed on it.
+    Installed,
+    /// The window's entry had devices, and the device shares their hook.
+    Joined,
+    /// The window's entry had no device after a refused restore, and the device took it over.
+    ///
+    /// The hook was not the window's procedure when the restore was refused,
+    /// so it reaches the device only while the procedure on top of it still
+    /// forwards to it.
+    Rejoined,
+}
+
 /// What [`WindowSubclasses::unregister`] did.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Unregistered {
@@ -75,20 +90,24 @@ impl WindowSubclasses {
     ///
     /// `install` runs only for a window with no entry. It replaces the window
     /// procedure and returns the one it replaced, which the hook then forwards
-    /// to. Returns `true` when it ran. A window whose entry has devices, or
-    /// none after a refused restore, still runs the hook, so the device joins
-    /// it. A device already registered on the window is left where it is.
+    /// to. A window whose entry has devices, or none after a refused restore,
+    /// still runs the hook, so the device joins it. A device already
+    /// registered on the window is left where it is.
     pub fn register(
         &mut self,
         window: usize,
         device: usize,
         install: impl FnOnce() -> usize,
-    ) -> bool {
+    ) -> Registered {
         if let Some(subclass) = self.windows.get_mut(&window) {
+            if subclass.devices.is_empty() {
+                subclass.devices.push(device);
+                return Registered::Rejoined;
+            }
             if !subclass.devices.contains(&device) {
                 subclass.devices.push(device);
             }
-            return false;
+            return Registered::Joined;
         }
         let original = install();
         self.windows.insert(
@@ -100,7 +119,7 @@ impl WindowSubclasses {
                 held_until_dispatch_ends: None,
             },
         );
-        true
+        Registered::Installed
     }
 
     /// Unregister `device` from `window`, restoring the procedure when it was the last device.
