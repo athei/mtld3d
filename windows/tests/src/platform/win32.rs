@@ -235,8 +235,8 @@ pub mod os {
         pump_until_quiet, record_window_at_next_display_change, registry_display_mode,
         registry_display_refresh_hz, screen_size, send_message, set_opengl_pixel_format,
         set_parent, set_window_long, set_window_pos, show_window, spawn_suspended_child,
-        subclass_window, subclass_window_proc, window_at_display_change, window_long, window_proc,
-        window_proc_w, window_rect,
+        subclass_window, subclass_window_proc, unsubclass_window, window_at_display_change,
+        window_long, window_proc, window_proc_w, window_rect,
     };
 }
 
@@ -1177,7 +1177,7 @@ pub fn window_rect(hwnd: usize) -> Rect {
 /// # Panics
 ///
 /// Panics if a 32-bit target's procedure address does not fit `usize`, which
-/// it always does.
+/// a 32-bit address always fits.
 #[must_use]
 pub fn window_proc(hwnd: usize) -> usize {
     #[cfg(target_pointer_width = "64")]
@@ -1204,7 +1204,7 @@ pub fn window_proc(hwnd: usize) -> usize {
 /// # Panics
 ///
 /// Panics if a 32-bit target's procedure address does not fit `usize`, which
-/// it always does.
+/// a 32-bit address always fits.
 #[must_use]
 pub fn window_proc_w(hwnd: usize) -> usize {
     #[cfg(target_pointer_width = "64")]
@@ -1271,6 +1271,25 @@ pub fn subclass_window(hwnd: usize, ansi: bool) {
     // name is a NUL-terminated string valid for the call.
     let set = unsafe { SetPropA(hwnd, SUBCLASS_PREVIOUS.as_ptr(), previous) };
     assert!(set != 0, "SetPropA failed");
+}
+
+/// Take the subclass [`subclass_window`] put on `hwnd` off again, as a game does.
+///
+/// Puts back the procedure the subclass replaced through the
+/// `SetWindowLong(Ptr)` of the kind `ansi` names, which must be the kind the
+/// subclass was installed with, and must still be `hwnd`'s procedure.
+///
+/// # Panics
+///
+/// Panics if `hwnd` carries no subclass.
+pub fn unsubclass_window(hwnd: usize, ansi: bool) {
+    // SAFETY: Win32 thunk; `hwnd` is a window this process created and the
+    // name is a NUL-terminated string valid for the call.
+    let previous = unsafe { RemovePropA(hwnd, SUBCLASS_PREVIOUS.as_ptr()) };
+    assert!(previous != 0, "the window carries a subclass");
+    // SAFETY: `previous` is what the `SetWindowLong(Ptr)` of this kind
+    // returned when the subclass went on, the procedure it replaced.
+    unsafe { set_window_proc(hwnd, ansi, previous) };
 }
 
 /// The procedure [`subclass_window`] installs for the kind `ansi` names, as an address.
@@ -1360,6 +1379,9 @@ fn subclass_proc(ansi: bool, hwnd: usize, msg: u32, wparam: usize, lparam: isize
     }
 }
 
+/// A window procedure, as `call_procedure_directly` calls one.
+type WndProc = extern "system" fn(usize, u32, usize, isize) -> isize;
+
 /// Call the window procedure at `address` as a game does that never heard of `CallWindowProc`.
 ///
 /// # Safety
@@ -1381,11 +1403,7 @@ pub unsafe fn call_procedure_directly(
     // SAFETY: the caller passes the address of a window procedure or 0, and
     // `Option` of a function pointer has the size of the `usize` it is made
     // from, with 0 as `None`.
-    let procedure = unsafe {
-        core::mem::transmute::<usize, Option<extern "system" fn(usize, u32, usize, isize) -> isize>>(
-            address,
-        )
-    };
+    let procedure = unsafe { core::mem::transmute::<usize, Option<WndProc>>(address) };
     procedure.expect("a window procedure address is not null")(hwnd, msg, wparam, lparam)
 }
 

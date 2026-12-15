@@ -5,8 +5,8 @@ use mtld3d_tests::{
     os::{
         HARNESS_PROBE_REPLY, SUBCLASS_PROBE_REPLY, WM_HARNESS_PROBE, WM_SUBCLASS_PROBE,
         call_procedure_directly, harness_window_proc, harness_window_proc_w, is_window_unicode,
-        make_window_unicode, send_message, subclass_window, subclass_window_proc, window_proc,
-        window_proc_w,
+        make_window_unicode, send_message, subclass_window, subclass_window_proc,
+        unsubclass_window, window_proc, window_proc_w,
     },
 };
 
@@ -217,6 +217,53 @@ fn a_subclass_on_top_of_the_hook_stays_the_window_procedure_after_release() {
             "{kind}: the window's own procedure still receives its messages"
         );
         // The harness that created the window destroys it, through the subclass and the hook.
+        drop(second);
+        drop(harness);
+    }
+}
+
+/// A device on a window whose subclass came off again gives the window its own procedure back.
+///
+/// The first release leaves the hook under the application's subclass. Once
+/// the application takes the subclass off, through the `SetWindowLong(Ptr)`
+/// of its kind and the value that call saved, the hook is the window's
+/// procedure again. A device that comes then joins the hook, and its release
+/// puts the window's own ANSI procedure back, leaving an ANSI window. Both an
+/// ANSI subclass and a Unicode one on the ANSI harness window.
+#[test]
+fn a_device_after_the_subclass_comes_off_gives_the_window_its_procedure_back() {
+    for ansi_subclass in [true, false] {
+        let kind = if ansi_subclass {
+            "ansi subclass"
+        } else {
+            "unicode subclass"
+        };
+        let harness = Harness::new();
+        let hwnd = harness.hwnd();
+        subclass_window(hwnd, ansi_subclass);
+        assert_eq!(harness.release_device(), 0, "the device is fully released");
+        unsubclass_window(hwnd, ansi_subclass);
+
+        let second = device_on(hwnd);
+        assert_eq!(
+            second.release_device(),
+            0,
+            "the second device is fully released"
+        );
+        assert_eq!(
+            window_proc(hwnd),
+            harness_window_proc(),
+            "{kind}: the window runs its own procedure again"
+        );
+        assert!(
+            !is_window_unicode(hwnd),
+            "{kind}: the window is an ANSI window again"
+        );
+        assert_eq!(
+            send_message(hwnd, WM_HARNESS_PROBE, 0, 0),
+            HARNESS_PROBE_REPLY,
+            "{kind}: the window's own procedure receives its messages"
+        );
         drop(second);
         drop(harness);
     }
