@@ -85,6 +85,56 @@ pub enum Unregistered {
     Orphaned,
 }
 
+/// What the last device leaving a window does with the window's procedure.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RestoreAction {
+    /// The entry goes and the procedure is left as it is.
+    Drop,
+    /// The entry stays with no device, and the procedure is left as it is.
+    Keep,
+    /// The original goes back through the call of the kind `ansi` names; the entry goes.
+    Put { ansi: bool },
+}
+
+impl RestoreAction {
+    /// Whether the entry goes: what [`WindowSubclasses::unregister`]'s `restore` returns.
+    #[must_use]
+    pub const fn drops_entry(&self) -> bool {
+        !matches!(self, Self::Keep)
+    }
+}
+
+/// What the last device leaving a window does, from what the window reads back.
+///
+/// `alive` is whether the window still exists, `hook_kind` the kind the hook
+/// is the window's current procedure as (`true` for ANSI; `None` when it is
+/// not the current procedure), and `original` the procedure the hook replaced.
+///
+/// - A window that no longer exists runs nothing more. Its entry goes, or a
+///   later window given the same handle value would join it without
+///   installing the hook.
+/// - An install that failed stored 0 and left the procedure alone, so there
+///   is nothing to put back and nothing to keep.
+/// - A hook that is not the current procedure sits under one the application
+///   installed, which forwards to it; putting the original back would cut
+///   that procedure out of the chain, so the entry stays and keeps forwarding.
+/// - Otherwise the original goes back through the call of the kind the hook
+///   was installed as, the kind its value was handed out in.
+#[must_use]
+pub const fn restore_action(
+    alive: bool,
+    hook_kind: Option<bool>,
+    original: usize,
+) -> RestoreAction {
+    if !alive || original == 0 {
+        return RestoreAction::Drop;
+    }
+    match hook_kind {
+        Some(ansi) => RestoreAction::Put { ansi },
+        None => RestoreAction::Keep,
+    }
+}
+
 impl WindowSubclasses {
     /// Register `device` on `window`, installing the hook on a window the registry does not know.
     ///

@@ -415,6 +415,45 @@ fn a_later_detach_tries_the_restore_again() {
 }
 
 #[test]
+fn a_window_that_no_longer_exists_drops_its_entry_without_a_write() {
+    for hook_kind in [None, Some(true), Some(false)] {
+        assert_eq!(
+            restore_action(false, hook_kind, GAME_PROC),
+            RestoreAction::Drop,
+            "hook kind {hook_kind:?}"
+        );
+    }
+}
+
+#[test]
+fn an_install_that_failed_leaves_nothing_to_put_back_or_keep() {
+    for hook_kind in [None, Some(true), Some(false)] {
+        assert_eq!(
+            restore_action(true, hook_kind, 0),
+            RestoreAction::Drop,
+            "hook kind {hook_kind:?}"
+        );
+    }
+}
+
+#[test]
+fn a_hook_under_another_procedure_keeps_its_entry() {
+    let action = restore_action(true, None, GAME_PROC);
+    assert_eq!(action, RestoreAction::Keep);
+    assert!(!action.drops_entry());
+}
+
+#[test]
+fn a_current_hook_puts_the_original_back_as_its_own_kind() {
+    for ansi in [true, false] {
+        let action = restore_action(true, Some(ansi), GAME_PROC);
+        assert_eq!(action, RestoreAction::Put { ansi });
+        assert!(action.drops_entry());
+    }
+    assert!(RestoreAction::Drop.drops_entry());
+}
+
+#[test]
 fn a_destroyed_window_drops_its_entry() {
     let mut proc = WindowProc::new();
     let mut subclasses = WindowSubclasses::default();

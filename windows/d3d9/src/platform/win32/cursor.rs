@@ -27,7 +27,7 @@ use std::{
 use log::{Level, debug, error, log_enabled, trace, warn};
 use mtld3d_core::{
     cursor::BitmapLayout,
-    window_subclass::{Registered, Route, WindowSubclasses},
+    window_subclass::{Registered, RestoreAction, Route, WindowSubclasses, restore_action},
 };
 use mtld3d_shared::{
     MetalHandle, PresentClientSurfaceParams,
@@ -857,14 +857,14 @@ impl SystemCursorOps for SystemCursor {
                 self.hwnd,
             );
         }
-        let installed = match registered {
-            Registered::Installed if ansi => "kind=ansi",
-            Registered::Installed => "kind=unicode",
-            Registered::Joined | Registered::Rejoined => "joined the window's hook",
+        let kind = if ansi { "ansi" } else { "unicode" };
+        let detail = match registered {
+            Registered::Installed => format_args!("kind={kind} prev_wndproc={prev_wndproc:#x}"),
+            Registered::Joined | Registered::Rejoined => format_args!("joined the window's hook"),
         };
         debug!(
             target: LOG_TARGET,
-            "install_subclass: hwnd={:p} dev={:p} outcome={registered:?} ({installed}) prev_wndproc={prev_wndproc:#x} scale={} window_tid={} caller_tid={}",
+            "install_subclass: hwnd={:p} dev={:p} outcome={registered:?} ({detail}) scale={} window_tid={} caller_tid={}",
             self.hwnd,
             dev_ptr,
             scale,
@@ -884,41 +884,32 @@ impl SystemCursorOps for SystemCursor {
     /// Call from the device-release path before freeing `DeviceInner`, and
     /// before a retarget moves the device to another window.
     fn detach(&self, dev_ptr: *mut DeviceInner) {
-        let mut restore_kind = None;
+        let mut action = None;
         let outcome = DEVICE_INSTANCES
             .lock()
             .expect("device-instances mutex poisoned")
             .unregister(self.hwnd as usize, dev_ptr as usize, |original| {
-                if !is_window(self.hwnd) {
-                    // A window destroyed without its `WM_NCDESTROY` reaching
-                    // the hook runs nothing more; its entry must go, or a
-                    // later window given the same handle would join it.
-                    restore_kind = Some("destroyed");
-                    return true;
-                }
-                let kind = hook_kind(self.hwnd);
-                restore_kind = Some(match kind {
-                    Some(true) => "ansi",
-                    Some(false) => "unicode",
-                    None => "none",
-                });
-                let Some(ansi) = kind else {
-                    // An install that failed stored 0 and left the window's
-                    // procedure alone, so its entry has nothing to keep.
-                    return original == 0;
-                };
-                if original != 0 {
+                let decided = restore_action(is_window(self.hwnd), hook_kind(self.hwnd), original);
+                if let RestoreAction::Put { ansi } = decided {
                     // SAFETY: `original` is what the `Set` call of this kind
                     // returned when it installed the hook, the window's own
                     // procedure value of that kind.
                     unsafe { set_window_proc(self.hwnd, ansi, original.cast_signed()) };
                 }
-                true
+                let drops = decided.drops_entry();
+                action = Some(decided);
+                drops
             });
-        let restore = restore_kind.map_or_else(String::new, |kind| format!(" restore_kind={kind}"));
+        let restore = match action {
+            None => "-",
+            Some(RestoreAction::Drop) => "drop",
+            Some(RestoreAction::Keep) => "keep",
+            Some(RestoreAction::Put { ansi: true }) => "put_ansi",
+            Some(RestoreAction::Put { ansi: false }) => "put_unicode",
+        };
         debug!(
             target: LOG_TARGET,
-            "uninstall_subclass: hwnd={:p} dev={dev_ptr:p} outcome={outcome:?}{restore} cache_entries={}",
+            "uninstall_subclass: hwnd={:p} dev={dev_ptr:p} outcome={outcome:?} restore={restore} cache_entries={}",
             self.hwnd,
             self.cache.len(),
         );
