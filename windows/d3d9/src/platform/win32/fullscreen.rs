@@ -550,6 +550,7 @@ unsafe extern "system" {
     fn GetMonitorInfoW(monitor: *mut c_void, info: *mut MonitorInfo) -> i32;
     fn GetSystemDpiForProcess(process: *mut c_void) -> u32;
     fn GetWindowDpiAwarenessContext(hwnd: *mut c_void) -> *mut c_void;
+    fn GetWindowLongW(hwnd: *mut c_void, index: i32) -> i32;
     fn GetWindowRect(hwnd: *mut c_void, rect: *mut Rect) -> i32;
     fn IsWindow(hwnd: *mut c_void) -> i32;
     fn IsZoomed(hwnd: *mut c_void) -> i32;
@@ -570,8 +571,10 @@ unsafe extern "system" {
 // `GetWindowLongW` and `GetWindowLongA` (the header is a #define alias).
 // Declare one Rust-side `*WindowLongPtr*` symbol per arch and route the
 // 32-bit ones through `#[link_name]` so the call sites stay uniform. Window
-// styles ride the same entry points: they are 32-bit values either way, and
-// both Windows and Wine truncate.
+// styles ride the same `Set` entry point: they are 32-bit values either way,
+// and both Windows and Wine truncate. They are read through `GetWindowLongW`,
+// which answers the 32-bit `GWL_*` longs on both arches; on 32-bit the
+// pointer-sized Unicode read goes through it too, so it is declared once.
 #[cfg(target_pointer_width = "64")]
 #[link(name = "user32")]
 unsafe extern "system" {
@@ -588,8 +591,6 @@ unsafe extern "system" {
     fn SetWindowLongPtrW(hwnd: *mut c_void, index: i32, new_long: isize) -> isize;
     #[link_name = "SetWindowLongA"]
     fn SetWindowLongPtrA(hwnd: *mut c_void, index: i32, new_long: isize) -> isize;
-    #[link_name = "GetWindowLongW"]
-    fn GetWindowLongPtrW(hwnd: *mut c_void, index: i32) -> isize;
     #[link_name = "GetWindowLongA"]
     fn GetWindowLongPtrA(hwnd: *mut c_void, index: i32) -> isize;
 }
@@ -622,13 +623,26 @@ pub(super) unsafe fn set_window_long_ptr_a(hwnd: *mut c_void, index: i32, new: i
     unsafe { SetWindowLongPtrA(hwnd, index, new) }
 }
 
-/// One of a window's `GWL_*` / `GWLP_*` longs, read through the Unicode call; 0 for no window.
+/// One of a window's `GWLP_*` longs, read through the Unicode call; 0 for no window.
 ///
 /// A procedure of the other kind reads back as a handle, not as its address.
+/// On 32-bit the read is [`window_long`]'s `GetWindowLongW`, whose LONG is
+/// pointer-sized there.
+///
+/// # Panics
+///
+/// Never: a 32-bit LONG fits a 32-bit `isize`.
 pub(super) fn window_long_ptr(hwnd: *mut c_void, index: i32) -> isize {
-    // SAFETY: GetWindowLongPtrW (or GetWindowLongW on 32-bit) accepts any
-    // HWND and index, sends no message, and answers 0 for an invalid window.
-    unsafe { GetWindowLongPtrW(hwnd, index) }
+    #[cfg(target_pointer_width = "64")]
+    {
+        // SAFETY: GetWindowLongPtrW accepts any HWND and index, sends no
+        // message, and answers 0 for an invalid window.
+        unsafe { GetWindowLongPtrW(hwnd, index) }
+    }
+    #[cfg(target_pointer_width = "32")]
+    {
+        isize::try_from(window_long(hwnd, index).cast_signed()).expect("a LONG fits isize")
+    }
 }
 
 /// [`window_long_ptr`] through the ANSI call.
@@ -690,14 +704,10 @@ fn primary_monitor_rect() -> Option<Rect> {
     (ok != 0).then_some(info.rc_monitor)
 }
 
-/// One of a window's 32-bit `GWL_*` longs, as a bit mask; 0 for an invalid window.
-///
-/// The value is the low 32 bits of the pointer-sized read, which a 64-bit
-/// user32 may hand out sign-extended or zero-extended.
 fn window_long(hwnd: *mut c_void, index: i32) -> u32 {
-    let value = u64::try_from(window_long_ptr(hwnd, index).cast_unsigned())
-        .expect("a pointer-sized long fits u64");
-    u32::try_from(value & 0xFFFF_FFFF).expect("the low 32 bits fit u32")
+    // SAFETY: GetWindowLongW accepts any HWND and a documented index;
+    // returns 0 for an invalid window.
+    unsafe { GetWindowLongW(hwnd, index) }.cast_unsigned()
 }
 
 fn set_window_long(hwnd: *mut c_void, index: i32, value: u32) {
