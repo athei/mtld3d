@@ -190,6 +190,16 @@ class AnalyzerTests(unittest.TestCase):
                 if not passes:
                     self.assertIn(f"asked for the {hz} Hz mode", errors[0])
 
+    def test_a_run_with_no_display_rate_before_the_measured_frames_is_refused(self):
+        write_run(self.root / "run")
+        log = self.root / "run/clock_measure-0.log"
+        lines = log.read_text().splitlines()
+        # The attach line, the run's only `display at`, after every frame.
+        attach = lines.pop(1)
+        log.write_text("\n".join(lines + [attach]) + "\n")
+        with self.assertRaisesRegex(clock.AnalysisError, "no `display at <N> Hz` before the first measured"):
+            clock.analyze(self.root / "run")
+
     def test_fewer_than_three_returns_are_refused(self):
         write_run(self.root / "run")
         (self.root / "run/returns-us.txt").write_text("0.0\n8333.3\n")
@@ -633,6 +643,22 @@ if busy.exists():
         self.assertNotIn(stale, report)
         self.assertIn("| full50_50hz | this | 1 | 50 |", report)
         self.assertIn("| exit 1 |", report)
+
+    def test_the_report_fails_a_modeset_run_it_cannot_analyze_after_dropping_its_mode_errors(self):
+        code, out = self.run_batch("full50_50hz", ("this", "v-base", "/x/base"), modeset=True)
+        self.assertEqual(code, 0)
+        [path] = (out / "runs").glob("*/run.json")
+        status = json.loads(path.read_text())
+        status["errors"] = ["the case asked for the 50 Hz mode and the layer's last `display at` line "
+                            "names 120 Hz"]
+        path.write_text(json.dumps(status))
+        (path.parent / "meta.txt").unlink()
+        with contextlib.redirect_stdout(io.StringIO()):
+            failed = clock.command_report(argparse.Namespace(dir=str(out)))
+        self.assertEqual(failed, 1)
+        report = (out / "report.md").read_text()
+        self.assertNotIn("the case asked for", report)
+        self.assertIn("meta.txt is missing; the probe did not finish", report)
 
     def test_an_emulated_run_is_not_held_to_the_asked_mode(self):
         code, out = self.run_batch("panel60_60hz", ("this", "v-base", "/x/base"))

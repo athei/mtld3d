@@ -226,7 +226,11 @@ def analyze(d):
         raise AnalysisError(f"{d}: {len(seqs)} clocked frames, none after the {warm} of the warm-up")
     # The rate the measured frames ran at: the last one logged before the
     # first of them, and any the display switched to before the last.
-    first, last = frames[win[0]]["line"], frames[win[-1]]["end"]
+    # A frame's `clock:` lines can interleave with its neighbours', so the
+    # window spans the extremes of all its frames' lines, not the lines of
+    # its first and last seq.
+    first = min(frames[seq]["line"] for seq in win)
+    last = max(frames[seq]["end"] for seq in win)
     before = [hz for number, hz in rates if number < first]
     if not before:
         raise AnalysisError(f"{d}: the layer logged no `display at <N> Hz` before the first measured frame")
@@ -1088,17 +1092,20 @@ def command_report(args):
     for case in plan["cases"]:
         for status in by_case.get(case, []):
             rundir = next((out / "runs").glob(f"{status['index']:02d}-*"))
+            analysis_error = None
             try:
                 r = analyze(rundir)
             except AnalysisError as error:
-                r = None
-                if not status["errors"]:
-                    status["errors"].append(str(error))
+                r, analysis_error = None, str(error)
             if plan.get("modeset"):
                 # The errors read from the logs follow this analyzer, not the
                 # one that wrote run.json.
                 status["errors"] = ([e for e in status["errors"] if not e.startswith(MODESET_ERRORS)]
                                     + modeset_errors(rundir, r))
+            # Appended after the filter: a run without numbers fails even when
+            # run.json held only mode-set errors, which the filter drops.
+            if analysis_error and analysis_error not in status["errors"]:
+                status["errors"].append(analysis_error)
             if r:
                 (rundir / "summary.txt").write_text("\n".join(r["lines"]) + "\n")
                 images.setdefault(status["leg"], set()).add(r["image"])
