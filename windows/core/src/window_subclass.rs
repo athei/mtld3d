@@ -7,6 +7,14 @@
 //! every message would then call the hook again until the stack overflows.
 //! Messages go to the first device still registered, and the window gets its
 //! own procedure back when the last device leaves, in whichever order they go.
+//!
+//! The procedure goes back only while the hook is still the window's
+//! procedure. When the application has put a procedure of its own on top of
+//! the hook, that procedure forwards to the hook, and restoring the original
+//! would cut it out of the chain. The window then keeps its entry with no
+//! device: the hook still forwards every message to the original, a device
+//! that comes back joins the entry without installing again, and the window's
+//! destruction drops it.
 
 use rustc_hash::FxHashMap;
 
@@ -20,6 +28,9 @@ pub struct WindowSubclasses {
 }
 
 /// One window's hook: the procedure it replaced and the devices sharing it.
+///
+/// An entry with no device is a hook whose restore was refused: it forwards
+/// to `original` until a device joins it again or the window is destroyed.
 struct Subclass {
     /// The procedure the hook forwards to, which the last device puts back.
     original: usize,
@@ -29,19 +40,44 @@ struct Subclass {
     ///
     /// A message the game's procedure handles can send the window further
     /// messages before it returns, each of which runs the hook again inside
-    /// the first call; zero means no message is being dispatched.
+    /// the first call; zero means no message is being dispatched. Calls with
+    /// no device to route to are counted too, so a device that joins during
+    /// a dispatch sees its outermost call.
     depth: u32,
     /// The device to tell once the outermost hook call on this window has returned.
     held_until_dispatch_ends: Option<usize>,
 }
 
+/// Where a hook call on a window the registry knows goes.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Route {
+    /// `device` handles the message, then the hook forwards to `original`.
+    Device { device: usize, original: usize },
+    /// No device is left on the window; the hook forwards to `original` alone.
+    Orphan { original: usize },
+}
+
+/// What [`WindowSubclasses::unregister`] did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Unregistered {
+    /// The device was not registered on the window; nothing changed.
+    NotRegistered,
+    /// Other devices stay on the window, and the hook with them.
+    Shared,
+    /// The last device left and the window has its own procedure back.
+    Restored,
+    /// The last device left, the restore was refused, and the entry stays with no device.
+    Orphaned,
+}
+
 impl WindowSubclasses {
-    /// Register `device` on `window`, installing the hook when no device holds the window yet.
+    /// Register `device` on `window`, installing the hook on a window the registry does not know.
     ///
-    /// `install` runs only for the first device on the window. It replaces the
-    /// window procedure and returns the one it replaced, which the hook then
-    /// forwards to. Returns `true` when it ran. A device already registered
-    /// on the window is left where it is.
+    /// `install` runs only for a window with no entry. It replaces the window
+    /// procedure and returns the one it replaced, which the hook then forwards
+    /// to. Returns `true` when it ran. A window whose entry has devices, or
+    /// none after a refused restore, still runs the hook, so the device joins
+    /// it. A device already registered on the window is left where it is.
     pub fn register(
         &mut self,
         window: usize,
@@ -70,42 +106,53 @@ impl WindowSubclasses {
     /// Unregister `device` from `window`, restoring the procedure when it was the last device.
     ///
     /// `restore` runs only when no device is left on the window, with the
-    /// procedure the first device's hook replaced. Returns `true` when it ran.
-    /// A device not registered on the window changes nothing.
+    /// procedure the first device's hook replaced. It returns `true` when the
+    /// window no longer runs the hook, and the entry goes; `false` keeps the
+    /// entry with no device, so the hook still finds the procedure it forwards
+    /// to, and the next device to leave the window tries the restore again.
     pub fn unregister(
         &mut self,
         window: usize,
         device: usize,
-        restore: impl FnOnce(usize),
-    ) -> bool {
+        restore: impl FnOnce(usize) -> bool,
+    ) -> Unregistered {
         let Some(subclass) = self.windows.get_mut(&window) else {
-            return false;
+            return Unregistered::NotRegistered;
         };
-        subclass.devices.retain(|&registered| registered != device);
+        let Some(index) = subclass
+            .devices
+            .iter()
+            .position(|&registered| registered == device)
+        else {
+            return Unregistered::NotRegistered;
+        };
+        subclass.devices.remove(index);
         if !subclass.devices.is_empty() {
-            return false;
+            return Unregistered::Shared;
         }
-        let original = subclass.original;
+        if !restore(subclass.original) {
+            return Unregistered::Orphaned;
+        }
         self.windows.remove(&window);
-        restore(original);
-        true
+        Unregistered::Restored
     }
 
-    /// The device a message on `window` goes to, and the procedure the hook forwards to.
-    ///
-    /// `None` for a window no device holds.
+    /// Where a message on `window` goes; `None` for a window the registry does not know.
     #[must_use]
-    pub fn route(&self, window: usize) -> Option<(usize, usize)> {
+    pub fn route(&self, window: usize) -> Option<Route> {
         let subclass = self.windows.get(&window)?;
-        let device = *subclass.devices.first()?;
-        Some((device, subclass.original))
+        let original = subclass.original;
+        Some(match subclass.devices.first() {
+            Some(&device) => Route::Device { device, original },
+            None => Route::Orphan { original },
+        })
     }
 
     /// [`Self::route`] for a hook call that starts on `window`, counted until [`Self::leave`].
     ///
-    /// `None` for a window no device holds, and then nothing is counted and
-    /// the call has no [`Self::leave`] to make.
-    pub fn enter(&mut self, window: usize) -> Option<(usize, usize)> {
+    /// `None` for a window the registry does not know, and then nothing is
+    /// counted and the call has no [`Self::leave`] to make.
+    pub fn enter(&mut self, window: usize) -> Option<Route> {
         let route = self.route(window)?;
         let subclass = self.windows.get_mut(&window)?;
         subclass.depth = subclass.depth.saturating_add(1);
@@ -114,8 +161,8 @@ impl WindowSubclasses {
 
     /// Have the running outermost hook call on `window` name `device` when it returns.
     ///
-    /// A window no device holds keeps nothing. A later hold in the same
-    /// dispatch replaces an earlier one.
+    /// A window the registry does not know keeps nothing. A later hold in the
+    /// same dispatch replaces an earlier one.
     pub fn hold_until_dispatch_ends(&mut self, window: usize, device: usize) {
         if let Some(subclass) = self.windows.get_mut(&window) {
             subclass.held_until_dispatch_ends = Some(device);
@@ -126,9 +173,9 @@ impl WindowSubclasses {
     ///
     /// When it was the outermost one, returns the device the dispatch was
     /// held for, if that device is still registered on the window. `None`
-    /// for a nested call, a dispatch nothing held, and a window no device
-    /// holds any more: a window whose last device left drops its count with
-    /// its registration.
+    /// for a nested call, a dispatch nothing held, and a window the registry
+    /// no longer knows: a window whose procedure was restored, or which was
+    /// destroyed, drops its count with its entry.
     pub fn leave(&mut self, window: usize) -> Option<usize> {
         let subclass = self.windows.get_mut(&window)?;
         subclass.depth = subclass.depth.saturating_sub(1);
@@ -136,6 +183,21 @@ impl WindowSubclasses {
             return None;
         }
         let device = subclass.held_until_dispatch_ends.take()?;
+        subclass.devices.contains(&device).then_some(device)
+    }
+
+    /// Drop `window`'s entry, devices and all, once the window is destroyed.
+    ///
+    /// No message reaches a window after its destruction, so the entry routes
+    /// nothing more, and a later window given the same `HWND` value has to
+    /// install the hook rather than join a stale entry. Returns the device a
+    /// dispatch still running on the window was held for, if that device is
+    /// still registered, since that dispatch's [`Self::leave`] will find no
+    /// entry. A device registered on the window leaves it later as
+    /// [`Unregistered::NotRegistered`].
+    pub fn forget(&mut self, window: usize) -> Option<usize> {
+        let subclass = self.windows.remove(&window)?;
+        let device = subclass.held_until_dispatch_ends?;
         subclass.devices.contains(&device).then_some(device)
     }
 

@@ -2,11 +2,12 @@
 //!
 //! It does the Win32 work of the `SetCursor*` / `ShowCursor` entry points in
 //! `device/cursor.rs`, whose `CursorState` keeps the D3D9 rules and holds a
-//! [`SystemCursor`], and holds `cursor_wnd_proc`. Games that rely on the
-//! Win32 cursor (hiding the OS pointer while they render their own sprite over
-//! it) get the behaviour they expect.
+//! [`SystemCursor`], and holds the window hook, `cursor_wnd_proc` and
+//! `cursor_wnd_proc_a` around `hook_wnd_proc`. Games that rely on the Win32
+//! cursor (hiding the OS pointer while they render their own sprite over it)
+//! get the behaviour they expect.
 //!
-//! **Per-window back-pointers.** `CallWindowProcW` can't pass per-device user
+//! **Per-window back-pointers.** `CallWindowProc` can't pass per-device user
 //! data through, so the subclass maps each window's `HWND` to its owning
 //! `DeviceInner` in `DEVICE_INSTANCES`. Two devices may exist at once, and a
 //! single global back-pointer would be wrong the moment they do, so the lookup
@@ -24,7 +25,10 @@ use std::{
 };
 
 use log::{Level, debug, error, log_enabled, trace, warn};
-use mtld3d_core::{cursor::BitmapLayout, window_subclass::WindowSubclasses};
+use mtld3d_core::{
+    cursor::BitmapLayout,
+    window_subclass::{Route, Unregistered, WindowSubclasses},
+};
 use mtld3d_shared::{
     MetalHandle, PresentClientSurfaceParams,
     bounded_cache::BoundedCache,
@@ -33,7 +37,9 @@ use mtld3d_shared::{
 };
 use mtld3d_types::{CURSOR_SHOWING, CURSORINFO, ICONINFO, POINT};
 
-use super::fullscreen::set_window_long_ptr;
+use super::fullscreen::{
+    set_window_long_ptr, set_window_long_ptr_a, window_long_ptr, window_long_ptr_a,
+};
 use crate::{
     device::{
         DeviceInner,
@@ -69,7 +75,6 @@ unsafe extern "system" {
     fn DefWindowProcW(hwnd: *mut c_void, msg: u32, wp: usize, lp: isize) -> isize;
     fn DefWindowProcA(hwnd: *mut c_void, msg: u32, wp: usize, lp: isize) -> isize;
     fn IsWindowUnicode(hwnd: *mut c_void) -> i32;
-    fn IsWindow(hwnd: *mut c_void) -> i32;
     fn PostMessageW(hwnd: *mut c_void, msg: u32, wp: usize, lp: isize) -> i32;
     fn GetCursor() -> *mut c_void;
     fn GetCursorInfo(info: *mut CURSORINFO) -> i32;
@@ -92,22 +97,6 @@ unsafe extern "system" {
 unsafe extern "system" {
     #[link_name = "GetClassLongW"]
     fn GetClassLongPtrW(hwnd: *mut c_void, index: i32) -> usize;
-}
-
-// `SetWindowLongPtrA` only exists on 64-bit Windows; 32-bit user32 exports
-// `SetWindowLongA`. One Rust-side symbol per arch, as for the `W` call in
-// `fullscreen.rs`.
-#[cfg(target_pointer_width = "64")]
-#[link(name = "user32")]
-unsafe extern "system" {
-    fn SetWindowLongPtrA(hwnd: *mut c_void, index: i32, new_long: isize) -> isize;
-}
-
-#[cfg(target_pointer_width = "32")]
-#[link(name = "user32")]
-unsafe extern "system" {
-    #[link_name = "SetWindowLongA"]
-    fn SetWindowLongPtrA(hwnd: *mut c_void, index: i32, new_long: isize) -> isize;
 }
 
 #[link(name = "kernel32")]
@@ -209,16 +198,38 @@ fn window_thread_id(hwnd: *mut c_void) -> u32 {
 
 /// Whether `hwnd`'s current procedure is an ANSI one.
 ///
-/// An invalid window reads as Unicode, the kind every call here used before
-/// the two were told apart.
+/// An invalid window reads as ANSI. Nothing is installed on it either way:
+/// the `Set` call that follows fails on an invalid window.
 fn window_is_ansi(hwnd: *mut c_void) -> bool {
     // SAFETY: IsWindowUnicode accepts any HWND and returns FALSE for an
     // invalid one.
-    let unicode = unsafe { IsWindowUnicode(hwnd) } != 0;
-    // SAFETY: IsWindow accepts any HWND; it tells an invalid window apart
-    // from an ANSI one.
-    let valid = unsafe { IsWindow(hwnd) } != 0;
-    valid && !unicode
+    unsafe { IsWindowUnicode(hwnd) == 0 }
+}
+
+/// The hook's entry point of the kind `ansi` names, as the value `GWLP_WNDPROC` holds.
+fn hook_procedure(ansi: bool) -> isize {
+    if ansi {
+        cursor_wnd_proc_a as *const () as isize
+    } else {
+        cursor_wnd_proc as *const () as isize
+    }
+}
+
+/// The kind the hook is `hwnd`'s current procedure as, `true` for ANSI; `None` when it is not.
+///
+/// Each kind's `GetWindowLong(Ptr)` hands a procedure of its own kind out as
+/// its address and one of the other kind as a handle, so exactly the read of
+/// the kind the hook was installed as returns the hook's own address. A
+/// procedure the application put on top of the hook, or an invalid window,
+/// matches neither.
+fn hook_kind(hwnd: *mut c_void) -> Option<bool> {
+    if window_long_ptr_a(hwnd, GWLP_WNDPROC) == hook_procedure(true) {
+        Some(true)
+    } else if window_long_ptr(hwnd, GWLP_WNDPROC) == hook_procedure(false) {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 /// Replace `hwnd`'s window procedure with one of the kind `ansi` names, returning the previous one.
@@ -227,13 +238,20 @@ fn window_is_ansi(hwnd: *mut c_void) -> bool {
 /// character set out as a handle, not as an address, both from the `Set` call
 /// and from every later `GetWindowLong`. A game that calls what it read
 /// without `CallWindowProc` then jumps to the handle.
-fn set_window_proc(hwnd: *mut c_void, ansi: bool, new: isize) -> isize {
+///
+/// # Safety
+///
+/// `new` must be a window procedure user32 may call on the window's thread
+/// for as long as it stays the window's procedure: one of the hook's entry
+/// points, or a procedure value user32 returned for this window from a call
+/// of the same kind.
+unsafe fn set_window_proc(hwnd: *mut c_void, ansi: bool, new: isize) -> isize {
     if ansi {
-        // SAFETY: SetWindowLongPtrA (or SetWindowLongA on 32-bit) accepts any
-        // HWND and isize; documented to return the previous value.
-        unsafe { SetWindowLongPtrA(hwnd, GWLP_WNDPROC, new) }
+        // SAFETY: the caller vouches for `new` as a procedure of this kind.
+        unsafe { set_window_long_ptr_a(hwnd, GWLP_WNDPROC, new) }
     } else {
-        set_window_long_ptr(hwnd, GWLP_WNDPROC, new)
+        // SAFETY: as above.
+        unsafe { set_window_long_ptr(hwnd, GWLP_WNDPROC, new) }
     }
 }
 
@@ -256,7 +274,14 @@ fn post_message(hwnd: *mut c_void, msg: u32, wp: usize, lp: isize) {
     }
 }
 
-fn call_window_proc(
+/// Forward a message to `prev_proc` with the `CallWindowProc` of the kind `ansi` names.
+///
+/// # Safety
+///
+/// `prev_proc` must be a procedure value user32 returned for `hwnd` from a
+/// `SetWindowLong(Ptr)` call of the same kind, which is either a procedure's
+/// address or a handle `CallWindowProc` resolves.
+unsafe fn call_window_proc(
     ansi: bool,
     prev_proc: *mut c_void,
     hwnd: *mut c_void,
@@ -265,12 +290,11 @@ fn call_window_proc(
     lp: isize,
 ) -> isize {
     if ansi {
-        // SAFETY: CallWindowProcA forwards to a documented WNDPROC; the
-        // subclass-install path stored `prev_proc` from the
-        // `SetWindowLongPtrA` call.
+        // SAFETY: the caller vouches for `prev_proc` as a value the ANSI
+        // `SetWindowLong(Ptr)` returned, which CallWindowProcA calls.
         unsafe { CallWindowProcA(prev_proc, hwnd, msg, wp, lp) }
     } else {
-        // SAFETY: as above, with `prev_proc` from `SetWindowLongPtrW`.
+        // SAFETY: as above, from the Unicode call.
         unsafe { CallWindowProcW(prev_proc, hwnd, msg, wp, lp) }
     }
 }
@@ -335,6 +359,8 @@ const WM_ACTIVATEAPP: u32 = 0x001C;
 const WM_SIZE: u32 = 0x0005;
 const WM_DISPLAYCHANGE: u32 = 0x007E;
 const WM_WINDOWPOSCHANGED: u32 = 0x0047;
+/// `WM_NCDESTROY`: the last message a window's procedure receives.
+const WM_NCDESTROY: u32 = 0x0082;
 
 /// Byte offset of `flags` in the Win32 `WINDOWPOS` a `WM_WINDOWPOSCHANGED` points at.
 ///
@@ -370,15 +396,17 @@ const WM_APP_REACTIVATE_FULLSCREEN: u32 = 0x8000 + 0x03DA;
 /// Devices are held as raw pointers widened to `usize`. A device registers in
 /// `SystemCursor::attach` during `CreateDevice` and a retarget, and leaves in
 /// `SystemCursor::detach` during release and a retarget.
-/// `cursor_wnd_proc` looks up its own `hwnd` here to find the device a message
-/// goes to and the procedure to forward to: `CallWindowProcW` can't pass
+/// `hook_wnd_proc` looks up its own `hwnd` here to find the device a message
+/// goes to and the procedure to forward to: `CallWindowProc` can't pass
 /// per-device user data, and a window procedure has no key but the `HWND`.
 /// Two devices may share one window, so only the first one replaces the
-/// procedure and the last one to leave puts it back
+/// procedure and the last one to leave puts it back while the hook is still
+/// the window's procedure; otherwise the entry stays with no device, so the
+/// hook keeps forwarding, until the window is destroyed
 /// ([`mtld3d_core::window_subclass`]). Each window's entry also counts the
-/// calls of `cursor_wnd_proc` running on it, which only the window procedure
-/// knows of and which belong to the window rather than to a device, and names
-/// the device to tell when the outermost one returns (`HookCall`).
+/// calls of the hook running on it, which only the window procedure knows of
+/// and which belong to the window rather than to a device, and names the
+/// device to tell when the outermost one returns (`HookCall`).
 static DEVICE_INSTANCES: LazyLock<Mutex<WindowSubclasses>> =
     LazyLock::new(|| Mutex::new(WindowSubclasses::default()));
 
@@ -782,17 +810,18 @@ impl SystemCursorOps for SystemCursor {
     /// Nothing to follow: an `HCURSOR` is sized in pixels, which the upscale already chose.
     fn note_backing_scale(&mut self, _backing_scale: u32) {}
 
-    /// Subclass the game's hwnd so `WM_SETCURSOR` / `WM_ACTIVATE` route through `cursor_wnd_proc`.
+    /// Subclass the game's hwnd so `WM_SETCURSOR` / `WM_ACTIVATE` route through the hook.
     ///
     /// `scale` only reaches the log line. The metal view is not used: the
     /// cursor rides the window's messages, not the view.
     ///
     /// Registers `dev_ptr` in `DEVICE_INSTANCES` under this window's `HWND`, so
     /// the subclass can resolve the device from the window a message arrived
-    /// on. Only the first device on a window replaces its procedure; a device
-    /// joining a window another live device already subclasses shares that
-    /// hook, and messages keep going to the first device until it leaves.
-    /// No-op if `hwnd` was never captured or `dev_ptr` is null.
+    /// on. Only the first device on a window replaces its procedure, with the
+    /// hook's entry point of the window's own kind; a device joining a window
+    /// whose hook is still installed shares that hook, and messages keep going
+    /// to the first device until it leaves. No-op if `hwnd` was never captured
+    /// or `dev_ptr` is null.
     fn attach(&self, dev_ptr: *mut DeviceInner, scale: u32, _view: MetalHandle<NSViewKind>) {
         if self.hwnd.is_null() || dev_ptr.is_null() {
             mtld3d_shared::log_once_warn!(
@@ -804,13 +833,7 @@ impl SystemCursorOps for SystemCursor {
             return;
         }
         let mut prev_wndproc = 0;
-        // The hook is installed as a procedure of the window's own kind.
         let ansi = window_is_ansi(self.hwnd);
-        let hook = if ansi {
-            cursor_wnd_proc_a as *const () as isize
-        } else {
-            cursor_wnd_proc as *const () as isize
-        };
         // The lock is held across the procedure swap so that a device leaving
         // the window on another thread cannot restore the game's procedure in
         // between, and the hook never takes itself for the procedure it wraps.
@@ -819,39 +842,75 @@ impl SystemCursorOps for SystemCursor {
             .lock()
             .expect("device-instances mutex poisoned")
             .register(self.hwnd as usize, dev_ptr as usize, || {
-                prev_wndproc = set_window_proc(self.hwnd, ansi, hook).cast_unsigned();
+                // SAFETY: the hook's entry point of the kind installed; it is
+                // a `WNDPROC` that lives as long as the image, which the first
+                // `CreateDevice` pinned.
+                let previous = unsafe { set_window_proc(self.hwnd, ansi, hook_procedure(ansi)) };
+                prev_wndproc = previous.cast_unsigned();
                 prev_wndproc
             });
-        debug!(
-            target: LOG_TARGET,
-            "install_subclass: hwnd={:p} dev={:p} installed={installed} ansi={ansi} prev_wndproc={prev_wndproc:#x} scale={} window_tid={} caller_tid={}",
-            self.hwnd,
-            dev_ptr,
-            scale,
-            window_thread_id(self.hwnd),
-            current_thread_id(),
-        );
+        if installed {
+            let kind = if ansi { "ansi" } else { "unicode" };
+            debug!(
+                target: LOG_TARGET,
+                "install_subclass: hwnd={:p} dev={:p} installed=true kind={kind} prev_wndproc={prev_wndproc:#x} scale={} window_tid={} caller_tid={}",
+                self.hwnd,
+                dev_ptr,
+                scale,
+                window_thread_id(self.hwnd),
+                current_thread_id(),
+            );
+        } else {
+            debug!(
+                target: LOG_TARGET,
+                "install_subclass: hwnd={:p} dev={:p} installed=false (joined the window's hook) scale={} window_tid={} caller_tid={}",
+                self.hwnd,
+                dev_ptr,
+                scale,
+                window_thread_id(self.hwnd),
+                current_thread_id(),
+            );
+        }
     }
 
     /// Unregister `dev_ptr` from this window, restoring the game's wndproc when no device is left.
     ///
+    /// The procedure goes back only while the hook is still the window's
+    /// procedure, and with the kind it is installed as. A procedure the game
+    /// put on top of the hook forwards to it, so the hook stays, and the
+    /// window's entry with it, forwarding to the game's original procedure.
+    ///
     /// Call from the device-release path before freeing `DeviceInner`, and
     /// before a retarget moves the device to another window.
     fn detach(&self, dev_ptr: *mut DeviceInner) {
-        let restored = DEVICE_INSTANCES
+        let mut restore_kind = None;
+        let outcome = DEVICE_INSTANCES
             .lock()
             .expect("device-instances mutex poisoned")
             .unregister(self.hwnd as usize, dev_ptr as usize, |original| {
+                restore_kind = hook_kind(self.hwnd);
+                let Some(ansi) = restore_kind else {
+                    // An install that failed stored 0 and left the window's
+                    // procedure alone, so its entry has nothing to keep.
+                    return original == 0;
+                };
                 if original != 0 {
-                    // The kind the hook was installed as: the hook is still
-                    // the window's procedure, so the window still reads as it.
-                    let ansi = window_is_ansi(self.hwnd);
-                    set_window_proc(self.hwnd, ansi, original.cast_signed());
+                    // SAFETY: `original` is what the `Set` call of this kind
+                    // returned when it installed the hook, the window's own
+                    // procedure value of that kind.
+                    unsafe { set_window_proc(self.hwnd, ansi, original.cast_signed()) };
                 }
+                true
             });
+        let kind = match restore_kind {
+            Some(true) => "ansi",
+            Some(false) => "unicode",
+            None => "none",
+        };
+        let refused = outcome == Unregistered::Orphaned;
         debug!(
             target: LOG_TARGET,
-            "uninstall_subclass: hwnd={:p} dev={dev_ptr:p} restored={restored} cache_entries={}",
+            "uninstall_subclass: hwnd={:p} dev={dev_ptr:p} outcome={outcome:?} restore_kind={kind} refused={refused} cache_entries={}",
             self.hwnd,
             self.cache.len(),
         );
@@ -957,7 +1016,22 @@ impl SystemCursorOps for SystemCursor {
 
 // ── Window-proc subclass ──
 
-/// The subclass window procedure: runs on the window thread, outside the device `ApiLock`.
+/// The hook's Unicode entry point, which a Unicode window runs; [`hook_wnd_proc`] is its body.
+extern "system" fn cursor_wnd_proc(hwnd: *mut c_void, msg: u32, wp: usize, lp: isize) -> isize {
+    hook_wnd_proc(false, hwnd, msg, wp, lp)
+}
+
+/// The hook's ANSI entry point, which an ANSI window runs and which forwards through the `A` calls.
+extern "system" fn cursor_wnd_proc_a(hwnd: *mut c_void, msg: u32, wp: usize, lp: isize) -> isize {
+    hook_wnd_proc(true, hwnd, msg, wp, lp)
+}
+
+/// The body of both hook entry points: runs on the window thread, outside the device `ApiLock`.
+///
+/// `ansi` is the kind of the entry point that was called, which is the kind
+/// the hook was installed as on this window. None of the messages handled
+/// here carries text, so they read the same in both kinds, and only the
+/// forwarding differs.
 ///
 /// A thunk holding the lock inside `Reset` or a fullscreen transition sends
 /// this thread synchronous messages (`SetWindowPos`, `ShowWindow`); a window
@@ -975,47 +1049,57 @@ impl SystemCursorOps for SystemCursor {
 /// window. The device pointer is read under the `DEVICE_INSTANCES` mutex and
 /// used after it is released; the device's final `Release` removes its
 /// registration (the last device on the window also restores the original
-/// procedure) before it frees anything, so only a message already past the
-/// lookup can meet a device being released. A deferred fullscreen repair that
-/// one device posted and another device on the window receives finds that
-/// device's own state, and its guards make it a no-op there. The resize hide
-/// suppression is the one write made with the mutex held: the call counted
-/// on the window ends in `HookCall`'s drop, which disarms the device named
-/// for it while the mutex keeps that device registered. A
-/// user resize or activation change on this thread while another thread
-/// draws, resets or releases the device under the flag is the residual, and
-/// native D3D9's window hook leaves the same one.
-extern "system" fn cursor_wnd_proc(hwnd: *mut c_void, msg: u32, wp: usize, lp: isize) -> isize {
-    hook_wnd_proc(false, hwnd, msg, wp, lp)
-}
-
-/// [`cursor_wnd_proc`] for an ANSI window, which forwards through the `A` calls.
-extern "system" fn cursor_wnd_proc_a(hwnd: *mut c_void, msg: u32, wp: usize, lp: isize) -> isize {
-    hook_wnd_proc(true, hwnd, msg, wp, lp)
-}
-
-/// The body of both hooks; `ansi` is the kind of the one that was called.
+/// procedure, or leaves the window's entry with no device when the game's own
+/// subclass sits on top of the hook) before it frees anything, so only a
+/// message already past the lookup can meet a device being released. A
+/// deferred fullscreen repair that one device posted and another device on
+/// the window receives finds that device's own state, and its guards make it
+/// a no-op there. The resize hide suppression is the one write made with the
+/// mutex held: the call counted on the window ends in `HookCall`'s drop,
+/// which disarms the device named for it while the mutex keeps that device
+/// registered. A user resize or activation change on this thread while
+/// another thread draws, resets or releases the device under the flag is the
+/// residual, and native D3D9's window hook leaves the same one.
 ///
-/// None of the messages handled here carries text, so they read the same in
-/// both kinds, and only the forwarding differs.
+/// The window's `WM_NCDESTROY` drops its entry once the procedure behind the
+/// hook has handled it, devices and all: no message reaches the window after
+/// it, and a later window given the same `HWND` value has to install the hook
+/// rather than join an entry of the destroyed one.
 fn hook_wnd_proc(ansi: bool, hwnd: *mut c_void, msg: u32, wp: usize, lp: isize) -> isize {
-    // Resolve the device for *this* window, and the procedure the hook
-    // replaced. A window may still be subclassed briefly after its last
-    // device left (or never have been registered); fall back to the default
-    // proc rather than deref a missing/stale device. The call is counted on
-    // the window until `_call` drops, on every return below.
+    let result = dispatch_hook_call(ansi, hwnd, msg, wp, lp);
+    if msg == WM_NCDESTROY {
+        forget_destroyed_window(hwnd);
+    }
+    result
+}
+
+/// One call of the hook on `hwnd`, counted on the window's entry until it returns.
+///
+/// A window the registry does not know goes to the default procedure: its
+/// procedure was put back while this call was on its way, or the window was
+/// destroyed. A window whose entry has no device left forwards to the
+/// procedure the hook replaced. Every other message goes to the first device
+/// on the window and then, unless a branch consumes it, on to that procedure.
+fn dispatch_hook_call(ansi: bool, hwnd: *mut c_void, msg: u32, wp: usize, lp: isize) -> isize {
     let route = DEVICE_INSTANCES
         .lock()
         .expect("device-instances mutex poisoned")
         .enter(hwnd as usize);
-    let Some((device, original_wndproc)) = route else {
+    let Some(route) = route else {
         return def_window_proc(ansi, hwnd, msg, wp, lp);
     };
     let _call = HookCall {
         window: hwnd as usize,
     };
+    let (device, original_wndproc) = match route {
+        Route::Device { device, original } => (device, original as *mut c_void),
+        Route::Orphan { original } => {
+            // SAFETY: `original` is what the `Set` call of this entry point's
+            // kind returned when it installed the hook on this window.
+            return unsafe { call_window_proc(ansi, original as *mut c_void, hwnd, msg, wp, lp) };
+        }
+    };
     let dev_ptr = device as *mut DeviceInner;
-    let original_wndproc = original_wndproc as *mut c_void;
 
     // Seen before the routing below, which sends a move the device makes
     // itself to the default procedure: an extended leave tells the
@@ -1242,10 +1326,62 @@ fn hook_wnd_proc(ansi: bool, hwnd: *mut c_void, msg: u32, wp: usize, lp: isize) 
     }
 
     let _app_call = super::fullscreen::app_procedure_call(hwnd);
-    call_window_proc(ansi, original_wndproc, hwnd, msg, wp, lp)
+    // SAFETY: `original_wndproc` is what the `Set` call of this entry point's
+    // kind returned when it installed the hook on this window.
+    unsafe { call_window_proc(ansi, original_wndproc, hwnd, msg, wp, lp) }
 }
 
-/// One call of `cursor_wnd_proc` the window's registration counted, ended when it drops.
+/// Drop a destroyed window's `DEVICE_INSTANCES` entry, ending the hold of a dispatch still running.
+///
+/// A `WM_NCDESTROY` sent from inside another message on the window returns
+/// before that message does, and the outer call's `HookCall` then finds no
+/// entry, so the device its dispatch was held for is told here instead.
+fn forget_destroyed_window(hwnd: *mut c_void) {
+    let disarmed = {
+        let mut instances = DEVICE_INSTANCES
+            .lock()
+            .expect("device-instances mutex poisoned");
+        instances.forget(hwnd as usize).is_some_and(|device| {
+            // SAFETY: `forget` names only a device registered on the window
+            // until this call, and the lock is still held.
+            unsafe { end_resize_dispatch(device) }
+        })
+    };
+    if disarmed {
+        log_resize_dispatch_ended();
+    }
+}
+
+/// End the resize hide suppression of `device`, the device a window's dispatch was held for.
+///
+/// Returns whether a suppression was armed. Writes the cursor flags alone,
+/// sends no message and takes no lock, so the `DEVICE_INSTANCES` lock stays a
+/// leaf.
+///
+/// # Safety
+///
+/// `device` is a `DeviceInner` that `DEVICE_INSTANCES` names as registered,
+/// and the caller holds that lock across the call: a device's release
+/// unregisters it under that lock before it frees anything.
+unsafe fn end_resize_dispatch(device: usize) -> bool {
+    // SAFETY: the caller holds the lock under which `device` is registered,
+    // so it is alive. The reference is the whole device, as in every branch
+    // of `dispatch_hook_call`: a `WM_SIZE` that a thunk's own window call
+    // dispatched on this thread runs while that thunk holds the device too,
+    // and only the cursor flags are written here.
+    let device = unsafe { &mut *(device as *mut DeviceInner) };
+    device.cursor_mut().end_resize_dispatch()
+}
+
+fn log_resize_dispatch_ended() {
+    debug!(
+        target: LOG_TARGET,
+        "wndproc: the dispatch that resized the window returned; game hides honoured again tid={}",
+        current_thread_id(),
+    );
+}
+
+/// One call of the hook the window's registration counted, ended when it drops.
 ///
 /// Dropped after the game's procedure returned, on every return path. The
 /// outermost call on a window ends the message dispatch every nested message
@@ -1269,22 +1405,12 @@ impl Drop for HookCall {
             instances.leave(self.window).is_some_and(|device| {
                 // SAFETY: `leave` names only a device still registered on the
                 // window, and the `DEVICE_INSTANCES` lock is held across the
-                // use: a device's release unregisters it under that lock
-                // before it frees anything. The reference is the whole device,
-                // as in every branch of `cursor_wnd_proc`: a `WM_SIZE` that a
-                // thunk's own window call dispatched on this thread runs while
-                // that thunk holds the device too, and only the cursor flags
-                // are written here.
-                let device = unsafe { &mut *(device as *mut DeviceInner) };
-                device.cursor_mut().end_resize_dispatch()
+                // call.
+                unsafe { end_resize_dispatch(device) }
             })
         };
         if disarmed {
-            debug!(
-                target: LOG_TARGET,
-                "wndproc: the dispatch that resized the window returned; game hides honoured again tid={}",
-                current_thread_id(),
-            );
+            log_resize_dispatch_ended();
         }
     }
 }
