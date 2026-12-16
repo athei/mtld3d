@@ -50,7 +50,7 @@ runs:
         echo "WINE_SDK=$HOME/wine-sdk/wine" >> "$GITHUB_ENV"
         {
           echo "tag=$tag"
-          echo "asset=wine-$tag-macos-arm64.tar.xz"
+          echo "asset=wine-$tag-macos-arm64-dev.tar.xz"
           echo "llvm-mingw=$LLVM_MINGW_RELEASE"
         } >> "$GITHUB_OUTPUT"
 

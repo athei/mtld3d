@@ -30,9 +30,13 @@ class E2eDiscoveryTests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory(prefix="mtld3d-e2e-discovery-")
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name).resolve()
-        # Every install leaf is left out, so the Wine is never read.
+        # Every install leaf is left out, so the Wine is never read beyond the
+        # compatdb.so of Mach9 v0.8.0, whose key the Wine goals check for
+        # while the Makefile parses.
         self.wine_sdk = self.root / "wine-arm64"
-        self.wine_sdk.mkdir()
+        compatdb = self.wine_sdk / "lib/wine/aarch64-unix/compatdb.so"
+        compatdb.parent.mkdir(parents=True)
+        compatdb.write_text("\0dpi_aware\0gcmouse\0emulate_modeset\0force_nx\0")
         self.test_exes = {
             arch: self.root / f"{target}.exe" for arch, target in PE_TARGETS.items()
         }

@@ -2,8 +2,9 @@
 //!
 //! `layer_mode_for` and `layer_mode_change` decide which `CAMetalLayer`
 //! configuration a screen asks for and whether the applied one has to be
-//! replaced. `min_present_duration_change` and `backing_scale_change` are
-//! their two neighbours in the same reconciliation. All four are the whole of
+//! replaced. `min_present_duration_change`, `display_rate_change` and
+//! `backing_scale_change` are their neighbours in the same reconciliation.
+//! Together they are the whole of
 //! the display-follow decision, so the tests below pin both directions of a
 //! display change, the user's off switch, the degenerate ceilings, and the
 //! case that must *not* reconfigure. A Reset that flips the guest's
@@ -22,8 +23,8 @@
 //! registry's, and lives in `attachment/tests.rs`.
 
 use super::{
-    LayerMode, backing_scale_change, backing_scale_from, layer_mode_change, layer_mode_for,
-    min_present_duration_change, window_change,
+    LayerMode, backing_scale_change, backing_scale_from, display_rate_change, layer_mode_change,
+    layer_mode_for, min_present_duration_change, window_change,
 };
 use crate::metal::layer::{PresentPacing, min_present_duration};
 
@@ -223,6 +224,29 @@ fn a_user_cap_holds_the_throttle_through_a_vsync_flip() {
         min_present_duration_change(applied, 60.0, &capped_vsync),
         None
     );
+}
+
+#[test]
+fn a_display_that_keeps_its_mode_stores_no_new_rate() {
+    assert_eq!(display_rate_change(120_000_000, 120_000_000), None);
+    assert_eq!(display_rate_change(59_940_060, 59_940_060), None);
+}
+
+#[test]
+fn a_mode_set_to_another_rate_stores_the_new_rate() {
+    assert_eq!(
+        display_rate_change(120_000_000, 59_940_060),
+        Some(59_940_060)
+    );
+    assert_eq!(
+        display_rate_change(59_940_060, 60_000_000),
+        Some(60_000_000)
+    );
+}
+
+#[test]
+fn a_display_rate_read_for_the_first_time_is_stored() {
+    assert_eq!(display_rate_change(0, 50_000_000), Some(50_000_000));
 }
 
 #[test]

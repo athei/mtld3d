@@ -69,7 +69,7 @@ A key with no entries yet makes its leg's run report every failing site as
 new and fail, and the runner says so in one line naming the key and `make
 conformance-baseline`. The header's `Wine:` line is one for the file and
 names the build of the tests every section was recorded against,
-`wine-12.0-rc1-76-gaf7a71d352`: the version of the Wine the tests were built
+`wine-12.0-rc2-99-gba2c1c0c41e`: the version of the Wine the tests were built
 from, never of the Wine that runs them. The Makefile tells the runner that
 version (`--tests-wine-version`) from the first of these that answers:
 
@@ -185,7 +185,7 @@ redact it.
 The test binaries are the `{i386,x86_64}-windows/d3d9_test.exe` of the
 pinned Mach9 release (athei/mach9), under its `lib/wine/tests`, and every
 leg runs that one build: a site is named by its `file:line`, which moves
-between Wine versions (v0.7.0 ships Wine 12.0-rc1's tests), so one
+between Wine versions (v0.8.0 ships Wine 12.0-rc2's tests), so one
 classification list can only serve one build of the tests. `WINE_TESTS`
 names the directory. Unless it is given, the conformance targets run the
 tests of the release the Makefile pins (`WINE_RELEASE`), which `make
@@ -1185,7 +1185,7 @@ they disagree. When a re-baseline adds or removes sites, update the matching
 cluster block (and its rationale) in the same commit.
 
 Line numbers refer to the build of the tests the baseline header names,
-Wine 12.0-rc1's (`wine-12.0-rc1-76-gaf7a71d352`, v0.7.0's), including the
+Wine 12.0-rc2's (`wine-12.0-rc2-99-gba2c1c0c41e`, v0.8.0's), including the
 dated notes below, which were renumbered from Wine 11.0's, then Wine
 11.19's, Wine 11.20's and Wine 11.21's lines with the rest; a note's
 "from <line> to <line>" pair keeps the lines of the two builds it compares.
@@ -1210,8 +1210,17 @@ Current classifications, counted from the `Sites:` tokens below: 0 `real`,
 sites in all.
 The 2026-07-20 audit recorded every subtest-leg of Wine 11.0's tests
 `crash=0`; on Wine 11.19's tests some record `crash=1`, as the
-2026-10-18 note below says, and Wine 11.20's, 11.21's and 12.0-rc1's tests
-keep them.
+2026-10-18 note below says, and Wine 11.20's, 11.21's, 12.0-rc1's and
+12.0-rc2's tests keep them.
+(The header moved from `wine-12.0-rc1-76-gaf7a71d352`, v0.7.0's, to
+`wine-12.0-rc2-99-gba2c1c0c41e`, v0.8.0's. Every site of every key carried
+over on its old line, with no new site on any key, so no `Sites:` token
+moves. Recorded locally on an Apple Silicon machine under v0.8.0's own Wine
+with its test binaries, on the four keys and with `d3d8.dll` loading from
+the `d3d8` family's mtld3d tree on `i686`, as before. The flaky and ceiling
+pins kept their values: test_wndproc 4471 and 4476 and
+test_cursor_clipping 14946 read 0 on every key, and test_fetch4 15786 read
+3, all tolerated. Every other site read its old count on every key.)
 (The header moved from `wine-12.0-rc1-67-g3fa2e261af`, v0.6.0's, to
 `wine-12.0-rc1-76-gaf7a71d352`, v0.7.0's. `dlls/d3d9/tests` is the same in
 both, and `dlls/d3d8/tests` only gains a generated block of test-selection
@@ -1370,12 +1379,13 @@ pin). Every other tag is documentation, so a correction between `real`,
 
 A fullscreen device takes the window borderless at the mode's size, sets the
 display mode the app asked for through user32, as native does, and covers
-the monitor in that mode. The
-mode-set is meant to stay virtual: with Wine's `EmulateModeset` on (the
-harness pins it, and so does the launcher) win32u leaves the physical display
-alone, answers the desktop mode, `GetSystemMetrics`, `GetMonitorInfo`, the
-client rect and every mouse coordinate in the mode, and scales the window
-onto the physical monitor; without it the mac driver would hand the change to
+the monitor in that mode. The mode-set is meant to stay virtual: with Wine's
+`EmulateModeset` on (compatdb's built-in `emulate_modeset` rule sets it in
+every process from Mach9 v0.8.0 on, which the harness requires, and the
+launcher sets it) win32u leaves the physical display alone, answers the
+desktop mode, `GetSystemMetrics`, `GetMonitorInfo`, the client rect and
+every mouse coordinate in the mode, and scales the window onto the physical
+monitor; without it the mac driver would hand the change to
 `CGDisplaySetDisplayMode` and switch the whole desktop. Before the mode-set
 the device activates the focus window, as native does, which raises it to the
 top of the windows that are not topmost (test_wndproc 4203). It never makes
@@ -1416,20 +1426,21 @@ such a request, which is the one `expected` site left in this area.
 
 The focus half follows native too: `WM_ACTIVATEAPP FALSE` puts the registry
 mode back and `WM_ACTIVATEAPP TRUE` sets the mode and re-covers the monitor
-again; the window is never minimised and the device is never lost. The
-harness pins emulated mode switching and Retina mode so window-management
-assertions use a stable physical-pixel coordinate space.
+again; the window is never minimised and the device is never lost.
+Window-management assertions rely on two settings for a stable
+physical-pixel coordinate space: emulated mode switching, from compatdb's
+built-in rule above, and Retina mode, which the harness pins.
 
-Both pins are registry values, and a wineserver session enumerates the display
-once, when its desktop starts, and serves that geometry to every process in it
-afterwards. A pin therefore only takes effect in a session that started after
-it was written, and the session that creates a prefix predates them by
-construction, so `configure-test-prefix` ends that session once the keys are
-in. Without it the first leg in a fresh prefix runs against monitor geometry
-in the point space: `test_window_position` 15081 and `test_reset_fullscreen`
-4899 fail outright, and the desktop-mode `ceiling` sites read 0 because the
-mode change the test asks for is accepted, exactly as on the CI runner's
-virtual display.
+The Retina pin is a registry value, and a wineserver session enumerates the
+display once, when its desktop starts, and serves that geometry to every
+process in it afterwards. The pin therefore only takes effect in a session
+that started after it was written, and the session that creates a prefix
+predates it by construction, so `configure-test-prefix` ends that session
+once the keys are in. Without it the first leg in a fresh prefix runs
+against monitor geometry in the point space: `test_window_position` 15081
+and `test_reset_fullscreen` 4899 fail outright, and the desktop-mode
+`ceiling` sites read 0 because the mode change the test asks for is
+accepted, exactly as on the CI runner's virtual display.
 
 Two refinements landed 2026-08 after the CI runner exposed them (its virtual
 display accepts the mode changes this machine's macdrv rejects, so the tests

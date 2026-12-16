@@ -50,7 +50,7 @@ runs:
         fi
         echo "STAGE=$RUNNER_TEMP/stage" >> "$GITHUB_ENV"
         echo "tag=$tag" >> "$GITHUB_OUTPUT"
-        echo "asset=wine-$tag-macos-arm64.tar.xz" >> "$GITHUB_OUTPUT"
+        echo "asset=wine-$tag-macos-arm64-dev.tar.xz" >> "$GITHUB_OUTPUT"
 
     # `build` primes this cache, so a test leg downloads the bundle only
     # on a miss and saves it for the rest. `make install` writes our builtin

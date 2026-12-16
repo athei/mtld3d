@@ -105,11 +105,11 @@ jobs:
           set +e
           mkdir -p "$HOME/wine-sdk"
           curl -fsSL -o "$RUNNER_TEMP/wine.tar.xz" \
-            "https://github.com/athei/mach9/releases/download/$tag/wine-$tag-macos-arm64.tar.xz"
+            "https://github.com/athei/mach9/releases/download/$tag/wine-$tag-macos-arm64-dev.tar.xz"
           tar -xJf "$RUNNER_TEMP/wine.tar.xz" -C "$HOME/wine-sdk"
           W="$HOME/wine-sdk/wine/bin/wine"
           capped() { perl -e 'alarm shift; exec @ARGV' "$@"; }
-          file "$W"
+          file -L "$W"
           "$W" --version
           otool -l "$HOME/wine-sdk/wine/lib/wine/aarch64-unix/ntdll.so" | grep -A4 'LC_BUILD_VERSION' | head -6
           ls "$HOME/wine-sdk/wine/lib/external"

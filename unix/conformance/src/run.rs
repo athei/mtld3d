@@ -937,6 +937,11 @@ fn sample_wineserver(exe: &Path, prefix: &Path, deadline: Instant) -> String {
 /// of what it serves (see [`server_dir_for`]). Both tools run until `deadline`
 /// at the latest.
 ///
+/// The binary counts by the path it was named by and by the path that resolves
+/// to: the loader starts a server from beside its own libraries, whose path it
+/// resolves, so in a tree whose `bin` is a link, as in Mach9's `wine.app`
+/// layout, that server runs under the link's target.
+///
 /// # Errors
 ///
 /// Returns why no server was found: the prefix could not be read, `ps` could
@@ -944,7 +949,9 @@ fn sample_wineserver(exe: &Path, prefix: &Path, deadline: Instant) -> String {
 fn find_wineserver(exe: &Path, prefix: &Path, deadline: Instant) -> Result<u32, String> {
     let dir = server_dir_name(prefix)?;
     let table = process_table(deadline)?;
-    wineserver_pids(&table, exe)
+    let resolved = fs::canonicalize(exe).ok();
+    let exes: Vec<&Path> = std::iter::once(exe).chain(resolved.as_deref()).collect();
+    wineserver_pids(&table, &exes)
         .into_iter()
         .find(|&pid| serves_server_dir(pid, &dir, deadline))
         .ok_or_else(|| {
@@ -973,13 +980,13 @@ fn process_table(deadline: Instant) -> Result<String, String> {
     }
 }
 
-/// The pids in a `ps -Ao pid=,comm=` table whose executable is exactly `exe`.
-fn wineserver_pids(table: &str, exe: &Path) -> Vec<u32> {
+/// The pids in a `ps -Ao pid=,comm=` table whose executable is exactly one of `exes`.
+fn wineserver_pids(table: &str, exes: &[&Path]) -> Vec<u32> {
     table
         .lines()
         .filter_map(|line| {
             let (pid, command) = line.trim_start().split_once(' ')?;
-            if Path::new(command.trim()) == exe {
+            if exes.contains(&Path::new(command.trim())) {
                 pid.parse().ok()
             } else {
                 None

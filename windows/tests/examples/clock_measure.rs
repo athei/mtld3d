@@ -4,7 +4,9 @@
 //! A case creates a visible device under its own `present.clock` entry,
 //! presents for a warm-up and then for its measured span, and writes three
 //! files into the directory `log.dir` names, beside the layer's own log:
-//! `meta.txt` (the case, the warm-up and measured `Present` counts, and each
+//! `meta.txt` (the case, the rate its fullscreen `Reset` asked for as
+//! `mode Some(<hz>)`, which a `--modeset` run holds the display's rate to,
+//! the warm-up and measured `Present` counts, and each
 //! event with the measured `Present` it came before), `returns-us.txt` (the
 //! last warm-up `Present`'s return, `0`, then each measured `Present`'s
 //! return, in µs from it) and `parts-us.txt` (per measured `Present`: the
@@ -87,7 +89,15 @@ struct Case {
 ///
 /// A name is the mode (`full`, `window`), the event or the span (`long`),
 /// and the clock's rate with its decimal point as `_`.
-const CASES: [Case; 20] = [
+///
+/// The fixed-rate cases (`full50_*`, `full59_*`, `full60_*`) name after
+/// `full` the whole refresh rate their `Reset` asks for, the field D3D9 takes
+/// it in: Wine lists a panel's 59.94 Hz mode as 59 Hz. Each mode has a clock
+/// at its rate and one about a thousandth below and above it. They measure a
+/// fixed-rate display under real mode sets (`CLOCK_MODESET=1`); an emulated
+/// mode-set lists each size at 60 Hz and the display's own rate only and
+/// leaves the panel at its own rate.
+const CASES: [Case; 29] = [
     full("full_50hz", "present.clock=50", 60),
     full("full_59_94hz", "present.clock=59.94", 60),
     full("full_60hz", "present.clock=60", 60),
@@ -97,6 +107,15 @@ const CASES: [Case; 20] = [
     full("full_120_12hz", "present.clock=120.12", 0),
     full("full_144hz", "present.clock=144", 0),
     full("full_240hz", "present.clock=240", 0),
+    full("full50_49_95hz", "present.clock=49.95", 50),
+    full("full50_50hz", "present.clock=50", 50),
+    full("full50_50_05hz", "present.clock=50.05", 50),
+    full("full59_59_88hz", "present.clock=59.88", 59),
+    full("full59_59_94hz", "present.clock=59.94", 59),
+    full("full59_60hz", "present.clock=60", 59),
+    full("full60_59_94hz", "present.clock=59.94", 60),
+    full("full60_60hz", "present.clock=60", 60),
+    full("full60_60_06hz", "present.clock=60.06", 60),
     windowed("window_50hz", "present.clock=50", Event::None, MINUTE),
     windowed("window_59_94hz", "present.clock=59.94", Event::None, MINUTE),
     windowed(

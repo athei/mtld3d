@@ -10,9 +10,9 @@ source repository's `docs/BUILDING.md`. An older bundle installs by the
 - A Mac with Apple Silicon. On any other Metal device `CreateDevice` fails
   with `D3DERR_NOTAVAILABLE`.
 - macOS 26.4 or later, the oldest macOS Mach9 v0.4.0 and CrossOver Preview
-  run on. Mach9 v0.7.0, the release CI pins, needs macOS 27.
+  run on. Mach9 v0.8.0, the release CI pins, needs macOS 27.
 - An arm64 Wine, which brings its own x86 translation: the Wine engine of
-  [Mach9](https://github.com/athei/mach9) v0.7.0, the release CI pins, or an
+  [Mach9](https://github.com/athei/mach9) v0.8.0, the release CI pins, or an
   arm64 bottle of CrossOver Preview. An x86_64 Wine cannot load mtld3d.
 - A 64-bit prefix or bottle. 32-bit games run in it through WoW64.
 
@@ -475,6 +475,11 @@ win32u reads the key whatever the driver, once per Wine session, so set it
 before launching the game and let the previous session exit first. The game
 window is then scaled onto the display, letterboxed if the aspect differs, with
 mouse input mapped into the mode.
+
+Mach9 from v0.8.0 on makes the mode-set virtual by default, and the key
+changes nothing there: its compatdb sets the value in every process. The line
+`emulate_modeset = false` in a game's config file switches the display to the
+game's mode instead.
 
 On CrossOver Preview under macOS 27, a fullscreen size other than the
 desktop's can hang the game at a mode-set

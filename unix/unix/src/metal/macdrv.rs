@@ -538,6 +538,18 @@ fn min_present_duration_change(
     (target.to_bits() != applied_seconds.to_bits()).then_some(target)
 }
 
+/// The display rate to store when the display under the window changed its rate, in micro-hertz.
+///
+/// `Some(now)` when the rate read now differs from the one the attachment
+/// holds, `None` while the two agree, which is every poll of a session whose
+/// display keeps its mode. The comparison is exact: [`screen_refresh_hz`]
+/// reads the rate of the display's current `CGDisplayMode`, a property of the
+/// mode rather than a measurement, so every read of one mode rounds to the
+/// same micro-hertz and only a mode set or another display moves it.
+fn display_rate_change(applied_micro_hz: u32, now_micro_hz: u32) -> Option<u32> {
+    (now_micro_hz != applied_micro_hz).then_some(now_micro_hz)
+}
+
 /// Warn once per rate pair when the panel's own rate paces a fullscreen mode rate it cannot.
 ///
 /// [`min_present_duration`] ignores a mode rate the panel's rate is no whole
@@ -1582,14 +1594,29 @@ fn follow_screen_layer_mode(
 /// so they come from the pacing latched at attach and at every Reset.
 ///
 /// The display's precise rate, which a present clock drops frames against,
-/// is read again too, from the display's current mode.
+/// is read again too, from the display's current mode. A new rate is logged
+/// as `display at <N> Hz`, the line `make clock-measure` takes the panel's
+/// rate from, so a run whose mode set switched the display reads the rate it
+/// switched to rather than the one at attach.
 ///
-/// A session that stays on one display derives the duration it already has,
-/// and nothing is stored or logged.
+/// A session that stays on one display derives the duration and the rate it
+/// already has, and nothing is stored or logged.
 fn follow_screen_present_throttle(att: &Arc<Attachment>, screen: &objc2_app_kit::NSScreen) {
     let pacing = unpack_pacing(att.pacing_bits());
     let panel_max_hz = screen_max_hz(screen);
-    att.set_display_rate(micro_hz(screen_refresh_hz(screen)));
+    let was_micro_hz = att.display_rate();
+    if let Some(now_micro_hz) =
+        display_rate_change(was_micro_hz, micro_hz(screen_refresh_hz(screen)))
+    {
+        att.set_display_rate(now_micro_hz);
+        info!(
+            target: LOG_TARGET,
+            "present: '{}' display at {:.5} Hz (was {:.5} Hz)",
+            screen.localizedName(),
+            micro_hertz::hz(now_micro_hz),
+            micro_hertz::hz(was_micro_hz),
+        );
+    }
     warn_unpaced_mode_rate(panel_max_hz, &pacing);
     let applied = att.min_present_duration_sec();
     let Some(seconds) = min_present_duration_change(applied, panel_max_hz, &pacing) else {
