@@ -22,6 +22,14 @@ use crate::metal::macdrv::attachment::{
     AttachFlags, AttachLatches, clock_ring::CLOCK_SLOTS, register, test_address_block, unregister,
 };
 
+#[cfg(not(feature = "presentation-pacer"))]
+mod pipeline;
+// The pacer's own show thread, in the same harness.
+#[cfg(feature = "presentation-pacer")]
+#[path = "presentation_pacer/tests.rs"]
+mod pacer;
+#[cfg(feature = "presentation-pacer")]
+#[path = "presentation_pacer/tests/pipeline.rs"]
 mod pipeline;
 mod resize;
 
@@ -81,6 +89,8 @@ fn frame_at(
         layer: MetalHandle::NULL,
         slot,
         tick,
+        #[cfg(feature = "presentation-pacer")]
+        tick_ns: presentation_pacer::host_ns(tick),
         clock,
         source: (640, 480),
     }
@@ -500,10 +510,17 @@ fn a_frame_that_finds_no_refresh_is_dropped() {
     att.clock_tick(FAST_CLOCK, start);
     let rule = |ms: u64| rate_rule(&att, FAST_CLOCK, start + Duration::from_millis(ms));
     assert_eq!(rule(0), Ok(()));
+    #[cfg(not(feature = "presentation-pacer"))]
     assert_eq!(
         rule(8),
         Ok(()),
         "the refresh before the first tick was free"
+    );
+    #[cfg(feature = "presentation-pacer")]
+    assert_eq!(
+        rule(8),
+        Err("drop-rate"),
+        "a clock at twice the display books from the tick it keeps"
     );
     assert_eq!(rule(12), Err("drop-rate"));
     assert_eq!(rule(17), Ok(()));
@@ -544,16 +561,22 @@ fn ticks_shown_in_a_minute(hwnd: u64, clock: PresentClock) -> Vec<Instant> {
 fn a_clock_at_twice_the_display_shows_one_frame_per_refresh_for_a_minute() {
     let clock = clock_on(240, 120);
     let shown = ticks_shown_in_a_minute(0x60, clock);
+    #[cfg(not(feature = "presentation-pacer"))]
     assert_eq!(
         shown.len(),
         7201,
         "one per refresh, and the refresh before the first tick"
     );
+    #[cfg(feature = "presentation-pacer")]
+    assert_eq!(shown.len(), 7200, "one per refresh");
     let refresh = clock.outrun_refresh().expect("240 outruns 120");
     let period = Duration::from_secs_f64(clock.period_secs());
     // The first tick and the next both pass: the first books the refresh
     // before its tick.
+    #[cfg(not(feature = "presentation-pacer"))]
     let steady = &shown[1..];
+    #[cfg(feature = "presentation-pacer")]
+    let steady = &shown[..];
     let gaps: Vec<Duration> = steady[1..]
         .windows(2)
         .map(|pair| pair[1] - pair[0])
