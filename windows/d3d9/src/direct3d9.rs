@@ -1612,9 +1612,11 @@ pub fn resolve_backbuffer_dims(
 /// A request that fits the display is one user32 does not list. Without
 /// Wine's `EmulateModeset` user32 lists only the display's own sizes, so a
 /// game's 640x480 or 1024x768 is missing from it, and the line names the key
-/// as the likely cause. The registry is not read: win32u reads the key once
-/// per Wine session, so the value stored now need not be the one in effect.
-/// With the key on, the request is a size the emulated list leaves out too.
+/// as the likely cause, with the compatdb's `emulate_modeset` that decides in
+/// its place on Mach9 v0.8.0 or later. The registry is not read: win32u reads
+/// the key once per Wine session, so the value stored now need not be the one
+/// in effect. With the key on, the request is a size the emulated list leaves
+/// out too.
 /// Only a Wine build gets here; the native build refuses fullscreen.
 fn log_unsettable_request(request: (u32, u32), client: (u32, u32)) {
     let desktop = (ADAPTER_MODES.desktop.width, ADAPTER_MODES.desktop.height);
@@ -1624,8 +1626,9 @@ fn log_unsettable_request(request: (u32, u32), client: (u32, u32)) {
             target: LOG_TARGET,
             "fullscreen device: requested {}x{} is no display mode user32 lists, so the back \
              buffer follows the window ({}x{}) instead; without Wine's EmulateModeset \
-             (HKCU\\Software\\Wine\\X11 Driver) user32 lists only the display's own sizes, and \
-             the Fullscreen section of INSTALL.md says how to set it",
+             (HKCU\\Software\\Wine\\X11 Driver; on Mach9 v0.8.0 or later the compatdb's \
+             emulate_modeset decides instead) user32 lists only the display's own sizes, and \
+             the Fullscreen section of INSTALL.md covers both",
             request.0, request.1, client.0, client.1,
         );
     } else {

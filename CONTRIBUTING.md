@@ -842,32 +842,33 @@ being true, edit the body rather than correcting it in a comment trail.
 
 ## Cutting a release
 
-A release is a `v*` tag, and pushing one is the whole trigger: CI drafts the
-release, attaches the two archives `make bundle` produces and the two `make
+A release is a lightweight `vX.Y.Z` tag on a commit of `main`, and pushing
+it is the whole trigger: no commit goes with it. CI drafts the release,
+attaches the two archives `make bundle` produces and the two `make
 bundle-native-d3d` produces, and leaves the body empty for the notes, which
 are written by hand. [`docs/BUILDING.md`](docs/BUILDING.md#release-bundle)
 says what each archive holds.
 
-The version lives in the `[workspace.package]` table of both `Cargo.toml`s and
-in the local-crate entries of both `Cargo.lock`s, so the bump is its own commit
-touching four files. Refresh each lock with `cargo metadata --format-version 1
---manifest-path <workspace>/Cargo.toml > /dev/null`, which rewrites the version
-lines without the dependency churn `cargo update` would bring, and check the bump
-before tagging with `make version-check TAG=vX.Y.Z`.
+The version lives only in the tag. The crates carry none, and every binary
+stamps `git describe --tags --always --match 'v[0-9]*'`, so a build at the
+tagged commit names the release. A build outside a git checkout stamps
+`unknown`, and `make bundle` and `make bundle-native-d3d` refuse it.
 
-Before the bump, measure the release against the previous one on a quiet
+Before the tag, measure the release against the previous one on a quiet
 machine with `make bench-ab BASE=<previous tag> BENCH_SET=full
 LOG_DIR=$PWD/.codex/evidence/bench-release/<version>`, which archives the runs
 and the report there. A regression it reports is fixed before the tag or named
 in the notes.
 
-Land that commit and wait for its run on `main` to go green. Then push the
-tag. The tag runs three jobs. The bundle jobs build the bundles, after the
-tag exists, because every binary stamps `git describe` and one built before
-the tag names the previous release, and each first refuses a tag whose
-version disagrees with either workspace. They run in parallel, each with one
-end-to-end leg against what it packs, four tests at a time as the e2e legs
-run:
+The commit to tag needs a run on `main` that is green or still running: the
+`release` job below waits up to 45 minutes for one that has not finished. It
+refuses a cancelled or failed run, so rerun such a run first (`gh run rerun
+<run-id>`). Then tag that commit and push the tag (`git tag vX.Y.Z
+<commit>`, `git push origin vX.Y.Z`). The tag runs three jobs. The bundle
+jobs build the bundles, after the tag exists, because every binary stamps
+`git describe` and one built before the tag names the previous release. They
+run in parallel, each with one end-to-end leg against what it packs, four
+tests at a time as the e2e legs run:
 
 - `release-native-d3d`: `make bundle-native-d3d`, then `make
   test-e2e-native-d3d PROD=1`, which links the dylib again, byte for byte
@@ -887,7 +888,7 @@ The ARM64X pair ships tested in the `release` profile only.
 A change to these jobs is run before it lands by dispatching `ci.yml` on its
 branch with `release_dry_run`: `gh workflow run ci.yml --ref <branch> -f
 release_dry_run=true`. That runs the three jobs and none of the matrix, and
-skips the version check, the wait for `main` and the draft.
+skips the wait for `main` and the draft.
 
 What is left is the notes and the publish. Group the points into sections rather
 than one flat list, give the two or three headline items a section each, and end

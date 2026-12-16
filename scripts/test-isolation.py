@@ -737,11 +737,37 @@ class LegTests(FakeWineTestCase):
                      f"DSYMUTIL={dsymutil}", f"DYLD_INFO={dyld_info}",
                      f"NATIVE_D3D_BUNDLE_OUT={main}", f"NATIVE_D3D_BUNDLE_STAGE={out}/main",
                      f"NATIVE_D3D_DEBUG_OUT={debug}", f"NATIVE_D3D_DEBUG_STAGE={out}/debug")
-        # A dylib built at another commit writes neither archive, and the
-        # archives of an earlier run are gone, so no stale pair is left to ship.
         out.mkdir()
         for old in (main, debug):
             old.write_text("an archive of an earlier run")
+        # A build outside a git checkout stamps `unknown`, which names no
+        # release, and an empty identity names none either: both bundle goals
+        # stop while the Makefile is read, before the default WINE_SDK is
+        # fetched and before any build, so no recipe stages, removes or packs
+        # anything.
+        wine = {"BUNDLE_OUT": out / "wine.tar.xz", "BUNDLE_STAGE": out / "wine",
+                "DEBUG_OUT": out / "wine-debug.tar.xz", "DEBUG_STAGE": out / "wine-debug"}
+        for old in (wine["BUNDLE_OUT"], wine["DEBUG_OUT"]):
+            old.write_text("an archive of an earlier run")
+        wine_arguments = tuple(f"{name}={path}" for name, path in wine.items())
+        dylib.write_text("a dylib stamped unknown")
+        sdk = self.environment.pop("WINE_SDK")
+        for goal in ("bundle", "bundle-native-d3d"):
+            for identity in ("unknown", ""):
+                with self.subTest(goal=goal, identity=identity):
+                    output = self.run_make(*arguments, *wine_arguments, f"BUILD_ID={identity}", goal,
+                                           succeeds=False)
+                    refusal = f"*** {goal}: the build identity is '{identity}';"
+                    self.assertEqual(len([line for line in output.splitlines() if refusal in line]), 1,
+                                     output)
+                    for old in (main, debug, wine["BUNDLE_OUT"], wine["DEBUG_OUT"]):
+                        self.assertEqual(old.read_text(), "an archive of an earlier run")
+                    for stage in (out / "main", out / "debug", wine["BUNDLE_STAGE"], wine["DEBUG_STAGE"]):
+                        self.assertFalse(stage.exists())
+                    self.assertFalse(self.downloads.exists())
+        self.environment["WINE_SDK"] = sdk
+        # A dylib built at another commit writes neither archive, and the
+        # archives of an earlier run are gone, so no stale pair is left to ship.
         dylib.write_text("a dylib stamped with another build")
         output = self.run_make(*arguments, "bundle-native-d3d", succeeds=False)
         self.assertEqual(len(self.printed(output, "bundle-native-d3d: libd3d9.dylib is not stamped "

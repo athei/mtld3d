@@ -22,10 +22,12 @@
 //! that image's link stamp and size, which name one build of an image that
 //! carries no version resource.
 
-/// Release identity, stamped by `build.rs` from `git describe --tags --always`.
+/// Release identity, stamped by `build.rs` from `git describe` over the `v[0-9]*` tags.
 ///
-/// `v0.2.0` on a release tag, `v0.2.0-3-g119c0db` between tags, and the
-/// manifest version (`v0.2.0`) when built outside a git checkout.
+/// `v0.2.0` on a release tag, `v0.2.0-3-g119c0db` between tags, the bare
+/// short hash (`119c0db`) in a checkout with no `v[0-9]*` tag in reach, such
+/// as a shallow clone, and `unknown` when built outside a git checkout, since
+/// the release version lives only in the tag.
 pub const BUILD: &str = env!("MTLD3D_BUILD");
 
 /// The architecture this image was compiled for, as the startup lines name it.

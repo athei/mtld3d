@@ -20,7 +20,7 @@ fn main() {
     println!("cargo:rustc-env=MTLD3D_BUILD={}", build_id());
 }
 
-/// Release identity: `git describe`, or the manifest version outside a checkout.
+/// Release identity: `git describe` over the release tags, or `unknown` outside a checkout.
 ///
 /// Deliberately no `--dirty`. Keeping that flag honest would mean watching every
 /// crate's sources from here, and this crate sits upstream of all three cdylibs,
@@ -28,8 +28,10 @@ fn main() {
 /// line already changes whenever the binary's contents change, which is what
 /// `--dirty` was approximating.
 ///
-/// Falls back to the manifest version rather than `unknown` so a build from an
-/// exported source tree still names a version.
+/// The release version lives only in the `vX.Y.Z` tag, so a build from an
+/// exported source tree has no version to name and stamps `unknown`. The
+/// Makefile's `BUILD_ID` computes the same string, and `make bundle` refuses
+/// `unknown`.
 fn build_id() -> String {
     // Tags matter as much as commits: cutting a release changes the identity
     // without touching a single source file or moving HEAD, and a release
@@ -69,8 +71,8 @@ fn build_id() -> String {
             println!("cargo:rerun-if-changed={}", path.display());
         }
     }
-    git(&["describe", "--tags", "--always"])
-        .unwrap_or_else(|| format!("v{}", env!("CARGO_PKG_VERSION")))
+    git(&["describe", "--tags", "--always", "--match", "v[0-9]*"])
+        .unwrap_or_else(|| "unknown".to_owned())
 }
 
 /// The gitdir every worktree of a repository shares, as an absolute path.
