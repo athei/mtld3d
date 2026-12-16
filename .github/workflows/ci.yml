@@ -103,7 +103,8 @@ jobs:
       - uses: actions/checkout@v7
         with:
           # BUILD_ID, which names the build inside every binary, comes from
-          # `git describe --tags`.
+          # `git describe --tags --always --match 'v[0-9]*'` (the Makefile's
+          # BUILD_ID).
           fetch-tags: true
       - uses: ./.github/actions/prepare
         with:

@@ -860,10 +860,10 @@ LOG_DIR=$PWD/.codex/evidence/bench-release/<version>`, which archives the runs
 and the report there. A regression it reports is fixed before the tag or named
 in the notes.
 
-The commit to tag needs a finished, green run on `main`. A cancelled run is
-no verdict, and the `release` job below refuses it: rerun it first (`gh run
-rerun <run-id>`) and wait for it to go green. Then tag that commit and push
-the tag (`git tag vX.Y.Z <commit>`, `git push origin vX.Y.Z`). The tag runs
+The commit to tag needs a run on `main` that is green or still running: the
+`release` job below waits up to 45 minutes for one that has not finished. It
+refuses a cancelled or failed run, so rerun such a run first (`gh run rerun
+<run-id>`). Then tag that commit and push the tag (`git tag vX.Y.Z <commit>`, `git push origin vX.Y.Z`). The tag runs
 three jobs. The bundle jobs build the bundles, after the tag exists, because
 every binary stamps `git describe` and one built before the tag names the
 previous release. They run in parallel, each with one end-to-end leg against

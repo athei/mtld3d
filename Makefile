@@ -148,6 +148,25 @@ if ! { $(call wine_release_complete,"$$tree") ; }; then \
 fi
 endef
 
+# The release identity of this checkout, the same expression
+# `unix/shared/build.rs` stamps into the binaries, including the fallback to
+# `unknown` outside a checkout, so the two cannot drift. The release version
+# lives only in the `vX.Y.Z` tag, so `unknown` is a build with no release
+# identity.
+BUILD_ID := $(shell git describe --tags --always --match 'v[0-9]*' 2>/dev/null || echo unknown)
+
+# A bundle whose BUILD_ID is empty or `unknown` names no release, so its
+# archives could not be paired with a log or a tag. The refusal comes while
+# the Makefile is read, before the default WINE_SDK below is fetched and before
+# the production build. No target has `bundle` or `bundle-native-d3d` as a
+# prerequisite, so the command line's goals are the only way to them. A bare
+# commit hash, the stamp of a checkout with no `v[0-9]*` tag in reach, passes.
+ifneq ($(filter bundle bundle-native-d3d,$(MAKECMDGOALS)),)
+ifeq ($(filter-out unknown,$(BUILD_ID)),)
+$(error $(filter bundle bundle-native-d3d,$(MAKECMDGOALS)): the build identity is '$(BUILD_ID)'; the release version comes from a vX.Y.Z tag, so bundle from a git checkout that has the tags)
+endif
+endif
+
 # The goals that read nothing in WINE_SDK: the native build's, those that
 # format, audit, clean or set up, `setup-wine` among them, which fetches the
 # pinned release itself, `fetch`, which runs only `cargo fetch`, the two
@@ -756,18 +775,6 @@ BUNDLE_STAGE := $(CURDIR)/windows/target/bundle
 DEBUG_NAME   := mtld3d-debug.tar.xz
 DEBUG_OUT    := $(CURDIR)/windows/target/$(DEBUG_NAME)
 DEBUG_STAGE  := $(CURDIR)/windows/target/bundle-debug
-# Same expression `unix/shared/build.rs` stamps into the binaries, including the
-# fallback to `unknown` outside a checkout, so the two cannot drift. The release
-# version lives only in the `vX.Y.Z` tag, so `unknown` is a build with no
-# release identity, and BUILD_ID_CHECK refuses to bundle it.
-BUILD_ID     := $(shell git describe --tags --always --match 'v[0-9]*' 2>/dev/null || echo unknown)
-
-# The first step of `bundle` and `bundle-native-d3d`: a build whose BUILD_ID is
-# empty or `unknown` names no release, so its archives could not be paired with
-# a log or a tag, and nothing is staged or packed for it. $(1) = the target.
-define BUILD_ID_CHECK
-case "$(BUILD_ID)" in ''|unknown) echo "$(1): the build identity is '$(BUILD_ID)'; the release version comes from a vX.Y.Z tag, so bundle from a git checkout that has the tags" >&2 ; exit 1 ;; esac
-endef
 
 # Target naming, two vocabularies with one rule each:
 #
@@ -1414,7 +1421,6 @@ endef
 # Two archives come out of one run: the bundle users install, and the symbols
 # that make a crash report from one of them readable.
 bundle: all
-	$(call BUILD_ID_CHECK,bundle)
 	$(call PRODUCTION_ASSERT_CHECK,$(ASSERT_GATE_FILES))
 	rm -rf $(BUNDLE_STAGE) $(BUNDLE_OUT) $(DEBUG_STAGE) $(DEBUG_OUT)
 	mkdir -p $(BUNDLE_STAGE)/wine/i386-windows
@@ -2975,7 +2981,6 @@ NATIVE_D3D_DEBUG_OUT    := $(CURDIR)/windows/target/mtld3d-native-d3d-debug.tar.
 NATIVE_D3D_DEBUG_STAGE  := $(CURDIR)/windows/target/bundle-native-d3d-debug
 
 bundle-native-d3d: native-d3d
-	$(call BUILD_ID_CHECK,bundle-native-d3d)
 	$(call PRODUCTION_ASSERT_CHECK,$(NATIVE_D3D_DYLIB_REL))
 	rm -rf '$(NATIVE_D3D_BUNDLE_STAGE)' '$(NATIVE_D3D_BUNDLE_OUT)' '$(NATIVE_D3D_DEBUG_STAGE)' '$(NATIVE_D3D_DEBUG_OUT)'
 	mkdir -p '$(NATIVE_D3D_BUNDLE_STAGE)' '$(NATIVE_D3D_DEBUG_STAGE)'

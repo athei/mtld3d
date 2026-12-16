@@ -636,10 +636,12 @@ release with the four archives only when both legs are green.
 
 Every binary stamps the release it was built from, `git describe --tags
 --always --match 'v[0-9]*'` of the checkout (`v0.2.0` on a release tag,
-`v0.2.0-3-g119c0db` after it), and both bundle targets check that each
-binary they pack carries the stamp of this checkout. The release version
-lives only in the `vX.Y.Z` tag, so a build outside a git checkout, such as
-one from a `git archive` export, stamps `unknown`, and `make bundle` and
-`make bundle-native-d3d` refuse it once their build is done, before they
-stage anything. The release procedure is in
+`v0.2.0-3-g119c0db` after it, and the bare short hash, such as `119c0db`, in
+a checkout with no such tag in reach, such as a shallow clone), and both
+bundle targets check that each binary they pack carries the stamp of this
+checkout. The release version lives only in the `vX.Y.Z` tag, so a build
+outside a git checkout, such as one from a `git archive` export, stamps
+`unknown`. `make bundle` and `make bundle-native-d3d` refuse an `unknown` or
+empty stamp while make reads the Makefile, before they build anything, and
+accept a bare hash. The release procedure is in
 [`CONTRIBUTING.md`](../CONTRIBUTING.md#cutting-a-release).

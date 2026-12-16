@@ -481,8 +481,10 @@ changes nothing there: its compatdb sets the value in every process. To switch
 the display to the game's mode instead, put the line `emulate_modeset = false`
 at the top level of the game's file in Mach9's config folder,
 `~/Library/Application Support/app.mach9/games/<Name>.toml` (not
-`mtld3d.conf`), or launch the game with
-`WINE_COMPATDB='exe=*;emulate_modeset=false'`. On such a Mach9 the default
+`mtld3d.conf`). Mach9.app sets `WINE_COMPATDB` itself, so the variable works
+only for a game started with Mach9's `wine` directly:
+`WINE_COMPATDB='exe=*;emulate_modeset=false'`, in a new Wine session, since a
+running session's desktop keeps its value. On such a Mach9 the default
 behaves as with the key set, and what this section says of a Wine without the
 key holds under `emulate_modeset = false`.
 
