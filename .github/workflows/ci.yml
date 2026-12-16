@@ -3,9 +3,10 @@ name: ci
 on:
   push:
     branches: [main]
-    # A release is a `v*` tag, and it runs the release jobs alone: see the
-    # comment above them for why the matrix does not run a second time.
-    tags: ['v*']
+    # A release is a `vX.Y.Z` tag, and it runs the release jobs alone: see the
+    # comment above them for why the matrix does not run a second time. The
+    # pattern is the one the build stamp's `git describe --match` takes.
+    tags: ['v[0-9]*']
   pull_request:
   # So a branch can be run through the whole matrix before it has a PR. The
   # runner probe is a workflow of its own, probe-metal.yml.
@@ -38,7 +39,7 @@ on:
         description: >-
           Run the release jobs instead of the matrix: build and test both
           production bundles and hand the four archives to the last job,
-          with no version check, no wait for main's run and no draft.
+          with no wait for main's run and no draft.
         type: boolean
         default: false
 
@@ -449,16 +450,16 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
-  # A `v*` tag is a release, and the tag push runs the three release jobs on
-  # their own. The matrix is not run a second time: the gate here is main's
+  # A `vX.Y.Z` tag is a release, and the tag push runs the three release jobs
+  # on their own. The matrix is not run a second time: the gate here is main's
   # own run at this exact commit, which is the same tree, so re-running it
   # would cost half an hour to learn what merging the commit already
   # established. What these jobs add is the work a release used to take by
   # hand, where each step was only as reliable as whoever remembered it.
   #
-  # The tag has to agree with the version both workspaces carry, or the shipped
-  # DLLs name a release nobody published: every binary stamps `git describe`,
-  # so the production bundles are built here, after the tag exists.
+  # The release version lives only in the tag: every binary stamps `git
+  # describe`, so the production bundles are built here, after the tag
+  # exists, and a build made before it would name the previous release.
   #
   # The release carries four archives in two pairs, `make bundle-native-d3d`'s
   # for a native host and `make bundle`'s for Wine, and neither pair depends
@@ -476,9 +477,8 @@ jobs:
   #
   # A dispatch with `release_dry_run` runs these three jobs on any branch and
   # none of the matrix's. It skips what needs a tag or a commit on main (the
-  # version check, the wait for main's run and the draft), so it builds and
-  # tests both pairs and hands the four archives to `release`, which lists
-  # them.
+  # wait for main's run and the draft), so it builds and tests both pairs and
+  # hands the four archives to `release`, which lists them.
   release-native-d3d:
     if: startsWith(github.ref, 'refs/tags/v') || inputs.release_dry_run
     runs-on: xcode-27
@@ -492,16 +492,9 @@ jobs:
       # which is the one tag `git describe` needs for the stamp, so every
       # other tag would only add to the fetch.
       - uses: actions/checkout@v7
-      # The toolchain and the WINE_SDK the bundle build below needs first
-      # (under CI the Makefile stops without it rather than fetching it);
-      # then the version check, so a tag that disagrees with the manifests is
-      # answered before that build.
+      # The toolchain and the WINE_SDK the bundle build below needs (under CI
+      # the Makefile stops without it rather than fetching it).
       - uses: ./.github/actions/prepare
-      - name: version-check
-        if: ${{ !inputs.release_dry_run }}
-        env:
-          TAG: ${{ github.ref_name }}
-        run: make version-check TAG="$TAG"
       # PROD=1 is the bundle targets' default, so the archives carry the
       # production profile, and each target verifies that every binary it
       # packs is stamped with the tag before it writes an archive.
@@ -577,14 +570,9 @@ jobs:
     # leg's is, so 40 holds the bundle and a leg that uses all of it.
     timeout-minutes: 40
     steps:
-      # The same checkout, toolchain and version check as `release-native-d3d`.
+      # The same checkout and toolchain as `release-native-d3d`.
       - uses: actions/checkout@v7
       - uses: ./.github/actions/prepare
-      - name: version-check
-        if: ${{ !inputs.release_dry_run }}
-        env:
-          TAG: ${{ github.ref_name }}
-        run: make version-check TAG="$TAG"
       # The bundle carries the ARM64X pair (wine/aarch64-windows and
       # native/aarch64-windows) beside the i686 build.
       - name: bundle

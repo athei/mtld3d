@@ -156,7 +156,7 @@ endef
 # stand-in Wine. A make naming only these runs with WINE_SDK unset and
 # fetches nothing for it.
 WINE_FREE_GOALS := native-d3d clippy-native-d3d doc-native-d3d test-e2e-native-d3d bundle-native-d3d \
-	fmt fmt-check audit version-check clean clean-isolated clean-isolated-orphans clean-bench-ab \
+	fmt fmt-check audit clean clean-isolated clean-isolated-orphans clean-bench-ab \
 	upgrade upgrade-incompat setup setup-rust setup-nextest setup-dev setup-wine fetch \
 	test-isolation test-e2e-discovery clock-measure-report test-clock-measure
 
@@ -757,16 +757,17 @@ DEBUG_NAME   := mtld3d-debug.tar.xz
 DEBUG_OUT    := $(CURDIR)/windows/target/$(DEBUG_NAME)
 DEBUG_STAGE  := $(CURDIR)/windows/target/bundle-debug
 # Same expression `unix/shared/build.rs` stamps into the binaries, including the
-# fall back to the manifest version outside a checkout, so the two cannot drift.
-BUILD_ID     := $(shell git describe --tags --always 2>/dev/null || \
-                        sed -n 's/^version = "\(.*\)"/v\1/p' windows/Cargo.toml)
+# fallback to `unknown` outside a checkout, so the two cannot drift. The release
+# version lives only in the `vX.Y.Z` tag, so `unknown` is a build with no
+# release identity, and BUILD_ID_CHECK refuses to bundle it.
+BUILD_ID     := $(shell git describe --tags --always --match 'v[0-9]*' 2>/dev/null || echo unknown)
 
-# The tag a release is cut at. Defaults to the one on HEAD, so a checkout of a
-# tag needs no argument; the release jobs pass the ref they were triggered by,
-# and a maintainer about to cut a release passes the tag they are about to
-# create (`make version-check TAG=v0.9.0`), which is the only way to check a
-# bump before the tag exists.
-TAG          ?= $(shell git describe --tags --exact-match 2>/dev/null)
+# The first step of `bundle` and `bundle-native-d3d`: a build whose BUILD_ID is
+# empty or `unknown` names no release, so its archives could not be paired with
+# a log or a tag, and nothing is staged or packed for it. $(1) = the target.
+define BUILD_ID_CHECK
+case "$(BUILD_ID)" in ''|unknown) echo "$(1): the build identity is '$(BUILD_ID)'; the release version comes from a vX.Y.Z tag, so bundle from a git checkout that has the tags" >&2 ; exit 1 ;; esac
+endef
 
 # Target naming, two vocabularies with one rule each:
 #
@@ -794,7 +795,7 @@ TAG          ?= $(shell git describe --tags --exact-match 2>/dev/null)
 # Wine install, never into a file named after the target.
 .PHONY: all windows windows-i686 windows-arm64x unix unix-arm64 \
 	install install-windows-i686 install-windows-arm64x install-unix-arm64 \
-	bundle version-check production-assert-gate stage stage-build stage-tests \
+	bundle production-assert-gate stage stage-build stage-tests \
 	clean-isolated clean-isolated-orphans \
 	configure-test-prefix configure-test-prefix-locked configure-test-prefix-session \
 	configure-test-prefix-boot \
@@ -1398,43 +1399,6 @@ $(if $(3),$(call PE_PAIR_INSTALL,$$dir,$(3),aarch64-windows,x86_64-windows) ; )\
 $(call UNIX_INSTALL,$$dir,$(4),$(UNIX_WINEDIR_arm64))
 endef
 
-# The gate a release tag has to pass. Every shipped binary stamps `git describe`
-# (BUILD_ID above), so a tag that disagrees with the version the workspaces
-# carry ships DLLs naming a release nobody published, and nothing says so until
-# a user reports a version that does not exist. The locks are read alongside the
-# manifests because they record the version of every local crate: a bump that
-# refreshed one workspace's lock and not the other leaves the tree disagreeing
-# with itself.
-#
-# A local crate is one the lock gives no `source`. Clearing the name on that
-# line is what keeps a registry crate's own version out of the comparison, since
-# every package but ours has one.
-define LOCK_VERSIONS
-function chk() {
-    if (n != "" && v != "\"" w "\"") {
-        printf "version-check: %s records %s for %s, the manifest says \"%s\"\n", \
-            FILENAME, v, n, w
-        e = 1
-    }
-    n = ""; v = ""
-}
-/^name = /    { n = $$3 }
-/^version = / { v = $$3 }
-/^source = /  { n = "" }
-/^$$/         { chk() }
-END           { chk(); exit e }
-endef
-export LOCK_VERSIONS
-
-version-check:
-	test -n "$(TAG)" || { echo "version-check: HEAD carries no tag and none was given; pass the tag you are about to create, TAG=vX.Y.Z" >&2; exit 2; }
-	for ws in windows unix; do \
-		manifest=$$(sed -n 's/^version = "\(.*\)"/v\1/p' $$ws/Cargo.toml | head -1) ; \
-		test "$$manifest" = "$(TAG)" || { echo "version-check: $$ws/Cargo.toml says $$manifest, the tag says $(TAG)" >&2; exit 1; } ; \
-		awk -v w="$${manifest#v}" "$$LOCK_VERSIONS" $$ws/Cargo.lock >&2 || exit 1 ; \
-	done
-	echo "version-check: $(TAG) matches both workspaces"
-
 # Distribution bundle, serving both install routes (see INSTALL.md, which is
 # shipped inside): wine/ mirrors a Wine installation's lib/wine/ with every
 # PE builtin-marked (drop-in for a Wine tree the user owns), while native/
@@ -1450,6 +1414,7 @@ version-check:
 # Two archives come out of one run: the bundle users install, and the symbols
 # that make a crash report from one of them readable.
 bundle: all
+	$(call BUILD_ID_CHECK,bundle)
 	$(call PRODUCTION_ASSERT_CHECK,$(ASSERT_GATE_FILES))
 	rm -rf $(BUNDLE_STAGE) $(BUNDLE_OUT) $(DEBUG_STAGE) $(DEBUG_OUT)
 	mkdir -p $(BUNDLE_STAGE)/wine/i386-windows
@@ -1488,11 +1453,10 @@ bundle: all
 	cp -c $(CURDIR)/LICENSE                $(BUNDLE_STAGE)/
 	# The identity every binary stamps has to be this build's: a bundle
 	# assembled from a stale target dir is how a release ships DLLs naming the
-	# previous tag, and neither the version gate nor the archive itself can see
-	# that. A binary carries exactly one of these, so finding this one is
-	# enough. The prefix markers are winebuild placeholders holding no code,
-	# so they carry no stamp and are not swept.
-	test -n "$(BUILD_ID)" || { echo "bundle: this build has no identity to check the binaries against" >&2; exit 1; }
+	# previous tag, and the archive itself cannot show that. A binary carries
+	# exactly one of these, so finding this one is enough. The prefix markers
+	# are winebuild placeholders holding no code, so they carry no stamp and
+	# are not swept.
 	for f in $(BUNDLE_STAGE)/wine/i386-windows/*.dll \
 	         $(BUNDLE_STAGE)/wine/aarch64-windows/*.dll \
 	         $(BUNDLE_STAGE)/wine/$(UNIX_WINEDIR_arm64)/mtld3d.so ; do \
@@ -2520,11 +2484,11 @@ BENCH_BASE_DIR := $(BENCH_CHECKOUT)/.codex/worktrees/bench-base-$(BENCH_BASE_SHO
 # The tree a run of the earlier layout, a Wine tree per leg, left in the base
 # worktree; each run takes it down.
 BENCH_BASE_ISO := $(BENCH_BASE_DIR)/.wine-isolated
-# The stamp `unix/shared/build.rs` compiles in: `git describe --tags --always`
-# of the commit, never `--dirty`, so a candidate with uncommitted changes
-# carries its commit's stamp.
-BENCH_BASE_STAMP := $(shell git describe --tags --always $(BENCH_BASE_SHA))
-BENCH_CAND_STAMP := $(shell git describe --tags --always)
+# The stamp `unix/shared/build.rs` compiles in: `git describe --tags --always
+# --match 'v[0-9]*'` of the commit, never `--dirty`, so a candidate with
+# uncommitted changes carries its commit's stamp.
+BENCH_BASE_STAMP := $(shell git describe --tags --always --match 'v[0-9]*' $(BENCH_BASE_SHA))
+BENCH_CAND_STAMP := $(shell git describe --tags --always --match 'v[0-9]*')
 BENCH_AB_OUT := $(if $(filter clock-measure-ab,$(AB_GOAL)),$(CLOCK_ROOT),$(BENCH_AB_ROOT))/$(BENCH_BASE_SHORT)-vs-$(BENCH_CAND_SHORT)-$(shell date +%Y%m%d-%H%M%S)
 # Whether BASE carries the host emitter benchmark, read from its Makefile in
 # git, since its worktree may not exist yet.
@@ -2681,7 +2645,7 @@ ifneq ($(filter clock-measure,$(MAKECMDGOALS)),)
 ifneq ($(ISOLATED),1)
 $(error `make clock-measure` ends every Wine process of its prefix after each run; run it with ISOLATED=1)
 endif
-CLOCK_STAMP := $(shell git describe --tags --always)
+CLOCK_STAMP := $(shell git describe --tags --always --match 'v[0-9]*')
 CLOCK_OUT := $(CLOCK_ROOT)/$(shell git rev-parse --short=12 HEAD)$(if $(shell git status --porcelain --untracked-files=no),-dirty)-$(shell date +%Y%m%d-%H%M%S)
 endif
 # A BASE whose presenter traces no clock ticks has nothing for the driver to read.
@@ -3011,11 +2975,11 @@ NATIVE_D3D_DEBUG_OUT    := $(CURDIR)/windows/target/mtld3d-native-d3d-debug.tar.
 NATIVE_D3D_DEBUG_STAGE  := $(CURDIR)/windows/target/bundle-native-d3d-debug
 
 bundle-native-d3d: native-d3d
+	$(call BUILD_ID_CHECK,bundle-native-d3d)
 	$(call PRODUCTION_ASSERT_CHECK,$(NATIVE_D3D_DYLIB_REL))
 	rm -rf '$(NATIVE_D3D_BUNDLE_STAGE)' '$(NATIVE_D3D_BUNDLE_OUT)' '$(NATIVE_D3D_DEBUG_STAGE)' '$(NATIVE_D3D_DEBUG_OUT)'
 	mkdir -p '$(NATIVE_D3D_BUNDLE_STAGE)' '$(NATIVE_D3D_DEBUG_STAGE)'
 	cp -c '$(NATIVE_D3D_DYLIB)' '$(NATIVE_D3D_BUNDLE_STAGE)/libd3d9.dylib'
-	test -n "$(BUILD_ID)" || { echo "bundle-native-d3d: this build has no identity to check the binary against" >&2; exit 1; }
 	LC_ALL=C grep -a -q -F "$(BUILD_ID)" '$(NATIVE_D3D_BUNDLE_STAGE)/libd3d9.dylib' || { echo "bundle-native-d3d: libd3d9.dylib is not stamped $(BUILD_ID); it was built at another commit, rebuild it" >&2; exit 1; }
 	cp -c '$(CURDIR)/NATIVE.md' '$(NATIVE_D3D_BUNDLE_STAGE)/README.md'
 	cp -c '$(CURDIR)/mtld3d.conf' '$(CURDIR)/LICENSE' '$(NATIVE_D3D_BUNDLE_STAGE)/'

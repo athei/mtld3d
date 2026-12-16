@@ -747,6 +747,13 @@ class LegTests(FakeWineTestCase):
         self.assertEqual(len(self.printed(output, "bundle-native-d3d: libd3d9.dylib is not stamped "
                                           "isolation-test")), 1, output)
         self.assertFalse(main.exists() or debug.exists())
+        # A build outside a git checkout stamps `unknown`, which names no
+        # release, so the bundle refuses it and writes no archive.
+        dylib.write_text("a dylib stamped unknown")
+        output = self.run_make(*arguments, "BUILD_ID=unknown", "bundle-native-d3d", succeeds=False)
+        self.assertEqual(len(self.printed(output, "bundle-native-d3d: the build identity is 'unknown'")),
+                         1, output)
+        self.assertFalse(main.exists() or debug.exists())
         dylib.write_text("a dylib stamped isolation-test")
         self.run_make(*arguments, "bundle-native-d3d")
         with tarfile.open(main) as archive:

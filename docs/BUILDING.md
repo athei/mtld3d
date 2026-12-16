@@ -423,8 +423,8 @@ naming it when it is unset or points at the wrong thing.
 - `WINE_SDK` is read by every target but those that read nothing in it
   (`WINE_FREE_GOALS` in the Makefile): the native build's five,
   `native-d3d`, `clippy-native-d3d`, `doc-native-d3d`, `test-e2e-native-d3d`
-  and `bundle-native-d3d`, and `fmt`, `fmt-check`, `audit`, `version-check`,
-  `clean`, `clean-isolated`, `clean-isolated-orphans`, `clean-bench-ab`,
+  and `bundle-native-d3d`, and `fmt`, `fmt-check`, `audit`, `clean`,
+  `clean-isolated`, `clean-isolated-orphans`, `clean-bench-ab`,
   `upgrade`, `upgrade-incompat`, `setup` and its `setup-*` pieces, `fetch`,
   `test-isolation`, `test-e2e-discovery`, `test-clock-measure` and
   `clock-measure-report`. A make naming only those runs
@@ -634,6 +634,12 @@ leg in one job, and build the Wine bundle against the arm64 Wine and run the
 i686 leg against its binaries in another, in parallel. A last job drafts the
 release with the four archives only when both legs are green.
 
-`make version-check TAG=vX.Y.Z` checks that a tag agrees with the version
-both workspaces carry. The release procedure is in
+Every binary stamps the release it was built from, `git describe --tags
+--always --match 'v[0-9]*'` of the checkout (`v0.2.0` on a release tag,
+`v0.2.0-3-g119c0db` after it), and both bundle targets check that each
+binary they pack carries the stamp of this checkout. The release version
+lives only in the `vX.Y.Z` tag, so a build outside a git checkout, such as
+one from a `git archive` export, stamps `unknown`, and `make bundle` and
+`make bundle-native-d3d` refuse it once their build is done, before they
+stage anything. The release procedure is in
 [`CONTRIBUTING.md`](../CONTRIBUTING.md#cutting-a-release).

@@ -2,10 +2,11 @@
 members = ["unix", "shared", "conformance", "e2e", "lock-memory"]
 resolver = "2"
 
+# No version: the crates are not published, and the build stamp comes from
+# the release tag (`unix/shared/build.rs`).
 [workspace.package]
 edition = "2024"
 rust-version = "1.100"
-version = "0.19.0"
 license = "Zlib"
 description = "Direct3D 9 translation layer for Wine on macOS, backed by Metal"
 authors = ["Alexander Theissen <alex.theissen@me.com>"]
