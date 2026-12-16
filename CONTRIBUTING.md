@@ -863,11 +863,12 @@ in the notes.
 The commit to tag needs a run on `main` that is green or still running: the
 `release` job below waits up to 45 minutes for one that has not finished. It
 refuses a cancelled or failed run, so rerun such a run first (`gh run rerun
-<run-id>`). Then tag that commit and push the tag (`git tag vX.Y.Z <commit>`, `git push origin vX.Y.Z`). The tag runs
-three jobs. The bundle jobs build the bundles, after the tag exists, because
-every binary stamps `git describe` and one built before the tag names the
-previous release. They run in parallel, each with one end-to-end leg against
-what it packs, four tests at a time as the e2e legs run:
+<run-id>`). Then tag that commit and push the tag (`git tag vX.Y.Z
+<commit>`, `git push origin vX.Y.Z`). The tag runs three jobs. The bundle
+jobs build the bundles, after the tag exists, because every binary stamps
+`git describe` and one built before the tag names the previous release. They
+run in parallel, each with one end-to-end leg against what it packs, four
+tests at a time as the e2e legs run:
 
 - `release-native-d3d`: `make bundle-native-d3d`, then `make
   test-e2e-native-d3d PROD=1`, which links the dylib again, byte for byte
