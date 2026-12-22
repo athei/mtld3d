@@ -51,6 +51,13 @@ const FALLOUTNV_LAUNCHER: [(&str, &str); 3] = [
     ("OriginalFilename", "FalloutNVLauncher.exe"),
 ];
 
+/// The three fields `DungeonSiege2.exe` carries.
+const DUNGEON_SIEGE_2: [(&str, &str); 3] = [
+    ("CompanyName", "Gas Powered Games"),
+    ("ProductName", "Gas Powered Games Dungeon Siege II"),
+    ("OriginalFilename", "DungeonSiege2"),
+];
+
 /// Encode string entries the way a real `VS_VERSIONINFO` holds them.
 ///
 /// Each entry is preceded by its three header words (`wLength`,
@@ -233,6 +240,49 @@ fn the_left4dead_profile_needs_its_app_id_and_its_executable() {
     }
     // Another executable started under the game's id keeps the stock identity.
     let steam = AppIdentity::new("steam.exe".to_owned(), None, Some("500"), None);
+    assert!(lookup(&steam).is_none());
+}
+
+#[test]
+fn the_dungeon_siege_2_profile_matches_the_game_by_its_version_resource() {
+    assert_eq!(parse(None, "", None).adapter_spoof, AdapterSpoof::None);
+    for exe in ["DungeonSiege2.exe", "DUNGEONSIEGE2.EXE"] {
+        let id = identity(exe, Some(&blob(&DUNGEON_SIEGE_2)));
+        let profile = lookup(&id).expect("the dungeon-siege-2 profile matches");
+        assert_eq!(profile.name(), "dungeon-siege-2", "{exe}");
+        // A typo in the settings string would keep Apple's vendor id, for
+        // which the game turns its shaders and shadows off.
+        assert_eq!(
+            parse(Some(profile), "", None).adapter_spoof,
+            AdapterSpoof::Nvidia,
+            "{exe}"
+        );
+    }
+    // A same-named binary from anyone else must not pick it up.
+    let impostor = identity("DungeonSiege2.exe", None);
+    assert!(lookup(&impostor).is_none());
+}
+
+#[test]
+fn the_dungeon_siege_2_profile_matches_both_executables_under_its_app_id() {
+    for exe in [
+        "DungeonSiege2.exe",
+        "DS2VideoConfig.exe",
+        "ds2videoconfig.exe",
+    ] {
+        let id = AppIdentity::new(exe.to_owned(), None, Some("39200"), None);
+        assert_eq!(
+            lookup(&id).map(AppProfile::name),
+            Some("dungeon-siege-2"),
+            "{exe}"
+        );
+        for app in [None, Some(""), Some("0"), Some("39190")] {
+            let other = AppIdentity::new(exe.to_owned(), None, app, None);
+            assert!(lookup(&other).is_none(), "{exe}: {app:?}");
+        }
+    }
+    // Another executable started under the game's id keeps the stock identity.
+    let steam = AppIdentity::new("steam.exe".to_owned(), None, Some("39200"), None);
     assert!(lookup(&steam).is_none());
 }
 

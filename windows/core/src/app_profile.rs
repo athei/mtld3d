@@ -59,6 +59,27 @@ static PROFILES: &[AppProfile] = &[
         identities: &[&[Pin::SteamApp(4_465_480)], &[Pin::SteamApp(730)]],
         settings: "adapter.spoof=amd;buffer.drawTimeUpload=true",
     },
+    // Dungeon Siege II.
+    //
+    // Its `system_detail.gas` sets graphics defaults by the adapter's vendor
+    // id. Apple's falls to the unknown vendor, which turns on simple
+    // rendering, turns shaders and shadows off and marks the machine as below
+    // the minimum specification. NVIDIA's section does the reverse.
+    //
+    // The game is pinned on its version resource. The configuration tool's
+    // strings have not been read, so the Steam app id covers it.
+    AppProfile {
+        name: "dungeon-siege-2",
+        exes: &["DungeonSiege2.exe", "DS2VideoConfig.exe"],
+        identities: &[
+            &[
+                Pin::Company("Gas Powered Games"),
+                Pin::Product("Dungeon Siege II"),
+            ],
+            &[Pin::SteamApp(39_200)],
+        ],
+        settings: "adapter.spoof=nvidia",
+    },
     // Fallout 3.
     //
     // Its renderer turns "3.0 Lighting" on only for an adapter whose `Driver`
