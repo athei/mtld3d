@@ -44,6 +44,8 @@ BINARIES = {
     "variant/i386-windows/mtld3d.dll": "wine/i386-windows/mtld3d.dll",
 }
 TEXTS = ("LICENSE", "plugin.conf", "update.sh", "variant.conf", "window.js")
+# What the install command unpacks.
+FOLDERS = ("mtld3d", "plugins", "variants")
 EXECUTABLES = ("update.sh", "variant/aarch64-unix/mtld3d.so")
 OLD, NEW = "v1.9.0", "v1.10.0"
 
@@ -224,7 +226,7 @@ class PluginTest(unittest.TestCase):
 
     def unpack(self, archive):
         """Install as INSTALL.md says, then point update.sh at the stand-ins."""
-        subprocess.run(["tar", "-xJf", "-", "-C", self.root], input=archive, check=True)
+        subprocess.run(["tar", "-xJf", "-", "-C", self.root, *FOLDERS], input=archive, check=True)
         self.patch(lambda text: text)
 
     def patch(self, edit):
@@ -358,7 +360,7 @@ class PluginTest(unittest.TestCase):
         for part in (0.3, 0.7):
             cut = self.new[: int(len(self.new) * part)]
             subprocess.run(
-                ["tar", "-xJf", "-", "-C", self.root], input=cut, check=False, stderr=subprocess.DEVNULL
+                ["tar", "-xJf", "-", "-C", self.root, *FOLDERS], input=cut, check=False, stderr=subprocess.DEVNULL
             )
             self.assert_works(OLD)
 
