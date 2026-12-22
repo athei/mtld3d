@@ -1,4 +1,6 @@
-//! On-disk shader and render-pipeline cache in `mtld3d_shaders.bin` next to the host EXE.
+//! On-disk shader and render-pipeline cache in `mtld3d_shaders.bin`.
+//!
+//! The file sits next to the host EXE, or in the directory `shaderCache.dir` names.
 //!
 //! Each shader key that gets a library, and each render pipeline built,
 //! appends one *Single* chunk. Records whose MSL is the same text, one body,

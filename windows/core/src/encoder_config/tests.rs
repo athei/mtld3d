@@ -27,6 +27,7 @@ fn resolved_configuration_preserves_nondefaults() {
     value.cursor_scale = CursorScale::Fixed(7);
     value.cursor_software = SoftwareCursorPolicy::On;
     value.shader_cache_enable = !value.shader_cache_enable;
+    value.shader_cache_dir = "shader_cache_dir/utf8-ä".into();
     value.shader_async_compile = !value.shader_async_compile;
     value.log_dir = "log_dir/utf8-ä".into();
     value.bytecode_dump_dir = "bytecode_dump_dir/utf8-ä".into();

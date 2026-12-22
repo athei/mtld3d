@@ -524,6 +524,62 @@ fn body_share_workload() {
     );
 }
 
+/// The copy of the test executable that names a shader cache directory.
+const CACHE_DIR_CHILD_NAME: &str = "shader-cache-dir.exe";
+
+#[test]
+fn shader_cache_dir_holds_the_cache() {
+    if running_as(CACHE_DIR_CHILD_NAME) {
+        shader_cache_dir_workload();
+        return;
+    }
+    // A copy alone in a directory of its own, so whatever lands beside the
+    // executable is this workload's.
+    run_in_private_log_child(CACHE_DIR_CHILD_NAME, "warn");
+}
+
+/// Record a cache in a directory that does not exist yet, and none beside the executable.
+///
+/// A second device whose directory cannot be created, since a file has its
+/// name, draws without a cache and leaves none beside the executable either.
+fn shader_cache_dir_workload() {
+    const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+    let exe = std::env::current_exe().expect("resolve test executable");
+    let exe_dir = exe.parent().expect("test executable has a parent");
+    let beside = [
+        exe_dir.join("mtld3d_shaders.bin"),
+        exe_dir.join("mtld3d_shaders.bin.lock"),
+    ];
+
+    let named = Harness::with_config("shaderCache.enable=true;shaderCache.dir=cache/nested");
+    assert_eq!(
+        draw_with_pixel_shader(&named, &PS_BC, RED),
+        0xFFFF_0000,
+        "draw with a named cache directory"
+    );
+    assert_eq!(named.release_device(), 0, "release first device");
+    let cache = exe_dir.join("cache/nested/mtld3d_shaders.bin");
+    let mtld3d_core::shader_cache::CacheLoad::Current(records) =
+        mtld3d_core::shader_cache::load(&cache).expect("load the cache from its directory")
+    else {
+        panic!("the device left no current cache in the directory it was given");
+    };
+    assert_eq!(records.shaders.len(), 2, "one VS and one PS recorded");
+
+    std::fs::write(exe_dir.join("taken"), b"").expect("create the file in the way");
+    let blocked = Harness::with_config("shaderCache.enable=true;shaderCache.dir=taken");
+    assert_eq!(
+        draw_with_pixel_shader(&blocked, &PS_BC, RED),
+        0xFFFF_0000,
+        "draw without a usable cache directory"
+    );
+    assert_eq!(blocked.release_device(), 0, "release second device");
+    let _ = await_logged_lines("encoder: shader cache: cannot create", 1);
+    for path in &beside {
+        assert!(!path.exists(), "{} was written", path.display());
+    }
+}
+
 #[test]
 fn pipeline_cache_replays_after_process_restart() {
     const CHILD_NAME: &str = "pipeline-cache-replay.exe";

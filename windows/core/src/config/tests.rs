@@ -45,6 +45,7 @@ fn defaults_match_documented_values() {
     assert_eq!(d.cursor_scale, CursorScale::Auto);
     assert_eq!(d.cursor_software, SoftwareCursorPolicy::Off);
     assert!(d.shader_cache_enable);
+    assert_eq!(d.shader_cache_dir, "");
     assert!(d.shader_async_compile);
     assert_eq!(d.log_dir, "");
     assert_eq!(d.bytecode_dump_dir, "");
@@ -558,6 +559,18 @@ fn log_dir_is_a_plain_string() {
     assert_eq!(cfg.log_dir, "logs\\mtld3d");
     let cfg = parse(None, "", Some("log.dir=C:\\mtld3d-logs"));
     assert_eq!(cfg.log_dir, "C:\\mtld3d-logs");
+}
+
+#[test]
+fn shader_cache_dir_is_a_plain_string() {
+    let cfg = parse(None, "shaderCache.dir = cache\\mtld3d\n", None);
+    assert_eq!(cfg.shader_cache_dir, "cache\\mtld3d");
+    assert!(
+        cfg.shader_cache_enable,
+        "naming a directory leaves the switch"
+    );
+    let cfg = parse(None, "", Some("shaderCache.dir=/Users/a b/cache"));
+    assert_eq!(cfg.shader_cache_dir, "/Users/a b/cache");
 }
 
 #[test]
