@@ -3041,6 +3041,38 @@ fn walk_ff_writes(light_indices: &[u32], mut rng: u64) {
     }
 }
 
+/// `MultiplyTransform` left-multiplies the existing transform (`New = pMatrix * Old`).
+#[test]
+fn multiply_transform_left_multiplies_existing_matrix() {
+    use mtld3d_types::{D3DTS_PROJECTION, D3DTS_TEXTURE0, D3DTS_VIEW, D3DTS_WORLD};
+
+    let mut parent = D3DMATRIX::IDENTITY;
+    parent.m[12] = 10.0;
+    let mut child = D3DMATRIX::IDENTITY;
+    child.m[0] = 2.0;
+    // Row vectors: v * (child * parent) scales first, so the parent's
+    // translation stays 10. The other order would scale it to 20.
+    let mut expected = parent;
+    expected.m[0] = 2.0;
+    for slot in [
+        D3DTS_VIEW,
+        D3DTS_PROJECTION,
+        D3DTS_TEXTURE0,
+        D3DTS_WORLD,
+        D3DTS_WORLD + 1,
+    ] {
+        let mut state = FfState::new();
+        assert!(state.set_transform(slot, &parent));
+        assert!(state.multiply_transform(slot, &child));
+        let got = state.transform(slot).expect("honoured slot");
+        assert_eq!(
+            got.m.map(f32::to_bits),
+            expected.m.map(f32::to_bits),
+            "D3DTS_{slot}"
+        );
+    }
+}
+
 /// An unhonoured `D3DTS_*` index is dropped, warned once per index, and marks nothing.
 ///
 /// `SetTransform` and `MultiplyTransform` keep separate latches, so the second

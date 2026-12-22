@@ -13,6 +13,9 @@ use super::{D3DLOCKED_BOX, D3DLOCKED_RECT, Guid};
 /// `D3D_SDK_VERSION` of the Direct3D 8.1 SDK, the value `Direct3DCreate8` is passed.
 pub const D3D8_SDK_VERSION: u32 = 220;
 
+/// `D3DCAPS2_CANRENDERWINDOWED`, a `Caps2` flag D3D8 has and D3D9 dropped.
+pub const D3DCAPS2_CANRENDERWINDOWED: u32 = 0x0008_0000;
+
 /// `D3DSWAPEFFECT_COPY_VSYNC`: D3D8's copy swap that waits for the vertical blank.
 pub const D3DSWAPEFFECT_COPY_VSYNC: u32 = 4;
 

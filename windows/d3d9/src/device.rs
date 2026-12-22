@@ -7386,11 +7386,16 @@ fn create_texture_path(info: &TextureCreateArgs) -> i32 {
     }
     // D3D9 size-checks block-compressed (DXTn) textures at creation: the top
     // mip's width/height must be block-aligned (a multiple of 4), else
-    // INVALIDCALL. WoW's DXT content is power-of-two and
-    // thus always aligned, so this never fires in-game.
+    // INVALIDCALL.
     if is_dxt_format(format)
         && (!width.is_multiple_of(fmt.block_width()) || !height.is_multiple_of(fmt.block_height()))
     {
+        mtld3d_shared::log_once_warn_by!(
+            target: crate::LOG_TARGET,
+            key: (u64::from(offscreen_plain) << 32) | u64::from(format),
+            "reject {entry_point}(format={}, {width}x{height}) → INVALIDCALL (a DXT texture's width and height are multiples of 4)",
+            mtld3d_core::format::format_name(format)
+        );
         null_out(texture);
         return D3DERR_INVALIDCALL;
     }
@@ -8027,6 +8032,12 @@ extern "system" fn device_create_volume_texture(
     let block_h = fmt.block_height();
     if is_dxt_format(format) && (!width.is_multiple_of(block_w) || !height.is_multiple_of(block_h))
     {
+        mtld3d_shared::log_once_warn_by!(
+            target: crate::LOG_TARGET,
+            key: u64::from(format),
+            "reject CreateVolumeTexture(format={}, {width}x{height}x{depth}) → INVALIDCALL (a DXT texture's width and height are multiples of 4)",
+            mtld3d_core::format::format_name(format)
+        );
         null_out(texture);
         return D3DERR_INVALIDCALL;
     }
@@ -8254,6 +8265,12 @@ extern "system" fn device_create_cube_texture(
     // DXTn cube faces must be block-aligned; edge_length
     // is both width and height of a face.
     if is_dxt_format(format) && !edge_length.is_multiple_of(fmt.block_width()) {
+        mtld3d_shared::log_once_warn_by!(
+            target: crate::LOG_TARGET,
+            key: u64::from(format),
+            "reject CreateCubeTexture(format={}, edge={edge_length}) → INVALIDCALL (a DXT cube's edge is a multiple of 4)",
+            mtld3d_core::format::format_name(format)
+        );
         null_out(texture);
         return D3DERR_INVALIDCALL;
     }
@@ -11576,6 +11593,17 @@ fn create_offscreen_plain(args: &OffscreenPlainArgs) -> i32 {
     if is_dxt_format(format)
         && (!width.is_multiple_of(fmt.block_width()) || !height.is_multiple_of(fmt.block_height()))
     {
+        mtld3d_shared::log_once_warn_by!(
+            target: crate::LOG_TARGET,
+            key: u64::from(format),
+            "reject {}(format={}, {width}x{height}) → INVALIDCALL (a DXT surface's width and height are multiples of 4)",
+            if image_surface {
+                "CreateImageSurface"
+            } else {
+                "CreateOffscreenPlainSurface"
+            },
+            mtld3d_core::format::format_name(format)
+        );
         null_out(surface);
         return D3DERR_INVALIDCALL;
     }
@@ -12519,7 +12547,7 @@ extern "system" fn device_multiply_transform(
     let _api = device_api_lock(this);
     let _timer = bind_timer(this, BindSubCategory::FfFixed);
     // SAFETY: vtable in-param; `matrix` is *const D3DMATRIX per ABI.
-    let Some(rhs) = (unsafe { ValueIn::<D3DMATRIX>::read_opt(matrix) }) else {
+    let Some(lhs) = (unsafe { ValueIn::<D3DMATRIX>::read_opt(matrix) }) else {
         return D3DERR_INVALIDCALL;
     };
     // SAFETY: vtable thunk; `this` is *mut Direct3DDevice9 per IDirect3DDevice9 ABI.
@@ -12533,7 +12561,7 @@ extern "system" fn device_multiply_transform(
     // EndStateBlock returns the multiplied matrix, and a later Capture/Apply
     // does not restore it). So
     // always apply to live FF state, regardless of recording.
-    dev.ff_state_mut().multiply_transform(state, &rhs);
+    dev.ff_state_mut().multiply_transform(state, &lhs);
     // A matrix feeds the FF VS constants only, never its key or row count.
     let mask = dev.ff_vs_write_mask(false) | dev.transform_write_side_dirty(state);
     dev.mark_snapshot_dirty(mask);

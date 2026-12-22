@@ -166,6 +166,66 @@ fn multiply_transform_composes() {
         SCALE_2X.map(f32::to_bits),
         "VIEW = identity * scale",
     );
+    // D3D9 specifies New = pMatrix * Old. A scale and a translation do not
+    // commute: scale * translate keeps the translation at 10, the other order
+    // would scale it to 20.
+    let mut expected = SCALE_2X;
+    expected[12] = 10.0;
+    assert_eq!(h.set_transform(D3DTS_VIEW, &translate_x(10.0)), 0);
+    assert_eq!(h.multiply_transform(D3DTS_VIEW, &SCALE_2X), 0);
+    assert_eq!(
+        h.transform(D3DTS_VIEW).map(f32::to_bits),
+        expected.map(f32::to_bits),
+        "VIEW = scale * translate",
+    );
+}
+
+#[test]
+fn multiply_transform_while_recording_premultiplies_the_live_matrix() {
+    // MultiplyTransform is not recorded: inside Begin/EndStateBlock it
+    // composes with the device's matrix, not with the one the block holds.
+    let h = Harness::new();
+    assert_eq!(h.set_transform(D3DTS_VIEW, &translate_x(10.0)), 0);
+    assert_eq!(h.begin_state_block(), 0, "BeginStateBlock");
+    assert_eq!(h.set_transform(D3DTS_VIEW, &translate_x(3.0)), 0);
+    assert_eq!(h.multiply_transform(D3DTS_VIEW, &SCALE_2X), 0);
+    let block = h.end_state_block();
+    let mut live = SCALE_2X;
+    live[12] = 10.0;
+    assert_eq!(
+        h.transform(D3DTS_VIEW).map(f32::to_bits),
+        live.map(f32::to_bits),
+        "live VIEW = scale * translate(10)",
+    );
+    assert_eq!(block.apply(), 0, "Apply");
+    assert_eq!(
+        h.transform(D3DTS_VIEW).map(f32::to_bits),
+        translate_x(3.0).map(f32::to_bits),
+        "the block holds the recorded SetTransform alone",
+    );
+}
+
+#[test]
+fn multiply_transform_world_places_a_child_in_its_parents_space() {
+    // A half-size child under a parent that moves right by 0.5 is drawn at
+    // x = 0.5. The other order would halve the parent's translation and draw
+    // it around x = 0.25.
+    let mut half = IDENTITY;
+    half[0] = 0.5;
+    half[5] = 0.5;
+    let h = Harness::new();
+    assert_eq!(h.set_render_state(D3DRS_LIGHTING, 0), 0, "lighting off");
+    assert_eq!(h.set_fvf(D3DFVF_XYZ | D3DFVF_DIFFUSE), 0, "SetFVF");
+    h.select_diffuse_stage(0);
+    assert_eq!(h.set_transform(D3DTS_WORLD, &translate_x(0.5)), 0);
+    assert_eq!(h.multiply_transform(D3DTS_WORLD, &half), 0);
+
+    let tri = solid_triangle(0xFF00_FF00);
+    h.render_once(BLUE, |d| {
+        assert_eq!(d.draw_primitive_up(D3DPT_TRIANGLELIST, 1, &tri), 0, "draw");
+    });
+    assert_eq!(h.read_pixel(480, 264), 0xFF00_FF00, "child at x = 0.5");
+    assert_eq!(h.read_pixel(400, 264), BLUE, "nothing at x = 0.25");
 }
 
 #[test]

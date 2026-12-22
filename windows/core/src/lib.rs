@@ -67,6 +67,7 @@ pub mod open_locks;
 pub mod page_box;
 pub mod page_box_pool;
 pub mod passes;
+pub mod pe_imports;
 pub mod pending_reads;
 pub mod perf;
 pub mod pipeline_memo;

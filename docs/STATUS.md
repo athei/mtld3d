@@ -398,8 +398,9 @@ does less than the build Wine loads:
   resource unshared and leaves the slot null.
 - The capture hotkey is not read, which is logged once.
 - App profiles match only by a Steam app id: a host has no PE version
-  resource and no PE header, so only the `csgo`, `left4dead` and `postal2`
-  profiles can match, `postal2` by its Steam identity alone.
+  resource and no PE header, so only the `csgo`, `dungeon-siege-2`,
+  `left4dead` and `postal2` profiles can match, `dungeon-siege-2` and
+  `postal2` by their Steam identity alone.
 - No adapter monitor, and a zero adapter LUID.
 - Four exported symbols, the three factories (`Direct3DCreate9`,
   `Direct3DCreate9Ex`, `Direct3DCreate8`) and

@@ -15,16 +15,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use mtld3d_tests::{WindowStyle, create_window, deref_vtbl, destroy_window, spawn_scoped};
 use mtld3d_types::{
-    D3D_OK, D3DBLEND_ONE, D3DBLENDOP_MAX, D3DCAPS8, D3DCLEAR_TARGET,
-    D3DCREATE_HARDWARE_VERTEXPROCESSING, D3DCREATE_MULTITHREADED, D3DCULL_NONE, D3DDEVTYPE_HAL,
-    D3DERR_DEVICELOST, D3DERR_DEVICENOTRESET, D3DERR_INVALIDCALL, D3DFMT_A8R8G8B8, D3DFMT_ATI2,
-    D3DFMT_DXT1, D3DFMT_INDEX16, D3DFMT_V8U8, D3DFMT_X8R8G8B8, D3DFVF_DIFFUSE, D3DFVF_XYZRHW,
-    D3DLOCK_READONLY, D3DLOCKED_RECT, D3DPOOL_DEFAULT, D3DPOOL_MANAGED, D3DPOOL_SYSTEMMEM,
-    D3DPRESENT_PARAMETERS8, D3DPT_TRIANGLELIST, D3DPT_TRIANGLESTRIP, D3DRS_ALPHABLENDENABLE,
-    D3DRS_BLENDOP, D3DRS_CULLMODE, D3DRS_DESTBLEND, D3DRS_SRCBLEND, D3DRS8_ZBIAS, D3DSBT_ALL,
-    D3DSURFACE_DESC8, D3DSWAPEFFECT_DISCARD, D3DUSAGE_WRITEONLY, Guid, IDirect3D8Vtbl,
-    IDirect3DBuffer8Vtbl, IDirect3DCubeTexture8Vtbl, IDirect3DDevice8Vtbl, IDirect3DSurface8Vtbl,
-    IDirect3DTexture8Vtbl, IID_IDIRECT3DTEXTURE8,
+    Caps2, D3D_OK, D3DBLEND_ONE, D3DBLENDOP_MAX, D3DCAPS2_CANRENDERWINDOWED, D3DCAPS8,
+    D3DCLEAR_TARGET, D3DCREATE_HARDWARE_VERTEXPROCESSING, D3DCREATE_MULTITHREADED, D3DCULL_NONE,
+    D3DDEVTYPE_HAL, D3DERR_DEVICELOST, D3DERR_DEVICENOTRESET, D3DERR_INVALIDCALL, D3DFMT_A8R8G8B8,
+    D3DFMT_ATI2, D3DFMT_DXT1, D3DFMT_INDEX16, D3DFMT_V8U8, D3DFMT_X8R8G8B8, D3DFVF_DIFFUSE,
+    D3DFVF_XYZRHW, D3DLOCK_READONLY, D3DLOCKED_RECT, D3DPOOL_DEFAULT, D3DPOOL_MANAGED,
+    D3DPOOL_SYSTEMMEM, D3DPRESENT_PARAMETERS8, D3DPT_TRIANGLELIST, D3DPT_TRIANGLESTRIP,
+    D3DRS_ALPHABLENDENABLE, D3DRS_BLENDOP, D3DRS_CULLMODE, D3DRS_DESTBLEND, D3DRS_SRCBLEND,
+    D3DRS8_ZBIAS, D3DSBT_ALL, D3DSURFACE_DESC8, D3DSWAPEFFECT_DISCARD, D3DUSAGE_WRITEONLY, Guid,
+    IDirect3D8Vtbl, IDirect3DBuffer8Vtbl, IDirect3DCubeTexture8Vtbl, IDirect3DDevice8Vtbl,
+    IDirect3DSurface8Vtbl, IDirect3DTexture8Vtbl, IID_IDIRECT3DTEXTURE8,
 };
 
 const SIZE: u32 = 64;
@@ -490,6 +490,37 @@ fn full_quad(color: u32) -> Vec<u8> {
     v
 }
 
+/// Windows' D3D8 caps report that it renders windowed and cannot manage resources.
+fn assert_window_and_managed_caps2(caps2: u32) {
+    assert_ne!(
+        caps2 & D3DCAPS2_CANRENDERWINDOWED,
+        0,
+        "CANRENDERWINDOWED is clear in {caps2:#010x}"
+    );
+    assert_eq!(
+        caps2 & Caps2::CANMANAGERESOURCE.bits(),
+        0,
+        "CANMANAGERESOURCE is set in {caps2:#010x}"
+    );
+}
+
+#[test]
+fn d3d8_created_device_reports_the_adapter_caps2() {
+    let d = Device8::new();
+    let mut caps = core::mem::MaybeUninit::<D3DCAPS8>::zeroed();
+    let hr = call!(
+        IDirect3DDevice8Vtbl,
+        d.device,
+        get_device_caps,
+        caps.as_mut_ptr()
+    );
+    assert_eq!(hr, D3D_OK, "IDirect3DDevice8::GetDeviceCaps");
+    // SAFETY: the call filled the caps, and zeroed caps are valid besides.
+    let caps = unsafe { caps.assume_init() };
+    assert_window_and_managed_caps2(caps.caps2);
+    d.finish();
+}
+
 #[test]
 fn d3d8_factory_reports_adapter_caps_and_modes() {
     let d3d = direct3d_create8();
@@ -507,6 +538,7 @@ fn d3d8_factory_reports_adapter_caps_and_modes() {
     // SAFETY: the call filled the caps, and zeroed caps are valid besides.
     let caps = unsafe { caps.assume_init() };
     assert_eq!(caps.device_type, D3DDEVTYPE_HAL);
+    assert_window_and_managed_caps2(caps.caps2);
     assert!(
         caps.vertex_shader_version <= 0xFFFE_0101,
         "D3D8 knows vs.1.1 at most"

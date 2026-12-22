@@ -86,7 +86,7 @@ const PIXEL_SHADER_1X_MAX_VALUE: f32 = 65504.0;
 /// `D3DCAPS9` flag.
 const DEFAULT_SIMULTANEOUS_RTS: u32 = D3D_MAX_SIMULTANEOUS_RENDERTARGETS;
 
-/// Driver-level caps: resource management, dynamic textures, gamma, mip generation.
+/// Driver-level caps: dynamic textures, gamma, mip generation.
 ///
 /// `FULLSCREENGAMMA`: a fullscreen device's `SetGammaRamp` reaches the present
 /// pass, which looks every channel up in the ramp on its way to the drawable.
@@ -105,8 +105,10 @@ const DEFAULT_SIMULTANEOUS_RTS: u32 = D3D_MAX_SIMULTANEOUS_RENDERTARGETS;
 /// that shape and answers `D3DERR_NOTAVAILABLE` for any other. The native
 /// build has no D3DKMT to name a shared resource by, so a slot holding null
 /// always gets an unshared resource and no open succeeds.
-const CAPS2_DEFAULT: Caps2 = Caps2::CANMANAGERESOURCE
-    .union(Caps2::DYNAMICTEXTURES)
+///
+/// `CANMANAGERESOURCE` stays off, as Windows reports it; `D3DPOOL_MANAGED`
+/// does not depend on it.
+const CAPS2_DEFAULT: Caps2 = Caps2::DYNAMICTEXTURES
     .union(Caps2::FULLSCREENGAMMA)
     .union(Caps2::CANAUTOGENMIPMAP);
 

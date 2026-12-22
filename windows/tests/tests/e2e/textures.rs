@@ -407,6 +407,24 @@ fn luminance_format_samples_gray() {
 }
 
 #[test]
+fn a_dxt_resource_off_the_block_grid_is_refused() {
+    let h = Harness::new();
+    for (width, height) in [(6, 8), (8, 6)] {
+        let (hr, texture) = h.try_create_texture(width, height, 1, 0, D3DFMT_DXT5, D3DPOOL_MANAGED);
+        assert_eq!(hr, D3DERR_INVALIDCALL, "DXT5 {width}x{height}");
+        assert!(texture.is_null());
+    }
+    let (hr, cube) = h.try_create_cube_texture(6, 1, 0, D3DFMT_DXT5, D3DPOOL_MANAGED);
+    assert_eq!(hr, D3DERR_INVALIDCALL, "DXT5 cube of edge 6");
+    assert!(cube.is_null());
+    let (hr, volume) = h.try_create_volume_texture([6, 8, 4], 1, 0, D3DFMT_DXT5, D3DPOOL_MANAGED);
+    assert_eq!(hr, D3DERR_INVALIDCALL, "DXT5 volume 6x8x4");
+    assert!(volume.is_none());
+    let hr = h.create_offscreen_plain_surface_hr(6, 8, D3DFMT_DXT5, D3DPOOL_SYSTEMMEM);
+    assert_eq!(hr, D3DERR_INVALIDCALL, "DXT5 plain surface 6x8");
+}
+
+#[test]
 fn dxt1_block_samples_solid_color() {
     let h = Harness::new();
     // One DXT1 block (4×4): both endpoints = red565 (0xF800), all indices 0.

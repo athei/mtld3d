@@ -15,7 +15,9 @@
 //! untouched, user32's own list is never changed (a mode-set validates
 //! against all of it), and this DLL's own imports are not patched, so
 //! `fullscreen::enumerate_display_modes` keeps seeing everything. A game that
-//! resolves the entry point through `GetProcAddress` is not covered.
+//! resolves the entry point through `GetProcAddress` is not covered, nor is
+//! one whose import descriptor has one array for names and addresses, as
+//! packers leave it.
 //!
 //! [`served_sizes`]: mtld3d_core::display_mode::served_sizes
 
