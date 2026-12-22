@@ -663,8 +663,9 @@ Each of these rots silently when it is left for later:
   Bump the shader-cache schema for incompatible shader keys or pipeline-translation
   semantics, and the container version for binary-format changes. Programmable
   DXSO survives emitter changes; fixed-function entries rebuild on first use.
-- A new config key ships with its dispatch arm, its unit test, and its entry in
-  the `mtld3d.conf` sample with the default and a short why.
+- A new config key ships with its dispatch arm, its place in `KEYS`, its unit
+  test, and its entry in the `mtld3d.conf` sample with the default and a short
+  why. `KEYS` gives it its `MTLD3D_CONFIG_<KEY>` variable.
 - A new built-in app profile ships with the rationale for every key it sets as
   the comment on its entry in `windows/core/src/app_profile.rs` and a test that
   resolves it from each of its identities: the version strings the shipped
@@ -682,8 +683,9 @@ Each of these rots silently when it is left for later:
 
 The full set is in `docs/CONVENTIONS.md`. These are the ones a newcomer trips:
 
-- No new `MTLD3D_*` environment variable. A runtime knob is a `mtld3d.conf` key;
-  a diagnostic is a narrowed `mtld3d::*` log target consumed through `RUST_LOG`.
+- No new `MTLD3D_*` environment variable. A runtime knob is a `mtld3d.conf` key,
+  whose `MTLD3D_CONFIG_<KEY>` variable the parser derives from its name; a
+  diagnostic is a narrowed `mtld3d::*` log target consumed through `RUST_LOG`.
 - No fourth `#[allow]`. The tree carries exactly three, and complexity lints are
   never suppressed: introduce a parameter struct instead.
 - No silent failures. Every stub, fallback and catch-all arm logs once.
@@ -795,7 +797,8 @@ failure, is for a person to read, and the failed jobs are re-run by hand with
 ## What sends a pull request back
 
 - `make check` or `make test` is red, or the run was judged by the summary.
-- A new lint suppression, or a new environment variable.
+- A new lint suppression, or an environment variable other than the one a
+  config key derives.
 - A conformance regression with no re-recorded baseline and no rationale.
 - An end-to-end assertion deleted without saying which behaviour it contradicted.
 - A behaviour change that diverges from D3D9 without being written down as a

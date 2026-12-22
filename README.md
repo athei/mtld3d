@@ -116,15 +116,20 @@ a host loads and calls it and where it differs from Direct3D 9 on Windows.
 
 mtld3d reads `mtld3d.conf` from the directory of the game's `.exe` at every
 `Direct3DCreate9` and keeps it for that interface and its devices. A missing
-file means defaults. The `MTLD3D_CONFIG` environment variable takes the same
-entries, separated by semicolons.
+file means defaults. The environment sets the same options in two ways:
 
-Each option is resolved from four layers. A later layer wins, key by key:
+- One variable per option, `MTLD3D_CONFIG_` and the option's key in upper case
+  with its dots as underscores: `MTLD3D_CONFIG_COLOR_HDR_ENABLE=false`.
+- `MTLD3D_CONFIG`, which takes the entries of the file, separated by
+  semicolons: `MTLD3D_CONFIG="color.hdr.enable=false;present.maxFps=60"`.
+
+Each option is resolved from five layers. A later layer wins, key by key:
 
 1. The built-in default.
 2. The built-in profile for the running game, if there is one.
 3. `mtld3d.conf`.
-4. `MTLD3D_CONFIG`.
+4. The option's own `MTLD3D_CONFIG_<KEY>` variable.
+5. `MTLD3D_CONFIG`.
 
 A profile matches on the executable name plus the version resource its
 vendor linked in, or the Steam app id for an executable that carries no

@@ -2,7 +2,7 @@
 //!
 //! Pure-string in, typed config out — no I/O, no env reads. The
 //! PE-side wrapper in `windows/d3d9/src/config.rs` does the
-//! EXE-relative file lookup and feeds the file body to [`parse`];
+//! EXE-relative file lookup, reads the environment and feeds both to [`parse`];
 //! this module is host-testable through `cargo test -p mtld3d-core
 //! --target aarch64-apple-darwin`.
 
@@ -32,6 +32,51 @@ const CLOCK_MIN_MICRO_HZ: u32 = MICRO_HZ_PER_HZ;
 
 /// The highest `present.clock`, 1000 Hz, which keeps the micro-hertz value inside a `u32`.
 const CLOCK_MAX_MICRO_HZ: u32 = 1000 * MICRO_HZ_PER_HZ;
+
+/// What the name of every per-option environment variable starts with.
+///
+/// The rest of the name is the option's key in upper case with its dots as
+/// underscores: `MTLD3D_CONFIG_COLOR_HDR_ENABLE` sets `color.hdr.enable`.
+pub const VARIABLE_PREFIX: &str = "MTLD3D_CONFIG_";
+
+/// Every option key, in the order [`assign`] decodes them.
+///
+/// A variable name has lost the case of its key, so finding the key takes
+/// this list. [`apply`] refuses a key that is missing here, whatever source
+/// names it.
+const KEYS: [&str; 31] = [
+    "debug.capsAll",
+    "debug.mainThreadChecker",
+    "debug.failNextSubmit",
+    "color.hdr.enable",
+    "color.space",
+    "cursor.scale",
+    "cursor.software",
+    "shaderCache.enable",
+    "shader.asyncCompile",
+    "log.dir",
+    "debug.bytecodeDumpDir",
+    "debug.skipShaders",
+    "debug.presentGateFile",
+    "debug.presentOccluded",
+    "query.flushImmediate",
+    "query.eventImmediate",
+    "depth.aliasSameSize",
+    "buffer.ignoreLockBounds",
+    "buffer.drawTimeUpload",
+    "memory.vbibRetentionCapMB",
+    "memory.vramBudgetMB",
+    "memory.pageboxPoolCapMB",
+    "present.maxFps",
+    "present.clock",
+    "present.maxFrameLatency",
+    "render.scale",
+    "render.lodBias",
+    "render.panelFit",
+    "adapter.spoof",
+    "caps.dfFormats",
+    "display.maxResolutions",
+];
 
 /// Resolved runtime configuration.
 ///
@@ -437,29 +482,33 @@ impl Default for Mtld3dConfig {
     }
 }
 
-/// Resolve the three configuration layers into a [`Mtld3dConfig`].
+/// Resolve the configuration layers into a [`Mtld3dConfig`].
 ///
 /// Weakest first: the [`Default`] values, then the built-in
 /// [`AppProfile`] for this application if it has one, then the
-/// `mtld3d.conf` body, then the `MTLD3D_CONFIG` env override. A key set
-/// by a later layer wins, so a user can always take one option back
-/// from a profile without losing the rest of it.
+/// `mtld3d.conf` body, then the `MTLD3D_CONFIG_<KEY>` variables, then the
+/// `MTLD3D_CONFIG` env override. A key set by a later layer wins, so a
+/// user can always take one option back from a profile without losing the
+/// rest of it.
 ///
 /// `file_src` is the file body (newline-separated `key = value`),
-/// `env_override` is the env-var body (semicolon-separated
-/// `key=value`), and a profile's settings use the env form. All three
-/// flow through the same per-entry decode. Missing keys keep the value
-/// the layer below left.
+/// `variables` holds the name and value of every variable whose name
+/// starts with [`VARIABLE_PREFIX`], one option each, `env_override` is
+/// the `MTLD3D_CONFIG` body (semicolon-separated `key=value`), and a
+/// profile's settings use that form too. All of them flow through the
+/// same per-value decode. Missing keys keep the value the layer below
+/// left, and so does a variable whose value is blank.
 ///
 /// Unrecognised keys, malformed entries, and unparseable values fire
 /// `log_once_warn!` (tagged with `mtld3d.conf line N` for file input,
-/// `MTLD3D_CONFIG` for env input, and the profile's name for a profile)
+/// the variable's name for env input, and the profile's name for a profile)
 /// so a typo doesn't silently no-op, then parsing continues. The
 /// pure-string interface keeps the parser host-testable.
 #[must_use]
 pub fn parse(
     profile: Option<&AppProfile>,
     file_src: &str,
+    variables: &[(String, String)],
     env_override: Option<&str>,
 ) -> Mtld3dConfig {
     let mut cfg = Mtld3dConfig::default();
@@ -472,12 +521,39 @@ pub fn parse(
     for (lineno, raw_line) in file_src.lines().enumerate() {
         apply_line(&mut cfg, raw_line, "mtld3d.conf", Some(lineno));
     }
+    for (name, value) in variables {
+        apply_variable(&mut cfg, name, value);
+    }
     if let Some(env) = env_override {
         for segment in env.split(';') {
             apply_line(&mut cfg, segment, "MTLD3D_CONFIG", None);
         }
     }
     cfg
+}
+
+/// Set the option the environment variable `name` stands for.
+fn apply_variable(cfg: &mut Mtld3dConfig, name: &str, value: &str) {
+    let value = value.trim();
+    if value.is_empty() {
+        return;
+    }
+    if let Some(key) = KEYS.into_iter().find(|key| variable_name(key) == name) {
+        apply(cfg, name, key, unquote(value));
+    } else {
+        log_once_warn!(
+            target: crate::LOG_TARGET,
+            "{name}: no option has this variable → ignored"
+        );
+    }
+}
+
+/// The environment variable that sets the option `key`.
+fn variable_name(key: &str) -> String {
+    format!(
+        "{VARIABLE_PREFIX}{}",
+        key.replace('.', "_").to_ascii_uppercase()
+    )
 }
 
 fn apply_line(cfg: &mut Mtld3dConfig, raw: &str, source: &str, lineno: Option<usize>) {
@@ -671,7 +747,21 @@ const fn cursor_software_label(p: SoftwareCursorPolicy) -> &'static str {
     }
 }
 
+/// Set the option `key` names, or warn that no option has that name.
 fn apply(cfg: &mut Mtld3dConfig, source: &str, key: &str, value: &str) {
+    if !KEYS.contains(&key) || !assign(cfg, source, key, value) {
+        log_once_warn!(
+            target: crate::LOG_TARGET,
+            "{source}: unknown key '{key}' → ignored"
+        );
+    }
+}
+
+/// Decode `value` into the field of `key`; `false` when `key` has no field.
+///
+/// A value that does not decode is warned about here and keeps the field, and
+/// the key still counts as known.
+fn assign(cfg: &mut Mtld3dConfig, source: &str, key: &str, value: &str) -> bool {
     match key {
         "debug.capsAll" => assign_bool(source, key, value, &mut cfg.caps_all),
         "debug.mainThreadChecker" => {
@@ -720,11 +810,9 @@ fn apply(cfg: &mut Mtld3dConfig, source: &str, key: &str, value: &str) {
         "display.maxResolutions" => {
             assign_count(source, key, value, &mut cfg.max_resolutions);
         }
-        _ => log_once_warn!(
-            target: crate::LOG_TARGET,
-            "{source}: unknown key '{key}' → ignored"
-        ),
+        _ => return false,
     }
+    true
 }
 
 fn assign_cursor_scale(source: &str, value: &str, slot: &mut CursorScale) {

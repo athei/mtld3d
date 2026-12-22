@@ -397,8 +397,12 @@ A 32-bit game prints the same `system32` path, which WoW64 maps to
 
 `mtld3d.conf` is read from the directory of the running `.exe`, and a missing
 file means defaults. The bundled sample documents every option. Every key can
-also be set through the `MTLD3D_CONFIG` environment variable
-(semicolon-separated `key=value` entries), which wins over the file.
+also be set through the environment, which wins over the file:
+
+- `MTLD3D_CONFIG_<KEY>`, one variable per key, the key in upper case with its
+  dots as underscores: `MTLD3D_CONFIG_COLOR_HDR_ENABLE=false`.
+- `MTLD3D_CONFIG`, with semicolon-separated `key=value` entries, which wins
+  over the variables above.
 
 `RUST_LOG=mtld3d=warn` is the single logging switch for the whole project. On
 stock Wine, export both in the environment that launches the game. On

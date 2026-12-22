@@ -605,8 +605,9 @@ pub struct Harness {
 /// The factory export `factory` names, called under the environment lock.
 ///
 /// Shared for the suite-wide configuration; exclusive, with `entries`
-/// appended to `MTLD3D_CONFIG` for the duration of the call and the variable
-/// put back afterwards, for a harness that carries entries of its own.
+/// appended to `MTLD3D_CONFIG` and every name and value of `variables` set
+/// for the duration of the call and all of them put back afterwards, for a
+/// harness that carries configuration of its own.
 ///
 /// The thread names the test it runs first: this is the one call every test
 /// that reaches the layer makes, so the account of what was in flight when a
@@ -614,27 +615,34 @@ pub struct Harness {
 ///
 /// # Panics
 /// Panics if the factory cannot be created.
-fn create_factory(entries: &str, factory: Factory) -> *mut c_void {
+fn create_factory(entries: &str, variables: &[(&str, &str)], factory: Factory) -> *mut c_void {
     crate::in_flight::announce();
-    let d3d9 = if entries.is_empty() {
+    let d3d9 = if entries.is_empty() && variables.is_empty() {
         let _shared = ENVIRONMENT.read().unwrap_or_else(PoisonError::into_inner);
         call_factory(factory)
     } else {
         let exclusive = ENVIRONMENT.write().unwrap_or_else(PoisonError::into_inner);
-        let previous = std::env::var(CONFIG_VAR).ok();
-        let merged = format!("{};{entries}", previous.as_deref().unwrap_or_default());
-        // SAFETY: the exclusive lock above keeps every reader of the variable
-        // in this process out until it is put back: interfaces read it only
-        // inside `Direct3DCreate9`, always under the shared lock, and the one
-        // other reader, the environment block a child spawn copies, takes the
-        // shared lock across the spawn in `run_child`.
-        unsafe { std::env::set_var(CONFIG_VAR, merged) };
+        let suite = std::env::var(CONFIG_VAR).unwrap_or_default();
+        let merged = format!("{suite};{entries}");
+        let mut previous = Vec::with_capacity(variables.len() + 1);
+        for &(name, value) in variables.iter().chain(&[(CONFIG_VAR, merged.as_str())]) {
+            previous.push((name, std::env::var(name).ok()));
+            // SAFETY: the exclusive lock above keeps every reader of the
+            // variables in this process out until they are put back:
+            // interfaces read them only inside `Direct3DCreate9`, always under
+            // the shared lock, and the one other reader, the environment block
+            // a child spawn copies, takes the shared lock across the spawn in
+            // `run_child`.
+            unsafe { std::env::set_var(name, value) };
+        }
         let d3d9 = call_factory(factory);
-        match previous {
-            // SAFETY: as above, still under the exclusive lock.
-            Some(value) => unsafe { std::env::set_var(CONFIG_VAR, value) },
-            // SAFETY: as above, still under the exclusive lock.
-            None => unsafe { std::env::remove_var(CONFIG_VAR) },
+        for (name, previous) in previous {
+            match previous {
+                // SAFETY: as above, still under the exclusive lock.
+                Some(value) => unsafe { std::env::set_var(name, value) },
+                // SAFETY: as above, still under the exclusive lock.
+                None => unsafe { std::env::remove_var(name) },
+            }
         }
         drop(exclusive);
         d3d9
@@ -712,7 +720,20 @@ impl Harness {
     /// Panics if the factory cannot be created.
     #[must_use]
     pub fn factory_only_with_config(entries: &str) -> Self {
-        Self::factory_only_from(entries, Factory::Plain)
+        Self::factory_only_from(entries, &[], Factory::Plain)
+    }
+
+    /// A factory only, created with the environment variables of `variables` set.
+    ///
+    /// Each entry is a name and a value, set for the creation of this one
+    /// interface as [`HarnessConfig::config_entries`] are. `entries` go into
+    /// `MTLD3D_CONFIG` on top of them.
+    ///
+    /// # Panics
+    /// Panics if the factory cannot be created.
+    #[must_use]
+    pub fn factory_only_with_variables(variables: &[(&str, &str)], entries: &str) -> Self {
+        Self::factory_only_from(entries, variables, Factory::Plain)
     }
 
     /// A factory only, made by `Direct3DCreate9Ex`: an `IDirect3D9Ex` and no device.
@@ -721,12 +742,12 @@ impl Harness {
     /// Panics if `Direct3DCreate9Ex` fails.
     #[must_use]
     pub fn factory_only_extended() -> Self {
-        Self::factory_only_from("", Factory::Extended)
+        Self::factory_only_from("", &[], Factory::Extended)
     }
 
-    fn factory_only_from(entries: &str, factory: Factory) -> Self {
+    fn factory_only_from(entries: &str, variables: &[(&str, &str)], factory: Factory) -> Self {
         install_failure_exit_hook();
-        let d3d9 = create_factory(entries, factory);
+        let d3d9 = create_factory(entries, variables, factory);
         Self {
             d3d9,
             device: core::ptr::null_mut(),
@@ -766,7 +787,7 @@ impl Harness {
     #[must_use]
     pub fn create(cfg: &HarnessConfig) -> Self {
         install_failure_exit_hook();
-        let d3d9 = create_factory(cfg.config_entries, cfg.factory);
+        let d3d9 = create_factory(cfg.config_entries, &[], cfg.factory);
         let mut state = HarnessState::empty();
         if cfg.windowed == 0 {
             take_display_mode();
