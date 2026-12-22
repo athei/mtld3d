@@ -12519,7 +12519,7 @@ extern "system" fn device_multiply_transform(
     let _api = device_api_lock(this);
     let _timer = bind_timer(this, BindSubCategory::FfFixed);
     // SAFETY: vtable in-param; `matrix` is *const D3DMATRIX per ABI.
-    let Some(rhs) = (unsafe { ValueIn::<D3DMATRIX>::read_opt(matrix) }) else {
+    let Some(lhs) = (unsafe { ValueIn::<D3DMATRIX>::read_opt(matrix) }) else {
         return D3DERR_INVALIDCALL;
     };
     // SAFETY: vtable thunk; `this` is *mut Direct3DDevice9 per IDirect3DDevice9 ABI.
@@ -12533,7 +12533,7 @@ extern "system" fn device_multiply_transform(
     // EndStateBlock returns the multiplied matrix, and a later Capture/Apply
     // does not restore it). So
     // always apply to live FF state, regardless of recording.
-    dev.ff_state_mut().multiply_transform(state, &rhs);
+    dev.ff_state_mut().multiply_transform(state, &lhs);
     // A matrix feeds the FF VS constants only, never its key or row count.
     let mask = dev.ff_vs_write_mask(false) | dev.transform_write_side_dirty(state);
     dev.mark_snapshot_dirty(mask);
