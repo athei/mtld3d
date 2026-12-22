@@ -36,6 +36,11 @@ cp "$bundle/wine/aarch64-windows/mtld3d.dll" "$release/variant/aarch64-windows/"
 cp "$bundle/wine/i386-windows/mtld3d.dll" "$release/variant/i386-windows/"
 cp "$bundle/LICENSE" "$plugin/variant.conf" "$plugin/update.sh" "$plugin/window.js" "$release/"
 sed "s/@VERSION@/$version/g" "$plugin/plugin.conf" >"$release/plugin.conf"
+# NotProton ignores a row whose heading is longer, and with it the plugin.
+if grep -Eq '^group *= *.{65}' "$release/plugin.conf"; then
+    echo "bundle-notproton: a group is over 64 characters with '$version'" >&2
+    exit 1
+fi
 
 cp "$release/plugin.conf" "$stage/plugins/mtld3d.conf"
 cp "$release/variant.conf" "$stage/variants/mtld3d.conf"

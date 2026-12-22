@@ -103,7 +103,7 @@ def rows(plugin):
 
 def heading(version: str) -> str:
     """The section's heading and the line under it, which NotProton's list for all games also shows."""
-    return f"Graphics: mtld3d ({version}) / Open source Direct3D 8 and 9 on Metal"
+    return f"Graphics: mtld3d ({version}) / Direct3D on Metal"
 
 
 def environment(found, *switches):
@@ -760,6 +760,8 @@ class ArchiveTest(unittest.TestCase):
                     "MTLD3D_CONFIG_COLOR_SPACE": "passthrough" if vivid else "accurate",
                 }
                 self.assertEqual(environment(found, *on), expected)
+        for name, fields in found.items():
+            self.assertLessEqual(len(dict(fields).get("group", "")), 64, name)
         for name, fields in found.items():
             if "type" not in dict(fields):
                 # Turned on for all games, a switch reaches the game only through its own `env`.
