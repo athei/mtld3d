@@ -87,7 +87,7 @@ const _: () = {
     assert!(core::mem::offset_of!(RevokeSharedTextureParams, tex_id) == 8);
     assert!(core::mem::size_of::<CreateBackbufferParams>() == 64);
     assert!(core::mem::size_of::<DestroyCommandQueueParams>() == 40);
-    assert!(core::mem::size_of::<SetCursorOverlayParams>() == 56);
+    assert!(core::mem::size_of::<SetCursorOverlayParams>() == 72);
     assert!(core::mem::size_of::<PassDescriptor>() == 208);
 };
 
@@ -467,6 +467,14 @@ pub struct SetCursorOverlayParams {
     /// arrived most recently, since `SetCursorProperties` and `ShowCursor`
     /// are per-device calls. A view no attachment record names is rejected.
     pub view_handle: MetalHandle<NSViewKind>, // in
+    /// Guest cursor X from `IDirect3DDevice9::SetCursorPosition`, valid when `HAS_POSITION` is set.
+    pub pos_x: i32,
+    /// Guest cursor Y from `IDirect3DDevice9::SetCursorPosition`, valid when `HAS_POSITION` is set.
+    pub pos_y: i32,
+    /// Guest back-buffer width for mapping `(pos_x, pos_y)` into the client rect.
+    pub guest_width: u32,
+    /// Guest back-buffer height for mapping `(pos_x, pos_y)` into the client rect.
+    pub guest_height: u32,
 }
 
 impl Thunk for SetCursorOverlayParams {

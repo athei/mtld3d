@@ -227,6 +227,8 @@ struct Shared {
     owner: Option<Arc<Attachment>>,
     hash: u64,
     flags: CursorOverlayFlags,
+    pos: Option<(i32, i32)>,
+    guest_size: (u32, u32),
     revision: u64,
     /// Native work to complete; hardware-only state has no overlay to apply.
     pending: bool,
@@ -239,6 +241,8 @@ impl Default for Shared {
             owner: None,
             hash: 0,
             flags: CursorOverlayFlags::empty(),
+            pos: None,
+            guest_size: (0, 0),
             revision: 0,
             pending: false,
         }
@@ -271,9 +275,18 @@ impl Shared {
             return false;
         }
         let hash = if hardware { 0 } else { params.hash };
+        let pos = (!hardware && params.flags.contains(CursorOverlayFlags::HAS_POSITION))
+            .then_some((params.pos_x, params.pos_y));
+        let guest_size = if pos.is_some() {
+            (params.guest_width, params.guest_height)
+        } else {
+            (0, 0)
+        };
         if same_owner(self.owner.as_ref(), Some(&owner))
             && self.hash == hash
             && self.flags == params.flags
+            && self.pos == pos
+            && self.guest_size == guest_size
         {
             // Admission and upload acknowledgment still run on every call. An
             // identical request keeps any failed work pending without waking
@@ -300,6 +313,8 @@ impl Shared {
         self.owner = Some(owner);
         self.hash = hash;
         self.flags = params.flags;
+        self.pos = pos;
+        self.guest_size = guest_size;
         self.revision += 1;
         // Until a software sprite has been accepted, no overlay can exist.
         // A native hide needs a UI wakeup even without a D3D sprite. Visible
@@ -320,6 +335,8 @@ impl Shared {
         self.owner = None;
         self.hash = 0;
         self.flags = CursorOverlayFlags::empty();
+        self.pos = None;
+        self.guest_size = (0, 0);
         self.revision += 1;
         self.pending = true;
         true
@@ -332,6 +349,8 @@ impl Shared {
             sprite: self.sprites.get(&self.hash).map(Arc::clone),
             hash: self.hash,
             flags: self.flags,
+            pos: self.pos,
+            guest_size: self.guest_size,
             revision: self.revision,
         }
     }
@@ -447,6 +466,16 @@ const fn sprite_origin(mouse: (f64, f64), geometry: &SpriteGeometry) -> (f64, f6
     )
 }
 
+/// Map guest back-buffer coordinates (top-left origin) into Cocoa screen points.
+fn guest_to_screen_point(client: CGRect, (gx, gy): (i32, i32), (gw, gh): (u32, u32)) -> CGPoint {
+    let u = (f64::from(gx) / f64::from(gw)).clamp(0.0, 1.0);
+    let v = (f64::from(gy) / f64::from(gh)).clamp(0.0, 1.0);
+    CGPoint {
+        x: u.mul_add(client.size.width, client.origin.x),
+        y: (1.0 - v).mul_add(client.size.height, client.origin.y),
+    }
+}
+
 /// Whether `point` lies inside `rect` (left and bottom inclusive, right and top exclusive).
 fn rect_contains(rect: CGRect, point: CGPoint) -> bool {
     point.x >= rect.origin.x
@@ -545,6 +574,8 @@ struct WantedSnapshot {
     sprite: Option<Arc<Sprite>>,
     hash: u64,
     flags: CursorOverlayFlags,
+    pos: Option<(i32, i32)>,
+    guest_size: (u32, u32),
     revision: u64,
 }
 
@@ -623,6 +654,8 @@ fn apply_on_main_inner(mtm: MainThreadMarker) {
 struct PointerHit {
     /// The game window, retained for the level and screen reads that follow.
     window: Retained<NSWindow>,
+    /// The game's client area in screen coordinates (excludes letterbox bars).
+    client: CGRect,
     /// The pointer in screen coordinates, as read for this pass.
     mouse: CGPoint,
     /// Inside the client rectangle with the game window frontmost there.
@@ -655,7 +688,11 @@ fn pointer_hit(mtm: MainThreadMarker, wanted: &WantedSnapshot, active: bool) -> 
     // hierarchy changes.
     let area = unsafe { view.superview() }.unwrap_or_else(|| view.clone());
     let client = window.convertRectToScreen(area.convertRect_toView(area.bounds(), None));
-    let inside = rect_contains(client, mouse);
+    let inside = if wanted.pos.is_some() {
+        rect_contains(window.frame(), mouse)
+    } else {
+        rect_contains(client, mouse)
+    };
     let hit = window_under_pointer(mouse, mtm);
     let hit_is_game = hit == window.windowNumber();
     let hit_is_ours = hit_is_game
@@ -665,6 +702,7 @@ fn pointer_hit(mtm: MainThreadMarker, wanted: &WantedSnapshot, active: bool) -> 
     Some(PointerHit {
         miniaturized: window.isMiniaturized(),
         window,
+        client,
         mouse,
         over_game: inside && hit_is_game,
         captured: pointer_captured(inside, hit_is_game, hit_is_ours),
@@ -1227,7 +1265,13 @@ impl Overlay {
         };
         let hash = wanted.hash;
         let geometry = SpriteGeometry::of(sprite, att.backing_scale());
-        let local = self.window.convertPointFromScreen(hit.mouse);
+        let screen_point = match (wanted.pos, wanted.guest_size) {
+            (Some(pos), (gw, gh)) if gw > 0 && gh > 0 => {
+                guest_to_screen_point(hit.client, pos, (gw, gh))
+            }
+            _ => hit.mouse,
+        };
+        let local = self.window.convertPointFromScreen(screen_point);
         let content = if shown {
             let mode = self.mode.unwrap_or(LayerMode::Sdr);
             let peak = att.headroom();

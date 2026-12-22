@@ -153,12 +153,17 @@ fn revoke_shared_texture_layout() {
 #[test]
 fn set_cursor_overlay_layout() {
     use super::SetCursorOverlayParams;
-    // 2*u64 + 7*u32 + 1*CursorOverlayFlags + 1*MetalHandle = 16 + 28 + 4 + 8 = 56
+    // 2*u64 + 7*u32 + 1*CursorOverlayFlags + 1*MetalHandle + 2*i32 + 2*u32 = 72
     assert_eq!(core::mem::align_of::<SetCursorOverlayParams>(), 8);
-    assert_eq!(core::mem::size_of::<SetCursorOverlayParams>(), 56);
+    assert_eq!(core::mem::size_of::<SetCursorOverlayParams>(), 72);
     assert_eq!(
         core::mem::offset_of!(SetCursorOverlayParams, view_handle),
         48
+    );
+    assert_eq!(core::mem::offset_of!(SetCursorOverlayParams, pos_x), 56);
+    assert_eq!(
+        core::mem::offset_of!(SetCursorOverlayParams, guest_width),
+        64
     );
 }
 
