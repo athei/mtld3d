@@ -764,9 +764,11 @@ class ArchiveTest(unittest.TestCase):
             self.assertLessEqual(len(dict(fields).get("group", "")), 64, name)
         for name, fields in found.items():
             if "type" not in dict(fields):
-                # Turned on for all games, a switch reaches the game only through its own `env`.
                 self.assertIn("env", dict(fields), name)
                 self.assertFalse(name.startswith("NOTPROTON_ENV_"), name)
+                # NotProton's list for all games leaves out a switch whose `on` is its `off`.
+                listed = dict(fields).get("on", "1") != dict(fields).get("off", "0")
+                self.assertEqual(listed, name == "NOTPROTON_MTLD3D", name)
         cursor = environment(found, "NOTPROTON_MTLD3D", "NOTPROTON_MTLD3D_SOFTWARE_CURSOR")
         self.assertEqual(cursor["MTLD3D_CONFIG_CURSOR_SOFTWARE"], "true")
         for name, fields in found.items():
