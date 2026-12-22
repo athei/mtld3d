@@ -530,6 +530,11 @@ is in [`CONFORMANCE.md`](../unix/conformance/CONFORMANCE.md#kept-divergences).
 - The window procedure carrying cursor realization and the windowed
   auto-resize is the device window's, and follows a `Reset` that names another
   window; D3D9 subclasses the focus window instead. No knob.
+- A fullscreen cursor is the system cursor at every bitmap size, except while
+  the game hides the Win32 cursor and calls `SetCursorPosition`: the overlay
+  then draws it there and the pointer stays. The reference implementations
+  decide by size: 32x32 is the system cursor, hidden with the Win32 one, and
+  any other size is drawn into the frame. No knob.
 - A rejected `Reset` leaves render target 0 on the back buffer and the
   depth stencil on the implicit surface, as a successful one does, where
   the reference implementations leave both unbound; what D3D9 itself

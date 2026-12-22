@@ -20,7 +20,7 @@ pub use imp::{
 
 /// What the system realizes of the device's cursor.
 pub mod cursor {
-    use mtld3d_core::cursor::BitmapLayout;
+    use mtld3d_core::cursor::{BitmapLayout, NativeCursor};
     use mtld3d_shared::{MetalHandle, mtl_handle::NSViewKind};
 
     pub use super::imp::cursor::{CursorImage, SystemCursor, current_thread_id};
@@ -28,9 +28,9 @@ pub mod cursor {
 
     /// The operations shared code asks of the system cursor, which each platform defines.
     pub trait SystemCursorOps {
-        /// Whether the foreground window's own cursor is hidden; `None` when unread.
-        fn native_hidden(&self) -> Option<bool>;
-        /// The blank cursor software mode realizes; `None` when it cannot be built.
+        /// Read the system's own cursor over the device window.
+        fn native_cursor(&mut self) -> NativeCursor;
+        /// Make the blank cursor under the overlay current; `None` when it cannot be built.
         fn blank(&mut self) -> Option<CursorImage>;
         /// Pick the image for the game's bitmap at `scale`, and its log outcome.
         ///
@@ -84,7 +84,10 @@ pub mod cursor {
         /// Destroy every image this device built.
         fn destroy_images(&mut self, keep_hidden: bool);
         /// `SetCursorPosition`: move the pointer to `(x, y)`.
-        fn set_position(&mut self, x: i32, y: i32);
+        ///
+        /// `pointer` is where [`Self::native_cursor`] just read it, `None` when
+        /// it did not.
+        fn set_position(&mut self, pointer: Option<(i32, i32)>, x: i32, y: i32);
     }
 }
 

@@ -68,7 +68,8 @@ and no game breaks, speed wins. Those trades are listed in
   does not delay the next present by a refresh as the hardware cursor does.
   Off by default, because its window takes the game window off the direct
   path to the display. It can be turned on whenever HDR output is active, or
-  always. Turned off, the game gets the hardware cursor.
+  always. Turned off, the game gets the hardware cursor, unless it is
+  fullscreen, hides the Windows cursor and still positions its own.
 - **Game profiles.** The few games that need settings of their own get a
   built-in profile.
 

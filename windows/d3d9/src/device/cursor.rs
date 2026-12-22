@@ -9,6 +9,12 @@
 //! drawn by the unix side in an overlay window: `SetCursorProperties` ships the
 //! upscaled bitmap through the `SetCursorOverlay` thunk, `ShowCursor` ships the
 //! visibility, and the system cursor is a blank one.
+//!
+//! **A placed cursor.** The same overlay draws the cursor in either mode for a
+//! fullscreen game that hides the Win32 cursor and still positions the shown
+//! D3D one, by the rule `mtld3d_core::cursor::overlay_takes_position`: the
+//! sprite then stands where `SetCursorPosition` puts it and the pointer is
+//! left alone.
 
 use core::{
     ffi::c_void,
@@ -20,7 +26,7 @@ use std::time::Instant;
 
 use log::{debug, info, trace, warn};
 use mtld3d_core::{
-    cursor::{BitmapLayout, reconcile_upload},
+    cursor::{BitmapLayout, overlay_takes_position, reconcile_upload},
     perf::DeviceSubCategory,
 };
 use mtld3d_shared::{
@@ -197,7 +203,7 @@ pub struct CursorState {
     sinks: Box<DisplaySinks>,
     flags: CursorFlags,
     hash: u64,
-    /// Sprite hashes the unix overlay is expected to hold (software mode).
+    /// Sprite hashes the unix overlay is expected to hold (while it draws the cursor).
     ///
     /// Mirrors the platform's image cache for the other mode: a hash in here
     /// goes out with no pixels attached. Bounded alike; a stale entry costs
@@ -218,13 +224,13 @@ pub struct CursorState {
     /// display on the game's next cursor change, which for a title that sets
     /// its pointer once is never. `None` until the first accepted call.
     source: Option<CursorSource>,
-    /// Guest cursor coordinates from `IDirect3DDevice9::SetCursorPosition`.
+    /// Where the game placed the cursor while it hides the Win32 one.
     ///
-    /// Used when the Win32 cursor is hidden (`NATIVE_HIDDEN`), so the overlay places
-    /// the D3D9 sprite without warping the OS pointer via `SetCursorPos`.
-    position: Option<(i32, i32)>,
-    /// Back-buffer extent paired with `position` for mapping into the client rect.
-    guest_size: (u32, u32),
+    /// Set by a `SetCursorPosition` the rule `overlay_takes_position` answers,
+    /// until the Win32 cursor shows again, a `ShowCursor(FALSE)` or a
+    /// successful `Reset`. While it is set the overlay draws the cursor there
+    /// in either cursor mode, and the pointer is not moved.
+    placed: Option<PlacedCursor>,
     /// The cursor the platform realizes for this device's window; its window procedure reads it.
     pub system: SystemCursor,
 }
@@ -252,8 +258,7 @@ impl CursorState {
             uploaded: BoundedCache::new(CURSOR_SPRITE_CACHE_ENTRIES),
             scale: scale.clamp(1, 8),
             source: None,
-            position: None,
-            guest_size: (0, 0),
+            placed: None,
             system: SystemCursor::new(hwnd),
         }
     }
@@ -327,14 +332,14 @@ impl CursorState {
             target: LOG_TARGET,
             "cursor scale: {previous}x -> {scale}x (display backing scale changed)",
         );
-        if self.uses_overlay() {
+        if self.overlay_draws() {
             self.resync_sprite();
         } else {
             self.rebuild_current();
         }
     }
 
-    /// Re-hash and re-ship the current sprite at the current scale (software mode).
+    /// Re-hash and re-ship the overlay's sprite at the current scale.
     ///
     /// The overlay keys sprites by the same hash as the HCURSOR cache, scale
     /// folded in, so a scale change is a new sprite to it: uploaded once, then
@@ -355,7 +360,7 @@ impl CursorState {
         self.sync_sprite();
     }
 
-    /// Ship the current sprite and visibility to the overlay (software mode).
+    /// Ship the current sprite, visibility and placement to the overlay.
     ///
     /// Pixels ride along only for a hash the overlay has not seen; every other
     /// call is the hash and the visible flag. Nothing here touches Win32.
@@ -369,19 +374,11 @@ impl CursorState {
             mtld3d_shared::log_once_warn!(target: LOG_TARGET, "cursor: no source for sprite retry");
             return;
         };
-        let position = self.position;
-        let guest_size = self.guest_size;
+        let placed = self.placed;
         let accepted = reconcile_upload(self.uploaded.contains(&hash), |with_pixels| {
             let sprite =
                 with_pixels.then(|| upscale_sprite(&source.layout(), &source.pixels, self.scale));
-            send_overlay_state(
-                self.view_handle,
-                hash,
-                flags,
-                sprite.as_ref(),
-                position,
-                guest_size,
-            )
+            send_overlay_state(self.view_handle, hash, flags, sprite.as_ref(), placed)
         });
         if accepted {
             self.uploaded.insert(hash, ());
@@ -392,11 +389,11 @@ impl CursorState {
 
     /// Ship the current visibility to the unix side.
     ///
-    /// Software mode names the sprite too; the hardware path sends visibility
+    /// A cursor the overlay draws names its sprite too; the hardware path sends visibility
     /// alone, which the unix side's pointer watch needs to know whatever
     /// draws the cursor.
     fn push_overlay_state(&mut self) {
-        if self.uses_overlay() && self.source.is_some() {
+        if self.overlay_draws() && self.source.is_some() {
             self.sync_sprite();
         } else {
             // Native visibility also belongs to games that draw their own cursor
@@ -407,7 +404,6 @@ impl CursorState {
                 self.overlay_flags() | CursorOverlayFlags::HARDWARE,
                 None,
                 None,
-                (0, 0),
             );
         }
     }
@@ -422,27 +418,32 @@ impl CursorState {
         if self.flags.contains(CursorFlags::NATIVE_HIDDEN) {
             flags = flags.union(CursorOverlayFlags::NATIVE_HIDDEN);
         }
-        if self.uses_overlay() && self.position.is_some() {
+        if self.placed.is_some() {
             flags = flags.union(CursorOverlayFlags::HAS_POSITION);
         }
         flags
     }
 
     /// Publish the foreground window's native hide, even without a D3D cursor surface.
+    ///
+    /// A Win32 cursor whose display count shows it again takes a placed cursor
+    /// back here, for a game that shows it and stops positioning the D3D one.
     pub fn sync_native_visibility(&mut self) {
-        let Some(hidden) = self.system.native_hidden() else {
+        let native = self.system.native_cursor();
+        let Some(hidden) = native.hidden() else {
             return;
         };
-        if hidden != self.flags.contains(CursorFlags::NATIVE_HIDDEN) {
+        let changed = hidden != self.flags.contains(CursorFlags::NATIVE_HIDDEN);
+        if changed {
             self.flags.set(CursorFlags::NATIVE_HIDDEN, hidden);
-            if !hidden {
-                self.position = None;
-            }
             debug!(
                 target: LOG_TARGET,
                 "native cursor hidden={hidden} hwnd={:p}",
                 self.system.window(),
             );
+        }
+        let ended = native.count_hidden() == Some(false) && self.end_placement();
+        if changed && !ended {
             self.push_overlay_state();
         }
     }
@@ -451,17 +452,11 @@ impl CursorState {
         self.flags.contains(CursorFlags::SOFTWARE)
     }
 
-    /// Whether the unix-side overlay should render the D3D9 cursor sprite.
+    /// Whether the unix side's overlay draws the cursor, over a blank system cursor.
     ///
-    /// True when `cursor.software` is configured on, or when the game has hidden
-    /// the Win32 cursor (`ShowCursor(FALSE)`) while showing a D3D9 cursor via
-    /// `SetCursorProperties` + `IDirect3DDevice9::ShowCursor(TRUE)` — in that state
-    /// a hardware `HCURSOR` is invisible under Wine's hidden cursor count.
-    const fn uses_overlay(&self) -> bool {
-        self.software()
-            || (self.flags.contains(CursorFlags::NATIVE_HIDDEN)
-                && self.visible()
-                && self.source.is_some())
+    /// In software mode always, otherwise while the game places the cursor itself.
+    const fn overlay_draws(&self) -> bool {
+        self.software() || self.placed.is_some()
     }
 
     /// Rebuild and re-realise the current pointer at the current scale.
@@ -495,6 +490,11 @@ impl CursorState {
             );
             return;
         }
+        debug!(
+            target: LOG_TARGET,
+            "cursor image rebuilt: hash={hash:#018x} scale={} visible={visible}",
+            self.scale,
+        );
         self.hash = hash;
     }
 
@@ -651,7 +651,7 @@ impl CursorState {
         } = layout;
         let hash = hash_cursor(x_hotspot, y_hotspot, width, height, src, pitch, self.scale);
         let prev_hash = self.hash;
-        let (image, outcome) = if self.software() {
+        let (image, outcome) = if self.overlay_draws() {
             // The overlay draws the bitmap; the system cursor only has to be blank.
             // Building the blank can fail the same way `build_hcursor` can, and
             // is reported the same way.
@@ -730,7 +730,7 @@ impl CursorState {
         self.system.set_image(image);
         self.flags.insert(CursorFlags::SET);
         let visible = self.visible();
-        // Software mode: the overlay gets the new sprite (or just its hash) and the
+        // Under the overlay it gets the new sprite (or just its hash) and the
         // current visibility. The blank Win32 cursor is unchanged by a cursor
         // change and already in place from the last show, so it is realized here
         // only when no cursor was set before.
@@ -740,12 +740,11 @@ impl CursorState {
         // the cursor the game's own wndproc set (WoW's login screen never calls
         // ShowCursor(TRUE); its glove is the game's own cursor).
         // `set_cursor_us` is 0 when nothing was realized.
-        let set_cursor_us =
-            if visible && (!self.uses_overlay() || (self.software() && prev_hash == 0)) {
-                self.system.apply(image)
-            } else {
-                0
-            };
+        let set_cursor_us = if visible && (!self.overlay_draws() || prev_hash == 0) {
+            self.system.apply(image)
+        } else {
+            0
+        };
         debug!(
             target: LOG_TARGET,
             "SetCursorProperties: {width}x{height} fmt={} pool={} hotspot=({x_hotspot},{y_hotspot}) hash={hash:#018x} outcome={outcome} handle={handle:p} visible={visible} set_cursor_us={set_cursor_us} cache_entries={} tid={}",
@@ -754,28 +753,84 @@ impl CursorState {
         );
     }
 
-    /// `SetCursorPosition`: move the cursor to `(x, y)`.
+    /// `SetCursorPosition`: put the cursor at `target`, in back-buffer pixels when `fullscreen`.
     ///
-    /// When the game has hidden the Win32 cursor (`NATIVE_HIDDEN`), it manages
-    /// the OS pointer itself (e.g. recentering to screen center for relative mouse
-    /// deltas) and expects `SetCursorPosition` to place only the D3D9 cursor
-    /// sprite. Calling Win32 `SetCursorPos` there feeds back into the game's
-    /// delta calculation and drives the cursor exponentially into a corner.
-    /// Instead, forward `(x, y)` to the overlay without touching the OS pointer.
-    pub fn set_position(&mut self, x: i32, y: i32, guest_width: u32, guest_height: u32) {
-        if self.flags.contains(CursorFlags::NATIVE_HIDDEN) {
-            let next_pos = Some((x, y));
-            let next_size = (guest_width, guest_height);
-            let changed = self.position != next_pos || self.guest_size != next_size;
-            self.position = next_pos;
-            self.guest_size = next_size;
-            if changed && self.uses_overlay() {
-                self.push_overlay_state();
-            }
+    /// Moves the pointer, which the system cursor follows, unless the overlay
+    /// draws the cursor at the game's position (`overlay_takes_position`).
+    /// The pointer then stays where the user or the game's own
+    /// `SetCursorPos` left it: a game that puts the pointer back in the
+    /// middle after every read takes each move of ours for a move of the
+    /// mouse.
+    ///
+    /// The Win32 cursor is read here rather than taken from the last
+    /// `Present`, so the first call after a hide or a show already acts on
+    /// it. The read answers with the pointer too, in place of the one a move
+    /// makes before it.
+    pub fn set_position(&mut self, target: PlacedCursor, fullscreen: bool) {
+        let shown = self.visible() && self.flags.contains(CursorFlags::SET);
+        let mut pointer = None;
+        let takes = overlay_takes_position(fullscreen, shown, self.placed.is_some(), || {
+            let native = self.system.native_cursor();
+            pointer = native.pointer();
+            native.count_hidden()
+        });
+        if takes && self.place(target) {
             return;
         }
-        self.position = None;
-        self.system.set_position(x, y);
+        self.end_placement();
+        self.system.set_position(pointer, target.x, target.y);
+    }
+
+    /// Have the overlay draw the cursor at `target`; `false` when the blank cannot be built.
+    ///
+    /// A position the cursor already has costs nothing, another one a single
+    /// overlay update.
+    fn place(&mut self, target: PlacedCursor) -> bool {
+        if self.placed == Some(target) {
+            return true;
+        }
+        if self.placed.is_some() {
+            self.placed = Some(target);
+            self.push_overlay_state();
+            return true;
+        }
+        let Some(blank) = self.system.blank() else {
+            mtld3d_shared::log_once_warn!(
+                target: LOG_TARGET,
+                "SetCursorPosition: blank HCURSOR failed; the cursor stays with the pointer",
+            );
+            return false;
+        };
+        debug!(
+            target: LOG_TARGET,
+            "SetCursorPosition: the overlay draws the cursor from ({},{}) in {}x{} on",
+            target.x, target.y, target.guest_width, target.guest_height,
+        );
+        self.placed = Some(target);
+        self.push_overlay_state();
+        self.system.apply(&blank);
+        true
+    }
+
+    /// Give a placed cursor back to the pointer; whether there was one.
+    ///
+    /// A successful `Reset` calls it too: the position was one of the back
+    /// buffer the `Reset` replaced, and the device may have left fullscreen.
+    ///
+    /// The overlay hears of it before the bitmap's own image is realized. Wine
+    /// shows that image from the main thread later, and an overlay pass still
+    /// on the placed state would put the native blank over it, which nothing
+    /// takes off until the pointer moves.
+    pub fn end_placement(&mut self) -> bool {
+        if self.placed.take().is_none() {
+            return false;
+        }
+        self.push_overlay_state();
+        if !self.software() {
+            self.rebuild_current();
+        }
+        debug!(target: LOG_TARGET, "the cursor follows the pointer again");
+        true
     }
 
     /// `ShowCursor`: set the visibility to `show`, returning the previous one.
@@ -811,6 +866,10 @@ impl CursorState {
             }
         }
         self.set_visible(next);
+        if !next {
+            // The next show starts at the pointer, like the first one.
+            self.end_placement();
+        }
         // Realize on EVERY call, not only on transitions: a transition-gated
         // SetCursor leaves wine's cursor state stale whenever a latch-suppressed
         // hide ate the transition — the game then believes the cursor visible
@@ -830,7 +889,7 @@ impl CursorState {
         // own cursor meanwhile), a hide pushes nothing, so the WindowServer cursor
         // plane never toggles on our account. The overlay gets the visibility.
         let handle = self.system.image(next || self.software());
-        let set_cursor_us = if !self.uses_overlay() || (next && self.software()) {
+        let set_cursor_us = if next || !self.software() {
             self.system.apply(&handle)
         } else {
             0
@@ -838,7 +897,7 @@ impl CursorState {
         // The hardware path sends visibility on transitions only, beside the
         // SetCursor it already makes; software mode sends every call, coalesced
         // on the unix side.
-        if self.uses_overlay() || prev != next {
+        if self.software() || prev != next {
             self.push_overlay_state();
         }
         if prev != next {
@@ -859,6 +918,15 @@ impl CursorState {
         }
         i32::from(prev)
     }
+}
+
+/// A cursor position the game chose, in the pixels of its `guest_width`x`guest_height` back buffer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct PlacedCursor {
+    pub x: i32,
+    pub y: i32,
+    pub guest_width: u32,
+    pub guest_height: u32,
 }
 
 /// The image [`CursorState::select_bitmap`] picked, handed to [`CursorState::realize_bitmap`].
@@ -1145,11 +1213,16 @@ pub extern "system" fn device_set_cursor_position(this: *mut c_void, x: i32, y: 
     let Some(obj) = (unsafe { InPtr::<Direct3DDevice9>::opt(this) }) else {
         return;
     };
-    let pp = obj.inner().present_params();
-    let (guest_width, guest_height) = (pp.back_buffer_width, pp.back_buffer_height);
-    obj.inner()
-        .cursor_mut()
-        .set_position(x, y, guest_width, guest_height);
+    let dev = obj.inner();
+    let fullscreen = dev.is_fullscreen();
+    let pp = dev.present_params();
+    let target = PlacedCursor {
+        x,
+        y,
+        guest_width: pp.back_buffer_width,
+        guest_height: pp.back_buffer_height,
+    };
+    dev.cursor_mut().set_position(target, fullscreen);
 }
 
 pub extern "system" fn device_show_cursor(this: *mut c_void, show: i32) -> i32 {
@@ -1194,7 +1267,7 @@ bitflags::bitflags! {
         /// `mtld3d_core::cursor::resize_suppresses_hide`, and the dispatch is
         /// counted by `mtld3d_core::window_subclass::WindowSubclasses`.
         const HIDE_SUPPRESSED_IN_RESIZE = 1 << 2;
-        /// The unix-side overlay window draws the cursor.
+        /// `cursor.software`: the unix-side overlay window always draws the cursor.
         ///
         /// Fixed for the device's lifetime. The platform then realizes a
         /// blank cursor, and every cursor change and show/hide also goes out
@@ -1279,8 +1352,7 @@ fn send_overlay_state(
     hash: u64,
     flags: CursorOverlayFlags,
     sprite: Option<&SpriteUpload>,
-    pos: Option<(i32, i32)>,
-    guest_size: (u32, u32),
+    placed: Option<PlacedCursor>,
 ) -> bool {
     if !SystemCursor::HAS_OVERLAY {
         return false;
@@ -1293,7 +1365,12 @@ fn send_overlay_state(
         return false;
     }
     let started = Instant::now();
-    let (pos_x, pos_y) = pos.unwrap_or((0, 0));
+    let at = placed.unwrap_or(PlacedCursor {
+        x: 0,
+        y: 0,
+        guest_width: 0,
+        guest_height: 0,
+    });
     let mut params = SetCursorOverlayParams {
         hash,
         pixels_ptr: 0,
@@ -1306,10 +1383,10 @@ fn send_overlay_state(
         flags,
         pad0: 0,
         view_handle,
-        pos_x,
-        pos_y,
-        guest_width: guest_size.0,
-        guest_height: guest_size.1,
+        pos_x: at.x,
+        pos_y: at.y,
+        guest_width: at.guest_width,
+        guest_height: at.guest_height,
     };
     if let Some(s) = sprite {
         params.pixels_ptr = s.pixels().as_ptr() as u64;
@@ -1333,8 +1410,8 @@ fn send_overlay_state(
     }
     debug!(
         target: LOG_TARGET,
-        "SetCursorOverlay: hash={hash:#018x} flags={flags:?} pixels={} us={us}",
-        sprite.is_some(),
+        "SetCursorOverlay: hash={hash:#018x} flags={flags:?} pixels={} at=({},{}) in {}x{} us={us}",
+        sprite.is_some(), at.x, at.y, at.guest_width, at.guest_height,
     );
     true
 }

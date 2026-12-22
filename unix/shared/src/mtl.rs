@@ -916,10 +916,8 @@ bitflags! {
         const NATIVE_HIDDEN = 1 << 2;
         /// Place the sprite at `(pos_x, pos_y)` inside `(guest_width, guest_height)`.
         ///
-        /// Set when a game hides the Win32 cursor and drives the D3D9 cursor via
-        /// `IDirect3DDevice9::SetCursorPosition` (for example while recentering the
-        /// Win32 pointer every frame for relative mouse deltas), instead of reading
-        /// `NSEvent::mouseLocation()`.
+        /// Set while a fullscreen game hides the Win32 cursor and positions the D3D
+        /// one itself. Without it the sprite follows the pointer.
         const HAS_POSITION = 1 << 3;
     }
 }

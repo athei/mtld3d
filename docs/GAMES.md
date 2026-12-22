@@ -39,7 +39,7 @@ the reason for each one.
 | 3DMark05 | Runs end to end |
 | Unigine Tropics | Runs |
 | Gunmetal | Starts and benchmarks |
-| Dungeon Siege II | Runs fullscreen with the `dungeon-siege-2` profile, 32-bit, reported by a contributor; the cursor is invisible ([#1463](https://github.com/athei/mtld3d/pull/1463)); windowed at 1024x768 or 1280x1024 it fails |
+| Dungeon Siege II | Runs fullscreen with the `dungeon-siege-2` profile, 32-bit, reported by a contributor; windowed at 1024x768 or 1280x1024 it fails ([#1468](https://github.com/athei/mtld3d/issues/1468)) |
 | Caesar IV | Plays, as a [native Mac port](https://github.com/ostoich/caesar4-mac) on the native library, reported by the port's author |
 
 Half-Life 2 and Team Fortress 2 call `Direct3DCreate9Ex`. Since v0.13.0

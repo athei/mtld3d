@@ -3470,6 +3470,12 @@ impl Harness {
         }
     }
 
+    /// `SetCursorPosition(x, y, 0)`.
+    pub fn set_cursor_position(&self, x: i32, y: i32) {
+        // SAFETY: vtable thunk; `self.device` is a live IDirect3DDevice9.
+        unsafe { (self.dev_vtbl().set_cursor_position)(self.device, x, y, 0) }
+    }
+
     /// `ShowCursor(show)`.
     ///
     /// Returns the previous visibility state as reported by the device (BOOL).

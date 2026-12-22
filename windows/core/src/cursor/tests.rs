@@ -1,10 +1,11 @@
-//! Bitmap bounds, acknowledged-upload recovery, the resize hide rule and the native cursor image.
+//! Bitmap bounds, upload recovery, who places the cursor, the resize hide rule, the native image.
 
 use mtld3d_types::{D3DFMT_A8, D3DFMT_A8R8G8B8, D3DFMT_R5G6B5, D3DFMT_X8R8G8B8};
 
 use super::{
-    BitmapLayout, CursorPoints, SIZE_MAXHIDE, SIZE_MAXIMIZED, SIZE_MAXSHOW, SIZE_MINIMIZED,
-    SIZE_RESTORED, cursor_points, premultiplied_rgba, reconcile_upload, resize_suppresses_hide,
+    BitmapLayout, CursorPoints, NativeCursor, SIZE_MAXHIDE, SIZE_MAXIMIZED, SIZE_MAXSHOW,
+    SIZE_MINIMIZED, SIZE_RESTORED, cursor_points, overlay_takes_position, premultiplied_rgba,
+    reconcile_upload, resize_suppresses_hide,
 };
 
 /// The four fields as one comparable value, by their bits.
@@ -15,6 +16,59 @@ fn point_bits(points: &CursorPoints) -> [u64; 4] {
         points.x_hotspot.to_bits(),
         points.y_hotspot.to_bits(),
     ]
+}
+
+/// A foreground read with the pointer at (3, 4).
+const fn foreground(count_hidden: bool, no_image: bool) -> NativeCursor {
+    NativeCursor::Foreground {
+        count_hidden,
+        no_image,
+        pointer: (3, 4),
+    }
+}
+
+#[test]
+fn a_cursor_is_placed_while_the_display_count_hides_the_shown_fullscreen_one() {
+    for placed in [false, true] {
+        assert!(overlay_takes_position(true, true, placed, || Some(true)));
+        assert!(!overlay_takes_position(true, true, placed, || Some(false)));
+        assert_eq!(overlay_takes_position(true, true, placed, || None), placed);
+    }
+}
+
+#[test]
+fn a_windowed_or_hidden_d3d_cursor_is_not_placed_and_reads_nothing() {
+    for (fullscreen, shown) in [(false, true), (true, false), (false, false)] {
+        for placed in [false, true] {
+            assert!(!overlay_takes_position(fullscreen, shown, placed, || {
+                panic!("the display count is read for a device that places no cursor")
+            }));
+        }
+    }
+}
+
+#[test]
+fn only_the_display_count_of_the_foreground_window_counts_as_a_win32_hide() {
+    assert_eq!(foreground(true, false).count_hidden(), Some(true));
+    assert_eq!(foreground(false, true).count_hidden(), Some(false));
+    assert_eq!(NativeCursor::Background.count_hidden(), None);
+    assert_eq!(NativeCursor::Unread.count_hidden(), None);
+}
+
+#[test]
+fn a_foreground_cursor_is_hidden_by_its_count_or_without_an_image() {
+    assert_eq!(foreground(true, false).hidden(), Some(true));
+    assert_eq!(foreground(false, true).hidden(), Some(true));
+    assert_eq!(foreground(false, false).hidden(), Some(false));
+    assert_eq!(NativeCursor::Background.hidden(), Some(false));
+    assert_eq!(NativeCursor::Unread.hidden(), None);
+}
+
+#[test]
+fn only_a_foreground_read_names_the_pointer() {
+    assert_eq!(foreground(false, false).pointer(), Some((3, 4)));
+    assert_eq!(NativeCursor::Background.pointer(), None);
+    assert_eq!(NativeCursor::Unread.pointer(), None);
 }
 
 #[test]

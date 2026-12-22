@@ -15,7 +15,7 @@ use core::{ffi::c_void, fmt};
 use std::{sync::Arc, time::Instant};
 
 use log::debug;
-use mtld3d_core::cursor::BitmapLayout;
+use mtld3d_core::cursor::{BitmapLayout, NativeCursor};
 use mtld3d_shared::{
     MetalHandle,
     bounded_cache::BoundedCache,
@@ -158,8 +158,8 @@ impl SystemCursor {
 
 impl SystemCursorOps for SystemCursor {
     /// The host's cursor visibility is its own: nothing to publish.
-    fn native_hidden(&self) -> Option<bool> {
-        None
+    fn native_cursor(&mut self) -> NativeCursor {
+        NativeCursor::Unread
     }
 
     /// The hidden cursor; software mode is off without an overlay.
@@ -313,7 +313,7 @@ impl SystemCursorOps for SystemCursor {
     }
 
     /// The pointer is the host's; the position is not applied.
-    fn set_position(&mut self, x: i32, y: i32) {
+    fn set_position(&mut self, _pointer: Option<(i32, i32)>, x: i32, y: i32) {
         mtld3d_shared::log_once_info!(
             target: LOG_TARGET,
             "SetCursorPosition ({x}, {y}) on view {:p}: the native build leaves the host's \

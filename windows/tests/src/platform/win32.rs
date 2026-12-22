@@ -79,6 +79,9 @@ unsafe extern "system" {
     fn LoadCursorA(instance: usize, cursor_name: *const c_char) -> usize;
     fn SendMessageA(hwnd: usize, msg: u32, wparam: usize, lparam: isize) -> isize;
     fn GetCursor() -> usize;
+    fn GetCursorPos(point: *mut Point) -> i32;
+    fn SetCursorPos(x: i32, y: i32) -> i32;
+    fn ShowCursor(show: i32) -> i32;
     fn SetCapture(hwnd: usize) -> usize;
     fn ReleaseCapture() -> i32;
     fn GetCapture() -> usize;
@@ -231,12 +234,13 @@ pub mod os {
         enumerate_display_sizes, enumerate_user32_display_modes, foreground_window,
         harness_ext::{HarnessWin32, SurfaceDcGdi, fullscreen_harness},
         harness_window_proc, harness_window_proc_w, is_window_unicode, make_topmost,
-        make_window_unicode, move_window_on_next_display_change, post_quit_message,
-        pump_until_quiet, record_window_at_next_display_change, registry_display_mode,
-        registry_display_refresh_hz, screen_size, send_message, set_opengl_pixel_format,
-        set_parent, set_window_long, set_window_pos, show_window, spawn_suspended_child,
-        subclass_window, subclass_window_proc, unsubclass_window, window_at_display_change,
-        window_long, window_proc, window_proc_w, window_rect,
+        make_window_unicode, move_pointer, move_window_on_next_display_change, pointer_position,
+        post_quit_message, pump_until_quiet, record_window_at_next_display_change,
+        registry_display_mode, registry_display_refresh_hz, screen_size, send_message,
+        set_opengl_pixel_format, set_parent, set_window_long, set_window_pos, show_win32_cursor,
+        show_window, spawn_suspended_child, subclass_window, subclass_window_proc,
+        unsubclass_window, window_at_display_change, window_long, window_proc, window_proc_w,
+        window_rect,
     };
 }
 
@@ -687,6 +691,13 @@ struct WndClassExA {
     icon_sm: usize,
 }
 
+/// Win32 `POINT`.
+#[repr(C)]
+struct Point {
+    x: i32,
+    y: i32,
+}
+
 /// Win32 `MSG`, for the pump loops.
 #[repr(C)]
 struct Msg {
@@ -881,6 +892,38 @@ pub fn get_cursor() -> usize {
 pub fn set_cursor(cursor: usize) -> usize {
     // SAFETY: Win32 thunk; 0 (no cursor) is a valid argument.
     unsafe { SetCursor(cursor) }
+}
+
+/// `GetCursorPos`: where the pointer is on the desktop.
+///
+/// # Panics
+///
+/// Panics when user32 cannot read the position.
+#[must_use]
+pub fn pointer_position() -> (i32, i32) {
+    let mut point = Point { x: 0, y: 0 };
+    // SAFETY: Win32 thunk; `point` is an owned, writable POINT for the call.
+    assert_ne!(unsafe { GetCursorPos(&raw mut point) }, 0, "GetCursorPos");
+    (point.x, point.y)
+}
+
+/// `SetCursorPos`: move the pointer, as a game that puts it back in the middle does.
+///
+/// # Panics
+///
+/// Panics when user32 refuses the move.
+pub fn move_pointer(x: i32, y: i32) {
+    // SAFETY: Win32 thunk; any coordinates are valid arguments.
+    assert_ne!(unsafe { SetCursorPos(x, y) }, 0, "SetCursorPos({x}, {y})");
+}
+
+/// user32 `ShowCursor`, not the device's: move this thread's display count; the new count.
+///
+/// The cursor shows while the count is zero or more, and it starts at zero.
+#[must_use]
+pub fn show_win32_cursor(show: bool) -> i32 {
+    // SAFETY: Win32 thunk; it takes a BOOL and has no preconditions.
+    unsafe { ShowCursor(i32::from(show)) }
 }
 
 /// `GetIconInfo`: whether `cursor` still names a live cursor or icon.
