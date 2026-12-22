@@ -315,8 +315,8 @@ class PluginTest(unittest.TestCase):
         for path in re.findall(rf"(?m)= ({re.escape(str(SUPPORT))}/.+)$", plugin + variant):
             self.assertTrue((self.home / path).exists(), path)
         found = rows(plugin)
-        self.assertEqual(dict(found["NOTPROTON_MTLD3D"])["group"], f"mtld3d ({version})")
-        self.assertEqual(dict(found["NOTPROTON_MTLD3D_ABOUT"])["group"], f"mtld3d ({version})")
+        self.assertEqual(dict(found["NOTPROTON_MTLD3D"])["group"], f"Graphics: mtld3d ({version})")
+        self.assertEqual(dict(found["NOTPROTON_MTLD3D_ABOUT"])["group"], f"Graphics: mtld3d ({version})")
         self.assertEqual(list(found)[-1], "NOTPROTON_MTLD3D_ABOUT")
         self.assertNotIn("@VERSION@", plugin)
         self.assertEqual("NOTPROTON_MTLD3D_UPDATE" in found, row is not None)
@@ -739,7 +739,7 @@ class ArchiveTest(unittest.TestCase):
         self.assertEqual(text[confs[1]].count(b"\n#@UPDATE@\n"), 1)
         found = rows(text[confs[1]].decode())
         main = dict(found["NOTPROTON_MTLD3D"])
-        self.assertEqual((main["group"], main["name"], main["label"]), (f"mtld3d ({version})", "mtld3d", "mtld3d"))
+        self.assertEqual((main["group"], main["name"], main["label"]), (f"Graphics: mtld3d ({version})", "mtld3d", "mtld3d"))
         about = dict(found["NOTPROTON_MTLD3D_ABOUT"])
         self.assertEqual((about["type"], about["open"]), ("button", "https://github.com/athei/mtld3d"))
         # Without the group it leaves the section, without the tools it shows where mtld3d does not.

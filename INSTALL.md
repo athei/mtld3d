@@ -415,8 +415,10 @@ curl -fL https://github.com/athei/mtld3d/releases/latest/download/mtld3d-notprot
 Remove any other mtld3d plugin from `$NP/plugins` first. Then, for each game:
 
 1. In Steam, open the game's *Properties*, then *Compatibility*, and choose the
-   ARM64 CrossOver Preview tool.
-2. Turn on *mtld3d* in the *mtld3d* section, and start the game.
+   CrossOver tool whose name ends in *ARM64*. With one that ends in *Rosetta*
+   the section does not show.
+2. Turn on *mtld3d* in the *Graphics: mtld3d* section, and start the game. The
+   choice in the *Graphics* dropdown does not matter for it.
 
 ### Settings
 
