@@ -39,6 +39,7 @@ the reason for each one.
 | 3DMark05 | Runs end to end |
 | Unigine Tropics | Runs |
 | Gunmetal | Starts and benchmarks |
+| Caesar IV | Plays, as a [native Mac port](https://github.com/ostoich/caesar4-mac) on the native library, reported by the port's author |
 
 Half-Life 2 and Team Fortress 2 call `Direct3DCreate9Ex`. Since v0.13.0
 ([#1088](https://github.com/athei/mtld3d/pull/1088)) they run on the D3D9Ex
