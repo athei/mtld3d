@@ -66,10 +66,11 @@ only_goals = $(if $(MAKECMDGOALS),$(if $(filter-out $(1),$(MAKECMDGOALS)),,1))
 # and a clone of the tree (`clone_tree`) keeps them as links. It has to be
 # arm64-11.19-2 or later, the first whose winebuild writes hybrid placeholders,
 # which the install requires, and v0.7.0 or later, the first with the `d3d8`
-# family, whose mtld3d tree the d3d8 tests load `d3d8.dll` from. v0.8.0 needs
-# macOS 27, carries wine-12.0-rc2-99-gba2c1c0c41e, and its compatdb's built-in
-# `emulate_modeset` rule keeps the display mode changes of every process
-# virtual, which the test legs rely on (configure-test-prefix).
+# family, whose mtld3d tree the d3d8 tests load `d3d8.dll` from, and v0.8.0 or
+# later, the first whose compatdb's built-in `emulate_modeset` rule keeps the
+# display mode changes of every process virtual, which the test legs rely on
+# (configure-test-prefix). v0.8.1 needs macOS 27 and carries
+# wine-12.0-rc2-99-gba2c1c0c41e, the same Wine as v0.8.0.
 #
 # The tag names the release and the baseline's `# Wine:` header the
 # `wine --version` of the Wine its tests came from, the first line of their
@@ -78,7 +79,7 @@ only_goals = $(if $(MAKECMDGOALS),$(if $(filter-out $(1),$(MAKECMDGOALS)),,1))
 # tag, `make conformance-baseline`, which fetches the new release and writes
 # its tests' version into the header, and the `Sites:` tokens of
 # unix/conformance/CONFORMANCE.md renumbered to match.
-WINE_RELEASE := v0.8.0
+WINE_RELEASE := v0.8.1
 WINE_RELEASE_ASSET = https://github.com/athei/mach9/releases/download/$(WINE_RELEASE)/wine-$(WINE_RELEASE)-macos-arm64-dev.tar.xz
 
 # Where the `wine/` tree of each release fetched is kept, one directory per tag:
