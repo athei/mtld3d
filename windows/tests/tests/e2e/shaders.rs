@@ -562,7 +562,9 @@ fn shader_cache_dir_workload() {
     let cache = exe_dir.join("cache/nested/mtld3d_shaders.bin");
     // Before `load` below, which would create the lock itself.
     assert!(
-        exe_dir.join("cache/nested/mtld3d_shaders.bin.lock").exists(),
+        exe_dir
+            .join("cache/nested/mtld3d_shaders.bin.lock")
+            .exists(),
         "the lock is beside the cache it guards"
     );
     let mtld3d_core::shader_cache::CacheLoad::Current(records) =
