@@ -746,10 +746,12 @@ class ArchiveTest(unittest.TestCase):
         self.assertEqual(text[confs[1]].count(b"\n#@UPDATE@\n"), 1)
         found = rows(text[confs[1]].decode())
         main = dict(found["NOTPROTON_MTLD3D"])
-        self.assertEqual((main["name"], main["label"]), ("mtld3d", "mtld3d"))
+        self.assertEqual(main["label"], "mtld3d")
         self.assertNotIn("group", main)
         about = dict(found["NOTPROTON_MTLD3D_ABOUT"])
         self.assertEqual((about["type"], about["open"]), ("button", "https://github.com/athei/mtld3d"))
+        # NotProton names the plugin after its first row.
+        self.assertEqual((next(iter(found)), about["name"]), ("NOTPROTON_MTLD3D_ABOUT", "mtld3d"))
         # Without the tools it shows where mtld3d does not.
         self.assertEqual((about["group"], about["tools"]), (heading(version), main["tools"]))
         parents = {"NOTPROTON_MTLD3D_ABOUT": None, "NOTPROTON_MTLD3D": "NOTPROTON_MTLD3D_ABOUT"}
