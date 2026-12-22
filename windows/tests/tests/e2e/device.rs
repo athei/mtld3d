@@ -12,7 +12,7 @@ use mtld3d_tests::{
     copy_test_executable, current_test_path, run_child, spawn_scoped,
 };
 use mtld3d_types::{
-    D3D_OK, D3DDISPLAYMODE, D3DERR_DEVICENOTRESET, D3DERR_INVALIDCALL, D3DERR_NOTAVAILABLE,
+    Caps2, D3D_OK, D3DDISPLAYMODE, D3DERR_DEVICENOTRESET, D3DERR_INVALIDCALL, D3DERR_NOTAVAILABLE,
     D3DERR_NOTFOUND, D3DFILL_SOLID, D3DFMT_A2R10G10B10, D3DFMT_A8B8G8R8, D3DFMT_A8R8G8B8,
     D3DFMT_A16B16G16R16, D3DFMT_A16B16G16R16F, D3DFMT_A32B32G32R32F, D3DFMT_ATI1, D3DFMT_D24S8,
     D3DFMT_DF16, D3DFMT_DF24, D3DFMT_DXT1, D3DFMT_G16R16, D3DFMT_G16R16F, D3DFMT_G32R32F,
@@ -819,6 +819,22 @@ fn planar_yuv_is_a_plain_surface_and_a_conversion_source_only() {
             D3DERR_NOTAVAILABLE
         );
         assert_eq!(check(0, D3DRTYPE_SURFACE, format), D3D_OK);
+    }
+}
+
+#[test]
+fn caps_leave_canmanageresource_clear() {
+    let h = Harness::new();
+    for (source, caps) in [
+        ("IDirect3D9", h.device_caps()),
+        ("IDirect3DDevice9", h.created_device_caps()),
+    ] {
+        assert_eq!(
+            caps.caps2 & Caps2::CANMANAGERESOURCE.bits(),
+            0,
+            "{source}::GetDeviceCaps sets CANMANAGERESOURCE in {:#010x}",
+            caps.caps2
+        );
     }
 }
 

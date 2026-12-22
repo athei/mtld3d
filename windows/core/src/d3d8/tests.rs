@@ -562,12 +562,12 @@ fn caps_carry_only_the_flags_d3d8_defines() {
     c.raster_caps = 0x0400_0001; // DEPTHBIAS | DITHER
     c.src_blend_caps = 0x3FFF; // through BLENDFACTOR
     c.stencil_caps = 0x1FF; // through TWOSIDED
-    c.caps2 = 0x7002_0000; // FULLSCREENGAMMA, CANMANAGERESOURCE, DYNAMICTEXTURES, CANAUTOGENMIPMAP
+    c.caps2 = 0x6002_0000; // FULLSCREENGAMMA, DYNAMICTEXTURES, CANAUTOGENMIPMAP
     let c8 = caps8(&c);
     assert_eq!(c8.raster_caps, 0x4001); // ZBIAS | DITHER
     assert_eq!(c8.src_blend_caps, 0x1FFF);
     assert_eq!(c8.stencil_caps, 0xFF);
-    assert_eq!(c8.caps2, 0x3002_0000);
+    assert_eq!(c8.caps2, 0x200A_0000); // CANRENDERWINDOWED, which D3D9 does not have
 }
 
 #[test]
