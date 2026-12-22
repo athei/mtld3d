@@ -118,6 +118,7 @@ render_plugin() {
         row="[NOTPROTON_MTLD3D_UPDATE]
 label       = Update
 description = mtld3d $noted is available. The button asks before it installs it.
+group       = Graphics: mtld3d ($installed)
 depends     = NOTPROTON_MTLD3D
 type        = button
 button      = Update to $noted
