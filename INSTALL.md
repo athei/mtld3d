@@ -1,7 +1,8 @@
 # Installing mtld3d
 
 Installation guide for the release bundle (`mtld3d.tar.xz`), on stock Wine and
-CrossOver Preview bottles. Building from source and `make install` are in the
+CrossOver Preview bottles, and for the [NotProton](#notproton) plugin
+(`mtld3d-notproton.tar.xz`). Building from source and `make install` are in the
 source repository's `docs/BUILDING.md`. An older bundle installs by the
 `INSTALL.md` shipped in it.
 
@@ -17,6 +18,9 @@ source repository's `docs/BUILDING.md`. An older bundle installs by the
 - A 64-bit prefix or bottle. 32-bit games run in it through WoW64.
 
 ## Choosing a route
+
+For Steam games under NotProton, go to [NotProton](#notproton); nothing else
+here is needed.
 
 mtld3d replaces Wine's d3d9 in one of two ways: as a builtin in the Wine tree,
 or as a native `d3d9.dll` in the prefix, selected by a DLL override.
@@ -392,6 +396,78 @@ A 32-bit game prints the same `system32` path, which WoW64 maps to
   installed, `d3d8.dll`.
 - To upgrade mtld3d, re-copy `d3d9.dll`, `d3d8.dll` if installed, and
   `$BOTTLE/mtld3d`, all from one build.
+
+## NotProton
+
+NotProton runs Windows games from Steam for macOS with CrossOver Preview. The
+plugin adds mtld3d to it, for 32-bit and 64-bit Direct3D 9 games and 32-bit
+Direct3D 8 games. It needs NotProton 1.3.2 or later and a CrossOver Preview
+ARM64 tool; under a Rosetta tool its switch does not show.
+
+### Install
+
+```sh
+NP="$HOME/Library/Application Support/notproton"
+mkdir -p "$NP"
+curl -fL https://github.com/athei/mtld3d/releases/latest/download/mtld3d-notproton.tar.xz | tar -xJf - -C "$NP"
+```
+
+Remove any other mtld3d plugin from `$NP/plugins` first. Then, for each game:
+
+1. In Steam, open the game's *Properties*, then *Compatibility*, and choose the
+   ARM64 CrossOver Preview tool.
+2. Turn on *mtld3d* in the *mtld3d* section, and start the game.
+
+### Settings
+
+The section shows them while the switch is on. They apply from the game's next
+start.
+
+| Setting | Default | Option in `mtld3d.conf` |
+| --- | --- | --- |
+| HDR | off | `color.hdr.enable` |
+| Vivid colours | off | `color.space`: `accurate` when off, `passthrough` when on |
+| Frame rate limit | off | `present.maxFps` |
+| Render scale | 100% | `render.scale` |
+| Software cursor | off | `cursor.software` |
+
+HDR and the vivid colours are on in mtld3d itself, and off here until you turn
+them on. These two always win over the game's `mtld3d.conf`. Any other setting
+wins over the file once it is changed here, and one left at its default leaves
+the file in charge. Every other option goes into `mtld3d.conf` as
+[below](#configuration-and-logging).
+
+The *About* row, which also shows while the switch is off, opens the project's
+GitHub page, where problems are reported.
+
+### Update
+
+The heading of the section names the installed version. *Check for updates*
+asks GitHub for the latest release and installs it once you confirm. Games use
+it from their next start. The new version number only shows after you reopen the
+game's settings page. After a game ends, at most once a day, the plugin also
+looks for a new release in the background. When there is one, an *Update* row
+names it; nothing is installed on its own.
+
+An update is downloaded and checked in full before it replaces anything. When
+it fails, or you close its window, the installed version keeps working. The
+install command above updates as well.
+
+Every check puts `plugins/mtld3d.conf` back as the installed version shipped
+it, also when it finds no new release. To change that file, put the changed
+copy into `~/.config/notproton/plugins/`, where NotProton prefers it. The copy
+then shows neither a new version nor the *Update* row.
+
+### Remove
+
+Turn the switch off for each game, then run:
+
+```sh
+NP="$HOME/Library/Application Support/notproton"
+rm -rf "$NP/mtld3d" "$NP/plugins/mtld3d.conf" "$NP/variants/mtld3d.conf"
+```
+
+Removing the plugin in the NotProton app deletes only `plugins/mtld3d.conf`.
 
 ## Configuration and logging
 

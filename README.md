@@ -100,6 +100,11 @@ for both.
 Its [Fullscreen](INSTALL.md#fullscreen) section shows how to keep a
 fullscreen game's mode change virtual.
 
+For Steam games under NotProton, `mtld3d-notproton.tar.xz` is a plugin that
+adds a switch and settings to the game's Compatibility page. HDR is off there
+until you turn it on. [`INSTALL.md`](INSTALL.md#notproton) has the command that
+installs it.
+
 ## Native library for recompiled games
 
 mtld3d also builds as `libd3d9.dylib`, the same Direct3D 9 implementation as

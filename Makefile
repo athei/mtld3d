@@ -171,14 +171,14 @@ endif
 # The goals that read nothing in WINE_SDK: the native build's, those that
 # format, audit, clean or set up, `setup-wine` among them, which fetches the
 # pinned release itself, `fetch`, which runs only `cargo fetch`, the two
-# Makefile tests, whose scripts name every Wine their makes use, and
+# Makefile tests, whose scripts name every Wine their makes use,
 # `clock-measure-report` and `test-clock-measure`, which read logs and run a
-# stand-in Wine. A make naming only these runs with WINE_SDK unset and
-# fetches nothing for it.
+# stand-in Wine, and `test-notproton`, which packs stand-in binaries. A make
+# naming only these runs with WINE_SDK unset and fetches nothing for it.
 WINE_FREE_GOALS := native-d3d clippy-native-d3d doc-native-d3d test-e2e-native-d3d bundle-native-d3d \
 	fmt fmt-check audit clean clean-isolated clean-isolated-orphans clean-bench-ab \
 	upgrade upgrade-incompat setup setup-rust setup-nextest setup-dev setup-wine fetch \
-	test-isolation test-e2e-discovery clock-measure-report test-clock-measure
+	test-isolation test-e2e-discovery clock-measure-report test-clock-measure test-notproton
 
 # The default WINE_SDK, fetched here at parse time rather than by a recipe: the
 # Makefile reads WINE_SDK while it parses (WINE_SDK_IDENTITY, the ISOLATED=1
@@ -723,6 +723,12 @@ export MTC_CRASH_ON_REPORT ?= 1
 export WINEDLLOVERRIDES = mscoree,mshtml=
 export WINEDEBUG=+msync
 export WINEMSYNC=1
+# The suites, the benchmarks and clock-measure each pin their options through
+# `MTLD3D_CONFIG`. An `MTLD3D_CONFIG_<KEY>` variable of the caller's shell would
+# still set an option they do not pin, so none of these reaches a recipe.
+ifneq ($(filter MTLD3D_CONFIG_%,$(.VARIABLES)),)
+unexport $(filter MTLD3D_CONFIG_%,$(.VARIABLES))
+endif
 # A Wine with the `d3d8` family (Mach9 v0.7.0 and later) gives a 32-bit process
 # Wine's d3d8 unless a rule sets `d3d8=mtld3d`, and no built-in rule does. The
 # d3d8 end-to-end tests and conformance subtests are there to run mtld3d's, so
@@ -777,6 +783,12 @@ DEBUG_NAME   := mtld3d-debug.tar.xz
 DEBUG_OUT    := $(CURDIR)/windows/target/$(DEBUG_NAME)
 DEBUG_STAGE  := $(CURDIR)/windows/target/bundle-debug
 
+# The plugin for NotProton, packed out of the bundle's stage by
+# scripts/bundle-notproton.sh: the same binaries in the folders NotProton
+# takes them from, with the plugin files of `notproton/`.
+NOTPROTON_OUT   := $(CURDIR)/windows/target/mtld3d-notproton.tar.xz
+NOTPROTON_STAGE := $(CURDIR)/windows/target/bundle-notproton
+
 # Target naming, two vocabularies with one rule each:
 #
 #   windows / unix   the two cargo workspaces, which are also the two
@@ -810,7 +822,7 @@ DEBUG_STAGE  := $(CURDIR)/windows/target/bundle-debug
 	hybrid-winebuild-check test test-unit test-e2e-i686 test-e2e-x86_64 test-e2e-arm64 \
 	test-e2e-native-d3d \
 	bench bench-ab bench-compare bench-shape clean-bench-ab bench-host bench-host-build \
-	clock-measure clock-measure-ab clock-measure-report test-clock-measure \
+	clock-measure clock-measure-ab clock-measure-report test-clock-measure test-notproton \
 	cache-inventory \
 	conformance conformance-i686 conformance-x86_64 \
 	conformance-baseline conformance-baseline-i686 conformance-baseline-x86_64 \
@@ -1419,11 +1431,12 @@ endef
 # is the ARM64X build's hybrid one, which a native ARM64 process accepts as
 # well as an x64 one, and the 32-bit marker is in `syswow64/`.
 #
-# Two archives come out of one run: the bundle users install, and the symbols
-# that make a crash report from one of them readable.
+# Three archives come out of one run: the bundle users install, the same
+# binaries as a plugin for NotProton, and the symbols that make a crash report
+# from one of them readable.
 bundle: all
 	$(call PRODUCTION_ASSERT_CHECK,$(ASSERT_GATE_FILES))
-	rm -rf $(BUNDLE_STAGE) $(BUNDLE_OUT) $(DEBUG_STAGE) $(DEBUG_OUT)
+	rm -rf $(BUNDLE_STAGE) $(BUNDLE_OUT) $(NOTPROTON_STAGE) $(NOTPROTON_OUT) $(DEBUG_STAGE) $(DEBUG_OUT)
 	mkdir -p $(BUNDLE_STAGE)/wine/i386-windows
 	mkdir -p $(BUNDLE_STAGE)/wine/aarch64-windows
 	mkdir -p $(BUNDLE_STAGE)/wine/$(UNIX_WINEDIR_arm64)
@@ -1470,7 +1483,8 @@ bundle: all
 		LC_ALL=C grep -a -q -F "$(BUILD_ID)" $$f || { echo "bundle: $$f is not stamped $(BUILD_ID); it was built at another commit, rebuild it" >&2; exit 1; } ; \
 	done
 	tar -cJf $(BUNDLE_OUT) -C $(BUNDLE_STAGE) wine native prefix-markers mtld3d.conf INSTALL.md LICENSE
-	# The symbols for exactly these binaries, as a second archive. Laid out by
+	scripts/bundle-notproton.sh '$(BUNDLE_STAGE)' '$(BUILD_ID)' '$(NOTPROTON_STAGE)' '$(NOTPROTON_OUT)'
+	# The symbols for exactly these binaries, as a third archive. Laid out by
 	# arch alone, with no wine/native split: debug info has no install route, and
 	# the two d3d9.dll flavors are one binary with one `.pdb`.
 	mkdir -p $(DEBUG_STAGE)/i386-windows
@@ -3006,6 +3020,13 @@ test-isolation:
 test-e2e-discovery:
 	python3 scripts/test-e2e-discovery.py
 
+# The NotProton plugin: the layout of its archive and its update script, on
+# archives packed from stand-in binaries and a server on the loopback
+# interface. NOTPROTON_ARCHIVE=<mtld3d-notproton.tar.xz> also checks that
+# archive, as CI does with the one it releases.
+test-notproton:
+	$(if $(NOTPROTON_ARCHIVE),NOTPROTON_ARCHIVE='$(abspath $(NOTPROTON_ARCHIVE))') python3 -I scripts/test-notproton.py
+
 # rustdoc's own lints, which no other target sees: broken and private intra-doc
 # links, malformed HTML in doc comments. `audit` gates the *shape* of a doc block
 # and clippy gates its prose; only rustdoc knows whether its links resolve.
@@ -3056,6 +3077,7 @@ check:
 	$(MAKE) test-isolation
 	$(MAKE) test-e2e-discovery
 	$(MAKE) test-clock-measure
+	$(MAKE) test-notproton
 	$(MAKE) test-unit-perf
 	$(MAKE) doc
 

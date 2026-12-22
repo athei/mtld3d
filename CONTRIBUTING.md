@@ -34,8 +34,9 @@ Two commands, both green before you commit:
 - `make check` is `cargo fmt --check`, clippy with `nursery` and `pedantic`,
   `make audit`, the Makefile's own tests (`test-isolation` and
   `test-e2e-discovery`), the present clock driver's (`test-clock-measure`),
-  and `make doc`. Its clippy and doc legs include `clippy-native-d3d` and
-  `doc-native-d3d`, the native build. It also runs the host (`clippy-host`)
+  the NotProton plugin's (`test-notproton`), and `make doc`. Its clippy and
+  doc legs include `clippy-native-d3d` and `doc-native-d3d`, the native
+  build. It also runs the host (`clippy-host`)
   and i686 clippy legs again, and the host-native unit tests that `make test`
   runs, on a `PERF=1` build (`clippy-perf` and `test-unit-perf`), since no
   other gate compiles the perf telemetry or the tests behind
@@ -847,7 +848,7 @@ being true, edit the body rather than correcting it in a comment trail.
 
 A release is a lightweight `vX.Y.Z` tag on a commit of `main`, and pushing
 it is the whole trigger: no commit goes with it. CI drafts the release,
-attaches the two archives `make bundle` produces and the two `make
+attaches the three archives `make bundle` produces and the two `make
 bundle-native-d3d` produces, and leaves the body empty for the notes, which
 are written by hand. [`docs/BUILDING.md`](docs/BUILDING.md#release-bundle)
 says what each archive holds.
@@ -879,12 +880,13 @@ tests at a time as the e2e legs run:
 - `release-wine`: `make bundle`, then the i686 leg (`make -o windows-i686 -o
   unix-arm64 test-e2e-i686 PROD=1`), which installs the bundle's binaries
   without linking them again, and the job compares the installed files with
-  the bundle's `wine/` ones.
+  the bundle's `wine/` ones. Before the leg, `make test-notproton` checks the
+  packed NotProton plugin and, on a tag, updates an older install to it.
 
-Each hands its two archives on as an artifact. The last job, `release`,
+Each hands its archives on as an artifact. The last job, `release`,
 needs both: it refuses a commit with no green run on `main`, waiting for a
 run still going rather than rejecting it, and drafts the release with the
-four archives; it builds nothing. A red leg drafts nothing. Main's run tested
+five archives; it builds nothing. A red leg drafts nothing. Main's run tested
 the `release` profile; these legs are the only test of the files that ship.
 The ARM64X pair ships tested in the `release` profile only.
 

@@ -49,6 +49,7 @@
 
 use std::{
     collections::BTreeSet,
+    ffi::OsStr,
     fs,
     io::{BufRead as _, BufReader},
     os::unix::fs::PermissionsExt as _,
@@ -59,9 +60,9 @@ use std::{
 
 use super::{
     DEFAULT_TIMEOUT, Launch, PREFIX_LOCK_FILE, SessionMarks, Wineserver, cwd_is_server_dir,
-    is_gpu_hang_line, normalize_numbers, reap, restart_session, retry_lock, run_bounded,
-    run_subtest, server_dir_for, session_dir, unreaped_outcome, validation_errors,
-    validation_gate_failed, wineserver_pids,
+    is_gpu_hang_line, normalize_numbers, reap, remove_option_variables, restart_session,
+    retry_lock, run_bounded, run_subtest, server_dir_for, session_dir, unreaped_outcome,
+    validation_errors, validation_gate_failed, wineserver_pids,
 };
 use crate::model::{Arch, Leg, Subtest, Variant};
 
@@ -595,6 +596,22 @@ fn a_repeat_run_keeps_one_raw_log_per_attempt() {
     assert!(dir.join("i686-visual-1.log").is_file());
     assert!(dir.join("i686-visual-2.log").is_file());
     assert!(!dir.join("i686-visual.log").exists());
+}
+
+#[test]
+fn the_callers_option_variables_do_not_reach_a_subtest() {
+    let mut command = Command::new("wine");
+    let inherited = [
+        "MTLD3D_CONFIG_RENDER_SCALE",
+        "MTLD3D_CONFIG",
+        "MTLD3D_CONFIG_BOGUS",
+        "MTLD3D_CONFORMANCE_RUNS",
+        "PATH",
+    ];
+    remove_option_variables(&mut command, inherited.map(Into::into));
+    let removed: Vec<_> = command.get_envs().collect();
+    let expected = ["MTLD3D_CONFIG_BOGUS", "MTLD3D_CONFIG_RENDER_SCALE"];
+    assert_eq!(removed, expected.map(|name| (OsStr::new(name), None)));
 }
 
 #[test]

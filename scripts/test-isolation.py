@@ -1711,8 +1711,10 @@ class InstallLayoutTests(FakeWineTestCase):
         runner = self.stage / "e2e/arm64/mtld3d-e2e"
         runner.parent.mkdir(parents=True)
         runner.write_text("#!/bin/sh\nprintf 'runner:%s\\n' \"$*\"\n"
-                          "printf 'config:%s\\n' \"$MTLD3D_CONFIG\"\n")
+                          "printf 'config:%s\\n' \"$MTLD3D_CONFIG\"\n"
+                          "printf 'option:[%s]\\n' \"$MTLD3D_CONFIG_RENDER_SCALE\"\n")
         runner.chmod(0o755)
+        self.environment["MTLD3D_CONFIG_RENDER_SCALE"] = "0.5"
         tools = self.root / "tools"
         tools.mkdir()
         cargo_ran = self.root / "cargo-ran"
@@ -1734,6 +1736,7 @@ class InstallLayoutTests(FakeWineTestCase):
                 self.assertIn(f"--jobs {jobs} ", runs[0])
                 self.assertIn(f"--log-dir {log_dir}", runs[0])
                 self.assertNotIn("--wine", runs[0])
+                self.assertEqual(self.printed(output, "option:"), ["option:[]"])
                 configs = self.printed(output, "config:")
                 self.assertEqual(len(configs), 1, output)
                 self.assertNotIn("presentOccluded", configs[0])
