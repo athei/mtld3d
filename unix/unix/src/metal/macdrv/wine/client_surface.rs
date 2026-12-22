@@ -48,7 +48,7 @@ use objc2::{
 use objc2_quartz_core::CAMetalLayer;
 
 use super::MACDRV_LIB;
-use crate::LOG_TARGET;
+use crate::{LOG_TARGET, metal::macdrv::steam_overlay::NamedColorspaceLayer};
 
 /// winemac's `CAMetalLayer` subclass with the `nextDrawable` override.
 const HOOK_LAYER_CLASS: &CStr = c"WineMetalLayer";
@@ -69,6 +69,9 @@ pub enum LayerClass {
     /// The layer was the hook class and is a plain `CAMetalLayer` now.
     Bypassed,
     /// The layer already presents through `CAMetalLayer`'s own `nextDrawable`.
+    ///
+    /// A plain `CAMetalLayer`, or the subclass `steam_overlay` makes of one,
+    /// which a kept view's layer can be when it is attached again.
     Plain,
     /// The layer is some other subclass, or the hook class under an observer's, left as it is.
     Foreign,
@@ -271,7 +274,9 @@ fn can_replace_hook(can_present: bool, host: Option<&'static AnyClass>) -> bool 
 /// an object whose own class is `hook` changes class; a hook layer under an
 /// observer keeps the observer's subclass, which a class change would remove.
 fn bypass_hook_class(layer: &CAMetalLayer, hook: &AnyClass) -> LayerClass {
-    if layer.isMemberOfClass(CAMetalLayer::class()) {
+    if layer.isMemberOfClass(CAMetalLayer::class())
+        || layer.isMemberOfClass(NamedColorspaceLayer::class())
+    {
         return LayerClass::Plain;
     }
     let object: &AnyObject = layer.as_ref();
