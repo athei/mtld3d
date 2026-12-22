@@ -44,6 +44,10 @@ The library is ad-hoc signed by the linker, with no Team ID. A host built
 with the Hardened Runtime and library validation loads it only after signing
 it with the host's own identity, as it signs its other bundled libraries.
 
+It is not notarized, so macOS refuses to load a copy that carries the
+quarantine mark of a browser download. `xattr -d com.apple.quarantine
+libd3d9.dylib` removes the mark.
+
 It exports these four functions and no other symbol:
 
 ```c
