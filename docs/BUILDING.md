@@ -92,7 +92,7 @@ The versions CI pins (the stable Rust toolchain, nextest and llvm-mingw) are
 in the `env` block of [`ci.yml`](../.github/workflows/ci.yml). The nightly
 that runs rustfmt (`RUST_NIGHTLY`) and the Mach9 release whose arm64 Wine
 xcode-27 runs and whose tests every conformance leg runs (`WINE_RELEASE`,
-v0.8.0, which needs macOS 27) are pinned in the Makefile for local runs and
+v0.8.1, which needs macOS 27) are pinned in the Makefile for local runs and
 CI alike, and the macOS deployment target, 26.0, is in
 [`unix/.cargo/config.toml`](../unix/.cargo/config.toml). Users need macOS
 26.4 or later, the floor of Mach9 v0.4.0 and CrossOver Preview. The native
