@@ -965,6 +965,20 @@ published through `CursorOverlayFlags::NATIVE_HIDDEN`, including when a game dra
 its own cursor and never supplies a D3D cursor surface. This adds no cursor image
 or Metal window for such a game.
 
+When `NATIVE_HIDDEN` is set while the game also has a visible D3D9 cursor sprite
+(`SetCursorProperties` + `ShowCursor(TRUE)`), the PE side engages the overlay even
+when `cursor.software` is off: Win32's hidden display count would otherwise keep a
+hardware HCURSOR invisible. While the overlay owns rendering, redundant Win32
+`SetCursor` calls are skipped. In addition, `SetCursorPosition` under
+`NATIVE_HIDDEN` publishes guest back-buffer coordinates via
+`CursorOverlayFlags::HAS_POSITION` (`pos_x`, `pos_y`, `guest_width`,
+`guest_height`) instead of calling Win32 `SetCursorPos`, avoiding relative-delta
+feedback loops for fullscreen games that recenter the OS pointer every frame. The
+Unix overlay maps those guest coordinates into the game's Cocoa client rectangle
+(flipping Y and respecting letterboxed fullscreen presentation) rather than reading
+`NSEvent::mouseLocation`. When `NATIVE_HIDDEN` is clear, `SetCursorPosition` keeps
+its Win32 `SetCursorPos` path unchanged.
+
 The main-thread pointer watch owns one native blank image. It selects that image
 when the software overlay is visible or its software cursor is natively hidden,
 only over the active, unobscured game client area and outside external captures.
