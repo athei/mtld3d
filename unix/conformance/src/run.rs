@@ -13,6 +13,8 @@
 
 use std::{
     collections::BTreeSet,
+    env,
+    ffi::OsString,
     fmt::Write as _,
     fs,
     io::{BufRead, BufReader, Read},
@@ -341,6 +343,8 @@ pub fn run_subtest(
         .raw_dir
         .as_deref()
         .map(|dir| RawTarget::new(dir, leg, subtest, attempt));
+    let mut command = Command::new(&launch.wine);
+    remove_option_variables(&mut command, env::vars_os().map(|(name, _)| name));
     // Metal API validation is left ON (`nslog` mode) so every conformance run
     // surfaces Metal misuse (format/attachment/binding mismatches, oversized
     // inline binds, …). `nslog` *logs* validation failures to stderr instead of
@@ -354,7 +358,7 @@ pub fn run_subtest(
     // shader that stops reading a slot), all deduplicated to a handful of
     // lines that read exactly like the error lines and bury them. Only errors
     // are reported, so a new validation line means a new misuse.
-    let mut child = Command::new(&launch.wine)
+    let mut child = command
         .arg(exe)
         .arg(subtest.arg())
         .env("MTL_DEBUG_LAYER", "1")
@@ -1385,6 +1389,19 @@ fn exit_trailer(status: ExitStatus) -> String {
         (Some(code), _) => format!("[conformance] subtest exited: code {code}"),
         (None, Some(signal)) => format!("[conformance] subtest exited: signal {signal}"),
         (None, None) => "[conformance] subtest exited: unknown status".to_owned(),
+    }
+}
+
+/// Keep the `MTLD3D_CONFIG_<KEY>` variables among `inherited` out of `command`'s environment.
+///
+/// Each sets one option below `MTLD3D_CONFIG`, so one that [`config_entries`]
+/// does not name would reach the subtest from the caller's shell and change
+/// what a baseline records.
+fn remove_option_variables(command: &mut Command, inherited: impl IntoIterator<Item = OsString>) {
+    for name in inherited {
+        if name.as_encoded_bytes().starts_with(b"MTLD3D_CONFIG_") {
+            command.env_remove(name);
+        }
     }
 }
 

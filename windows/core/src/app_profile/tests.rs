@@ -206,13 +206,13 @@ fn the_csgo_profile_needs_its_app_id_and_its_executable() {
 fn the_csgo_profile_resolves_to_the_options_it_names() {
     let id = AppIdentity::new("csgo.exe".to_owned(), None, Some("4465480"), None);
     let profile = lookup(&id).expect("the csgo profile matches");
-    let stock = parse(None, "", None);
+    let stock = parse(None, "", &[], None);
     assert_eq!(stock.adapter_spoof, AdapterSpoof::None);
     assert!(!stock.buffer_draw_time_upload);
     // A typo in the settings string would keep Apple's vendor id, which the
     // game refuses at start-up, or free the buffer copies it writes after
     // `Unlock`, which ends the process at the first map.
-    let cfg = parse(Some(profile), "", None);
+    let cfg = parse(Some(profile), "", &[], None);
     assert_eq!(cfg.adapter_spoof, AdapterSpoof::Amd);
     assert!(cfg.buffer_draw_time_upload);
 }
@@ -226,7 +226,7 @@ fn the_left4dead_profile_resolves_from_its_app_id_to_the_options_it_names() {
         // A typo in the settings string would keep Apple's vendor id, which
         // draws the helicopter's beam black, or free the buffer copies the
         // game writes after `Unlock`, which draws static props black.
-        let cfg = parse(Some(profile), "", None);
+        let cfg = parse(Some(profile), "", &[], None);
         assert_eq!(cfg.adapter_spoof, AdapterSpoof::Amd, "{exe}");
         assert!(cfg.buffer_draw_time_upload, "{exe}");
     }
@@ -245,7 +245,7 @@ fn the_left4dead_profile_needs_its_app_id_and_its_executable() {
 
 #[test]
 fn the_dungeon_siege_2_profile_matches_the_game_by_its_version_resource() {
-    assert_eq!(parse(None, "", None).adapter_spoof, AdapterSpoof::None);
+    assert_eq!(parse(None, "", &[], None).adapter_spoof, AdapterSpoof::None);
     for exe in ["DungeonSiege2.exe", "DUNGEONSIEGE2.EXE"] {
         let id = identity(exe, Some(&blob(&DUNGEON_SIEGE_2)));
         let profile = lookup(&id).expect("the dungeon-siege-2 profile matches");
@@ -253,7 +253,7 @@ fn the_dungeon_siege_2_profile_matches_the_game_by_its_version_resource() {
         // A typo in the settings string would keep Apple's vendor id, for
         // which the game turns its shaders and shadows off.
         assert_eq!(
-            parse(Some(profile), "", None).adapter_spoof,
+            parse(Some(profile), "", &[], None).adapter_spoof,
             AdapterSpoof::Nvidia,
             "{exe}"
         );
@@ -329,7 +329,7 @@ fn the_oblivion_profile_needs_both_its_company_and_its_product() {
 
 #[test]
 fn the_fallout3_profile_matches_the_game_and_its_launcher() {
-    assert_eq!(parse(None, "", None).adapter_spoof, AdapterSpoof::None);
+    assert_eq!(parse(None, "", &[], None).adapter_spoof, AdapterSpoof::None);
     for (exe, fields) in [
         ("Fallout3.exe", &FALLOUT3),
         ("FalloutLauncher.exe", &FALLOUT3_LAUNCHER),
@@ -343,7 +343,7 @@ fn the_fallout3_profile_matches_the_game_and_its_launcher() {
         // A typo in the settings string would keep the stock `Driver` string,
         // and New Game would crash.
         assert_eq!(
-            parse(Some(profile), "", None).adapter_spoof,
+            parse(Some(profile), "", &[], None).adapter_spoof,
             AdapterSpoof::Nvidia,
             "{exe}"
         );
@@ -377,7 +377,7 @@ fn the_fallout3_profile_leaves_other_bethesda_tools_alone() {
 
 #[test]
 fn the_falloutnv_profile_matches_the_game_and_its_launcher() {
-    assert_eq!(parse(None, "", None).adapter_spoof, AdapterSpoof::None);
+    assert_eq!(parse(None, "", &[], None).adapter_spoof, AdapterSpoof::None);
     for (exe, fields) in [
         ("FalloutNV.exe", &FALLOUTNV),
         ("FalloutNVLauncher.exe", &FALLOUTNV_LAUNCHER),
@@ -391,7 +391,7 @@ fn the_falloutnv_profile_matches_the_game_and_its_launcher() {
         // A typo in the settings string would keep the stock `Driver` string,
         // and New Game would crash.
         assert_eq!(
-            parse(Some(profile), "", None).adapter_spoof,
+            parse(Some(profile), "", &[], None).adapter_spoof,
             AdapterSpoof::Nvidia,
             "{exe}"
         );
@@ -436,11 +436,11 @@ fn the_wow_profile_matches_both_clients_and_keeps_the_immediate_answers() {
         let id = identity("WoW.exe", Some(&blob));
         let profile = lookup(&id).expect("the wow profile matches");
         assert_eq!(profile.name(), "wow");
-        let stock = parse(None, "", None);
+        let stock = parse(None, "", &[], None);
         assert!(!stock.query_flush_immediate);
         assert!(!stock.query_event_immediate);
         assert_eq!(stock.max_resolutions, 0);
-        let profiled = parse(Some(profile), "", None);
+        let profiled = parse(Some(profile), "", &[], None);
         assert!(profiled.query_flush_immediate);
         assert!(profiled.query_event_immediate);
         // The resolution dropdown holds 32 buttons, one per size.
@@ -628,7 +628,7 @@ const POSTAL2_GOG_5100: (u32, u32) = (0x643F_FE0D, 0x5_F000);
 
 #[test]
 fn the_postal2_profile_matches_the_steam_release_and_the_gog_patch_5100_build() {
-    assert!(parse(None, "", None).shader_async_compile);
+    assert!(parse(None, "", &[], None).shader_async_compile);
     for exe in ["Postal2.exe", "POSTAL2.EXE"] {
         // Neither carries version strings.
         for id in [
@@ -640,7 +640,7 @@ fn the_postal2_profile_matches_the_steam_release_and_the_gog_patch_5100_build() 
             // A typo in the settings string would keep the default, under
             // which surfaces drop out while their shaders build.
             assert!(
-                !parse(Some(profile), "", None).shader_async_compile,
+                !parse(Some(profile), "", &[], None).shader_async_compile,
                 "{exe}"
             );
         }
@@ -731,8 +731,8 @@ fn the_halo_2_profile_matches_and_stops_trusting_the_lock_bounds() {
     assert_eq!(profile.name(), "halo2");
     // The whole point of the entry: the default trusts the announced range and
     // this title writes past it, so a typo here would render a black world.
-    assert!(!parse(None, "", None).buffer_ignore_lock_bounds);
-    assert!(parse(Some(profile), "", None).buffer_ignore_lock_bounds);
+    assert!(!parse(None, "", &[], None).buffer_ignore_lock_bounds);
+    assert!(parse(Some(profile), "", &[], None).buffer_ignore_lock_bounds);
     // A same-named binary from anyone else must not pick it up.
     let impostor = identity("halo2.exe", None);
     assert!(lookup(&impostor).is_none());
@@ -742,7 +742,7 @@ fn the_halo_2_profile_matches_and_stops_trusting_the_lock_bounds() {
 fn the_gta_iv_profile_resolves_to_the_options_it_names() {
     let id = identity("GTAIV.exe", Some(&blob(&GTA_IV)));
     let profile = lookup(&id).expect("the profile matches its own fixture");
-    let cfg = parse(Some(profile), "", None);
+    let cfg = parse(Some(profile), "", &[], None);
     // A typo in a profile's settings string would leave every default in place,
     // so these four assertions are what pins the key spellings.
     assert_eq!(cfg.adapter_spoof, AdapterSpoof::Amd);
@@ -757,9 +757,9 @@ fn the_oblivion_profile_resolves_to_the_nvidia_identity() {
     let profile = lookup(&id).expect("the profile matches its own fixture");
     // A typo in the settings string would keep the stock `Driver` string, and
     // the game would stay at the level that greys its two shadow options.
-    assert_eq!(parse(None, "", None).adapter_spoof, AdapterSpoof::None);
+    assert_eq!(parse(None, "", &[], None).adapter_spoof, AdapterSpoof::None);
     assert_eq!(
-        parse(Some(profile), "", None).adapter_spoof,
+        parse(Some(profile), "", &[], None).adapter_spoof,
         AdapterSpoof::Nvidia
     );
 }
@@ -774,14 +774,14 @@ const PROBE: AppProfile = AppProfile {
 
 #[test]
 fn a_profile_beats_the_defaults() {
-    let cfg = parse(Some(&PROBE), "", None);
+    let cfg = parse(Some(&PROBE), "", &[], None);
     assert_eq!(cfg.cursor_scale, CursorScale::Fixed(4));
     assert_eq!(cfg.present_max_fps, 30);
 }
 
 #[test]
 fn the_file_beats_a_profile_key_by_key() {
-    let cfg = parse(Some(&PROBE), "cursor.scale = 2\n", None);
+    let cfg = parse(Some(&PROBE), "cursor.scale = 2\n", &[], None);
     assert_eq!(cfg.cursor_scale, CursorScale::Fixed(2));
     // The key the file said nothing about keeps the profile's value.
     assert_eq!(cfg.present_max_fps, 30);
@@ -792,10 +792,19 @@ fn the_env_beats_both() {
     let cfg = parse(
         Some(&PROBE),
         "cursor.scale = 2\n",
+        &[],
         Some("cursor.scale=8;present.maxFps=0"),
     );
     assert_eq!(cfg.cursor_scale, CursorScale::Fixed(8));
     assert_eq!(cfg.present_max_fps, 0);
+}
+
+#[test]
+fn a_variable_beats_a_profile_key_by_key() {
+    let variables = [("MTLD3D_CONFIG_CURSOR_SCALE".to_owned(), "2".to_owned())];
+    let cfg = parse(Some(&PROBE), "", &variables, None);
+    assert_eq!(cfg.cursor_scale, CursorScale::Fixed(2));
+    assert_eq!(cfg.present_max_fps, 30);
 }
 
 #[test]
@@ -804,7 +813,7 @@ fn a_malformed_profile_entry_does_not_derail_the_rest() {
         settings: "bogusKey=whatever;no equals sign;present.maxFps=45",
         ..PROBE
     };
-    let cfg = parse(Some(&broken), "", None);
+    let cfg = parse(Some(&broken), "", &[], None);
     assert_eq!(cfg.present_max_fps, 45);
 }
 

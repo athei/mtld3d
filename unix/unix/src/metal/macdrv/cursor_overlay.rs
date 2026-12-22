@@ -1,18 +1,22 @@
 //! The software cursor: the game's cursor bitmap drawn in a transparent overlay window.
 //!
-//! The PE side keeps the Win32 cursor blank while `cursor.software` is on and
-//! sends the cursor's sprite and visibility through the `SetCursorOverlay`
-//! thunk; this module draws that sprite in a borderless, click-through
-//! `NSWindow` one level above the game window. The hardware cursor plane is
-//! never toggled, and under HDR the sprite goes through the same tone map as
-//! the frame, so the cursor is as bright as the UI it hovers over.
+//! It draws the cursor while `cursor.software` is on, and in either mode while a
+//! fullscreen game hides the Win32 cursor and positions the D3D one itself. The
+//! PE side keeps the Win32 cursor blank meanwhile and sends the cursor's
+//! sprite, visibility and, for a cursor the game positions, its place through
+//! the `SetCursorOverlay` thunk; this module draws that sprite in a
+//! borderless, click-through `NSWindow` one level above the game window. The
+//! hardware cursor plane is never toggled, and under HDR the sprite goes
+//! through the same tone map as the frame, so the cursor is as bright as the
+//! UI it hovers over.
 //!
 //! The window never moves with the pointer: it has the game window's frame
 //! and moves with it as a child, and the sprite is an image layer moved inside
-//! it, clipped at the game window's edges. A window frame change makes
-//! `AppKit` re-resolve the cursor for the pointer's location, and with no
-//! cursor of our own to offer it lands on the arrow over the game's blank
-//! cursor on every mouse move; a layer moving inside a fixed window is
+//! it, clipped at the game window's edges, or at the picture's for a sprite the
+//! game positions, which must not show on a letterbox bar. A window frame
+//! change makes `AppKit` re-resolve the cursor for the pointer's location, and
+//! with no cursor of our own to offer it lands on the arrow over the game's
+//! blank cursor on every mouse move; a layer moving inside a fixed window is
 //! invisible to that machinery. Show and hide swap the layer's
 //! pixels, a sprite or a transparent image, so its surface stays in the
 //! window's scene: taking a surface out from above the game layer is free,
@@ -45,11 +49,13 @@
 //! The sprite's position and its pixels reach the compositor together. The
 //! completed image is assigned in the Core Animation transaction, so a hide
 //! and the move made with it land in one frame and the old sprite is never
-//! seen at a new place. The observer reads the pointer's position at every
+//! seen at a new place. A sprite the game positions stands at that position,
+//! mapped from the back buffer into the client area; every other one follows
+//! the pointer. The observer reads the pointer's position at every
 //! pass, so a warp the game makes through winemac, which runs on this thread
 //! and delivers no event, is followed in the same transaction as the hide or
 //! show beside it. While a changed sprite renders, the sprite already on
-//! screen keeps following the pointer with its own geometry.
+//! screen keeps moving with its own geometry.
 //!
 //! Another process can take the pointer without telling this one: the
 //! interactive screenshot crosshair. Its window is what a click at the pointer
@@ -227,6 +233,9 @@ struct Shared {
     owner: Option<Arc<Attachment>>,
     hash: u64,
     flags: CursorOverlayFlags,
+    /// Where the game placed the sprite in its `guest_size` picture; `None` follows the pointer.
+    pos: Option<(i32, i32)>,
+    guest_size: (u32, u32),
     revision: u64,
     /// Native work to complete; hardware-only state has no overlay to apply.
     pending: bool,
@@ -239,6 +248,8 @@ impl Default for Shared {
             owner: None,
             hash: 0,
             flags: CursorOverlayFlags::empty(),
+            pos: None,
+            guest_size: (0, 0),
             revision: 0,
             pending: false,
         }
@@ -271,9 +282,18 @@ impl Shared {
             return false;
         }
         let hash = if hardware { 0 } else { params.hash };
+        let pos = (!hardware && params.flags.contains(CursorOverlayFlags::HAS_POSITION))
+            .then_some((params.pos_x, params.pos_y));
+        let guest_size = if pos.is_some() {
+            (params.guest_width, params.guest_height)
+        } else {
+            (0, 0)
+        };
         if same_owner(self.owner.as_ref(), Some(&owner))
             && self.hash == hash
             && self.flags == params.flags
+            && self.pos == pos
+            && self.guest_size == guest_size
         {
             // Admission and upload acknowledgment still run on every call. An
             // identical request keeps any failed work pending without waking
@@ -300,6 +320,8 @@ impl Shared {
         self.owner = Some(owner);
         self.hash = hash;
         self.flags = params.flags;
+        self.pos = pos;
+        self.guest_size = guest_size;
         self.revision += 1;
         // Until a software sprite has been accepted, no overlay can exist.
         // A native hide needs a UI wakeup even without a D3D sprite. Visible
@@ -320,6 +342,8 @@ impl Shared {
         self.owner = None;
         self.hash = 0;
         self.flags = CursorOverlayFlags::empty();
+        self.pos = None;
+        self.guest_size = (0, 0);
         self.revision += 1;
         self.pending = true;
         true
@@ -332,6 +356,8 @@ impl Shared {
             sprite: self.sprites.get(&self.hash).map(Arc::clone),
             hash: self.hash,
             flags: self.flags,
+            pos: self.pos,
+            guest_size: self.guest_size,
             revision: self.revision,
         }
     }
@@ -447,6 +473,35 @@ const fn sprite_origin(mouse: (f64, f64), geometry: &SpriteGeometry) -> (f64, f6
     )
 }
 
+/// Map guest back-buffer coordinates (top-left origin) into Cocoa screen points.
+///
+/// A position outside the back buffer lands outside `client`, possibly on a
+/// letterbox bar the overlay window covers too: a game may park its cursor
+/// there, and [`clip_sprite`] keeps it off the bar.
+fn guest_to_screen_point(client: CGRect, (gx, gy): (i32, i32), (gw, gh): (u32, u32)) -> CGPoint {
+    let u = f64::from(gx) / f64::from(gw);
+    let v = f64::from(gy) / f64::from(gh);
+    CGPoint {
+        x: u.mul_add(client.size.width, client.origin.x),
+        y: (1.0 - v).mul_add(client.size.height, client.origin.y),
+    }
+}
+
+/// Clip the sublayers of `clip` to `picture`, or not at all for `None`.
+///
+/// Both are in the coordinates of the layer that hosts `clip`, and the bounds
+/// origin follows the picture's, so a sublayer keeps its position in them
+/// either way. Unclipped, the overlay window's edges are the limit.
+fn clip_sprite(clip: &CALayer, picture: Option<CGRect>) {
+    let rect = picture.unwrap_or_default();
+    if clip.bounds() == rect && clip.masksToBounds() == picture.is_some() {
+        return;
+    }
+    clip.setBounds(rect);
+    clip.setPosition(rect.origin);
+    clip.setMasksToBounds(picture.is_some());
+}
+
 /// Whether `point` lies inside `rect` (left and bottom inclusive, right and top exclusive).
 fn rect_contains(rect: CGRect, point: CGPoint) -> bool {
     point.x >= rect.origin.x
@@ -545,6 +600,8 @@ struct WantedSnapshot {
     sprite: Option<Arc<Sprite>>,
     hash: u64,
     flags: CursorOverlayFlags,
+    pos: Option<(i32, i32)>,
+    guest_size: (u32, u32),
     revision: u64,
 }
 
@@ -623,6 +680,8 @@ fn apply_on_main_inner(mtm: MainThreadMarker) {
 struct PointerHit {
     /// The game window, retained for the level and screen reads that follow.
     window: Retained<NSWindow>,
+    /// The game's client area in screen coordinates (excludes letterbox bars).
+    client: CGRect,
     /// The pointer in screen coordinates, as read for this pass.
     mouse: CGPoint,
     /// Inside the client rectangle with the game window frontmost there.
@@ -655,7 +714,13 @@ fn pointer_hit(mtm: MainThreadMarker, wanted: &WantedSnapshot, active: bool) -> 
     // hierarchy changes.
     let area = unsafe { view.superview() }.unwrap_or_else(|| view.clone());
     let client = window.convertRectToScreen(area.convertRect_toView(area.bounds(), None));
-    let inside = rect_contains(client, mouse);
+    // A placed sprite does not stand under the pointer, which may be over the
+    // bars while the sprite is in the picture.
+    let inside = if wanted.pos.is_some() {
+        rect_contains(window.frame(), mouse)
+    } else {
+        rect_contains(client, mouse)
+    };
     let hit = window_under_pointer(mouse, mtm);
     let hit_is_game = hit == window.windowNumber();
     let hit_is_ours = hit_is_game
@@ -665,6 +730,7 @@ fn pointer_hit(mtm: MainThreadMarker, wanted: &WantedSnapshot, active: bool) -> 
     Some(PointerHit {
         miniaturized: window.isMiniaturized(),
         window,
+        client,
         mouse,
         over_game: inside && hit_is_game,
         captured: pointer_captured(inside, hit_is_game, hit_is_ours),
@@ -758,6 +824,8 @@ struct Overlay {
     window: Retained<NSWindow>,
     /// The sprite: a sublayer of the window's content layer, moved per event.
     layer: Retained<CAMetalLayer>,
+    /// The sprite's superlayer, which clips a placed one to the picture.
+    clip: Retained<CALayer>,
     queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
     /// One `MTLTexture` per sprite hash, uploaded on first render, bounded.
     textures: BoundedCache<u64, Retained<ProtocolObject<dyn MTLTexture>>>,
@@ -876,7 +944,12 @@ impl Overlay {
         // sprite as a sublayer, so moving the sprite touches no view or window
         // geometry.
         let host = CALayer::new();
-        host.addSublayer(&layer);
+        let clip = CALayer::new();
+        clip.setActions(Some(&no_actions()));
+        clip.setAnchorPoint(CGPoint { x: 0.0, y: 0.0 });
+        clip_sprite(&clip, None);
+        clip.addSublayer(&layer);
+        host.addSublayer(&clip);
         view.setLayer(Some(&host));
         view.setWantsLayer(true);
         window.setContentView(Some(&view));
@@ -889,6 +962,7 @@ impl Overlay {
         Some(Self {
             window,
             layer,
+            clip,
             queue,
             textures: BoundedCache::new(CURSOR_SPRITE_CACHE_ENTRIES),
             content: ContentState::default(),
@@ -1227,7 +1301,14 @@ impl Overlay {
         };
         let hash = wanted.hash;
         let geometry = SpriteGeometry::of(sprite, att.backing_scale());
-        let local = self.window.convertPointFromScreen(hit.mouse);
+        let (screen_point, picture) = match (wanted.pos, wanted.guest_size) {
+            (Some(pos), (gw, gh)) if gw > 0 && gh > 0 => (
+                guest_to_screen_point(hit.client, pos, (gw, gh)),
+                Some(self.window.convertRectFromScreen(hit.client)),
+            ),
+            _ => (hit.mouse, None),
+        };
+        let local = self.window.convertPointFromScreen(screen_point);
         let content = if shown {
             let mode = self.mode.unwrap_or(LayerMode::Sdr);
             let peak = att.headroom();
@@ -1270,6 +1351,7 @@ impl Overlay {
             None
         };
         if let Some(geometry) = geometry {
+            clip_sprite(&self.clip, picture);
             let (origin_x, origin_y) = sprite_origin((local.x, local.y), geometry);
             self.layer.setPosition(CGPoint {
                 x: origin_x,
@@ -1442,10 +1524,11 @@ fn no_actions() -> Retained<NSDictionary<NSString, ProtocolObject<dyn CAAction>>
         NSString::from_str("bounds"),
         NSString::from_str("contentsScale"),
         NSString::from_str("contents"),
+        NSString::from_str("masksToBounds"),
     ];
     NSDictionary::from_slices(
-        &[&*keys[0], &*keys[1], &*keys[2], &*keys[3]],
-        &[none, none, none, none],
+        &[&*keys[0], &*keys[1], &*keys[2], &*keys[3], &*keys[4]],
+        &[none, none, none, none, none],
     )
 }
 

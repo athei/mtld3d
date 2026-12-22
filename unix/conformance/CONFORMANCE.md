@@ -489,6 +489,19 @@ record. A knob, where one makes sense, is named with its default.
   presents into rather than on the one that holds focus. Sites: `test_wndproc`
   and `test_wndproc_windowed` for where the hook sits,
   `test_device_window_reset` for its following a retarget, all below. No knob.
+- **A hidden Win32 cursor, not the bitmap's size, has a fullscreen cursor drawn
+  apart from the pointer.** wined3d makes a 32x32 bitmap the thread's HCURSOR,
+  which a `ShowCursor` count below zero hides with it, and moves the pointer in
+  `SetCursorPosition`. Any other size it draws into the back buffer at the last
+  position passed, whatever the count, and leaves the pointer alone. The device
+  makes every size the thread's HCURSOR. While the count is below zero and the
+  D3D cursor is shown, a fullscreen `SetCursorPosition` has the overlay draw it
+  there instead, at every size, and leaves the pointer alone. That leaves a
+  32x32 cursor positioned under a hide shown where wined3d shows none, one of
+  another size hidden until the game positions it, and one of another size
+  moving the pointer while the Win32 cursor shows. The suite calls
+  `SetCursorPosition` only on a windowed device (`test_cursor_pos`), so no site
+  observes any of them. No knob.
 - **A rejected `Reset` leaves render target 0 on the back buffer and the
   depth stencil on the implicit surface.** Like a successful one it releases
   every binding and returns every state to its default before it fails, and

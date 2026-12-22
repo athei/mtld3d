@@ -1,4 +1,4 @@
-//! Cursor bitmap validation, acknowledged upload decisions and the resize hide rule.
+//! Cursor bitmap validation, acknowledged uploads, who places the cursor, and the resize hide rule.
 //!
 //! Shared by both cursor modes before the COM wrapper reads a locked surface.
 //! The native build also takes its `NSCursor` pixels and point geometry from
@@ -127,6 +127,78 @@ pub fn premultiplied_rgba(bgra: &[u8]) -> Vec<u8> {
         ]);
     }
     out
+}
+
+/// The system cursor over the device window, as the system reports it.
+pub enum NativeCursor {
+    /// It could not be read, or the platform has none to report.
+    Unread,
+    /// The device window is not the foreground window, whose cursor is another window's.
+    Background,
+    /// The device window is the foreground window.
+    Foreground {
+        /// user32's `ShowCursor` display count is below zero.
+        count_hidden: bool,
+        /// The window's thread selected no cursor image.
+        no_image: bool,
+        /// Where the pointer is on the desktop.
+        pointer: (i32, i32),
+    },
+}
+
+impl NativeCursor {
+    /// Whether the device window shows no system cursor, for either reason; `None` when unread.
+    #[must_use]
+    pub const fn hidden(&self) -> Option<bool> {
+        match *self {
+            Self::Unread => None,
+            Self::Background => Some(false),
+            Self::Foreground {
+                count_hidden,
+                no_image,
+                ..
+            } => Some(count_hidden || no_image),
+        }
+    }
+
+    /// Whether the display count hides the cursor; `None` when the device window's is not known.
+    #[must_use]
+    pub const fn count_hidden(&self) -> Option<bool> {
+        match *self {
+            Self::Unread | Self::Background => None,
+            Self::Foreground { count_hidden, .. } => Some(count_hidden),
+        }
+    }
+
+    /// Where the pointer is, when the read said so.
+    #[must_use]
+    pub const fn pointer(&self) -> Option<(i32, i32)> {
+        match *self {
+            Self::Unread | Self::Background => None,
+            Self::Foreground { pointer, .. } => Some(pointer),
+        }
+    }
+}
+
+/// Whether the overlay draws the cursor where `SetCursorPosition` puts it, apart from the pointer.
+///
+/// Asked on every `SetCursorPosition`. A fullscreen game that hides the
+/// Win32 cursor, leaves the D3D cursor shown (`shown`: `ShowCursor(TRUE)`
+/// with a bitmap set) and still positions it wants that cursor on screen,
+/// where no system cursor can be. A windowed device's positions are desktop
+/// coordinates, so its cursor stays with the pointer.
+///
+/// `count_hidden` reads the display count, and only runs once the device's
+/// own state allows a placement. It answers `None` while the count of the
+/// device window is not known, which keeps the cursor as it is, `placed` or
+/// not.
+pub fn overlay_takes_position(
+    fullscreen: bool,
+    shown: bool,
+    placed: bool,
+    count_hidden: impl FnOnce() -> Option<bool>,
+) -> bool {
+    fullscreen && shown && count_hidden().unwrap_or(placed)
 }
 
 /// Reconcile an upload, retrying a rejected hash-only request once with pixels.

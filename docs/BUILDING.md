@@ -426,8 +426,8 @@ naming it when it is unset or points at the wrong thing.
   and `bundle-native-d3d`, and `fmt`, `fmt-check`, `audit`, `clean`,
   `clean-isolated`, `clean-isolated-orphans`, `clean-bench-ab`,
   `upgrade`, `upgrade-incompat`, `setup` and its `setup-*` pieces, `fetch`,
-  `test-isolation`, `test-e2e-discovery`, `test-clock-measure` and
-  `clock-measure-report`. A make naming only those runs
+  `test-isolation`, `test-e2e-discovery`, `test-clock-measure`,
+  `test-notproton` and `clock-measure-report`. A make naming only those runs
   with it unset and fetches nothing; a make naming any other goal, or none,
   takes the fetched tree when it is unset, and under CI stops
   ([Prerequisites](#prerequisites)). The PE builds, lints and docs take
@@ -604,9 +604,10 @@ make clock-measure-ab BASE=origin/main CLOCK_MODESET=1 CLOCK_CASES='full60_60hz 
 
 ## Release bundle
 
-`make bundle` builds the production profile and packs two archives into
-`windows/target/`: `mtld3d.tar.xz`, the bundle users install, and
-`mtld3d-debug.tar.xz`, the symbols for the same binaries. The bundle carries
+`make bundle` builds the production profile and packs three archives into
+`windows/target/`: `mtld3d.tar.xz`, the bundle users install,
+`mtld3d-notproton.tar.xz`, the same binaries as a plugin for NotProton, and
+`mtld3d-debug.tar.xz`, the symbols for them. The bundle carries
 the i686 pair and the i686 `d3d8.dll` in `wine/i386-windows`, the ARM64X
 pair in `wine/aarch64-windows`, the arm64 `mtld3d.so` in `wine/aarch64-unix`,
 the unmarked `d3d9.dll` of both PE builds and the unmarked i686 `d3d8.dll`
@@ -616,6 +617,26 @@ After it, `make -o windows-i686 -o unix-arm64 test-e2e-i686 PROD=1` runs
 the i686 leg against the binaries it packed. The `-o` options keep make from
 building the i686 pair and `mtld3d.so` again, so the leg tests the files the
 bundle holds rather than a second build of them.
+
+`scripts/bundle-notproton.sh` packs the plugin out of the bundle's files and
+those of `notproton/`: the plugin and variant definitions NotProton reads,
+`update.sh`, which looks for a new release and installs it, and `window.js`,
+the window it does that in. The header of `update.sh` describes the layout. An
+update of an older release relies on it, so these stay as they are from
+release to release:
+
+- the archive's name, and its layout: everything of a version in
+  `mtld3d/<version>`, `mtld3d/current`, `plugins/mtld3d.conf`,
+  `variants/mtld3d.conf`, and `INSTALL.txt` for people who open the archive,
+  and no other file;
+- the files `release_is_whole` in `update.sh` asks for;
+- the `#@UPDATE@` line of `plugin.conf`;
+- the ids in brackets, by which NotProton keeps a game's settings and its
+  copy of the Wine files.
+
+`make test-notproton` runs the update script against a server on the loopback
+interface and a stand-in for the window, never against GitHub or an installed
+NotProton. `NOTPROTON_ARCHIVE=<archive>` checks that archive as well.
 
 `make bundle-native-d3d` builds the production `libd3d9.dylib` and packs the
 native build's pair into `windows/target/`, `mtld3d-native-d3d.tar.xz` and
@@ -632,7 +653,7 @@ cloned beside the test binary.
 CI's release jobs, on xcode-27, build the native pair and run that native
 leg in one job, and build the Wine bundle against the arm64 Wine and run the
 i686 leg against its binaries in another, in parallel. A last job drafts the
-release with the four archives only when both legs are green.
+release with the five archives only when both legs are green.
 
 Every binary stamps the release it was built from, `git describe --tags
 --always --match 'v[0-9]*'` of the checkout (`v0.2.0` on a release tag,

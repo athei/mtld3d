@@ -6,9 +6,9 @@
 //! those values for the executables of one game, its launcher included where
 //! the launcher loads D3D9 too, so the game runs correctly out of the box.
 //!
-//! A profile is the weakest configuration layer. `mtld3d.conf` and
-//! `MTLD3D_CONFIG` both beat it key by key, so a user can take one option back
-//! without losing the rest of the profile.
+//! A profile is the weakest configuration layer. `mtld3d.conf` and the
+//! environment variables all beat it key by key, so a user can take one option
+//! back without losing the rest of the profile.
 //!
 //! A profile is keyed by the executable's name and by facts about the process
 //! that only the game carries, not by a path, so it follows the game wherever

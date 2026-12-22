@@ -13,10 +13,11 @@
 //! single global back-pointer would be wrong the moment they do, so the lookup
 //! is keyed by the window the message arrived on.
 //!
-//! **Software mode.** With `cursor.software` resolved on, the game's cursor is
-//! drawn by the unix side in an overlay window, which `CursorState` feeds, and
-//! the Win32 cursor this module realizes is a blank HCURSOR, so the
-//! `WindowServer` cursor plane never toggles on our account.
+//! **Under the overlay.** With `cursor.software` resolved on, and in either
+//! mode while a fullscreen game positions its cursor under a hidden Win32 one,
+//! the game's cursor is drawn by the unix side in an overlay window, which
+//! `CursorState` feeds. The Win32 cursor this module realizes is then a blank
+//! HCURSOR, so the `WindowServer` cursor plane never toggles on our account.
 
 use core::{ffi::c_void, fmt, ptr::null_mut};
 use std::{
@@ -26,7 +27,7 @@ use std::{
 
 use log::{Level, debug, error, log_enabled, trace, warn};
 use mtld3d_core::{
-    cursor::BitmapLayout,
+    cursor::{BitmapLayout, NativeCursor},
     window_subclass::{Registered, RestoreAction, Route, WindowSubclasses, restore_action},
 };
 use mtld3d_shared::{
@@ -475,11 +476,16 @@ pub struct SystemCursor {
     hwnd: *mut c_void,
     /// The HCURSOR realized while the D3D cursor is shown.
     ///
-    /// The game's bitmap built by `build_hcursor` in hardware mode; the blank
-    /// cursor in software mode, where the overlay window draws the bitmap.
+    /// The game's bitmap built by `build_hcursor` in hardware mode; `blank`
+    /// while the overlay window draws the bitmap.
     /// Null until the first accepted `SetCursorProperties`, which is also
     /// what the wndproc takes as "no cursor surface set".
     handle: *mut c_void,
+    /// The transparent HCURSOR realized under the overlay, null until it is first needed.
+    ///
+    /// Kept for the device's lifetime: the overlay can take a cursor over and
+    /// give it back.
+    blank: *mut c_void,
     /// Cursor handle or hash changed since the last paint.
     ///
     /// The next `WM_SETCURSOR` / paint cycle needs to re-realise.
@@ -506,6 +512,7 @@ impl SystemCursor {
         Self {
             hwnd,
             handle: null_mut(),
+            blank: null_mut(),
             dirty: true,
             cache: BoundedCache::new(CURSOR_SPRITE_CACHE_ENTRIES),
             retired: Vec::new(),
@@ -585,41 +592,50 @@ impl SystemCursor {
 }
 
 impl SystemCursorOps for SystemCursor {
-    /// Whether the foreground window's own cursor is hidden; `None` when it cannot be read.
+    /// `GetCursorInfo`, for the device window while it is the foreground window.
     ///
-    /// `false` while the device window is not the foreground window.
-    fn native_hidden(&self) -> Option<bool> {
+    /// Wine answers the display count and the cursor from memory it shares
+    /// with the wineserver, with no request to it. The pointer position is
+    /// `GetCursorPos`'s, with the idle main-thread hop described on
+    /// `timed_set_cursor`.
+    fn native_cursor(&mut self) -> NativeCursor {
         // SAFETY: GetForegroundWindow takes no arguments and returns an opaque HWND.
         let foreground = unsafe { GetForegroundWindow() };
-        let hidden = if !self.hwnd.is_null() && foreground == self.hwnd {
-            let mut info = CURSORINFO {
-                cb_size: u32::try_from(core::mem::size_of::<CURSORINFO>())
-                    .expect("CURSORINFO size fits u32"),
-                flags: 0,
-                cursor: null_mut(),
-                screen_pos: POINT { x: 0, y: 0 },
-            };
-            // SAFETY: initialized ABI-sized output with cb_size set as user32 requires.
-            if unsafe { GetCursorInfo(&raw mut info) } == 0 {
-                mtld3d_shared::log_once_warn!(target: LOG_TARGET, "GetCursorInfo failed; native visibility unchanged");
-                return None;
-            }
-            info.flags & CURSOR_SHOWING == 0 || info.cursor.is_null()
-        } else {
-            false
+        if self.hwnd.is_null() || foreground != self.hwnd {
+            return NativeCursor::Background;
+        }
+        let mut info = CURSORINFO {
+            cb_size: u32::try_from(core::mem::size_of::<CURSORINFO>())
+                .expect("CURSORINFO size fits u32"),
+            flags: 0,
+            cursor: null_mut(),
+            screen_pos: POINT { x: 0, y: 0 },
         };
-        Some(hidden)
+        let started = Instant::now();
+        // SAFETY: initialized ABI-sized output with cb_size set as user32 requires.
+        let read = unsafe { GetCursorInfo(&raw mut info) } != 0;
+        self.charge_call_us(elapsed_us(started));
+        if !read {
+            mtld3d_shared::log_once_warn!(target: LOG_TARGET, "GetCursorInfo failed; native visibility unchanged");
+            return NativeCursor::Unread;
+        }
+        NativeCursor::Foreground {
+            count_hidden: info.flags & CURSOR_SHOWING == 0,
+            no_image: info.cursor.is_null(),
+            pointer: (info.screen_pos.x, info.screen_pos.y),
+        }
     }
 
-    /// The blank cursor software mode realizes, built on first use and made current.
+    /// The blank cursor realized under the overlay, built on first use and made current.
     ///
     /// `None` when GDI refused to build it, which the caller reports the way a
     /// failed `build_hcursor` is reported.
     fn blank(&mut self) -> Option<CursorImage> {
-        if self.handle.is_null() {
-            self.handle = build_blank_hcursor()?;
+        if self.blank.is_null() {
+            self.blank = build_blank_hcursor()?;
         }
-        Some(CursorImage(self.handle))
+        self.handle = self.blank;
+        Some(CursorImage(self.blank))
     }
 
     /// Pick the image for the game's bitmap at `scale` (hardware mode), and its log outcome.
@@ -936,9 +952,11 @@ impl SystemCursorOps for SystemCursor {
             .map(|(_, h)| h)
             .chain(self.retired.drain(..))
             .collect();
-        let current = core::mem::replace(&mut self.handle, null_mut());
-        if !current.is_null() && !handles.contains(&current) {
-            handles.push(current);
+        for slot in [&mut self.handle, &mut self.blank] {
+            let kept = core::mem::replace(slot, null_mut());
+            if !kept.is_null() && !handles.contains(&kept) {
+                handles.push(kept);
+            }
         }
         if handles.is_empty() {
             return;
@@ -980,16 +998,15 @@ impl SystemCursorOps for SystemCursor {
     }
 
     /// `SetCursorPosition`: move the pointer to `(x, y)` unless it is already there.
-    fn set_position(&mut self, x: i32, y: i32) {
+    fn set_position(&mut self, pointer: Option<(i32, i32)>, x: i32, y: i32) {
         // The pre-check earns its keep: a `SetCursorPos` to the current position
         // still queues a `WM_MOUSEMOVE`, so skipping it keeps the game's message
         // queue quiet. Its cost is the idle `GetCursorPos` main-thread hop
         // described on `timed_set_cursor`, hence the timing.
         let started = Instant::now();
-        let current = get_cursor_pos();
+        let current = pointer.or_else(|| get_cursor_pos().map(|p| (p.x, p.y)));
         let get_us = elapsed_us(started);
-        let suppress = current.is_some_and(|p| p.x == x && p.y == y);
-        if suppress {
+        if current == Some((x, y)) {
             self.charge_call_us(get_us);
             debug!(target: LOG_TARGET, "SetCursorPosition: noop ({x},{y}) get_us={get_us}");
             return;
@@ -998,11 +1015,11 @@ impl SystemCursorOps for SystemCursor {
         set_cursor_pos(x, y);
         let set_us = elapsed_us(started);
         self.charge_call_us(get_us + set_us);
-        if let Some(p) = current {
+        if let Some((from_x, from_y)) = current {
             debug!(
                 target: LOG_TARGET,
-                "SetCursorPosition: ({},{}) → ({x},{y}) dx={} dy={} get_us={get_us} set_us={set_us}",
-                p.x, p.y, x - p.x, y - p.y,
+                "SetCursorPosition: ({from_x},{from_y}) → ({x},{y}) dx={} dy={} get_us={get_us} set_us={set_us}",
+                x - from_x, y - from_y,
             );
         } else {
             debug!(
@@ -1416,7 +1433,7 @@ impl Drop for HookCall {
 
 // ── Helpers ──
 
-/// Build the transparent HCURSOR software mode realizes.
+/// Build the transparent HCURSOR realized while the overlay draws the cursor.
 ///
 /// All-zero colour bits under an all-ones AND mask: the mask keeps every screen
 /// pixel and the colour adds nothing, a cursor of nothing. A cursor rather

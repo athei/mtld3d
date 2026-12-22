@@ -1,17 +1,33 @@
 //! Unit tests for the `mtld3d.conf` parser.
 //!
-//! `parse` is driven with file text plus optional env-override text and the result checked
-//! field by field: documented defaults, both values of every boolean, later assignments and
-//! env segments winning in that order, and malformed or unknown entries keeping the previous
-//! value instead of derailing the rest of the input. Per-value shapes (MiB caps, decimal
-//! render scale and its bounds, hex id lists, quoted strings) get their own cases.
+//! `parse` is driven with file text, per-option variables and env-override text and the result
+//! checked field by field: documented defaults, both values of every boolean, later assignments,
+//! variables and env segments winning in that order, and malformed or unknown entries keeping
+//! the previous value instead of derailing the rest of the input. Per-value shapes (MiB caps,
+//! decimal render scale and its bounds, hex id lists, quoted strings) get their own cases.
 //!
-//! Every case here passes no app profile; the profile layer and its precedence against these
-//! two live in `app_profile/tests.rs`, where a profile can be built.
+//! Every case here passes no app profile; the profile layer and its precedence against the
+//! others live in `app_profile/tests.rs`, where a profile can be built.
 
 use mtld3d_shared::mtl::{ColorSpacePolicy, SoftwareCursorPolicy};
 
-use super::{AdapterSpoof, CursorScale, Mtld3dConfig, parse};
+use super::{
+    AdapterSpoof, CursorScale, KEYS, Mtld3dConfig, assign, parse as parse_layers, variable_name,
+};
+use crate::app_profile::AppProfile;
+
+/// [`parse_layers`] without per-option variables, which most cases do not concern.
+fn parse(profile: Option<&AppProfile>, file_src: &str, env: Option<&str>) -> Mtld3dConfig {
+    parse_layers(profile, file_src, &[], env)
+}
+
+/// Name and value pairs in the shape [`parse_layers`] takes.
+fn variables(entries: &[(&str, &str)]) -> Vec<(String, String)> {
+    entries
+        .iter()
+        .map(|&(name, value)| (name.to_owned(), value.to_owned()))
+        .collect()
+}
 
 #[test]
 fn empty_input_returns_defaults() {
@@ -671,6 +687,88 @@ fn env_override_supports_all_keys() {
     assert_eq!(cfg.pagebox_pool_cap_bytes, 96 * 1024 * 1024);
     assert_eq!(cfg.present_max_fps, 72);
     assert_eq!(cfg.render_scale_percent, 50);
+}
+
+#[test]
+fn every_listed_key_is_decoded() {
+    for key in KEYS {
+        let mut cfg = Mtld3dConfig::default();
+        assert!(assign(&mut cfg, "test", key, "1"), "{key} has no field");
+    }
+}
+
+#[test]
+fn every_key_has_a_variable_of_its_own() {
+    let mut names: Vec<String> = KEYS.into_iter().map(variable_name).collect();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), KEYS.len(), "two keys share a variable");
+    assert_eq!(
+        variable_name("color.hdr.enable"),
+        "MTLD3D_CONFIG_COLOR_HDR_ENABLE"
+    );
+}
+
+/// The sample file and the key list name the same options.
+#[test]
+fn the_sample_file_documents_exactly_the_listed_keys() {
+    let mut documented: Vec<&str> = include_str!("../../../../mtld3d.conf")
+        .lines()
+        .filter_map(|line| line.strip_prefix("# ")?.split_once(" = "))
+        .map(|(key, _)| key)
+        .filter(|key| key.contains('.') && !key.contains([' ', '`']))
+        .collect();
+    documented.sort_unstable();
+    let mut listed = KEYS;
+    listed.sort_unstable();
+    assert_eq!(documented, listed);
+}
+
+#[test]
+fn a_variable_sets_its_option() {
+    let vars = variables(&[
+        ("MTLD3D_CONFIG_COLOR_HDR_ENABLE", "false"),
+        ("MTLD3D_CONFIG_COLOR_SPACE", "accurate"),
+        ("MTLD3D_CONFIG_CURSOR_SOFTWARE", " true "),
+        ("MTLD3D_CONFIG_LOG_DIR", "\"/tmp/a b\""),
+        ("MTLD3D_CONFIG_PRESENT_MAXFPS", "60"),
+        ("MTLD3D_CONFIG_RENDER_SCALE", "0.75"),
+    ]);
+    let cfg = parse_layers(None, "", &vars, None);
+    assert!(!cfg.hdr_enable);
+    assert_eq!(cfg.color_space, ColorSpacePolicy::Accurate);
+    assert_eq!(cfg.cursor_software, SoftwareCursorPolicy::On);
+    assert_eq!(cfg.log_dir, "/tmp/a b");
+    assert_eq!(cfg.present_max_fps, 60);
+    assert_eq!(cfg.render_scale_percent, 75);
+}
+
+#[test]
+fn a_variable_beats_the_file_and_the_env_override_beats_both() {
+    let file = "present.maxFps = 30\nrender.scale = 0.5\ncursor.scale = 2\n";
+    let vars = variables(&[
+        ("MTLD3D_CONFIG_PRESENT_MAXFPS", "60"),
+        ("MTLD3D_CONFIG_RENDER_SCALE", "0.75"),
+    ]);
+    let cfg = parse_layers(None, file, &vars, Some("present.maxFps=90"));
+    assert_eq!(cfg.present_max_fps, 90, "MTLD3D_CONFIG is the strongest");
+    assert_eq!(cfg.render_scale_percent, 75, "the variable beats the file");
+    assert_eq!(cfg.cursor_scale, CursorScale::Fixed(2), "the file is kept");
+}
+
+#[test]
+fn an_unknown_blank_or_malformed_variable_keeps_the_layer_below() {
+    let vars = variables(&[
+        ("MTLD3D_CONFIG_", "true"),
+        ("MTLD3D_CONFIG_BOGUS_KEY", "true"),
+        ("MTLD3D_CONFIG_COLOR_HDR_ENABLE", "maybe"),
+        ("MTLD3D_CONFIG_CURSOR_SCALE", "3"),
+        ("MTLD3D_CONFIG_PRESENT_MAXFPS", "  "),
+        ("MTLD3D_CONFIG_debug.capsAll", "true"),
+    ]);
+    let file = "color.hdr.enable = false\npresent.maxFps = 30\n";
+    let expected = parse(None, &format!("{file}cursor.scale = 3\n"), None);
+    assert_eq!(parse_layers(None, file, &vars, None), expected);
 }
 
 #[test]

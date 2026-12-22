@@ -1,7 +1,8 @@
 # Installing mtld3d
 
 Installation guide for the release bundle (`mtld3d.tar.xz`), on stock Wine and
-CrossOver Preview bottles. Building from source and `make install` are in the
+CrossOver Preview bottles, and for the [NotProton](#notproton) plugin
+(`mtld3d-notproton.tar.xz`). Building from source and `make install` are in the
 source repository's `docs/BUILDING.md`. An older bundle installs by the
 `INSTALL.md` shipped in it.
 
@@ -17,6 +18,9 @@ source repository's `docs/BUILDING.md`. An older bundle installs by the
 - A 64-bit prefix or bottle. 32-bit games run in it through WoW64.
 
 ## Choosing a route
+
+For Steam games under NotProton, go to [NotProton](#notproton); nothing else
+here is needed.
 
 mtld3d replaces Wine's d3d9 in one of two ways: as a builtin in the Wine tree,
 or as a native `d3d9.dll` in the prefix, selected by a DLL override.
@@ -34,9 +38,14 @@ Both stock routes start here and run in one terminal, because they share its
 variables. Export `WINE`, the directory containing `lib/wine/`, and
 `WINEPREFIX`.
 
-In the bundle's directory, extract it:
+In the bundle's directory, extract it. A browser marks what it downloads as
+quarantined, `tar` hands the mark on to every file, and macOS then refuses to
+load `mtld3d.so`, so the first line removes it. If Finder already unpacked it,
+run `xattr -dr com.apple.quarantine .` in the unpacked folder instead of these
+two lines:
 
 ```sh
+xattr -d com.apple.quarantine mtld3d.tar.xz 2>/dev/null || true
 tar -xf mtld3d.tar.xz
 ```
 
@@ -222,9 +231,13 @@ from `win10_64` or another 64-bit template:
 
 Set `GAME_DIR` to the directory holding the game `.exe`. The builtin-marked
 `d3d9.dll` and `d3d8.dll` that `cp -R` brings along are inert: they can never
-shadow CrossOver's own builtins.
+shadow CrossOver's own builtins. The first line removes the quarantine mark of
+a browser download, with which macOS refuses to load `mtld3d.so`. If Finder
+already unpacked it, run `xattr -dr com.apple.quarantine .` in the unpacked
+folder instead of the first two lines.
 
 ```sh
+xattr -d com.apple.quarantine mtld3d.tar.xz 2>/dev/null || true
 tar -xf mtld3d.tar.xz
 BOTTLE="$HOME/Library/Application Support/CrossOver/Bottles/$NAME"
 GAME_DIR="$BOTTLE/drive_c/Program Files/MyGame"
@@ -393,12 +406,95 @@ A 32-bit game prints the same `system32` path, which WoW64 maps to
 - To upgrade mtld3d, re-copy `d3d9.dll`, `d3d8.dll` if installed, and
   `$BOTTLE/mtld3d`, all from one build.
 
+## NotProton
+
+NotProton runs Windows games from Steam for macOS with CrossOver Preview. The
+plugin adds mtld3d to it, for 32-bit and 64-bit Direct3D 9 games and 32-bit
+Direct3D 8 games. It needs NotProton 1.3.2 or later and a CrossOver Preview
+ARM64 tool; under a Rosetta tool its switch does not show.
+
+### Install
+
+```sh
+NP="$HOME/Library/Application Support/notproton"
+mkdir -p "$NP"
+curl -fL https://github.com/athei/mtld3d/releases/latest/download/mtld3d-notproton.tar.xz | tar -xJf - -C "$NP" mtld3d plugins variants
+```
+
+Remove any other mtld3d plugin from `$NP/plugins` first. Then, for each game:
+
+1. In Steam, open the game's *Properties*, then *Compatibility*, and choose the
+   CrossOver tool whose name ends in *ARM64*. With one that ends in *Rosetta*
+   the section does not show.
+2. Turn on *Enable mtld3d* in the *Graphics: mtld3d* section, and start the
+   game. The choice in the *Graphics* dropdown does not matter for it.
+
+To use it for every game that runs with an *ARM64* tool, turn it on in Steam's
+*Settings*, *Compatibility*, under *Enable Plugins for All Windows Games*.
+Its settings and *Check for updates* are on each game's page.
+
+### Settings
+
+The section shows them while the switch is on. They apply from the game's next
+start.
+
+| Setting | Default | Option in `mtld3d.conf` |
+| --- | --- | --- |
+| HDR | off | `color.hdr.enable` |
+| Vivid colours | off | `color.space`: `accurate` when off, `passthrough` when on |
+| Frame rate limit | off | `present.maxFps` |
+| Render scale | 100% | `render.scale` |
+| Software cursor | off | `cursor.software` |
+
+HDR and the vivid colours are on in mtld3d itself, and off here until you turn
+them on. These two always win over the game's `mtld3d.conf`. Any other setting
+wins over the file once it is changed here, and one left at its default leaves
+the file in charge. Every other option goes into `mtld3d.conf` as
+[below](#configuration-and-logging).
+
+*Updates* and *About* also show while the switch is off. *About* opens the
+project's GitHub page, where problems are reported.
+
+### Update
+
+The heading of the section names the installed version. *Check for updates*
+asks GitHub for the latest release and installs it once you confirm. Games use
+it from their next start. The new version number only shows after you reopen the
+game's settings page. After a game ends, at most once a day, the plugin also
+looks for a new release in the background. When there is one, an *Update* row
+names it; nothing is installed on its own.
+
+An update is downloaded and checked in full before it replaces anything. When
+it fails, or you close its window, the installed version keeps working. The
+install command above updates as well.
+
+Every check puts `plugins/mtld3d.conf` back as the installed version shipped
+it, also when it finds no new release. To change that file, put the changed
+copy into `~/.config/notproton/plugins/`, where NotProton prefers it. The copy
+then shows neither a new version nor the *Update* row.
+
+### Remove
+
+Turn the switch off for each game, and under *Enable Plugins for All Windows
+Games*, then run:
+
+```sh
+NP="$HOME/Library/Application Support/notproton"
+rm -rf "$NP/mtld3d" "$NP/plugins/mtld3d.conf" "$NP/variants/mtld3d.conf"
+```
+
+Removing the plugin in the NotProton app deletes only `plugins/mtld3d.conf`.
+
 ## Configuration and logging
 
 `mtld3d.conf` is read from the directory of the running `.exe`, and a missing
 file means defaults. The bundled sample documents every option. Every key can
-also be set through the `MTLD3D_CONFIG` environment variable
-(semicolon-separated `key=value` entries), which wins over the file.
+also be set through the environment, which wins over the file:
+
+- `MTLD3D_CONFIG_<KEY>`, one variable per key, the key in upper case with its
+  dots as underscores: `MTLD3D_CONFIG_COLOR_HDR_ENABLE=false`.
+- `MTLD3D_CONFIG`, with semicolon-separated `key=value` entries, which wins
+  over the variables above.
 
 `RUST_LOG=mtld3d=warn` is the single logging switch for the whole project. On
 stock Wine, export both in the environment that launches the game. On
@@ -428,6 +524,23 @@ aarch64`.
 
 If they are absent, `d3d9.dll` never mapped, and every other symptom follows
 from that. Check the prefix markers first, then the override.
+
+### macOS says "mtld3d.so" Not Opened
+
+The dialog says that Apple could not verify `mtld3d.so`. The file still carries
+the quarantine mark of a browser download. Choose *Done*, then remove the mark
+where the file is installed, with the variables of the install steps. In stock
+Wine:
+
+```sh
+find "$WINE/lib/wine" -name mtld3d.so -exec xattr -d com.apple.quarantine {} + 2>/dev/null
+```
+
+In a CrossOver Preview bottle:
+
+```sh
+xattr -d com.apple.quarantine "$BOTTLE/mtld3d/aarch64-unix/mtld3d.so"
+```
 
 ### World of Warcraft 1.12 dies at startup with `ERROR #132`
 

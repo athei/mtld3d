@@ -2689,6 +2689,37 @@ fn each_direct3d9_resolves_its_own_configuration() {
 }
 
 #[test]
+fn an_option_variable_sets_its_option_below_the_config_variable() {
+    // `MTLD3D_CONFIG_<KEY>` sets one option of the interface created while it
+    // is set, `MTLD3D_CONFIG` wins over it, and one that names no option
+    // changes nothing.
+    let probe = |variables: &[(&str, &str)], entries: &str| {
+        Harness::factory_only_with_variables(variables, entries).check_device_format(
+            D3DFMT_X8R8G8B8,
+            D3DUSAGE_DEPTHSTENCIL,
+            D3DRTYPE_SURFACE,
+            D3DFMT_DF24,
+        )
+    };
+    let hide = [("MTLD3D_CONFIG_CAPS_DFFORMATS", "false")];
+    assert_eq!(
+        probe(&hide, ""),
+        D3DERR_NOTAVAILABLE,
+        "the variable hides DF24"
+    );
+    assert_eq!(
+        probe(&hide, "caps.dfFormats=true"),
+        D3D_OK,
+        "MTLD3D_CONFIG beats the variable"
+    );
+    assert_eq!(
+        probe(&[("MTLD3D_CONFIG_CAPS_DFFORMAT", "false")], ""),
+        D3D_OK,
+        "a variable that names no option is ignored"
+    );
+}
+
+#[test]
 fn hidden_df_formats_answer_no_to_every_multisample_count() {
     // `caps.dfFormats = false` hides DF16 and DF24 from the format and
     // depth-stencil-match answers, and the multisample answer hides them at

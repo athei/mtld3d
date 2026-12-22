@@ -192,6 +192,10 @@ fn request(hash: u64) -> mtld3d_shared::SetCursorOverlayParams {
         flags: mtld3d_shared::mtl::CursorOverlayFlags::VISIBLE,
         pad0: 0,
         view_handle: mtld3d_shared::MetalHandle::NULL,
+        pos_x: 0,
+        pos_y: 0,
+        guest_width: 0,
+        guest_height: 0,
     }
 }
 
@@ -586,4 +590,102 @@ fn software_native_hide_still_selects_the_blank() {
         CursorOverlayFlags::VISIBLE | CursorOverlayFlags::NATIVE_HIDDEN
     ));
     assert!(!super::native_blank_needed(CursorOverlayFlags::VISIBLE));
+}
+
+#[test]
+fn guest_to_screen_point_maps_and_flips_y_inside_letterboxed_client() {
+    use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+    let client = CGRect {
+        origin: CGPoint { x: 120.0, y: 0.0 },
+        size: CGSize {
+            width: 1488.0,
+            height: 1116.0,
+        },
+    };
+    let top_left = super::guest_to_screen_point(client, (0, 0), (800, 600));
+    assert!((top_left.x - 120.0).abs() < 1e-6);
+    assert!((top_left.y - 1116.0).abs() < 1e-6);
+
+    let center = super::guest_to_screen_point(client, (400, 300), (800, 600));
+    assert!((center.x - (120.0 + 744.0)).abs() < 1e-6);
+    assert!((center.y - 558.0).abs() < 1e-6);
+
+    let bottom_right = super::guest_to_screen_point(client, (800, 600), (800, 600));
+    assert!((bottom_right.x - (120.0 + 1488.0)).abs() < 1e-6);
+    assert!(bottom_right.y.abs() < 1e-6);
+
+    let parked = super::guest_to_screen_point(client, (-800, 1200), (800, 600));
+    assert!((parked.x - (120.0 - 1488.0)).abs() < 1e-6);
+    assert!((parked.y + 1116.0).abs() < 1e-6);
+}
+
+#[test]
+fn position_updates_advance_revision_and_pend_apply() {
+    use mtld3d_shared::mtl::CursorOverlayFlags;
+    let view_a = super::attachment::test_address_block();
+    let _owner = attachment(view_a);
+    let mut shared = super::Shared::default();
+    let mut req = request(42);
+    req.flags = CursorOverlayFlags::VISIBLE | CursorOverlayFlags::HAS_POSITION;
+    req.pos_x = 100;
+    req.pos_y = 200;
+    req.guest_width = 800;
+    req.guest_height = 600;
+    assert!(shared.update(view_a, &req, Some(&[255; 4])));
+    let snap1 = shared.snapshot();
+    assert_eq!(snap1.pos, Some((100, 200)));
+    assert_eq!(snap1.guest_size, (800, 600));
+    shared.applied(snap1.revision, true);
+    assert!(!shared.pending);
+
+    req.pos_x = 250;
+    assert!(shared.update(view_a, &req, None));
+    assert!(shared.pending);
+    let snap2 = shared.snapshot();
+    assert_eq!(snap2.pos, Some((250, 200)));
+    assert!(snap2.revision > snap1.revision);
+
+    // Without the flag the sprite follows the pointer, whatever the fields hold.
+    req.flags = CursorOverlayFlags::VISIBLE;
+    assert!(shared.update(view_a, &req, None));
+    let snap3 = shared.snapshot();
+    assert_eq!(snap3.pos, None);
+    assert_eq!(snap3.guest_size, (0, 0));
+    super::attachment::unregister(view_a);
+}
+
+#[test]
+fn a_placed_sprite_is_clipped_to_the_picture_and_a_following_one_is_not() {
+    use objc2_quartz_core::CALayer;
+    // A 4:3 picture between the bars of a 1728x1117 window.
+    let picture = CGRect {
+        origin: CGPoint { x: 120.0, y: 0.0 },
+        size: CGSize {
+            width: 1488.0,
+            height: 1117.0,
+        },
+    };
+    let clip = CALayer::new();
+    clip.setAnchorPoint(CGPoint { x: 0.0, y: 0.0 });
+    let host = CALayer::new();
+    host.addSublayer(&clip);
+    let sprite = CALayer::new();
+    sprite.setAnchorPoint(CGPoint { x: 0.0, y: 0.0 });
+    clip.addSublayer(&sprite);
+    // Just left of the picture, on the bar.
+    let parked = CGPoint { x: 90.0, y: 500.0 };
+    sprite.setPosition(parked);
+
+    for placed in [None, Some(picture), None] {
+        super::clip_sprite(&clip, placed);
+        assert_eq!(clip.masksToBounds(), placed.is_some());
+        assert_eq!(
+            sprite.convertPoint_toLayer(CGPoint::default(), Some(&host)),
+            parked,
+            "the clip leaves the sprite where it was put"
+        );
+        if placed.is_some() {
+            assert_eq!(clip.frame(), picture, "nothing shows outside the picture");
+        }
+    }
 }

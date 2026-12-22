@@ -87,7 +87,7 @@ const _: () = {
     assert!(core::mem::offset_of!(RevokeSharedTextureParams, tex_id) == 8);
     assert!(core::mem::size_of::<CreateBackbufferParams>() == 64);
     assert!(core::mem::size_of::<DestroyCommandQueueParams>() == 40);
-    assert!(core::mem::size_of::<SetCursorOverlayParams>() == 56);
+    assert!(core::mem::size_of::<SetCursorOverlayParams>() == 72);
     assert!(core::mem::size_of::<PassDescriptor>() == 208);
 };
 
@@ -438,7 +438,8 @@ impl Thunk for DetachMetalLayerParams {
 /// Wanted state of the software cursor overlay: which sprite, and whether it shows.
 ///
 /// Sent from the API thread on every `ShowCursor` and `SetCursorProperties`
-/// while the software cursor is active, and on `ShowCursor` transitions
+/// while the overlay draws the cursor, on every `SetCursorPosition` that moves
+/// a cursor placed by the game (`HAS_POSITION`), and on `ShowCursor` transitions
 /// with `CursorOverlayFlags::HARDWARE` set (visibility only, `hash` 0) while
 /// the hardware cursor is. `hash` names the sprite (never `0` otherwise);
 /// `pixels_ptr` carries its BGRA bytes the first time the PE side sends a hash
@@ -467,6 +468,14 @@ pub struct SetCursorOverlayParams {
     /// arrived most recently, since `SetCursorProperties` and `ShowCursor`
     /// are per-device calls. A view no attachment record names is rejected.
     pub view_handle: MetalHandle<NSViewKind>, // in
+    /// The hotspot's column in the guest back buffer, read under `HAS_POSITION`.
+    pub pos_x: i32, // in
+    /// The hotspot's row in the guest back buffer, read under `HAS_POSITION`.
+    pub pos_y: i32, // in
+    /// The back buffer's width, which the client area's width shows.
+    pub guest_width: u32, // in
+    /// The back buffer's height, which the client area's height shows.
+    pub guest_height: u32, // in
 }
 
 impl Thunk for SetCursorOverlayParams {

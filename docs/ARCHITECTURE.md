@@ -908,7 +908,8 @@ display observers continue reconciling it.
 The overlay still reconciles its layer configuration and its window frame while
 hidden or inactive, but defers pointer geometry queries until it can show a sprite. The
 show resolves current geometry before presenting pixels and position together.
-Hardware-only processes publish cursor visibility without creating an overlay;
+Hardware-only processes publish cursor visibility without creating an overlay
+until a game places its cursor (below);
 a native hide still wakes the main-thread pointer watch. The native build
 publishes nothing, so its pointer watch finds no owner and never sets a
 cursor. After any software sprite
@@ -943,10 +944,11 @@ rendered content. The overlay window has the game window's frame, not its
 screen's: Mission Control outlines a window together with its children, and a
 screen-sized child made that outline cover the screen. As a child it moves with
 the game window, so only a size change or a new game window re-frames it; the
-sprite is clipped at the game window's edges. Pointer motion changes the sprite
-layer position. Moving the window itself per event would make AppKit resolve the
-cursor again and replace the game's blank cursor with an arrow; the one
-re-resolution a re-frame costs is undone by the native blank repair below.
+sprite is clipped at the game window's edges, a placed one (below) at the
+picture's. Pointer motion changes the sprite layer position. Moving the window
+itself per event would make AppKit resolve the cursor again and replace the
+game's blank cursor with an arrow; the one re-resolution a re-frame costs is
+undone by the native blank repair below.
 
 The main-run-loop observer at before-waiting and exit, ahead of Core Animation's
 commit, is the one place the cursor is reconciled. It reads the pointer position
@@ -966,6 +968,43 @@ the device's foreground HWND. A changed native hide is
 published through `CursorOverlayFlags::NATIVE_HIDDEN`, including when a game draws
 its own cursor and never supplies a D3D cursor surface. This adds no cursor image
 or Metal window for such a game.
+
+`SetCursorPosition` moves the pointer, and the cursor follows it. That fails a
+fullscreen game that hides the Win32 cursor, puts the pointer back in the middle
+after every read and positions the D3D cursor itself: the system cursor is hidden
+with the display count, and each move of the pointer reads as mouse motion. The
+overlay draws such a cursor at the game's position, whatever `cursor.software`
+says, and the pointer is left alone. The rule is one function,
+`mtld3d_core::cursor::overlay_takes_position`:
+
+- The device is fullscreen. Windowed positions are desktop coordinates.
+- The D3D cursor is shown and has a bitmap. Without one there is nothing to draw,
+  and the call moves the pointer.
+- The Win32 display count is below zero. A thread that selected no cursor image
+  is not a hide.
+- The game calls `SetCursorPosition` in that state. A game that hides the Win32
+  cursor for a mouselook and never positions the D3D one sees no cursor.
+
+The count is read in the `SetCursorPosition` call, not taken from the last
+`Present`, so the first call after a hide or a show acts on it. `GetCursorInfo`
+answers it from memory Wine shares with the wineserver, with no request, and
+returns the pointer position too, so it stands in for the `GetCursorPos` a move
+makes first. Its cost is that call's: a wait for the main thread once the
+pointer has not changed for 100 ms.
+
+While the overlay draws the cursor, the PE side realizes the blank HCURSOR and
+sends each new position with `CursorOverlayFlags::HAS_POSITION` and the back
+buffer's size, one coalesced main-thread apply. The unix side maps the position
+into the client area, inside the bars of a letterboxed mode. A layer around the
+sprite clips it to that area: the overlay window covers the bars too, and a
+cursor at the picture's edge, or parked outside it, must not show on them. A
+Win32 show, seen at the next `SetCursorPosition` or `Present`, a
+`ShowCursor(FALSE)` and a successful `Reset` give the cursor back to the pointer.
+The overlay is told before the bitmap's HCURSOR is selected: Wine shows that one
+from the main thread later, and an overlay pass still on the placed state would
+put the native blank over it. Another bitmap keeps the placement. So does another
+window in the foreground, because the count is read only while the device window
+is the foreground window.
 
 The main-thread pointer watch owns one native blank image. It selects that image
 when the software overlay is visible or its software cursor is natively hidden,
