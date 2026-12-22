@@ -420,6 +420,11 @@ Remove any other mtld3d plugin from `$NP/plugins` first. Then, for each game:
 2. Turn on *mtld3d* in the *Graphics: mtld3d* section, and start the game. The
    choice in the *Graphics* dropdown does not matter for it.
 
+To use it for every game, turn it on in Steam's *Settings*, *Compatibility*,
+under *Enable Plugins for All Windows Games*. NotProton lists only switches
+there. The frame rate limit, the render scale and *Check for updates* are on
+each game's page.
+
 ### Settings
 
 The section shows them while the switch is on. They apply from the game's next

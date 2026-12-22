@@ -756,6 +756,13 @@ class ArchiveTest(unittest.TestCase):
                 }
                 self.assertEqual(environment(found, *on), expected)
         for name, fields in found.items():
+            if "type" not in dict(fields):
+                # Turned on for all games, a switch reaches the game only through its own `env`.
+                self.assertIn("env", dict(fields), name)
+                self.assertFalse(name.startswith("NOTPROTON_ENV_"), name)
+        cursor = environment(found, "NOTPROTON_MTLD3D", "NOTPROTON_MTLD3D_SOFTWARE_CURSOR")
+        self.assertEqual(cursor["MTLD3D_CONFIG_CURSOR_SOFTWARE"], "true")
+        for name, fields in found.items():
             # NotProton puts a "Default" entry in front of a dropdown's own.
             self.assertNotIn(("type", "choice"), fields, name)
             self.assertNotIn(version, dict(fields)["description"], name)
