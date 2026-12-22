@@ -486,7 +486,7 @@ Every `AppKit` object the layer touches (a view, its window, the screen under it
 
 Inside the dispatch, the marker is the checked `MainThreadMarker::new().expect("<function> runs on the main thread")`. The check is one `pthread_main_np` call on a path that is already a main-queue block, and an off-main use aborts with a named site instead of corrupting `AppKit`'s per-thread state. `unsafe { MainThreadMarker::new_unchecked() }` is banned by `make audit`; a property documented as readable from any thread is no exception, because the walk to the object that has the property is the part that is not.
 
-A view or a layer is resurrected from the address an attachment record holds in exactly one place: the registry helpers `retain_view` and `retain_layer` in `metal/macdrv/attachment.rs`, which check the record is still live under the registry lock and take a `MainThreadMarker`, so the contract is type-enforced where the address is turned back into an object. A new reader of a record's view or layer goes through them.
+A view or a layer is resurrected from the address an attachment record holds in exactly one place: the registry helpers `retain_view` and `retain_layer` in `metal/macdrv/attachment.rs`, which check the record is still live under the registry lock and take a `MainThreadMarker`, so the contract is type-enforced where the address is turned back into an object. A new reader of a record's view or layer goes through them. The one reader without a marker is `retain_live_layers` beside them, for dyld's add-image callback (`metal/macdrv/steam_overlay.rs`): it runs on whatever thread loads an image and cannot hop, and it changes only which getter a layer answers with.
 
 ## Doc comments
 

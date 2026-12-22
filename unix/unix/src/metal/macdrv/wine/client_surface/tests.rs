@@ -22,6 +22,7 @@ use objc2_foundation::{
 };
 
 use super::*;
+use crate::metal::macdrv::steam_overlay::answer_with_a_name;
 
 define_class!(
     /// Stands in for winemac's `WineMetalLayer`.
@@ -157,6 +158,19 @@ fn a_plain_layer_stays_plain() {
         LayerClass::Plain
     );
     assert_eq!(class_of(&layer), CAMetalLayer::class());
+}
+
+#[test]
+fn a_layer_that_answers_steams_overlay_is_plain_and_keeps_its_class() {
+    let layer = CAMetalLayer::new();
+    answer_with_a_name(&layer);
+    let answering = class_of(&layer);
+    assert_ne!(answering, CAMetalLayer::class());
+    assert_eq!(
+        bypass_hook_class(&layer, HookLayer::class()),
+        LayerClass::Plain
+    );
+    assert_eq!(class_of(&layer), answering);
 }
 
 #[test]

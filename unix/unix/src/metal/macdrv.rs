@@ -30,6 +30,7 @@ mod cursor_overlay;
 #[cfg_attr(not(native_d3d), path = "macdrv/wine.rs")]
 #[cfg_attr(native_d3d, path = "macdrv/native.rs")]
 mod host;
+mod steam_overlay;
 
 use attachment::{AttachFlags, AttachLatches, Attachment};
 pub use cursor_overlay::{poll_from_present, set_cursor_overlay};
@@ -1373,6 +1374,8 @@ fn configure_metal_layer_inner(
     // SAFETY: device_handle is a previously-retained MTLDevice address.
     let device = unsafe { MetalHandle::<MTLDeviceKind>::new(device_handle) }.into_retained();
 
+    // Before the layer's first present, whose commit Steam's overlay hooks.
+    steam_overlay::cover_layer(&layer);
     // layer.device = MTLDevice
     layer.setDevice(device.as_deref());
     let cs_label = apply_layer_color(&layer, color);

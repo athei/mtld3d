@@ -111,7 +111,7 @@ use objc2_quartz_core::{CAAction, CALayer, CAMetalLayer};
 use super::{
     LayerMode,
     attachment::{self, Attachment},
-    run_on_main_thread_async,
+    run_on_main_thread_async, steam_overlay,
 };
 use crate::metal::{command, present};
 
@@ -1004,7 +1004,8 @@ impl Overlay {
         } else {
             LayerMode::Sdr
         };
-        let colorspace = game.colorspace();
+        // The layer's getter may answer with another space for Steam's overlay.
+        let colorspace = steam_overlay::real_colorspace(game);
         let previous_colorspace = self.layer.colorspace();
         let current = LayerConfiguration {
             format: self.layer.pixelFormat(),
