@@ -524,18 +524,18 @@ fn body_share_workload() {
     );
 }
 
-/// The copy of the test executable that names a shader cache directory.
-const CACHE_DIR_CHILD_NAME: &str = "shader-cache-dir.exe";
-
 #[test]
 fn shader_cache_dir_holds_the_cache() {
-    if running_as(CACHE_DIR_CHILD_NAME) {
+    /// The copy of the test executable that names a shader cache directory.
+    const CHILD_NAME: &str = "shader-cache-dir.exe";
+
+    if running_as(CHILD_NAME) {
         shader_cache_dir_workload();
         return;
     }
     // A copy alone in a directory of its own, so whatever lands beside the
     // executable is this workload's.
-    run_in_private_log_child(CACHE_DIR_CHILD_NAME, "warn");
+    run_in_private_log_child(CHILD_NAME, "warn");
 }
 
 /// Record a cache in a directory that does not exist yet, and none beside the executable.
