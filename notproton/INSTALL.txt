@@ -1,7 +1,7 @@
 mtld3d for NotProton: Direct3D 8 and 9 on Metal
 
-You need NotProton and CrossOver Preview with an ARM64 tool. Rosetta tools are
-not supported.
+You need NotProton 1.3.2 or later and CrossOver Preview with an ARM64 tool.
+Rosetta tools are not supported.
 
 Install
 
