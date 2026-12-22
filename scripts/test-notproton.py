@@ -324,7 +324,8 @@ class PluginTest(unittest.TestCase):
             # The main switch has none: NotProton's list for all games would show it as the description.
             group = None if name == "NOTPROTON_MTLD3D" else heading(version)
             self.assertEqual(dict(fields).get("group"), group, name)
-        self.assertEqual(list(found)[:2], ["NOTPROTON_MTLD3D_ABOUT", "NOTPROTON_MTLD3D"])
+        order = list(found)
+        self.assertEqual(order[:1] + order[-2:], ["NOTPROTON_MTLD3D", "NOTPROTON_MTLD3D_CHECK", "NOTPROTON_MTLD3D_ABOUT"])
         self.assertNotIn("@VERSION@", plugin)
         self.assertEqual("NOTPROTON_MTLD3D_UPDATE" in found, row is not None)
         if row:
@@ -746,17 +747,23 @@ class ArchiveTest(unittest.TestCase):
         self.assertEqual(text[confs[1]].count(b"\n#@UPDATE@\n"), 1)
         found = rows(text[confs[1]].decode())
         main = dict(found["NOTPROTON_MTLD3D"])
-        self.assertEqual(main["label"], "mtld3d")
+        self.assertEqual(main["label"], "Enable mtld3d")
         self.assertNotIn("group", main)
         about = dict(found["NOTPROTON_MTLD3D_ABOUT"])
         self.assertEqual((about["type"], about["open"]), ("button", "https://github.com/athei/mtld3d"))
         # NotProton names the plugin after its first row.
-        self.assertEqual((next(iter(found)), about["name"]), ("NOTPROTON_MTLD3D_ABOUT", "mtld3d"))
-        # Without the tools it shows where mtld3d does not.
-        self.assertEqual((about["group"], about["tools"]), (heading(version), main["tools"]))
-        parents = {"NOTPROTON_MTLD3D_ABOUT": None, "NOTPROTON_MTLD3D": "NOTPROTON_MTLD3D_ABOUT"}
+        self.assertEqual((next(iter(found)), main["name"]), ("NOTPROTON_MTLD3D", "mtld3d"))
+        parents = {
+            "NOTPROTON_MTLD3D": "NOTPROTON_MTLD3D_ABOUT",
+            "NOTPROTON_MTLD3D_CHECK": None,
+            "NOTPROTON_MTLD3D_ABOUT": None,
+        }
         for name, fields in found.items():
-            self.assertEqual(dict(fields).get("depends"), parents.get(name, "NOTPROTON_MTLD3D"), name)
+            parent = parents.get(name, "NOTPROTON_MTLD3D")
+            self.assertEqual(dict(fields).get("depends"), parent, name)
+            if parent is None:
+                # Without the tools it shows where mtld3d does not.
+                self.assertEqual(dict(fields)["tools"], main["tools"], name)
         for hdr in (False, True):
             for vivid in (False, True):
                 on = ["NOTPROTON_MTLD3D"] + hdr * ["NOTPROTON_MTLD3D_HDR"] + vivid * ["NOTPROTON_MTLD3D_VIVID_COLOR"]

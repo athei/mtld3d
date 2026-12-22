@@ -417,8 +417,8 @@ Remove any other mtld3d plugin from `$NP/plugins` first. Then, for each game:
 1. In Steam, open the game's *Properties*, then *Compatibility*, and choose the
    CrossOver tool whose name ends in *ARM64*. With one that ends in *Rosetta*
    the section does not show.
-2. Turn on *mtld3d* in the *Graphics: mtld3d* section, and start the game. The
-   choice in the *Graphics* dropdown does not matter for it.
+2. Turn on *Enable mtld3d* in the *Graphics: mtld3d* section, and start the
+   game. The choice in the *Graphics* dropdown does not matter for it.
 
 To use it for every game that runs with an *ARM64* tool, turn it on in Steam's
 *Settings*, *Compatibility*, under *Enable Plugins for All Windows Games*.
@@ -443,8 +443,8 @@ wins over the file once it is changed here, and one left at its default leaves
 the file in charge. Every other option goes into `mtld3d.conf` as
 [below](#configuration-and-logging).
 
-The *About* row, which also shows while the switch is off, opens the project's
-GitHub page, where problems are reported.
+*Updates* and *About* also show while the switch is off. *About* opens the
+project's GitHub page, where problems are reported.
 
 ### Update
 
