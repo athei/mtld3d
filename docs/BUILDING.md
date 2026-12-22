@@ -626,8 +626,9 @@ update of an older release relies on it, so these stay as they are from
 release to release:
 
 - the archive's name, and its layout: everything of a version in
-  `mtld3d/<version>`, `mtld3d/current`, `plugins/mtld3d.conf` and
-  `variants/mtld3d.conf`, and no other file;
+  `mtld3d/<version>`, `mtld3d/current`, `plugins/mtld3d.conf`,
+  `variants/mtld3d.conf`, and `INSTALL.txt` for people who open the archive,
+  and no other file;
 - the files `release_is_whole` in `update.sh` asks for;
 - the `#@UPDATE@` line of `plugin.conf`;
 - the ids in brackets, by which NotProton keeps a game's settings and its

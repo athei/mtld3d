@@ -45,6 +45,7 @@ fi
 cp "$release/plugin.conf" "$stage/plugins/mtld3d.conf"
 cp "$release/variant.conf" "$stage/variants/mtld3d.conf"
 ln -s "$version" "$stage/mtld3d/current"
+cp "$plugin/INSTALL.txt" "$stage/"
 
 # NotProton tells one set of variant files from another by their sizes and
 # times, so every archive carries the time it was packed.
@@ -58,4 +59,4 @@ find "$stage" -type f -exec touch {} +
 # which reach the new version through `current`.
 tar --no-mac-metadata --no-xattrs --no-acls --no-fflags \
     --uid 0 --gid 0 --uname root --gname wheel -cJf "$archive" -C "$stage" \
-    "mtld3d/$version" mtld3d/current variants/mtld3d.conf plugins/mtld3d.conf
+    INSTALL.txt "mtld3d/$version" mtld3d/current variants/mtld3d.conf plugins/mtld3d.conf

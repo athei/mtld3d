@@ -14,6 +14,9 @@
 #   plugins/mtld3d.conf      copies of plugin.conf and variant.conf of that
 #   variants/mtld3d.conf     folder, which reach its files through `current`
 #
+# The archive also holds INSTALL.txt for people who open it, which is not
+# installed.
+#
 # Moving `current` is the one step that installs a release: until then nothing
 # the installed version uses has changed, and afterwards the new one is whole.
 # The two .conf files follow, and a run that finds them behind redoes them.
@@ -240,7 +243,7 @@ archive_is_plugin() {
         !/^[-d]/ || NF != 9 { bad = 1; next }
         { size += $5 }
         /^d/ && ($9 == "mtld3d/" || $9 == "plugins/" || $9 == "variants/") { next }
-        /^-/ && ($9 == "plugins/mtld3d.conf" || $9 == "variants/mtld3d.conf") { next }
+        /^-/ && ($9 == "INSTALL.txt" || $9 == "plugins/mtld3d.conf" || $9 == "variants/mtld3d.conf") { next }
         index($9, folder) != 1 { bad = 1; next }
         $9 ~ /[^A-Za-z0-9._\/-]/ || $9 ~ /\/\./ || $9 ~ /\/\// { bad = 1 }
         END { exit (bad || NR == 0 || size > limit) }

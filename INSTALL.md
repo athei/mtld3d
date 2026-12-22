@@ -409,7 +409,7 @@ ARM64 tool; under a Rosetta tool its switch does not show.
 ```sh
 NP="$HOME/Library/Application Support/notproton"
 mkdir -p "$NP"
-curl -fL https://github.com/athei/mtld3d/releases/latest/download/mtld3d-notproton.tar.xz | tar -xJf - -C "$NP"
+curl -fL https://github.com/athei/mtld3d/releases/latest/download/mtld3d-notproton.tar.xz | tar -xJf - -C "$NP" mtld3d plugins variants
 ```
 
 Remove any other mtld3d plugin from `$NP/plugins` first. Then, for each game:

@@ -731,7 +731,7 @@ class ArchiveTest(unittest.TestCase):
             files = {name for name, member in members.items() if member.isfile()}
             expected = {f"{folder}/{name}" for name in (*BINARIES, *TEXTS)}
             confs = ["variants/mtld3d.conf", "plugins/mtld3d.conf"]
-            self.assertEqual(files, expected | set(confs))
+            self.assertEqual(files, expected | {"INSTALL.txt"} | set(confs))
             self.assertEqual(order[-3:], ["mtld3d/current", *confs], "the order installs")
             for name, member in members.items():
                 self.assertTrue(member.isfile() or member.isdir() or name == "mtld3d/current", name)
@@ -741,6 +741,8 @@ class ArchiveTest(unittest.TestCase):
                     self.assertGreaterEqual(member.mtime, started, name)
                     self.assertGreater(member.size, 0, name)
             text = {name: tar.extractfile(name).read() for name in files}
+        commands = re.search(r"(?ms)^NP=.*?\n\n", text["INSTALL.txt"].decode()).group(0).strip()
+        self.assertIn(f"```sh\n{commands}\n```", (SCRIPTS.parent / "INSTALL.md").read_text())
         self.assertEqual(text[confs[0]], text[f"{folder}/variant.conf"])
         self.assertEqual(text[confs[1]], text[f"{folder}/plugin.conf"])
         self.assertNotIn(b"@VERSION@", text[confs[1]])

@@ -1,0 +1,30 @@
+mtld3d for NotProton: Direct3D 8 and 9 on Metal
+
+You need NotProton and CrossOver Preview with an ARM64 tool. Rosetta tools are
+not supported.
+
+Install
+
+1. Remove any other mtld3d plugin from NotProton.
+2. Open Terminal, paste these lines and press Return. They download the latest
+   release into NotProton's folder, so you do not need the folders next to
+   this file.
+
+NP="$HOME/Library/Application Support/notproton"
+mkdir -p "$NP"
+curl -fL https://github.com/athei/mtld3d/releases/latest/download/mtld3d-notproton.tar.xz | tar -xJf - -C "$NP" mtld3d plugins variants
+
+3. In Steam, open the game's Properties, then Compatibility. Choose the
+   CrossOver tool whose name ends in "ARM64".
+4. Turn on "Enable mtld3d" in the section "Graphics: mtld3d", and start the
+   game.
+
+Steam's Settings, Compatibility, can turn it on for all Windows games.
+
+Update
+
+Click "Check for updates" in the same section.
+
+Settings, removal and problems
+
+https://github.com/athei/mtld3d/blob/main/INSTALL.md
