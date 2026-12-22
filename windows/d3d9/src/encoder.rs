@@ -3,12 +3,9 @@
 //! The API lock serializes calls. Packet storage remains guest-owned until native
 //! replay and every borrowed resource lease acknowledge completion.
 
-use std::{
-    path::Path,
-    sync::{
-        Arc, Mutex, MutexGuard,
-        atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering},
-    },
+use std::sync::{
+    Arc, Mutex, MutexGuard,
+    atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering},
 };
 
 pub use mtld3d_core::encoder_data::{
@@ -524,25 +521,6 @@ impl EncoderThread {
     }
 }
 
-/// The unix path of the shader cache file, or why there is none.
-///
-/// The file is in `shaderCache.dir` resolved against the executable's
-/// directory (an absolute value stands as is), or in that directory itself
-/// when the key is empty. A directory the key names is created here, since a
-/// file in one that does not exist may have no unix path; when it cannot be,
-/// the device runs without the cache rather than with one somewhere else.
-fn shader_cache_path(config: &Mtld3dConfig) -> Result<String, String> {
-    let exe = std::env::current_exe().map_err(|e| format!("current_exe() unavailable ({e})"))?;
-    let exe_dir = exe.parent().unwrap_or_else(|| Path::new("."));
-    let dir = exe_dir.join(&config.shader_cache_dir);
-    if !config.shader_cache_dir.is_empty() {
-        std::fs::create_dir_all(&dir)
-            .map_err(|e| format!("cannot create {} ({e})", dir.display()))?;
-    }
-    let path = dir.join("mtld3d_shaders.bin");
-    crate::platform::unix_path(&path).ok_or_else(|| format!("no unix path for {}", path.display()))
-}
-
 impl Drop for EncoderThread {
     fn drop(&mut self) {
         let _shutdown = self.shutdown();
@@ -562,6 +540,27 @@ impl Drop for EncoderThread {
                 .forget_native_owners();
         }
     }
+}
+
+/// The unix path of the shader cache file, or why there is none.
+///
+/// The file is in `shaderCache.dir` resolved against the executable's
+/// directory (an absolute value stands as is), or in that directory itself
+/// when the key is empty. A directory the key names is created here, since a
+/// file in one that does not exist may have no unix path; when it cannot be,
+/// the device runs without the cache rather than with one somewhere else.
+fn shader_cache_path(config: &Mtld3dConfig) -> Result<String, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("current_exe() unavailable ({e})"))?;
+    let exe_dir = exe
+        .parent()
+        .ok_or_else(|| format!("{} has no parent directory", exe.display()))?;
+    let dir = exe_dir.join(&config.shader_cache_dir);
+    if !config.shader_cache_dir.is_empty() {
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("cannot create {} ({e})", dir.display()))?;
+    }
+    let path = dir.join("mtld3d_shaders.bin");
+    crate::platform::unix_path(&path).ok_or_else(|| format!("no unix path for {}", path.display()))
 }
 
 /// The device calls one maintenance pass makes: failure latching and shader cancellation.

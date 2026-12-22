@@ -92,7 +92,7 @@ killed gives it up as it exits. A test that has to wait for another
 process's turn says so on stderr, which the runner keeps for a process that
 ended with tests unaccounted for, so a timed-out test's kept stderr shows
 whether it was waiting.
-Eleven options are gated this way today:
+Twelve options are gated this way today:
 `shader.asyncCompile` in `async_compile.rs` (the rest of the suite runs it
 off), `buffer.ignoreLockBounds` in `buffers.rs`, `depth.aliasSameSize` in
 `render_target.rs`, `render.scale` in `render_scale.rs` and
@@ -107,7 +107,8 @@ drawables it acquires) and in `frame_latency.rs` (on the test's own
 interface, not in a workload child),
 `debug.failNextSubmit` in `lock_lifetime.rs` (in a workload child of its own,
 which reads its own log), `buffer.drawTimeUpload` in `lock_lifetime.rs` (each
-case in a workload child of its own), and
+case in a workload child of its own), `shaderCache.dir` in `shaders.rs` (in
+a workload child of its own, alone in its directory), and
 `query.flushImmediate` and `query.eventImmediate` in `query.rs`, each on both
 of its values: the occlusion counting cases pin `query.flushImmediate` false so
 they read the count rather than the permissive stub the fence reading of a

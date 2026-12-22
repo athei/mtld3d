@@ -73,7 +73,7 @@ fn run(
     let started = Instant::now();
 
     let Some(path) = cache_path else {
-        mtld3d_shared::log_once_warn!(target: LOG_TARGET, "shader_cache: no translated game cache path, prewarm disabled");
+        mtld3d_shared::log_once_warn!(target: LOG_TARGET, "shader_cache: no cache path, prewarm disabled");
         return Some(WarmCache::empty());
     };
 

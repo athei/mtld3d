@@ -542,6 +542,7 @@ fn shader_cache_dir_holds_the_cache() {
 ///
 /// A second device whose directory cannot be created, since a file has its
 /// name, draws without a cache and leaves none beside the executable either.
+/// A third with the cache off does not create the directory it names.
 fn shader_cache_dir_workload() {
     const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
     let exe = std::env::current_exe().expect("resolve test executable");
@@ -559,6 +560,11 @@ fn shader_cache_dir_workload() {
     );
     assert_eq!(named.release_device(), 0, "release first device");
     let cache = exe_dir.join("cache/nested/mtld3d_shaders.bin");
+    // Before `load` below, which would create the lock itself.
+    assert!(
+        exe_dir.join("cache/nested/mtld3d_shaders.bin.lock").exists(),
+        "the lock is beside the cache it guards"
+    );
     let mtld3d_core::shader_cache::CacheLoad::Current(records) =
         mtld3d_core::shader_cache::load(&cache).expect("load the cache from its directory")
     else {
@@ -575,6 +581,18 @@ fn shader_cache_dir_workload() {
     );
     assert_eq!(blocked.release_device(), 0, "release second device");
     let _ = await_logged_lines("encoder: shader cache: cannot create", 1);
+
+    let off = Harness::with_config("shaderCache.enable=false;shaderCache.dir=unused");
+    assert_eq!(
+        draw_with_pixel_shader(&off, &PS_BC, RED),
+        0xFFFF_0000,
+        "draw with the cache off"
+    );
+    assert_eq!(off.release_device(), 0, "release third device");
+    assert!(
+        !exe_dir.join("unused").exists(),
+        "a cache that is off creates no directory"
+    );
     for path in &beside {
         assert!(!path.exists(), "{} was written", path.display());
     }
