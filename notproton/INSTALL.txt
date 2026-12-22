@@ -21,6 +21,15 @@ curl -fL https://github.com/athei/mtld3d/releases/latest/download/mtld3d-notprot
 
 Steam's Settings, Compatibility, can turn it on for all Windows games.
 
+Install by hand instead of step 2
+
+1. In Finder, choose Go, Go to Folder, and enter
+   ~/Library/Application Support/notproton
+2. Copy the folder mtld3d from here into it.
+3. Copy plugins/mtld3d.conf into its folder plugins, and variants/mtld3d.conf
+   into its folder variants. Create a folder that is not there yet. Do not
+   replace the folders themselves: they hold your other plugins.
+
 Update
 
 Click "Check for updates" in the same section.
