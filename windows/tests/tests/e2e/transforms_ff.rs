@@ -166,6 +166,30 @@ fn multiply_transform_composes() {
         SCALE_2X.map(f32::to_bits),
         "VIEW = identity * scale",
     );
+    // Non-commuting order check: D3D9 specifies New = pMatrix * Old.
+    // Starting from translate(+10, 0, 0) and left-multiplying by SCALE_2X
+    // leaves the parent translation at +10 instead of scaling it to +20.
+    let translate_x10: [f32; 16] = [
+        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 10.0, 0.0, 0.0, 1.0,
+    ];
+    let expected: [f32; 16] = [
+        2.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 10.0, 0.0, 0.0, 1.0,
+    ];
+    assert_eq!(
+        h.set_transform(D3DTS_VIEW, &translate_x10),
+        0,
+        "SetTransform translate"
+    );
+    assert_eq!(
+        h.multiply_transform(D3DTS_VIEW, &SCALE_2X),
+        0,
+        "MultiplyTransform non-commuting"
+    );
+    assert_eq!(
+        h.transform(D3DTS_VIEW).map(f32::to_bits),
+        expected.map(f32::to_bits),
+        "VIEW = scale * translate",
+    );
 }
 
 #[test]

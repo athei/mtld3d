@@ -400,17 +400,18 @@ impl FfState {
         true
     }
 
-    /// Left-multiply the slot identified by `state` by `rhs`.
+    /// Left-multiply the slot identified by `state` by `lhs`.
     ///
+    /// D3D9 specifies `NewState = pMatrix * OldState` (`IDirect3DDevice9::MultiplyTransform`).
     /// Returns `false` for unrecognised D3DTS_* indices.
-    pub fn multiply_transform(&mut self, state: u32, rhs: &D3DMATRIX) -> bool {
+    pub fn multiply_transform(&mut self, state: u32, lhs: &D3DMATRIX) -> bool {
         self.bump_palette_high_water(state);
         let section = Self::transform_dirty_section(state);
         let Some(slot) = self.transform_slot_mut(state) else {
             warn_multiply_transform_dropped(state);
             return false;
         };
-        *slot = Self::mat_mul(slot, rhs);
+        *slot = Self::mat_mul(lhs, slot);
         self.ff_vs_dirty |= section;
         true
     }

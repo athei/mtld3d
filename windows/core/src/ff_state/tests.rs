@@ -3041,6 +3041,35 @@ fn walk_ff_writes(light_indices: &[u32], mut rng: u64) {
     }
 }
 
+/// `MultiplyTransform` left-multiplies the existing transform (`New = pMatrix * Old`).
+#[test]
+fn multiply_transform_left_multiplies_existing_matrix() {
+    use mtld3d_types::D3DTS_WORLD;
+    let mut state = FfState::new();
+    // Parent world transform: translate by (+10, 0, 0).
+    let parent = D3DMATRIX {
+        m: [
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 10.0, 0.0, 0.0, 1.0,
+        ],
+    };
+    // Child local transform: uniform 2x scale.
+    let child = D3DMATRIX {
+        m: [
+            2.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ],
+    };
+    assert!(state.set_transform(D3DTS_WORLD, &parent));
+    assert!(state.multiply_transform(D3DTS_WORLD, &child));
+    // D3D9 row-vector order: v * (child * parent) = (2*v) + (10, 0, 0).
+    // Right-multiplying (parent * child) would wrongly scale the translation to (20, 0, 0).
+    let got = state.transform(D3DTS_WORLD).expect("WORLD slot");
+    assert_eq!(got.m[0], 2.0);
+    assert_eq!(
+        got.m[12], 10.0,
+        "translation must come from parent, not scaled by child"
+    );
+}
+
 /// An unhonoured `D3DTS_*` index is dropped, warned once per index, and marks nothing.
 ///
 /// `SetTransform` and `MultiplyTransform` keep separate latches, so the second
