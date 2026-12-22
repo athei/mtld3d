@@ -1,0 +1,50 @@
+name: upload-diagnostics
+description: Upload a test leg's logs or raw output, once more if the first upload fails, without failing the job.
+
+# For the artifacts that only explain a leg's verdict. The verdict comes from
+# the leg's `make` step alone, so an error of the artifact service here does not
+# fail the job. A stage or release archive is what a later job runs or ships, so
+# those upload with actions/upload-artifact directly and fail their job.
+#
+# The contract with the caller:
+#
+# - It runs this with `continue-on-error: true`. The runner resolves and
+#   downloads actions/upload-artifact when the calling step starts, before any
+#   step here exists, so only the caller covers a failure there.
+# - It sets the `if:` of the step, since this has to run after a failed or
+#   cancelled leg.
+inputs:
+  name:
+    description: The artifact's name.
+    required: true
+  path:
+    description: The files to upload, as actions/upload-artifact takes them.
+    required: true
+  if-no-files-found:
+    description: As actions/upload-artifact takes it.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - id: first
+      if: always()
+      continue-on-error: true
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ inputs.path }}
+        retention-days: 14
+        if-no-files-found: ${{ inputs.if-no-files-found }}
+
+    # `overwrite` first deletes an existing artifact of this name, if the
+    # service lists one.
+    - if: always() && steps.first.outcome == 'failure'
+      continue-on-error: true
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ inputs.path }}
+        retention-days: 14
+        if-no-files-found: ${{ inputs.if-no-files-found }}
+        overwrite: true

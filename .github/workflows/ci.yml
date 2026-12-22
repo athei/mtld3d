@@ -315,8 +315,9 @@ jobs:
       # the one whose logs are worth reading, and a leg cut off by its budget
       # ends cancelled, not failed. A leg that dies before any process logs a
       # line has nothing to upload, and that must not turn one red into two.
-      - uses: actions/upload-artifact@v7
+      - uses: ./.github/actions/upload-diagnostics
         if: always()
+        continue-on-error: true
         with:
           name: e2e-logs-${{ matrix.leg }}
           path: |
@@ -324,14 +325,13 @@ jobs:
             ${{ runner.temp }}/*.stderr
             ${{ runner.temp }}/*.layer-log
             ${{ runner.temp }}/*.process-log
-          retention-days: 14
           if-no-files-found: ignore
-      - uses: actions/upload-artifact@v7
+      - uses: ./.github/actions/upload-diagnostics
         if: always()
+        continue-on-error: true
         with:
           name: e2e-system-${{ matrix.leg }}
           path: ${{ runner.temp }}/e2e-system
-          retention-days: 14
           if-no-files-found: warn
 
   # Wine's own d3d9_test.exe against our staged builtin, per-site counts diffed
@@ -443,12 +443,12 @@ jobs:
 
       # `always()`, because a diverging run is exactly the one whose output is
       # worth reading, and the job reports failure whenever it diverges.
-      - uses: actions/upload-artifact@v7
+      - uses: ./.github/actions/upload-diagnostics
         if: always()
+        continue-on-error: true
         with:
           name: conformance-raw-${{ matrix.leg }}
           path: ${{ runner.temp }}/conformance-raw
-          retention-days: 14
           if-no-files-found: error
 
   # A `vX.Y.Z` tag is a release, and the tag push runs the three release jobs
@@ -524,8 +524,9 @@ jobs:
         with:
           outcome: ${{ steps.leg.outcome }}
           system-log: ${{ runner.temp }}/e2e-system
-      - uses: actions/upload-artifact@v7
+      - uses: ./.github/actions/upload-diagnostics
         if: always() && steps.leg.outcome != 'skipped'
+        continue-on-error: true
         with:
           name: e2e-logs-native-d3d
           path: |
@@ -533,14 +534,13 @@ jobs:
             ${{ runner.temp }}/*.stderr
             ${{ runner.temp }}/*.layer-log
             ${{ runner.temp }}/*.process-log
-          retention-days: 14
           if-no-files-found: ignore
-      - uses: actions/upload-artifact@v7
+      - uses: ./.github/actions/upload-diagnostics
         if: always() && steps.leg.outcome != 'skipped'
+        continue-on-error: true
         with:
           name: e2e-system-native-d3d
           path: ${{ runner.temp }}/e2e-system
-          retention-days: 14
           if-no-files-found: warn
       # The dylib the leg tested is the one the archive packs, byte for byte.
       - name: The leg tested the packed dylib
@@ -601,8 +601,9 @@ jobs:
         with:
           outcome: ${{ steps.leg.outcome }}
           system-log: ${{ runner.temp }}/e2e-system
-      - uses: actions/upload-artifact@v7
+      - uses: ./.github/actions/upload-diagnostics
         if: always() && steps.leg.outcome != 'skipped'
+        continue-on-error: true
         with:
           name: e2e-logs-i686
           path: |
@@ -610,14 +611,13 @@ jobs:
             ${{ runner.temp }}/*.stderr
             ${{ runner.temp }}/*.layer-log
             ${{ runner.temp }}/*.process-log
-          retention-days: 14
           if-no-files-found: ignore
-      - uses: actions/upload-artifact@v7
+      - uses: ./.github/actions/upload-diagnostics
         if: always() && steps.leg.outcome != 'skipped'
+        continue-on-error: true
         with:
           name: e2e-system-i686
           path: ${{ runner.temp }}/e2e-system
-          retention-days: 14
           if-no-files-found: warn
       # The binaries the leg loaded are the ones the bundle's `wine/` packs,
       # byte for byte: the install put them into the mtld3d trees of WINE_SDK
