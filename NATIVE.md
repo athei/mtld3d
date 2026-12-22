@@ -45,8 +45,11 @@ with the Hardened Runtime and library validation loads it only after signing
 it with the host's own identity, as it signs its other bundled libraries.
 
 It is not notarized, so macOS refuses to load a copy that carries the
-quarantine mark of a browser download. `xattr -d com.apple.quarantine
-libd3d9.dylib` removes the mark.
+quarantine mark of a browser download. This removes the mark:
+
+```sh
+xattr -d com.apple.quarantine libd3d9.dylib
+```
 
 It exports these four functions and no other symbol:
 

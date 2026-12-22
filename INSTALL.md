@@ -40,7 +40,9 @@ variables. Export `WINE`, the directory containing `lib/wine/`, and
 
 In the bundle's directory, extract it. A browser marks what it downloads as
 quarantined, `tar` hands the mark on to every file, and macOS then refuses to
-load `mtld3d.so`, so the first line removes it:
+load `mtld3d.so`, so the first line removes it. If Finder already unpacked it,
+run `xattr -dr com.apple.quarantine .` in the unpacked folder instead of these
+two lines:
 
 ```sh
 xattr -d com.apple.quarantine mtld3d.tar.xz 2>/dev/null || true
@@ -230,7 +232,9 @@ from `win10_64` or another 64-bit template:
 Set `GAME_DIR` to the directory holding the game `.exe`. The builtin-marked
 `d3d9.dll` and `d3d8.dll` that `cp -R` brings along are inert: they can never
 shadow CrossOver's own builtins. The first line removes the quarantine mark of
-a browser download, with which macOS refuses to load `mtld3d.so`.
+a browser download, with which macOS refuses to load `mtld3d.so`. If Finder
+already unpacked it, run `xattr -dr com.apple.quarantine .` in the unpacked
+folder instead of the first two lines.
 
 ```sh
 xattr -d com.apple.quarantine mtld3d.tar.xz 2>/dev/null || true
@@ -529,7 +533,7 @@ where the file is installed, with the variables of the install steps. In stock
 Wine:
 
 ```sh
-find "$WINE/lib/wine" -name mtld3d.so -exec xattr -d com.apple.quarantine {} +
+find "$WINE/lib/wine" -name mtld3d.so -exec xattr -d com.apple.quarantine {} + 2>/dev/null
 ```
 
 In a CrossOver Preview bottle:
