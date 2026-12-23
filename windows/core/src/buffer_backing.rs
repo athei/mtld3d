@@ -200,6 +200,12 @@ impl BufferBacking {
         matches!(self.state, BackingState::Mirrors)
     }
 
+    /// The pages behind the backing, `None` once released.
+    #[must_use]
+    pub const fn pages(&self) -> Option<&PageBox> {
+        self.page_box.as_ref()
+    }
+
     /// The backing's CPU address; `0` once released.
     #[must_use]
     pub fn ptr(&self) -> usize {

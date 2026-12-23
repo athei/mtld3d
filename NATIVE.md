@@ -217,8 +217,9 @@ range of its own, such as the address window of a 32-bit guest, calls
 
 From then on, the system-memory copy of every texture, surface, vertex buffer
 and index buffer, which `Lock` points into, comes from `reserve`, and so do
-the read-back pages and upload copies of the API side. The rest of the
-library's memory, the encoder's staging included, stays on its own allocator.
+the read-back pages of the API side. The rest of the library's memory stays on
+its own allocator: the copies an `Unlock` or a texture upload hands to the
+encoder, which the program never sees, and the encoder's staging.
 
 What `reserve(user, len, align)` is asked for and has to do:
 

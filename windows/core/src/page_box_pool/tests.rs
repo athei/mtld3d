@@ -14,11 +14,114 @@
 //! and generation, the two lanes never serve each other, the staging share and the shared cap
 //! both refuse, the class limit applies, a box with another owner or a counted reader is never
 //! parked, and draining the lane frees only staging.
+//!
+//! Upload copies share the backings' lane while both come from the global allocator. Under a
+//! source of its own the pool keeps them in a lane with a cap to itself, no lane takes a box of
+//! another allocator, and so nothing the global allocator gave is ever served as a backing or
+//! as staging.
 
-use std::sync::Arc;
+use std::{alloc::System, sync::Arc};
 
 use super::{MAX_POOL_CLASSES, PageBoxPool, STAGING_SHARE_DIVISOR};
-use crate::page_box::{PAGE_SIZE, PageBox, PageBoxRead};
+use crate::page_box::{PAGE_SIZE, PageBox, PageBoxRead, PageSource};
+
+/// A heap of its own for the pools here, as a native host's Lock memory is.
+static HEAP: System = System;
+
+/// One page of [`HEAP`].
+fn heap_page() -> PageBox {
+    PageBox::new_uninit_in(PageSource::Heap(&HEAP), PAGE_SIZE)
+}
+
+#[test]
+fn copies_and_backings_serve_each_other_over_the_global_allocator() {
+    let pool = PageBoxPool::new(PAGE_SIZE);
+    assert!(pool.recycle_copy(PageBox::new_uninit(PAGE_SIZE)).is_none());
+    assert!(
+        pool.recycle(PageBox::new_uninit(PAGE_SIZE)).is_some(),
+        "one cap covers both"
+    );
+    let backing = pool.acquire(PAGE_SIZE).expect("the copy serves a rename");
+    assert!(pool.recycle(backing).is_none());
+    assert!(
+        pool.acquire_copy_or_retire(PAGE_SIZE, || ()).is_some(),
+        "and the backing serves a copy"
+    );
+}
+
+#[test]
+fn a_copy_never_serves_a_lock_under_a_heap_of_its_own() {
+    let pool = PageBoxPool::with_source(8 * PAGE_SIZE, PageSource::Heap(&HEAP));
+    assert!(pool.recycle_copy(PageBox::new_uninit(PAGE_SIZE)).is_none());
+    assert_eq!(
+        pool.pooled_bytes(),
+        PAGE_SIZE,
+        "the gauge counts the copies"
+    );
+    assert!(pool.acquire(PAGE_SIZE).is_none(), "no rename takes it");
+    assert!(pool.take_parked(PAGE_SIZE).is_none(), "no texture takes it");
+    let copy = pool
+        .acquire_copy_or_retire(PAGE_SIZE, || ())
+        .expect("the next copy takes it");
+    assert!(copy.is_from(PageSource::Global));
+    assert_eq!(pool.pooled_bytes(), 0);
+
+    assert!(pool.recycle(heap_page()).is_none());
+    assert!(
+        pool.acquire_copy_or_retire(PAGE_SIZE, || ()).is_none(),
+        "a copy leaves the heap's pages alone"
+    );
+    let backing = pool.acquire(PAGE_SIZE).expect("the next rename takes them");
+    assert!(backing.is_from(PageSource::Heap(&HEAP)));
+}
+
+#[test]
+fn a_lane_refuses_a_box_of_another_allocator() {
+    let pool = PageBoxPool::with_source(8 * PAGE_SIZE, PageSource::Heap(&HEAP));
+    assert!(pool.recycle(PageBox::new_uninit(PAGE_SIZE)).is_some());
+    assert!(pool.recycle_copy(heap_page()).is_some());
+    assert!(
+        !pool.recycle_staging(Arc::new(PageBox::new_uninit(PAGE_SIZE))),
+        "as an upload-snapshot chunk comes back"
+    );
+    assert!(pool.recycle_staging(Arc::new(heap_page())));
+    assert_eq!(pool.pooled_bytes(), PAGE_SIZE);
+
+    let global = PageBoxPool::new(8 * PAGE_SIZE);
+    assert!(global.recycle(heap_page()).is_some());
+    assert_eq!(global.pooled_bytes(), 0);
+}
+
+#[test]
+fn copies_of_their_own_lane_have_the_cap_to_themselves() {
+    let pool = PageBoxPool::with_source(PAGE_SIZE, PageSource::Heap(&HEAP));
+    assert!(pool.recycle_copy(PageBox::new_uninit(PAGE_SIZE)).is_none());
+    assert!(
+        pool.recycle_copy(PageBox::new_uninit(PAGE_SIZE)).is_some(),
+        "the copies are at the cap"
+    );
+    assert!(
+        pool.recycle(heap_page()).is_none(),
+        "which leaves the backings theirs"
+    );
+    assert_eq!(pool.pooled_bytes(), 2 * PAGE_SIZE);
+
+    let mut retired = false;
+    assert!(
+        pool.acquire_copy_or_retire(2 * PAGE_SIZE, || retired = true)
+            .is_none()
+    );
+    assert!(
+        !retired,
+        "no room for another copy, so nothing to retire for"
+    );
+    assert!(pool.acquire_copy_or_retire(PAGE_SIZE, || ()).is_some());
+    assert!(
+        pool.acquire_copy_or_retire(PAGE_SIZE, || retired = true)
+            .is_none()
+    );
+    assert!(retired, "room again, whatever the backings hold");
+}
 
 #[test]
 fn disabled_pool_never_stores() {

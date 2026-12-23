@@ -6,16 +6,22 @@
 //! 16 MiB or more, aligned to its length. A source that answers null makes a
 //! create that needs new memory fail with `E_OUTOFMEMORY`.
 
-use mtld3d_tests::{Harness, os};
+use mtld3d_tests::{Harness, IndexBuffer, VertexBuffer, os};
 use mtld3d_types::{
-    D3D_OK, D3DERR_INVALIDCALL, D3DFMT_A8R8G8B8, D3DLOCK_DISCARD, D3DPOOL_DEFAULT, D3DPOOL_MANAGED,
-    D3DUSAGE_DYNAMIC, D3DUSAGE_WRITEONLY, E_OUTOFMEMORY,
+    D3D_OK, D3DERR_INVALIDCALL, D3DFMT_A8R8G8B8, D3DFMT_INDEX16, D3DLOCK_DISCARD, D3DPOOL_DEFAULT,
+    D3DPOOL_MANAGED, D3DUSAGE_DYNAMIC, D3DUSAGE_WRITEONLY, E_OUTOFMEMORY,
 };
 
 use super::in_plain_child;
 
 /// The window a test reserves, far more than its creates need.
 const WINDOW: usize = 4 << 30;
+
+/// What the burst may reserve beyond the backings it makes.
+///
+/// The last refill is rounded up to 16 MiB, and how the sizes pack into
+/// the blocks varies with when the GPU gives memory back.
+const BURST_SLACK: usize = 128 << 20;
 /// The least a call of the layer asks for.
 const MIN_RESERVE: usize = 16 << 20;
 /// The length of the buffers locked here.
@@ -85,6 +91,105 @@ fn lock_pointers_come_from_the_hosts_source() {
             }
         });
     });
+}
+
+/// The copies `Unlock` uploads from take no memory of the host's source.
+///
+/// Four frames create 23,000 managed vertex and index buffers of a city
+/// builder's sizes, write each once, and drop 10,000 of them again. What the
+/// source is asked for has to stay within what the buffers' own system-memory
+/// copies take, all of them counted, with [`BURST_SLACK`] on top.
+#[test]
+fn upload_copies_stay_out_of_the_hosts_source() {
+    in_plain_child("native-lock-memory-burst", || {
+        let (window, hr) = os::LockWindow::install(WINDOW);
+        assert_eq!(hr, D3D_OK, "mtld3d_set_lock_memory_source");
+        let h = Harness::new();
+        let taken = burst_of_managed_buffers(&h);
+        let reserved = window.reserved_bytes();
+        assert!(
+            reserved <= taken + BURST_SLACK,
+            "the source was asked for {} MiB, and the buffers take {} MiB",
+            reserved >> 20,
+            taken >> 20
+        );
+    });
+}
+
+/// Create, write and drop the burst's buffers; what the backings of all of them take, in bytes.
+fn burst_of_managed_buffers(h: &Harness) -> usize {
+    /// Vertex buffer sizes, each with its cumulative share per mille.
+    const VERTEX_SIZES: [(u32, u32); 6] = [
+        (304, 180),
+        (446, 2_500),
+        (753, 8_800),
+        (961, 33_000),
+        (990, 175_000),
+        (1000, 960_000),
+    ];
+    /// Index buffer sizes, each with its cumulative share per mille.
+    const INDEX_SIZES: [(u32, u32); 5] = [
+        (499, 180),
+        (818, 2_500),
+        (983, 8_800),
+        (996, 33_000),
+        (1000, 175_000),
+    ];
+    /// Buffers of each kind a frame creates, and how many older ones it drops first.
+    const FRAMES: [(usize, usize); 4] = [(2750, 0), (2750, 0), (3000, 2500), (3000, 2500)];
+    let bytes = vec![0x5Au8; 960_000];
+    let mut roll = rolls();
+    let mut vertices: Vec<VertexBuffer<'_>> = Vec::new();
+    let mut indices: Vec<IndexBuffer<'_>> = Vec::new();
+    let mut taken = 0;
+    for (create, release) in FRAMES {
+        for _ in 0..release {
+            drop(vertices.swap_remove(roll() % vertices.len()));
+            drop(indices.swap_remove(roll() % indices.len()));
+        }
+        for _ in 0..create {
+            let len = pick(&VERTEX_SIZES, roll() % 1000);
+            let buffer = h.create_vertex_buffer(len, 0, 0, D3DPOOL_MANAGED);
+            buffer.lock(0, 0, 0).write(&bytes[..len as usize]);
+            vertices.push(buffer);
+            taken += taken_by(len as usize);
+            let len = pick(&INDEX_SIZES, roll() % 1000);
+            let buffer = h.create_index_buffer(len, 0, D3DFMT_INDEX16, D3DPOOL_MANAGED);
+            buffer.lock(0, 0, 0).write(&bytes[..len as usize]);
+            indices.push(buffer);
+            taken += taken_by(len as usize);
+        }
+        assert_eq!(h.present(), D3D_OK, "Present");
+    }
+    taken
+}
+
+/// A fixed sequence of numbers below 2^24.
+fn rolls() -> impl FnMut() -> usize {
+    let mut state = 0x1234_5678u32;
+    move || {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (state >> 8) as usize
+    }
+}
+
+/// The size of the first entry whose cumulative share per mille is above `roll`.
+fn pick(sizes: &[(u32, u32)], roll: usize) -> u32 {
+    sizes
+        .iter()
+        .find(|(share, _)| roll < *share as usize)
+        .expect("the shares end at 1000")
+        .1
+}
+
+/// What the allocator takes for `len` bytes: 16 KiB pages, powers of two above 64 KiB.
+const fn taken_by(len: usize) -> usize {
+    let padded = len.next_multiple_of(16 << 10);
+    if padded > 64 << 10 {
+        padded.next_power_of_two()
+    } else {
+        padded
+    }
 }
 
 /// A create that needs memory the source refuses answers `E_OUTOFMEMORY`.

@@ -221,7 +221,7 @@ impl IndexBufferInner {
             return;
         };
         let size = (max - min) as usize;
-        let mut transient = match dev.alloc_pagebox_capped(size) {
+        let mut transient = match dev.alloc_upload_copy_capped(size) {
             Ok(value) => value,
             Err(_hr) => return,
         };
@@ -756,7 +756,7 @@ extern "system" fn ib_lock(
                 let buffer_id = inner.buffer_id;
                 let old_seq = inner.last_submit_seq;
                 let logical_len = inner.length as usize;
-                let fresh = match dev.alloc_pagebox_capped(logical_len) {
+                let fresh = match dev.alloc_backing_capped(logical_len) {
                     Ok(value) => value,
                     Err(hr) => {
                         // SAFETY: `pp_data` is non-null (checked above) and per the D3D9 ABI
@@ -828,6 +828,9 @@ extern "system" fn ib_lock(
         unsafe { OutPtr::write_opt(pp_data, core::ptr::null_mut()) };
         return D3DERR_INVALIDCALL;
     };
+    if let Some(pages) = inner.backing.pages() {
+        crate::page_box_pool::debug_assert_lock_memory(pages);
+    }
     // A refused lock neither starts a new NOOVERWRITE promise nor adds
     // a mapping for Unlock to end.
     record_lock_boundary(
@@ -889,7 +892,7 @@ extern "system" fn ib_unlock(this: *mut c_void) -> i32 {
             return D3D_OK;
         };
         let size = (max - min) as usize;
-        let mut transient = match dev.alloc_pagebox_capped(size) {
+        let mut transient = match dev.alloc_upload_copy_capped(size) {
             Ok(value) => value,
             Err(hr) => return hr,
         };

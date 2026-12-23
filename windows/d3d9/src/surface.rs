@@ -3027,6 +3027,7 @@ fn backbuffer_map_for_write(
         inner.readback = None;
         return D3DERR_INVALIDCALL;
     };
+    crate::page_box_pool::debug_assert_lock_memory(page);
     let locked = D3DLOCKED_RECT {
         pitch: bytes_per_row.cast_signed(),
         bits: page.as_mut_slice()[offset..].as_mut_ptr().cast::<c_void>(),
@@ -3135,6 +3136,7 @@ fn backbuffer_read_into_lock(
         return D3DERR_INVALIDCALL;
     }
 
+    crate::page_box_pool::debug_assert_lock_memory(&page);
     let locked = D3DLOCKED_RECT {
         pitch: bytes_per_row.cast_signed(),
         bits: page.as_mut_ptr().cast::<c_void>(),
@@ -3392,6 +3394,7 @@ fn systemmem_lock_rect(
     // Integer pointer arithmetic: the raw offset may land outside the
     // allocation for an out-of-bounds rect, which is the documented
     // accept-invalid contract (the caller does not dereference it).
+    crate::page_box_pool::debug_assert_lock_memory(page);
     let locked = D3DLOCKED_RECT {
         pitch: pitch.cast_signed(),
         bits: page.as_mut_ptr().wrapping_offset(offset).cast::<c_void>(),
@@ -3472,6 +3475,7 @@ fn lockable_rt_lock_rect(
     inner.lock_flags = flags;
     // Integer pointer arithmetic: an out-of-bounds rect lands outside the
     // allocation (accept-invalid; the caller does not dereference it).
+    crate::page_box_pool::debug_assert_lock_memory(page);
     let locked = D3DLOCKED_RECT {
         pitch: pitch.cast_signed(),
         bits: page.as_mut_ptr().wrapping_offset(offset).cast::<c_void>(),

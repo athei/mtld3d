@@ -26,20 +26,44 @@ pub struct GuestOwnedPageLease {
     /// The pages, charged to the encoder-lease gauge while the lease holds them.
     owner: HeldPages,
     slot: CompletionSlot,
+    /// The pool the pages are offered to at retirement.
     recycle_pool: Option<&'static PageBoxPool>,
+    /// Whether the pages are a copy an `Unlock` uploads from rather than a retired backing.
+    upload_copy: bool,
 }
 
 impl GuestOwnedPageLease {
+    /// A lease of a retired buffer backing, parked for the next rename at retirement.
     #[must_use]
     pub fn new(
         owner: PageBox,
         pool: &CompletionPool,
         recycle_pool: Option<&'static PageBoxPool>,
     ) -> Self {
+        Self::with_use(owner, pool, recycle_pool, false)
+    }
+
+    /// A lease of a copy an `Unlock` uploads from, parked for the next copy at retirement.
+    #[must_use]
+    pub fn for_upload_copy(
+        owner: PageBox,
+        pool: &CompletionPool,
+        recycle_pool: Option<&'static PageBoxPool>,
+    ) -> Self {
+        Self::with_use(owner, pool, recycle_pool, true)
+    }
+
+    fn with_use(
+        owner: PageBox,
+        pool: &CompletionPool,
+        recycle_pool: Option<&'static PageBoxPool>,
+        upload_copy: bool,
+    ) -> Self {
         Self {
             owner: HeldPages::new(owner, PageHolder::EncoderLease),
             slot: pool.allocate(false),
             recycle_pool,
+            upload_copy,
         }
     }
 
@@ -73,7 +97,12 @@ impl GuestOwnedPageLease {
     pub fn into_slot(self) -> CompletionSlot {
         assert!(self.completed(), "retirement completion consumed");
         if let Some(pool) = self.recycle_pool {
-            drop(pool.recycle(self.owner.into_page()));
+            let pages = self.owner.into_page();
+            drop(if self.upload_copy {
+                pool.recycle_copy(pages)
+            } else {
+                pool.recycle(pages)
+            });
         }
         self.slot
     }

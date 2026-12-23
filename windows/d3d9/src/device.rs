@@ -49,7 +49,7 @@ use mtld3d_core::{
         is_dxt_format, linear_mip_size, linear_row_pitch, map_d3d_format, resolve_mip_levels,
     },
     ids::{BufferId, ProgramId, TextureId},
-    page_box::PageBox,
+    page_box::{PageBox, PageSource},
     passes::BackbufferContents,
     perf::{
         ApiPerfState, ApiPerfStorage, ApiTimer, BindSubCategory, CycleAddTimer, CycleSetTimer,
@@ -598,7 +598,7 @@ pub struct DeviceInner {
     ///
     /// Mirrors `coherent_seq`'s sharing. The encoder `fetch_add`s on intake
     /// and `fetch_sub`s on drain; the API thread reads it in
-    /// `alloc_pagebox_capped` to cap retention before a rename burst
+    /// `alloc_capped` to cap retention before a rename burst
     /// balloons PE-heap usage into 32-bit OOM territory.
     vbib_retained_bytes: Arc<AtomicU64>,
     /// Address-space watch state: this device's present-sampling counter and its watch thread.
@@ -648,7 +648,7 @@ pub struct DeviceInner {
     /// Proactive retention cap in bytes.
     ///
     /// When `vbib_retained_bytes + pending_retention_bytes` reaches this,
-    /// `alloc_pagebox_capped` drains (and, if still over, mid-frame-submits +
+    /// `alloc_capped` drains (and, if still over, mid-frame-submits +
     /// GPU-waits) before allocating, bounding peak PE-heap retention. This is
     /// the only bound on retained bytes; `0` removes it entirely.
     retention_cap_bytes: u64,
@@ -2366,6 +2366,20 @@ impl DeviceInner {
         self.encoder.mid_frame_submit_for_retention(frame)
     }
 
+    /// Allocate the copy an upload of a VB/IB's written bytes reads, under the retention cap.
+    ///
+    /// The program never sees these pages, so they come from the global
+    /// allocator and leave the range a native host names for `Lock` pointers
+    /// to the memory that has to be in it. The pool keeps them apart from the
+    /// backings then, and the cap counts both.
+    pub fn alloc_upload_copy_capped(&mut self, logical_len: usize) -> Result<PageBox, i32> {
+        self.encoder.status()?;
+        let encoder = &self.encoder;
+        let parked = crate::page_box_pool::PAGEBOX_POOL
+            .acquire_copy_or_retire(logical_len, || encoder.maintain_pending());
+        self.alloc_capped(parked, PageSource::Global, logical_len)
+    }
+
     /// Allocate a rename backing under the VB/IB retention cap.
     ///
     /// Recycle-pool hit (popped again after a lease retirement pass when the
@@ -2377,20 +2391,31 @@ impl DeviceInner {
     /// always too late to be the fix. The one exception is the system-memory
     /// copy a resource gets at creation, which a create answers with
     /// `E_OUTOFMEMORY` as D3D9 does; a rename is never a creation.
-    pub fn alloc_pagebox_capped(&mut self, logical_len: usize) -> Result<PageBox, i32> {
+    pub fn alloc_backing_capped(&mut self, logical_len: usize) -> Result<PageBox, i32> {
         self.encoder.status()?;
         // Recycle-pool fast path: a hit is a warm, still-committed box of
         // the same padded size, allocates nothing, and therefore skips the
         // retention-cap check below (which exists to bound allocations).
         // A miss first retires what native code has finished with, which
         // parks it in the pool, and pops again (`acquire_or_retire`).
-        let pool = &*crate::page_box_pool::PAGEBOX_POOL;
         let encoder = &self.encoder;
-        if let Some(b) = pool.acquire_or_retire(logical_len, || encoder.maintain_pending()) {
+        let parked = crate::page_box_pool::PAGEBOX_POOL
+            .acquire_or_retire(logical_len, || encoder.maintain_pending());
+        self.alloc_capped(parked, crate::platform::lock_pages(), logical_len)
+    }
+
+    /// The box the pool had parked, else a fresh one from `source` once the cap leaves room.
+    fn alloc_capped(
+        &mut self,
+        parked: Option<PageBox>,
+        source: PageSource,
+        logical_len: usize,
+    ) -> Result<PageBox, i32> {
+        if let Some(b) = parked {
             self.perf.state_mut().bump_vbib_pool_hit();
             return Ok(b);
         }
-        if pool.enabled() {
+        if crate::page_box_pool::PAGEBOX_POOL.enabled() {
             // Misses count only while the pool is on, so the A/B baseline
             // arm reads hit=0 miss=0 rather than all-miss.
             self.perf.state_mut().bump_vbib_pool_miss();
@@ -2413,10 +2438,7 @@ impl DeviceInner {
                 }
             }
         }
-        Ok(PageBox::new_uninit_in(
-            crate::platform::lock_pages(),
-            logical_len,
-        ))
+        Ok(PageBox::new_uninit_in(source, logical_len))
     }
 
     /// Swap in a fresh frame and send the full op list to the encoder.
@@ -4135,8 +4157,9 @@ impl Direct3DDevice9 {
             unsent_texture_destroys: 0,
             retired_while_failed: Vec::new(),
             upload_redirty: Arc::new(RedirtyQueue::new()),
+            // The program never sees a snapshot, so its chunks are not Lock memory.
             upload_snapshots: mtld3d_core::upload_snapshot::UploadSnapshots::new(
-                crate::platform::lock_pages(),
+                PageSource::Global,
             ),
             snapshot_dirty: SnapshotDirty::all(),
             snapshot_cache: ApiSnapshotCache::EMPTY,

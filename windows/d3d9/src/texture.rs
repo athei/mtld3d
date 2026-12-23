@@ -2721,6 +2721,16 @@ impl TextureInner {
         ))
     }
 
+    /// The pages behind one cube face level's staging, `None` when the cube has no such level.
+    fn cube_staging_pages(&self, face: u32, level: usize) -> Option<&PageBox> {
+        let index = self.cube_subresource_index(face, level)?;
+        self.cube
+            .as_deref()?
+            .staging
+            .get(index)
+            .map(|pages| &**pages)
+    }
+
     /// Mark a cube face as modified through its surface interface.
     ///
     /// The next bind uploads the face, and a later `UpdateTexture` sees the
@@ -5223,6 +5233,7 @@ extern "system" fn texture_lock_rect(
     let Some((ptr, pitch, _offset)) = ti.lock_region_ptr(level_u, dirty_rect, flags) else {
         return D3DERR_INVALIDCALL;
     };
+    crate::page_box_pool::debug_assert_lock_memory(&ti.staging[level_u]);
     ti.level_authority.staging_wrote(0, level_u);
     ti.stash_lock(level_u, read_only, no_dirty, dirty_rect);
 
@@ -6800,6 +6811,7 @@ extern "system" fn volume_lock_box(
     if !read_only {
         inner.prepare_staging_write(0, lvl, false);
     }
+    crate::page_box_pool::debug_assert_lock_memory(&inner.staging[lvl]);
     let ptr = inner.staging[lvl].as_ptr().cast_mut();
     // Record the lock only after all validation passed, so a rejected LockBox
     // leaves the per-level state untouched.
@@ -7467,6 +7479,9 @@ pub fn cube_lock_rect_any_usage(
     let Some((ptr, pitch)) = ti.cube_lock_region_ptr(face, level_u, dirty_rect, flags) else {
         return D3DERR_INVALIDCALL;
     };
+    if let Some(pages) = ti.cube_staging_pages(face, level_u) {
+        crate::page_box_pool::debug_assert_lock_memory(pages);
+    }
     ti.level_authority.staging_wrote(face, level_u);
     ti.cube_stash_lock(
         face,

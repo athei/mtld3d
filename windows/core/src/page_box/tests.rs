@@ -328,13 +328,25 @@ fn a_box_from_a_heap_of_its_own_frees_to_that_heap() {
         "padded as from the global allocator"
     );
     assert!(
-        zeroed.is_native_owned() && uninit.is_native_owned(),
+        zeroed.is_from(source) && uninit.is_from(source),
         "the recycle pool may park them"
     );
     assert_eq!(heap.counts(), (2, 0), "both came from the heap");
     drop(zeroed);
     drop(uninit);
     assert_eq!(heap.counts(), (2, 2), "both went back to it");
+}
+
+#[test]
+fn a_box_names_the_source_it_came_from() {
+    let (heap, other) = (CountingHeap::leak(false), CountingHeap::leak(false));
+    let own = PageBox::new_uninit_in(PageSource::Heap(heap), 10);
+    assert!(own.is_from(PageSource::Heap(heap)));
+    assert!(!own.is_from(PageSource::Heap(other)), "another heap");
+    assert!(!own.is_from(PageSource::Global));
+    let global = PageBox::new_uninit(10);
+    assert!(global.is_from(PageSource::Global));
+    assert!(!global.is_from(PageSource::Heap(heap)));
 }
 
 #[test]

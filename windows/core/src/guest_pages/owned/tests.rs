@@ -1,7 +1,7 @@
 use super::GuestOwnedPageLease;
 use crate::{
     guest_completions::{CompletionDrain, CompletionPool},
-    page_box::{PAGE_SIZE, PageBox},
+    page_box::{PAGE_SIZE, PageBox, PageSource},
     page_box_pool::PageBoxPool,
 };
 
@@ -34,10 +34,33 @@ fn retired_vbib_returns_original_pages_and_contents_to_guest_pool() {
     assert!(lease.completed());
     cells.recycle(lease.into_slot());
     let reused = pool.acquire(12).expect("original guest pages returned");
-    assert!(reused.is_native_owned());
+    assert!(reused.is_from(PageSource::Global));
     assert_eq!(reused.as_ptr(), address);
     // SAFETY: the first byte was initialized and no native consumer retains the allocation.
     assert_eq!(unsafe { reused.as_ptr().read() }, 73);
+}
+
+/// A retired upload copy parks for the next copy, never for a rename, under a heap of its own.
+#[test]
+fn a_retired_upload_copy_never_comes_back_as_a_backing() {
+    static HEAP: std::alloc::System = std::alloc::System;
+    let pool = Box::leak(Box::new(PageBoxPool::with_source(
+        PAGE_SIZE * 2,
+        PageSource::Heap(&HEAP),
+    )));
+    let cells = CompletionPool::new();
+    let copy = PageBox::new_uninit(PAGE_SIZE);
+    let address = copy.as_ptr();
+    let lease = GuestOwnedPageLease::for_upload_copy(copy, &cells, Some(pool));
+    // SAFETY: this fixture has no native consumers or prior GPU work.
+    unsafe { lease.cancel_unadopted() };
+    cells.drain(&mut CompletionDrain::default(), 16, |_| {});
+    cells.recycle(lease.into_slot());
+    assert!(pool.acquire(PAGE_SIZE).is_none(), "no rename takes it");
+    let next = pool
+        .acquire_copy_or_retire(PAGE_SIZE, || ())
+        .expect("the next copy takes it");
+    assert_eq!(next.as_ptr(), address);
 }
 
 #[test]
