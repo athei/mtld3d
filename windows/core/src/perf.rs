@@ -1102,7 +1102,7 @@ struct FrameCounters {
     pagebox_free_bytes: u64,
     /// Padded bytes behind `pool_recycled`.
     pool_recycled_bytes: u64,
-    /// Padded bytes parked in `d3d9.dll`'s page-box pool at the drain, both lanes.
+    /// Padded bytes parked in `d3d9.dll`'s page-box pool at the drain, every lane.
     pool_parked_bytes: u64,
     /// `PageBox` allocations `d3d9.dll` made since the previous drain, as `pagebox_alloc_bytes`.
     pagebox_allocs: u32,

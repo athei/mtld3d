@@ -102,6 +102,18 @@ impl LockWindow {
         read(&state.reserves)
     }
 
+    /// The bytes handed out so far: the lengths of the served calls.
+    #[must_use]
+    pub fn reserved_bytes(&self) -> usize {
+        self.with_reserves(|calls| {
+            calls
+                .iter()
+                .filter(|call| call.base != 0)
+                .map(|call| call.len)
+                .sum()
+        })
+    }
+
     /// Serve one call: the next block of `len` bytes aligned to `align`, or null.
     fn serve(&self, len: usize, align: usize) -> *mut c_void {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);

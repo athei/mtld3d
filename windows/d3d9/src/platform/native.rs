@@ -173,8 +173,10 @@ unsafe fn is_own_device(device: *mut c_void) -> bool {
 
 /// Where Lock memory comes from: the host's source once named, else the global allocator.
 pub fn lock_pages() -> PageSource {
+    /// The one address `PageBox::is_from` knows the heap by; the state is in the C++ instance.
+    static HEAP: LockHeap = LockHeap;
     if mtld3d_lock_memory::has_source() {
-        PageSource::Heap(&LockHeap)
+        PageSource::Heap(&HEAP)
     } else {
         PageSource::Global
     }

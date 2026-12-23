@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use super::{GuestPageLease, LeaseOnlyPages};
 use crate::{
-    page_box::{PAGE_SIZE, PageBox, PageBoxRead},
+    page_box::{PAGE_SIZE, PageBox, PageBoxRead, PageSource},
     page_box_pool::PageBoxPool,
 };
 
@@ -84,7 +84,7 @@ fn native_pool_rejects_borrowed_guest_allocation() {
     let native = Arc::clone(read.backing());
     drop(read);
     let native = Arc::try_unwrap(native).unwrap_or_else(|_| panic!("sole native cached owner"));
-    assert!(!native.is_native_owned());
+    assert!(!native.is_from(PageSource::Global));
     let returned = pool
         .recycle(native)
         .expect("guest allocations cannot enter native pool");

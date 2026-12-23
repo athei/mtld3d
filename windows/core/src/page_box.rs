@@ -506,13 +506,18 @@ impl PageBox {
         }
     }
 
-    /// Whether the allocating runtime can park this box in its recycle pool.
+    /// Whether these pages came from `source`, and so free to it.
+    ///
+    /// A guest lease owns no allocation, so it comes from no source.
     #[must_use]
-    pub const fn is_native_owned(&self) -> bool {
-        matches!(
-            self.ownership,
-            PageOwnership::Native(_) | PageOwnership::Heap(..)
-        )
+    pub fn is_from(&self, source: PageSource) -> bool {
+        match (&self.ownership, source) {
+            (PageOwnership::Native(_), PageSource::Global) => true,
+            (PageOwnership::Heap(_, own), PageSource::Heap(heap)) => {
+                core::ptr::addr_eq(core::ptr::from_ref(*own), core::ptr::from_ref(heap))
+            }
+            _ => false,
+        }
     }
 
     /// Address of the fixed-width reader count kept alive by a page lease.

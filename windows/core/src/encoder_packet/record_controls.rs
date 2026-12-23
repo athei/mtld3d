@@ -874,8 +874,11 @@ impl CaptureControl for crate::encoder_data::StageUploadOp {
             EncoderOpcode::StageUpload,
             self,
             |v, destination, owners| {
-                let lease =
-                    GuestOwnedPageLease::new(v.page_box, owners.completion_pool, recycle_pool);
+                let lease = GuestOwnedPageLease::for_upload_copy(
+                    v.page_box,
+                    owners.completion_pool,
+                    recycle_pool,
+                );
                 let page = lease.descriptor();
                 owners.owned_pages.push(lease);
                 crate::encoder_records::write(
