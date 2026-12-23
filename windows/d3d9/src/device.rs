@@ -163,7 +163,7 @@ const DEPTH_TRACE_TARGET: &str = "mtld3d::d3d9::depth";
 ///
 /// A plain device answers `E_NOINTERFACE` for `IID_IDirect3DDevice9Ex`, so a
 /// caller that follows COM never reaches past the base slots on one.
-static DIRECT3D_DEVICE9_VTBL: IDirect3DDevice9ExVtbl = IDirect3DDevice9ExVtbl {
+pub static DIRECT3D_DEVICE9_VTBL: IDirect3DDevice9ExVtbl = IDirect3DDevice9ExVtbl {
     base: IDirect3DDevice9Vtbl {
         query_interface: device_query_interface,
         add_ref: device_add_ref,
@@ -735,10 +735,15 @@ pub struct DeviceInner {
     /// A `Reset` compares its resolved interval against this, so one that
     /// does not move the pacing sends no thunk.
     layer_pacing: LayerPacing,
-    /// `Some(v)` if `IDirect3DDevice9::Reset` changed `PresentationInterval` since the last frame.
+    /// The frame limit in Hz the pacing is resolved with, `0` for none.
+    ///
+    /// `present.maxFps` until the native library's `mtld3d_set_max_fps` sets
+    /// another; a `Reset` keeps it.
+    max_fps: u32,
+    /// `Some(v)` if a `Reset` or a new frame limit changed the pacing since the last frame.
     ///
     /// Consumed by `stamp_and_swap` and applied by the encoder thread on the
-    /// first frame sent after the Reset, before that frame's own
+    /// first frame sent after the change, before that frame's own
     /// `nextDrawable`, matching the spec's "next Present" timing.
     pending_pacing: Option<LayerPacing>,
     /// The gamma ramp the application last set, identity until it sets one.
@@ -3454,8 +3459,25 @@ impl DeviceInner {
     /// divided interval keeps the vsync request and moves the ceiling, and a
     /// fullscreen `Reset` that changes only the requested refresh rate moves
     /// the mode rate alone, so the comparison is over all three.
-    pub const fn queue_pacing_change(&mut self, pacing: LayerPacing) {
+    const fn queue_pacing_change(&mut self, pacing: LayerPacing) {
         self.pending_pacing = mtld3d_core::present::queued_pacing(self.layer_pacing, pacing);
+    }
+
+    /// The frame limit in Hz the device paces with, `0` for none.
+    pub const fn max_fps(&self) -> u32 {
+        self.max_fps
+    }
+
+    /// Take `max_fps` as the frame limit and queue the pacing it makes with the present parameters.
+    ///
+    /// A device without a layer only keeps the limit, for the attach a later
+    /// `Reset` makes.
+    pub fn pace_with(&mut self, max_fps: u32) {
+        self.max_fps = max_fps;
+        if !self.layer_handle.is_null() {
+            let pacing = resolve_layer_pacing(&self.present_params, max_fps, &self.config);
+            self.queue_pacing_change(pacing);
+        }
     }
 
     /// Drive the encoder thread to run `reset_cleanup`.
@@ -3948,6 +3970,7 @@ impl Direct3DDevice9 {
             perf: ApiPerfStorage::new(),
             pending_retention_bytes: 0,
             retention_cap_bytes: info.config.vbib_retention_cap_bytes,
+            max_fps: info.config.present_max_fps,
             config: info.config,
             point_size: info.render_states[D3DRS_POINTSIZE as usize],
             render_states: info.render_states,
@@ -4013,6 +4036,11 @@ impl Direct3DDevice9 {
             refcount: 1,
             inner,
         }
+    }
+
+    /// Whether the last `Release` ran: the shell is left, the inner is gone.
+    pub const fn is_released(&self) -> bool {
+        self.refcount == 0
     }
 
     pub fn inner(&self) -> &'static mut DeviceInner {
@@ -4705,7 +4733,7 @@ pub fn device_api_lock(this: *mut c_void) -> ApiGuard {
     let Some(obj) = (unsafe { InPtr::<Direct3DDevice9>::opt(this) }) else {
         return ApiGuard::NOOP;
     };
-    if obj.refcount == 0 {
+    if obj.is_released() {
         return ApiGuard::NOOP;
     }
     let Some(lock) = obj.inner().api_lock else {
@@ -6177,8 +6205,8 @@ fn reset_impl(this: *mut c_void, present_params: *mut c_void, call: ResetCall) -
     //    queues nothing: the layer would be written the value it holds, and
     //    the write costs a thunk, a store on the attachment record and a
     //    main-thread walk.
-    if !retargeted && !dev.layer_handle.is_null() {
-        dev.queue_pacing_change(resolve_layer_pacing(&pp, &dev.config));
+    if !retargeted {
+        dev.pace_with(dev.max_fps());
     }
 
     // Info only for a Reset that changed what the device presents with, that
@@ -6432,6 +6460,7 @@ fn retarget_device_window(
         hwnd as u64,
         dev.device_handle,
         pp,
+        dev.max_fps,
         &config,
         dev.cursor.sinks(),
     );
@@ -17425,7 +17454,8 @@ pub fn warn_present_params_fields_once(pp: &mtld3d_types::D3DPRESENT_PARAMETERS)
 ///
 /// `ONE` and `DEFAULT` ask for display-rate vsync and `IMMEDIATE` for none.
 /// `TWO`, `THREE` and `FOUR` ask for vsync under a ceiling of the refresh
-/// rate over two, three and four, folded with `present.maxFps` into the one
+/// rate over two, three and four, folded with the frame limit `max_fps`
+/// ([`DeviceInner::max_fps`], `present.maxFps` at creation) into the one
 /// ceiling that crosses the PE/Unix boundary. The rate divided is the one
 /// `GetDisplayMode` reports for `pp`, which is the one the application saw.
 /// A fullscreen vsync device also hands on the refresh rate its request
@@ -17439,6 +17469,7 @@ pub fn warn_present_params_fields_once(pp: &mtld3d_types::D3DPRESENT_PARAMETERS)
 /// helper itself stays host-testable without pulling in `log` plumbing.
 pub fn resolve_layer_pacing(
     pp: &mtld3d_types::D3DPRESENT_PARAMETERS,
+    max_fps: u32,
     cfg: &Mtld3dConfig,
 ) -> LayerPacing {
     use mtld3d_core::present::{
@@ -17470,7 +17501,7 @@ pub fn resolve_layer_pacing(
     layer_pacing_for(
         interval,
         refresh_hz,
-        cfg.present_max_fps,
+        max_fps,
         requested_mode_rate(pp),
         cfg.present_clock_micro_hz,
     )

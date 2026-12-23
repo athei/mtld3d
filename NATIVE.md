@@ -51,7 +51,7 @@ quarantine mark of a browser download. This removes the mark:
 xattr -d com.apple.quarantine libd3d9.dylib
 ```
 
-It exports these four functions and no other symbol:
+It exports these five functions and no other symbol:
 
 ```c
 IDirect3D9 *Direct3DCreate9(UINT SDKVersion);
@@ -59,6 +59,7 @@ HRESULT Direct3DCreate9Ex(UINT SDKVersion, IDirect3D9Ex **ppD3D);
 IDirect3D8 *Direct3DCreate8(UINT SDKVersion);
 HRESULT mtld3d_set_lock_memory_source(void *(*reserve)(void *user, size_t len, size_t align),
                                       void *user);
+HRESULT mtld3d_set_max_fps(void *device, UINT hz);
 ```
 
 - `SDKVersion` is not checked.
@@ -71,6 +72,10 @@ HRESULT mtld3d_set_lock_memory_source(void *(*reserve)(void *user, size_t len, s
   cannot be made.
 - `mtld3d_set_lock_memory_source` is optional; [Lock memory](#lock-memory)
   describes it.
+- `mtld3d_set_max_fps` changes a device's frame rate limit while it runs;
+  [Frame rate limit](#frame-rate-limit) describes it.
+- A host that also runs with an older library looks the two `mtld3d_`
+  functions up with `dlsym`, which returns NULL for one it lacks.
 
 The library's cursor is an `NSCursor` subclass it registers with the
 Objective-C runtime under the fixed name `Mtld3dViewCursor` when it first
@@ -245,6 +250,41 @@ When `reserve` returns NULL:
   takes new memory, panics. The library installs no panic hook, as the
   first-call setup above says: Rust's panic message goes to stderr, then the
   process aborts with `SIGABRT`.
+
+## Frame rate limit
+
+`mtld3d_set_max_fps(device, hz)` sets the device's frame rate limit in Hz from
+the next `Present` on. `device` is an `IDirect3DDevice9`, an
+`IDirect3DDevice9Ex` or an `IDirect3DDevice8` of the library.
+
+- It takes the place of `present.maxFps`, which stays the value every device
+  starts with. A `Reset` keeps the limit that was set.
+- 0 removes the limit.
+- As with `present.maxFps`, the lower of the limit and the rate of the
+  presentation interval applies, and under `present.clock` it limits only
+  `D3DPRESENT_INTERVAL_IMMEDIATE`.
+- It returns `D3D_OK`, or `D3DERR_INVALIDCALL` for NULL and for an object that
+  is no device of the library.
+
+When a new limit takes effect:
+
+- The library derives the new time between presents on the main thread, so the
+  first `Present` after the call can still be paced by the old limit when the
+  main thread does not run its run loop before that frame is presented.
+- A frame given to `Present` before the call is not taken back. One that
+  already waits for its time waits it out under the old limit.
+
+Threads:
+
+- It follows the rule of the device's own methods, so another thread may call
+  it on a `D3DCREATE_MULTITHREADED` device. A device without the flag has no
+  lock to wait for.
+- With the flag it waits for a `Present` or `Reset` in progress on another
+  thread. Behind a `Present` that is usually about one frame, 200 ms at 5 Hz,
+  longer when the render thread takes the lock again first.
+- The main thread must not call it while another thread may be in
+  `CreateDevice`, `Reset` or the last `Release` of that device: those wait for
+  the main thread, so both would wait forever ([Threads](#threads)).
 
 ## Back buffer size
 

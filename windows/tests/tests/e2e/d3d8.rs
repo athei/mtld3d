@@ -52,14 +52,16 @@ macro_rules! release {
 }
 
 /// A D3D8 device on a window of its own, and the factory that made it.
-struct Device8 {
+pub struct Device8 {
     d3d: *mut c_void,
-    device: *mut c_void,
+    /// The `IDirect3DDevice8`, live until [`Self::finish`].
+    pub device: *mut c_void,
     window: usize,
 }
 
 impl Device8 {
-    fn new() -> Self {
+    /// A device made with hardware vertex processing and no other flag.
+    pub fn new() -> Self {
         Self::with_flags(D3DCREATE_HARDWARE_VERTEXPROCESSING)
     }
 
@@ -193,7 +195,7 @@ impl Device8 {
     }
 
     /// Release the device and the factory, checking both reach zero.
-    fn finish(self) {
+    pub fn finish(self) {
         assert_eq!(release!(self.device), 0, "the device's last reference");
         assert_eq!(release!(self.d3d), 0, "the factory's last reference");
         destroy_window(self.window);

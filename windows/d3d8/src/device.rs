@@ -179,6 +179,23 @@ impl Device8 {
         }
     }
 
+    /// The D3D9 device of `device`, `None` unless it is a `Device8` that is not torn down.
+    ///
+    /// # Safety
+    /// `device` is null or points at a live COM object, whose first word is its vtable.
+    pub unsafe fn inner_of(device: *mut c_void) -> Option<*mut c_void> {
+        if device.is_null() {
+            return None;
+        }
+        // SAFETY: the caller's contract; a COM object is aligned for its first word.
+        let vtbl = unsafe { device.cast::<*const c_void>().read() };
+        if !core::ptr::addr_eq(vtbl, &raw const VTBL) || Self::is_torn_down(device.cast()) {
+            return None;
+        }
+        // SAFETY: the vtable says `device` is one of ours, and it is live.
+        Some(unsafe { VtableThis::<Self>::new(device) }.inner)
+    }
+
     /// Whether `device` was torn down, its D3D9 device gone, while a child keeps it allocated.
     pub fn is_torn_down(device: *mut Self) -> bool {
         // SAFETY: the caller's child holds `device` allocated.

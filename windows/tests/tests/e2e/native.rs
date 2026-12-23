@@ -3,8 +3,9 @@
 //! A test lives here when it checks what only `libd3d9.dylib` does: the
 //! refusals of what a host owns or the build leaves out, a back buffer that
 //! follows its `NSView`, the `NSCursor` the layer puts over its view, the
-//! threads `AppKit` work runs on, and the host's Lock memory source. The
-//! tests reach `AppKit` and the source only through `mtld3d_tests::os`. A
+//! threads `AppKit` work runs on, the host's Lock memory source and the
+//! frame limit a host sets on a running device. The tests reach `AppKit` and
+//! those exports only through `mtld3d_tests::os`. A
 //! test that counts the drawables its presents acquired, reads `AppKit`'s
 //! current cursor, which belongs to the process, or names a Lock memory
 //! source, which a process names once, runs its workload in a child process
@@ -24,6 +25,7 @@ use crate::device::{
 };
 
 mod cursor;
+mod frame_limit;
 mod lifecycle;
 mod lock_memory;
 mod refusals;
@@ -49,8 +51,9 @@ pub fn in_drawable_child(child: &str, workload: impl FnOnce()) {
 /// Run `workload` in a child process of its own with the suite's configuration.
 ///
 /// For a test that reads or sets `AppKit`'s current cursor, which belongs to
-/// the process, so another test's cursor cannot be read as its own, and for
-/// one that names the process's Lock memory source.
+/// the process, so another test's cursor cannot be read as its own, for one
+/// that names the process's Lock memory source, and for one that counts lines
+/// of the process log.
 pub fn in_plain_child(child: &str, workload: impl FnOnce()) {
     in_child(child, PRIVATE_LOG_FILTER, "", workload);
 }
