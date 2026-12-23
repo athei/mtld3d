@@ -2904,7 +2904,8 @@ NATIVE_D3D_DYLIB_REL = windows/target/native/$(UNIX_NATIVE_TARGET)/$(PROFILE)/li
 NATIVE_D3D_DYLIB = $(CURDIR)/$(NATIVE_D3D_DYLIB_REL)
 # The symbols `libd3d9.dylib` exports, and the only ones it may: the link
 # exports these and NATIVE_EXPORT_GATE fails a dylib that exports another.
-NATIVE_D3D_EXPORTS := _Direct3DCreate9 _Direct3DCreate9Ex _Direct3DCreate8 _mtld3d_set_lock_memory_source
+NATIVE_D3D_EXPORTS := _Direct3DCreate9 _Direct3DCreate9Ex _Direct3DCreate8 _mtld3d_set_lock_memory_source \
+	_mtld3d_set_max_fps
 # Writes the `.dSYM` of a staged or bundled dylib; a variable so the
 # Makefile's own tests can stage a file that is no Mach-O image.
 DSYMUTIL := dsymutil

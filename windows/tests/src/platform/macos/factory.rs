@@ -59,11 +59,33 @@ pub fn set_lock_memory_source() -> Option<SetLockMemorySource> {
     FACTORY.set_lock_memory_source
 }
 
+/// `mtld3d_set_max_fps(device, hz)` of the library beside the test executable.
+///
+/// # Safety
+///
+/// The export's contract: `device` is null or points at a live COM object,
+/// and the call keeps the device's threading rule.
+///
+/// # Panics
+///
+/// Panics when the library has no such export.
+#[must_use]
+pub unsafe fn set_max_fps(device: *mut c_void, hz: u32) -> i32 {
+    let set = FACTORY
+        .set_max_fps
+        .unwrap_or_else(|| panic!("{} exports no mtld3d_set_max_fps", FACTORY.path.display()));
+    // SAFETY: the caller's contract is the export's.
+    unsafe { set(device, hz) }
+}
+
 /// A Lock memory source: `reserve(user, len, align)`.
 pub type Reserve = unsafe extern "C" fn(*mut c_void, usize, usize) -> *mut c_void;
 
 /// The signature of `mtld3d_set_lock_memory_source`.
 pub type SetLockMemorySource = unsafe extern "system" fn(Option<Reserve>, *mut c_void) -> i32;
+
+/// The signature of `mtld3d_set_max_fps`.
+type SetMaxFps = unsafe extern "system" fn(*mut c_void, u32) -> i32;
 
 /// Fail unless the factory the harness called is the library beside the executable.
 ///
@@ -122,6 +144,7 @@ struct Factory {
     create9_ex: Option<unsafe extern "system" fn(u32, *mut *mut c_void) -> i32>,
     create8: Option<unsafe extern "system" fn(u32) -> *mut c_void>,
     set_lock_memory_source: Option<SetLockMemorySource>,
+    set_max_fps: Option<SetMaxFps>,
 }
 
 impl Factory {
@@ -162,6 +185,10 @@ impl Factory {
             unsafe { library.get::<SetLockMemorySource>(b"mtld3d_set_lock_memory_source\0") }
                 .map(|symbol| *symbol)
                 .ok();
+        // SAFETY: the native build's `mtld3d_set_max_fps` has this signature.
+        let set_max_fps = unsafe { library.get::<SetMaxFps>(b"mtld3d_set_max_fps\0") }
+            .map(|symbol| *symbol)
+            .ok();
         Self {
             path,
             _library: library,
@@ -169,6 +196,7 @@ impl Factory {
             create9_ex,
             create8,
             set_lock_memory_source,
+            set_max_fps,
         }
     }
 }

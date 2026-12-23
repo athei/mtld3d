@@ -402,9 +402,9 @@ does less than the build Wine loads:
   `left4dead` and `postal2` profiles can match, `dungeon-siege-2` and
   `postal2` by their Steam identity alone.
 - No adapter monitor, and a zero adapter LUID.
-- Four exported symbols, the three factories (`Direct3DCreate9`,
-  `Direct3DCreate9Ex`, `Direct3DCreate8`) and
-  `mtld3d_set_lock_memory_source`, and one copy of the library per process.
+- Five exported symbols, the three factories (`Direct3DCreate9`,
+  `Direct3DCreate9Ex`, `Direct3DCreate8`), `mtld3d_set_lock_memory_source`
+  and `mtld3d_set_max_fps`, and one copy of the library per process.
   Of `d3d8.dll`'s exports only `Direct3DCreate8` is there.
 - The unix side's latency-critical activity is declared in the host process.
 - No crash handler and no panic hook are installed: the process's signals

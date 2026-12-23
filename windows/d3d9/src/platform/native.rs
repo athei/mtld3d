@@ -17,10 +17,14 @@ use mtld3d_core::{
     shared_texture::{RECORD_LEN, RecordReadError, ShareCreateError},
 };
 use mtld3d_lock_memory::{LockHeap, Reserve};
-use mtld3d_shared::identity;
+use mtld3d_shared::{InPtr, identity};
 use mtld3d_types::{D3D_OK, D3DERR_INVALIDCALL, STATUS_NOT_SUPPORTED};
 
-use crate::{LOG_TARGET, create9, create9_ex, surface::SurfaceDcSource};
+use crate::{
+    LOG_TARGET, create9, create9_ex,
+    device::{DIRECT3D_DEVICE9_VTBL, Direct3DDevice9, device_api_lock},
+    surface::SurfaceDcSource,
+};
 
 #[path = "native/cursor.rs"]
 pub mod cursor;
@@ -112,6 +116,59 @@ pub unsafe extern "system" fn set_lock_memory_source(
     } else {
         D3DERR_INVALIDCALL
     }
+}
+
+/// `mtld3d_set_max_fps`: the frame limit of `device` in Hz from the next `Present`, `0` for none.
+///
+/// It takes the place of `present.maxFps`, which every device starts with,
+/// and travels as a `Reset`'s pacing does ([`DeviceInner::pace_with`]).
+/// `D3D_OK`, or `D3DERR_INVALIDCALL` for null, for an object that is no
+/// device of this library and for a released `IDirect3DDevice9`. NATIVE.md
+/// gives the host the contract.
+///
+/// # Safety
+///
+/// `device` is null or points at a live COM object, and the call keeps the
+/// device's threading rule: one thread, or `D3DCREATE_MULTITHREADED`.
+///
+/// [`DeviceInner::pace_with`]: crate::device::DeviceInner::pace_with
+#[unsafe(export_name = "mtld3d_set_max_fps")]
+pub unsafe extern "system" fn set_max_fps(device: *mut c_void, hz: u32) -> i32 {
+    // SAFETY: the caller's contract is `device9_of`'s.
+    let device9 = unsafe { d3d8::device9_of(device) }.unwrap_or(device);
+    // SAFETY: the caller's contract is `is_own_device`'s; a D3D8 device's
+    // D3D9 device is live too.
+    if !unsafe { is_own_device(device9) } {
+        mtld3d_shared::log_once_warn!(
+            target: LOG_TARGET,
+            "reject mtld3d_set_max_fps({device:p}, {hz}) → INVALIDCALL (no device of this library)"
+        );
+        return D3DERR_INVALIDCALL;
+    }
+    let _api = device_api_lock(device9);
+    // SAFETY: `is_own_device` found this library's device vtable at the pointer.
+    let Some(obj) = (unsafe { InPtr::<Direct3DDevice9>::opt(device9) }) else {
+        return D3DERR_INVALIDCALL;
+    };
+    if obj.is_released() {
+        return D3DERR_INVALIDCALL;
+    }
+    obj.inner().pace_with(hz);
+    D3D_OK
+}
+
+/// Whether `device` is an `IDirect3DDevice9` of this library, told by its vtable.
+///
+/// # Safety
+///
+/// `device` is null or points at a live COM object, whose first word is its vtable.
+unsafe fn is_own_device(device: *mut c_void) -> bool {
+    if device.is_null() {
+        return false;
+    }
+    // SAFETY: the caller's contract; a COM object is aligned for its first word.
+    let vtbl = unsafe { device.cast::<*const c_void>().read() };
+    core::ptr::addr_eq(vtbl, &raw const DIRECT3D_DEVICE9_VTBL)
 }
 
 /// Where Lock memory comes from: the host's source once named, else the global allocator.

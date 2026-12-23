@@ -37,11 +37,12 @@ pub use factory::{check_layer_loaded, direct3d_create8, direct3d_create9, direct
 pub use memory::{GuardedSlice, MemorySample};
 pub use window::{client_size, create_window, destroy_window, resize_window};
 
-/// What only the macOS side reaches: the main thread, the layer's `AppKit` state, Lock memory.
+/// What only the macOS side reaches: the main thread, `AppKit` state, the library's own exports.
 ///
 /// The tests of `tests/e2e/native/` use it to hold the main thread, add
 /// views of their own, read the tracking areas and cursors the layer puts
-/// on a view, and hand the layer a Lock memory source.
+/// on a view, hand the layer a Lock memory source, and change a device's
+/// frame limit.
 pub mod os {
     pub use super::{
         OsWindowStyle,
@@ -52,6 +53,7 @@ pub mod os {
             frame_points, layer_area_count, remove_subview, send_cursor_update,
             set_sentinel_cursor, subviews, tracking_area_owner_reads, view_pixels, window_of,
         },
+        factory::set_max_fps,
         lock_memory::{LockWindow, WindowReserve},
         main_thread::{MainThreadHold, hold_main_thread, is_main_thread, run_on_main},
     };

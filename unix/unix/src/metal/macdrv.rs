@@ -908,22 +908,22 @@ pub fn run_on_main_thread_async<F: FnOnce() + Send + 'static>(f: F) {
     }
 }
 
-/// Apply a runtime change to the guest's vsync request.
+/// Apply a runtime change to a device's pacing.
 ///
-/// The D3D9 Reset path honouring a change of the pacing the PE side resolves
-/// from `D3DPRESENT_PARAMETERS` (the interval, or a fullscreen request's
-/// refresh rate), run by the encoder thread on the first frame after the
-/// Reset. The layer's `displaySyncEnabled` stays `false` from attach time
-/// onward; what changes is the present-throttle duration on the layer's
-/// attachment record, consulted at the present site. The encoder thread
-/// latches the new pacing on the record (the PE side re-sends the
-/// `present.maxFps` cap so it survives Resets) and queues the same
-/// main-thread reconciliation the display-follow poll uses, which walks to
-/// the window's own screen and re-derives the throttle from the latched
-/// pacing ([`follow_screen_present_throttle`]). So the panel is the one under
-/// the window rather than the main screen, nothing here touches `AppKit` off
-/// the main thread, and the new throttle is live within one present. A
-/// device's Reset re-paces that device alone.
+/// The change comes from a D3D9 Reset, whose `D3DPRESENT_PARAMETERS` move the
+/// interval or a fullscreen request's refresh rate, or from a new frame limit
+/// (the native library's `mtld3d_set_max_fps`). The encoder thread runs it on
+/// the first frame after either. The layer's `displaySyncEnabled` stays
+/// `false` from attach time onward; what changes is the present-throttle
+/// duration on the layer's attachment record, consulted at the present site.
+/// The encoder thread latches the new pacing on the record (the PE side sends
+/// the device's frame limit with every change, so it survives Resets) and
+/// queues the same main-thread reconciliation the display-follow poll uses,
+/// which walks to the window's own screen and re-derives the throttle from
+/// the latched pacing ([`follow_screen_present_throttle`]). So the panel is
+/// the one under the window rather than the main screen, nothing here touches
+/// `AppKit` off the main thread, and the new throttle is live within one
+/// present. A device's change re-paces that device alone.
 ///
 /// The hop is the asynchronous one, and has to be: the encoder thread is what
 /// the API thread waits on from inside `Present`, and winemac's main thread can
@@ -951,9 +951,9 @@ pub fn set_display_sync_enabled(
     att.set_pacing_bits(pack_pacing(pacing));
     att.set_clock_rate(clock_micro_hz);
     // The counterpart of the attach line, so a log says which present the
-    // guest's pacing change reached the layer on. One line per Reset that
-    // changed the pacing, off the encoder thread, not per frame. A layer
-    // without a clock logs the line it always did.
+    // pacing change reached the layer on. One line per Reset or new frame
+    // limit that changed the pacing, off the encoder thread, not per frame. A
+    // layer without a clock logs the line it always did.
     let clock = if clock_micro_hz == 0 {
         String::new()
     } else {

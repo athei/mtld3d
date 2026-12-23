@@ -1909,7 +1909,14 @@ fn create_device_impl(args: &CreateDeviceArgs) -> i32 {
     // The words the unix side publishes into for this device, boxed so their
     // addresses hold for the device's lifetime; owned by its cursor state.
     let display_sinks = Box::new(crate::device::cursor::DisplaySinks::new());
-    let layer_params = attach_metal_layer(hwnd, cq_params.device_handle, &pp, cfg, &display_sinks);
+    let layer_params = attach_metal_layer(
+        hwnd,
+        cq_params.device_handle,
+        &pp,
+        cfg.present_max_fps,
+        cfg,
+        &display_sinks,
+    );
     crate::platform::ask_missed_resize(
         hwnd as *mut c_void,
         client,
@@ -2186,15 +2193,16 @@ fn create_device_impl(args: &CreateDeviceArgs) -> i32 {
 /// `AttachMetalLayerParams` with `view_handle == 0`, which the rest of
 /// `CreateDevice` treats as "no presentation surface" rather than an error.
 /// Failures to attach when an HWND is present are also non-fatal: the device
-/// works, but Present is a no-op.
+/// works, but Present is a no-op. `max_fps` is the device's frame limit.
 pub fn attach_metal_layer(
     hwnd: u64,
     device_handle: MetalHandle<MTLDeviceKind>,
     pp: &D3DPRESENT_PARAMETERS,
+    max_fps: u32,
     cfg: &Mtld3dConfig,
     sinks: &crate::device::cursor::DisplaySinks,
 ) -> AttachMetalLayerParams {
-    let pacing = crate::device::resolve_layer_pacing(pp, cfg);
+    let pacing = crate::device::resolve_layer_pacing(pp, max_fps, cfg);
     let mut layer_params = AttachMetalLayerParams {
         hwnd,
         device_handle,
