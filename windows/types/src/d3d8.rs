@@ -768,6 +768,19 @@ pub struct IMtld3dPrivateVtbl {
     /// object answers `D3DERR_INVALIDCALL`.
     pub create_image_surface:
         unsafe extern "system" fn(*mut c_void, u32, u32, u32, *mut *mut c_void) -> i32,
+    /// `d3d8.dll` released a reference on the device and holds this many of those left itself.
+    ///
+    /// The device leaves fullscreen when managed textures alone hold the
+    /// rest. From then on it calls the function with the context after it
+    /// whenever a child gave a reference back and others are left, inside
+    /// its API lock, so that `d3d8.dll` can end it: a texture that moved here
+    /// from another device names that one there. A child object does nothing.
+    pub frontend_released: unsafe extern "system" fn(
+        *mut c_void,
+        u32,
+        unsafe extern "system" fn(*mut c_void),
+        *mut c_void,
+    ),
 }
 
 /// The slots every D3D9 resource, surface and volume opens with, through its private data.
@@ -809,6 +822,6 @@ pub struct IDirect3DBaseTexture9Head {
     pub get_level_count: unsafe extern "system" fn(*mut c_void) -> u32,
 }
 
-const _: () = assert!(core::mem::size_of::<IMtld3dPrivateVtbl>() == 8 * VTBL_SLOT);
+const _: () = assert!(core::mem::size_of::<IMtld3dPrivateVtbl>() == 9 * VTBL_SLOT);
 const _: () = assert!(core::mem::size_of::<IDirect3DResource9Head>() == 11 * VTBL_SLOT);
 const _: () = assert!(core::mem::size_of::<IDirect3DBaseTexture9Head>() == 14 * VTBL_SLOT);

@@ -306,6 +306,9 @@ impl SystemCursorOps for SystemCursor {
         debug!(target: LOG_TARGET, "view {:p}: the device leaves it", self.view);
     }
 
+    /// Nothing to yield: a view belongs to one device.
+    fn yield_window(&self, _dev_ptr: *mut DeviceInner) {}
+
     /// Forget every bitmap; the main-thread side went with the detach.
     fn destroy_images(&mut self, _keep_hidden: bool) {
         self.current = None;

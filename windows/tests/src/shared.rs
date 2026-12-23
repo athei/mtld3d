@@ -97,6 +97,15 @@ impl SharedDevice<'_> {
         }
     }
 
+    /// `SetTexture` at `stage`, of a texture any device may have created; `None` unbinds.
+    #[must_use]
+    pub fn set_texture(&self, stage: u32, texture: Option<&SharedTexture<'_>>) -> i32 {
+        let texture = texture.map_or(core::ptr::null_mut(), SharedTexture::texture);
+        // SAFETY: vtable thunk; the device and the texture are live and
+        // callable from any thread, and a null texture unbinds the stage.
+        unsafe { (self.vtbl().set_texture)(self.device(), stage, texture) }
+    }
+
     /// `BeginScene`.
     #[must_use]
     pub fn begin_scene(&self) -> i32 {
@@ -245,8 +254,9 @@ impl SharedDevice<'_> {
 
     /// A handle to `texture` for another thread; the texture outlives the handle.
     ///
-    /// The handle stays usable after the device is released when the texture
-    /// does not pin it (`D3DPOOL_MANAGED`), as D3D9 allows.
+    /// The handle stays usable after the device is torn down, as D3D9
+    /// allows. The texture holds the device until then, so that takes a
+    /// device released until its count is zero.
     #[must_use]
     pub fn share_texture<'a>(&self, texture: &'a Texture<'_>) -> SharedTexture<'a> {
         SharedTexture {

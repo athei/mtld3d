@@ -176,7 +176,9 @@ it:
 - `CreateDevice` and `CreateDeviceEx`
 - `Reset` and `ResetEx`
 - `CreateAdditionalSwapChain`
-- the device's last `Release`
+- the device's last `Release`, which can be that of a texture or another
+  resource that still held the device, or a draw that moves a texture to
+  another device
 
 Called on the main thread, they do the work in place. Called on another
 thread, they queue it on the main dispatch queue and block until it has run.

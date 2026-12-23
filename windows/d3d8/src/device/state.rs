@@ -202,7 +202,8 @@ pub extern "system" fn delete_state_block(this: *mut c_void, handle: u32) -> i32
     let Some(block) = with_state(this, |s| s.blocks.remove(handle)) else {
         return D3DERR_INVALIDCALL;
     };
-    release9(block.block9);
+    // Before the release, which reports back to `device_child_released`.
     with_state(this, |s| s.hidden -= 1);
+    release9(block.block9);
     D3D_OK
 }

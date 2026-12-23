@@ -13,18 +13,29 @@
 //! at once, so each device's readback resolve has to run in a scratch texture
 //! of its own.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{
+    Barrier,
+    atomic::{AtomicU32, Ordering},
+};
 
 use mtld3d_tests::{
-    Harness, HarnessConfig, SharedDevice, SharedQuery, Texture, assert_pixel_eq, spawn_scoped,
+    Harness, HarnessConfig, SharedDevice, SharedQuery, SharedTexture, Texture, assert_pixel_eq,
+    spawn_scoped,
 };
 use mtld3d_types::{
-    D3DCREATE_HARDWARE_VERTEXPROCESSING, D3DCREATE_MULTITHREADED, D3DFMT_A8R8G8B8, D3DFVF_XYZ,
-    D3DGETDATA_FLUSH, D3DISSUE_BEGIN, D3DISSUE_END, D3DPOOL_MANAGED, D3DPRESENT_INTERVAL_IMMEDIATE,
-    D3DPT_TRIANGLELIST, D3DQUERYTYPE_OCCLUSION, D3DVERTEXTEXTURESAMPLER0,
+    D3DCREATE_HARDWARE_VERTEXPROCESSING, D3DCREATE_MULTITHREADED, D3DERR_INVALIDCALL,
+    D3DFMT_A8R8G8B8, D3DFVF_XYZ, D3DGETDATA_FLUSH, D3DISSUE_BEGIN, D3DISSUE_END, D3DPOOL_MANAGED,
+    D3DPRESENT_INTERVAL_IMMEDIATE, D3DPT_TRIANGLELIST, D3DQUERYTYPE_OCCLUSION,
+    D3DVERTEXTEXTURESAMPLER0,
 };
 
-use super::shaders::{PS_COLOR_PASSTHROUGH, centered_triangle, vs_fetch_to_color};
+use super::{
+    device::{
+        PRIVATE_LOG_FILTER, await_logged_lines, logged_lines, run_in_private_log_child, running_as,
+    },
+    shaders::{PS_COLOR_PASSTHROUGH, centered_triangle, vs_fetch_to_color},
+    textures::sample_center,
+};
 
 /// Two devices attached at once present independently, and a teardown leaves the other alone.
 ///
@@ -379,4 +390,318 @@ fn a_texture_bound_only_at_a_vertex_slot_moves_to_the_device_that_samples_it() {
         GREEN,
         "and the first device fetches it again once it moves back"
     );
+}
+
+/// What a round of [`trade_textures`] draws with, and with whom it keeps step.
+struct Trade<'a> {
+    /// One device's textures and the other's; each round a device takes the half it did not have.
+    halves: [&'a [SharedTexture<'a>]; 2],
+    round: &'a Barrier,
+}
+
+/// Draw with every texture of one half, then of the other, `rounds` times over.
+///
+/// Both workers start a round together, on opposite halves, so each draw
+/// takes a texture over from the device the other worker is drawing on. A
+/// texture is unbound before the round ends: the other device takes it next.
+/// Returns the first failing call, by name, with its hr; the rounds go on
+/// after it, since the other worker waits for this one at each.
+fn trade_textures(
+    device: &SharedDevice<'_>,
+    trade: &Trade<'_>,
+    first_half: usize,
+    rounds: usize,
+) -> Option<(&'static str, i32)> {
+    let mut failed = None;
+    let mut check = |call: &'static str, hr: i32| {
+        if hr < 0 {
+            failed.get_or_insert((call, hr));
+        }
+    };
+    let triangle = centered_triangle();
+    for round in 0..rounds {
+        trade.round.wait();
+        check("BeginScene", device.begin_scene());
+        for texture in trade.halves[(first_half + round) % 2] {
+            check("SetTexture", device.set_texture(0, Some(texture)));
+            check(
+                "DrawPrimitiveUP",
+                device.draw_primitive_up(D3DPT_TRIANGLELIST, 1, &triangle),
+            );
+        }
+        check("SetTexture(null)", device.set_texture(0, None));
+        check("EndScene", device.end_scene());
+        check("Present", device.present());
+    }
+    failed
+}
+
+/// Two multithreaded devices take managed textures from each other at once.
+///
+/// A texture's move gives back the reference it held on the device it leaves,
+/// while the adopting device's API lock is held. Waiting there for the lock
+/// of the device being left stops both threads for good as soon as they move
+/// textures both ways, so the test runs in a child, whose time is bounded.
+/// Each device's count has to come out even: a reference lost or kept in a
+/// race shows once the textures are gone.
+#[test]
+fn two_devices_trade_managed_textures_both_ways_at_once() {
+    const CHILD: &str = "managed-texture-trade.exe";
+    const ROUNDS: usize = 300;
+    const HALF: usize = 16;
+    const GREEN: u32 = 0xFF00_FF00;
+    if !running_as(CHILD) {
+        run_in_private_log_child(CHILD, PRIVATE_LOG_FILTER);
+        return;
+    }
+
+    // `IMMEDIATE` for dense frames, as in the tests above.
+    let config = HarnessConfig {
+        behavior_flags: D3DCREATE_HARDWARE_VERTEXPROCESSING | D3DCREATE_MULTITHREADED,
+        presentation_interval: D3DPRESENT_INTERVAL_IMMEDIATE,
+        ..HarnessConfig::default()
+    };
+    let first = Harness::create(&config);
+    let second = Harness::create(&config);
+    let alone = [first.device_refcount(), second.device_refcount()];
+    let textures: Vec<Texture<'_>> = (0..2 * HALF)
+        .map(|index| {
+            let device = if index < HALF { &first } else { &second };
+            let texture = device.create_texture(4, 4, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED);
+            texture.lock_rect(0, 0).write_u32(&[GREEN; 16]);
+            texture
+        })
+        .collect();
+    for device in [&first, &second] {
+        assert_eq!(device.set_fvf(D3DFVF_XYZ), 0, "SetFVF");
+    }
+
+    let first_shared = first.shared();
+    let second_shared = second.shared();
+    let shared: Vec<SharedTexture<'_>> = textures
+        .iter()
+        .map(|texture| first_shared.share_texture(texture))
+        .collect();
+    let round = Barrier::new(2);
+    let trade = Trade {
+        halves: shared.split_at(HALF).into(),
+        round: &round,
+    };
+    let finished = AtomicU32::new(0);
+    std::thread::scope(|scope| {
+        let workers = [(&first_shared, 1), (&second_shared, 0)].map(|(device, first_half)| {
+            let (trade, finished) = (&trade, &finished);
+            spawn_scoped(scope, move || {
+                let failed = trade_textures(device, trade, first_half, ROUNDS);
+                finished.fetch_add(1, Ordering::AcqRel);
+                failed
+            })
+        });
+        while finished.load(Ordering::Acquire) < 2 {
+            assert!(first.pump(), "WM_QUIT on the first window");
+            assert!(second.pump(), "WM_QUIT on the second window");
+            std::thread::yield_now();
+        }
+        for (name, worker) in ["first", "second"].into_iter().zip(workers) {
+            let failed = worker.join().expect("a worker thread panicked");
+            assert_eq!(failed, None, "{name} device: a call failed on its worker");
+        }
+    });
+
+    let held = u32::try_from(HALF).expect("small");
+    assert_eq!(
+        [first.device_refcount(), second.device_refcount()],
+        alone.map(|count| count + held),
+        "each device holds the references of the half it drew with last"
+    );
+    for (texture, device) in textures.iter().zip([&first, &second].into_iter().cycle()) {
+        assert_pixel_eq(
+            sample_center(device, texture).to_pixel(),
+            GREEN,
+            "a traded texture kept its texels",
+        );
+        assert_eq!(device.clear_texture(0), 0, "unbind");
+    }
+    drop(shared);
+    drop(textures);
+    assert_eq!(
+        [first.device_refcount(), second.device_refcount()],
+        alone,
+        "every reference was given back"
+    );
+    assert_eq!(first.release_device(), 0, "the first device is released");
+    assert_eq!(second.release_device(), 0, "the second device is released");
+}
+
+/// A device only managed textures hold frees the Metal storage of those released or moved away.
+///
+/// Each device keeps its own Metal copy of a texture it drew with, and drops
+/// the copy with a frame it hands to its encoder. The application presents no
+/// more on a device it released, so that device has to send such a frame
+/// itself: here for the textures the application releases, then for those the
+/// next device takes over, while one texture still keeps the device alive.
+#[test]
+fn a_device_held_by_textures_frees_those_that_leave_it() {
+    const CHILD: &str = "departed-texture-storage.exe";
+    const DROPPED: &str = "left the encoder cache";
+    const BATCH: usize = 16;
+    const GREEN: u32 = 0xFF00_FF00;
+    if !running_as(CHILD) {
+        run_in_private_log_child(CHILD, "warn,mtld3d::unix=debug");
+        return;
+    }
+
+    let first = Harness::new();
+    let make = || {
+        let texture = first.create_texture(4, 4, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED);
+        texture.lock_rect(0, 0).write_u32(&[GREEN; 16]);
+        assert_pixel_eq(
+            sample_center(&first, &texture).to_pixel(),
+            GREEN,
+            "a texture on the device that made it",
+        );
+        texture
+    };
+    let released: Vec<Texture<'_>> = (0..BATCH).map(|_| make()).collect();
+    let moved: Vec<Texture<'_>> = (0..BATCH).map(|_| make()).collect();
+    let kept = make();
+    assert_eq!(first.clear_texture(0), 0, "unbind on the first device");
+    assert_eq!(
+        first.release_device(),
+        u32::try_from(2 * BATCH + 1).expect("small"),
+        "each texture holds the device"
+    );
+    assert_eq!(logged_lines(DROPPED).len(), 0, "no texture left it yet");
+
+    drop(released);
+    assert_eq!(await_logged_lines(DROPPED, BATCH).len(), BATCH);
+
+    let second = Harness::new();
+    for texture in &moved {
+        assert_pixel_eq(
+            sample_center(&second, texture).to_pixel(),
+            GREEN,
+            "a texture on the device it moved to",
+        );
+    }
+    assert_eq!(await_logged_lines(DROPPED, 2 * BATCH).len(), 2 * BATCH);
+    assert_eq!(
+        first.test_cooperative_level(),
+        0,
+        "the last texture still holds the first device"
+    );
+    assert_eq!(second.clear_texture(0), 0, "unbind on the second device");
+    drop(kept);
+    drop(moved);
+    assert_eq!(second.release_device(), 0, "the second device is released");
+    drop(second);
+}
+
+/// A device a managed texture still holds goes on presenting after its own last reference went.
+///
+/// Every child of a device holds one reference on it for as long as the
+/// application holds the child, a `D3DPOOL_MANAGED` texture like any other,
+/// so the device's `Release` leaves it alive and its pointer usable. The
+/// order is a game's that recreates its device at another size on the same
+/// window: a texture of each device is kept, a state block recording is left
+/// open, the next device is made at once, and the older devices clear and
+/// present beside it. A device torn down at its `Release` would submit those
+/// frames through freed memory. Each texture then moves to the last device on
+/// its first bind there and takes its reference along, which ends the device
+/// it left, and the last device ends with its own `Release`.
+#[test]
+fn a_device_held_by_a_managed_texture_presents_beside_its_successors() {
+    const PRESENTS: u32 = 4;
+    const RED: u32 = 0xFFFF_0000;
+    const GREEN: u32 = 0xFF00_FF00;
+    const BLUE: u32 = 0xFF00_00FF;
+
+    // A device of this size on `device_window`, or on a window of its own for 0.
+    let create = |width, height, device_window| {
+        Harness::create(&HarnessConfig {
+            behavior_flags: D3DCREATE_HARDWARE_VERTEXPROCESSING | D3DCREATE_MULTITHREADED,
+            width,
+            height,
+            device_window,
+            ..HarnessConfig::default()
+        })
+    };
+    let present_red = |device: &Harness, name: &str| {
+        for _ in 0..PRESENTS {
+            assert_eq!(device.clear_target(RED), 0, "{name}: Clear");
+            assert_eq!(device.present(), 0, "{name}: Present");
+        }
+        assert_eq!(
+            device.test_cooperative_level(),
+            0,
+            "{name}: TestCooperativeLevel"
+        );
+    };
+
+    let first = create(800, 600, 0);
+    let green = first.create_texture(4, 4, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED);
+    green.lock_rect(0, 0).write_u32(&[GREEN; 16]);
+    assert_pixel_eq(
+        sample_center(&first, &green).to_pixel(),
+        GREEN,
+        "the first device's texture on it",
+    );
+    assert_eq!(first.clear_texture(0), 0, "unbind on the first device");
+    assert_eq!(first.begin_state_block(), 0, "BeginStateBlock");
+    assert_eq!(
+        first.begin_state_block(),
+        D3DERR_INVALIDCALL,
+        "BeginStateBlock inside a recording"
+    );
+    let first_left = first.release_device();
+
+    let second = create(1280, 1024, first.hwnd());
+    let blue = second.create_texture(4, 4, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED);
+    blue.lock_rect(0, 0).write_u32(&[BLUE; 16]);
+    assert_pixel_eq(
+        sample_center(&second, &blue).to_pixel(),
+        BLUE,
+        "the second device's texture on it",
+    );
+    assert_eq!(second.clear_texture(0), 0, "unbind on the second device");
+    present_red(&first, "first device beside the second");
+    let second_left = second.release_device();
+
+    let third = create(1280, 982, first.hwnd());
+    present_red(&first, "first device beside the third");
+    present_red(&second, "second device beside the third");
+    assert_eq!(
+        (first_left, second_left),
+        (1, 1),
+        "each released device is held by its managed texture"
+    );
+
+    let alone = third.device_refcount();
+    assert_pixel_eq(
+        sample_center(&third, &green).to_pixel(),
+        GREEN,
+        "the first device's texture on the third",
+    );
+    assert_pixel_eq(
+        sample_center(&third, &blue).to_pixel(),
+        BLUE,
+        "the second device's texture on the third",
+    );
+    assert_eq!(third.clear_texture(0), 0, "unbind on the third device");
+    assert_eq!(
+        third.device_refcount(),
+        alone + 2,
+        "each texture took its device reference along"
+    );
+    drop(green);
+    drop(blue);
+    assert_eq!(
+        third.device_refcount(),
+        alone,
+        "each texture gave its reference back"
+    );
+    present_red(&third, "third device alone");
+    assert_eq!(third.release_device(), 0, "the third device is released");
+    drop(third);
+    drop(second);
 }

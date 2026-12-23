@@ -22,6 +22,8 @@ pub enum LeaveReason {
     ProvisionalWindowedReset,
     /// The device's final release.
     Release,
+    /// The release that leaves the device held by `D3DPOOL_MANAGED` textures alone.
+    HeldByTexturesOnly,
     /// A fullscreen `CreateDevice` that failed after taking the window over.
     FailedCreate,
 }
@@ -34,6 +36,7 @@ impl fmt::Display for LeaveReason {
                 "windowed Reset, provisional until its client area is checked"
             }
             Self::Release => "device release",
+            Self::HeldByTexturesOnly => "device released, held by managed textures only",
             Self::FailedCreate => "failed CreateDevice",
         })
     }

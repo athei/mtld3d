@@ -28,7 +28,7 @@
 
 use core::{ffi::c_void, marker::PhantomData, ptr::null_mut};
 
-use mtld3d_core::api_lock::ApiGuard;
+use mtld3d_core::{api_lock::ApiGuard, device_refs::RefHolder};
 use mtld3d_shared::{InPtr, OutPtr, ValueIn, VtableThis};
 use mtld3d_types::{D3D_OK, D3DERR_INVALIDCALL, E_NOINTERFACE, Guid};
 
@@ -295,9 +295,10 @@ pub unsafe trait ComChild: Sized {
     /// The owning device wrapper this object forwards its public 0↔1 transitions to.
     ///
     /// The creating device, which is the answer wherever a public reference
-    /// keeps that device alive. A type that deliberately does not pin its
-    /// device overrides this and returns null for the cases that opt out;
-    /// having a device and pinning one are separate questions.
+    /// keeps that device alive. A type whose reference on the device is held
+    /// by another object (a texture's surface), or whose device is gone,
+    /// overrides this and returns null for those cases; having a device and
+    /// pinning one are separate questions.
     fn device_forward_target(&self) -> *mut c_void {
         self.owning_device()
     }
@@ -332,6 +333,11 @@ pub unsafe trait ComChild: Sized {
     /// Requires a non-null [`device_forward_target`](Self::device_forward_target).
     fn blocks_reset_while_referenced(&self) -> bool {
         false
+    }
+
+    /// Whose device reference this object's is; the device counts managed textures' apart.
+    fn device_ref_holder(&self) -> RefHolder {
+        RefHolder::Other
     }
 
     /// The count of state-block references on this object, for a type that can block `Reset`.
@@ -380,7 +386,7 @@ pub unsafe fn com_get_device<T: ComChild>(this: *mut c_void, device: *mut *mut c
         crate::null_out(device);
         return D3DERR_INVALIDCALL;
     }
-    device_wrapper_add_ref(wrapper);
+    device_wrapper_add_ref(wrapper, RefHolder::Other);
     crate::write_out(device, wrapper);
     D3D_OK
 }
@@ -452,7 +458,7 @@ pub unsafe fn com_get_function(bytecode: &[u32], data: *mut c_void, size_of_data
 /// # Safety
 /// `this` is a live `*mut T` obtained from a `T` vtable `AddRef` thunk.
 pub unsafe fn com_add_ref<T: ComChild>(this: *mut c_void) -> u32 {
-    let (rc, forward, blocks_reset) = {
+    let (rc, forward, blocks_reset, holder) = {
         // SAFETY: IUnknown AddRef thunk — D3D9 ABI guarantees `this` is the
         // live `*mut T` for the call; null `this` is UB per spec.
         let mut wrap = unsafe { VtableThis::<T>::new(this) };
@@ -465,10 +471,10 @@ pub unsafe fn com_add_ref<T: ComChild>(this: *mut c_void) -> u32 {
             null_mut()
         };
         let blocks_reset = obj.blocks_reset_while_referenced() && !held_by_state_block(obj);
-        (rc, forward, blocks_reset)
+        (rc, forward, blocks_reset, obj.device_ref_holder())
     };
     // No-op when `forward` is null (object does not forward to the device).
-    device_wrapper_add_ref(forward);
+    device_wrapper_add_ref(forward, holder);
     if blocks_reset {
         device_wrapper_note_reset_blocker(forward, true);
     }
@@ -493,7 +499,7 @@ fn held_by_state_block<T: ComChild>(obj: &mut T) -> bool {
 pub unsafe fn com_register_child<T: ComChild>(this: *mut T) {
     // SAFETY: caller passes a live, freshly created wrapper.
     let obj = unsafe { &*this };
-    device_wrapper_add_ref(obj.device_forward_target());
+    device_wrapper_add_ref(obj.device_forward_target(), obj.device_ref_holder());
     if obj.blocks_reset_while_referenced() {
         device_wrapper_note_reset_blocker(obj.device_forward_target(), true);
     }
@@ -507,7 +513,7 @@ pub unsafe fn com_register_child<T: ComChild>(this: *mut T) {
 /// # Safety
 /// `this` is a live `*mut T` obtained from a `T` vtable `Release` thunk.
 pub unsafe fn com_release<T: ComChild>(this: *mut c_void) -> u32 {
-    let (rc, forward, finalize_now, blocks_reset) = {
+    let (rc, forward, finalize_now, blocks_reset, holder) = {
         // SAFETY: IUnknown Release thunk — D3D9 ABI guarantees `this` is the
         // live `*mut T` for the call; null `this` is UB per spec.
         let mut wrap = unsafe { VtableThis::<T>::new(this) };
@@ -528,7 +534,8 @@ pub unsafe fn com_release<T: ComChild>(this: *mut c_void) -> u32 {
         let forward = obj.device_forward_target();
         let finalize_now = obj.finalizes_on_zero() && obj.private_refcount() == 0;
         let blocks_reset = obj.blocks_reset_while_referenced() && !held_by_state_block(obj);
-        (rc, forward, finalize_now, blocks_reset)
+        let holder = obj.device_ref_holder();
+        (rc, forward, finalize_now, blocks_reset, holder)
     };
     if finalize_now {
         // SAFETY: both counters are zero (`finalizes_on_zero()` true and
@@ -538,10 +545,10 @@ pub unsafe fn com_release<T: ComChild>(this: *mut c_void) -> u32 {
     if blocks_reset {
         device_wrapper_note_reset_blocker(forward, false);
     }
-    // Forward the device release last: it may run `device_release` and tear the
-    // device down. No-op when `forward` is null. The wrapper may already be
-    // freed (finalized above), so `forward` must have been read before that.
-    device_wrapper_release(forward);
+    // Forward the device release last: it may end the device. No-op when
+    // `forward` is null. The wrapper may already be freed (finalized above),
+    // so `forward` must have been read before that.
+    device_wrapper_release(forward, holder);
     rc
 }
 

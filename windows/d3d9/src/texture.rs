@@ -6,6 +6,7 @@ use std::sync::{
 
 use mtld3d_core::{
     api_lock::{ApiGuard, ApiLock},
+    device_refs::RefHolder,
     dirty_rect::{DirtyRect, clip_copy_region},
     encoder_data::{ColorRegionUpdate, StretchKind},
     format::block_row_pitch,
@@ -436,12 +437,12 @@ pub struct TextureInner {
     update_dirty: Vec<Option<DirtyRect>>,
     /// The `D3DPOOL` this texture was created in.
     ///
-    /// Drives device-refcount forwarding: every pool
-    /// **except `D3DPOOL_MANAGED`** forwards one reference to the owning device
-    /// for the texture's public lifetime (D3D9 child-refcount model). Managed
-    /// textures outlive the device and migrate to the next one
-    /// (`rehydrate_for_device`), so a device ref would pin the old device alive
-    /// and break that handoff — they do not forward.
+    /// A texture of any pool holds one reference on its device for its public
+    /// lifetime (D3D9 child-refcount model). The device counts a
+    /// `D3DPOOL_MANAGED` texture's apart (`device_ref_holder`): an
+    /// application that recreates its device can keep those textures and bind
+    /// them on the next one, which moves the reference with them
+    /// (`rehydrate_for_device`).
     d3d_pool: u32,
     /// App-set resource priority, round-tripped by `GetPriority` / `SetPriority`.
     ///
@@ -4321,7 +4322,7 @@ unsafe fn finalize_texture(this: *mut Direct3DTexture9) {
             crate::shared_texture::revoke(dev.record_handle(), texture_id);
         }
         // Push cleanup operation to encoder thread — it owns the Metal handle
-        dev.push_control(crate::device::DestroyTextureOp { tex_id: texture_id });
+        dev.push_texture_destroy(texture_id);
         // Drop from the live-textures registry before freeing the
         // inner Box so `evict_managed_resources` never sees a dangling
         // pointer.
@@ -4399,22 +4400,22 @@ unsafe impl crate::com_ref::ComChild for Direct3DTexture9 {
         self.private_refcount
     }
     fn device_forward_target(&self) -> *mut c_void {
-        let inner = self.inner();
-        // Managed textures do not pin the device (they outlive it and migrate),
-        // and a detached texture (device_inner == 0, "between devices") has no
-        // device to forward to. Every other texture pins, whatever its shape
-        // and wherever its pixels live: the two system-memory pools keep no
-        // Metal texture, and still hold the device that created them.
-        if inner.d3d_pool == mtld3d_types::D3DPOOL_MANAGED || inner.device_inner == 0 {
-            return core::ptr::null_mut();
-        }
+        // Every texture pins, whatever its pool and shape and wherever its
+        // pixels live: the two system-memory pools keep no Metal texture, and
+        // still hold the device that created them. Null for a detached texture
+        // (`device_inner == 0`), whose device is gone.
         self.owning_device()
     }
+    fn device_ref_holder(&self) -> RefHolder {
+        if self.inner().d3d_pool == mtld3d_types::D3DPOOL_MANAGED {
+            RefHolder::ManagedTexture
+        } else {
+            RefHolder::Other
+        }
+    }
     fn owning_device(&self) -> *mut c_void {
-        // Every pool answers here, including the managed and detached cases
-        // the forwarding target excludes: those opt out of pinning the device,
-        // not out of having one. Null only once the device is gone, which
-        // `detach_from_device` zeroes at teardown.
+        // Null only once the device is gone, which `detach_from_device` zeroes
+        // at teardown.
         let inner = self.inner();
         if inner.device_inner == 0 {
             return core::ptr::null_mut();
@@ -4423,8 +4424,9 @@ unsafe impl crate::com_ref::ComChild for Direct3DTexture9 {
     }
     fn enter_api_lock(&self) -> ApiGuard {
         // The texture carries its lock rather than reading it off the device:
-        // a managed one does not pin the device, so the device can be in its
-        // final `Release`, or gone, while a call on the texture arrives.
+        // an application that releases the device until its count reaches zero
+        // takes the texture's reference too, so the device can be in its final
+        // `Release`, or gone, while a call on the texture arrives.
         self.inner().enter_api_lock()
     }
     unsafe fn finalize(this: *mut Self) {
@@ -6190,8 +6192,8 @@ pub fn evict_mark_dirty(ti: &mut TextureInner) -> Option<TextureId> {
 /// `D3DPOOL_MANAGED` textures survive a `Release` + `CreateDevice` (the game
 /// keeps holding `IDirect3DTexture9`), so a `TextureInner` created on the old
 /// device can be bound on a new one. The new device's `FrameEncoder` has an
-/// empty texture cache and a fresh seq counter; the old MTL handles are gone
-/// with the old device.
+/// empty texture cache and a fresh seq counter; the old MTL handles stay with
+/// the old device, which the texture's reference keeps alive until here.
 ///
 /// Without rehydration: the bind-time `flush_dirty_mips` finds nothing
 /// dirty (the old device's upload completed cleanly), `get_or_create_texture`
@@ -6207,8 +6209,8 @@ pub fn evict_mark_dirty(ti: &mut TextureInner) -> Option<TextureId> {
 /// `dev`. Called from every bind site (draw + `StretchRect` + similar).
 ///
 /// Takes the wrapper rather than the inner state because the device reference
-/// a non-managed texture holds is counted against the public refcount, which
-/// lives on the wrapper, and has to move with `device_inner`.
+/// a texture holds is counted against the public refcount, which lives on the
+/// wrapper, and has to move with `device_inner`.
 #[inline]
 pub fn rehydrate_for_device(tex: &mut Direct3DTexture9, dev: &mut DeviceInner) {
     let dev_ptr = std::ptr::from_mut::<DeviceInner>(dev) as u64;
@@ -6232,9 +6234,9 @@ fn rehydrate_for_device_slow(tex: &mut Direct3DTexture9, dev: &mut DeviceInner, 
     // is, the `Release` answers with the adopting device, which never took
     // one, and the creating device is pinned for good. Both edges of the
     // `Reset` blocker the engine counts for a `D3DPOOL_DEFAULT` resource move
-    // with it. A texture that forwards nothing (managed, or between devices)
-    // answers null on both sides and moves nothing.
+    // with it. A texture between devices answers null for the device it left.
     let pinned = tex.refcount > 0;
+    let holder = tex.device_ref_holder();
     let blocks_reset = pinned && tex.blocks_reset_while_referenced();
     let left_behind = if pinned {
         tex.device_forward_target()
@@ -6336,14 +6338,15 @@ fn rehydrate_for_device_slow(tex: &mut Direct3DTexture9, dev: &mut DeviceInner, 
     } else {
         core::ptr::null_mut()
     };
-    crate::device::device_wrapper_add_ref(adopted);
+    crate::device::device_wrapper_add_ref(adopted, holder);
     if blocks_reset {
         crate::device::device_wrapper_note_reset_blocker(adopted, true);
         crate::device::device_wrapper_note_reset_blocker(left_behind, false);
     }
     // Last, the way the public `Release` forwards it: this can be the
-    // reference the device being left was still standing on.
-    crate::device::device_wrapper_release(left_behind);
+    // reference the device being left was still standing on. That device ends
+    // under its own lock, which must not be waited for under this one's.
+    dev.give_back_left_reference(left_behind, holder);
     log::info!(
         target: TEX_TRACE_TARGET,
         "tex {texture_id:#x} rehydrated for new device (re-marked {levels_remarked} mips dirty)"
@@ -7093,7 +7096,7 @@ extern "system" fn volume9_get_device(this: *mut c_void, device: *mut *mut c_voi
         null_out(device);
         return D3DERR_INVALIDCALL;
     }
-    crate::device::device_wrapper_add_ref(wrapper);
+    crate::device::device_wrapper_add_ref(wrapper, RefHolder::Other);
     // SAFETY: non-null (checked at entry) and writable per the ABI; alignment is not assumed.
     unsafe { OutPtr::write_opt(device, wrapper) };
     D3D_OK

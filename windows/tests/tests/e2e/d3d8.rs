@@ -11,9 +11,15 @@
 //! image surface, as a D3D8 program would.
 
 use core::ffi::c_void;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::{
+    sync::{
+        Barrier,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
 
-use mtld3d_tests::{WindowStyle, create_window, deref_vtbl, destroy_window, spawn_scoped};
+use mtld3d_tests::{WindowStyle, create_window, deref_vtbl, destroy_window, pump, spawn_scoped};
 use mtld3d_types::{
     Caps2, D3D_OK, D3DBLEND_ONE, D3DBLENDOP_MAX, D3DCAPS2_CANRENDERWINDOWED, D3DCAPS8,
     D3DCLEAR_TARGET, D3DCREATE_HARDWARE_VERTEXPROCESSING, D3DCREATE_MULTITHREADED, D3DCULL_NONE,
@@ -26,6 +32,8 @@ use mtld3d_types::{
     IDirect3D8Vtbl, IDirect3DBuffer8Vtbl, IDirect3DCubeTexture8Vtbl, IDirect3DDevice8Vtbl,
     IDirect3DSurface8Vtbl, IDirect3DTexture8Vtbl, IID_IDIRECT3DTEXTURE8,
 };
+
+use super::device::{PRIVATE_LOG_FILTER, run_in_private_log_child, running_as};
 
 const SIZE: u32 = 64;
 const D3D_SDK_VERSION8: u32 = 220;
@@ -192,6 +200,66 @@ impl Device8 {
         );
         assert_eq!(hr, D3D_OK, "DrawPrimitiveUP");
         assert_eq!(call!(IDirect3DDevice8Vtbl, device, end_scene), D3D_OK);
+    }
+
+    /// An 8x8 one-level `D3DPOOL_MANAGED` texture.
+    pub fn managed_texture(&self) -> *mut c_void {
+        let mut texture: *mut c_void = core::ptr::null_mut();
+        let hr = call!(
+            IDirect3DDevice8Vtbl,
+            self.device,
+            create_texture,
+            8,
+            8,
+            1,
+            0,
+            D3DFMT_X8R8G8B8,
+            D3DPOOL_MANAGED,
+            &raw mut texture
+        );
+        assert_eq!(hr, D3D_OK, "CreateTexture");
+        texture
+    }
+
+    /// Bind `texture`, or none for null, at stage 0.
+    fn bind(&self, texture: *mut c_void) {
+        let hr = call!(IDirect3DDevice8Vtbl, self.device, set_texture, 0, texture);
+        assert_eq!(hr, D3D_OK, "SetTexture");
+    }
+
+    /// Set the vertex format [`full_quad`] has.
+    fn set_quad_format(&self) {
+        let hr = call!(
+            IDirect3DDevice8Vtbl,
+            self.device,
+            set_vertex_shader,
+            D3DFVF_XYZRHW | D3DFVF_DIFFUSE
+        );
+        assert_eq!(hr, D3D_OK, "SetVertexShader(FVF)");
+    }
+
+    /// Draw once with `texture`, which moves it to this device, and unbind it.
+    fn take_over(&self, texture: *mut c_void) {
+        self.set_quad_format();
+        self.bind(texture);
+        self.draw_up(D3DPT_TRIANGLESTRIP, 2, &full_quad(0x0000_FF00), 20);
+        self.bind(core::ptr::null_mut());
+    }
+
+    /// The device's reference count, read by taking a reference and giving it back.
+    fn count(&self) -> u32 {
+        call!(mtld3d_types::IUnknownVtbl8, self.device, add_ref);
+        release!(self.device)
+    }
+
+    /// Release the factory and the window of a device that has ended.
+    pub fn finish_ended(self) {
+        assert_eq!(
+            release!(self.d3d),
+            0,
+            "the factory's last reference, the device's gone"
+        );
+        destroy_window(self.window);
     }
 
     /// Release the device and the factory, checking both reach zero.
@@ -1039,9 +1107,8 @@ fn d3d8_device_outlives_its_last_release_while_a_child_lives() {
         0
     );
     assert_eq!(hr, D3D_OK, "CreateVertexShader");
-    // The texture holds the device (a default-pool one does; mtld3d's
-    // managed textures move to the next device and hold none); the shader,
-    // which only the device's tables hold, does not show in its count.
+    // The texture holds the device; the shader, which only the device's
+    // tables hold, does not show in its count.
     assert_eq!(
         release!(d.device),
         1,
@@ -1192,7 +1259,7 @@ fn d3d8_zbias_and_kept_states_round_trip_through_state_blocks() {
 }
 
 #[test]
-fn d3d8_managed_texture_outlives_its_device() {
+fn d3d8_managed_texture_holds_its_device() {
     let d = Device8::new();
     let mut texture: *mut c_void = core::ptr::null_mut();
     let hr = call!(
@@ -1208,15 +1275,12 @@ fn d3d8_managed_texture_outlives_its_device() {
         &raw mut texture
     );
     assert_eq!(hr, D3D_OK, "CreateTexture");
-    // mtld3d's managed textures hold no device reference, so the device goes
-    // at its own last release, and the texture's D3D8 object outlives it.
     assert_eq!(
         release!(d.device),
-        0,
-        "a managed texture does not hold the device"
+        1,
+        "the managed texture holds the device, as a default-pool one does"
     );
-    // The device is gone, so there is none to hand out, as in D3D9.
-    let mut owner = texture;
+    let mut owner = core::ptr::null_mut();
     assert_eq!(
         call!(
             IDirect3DTexture8Vtbl,
@@ -1224,17 +1288,184 @@ fn d3d8_managed_texture_outlives_its_device() {
             resource.get_device,
             &raw mut owner
         ),
-        D3DERR_INVALIDCALL,
-        "GetDevice once the device is gone"
+        D3D_OK,
+        "GetDevice past the application's last device reference"
     );
-    assert!(owner.is_null(), "a refused GetDevice nulls its out pointer");
+    assert_eq!(owner, d.device, "the device that created the texture");
+    assert_eq!(release!(owner), 1, "the reference handed out is given back");
+    // The texture's last release takes the device with it.
+    assert_eq!(release!(texture), 0);
     assert_eq!(
-        release!(texture),
+        release!(d.d3d),
         0,
-        "the texture's last release, after its device's"
+        "the factory's last reference, the device's gone"
     );
-    assert_eq!(release!(d.d3d), 0);
     destroy_window(d.window);
+}
+
+/// A released device ends when the last managed texture it was held by moves to another device.
+///
+/// The device's own references keep its D3D9 device alive, so the move has
+/// to tell it that nothing else does. The factory the device holds shows
+/// whether it ended.
+#[test]
+fn d3d8_device_ends_when_its_last_texture_moves_away() {
+    let first = Device8::new();
+    let second = Device8::new();
+    let texture = first.managed_texture();
+    assert_eq!(release!(first.device), 1, "the texture holds its device");
+    second.take_over(texture);
+    first.finish_ended();
+    assert_eq!(release!(texture), 0, "the texture's last reference");
+    second.finish();
+}
+
+/// A released device ends with a texture another device made and that moved to it.
+///
+/// The D3D8 texture names the device that made it, which is not the one its
+/// last release leaves without a holder.
+#[test]
+fn d3d8_device_ends_with_a_texture_that_moved_to_it() {
+    let first = Device8::new();
+    let second = Device8::new();
+    let texture = first.managed_texture();
+    second.take_over(texture);
+    first.finish();
+    assert_eq!(release!(second.device), 1, "the texture holds its device");
+    assert_eq!(release!(texture), 0, "the texture's last reference");
+    second.finish_ended();
+}
+
+/// A texture that moves through three devices ends each released one it leaves, and the last.
+#[test]
+fn d3d8_texture_moved_twice_ends_every_device_it_held() {
+    let first = Device8::new();
+    let second = Device8::new();
+    let third = Device8::new();
+    let texture = first.managed_texture();
+    second.take_over(texture);
+    assert_eq!(release!(second.device), 1, "the texture holds the second");
+    third.take_over(texture);
+    second.finish_ended();
+    assert_eq!(release!(third.device), 1, "the texture holds the third");
+    assert_eq!(release!(texture), 0, "the texture's last reference");
+    third.finish_ended();
+    first.finish();
+}
+
+/// Deleting what the device's own tables hold leaves a device the application holds alone.
+///
+/// Each shader and state block holds the D3D9 device, which the layer counts
+/// out. Their deletion gives those references back like any child's release,
+/// once a `Release` has made the D3D9 device report them.
+#[test]
+fn d3d8_deleting_shaders_and_blocks_keeps_a_held_device() {
+    let d = Device8::new();
+    let texture = d.managed_texture();
+    let mut owner = core::ptr::null_mut();
+    let hr = call!(
+        IDirect3DTexture8Vtbl,
+        texture,
+        resource.get_device,
+        &raw mut owner
+    );
+    assert_eq!(hr, D3D_OK, "GetDevice");
+    let shader = vertex_shader(d.device, &DECLARATION, &VS_PASS[..VS_PASS.len() - 1]);
+    let mut block = 0;
+    let hr = call!(
+        IDirect3DDevice8Vtbl,
+        d.device,
+        create_state_block,
+        D3DSBT_ALL,
+        &raw mut block
+    );
+    assert_eq!(hr, D3D_OK, "CreateStateBlock");
+    assert_eq!(
+        release!(owner),
+        2,
+        "the application's reference and the texture's"
+    );
+    assert_eq!(release!(texture), 0, "the texture's last reference");
+
+    let hr = call!(IDirect3DDevice8Vtbl, d.device, delete_state_block, block);
+    assert_eq!(hr, D3D_OK, "DeleteStateBlock");
+    let hr = call!(IDirect3DDevice8Vtbl, d.device, delete_vertex_shader, shader);
+    assert_eq!(hr, D3D_OK, "DeleteVertexShader");
+    d.set_quad_format();
+    d.clear(0);
+    d.draw_up(D3DPT_TRIANGLESTRIP, 2, &full_quad(0x0000_FF00), 20);
+    assert_eq!(d.pixel(32, 32), 0x0000_FF00, "the device still draws");
+    d.finish();
+}
+
+/// A texture released right after it moved leaves the end of its old device undisturbed.
+///
+/// One thread draws with the texture on a second device, which moves it
+/// there and then, past that device's lock, ends the released device. The
+/// other thread sees the reference the texture took along on the second
+/// device, unbinds the texture and drops its last reference, and with it
+/// the hold on the released device's D3D8 object. Neither thread may reach
+/// that object once it is freed. The release waits longer each round, from
+/// at once to past the end of the device. The rounds run in a child, whose
+/// time is bounded.
+#[test]
+fn d3d8_texture_released_right_after_its_move_leaves_its_old_device_alone() {
+    const CHILD: &str = "d3d8-release-after-move.exe";
+    const ROUNDS: u32 = 96;
+    const STEPS: u32 = 16;
+    if !running_as(CHILD) {
+        run_in_private_log_child(CHILD, PRIVATE_LOG_FILTER);
+        return;
+    }
+
+    let flags = D3DCREATE_HARDWARE_VERTEXPROCESSING | D3DCREATE_MULTITHREADED;
+    let second = Device8::with_flags(flags);
+    second.set_quad_format();
+    let alone = second.count();
+    // Raw pointers are not `Send`; the drawing thread takes the address.
+    let second_at = second.device.expose_provenance();
+    let quad = full_quad(0x0000_FF00);
+    for round in 0..ROUNDS {
+        let first = Device8::with_flags(flags);
+        let texture = first.managed_texture();
+        assert_eq!(release!(first.device), 1, "the texture holds its device");
+        second.bind(texture);
+        let start = Barrier::new(2);
+        std::thread::scope(|scope| {
+            let drawer = spawn_scoped(scope, || {
+                let device = core::ptr::with_exposed_provenance_mut::<c_void>(second_at);
+                start.wait();
+                call!(
+                    IDirect3DDevice8Vtbl,
+                    device,
+                    draw_primitive_up,
+                    D3DPT_TRIANGLESTRIP,
+                    2,
+                    quad.as_ptr().cast(),
+                    20
+                )
+            });
+            start.wait();
+            while second.count() == alone && !drawer.is_finished() {
+                core::hint::spin_loop();
+            }
+            second.bind(core::ptr::null_mut());
+            let released_at = Instant::now() + Duration::from_micros(1 << (round % STEPS));
+            while Instant::now() < released_at {
+                core::hint::spin_loop();
+            }
+            assert_eq!(release!(texture), 0, "the texture's last reference");
+            while !drawer.is_finished() {
+                assert!(pump(), "WM_QUIT on a test window");
+                std::thread::yield_now();
+            }
+            let hr = drawer.join().expect("the drawing thread panicked");
+            assert_eq!(hr, D3D_OK, "DrawPrimitiveUP, round {round}");
+        });
+        first.finish_ended();
+        assert_eq!(second.count(), alone, "references left, round {round}");
+    }
+    second.finish();
 }
 
 #[test]
@@ -1813,8 +2044,9 @@ fn d3d8_multithreaded_device_keeps_compound_calls_whole() {
 /// `GetDevice` on a child hands back a reference whose release re-enters the
 /// device. Each holds the lock twice on one thread; a lock that is not
 /// reentrant wedges here and the runner's timeout fails the test. A managed
-/// texture, which holds no device, is then called after its device's last
-/// release, through the lock its own D3D9 object carries.
+/// texture is then called after the application's last device release,
+/// through the lock its own D3D9 object carries, and its own last release
+/// destroys the device from inside its entry point.
 #[test]
 fn d3d8_multithreaded_device_reenters_its_lock_on_one_thread() {
     let d = Device8::with_flags(D3DCREATE_HARDWARE_VERTEXPROCESSING | D3DCREATE_MULTITHREADED);
@@ -1949,13 +2181,13 @@ fn d3d8_multithreaded_device_reenters_its_lock_on_one_thread() {
 
     assert_eq!(
         release!(d.device),
-        0,
-        "a managed texture does not hold the device"
+        1,
+        "the managed texture holds the device"
     );
     assert_eq!(
         call!(IDirect3DTexture8Vtbl, texture, base.get_level_count),
         1,
-        "the texture answers after its device is gone"
+        "the texture answers after the application's last device release"
     );
     assert_eq!(release!(texture), 0);
     assert_eq!(release!(d.d3d), 0);

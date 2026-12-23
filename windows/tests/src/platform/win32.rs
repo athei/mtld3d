@@ -2060,6 +2060,7 @@ pub fn post_quit_message() {
 ///
 /// On Win32 this drains the thread's message queue, dispatching each message,
 /// and the quit is a `WM_QUIT`.
+#[must_use]
 pub fn pump() -> bool {
     let mut msg = zeroed_msg();
     // SAFETY: Win32 thunk; `msg` is a valid &mut MSG, hwnd 0 pumps the thread queue.

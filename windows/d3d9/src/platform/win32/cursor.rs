@@ -836,8 +836,8 @@ impl SystemCursorOps for SystemCursor {
     /// on. Only the first device on a window replaces its procedure, with the
     /// hook's entry point of the window's own kind; a device joining a window
     /// whose hook is still installed shares that hook, and messages keep going
-    /// to the first device until it leaves. No-op if `hwnd` was never captured
-    /// or `dev_ptr` is null.
+    /// to the first device until it leaves or yields them. No-op if `hwnd` was
+    /// never captured or `dev_ptr` is null.
     fn attach(&self, dev_ptr: *mut DeviceInner, scale: u32, _view: MetalHandle<NSViewKind>) {
         if self.hwnd.is_null() || dev_ptr.is_null() {
             mtld3d_shared::log_once_warn!(
@@ -929,6 +929,14 @@ impl SystemCursorOps for SystemCursor {
             self.hwnd,
             self.cache.len(),
         );
+    }
+
+    /// Put `dev_ptr` behind every other device on this window for its messages.
+    fn yield_window(&self, dev_ptr: *mut DeviceInner) {
+        DEVICE_INSTANCES
+            .lock()
+            .expect("device-instances mutex poisoned")
+            .yield_to_others(self.hwnd as usize, dev_ptr as usize);
     }
 
     /// Destroy every HCURSOR this device built.
@@ -1095,7 +1103,8 @@ fn hook_wnd_proc(ansi: bool, hwnd: *mut c_void, msg: u32, wp: usize, lp: isize) 
 /// procedure was put back while this call was on its way, or the window was
 /// destroyed. A window whose entry has no device left forwards to the
 /// procedure the hook replaced. Every other message goes to the first device
-/// on the window and then, unless a branch consumes it, on to that procedure.
+/// on the window that has not yielded and then, unless a branch consumes it,
+/// on to that procedure.
 fn dispatch_hook_call(ansi: bool, hwnd: *mut c_void, msg: u32, wp: usize, lp: isize) -> isize {
     let route = DEVICE_INSTANCES
         .lock()

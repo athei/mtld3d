@@ -569,6 +569,11 @@ impl CursorState {
         self.system.detach(dev_ptr);
     }
 
+    /// Leave this window's messages to any other device on it; see [`SystemCursor::yield_window`].
+    pub fn yield_window(&self, dev_ptr: *mut DeviceInner) {
+        self.system.yield_window(dev_ptr);
+    }
+
     /// Destroy every cursor image the platform built for this device.
     ///
     /// Call from the device-release path after `uninstall_subclass`, so no

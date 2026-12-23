@@ -7,6 +7,8 @@
 //! every message would then call the hook again until the stack overflows.
 //! Messages go to the first device still registered, and the window gets its
 //! own procedure back when the last device leaves, in whichever order they go.
+//! A device the application released but still holds a texture of lives on
+//! beside its successor; it yields the window's messages to the others.
 //!
 //! The procedure goes back only while the hook is still the window's
 //! procedure. When the application has put a procedure of its own on top of
@@ -34,8 +36,10 @@ pub struct WindowSubclasses {
 struct Subclass {
     /// The procedure the hook forwards to, which the last device puts back.
     original: usize,
-    /// Registered devices, oldest first; the first one receives the messages.
+    /// Registered devices, oldest first; the first that has not yielded receives the messages.
     devices: Vec<usize>,
+    /// Those of `devices` that yielded the messages; see [`WindowSubclasses::yield_to_others`].
+    yielded: Vec<usize>,
     /// Calls of the hook on this window that have not returned yet.
     ///
     /// A message the game's procedure handles can send the window further
@@ -165,6 +169,7 @@ impl WindowSubclasses {
             Subclass {
                 original,
                 devices: vec![device],
+                yielded: Vec::new(),
                 depth: 0,
                 held_until_dispatch_ends: None,
             },
@@ -196,6 +201,7 @@ impl WindowSubclasses {
             return Unregistered::NotRegistered;
         };
         subclass.devices.remove(index);
+        subclass.yielded.retain(|&yielded| yielded != device);
         if !subclass.devices.is_empty() {
             return Unregistered::Shared;
         }
@@ -206,12 +212,30 @@ impl WindowSubclasses {
         Unregistered::Restored
     }
 
+    /// Let every other device on `window`, one that joins later included, go ahead of `device`.
+    ///
+    /// Alone on the window, `device` still receives the messages. A device
+    /// that is not registered on it changes nothing.
+    pub fn yield_to_others(&mut self, window: usize, device: usize) {
+        if let Some(subclass) = self.windows.get_mut(&window)
+            && subclass.devices.contains(&device)
+            && !subclass.yielded.contains(&device)
+        {
+            subclass.yielded.push(device);
+        }
+    }
+
     /// Where a message on `window` goes; `None` for a window the registry does not know.
     #[must_use]
     pub fn route(&self, window: usize) -> Option<Route> {
         let subclass = self.windows.get(&window)?;
         let original = subclass.original;
-        Some(match subclass.devices.first() {
+        let receiver = subclass
+            .devices
+            .iter()
+            .find(|device| !subclass.yielded.contains(device))
+            .or_else(|| subclass.devices.first());
+        Some(match receiver {
             Some(&device) => Route::Device { device, original },
             None => Route::Orphan { original },
         })

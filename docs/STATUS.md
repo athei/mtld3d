@@ -530,6 +530,9 @@ is in [`CONFORMANCE.md`](../unix/conformance/CONFORMANCE.md#kept-divergences).
 - The window procedure carrying cursor realization and the windowed
   auto-resize is the device window's, and follows a `Reset` that names another
   window; D3D9 subclasses the focus window instead. No knob.
+- A fullscreen device that only `D3DPOOL_MANAGED` textures still hold leaves
+  fullscreen at the `Release` that left it so; D3D9 keeps it fullscreen until
+  the last texture goes. No knob.
 - A fullscreen cursor is the system cursor at every bitmap size, except while
   the game hides the Win32 cursor and calls `SetCursorPosition`: the overlay
   then draws it there and the pointer stays. The reference implementations

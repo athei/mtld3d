@@ -197,11 +197,13 @@ extern "system" fn child_add_ref(this: *mut c_void) -> u32 {
 extern "system" fn child_release(this: *mut c_void) -> u32 {
     let _api = child_api_lock(this);
     let device = device_of(this);
-    // The release may destroy the D3D9 object and with it `this`: read nothing after.
+    // The release may destroy the D3D9 object, and with it `this` and its hold on the device.
+    Device8::hold(device);
     let left = release9(inner_of(this));
     if left == 0 {
         Device8::child_released(device);
     }
+    Device8::unhold(device);
     left
 }
 
@@ -211,8 +213,8 @@ extern "system" fn child_get_device(this: *mut c_void, out: *mut *mut c_void) ->
         return D3DERR_INVALIDCALL;
     }
     let device = device_of(this);
-    // A managed texture outlives its device; once the device is torn down
-    // there is none to hand out, as D3D9's `GetDevice` answers then.
+    // A texture that moved to another device outlives this one; once it is
+    // torn down there is none to hand out, as D3D9's `GetDevice` answers then.
     if Device8::is_torn_down(device) {
         null_out(out);
         return D3DERR_INVALIDCALL;

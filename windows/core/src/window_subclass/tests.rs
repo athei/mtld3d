@@ -86,6 +86,38 @@ fn a_second_device_joins_the_hook_instead_of_hooking_the_hook() {
 }
 
 #[test]
+fn a_device_that_yielded_receives_messages_only_alone() {
+    let mut proc = WindowProc::new();
+    let mut subclasses = WindowSubclasses::default();
+    subclasses.register(WINDOW, FIRST, || proc.hook());
+    subclasses.yield_to_others(WINDOW, FIRST);
+    subclasses.yield_to_others(OTHER_WINDOW, FIRST);
+    assert_eq!(
+        subclasses.route(WINDOW),
+        Some(routed(FIRST)),
+        "alone on the window it still receives them"
+    );
+    subclasses.register(WINDOW, SECOND, || proc.hook());
+    assert_eq!(
+        subclasses.route(WINDOW),
+        Some(routed(SECOND)),
+        "a device that joins later goes ahead of it"
+    );
+    assert_eq!(subclasses.devices_on(WINDOW), &[FIRST, SECOND]);
+    subclasses.unregister(WINDOW, SECOND, |original| proc.restore(original));
+    assert_eq!(subclasses.route(WINDOW), Some(routed(FIRST)));
+
+    subclasses.unregister(WINDOW, FIRST, |original| proc.restore(original));
+    subclasses.register(WINDOW, FIRST, || proc.hook());
+    subclasses.register(WINDOW, SECOND, || proc.hook());
+    assert_eq!(
+        subclasses.route(WINDOW),
+        Some(routed(FIRST)),
+        "a device that left and joined again has not yielded"
+    );
+}
+
+#[test]
 fn releases_in_either_order_give_the_window_its_procedure_back() {
     for first_leaves_first in [true, false] {
         let mut proc = WindowProc::new();

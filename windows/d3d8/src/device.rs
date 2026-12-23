@@ -17,6 +17,12 @@
 //! nothing outside this library holds the device: the tables are released,
 //! then the device's own reference, and the D3D9 device is destroyed.
 //!
+//! The application's last `Release` can leave the device to its children. A
+//! texture among them may have come from another device or move on to one, so
+//! the D3D8 object that made it is not the one its release concerns: the
+//! D3D9 device reports the references its children give back
+//! ([`device_child_released`]).
+//!
 //! # Threads
 //!
 //! Every entry point holds the D3D9 device's API lock first ([`crate::api_lock`]),
@@ -104,9 +110,9 @@ pub struct Device8 {
     /// One for the device until it is torn down, and one for each D3D8 object
     /// made over one of its D3D9 objects.
     ///
-    /// A D3D9 object can outlive its device (mtld3d's managed textures hold
-    /// no device reference, and move to the next device), so the D3D8 object
-    /// over it can too, and it still names this device.
+    /// A D3D9 object can outlive its device (a texture bound on another
+    /// device moves there and takes its device reference along), so the D3D8
+    /// object over it can too, and it still names this device.
     holds: AtomicU32,
 }
 
@@ -153,9 +159,11 @@ impl Device8 {
     /// Run `f` on the state, for an entry point of this device or of one of its children.
     ///
     /// No `f` runs inside another. A D3D9 call an `f` makes reaches back into
-    /// this library only through a [`crate::com::Keeper`]'s release, which
-    /// frees a child and never touches device state, so nothing else reaches
-    /// the state while `f` runs.
+    /// this library through a [`crate::com::Keeper`]'s release, which frees a
+    /// child and never touches device state, and through
+    /// [`device_child_released`] for a device a child gives its reference
+    /// back to. No `f` releases a child of this device, so nothing else
+    /// reaches the state while `f` runs.
     fn with_state<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
         // SAFETY: the entry points that reach here are serialised, by the API
         // lock on a multithreaded device and by the application's one thread
@@ -203,9 +211,13 @@ impl Device8 {
         d.torn_down.load(Ordering::Acquire)
     }
 
-    /// Keep the allocation of `device` alive for a D3D8 object made over one of its D3D9 objects.
+    /// Keep the allocation of `device` alive.
+    ///
+    /// For a D3D8 object made over one of its D3D9 objects, and across a
+    /// release that may free that object.
     pub fn hold(device: *mut Self) {
-        // SAFETY: the device is live: a D3D9 object of it is being wrapped.
+        // SAFETY: the device is allocated: a D3D9 object of it is being
+        // wrapped, or the caller's child holds it.
         let d = unsafe { VtableThis::<Self>::new(device.cast::<c_void>()) };
         d.holds.fetch_add(1, Ordering::AcqRel);
     }
@@ -226,23 +238,37 @@ impl Device8 {
         }
     }
 
-    /// A D3D8 child dropped its last reference: tear the device down if it was the last holder.
+    /// A D3D8 child made on `device` dropped its last reference.
     ///
-    /// `device` is kept allocated by the child's hold; a device already torn
-    /// down, whose child outlived it, has nothing left to do.
+    /// Nothing to do over mtld3d's D3D9, which reports the release itself,
+    /// for the device the child is on by now and under that device's lock.
+    /// The caller holds `device` allocated.
     pub fn child_released(device: *mut Self) {
-        let (inner, hidden) = {
-            // SAFETY: the child's hold keeps the allocation alive.
-            let d = unsafe { VtableThis::<Self>::new(device.cast::<c_void>()) };
-            if d.torn_down.load(Ordering::Acquire) {
-                return;
-            }
-            (d.inner, d.with_state(|s| s.hidden))
-        };
+        // SAFETY: the caller's hold keeps the allocation alive.
+        let d = unsafe { VtableThis::<Self>::new(device.cast::<c_void>()) };
+        if !d.private.is_some() {
+            Self::end_if_unheld(device);
+        }
+    }
+
+    /// Tear `device` down if nothing outside this library holds it; else report the own references.
+    ///
+    /// Runs under the device's API lock, with `device` allocated. A device
+    /// already torn down has nothing left to do.
+    fn end_if_unheld(device: *mut Self) {
+        // SAFETY: the caller keeps the allocation alive.
+        let d = unsafe { VtableThis::<Self>::new(device.cast::<c_void>()) };
+        if d.torn_down.load(Ordering::Acquire) {
+            return;
+        }
+        let hidden = d.with_state(|s| s.hidden);
         // The device's own reference keeps the D3D9 device alive through the probe.
-        add_ref9(inner);
-        if release9(inner) == hidden {
+        add_ref9(d.inner);
+        if release9(d.inner) == hidden {
             teardown(device);
+        } else {
+            d.private
+                .frontend_released(hidden, device_child_released, device.cast::<c_void>());
         }
     }
 }
@@ -444,8 +470,22 @@ extern "system" fn device_release(this: *mut c_void) -> u32 {
     let left = release9(inner(this));
     if left == hidden {
         teardown(this.cast::<Device8>());
+    } else {
+        device(this)
+            .private
+            .frontend_released(hidden, device_child_released, this);
     }
     left.saturating_sub(hidden)
+}
+
+/// A child of the D3D9 device behind `this` gave its reference back, or took it to another device.
+///
+/// The D3D9 device calls this from inside its own API lock, while it still
+/// counts the references this library holds. They go at the teardown alone,
+/// which runs under the same lock, so `this` is allocated.
+extern "system" fn device_child_released(this: *mut c_void) {
+    let _api = device_api_lock(this);
+    Device8::end_if_unheld(this.cast::<Device8>());
 }
 
 // ── The device and its swap chains ──

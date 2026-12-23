@@ -3574,6 +3574,14 @@ impl Harness {
         if pp.windowed == 0 {
             self.hold_display_mode();
         }
+        self.reset_params_under_held_mode(pp)
+    }
+
+    /// [`Self::reset_params`] while another harness of this thread holds the display mode.
+    ///
+    /// For a second device on that harness's window: taking the mode again
+    /// would wait for the harness that waits for this one.
+    pub fn reset_params_under_held_mode(&self, pp: &mut D3DPRESENT_PARAMETERS) -> i32 {
         // SAFETY: vtable thunk; `pp` is writable for the call.
         unsafe { (self.dev_vtbl().reset)(self.device, core::ptr::from_mut(pp).cast::<c_void>()) }
     }

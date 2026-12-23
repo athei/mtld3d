@@ -17,7 +17,9 @@
 //! nothing, as [`crate::device::device_api_lock`] does. A device also
 //! creates D3D8's image surfaces through it: system-memory plains in every
 //! format the scratch pool takes, which D3D9's own create does not make
-//! (ATI2 among them).
+//! (ATI2 among them), and learns through it how many of its references are
+//! the frontend's own, which it counts out when it decides whether an
+//! application still holds it.
 //!
 //! The tear-off holds no reference on its object: the frontend keeps one per
 //! object it wraps for as long as the object lives, and a reference would
@@ -45,16 +47,33 @@ pub struct PrivateOps {
     pub lock_rect_for_read: fn(*mut c_void, *mut D3DLOCKED_RECT, *const c_void) -> i32,
     /// Create a D3D8 image surface on the object's device: width, height, format, out slot.
     pub create_image_surface: fn(*mut c_void, u32, u32, u32, *mut *mut c_void) -> i32,
+    /// The frontend released a reference on the object, a device; what it still holds.
+    pub frontend_released: fn(*mut c_void, FrontendHold),
+}
+
+/// What the D3D8 frontend holds of a D3D9 device, and whom to tell when a child lets go of it.
+#[derive(Clone, Copy)]
+pub struct FrontendHold {
+    /// References of the frontend's own.
+    pub hidden: u32,
+    /// Called with `context` after a child gave a reference back and others are left.
+    ///
+    /// Inside the device's API lock, from the decision that references are
+    /// left to the call's return: `context` lives as long as the frontend's
+    /// own references, and another thread could give those back in between.
+    pub child_released: unsafe extern "system" fn(*mut c_void),
+    pub context: *mut c_void,
 }
 
 impl PrivateOps {
-    /// A child object's operations: its lock, never a refused `Reset`, no read lock, no surfaces.
+    /// A child object's operations: its lock, and nothing of what a device or a surface does.
     pub const fn child(enter: fn(*mut c_void) -> ApiGuard) -> Self {
         Self {
             enter,
             reset_was_blocked: never_blocked,
             lock_rect_for_read: no_lock_for_read,
             create_image_surface: no_image_surface,
+            frontend_released: not_a_device,
         }
     }
 }
@@ -112,11 +131,15 @@ static VTBL: IMtld3dPrivateVtbl = IMtld3dPrivateVtbl {
     leave_api_lock: tear_off_leave_api_lock,
     lock_rect_for_read: tear_off_lock_rect_for_read,
     create_image_surface: tear_off_create_image_surface,
+    frontend_released: tear_off_frontend_released,
 };
 
 const fn never_blocked(_object: *mut c_void) -> bool {
     false
 }
+
+/// A child object's answer to a frontend release: only a device has a display to give back.
+const fn not_a_device(_object: *mut c_void, _hold: FrontendHold) {}
 
 /// The read lock of an object that is not a surface: there is nothing to lock.
 fn no_lock_for_read(
@@ -226,6 +249,21 @@ extern "system" fn tear_off_create_image_surface(
 ) -> i32 {
     let tear_off = tear_off(this);
     (tear_off.ops.create_image_surface)(tear_off.object, width, height, format, out)
+}
+
+extern "system" fn tear_off_frontend_released(
+    this: *mut c_void,
+    hidden: u32,
+    child_released: unsafe extern "system" fn(*mut c_void),
+    context: *mut c_void,
+) {
+    let tear_off = tear_off(this);
+    let hold = FrontendHold {
+        hidden,
+        child_released,
+        context,
+    };
+    (tear_off.ops.frontend_released)(tear_off.object, hold);
 }
 
 extern "system" fn tear_off_leave_api_lock(_this: *mut c_void, token: *mut c_void) {

@@ -7,7 +7,9 @@
 //! and taking the other device's lock there as well would let two devices
 //! that trade textures in opposite directions deadlock. So the move files the
 //! texture's id here, and the device it left drains the list into its own
-//! frame the next time it hands one to its encoder, under its own lock.
+//! frame the next time it hands one to its encoder, under its own lock. A
+//! device that only its textures still hold hands over no frame of its own;
+//! the adopting device has it send one when it hands over its next.
 //!
 //! A texture that moves back before that drain takes its id off the list
 //! again: the storage is its own once more, and a destroy after the move
@@ -63,6 +65,12 @@ impl DepartedTextures {
         }
     }
 
+    /// Whether a texture may be waiting for the next drain.
+    #[must_use]
+    pub fn is_pending(&self) -> bool {
+        self.pending.load(Ordering::Acquire)
+    }
+
     /// Every texture filed since the last drain, oldest first.
     ///
     /// Returns an empty list without taking the lock when nothing was filed.
@@ -70,7 +78,7 @@ impl DepartedTextures {
     /// # Panics
     /// When a thread panicked while holding the list's lock.
     pub fn take(&self) -> Vec<TextureId> {
-        if !self.pending.load(Ordering::Acquire) {
+        if !self.is_pending() {
             return Vec::new();
         }
         let mut ids = self.ids.lock().expect("departed textures mutex poisoned");

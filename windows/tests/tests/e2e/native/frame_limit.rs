@@ -11,8 +11,8 @@ use mtld3d_tests::{
     Harness, HarnessConfig, WindowStyle, create_window, deref_vtbl, destroy_window, os,
 };
 use mtld3d_types::{
-    D3D_OK, D3DERR_INVALIDCALL, D3DPRESENT_INTERVAL_IMMEDIATE, D3DPRESENT_INTERVAL_ONE,
-    IDirect3DDevice8Vtbl,
+    D3D_OK, D3DERR_INVALIDCALL, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, D3DPRESENT_INTERVAL_IMMEDIATE,
+    D3DPRESENT_INTERVAL_ONE, IDirect3DDevice8Vtbl, IUnknownVtbl8,
 };
 
 use super::{in_drawable_child, in_plain_child};
@@ -194,4 +194,44 @@ fn a_d3d8_device_takes_a_limit() {
         await_repacings(&[("off".to_owned(), 45, 0)]);
         device.finish();
     });
+}
+
+/// A device that only a managed texture holds takes a limit, and none once the texture is gone.
+///
+/// The texture's release ends the device, whose pointer is refused from then
+/// on. The D3D8 device's pointer names nothing after its end, so it is not
+/// asked again.
+#[test]
+fn a_device_held_by_a_texture_takes_a_limit_until_it_ends() {
+    in_plain_child("native-frame-limit-held", || {
+        let h = capped_device("present.maxFps=40");
+        let mut expected = Vec::new();
+        let texture = h.create_texture(4, 4, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED);
+        assert_eq!(h.release_device(), 1, "the texture holds the device");
+        expect_limit(&h, 60, "off", &mut expected);
+        drop(texture);
+        assert_eq!(
+            set_max_fps(h.device(), 30),
+            D3DERR_INVALIDCALL,
+            "the device ended with its texture"
+        );
+
+        let device = Device8::new();
+        let texture = device.managed_texture();
+        assert_eq!(release_d3d8(device.device), 1, "the texture holds it");
+        assert_eq!(set_max_fps(device.device, 45), D3D_OK, "45 Hz");
+        present_d3d8(&device);
+        expected.push(("off".to_owned(), 45, 0));
+        await_repacings(&expected);
+        assert_eq!(release_d3d8(texture), 0, "the texture's last reference");
+        device.finish_ended();
+    });
+}
+
+/// `Release` of a D3D8 object the test holds a reference on.
+fn release_d3d8(object: *mut c_void) -> u32 {
+    // SAFETY: the caller passes a live object of the layer's D3D8.
+    let vtbl = unsafe { deref_vtbl::<IUnknownVtbl8>(object) };
+    // SAFETY: as above.
+    unsafe { (vtbl.release)(object) }
 }
