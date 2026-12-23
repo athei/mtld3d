@@ -226,12 +226,12 @@ pub extern "system" fn delete_vertex_shader(this: *mut c_void, handle: u32) -> i
     let Some(shader) = with_state(this, |s| s.vertex_shaders.remove(handle)) else {
         return D3DERR_INVALIDCALL;
     };
-    let mut released = 0;
+    // Before the releases: each reports back to `device_child_released`, which reads the count.
+    let released = if shader.shader9.is_null() { 1 } else { 2 };
+    with_state(this, |s| s.hidden -= released);
     for object in shader.objects() {
         release9(object);
-        released += 1;
     }
-    with_state(this, |s| s.hidden -= released);
     D3D_OK
 }
 
@@ -371,8 +371,9 @@ pub extern "system" fn delete_pixel_shader(this: *mut c_void, handle: u32) -> i3
     let Some(shader) = with_state(this, |s| s.pixel_shaders.remove(handle)) else {
         return D3DERR_INVALIDCALL;
     };
-    release9(shader.shader9);
+    // Before the release, as in `delete_vertex_shader`.
     with_state(this, |s| s.hidden -= 1);
+    release9(shader.shader9);
     D3D_OK
 }
 

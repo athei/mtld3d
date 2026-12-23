@@ -16,6 +16,10 @@ fn every_leave_reason_has_its_name() {
         "windowed Reset, provisional until its client area is checked"
     );
     assert_eq!(LeaveReason::Release.to_string(), "device release");
+    assert_eq!(
+        LeaveReason::HeldByTexturesOnly.to_string(),
+        "device released, held by managed textures only"
+    );
     assert_eq!(LeaveReason::FailedCreate.to_string(), "failed CreateDevice");
 }
 

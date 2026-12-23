@@ -103,6 +103,8 @@ windows/core/src/depth_stencil_state.rs DepthStencilKey Clone,Copy,PartialEq,Eq,
 windows/core/src/depth_stencil_state.rs DepthStencilSnapshot Clone,Copy,Debug
 windows/core/src/depth_stencil_state.rs StencilFaceDescription Clone,Copy,Debug,PartialEq,Eq
 windows/core/src/depth_stencil_state.rs StencilFaceState Clone,Copy,Debug,PartialEq,Eq
+windows/core/src/device_refs.rs RefCounts Clone,Copy,Debug,PartialEq,Eq
+windows/core/src/device_refs.rs RefHolder Clone,Copy,Debug,PartialEq,Eq
 windows/core/src/dirty_range.rs DirtyRange Clone,Copy,Debug,PartialEq,Eq,Default
 windows/core/src/dirty_rect.rs DirtyRect Clone,Copy,Debug,PartialEq,Eq
 windows/core/src/display_mode.rs ModeRequest Clone,Copy,Debug,PartialEq,Eq
@@ -243,6 +245,7 @@ windows/d3d9/src/pixel_shader.rs PsUsage Clone,Copy,Debug,Default,PartialEq,Eq
 windows/d3d9/src/platform/native.rs SurfaceDc Clone,Copy
 windows/d3d9/src/platform/win32/fullscreen.rs Rect Clone,Copy
 windows/d3d9/src/platform/win32/surface_dc.rs SurfaceDc Clone,Copy
+windows/d3d9/src/private_interface.rs FrontendHold Clone,Copy
 windows/d3d9/src/stage_bindings.rs TextureSwapDelta Clone,Copy,Debug,Default,PartialEq,Eq
 windows/d3d9/src/surface.rs ImplicitKind Clone,Copy,PartialEq,Eq
 windows/d3d9/src/surface.rs SurfaceFlags Clone,Copy,Debug,Default,PartialEq,Eq

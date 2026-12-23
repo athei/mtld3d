@@ -588,11 +588,8 @@ fn surface_get_container_queries_the_actual_container() {
 
 /// `GetDevice` names the device that created the resource, in every pool.
 ///
-/// MANAGED is covered because a managed resource deliberately does not pin its
-/// device: it still came from one, and reporting otherwise would be a wrong
-/// answer rather than a missing feature. The returned reference is the
-/// caller's, so it is released here and the count is checked back to its
-/// pre-call value.
+/// The returned reference is the caller's, so it is released here and the
+/// count is checked back to its pre-call value.
 #[test]
 fn resource_get_device_returns_the_creating_device() {
     let h = Harness::new();
@@ -613,9 +610,6 @@ fn resource_get_device_returns_the_creating_device() {
         );
     };
 
-    // MANAGED and SCRATCH are the pools that deliberately do not pin the
-    // device. A resource in one still came from a device, and answering
-    // otherwise would be a wrong answer rather than a missing feature.
     for (pool, label) in [
         (D3DPOOL_DEFAULT, "texture (DEFAULT)"),
         (D3DPOOL_MANAGED, "texture (MANAGED)"),
@@ -654,8 +648,7 @@ fn resource_get_device_returns_the_creating_device() {
 
     // A surface belonging to a texture holds no device of its own: it answers
     // through the texture, which is the object the device detaches at
-    // teardown. MANAGED is the case that matters, since its texture is not
-    // pinned by the surfaces handed out of it.
+    // teardown.
     for (pool, label) in [
         (D3DPOOL_DEFAULT, "texture surface (DEFAULT)"),
         (D3DPOOL_MANAGED, "texture surface (MANAGED)"),
@@ -717,18 +710,18 @@ fn check_holds_device_past_app_reference(
     );
 }
 
-/// A system-memory resource holds its device past the application's last reference.
+/// A resource with a system-memory copy holds its device past the app's last reference.
 ///
 /// Every D3D9 resource holds one reference on the device that created it, so
 /// the device is destroyed by the last of them to go and not by the
-/// application's own `Release`. The two system-memory pools change where the
-/// pixels live, not who owns whom: a `D3DPOOL_SCRATCH` cube, which keeps no
-/// Metal texture at all, answers `GetDevice` with a live device after the
-/// application has dropped its reference, exactly as the `D3DPOOL_SYSTEMMEM`
-/// 2D texture beside it does. Each case releases the device it was created
-/// from, so each gets its own harness, and each drops its resource last: a run
-/// that reaches the end tore device and resource down in that order without
-/// faulting.
+/// application's own `Release`. The pool changes where the pixels live, not
+/// who owns whom: a `D3DPOOL_SCRATCH` cube, which keeps no Metal texture at
+/// all, answers `GetDevice` with a live device after the application has
+/// dropped its reference, exactly as the `D3DPOOL_SYSTEMMEM` and
+/// `D3DPOOL_MANAGED` 2D textures beside it do. Each case releases the device
+/// it was created from, so each gets its own harness, and each drops its
+/// resource last: a run that reaches the end tore device and resource down in
+/// that order without faulting.
 #[test]
 fn a_system_memory_resource_holds_the_device_past_the_app_reference() {
     {
@@ -742,6 +735,12 @@ fn a_system_memory_resource_holds_the_device_past_the_app_reference() {
         let base = h.device_refcount();
         let tex = h.create_texture(4, 4, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM);
         check_holds_device_past_app_reference(&h, base, "SYSTEMMEM texture", &|| tex.get_device());
+    }
+    {
+        let h = Harness::new();
+        let base = h.device_refcount();
+        let tex = h.create_texture(4, 4, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED);
+        check_holds_device_past_app_reference(&h, base, "MANAGED texture", &|| tex.get_device());
     }
 }
 

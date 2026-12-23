@@ -188,12 +188,12 @@ pub fn per_process_window_origin() -> (i32, i32) {
 /// runner's virtual display) the request is a non-mode one and the back
 /// buffer follows the window instead; that path has its own test, and the
 /// mode tests have nothing to measure there.
-fn display_lists_640x480() -> bool {
+pub fn display_lists_640x480() -> bool {
     enumerate_display_sizes().contains(&(640, 480))
 }
 
 /// Present parameters for a fullscreen Reset at `width`x`height`.
-const fn fullscreen_params(hwnd: usize, width: u32, height: u32) -> D3DPRESENT_PARAMETERS {
+pub const fn fullscreen_params(hwnd: usize, width: u32, height: u32) -> D3DPRESENT_PARAMETERS {
     D3DPRESENT_PARAMETERS {
         back_buffer_width: width,
         back_buffer_height: height,

@@ -81,6 +81,8 @@ pub mod cursor {
         fn attach(&self, dev_ptr: *mut DeviceInner, scale: u32, view: MetalHandle<NSViewKind>);
         /// Stop following the window's events for `dev_ptr`.
         fn detach(&self, dev_ptr: *mut DeviceInner);
+        /// Leave the window's events to any other device on it.
+        fn yield_window(&self, dev_ptr: *mut DeviceInner);
         /// Destroy every image this device built.
         fn destroy_images(&mut self, keep_hidden: bool);
         /// `SetCursorPosition`: move the pointer to `(x, y)`.

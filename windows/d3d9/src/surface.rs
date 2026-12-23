@@ -4,6 +4,7 @@ use log::trace;
 use mtld3d_core::{
     api_lock::ApiGuard,
     back_buffer_ring::BackBufferTextures,
+    device_refs::RefHolder,
     encoder_data::{ColorRegionUpdate, StretchKind},
     held_pages::{HeldPages, PageHolder},
     page_box::PageBox,
@@ -1908,7 +1909,7 @@ extern "system" fn surface_release(this: *mut c_void) -> u32 {
         // The unpin below can retire this surface's textures through the device
         // the engine's forwarded release can tear down, so the device is kept
         // until the unpin is done. No-op without a swap chain to unpin.
-        crate::device::device_wrapper_add_ref(device);
+        crate::device::device_wrapper_add_ref(device, RefHolder::Other);
         // SAFETY: a standalone/implicit surface — the central engine finalizes it
         // (or forwards the device release for a device-owned implicit surface).
         let rc = unsafe { crate::com_ref::com_release::<Direct3DSurface9>(this) };
@@ -1918,7 +1919,7 @@ extern "system" fn surface_release(this: *mut c_void) -> u32 {
             // chain and this surface with it, so it comes last.
             unsafe { crate::swapchain::unpin_for_backbuffer(swap_chain) };
         }
-        crate::device::device_wrapper_release(device);
+        crate::device::device_wrapper_release(device, RefHolder::Other);
         return rc;
     }
     // A texture sub-surface: drop our own refcount and free the surface Box once
@@ -2403,9 +2404,8 @@ unsafe impl crate::com_ref::ComChild for Direct3DSurface9 {
         let inner = self.inner();
         // A surface that belongs to a texture answers through that texture
         // rather than from its own copy of the pointer. The texture is what
-        // the device detaches at teardown, and a MANAGED one is not pinned by
-        // the surfaces handed out of it, so its own copy can outlive the
-        // device it names.
+        // the device detaches at teardown and what moves to another device, so
+        // the surface's own copy can outlive the device it names.
         if !inner.parent_texture.is_null() {
             // SAFETY: `parent_texture` is live for as long as a public
             // reference to this surface is, which is what reaching this thunk

@@ -1,4 +1,4 @@
-use core::{ffi::c_void, mem::MaybeUninit, ops::DerefMut, ptr::NonNull};
+use core::{cell::Cell, ffi::c_void, mem::MaybeUninit, ops::DerefMut, ptr::NonNull};
 use std::{
     collections::VecDeque,
     sync::{
@@ -36,6 +36,7 @@ use mtld3d_core::{
         resolve_attrs_for_ff, resolve_attrs_for_vs, vertex_count,
     },
     departed_textures::DepartedTextures,
+    device_refs::{DeviceRefs, RefHolder},
     dirty_rect::DirtyRect,
     dxso::{MAX_LINKED_INPUTS, VsSamplerKinds, operand_token_count},
     encoder_draw::{
@@ -125,7 +126,7 @@ use super::{
     index_buffer::{Direct3DIndexBuffer9, IndexBufferCreateInfo},
     null_out,
     pixel_shader::Direct3DPixelShader9,
-    private_interface::PrivateOps,
+    private_interface::{FrontendHold, PrivateOps},
     shader_bindings::{
         BOOL_CONSTANT_COUNT, CONSTANT_ROWS, INT_CONSTANT_ROWS, PS_FLOAT_CONSTANT_LIMIT,
         ShaderBindings,
@@ -403,6 +404,8 @@ bitflags::bitflags! {
         /// `D3DERR_DEVICELOST`, so the D3D8 frontend reads this through the private
         /// interface ([`reset_was_blocked`]) to tell it from the rest.
         const RESET_BLOCKED = 1 << 11;
+        /// Set while nothing but `D3DPOOL_MANAGED` textures holds the device.
+        const HELD_BY_TEXTURES = 1 << 12;
     }
 }
 
@@ -820,6 +823,14 @@ pub struct DeviceInner {
     /// the frame it hands over, under this device's own lock. A leaf mutex
     /// like `live_textures`.
     departed_textures: DepartedTextures,
+    /// Devices that only textures still hold, and that a texture left for this one.
+    ///
+    /// Such a device hands over no frame by itself, so this device has it
+    /// drop the departed textures when it hands over its own next frame. The
+    /// wrappers are leaked at teardown, so an entry may outlive its device.
+    left_devices: Vec<*mut c_void>,
+    /// Texture destroys recorded in `current_frame` for textures the application released.
+    unsent_texture_destroys: u32,
     /// Metal textures of standalone targets released after the device failed.
     ///
     /// A device whose failure is latched sends no frame again, so a retire
@@ -1886,6 +1897,10 @@ impl DeviceInner {
         for tex_id in self.departed_textures.take() {
             self.push_control(DestroyTextureOp { tex_id });
         }
+        self.unsent_texture_destroys = 0;
+        for left in core::mem::take(&mut self.left_devices) {
+            self.run_unlocked(drop_departed_textures, left);
+        }
         let mut frame = core::mem::replace(&mut self.current_frame, new_frame);
         // A `PresentationInterval` a Reset changed rides the first frame that
         // leaves the device after it, which is this one: the encoder applies it
@@ -2725,6 +2740,77 @@ impl DeviceInner {
     /// [`mtld3d_core::departed_textures`].
     pub fn note_departed_texture(&self, id: TextureId) {
         self.departed_textures.note(id);
+    }
+
+    /// Record the destroy of a texture the application released.
+    pub fn push_texture_destroy(&mut self, tex_id: TextureId) {
+        self.push_control(DestroyTextureOp { tex_id });
+        self.unsent_texture_destroys += 1;
+    }
+
+    /// Give back the reference of a texture that moved here from the device `left`.
+    ///
+    /// Runs under this device's lock, so it never waits for the other's: the
+    /// count is atomic, and a release that ends that device, or that is not a
+    /// managed texture's, waits until this device's lock is released. `left`
+    /// is null for a texture that held none, a no-op.
+    pub fn give_back_left_reference(&mut self, left: *mut c_void, holder: RefHolder) {
+        if left.is_null() {
+            return;
+        }
+        // SAFETY: the reference given back here kept the `Direct3DDevice9`
+        // live, and its shell is never freed.
+        let device = unsafe { &*left.cast::<Direct3DDevice9>() };
+        let hidden = device.hidden.load(Ordering::Acquire);
+        match holder {
+            RefHolder::Other => self.run_unlocked(release_left_device, left),
+            RefHolder::ManagedTexture if device.refs.give_back_unless_last(hidden) => {
+                if device.refs.counts().held_by_textures_only(hidden)
+                    && !self.left_devices.contains(&left)
+                {
+                    self.left_devices.push(left);
+                }
+            }
+            RefHolder::ManagedTexture => self.run_unlocked(release_left_device_managed, left),
+        }
+    }
+
+    /// Run `work` on another device's wrapper once this thread holds no lock of this device.
+    ///
+    /// At once on a device without a lock.
+    fn run_unlocked(&self, work: fn(usize), on: *mut c_void) {
+        match self.api_lock {
+            Some(lock) => lock.after_leave(work, on as usize),
+            None => work(on as usize),
+        }
+    }
+
+    /// Let go of the display, the window and unused memory; only textures hold the device now.
+    ///
+    /// Runs at every release that leaves it so. The first sends what the
+    /// frame recorded, the destroys of everything released before the device
+    /// among it, since the application may never present here again. The
+    /// destroys of textures released later go out in batches.
+    fn settle_for_textures(&mut self) {
+        let first = !self.flags.contains(DeviceFlags::HELD_BY_TEXTURES);
+        if first {
+            self.flags.insert(DeviceFlags::HELD_BY_TEXTURES);
+            self.leave_fullscreen(&mtld3d_core::fullscreen_log::LeaveReason::HeldByTexturesOnly);
+            let device = std::ptr::from_mut::<Self>(self);
+            self.cursor().yield_window(device);
+        }
+        if first
+            || self.departed_textures.is_pending()
+            || self.unsent_texture_destroys >= UNSENT_DESTROY_BATCH
+        {
+            self.send_texture_destroys();
+        }
+    }
+
+    /// Submit the open frame and wait until the storage it destroys is free.
+    fn send_texture_destroys(&mut self) {
+        // A failed device sends nothing; its final `Release` frees what it holds.
+        let _sent = self.mid_frame_submit_for_retention();
     }
 
     /// Retire a standalone colour target's Metal textures.
@@ -3883,14 +3969,39 @@ pub struct DeviceCreateInfo {
     pub initial_flags: DeviceFlags,
 }
 
+/// How many destroys a device only textures hold records before it sends them.
+const UNSENT_DESTROY_BATCH: u32 = 16;
+
 #[repr(C)]
 pub struct Direct3DDevice9 {
     vtbl: *const IDirect3DDevice9Vtbl,
-    refcount: u32,
+    refs: DeviceRefs,
+    /// How many of `refs` the D3D8 frontend holds for itself, as it last said; 0 for D3D9.
+    ///
+    /// Read by a texture's move under another device's lock.
+    hidden: AtomicU32,
+    /// What the D3D8 frontend last said it holds; `None` for D3D9.
+    frontend: Cell<Option<FrontendHold>>,
+    /// The lock of `inner`, readable without it: another thread may be ending the device.
+    api_lock: Option<&'static ApiLock>,
     inner: *mut DeviceInner,
 }
 
 impl Direct3DDevice9 {
+    /// Act on a release that may have left nothing but managed textures holding the device.
+    ///
+    /// An application that recreates its device may keep those textures for
+    /// the next one. The device works on, but the display and the window are
+    /// the next device's to take. `hidden` is how many references the D3D8
+    /// frontend holds for itself, which keep no application interested.
+    fn note_release(&self, hidden: u32) {
+        if self.refs.counts().held_by_textures_only(hidden) {
+            self.inner().settle_for_textures();
+        } else {
+            self.inner().flags.remove(DeviceFlags::HELD_BY_TEXTURES);
+        }
+    }
+
     pub fn new(mut info: DeviceCreateInfo) -> Self {
         info.encoder
             .reuse_recording_storage(&mut info.current_frame);
@@ -3918,6 +4029,9 @@ impl Direct3DDevice9 {
             );
         }
 
+        let api_lock: Option<&'static ApiLock> =
+            (info.creation_behavior_flags & mtld3d_types::D3DCREATE_MULTITHREADED != 0)
+                .then(|| &*Box::leak(Box::new(ApiLock::new())));
         let inner = Box::into_raw(Box::new(DeviceInner {
             device_handle: info.device_handle,
             record_handle: info.record_handle,
@@ -3950,8 +4064,7 @@ impl Direct3DDevice9 {
             creation_device_type: info.creation_device_type,
             creation_behavior_flags: info.creation_behavior_flags,
             creation_focus_window: info.creation_focus_window,
-            api_lock: (info.creation_behavior_flags & mtld3d_types::D3DCREATE_MULTITHREADED != 0)
-                .then(|| &*Box::leak(Box::new(ApiLock::new()))),
+            api_lock,
             present_params: info.present_params,
             implicit_swapchain: 0,
             implicit_back_buffers: Vec::new(),
@@ -4018,6 +4131,8 @@ impl Direct3DDevice9 {
             depth_plane: mtld3d_core::depth_plane::DepthPlane::new(),
             live_textures: Mutex::new(rustc_hash::FxHashMap::default()),
             departed_textures: DepartedTextures::default(),
+            left_devices: Vec::new(),
+            unsent_texture_destroys: 0,
             retired_while_failed: Vec::new(),
             upload_redirty: Arc::new(RedirtyQueue::new()),
             upload_snapshots: mtld3d_core::upload_snapshot::UploadSnapshots::new(
@@ -4033,19 +4148,25 @@ impl Direct3DDevice9 {
         }));
         Self {
             vtbl: &raw const DIRECT3D_DEVICE9_VTBL.base,
-            refcount: 1,
+            api_lock,
+            refs: DeviceRefs::new(),
+            hidden: AtomicU32::new(0),
+            frontend: Cell::new(None),
             inner,
         }
     }
 
     /// Whether the last `Release` ran: the shell is left, the inner is gone.
-    pub const fn is_released(&self) -> bool {
-        self.refcount == 0
+    ///
+    /// The count reaches zero under the API lock, before the teardown starts,
+    /// so a caller that holds the lock and reads false has a live inner.
+    pub fn is_released(&self) -> bool {
+        self.refs.counts().total == 0
     }
 
     pub fn inner(&self) -> &'static mut DeviceInner {
         // SAFETY: `self.inner` was installed by `Self::new` as a
-        // `Box::into_raw` and is dropped only in `device_release` at
+        // `Box::into_raw` and is dropped only in `release_reference` at
         // refcount zero, so it stays live for every live wrapper
         // reference.
         unsafe { &mut *self.inner }
@@ -4058,17 +4179,6 @@ impl Direct3DDevice9 {
     /// reference across the resource's lifetime.
     pub const fn inner_ptr(&self) -> *mut DeviceInner {
         self.inner
-    }
-
-    /// COM `AddRef` on the device wrapper, taken on a child object's behalf.
-    ///
-    /// Bumps the wrapper refcount directly; access is exclusive (D3D9 objects
-    /// are single-threaded, or serialised by the device `ApiLock` under
-    /// `D3DCREATE_MULTITHREADED`), so this matches `device_add_ref`'s effect
-    /// without routing another module through the vtable thunk.
-    pub const fn add_ref_self(&mut self) -> u32 {
-        self.refcount += 1;
-        self.refcount
     }
 }
 
@@ -4097,8 +4207,8 @@ impl DeviceInner {
     /// The device's API lock as the pointer a texture keeps; null without the multithreaded flag.
     ///
     /// The lock is leaked at creation, so the pointer stays valid after this
-    /// device is gone; a `D3DPOOL_MANAGED` texture that outlives the device
-    /// keeps entering it.
+    /// device is gone; a texture the application kept past a forced final
+    /// `Release` keeps entering it.
     pub fn api_lock_ptr(&self) -> *mut ApiLock {
         self.api_lock.map_or(core::ptr::null_mut(), |lock| {
             core::ptr::from_ref(lock).cast_mut()
@@ -4720,23 +4830,20 @@ fn copy_user_memory(
 /// Every `IDirect3DDevice9` entry point binds this as its first statement,
 /// ahead of its `ApiTimer`, so the timer's drop runs under the lock and a
 /// wait for the lock counts as API time, which is what the app pays. The
-/// shell is leaked at teardown and its inner is not, so a refcount of zero
-/// means there is no inner to read: a `Release` past zero, like a null
-/// `this`, gets the no-op guard. A texture reaches the lock through the
-/// pointer it carries instead ([`crate::com_ref::ComChild::enter_api_lock`]),
-/// because a managed one can be called while the device is in its final
-/// `Release` or gone. The unflagged fast path is a null test, a refcount
-/// load, one pointer chase and a discriminant test.
+/// lock is read from the shell, which is leaked at teardown as the lock is,
+/// so a caller that waited for the device's final `Release` finds the count
+/// at zero under it. A null `this` gets the no-op guard. A texture reaches
+/// the lock through the pointer it carries instead
+/// ([`crate::com_ref::ComChild::enter_api_lock`]), because one the
+/// application kept past a forced final `Release` has no device to ask. The
+/// unflagged fast path is a null test, a load and a discriminant test.
 #[inline]
 pub fn device_api_lock(this: *mut c_void) -> ApiGuard {
     // SAFETY: vtable thunk; `this` is *mut Direct3DDevice9 per IDirect3DDevice9 ABI.
     let Some(obj) = (unsafe { InPtr::<Direct3DDevice9>::opt(this) }) else {
         return ApiGuard::NOOP;
     };
-    if obj.is_released() {
-        return ApiGuard::NOOP;
-    }
-    let Some(lock) = obj.inner().api_lock else {
+    let Some(lock) = obj.api_lock else {
         return ApiGuard::NOOP;
     };
     // SAFETY: the lock was leaked at device creation and lives for the rest
@@ -4935,6 +5042,7 @@ extern "system" fn device_query_interface(
             PrivateOps {
                 reset_was_blocked,
                 create_image_surface,
+                frontend_released,
                 ..PrivateOps::child(device_api_lock)
             },
         )
@@ -4949,36 +5057,43 @@ extern "system" fn device_add_ref(this: *mut c_void) -> u32 {
     // preserve that crash semantic so refcount miscounts surface as a
     // null-deref rather than silent corruption.
     // SAFETY: IDirect3DDevice9 IUnknown thunk; D3D9 ABI guarantees `this` is *mut Direct3DDevice9.
-    let mut wrap = unsafe { VtableThis::<Direct3DDevice9>::new(this) };
-    let obj: &mut Direct3DDevice9 = &mut wrap;
-    obj.refcount += 1;
-    obj.refcount
+    let device = unsafe { VtableThis::<Direct3DDevice9>::new(this) };
+    device.refs.take(RefHolder::Other)
 }
 
 extern "system" fn device_release(this: *mut c_void) -> u32 {
+    let _api = device_api_lock(this);
+    release_reference(this, RefHolder::Other)
+}
+
+/// Give back `holder`'s reference on the device `this`, which ends with its last one.
+fn release_reference(this: *mut c_void, holder: RefHolder) -> u32 {
     let _api = device_api_lock(this);
     // A stray Release of a device an earlier final Release tore down is the
     // no-op the refcount guard below makes it, and is not timed: the timer
     // reads the device's counters, which went with it.
     // SAFETY: vtable thunk; `this` is *mut Direct3DDevice9 per IDirect3DDevice9 ABI.
-    let live = unsafe { InPtr::<Direct3DDevice9>::opt(this) }.is_some_and(|obj| obj.refcount != 0);
+    let live = unsafe { InPtr::<Direct3DDevice9>::opt(this) }.is_some_and(|obj| !obj.is_released());
     let _timer = live.then(|| device_timer(this, DeviceSubCategory::Misc));
     // SAFETY: D3D9 Release — same contract as AddRef above; null `this` is UB
     // per spec.
     // SAFETY: IDirect3DDevice9 IUnknown thunk; D3D9 ABI guarantees `this` is *mut Direct3DDevice9.
-    let mut wrap = unsafe { VtableThis::<Direct3DDevice9>::new(this) };
-    let obj: &mut Direct3DDevice9 = &mut wrap;
+    let wrap = unsafe { VtableThis::<Direct3DDevice9>::new(this) };
+    let obj: &Direct3DDevice9 = &wrap;
     // Defensive against a stray double-Release. The wrapper shell is
     // intentionally leaked at teardown (below) rather than freed, so this read
     // stays valid; an over-release on an already-torn-down device is then a
     // no-op returning 0 instead of underflowing the refcount and dereferencing
     // freed memory. A stray double-Release can drive the refcount past zero;
     // D3D9 tolerates Release-past-zero.
-    if obj.refcount == 0 {
+    let Some(left) = obj.refs.give_back(holder) else {
         return 0;
+    };
+    let rc = left.total;
+    // The D3D8 frontend, once it has spoken, says itself what each release left.
+    if rc != 0 && obj.hidden.load(Ordering::Acquire) == 0 {
+        obj.note_release(0);
     }
-    obj.refcount -= 1;
-    let rc = obj.refcount;
     if rc == 0 {
         // Snapshot handles + parent pointer before tearing down DeviceInner —
         // the Metal destroy + parent Release both need fields that live inside
@@ -4993,10 +5108,11 @@ extern "system" fn device_release(this: *mut c_void) -> u32 {
         // must not rebuild what the steps below destroy.
         device_inner.flags.insert(DeviceFlags::RELEASING);
 
-        // D3DPOOL_MANAGED textures the game still holds outlive this device.
-        // Their `device_inner`/`device_handle` are about to dangle. Zero
-        // them out so accessor sites detect "between devices" and bail
-        // safely; `rehydrate_for_device` will repoint on first bind under
+        // Textures the game still holds outlive this device when it released
+        // the device until the count reached zero, the references its textures
+        // hold included. Their `device_inner`/`device_handle` are about to
+        // dangle. Zero them out so accessor sites detect "between devices" and
+        // bail safely; `rehydrate_for_device` will repoint on first bind under
         // the next device.
         // A read back queued into a texture's staging rides this device's
         // frames, so it settles first: a detached texture frees its staging
@@ -5148,13 +5264,12 @@ extern "system" fn device_release(this: *mut c_void) -> u32 {
         drop(device_inner);
 
         // Intentionally LEAK the small wrapper shell (vtbl ptr + refcount +
-        // inner ptr — ~24 bytes) instead of freeing it. The heavy state
+        // inner ptr and a few words) instead of freeing it. The heavy state
         // (`DeviceInner` + every Metal resource) is already torn down above and
         // its `Box` dropped; only this stub lingers. Leaking it keeps `refcount`
         // readable so a stray double-Release hits the zero-refcount guard at the
-        // top of `device_release` rather than a use-after-free. The leak is
-        // bounded by device-create count (one per device, ~24 bytes).
-        obj.refcount = 0;
+        // top of `release_reference` rather than a use-after-free. The leak is
+        // bounded by device-create count (one per device).
         release_parent(parent);
     }
     rc
@@ -5199,15 +5314,14 @@ pub fn device_wrapper_from(inner: *mut DeviceInner) -> *mut c_void {
 /// application, which releases it. `wrapper` is the `Direct3DDevice9`* from
 /// [`DeviceInner::device_wrapper`]; a null wrapper (device not yet stamped) is
 /// a no-op.
-pub fn device_wrapper_add_ref(wrapper: *mut c_void) {
+pub fn device_wrapper_add_ref(wrapper: *mut c_void, holder: RefHolder) {
     if wrapper.is_null() {
         return;
     }
     // SAFETY: `wrapper` is the live `Direct3DDevice9` that owns the forwarding
-    // child; access is exclusive (D3D9 objects are single-threaded, or
-    // serialised by the device `ApiLock` under `D3DCREATE_MULTITHREADED`), so
-    // the transient exclusive borrow to bump the refcount is sound.
-    unsafe { (*wrapper.cast::<Direct3DDevice9>()).add_ref_self() };
+    // child; the count is atomic, so a shared borrow suffices.
+    let device = unsafe { &*wrapper.cast::<Direct3DDevice9>() };
+    device.refs.take(holder);
 }
 
 /// Record that the app acquired (`true`) or dropped (`false`) its reference to a `Reset` blocker.
@@ -5236,14 +5350,65 @@ pub fn device_wrapper_note_reset_blocker(wrapper: *mut c_void, acquired: bool) {
 /// Forward an implicit child object's `Release` to its owning device wrapper.
 ///
 /// Fires on the child's 1→0 transition. Counterpart to
-/// [`device_wrapper_add_ref`]; routes through the full [`device_release`]
-/// thunk so the device tears down when its last reference — possibly this
-/// forwarded one — drops.
-pub fn device_wrapper_release(wrapper: *mut c_void) {
+/// [`device_wrapper_add_ref`]; routes through the full release so the device
+/// tears down when its last reference, possibly this forwarded one, drops.
+pub fn device_wrapper_release(wrapper: *mut c_void, holder: RefHolder) {
     if wrapper.is_null() {
         return;
     }
-    device_release(wrapper);
+    release_child_reference(wrapper, holder);
+}
+
+/// [`DeviceInner::give_back_left_reference`] for a texture that is not managed.
+fn release_left_device(wrapper: usize) {
+    release_child_reference(wrapper as *mut c_void, RefHolder::Other);
+}
+
+/// [`DeviceInner::give_back_left_reference`] for the last managed texture.
+fn release_left_device_managed(wrapper: usize) {
+    release_child_reference(wrapper as *mut c_void, RefHolder::ManagedTexture);
+}
+
+/// Give back a reference a child held on the device `wrapper`, or one that left it did.
+///
+/// A device of the D3D8 frontend does not end with the last of them: the
+/// frontend holds references of its own, and ends the device once those are
+/// all that is left. It is told here, whatever is left, and counts itself.
+///
+/// The caller holds no other device's lock: the frontend may end this device,
+/// which waits for nothing but this device's own.
+fn release_child_reference(wrapper: *mut c_void, holder: RefHolder) {
+    let _api = device_api_lock(wrapper);
+    if release_reference(wrapper, holder) == 0 {
+        return;
+    }
+    // SAFETY: `wrapper` is a `Direct3DDevice9`, whose shell is never freed.
+    let device = unsafe { &*wrapper.cast::<Direct3DDevice9>() };
+    if let Some(hold) = device.frontend.get() {
+        // SAFETY: the frontend gives its own references back under this lock
+        // alone and some reference was left, so its device, which `context`
+        // names, has not been torn down.
+        unsafe { (hold.child_released)(hold.context) };
+    }
+}
+
+/// Have the device `wrapper` drop the textures that left it, if only textures hold it.
+///
+/// Runs with no lock held, for a device that adopted some of them.
+fn drop_departed_textures(wrapper: usize) {
+    let wrapper = wrapper as *mut c_void;
+    let _api = device_api_lock(wrapper);
+    // SAFETY: `wrapper` is a `Direct3DDevice9`, whose shell is never freed.
+    let device = unsafe { &*wrapper.cast::<Direct3DDevice9>() };
+    // The counts are zero once the device is gone, and its inner with it.
+    if device
+        .refs
+        .counts()
+        .held_by_textures_only(device.hidden.load(Ordering::Acquire))
+        && device.inner().departed_textures.is_pending()
+    {
+        device.inner().send_texture_destroys();
+    }
 }
 
 /// Minimal `IUnknown` shape for calling Release on the parent `IDirect3D9`.
@@ -5722,7 +5887,26 @@ fn reset_was_blocked(this: *mut c_void) -> bool {
     let Some(obj) = (unsafe { InPtr::<Direct3DDevice9>::opt(this) }) else {
         return false;
     };
-    obj.refcount != 0 && obj.inner().flags.contains(DeviceFlags::RESET_BLOCKED)
+    !obj.is_released() && obj.inner().flags.contains(DeviceFlags::RESET_BLOCKED)
+}
+
+/// The D3D8 frontend gave back a reference and says what it holds of those left.
+///
+/// [`release_reference`] cannot tell those from an application's, so the
+/// frontend names them once its own release is through. No-op for a null
+/// device and for one already torn down.
+fn frontend_released(this: *mut c_void, hold: FrontendHold) {
+    let _api = device_api_lock(this);
+    // SAFETY: `this` is null or the *mut Direct3DDevice9 whose private
+    // interface the D3D8 frontend called.
+    let Some(obj) = (unsafe { InPtr::<Direct3DDevice9>::opt(this) }) else {
+        return;
+    };
+    if !obj.is_released() {
+        obj.hidden.store(hold.hidden, Ordering::Release);
+        obj.frontend.set(Some(hold));
+        obj.note_release(hold.hidden);
+    }
 }
 
 /// The code the device behind `this` reports for a call that produced `hr`.

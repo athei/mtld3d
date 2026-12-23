@@ -6,7 +6,7 @@
 
 use core::cell::UnsafeCell;
 use std::{
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     thread,
     time::{Duration, Instant},
 };
@@ -89,6 +89,40 @@ fn releases_at_depth_zero_not_before() {
         other.join().expect("the other thread panicked");
         assert!(acquired.load(Ordering::Acquire));
     });
+}
+
+#[test]
+fn work_put_off_runs_once_after_the_outermost_release() {
+    /// The lock the work looks at, and how often it ran with that lock free.
+    static PROBED: ApiLock = ApiLock::new();
+    static RAN_UNLOCKED: AtomicUsize = AtomicUsize::new(0);
+    fn probe(on: usize) {
+        if !is_held(&PROBED) {
+            RAN_UNLOCKED.fetch_add(on, Ordering::AcqRel);
+        }
+    }
+
+    // SAFETY: the lock is a static, which outlives every guard.
+    let outer = unsafe { PROBED.enter() };
+    // SAFETY: as above.
+    let inner = unsafe { PROBED.enter() };
+    PROBED.after_leave(probe, 1);
+    PROBED.after_leave(probe, 10);
+    drop(inner);
+    assert_eq!(
+        RAN_UNLOCKED.load(Ordering::Acquire),
+        0,
+        "nothing runs while a level is held"
+    );
+    drop(outer);
+    assert_eq!(RAN_UNLOCKED.load(Ordering::Acquire), 11);
+    // SAFETY: as above.
+    drop(unsafe { PROBED.enter() });
+    assert_eq!(
+        RAN_UNLOCKED.load(Ordering::Acquire),
+        11,
+        "the next release has nothing left to run"
+    );
 }
 
 #[test]

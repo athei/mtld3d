@@ -327,9 +327,10 @@ extern "system" fn probe_release(this: *mut c_void) -> u32 {
 
 /// A managed texture called during the device's final `Release` waits for the teardown to end.
 ///
-/// A `D3DPOOL_MANAGED` texture does not pin its device, so an application
-/// may release the device while another thread still holds and uses the
-/// texture. The releasing thread holds the device's lock for the whole
+/// A texture holds a reference on its device, but an application that
+/// releases the device until its count reaches zero gives that one back too,
+/// while another thread still holds and uses the texture. The releasing
+/// thread holds the device's lock for the whole
 /// teardown, and a texture call from the other thread has to wait for it:
 /// the teardown detaches the texture and releases the device's own
 /// references on it, and a call running beside that races the texture's
@@ -373,11 +374,11 @@ fn a_managed_texture_waits_out_the_final_device_release() {
             probe.call_returned.store(true, Ordering::Release);
             Some(hr)
         });
-        assert_eq!(
-            h.release_device(),
-            0,
-            "the harness held the only device reference"
-        );
+        assert_eq!(h.release_device(), 1, "the texture holds the device");
+        // SAFETY: gives back the texture's own reference, which the teardown
+        // takes from it by detaching it; the device is not used again.
+        let left = unsafe { h.release_device_ref(h.device()) };
+        assert_eq!(left, 0, "the forced Release destroys the device");
         worker.join().expect("the worker thread panicked")
     });
 

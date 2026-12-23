@@ -30,6 +30,14 @@ pub struct ApiLock {
 struct Holder {
     owner: Option<ThreadId>,
     depth: u32,
+    /// Work to run once the lock is released; see [`ApiLock::after_leave`].
+    after: Vec<AfterLeave>,
+}
+
+/// One call [`ApiLock::after_leave`] put off, and the address it is for.
+struct AfterLeave {
+    run: fn(usize),
+    on: usize,
 }
 
 impl ApiLock {
@@ -39,6 +47,7 @@ impl ApiLock {
             holder: Mutex::new(Holder {
                 owner: None,
                 depth: 0,
+                after: Vec::new(),
             }),
             released: Condvar::new(),
         }
@@ -78,14 +87,31 @@ impl ApiLock {
         ApiGuard { lock: self }
     }
 
+    /// Run `run(on)` on the thread that next releases the lock, right after it did.
+    ///
+    /// For work an entry point finds to do on another device, whose own lock
+    /// it needs: taken inside this one, the two locks could be waited for in
+    /// both orders.
+    pub fn after_leave(&self, run: fn(usize), on: usize) {
+        self.holder
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .after
+            .push(AfterLeave { run, on });
+    }
+
     /// Release one level; at depth zero the lock empties and one waiter wakes.
     fn leave(&self) {
         let mut holder = self.holder.lock().unwrap_or_else(PoisonError::into_inner);
         holder.depth -= 1;
         if holder.depth == 0 {
             holder.owner = None;
+            let after = core::mem::take(&mut holder.after);
             drop(holder);
             self.released.notify_one();
+            for work in after {
+                (work.run)(work.on);
+            }
         }
     }
 }

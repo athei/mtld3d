@@ -84,6 +84,29 @@ impl PrivateInterface {
         !self.0.is_null() && d9!(IMtld3dPrivateVtbl, self.0, reset_was_blocked) != 0
     }
 
+    /// Tell the D3D9 device a reference on it was given back and `hidden` of the rest are ours.
+    ///
+    /// From then on it calls `child_released` with `context`, inside its API
+    /// lock, whenever a child gave a reference back and others are left.
+    /// Nothing without the interface.
+    pub fn frontend_released(
+        &self,
+        hidden: u32,
+        child_released: extern "system" fn(*mut c_void),
+        context: *mut c_void,
+    ) {
+        if !self.0.is_null() {
+            d9!(
+                IMtld3dPrivateVtbl,
+                self.0,
+                frontend_released,
+                hidden,
+                child_released,
+                context
+            );
+        }
+    }
+
     /// Lock the D3D9 surface `D3DLOCK_READONLY` whatever its pool and usage.
     ///
     /// `rect` of it, or all of it for `None`. The surface's `UnlockRect` ends

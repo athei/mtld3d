@@ -489,6 +489,16 @@ record. A knob, where one makes sense, is named with its default.
   presents into rather than on the one that holds focus. Sites: `test_wndproc`
   and `test_wndproc_windowed` for where the hook sits,
   `test_device_window_reset` for its following a retarget, all below. No knob.
+- **A fullscreen device that only `D3DPOOL_MANAGED` textures still hold leaves
+  fullscreen.** Every texture holds a reference on its device, so a device
+  whose application kept a managed texture lives on past the application's
+  last `Release`, and D3D9 keeps it fullscreen for as long. An application
+  that recreates its device on the same window would then have the new
+  device save the fullscreen window as the one to put back, and lose its own
+  display mode when the texture moves to the new device and ends the old
+  one. The device gives the window and the display mode back at the `Release`
+  that leaves it to the textures, and works on otherwise. No conformance
+  site. No knob.
 - **A hidden Win32 cursor, not the bitmap's size, has a fullscreen cursor drawn
   apart from the pointer.** wined3d makes a 32x32 bitmap the thread's HCURSOR,
   which a `ShowCursor` count below zero hides with it, and moves the pointer in
