@@ -38,6 +38,7 @@ mod bench_shader_stutter;
 mod bench_sprite_scratch;
 mod bench_streaming;
 mod bench_wow112;
+mod buffer_release;
 mod buffers;
 mod clip_planes;
 // Direct3D 8 is the PE build's `d3d8.dll`, built for i686 alone, and the

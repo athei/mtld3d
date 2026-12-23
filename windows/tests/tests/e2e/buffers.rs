@@ -1188,6 +1188,9 @@ fn reset_after_a_released_backing_leaves_buffer_draws_working() {
 /// The executable name the write-only buffer release test runs its workload under.
 const BUFFER_RELEASE_CHILD_NAME: &str = "buffer-release.exe";
 
+/// The executable name the managed buffer release test runs its workload under.
+const MANAGED_RELEASE_CHILD_NAME: &str = "managed-buffer-release.exe";
+
 /// The child's log filter: the encoder's cache records.
 const BUFFER_RELEASE_LOG_FILTER: &str = "warn,mtld3d::unix=debug,mtld3d::unix::command=warn";
 
@@ -1207,14 +1210,27 @@ const BUFFER_RELEASE_LOG_FILTER: &str = "warn,mtld3d::unix=debug,mtld3d::unix::c
 #[test]
 fn writeonly_default_buffers_released_round_after_round_keep_drawing() {
     if running_as(BUFFER_RELEASE_CHILD_NAME) {
-        buffer_release_workload();
+        buffer_release_workload(D3DUSAGE_WRITEONLY, D3DPOOL_DEFAULT);
         return;
     }
     run_in_private_log_child(BUFFER_RELEASE_CHILD_NAME, BUFFER_RELEASE_LOG_FILTER);
 }
 
-/// Draw with a fresh pair of write-only DEFAULT buffers per round, then wait for every release.
-fn buffer_release_workload() {
+/// The same rounds with managed buffers, whose CPU copy lives until the release and ends with it.
+///
+/// A release that kept the copy for the GPU's sake would retire the device
+/// buffer with it and leave the encoder's record out of the log.
+#[test]
+fn managed_buffers_released_round_after_round_keep_drawing() {
+    if running_as(MANAGED_RELEASE_CHILD_NAME) {
+        buffer_release_workload(0, D3DPOOL_MANAGED);
+        return;
+    }
+    run_in_private_log_child(MANAGED_RELEASE_CHILD_NAME, BUFFER_RELEASE_LOG_FILTER);
+}
+
+/// Draw with a fresh pair of buffers per round, then wait for the record of every release.
+fn buffer_release_workload(usage: u32, pool: u32) {
     const ROUNDS: u32 = 24;
     const INDICES: [u16; 6] = [0, 1, 2, 3, 4, 5];
     let h = Harness::new();
@@ -1225,9 +1241,9 @@ fn buffer_release_workload() {
         } else {
             (RED, GREEN)
         };
-        let vb = h.create_vertex_buffer(stride() * 6, D3DUSAGE_WRITEONLY, FVF, D3DPOOL_DEFAULT);
+        let vb = h.create_vertex_buffer(stride() * 6, usage, FVF, pool);
         vb.lock(0, 0, 0).write(&side_by_side_triangles(left, right));
-        let ib = h.create_index_buffer(12, D3DUSAGE_WRITEONLY, D3DFMT_INDEX16, D3DPOOL_DEFAULT);
+        let ib = h.create_index_buffer(12, usage, D3DFMT_INDEX16, pool);
         ib.lock(0, 0, 0).write(&INDICES);
         arm_two_triangles(&h, &vb);
         assert_eq!(h.set_indices(&ib), 0, "SetIndices");

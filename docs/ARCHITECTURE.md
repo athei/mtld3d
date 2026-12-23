@@ -203,7 +203,12 @@ it, so a miss there allocates without a pass, as before. In a frame whose sizes
 repeat, every allocation hits and adds no pass. Maintaining at every allocation
 instead would multiply the per-submit passes #891 halved. A disabled pool,
 which misses every time, and a class too large to park never maintain on that
-path either. A pass drains with a bounded budget, leaving the remainder queued,
+path either. The backing of a released buffer takes this route only when the
+GPU reads it (a `Direct` buffer) or a `Lock` of it is still open. Any other
+goes back to its allocator inside the `Release`, where the next create finds
+it (`buffer_backing::frees_backing_at_release`): its draws name the device
+buffer and its uploads carry copies of their own, so nothing recorded reads
+it. A pass drains with a bounded budget, leaving the remainder queued,
 then releases the PE owners of finished packets and leases on the API thread
 without scanning every live resource, and returns the slots it retired under
 one lock. Slots are reused only after every notification has been consumed.

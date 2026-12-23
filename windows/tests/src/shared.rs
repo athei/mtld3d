@@ -243,6 +243,17 @@ impl SharedDevice<'_> {
         }
     }
 
+    /// Hand `vb` over, for whichever thread drops the result to release it.
+    #[must_use]
+    pub fn hand_over_vertex_buffer<'a>(&self, vb: VertexBuffer<'a>) -> HandedVertexBuffer<'a> {
+        let handed = HandedVertexBuffer {
+            vb: vb.as_ptr() as usize,
+            _marker: PhantomData,
+        };
+        core::mem::forget(vb);
+        handed
+    }
+
     /// A handle to `query` for another thread; the query outlives the handle.
     #[must_use]
     pub fn share_query<'a>(&self, query: &'a Query<'_>) -> SharedQuery<'a> {
@@ -337,6 +348,18 @@ impl SharedVertexBuffer<'_> {
         unsafe { core::ptr::copy_nonoverlapping(words.as_ptr(), bits.cast::<u32>(), words.len()) };
         // SAFETY: vtable thunk; balances the lock above.
         unsafe { (self.vtbl().unlock)(self.vb()) }
+    }
+}
+
+/// The reference of a vertex buffer, released on the thread that drops this.
+pub struct HandedVertexBuffer<'a> {
+    vb: usize,
+    _marker: PhantomData<&'a ()>,
+}
+
+impl Drop for HandedVertexBuffer<'_> {
+    fn drop(&mut self) {
+        drop(VertexBuffer::from_raw(self.vb as *mut c_void));
     }
 }
 

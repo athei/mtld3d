@@ -17,10 +17,10 @@ use super::in_plain_child;
 /// The window a test reserves, far more than its creates need.
 const WINDOW: usize = 4 << 30;
 
-/// What the burst may reserve beyond the backings it makes.
+/// What the burst may reserve beyond the buffers alive at once.
 ///
 /// The last refill is rounded up to 16 MiB, and how the sizes pack into
-/// the blocks varies with when the GPU gives memory back.
+/// the blocks varies.
 const BURST_SLACK: usize = 128 << 20;
 /// The least a call of the layer asks for.
 const MIN_RESERVE: usize = 16 << 20;
@@ -93,14 +93,14 @@ fn lock_pointers_come_from_the_hosts_source() {
     });
 }
 
-/// The copies `Unlock` uploads from take no memory of the host's source.
+/// The host's source serves the buffers alive, not their upload copies or released ones.
 ///
 /// Four frames create 23,000 managed vertex and index buffers of a city
 /// builder's sizes, write each once, and drop 10,000 of them again. What the
-/// source is asked for has to stay within what the buffers' own system-memory
-/// copies take, all of them counted, with [`BURST_SLACK`] on top.
+/// source is asked for has to stay within what the system-memory copies of
+/// the buffers alive at once take, with [`BURST_SLACK`] on top.
 #[test]
-fn upload_copies_stay_out_of_the_hosts_source() {
+fn a_buffer_burst_reserves_what_its_live_buffers_take() {
     in_plain_child("native-lock-memory-burst", || {
         let (window, hr) = os::LockWindow::install(WINDOW);
         assert_eq!(hr, D3D_OK, "mtld3d_set_lock_memory_source");
@@ -109,14 +109,14 @@ fn upload_copies_stay_out_of_the_hosts_source() {
         let reserved = window.reserved_bytes();
         assert!(
             reserved <= taken + BURST_SLACK,
-            "the source was asked for {} MiB, and the buffers take {} MiB",
+            "the source was asked for {} MiB, and the buffers take {} MiB at once",
             reserved >> 20,
             taken >> 20
         );
     });
 }
 
-/// Create, write and drop the burst's buffers; what the backings of all of them take, in bytes.
+/// Create, write and drop the burst's buffers; the most their backings take at once, in bytes.
 fn burst_of_managed_buffers(h: &Harness) -> usize {
     /// Vertex buffer sizes, each with its cumulative share per mille.
     const VERTEX_SIZES: [(u32, u32); 6] = [
@@ -139,29 +139,30 @@ fn burst_of_managed_buffers(h: &Harness) -> usize {
     const FRAMES: [(usize, usize); 4] = [(2750, 0), (2750, 0), (3000, 2500), (3000, 2500)];
     let bytes = vec![0x5Au8; 960_000];
     let mut roll = rolls();
-    let mut vertices: Vec<VertexBuffer<'_>> = Vec::new();
-    let mut indices: Vec<IndexBuffer<'_>> = Vec::new();
-    let mut taken = 0;
+    let mut vertices: Vec<(VertexBuffer<'_>, usize)> = Vec::new();
+    let mut indices: Vec<(IndexBuffer<'_>, usize)> = Vec::new();
+    let (mut taken, mut most) = (0, 0);
     for (create, release) in FRAMES {
         for _ in 0..release {
-            drop(vertices.swap_remove(roll() % vertices.len()));
-            drop(indices.swap_remove(roll() % indices.len()));
+            taken -= vertices.swap_remove(roll() % vertices.len()).1;
+            taken -= indices.swap_remove(roll() % indices.len()).1;
         }
         for _ in 0..create {
             let len = pick(&VERTEX_SIZES, roll() % 1000);
             let buffer = h.create_vertex_buffer(len, 0, 0, D3DPOOL_MANAGED);
             buffer.lock(0, 0, 0).write(&bytes[..len as usize]);
-            vertices.push(buffer);
+            vertices.push((buffer, taken_by(len as usize)));
             taken += taken_by(len as usize);
             let len = pick(&INDEX_SIZES, roll() % 1000);
             let buffer = h.create_index_buffer(len, 0, D3DFMT_INDEX16, D3DPOOL_MANAGED);
             buffer.lock(0, 0, 0).write(&bytes[..len as usize]);
-            indices.push(buffer);
+            indices.push((buffer, taken_by(len as usize)));
             taken += taken_by(len as usize);
         }
+        most = most.max(taken);
         assert_eq!(h.present(), D3D_OK, "Present");
     }
-    taken
+    most
 }
 
 /// A fixed sequence of numbers below 2^24.

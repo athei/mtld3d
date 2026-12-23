@@ -50,7 +50,7 @@ use mtld3d_types::{
     D3DPOOL_DEFAULT, D3DUSAGE_DYNAMIC, D3DUSAGE_SOFTWAREPROCESSING, D3DUSAGE_WRITEONLY,
 };
 
-use crate::page_box::PageBox;
+use crate::{buffer_rename::BufferMapMode, page_box::PageBox};
 
 /// Live backing bytes of `D3DPOOL_DEFAULT` `D3DUSAGE_WRITEONLY` static buffers.
 static WRITE_ONLY_STATIC_BYTES: AtomicU64 = AtomicU64::new(0);
@@ -117,6 +117,20 @@ pub const fn may_release_backing(usage: u32, pool: u32) -> bool {
     pool == D3DPOOL_DEFAULT
         && usage & D3DUSAGE_WRITEONLY != 0
         && usage & (D3DUSAGE_DYNAMIC | D3DUSAGE_SOFTWAREPROCESSING) == 0
+}
+
+/// Whether the backing of a buffer being released goes back to its allocator at once.
+///
+/// Nothing reads a `Staged` buffer's backing but calls on the buffer itself:
+/// its draws name the device buffer, and each upload carries a copy of its
+/// own, queued or not. After the last `Release` no such call can come, so
+/// the pages serve the next create instead of waiting for the GPU. A
+/// `Direct` buffer's backing is the memory the GPU reads and is retained. So
+/// is one released while `locked`, whose `Lock` pointer the program may
+/// still write through.
+#[must_use]
+pub const fn frees_backing_at_release(map_mode: BufferMapMode, locked: bool) -> bool {
+    matches!(map_mode, BufferMapMode::Staged) && !locked
 }
 
 /// Pick the gauge counter a buffer's backing is charged to.

@@ -35,6 +35,15 @@ fn with_gauge(body: impl FnOnce(&MutexGuard<'static, ()>)) {
     body(&gauge);
 }
 
+/// Only a backing no draw names and no open `Lock` maps is freed with its buffer.
+#[test]
+fn a_release_frees_only_a_staged_backing_without_an_open_lock() {
+    assert!(frees_backing_at_release(BufferMapMode::Staged, false));
+    assert!(!frees_backing_at_release(BufferMapMode::Staged, true));
+    assert!(!frees_backing_at_release(BufferMapMode::Direct, false));
+    assert!(!frees_backing_at_release(BufferMapMode::Direct, true));
+}
+
 /// A one-page backing of the class `usage` and `pool` select.
 ///
 /// The guard argument is the proof that the caller holds the gauge lock.

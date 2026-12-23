@@ -1721,7 +1721,8 @@ impl DeviceInner {
     ///
     /// Called from `vb_lock` / `ib_lock` rename paths, from the `Unlock` that
     /// ends a buffer's last open lock (for the backings renamed under it, see
-    /// `mtld3d_core::open_locks`), and from VB/IB release on refcount→0.
+    /// `mtld3d_core::open_locks`), and from the release of a VB/IB whose
+    /// backing has to outlive it.
     /// Drained into `FrameData` at `present()` and from there
     /// into the encoder's retention queue; destruction of the wrapped
     /// `MTLBuffer` + drop of the `PageBox` happens once
@@ -1746,11 +1747,12 @@ impl DeviceInner {
 
     /// Retire a released VB/IB: its CPU backing when it has one, its device buffer otherwise.
     ///
-    /// A buffer that still holds its backing goes through the retention
-    /// pipeline, which pairs the backing with the encoder's cache entry. A
-    /// `D3DPOOL_DEFAULT` `D3DUSAGE_WRITEONLY` buffer gave its backing up after
-    /// its upload, so nothing would reach that entry; the destroy op takes its
-    /// device buffer out instead, ordered after every draw that bound it.
+    /// A backing something may still use goes through the retention pipeline,
+    /// which pairs it with the encoder's cache entry. A buffer that has none,
+    /// freed at its release (`buffer_backing::frees_backing_at_release`) or
+    /// after its upload, leaves nothing to reach that entry; the destroy op
+    /// takes its device buffer out instead, ordered after every upload into
+    /// it and every draw that bound it.
     pub fn retire_released_buffer(
         &mut self,
         buffer_id: BufferId,

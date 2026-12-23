@@ -12,7 +12,10 @@ use core::ffi::c_void;
 use std::sync::atomic::Ordering;
 
 use mtld3d_core::{
-    buffer_backing::{BackingState, BufferBacking, classify_backing, may_release_backing},
+    buffer_backing::{
+        BackingState, BufferBacking, classify_backing, frees_backing_at_release,
+        may_release_backing,
+    },
     buffer_rename::{
         BufferMapMode, IndexLockParams, IndexLockPlan, PreserveKind, classify_map_mode,
         index_lock_skips_reads, may_trust_lock_bounds, record_lock_boundary, records_dirty_range,
@@ -417,9 +420,9 @@ extern "system" fn ib_release(this: *mut c_void) -> u32 {
 
 /// Destroy a `Direct3DIndexBuffer9` wrapper once `refcount` and `private_refcount` reach zero.
 ///
-/// Hands the current backing `PageBox` off to the device's retention
-/// pipeline so any in-flight GPU reads see live memory until the matching
-/// submit retires.
+/// Hands a backing the GPU or an open `Lock` may still use to the device's
+/// retention pipeline, which keeps it until the matching submit retires,
+/// and frees any other at once (`frees_backing_at_release`).
 ///
 /// # Safety
 /// `this` must point to a live `Direct3DIndexBuffer9` wrapper with both
@@ -433,7 +436,8 @@ unsafe fn finalize_index_buffer(this: *mut Direct3DIndexBuffer9) {
     // `Box::into_raw(IndexBufferInner)` from `Self::new` and no
     // other reference can survive.
     let mut inner_box = unsafe { Box::from_raw(inner_ptr) };
-    let current_box = inner_box.backing.release();
+    let retained = !frees_backing_at_release(inner_box.map_mode, inner_box.locks.is_open());
+    let current_box = inner_box.backing.release().filter(|_| retained);
     let IndexBufferInner {
         device_inner,
         buffer_id,
