@@ -26,7 +26,7 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use mtld3d_tests::{
-    Harness, HarnessConfig, PosColorVertex, RhwVertex, SharedDevice, Surface, Texture,
+    Harness, HarnessConfig, PosColorVertex, Rgba8, RhwVertex, SharedDevice, Surface, Texture,
     TexturedVertex, assert_pixel_approx, assert_pixel_eq, spawn_scoped,
 };
 use mtld3d_types::{
@@ -2662,6 +2662,9 @@ fn sampling_draws_after_one_depth_write_carry_the_plane_back_once() {
 /// bound in stage 0 for the depth-writing draw as well, so the encoder counts
 /// that draw as sampling it too: a carry ahead of every draw that samples the
 /// INTZ would record six.
+///
+/// The target is read into a surface that holds [`COPY_MARKER`], and a wrong
+/// pixel fails with [`sampled_depth_report`].
 fn write_back_count_workload() {
     let h = depth_harness_at_three_quarters();
     let intz = back_buffer_sized_intz(&h);
@@ -2693,11 +2696,13 @@ fn write_back_count_workload() {
     }
     assert_eq!(h.end_scene(), 0);
 
-    assert_pixel_approx(
-        h.read_pixel(100, 100),
-        0x4040_4040,
-        1,
-        "the sampling draws read the depth the pass wrote",
+    let first_copy = copy_over_marker(&h, &small);
+    let [inside, _] = small_target_probes(&first_copy);
+    assert!(
+        Rgba8::from_pixel(inside).approx_eq(Rgba8::from_pixel(0x4040_4040), 1),
+        "the sampling draws read the depth the pass wrote: expected ~0x40404040, got \
+         0x{inside:08X}\n{}",
+        sampled_depth_report(&h, &intz, &small, &first_copy),
     );
     let transfers = await_logged_lines(DEPTH_TRANSFER_RECORD, 3);
     assert_eq!(
@@ -2705,4 +2710,74 @@ fn write_back_count_workload() {
         3,
         "the span's two transfers and one carry back ahead of the sampling draws: {transfers:#?}"
     );
+}
+
+/// What a surface of [`copy_over_marker`] holds until the copy reaches it.
+///
+/// A draw that samples an INTZ level writes one value to all four channels,
+/// so it never writes this one.
+const COPY_MARKER: u32 = 0xDEAD_BEEF;
+
+/// Queue a copy of the 400x300 `target` into a system-memory surface filled with [`COPY_MARKER`].
+///
+/// The first lock of a surface nothing has written hands out zeros, which a
+/// sample of depth zero writes as well. The marker tells the two apart.
+fn copy_over_marker<'h>(h: &'h Harness, target: &Surface<'_>) -> Surface<'h> {
+    let copy = h.create_offscreen_plain_surface(400, 300, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM);
+    copy.lock_rect(0)
+        .write_u32_rect(400, 300, &vec![COPY_MARKER; 400 * 300]);
+    assert_eq!(
+        h.get_render_target_data_hr(target, &copy),
+        D3D_OK,
+        "copy the target over the marker"
+    );
+    copy
+}
+
+/// The pixels (100, 100) and (300, 100) of a surface of [`copy_over_marker`].
+///
+/// Of a target the INTZ was sampled across, the first reads the depth its
+/// pass wrote, 0.25, and the second the cleared 1.0 past the pass's extent.
+fn small_target_probes(copy: &Surface<'_>) -> [u32; 2] {
+    let locked = copy.lock_rect(D3DLOCK_READONLY);
+    let pitch = usize::try_from(locked.pitch()).expect("positive pitch") / 4;
+    let row = &locked.as_u32(pitch * 101)[pitch * 100..];
+    [row[100], row[300]]
+}
+
+/// Where the depth was lost, for a sampled pixel of `target` that came back wrong.
+///
+/// Reads, in this order, the surface of the first copy again, `target`
+/// through a second copy, and the INTZ level by sampling it into another
+/// target with no depth surface bound. The level holds what the span's
+/// closing transfer left there, which reads the same plane as the carry ahead
+/// of the sampling draws.
+fn sampled_depth_report(
+    h: &Harness,
+    intz: &Texture<'_>,
+    target: &Surface<'_>,
+    first_copy: &Surface<'_>,
+) -> String {
+    let first = small_target_probes(first_copy);
+    let second = small_target_probes(&copy_over_marker(h, target));
+    let other = h.create_render_target(400, 300, D3DFMT_A8R8G8B8);
+    assert_eq!(h.set_render_target(0, &other), 0);
+    assert_eq!(h.clear_depth_stencil_surface(), 0);
+    assert_eq!(h.set_texture(0, intz), 0);
+    assert_eq!(h.begin_scene(), 0);
+    assert_eq!(h.clear(D3DCLEAR_TARGET, BLUE, 1.0, 0), 0);
+    assert_eq!(
+        h.draw_primitive_up(D3DPT_TRIANGLELIST, 2, &FULLSCREEN_TEXTURED_QUAD),
+        0
+    );
+    assert_eq!(h.end_scene(), 0);
+    let level = small_target_probes(&copy_over_marker(h, &other));
+    format!(
+        "at (100, 100) and (300, 100), where 0x40404040 and 0xFFFFFFFF are right:\n\
+         first copy, locked again: {first:08X?} ({COPY_MARKER:08X} where the copy wrote nothing)\n\
+         target, copied again: {second:08X?} ({BLUE:08X} where only the depth-writing draw landed, \
+         00000000 where no draw did or the sampled depth was 0)\n\
+         INTZ level, sampled into another target: {level:08X?} ({BLUE:08X} where that draw is \
+         missing)"
+    )
 }
