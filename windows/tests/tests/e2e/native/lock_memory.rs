@@ -13,17 +13,22 @@ use mtld3d_types::{
 };
 
 use super::in_plain_child;
+use crate::buffer_release::{
+    Before, Kind, check_a_release_on_another_thread, check_released_buffers_keep_drawing,
+};
 
 /// The window a test reserves, far more than its creates need.
 const WINDOW: usize = 4 << 30;
 
-/// What the burst may reserve beyond the buffers alive at once.
+/// What a test's buffers may reserve beyond what those alive at once take.
 ///
 /// The last refill is rounded up to 16 MiB, and how the sizes pack into
 /// the blocks varies.
 const BURST_SLACK: usize = 128 << 20;
 /// The least a call of the layer asks for.
 const MIN_RESERVE: usize = 16 << 20;
+/// Buffer lengths that share pages in the source's memory.
+const SMALL_LENS: [u32; 3] = [600, 2_000, 4_096];
 /// The length of the buffers locked here.
 const BUFFER_LEN: u32 = 4096;
 
@@ -116,6 +121,81 @@ fn a_buffer_burst_reserves_what_its_live_buffers_take() {
     });
 }
 
+/// Thousands of small managed buffers share the pages the source gives.
+///
+/// 41,000 vertex buffers of 0.6 to 4 KB, as a city builder's rain creates.
+/// At 16 KiB each they would take 641 MiB.
+#[test]
+fn small_managed_buffers_share_the_sources_pages() {
+    in_plain_child("native-lock-memory-small", || {
+        let (window, hr) = os::LockWindow::install(WINDOW);
+        assert_eq!(hr, D3D_OK, "mtld3d_set_lock_memory_source");
+        let h = Harness::new();
+        let bytes = [0x5Au8; 4096];
+        let mut roll = rolls();
+        let mut taken = 0;
+        let buffers: Vec<VertexBuffer<'_>> = (0..41_000)
+            .map(|_| {
+                let len = 600 + roll() % 3_497;
+                taken += taken_by(len);
+                let len = u32::try_from(len).expect("at most 4096");
+                let buffer = h.create_vertex_buffer(len, 0, 0, D3DPOOL_MANAGED);
+                buffer.lock(0, 0, 0).write(&bytes[..len as usize]);
+                buffer
+            })
+            .collect();
+        assert_eq!(h.present(), D3D_OK, "Present");
+        let reserved = window.reserved_bytes();
+        assert!(
+            reserved <= taken + BURST_SLACK,
+            "the source was asked for {} MiB, and {} buffers take {} MiB",
+            reserved >> 20,
+            buffers.len(),
+            taken >> 20
+        );
+    });
+}
+
+/// Run `check` for managed buffers of each small length, in the source's memory.
+fn with_small_buffers(child: &str, check: impl Fn(&Kind)) {
+    in_plain_child(child, || {
+        let (window, hr) = os::LockWindow::install(WINDOW);
+        assert_eq!(hr, D3D_OK, "mtld3d_set_lock_memory_source");
+        for len in SMALL_LENS {
+            check(&Kind::managed(len));
+        }
+        assert!(
+            window.reserved_bytes() > 0,
+            "the buffers came from the source"
+        );
+    });
+}
+
+/// A small buffer whose first upload is still queued at its release.
+#[test]
+fn a_small_buffer_released_before_its_upload_runs_keeps_its_draw() {
+    with_small_buffers("native-lock-memory-release", |kind| {
+        check_released_buffers_keep_drawing(kind, &Before::Nothing);
+    });
+}
+
+/// A small buffer released while locked, whose memory never goes to native code.
+#[test]
+fn a_small_buffer_released_while_locked_keeps_its_draw() {
+    with_small_buffers("native-lock-memory-release-locked", |kind| {
+        check_released_buffers_keep_drawing(kind, &Before::OpenLock);
+    });
+}
+
+/// A small buffer released on a second thread while the first creates and fills others.
+#[test]
+fn a_small_buffer_released_on_another_thread_keeps_its_draw() {
+    with_small_buffers(
+        "native-lock-memory-release-thread",
+        check_a_release_on_another_thread,
+    );
+}
+
 /// Create, write and drop the burst's buffers; the most their backings take at once, in bytes.
 fn burst_of_managed_buffers(h: &Harness) -> usize {
     /// Vertex buffer sizes, each with its cumulative share per mille.
@@ -183,14 +263,19 @@ fn pick(sizes: &[(u32, u32)], roll: usize) -> u32 {
         .1
 }
 
-/// What the allocator takes for `len` bytes: 16 KiB pages, powers of two above 64 KiB.
-const fn taken_by(len: usize) -> usize {
-    let padded = len.next_multiple_of(16 << 10);
-    if padded > 64 << 10 {
-        padded.next_power_of_two()
-    } else {
-        padded
+/// What the allocator takes for a managed buffer of `len` bytes.
+///
+/// The smaller of its whole 16 KiB pages and its bytes with 64 of slack.
+fn taken_by(len: usize) -> usize {
+    /// Four sizes to a power of two, and powers of two above 64 KiB.
+    const fn block(len: usize) -> usize {
+        if len > 64 << 10 {
+            len.next_power_of_two()
+        } else {
+            len.next_multiple_of(len.next_power_of_two() / 8)
+        }
     }
+    block(len.next_multiple_of(16 << 10)).min(block((len + 64).next_multiple_of(64)))
 }
 
 /// A create that needs memory the source refuses answers `E_OUTOFMEMORY`.

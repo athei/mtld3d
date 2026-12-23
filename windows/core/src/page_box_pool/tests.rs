@@ -93,6 +93,15 @@ fn a_lane_refuses_a_box_of_another_allocator() {
 }
 
 #[test]
+fn no_lane_takes_a_packed_box() {
+    let packed = || PageBox::try_new_zeroed_packed_in(&HEAP, 100).expect("the heap serves it");
+    let pool = PageBoxPool::with_source(8 * PAGE_SIZE, PageSource::Heap(&HEAP));
+    assert!(pool.recycle(packed()).is_some());
+    assert!(!pool.recycle_staging(Arc::new(packed())));
+    assert_eq!(pool.pooled_bytes(), 0);
+}
+
+#[test]
 fn copies_of_their_own_lane_have_the_cap_to_themselves() {
     let pool = PageBoxPool::with_source(PAGE_SIZE, PageSource::Heap(&HEAP));
     assert!(pool.recycle_copy(PageBox::new_uninit(PAGE_SIZE)).is_none());

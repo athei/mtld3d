@@ -39,6 +39,25 @@ pub struct ProcessVerticesRequest<'a> {
     pub viewport: D3DVIEWPORT9,
 }
 
+/// The stride between source vertices: the bound one, or the FVF's when none is bound.
+const fn source_stride(bound: u32, fvf: u32) -> u32 {
+    if bound != 0 { bound } else { fvf }
+}
+
+/// The most bytes [`process_vertices`] reads of its source for `count` vertices.
+///
+/// The last vertex counts whole, also where the bound stride is shorter than the FVF.
+#[must_use]
+pub fn source_len(src_stride: u32, src_fvf: u32, count: u32) -> usize {
+    let (_, vertex) = fvf_to_elements(src_fvf);
+    let stride = source_stride(src_stride, vertex);
+    count.checked_sub(1).map_or(0, |before| {
+        (before as usize)
+            .saturating_mul(stride as usize)
+            .saturating_add(stride.max(vertex) as usize)
+    })
+}
+
 /// Transform `req.count` vertices and return the destination bytes.
 ///
 /// The returned buffer is `count * dst_stride` bytes, ready to copy into the
@@ -49,11 +68,7 @@ pub struct ProcessVerticesRequest<'a> {
 pub fn process_vertices(req: &ProcessVerticesRequest) -> Option<Vec<u8>> {
     let (src_elems, src_stride) = fvf_to_elements(req.src_fvf);
     let (dst_elems, dst_stride) = fvf_to_elements(req.dst_fvf);
-    let src_stride = if req.src_stride != 0 {
-        req.src_stride
-    } else {
-        src_stride
-    };
+    let src_stride = source_stride(req.src_stride, src_stride);
     let count = req.count as usize;
     let src_stride = src_stride as usize;
     let dst_stride = dst_stride as usize;

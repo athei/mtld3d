@@ -7,7 +7,10 @@
 //! `with_gauge`, which holds one lock for the length of the body: `backing`
 //! asks for the guard, so a test cannot make one without it.
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::{
+    alloc::System,
+    sync::{Mutex, MutexGuard, PoisonError},
+};
 
 use mtld3d_types::{
     D3DPOOL_DEFAULT, D3DPOOL_MANAGED, D3DPOOL_SYSTEMMEM, D3DUSAGE_DYNAMIC,
@@ -15,6 +18,9 @@ use mtld3d_types::{
 };
 
 use super::*;
+
+/// A heap of its own, as a native host's `Lock` memory is.
+const LOCK_HEAP: PageSource = PageSource::Heap(&System);
 
 /// A buffer length that pads to exactly one page.
 const SMALL: u32 = 256;
@@ -326,6 +332,93 @@ fn a_read_back_copy_completes_partial_backing_without_moving_a_live_lock() {
         assert_eq!(b.generation(), generation);
         assert!(b.as_slice()[..16].iter().all(|&byte| byte == 3));
         assert!(b.as_slice()[16..32].iter().all(|&byte| byte == 7));
-        assert!(b.as_slice()[32..].iter().all(|&byte| byte == 3));
+        assert!(
+            b.as_slice()[32..SMALL as usize]
+                .iter()
+                .all(|&byte| byte == 3)
+        );
+    });
+}
+
+// ── packed backings ──
+
+#[test]
+fn only_a_staged_backing_from_a_heap_of_its_own_is_packed() {
+    let paged = |source, map_mode| {
+        new_backing(source, map_mode, SMALL as usize)
+            .expect("the heap serves it")
+            .is_paged()
+    };
+    assert!(!paged(LOCK_HEAP, BufferMapMode::Staged));
+    assert!(paged(LOCK_HEAP, BufferMapMode::Direct));
+    assert!(
+        paged(PageSource::Global, BufferMapMode::Staged),
+        "the driver's objects are in the global allocator"
+    );
+    assert!(paged(PageSource::Global, BufferMapMode::Direct));
+}
+
+/// A packed backing of [`SMALL`] bytes, all of them 7.
+fn packed(_gauge: &MutexGuard<'static, ()>) -> BufferBacking {
+    let mut page_box =
+        new_backing(LOCK_HEAP, BufferMapMode::Staged, SMALL as usize).expect("the heap serves it");
+    page_box.as_mut_slice()[..SMALL as usize].fill(7);
+    BufferBacking::new(page_box, SMALL, BackingClass::WriteOnlyStatic)
+}
+
+#[test]
+fn a_packed_backing_is_charged_what_it_takes_and_reports_the_device_length() {
+    with_gauge(|gauge| {
+        let base = live_backing_bytes().write_only_static;
+        let mut b = packed(gauge);
+        assert_eq!(b.padded_len(), PageBox::padded_len(SMALL as usize));
+        assert_eq!(
+            live_backing_bytes().write_only_static,
+            base + b.as_slice().len() as u64
+        );
+        drop(b.release());
+        assert_eq!(live_backing_bytes().write_only_static, base);
+        b.adopt_device_copy(PageBox::new_zeroed(SMALL as usize));
+        assert_eq!(b.padded_len(), PageBox::padded_len(SMALL as usize));
+        drop(b);
+        assert_eq!(live_backing_bytes().write_only_static, base);
+    });
+}
+
+#[test]
+fn a_read_past_a_packed_backing_finds_zeros_up_to_the_page() {
+    with_gauge(|gauge| {
+        let b = packed(gauge);
+        let len = SMALL as usize;
+        assert_eq!(
+            b.padded_bytes(0, len).as_deref(),
+            Some(&[7; SMALL as usize][..])
+        );
+        let across = b.padded_bytes(len - 4, 1024).expect("inside the page");
+        assert_eq!(across.len(), 1024);
+        assert_eq!(across[..4], [7; 4]);
+        assert!(across[4..].iter().all(|&byte| byte == 0));
+        let last = b.padded_len() - 4;
+        assert_eq!(b.padded_bytes(last, 4).as_deref(), Some(&[0; 4][..]));
+        assert!(b.padded_bytes(last, 5).is_none(), "past the page");
+        assert!(b.padded_bytes(usize::MAX, 2).is_none());
+    });
+}
+
+#[test]
+fn a_read_back_copy_fills_a_partial_packed_backing() {
+    with_gauge(|gauge| {
+        let mut b = packed(gauge);
+        drop(b.release());
+        b.restore(
+            new_backing(LOCK_HEAP, BufferMapMode::Staged, SMALL as usize)
+                .expect("the heap serves it"),
+        );
+        let mut device_copy = PageBox::new_zeroed(SMALL as usize);
+        device_copy.as_mut_slice().fill(3);
+        b.adopt_device_copy(device_copy);
+        let (own, slack) = b.as_slice().split_at(SMALL as usize);
+        assert!(own.iter().all(|&byte| byte == 3));
+        assert!(slack.iter().all(|&byte| byte == 0));
     });
 }

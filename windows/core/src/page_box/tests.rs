@@ -7,7 +7,8 @@
 //! (one page even at zero), and the full logical range readable and writable.
 //! The fallible constructors answer `None` for a length no layout can hold and
 //! allocate like the infallible ones otherwise. A box from a heap of its own
-//! frees to that heap.
+//! frees to that heap. A packed box is aligned for SSE copies, keeps zeroed slack
+//! behind its end, and takes whole pages where a slab block is no smaller.
 
 use std::{
     alloc::{GlobalAlloc, Layout, System},
@@ -19,8 +20,8 @@ use std::{
 };
 
 use super::{
-    PAGE_SIZE, PageBox, PageBoxRead, PageSource, SNMALLOC_LOCAL_CACHE_BYTES, bypasses_local_cache,
-    snmalloc_chunk_size,
+    PACKED_ALIGN, PACKED_SLACK, PAGE_SIZE, PageBox, PageBoxRead, PageSource,
+    SNMALLOC_LOCAL_CACHE_BYTES, bypasses_local_cache, snmalloc_block_size, snmalloc_chunk_size,
 };
 
 #[test]
@@ -377,4 +378,54 @@ fn a_heap_that_refuses_fails_the_fallible_constructors() {
         PageBox::try_new_uninit_in(source, 10).is_none(),
         "uninitialized"
     );
+}
+
+#[test]
+fn a_slab_block_takes_one_of_four_sizes_to_a_power_of_two() {
+    for (len, block) in [
+        (64, 64),
+        (1088, 1280),
+        (4096, 4096),
+        (4160, 5120),
+        (16 * 1024 + 64, 20 * 1024),
+        (64 * 1024, 64 * 1024),
+        (64 * 1024 + 64, 128 * 1024),
+    ] {
+        assert_eq!(snmalloc_block_size(len), block, "{len} bytes");
+    }
+}
+
+#[test]
+fn a_packed_box_is_aligned_and_ends_in_zeroed_slack() {
+    for logical_len in [0, 1, 600, 4096, 14_000, 20_000, 40_000] {
+        let packed =
+            PageBox::try_new_zeroed_packed_in(&System, logical_len).expect("the heap serves it");
+        assert!(
+            packed.as_ptr().addr().is_multiple_of(PACKED_ALIGN),
+            "{logical_len}"
+        );
+        assert_eq!(packed.logical_len(), logical_len);
+        assert!(packed.len() >= logical_len + PACKED_SLACK, "{logical_len}");
+        assert!(!packed.is_paged(), "{logical_len}");
+        assert!(packed.as_slice().iter().all(|&byte| byte == 0));
+    }
+}
+
+#[test]
+fn a_packed_box_takes_whole_pages_where_a_block_is_no_smaller() {
+    for logical_len in [
+        16_300,
+        PAGE_SIZE,
+        2 * PAGE_SIZE,
+        4 * PAGE_SIZE,
+        100_000,
+        300_000,
+    ] {
+        let packed =
+            PageBox::try_new_zeroed_packed_in(&System, logical_len).expect("the heap serves it");
+        assert_eq!(packed.len(), PageBox::padded_len(logical_len));
+        assert!(packed.is_paged());
+        assert!(packed.as_ptr().addr().is_multiple_of(PAGE_SIZE));
+    }
+    assert!(PageBox::try_new_zeroed_packed_in(&System, usize::MAX).is_none());
 }

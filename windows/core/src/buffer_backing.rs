@@ -39,18 +39,27 @@
 //! GPU stall, so the backing it installs is pinned and no later upload
 //! releases it: a buffer pays the stall once however many fans it draws.
 //!
+//! Metal never sees a `Staged` buffer's backing, so it is packed where `Lock`
+//! memory has a heap of its own ([`new_backing`]): small buffers share pages
+//! instead of taking 16 KiB each. The buffer's device buffer and its draws keep
+//! the page-rounded length ([`BufferBacking::padded_len`]).
+//!
 //! The gauge is three process-wide counters keyed by [`BackingClass`], one add
 //! per allocation and one subtract per release. The address-space watch reports
 //! them split, so a 32-bit title's log says which class of buffer holds the
 //! space rather than leaving it to a guess.
 
 use core::sync::atomic::{AtomicU64, Ordering};
+use std::borrow::Cow;
 
 use mtld3d_types::{
     D3DPOOL_DEFAULT, D3DUSAGE_DYNAMIC, D3DUSAGE_SOFTWAREPROCESSING, D3DUSAGE_WRITEONLY,
 };
 
-use crate::{buffer_rename::BufferMapMode, page_box::PageBox};
+use crate::{
+    buffer_rename::BufferMapMode,
+    page_box::{PageBox, PageSource},
+};
 
 /// Live backing bytes of `D3DPOOL_DEFAULT` `D3DUSAGE_WRITEONLY` static buffers.
 static WRITE_ONLY_STATIC_BYTES: AtomicU64 = AtomicU64::new(0);
@@ -133,6 +142,29 @@ pub const fn frees_backing_at_release(map_mode: BufferMapMode, locked: bool) -> 
     matches!(map_mode, BufferMapMode::Staged) && !locked
 }
 
+/// Zeroed memory from `source` for the CPU copy of a buffer of `logical_len` bytes.
+///
+/// The GPU reads a `Direct` buffer's in place, which takes whole pages. A
+/// `Staged` buffer's stays on the CPU and is packed when `source` is a heap of
+/// its own. The global allocator also holds this library's objects, which a
+/// write past a packed buffer could reach, so it gives whole pages. `None` when
+/// the allocation fails.
+#[must_use]
+pub fn new_backing(
+    source: PageSource,
+    map_mode: BufferMapMode,
+    logical_len: usize,
+) -> Option<PageBox> {
+    match (map_mode, source) {
+        (BufferMapMode::Staged, PageSource::Heap(heap)) => {
+            PageBox::try_new_zeroed_packed_in(heap, logical_len)
+        }
+        (BufferMapMode::Direct | BufferMapMode::Staged, _) => {
+            PageBox::try_new_zeroed_in(source, logical_len)
+        }
+    }
+}
+
 /// Pick the gauge counter a buffer's backing is charged to.
 #[must_use]
 pub const fn classify_backing(usage: u32, pool: u32) -> BackingClass {
@@ -157,15 +189,14 @@ pub fn live_backing_bytes() -> BackingBytes {
 
 /// A VB/IB's CPU backing plus the record of what it still holds.
 ///
-/// Owns the gauge accounting: the padded byte count is charged to the
+/// Owns the gauge accounting: the `PageBox`'s length is charged to the
 /// buffer's class while a `PageBox` is present and returned the moment it
 /// is not, including when the whole buffer is destroyed.
 pub struct BufferBacking {
     page_box: Option<PageBox>,
-    /// Padded length of the backing, kept across a release.
+    /// The buffer's length in whole pages, whatever its backing takes.
     ///
-    /// Draw snapshots carry it as the buffer's length long after the
-    /// bytes are gone, so it cannot live on the `PageBox` alone.
+    /// Its device buffer has this length, and draw snapshots carry it.
     padded_len: usize,
     logical_len: u32,
     class: BackingClass,
@@ -181,11 +212,10 @@ impl BufferBacking {
     /// Adopt a freshly allocated backing for a buffer of `logical_len` bytes.
     #[must_use]
     pub fn new(page_box: PageBox, logical_len: u32, class: BackingClass) -> Self {
-        let padded_len = page_box.len();
-        charge(class, padded_len);
+        charge(class, page_box.len());
         Self {
             page_box: Some(page_box),
-            padded_len,
+            padded_len: PageBox::padded_len(logical_len as usize),
             logical_len,
             class,
             state: BackingState::Mirrors,
@@ -236,10 +266,28 @@ impl BufferBacking {
         self.page_box.as_ref().map_or(0, PageBox::generation)
     }
 
-    /// The backing's padded length, which outlives the bytes themselves.
+    /// The buffer's length in whole pages, as its device buffer has it.
     #[must_use]
     pub const fn padded_len(&self) -> usize {
         self.padded_len
+    }
+
+    /// `len` bytes from `offset` on, zeros where the page-rounded buffer outlasts its backing.
+    ///
+    /// For a draw that reads past the buffer's end, which finds zeros in the
+    /// rest of the last page. `None` past [`Self::padded_len`].
+    #[must_use]
+    pub fn padded_bytes(&self, offset: usize, len: usize) -> Option<Cow<'_, [u8]>> {
+        let end = offset
+            .checked_add(len)
+            .filter(|&end| end <= self.padded_len)?;
+        let bytes = self.as_slice();
+        if let Some(inside) = bytes.get(offset..end) {
+            return Some(Cow::Borrowed(inside));
+        }
+        let mut padded = bytes.get(offset..).unwrap_or_default().to_vec();
+        padded.resize(len, 0);
+        Some(Cow::Owned(padded))
     }
 
     /// The backing's full padded region; empty once released.
@@ -285,7 +333,7 @@ impl BufferBacking {
     /// pass the `PageBox` on to the retention pipeline.
     pub fn release(&mut self) -> Option<PageBox> {
         let page_box = self.page_box.take()?;
-        discharge(self.class, self.padded_len);
+        discharge(self.class, page_box.len());
         self.state = BackingState::Released;
         Some(page_box)
     }
@@ -307,9 +355,6 @@ impl BufferBacking {
     /// buffer pays it once. An existing partial allocation is filled in place
     /// so an outstanding lock pointer stays valid. The copy must include all
     /// writes queued before the readback, including any still-mapped range.
-    ///
-    /// # Panics
-    /// Panics if a partial backing and the device copy differ in padded length.
     pub fn adopt_device_copy(&mut self, page_box: PageBox) {
         match self.state {
             BackingState::Mirrors => {
@@ -320,11 +365,11 @@ impl BufferBacking {
             BackingState::Partial => {
                 // A lock may still point into these pages. Uploads snapshot
                 // their ranges into separate allocations before readback.
-                self.as_mut_slice().copy_from_slice(page_box.as_slice());
+                let len = self.logical_len as usize;
+                self.as_mut_slice()[..len].copy_from_slice(&page_box.as_slice()[..len]);
             }
             BackingState::Released => {
-                self.padded_len = page_box.len();
-                charge(self.class, self.padded_len);
+                charge(self.class, page_box.len());
                 self.page_box = Some(page_box);
             }
         }
@@ -334,8 +379,7 @@ impl BufferBacking {
 
     /// Give a released buffer a backing again, holding only what is written next.
     pub fn restore(&mut self, page_box: PageBox) {
-        self.padded_len = page_box.len();
-        charge(self.class, self.padded_len);
+        charge(self.class, page_box.len());
         self.page_box = Some(page_box);
         self.state = BackingState::Partial;
     }
@@ -348,9 +392,8 @@ impl BufferBacking {
     /// rename path never reaches.
     pub fn replace(&mut self, page_box: PageBox) -> Option<PageBox> {
         let old = self.page_box.take()?;
-        discharge(self.class, self.padded_len);
-        self.padded_len = page_box.len();
-        charge(self.class, self.padded_len);
+        discharge(self.class, old.len());
+        charge(self.class, page_box.len());
         self.page_box = Some(page_box);
         Some(old)
     }
@@ -369,8 +412,8 @@ impl BufferBacking {
 
 impl Drop for BufferBacking {
     fn drop(&mut self) {
-        if self.page_box.is_some() {
-            discharge(self.class, self.padded_len);
+        if let Some(page_box) = &self.page_box {
+            discharge(self.class, page_box.len());
         }
     }
 }

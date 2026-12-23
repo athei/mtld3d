@@ -17,11 +17,11 @@
 //! the real state; everything else lives on `VertexBufferInner`.
 
 use core::ffi::c_void;
-use std::sync::atomic::Ordering;
+use std::{borrow::Cow, sync::atomic::Ordering};
 
 use mtld3d_core::{
     buffer_backing::{
-        BufferBacking, classify_backing, frees_backing_at_release, may_release_backing,
+        BufferBacking, classify_backing, frees_backing_at_release, may_release_backing, new_backing,
     },
     buffer_rename::{
         BufferMapMode, LockPlan, PreserveKind, classify_map_mode, may_trust_lock_bounds, plan_lock,
@@ -30,7 +30,6 @@ use mtld3d_core::{
     dirty_range::DirtyRange,
     ids::BufferId,
     open_locks::{LockEnd, OpenLocks},
-    page_box::PageBox,
 };
 use mtld3d_shared::{InPtr, InPtrMut, OutPtr, ValueIn};
 use mtld3d_types::{
@@ -142,15 +141,17 @@ impl VertexBufferInner {
         self.buffer_id
     }
 
-    /// The buffer's CPU backing bytes.
+    /// At most `len` of the buffer's bytes from `offset` on (see `BufferBacking::padded_bytes`).
     ///
     /// Used as the `ProcessVertices` source read: the source stream is a
     /// system-memory or default buffer whose current backing holds what the
-    /// app wrote. Empty for a buffer that released its backing, which
+    /// app wrote. Zeros for a buffer that released its backing, which
     /// `may_release_backing` keeps out of this path and the caller checks.
+    /// `None` past the end.
     #[must_use]
-    pub fn backing(&self) -> &[u8] {
-        self.backing.as_slice()
+    pub fn vertex_bytes(&self, offset: usize, len: usize) -> Option<Cow<'_, [u8]>> {
+        let rest = self.backing.padded_len().checked_sub(offset)?;
+        self.backing.padded_bytes(offset, len.min(rest))
     }
 
     /// Whether the buffer holds no CPU copy of its contents.
@@ -173,10 +174,14 @@ impl VertexBufferInner {
         if !self.backing.is_released() {
             return;
         }
-        self.backing.restore(PageBox::new_zeroed_in(
-            crate::platform::lock_pages(),
-            self.length as usize,
-        ));
+        self.backing.restore(
+            new_backing(
+                crate::platform::lock_pages(),
+                self.map_mode,
+                self.length as usize,
+            )
+            .expect("PageBox alloc failed"),
+        );
         mtld3d_shared::log_once_trace_by!(
             target: crate::LOG_TARGET,
             key: self.buffer_id.raw(),
@@ -197,11 +202,11 @@ impl VertexBufferInner {
     /// the CPU backing (which a later `Lock` reads back for a system-memory
     /// buffer), and a `Staged` buffer additionally uploads the written span so
     /// a later draw from a default-pool destination sees it. Out-of-range
-    /// writes are clipped to the backing.
+    /// writes are clipped to the buffer.
     pub fn write_processed(&mut self, offset: usize, bytes: &[u8], dev: &mut DeviceInner) {
         self.restore_backing();
         let dst = self.backing.as_mut_slice();
-        let end = offset.saturating_add(bytes.len()).min(dst.len());
+        let end = offset.saturating_add(bytes.len()).min(self.length as usize);
         if offset >= end {
             return;
         }
@@ -332,12 +337,16 @@ impl Direct3DVertexBuffer9 {
         // whole staging region, so any byte the game left alone has to be
         // a defined value rather than heap residue. One `bzero` per create,
         // and renames keep using the recycle pool.
+        let map_mode = classify_map_mode(info.usage, info.pool);
         let backing = BufferBacking::new(
-            PageBox::try_new_zeroed_in(crate::platform::lock_pages(), info.length as usize)?,
+            new_backing(
+                crate::platform::lock_pages(),
+                map_mode,
+                info.length as usize,
+            )?,
             info.length,
             classify_backing(info.usage, info.pool),
         );
-        let map_mode = classify_map_mode(info.usage, info.pool);
         // A `Staged` buffer starts full-dirty, whatever
         // `buffer.ignoreLockBounds` says. Its device allocation is
         // `Private`, Metal does not zero it, and no blit command can fill
@@ -487,6 +496,7 @@ unsafe fn finalize_vertex_buffer(this: *mut Direct3DVertexBuffer9) {
     let VertexBufferInner {
         device_inner,
         buffer_id,
+        map_mode,
         last_submit_seq,
         mut locks,
         ..
@@ -499,7 +509,7 @@ unsafe fn finalize_vertex_buffer(this: *mut Direct3DVertexBuffer9) {
         // A buffer released while locked still holds the backings renamed
         // under its open locks.
         locks.release(|page_box, seq| dev.queue_vbib_retention(buffer_id, page_box, seq));
-        dev.retire_released_buffer(buffer_id, current_box, last_submit_seq);
+        dev.retire_released_buffer(buffer_id, map_mode, current_box, last_submit_seq);
     }
     // SAFETY: both counters reached zero; `this` is the original
     // `Box::into_raw(Direct3DVertexBuffer9)` allocation.

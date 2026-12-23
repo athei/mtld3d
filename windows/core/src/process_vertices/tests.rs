@@ -101,3 +101,17 @@ fn destination_without_position_is_rejected() {
         .is_none()
     );
 }
+
+#[test]
+fn the_source_length_covers_every_vertex_read() {
+    let fvf = D3DFVF_XYZ | D3DFVF_DIFFUSE;
+    assert_eq!(source_len(16, fvf, 0), 0);
+    assert_eq!(source_len(16, fvf, 3), 48);
+    assert_eq!(source_len(32, fvf, 3), 96, "a stride wider than the FVF");
+    assert_eq!(
+        source_len(0, fvf, 3),
+        48,
+        "the FVF's stride when none is bound"
+    );
+    assert_eq!(source_len(8, fvf, 3), 32, "the last vertex whole");
+}
