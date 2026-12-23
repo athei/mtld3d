@@ -8,7 +8,7 @@
 //!
 //! This file is reached through a `path` attribute, so its children need one too.
 
-use core::ffi::c_void;
+use core::{alloc::GlobalAlloc, ffi::c_void};
 use std::{path::Path, sync::Once};
 
 use mtld3d_core::{
@@ -173,13 +173,17 @@ unsafe fn is_own_device(device: *mut c_void) -> bool {
 
 /// Where Lock memory comes from: the host's source once named, else the global allocator.
 pub fn lock_pages() -> PageSource {
+    packed_heap().map_or(PageSource::Global, PageSource::Heap)
+}
+
+/// The heap of buffer copies that need no page of their own: Lock memory's, once it has a source.
+///
+/// Without one there is no heap apart from the global allocator, whose other
+/// blocks are this library's objects.
+pub fn packed_heap() -> Option<&'static (dyn GlobalAlloc + Sync)> {
     /// The one address `PageBox::is_from` knows the heap by; the state is in the C++ instance.
     static HEAP: LockHeap = LockHeap;
-    if mtld3d_lock_memory::has_source() {
-        PageSource::Heap(&HEAP)
-    } else {
-        PageSource::Global
-    }
+    mtld3d_lock_memory::has_source().then_some(&HEAP as &(dyn GlobalAlloc + Sync))
 }
 
 /// Run the unix side's handler for `code`, linked into the same library.

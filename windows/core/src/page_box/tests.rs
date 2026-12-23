@@ -412,7 +412,7 @@ fn a_packed_box_is_aligned_and_ends_in_zeroed_slack() {
 }
 
 #[test]
-fn a_packed_box_takes_whole_pages_where_a_block_is_no_smaller() {
+fn no_box_is_packed_where_a_block_is_no_smaller_than_whole_pages() {
     for logical_len in [
         16_300,
         PAGE_SIZE,
@@ -421,11 +421,10 @@ fn a_packed_box_takes_whole_pages_where_a_block_is_no_smaller() {
         100_000,
         300_000,
     ] {
-        let packed =
-            PageBox::try_new_zeroed_packed_in(&System, logical_len).expect("the heap serves it");
-        assert_eq!(packed.len(), PageBox::padded_len(logical_len));
-        assert!(packed.is_paged());
-        assert!(packed.as_ptr().addr().is_multiple_of(PAGE_SIZE));
+        assert!(
+            PageBox::try_new_zeroed_packed_in(&System, logical_len).is_none(),
+            "{logical_len}"
+        );
     }
     assert!(PageBox::try_new_zeroed_packed_in(&System, usize::MAX).is_none());
 }

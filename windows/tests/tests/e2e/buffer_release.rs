@@ -6,8 +6,8 @@
 //! buffers of the same sizes, which take that memory over. A draw or an upload
 //! that still read it would show their red triangle or none.
 //!
-//! A small managed buffer has pages of its own here. `native/lock_memory.rs` runs the
-//! same checks with small ones in a host's `Lock` memory, where they share pages.
+//! The small managed buffers share pages under Wine. On a native host they do so only
+//! in its `Lock` memory, so `native/lock_memory.rs` runs the same checks there.
 
 use mtld3d_tests::{
     Harness, HarnessConfig, IndexBuffer, Vertex, VertexBuffer, assert_pixel_eq, spawn_scoped,

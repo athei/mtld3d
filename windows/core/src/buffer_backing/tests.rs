@@ -8,7 +8,7 @@
 //! asks for the guard, so a test cannot make one without it.
 
 use std::{
-    alloc::System,
+    alloc::{Layout, System},
     sync::{Mutex, MutexGuard, PoisonError},
 };
 
@@ -19,8 +19,20 @@ use mtld3d_types::{
 
 use super::*;
 
-/// A heap of its own, as a native host's `Lock` memory is.
-const LOCK_HEAP: PageSource = PageSource::Heap(&System);
+/// A heap of `Staged` backings.
+const PACKED: Option<&'static (dyn GlobalAlloc + Sync)> = Some(&System);
+
+/// A heap that has no memory.
+struct FullHeap;
+
+// SAFETY: it hands out no memory, so nothing comes back to it.
+unsafe impl GlobalAlloc for FullHeap {
+    unsafe fn alloc(&self, _layout: Layout) -> *mut u8 {
+        core::ptr::null_mut()
+    }
+
+    unsafe fn dealloc(&self, _ptr: *mut u8, _layout: Layout) {}
+}
 
 /// A buffer length that pads to exactly one page.
 const SMALL: u32 = 256;
@@ -343,25 +355,33 @@ fn a_read_back_copy_completes_partial_backing_without_moving_a_live_lock() {
 // ── packed backings ──
 
 #[test]
-fn only_a_staged_backing_from_a_heap_of_its_own_is_packed() {
-    let paged = |source, map_mode| {
-        new_backing(source, map_mode, SMALL as usize)
-            .expect("the heap serves it")
-            .is_paged()
+fn only_a_small_staged_backing_is_packed_and_only_with_a_heap_for_it() {
+    let paged = |packed, map_mode, len| {
+        let page_box = new_backing(PageSource::Global, packed, map_mode, len).expect("memory");
+        assert_eq!(page_box.is_from(PageSource::Global), page_box.is_paged());
+        page_box.is_paged()
     };
-    assert!(!paged(LOCK_HEAP, BufferMapMode::Staged));
-    assert!(paged(LOCK_HEAP, BufferMapMode::Direct));
+    let small = SMALL as usize;
+    assert!(!paged(PACKED, BufferMapMode::Staged, small));
+    assert!(paged(PACKED, BufferMapMode::Direct, small));
+    assert!(paged(PACKED, BufferMapMode::Staged, 16 << 10));
+    assert!(paged(None, BufferMapMode::Staged, small));
+    assert!(paged(None, BufferMapMode::Direct, small));
     assert!(
-        paged(PageSource::Global, BufferMapMode::Staged),
-        "the driver's objects are in the global allocator"
+        paged(Some(&FullHeap), BufferMapMode::Staged, small),
+        "pages when the heap has no memory"
     );
-    assert!(paged(PageSource::Global, BufferMapMode::Direct));
 }
 
 /// A packed backing of [`SMALL`] bytes, all of them 7.
 fn packed(_gauge: &MutexGuard<'static, ()>) -> BufferBacking {
-    let mut page_box =
-        new_backing(LOCK_HEAP, BufferMapMode::Staged, SMALL as usize).expect("the heap serves it");
+    let mut page_box = new_backing(
+        PageSource::Global,
+        PACKED,
+        BufferMapMode::Staged,
+        SMALL as usize,
+    )
+    .expect("the heap serves it");
     page_box.as_mut_slice()[..SMALL as usize].fill(7);
     BufferBacking::new(page_box, SMALL, BackingClass::WriteOnlyStatic)
 }
@@ -411,8 +431,13 @@ fn a_read_back_copy_fills_a_partial_packed_backing() {
         let mut b = packed(gauge);
         drop(b.release());
         b.restore(
-            new_backing(LOCK_HEAP, BufferMapMode::Staged, SMALL as usize)
-                .expect("the heap serves it"),
+            new_backing(
+                PageSource::Global,
+                PACKED,
+                BufferMapMode::Staged,
+                SMALL as usize,
+            )
+            .expect("the heap serves it"),
         );
         let mut device_copy = PageBox::new_zeroed(SMALL as usize);
         device_copy.as_mut_slice().fill(3);

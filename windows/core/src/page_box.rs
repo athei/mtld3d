@@ -33,7 +33,7 @@ use mtld3d_shared::encoder_wire::{LeaseCompletion, LeaseCompletionPtr};
 /// 32-bit game's log says how much of the space is ours.
 static PAGEBOX_LIVE_BYTES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
-/// The most bytes live `PageBox`es have held at once, raised by each allocation.
+/// The most bytes live `PageBox`es have held in the global allocator at once.
 ///
 /// The resource is process-wide: the page boxes of every device come from the
 /// image's one global allocator, and this is the high-water mark of that one
@@ -42,13 +42,26 @@ static PAGEBOX_LIVE_BYTES: core::sync::atomic::AtomicU64 = core::sync::atomic::A
 /// a heap the allocator kept after a page-box peak from live blocks.
 static PAGEBOX_PEAK_BYTES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
+/// The part of [`PAGEBOX_LIVE_BYTES`] that came from a heap other than the global allocator.
+///
+/// The address-space watch takes it out of the page boxes it sets against
+/// that allocator's committed bytes.
+static PAGEBOX_OWN_HEAP_BYTES: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(0);
+
+/// Bytes live `PageBox`es hold in the global allocator.
+#[must_use]
+pub fn global_live_bytes() -> u64 {
+    live_bytes().saturating_sub(PAGEBOX_OWN_HEAP_BYTES.load(core::sync::atomic::Ordering::Relaxed))
+}
+
 /// Bytes currently held by live `PageBox`es.
 #[must_use]
 pub fn live_bytes() -> u64 {
     PAGEBOX_LIVE_BYTES.load(core::sync::atomic::Ordering::Relaxed)
 }
 
-/// The most bytes live `PageBox`es have held at once since the process started.
+/// The most bytes live `PageBox`es have held in the global allocator at once.
 #[must_use]
 pub fn peak_bytes() -> u64 {
     PAGEBOX_PEAK_BYTES.load(core::sync::atomic::Ordering::Relaxed)
@@ -478,7 +491,8 @@ impl PageBox {
     /// A zeroed box from `heap` for memory only the CPU reads, which needs no page to itself.
     ///
     /// Aligned to [`PACKED_ALIGN`], with [`PACKED_SLACK`] zeroed bytes behind the
-    /// logical length. A length for which that saves nothing gets whole pages.
+    /// logical length. `None` when that saves nothing over whole pages, or the
+    /// heap has no memory.
     #[must_use]
     pub fn try_new_zeroed_packed_in(
         heap: &'static (dyn GlobalAlloc + Sync),
@@ -508,9 +522,11 @@ impl PageBox {
     /// Wrap a fresh allocation owned as `ownership` and count it.
     fn adopt(ptr: NonNull<u8>, len: usize, logical_len: usize, ownership: PageOwnership) -> Self {
         note_alloc(len);
-        let live = PAGEBOX_LIVE_BYTES.fetch_add(len as u64, core::sync::atomic::Ordering::Relaxed)
-            + len as u64;
-        PAGEBOX_PEAK_BYTES.fetch_max(live, core::sync::atomic::Ordering::Relaxed);
+        if matches!(ownership, PageOwnership::Heap(..)) {
+            PAGEBOX_OWN_HEAP_BYTES.fetch_add(len as u64, core::sync::atomic::Ordering::Relaxed);
+        }
+        PAGEBOX_LIVE_BYTES.fetch_add(len as u64, core::sync::atomic::Ordering::Relaxed);
+        PAGEBOX_PEAK_BYTES.fetch_max(global_live_bytes(), core::sync::atomic::Ordering::Relaxed);
         Self {
             ptr,
             len,
@@ -716,12 +732,12 @@ impl PageBox {
         Layout::from_size_align(padded, PAGE_SIZE).ok()
     }
 
-    /// The layout of a packed `logical_len` request: whole pages unless a slab block is smaller.
+    /// The layout of a packed `logical_len` request, `None` where that saves nothing over pages.
     fn try_packed_layout_for(logical_len: usize) -> Option<Layout> {
         let paged = Self::try_layout_for(logical_len)?;
         let packed = (logical_len + PACKED_SLACK).next_multiple_of(PACKED_ALIGN);
         if snmalloc_block_size(packed) >= paged.size() {
-            return Some(paged);
+            return None;
         }
         Layout::from_size_align(packed, PACKED_ALIGN).ok()
     }
@@ -730,6 +746,10 @@ impl PageBox {
     fn note_freed(&self) {
         note_free(self.len);
         PAGEBOX_LIVE_BYTES.fetch_sub(self.len as u64, core::sync::atomic::Ordering::Relaxed);
+        if matches!(self.ownership, PageOwnership::Heap(..)) {
+            PAGEBOX_OWN_HEAP_BYTES
+                .fetch_sub(self.len as u64, core::sync::atomic::Ordering::Relaxed);
+        }
     }
 }
 

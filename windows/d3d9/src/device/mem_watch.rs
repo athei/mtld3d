@@ -335,7 +335,7 @@ impl Watch for AddressSpaceWatch {
                                  snapshots and frame arenas are not counted; {}; {}",
                                 FIGURES_WAIT.as_secs(),
                                 process_page_boxes(),
-                                heap_figures(mtld3d_core::page_box::live_bytes(), None)
+                                heap_figures(None)
                             )
                         },
                         |figures| {
@@ -344,7 +344,7 @@ impl Watch for AddressSpaceWatch {
                                 "mtld3d holds {} textures with {} MiB of mip data; {holders}; {}",
                                 figures.footprint.count,
                                 figures.footprint.mip_bytes >> 20,
-                                heap_figures(holders.total, Some(figures.frame_arenas))
+                                heap_figures(Some(figures.frame_arenas))
                             )
                         },
                     );
@@ -586,7 +586,7 @@ fn log_breakdown(space: &str, figures: &DeviceFigures) {
          locks on static default textures {}",
         fp.count,
         fp.mip_bytes >> 20,
-        heap_figures(holders.total, Some(figures.frame_arenas)),
+        heap_figures(Some(figures.frame_arenas)),
         fp.staging_default_static >> 20,
         fp.staging_render_target >> 20,
         fp.staging_default_dynamic >> 20,
@@ -599,19 +599,19 @@ fn log_breakdown(space: &str, figures: &DeviceFigures) {
     );
 }
 
-/// What `d3d9.dll`'s snmalloc holds committed, set against `page_boxes` and `frame_arenas`.
+/// What `d3d9.dll`'s snmalloc holds committed, set against its page boxes and `frame_arenas`.
 ///
 /// snmalloc's backend counts the chunks it has committed and handed to its
 /// allocators, and the most it has had at once, two atomic loads: every heap
 /// block of this image, the page boxes, and what the per-thread caches keep
 /// for reuse. It is not the image's share of the address space, which
 /// reserves ahead of commit.
-fn heap_figures(page_boxes: u64, frame_arenas: Option<u64>) -> HeapFigures {
+fn heap_figures(frame_arenas: Option<u64>) -> HeapFigures {
     let stats = snmalloc_rs::SnMalloc::memory_stats();
     HeapFigures {
         committed: stats.current_memory_usage as u64,
         committed_peak: stats.peak_memory_usage as u64,
-        page_boxes,
+        page_boxes: mtld3d_core::page_box::global_live_bytes(),
         page_boxes_peak: mtld3d_core::page_box::peak_bytes(),
         frame_arenas,
     }

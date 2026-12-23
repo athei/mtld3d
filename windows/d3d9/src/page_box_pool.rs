@@ -23,7 +23,9 @@
 use std::sync::LazyLock;
 
 use mtld3d_core::{
-    config::DEFAULT_PAGEBOX_POOL_CAP_BYTES, page_box::PageBox, page_box_pool::PageBoxPool,
+    config::DEFAULT_PAGEBOX_POOL_CAP_BYTES,
+    page_box::{PageBox, PageSource},
+    page_box_pool::PageBoxPool,
 };
 
 /// The pool, at the default cap until a `Direct3DCreate9` applies `memory.pageboxPoolCapMB`.
@@ -32,7 +34,7 @@ use mtld3d_core::{
 /// hands every box back for a plain drop, restoring the
 /// everything-through-the-allocator behaviour (the measured baseline
 /// arm of the warm-page A/B). Its staging comes from Lock memory, the
-/// source of every box a `Lock` can return. The first use is in a
+/// source of every whole-page box a `Lock` can return. The first use is in a
 /// `Direct3DCreate9`, after it made that source final.
 pub static PAGEBOX_POOL: LazyLock<PageBoxPool> = LazyLock::new(|| {
     PageBoxPool::with_source(
@@ -41,14 +43,17 @@ pub static PAGEBOX_POOL: LazyLock<PageBoxPool> = LazyLock::new(|| {
     )
 });
 
-/// Check, in builds with debug assertions, that pages a `Lock` returns are Lock memory.
+/// Check, in builds with debug assertions, that memory a `Lock` returns is Lock memory.
 ///
 /// Called with the box behind every pointer handed to the program. A native
 /// host's guest can only address the range it named, and upload copies come
-/// from outside it.
+/// from outside it. A packed buffer's copy comes from the platform's heap for
+/// those, which is that same range on a native host.
 pub fn debug_assert_lock_memory(pages: &PageBox) {
     debug_assert!(
-        pages.is_from(crate::platform::lock_pages()),
-        "a Lock returns pages that did not come from Lock memory"
+        pages.is_from(crate::platform::lock_pages())
+            || crate::platform::packed_heap()
+                .is_some_and(|heap| pages.is_from(PageSource::Heap(heap))),
+        "a Lock returns memory that did not come from Lock memory"
     );
 }

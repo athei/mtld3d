@@ -180,6 +180,7 @@ impl IndexBufferInner {
         self.backing.restore(
             new_backing(
                 crate::platform::lock_pages(),
+                crate::platform::packed_heap(),
                 self.map_mode,
                 self.length as usize,
             )
@@ -315,6 +316,7 @@ impl Direct3DIndexBuffer9 {
         let backing = BufferBacking::new(
             new_backing(
                 crate::platform::lock_pages(),
+                crate::platform::packed_heap(),
                 map_mode,
                 info.length as usize,
             )?,

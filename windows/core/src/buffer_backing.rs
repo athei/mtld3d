@@ -39,8 +39,8 @@
 //! GPU stall, so the backing it installs is pinned and no later upload
 //! releases it: a buffer pays the stall once however many fans it draws.
 //!
-//! Metal never sees a `Staged` buffer's backing, so it is packed where `Lock`
-//! memory has a heap of its own ([`new_backing`]): small buffers share pages
+//! Metal never sees a `Staged` buffer's backing, so it is packed where the
+//! platform has a heap for that ([`new_backing`]): small buffers share pages
 //! instead of taking 16 KiB each. The buffer's device buffer and its draws keep
 //! the page-rounded length ([`BufferBacking::padded_len`]).
 //!
@@ -49,7 +49,10 @@
 //! them split, so a 32-bit title's log says which class of buffer holds the
 //! space rather than leaving it to a guess.
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::{
+    alloc::GlobalAlloc,
+    sync::atomic::{AtomicU64, Ordering},
+};
 use std::borrow::Cow;
 
 use mtld3d_types::{
@@ -142,27 +145,27 @@ pub const fn frees_backing_at_release(map_mode: BufferMapMode, locked: bool) -> 
     matches!(map_mode, BufferMapMode::Staged) && !locked
 }
 
-/// Zeroed memory from `source` for the CPU copy of a buffer of `logical_len` bytes.
+/// Zeroed memory for the CPU copy of a buffer of `logical_len` bytes.
 ///
-/// The GPU reads a `Direct` buffer's in place, which takes whole pages. A
-/// `Staged` buffer's stays on the CPU and is packed when `source` is a heap of
-/// its own. The global allocator also holds this library's objects, which a
-/// write past a packed buffer could reach, so it gives whole pages. `None` when
+/// The GPU reads a `Direct` buffer's in place, which takes whole pages, from
+/// `pages`. A `Staged` buffer's stays on the CPU and is packed in `packed`, a
+/// heap that holds none of this library's objects, since a write past a packed
+/// buffer could reach them. Without that heap, for a length packing saves
+/// nothing on, or when the heap has no memory, it takes pages too. `None` when
 /// the allocation fails.
 #[must_use]
 pub fn new_backing(
-    source: PageSource,
+    pages: PageSource,
+    packed: Option<&'static (dyn GlobalAlloc + Sync)>,
     map_mode: BufferMapMode,
     logical_len: usize,
 ) -> Option<PageBox> {
-    match (map_mode, source) {
-        (BufferMapMode::Staged, PageSource::Heap(heap)) => {
-            PageBox::try_new_zeroed_packed_in(heap, logical_len)
-        }
-        (BufferMapMode::Direct | BufferMapMode::Staged, _) => {
-            PageBox::try_new_zeroed_in(source, logical_len)
-        }
-    }
+    let heap = match map_mode {
+        BufferMapMode::Direct => None,
+        BufferMapMode::Staged => packed,
+    };
+    heap.and_then(|heap| PageBox::try_new_zeroed_packed_in(heap, logical_len))
+        .or_else(|| PageBox::try_new_zeroed_in(pages, logical_len))
 }
 
 /// Pick the gauge counter a buffer's backing is charged to.
