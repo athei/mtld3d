@@ -4416,6 +4416,10 @@ unsafe impl crate::com_ref::ComChild for Direct3DTexture9 {
         // (`device_inner == 0`), whose device is gone.
         self.owning_device()
     }
+    fn followed_device(&self) -> *mut c_void {
+        // The device detaches every live texture before its memory goes.
+        core::ptr::null_mut()
+    }
     fn device_ref_holder(&self) -> RefHolder {
         if self.inner().d3d_pool == mtld3d_types::D3DPOOL_MANAGED {
             RefHolder::ManagedTexture

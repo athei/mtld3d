@@ -93,14 +93,16 @@ impl DeviceRefs {
     }
 
     /// Take a reference, and return the count with it.
+    ///
+    /// 0, with nothing changed, on a device that has ended: a count that rose
+    /// from zero would end it a second time.
     pub fn take(&self, holder: RefHolder) -> u32 {
-        let before = self
-            .0
+        self.0
             .try_update(Ordering::AcqRel, Ordering::Acquire, |word| {
-                Some(RefCounts::from_word(word).plus(holder).word())
+                let counts = RefCounts::from_word(word);
+                (counts.total != 0).then(|| counts.plus(holder).word())
             })
-            .unwrap_or_else(|word| word);
-        RefCounts::from_word(before).total + 1
+            .map_or(0, |before| RefCounts::from_word(before).total + 1)
     }
 
     /// Give a reference back, and return what is left.

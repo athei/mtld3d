@@ -557,6 +557,10 @@ pub struct DeviceInner {
     /// `0` until first requested (and never created when the device has no auto
     /// depth-stencil).
     implicit_depth_stencil: u64,
+    /// Implicit surfaces the application held when it released the device to zero.
+    ///
+    /// Freed with this memory, once it has released them too.
+    outlived_surfaces: Vec<u64>,
 
     // Encoder + frame state.
     encoder: EncoderThread,
@@ -2635,6 +2639,20 @@ impl DeviceInner {
         self.encoder.shutdown()
     }
 
+    /// Leave of a released device what the objects the application still holds read.
+    ///
+    /// The Metal objects are gone, so no handle names one, and the latched end
+    /// refuses every call that would reach native code.
+    fn end_for_followers(&mut self) {
+        self.encoder.record_end();
+        self.back_buffers = BackBufferRing::new(VecDeque::new());
+        self.set_depth_stencil_handle(MetalHandle::NULL);
+        self.device_handle = MetalHandle::NULL;
+        self.record_handle = DeviceRecordHandle::NULL;
+        self.view_handle = MetalHandle::NULL;
+        self.layer_handle = MetalHandle::NULL;
+    }
+
     pub fn encoder_status(&self) -> Result<(), i32> {
         self.recording_status()?;
         self.encoder.status()
@@ -4048,6 +4066,10 @@ pub struct Direct3DDevice9 {
     frontend: Cell<Option<FrontendHold>>,
     /// The lock of `inner`, readable without it: another thread may be ending the device.
     api_lock: Option<&'static ApiLock>,
+    /// The objects the application holds that read `inner`; every child but the textures.
+    followers: Cell<u32>,
+    /// The device has ended, and `inner` is kept for `followers`.
+    outlived: Cell<bool>,
     inner: *mut DeviceInner,
 }
 
@@ -4199,6 +4221,7 @@ impl Direct3DDevice9 {
             left_devices: Vec::new(),
             unsent_texture_destroys: 0,
             retired_while_failed: Vec::new(),
+            outlived_surfaces: Vec::new(),
             upload_redirty: Arc::new(RedirtyQueue::new()),
             // The program never sees a snapshot, so its chunks are not Lock memory.
             upload_snapshots: mtld3d_core::upload_snapshot::UploadSnapshots::new(
@@ -4218,11 +4241,13 @@ impl Direct3DDevice9 {
             refs: DeviceRefs::new(),
             hidden: AtomicU32::new(0),
             frontend: Cell::new(None),
+            followers: Cell::new(0),
+            outlived: Cell::new(false),
             inner,
         }
     }
 
-    /// Whether the last `Release` ran: the shell is left, the inner is gone.
+    /// Whether the last `Release` ran: the shell is left, the inner is gone or ended.
     ///
     /// The count reaches zero under the API lock, before the teardown starts,
     /// so a caller that holds the lock and reads false has a live inner.
@@ -4927,12 +4952,31 @@ pub fn device_api_lock(this: *mut c_void) -> ApiGuard {
 /// `Device` bucket is bumped in parallel under one `rdtsc()` delta.
 #[inline]
 pub fn device_timer(this: *mut c_void, sub: DeviceSubCategory) -> ApiTimer {
+    ApiTimer::start_device(perf_storage(this), sub)
+}
+
+/// The counters of the device `this`; none for one that has ended, which this reports.
+///
+/// Every timed entry point starts here, before it reads the device's memory,
+/// so a call on a device the application has released is named in the log
+/// ahead of whatever that memory holds by then. The count is in the shell,
+/// next to the lock the entry point has just read.
+#[inline]
+fn perf_storage<'a>(this: *mut c_void) -> Option<&'a ApiPerfStorage> {
     // SAFETY: vtable thunk; `this` is *mut Direct3DDevice9 per IDirect3DDevice9 ABI.
-    let storage = (unsafe { InPtr::<Direct3DDevice9>::opt(this) }).and_then(|obj| {
-        // SAFETY: the entry point holds the API lock and the device is live at timer entry.
-        unsafe { DeviceInner::perf_storage_of(obj.inner) }
-    });
-    ApiTimer::start_device(storage, sub)
+    let obj = unsafe { InPtr::<Direct3DDevice9>::opt(this) }?;
+    if obj.is_released() {
+        warn_call_after_end();
+        return None;
+    }
+    // SAFETY: the entry point holds the API lock and the device is live at timer entry.
+    unsafe { DeviceInner::perf_storage_of(obj.inner) }
+}
+
+#[cold]
+fn warn_call_after_end() {
+    mtld3d_shared::log_once_warn!(target: LOG_TARGET,
+        "the application called a device it had released to zero");
 }
 
 /// Same shape as `device_timer` but for entry points whose `DeviceSubCategory` would be `Bind`.
@@ -4943,12 +4987,7 @@ pub fn device_timer(this: *mut c_void, sub: DeviceSubCategory) -> ApiTimer {
 /// `BindSubCategory` in one pass.
 #[inline]
 fn bind_timer(this: *mut c_void, sub: BindSubCategory) -> ApiTimer {
-    // SAFETY: vtable thunk; `this` is *mut Direct3DDevice9 per IDirect3DDevice9 ABI.
-    let storage = (unsafe { InPtr::<Direct3DDevice9>::opt(this) }).and_then(|obj| {
-        // SAFETY: the entry point holds the API lock and the device is live at timer entry.
-        unsafe { DeviceInner::perf_storage_of(obj.inner) }
-    });
-    ApiTimer::start_bind(storage, sub)
+    ApiTimer::start_bind(perf_storage(this), sub)
 }
 
 /// Pointer the Draw-internal `CycleAddTimer` for the snapshot phase writes into.
@@ -5129,6 +5168,11 @@ extern "system" fn device_add_ref(this: *mut c_void) -> u32 {
 
 extern "system" fn device_release(this: *mut c_void) -> u32 {
     let _api = device_api_lock(this);
+    // SAFETY: vtable thunk; `this` is *mut Direct3DDevice9 per IDirect3DDevice9 ABI.
+    if unsafe { InPtr::<Direct3DDevice9>::opt(this) }.is_some_and(|obj| obj.is_released()) {
+        mtld3d_shared::log_once_warn!(target: LOG_TARGET,
+            "the application released a device again that it had released to zero");
+    }
     release_reference(this, RefHolder::Other)
 }
 
@@ -5259,14 +5303,21 @@ fn release_reference(this: *mut c_void, holder: RefHolder) -> u32 {
         // so its shell is left leaked like the device wrapper.
         let implicit_back_buffers = core::mem::take(&mut device_inner.implicit_back_buffers);
         let implicit_ds = device_inner.implicit_depth_stencil;
-        for implicit_rt in implicit_back_buffers {
+        device_inner.implicit_depth_stencil = 0;
+        // An application that released the device to zero over the reference
+        // such a surface holds still calls it; it goes with the device's
+        // memory then, once the application has let go of it.
+        for implicit in implicit_back_buffers.into_iter().chain([implicit_ds]) {
             // SAFETY: each is `0` or a live implicit-surface wrapper created by
-            // this device; finalized once here, the app having released its
-            // references.
-            unsafe { crate::surface::finalize_implicit_surface(implicit_rt) };
+            // this device.
+            if unsafe { crate::surface::implicit_surface_is_held(implicit) } {
+                device_inner.outlived_surfaces.push(implicit);
+            } else {
+                // SAFETY: as above; finalized once here, the application
+                // holding no reference.
+                unsafe { crate::surface::finalize_implicit_surface(implicit) };
+            }
         }
-        // SAFETY: as above.
-        unsafe { crate::surface::finalize_implicit_surface(implicit_ds) };
 
         // Flush any ops queued on `current_frame` since the last Present —
         // most importantly the texture/VB destroy operations `texture_release`
@@ -5307,16 +5358,8 @@ fn release_reference(this: *mut c_void, holder: RefHolder) -> u32 {
         // Targets released after the device failed never reached the encoder,
         // and the shutdown above has waited for every pass that named them.
         let retired_while_failed = core::mem::take(&mut device_inner.retired_while_failed);
+        destroy_textures(&retired_while_failed);
         if !retired_while_failed.is_empty() {
-            let mut destroy = mtld3d_shared::DestroyResourcesBulkParams {
-                kind: mtld3d_shared::mtl::DestroyKind::Texture,
-                pad0: 0,
-                handles_ptr: retired_while_failed.as_ptr() as u64,
-                count: u32::try_from(retired_while_failed.len())
-                    .expect("a device's released targets fit u32"),
-                pad1: 0,
-            };
-            unix_call(&mut destroy);
             info!(target: LOG_TARGET,
                 "device release: destroyed {} Metal textures of targets released after the \
                  device failed", retired_while_failed.len());
@@ -5327,7 +5370,17 @@ fn release_reference(this: *mut c_void, holder: RefHolder) -> u32 {
         // Native observers may write the cursor state's boxed display sinks
         // until the destroy thunk unregisters the attachment under its lock.
         // Keep their backing alive until that thunk has returned.
-        drop(device_inner);
+        if obj.followers.get() == 0 {
+            drop(device_inner);
+        } else {
+            info!(target: LOG_TARGET,
+                "device release: the application released the device to zero and still holds {} \
+                 of its objects", obj.followers.get());
+            device_inner.end_for_followers();
+            // `obj.inner` names this allocation still, for `unfollow`.
+            let _ = Box::into_raw(device_inner);
+            obj.outlived.set(true);
+        }
 
         // Intentionally LEAK the small wrapper shell (vtbl ptr + refcount +
         // inner ptr and a few words) instead of freeing it. The heavy state
@@ -5339,6 +5392,42 @@ fn release_reference(this: *mut c_void, holder: RefHolder) -> u32 {
         release_parent(parent);
     }
     rc
+}
+
+/// Count one more object the application holds that reads the device's memory.
+///
+/// Every child that keeps a pointer to its device, from its creation or its
+/// 0→1 edge to its 1→0 edge, under the device's API lock. No-op for null.
+pub fn device_wrapper_follow(wrapper: *mut c_void) {
+    if wrapper.is_null() {
+        return;
+    }
+    // SAFETY: `wrapper` is a `Direct3DDevice9`, whose shell is never freed.
+    let device = unsafe { &*wrapper.cast::<Direct3DDevice9>() };
+    device.followers.set(device.followers.get() + 1);
+}
+
+/// The counterpart of [`device_wrapper_follow`]: the last one frees a device that has ended.
+pub fn device_wrapper_unfollow(wrapper: *mut c_void) {
+    if wrapper.is_null() {
+        return;
+    }
+    // SAFETY: `wrapper` is a `Direct3DDevice9`, whose shell is never freed.
+    let device = unsafe { &*wrapper.cast::<Direct3DDevice9>() };
+    let left = device.followers.get().saturating_sub(1);
+    device.followers.set(left);
+    if left != 0 || !device.outlived.replace(false) {
+        return;
+    }
+    // SAFETY: the final `Release` left this allocation to its followers, and
+    // the last one is done with it; `outlived` was set, so it is freed once.
+    let mut inner = unsafe { Box::from_raw(device.inner) };
+    for implicit in core::mem::take(&mut inner.outlived_surfaces) {
+        // SAFETY: a live implicit surface of this device; the application
+        // held it as a follower and has released it.
+        unsafe { crate::surface::finalize_implicit_surface(implicit) };
+    }
+    destroy_textures(&core::mem::take(&mut inner.retired_while_failed));
 }
 
 /// Give back the reference a device holds on the `IDirect3D9` that created it.
@@ -5379,15 +5468,16 @@ pub fn device_wrapper_from(inner: *mut DeviceInner) -> *mut c_void {
 /// the child's 0→1 transition. `GetDevice` takes one as well, on behalf of the
 /// application, which releases it. `wrapper` is the `Direct3DDevice9`* from
 /// [`DeviceInner::device_wrapper`]; a null wrapper (device not yet stamped) is
-/// a no-op.
-pub fn device_wrapper_add_ref(wrapper: *mut c_void, holder: RefHolder) {
+/// a no-op. Returns the device's count with the reference, 0 when none was
+/// taken: for a null wrapper and for a device that has ended.
+pub fn device_wrapper_add_ref(wrapper: *mut c_void, holder: RefHolder) -> u32 {
     if wrapper.is_null() {
-        return;
+        return 0;
     }
     // SAFETY: `wrapper` is the live `Direct3DDevice9` that owns the forwarding
     // child; the count is atomic, so a shared borrow suffices.
     let device = unsafe { &*wrapper.cast::<Direct3DDevice9>() };
-    device.refs.take(holder);
+    device.refs.take(holder)
 }
 
 /// Record that the app acquired (`true`) or dropped (`false`) its reference to a `Reset` blocker.

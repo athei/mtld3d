@@ -1909,6 +1909,7 @@ extern "system" fn surface_release(this: *mut c_void) -> u32 {
         // The unpin below can retire this surface's textures through the device
         // the engine's forwarded release can tear down, so the device is kept
         // until the unpin is done. No-op without a swap chain to unpin.
+        crate::device::device_wrapper_follow(device);
         crate::device::device_wrapper_add_ref(device, RefHolder::Other);
         // SAFETY: a standalone/implicit surface — the central engine finalizes it
         // (or forwards the device release for a device-owned implicit surface).
@@ -1919,6 +1920,7 @@ extern "system" fn surface_release(this: *mut c_void) -> u32 {
             // chain and this surface with it, so it comes last.
             unsafe { crate::swapchain::unpin_for_backbuffer(swap_chain) };
         }
+        crate::device::device_wrapper_unfollow(device);
         crate::device::device_wrapper_release(device, RefHolder::Other);
         return rc;
     }
@@ -2101,6 +2103,15 @@ pub unsafe fn finalize_implicit_surface(ptr: u64) {
     // or serialised by the device `ApiLock` under `D3DCREATE_MULTITHREADED`),
     // so nothing else references it at teardown.
     unsafe { finalize_surface(surf) };
+}
+
+/// Whether the application holds the implicit surface at `ptr`; false for 0.
+///
+/// # Safety
+/// `ptr` is 0 or a live implicit surface wrapper.
+pub unsafe fn implicit_surface_is_held(ptr: u64) -> bool {
+    // SAFETY: the caller's contract: null or a live wrapper.
+    unsafe { (ptr as *const Direct3DSurface9).as_ref() }.is_some_and(|surf| surf.refcount != 0)
 }
 
 /// Add usage bits an extended create carries to what the surface at `ptr` reports.
@@ -2399,6 +2410,15 @@ unsafe impl crate::com_ref::ComChild for Direct3DSurface9 {
         // Standalone surface (render target / depth-stencil / system-memory):
         // forwards one device reference for its public lifetime.
         inner.device_wrapper()
+    }
+    fn followed_device(&self) -> *mut c_void {
+        let inner = self.inner();
+        if inner.flags.contains(SurfaceFlags::OWNS_PARENT_TEXTURE) {
+            // The internal texture is detached when the device goes; this
+            // surface's own pointer to it is not.
+            return inner.device_wrapper();
+        }
+        self.device_forward_target()
     }
     fn owning_device(&self) -> *mut c_void {
         let inner = self.inner();

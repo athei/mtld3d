@@ -26,6 +26,23 @@ fn full_observation_and_later_errors_preserve_the_first_hresult() {
 }
 
 #[test]
+fn a_word_native_code_never_writes_loses_the_device_too() {
+    let failure = AtomicI32::new(D3D_OK);
+    let native = AtomicU32::new(NATIVE_FAILURE + 1);
+    assert_eq!(status(&failure, &native), Err(D3DERR_DEVICELOST));
+}
+
+#[test]
+fn an_ended_device_reports_lost_and_keeps_an_earlier_failure() {
+    let failure = AtomicI32::new(D3D_OK);
+    record_end(&failure);
+    assert_eq!(known_status(&failure), Err(D3DERR_DEVICELOST));
+    let failure = AtomicI32::new(E_OUTOFMEMORY);
+    record_end(&failure);
+    assert_eq!(known_status(&failure), Err(E_OUTOFMEMORY));
+}
+
+#[test]
 fn nonallocation_failures_normalize_to_device_lost() {
     for status in [D3D_OK, mtld3d_types::D3DERR_INVALIDCALL] {
         let failure = AtomicI32::new(D3D_OK);

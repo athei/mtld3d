@@ -19,20 +19,22 @@ use std::sync::{
 };
 
 use mtld3d_tests::{
-    Harness, HarnessConfig, SharedDevice, SharedQuery, SharedTexture, Texture, assert_pixel_eq,
-    spawn_scoped,
+    Harness, HarnessConfig, SharedDevice, SharedQuery, SharedTexture, Texture, VertexBuffer,
+    VertexShader, assert_pixel_eq, spawn_scoped,
 };
 use mtld3d_types::{
     D3DCREATE_HARDWARE_VERTEXPROCESSING, D3DCREATE_MULTITHREADED, D3DERR_INVALIDCALL,
-    D3DFMT_A8R8G8B8, D3DFVF_XYZ, D3DGETDATA_FLUSH, D3DISSUE_BEGIN, D3DISSUE_END, D3DPOOL_MANAGED,
-    D3DPRESENT_INTERVAL_IMMEDIATE, D3DPT_TRIANGLELIST, D3DQUERYTYPE_OCCLUSION,
-    D3DVERTEXTEXTURESAMPLER0,
+    D3DFMT_A8R8G8B8, D3DFMT_D24S8, D3DFMT_INDEX16, D3DFVF_XYZ, D3DGETDATA_FLUSH, D3DISSUE_BEGIN,
+    D3DISSUE_END, D3DPOOL_DEFAULT, D3DPOOL_MANAGED, D3DPOOL_SYSTEMMEM,
+    D3DPRESENT_INTERVAL_IMMEDIATE, D3DPT_TRIANGLELIST, D3DQUERYTYPE_EVENT, D3DQUERYTYPE_OCCLUSION,
+    D3DSBT_ALL, D3DVERTEXTEXTURESAMPLER0, Guid,
 };
 
 use super::{
     device::{
         PRIVATE_LOG_FILTER, await_logged_lines, logged_lines, run_in_private_log_child, running_as,
     },
+    resource_misc::POSITION_DECL,
     shaders::{PS_COLOR_PASSTHROUGH, centered_triangle, vs_fetch_to_color},
     textures::sample_center,
 };
@@ -704,4 +706,194 @@ fn a_device_held_by_a_managed_texture_presents_beside_its_successors() {
     assert_eq!(third.release_device(), 0, "the third device is released");
     drop(third);
     drop(second);
+}
+
+/// Store private data on `buffer` until the layer's heap has reused what a dead device freed.
+///
+/// Private data is a copy the layer keeps in its own heap, of a size and a
+/// content the application chooses. This stores 32 copies in each size class
+/// a device can fall into, every byte 0xFF: a pointer read from a reused
+/// block then faults at once, where it would otherwise still find what the
+/// dead device left there.
+fn overwrite_freed_device_memory(buffer: &VertexBuffer<'_>) {
+    const COPIES: u32 = 32;
+    for exponent in 12..18 {
+        for quarters in 4..8_usize {
+            let blob = vec![0xFF_u8; (1 << exponent) / 4 * quarters];
+            for copy in 0..COPIES {
+                let guid = Guid {
+                    data1: copy,
+                    data2: exponent,
+                    data3: u16::try_from(quarters).expect("small"),
+                    data4: [0; 8],
+                };
+                assert_eq!(
+                    buffer.set_private_data_hr(&guid, &blob),
+                    0,
+                    "SetPrivateData"
+                );
+            }
+        }
+    }
+}
+
+/// Release `make`'s objects after their device was released to zero and another took its window.
+///
+/// An application that recreates its device can release the old one until the
+/// count reaches zero while it still holds objects of it, and release those
+/// later. The device's memory may hold anything by then, the successor
+/// included, so an object that still follows its pointer to the device gives
+/// its reference back on the successor or calls and frees through whatever is
+/// there; [`overwrite_freed_device_memory`] makes that a fault.
+/// The successor's count is compared around the releases, and it has to go on
+/// presenting its own frames.
+fn release_after_a_forced_device_release<T>(make: impl FnOnce(&'static Harness) -> T) {
+    const PRESENTS: u32 = 8;
+    const GREEN: u32 = 0xFF00_FF00;
+    let create = |width, height, device_window| {
+        Harness::create(&HarnessConfig {
+            behavior_flags: D3DCREATE_HARDWARE_VERTEXPROCESSING | D3DCREATE_MULTITHREADED,
+            width,
+            height,
+            depth_format: Some(D3DFMT_D24S8),
+            device_window,
+            ..HarnessConfig::default()
+        })
+    };
+
+    // The objects outlive the device, not the harness that owns the window.
+    let first: &'static Harness = Box::leak(Box::new(create(800, 600, 0)));
+    let objects = make(first);
+    let mut left = first.release_device();
+    assert_ne!(left, 0, "the objects hold their device");
+    while left != 0 {
+        // SAFETY: gives back a reference one of the objects holds, as the
+        // application under test does; the device is not used again.
+        left = unsafe { first.release_device_ref(first.device()) };
+    }
+
+    let second = create(1280, 960, first.hwnd());
+    let buffer = second.create_vertex_buffer(64, 0, D3DFVF_XYZ, D3DPOOL_DEFAULT);
+    overwrite_freed_device_memory(&buffer);
+    let alone = second.device_refcount();
+    second.render_once(GREEN, |_| {});
+    drop(objects);
+    assert_eq!(
+        second.device_refcount(),
+        alone,
+        "an object of the first device gave its reference back on the second"
+    );
+    for _ in 0..PRESENTS {
+        second.render_once(GREEN, |_| {});
+    }
+    assert_pixel_eq(second.read_pixel(1, 1), GREEN, "the second device");
+    assert_eq!(second.test_cooperative_level(), 0, "TestCooperativeLevel");
+    drop(buffer);
+    assert_eq!(second.release_device(), 0, "the second device is released");
+}
+
+#[test]
+fn buffers_outlive_a_device_released_to_zero() {
+    release_after_a_forced_device_release(|h| {
+        [D3DPOOL_DEFAULT, D3DPOOL_MANAGED].map(|pool| {
+            (
+                h.create_vertex_buffer(4096, 0, D3DFVF_XYZ, pool),
+                h.create_index_buffer(4096, 0, D3DFMT_INDEX16, pool),
+            )
+        })
+    });
+}
+
+#[test]
+fn shaders_and_declarations_outlive_a_device_released_to_zero() {
+    release_after_a_forced_device_release(|h| {
+        (
+            h.create_vertex_shader(&vs_fetch_to_color()),
+            h.create_pixel_shader(&PS_COLOR_PASSTHROUGH),
+            h.create_vertex_declaration(&POSITION_DECL),
+        )
+    });
+}
+
+#[test]
+fn standalone_surfaces_outlive_a_device_released_to_zero() {
+    release_after_a_forced_device_release(|h| {
+        (
+            h.create_render_target(64, 64, D3DFMT_A8R8G8B8),
+            h.create_depth_stencil_surface(64, 64, D3DFMT_D24S8),
+            h.create_offscreen_plain_surface(64, 64, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM),
+        )
+    });
+}
+
+#[test]
+fn queries_and_state_blocks_outlive_a_device_released_to_zero() {
+    release_after_a_forced_device_release(|h| {
+        (
+            h.create_query(D3DQUERYTYPE_EVENT).expect("an event query"),
+            h.create_query(D3DQUERYTYPE_OCCLUSION)
+                .expect("an occlusion query"),
+            h.create_state_block(D3DSBT_ALL),
+        )
+    });
+}
+
+#[test]
+fn implicit_surfaces_outlive_a_device_released_to_zero() {
+    release_after_a_forced_device_release(|h| {
+        (
+            h.back_buffer(0),
+            h.depth_stencil_surface()
+                .expect("the implicit depth surface"),
+        )
+    });
+}
+
+#[test]
+fn swap_chains_outlive_a_device_released_to_zero() {
+    release_after_a_forced_device_release(|h| (h.implicit_swapchain(), h.additional_swapchain()));
+}
+
+/// Each way an application can lose track of its references leaves a line of its own in the log.
+///
+/// A release of an object the device still binds, the end of a device whose
+/// objects are still held, and a call on or a release of the ended device
+/// all corrupt or crash an application much later, where nothing names the
+/// call that began it.
+#[test]
+fn references_released_too_often_are_named_in_the_log() {
+    const CHILD: &str = "released-too-often.exe";
+    const OBJECT: &str = "more often than it had references";
+    const HELD: &str = "released the device to zero and still holds 1 of its objects";
+    const CALLED: &str = "called a device it had released to zero";
+    const RELEASED: &str = "released a device again that it had released to zero";
+    if !running_as(CHILD) {
+        run_in_private_log_child(CHILD, "warn,mtld3d::d3d9=info");
+        return;
+    }
+
+    let h: &'static Harness = Box::leak(Box::new(Harness::new()));
+    let shader = h.create_vertex_shader(&vs_fetch_to_color());
+    assert_eq!(h.set_vertex_shader(&shader), 0, "SetVertexShader");
+    let bound = shader.as_ptr();
+    drop(shader);
+    assert_eq!(logged_lines(OBJECT).len(), 0, "nothing released too often");
+    drop(VertexShader::from_raw(bound));
+    assert_eq!(await_logged_lines(OBJECT, 1).len(), 1);
+    assert_eq!(h.clear_vertex_shader(), 0, "SetVertexShader(NULL)");
+
+    let buffer = h.create_vertex_buffer(64, 0, D3DFVF_XYZ, D3DPOOL_DEFAULT);
+    assert_eq!(h.release_device(), 1, "the buffer holds the device");
+    // SAFETY: gives back the reference the buffer holds, as the application
+    // under test does.
+    assert_eq!(unsafe { h.release_device_ref(h.device()) }, 0);
+    assert_eq!(await_logged_lines(HELD, 1).len(), 1);
+    drop(buffer);
+    for needle in [CALLED, RELEASED] {
+        assert_eq!(logged_lines(needle).len(), 0, "the device is not used yet");
+    }
+    assert_eq!(h.device_refcount(), 0, "AddRef and Release of the device");
+    for needle in [CALLED, RELEASED] {
+        assert_eq!(await_logged_lines(needle, 1).len(), 1);
+    }
 }

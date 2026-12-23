@@ -44,6 +44,16 @@ fn a_release_past_zero_changes_nothing() {
 }
 
 #[test]
+fn an_ended_device_takes_no_reference() {
+    let refs = DeviceRefs::new();
+    assert_eq!(refs.give_back(RefHolder::Other), Some(counts(0, 0)));
+    assert_eq!(refs.take(RefHolder::Other), 0);
+    assert_eq!(refs.take(RefHolder::ManagedTexture), 0);
+    assert_eq!(refs.counts(), counts(0, 0));
+    assert_eq!(refs.give_back(RefHolder::Other), None);
+}
+
+#[test]
 fn the_last_reference_is_left_to_a_release_under_the_lock() {
     let refs = DeviceRefs::new();
     refs.take(RefHolder::ManagedTexture);
