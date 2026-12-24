@@ -59,7 +59,7 @@ use super::{
     shape::{self, Identity, SHAPE_RUST_LOG},
 };
 use crate::{
-    attribute::{self, BinaryOutcome, Launcher as _, Report, TestResult, Verdict},
+    attribute::{self, BinaryOutcome, Launcher as _, ListError, Report, TestResult, Verdict},
     binary::{BinaryLauncher, binary_name, stderr_tail},
     run::{ExitKind, Loader},
     select::{selected, test_id},
@@ -663,7 +663,7 @@ fn select_benches(
     for exe in &config.exes {
         let binary = binary_name(exe);
         let mut launcher = leg_launcher(&config.cand, exe, None, config.timeout, "info")?;
-        for name in launcher.list()? {
+        for name in launcher.list().map_err(ListError::message)? {
             let id = test_id(&binary, &name);
             if selected(&id, patterns) {
                 found.push(Bench {
@@ -845,6 +845,13 @@ fn run_round(
         return Err(format!(
             "the round under {}: the driver reported a GPU hang; no number after it can be \
              trusted{}",
+            dir.display(),
+            outcome.notes()
+        ));
+    }
+    if run.outcome == BinaryOutcome::Unreaped {
+        return Err(format!(
+            "the round under {}: a process did not exit after it was killed{}",
             dir.display(),
             outcome.notes()
         ));

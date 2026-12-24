@@ -551,6 +551,114 @@ impl Faults {
     }
 }
 
+/// Collect a script whose group no signal reaches, so the kill leaves a process that does not exit.
+fn collect_unsignalable(name: &str, body: &str) -> (super::Exit, Vec<String>) {
+    let child = Command::new("/bin/sh")
+        .arg(script(name, body))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .expect("spawn group leader");
+    let pid = libc::pid_t::try_from(child.id()).expect("child PID fits pid_t");
+    let mut group = ProcessGroup::new(child);
+    group.faults.signal = Some(libc::EPERM);
+    let mut lines = Vec::new();
+    let exit = super::collect(
+        group,
+        Duration::from_millis(500),
+        &mut |line| lines.push(line.to_owned()),
+        &mut |_| false,
+        |reader| thread::Builder::new().spawn(reader),
+    );
+    // SAFETY: the runner gave up on the child without reaping it, so the PID
+    // still names this fixture's own group.
+    assert_eq!(unsafe { libc::kill(-pid, libc::SIGKILL) }, 0);
+    let mut status = 0;
+    // SAFETY: status is writable and pid selects only this fixture's child.
+    assert_eq!(unsafe { libc::waitpid(pid, &raw mut status, 0) }, pid);
+    (
+        exit.expect("an unreaped process is an end of its own"),
+        lines,
+    )
+}
+
+#[test]
+fn the_ps_listing_keeps_the_process_its_children_and_its_group() {
+    let listing = "  PID  PPID  PGID STAT  ELAPSED COMMAND\n\
+                    1     0     1 Ss   10:00 /sbin/launchd\n\
+                    42    7    42 ?E   00:30 wine a.exe\n\
+                    43   42    42 S    00:30 child\n\
+                    44    1    42 S    00:30 adopted\n\
+                    421   1   421 S    00:30 other\n";
+    let rows = super::session_rows(listing, 42);
+    let kept: Vec<&str> = rows
+        .lines()
+        .map(|row| row.split_whitespace().last().expect("a column"))
+        .collect();
+    assert_eq!(kept, ["COMMAND", "a.exe", "child", "adopted"]);
+}
+
+#[test]
+fn an_unreaped_process_keeps_its_lines_stderr_and_kill_reason() {
+    let (exit, lines) = collect_unsignalable(
+        "unreaped",
+        "echo 'test a ... ok'\necho '[e2e] running b' >&2\nexec sleep 30\n",
+    );
+    assert_eq!(lines, ["test a ... ok"]);
+    assert_eq!(exit.stderr.lines().next(), Some("[e2e] running b"));
+    assert!(!exit.gpu_hang);
+    assert_eq!(
+        exit.kind.describe(),
+        "no output for 0 s, and the process did not exit"
+    );
+}
+
+#[test]
+fn an_unreaped_process_with_a_reported_hang_keeps_the_hang() {
+    let (exit, lines) = collect_unsignalable(
+        "unreaped-hang",
+        &format!(
+            "echo 'test a ... ok'\nsleep 0.1\nprintf '%s\\n' '{DRIVER_HANG}' >&2\nexec sleep 30\n"
+        ),
+    );
+    assert_eq!(lines, ["test a ... ok"]);
+    assert_eq!(exit.stderr.lines().next(), Some(DRIVER_HANG));
+    assert!(exit.gpu_hang);
+    assert_eq!(
+        exit.kind.describe(),
+        "the driver's GPU-hang report, and the process did not exit"
+    );
+}
+
+#[test]
+fn an_unreaped_process_keeps_output_without_a_newline() {
+    let (exit, lines) = collect_unsignalable(
+        "unreaped-partial",
+        "printf 'test a ... ok\\ntest b ... '\nprintf 'whole\\ntail' >&2\nexec sleep 30\n",
+    );
+    assert_eq!(lines, ["test a ... ok", "test b ... "]);
+    let stderr: Vec<&str> = exit.stderr.lines().collect();
+    assert_eq!(stderr[..2], ["whole", "tail"], "{stderr:?}");
+}
+
+#[test]
+fn a_hang_report_in_an_unterminated_line_split_across_writes_is_seen() {
+    let (exit, _) = collect_unsignalable(
+        "unreaped-partial-hang",
+        "printf 'kIOAccelCommandBuffer' >&2\nsleep 0.1\n\
+         printf 'CallbackErrorHang' >&2\nexec sleep 30\n",
+    );
+    assert!(exit.gpu_hang);
+    assert!(
+        exit.stderr
+            .starts_with("kIOAccelCommandBufferCallbackErrorHang"),
+        "{:?}",
+        exit.stderr
+    );
+}
+
 /// Invoked only by the parent test, so fatal cleanup cannot end the test runner.
 #[test]
 fn fatal_cleanup_fixture() {
@@ -612,12 +720,14 @@ fn fatal_cleanup_fixture() {
             create_fixture_phase(&Path::new(&directory).join("fault"), fault_name);
             eprintln!("[fixture] consuming reap fault armed: {fault_name}");
             let error = group.reap().expect_err("injected consuming wait failure");
-            panic!("reap returned after failed cleanup: {error}");
+            eprintln!("initial reap: {error}");
+            drop(group);
         }
         "reap" => {
             group.faults.reap = Some(libc::EIO);
             let error = group.reap().expect_err("live child cannot be reaped");
-            panic!("reap returned after failed cleanup: {error}");
+            eprintln!("initial reap: {error}");
+            drop(group);
         }
         "spawn" => {
             let error = super::collect(

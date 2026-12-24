@@ -11,8 +11,10 @@ use super::{
     layer_tail, stderr_tail, test_arguments,
 };
 use crate::{
-    attribute::{BinaryOutcome, Launcher as _, ProcessEnd, Report, TestResult, run_binary},
-    run::{ExitKind, Loader},
+    attribute::{
+        BinaryOutcome, Launcher as _, ProcessEnd, Report, TestResult, Verdict, run_binary,
+    },
+    run::{Cause, Exit, ExitKind, Loader},
 };
 
 const DRIVER_HANG: &str = "Caused GPU Hang Error \
@@ -31,6 +33,23 @@ impl Report for Log {
 
     fn note(&mut self, note: &str) {
         self.notes.push(note.to_owned());
+    }
+}
+
+/// A report that also writes each note to a file, for a process to read while the run goes on.
+struct FiledLog {
+    notes: PathBuf,
+    log: Log,
+}
+
+impl Report for FiledLog {
+    fn result(&mut self, result: TestResult) {
+        self.log.result(result);
+    }
+
+    fn note(&mut self, note: &str) {
+        self.log.note(note);
+        std::fs::write(&self.notes, self.log.notes.join("\n") + "\n").expect("write notes");
     }
 }
 
@@ -632,4 +651,116 @@ fn completed_process_retention_error_preserves_the_verdict() {
     assert!(log.notes[0].contains("could not be kept"));
     assert!(log.notes[0].contains(".process-log"));
     std::fs::remove_dir_all(root).expect("remove fixture");
+}
+
+/// A launcher of `e2e.exe` whose layer log for `pid` is a directory, so no read of it succeeds.
+fn launcher_with_unreadable_log(tag: &str, pid: u32) -> BinaryLauncher {
+    let dir = dir(tag);
+    std::fs::create_dir_all(dir.join(mtld3d_shared::log_paths::log_file_name("e2e", pid)))
+        .expect("unreadable log");
+    BinaryLauncher::new(
+        Loader::Direct,
+        &dir.join("e2e.exe"),
+        Some(&dir),
+        Duration::from_secs(1),
+        Box::new(|_| {}),
+    )
+    .expect("launcher")
+}
+
+fn exit(pid: u32, kind: ExitKind) -> Exit {
+    Exit {
+        pid,
+        kind,
+        stderr: "last words".to_owned(),
+        gpu_hang: false,
+    }
+}
+
+#[test]
+fn an_unreadable_layer_log_does_not_drop_an_unreaped_process() {
+    let launcher = launcher_with_unreadable_log("unreadable", 7);
+    let kind = ExitKind::Unreaped(Cause::Silent(Duration::from_secs(1)));
+    let end = launcher
+        .process_end(exit(7, kind), "stdout\n".to_owned())
+        .expect("the process is still reported");
+    assert_eq!(end.kind, kind);
+    assert_eq!(end.stdout, "stdout\n");
+    assert!(!end.gpu_hang);
+    assert!(
+        end.stderr.starts_with("last words\n[e2e] could not read "),
+        "{}",
+        end.stderr
+    );
+    // A process that ended is one the runner would follow with another.
+    let why = launcher
+        .process_end(exit(7, ExitKind::Code(1)), String::new())
+        .err()
+        .expect("the hang state is unknown");
+    assert!(why.contains("could not read"), "{why}");
+}
+
+/// A launcher of a shell script that plays the test binary's `--list`.
+fn listing(tag: &str, body: &str, timeout: Duration) -> BinaryLauncher {
+    let dir = dir(tag);
+    let exe = dir.join("e2e.sh");
+    std::fs::write(&exe, body).expect("script");
+    BinaryLauncher::new(
+        Loader::Wine(PathBuf::from("/bin/sh")),
+        &exe,
+        Some(&dir),
+        timeout,
+        Box::new(|_| {}),
+    )
+    .expect("launcher")
+}
+
+#[test]
+fn a_silent_list_after_a_silent_process_fails_the_tests_that_were_running() {
+    let limit = Duration::from_millis(500);
+    let mut launcher = listing(
+        "silent-twice",
+        "case \"$*\" in *--list*) cp notes at-list; ls *.stderr >>at-list; \
+         echo listing >&2; exec sleep 30;; esac\n\
+         echo '[e2e] running a::two' >&2\n\
+         echo 'test a::one ... ok'\n\
+         exec sleep 30\n",
+        limit,
+    );
+    let mut log = FiledLog {
+        notes: launcher.log_dir.join("notes"),
+        log: Log::default(),
+    };
+    let run = run_binary(&mut launcher, None, 4, false, &mut log).expect("reported, not an error");
+    assert!(run.failed);
+    assert_eq!(run.outcome, BinaryOutcome::Complete);
+    let results: Vec<(&str, bool)> = log
+        .log
+        .results
+        .iter()
+        .map(|result| (result.name.as_str(), result.verdict == Verdict::Passed))
+        .collect();
+    assert_eq!(results, [("a::one", true), ("a::two", false)]);
+    let notes = log.log.notes.join("\n");
+    assert_eq!(
+        notes.matches("the process ended with").count(),
+        1,
+        "{notes}"
+    );
+    let at_list = std::fs::read_to_string(launcher.log_dir.join("at-list")).expect("listed");
+    assert!(at_list.contains("no output for 0 s"), "{at_list}");
+    assert!(
+        at_list.contains("in flight when it ended: a::two"),
+        "{at_list}"
+    );
+    assert!(at_list.contains(".stderr\n"), "{at_list}");
+    assert!(notes.contains("in flight when it ended: a::two"), "{notes}");
+    assert!(notes.contains("--list ended with no output"), "{notes}");
+    assert!(notes.contains("listing"), "{notes}");
+    let kept = std::fs::read_dir(&launcher.log_dir)
+        .expect("log dir")
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "stderr"))
+        .count();
+    assert_eq!(kept, 2, "the process's stderr and the list's");
 }

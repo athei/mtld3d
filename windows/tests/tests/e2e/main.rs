@@ -26,6 +26,7 @@ mod ati2;
 mod back_buffer_chain;
 mod bench;
 mod bench_api_cost;
+mod bench_back_buffer_load;
 mod bench_buffers;
 mod bench_clock;
 mod bench_cold_start;

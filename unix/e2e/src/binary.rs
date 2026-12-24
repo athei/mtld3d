@@ -15,7 +15,7 @@ use std::{
 };
 
 use crate::{
-    attribute::{Launcher, ProcessEnd},
+    attribute::{Launcher, ListError, ProcessEnd, kept_layer_log, kept_stderr},
     libtest::{self, Event, Parser},
     run::{self, ExitKind, Loader},
 };
@@ -178,17 +178,10 @@ impl Launcher for BinaryLauncher {
                 }
             },
         )?;
-        let layer_gpu_hang = self.layer_reported_gpu_hang(exit.pid)?;
-        Ok(ProcessEnd {
-            pid: exit.pid,
-            kind: exit.kind,
-            stdout,
-            stderr: exit.stderr,
-            gpu_hang: exit.gpu_hang || layer_gpu_hang,
-        })
+        self.process_end(exit, stdout)
     }
 
-    fn list(&mut self) -> Result<Vec<String>, String> {
+    fn list(&mut self) -> Result<Vec<String>, ListError> {
         let mut stdout = String::new();
         let mut args = vec!["--list".to_owned()];
         if self.ignored {
@@ -204,18 +197,36 @@ impl Launcher for BinaryLauncher {
                 stdout.push_str(line);
                 stdout.push('\n');
             },
-        )?;
+        )
+        .map_err(ListError::Failed)?;
         if exit.kind != ExitKind::Code(0) {
-            return Err(format!(
+            let message = format!(
                 "{} --list ended with {}:\n{}",
                 self.exe.display(),
                 exit.kind.describe(),
                 stderr_tail(&exit.stderr)
-            ));
+            );
+            // A killed `--list` leaves accounts worth keeping beside its error.
+            let message = match exit.kind {
+                ExitKind::TimedOut(_) | ExitKind::Hung(_) | ExitKind::Unreaped(_) => format!(
+                    "{message}\n{}\n{}",
+                    kept_stderr(self.keep_stderr(exit.pid, &exit.stderr)),
+                    kept_layer_log(self.keep_layer_log(exit.pid))
+                ),
+                _ => message,
+            };
+            return Err(if matches!(exit.kind, ExitKind::Unreaped(_)) {
+                ListError::Unreaped(message)
+            } else {
+                ListError::Failed(message)
+            });
         }
         let names = libtest::listed_tests(&stdout);
         if names.is_empty() {
-            return Err(format!("{} --list named no test", self.exe.display()));
+            return Err(ListError::Failed(format!(
+                "{} --list named no test",
+                self.exe.display()
+            )));
         }
         Ok(names
             .into_iter()
@@ -278,12 +289,34 @@ impl BinaryLauncher {
                 done(&log, &stdout.borrow())
             },
         )?;
-        let layer_gpu_hang = self.layer_reported_gpu_hang(exit.pid)?;
+        self.process_end(exit, stdout.into_inner())
+    }
+
+    /// The end of the process `exit` with what it printed and what its layer log says.
+    ///
+    /// For an unreaped process a layer log that cannot be read is noted on
+    /// its stderr and the hang state is stderr's alone: everything else it
+    /// delivered still has to be reported, and no process follows it.
+    fn process_end(&self, exit: run::Exit, stdout: String) -> Result<ProcessEnd, String> {
+        let mut stderr = exit.stderr;
+        let layer_gpu_hang = match self.layer_reported_gpu_hang(exit.pid) {
+            Ok(reported) => reported,
+            Err(why) if matches!(exit.kind, ExitKind::Unreaped(_)) => {
+                if !stderr.is_empty() && !stderr.ends_with('\n') {
+                    stderr.push('\n');
+                }
+                stderr.push_str("[e2e] ");
+                stderr.push_str(&why);
+                stderr.push('\n');
+                false
+            }
+            Err(why) => return Err(why),
+        };
         Ok(ProcessEnd {
             pid: exit.pid,
             kind: exit.kind,
-            stdout: stdout.into_inner(),
-            stderr: exit.stderr,
+            stdout,
+            stderr,
             gpu_hang: exit.gpu_hang || layer_gpu_hang,
         })
     }

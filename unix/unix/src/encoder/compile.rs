@@ -1195,15 +1195,15 @@ impl FrameEncoder {
     ///
     /// Each colour target the pass attaches, and the depth and stencil
     /// planes named in `planes`, has to be rebuilt every frame and read only
-    /// by work that is rebuilt every frame too. A colour target is rebuilt
-    /// when it is the back buffer under the discard swap effect, which
-    /// starts every frame undefined, or when a whole clear reached it in
-    /// this frame and the one before; a depth or stencil plane only by the
-    /// clears. It is read into kept content when one of the last
-    /// `FEED_MEMORY_FRAMES` copied out of it with a `StretchRect` into a
-    /// target that is not rebuilt, or sampled it in a pass whose own targets
-    /// are not rebuilt ([`Self::note_frame_reads`]). A read-back to system
-    /// memory is not such a read ([`Self::note_copy_source`] says why).
+    /// by work that is rebuilt every frame too. A colour target or a depth
+    /// or stencil plane is rebuilt when a whole clear reached it in this
+    /// frame and the one before, the back buffer included under every swap
+    /// effect (`PassState::is_discarded_back_buffer` says why a read into it
+    /// is judged differently). A target is read into kept content when one
+    /// of the last `FEED_MEMORY_FRAMES` copied out of it with a `StretchRect`
+    /// into a target that is not rebuilt, or sampled it in a pass whose own
+    /// targets are not rebuilt ([`Self::note_frame_reads`]). A read-back to
+    /// system memory is not such a read ([`Self::note_copy_source`] says why).
     ///
     /// Not covered: the first frame such a kept read happens in. Its marks
     /// are made when the frame is submitted, so a draw left out of a scratch
@@ -1216,8 +1216,7 @@ impl FrameEncoder {
             .iter_mut()
             .zip(self.pass_state.attached_color_targets())
         {
-            *slot = (self.pass_state.is_discarded_back_buffer(texture)
-                || history.regenerated(texture, subresource, ClearPlanes::COLOR))
+            *slot = history.regenerated(texture, subresource, ClearPlanes::COLOR)
                 && !history.feeds_persistent(texture);
             count += 1;
         }

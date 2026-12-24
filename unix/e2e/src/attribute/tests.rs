@@ -34,12 +34,13 @@ use std::{
 };
 
 use super::{
-    BinaryOutcome, Launcher, ProcessEnd, Report, TestResult, Verdict, announced, run_binary,
+    BinaryOutcome, Launcher, ListError, ProcessEnd, Report, TestResult, Verdict, announced,
+    run_binary,
 };
 use crate::{
     binary::{LayerLog, keep_layer_log, keep_process, keep_stderr},
     libtest::Parser,
-    run::ExitKind,
+    run::{Cause, ExitKind},
 };
 
 /// The pid every scripted process ends under, so a test knows the file's name.
@@ -68,6 +69,8 @@ struct Scripted {
     log_dir: PathBuf,
     /// The layer log of the process that ended last, as the script gave it.
     layer: Option<&'static str>,
+    /// Whether the `--list` process is one that does not exit.
+    list_unreaped: bool,
 }
 
 impl Scripted {
@@ -86,6 +89,7 @@ impl Scripted {
             launched: Vec::new(),
             log_dir,
             layer: None,
+            list_unreaped: false,
         }
     }
 }
@@ -129,7 +133,10 @@ impl Launcher for Scripted {
         })
     }
 
-    fn list(&mut self) -> Result<Vec<String>, String> {
+    fn list(&mut self) -> Result<Vec<String>, ListError> {
+        if self.list_unreaped {
+            return Err(ListError::Unreaped("--list did not exit".to_owned()));
+        }
         Ok(self.tests.iter().map(|t| (*t).to_owned()).collect())
     }
 
@@ -708,13 +715,19 @@ fn a_tally_short_of_the_summary_is_noted_and_run_again() {
         [("a::one", "pass"), ("a::three", "pass"), ("a::two", "pass")],
         "every test the binary lists is reported on"
     );
+    // The list is asked for after the process's account is noted.
     assert!(
-        log.notes[0].contains("libtest counted 3 results and the runner read 2"),
+        log.notes[0].contains("the process ended with exit code 0"),
         "{:?}",
         log.notes
     );
     assert!(
-        log.notes[0].contains("no outcome for: a::two"),
+        log.notes[1].contains("libtest counted 3 results and the runner read 2"),
+        "{:?}",
+        log.notes
+    );
+    assert!(
+        log.notes[1].contains("no outcome for: a::two"),
         "{:?}",
         log.notes
     );
@@ -1026,4 +1039,123 @@ fn restart_batches_stop_and_account_for_every_name_on_startup_failure() {
         assert!(detail.contains("before running any test"));
         assert!(detail.contains("startup failure"));
     }
+}
+
+/// One process that printed two results, had two tests running and did not exit.
+fn unreaped_script(stderr: &str) -> Script {
+    Script {
+        stdout: "running 4 tests\ntest a::one ... ok\ntest a::two ... FAILED\n",
+        stderr: format!("[e2e] running a::one\n[e2e] running b::three\n{stderr}"),
+        layer: Some("the layer's account\n"),
+        kind: ExitKind::Unreaped(Cause::Silent(Duration::from_mins(2))),
+    }
+}
+
+#[test]
+fn an_unreaped_process_reports_its_results_and_ends_the_binary() {
+    for (stderr, outcome) in [
+        ("last words\n", BinaryOutcome::Unreaped),
+        (
+            "kIOAccelCommandBufferCallbackErrorHang\n",
+            BinaryOutcome::GpuHang,
+        ),
+    ] {
+        let mut launcher = Scripted::new(
+            &["a::one", "a::two", "b::three", "b::four"],
+            vec![unreaped_script(stderr)],
+        );
+        let mut log = Log::default();
+        let run = run_binary(&mut launcher, None, 4, false, &mut log).unwrap();
+        assert_eq!(run.outcome, outcome);
+        assert_eq!(run.processes, 1);
+        assert!(run.failed);
+        assert_eq!(
+            verdicts(&log.results),
+            [("a::one", "pass"), ("a::two", "fail"), ("b::three", "fail")]
+        );
+        assert_eq!(log.notes.len(), 1, "{:?}", log.notes);
+        let note = &log.notes[0];
+        assert!(
+            note.contains("in flight when it ended: b::three\n"),
+            "{note}"
+        );
+        assert!(note.contains("no output for 120 s"), "{note}");
+        assert!(note.contains(stderr.trim_end()), "{note}");
+        assert!(note.contains("the layer's account"), "{note}");
+        let kept = launcher.log_dir.join(format!("scripted-{PID}.stderr"));
+        assert!(std::fs::read_to_string(kept).unwrap().ends_with(stderr));
+        let layer = launcher.log_dir.join(format!("scripted-{PID}.layer-log"));
+        assert_eq!(
+            std::fs::read_to_string(layer).unwrap(),
+            "the layer's account\n"
+        );
+    }
+}
+
+#[test]
+fn an_unreaped_list_process_keeps_the_account_of_the_process_before_it() {
+    let mut launcher = Scripted::new(
+        &["a::one", "a::two"],
+        vec![Script {
+            stdout: "running 2 tests\ntest a::one ... ok\n",
+            stderr: "the crash says why\n".to_owned(),
+            layer: Some("the layer's crash report\n"),
+            kind: ExitKind::Signal(11),
+        }],
+    );
+    launcher.list_unreaped = true;
+    let mut log = Log::default();
+    let run = run_binary(&mut launcher, None, 4, false, &mut log).unwrap();
+    assert_eq!(run.outcome, BinaryOutcome::Unreaped);
+    assert_eq!(run.processes, 1);
+    assert!(run.failed);
+    assert_eq!(
+        verdicts(&log.results),
+        [("a::one", "pass"), ("(tests left unrun)", "fail")]
+    );
+    let notes = log.notes.join("\n");
+    assert!(notes.contains("signal 11"), "{notes}");
+    assert!(notes.contains("the crash says why"), "{notes}");
+    assert!(notes.contains("the layer's crash report"), "{notes}");
+    assert!(notes.contains("--list did not exit"), "{notes}");
+    for ext in ["stderr", "layer-log"] {
+        assert!(
+            launcher
+                .log_dir
+                .join(format!("scripted-{PID}.{ext}"))
+                .exists()
+        );
+    }
+}
+
+#[test]
+fn a_test_that_panicked_in_an_unreaped_process_fails_and_is_not_running() {
+    let mut launcher = Scripted::new(
+        &["a::one", "a::two", "b::three"],
+        vec![unreaped_script(
+            "[e2e] running a::three\nthread 'b::three' panicked at x.rs:1:1:\nboom\n",
+        )],
+    );
+    let mut log = Log::default();
+    let run = run_binary(&mut launcher, None, 4, false, &mut log).unwrap();
+    assert_eq!(run.outcome, BinaryOutcome::Unreaped);
+    assert!(run.failed);
+    assert_eq!(
+        verdicts(&log.results),
+        [
+            ("a::one", "pass"),
+            ("a::two", "fail"),
+            ("b::three", "fail"),
+            ("a::three", "fail")
+        ]
+    );
+    let Verdict::Failed(report) = &log.results[2].verdict else {
+        panic!("b::three failed");
+    };
+    assert!(report.contains("boom"), "{report}");
+    let note = &log.notes[0];
+    assert!(
+        note.contains("in flight when it ended: b::three, a::three\n"),
+        "{note}"
+    );
 }
