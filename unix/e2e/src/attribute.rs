@@ -84,8 +84,46 @@ pub struct ProcessEnd {
     pub kind: ExitKind,
     pub stdout: String,
     pub stderr: String,
-    /// The process or its layer log reported a GPU hang.
-    pub gpu_hang: bool,
+    /// The GPU hang that took the process, if one did.
+    pub gpu_hang: Option<GpuHang>,
+}
+
+/// How a GPU hang showed itself.
+#[derive(Debug, PartialEq, Eq)]
+pub enum GpuHang {
+    /// The process or its layer log holds the driver's report of it.
+    Reported,
+    /// The record of the silent process shows the paravirtual driver's deadlock (see `stall`).
+    Deadlocked,
+}
+
+impl GpuHang {
+    /// The hang of a process that ended as `kind`, from its output and its record.
+    ///
+    /// A process that ended cleanly after its record was not in a deadlock,
+    /// whatever its threads were doing at that moment.
+    #[must_use]
+    pub fn of(kind: ExitKind, reported: bool, deadlocked: bool) -> Option<Self> {
+        if reported {
+            Some(Self::Reported)
+        } else if deadlocked && kind != ExitKind::Code(0) {
+            Some(Self::Deadlocked)
+        } else {
+            None
+        }
+    }
+
+    /// The reason in a note, without a full stop.
+    #[must_use]
+    pub const fn describe(&self) -> &'static str {
+        match self {
+            Self::Reported => "the driver reported a GPU hang",
+            Self::Deadlocked => {
+                "Apple's paravirtual GPU driver deadlocked (athei/mtld3d#1484), for which CI \
+                 repeats the leg once"
+            }
+        }
+    }
 }
 
 /// Runs the processes of one test binary.
@@ -193,7 +231,7 @@ pub struct TestResult {
 #[derive(Debug, PartialEq, Eq)]
 pub enum BinaryOutcome {
     Complete,
-    /// The driver reported a GPU hang, so the leg has no verdict.
+    /// The GPU hung, so the leg has no verdict.
     GpuHang,
     /// A process did not exit after it was killed, so no other may start.
     Unreaped,
@@ -309,11 +347,12 @@ pub fn run_binary(
                 Event::Summary(summary) => round.summary = Some(summary),
             })?;
             let unreaped = matches!(end.kind, ExitKind::Unreaped(_));
-            if end.gpu_hang && !unreaped {
+            if let Some(hang) = end.gpu_hang.as_ref().filter(|_| !unreaped) {
                 let kept = kept_stderr(launcher.keep_stderr(end.pid, &end.stderr));
                 report.note(&format!(
-                    "the driver reported a GPU hang; the leg stopped at this process and has no \
-                     verdict\n{kept}; its last lines:\n{}\n{}",
+                    "{}; the leg stopped at this process and has no verdict\n{kept}; its last \
+                     lines:\n{}\n{}",
+                    hang.describe(),
                     stderr_tail(&end.stderr),
                     kept_layer_log(launcher.keep_layer_log(end.pid))
                 ));
@@ -361,7 +400,7 @@ pub fn run_binary(
                     running_tests(&end, remaining.as_deref(), round.started.as_deref(), &done);
                 let kept = note_end(launcher, &end, None, &running, report);
                 fail_tests(&end, running, &kept, report);
-                run.outcome = if end.gpu_hang {
+                run.outcome = if end.gpu_hang.is_some() {
                     BinaryOutcome::GpuHang
                 } else {
                     BinaryOutcome::Unreaped
@@ -697,11 +736,10 @@ fn note_end(
     running: &[String],
     report: &mut dyn Report,
 ) -> String {
-    let hang = if end.gpu_hang {
-        "the driver reported a GPU hang; "
-    } else {
-        ""
-    };
+    let hang = end
+        .gpu_hang
+        .as_ref()
+        .map_or_else(String::new, |hang| format!("{}; ", hang.describe()));
     let unaccounted = unaccounted.map_or_else(String::new, |count| {
         format!("; {count} of its tests unaccounted for")
     });

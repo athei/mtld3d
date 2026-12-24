@@ -12,9 +12,10 @@
 //! Exit code 0 when every selected test passed, 1 when any failed or was
 //! left unrun by a failure, 2 when the runner itself could not do its job or
 //! a test process did not exit after it was killed (the `e2e: UNREAPED in`
-//! line), and 3 when a GPU hang stopped the leg without a verdict. A known failure
-//! (`--known-failures`, see `known`) that fails as expected leaves the code
-//! alone; one that passes is a failure.
+//! line), and 3 when a GPU hang stopped the leg without a verdict: one the
+//! driver reported, or its deadlock in the record of a silent process (see
+//! `stall`). A known failure (`--known-failures`, see `known`) that fails as
+//! expected leaves the code alone; one that passes is a failure.
 //!
 //! Two subcommands, named as the first argument, compare two builds of the
 //! layer on the suite's benchmarks instead (see `bench`): `bench-ab` runs
@@ -47,7 +48,7 @@ use crate::{
     select::{selected, skipped, test_id},
 };
 
-/// A leg stopped after the driver reported a GPU hang, with no test verdict.
+/// A leg stopped after a GPU hang, with no test verdict.
 const GPU_HANG_EXIT: u8 = 3;
 
 /// A leg stopped on a process that did not exit; the runner's infrastructure code.
@@ -56,7 +57,7 @@ const UNREAPED_EXIT: u8 = 2;
 /// Why a leg was cut short.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CutShort {
-    /// The driver reported a GPU hang.
+    /// The driver reported a GPU hang, or a record shows its deadlock.
     GpuHang,
     /// A test process did not exit after it was killed.
     Unreaped,

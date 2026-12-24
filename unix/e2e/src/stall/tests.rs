@@ -7,9 +7,14 @@ use std::{
 };
 
 use super::{
-    SPINDUMP_LIMIT, group_members, open_layer_logs, refused_target, spindump, spindump_targets,
-    spindump_turn, title, without_refused,
+    RELEASE, RESIZE, SPINDUMP_LIMIT, group_members, is_deadlock, open_layer_logs, refused_target,
+    spindump, spindump_targets, spindump_turn, title, without_refused,
 };
+
+/// The deadlock as `spindump` showed it on a CI machine, cut down to the threads in it.
+///
+/// Process 8684 holds the locks; 8672 waits for one of them.
+const DEADLOCK: &str = include_str!("../../tests/fixtures/paravirtual-deadlock.txt");
 
 /// Takes the arguments of `spindump` and, like it, samples nothing when one target is `$GONE`.
 const STAND_IN: &str = r#"
@@ -101,6 +106,37 @@ fn a_refusal_names_its_target_in_both_wordings() {
         refused_target("sudo: a password is required\n", &targets),
         None
     );
+}
+
+/// [`DEADLOCK`] without the lines that contain `frame`.
+fn deadlock_without(frame: &str) -> String {
+    DEADLOCK
+        .lines()
+        .filter(|line| !line.contains(frame))
+        .fold(String::new(), |text, line| text + line + "\n")
+}
+
+#[test]
+fn both_sides_of_the_paravirtual_drivers_deadlock_are_needed() {
+    let group = ["8670", "8672", "8684"].map(str::to_owned);
+    assert!(is_deadlock(DEADLOCK, &group));
+    for frame in [RESIZE, RELEASE] {
+        assert!(DEADLOCK.contains(frame), "{frame}");
+        assert!(!is_deadlock(&deadlock_without(frame), &group), "{frame}");
+    }
+}
+
+#[test]
+fn each_side_of_the_deadlock_counts_only_in_its_own_thread() {
+    let group = ["8684".to_owned()];
+    assert!(is_deadlock(DEADLOCK, &group));
+    // The process in `resize` is not one of the group.
+    assert!(!is_deadlock(DEADLOCK, &["8672".to_owned()]));
+    assert!(!is_deadlock(DEADLOCK, &["868".to_owned()]));
+    let other_thread = DEADLOCK.replace("\"IOGPU Completion\"", "\"IOGPU Submission\"");
+    assert!(!is_deadlock(&other_thread, &group));
+    let other_process = DEADLOCK.replace("kernel_task [0]", "load [8690]");
+    assert!(!is_deadlock(&other_process, &group));
 }
 
 #[test]

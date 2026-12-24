@@ -15,7 +15,7 @@ use std::{
 };
 
 use crate::{
-    attribute::{Launcher, ListError, ProcessEnd, kept_layer_log, kept_stderr},
+    attribute::{GpuHang, Launcher, ListError, ProcessEnd, kept_layer_log, kept_stderr},
     libtest::{self, Event, Parser},
     run::{self, ExitKind, Loader, Watchdog},
     stall,
@@ -177,6 +177,8 @@ impl Launcher for BinaryLauncher {
         let args = test_arguments(names, threads, self.ignored, &self.excluded);
         let mut parser = Parser::default();
         let mut stdout = String::new();
+        // What the last record says: an earlier one was of a silence that ended.
+        let mut deadlocked = false;
         let exit = run::run(
             &self.loader,
             &self.exe,
@@ -188,7 +190,8 @@ impl Launcher for BinaryLauncher {
                 // while they measure and must not be sampled.
                 on_silence: &mut |pid| {
                     if !self.ignored {
-                        report_silence(&self.log_dir, &self.exe, pid, self.system_stacks);
+                        deadlocked =
+                            report_silence(&self.log_dir, &self.exe, pid, self.system_stacks);
                     }
                 },
             },
@@ -201,7 +204,7 @@ impl Launcher for BinaryLauncher {
                 }
             },
         )?;
-        self.process_end(exit, stdout)
+        self.process_end(exit, stdout, deadlocked)
     }
 
     fn list(&mut self) -> Result<Vec<String>, ListError> {
@@ -320,15 +323,22 @@ impl BinaryLauncher {
                 done(&log, &stdout.borrow())
             },
         )?;
-        self.process_end(exit, stdout.into_inner())
+        self.process_end(exit, stdout.into_inner(), false)
     }
 
     /// The end of the process `exit` with what it printed and what its layer log says.
     ///
+    /// `deadlocked` is what the record of its silence says, see [`stall::is_deadlock`].
+    ///
     /// For an unreaped process a layer log that cannot be read is noted on
     /// its stderr and the hang state is stderr's alone: everything else it
     /// delivered still has to be reported, and no process follows it.
-    fn process_end(&self, exit: run::Exit, stdout: String) -> Result<ProcessEnd, String> {
+    fn process_end(
+        &self,
+        exit: run::Exit,
+        stdout: String,
+        deadlocked: bool,
+    ) -> Result<ProcessEnd, String> {
         let mut stderr = exit.stderr;
         let layer_gpu_hang = match self.layer_reported_gpu_hang(exit.pid) {
             Ok(reported) => reported,
@@ -348,7 +358,7 @@ impl BinaryLauncher {
             kind: exit.kind,
             stdout,
             stderr,
-            gpu_hang: exit.gpu_hang || layer_gpu_hang,
+            gpu_hang: GpuHang::of(exit.kind, exit.gpu_hang || layer_gpu_hang, deadlocked),
         })
     }
 
@@ -435,10 +445,12 @@ pub fn keep_process(dir: &Path, binary: &str, end: &ProcessEnd) -> Result<PathBu
 
 /// Record the state of the silent process `pid` in `dir` and name the file on stderr.
 ///
+/// Returns whether the record shows the deadlock of [`stall::is_deadlock`].
+///
 /// The layer logs its children have open are copied beside it as
 /// `<stem>-<pid>.layer-log`: a child logs into a directory of its own, and
 /// the test that would keep its log is what hangs.
-fn report_silence(dir: &Path, exe: &Path, pid: u32, system_stacks: bool) {
+fn report_silence(dir: &Path, exe: &Path, pid: u32, system_stacks: bool) -> bool {
     // Before the process has logged anything the directory may not be there;
     // `keep_text` reports one that cannot be made.
     let _ = fs::create_dir_all(dir);
@@ -465,6 +477,7 @@ fn report_silence(dir: &Path, exe: &Path, pid: u32, system_stacks: bool) {
             eprintln!("[e2e] {} was not kept: {error}", log.display());
         }
     }
+    record.deadlocked
 }
 
 /// Write one retained account using the same per-kind file budget.

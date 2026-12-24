@@ -48,6 +48,18 @@ const SPINDUMP_LIMIT: Duration = Duration::from_secs(15);
 /// none, so `kernel_task` names nothing there.
 const KERNEL: &str = "0";
 
+/// Where a process waits in the deadlock of Apple's paravirtual GPU driver (athei/mtld3d#1484).
+///
+/// It creates a buffer and holds a lock of the driver while it waits to add
+/// a command to the work queue, which the thread in [`RELEASE`] prunes.
+const RESIZE: &str = "AppleParavirtResourceHeap::resize()";
+
+/// Where the kernel's [`COMPLETION`] thread waits in that deadlock: for a lock the process holds.
+const RELEASE: &str = "AppleParavirtMemoryMap::releaseFromGPUPageTable()";
+
+/// How `spindump` names the thread that frees finished commands.
+const COMPLETION: &str = "Thread name \"IOGPU Completion\"";
+
 /// How the line starts that `spindump` prints instead of any stacks when it does not find a target.
 ///
 /// `partial name <target>` or `exact name <target>` follows.
@@ -62,6 +74,8 @@ pub struct Record {
     pub text: String,
     /// The layer logs the group's processes have open.
     pub logs: Vec<PathBuf>,
+    /// Whether the stacks show the group in the deadlock of Apple's paravirtual GPU driver.
+    pub deadlocked: bool,
 }
 
 /// Record the state of the process `pid`, its group and the machine's GPU.
@@ -127,6 +141,9 @@ pub fn record(pid: u32, dir: &Path, system_stacks: bool) -> Record {
             });
         }
     });
+    let deadlocked = stacks
+        .as_ref()
+        .is_some_and(|(_, _, printed)| is_deadlock(printed, &members));
     printed.extend(stacks.map(|(title, _, printed)| (title, printed)));
     let mut logs = BTreeSet::new();
     for (title, printed) in &printed {
@@ -142,7 +159,32 @@ pub fn record(pid: u32, dir: &Path, system_stacks: bool) -> Record {
     Record {
         text,
         logs: logs.into_iter().collect(),
+        deadlocked,
     }
+}
+
+/// Whether `spindump` printed both sides of the paravirtual GPU driver's deadlock.
+///
+/// One is a thread of a process in `members` in [`RESIZE`], the other the
+/// kernel's [`COMPLETION`] thread in [`RELEASE`]. Either alone is a thread
+/// at work.
+pub fn is_deadlock(spindump: &str, members: &[String]) -> bool {
+    let (mut process, mut thread) = ("", "");
+    let (mut resizes, mut releases) = (false, false);
+    for line in spindump.lines() {
+        if let Some(name) = line.strip_prefix("Process:") {
+            process = name
+                .rsplit_once('[')
+                .and_then(|(_, pid)| pid.split_once(']'))
+                .map_or("", |(pid, _)| pid);
+            thread = "";
+        } else if line.trim_start().starts_with("Thread 0x") {
+            thread = line;
+        }
+        resizes |= line.contains(RESIZE) && members.iter().any(|member| member == process);
+        releases |= line.contains(RELEASE) && process == KERNEL && thread.contains(COMPLETION);
+    }
+    resizes && releases
 }
 
 /// The lock on `path`, which one `spindump` of the machine at a time runs under.

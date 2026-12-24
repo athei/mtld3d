@@ -174,10 +174,10 @@ reap, the process is unreaped: the runner names its PID, prints the `ps` state
 of it and its children (`E` is a process in its exit), reports the results it
 had delivered, fails the tests that were running in it, keeps its `.stderr` and
 `.layer-log`, and fails the leg with `e2e: UNREAPED in <binary>` and exit code
-2. When the driver had reported a GPU hang the line is the `e2e: GPU HANG in`
-one and the code 3. No further process starts, so no further binary runs. A
-survivor may still be running: macOS adopts the remaining children and owns
-their eventual reap. No background thread survives the runner to do that work.
+2. After a GPU hang the line is the `e2e: GPU HANG in` one and the code 3. No
+further process starts, so no further binary runs. A survivor may still be
+running: macOS adopts the remaining children and owns their eventual reap. No
+background thread survives the runner to do that work.
 This bounds the runner's wait/retry loops, subject to scheduling, syscalls and
 diagnostic output; the kernel can also delay process exit while closing file
 descriptors. A failure with no process to report on, such as a reader thread
@@ -197,6 +197,13 @@ it can launch another process, and keeps both accounts of the initiating
 process. Assertions after that report are not measurements of the source: the
 later results may reflect the hosted GPU's failed state. CI re-runs such a leg
 on a fresh machine; "Pull requests" below says when.
+
+A deadlock of the CI machines' GPU driver (athei/mtld3d#1484) counts as such a
+hang, though the driver reports none. The runner reads it from the `spindump`
+of a silent process's record (below): a thread of the test's process group is
+in `AppleParavirtResourceHeap::resize`, and the kernel's `IOGPU Completion`
+thread in `AppleParavirtMemoryMap::releaseFromGPUPageTable`. A silent process
+whose record does not show both fails its test as before.
 
 When every test is accounted for but the process ends abnormally, the runner
 keeps its full captured stdout, stderr and exit status together in

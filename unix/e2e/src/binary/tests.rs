@@ -141,7 +141,7 @@ fn the_kept_files_are_capped_per_kind_and_never_touch_the_layers_logs() {
                 kind: ExitKind::Code(5),
                 stdout: "stdout".to_owned(),
                 stderr: "stderr".to_owned(),
-                gpu_hang: false,
+                gpu_hang: None,
             },
         )
         .expect("process kept");
@@ -682,11 +682,11 @@ fn an_unreadable_layer_log_does_not_drop_an_unreaped_process() {
     let launcher = launcher_with_unreadable_log("unreadable", 7);
     let kind = ExitKind::Unreaped(Cause::Silent(Duration::from_secs(1)));
     let end = launcher
-        .process_end(exit(7, kind), "stdout\n".to_owned())
+        .process_end(exit(7, kind), "stdout\n".to_owned(), false)
         .expect("the process is still reported");
     assert_eq!(end.kind, kind);
     assert_eq!(end.stdout, "stdout\n");
-    assert!(!end.gpu_hang);
+    assert_eq!(end.gpu_hang, None);
     assert!(
         end.stderr.starts_with("last words\n[e2e] could not read "),
         "{}",
@@ -694,7 +694,7 @@ fn an_unreadable_layer_log_does_not_drop_an_unreaped_process() {
     );
     // A process that ended is one the runner would follow with another.
     let why = launcher
-        .process_end(exit(7, ExitKind::Code(1)), String::new())
+        .process_end(exit(7, ExitKind::Code(1)), String::new(), false)
         .err()
         .expect("the hang state is unknown");
     assert!(why.contains("could not read"), "{why}");
