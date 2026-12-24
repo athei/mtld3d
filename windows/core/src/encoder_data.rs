@@ -589,12 +589,19 @@ pub struct DestroyTextureOp {
 
 /// A vertex or index buffer released with no CPU backing left to retire.
 ///
-/// A `D3DPOOL_DEFAULT` `D3DUSAGE_WRITEONLY` buffer drops its CPU copy once
-/// an upload has carried every byte, so its release has no `PageBox` to send
+/// A `Staged` buffer's CPU copy goes back to its allocator at the release,
+/// or once an upload has carried every byte for a `D3DPOOL_DEFAULT`
+/// `D3DUSAGE_WRITEONLY` one, so the release has no `PageBox` to send
 /// through the retention queue. The device buffer the draws bind is still
 /// cached on the encoder, and this is what takes it out.
 pub struct DestroyBufferOp {
     pub buffer_id: BufferId,
+    /// The submission the destroy waits for at least.
+    ///
+    /// The encoder waits for the last one that used the device buffer too.
+    pub after: u64,
+    /// Bytes that count toward the retention cap until the destroy, 0 for none.
+    pub counted: u64,
 }
 
 pub struct NoteColorReadOp {

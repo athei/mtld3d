@@ -13,7 +13,8 @@
 //!   snapshot the PE side keeps until the encoder acknowledges its last read.
 //! - [`PageHolder::OpenLock`]: a vertex/index backing a rename replaced while
 //!   an earlier `Lock` of the buffer was open, kept until its last `Unlock`
-//!   hands it to retention (`crate::open_locks`).
+//!   hands it to retention (`crate::open_locks`), or the backing of a `Staged`
+//!   buffer released while locked, kept until the GPU has retired that frame.
 
 use core::{
     ops::{Deref, DerefMut},

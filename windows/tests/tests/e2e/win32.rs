@@ -32,6 +32,7 @@ mod kept_view_display;
 mod lock_lifetime;
 mod mrt;
 mod multi_device;
+mod packed_buffers;
 mod panic_report;
 mod present_clock;
 mod render_scale;

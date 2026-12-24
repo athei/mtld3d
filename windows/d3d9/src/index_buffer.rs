@@ -9,10 +9,13 @@
 //! not cover (`settle_index_lock`).
 
 use core::ffi::c_void;
-use std::sync::atomic::Ordering;
+use std::{borrow::Cow, sync::atomic::Ordering};
 
 use mtld3d_core::{
-    buffer_backing::{BackingState, BufferBacking, classify_backing, may_release_backing},
+    buffer_backing::{
+        BackingState, BufferBacking, classify_backing, frees_backing_at_release,
+        may_release_backing, new_backing,
+    },
     buffer_rename::{
         BufferMapMode, IndexLockParams, IndexLockPlan, PreserveKind, classify_map_mode,
         index_lock_skips_reads, may_trust_lock_bounds, record_lock_boundary, records_dirty_range,
@@ -174,10 +177,15 @@ impl IndexBufferInner {
         if !self.backing.is_released() {
             return;
         }
-        self.backing.restore(PageBox::new_zeroed_in(
-            crate::platform::lock_pages(),
-            self.length as usize,
-        ));
+        self.backing.restore(
+            new_backing(
+                crate::platform::lock_pages(),
+                crate::platform::packed_heap(),
+                self.map_mode,
+                self.length as usize,
+            )
+            .expect("PageBox alloc failed"),
+        );
         mtld3d_shared::log_once_trace_by!(
             target: crate::LOG_TARGET,
             key: self.buffer_id.raw(),
@@ -247,6 +255,11 @@ impl IndexBufferInner {
         self.format
     }
 
+    /// `len` index bytes from `offset` on (see `BufferBacking::padded_bytes`).
+    pub fn index_bytes(&self, offset: usize, len: usize) -> Option<Cow<'_, [u8]>> {
+        self.backing.padded_bytes(offset, len)
+    }
+
     pub fn current_backing_ptr(&self) -> usize {
         self.backing.ptr()
     }
@@ -299,12 +312,17 @@ impl Direct3DIndexBuffer9 {
         // opening upload is unconditional because the device buffer starts
         // undefined, no blit command can fill it, and a fill made only
         // through locks `records_dirty_range` rejects announces nothing.
+        let map_mode = classify_map_mode(info.usage, info.pool);
         let backing = BufferBacking::new(
-            PageBox::try_new_zeroed_in(crate::platform::lock_pages(), info.length as usize)?,
+            new_backing(
+                crate::platform::lock_pages(),
+                crate::platform::packed_heap(),
+                map_mode,
+                info.length as usize,
+            )?,
             info.length,
             classify_backing(info.usage, info.pool),
         );
-        let map_mode = classify_map_mode(info.usage, info.pool);
         let staged = matches!(map_mode, BufferMapMode::Staged);
         let dirty = if staged {
             DirtyRange::full(info.length)
@@ -417,9 +435,9 @@ extern "system" fn ib_release(this: *mut c_void) -> u32 {
 
 /// Destroy a `Direct3DIndexBuffer9` wrapper once `refcount` and `private_refcount` reach zero.
 ///
-/// Hands the current backing `PageBox` off to the device's retention
-/// pipeline so any in-flight GPU reads see live memory until the matching
-/// submit retires.
+/// Hands a backing the GPU or an open `Lock` may still use to the device's
+/// retention pipeline, which keeps it until the matching submit retires,
+/// and frees any other at once (`frees_backing_at_release`).
 ///
 /// # Safety
 /// `this` must point to a live `Direct3DIndexBuffer9` wrapper with both
@@ -433,10 +451,16 @@ unsafe fn finalize_index_buffer(this: *mut Direct3DIndexBuffer9) {
     // `Box::into_raw(IndexBufferInner)` from `Self::new` and no
     // other reference can survive.
     let mut inner_box = unsafe { Box::from_raw(inner_ptr) };
+    let retained = !frees_backing_at_release(inner_box.map_mode, inner_box.locks.is_open());
     let current_box = inner_box.backing.release();
+    let backed_len = current_box
+        .is_some()
+        .then(|| inner_box.backing.padded_len());
+    let current_box = current_box.filter(|_| retained);
     let IndexBufferInner {
         device_inner,
         buffer_id,
+        map_mode,
         last_submit_seq,
         mut locks,
         ..
@@ -449,7 +473,13 @@ unsafe fn finalize_index_buffer(this: *mut Direct3DIndexBuffer9) {
         // A buffer released while locked still holds the backings renamed
         // under its open locks.
         locks.release(|page_box, seq| dev.queue_vbib_retention(buffer_id, page_box, seq));
-        dev.retire_released_buffer(buffer_id, current_box, last_submit_seq);
+        dev.retire_released_buffer(
+            buffer_id,
+            map_mode,
+            current_box,
+            backed_len,
+            last_submit_seq,
+        );
     }
     // SAFETY: both counters reached zero; `this` is the original
     // `Box::into_raw(Direct3DIndexBuffer9)` allocation.

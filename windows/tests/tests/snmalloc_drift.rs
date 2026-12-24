@@ -126,4 +126,5 @@ fn allocator_shape_and_cache_budget_match_model() {
     shape::chunk_size_model_matches_the_allocator();
     shape::cutoff_agrees_with_observed_chunks();
     shape::large_byte_allocations_round_to_chunks();
+    shape::block_size_model_matches_the_allocator();
 }

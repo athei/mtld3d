@@ -12,7 +12,7 @@ use crate::{
         BindColorBackbufferRecord, BindColorStandaloneRecord, BindColorTextureRecord,
         BindDepthEagerRecord, BindDepthLazyRecord, BindDepthNoneRecord, ByteSpan, CarryDepthRecord,
         ClearColorRecord, ClearDepthStencilRecord, ColorFillRecord, CommandRecord,
-        DepthTransferRecord, IdRecord, QueryRecord, ReadColorToMemoryRecord,
+        DepthTransferRecord, DestroyBufferRecord, IdRecord, QueryRecord, ReadColorToMemoryRecord,
         ReadDeviceBufferRecord, ReadHandleRecord, RectRecord, ResampledTargetRecord,
         ResolveDepthTextureRecord, ResolveDynamicDepthRecord, RetireColorRecord,
         SetVertexSamplerRecord, SetVertexTextureRecord, SetViewportRecord, SlotRecord,
@@ -497,8 +497,10 @@ capture_control!(DestroyBufferOp, DestroyBuffer, v, recorder, scratch, tag, {
         recorder,
         scratch,
         tag,
-        IdRecord {
-            id: v.buffer_id.raw()
+        DestroyBufferRecord {
+            id: v.buffer_id.raw(),
+            after: v.after,
+            counted: v.counted
         }
     );
 });

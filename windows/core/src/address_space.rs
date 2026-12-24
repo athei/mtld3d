@@ -260,9 +260,11 @@ pub struct HeapFigures {
     pub committed: u64,
     /// The most bytes the heap has had committed at once.
     pub committed_peak: u64,
-    /// Every live page box, the pool's parked ones included.
+    /// Every live page box in this heap, the pool's parked ones included.
+    ///
+    /// Packed buffer backings have a heap of their own and are not among them.
     pub page_boxes: u64,
-    /// The most bytes live page boxes have held at once.
+    /// The most bytes live page boxes have held in this heap at once.
     pub page_boxes_peak: u64,
     /// The device's frame arenas, current frame, frames in flight and kept storage.
     ///

@@ -159,7 +159,8 @@ fn execute_control(
         ),
         EncoderOpcode::DestroyTexture => enc.destroy_cached_texture(texture_id(payload)?),
         EncoderOpcode::DestroyBuffer => {
-            enc.destroy_cached_buffer(BufferId::from_raw(borrow::<records::IdRecord>(payload)?.id));
+            let r = borrow::<records::DestroyBufferRecord>(payload)?;
+            enc.destroy_cached_buffer(BufferId::from_raw(r.id), r.after, r.counted);
         }
         EncoderOpcode::ReadTextureColorHandle | EncoderOpcode::ReadTextureHandle => {
             let r = borrow::<records::ReadHandleRecord>(payload)?;

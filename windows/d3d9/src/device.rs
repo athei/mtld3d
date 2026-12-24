@@ -29,6 +29,7 @@ mod mem_watch;
 use mtld3d_core::{
     api_lock::{ApiGuard, ApiLock},
     back_buffer_ring::{BackBufferRing, BackBufferTextures},
+    buffer_rename::BufferMapMode,
     caps,
     config::Mtld3dConfig,
     convert::{
@@ -48,6 +49,7 @@ use mtld3d_core::{
         FormatMapping, compute_mip_count, compute_mip_size, compute_volume_mip_count,
         is_dxt_format, linear_mip_size, linear_row_pitch, map_d3d_format, resolve_mip_levels,
     },
+    held_pages::{HeldPages, PageHolder},
     ids::{BufferId, ProgramId, TextureId},
     page_box::{PageBox, PageSource},
     passes::BackbufferContents,
@@ -640,11 +642,19 @@ pub struct DeviceInner {
     perf: ApiPerfStorage,
     /// Byte total of VB/IB retirement commands captured in the current frame.
     ///
+    /// Plus the lengths of the `Staged` buffers released with a backing (see
+    /// [`Self::retire_released_buffer`]).
+    ///
     /// Not yet handed to the encoder (and thus not yet in
     /// `vbib_retained_bytes`). Added to the shared total when reading the
     /// retention cap so the current frame's renames count immediately; reset
     /// to 0 at `stamp_and_swap` when the queue is handed off.
     pending_retention_bytes: u64,
+    /// Backings of `Staged` buffers released while locked, each with the frame of its release.
+    ///
+    /// Only the program can still use them, through the `Lock` pointer it was
+    /// given. They are freed once the GPU has retired that frame.
+    released_while_locked: Vec<(HeldPages, u64)>,
     /// Proactive retention cap in bytes.
     ///
     /// When `vbib_retained_bytes + pending_retention_bytes` reaches this,
@@ -1721,7 +1731,8 @@ impl DeviceInner {
     ///
     /// Called from `vb_lock` / `ib_lock` rename paths, from the `Unlock` that
     /// ends a buffer's last open lock (for the backings renamed under it, see
-    /// `mtld3d_core::open_locks`), and from VB/IB release on refcount→0.
+    /// `mtld3d_core::open_locks`), and from the release of a VB/IB whose
+    /// backing has to outlive it.
     /// Drained into `FrameData` at `present()` and from there
     /// into the encoder's retention queue; destruction of the wrapped
     /// `MTLBuffer` + drop of the `PageBox` happens once
@@ -1746,21 +1757,48 @@ impl DeviceInner {
 
     /// Retire a released VB/IB: its CPU backing when it has one, its device buffer otherwise.
     ///
-    /// A buffer that still holds its backing goes through the retention
-    /// pipeline, which pairs the backing with the encoder's cache entry. A
-    /// `D3DPOOL_DEFAULT` `D3DUSAGE_WRITEONLY` buffer gave its backing up after
-    /// its upload, so nothing would reach that entry; the destroy op takes its
-    /// device buffer out instead, ordered after every draw that bound it.
+    /// A backing something may still use goes through the retention pipeline,
+    /// which pairs it with the encoder's cache entry. A buffer that has none,
+    /// freed at its release (`buffer_backing::frees_backing_at_release`) or
+    /// after its upload, leaves nothing to reach that entry; the destroy op
+    /// takes its device buffer out instead, ordered after every upload into
+    /// it and every draw that bound it. A `Staged` buffer always takes that
+    /// route: its backing may be packed, which no lease to native code holds,
+    /// so one released while locked is kept here.
+    ///
+    /// `backed_len` is the length of the backing a buffer had until its
+    /// release. Its device buffer waits for the last submission that used it,
+    /// and the length counts toward `memory.vbibRetentionCapMB` until then,
+    /// though the backing itself is free. `None`, for a buffer that gave its
+    /// backing up after an upload, counts nothing, and the device buffer
+    /// waits for the frame of the release as well.
     pub fn retire_released_buffer(
         &mut self,
         buffer_id: BufferId,
+        map_mode: BufferMapMode,
         backing: Option<PageBox>,
+        backed_len: Option<usize>,
         last_submit_seq: u64,
     ) {
-        match backing {
-            Some(page_box) => self.queue_vbib_retention(buffer_id, page_box, last_submit_seq),
-            None => self.push_control(crate::device::DestroyBufferOp { buffer_id }),
+        match (map_mode, backing) {
+            (BufferMapMode::Direct, Some(page_box)) => {
+                self.queue_vbib_retention(buffer_id, page_box, last_submit_seq);
+                return;
+            }
+            (BufferMapMode::Staged, Some(page_box)) => self.released_while_locked.push((
+                HeldPages::new(page_box, PageHolder::OpenLock),
+                self.current_seq,
+            )),
+            (_, None) => {}
         }
+        let (after, counted) =
+            backed_len.map_or((self.current_seq, 0), |len| (last_submit_seq, len as u64));
+        self.pending_retention_bytes += counted;
+        self.push_control(crate::device::DestroyBufferOp {
+            buffer_id,
+            after,
+            counted,
+        });
     }
 
     /// Push an inline, op-stream-ordered `Staged` VB/IB dirty-range upload.
@@ -1945,6 +1983,10 @@ impl DeviceInner {
         // `Unlock`. The encoder owns counting their `PageBox` bytes into the
         // shared `vbib_retained_bytes` at intake.
         self.pending_retention_bytes = 0;
+        if !self.released_while_locked.is_empty() {
+            let retired = self.coherent_seq.load(Ordering::Acquire);
+            self.released_while_locked.retain(|(_, seq)| *seq > retired);
+        }
         frame.set_no_present(no_present);
 
         let this_seq = self.current_seq;
@@ -4104,6 +4146,7 @@ impl Direct3DDevice9 {
             current_seq: 1,
             perf: ApiPerfStorage::new(),
             pending_retention_bytes: 0,
+            released_while_locked: Vec::new(),
             retention_cap_bytes: info.config.vbib_retention_cap_bytes,
             max_fps: info.config.present_max_fps,
             config: info.config,
@@ -14182,22 +14225,17 @@ fn bound_index_fan(
     // SAFETY: `ptr` is non-null (checked above) and points to a live
     // `Direct3DIndexBuffer9` whose refcount keeps it alive while bound.
     let inner = unsafe { &*ptr }.inner();
-    let first = u64::from(start_index) * index_size;
-    let len = (u64::from(primitive_count) + 2) * index_size;
-    if first + len > inner.current_backing_len() as u64 {
+    let first = usize::try_from(u64::from(start_index) * index_size).ok()?;
+    let len = usize::try_from((u64::from(primitive_count) + 2) * index_size).ok()?;
+    let Some(src) = inner.index_bytes(first, len) else {
         mtld3d_shared::log_once_warn!(
             target: LOG_TARGET,
             "DrawIndexedPrimitive: triangle fan reads past the index buffer (start {start_index}, {primitive_count} primitives)"
         );
         return None;
-    }
-    let base = usize::try_from(inner.current_backing_ptr() as u64 + first).ok()?;
-    let len = usize::try_from(len).ok()?;
-    // SAFETY: `[first, first + len)` lies inside the live backing box (checked
-    // above); the API thread owns CPU access to it while the buffer is bound.
-    let src = unsafe { core::slice::from_raw_parts(base as *const u8, len) };
+    };
     let fan = convert::FanRewrite::indexed(
-        src,
+        &src,
         usize::try_from(index_size).ok()?,
         base_vertex,
         primitive_count,
@@ -15838,11 +15876,11 @@ extern "system" fn device_process_vertices(
         );
         return D3DERR_INVALIDCALL;
     }
-    let src_bytes = src_inner.backing();
     let first = (src_stream_offset + src_start.saturating_mul(src_stride)) as usize;
-    if first > src_bytes.len() {
+    let src_len = mtld3d_core::process_vertices::source_len(src_stride, src_fvf, count);
+    let Some(src) = src_inner.vertex_bytes(first, src_len) else {
         return D3DERR_INVALIDCALL;
-    }
+    };
 
     // SAFETY: `dst_buffer` is a live `Direct3DVertexBuffer9*` per the D3D9 ABI;
     // it is distinct from `src_vb` (the source is a bound stream, the
@@ -15852,7 +15890,7 @@ extern "system" fn device_process_vertices(
 
     let processed = mtld3d_core::process_vertices::process_vertices(
         &mtld3d_core::process_vertices::ProcessVerticesRequest {
-            src: &src_bytes[first..],
+            src: &src,
             src_stride,
             src_fvf,
             dst_fvf,

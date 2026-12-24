@@ -3,7 +3,10 @@
 //! `IDirect3D9` queries, caps, `TestCooperativeLevel`, and `Reset`
 //! (state-default restore, resize, malformed input).
 
-use std::time::Duration;
+use std::{
+    sync::{Mutex, MutexGuard, PoisonError},
+    time::Duration,
+};
 
 use mtld3d_core::display_mode::{served_modes, served_sizes};
 use mtld3d_tests::{
@@ -1757,6 +1760,18 @@ pub fn run_in_private_log_child_with(child_name: &str, filter: &str, entries: &s
     );
     assert_child_passed_one_test(output, child_name);
     child.remove();
+}
+
+/// The turn of a test whose child hands the GPU many buffers in one frame.
+///
+/// Held by the suite's process while the child runs, so no two such children
+/// load the GPU at once.
+pub fn buffer_burst_turn() -> MutexGuard<'static, ()> {
+    /// The GPU is one for the whole process, and the tests that take turns share no object.
+    ///
+    /// A failed test ends the process, so no turn is lost.
+    static TURN: Mutex<()> = Mutex::new(());
+    TURN.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// A workload child that has ended, with the private directory it logged into.

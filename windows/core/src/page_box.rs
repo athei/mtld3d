@@ -9,6 +9,12 @@
 //! raw `len` is the rounded-up page multiple that Metal sees. Everything
 //! past `logical_len` is padding — game writes never reach it, GPU reads
 //! stay within the vertex/index stride × count the draw specifies.
+//!
+//! A packed box ([`PageBox::try_new_zeroed_packed_in`]) is the exception: memory
+//! Metal never sees, which shares its pages with other blocks. It comes from a
+//! heap of its own, never from the global allocator, whose blocks are this
+//! library's objects: a program that writes past its buffer must not reach them.
+//! Neither the recycle pool nor a lease to native code takes a packed box.
 
 #[cfg(perf_tracking)]
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -27,7 +33,7 @@ use mtld3d_shared::encoder_wire::{LeaseCompletion, LeaseCompletionPtr};
 /// 32-bit game's log says how much of the space is ours.
 static PAGEBOX_LIVE_BYTES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
-/// The most bytes live `PageBox`es have held at once, raised by each allocation.
+/// The most bytes live `PageBox`es have held in the global allocator at once.
 ///
 /// The resource is process-wide: the page boxes of every device come from the
 /// image's one global allocator, and this is the high-water mark of that one
@@ -36,13 +42,26 @@ static PAGEBOX_LIVE_BYTES: core::sync::atomic::AtomicU64 = core::sync::atomic::A
 /// a heap the allocator kept after a page-box peak from live blocks.
 static PAGEBOX_PEAK_BYTES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
+/// The part of [`PAGEBOX_LIVE_BYTES`] that came from a heap other than the global allocator.
+///
+/// The address-space watch takes it out of the page boxes it sets against
+/// that allocator's committed bytes.
+static PAGEBOX_OWN_HEAP_BYTES: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(0);
+
+/// Bytes live `PageBox`es hold in the global allocator.
+#[must_use]
+pub fn global_live_bytes() -> u64 {
+    live_bytes().saturating_sub(PAGEBOX_OWN_HEAP_BYTES.load(core::sync::atomic::Ordering::Relaxed))
+}
+
 /// Bytes currently held by live `PageBox`es.
 #[must_use]
 pub fn live_bytes() -> u64 {
     PAGEBOX_LIVE_BYTES.load(core::sync::atomic::Ordering::Relaxed)
 }
 
-/// The most bytes live `PageBox`es have held at once since the process started.
+/// The most bytes live `PageBox`es have held in the global allocator at once.
 #[must_use]
 pub fn peak_bytes() -> u64 {
     PAGEBOX_PEAK_BYTES.load(core::sync::atomic::Ordering::Relaxed)
@@ -201,6 +220,21 @@ pub const fn pagebox_volume() -> PageBoxVolume {
 /// page-sized; 16 KiB satisfies both `ASi` and x86 macOS.
 pub const PAGE_SIZE: usize = 16 * 1024;
 
+/// Alignment of a packed box: a cache line.
+///
+/// Programs copy into a locked buffer with aligned SSE stores, and D3D9 on Windows
+/// aligns a vertex buffer's pointer to 16 bytes at least.
+pub const PACKED_ALIGN: usize = 64;
+
+/// Bytes a packed box keeps behind its logical end, for a program that writes past it.
+///
+/// They also protect the next block of the slab from that, and this one's from a
+/// program that writes ahead of its pointer.
+pub const PACKED_SLACK: usize = 64;
+
+/// The largest block snmalloc serves from a slab, on every supported target.
+const SNMALLOC_SLAB_MAX_BYTES: usize = 64 * 1024;
+
 /// snmalloc's per-thread large-object cache budget, in bytes.
 ///
 /// `LocalCacheSizeBits = 21` in the vendored `backend/base_constants.h`,
@@ -228,6 +262,18 @@ pub const fn snmalloc_chunk_size(padded: usize) -> usize {
     padded.next_power_of_two()
 }
 
+/// What snmalloc takes for a block of `len` bytes.
+///
+/// A slab's size classes are four to each power of two; above them a block
+/// takes a chunk of its own ([`snmalloc_chunk_size`]).
+#[must_use]
+pub const fn snmalloc_block_size(len: usize) -> usize {
+    if len > SNMALLOC_SLAB_MAX_BYTES {
+        return snmalloc_chunk_size(len);
+    }
+    len.next_multiple_of(len.next_power_of_two() / 8)
+}
+
 /// Does an allocation of `padded` bytes miss snmalloc's per-thread cache?
 ///
 /// True means every alloc/free pair at this size is a commit/decommit
@@ -253,11 +299,6 @@ pub const fn bypasses_local_cache(padded: usize) -> bool {
     snmalloc_chunk_size(padded) >= SNMALLOC_LOCAL_CACHE_BYTES
 }
 
-/// RAII wrapper around a page-aligned byte region from a [`PageSource`].
-///
-/// Sized to the next page multiple of `logical_len`; both the raw pointer
-/// and the reported length are safe to hand to Metal via
-/// `newBufferWithBytesNoCopy:`.
 /// Monotonic identity for every fresh [`PageBox`] allocation.
 ///
 /// The global allocator can hand a freed allocation's address back to a
@@ -269,11 +310,17 @@ pub const fn bypasses_local_cache(padded: usize) -> bool {
 /// they stay resident and coherent.
 static PAGE_BOX_GENERATION: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
+/// RAII wrapper around a page-aligned byte region from a [`PageSource`].
+///
+/// Sized to the next page multiple of `logical_len`; both the raw pointer
+/// and the reported length are safe to hand to Metal via
+/// `newBufferWithBytesNoCopy:`. A packed box is neither page-aligned nor a page
+/// multiple and must not go to Metal; [`PageBox::is_paged`] tells them apart.
 pub struct PageBox {
     ptr: NonNull<u8>,
-    /// Rounded-up page multiple.
+    /// Rounded-up page multiple, or a packed box's bytes with their slack.
     ///
-    /// What `len()` reports and what the `MTLBuffer` wraps.
+    /// What `len()` reports and, of a box that [`PageBox::is_paged`], what the `MTLBuffer` wraps.
     len: usize,
     /// Original request from the caller. Game's visible buffer length.
     logical_len: usize,
@@ -414,7 +461,12 @@ impl PageBox {
     /// [`Self::try_new_uninit`] from `source`.
     #[must_use]
     pub fn try_new_uninit_in(source: PageSource, logical_len: usize) -> Option<Self> {
-        Self::try_alloc(source, logical_len, false)
+        Self::try_alloc(
+            source,
+            logical_len,
+            Self::try_layout_for(logical_len)?,
+            false,
+        )
     }
 
     /// [`Self::new_zeroed`] that answers `None` where that one panics.
@@ -428,13 +480,37 @@ impl PageBox {
     /// [`Self::try_new_zeroed`] from `source`.
     #[must_use]
     pub fn try_new_zeroed_in(source: PageSource, logical_len: usize) -> Option<Self> {
-        Self::try_alloc(source, logical_len, true)
+        Self::try_alloc(
+            source,
+            logical_len,
+            Self::try_layout_for(logical_len)?,
+            true,
+        )
+    }
+
+    /// A zeroed box from `heap` for memory only the CPU reads, which needs no page to itself.
+    ///
+    /// Aligned to [`PACKED_ALIGN`], with [`PACKED_SLACK`] zeroed bytes behind the
+    /// logical length. `None` when that saves nothing over whole pages, or the
+    /// heap has no memory.
+    #[must_use]
+    pub fn try_new_zeroed_packed_in(
+        heap: &'static (dyn GlobalAlloc + Sync),
+        logical_len: usize,
+    ) -> Option<Self> {
+        let layout = Self::try_packed_layout_for(logical_len)?;
+        Self::try_alloc(PageSource::Heap(heap), logical_len, layout, true)
     }
 
     /// A box of `logical_len` bytes from `source`, zeroed on request; `None` when that fails.
-    fn try_alloc(source: PageSource, logical_len: usize, zeroed: bool) -> Option<Self> {
-        let (len, layout) = Self::try_layout_for(logical_len)?;
-        // SAFETY: `try_layout_for` returns a non-zero-size, page-aligned Layout.
+    fn try_alloc(
+        source: PageSource,
+        logical_len: usize,
+        layout: Layout,
+        zeroed: bool,
+    ) -> Option<Self> {
+        let len = layout.size();
+        // SAFETY: neither layout function returns a zero size.
         let ptr = NonNull::new(unsafe { source.alloc(layout, zeroed) })?;
         let ownership = match source {
             PageSource::Global => PageOwnership::Native(layout),
@@ -446,9 +522,11 @@ impl PageBox {
     /// Wrap a fresh allocation owned as `ownership` and count it.
     fn adopt(ptr: NonNull<u8>, len: usize, logical_len: usize, ownership: PageOwnership) -> Self {
         note_alloc(len);
-        let live = PAGEBOX_LIVE_BYTES.fetch_add(len as u64, core::sync::atomic::Ordering::Relaxed)
-            + len as u64;
-        PAGEBOX_PEAK_BYTES.fetch_max(live, core::sync::atomic::Ordering::Relaxed);
+        if matches!(ownership, PageOwnership::Heap(..)) {
+            PAGEBOX_OWN_HEAP_BYTES.fetch_add(len as u64, core::sync::atomic::Ordering::Relaxed);
+        }
+        PAGEBOX_LIVE_BYTES.fetch_add(len as u64, core::sync::atomic::Ordering::Relaxed);
+        PAGEBOX_PEAK_BYTES.fetch_max(global_live_bytes(), core::sync::atomic::Ordering::Relaxed);
         Self {
             ptr,
             len,
@@ -583,12 +661,18 @@ impl PageBox {
         unsafe { self.ptr.as_ptr().write_bytes(0, self.logical_len) };
     }
 
-    /// Padded length (page multiple).
+    /// Padded length: a page multiple, except for a packed box ([`Self::is_paged`]).
     ///
-    /// This is what the Metal `MTLBuffer` wrapper sees.
+    /// This is what the Metal `MTLBuffer` wrapper of a paged box sees.
     #[must_use]
     pub const fn len(&self) -> usize {
         self.len
+    }
+
+    /// Whether the box is whole pages, which Metal and a lease need; a packed box never is.
+    #[must_use]
+    pub const fn is_paged(&self) -> bool {
+        self.len.is_multiple_of(PAGE_SIZE)
     }
 
     /// Original `logical_len` the caller requested.
@@ -636,8 +720,8 @@ impl PageBox {
         self.logical_len = logical_len;
     }
 
-    /// The padded length and layout of a `logical_len` request, `None` past what a layout holds.
-    fn try_layout_for(logical_len: usize) -> Option<(usize, Layout)> {
+    /// The page-multiple layout of a `logical_len` request, `None` past what a layout holds.
+    fn try_layout_for(logical_len: usize) -> Option<Layout> {
         // A zero-length PageBox is still allocated at one page so the
         // returned pointer is non-null and the MTLBuffer wrap doesn't
         // choke on length=0.
@@ -645,14 +729,27 @@ impl PageBox {
             .max(1)
             .div_ceil(PAGE_SIZE)
             .checked_mul(PAGE_SIZE)?;
-        let layout = Layout::from_size_align(padded, PAGE_SIZE).ok()?;
-        Some((padded, layout))
+        Layout::from_size_align(padded, PAGE_SIZE).ok()
+    }
+
+    /// The layout of a packed `logical_len` request, `None` where that saves nothing over pages.
+    fn try_packed_layout_for(logical_len: usize) -> Option<Layout> {
+        let paged = Self::try_layout_for(logical_len)?;
+        let packed = (logical_len + PACKED_SLACK).next_multiple_of(PACKED_ALIGN);
+        if snmalloc_block_size(packed) >= paged.size() {
+            return None;
+        }
+        Layout::from_size_align(packed, PACKED_ALIGN).ok()
     }
 
     /// Count this box's pages as freed, ahead of their free.
     fn note_freed(&self) {
         note_free(self.len);
         PAGEBOX_LIVE_BYTES.fetch_sub(self.len as u64, core::sync::atomic::Ordering::Relaxed);
+        if matches!(self.ownership, PageOwnership::Heap(..)) {
+            PAGEBOX_OWN_HEAP_BYTES
+                .fetch_sub(self.len as u64, core::sync::atomic::Ordering::Relaxed);
+        }
     }
 }
 

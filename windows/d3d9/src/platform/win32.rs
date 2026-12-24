@@ -6,6 +6,7 @@
 //! This file is reached through a `path` attribute, so its children need one too.
 
 use core::{
+    alloc::GlobalAlloc,
     ffi::c_void,
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -43,6 +44,8 @@ mod import_patch;
 mod log_sink;
 #[path = "win32/mode_list_hook.rs"]
 mod mode_list_hook;
+#[path = "win32/packed_heap.rs"]
+mod packed_heap;
 #[path = "win32/shader_validator.rs"]
 mod shader_validator;
 #[path = "win32/shared_resource.rs"]
@@ -161,6 +164,11 @@ pub const fn exclusive_fullscreen() -> bool {
 /// Lock memory comes from the global allocator, in the game's address space.
 pub const fn lock_pages() -> PageSource {
     PageSource::Global
+}
+
+/// The heap of buffer copies that need no page of their own: a Win32 heap apart from the allocator.
+pub fn packed_heap() -> Option<&'static (dyn GlobalAlloc + Sync)> {
+    packed_heap::packed_heap().map(|heap| heap as &(dyn GlobalAlloc + Sync))
 }
 
 /// Any window handle is a device window here; the window calls answer a dead one.

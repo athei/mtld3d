@@ -441,7 +441,7 @@ impl PageBoxPool {
     /// Park a retired VB/IB box, or hand it back for a plain drop.
     ///
     /// Returns `Some(pb)` when the pool refuses it (disabled, oversize
-    /// class, the byte cap is reached, or a box of another allocator) so
+    /// class, the byte cap is reached, or a packed or another allocator's box) so
     /// drop responsibility stays explicit at the call site; `None` means
     /// the box was parked.
     ///
@@ -621,7 +621,7 @@ impl PageBoxPool {
     }
 
     fn recycle_in(&self, kind: LaneKind, pb: PageBox) -> Option<PageBox> {
-        if !pb.is_from(self.source_of(kind)) {
+        if !pb.is_from(self.source_of(kind)) || !pb.is_paged() {
             return Some(pb);
         }
         let cap_bytes = self.cap_bytes();

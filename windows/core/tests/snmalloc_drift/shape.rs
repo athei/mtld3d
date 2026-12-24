@@ -9,7 +9,8 @@ use std::alloc::Layout;
 use std::mem::MaybeUninit;
 
 use mtld3d_core::page_box::{
-    PAGE_SIZE, PageBox, SNMALLOC_LOCAL_CACHE_BYTES, bypasses_local_cache, snmalloc_chunk_size,
+    PACKED_ALIGN, PAGE_SIZE, PageBox, SNMALLOC_LOCAL_CACHE_BYTES, bypasses_local_cache,
+    snmalloc_block_size, snmalloc_chunk_size,
 };
 use snmalloc_rs::SnMalloc;
 
@@ -18,7 +19,7 @@ pub mod allocation;
 
 const MIB: usize = 1024 * 1024;
 
-/// Smallest logical length this file may assert on.
+/// Smallest logical length the chunk checks may assert on.
 ///
 /// Above this ceiling, every supported target uses power-of-two chunks.
 const MIN_ASSERTABLE: usize = 64 * 1024;
@@ -65,6 +66,23 @@ pub fn cutoff_agrees_with_observed_chunks() {
     let just_over = PageBox::padded_len(MIB + 1);
     assert!(bypasses_local_cache(just_over));
     assert!(observed_chunk(MIB + 1) >= SNMALLOC_LOCAL_CACHE_BYTES);
+}
+
+/// The size classes a packed box counts on are the allocator's, up to the largest slab block.
+#[cfg_attr(not(target_family = "windows"), test)]
+pub fn block_size_model_matches_the_allocator() {
+    for size in (PACKED_ALIGN..=MIN_ASSERTABLE).step_by(PACKED_ALIGN) {
+        #[cfg(not(target_family = "windows"))]
+        let bytes = vec![MaybeUninit::<u8>::uninit(); size].into_boxed_slice();
+        #[cfg(target_family = "windows")]
+        let bytes = allocation::SnmallocAllocation::new(
+            Layout::from_size_align(size, 1).expect("valid byte layout"),
+        );
+        let observed = SnMalloc
+            .usable_size(bytes.as_ptr().cast())
+            .expect("live byte allocation");
+        assert_eq!(observed, snmalloc_block_size(size), "size={size}");
+    }
 }
 
 /// Ordinary alignment exposes the small-to-large boundary without page rounding.

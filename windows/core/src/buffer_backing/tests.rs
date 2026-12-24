@@ -7,7 +7,10 @@
 //! `with_gauge`, which holds one lock for the length of the body: `backing`
 //! asks for the guard, so a test cannot make one without it.
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::{
+    alloc::{Layout, System},
+    sync::{Mutex, MutexGuard, PoisonError},
+};
 
 use mtld3d_types::{
     D3DPOOL_DEFAULT, D3DPOOL_MANAGED, D3DPOOL_SYSTEMMEM, D3DUSAGE_DYNAMIC,
@@ -15,6 +18,21 @@ use mtld3d_types::{
 };
 
 use super::*;
+
+/// A heap of `Staged` backings.
+const PACKED: Option<&'static (dyn GlobalAlloc + Sync)> = Some(&System);
+
+/// A heap that has no memory.
+struct FullHeap;
+
+// SAFETY: it hands out no memory, so nothing comes back to it.
+unsafe impl GlobalAlloc for FullHeap {
+    unsafe fn alloc(&self, _layout: Layout) -> *mut u8 {
+        core::ptr::null_mut()
+    }
+
+    unsafe fn dealloc(&self, _ptr: *mut u8, _layout: Layout) {}
+}
 
 /// A buffer length that pads to exactly one page.
 const SMALL: u32 = 256;
@@ -33,6 +51,15 @@ fn with_gauge(body: impl FnOnce(&MutexGuard<'static, ()>)) {
     static GAUGE: Mutex<()> = Mutex::new(());
     let gauge = GAUGE.lock().unwrap_or_else(PoisonError::into_inner);
     body(&gauge);
+}
+
+/// Only a backing no draw names and no open `Lock` maps is freed with its buffer.
+#[test]
+fn a_release_frees_only_a_staged_backing_without_an_open_lock() {
+    assert!(frees_backing_at_release(BufferMapMode::Staged, false));
+    assert!(!frees_backing_at_release(BufferMapMode::Staged, true));
+    assert!(!frees_backing_at_release(BufferMapMode::Direct, false));
+    assert!(!frees_backing_at_release(BufferMapMode::Direct, true));
 }
 
 /// A one-page backing of the class `usage` and `pool` select.
@@ -317,6 +344,106 @@ fn a_read_back_copy_completes_partial_backing_without_moving_a_live_lock() {
         assert_eq!(b.generation(), generation);
         assert!(b.as_slice()[..16].iter().all(|&byte| byte == 3));
         assert!(b.as_slice()[16..32].iter().all(|&byte| byte == 7));
-        assert!(b.as_slice()[32..].iter().all(|&byte| byte == 3));
+        assert!(
+            b.as_slice()[32..SMALL as usize]
+                .iter()
+                .all(|&byte| byte == 3)
+        );
+    });
+}
+
+// ── packed backings ──
+
+#[test]
+fn only_a_small_staged_backing_is_packed_and_only_with_a_heap_for_it() {
+    let paged = |packed, map_mode, len| {
+        let page_box = new_backing(PageSource::Global, packed, map_mode, len).expect("memory");
+        assert_eq!(page_box.is_from(PageSource::Global), page_box.is_paged());
+        page_box.is_paged()
+    };
+    let small = SMALL as usize;
+    assert!(!paged(PACKED, BufferMapMode::Staged, small));
+    assert!(paged(PACKED, BufferMapMode::Direct, small));
+    assert!(paged(PACKED, BufferMapMode::Staged, 16 << 10));
+    assert!(paged(None, BufferMapMode::Staged, small));
+    assert!(paged(None, BufferMapMode::Direct, small));
+    assert!(
+        paged(Some(&FullHeap), BufferMapMode::Staged, small),
+        "pages when the heap has no memory"
+    );
+}
+
+/// A packed backing of [`SMALL`] bytes, all of them 7.
+fn packed(_gauge: &MutexGuard<'static, ()>) -> BufferBacking {
+    let mut page_box = new_backing(
+        PageSource::Global,
+        PACKED,
+        BufferMapMode::Staged,
+        SMALL as usize,
+    )
+    .expect("the heap serves it");
+    page_box.as_mut_slice()[..SMALL as usize].fill(7);
+    BufferBacking::new(page_box, SMALL, BackingClass::WriteOnlyStatic)
+}
+
+#[test]
+fn a_packed_backing_is_charged_what_it_takes_and_reports_the_device_length() {
+    with_gauge(|gauge| {
+        let base = live_backing_bytes().write_only_static;
+        let mut b = packed(gauge);
+        assert_eq!(b.padded_len(), PageBox::padded_len(SMALL as usize));
+        assert_eq!(
+            live_backing_bytes().write_only_static,
+            base + b.as_slice().len() as u64
+        );
+        drop(b.release());
+        assert_eq!(live_backing_bytes().write_only_static, base);
+        b.adopt_device_copy(PageBox::new_zeroed(SMALL as usize));
+        assert_eq!(b.padded_len(), PageBox::padded_len(SMALL as usize));
+        drop(b);
+        assert_eq!(live_backing_bytes().write_only_static, base);
+    });
+}
+
+#[test]
+fn a_read_past_a_packed_backing_finds_zeros_up_to_the_page() {
+    with_gauge(|gauge| {
+        let b = packed(gauge);
+        let len = SMALL as usize;
+        assert_eq!(
+            b.padded_bytes(0, len).as_deref(),
+            Some(&[7; SMALL as usize][..])
+        );
+        let across = b.padded_bytes(len - 4, 1024).expect("inside the page");
+        assert_eq!(across.len(), 1024);
+        assert_eq!(across[..4], [7; 4]);
+        assert!(across[4..].iter().all(|&byte| byte == 0));
+        let last = b.padded_len() - 4;
+        assert_eq!(b.padded_bytes(last, 4).as_deref(), Some(&[0; 4][..]));
+        assert!(b.padded_bytes(last, 5).is_none(), "past the page");
+        assert!(b.padded_bytes(usize::MAX, 2).is_none());
+    });
+}
+
+#[test]
+fn a_read_back_copy_fills_a_partial_packed_backing() {
+    with_gauge(|gauge| {
+        let mut b = packed(gauge);
+        drop(b.release());
+        b.restore(
+            new_backing(
+                PageSource::Global,
+                PACKED,
+                BufferMapMode::Staged,
+                SMALL as usize,
+            )
+            .expect("the heap serves it"),
+        );
+        let mut device_copy = PageBox::new_zeroed(SMALL as usize);
+        device_copy.as_mut_slice().fill(3);
+        b.adopt_device_copy(device_copy);
+        let (own, slack) = b.as_slice().split_at(SMALL as usize);
+        assert!(own.iter().all(|&byte| byte == 3));
+        assert!(slack.iter().all(|&byte| byte == 0));
     });
 }
