@@ -2,6 +2,7 @@
 
 use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 
+use mtld3d_shared::encoder_runtime::NATIVE_FAILURE;
 use mtld3d_types::{D3D_OK, D3DERR_DEVICELOST, E_OUTOFMEMORY};
 
 #[cfg(test)]
@@ -23,14 +24,32 @@ pub fn known_status(failure: &AtomicI32) -> Result<(), i32> {
 /// # Errors
 /// Returns the first latched failure, including a newly observed native failure.
 pub fn status(failure: &AtomicI32, native_failure: &AtomicU32) -> Result<(), i32> {
-    if native_failure.load(Ordering::Acquire) != 0 {
-        return Err(record_failure(
+    match native_failure.load(Ordering::Acquire) {
+        0 => known_status(failure),
+        NATIVE_FAILURE => Err(record_failure(
             failure,
             D3DERR_DEVICELOST,
             "the native runtime failed a frame it had admitted",
-        ));
+        )),
+        _ => Err(record_failure(
+            failure,
+            D3DERR_DEVICELOST,
+            "the native failure word holds a value the native runtime never writes",
+        )),
     }
-    known_status(failure)
+}
+
+/// Latch the end of the device, for the objects of it the application still holds.
+///
+/// A released device is no failure to report, so nothing is logged; an
+/// earlier failure stays latched.
+pub fn record_end(failure: &AtomicI32) {
+    let _ = failure.compare_exchange(
+        D3D_OK,
+        D3DERR_DEVICELOST,
+        Ordering::AcqRel,
+        Ordering::Acquire,
+    );
 }
 
 /// Latch the first failure, preserving allocation failures as out-of-memory.

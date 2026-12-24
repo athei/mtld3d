@@ -115,6 +115,26 @@ fn an_empty_queue_leaves_nothing_to_do_and_a_replay_completion_reclaims_the_pack
 }
 
 #[test]
+fn a_shut_down_encoder_keeps_no_recording_storage() {
+    let pool = CompletionPool::new();
+    let mut owner = constant_packet(&pool);
+    let mut packet = admit(&mut owner);
+    let mut retirement = PacketRetirement::default();
+    retirement.push(owner);
+    while replay(&mut packet, |_, _, _| Ok(())).unwrap() {}
+    drop(
+        packet
+            .into_frame()
+            .unwrap_or_else(|(error, _)| panic!("complete replay: {error:?}")),
+    );
+    retirement.maintain(&pool, &mut Calls::default());
+    assert_eq!(retirement.storage.len(), 1, "the storage is recovered");
+    // SAFETY: the one packet was replayed and its reader dropped above.
+    unsafe { retirement.cancel_after_quiescence(&pool) };
+    assert!(retirement.take_storage().is_none());
+}
+
+#[test]
 fn handed_over_leases_retire_only_after_replay_completion_and_their_final_notification() {
     let pool = CompletionPool::new();
     let mut owner = upload_packet(&pool);

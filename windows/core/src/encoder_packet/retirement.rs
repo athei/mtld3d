@@ -105,6 +105,8 @@ impl PacketRetirement {
 
     /// Cancel every retained packet and consume every notification left on the queue.
     ///
+    /// The recovered recording storage goes too: no frame follows.
+    ///
     /// # Safety
     ///
     /// Native destruction has joined every worker and retired every GPU reference: no
@@ -121,6 +123,7 @@ impl PacketRetirement {
         self.leases.recycle_retired(pool);
         self.leases.entries.clear();
         self.leases.aliases.clear();
+        self.storage = Vec::new();
     }
 
     /// Tally every page lease this device still retains, handed over to the registry or not.

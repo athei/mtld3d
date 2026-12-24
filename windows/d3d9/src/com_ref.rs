@@ -33,8 +33,8 @@ use mtld3d_shared::{InPtr, OutPtr, ValueIn, VtableThis};
 use mtld3d_types::{D3D_OK, D3DERR_INVALIDCALL, E_NOINTERFACE, Guid};
 
 use crate::device::{
-    device_api_lock, device_wrapper_add_ref, device_wrapper_note_reset_blocker,
-    device_wrapper_release,
+    device_api_lock, device_wrapper_add_ref, device_wrapper_follow,
+    device_wrapper_note_reset_blocker, device_wrapper_release, device_wrapper_unfollow,
 };
 
 /// COM types whose vtable starts with the `IUnknown` head.
@@ -303,6 +303,23 @@ pub unsafe trait ComChild: Sized {
         self.owning_device()
     }
 
+    /// The device wrapper whose memory this object reads while the application holds it.
+    ///
+    /// An application can release a device to zero over the references its
+    /// objects hold, and the device then keeps what they read until the last
+    /// of them goes ([`device_wrapper_follow`]). The forward target for every
+    /// type that keeps a pointer to its device; null for a texture, which the
+    /// device detaches instead.
+    fn followed_device(&self) -> *mut c_void {
+        self.device_forward_target()
+    }
+
+    /// Note that the application took its first public reference, or gave up its last one.
+    ///
+    /// For a type the device does not count as a follower and still names in the
+    /// log when it ends with some of them held.
+    fn note_held(&mut self, _held: bool) {}
+
     /// Hold the API lock that serialises this object's entry points until the guard drops.
     ///
     /// The owning device's lock. A type whose object can be called while its
@@ -386,7 +403,10 @@ pub unsafe fn com_get_device<T: ComChild>(this: *mut c_void, device: *mut *mut c
         crate::null_out(device);
         return D3DERR_INVALIDCALL;
     }
-    device_wrapper_add_ref(wrapper, RefHolder::Other);
+    if device_wrapper_add_ref(wrapper, RefHolder::Other) == 0 {
+        crate::null_out(device);
+        return D3DERR_INVALIDCALL;
+    }
     crate::write_out(device, wrapper);
     D3D_OK
 }
@@ -458,21 +478,23 @@ pub unsafe fn com_get_function(bytecode: &[u32], data: *mut c_void, size_of_data
 /// # Safety
 /// `this` is a live `*mut T` obtained from a `T` vtable `AddRef` thunk.
 pub unsafe fn com_add_ref<T: ComChild>(this: *mut c_void) -> u32 {
-    let (rc, forward, blocks_reset, holder) = {
+    let (rc, forward, followed, blocks_reset, holder) = {
         // SAFETY: IUnknown AddRef thunk — D3D9 ABI guarantees `this` is the
         // live `*mut T` for the call; null `this` is UB per spec.
         let mut wrap = unsafe { VtableThis::<T>::new(this) };
         let obj: &mut T = &mut wrap;
         let rc = *obj.refcount_mut() + 1;
         *obj.refcount_mut() = rc;
-        let forward = if rc == 1 {
-            obj.device_forward_target()
+        let (forward, followed) = if rc == 1 {
+            obj.note_held(true);
+            (obj.device_forward_target(), obj.followed_device())
         } else {
-            null_mut()
+            (null_mut(), null_mut())
         };
         let blocks_reset = obj.blocks_reset_while_referenced() && !held_by_state_block(obj);
-        (rc, forward, blocks_reset, obj.device_ref_holder())
+        (rc, forward, followed, blocks_reset, obj.device_ref_holder())
     };
+    device_wrapper_follow(followed);
     // No-op when `forward` is null (object does not forward to the device).
     device_wrapper_add_ref(forward, holder);
     if blocks_reset {
@@ -490,15 +512,19 @@ fn held_by_state_block<T: ComChild>(obj: &mut T) -> bool {
 ///
 /// Born at public refcount 1, it thereby bypasses the 0→1 edge in
 /// [`com_add_ref`], so registration takes the one device reference its public
-/// refcount holds. No-op for objects whose
-/// [`device_forward_target`](ComChild::device_forward_target) is null.
+/// refcount holds. An object whose
+/// [`device_forward_target`](ComChild::device_forward_target) is null takes
+/// none, and still follows the device its
+/// [`followed_device`](ComChild::followed_device) names.
 ///
 /// # Safety
 /// `this` is a freshly created, live `*mut T` at public refcount 1 that has not
 /// yet been handed to the app.
 pub unsafe fn com_register_child<T: ComChild>(this: *mut T) {
     // SAFETY: caller passes a live, freshly created wrapper.
-    let obj = unsafe { &*this };
+    let obj = unsafe { &mut *this };
+    obj.note_held(true);
+    device_wrapper_follow(obj.followed_device());
     device_wrapper_add_ref(obj.device_forward_target(), obj.device_ref_holder());
     if obj.blocks_reset_while_referenced() {
         device_wrapper_note_reset_blocker(obj.device_forward_target(), true);
@@ -513,7 +539,7 @@ pub unsafe fn com_register_child<T: ComChild>(this: *mut T) {
 /// # Safety
 /// `this` is a live `*mut T` obtained from a `T` vtable `Release` thunk.
 pub unsafe fn com_release<T: ComChild>(this: *mut c_void) -> u32 {
-    let (rc, forward, finalize_now, blocks_reset, holder) = {
+    let (rc, forward, followed, finalize_now, blocks_reset, holder) = {
         // SAFETY: IUnknown Release thunk — D3D9 ABI guarantees `this` is the
         // live `*mut T` for the call; null `this` is UB per spec.
         let mut wrap = unsafe { VtableThis::<T>::new(this) };
@@ -522,6 +548,13 @@ pub unsafe fn com_release<T: ComChild>(this: *mut c_void) -> u32 {
         // are released past their app reference, expecting the device to hold
         // the base ref; without this the public refcount underflows.
         if *obj.refcount_mut() == 0 {
+            // An object nothing holds is freed, so what is left to report is
+            // one the device still binds.
+            if obj.finalizes_on_zero() {
+                mtld3d_shared::log_once_warn!(target: crate::LOG_TARGET,
+                    "the application released a {} more often than it had references",
+                    core::any::type_name::<T>());
+            }
             return 0;
         }
         let rc = *obj.refcount_mut() - 1;
@@ -529,13 +562,15 @@ pub unsafe fn com_release<T: ComChild>(this: *mut c_void) -> u32 {
         if rc != 0 {
             return rc;
         }
+        obj.note_held(false);
         // Public refcount hit zero. Capture the device forward target *before*
         // any finalize frees the wrapper.
         let forward = obj.device_forward_target();
+        let followed = obj.followed_device();
         let finalize_now = obj.finalizes_on_zero() && obj.private_refcount() == 0;
         let blocks_reset = obj.blocks_reset_while_referenced() && !held_by_state_block(obj);
         let holder = obj.device_ref_holder();
-        (rc, forward, finalize_now, blocks_reset, holder)
+        (rc, forward, followed, finalize_now, blocks_reset, holder)
     };
     if finalize_now {
         // SAFETY: both counters are zero (`finalizes_on_zero()` true and
@@ -545,6 +580,11 @@ pub unsafe fn com_release<T: ComChild>(this: *mut c_void) -> u32 {
     if blocks_reset {
         device_wrapper_note_reset_blocker(forward, false);
     }
+    // Nothing of this object reads the device from here on, so an ended one
+    // can go. A finalize that gives back a device reference of its own (an
+    // offscreen plain surface's texture) could end the device before this
+    // line; `surface_release` holds one across it.
+    device_wrapper_unfollow(followed);
     // Forward the device release last: it may end the device. No-op when
     // `forward` is null. The wrapper may already be freed (finalized above),
     // so `forward` must have been read before that.

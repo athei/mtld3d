@@ -45,7 +45,7 @@ const PS_WHITE: [u32; 5] = [
     0x0000_FFFF,
 ];
 
-const POSITION_DECL: [D3DVERTEXELEMENT9; 2] = [
+pub const POSITION_DECL: [D3DVERTEXELEMENT9; 2] = [
     D3DVERTEXELEMENT9 {
         stream: 0,
         offset: 0,
@@ -261,6 +261,115 @@ fn child_resources_balance_device_refcount() {
         drop(q);
         assert_eq!(h.device_refcount(), base, "query release balances");
     }
+}
+
+/// Check that binding `object`, just created, adds nothing to the device's count.
+///
+/// `base` is the count without the object. Its device reference goes with
+/// the application's own, though the device still binds it.
+fn check_binding_holds_no_device<T>(
+    h: &Harness,
+    base: u32,
+    label: &str,
+    object: T,
+    bind: impl FnOnce(&T) -> i32,
+) {
+    assert_eq!(h.device_refcount(), base + 1, "{label}: created");
+    assert_eq!(bind(&object), D3D_OK, "{label}: bind");
+    assert_eq!(h.device_refcount(), base + 1, "{label}: bound");
+    drop(object);
+    assert_eq!(h.device_refcount(), base, "{label}: released while bound");
+}
+
+/// The device's count covers the objects the application holds, never the ones it only binds.
+///
+/// An application that releases its device until the count is zero, or that
+/// compares the count with what it holds, depends on it: a binding counted
+/// as well would have it release references that belong to its objects.
+#[test]
+fn a_bound_object_holds_the_device_only_while_the_application_holds_it() {
+    let h = Harness::new();
+    let base = h.device_refcount();
+    for pool in [D3DPOOL_DEFAULT, D3DPOOL_MANAGED] {
+        let label = |kind: &str| format!("{kind}, pool {pool}");
+        check_binding_holds_no_device(
+            &h,
+            base,
+            &label("vertex buffer"),
+            h.create_vertex_buffer(64, 0, D3DFVF_XYZ, pool),
+            |buffer| h.set_stream_source(0, buffer, 0, 12),
+        );
+        check_binding_holds_no_device(
+            &h,
+            base,
+            &label("index buffer"),
+            h.create_index_buffer(64, 0, D3DFMT_INDEX16, pool),
+            |buffer| h.set_indices(buffer),
+        );
+        check_binding_holds_no_device(
+            &h,
+            base,
+            &label("texture"),
+            h.create_texture(4, 4, 1, 0, D3DFMT_A8R8G8B8, pool),
+            |texture| h.set_texture(0, texture),
+        );
+        check_binding_holds_no_device(
+            &h,
+            base,
+            &label("cube texture"),
+            h.create_cube_texture_owned(4, 1, 0, D3DFMT_A8R8G8B8, pool),
+            |texture| h.set_cube_texture(1, texture),
+        );
+        check_binding_holds_no_device(
+            &h,
+            base,
+            &label("volume texture"),
+            h.try_create_volume_texture([4, 4, 2], 1, 0, D3DFMT_A8R8G8B8, pool)
+                .1
+                .expect("CreateVolumeTexture"),
+            |texture| h.set_volume_texture(2, texture),
+        );
+    }
+    check_binding_holds_no_device(
+        &h,
+        base,
+        "vertex shader",
+        h.create_vertex_shader(&VS_PASSTHROUGH),
+        |shader| h.set_vertex_shader(shader),
+    );
+    check_binding_holds_no_device(
+        &h,
+        base,
+        "pixel shader",
+        h.create_pixel_shader(&PS_WHITE),
+        |shader| h.set_pixel_shader(shader),
+    );
+    check_binding_holds_no_device(
+        &h,
+        base,
+        "vertex declaration",
+        h.create_vertex_declaration(&POSITION_DECL),
+        |declaration| h.set_vertex_declaration(declaration),
+    );
+    check_binding_holds_no_device(
+        &h,
+        base,
+        "render target",
+        h.create_render_target(64, 64, D3DFMT_A8R8G8B8),
+        |surface| h.set_render_target(0, surface),
+    );
+    check_binding_holds_no_device(
+        &h,
+        base,
+        "depth-stencil surface",
+        h.create_depth_stencil_surface(64, 64, D3DFMT_D24S8),
+        |surface| h.set_depth_stencil_surface(surface),
+    );
+    assert_eq!(h.set_fvf(D3DFVF_XYZ), D3D_OK, "SetFVF");
+    assert_eq!(h.device_refcount(), base, "the declaration of an FVF");
+    assert_eq!(h.begin_state_block(), D3D_OK, "BeginStateBlock");
+    assert_eq!(h.device_refcount(), base, "an open recording");
+    assert_eq!(h.release_device(), base - 1, "the device's own release");
 }
 
 /// A `D3DSBT_ALL` state block captures the bound state.

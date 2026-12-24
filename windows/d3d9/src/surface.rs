@@ -1900,15 +1900,24 @@ extern "system" fn surface_release(this: *mut c_void) -> u32 {
         let (swap_chain, device) = {
             // SAFETY: live wrapper per the thunk; the borrow ends before the engine call.
             let obj = unsafe { &*this.cast::<Direct3DSurface9>() };
-            if obj.refcount == 1 && obj.private_refcount == 0 && obj.pinned_swap_chain() != 0 {
-                (obj.pinned_swap_chain(), obj.inner().device_wrapper())
+            let last = obj.refcount == 1 && obj.private_refcount == 0;
+            let swap_chain = if last { obj.pinned_swap_chain() } else { 0 };
+            let owns_texture = obj
+                .inner()
+                .flags
+                .contains(SurfaceFlags::OWNS_PARENT_TEXTURE);
+            if swap_chain != 0 || (last && owns_texture) {
+                (swap_chain, obj.inner().device_wrapper())
             } else {
                 (0, core::ptr::null_mut())
             }
         };
         // The unpin below can retire this surface's textures through the device
-        // the engine's forwarded release can tear down, so the device is kept
-        // until the unpin is done. No-op without a swap chain to unpin.
+        // the engine's forwarded release can tear down, and an offscreen plain
+        // surface's finalize gives back its texture's device reference while
+        // the surface still follows the device. So the device is kept until
+        // both are done. No-op for every other surface.
+        crate::device::device_wrapper_follow(device);
         crate::device::device_wrapper_add_ref(device, RefHolder::Other);
         // SAFETY: a standalone/implicit surface — the central engine finalizes it
         // (or forwards the device release for a device-owned implicit surface).
@@ -1919,6 +1928,7 @@ extern "system" fn surface_release(this: *mut c_void) -> u32 {
             // chain and this surface with it, so it comes last.
             unsafe { crate::swapchain::unpin_for_backbuffer(swap_chain) };
         }
+        crate::device::device_wrapper_unfollow(device);
         crate::device::device_wrapper_release(device, RefHolder::Other);
         return rc;
     }
@@ -2101,6 +2111,15 @@ pub unsafe fn finalize_implicit_surface(ptr: u64) {
     // or serialised by the device `ApiLock` under `D3DCREATE_MULTITHREADED`),
     // so nothing else references it at teardown.
     unsafe { finalize_surface(surf) };
+}
+
+/// Whether the application holds the implicit surface at `ptr`; false for 0.
+///
+/// # Safety
+/// `ptr` is 0 or a live implicit surface wrapper.
+pub unsafe fn implicit_surface_is_held(ptr: u64) -> bool {
+    // SAFETY: the caller's contract: null or a live wrapper.
+    unsafe { (ptr as *const Direct3DSurface9).as_ref() }.is_some_and(|surf| surf.refcount != 0)
 }
 
 /// Add usage bits an extended create carries to what the surface at `ptr` reports.
@@ -2399,6 +2418,15 @@ unsafe impl crate::com_ref::ComChild for Direct3DSurface9 {
         // Standalone surface (render target / depth-stencil / system-memory):
         // forwards one device reference for its public lifetime.
         inner.device_wrapper()
+    }
+    fn followed_device(&self) -> *mut c_void {
+        let inner = self.inner();
+        if inner.flags.contains(SurfaceFlags::OWNS_PARENT_TEXTURE) {
+            // The internal texture is detached when the device goes; this
+            // surface's own pointer to it is not.
+            return inner.device_wrapper();
+        }
+        self.device_forward_target()
     }
     fn owning_device(&self) -> *mut c_void {
         let inner = self.inner();
@@ -3273,6 +3301,9 @@ fn backbuffer_page_upload(inner: &mut SurfaceInner) {
     // SAFETY: `inner.device_inner` is non-null (checked above) and points to
     // the live owning device, a different allocation from the page above.
     let device_inner = unsafe { &mut *inner.device_inner };
+    if device_inner.has_ended() {
+        return;
+    }
     // SAFETY: the captured token moves directly into this frame's upload operation.
     let bytes = unsafe { device_inner.capture_frame_bytes(&page.as_slice()[..needed]) };
     // The snapshot page is tightly packed, so a row is exactly `width` pixels.
@@ -3658,6 +3689,9 @@ fn lockable_rt_upload(inner: &mut SurfaceInner) {
     // resources per D3D9 lifetime rules. It is a different allocation from the
     // surface, so the borrows below never overlap.
     let device_inner = unsafe { &mut *inner.device_inner };
+    if device_inner.has_ended() {
+        return;
+    }
     // SAFETY: the captured token moves directly into this frame's upload operation.
     let bytes = unsafe { device_inner.capture_frame_bytes(&page.as_slice()[..needed]) };
     // A lockable render target is never multisampled (`CreateRenderTarget`

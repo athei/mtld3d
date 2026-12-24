@@ -13,6 +13,11 @@ mod tests;
 /// Configuration record: resolved config, GPU capabilities, then optional Unix cache path.
 pub const CONFIG_RECORD: u16 = 1;
 
+/// What native code stores in the `failure_ptr` word when a frame fails; the device starts it at 0.
+///
+/// Any other value was not written by native code.
+pub const NATIVE_FAILURE: u32 = 1;
+
 #[repr(C, align(8))]
 pub struct CreateEncoderParams {
     pub device: MetalHandle<MTLDeviceKind>,

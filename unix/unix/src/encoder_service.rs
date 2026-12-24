@@ -623,13 +623,21 @@ pub extern "C" fn control_handler(args: *mut core::ffi::c_void) -> i32 {
 
 /// Record a failed native replay or submit in the device-owned mailbox.
 ///
+/// The first one is logged here, whatever the failing step logged itself: a
+/// mailbox that reads failed without this line was not written by native code.
+///
 /// # Safety
 ///
 /// A nonzero address is an aligned `AtomicU32` retained through this store.
 pub unsafe fn publish_failure(address: u64) {
     if address != 0 {
         // SAFETY: device creation retains this aligned mailbox through native shutdown.
-        unsafe { &*(address as *const std::sync::atomic::AtomicU32) }
-            .store(1, std::sync::atomic::Ordering::Release);
+        let before = unsafe { &*(address as *const std::sync::atomic::AtomicU32) }.swap(
+            mtld3d_shared::encoder_runtime::NATIVE_FAILURE,
+            std::sync::atomic::Ordering::AcqRel,
+        );
+        if before == 0 {
+            log::error!(target: LOG_TARGET, "encoder: a frame failed; the device is told it is lost");
+        }
     }
 }

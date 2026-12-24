@@ -240,6 +240,11 @@ impl EncoderThread {
         mtld3d_core::encoder_failure::record_failure(&self.failure, status, cause)
     }
 
+    /// Refuse all further work: the device was released, its encoder is shut down.
+    pub fn record_end(&self) {
+        mtld3d_core::encoder_failure::record_end(&self.failure);
+    }
+
     /// Padded bytes of the texture staging only this device's upload leases still keep.
     ///
     /// Walks every retained page lease under the retirement lock, so it is
