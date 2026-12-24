@@ -754,12 +754,19 @@ fn a_silent_process_leaves_its_state_and_the_log_its_child_has_open() {
     );
 }
 
-/// How a process that runs `body` ends when each of its records shows the deadlock.
-fn end_after_a_deadlock(tag: &str, body: &str) -> ProcessEnd {
+/// How a process that prints `before`, falls silent and goes on with `after` ends.
+///
+/// Its record shows the deadlock, and is what the script waits for: the
+/// process has half its timeout left then, however loaded the machine is.
+fn end_after_a_deadlock(tag: &str, before: &str, after: &str) -> ProcessEnd {
+    let body = format!("{before}until [ -e recorded ]; do sleep 0.1; done\n{after}");
+    let mut launcher = listing(tag, &body, Duration::from_secs(8));
+    let recorded = launcher.log_dir.join("recorded");
     let mut records = 0;
-    let end = listing(tag, body, Duration::from_secs(4))
+    let end = launcher
         .run_recorded(None, 1, &mut |_| {}, &mut |_| {
             records += 1;
+            std::fs::write(&recorded, "").expect("the script's go");
             true
         })
         .expect("an end");
@@ -771,11 +778,11 @@ fn end_after_a_deadlock(tag: &str, body: &str) -> ProcessEnd {
 fn a_test_that_passes_after_the_record_ends_the_deadlock() {
     let passes = "echo 'test a::two ... ok'\n";
     let fails = "echo 'test a::one ... FAILED'\nexit 101\n";
-    let end = end_after_a_deadlock("went-on", &format!("sleep 3\n{passes}{fails}"));
+    let end = end_after_a_deadlock("went-on", "", &format!("{passes}{fails}"));
     assert_eq!(end.kind, ExitKind::Code(101));
     assert_eq!(end.gpu_hang, None);
     // Without it the failure is the harness's, of the child it killed.
-    let end = end_after_a_deadlock("child-killed", &format!("{passes}sleep 3\n{fails}"));
+    let end = end_after_a_deadlock("child-killed", passes, fails);
     assert_eq!(end.kind, ExitKind::Code(101));
     assert_eq!(end.gpu_hang, Some(GpuHang::Deadlocked));
 }

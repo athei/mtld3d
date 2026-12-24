@@ -14,9 +14,9 @@
 //! a test process did not exit after it was killed (the `e2e: UNREAPED in`
 //! line), and 3 when a GPU hang stopped the leg without a verdict: one the
 //! driver reported, or its deadlock in the record of a silent process (see
-//! `stall`), which leaves the code 1 when a test had failed before. A known
-//! failure (`--known-failures`, see `known`) that fails as expected leaves the
-//! code alone; one that passes is a failure.
+//! `stall`). The code after a deadlock is 1 when a test had failed in an
+//! earlier process. A known failure (`--known-failures`, see `known`) that
+//! fails as expected leaves the code alone; one that passes is a failure.
 //!
 //! Two subcommands, named as the first argument, compare two builds of the
 //! layer on the suite's benchmarks instead (see `bench`): `bench-ab` runs

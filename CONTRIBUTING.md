@@ -174,7 +174,9 @@ reap, the process is unreaped: the runner names its PID, prints the `ps` state
 of it and its children (`E` is a process in its exit), reports the results it
 had delivered, fails the tests that were running in it, keeps its `.stderr` and
 `.layer-log`, and fails the leg with `e2e: UNREAPED in <binary>` and exit code
-2. After a GPU hang the line is the `e2e: GPU HANG in` one and the code 3. No
+2. After a GPU hang the line is the `e2e: GPU HANG in` one and the code 3. After
+a deadlock of the GPU driver (below) the results of the process do not count
+either, and the code is 1 when a test had failed in an earlier process. No
 further process starts, so no further binary runs. A survivor may still be
 running: macOS adopts the remaining children and owns their eventual reap. No
 background thread survives the runner to do that work.
