@@ -295,8 +295,8 @@ native-only tests of its `native/` tree
 dylib from beside itself. `make test-e2e-native-d3d` builds both, clones them
 into `windows/target/native/e2e-leg/` and runs the binary there through the
 e2e runner (`--native`), with the Wine legs' configuration, `log.dir` as a
-host path, and their `JOBS`, `TIMEOUT`, `FAIL_FAST`, `FILTER`, `SCALE` and
-`LOG_DIR`. It installs nothing, so `ISOLATED=1` changes nothing it runs;
+host path, and their `JOBS`, `TIMEOUT`, `FAIL_FAST`, `FILTER`, `SCALE`,
+`SYSTEM_STACKS` and `LOG_DIR`. It installs nothing, so `ISOLATED=1` changes nothing it runs;
 without `WINE_SDK` the Makefile refuses `ISOLATED=1`, which has nothing to
 clone. By hand the binary is `cd windows && MTLD3D_NATIVE_D3D=1
 CARGO_TARGET_DIR=target/native cargo test --no-run -p mtld3d-tests --test e2e

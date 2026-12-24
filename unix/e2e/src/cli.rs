@@ -25,6 +25,8 @@ pub struct Config {
     pub ignored: bool,
     /// `--known-failures`: the file of tests that fail for a bug with an issue (see `known`).
     pub known_failures: Option<PathBuf>,
+    /// `--system-stacks`: a silent process's record holds kernel stacks too (see `stall`).
+    pub system_stacks: bool,
     /// The test binaries, after `--`.
     pub exes: Vec<PathBuf>,
 }
@@ -35,8 +37,8 @@ pub struct Config {
 /// `--no-fail-fast`, `--filter <patterns>` (whitespace-separated),
 /// `--skip <patterns>` (whitespace-separated, applied after `--filter`, so a
 /// test that contains one is left out whatever the filter chose),
-/// `--log-dir <path>`, `--ignored`, `--known-failures <path>`, then `--`
-/// and the test binaries.
+/// `--log-dir <path>`, `--ignored`, `--known-failures <path>`,
+/// `--system-stacks`, then `--` and the test binaries.
 /// Exactly one of `--wine` (PE binaries, started by that loader) and
 /// `--native` (macOS binaries, started directly) and at least one binary
 /// are mandatory; `--jobs` defaults to 1,
@@ -60,6 +62,7 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Config, Stri
     let mut log_dir: Option<PathBuf> = None;
     let mut ignored = false;
     let mut known_failures: Option<PathBuf> = None;
+    let mut system_stacks = false;
     let mut exes = Vec::new();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -93,6 +96,7 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Config, Stri
             }
             "--no-fail-fast" => fail_fast = false,
             "--ignored" => ignored = true,
+            "--system-stacks" => system_stacks = true,
             "--filter" => {
                 let value = args
                     .next()
@@ -149,6 +153,7 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Config, Stri
         log_dir,
         ignored,
         known_failures,
+        system_stacks,
         exes,
     })
 }

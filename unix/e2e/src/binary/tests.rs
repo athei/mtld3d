@@ -716,6 +716,62 @@ fn listing(tag: &str, body: &str, timeout: Duration) -> BinaryLauncher {
 }
 
 #[test]
+fn a_silent_process_leaves_its_state_and_the_log_its_child_has_open() {
+    let children = dir("silent-child");
+    let mut launcher = listing(
+        "silent-state",
+        &format!(
+            "exec 3>'{0}/workload-77.log'\necho 'last line of the child' >&3\n\
+             echo 'test a::one ... ok'\nsleep 30\n",
+            children.display()
+        ),
+        Duration::from_secs(1),
+    );
+    let end = launcher
+        .run(None, 1, &mut |_| {})
+        .expect("a silent process is an end");
+    assert!(matches!(end.kind, ExitKind::TimedOut(_)));
+    let state =
+        std::fs::read_to_string(launcher.log_dir.join(format!("e2e-{}.stall-log", end.pid)))
+            .expect("the state is kept");
+    for (section, printed) in [
+        ("== ps\n", "sleep 30"),
+        ("== /usr/sbin/lsof ", "workload-77.log"),
+        ("== /usr/bin/sample ", "Call graph:"),
+    ] {
+        let from = state.find(section).expect(section);
+        assert!(state[from..].contains(printed), "{printed}: {state}");
+    }
+    assert_eq!(state.matches("== /usr/sbin/ioreg ").count(), 2, "{state}");
+    assert_eq!(
+        std::fs::read_to_string(launcher.log_dir.join("workload-77.layer-log"))
+            .expect("the child's log is kept"),
+        "last line of the child\n"
+    );
+    assert!(
+        children.join("workload-77.log").exists(),
+        "copied, since the child still writes it"
+    );
+}
+
+#[test]
+fn a_benchmark_is_never_sampled() {
+    let mut launcher = listing(
+        "silent-benchmark",
+        "echo 'test a::one ... ok'\nsleep 30\n",
+        Duration::from_millis(500),
+    )
+    .ignored_only(true);
+    let end = launcher.run(None, 1, &mut |_| {}).expect("an end");
+    assert!(
+        !launcher
+            .log_dir
+            .join(format!("e2e-{}.stall-log", end.pid))
+            .exists()
+    );
+}
+
+#[test]
 fn a_silent_list_after_a_silent_process_fails_the_tests_that_were_running() {
     let limit = Duration::from_millis(500);
     let mut launcher = listing(

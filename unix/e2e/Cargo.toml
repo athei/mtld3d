@@ -15,6 +15,8 @@ mtld3d-shared = { workspace = true }
 # `bench-shape` reads D3D9 render-state values out of the layer's frame dump,
 # and those constants have one home.
 mtld3d-types = { path = "../../windows/types" }
+# `gpu-probe` has the GPU copy a buffer from a process without the layer.
+objc2-metal = { workspace = true }
 
 [lints]
 workspace = true

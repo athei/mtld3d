@@ -297,7 +297,7 @@ jobs:
       - id: leg
         run: |
           set -o pipefail
-          make ${{ matrix.target }} STAGE="$STAGE" TIMEOUT=120 FAIL_FAST=0 SCALE="${{ matrix.scale }}" FILTER="$E2E_FILTER" LOG_DIR="$LOG_DIR" | tee "$RUNNER_TEMP/leg-output.txt"
+          make ${{ matrix.target }} STAGE="$STAGE" TIMEOUT=120 FAIL_FAST=0 SYSTEM_STACKS=1 SCALE="${{ matrix.scale }}" FILTER="$E2E_FILTER" LOG_DIR="$LOG_DIR" | tee "$RUNNER_TEMP/leg-output.txt"
         env:
           E2E_FILTER: ${{ inputs.e2e_filter }}
           RUST_LOG: ${{ inputs.e2e_log }}
@@ -328,6 +328,7 @@ jobs:
             ${{ runner.temp }}/*.stderr
             ${{ runner.temp }}/*.layer-log
             ${{ runner.temp }}/*.process-log
+            ${{ runner.temp }}/*.stall-log
           if-no-files-found: ignore
       - uses: ./.github/actions/upload-diagnostics
         if: always()
@@ -517,7 +518,7 @@ jobs:
         timeout-minutes: 20
         run: |
           set -o pipefail
-          make test-e2e-native-d3d PROD=1 TIMEOUT=120 FAIL_FAST=0 LOG_DIR="$LOG_DIR" | tee "$RUNNER_TEMP/leg-output.txt"
+          make test-e2e-native-d3d PROD=1 TIMEOUT=120 FAIL_FAST=0 SYSTEM_STACKS=1 LOG_DIR="$LOG_DIR" | tee "$RUNNER_TEMP/leg-output.txt"
         env:
           LOG_DIR: ${{ runner.temp }}
       - name: Report the leg
@@ -538,6 +539,7 @@ jobs:
             ${{ runner.temp }}/*.stderr
             ${{ runner.temp }}/*.layer-log
             ${{ runner.temp }}/*.process-log
+            ${{ runner.temp }}/*.stall-log
           if-no-files-found: ignore
       - uses: ./.github/actions/upload-diagnostics
         if: always() && steps.leg.outcome != 'skipped'
@@ -598,7 +600,7 @@ jobs:
         timeout-minutes: 20
         run: |
           set -o pipefail
-          make -o windows-i686 -o unix-arm64 test-e2e-i686 PROD=1 TIMEOUT=120 FAIL_FAST=0 LOG_DIR="$LOG_DIR" | tee "$RUNNER_TEMP/leg-output.txt"
+          make -o windows-i686 -o unix-arm64 test-e2e-i686 PROD=1 TIMEOUT=120 FAIL_FAST=0 SYSTEM_STACKS=1 LOG_DIR="$LOG_DIR" | tee "$RUNNER_TEMP/leg-output.txt"
         env:
           LOG_DIR: ${{ runner.temp }}
       - name: Report the leg
@@ -619,6 +621,7 @@ jobs:
             ${{ runner.temp }}/*.stderr
             ${{ runner.temp }}/*.layer-log
             ${{ runner.temp }}/*.process-log
+            ${{ runner.temp }}/*.stall-log
           if-no-files-found: ignore
       - uses: ./.github/actions/upload-diagnostics
         if: always() && steps.leg.outcome != 'skipped'
