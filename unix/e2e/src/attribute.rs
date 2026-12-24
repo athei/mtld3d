@@ -84,8 +84,43 @@ pub struct ProcessEnd {
     pub kind: ExitKind,
     pub stdout: String,
     pub stderr: String,
-    /// The process or its layer log reported a GPU hang.
-    pub gpu_hang: bool,
+    /// The GPU hang that took the process, if one did.
+    pub gpu_hang: Option<GpuHang>,
+}
+
+/// How a GPU hang showed itself.
+#[derive(Debug, PartialEq, Eq)]
+pub enum GpuHang {
+    /// The process or its layer log holds the driver's report of it.
+    Reported,
+    /// The record of the silent process shows the paravirtual driver's deadlock (see `stall`).
+    Deadlocked,
+}
+
+impl GpuHang {
+    /// The hang of a process that ended as `kind`, from its output and its record.
+    ///
+    /// A process that ended cleanly after its record was not in a deadlock,
+    /// whatever its threads were doing at that moment.
+    #[must_use]
+    pub fn of(kind: ExitKind, reported: bool, deadlocked: bool) -> Option<Self> {
+        if reported {
+            Some(Self::Reported)
+        } else if deadlocked && kind != ExitKind::Code(0) {
+            Some(Self::Deadlocked)
+        } else {
+            None
+        }
+    }
+
+    /// The reason in a note, without a full stop.
+    #[must_use]
+    pub const fn describe(&self) -> &'static str {
+        match self {
+            Self::Reported => "the driver reported a GPU hang",
+            Self::Deadlocked => "Apple's paravirtual GPU driver deadlocked (athei/mtld3d#1484)",
+        }
+    }
 }
 
 /// Runs the processes of one test binary.
@@ -195,6 +230,8 @@ pub enum BinaryOutcome {
     Complete,
     /// The driver reported a GPU hang, so the leg has no verdict.
     GpuHang,
+    /// The paravirtual GPU driver deadlocked, so the last process has no verdict.
+    Deadlocked,
     /// A process did not exit after it was killed, so no other may start.
     Unreaped,
 }
@@ -309,15 +346,23 @@ pub fn run_binary(
                 Event::Summary(summary) => round.summary = Some(summary),
             })?;
             let unreaped = matches!(end.kind, ExitKind::Unreaped(_));
-            if end.gpu_hang && !unreaped {
+            // A deadlocked process often cannot be reaped, and its results
+            // count no more for that.
+            let hang = end.gpu_hang.as_ref();
+            if let Some(hang) = hang.filter(|hang| !unreaped || **hang == GpuHang::Deadlocked) {
                 let kept = kept_stderr(launcher.keep_stderr(end.pid, &end.stderr));
                 report.note(&format!(
-                    "the driver reported a GPU hang; the leg stopped at this process and has no \
-                     verdict\n{kept}; its last lines:\n{}\n{}",
+                    "{}; the leg stopped at this process, which has no verdict\n{}{kept}; its \
+                     last lines:\n{}\n{}",
+                    hang.describe(),
+                    uncounted_failures(&round.finished, &end.stderr),
                     stderr_tail(&end.stderr),
                     kept_layer_log(launcher.keep_layer_log(end.pid))
                 ));
-                run.outcome = BinaryOutcome::GpuHang;
+                run.outcome = match hang {
+                    GpuHang::Reported => BinaryOutcome::GpuHang,
+                    GpuHang::Deadlocked => BinaryOutcome::Deadlocked,
+                };
                 return Ok(run);
             }
             let ran_something = !round.finished.is_empty();
@@ -361,7 +406,7 @@ pub fn run_binary(
                     running_tests(&end, remaining.as_deref(), round.started.as_deref(), &done);
                 let kept = note_end(launcher, &end, None, &running, report);
                 fail_tests(&end, running, &kept, report);
-                run.outcome = if end.gpu_hang {
+                run.outcome = if end.gpu_hang.is_some() {
                     BinaryOutcome::GpuHang
                 } else {
                     BinaryOutcome::Unreaped
@@ -687,6 +732,26 @@ fn running_tests(
     running
 }
 
+/// The line that names the tests that failed in a process whose results do not count.
+///
+/// Empty when none did. A failed assertion ends the process before libtest
+/// reports the test, so the panic reports on `stderr` name some of them.
+fn uncounted_failures(finished: &[(String, Outcome)], stderr: &str) -> String {
+    let reported = finished
+        .iter()
+        .filter(|(_, outcome)| *outcome == Outcome::Failed)
+        .map(|(name, _)| name.clone());
+    let panicked = libtest::panicked_tests(stderr)
+        .into_iter()
+        .filter(|name| name.contains("::") && finished.iter().all(|(other, _)| other != name));
+    let names: Vec<String> = reported.chain(panicked).collect();
+    if names.is_empty() {
+        String::new()
+    } else {
+        format!("failed in it and not counted: {}\n", names.join(", "))
+    }
+}
+
 /// Note how the process `end` ended and keep its stderr and layer log.
 ///
 /// Returns what says where its stderr went.
@@ -697,11 +762,10 @@ fn note_end(
     running: &[String],
     report: &mut dyn Report,
 ) -> String {
-    let hang = if end.gpu_hang {
-        "the driver reported a GPU hang; "
-    } else {
-        ""
-    };
+    let hang = end
+        .gpu_hang
+        .as_ref()
+        .map_or_else(String::new, |hang| format!("{}; ", hang.describe()));
     let unaccounted = unaccounted.map_or_else(String::new, |count| {
         format!("; {count} of its tests unaccounted for")
     });

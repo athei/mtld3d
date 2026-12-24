@@ -841,10 +841,12 @@ fn run_round(
     let names: Vec<String> = benches.iter().map(|bench| bench.name.clone()).collect();
     let mut outcome = Outcome::default();
     let run = attribute::run_binary(&mut launcher, Some(names), 1, true, &mut outcome)?;
-    if run.outcome == BinaryOutcome::GpuHang {
+    if matches!(
+        run.outcome,
+        BinaryOutcome::GpuHang | BinaryOutcome::Deadlocked
+    ) {
         return Err(format!(
-            "the round under {}: the driver reported a GPU hang; no number after it can be \
-             trusted{}",
+            "the round under {}: the GPU hung; no number after it can be trusted{}",
             dir.display(),
             outcome.notes()
         ));
@@ -1018,9 +1020,10 @@ fn run_shape(
     let mut watch = shape::Watch::default();
     let end = launcher.run_until(&bench.name, &mut |log, stdout| watch.look(log, stdout))?;
     let what = format!("the shape run of {} under {}", bench.id, dir.display());
-    if end.gpu_hang {
+    if let Some(hang) = &end.gpu_hang {
         return Err(format!(
-            "{what}: the driver reported a GPU hang; no number after it can be trusted"
+            "{what}: {}; no number after it can be trusted",
+            hang.describe()
         ));
     }
     if !matches!(end.kind, ExitKind::Stopped | ExitKind::Code(0)) {

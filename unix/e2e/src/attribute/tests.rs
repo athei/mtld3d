@@ -34,17 +34,39 @@ use std::{
 };
 
 use super::{
-    BinaryOutcome, Launcher, ListError, ProcessEnd, Report, TestResult, Verdict, announced,
-    run_binary,
+    BinaryOutcome, GpuHang, Launcher, ListError, ProcessEnd, Report, TestResult, Verdict,
+    announced, run_binary,
 };
 use crate::{
+    CutShort,
     binary::{LayerLog, keep_layer_log, keep_process, keep_stderr},
     libtest::Parser,
     run::{Cause, ExitKind},
+    stall::is_deadlock,
 };
 
 /// The pid every scripted process ends under, so a test knows the file's name.
 const PID: u32 = 4242;
+
+/// The process that holds the locks in [`DEADLOCK`].
+const STACKS_PID: &str = "8684";
+
+/// The deadlock of Apple's paravirtual GPU driver in the stacks of a silent process.
+const DEADLOCK: &str = include_str!("../../tests/fixtures/paravirtual-deadlock.txt");
+
+/// The stacks of a process that waits in the layer, on a machine whose driver is idle.
+const OWN_STALL: &str = "\
+Process:          e2e [8684]
+
+  Thread 0x663d    11 samples (1-11)
+  11  mtld3d_unix::submit::wait_for_slot + 48 (e2e + 4364) [0x102ef110c]
+    11  __psynch_cvwait + 8 (libsystem_kernel.dylib + 3104) [0x18fce0c20]
+
+Process:          kernel_task [0]
+
+  Thread 0x173    Thread name \"IOGPU Completion\"    11 samples (1-11)
+ *11  IOWorkLoop::threadMain() + 0 (kernel.release.vmapple + 8790456) [0xfffffe000a70e1b8]
+";
 
 /// The stem the layer names a scripted process's log after: the binary's name and a hash.
 const STEM: &str = "scripted-0a1b2c3d";
@@ -71,6 +93,10 @@ struct Scripted {
     layer: Option<&'static str>,
     /// Whether the `--list` process is one that does not exit.
     list_unreaped: bool,
+    /// What `spindump` printed of a process while it was silent.
+    stacks: &'static str,
+    /// The first process `stacks` are of, counted from 1.
+    deadlocks_from: usize,
 }
 
 impl Scripted {
@@ -90,6 +116,8 @@ impl Scripted {
             log_dir,
             layer: None,
             list_unreaped: false,
+            stacks: "",
+            deadlocks_from: 1,
         }
     }
 }
@@ -123,12 +151,15 @@ impl Launcher for Scripted {
                 on_event(event);
             }
         }
+        let reported = crate::run::is_gpu_hang_report(&script.stderr)
+            || script.layer.is_some_and(crate::run::is_gpu_hang_report);
+        let deadlocked = self.launched.len() >= self.deadlocks_from
+            && is_deadlock(self.stacks, &[STACKS_PID.to_owned()]);
         Ok(ProcessEnd {
             pid: PID,
             kind: script.kind,
             stdout: script.stdout.to_owned(),
-            gpu_hang: crate::run::is_gpu_hang_report(&script.stderr)
-                || script.layer.is_some_and(crate::run::is_gpu_hang_report),
+            gpu_hang: GpuHang::of(script.kind, reported, deadlocked),
             stderr: script.stderr,
         })
     }
@@ -1090,6 +1121,108 @@ fn an_unreaped_process_reports_its_results_and_ends_the_binary() {
             "the layer's account\n"
         );
     }
+}
+
+/// What a leg of one process that ends as `kind`, with `stacks` in its record, comes to.
+///
+/// The code is that of a leg cut short; `None` leaves it to the failed tests.
+/// The process had a test that failed and one that panicked.
+fn silent_leg(stacks: &'static str, kind: ExitKind) -> (Option<u8>, bool, Log) {
+    let script = Script {
+        kind,
+        ..unreaped_script("thread 'b::three' panicked at src/lib.rs:1:1:\n")
+    };
+    let mut launcher = Scripted::new(&["a::one", "a::two", "b::three"], vec![script]);
+    launcher.stacks = stacks;
+    let mut log = Log::default();
+    let run = run_binary(&mut launcher, None, 1, false, &mut log).unwrap();
+    let code = CutShort::of(&run.outcome).map(|cause| cause.verdict("scripted", false).1);
+    (code, run.failed, log)
+}
+
+#[test]
+fn a_leg_in_the_paravirtual_drivers_deadlock_has_no_verdict() {
+    let silent = Duration::from_mins(2);
+    for kind in [
+        ExitKind::TimedOut(silent),
+        ExitKind::Code(101),
+        ExitKind::Unreaped(Cause::Silent(silent)),
+    ] {
+        let (code, _, log) = silent_leg(DEADLOCK, kind);
+        assert_eq!(code, Some(3), "{kind:?}");
+        assert_eq!(log.notes.len(), 1, "{:?}", log.notes);
+        let mut lines = log.notes[0].lines();
+        assert_eq!(
+            lines.next(),
+            Some(
+                "Apple's paravirtual GPU driver deadlocked (athei/mtld3d#1484); the leg stopped \
+                 at this process, which has no verdict"
+            )
+        );
+        assert_eq!(
+            lines.next(),
+            Some("failed in it and not counted: a::two, b::three")
+        );
+        assert_eq!(log.results, [] as [TestResult; 0], "{kind:?}");
+    }
+}
+
+#[test]
+fn a_failure_before_the_deadlock_keeps_its_result() {
+    let silent = Duration::from_mins(2);
+    for kind in [
+        ExitKind::TimedOut(silent),
+        ExitKind::Unreaped(Cause::Silent(silent)),
+    ] {
+        let failed = Script {
+            stdout: "running 2 tests\n",
+            stderr: "thread 'a::one' panicked at src/lib.rs:1:1:\n".to_owned(),
+            layer: None,
+            kind: ExitKind::Code(101),
+        };
+        let deadlocked = Script {
+            stdout: "running 1 test\n",
+            stderr: String::new(),
+            layer: None,
+            kind,
+        };
+        let mut launcher = Scripted::new(&["a::one", "a::two"], vec![failed, deadlocked]);
+        launcher.deadlocks_from = 2;
+        launcher.stacks = DEADLOCK;
+        let mut log = Log::default();
+        let run = run_binary(&mut launcher, None, 1, false, &mut log).unwrap();
+        assert_eq!(run.outcome, BinaryOutcome::Deadlocked);
+        assert_eq!(run.processes, 2);
+        assert_eq!(verdicts(&log.results), [("a::one", "fail")]);
+        let code = CutShort::of(&run.outcome).map(|cause| cause.verdict("scripted", true).1);
+        assert_eq!(code, Some(1), "{kind:?}");
+    }
+}
+
+#[test]
+fn a_silent_process_without_the_whole_deadlock_fails_the_leg() {
+    let without = |frame: &str| -> &'static str {
+        let lines = DEADLOCK.lines().filter(|line| !line.contains(frame));
+        lines.collect::<Vec<_>>().join("\n").leak()
+    };
+    let resizes = without("AppleParavirtMemoryMap::releaseFromGPUPageTable()");
+    let releases = without("AppleParavirtResourceHeap::resize()");
+    let silent = Duration::from_mins(2);
+    for stacks in [OWN_STALL, resizes, releases, ""] {
+        let (code, failed, _) = silent_leg(stacks, ExitKind::TimedOut(silent));
+        assert_eq!((code, failed), (None, true), "{stacks}");
+        let (code, failed, _) = silent_leg(stacks, ExitKind::Unreaped(Cause::Silent(silent)));
+        assert_eq!((code, failed), (Some(2), true), "{stacks}");
+    }
+}
+
+#[test]
+fn a_process_that_ends_cleanly_was_in_no_deadlock() {
+    assert_eq!(GpuHang::of(ExitKind::Code(0), false, true), None);
+    assert_eq!(
+        GpuHang::of(ExitKind::Code(0), true, true),
+        Some(GpuHang::Reported)
+    );
 }
 
 #[test]

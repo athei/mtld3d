@@ -1090,9 +1090,10 @@ jobs:
       # 41,000 buffers of 4 KB in one. Each buffer is private and filled
       # from a no-copy wrapper of its own pages, as the layer uploads it. The
       # e2e leg stalled in up to a quarter of its runs, so the pair runs 60
-      # times. `FAULT` when a pair has not ended after 40 s; the stacks of the
-      # pair, WindowServer and the kernel are printed then. This is the last row,
-      # because processes started after such a stall often hang as well.
+      # times, and a round of more than 5 s prints its time. `FAULT` when a
+      # pair has not ended after 40 s; the stacks of the pair, WindowServer and
+      # the kernel are printed then. This is the last row, because processes
+      # started after such a stall often hang as well.
       - name: "Paravirtual: two processes with many buffers"
         run: |
           set +e
@@ -1130,17 +1131,19 @@ jobs:
           exit(committed.allSatisfy { $0.status == .completed } && kept.count > 0 ? 0 : 2)
           EOF
           swiftc -swift-version 5 -O -o "$RUNNER_TEMP/load" "$RUNNER_TEMP/load.swift" || { echo "load probe failed to compile"; exit 0; }
-          rounds=60; failed=0
+          rounds=60; failed=0; limit=40
           for round in $(seq 1 "$rounds"); do
+            started=$SECONDS
             { "$RUNNER_TEMP/load" 23000 4 || echo "exit code $?" >> "$RUNNER_TEMP/load.err"; } &
             sleep "0.$((round % 10))"
             { "$RUNNER_TEMP/load" 41000 1 || echo "exit code $?" >> "$RUNNER_TEMP/load.err"; } &
-            for _ in $(seq 1 400); do
-              [ -z "$(jobs -rp)" ] && break
+            while [ -n "$(jobs -rp)" ] && [ $((SECONDS - started)) -lt "$limit" ]; do
               sleep 0.1
             done
+            took=$((SECONDS - started))
+            [ "$took" -gt 5 ] && echo "round $round took $took s"
             if [ -n "$(jobs -rp)" ]; then
-              echo "VERDICT two processes with many buffers: FAULT (round $round of $rounds had not ended after 40 s)"
+              echo "VERDICT two processes with many buffers: FAULT (round $round of $rounds had not ended after $took s)"
               # One target that is not found costs the stacks of all, and
               # the kernel is found by its pid only.
               # Without a target it would print every process of the machine.

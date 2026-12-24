@@ -9,14 +9,15 @@
 //! caps those itself.
 
 use std::{
+    cell::Cell,
     fs,
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
 
 use crate::{
-    attribute::{Launcher, ListError, ProcessEnd, kept_layer_log, kept_stderr},
-    libtest::{self, Event, Parser},
+    attribute::{GpuHang, Launcher, ListError, ProcessEnd, kept_layer_log, kept_stderr},
+    libtest::{self, Event, Outcome, Parser},
     run::{self, ExitKind, Loader, Watchdog},
     stall,
 };
@@ -174,34 +175,11 @@ impl Launcher for BinaryLauncher {
         threads: u32,
         on_event: &mut dyn FnMut(Event),
     ) -> Result<ProcessEnd, String> {
-        let args = test_arguments(names, threads, self.ignored, &self.excluded);
-        let mut parser = Parser::default();
-        let mut stdout = String::new();
-        let exit = run::run(
-            &self.loader,
-            &self.exe,
-            &args,
-            &self.env,
-            Watchdog {
-                timeout: self.timeout,
-                // The ignored tests are the benchmarks, which are silent
-                // while they measure and must not be sampled.
-                on_silence: &mut |pid| {
-                    if !self.ignored {
-                        report_silence(&self.log_dir, &self.exe, pid, self.system_stacks);
-                    }
-                },
-            },
-            &mut |line| {
-                (self.on_line)(line);
-                stdout.push_str(line);
-                stdout.push('\n');
-                for event in parser.line(line) {
-                    on_event(event);
-                }
-            },
-        )?;
-        self.process_end(exit, stdout)
+        let (log_dir, exe, system_stacks) =
+            (self.log_dir.clone(), self.exe.clone(), self.system_stacks);
+        self.run_recorded(names, threads, on_event, &mut |pid| {
+            report_silence(&log_dir, &exe, pid, system_stacks)
+        })
     }
 
     fn list(&mut self) -> Result<Vec<String>, ListError> {
@@ -280,6 +258,58 @@ impl Launcher for BinaryLauncher {
 }
 
 impl BinaryLauncher {
+    /// Run `names` as [`Launcher::run`] does, with `record` called for each silence of the process.
+    ///
+    /// `record` gets the pid and returns whether its record shows the
+    /// deadlock of [`stall::is_deadlock`]. A test that passes afterwards
+    /// shows that the process went on, so that record no longer counts.
+    fn run_recorded(
+        &mut self,
+        names: Option<&[String]>,
+        threads: u32,
+        on_event: &mut dyn FnMut(Event),
+        record: &mut dyn FnMut(u32) -> bool,
+    ) -> Result<ProcessEnd, String> {
+        let args = test_arguments(names, threads, self.ignored, &self.excluded);
+        let mut parser = Parser::default();
+        let mut stdout = String::new();
+        let deadlocked = Cell::new(false);
+        let exit = run::run(
+            &self.loader,
+            &self.exe,
+            &args,
+            &self.env,
+            Watchdog {
+                timeout: self.timeout,
+                // The ignored tests are the benchmarks, which are silent
+                // while they measure and must not be sampled.
+                on_silence: &mut |pid| {
+                    if !self.ignored {
+                        deadlocked.set(record(pid));
+                    }
+                },
+            },
+            &mut |line| {
+                (self.on_line)(line);
+                stdout.push_str(line);
+                stdout.push('\n');
+                for event in parser.line(line) {
+                    if matches!(
+                        event,
+                        Event::Finished {
+                            outcome: Outcome::Ok,
+                            ..
+                        }
+                    ) {
+                        deadlocked.set(false);
+                    }
+                    on_event(event);
+                }
+            },
+        )?;
+        self.process_end(exit, stdout, deadlocked.get())
+    }
+
     /// Run the one test `name`, ending its process once `done` has what the caller wanted.
     ///
     /// `done` is asked, while the process runs, with the path of the log
@@ -320,15 +350,22 @@ impl BinaryLauncher {
                 done(&log, &stdout.borrow())
             },
         )?;
-        self.process_end(exit, stdout.into_inner())
+        self.process_end(exit, stdout.into_inner(), false)
     }
 
     /// The end of the process `exit` with what it printed and what its layer log says.
     ///
+    /// `deadlocked` is whether the record of a silence it did not leave shows a deadlock.
+    ///
     /// For an unreaped process a layer log that cannot be read is noted on
     /// its stderr and the hang state is stderr's alone: everything else it
     /// delivered still has to be reported, and no process follows it.
-    fn process_end(&self, exit: run::Exit, stdout: String) -> Result<ProcessEnd, String> {
+    fn process_end(
+        &self,
+        exit: run::Exit,
+        stdout: String,
+        deadlocked: bool,
+    ) -> Result<ProcessEnd, String> {
         let mut stderr = exit.stderr;
         let layer_gpu_hang = match self.layer_reported_gpu_hang(exit.pid) {
             Ok(reported) => reported,
@@ -348,7 +385,7 @@ impl BinaryLauncher {
             kind: exit.kind,
             stdout,
             stderr,
-            gpu_hang: exit.gpu_hang || layer_gpu_hang,
+            gpu_hang: GpuHang::of(exit.kind, exit.gpu_hang || layer_gpu_hang, deadlocked),
         })
     }
 
@@ -435,10 +472,12 @@ pub fn keep_process(dir: &Path, binary: &str, end: &ProcessEnd) -> Result<PathBu
 
 /// Record the state of the silent process `pid` in `dir` and name the file on stderr.
 ///
+/// Returns whether the record shows the deadlock of [`stall::is_deadlock`].
+///
 /// The layer logs its children have open are copied beside it as
 /// `<stem>-<pid>.layer-log`: a child logs into a directory of its own, and
 /// the test that would keep its log is what hangs.
-fn report_silence(dir: &Path, exe: &Path, pid: u32, system_stacks: bool) {
+fn report_silence(dir: &Path, exe: &Path, pid: u32, system_stacks: bool) -> bool {
     // Before the process has logged anything the directory may not be there;
     // `keep_text` reports one that cannot be made.
     let _ = fs::create_dir_all(dir);
@@ -465,6 +504,7 @@ fn report_silence(dir: &Path, exe: &Path, pid: u32, system_stacks: bool) {
             eprintln!("[e2e] {} was not kept: {error}", log.display());
         }
     }
+    record.deadlocked
 }
 
 /// Write one retained account using the same per-kind file budget.

@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
     attribute::{
-        BinaryOutcome, Launcher as _, ProcessEnd, Report, TestResult, Verdict, run_binary,
+        BinaryOutcome, GpuHang, Launcher as _, ProcessEnd, Report, TestResult, Verdict, run_binary,
     },
     run::{Cause, Exit, ExitKind, Loader},
 };
@@ -141,7 +141,7 @@ fn the_kept_files_are_capped_per_kind_and_never_touch_the_layers_logs() {
                 kind: ExitKind::Code(5),
                 stdout: "stdout".to_owned(),
                 stderr: "stderr".to_owned(),
-                gpu_hang: false,
+                gpu_hang: None,
             },
         )
         .expect("process kept");
@@ -682,11 +682,11 @@ fn an_unreadable_layer_log_does_not_drop_an_unreaped_process() {
     let launcher = launcher_with_unreadable_log("unreadable", 7);
     let kind = ExitKind::Unreaped(Cause::Silent(Duration::from_secs(1)));
     let end = launcher
-        .process_end(exit(7, kind), "stdout\n".to_owned())
+        .process_end(exit(7, kind), "stdout\n".to_owned(), false)
         .expect("the process is still reported");
     assert_eq!(end.kind, kind);
     assert_eq!(end.stdout, "stdout\n");
-    assert!(!end.gpu_hang);
+    assert_eq!(end.gpu_hang, None);
     assert!(
         end.stderr.starts_with("last words\n[e2e] could not read "),
         "{}",
@@ -694,7 +694,7 @@ fn an_unreadable_layer_log_does_not_drop_an_unreaped_process() {
     );
     // A process that ended is one the runner would follow with another.
     let why = launcher
-        .process_end(exit(7, ExitKind::Code(1)), String::new())
+        .process_end(exit(7, ExitKind::Code(1)), String::new(), false)
         .err()
         .expect("the hang state is unknown");
     assert!(why.contains("could not read"), "{why}");
@@ -752,6 +752,39 @@ fn a_silent_process_leaves_its_state_and_the_log_its_child_has_open() {
         children.join("workload-77.log").exists(),
         "copied, since the child still writes it"
     );
+}
+
+/// How a process that prints `before`, falls silent and goes on with `after` ends.
+///
+/// Its record shows the deadlock, and is what the script waits for: the
+/// process has half its timeout left then, however loaded the machine is.
+fn end_after_a_deadlock(tag: &str, before: &str, after: &str) -> ProcessEnd {
+    let body = format!("{before}until [ -e recorded ]; do sleep 0.1; done\n{after}");
+    let mut launcher = listing(tag, &body, Duration::from_secs(8));
+    let recorded = launcher.log_dir.join("recorded");
+    let mut records = 0;
+    let end = launcher
+        .run_recorded(None, 1, &mut |_| {}, &mut |_| {
+            records += 1;
+            std::fs::write(&recorded, "").expect("the script's go");
+            true
+        })
+        .expect("an end");
+    assert_eq!(records, 1);
+    end
+}
+
+#[test]
+fn a_test_that_passes_after_the_record_ends_the_deadlock() {
+    let passes = "echo 'test a::two ... ok'\n";
+    let fails = "echo 'test a::one ... FAILED'\nexit 101\n";
+    let end = end_after_a_deadlock("went-on", "", &format!("{passes}{fails}"));
+    assert_eq!(end.kind, ExitKind::Code(101));
+    assert_eq!(end.gpu_hang, None);
+    // Without it the failure is the harness's, of the child it killed.
+    let end = end_after_a_deadlock("child-killed", passes, fails);
+    assert_eq!(end.kind, ExitKind::Code(101));
+    assert_eq!(end.gpu_hang, Some(GpuHang::Deadlocked));
 }
 
 #[test]

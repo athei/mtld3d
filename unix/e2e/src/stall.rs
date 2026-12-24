@@ -48,6 +48,18 @@ const SPINDUMP_LIMIT: Duration = Duration::from_secs(15);
 /// none, so `kernel_task` names nothing there.
 const KERNEL: &str = "0";
 
+/// Where a process waits in the deadlock of Apple's paravirtual GPU driver (athei/mtld3d#1484).
+///
+/// It creates a buffer and holds a lock of the driver while it waits to add
+/// a command to the work queue, which the thread in [`RELEASE`] prunes.
+const RESIZE: &str = "AppleParavirtResourceHeap::resize()";
+
+/// Where the kernel's [`COMPLETION`] thread waits in that deadlock: for a lock the process holds.
+const RELEASE: &str = "AppleParavirtMemoryMap::releaseFromGPUPageTable()";
+
+/// How `spindump` names the thread that frees finished commands.
+const COMPLETION: &str = "Thread name \"IOGPU Completion\"";
+
 /// How the line starts that `spindump` prints instead of any stacks when it does not find a target.
 ///
 /// `partial name <target>` or `exact name <target>` follows.
@@ -62,6 +74,8 @@ pub struct Record {
     pub text: String,
     /// The layer logs the group's processes have open.
     pub logs: Vec<PathBuf>,
+    /// Whether the stacks show the group in the deadlock of Apple's paravirtual GPU driver.
+    pub deadlocked: bool,
 }
 
 /// Record the state of the process `pid`, its group and the machine's GPU.
@@ -127,6 +141,9 @@ pub fn record(pid: u32, dir: &Path, system_stacks: bool) -> Record {
             });
         }
     });
+    let deadlocked = stacks
+        .as_ref()
+        .is_some_and(|(_, _, printed)| is_deadlock(printed, &members));
     printed.extend(stacks.map(|(title, _, printed)| (title, printed)));
     let mut logs = BTreeSet::new();
     for (title, printed) in &printed {
@@ -142,7 +159,88 @@ pub fn record(pid: u32, dir: &Path, system_stacks: bool) -> Record {
     Record {
         text,
         logs: logs.into_iter().collect(),
+        deadlocked,
     }
+}
+
+/// Whether `spindump` printed both sides of the paravirtual GPU driver's deadlock.
+///
+/// The kernel's [`COMPLETION`] thread is in [`RELEASE`] and waits for a
+/// thread that is in [`RESIZE`], in a process of `members`. Both functions
+/// are ordinary work too, so a frame counts only when it is in every sample
+/// of its thread.
+pub fn is_deadlock(spindump: &str, members: &[String]) -> bool {
+    let mut process = "";
+    let mut thread = SampledThread::default();
+    let mut resizing = BTreeSet::new();
+    let mut awaited = None;
+    for line in spindump.lines() {
+        if let Some(name) = line.strip_prefix("Process:") {
+            process = name
+                .rsplit_once('[')
+                .and_then(|(_, pid)| pid.split_once(']'))
+                .map_or("", |(pid, _)| pid);
+            thread = SampledThread::default();
+        } else if line.trim_start().starts_with("Thread 0x") {
+            thread = SampledThread::of(line);
+        } else if thread.stays_in(line) {
+            if line.contains(RESIZE) && members.iter().any(|member| member == process) {
+                resizing.insert(thread.id);
+            }
+            if process == KERNEL && thread.completes {
+                thread.releases |= line.contains(RELEASE);
+                if thread.releases {
+                    awaited = awaited_thread(line).or(awaited);
+                }
+            }
+        }
+    }
+    awaited.is_some_and(|id| resizing.contains(id))
+}
+
+/// A thread of a `spindump` report, as far as it has been read.
+#[derive(Default)]
+struct SampledThread<'a> {
+    /// Its id, `0x` and hexadecimal digits.
+    id: &'a str,
+    /// In how many samples it is.
+    samples: &'a str,
+    /// Whether it is the [`COMPLETION`] thread.
+    completes: bool,
+    /// Whether it stays in [`RELEASE`].
+    releases: bool,
+}
+
+impl<'a> SampledThread<'a> {
+    /// The thread that `header` begins: `Thread <id> <names> <count> samples (<range>) ...`.
+    fn of(header: &'a str) -> Self {
+        Self {
+            id: header.split_whitespace().nth(1).unwrap_or_default(),
+            samples: header
+                .split_once(" samples (")
+                .and_then(|(before, _)| before.split_whitespace().next_back())
+                .unwrap_or_default(),
+            completes: header.contains(COMPLETION),
+            releases: false,
+        }
+    }
+
+    /// Whether `frame` is in every sample: `<count> <function> ...`, a kernel's after a `*`.
+    fn stays_in(&self, frame: &str) -> bool {
+        frame
+            .trim_start()
+            .trim_start_matches('*')
+            .split_whitespace()
+            .next()
+            == Some(self.samples)
+    }
+}
+
+/// The id at the end of a frame that is `(blocked by ... waiting for <process> thread <id>)`.
+fn awaited_thread(frame: &str) -> Option<&str> {
+    let (_, holder) = frame.split_once(" waiting for ")?;
+    let (_, id) = holder.rsplit_once(" thread ")?;
+    id.strip_suffix(')')
 }
 
 /// The lock on `path`, which one `spindump` of the machine at a time runs under.

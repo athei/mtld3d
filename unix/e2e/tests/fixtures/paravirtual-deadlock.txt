@@ -1,0 +1,45 @@
+Sampling load [8672], load [8684], WindowServer [166], and 0 [0] for 1 seconds with 100 milliseconds of run time between samples
+Sampling completed, processing symbols...
+
+
+Process:          load [8672]
+
+  Thread 0x6622    DispatchQueue "com.apple.main-thread"(1)    11 samples (1-11)    priority 20 (base 20)    last ran 79.205s ago
+    11  main + 1580 (load + 4364) [0x102ef110c]
+              11  IOGPUResourceCreate + 248 (IOGPU + 124676) [0x1b741e704]
+                                               *11  AppleParavirtResource::allocateBufferHandle(IOGPUDevice*) + 204 (AppleParavirtGPUIOGPUFamily + 107372) [0xfffffe00086adf8c]
+                                                 *11  AppleParavirtResourceHeap::addObject(APVObjectType, unsigned int, unsigned int, void const*) + 64 (AppleParavirtGPUIOGPUFamily + 136676) [0xfffffe00086b5204]
+                                                       *11  ??? (kernel.release.vmapple + 609788) [0xfffffe0009f40dfc] (blocked by turnstile with priority 31 waiting for load [8672] thread 0x664f)
+
+  Thread 0x664f    11 samples (1-11)    priority 31 (base 20)    last ran 79.205s ago
+    11  iokit_user_client_trap + 8 (IOKit + 126144) [0x194220cc0]
+               *11  AppleParavirtResource::sharedRelease(IOGPUDevice*) + 40 (AppleParavirtGPUIOGPUFamily + 111028) [0xfffffe00086aedd4]
+                 *11  AppleParavirtResource::deleteHostResourceID(unsigned int) + 252 (AppleParavirtGPUIOGPUFamily + 112728) [0xfffffe00086af478]
+                       *11  ??? (kernel.release.vmapple + 609788) [0xfffffe0009f40dfc] (blocked by turnstile with priority 81 waiting for load [8684] thread 0x663d)
+
+
+Process:          load [8684]
+
+  Thread 0x663d    DispatchQueue "com.apple.main-thread"(1)    11 samples (1-11)    priority 81 (base 20)    cpu time <0.001s
+    11  main + 1612 (load + 4396) [0x10471512c]
+              11  IOGPUResourceCreate + 248 (IOGPU + 124676) [0x1b741e704]
+                                               *11  AppleParavirtResource::allocateBufferHandle(IOGPUDevice*) + 204 (AppleParavirtGPUIOGPUFamily + 107372) [0xfffffe00086adf8c]
+                                                 *11  AppleParavirtResourceHeap::addObject(APVObjectType, unsigned int, unsigned int, void const*) + 96 (AppleParavirtGPUIOGPUFamily + 136708) [0xfffffe00086b5224]
+                                                   *11  AppleParavirtResourceHeap::resize() + 848 (AppleParavirtGPUIOGPUFamily + 136340) [0xfffffe00086b50b4]
+                                                     *11  AppleParavirtTask::setResourceHeap(IOGPUEvent*, OSSharedPtr<IOGPUMemoryMap>) + 920 (AppleParavirtGPUIOGPUFamily + 99880) [0xfffffe00086ac248]
+                                                         *11  IOGPUWorkQueue::addCommandToTail_slow(IOGPUCommandDescriptor*) + 228 (IOGPUFamily + 138928) [0xfffffe000933f8e0]
+
+
+Process:          kernel_task [0]
+
+  Thread 0x172    Thread name "IOGPU Submission"    11 samples (1-11)    priority 81 (base 81)    last ran 77.709s ago
+   *11  IOWorkLoop::threadMain() + 96 (kernel.release.vmapple + 8790552) [0xfffffe000a70e218]
+           *11  IOGPUScheduler::retainOldestCommand(unsigned long long*, bool) + 56 (IOGPUFamily + 163432) [0xfffffe0009345898]
+                 *11  ??? (kernel.release.vmapple + 609788) [0xfffffe0009f40dfc] (blocked by turnstile waiting for kernel_task [0] thread 0x173)
+
+  Thread 0x173    Thread name "IOGPU Completion"    11 samples (1-11)    priority 81 (base 81)    last ran 79.204s ago
+   *11  IOWorkLoop::threadMain() + 96 (kernel.release.vmapple + 8790552) [0xfffffe000a70e218]
+               *11  IOGPUWorkQueue::pruneRingBuffer() + 360 (IOGPUFamily + 136296) [0xfffffe000933ee98]
+                             *11  AppleParavirtMemoryMap::releaseFromGPUPageTable() + 344 (AppleParavirtGPUIOGPUFamily + 93688) [0xfffffe00086aaa18]
+                               *11  IORecursiveLockLock + 116 (kernel.release.vmapple + 8396768) [0xfffffe000a6adfe0]
+                                     *11  ??? (kernel.release.vmapple + 609788) [0xfffffe0009f40dfc] (blocked by turnstile waiting for load [8684] thread 0x663d)
