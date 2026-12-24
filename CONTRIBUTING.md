@@ -207,10 +207,11 @@ reported in the note without changing those verdicts. Clean successful and
 expected self-exiting processes create no such file. As with stderr, the
 newest ten bundles remain in the selected log directory.
 
-A process that reports nothing for half of `TIMEOUT` has its state recorded
-while it still runs, in `<binary>-<pid>.stall-log`, and the logs its children
-have open are copied beside it as `.layer-log` files. The runner names the file
-on stderr. The record holds these sections, headed `== <command>`:
+A process that reports nothing for half of `TIMEOUT` (libtest's warning that a
+test has run for over 60 seconds does not count) has its state recorded while
+it still runs, in `<binary>-<pid>.stall-log`, and the logs its children have
+open are copied beside it as `.layer-log` files. The runner names the file on
+stderr. The record holds these sections, headed `== <command>`:
 
 - `ps`, `lsof` and `sample` of every process of the group
 - `ioreg`, twice: the GPU's submitted and finished counts at the start and end

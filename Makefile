@@ -1872,9 +1872,10 @@ test-unit:
 # The default run keeps fail-fast: there the first failure is a regression to
 # fix, not a survey to read.
 #
-# A process silent for half of TIMEOUT has its state recorded while it still
-# runs, before the runner kills it: a <binary>-<pid>.stall-log in
-# the log directory, beside copies of the logs its children have open.
+# A process silent for half of TIMEOUT, libtest's warnings about slow tests
+# aside, has its state recorded while it still runs, before the runner kills
+# it: a <binary>-<pid>.stall-log in the log directory, beside copies of the
+# logs its children have open.
 # SYSTEM_STACKS=1 adds the user and kernel stacks of those processes, of
 # WindowServer and of the kernel, through `sudo -n spindump`. CI sets it; it
 # needs a sudo that asks for no password.

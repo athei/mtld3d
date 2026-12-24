@@ -44,7 +44,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::tool;
+use crate::{libtest::is_slow_warning, tool};
 
 /// How a test executable is started.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -187,6 +187,8 @@ pub struct Watchdog<'a> {
     pub timeout: Duration,
     /// Called with the pid after half the timeout, once for each silence.
     ///
+    /// libtest's warning about a slow test puts off the kill as every line
+    /// does, but not this call: it comes after 60 s of a test that hangs too.
     /// The process runs on meanwhile, and the time the call takes counts
     /// against the timeout unless a line arrives in it. Half leaves room
     /// before the harness's bound on a workload child, after which the
@@ -320,8 +322,7 @@ fn collect(
 
     // Why the runner killed the process, when it did.
     let mut cause = None;
-    let mut last_line = Instant::now();
-    let mut told = false;
+    let mut silence = Silence::new();
     let mut lines = Lines::default();
     loop {
         if gpu_hang.load(Ordering::Relaxed) {
@@ -332,33 +333,25 @@ fn collect(
             cause = Some(Cause::Stopped);
             break;
         }
-        if !told && last_line.elapsed() >= timeout / 2 {
-            told = true;
+        if !silence.told && silence.news.elapsed() >= timeout / 2 {
+            silence.told = true;
             on_silence(pid);
             // The call can outlast the timeout, and a line that arrived
             // meanwhile ended the silence.
             for chunk in received.try_iter() {
-                if lines.push(&chunk, on_line) {
-                    last_line = Instant::now();
-                    told = false;
-                }
+                silence.hear(&lines.push(&chunk, on_line));
             }
         }
-        let until_timeout = timeout.saturating_sub(last_line.elapsed());
+        let until_timeout = timeout.saturating_sub(silence.line.elapsed());
         match received.recv_timeout(EXIT_POLL.min(until_timeout)) {
-            Ok(chunk) => {
-                if lines.push(&chunk, on_line) {
-                    last_line = Instant::now();
-                    told = false;
-                }
-            }
+            Ok(chunk) => silence.hear(&lines.push(&chunk, on_line)),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 lines.finish(on_line);
                 break;
             }
         }
-        if last_line.elapsed() >= timeout {
+        if silence.line.elapsed() >= timeout {
             cause = Some(Cause::Silent(timeout));
             break;
         }
@@ -459,6 +452,49 @@ pub fn read_chunks(mut pipe: impl Read, mut send: impl FnMut(Vec<u8>) -> bool) {
     }
 }
 
+/// What a chunk of stdout completed, the most telling line of it.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Heard {
+    /// No line.
+    Nothing,
+    /// Only libtest's warning that a test still runs.
+    SlowWarning,
+    /// A line that shows the process getting further.
+    News,
+}
+
+/// How long a process has been silent, and whether the caller was told.
+struct Silence {
+    /// When the last line came, which the kill counts from.
+    line: Instant,
+    /// When the last line other than libtest's warning came, which the call counts from.
+    news: Instant,
+    told: bool,
+}
+
+impl Silence {
+    fn new() -> Self {
+        let now = Instant::now();
+        Self {
+            line: now,
+            news: now,
+            told: false,
+        }
+    }
+
+    /// Count from now again what `heard` ends.
+    fn hear(&mut self, heard: &Heard) {
+        let now = Instant::now();
+        if *heard >= Heard::SlowWarning {
+            self.line = now;
+        }
+        if *heard == Heard::News {
+            self.news = now;
+            self.told = false;
+        }
+    }
+}
+
 /// The lines of a stream that arrives in chunks.
 #[derive(Default)]
 struct Lines {
@@ -467,21 +503,24 @@ struct Lines {
 }
 
 impl Lines {
-    /// Hand `on_line` every line `chunk` completes; `true` when there was one.
-    fn push(&mut self, chunk: &[u8], on_line: &mut dyn FnMut(&str)) -> bool {
-        let mut completed = false;
+    /// Hand `on_line` every line `chunk` completes, and say what there was.
+    fn push(&mut self, chunk: &[u8], on_line: &mut dyn FnMut(&str)) -> Heard {
+        let mut heard = Heard::Nothing;
         for part in chunk.split_inclusive(|byte| *byte == b'\n') {
             self.pending.extend_from_slice(part);
             let Some(line) = self.pending.strip_suffix(b"\n") else {
                 continue;
             };
-            on_line(&String::from_utf8_lossy(
-                line.strip_suffix(b"\r").unwrap_or(line),
-            ));
+            let line = String::from_utf8_lossy(line.strip_suffix(b"\r").unwrap_or(line));
+            on_line(&line);
+            heard = heard.max(if is_slow_warning(&line) {
+                Heard::SlowWarning
+            } else {
+                Heard::News
+            });
             self.pending.clear();
-            completed = true;
         }
-        completed
+        heard
     }
 
     /// Hand `on_line` the unterminated rest, if there is one.

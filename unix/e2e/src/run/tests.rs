@@ -208,6 +208,31 @@ fn a_line_after_a_reported_silence_lets_the_next_one_be_reported() {
     assert_eq!(heard, [(exit.pid, true), (exit.pid, true)]);
 }
 
+/// What libtest prints on stdout after 60 s of a test, as a line of a script.
+const WARNING: &str = "echo 'test a::one has been running for over 60 seconds'";
+
+#[test]
+fn libtests_slow_warning_does_not_put_off_the_report_of_a_silence() {
+    let (exit, heard) = silences(
+        "warning-in-silence",
+        &format!("echo start\nsleep 2\n{WARNING}\nsleep 2\n"),
+        Duration::from_secs(6),
+    );
+    assert_eq!(exit.kind, ExitKind::Code(0));
+    assert_eq!(heard, [(exit.pid, true)]);
+}
+
+#[test]
+fn libtests_slow_warning_puts_off_the_kill() {
+    let path = script(
+        "warning-before-kill",
+        &format!("echo start\nsleep 2\n{WARNING}\nsleep 2\n"),
+    );
+    let (exit, _, lines) = run_script(&path, Duration::from_secs(3));
+    assert_eq!(exit.kind, ExitKind::Code(0));
+    assert_eq!(lines.len(), 2);
+}
+
 /// How a run of `body` ends, and its lines, when the call at 2 s of silence outlasts the 4 s.
 fn run_past_a_slow_call(name: &str, body: &str) -> (ExitKind, Vec<String>) {
     let path = script(name, body);
