@@ -596,6 +596,10 @@ pub struct DestroyTextureOp {
 /// cached on the encoder, and this is what takes it out.
 pub struct DestroyBufferOp {
     pub buffer_id: BufferId,
+    /// The submission the destroy waits for at least.
+    ///
+    /// The encoder waits for the last one that used the device buffer too.
+    pub after: u64,
 }
 
 pub struct NoteColorReadOp {

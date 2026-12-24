@@ -482,8 +482,8 @@ fn direct(wrapper: u64) -> BufferGpuState {
 /// its upload, so its release sends no backing through the retention intake,
 /// the one path that took the entry out before; its Private device buffer
 /// leaked on every release, and every DEFAULT buffer is recreated around a
-/// `Reset`. The destroy waits for the later of the frame that released the
-/// buffer and the last frame that drew with it.
+/// `Reset`. The destroy waits for the later of the submission the release
+/// names and the last one that used the buffer.
 #[test]
 fn a_released_staged_buffer_retires_its_device_buffer() {
     use mtld3d_core::ids::BufferId;
@@ -511,7 +511,7 @@ fn a_released_staged_buffer_retires_its_device_buffer() {
     assert_eq!(
         take_released_buffer(&mut cache, kept, 9).map(|entry| entry.seq),
         Some(9),
-        "a release after the last draw waits for its own frame"
+        "a release that names a later submission waits for it"
     );
     assert!(
         take_released_buffer(&mut cache, wrapped, 9).is_none(),

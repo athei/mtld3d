@@ -1197,7 +1197,7 @@ const BUFFER_RELEASE_CHILD_NAME: &str = "buffer-release.exe";
 const MANAGED_RELEASE_CHILD_NAME: &str = "managed-buffer-release.exe";
 
 /// The child's log filter: the encoder's cache records.
-const BUFFER_RELEASE_LOG_FILTER: &str = "warn,mtld3d::unix=debug,mtld3d::unix::command=warn";
+pub const BUFFER_RELEASE_LOG_FILTER: &str = "warn,mtld3d::unix=debug,mtld3d::unix::command=warn";
 
 /// Write-only DEFAULT buffers created, filled, drawn and released round after round keep drawing.
 ///
@@ -1311,7 +1311,6 @@ fn release_before_upload_workload() {
     const LEN: u32 = 256 << 10;
     const PER_CAP: usize = ((NO_UPLOAD_CAP_MIB << 20) / LEN) as usize;
     const PAIRS: usize = 2 * PER_CAP;
-    const RECORD: &str = "left the encoder cache; its device buffer retires behind submission ";
     let h = Harness::new();
     let written = h.create_vertex_buffer(stride() * 3, 0, FVF, D3DPOOL_MANAGED);
     for _ in 0..PAIRS {
@@ -1322,9 +1321,7 @@ fn release_before_upload_workload() {
     h.render_once(BLUE, |_| {});
     let _ = h.read_pixel(1, 1);
     let mut submissions: BTreeMap<u64, usize> = BTreeMap::new();
-    for line in await_logged_lines(RECORD, 2 * PAIRS) {
-        let (_, submission) = line.split_once(RECORD).expect("the needle");
-        let submission = submission.trim().parse().expect("a submission's number");
+    for submission in await_released_buffers(2 * PAIRS) {
         *submissions.entry(submission).or_default() += 1;
     }
     assert!(
@@ -1332,6 +1329,91 @@ fn release_before_upload_workload() {
             .values()
             .all(|&released| released <= 2 * PER_CAP),
         "released buffers per submission, where {PER_CAP} reach the cap: {submissions:?}"
+    );
+}
+
+/// The submission each released buffer's device buffer waits for, in release order.
+///
+/// Waits until the encoder has logged `expected` of them. For a child under
+/// [`BUFFER_RELEASE_LOG_FILTER`].
+pub fn await_released_buffers(expected: usize) -> Vec<u64> {
+    const RECORD: &str = "left the encoder cache; its device buffer retires behind submission ";
+    await_logged_lines(RECORD, expected)
+        .iter()
+        .map(|line| {
+            let (_, submission) = line.split_once(RECORD).expect("the needle");
+            submission.trim().parse().expect("a submission's number")
+        })
+        .collect()
+}
+
+/// The executable name the test of a release after the last use runs its workload under.
+const LATE_RELEASE_CHILD_NAME: &str = "buffer-release-after-last-use.exe";
+
+/// A managed buffer released a frame after its last draw waits for that draw alone.
+///
+/// Three buffers are drawn in one frame. The first is released in that frame
+/// and shows its submission. The managed vertex and index buffers released in
+/// the next frame have to name the same submission, or a frame would hold the
+/// device buffers of two. A write-only default buffer, which gave its CPU copy
+/// up after its upload, waits for the frame of its release.
+#[test]
+fn a_managed_buffer_released_after_its_last_use_waits_for_that_use() {
+    if running_as(LATE_RELEASE_CHILD_NAME) {
+        late_release_workload();
+        return;
+    }
+    run_in_private_log_child(LATE_RELEASE_CHILD_NAME, BUFFER_RELEASE_LOG_FILTER);
+}
+
+/// Draw with every buffer in one frame, and release all but the first in the next.
+fn late_release_workload() {
+    const INDICES: [u16; 3] = [0, 1, 2];
+    let h = Harness::new();
+    arm_diffuse(&h);
+    let filled = |usage, pool| {
+        let vb = h.create_vertex_buffer(stride() * 3, usage, FVF, pool);
+        vb.lock(0, 0, 0).write(&solid_triangle(GREEN));
+        vb
+    };
+    let bound_last = filled(0, D3DPOOL_MANAGED);
+    let same_frame = filled(0, D3DPOOL_MANAGED);
+    let managed = filled(0, D3DPOOL_MANAGED);
+    let write_only = filled(D3DUSAGE_WRITEONLY, D3DPOOL_DEFAULT);
+    let new_index_buffer = || {
+        let ib = h.create_index_buffer(6, 0, D3DFMT_INDEX16, D3DPOOL_MANAGED);
+        ib.lock(0, 0, 0).write(&INDICES);
+        ib
+    };
+    let indices = new_index_buffer();
+    let indices_bound_last = new_index_buffer();
+    h.render_once(BLUE, |d| {
+        assert_eq!(d.set_indices(&indices), D3D_OK, "SetIndices");
+        for vb in [&same_frame, &managed, &write_only] {
+            assert_eq!(d.set_stream_source(0, vb, 0, stride()), D3D_OK);
+            assert_eq!(
+                d.draw_indexed_primitive(D3DPT_TRIANGLELIST, 0, 0, 3, 0, 1),
+                D3D_OK,
+                "DrawIndexedPrimitive"
+            );
+        }
+        assert_eq!(d.set_stream_source(0, &bound_last, 0, stride()), D3D_OK);
+        assert_eq!(d.set_indices(&indices_bound_last), D3D_OK, "SetIndices");
+        drop(same_frame);
+    });
+    h.render_once(BLUE, |_| {
+        drop(managed);
+        drop(indices);
+        drop(write_only);
+    });
+    let _ = h.read_pixel(1, 1);
+    let submissions = await_released_buffers(4);
+    let drawn = submissions[0];
+    assert_eq!(
+        submissions,
+        [drawn, drawn, drawn, drawn + 1],
+        "submissions waited for by a buffer released in the frame of its draw, then by a managed \
+         vertex buffer, a managed index buffer and a write-only one released in the next"
     );
 }
 

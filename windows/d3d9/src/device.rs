@@ -1766,11 +1766,16 @@ impl DeviceInner {
     /// it and every draw that bound it. A `Staged` buffer always takes that
     /// route: its backing may be packed, which no lease to native code holds,
     /// so one released while locked is kept here.
+    ///
+    /// The device buffer waits for the last submission that used it. When
+    /// `had_backing` is false, for a buffer that gave its backing up after an
+    /// upload, it waits for the frame of the release as well.
     pub fn retire_released_buffer(
         &mut self,
         buffer_id: BufferId,
         map_mode: BufferMapMode,
         backing: Option<PageBox>,
+        had_backing: bool,
         last_submit_seq: u64,
     ) {
         match (map_mode, backing) {
@@ -1784,7 +1789,12 @@ impl DeviceInner {
             )),
             (_, None) => {}
         }
-        self.push_control(crate::device::DestroyBufferOp { buffer_id });
+        let after = if had_backing {
+            last_submit_seq
+        } else {
+            self.current_seq
+        };
+        self.push_control(crate::device::DestroyBufferOp { buffer_id, after });
     }
 
     /// Count the device buffer of a buffer released with bytes it never uploaded toward the cap.

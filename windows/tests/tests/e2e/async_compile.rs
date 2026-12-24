@@ -18,9 +18,14 @@ use mtld3d_tests::{Harness, Surface, TexturedVertex, Vertex, assert_pixel_eq};
 use mtld3d_types::{
     D3D_OK, D3DBLEND_INVSRCALPHA, D3DBLEND_ONE, D3DBLEND_SRCALPHA, D3DBLEND_ZERO, D3DFMT_A8R8G8B8,
     D3DFVF_DIFFUSE, D3DFVF_TEX1, D3DFVF_XYZ, D3DGETDATA_FLUSH, D3DISSUE_BEGIN, D3DISSUE_END,
-    D3DLOCK_READONLY, D3DPOOL_DEFAULT, D3DPOOL_SYSTEMMEM, D3DPT_TRIANGLELIST,
+    D3DLOCK_READONLY, D3DPOOL_DEFAULT, D3DPOOL_MANAGED, D3DPOOL_SYSTEMMEM, D3DPT_TRIANGLELIST,
     D3DQUERYTYPE_OCCLUSION, D3DRS_ALPHABLENDENABLE, D3DRS_COLORWRITEENABLE, D3DRS_DESTBLEND,
-    D3DRS_LIGHTING, D3DRS_SRCBLEND, D3DTEXF_NONE, D3DUSAGE_RENDERTARGET,
+    D3DRS_LIGHTING, D3DRS_SRCBLEND, D3DTEXF_NONE, D3DUSAGE_RENDERTARGET, D3DUSAGE_WRITEONLY,
+};
+
+use super::{
+    buffers::{BUFFER_RELEASE_LOG_FILTER, await_released_buffers},
+    device::{run_in_private_log_child, running_as},
 };
 
 const ASYNC: &str = "shader.asyncCompile=true;shaderCache.enable=false";
@@ -175,6 +180,69 @@ fn a_draw_into_an_uncleared_target_is_built_before_its_frame_is_submitted() {
         RED,
         "a target the frame did not clear may be read for the rest of its life, \
          so its first draw is never left out",
+    );
+}
+
+/// The executable name the test of a release under a kept draw runs its workload under.
+const KEPT_DRAW_CHILD_NAME: &str = "buffer-release-under-kept-draw.exe";
+
+/// A buffer released while a draw of it still waits for its pipeline lives until that draw retires.
+///
+/// The buffer is filled in one frame. The next one draws it into a target
+/// whose draws are never left out, with a shader the device has not seen, and
+/// releases it at once. A write-only default buffer released with it waits
+/// for the frame of its release and so names that frame's submission, which
+/// the drawn buffer has to wait for too.
+#[test]
+fn a_buffer_released_under_a_kept_draw_waits_for_the_draw() {
+    if running_as(KEPT_DRAW_CHILD_NAME) {
+        release_under_kept_draw_workload();
+        return;
+    }
+    run_in_private_log_child(KEPT_DRAW_CHILD_NAME, BUFFER_RELEASE_LOG_FILTER);
+}
+
+/// Draw a managed buffer with a first-seen shader and release it in the same frame.
+fn release_under_kept_draw_workload() {
+    let h = async_device();
+    let rt = h.create_render_target(64, 64, D3DFMT_A8R8G8B8);
+    let stride = u32::try_from(size_of::<Vertex>()).expect("vertex stride fits u32");
+    let filled = |usage, pool| {
+        let vb = h.create_vertex_buffer(stride * 3, usage, D3DFVF_XYZ | D3DFVF_DIFFUSE, pool);
+        vb.lock(0, 0, 0).write(&covering_triangle(RED));
+        vb
+    };
+    let bound_last = filled(0, D3DPOOL_MANAGED);
+    let drawn = filled(0, D3DPOOL_MANAGED);
+    let write_only = filled(D3DUSAGE_WRITEONLY, D3DPOOL_DEFAULT);
+    h.render_once(BLUE, |_| {});
+    let backbuffer = h.render_target(0);
+    h.render_once(BLUE, |d| {
+        assert_eq!(d.set_render_target(0, &rt), D3D_OK, "bind the target");
+        assert_eq!(d.set_stream_source(0, &drawn, 0, stride), D3D_OK);
+        assert_eq!(
+            d.draw_primitive(D3DPT_TRIANGLELIST, 0, 1),
+            D3D_OK,
+            "DrawPrimitive"
+        );
+        assert_eq!(d.set_stream_source(0, &bound_last, 0, stride), D3D_OK);
+        assert_eq!(
+            d.set_render_target(0, &backbuffer),
+            D3D_OK,
+            "restore the back buffer"
+        );
+        drop(drawn);
+        drop(write_only);
+    });
+    assert_pixel_eq(
+        read_rt_pixel(&h, &rt, 32, 32),
+        RED,
+        "the kept draw reads the buffer released after it",
+    );
+    let submissions = await_released_buffers(2);
+    assert_eq!(
+        submissions[0], submissions[1],
+        "submission the drawn buffer waits for, and the one that carries the draw"
     );
 }
 

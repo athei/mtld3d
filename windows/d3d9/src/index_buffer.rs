@@ -452,7 +452,9 @@ unsafe fn finalize_index_buffer(this: *mut Direct3DIndexBuffer9) {
     // other reference can survive.
     let mut inner_box = unsafe { Box::from_raw(inner_ptr) };
     let retained = !frees_backing_at_release(inner_box.map_mode, inner_box.locks.is_open());
-    let current_box = inner_box.backing.release().filter(|_| retained);
+    let current_box = inner_box.backing.release();
+    let had_backing = current_box.is_some();
+    let current_box = current_box.filter(|_| retained);
     let IndexBufferInner {
         device_inner,
         buffer_id,
@@ -474,7 +476,13 @@ unsafe fn finalize_index_buffer(this: *mut Direct3DIndexBuffer9) {
         if !dirty.is_empty() {
             dev.count_release_before_upload(backing.padded_len());
         }
-        dev.retire_released_buffer(buffer_id, map_mode, current_box, last_submit_seq);
+        dev.retire_released_buffer(
+            buffer_id,
+            map_mode,
+            current_box,
+            had_backing,
+            last_submit_seq,
+        );
     }
     // SAFETY: both counters reached zero; `this` is the original
     // `Box::into_raw(Direct3DIndexBuffer9)` allocation.
