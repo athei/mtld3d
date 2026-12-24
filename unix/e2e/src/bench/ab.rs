@@ -841,10 +841,12 @@ fn run_round(
     let names: Vec<String> = benches.iter().map(|bench| bench.name.clone()).collect();
     let mut outcome = Outcome::default();
     let run = attribute::run_binary(&mut launcher, Some(names), 1, true, &mut outcome)?;
-    if run.outcome == BinaryOutcome::GpuHang {
+    if matches!(
+        run.outcome,
+        BinaryOutcome::GpuHang | BinaryOutcome::Deadlocked
+    ) {
         return Err(format!(
-            "the round under {}: the driver reported a GPU hang; no number after it can be \
-             trusted{}",
+            "the round under {}: the GPU hung; no number after it can be trusted{}",
             dir.display(),
             outcome.notes()
         ));

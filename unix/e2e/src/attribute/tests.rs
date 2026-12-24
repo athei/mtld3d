@@ -93,8 +93,10 @@ struct Scripted {
     layer: Option<&'static str>,
     /// Whether the `--list` process is one that does not exit.
     list_unreaped: bool,
-    /// What `spindump` printed of each process while it was silent.
+    /// What `spindump` printed of a process while it was silent.
     stacks: &'static str,
+    /// The first process `stacks` are of, counted from 1.
+    deadlocks_from: usize,
 }
 
 impl Scripted {
@@ -115,6 +117,7 @@ impl Scripted {
             layer: None,
             list_unreaped: false,
             stacks: "",
+            deadlocks_from: 1,
         }
     }
 }
@@ -150,7 +153,8 @@ impl Launcher for Scripted {
         }
         let reported = crate::run::is_gpu_hang_report(&script.stderr)
             || script.layer.is_some_and(crate::run::is_gpu_hang_report);
-        let deadlocked = is_deadlock(self.stacks, &[STACKS_PID.to_owned()]);
+        let deadlocked = self.launched.len() >= self.deadlocks_from
+            && is_deadlock(self.stacks, &[STACKS_PID.to_owned()]);
         Ok(ProcessEnd {
             pid: PID,
             kind: script.kind,
@@ -1122,16 +1126,17 @@ fn an_unreaped_process_reports_its_results_and_ends_the_binary() {
 /// What a leg of one process that ends as `kind`, with `stacks` in its record, comes to.
 ///
 /// The code is that of a leg cut short; `None` leaves it to the failed tests.
+/// The process had a test that failed and one that panicked.
 fn silent_leg(stacks: &'static str, kind: ExitKind) -> (Option<u8>, bool, Log) {
     let script = Script {
         kind,
-        ..unreaped_script("")
+        ..unreaped_script("thread 'b::three' panicked at src/lib.rs:1:1:\n")
     };
     let mut launcher = Scripted::new(&["a::one", "a::two", "b::three"], vec![script]);
     launcher.stacks = stacks;
     let mut log = Log::default();
     let run = run_binary(&mut launcher, None, 1, false, &mut log).unwrap();
-    let code = CutShort::of(&run.outcome).map(|cause| cause.verdict("scripted").1);
+    let code = CutShort::of(&run.outcome).map(|cause| cause.verdict("scripted", false).1);
     (code, run.failed, log)
 }
 
@@ -1146,10 +1151,51 @@ fn a_leg_in_the_paravirtual_drivers_deadlock_has_no_verdict() {
         let (code, _, log) = silent_leg(DEADLOCK, kind);
         assert_eq!(code, Some(3), "{kind:?}");
         assert_eq!(log.notes.len(), 1, "{:?}", log.notes);
-        let line = log.notes[0].lines().next().expect("a first line");
-        for part in ["paravirtual", "deadlocked", "athei/mtld3d#1484", "repeats"] {
-            assert!(line.contains(part), "{line}");
-        }
+        let mut lines = log.notes[0].lines();
+        assert_eq!(
+            lines.next(),
+            Some(
+                "Apple's paravirtual GPU driver deadlocked (athei/mtld3d#1484); the leg stopped \
+                 at this process, which has no verdict"
+            )
+        );
+        assert_eq!(
+            lines.next(),
+            Some("failed in it and not counted: a::two, b::three")
+        );
+        assert_eq!(log.results, [] as [TestResult; 0], "{kind:?}");
+    }
+}
+
+#[test]
+fn a_failure_before_the_deadlock_keeps_its_result() {
+    let silent = Duration::from_mins(2);
+    for kind in [
+        ExitKind::TimedOut(silent),
+        ExitKind::Unreaped(Cause::Silent(silent)),
+    ] {
+        let failed = Script {
+            stdout: "running 2 tests\n",
+            stderr: "thread 'a::one' panicked at src/lib.rs:1:1:\n".to_owned(),
+            layer: None,
+            kind: ExitKind::Code(101),
+        };
+        let deadlocked = Script {
+            stdout: "running 1 test\n",
+            stderr: String::new(),
+            layer: None,
+            kind,
+        };
+        let mut launcher = Scripted::new(&["a::one", "a::two"], vec![failed, deadlocked]);
+        launcher.deadlocks_from = 2;
+        launcher.stacks = DEADLOCK;
+        let mut log = Log::default();
+        let run = run_binary(&mut launcher, None, 1, false, &mut log).unwrap();
+        assert_eq!(run.outcome, BinaryOutcome::Deadlocked);
+        assert_eq!(run.processes, 2);
+        assert_eq!(verdicts(&log.results), [("a::one", "fail")]);
+        let code = CutShort::of(&run.outcome).map(|cause| cause.verdict("scripted", true).1);
+        assert_eq!(code, Some(1), "{kind:?}");
     }
 }
 

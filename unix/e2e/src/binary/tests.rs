@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
     attribute::{
-        BinaryOutcome, Launcher as _, ProcessEnd, Report, TestResult, Verdict, run_binary,
+        BinaryOutcome, GpuHang, Launcher as _, ProcessEnd, Report, TestResult, Verdict, run_binary,
     },
     run::{Cause, Exit, ExitKind, Loader},
 };
@@ -752,6 +752,32 @@ fn a_silent_process_leaves_its_state_and_the_log_its_child_has_open() {
         children.join("workload-77.log").exists(),
         "copied, since the child still writes it"
     );
+}
+
+/// How a process that runs `body` ends when each of its records shows the deadlock.
+fn end_after_a_deadlock(tag: &str, body: &str) -> ProcessEnd {
+    let mut records = 0;
+    let end = listing(tag, body, Duration::from_secs(4))
+        .run_recorded(None, 1, &mut |_| {}, &mut |_| {
+            records += 1;
+            true
+        })
+        .expect("an end");
+    assert_eq!(records, 1);
+    end
+}
+
+#[test]
+fn a_test_that_passes_after_the_record_ends_the_deadlock() {
+    let passes = "echo 'test a::two ... ok'\n";
+    let fails = "echo 'test a::one ... FAILED'\nexit 101\n";
+    let end = end_after_a_deadlock("went-on", &format!("sleep 3\n{passes}{fails}"));
+    assert_eq!(end.kind, ExitKind::Code(101));
+    assert_eq!(end.gpu_hang, None);
+    // Without it the failure is the harness's, of the child it killed.
+    let end = end_after_a_deadlock("child-killed", &format!("{passes}sleep 3\n{fails}"));
+    assert_eq!(end.kind, ExitKind::Code(101));
+    assert_eq!(end.gpu_hang, Some(GpuHang::Deadlocked));
 }
 
 #[test]

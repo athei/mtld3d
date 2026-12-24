@@ -127,6 +127,39 @@ fn both_sides_of_the_paravirtual_drivers_deadlock_are_needed() {
 }
 
 #[test]
+fn a_side_of_the_deadlock_seen_in_some_samples_only_does_not_count() {
+    let group = ["8684".to_owned()];
+    for frame in [RESIZE, RELEASE, "waiting for load [8684] thread 0x663d"] {
+        let passing = DEADLOCK
+            .lines()
+            .map(|line| {
+                if line.contains(frame) {
+                    line.replacen("*11 ", "*1 ", 1)
+                } else {
+                    line.to_owned()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_ne!(passing, DEADLOCK.trim_end(), "{frame}");
+        assert!(!is_deadlock(&passing, &group), "{frame}");
+    }
+}
+
+#[test]
+fn the_completion_thread_has_to_wait_for_the_thread_in_resize() {
+    let group = ["8672".to_owned(), "8684".to_owned()];
+    let (before, completion) = DEADLOCK
+        .split_once("\"IOGPU Completion\"")
+        .expect("the thread is there");
+    for holder in ["load [8672] thread 0x6622", "load [8684] thread 0x663"] {
+        let other = completion.replace("load [8684] thread 0x663d", holder);
+        let other = format!("{before}\"IOGPU Completion\"{other}");
+        assert!(!is_deadlock(&other, &group), "{holder}");
+    }
+}
+
+#[test]
 fn each_side_of_the_deadlock_counts_only_in_its_own_thread() {
     let group = ["8684".to_owned()];
     assert!(is_deadlock(DEADLOCK, &group));

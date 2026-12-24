@@ -200,10 +200,14 @@ on a fresh machine; "Pull requests" below says when.
 
 A deadlock of the CI machines' GPU driver (athei/mtld3d#1484) counts as such a
 hang, though the driver reports none. The runner reads it from the `spindump`
-of a silent process's record (below): a thread of the test's process group is
-in `AppleParavirtResourceHeap::resize`, and the kernel's `IOGPU Completion`
-thread in `AppleParavirtMemoryMap::releaseFromGPUPageTable`. A silent process
-whose record does not show both fails its test as before.
+of a silent process's record (below): in every sample the kernel's
+`IOGPU Completion` thread is in
+`AppleParavirtMemoryMap::releaseFromGPUPageTable` and waits for a thread of the
+test's process group that is in `AppleParavirtResourceHeap::resize`. The record
+no longer counts once a test passes after it. The results of the deadlocked
+process do not count, and the note names the tests that failed in it. A failure
+in an earlier process does count: the leg then ends with code 1 and is not
+re-run.
 
 When every test is accounted for but the process ends abnormally, the runner
 keeps its full captured stdout, stderr and exit status together in

@@ -165,26 +165,82 @@ pub fn record(pid: u32, dir: &Path, system_stacks: bool) -> Record {
 
 /// Whether `spindump` printed both sides of the paravirtual GPU driver's deadlock.
 ///
-/// One is a thread of a process in `members` in [`RESIZE`], the other the
-/// kernel's [`COMPLETION`] thread in [`RELEASE`]. Either alone is a thread
-/// at work.
+/// The kernel's [`COMPLETION`] thread is in [`RELEASE`] and waits for a
+/// thread that is in [`RESIZE`], in a process of `members`. Both functions
+/// are ordinary work too, so a frame counts only when it is in every sample
+/// of its thread.
 pub fn is_deadlock(spindump: &str, members: &[String]) -> bool {
-    let (mut process, mut thread) = ("", "");
-    let (mut resizes, mut releases) = (false, false);
+    let mut process = "";
+    let mut thread = SampledThread::default();
+    let mut resizing = BTreeSet::new();
+    let mut awaited = None;
     for line in spindump.lines() {
         if let Some(name) = line.strip_prefix("Process:") {
             process = name
                 .rsplit_once('[')
                 .and_then(|(_, pid)| pid.split_once(']'))
                 .map_or("", |(pid, _)| pid);
-            thread = "";
+            thread = SampledThread::default();
         } else if line.trim_start().starts_with("Thread 0x") {
-            thread = line;
+            thread = SampledThread::of(line);
+        } else if thread.stays_in(line) {
+            if line.contains(RESIZE) && members.iter().any(|member| member == process) {
+                resizing.insert(thread.id);
+            }
+            if process == KERNEL && thread.completes {
+                thread.releases |= line.contains(RELEASE);
+                if thread.releases {
+                    awaited = awaited_thread(line).or(awaited);
+                }
+            }
         }
-        resizes |= line.contains(RESIZE) && members.iter().any(|member| member == process);
-        releases |= line.contains(RELEASE) && process == KERNEL && thread.contains(COMPLETION);
     }
-    resizes && releases
+    awaited.is_some_and(|id| resizing.contains(id))
+}
+
+/// A thread of a `spindump` report, as far as it has been read.
+#[derive(Default)]
+struct SampledThread<'a> {
+    /// Its id, `0x` and hexadecimal digits.
+    id: &'a str,
+    /// In how many samples it is.
+    samples: &'a str,
+    /// Whether it is the [`COMPLETION`] thread.
+    completes: bool,
+    /// Whether it stays in [`RELEASE`].
+    releases: bool,
+}
+
+impl<'a> SampledThread<'a> {
+    /// The thread that `header` begins: `Thread <id> <names> <count> samples (<range>) ...`.
+    fn of(header: &'a str) -> Self {
+        Self {
+            id: header.split_whitespace().nth(1).unwrap_or_default(),
+            samples: header
+                .split_once(" samples (")
+                .and_then(|(before, _)| before.split_whitespace().next_back())
+                .unwrap_or_default(),
+            completes: header.contains(COMPLETION),
+            releases: false,
+        }
+    }
+
+    /// Whether `frame` is in every sample: `<count> <function> ...`, a kernel's after a `*`.
+    fn stays_in(&self, frame: &str) -> bool {
+        frame
+            .trim_start()
+            .trim_start_matches('*')
+            .split_whitespace()
+            .next()
+            == Some(self.samples)
+    }
+}
+
+/// The id at the end of a frame that is `(blocked by ... waiting for <process> thread <id>)`.
+fn awaited_thread(frame: &str) -> Option<&str> {
+    let (_, holder) = frame.split_once(" waiting for ")?;
+    let (_, id) = holder.rsplit_once(" thread ")?;
+    id.strip_suffix(')')
 }
 
 /// The lock on `path`, which one `spindump` of the machine at a time runs under.

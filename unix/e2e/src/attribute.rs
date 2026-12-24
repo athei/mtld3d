@@ -118,10 +118,7 @@ impl GpuHang {
     pub const fn describe(&self) -> &'static str {
         match self {
             Self::Reported => "the driver reported a GPU hang",
-            Self::Deadlocked => {
-                "Apple's paravirtual GPU driver deadlocked (athei/mtld3d#1484), for which CI \
-                 repeats the leg once"
-            }
+            Self::Deadlocked => "Apple's paravirtual GPU driver deadlocked (athei/mtld3d#1484)",
         }
     }
 }
@@ -231,8 +228,10 @@ pub struct TestResult {
 #[derive(Debug, PartialEq, Eq)]
 pub enum BinaryOutcome {
     Complete,
-    /// The GPU hung, so the leg has no verdict.
+    /// The driver reported a GPU hang, so the leg has no verdict.
     GpuHang,
+    /// The paravirtual GPU driver deadlocked, so the last process has no verdict.
+    Deadlocked,
     /// A process did not exit after it was killed, so no other may start.
     Unreaped,
 }
@@ -347,16 +346,23 @@ pub fn run_binary(
                 Event::Summary(summary) => round.summary = Some(summary),
             })?;
             let unreaped = matches!(end.kind, ExitKind::Unreaped(_));
-            if let Some(hang) = end.gpu_hang.as_ref().filter(|_| !unreaped) {
+            // A deadlocked process often cannot be reaped, and its results
+            // count no more for that.
+            let hang = end.gpu_hang.as_ref();
+            if let Some(hang) = hang.filter(|hang| !unreaped || **hang == GpuHang::Deadlocked) {
                 let kept = kept_stderr(launcher.keep_stderr(end.pid, &end.stderr));
                 report.note(&format!(
-                    "{}; the leg stopped at this process and has no verdict\n{kept}; its last \
-                     lines:\n{}\n{}",
+                    "{}; the leg stopped at this process, which has no verdict\n{}{kept}; its \
+                     last lines:\n{}\n{}",
                     hang.describe(),
+                    uncounted_failures(&round.finished, &end.stderr),
                     stderr_tail(&end.stderr),
                     kept_layer_log(launcher.keep_layer_log(end.pid))
                 ));
-                run.outcome = BinaryOutcome::GpuHang;
+                run.outcome = match hang {
+                    GpuHang::Reported => BinaryOutcome::GpuHang,
+                    GpuHang::Deadlocked => BinaryOutcome::Deadlocked,
+                };
                 return Ok(run);
             }
             let ran_something = !round.finished.is_empty();
@@ -724,6 +730,26 @@ fn running_tests(
     }
     running.retain(|name| !done.contains(name));
     running
+}
+
+/// The line that names the tests that failed in a process whose results do not count.
+///
+/// Empty when none did. A failed assertion ends the process before libtest
+/// reports the test, so the panic reports on `stderr` name some of them.
+fn uncounted_failures(finished: &[(String, Outcome)], stderr: &str) -> String {
+    let reported = finished
+        .iter()
+        .filter(|(_, outcome)| *outcome == Outcome::Failed)
+        .map(|(name, _)| name.clone());
+    let panicked = libtest::panicked_tests(stderr)
+        .into_iter()
+        .filter(|name| name.contains("::") && finished.iter().all(|(other, _)| other != name));
+    let names: Vec<String> = reported.chain(panicked).collect();
+    if names.is_empty() {
+        String::new()
+    } else {
+        format!("failed in it and not counted: {}\n", names.join(", "))
+    }
 }
 
 /// Note how the process `end` ended and keep its stderr and layer log.
