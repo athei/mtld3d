@@ -37,6 +37,11 @@
 //! someone reads the note.
 //! A driver GPU-hang report in either account ends the leg before attribution
 //! can launch another process, and both accounts are kept immediately.
+//! A process that did not exit after it was killed ends the leg too: the
+//! results it printed are reported, the tests running in it fail, and no
+//! other process starts. When the binary cannot list itself after a process
+//! ended with tests unaccounted for, the tests running in that process fail
+//! the same way, since no fresh process can run them again.
 //!
 //! One kind of test ends its process on purpose: it declares its name and
 //! the code it is about to exit with on stdout (see [`declared_exit`]), and
@@ -110,8 +115,8 @@ pub trait Launcher {
     ///
     /// # Errors
     ///
-    /// Returns a message when the binary cannot list itself.
-    fn list(&mut self) -> Result<Vec<String>, String>;
+    /// Returns why the binary did not list itself.
+    fn list(&mut self) -> Result<Vec<String>, ListError>;
 
     /// Keep the whole stderr of the process `pid`, and name the file it went to.
     ///
@@ -147,6 +152,25 @@ pub trait Launcher {
     fn keep_layer_log(&self, pid: u32) -> Result<LayerLog, String>;
 }
 
+/// Why a binary did not list its tests.
+#[derive(Debug)]
+pub enum ListError {
+    /// The `--list` process did not exit after it was killed, so no other may start.
+    Unreaped(String),
+    /// Anything else, with the reason.
+    Failed(String),
+}
+
+impl ListError {
+    /// The reason, whichever it is.
+    #[must_use]
+    pub fn message(self) -> String {
+        match self {
+            Self::Unreaped(message) | Self::Failed(message) => message,
+        }
+    }
+}
+
 /// What became of one test.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -171,6 +195,8 @@ pub enum BinaryOutcome {
     Complete,
     /// The driver reported a GPU hang, so the leg has no verdict.
     GpuHang,
+    /// A process did not exit after it was killed, so no other may start.
+    Unreaped,
 }
 
 /// What running a binary cost and whether anything in it failed.
@@ -191,6 +217,34 @@ pub trait Report {
     fn note(&mut self, note: &str);
 }
 
+/// Where the layer's own log of a dead process is kept and what it says about the end.
+pub fn kept_layer_log(kept: Result<LayerLog, String>) -> String {
+    match kept {
+        Ok(LayerLog {
+            path,
+            tail,
+            not_kept: None,
+        }) => format!("the layer's own log is kept as {}:\n{tail}", path.display()),
+        Ok(LayerLog {
+            path,
+            tail,
+            not_kept: Some(why),
+        }) => format!(
+            "the layer's own log is still {}, which its retention will remove ({why}):\n{tail}",
+            path.display()
+        ),
+        Err(why) => format!("the layer wrote no log of it ({why})"),
+    }
+}
+
+/// Where a dead process's whole stderr went, or why it could not be kept.
+pub fn kept_stderr(kept: Result<PathBuf, String>) -> String {
+    match kept {
+        Ok(path) => format!("its full stderr is in {}", path.display()),
+        Err(why) => format!("its full stderr could not be kept ({why})"),
+    }
+}
+
 /// One process's worth of results and the state the attribution needs.
 struct Round {
     finished: Vec<(String, Outcome)>,
@@ -205,8 +259,7 @@ struct Round {
 ///
 /// # Errors
 ///
-/// Returns a message when a process cannot be spawned, or the binary cannot
-/// list its tests after a process ended with some unaccounted for.
+/// Returns a message when a process cannot be spawned.
 pub fn run_binary(
     launcher: &mut dyn Launcher,
     selection: Option<Vec<String>>,
@@ -255,7 +308,8 @@ pub fn run_binary(
                 }
                 Event::Summary(summary) => round.summary = Some(summary),
             })?;
-            if end.gpu_hang {
+            let unreaped = matches!(end.kind, ExitKind::Unreaped(_));
+            if end.gpu_hang && !unreaped {
                 let kept = kept_stderr(launcher.keep_stderr(end.pid, &end.stderr));
                 report.note(&format!(
                     "the driver reported a GPU hang; the leg stopped at this process and has no \
@@ -269,7 +323,8 @@ pub fn run_binary(
             let ran_something = !round.finished.is_empty();
             let reported = u32::try_from(round.finished.len()).unwrap_or(u32::MAX);
             let before = done.len();
-            let declared = declared_exit(&end.stdout);
+            // An unreaped process has no exit code to judge a declared exit by.
+            let declared = declared_exit(&end.stdout).filter(|_| !unreaped);
             let ends_itself = declared.is_some();
             if let Some((name, code)) = declared {
                 let verdict = if end.kind == ExitKind::Code(code) {
@@ -300,6 +355,20 @@ pub fn run_binary(
                 report.result(TestResult { name, verdict });
             }
 
+            if unreaped {
+                run.failed = true;
+                let running =
+                    running_tests(&end, remaining.as_deref(), round.started.as_deref(), &done);
+                let kept = note_end(launcher, &end, None, &running, report);
+                fail_tests(&end, running, &kept, report);
+                run.outcome = if end.gpu_hang {
+                    BinaryOutcome::GpuHang
+                } else {
+                    BinaryOutcome::Unreaped
+                };
+                return Ok(run);
+            }
+
             let clean = ends_itself || (end.kind == ExitKind::Code(0) && round.summary.is_some());
             let counted = round.summary.as_ref().map_or(0, Summary::counted);
             // libtest's own tally, when it got that far, says whether anything
@@ -322,7 +391,17 @@ pub fn run_binary(
                 let narrowed = remaining.is_some();
                 let asked = match remaining.take() {
                     Some(names) => names,
-                    None => launcher.list()?,
+                    None => match listed_or_stop(
+                        launcher,
+                        &mut run,
+                        &end,
+                        round.started.as_deref(),
+                        &done,
+                        report,
+                    ) {
+                        Some((names, _)) => names,
+                        None => return Ok(run),
+                    },
                 };
                 let owed: Vec<String> = asked
                     .into_iter()
@@ -392,9 +471,24 @@ pub fn run_binary(
             }
 
             // The process ended with tests unaccounted for: which were in flight?
+            // Where the process's stderr went, once its end has been noted.
+            let mut noted = None;
             let listed = match remaining.take() {
                 Some(names) => names,
-                None => launcher.list()?,
+                None => match listed_or_stop(
+                    launcher,
+                    &mut run,
+                    &end,
+                    round.started.as_deref(),
+                    &done,
+                    report,
+                ) {
+                    Some((names, kept)) => {
+                        noted = Some(kept);
+                        names
+                    }
+                    None => return Ok(run),
+                },
             };
             let mut in_flight: Vec<String> = listed
                 .into_iter()
@@ -403,21 +497,18 @@ pub fn run_binary(
             if in_flight.is_empty() {
                 break;
             }
-            let kept = kept_stderr(launcher.keep_stderr(end.pid, &end.stderr));
             // The tests that had named themselves and never reported a result:
             // exactly what was running on the threads when the process ended.
             let mut running: Vec<String> = announced(&end.stderr)
                 .into_iter()
                 .filter(|name| in_flight.contains(name))
                 .collect();
-            report.note(&format!(
-                "the process ended with {reason}; {} of its tests unaccounted for\n\
-                 {}{kept}; its last lines:\n{}\n{}",
-                in_flight.len(),
-                in_flight_line(&running),
-                stderr_tail(&end.stderr),
-                kept_layer_log(launcher.keep_layer_log(end.pid))
-            ));
+            let kept = if let Some(kept) = noted {
+                report.note(&format!("{} of its tests unaccounted for", in_flight.len()));
+                kept
+            } else {
+                note_end(launcher, &end, Some(in_flight.len()), &running, report)
+            };
             let named = libtest::panicked_tests(&end.stderr)
                 .into_iter()
                 .find(|name| in_flight.contains(name));
@@ -533,6 +624,111 @@ pub fn run_binary(
     Ok(run)
 }
 
+/// The binary's list with where the stderr of `end` went, or `None` when there is no list.
+///
+/// `None` leaves `run` failed. The list is asked for after the process `end`,
+/// whose account is noted first: a `--list` can hang for the whole watchdog
+/// timeout and a job cancelled meanwhile must already hold it. Without a list
+/// nothing runs again, so the tests running in `end` fail, and a binary with
+/// none to name fails as a whole.
+fn listed_or_stop(
+    launcher: &mut dyn Launcher,
+    run: &mut BinaryRun,
+    end: &ProcessEnd,
+    started: Option<&str>,
+    done: &BTreeSet<String>,
+    report: &mut dyn Report,
+) -> Option<(Vec<String>, String)> {
+    let running = running_tests(end, None, started, done);
+    let kept = note_end(launcher, end, None, &running, report);
+    let error = match launcher.list() {
+        Ok(names) => return Some((names, kept)),
+        Err(error) => error,
+    };
+    run.failed = true;
+    if matches!(error, ListError::Unreaped(_)) {
+        run.outcome = BinaryOutcome::Unreaped;
+    }
+    let none_running = running.is_empty();
+    fail_tests(end, running, &kept, report);
+    let message = error.message();
+    report.note(&format!("the binary's tests left are not run: {message}"));
+    if none_running {
+        report.result(TestResult {
+            name: "(tests left unrun)".to_owned(),
+            verdict: Verdict::Failed(message),
+        });
+    }
+    None
+}
+
+/// The tests running in the process `end` when it ended.
+///
+/// Those are the tests without a result in `done` that had named themselves,
+/// that libtest had `started`, or that a panic report names. A panicking
+/// thread is a test's when its name is in `selection` (`None` = the whole
+/// binary, where a libtest path has a `::`).
+fn running_tests(
+    end: &ProcessEnd,
+    selection: Option<&[String]>,
+    started: Option<&str>,
+    done: &BTreeSet<String>,
+) -> Vec<String> {
+    let mut running = announced(&end.stderr);
+    let panicked = libtest::panicked_tests(&end.stderr)
+        .into_iter()
+        .filter(|name| selection.map_or_else(|| name.contains("::"), |names| names.contains(name)));
+    for name in started.map(str::to_owned).into_iter().chain(panicked) {
+        if !running.contains(&name) {
+            running.push(name);
+        }
+    }
+    running.retain(|name| !done.contains(name));
+    running
+}
+
+/// Note how the process `end` ended and keep its stderr and layer log.
+///
+/// Returns what says where its stderr went.
+fn note_end(
+    launcher: &dyn Launcher,
+    end: &ProcessEnd,
+    unaccounted: Option<usize>,
+    running: &[String],
+    report: &mut dyn Report,
+) -> String {
+    let hang = if end.gpu_hang {
+        "the driver reported a GPU hang; "
+    } else {
+        ""
+    };
+    let unaccounted = unaccounted.map_or_else(String::new, |count| {
+        format!("; {count} of its tests unaccounted for")
+    });
+    let kept = kept_stderr(launcher.keep_stderr(end.pid, &end.stderr));
+    report.note(&format!(
+        "{hang}the process ended with {}{unaccounted}\n{}{kept}; its last lines:\n{}\n{}",
+        end.kind.describe(),
+        in_flight_line(running),
+        stderr_tail(&end.stderr),
+        kept_layer_log(launcher.keep_layer_log(end.pid))
+    ));
+    kept
+}
+
+/// Report each of `running`, the tests the process `end` took with it, as failed.
+fn fail_tests(end: &ProcessEnd, running: Vec<String>, kept: &str, report: &mut dyn Report) {
+    let reason = end.kind.describe();
+    for name in running {
+        let detail = libtest::panic_report(&end.stderr, &name)
+            .unwrap_or_else(|| format!("the process ended ({reason}) while this test ran; {kept}"));
+        report.result(TestResult {
+            name,
+            verdict: Verdict::Failed(detail),
+        });
+    }
+}
+
 /// The tests that named themselves on `stderr`, each once, in the order they first did.
 ///
 /// A test names itself on every thread it creates a device from, and its
@@ -557,34 +753,6 @@ fn in_flight_line(running: &[String]) -> String {
         return String::new();
     }
     format!("in flight when it ended: {}\n", running.join(", "))
-}
-
-/// Where the layer's own log of a dead process is kept and what it says about the end.
-fn kept_layer_log(kept: Result<LayerLog, String>) -> String {
-    match kept {
-        Ok(LayerLog {
-            path,
-            tail,
-            not_kept: None,
-        }) => format!("the layer's own log is kept as {}:\n{tail}", path.display()),
-        Ok(LayerLog {
-            path,
-            tail,
-            not_kept: Some(why),
-        }) => format!(
-            "the layer's own log is still {}, which its retention will remove ({why}):\n{tail}",
-            path.display()
-        ),
-        Err(why) => format!("the layer wrote no log of it ({why})"),
-    }
-}
-
-/// Where a dead process's whole stderr went, or why it could not be kept.
-fn kept_stderr(kept: Result<PathBuf, String>) -> String {
-    match kept {
-        Ok(path) => format!("its full stderr is in {}", path.display()),
-        Err(why) => format!("its full stderr could not be kept ({why})"),
-    }
 }
 
 /// The test that ended its own process and the exit code it declared.

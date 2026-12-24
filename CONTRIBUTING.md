@@ -145,7 +145,8 @@ failures among them, are counted as not run, so the total covers that
 binary's selection; each binary after it is one `SKIP <binary>::` line,
 uncounted. After a GPU hang the leg has no verdict (exit code 3, below), and
 its total counts only the results of the processes that ended before the
-hung one: what the hung process reported is neither printed nor counted.
+hung one: what the hung process reported is neither printed nor counted,
+unless it did not exit (below).
 
 A process that ends with tests unaccounted for leaves its whole stderr in the
 same directory as `<binary>-<pid>.stderr`, and every line the runner prints
@@ -168,13 +169,26 @@ the process printed after it.
 
 Process cleanup has one two-second budget from the first termination or cleanup
 attempt, including signal-error retries and the final reap. The leader stays
-unreaped until the last group signal. If cleanup cannot establish exit and reap,
-the runner reports the unresolved PID and exits immediately with infrastructure
-code 2. A survivor may still be running: macOS adopts the remaining children and
-owns their eventual reap. No background thread survives the runner to do that
-work. This bounds the runner's wait/retry loops, subject to scheduling, syscalls
-and diagnostic output; the kernel can also delay process exit while closing
-file descriptors. No further binary runs after this failure.
+unreaped until the last group signal. If cleanup cannot establish exit and
+reap, the process is unreaped: the runner names its PID, prints the `ps` state
+of it and its children (`E` is a process in its exit), reports the results it
+had delivered, fails the tests that were running in it, keeps its `.stderr` and
+`.layer-log`, and fails the leg with `e2e: UNREAPED in <binary>` and exit code
+2. When the driver had reported a GPU hang the line is the `e2e: GPU HANG in`
+one and the code 3. No further process starts, so no further binary runs. A
+survivor may still be running: macOS adopts the remaining children and owns
+their eventual reap. No background thread survives the runner to do that work.
+This bounds the runner's wait/retry loops, subject to scheduling, syscalls and
+diagnostic output; the kernel can also delay process exit while closing file
+descriptors. A failure with no process to report on, such as a reader thread
+that did not start, still exits at once with code 2.
+
+A binary that cannot list itself after a process ended with tests unaccounted
+for (`--list` hangs, fails or does not exit) has no fresh process to run them
+in: the tests running in that process fail, the process is noted with its kept
+files, and with no such test the binary's rest fails as one
+`<binary>::(tests left unrun)`. CI re-runs none of these; only a GPU hang is
+re-run ("Pull requests").
 
 An explicit driver GPU-hang report ends the leg with exit code 3 and no
 verdict, even under `FAIL_FAST=0` or when the process itself exits cleanly.
