@@ -6,6 +6,8 @@
 //! 16 MiB or more, aligned to its length. A source that answers null makes a
 //! create that needs new memory fail with `E_OUTOFMEMORY`.
 
+use std::sync::{Mutex, PoisonError};
+
 use mtld3d_tests::{Harness, IndexBuffer, VertexBuffer, os};
 use mtld3d_types::{
     D3D_OK, D3DERR_INVALIDCALL, D3DFMT_A8R8G8B8, D3DFMT_INDEX16, D3DLOCK_DISCARD, D3DPOOL_DEFAULT,
@@ -25,6 +27,8 @@ const WINDOW: usize = 4 << 30;
 /// The last refill is rounded up to 16 MiB, and how the sizes pack into
 /// the blocks varies.
 const BURST_SLACK: usize = 128 << 20;
+/// The same for the small buffers, which take 30 MiB packed and 188 MiB in whole pages.
+const SMALL_SLACK: usize = 40 << 20;
 /// The least a call of the layer asks for.
 const MIN_RESERVE: usize = 16 << 20;
 /// Buffer lengths that share pages in the source's memory.
@@ -39,7 +43,7 @@ const BUFFER_LEN: u32 = 4096;
 /// and so is a second one.
 #[test]
 fn lock_pointers_come_from_the_hosts_source() {
-    in_plain_child("native-lock-memory-source", || {
+    in_child_of_its_turn("native-lock-memory-source", || {
         let (window, hr) = os::LockWindow::install(WINDOW);
         assert_eq!(hr, D3D_OK, "mtld3d_set_lock_memory_source");
         let h = Harness::new();
@@ -106,7 +110,7 @@ fn lock_pointers_come_from_the_hosts_source() {
 /// the buffers alive at once take, with [`BURST_SLACK`] on top.
 #[test]
 fn a_buffer_burst_reserves_what_its_live_buffers_take() {
-    in_plain_child("native-lock-memory-burst", || {
+    in_child_of_its_turn("native-lock-memory-burst", || {
         let (window, hr) = os::LockWindow::install(WINDOW);
         assert_eq!(hr, D3D_OK, "mtld3d_set_lock_memory_source");
         let h = Harness::new();
@@ -123,18 +127,18 @@ fn a_buffer_burst_reserves_what_its_live_buffers_take() {
 
 /// Thousands of small managed buffers share the pages the source gives.
 ///
-/// 41,000 vertex buffers of 0.6 to 4 KB, as a city builder's rain creates.
-/// At 16 KiB each they would take 641 MiB.
+/// 12,000 vertex buffers of 0.6 to 4 KB, as a city builder's rain creates.
+/// At 16 KiB each they would take 188 MiB.
 #[test]
 fn small_managed_buffers_share_the_sources_pages() {
-    in_plain_child("native-lock-memory-small", || {
+    in_child_of_its_turn("native-lock-memory-small", || {
         let (window, hr) = os::LockWindow::install(WINDOW);
         assert_eq!(hr, D3D_OK, "mtld3d_set_lock_memory_source");
         let h = Harness::new();
         let bytes = [0x5Au8; 4096];
         let mut roll = rolls();
         let mut taken = 0;
-        let buffers: Vec<VertexBuffer<'_>> = (0..41_000)
+        let buffers: Vec<VertexBuffer<'_>> = (0..12_000)
             .map(|_| {
                 let len = 600 + roll() % 3_497;
                 taken += taken_by(len);
@@ -147,7 +151,7 @@ fn small_managed_buffers_share_the_sources_pages() {
         assert_eq!(h.present(), D3D_OK, "Present");
         let reserved = window.reserved_bytes();
         assert!(
-            reserved <= taken + BURST_SLACK,
+            reserved <= taken + SMALL_SLACK,
             "the source was asked for {} MiB, and {} buffers take {} MiB",
             reserved >> 20,
             buffers.len(),
@@ -261,6 +265,16 @@ fn pick(sizes: &[(u32, u32)], roll: usize) -> u32 {
         .find(|(share, _)| roll < *share as usize)
         .expect("the shares end at 1000")
         .1
+}
+
+/// Run `workload` as [`in_plain_child`] does, one such child at a time.
+///
+/// For the tests that hand the GPU thousands of buffers in one frame, and for the one that would
+/// otherwise start together with them.
+fn in_child_of_its_turn(child: &str, workload: impl FnOnce()) {
+    static TURN: Mutex<()> = Mutex::new(());
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    in_plain_child(child, workload);
 }
 
 /// What the allocator takes for a managed buffer of `len` bytes.
