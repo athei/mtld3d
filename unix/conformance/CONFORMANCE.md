@@ -415,6 +415,15 @@ record. A knob, where one makes sense, is named with its default.
   surface keeps its stencil. Sites: `z_range_test` and `texdepth_test`
   below, and `d3d8/visual.c/z_range_test`. No knob: the gates are
   compile-time constants in `windows/core/src/passes.rs`.
+- **A multisampled `D3DSWAPEFFECT_DISCARD` back buffer starts a frame on
+  opaque black when nothing clears it.** D3D9 leaves the contents undefined
+  after `Present`, so no conformance site covers it. A submission that draws
+  into the back buffer and presents it resolves it and drops the samples,
+  since storing them writes the whole multisampled texture every frame (59 MB
+  at 2560x1440 and 4x). Samples an earlier submission of the frame stored
+  stay when the presenting one draws nothing, and then load. Without
+  multisampling the first pass loads an earlier frame, which is what DXVK
+  shows in both cases. Black is the colour a new back buffer holds. No knob.
 - **A partial `Lock` of a dynamic vertex buffer without
   `D3DLOCK_DISCARD` returns a pointer into memory a queued draw may still
   read.** D3D9 keeps the game's writes from landing under a draw the GPU has
@@ -635,10 +644,10 @@ record. A knob, where one makes sense, is named with its default.
   inline stalls that frame by as much; building it on a worker thread and
   leaving the draw out until it lands trades one or two frames of a missing
   draw for no stall. A draw is left out only when every colour target its
-  pass attaches is the discard-effect back buffer or was cleared whole in
-  this frame and the one before, and the depth and stencil planes it tests
-  or writes were cleared in both frames too: those are rebuilt every frame,
-  so the draw appears once its build lands. One clear does not qualify,
+  pass attaches, the back buffer included, was cleared whole in this frame
+  and the one before, and the depth and stencil planes it tests or writes
+  were cleared in both frames too: those are rebuilt every frame, so the
+  draw appears once its build lands. One clear does not qualify,
   because a target cleared and drawn once, at load, is cleared exactly when
   its shaders are cold. A draw into any other target, and every draw while
   an occlusion query counts, is kept in its frame, whose submission waits
@@ -647,7 +656,13 @@ record. A knob, where one makes sense, is named with its default.
   read can miss a skipped draw (one more per `StretchRect` or mid-frame
   flush on the way to the kept target), and a read-back to system memory,
   such as a screenshot, sees the frame as drawn, skipped draws included. The
-  runner pins the knob off, so no site observes it. Knob:
+  discard-effect back buffer does not count as kept content here: a picture
+  first drawn into a target cleared every frame and then put on an uncleared
+  back buffer once can stay missing until it is drawn again. So can a
+  picture drawn in the last of several cleared frames, when the frames after
+  it no longer clear the target: two clears in a row are evidence of a
+  rebuilt target, not proof. The runner pins the knob off, so no site
+  observes it. Knob:
   `shader.asyncCompile`, default `true`.
 - **`GetRenderTargetData` from an X render target into its A counterpart
   copies the padding as alpha.** An X8R8G8B8 render target read into an
@@ -812,9 +827,8 @@ record. A knob, where one makes sense, is named with its default.
   not a front buffer.** A swap chain created with `D3DSWAPEFFECT_COPY`, or
   windowed with `D3DSWAPEFFECT_DISCARD` and one back buffer, keeps one
   back-buffer texture, which the presenter reads into the drawable, and no
-  copy of the presented image: once the next frame writes the back buffer
-  (its first pass under `D3DSWAPEFFECT_DISCARD` opens `DontCare`), that
-  image exists nowhere the layer can read. The front-buffer read is queued
+  copy of the presented image: once the next frame writes the back buffer,
+  that image exists nowhere the layer can read. The front-buffer read is queued
   at the call's place in the frame, so a call after `Present` and before the
   next frame first writes the back buffer returns the presented image, and a
   call after that write returns the frame being drawn. D3D9 returns the

@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use mtld3d_core::{async_compile::TicketSource, dxso::parse};
+use mtld3d_core::{async_compile::TicketSource, dxso::parse, passes::BackbufferContents};
 
 use super::*;
 
@@ -165,22 +165,41 @@ fn push_sends_primary_pipelines_ahead_and_siblings_with_the_libraries() {
     assert_eq!(order, [primary, library, sibling]);
 }
 
-/// A draw through a `NULL` render target 0 is judged by its depth and stencil planes alone.
+/// The texture handle `raw`, never dereferenced since these tests submit nothing.
+fn target(raw: u64) -> MetalHandle<MTLTextureKind> {
+    // SAFETY: tests; an opaque attachment value that nothing dereferences.
+    unsafe { MetalHandle::new(raw) }
+}
+
+/// The back buffer of [`with_encoder`]'s frame.
+fn back_buffer() -> MetalHandle<MTLTextureKind> {
+    target(0x1000)
+}
+
+/// The depth-stencil attachment of [`with_encoder`]'s frame.
+fn depth() -> MetalHandle<MTLTextureKind> {
+    target(0x2000)
+}
+
+/// Bind `color` as a 640x480 render target 0.
+fn bind_color(enc: &mut FrameEncoder, color: MetalHandle<MTLTextureKind>) {
+    enc.pass_state.set_color_render_target(
+        color,
+        640,
+        480,
+        mtld3d_shared::mtl::PixelFormat::Bgra8Unorm,
+        mtld3d_core::render_scale::RenderScale::IDENTITY,
+    );
+}
+
+/// Run `body` on an encoder in a frame whose back buffer starts with `contents`.
 ///
-/// Its pass attaches no colour target, so the skip test answers yes once the
-/// depth and stencil planes it draws into were cleared whole in this frame
-/// and the one before, and no while either plane was cleared in one frame
-/// only. A real render target 0 that no clear reached keeps every draw, its
-/// depth planes rebuilt or not.
-#[test]
-fn a_null_render_target_0_is_judged_by_its_depth_and_stencil_planes() {
+/// Skipped with a note where the host has no Metal device.
+fn with_encoder(contents: BackbufferContents, body: impl FnOnce(&mut FrameEncoder)) {
     use std::sync::atomic::AtomicU64;
 
     use mtld3d_core::{
-        config::Mtld3dConfig,
-        gpu_caps::GpuCaps,
-        passes::{BackbufferContents, FrameReset},
-        render_scale::RenderScale,
+        config::Mtld3dConfig, gpu_caps::GpuCaps, passes::FrameReset, render_scale::RenderScale,
     };
     use mtld3d_shared::{
         clock_calibration::ClockCalibration, mtl::PixelFormat, record_handle::DeviceRecordHandle,
@@ -219,66 +238,118 @@ fn a_null_render_target_0_is_judged_by_its_depth_and_stencil_planes() {
         crate::encoder::NativeSubmitSpawner,
     )
     .expect("an encoder on the default device");
-    // SAFETY: tests; opaque attachment values, never dereferenced since nothing is submitted.
-    let back_buffer = unsafe { MetalHandle::new(0x1000) };
-    // SAFETY: as above.
-    let depth = unsafe { MetalHandle::new(0x2000) };
-    // SAFETY: as above.
-    let colour = unsafe { MetalHandle::new(0x3000) };
     enc.pass_state.reset_frame(&FrameReset {
-        backbuffer: back_buffer,
+        backbuffer: back_buffer(),
         backbuffer_srgb: MetalHandle::NULL,
         backbuffer_msaa: MetalHandle::NULL,
         backbuffer_msaa_srgb: MetalHandle::NULL,
         backbuffer_sample_count: 1,
         backbuffer_size: (640, 480),
         backbuffer_format: PixelFormat::Bgra8Unorm,
-        backbuffer_contents: BackbufferContents::Preserved,
-        depth_texture: depth,
+        backbuffer_contents: contents,
+        depth_texture: depth(),
         depth_size: (640, 480),
         depth_has_stencil: true,
         render_scale: RenderScale::IDENTITY,
         continues_frame: false,
         discard_depth_stencil: false,
     });
-    let planes = ClearPlanes::DEPTH | ClearPlanes::STENCIL;
-    enc.pass_state.set_color_render_target(
-        MetalHandle::NULL,
-        640,
-        480,
-        PixelFormat::R8Unorm,
-        RenderScale::IDENTITY,
-    );
-
-    enc.cleared_targets.begin_frame(back_buffer);
-    enc.cleared_targets.record(depth, 0, planes);
-    assert!(!enc.targets_rebuilt(planes), "both planes cleared once");
-    enc.cleared_targets.begin_frame(back_buffer);
-    enc.cleared_targets.record(depth, 0, ClearPlanes::DEPTH);
-    assert!(
-        !enc.targets_rebuilt(planes),
-        "the stencil plane cleared in one frame only"
-    );
-    assert!(
-        enc.targets_rebuilt(ClearPlanes::DEPTH),
-        "the depth plane cleared in both frames"
-    );
-    enc.cleared_targets.record(depth, 0, ClearPlanes::STENCIL);
-    assert!(
-        enc.targets_rebuilt(planes),
-        "both planes cleared in both frames"
-    );
-
-    enc.pass_state.set_color_render_target(
-        colour,
-        640,
-        480,
-        PixelFormat::Bgra8Unorm,
-        RenderScale::IDENTITY,
-    );
-    assert!(
-        !enc.targets_rebuilt(planes),
-        "a colour target no clear reached keeps the draw"
-    );
+    body(&mut enc);
     enc.shutdown_cleanup();
+}
+
+/// A draw through a `NULL` render target 0 is judged by its depth and stencil planes alone.
+///
+/// Its pass attaches no colour target, so the skip test answers yes once the
+/// depth and stencil planes it draws into were cleared whole in this frame
+/// and the one before, and no while either plane was cleared in one frame
+/// only. A real render target 0 that no clear reached keeps every draw, its
+/// depth planes rebuilt or not.
+#[test]
+fn a_null_render_target_0_is_judged_by_its_depth_and_stencil_planes() {
+    with_encoder(BackbufferContents::Preserved, |enc| {
+        let planes = ClearPlanes::DEPTH | ClearPlanes::STENCIL;
+        enc.pass_state.set_color_render_target(
+            MetalHandle::NULL,
+            640,
+            480,
+            mtld3d_shared::mtl::PixelFormat::R8Unorm,
+            mtld3d_core::render_scale::RenderScale::IDENTITY,
+        );
+
+        enc.cleared_targets.begin_frame(back_buffer());
+        enc.cleared_targets.record(depth(), 0, planes);
+        assert!(!enc.targets_rebuilt(planes), "both planes cleared once");
+        enc.cleared_targets.begin_frame(back_buffer());
+        enc.cleared_targets.record(depth(), 0, ClearPlanes::DEPTH);
+        assert!(
+            !enc.targets_rebuilt(planes),
+            "the stencil plane cleared in one frame only"
+        );
+        assert!(
+            enc.targets_rebuilt(ClearPlanes::DEPTH),
+            "the depth plane cleared in both frames"
+        );
+        enc.cleared_targets.record(depth(), 0, ClearPlanes::STENCIL);
+        assert!(
+            enc.targets_rebuilt(planes),
+            "both planes cleared in both frames"
+        );
+
+        bind_color(enc, target(0x3000));
+        assert!(
+            !enc.targets_rebuilt(planes),
+            "a colour target no clear reached keeps the draw"
+        );
+    });
+}
+
+/// A draw into the back buffer is judged by the back buffer's clears under every swap effect.
+#[test]
+fn a_back_buffer_draw_is_judged_by_its_clears() {
+    for contents in [BackbufferContents::Undefined, BackbufferContents::Preserved] {
+        with_encoder(contents, |enc| {
+            bind_color(enc, back_buffer());
+            enc.cleared_targets.begin_frame(back_buffer());
+            assert!(
+                !enc.targets_rebuilt(ClearPlanes::empty()),
+                "a back buffer no clear reached shows an earlier frame, so it keeps the draw"
+            );
+            enc.note_color_targets_cleared();
+            assert!(
+                !enc.targets_rebuilt(ClearPlanes::empty()),
+                "cleared in one frame only"
+            );
+            enc.cleared_targets.begin_frame(back_buffer());
+            enc.note_color_targets_cleared();
+            assert!(
+                enc.targets_rebuilt(ClearPlanes::empty()),
+                "cleared in both frames"
+            );
+        });
+    }
+}
+
+/// A target copied onto part of an uncleared back buffer is kept only where that buffer is.
+///
+/// Under the discard swap effect the copy marks nothing, so draws into the
+/// target may still be left out; under `FLIP` and `COPY` they wait.
+#[test]
+fn a_copy_onto_an_uncleared_back_buffer_marks_its_source_unless_discarded() {
+    let scratch = target(0x3000);
+    for (contents, marked) in [
+        (BackbufferContents::Undefined, false),
+        (BackbufferContents::Preserved, true),
+    ] {
+        with_encoder(contents, |enc| {
+            enc.cleared_targets.begin_frame(back_buffer());
+            enc.note_stretch_copy(&StretchCopyTargets {
+                src: scratch,
+                dst: back_buffer(),
+                dst_subresource: 0,
+                whole_color_dst: false,
+            });
+            assert_eq!(enc.cleared_targets.feeds_persistent(scratch), marked);
+        });
+    }
 }

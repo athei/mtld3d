@@ -5,19 +5,31 @@
 //! index's image down one index: index 0 becomes the front buffer, the front
 //! buffer becomes the last index. A render target bound to an index draws into
 //! that index's current image.
+//!
+//! A frame that draws part of back buffer 0 without clearing it shows an
+//! earlier frame in the rest, on a chain that flips and on one that copies.
 
-use mtld3d_tests::{Factory, Harness, HarnessConfig, Surface, assert_pixel_eq};
+use mtld3d_tests::{
+    Factory, Harness, HarnessConfig, Surface, assert_pixel_eq, render_scale_is_identity,
+};
 use mtld3d_types::{
-    D3D_OK, D3DERR_INVALIDCALL, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_2_SAMPLES, D3DPRESENT_PARAMETERS,
-    D3DRECT, D3DSWAPEFFECT_DISCARD, D3DSWAPEFFECT_FLIPEX, D3DTEXF_LINEAR, D3DTEXF_POINT,
+    D3D_OK, D3DERR_INVALIDCALL, D3DFMT_A8R8G8B8, D3DFMT_X8R8G8B8, D3DMULTISAMPLE_2_SAMPLES,
+    D3DMULTISAMPLE_4_SAMPLES, D3DPRESENT_PARAMETERS, D3DRECT, D3DSWAPEFFECT_DISCARD,
+    D3DSWAPEFFECT_FLIPEX, D3DTEXF_LINEAR, D3DTEXF_NONE, D3DTEXF_POINT,
 };
 
-use crate::render_target::read_surface_pixel;
+use crate::{
+    implicit_surface::{
+        assert_the_corner_draw, draw_corner_of_the_back_buffer, draw_over_render_target_0,
+    },
+    render_target::read_surface_pixel,
+};
 
 const RED: u32 = 0xFFFF_0000;
 pub const GREEN: u32 = 0xFF00_FF00;
 const BLUE: u32 = 0xFF00_00FF;
 const GREY: u32 = 0xFF80_8080;
+const BLACK: u32 = 0xFF00_0000;
 
 /// A windowed `D3DSWAPEFFECT_DISCARD` device with `back_buffers` back buffers.
 pub fn discard_chain(back_buffers: u32) -> Harness {
@@ -441,4 +453,103 @@ fn a_reset_that_changes_the_back_buffer_count_rebuilds_the_chain() {
         BLUE,
         "one back buffer keeps what it drew",
     );
+}
+
+/// A partial draw with no clear keeps the presented frame on a `DISCARD` chain that copies.
+///
+/// The chain has one texture, so the frame after a `Present` draws over the
+/// frame that was presented.
+#[test]
+fn a_partial_frame_without_a_clear_keeps_the_presented_frame() {
+    let h = discard_chain(1);
+    draw_over_render_target_0(&h, BLUE);
+    assert_eq!(h.present(), D3D_OK, "present the blue frame");
+    draw_corner_of_the_back_buffer(&h, RED, GREEN);
+    assert_the_corner_draw(&h, GREEN, BLUE, render_scale_is_identity());
+}
+
+/// A partial draw with no clear keeps the frame its buffer last held on a chain that flips.
+///
+/// Two back buffers and a front buffer: the fourth frame draws into the
+/// texture the first was presented from. The next frame draws into the
+/// second one's.
+#[test]
+fn a_partial_frame_without_a_clear_keeps_the_frame_its_buffer_held() {
+    let h = discard_chain(2);
+    for color in [BLUE, GREY, RED] {
+        draw_over_render_target_0(&h, color);
+        assert_eq!(h.present(), D3D_OK, "present {color:#010x}");
+    }
+    for kept in [BLUE, GREY] {
+        draw_corner_of_the_back_buffer(&h, RED, GREEN);
+        assert_the_corner_draw(&h, GREEN, kept, render_scale_is_identity());
+        assert_eq!(h.present(), D3D_OK, "present over {kept:#010x}");
+    }
+}
+
+/// The first frame after creation and after a `Reset` that rebuilds the chain draws over black.
+#[test]
+fn a_partial_first_frame_without_a_clear_draws_over_black() {
+    let h = discard_chain(1);
+    draw_corner_of_the_back_buffer(&h, RED, GREEN);
+    assert_the_corner_draw(&h, GREEN, BLACK, render_scale_is_identity());
+    assert_eq!(h.present(), D3D_OK, "present");
+    let (width, height) = h.dims();
+    let mut pp = two_buffer_params(&h, width, height);
+    assert_eq!(h.reset_params(&mut pp), D3D_OK, "Reset to two back buffers");
+    draw_corner_of_the_back_buffer(&h, RED, GREEN);
+    assert_the_corner_draw(&h, GREEN, BLACK, render_scale_is_identity());
+}
+
+/// A partial draw with no clear on a multisampled back buffer whose samples `Present` dropped.
+///
+/// The submission that presents a multisampled `DISCARD` back buffer drops the
+/// samples it drew, so the next frame draws over black. The first frame is
+/// read back and drawn again before its `Present`: the read-back stores blue
+/// samples, so a load of the dropped ones could show them.
+#[test]
+fn a_multisampled_partial_frame_without_a_clear_draws_over_black() {
+    partial_multisampled_frame(true, BLACK);
+}
+
+/// A partial draw with no clear on a multisampled back buffer that kept its samples.
+///
+/// The read-back stores the samples, and the submission that presents the
+/// frame draws nothing, so it drops none and the next frame loads them.
+#[test]
+fn a_multisampled_partial_frame_without_a_clear_keeps_stored_samples() {
+    partial_multisampled_frame(false, BLUE);
+}
+
+/// A blue frame read back and presented, then a corner drawn over what is left, `kept`.
+///
+/// `draw_after_read_back` fills the back buffer blue again between the
+/// read-back and the `Present`.
+fn partial_multisampled_frame(draw_after_read_back: bool, kept: u32) {
+    let h = Harness::create(&HarnessConfig {
+        swap_effect: D3DSWAPEFFECT_DISCARD,
+        multi_sample_type: D3DMULTISAMPLE_4_SAMPLES,
+        ..HarnessConfig::default()
+    });
+    let (width, height) = h.dims();
+    let back_buffer = h.back_buffer(0);
+    let resolved = h.create_render_target(width, height, D3DFMT_X8R8G8B8);
+    let resolve = || {
+        assert_eq!(
+            h.stretch_rect(&back_buffer, &resolved, D3DTEXF_NONE),
+            D3D_OK,
+            "resolve the back buffer"
+        );
+    };
+    draw_over_render_target_0(&h, BLUE);
+    resolve();
+    assert_pixel_eq(colour(&h, &resolved), BLUE, "the first frame");
+    if draw_after_read_back {
+        draw_over_render_target_0(&h, BLUE);
+    }
+    assert_eq!(h.present(), D3D_OK, "present the first frame");
+    draw_corner_of_the_back_buffer(&h, RED, GREEN);
+    resolve();
+    assert_eq!(h.set_render_target(0, &resolved), D3D_OK);
+    assert_the_corner_draw(&h, GREEN, kept, render_scale_is_identity());
 }

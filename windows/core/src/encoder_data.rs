@@ -1069,8 +1069,8 @@ pub struct FrameInit {
     pub render_scale: RenderScale,
     /// Whether the back buffer starts each frame undefined, from the swap effect.
     ///
-    /// Forwarded to `PassState::reset_frame`: Rule A discards the back buffer
-    /// on first use only under `D3DSWAPEFFECT_DISCARD`.
+    /// Forwarded to `PassState::reset_frame`; `BackbufferContents` says what
+    /// reads it.
     pub backbuffer_contents: BackbufferContents,
     pub depth_texture: MetalHandle<MTLTextureKind>,
     /// `true` when the frame's default depth attachment is a combined depth+stencil format.
