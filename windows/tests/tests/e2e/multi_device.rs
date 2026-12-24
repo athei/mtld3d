@@ -738,7 +738,7 @@ fn overwrite_freed_device_memory(buffer: &VertexBuffer<'_>) {
 }
 
 /// A multithreaded device on `device_window`, or on a window of its own for 0.
-fn multithreaded_device(width: u32, height: u32, device_window: usize) -> Harness {
+pub fn multithreaded_device(width: u32, height: u32, device_window: usize) -> Harness {
     Harness::create(&HarnessConfig {
         behavior_flags: D3DCREATE_HARDWARE_VERTEXPROCESSING | D3DCREATE_MULTITHREADED,
         width,
@@ -753,7 +753,7 @@ fn multithreaded_device(width: u32, height: u32, device_window: usize) -> Harnes
 ///
 /// The objects outlive the device, not the harness that owns the window, so
 /// the harness is leaked.
-fn released_to_zero<T>(make: impl FnOnce(&'static Harness) -> T) -> (&'static Harness, T) {
+pub fn released_to_zero<T>(make: impl FnOnce(&'static Harness) -> T) -> (&'static Harness, T) {
     let h: &'static Harness = Box::leak(Box::new(multithreaded_device(800, 600, 0)));
     let objects = make(h);
     let mut left = h.release_device();

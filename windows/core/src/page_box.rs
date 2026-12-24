@@ -15,6 +15,9 @@
 //! heap of its own, never from the global allocator, whose blocks are this
 //! library's objects: a program that writes past its buffer must not reach them.
 //! Neither the recycle pool nor a lease to native code takes a packed box.
+//!
+//! A slot ([`PageBox::slot`]) is a part of a page that several index buffers share. Metal
+//! wraps the whole page, never the slot (see [`crate::shared_pages`]).
 
 #[cfg(perf_tracking)]
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -26,6 +29,8 @@ use std::{
 
 #[cfg(not(windows))]
 use mtld3d_shared::encoder_wire::{LeaseCompletion, LeaseCompletionPtr};
+
+use crate::shared_pages::PageSlot;
 
 /// Bytes held by live `PageBox`es, always on: one add per alloc, one sub per free.
 ///
@@ -371,6 +376,8 @@ enum PageOwnership {
     Native(Layout),
     /// An allocation of a heap of its own, freed to that heap.
     Heap(Layout, &'static (dyn GlobalAlloc + Sync)),
+    /// A part of a shared page, which counts the page's bytes and frees them.
+    Slot(PageSlot),
     #[cfg(not(windows))]
     Guest {
         completion: LeaseCompletionPtr,
@@ -584,6 +591,55 @@ impl PageBox {
         }
     }
 
+    /// Wrap a slot of a shared page.
+    ///
+    /// Zeroes the slack behind `logical_len`; the bytes before it stay the last owner's.
+    /// `generation` is the page's, since the page is what Metal wraps.
+    ///
+    /// # Safety
+    ///
+    /// `ptr` names `len` bytes inside the page `slot` keeps, with `logical_len <= len`, which
+    /// nothing else uses while `slot` lives.
+    #[must_use]
+    pub const unsafe fn from_slot(
+        ptr: NonNull<u8>,
+        len: usize,
+        logical_len: usize,
+        generation: u64,
+        slot: PageSlot,
+    ) -> Self {
+        // SAFETY: `logical_len <= len`, so this stays in the caller's `len` bytes.
+        let slack = unsafe { ptr.add(logical_len) };
+        // SAFETY: the rest of the caller's bytes, which nothing else uses.
+        unsafe { slack.write_bytes(0, len - logical_len) };
+        Self {
+            ptr,
+            len,
+            logical_len,
+            ownership: PageOwnership::Slot(slot),
+            generation,
+            readers: AtomicU32::new(0),
+        }
+    }
+
+    /// The slot of a shared page behind this box, `None` for a box with memory of its own.
+    #[must_use]
+    pub const fn slot(&self) -> Option<&PageSlot> {
+        match &self.ownership {
+            PageOwnership::Slot(slot) => Some(slot),
+            _ => None,
+        }
+    }
+
+    /// Whether the bytes behind the logical end are all zero, as a slot is handed out with.
+    #[must_use]
+    pub fn slack_is_clean(&self) -> bool {
+        self.as_slice()[self.logical_len..]
+            .iter()
+            .fold(0, |seen, byte| seen | byte)
+            == 0
+    }
+
     /// Whether these pages came from `source`, and so free to it.
     ///
     /// A guest lease owns no allocation, so it comes from no source.
@@ -594,6 +650,7 @@ impl PageBox {
             (PageOwnership::Heap(_, own), PageSource::Heap(heap)) => {
                 core::ptr::addr_eq(core::ptr::from_ref(*own), core::ptr::from_ref(heap))
             }
+            (PageOwnership::Slot(slot), source) => slot.is_from(source),
             _ => false,
         }
     }
@@ -606,7 +663,9 @@ impl PageBox {
 
     const fn reader_count(&self) -> &AtomicU32 {
         match &self.ownership {
-            PageOwnership::Native(_) | PageOwnership::Heap(..) => &self.readers,
+            PageOwnership::Native(_) | PageOwnership::Heap(..) | PageOwnership::Slot(_) => {
+                &self.readers
+            }
             #[cfg(not(windows))]
             PageOwnership::Guest { readers, .. } => {
                 // SAFETY: from_guest_lease pins the original aligned counter until Drop.
@@ -661,7 +720,7 @@ impl PageBox {
         unsafe { self.ptr.as_ptr().write_bytes(0, self.logical_len) };
     }
 
-    /// Padded length: a page multiple, except for a packed box ([`Self::is_paged`]).
+    /// Padded length: a page multiple, except for a packed box and a slot ([`Self::is_paged`]).
     ///
     /// This is what the Metal `MTLBuffer` wrapper of a paged box sees.
     #[must_use]
@@ -669,7 +728,7 @@ impl PageBox {
         self.len
     }
 
-    /// Whether the box is whole pages, which Metal and a lease need; a packed box never is.
+    /// Whether the box is whole pages, as Metal and a lease need; a packed box and a slot are not.
     #[must_use]
     pub const fn is_paged(&self) -> bool {
         self.len.is_multiple_of(PAGE_SIZE)
@@ -768,6 +827,7 @@ impl Drop for PageBox {
                 // and nothing else owns the allocation.
                 unsafe { heap.dealloc(self.ptr.as_ptr(), *layout) };
             }
+            PageOwnership::Slot(_) => {}
             #[cfg(not(windows))]
             PageOwnership::Guest { completion, .. } => {
                 // SAFETY: from_guest_lease keeps this cell alive until this final acknowledgment.

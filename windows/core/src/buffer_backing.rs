@@ -44,6 +44,10 @@
 //! instead of taking 16 KiB each. The buffer's device buffer and its draws keep
 //! the page-rounded length ([`BufferBacking::padded_len`]).
 //!
+//! A small dynamic index buffer's backing is a slot of a page it shares with others
+//! ([`crate::shared_pages`]). The GPU reads it there, so a draw binds the page
+//! ([`BufferBacking::binding`]).
+//!
 //! The gauge is three process-wide counters keyed by [`BackingClass`], one add
 //! per allocation and one subtract per release. The address-space watch reports
 //! them split, so a 32-bit title's log says which class of buffer holds the
@@ -61,7 +65,8 @@ use mtld3d_types::{
 
 use crate::{
     buffer_rename::BufferMapMode,
-    page_box::{PageBox, PageSource},
+    ids::BufferId,
+    page_box::{PAGE_SIZE, PageBox, PageSource},
 };
 
 /// Live backing bytes of `D3DPOOL_DEFAULT` `D3DUSAGE_WRITEONLY` static buffers.
@@ -190,6 +195,20 @@ pub fn live_backing_bytes() -> BackingBytes {
     }
 }
 
+/// The `MTLBuffer` a draw binds to read a backing, and where in it the backing starts.
+pub struct BackingBinding {
+    /// The identity the encoder's cache holds the `MTLBuffer` under.
+    pub buffer: BufferId,
+    /// The first byte the `MTLBuffer` wraps.
+    pub address: usize,
+    /// The bytes it wraps.
+    pub length: usize,
+    /// The identity of the allocation at `address`.
+    pub generation: u64,
+    /// The backing's place in it.
+    pub offset: usize,
+}
+
 /// A VB/IB's CPU backing plus the record of what it still holds.
 ///
 /// Owns the gauge accounting: the `PageBox`'s length is charged to the
@@ -267,6 +286,47 @@ impl BufferBacking {
     #[must_use]
     pub fn generation(&self) -> u64 {
         self.page_box.as_ref().map_or(0, PageBox::generation)
+    }
+
+    /// What a draw binds to read this backing, for the buffer `own`.
+    ///
+    /// A backing with memory of its own is wrapped by itself. A slot is read through its page.
+    #[must_use]
+    pub fn binding(&self, own: BufferId) -> BackingBinding {
+        let address = self.ptr();
+        let generation = self.generation();
+        let alone = BackingBinding {
+            buffer: own,
+            address,
+            length: self.padded_len,
+            generation,
+            offset: 0,
+        };
+        self.pages()
+            .and_then(PageBox::slot)
+            .map_or(alone, |slot| BackingBinding {
+                buffer: slot.page_id(),
+                address: address & !(PAGE_SIZE - 1),
+                length: PAGE_SIZE,
+                generation,
+                offset: address % PAGE_SIZE,
+            })
+    }
+
+    /// Whether the backing is a slot of a shared page.
+    #[must_use]
+    pub fn shares_page(&self) -> bool {
+        self.pages().is_some_and(|pages| pages.slot().is_some())
+    }
+
+    /// Whether the program wrote behind the end of a backing in a shared page.
+    ///
+    /// Bytes other than zero in the current slot tell. Zeros written there, and a write through a
+    /// pointer into a slot a rename has replaced, go unnoticed.
+    #[must_use]
+    pub fn is_overrun(&self) -> bool {
+        self.pages()
+            .is_some_and(|pages| pages.slot().is_some() && !pages.slack_is_clean())
     }
 
     /// The buffer's length in whole pages, as its device buffer has it.

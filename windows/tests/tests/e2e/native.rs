@@ -29,6 +29,7 @@ mod frame_limit;
 mod lifecycle;
 mod lock_memory;
 mod refusals;
+mod shared_index_pages;
 mod threads;
 mod view_resize;
 

@@ -40,6 +40,7 @@ mod render_target;
 mod render_target_staging;
 mod reparent_display;
 mod same_size_reset;
+mod shared_index_pages;
 mod startup_log;
 mod textures;
 mod unwritten_levels;
