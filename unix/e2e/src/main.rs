@@ -11,8 +11,9 @@
 //!
 //! Exit code 0 when every selected test passed, 1 when any failed or was
 //! left unrun by a failure, 2 when the runner itself could not do its job or
-//! a test process did not exit after it was killed (the `e2e: UNREAPED in`
-//! line), and 3 when a GPU hang stopped the leg without a verdict. A known failure
+//! the leg has no verdict because a test process did not exit after it was
+//! killed or a `--list` printed nothing (the `e2e: NO VERDICT in` line), and
+//! 3 when a GPU hang stopped the leg without a verdict. A known failure
 //! (`--known-failures`, see `known`) that fails as expected leaves the code
 //! alone; one that passes is a failure.
 //!
@@ -35,7 +36,9 @@ mod select;
 use std::{collections::BTreeSet, path::Path, process::ExitCode};
 
 use crate::{
-    attribute::{BinaryOutcome, Launcher as _, ListError, Report as _, TestResult, Verdict},
+    attribute::{
+        BinaryOutcome, Launcher as _, ListError, NoVerdict, Report as _, TestResult, Verdict,
+    },
     binary::{BinaryLauncher, binary_name},
     cli::Config,
     known::KnownFailures,
@@ -46,16 +49,16 @@ use crate::{
 /// A leg stopped after the driver reported a GPU hang, with no test verdict.
 const GPU_HANG_EXIT: u8 = 3;
 
-/// A leg stopped on a process that did not exit; the runner's infrastructure code.
-const UNREAPED_EXIT: u8 = 2;
+/// A leg with no verdict for a reason of its processes; the runner's infrastructure code.
+const NO_VERDICT_EXIT: u8 = 2;
 
 /// Why a leg was cut short with no verdict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CutShort {
     /// The driver reported a GPU hang.
     GpuHang,
-    /// A test process did not exit after it was killed.
-    Unreaped,
+    /// A test process did not exit, or a `--list` printed nothing.
+    NoVerdict(NoVerdict),
 }
 
 impl CutShort {
@@ -64,30 +67,32 @@ impl CutShort {
         match outcome {
             BinaryOutcome::Complete => None,
             BinaryOutcome::GpuHang => Some(Self::GpuHang),
-            BinaryOutcome::Unreaped => Some(Self::Unreaped),
+            BinaryOutcome::NoVerdict(why) => Some(Self::NoVerdict(*why)),
         }
     }
 
     /// The last line of a leg cut short in `binary`, and the runner's exit code.
     ///
     /// CI's leg report matches the line with `^(e2e|conformance): GPU HANG in `
-    /// or `^(e2e|conformance): UNREAPED in ` and has the leg run once more.
+    /// or `^(e2e|conformance): NO VERDICT in ` and has the leg run once more.
     fn verdict(self, binary: &str) -> (String, u8) {
-        let (what, code) = match self {
-            Self::GpuHang => ("GPU HANG", GPU_HANG_EXIT),
-            Self::Unreaped => ("UNREAPED", UNREAPED_EXIT),
-        };
-        (
-            format!("e2e: {what} in {binary}; the leg was cut short and has no verdict"),
-            code,
-        )
+        match self {
+            Self::GpuHang => (
+                format!("e2e: GPU HANG in {binary}; the leg was cut short and has no verdict"),
+                GPU_HANG_EXIT,
+            ),
+            Self::NoVerdict(why) => (
+                format!("e2e: NO VERDICT in {binary}: {}", why.describe()),
+                NO_VERDICT_EXIT,
+            ),
+        }
     }
 
     /// Why the binaries after the one that cut the leg short are skipped.
     const fn skip_reason(self) -> &'static str {
         match self {
             Self::GpuHang => "not run after a GPU hang",
-            Self::Unreaped => "not run after an unreaped process",
+            Self::NoVerdict(_) => "not run after a leg with no verdict",
         }
     }
 }
@@ -103,12 +108,12 @@ fn end_cut_short(cause: CutShort, binary: &str) -> ExitCode {
 ///
 /// # Errors
 ///
-/// Returns the reason when the failure was anything but an unreaped process.
+/// Returns the reason of a failure that leaves the leg its verdict.
 fn list_failed(error: ListError, binary: &str) -> Result<ExitCode, String> {
     match error {
-        ListError::Unreaped(message) => {
+        ListError::NoVerdict(why, message) => {
             eprintln!("e2e: {message}");
-            Ok(end_cut_short(CutShort::Unreaped, binary))
+            Ok(end_cut_short(CutShort::NoVerdict(why), binary))
         }
         ListError::Failed(message) => Err(message),
     }
@@ -174,7 +179,7 @@ fn real_main() -> Result<ExitCode, String> {
         } else {
             let listed = match launcher.list() {
                 Ok(listed) => listed,
-                Err(error @ ListError::Unreaped(_)) => {
+                Err(error @ ListError::NoVerdict(..)) => {
                     tally.print_summary();
                     return list_failed(error, &name);
                 }
@@ -288,7 +293,7 @@ enum MainEnd {
     Ran,
     /// A failure under fail-fast stopped the leg.
     FailFast,
-    /// A GPU hang or an unreaped process: the leg stops with no verdict.
+    /// The leg was cut short and stops with no verdict.
     CutShort,
 }
 

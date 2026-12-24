@@ -632,6 +632,32 @@ fn an_unreaped_process_with_a_reported_hang_keeps_the_hang() {
     );
 }
 
+#[test]
+fn an_unreaped_process_keeps_output_without_a_newline() {
+    let (exit, lines) = collect_unsignalable(
+        "unreaped-partial",
+        "printf 'test a ... ok\\ntest b ... '\nprintf 'whole\\ntail' >&2\nexec sleep 30\n",
+    );
+    assert_eq!(lines, ["test a ... ok", "test b ... "]);
+    assert!(exit.stderr.starts_with("whole\ntail"), "{:?}", exit.stderr);
+}
+
+#[test]
+fn a_hang_report_in_an_unterminated_line_split_across_writes_is_seen() {
+    let (exit, _) = collect_unsignalable(
+        "unreaped-partial-hang",
+        "printf 'kIOAccelCommandBuffer' >&2\nsleep 0.1\n\
+         printf 'CallbackErrorHang' >&2\nexec sleep 30\n",
+    );
+    assert!(exit.gpu_hang);
+    assert!(
+        exit.stderr
+            .starts_with("kIOAccelCommandBufferCallbackErrorHang"),
+        "{:?}",
+        exit.stderr
+    );
+}
+
 /// Invoked only by the parent test, so fatal cleanup cannot end the test runner.
 #[test]
 fn fatal_cleanup_fixture() {

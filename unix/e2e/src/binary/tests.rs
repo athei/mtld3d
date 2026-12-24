@@ -11,8 +11,11 @@ use super::{
     layer_tail, stderr_tail, test_arguments,
 };
 use crate::{
-    attribute::{BinaryOutcome, Launcher as _, ProcessEnd, Report, TestResult, run_binary},
-    run::{ExitKind, Loader},
+    attribute::{
+        BinaryOutcome, Launcher as _, ListError, NoVerdict, ProcessEnd, Report, TestResult,
+        run_binary,
+    },
+    run::{Cause, Exit, ExitKind, Loader},
 };
 
 const DRIVER_HANG: &str = "Caused GPU Hang Error \
@@ -632,4 +635,97 @@ fn completed_process_retention_error_preserves_the_verdict() {
     assert!(log.notes[0].contains("could not be kept"));
     assert!(log.notes[0].contains(".process-log"));
     std::fs::remove_dir_all(root).expect("remove fixture");
+}
+
+/// A launcher of `e2e.exe` whose layer log for `pid` is a directory, so no read of it succeeds.
+fn launcher_with_unreadable_log(tag: &str, pid: u32) -> BinaryLauncher {
+    let dir = dir(tag);
+    std::fs::create_dir_all(dir.join(mtld3d_shared::log_paths::log_file_name("e2e", pid)))
+        .expect("unreadable log");
+    BinaryLauncher::new(
+        Loader::Direct,
+        &dir.join("e2e.exe"),
+        Some(&dir),
+        Duration::from_secs(1),
+        Box::new(|_| {}),
+    )
+    .expect("launcher")
+}
+
+fn exit(pid: u32, kind: ExitKind) -> Exit {
+    Exit {
+        pid,
+        kind,
+        stderr: "last words".to_owned(),
+        gpu_hang: false,
+    }
+}
+
+#[test]
+fn an_unreadable_layer_log_does_not_drop_an_unreaped_process() {
+    let launcher = launcher_with_unreadable_log("unreadable", 7);
+    let kind = ExitKind::Unreaped(Cause::Silent(Duration::from_secs(1)));
+    let end = launcher
+        .process_end(exit(7, kind), "stdout\n".to_owned())
+        .expect("the process is still reported");
+    assert_eq!(end.kind, kind);
+    assert_eq!(end.stdout, "stdout\n");
+    assert!(!end.gpu_hang);
+    assert!(
+        end.stderr.starts_with("last words\n[e2e] could not read "),
+        "{}",
+        end.stderr
+    );
+    // A process that ended is one the runner would follow with another.
+    let why = launcher
+        .process_end(exit(7, ExitKind::Code(1)), String::new())
+        .err()
+        .expect("the hang state is unknown");
+    assert!(why.contains("could not read"), "{why}");
+}
+
+#[test]
+fn a_list_with_no_verdict_keeps_its_stderr() {
+    let launcher = launcher_with_unreadable_log("list", 8);
+    let kind = ExitKind::Unreaped(Cause::Silent(Duration::from_secs(1)));
+    let error = launcher.no_verdict_list(NoVerdict::Unreaped, "--list ended", &exit(8, kind));
+    let ListError::NoVerdict(NoVerdict::Unreaped, message) = error else {
+        panic!("no verdict: {error:?}");
+    };
+    let kept = launcher.log_dir.join("e2e-8.stderr");
+    assert_eq!(std::fs::read_to_string(&kept).expect("kept"), "last words");
+    assert!(message.contains(&kept.display().to_string()), "{message}");
+}
+
+/// A launcher of a shell script that plays the test binary's `--list`.
+fn listing(tag: &str, body: &str, timeout: Duration) -> BinaryLauncher {
+    let dir = dir(tag);
+    let exe = dir.join("e2e.sh");
+    std::fs::write(&exe, body).expect("script");
+    BinaryLauncher::new(
+        Loader::Wine(PathBuf::from("/bin/sh")),
+        &exe,
+        Some(&dir),
+        timeout,
+        Box::new(|_| {}),
+    )
+    .expect("launcher")
+}
+
+#[test]
+fn only_a_silent_list_leaves_the_leg_without_a_verdict() {
+    let limit = Duration::from_millis(500);
+    let error = listing("silent-list", "exec sleep 30\n", limit)
+        .list()
+        .expect_err("nothing was listed");
+    assert!(
+        matches!(&error, ListError::NoVerdict(NoVerdict::SilentList(after), _) if *after == limit),
+        "{error:?}"
+    );
+    for (tag, body) in [("failed-list", "exit 3\n"), ("odd-list", "echo nonsense\n")] {
+        let error = listing(tag, body, Duration::from_secs(5))
+            .list()
+            .expect_err("nothing was listed");
+        assert!(matches!(error, ListError::Failed(_)), "{error:?}");
+    }
 }

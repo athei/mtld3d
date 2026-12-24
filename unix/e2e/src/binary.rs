@@ -15,7 +15,7 @@ use std::{
 };
 
 use crate::{
-    attribute::{Launcher, ListError, ProcessEnd},
+    attribute::{Launcher, ListError, NoVerdict, ProcessEnd, kept_layer_log, kept_stderr},
     libtest::{self, Event, Parser},
     run::{self, ExitKind, Loader},
 };
@@ -178,14 +178,7 @@ impl Launcher for BinaryLauncher {
                 }
             },
         )?;
-        let layer_gpu_hang = self.layer_reported_gpu_hang(exit.pid)?;
-        Ok(ProcessEnd {
-            pid: exit.pid,
-            kind: exit.kind,
-            stdout,
-            stderr: exit.stderr,
-            gpu_hang: exit.gpu_hang || layer_gpu_hang,
-        })
+        self.process_end(exit, stdout)
     }
 
     fn list(&mut self) -> Result<Vec<String>, ListError> {
@@ -213,10 +206,12 @@ impl Launcher for BinaryLauncher {
                 exit.kind.describe(),
                 stderr_tail(&exit.stderr)
             );
-            return Err(if matches!(exit.kind, ExitKind::Unreaped(_)) {
-                ListError::Unreaped(message)
-            } else {
-                ListError::Failed(message)
+            return Err(match exit.kind {
+                ExitKind::Unreaped(_) => self.no_verdict_list(NoVerdict::Unreaped, &message, &exit),
+                ExitKind::TimedOut(after) => {
+                    self.no_verdict_list(NoVerdict::SilentList(after), &message, &exit)
+                }
+                _ => ListError::Failed(message),
             });
         }
         let names = libtest::listed_tests(&stdout);
@@ -287,14 +282,48 @@ impl BinaryLauncher {
                 done(&log, &stdout.borrow())
             },
         )?;
-        let layer_gpu_hang = self.layer_reported_gpu_hang(exit.pid)?;
+        self.process_end(exit, stdout.into_inner())
+    }
+
+    /// The end of the process `exit` with what it printed and what its layer log says.
+    ///
+    /// For an unreaped process a layer log that cannot be read is noted on
+    /// its stderr and the hang state is stderr's alone: everything else it
+    /// delivered still has to be reported, and no process follows it.
+    fn process_end(&self, exit: run::Exit, stdout: String) -> Result<ProcessEnd, String> {
+        let mut stderr = exit.stderr;
+        let layer_gpu_hang = match self.layer_reported_gpu_hang(exit.pid) {
+            Ok(reported) => reported,
+            Err(why) if matches!(exit.kind, ExitKind::Unreaped(_)) => {
+                if !stderr.is_empty() && !stderr.ends_with('\n') {
+                    stderr.push('\n');
+                }
+                stderr.push_str("[e2e] ");
+                stderr.push_str(&why);
+                stderr.push('\n');
+                false
+            }
+            Err(why) => return Err(why),
+        };
         Ok(ProcessEnd {
             pid: exit.pid,
             kind: exit.kind,
-            stdout: stdout.into_inner(),
-            stderr: exit.stderr,
+            stdout,
+            stderr,
             gpu_hang: exit.gpu_hang || layer_gpu_hang,
         })
+    }
+
+    /// The error of a `--list` with no verdict, its accounts kept and named.
+    fn no_verdict_list(&self, why: NoVerdict, message: &str, exit: &run::Exit) -> ListError {
+        ListError::NoVerdict(
+            why,
+            format!(
+                "{message}\n{}\n{}",
+                kept_stderr(self.keep_stderr(exit.pid, &exit.stderr)),
+                kept_layer_log(self.keep_layer_log(exit.pid))
+            ),
+        )
     }
 
     /// The executable stem the layer uses in its per-process log name.

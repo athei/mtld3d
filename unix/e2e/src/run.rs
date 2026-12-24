@@ -30,7 +30,7 @@
 //! process for the OS to adopt once the runner exits.
 
 use std::{
-    io::{BufRead, BufReader, Read},
+    io::Read,
     os::unix::process::{CommandExt, ExitStatusExt},
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
@@ -252,16 +252,12 @@ fn collect(
     let pid = child.id();
     let stdout = child.stdout.take().ok_or("stdout not piped")?;
     let stderr = child.stderr.take().ok_or("stderr not piped")?;
-    let (lines, received) = mpsc::channel::<String>();
+    let (stdout_tx, received) = mpsc::channel::<Vec<u8>>();
     // Neither reader is joined: each ends when its pipe does, and a pipe a
     // killed process tree held open ends with the kill. Fatal cleanup ends
     // the entire runner, including readers blocked on a surviving child.
     spawn_reader(Box::new(move || {
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            if lines.send(line).is_err() {
-                break;
-            }
-        }
+        read_chunks(stdout, |chunk| stdout_tx.send(chunk).is_ok());
     }))
     .map_err(|e| {
         let message = format!("start stdout reader for {pid} failed: {e}");
@@ -269,22 +265,26 @@ fn collect(
         eprintln!("[e2e] {message}");
         message
     })?;
-    // stderr comes over in chunks so that what the process wrote before it
-    // died is in hand the moment it is gone; the sender dropping is the EOF.
+    // Both pipes come over in chunks as they are read, so that what the
+    // process wrote is in hand the moment the runner gives up on it, an
+    // unterminated line included; the sender dropping is the EOF.
     let gpu_hang = Arc::new(AtomicBool::new(false));
     let (stderr_tx, stderr_rx) = mpsc::channel::<Vec<u8>>();
     let stderr_gpu_hang = Arc::clone(&gpu_hang);
     spawn_reader(Box::new(move || {
-        let mut reader = BufReader::new(stderr);
+        // The unterminated line so far, so that a report split across reads
+        // is still found.
         let mut line = Vec::new();
-        while let Ok(1..) = reader.read_until(b'\n', &mut line) {
+        read_chunks(stderr, |chunk| {
+            line.extend_from_slice(&chunk);
             if is_gpu_hang_report(&String::from_utf8_lossy(&line)) {
                 stderr_gpu_hang.store(true, Ordering::Relaxed);
             }
-            if stderr_tx.send(std::mem::take(&mut line)).is_err() {
-                break;
+            if let Some(end) = line.iter().rposition(|byte| *byte == b'\n') {
+                line.drain(..=end);
             }
-        }
+            stderr_tx.send(chunk).is_ok()
+        });
     }))
     .map_err(|e| {
         let message = format!("start stderr reader for {pid} failed: {e}");
@@ -296,6 +296,7 @@ fn collect(
     // Why the runner killed the process, when it did.
     let mut cause = None;
     let mut last_line = Instant::now();
+    let mut lines = Lines::default();
     loop {
         if gpu_hang.load(Ordering::Relaxed) {
             cause = Some(Cause::GpuHang);
@@ -314,12 +315,16 @@ fn collect(
             .checked_sub(since_line)
             .expect("elapsed time checked against the timeout");
         match received.recv_timeout(EXIT_POLL.min(until_timeout)) {
-            Ok(line) => {
-                on_line(&line);
-                last_line = Instant::now();
+            Ok(chunk) => {
+                if lines.push(&chunk, on_line) {
+                    last_line = Instant::now();
+                }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                lines.finish(on_line);
+                break;
+            }
         }
     }
     if cause.is_none() {
@@ -379,10 +384,12 @@ fn collect(
             );
             report_states(pid);
             group.abandon();
-            // Lines the reader delivered that the loop had not come to.
-            for line in received.try_iter() {
-                on_line(&line);
+            // What the reader delivered that the loop had not come to, and
+            // the line the process had not ended: no end of stdout will.
+            for chunk in received.try_iter() {
+                lines.push(&chunk, on_line);
             }
+            lines.finish(on_line);
             ExitKind::Unreaped(cause.unwrap_or(Cause::Ended))
         }
     };
@@ -393,6 +400,56 @@ fn collect(
         stderr: stderr.text,
         gpu_hang,
     })
+}
+
+/// Hand each read of `pipe` to `send` until its end, an error, or `send` refusing.
+fn read_chunks(mut pipe: impl Read, mut send: impl FnMut(Vec<u8>) -> bool) {
+    let mut buf = [0; 4096];
+    loop {
+        match pipe.read(&mut buf) {
+            Ok(0) => break,
+            Ok(len) => {
+                if !send(buf[..len].to_vec()) {
+                    break;
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+}
+
+/// The lines of a stream that arrives in chunks.
+#[derive(Default)]
+struct Lines {
+    /// The line whose end has not arrived.
+    pending: Vec<u8>,
+}
+
+impl Lines {
+    /// Hand `on_line` every line `chunk` completes; `true` when there was one.
+    fn push(&mut self, chunk: &[u8], on_line: &mut dyn FnMut(&str)) -> bool {
+        let mut completed = false;
+        for part in chunk.split_inclusive(|byte| *byte == b'\n') {
+            self.pending.extend_from_slice(part);
+            let Some(line) = self.pending.strip_suffix(b"\n") else {
+                continue;
+            };
+            on_line(&String::from_utf8_lossy(
+                line.strip_suffix(b"\r").unwrap_or(line),
+            ));
+            self.pending.clear();
+            completed = true;
+        }
+        completed
+    }
+
+    /// Hand `on_line` the unterminated rest, if there is one.
+    fn finish(&mut self, on_line: &mut dyn FnMut(&str)) {
+        if !self.pending.is_empty() {
+            on_line(&String::from_utf8_lossy(&std::mem::take(&mut self.pending)));
+        }
+    }
 }
 
 /// Print the `ps` state of the process `pid` and its children on stderr.

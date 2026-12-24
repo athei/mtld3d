@@ -724,10 +724,12 @@ fn report_unreaped(
 
 /// The stdout line of a leg that ends on a subtest process nothing could reap.
 ///
-/// CI's leg report matches it with `^(e2e|conformance): UNREAPED in ` and has
+/// CI's leg report matches it with `^(e2e|conformance): NO VERDICT in ` and has
 /// the leg run once more.
 fn unreaped_line(leg: Leg, subtest: Subtest) -> String {
-    format!("conformance: UNREAPED in {leg}/{subtest}; the leg was cut short and has no verdict")
+    format!(
+        "conformance: NO VERDICT in {leg}/{subtest}: a test process did not exit after it was killed"
+    )
 }
 
 /// The run's outcome once a killed subtest process could not be reaped.

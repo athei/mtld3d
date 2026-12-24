@@ -34,8 +34,8 @@ use std::{
 };
 
 use super::{
-    BinaryOutcome, Launcher, ListError, ProcessEnd, Report, TestResult, Verdict, announced,
-    run_binary,
+    BinaryOutcome, Launcher, ListError, NoVerdict, ProcessEnd, Report, TestResult, Verdict,
+    announced, run_binary,
 };
 use crate::{
     binary::{LayerLog, keep_layer_log, keep_process, keep_stderr},
@@ -135,7 +135,10 @@ impl Launcher for Scripted {
 
     fn list(&mut self) -> Result<Vec<String>, ListError> {
         if self.list_unreaped {
-            return Err(ListError::Unreaped("--list did not exit".to_owned()));
+            return Err(ListError::NoVerdict(
+                NoVerdict::Unreaped,
+                "--list did not exit".to_owned(),
+            ));
         }
         Ok(self.tests.iter().map(|t| (*t).to_owned()).collect())
     }
@@ -1048,7 +1051,10 @@ fn unreaped_script(stderr: &str) -> Script {
 #[test]
 fn an_unreaped_process_reports_its_results_and_ends_the_binary() {
     for (stderr, outcome) in [
-        ("last words\n", BinaryOutcome::Unreaped),
+        (
+            "last words\n",
+            BinaryOutcome::NoVerdict(NoVerdict::Unreaped),
+        ),
         (
             "kIOAccelCommandBufferCallbackErrorHang\n",
             BinaryOutcome::GpuHang,
@@ -1083,20 +1089,57 @@ fn an_unreaped_process_reports_its_results_and_ends_the_binary() {
 }
 
 #[test]
-fn an_unreaped_list_process_ends_the_binary_and_starts_no_other() {
+fn an_unreaped_list_process_keeps_the_account_of_the_process_before_it() {
     let mut launcher = Scripted::new(
         &["a::one", "a::two"],
         vec![Script {
             stdout: "running 2 tests\ntest a::one ... ok\n",
-            stderr: String::new(),
-            layer: None,
-            kind: ExitKind::Code(101),
+            stderr: "the crash says why\n".to_owned(),
+            layer: Some("the layer's crash report\n"),
+            kind: ExitKind::Signal(11),
         }],
     );
     launcher.list_unreaped = true;
     let mut log = Log::default();
     let run = run_binary(&mut launcher, None, 4, false, &mut log).unwrap();
-    assert_eq!(run.outcome, BinaryOutcome::Unreaped);
+    assert_eq!(run.outcome, BinaryOutcome::NoVerdict(NoVerdict::Unreaped));
     assert_eq!(run.processes, 1);
     assert_eq!(verdicts(&log.results), [("a::one", "pass")]);
+    let notes = log.notes.join("\n");
+    assert!(notes.contains("signal 11"), "{notes}");
+    assert!(notes.contains("the crash says why"), "{notes}");
+    assert!(notes.contains("the layer's crash report"), "{notes}");
+    assert!(notes.contains("--list did not exit"), "{notes}");
+    for ext in ["stderr", "layer-log"] {
+        assert!(
+            launcher
+                .log_dir
+                .join(format!("scripted-{PID}.{ext}"))
+                .exists()
+        );
+    }
+}
+
+#[test]
+fn a_test_that_panicked_in_an_unreaped_process_fails_and_is_not_running() {
+    let mut launcher = Scripted::new(
+        &["a::one", "a::two", "b::three"],
+        vec![unreaped_script(
+            "[e2e] running a::three\nthread 'b::three' panicked at x.rs:1:1:\nboom\n",
+        )],
+    );
+    let mut log = Log::default();
+    let run = run_binary(&mut launcher, None, 4, false, &mut log).unwrap();
+    assert_eq!(run.outcome, BinaryOutcome::NoVerdict(NoVerdict::Unreaped));
+    assert!(run.failed);
+    assert_eq!(
+        verdicts(&log.results),
+        [("a::one", "pass"), ("a::two", "fail"), ("b::three", "fail")]
+    );
+    let Verdict::Failed(report) = &log.results[2].verdict else {
+        panic!("b::three failed");
+    };
+    assert!(report.contains("boom"), "{report}");
+    let note = &log.notes[0];
+    assert!(note.contains("still running: a::three\n"), "{note}");
 }

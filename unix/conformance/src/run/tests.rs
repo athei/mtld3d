@@ -929,11 +929,11 @@ fn an_unreaped_process_killed_on_the_hang_line_keeps_the_hang_verdict() {
 
 #[test]
 fn the_unreaped_line_is_the_one_the_leg_report_matches() {
-    // .github/actions/leg-report: `^(e2e|conformance): UNREAPED in `.
+    // .github/actions/leg-report: `^(e2e|conformance): NO VERDICT in `.
     assert_eq!(
         unreaped_line(LEG, Subtest::Visual),
         format!(
-            "conformance: UNREAPED in {LEG}/{}; the leg was cut short and has no verdict",
+            "conformance: NO VERDICT in {LEG}/{}: a test process did not exit after it was killed",
             Subtest::Visual
         )
     );

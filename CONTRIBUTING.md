@@ -172,15 +172,18 @@ attempt, including signal-error retries and the final reap. The leader stays
 unreaped until the last group signal. If cleanup cannot establish exit and reap,
 the process is unreaped: the runner names its PID, prints the `ps` state of it
 and its children (`E` is a process in its exit), reports the results it had
-delivered, names the tests still running, keeps its `.stderr` and `.layer-log`,
-and ends the leg with no verdict, as `e2e: UNREAPED in <binary>` and exit code
+delivered (a test a panic report names without a result fails), names the tests
+still running, keeps its `.stderr` and `.layer-log`, and ends the leg with no verdict, as `e2e: NO VERDICT in <binary>: <why>` and exit code
 2. When the driver had reported a GPU hang the line is the `e2e: GPU HANG in`
 one and the code 3. No further process starts, so no further binary runs. A
 survivor may still be running: macOS adopts the remaining children and owns
 their eventual reap. No background thread survives the runner to do that work.
 This bounds the runner's wait/retry loops, subject to scheduling, syscalls and
 diagnostic output; the kernel can also delay process exit while closing file
-descriptors. A failure with no process to report on, such as a reader thread
+descriptors. A `--list` process that does not exit, or that prints nothing until
+the watchdog kills it (also a `NO VERDICT` line), keeps its files the same way,
+and the process that ended before it is noted and keeps its own. A failure with
+no process to report on, such as a reader thread
 that did not start, still exits at once with code 2.
 
 An explicit driver GPU-hang report ends the leg with exit code 3 and no
@@ -795,9 +798,10 @@ A leg a GPU hang cut short (the runner's exit code 3, under "Reading a test
 run") has no verdict, and a hosted machine whose GPU hung stays hung, so the
 e2e and conformance jobs mark such a leg with an error annotation titled
 `GPU hang` (`.github/actions/leg-report`). A leg that ended on a test process
-that did not exit (the `e2e: UNREAPED in` or `conformance: UNREAPED in` line)
-has no verdict either and is marked `Unreaped process`: the process is stuck
-in the kernel or still tearing down. When a run fails and every job that did
+that did not exit, or on a `--list` that printed nothing until the watchdog
+killed it, has no verdict either (the `e2e: NO VERDICT in` or
+`conformance: NO VERDICT in` line) and is marked `No verdict`. A `--list` that
+exits with an error or prints no test is an ordinary failure. When a run fails and every job that did
 not succeed carries one of the two annotations,
 `.github/workflows/rerun-gpu-hangs.yml` re-runs the failed jobs once, which
 puts them on fresh machines; it leaves a pull request's run alone once a
