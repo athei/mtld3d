@@ -10,8 +10,9 @@
 //! `MTLD3D_CONFIG` and the Wine variables.
 //!
 //! Exit code 0 when every selected test passed, 1 when any failed or was
-//! left unrun by a failure, 2 when the runner itself could not do its job,
-//! and 3 when a GPU hang stopped the leg without a verdict. A known failure
+//! left unrun by a failure, 2 when the runner itself could not do its job or
+//! a test process did not exit after it was killed (the `e2e: UNREAPED in`
+//! line), and 3 when a GPU hang stopped the leg without a verdict. A known failure
 //! (`--known-failures`, see `known`) that fails as expected leaves the code
 //! alone; one that passes is a failure.
 //!
@@ -34,7 +35,7 @@ mod select;
 use std::{collections::BTreeSet, path::Path, process::ExitCode};
 
 use crate::{
-    attribute::{BinaryOutcome, Launcher as _, Report as _, TestResult, Verdict},
+    attribute::{BinaryOutcome, Launcher as _, ListError, Report as _, TestResult, Verdict},
     binary::{BinaryLauncher, binary_name},
     cli::Config,
     known::KnownFailures,
@@ -44,6 +45,74 @@ use crate::{
 
 /// A leg stopped after the driver reported a GPU hang, with no test verdict.
 const GPU_HANG_EXIT: u8 = 3;
+
+/// A leg stopped on a process that did not exit; the runner's infrastructure code.
+const UNREAPED_EXIT: u8 = 2;
+
+/// Why a leg was cut short with no verdict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CutShort {
+    /// The driver reported a GPU hang.
+    GpuHang,
+    /// A test process did not exit after it was killed.
+    Unreaped,
+}
+
+impl CutShort {
+    /// The cause a binary's run ended on, if it cut the leg short.
+    const fn of(outcome: &BinaryOutcome) -> Option<Self> {
+        match outcome {
+            BinaryOutcome::Complete => None,
+            BinaryOutcome::GpuHang => Some(Self::GpuHang),
+            BinaryOutcome::Unreaped => Some(Self::Unreaped),
+        }
+    }
+
+    /// The last line of a leg cut short in `binary`, and the runner's exit code.
+    ///
+    /// CI's leg report matches the line with `^(e2e|conformance): GPU HANG in `
+    /// or `^(e2e|conformance): UNREAPED in ` and has the leg run once more.
+    fn verdict(self, binary: &str) -> (String, u8) {
+        let (what, code) = match self {
+            Self::GpuHang => ("GPU HANG", GPU_HANG_EXIT),
+            Self::Unreaped => ("UNREAPED", UNREAPED_EXIT),
+        };
+        (
+            format!("e2e: {what} in {binary}; the leg was cut short and has no verdict"),
+            code,
+        )
+    }
+
+    /// Why the binaries after the one that cut the leg short are skipped.
+    const fn skip_reason(self) -> &'static str {
+        match self {
+            Self::GpuHang => "not run after a GPU hang",
+            Self::Unreaped => "not run after an unreaped process",
+        }
+    }
+}
+
+/// Print the line of a leg cut short in `binary` and give its exit code.
+fn end_cut_short(cause: CutShort, binary: &str) -> ExitCode {
+    let (line, code) = cause.verdict(binary);
+    println!("{line}");
+    ExitCode::from(code)
+}
+
+/// The end of a leg whose `--list` of `binary` failed before any result.
+///
+/// # Errors
+///
+/// Returns the reason when the failure was anything but an unreaped process.
+fn list_failed(error: ListError, binary: &str) -> Result<ExitCode, String> {
+    match error {
+        ListError::Unreaped(message) => {
+            eprintln!("e2e: {message}");
+            Ok(end_cut_short(CutShort::Unreaped, binary))
+        }
+        ListError::Failed(message) => Err(message),
+    }
+}
 
 fn main() -> ExitCode {
     match real_main() {
@@ -72,18 +141,22 @@ fn real_main() -> Result<ExitCode, String> {
     if let Some(known) = &known {
         let mut lists = Vec::new();
         for exe in &config.exes {
-            lists.push((binary_name(exe), new_launcher(&config, exe)?.list()?));
+            let name = binary_name(exe);
+            match new_launcher(&config, exe)?.list() {
+                Ok(list) => lists.push((name, list)),
+                Err(error) => return list_failed(error, &name),
+            }
         }
         check_known_listed(known, &lists)?;
     }
     let chosen = |id: &str| selected(id, &config.filter) && !skipped(id, &config.skip);
     let mut tally = Tally::default();
     let mut stopped_at: Option<String> = None;
-    let mut gpu_hang_at: Option<String> = None;
+    let mut cut_short: Option<(CutShort, String)> = None;
     for exe in &config.exes {
         let name = binary_name(exe);
-        if gpu_hang_at.is_some() {
-            println!("SKIP {name}:: (not run after a GPU hang)");
+        if let Some((cause, _)) = &cut_short {
+            println!("SKIP {name}:: ({})", cause.skip_reason());
             continue;
         }
         if stopped_at.is_some() {
@@ -99,8 +172,15 @@ fn real_main() -> Result<ExitCode, String> {
         let selection = if config.filter.is_empty() && config.skip.is_empty() {
             None
         } else {
-            let names: Vec<String> = launcher
-                .list()?
+            let listed = match launcher.list() {
+                Ok(listed) => listed,
+                Err(error @ ListError::Unreaped(_)) => {
+                    tally.print_summary();
+                    return list_failed(error, &name);
+                }
+                Err(error) => return Err(error.message()),
+            };
+            let names: Vec<String> = listed
                 .into_iter()
                 .filter(|test| chosen(&test_id(&name, test)))
                 .collect();
@@ -119,9 +199,9 @@ fn real_main() -> Result<ExitCode, String> {
                 },
             )?;
             tally.processes += run.processes;
-            if run.outcome == BinaryOutcome::GpuHang {
-                gpu_hang_at = Some(name.clone());
-                end = MainEnd::GpuHang;
+            if let Some(cause) = CutShort::of(&run.outcome) {
+                cut_short = Some((cause, name.clone()));
+                end = MainEnd::CutShort;
             } else if run.failed && config.fail_fast {
                 stopped_at = Some(name.clone());
                 end = MainEnd::FailFast;
@@ -162,18 +242,17 @@ fn real_main() -> Result<ExitCode, String> {
                     &mut report,
                 )?;
                 tally.processes += run.processes;
-                if run.outcome == BinaryOutcome::GpuHang {
-                    gpu_hang_at = Some(name);
+                if let Some(cause) = CutShort::of(&run.outcome) {
+                    cut_short = Some((cause, name));
                 } else if tally.failed > failed_before && config.fail_fast {
                     stopped_at = Some(name);
                 }
             }
         }
     }
-    if let Some(name) = gpu_hang_at {
+    if let Some((cause, name)) = cut_short {
         tally.print_summary();
-        println!("e2e: GPU HANG in {name}; the leg was cut short and has no verdict");
-        return Ok(ExitCode::from(GPU_HANG_EXIT));
+        return Ok(end_cut_short(cause, &name));
     }
     if tally.total() == 0 {
         if config.filter.is_empty() && config.skip.is_empty() {
@@ -209,8 +288,8 @@ enum MainEnd {
     Ran,
     /// A failure under fail-fast stopped the leg.
     FailFast,
-    /// The driver reported a GPU hang: the leg stops with no verdict.
-    GpuHang,
+    /// A GPU hang or an unreaped process: the leg stops with no verdict.
+    CutShort,
 }
 
 /// Fail unless every known failure is a test one of the binaries lists.
@@ -237,9 +316,9 @@ fn check_known_listed(
 ///
 /// The ones `filter` and `skip` select run apart once the main run `end`ed.
 /// After a fail-fast stop they are counted as not run instead, so the total
-/// still equals the selection. After a GPU hang nothing more is counted: the
-/// leg has no verdict, and the main run's own rest is not counted either. A
-/// run of the `#[ignore]` tests (`ignored`) selects none of them.
+/// still equals the selection. After a leg was cut short nothing more is
+/// counted: it has no verdict, and the main run's own rest is not counted
+/// either. A run of the `#[ignore]` tests (`ignored`) selects none of them.
 fn known_round(
     names: Vec<String>,
     binary: &str,
@@ -248,7 +327,7 @@ fn known_round(
     ignored: bool,
     end: &MainEnd,
 ) -> KnownRound {
-    if ignored || matches!(end, MainEnd::GpuHang) {
+    if ignored || matches!(end, MainEnd::CutShort) {
         return KnownRound::Nothing;
     }
     let chosen: Vec<String> = names

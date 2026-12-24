@@ -15,7 +15,7 @@ use std::{
 };
 
 use crate::{
-    attribute::{Launcher, ProcessEnd},
+    attribute::{Launcher, ListError, ProcessEnd},
     libtest::{self, Event, Parser},
     run::{self, ExitKind, Loader},
 };
@@ -188,7 +188,7 @@ impl Launcher for BinaryLauncher {
         })
     }
 
-    fn list(&mut self) -> Result<Vec<String>, String> {
+    fn list(&mut self) -> Result<Vec<String>, ListError> {
         let mut stdout = String::new();
         let mut args = vec!["--list".to_owned()];
         if self.ignored {
@@ -204,18 +204,27 @@ impl Launcher for BinaryLauncher {
                 stdout.push_str(line);
                 stdout.push('\n');
             },
-        )?;
+        )
+        .map_err(ListError::Failed)?;
         if exit.kind != ExitKind::Code(0) {
-            return Err(format!(
+            let message = format!(
                 "{} --list ended with {}:\n{}",
                 self.exe.display(),
                 exit.kind.describe(),
                 stderr_tail(&exit.stderr)
-            ));
+            );
+            return Err(if matches!(exit.kind, ExitKind::Unreaped(_)) {
+                ListError::Unreaped(message)
+            } else {
+                ListError::Failed(message)
+            });
         }
         let names = libtest::listed_tests(&stdout);
         if names.is_empty() {
-            return Err(format!("{} --list named no test", self.exe.display()));
+            return Err(ListError::Failed(format!(
+                "{} --list named no test",
+                self.exe.display()
+            )));
         }
         Ok(names
             .into_iter()

@@ -291,7 +291,9 @@ jobs:
       # `e2e: GPU HANG in <binary>` line and exit code 3, which make turns
       # into its own 2, so the step keeps the runner's stdout in
       # leg-output.txt, where the leg-report action below looks for that line
-      # (see the conformance step for why the answer is a fresh machine).
+      # (see the conformance step for why the answer is a fresh machine) and
+      # for the `e2e: UNREAPED in <binary>` line of a test process that did
+      # not exit.
       # The install puts `d3d8.dll` into WINE_SDK's d3d8 tree, which the d3d8
       # tests load under the rule the Makefile exports (WINE_COMPATDB).
       - id: leg
@@ -394,7 +396,9 @@ jobs:
       # runner, not another attempt here. make turns the 3 into its own 2, so
       # the step keeps the runner's stdout in leg-output.txt, and when that
       # line is there the leg-report action below raises the `GPU hang` error
-      # annotation that rerun-gpu-hangs.yml reads to do that re-run once.
+      # annotation that rerun-gpu-hangs.yml reads to do that re-run once. A
+      # leg that ends on its `conformance: UNREAPED in <leg>/<subtest>` line
+      # is re-run the same way.
       # A `conformance_repeat` dispatch runs one subtest that many times in
       # place of the gate, on every job, and leaves the reading to the
       # artifact: each run's raw output ends with how the process ended, and

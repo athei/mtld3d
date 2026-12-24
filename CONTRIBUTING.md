@@ -145,7 +145,8 @@ failures among them, are counted as not run, so the total covers that
 binary's selection; each binary after it is one `SKIP <binary>::` line,
 uncounted. After a GPU hang the leg has no verdict (exit code 3, below), and
 its total counts only the results of the processes that ended before the
-hung one: what the hung process reported is neither printed nor counted.
+hung one: what the hung process reported is neither printed nor counted,
+unless it did not exit (below).
 
 A process that ends with tests unaccounted for leaves its whole stderr in the
 same directory as `<binary>-<pid>.stderr`, and every line the runner prints
@@ -169,12 +170,18 @@ the process printed after it.
 Process cleanup has one two-second budget from the first termination or cleanup
 attempt, including signal-error retries and the final reap. The leader stays
 unreaped until the last group signal. If cleanup cannot establish exit and reap,
-the runner reports the unresolved PID and exits immediately with infrastructure
-code 2. A survivor may still be running: macOS adopts the remaining children and
-owns their eventual reap. No background thread survives the runner to do that
-work. This bounds the runner's wait/retry loops, subject to scheduling, syscalls
-and diagnostic output; the kernel can also delay process exit while closing
-file descriptors. No further binary runs after this failure.
+the process is unreaped: the runner names its PID, prints the `ps` state of it
+and its children (`E` is a process in its exit), reports the results it had
+delivered, names the tests still running, keeps its `.stderr` and `.layer-log`,
+and ends the leg with no verdict, as `e2e: UNREAPED in <binary>` and exit code
+2. When the driver had reported a GPU hang the line is the `e2e: GPU HANG in`
+one and the code 3. No further process starts, so no further binary runs. A
+survivor may still be running: macOS adopts the remaining children and owns
+their eventual reap. No background thread survives the runner to do that work.
+This bounds the runner's wait/retry loops, subject to scheduling, syscalls and
+diagnostic output; the kernel can also delay process exit while closing file
+descriptors. A failure with no process to report on, such as a reader thread
+that did not start, still exits at once with code 2.
 
 An explicit driver GPU-hang report ends the leg with exit code 3 and no
 verdict, even under `FAIL_FAST=0` or when the process itself exits cleanly.
@@ -787,13 +794,16 @@ the layer.
 A leg a GPU hang cut short (the runner's exit code 3, under "Reading a test
 run") has no verdict, and a hosted machine whose GPU hung stays hung, so the
 e2e and conformance jobs mark such a leg with an error annotation titled
-`GPU hang` (`.github/actions/leg-report`). When a run fails and every job
-that did not succeed carries that annotation,
+`GPU hang` (`.github/actions/leg-report`). A leg that ended on a test process
+that did not exit (the `e2e: UNREAPED in` or `conformance: UNREAPED in` line)
+has no verdict either and is marked `Unreaped process`: the process is stuck
+in the kernel or still tearing down. When a run fails and every job that did
+not succeed carries one of the two annotations,
 `.github/workflows/rerun-gpu-hangs.yml` re-runs the failed jobs once, which
 puts them on fresh machines; it leaves a pull request's run alone once a
-newer push has replaced it. A second hang, or a hang beside any other
-failure, is for a person to read, and the failed jobs are re-run by hand with
-`gh run rerun <run-id> --failed`.
+newer push has replaced it. The first attempt keeps its line and its logs. A
+second time, or beside any other failure, is for a person to read, and the
+failed jobs are re-run by hand with `gh run rerun <run-id> --failed`.
 
 ## What sends a pull request back
 

@@ -22,9 +22,15 @@
 //! child runs in a process group of its own so the kill takes every process
 //! Wine forked under it, and never the wineserver the caller booted for the
 //! whole run, which belongs to the caller's group.
+//!
+//! A killed process can fail to exit: a thread in a kernel wait that SIGKILL
+//! does not interrupt, or a teardown that never ends. Such a process is an
+//! end of its own ([`ExitKind::Unreaped`]): the caller gets everything it
+//! delivered and reports it, starts no further process, and leaves the
+//! process for the OS to adopt once the runner exits.
 
 use std::{
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Read},
     os::unix::process::{CommandExt, ExitStatusExt},
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
@@ -81,6 +87,23 @@ pub enum ExitKind {
     Hung(Duration),
     /// The caller ended it: the process had given it what it was run for.
     Stopped,
+    /// It was still not reaped when the cleanup budget ran out.
+    Unreaped(Cause),
+}
+
+/// What the runner was doing with a process whose exit it then could not establish.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cause {
+    /// The watchdog killed it after this long without a line on stdout.
+    Silent(Duration),
+    /// It was killed this long after closing stdout without exiting.
+    NoExit(Duration),
+    /// It was killed on the driver's GPU-hang report.
+    GpuHang,
+    /// The caller had what it ran the process for.
+    Stopped,
+    /// Nothing had killed it: its exit was seen and it could not be reaped.
+    Ended,
 }
 
 impl ExitKind {
@@ -95,6 +118,16 @@ impl ExitKind {
                 format!("no exit for {} s after its last line", after.as_secs())
             }
             Self::Stopped => "stopped by the runner".to_owned(),
+            Self::Unreaped(cause) => {
+                let cause = match cause {
+                    Cause::Silent(after) => Self::TimedOut(after).describe(),
+                    Cause::NoExit(after) => Self::Hung(after).describe(),
+                    Cause::GpuHang => "the driver's GPU-hang report".to_owned(),
+                    Cause::Stopped => Self::Stopped.describe(),
+                    Cause::Ended => "the end of its run".to_owned(),
+                };
+                format!("{cause}, and the process did not exit")
+            }
         }
     }
 }
@@ -134,6 +167,9 @@ const SIGNAL_EXIT_GRACE: Duration = Duration::from_secs(1);
 
 /// How often an EPERM exit observation retries during its grace.
 const SIGNAL_EXIT_POLL: Duration = Duration::from_millis(1);
+
+/// How long `ps` may take to list an unreaped process.
+const PS_BUDGET: Duration = Duration::from_secs(5);
 
 /// How long stderr may stay open after the process has ended.
 ///
@@ -257,31 +293,21 @@ fn collect(
         message
     })?;
 
-    let mut timed_out = false;
-    let mut stopped = false;
-    let mut reported_gpu_hang = false;
+    // Why the runner killed the process, when it did.
+    let mut cause = None;
     let mut last_line = Instant::now();
     loop {
         if gpu_hang.load(Ordering::Relaxed) {
-            group
-                .kill()
-                .map_err(|e| format!("stop {pid} failed: {e}"))?;
-            reported_gpu_hang = true;
+            cause = Some(Cause::GpuHang);
             break;
         }
         if done(pid) {
-            group
-                .kill()
-                .map_err(|e| format!("stop {pid} failed: {e}"))?;
-            stopped = true;
+            cause = Some(Cause::Stopped);
             break;
         }
         let since_line = last_line.elapsed();
         if since_line >= timeout {
-            group
-                .kill()
-                .map_err(|e| format!("stop {pid} failed: {e}"))?;
-            timed_out = true;
+            cause = Some(Cause::Silent(timeout));
             break;
         }
         let until_timeout = timeout
@@ -296,74 +322,129 @@ fn collect(
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
-    let hung = if reported_gpu_hang || timed_out || stopped {
-        group
-            .wait_killed()
-            .map_err(|e| format!("wait on {pid} after stop failed: {e}"))?;
-        false
-    } else {
-        match wait_bounded(&mut group, timeout, &gpu_hang)
+    if cause.is_none() {
+        cause = match wait_bounded(&mut group, timeout, &gpu_hang)
             .map_err(|e| format!("wait on {pid} failed: {e}"))?
         {
-            Wait::Exited => false,
-            Wait::GpuHang => {
-                group
-                    .kill()
-                    .map_err(|e| format!("stop {pid} failed: {e}"))?;
-                reported_gpu_hang = true;
-                group
-                    .wait_killed()
-                    .map_err(|e| format!("wait on {pid} after stop failed: {e}"))?;
-                false
-            }
-            Wait::TimedOut => {
-                group
-                    .kill()
-                    .map_err(|e| format!("stop {pid} failed: {e}"))?;
-                group
-                    .wait_killed()
-                    .map_err(|e| format!("wait on {pid} failed: {e}"))?;
-                true
-            }
-        }
-    };
-    let stderr_grace = group.cleanup_deadline.map_or(STDERR_GRACE, |deadline| {
-        STDERR_GRACE.min(deadline.saturating_duration_since(Instant::now()))
+            Wait::Exited => None,
+            Wait::GpuHang => Some(Cause::GpuHang),
+            Wait::TimedOut => Some(Cause::NoExit(timeout)),
+        };
+    }
+    // A signal that fails does not decide anything: what matters is whether
+    // the process can still be reaped within the cleanup budget.
+    let stuck = cause.and_then(|_| {
+        group.stop(pid);
+        group.wait_killed().err()
     });
+    // An unreaped process has used the whole cleanup budget, and what it wrote
+    // is still to be collected.
+    let stderr_grace = group
+        .cleanup_deadline
+        .filter(|_| stuck.is_none())
+        .map_or(STDERR_GRACE, |deadline| {
+            STDERR_GRACE.min(deadline.saturating_duration_since(Instant::now()))
+        });
     let mut stderr = drain_stderr(&stderr_rx, stderr_grace);
     if !stderr.complete {
         // Something the kill did not reach still holds the pipe: a process
         // that put itself in another group. Say so, and try the kill once
         // more for whatever did land in the group since.
-        group
-            .kill()
-            .map_err(|e| format!("stop {pid} failed: {e}"))?;
+        if stuck.is_none() {
+            group.stop(pid);
+        }
         stderr.text.push_str(
             "[e2e] stderr not collected in full: the process tree held it open past the end\n",
         );
     }
-    let status = group
-        .reap()
-        .map_err(|e| format!("reap {pid} failed: {e}"))?;
-    let stderr = stderr.text;
-    let kind = if timed_out {
-        ExitKind::TimedOut(timeout)
-    } else if stopped {
-        ExitKind::Stopped
-    } else if hung {
-        ExitKind::Hung(timeout)
-    } else if let Some(signal) = status.signal() {
-        ExitKind::Signal(signal)
-    } else {
-        ExitKind::Code(status.code().unwrap_or(-1))
+    let reaped = stuck.map_or_else(|| group.reap(), Err);
+    let kind = match reaped {
+        Ok(status) => match cause {
+            Some(Cause::Silent(after)) => ExitKind::TimedOut(after),
+            Some(Cause::NoExit(after)) => ExitKind::Hung(after),
+            Some(Cause::Stopped) => ExitKind::Stopped,
+            Some(Cause::GpuHang | Cause::Ended) | None => status.signal().map_or_else(
+                || ExitKind::Code(status.code().unwrap_or(-1)),
+                ExitKind::Signal,
+            ),
+        },
+        Err(error) => {
+            // A child some other waiter consumed is not ours to report on.
+            if group.child.is_none() {
+                return Err(format!("reap {pid} failed: {error}"));
+            }
+            eprintln!(
+                "[e2e] process {pid} is unreaped: {error}; exit/reap not established; a \
+                 survivor may remain, which macOS adopts and reaps once the runner exits"
+            );
+            report_states(pid);
+            group.abandon();
+            // Lines the reader delivered that the loop had not come to.
+            for line in received.try_iter() {
+                on_line(&line);
+            }
+            ExitKind::Unreaped(cause.unwrap_or(Cause::Ended))
+        }
     };
-    let gpu_hang = reported_gpu_hang || gpu_hang.load(Ordering::Relaxed);
+    let gpu_hang = cause == Some(Cause::GpuHang) || gpu_hang.load(Ordering::Relaxed);
     Ok(Exit {
         pid,
         kind,
-        stderr,
+        stderr: stderr.text,
         gpu_hang,
     })
+}
+
+/// Print the `ps` state of the process `pid` and its children on stderr.
+///
+/// `E` in the state column is a process in its exit. `ps` is bounded by
+/// [`PS_BUDGET`] and not waited for past it, since it can itself park on the
+/// process it is asked about.
+fn report_states(pid: u32) {
+    let spawned = Command::new("ps")
+        .args(["-ax", "-o", "pid,ppid,pgid,stat,etime,command"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn();
+    let mut ps = match spawned {
+        Ok(ps) => ps,
+        Err(error) => {
+            eprintln!("[e2e] ps could not be started: {error}");
+            return;
+        }
+    };
+    let mut stdout = ps.stdout.take().expect("stdout piped");
+    let (listed, listing) = mpsc::channel();
+    let reader = thread::Builder::new().spawn(move || {
+        let mut bytes = Vec::new();
+        let read = stdout.read_to_end(&mut bytes);
+        let _ = listed.send(read.map(|_| bytes));
+    });
+    match reader.map(|_| listing.recv_timeout(PS_BUDGET)) {
+        Ok(Ok(Ok(bytes))) => eprint!("{}", session_rows(&String::from_utf8_lossy(&bytes), pid)),
+        _ => eprintln!("[e2e] ps did not list the processes"),
+    }
+    let _ = ps.kill();
+    let _ = ps.try_wait();
+}
+
+/// The header of a `ps` listing and the rows of `pid`, its children and its group.
+///
+/// The first three columns are the pid, the parent and the group.
+fn session_rows(listing: &str, pid: u32) -> String {
+    let mut lines = listing.lines();
+    let mut rows = String::new();
+    for line in lines.next().into_iter().chain(lines.filter(|line| {
+        line.split_whitespace()
+            .take(3)
+            .any(|field| field.parse() == Ok(pid))
+    })) {
+        rows.push_str("[e2e] ");
+        rows.push_str(line);
+        rows.push('\n');
+    }
+    rows
 }
 
 /// Everything stderr delivered, and whether its end was seen.
@@ -507,8 +588,20 @@ impl ProcessGroup {
         self.signal_group()
     }
 
+    /// Kill the group, printing why when that fails; the wait that follows decides.
+    fn stop(&mut self, pid: u32) {
+        if let Err(error) = self.kill() {
+            eprintln!("[e2e] stop {pid} failed: {error}");
+        }
+    }
+
+    /// Give up on a leader that did not exit, leaving it for the OS to adopt.
+    fn abandon(&mut self) {
+        self.child.take();
+    }
+
     /// Send the final group signal before consuming the reserved identity.
-    fn reap(mut self) -> std::io::Result<ExitStatus> {
+    fn reap(&mut self) -> std::io::Result<ExitStatus> {
         let deadline = self.cleanup_deadline();
         self.wait_killed()?;
         loop {

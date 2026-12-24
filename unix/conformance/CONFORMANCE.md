@@ -143,8 +143,9 @@ stops waiting for it, prints a line naming the process and what it was killed
 for, lists the Wine processes still running (`ps` state, where `E` is a
 process in its exit) with a `sample` of each, and keeps the same account at
 the end of the raw log. A process killed at its budget then ends the leg
-with exit code 2; one killed on a GPU-hang line keeps the hang's verdict,
-exit code 3, so the job is rerun as any GPU hang is. Every other wait of
+with the `conformance: UNREAPED in <leg>/<subtest>` line and exit code 2; one
+killed on a GPU-hang line keeps the hang's verdict, exit code 3. CI re-runs
+either job once (`CONTRIBUTING.md`, "Pull requests"). Every other wait of
 the runner is bounded too: each helper tool (`sample`, `ps`, `lsof`,
 `wine --version`, the session restart's steps) is killed at its deadline
 and reaped within the same 10 s.

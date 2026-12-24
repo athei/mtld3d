@@ -34,12 +34,13 @@ use std::{
 };
 
 use super::{
-    BinaryOutcome, Launcher, ProcessEnd, Report, TestResult, Verdict, announced, run_binary,
+    BinaryOutcome, Launcher, ListError, ProcessEnd, Report, TestResult, Verdict, announced,
+    run_binary,
 };
 use crate::{
     binary::{LayerLog, keep_layer_log, keep_process, keep_stderr},
     libtest::Parser,
-    run::ExitKind,
+    run::{Cause, ExitKind},
 };
 
 /// The pid every scripted process ends under, so a test knows the file's name.
@@ -68,6 +69,8 @@ struct Scripted {
     log_dir: PathBuf,
     /// The layer log of the process that ended last, as the script gave it.
     layer: Option<&'static str>,
+    /// Whether the `--list` process is one that does not exit.
+    list_unreaped: bool,
 }
 
 impl Scripted {
@@ -86,6 +89,7 @@ impl Scripted {
             launched: Vec::new(),
             log_dir,
             layer: None,
+            list_unreaped: false,
         }
     }
 }
@@ -129,7 +133,10 @@ impl Launcher for Scripted {
         })
     }
 
-    fn list(&mut self) -> Result<Vec<String>, String> {
+    fn list(&mut self) -> Result<Vec<String>, ListError> {
+        if self.list_unreaped {
+            return Err(ListError::Unreaped("--list did not exit".to_owned()));
+        }
         Ok(self.tests.iter().map(|t| (*t).to_owned()).collect())
     }
 
@@ -1026,4 +1033,70 @@ fn restart_batches_stop_and_account_for_every_name_on_startup_failure() {
         assert!(detail.contains("before running any test"));
         assert!(detail.contains("startup failure"));
     }
+}
+
+/// One process that printed two results, had two tests running and did not exit.
+fn unreaped_script(stderr: &str) -> Script {
+    Script {
+        stdout: "running 4 tests\ntest a::one ... ok\ntest a::two ... FAILED\n",
+        stderr: format!("[e2e] running a::one\n[e2e] running b::three\n{stderr}"),
+        layer: Some("the layer's account\n"),
+        kind: ExitKind::Unreaped(Cause::Silent(Duration::from_mins(2))),
+    }
+}
+
+#[test]
+fn an_unreaped_process_reports_its_results_and_ends_the_binary() {
+    for (stderr, outcome) in [
+        ("last words\n", BinaryOutcome::Unreaped),
+        (
+            "kIOAccelCommandBufferCallbackErrorHang\n",
+            BinaryOutcome::GpuHang,
+        ),
+    ] {
+        let mut launcher = Scripted::new(
+            &["a::one", "a::two", "b::three", "b::four"],
+            vec![unreaped_script(stderr)],
+        );
+        let mut log = Log::default();
+        let run = run_binary(&mut launcher, None, 4, false, &mut log).unwrap();
+        assert_eq!(run.outcome, outcome);
+        assert_eq!(run.processes, 1);
+        assert_eq!(
+            verdicts(&log.results),
+            [("a::one", "pass"), ("a::two", "fail")]
+        );
+        assert_eq!(log.notes.len(), 1, "{:?}", log.notes);
+        let note = &log.notes[0];
+        assert!(note.contains("still running: b::three\n"), "{note}");
+        assert!(note.contains("no output for 120 s"), "{note}");
+        assert!(note.contains(stderr.trim_end()), "{note}");
+        assert!(note.contains("the layer's account"), "{note}");
+        let kept = launcher.log_dir.join(format!("scripted-{PID}.stderr"));
+        assert!(std::fs::read_to_string(kept).unwrap().ends_with(stderr));
+        let layer = launcher.log_dir.join(format!("scripted-{PID}.layer-log"));
+        assert_eq!(
+            std::fs::read_to_string(layer).unwrap(),
+            "the layer's account\n"
+        );
+    }
+}
+
+#[test]
+fn an_unreaped_list_process_ends_the_binary_and_starts_no_other() {
+    let mut launcher = Scripted::new(
+        &["a::one", "a::two"],
+        vec![Script {
+            stdout: "running 2 tests\ntest a::one ... ok\n",
+            stderr: String::new(),
+            layer: None,
+            kind: ExitKind::Code(101),
+        }],
+    );
+    launcher.list_unreaped = true;
+    let mut log = Log::default();
+    let run = run_binary(&mut launcher, None, 4, false, &mut log).unwrap();
+    assert_eq!(run.outcome, BinaryOutcome::Unreaped);
+    assert_eq!(run.processes, 1);
+    assert_eq!(verdicts(&log.results), [("a::one", "pass")]);
 }

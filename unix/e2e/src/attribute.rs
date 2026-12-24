@@ -37,6 +37,9 @@
 //! someone reads the note.
 //! A driver GPU-hang report in either account ends the leg before attribution
 //! can launch another process, and both accounts are kept immediately.
+//! A process that did not exit after it was killed ends the leg too: the
+//! results it printed are reported, the tests still running are named, and
+//! nothing is run again.
 //!
 //! One kind of test ends its process on purpose: it declares its name and
 //! the code it is about to exit with on stdout (see [`declared_exit`]), and
@@ -110,8 +113,8 @@ pub trait Launcher {
     ///
     /// # Errors
     ///
-    /// Returns a message when the binary cannot list itself.
-    fn list(&mut self) -> Result<Vec<String>, String>;
+    /// Returns why the binary did not list itself.
+    fn list(&mut self) -> Result<Vec<String>, ListError>;
 
     /// Keep the whole stderr of the process `pid`, and name the file it went to.
     ///
@@ -147,6 +150,25 @@ pub trait Launcher {
     fn keep_layer_log(&self, pid: u32) -> Result<LayerLog, String>;
 }
 
+/// Why a binary did not list its tests.
+#[derive(Debug)]
+pub enum ListError {
+    /// The `--list` process did not exit after it was killed, so no other may start.
+    Unreaped(String),
+    /// Anything else, with the reason.
+    Failed(String),
+}
+
+impl ListError {
+    /// The reason, whichever it is.
+    #[must_use]
+    pub fn message(self) -> String {
+        match self {
+            Self::Unreaped(message) | Self::Failed(message) => message,
+        }
+    }
+}
+
 /// What became of one test.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -171,6 +193,8 @@ pub enum BinaryOutcome {
     Complete,
     /// The driver reported a GPU hang, so the leg has no verdict.
     GpuHang,
+    /// A process did not exit after it was killed, so the leg has no verdict.
+    Unreaped,
 }
 
 /// What running a binary cost and whether anything in it failed.
@@ -255,7 +279,8 @@ pub fn run_binary(
                 }
                 Event::Summary(summary) => round.summary = Some(summary),
             })?;
-            if end.gpu_hang {
+            let unreaped = matches!(end.kind, ExitKind::Unreaped(_));
+            if end.gpu_hang && !unreaped {
                 let kept = kept_stderr(launcher.keep_stderr(end.pid, &end.stderr));
                 report.note(&format!(
                     "the driver reported a GPU hang; the leg stopped at this process and has no \
@@ -269,7 +294,8 @@ pub fn run_binary(
             let ran_something = !round.finished.is_empty();
             let reported = u32::try_from(round.finished.len()).unwrap_or(u32::MAX);
             let before = done.len();
-            let declared = declared_exit(&end.stdout);
+            // An unreaped process has no exit code to judge a declared exit by.
+            let declared = declared_exit(&end.stdout).filter(|_| !unreaped);
             let ends_itself = declared.is_some();
             if let Some((name, code)) = declared {
                 let verdict = if end.kind == ExitKind::Code(code) {
@@ -300,6 +326,16 @@ pub fn run_binary(
                 report.result(TestResult { name, verdict });
             }
 
+            if unreaped {
+                report_unreaped(launcher, &end, round.started, &done, report);
+                run.outcome = if end.gpu_hang {
+                    BinaryOutcome::GpuHang
+                } else {
+                    BinaryOutcome::Unreaped
+                };
+                return Ok(run);
+            }
+
             let clean = ends_itself || (end.kind == ExitKind::Code(0) && round.summary.is_some());
             let counted = round.summary.as_ref().map_or(0, Summary::counted);
             // libtest's own tally, when it got that far, says whether anything
@@ -322,7 +358,10 @@ pub fn run_binary(
                 let narrowed = remaining.is_some();
                 let asked = match remaining.take() {
                     Some(names) => names,
-                    None => launcher.list()?,
+                    None => match listed_or_stop(launcher, &mut run, report)? {
+                        Some(names) => names,
+                        None => return Ok(run),
+                    },
                 };
                 let owed: Vec<String> = asked
                     .into_iter()
@@ -394,7 +433,10 @@ pub fn run_binary(
             // The process ended with tests unaccounted for: which were in flight?
             let listed = match remaining.take() {
                 Some(names) => names,
-                None => launcher.list()?,
+                None => match listed_or_stop(launcher, &mut run, report)? {
+                    Some(names) => names,
+                    None => return Ok(run),
+                },
             };
             let mut in_flight: Vec<String> = listed
                 .into_iter()
@@ -531,6 +573,61 @@ pub fn run_binary(
         threads = width;
     }
     Ok(run)
+}
+
+/// The binary's list, or `None` with `run` ended when the `--list` process did not exit.
+fn listed_or_stop(
+    launcher: &mut dyn Launcher,
+    run: &mut BinaryRun,
+    report: &mut dyn Report,
+) -> Result<Option<Vec<String>>, String> {
+    match launcher.list() {
+        Ok(names) => Ok(Some(names)),
+        Err(ListError::Unreaped(message)) => {
+            report.note(&format!("the leg stops here and has no verdict: {message}"));
+            run.outcome = BinaryOutcome::Unreaped;
+            Ok(None)
+        }
+        Err(ListError::Failed(message)) => Err(message),
+    }
+}
+
+/// Note a process that did not exit: what was running in it and where its accounts are.
+///
+/// `started` is the test libtest had named with no result, and `done` holds
+/// the tests already reported.
+fn report_unreaped(
+    launcher: &dyn Launcher,
+    end: &ProcessEnd,
+    started: Option<String>,
+    done: &BTreeSet<String>,
+    report: &mut dyn Report,
+) {
+    let mut running = announced(&end.stderr);
+    if let Some(name) = started
+        && !running.contains(&name)
+    {
+        running.push(name);
+    }
+    running.retain(|name| !done.contains(name));
+    let running = if running.is_empty() {
+        "no test without a result had named itself".to_owned()
+    } else {
+        format!("still running: {}", running.join(", "))
+    };
+    let hang = if end.gpu_hang {
+        "the driver reported a GPU hang; "
+    } else {
+        ""
+    };
+    let kept = kept_stderr(launcher.keep_stderr(end.pid, &end.stderr));
+    report.note(&format!(
+        "{hang}the process ended with {}; the leg stops here and has no verdict\n\
+         {running}\n{kept}; its last lines:\n{}\n{}",
+        end.kind.describe(),
+        stderr_tail(&end.stderr),
+        kept_layer_log(launcher.keep_layer_log(end.pid))
+    ));
 }
 
 /// The tests that named themselves on `stderr`, each once, in the order they first did.

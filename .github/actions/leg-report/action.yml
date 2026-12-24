@@ -1,5 +1,5 @@
 name: leg-report
-description: Raise the GPU-hang annotation of a test leg and collect the system log of its span.
+description: Annotate a test leg cut short without a verdict and collect the system log of its span.
 
 # The steps an e2e or conformance leg runs after its `make` step, whatever that
 # step's outcome. The contract with the caller:
@@ -15,8 +15,12 @@ description: Raise the GPU-hang annotation of a test leg and collect the system 
 # A leg the runner cut short for a GPU hang ends with its
 # `e2e: GPU HANG in ...` or `conformance: GPU HANG in ...` line; the
 # annotation this raises then, titled `GPU hang`, is what rerun-gpu-hangs.yml
-# reads. The system log is collected on every leg, green ones included: a red
-# leg's log is read against its green siblings'.
+# reads. A leg the runner cut short because a test process did not exit after
+# it was killed ends with its `e2e: UNREAPED in ...` or
+# `conformance: UNREAPED in ...` line, and its annotation is titled
+# `Unreaped process`, which the workflow reads the same way. The system log is
+# collected on every leg, green ones included: a red leg's log is read against
+# its green siblings'.
 inputs:
   outcome:
     description: The `steps.<id>.outcome` of the leg's `make` step.
@@ -50,6 +54,17 @@ runs:
         output="$RUNNER_TEMP/leg-output.txt"
         if [ "$OUTCOME" != success ] && [ -f "$output" ] && grep -qE '^(e2e|conformance): GPU HANG in ' "$output"; then
           echo "::error title=GPU hang::this runner's GPU hung and stays hung for the rest of the job, so the leg was cut short and has no verdict; not a regression when the other legs of its suite are green. A run whose every failed job says this is re-run once on fresh machines by rerun-gpu-hangs.yml; past that, re-run the failed jobs by hand: gh run rerun ${{ github.run_id }} --failed"
+        fi
+
+    - name: Unreaped process
+      if: always()
+      shell: bash
+      env:
+        OUTCOME: ${{ inputs.outcome }}
+      run: |
+        output="$RUNNER_TEMP/leg-output.txt"
+        if [ "$OUTCOME" != success ] && [ -f "$output" ] && grep -qE '^(e2e|conformance): UNREAPED in ' "$output"; then
+          echo "::error title=Unreaped process::a test process did not exit after it was killed, so the leg was cut short and has no verdict. A run whose every failed job has no verdict is re-run once on fresh machines by rerun-gpu-hangs.yml; a second time is a finding: read the leg's logs"
         fi
 
     # The kernel, WindowServer and GPU lines of the span, info and debug

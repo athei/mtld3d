@@ -1,7 +1,7 @@
 //! Unit tests for the runner's handling of known failures across binaries.
 
-use super::{KnownRound, MainEnd, check_known_listed, known_round};
-use crate::known::KnownFailures;
+use super::{CutShort, KnownRound, MainEnd, check_known_listed, known_round};
+use crate::{attribute::BinaryOutcome, known::KnownFailures};
 
 fn strings(items: &[&str]) -> Vec<String> {
     items.iter().map(|item| (*item).to_owned()).collect()
@@ -65,7 +65,7 @@ fn the_filter_and_the_skip_apply_to_known_failures() {
 #[test]
 fn an_ignored_run_selects_no_known_failure() {
     let names = strings(&["panic_report::a"]);
-    for end in [MainEnd::Ran, MainEnd::FailFast, MainEnd::GpuHang] {
+    for end in [MainEnd::Ran, MainEnd::FailFast, MainEnd::CutShort] {
         assert_eq!(
             known_round(names.clone(), "e2e", &[], &[], true, &end),
             KnownRound::Nothing
@@ -91,7 +91,30 @@ fn a_gpu_hang_counts_no_known_failure() {
     // main run's rest is not counted, and the known failures are not either.
     let names = strings(&["panic_report::a", "device::b"]);
     assert_eq!(
-        known_round(names, "e2e", &[], &[], false, &MainEnd::GpuHang),
+        known_round(names, "e2e", &[], &[], false, &MainEnd::CutShort),
         KnownRound::Nothing
+    );
+}
+
+#[test]
+fn a_leg_cut_short_ends_with_the_line_and_code_of_its_cause() {
+    // .github/actions/leg-report: `^(e2e|conformance): GPU HANG in ` and
+    // `^(e2e|conformance): UNREAPED in `.
+    assert_eq!(CutShort::of(&BinaryOutcome::Complete), None);
+    let hang = CutShort::of(&BinaryOutcome::GpuHang).expect("a hang cuts the leg short");
+    assert_eq!(
+        hang.verdict("e2e"),
+        (
+            "e2e: GPU HANG in e2e; the leg was cut short and has no verdict".to_owned(),
+            3
+        )
+    );
+    let unreaped = CutShort::of(&BinaryOutcome::Unreaped).expect("so does an unreaped process");
+    assert_eq!(
+        unreaped.verdict("e2e"),
+        (
+            "e2e: UNREAPED in e2e; the leg was cut short and has no verdict".to_owned(),
+            2
+        )
     );
 }
