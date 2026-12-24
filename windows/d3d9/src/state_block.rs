@@ -1035,6 +1035,19 @@ extern "system" fn sb_get_device(this: *mut c_void, device: *mut *mut c_void) ->
     unsafe { crate::com_ref::com_get_device::<Direct3DStateBlock9>(this, device) }
 }
 
+/// Whether `device` has ended, so that a block has no state to capture or apply.
+///
+/// Its bindings are released, and one made now would hold an object on a
+/// device nothing unbinds it from.
+fn refuses_block_calls(device: &Direct3DDevice9) -> bool {
+    let ended = device.is_released();
+    if ended {
+        mtld3d_shared::log_once_warn!(target: crate::LOG_TARGET,
+            "Capture or Apply of a state block whose device was released to zero → INVALIDCALL");
+    }
+    ended
+}
+
 extern "system" fn sb_capture(this: *mut c_void) -> i32 {
     let _api = crate::com_ref::com_api_lock::<Direct3DStateBlock9>(this);
     let _timer = sb_timer(this);
@@ -1051,6 +1064,9 @@ extern "system" fn sb_capture(this: *mut c_void) -> i32 {
     // SAFETY: `inner.device` was stamped at creation from a live
     // `Direct3DDevice9*`; non-null here.
     let device_obj = unsafe { &*inner.device };
+    if refuses_block_calls(device_obj) {
+        return D3DERR_INVALIDCALL;
+    }
     let dev = device_obj.inner();
     // Capture during an open BeginStateBlock recording is INVALIDCALL.
     if dev.is_state_block_recording() {
@@ -1097,7 +1113,10 @@ extern "system" fn sb_apply(this: *mut c_void) -> i32 {
     }
     // SAFETY: `inner.device` was stamped at creation from a live
     // `Direct3DDevice9*`; non-null here.
-    let device_obj = unsafe { &mut *inner.device };
+    let device_obj = unsafe { &*inner.device };
+    if refuses_block_calls(device_obj) {
+        return D3DERR_INVALIDCALL;
+    }
     let dev = device_obj.inner();
     // Apply during an open BeginStateBlock recording is INVALIDCALL — and must
     // NOT mutate live render state.

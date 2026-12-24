@@ -737,6 +737,35 @@ fn overwrite_freed_device_memory(buffer: &VertexBuffer<'_>) {
     }
 }
 
+/// A multithreaded device on `device_window`, or on a window of its own for 0.
+fn multithreaded_device(width: u32, height: u32, device_window: usize) -> Harness {
+    Harness::create(&HarnessConfig {
+        behavior_flags: D3DCREATE_HARDWARE_VERTEXPROCESSING | D3DCREATE_MULTITHREADED,
+        width,
+        height,
+        depth_format: Some(D3DFMT_D24S8),
+        device_window,
+        ..HarnessConfig::default()
+    })
+}
+
+/// Make objects on a new device, then release the device to zero over the references they hold.
+///
+/// The objects outlive the device, not the harness that owns the window, so
+/// the harness is leaked.
+fn released_to_zero<T>(make: impl FnOnce(&'static Harness) -> T) -> (&'static Harness, T) {
+    let h: &'static Harness = Box::leak(Box::new(multithreaded_device(800, 600, 0)));
+    let objects = make(h);
+    let mut left = h.release_device();
+    assert_ne!(left, 0, "the objects hold their device");
+    while left != 0 {
+        // SAFETY: gives back a reference one of the objects holds, as the
+        // application under test does.
+        left = unsafe { h.release_device_ref(h.device()) };
+    }
+    (h, objects)
+}
+
 /// Release `make`'s objects after their device was released to zero and another took its window.
 ///
 /// An application that recreates its device can release the old one until the
@@ -750,29 +779,8 @@ fn overwrite_freed_device_memory(buffer: &VertexBuffer<'_>) {
 fn release_after_a_forced_device_release<T>(make: impl FnOnce(&'static Harness) -> T) {
     const PRESENTS: u32 = 8;
     const GREEN: u32 = 0xFF00_FF00;
-    let create = |width, height, device_window| {
-        Harness::create(&HarnessConfig {
-            behavior_flags: D3DCREATE_HARDWARE_VERTEXPROCESSING | D3DCREATE_MULTITHREADED,
-            width,
-            height,
-            depth_format: Some(D3DFMT_D24S8),
-            device_window,
-            ..HarnessConfig::default()
-        })
-    };
-
-    // The objects outlive the device, not the harness that owns the window.
-    let first: &'static Harness = Box::leak(Box::new(create(800, 600, 0)));
-    let objects = make(first);
-    let mut left = first.release_device();
-    assert_ne!(left, 0, "the objects hold their device");
-    while left != 0 {
-        // SAFETY: gives back a reference one of the objects holds, as the
-        // application under test does; the device is not used again.
-        left = unsafe { first.release_device_ref(first.device()) };
-    }
-
-    let second = create(1280, 960, first.hwnd());
+    let (first, objects) = released_to_zero(make);
+    let second = multithreaded_device(1280, 960, first.hwnd());
     let buffer = second.create_vertex_buffer(64, 0, D3DFVF_XYZ, D3DPOOL_DEFAULT);
     overwrite_freed_device_memory(&buffer);
     let alone = second.device_refcount();
@@ -854,6 +862,125 @@ fn swap_chains_outlive_a_device_released_to_zero() {
     release_after_a_forced_device_release(|h| (h.implicit_swapchain(), h.additional_swapchain()));
 }
 
+/// The surface alone reads the device: its texture, which holds the device reference, is detached.
+#[test]
+fn a_default_pool_plain_surface_outlives_a_device_released_to_zero() {
+    release_after_a_forced_device_release(|h| {
+        h.create_offscreen_plain_surface(64, 64, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT)
+    });
+}
+
+/// A plain surface released while the device lives takes no other object's hold on it along.
+#[test]
+fn a_buffer_outlives_its_device_after_a_plain_surface_was_released() {
+    release_after_a_forced_device_release(|h| {
+        let buffer = h.create_vertex_buffer(4096, 0, D3DFVF_XYZ, D3DPOOL_DEFAULT);
+        drop(h.create_offscreen_plain_surface(64, 64, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT));
+        buffer
+    });
+}
+
+/// `Capture` and `Apply` refuse a device that ended, and the block releases what it captured.
+///
+/// The block holds the last reference on the buffer it captured from stream
+/// 0. An `Apply` that still bound the buffer would leave the binding as the
+/// one reference to it, on a device that goes with the block.
+#[test]
+fn a_state_block_is_refused_once_its_device_was_released_to_zero() {
+    let (_, block) = released_to_zero(|h| {
+        let buffer = h.create_vertex_buffer(4096, 0, D3DFVF_XYZ, D3DPOOL_DEFAULT);
+        assert_eq!(h.set_stream_source(0, &buffer, 0, 12), 0, "SetStreamSource");
+        h.create_state_block(D3DSBT_ALL)
+    });
+    let (applied, captured) = (block.apply(), block.capture());
+    drop(block);
+    assert_eq!(applied, D3DERR_INVALIDCALL, "Apply");
+    assert_eq!(captured, D3DERR_INVALIDCALL, "Capture");
+}
+
+/// A held swap chain hands out the back buffer the application holds, not a second object.
+#[test]
+fn a_held_swap_chain_names_the_held_back_buffer_after_its_device_ended() {
+    let (_, (chain, held)) = released_to_zero(|h| (h.implicit_swapchain(), h.back_buffer(0)));
+    let again = chain.back_buffer();
+    assert_eq!(again.as_ptr(), held.as_ptr(), "one object per back buffer");
+}
+
+/// A back buffer first asked for after the device ended goes with the last object of the device.
+///
+/// A device made for this stands in for the application's object the surface
+/// keeps as private data: its count shows the reference the surface holds
+/// until it is freed.
+#[test]
+fn a_back_buffer_asked_for_after_the_end_is_freed_with_the_device() {
+    let other = Harness::new();
+    let alone = other.device_refcount();
+    let (_, chain) = released_to_zero(Harness::implicit_swapchain);
+    let back_buffer = chain.back_buffer();
+    let guid = Guid {
+        data1: 0x1468_0001,
+        data2: 0,
+        data3: 0,
+        data4: [0; 8],
+    };
+    // SAFETY: `other`'s device outlives the surface.
+    let hr = unsafe { back_buffer.set_private_data_unknown(&guid, other.device()) };
+    assert_eq!(hr, 0, "SetPrivateData(D3DSPD_IUNKNOWN)");
+    assert_eq!(
+        other.device_refcount(),
+        alone + 1,
+        "the surface's reference"
+    );
+    drop(back_buffer);
+    drop(chain);
+    assert_eq!(other.device_refcount(), alone, "the surface is freed");
+}
+
+/// A texture made through the pointer of an ended device outlives that device's memory.
+#[test]
+fn a_texture_made_on_an_ended_device_outlives_it() {
+    let (first, held) =
+        released_to_zero(|h| h.create_vertex_buffer(4096, 0, D3DFVF_XYZ, D3DPOOL_DEFAULT));
+    let second = multithreaded_device(1280, 960, first.hwnd());
+    let buffer = second.create_vertex_buffer(64, 0, D3DFVF_XYZ, D3DPOOL_DEFAULT);
+    let texture = first.create_texture(64, 64, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED);
+    drop(held);
+    overwrite_freed_device_memory(&buffer);
+    drop(texture);
+    drop(buffer);
+    assert_eq!(second.release_device(), 0, "the second device is released");
+}
+
+/// The log names a forced end with what is held, textures among it, and stays quiet otherwise.
+///
+/// The surface goes last on the first device: its texture's reference is the
+/// device's last one, so the device ends inside the surface's own release.
+/// The second device ends over a texture, which it detaches rather than
+/// staying for it.
+#[test]
+fn only_a_forced_device_end_is_named_in_the_log() {
+    const CHILD: &str = "device-ends.exe";
+    const HELD: &str = "released the device to zero and still holds";
+    if !running_as(CHILD) {
+        run_in_private_log_child(CHILD, "warn,mtld3d::d3d9=info");
+        return;
+    }
+
+    let h = Harness::new();
+    let surface = h.create_offscreen_plain_surface(64, 64, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT);
+    assert_eq!(h.release_device(), 1, "the surface holds the device");
+    drop(surface);
+    let (_, texture) =
+        released_to_zero(|h| h.create_texture(64, 64, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT));
+    let lines = await_logged_lines(HELD, 1);
+    assert_eq!(lines.len(), 1, "the forced end alone: {lines:?}");
+    assert!(
+        lines[0].contains("holds 0 of its objects and 1 of its textures"),
+        "{lines:?}"
+    );
+    drop(texture);
+}
+
 /// Each way an application can lose track of its references leaves a line of its own in the log.
 ///
 /// A release of an object the device still binds, the end of a device whose
@@ -864,7 +991,7 @@ fn swap_chains_outlive_a_device_released_to_zero() {
 fn references_released_too_often_are_named_in_the_log() {
     const CHILD: &str = "released-too-often.exe";
     const OBJECT: &str = "more often than it had references";
-    const HELD: &str = "released the device to zero and still holds 1 of its objects";
+    const HELD: &str = "released the device to zero and still holds 1 of its objects and 0 of";
     const CALLED: &str = "called a device it had released to zero";
     const RELEASED: &str = "released a device again that it had released to zero";
     if !running_as(CHILD) {

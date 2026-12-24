@@ -125,7 +125,10 @@ static NEXT_LARGEST_THRESHOLD: AtomicU8 = AtomicU8::new(UNSAMPLED);
 /// figures it asks for are the device's.
 pub struct MemWatchState {
     presents: AtomicU32,
-    /// The device's watch thread; `None` in a 64-bit build, or when the thread did not start.
+    /// The device's watch thread.
+    ///
+    /// `None` in a 64-bit build, when the thread did not start, and once the
+    /// device has ended.
     ///
     /// Without a thread the present logs the breakdown itself, saying the
     /// space was not walked, and no threshold is watched for this device.
@@ -147,6 +150,11 @@ impl MemWatchState {
                 None
             },
         }
+    }
+
+    /// End the watch and wait for its thread, for a device that ended and is kept.
+    pub fn stop(&mut self) {
+        self.worker = None;
     }
 
     /// The hand-off to the watch thread; `None` when the device has no thread.

@@ -250,6 +250,9 @@ fn close_released_span(inner: &QueryInner) {
     // device reference, so `device_inner` is live, and the release holds the
     // device's API lock.
     let dev = unsafe { &mut *inner.device_inner };
+    if dev.has_ended() {
+        return;
+    }
     dev.push_control(crate::device::EndVisibilityOp {
         core: Arc::clone(core),
         generation,

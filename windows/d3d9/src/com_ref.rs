@@ -314,6 +314,12 @@ pub unsafe trait ComChild: Sized {
         self.device_forward_target()
     }
 
+    /// Note that the application took its first public reference, or gave up its last one.
+    ///
+    /// For a type the device does not count as a follower and still names in the
+    /// log when it ends with some of them held.
+    fn note_held(&mut self, _held: bool) {}
+
     /// Hold the API lock that serialises this object's entry points until the guard drops.
     ///
     /// The owning device's lock. A type whose object can be called while its
@@ -480,6 +486,7 @@ pub unsafe fn com_add_ref<T: ComChild>(this: *mut c_void) -> u32 {
         let rc = *obj.refcount_mut() + 1;
         *obj.refcount_mut() = rc;
         let (forward, followed) = if rc == 1 {
+            obj.note_held(true);
             (obj.device_forward_target(), obj.followed_device())
         } else {
             (null_mut(), null_mut())
@@ -505,15 +512,18 @@ fn held_by_state_block<T: ComChild>(obj: &mut T) -> bool {
 ///
 /// Born at public refcount 1, it thereby bypasses the 0→1 edge in
 /// [`com_add_ref`], so registration takes the one device reference its public
-/// refcount holds. No-op for objects whose
-/// [`device_forward_target`](ComChild::device_forward_target) is null.
+/// refcount holds. An object whose
+/// [`device_forward_target`](ComChild::device_forward_target) is null takes
+/// none, and still follows the device its
+/// [`followed_device`](ComChild::followed_device) names.
 ///
 /// # Safety
 /// `this` is a freshly created, live `*mut T` at public refcount 1 that has not
 /// yet been handed to the app.
 pub unsafe fn com_register_child<T: ComChild>(this: *mut T) {
     // SAFETY: caller passes a live, freshly created wrapper.
-    let obj = unsafe { &*this };
+    let obj = unsafe { &mut *this };
+    obj.note_held(true);
     device_wrapper_follow(obj.followed_device());
     device_wrapper_add_ref(obj.device_forward_target(), obj.device_ref_holder());
     if obj.blocks_reset_while_referenced() {
@@ -552,6 +562,7 @@ pub unsafe fn com_release<T: ComChild>(this: *mut c_void) -> u32 {
         if rc != 0 {
             return rc;
         }
+        obj.note_held(false);
         // Public refcount hit zero. Capture the device forward target *before*
         // any finalize frees the wrapper.
         let forward = obj.device_forward_target();
@@ -570,7 +581,9 @@ pub unsafe fn com_release<T: ComChild>(this: *mut c_void) -> u32 {
         device_wrapper_note_reset_blocker(forward, false);
     }
     // Nothing of this object reads the device from here on, so an ended one
-    // can go; a live one is ended by the release below at the earliest.
+    // can go. A finalize that gives back a device reference of its own (an
+    // offscreen plain surface's texture) could end the device before this
+    // line; `surface_release` holds one across it.
     device_wrapper_unfollow(followed);
     // Forward the device release last: it may end the device. No-op when
     // `forward` is null. The wrapper may already be freed (finalized above),

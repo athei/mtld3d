@@ -11,6 +11,11 @@ bitflags::bitflags! {
     /// lint and tightens the surrounding structs' tail padding.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
     pub struct TextureFlags: u8 {
+        /// The application holds a public reference on the texture or a sub-resource of it.
+        ///
+        /// Clear while only bindings and state blocks keep the texture. A device
+        /// that ends counts the textures it is set on for the log.
+        const HELD = 1 << 0;
         /// `D3DUSAGE_AUTOGENMIPMAP` requested AND the format supports it.
         ///
         /// Metal can't auto-generate compressed BC/DXT, so the flag is dropped

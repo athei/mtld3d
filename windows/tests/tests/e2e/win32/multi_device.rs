@@ -1,16 +1,20 @@
 //! The multi-device test that needs the window procedure subclass two devices share.
 
 use mtld3d_tests::{
-    Harness, HarnessConfig, WindowStyle,
+    Harness, HarnessConfig, MemorySample, Vertex, WindowStyle,
     os::{
         HARNESS_PROBE_REPLY, HarnessWin32, WM_HARNESS_PROBE, WS_CAPTION, WS_POPUP, WS_VISIBLE,
         current_display_mode, fullscreen_harness, harness_window_proc, registry_display_mode,
         screen_size, send_message, set_window_pos, window_proc,
     },
 };
-use mtld3d_types::{D3D_OK, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED};
+use mtld3d_types::{
+    D3D_OK, D3DFMT_A8R8G8B8, D3DFVF_DIFFUSE, D3DFVF_XYZ, D3DPOOL_MANAGED, D3DPT_TRIANGLELIST,
+    D3DQUERYTYPE_EVENT,
+};
 
 use super::device::{display_lists_640x480, fullscreen_params};
+use crate::device::{run_in_private_log_child, running_as};
 
 /// Send the window the messages the subclass acts on, then check its own procedure still answers.
 ///
@@ -32,6 +36,61 @@ fn window_still_reaches_its_procedure(hwnd: usize, when: &str) {
         send_message(hwnd, WM_HARNESS_PROBE, 0, 0),
         HARNESS_PROBE_REPLY,
         "{when}: the window's own procedure receives its messages"
+    );
+}
+
+/// An object leaked from every recreated device does not keep that device's address space.
+///
+/// Each device records one frame of 4 MiB of inline vertices, whose storage
+/// it keeps for its next frames, and is released to zero over an event query
+/// the test never releases. What stays of a device is what the query reads.
+/// The first devices are left out: the allocator keeps what they free and
+/// hands it to the next ones. The figures are those of the whole process, so
+/// a child that runs nothing else takes them.
+#[test]
+fn a_leaked_object_does_not_keep_the_storage_of_its_device() {
+    const CHILD: &str = "ended-devices-memory.exe";
+    const WARM: usize = 2;
+    const DEVICES: usize = 8;
+    const DRAWS: usize = 128;
+    const TRIANGLES: u32 = 680;
+    const KEPT_BYTES: u64 = 1 << 20;
+    if !running_as(CHILD) {
+        run_in_private_log_child(CHILD, "warn");
+        return;
+    }
+
+    let vertex = Vertex {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+        color: 0,
+    };
+    let triangles = vec![vertex; TRIANGLES as usize * 3];
+    let mut used = Vec::new();
+    for _ in 0..WARM + DEVICES {
+        let h = Harness::new();
+        assert_eq!(h.set_fvf(D3DFVF_XYZ | D3DFVF_DIFFUSE), D3D_OK, "SetFVF");
+        h.render_once(0, |d| {
+            for _ in 0..DRAWS {
+                let hr = d.draw_primitive_up(D3DPT_TRIANGLELIST, TRIANGLES, &triangles);
+                assert_eq!(hr, D3D_OK, "DrawPrimitiveUP");
+            }
+        });
+        core::mem::forget(h.create_query(D3DQUERYTYPE_EVENT).expect("an event query"));
+        assert_eq!(h.release_device(), 1, "the query holds the device");
+        // SAFETY: gives back the reference the query holds, as the
+        // application under test does.
+        assert_eq!(unsafe { h.release_device_ref(h.device()) }, 0);
+        drop(h);
+        let memory = MemorySample::now();
+        used.push(memory.committed() + memory.reserved());
+    }
+    let grown = used[used.len() - 1].saturating_sub(used[WARM - 1]);
+    let devices = u64::try_from(DEVICES).expect("small");
+    assert!(
+        grown < devices * KEPT_BYTES,
+        "{DEVICES} ended devices kept {grown} bytes: {used:?}"
     );
 }
 

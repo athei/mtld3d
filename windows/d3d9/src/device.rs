@@ -37,6 +37,7 @@ use mtld3d_core::{
         resolve_attrs_for_ff, resolve_attrs_for_vs, vertex_count,
     },
     departed_textures::DepartedTextures,
+    device_followers::{DeviceFollowers, Unfollowed},
     device_refs::{DeviceRefs, RefHolder},
     dirty_rect::DirtyRect,
     dxso::{MAX_LINKED_INPUTS, VsSamplerKinds, operand_token_count},
@@ -408,6 +409,11 @@ bitflags::bitflags! {
         const RESET_BLOCKED = 1 << 11;
         /// Set while nothing but `D3DPOOL_MANAGED` textures holds the device.
         const HELD_BY_TEXTURES = 1 << 12;
+        /// Set once the device has ended and only its followers keep this memory.
+        ///
+        /// The encoder has shut down and the GPU is idle, so a call on a
+        /// follower records nothing, and what its release frees is freed at once.
+        const ENDED = 1 << 13;
     }
 }
 
@@ -557,10 +563,6 @@ pub struct DeviceInner {
     /// `0` until first requested (and never created when the device has no auto
     /// depth-stencil).
     implicit_depth_stencil: u64,
-    /// Implicit surfaces the application held when it released the device to zero.
-    ///
-    /// Freed with this memory, once it has released them too.
-    outlived_surfaces: Vec<u64>,
 
     // Encoder + frame state.
     encoder: EncoderThread,
@@ -657,7 +659,8 @@ pub struct DeviceInner {
     /// Backings of `Staged` buffers released while locked, each with the frame of its release.
     ///
     /// Only the program can still use them, through the `Lock` pointer it was
-    /// given. They are freed once the GPU has retired that frame.
+    /// given. They are freed once the GPU has retired that frame, or with this
+    /// memory when the release came after the device had ended.
     released_while_locked: Vec<(HeldPages, u64)>,
     /// Proactive retention cap in bytes.
     ///
@@ -1740,13 +1743,17 @@ impl DeviceInner {
     /// Drained into `FrameData` at `present()` and from there
     /// into the encoder's retention queue; destruction of the wrapped
     /// `MTLBuffer` + drop of the `PageBox` happens once
-    /// `coherent_seq >= last_submit_seq`.
+    /// `coherent_seq >= last_submit_seq`. On an ended device, whose shutdown
+    /// waited for the GPU, the `PageBox` just drops.
     pub fn queue_vbib_retention(
         &mut self,
         buffer_id: BufferId,
         page_box: PageBox,
         last_submit_seq: u64,
     ) {
+        if self.has_ended() {
+            return;
+        }
         // Count locally so the retention cap sees this frame's renames
         // before the encoder intakes them into `vbib_retained_bytes`.
         // Reset at `stamp_and_swap` when the queue is handed off.
@@ -1776,6 +1783,9 @@ impl DeviceInner {
     /// though the backing itself is free. `None`, for a buffer that gave its
     /// backing up after an upload, counts nothing, and the device buffer
     /// waits for the frame of the release as well.
+    ///
+    /// On an ended device nothing is counted and no destroy op is recorded:
+    /// the shutdown destroyed the device buffer.
     pub fn retire_released_buffer(
         &mut self,
         buffer_id: BufferId,
@@ -1794,6 +1804,9 @@ impl DeviceInner {
                 self.current_seq,
             )),
             (_, None) => {}
+        }
+        if self.has_ended() {
+            return;
         }
         let (after, counted) =
             backed_len.map_or((self.current_seq, 0), |len| (last_submit_seq, len as u64));
@@ -2639,18 +2652,118 @@ impl DeviceInner {
         self.encoder.shutdown()
     }
 
+    /// Whether the device has ended and is kept for the objects the application holds.
+    pub const fn has_ended(&self) -> bool {
+        self.flags.contains(DeviceFlags::ENDED)
+    }
+
     /// Leave of a released device what the objects the application still holds read.
     ///
     /// The Metal objects are gone, so no handle names one, and the latched end
-    /// refuses every call that would reach native code.
+    /// refuses every call that would reach native code. An application may
+    /// never release those objects, once per device it recreates, so what takes
+    /// address space goes here: the watch thread, the upload snapshots, the
+    /// backings of buffers released while locked, whose frames have all retired,
+    /// and the open frame. The encoder's shutdown freed its recording storage.
     fn end_for_followers(&mut self) {
+        self.flags.insert(DeviceFlags::ENDED);
         self.encoder.record_end();
+        self.mem_watch.stop();
+        self.released_while_locked = Vec::new();
+        self.upload_snapshots =
+            mtld3d_core::upload_snapshot::UploadSnapshots::new(PageSource::Global);
         self.back_buffers = BackBufferRing::new(VecDeque::new());
         self.set_depth_stencil_handle(MetalHandle::NULL);
         self.device_handle = MetalHandle::NULL;
         self.record_handle = DeviceRecordHandle::NULL;
         self.view_handle = MetalHandle::NULL;
         self.layer_handle = MetalHandle::NULL;
+        self.current_frame = self.fresh_frame();
+    }
+
+    /// Detach every live texture from this device, and count those the application holds.
+    ///
+    /// They outlive the device's memory when the application released the
+    /// device to zero over the references they hold, or made them on the ended
+    /// device. A detached one answers for itself, and
+    /// `rehydrate_for_device` repoints it on its first bind under the next
+    /// device.
+    /// A read back queued into a texture's staging rides this device's
+    /// frames, so it settles first: a detached texture frees its staging
+    /// with no device to wait on, and the last reference to one can be a
+    /// binding or an open recording released next, before a shutdown waits
+    /// for the GPU.
+    fn detach_live_textures(&mut self) -> usize {
+        let live: Vec<*mut TextureInner> = self
+            .live_textures
+            .lock()
+            .expect("live_textures mutex poisoned")
+            .values()
+            .copied()
+            .collect();
+        let mut held = 0;
+        for ti_ptr in live {
+            // SAFETY: entries in `live_textures` are removed on `TextureInner`
+            // drop, and nothing between the list above and this loop releases a
+            // texture, so the pointer is live for this iteration.
+            let ti = unsafe { &mut *ti_ptr };
+            held += usize::from(ti.is_held_by_application());
+            ti.settle_all_readbacks_on(self);
+            ti.detach_from_device();
+        }
+        self.live_textures
+            .lock()
+            .expect("live_textures mutex poisoned")
+            .clear();
+        held
+    }
+
+    /// Release every binding, and what an open `BeginStateBlock` recording holds.
+    ///
+    /// A device-internal reference can be the last one on its object, whose
+    /// finalization still reaches this device, so no borrow of the device
+    /// spans two of the steps.
+    fn release_bindings(device: *mut Self) {
+        let device = || Self::from_ptr(device as u64);
+        device().recording_state_block = None;
+        // The plane retires through the same queue as the surfaces below,
+        // ahead of the flush that delivers them.
+        device().release_depth_plane();
+        device().bound_rt_mut().teardown();
+        device().bound_buffers_mut().teardown();
+        device().stage_bindings_mut().teardown();
+        device().teardown_vertex_textures();
+        device().replace_vertex_decl(core::ptr::null_mut());
+    }
+
+    /// Finalize the implicit surfaces the application does not hold.
+    ///
+    /// `surface_release` never finalizes one, so this is where its
+    /// `SurfaceInner` drops, releasing any `SetPrivateData(D3DSPD_IUNKNOWN)`
+    /// object exactly at device destroy (per the D3D9 device-destroy
+    /// contract). After [`Self::release_bindings`], which only takes the
+    /// implicit surfaces' private references. One the application released
+    /// the device to zero over stays in its slot, so the calls it still makes
+    /// find it, and goes with this memory. The implicit swapchain carries no
+    /// private data, so its shell is left leaked like the device wrapper.
+    fn finalize_unheld_implicit_surfaces(&mut self) {
+        let slots = self
+            .implicit_back_buffers
+            .iter_mut()
+            .chain([&mut self.implicit_depth_stencil]);
+        let mut unheld = Vec::new();
+        for slot in slots {
+            // SAFETY: each slot is `0` or a live implicit-surface wrapper this
+            // device created.
+            if !unsafe { crate::surface::implicit_surface_is_held(*slot) } {
+                unheld.push(core::mem::take(slot));
+            }
+        }
+        for implicit in unheld {
+            // SAFETY: as above; taken from its slot, so finalized once, the
+            // application holding no reference.
+            unsafe { crate::surface::finalize_implicit_surface(implicit) };
+        }
     }
 
     pub fn encoder_status(&self) -> Result<(), i32> {
@@ -2923,6 +3036,8 @@ impl DeviceInner {
     }
 
     /// File the non-null `handles` for the final `Release` to destroy.
+    ///
+    /// After it, on an ended device, they are destroyed here.
     #[cold]
     fn keep_retired_while_failed(&mut self, handles: &[MetalHandle<MTLTextureKind>]) {
         self.retired_while_failed.extend(
@@ -2931,6 +3046,9 @@ impl DeviceInner {
                 .filter(|handle| !handle.is_null())
                 .map(|handle| handle.raw()),
         );
+        if self.has_ended() {
+            destroy_textures(&core::mem::take(&mut self.retired_while_failed));
+        }
     }
 
     /// Keep the storage of a texture that moved back before its departure was drained.
@@ -4067,9 +4185,9 @@ pub struct Direct3DDevice9 {
     /// The lock of `inner`, readable without it: another thread may be ending the device.
     api_lock: Option<&'static ApiLock>,
     /// The objects the application holds that read `inner`; every child but the textures.
-    followers: Cell<u32>,
-    /// The device has ended, and `inner` is kept for `followers`.
-    outlived: Cell<bool>,
+    ///
+    /// Once the device has ended, the last of them frees `inner`.
+    followers: DeviceFollowers,
     inner: *mut DeviceInner,
 }
 
@@ -4221,7 +4339,6 @@ impl Direct3DDevice9 {
             left_devices: Vec::new(),
             unsent_texture_destroys: 0,
             retired_while_failed: Vec::new(),
-            outlived_surfaces: Vec::new(),
             upload_redirty: Arc::new(RedirtyQueue::new()),
             // The program never sees a snapshot, so its chunks are not Lock memory.
             upload_snapshots: mtld3d_core::upload_snapshot::UploadSnapshots::new(
@@ -4241,8 +4358,7 @@ impl Direct3DDevice9 {
             refs: DeviceRefs::new(),
             hidden: AtomicU32::new(0),
             frontend: Cell::new(None),
-            followers: Cell::new(0),
-            outlived: Cell::new(false),
+            followers: DeviceFollowers::new(),
             inner,
         }
     }
@@ -4257,9 +4373,11 @@ impl Direct3DDevice9 {
 
     pub fn inner(&self) -> &'static mut DeviceInner {
         // SAFETY: `self.inner` was installed by `Self::new` as a
-        // `Box::into_raw` and is dropped only in `release_reference` at
-        // refcount zero, so it stays live for every live wrapper
-        // reference.
+        // `Box::into_raw`. `release_reference` drops it at refcount zero
+        // when no object the application holds follows the device, and
+        // `device_wrapper_unfollow` with the last follower otherwise. So it
+        // is live for a caller that holds a reference on the device, or
+        // that runs for an object that follows it.
         unsafe { &mut *self.inner }
     }
 
@@ -5218,31 +5336,7 @@ fn release_reference(this: *mut c_void, holder: RefHolder) -> u32 {
         // must not rebuild what the steps below destroy.
         device_inner.flags.insert(DeviceFlags::RELEASING);
 
-        // Textures the game still holds outlive this device when it released
-        // the device until the count reached zero, the references its textures
-        // hold included. Their `device_inner`/`device_handle` are about to
-        // dangle. Zero them out so accessor sites detect "between devices" and
-        // bail safely; `rehydrate_for_device` will repoint on first bind under
-        // the next device.
-        // A read back queued into a texture's staging rides this device's
-        // frames, so it settles first: a detached texture frees its staging
-        // with no device to wait on, and the last reference to one can be an
-        // open recording released below, before the shutdown waits for the GPU.
-        let live: Vec<*mut crate::texture::TextureInner> = device_inner
-            .live_textures
-            .lock()
-            .expect("live_textures mutex poisoned")
-            .values()
-            .copied()
-            .collect();
-        for ti_ptr in live {
-            // SAFETY: entries in `live_textures` are removed on `TextureInner`
-            // drop, and nothing between the snapshot above and this loop
-            // releases a texture, so the pointer is live for this iteration.
-            let ti = unsafe { &mut *ti_ptr };
-            ti.settle_all_readbacks_on(&mut device_inner);
-            ti.detach_from_device();
-        }
+        let held_textures = device_inner.detach_live_textures();
         let mut params = DestroyCommandQueueParams {
             device_handle: device_inner.device_handle,
             record_handle: device_inner.record_handle,
@@ -5279,45 +5373,9 @@ fn release_reference(this: *mut c_void, holder: RefHolder) -> u32 {
         // realize one of them again.
         device_inner.cursor_mut().destroy_handles();
 
-        // Release bound surfaces + buffers + textures (if any) before teardown,
-        // and the objects an open `BeginStateBlock` recording holds: a
-        // device-internal reference can be the last one on its object, whose
-        // finalization still reaches this device.
-        device_inner.recording_state_block = None;
-        // The plane retires through the same queue as the surfaces below,
-        // ahead of the flush that delivers them.
-        device_inner.release_depth_plane();
-        device_inner.bound_rt_mut().teardown();
-        device_inner.bound_buffers_mut().teardown();
-        device_inner.stage_bindings_mut().teardown();
-        device_inner.teardown_vertex_textures();
-        device_inner.replace_vertex_decl(core::ptr::null_mut());
+        DeviceInner::release_bindings(device_ptr);
 
-        // Finalize the device-owned implicit RT + depth-stencil surfaces. They
-        // are never finalized by `surface_release` (they outlive the app's
-        // Release), so this is where their `SurfaceInner` drops — releasing any
-        // `SetPrivateData(D3DSPD_IUNKNOWN)` callback object exactly at device
-        // destroy (per the D3D9 device-destroy contract). Runs AFTER `bound_rt.teardown`
-        // (which only decrements the implicit RT's private refcount) and BEFORE
-        // `drop(device_inner)`. The implicit swapchain carries no private data,
-        // so its shell is left leaked like the device wrapper.
-        let implicit_back_buffers = core::mem::take(&mut device_inner.implicit_back_buffers);
-        let implicit_ds = device_inner.implicit_depth_stencil;
-        device_inner.implicit_depth_stencil = 0;
-        // An application that released the device to zero over the reference
-        // such a surface holds still calls it; it goes with the device's
-        // memory then, once the application has let go of it.
-        for implicit in implicit_back_buffers.into_iter().chain([implicit_ds]) {
-            // SAFETY: each is `0` or a live implicit-surface wrapper created by
-            // this device.
-            if unsafe { crate::surface::implicit_surface_is_held(implicit) } {
-                device_inner.outlived_surfaces.push(implicit);
-            } else {
-                // SAFETY: as above; finalized once here, the application
-                // holding no reference.
-                unsafe { crate::surface::finalize_implicit_surface(implicit) };
-            }
-        }
+        device_inner.finalize_unheld_implicit_surfaces();
 
         // Flush any ops queued on `current_frame` since the last Present —
         // most importantly the texture/VB destroy operations `texture_release`
@@ -5370,16 +5428,19 @@ fn release_reference(this: *mut c_void, holder: RefHolder) -> u32 {
         // Native observers may write the cursor state's boxed display sinks
         // until the destroy thunk unregisters the attachment under its lock.
         // Keep their backing alive until that thunk has returned.
-        if obj.followers.get() == 0 {
-            drop(device_inner);
-        } else {
+        device_inner.end_for_followers();
+        // `obj.inner` names this allocation still, for the last follower.
+        let device_inner = Box::into_raw(device_inner);
+        let held = obj.followers.end();
+        if held == 0 {
+            // SAFETY: the allocation just given up above; no object follows
+            // the device, so this is its one owner.
+            drop(unsafe { Box::from_raw(device_inner) });
+        }
+        if held != 0 || held_textures != 0 {
             info!(target: LOG_TARGET,
-                "device release: the application released the device to zero and still holds {} \
-                 of its objects", obj.followers.get());
-            device_inner.end_for_followers();
-            // `obj.inner` names this allocation still, for `unfollow`.
-            let _ = Box::into_raw(device_inner);
-            obj.outlived.set(true);
+                "device release: the application released the device to zero and still holds \
+                 {held} of its objects and {held_textures} of its textures");
         }
 
         // Intentionally LEAK the small wrapper shell (vtbl ptr + refcount +
@@ -5404,7 +5465,7 @@ pub fn device_wrapper_follow(wrapper: *mut c_void) {
     }
     // SAFETY: `wrapper` is a `Direct3DDevice9`, whose shell is never freed.
     let device = unsafe { &*wrapper.cast::<Direct3DDevice9>() };
-    device.followers.set(device.followers.get() + 1);
+    device.followers.follow();
 }
 
 /// The counterpart of [`device_wrapper_follow`]: the last one frees a device that has ended.
@@ -5414,20 +5475,41 @@ pub fn device_wrapper_unfollow(wrapper: *mut c_void) {
     }
     // SAFETY: `wrapper` is a `Direct3DDevice9`, whose shell is never freed.
     let device = unsafe { &*wrapper.cast::<Direct3DDevice9>() };
-    let left = device.followers.get().saturating_sub(1);
-    device.followers.set(left);
-    if left != 0 || !device.outlived.replace(false) {
-        return;
+    let unfollowed = device.followers.unfollow();
+    debug_assert_ne!(
+        unfollowed,
+        Unfollowed::Unmatched,
+        "an object left a device it did not follow"
+    );
+    match unfollowed {
+        Unfollowed::Kept => {}
+        Unfollowed::Last => {
+            // SAFETY: the final `Release` left this allocation to its followers,
+            // and the last one is done with it, which is answered once.
+            unsafe { free_ended_device(device.inner) };
+        }
+        Unfollowed::Unmatched => {
+            mtld3d_shared::log_once_warn!(target: LOG_TARGET,
+                "an object left a device it did not follow; the device may be freed while \
+                 the application holds objects of it");
+        }
     }
-    // SAFETY: the final `Release` left this allocation to its followers, and
-    // the last one is done with it; `outlived` was set, so it is freed once.
-    let mut inner = unsafe { Box::from_raw(device.inner) };
-    for implicit in core::mem::take(&mut inner.outlived_surfaces) {
-        // SAFETY: a live implicit surface of this device; the application
-        // held it as a follower and has released it.
-        unsafe { crate::surface::finalize_implicit_surface(implicit) };
-    }
-    destroy_textures(&core::mem::take(&mut inner.retired_while_failed));
+}
+
+/// Free a device that ended before the last object the application held on it went.
+///
+/// A call through the released device can have made or bound objects since
+/// it ended, so they leave it the way they do at the end of a device.
+///
+/// # Safety
+/// `inner` is the `Box::into_raw` of a device that ended, which nothing the
+/// application holds reads any more; it is freed here.
+unsafe fn free_ended_device(inner: *mut DeviceInner) {
+    DeviceInner::from_ptr(inner as u64).detach_live_textures();
+    DeviceInner::release_bindings(inner);
+    DeviceInner::from_ptr(inner as u64).finalize_unheld_implicit_surfaces();
+    // SAFETY: the caller hands over the allocation.
+    drop(unsafe { Box::from_raw(inner) });
 }
 
 /// Give back the reference a device holds on the `IDirect3D9` that created it.
@@ -11922,10 +12004,13 @@ fn create_offscreen_plain(args: &OffscreenPlainArgs) -> i32 {
         }
         let tex_ptr = tex_out.cast::<crate::texture::Direct3DTexture9>();
         let surf = Direct3DSurface9::new_owned_texture_backed(device_inner, tex_ptr);
+        let surf_ptr = Box::into_raw(Box::new(surf));
         // The internal texture (created just above) forwards the device
-        // reference, so this owned surface is NOT registered (no double-count).
+        // reference, so this only has the surface follow the device.
+        // SAFETY: `surf_ptr` is a freshly created, live surface at refcount 1.
+        unsafe { crate::com_ref::com_register_child(surf_ptr) };
         // SAFETY: vtable out-param; `surface` is *mut *mut c_void per IDirect3DDevice9 ABI.
-        unsafe { OutPtr::write_opt(surface, Box::into_raw(Box::new(surf)).cast::<c_void>()) };
+        unsafe { OutPtr::write_opt(surface, surf_ptr.cast::<c_void>()) };
         return D3D_OK;
     }
     // A planar YUV surface holds its chroma planes after its luma rows, so it

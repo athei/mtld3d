@@ -30,6 +30,7 @@ pub mod departed_textures;
 pub mod depth_plane;
 pub mod depth_stencil_state;
 pub mod depth_texture;
+pub mod device_followers;
 pub mod device_refs;
 pub mod dirty_range;
 pub mod dirty_rect;

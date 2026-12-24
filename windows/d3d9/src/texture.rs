@@ -2512,7 +2512,8 @@ impl TextureInner {
 
     /// Drop the link to the owning `DeviceInner` because the device is being released.
     ///
-    /// Called by `device_release` rc==0 for every entry in `live_textures`.
+    /// Called for every entry in `live_textures` when the device ends, and for
+    /// one made on the ended device when its memory goes.
     /// After this returns:
     ///   - `device_inner == 0` and `device_handle == 0` so no accessor
     ///     can dereference the freed `DeviceInner`;
@@ -2531,6 +2532,12 @@ impl TextureInner {
             cube.last_submit_seq.fill(0);
         }
         self.point_cached_surfaces_at(core::ptr::null_mut());
+    }
+
+    /// Whether the application holds the texture itself, not a surface that owns it.
+    pub const fn is_held_by_application(&self) -> bool {
+        self.flags.contains(TextureFlags::HELD)
+            && !self.flags.contains(TextureFlags::OFFSCREEN_PLAIN)
     }
 
     /// Repoint every cached sub-resource surface at `device_inner`.
@@ -4419,6 +4426,9 @@ unsafe impl crate::com_ref::ComChild for Direct3DTexture9 {
     fn followed_device(&self) -> *mut c_void {
         // The device detaches every live texture before its memory goes.
         core::ptr::null_mut()
+    }
+    fn note_held(&mut self, held: bool) {
+        self.inner_mut().flags.set(TextureFlags::HELD, held);
     }
     fn device_ref_holder(&self) -> RefHolder {
         if self.inner().d3d_pool == mtld3d_types::D3DPOOL_MANAGED {
