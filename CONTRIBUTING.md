@@ -169,22 +169,26 @@ the process printed after it.
 
 Process cleanup has one two-second budget from the first termination or cleanup
 attempt, including signal-error retries and the final reap. The leader stays
-unreaped until the last group signal. If cleanup cannot establish exit and reap,
-the process is unreaped: the runner names its PID, prints the `ps` state of it
-and its children (`E` is a process in its exit), reports the results it had
-delivered (a test a panic report names without a result fails), names the tests
-still running, keeps its `.stderr` and `.layer-log`, and ends the leg with no verdict, as `e2e: NO VERDICT in <binary>: <why>` and exit code
+unreaped until the last group signal. If cleanup cannot establish exit and
+reap, the process is unreaped: the runner names its PID, prints the `ps` state
+of it and its children (`E` is a process in its exit), reports the results it
+had delivered, fails the tests that were running in it, keeps its `.stderr` and
+`.layer-log`, and fails the leg with `e2e: UNREAPED in <binary>` and exit code
 2. When the driver had reported a GPU hang the line is the `e2e: GPU HANG in`
 one and the code 3. No further process starts, so no further binary runs. A
 survivor may still be running: macOS adopts the remaining children and owns
 their eventual reap. No background thread survives the runner to do that work.
 This bounds the runner's wait/retry loops, subject to scheduling, syscalls and
 diagnostic output; the kernel can also delay process exit while closing file
-descriptors. A `--list` process that does not exit, or that prints nothing until
-the watchdog kills it (also a `NO VERDICT` line), keeps its files the same way,
-and the process that ended before it is noted and keeps its own. A failure with
-no process to report on, such as a reader thread
+descriptors. A failure with no process to report on, such as a reader thread
 that did not start, still exits at once with code 2.
+
+A binary that cannot list itself after a process ended with tests unaccounted
+for (`--list` hangs, fails or does not exit) has no fresh process to run them
+in: the tests running in that process fail, the process is noted with its kept
+files, and with no such test the binary's rest fails as one
+`<binary>::(tests left unrun)`. CI re-runs none of these; only a GPU hang is
+re-run ("Pull requests").
 
 An explicit driver GPU-hang report ends the leg with exit code 3 and no
 verdict, even under `FAIL_FAST=0` or when the process itself exits cleanly.
@@ -797,17 +801,13 @@ the layer.
 A leg a GPU hang cut short (the runner's exit code 3, under "Reading a test
 run") has no verdict, and a hosted machine whose GPU hung stays hung, so the
 e2e and conformance jobs mark such a leg with an error annotation titled
-`GPU hang` (`.github/actions/leg-report`). A leg that ended on a test process
-that did not exit, or on a `--list` that printed nothing until the watchdog
-killed it, has no verdict either (the `e2e: NO VERDICT in` or
-`conformance: NO VERDICT in` line) and is marked `No verdict`. A `--list` that
-exits with an error or prints no test is an ordinary failure. When a run fails and every job that did
-not succeed carries one of the two annotations,
+`GPU hang` (`.github/actions/leg-report`). When a run fails and every job
+that did not succeed carries that annotation,
 `.github/workflows/rerun-gpu-hangs.yml` re-runs the failed jobs once, which
 puts them on fresh machines; it leaves a pull request's run alone once a
-newer push has replaced it. The first attempt keeps its line and its logs. A
-second time, or beside any other failure, is for a person to read, and the
-failed jobs are re-run by hand with `gh run rerun <run-id> --failed`.
+newer push has replaced it. A second hang, or a hang beside any other
+failure, is for a person to read, and the failed jobs are re-run by hand with
+`gh run rerun <run-id> --failed`.
 
 ## What sends a pull request back
 

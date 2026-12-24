@@ -12,8 +12,7 @@ use super::{
 };
 use crate::{
     attribute::{
-        BinaryOutcome, Launcher as _, ListError, NoVerdict, ProcessEnd, Report, TestResult,
-        run_binary,
+        BinaryOutcome, Launcher as _, ProcessEnd, Report, TestResult, Verdict, run_binary,
     },
     run::{Cause, Exit, ExitKind, Loader},
 };
@@ -684,19 +683,6 @@ fn an_unreadable_layer_log_does_not_drop_an_unreaped_process() {
     assert!(why.contains("could not read"), "{why}");
 }
 
-#[test]
-fn a_list_with_no_verdict_keeps_its_stderr() {
-    let launcher = launcher_with_unreadable_log("list", 8);
-    let kind = ExitKind::Unreaped(Cause::Silent(Duration::from_secs(1)));
-    let error = launcher.no_verdict_list(NoVerdict::Unreaped, "--list ended", &exit(8, kind));
-    let ListError::NoVerdict(NoVerdict::Unreaped, message) = error else {
-        panic!("no verdict: {error:?}");
-    };
-    let kept = launcher.log_dir.join("e2e-8.stderr");
-    assert_eq!(std::fs::read_to_string(&kept).expect("kept"), "last words");
-    assert!(message.contains(&kept.display().to_string()), "{message}");
-}
-
 /// A launcher of a shell script that plays the test binary's `--list`.
 fn listing(tag: &str, body: &str, timeout: Duration) -> BinaryLauncher {
     let dir = dir(tag);
@@ -713,19 +699,34 @@ fn listing(tag: &str, body: &str, timeout: Duration) -> BinaryLauncher {
 }
 
 #[test]
-fn only_a_silent_list_leaves_the_leg_without_a_verdict() {
+fn a_silent_list_after_a_silent_process_fails_the_tests_that_were_running() {
     let limit = Duration::from_millis(500);
-    let error = listing("silent-list", "exec sleep 30\n", limit)
-        .list()
-        .expect_err("nothing was listed");
-    assert!(
-        matches!(&error, ListError::NoVerdict(NoVerdict::SilentList(after), _) if *after == limit),
-        "{error:?}"
+    let mut launcher = listing(
+        "silent-twice",
+        "case \"$*\" in *--list*) echo listing >&2; exec sleep 30;; esac\n\
+         echo '[e2e] running a::two' >&2\n\
+         echo 'test a::one ... ok'\n\
+         exec sleep 30\n",
+        limit,
     );
-    for (tag, body) in [("failed-list", "exit 3\n"), ("odd-list", "echo nonsense\n")] {
-        let error = listing(tag, body, Duration::from_secs(5))
-            .list()
-            .expect_err("nothing was listed");
-        assert!(matches!(error, ListError::Failed(_)), "{error:?}");
-    }
+    let mut log = Log::default();
+    let run = run_binary(&mut launcher, None, 4, false, &mut log).expect("reported, not an error");
+    assert!(run.failed);
+    assert_eq!(run.outcome, BinaryOutcome::Complete);
+    let results: Vec<(&str, bool)> = log
+        .results
+        .iter()
+        .map(|result| (result.name.as_str(), result.verdict == Verdict::Passed))
+        .collect();
+    assert_eq!(results, [("a::one", true), ("a::two", false)]);
+    let notes = log.notes.join("\n");
+    assert!(notes.contains("in flight when it ended: a::two"), "{notes}");
+    assert!(notes.contains("--list ended with no output"), "{notes}");
+    assert!(notes.contains("listing"), "{notes}");
+    let kept = std::fs::read_dir(&launcher.log_dir)
+        .expect("log dir")
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "stderr"))
+        .count();
+    assert_eq!(kept, 2, "the process's stderr and the list's");
 }

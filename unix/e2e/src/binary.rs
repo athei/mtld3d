@@ -15,7 +15,7 @@ use std::{
 };
 
 use crate::{
-    attribute::{Launcher, ListError, NoVerdict, ProcessEnd, kept_layer_log, kept_stderr},
+    attribute::{Launcher, ListError, ProcessEnd, kept_layer_log, kept_stderr},
     libtest::{self, Event, Parser},
     run::{self, ExitKind, Loader},
 };
@@ -206,12 +206,19 @@ impl Launcher for BinaryLauncher {
                 exit.kind.describe(),
                 stderr_tail(&exit.stderr)
             );
-            return Err(match exit.kind {
-                ExitKind::Unreaped(_) => self.no_verdict_list(NoVerdict::Unreaped, &message, &exit),
-                ExitKind::TimedOut(after) => {
-                    self.no_verdict_list(NoVerdict::SilentList(after), &message, &exit)
-                }
-                _ => ListError::Failed(message),
+            // A killed `--list` leaves accounts worth keeping beside its error.
+            let message = match exit.kind {
+                ExitKind::TimedOut(_) | ExitKind::Unreaped(_) => format!(
+                    "{message}\n{}\n{}",
+                    kept_stderr(self.keep_stderr(exit.pid, &exit.stderr)),
+                    kept_layer_log(self.keep_layer_log(exit.pid))
+                ),
+                _ => message,
+            };
+            return Err(if matches!(exit.kind, ExitKind::Unreaped(_)) {
+                ListError::Unreaped(message)
+            } else {
+                ListError::Failed(message)
             });
         }
         let names = libtest::listed_tests(&stdout);
@@ -312,18 +319,6 @@ impl BinaryLauncher {
             stderr,
             gpu_hang: exit.gpu_hang || layer_gpu_hang,
         })
-    }
-
-    /// The error of a `--list` with no verdict, its accounts kept and named.
-    fn no_verdict_list(&self, why: NoVerdict, message: &str, exit: &run::Exit) -> ListError {
-        ListError::NoVerdict(
-            why,
-            format!(
-                "{message}\n{}\n{}",
-                kept_stderr(self.keep_stderr(exit.pid, &exit.stderr)),
-                kept_layer_log(self.keep_layer_log(exit.pid))
-            ),
-        )
     }
 
     /// The executable stem the layer uses in its per-process log name.

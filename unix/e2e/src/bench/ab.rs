@@ -849,11 +849,10 @@ fn run_round(
             outcome.notes()
         ));
     }
-    if let BinaryOutcome::NoVerdict(why) = run.outcome {
+    if run.outcome == BinaryOutcome::Unreaped {
         return Err(format!(
-            "the round under {}: {}{}",
+            "the round under {}: a process did not exit after it was killed{}",
             dir.display(),
-            why.describe(),
             outcome.notes()
         ));
     }

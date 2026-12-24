@@ -61,8 +61,8 @@ use std::{
 use super::{
     DEFAULT_TIMEOUT, Launch, PREFIX_LOCK_FILE, SessionMarks, Wineserver, cwd_is_server_dir,
     is_gpu_hang_line, normalize_numbers, reap, remove_option_variables, restart_session,
-    retry_lock, run_bounded, run_subtest, server_dir_for, session_dir, unreaped_line,
-    unreaped_outcome, validation_errors, validation_gate_failed, wineserver_pids,
+    retry_lock, run_bounded, run_subtest, server_dir_for, session_dir, unreaped_outcome,
+    validation_errors, validation_gate_failed, wineserver_pids,
 };
 use crate::model::{Arch, Leg, Subtest, Variant};
 
@@ -925,18 +925,6 @@ fn an_unreaped_process_killed_on_the_hang_line_keeps_the_hang_verdict() {
         .err()
         .expect("a process killed at its budget fails the run");
     assert_eq!(why, "stuck");
-}
-
-#[test]
-fn the_unreaped_line_is_the_one_the_leg_report_matches() {
-    // .github/actions/leg-report: `^(e2e|conformance): NO VERDICT in `.
-    assert_eq!(
-        unreaped_line(LEG, Subtest::Visual),
-        format!(
-            "conformance: NO VERDICT in {LEG}/{}: a test process did not exit after it was killed",
-            Subtest::Visual
-        )
-    );
 }
 
 #[test]

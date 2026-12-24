@@ -1,12 +1,7 @@
 //! Unit tests for the runner's handling of known failures across binaries.
 
-use std::time::Duration;
-
 use super::{CutShort, KnownRound, MainEnd, check_known_listed, known_round};
-use crate::{
-    attribute::{BinaryOutcome, NoVerdict},
-    known::KnownFailures,
-};
+use crate::{attribute::BinaryOutcome, known::KnownFailures};
 
 fn strings(items: &[&str]) -> Vec<String> {
     items.iter().map(|item| (*item).to_owned()).collect()
@@ -103,8 +98,8 @@ fn a_gpu_hang_counts_no_known_failure() {
 
 #[test]
 fn a_leg_cut_short_ends_with_the_line_and_code_of_its_cause() {
-    // .github/actions/leg-report: `^(e2e|conformance): GPU HANG in ` and
-    // `^(e2e|conformance): NO VERDICT in `.
+    // .github/actions/leg-report: `^(e2e|conformance): GPU HANG in `, which
+    // the unreaped line does not match.
     assert_eq!(CutShort::of(&BinaryOutcome::Complete), None);
     let hang = CutShort::of(&BinaryOutcome::GpuHang).expect("a hang cuts the leg short");
     assert_eq!(
@@ -114,20 +109,12 @@ fn a_leg_cut_short_ends_with_the_line_and_code_of_its_cause() {
             3
         )
     );
-    for (why, reason) in [
+    let unreaped = CutShort::of(&BinaryOutcome::Unreaped).expect("so does an unreaped process");
+    assert_eq!(
+        unreaped.verdict("e2e"),
         (
-            NoVerdict::Unreaped,
-            "a test process did not exit after it was killed",
-        ),
-        (
-            NoVerdict::SilentList(Duration::from_mins(2)),
-            "--list gave no output for 120 s",
-        ),
-    ] {
-        let cut = CutShort::of(&BinaryOutcome::NoVerdict(why)).expect("so does this");
-        assert_eq!(
-            cut.verdict("e2e"),
-            (format!("e2e: NO VERDICT in e2e: {reason}"), 2)
-        );
-    }
+            "e2e: UNREAPED in e2e; a test process did not exit, and the leg failed".to_owned(),
+            2
+        )
+    );
 }

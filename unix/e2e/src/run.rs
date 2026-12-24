@@ -358,6 +358,10 @@ fn collect(
         if stuck.is_none() {
             group.stop(pid);
         }
+        // On a line of its own: what reads the test names goes by lines.
+        if !stderr.text.is_empty() && !stderr.text.ends_with('\n') {
+            stderr.text.push('\n');
+        }
         stderr.text.push_str(
             "[e2e] stderr not collected in full: the process tree held it open past the end\n",
         );

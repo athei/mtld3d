@@ -639,7 +639,8 @@ fn an_unreaped_process_keeps_output_without_a_newline() {
         "printf 'test a ... ok\\ntest b ... '\nprintf 'whole\\ntail' >&2\nexec sleep 30\n",
     );
     assert_eq!(lines, ["test a ... ok", "test b ... "]);
-    assert!(exit.stderr.starts_with("whole\ntail"), "{:?}", exit.stderr);
+    let stderr: Vec<&str> = exit.stderr.lines().collect();
+    assert_eq!(stderr[..2], ["whole", "tail"], "{stderr:?}");
 }
 
 #[test]
