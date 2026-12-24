@@ -1765,8 +1765,11 @@ pub fn run_in_private_log_child_with(child_name: &str, filter: &str, entries: &s
 /// The turn of a test whose child hands the GPU many buffers in one frame.
 ///
 /// Held by the suite's process while the child runs, so no two such children
-/// load the GPU at once. A failed test ends the process, so no turn is lost.
+/// load the GPU at once.
 pub fn buffer_burst_turn() -> MutexGuard<'static, ()> {
+    /// The GPU is one for the whole process, and the tests that take turns share no object.
+    ///
+    /// A failed test ends the process, so no turn is lost.
     static TURN: Mutex<()> = Mutex::new(());
     TURN.lock().unwrap_or_else(PoisonError::into_inner)
 }
