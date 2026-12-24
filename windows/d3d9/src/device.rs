@@ -16474,6 +16474,10 @@ fn maybe_dump_bytecode(
     }
 }
 
+/// `CreateVertexShader`: a failed call leaves `*shader` as the caller had it.
+///
+/// `CreatePixelShader` clears its slot instead. An app that passes its pixel
+/// shader's bytecode and slot here goes on to bind the pixel shader.
 extern "system" fn device_create_vertex_shader(
     this: *mut c_void,
     function: *const u32,
@@ -16481,7 +16485,6 @@ extern "system" fn device_create_vertex_shader(
 ) -> i32 {
     let _api = device_api_lock(this);
     let _timer = device_timer(this, DeviceSubCategory::Misc);
-    null_out(shader);
     if function.is_null() || shader.is_null() {
         return D3DERR_INVALIDCALL;
     }
