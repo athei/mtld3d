@@ -6,8 +6,6 @@
 //! 16 MiB or more, aligned to its length. A source that answers null makes a
 //! create that needs new memory fail with `E_OUTOFMEMORY`.
 
-use std::sync::{Mutex, PoisonError};
-
 use mtld3d_tests::{Harness, IndexBuffer, VertexBuffer, os};
 use mtld3d_types::{
     D3D_OK, D3DERR_INVALIDCALL, D3DFMT_A8R8G8B8, D3DFMT_INDEX16, D3DLOCK_DISCARD, D3DPOOL_DEFAULT,
@@ -15,8 +13,11 @@ use mtld3d_types::{
 };
 
 use super::in_plain_child;
-use crate::buffer_release::{
-    Before, Kind, check_a_release_on_another_thread, check_released_buffers_keep_drawing,
+use crate::{
+    buffer_release::{
+        Before, Kind, check_a_release_on_another_thread, check_released_buffers_keep_drawing,
+    },
+    device::buffer_burst_turn,
 };
 
 /// The window a test reserves, far more than its creates need.
@@ -272,8 +273,7 @@ fn pick(sizes: &[(u32, u32)], roll: usize) -> u32 {
 /// For the tests that hand the GPU thousands of buffers in one frame, and for the one that would
 /// otherwise start together with them.
 fn in_child_of_its_turn(child: &str, workload: impl FnOnce()) {
-    static TURN: Mutex<()> = Mutex::new(());
-    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let _turn = buffer_burst_turn();
     in_plain_child(child, workload);
 }
 

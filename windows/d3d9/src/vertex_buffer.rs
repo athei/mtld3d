@@ -499,6 +499,8 @@ unsafe fn finalize_vertex_buffer(this: *mut Direct3DVertexBuffer9) {
         device_inner,
         buffer_id,
         map_mode,
+        dirty,
+        backing,
         last_submit_seq,
         mut locks,
         ..
@@ -511,6 +513,9 @@ unsafe fn finalize_vertex_buffer(this: *mut Direct3DVertexBuffer9) {
         // A buffer released while locked still holds the backings renamed
         // under its open locks.
         locks.release(|page_box, seq| dev.queue_vbib_retention(buffer_id, page_box, seq));
+        if !dirty.is_empty() {
+            dev.count_release_before_upload(backing.padded_len());
+        }
         dev.retire_released_buffer(buffer_id, map_mode, current_box, last_submit_seq);
     }
     // SAFETY: both counters reached zero; `this` is the original

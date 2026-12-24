@@ -642,6 +642,9 @@ pub struct DeviceInner {
     perf: ApiPerfStorage,
     /// Byte total of VB/IB retirement commands captured in the current frame.
     ///
+    /// Plus the device buffers of the ones released with bytes they never
+    /// uploaded (see [`Self::count_release_before_upload`]).
+    ///
     /// Not yet handed to the encoder (and thus not yet in
     /// `vbib_retained_bytes`). Added to the shared total when reading the
     /// retention cap so the current frame's renames count immediately; reset
@@ -1782,6 +1785,15 @@ impl DeviceInner {
             (_, None) => {}
         }
         self.push_control(crate::device::DestroyBufferOp { buffer_id });
+    }
+
+    /// Count the device buffer of a buffer released with bytes it never uploaded toward the cap.
+    ///
+    /// An upload counts by its copy, which bounds what a frame's uploads
+    /// create. A buffer released without one still has a device buffer until
+    /// the frame's submission retires, and leaves nothing else that counts.
+    pub const fn count_release_before_upload(&mut self, device_len: usize) {
+        self.pending_retention_bytes += device_len as u64;
     }
 
     /// Push an inline, op-stream-ordered `Staged` VB/IB dirty-range upload.

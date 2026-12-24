@@ -3,6 +3,8 @@
 //! Plus the stream/index getter round-trip. Streams beyond stream 0 and
 //! `SetStreamSourceFreq` are exercised in `streams.rs`.
 
+use std::collections::BTreeMap;
+
 use mtld3d_tests::{Harness, IndexBuffer, Vertex, VertexBuffer};
 use mtld3d_types::{
     D3D_OK, D3DCULL_NONE, D3DERR_INVALIDCALL, D3DFMT_INDEX16, D3DFMT_INDEX32, D3DFVF_DIFFUSE,
@@ -11,7 +13,10 @@ use mtld3d_types::{
     D3DRTYPE_VERTEXBUFFER, D3DUSAGE_DYNAMIC, D3DUSAGE_WRITEONLY,
 };
 
-use super::device::{await_logged_lines, run_in_private_log_child, running_as};
+use super::device::{
+    await_logged_lines, buffer_burst_turn, run_in_private_log_child, run_in_private_log_child_with,
+    running_as,
+};
 
 const FVF: u32 = D3DFVF_XYZ | D3DFVF_DIFFUSE;
 const BLUE: u32 = 0xFF00_00FF;
@@ -1270,6 +1275,64 @@ fn buffer_release_workload(usage: u32, pool: u32) {
     let _ = h.read_pixel(1, 1);
     let buffers = usize::try_from(ROUNDS * 2).expect("a small count");
     await_logged_lines("left the encoder cache; its device buffer retires", buffers);
+}
+
+/// The executable name the test of releases before an upload runs its workload under.
+const NO_UPLOAD_CHILD_NAME: &str = "buffer-release-before-upload.exe";
+
+/// The child's `memory.vbibRetentionCapMB`.
+const NO_UPLOAD_CAP_MIB: u32 = 4;
+
+/// Buffers released before any upload count toward the retention cap.
+///
+/// Each still has a device buffer until its submission retires. One frame
+/// creates and releases four times the cap in such buffers, with a small write
+/// to another buffer between them, since the cap is checked where an upload
+/// needs memory. The frame has to be submitted in parts: by the encoder's
+/// record of each release, no submission may carry more than twice the cap,
+/// which leaves room for the uploads that take a parked copy and skip the
+/// check.
+#[test]
+fn buffers_released_before_an_upload_are_submitted_at_the_retention_cap() {
+    if running_as(NO_UPLOAD_CHILD_NAME) {
+        release_before_upload_workload();
+        return;
+    }
+    let _turn = buffer_burst_turn();
+    run_in_private_log_child_with(
+        NO_UPLOAD_CHILD_NAME,
+        BUFFER_RELEASE_LOG_FILTER,
+        &format!("memory.vbibRetentionCapMB={NO_UPLOAD_CAP_MIB}"),
+    );
+}
+
+/// Release a frame's worth of buffers nobody wrote, and count them per submission.
+fn release_before_upload_workload() {
+    const LEN: u32 = 256 << 10;
+    const PER_CAP: usize = ((NO_UPLOAD_CAP_MIB << 20) / LEN) as usize;
+    const PAIRS: usize = 2 * PER_CAP;
+    const RECORD: &str = "left the encoder cache; its device buffer retires behind submission ";
+    let h = Harness::new();
+    let written = h.create_vertex_buffer(stride() * 3, 0, FVF, D3DPOOL_MANAGED);
+    for _ in 0..PAIRS {
+        drop(h.create_vertex_buffer(LEN, 0, 0, D3DPOOL_MANAGED));
+        drop(h.create_index_buffer(LEN, 0, D3DFMT_INDEX16, D3DPOOL_MANAGED));
+        written.lock(0, 0, 0).write(&solid_triangle(RED));
+    }
+    h.render_once(BLUE, |_| {});
+    let _ = h.read_pixel(1, 1);
+    let mut submissions: BTreeMap<u64, usize> = BTreeMap::new();
+    for line in await_logged_lines(RECORD, 2 * PAIRS) {
+        let (_, submission) = line.split_once(RECORD).expect("the needle");
+        let submission = submission.trim().parse().expect("a submission's number");
+        *submissions.entry(submission).or_default() += 1;
+    }
+    assert!(
+        submissions
+            .values()
+            .all(|&released| released <= 2 * PER_CAP),
+        "released buffers per submission, where {PER_CAP} reach the cap: {submissions:?}"
+    );
 }
 
 #[test]
