@@ -1332,6 +1332,54 @@ fn release_before_upload_workload() {
     );
 }
 
+/// The executable name the test of releases after an upload runs its workload under.
+const UPLOADED_CHILD_NAME: &str = "buffer-release-after-upload.exe";
+
+/// A buffer released after its upload counts toward the retention cap beside its upload copy.
+///
+/// One frame creates, writes and releases twice the cap in managed buffers.
+/// The copy of an upload and the released buffer count alike, so half the cap
+/// in buffers reaches it. By the encoder's record of each release, no
+/// submission may carry more than three quarters of the cap. Counting the
+/// copies alone would put a whole cap in one.
+#[test]
+fn buffers_released_after_an_upload_count_beside_their_upload_copies() {
+    if running_as(UPLOADED_CHILD_NAME) {
+        release_after_upload_workload();
+        return;
+    }
+    let _turn = buffer_burst_turn();
+    run_in_private_log_child_with(
+        UPLOADED_CHILD_NAME,
+        BUFFER_RELEASE_LOG_FILTER,
+        &format!("memory.vbibRetentionCapMB={NO_UPLOAD_CAP_MIB}"),
+    );
+}
+
+/// Release a frame's worth of written buffers, and count them per submission.
+fn release_after_upload_workload() {
+    const LEN: u32 = 256 << 10;
+    const PER_CAP: usize = ((NO_UPLOAD_CAP_MIB << 20) / LEN) as usize;
+    let h = Harness::new();
+    for _ in 0..2 * PER_CAP {
+        let vb = h.create_vertex_buffer(LEN, 0, 0, D3DPOOL_MANAGED);
+        vb.lock(0, 0, 0).write(&solid_triangle(RED));
+    }
+    h.render_once(BLUE, |_| {});
+    let _ = h.read_pixel(1, 1);
+    let mut submissions: BTreeMap<u64, usize> = BTreeMap::new();
+    for submission in await_released_buffers(2 * PER_CAP) {
+        *submissions.entry(submission).or_default() += 1;
+    }
+    assert!(
+        submissions
+            .values()
+            .all(|&released| released <= PER_CAP * 3 / 4),
+        "written buffers per submission, where {} reach the cap: {submissions:?}",
+        PER_CAP / 2
+    );
+}
+
 /// The submission each released buffer's device buffer waits for, in release order.
 ///
 /// Waits until the encoder has logged `expected` of them. For a child under

@@ -499,7 +499,8 @@ capture_control!(DestroyBufferOp, DestroyBuffer, v, recorder, scratch, tag, {
         tag,
         DestroyBufferRecord {
             id: v.buffer_id.raw(),
-            after: v.after
+            after: v.after,
+            counted: v.counted
         }
     );
 });

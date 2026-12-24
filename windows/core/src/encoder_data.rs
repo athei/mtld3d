@@ -600,6 +600,8 @@ pub struct DestroyBufferOp {
     ///
     /// The encoder waits for the last one that used the device buffer too.
     pub after: u64,
+    /// Bytes that count toward the retention cap until the destroy, 0 for none.
+    pub counted: u64,
 }
 
 pub struct NoteColorReadOp {

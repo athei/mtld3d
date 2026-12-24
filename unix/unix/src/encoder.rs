@@ -1470,6 +1470,11 @@ impl FanIndexBuffer {
 enum RetainedPages {
     Page(PageBox),
     GuestLease(GuestOwnedPage),
+    /// Length of a backing freed at its buffer's release.
+    ///
+    /// Holds no memory. It keeps the length counted toward the retention cap
+    /// for as long as the entry holds the buffer's device buffer.
+    Freed(usize),
 }
 
 impl RetainedPages {
@@ -1477,6 +1482,7 @@ impl RetainedPages {
         match self {
             Self::Page(page) => page.len(),
             Self::GuestLease(page) => page.len(),
+            Self::Freed(len) => *len,
         }
     }
 }
@@ -7092,7 +7098,7 @@ impl FrameEncoder {
                 continue;
             }
             let RetainedPages::Page(pb) = pb else {
-                // The guest guard acknowledges only here, after every wrapper was destroyed.
+                // A guest guard acknowledges only here, after every wrapper was destroyed.
                 continue;
             };
             let len = pb.len();
@@ -8853,10 +8859,17 @@ impl FrameEncoder {
     /// Ordered after every upload and draw of this frame that used the
     /// buffer, each of which recorded its submission in the entry, a draw
     /// that still waits for its pipeline included. The destroy waits for the
-    /// last of them, and for `after`, the submission the release names. A
-    /// buffer without an entry has nothing to retire.
-    pub fn destroy_cached_buffer(&mut self, buffer_id: BufferId, after: u64) {
-        if let Some(entry) = take_released_buffer(&mut self.buffer_cache, buffer_id, after) {
+    /// last of them, and for `after`, the submission the release names.
+    /// `counted` bytes count toward the retention cap until then. A buffer
+    /// without an entry has nothing to retire.
+    pub fn destroy_cached_buffer(&mut self, buffer_id: BufferId, after: u64, counted: u64) {
+        if let Some(mut entry) = take_released_buffer(&mut self.buffer_cache, buffer_id, after) {
+            let counted = usize::try_from(counted).expect("a buffer's length");
+            if counted != 0 {
+                self.perf.bump_vbib_retained_add(counted);
+                self.add_retained_bytes(counted);
+                entry.page_box = Some(RetainedPages::Freed(counted));
+            }
             debug!(
                 target: LOG_TARGET,
                 "buffer {:#x} left the encoder cache; its device buffer retires behind submission {}",

@@ -495,14 +495,14 @@ unsafe fn finalize_vertex_buffer(this: *mut Direct3DVertexBuffer9) {
     let mut inner_box = unsafe { Box::from_raw(inner_ptr) };
     let retained = !frees_backing_at_release(inner_box.map_mode, inner_box.locks.is_open());
     let current_box = inner_box.backing.release();
-    let had_backing = current_box.is_some();
+    let backed_len = current_box
+        .is_some()
+        .then(|| inner_box.backing.padded_len());
     let current_box = current_box.filter(|_| retained);
     let VertexBufferInner {
         device_inner,
         buffer_id,
         map_mode,
-        dirty,
-        backing,
         last_submit_seq,
         mut locks,
         ..
@@ -515,14 +515,11 @@ unsafe fn finalize_vertex_buffer(this: *mut Direct3DVertexBuffer9) {
         // A buffer released while locked still holds the backings renamed
         // under its open locks.
         locks.release(|page_box, seq| dev.queue_vbib_retention(buffer_id, page_box, seq));
-        if !dirty.is_empty() {
-            dev.count_release_before_upload(backing.padded_len());
-        }
         dev.retire_released_buffer(
             buffer_id,
             map_mode,
             current_box,
-            had_backing,
+            backed_len,
             last_submit_seq,
         );
     }

@@ -642,8 +642,8 @@ pub struct DeviceInner {
     perf: ApiPerfStorage,
     /// Byte total of VB/IB retirement commands captured in the current frame.
     ///
-    /// Plus the device buffers of the ones released with bytes they never
-    /// uploaded (see [`Self::count_release_before_upload`]).
+    /// Plus the lengths of the `Staged` buffers released with a backing (see
+    /// [`Self::retire_released_buffer`]).
     ///
     /// Not yet handed to the encoder (and thus not yet in
     /// `vbib_retained_bytes`). Added to the shared total when reading the
@@ -653,8 +653,7 @@ pub struct DeviceInner {
     /// Backings of `Staged` buffers released while locked, each with the frame of its release.
     ///
     /// Only the program can still use them, through the `Lock` pointer it was
-    /// given. They are freed once the GPU has retired that frame. They do not
-    /// count toward `memory.vbibRetentionCapMB`.
+    /// given. They are freed once the GPU has retired that frame.
     released_while_locked: Vec<(HeldPages, u64)>,
     /// Proactive retention cap in bytes.
     ///
@@ -1767,15 +1766,18 @@ impl DeviceInner {
     /// route: its backing may be packed, which no lease to native code holds,
     /// so one released while locked is kept here.
     ///
-    /// The device buffer waits for the last submission that used it. When
-    /// `had_backing` is false, for a buffer that gave its backing up after an
-    /// upload, it waits for the frame of the release as well.
+    /// `backed_len` is the length of the backing a buffer had until its
+    /// release. Its device buffer waits for the last submission that used it,
+    /// and the length counts toward `memory.vbibRetentionCapMB` until then,
+    /// though the backing itself is free. `None`, for a buffer that gave its
+    /// backing up after an upload, counts nothing, and the device buffer
+    /// waits for the frame of the release as well.
     pub fn retire_released_buffer(
         &mut self,
         buffer_id: BufferId,
         map_mode: BufferMapMode,
         backing: Option<PageBox>,
-        had_backing: bool,
+        backed_len: Option<usize>,
         last_submit_seq: u64,
     ) {
         match (map_mode, backing) {
@@ -1789,21 +1791,14 @@ impl DeviceInner {
             )),
             (_, None) => {}
         }
-        let after = if had_backing {
-            last_submit_seq
-        } else {
-            self.current_seq
-        };
-        self.push_control(crate::device::DestroyBufferOp { buffer_id, after });
-    }
-
-    /// Count the device buffer of a buffer released with bytes it never uploaded toward the cap.
-    ///
-    /// An upload counts by its copy, which bounds what a frame's uploads
-    /// create. A buffer released without one still has a device buffer until
-    /// the frame's submission retires, and leaves nothing else that counts.
-    pub const fn count_release_before_upload(&mut self, device_len: usize) {
-        self.pending_retention_bytes += device_len as u64;
+        let (after, counted) =
+            backed_len.map_or((self.current_seq, 0), |len| (last_submit_seq, len as u64));
+        self.pending_retention_bytes += counted;
+        self.push_control(crate::device::DestroyBufferOp {
+            buffer_id,
+            after,
+            counted,
+        });
     }
 
     /// Push an inline, op-stream-ordered `Staged` VB/IB dirty-range upload.
