@@ -208,7 +208,7 @@ impl Launcher for BinaryLauncher {
             );
             // A killed `--list` leaves accounts worth keeping beside its error.
             let message = match exit.kind {
-                ExitKind::TimedOut(_) | ExitKind::Unreaped(_) => format!(
+                ExitKind::TimedOut(_) | ExitKind::Hung(_) | ExitKind::Unreaped(_) => format!(
                     "{message}\n{}\n{}",
                     kept_stderr(self.keep_stderr(exit.pid, &exit.stderr)),
                     kept_layer_log(self.keep_layer_log(exit.pid))

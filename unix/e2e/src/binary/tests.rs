@@ -36,6 +36,23 @@ impl Report for Log {
     }
 }
 
+/// A report that also writes each note to a file, for a process to read while the run goes on.
+struct FiledLog {
+    notes: PathBuf,
+    log: Log,
+}
+
+impl Report for FiledLog {
+    fn result(&mut self, result: TestResult) {
+        self.log.result(result);
+    }
+
+    fn note(&mut self, note: &str) {
+        self.log.note(note);
+        std::fs::write(&self.notes, self.log.notes.join("\n") + "\n").expect("write notes");
+    }
+}
+
 /// A fresh directory under the temp dir, named after the test using it.
 fn dir(tag: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!("mtld3d-e2e-stderr-{}-{tag}", std::process::id()));
@@ -703,23 +720,40 @@ fn a_silent_list_after_a_silent_process_fails_the_tests_that_were_running() {
     let limit = Duration::from_millis(500);
     let mut launcher = listing(
         "silent-twice",
-        "case \"$*\" in *--list*) echo listing >&2; exec sleep 30;; esac\n\
+        "case \"$*\" in *--list*) cp notes at-list; ls *.stderr >>at-list; \
+         echo listing >&2; exec sleep 30;; esac\n\
          echo '[e2e] running a::two' >&2\n\
          echo 'test a::one ... ok'\n\
          exec sleep 30\n",
         limit,
     );
-    let mut log = Log::default();
+    let mut log = FiledLog {
+        notes: launcher.log_dir.join("notes"),
+        log: Log::default(),
+    };
     let run = run_binary(&mut launcher, None, 4, false, &mut log).expect("reported, not an error");
     assert!(run.failed);
     assert_eq!(run.outcome, BinaryOutcome::Complete);
     let results: Vec<(&str, bool)> = log
+        .log
         .results
         .iter()
         .map(|result| (result.name.as_str(), result.verdict == Verdict::Passed))
         .collect();
     assert_eq!(results, [("a::one", true), ("a::two", false)]);
-    let notes = log.notes.join("\n");
+    let notes = log.log.notes.join("\n");
+    assert_eq!(
+        notes.matches("the process ended with").count(),
+        1,
+        "{notes}"
+    );
+    let at_list = std::fs::read_to_string(launcher.log_dir.join("at-list")).expect("listed");
+    assert!(at_list.contains("no output for 0 s"), "{at_list}");
+    assert!(
+        at_list.contains("in flight when it ended: a::two"),
+        "{at_list}"
+    );
+    assert!(at_list.contains(".stderr\n"), "{at_list}");
     assert!(notes.contains("in flight when it ended: a::two"), "{notes}");
     assert!(notes.contains("--list ended with no output"), "{notes}");
     assert!(notes.contains("listing"), "{notes}");

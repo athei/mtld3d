@@ -715,13 +715,19 @@ fn a_tally_short_of_the_summary_is_noted_and_run_again() {
         [("a::one", "pass"), ("a::three", "pass"), ("a::two", "pass")],
         "every test the binary lists is reported on"
     );
+    // The list is asked for after the process's account is noted.
     assert!(
-        log.notes[0].contains("libtest counted 3 results and the runner read 2"),
+        log.notes[0].contains("the process ended with exit code 0"),
         "{:?}",
         log.notes
     );
     assert!(
-        log.notes[0].contains("no outcome for: a::two"),
+        log.notes[1].contains("libtest counted 3 results and the runner read 2"),
+        "{:?}",
+        log.notes
+    );
+    assert!(
+        log.notes[1].contains("no outcome for: a::two"),
         "{:?}",
         log.notes
     );

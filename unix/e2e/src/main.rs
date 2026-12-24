@@ -49,7 +49,7 @@ const GPU_HANG_EXIT: u8 = 3;
 /// A leg stopped on a process that did not exit; the runner's infrastructure code.
 const UNREAPED_EXIT: u8 = 2;
 
-/// Why a leg was cut short with no verdict.
+/// Why a leg was cut short.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CutShort {
     /// The driver reported a GPU hang.
@@ -292,7 +292,7 @@ enum MainEnd {
     Ran,
     /// A failure under fail-fast stopped the leg.
     FailFast,
-    /// A GPU hang or an unreaped process: the leg stops with no verdict.
+    /// A GPU hang or an unreaped process cut the leg short.
     CutShort,
 }
 
@@ -321,8 +321,9 @@ fn check_known_listed(
 /// The ones `filter` and `skip` select run apart once the main run `end`ed.
 /// After a fail-fast stop they are counted as not run instead, so the total
 /// still equals the selection. After a leg was cut short nothing more is
-/// counted: it has no verdict, and the main run's own rest is not counted
-/// either. A run of the `#[ignore]` tests (`ignored`) selects none of them.
+/// counted: no further process starts, and the main run's own rest is not
+/// counted either. A run of the `#[ignore]` tests (`ignored`) selects none of
+/// them.
 fn known_round(
     names: Vec<String>,
     binary: &str,
