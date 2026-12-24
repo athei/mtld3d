@@ -412,7 +412,9 @@ bitflags::bitflags! {
         /// Set once the device has ended and only its followers keep this memory.
         ///
         /// The encoder has shut down and the GPU is idle, so a call on a
-        /// follower records nothing, and what its release frees is freed at once.
+        /// follower records nothing, and what its release frees waits for no
+        /// frame. The backing of a buffer released while locked goes with this
+        /// memory.
         const ENDED = 1 << 13;
     }
 }

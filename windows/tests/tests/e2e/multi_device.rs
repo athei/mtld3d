@@ -27,7 +27,7 @@ use mtld3d_types::{
     D3DFMT_A8R8G8B8, D3DFMT_D24S8, D3DFMT_INDEX16, D3DFVF_XYZ, D3DGETDATA_FLUSH, D3DISSUE_BEGIN,
     D3DISSUE_END, D3DPOOL_DEFAULT, D3DPOOL_MANAGED, D3DPOOL_SYSTEMMEM,
     D3DPRESENT_INTERVAL_IMMEDIATE, D3DPT_TRIANGLELIST, D3DQUERYTYPE_EVENT, D3DQUERYTYPE_OCCLUSION,
-    D3DSBT_ALL, D3DVERTEXTEXTURESAMPLER0, Guid,
+    D3DSBT_ALL, D3DUSAGE_DYNAMIC, D3DVERTEXTEXTURESAMPLER0, Guid,
 };
 
 use super::{
@@ -876,6 +876,24 @@ fn a_buffer_outlives_its_device_after_a_plain_surface_was_released() {
     release_after_a_forced_device_release(|h| {
         let buffer = h.create_vertex_buffer(4096, 0, D3DFVF_XYZ, D3DPOOL_DEFAULT);
         drop(h.create_offscreen_plain_surface(64, 64, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT));
+        buffer
+    });
+}
+
+/// A dynamic buffer, whose own memory the GPU read in place.
+#[test]
+fn a_dynamic_buffer_outlives_a_device_released_to_zero() {
+    release_after_a_forced_device_release(|h| {
+        h.create_vertex_buffer(4096, D3DUSAGE_DYNAMIC, D3DFVF_XYZ, D3DPOOL_DEFAULT)
+    });
+}
+
+/// A buffer released with its `Lock` still open.
+#[test]
+fn a_locked_buffer_outlives_a_device_released_to_zero() {
+    release_after_a_forced_device_release(|h| {
+        let buffer = h.create_vertex_buffer(4096, 0, D3DFVF_XYZ, D3DPOOL_MANAGED);
+        core::mem::forget(buffer.lock(0, 0, 0));
         buffer
     });
 }
