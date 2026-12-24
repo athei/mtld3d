@@ -498,6 +498,11 @@ is in [`CONFORMANCE.md`](../unix/conformance/CONFORMANCE.md#kept-divergences).
   since its surface was created (a stencil clear counts) is kept across
   `Present`, and dropped only on a surface created with `Discard = TRUE` or
   on the surface bound when a swap chain with the flag presents. No knob.
+- A frame that draws into a multisampled `D3DSWAPEFFECT_DISCARD` back buffer
+  without clearing it starts on opaque black, unless nothing was drawn into
+  the buffer between a mid-frame flush (a read-back, say) and its `Present`.
+  D3D9 leaves the contents undefined, and DXVK shows an earlier frame, as
+  this layer does without multisampling. No knob.
 - A partial `Lock` of a dynamic vertex buffer without
   `D3DLOCK_DISCARD` returns a pointer a queued draw may still read. Index
   buffers are not part of this divergence and keep D3D9's behaviour: such a

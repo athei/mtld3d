@@ -366,7 +366,11 @@ as many `Present`s ago as the ring has buffers on a chain that flips.
 `CreateBackbuffer` clears every texture it makes to opaque black, so the first
 frame after `CreateDevice`, a `Reset` that recreates the chain or an automatic
 resize loads black. A `Reset` that changes neither the size, the sample count
-nor the number of buffers keeps the textures and what they hold.
+nor the number of buffers keeps the textures and what they hold. The exception
+is a multisampled back buffer: a submission that draws into it and presents it
+resolves it and drops its samples, so there is no earlier frame to load, and
+the next first pass without a `Clear` opens on opaque black
+(`PassState::dropped_samples`, a kept divergence, `docs/STATUS.md`).
 
 Each back-buffer surface carries its index and resolves its handles from the
 ring on each call, so it follows the rotation. A render-target binding holds

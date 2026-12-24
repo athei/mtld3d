@@ -415,6 +415,15 @@ record. A knob, where one makes sense, is named with its default.
   surface keeps its stencil. Sites: `z_range_test` and `texdepth_test`
   below, and `d3d8/visual.c/z_range_test`. No knob: the gates are
   compile-time constants in `windows/core/src/passes.rs`.
+- **A multisampled `D3DSWAPEFFECT_DISCARD` back buffer starts a frame on
+  opaque black when nothing clears it.** D3D9 leaves the contents undefined
+  after `Present`, so no conformance site covers it. A submission that draws
+  into the back buffer and presents it resolves it and drops the samples,
+  since storing them writes the whole multisampled texture every frame (59 MB
+  at 2560x1440 and 4x). Samples an earlier submission of the frame stored
+  stay when the presenting one draws nothing, and then load. Without
+  multisampling the first pass loads an earlier frame, which is what DXVK
+  shows in both cases. Black is the colour a new back buffer holds. No knob.
 - **A partial `Lock` of a dynamic vertex buffer without
   `D3DLOCK_DISCARD` returns a pointer into memory a queued draw may still
   read.** D3D9 keeps the game's writes from landing under a draw the GPU has

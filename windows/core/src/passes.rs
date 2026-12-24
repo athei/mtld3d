@@ -399,6 +399,16 @@ pub enum ColorLoad {
     DontCare,
 }
 
+impl ColorLoad {
+    /// A clear to the colour `CreateBackbuffer` leaves in a new back buffer.
+    pub const OPAQUE_BLACK: Self = Self::Clear {
+        r: 0,
+        g: 0,
+        b: 0,
+        a: 1.0f32.to_bits(),
+    };
+}
+
 /// How the next render-pass should load its depth attachment.
 ///
 /// `Load` carries the previous pass's depth buffer forward; `Clear`
@@ -1579,10 +1589,9 @@ bitflags::bitflags! {
 /// frame draws into keeps the pixels it holds: under `COPY` the frame just
 /// presented, under `FLIP` what back buffer 1 held before the `Present` moved
 /// it to index 0, which with one back buffer is the frame presented before
-/// that. Only a `Present`
-/// of the implicit swap chain ends the back buffer's contents: a frame that
-/// another swap chain's `Present` ended starts with the back buffer as that
-/// frame left it, whatever the swap effect.
+/// that. Only a `Present` of the implicit swap chain ends the back buffer's
+/// contents: a frame that another swap chain's `Present` ended starts with the
+/// back buffer as that frame left it, whatever the swap effect.
 #[derive(Clone, Copy)]
 pub enum BackbufferContents {
     /// `D3DSWAPEFFECT_DISCARD`, after the implicit swap chain's `Present`: undefined.
@@ -1798,9 +1807,9 @@ pub struct PassState {
     /// pass's leading list, in an earlier pass, or in the frame's leading blit
     /// list, not in the leading blits of the pass that first attaches the
     /// texture. Entered by `push_pending_leading_blit`,
-    /// `push_upload_pass_with_order` and `note_blit_written`. Frame-scoped like [`Self::seen_depth_rts`]: a mid-frame
-    /// flush keeps it, since the copy stays in VRAM for the continuation, and a
-    /// real `Present` resets it.
+    /// `push_upload_pass_with_order` and `note_blit_written`. Frame-scoped
+    /// like [`Self::seen_depth_rts`]: a mid-frame flush keeps it, since the
+    /// copy stays in VRAM for the continuation, and a real `Present` resets it.
     blit_written_rts: FxHashSet<MetalHandle<MTLTextureKind>>,
     /// The swap-chain backbuffer texture for this frame, captured in `reset_frame`.
     ///
@@ -1814,6 +1823,15 @@ pub struct PassState {
     /// Read through [`Self::is_discarded_back_buffer`]; its first use loads
     /// either way.
     backbuffer_contents: BackbufferContents,
+    /// Back buffers whose multisampled samples the last submit that presented them dropped.
+    ///
+    /// Such a companion holds nothing a pass may load, so the next pass that
+    /// attaches it without a clear opens it on opaque black, the colour
+    /// `CreateBackbuffer` leaves in a new one. Keyed on the single-sample
+    /// twin, since a chain that flips has several. Entered by
+    /// `assign_multisample_resolves`; any pass that attaches the back buffer
+    /// removes its entry, because its samples are defined from then on.
+    dropped_samples: FxHashSet<MetalHandle<MTLTextureKind>>,
     /// Fraction of the logical resolution the back buffer is rasterized at.
     ///
     /// Seeded per frame from `FrameData`. Applies to the back buffer alone: a
@@ -2065,6 +2083,7 @@ impl PassState {
             blit_written_rts: FxHashSet::with_capacity_and_hasher(2, FxBuildHasher),
             backbuffer_texture: MetalHandle::NULL,
             backbuffer_contents: BackbufferContents::Undefined,
+            dropped_samples: FxHashSet::default(),
             // Placeholder; `reset_frame` reseeds it from the frame stamp.
             // Identity means a `PassState` that never saw a frame cannot
             // perturb a coordinate.
@@ -2112,10 +2131,10 @@ impl PassState {
     /// `Present`. The D3D9 frame the game is drawing did not end there, so the
     /// depth surface it already wrote keeps its content in VRAM, and so does
     /// one a blit copied into. The per-frame "seen" and blit-written sets are
-    /// kept across the boundary so Rule A loads those
-    /// attachments on their first use in the continuation instead of
-    /// discarding them with `DontCare` (the store side is handled by
-    /// `finalize_store_actions` skipping Rule B on the flush).
+    /// kept across the boundary so Rule A loads those attachments on their
+    /// first use in the continuation instead of discarding them with
+    /// `DontCare` (the store side is handled by `finalize_store_actions`
+    /// skipping Rule B on the flush).
     pub fn reset_frame(&mut self, reset: &FrameReset) {
         let &FrameReset {
             backbuffer,
@@ -2495,9 +2514,9 @@ impl PassState {
     /// would copy a texture no draw has read.
     ///
     /// Covers `seen_depth_rts`, `blit_written_rts`, `seen_sampled_textures`,
-    /// `frame_sampled_textures`,
-    /// `seen_sampleable_depth_textures`, `stencil_written_textures`, and the
-    /// two cascade-probe counters.
+    /// `frame_sampled_textures`, `seen_sampleable_depth_textures`,
+    /// `stencil_written_textures`, `dropped_samples`, and the two
+    /// cascade-probe counters.
     /// View identity also lives until this retirement boundary, so released
     /// textures remain visible to queued pass store analysis. Current attachment
     /// handles are bindings that [`Self::reset_frame`] reseeds.
@@ -2523,6 +2542,7 @@ impl PassState {
         self.frame_sampled_textures.remove(&texture);
         self.seen_sampleable_depth_textures.remove(&texture);
         self.stencil_written_textures.remove(&texture);
+        self.dropped_samples.remove(&texture);
         self.frame_caster_writes.remove(&texture);
         self.frame_cascade_samples.remove(&texture);
     }
@@ -3794,7 +3814,8 @@ impl PassState {
     /// leading-blit writes the same attachment, the load action is
     /// `DontCare` instead of `Load`. A colour target without a pending clear
     /// loads: it holds what an earlier frame left in it, the back buffer
-    /// included.
+    /// included. A multisampled back buffer whose samples the last `Present`
+    /// dropped opens on opaque black instead ([`Self::dropped_samples`]).
     ///
     /// A pass that leaves render target 0 out ([`CurrentAttachmentFlags::RT0_DROPPED`])
     /// first lands a pending colour clear in a colour-only pass of its own,
@@ -3868,9 +3889,12 @@ impl PassState {
         // Shared by render target 0 and every extra: a pending clear lands on
         // all of them (D3D9 clears every bound target), and without one each
         // loads what it holds.
-        let color_load = pending_color_clear.map_or(ColorLoad::Load, |(r, g, b, a)| {
-            ColorLoad::Clear { r, g, b, a }
-        });
+        let color_load_for = |texture: MetalHandle<MTLTextureKind>| match pending_color_clear {
+            Some((r, g, b, a)) => ColorLoad::Clear { r, g, b, a },
+            None if self.dropped_samples.contains(&texture) => ColorLoad::OPAQUE_BLACK,
+            None => ColorLoad::Load,
+        };
+        let color_load = color_load_for(self.current_color_texture);
         let extra_color: [PassColorAttachment; 3] = core::array::from_fn(|i| {
             let slot = &self.current_extra_color[i];
             if !attach_color || self.current_extra_present_mask & (1 << i) == 0 {
@@ -3893,10 +3917,16 @@ impl PassState {
                 subresource: slot.subresource,
                 size: slot.size,
                 format: self.extra_attachment_format(i),
-                load: color_load,
+                load: color_load_for(slot.texture),
                 store: StoreAction::Store,
             }
         });
+        if attach_color && !self.dropped_samples.is_empty() {
+            self.dropped_samples.remove(&self.current_color_texture);
+            for attachment in &extra_color {
+                self.dropped_samples.remove(&attachment.texture);
+            }
+        }
         // Metal takes the sample count of a render pass from its attachments
         // and rejects one where they disagree, so a depth surface that does
         // not match render target 0 is dropped instead of crashing the pass.
@@ -6528,7 +6558,8 @@ impl PassState {
     /// carries `MultisampleResolve`). D3D9 allows a multisampled back buffer
     /// only with `D3DSWAPEFFECT_DISCARD`, which leaves its contents undefined
     /// after the implicit swap chain's `Present`, and everything outside a
-    /// render pass reads the resolved twin. A mid-frame flush keeps the
+    /// render pass reads the resolved twin. The next pass on it finds it in
+    /// [`Self::dropped_samples`]. A mid-frame flush keeps the
     /// samples, since the frame goes on and a later pass may load them, and
     /// so does another swap chain's `Present`, after which the next frame
     /// starts with the back buffer as this one left it. Every other target
@@ -6546,6 +6577,7 @@ impl PassState {
                 pass.color_resolve_texture = pass.color_resolve_view();
                 if discard_backbuffer_samples && pass.color_texture == backbuffer {
                     pass.color_store = StoreAction::DontCare;
+                    self.dropped_samples.insert(backbuffer);
                     if log_enabled!(target: TRACE_TARGET, Level::Trace) {
                         trace!(
                             target: TRACE_TARGET,
@@ -6561,6 +6593,7 @@ impl PassState {
                     attachment.resolve_texture = attachment.resolve_view();
                     if discard_backbuffer_samples && attachment.texture == backbuffer {
                         attachment.store = StoreAction::DontCare;
+                        self.dropped_samples.insert(backbuffer);
                     }
                 }
             }

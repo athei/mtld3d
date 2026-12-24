@@ -9502,6 +9502,114 @@ fn a_presented_multisampled_back_buffer_resolves_without_storing_its_samples() {
     );
 }
 
+/// Begin a frame on the multisampled back buffer `texture` with nothing cleared.
+fn reset_multisampled_frame(
+    s: &mut PassState,
+    texture: MetalHandle<MTLTextureKind>,
+    continues_frame: bool,
+) {
+    s.reset_frame(&FrameReset {
+        backbuffer: texture,
+        backbuffer_srgb: MetalHandle::NULL,
+        backbuffer_msaa: msaa_backbuffer(),
+        backbuffer_msaa_srgb: MetalHandle::NULL,
+        backbuffer_sample_count: 4,
+        backbuffer_size: BB_SIZE,
+        backbuffer_format: BB_FORMAT,
+        backbuffer_contents: BackbufferContents::Undefined,
+        depth_texture: MetalHandle::NULL,
+        depth_size: (0, 0),
+        depth_has_stencil: false,
+        render_scale: RenderScale::IDENTITY,
+        continues_frame,
+        discard_depth_stencil: false,
+    });
+}
+
+/// Draw into the bound back buffer, submit, and answer the load its pass opened with.
+///
+/// `presents` submits as the back buffer's `Present`, else as a mid-frame flush.
+fn draw_and_submit(s: &mut PassState, presents: bool) -> ColorLoad {
+    s.emit_command(dummy_draw());
+    s.end_current_pass("test");
+    s.finalize_load_actions();
+    s.finalize_store_actions(!presents, presents);
+    s.passes()[0].color_load()
+}
+
+#[test]
+fn a_multisampled_back_buffer_opens_on_black_after_its_samples_were_dropped() {
+    // The presenting submit resolves without a store, so the samples are
+    // gone and a load would read undefined memory.
+    let mut s = PassState::new();
+    reset_multisampled_frame(&mut s, backbuffer(), false);
+    assert_eq!(
+        draw_and_submit(&mut s, true),
+        ColorLoad::Load,
+        "new texture"
+    );
+    reset_multisampled_frame(&mut s, backbuffer(), false);
+    assert_eq!(
+        draw_and_submit(&mut s, false),
+        ColorLoad::OPAQUE_BLACK,
+        "after the Present that dropped the samples"
+    );
+    reset_multisampled_frame(&mut s, backbuffer(), true);
+    assert_eq!(
+        draw_and_submit(&mut s, true),
+        ColorLoad::Load,
+        "after a mid-frame flush, which stores them"
+    );
+}
+
+#[test]
+fn a_clear_of_a_multisampled_back_buffer_wins_over_its_dropped_samples() {
+    let mut s = PassState::new();
+    reset_multisampled_frame(&mut s, backbuffer(), false);
+    draw_and_submit(&mut s, true);
+    reset_multisampled_frame(&mut s, backbuffer(), false);
+    s.clear_color(1, 2, 3, 4);
+    s.emit_command(dummy_draw());
+    break_pass_via(&mut s, tex(0x3000));
+    s.set_color_msaa(msaa_backbuffer(), MetalHandle::NULL, 4);
+    s.emit_command(dummy_draw());
+    assert_eq!(
+        s.passes()[0].color_load(),
+        ColorLoad::Clear {
+            r: 1,
+            g: 2,
+            b: 3,
+            a: 4
+        }
+    );
+    assert_eq!(
+        s.passes().last().unwrap().color_load(),
+        ColorLoad::Load,
+        "a later pass of the frame loads what it drew"
+    );
+}
+
+#[test]
+fn dropped_samples_are_kept_per_back_buffer_and_go_with_the_texture() {
+    let other = tex(0x3600);
+    let mut s = PassState::new();
+    reset_multisampled_frame(&mut s, backbuffer(), false);
+    draw_and_submit(&mut s, true);
+    reset_multisampled_frame(&mut s, other, false);
+    assert_eq!(
+        draw_and_submit(&mut s, false),
+        ColorLoad::Load,
+        "the other buffer of a chain that flips"
+    );
+    s.unregister_texture(backbuffer());
+    reset_multisampled_frame(&mut s, backbuffer(), false);
+    assert_eq!(
+        draw_and_submit(&mut s, true),
+        ColorLoad::Load,
+        "a new texture at the destroyed one's address"
+    );
+}
+
 #[test]
 fn only_a_present_of_the_back_buffer_presents_the_back_buffer() {
     let other = tex(0x3500);
