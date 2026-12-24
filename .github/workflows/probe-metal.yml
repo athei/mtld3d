@@ -23,9 +23,10 @@ jobs:
       matrix:
         runner: [xcode-27]
     runs-on: ${{ matrix.runner }}
-    # The paravirtual rows compile seven programs, churn textures for up to a
-    # minute and a half and give each device-creation row up to 150 s.
-    timeout-minutes: 25
+    # The paravirtual rows compile eight programs, churn textures for up to a
+    # minute and a half, give each device-creation row up to 150 s and run the
+    # buffer load 60 times.
+    timeout-minutes: 40
     steps:
       # For the Wine pin, which lives in the Makefile alone.
       - uses: actions/checkout@v7
@@ -1081,4 +1082,85 @@ jobs:
           rows 1 4
           rows 1 8
           rows 3 4
+          exit 0
+
+      # The e2e stall of a run with two buffer-heavy tests at once, without the
+      # layer: one process copies 23,000 buffers of a city builder's sizes in
+      # four command buffers, and up to a second later another copies
+      # 41,000 buffers of 4 KB in one. Each buffer is private and filled
+      # from a no-copy wrapper of its own pages, as the layer uploads it. The
+      # e2e leg stalled in up to a quarter of its runs, so the pair runs 60
+      # times. `FAULT` when a pair has not ended after 40 s; the stacks of the
+      # pair, WindowServer and the kernel are printed then. This is the last row,
+      # because processes started after such a stall often hang as well.
+      - name: "Paravirtual: two processes with many buffers"
+        run: |
+          set +e
+          cat > "$RUNNER_TEMP/load.swift" <<'EOF'
+          import Foundation
+          import Metal
+          let count = Int(CommandLine.arguments[1])!, submissions = Int(CommandLine.arguments[2])!
+          // Buffer lengths, each with its cumulative share per mille.
+          let burst = [(180, 304), (2_500, 446), (8_800, 753), (33_000, 961), (175_000, 990), (960_000, 1000)]
+          let sizes = submissions > 1 ? burst : [(4_096, 1000)]
+          let page = Int(getpagesize())
+          let d = MTLCreateSystemDefaultDevice()!
+          let queue = d.makeCommandQueue()!
+          var kept: [MTLBuffer] = []
+          var committed: [MTLCommandBuffer] = []
+          for _ in 0..<submissions {
+              let cb = queue.makeCommandBuffer()!
+              let blit = cb.makeBlitCommandEncoder()!
+              for i in 0..<(count / submissions) {
+                  let length = sizes.first { $0.1 > (i * 377) % 1000 }!.0
+                  let whole = (length + page - 1) / page * page
+                  var memory: UnsafeMutableRawPointer?
+                  posix_memalign(&memory, page, whole)
+                  memset(memory!, 0x5a, length)
+                  let from = d.makeBuffer(bytesNoCopy: memory!, length: whole, options: .storageModeShared, deallocator: { p, _ in free(p) })!
+                  let to = d.makeBuffer(length: length, options: .storageModePrivate)!
+                  blit.copy(from: from, sourceOffset: 0, to: to, destinationOffset: 0, size: length / 4 * 4)
+                  kept.append(to)
+              }
+              blit.endEncoding()
+              cb.commit()
+              committed.append(cb)
+          }
+          committed.forEach { $0.waitUntilCompleted() }
+          exit(committed.allSatisfy { $0.status == .completed } && kept.count > 0 ? 0 : 2)
+          EOF
+          swiftc -swift-version 5 -O -o "$RUNNER_TEMP/load" "$RUNNER_TEMP/load.swift" || { echo "load probe failed to compile"; exit 0; }
+          rounds=60; failed=0
+          for round in $(seq 1 "$rounds"); do
+            { "$RUNNER_TEMP/load" 23000 4 || echo "exit code $?" >> "$RUNNER_TEMP/load.err"; } &
+            sleep "0.$((round % 10))"
+            { "$RUNNER_TEMP/load" 41000 1 || echo "exit code $?" >> "$RUNNER_TEMP/load.err"; } &
+            for _ in $(seq 1 400); do
+              [ -z "$(jobs -rp)" ] && break
+              sleep 0.1
+            done
+            if [ -n "$(jobs -rp)" ]; then
+              echo "VERDICT two processes with many buffers: FAULT (round $round of $rounds had not ended after 40 s)"
+              # One target that is not found costs the stacks of all, and
+              # the kernel is found by its pid only.
+              # Without a target it would print every process of the machine.
+              for system in "WindowServer 0" WindowServer ""; do
+                set -- $(pgrep -f "$RUNNER_TEMP/load") $system
+                target=$1
+                [ -n "$target" ] || break
+                shift
+                rm -f "$RUNNER_TEMP/load.spindump"
+                sudo -n spindump "$target" 1 100 -onlyTarget ${@/#/-proc } -noBinary -stdout -timelimit 60 -o "$RUNNER_TEMP/load.spindump"
+                [ -s "$RUNNER_TEMP/load.spindump" ] && break
+              done
+              pkill -9 -f "$RUNNER_TEMP/load"
+              exit 0
+            fi
+          done
+          [ -f "$RUNNER_TEMP/load.err" ] && failed=$(wc -l < "$RUNNER_TEMP/load.err")
+          if [ "$failed" -eq 0 ]; then
+            echo "VERDICT two processes with many buffers: fixed ($rounds rounds ended)"
+          else
+            echo "VERDICT two processes with many buffers: FAULT ($failed processes failed: $(sort "$RUNNER_TEMP/load.err" | uniq -c | tr '\n' ';'))"
+          fi
           exit 0
