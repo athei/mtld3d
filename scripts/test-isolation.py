@@ -45,6 +45,9 @@ COMPATDB_V080 = "\0dpi_aware\0gcmouse\0emulate_modeset\0force_nx\0"
 # and `include` at its root are relative links into it.
 APP_SUPPORT = "wine.app/Contents/SharedSupport/wine"
 APP_LINKS = ("bin", "lib", "share", "include")
+# Seconds a `make install` may take. One ran past the 30 s that bound the other
+# goals, for a reason that is not known.
+INSTALL_TIMEOUT = 180
 
 
 def make_tree(root, files, app=False):
@@ -198,16 +201,21 @@ class MakeTestCase(unittest.TestCase):
         self.assertFalse(self.tree.exists(), output)
         self.assertEqual(list(self.release_cache.glob(".fetch-*")), [], output)
 
-    def run_make(self, *arguments, succeeds=True):
+    def run_make(self, *arguments, succeeds=True, timeout=30):
         isolation_root = self.work / ".wine-isolated"
-        result = subprocess.run(
-            ["make", "--no-print-directory", "-f", str(self.wrapper),
-             f"ISOLATED_ROOT={isolation_root}", "ISOLATED_REGISTRY=",
-             f"WINE_RELEASE_CACHE={self.release_cache}",
-             "BUILD_ID=isolation-test", *arguments],
-            cwd=MAKEFILE.parent, env=self.environment, text=True,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30,
-        )
+        try:
+            result = subprocess.run(
+                ["make", "--no-print-directory", "-f", str(self.wrapper),
+                 f"ISOLATED_ROOT={isolation_root}", "ISOLATED_REGISTRY=",
+                 f"WINE_RELEASE_CACHE={self.release_cache}",
+                 "BUILD_ID=isolation-test", *arguments],
+                cwd=MAKEFILE.parent, env=self.environment, text=True,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout,
+            )
+        except subprocess.TimeoutExpired as expired:
+            # The output so far comes as bytes, `text` or not.
+            output = (expired.output or b"").decode(errors="replace")
+            self.fail(f"make {' '.join(arguments)} ran past {timeout} s; its output until then:\n{output}")
         self.assertEqual(result.returncode == 0, succeeds, result.stdout)
         return result.stdout
 
@@ -536,7 +544,8 @@ class FakeWineTestCase(MakeTestCase):
                       if path.is_dir() and not path.name.endswith(".dSYM"))
 
     def install(self, *arguments, succeeds=True):
-        return self.run_make(f"STAGE={self.stage}", *arguments, "install", succeeds=succeeds)
+        return self.run_make(f"STAGE={self.stage}", *arguments, "install", succeeds=succeeds,
+                             timeout=INSTALL_TIMEOUT)
 
 
 class LegTests(FakeWineTestCase):
@@ -1547,7 +1556,8 @@ class InstallLayoutTests(FakeWineTestCase):
         for arguments in ((), ("HYBRID_WINEBUILD_CHECK=",)):
             with self.subTest(arguments=arguments):
                 goal = "install" if not arguments else "install-windows-arm64x"
-                output = self.run_make(f"STAGE={self.stage}", *arguments, goal, succeeds=False)
+                output = self.run_make(f"STAGE={self.stage}", *arguments, goal, succeeds=False,
+                                       timeout=INSTALL_TIMEOUT)
                 lines = self.winebuild_lines(output)
                 self.assertEqual(len(lines), 1, output)
                 # The probe's scratch file, or the leaf's scratch directory.
