@@ -7,10 +7,11 @@
 //! the whole suite run in one process and a report has to show progress
 //! while they run, and because a process that stops reporting is the only
 //! sign of a hung test: the watchdog kills it once no line has arrived for
-//! the caller's timeout. stderr is collected as it arrives too, but handed
-//! back whole once the process has ended; it carries the panic reports,
-//! Wine's own diagnostics, and the driver report that stops a process as
-//! soon as it says the GPU hung.
+//! the caller's timeout, and tells the caller at half of it, while the
+//! process and its children can still be looked at. stderr is collected as
+//! it arrives too, but handed back whole once the process has ended; it
+//! carries the panic reports, Wine's own diagnostics, and the driver report
+//! that stops a process as soon as it says the GPU hung.
 //!
 //! The same timeout bounds a process that closes stdout and then never
 //! exits: it is killed once the timeout passes with no exit. What comes
@@ -42,6 +43,8 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+use crate::{libtest::is_slow_warning, tool};
 
 /// How a test executable is started.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -178,11 +181,27 @@ const PS_BUDGET: Duration = Duration::from_secs(5);
 /// test's.
 const STDERR_GRACE: Duration = Duration::from_secs(1);
 
+/// How long a process may stay silent, and who hears of it before the kill.
+pub struct Watchdog<'a> {
+    /// How long a process may go without a stdout line, or without exiting once stdout closed.
+    pub timeout: Duration,
+    /// Called with the pid after half the timeout, once for each silence.
+    ///
+    /// libtest's warning about a slow test puts off the kill as every line
+    /// does, but not this call: it comes after 60 s of a test that hangs too.
+    /// The process runs on meanwhile, and the time the call takes counts
+    /// against the timeout unless a line arrives in it. Half leaves room
+    /// before the harness's bound on a workload child, after which the
+    /// children it would look at are killed.
+    pub on_silence: &'a mut dyn FnMut(u32),
+}
+
 /// Run `exe` with `args` through `loader` in its directory, streaming stdout lines to `on_line`.
 ///
-/// Killed, and reported as [`ExitKind::TimedOut`], once `timeout` passes
-/// without a stdout line; killed, and reported as [`ExitKind::Hung`], once
-/// it passes after stdout closed without the process exiting. stderr is
+/// Killed, and reported as [`ExitKind::TimedOut`], once the watchdog's
+/// timeout passes without a stdout line; killed, and reported as
+/// [`ExitKind::Hung`], once it passes after stdout closed without the
+/// process exiting. stderr is
 /// what arrived before the end plus [`STDERR_GRACE`] after it. The
 /// environment is inherited whole, so the caller owns `MTLD3D_CONFIG` and
 /// the Wine variables, with `env` set on top: an A/B benchmark runs its two
@@ -197,10 +216,10 @@ pub fn run(
     exe: &Path,
     args: &[String],
     env: &[(String, String)],
-    timeout: Duration,
+    watchdog: Watchdog<'_>,
     on_line: &mut dyn FnMut(&str),
 ) -> Result<Exit, String> {
-    run_until(loader, exe, args, env, timeout, on_line, &mut |_| false)
+    run_until(loader, exe, args, env, watchdog, on_line, &mut |_| false)
 }
 
 /// [`run`], ending the process early once `done` says the caller has what it ran it for.
@@ -218,7 +237,7 @@ pub fn run_until(
     exe: &Path,
     args: &[String],
     env: &[(String, String)],
-    timeout: Duration,
+    watchdog: Watchdog<'_>,
     on_line: &mut dyn FnMut(&str),
     done: &mut dyn FnMut(u32) -> bool,
 ) -> Result<Exit, String> {
@@ -235,19 +254,27 @@ pub fn run_until(
         .spawn()
         .map_err(|e| format!("failed to spawn {}: {e}", loader.describe(exe)))?;
 
-    collect(ProcessGroup::new(child), timeout, on_line, done, |reader| {
-        thread::Builder::new().spawn(reader)
-    })
+    collect(
+        ProcessGroup::new(child),
+        watchdog,
+        on_line,
+        done,
+        |reader| thread::Builder::new().spawn(reader),
+    )
 }
 
 /// Collect one owned process, retaining cleanup ownership if a reader cannot start.
 fn collect(
     mut group: ProcessGroup,
-    timeout: Duration,
+    watchdog: Watchdog<'_>,
     on_line: &mut dyn FnMut(&str),
     done: &mut dyn FnMut(u32) -> bool,
     mut spawn_reader: impl FnMut(Box<dyn FnOnce() + Send>) -> std::io::Result<thread::JoinHandle<()>>,
 ) -> Result<Exit, String> {
+    let Watchdog {
+        timeout,
+        on_silence,
+    } = watchdog;
     let child = group.child.as_mut().expect("just spawned group leader");
     let pid = child.id();
     let stdout = child.stdout.take().ok_or("stdout not piped")?;
@@ -295,7 +322,7 @@ fn collect(
 
     // Why the runner killed the process, when it did.
     let mut cause = None;
-    let mut last_line = Instant::now();
+    let mut silence = Silence::new();
     let mut lines = Lines::default();
     loop {
         if gpu_hang.load(Ordering::Relaxed) {
@@ -306,29 +333,31 @@ fn collect(
             cause = Some(Cause::Stopped);
             break;
         }
-        let since_line = last_line.elapsed();
-        if since_line >= timeout {
-            cause = Some(Cause::Silent(timeout));
-            break;
-        }
-        let until_timeout = timeout
-            .checked_sub(since_line)
-            .expect("elapsed time checked against the timeout");
-        match received.recv_timeout(EXIT_POLL.min(until_timeout)) {
-            Ok(chunk) => {
-                if lines.push(&chunk, on_line) {
-                    last_line = Instant::now();
-                }
+        if !silence.told && silence.news.elapsed() >= timeout / 2 {
+            silence.told = true;
+            on_silence(pid);
+            // The call can outlast the timeout, and a line that arrived
+            // meanwhile ended the silence.
+            for chunk in received.try_iter() {
+                silence.hear(&lines.push(&chunk, on_line));
             }
+        }
+        let until_timeout = timeout.saturating_sub(silence.line.elapsed());
+        match received.recv_timeout(EXIT_POLL.min(until_timeout)) {
+            Ok(chunk) => silence.hear(&lines.push(&chunk, on_line)),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 lines.finish(on_line);
                 break;
             }
         }
+        if silence.line.elapsed() >= timeout {
+            cause = Some(Cause::Silent(timeout));
+            break;
+        }
     }
     if cause.is_none() {
-        cause = match wait_bounded(&mut group, timeout, &gpu_hang)
+        cause = match wait_bounded(&mut group, timeout, &gpu_hang, on_silence)
             .map_err(|e| format!("wait on {pid} failed: {e}"))?
         {
             Wait::Exited => None,
@@ -350,7 +379,7 @@ fn collect(
         .map_or(STDERR_GRACE, |deadline| {
             STDERR_GRACE.min(deadline.saturating_duration_since(Instant::now()))
         });
-    let mut stderr = drain_stderr(&stderr_rx, stderr_grace);
+    let mut stderr = drain(&stderr_rx, stderr_grace);
     if !stderr.complete {
         // Something the kill did not reach still holds the pipe: a process
         // that put itself in another group. Say so, and try the kill once
@@ -407,7 +436,7 @@ fn collect(
 }
 
 /// Hand each read of `pipe` to `send` until its end, an error, or `send` refusing.
-fn read_chunks(mut pipe: impl Read, mut send: impl FnMut(Vec<u8>) -> bool) {
+pub fn read_chunks(mut pipe: impl Read, mut send: impl FnMut(Vec<u8>) -> bool) {
     let mut buf = [0; 4096];
     loop {
         match pipe.read(&mut buf) {
@@ -423,6 +452,49 @@ fn read_chunks(mut pipe: impl Read, mut send: impl FnMut(Vec<u8>) -> bool) {
     }
 }
 
+/// What a chunk of stdout completed, the most telling line of it.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Heard {
+    /// No line.
+    Nothing,
+    /// Only libtest's warning that a test still runs.
+    SlowWarning,
+    /// A line that shows the process getting further.
+    News,
+}
+
+/// How long a process has been silent, and whether the caller was told.
+struct Silence {
+    /// When the last line came, which the kill counts from.
+    line: Instant,
+    /// When the last line other than libtest's warning came, which the call counts from.
+    news: Instant,
+    told: bool,
+}
+
+impl Silence {
+    fn new() -> Self {
+        let now = Instant::now();
+        Self {
+            line: now,
+            news: now,
+            told: false,
+        }
+    }
+
+    /// Count from now again what `heard` ends.
+    fn hear(&mut self, heard: &Heard) {
+        let now = Instant::now();
+        if *heard >= Heard::SlowWarning {
+            self.line = now;
+        }
+        if *heard == Heard::News {
+            self.news = now;
+            self.told = false;
+        }
+    }
+}
+
 /// The lines of a stream that arrives in chunks.
 #[derive(Default)]
 struct Lines {
@@ -431,21 +503,24 @@ struct Lines {
 }
 
 impl Lines {
-    /// Hand `on_line` every line `chunk` completes; `true` when there was one.
-    fn push(&mut self, chunk: &[u8], on_line: &mut dyn FnMut(&str)) -> bool {
-        let mut completed = false;
+    /// Hand `on_line` every line `chunk` completes, and say what there was.
+    fn push(&mut self, chunk: &[u8], on_line: &mut dyn FnMut(&str)) -> Heard {
+        let mut heard = Heard::Nothing;
         for part in chunk.split_inclusive(|byte| *byte == b'\n') {
             self.pending.extend_from_slice(part);
             let Some(line) = self.pending.strip_suffix(b"\n") else {
                 continue;
             };
-            on_line(&String::from_utf8_lossy(
-                line.strip_suffix(b"\r").unwrap_or(line),
-            ));
+            let line = String::from_utf8_lossy(line.strip_suffix(b"\r").unwrap_or(line));
+            on_line(&line);
+            heard = heard.max(if is_slow_warning(&line) {
+                Heard::SlowWarning
+            } else {
+                Heard::News
+            });
             self.pending.clear();
-            completed = true;
         }
-        completed
+        heard
     }
 
     /// Hand `on_line` the unterminated rest, if there is one.
@@ -462,38 +537,19 @@ impl Lines {
 /// [`PS_BUDGET`] and not waited for past it, since it can itself park on the
 /// process it is asked about.
 fn report_states(pid: u32) {
-    let spawned = Command::new("ps")
-        .args(["-ax", "-o", "pid,ppid,pgid,stat,etime,command"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn();
-    let mut ps = match spawned {
-        Ok(ps) => ps,
-        Err(error) => {
-            eprintln!("[e2e] ps could not be started: {error}");
-            return;
-        }
-    };
-    let mut stdout = ps.stdout.take().expect("stdout piped");
-    let (listed, listing) = mpsc::channel();
-    let reader = thread::Builder::new().spawn(move || {
-        let mut bytes = Vec::new();
-        let read = stdout.read_to_end(&mut bytes);
-        let _ = listed.send(read.map(|_| bytes));
-    });
-    match reader.map(|_| listing.recv_timeout(PS_BUDGET)) {
-        Ok(Ok(Ok(bytes))) => eprint!("{}", session_rows(&String::from_utf8_lossy(&bytes), pid)),
-        _ => eprintln!("[e2e] ps did not list the processes"),
+    let mut ps = Command::new("ps");
+    ps.args(["-ax", "-o", "pid,ppid,pgid,stat,etime,command"]);
+    match tool::output(ps, Instant::now() + PS_BUDGET) {
+        Ok(listing) if listing.complete => eprint!("{}", session_rows(&listing.text, pid)),
+        Ok(_) => eprintln!("[e2e] ps did not list the processes"),
+        Err(why) => eprintln!("[e2e] ps {why}"),
     }
-    let _ = ps.kill();
-    let _ = ps.try_wait();
 }
 
 /// The header of a `ps` listing and the rows of `pid`, its children and its group.
 ///
 /// The first three columns are the pid, the parent and the group.
-fn session_rows(listing: &str, pid: u32) -> String {
+pub fn session_rows(listing: &str, pid: u32) -> String {
     let mut lines = listing.lines();
     let mut rows = String::new();
     for line in lines.next().into_iter().chain(lines.filter(|line| {
@@ -508,14 +564,14 @@ fn session_rows(listing: &str, pid: u32) -> String {
     rows
 }
 
-/// Everything stderr delivered, and whether its end was seen.
-struct Stderr {
-    text: String,
-    complete: bool,
+/// Everything a pipe delivered, and whether its end was seen.
+pub struct Captured {
+    pub text: String,
+    pub complete: bool,
 }
 
-/// Collect stderr chunks until the pipe closes or the total `grace` expires.
-fn drain_stderr(chunks: &mpsc::Receiver<Vec<u8>>, grace: Duration) -> Stderr {
+/// Collect a pipe's chunks until it closes or the total `grace` expires.
+pub fn drain(chunks: &mpsc::Receiver<Vec<u8>>, grace: Duration) -> Captured {
     let mut buf = Vec::new();
     let deadline = Instant::now() + grace;
     loop {
@@ -528,13 +584,13 @@ fn drain_stderr(chunks: &mpsc::Receiver<Vec<u8>>, grace: Duration) -> Stderr {
         match next {
             Ok(chunk) => buf.extend_from_slice(&chunk),
             Err(mpsc::RecvTimeoutError::Disconnected) => {
-                return Stderr {
+                return Captured {
                     text: String::from_utf8_lossy(&buf).into_owned(),
                     complete: true,
                 };
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                return Stderr {
+                return Captured {
                     text: String::from_utf8_lossy(&buf).into_owned(),
                     complete: false,
                 };
@@ -872,8 +928,11 @@ fn wait_bounded(
     group: &mut ProcessGroup,
     timeout: Duration,
     gpu_hang: &AtomicBool,
+    on_silence: &mut dyn FnMut(u32),
 ) -> std::io::Result<Wait> {
+    let half = Instant::now() + timeout / 2;
     let deadline = Instant::now() + timeout;
+    let mut told = false;
     loop {
         match group.observe_exit(libc::WNOHANG) {
             Ok(true) => return Ok(Wait::Exited),
@@ -886,6 +945,12 @@ fn wait_bounded(
         }
         if Instant::now() >= deadline {
             return Ok(Wait::TimedOut);
+        }
+        if !told && Instant::now() >= half {
+            told = true;
+            if let Some(child) = &group.child {
+                on_silence(child.id());
+            }
         }
         thread::sleep(EXIT_POLL.min(deadline.saturating_duration_since(Instant::now())));
     }

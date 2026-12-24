@@ -207,9 +207,26 @@ reported in the note without changing those verdicts. Clean successful and
 expected self-exiting processes create no such file. As with stderr, the
 newest ten bundles remain in the selected log directory.
 
-In CI every end-to-end leg uploads all four kinds of file as its
+A process that reports nothing for half of `TIMEOUT` (libtest's warning that a
+test has run for over 60 seconds does not count) has its state recorded while
+it still runs, in `<binary>-<pid>.stall-log`, and the logs its children have
+open are copied beside it as `.layer-log` files. The runner names the file on
+stderr. The record holds these sections, headed `== <command>`:
+
+- `ps`, `lsof` and `sample` of every process of the group
+- `ioreg`, twice: the GPU's submitted and finished counts at the start and end
+- `mtld3d-e2e gpu-probe`: a fresh process without the layer has the GPU copy a
+  buffer. When its last line is not `copy completed`, the GPU finished no work
+  for a fresh process in that time.
+- `spindump`, with `SYSTEM_STACKS=1` (CI): the kernel and user stacks of the
+  group, of WindowServer and of the kernel
+
+The benchmarks (`--ignored`) are never recorded, since a sample would disturb
+the measurement.
+
+In CI every end-to-end leg uploads all five kinds of file as its
 `e2e-logs-<leg>` artifact on every run, kept fourteen days; the directory
-holds the ten newest `.stderr`, `.layer-log` and `.process-log` files and
+holds the ten newest files of each kept kind and
 the ten newest logs of each test binary, so a leg that restarted more than
 ten processes hands back the accounts of its last ten. A test that runs its
 workload in a child process logging into a directory of its own

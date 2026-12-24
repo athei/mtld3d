@@ -27,6 +27,7 @@ fn defaults_fill_in_behind_the_mandatory_pair() {
     assert_eq!(config.skip, [] as [String; 0]);
     assert!(config.log_dir.is_none());
     assert!(!config.ignored);
+    assert!(!config.system_stacks);
     assert!(config.known_failures.is_none());
     assert_eq!(config.exes.len(), 2);
 }
@@ -50,6 +51,7 @@ fn every_flag_is_read() {
         "--ignored",
         "--known-failures",
         "/k.txt",
+        "--system-stacks",
         "--",
         "/a.exe",
     ]))
@@ -62,6 +64,7 @@ fn every_flag_is_read() {
     assert_eq!(config.skip, ["msaa::resolve", "window_lifecycle::"]);
     assert_eq!(config.log_dir.as_deref(), Some(Path::new("/l")));
     assert!(config.ignored);
+    assert!(config.system_stacks);
 }
 
 #[test]

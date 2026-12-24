@@ -1872,13 +1872,21 @@ test-unit:
 # The default run keeps fail-fast: there the first failure is a regression to
 # fix, not a survey to read.
 #
+# A process silent for half of TIMEOUT, libtest's warnings about slow tests
+# aside, has its state recorded while it still runs, before the runner kills
+# it: a <binary>-<pid>.stall-log in the log directory, beside copies of the
+# logs its children have open.
+# SYSTEM_STACKS=1 adds the user and kernel stacks of those processes, of
+# WindowServer and of the kernel, through `sudo -n spindump`. CI sets it; it
+# needs a sudo that asks for no password.
+#
 # FILTER='<patterns>' narrows the run to the tests whose id (`<binary>::<test
 # path>`, e.g. `e2e::msaa::resolve_counts_edge_pixels`) contains any of the
 # whitespace-separated patterns: `msaa::` is one file, `stencil` every test
 # with the word. A filter that selects nothing passes.
 JOBS ?= 4
 TIMEOUT ?= 120
-E2E_FLAGS := --jobs $(JOBS) --timeout $(TIMEOUT) $(if $(filter 0,$(FAIL_FAST))$(SCALE),--no-fail-fast) $(if $(FILTER),--filter '$(FILTER)') $(if $(LOG_DIR),--log-dir '$(LOG_DIR)')
+E2E_FLAGS := --jobs $(JOBS) --timeout $(TIMEOUT) $(if $(filter 0,$(FAIL_FAST))$(SCALE),--no-fail-fast) $(if $(FILTER),--filter '$(FILTER)') $(if $(LOG_DIR),--log-dir '$(LOG_DIR)') $(if $(filter 1,$(SYSTEM_STACKS)),--system-stacks)
 
 # The test binaries of one PE arch, from cargo's own account of what it built:
 # `cargo test --no-run` prints one JSON message per artifact, and the test

@@ -247,6 +247,7 @@ dependencies = [
  "libc",
  "mtld3d-shared",
  "mtld3d-types",
+ "objc2-metal",
 ]
 
 [[package]]

@@ -6,8 +6,8 @@
 //! the summary counts, and the panic report that names the failing test.
 
 use super::{
-    Event, Outcome, Parser, Summary, failure_report, listed_tests, panic_report, panicked_test,
-    panicked_tests,
+    Event, Outcome, Parser, Summary, failure_report, is_slow_warning, listed_tests, panic_report,
+    panicked_test, panicked_tests,
 };
 
 fn finished(name: &str, outcome: Outcome) -> Event {
@@ -39,6 +39,15 @@ fn a_whole_result_line_finishes_a_test() {
     );
     assert_eq!(one(parser.line("running 3 tests")), None);
     assert_eq!(one(parser.line("")), None);
+}
+
+#[test]
+fn only_the_warning_about_a_slow_test_is_one() {
+    let warning = "test device::reset has been running for over 60 seconds";
+    assert!(is_slow_warning(warning));
+    assert_eq!(one(Parser::default().line(warning)), None);
+    assert!(!is_slow_warning("test device::reset ... ok"));
+    assert!(!is_slow_warning("running 3 tests"));
 }
 
 #[test]

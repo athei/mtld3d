@@ -162,6 +162,16 @@ fn parse_summary(counts: &str) -> Summary {
     summary
 }
 
+/// Whether `line` is libtest's warning about a test that has run for 60 s.
+///
+/// With more than one test thread libtest prints it on stdout once for each
+/// such test, from its own main thread. It says that the test has not
+/// ended, not that anything got further.
+#[must_use]
+pub fn is_slow_warning(line: &str) -> bool {
+    line.starts_with("test ") && line.contains(" has been running for over ")
+}
+
 /// The test a `thread '<name>' panicked at` line on stderr names.
 ///
 /// The hook may put the thread's id between the name and the verb

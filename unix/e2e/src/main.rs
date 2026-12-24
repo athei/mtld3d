@@ -20,7 +20,8 @@
 //! layer on the suite's benchmarks instead (see `bench`): `bench-ab` runs
 //! them against both builds and judges the result, `bench-compare` judges a
 //! directory `bench-ab` left behind. A third, `bench-shape`, checks one
-//! benchmark's frame against a frame a game dumped.
+//! benchmark's frame against a frame a game dumped. A fourth, `gpu-probe`,
+//! is the runner's own: whether a fresh process gets work done on the GPU.
 
 mod attribute;
 mod bench;
@@ -28,9 +29,12 @@ mod binary;
 mod cli;
 mod known;
 mod libtest;
+mod probe;
 mod report;
 mod run;
 mod select;
+mod stall;
+mod tool;
 
 use std::{collections::BTreeSet, path::Path, process::ExitCode};
 
@@ -131,6 +135,7 @@ fn real_main() -> Result<ExitCode, String> {
         Some(bench::AB) => return bench::ab_main(args.skip(1)),
         Some(bench::COMPARE) => return bench::compare_main(args.skip(1)),
         Some(bench::SHAPE) => return bench::shape_main(args.skip(1)),
+        Some(probe::PROBE) => return probe::main(),
         _ => {}
     }
     let config = cli::parse_args(args)?;
@@ -364,6 +369,7 @@ fn new_launcher(config: &Config, exe: &Path) -> Result<BinaryLauncher, String> {
         config.timeout,
         Box::new(|_| {}),
     )
+    .map(|launcher| launcher.with_system_stacks(config.system_stacks))
 }
 
 // The crate root would look for `src/tests.rs`; the tests of `main.rs` live

@@ -17,7 +17,8 @@ use std::{
 use crate::{
     attribute::{Launcher, ListError, ProcessEnd, kept_layer_log, kept_stderr},
     libtest::{self, Event, Parser},
-    run::{self, ExitKind, Loader},
+    run::{self, ExitKind, Loader, Watchdog},
+    stall,
 };
 
 /// Kept files of each kind a directory holds, as many as the layer keeps logs per executable.
@@ -38,6 +39,9 @@ const STDERR_EXT: &str = "stderr";
 /// and a file under that name is gone once ten newer processes of the same
 /// executable have logged, which a few runs of the suite do.
 const LAYER_LOG_EXT: &str = "layer-log";
+
+/// The extension of the record of a silent process: `<binary>-<pid>.stall-log`.
+const STALL_LOG_EXT: &str = "stall-log";
 
 /// How many of the process's own stderr lines a report shows.
 const TAIL_LINES: usize = 15;
@@ -80,6 +84,8 @@ pub struct BinaryLauncher {
     excluded: Vec<String>,
     /// Variables every process gets on top of the runner's own environment.
     env: Vec<(String, String)>,
+    /// Whether the record of a silent process holds the stacks of the whole machine.
+    system_stacks: bool,
     /// A line as the process printed it, for the progress a caller shows.
     on_line: Box<dyn FnMut(&str)>,
 }
@@ -119,6 +125,7 @@ impl BinaryLauncher {
             ignored: false,
             excluded: Vec::new(),
             env: Vec::new(),
+            system_stacks: false,
             on_line,
         })
     }
@@ -138,6 +145,13 @@ impl BinaryLauncher {
     #[must_use]
     pub const fn ignored_only(mut self, ignored: bool) -> Self {
         self.ignored = ignored;
+        self
+    }
+
+    /// Add user and kernel stacks, `WindowServer`'s too, to the record of a silent process.
+    #[must_use]
+    pub const fn with_system_stacks(mut self, system_stacks: bool) -> Self {
+        self.system_stacks = system_stacks;
         self
     }
 
@@ -168,7 +182,16 @@ impl Launcher for BinaryLauncher {
             &self.exe,
             &args,
             &self.env,
-            self.timeout,
+            Watchdog {
+                timeout: self.timeout,
+                // The ignored tests are the benchmarks, which are silent
+                // while they measure and must not be sampled.
+                on_silence: &mut |pid| {
+                    if !self.ignored {
+                        report_silence(&self.log_dir, &self.exe, pid, self.system_stacks);
+                    }
+                },
+            },
             &mut |line| {
                 (self.on_line)(line);
                 stdout.push_str(line);
@@ -192,7 +215,12 @@ impl Launcher for BinaryLauncher {
             &self.exe,
             &args,
             &self.env,
-            self.timeout,
+            Watchdog {
+                timeout: self.timeout,
+                on_silence: &mut |pid| {
+                    report_silence(&self.log_dir, &self.exe, pid, self.system_stacks);
+                },
+            },
             &mut |line| {
                 stdout.push_str(line);
                 stdout.push('\n');
@@ -277,7 +305,10 @@ impl BinaryLauncher {
             &self.exe,
             &args,
             &self.env,
-            self.timeout,
+            Watchdog {
+                timeout: self.timeout,
+                on_silence: &mut |_| {},
+            },
             &mut |line| {
                 (self.on_line)(line);
                 let mut stdout = stdout.borrow_mut();
@@ -400,6 +431,40 @@ pub fn keep_process(dir: &Path, binary: &str, end: &ProcessEnd) -> Result<PathBu
         end.stderr,
     );
     keep_text(dir, binary, end.pid, PROCESS_LOG_EXT, &text)
+}
+
+/// Record the state of the silent process `pid` in `dir` and name the file on stderr.
+///
+/// The layer logs its children have open are copied beside it as
+/// `<stem>-<pid>.layer-log`: a child logs into a directory of its own, and
+/// the test that would keep its log is what hangs.
+fn report_silence(dir: &Path, exe: &Path, pid: u32, system_stacks: bool) {
+    // Before the process has logged anything the directory may not be there;
+    // `keep_text` reports one that cannot be made.
+    let _ = fs::create_dir_all(dir);
+    let record = stall::record(pid, dir, system_stacks);
+    match keep_text(dir, &binary_name(exe), pid, STALL_LOG_EXT, &record.text) {
+        Ok(path) => eprintln!(
+            "[e2e] process {pid} has reported nothing for half its timeout; its state is in {}",
+            path.display()
+        ),
+        Err(why) => eprintln!("[e2e] the state of the silent process {pid} was not kept: {why}"),
+    }
+    let own = fs::canonicalize(dir).ok();
+    for log in record.logs {
+        if log.parent() == own.as_deref() {
+            continue;
+        }
+        let Some(name) = log.file_stem() else {
+            continue;
+        };
+        prune(dir, LAYER_LOG_EXT, KEEP - 1);
+        let mut kept = dir.join(name);
+        kept.set_extension(LAYER_LOG_EXT);
+        if let Err(error) = fs::copy(&log, &kept) {
+            eprintln!("[e2e] {} was not kept: {error}", log.display());
+        }
+    }
 }
 
 /// Write one retained account using the same per-kind file budget.
