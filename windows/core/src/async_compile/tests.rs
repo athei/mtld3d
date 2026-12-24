@@ -446,6 +446,11 @@ fn feeding_kept_content_lasts_the_feed_memory_then_lapses() {
 
 /// A pass state recording texture binds, on a discard-effect back buffer.
 fn recording_passes() -> PassState {
+    recording_passes_on(BackbufferContents::Undefined)
+}
+
+/// A pass state recording texture binds, on a back buffer that starts with `backbuffer_contents`.
+fn recording_passes_on(backbuffer_contents: BackbufferContents) -> PassState {
     let mut passes = PassState::new();
     passes.reset_frame(&FrameReset {
         backbuffer: texture(0x1000),
@@ -455,7 +460,7 @@ fn recording_passes() -> PassState {
         backbuffer_sample_count: 1,
         backbuffer_size: (64, 64),
         backbuffer_format: PixelFormat::Bgra8Unorm,
-        backbuffer_contents: BackbufferContents::Undefined,
+        backbuffer_contents,
         depth_texture: MetalHandle::NULL,
         depth_size: (0, 0),
         depth_has_stencil: false,
@@ -510,11 +515,33 @@ fn a_kept_pass_marks_what_it_samples() {
     mark_kept_reads(&passes, &mut history);
     assert!(
         !history.feeds_persistent(scratch),
-        "the back buffer is rebuilt every frame"
+        "a read into the discarded back buffer counts as rebuilt"
     );
     sample_into(&mut passes, kept, scratch.raw());
     mark_kept_reads(&passes, &mut history);
     assert!(history.feeds_persistent(scratch));
+}
+
+/// A scene target sampled onto a back buffer that is never cleared keeps its skip under discard.
+///
+/// The back buffer is covered by a quad sampling the scene and never
+/// cleared. Under the discard swap effect the scene target is not marked, so
+/// a draw into it may still be left out while its shaders build; under
+/// `FLIP` and `COPY` the target is marked and its draws wait.
+#[test]
+fn a_target_sampled_by_an_uncleared_back_buffer_is_marked_unless_discarded() {
+    let scene = texture(0x2000);
+    for (contents, marked) in [
+        (BackbufferContents::Undefined, false),
+        (BackbufferContents::Preserved, true),
+    ] {
+        let mut history = rebuilt(&[scene]);
+        let mut passes = recording_passes_on(contents);
+        sample_into(&mut passes, texture(0x1000), scene.raw());
+        mark_kept_reads(&passes, &mut history);
+        assert!(history.regenerated(scene, 0, ClearPlanes::COLOR));
+        assert_eq!(history.feeds_persistent(scene), marked);
+    }
 }
 
 /// An upload pass spliced in ahead of the application passes does not shift a recorded read.

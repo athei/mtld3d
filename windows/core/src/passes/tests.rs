@@ -426,10 +426,10 @@ fn first_command_opens_pass() {
     assert_eq!(pass.color_texture(), backbuffer());
     assert_eq!(pass.depth_texture(), depth());
     assert_eq!(pass.viewport(), (0, 0, BB_SIZE.0, BB_SIZE.1));
-    // Rule A: first use of the backbuffer + depth this frame, no
-    // pending clear ⇒ DontCare. Prior contents are undefined per
-    // D3D9 spec.
-    assert_eq!(pass.color_load(), ColorLoad::DontCare);
+    // First use of the backbuffer + depth this frame, no pending clear:
+    // the back buffer loads the earlier frame it holds, and Rule A discards
+    // the depth.
+    assert_eq!(pass.color_load(), ColorLoad::Load);
     assert_eq!(pass.depth_load(), DepthLoad::DontCare);
     // First command is the implicit viewport, second is our draw.
     assert_eq!(pass.commands().len(), 2);
@@ -608,17 +608,16 @@ fn viewport_applied_to_new_pass_start() {
 }
 
 #[test]
-fn first_use_colour_dontcare_is_the_back_buffer_alone() {
+fn a_colour_target_loads_on_first_use() {
     let rt = tex(0x3000);
-    // Rule A: the back buffer's first use in a frame, with no pending
-    // clear, gets DontCare, since `Present` left it undefined. A game
-    // render target keeps last frame's contents, so its first use loads.
+    // The back buffer and a game render target both hold what an earlier
+    // frame left, and neither is cleared, so each one's first use loads.
     // Depth is shared so it's first-use in A and re-use (Load) in B.
     let mut s = fresh();
     s.emit_command(dummy_draw()); // pass A on backbuffer() + depth()
     s.set_color_render_target(rt, 256, 256, RT_FORMAT, RenderScale::IDENTITY);
     s.emit_command(dummy_draw()); // pass B on rt + depth()
-    assert_eq!(s.passes()[0].color_load(), ColorLoad::DontCare);
+    assert_eq!(s.passes()[0].color_load(), ColorLoad::Load);
     assert_eq!(s.passes()[0].depth_load(), DepthLoad::DontCare);
     assert_eq!(s.passes()[1].color_load(), ColorLoad::Load);
     // depth() is seen-already (pass A used it), so Load this time.
@@ -646,22 +645,21 @@ fn reset_frame_with_backbuffer_contents(s: &mut PassState, contents: BackbufferC
 }
 
 #[test]
-fn first_use_colour_dontcare_needs_the_discard_swap_effect() {
-    // Under COPY or FLIP the back buffer keeps its contents across
-    // `Present`, so a game redrawing part of the frame without clearing
-    // relies on the rest surviving: its first use loads. The depth plane
-    // is unaffected.
+fn the_back_buffer_loads_on_first_use_under_every_swap_effect() {
+    // A game that redraws part of the frame without clearing relies on the
+    // rest surviving. `DISCARD` calls that undefined, but a driver leaves an
+    // earlier frame there, as `COPY` and `FLIP` promise. The depth plane is
+    // unaffected.
     let mut s = PassState::new();
-    reset_frame_with_backbuffer_contents(&mut s, BackbufferContents::Preserved);
-    s.emit_command(dummy_draw());
-    assert_eq!(s.passes()[0].color_texture(), backbuffer());
-    assert_eq!(s.passes()[0].color_load(), ColorLoad::Load);
-    assert_eq!(s.passes()[0].depth_load(), DepthLoad::DontCare);
-
-    // The next frame under DISCARD takes the first-use `DontCare` again.
-    reset_frame_with_backbuffer_contents(&mut s, BackbufferContents::Undefined);
-    s.emit_command(dummy_draw());
-    assert_eq!(s.passes()[0].color_load(), ColorLoad::DontCare);
+    for contents in [BackbufferContents::Preserved, BackbufferContents::Undefined] {
+        reset_frame_with_backbuffer_contents(&mut s, contents);
+        s.emit_command(dummy_draw());
+        s.end_current_pass("test");
+        apply_submit_rules(&mut s);
+        assert_eq!(s.passes()[0].color_texture(), backbuffer());
+        assert_eq!(s.passes()[0].color_load(), ColorLoad::Load);
+        assert_eq!(s.passes()[0].depth_load(), DepthLoad::DontCare);
+    }
 }
 
 #[test]
@@ -685,8 +683,7 @@ fn only_the_discard_swap_effect_leaves_the_back_buffer_undefined() {
 fn region_clear_as_first_touch_loads_instead_of_dontcare() {
     // A `Clear(pRects)` opening the frame's first backbuffer pass:
     // the rect quads cover only the rects, so the pass must open with
-    // `Load`, not Rule A's first-use `DontCare` — `DontCare` would
-    // present undefined tile memory outside the rects.
+    // `Load`: a discard would present undefined tile memory outside them.
     let mut s = fresh();
     s.begin_region_color_clear();
     assert_eq!(s.passes()[0].color_load(), ColorLoad::Load);
@@ -807,10 +804,10 @@ fn clear_then_rt_switch_materializes_old_target() {
         }
     );
     // Backbuffer pass is first-use this frame (the synthesised
-    // clear pass ran on rt, not on backbuffer()), no pending clear ⇒
-    // Rule A flips to DontCare.
+    // clear pass ran on rt, not on backbuffer()), no pending clear ⇒ it
+    // loads.
     assert_eq!(s.passes()[1].color_texture(), backbuffer());
-    assert_eq!(s.passes()[1].color_load(), ColorLoad::DontCare);
+    assert_eq!(s.passes()[1].color_load(), ColorLoad::Load);
 }
 
 #[test]
@@ -1519,8 +1516,8 @@ fn rule_a_fresh_frame_clear_color_only_keeps_clear() {
 fn rule_a_same_rt_after_pass_break_is_load() {
     let rt = tex(0x3000);
     // backbuffer() → rt → backbuffer(): the third pass re-uses
-    // backbuffer(), which was already seen in pass 0, so it gets
-    // Load (Rule A would let DontCare slip otherwise).
+    // backbuffer(), which was already drawn into in pass 0, so it gets
+    // Load.
     let mut s = fresh();
     s.emit_command(dummy_draw());
     s.set_color_render_target(rt, 256, 256, RT_FORMAT, RenderScale::IDENTITY);
@@ -1542,8 +1539,8 @@ fn rule_a_same_rt_after_pass_break_is_load() {
 fn rule_a_reset_frame_re_arms_dontcare() {
     let mut s = fresh();
     s.emit_command(dummy_draw());
-    assert_eq!(s.passes()[0].color_load(), ColorLoad::DontCare);
-    // Next frame: same backbuffer is "first use again" because the
+    assert_eq!(s.passes()[0].depth_load(), DepthLoad::DontCare);
+    // Next frame: same depth surface is "first use again" because the
     // seen set was reset.
     s.reset_frame(&FrameReset {
         backbuffer: backbuffer(),
@@ -1563,54 +1560,7 @@ fn rule_a_reset_frame_re_arms_dontcare() {
     });
     s.emit_command(dummy_draw());
     assert_eq!(s.passes().len(), 1);
-    assert_eq!(s.passes()[0].color_load(), ColorLoad::DontCare);
     assert_eq!(s.passes()[0].depth_load(), DepthLoad::DontCare);
-}
-
-#[test]
-fn rule_a_backbuffer_read_in_an_earlier_frame_still_discards_on_first_use() {
-    // A post-process chain (or a `StretchRect` source) reads the back buffer
-    // in frame N. Under the discard swap effect its contents are undefined
-    // at every frame's first use, so the read costs neither frame N's back
-    // buffer pass nor frame N+1's its `DontCare`, at pass open or in the
-    // finalize revert. Frame N's pass stores what it drew, which is all the
-    // read can see of it.
-    let copy = tex(0x4400);
-    let mut s = fresh();
-    s.emit_command(dummy_draw());
-    s.set_color_render_target(copy, BB_SIZE.0, BB_SIZE.1, BB_FORMAT, RenderScale::IDENTITY);
-    s.emit_command(Command::set_fragment_texture(backbuffer().raw(), 0));
-    s.emit_command(dummy_draw());
-    s.note_color_read_back(backbuffer());
-    s.end_current_pass("test");
-    s.finalize_load_actions();
-    assert_eq!(s.passes()[0].color_texture(), backbuffer());
-    assert_eq!(s.passes()[0].color_load(), ColorLoad::DontCare);
-    reset_test_frame(&mut s);
-    s.emit_command(dummy_draw());
-    s.end_current_pass("test");
-    assert_eq!(s.passes()[0].color_load(), ColorLoad::DontCare);
-    s.finalize_load_actions();
-    assert_eq!(s.passes()[0].color_load(), ColorLoad::DontCare);
-}
-
-#[test]
-fn rule_a_loads_a_back_buffer_the_frame_write_back_filled() {
-    // A writable `LockRect` or `GetDC` on the back buffer writes back through
-    // the frame's leading blit list, which no pass sees. Once the encoder
-    // notes the write, the first pass loads what it left, as it does under
-    // any other blit.
-    let mut s = fresh();
-    s.note_blit_written(backbuffer());
-    s.emit_command(dummy_draw());
-    s.end_current_pass("test");
-    s.finalize_load_actions();
-    assert_eq!(s.passes()[0].color_texture(), backbuffer());
-    assert_eq!(s.passes()[0].color_load(), ColorLoad::Load);
-    // The record is frame-scoped: the next frame discards again.
-    reset_test_frame(&mut s);
-    s.emit_command(dummy_draw());
-    assert_eq!(s.passes()[0].color_load(), ColorLoad::DontCare);
 }
 
 #[test]
@@ -1628,8 +1578,6 @@ fn rule_a_depth_wider_than_the_rt_loads_on_first_use() {
     assert_eq!(s.passes().len(), 1);
     assert_eq!(s.passes()[0].depth_load(), DepthLoad::Load);
     assert_eq!(s.passes()[0].stencil_load(), StencilLoad::Load);
-    // The back buffer is judged against its own extent and keeps the discard.
-    assert_eq!(s.passes()[0].color_load(), ColorLoad::DontCare);
 }
 
 #[test]
@@ -2072,8 +2020,8 @@ fn rule_b_keeps_store_when_depth_sampled_later() {
 fn rule_a_colour_target_sampled_later_loads_on_first_use() {
     let rt = tex(0x4000);
     // Pass 1 first-attaches a colour rt, pass 2 samples that same rt as a
-    // fragment texture. A game target keeps its contents across frames, so
-    // Rule A never discards its load, and finalize has nothing to revert.
+    // fragment texture. A colour target keeps its contents across frames, so
+    // it opens with a load, and finalize has nothing to revert.
     let mut s = fresh();
     // Bounce off backbuffer() first so the next pass-open is first-use of rt.
     s.emit_command(dummy_draw());
@@ -4512,11 +4460,10 @@ fn extra_target_joins_the_pass_when_it_matches_rt0() {
     let pass = &s.passes()[0];
     assert_eq!(pass.extra_color()[0].texture(), tex(0x3000));
     assert!(!pass.extra_color()[1].is_bound());
-    // A game target keeps its contents across frames, so even its first use
-    // under a covering viewport loads, while the back buffer beside it
-    // takes Rule A's discard.
+    // Neither is cleared, so even the first use under a covering viewport
+    // loads what an earlier frame left.
     assert_eq!(pass.extra_color()[0].load(), ColorLoad::Load);
-    assert_eq!(pass.color_load(), ColorLoad::DontCare);
+    assert_eq!(pass.color_load(), ColorLoad::Load);
     assert_eq!(pass.extra_color()[0].store(), StoreAction::Store);
 }
 
@@ -5040,17 +4987,19 @@ fn rule_c_keeps_store_when_a_blit_reads_between_write_and_clear() {
 }
 
 #[test]
-fn rule_a_loads_a_target_written_by_a_blit_in_an_earlier_pass() {
-    // A copy into the back buffer is queued while rt_y is bound, so it
-    // lands in rt_y's pass. The back buffer's own first pass, which Rule A
-    // would otherwise open with a discard, must still Load the copy.
-    let rt_src = tex(0x3000);
+fn rule_a_loads_a_depth_surface_written_by_a_blit_in_an_earlier_pass() {
+    // A copy into the depth surface is queued while rt_y is bound without
+    // one, so it lands in rt_y's pass. The depth surface's own first pass,
+    // which Rule A would otherwise open with a discard, must still Load it.
+    let depth_src = tex(0x3000);
     let rt_y = tex(0x5000);
     let mut s = fresh();
     s.set_color_render_target(rt_y, 64, 64, RT_FORMAT, RenderScale::IDENTITY);
+    s.set_depth_stencil_attachment(MetalHandle::NULL, (0, 0), false, false);
     s.set_viewport(0, 0, 64, 64, 0.0, 1.0);
-    s.push_pending_leading_blit(copy_blit(rt_src, backbuffer()));
+    s.push_pending_leading_blit(copy_blit(depth_src, depth()));
     s.emit_command(dummy_draw());
+    s.set_depth_stencil_attachment(depth(), BB_SIZE, false, false);
     s.set_color_render_target(
         backbuffer(),
         BB_SIZE.0,
@@ -5063,16 +5012,16 @@ fn rule_a_loads_a_target_written_by_a_blit_in_an_earlier_pass() {
     assert_eq!(s.passes().len(), 2);
     assert_eq!(s.passes()[0].color_texture(), rt_y);
     assert_eq!(s.passes()[0].leading_blits().len(), 1);
-    assert_eq!(s.passes()[1].color_texture(), backbuffer());
+    assert_eq!(s.passes()[1].depth_texture(), depth());
     assert_eq!(s.passes()[1].leading_blits().len(), 0);
-    assert_eq!(s.passes()[1].color_load(), ColorLoad::Load);
+    assert_eq!(s.passes()[1].depth_load(), DepthLoad::Load);
 }
 
 #[test]
 fn blit_written_set_resets_with_the_frame() {
-    let rt_src = tex(0x3000);
+    let depth_src = tex(0x3000);
     let mut s = fresh();
-    s.push_pending_leading_blit(copy_blit(rt_src, backbuffer()));
+    s.push_pending_leading_blit(copy_blit(depth_src, depth()));
     s.take_pending_leading_blits();
     s.reset_frame(&FrameReset {
         backbuffer: backbuffer(),
@@ -5091,8 +5040,8 @@ fn blit_written_set_resets_with_the_frame() {
         discard_depth_stencil: false,
     });
     s.emit_command(dummy_draw());
-    assert_eq!(s.passes()[0].color_texture(), backbuffer());
-    assert_eq!(s.passes()[0].color_load(), ColorLoad::DontCare);
+    assert_eq!(s.passes()[0].depth_texture(), depth());
+    assert_eq!(s.passes()[0].depth_load(), DepthLoad::DontCare);
 }
 
 #[test]
@@ -5100,7 +5049,7 @@ fn blit_written_set_survives_a_mid_frame_flush() {
     // A copy into the back buffer and one into the depth surface run as a
     // trailing blit pass, then a mid-frame flush (a readback). The D3D9 frame
     // continues, so the continuation's first pass on those attachments must
-    // Load the copies, not open with Rule A's first-use `DontCare`.
+    // Load the copies, not open the depth with Rule A's first-use `DontCare`.
     let rt_src = tex(0x3000);
     let depth_src = tex(0x4000);
     let mut s = fresh();
@@ -5287,10 +5236,11 @@ fn continuation_loads_targets_drawn_before_the_flush() {
 }
 
 #[test]
-fn a_real_present_still_dontcares_first_use() {
+fn a_real_present_still_dontcares_the_depth_first_use() {
     // The contrast to `continuation_loads_targets_drawn_before_the_flush`:
     // a real Present (continues_frame false) clears the seen sets, so the
-    // next frame's first use of the backbuffer is `DontCare` again.
+    // next frame's first use of the depth surface is `DontCare` again. The
+    // back buffer loads the frame it holds.
     let mut s = fresh();
     s.emit_command(dummy_draw());
     s.end_current_pass("test");
@@ -5311,7 +5261,7 @@ fn a_real_present_still_dontcares_first_use() {
         discard_depth_stencil: false,
     });
     s.emit_command(dummy_draw());
-    assert_eq!(s.passes()[0].color_load(), ColorLoad::DontCare);
+    assert_eq!(s.passes()[0].color_load(), ColorLoad::Load);
     assert_eq!(s.passes()[0].depth_load(), DepthLoad::DontCare);
 }
 
@@ -9700,10 +9650,9 @@ fn clear_only_passes(count: usize) -> PassState {
 fn rule_g_strips_unwritten_colour_targets_whatever_their_store() {
     let extra = tex(0x3300);
     let mut s = clear_only_passes(3);
-    // A `DontCare` load (the back buffer's first use) stored, a `Load`
-    // stored, and a render target 1 that loads beside a stored clear of
-    // render target 0.
-    assert_eq!(s.passes[0].color_load, ColorLoad::DontCare);
+    // A `DontCare` load stored, a `Load` stored, and a render target 1 that
+    // loads beside a stored clear of render target 0.
+    s.passes[0].color_load = ColorLoad::DontCare;
     assert_eq!(s.passes[1].color_load, ColorLoad::Load);
     s.passes[2].color_load = ColorLoad::Clear {
         r: 1,
@@ -11664,9 +11613,8 @@ fn rule_k_discards_the_load_of_a_pass_its_first_draw_covers() {
 
     apply_submit_rules(&mut s);
 
-    // Rule A's correction would put a sampled target's discard back; the
-    // copy marked the target read, and the discard still stands, since no
-    // pixel of the result comes from the load.
+    // The copy marked the target read, and the discard still stands, since
+    // no pixel of the result comes from the load.
     assert_eq!(s.passes().len(), 1);
     assert_eq!(s.passes()[0].color_texture(), target);
     assert_eq!(s.passes()[0].color_load(), ColorLoad::DontCare);

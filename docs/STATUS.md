@@ -592,11 +592,15 @@ is in [`CONFORMANCE.md`](../unix/conformance/CONFORMANCE.md#kept-divergences).
   swap chain carries a ramp. No knob.
 - A draw whose shader library or render pipeline is still building is left
   out of its frame when everything it depends on is rebuilt every frame
-  (the discard-effect back buffer, or targets and depth or stencil planes
-  cleared in this frame and the one before), none of it was copied or
-  sampled into kept content in the last 600 frames, and no occlusion
-  query counts,
-  and appears once the build lands; D3D9 draws every call in its frame.
+  (targets, the back buffer included, and depth or stencil planes cleared
+  in this frame and the one before), none of it was copied or sampled into
+  kept content in the last 600 frames, and no occlusion query counts, and
+  appears once the build lands; D3D9 draws every call in its frame. The
+  discard-effect back buffer does not count as kept content, so a picture
+  first drawn into a target cleared every frame and then put on an uncleared
+  back buffer once can stay missing until it is drawn again. So can a
+  picture drawn in the last of several cleared frames, when the frames after
+  it no longer clear the target.
   Building inline stalls the frame for the length of a Metal compile.
   `shader.asyncCompile`, on by default.
 - The fixed-function specular add clamps its sum to [0, 1] before fog

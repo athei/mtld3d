@@ -3,14 +3,14 @@
 //! The tests run with the shader cache off, so each draw's libraries and
 //! pipeline are new to the device and build on a worker. Under
 //! `shader.asyncCompile = true` a draw whose build is still in flight is
-//! left out of the frame only when its target is rebuilt every frame (the
-//! back buffer under the discard swap effect, or a target cleared in this
-//! frame and the one before, and read by nothing kept) and no occlusion
-//! query is counting. Any other such draw is kept: it is encoded with a
-//! placeholder pipeline, and the frame's submission waits for its builds
-//! and binds the real one, so it is built before its frame is submitted.
-//! With the option off, as in the rest of the suite, every such draw is
-//! kept that way.
+//! left out of the frame only when its target is rebuilt every frame
+//! (cleared in this frame and the one before, and read by nothing kept; the
+//! back buffer is judged the same way under every swap effect) and no
+//! occlusion query is counting. Any other such draw is kept: it is encoded
+//! with a placeholder pipeline, and the frame's submission waits for its
+//! builds and binds the real one, so it is built before its frame is
+//! submitted. With the option off, as in the rest of the suite, every such
+//! draw is kept that way.
 
 use std::time::{Duration, Instant};
 
@@ -125,7 +125,7 @@ fn frame_into_target(h: &Harness, rt: &Surface<'_>, clear: Option<u32>, tri: Opt
     assert_eq!(h.present(), D3D_OK, "Present");
 }
 
-/// A first-seen shader drawn to the back buffer is left out until its build lands, then drawn.
+/// A first-seen shader drawn to a back buffer cleared every frame is left out until it builds.
 #[test]
 fn a_back_buffer_draw_is_left_out_until_its_build_lands() {
     let h = async_device();
@@ -137,14 +137,15 @@ fn a_back_buffer_draw_is_left_out_until_its_build_lands() {
             "DrawPrimitiveUP"
         );
     };
+    h.render_once(BLUE, |_| {});
     h.render_once(BLUE, draw);
     assert_pixel_eq(
         h.read_pixel(320, 240),
         BLUE,
-        "the first frame leaves the draw out: its libraries were only just queued",
+        "the second cleared frame leaves the draw out: its libraries were only just queued",
     );
     let deadline = Instant::now() + BUILD_DEADLINE;
-    let mut frames = 1u32;
+    let mut frames = 2u32;
     loop {
         h.render_once(BLUE, draw);
         frames += 1;
@@ -161,6 +162,36 @@ fn a_back_buffer_draw_is_left_out_until_its_build_lands() {
             Instant::now() < deadline,
             "the draw was still left out after {frames} frames"
         );
+    }
+}
+
+/// A picture drawn once into a back buffer that is never cleared shows in the frames after it.
+///
+/// The swap effect is `D3DSWAPEFFECT_DISCARD`. The picture's shader is new in
+/// the one frame that draws it, and every later frame draws a band over a
+/// part of it, so a picture left out of its frame would never appear.
+#[test]
+fn a_picture_drawn_once_into_an_uncleared_back_buffer_stays_under_partial_frames() {
+    let h = async_device();
+    let picture = h.create_pixel_shader(&solid_ps(RED));
+    let bar = h.create_pixel_shader(&solid_ps(GREEN));
+    let frame = |bands: &[(usize, &mtld3d_tests::PixelShader<'_>)]| {
+        assert!(h.pump(), "WM_QUIT before render");
+        assert_eq!(h.begin_scene(), D3D_OK, "BeginScene");
+        draw_bands(&h, bands);
+        assert_eq!(h.end_scene(), D3D_OK, "EndScene");
+        assert_eq!(h.present(), D3D_OK, "Present");
+    };
+    frame(&[(0, &picture), (1, &picture), (2, &picture)]);
+    for _ in 0..3 {
+        frame(&[(0, &bar)]);
+    }
+    for (x, color, what) in [
+        (106, GREEN, "the bar"),
+        (320, RED, "the picture beside the bar"),
+        (533, RED, "the picture away from the bar"),
+    ] {
+        assert_pixel_eq(h.read_pixel(x, 240), color, what);
     }
 }
 

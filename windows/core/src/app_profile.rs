@@ -219,13 +219,11 @@ static PROFILES: &[AppProfile] = &[
     // Every area it loads brings fixed-function state it has not drawn with
     // before, and each new combination is a shader library and a pipeline of
     // its own. Under `shader.asyncCompile` a draw whose build is still running
-    // is left out of its frame when everything it draws into is rebuilt every
-    // frame. The game draws into the back buffer under the discard swap effect
-    // and clears depth and stencil whole every frame, so every such draw is
-    // left out, and surfaces flicker or drop out for a moment in each new
-    // area. With the option off the frame waits for the build instead: a short
-    // stutter the first time an area needs new shaders, and no surface goes
-    // missing.
+    // can be left out of its frame when everything it draws into is cleared
+    // whole every frame. Surfaces then flicker or drop out for a moment in
+    // each new area. With the option off the frame waits for the build
+    // instead: a short stutter the first time an area needs new shaders, and
+    // no surface goes missing.
     //
     // The GOG release of patch 5100 carries no version resource and does not
     // run under Steam, so it is pinned on its image's link stamp and size. The

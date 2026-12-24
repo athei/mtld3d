@@ -227,13 +227,16 @@ fn queued_draws_keep_released_texture_vertex_and_index_buffers() {
 
 /// Actual device release follows queued cold shader draws, then a new device renders correctly.
 ///
-/// No readback drains the cold draws before release. Their compilation may
-/// already have finished, so this checks the lifetime path without claiming
-/// a deterministic overlap with a running compiler.
+/// The cold draws go into the second of two cleared frames, so they are left
+/// out while they build and no submission waits for them. No readback drains
+/// them before release. Their compilation may already have finished, so this
+/// checks the lifetime path without claiming a deterministic overlap with a
+/// running compiler.
 #[test]
 fn devices_release_after_queued_cold_draws_and_new_devices_render() {
     for round in 0..8_u8 {
         let h = device("shader.asyncCompile=true;shaderCache.enable=false");
+        h.render_once(BLACK, |_| {});
         assert_eq!(h.begin_scene(), D3D_OK);
         assert_eq!(h.clear_target(BLACK), D3D_OK);
         for index in 0..16_u8 {
