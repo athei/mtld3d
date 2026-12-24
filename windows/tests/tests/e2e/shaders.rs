@@ -7,7 +7,7 @@ use core::ffi::c_void;
 
 use mtld3d_tests::{
     Harness, HarnessConfig, PosColorVertex, PosVertex, VolumeVertex, assert_child_passed_one_test,
-    assert_pixel_approx, copy_test_executable, current_test_path,
+    assert_pixel_approx, copy_test_executable, current_test_path, deref_vtbl,
 };
 use mtld3d_types::{
     D3DCLEAR_STENCIL, D3DCLEAR_ZBUFFER, D3DDECL_END_STREAM, D3DDECLTYPE_D3DCOLOR,
@@ -17,7 +17,7 @@ use mtld3d_types::{
     D3DERR_INVALIDCALL, D3DFMT_D24S8, D3DFVF_DIFFUSE, D3DFVF_TEX1, D3DFVF_TEXTUREFORMAT3,
     D3DFVF_XYZ, D3DPOOL_MANAGED, D3DPT_TRIANGLELIST, D3DPT_TRIANGLESTRIP, D3DRS_ALPHABLENDENABLE,
     D3DRS_COLORWRITEENABLE, D3DRS_LIGHTING, D3DRS_SRGBWRITEENABLE, D3DRS_ZENABLE, D3DTA_DIFFUSE,
-    D3DTOP_SELECTARG1, D3DTSS_COLORARG1, D3DTSS_COLOROP, D3DVERTEXELEMENT9,
+    D3DTOP_SELECTARG1, D3DTSS_COLORARG1, D3DTSS_COLOROP, D3DVERTEXELEMENT9, IDirect3DDevice9Vtbl,
 };
 
 use super::device::{
@@ -241,6 +241,72 @@ fn user_shader_constant_drives_color() {
         h.read_pixel(320, 280),
         0xFF00_FF00,
         "constant green via user shader"
+    );
+
+    assert_eq!(h.clear_vertex_shader(), 0, "unbind VS");
+    assert_eq!(h.clear_pixel_shader(), 0, "unbind PS");
+}
+
+/// A pixel shader's slot survives a `CreateVertexShader` that refuses its bytecode.
+///
+/// An app may pass one slot to both calls and bind whatever it holds
+/// afterwards. A cleared slot binds no pixel shader, which draws through the
+/// fixed-function stage and returns `D3D_OK` all the way. `CreatePixelShader`
+/// clears the slot when it fails.
+#[test]
+fn refused_vertex_shader_leaves_the_callers_slot() {
+    let h = Harness::new();
+    let vs = h.create_vertex_shader(&VS_BC);
+    let ps = h.create_pixel_shader(&PS_BC);
+    // SAFETY: the harness device is live for the harness lifetime.
+    let vt = unsafe { deref_vtbl::<IDirect3DDevice9Vtbl>(h.device()) };
+
+    let mut slot = ps.as_ptr();
+    // SAFETY: vtable thunk; the tokens are read-only, `slot` is writable.
+    let hr = unsafe { (vt.create_vertex_shader)(h.device(), PS_BC.as_ptr(), &raw mut slot) };
+    assert_eq!(
+        hr, D3DERR_INVALIDCALL,
+        "CreateVertexShader from pixel shader bytecode"
+    );
+
+    assert_eq!(h.set_vertex_shader(&vs), 0, "SetVertexShader");
+    // SAFETY: vtable thunk; `slot` holds null or the pixel shader `ps` keeps alive.
+    let hr = unsafe { (vt.set_pixel_shader)(h.device(), slot) };
+    assert_eq!(hr, 0, "SetPixelShader from the slot");
+    assert_eq!(h.set_fvf(D3DFVF_XYZ), 0, "SetFVF");
+    assert_eq!(
+        h.set_pixel_shader_constant_f(0, &[1.0, 0.0, 0.0, 1.0]),
+        0,
+        "SetPSConstF(red)"
+    );
+    h.render_once(0xFF00_00FF, |d| {
+        assert_eq!(
+            d.draw_primitive_up(D3DPT_TRIANGLELIST, 1, &centered_triangle()),
+            0,
+            "draw"
+        );
+    });
+    assert_eq!(
+        h.read_pixel(320, 280),
+        0xFFFF_0000,
+        "the slot's pixel shader draws its constant"
+    );
+    assert_eq!(slot, ps.as_ptr(), "the slot after the refused call");
+
+    // SAFETY: as above, without a program.
+    let hr = unsafe { (vt.create_vertex_shader)(h.device(), core::ptr::null(), &raw mut slot) };
+    assert_eq!(hr, D3DERR_INVALIDCALL, "CreateVertexShader(NULL)");
+    assert_eq!(slot, ps.as_ptr(), "the slot after the call without tokens");
+
+    // SAFETY: vtable thunk; the tokens are read-only, `slot` is writable.
+    let hr = unsafe { (vt.create_pixel_shader)(h.device(), VS_BC.as_ptr(), &raw mut slot) };
+    assert_eq!(
+        hr, D3DERR_INVALIDCALL,
+        "CreatePixelShader from vertex shader bytecode"
+    );
+    assert!(
+        slot.is_null(),
+        "a refused CreatePixelShader clears the slot"
     );
 
     assert_eq!(h.clear_vertex_shader(), 0, "unbind VS");
