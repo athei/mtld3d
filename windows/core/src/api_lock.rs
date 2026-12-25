@@ -16,6 +16,7 @@
 //! the release that empties the lock.
 
 use std::{
+    panic::Location,
     sync::{Condvar, Mutex, PoisonError},
     thread::ThreadId,
 };
@@ -30,6 +31,8 @@ pub struct ApiLock {
 struct Holder {
     owner: Option<ThreadId>,
     depth: u32,
+    /// Where the owner took the lock; that of the last owner while nobody holds it.
+    entered_at: Option<&'static Location<'static>>,
     /// Work to run once the lock is released; see [`ApiLock::after_leave`].
     after: Vec<AfterLeave>,
 }
@@ -47,6 +50,7 @@ impl ApiLock {
             holder: Mutex::new(Holder {
                 owner: None,
                 depth: 0,
+                entered_at: None,
                 after: Vec::new(),
             }),
             released: Condvar::new(),
@@ -61,6 +65,7 @@ impl ApiLock {
     /// # Safety
     /// `self` must outlive the returned guard: the guard releases through a
     /// raw pointer when dropped.
+    #[track_caller]
     pub unsafe fn enter(&self) -> ApiGuard {
         let me = std::thread::current().id();
         let mut holder = self.holder.lock().unwrap_or_else(PoisonError::into_inner);
@@ -73,6 +78,7 @@ impl ApiLock {
                 None => {
                     holder.owner = Some(me);
                     holder.depth = 1;
+                    holder.entered_at = Some(Location::caller());
                     break;
                 }
                 Some(_) => {
@@ -85,6 +91,19 @@ impl ApiLock {
         }
         drop(holder);
         ApiGuard { lock: self }
+    }
+
+    /// Where the calling thread took the lock, or `None` when it does not hold it.
+    ///
+    /// The outermost entry however often the thread entered since: the entry
+    /// point the application called, not one that call runs inside. The
+    /// location is that of the `enter` call, or of the caller of a
+    /// `#[track_caller]` function around it.
+    #[must_use]
+    pub fn entry(&self) -> Option<&'static Location<'static>> {
+        let holder = self.holder.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = holder.owner == Some(std::thread::current().id());
+        held.then_some(holder.entered_at).flatten()
     }
 
     /// Run `run(on)` on the thread that next releases the lock, right after it did.

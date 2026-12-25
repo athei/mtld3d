@@ -574,6 +574,7 @@ impl TextureInner {
     /// against it; only a texture two live devices use at once can get
     /// there, which D3D9 does not allow (a resource belongs to the device
     /// that created it).
+    #[track_caller]
     fn enter_api_lock(&self) -> ApiGuard {
         loop {
             let lock = self.api_lock.load(Ordering::Acquire);
@@ -7011,6 +7012,7 @@ impl Direct3DVolume9 {
 /// The shell has no device of its own; its parent volume texture carries the
 /// lock, and a sub-resource and its container cannot come from different
 /// devices.
+#[track_caller]
 fn volume9_api_lock(this: *mut c_void) -> ApiGuard {
     // SAFETY: vtable thunk; `this` is *mut Direct3DVolume9 per IDirect3DVolume9 ABI.
     let parent = (unsafe { InPtr::<Direct3DVolume9>::opt(this) })
