@@ -1713,7 +1713,7 @@ fn expp_logp_lower_to_full_precision_builtins() {
         "expp must lower to exp2:\n{msl}"
     );
     assert!(
-        msl.contains("log2(abs((in.v0).w))"),
+        msl.contains("mtld3d_log(abs((in.v0).w))"),
         "logp must lower to log2:\n{msl}"
     );
 }
@@ -1786,7 +1786,7 @@ fn vs_1_1_scalar_ops_read_w_without_a_replicate_swizzle() {
     let msl = emit_vs_programmable(&vs).expect("emit vs_1_1");
     metal_compile_or_fail(&msl);
     assert!(
-        msl.contains("float4(1.0 / (vs_c[0]).w)"),
+        msl.contains("float4(mtld3d_rcp((vs_c[0]).w))"),
         "rcp with no replicate swizzle must read .w:\n{msl}"
     );
 }
@@ -1827,10 +1827,10 @@ fn vs_1_1_scalar_ops_read_the_last_swizzle_component() {
     let msl = emit_vs_programmable(&vs).expect("emit vs_1_1");
     metal_compile_or_fail(&msl);
     for expected in [
-        "float4(rsqrt(abs((vs_c[0]).w)))",
+        "float4(mtld3d_rsq(abs((vs_c[0]).w)))",
         "float4(exp2((vs_c[0]).w))",
-        "float4(log2(abs((vs_c[0]).w)))",
-        "float4(1.0 / ((vs_c[0]).yzwx).w)",
+        "float4(mtld3d_log(abs((vs_c[0]).w)))",
+        "float4(mtld3d_rcp(((vs_c[0]).yzwx).w))",
     ] {
         assert!(
             msl.contains(expected),
@@ -1840,6 +1840,45 @@ fn vs_1_1_scalar_ops_read_the_last_swizzle_component() {
     assert!(
         !msl.contains("(vs_c[0]).x)"),
         "no scalar op may read the first component of an unswizzled source:\n{msl}"
+    );
+}
+
+#[test]
+fn rcp_rsq_and_log_of_zero_have_a_finite_result() {
+    const OP_RCP: u16 = 6;
+    const OP_RSQ: u16 = 7;
+    const OP_LOG: u16 = 15;
+    // ps_3_0 { <op> r0, c0.x; mov oC0, r0; }
+    let program = |op| {
+        let bc = vec![
+            PS3_HEADER,
+            opcode_token(op, 2),
+            dst_token(TYPE_TEMP, 0, 0xF, false),
+            src_token(TYPE_CONST, 0, 0x00, 0),
+            opcode_token(OP_MOV, 2),
+            dst_token(TYPE_COLOROUT, 0, 0xF, false),
+            src_token(TYPE_TEMP, 0, SWIZ_IDENTITY, 0),
+            END_TOKEN,
+        ];
+        let ps = parse(&bc).expect("PS3 parse");
+        emit_ps_programmable(&ps, VariantKey::default()).expect("emit PS3")
+    };
+    for (op, call, zero) in [
+        (OP_RCP, "mtld3d_rcp((", "abs(x) < FLT_MIN ? 1e19 : 1.0 / x"),
+        (OP_RSQ, "mtld3d_rsq(abs(", "x < FLT_MIN ? 1e19 : rsqrt(x)"),
+        (OP_LOG, "mtld3d_log(abs(", "x < FLT_MIN ? -1e19 : log2(x)"),
+        (OP_LOGP, "mtld3d_log(abs(", "x < FLT_MIN ? -1e19 : log2(x)"),
+    ] {
+        let msl = program(op);
+        metal_compile_or_fail(&msl);
+        assert!(
+            msl.contains(call) && msl.contains(zero),
+            "opcode {op} must bound its result for a zero operand:\n{msl}"
+        );
+    }
+    assert!(
+        !program(OP_MOV).contains("mtld3d_rcp"),
+        "a program without these opcodes must not carry the functions"
     );
 }
 

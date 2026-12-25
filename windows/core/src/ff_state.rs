@@ -1878,9 +1878,9 @@ impl FfState {
             // ((rho − cos(phi/2)) / (cos(theta/2) − cos(phi/2)))^falloff in
             // the penumbra — i.e. saturate(rho·scale + offset)^falloff with
             // scale = 1/(ct − cp), offset = −cp·scale. The falloff exponent
-            // gets a tiny floor: fast-math pow(0, 0) is NaN, and a 1e-6
-            // exponent keeps the falloff = 0 "constant cone" shape while
-            // pinning the outside-cone result to 0.
+            // gets a tiny floor: pow(0, 0) is 1, which would light everything
+            // outside the cone. A 1e-6 exponent keeps the falloff = 0
+            // "constant cone" shape and gives 0 there.
             // Shared fast cos, not `f32::cos`: the C-libm `cosf` libcall
             // returns in x87 ST0 on i686 (same class of deopt as the fmaf
             // libcall above; few-ULP polynomial is plenty for a cone angle).
