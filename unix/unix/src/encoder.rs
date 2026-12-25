@@ -1882,15 +1882,12 @@ impl FrameEncoder {
         let mut usage_flags = info.usage_flags();
         // Read from the application's own usage, before the OR below: that
         // one marks a texture whose upload needs an attachment, and an upload
-        // defines the pixels it writes. Depth is excluded although its usage
-        // carries the render-target bit, since D3D9 leaves depth contents
-        // undefined and the frame-end discard already takes that licence. A
+        // defines the pixels it writes. A depth texture carries the bit too. A
         // shared texture keeps what the runtime that created it drew there.
         let mut flags = info.create_flags();
         flags.set(
             TextureCreateFlags::CLEAR_ON_CREATE,
             usage_flags.contains(TextureUsage::RENDER_TARGET)
-                && !usage_flags.contains(TextureUsage::DEPTH_STENCIL)
                 && !flags.contains(TextureCreateFlags::SHARED),
         );
         if mtld3d_core::upload_pass::needs_render_target(

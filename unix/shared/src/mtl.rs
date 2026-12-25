@@ -762,6 +762,12 @@ bitflags! {
         /// targets. Clear colour targets at creation so untouched pixels read
         /// as black: an effect target composited in full but only ever drawn
         /// into in part must not carry another resource's content.
+        ///
+        /// Set for a depth texture too, whose depth and stencil planes are
+        /// zeroed: a shader can sample its depth before anything renders into
+        /// it, and an infinity or NaN left there spreads through its
+        /// arithmetic. A stencil test cannot rely on the zero: a pass loads
+        /// and stores a stencil plane no pass has written `DontCare`.
         const CLEAR_ON_CREATE = 1 << 3;
         /// The storage is the device record's shared-texture entry under this texture's id.
         ///
