@@ -714,7 +714,7 @@ fn summary_golden_layout() {
         "  GPU copy  count=2 bytes=49152                                 encoder: partial/padded upload; queued preservation bytes\n",
         "  allocfail 1                                                   encoder: fresh allocation failed; excluded from reorder\n",
         "destroys    1                                                   encoder: MTLBuffer wrappers freed (VB/IB cache renames, Lock-rename intake, visibility-pool eviction)\n",
-        "ret cap     drain=2 submit=1        peak/frame submit=1         API: VB/IB retention cap hit before a rename alloc (drain=cheap, submit=GPU wait)\n",
+        "ret cap     drain=2 submit=1        peak/frame submit=1         API: VB/IB retention cap hit before an alloc or a create (drain=cheap, submit=GPU wait)\n",
         "retention   depth= 6.0  3.5 MB avg  peak depth=6   3.5 MB       encoder: shared PageBox queue (VB/IB renames + texture-blit padded staging + visibility pool)\n",
         "pool        hit=14 miss=1 (93.3%)   recycled=14  672 KB         API pops a warm same-size PageBox; both runtimes park retired ones (memory.pageboxPoolCapMB, 0 = off)\n",
         "  parked    1.0 MB avg              peak 1.0 MB                 bytes held in the pool for reuse (already retired; excluded from retention above)\n",

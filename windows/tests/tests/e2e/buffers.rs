@@ -1283,15 +1283,23 @@ const NO_UPLOAD_CHILD_NAME: &str = "buffer-release-before-upload.exe";
 /// The child's `memory.vbibRetentionCapMB`.
 const NO_UPLOAD_CAP_MIB: u32 = 4;
 
-/// Buffers released before any upload count toward the retention cap.
+/// Length of each buffer the tests of unwritten buffers release.
+const UNWRITTEN_LEN: u32 = 256 << 10;
+
+/// How many of them reach the child's cap.
+const UNWRITTEN_PER_CAP: usize = ((NO_UPLOAD_CAP_MIB << 20) / UNWRITTEN_LEN) as usize;
+
+/// Pairs of them one frame releases, four times the cap.
+const UNWRITTEN_PAIRS: usize = 2 * UNWRITTEN_PER_CAP;
+
+/// Buffers released before any upload count toward the cap an upload checks.
 ///
 /// Each still has a device buffer until its submission retires. One frame
-/// creates and releases four times the cap in such buffers, with a small write
-/// to another buffer between them, since the cap is checked where an upload
-/// needs memory. The frame has to be submitted in parts: by the encoder's
-/// record of each release, no submission may carry more than twice the cap,
-/// which leaves room for the uploads that take a parked copy and skip the
-/// check.
+/// releases four times the cap in buffers made before it released the first,
+/// with a small write to another buffer after each pair, so only those writes
+/// check the cap. By the encoder's record, the last write has to be at least
+/// two submissions behind the creates, which leaves room for the uploads that
+/// take a parked copy and skip the check.
 #[test]
 fn buffers_released_before_an_upload_are_submitted_at_the_retention_cap() {
     if running_as(NO_UPLOAD_CHILD_NAME) {
@@ -1306,29 +1314,79 @@ fn buffers_released_before_an_upload_are_submitted_at_the_retention_cap() {
     );
 }
 
-/// Release a frame's worth of buffers nobody wrote, and count them per submission.
+/// Release a frame's worth of buffers nobody wrote between writes to another.
 fn release_before_upload_workload() {
-    const LEN: u32 = 256 << 10;
-    const PER_CAP: usize = ((NO_UPLOAD_CAP_MIB << 20) / LEN) as usize;
-    const PAIRS: usize = 2 * PER_CAP;
     let h = Harness::new();
     let written = h.create_vertex_buffer(stride() * 3, 0, FVF, D3DPOOL_MANAGED);
-    for _ in 0..PAIRS {
-        drop(h.create_vertex_buffer(LEN, 0, 0, D3DPOOL_MANAGED));
-        drop(h.create_index_buffer(LEN, 0, D3DFMT_INDEX16, D3DPOOL_MANAGED));
+    let pairs: Vec<_> = (0..UNWRITTEN_PAIRS).map(|_| unwritten_pair(&h)).collect();
+    for pair in pairs {
+        drop(pair);
         written.lock(0, 0, 0).write(&solid_triangle(RED));
     }
+    // A released buffer's record names its last use: the create for one
+    // nobody wrote, the last write for this one.
+    drop(written);
+    h.render_once(BLUE, |_| {});
+    let _ = h.read_pixel(1, 1);
+    let submissions = await_released_buffers(2 * UNWRITTEN_PAIRS + 1);
+    let (created, last_write) = (submissions[0], submissions[2 * UNWRITTEN_PAIRS]);
+    assert!(
+        last_write >= created + 2,
+        "the frame's last write is in submission {last_write}, its creates in {created}"
+    );
+}
+
+/// The executable name the test of creates and releases alone runs its workload under.
+const CREATE_RELEASE_CHILD_NAME: &str = "buffer-create-release.exe";
+
+/// Buffers released in a frame that writes to none count toward the cap a create checks.
+///
+/// One frame creates and releases four times the cap in vertex and index
+/// buffers and does nothing else, so no upload and no rename checks the cap.
+/// By the encoder's record of each release, no submission may carry more than
+/// the cap: the create after the buffer that reaches it submits the frame.
+#[test]
+fn buffers_released_without_an_upload_are_submitted_at_the_retention_cap() {
+    if running_as(CREATE_RELEASE_CHILD_NAME) {
+        create_release_workload();
+        return;
+    }
+    let _turn = buffer_burst_turn();
+    run_in_private_log_child_with(
+        CREATE_RELEASE_CHILD_NAME,
+        BUFFER_RELEASE_LOG_FILTER,
+        &format!("memory.vbibRetentionCapMB={NO_UPLOAD_CAP_MIB}"),
+    );
+}
+
+/// Create and release a frame's worth of buffers nobody wrote.
+fn create_release_workload() {
+    let h = Harness::new();
+    for _ in 0..UNWRITTEN_PAIRS {
+        drop(unwritten_pair(&h));
+    }
+    check_released_per_submission(&h, 2 * UNWRITTEN_PAIRS, UNWRITTEN_PER_CAP);
+}
+
+/// A managed vertex buffer and a managed index buffer.
+fn unwritten_pair(h: &Harness) -> (VertexBuffer<'_>, IndexBuffer<'_>) {
+    (
+        h.create_vertex_buffer(UNWRITTEN_LEN, 0, 0, D3DPOOL_MANAGED),
+        h.create_index_buffer(UNWRITTEN_LEN, 0, D3DFMT_INDEX16, D3DPOOL_MANAGED),
+    )
+}
+
+/// Present, and check that no submission carried more than `limit` of the `released` buffers.
+fn check_released_per_submission(h: &Harness, released: usize, limit: usize) {
     h.render_once(BLUE, |_| {});
     let _ = h.read_pixel(1, 1);
     let mut submissions: BTreeMap<u64, usize> = BTreeMap::new();
-    for submission in await_released_buffers(2 * PAIRS) {
+    for submission in await_released_buffers(released) {
         *submissions.entry(submission).or_default() += 1;
     }
     assert!(
-        submissions
-            .values()
-            .all(|&released| released <= 2 * PER_CAP),
-        "released buffers per submission, where {PER_CAP} reach the cap: {submissions:?}"
+        submissions.values().all(|&carried| carried <= limit),
+        "released buffers per submission, at most {limit} allowed: {submissions:?}"
     );
 }
 
@@ -1365,19 +1423,7 @@ fn release_after_upload_workload() {
         let vb = h.create_vertex_buffer(LEN, 0, 0, D3DPOOL_MANAGED);
         vb.lock(0, 0, 0).write(&solid_triangle(RED));
     }
-    h.render_once(BLUE, |_| {});
-    let _ = h.read_pixel(1, 1);
-    let mut submissions: BTreeMap<u64, usize> = BTreeMap::new();
-    for submission in await_released_buffers(2 * PER_CAP) {
-        *submissions.entry(submission).or_default() += 1;
-    }
-    assert!(
-        submissions
-            .values()
-            .all(|&released| released <= PER_CAP * 3 / 4),
-        "written buffers per submission, where {} reach the cap: {submissions:?}",
-        PER_CAP / 2
-    );
+    check_released_per_submission(&h, 2 * PER_CAP, PER_CAP * 3 / 4);
 }
 
 /// The submission each released buffer's device buffer waits for, in release order.

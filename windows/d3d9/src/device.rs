@@ -2601,6 +2601,17 @@ impl DeviceInner {
         self.wait_for_room_under_cap()
     }
 
+    /// Bring the retained bytes below the cap before a buffer create.
+    ///
+    /// A released buffer counts whether or not it was ever written, so a frame that only creates
+    /// and releases buffers reaches no other check. The release itself cannot submit: it also
+    /// runs while the device swaps its bindings and while it ends. A failed device is over its
+    /// cap for good, and its create answers as it does below the cap.
+    #[inline]
+    fn make_room_for_new_buffer(&mut self) {
+        let _room = self.make_room_under_cap();
+    }
+
     #[inline(never)]
     fn wait_for_room_under_cap(&mut self) -> Result<(), i32> {
         self.perf.state_mut().bump_retention_cap_drain();
@@ -9124,6 +9135,7 @@ extern "system" fn device_create_vertex_buffer(
         "CreateVertexBuffer(len={length}, usage={usage:#x}, fvf={fvf:#x}, pool={pool})"
     );
     warn_unused_usage_and_pool_once("VertexBuffer", usage, pool);
+    dev.make_room_for_new_buffer();
     let Some(buffer) = Direct3DVertexBuffer9::new(&VertexBufferCreateInfo {
         device_inner: std::ptr::from_mut::<DeviceInner>(dev),
         length,
@@ -9231,6 +9243,7 @@ extern "system" fn device_create_index_buffer(
         "CreateIndexBuffer(len={length}, usage={usage:#x}, format={format}, pool={pool})"
     );
     warn_unused_usage_and_pool_once("IndexBuffer", usage, pool);
+    dev.make_room_for_new_buffer();
     let map_mode = classify_map_mode(usage, pool);
     let Some(backing) = dev.new_index_backing(map_mode, length as usize) else {
         return refuse_unallocatable_staging("CreateIndexBuffer", ib);

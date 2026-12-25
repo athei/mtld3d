@@ -6070,7 +6070,7 @@ impl<'a> Summary<'a> {
                 "peak/frame submit={pk}",
                 pk = w.retention_cap_submit.max,
             )),
-            "API: VB/IB retention cap hit before a rename alloc (drain=cheap, submit=GPU wait)",
+            "API: VB/IB retention cap hit before an alloc or a create (drain=cheap, submit=GPU wait)",
         );
         let (avg_fmt, peak_fmt) = format_kb_pair(vbib_ret_kb, vbib_ret_peak_kb);
         self.res_row(

@@ -26,7 +26,10 @@
 //! each draw with one `SetRenderState` change, and `draw_ff_transform` pairs
 //! each fixed-function draw with one world `SetTransform`, so for those, and
 //! for the lock kind (a `D3DLOCK_NOOVERWRITE` `Lock` of 64 bytes, a 64-byte
-//! write and the `Unlock`), the figure is per pair. `Present` between batches
+//! write and the `Unlock`), the figure is per pair. So it is for
+//! `buffer_create_release`, which creates and releases one managed 64-byte
+//! buffer nobody writes, a vertex and an index buffer in turn; a batch of them
+//! stays below the default `memory.vbibRetentionCapMB`. `Present` between batches
 //! hands each batch to the encoder, and the layer's encoding of a batch
 //! overlaps the next; encoder back-pressure reaches the figures only through
 //! the untimed `Present`, so they are the API thread's own cost per call.
@@ -79,7 +82,7 @@ const ROUNDS: usize = 15;
 const WARM_UP_ROUNDS: usize = 2;
 /// Bytes of the dynamic vertex buffer the lock kind cycles through.
 const DYNAMIC_BYTES: u32 = 64 * 1024;
-/// Bytes one lock covers and writes.
+/// Bytes one lock covers and writes, and the length of a buffer the create kind makes.
 const LOCK_BYTES: u32 = 64;
 const FVF: u32 = D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX1;
 /// The two cull modes the render-state kinds alternate, the second the bound one.
@@ -141,10 +144,11 @@ enum Kind {
     DrawDirtyRs,
     DrawFfTransform,
     VbLockNooverwrite,
+    BufferCreateRelease,
 }
 
 /// Every kind, in the order a round runs them and the report lists them.
-const KINDS: [Kind; 28] = [
+const KINDS: [Kind; 29] = [
     Kind::SetRenderState,
     Kind::SetRenderStateSame,
     Kind::SetTextureStageState,
@@ -173,6 +177,7 @@ const KINDS: [Kind; 28] = [
     Kind::DrawDirtyRs,
     Kind::DrawFfTransform,
     Kind::VbLockNooverwrite,
+    Kind::BufferCreateRelease,
 ];
 
 impl Kind {
@@ -207,15 +212,20 @@ impl Kind {
             Self::DrawDirtyRs => "draw_dirty_rs",
             Self::DrawFfTransform => "draw_ff_transform",
             Self::VbLockNooverwrite => "vb_lock_nooverwrite_64",
+            Self::BufferCreateRelease => "buffer_create_release",
         }
     }
 
     /// COM calls one iteration makes: two for the pairs, one otherwise.
     ///
-    /// The lock kind's pair is the `Lock` and the `Unlock`.
+    /// The lock kind's pair is the `Lock` and the `Unlock`, the create kind's the create and
+    /// the `Release`.
     const fn calls(&self) -> u64 {
         match self {
-            Self::DrawDirtyRs | Self::DrawFfTransform | Self::VbLockNooverwrite => 2,
+            Self::DrawDirtyRs
+            | Self::DrawFfTransform
+            | Self::VbLockNooverwrite
+            | Self::BufferCreateRelease => 2,
             _ => 1,
         }
     }
@@ -585,6 +595,13 @@ impl<'h> Bench<'h> {
                     offset = (offset + LOCK_BYTES) % DYNAMIC_BYTES;
                 })
             }
+            Kind::BufferCreateRelease => timed(|odd| {
+                if odd {
+                    drop(h.create_index_buffer(LOCK_BYTES, 0, D3DFMT_INDEX16, D3DPOOL_MANAGED));
+                } else {
+                    drop(h.create_vertex_buffer(LOCK_BYTES, 0, 0, D3DPOOL_MANAGED));
+                }
+            }),
         }
     }
 
