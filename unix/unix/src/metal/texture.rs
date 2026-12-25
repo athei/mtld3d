@@ -11,10 +11,10 @@ use mtld3d_shared::{
 use objc2::{rc::Retained, runtime::ProtocolObject};
 use objc2_metal::{
     MTLBlendFactor, MTLClearColor, MTLCommandBuffer, MTLCommandEncoder, MTLCompareFunction,
-    MTLDepthStencilDescriptor, MTLDevice, MTLLoadAction, MTLPixelFormat, MTLRenderPassDescriptor,
-    MTLResource, MTLStencilDescriptor, MTLStencilOperation, MTLStorageMode, MTLStoreAction,
-    MTLTexture, MTLTextureDescriptor, MTLTextureSwizzle, MTLTextureSwizzleChannels, MTLTextureType,
-    MTLTextureUsage,
+    MTLDepthStencilDescriptor, MTLDevice, MTLLoadAction, MTLPixelFormat,
+    MTLRenderPassAttachmentDescriptor, MTLRenderPassDescriptor, MTLResource, MTLStencilDescriptor,
+    MTLStencilOperation, MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor,
+    MTLTextureSwizzle, MTLTextureSwizzleChannels, MTLTextureType, MTLTextureUsage,
 };
 
 use crate::metal::{
@@ -280,7 +280,7 @@ pub fn clear_new_color_texture_and_wait(
     }
 }
 
-/// New color textures awaiting one initialization clear before frame submission.
+/// New color and sampleable depth textures awaiting one clear before frame submission.
 ///
 /// Retains textures independently of the cache, including same-frame releases.
 /// Dropping an uncommitted batch releases those retains without submitting work.
@@ -365,17 +365,7 @@ fn clear_one_texture(
         let planes = (texture.depth() >> level).max(1);
         for slice in 0..slices {
             for plane in 0..planes {
-                let pass_desc = MTLRenderPassDescriptor::new();
-                // SAFETY: `colorAttachments()` returns a non-null descriptor
-                // array; subscript 0 is always valid.
-                let color0 = unsafe { pass_desc.colorAttachments().objectAtIndexedSubscript(0) };
-                color0.setTexture(Some(texture));
-                color0.setLevel(level);
-                color0.setSlice(slice);
-                color0.setDepthPlane(plane);
-                color0.setLoadAction(MTLLoadAction::Clear);
-                color0.setClearColor(clear_color);
-                color0.setStoreAction(MTLStoreAction::Store);
+                let pass_desc = init_clear_pass(texture, (level, slice, plane), clear_color);
                 if let Some(enc) = cmd_buf.renderCommandEncoderWithDescriptor(&pass_desc) {
                     // One batch clears the whole render-target working set, so
                     // each pass names its texture and subresource: a capture is
@@ -397,10 +387,54 @@ fn clear_one_texture(
     }
 }
 
+/// The empty pass that clears one `(level, slice, plane)` of a new texture.
+///
+/// A depth format attaches as depth, and as stencil too when it has that
+/// plane; both start at zero, whatever `clear_color` is.
+fn init_clear_pass(
+    texture: &ProtocolObject<dyn MTLTexture>,
+    (level, slice, plane): (usize, usize, usize),
+    clear_color: MTLClearColor,
+) -> Retained<MTLRenderPassDescriptor> {
+    let pass_desc = MTLRenderPassDescriptor::new();
+    let attach = |attachment: &MTLRenderPassAttachmentDescriptor| {
+        attachment.setTexture(Some(texture));
+        attachment.setLevel(level);
+        attachment.setSlice(slice);
+        attachment.setDepthPlane(plane);
+        attachment.setLoadAction(MTLLoadAction::Clear);
+        attachment.setStoreAction(MTLStoreAction::Store);
+    };
+    let format = texture.pixelFormat();
+    if matches!(
+        format,
+        MTLPixelFormat::Depth32Float | MTLPixelFormat::Depth32Float_Stencil8
+    ) {
+        let depth = pass_desc.depthAttachment();
+        attach(&depth);
+        depth.setClearDepth(0.0);
+        if format == MTLPixelFormat::Depth32Float_Stencil8 {
+            let stencil = pass_desc.stencilAttachment();
+            attach(&stencil);
+            stencil.setClearStencil(0);
+        }
+    } else {
+        // SAFETY: `colorAttachments()` returns a non-null descriptor array;
+        // subscript 0 is always valid.
+        let color0 = unsafe { pass_desc.colorAttachments().objectAtIndexedSubscript(0) };
+        attach(&color0);
+        color0.setClearColor(clear_color);
+    }
+    pass_desc
+}
+
 /// Creates a standalone depth/stencil texture for `CreateDepthStencilSurface`.
 ///
 /// `pixel_format` is the Metal-side enum already resolved from the D3D9
 /// depth format on the PE side via `mtld3d_core::format::map_d3d_depth_format`.
+/// It starts undefined, unlike a depth texture: no shader can sample it, and
+/// its first use in a frame under a covering viewport loads it `DontCare`
+/// (Rule A in `mtld3d_core::passes`), which would drop a clear made here.
 pub fn create_depth_texture(
     device_handle: MetalHandle<MTLDeviceKind>,
     width: u32,

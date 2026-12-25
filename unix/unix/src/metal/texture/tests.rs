@@ -6,11 +6,11 @@ use mtld3d_shared::{
 use objc2::{rc::Retained, runtime::ProtocolObject};
 use objc2_foundation::NSString;
 use objc2_metal::{
-    MTLBlitCommandEncoder, MTLBuffer, MTLClearColor, MTLCommandBuffer, MTLCommandBufferStatus,
-    MTLCommandEncoder, MTLCommandQueue, MTLCreateSystemDefaultDevice, MTLDevice, MTLLoadAction,
-    MTLOrigin, MTLPixelFormat, MTLRenderPassDescriptor, MTLResource, MTLResourceOptions, MTLSize,
-    MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureType,
-    MTLTextureUsage,
+    MTLBlitCommandEncoder, MTLBlitOption, MTLBuffer, MTLClearColor, MTLCommandBuffer,
+    MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue, MTLCreateSystemDefaultDevice,
+    MTLDevice, MTLLoadAction, MTLOrigin, MTLPixelFormat, MTLRenderPassDescriptor, MTLResource,
+    MTLResourceOptions, MTLSize, MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor,
+    MTLTextureType, MTLTextureUsage,
 };
 
 use super::{
@@ -151,6 +151,170 @@ fn creation_clear_writes_every_cube_face_and_mip() {
 #[test]
 fn creation_clear_writes_multisample_contents() {
     check_color_clears(MTLTextureType::Type2DMultisample, 1, 1);
+}
+
+/// The creation clear of a sampleable depth texture zeroes both planes of every subresource.
+///
+/// Every subresource is written between the create and the commit, so the
+/// zeros read back are the clear's and not the allocation's.
+#[test]
+fn creation_clear_zeroes_every_depth_face_and_mip() {
+    use mtld3d_shared::{
+        TextureCreateDesc,
+        mtl::{StorageMode, Swizzle, TextureCreateFlags, TextureUsage},
+        texture_views::TextureViews,
+    };
+
+    use crate::metal::handle::IntoRetained;
+
+    let device = MTLCreateSystemDefaultDevice().expect("a Metal device for the depth clear test");
+    let queue = device.newCommandQueue().expect("a depth clear queue");
+    // SAFETY: the retained queue stays alive until all clears and reads finish.
+    let queue_handle =
+        unsafe { MetalHandle::<MTLCommandQueueKind>::new(Retained::as_ptr(&queue) as u64) };
+    for pixel_format in [PixelFormat::Depth32Float, PixelFormat::Depth32FloatStencil8] {
+        for (shape, slices) in [
+            (TextureCreateFlags::empty(), 1),
+            (TextureCreateFlags::TYPE_CUBE, 6),
+        ] {
+            let desc = TextureCreateDesc {
+                tex_id: 1,
+                width: 16,
+                height: 16,
+                depth: 1,
+                levels: 3,
+                pixel_format,
+                storage_mode: StorageMode::Private,
+                flags: TextureCreateFlags::CLEAR_ON_CREATE | shape,
+                swizzle_r: Swizzle::Red,
+                swizzle_g: Swizzle::Green,
+                swizzle_b: Swizzle::Blue,
+                swizzle_a: Swizzle::Alpha,
+                usage_flags: TextureUsage::RENDER_TARGET | TextureUsage::DEPTH_STENCIL,
+            };
+            let mut views = [TextureViews::EMPTY];
+            let mut clears = super::TextureClearBatch::new();
+            assert!(super::create_textures(
+                &device,
+                &SharedTextures::new(),
+                core::slice::from_ref(&desc),
+                &mut views,
+                &mut clears,
+            ));
+            let texture = views[0].linear.into_retained().expect("depth texture");
+            let stencil = pixel_format == PixelFormat::Depth32FloatStencil8;
+            let subresources: Vec<(usize, usize)> = (0..slices)
+                .flat_map(|slice| (0..3).map(move |level| (slice, level)))
+                .collect();
+            for &(slice, level) in &subresources {
+                write_depth(&queue, &texture, (slice, level), stencil);
+                assert_eq!(
+                    read_depth(&queue, &texture, (slice, level), stencil),
+                    (0.5, if stencil { 0x5a } else { 0 }),
+                    "{pixel_format:?} slice {slice}, level {level} holds the write"
+                );
+            }
+            clears
+                .commit(queue_handle, TRANSPARENT_BLACK)
+                .expect("the creation clear");
+            for &(slice, level) in &subresources {
+                assert_eq!(
+                    read_depth(&queue, &texture, (slice, level), stencil),
+                    (0.0, 0),
+                    "{pixel_format:?} slice {slice}, level {level} is zeroed"
+                );
+            }
+            for handle in views[0].owned_handles() {
+                super::destroy_texture(handle.raw());
+            }
+        }
+    }
+}
+
+/// Fill one `(slice, level)` of a depth texture with depth 0.5 and stencil 0x5a.
+fn write_depth(
+    queue: &ProtocolObject<dyn MTLCommandQueue>,
+    texture: &ProtocolObject<dyn MTLTexture>,
+    (slice, level): (usize, usize),
+    stencil: bool,
+) {
+    let cmd = queue.commandBuffer().expect("depth write command buffer");
+    let pass = MTLRenderPassDescriptor::new();
+    let depth = pass.depthAttachment();
+    depth.setTexture(Some(texture));
+    depth.setSlice(slice);
+    depth.setLevel(level);
+    depth.setLoadAction(MTLLoadAction::Clear);
+    depth.setClearDepth(0.5);
+    depth.setStoreAction(MTLStoreAction::Store);
+    if stencil {
+        let plane = pass.stencilAttachment();
+        plane.setTexture(Some(texture));
+        plane.setSlice(slice);
+        plane.setLevel(level);
+        plane.setLoadAction(MTLLoadAction::Clear);
+        plane.setClearStencil(0x5a);
+        plane.setStoreAction(MTLStoreAction::Store);
+    }
+    cmd.renderCommandEncoderWithDescriptor(&pass)
+        .expect("depth write encoder")
+        .endEncoding();
+    cmd.commit();
+}
+
+/// Read the first depth and stencil value of one `(slice, level)`, stencil 0 without the plane.
+fn read_depth(
+    queue: &ProtocolObject<dyn MTLCommandQueue>,
+    texture: &ProtocolObject<dyn MTLTexture>,
+    (slice, level): (usize, usize),
+    stencil: bool,
+) -> (f32, u8) {
+    let buffer = queue
+        .device()
+        .newBufferWithLength_options(512, MTLResourceOptions::StorageModeShared)
+        .expect("depth readback buffer");
+    let cmd = queue
+        .commandBuffer()
+        .expect("depth readback command buffer");
+    let blit = cmd.blitCommandEncoder().expect("depth readback blit");
+    let planes = if stencil {
+        &[
+            (0, MTLBlitOption::DepthFromDepthStencil),
+            (256, MTLBlitOption::StencilFromDepthStencil),
+        ][..]
+    } else {
+        &[(0, MTLBlitOption::empty())][..]
+    };
+    for &(offset, options) in planes {
+        // SAFETY: the subresource exists and is at least 1x1, and each plane has
+        // an aligned row of its own in the buffer, retained until completion.
+        unsafe {
+            blit.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toBuffer_destinationOffset_destinationBytesPerRow_destinationBytesPerImage_options(
+                texture,
+                slice,
+                level,
+                MTLOrigin { x: 0, y: 0, z: 0 },
+                MTLSize { width: 1, height: 1, depth: 1 },
+                &buffer,
+                offset,
+                256,
+                256,
+                options,
+            );
+        }
+    }
+    blit.endEncoding();
+    cmd.commit();
+    cmd.waitUntilCompleted();
+    assert_eq!(cmd.status(), MTLCommandBufferStatus::Completed);
+    // SAFETY: the completed copy filled the first four bytes with a depth value.
+    let depth = unsafe { buffer.contents().cast::<f32>().read() };
+    if !stencil {
+        return (depth, 0);
+    }
+    // SAFETY: the buffer holds 512 bytes, and the completed stencil copy filled the one at 256.
+    let mask = unsafe { buffer.contents().cast::<[u8; 257]>().read() }[256];
+    (depth, mask)
 }
 
 #[test]

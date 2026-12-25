@@ -10,21 +10,25 @@ use mtld3d_types::{
     D3D_OK, D3DBLEND_INVSRCALPHA, D3DBLEND_SRCALPHA, D3DCLEAR_TARGET, D3DCLEAR_ZBUFFER,
     D3DCMP_ALWAYS, D3DCMP_LESS, D3DCMP_LESSEQUAL, D3DERR_INVALIDCALL, D3DERR_NOTFOUND,
     D3DFMT_A1R5G5B5, D3DFMT_A4R4G4B4, D3DFMT_A8, D3DFMT_A8B8G8R8, D3DFMT_A8R8G8B8,
-    D3DFMT_A16B16G16R16F, D3DFMT_A32B32G32R32F, D3DFMT_D24S8, D3DFMT_INTZ, D3DFMT_L8, D3DFMT_NV12,
-    D3DFMT_R5G6B5, D3DFMT_R8G8B8, D3DFMT_UYVY, D3DFMT_X1R5G5B5, D3DFMT_X8B8G8R8, D3DFMT_X8R8G8B8,
-    D3DFMT_YUY2, D3DFMT_YV12, D3DFVF_DIFFUSE, D3DFVF_TEX1, D3DFVF_XYZ, D3DFVF_XYZRHW,
-    D3DLOCK_DISCARD, D3DLOCK_NOOVERWRITE, D3DLOCK_READONLY, D3DPOOL_DEFAULT, D3DPOOL_MANAGED,
-    D3DPOOL_SCRATCH, D3DPOOL_SYSTEMMEM, D3DPT_TRIANGLELIST, D3DRECT, D3DRS_ALPHABLENDENABLE,
-    D3DRS_DESTBLEND, D3DRS_LIGHTING, D3DRS_SRCBLEND, D3DRS_ZENABLE, D3DRS_ZFUNC,
-    D3DRS_ZWRITEENABLE, D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV, D3DSAMP_MAGFILTER, D3DSAMP_MAXMIPLEVEL,
-    D3DSAMP_MINFILTER, D3DSAMP_MIPFILTER, D3DSWAPEFFECT_COPY, D3DSWAPEFFECT_DISCARD,
-    D3DSWAPEFFECT_FLIP, D3DTA_DIFFUSE, D3DTA_TEXTURE, D3DTADDRESS_CLAMP, D3DTEXF_LINEAR,
-    D3DTEXF_NONE, D3DTEXF_POINT, D3DTOP_MODULATE, D3DTOP_SELECTARG1, D3DTSS_ALPHAARG1,
-    D3DTSS_ALPHAOP, D3DTSS_COLORARG1, D3DTSS_COLORARG2, D3DTSS_COLOROP, D3DUSAGE_AUTOGENMIPMAP,
-    D3DUSAGE_DEPTHSTENCIL, D3DUSAGE_RENDERTARGET, D3DVIEWPORT9, IID_IDIRECT3DSWAPCHAIN9,
+    D3DFMT_A16B16G16R16F, D3DFMT_A32B32G32R32F, D3DFMT_D24S8, D3DFMT_DF16, D3DFMT_DF24,
+    D3DFMT_INTZ, D3DFMT_L8, D3DFMT_NV12, D3DFMT_R5G6B5, D3DFMT_R8G8B8, D3DFMT_UYVY,
+    D3DFMT_X1R5G5B5, D3DFMT_X8B8G8R8, D3DFMT_X8R8G8B8, D3DFMT_YUY2, D3DFMT_YV12, D3DFVF_DIFFUSE,
+    D3DFVF_TEX1, D3DFVF_XYZ, D3DFVF_XYZRHW, D3DLOCK_DISCARD, D3DLOCK_NOOVERWRITE, D3DLOCK_READONLY,
+    D3DPOOL_DEFAULT, D3DPOOL_MANAGED, D3DPOOL_SCRATCH, D3DPOOL_SYSTEMMEM, D3DPT_TRIANGLELIST,
+    D3DRECT, D3DRS_ALPHABLENDENABLE, D3DRS_DESTBLEND, D3DRS_LIGHTING, D3DRS_SRCBLEND,
+    D3DRS_ZENABLE, D3DRS_ZFUNC, D3DRS_ZWRITEENABLE, D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV,
+    D3DSAMP_MAGFILTER, D3DSAMP_MAXMIPLEVEL, D3DSAMP_MINFILTER, D3DSAMP_MIPFILTER,
+    D3DSWAPEFFECT_COPY, D3DSWAPEFFECT_DISCARD, D3DSWAPEFFECT_FLIP, D3DTA_DIFFUSE, D3DTA_TEXTURE,
+    D3DTADDRESS_CLAMP, D3DTEXF_LINEAR, D3DTEXF_NONE, D3DTEXF_POINT, D3DTOP_MODULATE,
+    D3DTOP_SELECTARG1, D3DTSS_ALPHAARG1, D3DTSS_ALPHAOP, D3DTSS_COLORARG1, D3DTSS_COLORARG2,
+    D3DTSS_COLOROP, D3DUSAGE_AUTOGENMIPMAP, D3DUSAGE_DEPTHSTENCIL, D3DUSAGE_RENDERTARGET,
+    D3DVERTEXTEXTURESAMPLER0, D3DVIEWPORT9, IID_IDIRECT3DSWAPCHAIN9,
 };
 
-use super::device::{await_logged_lines, logged_lines, run_in_private_log_child, running_as};
+use super::{
+    device::{await_logged_lines, logged_lines, run_in_private_log_child, running_as},
+    shaders::{PS_COLOR_PASSTHROUGH, centered_triangle, vs_fetch_to_color},
+};
 
 pub const RED: u32 = 0xFFFF_0000;
 const BLACK: u32 = 0xFF00_0000;
@@ -6995,6 +6999,124 @@ fn a_fresh_render_target_cube_starts_black_on_every_face_and_mip() {
             );
         }
     }
+}
+
+/// A sampleable depth texture nothing has written reads zero in both shader stages.
+///
+/// D3D9 leaves the contents undefined, but a title can sample such a texture
+/// for whole frames before it renders into it, and what the read returns
+/// reaches the picture. Textures of the same shape are cleared to 1.0 and
+/// released first, so an undefined one may read as those; the clear at
+/// creation itself is pinned by the encoder's unit tests, since allocator
+/// reuse is not part of the contract. Runs again after a `Reset`.
+#[test]
+fn a_fresh_depth_texture_samples_as_zero() {
+    let h = Harness::new();
+    fresh_depth_textures_sample_as_zero(&h);
+    assert_eq!(h.reset(640, 480), 0, "same-size Reset");
+    fresh_depth_textures_sample_as_zero(&h);
+}
+
+/// The body of [`a_fresh_depth_texture_samples_as_zero`], holding nothing `Reset` refuses.
+fn fresh_depth_textures_sample_as_zero(h: &Harness) {
+    const EDGE: u32 = 128;
+    let target = h.create_render_target(EDGE, EDGE, D3DFMT_A8R8G8B8);
+    for format in [D3DFMT_INTZ, D3DFMT_DF24, D3DFMT_DF16] {
+        let create = || {
+            h.create_texture(
+                EDGE,
+                EDGE,
+                1,
+                D3DUSAGE_DEPTHSTENCIL,
+                format,
+                D3DPOOL_DEFAULT,
+            )
+        };
+        for _ in 0..4 {
+            let painted = create();
+            clear_depth_texture(h, &target, &painted, 1.0);
+            drop(painted);
+            h.render_once(BLACK, |_| {});
+        }
+        let fresh = create();
+        assert_eq!(
+            sample_depth_in_both_stages(h, &fresh),
+            (0, 0),
+            "format {format:#x}: a texture nothing wrote reads zero in the vertex and pixel shader"
+        );
+        clear_depth_texture(h, &target, &fresh, 1.0);
+        assert_eq!(
+            sample_depth_in_both_stages(h, &fresh),
+            (0xFF, 0xFF),
+            "format {format:#x}: the same reads see a depth of 1.0 once it is written"
+        );
+    }
+}
+
+/// Clear level 0 of `depth` to `value`, bound beside `target`, then restore the back buffer.
+fn clear_depth_texture(h: &Harness, target: &Surface<'_>, depth: &Texture<'_>, value: f32) {
+    let backbuffer = h.render_target(0);
+    assert_eq!(h.set_render_target(0, target), 0, "bind the colour target");
+    assert_eq!(
+        h.set_depth_stencil_surface(&depth.surface_level(0)),
+        0,
+        "bind the texture as depth"
+    );
+    assert_eq!(h.clear(D3DCLEAR_ZBUFFER, 0, value, 0), 0, "clear depth");
+    assert_eq!(h.clear_depth_stencil_surface(), 0, "unbind depth");
+    assert_eq!(h.set_render_target(0, &backbuffer), 0, "restore target 0");
+}
+
+/// The red channel a vertex and a pixel shader fetch of `depth` puts on the back buffer.
+fn sample_depth_in_both_stages(h: &Harness, depth: &Texture<'_>) -> (u8, u8) {
+    assert_eq!(h.set_render_state(D3DRS_ZENABLE, 0), 0, "depth test off");
+    let vs = h.create_vertex_shader(&vs_fetch_to_color());
+    let ps = h.create_pixel_shader(&PS_COLOR_PASSTHROUGH);
+    assert_eq!(h.set_vertex_shader(&vs), 0, "SetVertexShader");
+    assert_eq!(h.set_pixel_shader(&ps), 0, "SetPixelShader");
+    assert_eq!(h.set_fvf(D3DFVF_XYZ), 0, "SetFVF");
+    assert_eq!(
+        h.set_texture(D3DVERTEXTEXTURESAMPLER0, depth),
+        0,
+        "bind the depth texture to vertex sampler 0"
+    );
+    // The untouched background is green, which no read can be taken for.
+    h.render_once(GREEN, |d| {
+        assert_eq!(
+            d.draw_primitive_up(D3DPT_TRIANGLELIST, 1, &centered_triangle()),
+            0,
+            "vertex fetch draw"
+        );
+    });
+    let vertex = h.read_pixel(320, 280);
+    assert_ne!(vertex, GREEN, "the vertex fetch draw landed");
+    assert_eq!(h.clear_texture(D3DVERTEXTEXTURESAMPLER0), 0, "unbind");
+    assert_eq!(h.clear_vertex_shader(), 0, "unbind VS");
+
+    let ps = h.create_pixel_shader(&PS_SAMPLE_DEPTH);
+    assert_eq!(h.set_pixel_shader(&ps), 0, "SetPixelShader");
+    assert_eq!(h.set_texture(0, depth), 0, "bind to pixel sampler 0");
+    assert_eq!(h.set_fvf(D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX1), 0);
+    let quad = fullscreen_triangle(WHITE).map(|vertex| TexturedVertex {
+        x: vertex.x,
+        y: vertex.y,
+        z: vertex.z,
+        color: vertex.color,
+        u: 0.5,
+        v: 0.5,
+    });
+    h.render_once(GREEN, |d| {
+        assert_eq!(
+            d.draw_primitive_up(D3DPT_TRIANGLELIST, 1, &quad),
+            0,
+            "pixel fetch draw"
+        );
+    });
+    let pixel = h.read_pixel(320, 240);
+    assert_ne!(pixel, GREEN, "the pixel fetch draw landed");
+    assert_eq!(h.clear_texture(0), 0, "unbind");
+    assert_eq!(h.clear_pixel_shader(), 0, "unbind PS");
+    (Rgba8::from_pixel(vertex).r, Rgba8::from_pixel(pixel).r)
 }
 
 #[test]
