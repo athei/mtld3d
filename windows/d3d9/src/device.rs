@@ -75,6 +75,7 @@ use mtld3d_core::{
     texture_flags::TextureFlags,
     upload_redirty::RedirtyQueue,
     validate_device::{StageFilterVerdict, stage_filter_verdict},
+    window_steps::WindowSteps,
 };
 use mtld3d_shared::{
     BlitTextureToBufferParams, CreateColorTargetParams, CreateDepthTextureParams,
@@ -3129,28 +3130,6 @@ impl DeviceInner {
         }
     }
 
-    /// Let go of the display, the window and unused memory; only textures hold the device now.
-    ///
-    /// Runs at every release that leaves it so. The first sends what the
-    /// frame recorded, the destroys of everything released before the device
-    /// among it, since the application may never present here again. The
-    /// destroys of textures released later go out in batches.
-    fn settle_for_textures(&mut self) {
-        let first = !self.flags.contains(DeviceFlags::HELD_BY_TEXTURES);
-        if first {
-            self.flags.insert(DeviceFlags::HELD_BY_TEXTURES);
-            self.leave_fullscreen(&mtld3d_core::fullscreen_log::LeaveReason::HeldByTexturesOnly);
-            let device = std::ptr::from_mut::<Self>(self);
-            self.cursor().yield_window(device);
-        }
-        if first
-            || self.departed_textures.is_pending()
-            || self.unsent_texture_destroys >= UNSENT_DESTROY_BATCH
-        {
-            self.send_texture_destroys();
-        }
-    }
-
     /// Submit the open frame and wait until the storage it destroys is free.
     fn send_texture_destroys(&mut self) {
         // A failed device sends nothing; its final `Release` frees what it holds.
@@ -4339,6 +4318,8 @@ pub struct Direct3DDevice9 {
     ///
     /// Once the device has ended, the last of them frees `inner`.
     followers: DeviceFollowers,
+    /// The window changes the device is in, the last of which ends a device released in them.
+    window_steps: WindowSteps,
     inner: *mut DeviceInner,
 }
 
@@ -4351,10 +4332,60 @@ impl Direct3DDevice9 {
     /// frontend holds for itself, which keep no application interested.
     fn note_release(&self, hidden: u32) {
         if self.refs.counts().held_by_textures_only(hidden) {
-            self.inner().settle_for_textures();
+            self.settle_for_textures();
         } else {
             self.inner().flags.remove(DeviceFlags::HELD_BY_TEXTURES);
         }
+    }
+
+    /// Let go of the display, the window and unused memory; only textures hold the device now.
+    ///
+    /// Runs at every release that leaves it so. The first sends what the
+    /// frame recorded, the destroys of everything released before the device
+    /// among it, since the application may never present here again. The
+    /// destroys of textures released later go out in batches.
+    fn settle_for_textures(&self) {
+        let dev = self.inner();
+        let first = !dev.flags.contains(DeviceFlags::HELD_BY_TEXTURES);
+        if first {
+            dev.flags.insert(DeviceFlags::HELD_BY_TEXTURES);
+            let reason = mtld3d_core::fullscreen_log::LeaveReason::HeldByTexturesOnly;
+            if self
+                .run_window_step(|dev| dev.leave_fullscreen(&reason))
+                .is_none()
+            {
+                return;
+            }
+            dev.cursor().yield_window(self.inner);
+        }
+        if first
+            || dev.departed_textures.is_pending()
+            || dev.unsent_texture_destroys >= UNSENT_DESTROY_BATCH
+        {
+            dev.send_texture_destroys();
+        }
+    }
+
+    /// Run `step`, which changes the display mode or the window, and outlast a release in it.
+    ///
+    /// Such a change sends window messages, in which the application may
+    /// release the device to zero. The device then ends here, once the last
+    /// step it is in is through, and not in that `Release`. `None` when it
+    /// has ended or is about to: the caller returns without reading it.
+    pub fn run_window_step<R>(&self, step: impl FnOnce(&mut DeviceInner) -> R) -> Option<R> {
+        if !self.window_steps.enter() {
+            return None;
+        }
+        let result = step(self.inner());
+        if self.window_steps.leave() {
+            // The window's thread runs its repairs without the lock.
+            let _api = device_api_lock(std::ptr::from_ref(self).cast_mut().cast::<c_void>());
+            info!(target: LOG_TARGET,
+                "device release: the application released the device during a window change; it ends \
+                 now that the change is through");
+            end_device(self);
+        }
+        (!self.is_released()).then_some(result)
     }
 
     pub fn new(mut info: DeviceCreateInfo) -> Self {
@@ -4512,25 +4543,29 @@ impl Direct3DDevice9 {
             frontend: Cell::new(None),
             entered_by_frontend: Cell::new(false),
             followers: DeviceFollowers::new(),
+            window_steps: WindowSteps::new(),
             inner,
         }
     }
 
-    /// Whether the last `Release` ran: the shell is left, the inner is gone or ended.
+    /// Whether the last `Release` ran: the shell is left, the inner is gone, ended or about to end.
     ///
-    /// The count reaches zero under the API lock, before the teardown starts,
-    /// so a caller that holds the lock and reads false has a live inner.
+    /// It is about to end while a window step runs that the `Release` came in
+    /// ([`Self::run_window_step`]). The count reaches zero under the API
+    /// lock, before the teardown starts, so a caller that holds the lock and
+    /// reads false has a live inner.
     pub fn is_released(&self) -> bool {
         self.refs.counts().total == 0
     }
 
     pub fn inner(&self) -> &'static mut DeviceInner {
         // SAFETY: `self.inner` was installed by `Self::new` as a
-        // `Box::into_raw`. `release_reference` drops it at refcount zero
-        // when no object the application holds follows the device, and
-        // `device_wrapper_unfollow` with the last follower otherwise. So it
-        // is live for a caller that holds a reference on the device, or
-        // that runs for an object that follows it.
+        // `Box::into_raw`. `end_device` drops it, at refcount zero and with
+        // no window step left, when no object the application holds follows
+        // the device, and `device_wrapper_unfollow` with the last follower
+        // otherwise. So it is live for a caller that holds a reference on the
+        // device, that runs in a window step, or that runs for an object
+        // that follows it.
         unsafe { &mut *self.inner }
     }
 
@@ -5517,136 +5552,144 @@ fn release_reference(this: *mut c_void, holder: RefHolder, end: &DeviceEnd) -> u
     }
     if rc == 0 {
         log_ending_call(obj, end);
-        // Snapshot handles + parent pointer before tearing down DeviceInner —
-        // the Metal destroy + parent Release both need fields that live inside
-        // the inner box.
-        // SAFETY: refcount reached zero; `obj.inner` is the original
-        // `Box::into_raw(DeviceInner)` from `Direct3DDevice9::new` and
-        // no other reference can survive a zero refcount.
-        let mut device_inner = unsafe { Box::from_raw(obj.inner) };
-
         // From here on a window message that reaches the cursor subclass
         // finds a device being torn down, and the resize it may ask for
-        // must not rebuild what the steps below destroy.
-        device_inner.flags.insert(DeviceFlags::RELEASING);
-
-        let held_textures = device_inner.detach_live_textures();
-        let mut params = DestroyCommandQueueParams {
-            device_handle: device_inner.device_handle,
-            record_handle: device_inner.record_handle,
-            view_handle: device_inner.view_handle,
-            backbuffer_handle: device_inner.backbuffer_handle(),
-            depth_texture_handle: device_inner.depth_stencil_handle,
-        };
-        // Only back buffer 0's colour texture has a slot on the destroy thunk.
-        // Every other texture of the swap chain's buffers (the sRGB twins, the
-        // multisampled companions, the other buffers) goes out with the bulk
-        // release, issued below once the encoder shutdown has waited for the
-        // GPU, so a frame the encoder or the submit thread still holds keeps
-        // naming live textures. The twins are listed first: each holds a
-        // retain on a texture released after it.
-        let back_buffer_zero = params.backbuffer_handle.raw();
-        let implicit_handles: Vec<u64> = device_inner
-            .back_buffer_handles()
-            .into_iter()
-            .filter(|&handle| handle != back_buffer_zero)
-            .collect();
-        let parent = device_inner.direct3d as *mut c_void;
-
-        // Hand the window back before the subclass goes: the restore issues a
-        // `SetWindowPos`, and the game's own wndproc should see it exactly as
-        // it sees any other window change.
-        device_inner.leave_fullscreen(&mtld3d_core::fullscreen_log::LeaveReason::Release);
-
-        // Leave the window's subclass *before* freeing DeviceInner; the
-        // registry's back-pointer becomes dangling once we drop. The game's
-        // procedure comes back with the last device on the window.
-        let device_ptr = std::ptr::from_mut::<DeviceInner>(&mut device_inner);
-        device_inner.cursor().uninstall_subclass(device_ptr);
-        // The HCURSORs the device built die with it, now that no message can
-        // realize one of them again.
-        device_inner.cursor_mut().destroy_handles();
-
-        DeviceInner::release_bindings(device_ptr);
-
-        device_inner.finalize_unheld_implicit_surfaces();
-
-        // Flush any ops queued on `current_frame` since the last Present —
-        // most importantly the texture/VB destroy operations `texture_release`
-        // and `buffer_release` push when the game releases its resources
-        // ahead of the device. Without this flush they die with
-        // `current_frame` on `drop(device_inner)` and the matching
-        // MTLBuffers leak; the next CreateDevice fails to wrap the same
-        // `bytesNoCopy` pages because Metal still considers them in-use.
-        let _flush = device_inner.flush_current_frame_blocking();
-
-        // Shut down encoder thread before destroying Metal resources.
-        // The `Shutdown` message triggers `FrameEncoder::shutdown_cleanup`
-        // on the encoder thread, which blocks (via the `WaitForGpuRetire`
-        // thunk → Metal `waitUntilCompleted`) until `coherent_seq >=
-        // current_submit_seq` and then drains every cache + retention
-        // queue, issuing the matching destroy thunks. The wait must run
-        // before the encoder thread exits — `coherent_seq`'s
-        // `Arc<AtomicU64>` lives inside `DeviceInner` and drops at the
-        // following `drop(device_inner)`. The same arm first waits for the
-        // presenter to consume every queued frame and for its last present
-        // to retire, so no present buffer reads the back buffer or the
-        // layer once they go. By the time `shutdown` returns here every
-        // MTLBuffer wrapping a `PageBox` the game ever Locked has been
-        // released.
-        if device_inner.shutdown().is_err() {
-            // An unacknowledged shutdown may still read device-owned sinks and GPU resources,
-            // so the device memory and its command queue stay as they are. The parent's
-            // reference is the application's object, which nothing native holds (the
-            // encoder decodes its own copy of the configuration), so it is given back.
-            error!(target: LOG_TARGET,
-                "device release: the encoder did not acknowledge shutdown; the device and its \
-                 command queue are left allocated");
-            std::mem::forget(device_inner);
-            release_parent(parent);
-            return rc;
+        // must not rebuild what the teardown destroys.
+        obj.inner().flags.insert(DeviceFlags::RELEASING);
+        if !obj.window_steps.defer_end() {
+            end_device(obj);
         }
-
-        // Targets released after the device failed never reached the encoder,
-        // and the shutdown above has waited for every pass that named them.
-        let retired_while_failed = core::mem::take(&mut device_inner.retired_while_failed);
-        destroy_textures(&retired_while_failed);
-        if !retired_while_failed.is_empty() {
-            info!(target: LOG_TARGET,
-                "device release: destroyed {} Metal textures of targets released after the \
-                 device failed", retired_while_failed.len());
-        }
-        destroy_textures(&implicit_handles);
-        unix_call(&mut params);
-
-        // Native observers may write the cursor state's boxed display sinks
-        // until the destroy thunk unregisters the attachment under its lock.
-        // Keep their backing alive until that thunk has returned.
-        device_inner.end_for_followers();
-        // `obj.inner` names this allocation still, for the last follower.
-        let device_inner = Box::into_raw(device_inner);
-        let held = obj.followers.end();
-        if held == 0 {
-            // SAFETY: the allocation just given up above; no object follows
-            // the device, so this is its one owner.
-            drop(unsafe { Box::from_raw(device_inner) });
-        }
-        if held != 0 || held_textures != 0 {
-            info!(target: LOG_TARGET,
-                "device release: the application released the device to zero and still holds \
-                 {held} of its objects and {held_textures} of its textures");
-        }
-
-        // Intentionally LEAK the small wrapper shell (vtbl ptr + refcount +
-        // inner ptr and a few words) instead of freeing it. The heavy state
-        // (`DeviceInner` + every Metal resource) is already torn down above and
-        // its `Box` dropped; only this stub lingers. Leaking it keeps `refcount`
-        // readable so a stray double-Release hits the zero-refcount guard at the
-        // top of `release_reference` rather than a use-after-free. The leak is
-        // bounded by device-create count (one per device).
-        release_parent(parent);
     }
     rc
+}
+
+/// Tear the device down, once: its count is zero and no window step uses it.
+///
+/// The caller holds the API lock.
+fn end_device(obj: &Direct3DDevice9) {
+    // Snapshot handles + parent pointer before tearing down DeviceInner,
+    // since the Metal destroy and the parent Release both need fields that
+    // live inside the inner box.
+    // SAFETY: refcount reached zero and no window step is left; `obj.inner`
+    // is the original `Box::into_raw(DeviceInner)` from
+    // `Direct3DDevice9::new` and no other reference can survive that.
+    let mut device_inner = unsafe { Box::from_raw(obj.inner) };
+
+    let held_textures = device_inner.detach_live_textures();
+    let mut params = DestroyCommandQueueParams {
+        device_handle: device_inner.device_handle,
+        record_handle: device_inner.record_handle,
+        view_handle: device_inner.view_handle,
+        backbuffer_handle: device_inner.backbuffer_handle(),
+        depth_texture_handle: device_inner.depth_stencil_handle,
+    };
+    // Only back buffer 0's colour texture has a slot on the destroy thunk.
+    // Every other texture of the swap chain's buffers (the sRGB twins, the
+    // multisampled companions, the other buffers) goes out with the bulk
+    // release, issued below once the encoder shutdown has waited for the
+    // GPU, so a frame the encoder or the submit thread still holds keeps
+    // naming live textures. The twins are listed first: each holds a
+    // retain on a texture released after it.
+    let back_buffer_zero = params.backbuffer_handle.raw();
+    let implicit_handles: Vec<u64> = device_inner
+        .back_buffer_handles()
+        .into_iter()
+        .filter(|&handle| handle != back_buffer_zero)
+        .collect();
+    let parent = device_inner.direct3d as *mut c_void;
+
+    // Hand the window back before the subclass goes: the restore issues a
+    // `SetWindowPos`, and the game's own wndproc should see it exactly as
+    // it sees any other window change.
+    device_inner.leave_fullscreen(&mtld3d_core::fullscreen_log::LeaveReason::Release);
+
+    // Leave the window's subclass *before* freeing DeviceInner; the
+    // registry's back-pointer becomes dangling once we drop. The game's
+    // procedure comes back with the last device on the window.
+    let device_ptr = std::ptr::from_mut::<DeviceInner>(&mut device_inner);
+    device_inner.cursor().uninstall_subclass(device_ptr);
+    // The HCURSORs the device built die with it, now that no message can
+    // realize one of them again.
+    device_inner.cursor_mut().destroy_handles();
+
+    DeviceInner::release_bindings(device_ptr);
+
+    device_inner.finalize_unheld_implicit_surfaces();
+
+    // Flush any ops queued on `current_frame` since the last Present —
+    // most importantly the texture/VB destroy operations `texture_release`
+    // and `buffer_release` push when the game releases its resources
+    // ahead of the device. Without this flush they die with
+    // `current_frame` on `drop(device_inner)` and the matching
+    // MTLBuffers leak; the next CreateDevice fails to wrap the same
+    // `bytesNoCopy` pages because Metal still considers them in-use.
+    let _flush = device_inner.flush_current_frame_blocking();
+
+    // Shut down encoder thread before destroying Metal resources.
+    // The `Shutdown` message triggers `FrameEncoder::shutdown_cleanup`
+    // on the encoder thread, which blocks (via the `WaitForGpuRetire`
+    // thunk → Metal `waitUntilCompleted`) until `coherent_seq >=
+    // current_submit_seq` and then drains every cache + retention
+    // queue, issuing the matching destroy thunks. The wait must run
+    // before the encoder thread exits — `coherent_seq`'s
+    // `Arc<AtomicU64>` lives inside `DeviceInner` and drops at the
+    // following `drop(device_inner)`. The same arm first waits for the
+    // presenter to consume every queued frame and for its last present
+    // to retire, so no present buffer reads the back buffer or the
+    // layer once they go. By the time `shutdown` returns here every
+    // MTLBuffer wrapping a `PageBox` the game ever Locked has been
+    // released.
+    if device_inner.shutdown().is_err() {
+        // An unacknowledged shutdown may still read device-owned sinks and GPU resources,
+        // so the device memory and its command queue stay as they are. The parent's
+        // reference is the application's object, which nothing native holds (the
+        // encoder decodes its own copy of the configuration), so it is given back.
+        error!(target: LOG_TARGET,
+            "device release: the encoder did not acknowledge shutdown; the device and its \
+             command queue are left allocated");
+        std::mem::forget(device_inner);
+        release_parent(parent);
+        return;
+    }
+
+    // Targets released after the device failed never reached the encoder,
+    // and the shutdown above has waited for every pass that named them.
+    let retired_while_failed = core::mem::take(&mut device_inner.retired_while_failed);
+    destroy_textures(&retired_while_failed);
+    if !retired_while_failed.is_empty() {
+        info!(target: LOG_TARGET,
+            "device release: destroyed {} Metal textures of targets released after the \
+             device failed", retired_while_failed.len());
+    }
+    destroy_textures(&implicit_handles);
+    unix_call(&mut params);
+
+    // Native observers may write the cursor state's boxed display sinks
+    // until the destroy thunk unregisters the attachment under its lock.
+    // Keep their backing alive until that thunk has returned.
+    device_inner.end_for_followers();
+    // `obj.inner` names this allocation still, for the last follower.
+    let device_inner = Box::into_raw(device_inner);
+    let held = obj.followers.end();
+    if held == 0 {
+        // SAFETY: the allocation just given up above; no object follows
+        // the device, so this is its one owner.
+        drop(unsafe { Box::from_raw(device_inner) });
+    }
+    if held != 0 || held_textures != 0 {
+        info!(target: LOG_TARGET,
+            "device release: the application released the device to zero and still holds \
+             {held} of its objects and {held_textures} of its textures");
+    }
+
+    // Intentionally LEAK the small wrapper shell (vtbl ptr + refcount +
+    // inner ptr and a few words) instead of freeing it. The heavy state
+    // (`DeviceInner` + every Metal resource) is already torn down above and
+    // its `Box` dropped; only this stub lingers. Leaking it keeps `refcount`
+    // readable so a stray double-Release hits the zero-refcount guard at the
+    // top of `release_reference` rather than a use-after-free. The leak is
+    // bounded by device-create count (one per device).
+    release_parent(parent);
 }
 
 /// Count one more object the application holds that reads the device's memory.
@@ -6374,7 +6417,9 @@ fn frontend_released(this: *mut c_void, hold: FrontendHold) {
 fn reported_state_code(this: *mut c_void, hr: i32) -> i32 {
     // SAFETY: vtable thunk argument; `this` is null or *mut Direct3DDevice9
     // per the IDirect3DDevice9 ABI.
-    unsafe { InPtr::<Direct3DDevice9>::opt(this) }.map_or(hr, |obj| obj.inner().state_code(hr))
+    unsafe { InPtr::<Direct3DDevice9>::opt(this) }
+        .filter(|obj| !obj.is_released())
+        .map_or(hr, |obj| obj.inner().state_code(hr))
 }
 
 /// Which entry point a `Reset` came through.
@@ -6644,7 +6689,11 @@ fn reset_impl(this: *mut c_void, present_params: *mut c_void, call: ResetCall) -
         );
         return reject_reset(dev);
     }
-    let (usable, client) = resolve_reset_window_mode(dev, target_window, &mut pp);
+    let Some((usable, client)) =
+        obj.run_window_step(|dev| resolve_reset_window_mode(dev, target_window, &mut pp))
+    else {
+        return D3DERR_INVALIDCALL;
+    };
     if !usable {
         log_failed_reset(
             dev,

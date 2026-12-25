@@ -228,10 +228,11 @@ pub mod os {
 
     pub use super::{
         Activation, GWL_STYLE, HARNESS_PROBE_REPLY, OsWindowStyle, Rect, SUBCLASS_PROBE_REPLY,
-        SuspendedChild, WA_ACTIVE, WA_INACTIVE, WM_ACTIVATE, WM_ACTIVATEAPP, WM_HARNESS_PROBE,
-        WM_HARNESS_RESTORE, WM_SIZE, WM_SUBCLASS_PROBE, WS_CAPTION, WS_CHILD, WS_EX_TOPMOST,
-        WS_POPUP, WS_VISIBLE, activation, call_procedure_directly, current_display_bits_per_pel,
-        current_display_mode, current_display_refresh_hz, cursor_is_live, cursor_mask_bits,
+        SuspendedChild, WA_ACTIVE, WA_INACTIVE, WM_ACTIVATE, WM_ACTIVATEAPP, WM_DISPLAYCHANGE,
+        WM_HARNESS_PROBE, WM_HARNESS_RESTORE, WM_SIZE, WM_SUBCLASS_PROBE, WS_CAPTION, WS_CHILD,
+        WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, activation, call_procedure_directly,
+        current_display_bits_per_pel, current_display_mode, current_display_refresh_hz,
+        cursor_is_live, cursor_mask_bits,
         d3d11::{D3d11Device, D3d11Texture},
         enumerate_display_sizes, enumerate_user32_display_modes, foreground_window,
         harness_ext::{HarnessWin32, SurfaceDcGdi, fullscreen_harness},
@@ -714,7 +715,7 @@ struct Msg {
 
 const WM_DESTROY: u32 = 0x0002;
 /// `WM_DISPLAYCHANGE`: the display mode changed, sent to every top-level window.
-const WM_DISPLAYCHANGE: u32 = 0x007E;
+pub const WM_DISPLAYCHANGE: u32 = 0x007E;
 /// `GWL_USERDATA`: the long a window keeps for its application.
 ///
 /// Here the top edge [`move_window_on_next_display_change`] arms.
@@ -1603,8 +1604,10 @@ type ArmedCall = Box<dyn FnOnce()>;
 /// Have the window's own procedure run `call` once, at the next `msg` it receives.
 ///
 /// The call runs inside the procedure, before the default handling, whoever
-/// dispatches the message. A window destroyed before the message arrives
-/// leaks the call.
+/// dispatches the message. A `WM_DISPLAYCHANGE` counts only when the
+/// window's own thread sent it: another thread's mode change broadcasts one
+/// too, which can arrive late. A window destroyed before the message
+/// arrives leaks the call.
 ///
 /// # Panics
 ///
@@ -1631,6 +1634,10 @@ fn run_armed_call(hwnd: usize, msg: u32) {
     // the name is a NUL-terminated string valid for the call.
     let call_on = unsafe { GetPropA(hwnd, CALL_ON.as_ptr()) };
     if call_on == 0 || !usize::try_from(msg).is_ok_and(|msg| msg == call_on) {
+        return;
+    }
+    // SAFETY: Win32 thunk with no arguments.
+    if msg == WM_DISPLAYCHANGE && unsafe { InSendMessage() } != 0 {
         return;
     }
     // SAFETY: as above.

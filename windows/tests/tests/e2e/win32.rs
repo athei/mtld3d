@@ -42,6 +42,7 @@ mod render_scale;
 mod render_target;
 mod render_target_staging;
 mod reparent_display;
+mod reset_messages;
 mod same_size_reset;
 mod shared_index_pages;
 mod startup_log;

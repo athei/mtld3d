@@ -620,8 +620,19 @@ fn set_d3d8_defaults(device9: *mut c_void) {
     }
 }
 
+/// `Reset`, which sends window messages, in which the game may release the device to zero.
+///
+/// The hold keeps `this` allocated until the call is through.
 extern "system" fn device_reset(this: *mut c_void, params: *mut D3DPRESENT_PARAMETERS8) -> i32 {
     let _api = device_api_lock(this);
+    Device8::hold(this.cast::<Device8>());
+    let hr = reset(this, params);
+    Device8::unhold(this.cast::<Device8>());
+    hr
+}
+
+/// [`device_reset`] on a device that stays allocated.
+fn reset(this: *mut c_void, params: *mut D3DPRESENT_PARAMETERS8) -> i32 {
     let hr = with_present_parameters(params, |pp9| dev!(this, reset, pp9));
     // D3D9 refuses a Reset while the app holds a default-pool resource or an
     // implicit surface with `D3DERR_INVALIDCALL`, as it refuses a malformed

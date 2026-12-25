@@ -64,6 +64,16 @@ impl SharedDevice<'_> {
         unsafe { (self.vtbl().set_render_state)(self.device(), state, value) }
     }
 
+    /// `Release` of the application's own reference, returning the count left.
+    ///
+    /// The harness has to be leaked: it would release the device again.
+    #[must_use]
+    pub fn release(&self) -> u32 {
+        // SAFETY: vtable thunk; the device is live, and gives back the
+        // reference `CreateDevice` handed the leaked harness.
+        unsafe { (self.vtbl().release)(self.device()) }
+    }
+
     /// `Present` to the whole backbuffer.
     #[must_use]
     pub fn present(&self) -> i32 {

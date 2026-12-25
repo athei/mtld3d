@@ -43,7 +43,7 @@ use super::fullscreen::{
 };
 use crate::{
     device::{
-        DeviceInner,
+        DeviceInner, Direct3DDevice9,
         cursor::{DisplaySinks, LOG_TARGET, elapsed_us, scale_cursor_pixels},
     },
     platform::cursor::SystemCursorOps,
@@ -1332,9 +1332,10 @@ fn dispatch_hook_call(ansi: bool, hwnd: *mut c_void, msg: u32, wp: usize, lp: is
         let new_height = u32::try_from((lp_bits >> 16) & 0xFFFF).expect("16-bit value fits u32");
         // SAFETY: see WM_SETCURSOR branch — `dev_ptr` is live for the
         // lifetime of the subclass.
-        let dev = unsafe { &mut *dev_ptr };
-        if let Some(saved) = dev.fullscreen_session_mut() {
-            super::fullscreen::reassert_cover(saved, (new_width, new_height));
+        unsafe {
+            repair_fullscreen(dev_ptr, |saved| {
+                super::fullscreen::reassert_cover(saved, (new_width, new_height));
+            });
         }
         return 0;
     } else if msg == WM_APP_REACTIVATE_FULLSCREEN {
@@ -1343,10 +1344,7 @@ fn dispatch_hook_call(ansi: bool, hwnd: *mut c_void, msg: u32, wp: usize, lp: is
         // no-op, and a same-mode re-assert sets nothing (compare-first).
         // SAFETY: see WM_SETCURSOR branch — `dev_ptr` is live for the
         // lifetime of the subclass.
-        let dev = unsafe { &mut *dev_ptr };
-        if let Some(saved) = dev.fullscreen_session_mut() {
-            super::fullscreen::reactivate(saved);
-        }
+        unsafe { repair_fullscreen(dev_ptr, super::fullscreen::reactivate) };
         return 0;
     }
 
@@ -1354,6 +1352,26 @@ fn dispatch_hook_call(ansi: bool, hwnd: *mut c_void, msg: u32, wp: usize, lp: is
     // SAFETY: `original_wndproc` is what the `Set` call of this entry point's
     // kind returned when it installed the hook on this window.
     unsafe { call_window_proc(ansi, original_wndproc, hwnd, msg, wp, lp) }
+}
+
+/// Run `repair` on the fullscreen session of a device, if it has one.
+///
+/// The repair sends window messages, in which the application may release
+/// the device, so it runs as a window step ([`Direct3DDevice9::run_window_step`]).
+///
+/// # Safety
+/// `dev_ptr` is a live device.
+unsafe fn repair_fullscreen(
+    dev_ptr: *mut DeviceInner,
+    repair: impl FnOnce(&mut super::fullscreen::SavedWindow),
+) {
+    // SAFETY: the caller's contract.
+    let wrapper = unsafe { (*dev_ptr).device_wrapper() };
+    // SAFETY: null before `CreateDevice` stamped it, and else the device's
+    // `Direct3DDevice9`, whose shell is never freed.
+    if let Some(device) = unsafe { wrapper.cast::<Direct3DDevice9>().as_ref() } {
+        device.run_window_step(|dev| dev.fullscreen_session_mut().map(repair));
+    }
 }
 
 /// Drop a destroyed window's `DEVICE_INSTANCES` entry, ending the hold of a dispatch still running.

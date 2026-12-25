@@ -711,30 +711,38 @@ fn a_device_held_by_a_managed_texture_presents_beside_its_successors() {
 /// Store private data on `buffer` until the layer's heap has reused what a dead device freed.
 ///
 /// Private data is a copy the layer keeps in its own heap, of a size and a
-/// content the application chooses. This stores 32 copies in each size class
-/// a device can fall into, every byte 0xFF: a pointer read from a reused
+/// content the application chooses. This stores each of
+/// [`overwriting_blocks`], every byte 0xFF: a pointer read from a reused
 /// block then faults at once, where it would otherwise still find what the
 /// dead device left there.
 pub fn overwrite_freed_device_memory(buffer: &VertexBuffer<'_>) {
+    for (guid, len) in overwriting_blocks() {
+        assert_eq!(
+            buffer.set_private_data_hr(&guid, &vec![0xFF_u8; len]),
+            0,
+            "SetPrivateData"
+        );
+    }
+}
+
+/// The private data [`overwrite_freed_device_memory`] stores: the key and the length of each.
+///
+/// 32 copies in each size class a device can fall into.
+pub fn overwriting_blocks() -> impl Iterator<Item = (Guid, usize)> {
     const COPIES: u32 = 32;
-    for exponent in 12..18 {
-        for quarters in 4..8_usize {
-            let blob = vec![0xFF_u8; (1 << exponent) / 4 * quarters];
-            for copy in 0..COPIES {
+    (12..18_u16).flat_map(|exponent| {
+        (4..8_u16).flat_map(move |quarters| {
+            (0..COPIES).map(move |copy| {
                 let guid = Guid {
                     data1: copy,
                     data2: exponent,
-                    data3: u16::try_from(quarters).expect("small"),
+                    data3: quarters,
                     data4: [0; 8],
                 };
-                assert_eq!(
-                    buffer.set_private_data_hr(&guid, &blob),
-                    0,
-                    "SetPrivateData"
-                );
-            }
-        }
-    }
+                (guid, (1_usize << exponent) / 4 * usize::from(quarters))
+            })
+        })
+    })
 }
 
 /// A multithreaded device on `device_window`, or on a window of its own for 0.
