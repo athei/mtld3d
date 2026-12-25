@@ -207,13 +207,20 @@ fn the_show_thread_sizes_the_drawable_to_the_slot() {
         (128, 64),
     );
     queue_frame_of(clock, frame);
+    #[cfg(not(feature = "presentation-pacer"))]
     let frame = clock.lock().take_front().expect("the queued frame");
+    #[cfg(not(feature = "presentation-pacer"))]
     assert_eq!(show(&record, &queue, &frame), Ok(()), "the frame is shown");
+    #[cfg(feature = "presentation-pacer")]
+    assert!(show_frame(&record, &queue), "the show thread went on");
+    #[cfg(feature = "presentation-pacer")]
+    assert!(clock.lock().queue.is_empty(), "the frame was taken");
     assert_eq!(
         drawable_size(&layer),
         (f64::from(NEW.0), f64::from(NEW.1)),
         "the drawable is the slot's size"
     );
+    #[cfg(not(feature = "presentation-pacer"))]
     drop(frame);
     settle(clock, None);
     stop_and_join(clock);

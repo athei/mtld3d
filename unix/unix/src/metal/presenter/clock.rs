@@ -60,6 +60,9 @@ use crate::{
     scheduling::ThreadClass,
 };
 
+#[cfg(feature = "presentation-pacer")]
+pub mod presentation_pacer;
+
 /// A claimed ring slot and its texture, retained for the pass that writes it.
 pub type ClaimedSlot = (usize, Retained<ProtocolObject<dyn MTLTexture>>);
 
@@ -96,6 +99,9 @@ pub struct ClockFrame {
     layer: MetalHandle<CAMetalLayerKind>,
     slot: usize,
     tick: Instant,
+    /// `tick` on the host clock, read once so every call to the pacer names the frame alike.
+    #[cfg(feature = "presentation-pacer")]
+    tick_ns: u64,
     clock: PresentClock,
     /// The width and height of the frame's source, for the drawable's log line.
     source: (usize, usize),
@@ -110,6 +116,9 @@ struct ClockInner {
     copies: usize,
     /// The windows this device has a ring on, so a stop takes the rings away.
     windows: Vec<Weak<Attachment>>,
+    /// The pacer of each window in `windows`.
+    #[cfg(feature = "presentation-pacer")]
+    pacers: presentation_pacer::Pacers,
     stop: bool,
 }
 
@@ -121,6 +130,8 @@ impl ClockState {
                 showing: 0,
                 copies: 0,
                 windows: Vec::new(),
+                #[cfg(feature = "presentation-pacer")]
+                pacers: presentation_pacer::Pacers::new(),
                 stop: false,
             }),
             changed: Condvar::new(),
@@ -170,6 +181,8 @@ impl ClockFrame {
             layer,
             slot,
             tick,
+            #[cfg(feature = "presentation-pacer")]
+            tick_ns: presentation_pacer::host_ns(tick),
             clock,
             source,
         }
@@ -300,6 +313,8 @@ impl ClockInner {
                 (window, ring)
             })
             .collect();
+        #[cfg(feature = "presentation-pacer")]
+        self.pacers.keep(&self.windows);
         (rings, !self.windows.is_empty())
     }
 }
@@ -356,6 +371,9 @@ pub fn claim(
         .fitting_texture(index, size, format);
     drop(inner);
     if let Some(overtaken) = overtaken {
+        // A frame the pacer deferred may be the one that gave way: its wait ends.
+        #[cfg(feature = "presentation-pacer")]
+        clock.changed.notify_all();
         log_drop(&overtaken, "drop-overtaken");
     }
     if let Some(texture) = fitting {
@@ -428,6 +446,9 @@ pub fn settle(clock: &ClockState, att: Option<&Arc<Attachment>>) {
         }
     }
     let dropped = inner.drop_queued(att);
+    // A frame the pacer deferred may be among them: its wait ends.
+    #[cfg(feature = "presentation-pacer")]
+    clock.changed.notify_all();
     inner = clock
         .changed
         .wait_while(inner, |inner| {
@@ -524,6 +545,7 @@ pub fn trace(seq: u64, tick: Instant, outcome: &str) {
 /// books its refresh
 /// ([`Attachment::take_refresh`]), which stays booked if the frame is
 /// dropped later.
+#[cfg(not(feature = "presentation-pacer"))]
 pub fn rate_rule(att: &Attachment, clock: PresentClock, tick: Instant) -> Result<(), &'static str> {
     match clock.outrun_refresh() {
         Some(refresh) if !att.take_refresh(tick, refresh) => Err("drop-rate"),
@@ -565,6 +587,11 @@ fn ensure_thread(record: &Arc<DeviceRecord>) -> bool {
     }
 }
 
+#[cfg(feature = "presentation-pacer")]
+pub use presentation_pacer::rate_rule;
+#[cfg(feature = "presentation-pacer")]
+use presentation_pacer::show_frame;
+
 /// The show thread's body.
 fn show_main(record: &Arc<DeviceRecord>, queue: MetalHandle<MTLCommandQueueKind>) {
     let Some(queue) = queue.into_retained() else {
@@ -575,6 +602,7 @@ fn show_main(record: &Arc<DeviceRecord>, queue: MetalHandle<MTLCommandQueueKind>
 }
 
 /// Take the next frame and show it, or drop it by the rules; `false` once the state stopped.
+#[cfg(not(feature = "presentation-pacer"))]
 fn show_frame(record: &Arc<DeviceRecord>, queue: &ProtocolObject<dyn MTLCommandQueue>) -> bool {
     let clock = &record.present().clock;
     let Some(frame) = take(clock) else {
@@ -587,6 +615,7 @@ fn show_frame(record: &Arc<DeviceRecord>, queue: &ProtocolObject<dyn MTLCommandQ
 }
 
 /// Wait for a frame and take it; `None` once the state stopped.
+#[cfg(not(feature = "presentation-pacer"))]
 fn take(clock: &ClockState) -> Option<ClockFrame> {
     let inner = clock.lock();
     let mut inner = clock
@@ -620,6 +649,7 @@ fn take(clock: &ClockState) -> Option<ClockFrame> {
 /// makes the display's intervals uneven. The commit frees the slot
 /// ([`commit_copy`]). The buffer is not registered for the retirement
 /// waits: an idle wait counts the copies in flight instead ([`settle`]).
+#[cfg(not(feature = "presentation-pacer"))]
 fn show(
     record: &Arc<DeviceRecord>,
     queue: &ProtocolObject<dyn MTLCommandQueue>,
