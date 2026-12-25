@@ -13,9 +13,8 @@
 //! The chord, its key codes and what counts as a press are
 //! `mtld3d_core::capture_chord`'s: P going down while Control and Shift are
 //! held and Alt is not, a chord that neither Steam, the Metal HUD nor macOS
-//! takes. Polling cost is one `GetAsyncKeyState` syscall per `Present()`
-//! (~100 ns), plus up to three for the modifiers on the present where P goes
-//! down.
+//! takes. Polling cost is one `GetKeyState` call per `Present()`, plus up to
+//! three for the modifiers on the present where P goes down.
 //!
 //! Flow: `device_present` → `poll()` → on a chord press sets
 //! `CAPTURE_REQUESTED`; the same `Present` takes it through
@@ -29,11 +28,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 /// A chord press not yet taken by a `Present`.
 ///
-/// The resource is process-wide: `GetAsyncKeyState` reads the one keyboard
-/// every device in the process shares, so one press arms one capture. The
-/// next `Present` that asks takes it: usually the one that saw the press,
-/// but another device's, or a later one when the polling `Present` returned
-/// early with `D3DERR_DEVICENOTRESET` or a send failure, can take it too.
+/// The resource is process-wide: every device in the process reads the state
+/// of one keyboard, so one press arms one capture. The next `Present` that
+/// asks takes it: usually the one that saw the press, but another device's,
+/// or a later one when the polling `Present` returned early with
+/// `D3DERR_DEVICENOTRESET` or a send failure, can take it too.
 static CAPTURE_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 /// Poll the chord once per present, firing when P goes down with Control and Shift held.

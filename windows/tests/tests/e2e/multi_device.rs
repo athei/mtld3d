@@ -715,7 +715,7 @@ fn a_device_held_by_a_managed_texture_presents_beside_its_successors() {
 /// a device can fall into, every byte 0xFF: a pointer read from a reused
 /// block then faults at once, where it would otherwise still find what the
 /// dead device left there.
-fn overwrite_freed_device_memory(buffer: &VertexBuffer<'_>) {
+pub fn overwrite_freed_device_memory(buffer: &VertexBuffer<'_>) {
     const COPIES: u32 = 32;
     for exponent in 12..18 {
         for quarters in 4..8_usize {

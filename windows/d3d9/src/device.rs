@@ -2675,10 +2675,12 @@ impl DeviceInner {
         self.cursor_mut().follow_published_scale(cursor_scale);
         self.cursor_mut().sync_native_visibility();
         self.cursor_mut().note_present();
-        // Input polling can deliver WM_SIZE and recreate the implicit textures.
-        // Build the continuation only after those callbacks have returned.
+        // The cursor calls above reach user32, and Wine's GetCursorInfo can run
+        // the window procedure while the user drags the window's edge. A WM_SIZE
+        // there would recreate the implicit textures, so the continuation is
+        // built only after they have returned.
         if self.needs_reset() {
-            mtld3d_shared::log_once_warn!(target: LOG_TARGET, "Present: input processing left the device requiring Reset");
+            mtld3d_shared::log_once_warn!(target: LOG_TARGET, "Present: a window message left the device requiring Reset");
             return mtld3d_types::D3DERR_DEVICENOTRESET;
         }
         self.apply_upload_answers();

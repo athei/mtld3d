@@ -12,6 +12,7 @@
 
 mod additional_swap_chain;
 mod back_buffer_chain;
+mod capture_chord;
 mod client_surface;
 mod cursor_placement;
 mod cursor_resize;
@@ -35,6 +36,7 @@ mod multi_device;
 mod packed_buffers;
 mod panic_report;
 mod present_clock;
+mod present_messages;
 mod render_scale;
 mod render_target;
 mod render_target_staging;
