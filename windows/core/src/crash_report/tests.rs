@@ -464,3 +464,123 @@ fn only_a_fault_on_the_pc_itself_is_an_execute_fault() {
     // A record without the address parameter says nothing.
     assert!(!is_execute_fault(0, 0, 0));
 }
+
+#[test]
+fn a_repeated_fault_is_claimed_once_and_leaves_room_for_another() {
+    let reported = ReportedFaults::<2>::new();
+    assert!(reported.claim(0x60_3747));
+    for _ in 0..10 {
+        assert!(!reported.claim(0x60_3747));
+    }
+    assert!(reported.claim(0x50_9fa6), "another address has a slot left");
+    assert!(!reported.claim(0x50_9fa6));
+    assert!(!reported.claim(0x40_1000), "every slot is taken");
+}
+
+#[test]
+fn a_fault_at_null_takes_a_slot_as_any_other() {
+    let reported = ReportedFaults::<2>::new();
+    assert!(reported.claim(0));
+    assert!(!reported.claim(0));
+    assert!(reported.claim(1));
+    assert!(!reported.claim(2));
+}
+
+#[test]
+fn only_committed_executable_image_memory_is_a_modules_code() {
+    const PAGE_EXECUTE_READ: u32 = 0x20;
+    const MEM_PRIVATE: u32 = 0x2_0000;
+    const MEM_RESERVE: u32 = 0x2000;
+    assert!(is_image_code(MEM_COMMIT, PAGE_EXECUTE_READ, MEM_IMAGE));
+    assert!(!is_image_code(MEM_COMMIT, PAGE_READWRITE, MEM_IMAGE));
+    assert!(!is_image_code(MEM_COMMIT, PAGE_EXECUTE_READ, MEM_PRIVATE));
+    assert!(!is_image_code(MEM_RESERVE, PAGE_EXECUTE_READ, MEM_IMAGE));
+}
+
+#[test]
+fn code_bytes_come_from_executable_memory_only() {
+    const PAGE_READONLY: u32 = 0x02;
+    const PAGE_EXECUTE: u32 = 0x10;
+    const PAGE_EXECUTE_READ: u32 = 0x20;
+    const PAGE_EXECUTE_READWRITE: u32 = 0x40;
+    let withheld = |protect| code_bytes_withheld(Some(&stack_region(protect)), 0x10_0010);
+    assert_eq!(withheld(PAGE_EXECUTE_READ), None);
+    assert_eq!(withheld(PAGE_EXECUTE_READWRITE), None);
+    assert_eq!(withheld(PAGE_READWRITE), Some("not-executable"));
+    assert_eq!(withheld(PAGE_READONLY), Some("not-executable"));
+    assert_eq!(withheld(PAGE_EXECUTE), Some("unreadable"));
+    assert_eq!(code_bytes_withheld(None, 8), Some("unreadable"));
+}
+
+/// Where the made-up PE image of the module name tests is loaded.
+const IMAGE_BASE: usize = 0x1000_0000;
+
+/// A PE image with optional header `magic` whose export directory names it `name`.
+fn pe_image(magic: u16, name: &[u8]) -> Vec<u8> {
+    let directories = if magic == 0x10b { 0x60 } else { 0x70 };
+    let mut image = vec![0u8; 0x400];
+    let mut put = |at: usize, bytes: &[u8]| image[at..at + bytes.len()].copy_from_slice(bytes);
+    put(0x3c, &0x80u32.to_le_bytes());
+    put(0x80, b"PE\0\0");
+    put(0x98, &magic.to_le_bytes());
+    put(0x98 + directories, &0x200u32.to_le_bytes());
+    put(0x20c, &0x300u32.to_le_bytes());
+    put(0x300, name);
+    image
+}
+
+/// The name [`ModuleName`] reads from `image`, which ends where its bytes do.
+fn name_of(image: &[u8]) -> Option<String> {
+    let read = |addr: usize, out: &mut [u8]| {
+        let bytes = addr
+            .checked_sub(IMAGE_BASE)
+            .and_then(|at| image.get(at..at.checked_add(out.len())?));
+        bytes.is_some_and(|bytes| {
+            out.copy_from_slice(bytes);
+            true
+        })
+    };
+    ModuleName::of_image(IMAGE_BASE, read)
+        .map(|name| String::from_utf8(name.bytes().to_vec()).expect("a name is ASCII"))
+}
+
+#[test]
+fn a_module_is_named_by_its_export_directory() {
+    assert_eq!(
+        name_of(&pe_image(0x10b, b"d3d9.dll\0")).as_deref(),
+        Some("d3d9.dll")
+    );
+    assert_eq!(
+        name_of(&pe_image(0x20b, b"user32.dll\0")).as_deref(),
+        Some("user32.dll")
+    );
+    let long = [b'a'; 100];
+    assert_eq!(
+        name_of(&pe_image(0x10b, &long)).map(|name| name.len()),
+        Some(MODULE_NAME_CAPACITY)
+    );
+}
+
+#[test]
+fn a_module_without_a_readable_file_name_has_none() {
+    let mut no_exports = pe_image(0x10b, b"d3d9.dll\0");
+    no_exports[0xf8..0xfc].fill(0);
+    assert_eq!(name_of(&no_exports), None);
+    assert_eq!(
+        name_of(&pe_image(0x10b, b"C:\\games\\a.dll\0")),
+        None,
+        "a path"
+    );
+    assert_eq!(name_of(&pe_image(0x10b, b"\0")), None, "an empty name");
+    assert_eq!(
+        name_of(&pe_image(0x107, b"d3d9.dll\0")),
+        None,
+        "no PE optional header"
+    );
+    assert_eq!(name_of(&[0; 0x400]), None, "wiped headers");
+    assert_eq!(
+        name_of(&pe_image(0x10b, b"d3d9.dll\0")[..0x304]),
+        None,
+        "cut off"
+    );
+}

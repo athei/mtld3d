@@ -26,6 +26,7 @@ mod d3dperf;
 mod device;
 mod exception_handler;
 mod export_prologues;
+mod fault_report;
 mod file_version;
 mod forwarded_exports;
 mod implicit_surface;

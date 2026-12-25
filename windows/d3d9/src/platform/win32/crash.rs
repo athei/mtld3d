@@ -59,12 +59,15 @@
 
 use core::{
     ffi::c_void,
-    sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering},
+    sync::atomic::{AtomicBool, AtomicPtr, Ordering},
 };
 
 use mtld3d_core::{
     address_space::FreeSpace,
-    crash_report::{MEM_COMMIT, PanicLine, image_contains, is_execute_fault},
+    crash_report::{
+        MEM_COMMIT, MEM_IMAGE, ModuleName, PanicLine, QueriedRegion, ReportedFaults,
+        code_bytes_withheld, image_contains, is_execute_fault, is_image_code, readable_span,
+    },
 };
 use mtld3d_shared::crumb;
 
@@ -94,16 +97,27 @@ const THREAD_DESCRIPTION_SCAN: usize = 512;
 
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 static D3D9_HMODULE: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
+/// The main executable's base, which has no export directory to name it.
+static EXE_HMODULE: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
 /// The registration `RtlAddVectoredExceptionHandler` handed back, for [`uninstall`].
 static VEH_HANDLE: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
-/// Faults outside our image reported so far; the report stops after a few.
-static FOREIGN_REPORTS: AtomicU32 = AtomicU32::new(0);
-
-/// How many faults outside our image get a line in the log.
+/// The addresses of the faults outside our image that have their line in the log.
 ///
 /// Some programs probe with deliberate access violations, and every one
-/// of those would otherwise cost a module lookup and a crumb dump.
-const FOREIGN_REPORT_LIMIT: u32 = 4;
+/// of those would otherwise cost a module lookup and a crumb dump. An address
+/// gets one report, so a probe that repeats leaves room for the fault that
+/// ends the process.
+static FOREIGN_REPORTS: ReportedFaults<8> = ReportedFaults::new();
+
+/// The addresses of the faults in our image whose context line is in the log.
+static OWN_CONTEXTS: ReportedFaults<8> = ReportedFaults::new();
+
+/// Bytes of code a fault's context line shows, enough for any x86 instruction.
+const CODE_BYTES: usize = 16;
+/// Words a fault's context line searches for code addresses, from the stack pointer up.
+const STACK_SCAN_WORDS: usize = 1024;
+/// Code addresses a fault's context line lists at most.
+const STACK_CODE_LIMIT: usize = 24;
 
 /// Byte offset of `Esp` in the i386 `CONTEXT`.
 #[cfg(target_arch = "x86")]
@@ -111,9 +125,57 @@ const CONTEXT_STACK_POINTER: usize = 0xc4;
 /// Byte offset of `Rsp` in the x64 `CONTEXT`, the layout ARM64EC code is handed.
 #[cfg(target_arch = "arm64ec")]
 const CONTEXT_STACK_POINTER: usize = 0x98;
+/// Byte offset of `Sp` in the ARM64 `CONTEXT`.
+#[cfg(target_arch = "aarch64")]
+const CONTEXT_STACK_POINTER: usize = 0x100;
 /// Byte offset of `Lr` in the ARM64 `CONTEXT`.
 #[cfg(target_arch = "aarch64")]
 const CONTEXT_LINK_REGISTER: usize = 0xf8;
+
+/// The registers a fault's context line names, with their byte offsets in the i386 `CONTEXT`.
+#[cfg(target_arch = "x86")]
+const REGISTERS: &[(&[u8], usize)] = &[
+    (b" eax=", 0xb0),
+    (b" ebx=", 0xa4),
+    (b" ecx=", 0xac),
+    (b" edx=", 0xa8),
+    (b" esi=", 0xa0),
+    (b" edi=", 0x9c),
+    (b" ebp=", 0xb4),
+    (b" esp=", CONTEXT_STACK_POINTER),
+];
+/// The registers a fault's context line names, with their byte offsets in the x64 `CONTEXT`.
+#[cfg(target_arch = "arm64ec")]
+const REGISTERS: &[(&[u8], usize)] = &[
+    (b" rax=", 0x78),
+    (b" rbx=", 0x90),
+    (b" rcx=", 0x80),
+    (b" rdx=", 0x88),
+    (b" rsi=", 0xa8),
+    (b" rdi=", 0xb0),
+    (b" rbp=", 0xa0),
+    (b" rsp=", CONTEXT_STACK_POINTER),
+    (b" r8=", 0xb8),
+    (b" r9=", 0xc0),
+    (b" r10=", 0xc8),
+    (b" r11=", 0xd0),
+    (b" r12=", 0xd8),
+    (b" r13=", 0xe0),
+    (b" r14=", 0xe8),
+    (b" r15=", 0xf0),
+];
+/// The registers a fault's context line names, with their byte offsets in the ARM64 `CONTEXT`.
+#[cfg(target_arch = "aarch64")]
+const REGISTERS: &[(&[u8], usize)] = &[
+    (b" x0=", 0x08),
+    (b" x1=", 0x10),
+    (b" x2=", 0x18),
+    (b" x3=", 0x20),
+    (b" x8=", 0x48),
+    (b" fp=", 0xf0),
+    (b" lr=", CONTEXT_LINK_REGISTER),
+    (b" sp=", CONTEXT_STACK_POINTER),
+];
 
 /// `MEMORY_BASIC_INFORMATION`, one region of the address space.
 #[repr(C)]
@@ -125,6 +187,18 @@ struct MemoryBasicInformation {
     state: u32,
     protect: u32,
     kind: u32,
+}
+
+impl MemoryBasicInformation {
+    /// The region's extent and access, as the readability check takes them.
+    fn region(&self) -> QueriedRegion {
+        QueriedRegion::new(
+            self.base_address as usize,
+            self.region_size,
+            self.state,
+            self.protect,
+        )
+    }
 }
 
 const MEM_FREE: u32 = 0x1_0000;
@@ -151,27 +225,7 @@ pub fn free_space() -> FreeSpace {
 /// query fails or the address would wrap.
 fn walk_regions(mut visit: impl FnMut(usize, &MemoryBasicInformation)) {
     let mut addr = 0usize;
-    loop {
-        let mut info = MemoryBasicInformation {
-            base_address: core::ptr::null_mut(),
-            allocation_base: core::ptr::null_mut(),
-            allocation_protect: 0,
-            region_size: 0,
-            state: 0,
-            protect: 0,
-            kind: 0,
-        };
-        // SAFETY: kernel32 export filling a struct of the size passed.
-        let got = unsafe {
-            VirtualQuery(
-                addr as *const c_void,
-                &raw mut info,
-                size_of::<MemoryBasicInformation>(),
-            )
-        };
-        if got == 0 || info.region_size == 0 {
-            break;
-        }
+    while let Some(info) = query_region(addr) {
         visit(addr, &info);
         let Some(next) = addr.checked_add(info.region_size) else {
             break;
@@ -180,8 +234,30 @@ fn walk_regions(mut visit: impl FnMut(usize, &MemoryBasicInformation)) {
     }
 }
 
+/// The region that holds `addr`, or `None` when the query fails.
+fn query_region(addr: usize) -> Option<MemoryBasicInformation> {
+    let mut info = MemoryBasicInformation {
+        base_address: core::ptr::null_mut(),
+        allocation_base: core::ptr::null_mut(),
+        allocation_protect: 0,
+        region_size: 0,
+        state: 0,
+        protect: 0,
+        kind: 0,
+    };
+    // SAFETY: kernel32 export filling a struct of the size passed; `addr` is
+    // only used as a query key.
+    let got = unsafe {
+        VirtualQuery(
+            addr as *const c_void,
+            &raw mut info,
+            size_of::<MemoryBasicInformation>(),
+        )
+    };
+    (got != 0 && info.region_size != 0).then_some(info)
+}
+
 const MEM_RESERVE: u32 = 0x2000;
-const MEM_IMAGE: u32 = 0x100_0000;
 const MEM_MAPPED: u32 = 0x4_0000;
 
 /// A summary of the address space: region counts by state and the largest regions.
@@ -314,6 +390,19 @@ pub fn install(d3d9_module: *mut c_void) {
     }
 
     D3D9_HMODULE.store(d3d9_module, Ordering::Release);
+    let mut exe: *mut c_void = core::ptr::null_mut();
+    // SAFETY: kernel32 export; a null name asks for the main executable, and
+    // the handle is borrowed.
+    let found = unsafe {
+        GetModuleHandleExA(
+            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            core::ptr::null(),
+            &raw mut exe,
+        )
+    };
+    if found != 0 {
+        EXE_HMODULE.store(exe, Ordering::Release);
+    }
     // SAFETY: ntdll export; safe to call from DllMain.
     let veh = unsafe { RtlAddVectoredExceptionHandler(1, handler) };
     VEH_HANDLE.store(veh, Ordering::Release);
@@ -485,21 +574,14 @@ extern "system" fn handler(ep: *mut ExceptionPointers) -> i32 {
         } else {
             super::log_sink::write_fault(line.bytes());
         }
+        if OWN_CONTEXTS.claim(addr as usize) {
+            // SAFETY: rec and ep non-null per check, alive for the handler's duration.
+            report_fault_context(unsafe { &*rec }, unsafe { (*ep).context });
+        }
         crumb::dump_recent(32);
     } else if possibly_fatal {
-        // SAFETY: rec non-null per check.
-        let n_params = unsafe { (*rec).n_params };
-        let fault_address = if n_params >= 2 {
-            // SAFETY: rec non-null per check; the record carries this parameter.
-            unsafe { (*rec).information[1] }
-        } else {
-            0
-        };
-        let execute = code == STATUS_ACCESS_VIOLATION
-            && is_execute_fault(n_params, fault_address, addr as usize);
-        // SAFETY: ep non-null per check.
-        let context = unsafe { (*ep).context };
-        report_foreign_fault(code, addr, execute, context);
+        // SAFETY: rec and ep non-null per check, alive for the handler's duration.
+        report_foreign_fault(unsafe { &*rec }, unsafe { (*ep).context });
     }
     EXCEPTION_CONTINUE_SEARCH
 }
@@ -508,22 +590,26 @@ extern "system" fn handler(ep: *mut ExceptionPointers) -> i32 {
 ///
 /// Wine names the address of an unhandled fault but not the module, and a
 /// launcher-spawned game leaves no way to run the debugger afterwards. The
-/// first few faults get the owning module's path and our most recent API
-/// crumbs, which is usually enough to tell "the game dereferenced what we
-/// returned" from "unrelated".
+/// first fault at each of a few addresses gets the owning module's path, its
+/// context ([`report_fault_context`]) and our most recent API crumbs, which
+/// is usually enough to tell "the game dereferenced what we returned" from
+/// "unrelated".
 ///
-/// An execute fault (`execute`) at an address no module holds, a call or
+/// An execute fault at an address no module holds, a call or
 /// jump through a null or stale pointer, names no module, and the line then
 /// also names the caller: `caller=` with the address it would return to and
 /// `caller_module=` and `caller_base=` with the module holding that. A data
 /// fault in code no module holds (a hook trampoline, unpacked protector
 /// code) gets no caller fields, since the top of its stack is no return
 /// address.
-fn report_foreign_fault(code: u32, addr: *mut c_void, execute: bool, context: *mut c_void) {
-    if FOREIGN_REPORTS.fetch_add(1, Ordering::AcqRel) >= FOREIGN_REPORT_LIMIT {
+fn report_foreign_fault(record: &ExceptionRecord, context: *mut c_void) {
+    let addr = record.address as usize;
+    if !FOREIGN_REPORTS.claim(addr) {
         return;
     }
-    let module = module_holding(addr as usize);
+    let execute = record.code == STATUS_ACCESS_VIOLATION
+        && is_execute_fault(record.n_params, record.information[1], addr);
+    let module = module_holding(addr);
     let mut path = [0u16; 260];
     // Room for two module paths of `path`'s length.
     let mut buf = [0u8; 2048];
@@ -533,9 +619,9 @@ fn report_foreign_fault(code: u32, addr: *mut c_void, execute: bool, context: *m
         &mut pos,
         b"[mtld3d::d3d9] fault outside d3d9.dll: code=",
     );
-    push_hex(&mut buf, &mut pos, u64::from(code));
+    push_hex(&mut buf, &mut pos, u64::from(record.code));
     push(&mut buf, &mut pos, b" addr=");
-    push_hex(&mut buf, &mut pos, addr as usize as u64);
+    push_hex(&mut buf, &mut pos, addr as u64);
     push_module(
         &mut buf,
         &mut pos,
@@ -565,7 +651,129 @@ fn report_foreign_fault(code: u32, addr: *mut c_void, execute: bool, context: *m
     push(&mut buf, &mut pos, b"\n");
     // A first chance: the fault may be handled, so the line opens no log.
     super::log_sink::write_fault(&buf[..pos]);
+    report_fault_context(record, context);
     crumb::dump_recent(16);
+}
+
+/// Write what the faulting instruction and its thread held, on a line after the fault's own.
+///
+/// `access=` and `target=` say what an access violation did at which
+/// address, `bytes=` is the code at the pc, so the instruction can be read
+/// without the program's file, the registers follow by name, and `stack=`
+/// lists the code addresses on top of the stack, the callers among them. A
+/// pc outside executable memory gets a word in place of the bytes, and any
+/// other part that cannot be read is left out.
+fn report_fault_context(record: &ExceptionRecord, context: *mut c_void) {
+    // Room for every field at its longest.
+    let mut buf = [0u8; 2048];
+    let mut pos = 0;
+    push(&mut buf, &mut pos, b"[mtld3d::d3d9] fault context:");
+    if record.code == STATUS_ACCESS_VIOLATION && record.n_params >= 2 {
+        let access: &[u8] = match record.information[0] {
+            0 => b" access=read target=",
+            1 => b" access=write target=",
+            _ => b" access=execute target=",
+        };
+        push(&mut buf, &mut pos, access);
+        push_hex(&mut buf, &mut pos, record.information[1] as u64);
+    }
+    push_code_bytes(&mut buf, &mut pos, record.address as usize);
+    for &(label, offset) in REGISTERS {
+        if let Some(value) = context_register(context, offset) {
+            push(&mut buf, &mut pos, label);
+            push_hex(&mut buf, &mut pos, value as u64);
+        }
+    }
+    push_stack_code(&mut buf, &mut pos, context);
+    push(&mut buf, &mut pos, b"\n");
+    super::log_sink::write_fault(&buf[..pos]);
+}
+
+/// Append ` bytes=` and the code at `pc`, as far as it can be read, or why there is none.
+fn push_code_bytes(buf: &mut [u8], pos: &mut usize, pc: usize) {
+    push(buf, pos, b" bytes=");
+    let region = query_region(pc).map(|info| info.region());
+    if let Some(reason) = code_bytes_withheld(region.as_ref(), pc) {
+        push(buf, pos, reason.as_bytes());
+        return;
+    }
+    let Some(region) = region else {
+        return;
+    };
+    for index in 0..CODE_BYTES {
+        let addr = pc.wrapping_add(index);
+        if !readable_span(&region, addr, 1) {
+            break;
+        }
+        // SAFETY: the byte lies in committed, readable memory, per the check above.
+        push_byte(buf, pos, unsafe { (addr as *const u8).read() });
+    }
+}
+
+/// Append ` stack=` and the words on top of the stack that point into a module's code.
+///
+/// Each is the module and the offset in it, the form a disassembler takes.
+/// Return addresses are among them; so is any stale one a frame left behind.
+/// The query and the module's own headers name it, not the loader, so this
+/// takes no loader lock, and no other content of the stack is written.
+fn push_stack_code(buf: &mut [u8], pos: &mut usize, context: *mut c_void) {
+    push(buf, pos, b" stack=");
+    let Some(top) = context_register(context, CONTEXT_STACK_POINTER) else {
+        return;
+    };
+    let Some(region) = query_region(top).map(|info| info.region()) else {
+        return;
+    };
+    let mut listed = 0;
+    for index in 0..STACK_SCAN_WORDS {
+        let addr = top.wrapping_add(index * size_of::<usize>());
+        if listed == STACK_CODE_LIMIT || !readable_span(&region, addr, size_of::<usize>()) {
+            break;
+        }
+        // SAFETY: the word lies in committed, readable memory, per the check above.
+        let word = unsafe { (addr as *const usize).read_unaligned() };
+        let Some(base) = image_code_base(word) else {
+            continue;
+        };
+        if listed > 0 {
+            push(buf, pos, b",");
+        }
+        push_module_label(buf, pos, base);
+        push(buf, pos, b"+");
+        push_hex(buf, pos, word.wrapping_sub(base) as u64);
+        listed += 1;
+    }
+}
+
+/// Append the file name of the module at `base`, `exe` for the program, or the base itself.
+fn push_module_label(buf: &mut [u8], pos: &mut usize, base: usize) {
+    if base == EXE_HMODULE.load(Ordering::Acquire) as usize {
+        push(buf, pos, b"exe");
+    } else if let Some(name) = ModuleName::of_image(base, read_checked) {
+        push(buf, pos, name.bytes());
+    } else {
+        push_hex(buf, pos, base as u64);
+    }
+}
+
+/// Fill `out` from `addr`, or answer `false` when those bytes cannot be read.
+fn read_checked(addr: usize, out: &mut [u8]) -> bool {
+    let readable =
+        query_region(addr).is_some_and(|info| readable_span(&info.region(), addr, out.len()));
+    if readable {
+        // SAFETY: the bytes lie in committed, readable memory, per the check
+        // above, and `out` is a buffer of the caller's stack.
+        unsafe {
+            core::ptr::copy_nonoverlapping(addr as *const u8, out.as_mut_ptr(), out.len());
+        }
+    }
+    readable
+}
+
+/// The base of the module whose code holds `addr`, or `None` when no module's does.
+fn image_code_base(addr: usize) -> Option<usize> {
+    let info = query_region(addr)?;
+    is_image_code(info.state, info.protect, info.kind).then_some(info.allocation_base as usize)
 }
 
 /// The module whose image holds `addr`, or `None` when no image does.
@@ -669,31 +877,8 @@ const fn context_register(context: *mut c_void, offset: usize) -> Option<usize> 
 /// that holds it has to be committed and readable before the read.
 #[cfg(not(target_arch = "aarch64"))]
 fn read_stack_word(addr: usize) -> Option<usize> {
-    let mut info = MemoryBasicInformation {
-        base_address: core::ptr::null_mut(),
-        allocation_base: core::ptr::null_mut(),
-        allocation_protect: 0,
-        region_size: 0,
-        state: 0,
-        protect: 0,
-        kind: 0,
-    };
-    // SAFETY: kernel32 export filling a struct of the size passed; `addr` is
-    // only used as a query key.
-    let got = unsafe {
-        VirtualQuery(
-            addr as *const c_void,
-            &raw mut info,
-            size_of::<MemoryBasicInformation>(),
-        )
-    };
-    let region = mtld3d_core::crash_report::QueriedRegion::new(
-        info.base_address as usize,
-        info.region_size,
-        info.state,
-        info.protect,
-    );
-    if got == 0 || !mtld3d_core::crash_report::readable_span(&region, addr, size_of::<usize>()) {
+    let region = query_region(addr)?.region();
+    if !readable_span(&region, addr, size_of::<usize>()) {
         return None;
     }
     // SAFETY: the word lies in committed, readable memory, per the query above.
@@ -766,6 +951,16 @@ fn push_utf16(buf: &mut [u8], pos: &mut usize, units: &[u16]) {
         let c = c.unwrap_or(char::REPLACEMENT_CHARACTER);
         push(buf, pos, c.encode_utf8(&mut utf8).as_bytes());
     }
+}
+
+/// Append `v` as two hexadecimal digits.
+fn push_byte(buf: &mut [u8], pos: &mut usize, v: u8) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    push(
+        buf,
+        pos,
+        &[HEX[usize::from(v >> 4)], HEX[usize::from(v & 0xf)]],
+    );
 }
 
 fn push_hex(buf: &mut [u8], pos: &mut usize, v: u64) {

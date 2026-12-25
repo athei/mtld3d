@@ -140,7 +140,7 @@ fn panic_in_layer_workload() {
 }
 
 /// The process log the child left in its private directory, empty when it left none.
-fn private_log(dir: &std::path::Path) -> String {
+pub fn private_log(dir: &std::path::Path) -> String {
     let entries = std::fs::read_dir(dir).expect("read the child's private directory");
     let logs: Vec<_> = entries
         .map(|entry| entry.expect("read a directory entry").path())
