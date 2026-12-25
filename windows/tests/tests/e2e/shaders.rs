@@ -1078,9 +1078,10 @@ fn zero_times_rcp_rsq_or_log_of_zero_is_zero() {
     ]);
 
     // A NaN reads black. The rows with no zero factor pin that a large result
-    // still saturates and that an ordinary one is exact.
+    // still saturates and that an ordinary one is exact. Those give 0.4, code
+    // 102 with no remainder, so no GPU's rounding decides the byte.
     let white = 0xFFFF_FFFF;
-    let half = 0x8080_8080;
+    let two_fifths = 0x6666_6666;
     assert_pixels(&[
         (
             &scaled_exponent,
@@ -1096,9 +1097,9 @@ fn zero_times_rcp_rsq_or_log_of_zero_is_zero() {
         ),
         (
             &scaled_exponent,
-            [0.25, 0.0025, 0.0],
-            half,
-            "exp((0.0025 * 200) * log(0.25))",
+            [0.16, 0.0025, 0.0],
+            two_fifths,
+            "exp((0.0025 * 200) * log(0.16))",
         ),
         (
             &scaled_log,
@@ -1116,11 +1117,11 @@ fn zero_times_rcp_rsq_or_log_of_zero_is_zero() {
         (&rcp, [-0.0, 0.0, 1.0], white, "rcp(-0) * 0 + 1"),
         (&rcp, [1e-39, 0.0, 1.0], white, "rcp(1e-39) * 0 + 1"),
         (&rcp, [0.0, 0.5, 0.0], white, "rcp(0) * 0.5"),
-        (&rcp, [2.0, 1.0, 0.0], half, "rcp(2)"),
+        (&rcp, [2.5, 1.0, 0.0], two_fifths, "rcp(2.5)"),
         (&rcp_squared, [0.0, 0.0, 1.0], white, "rcp(0)^2 * 0 + 1"),
         (&rsq, [0.0, 0.0, 1.0], white, "rsq(0) * 0 + 1"),
         (&rsq, [0.0, 0.5, 0.0], white, "rsq(0) * 0.5"),
-        (&rsq, [4.0, 1.0, 0.0], half, "rsq(4)"),
+        (&rsq, [6.25, 1.0, 0.0], two_fifths, "rsq(6.25)"),
     ]);
 }
 
@@ -1138,13 +1139,15 @@ fn pow_of_zero_with_a_zero_exponent_is_one() {
         0x8000_0001,
     ]);
     let white = 0xFFFF_FFFF;
+    // 0.4 is code 102 with no remainder, so no GPU's rounding decides the byte.
+    let two_fifths = 0x6666_6666;
     assert_pixels(&[
         (&pow, [0.0, 0.0, 0.0], white, "pow(0, 0)"),
         (&pow, [0.0, 0.5, 0.0], 0, "pow(0, 0.5)"),
         (&pow, [0.0, -1.0, 0.0], white, "pow(0, -1)"),
         (&pow, [0.25, 0.0, 0.0], white, "pow(0.25, 0)"),
-        (&pow, [0.25, 0.5, 0.0], 0x8080_8080, "pow(0.25, 0.5)"),
-        (&pow, [-0.25, 0.5, 0.0], 0x8080_8080, "pow(-0.25, 0.5)"),
+        (&pow, [0.16, 0.5, 0.0], two_fifths, "pow(0.16, 0.5)"),
+        (&pow, [-0.16, 0.5, 0.0], two_fifths, "pow(-0.16, 0.5)"),
     ]);
 }
 
