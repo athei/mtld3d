@@ -6,13 +6,14 @@
 //! steps to finish ends the device in place of that `Release`. The steps
 //! nest, when a handler calls `Reset` again, and overlap, when the window's
 //! thread repairs a fullscreen window without the device's lock. Their count
-//! and the owed end share one atomic word, so exactly one side ends the
-//! device.
+//! and the release share one atomic word, which every side changes rather
+//! than only reads. So a step and a release on two threads cannot miss each
+//! other, and exactly one side ends the device.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
-/// The device was released to zero during a step, and the last step ends it.
-const END_OWED: u32 = 1 << 31;
+/// The device was released to zero: no step begins any more, and the last one running ends it.
+const RELEASED: u32 = 1 << 31;
 
 /// The steps one device is in.
 pub struct WindowSteps(AtomicU32);
@@ -23,31 +24,26 @@ impl WindowSteps {
         Self(AtomicU32::new(0))
     }
 
-    /// Begin a step. [`Self::leave`] ends it.
-    pub fn enter(&self) {
-        self.0.fetch_add(1, Ordering::AcqRel);
+    /// Begin a step, which [`Self::leave`] finishes; false, and no step, on a released device.
+    #[must_use]
+    pub fn enter(&self) -> bool {
+        self.0
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |word| {
+                (word & RELEASED == 0).then_some(word + 1)
+            })
+            .is_ok()
     }
 
     /// Finish a step; true when the caller has to end the device now.
     #[must_use]
     pub fn leave(&self) -> bool {
-        let before = self
-            .0
-            .update(Ordering::AcqRel, Ordering::Acquire, |word| match word {
-                word if word == END_OWED | 1 => 0,
-                word => word - 1,
-            });
-        before == END_OWED | 1
+        self.0.fetch_sub(1, Ordering::AcqRel) == RELEASED | 1
     }
 
-    /// Leave the end of the device to the step it is in; false when it is in none.
+    /// Note the release to zero; false when no step is running and the caller ends the device.
     #[must_use]
     pub fn defer_end(&self) -> bool {
-        self.0
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |word| {
-                (word != 0).then_some(word | END_OWED)
-            })
-            .is_ok()
+        self.0.fetch_or(RELEASED, Ordering::AcqRel) & !RELEASED != 0
     }
 }
 

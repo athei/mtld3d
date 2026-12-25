@@ -4373,17 +4373,19 @@ impl Direct3DDevice9 {
     /// step it is in is through, and not in that `Release`. `None` when it
     /// has ended or is about to: the caller returns without reading it.
     pub fn run_window_step<R>(&self, step: impl FnOnce(&mut DeviceInner) -> R) -> Option<R> {
-        self.window_steps.enter();
-        let result = (!self.is_released()).then(|| step(self.inner()));
+        if !self.window_steps.enter() {
+            return None;
+        }
+        let result = step(self.inner());
         if self.window_steps.leave() {
             // The window's thread runs its repairs without the lock.
             let _api = device_api_lock(std::ptr::from_ref(self).cast_mut().cast::<c_void>());
             info!(target: LOG_TARGET,
-                "device release: the application released the device in a window message; it ends \
-                 now that the window change is through");
+                "device release: the application released the device during a window change; it ends \
+                 now that the change is through");
             end_device(self);
         }
-        result.filter(|_| !self.is_released())
+        (!self.is_released()).then_some(result)
     }
 
     pub fn new(mut info: DeviceCreateInfo) -> Self {
@@ -4546,21 +4548,24 @@ impl Direct3DDevice9 {
         }
     }
 
-    /// Whether the last `Release` ran: the shell is left, the inner is gone or ended.
+    /// Whether the last `Release` ran: the shell is left, the inner is gone, ended or about to end.
     ///
-    /// The count reaches zero under the API lock, before the teardown starts,
-    /// so a caller that holds the lock and reads false has a live inner.
+    /// It is about to end while a window step runs that the `Release` came in
+    /// ([`Self::run_window_step`]). The count reaches zero under the API
+    /// lock, before the teardown starts, so a caller that holds the lock and
+    /// reads false has a live inner.
     pub fn is_released(&self) -> bool {
         self.refs.counts().total == 0
     }
 
     pub fn inner(&self) -> &'static mut DeviceInner {
         // SAFETY: `self.inner` was installed by `Self::new` as a
-        // `Box::into_raw`. `release_reference` drops it at refcount zero
-        // when no object the application holds follows the device, and
-        // `device_wrapper_unfollow` with the last follower otherwise. So it
-        // is live for a caller that holds a reference on the device, or
-        // that runs for an object that follows it.
+        // `Box::into_raw`. `end_device` drops it, at refcount zero and with
+        // no window step left, when no object the application holds follows
+        // the device, and `device_wrapper_unfollow` with the last follower
+        // otherwise. So it is live for a caller that holds a reference on the
+        // device, that runs in a window step, or that runs for an object
+        // that follows it.
         unsafe { &mut *self.inner }
     }
 

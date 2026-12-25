@@ -1604,8 +1604,10 @@ type ArmedCall = Box<dyn FnOnce()>;
 /// Have the window's own procedure run `call` once, at the next `msg` it receives.
 ///
 /// The call runs inside the procedure, before the default handling, whoever
-/// dispatches the message. A window destroyed before the message arrives
-/// leaks the call.
+/// dispatches the message. A `WM_DISPLAYCHANGE` counts only when the
+/// window's own thread sent it: another thread's mode change broadcasts one
+/// too, which can arrive late. A window destroyed before the message
+/// arrives leaks the call.
 ///
 /// # Panics
 ///
@@ -1632,6 +1634,10 @@ fn run_armed_call(hwnd: usize, msg: u32) {
     // the name is a NUL-terminated string valid for the call.
     let call_on = unsafe { GetPropA(hwnd, CALL_ON.as_ptr()) };
     if call_on == 0 || !usize::try_from(msg).is_ok_and(|msg| msg == call_on) {
+        return;
+    }
+    // SAFETY: Win32 thunk with no arguments.
+    if msg == WM_DISPLAYCHANGE && unsafe { InSendMessage() } != 0 {
         return;
     }
     // SAFETY: as above.
