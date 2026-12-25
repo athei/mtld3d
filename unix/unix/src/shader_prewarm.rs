@@ -99,9 +99,10 @@ fn run(
         }
         Ok(CacheLoad::Current(records)) => records,
         Err(e) => {
-            info!(
+            mtld3d_shared::log_once_warn!(
                 target: LOG_TARGET,
-                "shader_cache: read mtld3d_shaders.bin failed, cache disabled: {e}"
+                "shader_cache: opening {} failed, cache disabled: {e}",
+                path.display()
             );
             return None;
         }

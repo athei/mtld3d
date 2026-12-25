@@ -689,9 +689,9 @@ fn shader_cache_dir_holds_the_cache() {
 /// Two later devices, alive at once and naming that directory by its
 /// relative path and by its absolute one with a trailing slash, pre-warm
 /// from it and append nothing. A device whose directory cannot be created,
-/// since a file has its name, draws without a cache, says so in one line and
-/// leaves none beside the executable either. One with the cache off does not
-/// create the directory it names.
+/// since a file has its name, or whose directory refuses the lock file, draws
+/// without a cache, says so in one line and leaves none beside the executable
+/// either. One with the cache off does not create the directory it names.
 fn shader_cache_dir_workload() {
     const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
     let exe = std::env::current_exe().expect("resolve test executable");
@@ -769,11 +769,33 @@ fn shader_cache_dir_workload() {
     );
     assert_eq!(blocked.release_device(), 0, "release fourth device");
     let _ = await_logged_lines("encoder: shader cache: cannot create", 1);
-    let warnings: Vec<_> = logged_lines(" WARN ")
-        .into_iter()
-        .filter(|line| line.contains("cache"))
-        .collect();
+    let cache_warnings = || -> Vec<_> {
+        logged_lines(" WARN ")
+            .into_iter()
+            .filter(|line| line.contains("shader cache") || line.contains("shader_cache"))
+            .collect()
+    };
+    let warnings = cache_warnings();
     assert_eq!(warnings.len(), 1, "one line says so: {warnings:?}");
+
+    // A directory where the lock file belongs refuses the open on every
+    // platform, as a directory without write permission does.
+    std::fs::create_dir_all(exe_dir.join("refused/mtld3d_shaders.bin.lock"))
+        .expect("create the directory in the way");
+    let refused = Harness::with_config("shaderCache.enable=true;shaderCache.dir=refused");
+    assert_eq!(
+        draw_with_pixel_shader(&refused, &PS_BC, RED),
+        0xFFFF_0000,
+        "draw with a cache directory that takes no file"
+    );
+    assert_eq!(refused.release_device(), 0, "release fifth device");
+    let _ = await_logged_lines("failed, cache disabled: ", 1);
+    let warnings = cache_warnings();
+    assert_eq!(warnings.len(), 2, "one more line says so: {warnings:?}");
+    assert!(
+        !exe_dir.join("refused/mtld3d_shaders.bin").exists(),
+        "a cache that cannot be locked is not written"
+    );
 
     let off = Harness::with_config("shaderCache.enable=false;shaderCache.dir=unused");
     assert_eq!(
@@ -781,7 +803,7 @@ fn shader_cache_dir_workload() {
         0xFFFF_0000,
         "draw with the cache off"
     );
-    assert_eq!(off.release_device(), 0, "release fifth device");
+    assert_eq!(off.release_device(), 0, "release sixth device");
     assert!(
         !exe_dir.join("unused").exists(),
         "a cache that is off creates no directory"
