@@ -206,7 +206,7 @@ pub struct BackingBinding {
     /// The identity of the allocation at `address`.
     pub generation: u64,
     /// The backing's place in it.
-    pub offset: usize,
+    pub offset: u32,
 }
 
 /// A VB/IB's CPU backing plus the record of what it still holds.
@@ -293,27 +293,37 @@ impl BufferBacking {
     /// A backing with memory of its own is wrapped by itself. A slot is read through its page.
     #[must_use]
     pub fn binding(&self, own: BufferId) -> BackingBinding {
-        let address = self.ptr();
-        let generation = self.generation();
-        let alone = BackingBinding {
+        self.slot_binding().unwrap_or_else(|| self.own_binding(own))
+    }
+
+    /// [`Self::binding`] of a backing that does not share a page.
+    #[inline]
+    #[must_use]
+    pub fn own_binding(&self, own: BufferId) -> BackingBinding {
+        BackingBinding {
             buffer: own,
-            address,
+            address: self.ptr(),
             length: self.padded_len,
-            generation,
+            generation: self.generation(),
             offset: 0,
-        };
-        self.pages()
-            .and_then(PageBox::slot)
-            .map_or(alone, |slot| BackingBinding {
-                buffer: slot.page_id(),
-                address: address & !(PAGE_SIZE - 1),
-                length: PAGE_SIZE,
-                generation,
-                offset: address % PAGE_SIZE,
-            })
+        }
+    }
+
+    /// [`Self::binding`] of a slot; `None` for a backing with memory of its own.
+    fn slot_binding(&self) -> Option<BackingBinding> {
+        let pages = self.pages()?;
+        let address = self.ptr();
+        Some(BackingBinding {
+            buffer: pages.slot()?.page_id(),
+            address: address & !(PAGE_SIZE - 1),
+            length: PAGE_SIZE,
+            generation: pages.generation(),
+            offset: u32::try_from(address % PAGE_SIZE).ok()?,
+        })
     }
 
     /// Whether the backing is a slot of a shared page.
+    #[inline]
     #[must_use]
     pub fn shares_page(&self) -> bool {
         self.pages().is_some_and(|pages| pages.slot().is_some())
@@ -322,7 +332,9 @@ impl BufferBacking {
     /// Whether the program wrote behind the end of a backing in a shared page.
     ///
     /// Bytes other than zero in the current slot tell. Zeros written there, and a write through a
-    /// pointer into a slot a rename has replaced, go unnoticed.
+    /// pointer into a slot a rename has replaced, go unnoticed. Out of line, so that the `Unlock`
+    /// of a buffer that shares nothing carries only the test of [`Self::shares_page`].
+    #[inline(never)]
     #[must_use]
     pub fn is_overrun(&self) -> bool {
         self.pages()

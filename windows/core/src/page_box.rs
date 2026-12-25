@@ -385,6 +385,10 @@ enum PageOwnership {
     },
 }
 
+/// Every vertex and index buffer has a [`PageBox`] inside, so a slot must not make one larger.
+const _: () =
+    assert!(size_of::<PageOwnership>() == size_of::<(Layout, &'static (dyn GlobalAlloc + Sync))>());
+
 // SAFETY: The allocation is owned here or pinned by a guest lease until Drop.
 // The constructors require externally synchronized access to its bytes, and
 // the guest completion cell is atomic. Moving the owner preserves that contract.

@@ -266,10 +266,24 @@ impl IndexBufferInner {
         self.backing.binding(self.buffer_id)
     }
 
-    /// Whether a draw that reads the indices before `end` leaves the slot of a shared page.
+    /// What a draw binds that reads the indices before `end`.
     #[inline]
-    pub fn read_leaves_slot(&self, end: u64) -> bool {
-        self.index_bytes_before(end) > u64::from(self.length) && self.backing.shares_page()
+    pub fn draw_binding(&mut self, dev: &mut DeviceInner, end: u64) -> BackingBinding {
+        if self.backing.shares_page() {
+            self.shared_draw_binding(dev, end)
+        } else {
+            self.backing.own_binding(self.buffer_id)
+        }
+    }
+
+    /// [`Self::draw_binding`] of a buffer in a shared page, out of the way of all others.
+    #[inline(never)]
+    fn shared_draw_binding(&mut self, dev: &mut DeviceInner, end: u64) -> BackingBinding {
+        if self.index_bytes_before(end) > u64::from(self.length) {
+            self.binding_past_end(dev)
+        } else {
+            self.binding()
+        }
     }
 
     /// The bytes in front of index `end`.
@@ -291,7 +305,7 @@ impl IndexBufferInner {
     /// and its capture.
     #[cold]
     #[inline(never)]
-    pub fn binding_past_end(&mut self, dev: &mut DeviceInner) -> BackingBinding {
+    fn binding_past_end(&mut self, dev: &mut DeviceInner) -> BackingBinding {
         self.own_pages = true;
         let mut pages = PageBox::new_zeroed_in(crate::platform::lock_pages(), self.length as usize);
         let written = self.backing.as_slice();
@@ -957,7 +971,7 @@ extern "system" fn ib_unlock(this: *mut c_void) -> i32 {
         LockEnd::StillOpen => return D3D_OK,
         LockEnd::Closed => {}
     }
-    if inner.backing.is_overrun() {
+    if inner.backing.shares_page() && inner.backing.is_overrun() {
         inner.note_overrun(dev);
     }
     if inner.draw_time_upload {

@@ -95,7 +95,18 @@ impl OpenLocks {
     }
 
     /// Hand every kept backing to `retain`, as the buffer's release does whatever the count.
-    pub fn release(&mut self, mut retain: impl FnMut(PageBox, u64)) {
+    ///
+    /// Every `Unlock` comes here, and almost none finds a backing kept.
+    #[inline]
+    pub fn release(&mut self, retain: impl FnMut(PageBox, u64)) {
+        if !self.kept.is_empty() {
+            self.drain_kept(retain);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn drain_kept(&mut self, mut retain: impl FnMut(PageBox, u64)) {
         for (held, last_submit_seq) in self.kept.drain(..) {
             retain(held.into_page(), last_submit_seq);
         }

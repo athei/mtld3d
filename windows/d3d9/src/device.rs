@@ -667,7 +667,9 @@ pub struct DeviceInner {
     /// memory when the release came after the device had ended.
     released_while_locked: Vec<(HeldPages, u64)>,
     /// The pages small dynamic index buffers share, and their slots that wait for the GPU.
-    shared_pages: SharedPages,
+    ///
+    /// Boxed, so that the fields every draw reads stay as close together as without it.
+    shared_pages: Box<SharedPages>,
     /// Proactive retention cap in bytes.
     ///
     /// When `vbib_retained_bytes + pending_retention_bytes` reaches this,
@@ -1780,6 +1782,7 @@ impl DeviceInner {
     ///
     /// A page this empties takes the way of any other backing, under its own identity: the encoder
     /// destroys the `MTLBuffer` over it, then the page is freed.
+    #[inline(never)]
     fn release_slot(&mut self, slot: PageBox, last_submit_seq: u64) {
         let retired = self.coherent_seq.load(Ordering::Acquire);
         let (bytes, frame) = (&mut self.pending_retention_bytes, &mut self.current_frame);
@@ -2512,10 +2515,10 @@ impl DeviceInner {
         logical_len: usize,
         own_pages: bool,
     ) -> Result<PageBox, i32> {
-        self.encoder.status()?;
         if own_pages || !self.shared_pages.serves(logical_len) {
             return self.alloc_backing_capped(logical_len);
         }
+        self.encoder.status()?;
         self.reclaim_slots();
         if let Some(slot) = self.shared_pages.take(logical_len) {
             return Ok(slot);
@@ -2590,10 +2593,16 @@ impl DeviceInner {
     /// Drains what has retired (cheap) and, if still over, forces a mid-frame submit and a GPU
     /// wait so this frame's renames can retire and free. Bounds peak PE-heap retention well below
     /// the OOM cliff.
+    #[inline]
     fn make_room_under_cap(&mut self) -> Result<(), i32> {
         if self.retention_cap_bytes == 0 || self.retained_bytes() < self.retention_cap_bytes {
             return Ok(());
         }
+        self.wait_for_room_under_cap()
+    }
+
+    #[inline(never)]
+    fn wait_for_room_under_cap(&mut self) -> Result<(), i32> {
         self.perf.state_mut().bump_retention_cap_drain();
         self.drain_retention_now()?;
         self.reclaim_slots();
@@ -2795,7 +2804,7 @@ impl DeviceInner {
         self.encoder.record_end();
         self.mem_watch.stop();
         self.released_while_locked = Vec::new();
-        self.shared_pages = SharedPages::new(None);
+        *self.shared_pages = SharedPages::new(None);
         self.upload_snapshots =
             mtld3d_core::upload_snapshot::UploadSnapshots::new(PageSource::Global);
         self.back_buffers = BackBufferRing::new(VecDeque::new());
@@ -4413,7 +4422,7 @@ impl Direct3DDevice9 {
             perf: ApiPerfStorage::new(),
             pending_retention_bytes: 0,
             released_while_locked: Vec::new(),
-            shared_pages: SharedPages::new(crate::platform::packed_heap()),
+            shared_pages: Box::new(SharedPages::new(crate::platform::packed_heap())),
             retention_cap_bytes: info.config.vbib_retention_cap_bytes,
             max_fps: info.config.present_max_fps,
             config: info.config,
@@ -14787,8 +14796,8 @@ fn snapshot_stream_binding(bound: &BoundBuffers, stream: u32, seq: u64) -> Optio
 ///
 /// Mirrors `snapshot_bound_vertex_source`: stamps the current submit seq,
 /// records the index bytes the draw reads, and collapses the draw's
-/// `start_index` into a byte offset. A read past the end of a buffer in a shared
-/// page goes to whole pages instead (`IndexBufferInner::binding_past_end`).
+/// `start_index` into a byte offset. A buffer in a shared page is read at its
+/// place there (`IndexBufferInner::draw_binding`).
 fn snapshot_bound_index_source(
     dev: &mut DeviceInner,
     start_index: u32,
@@ -14816,19 +14825,14 @@ fn snapshot_bound_index_source(
         }
     };
     let offset = start_index * index_stride;
-    let binding = if inner.read_leaves_slot(u64::from(start_index) + u64::from(index_count)) {
-        inner.binding_past_end(dev)
-    } else {
-        inner.binding()
-    };
+    let binding = inner.draw_binding(dev, u64::from(start_index) + u64::from(index_count));
     inner.note_draw(dev, offset, index_count.saturating_mul(index_stride));
-    let base = u32::try_from(binding.offset).expect("a place in one page");
     Some(IndexBuffer {
         buffer: binding.buffer.raw(),
         address: binding.address as u64,
         length: binding.length as u64,
         generation: binding.generation,
-        offset: base + offset,
+        offset: binding.offset + offset,
         kind: index_type as u8,
         reserved: [0; 3],
     })

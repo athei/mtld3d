@@ -475,8 +475,8 @@ fn a_draw_binds_the_page_of_a_slot_and_any_other_backing_itself() {
         assert_eq!(one.generation, two.generation);
         assert_eq!((one.length, two.length), (PAGE_SIZE, PAGE_SIZE));
         assert_ne!(one.offset, two.offset);
-        assert_eq!(one.address + one.offset, first.ptr());
-        assert_eq!(two.address + two.offset, second.ptr());
+        assert_eq!(one.address + one.offset as usize, first.ptr());
+        assert_eq!(two.address + two.offset as usize, second.ptr());
 
         let alone = backing(gauge, D3DUSAGE_DYNAMIC, D3DPOOL_DEFAULT);
         let binding = alone.binding(own);

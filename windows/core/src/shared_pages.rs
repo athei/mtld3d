@@ -66,8 +66,10 @@ pub struct SharedPage {
 /// A backing's hold on its slot; the slot is free once this drops.
 pub struct PageSlot {
     page: Arc<SharedPage>,
-    /// The slot's bit in [`SharedPage::used`].
-    bit: u64,
+    /// The number of the slot's bit in [`SharedPage::used`].
+    ///
+    /// Not the bit itself, whose alignment would grow every [`PageBox`].
+    slot: u8,
 }
 
 impl PageSlot {
@@ -86,7 +88,8 @@ impl PageSlot {
 
 impl Drop for PageSlot {
     fn drop(&mut self) {
-        self.page.used.fetch_and(!self.bit, Ordering::Release);
+        let bit = 1 << self.slot;
+        self.page.used.fetch_and(!bit, Ordering::Release);
     }
 }
 
@@ -153,7 +156,7 @@ impl SharedPages {
         let pages = &mut self.sizes[size];
         let place = *pages.open.first()?;
         let page = Arc::clone(pages.pages[place].as_ref()?);
-        let slot = page.used.load(Ordering::Acquire).trailing_ones() as usize;
+        let slot = u8::try_from(page.used.load(Ordering::Acquire).trailing_ones()).ok()?;
         let bit = 1 << slot;
         if page.used.fetch_or(bit, Ordering::Relaxed) | bit == all_slots(slot_len) {
             pages.open.remove(&place);
@@ -162,11 +165,11 @@ impl SharedPages {
             pages.empty = None;
         }
         // SAFETY: a bit below the page's slot count, so the slot lies inside the page.
-        let ptr = unsafe { page.pages.as_ptr().add(slot * slot_len) };
+        let ptr = unsafe { page.pages.as_ptr().add(usize::from(slot) * slot_len) };
         let ptr = NonNull::new(ptr.cast_mut())?;
         let len = (logical_len + PACKED_SLACK).next_multiple_of(PACKED_ALIGN);
         let generation = page.pages.generation();
-        let slot = PageSlot { page, bit };
+        let slot = PageSlot { page, slot };
         // SAFETY: `len` fits the slot by `slot_size`, the bit taken above makes this its only
         // user, and `PageSlot` keeps the page.
         Some(unsafe { PageBox::from_slot(ptr, len, logical_len, generation, slot) })
