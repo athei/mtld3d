@@ -27,7 +27,7 @@ the reason for each one.
 | Halo: Combat Evolved (PC, 2003) | Plays, launched with `WINE_LARGE_ADDRESS_AWARE=0` |
 | Halo 2 | Renders, `halo2` profile |
 | The Elder Scrolls IV: Oblivion | Options work with the `oblivion` profile, 32-bit; hangs after a save loads, with or without the profile |
-| Fallout 3 | New Game starts with the `fallout3` profile, 32-bit |
+| Fallout 3 | New Game starts with the `fallout3` profile, 32-bit; on Wine 11.18 or later without the `dsound` fix it crashes after the birth scene ([#1488](https://github.com/athei/mtld3d/issues/1488)) |
 | Fallout: New Vegas | New Game starts with the `falloutnv` profile, 32-bit |
 | Counter-Strike: Global Offensive (legacy) | Plays, 32-bit, `csgo` profile |
 | Left 4 Dead | Plays, 32-bit, `left4dead` profile |
@@ -40,6 +40,7 @@ the reason for each one.
 | Unigine Tropics | Runs |
 | Gunmetal | Starts and benchmarks |
 | Dungeon Siege II | Runs fullscreen with the `dungeon-siege-2` profile, 32-bit, reported by a contributor; windowed at 1024x768 or 1280x1024 it fails ([#1468](https://github.com/athei/mtld3d/issues/1468)) |
+| The Witcher 2: Assassins of Kings Enhanced Edition | Plays, 32-bit, reported by a contributor |
 | Caesar IV | Plays, as a [native Mac port](https://github.com/ostoich/caesar4-mac) on the native library, reported by the port's author |
 
 Half-Life 2 and Team Fortress 2 call `Direct3DCreate9Ex`. Since v0.13.0
@@ -65,6 +66,11 @@ its window then comes out larger than the screen.
 Fallout 3 in a window keeps the cursor inside it, because the game opens its
 DirectInput mouse in exclusive mode. `bBackground Mouse=1` under `[Controls]`
 in `FalloutPrefs.ini` frees it.
+
+The crash after Fallout 3's birth scene is a bug in Wine's `dsound.dll`, not in
+mtld3d. Mach9 has the fix since 0.2.0. On a Wine without it,
+`bEnableAudio=0` under `[Audio]` in `Fallout.ini` avoids the crash, and the
+game then has no sound.
 
 Left 4 Dead asks for fullscreen 640x480 on its first start. Without
 `EmulateModeset` ([`INSTALL.md`](../INSTALL.md#fullscreen)) Wine lists only

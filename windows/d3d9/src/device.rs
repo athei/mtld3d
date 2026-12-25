@@ -29,7 +29,8 @@ mod mem_watch;
 use mtld3d_core::{
     api_lock::{ApiGuard, ApiLock},
     back_buffer_ring::{BackBufferRing, BackBufferTextures},
-    buffer_rename::BufferMapMode,
+    buffer_backing::{BackingBinding, new_backing},
+    buffer_rename::{BufferMapMode, classify_map_mode},
     caps,
     config::Mtld3dConfig,
     convert::{
@@ -52,7 +53,7 @@ use mtld3d_core::{
     },
     held_pages::{HeldPages, PageHolder},
     ids::{BufferId, ProgramId, TextureId},
-    page_box::{PageBox, PageSource},
+    page_box::{PAGE_SIZE, PageBox, PageSource},
     passes::BackbufferContents,
     perf::{
         ApiPerfState, ApiPerfStorage, ApiTimer, BindSubCategory, CycleAddTimer, CycleSetTimer,
@@ -68,6 +69,7 @@ use mtld3d_core::{
     },
     sampler_state::TEXTURE_LOD_SLOT,
     shader_constants::{int_bool_rows, window_in_range},
+    shared_pages::SharedPages,
     snapshot::SnapshotSection,
     streams::validate_stream_freq,
     texture_flags::TextureFlags,
@@ -126,7 +128,7 @@ use super::{
         ColorFillTarget, EncoderThread, FrameData, FrameInit, SubmitFence, TextureInfo,
         VbibWarmupEntry,
     },
-    index_buffer::{Direct3DIndexBuffer9, IndexBufferCreateInfo},
+    index_buffer::{Direct3DIndexBuffer9, IndexBufferCreateInfo, IndexBufferInner},
     null_out,
     pixel_shader::Direct3DPixelShader9,
     private_interface::{FrontendHold, PrivateOps},
@@ -664,6 +666,10 @@ pub struct DeviceInner {
     /// given. They are freed once the GPU has retired that frame, or with this
     /// memory when the release came after the device had ended.
     released_while_locked: Vec<(HeldPages, u64)>,
+    /// The pages small dynamic index buffers share, and their slots that wait for the GPU.
+    ///
+    /// Boxed, so that the fields every draw reads stay as close together as without it.
+    shared_pages: Box<SharedPages>,
     /// Proactive retention cap in bytes.
     ///
     /// When `vbib_retained_bytes + pending_retention_bytes` reaches this,
@@ -1756,6 +1762,10 @@ impl DeviceInner {
         if self.has_ended() {
             return;
         }
+        if page_box.slot().is_some() {
+            self.release_slot(page_box, last_submit_seq);
+            return;
+        }
         // Count locally so the retention cap sees this frame's renames
         // before the encoder intakes them into `vbib_retained_bytes`.
         // Reset at `stamp_and_swap` when the queue is handed off.
@@ -1766,6 +1776,34 @@ impl DeviceInner {
                 page_box,
                 last_submit_seq,
             });
+    }
+
+    /// Give a slot of a shared page back, for the next buffer once the GPU is done with it.
+    ///
+    /// A page this empties takes the way of any other backing, under its own identity: the encoder
+    /// destroys the `MTLBuffer` over it, then the page is freed.
+    #[inline(never)]
+    fn release_slot(&mut self, slot: PageBox, last_submit_seq: u64) {
+        let retired = self.coherent_seq.load(Ordering::Acquire);
+        let (bytes, frame) = (&mut self.pending_retention_bytes, &mut self.current_frame);
+        self.shared_pages
+            .release(slot, last_submit_seq, retired, |id, page| {
+                retain_shared_page(bytes, frame, id, page);
+            });
+    }
+
+    /// Free the slots of shared pages the GPU has finished with.
+    fn reclaim_slots(&mut self) {
+        let retired = self.coherent_seq.load(Ordering::Acquire);
+        let (bytes, frame) = (&mut self.pending_retention_bytes, &mut self.current_frame);
+        self.shared_pages.reclaim(retired, |id, page| {
+            retain_shared_page(bytes, frame, id, page);
+        });
+    }
+
+    /// Share no more pages after a write past an index buffer's end; `true` for the first one.
+    pub const fn note_index_overrun(&mut self) -> bool {
+        self.shared_pages.note_overrun()
     }
 
     /// Retire a released VB/IB: its CPU backing when it has one, its device buffer otherwise.
@@ -1955,6 +1993,9 @@ impl DeviceInner {
             self.push_control(DestroyTextureOp { tex_id });
         }
         self.unsent_texture_destroys = 0;
+        // Ahead of the swap: a `Reset` drops the frame that follows it, and an
+        // emptied page has to reach the encoder that wraps it.
+        self.reclaim_slots();
         for left in core::mem::take(&mut self.left_devices) {
             self.run_unlocked(drop_departed_textures, left);
         }
@@ -2465,6 +2506,113 @@ impl DeviceInner {
         self.alloc_capped(parked, crate::platform::lock_pages(), logical_len)
     }
 
+    /// Allocate a rename backing for an index buffer: a slot of a shared page for a small one.
+    ///
+    /// `own_pages` for a buffer that may not share. A free slot allocates nothing and skips the
+    /// cap check, as a box from the recycle pool does.
+    pub fn alloc_index_backing_capped(
+        &mut self,
+        logical_len: usize,
+        own_pages: bool,
+    ) -> Result<PageBox, i32> {
+        if own_pages || !self.shared_pages.serves(logical_len) {
+            return self.alloc_backing_capped(logical_len);
+        }
+        self.encoder.status()?;
+        self.reclaim_slots();
+        if let Some(slot) = self.shared_pages.take(logical_len) {
+            return Ok(slot);
+        }
+        self.make_room_under_cap()?;
+        if let Some(slot) = self.shared_slot(logical_len) {
+            return Ok(slot);
+        }
+        self.alloc_backing_capped(logical_len)
+    }
+
+    /// Zeroed memory for the CPU copy of a new index buffer; `None` when the allocation fails.
+    ///
+    /// The one allocation of a buffer create that may fail, which the create answers with
+    /// `E_OUTOFMEMORY`.
+    fn new_index_backing(
+        &mut self,
+        map_mode: BufferMapMode,
+        logical_len: usize,
+    ) -> Option<PageBox> {
+        if matches!(map_mode, BufferMapMode::Direct)
+            && let Some(mut slot) = self.shared_slot(logical_len)
+        {
+            slot.zero_logical();
+            return Some(slot);
+        }
+        new_backing(
+            crate::platform::lock_pages(),
+            crate::platform::packed_heap(),
+            map_mode,
+            logical_len,
+        )
+    }
+
+    /// A slot of a shared page for an index buffer, from a new page when the others are full.
+    ///
+    /// `None` for a buffer that does not share, and when there is no memory for a page. Emptied
+    /// pages of a `Lock` memory source are parked in the recycle pool, so one of those serves
+    /// first.
+    fn shared_slot(&mut self, logical_len: usize) -> Option<PageBox> {
+        if !self.shared_pages.serves(logical_len) {
+            return None;
+        }
+        self.reclaim_slots();
+        if let Some(slot) = self.shared_pages.take(logical_len) {
+            return Some(slot);
+        }
+        let parked = match crate::platform::lock_pages() {
+            PageSource::Heap(_) => crate::page_box_pool::PAGEBOX_POOL.acquire(PAGE_SIZE),
+            PageSource::Global => None,
+        };
+        let page = self.shared_pages.add_page(logical_len, parked)?;
+        self.push_buffer_warmup(VbibWarmupEntry {
+            buffer_id: page.id,
+            backing_ptr: page.address as u64,
+            backing_len: PAGE_SIZE as u64,
+            backing_generation: page.generation,
+            map_mode: BufferMapMode::Direct,
+        });
+        self.shared_pages.take(logical_len)
+    }
+
+    /// Bytes of vertex and index backings given up that the GPU may still read.
+    fn retained_bytes(&self) -> u64 {
+        self.vbib_retained_bytes.load(Ordering::Acquire)
+            + self.pending_retention_bytes
+            + self.shared_pages.waiting_bytes()
+    }
+
+    /// Bring the retained bytes below the cap before an allocation.
+    ///
+    /// Drains what has retired (cheap) and, if still over, forces a mid-frame submit and a GPU
+    /// wait so this frame's renames can retire and free. Bounds peak PE-heap retention well below
+    /// the OOM cliff.
+    #[inline]
+    fn make_room_under_cap(&mut self) -> Result<(), i32> {
+        if self.retention_cap_bytes == 0 || self.retained_bytes() < self.retention_cap_bytes {
+            return Ok(());
+        }
+        self.wait_for_room_under_cap()
+    }
+
+    #[inline(never)]
+    fn wait_for_room_under_cap(&mut self) -> Result<(), i32> {
+        self.perf.state_mut().bump_retention_cap_drain();
+        self.drain_retention_now()?;
+        self.reclaim_slots();
+        if self.retained_bytes() < self.retention_cap_bytes {
+            return Ok(());
+        }
+        self.perf.state_mut().bump_retention_cap_submit();
+        self.mid_frame_submit_for_retention()
+    }
+
     /// The box the pool had parked, else a fresh one from `source` once the cap leaves room.
     fn alloc_capped(
         &mut self,
@@ -2481,24 +2629,7 @@ impl DeviceInner {
             // arm reads hit=0 miss=0 rather than all-miss.
             self.perf.state_mut().bump_vbib_pool_miss();
         }
-        // Before allocating, if live VB/IB retention is at the cap, drain
-        // retired backings (cheap) and, if still over, force a mid-frame
-        // submit + GPU-wait so this frame's renames can retire and free.
-        // Bounds peak PE-heap retention well below the OOM cliff.
-        if self.retention_cap_bytes != 0 {
-            let retained =
-                self.vbib_retained_bytes.load(Ordering::Acquire) + self.pending_retention_bytes;
-            if retained >= self.retention_cap_bytes {
-                self.perf.state_mut().bump_retention_cap_drain();
-                self.drain_retention_now()?;
-                let after =
-                    self.vbib_retained_bytes.load(Ordering::Acquire) + self.pending_retention_bytes;
-                if after >= self.retention_cap_bytes {
-                    self.perf.state_mut().bump_retention_cap_submit();
-                    self.mid_frame_submit_for_retention()?;
-                }
-            }
-        }
+        self.make_room_under_cap()?;
         Ok(PageBox::new_uninit_in(source, logical_len))
     }
 
@@ -2666,12 +2797,14 @@ impl DeviceInner {
     /// never release those objects, once per device it recreates, so what takes
     /// address space goes here: the watch thread, the upload snapshots, the
     /// backings of buffers released while locked, whose frames have all retired,
-    /// and the open frame. The encoder's shutdown freed its recording storage.
+    /// the shared pages no held index buffer lies in, and the open frame. The
+    /// encoder's shutdown freed its recording storage.
     fn end_for_followers(&mut self) {
         self.flags.insert(DeviceFlags::ENDED);
         self.encoder.record_end();
         self.mem_watch.stop();
         self.released_while_locked = Vec::new();
+        *self.shared_pages = SharedPages::new(None);
         self.upload_snapshots =
             mtld3d_core::upload_snapshot::UploadSnapshots::new(PageSource::Global);
         self.back_buffers = BackBufferRing::new(VecDeque::new());
@@ -4289,6 +4422,7 @@ impl Direct3DDevice9 {
             perf: ApiPerfStorage::new(),
             pending_retention_bytes: 0,
             released_while_locked: Vec::new(),
+            shared_pages: Box::new(SharedPages::new(crate::platform::packed_heap())),
             retention_cap_bytes: info.config.vbib_retention_cap_bytes,
             max_fps: info.config.present_max_fps,
             config: info.config,
@@ -9024,25 +9158,32 @@ extern "system" fn device_create_index_buffer(
         "CreateIndexBuffer(len={length}, usage={usage:#x}, format={format}, pool={pool})"
     );
     warn_unused_usage_and_pool_once("IndexBuffer", usage, pool);
-    let Some(buffer) = Direct3DIndexBuffer9::new(&IndexBufferCreateInfo {
+    let map_mode = classify_map_mode(usage, pool);
+    let Some(backing) = dev.new_index_backing(map_mode, length as usize) else {
+        return refuse_unallocatable_staging("CreateIndexBuffer", ib);
+    };
+    let buffer = Direct3DIndexBuffer9::new(IndexBufferCreateInfo {
         device_inner: std::ptr::from_mut::<DeviceInner>(dev),
         length,
         usage,
         format,
         pool,
+        map_mode,
+        backing,
         draw_time_upload: dev.config().buffer_draw_time_upload,
-    }) else {
-        return refuse_unallocatable_staging("CreateIndexBuffer", ib);
-    };
-    // Queue the eager `MTLBuffer` wrap; same drain semantics as VB.
-    let inner = buffer.inner();
-    dev.push_buffer_warmup(VbibWarmupEntry {
-        buffer_id: inner.buffer_id(),
-        backing_ptr: inner.current_backing_ptr() as u64,
-        backing_len: inner.current_backing_len() as u64,
-        backing_generation: inner.current_backing_generation(),
-        map_mode: inner.map_mode(),
     });
+    // Queue the eager `MTLBuffer` wrap; same drain semantics as VB. A shared
+    // page's went out with the page.
+    let binding = buffer.inner().binding();
+    if binding.buffer == buffer.inner().buffer_id() {
+        dev.push_buffer_warmup(VbibWarmupEntry {
+            buffer_id: binding.buffer,
+            backing_ptr: binding.address as u64,
+            backing_len: binding.length as u64,
+            backing_generation: binding.generation,
+            map_mode,
+        });
+    }
     // SAFETY: vtable out-param; `ib` is *mut *mut c_void per IDirect3DDevice9 ABI.
     let buffer_ptr = Box::into_raw(Box::new(buffer));
     // SAFETY: `buffer_ptr` is a freshly created, live index buffer at refcount 1.
@@ -14487,7 +14628,8 @@ extern "system" fn device_draw_indexed_primitive(
             .recording_status()
             .map_or_else(|hr| hr, |()| D3D_OK);
     };
-    let Some(index_source) = snapshot_bound_index_source(dev, start_index, index_count) else {
+    let Some(index_source) = snapshot_bound_index_source(obj.inner(), start_index, index_count)
+    else {
         std::hint::cold_path();
         if let Err(hr) = obj.inner().recording_status() {
             return hr;
@@ -14561,6 +14703,24 @@ fn snapshot_bound_vertex_source(dev: &DeviceInner) -> Option<BoundVertices> {
         extra,
         stream0_freq: dev.bound_buffers().stream_freq(0),
     })
+}
+
+/// Send a shared page without a buffer in it to the encoder, which destroys its `MTLBuffer` first.
+///
+/// Counts it like [`DeviceInner::queue_vbib_retention`], whose fields it takes one by one because
+/// the shared pages are borrowed while they hand it out.
+fn retain_shared_page(
+    pending_bytes: &mut u64,
+    frame: &mut FrameData,
+    buffer_id: BufferId,
+    page_box: PageBox,
+) {
+    *pending_bytes += page_box.len() as u64;
+    frame.push_vbib_retention(PendingVbibRetention {
+        buffer_id,
+        page_box,
+        last_submit_seq: 0,
+    });
 }
 
 /// The vertex streams a draw reads: the bound declaration's, or stream 0 alone with none bound.
@@ -14638,7 +14798,7 @@ fn snapshot_stream_binding(bound: &BoundBuffers, stream: u32, seq: u64) -> Optio
 /// records the index bytes the draw reads, and collapses the draw's
 /// `start_index` into a byte offset.
 fn snapshot_bound_index_source(
-    dev: &DeviceInner,
+    dev: &mut DeviceInner,
     start_index: u32,
     index_count: u32,
 ) -> Option<IndexBuffer> {
@@ -14664,16 +14824,51 @@ fn snapshot_bound_index_source(
         }
     };
     let offset = start_index * index_stride;
-    inner.note_draw(dev, offset, index_count.saturating_mul(index_stride));
-    Some(IndexBuffer {
-        buffer: inner.buffer_id().raw(),
-        address: inner.current_backing_ptr() as u64,
-        length: inner.current_backing_len() as u64,
-        generation: inner.current_backing_generation(),
-        offset,
+    let size = index_count.saturating_mul(index_stride);
+    if inner.is_direct() {
+        let end = u64::from(start_index) + u64::from(index_count);
+        return Some(direct_index_source(
+            dev, inner, end, offset, size, index_type,
+        ));
+    }
+    inner.note_draw(dev, offset, size);
+    Some(index_record(&inner.own_binding(), offset, index_type))
+}
+
+/// The record of a draw that reads the indices before `end` from a `Direct` buffer.
+///
+/// A buffer in a shared page is read at its place there (`IndexBufferInner::draw_binding`). Out of
+/// line, so that the draws from all other buffers carry nothing of it.
+#[inline(never)]
+fn direct_index_source(
+    dev: &mut DeviceInner,
+    buffer: &mut IndexBufferInner,
+    end: u64,
+    offset: u32,
+    size: u32,
+    index_type: mtld3d_shared::mtl::IndexType,
+) -> IndexBuffer {
+    let binding = buffer.draw_binding(dev, end);
+    buffer.note_draw(dev, offset, size);
+    index_record(&binding, offset, index_type)
+}
+
+/// The record that reads indices at `offset` of the buffer behind `binding`.
+#[inline]
+const fn index_record(
+    binding: &BackingBinding,
+    offset: u32,
+    index_type: mtld3d_shared::mtl::IndexType,
+) -> IndexBuffer {
+    IndexBuffer {
+        buffer: binding.buffer.raw(),
+        address: binding.address as u64,
+        length: binding.length as u64,
+        generation: binding.generation,
+        offset: binding.offset + offset,
         kind: index_type as u8,
         reserved: [0; 3],
-    })
+    }
 }
 
 /// Copy `len` bytes of a `Draw*PrimitiveUP` vertex stream out of the user pointer.

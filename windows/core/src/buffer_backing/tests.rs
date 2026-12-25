@@ -18,6 +18,7 @@ use mtld3d_types::{
 };
 
 use super::*;
+use crate::shared_pages::SharedPages;
 
 /// A heap of `Staged` backings.
 const PACKED: Option<&'static (dyn GlobalAlloc + Sync)> = Some(&System);
@@ -445,5 +446,72 @@ fn a_read_back_copy_fills_a_partial_packed_backing() {
         let (own, slack) = b.as_slice().split_at(SMALL as usize);
         assert!(own.iter().all(|&byte| byte == 3));
         assert!(slack.iter().all(|&byte| byte == 0));
+    });
+}
+
+// ── backings in a shared page ──
+
+/// Two backings of [`SMALL`] bytes that lie one behind the other in a shared page, 7s and 9s.
+fn neighbours(_gauge: &MutexGuard<'static, ()>) -> [BufferBacking; 2] {
+    let mut pages = SharedPages::new(PACKED);
+    assert!(pages.add_page(SMALL as usize, None).is_some());
+    [7, 9].map(|value| {
+        let mut slot = pages.take(SMALL as usize).expect("the page has room");
+        slot.as_mut_slice()[..SMALL as usize].fill(value);
+        BufferBacking::new(slot, SMALL, BackingClass::Dynamic)
+    })
+}
+
+#[test]
+fn a_draw_binds_the_page_of_a_slot_and_any_other_backing_itself() {
+    with_gauge(|gauge| {
+        let own = BufferId::new_unique();
+        let [first, second] = neighbours(gauge);
+        let (one, two) = (first.binding(own), second.binding(own));
+        assert!(first.shares_page());
+        assert_ne!(one.buffer, own);
+        assert_eq!(one.buffer, two.buffer);
+        assert_eq!(one.address, two.address);
+        assert_eq!(one.generation, two.generation);
+        assert_eq!((one.length, two.length), (PAGE_SIZE, PAGE_SIZE));
+        assert_ne!(one.offset, two.offset);
+        assert_eq!(one.address + one.offset as usize, first.ptr());
+        assert_eq!(two.address + two.offset as usize, second.ptr());
+
+        let alone = backing(gauge, D3DUSAGE_DYNAMIC, D3DPOOL_DEFAULT);
+        let binding = alone.binding(own);
+        assert!(!alone.shares_page());
+        assert_eq!(binding.buffer, own);
+        assert_eq!((binding.address, binding.offset), (alone.ptr(), 0));
+        assert_eq!(binding.length, alone.padded_len());
+        assert_eq!(binding.generation, alone.generation());
+    });
+}
+
+#[test]
+fn a_read_past_a_slot_finds_zeros_and_not_the_next_buffer() {
+    with_gauge(|gauge| {
+        let [first, second] = neighbours(gauge);
+        assert_eq!(second.as_slice()[0], 9);
+        let across = first
+            .padded_bytes(SMALL as usize - 4, 1024)
+            .expect("inside a page");
+        assert_eq!(across[..4], [7; 4]);
+        assert!(across[4..].iter().all(|&byte| byte == 0));
+    });
+}
+
+#[test]
+fn only_a_backing_in_a_shared_page_reports_a_write_past_its_end() {
+    with_gauge(|gauge| {
+        let [mut first, second] = neighbours(gauge);
+        assert!(!first.is_overrun());
+        first.as_mut_slice()[SMALL as usize] = 1;
+        assert!(first.is_overrun());
+        assert!(!second.is_overrun());
+
+        let mut alone = backing(gauge, D3DUSAGE_DYNAMIC, D3DPOOL_DEFAULT);
+        alone.as_mut_slice()[SMALL as usize] = 1;
+        assert!(!alone.is_overrun());
     });
 }

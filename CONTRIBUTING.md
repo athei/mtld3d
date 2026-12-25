@@ -589,14 +589,19 @@ machine moves the numbers by itself; run it when a verdict looks surprising.
 
 Run `make bench-ab BASE=origin/main` with the default `BENCH_SET=wow` before
 merging a change that can reasonably be expected to change performance, and put
-the summary line in the pull request's verification. The `wow` set is the two
-World of Warcraft frames, the EVENT-query throttle under the game's settings
-and under the D3D9 defaults, the per-call API cost, and the buffer-lock and
-texture-streaming benchmarks at the game's rates. A leg's round is one
-process that runs all seven in libtest's order, the same in both legs, each
-on a device of its own: about a second for Wine's start, then per benchmark
-about 4.5 s for its device, the warm-up, untimed frames until its second perf
-window opens two seconds after its first frame, and that one window
+the summary line in the pull request's verification.
+
+A change to a device entry point, to the API lock's guard or to the draw path
+always needs that run, with the default i686 build: a frame makes thousands of
+these calls, so a few instructions in each show in its time.
+
+The `wow` set is the two World of Warcraft frames, the EVENT-query throttle
+under the game's settings and under the D3D9 defaults, the per-call API cost,
+and the buffer-lock and texture-streaming benchmarks at the game's rates. A
+leg's round is one process that runs all seven in libtest's order, the same in
+both legs, each on a device of its own: about a second for Wine's start, then
+per benchmark about 4.5 s for its device, the warm-up, untimed frames until its
+second perf window opens two seconds after its first frame, and that one window
 measured. So a round of one leg takes about 33 s and the default five rounds
 of both legs about 5.5 minutes, the unmeasured round of both legs before
 them about another minute, the four shape runs under half a minute and the

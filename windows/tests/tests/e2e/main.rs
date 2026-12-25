@@ -85,6 +85,7 @@ mod same_size_reset;
 mod samplers;
 mod sampling_views;
 mod shaders;
+mod shared_index_pages;
 mod smoke;
 mod software_vertex_processing;
 mod state_block;

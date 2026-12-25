@@ -101,6 +101,11 @@ impl ApiLock {
     }
 
     /// Release one level; at depth zero the lock empties and one waiter wakes.
+    ///
+    /// Not inlined: every entry point drops a guard, also on a device without
+    /// a lock, and as part of the drop this would save its registers ahead of
+    /// the null test there.
+    #[inline(never)]
     fn leave(&self) {
         let mut holder = self.holder.lock().unwrap_or_else(PoisonError::into_inner);
         holder.depth -= 1;
@@ -159,6 +164,7 @@ impl ApiGuard {
 }
 
 impl Drop for ApiGuard {
+    #[inline]
     fn drop(&mut self) {
         if self.lock.is_null() {
             return;
