@@ -266,20 +266,21 @@ impl IndexBufferInner {
         self.backing.binding(self.buffer_id)
     }
 
-    /// What a draw binds that reads the indices before `end`.
+    /// Whether the GPU reads the CPU backing in place. Only such a backing can be a slot.
     #[inline]
-    pub fn draw_binding(&mut self, dev: &mut DeviceInner, end: u64) -> BackingBinding {
-        if self.backing.shares_page() {
-            self.shared_draw_binding(dev, end)
-        } else {
-            self.backing.own_binding(self.buffer_id)
-        }
+    pub const fn is_direct(&self) -> bool {
+        matches!(self.map_mode, BufferMapMode::Direct)
     }
 
-    /// [`Self::draw_binding`] of a buffer in a shared page, out of the way of all others.
-    #[inline(never)]
-    fn shared_draw_binding(&mut self, dev: &mut DeviceInner, end: u64) -> BackingBinding {
-        if self.index_bytes_before(end) > u64::from(self.length) {
+    /// [`Self::binding`] of a buffer that is not `Direct`.
+    #[inline]
+    pub fn own_binding(&self) -> BackingBinding {
+        self.backing.own_binding(self.buffer_id)
+    }
+
+    /// What a draw binds that reads the indices before `end`.
+    pub fn draw_binding(&mut self, dev: &mut DeviceInner, end: u64) -> BackingBinding {
+        if self.backing.shares_page() && self.index_bytes_before(end) > u64::from(self.length) {
             self.binding_past_end(dev)
         } else {
             self.binding()
@@ -354,7 +355,7 @@ impl IndexBufferInner {
     /// reads the GPU's progress.
     pub fn note_draw(&mut self, dev: &DeviceInner, offset: u32, size: u32) {
         let seq = dev.current_seq();
-        if matches!(self.map_mode, BufferMapMode::Direct) {
+        if self.is_direct() {
             self.pending_reads.note(seq, offset, size, self.length);
         }
         if seq > self.last_submit_seq {

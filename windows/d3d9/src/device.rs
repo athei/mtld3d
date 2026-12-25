@@ -29,7 +29,7 @@ mod mem_watch;
 use mtld3d_core::{
     api_lock::{ApiGuard, ApiLock},
     back_buffer_ring::{BackBufferRing, BackBufferTextures},
-    buffer_backing::new_backing,
+    buffer_backing::{BackingBinding, new_backing},
     buffer_rename::{BufferMapMode, classify_map_mode},
     caps,
     config::Mtld3dConfig,
@@ -128,7 +128,7 @@ use super::{
         ColorFillTarget, EncoderThread, FrameData, FrameInit, SubmitFence, TextureInfo,
         VbibWarmupEntry,
     },
-    index_buffer::{Direct3DIndexBuffer9, IndexBufferCreateInfo},
+    index_buffer::{Direct3DIndexBuffer9, IndexBufferCreateInfo, IndexBufferInner},
     null_out,
     pixel_shader::Direct3DPixelShader9,
     private_interface::{FrontendHold, PrivateOps},
@@ -14796,8 +14796,7 @@ fn snapshot_stream_binding(bound: &BoundBuffers, stream: u32, seq: u64) -> Optio
 ///
 /// Mirrors `snapshot_bound_vertex_source`: stamps the current submit seq,
 /// records the index bytes the draw reads, and collapses the draw's
-/// `start_index` into a byte offset. A buffer in a shared page is read at its
-/// place there (`IndexBufferInner::draw_binding`).
+/// `start_index` into a byte offset.
 fn snapshot_bound_index_source(
     dev: &mut DeviceInner,
     start_index: u32,
@@ -14825,9 +14824,43 @@ fn snapshot_bound_index_source(
         }
     };
     let offset = start_index * index_stride;
-    let binding = inner.draw_binding(dev, u64::from(start_index) + u64::from(index_count));
-    inner.note_draw(dev, offset, index_count.saturating_mul(index_stride));
-    Some(IndexBuffer {
+    let size = index_count.saturating_mul(index_stride);
+    if inner.is_direct() {
+        let end = u64::from(start_index) + u64::from(index_count);
+        return Some(direct_index_source(
+            dev, inner, end, offset, size, index_type,
+        ));
+    }
+    inner.note_draw(dev, offset, size);
+    Some(index_record(&inner.own_binding(), offset, index_type))
+}
+
+/// The record of a draw that reads the indices before `end` from a `Direct` buffer.
+///
+/// A buffer in a shared page is read at its place there (`IndexBufferInner::draw_binding`). Out of
+/// line, so that the draws from all other buffers carry nothing of it.
+#[inline(never)]
+fn direct_index_source(
+    dev: &mut DeviceInner,
+    buffer: &mut IndexBufferInner,
+    end: u64,
+    offset: u32,
+    size: u32,
+    index_type: mtld3d_shared::mtl::IndexType,
+) -> IndexBuffer {
+    let binding = buffer.draw_binding(dev, end);
+    buffer.note_draw(dev, offset, size);
+    index_record(&binding, offset, index_type)
+}
+
+/// The record that reads indices at `offset` of the buffer behind `binding`.
+#[inline]
+const fn index_record(
+    binding: &BackingBinding,
+    offset: u32,
+    index_type: mtld3d_shared::mtl::IndexType,
+) -> IndexBuffer {
+    IndexBuffer {
         buffer: binding.buffer.raw(),
         address: binding.address as u64,
         length: binding.length as u64,
@@ -14835,7 +14868,7 @@ fn snapshot_bound_index_source(
         offset: binding.offset + offset,
         kind: index_type as u8,
         reserved: [0; 3],
-    })
+    }
 }
 
 /// Copy `len` bytes of a `Draw*PrimitiveUP` vertex stream out of the user pointer.
