@@ -610,8 +610,8 @@ pub struct DeviceInner {
     ///
     /// Mirrors `coherent_seq`'s sharing. The encoder `fetch_add`s on intake
     /// and `fetch_sub`s on drain; the API thread reads it in
-    /// `alloc_capped` to cap retention before a rename burst
-    /// balloons PE-heap usage into 32-bit OOM territory.
+    /// `make_room_under_cap` to cap retention before a burst of renames or
+    /// of released buffers balloons PE-heap usage into 32-bit OOM territory.
     vbib_retained_bytes: Arc<AtomicU64>,
     /// Address-space watch state: this device's present-sampling counter and its watch thread.
     ///
@@ -673,9 +673,10 @@ pub struct DeviceInner {
     /// Proactive retention cap in bytes.
     ///
     /// When `vbib_retained_bytes + pending_retention_bytes` reaches this,
-    /// `alloc_capped` drains (and, if still over, mid-frame-submits +
-    /// GPU-waits) before allocating, bounding peak PE-heap retention. This is
-    /// the only bound on retained bytes; `0` removes it entirely.
+    /// `make_room_under_cap` drains (and, if still over, mid-frame-submits +
+    /// GPU-waits) before a rename or an upload allocates and before a vertex or
+    /// index buffer is created, bounding peak PE-heap retention. This is the
+    /// only bound on retained bytes; `0` removes it entirely.
     retention_cap_bytes: u64,
     /// The configuration of the `IDirect3D9` that created this device.
     ///

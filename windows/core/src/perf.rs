@@ -989,7 +989,7 @@ struct FrameCounters {
     /// excluded: handing those back in place is the specified behaviour.
     /// So are index buffers, which keep the specified behaviour here.
     vbib_write_in_place_contended: u32,
-    /// VB/IB rename allocs that found retained bytes at the cap.
+    /// VB/IB rename and upload allocs and buffer creates that found retained bytes at the cap.
     ///
     /// Each one paid a cheap `DrainRetiredNow` round-trip before
     /// allocating.

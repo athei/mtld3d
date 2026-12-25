@@ -1345,6 +1345,9 @@ const CREATE_RELEASE_CHILD_NAME: &str = "buffer-create-release.exe";
 /// buffers and does nothing else, so no upload and no rename checks the cap.
 /// By the encoder's record of each release, no submission may carry more than
 /// the cap: the create after the buffer that reaches it submits the frame.
+/// Nor may the frame be in more than one part above the four that takes. A
+/// released buffer that stayed counted after its submission would keep the
+/// cap reached, and every later create would submit and wait for the GPU.
 #[test]
 fn buffers_released_without_an_upload_are_submitted_at_the_retention_cap() {
     if running_as(CREATE_RELEASE_CHILD_NAME) {
@@ -1365,7 +1368,12 @@ fn create_release_workload() {
     for _ in 0..UNWRITTEN_PAIRS {
         drop(unwritten_pair(&h));
     }
-    check_released_per_submission(&h, 2 * UNWRITTEN_PAIRS, UNWRITTEN_PER_CAP);
+    let parts = check_released_per_submission(&h, 2 * UNWRITTEN_PAIRS, UNWRITTEN_PER_CAP);
+    let needed = 2 * UNWRITTEN_PAIRS / UNWRITTEN_PER_CAP;
+    assert!(
+        parts <= needed + 1,
+        "the frame was submitted in {parts} parts where the cap asks for {needed}"
+    );
 }
 
 /// A managed vertex buffer and a managed index buffer.
@@ -1377,7 +1385,9 @@ fn unwritten_pair(h: &Harness) -> (VertexBuffer<'_>, IndexBuffer<'_>) {
 }
 
 /// Present, and check that no submission carried more than `limit` of the `released` buffers.
-fn check_released_per_submission(h: &Harness, released: usize, limit: usize) {
+///
+/// Returns how many submissions carried some.
+fn check_released_per_submission(h: &Harness, released: usize, limit: usize) -> usize {
     h.render_once(BLUE, |_| {});
     let _ = h.read_pixel(1, 1);
     let mut submissions: BTreeMap<u64, usize> = BTreeMap::new();
@@ -1388,6 +1398,7 @@ fn check_released_per_submission(h: &Harness, released: usize, limit: usize) {
         submissions.values().all(|&carried| carried <= limit),
         "released buffers per submission, at most {limit} allowed: {submissions:?}"
     );
+    submissions.len()
 }
 
 /// The executable name the test of releases after an upload runs its workload under.
