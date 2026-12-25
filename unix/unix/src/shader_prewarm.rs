@@ -72,8 +72,8 @@ fn run(
     }
     let started = Instant::now();
 
+    // The API side logged why there is no path when it resolved it.
     let Some(path) = cache_path else {
-        mtld3d_shared::log_once_warn!(target: LOG_TARGET, "shader_cache: no cache path, prewarm disabled");
         return Some(WarmCache::empty());
     };
 
