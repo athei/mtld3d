@@ -1,0 +1,325 @@
+//! A device its own window's messages end while the layer is changing the display mode.
+//!
+//! A display mode change sends `WM_DISPLAYCHANGE` to every top-level window
+//! before it returns, so a game's handler runs inside the `Reset`, the
+//! `Release` or the message dispatch that made the change. These handlers
+//! release the device to zero there and overwrite the memory it freed, so
+//! whatever the layer still reads of the device afterwards is 0xFF, and what
+//! it writes shows in the overwritten memory.
+
+use std::{
+    cell::Cell,
+    sync::{
+        Barrier,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use mtld3d_tests::{
+    Harness, HarnessConfig, VertexBuffer, WindowStyle, assert_pixel_eq,
+    os::{
+        HarnessWin32, Rect, WM_ACTIVATEAPP, WM_DISPLAYCHANGE, current_display_mode,
+        enumerate_display_sizes, pump_until_quiet, registry_display_mode, run_at_next_message,
+        set_window_pos, window_rect,
+    },
+    spawn_scoped,
+};
+use mtld3d_types::{
+    D3D_OK, D3DCREATE_HARDWARE_VERTEXPROCESSING, D3DCREATE_MULTITHREADED, D3DERR_INVALIDCALL,
+    D3DFMT_A8R8G8B8, D3DFVF_XYZ, D3DPOOL_DEFAULT, D3DPOOL_MANAGED,
+};
+
+use super::device::{display_lists_640x480, fullscreen_params};
+use crate::{
+    device::{PRIVATE_LOG_FILTER, run_in_private_log_child, running_as},
+    multi_device::{multithreaded_device, overwrite_freed_device_memory, overwriting_blocks},
+};
+
+/// How long a second thread's `Release` may take once the `Reset` it waited for is through.
+const RELEASE_LIMIT: Duration = Duration::from_secs(10);
+
+/// Where the top edge of the window under test is before fullscreen.
+///
+/// Well inside the work area: `AppKit` moves a shown window that overlaps the
+/// menu bar below it, and the window hears of that when it takes its messages.
+const WINDOW_TOP: i32 = 200;
+
+/// Run `workload` in a copy of this executable named `child_name`.
+///
+/// The child takes the display mode itself, so the parent does not hold it.
+fn in_child(child_name: &str, workload: impl FnOnce()) {
+    if !running_as(child_name) {
+        run_in_private_log_child(child_name, PRIVATE_LOG_FILTER);
+    } else if display_lists_640x480() {
+        workload();
+    }
+}
+
+/// What stays while the device under test ends in a message.
+struct Bystander {
+    /// Another device, whose buffer reuses the memory the first one frees.
+    other: &'static Harness,
+    memory: &'static VertexBuffer<'static>,
+    /// The window of the device under test and its rect before fullscreen.
+    window: usize,
+    rect: Rect,
+    /// Set once the handler has released the device.
+    released: &'static Cell<bool>,
+}
+
+impl Bystander {
+    /// Take the display mode for this process, then place `window` and note where it is.
+    fn new(window: usize) -> Self {
+        let other: &'static Harness = Box::leak(Box::new(multithreaded_device(64, 64, 0)));
+        other.hold_display_mode();
+        let memory = Box::leak(Box::new(other.create_vertex_buffer(
+            64,
+            0,
+            D3DFVF_XYZ,
+            D3DPOOL_DEFAULT,
+        )));
+        let rect = window_rect(window);
+        set_window_pos(
+            window,
+            rect.left,
+            WINDOW_TOP,
+            rect.right - rect.left,
+            rect.bottom - rect.top,
+        );
+        Self {
+            other,
+            memory,
+            window,
+            rect: window_rect(window),
+            released: Box::leak(Box::default()),
+        }
+    }
+
+    /// Have the window's next `WM_DISPLAYCHANGE` run `end_device`, then overwrite what it freed.
+    fn end_at_display_change(&self, end_device: impl FnOnce() + 'static) {
+        let (memory, released) = (self.memory, self.released);
+        run_at_next_message(self.window, WM_DISPLAYCHANGE, move || {
+            end_device();
+            overwrite_freed_device_memory(memory);
+            released.set(true);
+        });
+    }
+
+    /// The device ended in the message, gave display and window back, and was not used since.
+    fn check_ended(&self) {
+        assert!(
+            self.released.get(),
+            "no WM_DISPLAYCHANGE reached the window, so nothing was checked"
+        );
+        for (guid, len) in overwriting_blocks() {
+            let mut block = vec![0_u8; len];
+            let (hr, _) = self.memory.get_private_data(&guid, Some(&mut block));
+            assert_eq!(hr, D3D_OK, "GetPrivateData");
+            assert!(
+                block.iter().all(|&byte| byte == 0xFF),
+                "the layer wrote into memory the device had freed"
+            );
+        }
+        self.check_given_back();
+    }
+
+    /// The display mode and the window are as they were, and the other device renders.
+    fn check_given_back(&self) {
+        const GREEN: u32 = 0xFF00_FF00;
+        assert_eq!(
+            current_display_mode(),
+            registry_display_mode(),
+            "the end of the device puts the display mode back"
+        );
+        assert_eq!(window_rect(self.window), self.rect, "and the window's rect");
+        self.other.render_once(GREEN, |_| {});
+        assert_pixel_eq(self.other.read_pixel(1, 1), GREEN, "the other device");
+    }
+}
+
+/// A windowed device on a framed window, leaked: a handler of its window ends it.
+fn device_to_end(behavior_flags: u32) -> &'static Harness {
+    Box::leak(Box::new(Harness::create(&HarnessConfig {
+        window_style: WindowStyle::Framed,
+        behavior_flags,
+        ..HarnessConfig::default()
+    })))
+}
+
+/// `Reset` to fullscreen at `width`x`height`, the display mode being held already.
+fn reset_to_fullscreen(h: &Harness, width: u32, height: u32) -> i32 {
+    h.reset_params_under_held_mode(&mut fullscreen_params(h.hwnd(), width, height))
+}
+
+/// A game that releases its device in the message of its own fullscreen `Reset`.
+#[test]
+fn a_device_released_in_a_message_of_its_reset_ends_after_the_reset() {
+    in_child("reset-release.exe", || {
+        let h = device_to_end(D3DCREATE_HARDWARE_VERTEXPROCESSING);
+        let bystander = Bystander::new(h.hwnd());
+        bystander.end_at_display_change(move || {
+            assert_eq!(h.release_device(), 0, "the last Release");
+        });
+        assert_eq!(
+            reset_to_fullscreen(h, 640, 480),
+            D3DERR_INVALIDCALL,
+            "Reset of a device that ended in it"
+        );
+        bystander.check_ended();
+    });
+}
+
+/// The handler of one `Reset`'s message makes another, whose own message releases the device.
+///
+/// Both calls are still running then, so the device outlasts the inner one
+/// as well as the outer.
+#[test]
+fn a_device_released_in_a_message_of_a_nested_reset_ends_after_the_outer_reset() {
+    in_child("reset-nested-release.exe", || {
+        if !enumerate_display_sizes().contains(&(800, 600)) {
+            return;
+        }
+        let h = device_to_end(D3DCREATE_HARDWARE_VERTEXPROCESSING);
+        let bystander: &'static Bystander = Box::leak(Box::new(Bystander::new(h.hwnd())));
+        run_at_next_message(h.hwnd(), WM_DISPLAYCHANGE, move || {
+            bystander.end_at_display_change(move || {
+                assert_eq!(h.release_device(), 0, "the last Release");
+            });
+            assert_eq!(
+                reset_to_fullscreen(h, 800, 600),
+                D3DERR_INVALIDCALL,
+                "the inner Reset"
+            );
+        });
+        assert_eq!(
+            reset_to_fullscreen(h, 640, 480),
+            D3DERR_INVALIDCALL,
+            "the outer Reset"
+        );
+        bystander.check_ended();
+    });
+}
+
+/// Another thread's `Release` waits for the `Reset` on a multithreaded device, then ends it.
+#[test]
+fn a_release_on_another_thread_waits_for_the_reset() {
+    in_child("reset-thread-release.exe", || {
+        let h = device_to_end(D3DCREATE_HARDWARE_VERTEXPROCESSING | D3DCREATE_MULTITHREADED);
+        let bystander = Bystander::new(h.hwnd());
+        let in_reset: &'static Barrier = Box::leak(Box::new(Barrier::new(2)));
+        let released: &'static AtomicBool = Box::leak(Box::default());
+        run_at_next_message(h.hwnd(), WM_DISPLAYCHANGE, move || {
+            in_reset.wait();
+            // Time for the other thread to reach its Release.
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(
+                !released.load(Ordering::Acquire),
+                "the Release returned while the Reset ran"
+            );
+        });
+        let shared = h.shared();
+        std::thread::scope(|scope| {
+            let release = spawn_scoped(scope, move || {
+                in_reset.wait();
+                let left = shared.release();
+                released.store(true, Ordering::Release);
+                left
+            });
+            assert_eq!(reset_to_fullscreen(h, 640, 480), D3D_OK, "Reset");
+            // The end of the device moves this thread's window, which has to
+            // answer the messages that sends.
+            let start = Instant::now();
+            while !released.load(Ordering::Acquire) && start.elapsed() < RELEASE_LIMIT {
+                assert!(
+                    pump_until_quiet(Duration::from_millis(20), Duration::from_secs(1)),
+                    "no WM_QUIT"
+                );
+            }
+            assert!(released.load(Ordering::Acquire), "the Release never ended");
+            let left = release.join().expect("the releasing thread returns");
+            assert_eq!(left, 0, "the last Release");
+        });
+        bystander.check_given_back();
+    });
+}
+
+/// A game that releases its device when the display mode comes back with the activation.
+#[test]
+fn a_device_released_while_its_mode_is_set_again_ends_after_that() {
+    in_child("reactivate-release.exe", || {
+        let h = device_to_end(D3DCREATE_HARDWARE_VERTEXPROCESSING);
+        let bystander = Bystander::new(h.hwnd());
+        assert_eq!(reset_to_fullscreen(h, 640, 480), D3D_OK, "Reset");
+        h.send_window_message(WM_ACTIVATEAPP, 0, 0);
+        assert_eq!(
+            current_display_mode(),
+            registry_display_mode(),
+            "WM_ACTIVATEAPP FALSE puts the display mode back"
+        );
+        bystander.end_at_display_change(move || {
+            assert_eq!(h.release_device(), 0, "the last Release");
+        });
+        h.send_window_message(WM_ACTIVATEAPP, 1, 0);
+        assert!(h.pump(), "no WM_QUIT expected");
+        bystander.check_ended();
+    });
+}
+
+/// The `Release` that leaves a device to its texture gives the mode back, and the texture goes.
+#[test]
+fn a_texture_released_while_its_device_leaves_fullscreen_ends_the_device_after_that() {
+    in_child("settle-release.exe", || {
+        let h = device_to_end(D3DCREATE_HARDWARE_VERTEXPROCESSING);
+        let bystander = Bystander::new(h.hwnd());
+        let texture = h.create_texture(4, 4, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED);
+        assert_eq!(reset_to_fullscreen(h, 640, 480), D3D_OK, "Reset");
+        bystander.end_at_display_change(move || drop(texture));
+        assert_eq!(
+            h.release_device(),
+            1,
+            "the texture held the device at the Release"
+        );
+        bystander.check_ended();
+    });
+}
+
+/// [`a_device_released_in_a_message_of_its_reset_ends_after_the_reset`] through Direct3D 8.
+///
+/// The frontend's own device goes with the D3D9 one, and its `Reset` is
+/// still running as well.
+#[cfg(target_arch = "x86")]
+#[test]
+fn a_d3d8_device_released_in_a_message_of_its_reset_ends_after_the_reset() {
+    use core::ffi::c_void;
+
+    use mtld3d_tests::deref_vtbl;
+    use mtld3d_types::{D3DPRESENT_PARAMETERS8, IDirect3DDevice8Vtbl, IUnknownVtbl8};
+
+    use crate::d3d8::{Device8, windowed_params};
+
+    in_child("reset-release-d3d8.exe", || {
+        let d = Device8::new();
+        let device: *mut c_void = d.device;
+        let bystander = Bystander::new(d.window);
+        bystander.end_at_display_change(move || {
+            // SAFETY: the device is live until this, its last `Release`.
+            let vtbl = unsafe { deref_vtbl::<IUnknownVtbl8>(device) };
+            // SAFETY: as above.
+            assert_eq!(unsafe { (vtbl.release)(device) }, 0, "the last Release");
+        });
+        let mut params = D3DPRESENT_PARAMETERS8 {
+            back_buffer_width: 640,
+            back_buffer_height: 480,
+            windowed: 0,
+            ..windowed_params(d.window)
+        };
+        // SAFETY: the device is live at the call.
+        let vtbl = unsafe { deref_vtbl::<IDirect3DDevice8Vtbl>(device) };
+        // SAFETY: as above; `params` is writable for the call.
+        let hr = unsafe { (vtbl.reset)(device, &raw mut params) };
+        assert_eq!(hr, D3DERR_INVALIDCALL, "Reset of a device that ended in it");
+        bystander.check_ended();
+        d.finish_ended();
+    });
+}

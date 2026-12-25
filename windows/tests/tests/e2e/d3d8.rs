@@ -66,7 +66,8 @@ pub struct Device8 {
     d3d: *mut c_void,
     /// The `IDirect3DDevice8`, live until [`Self::finish`].
     pub device: *mut c_void,
-    window: usize,
+    /// The window the device was made on.
+    pub window: usize,
 }
 
 impl Device8 {
@@ -273,7 +274,7 @@ impl Device8 {
 }
 
 /// Present parameters for a `SIZE`-square windowed back buffer on `window`.
-const fn windowed_params(window: usize) -> D3DPRESENT_PARAMETERS8 {
+pub const fn windowed_params(window: usize) -> D3DPRESENT_PARAMETERS8 {
     D3DPRESENT_PARAMETERS8 {
         back_buffer_width: SIZE,
         back_buffer_height: SIZE,
