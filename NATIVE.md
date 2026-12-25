@@ -387,8 +387,9 @@ default. In a native host:
   bundle is `Contents/MacOS`.
 - When that directory cannot be written, the log goes to stderr, as the
   comment on `log.dir` says, and the library runs without the cache, which it
-  logs. Set `log.dir` to an absolute directory the host owns. The cache file
-  has no other location; `shaderCache.enable` turns the cache off.
+  logs. Set `log.dir` and `shaderCache.dir` to absolute directories the host
+  owns. An app bundle needs both even where it can be written: a file added
+  under `Contents/MacOS` breaks the bundle's code signature.
 - The log file is `<stem>-<pid>.log`, where `<stem>` is the host
   executable's file name up to its last dot: `My.Game` logs as
   `My-<pid>.log`.

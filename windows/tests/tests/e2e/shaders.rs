@@ -21,8 +21,8 @@ use mtld3d_types::{
 };
 
 use super::device::{
-    PRIVATE_LOG_FILTER, await_logged_lines, run_child_keeping_logs, run_in_private_log_child,
-    running_as,
+    PRIVATE_LOG_FILTER, await_logged_lines, logged_lines, run_child_keeping_logs,
+    run_in_private_log_child, running_as,
 };
 
 /// `vs_2_0`: `dcl_position v0; mov oPos, v0;`
@@ -668,6 +668,149 @@ fn body_share_workload() {
         before_draw,
         "pre-warmed shaders append no record"
     );
+}
+
+#[test]
+fn shader_cache_dir_holds_the_cache() {
+    /// The copy of the test executable that names a shader cache directory.
+    const CHILD_NAME: &str = "shader-cache-dir.exe";
+
+    if running_as(CHILD_NAME) {
+        shader_cache_dir_workload();
+        return;
+    }
+    // A copy alone in a directory of its own, so whatever lands beside the
+    // executable is this workload's.
+    run_in_private_log_child(CHILD_NAME, PRIVATE_LOG_FILTER);
+}
+
+/// Record a cache in a directory that does not exist yet, and none beside the executable.
+///
+/// Two later devices, alive at once and naming that directory by its
+/// relative path and by its absolute one with a trailing slash, pre-warm
+/// from it and append nothing. A device whose directory cannot be created,
+/// since a file has its name, or whose directory refuses the lock file, draws
+/// without a cache, says so in one line and leaves none beside the executable
+/// either. One with the cache off does not create the directory it names.
+fn shader_cache_dir_workload() {
+    const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+    let exe = std::env::current_exe().expect("resolve test executable");
+    let exe_dir = exe.parent().expect("test executable has a parent");
+    let beside = [
+        exe_dir.join("mtld3d_shaders.bin"),
+        exe_dir.join("mtld3d_shaders.bin.lock"),
+    ];
+
+    let named = Harness::with_config("shaderCache.enable=true;shaderCache.dir=cache/gemälde");
+    assert_eq!(
+        draw_with_pixel_shader(&named, &PS_BC, RED),
+        0xFFFF_0000,
+        "draw with a named cache directory"
+    );
+    assert_eq!(named.release_device(), 0, "release first device");
+    let cache = exe_dir.join("cache/gemälde/mtld3d_shaders.bin");
+    // Before `load` below, which would create the lock itself.
+    assert!(
+        exe_dir
+            .join("cache/gemälde/mtld3d_shaders.bin.lock")
+            .exists(),
+        "the lock is beside the cache it guards"
+    );
+    let load = || {
+        let mtld3d_core::shader_cache::CacheLoad::Current(records) =
+            mtld3d_core::shader_cache::load(&cache).expect("load the cache from its directory")
+        else {
+            panic!("the device left no current cache in the directory it was given");
+        };
+        records
+    };
+    let records = load();
+    assert_eq!(records.shaders.len(), 2, "one VS and one PS recorded");
+    assert_eq!(records.pipelines.len(), 1, "one pipeline recorded");
+
+    let plain = Harness::with_config("shaderCache.enable=true;shaderCache.dir=cache/gemälde");
+    let absolute = Harness::with_config(
+        format!(
+            "shaderCache.enable=true;shaderCache.dir={}/",
+            exe_dir.join("cache/gemälde").display()
+        )
+        .leak(),
+    );
+    for h in [&plain, &absolute] {
+        assert_eq!(
+            draw_with_pixel_shader(h, &PS_BC, RED),
+            0xFFFF_0000,
+            "draw with a cache two devices share"
+        );
+    }
+    let summaries = await_logged_lines(" pre-warmed in ", 2);
+    assert!(
+        summaries
+            .iter()
+            .all(|line| line.contains("shaders:    2 pre-warmed in ")),
+        "both devices pre-warm from the named directory: {summaries:?}"
+    );
+    assert_eq!(plain.release_device(), 0, "release second device");
+    assert_eq!(absolute.release_device(), 0, "release third device");
+    let records = load();
+    assert_eq!(records.shaders.len(), 2, "no shader recorded again");
+    assert_eq!(records.pipelines.len(), 1, "no pipeline recorded again");
+    assert!(
+        !records.needs_compaction,
+        "pre-warmed draws append no record"
+    );
+
+    std::fs::write(exe_dir.join("taken"), b"").expect("create the file in the way");
+    let blocked = Harness::with_config("shaderCache.enable=true;shaderCache.dir=taken");
+    assert_eq!(
+        draw_with_pixel_shader(&blocked, &PS_BC, RED),
+        0xFFFF_0000,
+        "draw without a usable cache directory"
+    );
+    assert_eq!(blocked.release_device(), 0, "release fourth device");
+    let _ = await_logged_lines("encoder: shader cache: cannot create", 1);
+    let cache_warnings = || -> Vec<_> {
+        logged_lines(" WARN ")
+            .into_iter()
+            .filter(|line| line.contains("shader cache") || line.contains("shader_cache"))
+            .collect()
+    };
+    let warnings = cache_warnings();
+    assert_eq!(warnings.len(), 1, "one line says so: {warnings:?}");
+
+    // A directory where the lock file belongs refuses the open on every
+    // platform, as a directory without write permission does.
+    std::fs::create_dir_all(exe_dir.join("refused/mtld3d_shaders.bin.lock"))
+        .expect("create the directory in the way");
+    let refused = Harness::with_config("shaderCache.enable=true;shaderCache.dir=refused");
+    assert_eq!(
+        draw_with_pixel_shader(&refused, &PS_BC, RED),
+        0xFFFF_0000,
+        "draw with a cache directory that takes no file"
+    );
+    assert_eq!(refused.release_device(), 0, "release fifth device");
+    let _ = await_logged_lines("failed, cache disabled: ", 1);
+    let warnings = cache_warnings();
+    assert_eq!(warnings.len(), 2, "one more line says so: {warnings:?}");
+    assert!(
+        !exe_dir.join("refused/mtld3d_shaders.bin").exists(),
+        "a cache that cannot be locked is not written"
+    );
+
+    let off = Harness::with_config("shaderCache.enable=false;shaderCache.dir=unused");
+    assert_eq!(
+        draw_with_pixel_shader(&off, &PS_BC, RED),
+        0xFFFF_0000,
+        "draw with the cache off"
+    );
+    assert_eq!(off.release_device(), 0, "release sixth device");
+    assert!(
+        !exe_dir.join("unused").exists(),
+        "a cache that is off creates no directory"
+    );
+    for path in &beside {
+        assert!(!path.exists(), "{} was written", path.display());
+    }
 }
 
 #[test]

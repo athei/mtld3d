@@ -37,9 +37,10 @@ and no game breaks, speed wins. Those trades are listed in
   Asynchronous compilation is on by default. Turned off, those draws wait
   with the rest.
 - **Shader cache.** On by default. Translated shaders and pipelines are kept
-  in a file next to the game and built again before the first frame of the
-  next launch, so combinations seen before do not compile during play.
-  Turned off, every launch compiles on first use.
+  in a file, next to the game unless `shaderCache.dir` names another
+  directory, and built again before the first frame of the next launch, so
+  combinations seen before do not compile during play. Turned off, every
+  launch compiles on first use.
 - **Frame pacing.** Vsync and the frame cap both use Metal's minimum-duration
   present. Unlike pacing the game's thread or enabling display sync on the
   Metal layer, this works with ProMotion: the panel follows whatever rate the

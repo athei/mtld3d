@@ -1,6 +1,7 @@
 //! Shader and render-pipeline cache prewarm thread.
 //!
-//! Spawned once at `CreateDevice`, reads `<host-exe-dir>/mtld3d_shaders.bin`,
+//! Spawned once at `CreateDevice`, reads `mtld3d_shaders.bin` at the path
+//! the API side resolved (`shaderCache.dir`, or beside the host executable),
 //! recreates every valid shader library, one per distinct body however many
 //! records emit it, and every render pipeline, and ships the
 //! resulting device-local handles to the encoder over a dedicated one-shot
@@ -71,8 +72,8 @@ fn run(
     }
     let started = Instant::now();
 
+    // The API side logged why there is no path when it resolved it.
     let Some(path) = cache_path else {
-        mtld3d_shared::log_once_warn!(target: LOG_TARGET, "shader_cache: no translated game cache path, prewarm disabled");
         return Some(WarmCache::empty());
     };
 
@@ -98,9 +99,10 @@ fn run(
         }
         Ok(CacheLoad::Current(records)) => records,
         Err(e) => {
-            info!(
+            mtld3d_shared::log_once_warn!(
                 target: LOG_TARGET,
-                "shader_cache: read mtld3d_shaders.bin failed, cache disabled: {e}"
+                "shader_cache: opening {} failed, cache disabled: {e}",
+                path.display()
             );
             return None;
         }
