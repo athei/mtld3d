@@ -452,7 +452,8 @@ interval lands in the next level's, and only the last level's can leave
 the row.
 
 The per-call rows of `api_call_cost` (`ns_per_call.*`) time single calls of
-8 to 85 ns, and they move with where the linker places the layer's
+8 to 85 ns, and a buffer's create and release together at about 160 ns
+(`buffer_create_release`). They move with where the linker places the layer's
 functions as well as with what the functions do: single setter rows have
 moved by 30 to 50 % in runs whose change did not touch the call. A
 comparison therefore fails a setter row only past 50 %, and a smaller
