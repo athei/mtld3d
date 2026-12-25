@@ -6,6 +6,7 @@
 
 use core::cell::UnsafeCell;
 use std::{
+    panic::Location,
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     thread,
     time::{Duration, Instant},
@@ -38,6 +39,34 @@ fn reenters_on_the_owner_thread() {
     drop(outer);
     assert_eq!(depth(&lock), 0);
     assert!(!is_held(&lock));
+}
+
+/// Enter `lock` for the caller, the way an entry point's helper does.
+#[track_caller]
+fn enter_for_caller(lock: &ApiLock) -> ApiGuard {
+    // SAFETY: every test drops its guards before its lock.
+    unsafe { lock.enter() }
+}
+
+#[test]
+fn a_nested_entry_names_the_outermost_one() {
+    let lock = ApiLock::new();
+    let line = |entry: Option<&'static Location<'static>>| entry.map(Location::line);
+    assert_eq!(line(lock.entry()), None, "nobody holds the lock");
+    let (outer, entered_on) = (enter_for_caller(&lock), line!());
+    assert_eq!(line(lock.entry()), Some(entered_on), "entered once");
+    let middle = enter_for_caller(&lock);
+    let inner = enter_for_caller(&lock);
+    assert_eq!(line(lock.entry()), Some(entered_on));
+    thread::scope(|scope| {
+        let other = scope.spawn(|| line(lock.entry()));
+        let seen = other.join().expect("the other thread panicked");
+        assert_eq!(seen, None, "another thread is inside no entry of its own");
+    });
+    drop(inner);
+    drop(middle);
+    drop(outer);
+    assert_eq!(line(lock.entry()), None, "given up");
 }
 
 #[test]

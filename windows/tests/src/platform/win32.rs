@@ -113,6 +113,8 @@ unsafe extern "system" {
     fn GetPropA(hwnd: usize, name: *const c_char) -> usize;
     fn RemovePropA(hwnd: usize, name: *const c_char) -> usize;
     fn InSendMessage() -> i32;
+    fn GetKeyboardState(state: *mut u8) -> i32;
+    fn SetKeyboardState(state: *const u8) -> i32;
     fn SetParent(hwnd: usize, parent: usize) -> usize;
     fn ShowWindow(hwnd: usize, cmd: i32) -> i32;
 }
@@ -233,14 +235,14 @@ pub mod os {
         d3d11::{D3d11Device, D3d11Texture},
         enumerate_display_sizes, enumerate_user32_display_modes, foreground_window,
         harness_ext::{HarnessWin32, SurfaceDcGdi, fullscreen_harness},
-        harness_window_proc, harness_window_proc_w, is_window_unicode, make_topmost,
-        make_window_unicode, move_pointer, move_window_on_next_display_change, pointer_position,
-        post_quit_message, pump_until_quiet, record_window_at_next_display_change,
-        registry_display_mode, registry_display_refresh_hz, screen_size, send_message,
-        set_opengl_pixel_format, set_parent, set_window_long, set_window_pos, show_win32_cursor,
-        show_window, spawn_suspended_child, subclass_window, subclass_window_proc,
-        unsubclass_window, window_at_display_change, window_long, window_proc, window_proc_w,
-        window_rect,
+        harness_window_proc, harness_window_proc_w, hold_thread_keys, is_window_unicode,
+        make_topmost, make_window_unicode, move_pointer, move_window_on_next_display_change,
+        pointer_position, post_quit_message, pump_until_quiet,
+        record_window_at_next_display_change, registry_display_mode, registry_display_refresh_hz,
+        run_at_next_message, screen_size, send_message, set_opengl_pixel_format, set_parent,
+        set_window_long, set_window_pos, show_win32_cursor, show_window, spawn_suspended_child,
+        subclass_window, subclass_window_proc, unsubclass_window, window_at_display_change,
+        window_long, window_proc, window_proc_w, window_rect,
     };
 }
 
@@ -764,6 +766,7 @@ extern "system" fn wnd_proc(hwnd: usize, msg: u32, wparam: usize, lparam: isize)
     if run_cursor_script(hwnd, msg) {
         return 0;
     }
+    run_armed_call(hwnd, msg);
     if msg == WM_DISPLAYCHANGE {
         record_armed_display_change(hwnd);
         move_to_armed_top(hwnd);
@@ -1587,6 +1590,81 @@ fn record_armed_display_change(hwnd: usize) {
     }
     // SAFETY: as above.
     unsafe { SetPropA(hwnd, DISPLAY_CHANGE_STATE.as_ptr(), DISPLAY_CHANGE_RECORDED) };
+}
+
+/// The window property holding the message a [`run_at_next_message`] call waits for.
+const CALL_ON: &core::ffi::CStr = c"mtld3d_test_call_on";
+/// The window property holding the boxed [`ArmedCall`] of a [`run_at_next_message`].
+const CALL: &core::ffi::CStr = c"mtld3d_test_call";
+
+/// What [`run_at_next_message`] runs.
+type ArmedCall = Box<dyn FnOnce()>;
+
+/// Have the window's own procedure run `call` once, at the next `msg` it receives.
+///
+/// The call runs inside the procedure, before the default handling, whoever
+/// dispatches the message. A window destroyed before the message arrives
+/// leaks the call.
+///
+/// # Panics
+///
+/// Panics if a call is armed already, or if `SetPropA` fails, which for a
+/// live window means it is out of memory.
+pub fn run_at_next_message(hwnd: usize, msg: u32, call: impl FnOnce() + 'static) {
+    // SAFETY: Win32 thunk; `hwnd` is a window this process created and the
+    // name is a NUL-terminated string valid for the call.
+    let armed = unsafe { GetPropA(hwnd, CALL.as_ptr()) };
+    assert_eq!(armed, 0, "one call is armed at a time");
+    let call: ArmedCall = Box::new(call);
+    let call = Box::into_raw(Box::new(call)) as usize;
+    let msg = usize::try_from(msg).expect("a message id fits usize");
+    for (name, value) in [(CALL_ON, msg), (CALL, call)] {
+        // SAFETY: as above.
+        let set = unsafe { SetPropA(hwnd, name.as_ptr(), value) };
+        assert!(set != 0, "SetPropA failed");
+    }
+}
+
+/// Run the call [`run_at_next_message`] armed for `msg`, once.
+fn run_armed_call(hwnd: usize, msg: u32) {
+    // SAFETY: Win32 thunk; `hwnd` is the window this procedure runs for and
+    // the name is a NUL-terminated string valid for the call.
+    let call_on = unsafe { GetPropA(hwnd, CALL_ON.as_ptr()) };
+    if call_on == 0 || !usize::try_from(msg).is_ok_and(|msg| msg == call_on) {
+        return;
+    }
+    // SAFETY: as above.
+    unsafe { RemovePropA(hwnd, CALL_ON.as_ptr()) };
+    // SAFETY: as above.
+    let call = unsafe { RemovePropA(hwnd, CALL.as_ptr()) } as *mut ArmedCall;
+    if call.is_null() {
+        return;
+    }
+    // SAFETY: `run_at_next_message` made the pointer with `Box::into_raw`, and
+    // taking the property off the window above leaves this the only owner.
+    let call = unsafe { Box::from_raw(call) };
+    call();
+}
+
+/// Mark `keys` as held, or as up, in the calling thread's own key state.
+///
+/// `GetKeyState` on this thread answers from it. No other thread and no
+/// other process sees the change, and no key message is sent.
+///
+/// # Panics
+///
+/// Panics if user32 refuses to read or write the state.
+pub fn hold_thread_keys(keys: &[u8], held: bool) {
+    let mut state = [0_u8; 256];
+    // SAFETY: user32 export; `state` is the 256 bytes the call writes.
+    let read = unsafe { GetKeyboardState(state.as_mut_ptr()) };
+    assert!(read != 0, "GetKeyboardState failed");
+    for &key in keys {
+        state[usize::from(key)] = if held { 0x80 } else { 0 };
+    }
+    // SAFETY: user32 export; `state` is the 256 bytes the call reads.
+    let written = unsafe { SetKeyboardState(state.as_ptr()) };
+    assert!(written != 0, "SetKeyboardState failed");
 }
 
 /// The procedure the harness window class registers, as an address.

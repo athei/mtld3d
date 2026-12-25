@@ -30,9 +30,16 @@
 //! exception handler makes before it names the caller of a fault at an
 //! address no module holds: whether the fault was the instruction fetch,
 //! and whether the faulting thread's stack pointer can be read.
-//! [`image_contains`] is its test for a pc inside its own image.
+//! [`image_contains`] is its test for a pc inside its own image,
+//! [`is_image_code`] the one for a stack word that points into any module's
+//! code, [`ModuleName`] names that module, and [`ReportedFaults`] keeps a
+//! fault that repeats from using up the reports.
 
-use core::{fmt::Write, panic::Location};
+use core::{
+    fmt::Write,
+    panic::Location,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 /// `mach_header_64.magic` of a 64-bit image in this byte order.
 const MH_MAGIC_64: u32 = 0xfeed_facf;
@@ -57,6 +64,18 @@ const PANIC_LINE_TRUNCATED: &str = " [truncated]\n";
 
 /// `MEMORY_BASIC_INFORMATION.State` of a committed region.
 pub const MEM_COMMIT: u32 = 0x1000;
+
+/// `MEMORY_BASIC_INFORMATION.Type` of a region mapped from an executable image.
+pub const MEM_IMAGE: u32 = 0x100_0000;
+
+/// The base protections of a region that holds code.
+///
+/// `PAGE_EXECUTE`, `PAGE_EXECUTE_READ`, `PAGE_EXECUTE_READWRITE` and
+/// `PAGE_EXECUTE_WRITECOPY`.
+const PAGE_EXECUTABLE: u32 = 0x10 | 0x20 | 0x40 | 0x80;
+
+/// Bytes a [`ModuleName`] holds; a longer name is cut.
+const MODULE_NAME_CAPACITY: usize = 32;
 
 /// `PAGE_GUARD`: the first touch of the page raises an exception.
 const PAGE_GUARD: u32 = 0x100;
@@ -294,6 +313,111 @@ impl QueriedRegion {
     }
 }
 
+/// The addresses of the faults reported so far, `N` at most.
+///
+/// Lock-free and without allocation, since the exception handler claims an
+/// address on whatever thread faulted.
+pub struct ReportedFaults<const N: usize> {
+    /// Each claimed address plus one, 0 for a free slot; filled in order.
+    slots: [AtomicUsize; N],
+}
+
+impl<const N: usize> ReportedFaults<N> {
+    /// No fault reported yet.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            slots: [const { AtomicUsize::new(0) }; N],
+        }
+    }
+
+    /// Whether the fault at `pc` is to be reported: its first, with a slot left for it.
+    pub fn claim(&self, pc: usize) -> bool {
+        // The last address shares null's slot: no code runs at either.
+        let key = pc.wrapping_add(1).max(1);
+        for slot in &self.slots {
+            let mut taken = slot.load(Ordering::Acquire);
+            if taken == 0 {
+                match slot.compare_exchange(0, key, Ordering::AcqRel, Ordering::Acquire) {
+                    Ok(_) => return true,
+                    Err(other) => taken = other,
+                }
+            }
+            if taken == key {
+                return false;
+            }
+        }
+        false
+    }
+}
+
+impl<const N: usize> Default for ReportedFaults<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The file name a loaded PE image gives itself, `d3d9.dll` for one.
+///
+/// Read from the image's export directory in memory, so it takes no loader
+/// lock and holds no path. A program without exports has none.
+pub struct ModuleName {
+    buf: [u8; MODULE_NAME_CAPACITY],
+    len: usize,
+}
+
+impl ModuleName {
+    /// The name of the image at `base`, or `None` when it gives none that reads as a file name.
+    ///
+    /// `read` fills a buffer from an address, or answers `false` when it
+    /// cannot: a protector may have wiped the headers this follows.
+    pub fn of_image(base: usize, read: impl Fn(usize, &mut [u8]) -> bool) -> Option<Self> {
+        let word = |offset: usize| {
+            let mut bytes = [0; 4];
+            read(base.wrapping_add(offset), &mut bytes).then(|| u32::from_le_bytes(bytes))
+        };
+        let offset_at = |offset: usize| usize::try_from(word(offset)?).ok();
+        let nt_headers = offset_at(0x3c)?;
+        if word(nt_headers)? != u32::from_le_bytes(*b"PE\0\0") {
+            return None;
+        }
+        let optional_header = nt_headers.wrapping_add(0x18);
+        let directories = match word(optional_header)? & 0xffff {
+            0x10b => 0x60,
+            0x20b => 0x70,
+            _ => return None,
+        };
+        let exports = offset_at(optional_header.wrapping_add(directories))?;
+        if exports == 0 {
+            return None;
+        }
+        let name = base.wrapping_add(offset_at(exports.wrapping_add(0xc))?);
+        let mut buf = [0; MODULE_NAME_CAPACITY];
+        let mut len = 0;
+        while len < buf.len() {
+            let mut byte = [0];
+            if !read(name.wrapping_add(len), &mut byte) {
+                return None;
+            }
+            match byte[0] {
+                0 => break,
+                letter if letter.is_ascii_alphanumeric() || b"._-+".contains(&letter) => {
+                    buf[len] = letter;
+                    len += 1;
+                }
+                _ => return None,
+            }
+        }
+        (len != 0).then_some(Self { buf, len })
+    }
+
+    /// The name's bytes, ASCII.
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        &self.buf[..self.len]
+    }
+}
+
 /// Whether an access violation at `pc` was the fetch of the instruction there.
 ///
 /// `fault_address` is `ExceptionInformation[1]`, the address the access
@@ -311,6 +435,12 @@ pub const fn is_execute_fault(n_params: u32, fault_address: usize, pc: usize) ->
 #[must_use]
 pub const fn image_contains(base: usize, size: usize, addr: usize) -> bool {
     base != 0 && addr.wrapping_sub(base) < size
+}
+
+/// Whether a region holds a loaded module's code, from its `State`, `Protect` and `Type`.
+#[must_use]
+pub const fn is_image_code(state: u32, protect: u32, kind: u32) -> bool {
+    state == MEM_COMMIT && kind == MEM_IMAGE && protect & PAGE_EXECUTABLE != 0
 }
 
 /// Whether the `len` bytes at `addr` lie in `region` and can be read without a fault.
@@ -331,6 +461,24 @@ pub const fn readable_span(region: &QueriedRegion, addr: usize, len: usize) -> b
     match offset.checked_add(len) {
         Some(end) => end <= region.size,
         None => false,
+    }
+}
+
+/// Why a report shows no code bytes at `pc`, or `None` when it may show them.
+///
+/// `region` is the one that holds `pc`, `None` when the query failed. A jump
+/// into data faults with its pc there, and a log people post in public must
+/// not show that data, so only memory a program may execute is shown.
+#[must_use]
+pub const fn code_bytes_withheld(
+    region: Option<&QueriedRegion>,
+    pc: usize,
+) -> Option<&'static str> {
+    match region {
+        Some(region) if !readable_span(region, pc, 1) => Some("unreadable"),
+        Some(region) if region.protect & PAGE_EXECUTABLE == 0 => Some("not-executable"),
+        Some(_) => None,
+        None => Some("unreadable"),
     }
 }
 

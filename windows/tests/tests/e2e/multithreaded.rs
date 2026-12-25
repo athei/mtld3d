@@ -4,7 +4,7 @@
 //! from any thread. Without it a call from a second thread is undefined, as it
 //! is on native, so no test here drives an unflagged device from two threads.
 
-use core::ffi::c_void;
+use core::{cell::Cell, ffi::c_void};
 use std::{
     sync::atomic::{AtomicBool, AtomicU32, Ordering},
     time::{Duration, Instant},
@@ -17,6 +17,11 @@ use mtld3d_types::{
     D3DISSUE_END, D3DLOCK_DISCARD, D3DPOOL_DEFAULT, D3DPOOL_MANAGED, D3DPRESENT_INTERVAL_IMMEDIATE,
     D3DPT_TRIANGLELIST, D3DQUERYTYPE_OCCLUSION, D3DRS_CULLMODE, D3DRS_LIGHTING, D3DSBT_ALL,
     D3DUSAGE_DYNAMIC, D3DUSAGE_WRITEONLY, E_NOINTERFACE, Guid,
+};
+
+use super::{
+    device::{await_logged_lines, run_in_private_log_child, running_as},
+    textures::sample_center,
 };
 
 const FVF: u32 = D3DFVF_XYZ | D3DFVF_DIFFUSE;
@@ -395,4 +400,136 @@ fn a_managed_texture_waits_out_the_final_device_release() {
         !probe.returned_during_teardown.load(Ordering::Acquire),
         "a managed texture call ran beside the final Release instead of waiting for its lock"
     );
+}
+
+/// The private-data key the releasing object is stored under.
+const RELEASER_KEY: Guid = Guid {
+    data1: 0x6d74_6c64,
+    data2: 0x1468,
+    data3: 0x0001,
+    data4: *b"releaser",
+};
+
+static RELEASER_VTBL: ProbeVtbl = ProbeVtbl {
+    query_interface: probe_query_interface,
+    add_ref: releaser_add_ref,
+    release: releaser_release,
+};
+
+/// A COM object that gives a device up in its own `Release`.
+#[repr(C)]
+struct DeviceReleaser {
+    vtbl: &'static ProbeVtbl,
+    give_up: Cell<Option<Box<dyn FnOnce()>>>,
+}
+
+const extern "system" fn releaser_add_ref(_this: *mut c_void) -> u32 {
+    1
+}
+
+extern "system" fn releaser_release(this: *mut c_void) -> u32 {
+    // SAFETY: the runtime calls the object through the pointer the test
+    // stored, which names a leaked `DeviceReleaser`.
+    let releaser = unsafe { &*this.cast::<DeviceReleaser>() };
+    if let Some(give_up) = releaser.give_up.take() {
+        give_up();
+    }
+    0
+}
+
+/// Release `h`'s device until `keep` references are left, whoever took the others.
+fn release_down_to(h: &Harness, keep: u32) {
+    let mut left = h.release_device();
+    while left > keep {
+        // SAFETY: gives back a reference an object of the device holds, as an
+        // application that loops on `Release` does.
+        left = unsafe { h.release_device_ref(h.device()) };
+    }
+}
+
+/// Have `FreePrivateData` of a buffer of `h` run `give_up`, which ends the device.
+///
+/// The buffer keeps the device's memory, so the call is legal and returns.
+fn end_inside_free_private_data(h: &'static Harness, give_up: impl FnOnce() + 'static) {
+    let buffer = h.create_vertex_buffer(64, 0, FVF, D3DPOOL_DEFAULT);
+    let releaser = Box::leak(Box::new(DeviceReleaser {
+        vtbl: &RELEASER_VTBL,
+        give_up: Cell::new(Some(Box::new(give_up))),
+    }));
+    let unknown = core::ptr::from_mut(releaser).cast::<c_void>();
+    assert_eq!(
+        buffer.set_private_data_unknown(&RELEASER_KEY, unknown),
+        D3D_OK,
+        "SetPrivateData(D3DSPD_IUNKNOWN)"
+    );
+    assert_eq!(
+        buffer.free_private_data_hr(&RELEASER_KEY),
+        D3D_OK,
+        "FreePrivateData"
+    );
+}
+
+/// The log names the call a device ends in, ahead of the teardown.
+///
+/// For a device released from outside every call that is `Release` itself.
+/// Two more end in an application object that `FreePrivateData` releases:
+/// one through the device's own `Release`, one through that of a managed
+/// texture that held it last. Both lines name `FreePrivateData`'s entry point.
+/// A device whose last texture is drawn with on another device ends in no
+/// call of its own, and the line says that, unless the draw happens inside
+/// `FreePrivateData` of the device that ends.
+#[test]
+fn a_device_that_ends_inside_another_call_names_that_call() {
+    const CHILD: &str = "release-inside-a-call.exe";
+    const LINE: &str = "device release: the device ends";
+    if !running_as(CHILD) {
+        run_in_private_log_child(CHILD, "warn,mtld3d::d3d9=info");
+        return;
+    }
+    let make = || -> &'static Harness { Box::leak(Box::new(multithreaded_harness())) };
+
+    let outside = make();
+    let buffer = outside.create_vertex_buffer(64, 0, FVF, D3DPOOL_DEFAULT);
+    release_down_to(outside, 0);
+    drop(buffer);
+
+    let inside = make();
+    end_inside_free_private_data(inside, || release_down_to(inside, 0));
+
+    let held = make();
+    let texture = held.create_texture(2, 2, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED);
+    end_inside_free_private_data(held, || {
+        release_down_to(held, 1);
+        drop(texture);
+    });
+
+    let next = make();
+    let left = make();
+    let texture = left.create_texture(2, 2, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED);
+    release_down_to(left, 1);
+    sample_center(next, &texture);
+
+    let left_inside = make();
+    let texture = left_inside.create_texture(2, 2, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED);
+    end_inside_free_private_data(left_inside, move || {
+        release_down_to(left_inside, 1);
+        sample_center(next, &texture);
+    });
+
+    let expected = [
+        "d3d9/src/device.rs:",
+        "vertex_buffer.rs:",
+        "vertex_buffer.rs:",
+        "moves to another device",
+        "vertex_buffer.rs:",
+    ];
+    let logged = await_logged_lines(LINE, expected.len());
+    assert_eq!(
+        logged.len(),
+        expected.len(),
+        "one line a device: {logged:?}"
+    );
+    for (line, part) in logged.iter().zip(expected) {
+        assert!(line.contains(part), "{line} lacks {part:?}: {logged:?}");
+    }
 }

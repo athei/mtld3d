@@ -2675,10 +2675,12 @@ impl DeviceInner {
         self.cursor_mut().follow_published_scale(cursor_scale);
         self.cursor_mut().sync_native_visibility();
         self.cursor_mut().note_present();
-        // Input polling can deliver WM_SIZE and recreate the implicit textures.
-        // Build the continuation only after those callbacks have returned.
+        // The cursor calls above reach user32, and Wine's GetCursorInfo can run
+        // the window procedure while the user drags the window's edge. A WM_SIZE
+        // there would recreate the implicit textures, so the continuation is
+        // built only after they have returned.
         if self.needs_reset() {
-            mtld3d_shared::log_once_warn!(target: LOG_TARGET, "Present: input processing left the device requiring Reset");
+            mtld3d_shared::log_once_warn!(target: LOG_TARGET, "Present: a window message left the device requiring Reset");
             return mtld3d_types::D3DERR_DEVICENOTRESET;
         }
         self.apply_upload_answers();
@@ -4317,6 +4319,8 @@ pub struct Direct3DDevice9 {
     hidden: AtomicU32,
     /// What the D3D8 frontend last said it holds; `None` for D3D9.
     frontend: Cell<Option<FrontendHold>>,
+    /// Whether the D3D8 frontend has entered `api_lock`, which it does around its own calls.
+    entered_by_frontend: Cell<bool>,
     /// The lock of `inner`, readable without it: another thread may be ending the device.
     api_lock: Option<&'static ApiLock>,
     /// The objects the application holds that read `inner`; every child but the textures.
@@ -4494,6 +4498,7 @@ impl Direct3DDevice9 {
             refs: DeviceRefs::new(),
             hidden: AtomicU32::new(0),
             frontend: Cell::new(None),
+            entered_by_frontend: Cell::new(false),
             followers: DeviceFollowers::new(),
             inner,
         }
@@ -5182,7 +5187,11 @@ fn copy_user_memory(
 /// ([`crate::com_ref::ComChild::enter_api_lock`]), because one the
 /// application kept past a forced final `Release` has no device to ask. The
 /// unflagged fast path is a null test, a load and a discriminant test.
+///
+/// The lock keeps the location of the outermost entry point's call here,
+/// for [`log_ending_call`].
 #[inline]
+#[track_caller]
 pub fn device_api_lock(this: *mut c_void) -> ApiGuard {
     // SAFETY: vtable thunk; `this` is *mut Direct3DDevice9 per IDirect3DDevice9 ABI.
     let Some(obj) = (unsafe { InPtr::<Direct3DDevice9>::opt(this) }) else {
@@ -5402,7 +5411,7 @@ extern "system" fn device_query_interface(
                 reset_was_blocked,
                 create_image_surface,
                 frontend_released,
-                ..PrivateOps::child(device_api_lock)
+                ..PrivateOps::child(frontend_api_lock)
             },
         )
     }
@@ -5427,11 +5436,47 @@ extern "system" fn device_release(this: *mut c_void) -> u32 {
         mtld3d_shared::log_once_warn!(target: LOG_TARGET,
             "the application released a device again that it had released to zero");
     }
-    release_reference(this, RefHolder::Other)
+    release_reference(this, RefHolder::Other, &DeviceEnd::InCall)
+}
+
+/// Name the call the application made that ends the device, ahead of the teardown.
+///
+/// Usually the `Release` of the device or of the last object that held it.
+/// Any other entry point ran a window message or a COM callback in which the
+/// application gave the device up, and goes on with the device gone. It may
+/// have nothing left to do with it, so the line states no fault. A device
+/// that ends in a call on another one, which took over the last texture that
+/// held it, has no call to name, and the line says so.
+///
+/// Only a device with an API lock knows the call. The D3D8 frontend holds
+/// the lock around every release it makes, so its devices are left out.
+fn log_ending_call(device: &Direct3DDevice9, end: &DeviceEnd) {
+    if device.entered_by_frontend.get() {
+        return;
+    }
+    let Some(entry) = device.api_lock.and_then(ApiLock::entry) else {
+        return;
+    };
+    match end {
+        DeviceEnd::InCall => info!(target: LOG_TARGET,
+            "device release: the device ends in the call entered at {}:{}",
+            entry.file(), entry.line()),
+        DeviceEnd::TextureLeft => info!(target: LOG_TARGET,
+            "device release: the device ends as the last texture that held it moves to \
+             another device"),
+    }
+}
+
+/// Where a reference on a device is given back, for [`log_ending_call`].
+enum DeviceEnd {
+    /// In a call the application made on the device or an object of it.
+    InCall,
+    /// In a call on another device, which took over the texture that held the reference.
+    TextureLeft,
 }
 
 /// Give back `holder`'s reference on the device `this`, which ends with its last one.
-fn release_reference(this: *mut c_void, holder: RefHolder) -> u32 {
+fn release_reference(this: *mut c_void, holder: RefHolder, end: &DeviceEnd) -> u32 {
     let _api = device_api_lock(this);
     // A stray Release of a device an earlier final Release tore down is the
     // no-op the refcount guard below makes it, and is not timed: the timer
@@ -5459,6 +5504,7 @@ fn release_reference(this: *mut c_void, holder: RefHolder) -> u32 {
         obj.note_release(0);
     }
     if rc == 0 {
+        log_ending_call(obj, end);
         // Snapshot handles + parent pointer before tearing down DeviceInner —
         // the Metal destroy + parent Release both need fields that live inside
         // the inner box.
@@ -5730,17 +5776,33 @@ pub fn device_wrapper_release(wrapper: *mut c_void, holder: RefHolder) {
     if wrapper.is_null() {
         return;
     }
-    release_child_reference(wrapper, holder);
+    release_child_reference(wrapper, holder, &DeviceEnd::InCall);
 }
 
 /// [`DeviceInner::give_back_left_reference`] for a texture that is not managed.
 fn release_left_device(wrapper: usize) {
-    release_child_reference(wrapper as *mut c_void, RefHolder::Other);
+    release_left(wrapper as *mut c_void, RefHolder::Other);
 }
 
 /// [`DeviceInner::give_back_left_reference`] for the last managed texture.
 fn release_left_device_managed(wrapper: usize) {
-    release_child_reference(wrapper as *mut c_void, RefHolder::ManagedTexture);
+    release_left(wrapper as *mut c_void, RefHolder::ManagedTexture);
+}
+
+/// Give back the reference of a texture that left `wrapper` for another device.
+///
+/// The thread may still be inside a call on `wrapper`, whose window message
+/// or callback used the texture on the other device. That call is the one to
+/// name then.
+fn release_left(wrapper: *mut c_void, holder: RefHolder) {
+    // SAFETY: `wrapper` is a `Direct3DDevice9`, whose shell is never freed.
+    let device = unsafe { &*wrapper.cast::<Direct3DDevice9>() };
+    let end = if device.api_lock.and_then(ApiLock::entry).is_some() {
+        DeviceEnd::InCall
+    } else {
+        DeviceEnd::TextureLeft
+    };
+    release_child_reference(wrapper, holder, &end);
 }
 
 /// Give back a reference a child held on the device `wrapper`, or one that left it did.
@@ -5751,9 +5813,9 @@ fn release_left_device_managed(wrapper: usize) {
 ///
 /// The caller holds no other device's lock: the frontend may end this device,
 /// which waits for nothing but this device's own.
-fn release_child_reference(wrapper: *mut c_void, holder: RefHolder) {
+fn release_child_reference(wrapper: *mut c_void, holder: RefHolder, end: &DeviceEnd) {
     let _api = device_api_lock(wrapper);
-    if release_reference(wrapper, holder) == 0 {
+    if release_reference(wrapper, holder, end) == 0 {
         return;
     }
     // SAFETY: `wrapper` is a `Direct3DDevice9`, whose shell is never freed.
@@ -6262,6 +6324,17 @@ fn reset_was_blocked(this: *mut c_void) -> bool {
         return false;
     };
     !obj.is_released() && obj.inner().flags.contains(DeviceFlags::RESET_BLOCKED)
+}
+
+/// [`device_api_lock`] for the D3D8 frontend's own entry points.
+fn frontend_api_lock(this: *mut c_void) -> ApiGuard {
+    let api = device_api_lock(this);
+    // SAFETY: `this` is null or the *mut Direct3DDevice9 whose private
+    // interface the D3D8 frontend called.
+    if let Some(obj) = unsafe { InPtr::<Direct3DDevice9>::opt(this) } {
+        obj.entered_by_frontend.set(true);
+    }
+    api
 }
 
 /// The D3D8 frontend gave back a reference and says what it holds of those left.

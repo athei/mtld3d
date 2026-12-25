@@ -325,6 +325,7 @@ pub unsafe trait ComChild: Sized {
     /// The owning device's lock. A type whose object can be called while its
     /// device is being released, or after, carries the lock itself and
     /// overrides this, since the device's own refcount no longer leads to it.
+    #[track_caller]
     fn enter_api_lock(&self) -> ApiGuard {
         device_api_lock(self.owning_device())
     }
@@ -419,6 +420,7 @@ pub unsafe fn com_get_device<T: ComChild>(this: *mut c_void, device: *mut *mut c
 /// A null `this` gets the no-op guard; which lock the rest take is
 /// [`ComChild::enter_api_lock`]'s answer.
 #[inline]
+#[track_caller]
 pub fn com_api_lock<T: ComChild>(this: *mut c_void) -> ApiGuard {
     // SAFETY: vtable thunk; `this` is `*mut T` per the object's ABI.
     let Some(obj) = (unsafe { InPtr::<T>::opt(this) }) else {

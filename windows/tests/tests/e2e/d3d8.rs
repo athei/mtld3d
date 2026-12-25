@@ -33,7 +33,9 @@ use mtld3d_types::{
     IDirect3DSurface8Vtbl, IDirect3DTexture8Vtbl, IID_IDIRECT3DTEXTURE8,
 };
 
-use super::device::{PRIVATE_LOG_FILTER, run_in_private_log_child, running_as};
+use super::device::{
+    PRIVATE_LOG_FILTER, await_logged_lines, logged_lines, run_in_private_log_child, running_as,
+};
 
 const SIZE: u32 = 64;
 const D3D_SDK_VERSION8: u32 = 220;
@@ -2033,6 +2035,33 @@ fn d3d8_multithreaded_device_keeps_compound_calls_whole() {
     assert_eq!(release!(ib_b), 0);
     assert_eq!(release!(vb), 0);
     d.finish();
+}
+
+/// A D3D8 device leaves no line naming the call it ends in.
+///
+/// `d3d8.dll` holds the D3D9 device's lock around its own release of it, so
+/// the line would name the frontend's entry and not the application's call:
+/// at the device's last release, and at that of the texture that outlived it.
+#[test]
+fn d3d8_device_does_not_name_the_call_it_ends_in() {
+    const CHILD: &str = "d3d8-release-outside.exe";
+    if !running_as(CHILD) {
+        run_in_private_log_child(CHILD, "warn,mtld3d::d3d9=info");
+        return;
+    }
+    let flags = D3DCREATE_HARDWARE_VERTEXPROCESSING | D3DCREATE_MULTITHREADED;
+    Device8::with_flags(flags).finish();
+    let held = Device8::with_flags(flags);
+    let texture = held.managed_texture();
+    assert_eq!(release!(held.device), 1, "the texture holds its device");
+    assert_eq!(release!(texture), 0, "the texture's last reference");
+    held.finish_ended();
+    // The third device's line is in the log after everything the first two left.
+    let last = Device8::with_flags(flags);
+    await_logged_lines("CreateDevice succeeded", 3);
+    let reported = logged_lines("the device ends in the call");
+    assert!(reported.is_empty(), "{reported:?}");
+    last.finish();
 }
 
 /// The paths that re-enter the lock from inside a D3D8 entry point do not deadlock.

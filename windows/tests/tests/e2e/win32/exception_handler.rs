@@ -35,11 +35,11 @@ use crate::{
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
-    fn AddVectoredExceptionHandler(first: u32, handler: VectoredHandler) -> *mut c_void;
-    fn RemoveVectoredExceptionHandler(handle: *mut c_void) -> u32;
+    pub fn AddVectoredExceptionHandler(first: u32, handler: VectoredHandler) -> *mut c_void;
+    pub fn RemoveVectoredExceptionHandler(handle: *mut c_void) -> u32;
     fn GetModuleHandleA(name: *const c_char) -> *mut c_void;
-    fn GetCurrentProcess() -> *mut c_void;
-    fn TerminateProcess(process: *mut c_void, exit_code: u32) -> i32;
+    pub fn GetCurrentProcess() -> *mut c_void;
+    pub fn TerminateProcess(process: *mut c_void, exit_code: u32) -> i32;
     fn WaitForSingleObject(handle: *mut c_void, millis: u32) -> u32;
     fn CloseHandle(handle: *mut c_void) -> i32;
     fn LoadLibraryA(name: *const c_char) -> *mut c_void;
@@ -48,7 +48,7 @@ unsafe extern "system" {
     fn FlushInstructionCache(process: *mut c_void, address: *const c_void, size: usize) -> i32;
 }
 
-type VectoredHandler = unsafe extern "system" fn(*mut ExceptionPointers) -> i32;
+pub type VectoredHandler = unsafe extern "system" fn(*mut ExceptionPointers) -> i32;
 type ThreadStart = unsafe extern "system" fn(*mut c_void) -> u32;
 type Patched = unsafe extern "system" fn();
 /// `NtCreateThreadEx`, which takes the thread-creation flags `CreateThread` does not.
@@ -66,24 +66,26 @@ type NtCreateThreadExFn = unsafe extern "system" fn(
     *mut c_void,
 ) -> i32;
 
+/// `EXCEPTION_RECORD`.
 #[repr(C)]
-struct ExceptionRecord {
-    code: u32,
+pub struct ExceptionRecord {
+    pub code: u32,
     flags: u32,
     nested: *mut Self,
     address: *mut c_void,
     n_params: u32,
-    information: [usize; 15],
+    pub information: [usize; 15],
 }
 
+/// `EXCEPTION_POINTERS`, what a vectored handler is called with.
 #[repr(C)]
-struct ExceptionPointers {
-    record: *mut ExceptionRecord,
-    context: *mut c_void,
+pub struct ExceptionPointers {
+    pub record: *mut ExceptionRecord,
+    pub context: *mut c_void,
 }
 
-const EXCEPTION_CONTINUE_SEARCH: i32 = 0;
-const EXCEPTION_CONTINUE_EXECUTION: i32 = -1;
+pub const EXCEPTION_CONTINUE_SEARCH: i32 = 0;
+pub const EXCEPTION_CONTINUE_EXECUTION: i32 = -1;
 const STATUS_ILLEGAL_INSTRUCTION: u32 = 0xC000_001D;
 /// The bytes of `ud2`, the instruction the thread raises its exception with.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -93,13 +95,13 @@ const TRAP: [u8; 2] = [0x0F, 0x0B];
 const TRAP: [u8; 4] = [0x00, 0x00, 0x00, 0x00];
 /// Offset of the instruction pointer (`Eip`) in an i386 `CONTEXT`.
 #[cfg(target_arch = "x86")]
-const CONTEXT_PC_OFFSET: usize = 0xB8;
+pub const CONTEXT_PC_OFFSET: usize = 0xB8;
 /// Offset of the instruction pointer (`Rip`) in an `x86_64` `CONTEXT`.
 #[cfg(target_arch = "x86_64")]
-const CONTEXT_PC_OFFSET: usize = 0xF8;
+pub const CONTEXT_PC_OFFSET: usize = 0xF8;
 /// Offset of the program counter (`Pc`) in an ARM64 `CONTEXT` (`ARM64_NT_CONTEXT`).
 #[cfg(target_arch = "aarch64")]
-const CONTEXT_PC_OFFSET: usize = 0x108;
+pub const CONTEXT_PC_OFFSET: usize = 0x108;
 const THREAD_ALL_ACCESS: u32 = 0x001F_FFFF;
 /// Start the thread without calling any DLL's thread attach or allocating its TLS block.
 const THREAD_CREATE_FLAGS_SKIP_THREAD_ATTACH: u32 = 0x2;
