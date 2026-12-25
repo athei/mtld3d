@@ -532,6 +532,7 @@ pub fn emit_vs_programmable_with(
     );
     w(&mut out, POS_FIXUP_MSL);
     w(&mut out, crate::vs_draw::VS_DRAW_MSL);
+    emit_scalar_ops(&mut out, vs);
     emit_const_rel_helper(&mut out, vs);
     emit_vs_function(
         &mut out,
@@ -544,6 +545,44 @@ pub fn emit_vs_programmable_with(
         outputs.as_ref(),
     )?;
     Ok(out)
+}
+
+/// `rcp`, `rsq` and `log` as MSL functions with a finite result for a zero operand.
+///
+/// D3D9 multiplies by the rule that 0 times anything is 0, so a program may
+/// scale the reciprocal or the logarithm of zero by zero. With an infinite
+/// result that product is NaN in IEEE arithmetic.
+///
+/// 1e19 is above the `rsqrt` of every normal float (at most 2^63), and its
+/// square is finite. `FLT_MAX` would not do: fast math folds a program's
+/// constant factors into it, and the overflow is infinite again. Operands below
+/// the normal range count as zero, as their reciprocal can overflow too.
+const SCALAR_OPS_MSL: &str = "\
+inline float mtld3d_rcp(float x) {
+    return abs(x) < FLT_MIN ? 1e19 : 1.0 / x;
+}
+
+inline float mtld3d_rsq(float x) {
+    return x < FLT_MIN ? 1e19 : rsqrt(x);
+}
+
+inline float mtld3d_log(float x) {
+    return x < FLT_MIN ? -1e19 : log2(x);
+}
+
+";
+
+/// Emit [`SCALAR_OPS_MSL`] for a program that calls one of its functions.
+fn emit_scalar_ops(out: &mut String, prog: &DxsoProgram) {
+    let used = prog.all_instructions().any(|inst| {
+        matches!(
+            inst.opcode,
+            Opcode::Rcp | Opcode::Rsq | Opcode::Log | Opcode::LogP
+        )
+    });
+    if used {
+        w(out, SCALAR_OPS_MSL);
+    }
 }
 
 /// Relative constant addressing (`c[a0.<comp> + N]`) must index the FULL constant space.
@@ -627,6 +666,7 @@ pub fn emit_ps_programmable(ps: &DxsoProgram, variant: VariantKey) -> Result<Str
         0,
         inputs.extras(),
     );
+    emit_scalar_ops(&mut out, ps);
     emit_const_rel_helper(&mut out, ps);
     if variant.flags.contains(VariantFlags::SRGB_WRITE) {
         emit_srgb_write_helper(&mut out);
@@ -2054,8 +2094,8 @@ fn translate_instruction(
         // selects, as D3D does: a `vs_1_x` source with no replicate swizzle
         // (`rcp r0, c0`) reads `.w`. SM2+ requires a replicate swizzle, so
         // there every component is that one.
-        Opcode::Rcp => format!("float4(1.0 / ({}).w)", srcs[0]),
-        Opcode::Rsq => format!("float4(rsqrt(abs(({}).w)))", srcs[0]),
+        Opcode::Rcp => format!("float4(mtld3d_rcp(({}).w))", srcs[0]),
+        Opcode::Rsq => format!("float4(mtld3d_rsq(abs(({}).w)))", srcs[0]),
         Opcode::Min => format!("min({}, {})", srcs[0], srcs[1]),
         Opcode::Max => format!("max({}, {})", srcs[0], srcs[1]),
         Opcode::Frc => format!("fract({})", srcs[0]),
@@ -2072,7 +2112,8 @@ fn translate_instruction(
             s = srcs[0]
         ),
         Opcode::Abs => format!("abs({})", srcs[0]),
-        // D3D9: pow(base, exp) = base <= 0 ? 0 : pow(base, exp); uses abs(base).
+        // D3D9: abs(src0) to the power of src1. MSL's `pow(0, 0)` is 1, also
+        // under fast math, so it needs no finite `log` of zero.
         Opcode::Pow => format!("float4(pow(abs(({}).x), ({}).x))", srcs[0], srcs[1]),
         // `vs_1_1` expp exposes four distinct results. Partial precision is
         // allowed for the exponentials, but Metal can provide full precision.
@@ -2086,7 +2127,7 @@ fn translate_instruction(
         // SM2+ expp is the partial-precision twin of exp and broadcasts 2^x.
         Opcode::Exp | Opcode::ExpP => format!("float4(exp2(({}).w))", srcs[0]),
         // Modern hardware runs the partial-precision logp at full precision.
-        Opcode::Log | Opcode::LogP => format!("float4(log2(abs(({}).w)))", srcs[0]),
+        Opcode::Log | Opcode::LogP => format!("float4(mtld3d_log(abs(({}).w)))", srcs[0]),
         Opcode::Crs => format!("float4(cross(({}).xyz, ({}).xyz), 0.0)", srcs[0], srcs[1]),
         Opcode::Sgn => format!("sign({})", srcs[0]),
         // D3D9: dp2add dst, s0, s1, s2 — dst.* = (s0.x*s1.x + s0.y*s1.y) + s2.x.
