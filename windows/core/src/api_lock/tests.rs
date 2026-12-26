@@ -95,6 +95,60 @@ fn excludes_a_second_thread() {
 }
 
 #[test]
+fn a_long_hold_is_reported_once_and_the_next_one_again() {
+    let lock = ApiLock::new();
+    let report = |hold: u32| {
+        let long = lock.holder.lock().expect("holder mutex").report_long(hold);
+        long.map(|long| long.to_string())
+    };
+    let current = || lock.holder.lock().expect("holder mutex").hold;
+    let (guard, entered_on) = (enter_for_caller(&lock), line!());
+    let first = current();
+    let line = report(first).expect("nobody reported this hold");
+    let owner = thread::current().id();
+    assert!(line.starts_with(&format!("{owner:?} holds it")), "{line}");
+    assert!(line.contains(&format!("tests.rs:{entered_on}:")), "{line}");
+    assert_eq!(report(first), None, "a second waiter on the same hold");
+    drop(guard);
+    assert_eq!(report(first), None, "nobody holds the lock");
+    let guard = enter_for_caller(&lock);
+    let second = current();
+    assert_ne!(first, second, "taking the lock again is another hold");
+    assert_eq!(report(first), None, "the hold the waiter saw has ended");
+    assert!(report(second).is_some());
+    drop(guard);
+}
+
+#[test]
+fn a_waiter_that_reported_a_hold_still_gets_the_lock() {
+    let lock = ApiLock::new();
+    let limit = Duration::from_millis(10);
+    thread::scope(|scope| {
+        // SAFETY: dropped below, inside the scope, before `lock` goes away.
+        let guard = unsafe { lock.enter() };
+        let other = scope.spawn(|| {
+            let mut holder = lock.holder.lock().expect("holder mutex");
+            while holder.owner.is_some() {
+                holder = lock.wait_for_release(holder, limit);
+            }
+            holder.reported == Some(holder.hold)
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while lock.holder.lock().expect("holder mutex").reported.is_none()
+            && Instant::now() < deadline
+        {
+            thread::sleep(limit);
+        }
+        drop(guard);
+        let reported = other.join().expect("the other thread panicked");
+        assert!(
+            reported,
+            "the hold outlasted the limit and was not reported"
+        );
+    });
+}
+
+#[test]
 fn releases_at_depth_zero_not_before() {
     let lock = ApiLock::new();
     let acquired = AtomicBool::new(false);

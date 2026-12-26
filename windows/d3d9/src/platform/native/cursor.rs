@@ -55,6 +55,11 @@ pub const fn current_thread_id() -> u32 {
     0
 }
 
+/// The id of the thread that handles a window's messages; the native build logs none.
+pub const fn window_thread_id(_hwnd: *mut c_void) -> u32 {
+    0
+}
+
 /// The view a device's cursor state follows, and the cursor it asks that view to show.
 pub struct SystemCursor {
     view: *mut c_void,

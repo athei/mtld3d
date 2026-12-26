@@ -42,6 +42,10 @@ fn every_window_placement_says_where_the_window_went() {
         "window 1280x720 at (0, 0)"
     );
     assert_eq!(
+        WindowPlacement::AlreadyPlaced(RectLabel::new(0, 0, 1280, 720)).to_string(),
+        "window 1280x720 at (0, 0) already in place"
+    );
+    assert_eq!(
         WindowPlacement::NoMonitor.to_string(),
         "window not moved, the monitor rect is unreadable"
     );

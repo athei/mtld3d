@@ -290,6 +290,18 @@ pub const fn success_logs_at_info(changed: bool, done: ResetDone) -> bool {
     changed || done.intersects(ResetDone::RECOVERED.union(ResetDone::FAILURES_ENDED))
 }
 
+/// `true` when the lines at the start and the end of a `Reset` log at info, `false` for debug.
+///
+/// They name the threads a `Reset` can wait for, which matters where it
+/// changes the window, so only one that enters, keeps or leaves `fullscreen`
+/// logs them at info. A windowed game may call it on every step of a window
+/// drag. `failing` is a device whose last `Reset` failed, or that failed
+/// itself: a game retries those every frame.
+#[must_use]
+pub const fn steps_log_at_info(fullscreen: bool, failing: bool) -> bool {
+    fullscreen && !failing
+}
+
 /// `true` when a `Reset` that did not complete warns, `false` for debug.
 ///
 /// A game retries a failing `Reset` every frame, so only the first failure of

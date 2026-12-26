@@ -114,6 +114,10 @@ use mtld3d_core::{
 };
 use rustc_hash::FxHashMap;
 
+use super::{
+    cursor::{current_thread_id, window_thread_id},
+    window::client_size,
+};
 use crate::{device::LeaveKind, direct3d9::DisplayModeInfo};
 
 /// Sub-target shared with the display-enumeration probes in `direct3d9`.
@@ -663,6 +667,7 @@ const WS_SYSMENU: u32 = 0x0008_0000;
 const WS_CAPTION: u32 = 0x00C0_0000;
 const WS_THICKFRAME: u32 = 0x0004_0000;
 const WS_VISIBLE: u32 = 0x1000_0000;
+const WS_EX_TOPMOST: u32 = 0x0000_0008;
 const WS_EX_WINDOWEDGE: u32 = 0x0000_0100;
 const WS_EX_CLIENTEDGE: u32 = 0x0000_0200;
 
@@ -1118,6 +1123,7 @@ pub fn enter(
     };
     let manage = !window_changes_suppressed(&saved);
     if manage {
+        log_window_write(hwnd, "entering fullscreen");
         prepare_fullscreen_window(hwnd, &saved, mode);
     }
     let outcome = set_requested_mode(mode, held);
@@ -1144,6 +1150,14 @@ pub fn enter(
 /// new request drops, or names one user32 refuses instead of, is undone
 /// ([`mode_set_plan`]). The re-assert guard refills: a game-driven Reset is
 /// a fresh session.
+///
+/// A window that is in place already is not written to
+/// ([`fullscreen_rect_in_place`]). Each write sends the window messages, for
+/// which the caller waits with the device's lock held. When `Reset` runs on
+/// another thread than the window's, and the window's thread is waiting for
+/// that lock, neither would ever go on. Any change of the mode or the window
+/// still has to be written, so such a `Reset` can still end that way; D3D9
+/// asks for `Reset` on the thread that handles the window's messages.
 pub fn update(saved: &mut SavedWindow, mode: Option<ModeRequest>) {
     let _driving = DrivingGuard::new(saved.hwnd);
     let outcome = set_requested_mode(mode, saved.mode);
@@ -1152,7 +1166,14 @@ pub fn update(saved: &mut SavedWindow, mode: Option<ModeRequest>) {
         WindowPlacement::AppOwned
     } else {
         saved.guard.reset();
-        apply_fullscreen_window(saved.hwnd, saved)
+        if outcome.left_display_alone()
+            && let Some(rect) = fullscreen_rect_in_place(saved)
+        {
+            WindowPlacement::AlreadyPlaced(rect.label())
+        } else {
+            log_window_write(saved.hwnd, "staying fullscreen across a Reset");
+            apply_fullscreen_window(saved.hwnd, saved)
+        }
     };
     info!(
         target: LOG_TARGET,
@@ -1180,6 +1201,7 @@ pub fn reactivate(saved: &mut SavedWindow) {
         WindowPlacement::AppOwned
     } else {
         saved.guard.reset();
+        log_window_write(saved.hwnd, "app activated");
         apply_fullscreen_window(saved.hwnd, saved)
     };
     info!(
@@ -1192,9 +1214,11 @@ pub fn reactivate(saved: &mut SavedWindow) {
 /// Put the registry display mode back after the app lost focus.
 ///
 /// The focus-loss half of the mode contract, run from the cursor subclass's
-/// `WM_ACTIVATEAPP FALSE`. The window stays where it is: native D3D9 neither
-/// minimises it nor loses the device, and [`reactivate`] re-covers the
-/// monitor when the app comes back.
+/// `WM_ACTIVATEAPP FALSE`. The window stays where it is, and [`reactivate`]
+/// re-covers the monitor when the app comes back. Native D3D9 minimises the
+/// window here and loses a plain device until the game resets it; mtld3d does
+/// neither, since it takes no exclusive mode that could be lost
+/// (`docs/STATUS.md`).
 ///
 /// It takes the window and the session's mode rather than the session: the
 /// restore broadcasts `WM_DISPLAYCHANGE` synchronously, which can re-enter
@@ -1329,6 +1353,44 @@ fn strip_decoration(hwnd: *mut c_void, saved: &SavedWindow) -> (u32, u32) {
     set_window_long(hwnd, GWL_STYLE, style);
     set_window_long(hwnd, GWL_EXSTYLE, exstyle);
     (style, exstyle)
+}
+
+/// Log that `hwnd` is about to be written to, and which threads that involves.
+///
+/// The writes return once the window's thread has answered their messages,
+/// and the line of the whole transition comes after them. This one is what a
+/// log ends with when they never return.
+fn log_window_write(hwnd: *mut c_void, transition: &str) {
+    info!(
+        target: LOG_TARGET,
+        "{transition}: writing the styles and rect of window {hwnd:p} of thread {} from thread {}",
+        window_thread_id(hwnd), current_thread_id(),
+    );
+}
+
+/// The monitor rect, when the window is already as [`apply_fullscreen_window`] would leave it.
+///
+/// It compares everything that call sets: both styles, the visibility, which
+/// is a style bit, the rect, and the client size, since `SWP_FRAMECHANGED`
+/// recomputes the client area at an equal rect too. `WS_EX_TOPMOST` is left
+/// out, because no style write changes it: a game that made its window
+/// topmost keeps it. A window with a menu or a dialog frame is never in
+/// place, since its client area does not cover the monitor. The z-order and
+/// the activation are not compared, because the call leaves both alone. The
+/// reads send no message. Only good for a display mode that was not touched:
+/// the window's physical rect follows a mode change on its next move alone.
+fn fullscreen_rect_in_place(saved: &SavedWindow) -> Option<Rect> {
+    let monitor = primary_monitor_rect()?;
+    let size = (
+        monitor.width().cast_unsigned(),
+        monitor.height().cast_unsigned(),
+    );
+    let exstyle = window_long(saved.hwnd, GWL_EXSTYLE) ^ fullscreen_exstyle(saved.exstyle);
+    let in_place = window_long(saved.hwnd, GWL_STYLE) == fullscreen_style(saved.style) | WS_VISIBLE
+        && exstyle & !WS_EX_TOPMOST == 0
+        && window_rect(saved.hwnd).is_some_and(|rect| rect.same_as(&monitor))
+        && client_size(saved.hwnd, None) == Some(size);
+    in_place.then_some(monitor)
 }
 
 /// Strip the decoration and stretch `hwnd` over the primary monitor.
@@ -1519,11 +1581,13 @@ fn restore_window(saved: &SavedWindow, kind: LeaveKind, kept: &KeptRect) -> Wind
     // WS_VISIBLE changed because *we* changed it, so it is excluded from both
     // the comparison and the restored value: the window keeps whatever
     // visibility it has now. The z-order is never touched on the way in, so
-    // there is nothing to put back.
+    // there is nothing to put back. A window the game made topmost since
+    // stays topmost, which no style write changes, and that is no change of
+    // the style by the game.
     let style = window_long(hwnd, GWL_STYLE);
     let exstyle = window_long(hwnd, GWL_EXSTYLE);
     let ours = style & !WS_VISIBLE == fullscreen_style(saved.style) & !WS_VISIBLE
-        && exstyle == fullscreen_exstyle(saved.exstyle);
+        && (exstyle ^ fullscreen_exstyle(saved.exstyle)) & !WS_EX_TOPMOST == 0;
     // Only put the style back if the game did not touch it while fullscreen.
     // Titles that swap styles themselves before Reset-ing to windowed expect
     // their own value to survive, so an app-modified style stays.

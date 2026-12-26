@@ -65,7 +65,7 @@ use mtld3d_core::{
     render_state::{RsClass, rs_classify},
     reset_summary::{
         ResetDone, ResetFailed, ResetFailureEffect, ResetMethod, ResetSummary,
-        changes_presentation, failure_warns, success_logs_at_info,
+        changes_presentation, failure_warns, steps_log_at_info, success_logs_at_info,
     },
     sampler_state::TEXTURE_LOD_SLOT,
     shader_constants::{int_bool_rows, window_in_range},
@@ -132,6 +132,7 @@ use super::{
     index_buffer::{Direct3DIndexBuffer9, IndexBufferCreateInfo, IndexBufferInner},
     null_out,
     pixel_shader::Direct3DPixelShader9,
+    platform::cursor::{current_thread_id, window_thread_id},
     private_interface::{FrontendHold, PrivateOps},
     shader_bindings::{
         BOOL_CONSTANT_COUNT, CONSTANT_ROWS, INT_CONSTANT_ROWS, PS_FLOAT_CONSTANT_LIMIT,
@@ -6453,6 +6454,44 @@ impl ResetLog {
     }
 }
 
+/// `Reset` and `ResetEx`, with a line before and one after; the caller holds the API lock.
+///
+/// The threads are what a log of a freeze is read for. A `Reset` changes the
+/// window with the lock held, so it waits for the window's thread when that is
+/// not the caller; with neither line, a call that never returned looks like
+/// one that was never made. Both ids of the calling thread are printed: the
+/// first is the one the window's thread has too, the second the one
+/// [`ApiLock`] names a waiter and a holder by.
+fn reset_impl(this: *mut c_void, present_params: *mut c_void, call: ResetCall) -> i32 {
+    // SAFETY: vtable thunk; `this` is *mut Direct3DDevice9 per IDirect3DDevice9 ABI.
+    let Some(obj) = (unsafe { InPtr::<Direct3DDevice9>::opt(this) }) else {
+        return D3DERR_INVALIDCALL;
+    };
+    let dev = obj.inner();
+    // SAFETY: as in `reset_device`, which reads the same parameters.
+    let requested =
+        unsafe { ValueIn::<D3DPRESENT_PARAMETERS>::read_opt(present_params.cast_const()) };
+    let fullscreen = dev.is_fullscreen() || requested.is_some_and(|pp| pp.windowed == 0);
+    let failing = dev.needs_reset()
+        || dev.flags.contains(DeviceFlags::RESET_FAILURE_LOGGED)
+        || dev.known_encoder_status().is_err();
+    let level = if steps_log_at_info(fullscreen, failing) {
+        log::Level::Info
+    } else {
+        log::Level::Debug
+    };
+    let (tid, thread) = (current_thread_id(), std::thread::current().id());
+    log::log!(
+        target: LOG_TARGET,
+        level,
+        "Reset starts on thread {tid} ({thread:?}); the window's thread is {}",
+        window_thread_id(dev.window() as *mut c_void),
+    );
+    let hr = reset_device(this, present_params, call);
+    log::log!(target: LOG_TARGET, level, "Reset on thread {tid} returns {hr:#010x}");
+    hr
+}
+
 /// The body `Reset` and `ResetEx` share; the caller holds the API lock.
 ///
 /// A plain device's `Reset` refuses while the application references a
@@ -6461,7 +6500,7 @@ impl ResetLog {
 /// An extended device's skips the reference check, keeps its state, its
 /// default-pool resources and an open scene, rebinds only its targets and the
 /// viewport extent, and answers a rejected request without changing anything.
-fn reset_impl(this: *mut c_void, present_params: *mut c_void, call: ResetCall) -> i32 {
+fn reset_device(this: *mut c_void, present_params: *mut c_void, call: ResetCall) -> i32 {
     // SAFETY: vtable in/out-param; per the D3D9 ABI `present_params` points to a
     // readable+writable `D3DPRESENT_PARAMETERS` owned by the caller — Reset
     // resolves and reports the effective geometry back through it; alignment is

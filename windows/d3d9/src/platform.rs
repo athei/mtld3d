@@ -24,7 +24,7 @@ pub mod cursor {
     use mtld3d_core::cursor::{BitmapLayout, NativeCursor};
     use mtld3d_shared::{MetalHandle, mtl_handle::NSViewKind};
 
-    pub use super::imp::cursor::{CursorImage, SystemCursor, current_thread_id};
+    pub use super::imp::cursor::{CursorImage, SystemCursor, current_thread_id, window_thread_id};
     use crate::device::DeviceInner;
 
     /// The operations shared code asks of the system cursor, which each platform defines.
