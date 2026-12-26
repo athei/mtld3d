@@ -118,10 +118,11 @@ game's file in Mach9's config folder,
 Mach9's `wine` directly: `WINE_COMPATDB='exe=game.exe;d3d8=wined3d'`, or the
 same with `d3d8=mtld3d`.
 
-A Mach9 built without that mtld3d tree has `lib/wine/d3d8` but no `T8`: the
-copy fails, and its D3D8 games stay on Wine's d3d8. In any other Wine `T8` is
-`T`, and the copy serves every 32-bit D3D8 game of that Wine in place of
-Wine's d3d8.
+A Mach9 built without that mtld3d tree has `lib/wine/d3d8` but no `T8`, and
+the copy fails. Up to v0.8.1 its D3D8 games stay on Wine's d3d8. From v0.9.0
+on they find no d3d8 until a `d3d8=wined3d` rule gives them Wine's. In any
+other Wine `T8` is `T`, and the copy serves every 32-bit D3D8 game of that
+Wine in place of Wine's d3d8.
 
 ## Stock Wine, native-override route
 

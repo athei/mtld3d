@@ -812,12 +812,11 @@ record. A knob, where one makes sense, is named with its default.
   display mode was left alone and the window already has the styles, the
   visibility and the rect they would give it, and a client area that covers
   the monitor. What differs is what a window procedure installed over the
-  device's own after entering fullscreen sees: two pairs of
-  `WM_STYLECHANGING` and `WM_STYLECHANGED`, then `WM_WINDOWPOSCHANGING`,
-  `WM_NCCALCSIZE` and `WM_WINDOWPOSCHANGED` with wined3d, nothing here. The
-  window's own procedure gets none of them with either. No conformance site.
-  The end-to-end `reset_messages` tests pin that such a `Reset` on another
-  thread returns. No knob.
+  device's own after entering fullscreen sees: two pairs of `WM_STYLECHANGING` and `WM_STYLECHANGED`, then
+  `WM_WINDOWPOSCHANGING`, `WM_NCCALCSIZE` and `WM_WINDOWPOSCHANGED` with
+  wined3d, nothing here. The window's own procedure gets none of them with
+  either. No conformance site. The end-to-end `reset_messages` tests pin that
+  such a `Reset` on another thread returns. No knob.
 - **A queued `GetRenderTargetData` or `GetFrontBufferData` that fails
   after the call answers `D3D_OK`.** A readback into a `D3DPOOL_SYSTEMMEM`
   or `D3DPOOL_SCRATCH` surface, or into a level of a texture in either
