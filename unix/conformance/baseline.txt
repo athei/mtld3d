@@ -1,5 +1,5 @@
 # mtld3d d3d9 conformance baseline — per-site failure counts.
-# Wine: wine-12.0-rc2-99-gba2c1c0c41e
+# Wine: wine-12.0-rc3-185-g5f1357d9069
 # Regenerate with 'make conformance-baseline'. Classifications + triage prose
 # live in CONFORMANCE.md ('Per-cluster classification'); a runner unit test
 # keeps the two files covering the same sites.
@@ -56,7 +56,6 @@
   device.c:12780 count=96
   device.c:12819 count=636
   device.c:14946 count=1
-  device.c:15146 count=1
   device.c:15218 count=1
   device.c:15399 count=1
 [i686/visual] crash=0
@@ -255,7 +254,6 @@
   device.c:12780 count=96
   device.c:12819 count=636
   device.c:14946 count=1
-  device.c:15146 count=1
   device.c:15218 count=1
   device.c:15399 count=1
 [i686+scale/visual] crash=0
