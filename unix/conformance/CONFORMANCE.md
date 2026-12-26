@@ -185,7 +185,7 @@ redact it.
 The test binaries are the `{i386,x86_64}-windows/d3d9_test.exe` of the
 pinned Mach9 release (athei/mach9), under its `lib/wine/tests`, and every
 leg runs that one build: a site is named by its `file:line`, which moves
-between Wine versions (v0.8.1 ships Wine 12.0-rc2's tests), so one
+between Wine versions (v0.9.0 ships Wine 12.0-rc3's tests), so one
 classification list can only serve one build of the tests. `WINE_TESTS`
 names the directory. Unless it is given, the conformance targets run the
 tests of the release the Makefile pins (`WINE_RELEASE`), which `make
