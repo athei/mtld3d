@@ -114,7 +114,10 @@ use mtld3d_core::{
 };
 use rustc_hash::FxHashMap;
 
-use super::window::client_size;
+use super::{
+    cursor::{current_thread_id, window_thread_id},
+    window::client_size,
+};
 use crate::{device::LeaveKind, direct3d9::DisplayModeInfo};
 
 /// Sub-target shared with the display-enumeration probes in `direct3d9`.
@@ -1120,6 +1123,7 @@ pub fn enter(
     };
     let manage = !window_changes_suppressed(&saved);
     if manage {
+        log_window_write(hwnd, "entering fullscreen");
         prepare_fullscreen_window(hwnd, &saved, mode);
     }
     let outcome = set_requested_mode(mode, held);
@@ -1167,6 +1171,7 @@ pub fn update(saved: &mut SavedWindow, mode: Option<ModeRequest>) {
         {
             WindowPlacement::AlreadyPlaced(rect.label())
         } else {
+            log_window_write(saved.hwnd, "staying fullscreen across a Reset");
             apply_fullscreen_window(saved.hwnd, saved)
         }
     };
@@ -1196,6 +1201,7 @@ pub fn reactivate(saved: &mut SavedWindow) {
         WindowPlacement::AppOwned
     } else {
         saved.guard.reset();
+        log_window_write(saved.hwnd, "app activated");
         apply_fullscreen_window(saved.hwnd, saved)
     };
     info!(
@@ -1347,6 +1353,19 @@ fn strip_decoration(hwnd: *mut c_void, saved: &SavedWindow) -> (u32, u32) {
     set_window_long(hwnd, GWL_STYLE, style);
     set_window_long(hwnd, GWL_EXSTYLE, exstyle);
     (style, exstyle)
+}
+
+/// Log that `hwnd` is about to be written to, and which threads that involves.
+///
+/// The writes return once the window's thread has answered their messages,
+/// and the line of the whole transition comes after them. This one is what a
+/// log ends with when they never return.
+fn log_window_write(hwnd: *mut c_void, transition: &str) {
+    info!(
+        target: LOG_TARGET,
+        "{transition}: writing the styles and rect of window {hwnd:p} of thread {} from thread {}",
+        window_thread_id(hwnd), current_thread_id(),
+    );
 }
 
 /// The monitor rect, when the window is already as [`apply_fullscreen_window`] would leave it.

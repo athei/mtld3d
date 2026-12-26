@@ -191,7 +191,7 @@ pub fn current_thread_id() -> u32 {
 }
 
 /// Win32 thread id that owns `hwnd`, or `0` if the window is gone.
-fn window_thread_id(hwnd: *mut c_void) -> u32 {
+pub fn window_thread_id(hwnd: *mut c_void) -> u32 {
     // SAFETY: GetWindowThreadProcessId accepts any HWND and a null
     // process-id out-pointer; returns 0 for an invalid window.
     unsafe { GetWindowThreadProcessId(hwnd, null_mut()) }

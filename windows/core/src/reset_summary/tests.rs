@@ -17,7 +17,7 @@ use mtld3d_types::{
 
 use super::{
     ResetDone, ResetFailed, ResetFailureEffect, ResetMethod, ResetSummary, changes_presentation,
-    failure_warns, success_logs_at_info,
+    failure_warns, steps_log_at_info, success_logs_at_info,
 };
 
 const fn params(windowed: bool) -> D3DPRESENT_PARAMETERS {
@@ -297,6 +297,14 @@ fn a_recreate_forced_only_by_a_held_surface_stays_at_debug() {
         !success_logs_at_info(false, ResetDone::empty()),
         "nothing changed"
     );
+}
+
+#[test]
+fn only_a_fullscreen_reset_that_is_no_retry_logs_its_start_at_info() {
+    assert!(steps_log_at_info(true, false));
+    assert!(!steps_log_at_info(true, true), "a retry");
+    assert!(!steps_log_at_info(false, false), "a window drag");
+    assert!(!steps_log_at_info(false, true));
 }
 
 #[test]
