@@ -77,6 +77,8 @@ impl fmt::Display for RectLabel {
 pub enum WindowPlacement {
     /// The window was moved to this rect.
     Placed(RectLabel),
+    /// The window had its fullscreen styles and this rect already, so nothing was written.
+    AlreadyPlaced(RectLabel),
     /// The monitor rect could not be read, so the window was not moved.
     NoMonitor,
     /// `D3DCREATE_NOWINDOWCHANGES`: the window is the app's and was not touched.
@@ -105,6 +107,7 @@ impl fmt::Display for WindowPlacement {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Placed(rect) => write!(f, "window {rect}"),
+            Self::AlreadyPlaced(rect) => write!(f, "window {rect} already in place"),
             Self::NoMonitor => f.write_str("window not moved, the monitor rect is unreadable"),
             Self::AppOwned => f.write_str("window left to the app (D3DCREATE_NOWINDOWCHANGES)"),
             Self::Gone => f.write_str("window already destroyed"),

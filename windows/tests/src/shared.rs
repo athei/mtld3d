@@ -12,8 +12,9 @@ use core::{ffi::c_void, marker::PhantomData};
 
 use mtld3d_types::{
     D3D_OK, D3DCLEAR_TARGET, D3DCREATE_MULTITHREADED, D3DFMT_A8R8G8B8, D3DLOCK_READONLY,
-    D3DLOCKED_RECT, D3DPOOL_SYSTEMMEM, D3DSURFACE_DESC, IDirect3DDevice9Vtbl, IDirect3DQuery9Vtbl,
-    IDirect3DSurface9Vtbl, IDirect3DTexture9Vtbl, IDirect3DVertexBuffer9Vtbl,
+    D3DLOCKED_RECT, D3DPOOL_SYSTEMMEM, D3DPRESENT_PARAMETERS, D3DSURFACE_DESC,
+    IDirect3DDevice9Vtbl, IDirect3DQuery9Vtbl, IDirect3DSurface9Vtbl, IDirect3DTexture9Vtbl,
+    IDirect3DVertexBuffer9Vtbl,
 };
 
 use crate::{
@@ -72,6 +73,18 @@ impl SharedDevice<'_> {
         // SAFETY: vtable thunk; the device is live, and gives back the
         // reference `CreateDevice` handed the leaked harness.
         unsafe { (self.vtbl().release)(self.device()) }
+    }
+
+    /// `Reset`, on whichever thread calls this.
+    ///
+    /// D3D9 allows it only on the thread that handles the window's messages;
+    /// this is for the tests of what the layer does with a game that calls it
+    /// elsewhere. For a fullscreen request the harness has to hold the
+    /// display mode already.
+    #[must_use]
+    pub fn reset(&self, pp: &mut D3DPRESENT_PARAMETERS) -> i32 {
+        // SAFETY: vtable thunk; `pp` is writable for the call.
+        unsafe { (self.vtbl().reset)(self.device(), core::ptr::from_mut(pp).cast::<c_void>()) }
     }
 
     /// `Present` to the whole backbuffer.

@@ -108,6 +108,16 @@ impl ModeSetOutcome {
         }
     }
 
+    /// Whether the request reached no display mode call, so the display is as it was before.
+    ///
+    /// Every other outcome made a call, a refused one included, and a window
+    /// placed before it has to be placed again: win32u recomputes a window's
+    /// physical rect only when the window is next moved.
+    #[must_use]
+    pub const fn left_display_alone(&self) -> bool {
+        matches!(self, Self::NoMode | Self::AlreadyCurrent(_))
+    }
+
     /// The mode a session that held `held` holds after this outcome.
     ///
     /// [`Self::mode_in_place`], except that an undo user32 refused keeps

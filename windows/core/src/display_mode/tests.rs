@@ -1021,6 +1021,33 @@ fn only_a_mode_that_took_stays_in_place_at_the_rate_that_took() {
 }
 
 #[test]
+fn only_a_request_that_made_no_mode_call_left_the_display_alone() {
+    assert!(ModeSetOutcome::NoMode.left_display_alone());
+    assert!(ModeSetOutcome::AlreadyCurrent(HD_60).left_display_alone());
+    let called = [
+        ModeSetOutcome::Changed {
+            requested: HD_60,
+            set: HD_60,
+            was: DESKTOP_MODE,
+        },
+        ModeSetOutcome::RateRefused {
+            requested: HD_60,
+            ended: hd_at(120),
+            restore_failed: false,
+        },
+        ModeSetOutcome::RateUndone {
+            requested: hd_at(0),
+            ended: hd_at(120),
+            restore_failed: false,
+        },
+        ModeSetOutcome::Refused(HD_60),
+    ];
+    for outcome in called {
+        assert!(!outcome.left_display_alone(), "{outcome}");
+    }
+}
+
+#[test]
 fn a_refused_or_undone_rate_holds_the_size_at_any_rate() {
     let refused = ModeSetOutcome::RateRefused {
         requested: HD_60,

@@ -227,12 +227,12 @@ pub mod os {
     //! Win32-only methods; a test that calls them brings the trait into scope.
 
     pub use super::{
-        Activation, GWL_STYLE, HARNESS_PROBE_REPLY, OsWindowStyle, Rect, SUBCLASS_PROBE_REPLY,
-        SuspendedChild, WA_ACTIVE, WA_INACTIVE, WM_ACTIVATE, WM_ACTIVATEAPP, WM_DISPLAYCHANGE,
-        WM_HARNESS_PROBE, WM_HARNESS_RESTORE, WM_SIZE, WM_SUBCLASS_PROBE, WS_CAPTION, WS_CHILD,
-        WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, activation, call_procedure_directly,
-        current_display_bits_per_pel, current_display_mode, current_display_refresh_hz,
-        cursor_is_live, cursor_mask_bits,
+        Activation, GWL_EXSTYLE, GWL_STYLE, HARNESS_PROBE_REPLY, OsWindowStyle, Rect,
+        SUBCLASS_PROBE_REPLY, SuspendedChild, WA_ACTIVE, WA_INACTIVE, WM_ACTIVATE, WM_ACTIVATEAPP,
+        WM_DISPLAYCHANGE, WM_HARNESS_PROBE, WM_HARNESS_RESTORE, WM_SIZE, WM_SUBCLASS_PROBE,
+        WS_CAPTION, WS_CHILD, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, activation,
+        call_procedure_directly, client_size, current_display_bits_per_pel, current_display_mode,
+        current_display_refresh_hz, cursor_is_live, cursor_mask_bits,
         d3d11::{D3d11Device, D3d11Texture},
         enumerate_display_sizes, enumerate_user32_display_modes, foreground_window,
         harness_ext::{HarnessWin32, SurfaceDcGdi, fullscreen_harness},

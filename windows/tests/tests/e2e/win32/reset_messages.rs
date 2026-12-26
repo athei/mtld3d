@@ -11,7 +11,7 @@ use std::{
     cell::Cell,
     sync::{
         Barrier,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -19,9 +19,10 @@ use std::{
 use mtld3d_tests::{
     Harness, HarnessConfig, VertexBuffer, WindowStyle, assert_pixel_eq,
     os::{
-        HarnessWin32, Rect, WM_ACTIVATEAPP, WM_DISPLAYCHANGE, current_display_mode,
-        enumerate_display_sizes, pump_until_quiet, registry_display_mode, run_at_next_message,
-        set_window_pos, window_rect,
+        GWL_EXSTYLE, GWL_STYLE, HarnessWin32, Rect, WM_ACTIVATEAPP, WM_DISPLAYCHANGE, WS_CAPTION,
+        WS_EX_TOPMOST, client_size, current_display_mode, enumerate_display_sizes, make_topmost,
+        pump_until_quiet, registry_display_mode, run_at_next_message, set_window_long,
+        set_window_pos, window_long, window_rect,
     },
     spawn_scoped,
 };
@@ -38,6 +39,9 @@ use crate::{
 
 /// How long a second thread's `Release` may take once the `Reset` it waited for is through.
 const RELEASE_LIMIT: Duration = Duration::from_secs(10);
+
+/// How long a `Reset` next to a thread in device calls may take before it counts as stuck.
+const RESET_LIMIT: Duration = Duration::from_secs(10);
 
 /// Where the top edge of the window under test is before fullscreen.
 ///
@@ -241,6 +245,181 @@ fn a_release_on_another_thread_waits_for_the_reset() {
             assert_eq!(left, 0, "the last Release");
         });
         bystander.check_given_back();
+    });
+}
+
+/// What the other thread spends outside the device in every frame.
+const FRAME_WORK: Duration = Duration::from_micros(200);
+
+/// How far the two threads of a test with a `Reset` next to a busy thread are.
+#[derive(Default)]
+struct Progress {
+    /// Returns of `Reset` under test.
+    resets: AtomicU32,
+    /// Rounds of device calls the other thread has finished.
+    calls: AtomicU32,
+    done: AtomicBool,
+}
+
+impl Progress {
+    /// End the process with `what` once no `Reset` has returned for [`RESET_LIMIT`].
+    ///
+    /// The threads of a deadlock cannot fail their own test, so a thread
+    /// outside it does. In a deadlock the other thread finishes no call
+    /// either, which tells it from a `Reset` that is never given the lock.
+    fn fail_if_stuck(&self, what: &str) {
+        let start = Instant::now();
+        let mut resets = (0, start);
+        let mut calls = (0, start);
+        while !self.done.load(Ordering::Acquire) {
+            for (seen, counter) in [(&mut resets, &self.resets), (&mut calls, &self.calls)] {
+                let count = counter.load(Ordering::Acquire);
+                if count != seen.0 {
+                    *seen = (count, Instant::now());
+                }
+            }
+            assert!(
+                resets.1.elapsed() < RESET_LIMIT,
+                "stuck: no Reset has returned for {} ms, {} did before, and the other thread has \
+                 finished no call for {} ms; {what}",
+                resets.1.elapsed().as_millis(),
+                resets.0,
+                calls.1.elapsed().as_millis(),
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// A same-size fullscreen `Reset` on another thread while the window's thread calls the device.
+///
+/// The `Reset` holds the device's lock, and the window's thread waits for
+/// that lock without handling messages. So a message the `Reset` sent to the
+/// window would never be answered. `change` runs on the window once the
+/// device has entered fullscreen.
+fn reset_next_to_a_busy_window_thread(child_name: &str, change: impl FnOnce(usize)) {
+    in_child(child_name, || {
+        let h = device_to_end(D3DCREATE_HARDWARE_VERTEXPROCESSING | D3DCREATE_MULTITHREADED);
+        h.hold_display_mode();
+        assert_eq!(reset_to_fullscreen(h, 640, 480), D3D_OK, "the first Reset");
+        change(h.hwnd());
+        assert!(h.pump(), "no WM_QUIT expected");
+        let shared = h.shared();
+        let mut params = fullscreen_params(h.hwnd(), 640, 480);
+        let progress = Progress::default();
+        std::thread::scope(|scope| {
+            spawn_scoped(scope, || {
+                progress.fail_if_stuck(
+                    "a Reset that holds the device's lock and sends to the window waits for the \
+                     window's thread, which waits for the lock",
+                );
+            });
+            let reset = spawn_scoped(scope, || {
+                let hr = shared.reset(&mut params);
+                progress.done.store(true, Ordering::Release);
+                hr
+            });
+            while !progress.done.load(Ordering::Acquire) {
+                assert_eq!(h.test_cooperative_level(), D3D_OK, "TestCooperativeLevel");
+                progress.calls.fetch_add(1, Ordering::Release);
+                std::thread::yield_now();
+            }
+            let hr = reset.join().expect("the resetting thread returns");
+            assert_eq!(hr, D3D_OK, "the same-size Reset");
+        });
+        assert_eq!(h.release_device(), 0, "the last Release");
+    });
+}
+
+#[test]
+fn a_same_size_reset_on_another_thread_returns_while_the_window_thread_is_busy() {
+    reset_next_to_a_busy_window_thread("reset-thread-busy-window.exe", |_| {});
+}
+
+/// The bit a style write cannot set does not make the window count as changed.
+#[test]
+fn a_same_size_reset_of_a_topmost_window_returns_while_the_window_thread_is_busy() {
+    reset_next_to_a_busy_window_thread("reset-thread-busy-topmost.exe", |window| {
+        make_topmost(window);
+        assert_ne!(window_long(window, GWL_EXSTYLE) & WS_EX_TOPMOST, 0);
+    });
+}
+
+/// A caption put on and taken off again leaves the client area inset at the monitor's rect.
+#[test]
+fn a_same_size_reset_gives_an_inset_client_area_its_size_back() {
+    in_child("reset-inset-client.exe", || {
+        let h = device_to_end(D3DCREATE_HARDWARE_VERTEXPROCESSING);
+        h.hold_display_mode();
+        assert_eq!(reset_to_fullscreen(h, 640, 480), D3D_OK, "the first Reset");
+        assert!(h.pump(), "no WM_QUIT expected");
+        let window = h.hwnd();
+        let style = window_long(window, GWL_STYLE);
+        set_window_long(window, GWL_STYLE, style | WS_CAPTION);
+        set_window_pos(window, 0, 0, 600, 400);
+        set_window_pos(window, 0, 0, 640, 480);
+        set_window_long(window, GWL_STYLE, style);
+        assert_ne!(client_size(window), (640, 480), "the client area is inset");
+        assert_eq!(reset_to_fullscreen(h, 640, 480), D3D_OK, "the same Reset");
+        assert_eq!(client_size(window), (640, 480), "the client area after it");
+        assert_eq!(h.release_device(), 0, "the last Release");
+    });
+}
+
+/// Topmost is not a style the game changed, so the windowed style comes back.
+#[test]
+fn a_window_made_topmost_in_fullscreen_gets_its_caption_back() {
+    in_child("reset-topmost-windowed.exe", || {
+        let h = device_to_end(D3DCREATE_HARDWARE_VERTEXPROCESSING);
+        h.hold_display_mode();
+        assert_eq!(reset_to_fullscreen(h, 640, 480), D3D_OK, "the first Reset");
+        assert!(h.pump(), "no WM_QUIT expected");
+        make_topmost(h.hwnd());
+        assert_eq!(h.reset(640, 480), D3D_OK, "the windowed Reset");
+        assert_eq!(h.window_style() & WS_CAPTION, WS_CAPTION, "the caption");
+        assert_ne!(h.window_exstyle() & WS_EX_TOPMOST, 0, "still topmost");
+        assert_eq!(h.release_device(), 0, "the last Release");
+    });
+}
+
+/// The same `Reset` on the window's thread, as D3D9 asks, while another thread calls the device.
+///
+/// That thread spends [`FRAME_WORK`] of each frame outside the device, as a
+/// game does, because the device's lock guarantees no turn to a thread that
+/// waits next to one that enters again at once.
+#[test]
+fn a_same_size_reset_on_the_window_thread_returns_while_a_second_thread_is_busy() {
+    const RESETS: u32 = 20;
+    in_child("reset-window-busy-thread.exe", || {
+        let h = device_to_end(D3DCREATE_HARDWARE_VERTEXPROCESSING | D3DCREATE_MULTITHREADED);
+        h.hold_display_mode();
+        assert_eq!(reset_to_fullscreen(h, 640, 480), D3D_OK, "the first Reset");
+        assert!(h.pump(), "no WM_QUIT expected");
+        let shared = h.shared();
+        let progress = Progress::default();
+        std::thread::scope(|scope| {
+            spawn_scoped(scope, || {
+                progress.fail_if_stuck("the second thread clears and presents");
+            });
+            spawn_scoped(scope, || {
+                while !progress.done.load(Ordering::Acquire) {
+                    assert_eq!(shared.clear_target(0xFF00_FF00), D3D_OK, "Clear");
+                    assert_eq!(shared.present(), D3D_OK, "Present");
+                    progress.calls.fetch_add(1, Ordering::Release);
+                    let work = Instant::now();
+                    while work.elapsed() < FRAME_WORK {
+                        std::hint::spin_loop();
+                    }
+                }
+            });
+            for round in 0..RESETS {
+                assert_eq!(reset_to_fullscreen(h, 640, 480), D3D_OK, "Reset {round}");
+                progress.resets.fetch_add(1, Ordering::Release);
+                assert!(h.pump(), "no WM_QUIT expected");
+            }
+            progress.done.store(true, Ordering::Release);
+        });
+        assert_eq!(h.release_device(), 0, "the last Release");
     });
 }
 

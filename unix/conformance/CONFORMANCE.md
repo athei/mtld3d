@@ -804,6 +804,19 @@ record. A knob, where one makes sense, is named with its default.
   conformance site observes either; the end-to-end `d3d9ex_reset` tests pin
   the undone move on a hidden and a shown window and the kept move of the
   window's own procedure. No knob.
+- **A fullscreen `Reset` that changes nothing leaves the window alone.**
+  wined3d writes the window's styles and position in every fullscreen `Reset`.
+  Each write sends the window messages and waits for its thread, which hangs
+  when another thread calls the `Reset` with the device's lock held and the
+  window's thread waits for that lock. The device skips the writes when the
+  display mode was left alone and the window already has the styles, the
+  visibility and the rect they would give it, and a client area that covers
+  the monitor. What differs is what a window procedure installed over the
+  device's own after entering fullscreen sees: two pairs of `WM_STYLECHANGING` and `WM_STYLECHANGED`, then
+  `WM_WINDOWPOSCHANGING`, `WM_NCCALCSIZE` and `WM_WINDOWPOSCHANGED` with
+  wined3d, nothing here. The window's own procedure gets none of them with
+  either. No conformance site. The end-to-end `reset_messages` tests pin that
+  such a `Reset` on another thread returns. No knob.
 - **A queued `GetRenderTargetData` or `GetFrontBufferData` that fails
   after the call answers `D3D_OK`.** A readback into a `D3DPOOL_SYSTEMMEM`
   or `D3DPOOL_SCRATCH` surface, or into a level of a texture in either

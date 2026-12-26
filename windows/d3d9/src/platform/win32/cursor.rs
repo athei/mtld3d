@@ -1248,8 +1248,9 @@ fn dispatch_hook_call(ansi: bool, hwnd: *mut c_void, msg: u32, wp: usize, lp: is
         );
     } else if msg == WM_ACTIVATEAPP {
         // The D3D9 fullscreen mode contract, both halves. Deactivation puts
-        // the registry display mode back, as native D3D9 does; the window
-        // stays where it is (no minimise, no device loss). Activation re-sets
+        // the registry display mode back, as native D3D9 does. Native also
+        // minimises the window and loses a plain device; here the window
+        // stays where it is and the device stays usable. Activation re-sets
         // the device's mode and re-covers the monitor, deferred to the next
         // pump (see `WM_APP_REACTIVATE_FULLSCREEN`). `WM_ACTIVATEAPP` reaches
         // every top-level window of the thread, so the subclassed device
