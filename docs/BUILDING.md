@@ -92,7 +92,7 @@ The versions CI pins (the stable Rust toolchain, nextest and llvm-mingw) are
 in the `env` block of [`ci.yml`](../.github/workflows/ci.yml). The nightly
 that runs rustfmt (`RUST_NIGHTLY`) and the Mach9 release whose arm64 Wine
 xcode-27 runs and whose tests every conformance leg runs (`WINE_RELEASE`,
-v0.8.1, which needs macOS 27) are pinned in the Makefile for local runs and
+v0.9.0, which needs macOS 27) are pinned in the Makefile for local runs and
 CI alike, and the macOS deployment target, 26.0, is in
 [`unix/.cargo/config.toml`](../unix/.cargo/config.toml). Users need macOS
 26.4 or later, the floor of Mach9 v0.4.0 and CrossOver Preview. The native
@@ -186,19 +186,21 @@ The i686 build's `d3d8.dll` goes where the Wine keeps Direct3D 8. A Mach9
 from v0.7.0 on has the `d3d8` family, `lib/wine/d3d8`, with a tree per
 implementation; `make install` puts `d3d8.dll` into its mtld3d tree,
 `lib/wine/d3d8/mtld3d/i386-windows`, signed, and stamps its i386 marker in
-the default directory as the Mach9 bundle does. A process gets that tree only
-under a compatdb rule that sets `d3d8=mtld3d`, and only beside mtld3d's d3d9;
-Wine's d3d8 stays the default. A Wine without the family, such as an older
-Mach9, or a family without the mtld3d tree, gets no `d3d8.dll`, with one
-line saying why: a Wine without the family searches the d3d9 subtree for
-`d3d8.dll` too, so a copy there would switch every 32-bit D3D8 game from
-Wine's d3d8 to this one. Either way the install removes a `d3d8.dll` an
-earlier install left in the d3d9 subtree. Every install follows these rules,
-a test leg's included.
+the default directory as the Mach9 bundle does. A Mach9 from v0.9.0 on gives
+every 32-bit process that tree through a built-in compatdb rule; v0.7.0 up to
+v0.8.1 give it only under a rule that sets `d3d8=mtld3d`, and Wine's d3d8 is
+their default. All of them give it only beside mtld3d's d3d9. A Wine without
+the family, such as an older Mach9, or a family without the mtld3d tree, gets
+no `d3d8.dll`, with one line saying why: a Wine without the family searches
+the d3d9 subtree for `d3d8.dll` too, so a copy there would switch every
+32-bit D3D8 game from Wine's d3d8 to this one. Either way the install removes
+a `d3d8.dll` an earlier install left in the d3d9 subtree. Every install
+follows these rules, a test leg's included.
 
 Under a `WINE_SDK` with the family the Makefile exports `WINE_COMPATDB` to
 every Wine it starts, with the rule `exe=*;d3d8=mtld3d` as its first line, so
-the tests load `d3d8.dll` from the d3d8 tree. A `WINE_COMPATDB` the caller
+the tests load `d3d8.dll` from the d3d8 tree. Only a Mach9 before v0.9.0
+needs the rule, and `WINE_SDK` can name one. A `WINE_COMPATDB` the caller
 sets follows on the next lines; compatdb lets a later rule win, so
 `WINE_COMPATDB='exe=*;d3d9=wined3d' make conformance-i686` still applies.
 
@@ -347,8 +349,8 @@ device, whose scaled leg already covers the scaled coordinate space, so the
 scaled legs run none either. The runner runs those subtests with Wine's
 `+loaddll` trace and refuses one whose process loaded no `mtld3d.dll` beside
 `d3d8.dll`: that process ran Wine's own d3d8, as one does under a Wine
-without the `d3d8` family's mtld3d tree, or without the `d3d8=mtld3d` rule
-the Makefile exports ([Install](#install)).
+without the `d3d8` family's mtld3d tree, or under a Mach9 before v0.9.0
+without the `d3d8=mtld3d` rule the Makefile exports ([Install](#install)).
 
 Unless `WINE_TESTS` is given, the legs run the `lib/wine/tests` of the
 pinned release's tree in `mtld3d-mach9/<tag>`, and every conformance target
