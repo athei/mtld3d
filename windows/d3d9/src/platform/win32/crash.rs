@@ -65,8 +65,9 @@ use core::{
 use mtld3d_core::{
     address_space::FreeSpace,
     crash_report::{
-        MEM_COMMIT, MEM_IMAGE, ModuleName, PanicLine, QueriedRegion, ReportedFaults,
-        code_bytes_withheld, image_contains, is_execute_fault, is_image_code, readable_span,
+        MEM_COMMIT, MEM_FREE, MEM_IMAGE, ModuleName, PanicLine, QueriedRegion, ReportedFaults,
+        code_bytes_withheld, image_contains, in_allocation, is_execute_fault, is_image_code,
+        readable_span,
     },
 };
 use mtld3d_shared::crumb;
@@ -101,13 +102,26 @@ static D3D9_HMODULE: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
 static EXE_HMODULE: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
 /// The registration `RtlAddVectoredExceptionHandler` handed back, for [`uninstall`].
 static VEH_HANDLE: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
-/// The addresses of the faults outside our image that have their line in the log.
+/// Fault addresses outside our image that get a report, of either kind.
+const FOREIGN_REPORT_LIMIT: usize = 64;
+/// Reports of either kind that carry the free address space, whose walk can take milliseconds.
+const FREE_SPACE_REPORT_LIMIT: usize = 4;
+/// The lowest address an allocation can have, the end of the range null pointers reach.
+const LOWEST_ALLOCATION: usize = 0x1_0000;
+/// The addresses of the reported faults outside our image that hit allocated memory.
 ///
-/// Some programs probe with deliberate access violations, and every one
-/// of those would otherwise cost a module lookup and a crumb dump. An address
-/// gets one report, so a probe that repeats leaves room for the fault that
-/// ends the process.
-static FOREIGN_REPORTS: ReportedFaults<8> = ReportedFaults::new();
+/// Some programs load their files page by page through access violations they
+/// handle, from ever more places in their code. Those faults hit memory the
+/// program reserved, so they are counted apart from [`STRAY_REPORTS`]. An
+/// address gets one report, since each costs a module lookup and a crumb
+/// dump. A static, as the exception handler is handed no object.
+static ALLOCATED_REPORTS: ReportedFaults<FOREIGN_REPORT_LIMIT> = ReportedFaults::new();
+/// The addresses of the other reported faults outside our image.
+///
+/// A null pointer, or one to freed address space, is among them, so handled
+/// faults on allocated memory leave room for the crash it ends in. A static
+/// for the reason [`ALLOCATED_REPORTS`] is.
+static STRAY_REPORTS: ReportedFaults<FOREIGN_REPORT_LIMIT> = ReportedFaults::new();
 
 /// The addresses of the faults in our image whose context line is in the log.
 static OWN_CONTEXTS: ReportedFaults<8> = ReportedFaults::new();
@@ -200,8 +214,6 @@ impl MemoryBasicInformation {
         )
     }
 }
-
-const MEM_FREE: u32 = 0x1_0000;
 
 /// Free address space of this process: the sum of the usable free regions and the largest.
 ///
@@ -360,6 +372,8 @@ unsafe extern "system" {
     fn RtlRemoveVectoredExceptionHandler(handle: *mut c_void) -> u32;
     pub fn GetModuleHandleExA(flags: u32, module_name: *const u8, out: *mut *mut c_void) -> i32;
     fn GetModuleFileNameW(module: *mut c_void, filename: *mut u16, size: u32) -> u32;
+    fn GetLastError() -> u32;
+    fn SetLastError(error: u32);
     fn VirtualQuery(
         address: *const c_void,
         buffer: *mut MemoryBasicInformation,
@@ -562,27 +576,36 @@ extern "system" fn handler(ep: *mut ExceptionPointers) -> i32 {
             | STATUS_PRIVILEGED_INSTRUCTION
             | STATUS_ILLEGAL_INSTRUCTION
     );
+    if !always_fatal && !possibly_fatal {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    // The program may handle the fault and then read the last error it had
+    // before, which the report's own calls replace when they fail.
+    // SAFETY: kernel32 export reading the calling thread's own slot.
+    let last_error = unsafe { GetLastError() };
 
     // Diagnostic-only. Do NOT terminate — let SEH unwind so the game's own
     // unhandled-exception filter still gets to write its crash report.
     // Only an always-fatal code is known to end the process here; a fault in
     // our image is still a first chance a frame up the stack may handle.
-    if always_fatal || (possibly_fatal && fault_in_our_dll(addr)) {
+    if always_fatal || fault_in_our_dll(addr) {
         let line = fatal_line(code, addr);
         if always_fatal {
             super::log_sink::write_crash(line.bytes());
         } else {
             super::log_sink::write_fault(line.bytes());
         }
-        if OWN_CONTEXTS.claim(addr as usize) {
+        if OWN_CONTEXTS.claim(addr as usize).is_some() {
             // SAFETY: rec and ep non-null per check, alive for the handler's duration.
             report_fault_context(unsafe { &*rec }, unsafe { (*ep).context });
         }
         crumb::dump_recent(32);
-    } else if possibly_fatal {
+    } else {
         // SAFETY: rec and ep non-null per check, alive for the handler's duration.
         report_foreign_fault(unsafe { &*rec }, unsafe { (*ep).context });
     }
+    // SAFETY: kernel32 export writing the calling thread's own slot.
+    unsafe { SetLastError(last_error) };
     EXCEPTION_CONTINUE_SEARCH
 }
 
@@ -590,10 +613,12 @@ extern "system" fn handler(ep: *mut ExceptionPointers) -> i32 {
 ///
 /// Wine names the address of an unhandled fault but not the module, and a
 /// launcher-spawned game leaves no way to run the debugger afterwards. The
-/// first fault at each of a few addresses gets the owning module's path, its
-/// context ([`report_fault_context`]) and our most recent API crumbs, which
-/// is usually enough to tell "the game dereferenced what we returned" from
-/// "unrelated".
+/// first fault at each of [`FOREIGN_REPORT_LIMIT`] addresses, counted apart
+/// for faults on allocated memory and for all others, gets the owning
+/// module's path, its context ([`report_fault_context`]) and our most recent
+/// API crumbs, which is usually enough to tell "the game dereferenced what we
+/// returned" from "unrelated". The first [`FREE_SPACE_REPORT_LIMIT`] of
+/// either kind also carry the free address space.
 ///
 /// An execute fault at an address no module holds, a call or
 /// jump through a null or stale pointer, names no module, and the line then
@@ -604,9 +629,14 @@ extern "system" fn handler(ep: *mut ExceptionPointers) -> i32 {
 /// address.
 fn report_foreign_fault(record: &ExceptionRecord, context: *mut c_void) {
     let addr = record.address as usize;
-    if !FOREIGN_REPORTS.claim(addr) {
+    let reports = if hits_allocation(record) {
+        &ALLOCATED_REPORTS
+    } else {
+        &STRAY_REPORTS
+    };
+    let Some(number) = reports.claim(addr) else {
         return;
-    }
+    };
     let execute = record.code == STATUS_ACCESS_VIOLATION
         && is_execute_fault(record.n_params, record.information[1], addr);
     let module = module_holding(addr);
@@ -647,12 +677,29 @@ fn report_foreign_fault(record: &ExceptionRecord, context: *mut c_void) {
             None => push(&mut buf, &mut pos, b"?"),
         }
     }
-    push_free_space(&mut buf, &mut pos);
+    if number < FREE_SPACE_REPORT_LIMIT {
+        push_free_space(&mut buf, &mut pos);
+    }
     push(&mut buf, &mut pos, b"\n");
     // A first chance: the fault may be handled, so the line opens no log.
     super::log_sink::write_fault(&buf[..pos]);
     report_fault_context(record, context);
     crumb::dump_recent(16);
+}
+
+/// Whether a fault is an access violation on memory that belongs to an allocation.
+///
+/// A target below [`LOWEST_ALLOCATION`] is in none, so a probe through a null
+/// pointer costs no query.
+fn hits_allocation(record: &ExceptionRecord) -> bool {
+    record.code == STATUS_ACCESS_VIOLATION
+        && record.n_params >= 2
+        && record.information[1] >= LOWEST_ALLOCATION
+        && in_allocation(
+            query_region(record.information[1])
+                .map(|info| info.region())
+                .as_ref(),
+        )
 }
 
 /// Write what the faulting instruction and its thread held, on a line after the fault's own.
@@ -786,9 +833,10 @@ fn image_code_base(addr: usize) -> Option<usize> {
 /// The lookup takes Wine's loader lock for the walk of the module list
 /// (`RtlPcToFileHeader` enters `loader_section` in `dlls/ntdll/loader.c`).
 /// The lock is a critical section, so a fault on the thread that holds it
-/// re-enters it, and the report costs this only for the first few foreign
-/// faults. The handle is borrowed: without `UNCHANGED_REFCOUNT` every report
-/// would add a reference the faulting module never loses.
+/// re-enters it, and only a reported fault costs this, at most
+/// [`FOREIGN_REPORT_LIMIT`] of either kind. The handle is borrowed: without
+/// `UNCHANGED_REFCOUNT` every report would add a reference the faulting
+/// module never loses.
 fn module_holding(addr: usize) -> Option<*mut c_void> {
     if addr == 0 {
         return None;
