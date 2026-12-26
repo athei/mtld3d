@@ -37,6 +37,8 @@ use crate::{
 unsafe extern "system" {
     pub fn AddVectoredExceptionHandler(first: u32, handler: VectoredHandler) -> *mut c_void;
     pub fn RemoveVectoredExceptionHandler(handle: *mut c_void) -> u32;
+    pub fn GetLastError() -> u32;
+    pub fn SetLastError(error: u32);
     fn GetModuleHandleA(name: *const c_char) -> *mut c_void;
     pub fn GetCurrentProcess() -> *mut c_void;
     pub fn TerminateProcess(process: *mut c_void, exit_code: u32) -> i32;

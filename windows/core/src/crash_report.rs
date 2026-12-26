@@ -32,8 +32,10 @@
 //! and whether the faulting thread's stack pointer can be read.
 //! [`image_contains`] is its test for a pc inside its own image,
 //! [`is_image_code`] the one for a stack word that points into any module's
-//! code, [`ModuleName`] names that module, and [`ReportedFaults`] keeps a
-//! fault that repeats from using up the reports.
+//! code, [`ModuleName`] names that module, [`ReportedFaults`] keeps a fault
+//! that repeats from using up the reports, and [`in_allocation`] tells a
+//! fault on memory the program allocated from one on a stray pointer, which
+//! have reports of their own.
 
 use core::{
     fmt::Write,
@@ -64,6 +66,9 @@ const PANIC_LINE_TRUNCATED: &str = " [truncated]\n";
 
 /// `MEMORY_BASIC_INFORMATION.State` of a committed region.
 pub const MEM_COMMIT: u32 = 0x1000;
+
+/// `MEMORY_BASIC_INFORMATION.State` of a region that belongs to no allocation.
+pub const MEM_FREE: u32 = 0x1_0000;
 
 /// `MEMORY_BASIC_INFORMATION.Type` of a region mapped from an executable image.
 pub const MEM_IMAGE: u32 = 0x100_0000;
@@ -331,23 +336,25 @@ impl<const N: usize> ReportedFaults<N> {
         }
     }
 
-    /// Whether the fault at `pc` is to be reported: its first, with a slot left for it.
-    pub fn claim(&self, pc: usize) -> bool {
+    /// The number of the report the fault at `pc` gets, from 0, or `None` when it gets none.
+    ///
+    /// The first fault at an address gets one, while a slot is left for it.
+    pub fn claim(&self, pc: usize) -> Option<usize> {
         // The last address shares null's slot: no code runs at either.
         let key = pc.wrapping_add(1).max(1);
-        for slot in &self.slots {
+        for (number, slot) in self.slots.iter().enumerate() {
             let mut taken = slot.load(Ordering::Acquire);
             if taken == 0 {
                 match slot.compare_exchange(0, key, Ordering::AcqRel, Ordering::Acquire) {
-                    Ok(_) => return true,
+                    Ok(_) => return Some(number),
                     Err(other) => taken = other,
                 }
             }
             if taken == key {
-                return false;
+                return None;
             }
         }
-        false
+        None
     }
 }
 
@@ -441,6 +448,17 @@ pub const fn image_contains(base: usize, size: usize, addr: usize) -> bool {
 #[must_use]
 pub const fn is_image_code(state: u32, protect: u32, kind: u32) -> bool {
     state == MEM_COMMIT && kind == MEM_IMAGE && protect & PAGE_EXECUTABLE != 0
+}
+
+/// Whether a queried region belongs to an allocation, committed or only reserved.
+///
+/// `None`, a query that failed, belongs to none, and neither does the null page.
+#[must_use]
+pub const fn in_allocation(region: Option<&QueriedRegion>) -> bool {
+    match region {
+        Some(region) => region.state != MEM_FREE,
+        None => false,
+    }
 }
 
 /// Whether the `len` bytes at `addr` lie in `region` and can be read without a fault.

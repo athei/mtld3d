@@ -468,22 +468,37 @@ fn only_a_fault_on_the_pc_itself_is_an_execute_fault() {
 #[test]
 fn a_repeated_fault_is_claimed_once_and_leaves_room_for_another() {
     let reported = ReportedFaults::<2>::new();
-    assert!(reported.claim(0x60_3747));
+    assert_eq!(reported.claim(0x60_3747), Some(0));
     for _ in 0..10 {
-        assert!(!reported.claim(0x60_3747));
+        assert_eq!(reported.claim(0x60_3747), None);
     }
-    assert!(reported.claim(0x50_9fa6), "another address has a slot left");
-    assert!(!reported.claim(0x50_9fa6));
-    assert!(!reported.claim(0x40_1000), "every slot is taken");
+    assert_eq!(
+        reported.claim(0x50_9fa6),
+        Some(1),
+        "another address has a slot left"
+    );
+    assert_eq!(reported.claim(0x50_9fa6), None);
+    assert_eq!(reported.claim(0x40_1000), None, "every slot is taken");
 }
 
 #[test]
 fn a_fault_at_null_takes_a_slot_as_any_other() {
     let reported = ReportedFaults::<2>::new();
-    assert!(reported.claim(0));
-    assert!(!reported.claim(0));
-    assert!(reported.claim(1));
-    assert!(!reported.claim(2));
+    assert_eq!(reported.claim(0), Some(0));
+    assert_eq!(reported.claim(0), None);
+    assert_eq!(reported.claim(1), Some(1));
+    assert_eq!(reported.claim(2), None);
+}
+
+#[test]
+fn only_reserved_or_committed_memory_belongs_to_an_allocation() {
+    const PAGE_NOACCESS: u32 = 0x01;
+    const MEM_RESERVE: u32 = 0x2000;
+    let region = |state, protect| QueriedRegion::new(0x10_0000, 0x2000, state, protect);
+    assert!(in_allocation(Some(&region(MEM_COMMIT, PAGE_NOACCESS))));
+    assert!(in_allocation(Some(&region(MEM_RESERVE, 0))));
+    assert!(!in_allocation(Some(&region(MEM_FREE, PAGE_NOACCESS))));
+    assert!(!in_allocation(None), "a failed query");
 }
 
 #[test]
