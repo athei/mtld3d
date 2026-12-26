@@ -730,17 +730,18 @@ ifneq ($(filter MTLD3D_CONFIG_%,$(.VARIABLES)),)
 unexport $(filter MTLD3D_CONFIG_%,$(.VARIABLES))
 endif
 # A Wine with the `d3d8` family (Mach9 v0.7.0 and later) gives a 32-bit process
-# Wine's d3d8 unless a rule sets `d3d8=mtld3d`, and no built-in rule does. The
-# d3d8 end-to-end tests and conformance subtests are there to run mtld3d's, so
-# every Wine this Makefile starts under such a WINE_SDK gets that rule. A Wine
-# without the family gets none: it has no `d3d8` key. compatdb reads one rule
-# per line and a later rule of the same kind wins, so a WINE_COMPATDB the
-# caller set follows the rule and keeps the last word. A sub-make inherits the
-# value with the rule already first and adds no second copy. The caller's
-# value is read through `value` and stored simply expanded, in a sub-make too:
-# a value from the environment or the command line is a recursive variable, so
-# expanding it would turn a `$` in a rule (`env=FOO=$HOME`) into a make
-# reference.
+# Wine's d3d8 unless a rule sets `d3d8=mtld3d`, which a built-in rule does only
+# from v0.9.0 on. The d3d8 end-to-end tests and conformance subtests are there
+# to run mtld3d's, and WINE_SDK can name a Mach9 before v0.9.0, so every Wine
+# this Makefile starts under a WINE_SDK with the family gets that rule; from
+# v0.9.0 on it changes nothing. A Wine without the family gets none: it has no
+# `d3d8` key. compatdb reads one rule per line and a later rule of the same
+# kind wins, so a WINE_COMPATDB the caller set follows the rule and keeps the
+# last word. A sub-make inherits the value with the rule already first and adds
+# no second copy. The caller's value is read through `value` and stored simply
+# expanded, in a sub-make too: a value from the environment or the command line
+# is a recursive variable, so expanding it would turn a `$` in a rule
+# (`env=FOO=$HOME`) into a make reference.
 D3D8_TEST_RULE := exe=*;d3d8=mtld3d
 define newline
 
@@ -1138,7 +1139,8 @@ MTLD3D_TREE = $(1)/lib/wine/d3d9/mtld3d
 # `d3d8.dll`. compatdb prepends it after the d3d9 tree, so it is searched
 # first, and gives it to an i386 process only under a rule that sets
 # `d3d8=mtld3d` beside `d3d9=mtld3d`; without one the process keeps Wine's
-# d3d8. PE_PAIR_INSTALL says what goes where.
+# d3d8. From v0.9.0 on a built-in rule sets it for every process; before that
+# D3D8_TEST_RULE does for the tests. PE_PAIR_INSTALL says what goes where.
 D3D8_TREE = $(1)/lib/wine/d3d8/mtld3d
 
 # A field of the PE image $(1), in hex: the $(4) bytes at $(2) past the start

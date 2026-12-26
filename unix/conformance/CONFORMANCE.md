@@ -15,15 +15,15 @@ by Wine's `dlls/d3d8/tests/`, whose `d3d8_test.exe` has three subtests,
 `d3d8.dll` is built for i686 alone, and it draws through the D3D9 device,
 whose own scaled leg covers the scaled coordinate space. They run against
 `d3d8.dll` only when the install put it into the `d3d8` family's mtld3d tree
-of a Mach9 v0.7.0 or later and the test process runs under the
-`d3d8=mtld3d` rule the Makefile exports in `WINE_COMPATDB`
-(`docs/BUILDING.md`, Install), and the runner refuses a d3d8 subtest whose
-process loaded no `mtld3d.dll` beside `d3d8.dll` (Wine's `+loaddll` trace),
-since that process ran Wine's own d3d8 and its counts say nothing about the
-layer. Their sites carry a `d3d8/` prefix (`d3d8/device.c:123`), their
-baseline entries the subtest names `d3d8-device`, `d3d8-visual` and
-`d3d8-stateblock`, and their clusters below the headings
-`### d3d8/<file>/<function>`.
+of a Mach9 v0.7.0 or later. Before v0.9.0, whose built-in rule gives every
+32-bit process that tree, the test process also needs the `d3d8=mtld3d` rule
+the Makefile exports in `WINE_COMPATDB` (`docs/BUILDING.md`, Install). The
+runner refuses a d3d8 subtest whose process loaded no `mtld3d.dll` beside
+`d3d8.dll` (Wine's `+loaddll` trace), since that process ran Wine's own d3d8
+and its counts say nothing about the layer. Their sites carry a `d3d8/`
+prefix (`d3d8/device.c:123`), their baseline entries the subtest names
+`d3d8-device`, `d3d8-visual` and `d3d8-stateblock`, and their clusters below
+the headings `### d3d8/<file>/<function>`.
 
 ## Running
 
@@ -812,11 +812,12 @@ record. A knob, where one makes sense, is named with its default.
   display mode was left alone and the window already has the styles, the
   visibility and the rect they would give it, and a client area that covers
   the monitor. What differs is what a window procedure installed over the
-  device's own after entering fullscreen sees: two pairs of `WM_STYLECHANGING` and `WM_STYLECHANGED`, then
-  `WM_WINDOWPOSCHANGING`, `WM_NCCALCSIZE` and `WM_WINDOWPOSCHANGED` with
-  wined3d, nothing here. The window's own procedure gets none of them with
-  either. No conformance site. The end-to-end `reset_messages` tests pin that
-  such a `Reset` on another thread returns. No knob.
+  device's own after entering fullscreen sees: two pairs of
+  `WM_STYLECHANGING` and `WM_STYLECHANGED`, then `WM_WINDOWPOSCHANGING`,
+  `WM_NCCALCSIZE` and `WM_WINDOWPOSCHANGED` with wined3d, nothing here. The
+  window's own procedure gets none of them with either. No conformance site.
+  The end-to-end `reset_messages` tests pin that such a `Reset` on another
+  thread returns. No knob.
 - **A queued `GetRenderTargetData` or `GetFrontBufferData` that fails
   after the call answers `D3D_OK`.** A readback into a `D3DPOOL_SYSTEMMEM`
   or `D3DPOOL_SCRATCH` surface, or into a level of a texture in either

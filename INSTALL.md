@@ -100,12 +100,28 @@ cp wine/i386-windows/d3d8.dll "$T8/i386-windows/"
 A Mach9 Wine from v0.7.0 on keeps D3D8 in trees of its own under
 `lib/wine/d3d8`, and its bundle already holds the `d3d8.dll` of the mtld3d
 release it pins in the mtld3d one, which the copy replaces. Its compatdb
-gives that tree only to a game a rule sets `d3d8=mtld3d` for, such as
-`WINE_COMPATDB='exe=game.exe;d3d8=mtld3d'`, and only beside mtld3d's d3d9;
-every other D3D8 game keeps Wine's d3d8. A Mach9 built without that mtld3d
-tree has `lib/wine/d3d8` but no `T8`: the copy fails, and its D3D8 games
-stay on Wine's d3d8. In any other Wine `T8` is `T`, and the copy serves
-every 32-bit D3D8 game of that Wine in place of Wine's d3d8.
+decides which tree a game gets:
+
+- Mach9 from v0.9.0 on gives every 32-bit D3D8 game the mtld3d tree. A
+  `d3d8=wined3d` rule gives a game Wine's d3d8 instead.
+- Mach9 v0.7.0 up to v0.8.1 gives a game the mtld3d tree only under a
+  `d3d8=mtld3d` rule. Every other D3D8 game gets Wine's d3d8.
+- On both, a game whose d3d9 a rule sets to Wine's gets Wine's d3d8 too,
+  since mtld3d's needs mtld3d's d3d9.
+
+For a game started from Mach9.app, the rule is a line at the top level of the
+game's file in Mach9's config folder,
+`~/Library/Application Support/app.mach9/games/<Name>.toml` (not
+`mtld3d.conf`): `d3d8 = "wined3d"` for Wine's d3d8 on v0.9.0 or later,
+`d3d8 = "mtld3d"` for mtld3d's on v0.7.0 up to v0.8.1. Mach9.app sets
+`WINE_COMPATDB` itself, so the variable works only for a game started with
+Mach9's `wine` directly: `WINE_COMPATDB='exe=game.exe;d3d8=wined3d'`, or the
+same with `d3d8=mtld3d`.
+
+A Mach9 built without that mtld3d tree has `lib/wine/d3d8` but no `T8`: the
+copy fails, and its D3D8 games stay on Wine's d3d8. In any other Wine `T8` is
+`T`, and the copy serves every 32-bit D3D8 game of that Wine in place of
+Wine's d3d8.
 
 ## Stock Wine, native-override route
 
