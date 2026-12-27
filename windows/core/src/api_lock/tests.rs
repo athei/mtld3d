@@ -340,12 +340,20 @@ fn a_waiter_gets_a_turn_next_to_a_thread_that_never_pauses() {
 }
 
 /// A waiter that is woken all the time claims a turn too, though no sleep of it times out.
+///
+/// Its sleeps last an hour, so only the count of its wakes can lead to the claim.
 #[test]
 fn a_waiter_that_loses_every_wake_claims_the_next_turn() {
+    const SLEEP: Duration = Duration::from_secs(3600);
     let lock = ApiLock::new();
     thread::scope(|scope| {
         let guard = enter_for_caller(&lock);
-        let other = scope.spawn(|| drop(enter_for_caller(&lock)));
+        let other = scope.spawn(|| {
+            let holder = lock.holder.lock().expect("holder mutex");
+            let thread = thread::current().id();
+            drop(lock.wait_for_turn(holder, thread, Location::caller(), SLEEP));
+            lock.leave();
+        });
         let start = Instant::now();
         while !lock.holder.lock().expect("holder mutex").claimed && start.elapsed() < PATIENCE {
             lock.released.notify_all();

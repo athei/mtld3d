@@ -14,16 +14,17 @@
 //! first takes it, usually the one that just left: two threads that share a
 //! device would otherwise switch at every call. A waiter that nobody woke for
 //! `CLAIM_AFTER`, or that was woken `LOST_WAKES` times and found the lock taken
-//! again, ends that. It claims the next turn, and a thread that finds the lock
-//! free but claimed waits as well, for up to `CLAIM_AFTER`, so the one that
-//! just left does not take it again. Which of several waiters that claim comes
-//! first is open; the others claim the turn after it.
+//! or claimed each time, ends that. It claims the next turn, and a thread that
+//! finds the lock free but claimed waits as well, for up to `CLAIM_AFTER`, so
+//! the one that just left does not take it again. Which of several waiters that
+//! claim comes first is open; the others claim the turn after it.
 //!
 //! A waiter counts its wakes and reads no clock: it would do so under the
 //! mutex that every call on the device takes, and that costs two threads which
 //! contend for the lock a part of their calls. The wait before a claim
-//! is therefore at most `LOST_WAKES` times `CLAIM_AFTER`, which takes holds
-//! that each last just under `CLAIM_AFTER`.
+//! can therefore reach `LOST_WAKES` times `CLAIM_AFTER`, with holds that each
+//! last just under `CLAIM_AFTER`, and more when the system runs the waiter
+//! late.
 //!
 //! A claim lasts for one turn, and a waiter renews it each time it finds the
 //! lock taken. One the application terminates while it waits leaves at most
@@ -180,7 +181,7 @@ impl ApiLock {
         match holder.owner {
             Some(owner) if owner == thread => holder.depth += 1,
             None if !holder.claimed => holder.begin(thread, at),
-            _ => holder = self.wait_for_turn(holder, thread, at),
+            _ => holder = self.wait_for_turn(holder, thread, at, CLAIM_AFTER),
         }
         drop(holder);
         ApiGuard { lock: self }
@@ -188,10 +189,10 @@ impl ApiLock {
 
     /// Wait until `thread` holds the lock.
     ///
-    /// Until it sleeps for [`CLAIM_AFTER`] unwoken, or has lost
-    /// [`LOST_WAKES`], it takes the lock only when it finds it free and
-    /// unclaimed. From then on it takes it whenever it is free, and claims the
-    /// next turn each time it is not.
+    /// Until it sleeps for `sleep` unwoken, or has lost [`LOST_WAKES`], it
+    /// takes the lock only when it finds it free and unclaimed. From then on it
+    /// takes it whenever it is free, and claims the next turn each time it is
+    /// not.
     ///
     /// Not inlined: [`Self::enter`] is part of every entry point of a device
     /// with a lock, and almost none of those calls has to wait.
@@ -202,13 +203,14 @@ impl ApiLock {
         mut holder: MutexGuard<'a, Holder>,
         thread: ThreadId,
         at: &'static Location<'static>,
+        sleep: Duration,
     ) -> MutexGuard<'a, Holder> {
         let mut lost = 0;
         holder.waiting += 1;
         while (holder.owner.is_some() || holder.claimed) && lost < LOST_WAKES {
             let (woken, waited) = self
                 .released
-                .wait_timeout(holder, CLAIM_AFTER)
+                .wait_timeout(holder, sleep)
                 .unwrap_or_else(PoisonError::into_inner);
             holder = woken;
             lost = if waited.timed_out() {
