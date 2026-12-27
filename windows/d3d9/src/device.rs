@@ -75,7 +75,7 @@ use mtld3d_core::{
     texture_flags::TextureFlags,
     upload_redirty::RedirtyQueue,
     validate_device::{StageFilterVerdict, stage_filter_verdict},
-    window_steps::WindowSteps,
+    window_steps::{StepEnd, WindowSteps},
 };
 use mtld3d_shared::{
     BlitTextureToBufferParams, CreateColorTargetParams, CreateDepthTextureParams,
@@ -4344,20 +4344,19 @@ impl Direct3DDevice9 {
     /// Runs at every release that leaves it so. The first sends what the
     /// frame recorded, the destroys of everything released before the device
     /// among it, since the application may never present here again. The
-    /// destroys of textures released later go out in batches.
+    /// destroys of textures released later go out in batches. A release in a
+    /// message of a window step leaves the window to the last of the steps.
     fn settle_for_textures(&self) {
         let dev = self.inner();
         let first = !dev.flags.contains(DeviceFlags::HELD_BY_TEXTURES);
         if first {
             dev.flags.insert(DeviceFlags::HELD_BY_TEXTURES);
-            let reason = mtld3d_core::fullscreen_log::LeaveReason::HeldByTexturesOnly;
             if self
-                .run_window_step(|dev| dev.leave_fullscreen(&reason))
+                .run_window_step(|_| self.window_steps.ask_give_back())
                 .is_none()
             {
                 return;
             }
-            dev.cursor().yield_window(self.inner);
         }
         if first
             || dev.departed_textures.is_pending()
@@ -4367,9 +4366,27 @@ impl Direct3DDevice9 {
         }
     }
 
-    /// Run `step`, which changes the display mode or the window, and outlast a release in it.
+    /// Give the display and the window back, for a device only its textures hold.
     ///
-    /// Such a change sends window messages, in which the application may
+    /// The last window step runs it, so an application that took the device
+    /// up again since keeps both.
+    fn give_window_back(&self) {
+        // The window's thread runs its repairs without the lock.
+        let _api = device_api_lock(std::ptr::from_ref(self).cast_mut().cast::<c_void>());
+        let dev = self.inner();
+        let hidden = self.hidden.load(Ordering::Acquire);
+        if !self.refs.counts().held_by_textures_only(hidden) {
+            dev.flags.remove(DeviceFlags::HELD_BY_TEXTURES);
+            return;
+        }
+        dev.leave_fullscreen(&mtld3d_core::fullscreen_log::LeaveReason::HeldByTexturesOnly);
+        dev.cursor().yield_window(self.inner);
+    }
+
+    /// Run `step`, which can run the window's procedure, and outlast a release in it.
+    ///
+    /// A change of the display mode or the window sends the window messages,
+    /// and a read or a move of the pointer can, in which the application may
     /// release the device to zero. The device then ends here, once the last
     /// step it is in is through, and not in that `Release`. `None` when it
     /// has ended or is about to: the caller returns without reading it.
@@ -4378,15 +4395,21 @@ impl Direct3DDevice9 {
             return None;
         }
         let result = step(self.inner());
-        if self.window_steps.leave() {
-            // The window's thread runs its repairs without the lock.
-            let _api = device_api_lock(std::ptr::from_ref(self).cast_mut().cast::<c_void>());
-            info!(target: LOG_TARGET,
-                "device release: the application released the device during a window change; it ends \
-                 now that the change is through");
-            end_device(self);
+        loop {
+            match self.window_steps.leave() {
+                StepEnd::Live => return Some(result),
+                StepEnd::EndsLater => return None,
+                StepEnd::GiveBack => self.give_window_back(),
+                StepEnd::End => break,
+            }
         }
-        (!self.is_released()).then_some(result)
+        // The window's thread runs its repairs without the lock.
+        let _api = device_api_lock(std::ptr::from_ref(self).cast_mut().cast::<c_void>());
+        info!(target: LOG_TARGET,
+            "device release: the application released the device in a window message of a call on \
+             it; it ends now that the call is done with the window");
+        end_device(self);
+        None
     }
 
     pub fn new(mut info: DeviceCreateInfo) -> Self {

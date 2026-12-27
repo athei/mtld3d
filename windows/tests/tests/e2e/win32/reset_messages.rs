@@ -20,9 +20,9 @@ use mtld3d_tests::{
     Harness, HarnessConfig, VertexBuffer, WindowStyle, assert_pixel_eq,
     os::{
         GWL_EXSTYLE, GWL_STYLE, HarnessWin32, Rect, WM_ACTIVATEAPP, WM_DISPLAYCHANGE, WS_CAPTION,
-        WS_EX_TOPMOST, client_size, current_display_mode, enumerate_display_sizes, make_topmost,
-        pump_until_quiet, registry_display_mode, run_at_next_message, set_window_long,
-        set_window_pos, window_long, window_rect,
+        WS_EX_TOPMOST, WS_VISIBLE, client_size, current_display_mode, enumerate_display_sizes,
+        make_topmost, pump_until_quiet, registry_display_mode, run_at_next_message,
+        set_window_long, set_window_pos, window_long, window_rect,
     },
     spawn_scoped,
 };
@@ -74,6 +74,8 @@ struct Bystander {
     /// The window of the device under test and its rect before fullscreen.
     window: usize,
     rect: Rect,
+    /// Its style and extended style at that point.
+    styles: (u32, u32),
     /// Set once the handler has released the device.
     released: &'static Cell<bool>,
 }
@@ -102,6 +104,7 @@ impl Bystander {
             memory,
             window,
             rect: window_rect(window),
+            styles: window_styles(window),
             released: Box::leak(Box::default()),
         }
     }
@@ -143,9 +146,20 @@ impl Bystander {
             "the end of the device puts the display mode back"
         );
         assert_eq!(window_rect(self.window), self.rect, "and the window's rect");
+        assert_eq!(window_styles(self.window), self.styles, "and its styles");
         self.other.render_once(GREEN, |_| {});
         assert_pixel_eq(self.other.read_pixel(1, 1), GREEN, "the other device");
     }
+}
+
+/// The style and the extended style of `window`, but for whether it is shown.
+///
+/// The suite's windows start hidden, and entering fullscreen shows them.
+fn window_styles(window: usize) -> (u32, u32) {
+    (
+        window_long(window, GWL_STYLE) & !WS_VISIBLE,
+        window_long(window, GWL_EXSTYLE),
+    )
 }
 
 /// A windowed device on a framed window, leaked: a handler of its window ends it.
@@ -208,6 +222,49 @@ fn a_device_released_in_a_message_of_a_nested_reset_ends_after_the_outer_reset()
             "the outer Reset"
         );
         bystander.check_ended();
+    });
+}
+
+/// A device in the middle of a `Reset`, whose handler leaves it to a managed texture.
+///
+/// `enter` makes the `Reset`. The device gives display and window back once
+/// the `Reset` is done with them, and not when the texture goes.
+fn leave_to_a_texture_in(h: &'static Harness, bystander: &Bystander, enter: impl FnOnce() -> i32) {
+    let texture = h.create_texture(4, 4, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED);
+    let released = bystander.released;
+    run_at_next_message(h.hwnd(), WM_DISPLAYCHANGE, move || {
+        assert_eq!(h.release_device(), 1, "the texture holds the device");
+        released.set(true);
+    });
+    assert_eq!(enter(), D3D_OK, "Reset of a device its texture holds");
+    assert!(
+        released.get(),
+        "no WM_DISPLAYCHANGE reached the window, so nothing was checked"
+    );
+    bystander.check_given_back();
+    drop(texture);
+    bystander.check_given_back();
+}
+
+#[test]
+fn a_device_left_to_its_texture_in_a_reset_to_fullscreen_gives_the_window_back() {
+    in_child("reset-settle-enter.exe", || {
+        let h = device_to_end(D3DCREATE_HARDWARE_VERTEXPROCESSING);
+        let bystander = Bystander::new(h.hwnd());
+        leave_to_a_texture_in(h, &bystander, || reset_to_fullscreen(h, 640, 480));
+    });
+}
+
+#[test]
+fn a_device_left_to_its_texture_in_a_reset_to_another_mode_gives_the_window_back() {
+    in_child("reset-settle-switch.exe", || {
+        if !enumerate_display_sizes().contains(&(800, 600)) {
+            return;
+        }
+        let h = device_to_end(D3DCREATE_HARDWARE_VERTEXPROCESSING);
+        let bystander = Bystander::new(h.hwnd());
+        assert_eq!(reset_to_fullscreen(h, 640, 480), D3D_OK, "the first Reset");
+        leave_to_a_texture_in(h, &bystander, || reset_to_fullscreen(h, 800, 600));
     });
 }
 
