@@ -19,11 +19,11 @@ use mtld3d_tests::{
         Activation, GWL_STYLE, HarnessWin32, OsWindowStyle, Rect, SC_RESTORE, WM_ACTIVATEAPP,
         WM_SYSCOMMAND, WS_CAPTION, WS_EX_TOPMOST, WS_MINIMIZE, WS_POPUP, WS_VISIBLE, activation,
         current_display_bits_per_pel, current_display_mode, current_display_refresh_hz,
-        cursor_is_live, cursor_mask_bits, enumerate_display_sizes, enumerate_user32_display_modes,
-        foreground_window, fullscreen_harness, minimize_window, pump_until_quiet,
-        record_window_at_next_display_change, registry_display_mode, registry_display_refresh_hz,
-        screen_size, send_message, set_window_pos, window_at_display_change, window_long,
-        window_rect,
+        cursor_clip_made_of, cursor_is_live, cursor_mask_bits, enumerate_display_sizes,
+        enumerate_user32_display_modes, foreground_window, fullscreen_harness, minimize_window,
+        pump_until_quiet, record_window_at_next_display_change, registry_display_mode,
+        registry_display_refresh_hz, screen_size, send_message, set_window_pos,
+        window_at_display_change, window_long, window_rect,
     },
     spawn_scoped,
 };
@@ -693,6 +693,58 @@ fn reset_fullscreen_retarget_keeps_the_previous_window_covered() {
         window_rect(second),
         second_rect,
         "leaving fullscreen gives back the window the device presented into",
+    );
+    destroy_window(second);
+}
+
+/// A fullscreen `Reset` onto another window ends the present rect of the one it leaves.
+///
+/// Wine keeps a window with a present rect over the whole monitor and makes
+/// the monitor's rect of an empty cursor clip while that window is in front,
+/// so the clip tells whether a window has one. The window the device came
+/// from is an ordinary window to the application again.
+#[test]
+fn reset_fullscreen_retarget_ends_the_present_rect_of_the_previous_window() {
+    let point = Rect {
+        left: 10,
+        top: 10,
+        right: 10,
+        bottom: 10,
+    };
+    let h = Harness::new();
+    let second = create_window(320, 240, false, &WindowStyle::Framed);
+    h.hold_display_mode();
+    let (screen_w, screen_h) = screen_size();
+    let clip_in_front = |hwnd| {
+        assert!(foreground_window(hwnd), "the window takes the foreground");
+        assert!(h.pump(), "no WM_QUIT expected");
+        cursor_clip_made_of(point)
+    };
+
+    let mut pp = fullscreen_params(h.hwnd(), screen_w, screen_h);
+    assert_eq!(h.reset_params(&mut pp), D3D_OK, "fullscreen Reset");
+    let monitor = h.window_rect();
+    assert_eq!(
+        clip_in_front(h.hwnd()),
+        monitor,
+        "the device window presents to the monitor",
+    );
+
+    let mut pp = fullscreen_params(second, screen_w, screen_h);
+    assert_eq!(
+        h.reset_params(&mut pp),
+        D3D_OK,
+        "Reset onto a second window"
+    );
+    assert_eq!(
+        clip_in_front(second),
+        monitor,
+        "the new device window presents to the monitor",
+    );
+    assert_eq!(
+        clip_in_front(h.hwnd()),
+        point,
+        "the window left behind presents to nothing",
     );
     destroy_window(second);
 }

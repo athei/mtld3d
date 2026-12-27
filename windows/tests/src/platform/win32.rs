@@ -80,6 +80,8 @@ unsafe extern "system" {
     fn SendMessageA(hwnd: usize, msg: u32, wparam: usize, lparam: isize) -> isize;
     fn GetCursor() -> usize;
     fn GetCursorPos(point: *mut Point) -> i32;
+    fn ClipCursor(rect: *const Rect) -> i32;
+    fn GetClipCursor(rect: *mut Rect) -> i32;
     fn SetCursorPos(x: i32, y: i32) -> i32;
     fn ShowCursor(show: i32) -> i32;
     fn SetCapture(hwnd: usize) -> usize;
@@ -232,7 +234,8 @@ pub mod os {
         WM_DISPLAYCHANGE, WM_HARNESS_PROBE, WM_HARNESS_RESTORE, WM_SIZE, WM_SUBCLASS_PROBE,
         WM_SYSCOMMAND, WS_CAPTION, WS_CHILD, WS_EX_TOPMOST, WS_MINIMIZE, WS_POPUP, WS_VISIBLE,
         activation, call_procedure_directly, client_size, current_display_bits_per_pel,
-        current_display_mode, current_display_refresh_hz, cursor_is_live, cursor_mask_bits,
+        current_display_mode, current_display_refresh_hz, cursor_clip_made_of, cursor_is_live,
+        cursor_mask_bits,
         d3d11::{D3d11Device, D3d11Texture},
         enumerate_display_sizes, enumerate_user32_display_modes, foreground_window,
         harness_ext::{HarnessWin32, SurfaceDcGdi, fullscreen_harness},
@@ -2243,6 +2246,32 @@ pub fn capture_mouse(hwnd: usize, captured: bool) -> usize {
     }
     // SAFETY: reads the calling thread's capture owner, without dereferencing it.
     unsafe { GetCapture() }
+}
+
+/// Clip the cursor to `rect`, read back the clip user32 made of it, and end the clip.
+///
+/// # Panics
+///
+/// Panics if a call fails.
+#[must_use]
+pub fn cursor_clip_made_of(rect: Rect) -> Rect {
+    let mut clip = Rect {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    // SAFETY: Win32 thunk; `rect` is an owned `RECT` the call only reads.
+    let clipped = unsafe { ClipCursor(&raw const rect) };
+    // SAFETY: Win32 thunk; `clip` is an owned `RECT` the call fills.
+    let read = unsafe { GetClipCursor(&raw mut clip) };
+    // SAFETY: Win32 thunk; null ends the clip.
+    let ended = unsafe { ClipCursor(core::ptr::null()) };
+    assert!(
+        clipped != 0 && read != 0 && ended != 0,
+        "ClipCursor({rect:?}): {clipped}, GetClipCursor: {read}, ClipCursor(NULL): {ended}",
+    );
+    clip
 }
 
 /// Bring a visible probe window to the foreground.

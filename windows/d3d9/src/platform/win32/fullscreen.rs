@@ -200,6 +200,25 @@ struct DevModeW {
 const DEV_MODE_SIZE: u16 = 220;
 const _: () = assert!(size_of::<DevModeW>() == DEV_MODE_SIZE as usize);
 
+/// Win32 `D3DKMT_ESCAPE`.
+#[repr(C)]
+struct D3dkmtEscape {
+    h_adapter: u32,
+    h_device: u32,
+    kind: u32,
+    flags: u32,
+    private_driver_data: *mut c_void,
+    private_driver_data_size: u32,
+    h_context: u32,
+}
+
+/// Wine's `D3DKMT_ESCAPE_SET_PRESENT_RECT_WINE`: the rect a fullscreen window presents to.
+const D3DKMT_ESCAPE_SET_PRESENT_RECT_WINE: u32 = 0x8000_0001;
+
+/// `RECT`'s ABI size, which the escape checks.
+const RECT_SIZE: u32 = 16;
+const _: () = assert!(size_of::<Rect>() == RECT_SIZE as usize);
+
 /// `EnumDisplaySettingsW` mode selector for the current display mode.
 const ENUM_CURRENT_SETTINGS: u32 = 0xFFFF_FFFF;
 /// `EnumDisplaySettingsW` mode selector for the registry display mode.
@@ -545,6 +564,11 @@ fn restore_registry_mode(session_rate: bool) -> RegistryRestore {
     }
 }
 
+#[link(name = "gdi32")]
+unsafe extern "system" {
+    fn D3DKMTEscape(desc: *const D3dkmtEscape) -> i32;
+}
+
 #[link(name = "user32")]
 unsafe extern "system" {
     fn ChangeDisplaySettingsW(dev_mode: *mut DevModeW, flags: u32) -> i32;
@@ -750,6 +774,43 @@ fn set_window_pos(hwnd: *mut c_void, insert_after: *mut c_void, rect: Rect, flag
             rect.height(),
             flags,
         ) != 0
+    }
+}
+
+/// Tell Wine that `hwnd` presents to `rect`, whatever rect the application gives it.
+///
+/// win32u then keeps the window over its monitor and on the screen when the
+/// application moves it elsewhere, and clips the cursor to the rect when the
+/// application asks for an empty clip. [`Rect::EMPTY`] ends it. The window's
+/// Win32 rect stays the application's, no message is sent, and the next
+/// `SetWindowPos` applies it. Wine knows the escape from version 11 on; an
+/// older one refuses it, and there [`reassert_cover`] alone brings the window
+/// back.
+///
+/// # Panics
+///
+/// Never: the window handle is masked to the 32 bits a handle has.
+fn set_present_rect(hwnd: *mut c_void, mut rect: Rect) {
+    let handle = hwnd as usize as u64 & u64::from(u32::MAX);
+    let escape = D3dkmtEscape {
+        h_adapter: 0,
+        h_device: 0,
+        kind: D3DKMT_ESCAPE_SET_PRESENT_RECT_WINE,
+        flags: 0,
+        private_driver_data: (&raw mut rect).cast::<c_void>(),
+        private_driver_data_size: RECT_SIZE,
+        h_context: u32::try_from(handle).expect("masked to 32 bits"),
+    };
+    // SAFETY: `escape` is a live, aligned `D3DKMT_ESCAPE` whose data pointer
+    // names `rect`, an owned local of the size it states, for the call. The
+    // handle is only looked up.
+    let status = unsafe { D3DKMTEscape(&raw const escape) };
+    if status != 0 {
+        mtld3d_shared::log_once_info!(
+            target: LOG_TARGET,
+            "Wine took no present rect for window {hwnd:p} (status {status:#x}); a window the \
+             game moves off the screen comes back once its messages are processed",
+        );
     }
 }
 
@@ -1148,6 +1209,17 @@ pub fn enter(
     saved
 }
 
+/// End the present rect of the window a `Reset` moves the session away from.
+///
+/// The window keeps its style and rect, but the device no longer presents
+/// into it. With the present rect left on it, win32u would keep it over the
+/// whole monitor whatever rect the game gives it next.
+pub fn leave_behind(saved: &SavedWindow) {
+    if saved.manage_window && is_window(saved.hwnd) {
+        set_present_rect(saved.hwnd, Rect::EMPTY);
+    }
+}
+
 /// Re-apply mode and window rect for a device that stayed fullscreen across a `Reset`.
 ///
 /// The saved window state is the one captured on the way in and is left
@@ -1233,7 +1305,17 @@ pub fn reactivate(saved: &mut SavedWindow) {
 /// the subclass and borrow the device mutably, so no borrow of the device
 /// may span it. `held` decides whether the restore compares the rate
 /// ([`held_rate`]).
+///
+/// A present rect of a mode smaller than the desktop ends with the mode:
+/// win32u would keep the window over the whole desktop, where the mode's
+/// window covers a part of it. The desktop's own size keeps it, so the window
+/// stays on the screen when the game moves it before [`reactivate`] runs.
 pub(super) fn deactivate(hwnd: *mut c_void, held: Option<ModeRequest>) {
+    if let (Some(mode), Some(desktop)) = (held, query_display_mode(ENUM_REGISTRY_SETTINGS))
+        && (mode.width, mode.height) != (desktop.width, desktop.height)
+    {
+        set_present_rect(hwnd, Rect::EMPTY);
+    }
     let restore = restore_registry_mode(held_rate(held) != 0);
     log!(
         target: LOG_TARGET,
@@ -1418,6 +1500,7 @@ fn apply_fullscreen_window(hwnd: *mut c_void, saved: &SavedWindow) -> WindowPlac
         warn!(target: LOG_TARGET, "GetMonitorInfo failed — device window not resized to the monitor");
         return WindowPlacement::NoMonitor;
     };
+    set_present_rect(hwnd, rect);
     // Deliberately `SWP_NOZORDER` rather than `HWND_TOPMOST`. Raising a
     // window to the topmost level makes Wine's mac driver re-derive the Cocoa
     // window's level and parent (`set_cocoa_window_properties` →
@@ -1490,6 +1573,7 @@ pub fn try_leave(saved: &SavedWindow, kind: LeaveKind, accept: impl FnOnce() -> 
     let placement = rect.map_or(untouched, |rect| {
         set_window_long(saved.hwnd, GWL_STYLE, style);
         set_window_long(saved.hwnd, GWL_EXSTYLE, exstyle);
+        set_present_rect(saved.hwnd, primary_monitor_rect().unwrap_or(rect));
         set_window_pos(
             saved.hwnd,
             core::ptr::null_mut(),
@@ -1587,6 +1671,7 @@ fn restore_window(saved: &SavedWindow, kind: LeaveKind, kept: &KeptRect) -> Wind
     if !is_window(hwnd) {
         return WindowPlacement::Gone;
     }
+    set_present_rect(hwnd, Rect::EMPTY);
 
     // WS_VISIBLE changed because *we* changed it, so it is excluded from both
     // the comparison and the restored value: the window keeps whatever
