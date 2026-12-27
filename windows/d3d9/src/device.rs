@@ -4305,6 +4305,8 @@ pub struct Direct3DDevice9 {
     /// Once the device has ended, the last of them frees `inner`.
     followers: DeviceFollowers,
     /// The window changes the device is in, the last of which ends a device released in them.
+    ///
+    /// Its word also answers [`Self::is_released`] for every entry point.
     window_steps: WindowSteps,
     inner: *mut DeviceInner,
 }
@@ -4591,11 +4593,13 @@ impl Direct3DDevice9 {
     /// Whether the last `Release` ran: the shell is left, the inner is gone, ended or about to end.
     ///
     /// It is about to end while a window step runs that the `Release` came in
-    /// ([`Self::run_window_step`]). The count reaches zero under the API
-    /// lock, before the teardown starts, so a caller that holds the lock and
-    /// reads false has a live inner.
+    /// ([`Self::run_window_step`]). Only [`release_reference`] takes the
+    /// count to zero, and it notes that in `window_steps` before it lets go
+    /// of the API lock and before the teardown starts, so a caller that holds
+    /// the lock and reads false has a live inner. The count itself is 64 bits
+    /// wide, which a 32-bit build reads through an SSE register and back.
     pub fn is_released(&self) -> bool {
-        self.refs.counts().total == 0
+        self.window_steps.is_released()
     }
 
     pub fn inner(&self) -> &'static mut DeviceInner {
@@ -5309,8 +5313,8 @@ pub fn device_timer(this: *mut c_void, sub: DeviceSubCategory) -> ApiTimer {
 ///
 /// Every timed entry point starts here, before it reads the device's memory,
 /// so a call on a device the application has released is named in the log
-/// ahead of whatever that memory holds by then. The count is in the shell,
-/// next to the lock the entry point has just read.
+/// ahead of whatever that memory holds by then. The word it reads is in the
+/// shell, next to the lock the entry point has just read.
 #[inline]
 fn perf_storage<'a>(this: *mut c_void) -> Option<&'a ApiPerfStorage> {
     // SAFETY: vtable thunk; `this` is *mut Direct3DDevice9 per IDirect3DDevice9 ABI.
