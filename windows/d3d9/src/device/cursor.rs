@@ -1227,7 +1227,9 @@ pub extern "system" fn device_set_cursor_position(this: *mut c_void, x: i32, y: 
         guest_width: pp.back_buffer_width,
         guest_height: pp.back_buffer_height,
     };
-    dev.cursor_mut().set_position(target, fullscreen);
+    // Reading and moving the pointer both wait for Wine's main thread, which
+    // can run the window procedure meanwhile.
+    obj.run_window_step(|dev| dev.cursor_mut().set_position(target, fullscreen));
 }
 
 pub extern "system" fn device_show_cursor(this: *mut c_void, show: i32) -> i32 {

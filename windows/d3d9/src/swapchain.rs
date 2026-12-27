@@ -409,8 +409,14 @@ extern "system" fn swapchain_present(
     }
     let discard_depth_stencil =
         mtld3d_core::present::discards_depth_stencil(&obj.inner().present_params);
-    let hr = dev.present_texture(obj.present_texture(), discard_depth_stencil);
-    dev.state_code(hr)
+    // SAFETY: the shell of the live device, stamped before the application got
+    // it to make or fetch a swap chain from, and never freed.
+    let device = unsafe {
+        &*dev
+            .device_wrapper()
+            .cast::<crate::device::Direct3DDevice9>()
+    };
+    device.present_texture(obj.present_texture(), discard_depth_stencil)
 }
 
 extern "system" fn swapchain_get_front_buffer_data(this: *mut c_void, surface: *mut c_void) -> i32 {
