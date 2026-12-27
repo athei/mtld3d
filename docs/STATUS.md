@@ -532,9 +532,10 @@ is in [`CONFORMANCE.md`](../unix/conformance/CONFORMANCE.md#kept-divergences).
 - On an extended device, a DEFAULT-pool index buffer whose `pSharedHandle`
   slot holds null is created unshared and answers `D3D_OK`, as DXVK does;
   Windows 7 refuses it with `D3DERR_INVALIDCALL`. No knob.
-- The window procedure carrying cursor realization and the windowed
-  auto-resize is the device window's, and follows a `Reset` that names another
-  window; D3D9 subclasses the focus window instead. No knob.
+- The window procedure carrying cursor realization, the windowed
+  auto-resize and the restore of a fullscreen window on `SC_RESTORE` is the
+  device window's, and follows a `Reset` that names another window; D3D9
+  subclasses the focus window instead. No knob.
 - A fullscreen device that only `D3DPOOL_MANAGED` textures still hold leaves
   fullscreen at the `Release` that left it so; D3D9 keeps it fullscreen until
   the last texture goes. No knob.

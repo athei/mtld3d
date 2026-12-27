@@ -240,13 +240,14 @@ pub mod os {
         enumerate_display_sizes, enumerate_user32_display_modes, foreground_window,
         harness_ext::{HarnessWin32, SurfaceDcGdi, fullscreen_harness},
         harness_window_proc, harness_window_proc_w, hold_thread_keys, is_window_unicode,
-        make_topmost, make_window_unicode, minimize_window, move_pointer,
-        move_window_on_next_display_change, pointer_position, post_quit_message, pump_until_quiet,
-        record_window_at_next_display_change, registry_display_mode, registry_display_refresh_hz,
-        run_at_next_message, screen_size, send_message, set_opengl_pixel_format, set_parent,
-        set_window_long, set_window_pos, show_win32_cursor, show_window, spawn_suspended_child,
-        subclass_window, subclass_window_proc, unsubclass_window, window_at_display_change,
-        window_long, window_proc, window_proc_w, window_rect,
+        keep_commands, kept_commands, make_topmost, make_window_unicode, minimize_window,
+        move_pointer, move_window_on_next_display_change, pointer_position, post_quit_message,
+        pump_until_quiet, record_window_at_next_display_change, registry_display_mode,
+        registry_display_refresh_hz, run_at_next_message, screen_size, send_message,
+        set_opengl_pixel_format, set_parent, set_window_long, set_window_pos, show_win32_cursor,
+        show_window, spawn_suspended_child, subclass_window, subclass_window_proc,
+        unsubclass_window, window_at_display_change, window_long, window_proc, window_proc_w,
+        window_rect,
     };
 }
 
@@ -772,6 +773,9 @@ extern "system" fn wnd_proc(hwnd: usize, msg: u32, wparam: usize, lparam: isize)
     if run_cursor_script(hwnd, msg) {
         return 0;
     }
+    if msg == WM_SYSCOMMAND && keep_command(hwnd) {
+        return 0;
+    }
     run_armed_call(hwnd, msg);
     if msg == WM_DISPLAYCHANGE {
         record_armed_display_change(hwnd);
@@ -1079,6 +1083,9 @@ const SCRIPT_LAST_HIDE: &core::ffi::CStr = c"mtld3d_test_script_last_hide";
 pub const WM_SYSCOMMAND: u32 = 0x0112;
 /// `SC_RESTORE`: the command that brings a window back from minimised.
 pub const SC_RESTORE: usize = 0xF120;
+
+/// The window property counting, from 1, the commands a [`keep_commands`] window kept.
+const KEPT_COMMANDS: &core::ffi::CStr = c"mtld3d_test_kept_commands";
 
 /// The window property saying whether the next `WM_DISPLAYCHANGE` is recorded, or was.
 const DISPLAY_CHANGE_STATE: &core::ffi::CStr = c"mtld3d_test_display_change_state";
@@ -1716,6 +1723,36 @@ pub fn set_parent(hwnd: usize, parent: usize) {
     // SAFETY: Win32 thunk; both handles are windows this process created.
     let previous = unsafe { SetParent(hwnd, parent) };
     assert_ne!(previous, 0, "SetParent({hwnd:#x}, {parent:#x}) failed");
+}
+
+/// Have the window's own procedure keep every `WM_SYSCOMMAND` from the default procedure.
+///
+/// A game that blocks the screen saver may do so. [`kept_commands`] counts the commands.
+///
+/// # Panics
+///
+/// Panics if `SetPropA` fails, which for a live window means it is out of memory.
+pub fn keep_commands(hwnd: usize) {
+    // SAFETY: Win32 thunk; `hwnd` is a window this process created and the
+    // name is a NUL-terminated string valid for the call.
+    let set = unsafe { SetPropA(hwnd, KEPT_COMMANDS.as_ptr(), 1) };
+    assert!(set != 0, "SetPropA failed");
+}
+
+/// How many commands the window's procedure kept since [`keep_commands`].
+#[must_use]
+pub fn kept_commands(hwnd: usize) -> usize {
+    // SAFETY: as in `keep_commands`.
+    unsafe { GetPropA(hwnd, KEPT_COMMANDS.as_ptr()) }.saturating_sub(1)
+}
+
+/// Count a command of a window under [`keep_commands`]; `false` for any other window.
+fn keep_command(hwnd: usize) -> bool {
+    // SAFETY: Win32 thunk; the window is the one receiving the message and
+    // the name is a NUL-terminated string valid for the call.
+    let count = unsafe { GetPropA(hwnd, KEPT_COMMANDS.as_ptr()) };
+    // SAFETY: as above.
+    count != 0 && unsafe { SetPropA(hwnd, KEPT_COMMANDS.as_ptr(), count + 1) } != 0
 }
 
 /// `ShowWindow(SW_MINIMIZE)`: minimise `hwnd` and activate the next window.

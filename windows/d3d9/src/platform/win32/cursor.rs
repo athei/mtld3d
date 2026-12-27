@@ -362,6 +362,12 @@ const WM_DISPLAYCHANGE: u32 = 0x007E;
 const WM_WINDOWPOSCHANGED: u32 = 0x0047;
 /// `WM_NCDESTROY`: the last message a window's procedure receives.
 const WM_NCDESTROY: u32 = 0x0082;
+/// `WM_SYSCOMMAND`: a window command, whose `SC_*` value is `wParam` under [`SC_COMMAND_MASK`].
+const WM_SYSCOMMAND: u32 = 0x0112;
+/// The bits of a `WM_SYSCOMMAND`'s `wParam` that name the command; user32 uses the low four itself.
+const SC_COMMAND_MASK: usize = 0xFFF0;
+/// `SC_RESTORE`: bring the window back from minimised or maximised.
+const SC_RESTORE: usize = 0xF120;
 
 /// Byte offset of `flags` in the Win32 `WINDOWPOS` a `WM_WINDOWPOSCHANGED` points at.
 ///
@@ -1070,7 +1076,8 @@ extern "system" fn cursor_wnd_proc_a(hwnd: *mut c_void, msg: u32, wp: usize, lp:
 /// frame, the registry mode restore on deactivation, and the fullscreen
 /// re-cover and reactivation posted as `WM_APP_REASSERT_FULLSCREEN` and
 /// `WM_APP_REACTIVATE_FULLSCREEN`, which set the display mode and move the
-/// window. The device pointer is read under the `DEVICE_INSTANCES` mutex and
+/// window, and the restore of a fullscreen window on `SC_RESTORE`. The device
+/// pointer is read under the `DEVICE_INSTANCES` mutex and
 /// used after it is released; the device's final `Release` removes its
 /// registration (the last device on the window also restores the original
 /// procedure, or leaves the window's entry with no device when the game's own
@@ -1353,6 +1360,18 @@ fn dispatch_hook_call(ansi: bool, hwnd: *mut c_void, msg: u32, wp: usize, lp: is
         // lifetime of the subclass.
         unsafe { repair_fullscreen(dev_ptr, super::fullscreen::reactivate) };
         return 0;
+    } else if msg == WM_SYSCOMMAND && wp & SC_COMMAND_MASK == SC_RESTORE {
+        // Native D3D9 has the default procedure restore a fullscreen window
+        // before the game sees the command, so a game that keeps the command
+        // to itself comes back from minimised too. For one that passes it
+        // on, the default procedure runs a second time, as on native.
+        // SAFETY: see WM_SETCURSOR branch — `dev_ptr` is live for the
+        // lifetime of the subclass. The borrow ends with this read, before
+        // the restore re-enters this procedure.
+        let fullscreen = unsafe { &*dev_ptr }.fullscreen_window();
+        if fullscreen == Some(hwnd) {
+            def_window_proc(ansi, hwnd, msg, wp, lp);
+        }
     }
 
     let _app_call = super::fullscreen::app_procedure_call(hwnd);

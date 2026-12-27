@@ -20,10 +20,10 @@ use mtld3d_tests::{
         WM_SYSCOMMAND, WS_CAPTION, WS_EX_TOPMOST, WS_MINIMIZE, WS_POPUP, WS_VISIBLE, activation,
         current_display_bits_per_pel, current_display_mode, current_display_refresh_hz,
         cursor_clip_made_of, cursor_is_live, cursor_mask_bits, enumerate_display_sizes,
-        enumerate_user32_display_modes, foreground_window, fullscreen_harness, minimize_window,
-        pump_until_quiet, record_window_at_next_display_change, registry_display_mode,
-        registry_display_refresh_hz, screen_size, send_message, set_window_pos,
-        window_at_display_change, window_long, window_rect,
+        enumerate_user32_display_modes, foreground_window, fullscreen_harness, keep_commands,
+        kept_commands, minimize_window, pump_until_quiet, record_window_at_next_display_change,
+        registry_display_mode, registry_display_refresh_hz, screen_size, send_message,
+        set_window_pos, window_at_display_change, window_long, window_rect,
     },
     spawn_scoped,
 };
@@ -1938,6 +1938,37 @@ fn a_fullscreen_window_minimised_before_it_is_covered_again_stays_minimised() {
 
     let _ = send_message(h.hwnd(), WM_SYSCOMMAND, SC_RESTORE, 0);
     assert!(!minimised(), "the window is restored");
+    assert!(h.pump(), "no WM_QUIT expected");
+    assert_covers_the_monitor(&h);
+}
+
+/// A minimised fullscreen window comes back when its procedure keeps the restore command.
+///
+/// The command is what a click on the window's Dock tile sends. D3D9 has the
+/// default procedure carry it out before the application's procedure sees it,
+/// so an application that never passes a `WM_SYSCOMMAND` on is restored too,
+/// and still receives the command once.
+#[test]
+fn a_fullscreen_window_whose_procedure_keeps_the_restore_command_comes_back() {
+    if !display_lists_640x480() {
+        return;
+    }
+    let h = fullscreen_harness(640, 480);
+    let minimised = || window_long(h.hwnd(), GWL_STYLE) & WS_MINIMIZE != 0;
+    keep_commands(h.hwnd());
+
+    minimize_window(h.hwnd());
+    assert!(h.pump(), "no WM_QUIT expected");
+    assert!(minimised(), "the window is minimised");
+
+    let _ = send_message(h.hwnd(), WM_SYSCOMMAND, SC_RESTORE, 0);
+    assert!(!minimised(), "the restore command restores the window");
+    assert_eq!(
+        kept_commands(h.hwnd()),
+        1,
+        "the application's procedure receives the command once",
+    );
+
     assert!(h.pump(), "no WM_QUIT expected");
     assert_covers_the_monitor(&h);
 }
