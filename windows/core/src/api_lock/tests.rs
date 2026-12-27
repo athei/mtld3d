@@ -339,6 +339,26 @@ fn a_waiter_gets_a_turn_next_to_a_thread_that_never_pauses() {
     assert!(holds < LIMIT, "{TURNS} turns took {holds} holds or more");
 }
 
+/// A waiter that is woken all the time claims a turn too, though no sleep of it times out.
+#[test]
+fn a_waiter_that_loses_every_wake_claims_the_next_turn() {
+    let lock = ApiLock::new();
+    thread::scope(|scope| {
+        let guard = enter_for_caller(&lock);
+        let other = scope.spawn(|| drop(enter_for_caller(&lock)));
+        let start = Instant::now();
+        while !lock.holder.lock().expect("holder mutex").claimed && start.elapsed() < PATIENCE {
+            lock.released.notify_all();
+            thread::yield_now();
+        }
+        let claimed = lock.holder.lock().expect("holder mutex").claimed;
+        drop(guard);
+        other.join().expect("the other thread panicked");
+        assert!(claimed, "nobody claimed the next turn");
+    });
+    assert_idle(&lock);
+}
+
 /// A thread terminated while it waits leaves its claim and its count behind.
 ///
 /// The next thread honours the claim once, and nobody waits for it again.

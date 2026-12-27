@@ -12,11 +12,18 @@
 //!
 //! A release frees the lock and wakes one waiter, and whichever thread comes
 //! first takes it, usually the one that just left: two threads that share a
-//! device would otherwise switch at every call. A waiter that has waited for
-//! `CLAIM_AFTER` ends that. It claims the next turn, and a thread that finds
-//! the lock free but claimed waits as well, for up to `CLAIM_AFTER`, so the
-//! one that just left does not take it again. Which of several waiters past
-//! that time comes first is open; the others claim the turn after it.
+//! device would otherwise switch at every call. A waiter that nobody woke for
+//! `CLAIM_AFTER`, or that was woken `LOST_WAKES` times and found the lock taken
+//! again, ends that. It claims the next turn, and a thread that finds the lock
+//! free but claimed waits as well, for up to `CLAIM_AFTER`, so the one that
+//! just left does not take it again. Which of several waiters that claim comes
+//! first is open; the others claim the turn after it.
+//!
+//! A waiter counts its wakes and reads no clock: it would do so under the
+//! mutex that every call on the device takes, and that costs two threads which
+//! contend for the lock a part of their calls. The wait before a claim
+//! is therefore at most `LOST_WAKES` times `CLAIM_AFTER`, which takes holds
+//! that each last just under `CLAIM_AFTER`.
 //!
 //! A claim lasts for one turn, and a waiter renews it each time it finds the
 //! lock taken. One the application terminates while it waits leaves at most
@@ -41,14 +48,20 @@ use std::{
     panic::Location,
     sync::{Condvar, Mutex, MutexGuard, PoisonError},
     thread::ThreadId,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
-/// How long a thread waits before it claims the next turn, and how long a claim is honoured.
+/// How long a thread sleeps before it claims the next turn, and how long a claim is honoured.
 ///
 /// Far above what a call holds the lock for, so two threads that share a
 /// device do not switch at every call, and far below a frame.
 const CLAIM_AFTER: Duration = Duration::from_millis(1);
+
+/// How many wakes a thread loses to another before it claims the next turn.
+///
+/// Next to a thread that makes one short call after the other no sleep lasts
+/// [`CLAIM_AFTER`], so without a count the waiter would never claim.
+const LOST_WAKES: u32 = 100;
 
 /// How long a thread waits for one holder before it logs that.
 ///
@@ -77,7 +90,7 @@ struct Holder {
     after: Vec<AfterLeave>,
     /// The threads that wait.
     waiting: u32,
-    /// Whether a thread that has waited for [`CLAIM_AFTER`] is to have the next turn.
+    /// Whether a thread that has waited long enough is to have the next turn.
     ///
     /// Set for as long as such a thread sleeps, so a release that finds it
     /// unset has none of them to wake.
@@ -175,7 +188,8 @@ impl ApiLock {
 
     /// Wait until `thread` holds the lock.
     ///
-    /// For [`CLAIM_AFTER`] it takes the lock only when it finds it free and
+    /// Until it sleeps for [`CLAIM_AFTER`] unwoken, or has lost
+    /// [`LOST_WAKES`], it takes the lock only when it finds it free and
     /// unclaimed. From then on it takes it whenever it is free, and claims the
     /// next turn each time it is not.
     ///
@@ -189,15 +203,19 @@ impl ApiLock {
         thread: ThreadId,
         at: &'static Location<'static>,
     ) -> MutexGuard<'a, Holder> {
-        let since = Instant::now();
+        let mut lost = 0;
         holder.waiting += 1;
-        while (holder.owner.is_some() || holder.claimed)
-            && let Some(left) = CLAIM_AFTER.checked_sub(since.elapsed())
-        {
-            (holder, _) = self
+        while (holder.owner.is_some() || holder.claimed) && lost < LOST_WAKES {
+            let (woken, waited) = self
                 .released
-                .wait_timeout(holder, left)
+                .wait_timeout(holder, CLAIM_AFTER)
                 .unwrap_or_else(PoisonError::into_inner);
+            holder = woken;
+            lost = if waited.timed_out() {
+                LOST_WAKES
+            } else {
+                lost + 1
+            };
         }
         while holder.owner.is_some() {
             holder.claimed = true;
