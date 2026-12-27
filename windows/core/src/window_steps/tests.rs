@@ -10,9 +10,7 @@ fn a_release_outside_every_step_ends_the_device_itself() {
     let steps = WindowSteps::new();
     assert!(steps.enter());
     assert_eq!(steps.leave(), StepEnd::Live, "the device was not released");
-    assert!(!steps.is_released());
     assert!(!steps.defer_end(), "the step is over");
-    assert!(steps.is_released());
     assert!(!steps.enter(), "no step begins on a released device");
 }
 
@@ -110,7 +108,6 @@ fn a_window_given_back_is_not_given_back_again() {
     let steps = WindowSteps::new();
     assert!(steps.enter());
     steps.ask_give_back();
-    assert!(!steps.is_released());
     assert_eq!(steps.leave(), StepEnd::GiveBack);
     assert_eq!(steps.leave(), StepEnd::Live);
     assert!(steps.enter());

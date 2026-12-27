@@ -93,14 +93,6 @@ impl WindowSteps {
     pub fn defer_end(&self) -> bool {
         self.0.fetch_or(RELEASED, Ordering::AcqRel) & RUNNING != 0
     }
-
-    /// Whether [`Self::defer_end`] ran.
-    ///
-    /// One 32-bit load, for the check every timed entry point makes.
-    #[must_use]
-    pub fn is_released(&self) -> bool {
-        self.0.load(Ordering::Acquire) & RELEASED != 0
-    }
 }
 
 impl Default for WindowSteps {
