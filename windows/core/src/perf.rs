@@ -1379,9 +1379,9 @@ struct EncoderFrameCounters {
     staging_wrapper_creates: u32,
     /// Per-frame count of per-level staging wrappers queued for their destroy.
     ///
-    /// At a backing change, at an upload that releases its level's staging,
-    /// and at the texture's destroy; the destroy itself follows once the GPU
-    /// retires the submission.
+    /// At the first upload from a backing, at a backing change, at a replay
+    /// after an aborted submission and at the texture's destroy; the destroy
+    /// itself follows once the GPU retires the submission.
     staging_wrapper_retires: u32,
     /// Total TSC cycles the encoder spent replaying this frame's op list.
     op_cycles: u64,

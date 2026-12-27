@@ -624,21 +624,24 @@ same region update over the whole surface (`lockable_rt_upload` in
 `D3DLOCK_DISCARD` lock, which reads nothing back first, still lands after the
 draws before it and under the draws after it.
 
-The encoder keeps one cached `bytesNoCopy` wrapper per staging level, so the
-uploads of a level reuse one `MTLBuffer`. The wrapper's keepalive is the native
-owner of the pages, adopted from the upload lease that first delivered them,
-and that lease cannot complete while the wrapper is cached, so the PE side
-keeps the pages too. The encoder therefore retires the wrapper behind the
-current submission in three cases: the level's backing changed, the texture
-was destroyed, or an emitted upload carries the answer on which the PE side
-releases the level's staging. In the last case the pages are freed or parked
-once the GPU retires that upload, not when the texture is destroyed. The PE
-side applies the answer at the next `Present` and only when no newer upload
-of the level overtook it, so a level rewritten every frame keeps its staging.
-The emptied slot remembers the backing's address and length, and when the
-next upload wraps that same backing again its wrapper is kept through later
-answers: one extra wrapper per backing, not one per upload. A kept wrapper
-still retires at a backing change or at the texture's destroy.
+An upload reads its level's staging through a `bytesNoCopy` wrapper. The
+wrapper's keepalive is the native owner of the pages, adopted from the upload
+lease that delivered them, and that lease cannot complete while the wrapper
+lives, so the PE side keeps the pages too. The encoder retires the wrapper
+behind the submission that carries the upload, in every pool and for every
+cube face: most levels are uploaded once, and a wrapper kept for the texture's
+life would hold staging the PE side drops after the upload, and would be
+destroyed together with those of every other level when a game releases many
+textures at once. The emptied slot remembers the backing's address and length,
+and when a later upload wraps that same backing again, the level is rewritten
+in place and its wrapper stays cached: one extra wrapper per backing, not one
+per upload. A kept wrapper retires when the level's backing changes, when an
+upload of the level is replayed after an aborted submission, or when the
+texture is destroyed. A replay's own wrapper always retires behind the
+submission that carries the replay. The PE side drops a level's staging at the
+`Present` after its upload, only for a level it can do without and only when no
+newer upload of the level overtook that answer, so a level rewritten every
+frame keeps its staging.
 
 ### CPU writes over a queued upload
 
@@ -1627,7 +1630,7 @@ in its row, and every family carries the suffixes its row names.
 | `tex_snapshot_waits_total`, `tex_snapshot_wait_ms`, `tex_snapshot_wait_recording_total` | Texture `snapshot` `waits`: a full arena's waits for its oldest chunk's uploads to retire and the API-thread time they blocked, and the full arenas whose oldest chunk the frame being recorded reads (`recording`), which read the staging without waiting and are not counted as `full`. |
 | `tex_uploads_total`, `tex_uploads_<x>_total` | Texture `uploads` and their paths: `raw`, `padded`, `pass`. |
 | `tex_retention_peak_count`, `tex_staging_retained_bytes` | Texture `retention`: peak depth and peak bytes. |
-| `tex_wrapper_create_total`, `tex_wrapper_retire_total` | Texture `churn`: staging wrappers created, per level and one per chunk of the texture upload-snapshot arena, and queued for their destroy (at a backing change, an upload that releases its level's staging, or the texture's release; a chunk's wrapper lives until shutdown). |
+| `tex_wrapper_create_total`, `tex_wrapper_retire_total` | Texture `churn`: staging wrappers created, per level and one per chunk of the texture upload-snapshot arena, and queued for their destroy (at the first upload from a backing, a backing change, a replay after an aborted submission, or the texture's release; a chunk's wrapper lives until shutdown). |
 | `tex_staging_wrapped_bytes` | Texture `wrapped`: the padded staging under the encoder's cached per-level `bytesNoCopy` wrappers, sampled at the summary. A cached wrapper keeps its upload lease, and so the guest pages, alive on the PE side. |
 | `tex_dirtyrect_calls_total`, `tex_dirtyrect_partial_total` | `dirtyrect` calls and the partial ones. |
 | `cache_<x>_count` | `Caches` at the summary: `textures`, `pipelines`, `samplers`, `programs`, `libs` (shader keys with a library), `bodies` (the libraries the encoder's body table holds, collision builds included), `depth_states`. |
