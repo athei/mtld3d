@@ -43,6 +43,12 @@ const RELEASE_LIMIT: Duration = Duration::from_secs(10);
 /// How long a `Reset` next to a thread in device calls may take before it counts as stuck.
 const RESET_LIMIT: Duration = Duration::from_secs(10);
 
+/// How many frames a thread that takes the device's lock again at once may finish during one call.
+///
+/// The lock itself makes the call wait for about a millisecond and one call
+/// of the other thread; the rest is for a loaded machine.
+const FRAME_LIMIT: u32 = 25;
+
 /// Where the top edge of the window under test is before fullscreen.
 ///
 /// Well inside the work area: `AppKit` moves a shown window that overlaps the
@@ -248,9 +254,6 @@ fn a_release_on_another_thread_waits_for_the_reset() {
     });
 }
 
-/// What the other thread spends outside the device in every frame.
-const FRAME_WORK: Duration = Duration::from_micros(200);
-
 /// How far the two threads of a test with a `Reset` next to a busy thread are.
 #[derive(Default)]
 struct Progress {
@@ -384,9 +387,9 @@ fn a_window_made_topmost_in_fullscreen_gets_its_caption_back() {
 
 /// The same `Reset` on the window's thread, as D3D9 asks, while another thread calls the device.
 ///
-/// That thread spends [`FRAME_WORK`] of each frame outside the device, as a
-/// game does, because the device's lock guarantees no turn to a thread that
-/// waits next to one that enters again at once.
+/// That thread spends nothing outside the device, so its next call enters
+/// the lock right after the last one left it. The waiting thread still gets
+/// its turn in every call.
 #[test]
 fn a_same_size_reset_on_the_window_thread_returns_while_a_second_thread_is_busy() {
     const RESETS: u32 = 20;
@@ -406,14 +409,22 @@ fn a_same_size_reset_on_the_window_thread_returns_while_a_second_thread_is_busy(
                     assert_eq!(shared.clear_target(0xFF00_FF00), D3D_OK, "Clear");
                     assert_eq!(shared.present(), D3D_OK, "Present");
                     progress.calls.fetch_add(1, Ordering::Release);
-                    let work = Instant::now();
-                    while work.elapsed() < FRAME_WORK {
-                        std::hint::spin_loop();
-                    }
                 }
             });
             for round in 0..RESETS {
+                let start = progress.calls.load(Ordering::Acquire);
+                assert_eq!(h.test_cooperative_level(), D3D_OK, "TestCooperativeLevel");
+                let polled = progress.calls.load(Ordering::Acquire);
                 assert_eq!(reset_to_fullscreen(h, 640, 480), D3D_OK, "Reset {round}");
+                let reset = progress.calls.load(Ordering::Acquire);
+                let frames = (polled - start, reset - polled);
+                assert!(
+                    frames.0 < FRAME_LIMIT && frames.1 < FRAME_LIMIT,
+                    "round {round}: the busy thread finished {} frames during \
+                     TestCooperativeLevel and {} during Reset",
+                    frames.0,
+                    frames.1,
+                );
                 progress.resets.fetch_add(1, Ordering::Release);
                 assert!(h.pump(), "no WM_QUIT expected");
             }
