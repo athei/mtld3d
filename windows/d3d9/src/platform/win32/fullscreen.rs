@@ -556,6 +556,7 @@ unsafe extern "system" {
     fn GetWindowDpiAwarenessContext(hwnd: *mut c_void) -> *mut c_void;
     fn GetWindowLongW(hwnd: *mut c_void, index: i32) -> i32;
     fn GetWindowRect(hwnd: *mut c_void, rect: *mut Rect) -> i32;
+    fn IsIconic(hwnd: *mut c_void) -> i32;
     fn IsWindow(hwnd: *mut c_void) -> i32;
     fn IsZoomed(hwnd: *mut c_void) -> i32;
     fn MonitorFromPoint(point: Point, flags: u32) -> *mut c_void;
@@ -768,6 +769,13 @@ pub fn is_maximized(hwnd: *mut c_void) -> bool {
     // SAFETY: IsZoomed accepts any HWND and returns zero for one that is not
     // a window.
     unsafe { IsZoomed(hwnd) != 0 }
+}
+
+/// `true` when `hwnd` is minimised (`WS_MINIMIZE`).
+fn is_minimised(hwnd: *mut c_void) -> bool {
+    // SAFETY: IsIconic accepts any HWND and returns zero for one that is not
+    // a window.
+    unsafe { IsIconic(hwnd) != 0 }
 }
 
 // ── Geometry helpers ──
@@ -1241,12 +1249,14 @@ pub(super) fn deactivate(hwnd: *mut c_void, held: Option<ModeRequest>) {
 /// mode's outer rect after a Reset, a few pixels off. Re-apply the monitor
 /// rect, bounded by the [`ExternalResizeGuard`] so a window manager that
 /// keeps clamping the window back gets a one-shot warning instead of a fight.
+/// This runs from a posted message, and a window minimised since the resize
+/// is left alone: its restore sends a `WM_SIZE` of its own.
 ///
 /// [`ExternalResizeGuard`]: mtld3d_core::fullscreen_resize::ExternalResizeGuard
 pub fn reassert_cover(saved: &mut SavedWindow, incoming: (u32, u32)) {
     use mtld3d_core::fullscreen_resize::ExternalResizeAction;
 
-    if window_changes_suppressed(saved) {
+    if window_changes_suppressed(saved) || is_minimised(saved.hwnd) {
         return;
     }
     let Some(rect) = primary_monitor_rect() else {

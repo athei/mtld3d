@@ -227,18 +227,18 @@ pub mod os {
     //! Win32-only methods; a test that calls them brings the trait into scope.
 
     pub use super::{
-        Activation, GWL_EXSTYLE, GWL_STYLE, HARNESS_PROBE_REPLY, OsWindowStyle, Rect,
+        Activation, GWL_EXSTYLE, GWL_STYLE, HARNESS_PROBE_REPLY, OsWindowStyle, Rect, SC_RESTORE,
         SUBCLASS_PROBE_REPLY, SuspendedChild, WA_ACTIVE, WA_INACTIVE, WM_ACTIVATE, WM_ACTIVATEAPP,
         WM_DISPLAYCHANGE, WM_HARNESS_PROBE, WM_HARNESS_RESTORE, WM_SIZE, WM_SUBCLASS_PROBE,
-        WS_CAPTION, WS_CHILD, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, activation,
-        call_procedure_directly, client_size, current_display_bits_per_pel, current_display_mode,
-        current_display_refresh_hz, cursor_is_live, cursor_mask_bits,
+        WM_SYSCOMMAND, WS_CAPTION, WS_CHILD, WS_EX_TOPMOST, WS_MINIMIZE, WS_POPUP, WS_VISIBLE,
+        activation, call_procedure_directly, client_size, current_display_bits_per_pel,
+        current_display_mode, current_display_refresh_hz, cursor_is_live, cursor_mask_bits,
         d3d11::{D3d11Device, D3d11Texture},
         enumerate_display_sizes, enumerate_user32_display_modes, foreground_window,
         harness_ext::{HarnessWin32, SurfaceDcGdi, fullscreen_harness},
         harness_window_proc, harness_window_proc_w, hold_thread_keys, is_window_unicode,
-        make_topmost, make_window_unicode, move_pointer, move_window_on_next_display_change,
-        pointer_position, post_quit_message, pump_until_quiet,
+        make_topmost, make_window_unicode, minimize_window, move_pointer,
+        move_window_on_next_display_change, pointer_position, post_quit_message, pump_until_quiet,
         record_window_at_next_display_change, registry_display_mode, registry_display_refresh_hz,
         run_at_next_message, screen_size, send_message, set_opengl_pixel_format, set_parent,
         set_window_long, set_window_pos, show_win32_cursor, show_window, spawn_suspended_child,
@@ -736,6 +736,8 @@ const CW_USEDEFAULT: i32 = 0x8000_0000_u32.cast_signed();
 const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000;
 /// `WS_VISIBLE`: the window is shown.
 pub const WS_VISIBLE: u32 = 0x1000_0000;
+/// `WS_MINIMIZE`: the window is minimised.
+pub const WS_MINIMIZE: u32 = 0x2000_0000;
 /// `WS_POPUP`: no frame; what a fullscreen device window becomes.
 pub const WS_POPUP: u32 = 0x8000_0000;
 /// `WS_CHILD`: a window inside its parent's client area.
@@ -1069,6 +1071,11 @@ const SCRIPT_HIDE_ON: &core::ffi::CStr = c"mtld3d_test_script_hide_on";
 const SCRIPT_HIDES: &core::ffi::CStr = c"mtld3d_test_script_hides";
 /// The window property holding what the last scripted `ShowCursor(FALSE)` returned.
 const SCRIPT_LAST_HIDE: &core::ffi::CStr = c"mtld3d_test_script_last_hide";
+
+/// `WM_SYSCOMMAND`: a window command; `wParam` is an `SC_*` value.
+pub const WM_SYSCOMMAND: u32 = 0x0112;
+/// `SC_RESTORE`: the command that brings a window back from minimised.
+pub const SC_RESTORE: usize = 0xF120;
 
 /// The window property saying whether the next `WM_DISPLAYCHANGE` is recorded, or was.
 const DISPLAY_CHANGE_STATE: &core::ffi::CStr = c"mtld3d_test_display_change_state";
@@ -1706,6 +1713,14 @@ pub fn set_parent(hwnd: usize, parent: usize) {
     // SAFETY: Win32 thunk; both handles are windows this process created.
     let previous = unsafe { SetParent(hwnd, parent) };
     assert_ne!(previous, 0, "SetParent({hwnd:#x}, {parent:#x}) failed");
+}
+
+/// `ShowWindow(SW_MINIMIZE)`: minimise `hwnd` and activate the next window.
+pub fn minimize_window(hwnd: usize) {
+    const SW_MINIMIZE: i32 = 6;
+    // SAFETY: Win32 thunk; `hwnd` is a window this process created. The
+    // return value is the previous visibility, not a failure.
+    unsafe { ShowWindow(hwnd, SW_MINIMIZE) };
 }
 
 /// `ShowWindow`: show `hwnd` without activating it, or hide it.

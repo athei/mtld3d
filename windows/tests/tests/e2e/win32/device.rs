@@ -16,12 +16,14 @@ use mtld3d_core::display_mode::{
 use mtld3d_tests::{
     Harness, HarnessConfig, WindowStyle, assert_pixel_eq, create_window, destroy_window,
     os::{
-        Activation, HarnessWin32, OsWindowStyle, WM_ACTIVATEAPP, WS_CAPTION, WS_EX_TOPMOST,
-        WS_POPUP, WS_VISIBLE, activation, current_display_bits_per_pel, current_display_mode,
-        current_display_refresh_hz, cursor_is_live, cursor_mask_bits, enumerate_display_sizes,
-        enumerate_user32_display_modes, foreground_window, fullscreen_harness, pump_until_quiet,
+        Activation, GWL_STYLE, HarnessWin32, OsWindowStyle, Rect, SC_RESTORE, WM_ACTIVATEAPP,
+        WM_SYSCOMMAND, WS_CAPTION, WS_EX_TOPMOST, WS_MINIMIZE, WS_POPUP, WS_VISIBLE, activation,
+        current_display_bits_per_pel, current_display_mode, current_display_refresh_hz,
+        cursor_is_live, cursor_mask_bits, enumerate_display_sizes, enumerate_user32_display_modes,
+        foreground_window, fullscreen_harness, minimize_window, pump_until_quiet,
         record_window_at_next_display_change, registry_display_mode, registry_display_refresh_hz,
-        screen_size, window_at_display_change, window_rect,
+        screen_size, send_message, set_window_pos, window_at_display_change, window_long,
+        window_rect,
     },
     spawn_scoped,
 };
@@ -1816,6 +1818,76 @@ fn fullscreen_window_reasserts_monitor_rect_after_external_resize() {
         (640, 480),
         "the back buffer never follows an external resize",
     );
+}
+
+/// A fullscreen window an application gives no height covers the monitor again.
+///
+/// Fallout 3 moves its window, once it is back from minimised, to a rect
+/// whose top and bottom are swapped. user32 makes that a window of no height
+/// below the screen, so nothing of it is left to see or to click. It is
+/// answered like any other resize of a fullscreen window: the rect stays
+/// until the window's messages are processed and covers the monitor after.
+#[test]
+fn a_fullscreen_window_given_no_height_covers_the_monitor_again() {
+    if !display_lists_640x480() {
+        return;
+    }
+    let h = fullscreen_harness(640, 480);
+
+    set_window_pos(h.hwnd(), 0, 480, 640, -480);
+    assert_eq!(
+        rect_size(h.window_rect()),
+        (640, 0),
+        "user32 gives the window no height",
+    );
+
+    assert!(h.pump(), "no WM_QUIT expected");
+    assert_covers_the_monitor(&h);
+}
+
+/// The width and height of a window rect.
+fn rect_size(rect: Rect) -> (u32, u32) {
+    (
+        u32::try_from(rect.right - rect.left).expect("width is not negative"),
+        u32::try_from(rect.bottom - rect.top).expect("height is not negative"),
+    )
+}
+
+fn assert_covers_the_monitor(h: &Harness) {
+    let (size, screen) = (rect_size(h.window_rect()), screen_size());
+    assert!(
+        mtld3d_core::fullscreen_resize::covers_monitor(size, screen),
+        "the window covers the monitor: {size:?} against {screen:?}",
+    );
+}
+
+/// A fullscreen window minimised before the device covers the monitor again stays minimised.
+///
+/// The application gives its window no height and minimises it before it
+/// processes the window's messages. The answer to the first size then finds a
+/// minimised window, which it leaves alone. Once the window is restored, to
+/// the rect of no height, it covers the monitor again.
+#[test]
+fn a_fullscreen_window_minimised_before_it_is_covered_again_stays_minimised() {
+    if !display_lists_640x480() {
+        return;
+    }
+    let h = fullscreen_harness(640, 480);
+    let minimised = || window_long(h.hwnd(), GWL_STYLE) & WS_MINIMIZE != 0;
+    assert!(h.pump(), "no WM_QUIT expected");
+
+    set_window_pos(h.hwnd(), 0, 480, 640, -480);
+    minimize_window(h.hwnd());
+    let rect = h.window_rect();
+    assert!(minimised(), "the window is minimised");
+    assert!(h.pump(), "no WM_QUIT expected");
+    assert!(minimised(), "processing window events leaves it minimised");
+    assert_eq!(h.window_rect(), rect, "and where the minimise put it");
+
+    let _ = send_message(h.hwnd(), WM_SYSCOMMAND, SC_RESTORE, 0);
+    assert!(!minimised(), "the window is restored");
+    assert!(h.pump(), "no WM_QUIT expected");
+    assert_covers_the_monitor(&h);
 }
 
 /// A fullscreen device sets the requested mode through user32, like native.

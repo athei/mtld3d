@@ -27,7 +27,7 @@ use std::{
 
 use log::{Level, debug, error, log_enabled, trace, warn};
 use mtld3d_core::{
-    cursor::{BitmapLayout, NativeCursor},
+    cursor::{BitmapLayout, NativeCursor, SIZE_MINIMIZED},
     window_subclass::{Registered, RestoreAction, Route, WindowSubclasses, restore_action},
 };
 use mtld3d_shared::{
@@ -1293,16 +1293,22 @@ fn dispatch_hook_call(ansi: bool, hwnd: *mut c_void, msg: u32, wp: usize, lp: is
         // shrink is answered by re-covering the monitor — deferred through
         // a posted message, because native leaves the app-set rect in
         // place until window events are processed (test_window_position).
+        // That includes a size with an empty axis: Fallout 3 moves its
+        // window to a rect with top and bottom swapped once it is back from
+        // minimised, and a window with no height is off the screen. Only a
+        // minimise reports an empty size the window is meant to have.
         let lp_bits = lp.cast_unsigned();
         let new_width = u32::try_from(lp_bits & 0xFFFF).expect("16-bit value fits u32");
         let new_height = u32::try_from((lp_bits >> 16) & 0xFFFF).expect("16-bit value fits u32");
         // SAFETY: see WM_SETCURSOR branch — `dev_ptr` is live for
         // the lifetime of the subclass.
         let dev = unsafe { &mut *dev_ptr };
-        if new_width != 0 && new_height != 0 && !super::fullscreen::driving_window(hwnd) {
+        if !super::fullscreen::driving_window(hwnd) {
             if dev.fullscreen_window().is_some() {
-                post_message(hwnd, WM_APP_REASSERT_FULLSCREEN, 0, lp);
-            } else {
+                if wp != SIZE_MINIMIZED {
+                    post_message(hwnd, WM_APP_REASSERT_FULLSCREEN, 0, lp);
+                }
+            } else if new_width != 0 && new_height != 0 {
                 dev.apply_auto_resize(new_width, new_height);
             }
         }
