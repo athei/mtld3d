@@ -139,6 +139,7 @@ enum Kind {
     SetPsConstantI1,
     SetPsConstantB1,
     SetStreamSource,
+    SetIndices,
     SetDeclFvf,
     DrawClean,
     DrawDirtyRs,
@@ -148,7 +149,7 @@ enum Kind {
 }
 
 /// Every kind, in the order a round runs them and the report lists them.
-const KINDS: [Kind; 29] = [
+const KINDS: [Kind; 30] = [
     Kind::SetRenderState,
     Kind::SetRenderStateSame,
     Kind::SetTextureStageState,
@@ -172,6 +173,7 @@ const KINDS: [Kind; 29] = [
     Kind::SetPsConstantI1,
     Kind::SetPsConstantB1,
     Kind::SetStreamSource,
+    Kind::SetIndices,
     Kind::SetDeclFvf,
     Kind::DrawClean,
     Kind::DrawDirtyRs,
@@ -207,6 +209,7 @@ impl Kind {
             Self::SetPsConstantI1 => "set_ps_constant_i_1",
             Self::SetPsConstantB1 => "set_ps_constant_b_1",
             Self::SetStreamSource => "set_stream_source",
+            Self::SetIndices => "set_indices",
             Self::SetDeclFvf => "set_decl_fvf",
             Self::DrawClean => "draw_clean",
             Self::DrawDirtyRs => "draw_dirty_rs",
@@ -354,7 +357,10 @@ struct Bench<'h> {
     vb: VertexBuffer<'h>,
     /// A second buffer of the same triangle, for the stream-source kind to alternate to.
     other_vb: VertexBuffer<'h>,
+    /// The bound index buffer.
     ib: IndexBuffer<'h>,
+    /// A second buffer of the same indices, for the indices kind to alternate to.
+    other_ib: IndexBuffer<'h>,
     decl: VertexDeclaration<'h>,
     vs: VertexShader<'h>,
     ps: PixelShader<'h>,
@@ -381,13 +387,18 @@ impl<'h> Bench<'h> {
             vb
         };
         let (vb, other_vb) = (buffer(), buffer());
-        let ib = h.create_index_buffer(6, D3DUSAGE_WRITEONLY, D3DFMT_INDEX16, D3DPOOL_MANAGED);
-        ib.lock(0, 0, 0).write(&[0u16, 1, 2]);
+        let indices = || {
+            let ib = h.create_index_buffer(6, D3DUSAGE_WRITEONLY, D3DFMT_INDEX16, D3DPOOL_MANAGED);
+            ib.lock(0, 0, 0).write(&[0u16, 1, 2]);
+            ib
+        };
+        let (ib, second) = (indices(), indices());
         let bench = Self {
             h,
             vb,
             other_vb,
             ib,
+            other_ib: second,
             decl: h.create_vertex_declaration(&TEXTURED_DECL),
             vs: h.create_vertex_shader(&material_vs(&Model::Sm2, 0.0)),
             ps: h.create_pixel_shader(&material_ps(&Model::Sm2, [0.0; 4], false)),
@@ -561,6 +572,10 @@ impl<'h> Bench<'h> {
                         "SetStreamSource",
                     );
                 })
+            }
+            Kind::SetIndices => {
+                let buffers = [&self.other_ib, &self.ib];
+                timed(|odd| ok(h.set_indices(buffers[usize::from(odd)]), "SetIndices"))
             }
             Kind::SetDeclFvf => timed(|odd| {
                 if odd {

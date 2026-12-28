@@ -9,7 +9,7 @@ use super::*;
 fn a_release_outside_every_step_ends_the_device_itself() {
     let steps = WindowSteps::new();
     assert!(steps.enter());
-    assert!(!steps.leave(), "the device was not released");
+    assert_eq!(steps.leave(), StepEnd::Live, "the device was not released");
     assert!(!steps.defer_end(), "the step is over");
     assert!(!steps.enter(), "no step begins on a released device");
 }
@@ -19,7 +19,7 @@ fn the_step_a_release_came_in_ends_the_device_once() {
     let steps = WindowSteps::new();
     assert!(steps.enter());
     assert!(steps.defer_end());
-    assert!(steps.leave());
+    assert_eq!(steps.leave(), StepEnd::End);
     assert!(!steps.enter(), "no step begins on a released device");
 }
 
@@ -29,8 +29,12 @@ fn the_outermost_of_nested_steps_ends_the_device() {
     assert!(steps.enter());
     assert!(steps.enter());
     assert!(steps.defer_end());
-    assert!(!steps.leave(), "the outer step still uses the device");
-    assert!(steps.leave());
+    assert_eq!(
+        steps.leave(),
+        StepEnd::EndsLater,
+        "the outer step still uses the device"
+    );
+    assert_eq!(steps.leave(), StepEnd::End);
 }
 
 #[test]
@@ -39,7 +43,11 @@ fn no_step_begins_between_the_release_and_the_end() {
     assert!(steps.enter());
     assert!(steps.defer_end());
     assert!(!steps.enter());
-    assert!(steps.leave(), "the refused step does not count");
+    assert_eq!(
+        steps.leave(),
+        StepEnd::End,
+        "the refused step does not count"
+    );
 }
 
 /// The window's thread can repair the window while another thread releases the device.
@@ -64,7 +72,7 @@ fn one_of_the_release_and_two_overlapping_steps_ends_the_device() {
                 return 0;
             }
             assert!(!ended.load(Ordering::Acquire), "a step on an ended device");
-            end_if(steps.leave())
+            end_if(steps.leave() == StepEnd::End)
         };
         let ends: u32 = thread::scope(|scope| {
             let running = [scope.spawn(step), scope.spawn(step)];
@@ -78,4 +86,41 @@ fn one_of_the_release_and_two_overlapping_steps_ends_the_device() {
         });
         assert_eq!(ends, 1);
     }
+}
+
+#[test]
+fn the_outermost_of_nested_steps_gives_the_window_back_once() {
+    let steps = WindowSteps::new();
+    assert!(steps.enter());
+    assert!(steps.enter());
+    steps.ask_give_back();
+    assert_eq!(steps.leave(), StepEnd::Live, "the outer step still runs");
+    assert_eq!(steps.leave(), StepEnd::GiveBack);
+    assert!(
+        steps.defer_end(),
+        "the step runs until it is finished again"
+    );
+    assert_eq!(steps.leave(), StepEnd::End);
+}
+
+#[test]
+fn a_window_given_back_is_not_given_back_again() {
+    let steps = WindowSteps::new();
+    assert!(steps.enter());
+    steps.ask_give_back();
+    assert_eq!(steps.leave(), StepEnd::GiveBack);
+    assert_eq!(steps.leave(), StepEnd::Live);
+    assert!(steps.enter());
+    assert_eq!(steps.leave(), StepEnd::Live);
+}
+
+/// The end of the device gives the window back itself.
+#[test]
+fn a_device_released_before_its_window_is_given_back_only_ends() {
+    let steps = WindowSteps::new();
+    assert!(steps.enter());
+    steps.ask_give_back();
+    assert!(steps.defer_end());
+    assert_eq!(steps.leave(), StepEnd::End);
+    assert!(!steps.enter());
 }

@@ -7,12 +7,18 @@
 use core::cell::UnsafeCell;
 use std::{
     panic::Location,
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
     thread,
     time::{Duration, Instant},
 };
 
-use super::{ApiGuard, ApiLock};
+use super::{ApiGuard, ApiLock, CLAIM_AFTER};
+
+/// How long a thread of a test may wait for another before the test counts as stuck.
+const PATIENCE: Duration = Duration::from_secs(20);
+
+/// A sleep no test waits out, so another thread has to end it.
+const HOUR: Duration = Duration::from_secs(3600);
 
 fn depth(lock: &ApiLock) -> u32 {
     lock.holder.lock().expect("holder mutex").depth
@@ -46,6 +52,14 @@ fn reenters_on_the_owner_thread() {
 fn enter_for_caller(lock: &ApiLock) -> ApiGuard {
     // SAFETY: every test drops its guards before its lock.
     unsafe { lock.enter() }
+}
+
+/// Enter `lock` through the wait alone, with a sleep of the test's choice.
+fn enter_with(lock: &ApiLock, sleep: Duration) -> ApiGuard {
+    let holder = lock.holder.lock().expect("holder mutex");
+    let thread = thread::current().id();
+    drop(lock.wait_for_turn(holder, thread, Location::caller(), sleep));
+    ApiGuard { lock }
 }
 
 #[test]
@@ -280,4 +294,213 @@ fn many_threads_count_to_n() {
         }
     });
     assert_eq!(counter.total(), THREADS * INCREMENTS);
+}
+
+/// Wait until a thread has claimed the turn after the caller's hold of `lock`.
+fn wait_for_claim(lock: &ApiLock) {
+    let start = Instant::now();
+    while !lock.holder.lock().expect("holder mutex").claimed {
+        assert!(start.elapsed() < PATIENCE, "nobody claimed the next turn");
+        thread::sleep(CLAIM_AFTER);
+    }
+}
+
+/// Assert that nobody holds `lock`, waits for it or has claimed it.
+fn assert_idle(lock: &ApiLock) {
+    let holder = lock.holder.lock().expect("holder mutex");
+    assert_eq!(holder.owner, None);
+    assert_eq!((holder.waiting, holder.claimed), (0, false));
+}
+
+/// A thread that leaves only to enter again gives way to a waiter that has claimed.
+///
+/// Each of its holds lasts until the waiter has claimed the next turn, and it
+/// sleeps until it is woken. However late the system runs the waiter or its
+/// timer, the next hold therefore comes after a turn.
+#[test]
+fn a_waiter_gets_a_turn_next_to_a_thread_that_never_pauses() {
+    const TURNS: u32 = 20;
+    let lock = ApiLock::new();
+    let turns = AtomicU32::new(0);
+    thread::scope(|scope| {
+        let mut guard = enter_for_caller(&lock);
+        scope.spawn(|| {
+            for _ in 0..TURNS {
+                let _guard = enter_for_caller(&lock);
+                turns.fetch_add(1, Ordering::AcqRel);
+            }
+        });
+        loop {
+            let before = turns.load(Ordering::Acquire);
+            if before == TURNS {
+                break;
+            }
+            wait_for_claim(&lock);
+            drop(guard);
+            guard = enter_with(&lock, HOUR);
+            let after = turns.load(Ordering::Acquire);
+            assert!(
+                after > before,
+                "the claim after turn {before} was passed over"
+            );
+        }
+        drop(guard);
+    });
+    assert_idle(&lock);
+}
+
+/// A waiter that is woken all the time claims a turn too, though no sleep of it times out.
+///
+/// Its sleeps last an hour, so only the count of its wakes can lead to the claim.
+#[test]
+fn a_waiter_that_loses_every_wake_claims_the_next_turn() {
+    let lock = ApiLock::new();
+    thread::scope(|scope| {
+        let guard = enter_for_caller(&lock);
+        let other = scope.spawn(|| drop(enter_with(&lock, HOUR)));
+        let start = Instant::now();
+        while !lock.holder.lock().expect("holder mutex").claimed && start.elapsed() < PATIENCE {
+            lock.released.notify_all();
+            thread::yield_now();
+        }
+        let claimed = lock.holder.lock().expect("holder mutex").claimed;
+        drop(guard);
+        other.join().expect("the other thread panicked");
+        assert!(claimed, "nobody claimed the next turn");
+    });
+    assert_idle(&lock);
+}
+
+/// A thread terminated while it waits leaves its claim and its count behind.
+///
+/// The next thread honours the claim once, and nobody waits for it again.
+#[test]
+fn a_waiter_that_died_delays_one_entry_and_no_more() {
+    const ENTRIES: u32 = 1000;
+    let lock = ApiLock::new();
+    let guard = enter_for_caller(&lock);
+    {
+        let mut holder = lock.holder.lock().expect("holder mutex");
+        holder.waiting += 1;
+        holder.claimed = true;
+    }
+    drop(guard);
+    let start = Instant::now();
+    let guard = enter_for_caller(&lock);
+    let waited = start.elapsed();
+    assert!(
+        waited >= CLAIM_AFTER,
+        "the claim was passed over: {waited:?}"
+    );
+    drop(guard);
+    for _ in 0..ENTRIES {
+        assert!(!lock.holder.lock().expect("holder mutex").claimed);
+        drop(enter_for_caller(&lock));
+    }
+    let taken = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let guard = enter_for_caller(&lock);
+        scope.spawn(|| {
+            let _guard = enter_for_caller(&lock);
+            taken.store(true, Ordering::Release);
+        });
+        wait_for_claim(&lock);
+        drop(guard);
+    });
+    assert!(taken.load(Ordering::Acquire), "a live waiter gets its turn");
+}
+
+/// Each of several threads past the wait gets a turn, though one release serves only one.
+#[test]
+fn every_thread_that_claims_gets_a_turn() {
+    const THREADS: u32 = 4;
+    let lock = ApiLock::new();
+    let turns = AtomicU32::new(0);
+    thread::scope(|scope| {
+        let guard = enter_for_caller(&lock);
+        for _ in 0..THREADS {
+            scope.spawn(|| {
+                let _guard = enter_for_caller(&lock);
+                turns.fetch_add(1, Ordering::AcqRel);
+                thread::sleep(CLAIM_AFTER * 2);
+            });
+        }
+        wait_for_claim(&lock);
+        thread::sleep(CLAIM_AFTER * 5);
+        drop(guard);
+    });
+    assert_eq!(turns.load(Ordering::Acquire), THREADS);
+    assert_idle(&lock);
+}
+
+/// A thread past the wait looks at the lock when its bounded wait ends, whether or not a wake came.
+#[test]
+fn a_release_whose_wake_is_missed_is_not_lost() {
+    let lock = ApiLock::new();
+    thread::scope(|scope| {
+        let guard = enter_for_caller(&lock);
+        let other = scope.spawn(|| drop(enter_for_caller(&lock)));
+        wait_for_claim(&lock);
+        // A release that wakes nobody.
+        lock.holder.lock().expect("holder mutex").owner = None;
+        core::mem::forget(guard);
+        other.join().expect("the other thread panicked");
+    });
+    assert_idle(&lock);
+}
+
+/// A claim does not stop the owner from nesting, and its outermost release is what it waits for.
+#[test]
+fn a_claim_waits_for_the_end_of_a_nested_hold() {
+    let lock = ApiLock::new();
+    let taken = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let outer = enter_for_caller(&lock);
+        let inner = enter_for_caller(&lock);
+        scope.spawn(|| {
+            let first = enter_for_caller(&lock);
+            let second = enter_for_caller(&lock);
+            assert_eq!(depth(&lock), 2);
+            taken.store(true, Ordering::Release);
+            drop(second);
+            assert!(is_held(&lock));
+            drop(first);
+        });
+        wait_for_claim(&lock);
+        drop(inner);
+        let again = enter_for_caller(&lock);
+        assert_eq!(depth(&lock), 2, "the owner nests past the claim");
+        drop(again);
+        assert!(!taken.load(Ordering::Acquire));
+        drop(outer);
+    });
+    assert!(taken.load(Ordering::Acquire));
+    assert_idle(&lock);
+}
+
+/// Waiters whose first claim meets the release lose no count and let one thread in at a time.
+///
+/// Holds of about [`CLAIM_AFTER`] make the two meet.
+#[test]
+fn claims_that_meet_a_release_admit_one_thread_at_a_time() {
+    const THREADS: u64 = 4;
+    const TURNS: u64 = 60;
+    let lock = ApiLock::new();
+    let counter = Counter(UnsafeCell::new(0));
+    thread::scope(|scope| {
+        for at in 0..THREADS {
+            let (lock, counter) = (&lock, &counter);
+            scope.spawn(move || {
+                for turn in 0..TURNS {
+                    let _guard = enter_for_caller(lock);
+                    assert_eq!(depth(lock), 1, "two owners");
+                    counter.bump();
+                    let share = u32::try_from((at + turn) % 5).expect("below five");
+                    thread::sleep(CLAIM_AFTER * share / 4);
+                }
+            });
+        }
+    });
+    assert_eq!(counter.total(), THREADS * TURNS);
+    assert_idle(&lock);
 }

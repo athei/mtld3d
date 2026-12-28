@@ -1,11 +1,13 @@
-//! A device its own window's messages end while the layer is changing the display mode.
+//! A device its own window's messages end while the layer is in a call to Windows.
 //!
 //! A display mode change sends `WM_DISPLAYCHANGE` to every top-level window
 //! before it returns, so a game's handler runs inside the `Reset`, the
-//! `Release` or the message dispatch that made the change. These handlers
-//! release the device to zero there and overwrite the memory it freed, so
-//! whatever the layer still reads of the device afterwards is 0xFF, and what
-//! it writes shows in the overwritten memory.
+//! `Release` or the message dispatch that made the change. Wine can run the
+//! window's procedure in a read of the pointer as well, which `Present` and
+//! `SetCursorPosition` make. These handlers release the device to zero there
+//! and overwrite the memory it freed, so whatever the layer still reads of
+//! the device afterwards is 0xFF, and what it writes shows in the overwritten
+//! memory. A device its textures still hold gives display and window back.
 
 use std::{
     cell::Cell,
@@ -16,24 +18,32 @@ use std::{
     time::{Duration, Instant},
 };
 
+use mtld3d_core::pe_imports::MappedImage;
 use mtld3d_tests::{
     Harness, HarnessConfig, VertexBuffer, WindowStyle, assert_pixel_eq,
     os::{
-        GWL_EXSTYLE, GWL_STYLE, HarnessWin32, Rect, WM_ACTIVATEAPP, WM_DISPLAYCHANGE, WS_CAPTION,
-        WS_EX_TOPMOST, client_size, current_display_mode, enumerate_display_sizes, make_topmost,
-        pump_until_quiet, registry_display_mode, run_at_next_message, set_window_long,
-        set_window_pos, window_long, window_rect,
+        GWL_EXSTYLE, GWL_STYLE, HarnessWin32, Rect, WM_ACTIVATEAPP, WM_DISPLAYCHANGE,
+        WM_HARNESS_POINTER_READ, WS_CAPTION, WS_EX_TOPMOST, WS_VISIBLE, client_size,
+        current_display_mode, cursor_info_after_message, enumerate_display_sizes, make_topmost,
+        module_base, pump_until_quiet, registry_display_mode, replace_import, run_at_next_message,
+        set_window_long, set_window_pos, window_long, window_rect,
     },
     spawn_scoped,
 };
+#[cfg(target_arch = "x86")]
+use mtld3d_tests::{deref_vtbl, os::foreground_window};
 use mtld3d_types::{
     D3D_OK, D3DCREATE_HARDWARE_VERTEXPROCESSING, D3DCREATE_MULTITHREADED, D3DERR_INVALIDCALL,
-    D3DFMT_A8R8G8B8, D3DFVF_XYZ, D3DPOOL_DEFAULT, D3DPOOL_MANAGED,
+    D3DFMT_A8R8G8B8, D3DFVF_XYZ, D3DPOOL_DEFAULT, D3DPOOL_MANAGED, D3DPOOL_SCRATCH,
 };
+#[cfg(target_arch = "x86")]
+use mtld3d_types::{D3DPRESENT_PARAMETERS8, IDirect3DDevice8Vtbl, IUnknownVtbl8};
 
 use super::device::{display_lists_640x480, fullscreen_params};
+#[cfg(target_arch = "x86")]
+use crate::d3d8::{Device8, windowed_params};
 use crate::{
-    device::{PRIVATE_LOG_FILTER, run_in_private_log_child, running_as},
+    device::{PRIVATE_LOG_FILTER, run_in_private_log_child_with, running_as},
     multi_device::{multithreaded_device, overwrite_freed_device_memory, overwriting_blocks},
 };
 
@@ -42,6 +52,22 @@ const RELEASE_LIMIT: Duration = Duration::from_secs(10);
 
 /// How long a `Reset` next to a thread in device calls may take before it counts as stuck.
 const RESET_LIMIT: Duration = Duration::from_secs(10);
+
+/// How long a call may take next to a thread that takes the device's lock again at once.
+///
+/// That is thirty presents of [`SLOW_PRESENTS`]. The lock gives the caller its
+/// turn after one or two. A lock without claims leaves it to luck, and the
+/// test finds that in about half of its runs (6 of 11 measured); the unit
+/// tests of the lock are what proves the claims.
+const TURN_LIMIT: Duration = Duration::from_secs(3);
+
+/// Has every present wait 100 ms for the one before it, inside the device's lock.
+///
+/// A thread that waits for the lock sleeps for 1 ms before it claims a turn,
+/// and the system can end that sleep tens of milliseconds late. It still ends
+/// within one such present.
+const SLOW_PRESENTS: &str =
+    "debug.presentOccluded=true;present.maxFps=10;present.maxFrameLatency=1";
 
 /// Where the top edge of the window under test is before fullscreen.
 ///
@@ -53,8 +79,13 @@ const WINDOW_TOP: i32 = 200;
 ///
 /// The child takes the display mode itself, so the parent does not hold it.
 fn in_child(child_name: &str, workload: impl FnOnce()) {
+    in_child_with(child_name, "", workload);
+}
+
+/// [`in_child`] with `entries` added to the child's configuration.
+fn in_child_with(child_name: &str, entries: &str, workload: impl FnOnce()) {
     if !running_as(child_name) {
-        run_in_private_log_child(child_name, PRIVATE_LOG_FILTER);
+        run_in_private_log_child_with(child_name, PRIVATE_LOG_FILTER, entries);
     } else if display_lists_640x480() {
         workload();
     }
@@ -68,6 +99,8 @@ struct Bystander {
     /// The window of the device under test and its rect before fullscreen.
     window: usize,
     rect: Rect,
+    /// Its style and extended style at that point.
+    styles: (u32, u32),
     /// Set once the handler has released the device.
     released: &'static Cell<bool>,
 }
@@ -96,14 +129,33 @@ impl Bystander {
             memory,
             window,
             rect: window_rect(window),
+            styles: window_styles(window),
             released: Box::leak(Box::default()),
         }
     }
 
     /// Have the window's next `WM_DISPLAYCHANGE` run `end_device`, then overwrite what it freed.
     fn end_at_display_change(&self, end_device: impl FnOnce() + 'static) {
+        self.end_at(WM_DISPLAYCHANGE, end_device);
+    }
+
+    /// The same in the next read of the pointer `d3d9.dll` makes with the window in front.
+    fn end_at_pointer_read(&self, end_device: impl FnOnce() + 'static) {
+        let base = module_base(c"d3d9.dll").expect("d3d9.dll is loaded");
+        // SAFETY: the loader mapped the image at `base`, and nothing unloads it.
+        let image = unsafe { MappedImage::new(base) };
+        let slot = image
+            .import_slot(Some(b"user32.dll"), b"GetCursorInfo")
+            .expect("d3d9.dll imports GetCursorInfo");
+        // SAFETY: the slot of this very function, which the replacement has
+        // the signature of; only the thread of this test presents.
+        unsafe { replace_import(slot, cursor_info_after_message as *const ()) };
+        self.end_at(WM_HARNESS_POINTER_READ, end_device);
+    }
+
+    fn end_at(&self, msg: u32, end_device: impl FnOnce() + 'static) {
         let (memory, released) = (self.memory, self.released);
-        run_at_next_message(self.window, WM_DISPLAYCHANGE, move || {
+        run_at_next_message(self.window, msg, move || {
             end_device();
             overwrite_freed_device_memory(memory);
             released.set(true);
@@ -114,7 +166,7 @@ impl Bystander {
     fn check_ended(&self) {
         assert!(
             self.released.get(),
-            "no WM_DISPLAYCHANGE reached the window, so nothing was checked"
+            "the message did not reach the window, so nothing was checked"
         );
         for (guid, len) in overwriting_blocks() {
             let mut block = vec![0_u8; len];
@@ -137,9 +189,20 @@ impl Bystander {
             "the end of the device puts the display mode back"
         );
         assert_eq!(window_rect(self.window), self.rect, "and the window's rect");
+        assert_eq!(window_styles(self.window), self.styles, "and its styles");
         self.other.render_once(GREEN, |_| {});
         assert_pixel_eq(self.other.read_pixel(1, 1), GREEN, "the other device");
     }
+}
+
+/// The style and the extended style of `window`, but for whether it is shown.
+///
+/// The suite's windows start hidden, and entering fullscreen shows them.
+fn window_styles(window: usize) -> (u32, u32) {
+    (
+        window_long(window, GWL_STYLE) & !WS_VISIBLE,
+        window_long(window, GWL_EXSTYLE),
+    )
 }
 
 /// A windowed device on a framed window, leaked: a handler of its window ends it.
@@ -205,6 +268,90 @@ fn a_device_released_in_a_message_of_a_nested_reset_ends_after_the_outer_reset()
     });
 }
 
+/// A device in the middle of a `Reset`, whose handler leaves it to a managed texture.
+///
+/// `enter` makes the `Reset`. The device gives display and window back once
+/// the `Reset` is done with them, and not when the texture goes.
+fn leave_to_a_texture_in(h: &'static Harness, bystander: &Bystander, enter: impl FnOnce() -> i32) {
+    let texture = h.create_texture(4, 4, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED);
+    let released = bystander.released;
+    run_at_next_message(h.hwnd(), WM_DISPLAYCHANGE, move || {
+        assert_eq!(h.release_device(), 1, "the texture holds the device");
+        released.set(true);
+    });
+    assert_eq!(enter(), D3D_OK, "Reset of a device its texture holds");
+    assert!(
+        released.get(),
+        "no WM_DISPLAYCHANGE reached the window, so nothing was checked"
+    );
+    bystander.check_given_back();
+    drop(texture);
+    bystander.check_given_back();
+}
+
+#[test]
+fn a_device_left_to_its_texture_in_a_reset_to_fullscreen_gives_the_window_back() {
+    in_child("reset-settle-enter.exe", || {
+        let h = device_to_end(D3DCREATE_HARDWARE_VERTEXPROCESSING);
+        let bystander = Bystander::new(h.hwnd());
+        leave_to_a_texture_in(h, &bystander, || reset_to_fullscreen(h, 640, 480));
+    });
+}
+
+#[test]
+fn a_device_left_to_its_texture_in_a_reset_to_another_mode_gives_the_window_back() {
+    in_child("reset-settle-switch.exe", || {
+        if !enumerate_display_sizes().contains(&(800, 600)) {
+            return;
+        }
+        let h = device_to_end(D3DCREATE_HARDWARE_VERTEXPROCESSING);
+        let bystander = Bystander::new(h.hwnd());
+        assert_eq!(reset_to_fullscreen(h, 640, 480), D3D_OK, "the first Reset");
+        leave_to_a_texture_in(h, &bystander, || reset_to_fullscreen(h, 800, 600));
+    });
+}
+
+/// A fullscreen device in front with its cursor shown, whose next pointer read releases it to zero.
+///
+/// `SetCursorPosition` reads the pointer only for a cursor that is shown.
+fn device_to_end_at_a_pointer_read() -> (&'static Harness, Bystander) {
+    let h = device_to_end(D3DCREATE_HARDWARE_VERTEXPROCESSING);
+    let bystander = Bystander::new(h.hwnd());
+    assert_eq!(reset_to_fullscreen(h, 640, 480), D3D_OK, "Reset");
+    assert!(h.foreground(), "the device's window is in front");
+    let bitmap = h.create_offscreen_plain_surface(32, 32, D3DFMT_A8R8G8B8, D3DPOOL_SCRATCH);
+    assert_eq!(h.set_cursor_properties_hr(0, 0, &bitmap), D3D_OK);
+    drop(bitmap);
+    assert_eq!(h.show_cursor(true), 0, "the cursor starts hidden");
+    bystander.end_at_pointer_read(move || {
+        assert_eq!(h.release_device(), 0, "the last Release");
+    });
+    (h, bystander)
+}
+
+/// `Present` answers what a `Reset` does whose device ended in it.
+#[test]
+fn a_device_released_in_the_pointer_read_of_its_present_ends_after_that() {
+    in_child("present-release.exe", || {
+        let (h, bystander) = device_to_end_at_a_pointer_read();
+        assert_eq!(
+            h.present(),
+            D3DERR_INVALIDCALL,
+            "Present of a device that ended in it"
+        );
+        bystander.check_ended();
+    });
+}
+
+#[test]
+fn a_device_released_in_the_pointer_read_of_its_cursor_placement_ends_after_that() {
+    in_child("cursor-position-release.exe", || {
+        let (h, bystander) = device_to_end_at_a_pointer_read();
+        h.set_cursor_position(100, 80);
+        bystander.check_ended();
+    });
+}
+
 /// Another thread's `Release` waits for the `Reset` on a multithreaded device, then ends it.
 #[test]
 fn a_release_on_another_thread_waits_for_the_reset() {
@@ -247,9 +394,6 @@ fn a_release_on_another_thread_waits_for_the_reset() {
         bystander.check_given_back();
     });
 }
-
-/// What the other thread spends outside the device in every frame.
-const FRAME_WORK: Duration = Duration::from_micros(200);
 
 /// How far the two threads of a test with a `Reset` next to a busy thread are.
 #[derive(Default)]
@@ -384,19 +528,20 @@ fn a_window_made_topmost_in_fullscreen_gets_its_caption_back() {
 
 /// The same `Reset` on the window's thread, as D3D9 asks, while another thread calls the device.
 ///
-/// That thread spends [`FRAME_WORK`] of each frame outside the device, as a
-/// game does, because the device's lock guarantees no turn to a thread that
-/// waits next to one that enters again at once.
+/// That thread spends nothing outside the device, so its next call enters
+/// the lock right after the last one left it. The waiting thread still gets
+/// its turn in every call.
 #[test]
 fn a_same_size_reset_on_the_window_thread_returns_while_a_second_thread_is_busy() {
-    const RESETS: u32 = 20;
-    in_child("reset-window-busy-thread.exe", || {
+    const RESETS: u32 = 10;
+    in_child_with("reset-window-busy-thread.exe", SLOW_PRESENTS, || {
         let h = device_to_end(D3DCREATE_HARDWARE_VERTEXPROCESSING | D3DCREATE_MULTITHREADED);
         h.hold_display_mode();
         assert_eq!(reset_to_fullscreen(h, 640, 480), D3D_OK, "the first Reset");
         assert!(h.pump(), "no WM_QUIT expected");
         let shared = h.shared();
         let progress = Progress::default();
+        let mut longest = Duration::ZERO;
         std::thread::scope(|scope| {
             spawn_scoped(scope, || {
                 progress.fail_if_stuck("the second thread clears and presents");
@@ -406,19 +551,28 @@ fn a_same_size_reset_on_the_window_thread_returns_while_a_second_thread_is_busy(
                     assert_eq!(shared.clear_target(0xFF00_FF00), D3D_OK, "Clear");
                     assert_eq!(shared.present(), D3D_OK, "Present");
                     progress.calls.fetch_add(1, Ordering::Release);
-                    let work = Instant::now();
-                    while work.elapsed() < FRAME_WORK {
-                        std::hint::spin_loop();
-                    }
                 }
             });
-            for round in 0..RESETS {
-                assert_eq!(reset_to_fullscreen(h, 640, 480), D3D_OK, "Reset {round}");
+            for _ in 0..RESETS {
+                let start = Instant::now();
+                assert_eq!(h.test_cooperative_level(), D3D_OK, "TestCooperativeLevel");
+                let polled = Instant::now();
+                assert_eq!(reset_to_fullscreen(h, 640, 480), D3D_OK, "Reset");
+                longest = longest.max(polled - start).max(polled.elapsed());
                 progress.resets.fetch_add(1, Ordering::Release);
+                if longest >= TURN_LIMIT {
+                    break;
+                }
                 assert!(h.pump(), "no WM_QUIT expected");
             }
             progress.done.store(true, Ordering::Release);
         });
+        assert!(
+            longest < TURN_LIMIT,
+            "a TestCooperativeLevel or a Reset took {longest:?} next to the busy thread, after {} \
+             Resets",
+            progress.resets.load(Ordering::Acquire),
+        );
         assert_eq!(h.release_device(), 0, "the last Release");
     });
 }
@@ -470,35 +624,77 @@ fn a_texture_released_while_its_device_leaves_fullscreen_ends_the_device_after_t
 #[cfg(target_arch = "x86")]
 #[test]
 fn a_d3d8_device_released_in_a_message_of_its_reset_ends_after_the_reset() {
-    use core::ffi::c_void;
-
-    use mtld3d_tests::deref_vtbl;
-    use mtld3d_types::{D3DPRESENT_PARAMETERS8, IDirect3DDevice8Vtbl, IUnknownVtbl8};
-
-    use crate::d3d8::{Device8, windowed_params};
-
     in_child("reset-release-d3d8.exe", || {
         let d = Device8::new();
-        let device: *mut c_void = d.device;
         let bystander = Bystander::new(d.window);
-        bystander.end_at_display_change(move || {
-            // SAFETY: the device is live until this, its last `Release`.
-            let vtbl = unsafe { deref_vtbl::<IUnknownVtbl8>(device) };
-            // SAFETY: as above.
-            assert_eq!(unsafe { (vtbl.release)(device) }, 0, "the last Release");
-        });
-        let mut params = D3DPRESENT_PARAMETERS8 {
-            back_buffer_width: 640,
-            back_buffer_height: 480,
-            windowed: 0,
-            ..windowed_params(d.window)
-        };
-        // SAFETY: the device is live at the call.
-        let vtbl = unsafe { deref_vtbl::<IDirect3DDevice8Vtbl>(device) };
-        // SAFETY: as above; `params` is writable for the call.
-        let hr = unsafe { (vtbl.reset)(device, &raw mut params) };
-        assert_eq!(hr, D3DERR_INVALIDCALL, "Reset of a device that ended in it");
+        bystander.end_at_display_change(last_release_8(&d));
+        assert_eq!(
+            reset_to_fullscreen_8(&d),
+            D3DERR_INVALIDCALL,
+            "Reset of a device that ended in it"
+        );
         bystander.check_ended();
         d.finish_ended();
     });
+}
+
+/// [`a_device_released_in_the_pointer_read_of_its_present_ends_after_that`] through Direct3D 8.
+#[cfg(target_arch = "x86")]
+#[test]
+fn a_d3d8_device_released_in_the_pointer_read_of_its_present_ends_after_that() {
+    in_child("present-release-d3d8.exe", || {
+        let d = Device8::new();
+        let bystander = Bystander::new(d.window);
+        assert_eq!(reset_to_fullscreen_8(&d), D3D_OK, "Reset");
+        assert!(
+            foreground_window(d.window),
+            "the device's window is in front"
+        );
+        bystander.end_at_pointer_read(last_release_8(&d));
+        // SAFETY: the device is live at the call.
+        let vtbl = unsafe { deref_vtbl::<IDirect3DDevice8Vtbl>(d.device) };
+        // SAFETY: as above; null arguments present the whole back buffer.
+        let hr = unsafe {
+            (vtbl.present)(
+                d.device,
+                core::ptr::null(),
+                core::ptr::null(),
+                core::ptr::null_mut(),
+                core::ptr::null(),
+            )
+        };
+        assert_eq!(
+            hr, D3DERR_INVALIDCALL,
+            "Present of a device that ended in it"
+        );
+        bystander.check_ended();
+        d.finish_ended();
+    });
+}
+
+/// The `Release` that ends the device of `d`, for a handler to run.
+#[cfg(target_arch = "x86")]
+fn last_release_8(d: &Device8) -> impl FnOnce() + 'static {
+    let device = d.device;
+    move || {
+        // SAFETY: the device is live until this, its last `Release`.
+        let vtbl = unsafe { deref_vtbl::<IUnknownVtbl8>(device) };
+        // SAFETY: as above.
+        assert_eq!(unsafe { (vtbl.release)(device) }, 0, "the last Release");
+    }
+}
+
+/// `Reset` to fullscreen at 640x480, the display mode being held already.
+#[cfg(target_arch = "x86")]
+fn reset_to_fullscreen_8(d: &Device8) -> i32 {
+    let mut params = D3DPRESENT_PARAMETERS8 {
+        back_buffer_width: 640,
+        back_buffer_height: 480,
+        windowed: 0,
+        ..windowed_params(d.window)
+    };
+    // SAFETY: the device is live at the call.
+    let vtbl = unsafe { deref_vtbl::<IDirect3DDevice8Vtbl>(d.device) };
+    // SAFETY: as above; `params` is writable for the call.
+    unsafe { (vtbl.reset)(d.device, &raw mut params) }
 }

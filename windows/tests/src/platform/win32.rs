@@ -80,6 +80,7 @@ unsafe extern "system" {
     fn SendMessageA(hwnd: usize, msg: u32, wparam: usize, lparam: isize) -> isize;
     fn GetCursor() -> usize;
     fn GetCursorPos(point: *mut Point) -> i32;
+    fn GetCursorInfo(info: *mut c_void) -> i32;
     fn ClipCursor(rect: *const Rect) -> i32;
     fn GetClipCursor(rect: *mut Rect) -> i32;
     fn SetCursorPos(x: i32, y: i32) -> i32;
@@ -231,23 +232,23 @@ pub mod os {
     pub use super::{
         Activation, GWL_EXSTYLE, GWL_STYLE, HARNESS_PROBE_REPLY, OsWindowStyle, Rect, SC_RESTORE,
         SUBCLASS_PROBE_REPLY, SuspendedChild, WA_ACTIVE, WA_INACTIVE, WM_ACTIVATE, WM_ACTIVATEAPP,
-        WM_DISPLAYCHANGE, WM_HARNESS_PROBE, WM_HARNESS_RESTORE, WM_SIZE, WM_SUBCLASS_PROBE,
-        WM_SYSCOMMAND, WS_CAPTION, WS_CHILD, WS_EX_TOPMOST, WS_MINIMIZE, WS_POPUP, WS_VISIBLE,
-        activation, call_procedure_directly, client_size, current_display_bits_per_pel,
-        current_display_mode, current_display_refresh_hz, cursor_clip_made_of, cursor_is_live,
-        cursor_mask_bits,
+        WM_DISPLAYCHANGE, WM_HARNESS_POINTER_READ, WM_HARNESS_PROBE, WM_HARNESS_RESTORE, WM_SIZE,
+        WM_SUBCLASS_PROBE, WM_SYSCOMMAND, WS_CAPTION, WS_CHILD, WS_EX_TOPMOST, WS_MINIMIZE,
+        WS_POPUP, WS_VISIBLE, activation, call_procedure_directly, client_size,
+        current_display_bits_per_pel, current_display_mode, current_display_refresh_hz,
+        cursor_clip_made_of, cursor_info_after_message, cursor_is_live, cursor_mask_bits,
         d3d11::{D3d11Device, D3d11Texture},
         enumerate_display_sizes, enumerate_user32_display_modes, foreground_window,
         harness_ext::{HarnessWin32, SurfaceDcGdi, fullscreen_harness},
         harness_window_proc, harness_window_proc_w, hold_thread_keys, is_window_unicode,
         keep_commands, kept_commands, make_topmost, make_window_unicode, minimize_window,
-        move_pointer, move_window_on_next_display_change, pointer_position, post_quit_message,
-        pump_until_quiet, record_window_at_next_display_change, registry_display_mode,
-        registry_display_refresh_hz, run_at_next_message, screen_size, send_message,
-        set_opengl_pixel_format, set_parent, set_window_long, set_window_pos, show_win32_cursor,
-        show_window, spawn_suspended_child, subclass_window, subclass_window_proc,
-        unsubclass_window, window_at_display_change, window_long, window_proc, window_proc_w,
-        window_rect,
+        module_base, move_pointer, move_window_on_next_display_change, pointer_position,
+        post_quit_message, pump_until_quiet, record_window_at_next_display_change,
+        registry_display_mode, registry_display_refresh_hz, replace_import, run_at_next_message,
+        screen_size, send_message, set_opengl_pixel_format, set_parent, set_window_long,
+        set_window_pos, show_win32_cursor, show_window, spawn_suspended_child, subclass_window,
+        subclass_window_proc, unsubclass_window, window_at_display_change, window_long,
+        window_proc, window_proc_w, window_rect,
     };
 }
 
@@ -1032,6 +1033,11 @@ pub const WM_HARNESS_PROBE: u32 = 0x8000 + 0x0E2E;
 
 /// What the harness window's procedure answers [`WM_HARNESS_PROBE`] with.
 pub const HARNESS_PROBE_REPLY: isize = 0x6D74_6C64;
+
+/// The private message [`cursor_info_after_message`] sends, for [`run_at_next_message`].
+///
+/// `WM_APP` range.
+pub const WM_HARNESS_POINTER_READ: u32 = 0x8000 + 0x0E31;
 
 /// A private message the [`subclass_window`] subclass answers with [`SUBCLASS_PROBE_REPLY`].
 ///
@@ -2486,6 +2492,61 @@ pub fn library_export(module: usize, name: &core::ffi::CStr) -> *mut c_void {
     // SAFETY: kernel32 export; any module handle is accepted (one that names no
     // loaded module fails) and `name` is NUL-terminated.
     unsafe { GetProcAddress(module, name.as_ptr()) }
+}
+
+/// Where the loader mapped the module `name` names, or `None` when it is not loaded.
+#[must_use]
+pub fn module_base(name: &core::ffi::CStr) -> Option<*const u8> {
+    // SAFETY: kernel32 export with a NUL-terminated module name.
+    let module = unsafe { GetModuleHandleA(name.as_ptr()) };
+    (module != 0).then(|| core::ptr::with_exposed_provenance(module))
+}
+
+/// Write `entry` into the import slot `slot` of a loaded module.
+///
+/// # Safety
+/// `slot` is an entry of a loaded module's import address table, no thread
+/// calls through it meanwhile, and `entry` is a function of the ABI and the
+/// signature the module imports there.
+///
+/// # Panics
+///
+/// Panics if the page of the slot cannot be made writable.
+pub unsafe fn replace_import(slot: *mut *const (), entry: *const ()) {
+    let mut old = 0;
+    // SAFETY: the slot is mapped, per the contract, and `old` is an owned out-param.
+    let ok = unsafe {
+        VirtualProtect(
+            slot.cast(),
+            size_of::<*const ()>(),
+            PAGE_READWRITE,
+            &raw mut old,
+        )
+    };
+    assert!(ok != 0, "VirtualProtect of the import slot failed");
+    // SAFETY: the page is writable as of the call above, and an import slot is
+    // aligned for the pointer it holds.
+    unsafe { slot.write_volatile(entry) };
+    // SAFETY: puts back the protection the page had.
+    unsafe { VirtualProtect(slot.cast(), size_of::<*const ()>(), old, &raw mut old) };
+}
+
+/// `GetCursorInfo` that sends [`WM_HARNESS_POINTER_READ`] to the foreground window first.
+///
+/// Wine's own can run the window's procedure while it waits for the main
+/// thread, and nothing a test does makes that happen at a chosen call. Put
+/// in the import slot of the module under test, this runs it every time.
+///
+/// # Safety
+/// `info` is what `GetCursorInfo` takes.
+pub unsafe extern "system" fn cursor_info_after_message(info: *mut c_void) -> i32 {
+    // SAFETY: Win32 thunk with no arguments.
+    let window = unsafe { GetForegroundWindow() };
+    if window != 0 {
+        let _answer = send_message(window, WM_HARNESS_POINTER_READ, 0, 0);
+    }
+    // SAFETY: passed on, per this function's own contract.
+    unsafe { GetCursorInfo(info) }
 }
 
 /// Whether the process has loaded the module `name` names, without loading it.
