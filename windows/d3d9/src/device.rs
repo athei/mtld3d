@@ -3961,6 +3961,9 @@ impl DeviceInner {
         mode: Option<mtld3d_core::display_mode::ModeRequest>,
     ) {
         let held = self.fullscreen_mode();
+        if let Some(left_behind) = &self.fullscreen {
+            crate::platform::fullscreen::leave_behind(left_behind);
+        }
         self.fullscreen = Some(crate::platform::fullscreen::enter(
             hwnd,
             self.manages_window(),

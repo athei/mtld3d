@@ -97,6 +97,9 @@ pub fn enter(
     SavedWindow { view }
 }
 
+/// Nothing to end: the session touched nothing.
+pub const fn leave_behind(_saved: &SavedWindow) {}
+
 /// Nothing to re-apply: the session touched nothing.
 pub fn update(saved: &SavedWindow, _mode: Option<ModeRequest>) {
     mtld3d_shared::log_once_warn!(

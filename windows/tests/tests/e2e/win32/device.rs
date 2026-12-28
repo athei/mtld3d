@@ -16,12 +16,14 @@ use mtld3d_core::display_mode::{
 use mtld3d_tests::{
     Harness, HarnessConfig, WindowStyle, assert_pixel_eq, create_window, destroy_window,
     os::{
-        Activation, HarnessWin32, OsWindowStyle, WM_ACTIVATEAPP, WS_CAPTION, WS_EX_TOPMOST,
-        WS_POPUP, WS_VISIBLE, activation, current_display_bits_per_pel, current_display_mode,
-        current_display_refresh_hz, cursor_is_live, cursor_mask_bits, enumerate_display_sizes,
-        enumerate_user32_display_modes, foreground_window, fullscreen_harness, pump_until_quiet,
-        record_window_at_next_display_change, registry_display_mode, registry_display_refresh_hz,
-        screen_size, window_at_display_change, window_rect,
+        Activation, GWL_STYLE, HarnessWin32, OsWindowStyle, Rect, SC_RESTORE, WM_ACTIVATEAPP,
+        WM_SYSCOMMAND, WS_CAPTION, WS_EX_TOPMOST, WS_MINIMIZE, WS_POPUP, WS_VISIBLE, activation,
+        current_display_bits_per_pel, current_display_mode, current_display_refresh_hz,
+        cursor_clip_made_of, cursor_is_live, cursor_mask_bits, enumerate_display_sizes,
+        enumerate_user32_display_modes, foreground_window, fullscreen_harness, keep_commands,
+        kept_commands, minimize_window, pump_until_quiet, record_window_at_next_display_change,
+        registry_display_mode, registry_display_refresh_hz, screen_size, send_message,
+        set_window_pos, window_at_display_change, window_long, window_rect,
     },
     spawn_scoped,
 };
@@ -691,6 +693,58 @@ fn reset_fullscreen_retarget_keeps_the_previous_window_covered() {
         window_rect(second),
         second_rect,
         "leaving fullscreen gives back the window the device presented into",
+    );
+    destroy_window(second);
+}
+
+/// A fullscreen `Reset` onto another window ends the present rect of the one it leaves.
+///
+/// Wine keeps a window with a present rect over the whole monitor and makes
+/// the monitor's rect of an empty cursor clip while that window is in front,
+/// so the clip tells whether a window has one. The window the device came
+/// from is an ordinary window to the application again.
+#[test]
+fn reset_fullscreen_retarget_ends_the_present_rect_of_the_previous_window() {
+    let point = Rect {
+        left: 10,
+        top: 10,
+        right: 10,
+        bottom: 10,
+    };
+    let h = Harness::new();
+    let second = create_window(320, 240, false, &WindowStyle::Framed);
+    h.hold_display_mode();
+    let (screen_w, screen_h) = screen_size();
+    let clip_in_front = |hwnd| {
+        assert!(foreground_window(hwnd), "the window takes the foreground");
+        assert!(h.pump(), "no WM_QUIT expected");
+        cursor_clip_made_of(point)
+    };
+
+    let mut pp = fullscreen_params(h.hwnd(), screen_w, screen_h);
+    assert_eq!(h.reset_params(&mut pp), D3D_OK, "fullscreen Reset");
+    let monitor = h.window_rect();
+    assert_eq!(
+        clip_in_front(h.hwnd()),
+        monitor,
+        "the device window presents to the monitor",
+    );
+
+    let mut pp = fullscreen_params(second, screen_w, screen_h);
+    assert_eq!(
+        h.reset_params(&mut pp),
+        D3D_OK,
+        "Reset onto a second window"
+    );
+    assert_eq!(
+        clip_in_front(second),
+        monitor,
+        "the new device window presents to the monitor",
+    );
+    assert_eq!(
+        clip_in_front(h.hwnd()),
+        point,
+        "the window left behind presents to nothing",
     );
     destroy_window(second);
 }
@@ -1816,6 +1870,107 @@ fn fullscreen_window_reasserts_monitor_rect_after_external_resize() {
         (640, 480),
         "the back buffer never follows an external resize",
     );
+}
+
+/// A fullscreen window an application gives no height covers the monitor again.
+///
+/// Fallout 3 moves its window, once it is back from minimised, to a rect
+/// whose top and bottom are swapped. user32 makes that a window of no height
+/// below the screen, so nothing of it is left to see or to click. It is
+/// answered like any other resize of a fullscreen window: the rect stays
+/// until the window's messages are processed and covers the monitor after.
+#[test]
+fn a_fullscreen_window_given_no_height_covers_the_monitor_again() {
+    if !display_lists_640x480() {
+        return;
+    }
+    let h = fullscreen_harness(640, 480);
+
+    set_window_pos(h.hwnd(), 0, 480, 640, -480);
+    assert_eq!(
+        rect_size(h.window_rect()),
+        (640, 0),
+        "user32 gives the window no height",
+    );
+
+    assert!(h.pump(), "no WM_QUIT expected");
+    assert_covers_the_monitor(&h);
+}
+
+/// The width and height of a window rect.
+fn rect_size(rect: Rect) -> (u32, u32) {
+    (
+        u32::try_from(rect.right - rect.left).expect("width is not negative"),
+        u32::try_from(rect.bottom - rect.top).expect("height is not negative"),
+    )
+}
+
+fn assert_covers_the_monitor(h: &Harness) {
+    let (size, screen) = (rect_size(h.window_rect()), screen_size());
+    assert!(
+        mtld3d_core::fullscreen_resize::covers_monitor(size, screen),
+        "the window covers the monitor: {size:?} against {screen:?}",
+    );
+}
+
+/// A fullscreen window minimised before the device covers the monitor again stays minimised.
+///
+/// The application gives its window no height and minimises it before it
+/// processes the window's messages. The answer to the first size then finds a
+/// minimised window, which it leaves alone. Once the window is restored, to
+/// the rect of no height, it covers the monitor again.
+#[test]
+fn a_fullscreen_window_minimised_before_it_is_covered_again_stays_minimised() {
+    if !display_lists_640x480() {
+        return;
+    }
+    let h = fullscreen_harness(640, 480);
+    let minimised = || window_long(h.hwnd(), GWL_STYLE) & WS_MINIMIZE != 0;
+    assert!(h.pump(), "no WM_QUIT expected");
+
+    set_window_pos(h.hwnd(), 0, 480, 640, -480);
+    minimize_window(h.hwnd());
+    let rect = h.window_rect();
+    assert!(minimised(), "the window is minimised");
+    assert!(h.pump(), "no WM_QUIT expected");
+    assert!(minimised(), "processing window events leaves it minimised");
+    assert_eq!(h.window_rect(), rect, "and where the minimise put it");
+
+    let _ = send_message(h.hwnd(), WM_SYSCOMMAND, SC_RESTORE, 0);
+    assert!(!minimised(), "the window is restored");
+    assert!(h.pump(), "no WM_QUIT expected");
+    assert_covers_the_monitor(&h);
+}
+
+/// A minimised fullscreen window comes back when its procedure keeps the restore command.
+///
+/// The command is what a click on the window's Dock tile sends. D3D9 has the
+/// default procedure carry it out before the application's procedure sees it,
+/// so an application that never passes a `WM_SYSCOMMAND` on is restored too,
+/// and still receives the command once.
+#[test]
+fn a_fullscreen_window_whose_procedure_keeps_the_restore_command_comes_back() {
+    if !display_lists_640x480() {
+        return;
+    }
+    let h = fullscreen_harness(640, 480);
+    let minimised = || window_long(h.hwnd(), GWL_STYLE) & WS_MINIMIZE != 0;
+    keep_commands(h.hwnd());
+
+    minimize_window(h.hwnd());
+    assert!(h.pump(), "no WM_QUIT expected");
+    assert!(minimised(), "the window is minimised");
+
+    let _ = send_message(h.hwnd(), WM_SYSCOMMAND, SC_RESTORE, 0);
+    assert!(!minimised(), "the restore command restores the window");
+    assert_eq!(
+        kept_commands(h.hwnd()),
+        1,
+        "the application's procedure receives the command once",
+    );
+
+    assert!(h.pump(), "no WM_QUIT expected");
+    assert_covers_the_monitor(&h);
 }
 
 /// A fullscreen device sets the requested mode through user32, like native.

@@ -1609,8 +1609,13 @@ windows read after it (4208/4210) pass in both iterations, the
 lifecycle we deliberately do not drive: no focus-
 window subclass (4219/4568), no WM_* activation/mode message generation
 on focus loss, re-activation or mode change
-(4244/4289/4315/4336/4428/4521/4541), no focus-window minimize
+(4244/4289/4315/4336/4521/4541), no focus-window minimize
 (4416), device-never-lost TestCooperativeLevel (4253/4294/4420/4483).
+4428 expects the window position messages of an `SC_RESTORE` before the
+window's own procedure gets the command. The hook has the default procedure
+run the restore first, so the `D3DCREATE_NOWINDOWCHANGES` iteration, which
+minimizes the window itself, passes. The other one follows from 4416: the
+window was never minimized, so its restore changes no position.
 4298 (both iterations) expects the desktop still at the registry mode after
 the app is re-activated, native leaving the mode-set to the app's next
 `Reset`; we set the device's mode again on `WM_ACTIVATEAPP TRUE`, because a
@@ -2424,6 +2429,8 @@ The `d3d8` copy of `device.c/test_wndproc`, and the same decisions: the
 cursor subclass on the device window rather than a subclass of the focus
 window, no activation or mode messages on focus loss, re-activation or mode
 change, no focus-window minimize, and a device never lost to focus.
+3373 is the first iteration of 4428 there: a window that was never minimized
+has no position to restore.
 
 ### d3d8/device.c/test_wndproc_windowed
 Sites: 3592=expected 3606=expected 3610=expected 3617=expected 3660=expected
