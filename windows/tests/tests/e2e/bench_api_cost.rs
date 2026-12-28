@@ -28,8 +28,12 @@
 //! for the lock kind (a `D3DLOCK_NOOVERWRITE` `Lock` of 64 bytes, a 64-byte
 //! write and the `Unlock`), the figure is per pair. So it is for
 //! `buffer_create_release`, which creates and releases one managed 64-byte
-//! buffer nobody writes, a vertex and an index buffer in turn; a batch of them
-//! stays below the default `memory.vbibRetentionCapMB`. `Present` between batches
+//! buffer nobody writes, a vertex and an index buffer in turn. Each counts
+//! toward `memory.vbibRetentionCapMB` until the layer has destroyed its device
+//! buffer, which a thread does while later batches run, and a create that finds
+//! the cap reached waits for that thread. So this kind's batch is [`CREATES`]
+//! pairs, of which three stay below the default cap: the figure is the cost of
+//! the calls alone while the thread is at most two batches behind. `Present` between batches
 //! hands each batch to the encoder, and the layer's encoding of a batch
 //! overlaps the next; encoder back-pressure reaches the figures only through
 //! the untimed `Present`, so they are the API thread's own cost per call.
@@ -75,6 +79,17 @@ const CALLS: u32 = 20_000;
 const _: () = assert!(
     CALLS.is_multiple_of(2),
     "an alternation ends where it began"
+);
+/// Pairs in one timed batch of the create kind.
+const CREATES: u32 = 10_000;
+const _: () = assert!(CREATES.is_multiple_of(2), "as many index as vertex buffers");
+/// Bytes a small released buffer counts toward the retention cap, the page of its device buffer.
+const COUNTED_BYTES: u32 = 16 * 1024;
+/// The default `memory.vbibRetentionCapMB`.
+const RETENTION_CAP_MIB: u32 = 512;
+const _: () = assert!(
+    3 * CREATES * COUNTED_BYTES < RETENTION_CAP_MIB * 1024 * 1024,
+    "a batch and the two before it stay below the cap"
 );
 /// The least number of measured rounds, one batch of every kind each.
 const ROUNDS: usize = 15;
@@ -232,6 +247,14 @@ impl Kind {
             _ => 1,
         }
     }
+
+    /// Iterations of one timed batch.
+    const fn iterations(&self) -> u32 {
+        match self {
+            Self::BufferCreateRelease => CREATES,
+            _ => CALLS,
+        }
+    }
 }
 
 /// Every kind's batches, timed round by round.
@@ -272,7 +295,7 @@ fn api_call_cost() {
     while rounds < ROUNDS || TscClock::since(started) < start.length() {
         for (kind, samples) in KINDS.iter().zip(&mut samples) {
             let batch = bench.frame(kind);
-            samples.push(TscClock::ticks_ns(batch) / f64::from(CALLS));
+            samples.push(TscClock::ticks_ns(batch) / f64::from(kind.iterations()));
         }
         rounds += 1;
     }
@@ -287,7 +310,7 @@ fn api_call_cost() {
     let rounds_u64 = u64::try_from(rounds).expect("round count fits u64");
     let calls_total: u64 = KINDS
         .iter()
-        .map(|kind| kind.calls() * u64::from(CALLS) * rounds_u64)
+        .map(|kind| kind.calls() * u64::from(kind.iterations()) * rounds_u64)
         .sum();
     let mut table = String::new();
     let mut metrics = Metrics::new("api_call_cost", &h, &tsc);
@@ -312,7 +335,8 @@ fn api_call_cost() {
     let body = format!(
         "shape: back buffer {EDGE}x{EDGE}, one small triangle per draw, vs_2_0/ps_2_0 \
          (fixed function for draw_ff_transform)\n\
-         batches: {CALLS} calls (pairs where marked) of one kind between two Presents, \
+         batches: {CALLS} calls (pairs where marked, {CREATES} of buffer_create_release) of one \
+         kind between two Presents, \
          timed around the calls alone; median, min and max batch per kind\n\
          warm-up: {WARM_UP_ROUNDS} rounds; measured: {rounds} rounds of {kinds} kinds in \
          {measured:.2?} (at least {ROUNDS} rounds and {length:?}, {start}), \
@@ -446,7 +470,7 @@ impl<'h> Bench<'h> {
         batch
     }
 
-    /// [`CALLS`] iterations of `kind`, timed around the iterations alone, in ticks.
+    /// [`Kind::iterations`] iterations of `kind`, timed around the iterations alone, in ticks.
     fn batch(&self, kind: &Kind) -> u64 {
         let h = self.h;
         let rows = |count: usize| {
@@ -610,7 +634,7 @@ impl<'h> Bench<'h> {
                     offset = (offset + LOCK_BYTES) % DYNAMIC_BYTES;
                 })
             }
-            Kind::BufferCreateRelease => timed(|odd| {
+            Kind::BufferCreateRelease => timed_batch(kind.iterations(), |odd| {
                 if odd {
                     drop(h.create_index_buffer(LOCK_BYTES, 0, D3DFMT_INDEX16, D3DPOOL_MANAGED));
                 } else {
@@ -641,13 +665,18 @@ impl<'h> Bench<'h> {
     }
 }
 
-/// Run `body` [`CALLS`] times and return how long the calls took, in `rdtsc` ticks.
+/// [`timed_batch`] of [`CALLS`] iterations.
+fn timed(body: impl FnMut(bool)) -> u64 {
+    timed_batch(CALLS, body)
+}
+
+/// Run `body` `iterations` times and return how long the calls took, in `rdtsc` ticks.
 ///
 /// `body` is told whether the iteration is odd, which selects the second of
-/// an alternating pair; the last iteration is odd.
-fn timed(mut body: impl FnMut(bool)) -> u64 {
+/// an alternating pair; `iterations` is even, so the last iteration is odd.
+fn timed_batch(iterations: u32, mut body: impl FnMut(bool)) -> u64 {
     let started = TscClock::now();
-    for at in 0..CALLS {
+    for at in 0..iterations {
         body(at % 2 == 1);
     }
     TscClock::now().saturating_sub(started)
