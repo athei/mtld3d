@@ -76,8 +76,11 @@ const UNUSABLE_ADDRESS: usize = 0xFFFF_FFFF;
 const UNUSABLE_ADDRESS: usize = 0x7FFF_FFFF_FFFF;
 /// Pairs of blocks the flood is measured in, the shortest of each kind compared.
 const FLOOD_BLOCKS: u32 = 20;
-/// Faults in one block.
-const FLOOD_BLOCK: u32 = 10_000;
+/// Faults in one block, thirty runs of [`LOAD_RUN`] loads.
+///
+/// The child runs eighty blocks and has to end well within `CHILD_BOUND`,
+/// also where one fault takes 0.1 ms.
+const FLOOD_BLOCK: u32 = 2_100;
 
 /// `First` for a handler the layer's comes ahead of, so the layer sees every fault.
 const BEHIND_THE_LAYER: u32 = 0;
