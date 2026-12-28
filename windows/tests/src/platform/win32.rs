@@ -159,6 +159,13 @@ unsafe extern "system" {
         counters: *mut ProcessMemoryCounters,
         size: u32,
     ) -> i32;
+    fn GetProcessTimes(
+        process: *mut c_void,
+        creation: *mut [u32; 2],
+        exit: *mut [u32; 2],
+        kernel: *mut [u32; 2],
+        user: *mut [u32; 2],
+    ) -> i32;
     fn VirtualAlloc(address: *mut c_void, size: usize, kind: u32, protect: u32) -> *mut c_void;
     fn VirtualProtect(address: *mut c_void, size: usize, protect: u32, old: *mut u32) -> i32;
     fn VirtualFree(address: *mut c_void, size: usize, kind: u32) -> i32;
@@ -626,6 +633,39 @@ impl MemorySample {
     pub const fn peak_working_set(&self) -> u64 {
         self.peak_working_set
     }
+}
+
+/// CPU time every thread of this process has used so far, in user and kernel mode.
+///
+/// Under Wine the figure is the host process's (`times`), the native threads
+/// included, in steps of 10 ms.
+///
+/// # Panics
+///
+/// Panics if `GetProcessTimes` fails, which for the current process it does not.
+#[must_use]
+pub fn cpu_time() -> Duration {
+    let [mut creation, mut exit, mut kernel, mut user] = [[0_u32; 2]; 4];
+    // SAFETY: Win32 GetCurrentProcess returns a pseudo-handle for the
+    // current process.
+    let process = unsafe { GetCurrentProcess() };
+    // SAFETY: kernel32 export; the current process's pseudo-handle and four
+    // owned values with the two `u32`s of a `FILETIME` each.
+    let ok = unsafe {
+        GetProcessTimes(
+            process,
+            &raw mut creation,
+            &raw mut exit,
+            &raw mut kernel,
+            &raw mut user,
+        )
+    };
+    assert!(ok != 0, "GetProcessTimes failed");
+    let hundreds_of_nanos: u64 = [kernel, user]
+        .iter()
+        .map(|[low, high]| u64::from(*high) << 32 | u64::from(*low))
+        .sum();
+    Duration::from_nanos(hundreds_of_nanos * 100)
 }
 
 /// `MEMORY_BASIC_INFORMATION`, correct on both PE targets.

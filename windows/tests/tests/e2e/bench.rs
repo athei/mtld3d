@@ -59,7 +59,9 @@ use std::{
 };
 
 use mtld3d_shared::tsc::{rdtsc, tsc_hz, u64_to_f64_exact};
-use mtld3d_tests::{Harness, MemorySample, Texture, TexturedVertex, config_value, config_var};
+use mtld3d_tests::{
+    Harness, MemorySample, Texture, TexturedVertex, config_value, config_var, cpu_time,
+};
 use mtld3d_types::{
     D3D_OK, D3DDECL_END, D3DDECLMETHOD_DEFAULT, D3DDECLTYPE_D3DCOLOR, D3DDECLTYPE_FLOAT2,
     D3DDECLTYPE_FLOAT3, D3DDECLUSAGE_COLOR, D3DDECLUSAGE_POSITION, D3DDECLUSAGE_TEXCOORD,
@@ -363,6 +365,8 @@ pub const fn sample_capacity<T>() -> usize {
 /// Read with [`TscClock`], which the benchmark calibrated before it started this.
 pub struct FrameClock {
     last: u64,
+    /// The process's CPU time when the clock started.
+    cpu: Duration,
     /// Sum of the recorded frame intervals, so the stopping check is constant time.
     elapsed: Duration,
     times: Vec<Duration>,
@@ -379,8 +383,10 @@ impl FrameClock {
         let capacity = capacity.max(sample_capacity::<Duration>());
         let times = Vec::with_capacity(capacity);
         let work = Vec::with_capacity(capacity);
+        let cpu = cpu_time();
         Self {
             last: TscClock::now(),
+            cpu,
             elapsed: Duration::ZERO,
             times,
             work,
@@ -416,6 +422,19 @@ impl FrameClock {
     /// The frame-time and API-work vectors, whose storage a check can follow.
     pub(super) const fn sample_vecs(&self) -> [&Vec<Duration>; 2] {
         [&self.times, &self.work]
+    }
+
+    /// CPU time of the whole process per timed frame, every thread's added up.
+    ///
+    /// Read right after the last timed frame, since it counts until the call.
+    /// Work a build moves to another thread shows here and in no frame time.
+    ///
+    /// # Panics
+    /// Panics if no frame was timed.
+    pub fn cpu_per_frame(&self) -> Duration {
+        let frames = u32::try_from(self.frames()).expect("frame count fits u32");
+        assert!(frames > 0, "a benchmark times at least one frame");
+        cpu_time().saturating_sub(self.cpu) / frames
     }
 
     /// Wall time the timed frames add up to.
@@ -1557,6 +1576,16 @@ impl Metrics {
     /// frame, one sample, is reported alone.
     pub fn frame_rows(&mut self, prefix: &str, stats: &FrameStats) {
         self.percentile_rows(prefix, stats, || Class::Time);
+    }
+
+    /// The `cpu.frame` record: [`FrameClock::cpu_per_frame`], reported and not compared.
+    pub fn cpu_row(&mut self, per_frame: Duration) {
+        self.metric(
+            "cpu.frame",
+            Value::Ms(per_frame),
+            Direction::Lower,
+            Class::Info,
+        );
     }
 
     /// The same four records as [`Self::frame_rows`], all reported for context and none compared.

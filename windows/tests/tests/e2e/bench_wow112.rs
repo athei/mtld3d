@@ -875,6 +875,7 @@ fn wow_112_busy_frame() {
         }
         tick += 1;
     }
+    let cpu = clock.cpu_per_frame();
     let end = MemorySample::now();
     let pending = frame.calls.pending_polls.get() - pending_from;
     let span = start.end(&log, || {
@@ -953,6 +954,7 @@ fn wow_112_busy_frame() {
     let mut metrics = Metrics::new("wow112", &h, &tsc);
     metrics.frame_rows("frame", &stats);
     metrics.frame_rows("api", &work);
+    metrics.cpu_row(cpu);
     metrics.metric(
         "warmup.ms",
         Value::Ms(warm_up),

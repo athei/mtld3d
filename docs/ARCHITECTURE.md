@@ -179,6 +179,30 @@ and macOS does not raise the default-class threads of the foreground app.
 The compile workers are frame threads because the encoder waits for them on
 channels and condition variables, which pass no priority on.
 
+The destroying thread (`mtld3d-destroy`, per device, `encoder/destroyer.rs`)
+starts with the first large batch of retired resources and keeps the default
+class, since no frame waits for it. The encoder's retention drain decides what
+has retired and removes every record keyed by a handle; a batch of more than
+`INLINE_HANDLES` then goes to the thread, which releases the objects, gives
+their pages back and takes their bytes off the retention total, in that order.
+The drain itself destroys smaller batches. Whatever their number, it also
+destroys buffers over pages that go back to the encoder's recycle pool and
+buffers over pages only the PE side keeps (the destination of a read-back, the
+backing a rename replaced), and it does so before the batch, whose pages can be
+the ones under them. At most `WAITING_HANDLES` wait for the thread; a batch over
+that is destroyed inline, unless the queue is empty. The
+`DrainRetiredNow` request, `Reset` and shutdown need the memory back before
+they go on: they destroy what still waits themselves and wait for the batch
+under way (`Destroyer::finish`), and shutdown joins the thread before the API
+thread frees the counters it writes. A submission that waits for the GPU and a
+wait for retired uploads do not wait for the thread: the read-back of an index
+buffer's device copy needs that copy and the end of the wrapper over its pages,
+which the drain has destroyed by then, and the reads of a snapshot chunk are
+released on the encoder thread. A queued `GetRenderTargetData` or
+`GetFrontBufferData` copy is waited for without a drain, so its destination can
+go while the wrapper still waits for one; the GPU is done with it by then.
+The retention cap's heavy tier follows its submission with `DrainRetiredNow`.
+
 PE-owned packet storage is reusable after replay has stopped borrowing its
 bytes. Resource leases have independent lifetimes: native wrappers and GPU
 work can retain guest-addressable pages after frame replay. Device-local
@@ -1629,7 +1653,7 @@ in its row, and every family carries the suffixes its row names.
 | `vbib_staging_uploads_total` | `staging up`. |
 | `vbib_reorder_total`, `vbib_full_skip_total`, `vbib_full_skip_bytes_total`, `vbib_gpu_copy_total`, `vbib_gpu_copy_bytes_total`, `vbib_alloc_fail_total` | `reorder`, `full skip`, `GPU copy`, `allocfail`. |
 | `vbib_destroy_total`, `vbib_ret_cap_drain_total`, `vbib_ret_cap_submit_total` | VB/IB `destroys` and `ret cap`. |
-| `vbib_retention_peak_count`, `vbib_retained_bytes` | VB/IB `retention`: peak depth and peak bytes. The bytes include the length of each buffer released with its CPU copy until the GPU has finished with it, although the copy is free at once unless the GPU reads it in place or it was still locked, so they are not a figure of address space. |
+| `vbib_retention_peak_count`, `vbib_retained_bytes` | VB/IB `retention`: peak depth and peak bytes. The depth includes what waits for the destroying thread. The bytes include the length of each buffer released with its CPU copy until the GPU has finished with it, although the copy is free at once unless the GPU reads it in place or it was still locked, so they are not a figure of address space. |
 | `vbib_pool_hit_total`, `vbib_pool_miss_total`, `pagebox_pool_recycled_total`, `pagebox_pool_recycled_bytes_total`, `pagebox_pool_parked_bytes` | `pool` and `parked` (peak); the recycles and parked bytes are the encoder's own pool's. |
 | `tex_rename_total`, `tex_discard_total`, `tex_preserve_cpu_total`, `tex_in_place_total`, `tex_reorder_total`, `tex_destroy_total` | Texture `rename`, `discards`, `preserve`, `in-place`, `reorder`, `destroys`. `in-place` counts partial locks written in place over an upload of the frame being recorded that no GPU operation has seen. |
 | `tex_snapshot_total`, `tex_snapshot_bytes_total`, `tex_snapshot_full_total`, `tex_snapshot_declined_total` | Texture `snapshot`: partial uploads that copied their box into the upload-snapshot arena, the bytes copied, the snapshots the arena had no room for (`full`), and the uploads of marked levels whose box it cannot take (`declined`: off the compressed block grid, or over a chunk). Both of the last two read the staging. |

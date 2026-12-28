@@ -26,7 +26,7 @@
 #[cfg_attr(target_os = "macos", path = "platform/macos.rs")]
 mod imp;
 pub use imp::{
-    GuardedSlice, MemorySample, check_layer_loaded, client_size, copy_test_executable,
+    GuardedSlice, MemorySample, check_layer_loaded, client_size, copy_test_executable, cpu_time,
     create_window, destroy_window, direct3d_create8, direct3d_create9, direct3d_create9_ex,
     display_mode_lock_dir, forget_window_device, os, pause_responsive, pump, resize_window,
     terminate, wait_responsive,

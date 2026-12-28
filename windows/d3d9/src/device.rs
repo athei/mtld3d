@@ -2455,20 +2455,27 @@ impl DeviceInner {
         self.encoder.drain_retired_now()
     }
 
-    /// Heavy retention-cap tier.
+    /// Submit the open frame and wait until the GPU has finished it.
     ///
     /// Same submission path as `flush_current_frame_blocking` (no Present,
-    /// drawable not consumed), but the encoder additionally waits for GPU
-    /// completion of the submitted seq and drains retention before
-    /// returning — so on return the global allocator has freed bytes that
-    /// include same-frame retentions which `drain_retention_now` couldn't
-    /// release.
-    pub fn mid_frame_submit_for_retention(&mut self) -> Result<(), i32> {
+    /// drawable not consumed). What the frame retired is on its way out, but
+    /// a large batch may still be with the encoder's destroying thread.
+    fn mid_frame_submit_and_wait(&mut self) -> Result<(), i32> {
         self.encoder.status()?;
         self.hurry_presentation()?;
         let fresh = self.continuation_frame();
         let (frame, _) = self.stamp_and_swap(fresh, true);
-        self.encoder.mid_frame_submit_for_retention(frame)
+        self.encoder.mid_frame_submit_and_wait(frame)
+    }
+
+    /// Heavy retention-cap tier.
+    ///
+    /// Waits for the GPU and then for the memory: on return the global
+    /// allocator has freed bytes that include same-frame retentions which
+    /// `drain_retention_now` alone couldn't release.
+    pub fn mid_frame_submit_for_retention(&mut self) -> Result<(), i32> {
+        self.mid_frame_submit_and_wait()?;
+        self.drain_retention_now()
     }
 
     /// Allocate the copy an upload of a VB/IB's written bytes reads, under the retention cap.
@@ -14700,7 +14707,7 @@ fn materialise_index_backing(dev: &mut DeviceInner, ib: *mut Direct3DIndexBuffer
     });
     // Submits the frame the copy rides and waits for the GPU to finish it,
     // which is what makes the destination pages readable here.
-    if dev.mid_frame_submit_for_retention().is_err() {
+    if dev.mid_frame_submit_and_wait().is_err() {
         // Admission may have succeeded even when the synchronous acknowledgment was lost.
         std::mem::forget(page_box);
         return false;

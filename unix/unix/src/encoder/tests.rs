@@ -451,7 +451,7 @@ fn buffer(raw: u64) -> MetalHandle<mtld3d_shared::mtl_handle::MTLBufferKind> {
 }
 
 /// A `Staged` entry whose CPU backing was released, the shape a `WRITEONLY` DEFAULT buffer reaches.
-fn staged(device_buffer: u64, last_submit_seq: u64) -> BufferGpuState {
+pub(super) fn staged(device_buffer: u64, last_submit_seq: u64) -> BufferGpuState {
     BufferGpuState {
         mtl_buffer: MetalHandle::NULL,
         device_buffer: buffer(device_buffer),
@@ -1088,7 +1088,7 @@ const SIDE: u32 = 64;
 /// encoder reads through their addresses; the caller declares them before the
 /// encoder, so they outlive it. Nothing is submitted, so every queued sequence
 /// (0) has retired.
-fn encoder_with_record(
+pub(super) fn encoder_with_record(
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
     counters: &[std::sync::atomic::AtomicU64; 2],
 ) -> (
@@ -1553,7 +1553,7 @@ fn a_sampleable_depth_texture_is_cleared_at_creation() {
 }
 
 /// Start a frame on a 640×480 back buffer whose attachments are opaque values nothing submits.
-fn reset_test_frame(enc: &mut super::FrameEncoder) {
+pub(super) fn reset_test_frame(enc: &mut super::FrameEncoder) {
     use mtld3d_core::{
         passes::{BackbufferContents, FrameReset},
         render_scale::RenderScale,
@@ -1782,7 +1782,7 @@ fn an_upload_pass_into_a_sampled_shared_texture_is_ordered_and_keeps_its_storage
 }
 
 /// Staging pages for one level of a `SIDE` square `A8R8G8B8` texture.
-fn level_pages(level: u32) -> std::sync::Arc<mtld3d_core::page_box::PageBox> {
+pub(super) fn level_pages(level: u32) -> std::sync::Arc<mtld3d_core::page_box::PageBox> {
     let side = SIDE >> level;
     std::sync::Arc::new(mtld3d_core::page_box::PageBox::new_zeroed(
         usize::try_from(side * 4 * side).expect("u32 fits usize"),
@@ -1794,7 +1794,7 @@ fn level_pages(level: u32) -> std::sync::Arc<mtld3d_core::page_box::PageBox> {
 /// `releases` is the record's answer on which the PE side drops the level's
 /// staging, which only a static default-pool texture carries. Returns the
 /// emitted job, which a test of the replay hands to the recovery queue.
-fn upload_level(
+pub(super) fn upload_level(
     enc: &mut super::FrameEncoder,
     id: u64,
     (levels, level, face): (u32, u32, Option<u32>),
@@ -1840,6 +1840,57 @@ fn upload_level(
         "the upload is emitted"
     );
     job
+}
+
+/// Upload the single block of the one-level `DXT1` texture `id` from `pages`.
+///
+/// Its row of 8 bytes is shorter than Metal's least row pitch, and no upload
+/// pass takes a compressed level, so the blit reads a padded copy.
+pub(super) fn upload_block(
+    enc: &mut super::FrameEncoder,
+    id: u64,
+    pages: &std::sync::Arc<mtld3d_core::page_box::PageBox>,
+) {
+    use mtld3d_core::encoder_data::{TextureInfo, TextureUploadJob};
+    use mtld3d_shared::mtl::{TextureCreateFlags, TextureUsage};
+    use mtld3d_types::D3DFMT_DXT1;
+    use objc2::rc::autoreleasepool;
+
+    const EDGE: u32 = 4;
+    const BLOCK_BYTES: u32 = 8;
+
+    let flags = TextureCreateFlags::empty();
+    let texture = mtld3d_core::encoder_records::TextureRecord {
+        pixel_format: PixelFormat::Bc1Rgba as u32,
+        d3d_format: D3DFMT_DXT1,
+        width: EDGE,
+        height: EDGE,
+        ..texture_record(id, flags, TextureUsage::empty())
+    };
+    let created =
+        autoreleasepool(|_| enc.get_or_create_texture_record(&texture)).expect("a valid record");
+    assert_ne!(created, 0);
+    let whole = upload_job(id, flags, pages);
+    let job = TextureUploadJob {
+        info: TextureInfo {
+            d3d_format: D3DFMT_DXT1,
+            pixel_format: PixelFormat::Bc1Rgba,
+            width: EDGE,
+            height: EDGE,
+            ..whole.info
+        },
+        region_w: EDGE,
+        region_h: EDGE,
+        src_d3d_format: D3DFMT_DXT1,
+        src_pitch: BLOCK_BYTES,
+        bytes_per_pixel: 0,
+        slice_pitch: BLOCK_BYTES,
+        ..whole
+    };
+    assert!(
+        autoreleasepool(|_| enc.emit_texture_upload::<false>(&super::UploadView::Owned(&job))),
+        "the upload is emitted"
+    );
 }
 
 /// The wrappers texture `id` still caches and those queued for their destroy.
