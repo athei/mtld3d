@@ -91,10 +91,13 @@ contributor's machine; the build in this release has not been run in the game.
 A game that fails or renders wrongly is tracked as a
 [`game-compat`](https://github.com/athei/mtld3d/labels/game-compat) issue in
 the [tracker](https://github.com/athei/mtld3d/issues); reports are welcome.
-Name the game, its version and whether it is 32-bit or 64-bit, the mtld3d
-release and the Wine or CrossOver version, and attach the log from
-`mtld3d-logs` next to the game's executable. A report of wrong rendering is
-easiest to act on with a Ctrl+Shift+P capture taken at the moment it
-shows
-([`ARCHITECTURE.md`](ARCHITECTURE.md#ctrlshiftp-three-frame-dump-and-gpu-capture)
-says how).
+The [game report form](https://github.com/athei/mtld3d/issues/new?template=game-report.yml)
+asks for what a report needs:
+
+- the game, its version, and the Mach9, Wine or CrossOver version
+- whether the problem also happens with Wine's own Direct3D 9 (wined3d), and
+  how to test that
+- the log from `mtld3d-logs` next to the game's executable
+- for wrong rendering, a Ctrl+Shift+P capture taken at the moment it shows
+  ([`ARCHITECTURE.md`](ARCHITECTURE.md#ctrlshiftp-three-frame-dump-and-gpu-capture)
+  says how)

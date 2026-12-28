@@ -1,0 +1,73 @@
+name: Game report
+description: A game crashes, hangs, renders wrongly or runs slowly with mtld3d.
+labels: [game-compat, needs-repro]
+body:
+  - type: input
+    id: game
+    attributes:
+      label: Game
+      description: Name, version, and the store or edition. Name mods and wrappers such as dgVoodoo too.
+      placeholder: "Fallout 3 GOTY 1.7.0.3, GOG, no mods"
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happens
+      description: What you see, what you expected, and the steps that lead to it. Add a screenshot or a video for wrong rendering.
+    validations:
+      required: true
+  - type: dropdown
+    id: wined3d
+    attributes:
+      label: Does it also happen with Wine's own Direct3D 9 (wined3d)?
+      description: |
+        This tells a fault of mtld3d from one of Wine or the game.
+
+        Mach9: quit the game, add the line `d3d9 = "wined3d"` to `~/Library/Application Support/app.mach9/games/<Name>.toml` above the first line that starts with `[`, and start the game again. This turns off mtld3d for Direct3D 8 as well. Remove the line afterwards.
+
+        Another Wine or CrossOver: run the game once without mtld3d.
+      options:
+        - "No, only with mtld3d"
+        - "Yes, the same with wined3d"
+        - "The game does not get that far with wined3d"
+        - "I could not test it (say why below)"
+    validations:
+      required: true
+  - type: textarea
+    id: wined3d-notes
+    attributes:
+      label: Notes on the wined3d run
+      description: Anything that differed, for example another error or another frame rate.
+  - type: input
+    id: engine
+    attributes:
+      label: Mach9 version, or the Wine or CrossOver version and the mtld3d release
+      description: Please try the latest release first.
+      placeholder: "Mach9 0.9.0"
+    validations:
+      required: true
+  - type: input
+    id: mac
+    attributes:
+      label: Mac and macOS version
+      placeholder: "M1 Pro, macOS 27.3"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: |
+        Drag the files in here. They can contain paths with your user name.
+
+        - The newest file of the game in `mtld3d-logs`, next to its executable, from the run with the problem.
+        - With Mach9, also `~/Library/Application Support/app.mach9/gamelauncher.log`. It holds the last launch only, so copy it before you start another game.
+        - For wrong rendering, a [Ctrl+Shift+P capture](https://github.com/athei/mtld3d/blob/main/docs/ARCHITECTURE.md#ctrlshiftp-three-frame-dump-and-gpu-capture) taken while it shows.
+    validations:
+      required: true
+  - type: textarea
+    id: settings
+    attributes:
+      label: Changed settings
+      description: Options you changed in `mtld3d.conf` or in the game's file of Mach9.
