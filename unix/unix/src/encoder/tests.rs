@@ -23,8 +23,8 @@ use objc2_metal::{
 use super::{
     BufferGpuState, DepthSnapshot, DestroyKind, MipStagingBuffer, StageLibHandles, StretchScratch,
     TextureGpuState, WarmBody, WarmCache, cached_buffer_handles, destroy_resources_bulk,
-    drain_source_scratch, staging_wrapped_bytes, take_released_buffer,
-    take_released_staging_wrapper, take_source_scratch, take_staging_wrapper,
+    drain_source_scratch, staging_wrapped_bytes, take_released_buffer, take_source_scratch,
+    take_staging_wrapper, take_uploaded_staging_wrapper,
 };
 
 struct NativeObjects {
@@ -451,7 +451,7 @@ fn buffer(raw: u64) -> MetalHandle<mtld3d_shared::mtl_handle::MTLBufferKind> {
 }
 
 /// A `Staged` entry whose CPU backing was released, the shape a `WRITEONLY` DEFAULT buffer reaches.
-fn staged(device_buffer: u64, last_submit_seq: u64) -> BufferGpuState {
+pub(super) fn staged(device_buffer: u64, last_submit_seq: u64) -> BufferGpuState {
     BufferGpuState {
         mtl_buffer: MetalHandle::NULL,
         device_buffer: buffer(device_buffer),
@@ -543,7 +543,7 @@ fn wrapper(handle: u64, length: u64) -> MipStagingBuffer {
         backing_ptr: handle << 16,
         length,
         keepalive: None,
-        kept_after_release: false,
+        kept_for_rewrites: false,
     }
 }
 
@@ -639,16 +639,15 @@ fn taking_a_staging_wrapper_empties_its_slot_and_keeps_the_others() {
     assert_eq!(std::sync::Arc::strong_count(&pages), 1);
 }
 
-/// A release answer retires a level's wrapper once per backing.
+/// An upload retires a level's wrapper once per backing.
 ///
-/// The first answer takes the wrapper and leaves the backing's address in
-/// the slot. An upload that wraps the same backing again shows the PE side
-/// kept it (a level rewritten every frame, whose answer a newer upload
-/// overtakes), so that wrapper stays cached through later answers instead
-/// of being created and destroyed every frame. A different backing starts
-/// over, and a backing change still retires a kept wrapper.
+/// The first upload takes the wrapper and leaves the backing's address in
+/// the slot. An upload that wraps the same backing again shows the level is
+/// rewritten in place, so that wrapper stays cached through later uploads
+/// instead of being created and destroyed every frame. A different backing
+/// starts over, and a backing change still retires a kept wrapper.
 #[test]
-fn a_release_retires_a_levels_wrapper_once_per_backing() {
+fn an_upload_retires_a_levels_wrapper_once_per_backing() {
     let id = mtld3d_core::ids::TextureId::from_raw(9);
     let pages = std::sync::Arc::new(mtld3d_core::page_box::PageBox::new_zeroed(2));
     let mut cache = rustc_hash::FxHashMap::default();
@@ -656,10 +655,10 @@ fn a_release_retires_a_levels_wrapper_once_per_backing() {
     let slot = |cache: &rustc_hash::FxHashMap<_, TextureGpuState>| {
         let state: &TextureGpuState = &cache[&id];
         let slot = &state.mip_staging_buffers[0];
-        (slot.handle.raw(), slot.backing_ptr, slot.kept_after_release)
+        (slot.handle.raw(), slot.backing_ptr, slot.kept_for_rewrites)
     };
 
-    let first = take_released_staging_wrapper(&mut cache, id, 0).expect("first release");
+    let first = take_uploaded_staging_wrapper(&mut cache, id, 0).expect("first upload");
     assert_eq!(first.handle.raw(), 0x90);
     assert_eq!(
         slot(&cache),
@@ -667,7 +666,7 @@ fn a_release_retires_a_levels_wrapper_once_per_backing() {
         "the emptied slot remembers the backing"
     );
     assert!(
-        take_released_staging_wrapper(&mut cache, id, 0).is_none(),
+        take_uploaded_staging_wrapper(&mut cache, id, 0).is_none(),
         "an empty slot has nothing to retire"
     );
 
@@ -683,7 +682,7 @@ fn a_release_retires_a_levels_wrapper_once_per_backing() {
     state.mip_staging_buffers[0] = again;
     assert_eq!(slot(&cache), (0x91, 0x90 << 16, true));
     assert!(
-        take_released_staging_wrapper(&mut cache, id, 0).is_none(),
+        take_uploaded_staging_wrapper(&mut cache, id, 0).is_none(),
         "the second wrapper over the same backing stays cached"
     );
     assert_eq!(staging_wrapped_bytes(&cache), 32 << 10);
@@ -714,8 +713,8 @@ fn a_release_retires_a_levels_wrapper_once_per_backing() {
             &prior,
         );
         assert!(
-            !fresh.kept_after_release,
-            "a never-released slot, a live wrapper and another length start over"
+            !fresh.kept_for_rewrites,
+            "a slot no upload emptied, a live wrapper and another length start over"
         );
     }
     drop(first);
@@ -1089,7 +1088,7 @@ const SIDE: u32 = 64;
 /// encoder reads through their addresses; the caller declares them before the
 /// encoder, so they outlive it. Nothing is submitted, so every queued sequence
 /// (0) has retired.
-fn encoder_with_record(
+pub(super) fn encoder_with_record(
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
     counters: &[std::sync::atomic::AtomicU64; 2],
 ) -> (
@@ -1554,7 +1553,7 @@ fn a_sampleable_depth_texture_is_cleared_at_creation() {
 }
 
 /// Start a frame on a 640×480 back buffer whose attachments are opaque values nothing submits.
-fn reset_test_frame(enc: &mut super::FrameEncoder) {
+pub(super) fn reset_test_frame(enc: &mut super::FrameEncoder) {
     use mtld3d_core::{
         passes::{BackbufferContents, FrameReset},
         render_scale::RenderScale,
@@ -1778,6 +1777,416 @@ fn an_upload_pass_into_a_sampled_shared_texture_is_ordered_and_keeps_its_storage
         targets,
         [0x1000, shared, 0x1000],
         "the upload pass sits between the sampling draw's pass and the next draw's"
+    );
+    enc.shutdown_cleanup();
+}
+
+/// Staging pages for one level of a `SIDE` square `A8R8G8B8` texture.
+pub(super) fn level_pages(level: u32) -> std::sync::Arc<mtld3d_core::page_box::PageBox> {
+    let side = SIDE >> level;
+    std::sync::Arc::new(mtld3d_core::page_box::PageBox::new_zeroed(
+        usize::try_from(side * 4 * side).expect("u32 fits usize"),
+    ))
+}
+
+/// Upload the whole of one subresource of texture `id` from `pages`, creating the texture first.
+///
+/// `releases` is the record's answer on which the PE side drops the level's
+/// staging, which only a static default-pool texture carries. Returns the
+/// emitted job, which a test of the replay hands to the recovery queue.
+pub(super) fn upload_level(
+    enc: &mut super::FrameEncoder,
+    id: u64,
+    (levels, level, face): (u32, u32, Option<u32>),
+    pages: &std::sync::Arc<mtld3d_core::page_box::PageBox>,
+    releases: bool,
+) -> mtld3d_core::encoder_data::TextureUploadJob {
+    use mtld3d_core::encoder_data::{TextureInfo, TextureUploadJob};
+    use mtld3d_shared::mtl::{TextureCreateFlags, TextureUsage};
+    use objc2::rc::autoreleasepool;
+
+    let flags = if face.is_some() {
+        TextureCreateFlags::TYPE_CUBE
+    } else {
+        TextureCreateFlags::empty()
+    };
+    let texture = mtld3d_core::encoder_records::TextureRecord {
+        levels,
+        ..texture_record(id, flags, TextureUsage::empty())
+    };
+    let created =
+        autoreleasepool(|_| enc.get_or_create_texture_record(&texture)).expect("a valid record");
+    assert_ne!(created, 0);
+    let side = SIDE >> level;
+    let slice = face.unwrap_or(0);
+    let whole = upload_job(id, flags, pages);
+    let job = TextureUploadJob {
+        info: TextureInfo {
+            levels,
+            ..whole.info
+        },
+        level,
+        destination_slice: slice,
+        staging_index: usize::try_from(slice * levels + level).expect("u32 fits usize"),
+        region_w: side,
+        region_h: side,
+        src_pitch: side * 4,
+        slice_pitch: side * 4 * side,
+        release_staging: releases,
+        ..whole
+    };
+    assert!(
+        autoreleasepool(|_| enc.emit_texture_upload::<false>(&super::UploadView::Owned(&job))),
+        "the upload is emitted"
+    );
+    job
+}
+
+/// Upload the single block of the one-level `DXT1` texture `id` from `pages`.
+///
+/// Its row of 8 bytes is shorter than Metal's least row pitch, and no upload
+/// pass takes a compressed level, so the blit reads a padded copy.
+pub(super) fn upload_block(
+    enc: &mut super::FrameEncoder,
+    id: u64,
+    pages: &std::sync::Arc<mtld3d_core::page_box::PageBox>,
+) {
+    use mtld3d_core::encoder_data::{TextureInfo, TextureUploadJob};
+    use mtld3d_shared::mtl::{TextureCreateFlags, TextureUsage};
+    use mtld3d_types::D3DFMT_DXT1;
+    use objc2::rc::autoreleasepool;
+
+    const EDGE: u32 = 4;
+    const BLOCK_BYTES: u32 = 8;
+
+    let flags = TextureCreateFlags::empty();
+    let texture = mtld3d_core::encoder_records::TextureRecord {
+        pixel_format: PixelFormat::Bc1Rgba as u32,
+        d3d_format: D3DFMT_DXT1,
+        width: EDGE,
+        height: EDGE,
+        ..texture_record(id, flags, TextureUsage::empty())
+    };
+    let created =
+        autoreleasepool(|_| enc.get_or_create_texture_record(&texture)).expect("a valid record");
+    assert_ne!(created, 0);
+    let whole = upload_job(id, flags, pages);
+    let job = TextureUploadJob {
+        info: TextureInfo {
+            d3d_format: D3DFMT_DXT1,
+            pixel_format: PixelFormat::Bc1Rgba,
+            width: EDGE,
+            height: EDGE,
+            ..whole.info
+        },
+        region_w: EDGE,
+        region_h: EDGE,
+        src_d3d_format: D3DFMT_DXT1,
+        src_pitch: BLOCK_BYTES,
+        bytes_per_pixel: 0,
+        slice_pitch: BLOCK_BYTES,
+        ..whole
+    };
+    assert!(
+        autoreleasepool(|_| enc.emit_texture_upload::<false>(&super::UploadView::Owned(&job))),
+        "the upload is emitted"
+    );
+}
+
+/// The wrappers texture `id` still caches and those queued for their destroy.
+fn wrappers(enc: &super::FrameEncoder, id: u64) -> (usize, usize) {
+    let cached = enc
+        .texture_cache
+        .get(&mtld3d_core::ids::TextureId::from_raw(id))
+        .map_or(0, |state| {
+            state
+                .mip_staging_buffers
+                .iter()
+                .filter(|slot| !slot.handle.is_null())
+                .count()
+        });
+    let queued = enc
+        .pending_resource_retention
+        .iter()
+        .filter(|entry| matches!(entry.kind, super::DestroyKind::Buffer))
+        .count();
+    (cached, queued)
+}
+
+/// A level uploaded once caches no wrapper afterwards, whatever class its texture is.
+///
+/// The wrappers wait for the submission that reads them and go with it, so a
+/// texture's release has none left to destroy. A level uploaded again from
+/// the same pages keeps its second wrapper, so a level rewritten in place
+/// every frame costs one wrapper more, not one a frame; one renamed at each
+/// upload costs one wrapper per rename.
+#[test]
+fn an_uploaded_level_leaves_no_wrapper_for_its_textures_release() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    let Some(device) = MTLCreateSystemDefaultDevice() else {
+        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+        return;
+    };
+    let counters = [AtomicU64::new(0), AtomicU64::new(0)];
+    let (mut enc, _record) = encoder_with_record(&device, &counters);
+    reset_test_frame(&mut enc);
+    enc.current_submit_seq = 1;
+    let mut counted = Vec::new();
+    let mut settle = |enc: &mut super::FrameEncoder, class: &'static str, id: u64| {
+        let (cached, queued) = wrappers(enc, id);
+        counted.push((class, cached, queued));
+        counters[0].store(enc.current_submit_seq, Ordering::Release);
+        enc.drain_retired_resource_retention();
+        assert!(enc.pending_resource_retention.is_empty());
+        enc.current_submit_seq += 1;
+    };
+
+    for (class, id, releases) in [("default", 0x8601, true), ("managed", 0x8602, false)] {
+        for level in 0..3 {
+            upload_level(
+                &mut enc,
+                id,
+                (3, level, None),
+                &level_pages(level),
+                releases,
+            );
+        }
+        settle(&mut enc, class, id);
+    }
+    for face in 0..6 {
+        for level in 0..3 {
+            upload_level(
+                &mut enc,
+                0x8603,
+                (3, level, Some(face)),
+                &level_pages(level),
+                false,
+            );
+        }
+    }
+    settle(&mut enc, "cube", 0x8603);
+    let kept: Vec<_> = (0..8).map(|_| level_pages(0)).collect();
+    for pages in &kept {
+        upload_level(&mut enc, 0x8604, (1, 0, None), pages, false);
+    }
+    settle(&mut enc, "dynamic, renamed 8 times", 0x8604);
+    for _ in 0..8 {
+        upload_level(&mut enc, 0x8605, (1, 0, None), &kept[0], false);
+    }
+    settle(&mut enc, "dynamic, in place 8 times", 0x8605);
+
+    assert_eq!(
+        counted,
+        [
+            ("default", 0, 3),
+            ("managed", 0, 3),
+            ("cube", 0, 18),
+            ("dynamic, renamed 8 times", 0, 8),
+            ("dynamic, in place 8 times", 1, 1),
+        ],
+        "class, wrappers cached, wrappers queued"
+    );
+    enc.destroy_cached_texture(mtld3d_core::ids::TextureId::from_raw(0x8605));
+    assert_eq!(
+        wrappers(&enc, 0x8605),
+        (0, 1),
+        "the texture's destroy queues the wrapper kept for rewrites"
+    );
+    enc.shutdown_cleanup();
+}
+
+/// The replay of an upload whose submission aborted leaves no wrapper cached either.
+///
+/// The replay wraps the same pages again, which for an ordinary upload is
+/// the sign of a level rewritten in place. Its wrapper goes with the
+/// submission that carries the replay all the same, also when that one
+/// aborts too, and when the level's wrapper was kept for rewrites.
+#[test]
+fn a_replayed_upload_leaves_no_wrapper_for_its_textures_release() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    };
+
+    use objc2::rc::autoreleasepool;
+
+    let Some(device) = MTLCreateSystemDefaultDevice() else {
+        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+        return;
+    };
+    let counters = [AtomicU64::new(0), AtomicU64::new(0)];
+    let failed = AtomicU64::new(0);
+    let (mut enc, _record) = encoder_with_record(&device, &counters);
+    enc.failed_seq_ptr = core::ptr::from_ref(&failed) as u64;
+    for (id, uploads, before) in [(0x8641, 1, (0, 1)), (0x8642, 2, (1, 1))] {
+        let first_seq = counters[0].load(Ordering::Acquire) + 1;
+        let pages = level_pages(0);
+        reset_test_frame(&mut enc);
+        enc.current_submit_seq = first_seq;
+        for _ in 0..uploads {
+            let job = upload_level(&mut enc, id, (1, 0, None), &pages, false);
+            enc.pending_texture_uploads.push(id, first_seq, job);
+        }
+        super::retire_blit_reads(&mut enc, first_seq);
+        assert_eq!(wrappers(&enc, id), before, "{uploads} uploads");
+        for aborted in [first_seq, first_seq + 1] {
+            failed.store(aborted, Ordering::Release);
+            counters[0].store(aborted, Ordering::Release);
+            enc.drain_retired_resource_retention();
+            assert!(enc.pending_resource_retention.is_empty());
+            reset_test_frame(&mut enc);
+            enc.current_submit_seq = aborted + 1;
+            autoreleasepool(|_| enc.settle_pending_uploads());
+            super::retire_blit_reads(&mut enc, aborted + 1);
+            assert_eq!(enc.pending_texture_uploads.len(), uploads);
+            assert_eq!(
+                wrappers(&enc, id),
+                (0, uploads),
+                "every replay's wrapper waits for submission {}",
+                aborted + 1
+            );
+        }
+        counters[0].store(first_seq + 2, Ordering::Release);
+        enc.reclaim_retired_blit_retention();
+        enc.settle_pending_uploads();
+        enc.drain_retired_resource_retention();
+        assert!(enc.pending_texture_uploads.is_empty());
+        assert_eq!(wrappers(&enc, id), (0, 0));
+        assert_eq!(
+            Arc::strong_count(&pages),
+            1,
+            "nothing holds the pages past the replay"
+        );
+    }
+    enc.shutdown_cleanup();
+}
+
+/// A wrapper outlives the submission that reads it, also when its level is uploaded again before.
+///
+/// The second upload reads the same pages through a wrapper of its own, so
+/// the first is destroyed at its own submission and the pages stay held.
+#[test]
+fn a_level_uploaded_again_in_flight_keeps_the_first_wrapper_until_its_submission_retires() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    };
+
+    let Some(device) = MTLCreateSystemDefaultDevice() else {
+        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+        return;
+    };
+    let counters = [AtomicU64::new(0), AtomicU64::new(0)];
+    let (mut enc, _record) = encoder_with_record(&device, &counters);
+    reset_test_frame(&mut enc);
+    let pages = level_pages(0);
+    enc.current_submit_seq = 1;
+    upload_level(&mut enc, 0x8611, (1, 0, None), &pages, false);
+    enc.drain_retired_resource_retention();
+    assert_eq!(
+        wrappers(&enc, 0x8611),
+        (0, 1),
+        "submission 1 still reads it"
+    );
+    let first = &enc.pending_resource_retention[0];
+    let first_handle = first.handle;
+    assert!(
+        first
+            .staging_arc
+            .as_ref()
+            .is_some_and(|held| Arc::ptr_eq(held, &pages)),
+        "the queued wrapper holds its pages"
+    );
+
+    enc.current_submit_seq = 2;
+    upload_level(&mut enc, 0x8611, (1, 0, None), &pages, false);
+    enc.drain_retired_resource_retention();
+    assert_eq!(wrappers(&enc, 0x8611), (1, 1));
+    assert_eq!(enc.pending_resource_retention[0].handle, first_handle);
+    let second = enc.texture_cache[&mtld3d_core::ids::TextureId::from_raw(0x8611)]
+        .mip_staging_buffers[0]
+        .handle
+        .raw();
+    assert_ne!(
+        second, first_handle,
+        "the second upload wraps the pages anew"
+    );
+
+    counters[0].store(1, Ordering::Release);
+    enc.drain_retired_resource_retention();
+    assert_eq!(wrappers(&enc, 0x8611), (1, 0));
+    enc.shutdown_cleanup();
+}
+
+/// An evicted managed texture is uploaded again from the same pages like a new one.
+///
+/// The eviction drops the texture's cache entry, so nothing remembers the
+/// pages and the second upload's wrappers go with their submission too.
+#[test]
+fn an_evicted_texture_uploads_again_without_keeping_a_wrapper() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    let Some(device) = MTLCreateSystemDefaultDevice() else {
+        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+        return;
+    };
+    let counters = [AtomicU64::new(0), AtomicU64::new(0)];
+    let (mut enc, _record) = encoder_with_record(&device, &counters);
+    reset_test_frame(&mut enc);
+    let pages = level_pages(0);
+    for seq in 1..=2 {
+        enc.current_submit_seq = seq;
+        upload_level(&mut enc, 0x8621, (1, 0, None), &pages, false);
+        assert_eq!(wrappers(&enc, 0x8621), (0, 1), "submission {seq}");
+        enc.destroy_cached_texture(mtld3d_core::ids::TextureId::from_raw(0x8621));
+        assert_eq!(
+            wrappers(&enc, 0x8621),
+            (0, 1),
+            "the eviction queues no wrapper of its own"
+        );
+        counters[0].store(seq, Ordering::Release);
+        enc.drain_retired_resource_retention();
+        assert!(enc.pending_resource_retention.is_empty());
+    }
+    enc.shutdown_cleanup();
+}
+
+/// A `Reset` between an upload and its wrapper's destroy takes the wrapper and keeps the texture.
+#[test]
+fn a_reset_after_an_upload_destroys_its_queued_wrapper() {
+    use std::sync::{Arc, atomic::AtomicU64};
+
+    let Some(device) = MTLCreateSystemDefaultDevice() else {
+        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+        return;
+    };
+    let counters = [AtomicU64::new(0), AtomicU64::new(0)];
+    let (mut enc, _record) = encoder_with_record(&device, &counters);
+    reset_test_frame(&mut enc);
+    let pages = level_pages(0);
+    enc.current_submit_seq = 1;
+    upload_level(&mut enc, 0x8631, (1, 0, None), &pages, false);
+    assert_eq!(wrappers(&enc, 0x8631), (0, 1));
+    enc.reset_cleanup(&[]);
+    assert!(enc.pending_resource_retention.is_empty());
+    assert_eq!(
+        Arc::strong_count(&pages),
+        1,
+        "nothing holds the pages past the Reset"
+    );
+    assert!(
+        enc.texture_cache
+            .contains_key(&mtld3d_core::ids::TextureId::from_raw(0x8631)),
+        "the texture survives"
+    );
+
+    enc.current_submit_seq = 2;
+    upload_level(&mut enc, 0x8631, (1, 0, None), &pages, false);
+    assert_eq!(
+        wrappers(&enc, 0x8631),
+        (1, 0),
+        "the same pages come back, so the second wrapper stays cached"
     );
     enc.shutdown_cleanup();
 }

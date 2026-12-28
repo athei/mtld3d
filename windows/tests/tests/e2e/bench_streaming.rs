@@ -154,6 +154,7 @@ fn texture_streaming() {
         clock.present(&h);
         tick += 1;
     }
+    let cpu = clock.cpu_per_frame();
     let end = MemorySample::now();
     let times = std::mem::take(&mut scene.times);
     let span = start.end(&log, || {
@@ -218,6 +219,7 @@ fn texture_streaming() {
     let mut metrics = Metrics::new("streaming", &h, &tsc);
     metrics.frame_rows("frame", &stats);
     metrics.frame_rows("api", &work);
+    metrics.cpu_row(cpu);
     metrics.call_rows("lockrect", &times.lock);
     metrics.call_rows("fill", &times.fill);
     metrics.metric(

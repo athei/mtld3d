@@ -79,8 +79,10 @@ impl GuestPageLease {
     ///
     /// The owner is offered only once both acknowledgments were observed, so native code has
     /// dropped every adopted page, wrapper keepalive and reader of these bytes, after its
-    /// wrapper destroys and the GPU completion that gates them. Before that, or without a
-    /// pool, the owner drops as before.
+    /// wrapper destroys and the GPU completion that gates them. Pages the lane has no room
+    /// for wait for a later `Present` to free them, since one pass can retire the leases of
+    /// thousands of uploads. Before the acknowledgments, or without a pool, the owner drops as
+    /// before.
     #[must_use]
     pub fn into_slot(self) -> Option<CompletionSlot> {
         let Self {
@@ -93,7 +95,7 @@ impl GuestPageLease {
         if let Some(pool) = recycle_pool
             && cells.reusable()
         {
-            pool.recycle_staging(owner);
+            pool.recycle_released_staging(owner);
         }
         cells.into_slot()
     }

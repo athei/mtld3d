@@ -1,6 +1,6 @@
 //! The guarded slice and the memory figures, from the host's virtual memory calls.
 
-use core::ffi::c_void;
+use core::{ffi::c_void, time::Duration};
 
 /// Span of the readable part and of the guard of a [`GuardedSlice`] at least.
 ///
@@ -154,6 +154,30 @@ impl MemorySample {
     pub const fn peak_working_set(&self) -> u64 {
         self.peak_working_set
     }
+}
+
+/// CPU time every thread of this process has used so far, in user and system mode.
+///
+/// # Panics
+///
+/// Panics if `getrusage` fails, which for the current process it does not.
+#[must_use]
+pub fn cpu_time() -> Duration {
+    let mut usage = core::mem::MaybeUninit::<libc::rusage>::zeroed();
+    // SAFETY: an owned, writable `rusage` for the calling process.
+    let ok = unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) };
+    assert!(ok == 0, "getrusage of this process failed");
+    // SAFETY: the call above succeeded and filled the structure.
+    let usage = unsafe { usage.assume_init() };
+    [usage.ru_utime, usage.ru_stime]
+        .iter()
+        .map(|time| {
+            Duration::from_secs(u64::try_from(time.tv_sec).expect("a CPU time is positive"))
+                + Duration::from_micros(
+                    u64::try_from(time.tv_usec).expect("a CPU time is positive"),
+                )
+        })
+        .sum()
 }
 
 /// The system's page size.

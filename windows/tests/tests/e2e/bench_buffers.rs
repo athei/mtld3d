@@ -1,5 +1,9 @@
 //! Vertex and index buffer lock churn at World of Warcraft 1.12's rates, timed per lock.
 //!
+//! `level_release` at the end of the file is the other thing a game does to
+//! its buffers: it lets go of a level's worth of them, and of its textures,
+//! within a second, and the frames after each release are timed.
+//!
 //! Guards the layer's dynamic-buffer paths against regressions in time and
 //! address space: the in-place write a `D3DLOCK_NOOVERWRITE` append gets,
 //! the rename a `D3DLOCK_DISCARD` at a ring's start gets, with the old
@@ -38,19 +42,20 @@
 use std::time::{Duration, SystemTime};
 
 use mtld3d_tests::{
-    Harness, HarnessConfig, IndexBuffer, MemorySample, TexturedVertex, VertexBuffer,
+    Harness, HarnessConfig, IndexBuffer, MemorySample, Texture, TexturedVertex, VertexBuffer,
 };
 use mtld3d_types::{
-    D3DCLEAR_TARGET, D3DCULL_NONE, D3DFMT_INDEX16, D3DFVF_DIFFUSE, D3DFVF_TEX1, D3DFVF_XYZ,
-    D3DLOCK_DISCARD, D3DLOCK_NOOVERWRITE, D3DPOOL_DEFAULT, D3DPOOL_MANAGED,
-    D3DPRESENT_INTERVAL_IMMEDIATE, D3DPT_TRIANGLELIST, D3DRS_CULLMODE, D3DRS_LIGHTING,
-    D3DRS_ZENABLE, D3DTA_DIFFUSE, D3DTOP_SELECTARG1, D3DTSS_COLORARG1, D3DTSS_COLOROP,
-    D3DUSAGE_DYNAMIC, D3DUSAGE_WRITEONLY,
+    D3DCLEAR_TARGET, D3DCULL_NONE, D3DFMT_A8R8G8B8, D3DFMT_DXT1, D3DFMT_INDEX16, D3DFVF_DIFFUSE,
+    D3DFVF_TEX1, D3DFVF_XYZ, D3DGETDATA_FLUSH, D3DISSUE_END, D3DLOCK_DISCARD, D3DLOCK_NOOVERWRITE,
+    D3DPOOL_DEFAULT, D3DPOOL_MANAGED, D3DPRESENT_INTERVAL_IMMEDIATE, D3DPT_TRIANGLELIST,
+    D3DQUERYTYPE_EVENT, D3DRS_CULLMODE, D3DRS_LIGHTING, D3DRS_ZENABLE, D3DTA_DIFFUSE,
+    D3DTA_TEXTURE, D3DTOP_SELECTARG1, D3DTSS_COLORARG1, D3DTSS_COLOROP, D3DUSAGE_DYNAMIC,
+    D3DUSAGE_WRITEONLY, S_FALSE,
 };
 
 use crate::bench::{
-    CallTimes, Class, Direction, FrameClock, FrameWork, LayerLog, Metrics, STRIDE, TscClock, Value,
-    grid, memory_section, ok, ratio, write_report,
+    CallTimes, Class, Direction, FrameClock, FrameStats, FrameWork, LayerLog, Metrics, STRIDE,
+    TscClock, Value, WindowWatch, grid, memory_section, ok, ratio, write_report,
 };
 
 /// The back buffer, about the size of a windowed game.
@@ -127,6 +132,7 @@ fn dynamic_buffer_churn() {
         clock.present(&h);
         tick += 1;
     }
+    let cpu = clock.cpu_per_frame();
     let end = MemorySample::now();
     let times = std::mem::take(&mut scene.times);
     let span = start.end(&log, || {
@@ -183,6 +189,7 @@ fn dynamic_buffer_churn() {
     let mut metrics = Metrics::new("buffers", &h, &tsc);
     metrics.frame_rows("frame", &stats);
     metrics.frame_rows("api", &work);
+    metrics.cpu_row(cpu);
     metrics.call_rows("lock", &times.append);
     metrics.call_rows("lock.discard", &times.wrap);
     metrics.call_rows("lock.preserve", &times.preserve);
@@ -644,4 +651,445 @@ fn variant(n: u32) -> usize {
 /// `value` as an index into one of the scene's lists.
 fn slot(value: u32) -> usize {
     usize::try_from(value).expect("a list index fits usize")
+}
+
+/// Buffers and textures each release of [`level_release`] lets go of.
+const RELEASES: [(usize, usize); 3] = [(35_491, 0), (9_877, 0), (0, 8_840)];
+/// How long the frames after each release are timed; the next release follows.
+const RELEASE_GAP: Duration = Duration::from_millis(330);
+/// How long the loaded level stays unused before its release.
+///
+/// Metal stalls a frame once, a little over a second after the last use of
+/// this many objects, whatever the layer does.
+const LEVEL_IDLE: Duration = Duration::from_secs(3);
+/// Buffers and textures a loading frame creates, writes and draws.
+const LOADED_BUFFERS: usize = 500;
+const LOADED_TEXTURES: usize = 100;
+/// Edge of each of the level's textures.
+const LEVEL_TEXTURE_EDGE: u32 = 16;
+/// Managed textures the one large loading frame of [`level_release`] uploads.
+const LOADING_FRAME_TEXTURES: usize = 5000;
+/// Textures with a full mip chain that [`level_release`] drops in one frame of their own.
+const CHAINED_TEXTURES: usize = 4422;
+/// Edge of each of them, a DXT1 texture of [`CHAIN_LEVELS`] levels.
+const CHAIN_EDGE: u32 = 128;
+const CHAIN_LEVELS: u32 = 8;
+/// How long the loading frame may take before the benchmark gives up on it.
+const LOADING_LIMIT: Duration = Duration::from_secs(20);
+
+/// A level's buffers and textures released within a second: the frames after each release, timed.
+///
+/// Before that, [`CHAINED_TEXTURES`] textures with all their mip levels go
+/// in one frame (`chains.*`). A layer that keeps what it uploaded a level
+/// through destroys that with the texture, once per level, so the counts of
+/// what the release destroyed stand beside its frame times. This part comes
+/// first, so that the peak working set after it is its own.
+///
+/// The frame that makes the `Release` calls is timed apart: they are the
+/// API thread's own work, and the layer cannot destroy what they let go of
+/// before the GPU has finished that frame. For the mip chains `chains.*`
+/// counts it as well, since a layer that frees their memory in the calls
+/// makes that the long frame. After the releases one frame
+/// loads [`LOADING_FRAME_TEXTURES`] managed textures. What the layer needed
+/// for their uploads goes once the GPU has read it, so that frame is timed
+/// until the GPU has finished it and the frames after it separately. It
+/// comes last, so that no frame timed here falls where Metal stalls for the
+/// textures it leaves unused.
+#[test]
+#[ignore = "benchmark, run by `make bench`"]
+fn level_release() {
+    let tsc = TscClock::calibrated();
+    let since = SystemTime::now();
+    let before = MemorySample::now();
+    let h = Harness::create(&HarnessConfig {
+        width: WIDTH,
+        height: HEIGHT,
+        presentation_interval: D3DPRESENT_INTERVAL_IMMEDIATE,
+        ..HarnessConfig::default()
+    });
+    let mut level = Level::new(&h);
+    level.load_chains();
+    let log = LayerLog::find(since);
+    let chains = ChainRelease::run(&mut level, &log);
+    let started = TscClock::now();
+    level.load();
+    let warm_up = TscClock::since(started);
+    level.present_for(LEVEL_IDLE);
+    let warm = MemorySample::now();
+
+    let quiet = level.present_for(RELEASE_GAP * 3);
+    let mut burst = Vec::new();
+    let mut released = Vec::new();
+    for (buffers, textures) in RELEASES {
+        let started = TscClock::now();
+        level.release(buffers, textures);
+        level.render();
+        ok(h.present(), "Present");
+        released.push(TscClock::since(started));
+        burst.extend(level.present_for(RELEASE_GAP));
+    }
+    let loading = level.load_and_wait(LOADING_FRAME_TEXTURES);
+    let loaded = level.present_for(RELEASE_GAP);
+    let end = MemorySample::now();
+
+    let (spikes, limit) = FrameClock::spikes_of(&burst);
+    let (load_spikes, load_limit) = FrameClock::spikes_of(&loaded);
+    let loaded = FrameStats::of(&loaded);
+    let quiet = FrameStats::of(&quiet);
+    let burst = FrameStats::of(&burst);
+    let release = FrameStats::of(&released);
+    let body = format!(
+        "shape: back buffer {WIDTH}x{HEIGHT}, one quad a frame\n{chains}\
+         level: {buffers} static vertex buffers and {textures} managed textures, each drawn \
+         once; loaded in {warm_up:.2?}, then unused for {LEVEL_IDLE:?}\n\
+         releases (buffers, textures): {RELEASES:?}, {RELEASE_GAP:?} apart\n\
+         frame time before the first release (Present to Present): {quiet_row}\n\
+         frame time after each release: {burst_row}\n\
+         of those over 2x the median and the floor ({limit:.3?}): {spikes}\n\
+         the frames that make the Release calls: {release_row}\n\
+         one frame that loads {LOADING_FRAME_TEXTURES} managed textures, until the GPU has \
+         finished it: {loading:.2?}\n\
+         frame time after it: {loaded_row}\n\
+         of those over 2x the median and the floor ({load_limit:.3?}): {load_spikes}\n{memory}",
+        buffers = RELEASES.iter().map(|(buffers, _)| buffers).sum::<usize>(),
+        textures = RELEASES.iter().map(|(_, textures)| textures).sum::<usize>(),
+        quiet_row = quiet.row(),
+        burst_row = burst.row(),
+        release_row = release.row(),
+        loaded_row = loaded.row(),
+        chains = chains.section(),
+        memory = memory_section(&before, &warm, &end),
+    );
+    let mut metrics = Metrics::new("level_release", &h, &tsc);
+    // One quad a frame is too short a frame for a relative rule.
+    chains.record(&mut metrics);
+    metrics.context_rows("quiet", &quiet);
+    metrics.context_rows("burst", &burst);
+    metrics.context_rows("loaded", &loaded);
+    for (row, count) in [("burst.spikes", spikes), ("loaded.spikes", load_spikes)] {
+        metrics.metric(
+            row,
+            Value::Count(u64::try_from(count).expect("count fits u64")),
+            Direction::Lower,
+            Class::Spikes,
+        );
+    }
+    for (row, time) in [
+        ("release.max", release.max),
+        ("loading.ms", loading),
+        ("warmup.ms", warm_up),
+    ] {
+        metrics.metric(row, Value::Ms(time), Direction::Lower, Class::Info);
+    }
+    metrics.memory(&before, &warm, &end);
+    write_report(&metrics, &log, &body);
+}
+
+/// What dropping [`CHAINED_TEXTURES`] textures with full mip chains in one frame did.
+struct ChainRelease {
+    /// The frame that makes the `Release` calls.
+    released: Duration,
+    /// That frame and the ones after it.
+    frames: Vec<Duration>,
+    /// Staging wrappers and Metal textures destroyed, `None` without perf windows in the log.
+    destroyed: Option<(u64, u64)>,
+    before: MemorySample,
+    after: MemorySample,
+}
+
+impl ChainRelease {
+    /// Leave the loaded textures unused, drop them in one frame and time the frames after it.
+    ///
+    /// The frames around the release draw one quad and upload nothing, and
+    /// the textures stay unused for longer than a perf window, so what the
+    /// windows from the release on count is what the release destroyed.
+    fn run(level: &mut Level<'_>, log: &LayerLog) -> Self {
+        let h = level.h;
+        level.present_for(LEVEL_IDLE);
+        let before = MemorySample::now();
+
+        let from = log.mark();
+        let started = TscClock::now();
+        level.release(0, CHAINED_TEXTURES);
+        level.render();
+        ok(h.present(), "Present");
+        let released = TscClock::since(started);
+        let mut frames = vec![released];
+        frames.extend(level.present_for(RELEASE_GAP));
+        let after = MemorySample::now();
+        let mut windows = WindowWatch::new(log, from);
+        while !windows.whole_window(started) {
+            assert!(h.pump(), "WM_QUIT before the perf window closed");
+            level.render();
+            ok(h.present(), "Present");
+        }
+        let windows = log.perf_kv(from, log.mark());
+        let destroyed = counted(&windows, "tex_wrapper_retire_total")
+            .zip(counted(&windows, "tex_destroy_total"))
+            .map(|(wrappers, all)| (wrappers, all.saturating_sub(wrappers)));
+        Self {
+            released,
+            frames,
+            destroyed,
+            before,
+            after,
+        }
+    }
+
+    /// The report rows of this part.
+    fn section(&self) -> String {
+        let (spikes, limit) = FrameClock::spikes_of(&self.frames);
+        let destroyed = self.destroyed.map_or_else(
+            || "not counted, no perf window in the log".to_owned(),
+            |(wrappers, textures)| {
+                format!("{wrappers} staging wrappers, {textures} Metal textures")
+            },
+        );
+        format!(
+            "mip chains: {CHAINED_TEXTURES} managed DXT1 textures of {CHAIN_EDGE}x{CHAIN_EDGE} \
+             with {CHAIN_LEVELS} levels, {LOADED_TEXTURES} loaded a frame, unused for \
+             {LEVEL_IDLE:?}, then dropped in one frame\n\
+             the frame that makes the Release calls: {released:.3?}\n\
+             frame time from that frame on: {row}\n\
+             of those over 2x the median and the floor ({limit:.3?}): {spikes}\n\
+             destroyed by the release: {destroyed}\n\
+             peak working set before and after it: {before} and {after} MiB\n",
+            released = self.released,
+            row = FrameStats::of(&self.frames).row(),
+            before = self.before.peak_working_set() >> 20,
+            after = self.after.peak_working_set() >> 20,
+        )
+    }
+
+    /// The `chains.*` records.
+    fn record(&self, metrics: &mut Metrics) {
+        let (spikes, _) = FrameClock::spikes_of(&self.frames);
+        metrics.context_rows("chains", &FrameStats::of(&self.frames));
+        metrics.metric(
+            "chains.spikes",
+            Value::Count(u64::try_from(spikes).expect("count fits u64")),
+            Direction::Lower,
+            Class::Spikes,
+        );
+        metrics.metric(
+            "chains.release_ms",
+            Value::Ms(self.released),
+            Direction::Lower,
+            Class::Info,
+        );
+        metrics.metric(
+            "chains.peak_ws_mib",
+            Value::Mib(self.after.peak_working_set()),
+            Direction::Lower,
+            Class::Info,
+        );
+        if let Some((wrappers, textures)) = self.destroyed {
+            for (row, count) in [
+                ("chains.destroyed_wrappers", wrappers),
+                ("chains.destroyed_textures", textures),
+            ] {
+                metrics.metric(row, Value::Count(count), Direction::Lower, Class::Info);
+            }
+        }
+    }
+}
+
+/// The sum of counter `key` over `windows`, `None` when there is none or one lacks the counter.
+fn counted(windows: &[Option<String>], key: &str) -> Option<u64> {
+    if windows.is_empty() {
+        return None;
+    }
+    windows
+        .iter()
+        .map(|window| {
+            window.as_deref()?.split_whitespace().find_map(|pair| {
+                let (name, value) = pair.split_once('=')?;
+                (name == key).then(|| value.parse::<u64>().ok())?
+            })
+        })
+        .sum()
+}
+
+/// A managed texture of one level, written.
+fn small_texture(h: &Harness) -> Texture<'_> {
+    let texture = h.create_texture(
+        LEVEL_TEXTURE_EDGE,
+        LEVEL_TEXTURE_EDGE,
+        1,
+        0,
+        D3DFMT_A8R8G8B8,
+        D3DPOOL_MANAGED,
+    );
+    let texels = [0xFF60_A040_u32; (LEVEL_TEXTURE_EDGE * LEVEL_TEXTURE_EDGE) as usize];
+    let edge = slot(LEVEL_TEXTURE_EDGE);
+    let mut lock = texture.lock_rect(0, 0);
+    lock.write_u32_rect(edge, edge, &texels);
+    ok(lock.unlock(), "UnlockRect");
+    texture
+}
+
+/// A managed DXT1 texture with every mip level, each written.
+fn chained_texture(h: &Harness) -> Texture<'_> {
+    const BLOCK_BYTES: usize = 8;
+
+    let texture = h.create_texture(CHAIN_EDGE, CHAIN_EDGE, 0, 0, D3DFMT_DXT1, D3DPOOL_MANAGED);
+    assert_eq!(texture.level_count(), CHAIN_LEVELS, "a full mip chain");
+    for level in 0..CHAIN_LEVELS {
+        let blocks = slot((CHAIN_EDGE >> level).div_ceil(4));
+        let mut lock = texture.lock_rect(level, 0);
+        lock.write_u8_rect(
+            blocks * BLOCK_BYTES,
+            blocks,
+            &vec![0x5A; blocks * BLOCK_BYTES * blocks],
+        );
+        ok(lock.unlock(), "UnlockRect");
+    }
+    texture
+}
+
+/// One quad in a static vertex buffer of its own.
+fn level_buffer(h: &Harness) -> VertexBuffer<'_> {
+    let vb = h.create_vertex_buffer(6 * STRIDE, D3DUSAGE_WRITEONLY, FVF, D3DPOOL_DEFAULT);
+    write_vertices(&vb, 0, 0, &quad_list(1, 1, 0.05), 0);
+    vb
+}
+
+/// The buffers and textures of a level, and the one quad every frame draws.
+struct Level<'h> {
+    h: &'h Harness,
+    quad: VertexBuffer<'h>,
+    buffers: Vec<VertexBuffer<'h>>,
+    textures: Vec<Texture<'h>>,
+}
+
+impl<'h> Level<'h> {
+    /// The state every frame draws with, and no objects yet.
+    fn new(h: &'h Harness) -> Self {
+        ok(h.set_fvf(FVF), "SetFVF");
+        ok(h.set_render_state(D3DRS_LIGHTING, 0), "lighting off");
+        ok(h.set_render_state(D3DRS_ZENABLE, 0), "depth off");
+        ok(h.set_render_state(D3DRS_CULLMODE, D3DCULL_NONE), "cull off");
+        ok(
+            h.set_texture_stage_state(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1),
+            "colour op",
+        );
+        Self {
+            h,
+            quad: level_buffer(h),
+            buffers: Vec::new(),
+            textures: Vec::new(),
+        }
+    }
+
+    /// Create, write and draw the [`CHAINED_TEXTURES`], over as many frames as that takes.
+    fn load_chains(&mut self) {
+        while self.textures.len() < CHAINED_TEXTURES {
+            assert!(self.h.pump(), "WM_QUIT while the mip chains load");
+            let textures = LOADED_TEXTURES.min(CHAINED_TEXTURES - self.textures.len());
+            self.load_frame(0, textures, chained_texture);
+            ok(self.h.present(), "Present");
+        }
+    }
+
+    /// Create, write and draw what [`RELEASES`] lets go of, over as many frames as that takes.
+    fn load(&mut self) {
+        for (buffers, textures) in RELEASES {
+            let wanted = (self.buffers.len() + buffers, self.textures.len() + textures);
+            while (self.buffers.len(), self.textures.len()) != wanted {
+                assert!(self.h.pump(), "WM_QUIT while the level loads");
+                self.load_frame(
+                    LOADED_BUFFERS.min(wanted.0 - self.buffers.len()),
+                    LOADED_TEXTURES.min(wanted.1 - self.textures.len()),
+                    small_texture,
+                );
+                ok(self.h.present(), "Present");
+            }
+        }
+    }
+
+    /// One frame up to its `Present` that creates, writes and draws that many objects.
+    ///
+    /// `create` makes each of the textures and writes its levels.
+    fn load_frame(
+        &mut self,
+        buffers: usize,
+        textures: usize,
+        create: impl Fn(&'h Harness) -> Texture<'h>,
+    ) {
+        let h = self.h;
+        let colour_from = |source| {
+            ok(
+                h.set_texture_stage_state(0, D3DTSS_COLORARG1, source),
+                "colour source",
+            );
+        };
+        ok(h.begin_scene(), "BeginScene");
+        ok(h.clear(D3DCLEAR_TARGET, 0xFF10_1820, 1.0, 0), "clear");
+        for _ in 0..buffers {
+            let vb = level_buffer(h);
+            ok(h.set_stream_source(0, &vb, 0, STRIDE), "level stream");
+            draw_list(h, 0, 1);
+            self.buffers.push(vb);
+        }
+        colour_from(D3DTA_TEXTURE);
+        ok(h.set_stream_source(0, &self.quad, 0, STRIDE), "quad stream");
+        for _ in 0..textures {
+            let texture = create(h);
+            ok(h.set_texture(0, &texture), "SetTexture");
+            draw_list(h, 0, 1);
+            self.textures.push(texture);
+        }
+        colour_from(D3DTA_DIFFUSE);
+        ok(h.end_scene(), "EndScene");
+    }
+
+    /// Load `textures` textures in one frame, and return the time until the GPU has finished it.
+    fn load_and_wait(&mut self, textures: usize) -> Duration {
+        let h = self.h;
+        let loaded = h.create_query(D3DQUERYTYPE_EVENT).expect("an event query");
+        let started = TscClock::now();
+        self.load_frame(0, textures, small_texture);
+        ok(loaded.issue(D3DISSUE_END), "Issue(END)");
+        ok(h.present(), "Present");
+        loop {
+            match loaded.data_u32(D3DGETDATA_FLUSH) {
+                (S_FALSE, _) => assert!(
+                    TscClock::since(started) < LOADING_LIMIT,
+                    "the loading frame has not finished after {LOADING_LIMIT:?}"
+                ),
+                (hr, _) => {
+                    ok(hr, "EVENT GetData(FLUSH)");
+                    return TscClock::since(started);
+                }
+            }
+        }
+    }
+
+    /// Let go of the oldest `buffers` buffers and `textures` textures.
+    fn release(&mut self, buffers: usize, textures: usize) {
+        self.buffers.drain(..buffers);
+        self.textures.drain(..textures);
+    }
+
+    /// One frame up to its `Present`, which uses none of the level's objects.
+    fn render(&self) {
+        let h = self.h;
+        ok(h.begin_scene(), "BeginScene");
+        ok(h.clear(D3DCLEAR_TARGET, 0xFF10_1820, 1.0, 0), "clear");
+        ok(h.set_stream_source(0, &self.quad, 0, STRIDE), "quad stream");
+        draw_list(h, 0, 1);
+        ok(h.end_scene(), "EndScene");
+    }
+
+    /// Present frames for `span`, and return the time of each.
+    fn present_for(&self, span: Duration) -> Vec<Duration> {
+        let mut clock = FrameClock::start(0);
+        while clock.elapsed() < span {
+            assert!(self.h.pump(), "WM_QUIT between the releases");
+            self.render();
+            clock.present(self.h);
+        }
+        let [times, _] = clock.sample_vecs();
+        times.clone()
+    }
 }

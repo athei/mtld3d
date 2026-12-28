@@ -413,7 +413,7 @@ impl EncoderThread {
     pub fn mid_frame_submit(&self, frame: FrameData) -> Result<(), i32> {
         self.submit(frame, EncoderSubmitMode::WaitForSubmit)
     }
-    pub fn mid_frame_submit_for_retention(&self, frame: FrameData) -> Result<(), i32> {
+    pub fn mid_frame_submit_and_wait(&self, frame: FrameData) -> Result<(), i32> {
         self.submit(frame, EncoderSubmitMode::WaitForGpu)
     }
 

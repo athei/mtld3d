@@ -121,9 +121,11 @@ const CONSTANT_ROWS: usize = 256;
 mod blit_retention;
 mod compile;
 mod depth;
+mod destroyer;
 
 mod upload_view;
 pub use compile::{StretchCopyTargets, libraries::CanonicalSources};
+use destroyer::{Destroyer, RetiredBatch};
 pub use mtld3d_core::encoder_data::{
     BlitSide, ColorFillTarget, ColorRegionUpdate, ColorRtBinding, DepthTransfer, ResampledUpload,
     RetiredColorTarget, TextureUploadJob,
@@ -270,25 +272,25 @@ fn decline_texture_upload(job: &UploadView<'_>, reason: &str) {
 /// between "queue for destroy" and the eventual bulk-destroy after
 /// GPU retire. The clone moves into the matching
 /// `PendingResourceRetention.staging_arc` when the slot is parked: at a
-/// backing change, at the emitted upload whose answer releases the
-/// level's staging on the PE side, and at the texture's destroy. Until
-/// then the clone also keeps the upload lease that delivered it, and with
-/// it the PE pages, from completing.
+/// backing change, at the emitted upload that read it, and at the
+/// texture's destroy. Until then the clone also keeps the upload lease that
+/// delivered it, and with it the PE pages, from completing.
 ///
-/// A slot a release answer emptied keeps `backing_ptr` and `length` with a
-/// null `handle`. When the next upload wraps that same backing again, the
-/// PE side evidently kept it (a newer upload overtook the answer, as for a
-/// level rewritten every frame), so the new wrapper is marked
-/// `kept_after_release` and later release answers leave it cached: one
-/// extra wrapper per backing, not one per upload.
+/// Most levels are uploaded once, so a wrapper kept for the texture's life
+/// would only add to what the texture's release destroys at once. A slot an
+/// upload emptied keeps `backing_ptr` and `length` with a null `handle`.
+/// When the next upload wraps that same backing again, the level is
+/// rewritten in place, so the new wrapper is marked `kept_for_rewrites` and
+/// later uploads leave it cached: one extra wrapper per backing, not one per
+/// upload.
 #[derive(Clone, Default)]
 pub struct MipStagingBuffer {
     pub handle: MetalHandle<MTLBufferKind>,
     pub backing_ptr: u64,
     pub length: u64,
     pub keepalive: Option<Arc<PageBox>>,
-    /// A release answer already retired a wrapper over this backing, and it came back.
-    pub kept_after_release: bool,
+    /// An upload already retired a wrapper over this backing, and the backing came back.
+    pub kept_for_rewrites: bool,
 }
 
 impl MipStagingBuffer {
@@ -305,7 +307,7 @@ impl MipStagingBuffer {
             backing_ptr,
             length,
             keepalive: Some(keepalive),
-            kept_after_release: prior.handle.is_null()
+            kept_for_rewrites: prior.handle.is_null()
                 && prior.backing_ptr != 0
                 && prior.backing_ptr == backing_ptr
                 && prior.length == length,
@@ -475,13 +477,13 @@ fn take_staging_wrapper(
     Some(core::mem::take(slot))
 }
 
-/// Take a slot's wrapper on an emitted upload that releases the level's staging.
+/// Take a slot's wrapper once an upload that reads the level's staging is emitted.
 ///
-/// `None`, leaving the slot alone, when there is no wrapper or it is one a
-/// release already retired once over the same backing. The emptied slot
+/// `None`, leaving the slot alone, when there is no wrapper or an upload
+/// already retired one over the same backing. The emptied slot
 /// keeps the backing's address and length so [`MipStagingBuffer::created`]
 /// can tell when that backing comes back.
-fn take_released_staging_wrapper(
+fn take_uploaded_staging_wrapper(
     texture_cache: &mut FxHashMap<TextureId, TextureGpuState>,
     texture_id: TextureId,
     index: usize,
@@ -490,7 +492,7 @@ fn take_released_staging_wrapper(
         .get_mut(&texture_id)?
         .mip_staging_buffers
         .get_mut(index)?;
-    if slot.handle.is_null() || slot.kept_after_release {
+    if slot.handle.is_null() || slot.kept_for_rewrites {
         return None;
     }
     let taken = core::mem::take(slot);
@@ -1200,6 +1202,8 @@ pub struct FrameEncoder {
     /// `begin_frame`. See `PendingResourceRetention` for the producer
     /// list.
     pending_resource_retention: VecDeque<PendingResourceRetention>,
+    /// Destroys what the drain finds retired, a large batch on a thread of its own.
+    destroyer: Destroyer,
     /// The shared triangle-fan index pattern every `IndexView::Fan` draw binds.
     fan_index_buffer: FanIndexBuffer,
     /// D3D9 occlusion-query state.
@@ -1475,6 +1479,17 @@ enum RetainedPages {
     /// Holds no memory. It keeps the length counted toward the retention cap
     /// for as long as the entry holds the buffer's device buffer.
     Freed(usize),
+    /// Pages under the entry's wrapper that only the PE side keeps.
+    ///
+    /// It may free them once a submission that waits for the GPU returns,
+    /// which drains (`readback_device_buffer`), or hand them over in an entry
+    /// of their own that a later and smaller drain takes. The drain therefore
+    /// destroys the wrapper itself, however much else it has to destroy, and
+    /// before any pages.
+    ///
+    /// The destination of a `queue_color_readback` has no such guarantee: its
+    /// owner waits for the GPU alone and may free it before any drain.
+    Caller,
 }
 
 impl RetainedPages {
@@ -1483,6 +1498,7 @@ impl RetainedPages {
             Self::Page(page) => page.len(),
             Self::GuestLease(page) => page.len(),
             Self::Freed(len) => *len,
+            Self::Caller => 0,
         }
     }
 }
@@ -1495,22 +1511,25 @@ impl RetainedPages {
 /// 1. API-thread VB/IB Lock-rename (`intake_vbib_retention`):
 ///    `Buffer` + handle + `page_box`.
 /// 2. Encoder-side VB/IB mid-frame cache swap
-///    (`ensure_vbib_mtl_buffer_impl`): `Buffer` + handle, `page_box = None`.
-///    The new backing is live in the replacement cache entry; the old
-///    backing was queued separately at Lock-rename time.
+///    (`ensure_vbib_mtl_buffer`): `Buffer` + handle, `page_box = Caller`.
+///    The new backing is live in the replacement cache entry; the old one
+///    comes behind this one in an entry of its own (1.), which the same
+///    drain takes. When a `Lock` was open at the rename, that entry comes
+///    with the last `Unlock` or the release instead, maybe frames later.
 /// 3. Encoder-side texture-staging wrapper retirement
 ///    (`park_staging_wrapper`), at a mid-frame backing swap in
-///    `get_or_create_staging_buffer` and at an emitted upload that
-///    releases its level's staging: `Buffer` + handle, `page_box = None`,
-///    the slot's keepalive in `staging_arc`.
+///    `get_or_create_staging_buffer` and at the emitted upload that read
+///    it: `Buffer` + handle, `page_box = None`, the slot's keepalive in
+///    `staging_arc`.
 /// 4. Visibility-buffer free-list trim (the intake path, via
 ///    `VisibilityQueryState::intake_completed`, and buffer growth, via
 ///    `VisibilityQueryState::install_grown_buffer`): `Buffer` +
 ///    handle + `page_box`, `seq = release_seq` of the evicted buffer.
 ///    `newBufferWithBytesNoCopy:` over the evicted `PageBox`; drain must
 ///    destroy the wrapper before the backing drops.
-/// 5. `repack_blit_source_padded` transient: `Buffer` + handle +
-///    `page_box`.
+/// 5. Texture upload transients (`repack_blit_source_padded`,
+///    `stage_color_rows`, the depth planes of a depth upload): `Buffer` +
+///    handle + `page_box`, which goes back to the allocator.
 /// 6. `destroy_cached_texture` (refcount → 0): `Texture` + the cached
 ///    `MTLTexture` handle, plus `Buffer` entries for each mip staging
 ///    wrapper. Both kinds get queued together so any `BlitCommand`
@@ -1521,17 +1540,23 @@ impl RetainedPages {
 /// 7. `fan_index_buffer` growth: `Buffer` + the grown-out pattern's
 ///    handle + `page_box`, `seq = current_submit_seq`, since a draw
 ///    earlier this frame may still bind it.
-/// 8. `readback_device_buffer` destination wrapper: `Buffer` + handle,
-///    `page_box = None`. The PE pages under it belong to the index
-///    buffer that asked for the read and outlive the wrapper.
+/// 8. `readback_device_buffer` and `queue_color_readback` destination
+///    wrapper: `Buffer` + handle, `page_box = Caller`. The PE pages under
+///    it belong to whoever asked for the read.
+/// 9. `warmup_buffer` collision: `Buffer` + the orphaned handle, `Caller`
+///    when it wraps the buffer's CPU backing.
+/// 10. The `Private` device buffer of a `Staged` VB/IB, at its release
+///     (`take_released_buffer`) or when an upload overlaps a draw
+///     (`apply_stage_upload`): `Buffer` + handle, over no CPU pages.
 struct PendingResourceRetention {
     kind: DestroyKind,
     handle: u64,
     /// Page-backed resources or an ownership-only retired guest allocation.
     ///
-    /// VB/IB rename, visibility eviction, padded-blit transient. Released
-    /// when this entry drops at drain time, after the wrapping `MTLBuffer`
-    /// is destroyed.
+    /// VB/IB rename, visibility eviction, padded-blit transient. Released at
+    /// drain time, after the wrapping `MTLBuffer` is destroyed. A wrapper
+    /// over CPU pages that neither this field nor `staging_arc` keeps is
+    /// marked [`RetainedPages::Caller`].
     page_box: Option<RetainedPages>,
     /// Shared `Arc<PageBox>` keepalive used by texture-staging entries.
     ///
@@ -1769,6 +1794,7 @@ impl FrameEncoder {
             vertex_lod_table: sampler_state::VertexLodTable::new(),
             buffer_cache: FxHashMap::default(),
             pending_resource_retention: VecDeque::new(),
+            destroyer: Destroyer::new(context.retained_bytes_ptr),
             fan_index_buffer: FanIndexBuffer::EMPTY,
             visibility: VisibilityQueryState::new(gpu_caps.visibility_buffer_slots()),
             compile_stats: CompileStats::new(),
@@ -2002,7 +2028,7 @@ impl FrameEncoder {
                     .push_back(PendingResourceRetention {
                         kind: DestroyKind::Buffer,
                         handle: handle.raw(),
-                        page_box: None,
+                        page_box: (!staged).then_some(RetainedPages::Caller),
                         staging_arc: None,
                         seq: current_seq,
                         from_texture: false,
@@ -2475,7 +2501,8 @@ impl FrameEncoder {
             scratch_bytes: payload.scratch.capacity_bytes(),
             cmd_vec_capacity_bytes: PassState::cmd_vec_capacity_bytes(&payload.passes),
             pending_blit_retention_depth: self.blit_retention.queued(),
-            pending_resource_retention_depth: self.pending_resource_retention.len(),
+            pending_resource_retention_depth: self.pending_resource_retention.len()
+                + self.destroyer.waiting(),
             pagebox_pool_bytes: self.pagebox_pool.pooled_bytes() as u64,
             memory,
             capture_layer: self.flags.contains(FrameEncoderFlags::CAPTURE_LAYER),
@@ -6330,7 +6357,7 @@ impl FrameEncoder {
                     .push_back(PendingResourceRetention {
                         kind: DestroyKind::Buffer,
                         handle: stale.mtl_buffer.raw(),
-                        page_box: None,
+                        page_box: Some(RetainedPages::Caller),
                         staging_arc: None,
                         seq: current_seq,
                         from_texture: false,
@@ -6447,7 +6474,7 @@ impl FrameEncoder {
             .push_back(PendingResourceRetention {
                 kind: DestroyKind::Buffer,
                 handle: handle.raw(),
-                page_box: None,
+                page_box: Some(RetainedPages::Caller),
                 staging_arc: None,
                 seq: self.current_submit_seq,
                 from_texture: false,
@@ -6519,7 +6546,7 @@ impl FrameEncoder {
             .push_back(PendingResourceRetention {
                 kind: DestroyKind::Buffer,
                 handle: handle.raw(),
-                page_box: None,
+                page_box: Some(RetainedPages::Caller),
                 staging_arc: None,
                 seq: self.current_submit_seq,
                 from_texture: false,
@@ -6757,25 +6784,21 @@ impl FrameEncoder {
     /// `MTLBuffer` wrapper goes in one bulk destroy call, and only then do the
     /// backings drop, because Metal holds a `bytesNoCopy` pointer into them
     /// until the wrapper is released. The bytes leave the shared retention
-    /// total here, exactly once per entry.
+    /// total with them, exactly once per entry.
     fn free_stage_upload_transients(&mut self, retries: Vec<StagedUploadRetry>) {
         if retries.is_empty() {
             return;
         }
-        let mut wrappers: Vec<u64> = Vec::new();
-        let mut backings: Vec<GuestOwnedPage> = Vec::new();
+        let mut batch = RetiredBatch::default();
         for retry in retries {
             if !retry.transient.is_null() {
-                wrappers.push(retry.transient.raw());
+                batch.buffers.push(retry.transient.raw());
                 self.perf.bump_buffer_destroy();
             }
             self.perf.bump_vbib_retained_sub(retry.page_box.len());
-            self.sub_retained_bytes(retry.page_box.len());
-            backings.push(retry.page_box);
+            batch.pages.push(RetainedPages::GuestLease(retry.page_box));
         }
-        destroy_resources_bulk(DestroyKind::Buffer, &wrappers);
-        // Acknowledge the original PE owners only after every no-copy wrapper is destroyed.
-        drop(backings);
+        self.destroyer.destroy(batch);
     }
 
     /// Free every upload the GPU acknowledged, without replaying anything.
@@ -6818,8 +6841,8 @@ impl FrameEncoder {
     /// Cheaper than the VB/IB half: the job holds a read of the texture's
     /// own staging rather than a private snapshot, so a released entry
     /// drops the guard and a replay re-reads the same pages the
-    /// original upload did (the cached per-mip `MTLBuffer` still wraps
-    /// them, so it is a cache hit). When the PE side has since swapped that
+    /// original upload did, through a new wrapper unless the level's was
+    /// kept for rewrites. When the PE side has since swapped that
     /// `Arc` for a fresh box, the newer upload's own entry orders after this
     /// one under the queue's per-key rule, same as the VB/IB half.
     fn settle_texture_uploads(&mut self, settled: u64, failed: u64) {
@@ -6874,6 +6897,11 @@ impl FrameEncoder {
     /// texture is gone from the cache (the game released it) or when the
     /// blit path declined to emit anything, both of which make the upload
     /// moot.
+    ///
+    /// The level's wrapper retires behind the submission that carries the
+    /// replay, one kept for rewrites included: here the same pages come back
+    /// because of the abort, which says nothing about how often the level is
+    /// written.
     fn reissue_texture_upload(&mut self, job: &TextureUploadJob) -> bool {
         let job = UploadView::Owned(job);
         let Some(handle) = self
@@ -6891,6 +6919,13 @@ impl FrameEncoder {
         };
         if emitted {
             self.note_upload_write(&job);
+            if let Some(wrapper) = take_staging_wrapper(
+                &mut self.texture_cache,
+                job.info().texture_id(),
+                job.staging_index(),
+            ) {
+                self.park_staging_wrapper(wrapper);
+            }
         }
         emitted
     }
@@ -7014,12 +7049,19 @@ impl FrameEncoder {
 
     /// Drain resource-retention entries whose seq has retired on the GPU.
     ///
-    /// Partitions popped entries by `DestroyKind`, destroys each kind's
-    /// handles in one bulk destroy call, then drops any `PageBox` backings. Drop
-    /// order matters: the wrapper destroy fires before the `PageBox` drops
-    /// so Metal releases its `bytesNoCopy` pointer before the backing pages
-    /// return to the allocator. Safe to call with a 0 `coherent_seq_ptr`
-    /// (no-op before first frame).
+    /// Partitions popped entries by `DestroyKind` and hands them to the
+    /// destroyer, which takes a large batch off this thread. A caller that
+    /// needs the memory back before it goes on calls [`Destroyer::finish`]
+    /// after this. Two kinds of wrapper are destroyed here whatever the size
+    /// of the drain: one over a page that goes back to the encoder's recycle
+    /// pool, and one over pages only the PE side keeps, which it may free
+    /// once a submission that waits for the GPU, and so for this drain, has
+    /// returned ([`RetainedPages::Caller`]). Drop order matters either way: the
+    /// wrapper destroy fires before the backing drops so Metal releases its
+    /// `bytesNoCopy` pointer before the pages return to the allocator. The
+    /// wrappers destroyed here go before the batch, since a small batch gives
+    /// its pages back at once and can hold those under one of them. Safe to
+    /// call with a 0 `coherent_seq_ptr` (no-op before first frame).
     fn drain_retired_resource_retention(&mut self) {
         // Both counters: an entry may be a staging wrapper or a repack plane
         // only the frame's upload command buffer reads, and the draw buffer
@@ -7029,9 +7071,9 @@ impl FrameEncoder {
         let Some((coh, failed)) = self.upload_gate() else {
             return;
         };
+        let mut batch = RetiredBatch::default();
         let mut buffers: Vec<u64> = Vec::new();
-        let mut textures: Vec<u64> = Vec::new();
-        let mut drained: Vec<PendingResourceRetention> = Vec::new();
+        let mut drained: Vec<PageBox> = Vec::new();
         while let Some(front) = self.pending_resource_retention.front() {
             if front.seq > coh {
                 break;
@@ -7040,10 +7082,19 @@ impl FrameEncoder {
                 .pending_resource_retention
                 .pop_front()
                 .expect("checked front");
+            let destroyed_here = match entry.page_box {
+                Some(RetainedPages::Page(_)) => !entry.from_texture,
+                Some(RetainedPages::Caller) => true,
+                _ => false,
+            };
             if entry.handle != 0 {
                 match entry.kind {
                     DestroyKind::Buffer => {
-                        buffers.push(entry.handle);
+                        if destroyed_here {
+                            buffers.push(entry.handle);
+                        } else {
+                            batch.buffers.push(entry.handle);
+                        }
                         // Attribute to the originating subsystem so
                         // each section's `destroys` row reflects only
                         // its own activity. Texture-staging wrapper
@@ -7058,7 +7109,7 @@ impl FrameEncoder {
                         }
                     }
                     DestroyKind::Texture => {
-                        textures.push(entry.handle);
+                        batch.textures.push(entry.handle);
                         self.perf.bump_texture_destroy();
                         self.retire_texture_handle(entry.handle);
                     }
@@ -7073,31 +7124,24 @@ impl FrameEncoder {
             }
             if let Some(ref pb) = entry.page_box {
                 self.perf.bump_vbib_retained_sub(pb.len());
-                self.sub_retained_bytes(pb.len());
             }
-            drained.push(entry);
+            match entry.page_box {
+                Some(RetainedPages::Page(page)) if destroyed_here => {
+                    self.sub_retained_bytes(page.len());
+                    drained.push(page);
+                }
+                Some(RetainedPages::Caller) | None => {}
+                Some(pages) => batch.pages.push(pages),
+            }
+            batch.staging.extend(entry.staging_arc);
         }
-        self.reclaim_texture_versions(coh, failed, &mut textures);
+        self.reclaim_texture_versions(coh, failed, &mut batch.textures);
         destroy_resources_bulk(DestroyKind::Buffer, &buffers);
-        destroy_resources_bulk(DestroyKind::Texture, &textures);
-        // PageBoxes inside `drained` are released here, after every
-        // wrapper destroy call has returned. VB/IB boxes are offered to
-        // the recycle pool first so the next same-size Lock-rename gets
-        // warm, still-committed pages; texture padded-staging boxes and
-        // pool rejects (disabled, oversize, cap reached) drop to the
-        // allocator exactly as before.
+        self.destroyer.destroy(batch);
+        // The boxes in `drained` are offered to the recycle pool, whose
+        // rejects (disabled, oversize, cap reached) drop to the allocator.
         let pool = &self.pagebox_pool;
-        for mut entry in drained {
-            let Some(pb) = entry.page_box.take() else {
-                continue;
-            };
-            if entry.from_texture {
-                continue;
-            }
-            let RetainedPages::Page(pb) = pb else {
-                // A guest guard acknowledges only here, after every wrapper was destroyed.
-                continue;
-            };
+        for pb in drained {
             let len = pb.len();
             if pool.recycle(pb).is_none() {
                 self.perf.bump_pagebox_pool_recycled(len);
@@ -7177,6 +7221,29 @@ impl FrameEncoder {
         self.release_acknowledged_uploads();
     }
 
+    /// Release what a submission that waits for the GPU leaves retired.
+    ///
+    /// A large batch may still be with the destroying thread on return. A
+    /// wrapper over pages only the caller keeps, such as the destination of a
+    /// `readback_device_buffer`, is not: the drain destroys it itself. A caller that needs
+    /// the memory of the rest sends `DrainRetiredNow` after its submission.
+    fn settle_waited_submission(&mut self) {
+        self.wait_for_gpu_idle();
+        self.drain_retired_resource_retention();
+        self.release_acknowledged_uploads();
+    }
+
+    /// Release what has retired and return once its memory is back.
+    ///
+    /// Without a GPU wait: a resource retired behind a submission still in
+    /// flight stays queued, since the counters move only when the GPU
+    /// completes. The API thread allocates on the answer.
+    fn relieve_retention(&mut self) {
+        self.drain_retired_resource_retention();
+        self.release_acknowledged_uploads();
+        self.destroyer.finish();
+    }
+
     /// Release the queued blit-source reads whose `submit_seq` the GPU has retired.
     ///
     /// A recovery job may still read these pages again after the emitted read
@@ -7198,9 +7265,10 @@ impl FrameEncoder {
     /// describe the Box; the cached wrapper is reused until the backing
     /// changes (e.g. the texture's DISCARD/default-contended paths replace
     /// the Arc with a fresh Box), at which point the old wrapper is
-    /// destroyed and a fresh one created. An emitted upload that lets the
-    /// PE side release the level's staging retires the wrapper too
-    /// (`emit_texture_upload`), so the cache never pins released pages.
+    /// destroyed and a fresh one created. An emitted upload retires the
+    /// wrapper too (`emit_texture_upload`, `reissue_texture_upload` for a
+    /// replay), so between uploads the cache holds only the wrappers of
+    /// levels rewritten in place.
     fn get_or_create_staging_buffer(
         &mut self,
         texture_id: TextureId,
@@ -7518,19 +7586,15 @@ impl FrameEncoder {
             // budget goes back, and a level that was holding its staging for
             // this answer may let it go.
             job.redirty().note_emitted(job.emitted_answer());
-            if job.release_staging() {
-                // The PE side drops the level's staging on this answer, and
-                // a cached wrapper would keep its pages through the upload
-                // lease until the texture is destroyed. A level the PE side
-                // keeps after all gets one fresh wrapper at its next upload,
-                // which later answers leave cached.
-                if let Some(wrapper) = take_released_staging_wrapper(
-                    &mut self.texture_cache,
-                    job.info().texture_id(),
-                    job.staging_index(),
-                ) {
-                    self.park_staging_wrapper(wrapper);
-                }
+            // A cached wrapper would keep the pages of a level whose staging
+            // the PE side drops on this answer, and would wait with every
+            // other level's for the texture's release.
+            if let Some(wrapper) = take_uploaded_staging_wrapper(
+                &mut self.texture_cache,
+                job.info().texture_id(),
+                job.staging_index(),
+            ) {
+                self.park_staging_wrapper(wrapper);
             }
         } else {
             decline_texture_upload(job, "the blit path emitted nothing");
@@ -9026,6 +9090,8 @@ impl FrameEncoder {
         mtld3d_shared::crumb!("phase:SdDrain");
         self.retire_texture_versions();
         let mut held = self.drain_retention_and_wait(&mut buffers, &mut textures);
+        // The thread writes to counters the API thread frees once this one ends.
+        self.destroyer.shut_down();
         // Shutdown has no future frame to replay uploads into. Reset keeps
         // these queues because its resource caches survive, and a failed
         // final flush still owes their copies at the next begin_frame.
@@ -9178,6 +9244,7 @@ impl FrameEncoder {
     ) -> HeldBackings {
         let mut held = HeldBackings::default();
         self.wait_for_gpu_idle();
+        self.destroyer.finish();
         // Finalize before the pool goes: the wait has retired the frame that
         // carried the last `Issue(END)`, and the drain below takes the slot
         // arrays its counts are summed from. A query left `Pending` here is
@@ -9772,9 +9839,7 @@ fn encoder_thread_main(
                                     enc.set_present_wait_policy(PresentWaitPolicy::WaitForCommit);
                                 }
                                 if frame.mode == EncoderSubmitMode::WaitForGpu {
-                                    enc.wait_for_gpu_idle();
-                                    enc.drain_retired_resource_retention();
-                                    enc.release_acknowledged_uploads();
+                                    enc.settle_waited_submission();
                                 }
                                 if frame.mode == EncoderSubmitMode::Queue {
                                     mtld3d_types::D3D_OK
@@ -9804,12 +9869,7 @@ fn encoder_thread_main(
                         return false;
                     }
                     mtld3d_shared::crumb!("phase:RecvDrain");
-                    // Cheap tier: no barrier needed. A resource retired at seq N
-                    // whose async submit is still in flight has seq > coherent
-                    // (coherent only advances on GPU completion of committed
-                    // work), so the seq-gated drain can't free it early.
-                    enc.drain_retired_resource_retention();
-                    enc.release_acknowledged_uploads();
+                    enc.relieve_retention();
                     let _ = done.send(());
                 }
                 Ok(EncoderMessage::IntakeVisibilityFor { target_seq, done }) => {

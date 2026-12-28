@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use super::{GuestPageLease, LeaseOnlyPages};
 use crate::{
-    page_box::{PAGE_SIZE, PageBox, PageBoxRead, PageSource},
+    page_box::{PAGE_SIZE, PageBox, PageBoxRead, PageSource, deferred_frees},
     page_box_pool::PageBoxPool,
 };
 
@@ -181,6 +181,20 @@ fn a_retired_lease_parks_staging_the_texture_released_before_it() {
     assert_eq!(reused.as_ptr(), address);
     assert_eq!(reused.generation(), generation);
     assert!(!reused.has_readers());
+}
+
+#[test]
+fn a_retired_lease_leaves_refused_staging_to_a_present() {
+    let cells = crate::guest_completions::CompletionPool::new();
+    let full = Box::leak(Box::new(PageBoxPool::new(0)));
+    let texture = Arc::new(PageBox::new_uninit(PAGE_SIZE));
+    let lease = staging_lease(&texture, &cells, full);
+    drop(texture);
+    retire_pooled_lease(lease, &cells);
+    assert_eq!(full.staging_bytes(), 0);
+    assert_eq!(deferred_frees().bytes(), PAGE_SIZE, "not freed by the pass");
+    deferred_frees().free_for_present();
+    assert_eq!(deferred_frees().bytes(), 0);
 }
 
 #[test]
