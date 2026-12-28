@@ -33,7 +33,7 @@
 //! buffer, which a thread does while later batches run, and a create that finds
 //! the cap reached waits for that thread. So this kind's batch is [`CREATES`]
 //! pairs, of which three stay below the default cap: the figure is the cost of
-//! the calls, never that wait. `Present` between batches
+//! the calls alone while the thread is at most two batches behind. `Present` between batches
 //! hands each batch to the encoder, and the layer's encoding of a batch
 //! overlaps the next; encoder back-pressure reaches the figures only through
 //! the untimed `Present`, so they are the API thread's own cost per call.
