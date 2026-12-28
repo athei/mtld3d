@@ -21,10 +21,14 @@
 //!
 //! A waiter counts its wakes and reads no clock: it would do so under the
 //! mutex that every call on the device takes, and that costs two threads which
-//! contend for the lock a part of their calls. The wait before a claim
-//! can therefore reach `LOST_WAKES` times `CLAIM_AFTER`, with holds that each
-//! last just under `CLAIM_AFTER`, and more when the system runs the waiter
-//! late.
+//! contend for the lock a part of their calls. The wait before a claim is
+//! therefore at most `LOST_WAKES` sleeps, each ended by a wake before it times
+//! out. That is no fixed time and no number of turns: with short holds the
+//! other threads take many turns during one sleep.
+//!
+//! Every wait of `CLAIM_AFTER` can end late. It takes about 1.5 ms, and tens
+//! of milliseconds in a process the system runs in the background, where a
+//! claim next to holds of 5 ms has taken half a second.
 //!
 //! A claim lasts for one turn, and a waiter renews it each time it finds the
 //! lock taken. One the application terminates while it waits leaves at most

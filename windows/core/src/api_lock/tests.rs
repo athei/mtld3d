@@ -17,6 +17,9 @@ use super::{ApiGuard, ApiLock, CLAIM_AFTER};
 /// How long a thread of a test may wait for another before the test counts as stuck.
 const PATIENCE: Duration = Duration::from_secs(20);
 
+/// A sleep no test waits out, so another thread has to end it.
+const HOUR: Duration = Duration::from_secs(3600);
+
 fn depth(lock: &ApiLock) -> u32 {
     lock.holder.lock().expect("holder mutex").depth
 }
@@ -49,6 +52,14 @@ fn reenters_on_the_owner_thread() {
 fn enter_for_caller(lock: &ApiLock) -> ApiGuard {
     // SAFETY: every test drops its guards before its lock.
     unsafe { lock.enter() }
+}
+
+/// Enter `lock` through the wait alone, with a sleep of the test's choice.
+fn enter_with(lock: &ApiLock, sleep: Duration) -> ApiGuard {
+    let holder = lock.holder.lock().expect("holder mutex");
+    let thread = thread::current().id();
+    drop(lock.wait_for_turn(holder, thread, Location::caller(), sleep));
+    ApiGuard { lock }
 }
 
 #[test]
@@ -301,42 +312,41 @@ fn assert_idle(lock: &ApiLock) {
     assert_eq!((holder.waiting, holder.claimed), (0, false));
 }
 
-/// A thread that leaves only to enter again does not keep the lock from one that waits.
+/// A thread that leaves only to enter again gives way to a waiter that has claimed.
 ///
-/// Every turn starts inside a new hold of the busy thread, which lasts longer
-/// than a waiter waits before its claim, so a turn takes about one hold. The limit
-/// leaves room for a waiter the system runs late. The busy thread stops there,
-/// so a lock that gives no turns fails the test and does not hang it.
+/// Each of its holds lasts until the waiter has claimed the next turn, and it
+/// sleeps until it is woken. However late the system runs the waiter or its
+/// timer, the next hold therefore comes after a turn.
 #[test]
 fn a_waiter_gets_a_turn_next_to_a_thread_that_never_pauses() {
     const TURNS: u32 = 20;
-    const LIMIT: u32 = 5 * TURNS;
-    const HOLD: Duration = Duration::from_millis(5);
     let lock = ApiLock::new();
-    let done = AtomicBool::new(false);
-    let holds = AtomicU32::new(0);
+    let turns = AtomicU32::new(0);
     thread::scope(|scope| {
+        let mut guard = enter_for_caller(&lock);
         scope.spawn(|| {
-            while !done.load(Ordering::Acquire) && holds.load(Ordering::Acquire) < LIMIT {
+            for _ in 0..TURNS {
                 let _guard = enter_for_caller(&lock);
-                let start = Instant::now();
-                holds.fetch_add(1, Ordering::Release);
-                while start.elapsed() < HOLD {
-                    core::hint::spin_loop();
-                }
+                turns.fetch_add(1, Ordering::AcqRel);
             }
         });
-        for _ in 0..TURNS {
-            let before = holds.load(Ordering::Acquire);
-            while before < LIMIT && holds.load(Ordering::Acquire) == before {
-                thread::yield_now();
+        loop {
+            let before = turns.load(Ordering::Acquire);
+            if before == TURNS {
+                break;
             }
-            drop(enter_for_caller(&lock));
+            wait_for_claim(&lock);
+            drop(guard);
+            guard = enter_with(&lock, HOUR);
+            let after = turns.load(Ordering::Acquire);
+            assert!(
+                after > before,
+                "the claim after turn {before} was passed over"
+            );
         }
-        done.store(true, Ordering::Release);
+        drop(guard);
     });
-    let holds = holds.into_inner();
-    assert!(holds < LIMIT, "{TURNS} turns took {holds} holds or more");
+    assert_idle(&lock);
 }
 
 /// A waiter that is woken all the time claims a turn too, though no sleep of it times out.
@@ -344,16 +354,10 @@ fn a_waiter_gets_a_turn_next_to_a_thread_that_never_pauses() {
 /// Its sleeps last an hour, so only the count of its wakes can lead to the claim.
 #[test]
 fn a_waiter_that_loses_every_wake_claims_the_next_turn() {
-    const SLEEP: Duration = Duration::from_secs(3600);
     let lock = ApiLock::new();
     thread::scope(|scope| {
         let guard = enter_for_caller(&lock);
-        let other = scope.spawn(|| {
-            let holder = lock.holder.lock().expect("holder mutex");
-            let thread = thread::current().id();
-            drop(lock.wait_for_turn(holder, thread, Location::caller(), SLEEP));
-            lock.leave();
-        });
+        let other = scope.spawn(|| drop(enter_with(&lock, HOUR)));
         let start = Instant::now();
         while !lock.holder.lock().expect("holder mutex").claimed && start.elapsed() < PATIENCE {
             lock.released.notify_all();
