@@ -559,6 +559,7 @@ fn page_box_holders(figures: &DeviceFigures) -> PageBoxHolders {
         upload_leases: figures.upload_leases,
         texture_snapshots: figures.texture_snapshots,
         pool_parked: crate::page_box_pool::PAGEBOX_POOL.pooled_bytes() as u64,
+        deferred_frees: mtld3d_core::page_box::deferred_frees().bytes() as u64,
     }
 }
 
@@ -570,13 +571,14 @@ fn page_box_holders(figures: &DeviceFigures) -> PageBoxHolders {
 fn process_page_boxes() -> String {
     format!(
         "page boxes {} MiB: surfaces {}, vertex/index backing {}, encoder leases {}, open \
-         locks {}, pool parked {}, the rest not split",
+         locks {}, pool parked {}, deferred frees {}, the rest not split",
         mtld3d_core::page_box::live_bytes() >> 20,
         mtld3d_core::held_pages::live_surface_bytes() >> 20,
         mtld3d_core::buffer_backing::live_backing_bytes().total() >> 20,
         mtld3d_core::held_pages::live_encoder_lease_bytes() >> 20,
         mtld3d_core::held_pages::live_open_lock_bytes() >> 20,
-        crate::page_box_pool::PAGEBOX_POOL.pooled_bytes() >> 20
+        crate::page_box_pool::PAGEBOX_POOL.pooled_bytes() >> 20,
+        mtld3d_core::page_box::deferred_frees().bytes() >> 20
     )
 }
 

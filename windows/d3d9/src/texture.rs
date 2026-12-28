@@ -936,7 +936,8 @@ impl TextureInner {
     /// Give every staging allocation to the page-box pool at the texture's final release.
     ///
     /// A level whose upload is still in flight stays with that upload's
-    /// lease and is parked, if at all, when the lease retires.
+    /// lease and is parked, if at all, when the lease retires. A box the
+    /// pool has no room for waits for a later `Present` to free it.
     fn retire_all_staging(&mut self) {
         debug_assert!(
             self.queued_readbacks.is_empty(),
@@ -944,11 +945,11 @@ impl TextureInner {
         );
         let device_inner = self.device_inner;
         for backing in self.staging.drain(..) {
-            retire_staging(device_inner, backing);
+            retire_released_staging(device_inner, backing);
         }
         if let Some(cube) = self.cube.as_deref_mut() {
             for backing in cube.staging.drain(..) {
-                retire_staging(device_inner, backing);
+                retire_released_staging(device_inner, backing);
             }
         }
     }
@@ -3839,6 +3840,13 @@ pub fn take_staging() -> StagingTake<'static> {
 pub fn retire_staging(device_inner: u64, backing: Arc<PageBox>) {
     if device_inner != 0 {
         crate::page_box_pool::PAGEBOX_POOL.recycle_staging(backing);
+    }
+}
+
+/// [`retire_staging`] at the texture's final release, which frees no box itself.
+fn retire_released_staging(device_inner: u64, backing: Arc<PageBox>) {
+    if device_inner != 0 {
+        crate::page_box_pool::PAGEBOX_POOL.recycle_released_staging(backing);
     }
 }
 

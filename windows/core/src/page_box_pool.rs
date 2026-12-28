@@ -39,7 +39,7 @@ use std::sync::{
     atomic::{AtomicU64, AtomicUsize, Ordering},
 };
 
-use crate::page_box::{PAGE_SIZE, PageBox, PageSource};
+use crate::page_box::{PAGE_SIZE, PageBox, PageSource, deferred_frees};
 
 #[cfg(perf_tracking)]
 mod diagnostics;
@@ -481,19 +481,39 @@ impl PageBoxPool {
     ///
     /// Panics if the pool mutex was poisoned.
     pub fn recycle_staging(&self, backing: Arc<PageBox>) -> bool {
-        let Some(pb) = Arc::into_inner(backing) else {
-            return false;
-        };
+        Self::last_owned(backing).is_some_and(|pb| self.recycle_in(LaneKind::Staging, pb).is_none())
+    }
+
+    /// [`Self::recycle_staging`] for a texture's final release.
+    ///
+    /// A program may release thousands of textures in one frame, so a box the
+    /// pool refuses waits for a later `Present` to free it
+    /// ([`crate::page_box::DeferredFrees`]) rather than being freed here.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the pool mutex was poisoned.
+    pub fn recycle_released_staging(&self, backing: Arc<PageBox>) {
+        if let Some(refused) =
+            Self::last_owned(backing).and_then(|pb| self.recycle_in(LaneKind::Staging, pb))
+        {
+            deferred_frees().push(refused);
+        }
+    }
+
+    /// The box behind `backing` when that was its last owner and nothing reads it.
+    fn last_owned(backing: Arc<PageBox>) -> Option<PageBox> {
+        let pb = Arc::into_inner(backing)?;
         if pb.has_readers() {
             mtld3d_shared::log_once_warn!(target: crate::LOG_TARGET,
                 "page-box pool: a staging box with no owner left still counts a reader → dropped, \
                  not parked");
-            return false;
+            return None;
         }
-        self.recycle_in(LaneKind::Staging, pb).is_none()
+        Some(pb)
     }
 
-    /// Free every parked texture staging box, leaving the VB/IB lane alone.
+    /// Free every texture staging box that is parked or waits, leaving the VB/IB lane alone.
     ///
     /// Device teardown calls this: staging classes follow the texture set
     /// of the device that created them, and a device that is gone should
@@ -501,7 +521,8 @@ impl PageBoxPool {
     /// behalf. The lane is process-wide, so this also frees boxes parked by
     /// other devices that are still alive; they lose warm pages, nothing
     /// else, since a parked box has no owner. The boxes are dropped after
-    /// the lock is released. Returns the padded bytes freed.
+    /// the lock is released. The boxes released textures left to a later
+    /// `Present` go with them. Returns the padded bytes freed.
     ///
     /// # Panics
     ///
@@ -519,7 +540,7 @@ impl PageBoxPool {
         self.gauges.store(&inner);
         drop(inner);
         drop(classes);
-        bytes
+        bytes + deferred_frees().free_all()
     }
 
     /// Padded bytes parked in the texture staging lane.

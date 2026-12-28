@@ -205,6 +205,8 @@ pub struct PageBoxHolders {
     pub texture_snapshots: u64,
     /// Retired boxes parked in the recycle pool for reuse.
     pub pool_parked: u64,
+    /// Staging of released textures that waits for a `Present` to free it.
+    pub deferred_frees: u64,
 }
 
 impl PageBoxHolders {
@@ -219,7 +221,8 @@ impl PageBoxHolders {
                 .saturating_add(self.open_locks)
                 .saturating_add(self.upload_leases)
                 .saturating_add(self.texture_snapshots)
-                .saturating_add(self.pool_parked),
+                .saturating_add(self.pool_parked)
+                .saturating_add(self.deferred_frees),
         )
     }
 }
@@ -231,7 +234,7 @@ impl fmt::Display for PageBoxHolders {
             f,
             "page boxes {} MiB: texture staging {}, surfaces {}, vertex/index backing {}, \
              encoder leases {}, open locks {}, upload leases {}, texture snapshots {}, pool \
-             parked {}, other {}",
+             parked {}, deferred frees {}, other {}",
             self.total >> 20,
             self.texture_staging >> 20,
             self.surfaces >> 20,
@@ -241,6 +244,7 @@ impl fmt::Display for PageBoxHolders {
             self.upload_leases >> 20,
             self.texture_snapshots >> 20,
             self.pool_parked >> 20,
+            self.deferred_frees >> 20,
             self.other() >> 20
         )
     }

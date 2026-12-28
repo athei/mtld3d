@@ -13,7 +13,8 @@
 //! The texture staging lane is covered the same way: a same-size box comes back with its pages
 //! and generation, the two lanes never serve each other, the staging share and the shared cap
 //! both refuse, the class limit applies, a box with another owner or a counted reader is never
-//! parked, and draining the lane frees only staging.
+//! parked, and draining the lane frees only staging. What the pool refuses at a texture's final
+//! release waits to be freed, a box with another owner does not, and the drain frees those too.
 //!
 //! Upload copies share the backings' lane while both come from the global allocator. Under a
 //! source of its own the pool keeps them in a lane with a cap to itself, no lane takes a box of
@@ -23,7 +24,7 @@
 use std::{alloc::System, sync::Arc};
 
 use super::{MAX_POOL_CLASSES, PageBoxPool, STAGING_SHARE_DIVISOR};
-use crate::page_box::{PAGE_SIZE, PageBox, PageBoxRead, PageSource};
+use crate::page_box::{PAGE_SIZE, PageBox, PageBoxRead, PageSource, deferred_frees, live_bytes};
 
 /// A heap of its own for the pools here, as a native host's Lock memory is.
 static HEAP: System = System;
@@ -490,6 +491,37 @@ fn staging_with_another_owner_or_reader_is_not_parked() {
         "the reader's end frees the last owner"
     );
     assert!(pool.take_parked(PAGE_SIZE).is_some());
+}
+
+#[test]
+fn released_staging_the_pool_refuses_waits_to_be_freed() {
+    let pool = PageBoxPool::new(STAGING_SHARE_DIVISOR * PAGE_SIZE);
+    let live = live_bytes();
+    // All made first, since making one frees what already waits.
+    let released: Vec<PageBox> = (0..4).map(|_| PageBox::new_uninit(PAGE_SIZE)).collect();
+    for page in released {
+        pool.recycle_released_staging(Arc::new(page));
+    }
+    assert_eq!(pool.staging_bytes(), PAGE_SIZE, "the staging share is one");
+    assert_eq!(deferred_frees().bytes(), 3 * PAGE_SIZE, "the others wait");
+    assert_eq!(pool.drain_staging(), 4 * PAGE_SIZE);
+    assert_eq!(deferred_frees().bytes(), 0);
+    assert_eq!(live_bytes(), live, "a device's end frees both");
+}
+
+#[test]
+fn released_staging_an_upload_still_owns_does_not_wait() {
+    let pool = PageBoxPool::new(0);
+    let texture = Arc::new(PageBox::new_uninit(PAGE_SIZE));
+    let upload = Arc::clone(&texture);
+    pool.recycle_released_staging(texture);
+    assert_eq!(deferred_frees().bytes(), 0);
+    pool.recycle_released_staging(upload);
+    assert_eq!(
+        deferred_frees().bytes(),
+        PAGE_SIZE,
+        "its last owner leaves it"
+    );
 }
 
 #[test]

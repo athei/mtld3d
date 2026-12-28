@@ -32,6 +32,9 @@ use mtld3d_shared::encoder_wire::{LeaseCompletion, LeaseCompletionPtr};
 
 use crate::shared_pages::PageSlot;
 
+mod deferred;
+pub use deferred::{DeferredFrees, FREES_PER_PRESENT, deferred_frees};
+
 /// Bytes held by live `PageBox`es, always on: one add per alloc, one sub per free.
 ///
 /// The address-space watch reports it next to the free-space figures, so a
@@ -514,6 +517,8 @@ impl PageBox {
     }
 
     /// A box of `logical_len` bytes from `source`, zeroed on request; `None` when that fails.
+    ///
+    /// Boxes that wait to be freed make way for it ([`DeferredFrees::allocate`]).
     fn try_alloc(
         source: PageSource,
         logical_len: usize,
@@ -521,8 +526,10 @@ impl PageBox {
         zeroed: bool,
     ) -> Option<Self> {
         let len = layout.size();
-        // SAFETY: neither layout function returns a zero size.
-        let ptr = NonNull::new(unsafe { source.alloc(layout, zeroed) })?;
+        let ptr = deferred_frees().allocate(len, || {
+            // SAFETY: neither layout function returns a zero size.
+            NonNull::new(unsafe { source.alloc(layout, zeroed) })
+        })?;
         let ownership = match source {
             PageSource::Global => PageOwnership::Native(layout),
             PageSource::Heap(heap) => PageOwnership::Heap(layout, heap),

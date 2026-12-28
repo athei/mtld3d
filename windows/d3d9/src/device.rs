@@ -53,7 +53,7 @@ use mtld3d_core::{
     },
     held_pages::{HeldPages, PageHolder},
     ids::{BufferId, ProgramId, TextureId},
-    page_box::{PAGE_SIZE, PageBox, PageSource},
+    page_box::{PAGE_SIZE, PageBox, PageSource, deferred_frees},
     passes::BackbufferContents,
     perf::{
         ApiPerfState, ApiPerfStorage, ApiTimer, BindSubCategory, CycleAddTimer, CycleSetTimer,
@@ -2618,6 +2618,7 @@ impl DeviceInner {
     #[inline(never)]
     fn wait_for_room_under_cap(&mut self) -> Result<(), i32> {
         self.perf.state_mut().bump_retention_cap_drain();
+        deferred_frees().free_all();
         self.drain_retention_now()?;
         self.reclaim_slots();
         if self.retained_bytes() < self.retention_cap_bytes {
@@ -3887,8 +3888,10 @@ impl DeviceInner {
     /// create their replacements. `retired_textures` names exactly the
     /// handles the caller destroys once this returns, so the encoder can
     /// forget them: they never reach the retention queue that prunes every
-    /// other texture. Returns when the encoder has acknowledged.
+    /// other texture. Returns when the encoder has acknowledged, with the
+    /// staging released textures left to a later `Present` freed.
     pub fn encoder_reset(&self, retired_textures: &[u64]) -> Result<(), i32> {
+        deferred_frees().free_all();
         self.encoder.reset(retired_textures)
     }
 
@@ -4418,6 +4421,7 @@ impl Direct3DDevice9 {
         texture: MetalHandle<MTLTextureKind>,
         discard_depth_stencil: bool,
     ) -> i32 {
+        deferred_frees().free_for_present();
         let dev = self.inner();
         if let Err(hr) = dev.encoder.status() {
             dev.discard_unsendable_frame();

@@ -1,12 +1,65 @@
-//! The texture tests that read or write a level through `GetDC`.
+//! The texture tests that read or write a level through `GetDC`, or measure the address space.
 
-use mtld3d_tests::{Harness, assert_pixel_eq, os::SurfaceDcGdi};
+use mtld3d_tests::{Harness, MemorySample, Texture, assert_pixel_eq, os::SurfaceDcGdi};
 use mtld3d_types::{
     D3DERR_INVALIDCALL, D3DFMT_A8R8G8B8, D3DFMT_R5G6B5, D3DFMT_X1R5G5B5, D3DFMT_X8R8G8B8,
     D3DLOCK_READONLY, D3DPOOL_DEFAULT, D3DPOOL_MANAGED,
 };
 
-use crate::textures::{draws_bracketing, release_uploaded_staging, sample_at, sample_center};
+use crate::{
+    device::{run_in_private_log_child, running_as},
+    textures::{draws_bracketing, release_uploaded_staging, sample_at, sample_center},
+};
+
+/// Textures released and created again in one frame take no more address space than before.
+///
+/// The set is five times what the page-box pool parks of texture staging, so
+/// most of what a release gives up waits for a later `Present` to free it.
+/// None follows here: each round releases every texture and creates as many
+/// of the same size, and those have to take the waiting pages' place. The
+/// figures are those of the whole process, so a child that runs nothing else
+/// takes them.
+#[test]
+fn textures_replaced_within_one_frame_take_no_more_address_space() {
+    const CHILD: &str = "replaced-textures-memory.exe";
+    const SIDE: u32 = 512;
+    const RED: u32 = 0xFFFF_0000;
+    // One MiB each, five times the 32 MiB staging share of the default pool.
+    const TEXTURES: usize = 160;
+    const ROUNDS: usize = 4;
+    const LIMIT: u64 = 16 << 20;
+    if !running_as(CHILD) {
+        run_in_private_log_child(CHILD, "warn");
+        return;
+    }
+
+    let h = Harness::new();
+    let load = || -> Vec<Texture<'_>> {
+        (0..TEXTURES)
+            .map(|_| h.create_texture(SIDE, SIDE, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED))
+            .collect()
+    };
+    let texels = vec![RED; (SIDE * SIDE) as usize];
+    let mut textures = load();
+    for texture in &textures {
+        texture.lock_rect(0, 0).write_u32(&texels);
+        let sampled = sample_center(&h, texture).to_pixel();
+        assert_pixel_eq(sampled, RED, "an uploaded texture");
+    }
+    let before = MemorySample::now();
+    for round in 0..ROUNDS {
+        drop(textures);
+        textures = load();
+        let after = MemorySample::now();
+        let committed = after.committed().saturating_sub(before.committed());
+        let used = (after.committed() + after.reserved())
+            .saturating_sub(before.committed() + before.reserved());
+        assert!(
+            committed < LIMIT && used < LIMIT,
+            "round {round}: {committed} bytes more committed, {used} bytes more in use"
+        );
+    }
+}
 
 /// A `GetDC` on an `X1R5G5B5` level reads and writes it through the 5-5-5 DIB.
 ///
