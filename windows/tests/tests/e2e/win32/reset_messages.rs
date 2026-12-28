@@ -43,7 +43,7 @@ use super::device::{display_lists_640x480, fullscreen_params};
 #[cfg(target_arch = "x86")]
 use crate::d3d8::{Device8, windowed_params};
 use crate::{
-    device::{PRIVATE_LOG_FILTER, run_in_private_log_child, running_as},
+    device::{PRIVATE_LOG_FILTER, run_in_private_log_child_with, running_as},
     multi_device::{multithreaded_device, overwrite_freed_device_memory, overwriting_blocks},
 };
 
@@ -53,11 +53,21 @@ const RELEASE_LIMIT: Duration = Duration::from_secs(10);
 /// How long a `Reset` next to a thread in device calls may take before it counts as stuck.
 const RESET_LIMIT: Duration = Duration::from_secs(10);
 
-/// How many frames a thread that takes the device's lock again at once may finish during one call.
+/// How long a call may take next to a thread that takes the device's lock again at once.
 ///
-/// The lock itself makes the call wait for about a millisecond and one call
-/// of the other thread; the rest is for a loaded machine.
-const FRAME_LIMIT: u32 = 25;
+/// That is thirty presents of [`SLOW_PRESENTS`]. The lock gives the caller its
+/// turn after one or two. A lock without claims leaves it to luck, and the
+/// test finds that in about half of its runs (6 of 11 measured); the unit
+/// tests of the lock are what proves the claims.
+const TURN_LIMIT: Duration = Duration::from_secs(3);
+
+/// Has every present wait 100 ms for the one before it, inside the device's lock.
+///
+/// A thread that waits for the lock sleeps for 1 ms before it claims a turn,
+/// and the system can end that sleep tens of milliseconds late. It still ends
+/// within one such present.
+const SLOW_PRESENTS: &str =
+    "debug.presentOccluded=true;present.maxFps=10;present.maxFrameLatency=1";
 
 /// Where the top edge of the window under test is before fullscreen.
 ///
@@ -69,8 +79,13 @@ const WINDOW_TOP: i32 = 200;
 ///
 /// The child takes the display mode itself, so the parent does not hold it.
 fn in_child(child_name: &str, workload: impl FnOnce()) {
+    in_child_with(child_name, "", workload);
+}
+
+/// [`in_child`] with `entries` added to the child's configuration.
+fn in_child_with(child_name: &str, entries: &str, workload: impl FnOnce()) {
     if !running_as(child_name) {
-        run_in_private_log_child(child_name, PRIVATE_LOG_FILTER);
+        run_in_private_log_child_with(child_name, PRIVATE_LOG_FILTER, entries);
     } else if display_lists_640x480() {
         workload();
     }
@@ -518,14 +533,15 @@ fn a_window_made_topmost_in_fullscreen_gets_its_caption_back() {
 /// its turn in every call.
 #[test]
 fn a_same_size_reset_on_the_window_thread_returns_while_a_second_thread_is_busy() {
-    const RESETS: u32 = 20;
-    in_child("reset-window-busy-thread.exe", || {
+    const RESETS: u32 = 10;
+    in_child_with("reset-window-busy-thread.exe", SLOW_PRESENTS, || {
         let h = device_to_end(D3DCREATE_HARDWARE_VERTEXPROCESSING | D3DCREATE_MULTITHREADED);
         h.hold_display_mode();
         assert_eq!(reset_to_fullscreen(h, 640, 480), D3D_OK, "the first Reset");
         assert!(h.pump(), "no WM_QUIT expected");
         let shared = h.shared();
         let progress = Progress::default();
+        let mut longest = Duration::ZERO;
         std::thread::scope(|scope| {
             spawn_scoped(scope, || {
                 progress.fail_if_stuck("the second thread clears and presents");
@@ -537,25 +553,26 @@ fn a_same_size_reset_on_the_window_thread_returns_while_a_second_thread_is_busy(
                     progress.calls.fetch_add(1, Ordering::Release);
                 }
             });
-            for round in 0..RESETS {
-                let start = progress.calls.load(Ordering::Acquire);
+            for _ in 0..RESETS {
+                let start = Instant::now();
                 assert_eq!(h.test_cooperative_level(), D3D_OK, "TestCooperativeLevel");
-                let polled = progress.calls.load(Ordering::Acquire);
-                assert_eq!(reset_to_fullscreen(h, 640, 480), D3D_OK, "Reset {round}");
-                let reset = progress.calls.load(Ordering::Acquire);
-                let frames = (polled - start, reset - polled);
-                assert!(
-                    frames.0 < FRAME_LIMIT && frames.1 < FRAME_LIMIT,
-                    "round {round}: the busy thread finished {} frames during \
-                     TestCooperativeLevel and {} during Reset",
-                    frames.0,
-                    frames.1,
-                );
+                let polled = Instant::now();
+                assert_eq!(reset_to_fullscreen(h, 640, 480), D3D_OK, "Reset");
+                longest = longest.max(polled - start).max(polled.elapsed());
                 progress.resets.fetch_add(1, Ordering::Release);
+                if longest >= TURN_LIMIT {
+                    break;
+                }
                 assert!(h.pump(), "no WM_QUIT expected");
             }
             progress.done.store(true, Ordering::Release);
         });
+        assert!(
+            longest < TURN_LIMIT,
+            "a TestCooperativeLevel or a Reset took {longest:?} next to the busy thread, after {} \
+             Resets",
+            progress.resets.load(Ordering::Acquire),
+        );
         assert_eq!(h.release_device(), 0, "the last Release");
     });
 }
