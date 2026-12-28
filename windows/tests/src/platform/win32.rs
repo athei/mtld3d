@@ -81,6 +81,8 @@ unsafe extern "system" {
     fn GetCursor() -> usize;
     fn GetCursorPos(point: *mut Point) -> i32;
     fn GetCursorInfo(info: *mut c_void) -> i32;
+    fn ClipCursor(rect: *const Rect) -> i32;
+    fn GetClipCursor(rect: *mut Rect) -> i32;
     fn SetCursorPos(x: i32, y: i32) -> i32;
     fn ShowCursor(show: i32) -> i32;
     fn SetCapture(hwnd: usize) -> usize;
@@ -228,23 +230,25 @@ pub mod os {
     //! Win32-only methods; a test that calls them brings the trait into scope.
 
     pub use super::{
-        Activation, GWL_EXSTYLE, GWL_STYLE, HARNESS_PROBE_REPLY, OsWindowStyle, Rect,
+        Activation, GWL_EXSTYLE, GWL_STYLE, HARNESS_PROBE_REPLY, OsWindowStyle, Rect, SC_RESTORE,
         SUBCLASS_PROBE_REPLY, SuspendedChild, WA_ACTIVE, WA_INACTIVE, WM_ACTIVATE, WM_ACTIVATEAPP,
         WM_DISPLAYCHANGE, WM_HARNESS_POINTER_READ, WM_HARNESS_PROBE, WM_HARNESS_RESTORE, WM_SIZE,
-        WM_SUBCLASS_PROBE, WS_CAPTION, WS_CHILD, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, activation,
-        call_procedure_directly, client_size, current_display_bits_per_pel, current_display_mode,
-        current_display_refresh_hz, cursor_info_after_message, cursor_is_live, cursor_mask_bits,
+        WM_SUBCLASS_PROBE, WM_SYSCOMMAND, WS_CAPTION, WS_CHILD, WS_EX_TOPMOST, WS_MINIMIZE,
+        WS_POPUP, WS_VISIBLE, activation, call_procedure_directly, client_size,
+        current_display_bits_per_pel, current_display_mode, current_display_refresh_hz,
+        cursor_clip_made_of, cursor_info_after_message, cursor_is_live, cursor_mask_bits,
         d3d11::{D3d11Device, D3d11Texture},
         enumerate_display_sizes, enumerate_user32_display_modes, foreground_window,
         harness_ext::{HarnessWin32, SurfaceDcGdi, fullscreen_harness},
         harness_window_proc, harness_window_proc_w, hold_thread_keys, is_window_unicode,
-        make_topmost, make_window_unicode, module_base, move_pointer,
-        move_window_on_next_display_change, pointer_position, post_quit_message, pump_until_quiet,
-        record_window_at_next_display_change, registry_display_mode, registry_display_refresh_hz,
-        replace_import, run_at_next_message, screen_size, send_message, set_opengl_pixel_format,
-        set_parent, set_window_long, set_window_pos, show_win32_cursor, show_window,
-        spawn_suspended_child, subclass_window, subclass_window_proc, unsubclass_window,
-        window_at_display_change, window_long, window_proc, window_proc_w, window_rect,
+        keep_commands, kept_commands, make_topmost, make_window_unicode, minimize_window,
+        module_base, move_pointer, move_window_on_next_display_change, pointer_position,
+        post_quit_message, pump_until_quiet, record_window_at_next_display_change,
+        registry_display_mode, registry_display_refresh_hz, replace_import, run_at_next_message,
+        screen_size, send_message, set_opengl_pixel_format, set_parent, set_window_long,
+        set_window_pos, show_win32_cursor, show_window, spawn_suspended_child, subclass_window,
+        subclass_window_proc, unsubclass_window, window_at_display_change, window_long,
+        window_proc, window_proc_w, window_rect,
     };
 }
 
@@ -737,6 +741,8 @@ const CW_USEDEFAULT: i32 = 0x8000_0000_u32.cast_signed();
 const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000;
 /// `WS_VISIBLE`: the window is shown.
 pub const WS_VISIBLE: u32 = 0x1000_0000;
+/// `WS_MINIMIZE`: the window is minimised.
+pub const WS_MINIMIZE: u32 = 0x2000_0000;
 /// `WS_POPUP`: no frame; what a fullscreen device window becomes.
 pub const WS_POPUP: u32 = 0x8000_0000;
 /// `WS_CHILD`: a window inside its parent's client area.
@@ -766,6 +772,9 @@ extern "system" fn wnd_proc(hwnd: usize, msg: u32, wparam: usize, lparam: isize)
         return 0;
     }
     if run_cursor_script(hwnd, msg) {
+        return 0;
+    }
+    if msg == WM_SYSCOMMAND && keep_command(hwnd) {
         return 0;
     }
     run_armed_call(hwnd, msg);
@@ -1075,6 +1084,14 @@ const SCRIPT_HIDE_ON: &core::ffi::CStr = c"mtld3d_test_script_hide_on";
 const SCRIPT_HIDES: &core::ffi::CStr = c"mtld3d_test_script_hides";
 /// The window property holding what the last scripted `ShowCursor(FALSE)` returned.
 const SCRIPT_LAST_HIDE: &core::ffi::CStr = c"mtld3d_test_script_last_hide";
+
+/// `WM_SYSCOMMAND`: a window command; `wParam` is an `SC_*` value.
+pub const WM_SYSCOMMAND: u32 = 0x0112;
+/// `SC_RESTORE`: the command that brings a window back from minimised.
+pub const SC_RESTORE: usize = 0xF120;
+
+/// The window property counting, from 1, the commands a [`keep_commands`] window kept.
+const KEPT_COMMANDS: &core::ffi::CStr = c"mtld3d_test_kept_commands";
 
 /// The window property saying whether the next `WM_DISPLAYCHANGE` is recorded, or was.
 const DISPLAY_CHANGE_STATE: &core::ffi::CStr = c"mtld3d_test_display_change_state";
@@ -1714,6 +1731,44 @@ pub fn set_parent(hwnd: usize, parent: usize) {
     assert_ne!(previous, 0, "SetParent({hwnd:#x}, {parent:#x}) failed");
 }
 
+/// Have the window's own procedure keep every `WM_SYSCOMMAND` from the default procedure.
+///
+/// A game that blocks the screen saver may do so. [`kept_commands`] counts the commands.
+///
+/// # Panics
+///
+/// Panics if `SetPropA` fails, which for a live window means it is out of memory.
+pub fn keep_commands(hwnd: usize) {
+    // SAFETY: Win32 thunk; `hwnd` is a window this process created and the
+    // name is a NUL-terminated string valid for the call.
+    let set = unsafe { SetPropA(hwnd, KEPT_COMMANDS.as_ptr(), 1) };
+    assert!(set != 0, "SetPropA failed");
+}
+
+/// How many commands the window's procedure kept since [`keep_commands`].
+#[must_use]
+pub fn kept_commands(hwnd: usize) -> usize {
+    // SAFETY: as in `keep_commands`.
+    unsafe { GetPropA(hwnd, KEPT_COMMANDS.as_ptr()) }.saturating_sub(1)
+}
+
+/// Count a command of a window under [`keep_commands`]; `false` for any other window.
+fn keep_command(hwnd: usize) -> bool {
+    // SAFETY: Win32 thunk; the window is the one receiving the message and
+    // the name is a NUL-terminated string valid for the call.
+    let count = unsafe { GetPropA(hwnd, KEPT_COMMANDS.as_ptr()) };
+    // SAFETY: as above.
+    count != 0 && unsafe { SetPropA(hwnd, KEPT_COMMANDS.as_ptr(), count + 1) } != 0
+}
+
+/// `ShowWindow(SW_MINIMIZE)`: minimise `hwnd` and activate the next window.
+pub fn minimize_window(hwnd: usize) {
+    const SW_MINIMIZE: i32 = 6;
+    // SAFETY: Win32 thunk; `hwnd` is a window this process created. The
+    // return value is the previous visibility, not a failure.
+    unsafe { ShowWindow(hwnd, SW_MINIMIZE) };
+}
+
 /// `ShowWindow`: show `hwnd` without activating it, or hide it.
 pub fn show_window(hwnd: usize, visible: bool) {
     const SW_HIDE: i32 = 0;
@@ -2234,6 +2289,32 @@ pub fn capture_mouse(hwnd: usize, captured: bool) -> usize {
     }
     // SAFETY: reads the calling thread's capture owner, without dereferencing it.
     unsafe { GetCapture() }
+}
+
+/// Clip the cursor to `rect`, read back the clip user32 made of it, and end the clip.
+///
+/// # Panics
+///
+/// Panics if a call fails.
+#[must_use]
+pub fn cursor_clip_made_of(rect: Rect) -> Rect {
+    let mut clip = Rect {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    // SAFETY: Win32 thunk; `rect` is an owned `RECT` the call only reads.
+    let clipped = unsafe { ClipCursor(&raw const rect) };
+    // SAFETY: Win32 thunk; `clip` is an owned `RECT` the call fills.
+    let read = unsafe { GetClipCursor(&raw mut clip) };
+    // SAFETY: Win32 thunk; null ends the clip.
+    let ended = unsafe { ClipCursor(core::ptr::null()) };
+    assert!(
+        clipped != 0 && read != 0 && ended != 0,
+        "ClipCursor({rect:?}): {clipped}, GetClipCursor: {read}, ClipCursor(NULL): {ended}",
+    );
+    clip
 }
 
 /// Bring a visible probe window to the foreground.

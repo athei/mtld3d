@@ -21,7 +21,7 @@
   device.c:4336 count=2
   device.c:4416 count=1
   device.c:4420 count=2
-  device.c:4428 count=2
+  device.c:4428 count=1
   device.c:4471 count=1
   device.c:4476 count=1
   device.c:4483 count=2
@@ -219,7 +219,7 @@
   device.c:4336 count=2
   device.c:4416 count=1
   device.c:4420 count=2
-  device.c:4428 count=2
+  device.c:4428 count=1
   device.c:4471 count=1
   device.c:4476 count=1
   device.c:4483 count=2
@@ -387,7 +387,7 @@
   device.c:4336 count=2
   device.c:4416 count=1
   device.c:4420 count=2
-  device.c:4428 count=2
+  device.c:4428 count=1
   device.c:4471 count=1
   device.c:4476 count=1
   device.c:4483 count=2
@@ -524,7 +524,7 @@
   device.c:4336 count=2
   device.c:4416 count=1
   device.c:4420 count=2
-  device.c:4428 count=2
+  device.c:4428 count=1
   device.c:4471 count=1
   device.c:4476 count=1
   device.c:4483 count=2

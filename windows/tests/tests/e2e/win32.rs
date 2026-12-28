@@ -29,6 +29,7 @@ mod export_prologues;
 mod fault_report;
 mod file_version;
 mod forwarded_exports;
+mod fullscreen_display;
 mod implicit_surface;
 mod kept_view_display;
 mod lock_lifetime;
