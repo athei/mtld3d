@@ -72,7 +72,8 @@ def write_run(d, case="full_120hz", rate=120.0, display=120.0, warm=12, measured
         if change and change[0] == seq:
             lines.append(f"[T INFO  mtld3d::unix] present: 'Built-in Retina Display' display at "
                          f"{change[1]:.5f} Hz (was {display:.5f} Hz)")
-        lines.append(f"[T TRACE mtld3d::unix::present] clock: seq={seq} tick_us={tick} late_us=10 released")
+        lines.append(f"[T TRACE mtld3d::unix::present] clock: seq={seq} tick_us={tick} late_us=10 released "
+                     "ahead_us=60000")
         if kind == "released-only":
             continue
         shown = "shown" if kind.startswith("shown") else kind

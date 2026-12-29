@@ -1310,9 +1310,12 @@ fn release_at_tick(
     inner.flags.insert(PresenterFlags::HOLD);
     drop(inner);
     state.submit_cv.notify_all();
+    let ahead = packet.as_ref().map_or(Duration::ZERO, |packet| {
+        tick.saturating_duration_since(packet.ready_at)
+    });
     drop(packet);
     if hold_until(state, tick) {
-        clock::trace(seq, tick, outcome.err().unwrap_or("released"));
+        clock::trace_release(seq, tick, ahead, outcome);
     }
     drop(mark);
     state.lock().flags.remove(PresenterFlags::HOLD);
