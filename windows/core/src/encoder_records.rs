@@ -200,8 +200,7 @@ record!(ReadDeviceBufferRecord {
 record!(ReadColorToMemoryRecord {
     color_handle: u64,
     texture_id: u64,
-    destination: u64,
-    length: u64,
+    page: GuestPageDescriptor,
     reply: u64,
     level: u32,
     slice: u32,
@@ -212,6 +211,10 @@ record!(ReadColorToMemoryRecord {
     logical_height: u32,
     reserved: u32
 });
+const _: () = {
+    assert!(size_of::<ReadColorToMemoryRecord>() == 112);
+    assert!(align_of::<ReadColorToMemoryRecord>() == 8);
+};
 record!(QueryRecord {
     generation: u64,
     descriptor: GuestQueryDescriptor

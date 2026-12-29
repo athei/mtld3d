@@ -684,10 +684,11 @@ pub struct ReadDeviceBufferOp {
 /// A `GetRenderTargetData` into a system-memory surface's memory, in frame order.
 ///
 /// The encoder resolves the source (`color_handle`, or the texture `texture_id`
-/// names when that is zero), wraps `dst_ptr` / `dst_len` in a Metal buffer and
-/// queues the copy in the ordered blit stream after the current pass. `done`
-/// reads 1 once the copy is queued and 0 when it was refused; the submission
-/// stores 0 into it if it cannot encode the copy.
+/// names when that is zero), wraps `pages` in a Metal buffer and queues the
+/// copy in the ordered blit stream after the current pass. `done` reads 1 once
+/// the copy is queued and 0 when it was refused; the submission stores 0 into
+/// it if it cannot encode the copy. `pages` is leased to the encoder, which
+/// gives it back once the buffer over it is destroyed.
 pub struct ReadColorToMemoryOp {
     pub done: ReplyBool,
     pub color_handle: u64,
@@ -700,8 +701,7 @@ pub struct ReadColorToMemoryOp {
     /// The source texture's logical extent, which `level` is measured against.
     pub logical_width: u32,
     pub logical_height: u32,
-    pub dst_ptr: u64,
-    pub dst_len: u64,
+    pub pages: Arc<PageBox>,
 }
 
 pub struct AdoptProgramOp {

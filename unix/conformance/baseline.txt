@@ -7,7 +7,7 @@
 #         "  <file>.c:<line> count=<n>". A leg of the form
 #         "<arch>+scale" is the run at render.scale = 0.75.
 
-[i686/device] crash=1
+[i686/device] crash=0
   device.c:3681 count=2
   device.c:3696 count=2
   device.c:4215 count=2
@@ -57,7 +57,6 @@
   device.c:12819 count=636
   device.c:14946 count=1
   device.c:15218 count=1
-  device.c:15399 count=1
 [i686/visual] crash=0
   visual.c:3919 count=1
   visual.c:3921 count=1
@@ -205,7 +204,7 @@
   d3d8/visual.c:12242 count=5
   d3d8/visual.c:12778 count=7
 [i686/d3d8-stateblock] crash=0
-[i686+scale/device] crash=1
+[i686+scale/device] crash=0
   device.c:3681 count=2
   device.c:3696 count=2
   device.c:4215 count=2
@@ -255,7 +254,6 @@
   device.c:12819 count=636
   device.c:14946 count=1
   device.c:15218 count=1
-  device.c:15399 count=1
 [i686+scale/visual] crash=0
   visual.c:199 count=8
   visual.c:3919 count=1
