@@ -113,25 +113,21 @@ noted_release() {
     printf '%s\n' "$noted"
 }
 
-# plugin.conf of the installed version, with the "Update" row when a newer
-# release is noted.
+# plugin.conf of the installed version. When a newer release is noted, the
+# "Updates" row, which follows the marker, names it and offers to install it.
 render_plugin() {
+    noted=$(noted_release) || noted=
     row=
-    if noted=$(noted_release); then
-        row="[NOTPROTON_MTLD3D_UPDATE]
-label       = Update
-description = mtld3d $noted is available. The button asks before it installs it.
-group       = Graphics: mtld3d ($installed)
-depends     = NOTPROTON_MTLD3D
-type        = button
-button      = Update to $noted
-run         = Library/Application Support/notproton/mtld3d/current/update.sh"
-    fi
     while IFS= read -r line || [ -n "$line" ]; do
+        case $line in
+        '#@UPDATE@') row=$noted ;;
+        '') row= ;;
+        'description '*)
+            [ -z "$row" ] || line="description = mtld3d $row is available. The button asks before it installs it."
+            ;;
+        'button '*) [ -z "$row" ] || line="button      = Update to $row" ;;
+        esac
         printf '%s\n' "$line"
-        if [ "$line" = '#@UPDATE@' ] && [ -n "$row" ]; then
-            printf '\n%s\n' "$row"
-        fi
     done <"$BASE/current/plugin.conf"
 }
 

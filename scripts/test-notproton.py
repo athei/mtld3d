@@ -312,7 +312,7 @@ class PluginTest(unittest.TestCase):
         }
 
     def assert_works(self, version, row=None):
-        """NotProton finds all of `version`, and the Update row names `row`."""
+        """NotProton finds all of `version`, and the Updates row offers `row`, or a check without one."""
         self.assertEqual(os.readlink(self.base / "current"), version)
         for name, source in BINARIES.items():
             text = (self.base / "current" / name).read_text()
@@ -329,11 +329,16 @@ class PluginTest(unittest.TestCase):
         order = list(found)
         self.assertEqual(order[:1] + order[-2:], ["NOTPROTON_MTLD3D", "NOTPROTON_MTLD3D_CHECK", "NOTPROTON_MTLD3D_ABOUT"])
         self.assertNotIn("@VERSION@", plugin)
-        self.assertEqual("NOTPROTON_MTLD3D_UPDATE" in found, row is not None)
-        if row:
-            update = dict(found["NOTPROTON_MTLD3D_UPDATE"])
-            self.assertEqual(update["button"], f"Update to {row}")
-            self.assertIn(f"mtld3d {row} is available.", update["description"])
+        buttons = {name: dict(fields)["button"] for name, fields in found.items() if "button" in dict(fields)}
+        self.assertEqual(
+            buttons,
+            {
+                "NOTPROTON_MTLD3D_CHECK": f"Update to {row}" if row else "Check for updates",
+                "NOTPROTON_MTLD3D_ABOUT": "Open on GitHub",
+            },
+        )
+        description = dict(found["NOTPROTON_MTLD3D_CHECK"])["description"]
+        self.assertEqual(f"mtld3d {row} is available." in description, row is not None)
         self.assertEqual(self.other_files(), self.others)
         self.assertEqual(list(self.base.glob(".work.*")), [])
         self.assertEqual(list(self.temporary.iterdir()), [])
@@ -511,7 +516,7 @@ class PluginTest(unittest.TestCase):
         question = f"ask mtld3d {NEW} is available. You have {OLD}. Install it now?"
         self.wait_for(question)
         requests = list(self.server.requests)
-        self.assertEqual(self.command("button", "400", "NOTPROTON_MTLD3D_UPDATE", "0").wait(5), 0)
+        self.assertEqual(self.command("button", "400", "NOTPROTON_MTLD3D_CHECK", "0").wait(5), 0)
         self.wait_for("front")
         self.game_ends()
         self.assertEqual(self.shown()[-2:], [question, "front"])
@@ -748,7 +753,7 @@ class ArchiveTest(unittest.TestCase):
         self.assertEqual(text[confs[0]], text[f"{folder}/variant.conf"])
         self.assertEqual(text[confs[1]], text[f"{folder}/plugin.conf"])
         self.assertNotIn(b"@VERSION@", text[confs[1]])
-        self.assertEqual(text[confs[1]].count(b"\n#@UPDATE@\n"), 1)
+        self.assertEqual(text[confs[1]].count(b"\n#@UPDATE@\n[NOTPROTON_MTLD3D_CHECK]\n"), 1)
         found = rows(text[confs[1]].decode())
         main = dict(found["NOTPROTON_MTLD3D"])
         self.assertEqual(main["label"], "Enable mtld3d")

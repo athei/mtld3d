@@ -632,7 +632,7 @@ release to release:
   `variants/mtld3d.conf`, and `INSTALL.txt` for people who open the archive,
   and no other file;
 - the files `release_is_whole` in `update.sh` asks for;
-- the `#@UPDATE@` line of `plugin.conf`;
+- the `#@UPDATE@` line of `plugin.conf`, right before the "Updates" row;
 - the ids in brackets, by which NotProton keeps a game's settings and its
   copy of the Wine files.
 
