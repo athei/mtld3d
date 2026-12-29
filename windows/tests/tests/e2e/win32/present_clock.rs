@@ -1,14 +1,25 @@
 //! Presents released on `present.clock`.
 //!
 //! A shown window whose device presents at `ONE` under `present.clock=50`
-//! has each present released on the presenter's 50 Hz clock, so `Present`
-//! returns 20 ms apart whatever the display's rate; at `TWO` the clock runs
-//! at half the rate, 40 ms apart. `IMMEDIATE` is not clocked. The workload
-//! runs in a child with a private log and reads back the clock line the
-//! attachment logged for each window and the drawables the show thread
-//! acquired for it. A window that acquires no drawable (a locked screen, or
-//! a display that shows no window) is timed all the same, with a note: its
+//! has each present released on the presenter's 50 Hz clock, 20 ms apart
+//! whatever the display's rate; at `TWO` the clock runs at half the rate,
+//! 40 ms apart. `IMMEDIATE` is not clocked. The workload runs in a child
+//! with a private log and reads back the clock line the attachment logged
+//! for each window, the drawables the show thread acquired for it, and the
+//! tick the presenter gave each frame with how long before it the frame was
+//! ready.
+//!
+//! A machine that stalls the test, the presenter or the GPU delays single
+//! returns of `Present` by any amount, and a frame it makes ready late
+//! rightly takes a later tick. So the ticks are judged frame by frame, and
+//! the returns by what a stall leaves alone: none comes before the tick it
+//! waits for. A window that acquires no drawable (a locked screen, or a
+//! display that shows no window) is judged all the same, with a note: its
 //! frames are held to their ticks unshown.
+//!
+//! Not covered: a hold that ends late while the ticks are right, since a
+//! stall looks the same. One that ends 10 ms late on every second frame at
+//! 50 Hz passes.
 
 use std::time::{Duration, Instant};
 
@@ -21,48 +32,51 @@ use mtld3d_types::{
 };
 
 use crate::{
-    device::{DRAWABLE_LOG_FILTER, logged_lines, run_in_private_log_child, running_as},
+    device::{await_logged_lines, logged_lines, run_in_private_log_child, running_as},
     win32::device::per_process_window_origin,
 };
 
 /// The name the workload child runs under.
 const CHILD_NAME: &str = "present-clock.exe";
 
+/// The child's log filter: the present target's trace carries a line per released frame.
+const CLOCK_LOG_FILTER: &str = "warn,mtld3d::unix=info,mtld3d::unix::present=trace";
+
 /// The configuration entry every window of the workload runs under.
 const CLOCK_ENTRY: &str = "present.clock=50";
 
-/// Presents before the timed ones, so the window is on screen and its clock has started.
-const WARMUP: u32 = 15;
+/// The field only the presenter's line of a released frame carries.
+const AHEAD: &str = " ahead_us=";
 
-/// Timed presents per clocked window.
-const PRESENTS: u32 = 100;
+/// Presents before the judged ones, so the window is on screen and its clock has started.
+const WARMUP: usize = 15;
 
-/// Timed intervals over [`LONG_INTERVAL_PERIODS`] periods a clocked window may have.
+/// Periods without a present before the judged ones, after which no frame is left in flight.
 ///
-/// A stall of the test thread or the presenter gives one long interval
-/// however long it lasts, and the presents queued behind it return early by
-/// up to about two periods: the mean of the hundred rises by the stall less
-/// that, this count by one. Hosted runners stall a run now and then; five in
-/// a hundred lets a run through that a few stalls hit. A burst of them within
-/// a second can fill the count while the median holds, so a run that fails
-/// the count alone is timed once more on the same window, and the second run
-/// decides. A clock that skips one tick in ten gives about ten intervals of
-/// two periods in every run and fails both.
-const LONG_INTERVALS_ALLOWED: usize = 5;
+/// The first judged frames are then ready right after their calls, which
+/// [`assert_no_early_return`] needs of one frame.
+const IDLE_PERIODS: u32 = 5;
 
-/// Periods past which an interval counts towards [`LONG_INTERVALS_ALLOWED`].
-///
-/// A skipped tick gives two periods give or take the timer's jitter, a few
-/// milliseconds, so it always counts. A late wake the presenter recovers
-/// from stays below: about one and a half periods at most for a test process
-/// in the background.
-const LONG_INTERVAL_PERIODS: f64 = 1.75;
-
-/// The slowest presents a pace report names.
-const SLOWEST_REPORTED: usize = 5;
+/// Judged presents per clocked window.
+const PRESENTS: usize = 100;
 
 /// Presents of the `IMMEDIATE` window, which only has to show it is not clocked.
-const IMMEDIATE_PRESENTS: u32 = 30;
+const IMMEDIATE_PRESENTS: usize = 30;
+
+/// The frames a `Present` runs ahead of the clock: the default frame latency.
+const FRAME_LATENCY: usize = 3;
+
+/// The frames that have to be ready before the tick ahead of theirs.
+///
+/// Such a frame waited for the clock and nothing else. A `Present` that keeps
+/// up with the clock runs [`FRAME_LATENCY`] frames ahead of it, so all but
+/// the first frame after a longer stall are; one that is slower than the
+/// clock, by whatever holds it, has only a few (2 to 7 measured). A quarter
+/// leaves room for a stall before three frames in four.
+const MIN_HELD: usize = PRESENTS / 4;
+
+/// How far a logged time may lie off: the log's whole microseconds and two clocks read in turn.
+const TOLERANCE: Duration = Duration::from_micros(100);
 
 /// A shown window under a 50 Hz clock presents 20 ms apart at `ONE`, 40 ms at `TWO`.
 #[test]
@@ -76,7 +90,7 @@ fn a_present_clock_paces_one_and_two_and_leaves_immediate_alone() {
     // the child runs.
     let mode = Harness::factory_only();
     mode.hold_display_mode();
-    run_in_private_log_child(CHILD_NAME, DRAWABLE_LOG_FILTER);
+    run_in_private_log_child(CHILD_NAME, CLOCK_LOG_FILTER);
 }
 
 fn workload() {
@@ -107,13 +121,13 @@ fn shown_window(interval: u32) -> Harness {
     h
 }
 
-/// Pump, clear and present once; how long the `Present` call took.
-fn present(h: &Harness) -> Duration {
+/// Pump, clear and present once; when `Present` was called.
+fn present(h: &Harness) -> Instant {
     assert!(h.pump(), "the window's thread got no WM_QUIT");
     assert_eq!(h.clear_target(0xFF20_4060), D3D_OK);
-    let call = Instant::now();
+    let called = Instant::now();
     assert_eq!(h.present(), D3D_OK);
-    call.elapsed()
+    called
 }
 
 /// The clock lines the attachment logged for `hwnd`.
@@ -121,39 +135,38 @@ fn clock_lines(hwnd: usize) -> Vec<String> {
     logged_lines(&format!("window {hwnd:#x} clocked at"))
 }
 
-/// Time a window's presents at `interval` against `period`.
+/// Present into a window at `interval` and judge its frames against `period`.
 ///
-/// The clock line has to name `rate_hz`, the median interval has to be
-/// within 5 % of `period`, at most [`LONG_INTERVALS_ALLOWED`] intervals may
-/// be longer than [`LONG_INTERVAL_PERIODS`] periods, and the mean may not be
-/// shorter than `period` by more than 5 %. A stall lengthens one interval and
-/// the presents queued behind it return early, so it raises the mean, adds
-/// one to the count and leaves the median alone; a clock that runs fast
-/// lowers the mean, one that runs more than 5 % slow moves the median, and
-/// one that skips ticks fills the count. A run that passes the median and
-/// the mean and fails only the count is timed once more and the second run
-/// decides; a failure then reports both runs. A failure names the
-/// [`SLOWEST_REPORTED`] slowest presents. A frame the show thread cannot show
-/// is held to its tick all the same, so the pace holds without a drawable; a
-/// window that acquired none (a locked screen, or a display that shows no
-/// window) gets a note that its frames were not shown.
+/// The clock line has to name `rate_hz`, and the frames after the warm-up
+/// have to pass [`assert_ticks`] and [`assert_no_early_return`]. A window that
+/// acquired no drawable gets a note that its frames were not shown.
 fn assert_clock_pace(interval: u32, rate_hz: u32, period: Duration) {
+    // The windows before this one logged a line for each of their presents.
+    let earlier = logged_lines(AHEAD).len();
     let h = shown_window(interval);
     for _ in 0..WARMUP {
         present(&h);
     }
-    let long_bound = period.mul_f64(LONG_INTERVAL_PERIODS);
-    let first = TimedRun::time(&h);
-    let (run, earlier) = if first.in_pace(period) && first.long(long_bound) > LONG_INTERVALS_ALLOWED
-    {
-        let report = first.report(rate_hz, period, drawables(h.hwnd()));
-        (TimedRun::time(&h), format!("; timed again after {report}"))
-    } else {
-        (first, String::new())
-    };
+    std::thread::sleep(period * IDLE_PERIODS);
+    let start = Instant::now();
+    let calls: Vec<PresentCall> = (0..PRESENTS)
+        .map(|_| {
+            let called = present(&h).duration_since(start);
+            PresentCall {
+                called,
+                returned: start.elapsed(),
+            }
+        })
+        .collect();
+    let frames: Vec<ReleasedFrame> = await_logged_lines(AHEAD, earlier + WARMUP + PRESENTS)
+        .iter()
+        .skip(earlier + WARMUP)
+        .map(|line| ReleasedFrame::parse(line))
+        .collect();
+    assert_eq!(frames.len(), PRESENTS, "one line for each present");
+
     let hwnd = h.hwnd();
-    let drawables = drawables(hwnd);
-    if drawables == 0 {
+    if logged_lines(&format!("drawable acquired on window {hwnd:#x} for")).is_empty() {
         eprintln!(
             "{rate_hz} Hz: the shown window acquired no drawable (a locked screen, or a display \
              that shows no window); its frames were held to their ticks unshown"
@@ -166,124 +179,119 @@ fn assert_clock_pace(interval: u32, rate_hz: u32, period: Duration) {
             .any(|line| line.contains(&format!("clocked at {rate_hz} Hz"))),
         "no clock line at {rate_hz} Hz for window {hwnd:#x}: {clocked:?}"
     );
-    let report = format!("{}{earlier}", run.report(rate_hz, period, drawables));
-    let median = run.median();
-    assert!(
-        median >= period.mul_f64(0.95) && median <= period.mul_f64(1.05),
-        "{report}: the median is off"
-    );
-    assert!(
-        run.long(long_bound) <= LONG_INTERVALS_ALLOWED,
-        "{report}: more than {LONG_INTERVALS_ALLOWED} intervals are longer than \
-         {LONG_INTERVAL_PERIODS} periods"
-    );
-    assert!(
-        run.mean() >= period.mul_f64(0.95),
-        "{report}: the mean is shorter than the period"
-    );
+    assert_ticks(&frames, rate_hz, period);
+    assert_no_early_return(&frames, &calls, rate_hz);
 }
 
-/// The drawables the show thread acquired for `hwnd` so far.
-fn drawables(hwnd: usize) -> usize {
-    logged_lines(&format!("drawable acquired on window {hwnd:#x} for")).len()
+/// A judged `Present` on the test's clock, counted from before the first one.
+struct PresentCall {
+    called: Duration,
+    returned: Duration,
 }
 
-/// [`PRESENTS`] presents into one window, timed.
-struct TimedRun {
-    /// When each present returned, after the first one was called.
-    returned: Vec<Duration>,
-    /// How long each `Present` call took; the rest of its interval was the test's pump and clear.
-    in_present: Vec<Duration>,
-    /// The interval each present ended: from the previous one's return, the first from its call.
-    intervals: Vec<Duration>,
-    /// `intervals`, shortest first.
-    sorted: Vec<Duration>,
+/// A clocked frame as the presenter logged it when its hold ended.
+#[derive(Debug)]
+struct ReleasedFrame {
+    /// The frame's tick, as host time.
+    tick: Duration,
+    /// How long before its tick the frame was ready.
+    ahead: Duration,
 }
 
-impl TimedRun {
-    /// Present [`PRESENTS`] times into `h`'s window.
-    fn time(h: &Harness) -> Self {
-        let start = Instant::now();
-        let (in_present, returned): (Vec<Duration>, Vec<Duration>) =
-            (0..PRESENTS).map(|_| (present(h), start.elapsed())).unzip();
-        let intervals: Vec<Duration> = returned
-            .iter()
-            .scan(Duration::ZERO, |last, &at| {
-                let interval = at.saturating_sub(*last);
-                *last = at;
-                Some(interval)
-            })
-            .collect();
-        let mut sorted = intervals.clone();
-        sorted.sort_unstable();
+impl ReleasedFrame {
+    fn parse(line: &str) -> Self {
+        let micros = |field: &str| {
+            line.split_once(field)
+                .and_then(|(_, rest)| rest.split_whitespace().next())
+                .and_then(|value| value.parse().ok())
+                .map_or_else(
+                    || panic!("no number at {field:?} in {line:?}"),
+                    Duration::from_micros,
+                )
+        };
         Self {
-            returned,
-            in_present,
-            intervals,
-            sorted,
+            tick: micros(" tick_us="),
+            ahead: micros(AHEAD),
         }
     }
+}
 
-    fn mean(&self) -> Duration {
-        self.intervals.iter().sum::<Duration>() / PRESENTS
+/// Every frame took the first tick free when it was ready, on one schedule of `period`.
+///
+/// A tick lies a whole number of periods after the first one, so a clock that
+/// runs slow or fast, or starts over, leaves the schedule. No two frames
+/// share a tick. A frame more than one period after the one before was ready
+/// only after the tick ahead of its own, so a clock that skips a tick a frame
+/// was ready for fails however long a stall made other frames wait. At least
+/// [`MIN_HELD`] frames have to have been ready before the tick ahead of
+/// theirs, or `Present` did not keep up with the clock.
+fn assert_ticks(frames: &[ReleasedFrame], rate_hz: u32, period: Duration) {
+    let first = frames[0].tick;
+    let mut held = 0;
+    for (index, pair) in frames.windows(2).enumerate() {
+        let frame = &pair[1];
+        let step = frame.tick.saturating_sub(pair[0].tick);
+        let name = format!(
+            "{rate_hz} Hz: frame {} of {PRESENTS}, ready {:?} before its tick, {step:?} after \
+             the tick before",
+            index + 2,
+            frame.ahead
+        );
+        let elapsed = frame.tick.saturating_sub(first);
+        let periods = (elapsed.as_secs_f64() / period.as_secs_f64()).round();
+        assert!(
+            elapsed.abs_diff(period.mul_f64(periods)) <= TOLERANCE,
+            "{name}: {elapsed:?} after the first tick is no multiple of {period:?}"
+        );
+        assert!(
+            step + TOLERANCE >= period,
+            "{name}: two frames on one tick of {period:?}"
+        );
+        assert!(
+            step <= period + TOLERANCE || frame.ahead < period + TOLERANCE,
+            "{name}: the clock skipped a tick of {period:?} the frame was ready for"
+        );
+        if frame.ahead >= step {
+            held += 1;
+        }
     }
+    assert!(
+        held >= MIN_HELD,
+        "{rate_hz} Hz: {held} of {PRESENTS} frames were ready before the tick ahead of theirs, \
+         expected {MIN_HELD}: Present is slower than the clock; {frames:?}"
+    );
+}
 
-    fn median(&self) -> Duration {
-        self.sorted[self.sorted.len() / 2]
-    }
-
-    /// How many intervals are longer than `bound`.
-    fn long(&self, bound: Duration) -> usize {
-        self.intervals.iter().filter(|&&i| i > bound).count()
-    }
-
-    /// Whether the median is within 5 % of `period` and the mean no more than 5 % short of it.
-    fn in_pace(&self, period: Duration) -> bool {
-        let median = self.median();
-        median >= period.mul_f64(0.95)
-            && median <= period.mul_f64(1.05)
-            && self.mean() >= period.mul_f64(0.95)
-    }
-
-    /// The run's pace against `period`, the window's `drawables` and the slowest presents.
-    fn report(&self, rate_hz: u32, period: Duration, drawables: usize) -> String {
-        let long_bound = period.mul_f64(LONG_INTERVAL_PERIODS);
-        format!(
-            "{rate_hz} Hz: presents {:?} apart (median {:?}, p10 {:?}, p90 {:?}) against \
-             {period:?}, {} longer than {long_bound:?}; {drawables} drawables acquired; slowest: \
-             {}",
-            self.mean(),
-            self.median(),
-            self.sorted[self.sorted.len() / 10],
-            self.sorted[self.sorted.len() * 9 / 10],
-            self.long(long_bound),
-            self.slowest(),
-        )
-    }
-
-    /// The [`SLOWEST_REPORTED`] longest intervals, slowest first.
-    ///
-    /// Each names its present, counted from 1 among the run's, the interval
-    /// that ended with it, how much of that the `Present` call took, and when
-    /// it returned after the run's first present was called, so a failure
-    /// says when the stall was and whether `Present` or the test's own pump
-    /// and clear took it.
-    fn slowest(&self) -> String {
-        let mut order: Vec<usize> = (0..self.intervals.len()).collect();
-        order.sort_unstable_by_key(|&index| core::cmp::Reverse(self.intervals[index]));
-        order
-            .iter()
-            .take(SLOWEST_REPORTED)
-            .map(|&index| {
-                format!(
-                    "present {} took {:?} ({:?} in Present) and returned at {:?}",
-                    index + 1,
-                    self.intervals[index],
-                    self.in_present[index],
-                    self.returned[index]
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(", ")
+/// No `Present` returned before the tick of the frame [`FRAME_LATENCY`] presents back.
+///
+/// The ticks are host time and the calls the test's own, so the ticks are
+/// placed on the test's clock first. A frame is ready after its `Present` was
+/// called, so its tick lies at least `ahead` after the call; every frame
+/// gives such a bound for the whole schedule, and the latest one holds. It
+/// places the ticks too early by the shortest time a frame took from the call
+/// to being ready, and never too late: a stall makes that time longer and a
+/// return later, so it cannot fail this check. A frame behind others is ready
+/// up to a period after its call, since the one before has to be committed
+/// first; the first frames after [`IDLE_PERIODS`] are ready well under a
+/// millisecond after theirs, so a hold that ends a millisecond early on a
+/// single frame fails.
+fn assert_no_early_return(frames: &[ReleasedFrame], calls: &[PresentCall], rate_hz: u32) {
+    let after_first = |frame: &ReleasedFrame| frame.tick.saturating_sub(frames[0].tick);
+    let first_tick = frames
+        .iter()
+        .zip(calls)
+        .map(|(frame, call)| (call.called + frame.ahead).saturating_sub(after_first(frame)))
+        .max()
+        .expect("a judged frame");
+    for (index, (call, frame)) in calls.iter().skip(FRAME_LATENCY).zip(frames).enumerate() {
+        let tick = first_tick + after_first(frame);
+        assert!(
+            call.returned + TOLERANCE >= tick,
+            "{rate_hz} Hz: present {} of {PRESENTS} returned {:?} before the tick it waits for, \
+             at {:?}",
+            index + FRAME_LATENCY + 1,
+            tick.saturating_sub(call.returned),
+            call.returned
+        );
     }
 }

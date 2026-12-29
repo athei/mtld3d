@@ -30,7 +30,7 @@ use std::{
     collections::VecDeque,
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak},
     thread::{self, JoinHandle},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use block2::RcBlock;
@@ -511,6 +511,23 @@ pub fn trace(seq: u64, tick: Instant, outcome: &str) {
         "clock: seq={seq} tick_us={} late_us={} {outcome}",
         host_seconds_to_ns(host_seconds_at(tick, now, host_now)) / 1000,
         now.saturating_duration_since(tick).as_micros(),
+    );
+}
+
+/// The trace line of a clocked frame whose hold ended, with how long before its tick it was ready.
+///
+/// `ahead` (`ahead_us`) tells a tick the clock skipped from one that passed
+/// before the frame was ready: a frame ready a whole period before its tick
+/// could have taken the tick before, unless the previous frame had it.
+pub fn trace_release(seq: u64, tick: Instant, ahead: Duration, outcome: Result<(), &'static str>) {
+    if !log::log_enabled!(target: command::PRESENT_LOG_TARGET, log::Level::Trace) {
+        return;
+    }
+    let outcome = outcome.err().unwrap_or("released");
+    trace(
+        seq,
+        tick,
+        &format!("{outcome} ahead_us={}", ahead.as_micros()),
     );
 }
 

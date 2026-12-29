@@ -31,6 +31,12 @@ const RATE_TOLERANCE: f64 = 50e-6;
 /// and 2.5 ms later to the screen.
 const CLOCK_SHOW_HEADROOM: Duration = Duration::from_millis(4);
 
+/// How far apart the two reads of a clock pair may lie: a pair nothing interrupted is closer.
+const CLOCK_PAIR_GAP: Duration = Duration::from_micros(10);
+
+/// The most pairs [`closest_pair`] reads for one no wider than [`CLOCK_PAIR_GAP`].
+const CLOCK_PAIR_READS: u32 = 4;
+
 /// Drawables the layer hands out before one has to come back from the display.
 ///
 /// Three explicit drawables; two starves at 120 Hz under jitter. The count is
@@ -208,9 +214,15 @@ impl PresentClock {
 /// The current moment on the presenter's clock and as a `CACurrentMediaTime` host time.
 ///
 /// Read back to back, so an `Instant` converts to host time through the pair
-/// ([`host_seconds_at`]).
+/// ([`host_seconds_at`]). A thread descheduled between the two reads would
+/// shift every time converted through them by as long, so [`closest_pair`]
+/// reads them again.
 pub fn host_clock_now() -> (Instant, f64) {
-    (Instant::now(), objc2_quartz_core::CACurrentMediaTime())
+    closest_pair(|| {
+        let now = Instant::now();
+        let host_now = objc2_quartz_core::CACurrentMediaTime();
+        (now.elapsed(), (now, host_now))
+    })
 }
 
 /// `at` as a `CACurrentMediaTime` host time, through one moment `now` read as `host_now`.
@@ -484,6 +496,24 @@ pub fn apply_drawable_size(layer: &objc2_quartz_core::CAMetalLayer, size: (u32, 
     CATransaction::setDisableActions(true);
     layer.setDrawableSize(CGSize { width, height });
     CATransaction::commit();
+}
+
+/// The first pair `read` gives no wider than [`CLOCK_PAIR_GAP`], else the closest one.
+///
+/// `read` gives a pair with how long reading it took, and is called at most
+/// [`CLOCK_PAIR_READS`] times.
+fn closest_pair<T>(mut read: impl FnMut() -> (Duration, T)) -> T {
+    let (mut gap, mut closest) = read();
+    for _ in 1..CLOCK_PAIR_READS {
+        if gap <= CLOCK_PAIR_GAP {
+            break;
+        }
+        let (again_gap, again) = read();
+        if again_gap < gap {
+            (gap, closest) = (again_gap, again);
+        }
+    }
+    closest
 }
 
 /// A size in points at `scale`, rounded to whole pixels and saturated to `u32`.
