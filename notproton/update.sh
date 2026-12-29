@@ -14,8 +14,8 @@
 #   plugins/mtld3d.conf      copies of plugin.conf and variant.conf of that
 #   variants/mtld3d.conf     folder, which reach its files through `current`
 #
-# The archive also holds INSTALL.txt for people who open it, which is not
-# installed.
+# An update takes only its version's folder out of the archive. The rest of it is
+# for an install by hand.
 #
 # Moving `current` is the one step that installs a release: until then nothing
 # the installed version uses has changed, and afterwards the new one is whole.
@@ -23,7 +23,7 @@
 #
 # The version, the digest and the archive come from the network. The version
 # has to look like one before it goes into a path or a URL, and the archive has
-# to match the digest and hold nothing but the plugin before any of it is used.
+# to match the digest and its folder hold nothing but files before any is used.
 
 API=https://api.github.com/repos/athei/mtld3d/releases/latest
 DOWNLOADS=https://github.com/athei/mtld3d/releases/download
@@ -222,39 +222,33 @@ check_is_due() {
     [ "$last" -gt "$now" ] || [ $((now - last)) -ge "$CHECK_INTERVAL" ]
 }
 
-# Whether the archive $1 holds release $2 and nothing else: regular files and
-# folders of the plugin under plain names, one symlink, `current`, to the
-# release, and no more than the size limit. `tar -tv` prints a symlink as
-# `name -> target` and a hard link as `name link to target`, so an entry of any
-# other kind has another number of columns. The owners are printed as numbers,
+# Whether the folder of release $2 in the archive $1, which is all that gets
+# unpacked, holds nothing but regular files and folders under plain names, and no
+# more than the size limit. What else the archive holds does not matter, so a
+# later release can add to it. Only a name that `tar` may take for one in the
+# folder is refused anywhere: `./mtld3d`, and with it all that start with a dot.
+# A hard link has more columns than a file. The owners are printed as numbers,
 # since a name out of the archive can be blank and take a column away.
 archive_is_plugin() {
     tar --numeric-owner -tvf "$1" >"$work/list" 2>/dev/null || return 1
     LC_ALL=C awk -v version="$2" -v limit="$UNPACKED_MAX_BYTES" '
         BEGIN { folder = "mtld3d/" version "/" }
-        /^l/ {
-            if (NF != 11 || $9 != "mtld3d/current" || $10 != "->" || $11 != version) bad = 1
-            next
-        }
+        $9 ~ /^[A-Za-z0-9_-]/ && $9 !~ /^mtld3d(\/|$)/ { next }
+        $9 !~ /^mtld3d/ || $9 ~ /[^A-Za-z0-9._\/-]/ || $9 ~ /\/\./ || $9 ~ /\/\// { bad = 1; next }
+        index($9 "/", folder) != 1 { next }
         !/^[-d]/ || NF != 9 { bad = 1; next }
-        { size += $5 }
-        /^d/ && ($9 == "mtld3d/" || $9 == "plugins/" || $9 == "variants/") { next }
-        /^-/ && ($9 == "INSTALL.txt" || $9 == "plugins/mtld3d.conf" || $9 == "variants/mtld3d.conf") { next }
-        index($9, folder) != 1 { bad = 1; next }
-        $9 ~ /[^A-Za-z0-9._\/-]/ || $9 ~ /\/\./ || $9 ~ /\/\// { bad = 1 }
-        END { exit (bad || NR == 0 || size > limit) }
+        { size += $5; found = 1 }
+        END { exit (bad || !found || size > limit) }
     ' "$work/list"
 }
 
-# Whether the folder $1 is a whole release: files and folders only, and every
-# file the two .conf files lead to.
+# Whether the folder $1 can become the installed release: files and folders only,
+# and the files this script goes on with. Which others a release has is its own
+# business, as the digest already says that the archive is the released one.
 release_is_whole() {
     [ -d "$1" ] && [ ! -L "$1" ] || return 1
     [ -z "$(find "$1" ! -type f ! -type d)" ] || return 1
-    for file in stage64/d3d9.dll stage32/d3d8.dll stage32/d3d9.dll \
-        variant/aarch64-unix/mtld3d.so variant/aarch64-windows/mtld3d.dll \
-        variant/i386-windows/mtld3d.dll plugin.conf variant.conf update.sh \
-        window.js; do
+    for file in plugin.conf variant.conf update.sh; do
         [ -f "$1/$file" ] && [ -s "$1/$file" ] || return 1
     done
     [ -x "$1/update.sh" ] && sh -n "$1/update.sh" 2>/dev/null
