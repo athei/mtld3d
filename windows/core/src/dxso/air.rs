@@ -19,8 +19,8 @@ mod template;
 const MAX_INSTS: usize = 1 << 17;
 
 pub use signature::{Argument, Buffer, Output, Stage, TextureKind};
-pub use ssa::{FunctionBuilder, Value};
-pub use template::Ty;
+pub use ssa::{BlockId, FloatCompare, FunctionBuilder, IntCompare, Lod, Value};
+pub use template::{Intrinsic, Ty};
 
 /// Why a shader has no AIR.
 #[derive(Debug, PartialEq, Eq)]
@@ -93,14 +93,19 @@ impl Emitter {
         if self.builder.insts().len() > MAX_INSTS {
             return Err(AirError::TooLarge);
         }
-        self.builder.mark(&mut self.numbers);
+        let reach = self.builder.mark(&mut self.numbers);
         let room = metallib::overhead() + module::capacity(&self.builder);
         if self.out.len() < room {
             self.out.resize(room, 0);
         }
         let attributes = self.builder.attributes();
         let start = metallib::bitcode_offset(attributes);
-        let len = module::encode(&self.builder, &mut self.numbers, &mut self.out[start..]);
+        let len = module::encode(
+            &self.builder,
+            &reach,
+            &mut self.numbers,
+            &mut self.out[start..],
+        );
         let file = metallib::finish(self.builder.stage(), attributes, &mut self.out, len);
         Ok(Metallib {
             bytes: &self.out[..file.len],

@@ -18,7 +18,11 @@ enum Shape {
     Pointer(Ty, u64),
     Vector(u64, Ty),
     Array(u64, Ty),
+    /// A literal struct with the padding its members ask for.
+    Struct(&'static [Ty]),
     Named(&'static str, &'static [Ty]),
+    /// A result and its parameters.
+    Function(Ty, &'static [Ty]),
 }
 
 /// Declares [`Ty`] and the shape of each of its members.
@@ -50,9 +54,14 @@ types! {
     V3F32 = Shape::Vector(3, Ty::F32);
     V4F32 = Shape::Vector(4, Ty::F32);
     I1 = Shape::Integer(1);
+    I8 = Shape::Integer(8);
     I32 = Shape::Integer(32);
     I64 = Shape::Integer(64);
+    V2I32 = Shape::Vector(2, Ty::I32);
+    V3I32 = Shape::Vector(3, Ty::I32);
     V4I32 = Shape::Vector(4, Ty::I32);
+    V3I1 = Shape::Vector(3, Ty::I1);
+    V4I1 = Shape::Vector(4, Ty::I1);
     Void = Shape::Void;
     F32Ptr = Shape::Pointer(Ty::F32, 2);
     V2F32Ptr = Shape::Pointer(Ty::V2F32, 2);
@@ -78,6 +87,34 @@ types! {
     PsDraw = Shape::Named("struct.PsDraw", &[Ty::V4F32]);
     PsDrawPtr = Shape::Pointer(Ty::PsDraw, 2);
     SdkVersion = Shape::Array(2, Ty::I32);
+    SampledColor = Shape::Struct(&[Ty::V4F32, Ty::I8]);
+    SampledDepth = Shape::Struct(&[Ty::F32, Ty::I8]);
+    UnaryFn = Shape::Function(Ty::F32, &[Ty::F32]);
+    BinaryFn = Shape::Function(Ty::F32, &[Ty::F32, Ty::F32]);
+    TernaryFn = Shape::Function(Ty::F32, &[Ty::F32, Ty::F32, Ty::F32]);
+    Dot2Fn = Shape::Function(Ty::F32, &[Ty::V2F32, Ty::V2F32]);
+    Dot3Fn = Shape::Function(Ty::F32, &[Ty::V3F32, Ty::V3F32]);
+    Dot4Fn = Shape::Function(Ty::F32, &[Ty::V4F32, Ty::V4F32]);
+    FromIntFn = Shape::Function(Ty::F32, &[Ty::I32]);
+    ToIntFn = Shape::Function(Ty::I32, &[Ty::F32]);
+    ClampIntFn = Shape::Function(Ty::I32, &[Ty::I32, Ty::I32, Ty::I32]);
+    Any3Fn = Shape::Function(Ty::I1, &[Ty::V3I1]);
+    Any4Fn = Shape::Function(Ty::I1, &[Ty::V4I1]);
+    DiscardFn = Shape::Function(Ty::Void, &[]);
+    Sample2dFn = Shape::Function(Ty::SampledColor, &[Ty::Texture2d, Ty::Sampler, Ty::V2F32, Ty::I1, Ty::V2I32, Ty::I1, Ty::F32, Ty::F32, Ty::I32]);
+    Gradient2dFn = Shape::Function(Ty::SampledColor, &[Ty::Texture2d, Ty::Sampler, Ty::V2F32, Ty::V2F32, Ty::V2F32, Ty::F32, Ty::I1, Ty::V2I32, Ty::I32]);
+    Gather2dFn = Shape::Function(Ty::SampledColor, &[Ty::Texture2d, Ty::Sampler, Ty::V2F32, Ty::I1, Ty::V2I32, Ty::I32, Ty::I32]);
+    SampleCubeFn = Shape::Function(Ty::SampledColor, &[Ty::TextureCube, Ty::Sampler, Ty::V3F32, Ty::I1, Ty::F32, Ty::F32, Ty::I32]);
+    GradientCubeFn = Shape::Function(Ty::SampledColor, &[Ty::TextureCube, Ty::Sampler, Ty::V3F32, Ty::V3F32, Ty::V3F32, Ty::F32, Ty::I32]);
+    Sample3dFn = Shape::Function(Ty::SampledColor, &[Ty::Texture3d, Ty::Sampler, Ty::V3F32, Ty::I1, Ty::V3I32, Ty::I1, Ty::F32, Ty::F32, Ty::I32]);
+    Gradient3dFn = Shape::Function(Ty::SampledColor, &[Ty::Texture3d, Ty::Sampler, Ty::V3F32, Ty::V3F32, Ty::V3F32, Ty::F32, Ty::I1, Ty::V3I32, Ty::I32]);
+    SampleDepthFn = Shape::Function(Ty::SampledDepth, &[Ty::Depth2d, Ty::Sampler, Ty::I32, Ty::V2F32, Ty::I1, Ty::V2I32, Ty::I1, Ty::F32, Ty::F32, Ty::I32]);
+    GradientDepthFn = Shape::Function(Ty::SampledDepth, &[Ty::Depth2d, Ty::Sampler, Ty::I32, Ty::V2F32, Ty::V2F32, Ty::V2F32, Ty::F32, Ty::I1, Ty::V2I32, Ty::I32]);
+    CompareDepthFn = Shape::Function(Ty::SampledDepth, &[Ty::Depth2d, Ty::Sampler, Ty::I32, Ty::V2F32, Ty::F32, Ty::I1, Ty::V2I32, Ty::I1, Ty::F32, Ty::F32, Ty::I32]);
+    CompareGradientDepthFn = Shape::Function(Ty::SampledDepth, &[Ty::Depth2d, Ty::Sampler, Ty::I32, Ty::V2F32, Ty::F32, Ty::V2F32, Ty::V2F32, Ty::F32, Ty::I1, Ty::V2I32, Ty::I32]);
+    GatherDepthFn = Shape::Function(Ty::SampledColor, &[Ty::Depth2d, Ty::Sampler, Ty::I32, Ty::V2F32, Ty::I1, Ty::V2I32, Ty::I32]);
+    Size2dFn = Shape::Function(Ty::I32, &[Ty::Texture2d, Ty::I32]);
+    SizeDepthFn = Shape::Function(Ty::I32, &[Ty::Depth2d, Ty::I32]);
 }
 
 /// Declares [`Text`] and the string of each of its members.
@@ -186,6 +223,106 @@ texts! {
     FastMathDisable = "air.compile.fast_math_disable";
     FramebufferFetchEnable = "air.compile.framebuffer_fetch_enable";
     Metal = "Metal";
+}
+
+/// What an intrinsic does, which decides the attributes of its declaration and calls.
+enum Class {
+    /// Reads nothing but its operands.
+    Pure,
+    /// `a * b + c`, fused or not as the target prefers.
+    MulAdd,
+    /// Reads neighbouring fragments.
+    Derivative,
+    /// Ends the fragment.
+    Discard,
+    /// Samples with derivatives the hardware takes.
+    Sample,
+    /// Samples with everything given.
+    Query,
+    /// Reads the size of a texture.
+    Size,
+}
+
+/// Declares [`Intrinsic`] with the name, function type and class of each member.
+macro_rules! intrinsics {
+    ($($name:ident = $text:literal, $ty:ident, $class:ident;)+) => {
+        /// A function of the AIR library that code can call.
+        ///
+        /// The members from `Sample2d` on read a texture.
+        // Copy: a one-byte id stored in instruction records.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        #[repr(u8)]
+        pub enum Intrinsic {
+            $($name,)+
+        }
+
+        impl Intrinsic {
+            /// Every intrinsic, in id order.
+            pub const ALL: &[Self] = &[$(Self::$name,)+];
+        }
+
+        const INTRINSIC_NAMES: &[(&str, Ty, Class)] = &[$(($text, Ty::$ty, Class::$class),)+];
+    };
+}
+
+intrinsics! {
+    Saturate = "air.fast_saturate.f32", UnaryFn, Pure;
+    Abs = "air.fast_fabs.f32", UnaryFn, Pure;
+    ReciprocalSqrt = "air.fast_rsqrt.f32", UnaryFn, Pure;
+    Exp2 = "air.fast_exp2.f32", UnaryFn, Pure;
+    PreciseExp = "air.exp.f32", UnaryFn, Pure;
+    Fract = "air.fast_fract.f32", UnaryFn, Pure;
+    Log2 = "air.fast_log2.f32", UnaryFn, Pure;
+    Round = "air.fast_round.f32", UnaryFn, Pure;
+    Floor = "air.fast_floor.f32", UnaryFn, Pure;
+    Sin = "air.fast_sin.f32", UnaryFn, Pure;
+    Cos = "air.fast_cos.f32", UnaryFn, Pure;
+    Sign = "air.sign.f32", UnaryFn, Pure;
+    Max = "air.fast_fmax.f32", BinaryFn, Pure;
+    Min = "air.fast_fmin.f32", BinaryFn, Pure;
+    Pow = "air.fast_pow.f32", BinaryFn, Pure;
+    Fma = "air.fma.f32", TernaryFn, Pure;
+    Mix = "air.mix.f32", TernaryFn, Pure;
+    Clamp = "air.fast_clamp.f32", TernaryFn, Pure;
+    MulAdd = "llvm.fmuladd.f32", TernaryFn, MulAdd;
+    Dot2 = "air.dot.v2f32", Dot2Fn, Pure;
+    Dot3 = "air.dot.v3f32", Dot3Fn, Pure;
+    Dot4 = "air.dot.v4f32", Dot4Fn, Pure;
+    FloatFromUint = "air.convert.f.f32.u.i32", FromIntFn, Pure;
+    FloatFromInt = "air.convert.f.f32.s.i32", FromIntFn, Pure;
+    IntFromFloat = "air.convert.s.i32.f.f32", ToIntFn, Pure;
+    ClampInt = "air.clamp.s.i32", ClampIntFn, Pure;
+    Any3 = "air.any.v3i1", Any3Fn, Pure;
+    Any4 = "air.any.v4i1", Any4Fn, Pure;
+    Dfdx = "air.dfdx.f32", UnaryFn, Derivative;
+    Dfdy = "air.dfdy.f32", UnaryFn, Derivative;
+    Discard = "air.discard_fragment", DiscardFn, Discard;
+    Sample2d = "air.sample_texture_2d.v4f32", Sample2dFn, Sample;
+    Gradient2d = "air.sample_texture_2d_grad.v4f32", Gradient2dFn, Query;
+    SampleCube = "air.sample_texture_cube.v4f32", SampleCubeFn, Sample;
+    GradientCube = "air.sample_texture_cube_grad.v4f32", GradientCubeFn, Query;
+    Sample3d = "air.sample_texture_3d.v4f32", Sample3dFn, Sample;
+    Gradient3d = "air.sample_texture_3d_grad.v4f32", Gradient3dFn, Query;
+    SampleDepth = "air.sample_depth_2d.f32", SampleDepthFn, Sample;
+    GradientDepth = "air.sample_depth_2d_grad.f32", GradientDepthFn, Query;
+    CompareDepth = "air.sample_compare_depth_2d.f32", CompareDepthFn, Sample;
+    CompareGradientDepth = "air.sample_compare_depth_2d_grad.f32", CompareGradientDepthFn, Query;
+    Gather2d = "air.gather_texture_2d.v4f32", Gather2dFn, Query;
+    GatherDepth = "air.gather_depth_2d.v4f32", GatherDepthFn, Query;
+    Width2d = "air.get_width_texture_2d", Size2dFn, Size;
+    WidthDepth = "air.get_width_depth_2d", SizeDepthFn, Size;
+    Height2d = "air.get_height_texture_2d", Size2dFn, Size;
+    HeightDepth = "air.get_height_depth_2d", SizeDepthFn, Size;
+}
+
+/// What the encoder needs to declare and call an intrinsic.
+pub struct IntrinsicInfo {
+    /// The function record.
+    pub declaration: Packed,
+    /// The start of a call, up to the callee.
+    pub call: Packed,
+    /// The type of the result.
+    pub result: Ty,
 }
 
 /// One operand of a metadata node in a constant table.
@@ -362,9 +499,30 @@ const CONSTANT_INTEGER: u64 = 4;
 const CONSTANT_FLOAT: u64 = 6;
 pub const CONSTANT_DATA: u64 = 22;
 
-/// Instruction record codes with an abbreviation.
+/// Instruction record codes.
+pub const INST_BINARY: u64 = 2;
+pub const INST_CAST: u64 = 3;
+pub const INST_BLOCKS: u64 = 1;
+const INST_EXTRACT_ELEMENT: u64 = 6;
 const INST_INSERT_ELEMENT: u64 = 7;
+pub const INST_RETURN: u64 = 10;
+pub const INST_BRANCH: u64 = 11;
+pub const INST_PHI: u64 = 16;
+const INST_LOAD: u64 = 20;
+const INST_EXTRACT_VALUE: u64 = 26;
 const INST_INSERT_VALUE: u64 = 27;
+pub const INST_COMPARE: u64 = 28;
+pub const INST_SELECT: u64 = 29;
+const INST_CALL: u64 = 34;
+const INST_ELEMENT: u64 = 43;
+const INST_UNARY: u64 = 56;
+
+/// The float operation flags: no NaN, no infinity, no signed zero, reciprocal, approximate.
+const FAST: u64 = 94;
+/// Call flags: a tail call whose record names the function type.
+const TAIL_CALL: u64 = 0x8001;
+/// The same, with float operation flags in the record.
+const FAST_TAIL_CALL: u64 = 0x2_8001;
 
 /// Metadata record codes.
 pub const METADATA_VALUE: u64 = 2;
@@ -385,9 +543,19 @@ pub const ABBREV_SETTYPE: u64 = 4;
 pub const ABBREV_INTEGER: u64 = 5;
 pub const ABBREV_FLOAT: u64 = 6;
 
-/// Abbreviations of a function body.
-pub const ABBREV_INSERT_ELEMENT: u64 = 4;
-pub const ABBREV_INSERT_VALUE: u64 = 5;
+/// Abbreviations of a function body. The first four carry the float operation flags.
+pub const ABBREV_BINARY: u64 = 4;
+pub const ABBREV_NEGATE: u64 = 5;
+pub const ABBREV_COMPARE: u64 = 6;
+pub const ABBREV_SELECT: u64 = 7;
+pub const ABBREV_EXTRACT_ELEMENT: u64 = 8;
+pub const ABBREV_INSERT_ELEMENT: u64 = 9;
+pub const ABBREV_EXTRACT_VALUE: u64 = 10;
+pub const ABBREV_INSERT_VALUE: u64 = 11;
+pub const ABBREV_LOAD: u64 = 12;
+pub const ABBREV_ELEMENT: u64 = 13;
+const ABBREV_FAST_CALL: u64 = 14;
+const ABBREV_CALL: u64 = 15;
 
 /// Abbreviations of the metadata block.
 pub const ABBREV_NODE: u64 = 4;
@@ -406,12 +574,17 @@ const ENTRY_TEXT_ATTRIBUTES: &[(&str, &str)] = &[
     ("invariance-late-unsafe-fp-math", ""),
     ("min-legal-vector-width", "128"),
     ("no-builtins", ""),
-    ("no-infs-fp-math", "false"),
-    ("no-nans-fp-math", "false"),
     ("no-signed-zeros-fp-math", "true"),
     ("no-trapping-math", "true"),
     ("stack-protector-buffer-size", "8"),
 ];
+
+/// The attributes of a body that assumes finite values.
+const FINITE_ATTRIBUTES: &[(&str, &str)] =
+    &[("no-infs-fp-math", "true"), ("no-nans-fp-math", "true")];
+/// The attributes of a body that inlined a library function without that assumption.
+const NON_FINITE_ATTRIBUTES: &[(&str, &str)] =
+    &[("no-infs-fp-math", "false"), ("no-nans-fp-math", "false")];
 
 /// Attribute kinds, by the number bitcode gives them.
 const ALIGN: u64 = 1;
@@ -439,11 +612,15 @@ const GROUP_FIRST_PARAMETER: u64 = 2;
 const GROUP_SECOND_PARAMETER: u64 = 3;
 /// Group id of the first entry of [`FUNCTION_GROUPS`].
 const FIRST_FUNCTION_GROUP: u32 = 4;
+/// Group ids of the two finite math pairs, past the function sets.
+const GROUP_FINITE_MATH: u32 = FIRST_FUNCTION_GROUP + count(FUNCTION_GROUPS.len());
+const GROUP_NON_FINITE_MATH: u32 = GROUP_FINITE_MATH + 1;
 /// The function attribute sets, one group each.
 const FUNCTION_GROUPS: &[&[u64]] = &[
     &[MUSTPROGRESS, NOFREE, NOSYNC, NOUNWIND, READNONE, WILLRETURN],
     &[NOUNWIND, READNONE, WILLRETURN],
     &[
+        MUSTPROGRESS,
         NOCALLBACK,
         NOFREE,
         NOSYNC,
@@ -485,13 +662,83 @@ const FUNCTION_GROUPS: &[&[u64]] = &[
     ],
 ];
 /// Group id of the first attribute group a module adds.
-pub const FIRST_ARGUMENT_GROUP: u32 = FIRST_FUNCTION_GROUP + count(FUNCTION_GROUPS.len());
+pub const FIRST_ARGUMENT_GROUP: u32 = GROUP_NON_FINITE_MATH + 1;
 
-/// The groups of the entry function: the shared strings and the enum set.
-pub const ENTRY_GROUPS: [u32; 2] = [GROUP_ENTRY_TEXT, FIRST_FUNCTION_GROUP];
+/// What the entry function's body does, as far as its attributes tell.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Effects {
+    /// Arithmetic and constant reads.
+    Pure,
+    /// Samples textures.
+    Samples,
+    /// Takes derivatives or discards the fragment.
+    Convergent,
+}
 
-/// Attribute lists of the fixed part; a module's entry function has the next one.
-const ATTRIBUTE_LISTS: &[&[u64]] = &[];
+impl Effects {
+    /// The effects of a body that calls the intrinsics in `calls`, one bit each.
+    #[must_use]
+    pub const fn of(calls: u64) -> Self {
+        let convergent =
+            1 << Intrinsic::Dfdx as u8 | 1 << Intrinsic::Dfdy as u8 | 1 << Intrinsic::Discard as u8;
+        if calls & convergent != 0 {
+            Self::Convergent
+        } else if calls >> Intrinsic::Sample2d as u8 != 0 {
+            Self::Samples
+        } else {
+            Self::Pure
+        }
+    }
+
+    /// The groups of the entry function: the shared strings, the finite math pair and the set.
+    #[must_use]
+    pub const fn groups(&self, is_finite: bool) -> [u32; 3] {
+        let set = match self {
+            Self::Pure => 0,
+            Self::Samples => 11,
+            Self::Convergent => 3,
+        };
+        let finite = if is_finite {
+            GROUP_FINITE_MATH
+        } else {
+            GROUP_NON_FINITE_MATH
+        };
+        [GROUP_ENTRY_TEXT, finite, FIRST_FUNCTION_GROUP + set]
+    }
+}
+
+/// The fixed attribute lists as group ids, in the order [`Class::attributes`] numbers them.
+const ATTRIBUTE_LISTS: &[&[u64]] = &[
+    &[4],
+    &[5],
+    &[6],
+    &[7],
+    &[8],
+    &[9],
+    &[10],
+    &[11, GROUP_FIRST_PARAMETER, GROUP_SECOND_PARAMETER],
+    &[12, GROUP_FIRST_PARAMETER, GROUP_SECOND_PARAMETER],
+    &[13, GROUP_FIRST_PARAMETER, GROUP_SECOND_PARAMETER],
+    &[14, GROUP_FIRST_PARAMETER, GROUP_SECOND_PARAMETER],
+    &[13, GROUP_FIRST_PARAMETER],
+    &[14, GROUP_FIRST_PARAMETER],
+];
+
+impl Class {
+    /// The attribute lists of the declaration and of a call; zero stands for none.
+    const fn attributes(&self) -> (u32, u32) {
+        match self {
+            Self::Pure => (1, 2),
+            Self::MulAdd => (3, 0),
+            Self::Derivative => (4, 5),
+            Self::Discard => (6, 7),
+            Self::Sample => (8, 9),
+            Self::Query => (10, 11),
+            Self::Size => (12, 13),
+        }
+    }
+}
+
 /// The attribute list of the entry function, which each module writes.
 const ENTRY_ATTRIBUTES: u32 = count(ATTRIBUTE_LISTS.len()) + 1;
 
@@ -500,12 +747,22 @@ const VERTEX_NAME: &str = super::super::VS_ENTRY;
 /// Name of the pixel entry function.
 const PIXEL_NAME: &str = super::super::PS_ENTRY;
 
+const _: () = assert!(Intrinsic::ALL.len() <= 64, "a set of calls is one u64");
+
 const HEAD_PARTS: Head = build_head();
 const ATTRIBUTE_LISTS_DRAFT: Draft = build_attribute_lists();
 const TYPES_DRAFT: Draft = build_types();
 const CONSTANTS_DRAFT: Draft = build_constants();
 const METADATA_DRAFT: Draft = build_metadata();
 const STRTAB_DRAFT: Draft = build_strtab();
+
+/// Bytes of the constant parts together.
+pub const FIXED_BYTES: usize = HEAD_PARTS.draft.len()
+    + ATTRIBUTE_LISTS_DRAFT.len()
+    + TYPES_DRAFT.len()
+    + CONSTANTS_DRAFT.len()
+    + METADATA_DRAFT.len()
+    + STRTAB_DRAFT.len();
 
 /// The start of the bitcode up to the open attribute group block.
 pub static HEAD: Segment<{ HEAD_PARTS.draft.len() }> = HEAD_PARTS.draft.trim();
@@ -524,6 +781,8 @@ pub static CONSTANTS_BODY: Segment<{ CONSTANTS_DRAFT.len() }> = CONSTANTS_DRAFT.
 pub static METADATA_BODY: Segment<{ METADATA_DRAFT.len() }> = METADATA_DRAFT.trim();
 /// The string table block, which ends the bitcode.
 pub static STRTAB: Segment<{ STRTAB_DRAFT.len() }> = STRTAB_DRAFT.trim();
+/// The intrinsics, indexed by [`Intrinsic`].
+pub static INTRINSICS: [IntrinsicInfo; Intrinsic::ALL.len()] = build_intrinsics();
 /// The function record of the vertex entry function.
 pub static VERTEX_FUNCTION: Packed = entry_record(0, VERTEX_NAME);
 /// The function record of the pixel entry function.
@@ -610,7 +869,9 @@ const fn build_head() -> Head {
         Operand::Literal(2),
     ]);
     let groups = writer.enter_block(PARAMATTR_GROUP_BLOCK, NARROW);
-    write_entry_text_attributes(&mut writer);
+    write_text_attributes(&mut writer, GROUP_ENTRY_TEXT, ENTRY_TEXT_ATTRIBUTES);
+    write_text_attributes(&mut writer, GROUP_FINITE_MATH, FINITE_ATTRIBUTES);
+    write_text_attributes(&mut writer, GROUP_NON_FINITE_MATH, NON_FINITE_ATTRIBUTES);
     writer.record(
         ATTRIBUTE_ENTRY,
         &[GROUP_FIRST_PARAMETER, 1, 0, NOCAPTURE, 0, READONLY],
@@ -662,6 +923,44 @@ const fn write_blockinfo(writer: &mut BitWriter<'_>) {
         Operand::Vbr(6),
     ]);
     writer.record(1, &[FUNCTION_BLOCK]);
+    write_function_abbreviations(writer);
+    writer.end_block(&block);
+}
+
+/// The instructions a function body abbreviates, in the order of their ids.
+const fn write_function_abbreviations(writer: &mut BitWriter<'_>) {
+    writer.define_abbreviation(&[
+        Operand::Literal(INST_BINARY),
+        Operand::Vbr(6),
+        Operand::Vbr(6),
+        Operand::Fixed(3),
+        Operand::Literal(FAST),
+    ]);
+    writer.define_abbreviation(&[
+        Operand::Literal(INST_UNARY),
+        Operand::Vbr(6),
+        Operand::Literal(0),
+        Operand::Literal(FAST),
+    ]);
+    writer.define_abbreviation(&[
+        Operand::Literal(INST_COMPARE),
+        Operand::Vbr(6),
+        Operand::Vbr(6),
+        Operand::Fixed(4),
+        Operand::Literal(FAST),
+    ]);
+    writer.define_abbreviation(&[
+        Operand::Literal(INST_SELECT),
+        Operand::Vbr(6),
+        Operand::Vbr(6),
+        Operand::Vbr(6),
+        Operand::Literal(FAST),
+    ]);
+    writer.define_abbreviation(&[
+        Operand::Literal(INST_EXTRACT_ELEMENT),
+        Operand::Vbr(6),
+        Operand::Vbr(6),
+    ]);
     writer.define_abbreviation(&[
         Operand::Literal(INST_INSERT_ELEMENT),
         Operand::Vbr(6),
@@ -669,12 +968,49 @@ const fn write_blockinfo(writer: &mut BitWriter<'_>) {
         Operand::Vbr(6),
     ]);
     writer.define_abbreviation(&[
+        Operand::Literal(INST_EXTRACT_VALUE),
+        Operand::Vbr(6),
+        Operand::Literal(0),
+    ]);
+    writer.define_abbreviation(&[
         Operand::Literal(INST_INSERT_VALUE),
         Operand::Vbr(6),
         Operand::Vbr(6),
         Operand::Vbr(6),
     ]);
-    writer.end_block(&block);
+    writer.define_abbreviation(&[
+        Operand::Literal(INST_LOAD),
+        Operand::Vbr(6),
+        Operand::Vbr(6),
+        Operand::Fixed(4),
+        Operand::Literal(0),
+    ]);
+    writer.define_abbreviation(&[
+        Operand::Literal(INST_ELEMENT),
+        Operand::Literal(1),
+        Operand::Vbr(6),
+        Operand::Array,
+        Operand::Vbr(6),
+    ]);
+    writer.define_abbreviation(&[
+        Operand::Literal(INST_CALL),
+        Operand::Vbr(6),
+        Operand::Literal(FAST_TAIL_CALL),
+        Operand::Literal(FAST),
+        Operand::Vbr(6),
+        Operand::Vbr(6),
+        Operand::Array,
+        Operand::Vbr(6),
+    ]);
+    writer.define_abbreviation(&[
+        Operand::Literal(INST_CALL),
+        Operand::Vbr(6),
+        Operand::Literal(TAIL_CALL),
+        Operand::Vbr(6),
+        Operand::Vbr(6),
+        Operand::Array,
+        Operand::Vbr(6),
+    ]);
 }
 
 /// The attributes of a buffer or sampler argument, all but its group and index as literals.
@@ -723,11 +1059,16 @@ const fn write_no_alias(writer: &mut BitWriter<'_>) {
     writer.operands(&[Operand::Literal(0)]);
 }
 
-const fn write_entry_text_attributes(writer: &mut BitWriter<'_>) {
+/// Write a function attribute group of strings, with or without a value.
+const fn write_text_attributes(
+    writer: &mut BitWriter<'_>,
+    group: u32,
+    attributes: &[(&str, &str)],
+) {
     let mut count = 2;
     let mut at = 0;
-    while at < ENTRY_TEXT_ATTRIBUTES.len() {
-        let (key, value) = ENTRY_TEXT_ATTRIBUTES[at];
+    while at < attributes.len() {
+        let (key, value) = attributes[at];
         count += 2 + key.len();
         if !value.is_empty() {
             count += 1 + value.len();
@@ -735,11 +1076,11 @@ const fn write_entry_text_attributes(writer: &mut BitWriter<'_>) {
         at += 1;
     }
     writer.begin_record(ATTRIBUTE_ENTRY, count);
-    writer.vbr(GROUP_ENTRY_TEXT as u64, 6);
+    writer.vbr(group as u64, 6);
     writer.vbr(FUNCTION_INDEX, 6);
     at = 0;
-    while at < ENTRY_TEXT_ATTRIBUTES.len() {
-        let (key, value) = ENTRY_TEXT_ATTRIBUTES[at];
+    while at < attributes.len() {
+        let (key, value) = attributes[at];
         writer.vbr(if value.is_empty() { 3 } else { 4 }, 6);
         write_chars(writer, key);
         writer.vbr(0, 6);
@@ -780,9 +1121,13 @@ const fn build_types() -> Draft {
             Shape::Pointer(to, space) => writer.record(TYPE_POINTER, &[*to as u64, *space]),
             Shape::Vector(count, of) => writer.record(12, &[*count, *of as u64]),
             Shape::Array(count, of) => writer.record(TYPE_ARRAY, &[*count, *of as u64]),
+            Shape::Struct(members) => write_type_list(&mut writer, TYPE_STRUCT, &[0], members),
             Shape::Named(name, members) => {
                 write_text(&mut writer, 19, name);
                 write_type_list(&mut writer, 20, &[0], members);
+            }
+            Shape::Function(result, parameters) => {
+                write_type_list(&mut writer, TYPE_FUNCTION, &[0, *result as u64], parameters);
             }
         }
         at += 1;
@@ -900,6 +1245,11 @@ const fn build_strtab() -> Draft {
     let mut names = [0; DRAFT_BYTES];
     let mut end = append(&mut names, 0, VERTEX_NAME.as_bytes());
     end = append(&mut names, end, PIXEL_NAME.as_bytes());
+    let mut at = 0;
+    while at < INTRINSIC_NAMES.len() {
+        end = append(&mut names, end, INTRINSIC_NAMES[at].0.as_bytes());
+        at += 1;
+    }
     let mut bytes = [0; DRAFT_BYTES];
     let mut writer = BitWriter::new(&mut bytes);
     let block = writer.enter_block(STRTAB_BLOCK, NARROW);
@@ -911,6 +1261,40 @@ const fn build_strtab() -> Draft {
     writer.end_block(&block);
     let end = writer.finish();
     Draft::new(&bytes, end)
+}
+
+const fn build_intrinsics() -> [IntrinsicInfo; Intrinsic::ALL.len()] {
+    let mut infos = [const {
+        IntrinsicInfo {
+            declaration: Packed::new(0, 0),
+            call: Packed::new(0, 0),
+            result: Ty::Void,
+        }
+    }; Intrinsic::ALL.len()];
+    let mut offset = VERTEX_NAME.len() + PIXEL_NAME.len();
+    let mut at = 0;
+    while at < infos.len() {
+        let (name, ty, ref class) = INTRINSIC_NAMES[at];
+        let Shape::Function(result, _) = SHAPES[ty as usize] else {
+            panic!("an intrinsic has a function type");
+        };
+        let (declaration, call) = class.attributes();
+        let abbreviation = if matches!(result, Ty::F32) {
+            ABBREV_FAST_CALL
+        } else {
+            ABBREV_CALL
+        };
+        infos[at] = IntrinsicInfo {
+            declaration: function_record(offset, name, ty, 1, declaration),
+            call: Packed::new(abbreviation, WIDE)
+                .then(&Packed::vbr6(call))
+                .then(&Packed::vbr6(ty as u32)),
+            result,
+        };
+        offset += name.len();
+        at += 1;
+    }
+    infos
 }
 
 /// The function record of an entry function named at `offset` in the string table.

@@ -6,6 +6,7 @@ use crate::dxso::{
 };
 
 mod metal;
+mod reader;
 
 /// `vs_2_0`: `dcl_position v0; mov oPos, v0; mov oD0, v0`.
 const VERTEX_SHADER: [u32; 11] = [
@@ -83,6 +84,425 @@ fn pixel(emitter: &mut Emitter) -> Vec<u8> {
     builder.output(Output::Color(0), color);
     builder.ret();
     emitter.finish().expect("pixel module").bytes().to_vec()
+}
+
+/// The arguments of a pixel function that can call every intrinsic.
+struct Inputs {
+    /// Four unknown `float`s.
+    floats: [Value; 4],
+    /// An unknown `i32`.
+    int: Value,
+    /// The 2D, cube, volume and depth textures.
+    textures: [Value; 4],
+    sampler: Value,
+}
+
+impl Inputs {
+    fn declare(builder: &mut FunctionBuilder) -> Self {
+        let color = fixed_pixel_arguments(builder);
+        let bits = builder.argument(Argument::Buffer(Buffer::PsBool));
+        let kinds = [
+            TextureKind::Color2d,
+            TextureKind::Cube,
+            TextureKind::Volume,
+            TextureKind::Depth2d,
+        ];
+        let mut slot = 0;
+        let textures = kinds.map(|kind| {
+            slot += 1;
+            builder.argument(Argument::Texture(kind, slot - 1))
+        });
+        Self {
+            floats: [0, 1, 2, 3].map(|lane| builder.extract(color, lane)),
+            int: builder.load(bits),
+            textures,
+            sampler: builder.argument(Argument::Sampler(0)),
+        }
+    }
+
+    /// Call `intrinsic` and return a `float` that depends on the result.
+    fn call(&self, builder: &mut FunctionBuilder, intrinsic: Intrinsic) -> Value {
+        let [x, y, z, w] = self.floats;
+        let [flat, cube, volume, depth] = self.textures;
+        let sampler = self.sampler;
+        let uv = builder.vector(&[x, y]);
+        let uvw = builder.vector(&[x, y, z]);
+        let lod = |is_gradient, slope| {
+            if is_gradient {
+                Lod::Gradient(slope, slope)
+            } else {
+                Lod::Implicit
+            }
+        };
+        let texel = match intrinsic {
+            Intrinsic::Saturate
+            | Intrinsic::Abs
+            | Intrinsic::ReciprocalSqrt
+            | Intrinsic::Exp2
+            | Intrinsic::PreciseExp
+            | Intrinsic::Fract
+            | Intrinsic::Log2
+            | Intrinsic::Round
+            | Intrinsic::Floor
+            | Intrinsic::Sin
+            | Intrinsic::Cos
+            | Intrinsic::Sign
+            | Intrinsic::Dfdx
+            | Intrinsic::Dfdy => return builder.call(intrinsic, &[x]),
+            Intrinsic::Max | Intrinsic::Min | Intrinsic::Pow => {
+                return builder.call(intrinsic, &[x, y]);
+            }
+            Intrinsic::Fma | Intrinsic::Mix | Intrinsic::Clamp | Intrinsic::MulAdd => {
+                return builder.call(intrinsic, &[x, y, z]);
+            }
+            Intrinsic::Dot2 => return builder.call(intrinsic, &[uv, uv]),
+            Intrinsic::Dot3 => return builder.call(intrinsic, &[uvw, uvw]),
+            Intrinsic::Dot4 => {
+                let vector = builder.vector(&[w, z, y, x]);
+                return builder.call(intrinsic, &[vector, vector]);
+            }
+            Intrinsic::FloatFromUint | Intrinsic::FloatFromInt => {
+                return builder.call(intrinsic, &[self.int]);
+            }
+            Intrinsic::IntFromFloat | Intrinsic::ClampInt => {
+                let int = if intrinsic == Intrinsic::ClampInt {
+                    let [low, high] = [0, 255].map(|bound| builder.i32(bound));
+                    builder.call(intrinsic, &[self.int, low, high])
+                } else {
+                    builder.call(intrinsic, &[x])
+                };
+                return int_as_float(builder, int);
+            }
+            Intrinsic::Any3 | Intrinsic::Any4 => {
+                let zero = builder.f32(0.0);
+                let below = [x, y, z, w].map(|lane| builder.fcmp(FloatCompare::Less, lane, zero));
+                let len = if intrinsic == Intrinsic::Any3 { 3 } else { 4 };
+                let vector = builder.vector(&below[..len]);
+                let any = builder.call(intrinsic, &[vector]);
+                return builder.select(any, x, y);
+            }
+            Intrinsic::Discard => {
+                builder.discard();
+                return x;
+            }
+            Intrinsic::Sample2d | Intrinsic::Gradient2d => {
+                let lod = lod(intrinsic == Intrinsic::Gradient2d, uv);
+                builder.sample(flat, sampler, uv, &lod)
+            }
+            Intrinsic::SampleCube | Intrinsic::GradientCube => {
+                let lod = lod(intrinsic == Intrinsic::GradientCube, uvw);
+                builder.sample(cube, sampler, uvw, &lod)
+            }
+            Intrinsic::Sample3d | Intrinsic::Gradient3d => {
+                let lod = lod(intrinsic == Intrinsic::Gradient3d, uvw);
+                builder.sample(volume, sampler, uvw, &lod)
+            }
+            Intrinsic::SampleDepth | Intrinsic::GradientDepth => {
+                let lod = lod(intrinsic == Intrinsic::GradientDepth, uv);
+                return builder.sample_depth(depth, sampler, uv, None, &lod);
+            }
+            Intrinsic::CompareDepth | Intrinsic::CompareGradientDepth => {
+                let lod = lod(intrinsic == Intrinsic::CompareGradientDepth, uv);
+                return builder.sample_depth(depth, sampler, uv, Some(z), &lod);
+            }
+            Intrinsic::Gather2d => builder.gather(flat, sampler, uv, 1),
+            Intrinsic::GatherDepth => builder.gather(depth, sampler, uv, 0),
+            Intrinsic::Width2d
+            | Intrinsic::Height2d
+            | Intrinsic::WidthDepth
+            | Intrinsic::HeightDepth => {
+                let is_depth = matches!(intrinsic, Intrinsic::WidthDepth | Intrinsic::HeightDepth);
+                let is_width = matches!(intrinsic, Intrinsic::Width2d | Intrinsic::WidthDepth);
+                let [width, height] = builder.texture_size(if is_depth { depth } else { flat });
+                return int_as_float(builder, if is_width { width } else { height });
+            }
+        };
+        builder.extract(texel, 1)
+    }
+}
+
+/// A `float` that depends on an `i32`, without another intrinsic.
+fn int_as_float(builder: &mut FunctionBuilder, int: Value) -> Value {
+    let zero = builder.i32(0);
+    let is_zero = builder.icmp(IntCompare::Equal, int, zero);
+    let [yes, no] = [1.0, 0.25].map(|value| builder.f32(value));
+    builder.select(is_zero, yes, no)
+}
+
+/// Return `value` in every lane of the first colour and finish the module.
+fn return_float(emitter: &mut Emitter, value: Value) -> Vec<u8> {
+    let builder = &mut emitter.builder;
+    let color = builder.vector(&[value; 4]);
+    builder.output(Output::Color(0), color);
+    builder.ret();
+    let metallib = emitter.finish().expect("pixel module");
+    metallib.bytes().to_vec()
+}
+
+#[test]
+fn metal_accepts_every_intrinsic() {
+    let mut emitter = Emitter::new();
+    let vertex = vertex(&mut emitter);
+    for &intrinsic in Intrinsic::ALL {
+        let builder = emitter.begin(Stage::Pixel);
+        let inputs = Inputs::declare(builder);
+        let value = inputs.call(builder, intrinsic);
+        let pixel = return_float(&mut emitter, value);
+        let functions = reader::functions(&reader::read(&pixel));
+        assert_eq!(functions.len(), 2, "{intrinsic:?}: {functions:?}");
+        build_pixel(&vertex, &pixel);
+    }
+}
+
+/// Build a pixel module with one colour on top of the minimal vertex module.
+fn build_pixel(vertex: &[u8], pixel: &[u8]) {
+    metal::build(
+        &Source::Air(vertex),
+        &Source::Air(pixel),
+        &Targets {
+            attributes: 1,
+            colors: 1,
+        },
+    );
+}
+
+#[test]
+fn metal_accepts_every_level_of_detail() {
+    let mut emitter = Emitter::new();
+    let vertex = vertex(&mut emitter);
+    let builder = emitter.begin(Stage::Pixel);
+    let inputs = Inputs::declare(builder);
+    let [x, y, z, w] = inputs.floats;
+    let [flat, cube, volume, depth] = inputs.textures;
+    let uv = builder.vector(&[x, y]);
+    let uvw = builder.vector(&[x, y, z]);
+    let mut sum = x;
+    for lod in [Lod::Bias(w), Lod::Level(w)] {
+        for (texture, coordinate) in [(flat, uv), (cube, uvw), (volume, uvw)] {
+            let texel = builder.sample(texture, inputs.sampler, coordinate, &lod);
+            let lane = builder.extract(texel, 2);
+            sum = builder.fadd(sum, lane);
+        }
+        for reference in [None, Some(z)] {
+            let lane = builder.sample_depth(depth, inputs.sampler, uv, reference, &lod);
+            sum = builder.fadd(sum, lane);
+        }
+    }
+    build_pixel(&vertex, &return_float(&mut emitter, sum));
+}
+
+/// Record codes of a load and a call.
+const LOAD: u64 = 20;
+const CALL: u64 = 34;
+
+#[test]
+fn a_module_holds_only_what_its_result_and_effects_need() {
+    let mut emitter = Emitter::new();
+    let builder = emitter.begin(Stage::Pixel);
+    let inputs = Inputs::declare(builder);
+    let buffer = builder.argument(Argument::Buffer(Buffer::PsFloat));
+    let row = builder.i64(5);
+    let mut read = |lane| {
+        let address = builder.element(buffer, &[row]);
+        let row = builder.load(address);
+        builder.extract(row, lane)
+    };
+    let [first, second] = [read(0), read(1)];
+    inputs.call(builder, Intrinsic::Sample2d);
+    inputs.call(builder, Intrinsic::Discard);
+    let sum = builder.fadd(first, second);
+    let root = builder.call(Intrinsic::ReciprocalSqrt, &[sum]);
+    let records = reader::read(&return_float(&mut emitter, root));
+
+    assert_eq!(reader::count(&records, LOAD), 1);
+    assert_eq!(reader::count(&records, CALL), 2);
+    assert_eq!(
+        reader::functions(&records),
+        ["mtld3d_ps", "air.fast_rsqrt.f32", "air.discard_fragment"]
+    );
+}
+
+#[test]
+fn metal_accepts_buffers_blocks_and_loops() {
+    let mut emitter = Emitter::new();
+
+    let builder = emitter.begin(Stage::Vertex);
+    let position = builder.argument(Argument::Attribute(0));
+    let rows = builder.argument(Argument::Buffer(Buffer::VsFloat));
+    let fixup = builder.argument(Argument::Buffer(Buffer::PosFixup));
+    let draw = builder.argument(Argument::Buffer(Buffer::VsDraw));
+    let ints = builder.argument(Argument::Buffer(Buffer::VsInt));
+    let bits = builder.argument(Argument::Buffer(Buffer::VsBool));
+    let lods = builder.argument(Argument::Buffer(Buffer::VsLod));
+    let zero = builder.i64(0);
+    let [one, two, four] = [1, 2, 4].map(|value| builder.i32(value));
+    let mut sum = {
+        let address = builder.element(fixup, &[zero, four]);
+        builder.load(address)
+    };
+    let row = builder.i64(3);
+    let floats = [
+        builder.element(draw, &[zero, one]),
+        builder.element(draw, &[zero, two, row]),
+        builder.element(lods, &[row]),
+    ];
+    for address in floats {
+        let vector = builder.load(address);
+        let lane = builder.extract(vector, 1);
+        sum = builder.fadd(sum, lane);
+    }
+    // A relative constant row, bounded and offset as the shader file asks.
+    let address = builder.element(ints, &[row]);
+    let int = builder.load(address);
+    let int = builder.extract(int, 2);
+    let int = builder.add(int, four);
+    let low = builder.i32(0);
+    let high = builder.i32(255);
+    let int = builder.call(Intrinsic::ClampInt, &[int, low, high]);
+    let index = builder.sign_extend(int);
+    let address = builder.element(rows, &[index]);
+    let vector = builder.load(address);
+    let lane = builder.extract(vector, 3);
+    let bits = builder.load(bits);
+    let bit = builder.shift_right(bits, four);
+    let bit = builder.and(bit, one);
+    let bit = builder.icmp(IntCompare::NotEqual, bit, low);
+    let sum = builder.select(bit, sum, lane);
+    let parts = [0, 1, 2].map(|lane| builder.extract(position, lane));
+    let moved = builder.vector(&[parts[0], parts[1], parts[2], sum]);
+    fixed_vertex_outputs(builder, moved);
+    builder.allow_non_finite();
+    builder.ret();
+    let metallib = emitter.finish().expect("vertex module");
+    let vertex = metallib.bytes().to_vec();
+
+    let builder = emitter.begin(Stage::Pixel);
+    let inputs = Inputs::declare(builder);
+    let [x, y, z, w] = inputs.floats;
+    let entry = builder.current_block();
+    let body = builder.block(entry);
+    let after = builder.block(body);
+    let kill = builder.block(after);
+    let end = builder.block(after);
+    builder.br(body);
+
+    builder.start_block(body);
+    let sum = builder.phi(Ty::F32, 2);
+    let round = builder.phi(Ty::I32, 2);
+    let next_sum = builder.call(Intrinsic::Fma, &[sum, y, z]);
+    let one = builder.i32(1);
+    let next_round = builder.add(round, one);
+    let zero = builder.i32(0);
+    let limit = builder.i32(12);
+    let done = builder.icmp(IntCompare::Equal, next_round, limit);
+    for (phi, first, next) in [(sum, x, next_sum), (round, zero, next_round)] {
+        builder.set_source(phi, 0, first, entry);
+        builder.set_source(phi, 1, next, body);
+    }
+    builder.br_if(done, after, body);
+
+    builder.start_block(after);
+    let keep = builder.fcmp(FloatCompare::GreaterEqual, next_sum, w);
+    let fails = builder.not(keep);
+    let never = builder.bool(false);
+    let fails = builder.xor(fails, never);
+    builder.br_if(fails, kill, end);
+
+    builder.start_block(kill);
+    builder.discard();
+    builder.br(end);
+
+    builder.start_block(end);
+    let negative = builder.fneg(next_sum);
+    let quotient = builder.fdiv(negative, w);
+    let pixel = return_float(&mut emitter, quotient);
+    build_pixel(&vertex, &pixel);
+}
+
+/// Record codes of a comparison and a select.
+const COMPARE: u64 = 28;
+const SELECT: u64 = 29;
+
+/// Name the first values again after `between` others and return the module.
+fn distant_operands(emitter: &mut Emitter, between: u32) -> Vec<u8> {
+    let builder = emitter.begin(Stage::Pixel);
+    let inputs = Inputs::declare(builder);
+    let [x, y, z, w] = inputs.floats;
+    let mut sum = x;
+    for step in 0..between {
+        sum = if step % 2 == 0 {
+            builder.fmul(sum, y)
+        } else {
+            builder.fadd(sum, z)
+        };
+    }
+    let below = builder.fcmp(FloatCompare::Less, x, y);
+    let chosen = builder.select(below, z, w);
+    let power = builder.call(Intrinsic::Pow, &[y, chosen]);
+    let flat = inputs.textures[0];
+    let uv = builder.vector(&[x, y]);
+    let texel = builder.sample(flat, inputs.sampler, uv, &Lod::Implicit);
+    let lane = builder.extract(texel, 3);
+    let product = builder.fmul(power, lane);
+    let sum = builder.fadd(sum, product);
+    return_float(emitter, sum)
+}
+
+#[test]
+fn an_operand_can_be_as_far_away_as_the_size_limit_allows() {
+    let mut emitter = Emitter::new();
+    let far = 120_000;
+    let bytes = distant_operands(&mut emitter, far);
+    let records = reader::read(&bytes);
+    let operands = |code| {
+        let mut found = records
+            .iter()
+            .filter(|record| record.block == 12 && record.code == code);
+        let record = found.next().expect("the instruction");
+        assert!(found.next().is_none());
+        &record.operands
+    };
+    let far = u64::from(far);
+    // `x`, `y`, `z` and `w` are consecutive values.
+    let compare = operands(COMPARE);
+    assert!(compare[0] > far);
+    assert_eq!(compare[1], compare[0] - 1);
+    let select = operands(SELECT);
+    assert_eq!(select[..3], [compare[0] - 1, compare[0] - 2, 1]);
+    assert_eq!(reader::count(&records, CALL), 2);
+}
+
+#[test]
+fn a_warm_emitter_keeps_its_buffers() {
+    let mut emitter = Emitter::new();
+    let first = distant_operands(&mut emitter, 5000);
+    let room = |emitter: &Emitter| {
+        (
+            emitter.numbers.as_ptr(),
+            emitter.out.as_ptr(),
+            emitter.builder.insts().as_ptr(),
+            emitter.builder.operands().as_ptr(),
+        )
+    };
+    let before = room(&emitter);
+    distant_operands(&mut emitter, 10);
+    assert!(distant_operands(&mut emitter, 5000) == first);
+    assert_eq!(room(&emitter), before);
+}
+
+#[test]
+fn a_function_past_the_size_limit_is_refused() {
+    let mut emitter = Emitter::new();
+    let builder = emitter.begin(Stage::Pixel);
+    let color = fixed_pixel_arguments(builder);
+    let mut value = builder.extract(color, 0);
+    for _ in 0..MAX_INSTS {
+        value = builder.fmul(value, value);
+    }
+    let color = builder.vector(&[value; 4]);
+    builder.output(Output::Color(0), color);
+    builder.ret();
+    assert_eq!(emitter.finish().err(), Some(AirError::TooLarge));
 }
 
 #[test]

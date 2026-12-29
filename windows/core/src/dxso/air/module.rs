@@ -13,29 +13,27 @@ use super::{
     bits::{BitWriter, Packed, count},
     signature::{Middle, Node, Parameter, Stage, fixed_name},
     ssa::{
-        FunctionBuilder, Inst, LANE_NUMBERS, Op, POISON_CLIP_DISTANCES, UNDEF_OUTPUTS, lanes,
-        poison_vector,
+        FunctionBuilder, Inst, LANE_NUMBERS, Op, POISON_CLIP_DISTANCES, Reach, UNDEF_OUTPUTS,
+        lanes, poison_vector,
     },
     template::{
-        self, ABBREV_FLOAT, ABBREV_INTEGER, ABBREV_NODE, ABBREV_SETTYPE, ENTRY_GROUPS,
-        FIRST_ARGUMENT_GROUP, FIXED_CONSTANTS, FIXED_METADATA, MAX_FIXED_INT, NARROW, Tag, Text,
-        Ty, WIDE, metadata_id, node_operand,
+        self, ABBREV_FLOAT, ABBREV_INTEGER, ABBREV_NODE, ABBREV_SETTYPE, FIRST_ARGUMENT_GROUP,
+        FIXED_CONSTANTS, FIXED_METADATA, Intrinsic, MAX_FIXED_INT, NARROW, Tag, Text, Ty, WIDE,
+        metadata_id, node_operand,
     },
 };
 
-/// Room for the constant parts and everything written once per module.
-const BASE_BYTES: usize = 8192;
+/// Room for the constant parts and everything else written once per module.
+const BASE_BYTES: usize = template::FIXED_BYTES + 1024;
 /// Room for one argument or output: its type, attributes, name and node.
 const SIGNATURE_BYTES: usize = 128;
-/// Room for one record: at most four insertions of 64 bits each.
-const INST_BYTES: usize = 32;
+/// Room for one record: at most four insertions of 76 bits each.
+const INST_BYTES: usize = 40;
 /// Room for one listed operand.
 const OPERAND_BYTES: usize = 8;
 
-/// Record code of the block count of a function body.
-const DECLARE_BLOCKS: u64 = 1;
-/// Record code of a return.
-const RETURN: u64 = 10;
+/// The number of the sign extension among the casts.
+const SIGN_EXTEND: u64 = 2;
 
 /// Upper bound of the bytes [`encode`] writes for a function.
 #[must_use]
@@ -48,15 +46,22 @@ pub const fn capacity(function: &FunctionBuilder) -> usize {
 
 /// Write the module of `function` and return its length.
 ///
-/// `numbers` has an entry per record: zero for a record nothing needs, and
-/// room for the value id of every other one.
+/// `numbers` and `reach` are what marking the function gave: an entry per
+/// record, zero for one nothing needs, and room for the value id of the others.
 #[must_use]
-pub fn encode(function: &FunctionBuilder, numbers: &mut [u32], out: &mut [u8]) -> usize {
+pub fn encode(
+    function: &FunctionBuilder,
+    reach: &Reach,
+    numbers: &mut [u32],
+    out: &mut [u8],
+) -> usize {
     let mut encoder = Encoder {
         function,
         numbers,
         writer: BitWriter::new(out),
         next: 0,
+        reach,
+        callees: [0; Intrinsic::ALL.len()],
     };
     encoder.module();
     encoder.writer.position()
@@ -69,6 +74,9 @@ struct Encoder<'a> {
     writer: BitWriter<'a>,
     /// Id of the next value.
     next: u32,
+    reach: &'a Reach,
+    /// Value id of each declared intrinsic.
+    callees: [u32; Intrinsic::ALL.len()],
 }
 
 impl Encoder<'_> {
@@ -111,10 +119,11 @@ impl Encoder<'_> {
 
         let lists = self.writer.enter_block(template::PARAMATTR_BLOCK, NARROW);
         self.writer.copy(&template::ATTRIBUTE_LISTS_BODY);
-        let count = ENTRY_GROUPS.len() + (group - FIRST_ARGUMENT_GROUP) as usize;
+        let groups = self.reach.effects().groups(self.function.is_finite());
+        let count = groups.len() + (group - FIRST_ARGUMENT_GROUP) as usize;
         self.writer
             .begin_record(template::ATTRIBUTE_LIST_ENTRY, count);
-        for group in ENTRY_GROUPS.into_iter().chain(FIRST_ARGUMENT_GROUP..group) {
+        for group in groups.into_iter().chain(FIRST_ARGUMENT_GROUP..group) {
             self.writer.push_packed(&Packed::vbr6(group));
         }
         self.writer.end_block(&lists);
@@ -178,21 +187,34 @@ impl Encoder<'_> {
         first..count(self.function.arguments().len()).max(first)
     }
 
-    /// The records of the entry function, which takes the first id past the constants.
-    fn functions(&mut self) {
+    /// The value id of the entry function.
+    fn entry_id(&self) -> u32 {
         let extra = self.extra_ints();
-        self.next = FIXED_CONSTANTS + (extra.end - extra.start);
+        FIXED_CONSTANTS + (extra.end - extra.start)
+    }
+
+    /// The records of the entry function, the first past the constants, and of the calls.
+    fn functions(&mut self) {
+        self.next = self.entry_id();
         self.writer.push_packed(match self.function.stage() {
             Stage::Vertex => &template::VERTEX_FUNCTION,
             Stage::Pixel => &template::PIXEL_FUNCTION,
         });
         self.next += 1;
+        let mut calls = self.reach.calls;
+        while calls != 0 {
+            let at = calls.trailing_zeros() as usize;
+            calls &= calls - 1;
+            self.writer
+                .push_packed(&template::INTRINSICS[at].declaration);
+            self.callees[at] = self.take_id();
+        }
     }
 
     /// The nodes that bind the signature to the pipeline.
     fn metadata(&mut self) {
         let function = self.function;
-        let entry = self.next - 1;
+        let entry = self.entry_id();
         let block = self.writer.enter_block(template::METADATA_BLOCK, WIDE);
         self.writer.copy(&template::METADATA_BODY);
         let mut ids = Ids {
@@ -311,17 +333,38 @@ impl Encoder<'_> {
     fn body(&mut self) {
         let function = self.function;
         let body = self.writer.enter_block(template::FUNCTION_BLOCK, WIDE);
-        self.writer.record(DECLARE_BLOCKS, &[1]);
+        self.writer
+            .record(template::INST_BLOCKS, &[u64::from(function.block_count())]);
         for (_, value) in function.arguments() {
             self.define(*value);
         }
         self.constants();
+        if function.has_phis() {
+            self.number_insts();
+        }
         for (at, inst) in (0..).zip(function.insts()) {
             if self.numbers[at as usize] != 0 {
                 self.inst(at, inst);
             }
         }
         self.writer.end_block(&body);
+    }
+
+    /// Number every instruction ahead of writing it, for phis that name later ones.
+    fn number_insts(&mut self) {
+        let mut next = self.next;
+        for (inst, number) in self.function.insts().iter().zip(&mut *self.numbers) {
+            let values = match inst.op {
+                _ if *number == 0 || inst.is_constant() || inst.op == Op::Argument => continue,
+                Op::Vector => lanes(inst.ty).map_or(0, |(lanes, _)| count(lanes)),
+                Op::ClipDistances => inst.args[1],
+                _ => u32::from(inst.ty != Ty::Void),
+            };
+            if values != 0 {
+                next += values;
+                *number = next - 1;
+            }
+        }
     }
 
     /// The constants the function needs, in the order it first named them.
@@ -354,11 +397,9 @@ impl Encoder<'_> {
                     .push_packed(&Packed::new(ABBREV_FLOAT, WIDE).then(&bits));
             }
             Op::Constant => {
-                // The sign goes to the lowest bit, as bitcode stores integers.
                 let value = i64::from(inst.args[0].cast_signed());
-                let bits = (value.unsigned_abs() << 1) | u64::from(value < 0);
                 self.writer.abbreviation(ABBREV_INTEGER);
-                self.writer.vbr(bits, 6);
+                self.writer.vbr(signed(value), 6);
             }
             Op::Undef => self.writer.record(template::CONSTANT_UNDEF, &[]),
             Op::Poison => self.writer.record(template::CONSTANT_POISON, &[]),
@@ -374,35 +415,173 @@ impl Encoder<'_> {
         }
     }
 
+    /// Write a record and give it its value id.
     fn inst(&mut self, at: u32, inst: &Inst) {
+        let [a, b, c, _] = inst.args;
+        let aux = u64::from(inst.aux);
         match inst.op {
+            // These have their ids already.
+            Op::Constant
+            | Op::Zero
+            | Op::Undef
+            | Op::Poison
+            | Op::ConstantVector
+            | Op::Argument
+            // The branch before a block ended the last one.
+            | Op::Block => return,
             Op::Vector => {
                 let mut vector = self.numbers[poison_vector(inst.ty) as usize];
-                let lanes = lanes(inst.ty).map_or(0, |(lanes, _)| lanes);
-                for (lane, &part) in (LANE_NUMBERS..).zip(&inst.args[..lanes]) {
+                for (lane, &part) in (LANE_NUMBERS..).zip(inst.values()) {
                     vector = self.insert_element(vector, part, lane);
                 }
                 self.numbers[at as usize] = vector;
+                return;
             }
             Op::ClipDistances => {
-                let [start, len, ..] = inst.args;
-                let values = &self.function.operands()[start as usize..][..len as usize];
                 let mut array = self.numbers[POISON_CLIP_DISTANCES as usize];
-                for (member, &value) in (0..).zip(values) {
+                for (member, &value) in (0..).zip(self.function.listed(inst)) {
                     array = self.insert_value(array, value, member);
                 }
                 self.numbers[at as usize] = array;
+                return;
             }
-            Op::Return => self.ret(),
-            // Arguments and constants have their ids already.
-            _ => {}
+            Op::Branch => return self.branch(a, None),
+            Op::BranchIf => return self.branch(b, Some((c, a))),
+            Op::Discard => return self.call(Intrinsic::Discard as usize, &[]),
+            Op::Return => return self.ret(),
+            Op::FloatBinary => {
+                let record = self
+                    .binary(template::ABBREV_BINARY, a, b)
+                    .then(&Packed::new(aux, 3));
+                self.writer.push_packed(&record);
+            }
+            Op::FloatCompare => {
+                let record = self
+                    .binary(template::ABBREV_COMPARE, a, b)
+                    .then(&Packed::new(aux, 4));
+                self.writer.push_packed(&record);
+            }
+            Op::Negate => self.unary(template::ABBREV_NEGATE, a),
+            Op::FirstMember => self.unary(template::ABBREV_EXTRACT_VALUE, a),
+            Op::Extract => {
+                let lane = LANE_NUMBERS + u32::from(inst.aux);
+                let record = self.binary(template::ABBREV_EXTRACT_ELEMENT, a, lane);
+                self.writer.push_packed(&record);
+            }
+            Op::IntBinary => {
+                let [op, flags] = inst.aux.to_le_bytes();
+                let operands = [self.distance(a), self.distance(b), op.into(), flags.into()];
+                let len = if flags == 0 { 3 } else { 4 };
+                self.writer.record(template::INST_BINARY, &operands[..len]);
+            }
+            Op::IntCompare => self.writer.record(
+                template::INST_COMPARE,
+                &[self.distance(a), self.distance(b), aux],
+            ),
+            Op::SignExtend => self.writer.record(
+                template::INST_CAST,
+                &[self.distance(a), Ty::I64 as u64, SIGN_EXTEND],
+            ),
+            Op::Select if inst.ty == Ty::F32 => {
+                let record = self.binary(template::ABBREV_SELECT, b, c);
+                self.writer.push_packed(&record);
+                self.writer.push_packed(&self.operand(a));
+            }
+            Op::Select => self.writer.record(
+                template::INST_SELECT,
+                &[self.distance(b), self.distance(c), self.distance(a)],
+            ),
+            Op::Element => self.element(inst),
+            Op::Load => {
+                let head = Packed::new(template::ABBREV_LOAD, WIDE)
+                    .then(&self.operand(a))
+                    .then(&Packed::vbr6(inst.ty as u32))
+                    .then(&Packed::new(alignment(inst.ty), 4));
+                self.writer.push_packed(&head);
+            }
+            Op::Call => self.call(usize::from(inst.aux), inst.values()),
+            Op::CallList => self.call(usize::from(inst.aux), self.function.listed(inst)),
+            Op::Phi => self.phi(inst),
+        }
+        self.define(at);
+    }
+
+    /// An abbreviated record of one operand.
+    const fn unary(&mut self, abbreviation: u64, a: u32) {
+        let record = Packed::new(abbreviation, WIDE).then(&self.operand(a));
+        self.writer.push_packed(&record);
+    }
+
+    /// The head of an abbreviated record with two operands.
+    const fn binary(&self, abbreviation: u64, a: u32, b: u32) -> Packed {
+        Packed::new(abbreviation, WIDE)
+            .then(&self.operand(a))
+            .then(&self.operand(b))
+    }
+
+    fn element(&mut self, inst: &Inst) {
+        let operands = inst.values();
+        let source = match self.function.insts()[inst.args[0] as usize].ty {
+            Ty::F32Ptr => Ty::F32,
+            Ty::V2F32Ptr => Ty::V2F32,
+            Ty::I32Ptr => Ty::I32,
+            Ty::V4I32Ptr => Ty::V4I32,
+            Ty::PosFixupPtr => Ty::PosFixup,
+            Ty::VsDrawPtr => Ty::VsDraw,
+            Ty::PsDrawPtr => Ty::PsDraw,
+            _ => Ty::V4F32,
+        };
+        let head = Packed::new(template::ABBREV_ELEMENT, WIDE)
+            .then(&Packed::vbr6(source as u32))
+            .then(&Packed::vbr6(count(operands.len())));
+        self.writer.push_packed(&head);
+        for &arg in operands {
+            self.writer.push_packed(&self.operand(arg));
+        }
+    }
+
+    /// Call the intrinsic at `at`.
+    fn call(&mut self, at: usize, arguments: &[u32]) {
+        let head = template::INTRINSICS[at]
+            .call
+            .then(&Packed::vbr6(self.next - self.callees[at]));
+        self.writer.push_packed(&head);
+        self.writer
+            .push_packed(&Packed::vbr6(count(arguments.len())));
+        for &argument in arguments {
+            self.writer.push_packed(&self.operand(argument));
+        }
+    }
+
+    /// Jump to `then`, or to another block where a condition does not hold.
+    fn branch(&mut self, then: u32, otherwise: Option<(u32, u32)>) {
+        let position = |block| u64::from(self.function.block_position(block));
+        match otherwise {
+            None => self.writer.record(template::INST_BRANCH, &[position(then)]),
+            Some((block, condition)) => {
+                let operands = [position(then), position(block), self.distance(condition)];
+                self.writer.record(template::INST_BRANCH, &operands);
+            }
+        }
+    }
+
+    fn phi(&mut self, inst: &Inst) {
+        let sources = self.function.listed(inst);
+        self.writer
+            .begin_record(template::INST_PHI, 1 + sources.len());
+        self.type_operand(inst.ty);
+        for &[value, block] in sources.as_chunks().0 {
+            let distance = i64::from(self.next) - i64::from(self.numbers[value as usize]);
+            self.writer.vbr(signed(distance), 6);
+            self.writer
+                .push_packed(&Packed::vbr6(self.function.block_position(block)));
         }
     }
 
     /// Return the outputs: nothing, one bare value, or the struct of all of them.
     fn ret(&mut self) {
         let value = match self.function.outputs() {
-            [] => return self.writer.record(RETURN, &[]),
+            [] => return self.writer.record(template::INST_RETURN, &[]),
             [(_, value)] => self.numbers[*value as usize],
             outputs => {
                 let mut result = self.numbers[UNDEF_OUTPUTS as usize];
@@ -412,7 +591,8 @@ impl Encoder<'_> {
                 result
             }
         };
-        self.writer.record(RETURN, &[u64::from(self.next - value)]);
+        self.writer
+            .record(template::INST_RETURN, &[u64::from(self.next - value)]);
     }
 
     const fn insert_element(&mut self, vector: u32, part: u32, lane: u32) -> u32 {
@@ -433,6 +613,11 @@ impl Encoder<'_> {
         self.take_id()
     }
 
+    /// The same distance as an operand of an unabbreviated record.
+    const fn distance(&self, at: u32) -> u64 {
+        (self.next - self.numbers[at as usize]) as u64
+    }
+
     /// An operand: the distance from the next value back to the operand's.
     const fn operand(&self, at: u32) -> Packed {
         Packed::vbr6(self.next - self.numbers[at as usize])
@@ -446,6 +631,20 @@ impl Encoder<'_> {
     const fn take_id(&mut self) -> u32 {
         self.next += 1;
         self.next - 1
+    }
+}
+
+/// A signed value as bitcode stores it: the sign goes to the lowest bit.
+const fn signed(value: i64) -> u64 {
+    (value.unsigned_abs() << 1) | (value < 0) as u64
+}
+
+/// The alignment of a value in a buffer: one more than its power of two.
+const fn alignment(ty: Ty) -> u64 {
+    match ty {
+        Ty::F32 | Ty::I32 => 3,
+        Ty::V2F32 => 4,
+        _ => 5,
     }
 }
 

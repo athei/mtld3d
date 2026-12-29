@@ -2,18 +2,21 @@
 //!
 //! A value is the index of the record that produces it, constants and
 //! arguments included. Records have a fixed size and live in one buffer, and
-//! an equal constant is stored once, so building a function moves a few words
-//! per operation. Everything is kept from one function to the next: after the
-//! buffers have grown to the largest shader, building one allocates nothing.
+//! an equal constant, operation or read is stored once, so building a function
+//! moves a few words per operation. Operations on constants and with neutral
+//! operands fold as they are built, under the assumptions of the float flags
+//! every operation carries: no NaN, no infinity, no signed zero. The buffers are
+//! kept from one function to the next: once they have grown to the largest
+//! shader, building one allocates nothing.
 
-use std::hash::Hasher;
+use std::{cmp::Ordering, hash::Hasher};
 
 use rustc_hash::FxHasher;
 
 use super::{
     bits::count,
     signature::{Argument, Output, Stage},
-    template::Ty,
+    template::{Effects, INTRINSICS, Intrinsic, Ty},
 };
 
 /// Operand slot of a record that names no value.
@@ -23,9 +26,14 @@ pub const LANE_NUMBERS: u32 = 0;
 /// Position of the poison vectors a vector is built from, by [`poison_vector`].
 const POISON_VECTORS: u32 = 4;
 /// Position of the undefined result struct the outputs are put into.
-pub const UNDEF_OUTPUTS: u32 = 7;
+pub const UNDEF_OUTPUTS: u32 = 9;
 /// Position of the poison array the clip distances are put into.
-pub const POISON_CLIP_DISTANCES: u32 = 8;
+pub const POISON_CLIP_DISTANCES: u32 = 10;
+
+/// The bits of a true `i1` constant.
+const TRUE: u32 = u32::MAX;
+/// The flag of an integer addition that does not wrap.
+const NO_SIGNED_WRAP: u8 = 2;
 
 /// Slots a new sharing table has; a power of two.
 const FIRST_SLOTS: usize = 1024;
@@ -35,12 +43,90 @@ const FIRST_SLOTS: usize = 1024;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Value(u32);
 
-impl Value {
-    /// Position of the record that produces the value.
-    #[must_use]
-    pub const fn count(self) -> u32 {
-        self.0
+/// A block of the function: a label that ends the block before it.
+// Copy: a block index, passed and stored by value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockId(u32);
+
+/// A float operation on two operands, by its number in bitcode.
+// Copy: a one-byte tag passed by value and stored in records.
+#[derive(Clone, Copy)]
+#[repr(u8)]
+enum FloatOp {
+    Add = 0,
+    Sub = 1,
+    Mul = 2,
+    Div = 4,
+}
+
+/// An integer operation on two operands, by its number in bitcode.
+// Copy: a one-byte tag passed by value and stored in records.
+#[derive(Clone, Copy)]
+#[repr(u8)]
+enum IntOp {
+    Add = 0,
+    ShiftRight = 8,
+    And = 10,
+    Or = 11,
+    Xor = 12,
+}
+
+/// How two `float`s compare, by its number in bitcode.
+///
+/// The `Unordered` ones also hold when an operand is not a number, which the
+/// inverse of an ordered comparison needs.
+// Copy: a one-byte tag passed by value and stored in records.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum FloatCompare {
+    Equal = 1,
+    Greater = 2,
+    GreaterEqual = 3,
+    Less = 4,
+    LessEqual = 5,
+    NotEqual = 6,
+    UnorderedEqual = 9,
+    UnorderedGreater = 10,
+    UnorderedGreaterEqual = 11,
+    UnorderedLess = 12,
+    UnorderedLessEqual = 13,
+    UnorderedNotEqual = 14,
+}
+
+impl FloatCompare {
+    /// The bits of the number, one per outcome; the inverse has all the others.
+    const OUTCOMES: u16 = 0b1111;
+
+    fn holds(self, a: f32, b: f32) -> bool {
+        let outcome = match a.partial_cmp(&b) {
+            Some(Ordering::Equal) => 1,
+            Some(Ordering::Greater) => 2,
+            Some(Ordering::Less) => 4,
+            None => 8,
+        };
+        self as u8 & outcome != 0
     }
+}
+
+/// How two integers compare, by its number in bitcode.
+// Copy: a one-byte tag passed by value and stored in records.
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub enum IntCompare {
+    Equal = 32,
+    NotEqual = 33,
+}
+
+/// The level of detail of a sample.
+pub enum Lod {
+    /// From the derivatives of the coordinate.
+    Implicit,
+    /// From the derivatives, plus a `float`.
+    Bias(Value),
+    /// A `float`.
+    Level(Value),
+    /// From two given derivatives, vectors like the coordinate.
+    Gradient(Value, Value),
 }
 
 /// What a record does. The operand fields each uses are listed with it.
@@ -60,12 +146,58 @@ pub enum Op {
     ConstantVector,
     /// An argument: its position in `a`.
     Argument,
+    /// `aux` of `a` and `b`, both `float`.
+    FloatBinary,
+    /// The negative of the `float` `a`.
+    Negate,
+    /// Whether the `float`s `a` and `b` compare as `aux`.
+    FloatCompare,
+    /// The low byte of `aux` of `a` and `b`, with the flags in its high byte.
+    IntBinary,
+    /// Whether the integers `a` and `b` compare as `aux`.
+    IntCompare,
+    /// The `i32` `a` as an `i64`.
+    SignExtend,
+    /// `b` where the `i1` `a` is true, or `c`.
+    Select,
+    /// Lane `aux` of the vector `a`.
+    Extract,
     /// A vector: a value per lane from `a`.
     Vector,
+    /// The first member of the struct `a`.
+    FirstMember,
+    /// The address `b`, `c` and `d` select within what `a` points to.
+    Element,
+    /// The value at the address `a`.
+    Load,
+    /// A call of intrinsic `aux` with up to four arguments from `a`.
+    Call,
+    /// A call of intrinsic `aux` with `b` arguments from `a` in the operand list.
+    CallList,
     /// An array of clip distances: `b` values from `a` in the operand list.
     ClipDistances,
+    /// One of `b` values, by the block control came from: pairs from `a` in the operand list.
+    Phi,
+    /// The start of block `a`.
+    Block,
+    /// A jump to block `a`.
+    Branch,
+    /// A jump to block `b` where the `i1` `a` is true, or to `c`.
+    BranchIf,
+    /// The end of the fragment, or of its effects.
+    Discard,
     /// The end of the function, which returns the outputs.
     Return,
+}
+
+impl Op {
+    /// Whether the record stands without a use of its value.
+    const fn has_effect(self) -> bool {
+        matches!(
+            self,
+            Self::Block | Self::Branch | Self::BranchIf | Self::Discard | Self::Return
+        )
+    }
 }
 
 /// One record.
@@ -101,6 +233,13 @@ impl Inst {
         )
     }
 
+    /// The values a record with up to four of them names.
+    #[must_use]
+    pub fn values(&self) -> &[u32] {
+        let len = self.args.iter().take_while(|&&arg| arg != NONE).count();
+        &self.args[..len]
+    }
+
     fn hash(&self) -> u64 {
         let head = u32::from(self.op as u8)
             | (u32::from(self.ty as u8) << 8)
@@ -115,7 +254,7 @@ impl Inst {
 }
 
 /// The records every function starts with, at the positions named above.
-const PRELUDE: [Inst; 9] = [
+const PRELUDE: [Inst; 11] = [
     Inst::constant(Ty::I64, 0),
     Inst::constant(Ty::I64, 1),
     Inst::constant(Ty::I64, 2),
@@ -123,6 +262,8 @@ const PRELUDE: [Inst; 9] = [
     Inst::new(Op::Poison, Ty::V2F32),
     Inst::new(Op::Poison, Ty::V3F32),
     Inst::new(Op::Poison, Ty::V4F32),
+    Inst::new(Op::Poison, Ty::V3I1),
+    Inst::new(Op::Poison, Ty::V4I1),
     Inst::new(Op::Undef, Ty::Outputs),
     Inst::new(Op::Poison, Ty::ClipDistances),
 ];
@@ -134,6 +275,11 @@ pub const fn lanes(ty: Ty) -> Option<(usize, Ty)> {
         Ty::V2F32 => Some((2, Ty::F32)),
         Ty::V3F32 => Some((3, Ty::F32)),
         Ty::V4F32 => Some((4, Ty::F32)),
+        Ty::V2I32 => Some((2, Ty::I32)),
+        Ty::V3I32 => Some((3, Ty::I32)),
+        Ty::V4I32 => Some((4, Ty::I32)),
+        Ty::V3I1 => Some((3, Ty::I1)),
+        Ty::V4I1 => Some((4, Ty::I1)),
         _ => None,
     }
 }
@@ -144,14 +290,57 @@ pub const fn poison_vector(ty: Ty) -> u32 {
     let at = match ty {
         Ty::V2F32 => 0,
         Ty::V3F32 => 1,
-        _ => 2,
+        Ty::V4F32 => 2,
+        Ty::V3I1 => 3,
+        _ => 4,
     };
     POISON_VECTORS + at
 }
 
+/// The arguments of a texture intrinsic, gathered before they enter the operand list.
+struct ArgumentList {
+    values: [Value; Self::MAX],
+    len: usize,
+}
+
+impl ArgumentList {
+    /// One more than the longest call, a depth comparison with gradients, takes.
+    const MAX: usize = 12;
+
+    fn new<const N: usize>(first: [Value; N]) -> Self {
+        let mut list = Self {
+            values: [Value(0); Self::MAX],
+            len: 0,
+        };
+        for value in first {
+            list.push(value);
+        }
+        list
+    }
+
+    const fn push(&mut self, value: Value) {
+        self.values[self.len] = value;
+        self.len += 1;
+    }
+}
+
+/// What an address of type `ty` points to; `None` for a struct or another type.
+const fn pointee(ty: Ty) -> Option<Ty> {
+    match ty {
+        Ty::F32Ptr => Some(Ty::F32),
+        Ty::V2F32Ptr => Some(Ty::V2F32),
+        Ty::V4F32Ptr => Some(Ty::V4F32),
+        Ty::I32Ptr => Some(Ty::I32),
+        Ty::V4I32Ptr => Some(Ty::V4I32),
+        _ => None,
+    }
+}
+
 /// Where a record was found or belongs.
 enum Lookup {
-    Found(u32),
+    /// An equal record: its slot, its position and its block.
+    Found(usize, u32, u32),
+    /// The slot a new record goes to.
     Free(usize),
 }
 
@@ -161,6 +350,7 @@ enum Lookup {
 struct Slot {
     generation: u32,
     index: u32,
+    block: u32,
 }
 
 /// Finds an equal record by open addressing over positions.
@@ -176,7 +366,8 @@ impl SharingTable {
             slots: vec![
                 Slot {
                     generation: 0,
-                    index: 0
+                    index: 0,
+                    block: 0,
                 };
                 FIRST_SLOTS
             ],
@@ -211,17 +402,18 @@ impl SharingTable {
                 return Lookup::Free(at);
             }
             if insts[slot.index as usize] == *inst {
-                return Lookup::Found(slot.index);
+                return Lookup::Found(at, slot.index, slot.block);
             }
             at = (at + 1) & mask;
         }
     }
 
     /// Fill the free slot `at`; the table stays at most half full.
-    fn insert(&mut self, insts: &[Inst], at: usize, index: u32) {
+    fn insert(&mut self, insts: &[Inst], at: usize, (index, block): (u32, u32)) {
         self.slots[at] = Slot {
             generation: self.generation,
             index,
+            block,
         };
         self.used += 1;
         if self.used * 2 > self.slots.len() {
@@ -234,6 +426,7 @@ impl SharingTable {
         let empty = Slot {
             generation: self.generation.wrapping_sub(1),
             index: 0,
+            block: 0,
         };
         let size = self.slots.len() * 2;
         let old = std::mem::replace(&mut self.slots, vec![empty; size]);
@@ -247,11 +440,26 @@ impl SharingTable {
     }
 }
 
+/// What [`FunctionBuilder::mark`] finds besides the records themselves.
+pub struct Reach {
+    /// The intrinsics the marked records call, one bit each.
+    pub calls: u64,
+}
+
+impl Reach {
+    /// What the function does to the world around it.
+    #[must_use]
+    pub const fn effects(&self) -> Effects {
+        Effects::of(self.calls)
+    }
+}
+
 /// Builds one function.
 ///
-/// Arguments come first, in the order of the signature. The function ends
-/// with [`FunctionBuilder::ret`], after its outputs are set in the order of the
-/// result struct.
+/// Arguments come first, in the order of the signature. Code goes to the
+/// entry block until [`FunctionBuilder::start_block`] opens another one, after
+/// a branch ended the last. The function ends with [`FunctionBuilder::ret`],
+/// after its outputs are set in the order of the result struct.
 pub struct FunctionBuilder {
     stage: Stage,
     insts: Vec<Inst>,
@@ -265,6 +473,16 @@ pub struct FunctionBuilder {
     attributes: u32,
     /// Length of the clip distance array.
     clip_distances: u32,
+    /// Per block, its position in the function and the block that dominates it.
+    blocks: Vec<(u32, u32)>,
+    /// Blocks started so far.
+    started: u32,
+    /// The block code goes to.
+    current: u32,
+    /// Records that name values defined after them.
+    phis: u32,
+    /// Whether the function may assume that no value is infinite or not a number.
+    is_finite: bool,
     shared: SharingTable,
 }
 
@@ -287,22 +505,45 @@ impl FunctionBuilder {
             outputs: Vec::new(),
             attributes: 0,
             clip_distances: 0,
+            blocks: Vec::new(),
+            started: 0,
+            current: 0,
+            phis: 0,
+            is_finite: true,
             shared: SharingTable::new(),
         }
     }
 
-    /// Find the records the result needs, in one pass from the end.
+    /// Find the records the result and the effects need, in one pass from the end.
     ///
-    /// `numbers` gets one entry per record: zero for a record nothing needs.
-    pub fn mark(&self, numbers: &mut Vec<u32>) {
+    /// `numbers` gets one entry per record: zero for a record nothing needs. A
+    /// loop whose phi names a later value takes another pass.
+    pub fn mark(&self, numbers: &mut Vec<u32>) -> Reach {
         numbers.clear();
         numbers.resize(self.insts.len(), 0);
-        for (at, inst) in self.insts.iter().enumerate().rev() {
-            if inst.op == Op::Return {
-                numbers[at] = 1;
+        let mut reach = Reach { calls: 0 };
+        loop {
+            let mut reaches_forward = false;
+            for (at, inst) in self.insts.iter().enumerate().rev() {
+                if inst.op.has_effect() {
+                    numbers[at] = 1;
+                }
+                if numbers[at] == 0 {
+                    continue;
+                }
+                match inst.op {
+                    Op::Call | Op::CallList => reach.calls |= 1 << inst.aux,
+                    Op::Discard => reach.calls |= 1 << Intrinsic::Discard as u8,
+                    _ => {}
+                }
+                self.for_each_operand(inst, |operand| {
+                    let operand = operand as usize;
+                    reaches_forward |= operand > at && numbers[operand] == 0;
+                    numbers[operand] = 1;
+                });
             }
-            if numbers[at] != 0 {
-                self.mark_operands(inst, numbers);
+            if !reaches_forward {
+                return reach;
             }
         }
     }
@@ -314,11 +555,17 @@ impl FunctionBuilder {
         self.insts.extend_from_slice(&PRELUDE);
         self.operands.clear();
         self.constants.clear();
-        self.constants.extend(0_u32..9);
+        self.constants.extend(0..count(PRELUDE.len()));
         self.arguments.clear();
         self.outputs.clear();
         self.attributes = 0;
         self.clip_distances = 0;
+        self.blocks.clear();
+        self.blocks.push((0, 0));
+        self.started = 1;
+        self.current = 0;
+        self.phis = 0;
+        self.is_finite = true;
         self.shared.clear();
     }
 
@@ -338,6 +585,13 @@ impl FunctionBuilder {
     #[must_use]
     pub const fn operands(&self) -> &[u32] {
         self.operands.as_slice()
+    }
+
+    /// The entries of the operand list that belong to a record.
+    #[must_use]
+    pub fn listed(&self, inst: &Inst) -> &[u32] {
+        let [start, len, ..] = inst.args;
+        &self.operands[start as usize..][..len as usize]
     }
 
     /// The positions of the constant records.
@@ -362,6 +616,30 @@ impl FunctionBuilder {
     #[must_use]
     pub const fn attributes(&self) -> u32 {
         self.attributes
+    }
+
+    /// The number of blocks.
+    #[must_use]
+    pub const fn block_count(&self) -> u32 {
+        self.started
+    }
+
+    /// The position of a block a record names.
+    #[must_use]
+    pub fn block_position(&self, block: u32) -> u32 {
+        self.blocks[block as usize].0
+    }
+
+    /// Whether the function has phis, which can name later values.
+    #[must_use]
+    pub const fn has_phis(&self) -> bool {
+        self.phis != 0
+    }
+
+    /// Whether the function may assume that no value is infinite or not a number.
+    #[must_use]
+    pub const fn is_finite(&self) -> bool {
+        self.is_finite
     }
 
     /// The number of clip distances.
@@ -408,13 +686,479 @@ impl FunctionBuilder {
         self.constant(Ty::I32, value.cast_unsigned())
     }
 
-    /// A vector of two to four `float`s.
-    pub fn vector(&mut self, parts: &[Value]) -> Value {
-        let ty = match parts.len() {
-            2 => Ty::V2F32,
-            3 => Ty::V3F32,
-            _ => Ty::V4F32,
+    /// An `i64` constant, the type addresses are computed in.
+    pub fn i64(&mut self, value: u32) -> Value {
+        // The function starts with the lane numbers, outside the sharing table.
+        if value < POISON_VECTORS {
+            return Value(LANE_NUMBERS + value);
+        }
+        self.constant(Ty::I64, value)
+    }
+
+    /// An `i1` constant.
+    pub fn bool(&mut self, value: bool) -> Value {
+        self.constant(Ty::I1, if value { TRUE } else { 0 })
+    }
+
+    /// `a + b`.
+    pub fn fadd(&mut self, a: Value, b: Value) -> Value {
+        if self.float(a) == Some(0.0) {
+            return b;
+        }
+        if self.float(b) == Some(0.0) {
+            return a;
+        }
+        if let Some(b) = self.negated(b) {
+            return self.fsub(a, b);
+        }
+        self.float_binary(FloatOp::Add, a, b)
+    }
+
+    /// `a - b`.
+    pub fn fsub(&mut self, a: Value, b: Value) -> Value {
+        if a == b {
+            return self.f32(0.0);
+        }
+        if self.float(b) == Some(0.0) {
+            return a;
+        }
+        if self.float(a) == Some(0.0) {
+            return self.fneg(b);
+        }
+        if let Some(b) = self.negated(b) {
+            return self.fadd(a, b);
+        }
+        self.float_binary(FloatOp::Sub, a, b)
+    }
+
+    /// `a * b`.
+    pub fn fmul(&mut self, a: Value, b: Value) -> Value {
+        for (constant, other) in [(a, b), (b, a)] {
+            if self.float(other).is_some() {
+                continue;
+            }
+            match self.float(constant) {
+                Some(0.0) => return self.f32(0.0),
+                Some(1.0) => return other,
+                Some(-1.0) => return self.fneg(other),
+                _ => {}
+            }
+        }
+        self.float_binary(FloatOp::Mul, a, b)
+    }
+
+    /// `a / b`.
+    pub fn fdiv(&mut self, a: Value, b: Value) -> Value {
+        if self.float(b) == Some(1.0) {
+            return a;
+        }
+        if self.float(b).is_none() && self.float(a) == Some(0.0) {
+            return a;
+        }
+        self.float_binary(FloatOp::Div, a, b)
+    }
+
+    /// `-value`.
+    pub fn fneg(&mut self, value: Value) -> Value {
+        if let Some(value) = self.float(value) {
+            return self.f32(-value);
+        }
+        if let Some(value) = self.negated(value) {
+            return value;
+        }
+        self.share(Inst::with(
+            Op::Negate,
+            Ty::F32,
+            0,
+            [value.0, NONE, NONE, NONE],
+        ))
+    }
+
+    /// Whether two `float`s compare as `compare`.
+    pub fn fcmp(&mut self, compare: FloatCompare, a: Value, b: Value) -> Value {
+        if let (Some(a), Some(b)) = (self.float(a), self.float(b)) {
+            return self.bool(compare.holds(a, b));
+        }
+        self.share(Inst::with(
+            Op::FloatCompare,
+            Ty::I1,
+            u16::from(compare as u8),
+            [a.0, b.0, NONE, NONE],
+        ))
+    }
+
+    /// Whether two integers of one type compare as `compare`.
+    pub fn icmp(&mut self, compare: IntCompare, a: Value, b: Value) -> Value {
+        if let (Some(a), Some(b)) = (self.bits(a), self.bits(b)) {
+            return self.bool(match compare {
+                IntCompare::Equal => a == b,
+                IntCompare::NotEqual => a != b,
+            });
+        }
+        self.share(Inst::with(
+            Op::IntCompare,
+            Ty::I1,
+            u16::from(compare as u8),
+            [a.0, b.0, NONE, NONE],
+        ))
+    }
+
+    /// `a + b` of two `i32`s whose sum does not overflow.
+    pub fn add(&mut self, a: Value, b: Value) -> Value {
+        if self.bits(a) == Some(0) {
+            return b;
+        }
+        if self.bits(b) == Some(0) {
+            return a;
+        }
+        self.int_binary(IntOp::Add, NO_SIGNED_WRAP, a, b)
+    }
+
+    /// `a & b` of two `i32`s or two `i1`s.
+    pub fn and(&mut self, a: Value, b: Value) -> Value {
+        for (constant, other) in [(a, b), (b, a)] {
+            match self.bits(constant) {
+                Some(0) => return constant,
+                Some(u32::MAX) => return other,
+                _ => {}
+            }
+        }
+        self.int_binary(IntOp::And, 0, a, b)
+    }
+
+    /// `a | b` of two `i32`s or two `i1`s.
+    pub fn or(&mut self, a: Value, b: Value) -> Value {
+        for (constant, other) in [(a, b), (b, a)] {
+            match self.bits(constant) {
+                Some(0) => return other,
+                Some(u32::MAX) => return constant,
+                _ => {}
+            }
+        }
+        self.int_binary(IntOp::Or, 0, a, b)
+    }
+
+    /// `a ^ b` of two `i32`s or two `i1`s.
+    pub fn xor(&mut self, a: Value, b: Value) -> Value {
+        for (constant, other) in [(a, b), (b, a)] {
+            if self.bits(constant) == Some(0) {
+                return other;
+            }
+        }
+        self.int_binary(IntOp::Xor, 0, a, b)
+    }
+
+    /// `a >> b` of two `i32`s, filling with zeros.
+    pub fn shift_right(&mut self, a: Value, b: Value) -> Value {
+        if self.bits(b) == Some(0) {
+            return a;
+        }
+        self.int_binary(IntOp::ShiftRight, 0, a, b)
+    }
+
+    /// The inverse of an `i1`; of a comparison, the inverse comparison.
+    pub fn not(&mut self, value: Value) -> Value {
+        let inst = &self.insts[value.0 as usize];
+        if inst.op == Op::FloatCompare {
+            let inverse = Inst::with(
+                Op::FloatCompare,
+                Ty::I1,
+                inst.aux ^ FloatCompare::OUTCOMES,
+                inst.args,
+            );
+            return self.share(inverse);
+        }
+        let all = self.bool(true);
+        self.xor(value, all)
+    }
+
+    /// The `i32` `value` as an `i64`.
+    pub fn sign_extend(&mut self, value: Value) -> Value {
+        if let Some(bits) = self.bits(value)
+            && bits.cast_signed() >= 0
+        {
+            return self.i64(bits);
+        }
+        self.share(Inst::with(
+            Op::SignExtend,
+            Ty::I64,
+            0,
+            [value.0, NONE, NONE, NONE],
+        ))
+    }
+
+    /// `a` where the `i1` `condition` is true, or `b`.
+    pub fn select(&mut self, condition: Value, a: Value, b: Value) -> Value {
+        if a == b {
+            return a;
+        }
+        match self.bits(condition) {
+            Some(0) => return b,
+            Some(_) => return a,
+            None => {}
+        }
+        self.share(Inst::with(
+            Op::Select,
+            self.ty(a),
+            0,
+            [condition.0, a.0, b.0, NONE],
+        ))
+    }
+
+    /// Lane `lane` of a vector.
+    ///
+    /// # Panics
+    /// When `vector` is not a vector.
+    pub fn extract(&mut self, vector: Value, lane: u8) -> Value {
+        let inst = &self.insts[vector.0 as usize];
+        let (_, ty) = lanes(inst.ty).expect("only a vector has lanes");
+        match inst.op {
+            Op::Vector | Op::ConstantVector => return Value(inst.args[usize::from(lane)]),
+            Op::Zero => return self.constant(ty, 0),
+            _ => {}
+        }
+        self.share(Inst::with(
+            Op::Extract,
+            ty,
+            u16::from(lane),
+            [vector.0, NONE, NONE, NONE],
+        ))
+    }
+
+    /// Call an intrinsic that computes a value from up to four arguments.
+    pub fn call(&mut self, intrinsic: Intrinsic, arguments: &[Value]) -> Value {
+        debug_assert!(arguments.len() <= 4);
+        if let Some(value) = self.fold_call(intrinsic, arguments) {
+            return self.f32(value);
+        }
+        if let (Intrinsic::Fma | Intrinsic::MulAdd, &[a, b, c]) = (intrinsic, arguments) {
+            if self.float(c) == Some(0.0) {
+                return self.fmul(a, b);
+            }
+            let is_neutral = |value| {
+                self.float(value)
+                    .is_some_and(|value| matches!(value, 0.0 | 1.0 | -1.0))
+            };
+            if is_neutral(a) || is_neutral(b) {
+                let product = self.fmul(a, b);
+                return self.fadd(product, c);
+            }
+        }
+        let mut args = [NONE; 4];
+        for (arg, argument) in args.iter_mut().zip(arguments) {
+            *arg = argument.0;
+        }
+        self.share(Inst::with(
+            Op::Call,
+            INTRINSICS[intrinsic as usize].result,
+            u16::from(intrinsic as u8),
+            args,
+        ))
+    }
+
+    /// Sample a colour texture at a vector coordinate; the result is a `float4`.
+    pub fn sample(
+        &mut self,
+        texture: Value,
+        sampler: Value,
+        coordinate: Value,
+        lod: &Lod,
+    ) -> Value {
+        let (implicit, gradient, offset) = match self.ty(texture) {
+            Ty::TextureCube => (Intrinsic::SampleCube, Intrinsic::GradientCube, None),
+            Ty::Texture3d => (Intrinsic::Sample3d, Intrinsic::Gradient3d, Some(Ty::V3I32)),
+            _ => (Intrinsic::Sample2d, Intrinsic::Gradient2d, Some(Ty::V2I32)),
         };
+        let mut call = ArgumentList::new([texture, sampler, coordinate]);
+        self.finish_sample(&mut call, (implicit, gradient), offset, lod)
+    }
+
+    /// Sample a depth texture, or compare it with `reference`; the result is a `float`.
+    pub fn sample_depth(
+        &mut self,
+        texture: Value,
+        sampler: Value,
+        coordinate: Value,
+        reference: Option<Value>,
+        lod: &Lod,
+    ) -> Value {
+        let format = self.i32(1);
+        let mut call = ArgumentList::new([texture, sampler, format, coordinate]);
+        let intrinsics = reference.map_or(
+            (Intrinsic::SampleDepth, Intrinsic::GradientDepth),
+            |reference| {
+                call.push(reference);
+                (Intrinsic::CompareDepth, Intrinsic::CompareGradientDepth)
+            },
+        );
+        self.finish_sample(&mut call, intrinsics, Some(Ty::V2I32), lod)
+    }
+
+    /// Gather one component of the four texels around a coordinate, as a `float4`.
+    ///
+    /// A depth texture has one component, so `component` is ignored for it.
+    pub fn gather(
+        &mut self,
+        texture: Value,
+        sampler: Value,
+        coordinate: Value,
+        component: u8,
+    ) -> Value {
+        let is_depth = self.ty(texture) == Ty::Depth2d;
+        let mut call = ArgumentList::new([texture, sampler]);
+        if is_depth {
+            call.push(self.i32(1));
+        }
+        call.push(coordinate);
+        call.push(self.bool(true));
+        call.push(self.zero(Ty::V2I32));
+        if !is_depth {
+            call.push(self.i32(i32::from(component)));
+        }
+        call.push(self.i32(0));
+        let intrinsic = if is_depth {
+            Intrinsic::GatherDepth
+        } else {
+            Intrinsic::Gather2d
+        };
+        self.call_list(intrinsic, &call)
+    }
+
+    /// Width and height of the top level of a 2D texture, as `i32`s.
+    pub fn texture_size(&mut self, texture: Value) -> [Value; 2] {
+        let level = self.i32(0);
+        let intrinsics = if self.ty(texture) == Ty::Depth2d {
+            [Intrinsic::WidthDepth, Intrinsic::HeightDepth]
+        } else {
+            [Intrinsic::Width2d, Intrinsic::Height2d]
+        };
+        intrinsics.map(|intrinsic| self.call(intrinsic, &[texture, level]))
+    }
+
+    /// End the fragment, as MSL's `discard_fragment()` does.
+    pub fn discard(&mut self) {
+        self.push(Inst::new(Op::Discard, Ty::Void));
+    }
+
+    /// The address `indices` select within what `pointer` points to.
+    ///
+    /// The element of a buffer takes one `i64`. A struct takes the `i64` zero
+    /// and an `i32` for the member, and a row of an array member an `i64` more.
+    pub fn element(&mut self, pointer: Value, indices: &[Value]) -> Value {
+        if let &[index] = indices
+            && self.bits(index) == Some(0)
+        {
+            return pointer;
+        }
+        let ty = match self.ty(pointer) {
+            Ty::PosFixupPtr => Ty::F32Ptr,
+            Ty::VsDrawPtr | Ty::PsDrawPtr => Ty::V4F32Ptr,
+            ty => ty,
+        };
+        let mut args = [pointer.0, NONE, NONE, NONE];
+        for (arg, index) in args[1..].iter_mut().zip(indices) {
+            *arg = index.0;
+        }
+        self.share(Inst::with(Op::Element, ty, 0, args))
+    }
+
+    /// The value at an address. Buffers are constant, so equal reads are one.
+    ///
+    /// # Panics
+    /// When `pointer` is not the address of a scalar or a vector.
+    pub fn load(&mut self, pointer: Value) -> Value {
+        let ty = pointee(self.ty(pointer)).expect("only an address can be read");
+        self.share(Inst::with(Op::Load, ty, 0, [pointer.0, NONE, NONE, NONE]))
+    }
+
+    /// A block every path to which runs through `dominator`.
+    ///
+    /// Code in it can use the values of `dominator` and of the blocks that
+    /// dominate that one in turn.
+    pub fn block(&mut self, dominator: BlockId) -> BlockId {
+        let block = BlockId(count(self.blocks.len()));
+        self.blocks.push((0, dominator.0));
+        block
+    }
+
+    /// The block code goes to.
+    #[must_use]
+    pub const fn current_block(&self) -> BlockId {
+        BlockId(self.current)
+    }
+
+    /// Continue in `block`, after a branch ended the block before.
+    pub fn start_block(&mut self, block: BlockId) {
+        self.blocks[block.0 as usize].0 = self.started;
+        self.started += 1;
+        self.current = block.0;
+        self.push(Inst::with(
+            Op::Block,
+            Ty::Void,
+            0,
+            [block.0, NONE, NONE, NONE],
+        ));
+    }
+
+    /// Continue in `target`.
+    pub fn br(&mut self, target: BlockId) {
+        self.push(Inst::with(
+            Op::Branch,
+            Ty::Void,
+            0,
+            [target.0, NONE, NONE, NONE],
+        ));
+    }
+
+    /// Continue in `then` where the `i1` `condition` is true, or in `otherwise`.
+    pub fn br_if(&mut self, condition: Value, then: BlockId, otherwise: BlockId) {
+        self.push(Inst::with(
+            Op::BranchIf,
+            Ty::Void,
+            0,
+            [condition.0, then.0, otherwise.0, NONE],
+        ));
+    }
+
+    /// One of `sources` values of type `ty`, by the block control came from.
+    ///
+    /// Phis come first in their block. [`FunctionBuilder::set_source`] gives
+    /// each value, which a loop defines only later.
+    pub fn phi(&mut self, ty: Ty, sources: u32) -> Value {
+        self.phis += 1;
+        let args = self.list((0..sources * 2).map(|_| 0));
+        self.push(Inst::with(Op::Phi, ty, 0, args))
+    }
+
+    /// Set source `at` of a phi: the value it takes when control comes from `block`.
+    pub fn set_source(&mut self, phi: Value, at: u32, value: Value, block: BlockId) {
+        let first = (self.insts[phi.0 as usize].args[0] + at * 2) as usize;
+        self.operands[first] = value.0;
+        self.operands[first + 1] = block.0;
+    }
+
+    /// Stop assuming that no value is infinite or not a number.
+    ///
+    /// The AIR library's `select` is compiled without the assumption, and
+    /// inlining it takes it from the caller. A function whose MSL calls
+    /// `select` needs this for the same native code.
+    pub const fn allow_non_finite(&mut self) {
+        self.is_finite = false;
+    }
+
+    /// A vector of two to four `float`s, or of three or four `i1`s.
+    pub fn vector(&mut self, parts: &[Value]) -> Value {
+        let is_float = self.ty(parts[0]) == Ty::F32;
+        let ty = match (parts.len(), is_float) {
+            (2, _) => Ty::V2F32,
+            (3, true) => Ty::V3F32,
+            (_, true) => Ty::V4F32,
+            (3, false) => Ty::V3I1,
+            (_, false) => Ty::V4I1,
+        };
+        if let Some(whole) = self.whole_vector(ty, parts) {
+            return whole;
+        }
         let mut args = [NONE; 4];
         let mut is_constant = true;
         let mut bits = 0;
@@ -424,26 +1168,20 @@ impl FunctionBuilder {
             bits |= inst.args[0];
             *arg = part.0;
         }
-        if !is_constant {
+        if !is_constant || (bits != 0 && !is_float) {
             return self.share(Inst::with(Op::Vector, ty, 0, args));
         }
         if bits == 0 {
-            return self.share(Inst::new(Op::Zero, ty));
+            return self.zero(ty);
         }
         self.share(Inst::with(Op::ConstantVector, ty, 0, args))
     }
 
     /// The array of clip distances, one to six `float`s.
     pub fn clip_distance_array(&mut self, distances: &[Value]) -> Value {
-        let start = count(self.operands.len());
-        self.operands.extend(distances.iter().map(|value| value.0));
         self.clip_distances = count(distances.len());
-        self.push(Inst::with(
-            Op::ClipDistances,
-            Ty::ClipDistances,
-            0,
-            [start, self.clip_distances, NONE, NONE],
-        ))
+        let args = self.list(distances.iter().map(|value| value.0));
+        self.push(Inst::with(Op::ClipDistances, Ty::ClipDistances, 0, args))
     }
 
     /// End the function by returning its outputs.
@@ -451,55 +1189,250 @@ impl FunctionBuilder {
         self.push(Inst::new(Op::Return, Ty::Void));
     }
 
-    fn mark_operands(&self, inst: &Inst, numbers: &mut [u32]) {
-        let mut mark = |at: u32| numbers[at as usize] = 1;
+    /// Call `visit` with the position of every record `inst` names.
+    fn for_each_operand(&self, inst: &Inst, mut visit: impl FnMut(u32)) {
+        let args = &inst.args;
         match inst.op {
-            Op::Vector => {
-                mark(poison_vector(inst.ty));
-                for (lane, &part) in (LANE_NUMBERS..).zip(&inst.args) {
-                    if part != NONE {
-                        mark(part);
-                        mark(lane);
-                    }
+            Op::Constant
+            | Op::Zero
+            | Op::Undef
+            | Op::Poison
+            | Op::ConstantVector
+            | Op::Argument
+            | Op::Block
+            | Op::Branch
+            | Op::Discard => {}
+            Op::Negate | Op::SignExtend | Op::FirstMember | Op::Load | Op::BranchIf => {
+                visit(args[0]);
+            }
+            Op::FloatBinary | Op::FloatCompare | Op::IntBinary | Op::IntCompare => {
+                visit(args[0]);
+                visit(args[1]);
+            }
+            Op::Extract => {
+                visit(args[0]);
+                visit(LANE_NUMBERS + u32::from(inst.aux));
+            }
+            Op::Select | Op::Element | Op::Call => {
+                for &arg in inst.values() {
+                    visit(arg);
                 }
             }
-            Op::ClipDistances => {
-                mark(POISON_CLIP_DISTANCES);
-                let [start, len, ..] = inst.args;
-                for &value in &self.operands[start as usize..][..len as usize] {
-                    mark(value);
+            Op::Vector => {
+                visit(poison_vector(inst.ty));
+                for (lane, &part) in (LANE_NUMBERS..).zip(inst.values()) {
+                    visit(part);
+                    visit(lane);
+                }
+            }
+            Op::CallList | Op::ClipDistances => {
+                if inst.op == Op::ClipDistances {
+                    visit(POISON_CLIP_DISTANCES);
+                }
+                for &arg in self.listed(inst) {
+                    visit(arg);
+                }
+            }
+            Op::Phi => {
+                for &[value, _] in self.listed(inst).as_chunks().0 {
+                    visit(value);
                 }
             }
             Op::Return => {
                 if self.outputs.len() > 1 {
-                    mark(UNDEF_OUTPUTS);
+                    visit(UNDEF_OUTPUTS);
                 }
                 for &(_, value) in &self.outputs {
-                    mark(value);
+                    visit(value);
                 }
             }
-            _ => {}
         }
+    }
+
+    /// The vector whose lanes `parts` are, in order and complete.
+    fn whole_vector(&self, ty: Ty, parts: &[Value]) -> Option<Value> {
+        let source = self.insts[parts[0].0 as usize].args[0];
+        let is_whole = (0_u16..).zip(parts).all(|(lane, part)| {
+            let inst = &self.insts[part.0 as usize];
+            inst.op == Op::Extract && inst.aux == lane && inst.args[0] == source
+        });
+        (is_whole && self.insts[source as usize].ty == ty).then_some(Value(source))
+    }
+
+    fn zero(&mut self, ty: Ty) -> Value {
+        self.share(Inst::new(Op::Zero, ty))
+    }
+
+    /// Add what follows the coordinate of a sample, call it and take the texel.
+    fn finish_sample(
+        &mut self,
+        call: &mut ArgumentList,
+        (implicit, gradient): (Intrinsic, Intrinsic),
+        offset: Option<Ty>,
+        lod: &Lod,
+    ) -> Value {
+        let no_clamp = self.f32(0.0);
+        if let Lod::Gradient(x, y) = *lod {
+            call.push(x);
+            call.push(y);
+            call.push(no_clamp);
+        }
+        if let Some(ty) = offset {
+            call.push(self.bool(true));
+            call.push(self.zero(ty));
+        }
+        let level = match *lod {
+            Lod::Gradient(..) => None,
+            Lod::Implicit => Some((false, no_clamp)),
+            Lod::Bias(bias) => Some((false, bias)),
+            Lod::Level(level) => Some((true, level)),
+        };
+        if let Some((is_level, level)) = level {
+            call.push(self.bool(is_level));
+            call.push(level);
+            call.push(no_clamp);
+        }
+        call.push(self.i32(0));
+        self.call_list(if level.is_some() { implicit } else { gradient }, call)
+    }
+
+    /// Call a texture intrinsic and take the texel out of its result.
+    fn call_list(&mut self, intrinsic: Intrinsic, call: &ArgumentList) -> Value {
+        let args = self.list(call.values[..call.len].iter().map(|value| value.0));
+        let ty = INTRINSICS[intrinsic as usize].result;
+        let result = self.push(Inst::with(
+            Op::CallList,
+            ty,
+            u16::from(intrinsic as u8),
+            args,
+        ));
+        let texel = if ty == Ty::SampledDepth {
+            Ty::F32
+        } else {
+            Ty::V4F32
+        };
+        self.push(Inst::with(
+            Op::FirstMember,
+            texel,
+            0,
+            [result.0, NONE, NONE, NONE],
+        ))
+    }
+
+    /// Append to the operand list; returns the fields that name the entries.
+    fn list(&mut self, operands: impl IntoIterator<Item = u32>) -> [u32; 4] {
+        let start = self.operands.len();
+        self.operands.extend(operands);
+        [count(start), count(self.operands.len() - start), NONE, NONE]
+    }
+
+    /// The bits of a scalar constant.
+    fn bits(&self, value: Value) -> Option<u32> {
+        let inst = &self.insts[value.0 as usize];
+        (inst.op == Op::Constant).then_some(inst.args[0])
+    }
+
+    /// The value of a `float` constant.
+    fn float(&self, value: Value) -> Option<f32> {
+        self.bits(value).map(f32::from_bits)
+    }
+
+    /// The operand of a negation.
+    fn negated(&self, value: Value) -> Option<Value> {
+        let inst = &self.insts[value.0 as usize];
+        (inst.op == Op::Negate).then_some(Value(inst.args[0]))
+    }
+
+    fn float_binary(&mut self, op: FloatOp, a: Value, b: Value) -> Value {
+        if let (Some(a), Some(b)) = (self.float(a), self.float(b)) {
+            return self.f32(match op {
+                FloatOp::Add => a + b,
+                FloatOp::Sub => a - b,
+                FloatOp::Mul => a * b,
+                FloatOp::Div => a / b,
+            });
+        }
+        self.share(Inst::with(
+            Op::FloatBinary,
+            Ty::F32,
+            u16::from(op as u8),
+            [a.0, b.0, NONE, NONE],
+        ))
+    }
+
+    fn int_binary(&mut self, op: IntOp, flags: u8, a: Value, b: Value) -> Value {
+        if let (Some(a_bits), Some(b_bits)) = (self.bits(a), self.bits(b)) {
+            let bits = match op {
+                IntOp::Add => a_bits.wrapping_add(b_bits),
+                IntOp::ShiftRight => a_bits.checked_shr(b_bits).unwrap_or(0),
+                IntOp::And => a_bits & b_bits,
+                IntOp::Or => a_bits | b_bits,
+                IntOp::Xor => a_bits ^ b_bits,
+            };
+            return self.constant(self.ty(a), bits);
+        }
+        self.share(Inst::with(
+            Op::IntBinary,
+            self.ty(a),
+            u16::from_le_bytes([op as u8, flags]),
+            [a.0, b.0, NONE, NONE],
+        ))
+    }
+
+    /// The constant result of a call with constant arguments, where it is exact.
+    fn fold_call(&self, intrinsic: Intrinsic, arguments: &[Value]) -> Option<f32> {
+        let mut values = [0.0; 2];
+        if arguments.len() > values.len() {
+            return None;
+        }
+        for (value, &argument) in values.iter_mut().zip(arguments) {
+            *value = self.float(argument)?;
+        }
+        let [a, b] = values;
+        match intrinsic {
+            Intrinsic::Saturate => Some(a.clamp(0.0, 1.0)),
+            Intrinsic::Abs => Some(a.abs()),
+            Intrinsic::Floor => Some(a.floor()),
+            Intrinsic::Max => Some(a.max(b)),
+            Intrinsic::Min => Some(a.min(b)),
+            _ => None,
+        }
+    }
+
+    /// Whether every path to the current block runs through `block`.
+    fn is_dominated_by(&self, block: u32) -> bool {
+        let mut at = self.current;
+        while at != block {
+            if at == 0 {
+                return false;
+            }
+            at = self.blocks[at as usize].1;
+        }
+        true
     }
 
     fn constant(&mut self, ty: Ty, bits: u32) -> Value {
         self.share(Inst::constant(ty, bits))
     }
 
-    /// The value of an equal record, or a new one.
+    /// The value of an equal record the current block sees, or of a new one.
     fn share(&mut self, inst: Inst) -> Value {
-        match self.shared.find(&self.insts, &inst) {
-            Lookup::Found(index) => Value(index),
-            Lookup::Free(at) => {
-                let is_constant = inst.is_constant();
-                let value = self.push(inst);
-                if is_constant {
-                    self.constants.push(value.0);
+        let is_constant = inst.is_constant();
+        let at = match self.shared.find(&self.insts, &inst) {
+            Lookup::Found(at, index, block) => {
+                if is_constant || self.is_dominated_by(block) {
+                    return Value(index);
                 }
-                self.shared.insert(&self.insts, at, value.0);
-                value
+                at
             }
+            Lookup::Free(at) => at,
+        };
+        let value = self.push(inst);
+        if is_constant {
+            self.constants.push(value.0);
         }
+        self.shared.insert(&self.insts, at, (value.0, self.current));
+        value
     }
 
     fn push(&mut self, inst: Inst) -> Value {
@@ -508,3 +1441,6 @@ impl FunctionBuilder {
         Value(at)
     }
 }
+
+#[cfg(test)]
+mod tests;
