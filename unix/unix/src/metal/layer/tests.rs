@@ -21,13 +21,15 @@
 //! `PresentClock` round-trips through its one word, drops frames for the
 //! rate only when it outruns the display, and asks to show a frame at its
 //! tick plus the headroom, never more than a period and never in the past.
+//! The clock pair an `Instant` converts through is read again when the thread
+//! was descheduled between its two reads.
 
 use std::time::{Duration, Instant};
 
 use super::{
-    PACKED_MODE_HZ_MAX, PresentClock, PresentPacing, ScreenPixels, backing_pixels, host_seconds_at,
-    micro_hz, min_present_duration, mode_rate_left_to_the_panel, mode_refresh_periods, pack_pacing,
-    unpack_pacing,
+    CLOCK_PAIR_GAP, PACKED_MODE_HZ_MAX, PresentClock, PresentPacing, ScreenPixels, backing_pixels,
+    closest_pair, host_seconds_at, micro_hz, min_present_duration, mode_rate_left_to_the_panel,
+    mode_refresh_periods, pack_pacing, unpack_pacing,
 };
 
 /// A 1470x956 "looks like" mode on a 2560x1664 panel: its frame in points.
@@ -122,6 +124,32 @@ fn a_clock_survives_the_round_trip_through_one_word() {
         PresentClock::from_bits(PresentClock::to_bits(0, 60_000_000)),
         None,
         "no rate, no clock, whatever the display"
+    );
+}
+
+/// The index of the pair [`closest_pair`] takes for reads `gaps` apart, and the reads it made.
+fn pair_taken(gaps: &[Duration]) -> (usize, usize) {
+    let mut reads = 0;
+    let taken = closest_pair(|| {
+        reads += 1;
+        (gaps[reads - 1], reads - 1)
+    });
+    (taken, reads)
+}
+
+#[test]
+fn a_clock_pair_is_read_again_until_nothing_came_between() {
+    let wide = |times: u32| CLOCK_PAIR_GAP * times;
+    assert_eq!(pair_taken(&[CLOCK_PAIR_GAP]), (0, 1), "close at once");
+    assert_eq!(
+        pair_taken(&[wide(5000), CLOCK_PAIR_GAP]),
+        (1, 2),
+        "the second read is close"
+    );
+    assert_eq!(
+        pair_taken(&[wide(9), wide(3), wide(2), wide(4)]),
+        (2, 4),
+        "none is close: the closest of four"
     );
 }
 
