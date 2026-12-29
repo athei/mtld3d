@@ -54,6 +54,9 @@ mod shared_resource;
 mod surface_dc;
 #[path = "win32/thread_exit.rs"]
 mod thread_exit;
+#[cfg(target_arch = "x86")]
+#[path = "win32/vtable_marker.rs"]
+mod vtable_marker;
 #[path = "win32/window.rs"]
 mod window;
 #[path = "win32/wine_path.rs"]
@@ -252,6 +255,8 @@ pub extern "system" fn dll_main(instance: *mut c_void, reason: u32, _reserved: *
         return 1;
     }
     thread_exit::attach();
+    #[cfg(target_arch = "x86")]
+    vtable_marker::keep();
     init_logger(instance);
     attach_process(instance);
     1

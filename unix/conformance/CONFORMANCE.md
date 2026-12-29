@@ -1134,7 +1134,7 @@ Each datum has exactly one authoritative home, split by who writes it:
   freely rewritten by `make conformance-baseline` without ever touching prose.
 
   ```
-  [i686/device] crash=1
+  [i686/device] crash=0
     device.c:125 count=28
     ...
   ```
@@ -1256,12 +1256,20 @@ Wine test source, the raw actual-vs-expected failure messages
 re-checked before retagging. The `d3d8/` clusters were derived the same
 way, from `dlls/d3d8/tests` of the pinned release's Wine.
 Current classifications, counted from the `Sites:` tokens below: 0 `real`,
-213 `expected`, 0 `caps`, 6 `ceiling`, 4 `flaky`, 0 `untriaged`, 223 unique
+212 `expected`, 0 `caps`, 6 `ceiling`, 4 `flaky`, 0 `untriaged`, 222 unique
 sites in all.
 The 2026-07-20 audit recorded every subtest-leg of Wine 11.0's tests
 `crash=0`; on Wine 11.19's tests some record `crash=1`, as the
 2026-10-18 note below says, and Wine 11.20's, 11.21's, 12.0-rc1's,
-12.0-rc2's and 12.0-rc3's tests keep them.
+12.0-rc2's and 12.0-rc3's tests kept them until the i686 `d3d9.dll` got the
+byte sequence the next note names. Every key records `crash=0` since.
+(`test_device_vtbl_initialization_assembly_hook` 15399 left `i686` and
+`i686+scale`, and both `device` legs went from `crash=1` to `crash=0`. The
+test scans the loaded i386 `d3d9.dll` for the byte sequence of wined3d's
+device constructor and takes the device's vtable out of it, as a game's
+online client does. The i686 build carries that sequence as constant data
+(`windows/d3d9/src/platform/win32/vtable_marker.rs`). The test's checks
+behind that line, which ran for the first time then, pass.)
 (The header moved from `wine-12.0-rc3-185-g5f1357d9069`, v0.9.0's, to
 `wine-12.0-rc3-233-g6de300c5ae`, v0.9.1's. `dlls/d3d9/tests` and
 `dlls/d3d8/tests` are the same in both, so no `Sites:` token moves. Recorded
@@ -1401,7 +1409,7 @@ clusters: the six `real` ones of `test_lockable_backbuffer`,
 `test_swapchain_multisample_reset` and `test_generated_texcoords`, and the
 `expected` 15399 of `test_device_vtbl_initialization_assembly_hook`. One of
 them ends its subtest in a fault, so every i686 `device` leg records
-`crash=1`; it is the subtest's last test and its cluster says why. The
+`crash=1`; it is the subtest's last test. The
 desktop-mode `ceiling` pins of `test_reset`, `test_mode_change`,
 `test_cursor_clipping` and test_wndproc 4157/4227, which read zero, left the
 baseline. test_fetch4 15786 read lower in every recording of that day, 3 to
@@ -2001,20 +2009,6 @@ same D3D9-on-D3D12 rationale. `expected`, not `ceiling`, because it fires
 on both kinds of build: this skip is the module-load failure itself, which
 under a Vulkan-less build happens one dll earlier but still lands on this
 line's win_skip in `test_d3d9on12`.
-
-### device.c/test_device_vtbl_initialization_assembly_hook
-Sites: 15399=expected
-
-i386 only. The test scans the loaded `d3d9.dll` image for the byte sequence
-wined3d's compiled device constructor stores the device vtable with
-(`mov dword [esi], imm32` followed by two `mov [esi + disp32], eax`), which a
-game's online client hooks the vtable through, and fails at 15399 when the
-sequence is not there. Our `d3d9.dll` is not wined3d's and its compiler emits
-no such sequence; matching a third party's machine code is not a D3D9
-behaviour. The test then takes whatever the image's last bytes hold as the
-vtable pointer, dereferences it and faults, so every i686 `device` leg
-records `crash=1`. It is
-the last test of the subtest, so the crash cuts no other test short.
 
 ### visual.c clusters
 

@@ -49,5 +49,8 @@ mod shared_index_pages;
 mod startup_log;
 mod textures;
 mod unwritten_levels;
+// The sequence is i386 code, which only the 32-bit `d3d9.dll` carries.
+#[cfg(target_arch = "x86")]
+mod vtable_marker;
 mod window_lifecycle;
 mod window_procedure;
