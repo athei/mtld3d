@@ -630,9 +630,14 @@ release to release:
 - the archive's name, and its layout: everything of a version in
   `mtld3d/<version>`, `mtld3d/current`, `plugins/mtld3d.conf`,
   `variants/mtld3d.conf`, and `INSTALL.txt` for people who open the archive,
-  and no other file;
-- the files `release_is_whole` in `update.sh` asks for;
-- the `#@UPDATE@` line of `plugin.conf`;
+  and no other file, which the script of v0.21.1 and older releases refuses;
+- the files `release_is_whole` in `update.sh` asks for, which for v0.21.1 and
+  older releases are `window.js` and all the binaries as well;
+- what `archive_is_plugin` in `update.sh` accepts: in `mtld3d/<version>` only
+  regular files and folders, with names of `A-Za-z0-9._-` that do not start with
+  a dot, of `UNPACKED_MAX_BYTES` at most, and no name that starts with a dot
+  anywhere else in the archive;
+- the `#@UPDATE@` line of `plugin.conf`, right before the "Updates" row;
 - the ids in brackets, by which NotProton keeps a game's settings and its
   copy of the Wine files.
 

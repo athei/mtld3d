@@ -312,7 +312,7 @@ class PluginTest(unittest.TestCase):
         }
 
     def assert_works(self, version, row=None):
-        """NotProton finds all of `version`, and the Update row names `row`."""
+        """NotProton finds all of `version`, and the Updates row offers `row`, or a check without one."""
         self.assertEqual(os.readlink(self.base / "current"), version)
         for name, source in BINARIES.items():
             text = (self.base / "current" / name).read_text()
@@ -329,11 +329,16 @@ class PluginTest(unittest.TestCase):
         order = list(found)
         self.assertEqual(order[:1] + order[-2:], ["NOTPROTON_MTLD3D", "NOTPROTON_MTLD3D_CHECK", "NOTPROTON_MTLD3D_ABOUT"])
         self.assertNotIn("@VERSION@", plugin)
-        self.assertEqual("NOTPROTON_MTLD3D_UPDATE" in found, row is not None)
-        if row:
-            update = dict(found["NOTPROTON_MTLD3D_UPDATE"])
-            self.assertEqual(update["button"], f"Update to {row}")
-            self.assertIn(f"mtld3d {row} is available.", update["description"])
+        buttons = {name: dict(fields)["button"] for name, fields in found.items() if "button" in dict(fields)}
+        self.assertEqual(
+            buttons,
+            {
+                "NOTPROTON_MTLD3D_CHECK": f"Update to {row}" if row else "Check for updates",
+                "NOTPROTON_MTLD3D_ABOUT": "Open on GitHub",
+            },
+        )
+        description = dict(found["NOTPROTON_MTLD3D_CHECK"])["description"]
+        self.assertEqual(f"mtld3d {row} is available." in description, row is not None)
         self.assertEqual(self.other_files(), self.others)
         self.assertEqual(list(self.base.glob(".work.*")), [])
         self.assertEqual(list(self.temporary.iterdir()), [])
@@ -511,7 +516,7 @@ class PluginTest(unittest.TestCase):
         question = f"ask mtld3d {NEW} is available. You have {OLD}. Install it now?"
         self.wait_for(question)
         requests = list(self.server.requests)
-        self.assertEqual(self.command("button", "400", "NOTPROTON_MTLD3D_UPDATE", "0").wait(5), 0)
+        self.assertEqual(self.command("button", "400", "NOTPROTON_MTLD3D_CHECK", "0").wait(5), 0)
         self.wait_for("front")
         self.game_ends()
         self.assertEqual(self.shown()[-2:], [question, "front"])
@@ -573,27 +578,48 @@ class PluginTest(unittest.TestCase):
         self.assertNotEqual(self.server.archive, self.new)
         self.assert_refused()
 
-    def test_an_archive_that_holds_anything_else_changes_nothing(self):
+    def test_what_an_archive_holds_beside_its_version_is_left_out(self):
+        script = (self.base / "current/update.sh").read_text()
+        extras = {
+            "a file beside the folders": entry("CHANGES.txt"),
+            "a name with a space": entry("Read me.txt"),
+            "a folder beside the plugin's": entry("docs", kind=tarfile.DIRTYPE),
+            "a file beside the plugin's": entry("plugins/other.conf"),
+            "a symlink": entry("Applications", kind=tarfile.SYMTYPE, link="/Applications"),
+            "another version": entry(f"mtld3d/{OLD}/update.sh"),
+            "another current": entry("mtld3d/current", kind=tarfile.SYMTYPE, link="/tmp"),
+            "a name that ends in the folder": entry(f"plugins/evil mtld3d/{NEW}/b"),
+        }
+        for what, extra in extras.items():
+            for place in (0, None):
+                with self.subTest(what=what, first=place == 0):
+                    self.unpack(self.old)
+                    self.offer(NEW, rewrite(self.new, lambda m: [extra, *m] if place == 0 else [*m, extra]))
+                    self.assertIn("is installed", self.button("Install")[-1])
+                    self.assert_works(NEW)
+                    self.assertEqual((self.base / OLD / "update.sh").read_text(), script)
+                    left = {path.name for path in self.base.iterdir() if path.name[0] != "."}
+                    self.assertEqual(left, {OLD, NEW, "current"})
+
+    def test_an_archive_with_a_bad_entry_changes_nothing(self):
         folder = f"mtld3d/{NEW}"
         extras = {
             "a path out of the folder": entry(f"{folder}/../../../evil"),
             "an absolute path": entry("/tmp/mtld3d-notproton-evil"),
             "a parent path": entry("../evil"),
-            "a file beside the plugin's": entry("plugins/other.conf"),
+            "the folder under another spelling": entry(f"./mtld3d/{NEW}/evil"),
+            "the folder as a symlink": entry(f"mtld3d/{NEW}", kind=tarfile.SYMTYPE, link="/tmp"),
             "a file in the state of the script": entry("mtld3d/.available"),
             "a hidden file": entry(f"{folder}/.hidden"),
-            "another version": entry(f"mtld3d/{OLD}/update.sh"),
             "a symlink": entry(f"{folder}/link", kind=tarfile.SYMTYPE, link="/etc"),
             "a hard link": entry(f"{folder}/hard", kind=tarfile.LNKTYPE, link=f"{folder}/update.sh"),
             "a FIFO": entry(f"{folder}/fifo", kind=tarfile.FIFOTYPE),
-            "another current": entry("mtld3d/current", kind=tarfile.SYMTYPE, link="/tmp"),
             "a name with a space": entry(f"{folder}/a b"),
             "a name with a line break": entry(f"{folder}/a\nb"),
         }
         # A blank owner takes a column out of the listing.
         for what, name, kind, link in (
             ("a name with a space, blank owner", f"{folder}/a {folder}/b", tarfile.REGTYPE, ""),
-            ("a path out of the folder, blank owner", f"plugins/evil {folder}/b", tarfile.REGTYPE, ""),
             ("a symlink, blank owner", f"{folder}/a mtld3d/current", tarfile.SYMTYPE, NEW),
         ):
             extras[what] = entry(name, kind=kind, link=link)
@@ -604,6 +630,19 @@ class PluginTest(unittest.TestCase):
                     self.offer(NEW, rewrite(self.new, lambda m: [extra, *m] if place == 0 else [*m, extra]))
                     self.assert_refused()
         self.assertFalse(Path("/tmp/mtld3d-notproton-evil").exists())
+
+    def test_a_release_can_have_other_files(self):
+        def edit(members):
+            for member, data in members:
+                if member.name == f"mtld3d/{NEW}/stage32/d3d8.dll":
+                    member.name = f"mtld3d/{NEW}/stage32/d3d10.dll"
+                if member.name != f"mtld3d/{NEW}/window.js":
+                    yield member, data
+
+        self.offer(NEW, rewrite(self.new, edit))
+        self.assertIn("is installed", self.button("Install")[-1])
+        self.assertEqual(os.readlink(self.base / "current"), NEW)
+        self.assertTrue((self.base / "current/stage32/d3d10.dll").is_file())
 
     def test_an_archive_that_lacks_a_file_changes_nothing(self):
         def without(name):
@@ -618,7 +657,7 @@ class PluginTest(unittest.TestCase):
 
             return edit
 
-        for name in (*BINARIES, "plugin.conf", "update.sh", "variant.conf", "window.js"):
+        for name in ("plugin.conf", "update.sh", "variant.conf"):
             for edit in (without, emptied):
                 with self.subTest(name=name, edit=edit.__name__):
                     self.offer(NEW, rewrite(self.new, edit(name)))
@@ -748,7 +787,7 @@ class ArchiveTest(unittest.TestCase):
         self.assertEqual(text[confs[0]], text[f"{folder}/variant.conf"])
         self.assertEqual(text[confs[1]], text[f"{folder}/plugin.conf"])
         self.assertNotIn(b"@VERSION@", text[confs[1]])
-        self.assertEqual(text[confs[1]].count(b"\n#@UPDATE@\n"), 1)
+        self.assertEqual(text[confs[1]].count(b"\n#@UPDATE@\n[NOTPROTON_MTLD3D_CHECK]\n"), 1)
         found = rows(text[confs[1]].decode())
         main = dict(found["NOTPROTON_MTLD3D"])
         self.assertEqual(main["label"], "Enable mtld3d")
