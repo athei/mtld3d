@@ -109,6 +109,14 @@ impl SwapChain<'_> {
         unsafe { deref_vtbl::<IDirect3DSwapChain9Vtbl>(self.ptr) }
     }
 
+    /// `Release`, the count it leaves; the caller drops no wrapper of that reference then.
+    #[must_use]
+    pub fn release(&self) -> u32 {
+        // SAFETY: vtable thunk on a live swap chain, whose reference the
+        // caller gives up here instead of in the drop.
+        unsafe { (self.vtbl().release)(self.ptr) }
+    }
+
     /// `Present` of the whole back buffer through this swap chain.
     #[must_use]
     pub fn present(&self) -> i32 {

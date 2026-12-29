@@ -20,13 +20,13 @@ use std::{
 
 use mtld3d_core::pe_imports::MappedImage;
 use mtld3d_tests::{
-    Harness, HarnessConfig, VertexBuffer, WindowStyle, assert_pixel_eq,
+    Harness, HarnessConfig, SwapChain, VertexBuffer, WindowStyle, assert_pixel_eq,
     os::{
         GWL_EXSTYLE, GWL_STYLE, HarnessWin32, Rect, WM_ACTIVATEAPP, WM_DISPLAYCHANGE,
         WM_HARNESS_POINTER_READ, WS_CAPTION, WS_EX_TOPMOST, WS_VISIBLE, client_size,
         current_display_mode, cursor_info_after_message, enumerate_display_sizes, make_topmost,
         module_base, pump_until_quiet, registry_display_mode, replace_import, run_at_next_message,
-        set_window_long, set_window_pos, window_long, window_rect,
+        set_window_long, set_window_pos, show_window, window_long, window_rect,
     },
     spawn_scoped,
 };
@@ -43,7 +43,11 @@ use super::device::{display_lists_640x480, fullscreen_params};
 #[cfg(target_arch = "x86")]
 use crate::d3d8::{Device8, windowed_params};
 use crate::{
-    device::{PRIVATE_LOG_FILTER, run_in_private_log_child_with, running_as},
+    additional_swap_chain::gdi_chain_params,
+    device::{
+        DRAWABLE_LOG_FILTER, PRESENT_OCCLUDED, PRIVATE_LOG_FILTER, await_acquired_drawables,
+        run_in_private_log_child_with, running_as,
+    },
     multi_device::{multithreaded_device, overwrite_freed_device_memory, overwriting_blocks},
 };
 
@@ -318,15 +322,20 @@ fn device_to_end_at_a_pointer_read() -> (&'static Harness, Bystander) {
     let h = device_to_end(D3DCREATE_HARDWARE_VERTEXPROCESSING);
     let bystander = Bystander::new(h.hwnd());
     assert_eq!(reset_to_fullscreen(h, 640, 480), D3D_OK, "Reset");
+    show_cursor_in_front(h);
+    bystander.end_at_pointer_read(move || {
+        assert_eq!(h.release_device(), 0, "the last Release");
+    });
+    (h, bystander)
+}
+
+/// Bring `h`'s shown window to the front and show the device's cursor in it.
+fn show_cursor_in_front(h: &Harness) {
     assert!(h.foreground(), "the device's window is in front");
     let bitmap = h.create_offscreen_plain_surface(32, 32, D3DFMT_A8R8G8B8, D3DPOOL_SCRATCH);
     assert_eq!(h.set_cursor_properties_hr(0, 0, &bitmap), D3D_OK);
     drop(bitmap);
     assert_eq!(h.show_cursor(true), 0, "the cursor starts hidden");
-    bystander.end_at_pointer_read(move || {
-        assert_eq!(h.release_device(), 0, "the last Release");
-    });
-    (h, bystander)
 }
 
 /// `Present` answers what a `Reset` does whose device ended in it.
@@ -348,6 +357,110 @@ fn a_device_released_in_the_pointer_read_of_its_cursor_placement_ends_after_that
     in_child("cursor-position-release.exe", || {
         let (h, bystander) = device_to_end_at_a_pointer_read();
         h.set_cursor_position(100, 80);
+        bystander.check_ended();
+    });
+}
+
+/// `Present` a red 320x200 swap chain whose pointer read releases it to zero, then runs `then`.
+///
+/// Returns what the `Present` answered. The device is windowed, as one with
+/// an additional swap chain has to be.
+fn present_a_chain_released_in_it(
+    then: impl FnOnce(&'static Harness) + 'static,
+) -> (&'static Harness, Bystander, i32) {
+    const RED: u32 = 0xFFFF_0000;
+    let h = device_to_end(D3DCREATE_HARDWARE_VERTEXPROCESSING);
+    let bystander = Bystander::new(h.hwnd());
+    show_window(h.hwnd(), true);
+    show_cursor_in_front(h);
+    let chain: &'static SwapChain<'static> = Box::leak(Box::new(
+        h.additional_swapchain_params(&mut gdi_chain_params(h, 320, 200)),
+    ));
+    assert_eq!(h.color_fill_hr(&chain.back_buffer(), RED), D3D_OK, "fill");
+    bystander.end_at_pointer_read(move || {
+        assert_eq!(chain.release(), 0, "the chain's last Release");
+        then(h);
+    });
+    let hr = chain.present();
+    (h, bystander, hr)
+}
+
+/// The frame of a swap chain released in its own `Present` shows it, and the device goes on.
+fn check_released_chain_presented(h: &Harness, bystander: &Bystander, hr: i32) {
+    const BLUE: u32 = 0xFF00_00FF;
+    assert_eq!(hr, D3D_OK, "Present of a swap chain released in it");
+    let lines = await_acquired_drawables(h.hwnd(), 1);
+    assert!(
+        lines[0].ends_with("from 320x200"),
+        "the frame shows the swap chain: {}",
+        lines[0]
+    );
+    for _ in 0..3 {
+        assert_eq!(h.clear_target(BLUE), D3D_OK, "Clear");
+        assert_pixel_eq(h.read_pixel(1, 1), BLUE, "the device's next frame");
+        assert_eq!(h.present(), D3D_OK, "the device's next Present");
+    }
+    bystander.check_ended();
+    assert_eq!(h.release_device(), 0, "the last Release");
+}
+
+/// Run `workload` in a child that logs the drawables it presents into.
+fn in_drawable_child(child_name: &str, workload: impl FnOnce()) {
+    if running_as(child_name) {
+        workload();
+    } else {
+        run_in_private_log_child_with(child_name, DRAWABLE_LOG_FILTER, PRESENT_OCCLUDED);
+    }
+}
+
+#[test]
+fn a_swap_chain_released_in_the_pointer_read_of_its_present_is_shown() {
+    in_drawable_child("chain-present-release.exe", || {
+        let (h, bystander, hr) = present_a_chain_released_in_it(|_| {});
+        check_released_chain_presented(h, &bystander, hr);
+    });
+}
+
+/// The handler goes on using the device, whose frames would destroy the swap chain's texture.
+///
+/// Each round reads an image back, which sends a frame and waits for it, so
+/// the encoder is past every frame that names the texture.
+#[test]
+fn a_swap_chain_released_in_its_present_is_shown_after_frames_of_the_handler() {
+    in_drawable_child("chain-present-release-frames.exe", || {
+        let (h, bystander, hr) = present_a_chain_released_in_it(|h| {
+            const GREEN: u32 = 0xFF00_FF00;
+            for _ in 0..8 {
+                assert_eq!(h.clear_target(GREEN), D3D_OK, "Clear");
+                assert_pixel_eq(h.read_pixel(1, 1), GREEN, "a frame of the handler");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        check_released_chain_presented(h, &bystander, hr);
+    });
+}
+
+/// The handler resets the device, which drains everything the encoder still keeps.
+#[test]
+fn a_swap_chain_released_in_its_present_is_shown_after_a_reset_of_the_handler() {
+    in_drawable_child("chain-present-release-reset.exe", || {
+        let (h, bystander, hr) = present_a_chain_released_in_it(|h| {
+            assert_eq!(h.reset(640, 480), D3D_OK, "Reset in the handler");
+        });
+        check_released_chain_presented(h, &bystander, hr);
+    });
+}
+
+#[test]
+fn a_swap_chain_and_its_device_released_in_its_present_end_after_that() {
+    in_drawable_child("chain-present-release-device.exe", || {
+        let (_, bystander, hr) = present_a_chain_released_in_it(|h| {
+            assert_eq!(h.release_device(), 0, "the last Release");
+        });
+        assert_eq!(
+            hr, D3DERR_INVALIDCALL,
+            "Present of a swap chain whose device ended in it"
+        );
         bystander.check_ended();
     });
 }

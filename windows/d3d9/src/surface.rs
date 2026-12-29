@@ -1868,7 +1868,7 @@ extern "system" fn surface_add_ref(this: *mut c_void) -> u32 {
         if pin != 0 {
             // SAFETY: an additional swap chain's back buffer names its live
             // swap chain as `container`, unpinned until this reference.
-            unsafe { crate::swapchain::pin_for_backbuffer(pin) };
+            unsafe { crate::swapchain::pin(pin) };
         }
         return rc;
     }
@@ -1926,7 +1926,7 @@ extern "system" fn surface_release(this: *mut c_void) -> u32 {
             // SAFETY: the last reference is gone, which releases the pin the
             // first one took on the live swap chain. That can free the swap
             // chain and this surface with it, so it comes last.
-            unsafe { crate::swapchain::unpin_for_backbuffer(swap_chain) };
+            unsafe { crate::swapchain::unpin(swap_chain) };
         }
         crate::device::device_wrapper_unfollow(device);
         crate::device::device_wrapper_release(device, RefHolder::Other);
@@ -2324,7 +2324,7 @@ impl ComUnknown for Direct3DSurface9 {
         if pin != 0 {
             // SAFETY: an additional swap chain's back buffer names its live
             // swap chain as `container`, unpinned until this device binding.
-            unsafe { crate::swapchain::pin_for_backbuffer(pin) };
+            unsafe { crate::swapchain::pin(pin) };
         }
         // A sub-surface's private count pins its container too. `bound_rt` holds
         // a private reference on a bound render-target or depth-stencil surface,
@@ -2384,7 +2384,7 @@ impl ComUnknown for Direct3DSurface9 {
             // chain; that can free the swap chain and this surface with it,
             // so it comes last.
             // SAFETY: the pinned swap chain is live until this unpin.
-            unsafe { crate::swapchain::unpin_for_backbuffer(unpin) };
+            unsafe { crate::swapchain::unpin(unpin) };
         }
     }
 }
