@@ -50,7 +50,8 @@ fn collect_sources(dir: &Path, paths: &mut Vec<std::path::PathBuf>) {
             .file_stem()
             .and_then(|name| name.to_str())
             .expect("source name");
-        if name == "tests" || name.ends_with("_tests") {
+        // The AIR emitter writes no MSL, so a change to it keeps the cached sources valid.
+        if name == "air" || name == "tests" || name.ends_with("_tests") {
             continue;
         }
         if path.is_dir() {

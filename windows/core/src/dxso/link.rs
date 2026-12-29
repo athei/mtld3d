@@ -124,11 +124,22 @@ impl Semantic {
         )
     }
 
-    /// The `Varyings` member carrying the semantic, `<usage><index>` but for `position` and `fog`.
-    fn member(self) -> String {
-        let name = match self.usage {
-            DeclUsage::Position if self.index == 0 => return "position".to_owned(),
-            DeclUsage::Fog if self.index == 0 => return "fog".to_owned(),
+    /// The usage.
+    #[must_use]
+    pub const fn usage(self) -> DeclUsage {
+        self.usage
+    }
+
+    /// The usage index, below sixteen.
+    #[must_use]
+    pub const fn index(self) -> u8 {
+        self.index
+    }
+
+    /// The usage as `Varyings` members spell it.
+    #[must_use]
+    pub const fn usage_name(self) -> &'static str {
+        match self.usage {
             DeclUsage::Position => "position",
             DeclUsage::BlendWeight => "blendweight",
             DeclUsage::BlendIndices => "blendindices",
@@ -143,7 +154,17 @@ impl Semantic {
             DeclUsage::Fog => "fog",
             DeclUsage::Depth => "depth",
             DeclUsage::Sample => "sample",
-        };
+        }
+    }
+
+    /// The `Varyings` member carrying the semantic, `<usage><index>` but for `position` and `fog`.
+    fn member(self) -> String {
+        match (self.usage, self.index) {
+            (DeclUsage::Position, 0) => return "position".to_owned(),
+            (DeclUsage::Fog, 0) => return "fog".to_owned(),
+            _ => {}
+        }
+        let name = self.usage_name();
         format!("{name}{}", self.index)
     }
 
