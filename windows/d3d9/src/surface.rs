@@ -1,4 +1,5 @@
 use core::ffi::c_void;
+use std::sync::Arc;
 
 use log::trace;
 use mtld3d_core::{
@@ -655,7 +656,7 @@ impl Direct3DSurface9 {
             metal_msaa_srgb_handle: MetalHandle::NULL,
             multi_sample: SurfaceMultiSample::NONE,
             readback: None,
-            system_memory: Some(HeldPages::new(backing, PageHolder::Surface)),
+            system_memory: Some(HeldPages::new(Arc::new(backing), PageHolder::Surface)),
             queued_readback: None,
             flags: if unwritten {
                 SurfaceFlags::SYSTEM_MEMORY_UNWRITTEN
@@ -693,7 +694,7 @@ impl Direct3DSurface9 {
         // exclusive: D3D9 objects are single-threaded, or serialised by the
         // device `ApiLock` under `D3DCREATE_MULTITHREADED`.
         unsafe { &mut *self.inner }.system_memory =
-            Some(HeldPages::new(backing, PageHolder::Surface));
+            Some(HeldPages::new(Arc::new(backing), PageHolder::Surface));
     }
 
     fn inner(&self) -> &SurfaceInner {
@@ -1110,9 +1111,9 @@ impl Direct3DSurface9 {
             let height = inner.standalone_height;
             // The stride the surface was allocated at and `LockRect` reports.
             let bytes_per_row = mtld3d_core::format::linear_row_pitch(width, fmt.bytes_per_pixel());
-            let page = inner.system_memory.as_mut()?;
+            let page = inner.system_memory.as_ref()?;
             return Some(SystemMemoryDst {
-                ptr: page.as_mut_ptr() as u64,
+                ptr: page.as_ptr() as u64,
                 len: page.len() as u64,
                 width,
                 height,
@@ -1146,15 +1147,29 @@ impl Direct3DSurface9 {
         })
     }
 
-    /// Note a readback queued into the memory [`Self::system_memory_blit_dst`] named.
+    /// Share the pages [`Self::system_memory_blit_dst`] named with the frame that writes them.
+    ///
+    /// Memory nothing has written yet is zeroed here, while this is its only
+    /// owner and before the frame that carries the copy is submitted: the copy
+    /// can still fail, and a lock after a failed copy then reads zeros, as it
+    /// would have before it. `None` for a surface without system memory.
+    pub fn readback_pages(&self) -> Option<Arc<PageBox>> {
+        // SAFETY: `self.inner` is the live `SurfaceInner` for this wrapper;
+        // access is exclusive (D3D9 objects are single-threaded, or serialised
+        // by the device `ApiLock` under `D3DCREATE_MULTITHREADED`).
+        let inner = unsafe { &mut *self.inner };
+        if let Some((texture, face, level)) = inner.texture_subresource() {
+            return texture.readback_pages(face, level);
+        }
+        inner.expose_system_memory();
+        inner.system_memory.as_ref().map(|p| Arc::clone(p.owner()))
+    }
+
+    /// Note a readback queued into the pages [`Self::readback_pages`] shared.
     ///
     /// A standalone surface keeps `copy`; a texture level hands it to its
     /// texture, whose staging the copy writes
     /// ([`crate::texture::TextureInner::queue_readback`]).
-    ///
-    /// A surface nothing has written yet is zeroed here, before the frame that
-    /// carries the copy is submitted: the copy can still fail, and a lock
-    /// after a failed copy then reads zeros, as it would have before it.
     pub fn queue_readback(&self, copy: QueuedReadback) {
         // SAFETY: `self.inner` is the live `SurfaceInner` for this wrapper;
         // access is exclusive (D3D9 objects are single-threaded, or serialised
@@ -1164,7 +1179,6 @@ impl Direct3DSurface9 {
             texture.queue_readback(face, level, copy);
             return;
         }
-        inner.expose_system_memory();
         inner.queued_readback = Some(copy);
     }
 
@@ -1277,22 +1291,12 @@ bitflags::bitflags! {
         /// zeroes the bytes when it is queued, since its copy can still fail
         /// on the GPU.
         const SYSTEM_MEMORY_UNWRITTEN = 1 << 4;
-        /// A queued readback's settle did not see its copy finish.
-        ///
-        /// The device failed while the frame carrying the copy was still
-        /// unfinished, so the GPU may still write `system_memory`: the
-        /// `bytesNoCopy` buffer the copy writes through keeps the buffer, not
-        /// the memory. The surface's drop leaks the pages rather than free them
-        /// under that write, as the settle leaks the outcome slot the
-        /// submission stores into. A failure before the frame was submitted is
-        /// not told apart and leaks them too.
-        const READBACK_UNSETTLED = 1 << 5;
         /// A `CreateDepthStencilSurface` surface created with `Discard = TRUE`.
         ///
         /// D3D9 leaves its contents undefined after every `Present` it is
         /// bound for, so the pass optimiser discards its stencil plane across
         /// `Present` as it does its depth plane.
-        const DISCARD_AT_PRESENT = 1 << 6;
+        const DISCARD_AT_PRESENT = 1 << 5;
     }
 }
 
@@ -1391,8 +1395,10 @@ struct SurfaceInner {
     /// From `CreateOffscreenPlainSurface`. Allocated full-size at creation;
     /// `GetRenderTargetData`/`GetFrontBufferData` blit a render target's pixels
     /// into it, and `LockRect` hands back a pointer into it. `None` for every
-    /// GPU-backed surface kind.
-    system_memory: Option<HeldPages>,
+    /// GPU-backed surface kind. Shared with the frame that carries a queued
+    /// readback, whose lease keeps the pages for as long as a Metal buffer is
+    /// over them.
+    system_memory: Option<HeldPages<Arc<PageBox>>>,
     /// A `GetRenderTargetData` or `GetFrontBufferData` copy the GPU may still be writing.
     ///
     /// Into `system_memory`. Set by a queued readback and settled, then
@@ -1448,18 +1454,14 @@ struct SurfaceInner {
 }
 
 impl Drop for SurfaceInner {
-    /// A queued readback is awaited before the memory it writes is freed.
+    /// A queued readback is awaited before the outcome slot it reports into is freed.
     ///
-    /// When the settle could not see the copy finish, the pages are leaked
-    /// instead (see [`SurfaceFlags::READBACK_UNSETTLED`]). A texture level's
-    /// copy is its texture's, which settles it before it frees the staging.
+    /// The frame that carries it has the pages leased, so they need no wait;
+    /// but the wait also sends that frame, without which a program that reads
+    /// back and releases would pile up pages. A texture level's copy is its
+    /// texture's, which settles it before it lets the staging go.
     fn drop(&mut self) {
         self.settle_own_readback();
-        if self.flags.contains(SurfaceFlags::READBACK_UNSETTLED)
-            && let Some(pages) = self.system_memory.take()
-        {
-            core::mem::forget(pages.into_page());
-        }
     }
 }
 
@@ -1511,9 +1513,7 @@ impl SurfaceInner {
         // `Release` take the lock of the device that owns it. Every caller
         // settles before it borrows that device.
         let dev = unsafe { &mut *self.device_inner };
-        if !copy.settle(dev) {
-            self.flags.insert(SurfaceFlags::READBACK_UNSETTLED);
-        }
+        copy.settle(dev);
     }
 
     /// Raw pointer to the effective resource-wide `DcLockState` for this surface.
@@ -3419,7 +3419,7 @@ fn systemmem_lock_rect(
             .wrapping_add(left.wrapping_mul(to_i(bpp)));
         (pitch, offset)
     };
-    let Some(page) = inner.system_memory.as_mut() else {
+    let Some(page) = inner.system_memory.as_ref() else {
         return D3DERR_INVALIDCALL;
     };
     // Integer pointer arithmetic: the raw offset may land outside the
@@ -3428,7 +3428,11 @@ fn systemmem_lock_rect(
     crate::page_box_pool::debug_assert_lock_memory(page);
     let locked = D3DLOCKED_RECT {
         pitch: pitch.cast_signed(),
-        bits: page.as_mut_ptr().wrapping_offset(offset).cast::<c_void>(),
+        bits: page
+            .as_ptr()
+            .cast_mut()
+            .wrapping_offset(offset)
+            .cast::<c_void>(),
     };
     // SAFETY: `locked_rect` is non-null (checked by the caller before entry)
     // and per the D3D9 ABI points to a writable `D3DLOCKED_RECT`; alignment is not assumed.
@@ -3499,7 +3503,7 @@ fn lockable_rt_lock_rect(
     let offset = top
         .wrapping_mul(to_i(pitch))
         .wrapping_add(left.wrapping_mul(to_i(bpp)));
-    let Some(page) = inner.system_memory.as_mut() else {
+    let Some(page) = inner.system_memory.as_ref() else {
         let _ = inner.try_end_lock();
         return D3DERR_INVALIDCALL;
     };
@@ -3509,7 +3513,11 @@ fn lockable_rt_lock_rect(
     crate::page_box_pool::debug_assert_lock_memory(page);
     let locked = D3DLOCKED_RECT {
         pitch: pitch.cast_signed(),
-        bits: page.as_mut_ptr().wrapping_offset(offset).cast::<c_void>(),
+        bits: page
+            .as_ptr()
+            .cast_mut()
+            .wrapping_offset(offset)
+            .cast::<c_void>(),
     };
     // SAFETY: `locked_rect` is non-null (checked by the caller before entry)
     // and per the D3D9 ABI points to a writable `D3DLOCKED_RECT`; alignment is not assumed.
@@ -3522,7 +3530,7 @@ fn lockable_rt_lock_rect(
 /// The entry point for a caller that has no byte size of its own to pass:
 /// resolves the format's bytes per pixel and defers to
 /// [`lockable_rt_readback_fill`], rejecting a format with no CPU byte size.
-fn refresh_lockable_rt_staging(inner: &mut SurfaceInner) -> bool {
+fn refresh_lockable_rt_staging(inner: &SurfaceInner) -> bool {
     let bpp = mtld3d_core::format::map_d3d_format(inner.standalone_format)
         .map_or(0, |f| f.bytes_per_pixel());
     lockable_rt_readback_fill(inner, bpp)
@@ -3538,7 +3546,7 @@ fn refresh_lockable_rt_staging(inner: &mut SurfaceInner) -> bool {
 /// read-back BEFORE the flush so the store-action rules treat the rendered
 /// content as live. A failed blit rejects the mapping; staging may contain
 /// only part of the requested pixels.
-fn lockable_rt_readback_fill(inner: &mut SurfaceInner, bpp: u32) -> bool {
+fn lockable_rt_readback_fill(inner: &SurfaceInner, bpp: u32) -> bool {
     let (width, height) = (inner.standalone_width, inner.standalone_height);
     let tex_handle = inner.live_color_handle();
     if bpp == 0 || width == 0 || height == 0 || tex_handle.is_null() {
@@ -3566,7 +3574,7 @@ fn lockable_rt_readback_fill(inner: &mut SurfaceInner, bpp: u32) -> bool {
     // Borrow the staging (the blit destination) and the device separately;
     // `device_inner` is a distinct allocation from the `system_memory` PageBox,
     // so the two raw-pointer derefs never overlap.
-    let Some(page) = inner.system_memory.as_mut() else {
+    let Some(page) = inner.system_memory.as_ref() else {
         mtld3d_shared::log_once_warn!(target: crate::LOG_TARGET,
             "lockable RT read-back skipped: surface carries no CPU staging buffer"
         );
@@ -3579,7 +3587,7 @@ fn lockable_rt_readback_fill(inner: &mut SurfaceInner, bpp: u32) -> bool {
         );
         return false;
     }
-    let dst_ptr = page.as_mut_ptr() as u64;
+    let dst_ptr = page.as_ptr() as u64;
     let dst_len = page.len() as u64;
     // SAFETY: `device_ptr` was stamped at `Self::new` from a live `DeviceInner`;
     // non-null here, and the device outlives all its child resources per D3D9
@@ -3813,7 +3821,9 @@ impl SurfaceInner {
         }
         self.flags.remove(SurfaceFlags::SYSTEM_MEMORY_UNWRITTEN);
         if let Some(page) = self.system_memory.as_mut() {
-            page.zero_logical();
+            page.unshared()
+                .expect("pages are first shared by a readback, which exposes them")
+                .zero_logical();
         }
     }
 

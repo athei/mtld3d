@@ -123,6 +123,43 @@ fn retire_pooled_lease(
     cells.recycle(lease.into_slot().expect("pooled completion"));
 }
 
+/// The lease of a read back's destination keeps the pages without counting as a reader.
+#[test]
+fn an_owner_lease_keeps_released_pages_until_the_native_owner_ends() {
+    let cells = crate::guest_completions::CompletionPool::new();
+    let mut cursor = crate::guest_completions::CompletionDrain::default();
+    let pages = Arc::new(PageBox::new_zeroed(PAGE_SIZE));
+    let weak = Arc::downgrade(&pages);
+    let mut lease = GuestPageLease::for_owner_pooled(Arc::clone(&pages), &cells);
+    let descriptor = lease.descriptor();
+    // SAFETY: the lease retains the pages and its cell; a rejected adoption takes nothing.
+    let refused = unsafe { descriptor.adopt_read() }.is_err();
+    assert!(refused, "no read to take");
+    // SAFETY: as above, and the only adoption.
+    let native = unsafe { descriptor.adopt_owner() }.expect("native owner");
+    assert_eq!(native.as_ptr(), pages.as_ptr());
+    assert!(!pages.has_readers(), "a write stays in place");
+    drop(pages);
+    cells.drain(&mut cursor, 16, |_| {});
+    assert!(!lease.maintain(), "the wrapper may still be there");
+    assert!(weak.upgrade().is_some());
+    drop(native);
+    cells.drain(&mut cursor, 16, |_| {});
+    assert!(lease.maintain());
+    cells.recycle(lease.into_slot().expect("pooled completion"));
+    assert!(weak.upgrade().is_none(), "the pages went with the lease");
+}
+
+#[test]
+fn an_owner_adoption_refuses_a_lease_with_a_read() {
+    let mut lease = GuestPageLease::for_read(PageBoxRead::new(Arc::new(PageBox::new_zeroed(4))));
+    // SAFETY: the lease retains its cells; a rejected adoption takes nothing.
+    assert!(unsafe { lease.descriptor().adopt_owner() }.is_err());
+    // SAFETY: no native owner was made.
+    unsafe { lease.cancel_unadopted() };
+    assert!(lease.maintain());
+}
+
 #[test]
 fn shared_page_lease_preserves_other_owners_and_readers() {
     for hold_read in [false, true] {

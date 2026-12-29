@@ -13,7 +13,7 @@ use block2::RcBlock;
 use mtld3d_core::{
     encoder_packet::NativeVbibRetention,
     guest_completions::{CompletionDrain, CompletionPool},
-    guest_pages::GuestOwnedPageLease,
+    guest_pages::{GuestOwnedPageLease, GuestPageLease},
     ids::{BufferId, TextureId},
     page_box::PageBox,
 };
@@ -435,7 +435,71 @@ fn a_wait_for_the_gpu_does_not_wait_for_the_thread() {
     enc.shutdown_cleanup();
 }
 
-/// A read-back's wrapper is gone when the wait for its copy returns, however large the drain.
+/// The wrapper the encoder queued for retention last.
+fn last_queued_wrapper(enc: &FrameEncoder) -> Retained<ProtocolObject<dyn MTLBuffer>> {
+    let entry = enc.pending_resource_retention.back().expect("a wrapper");
+    // SAFETY: the entry holds a live `MTLBuffer`, the wrapper just queued.
+    unsafe { Retained::retain(entry.handle as *mut ProtocolObject<dyn MTLBuffer>) }
+        .expect("a wrapper's handle")
+}
+
+/// A colour read-back's pages stay leased until the wrapper over them is destroyed.
+///
+/// The destination is released as soon as its copy is done, which the frame's
+/// counter says long before a drain. The thread here takes nothing, so the
+/// drain leaves the wrapper alive, and the lease with it.
+#[test]
+fn a_colour_read_backs_pages_stay_leased_until_its_wrapper_is_gone() {
+    let Some(device) = MTLCreateSystemDefaultDevice() else {
+        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+        return;
+    };
+    let counters = [AtomicU64::new(0), AtomicU64::new(0)];
+    let (mut enc, _record) = encoder_with_record(&device, &counters);
+    reset_test_frame(&mut enc);
+    enc.current_submit_seq = 1;
+    enc.destroyer.thread = Some(thread::spawn(|| {}));
+
+    let cells = CompletionPool::new();
+    let mut cursor = CompletionDrain::default();
+    let mut lease = GuestPageLease::for_owner_pooled(Arc::new(PageBox::new_zeroed(4096)), &cells);
+    let lease_descriptor = lease.descriptor();
+    let mut lease_ended = || {
+        cells.drain(&mut cursor, 16, |_| {});
+        lease.maintain()
+    };
+    // SAFETY: the test keeps the lease past the drain that drops this owner.
+    let pages = unsafe { lease_descriptor.adopt_owner() }.expect("the destination");
+    assert!(enc.queue_color_readback(ColorReadback {
+        // The test frame's back buffer, which nothing submits.
+        color_handle: 0x1000,
+        texture_id: TextureId::from_raw(0),
+        level: 0,
+        slice: 0,
+        width: 32,
+        height: 32,
+        bytes_per_row: 128,
+        logical_size: (32, 32),
+        pages,
+        outcome: 0,
+    }));
+    let wrapper = last_queued_wrapper(&enc);
+    let sample = retire_level(&mut enc, &device, (INLINE_HANDLES + 1, 0), 1).expect("a buffer");
+
+    counters[0].store(1, Ordering::Release);
+    assert!(!lease_ended(), "the copy is done and nothing drained");
+    enc.settle_waited_submission();
+    assert_eq!(wrapper.retainCount(), 2, "the wrapper waits for the thread");
+    assert!(!lease_ended(), "and so do its pages");
+
+    enc.destroyer.finish();
+    assert_eq!(wrapper.retainCount(), 1, "the wrapper is gone");
+    assert_eq!(sample.retainCount(), 1);
+    assert!(lease_ended(), "and the PE side has its pages back");
+    enc.shutdown_cleanup();
+}
+
+/// An index read-back's wrapper is gone when the wait for its copy returns, however big the drain.
 ///
 /// The pages under it belong to the caller, who may free them from then on.
 /// The thread here takes nothing, so what the drain hands over stays waiting
@@ -454,14 +518,6 @@ fn a_read_back_wrapper_ends_before_the_wait_returns() {
     enc.current_submit_seq = 1;
     enc.destroyer.thread = Some(thread::spawn(|| {}));
 
-    let last_queued = |enc: &FrameEncoder| {
-        let handle = enc.pending_resource_retention.back().expect("a wrapper");
-        // SAFETY: the entry holds a live `MTLBuffer`, the wrapper just queued.
-        unsafe {
-            Retained::retain(handle.handle as *mut ProtocolObject<dyn MTLBuffer>)
-                .expect("a wrapper's handle")
-        }
-    };
     let mut indices = PageBox::new_zeroed(LEN as usize);
     let index_buffer = BufferId::from_raw(0x9101);
     let source = buffers(&device, 1)[0];
@@ -471,31 +527,13 @@ fn a_read_back_wrapper_ends_before_the_wait_returns() {
         indices.as_mut_ptr() as u64,
         indices.len() as u64
     ));
-    let index_wrapper = last_queued(&enc);
-
-    let mut texels = PageBox::new_zeroed(LEN as usize);
-    assert!(enc.queue_color_readback(&ColorReadback {
-        // The test frame's back buffer, which nothing submits.
-        color_handle: 0x1000,
-        texture_id: TextureId::from_raw(0),
-        level: 0,
-        slice: 0,
-        width: 32,
-        height: 32,
-        bytes_per_row: 128,
-        logical_size: (32, 32),
-        dst_ptr: texels.as_mut_ptr() as u64,
-        dst_len: texels.len() as u64,
-        outcome: 0,
-    }));
-    let color_wrapper = last_queued(&enc);
+    let index_wrapper = last_queued_wrapper(&enc);
 
     let count = INLINE_HANDLES + 1;
     let sample = retire_level(&mut enc, &device, (count, 0), 1).expect("a buffer");
     counters[0].store(1, Ordering::Release);
     enc.settle_waited_submission();
     assert_eq!(index_wrapper.retainCount(), 1, "the index read-back's");
-    assert_eq!(color_wrapper.retainCount(), 1, "the colour read-back's");
     assert_eq!(enc.destroyer.waiting(), count, "the rest is the thread's");
     assert_eq!(sample.retainCount(), 2, "and still alive");
 

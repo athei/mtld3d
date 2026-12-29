@@ -70,6 +70,22 @@ impl GuestPageLease {
         }
     }
 
+    /// A pooled lease that keeps the pages and reads nothing: the destination of a read back.
+    ///
+    /// It raises no reader count, so it does not make a CPU write move to
+    /// fresh pages. Pages it held last go to the allocator at retirement: a
+    /// pool that refused them would keep them until a `Present`, which a
+    /// program that only reads back never makes.
+    #[must_use]
+    pub fn for_owner_pooled(owner: Arc<PageBox>, pool: &CompletionPool) -> Self {
+        Self {
+            owner,
+            read: None,
+            cells: LeaseCells::Pooled(pool.allocate(false)),
+            recycle_pool: None,
+        }
+    }
+
     #[must_use]
     pub fn token(&self) -> Option<u64> {
         self.cells.token()
@@ -251,6 +267,25 @@ impl GuestPageDescriptor {
         let read = PageBoxRead::new(backing);
         acquired.publish();
         Ok(read)
+    }
+
+    /// Take native ownership of pages the PE side publishes without a read.
+    ///
+    /// # Safety
+    ///
+    /// PE retains the allocation and the final cell until completion is observed. This is the
+    /// only adoption.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid ranges or a descriptor with an acquisition cell.
+    #[cfg(not(windows))]
+    pub unsafe fn adopt_owner(&self) -> Result<PageBox, WireError> {
+        if self.read_acquired != 0 {
+            return Err(WireError::InvalidValue);
+        }
+        // SAFETY: the caller grants the sole adoption and retains the allocation and its cell.
+        unsafe { self.adopt_page() }
     }
 
     /// Acknowledge rejection before any native adoption.

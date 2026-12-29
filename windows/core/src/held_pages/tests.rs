@@ -54,3 +54,18 @@ fn replacing_the_box_through_deref_mut_returns_the_charged_length() {
     drop(held);
     assert_eq!(live_surface_bytes(), before);
 }
+
+/// Shared pages are charged once, to the holder, and are the holder's alone again afterwards.
+#[test]
+fn a_shared_box_is_charged_once_and_mutable_only_while_unshared() {
+    let _gauge = GAUGE.lock().unwrap_or_else(PoisonError::into_inner);
+    let before = live_surface_bytes();
+    let mut held = HeldPages::new(Arc::new(PageBox::new_zeroed(1)), PageHolder::Surface);
+    held.unshared().expect("the only owner").as_mut_slice()[0] = 7;
+    let shared = Arc::clone(held.owner());
+    assert!(held.unshared().is_none(), "another owner reads the box");
+    assert_eq!(live_surface_bytes() - before, PAGE_SIZE as u64);
+    drop(held);
+    assert_eq!(live_surface_bytes(), before);
+    assert_eq!(shared.as_slice()[0], 7, "the other owner keeps the pages");
+}

@@ -17,9 +17,11 @@
 //!   buffer released while locked, kept until the GPU has retired that frame.
 
 use core::{
+    borrow::Borrow,
     ops::{Deref, DerefMut},
     sync::atomic::{AtomicU64, Ordering},
 };
+use std::sync::Arc;
 
 use crate::page_box::PageBox;
 
@@ -85,9 +87,16 @@ pub fn live_open_lock_bytes() -> u64 {
 }
 
 /// A page box charged to its holder's gauge until it drops or is handed back.
-pub struct HeldPages {
+///
+/// `P` is the box, or an `Arc` of it for a holder that shares its pages with a
+/// lease. Pages a lease alone still keeps are tallied by
+/// `crate::guest_pages::LeaseOnlyPages`.
+pub struct HeldPages<P = PageBox>
+where
+    P: Borrow<PageBox>,
+{
     /// The box; `None` only inside [`Self::into_page`], which consumes `self`.
-    page: Option<PageBox>,
+    page: Option<P>,
     /// The bytes charged at construction, returned exactly on release.
     ///
     /// Kept apart from the box because `DerefMut` lets a holder replace the
@@ -97,11 +106,11 @@ pub struct HeldPages {
     holder: PageHolder,
 }
 
-impl HeldPages {
+impl<P: Borrow<PageBox>> HeldPages<P> {
     /// Take `page` for `holder` and charge its padded length to that holder's gauge.
     #[must_use]
-    pub fn new(page: PageBox, holder: PageHolder) -> Self {
-        let charged = page.len() as u64;
+    pub fn new(page: P, holder: PageHolder) -> Self {
+        let charged = page.borrow().len() as u64;
         holder.gauge().fetch_add(charged, Ordering::Relaxed);
         Self {
             page: Some(page),
@@ -116,24 +125,44 @@ impl HeldPages {
     ///
     /// Never: the box is present until this call takes it.
     #[must_use]
-    pub fn into_page(mut self) -> PageBox {
+    pub fn into_page(mut self) -> P {
         self.page
             .take()
             .expect("a held box is present until into_page")
     }
 
-    const fn page(&self) -> &PageBox {
+    /// The owner of the box, to share it.
+    ///
+    /// # Panics
+    ///
+    /// Never: the box is present until [`Self::into_page`] takes it.
+    pub const fn owner(&self) -> &P {
         self.page
             .as_ref()
             .expect("a held box is present until into_page")
     }
 }
 
-impl Deref for HeldPages {
+impl HeldPages<Arc<PageBox>> {
+    /// The box itself while nothing shares it.
+    ///
+    /// # Panics
+    ///
+    /// Never: the box is present until [`Self::into_page`] takes it.
+    pub fn unshared(&mut self) -> Option<&mut PageBox> {
+        Arc::get_mut(
+            self.page
+                .as_mut()
+                .expect("a held box is present until into_page"),
+        )
+    }
+}
+
+impl<P: Borrow<PageBox>> Deref for HeldPages<P> {
     type Target = PageBox;
 
     fn deref(&self) -> &PageBox {
-        self.page()
+        self.owner().borrow()
     }
 }
 
@@ -145,7 +174,7 @@ impl DerefMut for HeldPages {
     }
 }
 
-impl Drop for HeldPages {
+impl<P: Borrow<PageBox>> Drop for HeldPages<P> {
     fn drop(&mut self) {
         self.holder
             .gauge()

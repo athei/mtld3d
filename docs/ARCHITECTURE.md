@@ -423,7 +423,10 @@ render-target level belongs to),
 wraps the destination's memory (the surface's own, or the texture level's
 staging) in a `Shared` buffer that retires with the submission, and queues a
 `ReadColorToBuffer` blit in the ordered blit stream after the current pass, so
-the copy reads every draw recorded before the call and none after. The
+the copy reads every draw recorded before the call and none after. The op
+leases the memory to the encoder (`GuestPageLease::for_owner_pooled`), which
+ends the lease once that buffer is destroyed: the application may release the
+destination as soon as the copy is done, before any drain. The
 submission encodes it on the frame's command buffer, resolving a source
 rasterized smaller under `render.scale` up to its logical size first, as a
 back-buffer `LockRect` does. An implicit swap chain that flips keeps a
@@ -529,13 +532,11 @@ accepts a source of another device, as D3D9 does. That source, and a texture
 bound on, or moved to, another device, settles on the device whose frames carry
 its copies, outside that device's lock. A device's final `Release` settles the
 copies of every texture it still holds before it detaches them. A settle that
-gets the device's error while the copy's frame is still unfinished leaks the
-memory rather than free it under a copy the GPU may still make: a surface is
-marked and its drop leaks the pages, a texture level keeps one reference to
-its staging box forever, since the `bytesNoCopy` buffer the copy writes
-through keeps the buffer, not the memory. The settle leaks the outcome slot
-the submission stores into for the same reason. A failure before the frame was
-submitted leaks them too, since the settle does not tell the two apart.
+gets the device's error while the copy's frame is still unfinished leaves the
+memory to the lease, which the device ends only once the GPU is done with it,
+and leaks the outcome slot the submission stores into. A failure before the
+frame was submitted leaks the slot too, since the settle does not tell the two
+apart.
 
 The call refuses a source or a destination of another device, and a locked or
 DC-held destination, with `D3DERR_INVALIDCALL`, and a failed device answers
@@ -602,7 +603,9 @@ index and texture staging pages remain PE-owned; private repacks, visibility
 buffers and encoder scratch are native-owned. The owning runtime recycles
 backing only after every command buffer that read it has individually ended.
 A native wrapper's final guest-lease notification permits PE to release its
-original owner; it never transfers allocator ownership to Unix.
+original owner; it never transfers allocator ownership to Unix. The lease of
+a queued readback's destination has no reader: the copy writes the pages, and
+a CPU write to them settles the copy first, so it stays in place.
 
 Texture staging pages are recycled through the process-wide page-box pool
 (`windows/core/src/page_box_pool.rs`), in a staging lane beside the VB/IB

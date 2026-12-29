@@ -10901,8 +10901,10 @@ extern "system" fn device_get_front_buffer_data(
 /// ([`QueuedReadback::settle`]), so a game that locks last frame's copy while
 /// this one is made never waits. The destination is a standalone system-memory
 /// surface or a level of a system-memory texture, whose staging the copy
-/// writes. `read.tex_handle` names the source, or the texture `texture_id`
-/// names when it is NULL, which the encoder resolves itself.
+/// writes. The op leases the pages to the encoder, so they outlast the Metal
+/// buffer over them whatever becomes of the destination. `read.tex_handle`
+/// names the source, or the texture `texture_id` names when it is NULL, which
+/// the encoder resolves itself.
 fn queue_readback(
     device_inner: &mut DeviceInner,
     read: &SystemMemReadback,
@@ -10914,6 +10916,10 @@ fn queue_readback(
     if let Err(hr) = device_inner.encoder_status() {
         return hr;
     }
+    let Some(pages) = dst.readback_pages() else {
+        warn_readback_rejected("a queued read back", ReadbackReject::NotSystemMemory);
+        return D3DERR_INVALIDCALL;
+    };
     let outcome = Arc::new(AtomicU32::new(0));
     device_inner.push_control(ReadColorToMemoryOp {
         done: Arc::clone(&outcome).into(),
@@ -10926,8 +10932,7 @@ fn queue_readback(
         bytes_per_row: read.bytes_per_row,
         logical_width: read.full_width,
         logical_height: read.full_height,
-        dst_ptr: read.dst_ptr,
-        dst_len: read.dst_len,
+        pages,
     });
     dst.queue_readback(QueuedReadback {
         seq: device_inner.current_seq(),
@@ -10962,7 +10967,7 @@ pub struct QueuedReadback {
 }
 
 impl QueuedReadback {
-    /// Wait for the copy; `false` when the device failed before the copy's frame finished.
+    /// Wait for the copy, or for the device's failure.
     ///
     /// As an EVENT query settles: one atomic load when the GPU has finished the
     /// frame that carries the copy. Otherwise presentation is hurried, the
@@ -10975,11 +10980,11 @@ impl QueuedReadback {
     /// the command buffer's own failure record, and the caller goes on, since
     /// the call that queued it already answered `D3D_OK`.
     ///
-    /// On `false` the GPU may still write the memory, so the caller leaks it
-    /// rather than free or reuse it; the outcome slot the submission stores
-    /// into is leaked here. `dev` is the device whose frame carries the copy;
-    /// the caller holds its lock.
-    pub fn settle(self, dev: &mut DeviceInner) -> bool {
+    /// When the device fails before the copy's frame finished, the GPU may
+    /// still write the memory. The frame's lease keeps the pages for that; the
+    /// outcome slot the submission stores into is leaked here. `dev` is the
+    /// device whose frame carries the copy; the caller holds its lock.
+    pub fn settle(self, dev: &mut DeviceInner) {
         let Self { seq, outcome } = self;
         // An error can come back after the frame finished: `await_frame_seq`
         // checks the device before the frame, and a later request may return
@@ -10991,14 +10996,12 @@ impl QueuedReadback {
                 mtld3d_shared::log_once_warn!(target: LOG_TARGET,
                     "queued read back: the device failed ({hr:#x}) before the copy settled; the \
                      destination keeps what it held");
-                false
             }
             Ok(()) | Err(_) if outcome.load(Ordering::Acquire) == 0 => {
                 mtld3d_shared::log_once_warn!(target: LOG_TARGET,
                     "queued read back: the copy was refused; the destination keeps what it held");
-                true
             }
-            Ok(()) | Err(_) => true,
+            Ok(()) | Err(_) => {}
         }
     }
 }

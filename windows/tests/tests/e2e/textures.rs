@@ -6524,6 +6524,33 @@ fn intra_frame_update_surface_keeps_per_draw_content() {
     );
 }
 
+/// A read back between two draws leaves the first draw the level it uploaded.
+///
+/// The level is the destination of an earlier read back, so when the second
+/// one comes the encoder still holds its pages for that copy and for the
+/// first draw's upload. Only the upload makes the level move to fresh pages.
+#[test]
+fn intra_frame_read_back_keeps_per_draw_content() {
+    const RED: u32 = 0xFFFF_0000;
+    const BLUE: u32 = 0xFF00_00FF;
+    const SIDE: u32 = 64;
+    let h = Harness::new();
+    let source = h.create_render_target(SIDE, SIDE, D3DFMT_A8R8G8B8);
+    let texture = h.create_texture(SIDE, SIDE, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM);
+    let level = texture.surface_level(0);
+    let read_back = |d: &Harness, colour| {
+        assert_eq!(d.color_fill_hr(&source, colour), 0, "ColorFill");
+        assert_eq!(
+            d.get_render_target_data_hr(&source, &level),
+            0,
+            "GetRenderTargetData"
+        );
+    };
+    read_back(&h, RED);
+    let pixels = draws_bracketing(&h, &texture, |d| read_back(d, BLUE));
+    assert_eq!(pixels, [RED, BLUE], "draws bracketing a read back");
+}
+
 /// A copy into a level the game holds mapped lands in the pages the lock points into.
 ///
 /// A partial `LockRect` of a level an upload still reads is handed out in

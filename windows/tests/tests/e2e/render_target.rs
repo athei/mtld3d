@@ -3,8 +3,8 @@
 //! The round-trip renders to a texture, then samples it.
 
 use mtld3d_tests::{
-    CubeTexture, Harness, HarnessConfig, PosColorVertex, Rgba8, RhwVertex, Surface, SwapChain,
-    Texture, TexturedVertex, Vertex, VolumeVertex,
+    CubeTexture, Harness, HarnessConfig, MemorySample, PosColorVertex, Rgba8, RhwVertex, Surface,
+    SwapChain, Texture, TexturedVertex, Vertex, VolumeVertex,
 };
 use mtld3d_types::{
     D3D_OK, D3DBLEND_INVSRCALPHA, D3DBLEND_SRCALPHA, D3DCLEAR_TARGET, D3DCLEAR_ZBUFFER,
@@ -8463,6 +8463,108 @@ fn releasing_a_texture_with_its_readback_queued_keeps_the_device_working() {
         texture_pixel(&texture, 8, 8) & 0x00FF_FFFF,
         MAGENTA & 0x00FF_FFFF,
         "the last texture reads its own copy"
+    );
+}
+
+/// What `LockRect` of a surface answers as its first texel's address.
+fn locked_address(level: &Surface<'_>) -> usize {
+    level.lock_rect(D3DLOCK_READONLY).bits_ptr().addr()
+}
+
+/// Read back into destinations of `create`, release them, and look for their pages in new ones.
+///
+/// The lock waits for the copy. The buffer the copy went through goes later,
+/// when the next frame begins, and none begins before the new destinations
+/// are there. So their pages have to be others.
+fn released_readback_pages_are_not_handed_out<'h>(
+    h: &'h Harness,
+    create: impl Fn() -> Surface<'h>,
+) {
+    const DESTINATIONS: usize = 4;
+    let bb = h.render_target(0);
+    assert_eq!(h.clear_target(GREEN), 0, "clear");
+    let read: Vec<_> = (0..DESTINATIONS).map(|_| create()).collect();
+    for destination in &read {
+        assert_eq!(
+            h.get_render_target_data_hr(&bb, destination),
+            0,
+            "GetRenderTargetData"
+        );
+    }
+    // The first lock sends the frame with every copy in it.
+    let released: Vec<usize> = read.iter().map(locked_address).collect();
+    drop(read);
+    let created: Vec<_> = (0..DESTINATIONS).map(|_| create()).collect();
+    for new in created.iter().map(locked_address) {
+        assert!(
+            !released.contains(&new),
+            "a new destination got pages at {new:#x} that a buffer is still over"
+        );
+    }
+    drop(created);
+    assert_eq!(h.clear_target(MAGENTA), 0, "clear after the releases");
+    assert_eq!(h.read_pixel(8, 8), MAGENTA, "the device still reads back");
+}
+
+#[test]
+fn a_released_readback_surface_keeps_its_pages_until_their_buffer_is_gone() {
+    let h = Harness::new();
+    released_readback_pages_are_not_handed_out(&h, || back_buffer_sysmem(&h));
+}
+
+#[test]
+fn a_released_readback_texture_keeps_its_pages_until_their_buffer_is_gone() {
+    let h = Harness::new();
+    released_readback_pages_are_not_handed_out(&h, || {
+        back_buffer_sysmem_texture(&h).surface_level(0)
+    });
+}
+
+/// The name the workload child of the read back loop runs under.
+const READBACK_LOOP_CHILD_NAME: &str = "readback-loop.exe";
+
+/// A program that reads back and releases without a `Present` takes no more memory each round.
+///
+/// Every round reads into a new surface it locks, a new surface it does not
+/// lock and a new texture, 3.5 MiB together. The figures are those of the
+/// whole process, so a child that runs nothing else takes them.
+#[test]
+fn readbacks_released_without_a_present_take_no_more_memory() {
+    const WARM_UP: usize = 20;
+    const ROUNDS: usize = 300;
+    const LIMIT: u64 = 64 << 20;
+    if !running_as(READBACK_LOOP_CHILD_NAME) {
+        run_in_private_log_child(READBACK_LOOP_CHILD_NAME, "warn");
+        return;
+    }
+    let h = Harness::new();
+    let bb = h.render_target(0);
+    let round = |n: usize| {
+        let colour = [RED, GREEN, BLUE, MAGENTA][n % 4];
+        assert_eq!(h.clear_target(colour), 0, "clear {n}");
+        let locked = back_buffer_sysmem(&h);
+        assert_eq!(h.get_render_target_data_hr(&bb, &locked), 0, "surface {n}");
+        assert_eq!(sysmem_pixel(&locked, 8, 8), colour, "surface {n}");
+        let unread = back_buffer_sysmem(&h);
+        assert_eq!(h.get_render_target_data_hr(&bb, &unread), 0, "unread {n}");
+        let texture = back_buffer_sysmem_texture(&h);
+        assert_eq!(
+            h.get_render_target_data_hr(&bb, &texture.surface_level(0)),
+            0,
+            "texture {n}"
+        );
+        assert_eq!(texture_pixel(&texture, 8, 8), colour, "texture {n}");
+    };
+    (0..WARM_UP).for_each(round);
+    let before = MemorySample::now();
+    (0..ROUNDS).for_each(round);
+    let after = MemorySample::now();
+    let committed = after.committed().saturating_sub(before.committed());
+    let used = (after.committed() + after.reserved())
+        .saturating_sub(before.committed() + before.reserved());
+    assert!(
+        committed < LIMIT && used < LIMIT,
+        "{committed} bytes more committed, {used} bytes more in use"
     );
 }
 

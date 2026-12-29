@@ -1486,9 +1486,6 @@ enum RetainedPages {
     /// of their own that a later and smaller drain takes. The drain therefore
     /// destroys the wrapper itself, however much else it has to destroy, and
     /// before any pages.
-    ///
-    /// The destination of a `queue_color_readback` has no such guarantee: its
-    /// owner waits for the GPU alone and may free it before any drain.
     Caller,
 }
 
@@ -1540,9 +1537,10 @@ impl RetainedPages {
 /// 7. `fan_index_buffer` growth: `Buffer` + the grown-out pattern's
 ///    handle + `page_box`, `seq = current_submit_seq`, since a draw
 ///    earlier this frame may still bind it.
-/// 8. `readback_device_buffer` and `queue_color_readback` destination
-///    wrapper: `Buffer` + handle, `page_box = Caller`. The PE pages under
-///    it belong to whoever asked for the read.
+/// 8. `readback_device_buffer` destination wrapper: `Buffer` + handle,
+///    `page_box = Caller`. The PE pages under it belong to whoever asked for
+///    the read. `queue_color_readback` destination wrapper: `Buffer` +
+///    handle, the leased PE pages in `staging_arc`.
 /// 9. `warmup_buffer` collision: `Buffer` + the orphaned handle, `Caller`
 ///    when it wraps the buffer's CPU backing.
 /// 10. The `Private` device buffer of a `Staged` VB/IB, at its release
@@ -1558,7 +1556,7 @@ struct PendingResourceRetention {
     /// over CPU pages that neither this field nor `staging_arc` keeps is
     /// marked [`RetainedPages::Caller`].
     page_box: Option<RetainedPages>,
-    /// Shared `Arc<PageBox>` keepalive used by texture-staging entries.
+    /// Shared `Arc<PageBox>` keepalive used by texture-staging and colour read-back entries.
     ///
     /// The PE-side staging is `Vec<Arc<PageBox>>` on `TextureInner` —
     /// `texture_release` drops the original Arc synchronously on the
@@ -6408,12 +6406,13 @@ impl FrameEncoder {
     /// reads every draw recorded before it and none after, and runs when the
     /// frame is submitted: the API thread does not wait for it. The source is
     /// `color_handle`, or the texture `texture_id` names when that is zero; the
-    /// destination is `read.dst_ptr` / `read.dst_len`, wrapped here and kept
-    /// until the submission that carries the copy retires.
+    /// destination is `read.pages`, wrapped here. The wrapper is kept until the
+    /// submission that carries the copy retires, and the lease of the pages
+    /// ends after it, so the PE side can neither free nor reuse them earlier.
     ///
     /// `false` when the source does not resolve or the destination cannot be
-    /// wrapped: nothing is queued.
-    pub fn queue_color_readback(&mut self, read: &ColorReadback) -> bool {
+    /// wrapped: nothing is queued, and the lease ends here.
+    pub fn queue_color_readback(&mut self, read: ColorReadback) -> bool {
         let source = if read.color_handle != 0 {
             read.color_handle
         } else {
@@ -6425,9 +6424,10 @@ impl FrameEncoder {
                 read.texture_id.raw());
             return false;
         }
+        let dst_len = read.pages.len() as u64;
         let desc = BufferCreateDesc {
-            backing_ptr: read.dst_ptr,
-            length: read.dst_len,
+            backing_ptr: read.pages.as_ptr() as u64,
+            length: dst_len,
             id: 0,
             storage_mode: StorageMode::Shared,
             kind: BufferKind::VbIb,
@@ -6440,8 +6440,8 @@ impl FrameEncoder {
         if status != 0 || handle.is_null() {
             error!(
                 target: LOG_TARGET,
-                "queued read back: wrapping the destination failed (len={}, status={status:#x})",
-                read.dst_len,
+                "queued read back: wrapping the destination failed (len={dst_len}, \
+                 status={status:#x})",
             );
             return false;
         }
@@ -6458,7 +6458,7 @@ impl FrameEncoder {
             &mtld3d_shared::ReadColorToBufferInfo {
                 src_texture: source,
                 dst_buffer: handle.raw(),
-                dst_len: read.dst_len,
+                dst_len,
                 level: read.level,
                 slice: read.slice,
                 width: read.width,
@@ -6474,8 +6474,8 @@ impl FrameEncoder {
             .push_back(PendingResourceRetention {
                 kind: DestroyKind::Buffer,
                 handle: handle.raw(),
-                page_box: Some(RetainedPages::Caller),
-                staging_arc: None,
+                page_box: None,
+                staging_arc: Some(Arc::new(read.pages)),
                 seq: self.current_submit_seq,
                 from_texture: false,
             });
@@ -10871,8 +10871,8 @@ pub struct ColorReadback {
     pub bytes_per_row: u32,
     /// The source texture's logical extent, which `level` is measured against.
     pub logical_size: (u32, u32),
-    pub dst_ptr: u64,
-    pub dst_len: u64,
+    /// The destination, leased from the PE side until this drops.
+    pub pages: PageBox,
     /// Address of the API thread's `AtomicU32` the submission stores 0 into on a failed encode.
     pub outcome: u64,
 }

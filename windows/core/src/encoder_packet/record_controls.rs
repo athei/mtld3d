@@ -969,13 +969,15 @@ capture_resource!(
     {
         let reply = v.done.address();
         owners.replies_bool.push(v.done);
+        let lease = GuestPageLease::for_owner_pooled(v.pages, owners.completion_pool);
+        let page = lease.descriptor();
+        owners.pages.push(lease);
         crate::encoder_records::write(
             destination,
             ReadColorToMemoryRecord {
                 color_handle: v.color_handle,
                 texture_id: v.texture_id.raw(),
-                destination: v.dst_ptr,
-                length: v.dst_len,
+                page,
                 reply,
                 level: v.level,
                 slice: v.slice,
