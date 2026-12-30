@@ -403,29 +403,95 @@ fn a_comparison_of_constants_folds_to_what_the_gpu_decides() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// `value`, its negative, its absolute value and the negative of that.
+fn forms_of(builder: &mut FunctionBuilder, value: Value) -> [Value; 4] {
+    let size = builder.call(Intrinsic::Abs, &[value]);
+    [value, builder.fneg(value), size, builder.fneg(size)]
+}
+
 #[test]
-fn the_larger_and_the_smaller_of_opposites_come_from_the_absolute_value() {
-    let (mut builder, x, y) = builder();
-    let size = builder.call(Intrinsic::Abs, &[x]);
-    let negative_size = builder.fneg(size);
+fn a_form_of_a_form_is_one_of_four() {
+    let (mut builder, x, _) = builder();
+    let forms = forms_of(&mut builder, x);
+    let [_, negative, size, negative_size] = forms;
+    for form in forms {
+        assert_eq!(builder.call(Intrinsic::Abs, &[form]), size);
+    }
     let zero = builder.f32(0.0);
     let minus_one = builder.f32(-1.0);
-    let negatives = [
-        builder.fneg(x),
-        builder.fsub(zero, x),
-        builder.fmul(x, minus_one),
-    ];
-    for negative in negatives {
-        for pair in [[x, negative], [negative, x]] {
-            assert_eq!(builder.call(Intrinsic::Max, &pair), size);
-            assert_eq!(builder.call(Intrinsic::Min, &pair), negative_size);
+    assert_eq!(builder.fsub(zero, x), negative);
+    assert_eq!(builder.fmul(size, minus_one), negative_size);
+}
+
+/// No comparison of two forms is left, and what is there instead has their result.
+#[test]
+fn forms_of_one_value_are_never_compared_with_each_other() {
+    let (mut builder, x, y) = builder();
+    let forms = forms_of(&mut builder, x);
+    let others = forms_of(&mut builder, y);
+    let pairs = (0..16).map(|at| [at / 4, at % 4]).filter(|[a, b]| a != b);
+    for [a, b] in pairs {
+        for intrinsic in [Intrinsic::Max, Intrinsic::Min] {
+            let result = builder.call(intrinsic, &[forms[a], forms[b]]);
+            assert!(forms.contains(&result), "{a} {b}");
+            let result = builder.call(intrinsic, &[forms[a], others[b]]);
+            assert!(!forms.contains(&result) && !others.contains(&result));
+        }
+        for compare in COMPARES {
+            let result = builder.fcmp(compare, forms[a], forms[b]);
+            let inst = &builder.insts()[result.0 as usize];
+            let is_with_zero = inst.args[0] == x.0 && builder.bits(Value(inst.args[1])) == Some(0);
+            assert!(
+                inst.op == Op::Constant || is_with_zero,
+                "{compare:?} {a} {b}"
+            );
         }
     }
-    let other = builder.fneg(y);
-    for intrinsic in [Intrinsic::Max, Intrinsic::Min] {
-        let result = builder.call(intrinsic, &[x, other]);
-        assert!(result != size && result != negative_size);
+}
+
+/// Where the value is no number, only it and its negative have the exact result.
+#[test]
+fn a_comparison_of_forms_has_the_result_of_the_forms() {
+    let mut wrong = Vec::new();
+    let pairs = (0..16).map(|at| [at / 4, at % 4]).filter(|[a, b]| a != b);
+    for [a, b] in pairs {
+        let results = for_each_pair(|builder, x, _| {
+            let forms = forms_of(builder, x);
+            let [one, zero] = [1.0, 0.0].map(|value| builder.f32(value));
+            let operands = [forms[a], forms[b]];
+            let extremes = [Intrinsic::Max, Intrinsic::Min];
+            let extremes = extremes.map(|intrinsic| builder.call(intrinsic, &operands));
+            let compares = COMPARES.map(|compare| {
+                let holds = builder.fcmp(compare, operands[0], operands[1]);
+                builder.select(holds, one, zero)
+            });
+            extremes.into_iter().chain(compares).collect()
+        });
+        let Some(results) = results else {
+            return;
+        };
+        for (&x, results) in SPECIALS.iter().zip(&results) {
+            if x.is_nan() && a.max(b) > 1 {
+                continue;
+            }
+            let x = flushed(x);
+            let forms = [x, -x, x.abs(), -x.abs()];
+            let [first, second] = [forms[a], forms[b]];
+            let compares =
+                COMPARES.map(|compare| f32::from(u8::from(compare.holds(first, second))));
+            let extremes = [first.max(second), first.min(second)];
+            let expected = extremes.into_iter().chain(compares);
+            for (at, (expected, &result)) in expected.zip(results).enumerate() {
+                if !agree(result, expected) {
+                    let what = at.checked_sub(2).map(|at| COMPARES[at]);
+                    wrong.push(format!(
+                        "{what:?} of {first} {second}: {result}, not {expected}"
+                    ));
+                }
+            }
+        }
     }
+    assert!(wrong.is_empty(), "{} {wrong:#?}", wrong.len());
 }
 
 #[test]

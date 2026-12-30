@@ -12,6 +12,7 @@ use super::super::{
 use crate::dxso::{DeclUsage, DxsoProgram, VariantKey, VsSamplerKinds};
 
 mod flow;
+mod forms;
 mod linkage;
 mod nesting;
 mod opcodes;

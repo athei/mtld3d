@@ -102,6 +102,27 @@ impl FloatCompare {
     /// The bits of the number, one per outcome; the inverse has all the others.
     const OUTCOMES: u16 = 0b1111;
 
+    /// The number of the comparison of a value with zero that holds where `holds` does.
+    ///
+    /// Zero stands for never and [`Self::OUTCOMES`] for always. Metal has no
+    /// comparison that holds, or fails, for no number only, and those
+    /// [`FloatCompare`] leaves out: there the numbers decide.
+    fn with_zero(holds: impl Fn(f32) -> bool) -> u16 {
+        const LEFT_OUT: [(u16, u16); 4] = [
+            (6, FloatCompare::NotEqual as u16),
+            (7, FloatCompare::OUTCOMES),
+            (8, 0),
+            (9, FloatCompare::Equal as u16),
+        ];
+        let outcomes = [(1, 0.0), (2, 1.0), (4, -1.0), (8, f32::NAN)];
+        let held = outcomes.into_iter().filter(|&(_, value)| holds(value));
+        let number = held.fold(0, |number, (outcome, _)| number | outcome);
+        let mut plain = LEFT_OUT
+            .into_iter()
+            .filter(|&(left_out, _)| left_out == number);
+        plain.next().map_or(number, |(_, plain)| plain)
+    }
+
     fn holds(self, a: f32, b: f32) -> bool {
         let outcome = match a.partial_cmp(&b) {
             Some(Ordering::Equal) => 1,
@@ -110,6 +131,28 @@ impl FloatCompare {
             None => 8,
         };
         self as u8 & outcome != 0
+    }
+}
+
+/// A value as a form of another: that one, its negative, its absolute value or the negative of it.
+///
+/// Metal compiles a comparison of two forms of one value wrong, as well as
+/// the `max` and `min` of them. Where the value comes from memory, as an
+/// attribute does, the result can be that of the other sign, for all vertices
+/// or for some that change from draw to draw. The instructions around it
+/// decide whether it is. So [`FunctionBuilder`] never emits one: it compares
+/// the value with zero, and one of the forms is the larger of two.
+struct Signed {
+    base: Value,
+    is_absolute: bool,
+    is_negative: bool,
+}
+
+impl Signed {
+    /// The form of a number.
+    const fn of(&self, base: f32) -> f32 {
+        let size = if self.is_absolute { base.abs() } else { base };
+        if self.is_negative { -size } else { size }
     }
 }
 
@@ -835,14 +878,33 @@ impl FunctionBuilder {
     }
 
     /// Whether two `float`s compare as `compare`.
+    ///
+    /// Of two [`Signed`] forms of one value, the value is compared with zero.
     pub fn fcmp(&mut self, compare: FloatCompare, a: Value, b: Value) -> Value {
         if let (Some(a), Some(b)) = (self.float(a), self.float(b)) {
             return self.bool(compare.holds(a, b));
         }
+        if let Some(forms) = self.forms(a, b) {
+            let [first, second] = &forms;
+            let outcomes = FloatCompare::with_zero(|base| {
+                let [first, second] = [first, second].map(|form| form.of(base));
+                compare.holds(first, second)
+            });
+            if matches!(outcomes, 0 | FloatCompare::OUTCOMES) {
+                return self.bool(outcomes != 0);
+            }
+            let zero = self.f32(0.0);
+            return self.compare(outcomes, first.base, zero);
+        }
+        self.compare(u16::from(compare as u8), a, b)
+    }
+
+    /// Whether the outcome of comparing two `float`s is one of `outcomes`.
+    fn compare(&mut self, outcomes: u16, a: Value, b: Value) -> Value {
         self.share(Inst::with(
             Op::FloatCompare,
             Ty::I1,
-            u16::from(compare as u8),
+            outcomes,
             [a.0, b.0, NONE, NONE],
         ))
     }
@@ -1013,11 +1075,7 @@ impl FunctionBuilder {
     /// [`FunctionBuilder::discard`] ends the fragment instead; as a value the
     /// call would be dropped.
     ///
-    /// The larger or the smaller of a value and its negative is made from its
-    /// absolute value. Metal's own calls return the other one of the two for
-    /// some vertices, different ones in each draw, where the value comes from
-    /// memory, as an attribute does, and the negative has another use. It
-    /// looks as if their comparison did not wait for the read.
+    /// The larger or the smaller of two [`Signed`] forms of a value is a form too.
     pub fn call(&mut self, intrinsic: Intrinsic, arguments: &[Value]) -> Value {
         debug_assert!(arguments.len() <= 4);
         debug_assert!(intrinsic != Intrinsic::Discard, "a discard has no value");
@@ -1030,15 +1088,16 @@ impl FunctionBuilder {
         {
             return self.i32(value.max(low).min(high));
         }
+        if let (Intrinsic::Abs, &[value]) = (intrinsic, arguments) {
+            let base = self.signed(value).base;
+            if base != value {
+                return self.call(Intrinsic::Abs, &[base]);
+            }
+        }
         if let (Intrinsic::Max | Intrinsic::Min, &[a, b]) = (intrinsic, arguments)
-            && let Some(value) = self.opposites(a, b)
+            && let Some(forms) = self.forms(a, b)
         {
-            let size = self.call(Intrinsic::Abs, &[value]);
-            return if intrinsic == Intrinsic::Max {
-                size
-            } else {
-                self.fneg(size)
-            };
+            return self.extreme(intrinsic, [a, b], &forms);
         }
         if let (Intrinsic::Fma | Intrinsic::MulAdd, &[a, b, c]) = (intrinsic, arguments) {
             if self.float(c) == Some(0.0) {
@@ -1517,15 +1576,43 @@ impl FunctionBuilder {
         (inst.op == Op::Negate).then_some(Value(inst.args[0]))
     }
 
-    /// The one of two values that the other is the negative of.
-    fn opposites(&self, a: Value, b: Value) -> Option<Value> {
-        if self.negated(b) == Some(a) {
-            Some(a)
-        } else if self.negated(a) == Some(b) {
-            Some(b)
-        } else {
-            None
+    /// What a value is a form of.
+    fn signed(&self, value: Value) -> Signed {
+        let negated = self.negated(value);
+        let positive = negated.unwrap_or(value);
+        let inst = &self.insts[positive.0 as usize];
+        let is_absolute = inst.op == Op::Call && inst.aux == Intrinsic::Abs as u16;
+        Signed {
+            base: if is_absolute {
+                Value(inst.args[0])
+            } else {
+                positive
+            },
+            is_absolute,
+            is_negative: negated.is_some(),
         }
+    }
+
+    /// The forms two different values are of one other; `None` if they have nothing in common.
+    fn forms(&self, a: Value, b: Value) -> Option<[Signed; 2]> {
+        let forms = [a, b].map(|value| self.signed(value));
+        (a != b && forms[0].base == forms[1].base).then_some(forms)
+    }
+
+    /// The larger of two forms of a value for `Max`, else the smaller.
+    fn extreme(&mut self, intrinsic: Intrinsic, [a, b]: [Value; 2], forms: &[Signed; 2]) -> Value {
+        let is_max = intrinsic == Intrinsic::Max;
+        let [first, second] = forms;
+        let is_larger =
+            |a: &Signed, b: &Signed| [1.0, -1.0].iter().all(|&base| a.of(base) >= b.of(base));
+        if is_larger(first, second) {
+            return if is_max { a } else { b };
+        }
+        if is_larger(second, first) {
+            return if is_max { b } else { a };
+        }
+        let size = self.call(Intrinsic::Abs, &[first.base]);
+        if is_max { size } else { self.fneg(size) }
     }
 
     fn float_binary(&mut self, op: FloatOp, a: Value, b: Value) -> Value {

@@ -39,7 +39,7 @@ const COLORS: usize = 4;
 /// Width of the targets of a pixel shader.
 const PIXEL_SIZE: usize = 16;
 /// Width of the targets of a vertex shader.
-const POINT_FIELD: usize = 128;
+pub const POINT_FIELD: usize = 128;
 /// Vertices a vertex shader runs for.
 const POINTS: usize = 256;
 /// Columns of a point, each of which shows other varyings.
@@ -420,7 +420,7 @@ fn attributes(source: &str) -> u32 {
 }
 
 /// The member declarations of the varyings in an MSL source, name first.
-fn varyings(source: &str) -> Vec<(&str, &str)> {
+pub fn varyings(source: &str) -> Vec<(&str, &str)> {
     let start = source.find("struct Varyings {").expect("the varyings");
     let body = &source[start..];
     let body = &body[..body.find("};").expect("the end of the struct")];
