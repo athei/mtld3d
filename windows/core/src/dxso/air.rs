@@ -22,7 +22,7 @@ mod ssa;
 mod template;
 mod vertex_stage;
 
-use super::{DxsoProgram, FfVsKey, VariantKey, VsSamplerKinds};
+use super::{DxsoProgram, FfPsKey, FfVsKey, VariantKey, VsSamplerKinds};
 
 /// Records and listed operands a function may have, which keeps every value id below 2^20.
 const MAX_SIZE: usize = 1 << 17;
@@ -171,6 +171,20 @@ impl Emitter {
     /// Returns [`AirError::TooLarge`] for a function past the size limit.
     pub fn fixed_vertex(&mut self, key: &FfVsKey) -> Result<Metallib<'_>, AirError> {
         fixed::vertex(&mut self.builder, key);
+        self.finish()
+    }
+
+    /// Write the pixel stage of the fixed-function pipeline for its state and a variant.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Emitter::vertex`].
+    pub fn fixed_pixel(
+        &mut self,
+        key: &FfPsKey,
+        variant: VariantKey,
+    ) -> Result<Metallib<'_>, AirError> {
+        fixed::pixel(&mut self.builder, key, variant)?;
         self.finish()
     }
 

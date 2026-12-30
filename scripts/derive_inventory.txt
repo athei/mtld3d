@@ -127,6 +127,7 @@ windows/core/src/draw_data/shader_source.rs PsSourceView Clone,Copy
 windows/core/src/draw_data/shader_source.rs VsSourcePtr Clone,Copy
 windows/core/src/draw_data/shader_source.rs VsSourceView Clone,Copy
 windows/core/src/dxso/air.rs Options Clone,Copy
+windows/core/src/dxso/air/fixed/stages.rs Operation Clone,Copy
 windows/core/src/dxso/air/fixed/tests/lighting.rs Kind Clone,Copy
 windows/core/src/dxso/air/fixed/tests/lighting.rs Light Clone,Copy
 windows/core/src/dxso/air/lower/tests/program.rs Dst Clone,Copy

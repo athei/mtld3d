@@ -5,13 +5,21 @@
 
 use super::super::{
     Emitter,
-    tests::scene::{self, Inputs, Vertex, VertexShader, is_close},
+    tests::{
+        metal::Image,
+        scene::{self, Inputs, Vertex, VertexShader, is_close},
+    },
 };
-use crate::dxso::{FfVsFlags, FfVsKey, tci_entry};
+use crate::dxso::{
+    FfPsKey, FfStage, FfStageFlags, FfStageResult, FfVsFlags, FfVsKey, VariantFlags, VariantKey,
+    tci_entry,
+};
 
 mod coordinates;
 mod distance;
 mod lighting;
+mod pixel;
+mod stages;
 mod transform;
 
 const IDENTITY: [[f32; 4]; 4] = [
@@ -114,6 +122,36 @@ fn vertex(name: &str, key: &FfVsKey, inputs: &Inputs) -> Option<Vertex> {
     let comparison = scene::compare_vertex_shader(&mut Emitter::new(), &shader, true, inputs);
     assert_agreement(&comparison.expect("a stage")?, name);
     Vertex::of(key, inputs)
+}
+
+/// The key of a cascade.
+fn cascade<const N: usize>(stages: [FfStage; N]) -> FfPsKey {
+    let mut key = FfPsKey {
+        stages: [FfStage {
+            color_op: 1,
+            ..FfStage::default()
+        }; 8],
+        specular_add: false,
+        tt_projected_mask: 0,
+    };
+    key.stages[..N].copy_from_slice(&stages);
+    key
+}
+
+/// The colour a cascade draws at the centre, after a comparison with its twin.
+///
+/// `None` without a Metal device.
+fn color(name: &str, key: &FfPsKey, variant: VariantKey, inputs: &Inputs) -> Option<[f32; 4]> {
+    let comparison = scene::compare_fixed_pixel(&mut Emitter::new(), key, variant, inputs);
+    let comparison = comparison.expect("a stage")?;
+    assert_agreement(&comparison, name);
+    Some(center(&comparison.air))
+}
+
+/// The first target at the centre.
+fn center(pixels: &scene::Pixels) -> [f32; 4] {
+    let target = &pixels[0];
+    target[target.len() / 2 + target.len().isqrt() / 2]
 }
 
 /// The sum of the products of each pair.

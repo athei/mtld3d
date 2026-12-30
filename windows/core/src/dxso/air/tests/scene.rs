@@ -19,10 +19,11 @@ use super::metal::{
 };
 use crate::{
     dxso::{
-        DxsoProgram, FfVsKey, PS_ENTRY, TextureType, VS_ENTRY, VariantFlags, VariantKey,
+        DxsoProgram, FfPsKey, FfVsKey, PS_ENTRY, TextureType, VS_ENTRY, VariantFlags, VariantKey,
         VsSamplerKinds,
         air::{AirError, Emitter},
-        bound_sampler_type, emit_ps_programmable, emit_vs_ff, emit_vs_programmable_with,
+        bound_sampler_type, emit_ps_ff, emit_ps_programmable, emit_vs_ff,
+        emit_vs_programmable_with,
     },
     sampler_state::EXPLICIT_LOD_OPEN,
 };
@@ -59,6 +60,7 @@ pub enum VertexShader<'a> {
 /// A pixel shader.
 pub enum PixelShader<'a> {
     Program(&'a DxsoProgram),
+    Fixed(&'a FfPsKey),
 }
 
 impl VertexShader<'_> {
@@ -93,6 +95,7 @@ impl PixelShader<'_> {
     fn air(&self, emitter: &mut Emitter, variant: VariantKey) -> Result<Vec<u8>, AirError> {
         let result = match *self {
             Self::Program(program) => emitter.pixel(program, variant),
+            Self::Fixed(key) => emitter.fixed_pixel(key, variant),
         };
         result.map(|air| air.bytes().to_vec())
     }
@@ -100,6 +103,7 @@ impl PixelShader<'_> {
     fn msl(&self, variant: VariantKey) -> String {
         match *self {
             Self::Program(program) => emit_ps_programmable(program, variant).expect("the MSL twin"),
+            Self::Fixed(key) => emit_ps_ff(key, variant),
         }
     }
 }
@@ -258,6 +262,19 @@ impl Inputs {
         for vertex in self.attributes.chunks_mut(VERTEX_FLOATS) {
             vertex[(3 + index) * 4..][..4].copy_from_slice(&value.map(|lane| lane - 0.25));
         }
+    }
+
+    /// Give a colour of a pixel shader one value on the whole target.
+    ///
+    /// The colours share their numbers with texture coordinates 1 and 2,
+    /// which are smaller by one: the same place of a repeated texture.
+    pub fn set_color(&mut self, index: usize, value: [f32; 4]) {
+        self.set_coordinate(1 + index, value.map(|lane| lane - 1.0));
+    }
+
+    /// Give the fog varying of a pixel shader one factor, as [`Self::set_color`] does.
+    pub fn set_fog(&mut self, factor: f32) {
+        self.set_coordinate(3, [factor - 1.0; 4]);
     }
 
     fn constants(&self, slot: u32) -> Bound {
@@ -522,6 +539,19 @@ pub fn compare_pixel_with(
 ) -> Result<Option<Comparison>, AirError> {
     let air = PixelShader::Program(program).air(emitter, variant)?;
     let twin = PixelShader::Program(twin).msl(variant);
+    Ok(compare_pixel_sources(&air, &twin, variant, inputs))
+}
+
+/// As [`compare_pixel`], for a key of the fixed-function pipeline.
+pub fn compare_fixed_pixel(
+    emitter: &mut Emitter,
+    key: &FfPsKey,
+    variant: VariantKey,
+    inputs: &Inputs,
+) -> Result<Option<Comparison>, AirError> {
+    let shader = PixelShader::Fixed(key);
+    let air = shader.air(emitter, variant)?;
+    let twin = shader.msl(variant);
     Ok(compare_pixel_sources(&air, &twin, variant, inputs))
 }
 

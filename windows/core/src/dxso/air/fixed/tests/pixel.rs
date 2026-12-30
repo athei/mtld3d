@@ -1,0 +1,350 @@
+//! The samples of the texture stages, bump environments and the end of the pixel stage.
+
+use mtld3d_types::{
+    D3DTA_CONSTANT, D3DTA_CURRENT, D3DTA_DIFFUSE, D3DTA_TEXTURE, D3DTOP_BUMPENVMAP,
+    D3DTOP_BUMPENVMAPLUMINANCE, D3DTOP_MODULATE, D3DTOP_SELECTARG1,
+};
+
+use super::{
+    stages::{inputs, select, stage, textured},
+    *,
+};
+
+const PLAIN: VariantKey = VariantKey::DEFAULT;
+
+/// The colour of a cascade; the coordinate of stage 0 is `coordinate`.
+fn sampled(
+    name: &str,
+    key: &FfPsKey,
+    variant: VariantKey,
+    coordinate: [f32; 4],
+) -> Option<[f32; 4]> {
+    let mut inputs = inputs();
+    inputs.set_coordinate(0, coordinate);
+    color(name, key, variant, &inputs)
+}
+
+/// Each type of texture takes the lanes it has dimensions, after a division where one is asked.
+#[test]
+fn each_texture_type_is_sampled_and_projected() {
+    let flat = |x, y| Image::varied_texel([x, y], 0);
+    let volume = VariantKey {
+        volume_sampler_mask: 1,
+        ..PLAIN
+    };
+    let depth = VariantKey {
+        depth_sampler_mask: 1,
+        depth_fetch_mask: 1,
+        ..PLAIN
+    };
+    let mut key = cascade([textured(select(D3DTA_TEXTURE))]);
+    for (name, variant, projected, coordinate, expected) in [
+        ("flat", PLAIN, 0, [0.6875, 0.375, 0.0, 2.0], flat(5, 1)),
+        ("projected", PLAIN, 1, [0.6875, 0.75, 9.0, 2.0], flat(2, 1)),
+        (
+            "divided by zero",
+            PLAIN,
+            1,
+            [0.6875, 0.75, 9.0, 0.0],
+            flat(0, 0),
+        ),
+        (
+            "other stage",
+            PLAIN,
+            2,
+            [0.6875, 0.375, 0.0, 2.0],
+            flat(5, 1),
+        ),
+        (
+            "volume",
+            volume,
+            0,
+            [0.6875, 0.375, 0.75, 2.0],
+            [5.0, 1.0, 1.0, 0.0],
+        ),
+        (
+            "projected volume",
+            volume,
+            1,
+            [0.6875, 0.75, 1.5, 2.0],
+            [2.0, 1.0, 1.0, 0.0],
+        ),
+        (
+            "depth",
+            depth,
+            1,
+            [0.6875, 0.75, 1.5, 2.0],
+            [10.0 / 128.0; 4],
+        ),
+    ] {
+        key.tt_projected_mask = projected;
+        let Some(color) = sampled(name, &key, variant, coordinate) else {
+            return;
+        };
+        assert_close(name, color, expected);
+    }
+}
+
+/// A cube has no projection, so a negative divisor turns no direction; it does in the twin.
+#[test]
+fn a_projected_cube_keeps_its_direction() {
+    let cube = VariantKey {
+        cube_sampler_mask: 1,
+        ..PLAIN
+    };
+    let mut key = cascade([textured(select(D3DTA_TEXTURE))]);
+    key.tt_projected_mask = 1;
+    let mut inputs = inputs();
+    inputs.set_coordinate(0, [1.0, 0.25, 0.25, -1.0]);
+    let result =
+        scene::compare_fixed_pixel(&mut Emitter::new(), &key, cube, &inputs).expect("a stage");
+    let Some(comparison) = result else {
+        return;
+    };
+    // The third lane of a texel is its face, and face 0 looks along x.
+    let [.., face, _] = center(&comparison.air);
+    assert_eq!(face.to_bits(), 0.0_f32.to_bits());
+}
+
+/// A bump stage moves the coordinate of the next one by its texel times the matrix.
+///
+/// It writes no register. The displacement comes after the projection.
+#[test]
+fn a_bump_stage_moves_the_next_sample() {
+    let mut inputs = inputs();
+    let [first, second, ..] = Image::varied_texel([2, 1], 0);
+    let matrix = [0.5, 0.25, -0.125, 0.75];
+    inputs.bump[0] = matrix;
+    // u' = u + m00 r + m10 g and v' = v + m01 r + m11 g.
+    let moved = [
+        products([(matrix[0], first), (matrix[2], second)]),
+        products([(matrix[1], first), (matrix[3], second)]),
+    ];
+    // Stage 1 reads the centre of the texel at (3, 2) after the displacement.
+    let target = [3.5 / 8.0, 2.5 / 4.0];
+    for (divisor, projected) in [(1.0, 0), (2.0, 2)] {
+        inputs.set_coordinate(
+            1,
+            [
+                (target[0] - moved[0]) * divisor,
+                (target[1] - moved[1]) * divisor,
+                0.0,
+                divisor,
+            ],
+        );
+        let arguments = [D3DTA_TEXTURE, D3DTA_CURRENT, D3DTA_CURRENT];
+        let bump = textured(stage(
+            D3DTOP_BUMPENVMAP,
+            arguments,
+            D3DTOP_SELECTARG1,
+            arguments,
+        ));
+        let mut key = cascade([bump, textured(select(D3DTA_TEXTURE))]);
+        key.tt_projected_mask = projected;
+        let name = format!("bump by {divisor}");
+        let Some(moved) = color(&name, &key, PLAIN, &inputs) else {
+            return;
+        };
+        assert_close(&name, moved, Image::varied_texel([3, 2], 0));
+
+        // The stage after the next one samples where its coordinate says.
+        let arguments = [D3DTA_TEXTURE, D3DTA_CURRENT, D3DTA_CURRENT];
+        let modulate = stage(D3DTOP_MODULATE, arguments, D3DTOP_MODULATE, arguments);
+        let mut key = cascade([bump, textured(select(D3DTA_TEXTURE)), textured(modulate)]);
+        key.tt_projected_mask = projected;
+        inputs.set_coordinate(2, [6.5 / 8.0, 0.5 / 4.0, 0.0, 1.0]);
+        let Some(product) = color("third", &key, PLAIN, &inputs) else {
+            return;
+        };
+        let [moved, own] = [[3, 2], [6, 0]].map(|place| Image::varied_texel(place, 0));
+        assert_close(
+            "third",
+            product,
+            std::array::from_fn(|lane| moved[lane] * own[lane]),
+        );
+
+        let mut key = cascade([bump, select(D3DTA_CURRENT)]);
+        key.tt_projected_mask = projected;
+        inputs.set_color(0, [0.25, 0.5, 0.75, 0.125]);
+        let Some(kept) = color("current", &key, PLAIN, &inputs) else {
+            return;
+        };
+        assert_close("current", kept, [0.25, 0.5, 0.75, 0.125]);
+    }
+}
+
+/// The luminance of a bump stage scales the next sample, limited to one.
+#[test]
+fn a_bump_stage_scales_the_next_sample() {
+    let mut inputs = inputs();
+    inputs.bump[0] = [0.0; 4];
+    inputs.set_coordinate(1, [3.5 / 8.0, 2.5 / 4.0, 0.0, 1.0]);
+    let third = Image::varied_texel([2, 1], 0)[2];
+    let sample = Image::varied_texel([3, 2], 0);
+    let arguments = [D3DTA_TEXTURE, D3DTA_CURRENT, D3DTA_CURRENT];
+    let op = D3DTOP_BUMPENVMAPLUMINANCE;
+    let bump = textured(stage(op, arguments, D3DTOP_SELECTARG1, arguments));
+    let key = cascade([bump, textured(select(D3DTA_TEXTURE))]);
+    for (scale, offset) in [(0.5, 0.125), (0.0, 0.25), (4.0, 1.0), (-1.0, -1.0)] {
+        inputs.bump[1] = [scale, offset, 0.0, 0.0];
+        let factor = products([(third, scale), (1.0, offset)]).clamp(0.0, 1.0);
+        let name = format!("luminance {scale} {offset}");
+        let Some(color) = color(&name, &key, PLAIN, &inputs) else {
+            return;
+        };
+        assert_close(&name, color, sample.map(|lane| lane * factor));
+    }
+    // A stage without a texture has no luminance of its own, and the offset is left.
+    let arguments = [D3DTA_CURRENT; 3];
+    let bump = stage(op, arguments, D3DTOP_SELECTARG1, arguments);
+    let key = cascade([bump, textured(select(D3DTA_TEXTURE))]);
+    inputs.bump[1] = [0.5, 0.25, 0.0, 0.0];
+    let Some(color) = color("no texture", &key, PLAIN, &inputs) else {
+        return;
+    };
+    assert_close("no texture", color, sample.map(|lane| lane * 0.25));
+}
+
+/// The specular colour comes before the fog, which leaves the alpha.
+#[test]
+fn a_highlight_is_added_before_the_fog() {
+    let mut inputs = inputs();
+    inputs.set_fog(0.25);
+    inputs.fog[0] = [1.0, 0.0, 0.5, 9.0];
+    let mut key = cascade([select(D3DTA_DIFFUSE)]);
+    key.specular_add = true;
+    let fogged = VariantKey {
+        fog_mode: 1,
+        ..PLAIN
+    };
+    // 0.1875 + 0.75, 0.375 + 0.25 and 0.625 + 0.5, which is limited.
+    let sum = [0.9375, 0.625, 1.0, 0.25];
+    let blend = [
+        products([(0.25, 0.9375), (0.75, 1.0)]),
+        0.25 * 0.625,
+        products([(0.25, 1.0), (0.75, 0.5)]),
+        0.25,
+    ];
+    for (name, variant, expected) in [("sum", PLAIN, sum), ("fogged sum", fogged, blend)] {
+        let Some(color) = color(name, &key, variant, &inputs) else {
+            return;
+        };
+        assert_close(name, color, expected);
+    }
+}
+
+/// The alpha test takes the alpha of the cascade, and a discarded pixel stays as it was.
+#[test]
+fn the_alpha_test_compares_the_last_alpha() {
+    let mut inputs = inputs();
+    inputs.alpha_reference = 0.125;
+    let arguments = [D3DTA_CONSTANT, D3DTA_DIFFUSE, D3DTA_CURRENT];
+    let key = cascade([stage(
+        D3DTOP_MODULATE,
+        arguments,
+        D3DTOP_SELECTARG1,
+        arguments,
+    )]);
+    // The alpha of the constant is the reference: equal, less or equal, greater or equal.
+    for func in 1..=7_u8 {
+        let variant = VariantKey {
+            alpha_func: func,
+            ..PLAIN
+        };
+        let mut emitter = Emitter::new();
+        let result = scene::compare_fixed_pixel(&mut emitter, &key, variant, &inputs);
+        let Some(comparison) = result.expect("a stage") else {
+            return;
+        };
+        let is_drawn = center(&comparison.air)[3].to_bits() == 0.125_f32.to_bits();
+        assert_eq!(is_drawn, matches!(func, 3 | 4 | 7), "function {func}");
+        let agreement = comparison.agreement();
+        assert_eq!(agreement.different, 0, "function {func}");
+    }
+}
+
+/// A flat colour is the one of the first vertex, in both triangles that cover the target.
+#[test]
+fn a_flat_color_comes_from_the_first_vertex() {
+    let inputs = Inputs::new(3);
+    let key = cascade([select(D3DTA_DIFFUSE)]);
+    let flat = VariantKey {
+        flags: VariantFlags::FLAT_SHADE,
+        ..PLAIN
+    };
+    let comparison = scene::compare_fixed_pixel(&mut Emitter::new(), &key, flat, &inputs);
+    let Some(comparison) = comparison.expect("a stage") else {
+        return;
+    };
+    // The stage in front adds 1.25 to the fourth row of a vertex for the colour.
+    let of = |vertex: usize| {
+        let first = vertex * 64 + 16;
+        std::array::from_fn(|lane| inputs.attributes[first + lane] + 1.25)
+    };
+    let mut found = [false; 2];
+    for &pixel in &comparison.air[0] {
+        let vertex = usize::from(pixel != of(0));
+        assert_close("flat", pixel, of(vertex * 3));
+        found[vertex] = true;
+    }
+    assert_eq!(found, [true; 2]);
+}
+
+/// Every option of the variant with a textured cascade, against the twin.
+#[test]
+fn each_option_of_the_variant_agrees() {
+    let mut key = cascade([
+        textured(select(D3DTA_TEXTURE)),
+        textured(stage(
+            D3DTOP_MODULATE,
+            [D3DTA_TEXTURE, D3DTA_DIFFUSE, D3DTA_CURRENT],
+            D3DTOP_MODULATE,
+            [D3DTA_TEXTURE, D3DTA_CURRENT, D3DTA_CURRENT],
+        )),
+    ]);
+    key.specular_add = true;
+    let flag = |flags| VariantKey { flags, ..PLAIN };
+    let table = |fog_table_mode, flags| VariantKey {
+        fog_table_mode,
+        flags,
+        ..PLAIN
+    };
+    let variants = [
+        flag(VariantFlags::FLAT_SHADE),
+        flag(VariantFlags::SRGB_WRITE),
+        flag(VariantFlags::POINT_SPRITE),
+        flag(VariantFlags::LOD_BIAS),
+        VariantKey {
+            sample_mask: 0b101,
+            ..flag(VariantFlags::SAMPLE_MASK)
+        },
+        table(1, VariantFlags::empty()),
+        table(2, VariantFlags::FOG_SOURCE_W),
+        table(3, VariantFlags::empty()),
+        table(3, VariantFlags::FOG_SOURCE_W),
+        VariantKey {
+            depth_sampler_mask: 0b11,
+            depth_fetch_mask: 0b01,
+            raw_depth_red_mask: 0b01,
+            ..PLAIN
+        },
+        VariantKey {
+            fetch4_mask: 0b11,
+            fetch4_alpha_mask: 0b10,
+            ..PLAIN
+        },
+        VariantKey {
+            cube_sampler_mask: 0b01,
+            point_filter_mask: 0b10,
+            ..PLAIN
+        },
+    ];
+    for variant in variants {
+        for seed in 1..=2 {
+            let name = format!("{variant:?}, seed {seed}");
+            if color(&name, &key, variant, &Inputs::new(seed)).is_none() {
+                return;
+            }
+        }
+    }
+}

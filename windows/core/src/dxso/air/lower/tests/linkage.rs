@@ -5,7 +5,7 @@ use super::{
     scene::{PixelShader, VertexShader},
     *,
 };
-use crate::dxso::{FfVsFlags, FfVsKey, decl_passthrough_code};
+use crate::dxso::{FfPsKey, FfStage, FfStageFlags, FfVsFlags, FfVsKey, decl_passthrough_code};
 
 /// A vertex shader that packs several semantics into its outputs.
 fn packing_vertex_shader() -> Program {
@@ -123,6 +123,29 @@ fn full_vertex_key() -> FfVsKey {
     }
 }
 
+/// A key of three textured stages with the specular add.
+fn full_pixel_key() -> FfPsKey {
+    let modulate = FfStage {
+        color_op: 4,
+        color_arg1: 2,
+        color_arg2: 1,
+        alpha_op: 4,
+        alpha_arg1: 2,
+        alpha_arg2: 0,
+        flags: FfStageFlags::HAS_TEXTURE,
+    };
+    let mut stages = [FfStage {
+        color_op: 1,
+        ..FfStage::default()
+    }; 8];
+    stages[..3].fill(modulate);
+    FfPsKey {
+        stages,
+        specular_add: true,
+        tt_projected_mask: 0b10,
+    }
+}
+
 /// Inputs whose first eight constants are matrices that keep a position.
 fn identity_inputs(seed: u64) -> Inputs {
     let mut inputs = Inputs::new(seed);
@@ -135,20 +158,31 @@ fn identity_inputs(seed: u64) -> Inputs {
     inputs
 }
 
-/// A vertex stage of the fixed-function pipeline draws with a program.
+/// A stage of the fixed-function pipeline draws with one of its own and with a program.
 #[test]
-fn a_fixed_vertex_stage_links_with_a_program() {
-    let program = reading_pixel_shader().parse();
-    let key = full_vertex_key();
-    let vertex = VertexShader::Fixed(&key);
-    let pixel = PixelShader::Program(&program);
+fn fixed_stages_link_with_programs_and_each_other() {
+    let writing = packing_vertex_shader().parse();
+    let reading = reading_pixel_shader().parse();
+    let program_vertex = VertexShader::Program(&writing, PLAIN);
+    let program_pixel = PixelShader::Program(&reading);
+    let vertex_key = full_vertex_key();
+    let pixel_key = full_pixel_key();
+    let vertex = VertexShader::Fixed(&vertex_key);
+    let pixel = PixelShader::Fixed(&pixel_key);
+    let fogged = VariantKey {
+        fog_mode: 1,
+        ..VariantKey::DEFAULT
+    };
     let unlinked = VariantKey {
         linked_input_mask: 0,
         ..LINKED
     };
     for seed in 1..=4 {
         let inputs = identity_inputs(seed);
-        if !link("program last", &vertex, &pixel, unlinked, &inputs) {
+        if !(link("both fixed", &vertex, &pixel, fogged, &inputs)
+            && link("program first", &program_vertex, &pixel, fogged, &inputs)
+            && link("program last", &vertex, &program_pixel, unlinked, &inputs))
+        {
             return;
         }
     }
