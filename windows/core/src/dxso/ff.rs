@@ -525,7 +525,10 @@ const ADD_BYTE: u8 = D3DTOP_ADD.to_le_bytes()[0];
 const SELECT_CURRENT: (u8, [u8; 3]) = (SELECT_ARG1_BYTE, [0, D3DTA_CURRENT.to_le_bytes()[0], 0]);
 
 /// A stage at or past the end of the cascade, as the key holds it.
-const DISABLED_STAGE: FfStage = FfStage {
+///
+/// The shader cache leaves such a stage out of its records and reads a
+/// missing one as this, so no field of it ever changes.
+pub const DISABLED_STAGE: FfStage = FfStage {
     color_op: DISABLE_BYTE,
     color_arg1: 0,
     color_arg2: 0,

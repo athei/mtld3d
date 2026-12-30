@@ -161,7 +161,7 @@ fn the_fixed_vertex_key_keeps_its_tags() {
 
 #[test]
 fn the_fixed_pixel_key_and_its_stage_keep_their_tags() {
-    let mut stages = [UNUSED_STAGE; 8];
+    let mut stages = [DISABLED_STAGE; 8];
     stages[1] = STAGE;
     let key = FfPsKey {
         stages,
@@ -173,7 +173,7 @@ fn the_fixed_pixel_key_and_its_stage_keep_their_tags() {
     assert_eq!(
         bytes,
         numbered(&[&field(1, &stage), &[1], &[0x81]]),
-        "an unused stage is not stored"
+        "a disabled stage is not stored"
     );
     assert_eq!(FieldReader::read_all(&bytes, read_fixed_pixel), Some(key));
 }
@@ -253,7 +253,7 @@ fn a_key_without_a_field_reads_with_its_default() {
     );
     assert_eq!(
         FieldReader::read_all(&[], read_fixed_pixel).map(|key| key.stages),
-        Some([UNUSED_STAGE; 8])
+        Some([DISABLED_STAGE; 8])
     );
 }
 

@@ -6,12 +6,10 @@
 //! here. Its default has to mean what the shader did before the field
 //! existed; the stored flag bits follow the same rules as the tags.
 
-use mtld3d_types::D3DTOP_DISABLE;
-
 use crate::{
     dxso::{
-        FfPsKey, FfStage, FfStageFlags, FfVsFlags, FfVsKey, MAX_LINKED_INPUTS, VariantFlags,
-        VariantKey, VsSamplerKinds, decl_passthrough_code,
+        DISABLED_STAGE, FfPsKey, FfStage, FfStageFlags, FfVsFlags, FfVsKey, MAX_LINKED_INPUTS,
+        VariantFlags, VariantKey, VsSamplerKinds, decl_passthrough_code,
     },
     tagged::{FieldReader, FieldWriter},
     vs_draw::MAX_CLIP_PLANES,
@@ -83,17 +81,6 @@ mod stage {
     pub const ALPHA_ARG2: u8 = 6;
     pub const FLAGS: u8 = 7;
 }
-
-/// The stage a fixed-function pixel key holds past the end of its cascade, which is not written.
-const UNUSED_STAGE: FfStage = FfStage {
-    color_op: D3DTOP_DISABLE.to_le_bytes()[0],
-    color_arg1: 0,
-    color_arg2: 0,
-    alpha_op: 0,
-    alpha_arg1: 0,
-    alpha_arg2: 0,
-    flags: FfStageFlags::empty(),
-};
 
 /// Texture stages, and texture coordinate sets, of the fixed-function pipeline.
 const STAGES: u8 = 8;
@@ -302,7 +289,7 @@ pub fn write_fixed_pixel(fields: &mut FieldWriter<'_>, key: &FfPsKey) {
 /// Read what [`write_fixed_pixel`] wrote; `None` for stage flags no draw produces.
 pub fn read_fixed_pixel(fields: &mut FieldReader<'_>) -> Option<FfPsKey> {
     Some(FfPsKey {
-        stages: fields.array(fixed_pixel::STAGES, UNUSED_STAGE, |fields, tag| {
+        stages: fields.array(fixed_pixel::STAGES, DISABLED_STAGE, |fields, tag| {
             fields.nested(tag, read_stage)
         })?,
         specular_add: fields.scalar(fixed_pixel::SPECULAR_ADD, false)?,
@@ -320,7 +307,7 @@ fn write_stage(fields: &mut FieldWriter<'_>, stage: FfStage) {
         alpha_arg2,
         flags,
     } = stage;
-    fields.scalar(stage::COLOR_OP, color_op, UNUSED_STAGE.color_op);
+    fields.scalar(stage::COLOR_OP, color_op, DISABLED_STAGE.color_op);
     fields.scalar(stage::COLOR_ARG1, color_arg1, 0);
     fields.scalar(stage::COLOR_ARG2, color_arg2, 0);
     fields.scalar(stage::ALPHA_OP, alpha_op, 0);
@@ -331,7 +318,7 @@ fn write_stage(fields: &mut FieldWriter<'_>, stage: FfStage) {
 
 fn read_stage(fields: &mut FieldReader<'_>) -> Option<FfStage> {
     let stage = FfStage {
-        color_op: fields.scalar(stage::COLOR_OP, UNUSED_STAGE.color_op)?,
+        color_op: fields.scalar(stage::COLOR_OP, DISABLED_STAGE.color_op)?,
         color_arg1: fields.scalar(stage::COLOR_ARG1, 0)?,
         color_arg2: fields.scalar(stage::COLOR_ARG2, 0)?,
         alpha_op: fields.scalar(stage::ALPHA_OP, 0)?,
