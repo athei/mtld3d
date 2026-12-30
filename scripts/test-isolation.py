@@ -142,8 +142,8 @@ class MakeTestCase(unittest.TestCase):
         )
         self.environment = os.environ.copy()
         for name in ("MAKEFLAGS", "MFLAGS", "GNUMAKEFLAGS", "MAKEOVERRIDES",
-                     "MAKELEVEL", "ISOLATED", "STAGE", "WINE_TESTS", "WINE_COMPATDB", *OLD_VARIABLES,
-                     *self.sources):
+                     "MAKELEVEL", "ISOLATED", "STAGE", "SHADER_LANGUAGE", "WINE_TESTS",
+                     "WINE_COMPATDB", *OLD_VARIABLES, *self.sources):
             self.environment.pop(name, None)
         self.environment.update(self.sources)
         # Every fetch goes to a fake curl, which logs the URL and serves

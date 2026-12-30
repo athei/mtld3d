@@ -886,9 +886,12 @@ fn pipeline_cache_replays_after_process_restart() {
                 summary.contains("(FF:   1 VS   1 PS, ") && summary.contains(",    6 pipelines, "),
                 "the summary counts each stage and the pipelines: {summary}"
             );
-            assert!(
-                !log.contains("── VS MSL") && !log.contains("── PS MSL"),
-                "no live shader emission: {log}"
+        }
+        for stage in ["── VS ", "── PS "] {
+            assert_eq!(
+                log.contains(stage),
+                !warm,
+                "only the cold run emits shaders live, whatever their language: {log}"
             );
         }
         let mtld3d_core::shader_cache::CacheLoad::Current(records) =
