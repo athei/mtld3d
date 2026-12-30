@@ -289,8 +289,13 @@ impl Comparison {
 }
 
 /// Whether two numbers differ by no more than the rounding of a few operations.
+///
+/// Nothing is close to infinity but itself.
 pub fn is_close(a: f32, b: f32) -> bool {
-    (a - b).abs() <= 1e-5_f32.max(1e-4 * a.abs().max(b.abs()))
+    a.to_bits() == b.to_bits()
+        || a.is_finite()
+            && b.is_finite()
+            && (a - b).abs() <= 1e-5_f32.max(1e-4 * a.abs().max(b.abs()))
 }
 
 /// The member declarations of the varyings in an MSL source, name first.

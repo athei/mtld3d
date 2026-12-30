@@ -352,8 +352,10 @@ const fn is_equal(a: f32, b: f32) -> bool {
 }
 
 /// Whether two numbers are within 1e-5, or within 1e-4 of the larger one.
+///
+/// Nothing is close to infinity.
 fn is_close(a: f32, b: f32) -> bool {
-    (a - b).abs() <= 1e-5_f32.max(1e-4 * a.abs().max(b.abs()))
+    a.is_finite() && b.is_finite() && (a - b).abs() <= 1e-5_f32.max(1e-4 * a.abs().max(b.abs()))
 }
 
 /// The member declarations of the varyings in an MSL source, name first.

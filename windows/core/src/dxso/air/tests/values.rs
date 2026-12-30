@@ -816,7 +816,8 @@ fn check(cases: &[Case]) {
 
 /// Whether two numbers agree to about four digits, the precision of fast math.
 fn is_close(a: f32, b: f32) -> bool {
-    (a - b).abs() <= b.abs().max(1e-3) * 1e-4
+    a.to_bits() == b.to_bits()
+        || a.is_finite() && b.is_finite() && (a - b).abs() <= b.abs().max(1e-3) * 1e-4
 }
 
 #[test]
