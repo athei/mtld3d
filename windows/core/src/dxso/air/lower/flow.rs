@@ -19,8 +19,8 @@ use super::{
         AirError, BlockId, FloatCompare, IntCompare, Intrinsic, Value,
         bits::count,
     },
-    ADDRESS, Interface, Lanes, Lowering, MISSING_OPERAND, PREDICATE, REGISTERS, Source, comparison,
-    lanes, operand,
+    ADDRESS, Interface, Lanes, Lowering, MISSING_OPERAND, NOT_RELATIVE, PREDICATE, REGISTERS,
+    Source, comparison, lanes, operand,
 };
 
 /// Loops inside each other that a shader model allows.
@@ -326,6 +326,10 @@ impl<'a> Lowering<'a> {
 
     /// Whether the first lane of an operand is not zero.
     fn is_set(&mut self, operand: &SrcOperand) -> Result<Value, AirError> {
+        let is_flag = matches!(operand.reg.kind, RegKind::ConstBool | RegKind::Predicate);
+        if is_flag && operand.rel_addr.is_some() {
+            return Err(NOT_RELATIVE);
+        }
         let condition = match (operand.reg.kind, operand.modifier) {
             (RegKind::ConstBool, SrcModifier::None | SrcModifier::Not) => {
                 self.constants.condition(self.builder, operand.reg.index)?

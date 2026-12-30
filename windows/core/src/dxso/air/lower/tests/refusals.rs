@@ -247,6 +247,7 @@ fn blocks_that_do_not_match_are_errors() {
     const NO_LOOP: &str = "the end of a loop without its start";
     const OPEN: &str = "a block without its end";
     const DEEP: &str = "blocks nested deeper than a shader model allows";
+    const NOT_RELATIVE: &str = "relative addressing outside the constants and the inputs";
     let shader = || Program::pixel(3).define_bool(1, true);
     let [zero, count] = [c(0).read(), int(0).read()];
     let given = [boolean(0).read()];
@@ -332,6 +333,22 @@ fn blocks_that_do_not_match_are_errors() {
         (
             shader().bare(IF, &[boolean(16).read()]),
             "an integer or boolean constant past register 15",
+        ),
+        (
+            shader().bare(IF, &[boolean(0).relative(AL, 0)]),
+            NOT_RELATIVE,
+        ),
+        (shader().bare(IF, &[P0.relative(AL, 0)]), NOT_RELATIVE),
+        (shader().bare(IF, &[r(0).relative(AL, 0)]), NOT_RELATIVE),
+        (
+            shader()
+                .bare(REP, &[count])
+                .bare(BREAKP, &[P0.relative(AL, 0)]),
+            NOT_RELATIVE,
+        ),
+        (
+            shader().op_if(P0.relative(AL, 0), MOV, r(0).all(), &[zero]),
+            NOT_RELATIVE,
         ),
         (shader().bare(IF, &[]), "an instruction without an operand"),
         (

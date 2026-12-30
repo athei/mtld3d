@@ -291,6 +291,10 @@ impl<'a> Lowering<'a> {
     }
 
     fn instruction(&mut self, inst: &Instruction) -> Result<(), AirError> {
+        let mut predicate = inst.predicate.iter();
+        if predicate.any(|predicate| predicate.rel_addr.is_some()) {
+            return Err(NOT_RELATIVE);
+        }
         if self.model_one.is_some() {
             return self.instruction_of_model_1(inst);
         }

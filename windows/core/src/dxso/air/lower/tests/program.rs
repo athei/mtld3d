@@ -306,7 +306,9 @@ impl Program {
 
     /// Add an instruction that runs in the lanes where `predicate` holds.
     pub fn op_if(self, predicate: Src, opcode: u32, dst: Dst, sources: &[Src]) -> Self {
-        self.instruction(opcode | PREDICATED, &[dst.0, predicate.0], sources)
+        let Src(token, index) = predicate;
+        let first: Vec<_> = [dst.0, token].into_iter().chain(index).collect();
+        self.instruction(opcode | PREDICATED, &first, sources)
     }
 
     /// Add an instruction without a destination.
