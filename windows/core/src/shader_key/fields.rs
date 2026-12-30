@@ -11,7 +11,7 @@ use mtld3d_types::D3DTOP_DISABLE;
 use crate::{
     dxso::{
         FfPsKey, FfStage, FfStageFlags, FfVsFlags, FfVsKey, MAX_LINKED_INPUTS, VariantFlags,
-        VariantKey, VsSamplerKinds,
+        VariantKey, VsSamplerKinds, decl_passthrough_code,
     },
     tagged::{FieldReader, FieldWriter},
     vs_draw::MAX_CLIP_PLANES,
@@ -99,6 +99,8 @@ const UNUSED_STAGE: FfStage = FfStage {
 const STAGES: u8 = 8;
 /// World matrices the fixed-function pipeline blends at most.
 const MAX_BLENDED_MATRICES: u8 = 4;
+/// Components of a texture coordinate at most.
+const COMPONENTS: u8 = 4;
 /// Vertex texture slots as a mask.
 const VERTEX_SAMPLER_SLOTS: u8 = (1 << VsSamplerKinds::SLOT_COUNT) - 1;
 
@@ -265,8 +267,23 @@ pub fn read_fixed_vertex(fields: &mut FieldReader<'_>) -> Option<FfVsKey> {
         && (0..key.tci.len()).all(|stage| key.tci_set(stage) < STAGES)
         && key.vertex_blend_count <= MAX_BLENDED_MATRICES
         && key.declared_weights_count <= MAX_BLENDED_MATRICES
-        && usize::from(key.clip_plane_count) <= MAX_CLIP_PLANES;
+        && usize::from(key.clip_plane_count) <= MAX_CLIP_PLANES
+        && key.tex_coord_dims.iter().all(|&dim| dim <= COMPONENTS)
+        && is_passthrough_list(key.passthrough);
     valid.then_some(key)
+}
+
+/// Whether `list` is one a declaration gives: codes that pass through, each once, then zeros.
+///
+/// A repeated code would declare its varying twice.
+fn is_passthrough_list(list: [u8; MAX_LINKED_INPUTS]) -> bool {
+    let end = list.iter().position(|&code| code == 0);
+    let (codes, rest) = list.split_at(end.unwrap_or(list.len()));
+    rest.iter().all(|&code| code == 0)
+        && codes.iter().enumerate().all(|(index, &code)| {
+            decl_passthrough_code(code >> 4, code & 0xF) == Some(code)
+                && !codes[..index].contains(&code)
+        })
 }
 
 pub fn write_fixed_pixel(fields: &mut FieldWriter<'_>, key: &FfPsKey) {

@@ -54,7 +54,7 @@ fn fixed_vertex_key() -> FfVsKey {
         emissive_source: 10,
         fog_mode: 11,
         tci: [0x10, 0x01, 0, 0, 0, 0, 0, 0x07],
-        passthrough: [0x53, 0, 0, 0, 0, 0, 0, 0],
+        passthrough: [0x61, 0, 0, 0, 0, 0, 0, 0],
         tex_coord_dims: [0, 4, 0, 0, 0, 0, 0, 0],
         tt_flags: [0, 0, 0x13, 0, 0, 0, 0, 0],
         vertex_blend_count: 4,
@@ -148,7 +148,7 @@ fn the_fixed_vertex_key_keeps_its_tags() {
             &[10],
             &[11],
             &[field(0, &[0x10]), field(1, &[0x01]), field(7, &[0x07])].concat(),
-            &field(0, &[0x53]),
+            &field(0, &[0x61]),
             &field(1, &[4]),
             &field(2, &[0x13]),
             &[4],
@@ -277,13 +277,22 @@ fn an_unknown_tag_or_flag_refuses_the_key() {
 #[test]
 fn a_count_or_set_past_its_range_refuses_the_key() {
     type Edit = fn(&mut FfVsKey);
-    let edits: [(&str, Edit); 6] = [
+    let edits: [(&str, Edit); 11] = [
         ("input coordinates", |key| key.input_tex_coord_count = 9),
         ("coordinates", |key| key.tex_coord_count = 9),
         ("coordinate set", |key| key.tci[3] = 0x08),
         ("blended matrices", |key| key.vertex_blend_count = 5),
         ("weights", |key| key.declared_weights_count = 5),
         ("clip planes", |key| key.clip_plane_count = 7),
+        ("components of a set", |key| key.tex_coord_dims[7] = 5),
+        ("element passed twice", |key| {
+            key.passthrough[..3].copy_from_slice(&[0x61, 0x62, 0x61]);
+        }),
+        ("element that does not pass", |key| {
+            key.passthrough[0] = 0x53;
+        }),
+        ("usage no declaration has", |key| key.passthrough[0] = 0xE1),
+        ("element past the end", |key| key.passthrough[1] = 0x61),
     ];
     for (what, edit) in edits {
         let mut key = empty_fixed_vertex_key();
