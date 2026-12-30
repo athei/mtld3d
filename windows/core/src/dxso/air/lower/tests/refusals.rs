@@ -6,12 +6,12 @@ use super::{
         ENDREP, IF, IFC, LABEL, LESS, LOOP, MOV, MOVA, MUL, ODEPTH, P0, PAIRED, REP, RET, Reg,
         SETP, TEXBEM, TEXBEML, TEXCOORD, TEXDEPTH, TEXKILL, TEXLD, TEXLDL, TEXM3X2DEPTH,
         TEXM3X2PAD, TEXM3X2TEX, TEXM3X3PAD, TEXM3X3SPEC, TEXM3X3TEX, TEXM3X3VSPEC, a, boolean, int,
-        label, o, od, r, raster, s,
+        label, o, od, ot, r, raster, s,
     },
     scene::Random,
     *,
 };
-use crate::dxso::{TextureType, VariantFlags, parse};
+use crate::dxso::{DeclUsage, TextureType, VariantFlags, parse};
 
 fn refusal(program: &Program) -> Option<AirError> {
     let mut emitter = Emitter::new();
@@ -22,6 +22,20 @@ fn refusal(program: &Program) -> Option<AirError> {
     } else {
         emitter.pixel(&program, VariantKey::default()).err()
     }
+}
+
+/// The stage has places for sixteen registers that several semantics share.
+#[test]
+fn a_seventeenth_shared_output_is_refused() {
+    let shared = |program: Program, register: Reg| {
+        program
+            .declare(DeclUsage::Texcoord, 0, register.write(0b0011))
+            .declare(DeclUsage::Texcoord, 1, register.write(0b1100))
+    };
+    let sixteen = (0..16).map(o).fold(Program::vertex(3), shared);
+    assert_eq!(refusal(&sixteen), None);
+    let cause = AirError::Unsupported("more than 16 shared output registers");
+    assert_eq!(refusal(&shared(sixteen, ot(0))), Some(cause));
 }
 
 #[test]

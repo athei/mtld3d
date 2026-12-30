@@ -10,8 +10,7 @@
 //! both. A failure names its seed. `a_single_seed` draws that seed alone.
 //!
 //! [`fixed`] does the same for the fixed-function pipeline, from random states
-//! of a device. Model 1 has numbers of its own in its tests. It joins here
-//! with its opcodes in the interpreter.
+//! of a device.
 
 use arithmetic::{Options, Rules};
 use epilogue::{Outputs, Placed, Raster, blend};
@@ -114,6 +113,7 @@ impl Call<'_> {
     const fn rules(&self) -> Rules {
         Rules {
             major: self.program.major,
+            minor: self.program.minor,
             options: self.options,
         }
     }
@@ -130,12 +130,13 @@ impl Call<'_> {
             int: self.inputs.ints,
             bool: self.inputs.bools,
             slots,
+            bump: self.inputs.bump,
         };
         let steps = shader.run(&constants, self.rules(), threads);
         assert!(steps.is_some(), "the interpreter ran out of steps");
     }
 
-    /// Judge the pixels of a shader of model 2 or 3 under a variant.
+    /// Judge the pixels of a shader under a variant.
     ///
     /// `None` without a Metal device.
     pub fn judge_pixels(&self, variant: VariantKey, pixels: &Pixels) -> Option<Judgement> {
@@ -191,8 +192,13 @@ impl Call<'_> {
             return;
         }
         let register = |kind, index| thread.registers.get(&(kind, index)).copied();
-        let colors =
-            [0, 1, 2, 3].map(|index| register(RegKind::ColorOut, index).unwrap_or(ZERO_ROW));
+        // The colour of model 1 is its first temporary.
+        let output = if self.program.major < 2 {
+            RegKind::Temp
+        } else {
+            RegKind::ColorOut
+        };
+        let colors = [0, 1, 2, 3].map(|index| register(output, index).unwrap_or(ZERO_ROW));
         let [_, _, z, w] = fed.get("position", at).expect("the position");
         let raster = Raster {
             fog: fed.get("fog", at).expect("the fog")[0],
@@ -327,7 +333,7 @@ impl Call<'_> {
         }
     }
 
-    /// Judge the points of a vertex shader of model 2 or 3.
+    /// Judge the points of a vertex shader.
     ///
     /// The key has the attributes a draw provides, its clip planes and the
     /// textures.
@@ -567,6 +573,7 @@ fn pixel_slot(slot: u16, variant: VariantKey, inputs: &Inputs) -> Slot {
         gradient_scale,
         level_bias,
         finest,
+        is_projected: image != Image::Cube && has(variant.tt_projected_mask.into()),
     }
 }
 
@@ -587,6 +594,7 @@ fn vertex_slot(slot: u16, kinds: VsSamplerKinds, inputs: &Inputs) -> Slot {
         gradient_scale,
         level_bias,
         finest,
+        is_projected: false,
     }
 }
 
@@ -677,8 +685,6 @@ fn covered(placed: &Placed) -> Option<Vec<(usize, usize, bool)>> {
 }
 
 /// Fail unless the pixels are what D3D9 defines for a pixel shader.
-///
-/// Model 1 is left to its own tests.
 pub fn assert_pixels(
     name: &str,
     program: &DxsoProgram,
@@ -687,9 +693,6 @@ pub fn assert_pixels(
     pixels: &Pixels,
 ) {
     assert_eq!(program.shader_type, ShaderType::Pixel, "{name}");
-    if program.major < 2 {
-        return;
-    }
     let call = Call {
         program,
         inputs,
@@ -708,9 +711,6 @@ pub fn assert_vertices(
     pixels: &Pixels,
 ) {
     assert_eq!(program.shader_type, ShaderType::Vertex, "{name}");
-    if program.major < 2 {
-        return;
-    }
     let call = Call {
         program,
         inputs,

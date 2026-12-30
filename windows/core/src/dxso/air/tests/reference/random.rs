@@ -162,6 +162,31 @@ fn check(profile: Profile, seeds: Range<u64>) {
 }
 
 #[test]
+fn random_shaders_of_vs_1_1() {
+    check(Profile::Vs1, QUICK);
+}
+
+#[test]
+fn random_shaders_of_ps_1_1() {
+    check(Profile::Ps11, QUICK);
+}
+
+#[test]
+fn random_shaders_of_ps_1_2() {
+    check(Profile::Ps12, QUICK);
+}
+
+#[test]
+fn random_shaders_of_ps_1_3() {
+    check(Profile::Ps13, QUICK);
+}
+
+#[test]
+fn random_shaders_of_ps_1_4() {
+    check(Profile::Ps14, QUICK);
+}
+
+#[test]
 fn random_shaders_of_vs_2_0() {
     check(Profile::Vs2, QUICK);
 }

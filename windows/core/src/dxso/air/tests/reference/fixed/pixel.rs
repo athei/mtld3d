@@ -82,6 +82,7 @@ impl Texture {
             gradient_scale: 1.0,
             level_bias: 0.0,
             finest: 0.0,
+            is_projected: false,
         };
         slot.sample([x, y, z, Number::ZERO], &Level::Explicit(Number::ZERO))
     }

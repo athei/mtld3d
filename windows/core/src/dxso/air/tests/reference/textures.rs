@@ -67,6 +67,8 @@ pub struct Slot {
     pub level_bias: f32,
     /// The finest level an explicit level may choose.
     pub finest: f32,
+    /// Whether a sample up to `ps_1_3` divides its coordinate by the last lane.
+    pub is_projected: bool,
 }
 
 /// The texel under a coordinate of a side with `size` texels, which repeats.

@@ -18,10 +18,11 @@ pub const LARGE: f64 = 9_999_999_980_506_447_872.0;
 const LARGEST_POWER: f64 = 127.9961;
 
 /// The model of the shader and the rules its draw asks for.
-// Copy: two bytes, handed to every operation.
+// Copy: three bytes, handed to every operation.
 #[derive(Clone, Copy)]
 pub struct Rules {
     pub major: u8,
+    pub minor: u8,
     pub options: Options,
 }
 
@@ -84,6 +85,13 @@ pub fn compute(opcode: Opcode, sources: &[Row], rules: Rules) -> Option<Row> {
         Opcode::Slt => each(&|[a, b, _]| a.less(b).number()),
         Opcode::Sge => each(&|[a, b, _]| b.less_equal(a).number()),
         Opcode::Cmp => each(&|[a, b, c]| Number::ZERO.less_equal(a).choose(b, c)),
+        // Up to ps_1_3 the operand is the alpha of r0 for every lane, in a pair
+        // too. ps_1_4 tests each lane.
+        Opcode::Cnd if rules.minor < 4 => {
+            let is_first = Number::exact(0.5).less(row(0)[3]);
+            each(&|[_, a, b]| is_first.choose(a, b))
+        }
+        Opcode::Cnd => each(&|[a, b, c]| Number::exact(0.5).less(a).choose(b, c)),
         Opcode::Frc => each(&|[a, ..]| a.fract()),
         Opcode::Abs => each(&|[a, ..]| a.abs()),
         Opcode::Sgn => each(&|[a, ..]| {
@@ -108,6 +116,16 @@ pub fn compute(opcode: Opcode, sources: &[Row], rules: Rules) -> Option<Row> {
         }
         Opcode::Rcp => scalar(&reciprocal),
         Opcode::Rsq => scalar(&|value| reciprocal(value.abs().sqrt())),
+        Opcode::ExpP if rules.major < 2 => {
+            let value = row(0)[3];
+            let whole = value.floor().map_or(Number::UNKNOWN, Number::exact);
+            [
+                power_of_two(whole),
+                value.fract(),
+                power_of_two(value),
+                Number::ONE,
+            ]
+        }
         Opcode::Exp | Opcode::ExpP => scalar(&power_of_two),
         Opcode::Log | Opcode::LogP => scalar(&logarithm),
         Opcode::Pow => [power(row(0)[0], row(1)[0]); 4],
@@ -148,7 +166,8 @@ pub fn compare(function: CmpFunc, a: Number, b: Number) -> Truth {
     }
 }
 
-const fn xyz([x, y, z, _]: Row) -> [Number; 3] {
+/// The first three lanes.
+pub const fn xyz([x, y, z, _]: Row) -> [Number; 3] {
     [x, y, z]
 }
 

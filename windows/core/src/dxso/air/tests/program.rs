@@ -352,19 +352,34 @@ impl Program {
         self
     }
 
-    /// Where each instruction of a program of model 2 or 3 lies in the tokens.
+    const fn is_model_1(&self) -> bool {
+        (self.0.as_slice()[0] >> 8) & 0xFF == 1
+    }
+
+    /// Where each instruction lies in the tokens.
+    ///
+    /// The instructions of model 1 do not say how long they are. There every
+    /// token with the bit of an operand belongs to the one before.
     fn ranges(&self) -> Vec<Range<usize>> {
         let mut next = 1;
         let ranges = std::iter::from_fn(|| {
             let token = *self.0.get(next)?;
             let start = next;
-            next += 1 + usize::try_from((token >> 24) & 0xF).expect("a length");
+            let length = usize::try_from((token >> 24) & 0xF).expect("a length");
+            // Declarations and definitions have a length in every model here.
+            let is_counted = !self.is_model_1() || length != 0;
+            let operands = self.0[start + 1..].iter();
+            next += 1 + if is_counted {
+                length
+            } else {
+                operands.take_while(|&&token| token & OPERAND != 0).count()
+            };
             Some(start..next)
         });
         ranges.collect()
     }
 
-    /// The opcodes, declarations among them, of a program of model 2 or 3.
+    /// The opcodes of a program, declarations among them.
     pub fn instructions(&self) -> Vec<u32> {
         let ranges = self.ranges().into_iter();
         ranges.map(|range| self.0[range.start] & 0xFFFF).collect()
@@ -383,8 +398,7 @@ impl Program {
             .iter()
             .flat_map(|&Src(token, index)| std::iter::once(token).chain(index));
         let operands: Vec<_> = first.iter().copied().chain(sources).collect();
-        let is_model_one = (self.0[0] >> 8) & 0xFF == 1;
-        let count = if is_model_one { 0 } else { operands.len() };
+        let count = if self.is_model_1() { 0 } else { operands.len() };
         let count = u32::try_from(count).expect("a short instruction");
         self.0.push(opcode | (count << 24));
         self.0.extend(operands);

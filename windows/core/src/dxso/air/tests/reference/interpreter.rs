@@ -1,4 +1,4 @@
-//! Runs a shader of model 2 or 3 by the rules of D3D9.
+//! Runs a shader by the rules of D3D9.
 //!
 //! It works on the parsed program, which it nests into blocks, and shares
 //! nothing with the emitter behind that. Pixels run in quads, side by side,
@@ -6,11 +6,12 @@
 //! alone. Every number has a bound ([`super::number`]). Where the bound leaves
 //! a branch open, the rest of that pixel is not judged.
 //!
-//! Registers are kept by kind and number, so model 1 adds the opcodes that
-//! address textures to [`Machine::sample`] and its pairs to [`Machine::run`],
-//! and keeps the rest.
+//! Registers are kept by kind and number, the same for every model. What only
+//! the pixel shaders of model 1 have is in [`stages`].
 
 use std::{collections::BTreeMap, iter::Peekable, slice::Iter};
+
+use stages::Stages;
 
 use super::{
     arithmetic::{self, Options, Rules, compute, integers, matrix_rows},
@@ -18,10 +19,12 @@ use super::{
     textures::{Gradient, Level, Slot},
 };
 use crate::dxso::{
-    DxsoProgram, RegKind,
+    DxsoProgram, RegKind, ShaderType,
     ir::{DstMods, DstOperand, InstrFlags, Instruction, Register, SrcModifier, SrcOperand},
     opcode::Opcode,
 };
+
+mod stages;
 
 /// Constants of a hardware vertex shader, and of one with a register past them.
 const FILES: [i32; 2] = [256, 8192];
@@ -41,6 +44,8 @@ pub struct Constants<'a> {
     pub bool: u32,
     /// The sampler slots with the textures bound to them.
     pub slots: &'a dyn Fn(u16) -> Slot,
+    /// Per stage of model 1: the bump matrix, then luminance scale and offset.
+    pub bump: [[f32; 4]; 16],
 }
 
 /// One pixel or vertex.
@@ -51,7 +56,13 @@ pub struct Thread {
     pub registers: Registers,
     predicate: Option<[Truth; 4]>,
     pub fate: Fate,
+    /// The texture stages, in a pixel shader of model 1.
+    stages: Option<Stages>,
+    /// The register the last instruction wrote and what it held before.
+    replaced: Option<Replaced>,
 }
+
+type Replaced = ((RegKind, u16), Row);
 
 bitflags::bitflags! {
     /// What sets a pixel apart from its neighbours.
@@ -72,7 +83,15 @@ impl Thread {
             registers,
             predicate: None,
             fate: Fate::empty(),
+            stages: None,
+            replaced: None,
         }
+    }
+
+    /// Swap a register with a former value of it.
+    fn exchange(&mut self, (register, row): &mut Replaced) {
+        let current = self.registers.entry(*register).or_insert(ZERO_ROW);
+        std::mem::swap(current, row);
     }
 
     pub const fn is_open(&self) -> bool {
@@ -110,6 +129,7 @@ pub struct Shader<'a> {
     bool: BTreeMap<u16, bool>,
     /// The rows of the constant file.
     file: i32,
+    kind: ShaderType,
 }
 
 type Tokens<'a> = Peekable<Iter<'a, Instruction>>;
@@ -188,6 +208,7 @@ impl<'a> Shader<'a> {
                 .map(|definition| (definition.reg.index, definition.value))
                 .collect(),
             file: FILES[usize::from(is_large)],
+            kind: program.shader_type,
         }
     }
 
@@ -201,6 +222,11 @@ impl<'a> Shader<'a> {
         rules: Rules,
         threads: &mut [Thread],
     ) -> Option<usize> {
+        if self.kind == ShaderType::Pixel && rules.major == 1 {
+            for thread in &mut *threads {
+                thread.stages = Some(Stages::new(&thread.registers));
+            }
+        }
         let mut machine = Machine {
             shader: self,
             constants,
@@ -415,6 +441,10 @@ impl Machine<'_> {
             return [Number::UNKNOWN; 4];
         };
         let row = match kind {
+            // The range of a constant of ps_1_x is -1 to 1.
+            RegKind::Const if thread.stages.is_some() => {
+                self.float(at).map(|lane| lane.clamp(-1.0, 1.0))
+            }
             RegKind::Const => self.float(at),
             RegKind::ConstInt => integers(self.int(number)),
             RegKind::ConstBool => [Truth::from(self.bool(number)).number(); 4],
@@ -453,18 +483,30 @@ impl Machine<'_> {
         operands
     }
 
+    /// Run an instruction that is no flow control.
+    ///
+    /// The second instruction of a pair runs together with the first, so it
+    /// reads what the registers held before both.
     fn execute(&mut self, instruction: &Instruction, live: Mask) {
+        let is_second = instruction.flags.contains(InstrFlags::COISSUE);
+        let threads = self.threads.iter_mut();
+        let mut first: Vec<_> = threads
+            .map(|thread| thread.replaced.take().filter(|_| is_second))
+            .collect();
         match instruction.opcode {
             Opcode::Nop | Opcode::Ret => return,
             Opcode::TexKill => return self.kill(instruction, live),
             Opcode::SetP => return self.set_predicate(instruction, live),
+            opcode if stages::is_partial(opcode) => return self.prepare(instruction, live),
             _ => {}
         }
+        self.exchange(&mut first);
         // Every pixel reads before any of them writes, as they run in step.
         let results: [_; 4] = std::array::from_fn(|index| {
             let is_live = index < self.threads.len() && has(live, index);
             is_live.then(|| self.result(index, instruction, live))
         });
+        self.exchange(&mut first);
         let dst = instruction.dst.expect("a destination");
         for (index, result) in results.into_iter().enumerate() {
             if let Some(result) = result {
@@ -473,8 +515,20 @@ impl Machine<'_> {
         }
     }
 
+    /// Swap registers of the pixels with former values of them.
+    fn exchange(&mut self, replaced: &mut [Option<Replaced>]) {
+        for (thread, replaced) in self.threads.iter_mut().zip(replaced) {
+            if let Some(replaced) = replaced {
+                thread.exchange(replaced);
+            }
+        }
+    }
+
     fn result(&self, index: usize, instruction: &Instruction, live: Mask) -> Row {
         let opcode = instruction.opcode;
+        if self.threads[index].stages.is_some() && stages::is_addressing(opcode) {
+            return self.address(index, instruction, live);
+        }
         if matches!(opcode, Opcode::TexLd | Opcode::TexLdL | Opcode::TexLdD) {
             return self.sample(index, instruction, live);
         }
@@ -483,9 +537,11 @@ impl Machine<'_> {
             return if opcode == Opcode::Dsx { x } else { y };
         }
         let operands = self.operands(index, instruction);
-        let is_address = instruction
-            .dst
-            .is_some_and(|dst| dst.reg.kind == RegKind::Addr);
+        // In a pixel shader these are the texture registers.
+        let is_address = self.shader.kind == ShaderType::Vertex
+            && instruction
+                .dst
+                .is_some_and(|dst| dst.reg.kind == RegKind::Addr);
         if opcode == Opcode::MovA {
             return operands[0].map(round);
         }
@@ -493,17 +549,26 @@ impl Machine<'_> {
             return operands[0].map(|lane| lane.floor().map_or(Number::UNKNOWN, Number::exact));
         }
         compute(opcode, &operands, self.rules)
-            .unwrap_or_else(|| panic!("{opcode:?} is no opcode of model 2 or 3"))
+            .unwrap_or_else(|| panic!("{opcode:?} computes nothing"))
     }
 
     /// Write the lanes the mask and the predicate name.
+    ///
+    /// The shift of model 1 multiplies by a power of two before the limit to
+    /// zero to one.
     fn write(&mut self, index: usize, instruction: &Instruction, dst: DstOperand, result: Row) {
+        let factor = Number::exact(f64::from(dst.shift_scale).exp2());
+        let result = if dst.shift_scale == 0 {
+            result
+        } else {
+            result.map(|lane| lane * factor)
+        };
         let result = arithmetic::saturated(result, dst.mods.contains(DstMods::SATURATE));
         let lanes = self.predicated(index, instruction);
-        let register = self.threads[index]
-            .registers
-            .entry((dst.reg.kind, dst.reg.index))
-            .or_insert(ZERO_ROW);
+        let thread = &mut self.threads[index];
+        let name = (dst.reg.kind, dst.reg.index);
+        let register = thread.registers.entry(name).or_insert(ZERO_ROW);
+        thread.replaced = Some((name, *register));
         for lane in 0..4_u8 {
             let at = usize::from(lane);
             if dst.write_mask.covers(lane) {
@@ -539,16 +604,21 @@ impl Machine<'_> {
     /// End the pixels with a negative lane.
     ///
     /// The reference names the first three lanes, which is what model 1 tests;
-    /// hardware tests every lane the operand names from model 2 on. The pixel
-    /// goes on for the derivatives of its neighbours.
+    /// hardware tests every lane the operand names from model 2 on. Up to
+    /// `ps_1_3` the operand stands for its coordinate, whatever the register
+    /// holds. The pixel goes on for the derivatives of its neighbours.
     fn kill(&mut self, instruction: &Instruction, live: Mask) {
         let dst = instruction.dst.expect("the tested register");
         for index in (0..self.threads.len()).filter(|&index| has(live, index)) {
             let lanes = self.predicated(index, instruction);
             let thread = &mut self.threads[index];
             let row = thread.registers.get(&(dst.reg.kind, dst.reg.index));
-            let row = row.copied().unwrap_or(ZERO_ROW);
-            let negative = (0..4_u8)
+            let row = match &thread.stages {
+                Some(stages) if self.rules.minor < 4 => stages.coordinate(dst.reg.index),
+                _ => row.copied().unwrap_or(ZERO_ROW),
+            };
+            let tested = if thread.stages.is_some() { 3 } else { 4 };
+            let negative = (0..tested)
                 .filter(|&lane| dst.write_mask.covers(lane))
                 .map(usize::from)
                 .map(|lane| lanes[lane].and(row[lane].less(Number::ZERO)))
@@ -578,19 +648,18 @@ impl Machine<'_> {
         let is_input = self.rules.options.contains(Options::INPUT_GRADIENTS)
             && matches!(operand.reg.kind, RegKind::Input | RegKind::Addr)
             && operand.rel_addr.is_none();
-        let is_whole = self.threads.len() == 4
-            && (is_input || live == self.all())
-            // After its end a pixel gives its neighbours nothing to rely on.
-            && self.threads.iter().all(|thread| thread.fate.is_empty());
-        if !is_whole {
+        self.changes(index, is_input || live == self.all(), |index| {
+            let row = self.read(index, operand);
+            if is_projected { projected(row) } else { row }
+        })
+    }
+
+    /// The change of what `read` gives for the pixels, if they all have it.
+    fn changes(&self, index: usize, is_shared: bool, read: impl Fn(usize) -> Row) -> Gradient {
+        if !is_shared || !self.has_neighbours() {
             return [[Number::UNKNOWN; 4]; 2];
         }
-        let rows: Vec<_> = (0..4)
-            .map(|index| {
-                let row = self.read(index, operand);
-                if is_projected { projected(row) } else { row }
-            })
-            .collect();
+        let rows: Vec<_> = (0..4).map(read).collect();
         let own = [index & 0b10, index & 0b01];
         [(0b01, own[0]), (0b10, own[1])].map(|(step, first)| {
             let other = first ^ (0b11 ^ step);
@@ -659,7 +728,7 @@ fn modified(modifier: SrcModifier, row: Row) -> Row {
     let [half, one, two] = [0.5, 1.0, 2.0].map(Number::exact);
     let divided = |lane: usize| {
         let divisor = row[lane];
-        row.map(|value| value / divisor)
+        row.map(|value| divisor.is_zero().choose(one, value / divisor))
     };
     match modifier {
         SrcModifier::None | SrcModifier::Not => row,
@@ -671,6 +740,8 @@ fn modified(modifier: SrcModifier, row: Row) -> Row {
         SrcModifier::Comp => row.map(|value| one - value),
         SrcModifier::X2 => row.map(|value| value * two),
         SrcModifier::X2Neg => row.map(|value| -(value * two)),
+        // A quotient by zero is one. D3D9 leaves the lanes behind the second
+        // open; the project divides them too.
         SrcModifier::Dz => divided(2),
         SrcModifier::Dw => divided(3),
         SrcModifier::Abs => row.map(Number::abs),

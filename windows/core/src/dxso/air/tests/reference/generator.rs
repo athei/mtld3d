@@ -28,10 +28,17 @@ use super::super::{
 };
 use crate::dxso::{DeclUsage, TextureType, VariantFlags, VariantKey, VsSamplerKinds};
 
+mod legacy;
+
 /// The profile of a shader.
 // Copy: a tag, tested for every operand.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Profile {
+    Vs1,
+    Ps11,
+    Ps12,
+    Ps13,
+    Ps14,
     Vs2,
     Vs3,
     Ps2,
@@ -127,14 +134,28 @@ const COMPUTING: [(u32, Form, Stage); 35] = [
     (SINCOS, Form::Angle, Stage::Both),
 ];
 
+/// Opcodes a vertex shader has only from model 2 on.
+const LATER: [u32; 7] = [ABS, SGN, LRP, POW, CRS, NRM, SINCOS];
+
 /// The swizzles every model has besides a replicated lane.
 const PLAIN_SWIZZLES: [[u32; 4]; 4] = [[0, 1, 2, 3], [1, 2, 0, 3], [2, 0, 1, 3], [3, 2, 1, 0]];
 
 impl Profile {
-    pub const ALL: [Self; 5] = [Self::Vs2, Self::Vs3, Self::Ps2, Self::Ps2X, Self::Ps3];
+    pub const ALL: [Self; 10] = [
+        Self::Vs1,
+        Self::Ps11,
+        Self::Ps12,
+        Self::Ps13,
+        Self::Ps14,
+        Self::Vs2,
+        Self::Vs3,
+        Self::Ps2,
+        Self::Ps2X,
+        Self::Ps3,
+    ];
 
     pub const fn is_vertex(self) -> bool {
-        matches!(self, Self::Vs2 | Self::Vs3)
+        matches!(self, Self::Vs1 | Self::Vs2 | Self::Vs3)
     }
 
     const fn is_model_3(self) -> bool {
@@ -143,7 +164,28 @@ impl Profile {
 
     /// Whether there are branches on constants, loops and subroutines.
     const fn has_flow(self) -> bool {
-        !matches!(self, Self::Ps2)
+        matches!(self, Self::Vs2 | Self::Vs3 | Self::Ps2X | Self::Ps3)
+    }
+
+    /// The minor version of a pixel shader of model 1.
+    const fn legacy(self) -> Option<u32> {
+        match self {
+            Self::Ps11 => Some(1),
+            Self::Ps12 => Some(2),
+            Self::Ps13 => Some(3),
+            Self::Ps14 => Some(4),
+            _ => None,
+        }
+    }
+
+    /// Whether the profile has an opcode that computes.
+    fn has(self, opcode: u32, stage: Stage) -> bool {
+        let other = if self.is_vertex() {
+            Stage::Pixel
+        } else {
+            Stage::Vertex
+        };
+        stage != other && !(self == Self::Vs1 && LATER.contains(&opcode))
     }
 
     /// Whether there is a predicate, and branches on numbers.
@@ -153,12 +195,11 @@ impl Profile {
 
     /// Every opcode the generator writes for the profile, without its control bits.
     pub fn opcodes(self) -> Vec<u32> {
-        let other = if self.is_vertex() {
-            Stage::Pixel
-        } else {
-            Stage::Vertex
-        };
-        let computing = COMPUTING.into_iter().filter(|(.., stage)| *stage != other);
+        if let Some(minor) = self.legacy() {
+            return legacy::opcodes(minor);
+        }
+        let computing = COMPUTING.into_iter();
+        let computing = computing.filter(|&(opcode, _, stage)| self.has(opcode, stage));
         let mut all: Vec<_> = computing.map(|(opcode, ..)| opcode).collect();
         let mut add = |has: bool, opcodes: &[u32]| {
             if has {
@@ -166,7 +207,7 @@ impl Profile {
             }
         };
         add(true, &[NOP]);
-        add(self.is_vertex(), &[MOVA]);
+        add(self.is_vertex() && self != Self::Vs1, &[MOVA]);
         add(!self.is_vertex(), &[TEXLD, TEXKILL]);
         add(self.is_model_3(), &[TEXLDL]);
         add(!self.is_vertex() && self.has_flow(), &[TEXLDD, DSX, DSY]);
@@ -180,12 +221,16 @@ impl Profile {
     }
 
     fn header(self) -> Program {
+        if let Some(minor) = self.legacy() {
+            return Program::pixel_1(minor);
+        }
         match self {
+            Self::Vs1 => Program::vertex(1),
             Self::Vs2 => Program::vertex(2),
             Self::Vs3 => Program::vertex(3),
             Self::Ps2 => Program::pixel(2),
             Self::Ps2X => Program::pixel_2_x(),
-            Self::Ps3 => Program::pixel(3),
+            _ => Program::pixel(3),
         }
     }
 }
@@ -291,7 +336,9 @@ impl Writer<'_> {
                 if is_relative {
                     ports.relative = true;
                     let base = u32::try_from(RELATIVE + self.random.below(12)).expect("a constant");
-                    return if self.is_counted && self.one_in(2) {
+                    return if self.profile == Profile::Vs1 {
+                        c(base).relative_in_model_1()
+                    } else if self.is_counted && self.one_in(2) {
                         c(base).relative(AL, 0)
                     } else {
                         let lane = self.index(4);
@@ -395,8 +442,9 @@ impl Writer<'_> {
     /// The destination of a computation, sometimes limited to zero to one.
     fn destination(&mut self, target: u32, mask: u32) -> Dst {
         let dst = r(target).write(mask);
-        // Only vs_2_0 has no such modifier.
-        let is_saturated = self.profile != Profile::Vs2 && self.one_in(6);
+        // Vertex shaders have the modifier from model 3 on.
+        let has_limit = !matches!(self.profile, Profile::Vs1 | Profile::Vs2);
+        let is_saturated = has_limit && self.one_in(6);
         let dst = if is_saturated { dst.saturate() } else { dst };
         // The hint asks for less, so a result of full precision is right.
         if !self.profile.is_vertex() && self.one_in(6) {
@@ -408,12 +456,7 @@ impl Writer<'_> {
 
     fn compute(&mut self) {
         let (opcode, form, stage) = self.pick(&COMPUTING);
-        let other = if self.profile.is_vertex() {
-            Stage::Pixel
-        } else {
-            Stage::Vertex
-        };
-        if stage == other {
+        if !self.profile.has(opcode, stage) {
             return self.compute();
         }
         let mut ports = Ports::default();
@@ -427,7 +470,12 @@ impl Writer<'_> {
                     sources[0] = c(INFINITE).lane(lane);
                 }
                 let target = self.target(&ports);
-                let mask = self.mask();
+                let mask = if opcode == FRC && self.profile == Profile::Vs1 {
+                    // vs_1_1 has the fraction of the first two lanes only.
+                    self.pick(&[0b0010, 0b0011])
+                } else {
+                    self.mask()
+                };
                 let dst = if opcode == FRC {
                     r(target).write(mask)
                 } else {
@@ -652,13 +700,21 @@ impl Writer<'_> {
 
     /// Set lanes of the address to small numbers from an input or a constant.
     fn set_address(&mut self) {
-        let lane = self.swizzle();
+        let is_first_model = self.profile == Profile::Vs1;
+        let lane = if is_first_model {
+            [self.index(4); 4]
+        } else {
+            self.swizzle()
+        };
         let source = if self.one_in(2) {
             let index = 1 + self.index(7);
             v(index).swizzle(lane)
         } else {
             c(self.index(CONSTANTS)).swizzle(lane)
         };
+        if is_first_model {
+            return self.op(MOV, a(0).write(0b0001), &[source]);
+        }
         let mask = self.mask();
         self.maybe_predicated(MOVA, a(0).write(mask), &[source]);
     }
@@ -929,7 +985,9 @@ fn body(profile: Profile, random: &mut Random, finish: impl Fn(&mut Writer<'_>))
         let sources = writer.compared(false);
         writer.op(opcode, P0.all(), &sources);
     }
-    if profile.is_vertex() {
+    if profile == Profile::Vs1 {
+        writer.op(MOV, a(0).write(0b0001), &[v(1).lane(0)]);
+    } else if profile.is_vertex() {
         writer.op(MOVA, a(0).all(), &[v(1).read()]);
     }
     let count = 8 + writer.random.below(12);
@@ -958,6 +1016,9 @@ pub struct PixelShader {
 const INPUT_SETS: u64 = 4;
 
 pub fn pixel(profile: Profile, seed: u64) -> PixelShader {
+    if let Some(minor) = profile.legacy() {
+        return legacy::pixel(profile, minor, seed);
+    }
     let mut random = Random::new(seed);
     let random = &mut random;
     let set = 1 + seed % INPUT_SETS;
@@ -1043,40 +1104,38 @@ impl Writer<'_> {
 /// Declare the samplers and bind a kind of texture to each.
 fn pixel_samplers(mut program: Program, variant: &mut VariantKey, random: &mut Random) -> Program {
     for slot in 0..SLOTS {
-        let bit = 1 << slot;
-        let kind = match random.below(10) {
-            0..2 => {
-                variant.cube_sampler_mask |= bit;
-                TextureType::TextureCube
-            }
-            2..4 => {
-                variant.volume_sampler_mask |= bit;
-                TextureType::Texture3D
-            }
-            4 => {
-                variant.point_filter_mask |= bit;
-                TextureType::Texture2D
-            }
-            5 => {
-                variant.depth_sampler_mask |= bit;
-                TextureType::Texture2D
-            }
-            6 => {
-                variant.depth_sampler_mask |= bit;
-                variant.depth_fetch_mask |= bit;
-                variant.raw_depth_red_mask |= bit * (random.next() % 2);
-                TextureType::Texture2D
-            }
-            7 => {
-                variant.fetch4_mask |= bit;
-                variant.fetch4_alpha_mask |= bit * (random.next() % 2);
-                TextureType::Texture2D
-            }
-            _ => TextureType::Texture2D,
-        };
+        let kind = bind_texture(slot, variant, random);
         program = program.sampler(u32::try_from(slot).expect("a slot"), kind);
     }
     program
+}
+
+/// Bind a kind of texture to a slot; returns the type a declaration names.
+fn bind_texture(slot: usize, variant: &mut VariantKey, random: &mut Random) -> TextureType {
+    let bit = 1 << slot;
+    match random.below(10) {
+        0..2 => {
+            variant.cube_sampler_mask |= bit;
+            return TextureType::TextureCube;
+        }
+        2..4 => {
+            variant.volume_sampler_mask |= bit;
+            return TextureType::Texture3D;
+        }
+        4 => variant.point_filter_mask |= bit,
+        5 => variant.depth_sampler_mask |= bit,
+        6 => {
+            variant.depth_sampler_mask |= bit;
+            variant.depth_fetch_mask |= bit;
+            variant.raw_depth_red_mask |= bit * (random.next() % 2);
+        }
+        7 => {
+            variant.fetch4_mask |= bit;
+            variant.fetch4_alpha_mask |= bit * (random.next() % 2);
+        }
+        _ => {}
+    }
+    TextureType::Texture2D
 }
 
 /// The fixed work of the draw: tests, fog, targets and flags.
