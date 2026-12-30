@@ -494,6 +494,104 @@ fn a_comparison_of_forms_has_the_result_of_the_forms() {
     assert!(wrong.is_empty(), "{} {wrong:#?}", wrong.len());
 }
 
+/// Every choice between two forms by the sign of a third is one of the four.
+#[test]
+fn a_form_chosen_by_the_sign_is_a_form() {
+    const FORMS: [fn(f32) -> f32; 4] = [|x| x, |x| -x, f32::abs, |x| -x.abs()];
+    let (mut builder, x, y) = builder();
+    let forms = forms_of(&mut builder, x);
+    let zero = builder.f32(0.0);
+    for at in 0..64 {
+        let [a, b, tested] = [at / 16, at / 4 % 4, at % 4];
+        for compare in COMPARES {
+            for is_swapped in [false, true] {
+                let order = |value, zero| {
+                    if is_swapped {
+                        [zero, value]
+                    } else {
+                        [value, zero]
+                    }
+                };
+                let [left, right] = order(forms[tested], zero);
+                let condition = builder.fcmp(compare, left, right);
+                let result = builder.select(condition, forms[a], forms[b]);
+                let form = forms.iter().position(|&form| form == result);
+                let form = form.unwrap_or_else(|| panic!("{compare:?} {a} {b} {tested}"));
+                for value in [2.0, -2.0] {
+                    let [left, right] = [FORMS[tested](value), 0.0];
+                    let [left, right] = if is_swapped {
+                        [right, left]
+                    } else {
+                        [left, right]
+                    };
+                    let chosen = if compare.holds(left, right) { a } else { b };
+                    let results = [form, chosen].map(|form| FORMS[form](value).to_bits());
+                    assert_eq!(results[0], results[1], "{compare:?} {a} {b} {tested}");
+                }
+            }
+        }
+    }
+    let by_other = builder.fcmp(FloatCompare::Less, y, zero);
+    let chosen = builder.select(by_other, forms[1], x);
+    assert!(!forms.contains(&chosen));
+    assert!(!builder.is_form(by_other, forms[1], x));
+}
+
+/// A sum or a difference of two forms is never compared with zero, the forms' value is.
+///
+/// A sum of twice the same form is no comparison of two.
+#[test]
+fn a_sum_of_forms_compares_as_its_number() {
+    let (mut builder, x, y) = builder();
+    let forms = forms_of(&mut builder, x);
+    let zero = builder.f32(0.0);
+    let pairs = (0..16).map(|at| [at / 4, at % 4]).filter(|[a, b]| a != b);
+    for [a, b] in pairs {
+        for apply in [FunctionBuilder::fadd, FunctionBuilder::fsub] {
+            let sum = apply(&mut builder, forms[a], forms[b]);
+            let base = builder.signed(sum).base;
+            let [first, second, ..] = builder.insts()[base.0 as usize].args;
+            if first == second {
+                continue;
+            }
+            for form in forms_of(&mut builder, sum) {
+                for compare in COMPARES {
+                    for [left, right] in [[form, zero], [zero, form]] {
+                        let result = builder.fcmp(compare, left, right);
+                        let inst = &builder.insts()[result.0 as usize];
+                        let is_known = inst.op == Op::Constant;
+                        assert!(is_known || inst.args[0] == x.0, "{compare:?} {a} {b}");
+                    }
+                }
+            }
+        }
+    }
+    let sum = builder.fsub(x, y);
+    let result = builder.fcmp(FloatCompare::Less, sum, zero);
+    assert_eq!(
+        builder.insts()[result.0 as usize].args[..2],
+        [sum.0, zero.0]
+    );
+}
+
+/// Metal has no comparison that tells only whether a value is a number.
+#[test]
+fn a_comparison_with_zero_is_one_metal_has() {
+    for wanted in 0..=FloatCompare::OUTCOMES {
+        let holds = |value: f32| wanted & FloatCompare::outcome(value, 0.0) != 0;
+        let number = FloatCompare::with_zero(holds);
+        let is_known = matches!(number, 0 | FloatCompare::OUTCOMES);
+        let is_plain = COMPARES
+            .iter()
+            .any(|&compare| u16::from(compare as u8) == number);
+        assert!(is_known || is_plain, "{wanted} gives {number}");
+        for value in [0.0, 1.0, -1.0] {
+            let outcome = FloatCompare::outcome(value, 0.0);
+            assert_eq!(number & outcome, wanted & outcome, "{wanted} of {value}");
+        }
+    }
+}
+
 #[test]
 fn a_fused_product_with_a_neutral_operand_folds() {
     let (mut builder, x, y) = builder();

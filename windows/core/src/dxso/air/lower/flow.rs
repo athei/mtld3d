@@ -80,10 +80,12 @@ enum Kind {
         from: BlockId,
         /// The block for the other side, which is behind the `if` when it has no `else`.
         otherwise: BlockId,
+        condition: Value,
     },
     /// The second side; `then` is the end of the first one and the block behind both.
     Else {
         then: Option<(BlockId, BlockId)>,
+        condition: Value,
     },
     /// The first side of a constant condition or of an `if` no draw reaches.
     KnownIf {
@@ -385,7 +387,12 @@ impl<'a> Lowering<'a> {
         self.builder.br_if(condition, then, otherwise);
         self.builder.start_block(then);
         let varies = self.builder.varies(condition);
-        self.flow.open(Kind::If { from, otherwise }, varies)
+        let kind = Kind::If {
+            from,
+            otherwise,
+            condition,
+        };
+        self.flow.open(kind, varies)
     }
 
     fn open_else(&mut self) -> Result<(), AirError> {
@@ -398,14 +405,18 @@ impl<'a> Lowering<'a> {
                 };
                 self.flow.is_live = runs_else;
             }
-            Kind::If { from, otherwise } => {
+            Kind::If {
+                from,
+                otherwise,
+                condition,
+            } => {
                 let then = is_live.then(|| {
                     let end = self.builder.block(from);
                     let last = self.builder.current_block();
                     self.builder.br(end);
                     (last, end)
                 });
-                frame.kind = Kind::Else { then };
+                frame.kind = Kind::Else { then, condition };
                 for change in &mut self.flow.changes[frame.changes..] {
                     let register = &mut self.registers[change.register];
                     change.other = *register;
@@ -426,11 +437,20 @@ impl<'a> Lowering<'a> {
         match frame.kind {
             Kind::KnownIf { runs_else } => self.flow.is_live |= runs_else,
             Kind::KnownElse { is_reached } => self.flow.is_live |= is_reached,
-            Kind::If { from, otherwise } => self.meet(changes, otherwise, from),
+            Kind::If {
+                from,
+                otherwise,
+                condition,
+            } => self.meet(changes, otherwise, from, |[then, before]| {
+                (condition, then, before)
+            }),
             Kind::Else {
                 then: Some((last, end)),
-            } => self.meet(changes, end, last),
-            Kind::Else { then: None } => self.flow.is_live = is_live,
+                condition,
+            } => self.meet(changes, end, last, |[otherwise, then]| {
+                (condition, then, otherwise)
+            }),
+            Kind::Else { then: None, .. } => self.flow.is_live = is_live,
             Kind::Loop { .. } | Kind::Call(_) => return Err(NO_IF),
         }
         self.flow.close();
@@ -438,13 +458,24 @@ impl<'a> Lowering<'a> {
     }
 
     /// Continue in `end`, where the current side and the one that ends in `other` meet.
-    fn meet(&mut self, changes: usize, end: BlockId, other: BlockId) {
+    ///
+    /// `select` gives the operands of a select in place of the value of the
+    /// current side and that of the other. One that is a form of a value
+    /// replaces the phi; it follows the phis, which start the block.
+    fn meet(
+        &mut self,
+        changes: usize,
+        end: BlockId,
+        other: BlockId,
+        select: impl Fn([Value; 2]) -> (Value, Value, Value),
+    ) {
         let last = self.builder.current_block();
         if self.flow.is_live {
             self.builder.br(end);
         }
         self.builder.start_block(end);
         let is_divergent = self.flow.is_divergent();
+        let mut has_forms = false;
         for change in &self.flow.changes[changes..] {
             let register = &mut self.registers[change.register];
             if !self.flow.is_live {
@@ -453,6 +484,11 @@ impl<'a> Lowering<'a> {
             }
             for (value, &other_value) in register.iter_mut().zip(&change.other) {
                 if *value != other_value {
+                    let (condition, a, b) = select([*value, other_value]);
+                    if self.builder.is_form(condition, a, b) {
+                        has_forms = true;
+                        continue;
+                    }
                     let ty = self.builder.ty(*value);
                     let phi = self.builder.phi(ty, 2);
                     self.builder.set_source(phi, 0, *value, last);
@@ -465,7 +501,23 @@ impl<'a> Lowering<'a> {
                 }
             }
         }
+        if has_forms {
+            self.meet_forms(changes, select);
+        }
         self.flow.is_live = true;
+    }
+
+    /// Replace the values that [`Self::meet`] left without a phi.
+    fn meet_forms(&mut self, changes: usize, select: impl Fn([Value; 2]) -> (Value, Value, Value)) {
+        for change in &self.flow.changes[changes..] {
+            let register = &mut self.registers[change.register];
+            for (value, &other) in register.iter_mut().zip(&change.other) {
+                let (condition, a, b) = select([*value, other]);
+                if self.builder.is_form(condition, a, b) {
+                    *value = self.builder.select(condition, a, b);
+                }
+            }
+        }
     }
 
     /// `rep` and `loop`: a test for a first round, then a body that ends with one for the next.

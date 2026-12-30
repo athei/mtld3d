@@ -124,24 +124,41 @@ impl FloatCompare {
     }
 
     fn holds(self, a: f32, b: f32) -> bool {
-        let outcome = match a.partial_cmp(&b) {
+        u16::from(self as u8) & Self::outcome(a, b) != 0
+    }
+
+    /// The bit of the number for how two values compare.
+    fn outcome(a: f32, b: f32) -> u16 {
+        match a.partial_cmp(&b) {
             Some(Ordering::Equal) => 1,
             Some(Ordering::Greater) => 2,
             Some(Ordering::Less) => 4,
             None => 8,
-        };
-        self as u8 & outcome != 0
+        }
     }
 }
 
 /// A value as a form of another: that one, its negative, its absolute value or the negative of it.
 ///
 /// Metal compiles a comparison of two forms of one value wrong, as well as
-/// the `max` and `min` of them. Where the value comes from memory, as an
-/// attribute does, the result can be that of the other sign, for all vertices
-/// or for some that change from draw to draw. The instructions around it
-/// decide whether it is. So [`FunctionBuilder`] never emits one: it compares
-/// the value with zero, and one of the forms is the larger of two.
+/// the `max` and `min` of them. The result can be that of the other sign, for
+/// all vertices or pixels or for some that change from draw to draw, whether
+/// or not the shader uses the value elsewhere. The instructions around it
+/// decide whether it is. So [`FunctionBuilder`] does not emit
+///
+/// - a comparison of two forms, or of the sum or difference of two with
+///   zero: it compares the value with zero.
+/// - `max` or `min` of two forms: one of the forms is the result.
+/// - a choice between two forms by the sign of the value, or between two that
+///   are the same, as a select or by an `if`: it is a form itself.
+///
+/// It knows a form by the records that make it. Not covered are a value that
+/// is computed twice from other operands, as `x - y` and `y - x`, sums of a
+/// form with another value, as `x + y` and `|x| + y`, a zero that comes from
+/// a constant buffer, and a form that the rounds of a loop choose.
+// Clone, Copy: three words, read out of records and passed by value.
+// PartialEq: both sides of an `if` can make the same form.
+#[derive(Clone, Copy, PartialEq)]
 struct Signed {
     base: Value,
     is_absolute: bool,
@@ -150,9 +167,33 @@ struct Signed {
 
 impl Signed {
     /// The form of a number.
-    const fn of(&self, base: f32) -> f32 {
+    const fn of(self, base: f32) -> f32 {
         let size = if self.is_absolute { base.abs() } else { base };
         if self.is_negative { -size } else { size }
+    }
+
+    /// The form with this sign for each of the numbers one and minus one.
+    const fn with_signs(base: Value, [of_positive, of_negative]: [f32; 2]) -> Self {
+        Self {
+            base,
+            is_absolute: of_positive.is_sign_negative() == of_negative.is_sign_negative(),
+            is_negative: of_positive.is_sign_negative(),
+        }
+    }
+}
+
+/// A form of the sum or the difference of two forms of one value.
+struct Combined {
+    form: Signed,
+    operands: [Signed; 2],
+    is_sum: bool,
+}
+
+impl Combined {
+    /// The result for a number.
+    fn of(&self, base: f32) -> f32 {
+        let [a, b] = self.operands.map(|operand| operand.of(base));
+        self.form.of(if self.is_sum { a + b } else { a - b })
     }
 }
 
@@ -907,24 +948,44 @@ impl FunctionBuilder {
 
     /// Whether two `float`s compare as `compare`.
     ///
-    /// Of two signed forms of one value, the value is compared with zero.
+    /// Of two signed forms of one value, the value is compared with zero. So it
+    /// is for the difference of two and zero, where an infinite value counts
+    /// as a number, though its difference is none.
     pub fn fcmp(&mut self, compare: FloatCompare, a: Value, b: Value) -> Value {
         if let (Some(a), Some(b)) = (self.float(a), self.float(b)) {
             return self.bool(compare.holds(a, b));
         }
         if let Some(forms) = self.forms(a, b) {
-            let [first, second] = &forms;
-            let outcomes = FloatCompare::with_zero(|base| {
-                let [first, second] = [first, second].map(|form| form.of(base));
-                compare.holds(first, second)
+            let [first, second] = forms;
+            return self.compare_base(first.base, |base| {
+                compare.holds(first.of(base), second.of(base))
             });
-            if matches!(outcomes, 0 | FloatCompare::OUTCOMES) {
-                return self.bool(outcomes != 0);
-            }
-            let zero = self.f32(0.0);
-            return self.compare(outcomes, first.base, zero);
+        }
+        if self.float(b) == Some(0.0)
+            && let Some(combined) = self.combined(a)
+        {
+            return self.compare_base(combined.form.base, |base| {
+                compare.holds(combined.of(base), 0.0)
+            });
+        }
+        if self.float(a) == Some(0.0)
+            && let Some(combined) = self.combined(b)
+        {
+            return self.compare_base(combined.form.base, |base| {
+                compare.holds(0.0, combined.of(base))
+            });
         }
         self.compare(u16::from(compare as u8), a, b)
+    }
+
+    /// The comparison of `base` with zero that holds where `holds` does.
+    fn compare_base(&mut self, base: Value, holds: impl Fn(f32) -> bool) -> Value {
+        let outcomes = FloatCompare::with_zero(holds);
+        if matches!(outcomes, 0 | FloatCompare::OUTCOMES) {
+            return self.bool(outcomes != 0);
+        }
+        let zero = self.f32(0.0);
+        self.compare(outcomes, base, zero)
     }
 
     /// Whether the outcome of comparing two `float`s is one of `outcomes`.
@@ -1061,6 +1122,8 @@ impl FunctionBuilder {
     }
 
     /// `a` where the `i1` `condition` is true, or `b`.
+    ///
+    /// A choice between two signed forms of a value by its sign is a form too.
     pub fn select(&mut self, condition: Value, a: Value, b: Value) -> Value {
         if a == b {
             return a;
@@ -1069,6 +1132,9 @@ impl FunctionBuilder {
             Some(0) => return b,
             Some(_) => return a,
             None => {}
+        }
+        if let Some(form) = self.chosen_form(condition, a, b) {
+            return self.form(form);
         }
         self.share(Inst::with(
             Op::Select,
@@ -1125,7 +1191,7 @@ impl FunctionBuilder {
         if let (Intrinsic::Max | Intrinsic::Min, &[a, b]) = (intrinsic, arguments)
             && let Some(forms) = self.forms(a, b)
         {
-            return self.extreme(intrinsic, [a, b], &forms);
+            return self.extreme(intrinsic, [a, b], forms);
         }
         if let (Intrinsic::Fma | Intrinsic::MulAdd, &[a, b, c]) = (intrinsic, arguments) {
             if self.float(c) == Some(0.0) {
@@ -1668,12 +1734,88 @@ impl FunctionBuilder {
         (a != b && forms[0].base == forms[1].base).then_some(forms)
     }
 
+    /// What a sum or a difference of two forms of one value is made of.
+    ///
+    /// The base of the form is that value, not the sum.
+    fn combined(&self, value: Value) -> Option<Combined> {
+        let form = self.signed(value);
+        let inst = &self.insts[form.base.0 as usize];
+        let is_sum = inst.aux == FloatOp::Add as u16;
+        if inst.op != Op::FloatBinary || !(is_sum || inst.aux == FloatOp::Sub as u16) {
+            return None;
+        }
+        let operands = self.forms(Value(inst.args[0]), Value(inst.args[1]))?;
+        let base = operands[0].base;
+        Some(Combined {
+            form: Signed { base, ..form },
+            operands,
+            is_sum,
+        })
+    }
+
+    /// Whether [`FunctionBuilder::select`] returns a form of a value for these operands.
+    #[must_use]
+    pub fn is_form(&self, condition: Value, a: Value, b: Value) -> bool {
+        self.chosen_form(condition, a, b).is_some()
+    }
+
+    /// The form `a` where `condition` is true and `b` elsewhere are together.
+    ///
+    /// Both are forms of one value, and are the same or the condition compares
+    /// one with zero.
+    fn chosen_form(&self, condition: Value, a: Value, b: Value) -> Option<Signed> {
+        let [first, second] = self.forms(a, b)?;
+        if first == second {
+            return Some(first);
+        }
+        let inst = &self.insts[condition.0 as usize];
+        if inst.op != Op::FloatCompare {
+            return None;
+        }
+        let [left, right] = [Value(inst.args[0]), Value(inst.args[1])];
+        let is_zero = |value| self.float(value) == Some(0.0);
+        let tested = if is_zero(right) {
+            self.signed(left)
+        } else if is_zero(left) {
+            self.signed(right)
+        } else {
+            return None;
+        };
+        if tested.base != first.base {
+            return None;
+        }
+        let signs = [1.0, -1.0].map(|base| {
+            let [left, right] = if is_zero(right) {
+                [tested.of(base), 0.0]
+            } else {
+                [0.0, tested.of(base)]
+            };
+            let is_first = inst.aux & FloatCompare::outcome(left, right) != 0;
+            if is_first { first } else { second }.of(base)
+        });
+        Some(Signed::with_signs(first.base, signs))
+    }
+
+    /// The value of a form.
+    fn form(&mut self, form: Signed) -> Value {
+        let size = if form.is_absolute {
+            self.call(Intrinsic::Abs, &[form.base])
+        } else {
+            form.base
+        };
+        if form.is_negative {
+            self.fneg(size)
+        } else {
+            size
+        }
+    }
+
     /// The larger of two forms of a value for `Max`, else the smaller.
-    fn extreme(&mut self, intrinsic: Intrinsic, [a, b]: [Value; 2], forms: &[Signed; 2]) -> Value {
+    fn extreme(&mut self, intrinsic: Intrinsic, [a, b]: [Value; 2], forms: [Signed; 2]) -> Value {
         let is_max = intrinsic == Intrinsic::Max;
         let [first, second] = forms;
         let is_larger =
-            |a: &Signed, b: &Signed| [1.0, -1.0].iter().all(|&base| a.of(base) >= b.of(base));
+            |a: Signed, b: Signed| [1.0, -1.0].iter().all(|&base| a.of(base) >= b.of(base));
         if is_larger(first, second) {
             return if is_max { a } else { b };
         }

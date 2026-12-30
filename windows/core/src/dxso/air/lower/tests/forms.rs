@@ -1,16 +1,20 @@
-//! Comparisons of an attribute with its negative and its absolute value.
+//! Comparisons of an attribute or a texel with its negative and its absolute value.
 //!
 //! Metal compiles many of them wrong, those of the MSL twins too. So the
-//! tests compute what D3D9 gives from the attributes of every vertex.
+//! tests compute what D3D9 gives from the value of every vertex or pixel.
 
 use super::{
     program::{
-        EQUAL, GREATER, GREATER_EQUAL, LESS, LESS_EQUAL, MAX, MIN, MOV, NOT_EQUAL, P0, SETP, ot, r,
-        raster,
+        ADD, ELSE, ENDIF, EQUAL, GREATER, GREATER_EQUAL, IFC, LESS, LESS_EQUAL, MAX, MIN, MOV,
+        NOT_EQUAL, P0, Reg, SETP, TEXLD, ot, r, raster, s,
     },
     *,
 };
-use crate::dxso::{air::tests::metal::Source, emit_vs_programmable_with};
+use crate::dxso::{
+    TextureType,
+    air::tests::metal::{CLEAR, Source},
+    emit_vs_programmable_with,
+};
 
 /// Points along each side of the target, one per vertex.
 const SIDE: usize = 16;
@@ -25,6 +29,86 @@ type Row = [f32; 4];
 type Form = (u32, fn(f32) -> f32);
 /// The bits of a comparison and whether it holds.
 type Comparison = (u32, fn(&f32, &f32) -> bool);
+/// Code that writes a form of [`VALUE`] to [`MADE`].
+type Make = fn(Program) -> Program;
+
+const COMPARISONS: [Comparison; 6] = [
+    (GREATER, f32::gt),
+    (EQUAL, f32::eq),
+    (GREATER_EQUAL, f32::ge),
+    (LESS, f32::lt),
+    (NOT_EQUAL, f32::ne),
+    (LESS_EQUAL, f32::le),
+];
+
+/// The modifier of an absolute value.
+const ABSOLUTE: u32 = 11;
+
+/// The value whose forms are compared, and what code makes of it.
+const VALUE: Reg = r(1);
+const MADE: Reg = r(2);
+/// What the comparison chooses if it holds and if not, and its result.
+const YES: Reg = r(3);
+const NO: Reg = r(4);
+const RESULT: Reg = r(5);
+/// A register for the code under test, and one of zeros.
+const DIFFERENCE: Reg = r(6);
+const ZERO: Reg = c(9);
+
+/// Ways to make the absolute value of [`VALUE`] by a condition.
+const SIZES: [(&str, Make); 7] = [
+    ("x < 0 ? -x : x", |p| {
+        let p = p.op(MOV, MADE.all(), &[VALUE.read()]);
+        p.op(SETP | LESS, P0.all(), &[VALUE.read(), ZERO.read()])
+            .op_if(P0.read(), MOV, MADE.all(), &[VALUE.read().negated()])
+    }),
+    ("x >= 0 ? x : -x", |p| {
+        let p = p.op(MOV, MADE.all(), &[VALUE.read().negated()]);
+        p.op(SETP | GREATER_EQUAL, P0.all(), &[VALUE.read(), ZERO.read()])
+            .op_if(P0.read(), MOV, MADE.all(), &[VALUE.read()])
+    }),
+    ("0 < -x ? -x : x", |p| {
+        let p = p.op(MOV, MADE.all(), &[VALUE.read()]);
+        let negative = VALUE.read().negated();
+        p.op(SETP | LESS, P0.all(), &[ZERO.read(), negative]).op_if(
+            P0.read(),
+            MOV,
+            MADE.all(),
+            &[negative],
+        )
+    }),
+    ("x >= -x ? x : -x", |p| {
+        let negative = VALUE.read().negated();
+        let p = p.op(MOV, MADE.all(), &[negative]);
+        p.op(SETP | GREATER_EQUAL, P0.all(), &[VALUE.read(), negative])
+            .op_if(P0.read(), MOV, MADE.all(), &[VALUE.read()])
+    }),
+    ("an if", |p| {
+        let p = p.op(MOV, MADE.all(), &[VALUE.read()]);
+        (0..4).fold(p, |p, lane| {
+            p.bare(IFC | LESS, &[VALUE.lane(lane), ZERO.lane(0)])
+                .op(MOV, MADE.write(1 << lane), &[VALUE.read().negated()])
+                .bare(ENDIF, &[])
+        })
+    }),
+    ("an if with an else", |p| {
+        (0..4).fold(p, |p, lane| {
+            p.bare(IFC | GREATER_EQUAL, &[VALUE.lane(lane), ZERO.lane(0)])
+                .op(MOV, MADE.write(1 << lane), &[VALUE.read()])
+                .bare(ELSE, &[])
+                .op(MOV, MADE.write(1 << lane), &[VALUE.read().negated()])
+                .bare(ENDIF, &[])
+        })
+    }),
+    ("both sides of an if", |p| {
+        let size = VALUE.read().modifier(ABSOLUTE);
+        p.bare(IFC | GREATER, &[YES.lane(0), ZERO.lane(0)])
+            .op(MOV, MADE.all(), &[size])
+            .bare(ELSE, &[])
+            .op(MOV, MADE.all(), &[size])
+            .bare(ENDIF, &[])
+    }),
+];
 
 /// Attributes that give every vertex a point of its own.
 fn points() -> Inputs {
@@ -75,6 +159,151 @@ fn check<const COUNT: usize>(
     true
 }
 
+/// Choose [`YES`] or [`NO`] by a comparison of two operands.
+fn choose(program: Program, compare: u32, operands: &[Src; 2]) -> Program {
+    program
+        .op(MOV, RESULT.all(), &[NO.read()])
+        .op(SETP | compare, P0.all(), operands)
+        .op_if(P0.read(), MOV, RESULT.all(), &[YES.read()])
+}
+
+/// Draw `body` over an attribute of a vertex shader and a texel of a pixel shader.
+///
+/// An attribute has either sign; a texel is positive. `holds` says from the value whether the result is [`YES`]. False without a
+/// Metal device.
+fn check_value(name: &str, body: impl Fn(Program) -> Program, holds: impl Fn(f32) -> bool) -> bool {
+    let pick = |x: Row, yes: Row, no: Row| {
+        [0, 1, 2, 3].map(|lane| if holds(x[lane]) { yes[lane] } else { no[lane] })
+    };
+    let start = Program::vertex(2)
+        .define(9, [0.0; 4])
+        .declare(DeclUsage::Position, 0, v(0).all());
+    let start = (1..4)
+        .fold(start, |program, index| {
+            program.declare(DeclUsage::Texcoord, index, v(index).all())
+        })
+        .op(MOV, raster(0).all(), &[v(0).read()])
+        .op(MOV, VALUE.all(), &[v(1).read()])
+        .op(MOV, YES.all(), &[v(2).read()])
+        .op(MOV, NO.all(), &[v(3).read()]);
+    let program = body(start).op(MOV, ot(0).all(), &[RESULT.read()]).parse();
+    let expected = |vertex: &[Row]| [pick(vertex[1], vertex[2], vertex[3])];
+    let of_vertex = format!("{name} of an attribute");
+    if !check(&of_vertex, &program, &points(), expected) {
+        return false;
+    }
+
+    let start = pixel_with_inputs()
+        .define(9, [0.0; 4])
+        .sampler(0, TextureType::Texture2D)
+        .op(TEXLD, VALUE.all(), &[v(1).read(), s(0).read()])
+        .op(MOV, YES.all(), &[v(2).read()])
+        .op(MOV, NO.all(), &[v(3).read()]);
+    let given = [VALUE, YES, NO];
+    let given = (0..).zip(given).fold(start.clone(), |program, (at, reg)| {
+        program.op(MOV, oc(at).all(), &[reg.read()])
+    });
+    let program = body(start).op(MOV, oc(0).all(), &[RESULT.read()]);
+    let results = [&given, &program].map(|program| {
+        let variant = VariantKey {
+            color_out_mask: 0b111,
+            ..VariantKey::DEFAULT
+        };
+        let inputs = Inputs::new(3);
+        let result = scene::compare_pixel(&mut Emitter::new(), &program.parse(), variant, &inputs);
+        result.expect("AIR").map(|comparison| comparison.air)
+    });
+    let [Some(given), Some(drawn)] = results else {
+        return false;
+    };
+    let mut judged = 0;
+    for (at, &x) in given[0].iter().enumerate() {
+        if x[0].to_bits() == CLEAR.to_bits() {
+            continue;
+        }
+        judged += 1;
+        let expected = pick(x, given[1][at], given[2][at]);
+        assert_eq!(drawn[0][at], expected, "{name} of a texel, pixel {at}");
+    }
+    assert!(judged > 99, "{name}: {judged} pixels");
+    true
+}
+
+/// An absolute value that a condition chooses compares with the value as one.
+#[test]
+fn a_chosen_size_compares_with_the_value() {
+    let of_size = [(0, 0), (1, 0), (0, 1)];
+    for (made, make) in SIZES {
+        for (compare, holds) in COMPARISONS {
+            for (of_value, of_made) in of_size {
+                for is_swapped in [false, true] {
+                    let sign = |modifier: u32| if modifier == 0 { 1.0 } else { -1.0 };
+                    let body = |program| {
+                        let value = VALUE.read().modifier(of_value);
+                        let size = MADE.read().modifier(of_made);
+                        let [a, b] = [value, size];
+                        let operands = if is_swapped { [b, a] } else { [a, b] };
+                        choose(make(program), compare, &operands)
+                    };
+                    let name = format!(
+                        "{made}, comparison {compare:x} of {of_value} {of_made} {is_swapped}"
+                    );
+                    let is_drawn = check_value(&name, body, |x| {
+                        let [a, b] = [x * sign(of_value), x.abs() * sign(of_made)];
+                        if is_swapped {
+                            holds(&b, &a)
+                        } else {
+                            holds(&a, &b)
+                        }
+                    });
+                    if !is_drawn {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The sum of two forms, or its negative, compares with zero as a number.
+#[test]
+fn a_difference_of_forms_compares_with_zero() {
+    const FORMS: [Form; 4] = [(0, |x| x), (1, |x| -x), (11, f32::abs), (12, |x| -x.abs())];
+    let pairs = [[0, 3], [2, 1], [3, 0], [1, 2], [0, 2], [1, 3]];
+    for [(first, form), (second, other)] in pairs.map(|pair| pair.map(|at| FORMS[at])) {
+        for (compare, holds) in COMPARISONS {
+            for (is_negated, is_swapped) in [(false, false), (false, true), (true, false)] {
+                let body = |program: Program| {
+                    let operands = [first, second].map(|form| VALUE.read().modifier(form));
+                    let program = program.op(ADD, DIFFERENCE.all(), &operands);
+                    let difference = DIFFERENCE.read().modifier(is_negated.into());
+                    let operands = if is_swapped {
+                        [ZERO.read(), difference]
+                    } else {
+                        [difference, ZERO.read()]
+                    };
+                    choose(program, compare, &operands)
+                };
+                let name = format!(
+                    "comparison {compare:x} of {first} + {second}, {is_negated} {is_swapped}"
+                );
+                let is_drawn = check_value(&name, body, |x| {
+                    let sum = form(x) + other(x);
+                    let sum = if is_negated { -sum } else { sum };
+                    if is_swapped {
+                        holds(&0.0, &sum)
+                    } else {
+                        holds(&sum, &0.0)
+                    }
+                });
+                if !is_drawn {
+                    return;
+                }
+            }
+        }
+    }
+}
+
 /// `max` and `min` of an attribute and its negative, a case whose result changed between draws.
 #[test]
 fn the_size_of_an_attribute_is_the_same_in_every_draw() {
@@ -118,14 +347,6 @@ fn the_size_of_an_attribute_is_the_same_in_every_draw() {
 #[test]
 fn forms_of_an_attribute_compare_as_their_values() {
     const FORMS: [Form; 4] = [(0, |x| x), (1, |x| -x), (11, f32::abs), (12, |x| -x.abs())];
-    const COMPARISONS: [Comparison; 6] = [
-        (GREATER, f32::gt),
-        (EQUAL, f32::eq),
-        (GREATER_EQUAL, f32::ge),
-        (LESS, f32::lt),
-        (NOT_EQUAL, f32::ne),
-        (LESS_EQUAL, f32::le),
-    ];
     /// Per result, the register and the first lane of what is compared, and of both choices.
     const RESULTS: [[(u32, u32); 3]; 4] = [
         [(1, 0), (2, 3), (3, 1)],
