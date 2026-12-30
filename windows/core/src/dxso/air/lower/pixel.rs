@@ -128,6 +128,7 @@ pub fn lower<'a>(
         let projected = u16::from(variant.tt_projected_mask) & !variant.cube_sampler_mask;
         ModelOne::new(program.minor, projected, bump)
     });
+    lowering.take_slopes(&usage.candidates);
     lowering.body()?;
     if is_model_one {
         lowering.registers[TEMPS] = lowering.registers[0];

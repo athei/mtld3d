@@ -70,6 +70,8 @@ struct Frame {
     changes: usize,
     /// The registers that have an entry, or need none, one bit each.
     written: u128,
+    /// Whether pixels of a quad may differ in how they run it.
+    is_divergent: bool,
 }
 
 enum Kind {
@@ -114,6 +116,8 @@ struct Rounds {
     index: Value,
     /// `aL` and what it grows by in every round.
     counter: Option<[Value; 2]>,
+    /// Whether some pixels of a quad may leave the loop before others.
+    leaves_unevenly: bool,
 }
 
 /// A register an open block wrote.
@@ -168,7 +172,14 @@ impl Flow {
         Ok(())
     }
 
-    fn open(&mut self, kind: Kind) -> Result<(), AirError> {
+    /// Whether some pixels of a quad may not reach the current instruction.
+    pub fn is_divergent(&self) -> bool {
+        self.frames.last().is_some_and(|frame| frame.is_divergent)
+    }
+
+    /// Open a block; `varies` says whether pixels may differ in how they run it.
+    fn open(&mut self, kind: Kind, varies: bool) -> Result<(), AirError> {
+        let is_divergent = varies || self.is_divergent();
         if self.frames.len() == MAX_FRAMES {
             return Err(TOO_DEEP);
         }
@@ -182,6 +193,7 @@ impl Flow {
             kind,
             changes: self.changes.len(),
             written,
+            is_divergent,
         });
         Ok(())
     }
@@ -362,17 +374,18 @@ impl<'a> Lowering<'a> {
 
     fn open_if(&mut self, condition: Value) -> Result<(), AirError> {
         if !self.flow.is_live {
-            return self.flow.open(Kind::KnownIf { runs_else: false });
+            return self.flow.open(Kind::KnownIf { runs_else: false }, false);
         }
         if let Some(holds) = self.builder.known_bool(condition) {
             self.flow.is_live = holds;
-            return self.flow.open(Kind::KnownIf { runs_else: !holds });
+            return self.flow.open(Kind::KnownIf { runs_else: !holds }, false);
         }
         let from = self.builder.current_block();
         let [then, otherwise] = [self.builder.block(from), self.builder.block(from)];
         self.builder.br_if(condition, then, otherwise);
         self.builder.start_block(then);
-        self.flow.open(Kind::If { from, otherwise })
+        let varies = self.builder.varies(condition);
+        self.flow.open(Kind::If { from, otherwise }, varies)
     }
 
     fn open_else(&mut self) -> Result<(), AirError> {
@@ -431,6 +444,7 @@ impl<'a> Lowering<'a> {
             self.builder.br(end);
         }
         self.builder.start_block(end);
+        let is_divergent = self.flow.is_divergent();
         for change in &self.flow.changes[changes..] {
             let register = &mut self.registers[change.register];
             if !self.flow.is_live {
@@ -443,6 +457,10 @@ impl<'a> Lowering<'a> {
                     let phi = self.builder.phi(ty, 2);
                     self.builder.set_source(phi, 0, *value, last);
                     self.builder.set_source(phi, 1, other_value, other);
+                    let mut sources = [*value, other_value].into_iter();
+                    if !is_divergent && !sources.any(|source| self.builder.varies(source)) {
+                        self.builder.set_uniform(phi);
+                    }
                     *value = phi;
                 }
             }
@@ -482,11 +500,13 @@ impl<'a> Lowering<'a> {
             }
             self.flow.is_live = rounds.is_some();
         }
-        self.flow.open(Kind::Loop {
+        let leaves_unevenly = rounds.as_ref().is_some_and(|rounds| rounds.leaves_unevenly);
+        let kind = Kind::Loop {
             end,
             rounds,
             is_reached,
-        })
+        };
+        self.flow.open(kind, leaves_unevenly)
     }
 
     /// The first three lanes of the integer constant of a loop.
@@ -518,7 +538,7 @@ impl<'a> Lowering<'a> {
         body: &'a [Instruction],
     ) -> Result<Rounds, AirError> {
         let mut written = [0; REGISTERS];
-        self.find_writes(body, &mut written, &mut [0; LABEL_WORDS], 0)?;
+        let leaves_unevenly = self.find_writes(body, &mut written, &mut [0; LABEL_WORDS], 0)?;
         let from = self.builder.current_block();
         let [body, exit] = [self.builder.block(from), self.builder.block(from)];
         let is_guarded = self.builder.known_int(count).is_none();
@@ -562,6 +582,7 @@ impl<'a> Lowering<'a> {
             count,
             index,
             counter,
+            leaves_unevenly,
         })
     }
 
@@ -705,7 +726,7 @@ impl<'a> Lowering<'a> {
         if calls == MAX_CALLS {
             return Err(TOO_DEEP);
         }
-        self.flow.open(Kind::Call(label))?;
+        self.flow.open(Kind::Call(label), false)?;
         self.instructions(body)?;
         let frame = self.flow.frames.last();
         if !frame.is_some_and(|frame| matches!(frame.kind, Kind::Call(_))) {
@@ -717,21 +738,26 @@ impl<'a> Lowering<'a> {
 
     /// The lanes the code up to the end of its loop, or a whole subroutine, writes.
     ///
-    /// `seen` has a bit per subroutine that is in already.
+    /// `seen` has a bit per subroutine that is in already. The result says
+    /// whether a `break` may end the loop for some pixels only.
     fn find_writes(
         &mut self,
         body: &'a [Instruction],
         written: &mut [u8; REGISTERS],
         seen: &mut [u64; LABEL_WORDS],
         calls: usize,
-    ) -> Result<(), AirError> {
+    ) -> Result<bool, AirError> {
         let mut inner = 0;
+        let mut leaves_unevenly = false;
         for inst in body {
             self.flow.step()?;
             match inst.opcode {
                 Opcode::Loop | Opcode::Rep => inner += 1,
                 Opcode::EndLoop | Opcode::EndRep if inner == 0 => break,
                 Opcode::EndLoop | Opcode::EndRep => inner -= 1,
+                Opcode::Break | Opcode::BreakC | Opcode::BreakP if inner == 0 => {
+                    leaves_unevenly |= !compares_constants(inst);
+                }
                 Opcode::Call | Opcode::CallNz => {
                     let label = label(inst)?;
                     let word = &mut seen[label as usize / 64];
@@ -754,7 +780,7 @@ impl<'a> Lowering<'a> {
                 }
             }
         }
-        Ok(())
+        Ok(leaves_unevenly)
     }
 
     /// The register and the lanes an instruction writes, also under a predicate.
@@ -773,6 +799,18 @@ impl<'a> Lowering<'a> {
         let place = self.place(dst.reg, mask).ok()??;
         Some((place, mask))
     }
+}
+
+/// Whether a flow instruction has a condition, and one of constants of the draw alone.
+fn compares_constants(inst: &Instruction) -> bool {
+    let is_constant = |src: &SrcOperand| {
+        let is_file = matches!(
+            src.reg.kind,
+            RegKind::Const | RegKind::ConstInt | RegKind::ConstBool
+        );
+        is_file && src.rel_addr.is_none()
+    };
+    !inst.srcs.is_empty() && inst.srcs.iter().all(is_constant)
 }
 
 /// The subroutine a call names.

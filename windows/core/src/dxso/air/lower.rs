@@ -5,7 +5,8 @@
 //! cost no record, and a lane nothing wrote holds the value D3D9 gives it.
 //! What a stage reads and returns is in [`mod@vertex`] and [`mod@pixel`], the opcodes
 //! are in [`alu`] and [`sample`], flow control is in [`mod@flow`], the constant
-//! files are in [`constants`], and what only `ps_1_x` has is in [`sm1`].
+//! files are in [`constants`], what only `ps_1_x` has is in [`sm1`], and the
+//! derivatives of the inputs are in [`slopes`].
 //!
 //! A shader this module cannot translate is an error that names the cause.
 //! That includes bytecode no compiler writes, such as a register past the end
@@ -17,12 +18,14 @@ mod flow;
 mod linkage;
 mod pixel;
 mod sample;
+mod slopes;
 mod sm1;
 mod vertex;
 
 use constants::{Constants, Overlay};
 pub use flow::Flow;
 pub use pixel::lower as pixel;
+use slopes::{Candidates, Slopes};
 use sm1::ModelOne;
 pub use vertex::lower as vertex;
 
@@ -86,6 +89,8 @@ struct Lowering<'a> {
     ///
     /// Always zero, but made by [`hidden_zero`] in a shader with such a loop.
     first_round: Value,
+    /// The derivatives a block with a varying condition may need.
+    slopes: Slopes,
 }
 
 /// The registers only one stage has.
@@ -155,6 +160,8 @@ struct Usage {
     has_flow: bool,
     /// The loops whose number of rounds the draw gives.
     counted_loops: usize,
+    /// The inputs whose derivatives an instruction inside a block takes.
+    candidates: Candidates,
 }
 
 impl Usage {
@@ -166,12 +173,27 @@ impl Usage {
             highest_constant: 0,
             has_flow: false,
             counted_loops: 0,
+            candidates: Candidates::default(),
         };
         for def in &program.def_constants {
             usage.highest_constant = usage.highest_constant.max(def.reg.index);
         }
+        // A call may be inside a block, so every subroutine counts as inside.
+        let mut depth = 0_i32;
+        let main = program.instructions.iter().map(|inst| (0, inst));
         let subroutines = program.subroutines.values().flatten();
-        for inst in program.instructions.iter().chain(subroutines) {
+        for (outer, inst) in main.chain(subroutines.map(|inst| (1, inst))) {
+            match inst.opcode {
+                Opcode::TexLd | Opcode::Dsx | Opcode::Dsy if depth + outer > 0 => {
+                    usage.candidates.add(inst, program.major);
+                }
+                _ => {}
+            }
+            match inst.opcode {
+                Opcode::If | Opcode::Ifc | Opcode::Loop | Opcode::Rep => depth += 1,
+                Opcode::EndIf | Opcode::EndLoop | Opcode::EndRep => depth -= 1,
+                _ => {}
+            }
             match inst.opcode {
                 Opcode::TexDepth | Opcode::TexM3x2Depth => {
                     usage.writes |= 1 << RegKind::DepthOut as u32;
@@ -292,6 +314,7 @@ impl<'a> Lowering<'a> {
             options,
             zero,
             first_round: origin,
+            slopes: Slopes::NONE,
         }
     }
 

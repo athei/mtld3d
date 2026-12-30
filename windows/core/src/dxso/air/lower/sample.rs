@@ -114,12 +114,16 @@ impl Lowering<'_> {
             }
             _ => {
                 let named = inst.flags.contains(InstrFlags::TEX_BIASED).then_some(last);
-                Ok(sampling::implicit_level(
-                    self.builder,
-                    slot,
-                    bias_row,
-                    named,
-                ))
+                let lod = sampling::implicit_level(self.builder, slot, bias_row, named);
+                Ok(match (lod, self.slopes_of(inst)) {
+                    // Metal gives a cube or a volume another level for the
+                    // gradients than for the coordinate they come from.
+                    (Lod::Implicit, Some(slopes)) if !slot.is_deep => {
+                        let [x, y] = slopes.map(|[x, y, ..]| self.builder.vector(&[x, y]));
+                        Lod::Gradient(x, y)
+                    }
+                    (lod, _) => lod,
+                })
             }
         }
     }

@@ -21,6 +21,7 @@ mod program;
 mod refusals;
 mod registers;
 mod samples;
+mod slopes;
 mod sm1;
 mod sm1_textures;
 mod variants;

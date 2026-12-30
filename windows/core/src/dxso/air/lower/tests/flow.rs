@@ -1029,12 +1029,18 @@ fn texkill_ends_only_the_pixels_that_reach_it() {
 }
 
 /// Samples and derivatives in branches and loops, also behind a `texkill`.
+///
+/// The coordinates are copies in registers. An input itself has the
+/// derivatives of the whole quad, which the twin does not take.
 #[test]
 fn samples_in_a_branch_give_what_the_twin_samples() {
     let mut inputs = inputs();
     inputs.bools = 1;
     inputs.ints[3] = [3, 0, 0, 0];
-    let scene = start().sampler(0, TextureType::Texture2D);
+    let scene = start()
+        .sampler(0, TextureType::Texture2D)
+        .op(MOV, r(3).all(), &[v(1).read()])
+        .op(MOV, r(4).all(), &[v(2).read()]);
     let negative = [v(0).lane(0), c(0).lane(0)];
     let given = [boolean(0).read()];
     for (name, opcode, sources) in [("if b0", IF, &given[..]), ("ifc", IFC | LESS, &negative)] {
@@ -1045,11 +1051,11 @@ fn samples_in_a_branch_give_what_the_twin_samples() {
                     program = program.op(TEXKILL, v(1).write(1), &[]);
                 }
                 let program = program
-                    .op(sample, r(0).all(), &[v(1).read(), s(0).read()])
+                    .op(sample, r(0).all(), &[r(3).read(), s(0).read()])
                     .op(DSX, r(1).all(), &[r(0).read()])
                     .op(ADD, r(0).all(), &[r(0).read(), r(1).read()])
                     .bare(ELSE, &[])
-                    .op(sample, r(0).all(), &[v(2).read(), s(0).read()])
+                    .op(sample, r(0).all(), &[r(4).read(), s(0).read()])
                     .bare(ENDIF, &[])
                     .bare(REP, &[int(3).read()])
                     .op(ADD, r(1).all(), &[r(0).read(), v(1).read()])

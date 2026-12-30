@@ -74,8 +74,17 @@ impl Lowering<'_> {
             Opcode::Dsx | Opcode::Dsy if matches!(self.interface, Interface::Vertex(_)) => {
                 Err(AirError::Unsupported("a derivative in a vertex shader"))
             }
-            Opcode::Dsx => self.map(inst, mask, Intrinsic::Dfdx),
-            Opcode::Dsy => self.map(inst, mask, Intrinsic::Dfdy),
+            Opcode::Dsx | Opcode::Dsy => {
+                let (axis, intrinsic) = if inst.opcode == Opcode::Dsx {
+                    (0, Intrinsic::Dfdx)
+                } else {
+                    (1, Intrinsic::Dfdy)
+                };
+                self.slopes_of(inst).map_or_else(
+                    || self.map(inst, mask, intrinsic),
+                    |slopes| Ok(slopes[axis]),
+                )
+            }
             Opcode::Slt => self.per_lane(inst, mask, |l, [a, b]| {
                 let is_less = l.builder.fcmp(FloatCompare::UnorderedLess, a, b);
                 l.truth(is_less)
