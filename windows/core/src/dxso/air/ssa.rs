@@ -1012,6 +1012,12 @@ impl FunctionBuilder {
     ///
     /// [`FunctionBuilder::discard`] ends the fragment instead; as a value the
     /// call would be dropped.
+    ///
+    /// The larger or the smaller of a value and its negative is made from its
+    /// absolute value. Metal's own calls return the other one of the two for
+    /// some vertices, different ones in each draw, where the value comes from
+    /// memory, as an attribute does, and the negative has another use. It
+    /// looks as if their comparison did not wait for the read.
     pub fn call(&mut self, intrinsic: Intrinsic, arguments: &[Value]) -> Value {
         debug_assert!(arguments.len() <= 4);
         debug_assert!(intrinsic != Intrinsic::Discard, "a discard has no value");
@@ -1023,6 +1029,16 @@ impl FunctionBuilder {
                 [value, low, high].map(|value| self.known_int(value))
         {
             return self.i32(value.max(low).min(high));
+        }
+        if let (Intrinsic::Max | Intrinsic::Min, &[a, b]) = (intrinsic, arguments)
+            && let Some(value) = self.opposites(a, b)
+        {
+            let size = self.call(Intrinsic::Abs, &[value]);
+            return if intrinsic == Intrinsic::Max {
+                size
+            } else {
+                self.fneg(size)
+            };
         }
         if let (Intrinsic::Fma | Intrinsic::MulAdd, &[a, b, c]) = (intrinsic, arguments) {
             if self.float(c) == Some(0.0) {
@@ -1499,6 +1515,17 @@ impl FunctionBuilder {
     fn negated(&self, value: Value) -> Option<Value> {
         let inst = &self.insts[value.0 as usize];
         (inst.op == Op::Negate).then_some(Value(inst.args[0]))
+    }
+
+    /// The one of two values that the other is the negative of.
+    fn opposites(&self, a: Value, b: Value) -> Option<Value> {
+        if self.negated(b) == Some(a) {
+            Some(a)
+        } else if self.negated(a) == Some(b) {
+            Some(b)
+        } else {
+            None
+        }
     }
 
     fn float_binary(&mut self, op: FloatOp, a: Value, b: Value) -> Value {

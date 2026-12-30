@@ -404,6 +404,31 @@ fn a_comparison_of_constants_folds_to_what_the_gpu_decides() {
 }
 
 #[test]
+fn the_larger_and_the_smaller_of_opposites_come_from_the_absolute_value() {
+    let (mut builder, x, y) = builder();
+    let size = builder.call(Intrinsic::Abs, &[x]);
+    let negative_size = builder.fneg(size);
+    let zero = builder.f32(0.0);
+    let minus_one = builder.f32(-1.0);
+    let negatives = [
+        builder.fneg(x),
+        builder.fsub(zero, x),
+        builder.fmul(x, minus_one),
+    ];
+    for negative in negatives {
+        for pair in [[x, negative], [negative, x]] {
+            assert_eq!(builder.call(Intrinsic::Max, &pair), size);
+            assert_eq!(builder.call(Intrinsic::Min, &pair), negative_size);
+        }
+    }
+    let other = builder.fneg(y);
+    for intrinsic in [Intrinsic::Max, Intrinsic::Min] {
+        let result = builder.call(intrinsic, &[x, other]);
+        assert!(result != size && result != negative_size);
+    }
+}
+
+#[test]
 fn a_fused_product_with_a_neutral_operand_folds() {
     let (mut builder, x, y) = builder();
     let zero = builder.f32(0.0);

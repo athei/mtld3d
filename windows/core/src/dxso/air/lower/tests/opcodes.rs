@@ -4,7 +4,7 @@ use super::{
     program::{
         ABS, ADD, CMP, CND, CRS, DP2ADD, DP3, DP4, DST, DSX, DSY, Dst, EXP, EXPP, FRC, LIT, LOG,
         LOGP, LRP, M3X2, M3X3, M3X4, M4X3, M4X4, MAD, MAX, MIN, MOV, MUL, NOP, NRM, POW, RCP, RSQ,
-        SGE, SGN, SINCOS, SLT, SUB, VPOS, a, int, o, r,
+        SGE, SGN, SINCOS, SLT, SUB, VPOS, a, int, o, ot, r, raster,
     },
     *,
 };
@@ -477,4 +477,43 @@ fn integers_and_address_lanes_read_as_floats() {
         .op(program::MOVA, a(0).all(), &[A])
         .op(MOV, o(1).all(), &[a(0).read()]);
     agree_vertex("a0", &program.parse(), PLAIN, &inputs);
+}
+
+/// The larger and the smaller of an attribute and its negative are the same in every draw.
+///
+/// Metal's own `max` and `min` choose the wrong one of the two for some
+/// vertices, others in each draw, where the negative has another use.
+#[test]
+fn the_size_of_an_attribute_is_the_same_in_every_draw() {
+    const DRAWS: usize = 8;
+    let mut inputs = Inputs::new(1);
+    // Every vertex is a point of its own, as many as the target has room for.
+    inputs.point = [8.0, 8.0, 8.0, 0.0];
+    let vertices = inputs.attributes.chunks_mut(64);
+    for (number, vertex) in (0..256_u16).zip(vertices) {
+        let [x, y] = [number % 16, number / 16].map(|at| (f32::from(at) + 0.5) / 8.0 - 1.0);
+        vertex[..4].copy_from_slice(&[x, y, 0.5, 1.0]);
+    }
+    let opposites = r(0).swizzle([1, 1, 2, 3]).negated();
+    for opcode in [MAX, MIN] {
+        let start = Program::vertex(1).declare(DeclUsage::Position, 0, v(0).all());
+        let program = (1..6)
+            .fold(start, |program, index| {
+                program.declare(DeclUsage::Texcoord, index, v(index).all())
+            })
+            .op(MOV, r(0).all(), &[v(1).read()])
+            .op(MOV, r(3).all(), &[v(4).swizzle([3, 0, 2, 3])])
+            .op(opcode, r(2).all(), &[r(0).read(), opposites])
+            .op(MOV, raster(0).all(), &[v(0).read()])
+            .op(MOV, ot(3).all(), &[r(2).read()])
+            .op(MOV, ot(4).all(), &[r(3).read()])
+            .op(MOV, ot(5).all(), &[v(5).read()])
+            .parse();
+        for draw in 0..DRAWS {
+            let name = format!("opcode {opcode}, draw {draw}");
+            if agree_vertex(&name, &program, PLAIN, &inputs).is_none() {
+                return;
+            }
+        }
+    }
 }
