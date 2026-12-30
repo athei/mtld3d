@@ -74,6 +74,8 @@ pub struct Emitter {
     builder: FunctionBuilder,
     /// Per record, zero when nothing needs it, then its value id.
     numbers: Vec<u32>,
+    /// The records to go back to while the needed ones are marked.
+    later: Vec<u32>,
     /// The metallib, in a buffer that only grows.
     out: Vec<u8>,
     /// The open blocks of a shader.
@@ -94,6 +96,7 @@ impl Emitter {
         Self {
             builder: FunctionBuilder::new(),
             numbers: Vec::new(),
+            later: Vec::new(),
             out: Vec::new(),
             flow: lower::Flow::new(),
             options: Options::empty(),
@@ -178,7 +181,7 @@ impl Emitter {
         if self.builder.insts().len() > MAX_INSTS {
             return Err(AirError::TooLarge);
         }
-        let reach = self.builder.mark(&mut self.numbers);
+        let reach = self.builder.mark(&mut self.numbers, &mut self.later);
         let room = metallib::overhead() + module::capacity(&self.builder);
         if self.out.len() < room {
             self.out.resize(room, 0);

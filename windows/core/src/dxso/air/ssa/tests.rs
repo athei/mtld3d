@@ -597,10 +597,42 @@ fn marking_follows_a_loop_back() {
     builder.output(Output::Color(0), color);
     builder.ret();
     let mut numbers = Vec::new();
-    builder.mark(&mut numbers);
+    builder.mark(&mut numbers, &mut Vec::new());
     let is_marked = |value: Value| numbers[value.0 as usize] != 0;
     assert!(is_marked(step) && is_marked(next) && is_marked(done));
     assert!(!is_marked(unused));
+}
+
+/// Every phi of a loop leads to the next one, and only through a later value.
+///
+/// A pass over the function per phi would not end within the time a test has.
+#[test]
+fn marking_a_chain_of_phis_takes_one_pass() {
+    const LINKS: usize = 100_000;
+    let (mut builder, x, y) = builder();
+    let entry = builder.current_block();
+    let body = builder.block(entry);
+    let after = builder.block(body);
+    builder.br(body);
+    builder.start_block(body);
+    let phis: Vec<_> = (0..LINKS).map(|_| builder.phi(Ty::F32, 2)).collect();
+    for (at, &phi) in phis.iter().enumerate() {
+        let next = phis.get(at + 1).copied().unwrap_or(y);
+        let next = builder.fneg(next);
+        builder.set_source(phi, 0, x, entry);
+        builder.set_source(phi, 1, next, body);
+    }
+    let done = builder.fcmp(FloatCompare::Greater, x, y);
+    builder.br_if(done, after, body);
+    builder.start_block(after);
+    let color = builder.vector(&[phis[0]; 4]);
+    builder.output(Output::Color(0), color);
+    builder.ret();
+    let mut numbers = Vec::new();
+    let mut later = Vec::new();
+    builder.mark(&mut numbers, &mut later);
+    assert!(phis.iter().all(|phi| numbers[phi.0 as usize] != 0));
+    assert_eq!(later.len(), 0);
 }
 
 #[cfg(debug_assertions)]
@@ -628,7 +660,7 @@ fn a_phi_without_a_source_is_an_error() {
     let color = builder.vector(&[phi; 4]);
     builder.output(Output::Color(0), color);
     builder.ret();
-    builder.mark(&mut Vec::new());
+    builder.mark(&mut Vec::new(), &mut Vec::new());
 }
 
 #[cfg(debug_assertions)]

@@ -530,36 +530,43 @@ impl FunctionBuilder {
 
     /// Find the records the result and the effects need, in one pass from the end.
     ///
-    /// `numbers` gets one entry per record: zero for a record nothing needs. A
-    /// loop whose phi names a later value takes another pass.
-    pub fn mark(&self, numbers: &mut Vec<u32>) -> Reach {
+    /// `numbers` gets one entry per record: zero for a record nothing needs.
+    /// `later` holds the values the pass is already past when the phi of a
+    /// loop names them, until their operands are marked too.
+    pub fn mark(&self, numbers: &mut Vec<u32>, later: &mut Vec<u32>) -> Reach {
         numbers.clear();
         numbers.resize(self.insts.len(), 0);
+        later.clear();
         let mut reach = Reach { calls: 0 };
-        loop {
-            let mut reaches_forward = false;
-            for (at, inst) in self.insts.iter().enumerate().rev() {
-                if inst.op.has_effect() {
-                    numbers[at] = 1;
-                }
-                if numbers[at] == 0 {
-                    continue;
-                }
+        for at in (0..self.insts.len()).rev() {
+            if self.insts[at].op.has_effect() {
+                numbers[at] = 1;
+            }
+            if numbers[at] == 0 {
+                continue;
+            }
+            let mut marked = at;
+            loop {
+                let inst = &self.insts[marked];
                 match inst.op {
                     Op::Call | Op::CallList => reach.calls |= 1 << inst.aux,
                     Op::Discard => reach.calls |= 1 << Intrinsic::Discard as u8,
                     _ => {}
                 }
                 self.for_each_operand(inst, |operand| {
-                    let operand = operand as usize;
-                    reaches_forward |= operand > at && numbers[operand] == 0;
-                    numbers[operand] = 1;
+                    let number = &mut numbers[operand as usize];
+                    if *number == 0 && operand as usize > at {
+                        later.push(operand);
+                    }
+                    *number = 1;
                 });
-            }
-            if !reaches_forward {
-                return reach;
+                let Some(next) = later.pop() else {
+                    break;
+                };
+                marked = next as usize;
             }
         }
+        reach
     }
 
     /// Drop the last function and start one for `stage`.
