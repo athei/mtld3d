@@ -623,7 +623,11 @@ impl<'a> Lowering<'a> {
                 });
             }
         }
-        let first_round = if is_guarded { self.first_round } else { zero };
+        let first_round = if is_guarded || written[ADDRESS] != 0 {
+            self.first_round
+        } else {
+            zero
+        };
         let index = self.start_phi(first_round, from);
         let counter = counter.map(|[first, step]| [self.start_phi(first, from), step]);
         Ok(Rounds {
@@ -678,6 +682,11 @@ impl<'a> Lowering<'a> {
     }
 
     /// Go back to the body or on, and behind the loop merge every way out of it.
+    ///
+    /// Metal drops a loop when no code behind it uses what its rounds compute.
+    /// If a `break` in it varies, the values around the loop can then be wrong,
+    /// whatever the count is. Whether code behind it does is not known yet, so
+    /// such a loop stays. None of the recorded shaders has one.
     fn finish_rounds(&mut self, rounds: &Rounds) {
         let one = self.builder.i32(1);
         let next_index = self.builder.add(rounds.index, one);

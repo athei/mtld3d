@@ -562,6 +562,80 @@ fn a_loop_the_draw_counts_starts_from_a_computed_zero() {
     }
 }
 
+/// Three rounds that move the address register by constants it selects.
+///
+/// `count` is the counter of a round, a relative or a plain register.
+fn chasing(program: Program, count: Src) -> Program {
+    program
+        .op(
+            SETP | LESS_EQUAL,
+            P0.all(),
+            &[count, c(25).relative(a(0), 0)],
+        )
+        .op_if(
+            P0.swizzle([3, 1, 0, 1]),
+            MOVA,
+            a(0).write(0b0110),
+            &[c(24).relative(a(0), 2)],
+        )
+        .op(MOVA, a(0).write(0b1001), &[c(24).relative(a(0), 3)])
+}
+
+/// Metal unrolls such a loop, and then reads other constants.
+#[test]
+fn a_loop_that_moves_the_address_gives_what_its_rounds_give() {
+    let start = || {
+        let program = Program::vertex(2)
+            .declare(DeclUsage::Position, 0, v(0).all())
+            .declare(DeclUsage::Texcoord, 0, v(3).all())
+            .define_int(12, [3, -1, 1, 0]);
+        [(50, -1.0), (51, 0.0), (52, 1.0)]
+            .into_iter()
+            .fold(program, |program, (index, value)| {
+                program.define(index, [value; 4])
+            })
+            .op(MOV, r(1).all(), &[v(3).read()])
+            .op(MOV, r(2).all(), &[c(50).read()])
+    };
+    let finish = |program: Program| {
+        program
+            .op_if(P0.read(), MOV, r(1).all(), &[c(1).read()])
+            .op(MOV, raster(0).all(), &[v(0).read()])
+            .op(MOV, ot(3).all(), &[r(1).read()])
+            .op(MOV, ot(4).all(), &[a(0).read()])
+            .parse()
+    };
+    let rounds = (50..53).fold(start(), |program, count| chasing(program, c(count).read()));
+    let counted = start().bare(LOOP, &[AL.read(), int(12).read()]);
+    let counted = chasing(counted, AL.read()).bare(ENDLOOP, &[]);
+    let repeated = chasing(start().bare(REP, &[int(12).read()]), r(2).read())
+        .op(ADD, r(2).all(), &[r(2).read(), c(52).read()])
+        .bare(ENDREP, &[]);
+    let [rounds, counted, repeated] = [rounds, counted, repeated].map(finish);
+    for seed in 1..9_u8 {
+        let mut inputs = Inputs::new(seed.into());
+        for index in 16..40_u8 {
+            let number = f32::from(index + seed);
+            let row = [
+                number % 3.0 - 1.0,
+                1.75 - number % 4.0,
+                (number % 5.0).mul_add(0.5, -1.0),
+                0.6 - number % 2.0,
+            ];
+            inputs.set(index.into(), row);
+        }
+        let drawn = [&rounds, &counted, &repeated].map(|program| {
+            let result = scene::compare_vertex(&mut Emitter::new(), program, PLAIN, &inputs);
+            result.expect("AIR").map(|comparison| comparison.air)
+        });
+        let [Some(rounds), Some(counted), Some(repeated)] = drawn else {
+            return;
+        };
+        assert!(rounds == counted, "loop, seed {seed}");
+        assert!(rounds == repeated, "rep, seed {seed}");
+    }
+}
+
 /// The input times its factor stays below one for the last pixel and the last vertex.
 #[test]
 fn the_computed_zero_is_zero_for_every_input() {

@@ -85,9 +85,11 @@ struct Lowering<'a> {
     model_one: Option<ModelOne>,
     options: Options,
     zero: Value,
-    /// The number of the first round of a loop whose count the draw gives.
+    /// The number of the first round of a loop Metal must not unroll.
     ///
     /// Always zero, but made by [`hidden_zero`] in a shader with such a loop.
+    /// Those are the loops whose count the draw gives, and the ones that write
+    /// the address register.
     first_round: Value,
     /// The derivatives a block with a varying condition may need.
     slopes: Slopes,
@@ -160,6 +162,8 @@ struct Usage {
     has_flow: bool,
     /// The loops whose number of rounds the draw gives.
     counted_loops: usize,
+    /// The loops whose number of rounds the shader defines.
+    defined_loops: usize,
     /// The inputs whose derivatives an instruction inside a block takes.
     candidates: Candidates,
 }
@@ -173,6 +177,7 @@ impl Usage {
             highest_constant: 0,
             has_flow: false,
             counted_loops: 0,
+            defined_loops: 0,
             candidates: Candidates::default(),
         };
         for def in &program.def_constants {
@@ -235,15 +240,14 @@ impl Usage {
                     }
                     _ => false,
                 };
+                let is_count = src.reg.kind == RegKind::ConstInt
+                    && matches!(inst.opcode, Opcode::Loop | Opcode::Rep);
                 if is_defined {
+                    usage.defined_loops += usize::from(is_count);
                     continue;
                 }
+                usage.counted_loops += usize::from(is_count);
                 usage.reads |= 1 << src.reg.kind as u32;
-                if src.reg.kind == RegKind::ConstInt
-                    && matches!(inst.opcode, Opcode::Loop | Opcode::Rep)
-                {
-                    usage.counted_loops += 1;
-                }
             }
         }
         usage
@@ -255,6 +259,14 @@ impl Usage {
 
     const fn writes(&self, kind: RegKind) -> bool {
         self.writes & (1 << kind as u32) != 0
+    }
+
+    /// Whether a loop may start at [`hidden_zero`].
+    ///
+    /// Where the address register is written is not known here. A zero that
+    /// no loop needs leaves no code behind.
+    const fn hides_rounds(&self) -> bool {
+        self.counted_loops > 0 || (self.defined_loops > 0 && self.writes(RegKind::Addr))
     }
 }
 
@@ -276,6 +288,9 @@ const fn matrix_rows(opcode: Opcode) -> u16 {
 /// Metal draws a wrong result, or its compiler crashes, where a loop of a
 /// count only the GPU knows computes with constants alone. That holds for MSL
 /// too. A loop that counts from this zero depends on the vertex or the pixel.
+///
+/// It also unrolls loops of a count it knows, and gets some wrong that move the
+/// address register and read constants through it.
 fn hidden_zero(builder: &mut FunctionBuilder, input: Value, factor: f32) -> Value {
     let factor = builder.f32(factor);
     let share = builder.fmul(input, factor);

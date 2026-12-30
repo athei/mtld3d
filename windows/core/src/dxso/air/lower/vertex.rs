@@ -114,7 +114,7 @@ pub fn lower<'a>(
         },
     };
 
-    let first_round = (usage.counted_loops > 0).then(|| {
+    let first_round = usage.hides_rounds().then(|| {
         let number = builder.argument(Argument::VertexNumber);
         let number = builder.call(Intrinsic::FloatFromUint, &[number]);
         hidden_zero(builder, number, ROUND_SHARE)

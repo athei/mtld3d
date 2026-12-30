@@ -119,7 +119,7 @@ pub fn lower<'a>(
     let constants = Constants::new(program, &usage, buffers);
     let samplers = Samplers { slots, tables };
     let mut lowering = Lowering::new(workspace, program, constants, samplers, interface);
-    if usage.counted_loops > 0 {
+    if usage.hides_rounds() {
         let x = lowering.builder.extract(position, 0);
         lowering.first_round = hidden_zero(lowering.builder, x, ROUND_SHARE);
     }
