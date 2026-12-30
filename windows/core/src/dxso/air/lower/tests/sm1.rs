@@ -50,18 +50,18 @@ fn rows() -> Inputs {
     inputs
 }
 
-/// The first pixel, equal in both shaders; `None` without a Metal device.
-fn drawn(name: &str, program: &Program, inputs: &Inputs) -> Option<[f32; 4]> {
-    let targets = agree(name, &program.parse(), VariantKey::default(), inputs)?;
-    Some(targets[0][0])
+/// The first pixel, equal in both shaders.
+fn drawn(name: &str, program: &Program, inputs: &Inputs) -> [f32; 4] {
+    let targets = agree(name, &program.parse(), VariantKey::default(), inputs);
+    targets[0][0]
 }
 
 /// The first pixel of the AIR shader, for results the twin does not have.
-fn drawn_by_air(name: &str, program: &Program, inputs: &Inputs) -> Option<[f32; 4]> {
+fn drawn_by_air(name: &str, program: &Program, inputs: &Inputs) -> [f32; 4] {
     let variant = VariantKey::default();
     let comparison = scene::compare_pixel(&mut Emitter::new(), &program.parse(), variant, inputs);
-    let comparison = comparison.unwrap_or_else(|error| panic!("{name}: {error:?}"))?;
-    Some(comparison.air[0][0])
+    let comparison = comparison.unwrap_or_else(|error| panic!("{name}: {error:?}"));
+    comparison.air[0][0]
 }
 
 #[test]
@@ -70,9 +70,7 @@ fn the_colour_is_the_first_temporary() {
         Program::pixel_1(1)
             .op(MOV, r(1).all(), &[c(1).read()])
             .op(MOV, r(0).all(), &[c(0).read()]);
-    let Some(color) = drawn("r0", &program, &rows()) else {
-        return;
-    };
+    let color = drawn("r0", &program, &rows());
     assert_close("r0", color, ROWS[0]);
 }
 
@@ -92,9 +90,7 @@ fn the_variant_works_on_the_first_temporary() {
         };
         let mut emitter = Emitter::new();
         let comparison = scene::compare_pixel(&mut emitter, &program.parse(), variant, &inputs);
-        let Some(comparison) = comparison.expect("AIR") else {
-            return;
-        };
+        let comparison = comparison.expect("AIR");
         assert_eq!(comparison.agreement().different, 0, "alpha {alpha}");
         let pixel = comparison.air[0][0];
         assert_eq!(
@@ -119,16 +115,12 @@ fn pixel_constants_are_clamped() {
             ),
         ] {
             let program = program.op(MOV, r(0).all(), &[c(0).read()]);
-            let Some(color) = drawn(name, &program, &inputs) else {
-                return;
-            };
+            let color = drawn(name, &program, &inputs);
             assert_close(name, color, [1.0, -1.0, 0.5, -1.0]);
         }
     }
     let program = Program::pixel(2).op(MOV, oc(0).all(), &[c(0).read()]);
-    let Some(color) = drawn("ps_2_0", &program, &inputs) else {
-        return;
-    };
+    let color = drawn("ps_2_0", &program, &inputs);
     assert_close("ps_2_0", color, [3.0, -2.0, 0.5, -1.0]);
 }
 
@@ -139,15 +131,11 @@ fn destinations_shift_and_then_saturate() {
     for (bits, factor) in SHIFTS {
         let name = format!("shift {bits}");
         let program = Program::pixel_1(4).op(MOV, r(0).all().shift(bits), &[c(0).read()]);
-        let Some(color) = drawn(&name, &program, &inputs) else {
-            return;
-        };
+        let color = drawn(&name, &program, &inputs);
         assert_close(&name, color, ROWS[0].map(|lane| lane * factor));
         let dst = r(0).all().shift(bits).saturate();
         let program = Program::pixel_1(4).op(MOV, dst, &[c(0).read()]);
-        let Some(color) = drawn(&name, &program, &inputs) else {
-            return;
-        };
+        let color = drawn(&name, &program, &inputs);
         let expected = ROWS[0].map(|lane| (lane * factor).clamp(0.0, 1.0));
         assert_close(&name, color, expected);
     }
@@ -174,9 +162,7 @@ fn sources_have_their_modifiers() {
             r(0).all(),
             &[r(1).read().modifier(number)],
         );
-        let Some(color) = drawn(&name, &program, &rows()) else {
-            return;
-        };
+        let color = drawn(&name, &program, &rows());
         assert_close(&name, color, expected);
     }
 }
@@ -194,23 +180,15 @@ fn a_coordinate_divides_by_its_third_or_last_lane() {
     };
     let [by_z, by_w] = [program(BY_Z, [0, 1, 2, 2]), program(BY_W, [0, 1, 3, 3])];
     inputs.set_coordinate(0, [1.0, -3.0, 2.0, 4.0]);
-    let Some(color) = drawn("_dz", &by_z, &inputs) else {
-        return;
-    };
+    let color = drawn("_dz", &by_z, &inputs);
     assert_close("_dz", color, [0.5, -1.5, 0.125, 1.0]);
-    let Some(color) = drawn("_dw", &by_w, &inputs) else {
-        return;
-    };
+    let color = drawn("_dw", &by_w, &inputs);
     assert_close("_dw", color, [0.25, -0.75, 0.125, 1.0]);
     inputs.set_coordinate(0, [2.0, -3.0, 0.0, 4.0]);
-    let Some(color) = drawn_by_air("_dz of zero", &by_z, &inputs) else {
-        return;
-    };
+    let color = drawn_by_air("_dz of zero", &by_z, &inputs);
     assert_close("_dz of zero", color, [1.0, 1.0, 0.125, 1.0]);
     inputs.set_coordinate(0, [2.0, -3.0, 4.0, 0.0]);
-    let Some(color) = drawn_by_air("_dw of zero", &by_w, &inputs) else {
-        return;
-    };
+    let color = drawn_by_air("_dw of zero", &by_w, &inputs);
     assert_close("_dw of zero", color, [1.0, 1.0, 0.125, 1.0]);
 }
 
@@ -225,9 +203,7 @@ fn cnd_tests_one_lane_before_ps_1_4() {
             let program = Program::pixel_1(minor)
                 .op(MOV, r(0).all(), &[c(3).read()])
                 .op(CND, r(0).all(), &[r(0).lane(3), c(1).read(), c(2).read()]);
-            let Some(color) = drawn(&name, &program, &inputs) else {
-                return;
-            };
+            let color = drawn(&name, &program, &inputs);
             assert_close(&name, color, expected);
         }
     }
@@ -238,9 +214,7 @@ fn cnd_tests_every_lane_in_ps_1_4() {
     let mut inputs = rows();
     inputs.set(3, [0.75, 0.5, 0.25, 1.0]);
     let program = Program::pixel_1(4).op(CND, r(0).all(), &[c(3).read(), c(1).read(), c(2).read()]);
-    let Some(color) = drawn("ps_1_4", &program, &inputs) else {
-        return;
-    };
+    let color = drawn("ps_1_4", &program, &inputs);
     assert_close("ps_1_4", color, [0.5, 0.625, 0.375, 1.0]);
 }
 
@@ -262,9 +236,7 @@ fn cnd_can_choose_an_infinite_number() {
         attributes.contains(r#""no-infs-fp-math"="false""#),
         "{attributes}"
     );
-    let Some(color) = drawn("infinite", &program, &inputs) else {
-        return;
-    };
+    let color = drawn("infinite", &program, &inputs);
     assert_eq!(color, [f32::INFINITY, 0.625, 0.375, f32::INFINITY]);
 }
 
@@ -291,9 +263,7 @@ fn a_paired_cnd_compares_like_any_other() {
                 &choice,
             );
             let name = format!("ps_1_{minor}, colour by {condition}");
-            let Some(result) = drawn_by_air(&name, &color_second, &inputs) else {
-                return;
-            };
+            let result = drawn_by_air(&name, &color_second, &inputs);
             assert_close(&name, result, color);
             let alpha_second = start().op(MOV, r(0).write(RGB), &[c(0).read()]).op(
                 CND | PAIRED,
@@ -301,9 +271,7 @@ fn a_paired_cnd_compares_like_any_other() {
                 &choice,
             );
             let name = format!("ps_1_{minor}, alpha by {condition}");
-            let Some(result) = drawn(&name, &alpha_second, &inputs) else {
-                return;
-            };
+            let result = drawn(&name, &alpha_second, &inputs);
             assert_close(&name, result, [0.25, 0.75, 1.0, alpha]);
         }
     }
@@ -350,14 +318,10 @@ fn a_paired_cnd_ignores_the_alpha_of_its_pair() {
             inputs.set(2, [1.0, 0.0, 1.0, 1.0]);
             inputs.set_coordinate(0, [coordinate, 0.875, 0.25, 0.0]);
             let name = format!("ps_1_{minor}, {coordinate}");
-            let Some(color) = drawn_by_air(&name, &of_color, &inputs) else {
-                return;
-            };
+            let color = drawn_by_air(&name, &of_color, &inputs);
             let first_half = 2.0 * (coordinate - 0.5);
             assert_close(&name, color, [0.0, 1.0, 0.0, first_half]);
-            let Some(color) = drawn(&name, &of_alpha, &inputs) else {
-                return;
-            };
+            let color = drawn(&name, &of_alpha, &inputs);
             assert_close(&name, color, [alpha; 4]);
         }
     }
@@ -370,9 +334,7 @@ fn cmp_takes_the_first_choice_from_zero_on() {
     for minor in 2..=4 {
         let program =
             Program::pixel_1(minor).op(CMP, r(0).all(), &[c(3).read(), c(1).read(), c(2).read()]);
-        let Some(color) = drawn("cmp", &program, &inputs) else {
-            return;
-        };
+        let color = drawn("cmp", &program, &inputs);
         assert_close("cmp", color, [0.5, -0.25, 0.375, 1.0]);
     }
 }
@@ -391,22 +353,16 @@ fn a_pair_reads_before_it_writes() {
                 .op(ADD, r(0).write(RGB), &[r(0).read(), r(1).read()])
                 .op(second, r(0).write(ALPHA), &[r(0).lane(2)])
         };
-        let Some(color) = drawn_by_air("alpha second", &colour_first(MOV | PAIRED), &rows()) else {
-            return;
-        };
+        let color = drawn_by_air("alpha second", &colour_first(MOV | PAIRED), &rows());
         assert_close("alpha second", color, [0.75, 0.5, 1.125, 1.0]);
-        let Some(color) = drawn("no pair", &colour_first(MOV), &rows()) else {
-            return;
-        };
+        let color = drawn("no pair", &colour_first(MOV), &rows());
         assert_close("no pair", color, [0.75, 0.5, 1.125, 1.125]);
         let alpha_first = start(minor).op(MOV, r(0).write(ALPHA), &[r(1).read()]).op(
             MUL | PAIRED,
             r(0).write(RGB),
             &[r(0).lane(3), r(1).read()],
         );
-        let Some(color) = drawn_by_air("colour second", &alpha_first, &rows()) else {
-            return;
-        };
+        let color = drawn_by_air("colour second", &alpha_first, &rows());
         assert_close("colour second", color, [-0.25, 0.125, -0.0625, 1.0]);
     }
 }
@@ -420,9 +376,7 @@ fn a_pair_can_write_two_registers() {
         .op(MOV, r(1).write(RGB), &[c(2).read()])
         .op(MOV | PAIRED, r(0).write(ALPHA), &[r(1).read()])
         .op(ADD, r(0).write(RGB), &[r(0).read(), r(1).read()]);
-    let Some(color) = drawn("two registers", &program, &rows()) else {
-        return;
-    };
+    let color = drawn("two registers", &program, &rows());
     assert_close("two registers", color, [-0.75, 1.375, 1.375, 1.0]);
 }
 
@@ -438,9 +392,7 @@ fn a_pair_reads_the_coordinate_its_first_half_replaces() {
         r(0).all(),
         &[a(0).read()],
     );
-    let Some(color) = drawn_by_air("coordinate", &program, &inputs) else {
-        return;
-    };
+    let color = drawn_by_air("coordinate", &program, &inputs);
     assert_close("coordinate", color, [0.5, 0.25, 0.75, 0.125]);
 }
 
@@ -454,9 +406,7 @@ fn nop_leaves_the_registers() {
             .bare(NOP, &[])
             .op(ADD, r(0).write(RGB), &[r(0).read(), c(1).read()])
             .bare(NOP, &[]);
-        let Some(color) = drawn("nop", &program, &rows()) else {
-            return;
-        };
+        let color = drawn("nop", &program, &rows());
         assert_close("nop", color, [0.75, 0.5, 1.125, -0.5]);
     }
 }
@@ -476,9 +426,7 @@ fn a_texture_register_is_a_register() {
         (RGB, [0.5, -0.25, 0.125, 0.125]),
         (ALPHA, [0.5, 0.25, 0.75, 1.0]),
     ] {
-        let Some(color) = drawn("tN", &start(mask), &inputs) else {
-            return;
-        };
+        let color = drawn("tN", &start(mask), &inputs);
         assert_close("tN", color, expected);
     }
 }
@@ -496,9 +444,7 @@ fn the_arithmetic_is_that_of_the_later_models() {
     ];
     for (name, opcode, sources, expected) in cases {
         let program = Program::pixel_1(4).op(opcode, r(0).all(), sources);
-        let Some(color) = drawn(name, &program, &rows()) else {
-            return;
-        };
+        let color = drawn(name, &program, &rows());
         assert_close(name, color, expected);
     }
 }
@@ -511,9 +457,7 @@ fn phase_keeps_the_registers() {
         .op(MOV, r(1).all(), &[c(1).read()])
         .bare(PHASE, &[])
         .op(ADD, r(0).all(), &[r(0).read(), r(1).read()]);
-    let Some(color) = drawn("phase", &program, &rows()) else {
-        return;
-    };
+    let color = drawn("phase", &program, &rows());
     assert_close("phase", color, [0.75, 0.5, 1.125, 0.5]);
 }
 
@@ -524,9 +468,7 @@ fn the_inputs_are_the_two_colours() {
     inputs.set_coordinate(1, [-0.5, -0.25, -0.75, -0.125]);
     inputs.set_coordinate(2, [-0.875, -0.625, -1.0, 0.0]);
     let program = Program::pixel_1(1).op(SUB, r(0).all(), &[v(0).read(), v(1).read()]);
-    let Some(color) = drawn("v0 - v1", &program, &inputs) else {
-        return;
-    };
+    let color = drawn("v0 - v1", &program, &inputs);
     assert_close("v0 - v1", color, [0.375, 0.375, 0.25, -0.125]);
 }
 
@@ -542,9 +484,9 @@ const FIRST_COORDINATE: usize = 2;
 const FIRST_COLOR: usize = 18;
 const FOG: usize = 20;
 
-/// A varying of the first point, equal in both shaders; `None` without a Metal device.
-fn returned(name: &str, program: &Program, number: usize, inputs: &Inputs) -> Option<[f32; 4]> {
-    agree_vertex(name, &program.parse(), PLAIN, inputs).map(|targets| varying(&targets, number))
+/// A varying of the first point, equal in both shaders.
+fn returned(name: &str, program: &Program, number: usize, inputs: &Inputs) -> [f32; 4] {
+    varying(&agree_vertex(name, &program.parse(), PLAIN, inputs), number)
 }
 
 /// A varying of the first point.
@@ -574,9 +516,7 @@ fn an_address_is_rounded_down() {
             ot(0).all(),
             &[c(20).relative_in_model_1()],
         );
-        let Some(result) = returned("a0", &program, FIRST_COORDINATE, &inputs) else {
-            return;
-        };
+        let result = returned("a0", &program, FIRST_COORDINATE, &inputs);
         assert_close(&format!("a0 = {index}"), result, [row; 4]);
     }
 }
@@ -614,9 +554,7 @@ fn vertex_opcodes_have_their_model_1_results() {
     ];
     for (name, opcode, sources, expected) in cases {
         let program = vertex().op(opcode, ot(0).all(), sources);
-        let Some(result) = returned(name, &program, FIRST_COORDINATE, &inputs) else {
-            return;
-        };
+        let result = returned(name, &program, FIRST_COORDINATE, &inputs);
         assert_close(name, result, expected);
     }
 }
@@ -630,9 +568,7 @@ fn expp_of_model_2_has_one_result() {
         .declare(DeclUsage::Position, 0, v(0).all())
         .op(MOV, raster(0).all(), &[v(0).read()])
         .op(EXPP, ot(0).all(), &[c(4).lane(0)]);
-    let Some(result) = returned("vs_2_0", &program, FIRST_COORDINATE, &inputs) else {
-        return;
-    };
+    let result = returned("vs_2_0", &program, FIRST_COORDINATE, &inputs);
     assert_close("vs_2_0", result, [5.656_854; 4]);
 }
 
@@ -644,9 +580,7 @@ fn expp_overflows_to_a_finite_number() {
     let program = vertex().op(EXPP, ot(0).all(), &[c(4).lane(0)]);
     let mut emitter = Emitter::new();
     let comparison = scene::compare_vertex(&mut emitter, &program.parse(), PLAIN, &inputs);
-    let Some(comparison) = comparison.expect("AIR") else {
-        return;
-    };
+    let comparison = comparison.expect("AIR");
     let result = varying(&comparison.air, FIRST_COORDINATE);
     assert_close("expp", result, [1e19, 0.25, 1e19, 1.0]);
 }
@@ -661,9 +595,7 @@ fn expp_computes_the_lanes_of_its_mask() {
             .op(MOV, r(0).all(), &[c(0).read()])
             .op(EXPP, r(0).write(1 << lane), &[c(4).lane(0)])
             .op(MOV, ot(0).all(), &[r(0).read()]);
-        let Some(result) = returned("expp", &program, FIRST_COORDINATE, &inputs) else {
-            return;
-        };
+        let result = returned("expp", &program, FIRST_COORDINATE, &inputs);
         let mut row = ROWS[0];
         row[lane] = expected[lane];
         assert_close(&format!("expp lane {lane}"), result, row);
@@ -686,17 +618,11 @@ fn vertex_outputs_have_limits_and_defaults() {
         ("oD0 unwritten", &vertex(), FIRST_COLOR, [1.0; 4]),
         ("oD1 unwritten", &vertex(), FIRST_COLOR + 1, [0.0; 4]),
     ] {
-        let Some(result) = returned(name, program, number, &inputs) else {
-            return;
-        };
+        let result = returned(name, program, number, &inputs);
         assert_close(name, result, expected);
     }
-    let Some([x, y, ..]) = returned("oT0", &program, FIRST_COORDINATE, &inputs) else {
-        return;
-    };
+    let [x, y, ..] = returned("oT0", &program, FIRST_COORDINATE, &inputs);
     assert!(is_close(x, 3.0) && is_close(y, -1.0), "oT0 {x}, {y}");
-    let Some([factor, ..]) = returned("oFog", &program, FOG, &inputs) else {
-        return;
-    };
+    let [factor, ..] = returned("oFog", &program, FOG, &inputs);
     assert!(is_close(factor, 0.375), "oFog {factor}");
 }

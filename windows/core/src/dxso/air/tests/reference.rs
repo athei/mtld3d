@@ -182,13 +182,11 @@ impl Call<'_> {
     }
 
     /// Judge the pixels of a shader under a variant.
-    ///
-    /// `None` without a Metal device.
-    pub fn judge_pixels(&self, variant: VariantKey, pixels: &Pixels) -> Option<Judgement> {
+    pub fn judge_pixels(&self, variant: VariantKey, pixels: &Pixels) -> Judgement {
         let varyings = PixelShader::Program(self.program).varyings(variant);
         let is_point = variant.flags.contains(VariantFlags::POINT_SPRITE);
-        let probe = Probe::of(&varyings, is_point, self.inputs)?;
-        Some(self.judge_fed_pixels(variant, &Fed::Triangle(&probe), pixels))
+        let probe = Probe::of(&varyings, is_point, self.inputs);
+        self.judge_fed_pixels(variant, &Fed::Triangle(&probe), pixels)
     }
 
     fn judge_fed_pixels(&self, variant: VariantKey, fed: &Fed<'_>, pixels: &Pixels) -> Judgement {
@@ -742,8 +740,7 @@ pub fn assert_pixels(
         inputs,
         options: Options::empty(),
     };
-    let judgement = call.judge_pixels(variant, pixels);
-    judgement.expect("the device that drew").assert(name);
+    call.judge_pixels(variant, pixels).assert(name);
 }
 
 /// As [`assert_pixels`], for the points of a vertex shader.

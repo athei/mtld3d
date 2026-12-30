@@ -18,12 +18,7 @@ use crate::dxso::{DeclUsage, TextureType};
 const PLAIN: VariantKey = VariantKey::DEFAULT;
 
 /// The colour of a cascade; the coordinate of stage 0 is `coordinate`.
-fn sampled(
-    name: &str,
-    key: &FfPsKey,
-    variant: VariantKey,
-    coordinate: [f32; 4],
-) -> Option<[f32; 4]> {
+fn sampled(name: &str, key: &FfPsKey, variant: VariantKey, coordinate: [f32; 4]) -> [f32; 4] {
     let mut inputs = inputs();
     inputs.set_coordinate(0, coordinate);
     color(name, key, variant, &inputs)
@@ -83,9 +78,7 @@ fn each_texture_type_is_sampled_and_projected() {
         ),
     ] {
         key.tt_projected_mask = projected;
-        let Some(color) = sampled(name, &key, variant, coordinate) else {
-            return;
-        };
+        let color = sampled(name, &key, variant, coordinate);
         assert_close(name, color, expected);
     }
 }
@@ -103,9 +96,7 @@ fn a_projected_cube_keeps_its_direction() {
     inputs.set_coordinate(0, [1.0, 0.25, 0.25, -1.0]);
     let result =
         scene::compare_fixed_pixel(&mut Emitter::new(), &key, cube, &inputs).expect("a stage");
-    let Some(comparison) = result else {
-        return;
-    };
+    let comparison = result;
     // The third lane of a texel is its face, and face 0 looks along x.
     let [.., face, _] = center(&comparison.air);
     assert_eq!(face.to_bits(), 0.0_f32.to_bits());
@@ -127,9 +118,7 @@ fn a_projected_cube_behind_a_flat_texture_keeps_its_direction() {
     inputs.set_coordinate(1, [1.0, 0.25, 0.25, -1.0]);
     let result =
         scene::compare_fixed_pixel(&mut Emitter::new(), &key, cube, &inputs).expect("a stage");
-    let Some(comparison) = result else {
-        return;
-    };
+    let comparison = result;
     let [.., face, _] = center(&comparison.air);
     assert_eq!(face.to_bits(), 0.0_f32.to_bits());
 }
@@ -170,9 +159,7 @@ fn a_bump_stage_moves_the_next_sample() {
         let mut key = cascade([bump, textured(select(D3DTA_TEXTURE))]);
         key.tt_projected_mask = projected;
         let name = format!("bump by {divisor}");
-        let Some(moved) = color(&name, &key, PLAIN, &inputs) else {
-            return;
-        };
+        let moved = color(&name, &key, PLAIN, &inputs);
         assert_close(&name, moved, Image::varied_texel([3, 2], 0));
 
         // The stage after the next one samples where its coordinate says.
@@ -181,9 +168,7 @@ fn a_bump_stage_moves_the_next_sample() {
         let mut key = cascade([bump, textured(select(D3DTA_TEXTURE)), textured(modulate)]);
         key.tt_projected_mask = projected;
         inputs.set_coordinate(2, [6.5 / 8.0, 0.5 / 4.0, 0.0, 1.0]);
-        let Some(product) = color("third", &key, PLAIN, &inputs) else {
-            return;
-        };
+        let product = color("third", &key, PLAIN, &inputs);
         let [moved, own] = [[3, 2], [6, 0]].map(|place| Image::varied_texel(place, 0));
         assert_close(
             "third",
@@ -194,9 +179,7 @@ fn a_bump_stage_moves_the_next_sample() {
         let mut key = cascade([bump, select(D3DTA_CURRENT)]);
         key.tt_projected_mask = projected;
         inputs.set_color(0, [0.25, 0.5, 0.75, 0.125]);
-        let Some(kept) = color("current", &key, PLAIN, &inputs) else {
-            return;
-        };
+        let kept = color("current", &key, PLAIN, &inputs);
         assert_close("current", kept, [0.25, 0.5, 0.75, 0.125]);
     }
 }
@@ -217,9 +200,7 @@ fn a_bump_stage_scales_the_next_sample() {
         inputs.bump[1] = [scale, offset, 0.0, 0.0];
         let factor = products([(third, scale), (1.0, offset)]).clamp(0.0, 1.0);
         let name = format!("luminance {scale} {offset}");
-        let Some(color) = color(&name, &key, PLAIN, &inputs) else {
-            return;
-        };
+        let color = color(&name, &key, PLAIN, &inputs);
         assert_close(&name, color, sample.map(|lane| lane * factor));
     }
     // A stage without a texture has no luminance of its own, and the offset is left.
@@ -227,9 +208,7 @@ fn a_bump_stage_scales_the_next_sample() {
     let bump = stage(op, arguments, D3DTOP_SELECTARG1, arguments);
     let key = cascade([bump, textured(select(D3DTA_TEXTURE))]);
     inputs.bump[1] = [0.5, 0.25, 0.0, 0.0];
-    let Some(color) = color("no texture", &key, PLAIN, &inputs) else {
-        return;
-    };
+    let color = color("no texture", &key, PLAIN, &inputs);
     assert_close("no texture", color, sample.map(|lane| lane * 0.25));
 }
 
@@ -254,9 +233,7 @@ fn a_highlight_is_added_before_the_fog() {
         0.25,
     ];
     for (name, variant, expected) in [("sum", PLAIN, sum), ("fogged sum", fogged, blend)] {
-        let Some(color) = color(name, &key, variant, &inputs) else {
-            return;
-        };
+        let color = color(name, &key, variant, &inputs);
         assert_close(name, color, expected);
     }
 }
@@ -273,9 +250,7 @@ fn a_fog_table_divides_by_its_range() {
         fog_table_mode: 3,
         ..PLAIN
     };
-    let Some(color) = color("table", &key, table, &inputs) else {
-        return;
-    };
+    let color = color("table", &key, table, &inputs);
     // The specular colour is (0.75, 0.25, 0.5, 0.5).
     assert_close("table", color, [0.875, 0.125, 0.5, 0.5]);
 }
@@ -291,9 +266,7 @@ fn an_encoded_color_changes_from_the_line_to_the_curve() {
         flags: VariantFlags::SRGB_WRITE,
         ..PLAIN
     };
-    let Some(color) = color("encoded", &key, encoded, &inputs) else {
-        return;
-    };
+    let color = color("encoded", &key, encoded, &inputs);
     let curve = |value: f32| products([(1.055, value.powf(1.0 / 2.4)), (1.0, -0.055)]);
     let expected = [dark * 12.92, curve(bright), curve(0.5), 0.25];
     assert_close("encoded", color, expected);
@@ -319,9 +292,7 @@ fn the_alpha_test_compares_the_last_alpha() {
         };
         let mut emitter = Emitter::new();
         let result = scene::compare_fixed_pixel(&mut emitter, &key, variant, &inputs);
-        let Some(comparison) = result.expect("a stage") else {
-            return;
-        };
+        let comparison = result.expect("a stage");
         let is_drawn = center(&comparison.air)[3].to_bits() == 0.125_f32.to_bits();
         assert_eq!(is_drawn, matches!(func, 3 | 4 | 7), "function {func}");
         let agreement = comparison.agreement();
@@ -339,9 +310,7 @@ fn a_flat_color_comes_from_the_first_vertex() {
         ..PLAIN
     };
     let comparison = scene::compare_fixed_pixel(&mut Emitter::new(), &key, flat, &inputs);
-    let Some(comparison) = comparison.expect("a stage") else {
-        return;
-    };
+    let comparison = comparison.expect("a stage");
     // The stage in front adds 1.25 to the fourth row of a vertex for the colour.
     let of = |vertex: usize| {
         let first = vertex * 64 + 16;
@@ -434,9 +403,7 @@ fn each_option_of_the_variant_agrees() {
         for seed in 1..=2 {
             let name = format!("{variant:?}, seed {seed}");
             let inputs = Inputs::new(seed);
-            let Some(pixels) = pixels(&name, &key, variant, &inputs) else {
-                return;
-            };
+            let pixels = pixels(&name, &key, variant, &inputs);
             reference::assert_pixels(&name, &equal, variant, &inputs, &pixels);
         }
     }

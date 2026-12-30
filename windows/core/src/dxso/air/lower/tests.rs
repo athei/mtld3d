@@ -61,33 +61,21 @@ fn assert_agreement(comparison: &scene::Comparison, name: &str) {
 }
 
 /// Draw a pixel shader and its twin, hold them against each other and D3D9, and return the pixels.
-///
-/// `None` without a Metal device.
-fn agree(
-    name: &str,
-    program: &DxsoProgram,
-    variant: VariantKey,
-    inputs: &Inputs,
-) -> Option<Pixels> {
+fn agree(name: &str, program: &DxsoProgram, variant: VariantKey, inputs: &Inputs) -> Pixels {
     let comparison = scene::compare_pixel(&mut Emitter::new(), program, variant, inputs);
-    let comparison = comparison.unwrap_or_else(|error| panic!("{name}: {error:?}"))?;
+    let comparison = comparison.unwrap_or_else(|error| panic!("{name}: {error:?}"));
     assert_agreement(&comparison, name);
     reference::assert_pixels(name, program, variant, inputs, &comparison.air);
-    Some(comparison.air)
+    comparison.air
 }
 
 /// As [`agree`], for a vertex shader.
-fn agree_vertex(
-    name: &str,
-    program: &DxsoProgram,
-    key: VertexKey,
-    inputs: &Inputs,
-) -> Option<Pixels> {
+fn agree_vertex(name: &str, program: &DxsoProgram, key: VertexKey, inputs: &Inputs) -> Pixels {
     let comparison = scene::compare_vertex(&mut Emitter::new(), program, key, inputs);
-    let comparison = comparison.unwrap_or_else(|error| panic!("{name}: {error:?}"))?;
+    let comparison = comparison.unwrap_or_else(|error| panic!("{name}: {error:?}"));
     assert_agreement(&comparison, name);
     reference::assert_vertices(name, program, key, inputs, &comparison.air);
-    Some(comparison.air)
+    comparison.air
 }
 
 fn assert_close(name: &str, result: [f32; 4], expected: [f32; 4]) {

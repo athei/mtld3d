@@ -88,12 +88,12 @@ fn facing_vertex() -> Inputs {
     inputs
 }
 
-/// The diffuse colour under one light; `None` without a Metal device.
-fn diffuse(name: &str, kind: Kind, light: &Light) -> Option<[f32; 4]> {
+/// The diffuse colour under one light.
+fn diffuse(name: &str, kind: Kind, light: &Light) -> [f32; 4] {
     let mut inputs = facing_vertex();
     light.set(&mut inputs, 0);
     let key = lit(FfVsFlags::empty(), &[kind]);
-    Some(vertex(name, &key, &inputs)?.get("color0"))
+    vertex(name, &key, &inputs).get("color0")
 }
 
 /// Without lights the global ambient light and the emitted colour are left.
@@ -108,9 +108,7 @@ fn ambient_light_and_emission_reach_every_vertex() {
     let mut without_normal = unlit_side.clone();
     without_normal.flags.remove(FfVsFlags::HAS_NORMAL);
     for key in [unlit_side, without_normal] {
-        let Some(vertex) = vertex("ambient", &key, &inputs) else {
-            return;
-        };
+        let vertex = vertex("ambient", &key, &inputs);
         assert_close("ambient", vertex.get("color0"), expected);
         assert_close("specular", vertex.get("color1"), [0.0; 4]);
     }
@@ -128,9 +126,7 @@ fn a_directional_light_counts_by_its_angle() {
     };
     for (direction, cosine) in [([0.0, 0.6, 0.8], 0.8), ([0.0, 0.6, -0.8], 0.0)] {
         let light = Light { direction, ..light };
-        let Some(color) = diffuse("directional", Kind::Directional, &light) else {
-            return;
-        };
+        let color = diffuse("directional", Kind::Directional, &light);
         let expected = [
             cosine,
             0.5 * cosine,
@@ -164,9 +160,7 @@ fn a_point_light_fades_with_distance() {
             ..light
         };
         let name = format!("{attenuation:?} up to {range}");
-        let Some(color) = diffuse(&name, Kind::Point, &light) else {
-            return;
-        };
+        let color = diffuse(&name, Kind::Point, &light);
         assert_close(&name, color, [part, 0.75 * part, 0.5 * part, 0.25]);
     }
 }
@@ -179,9 +173,7 @@ fn a_point_light_counts_by_its_angle() {
         diffuse: [1.0; 3],
         ..NO_LIGHT
     };
-    let Some(color) = diffuse("angle", Kind::Point, &light) else {
-        return;
-    };
+    let color = diffuse("angle", Kind::Point, &light);
     assert_close("angle", color, [0.8, 0.8, 0.8, 0.25]);
 }
 
@@ -194,9 +186,7 @@ fn a_light_without_attenuation_is_bright() {
         attenuation: [0.0; 3],
         ..NO_LIGHT
     };
-    let Some(color) = diffuse("bright", Kind::Point, &light) else {
-        return;
-    };
+    let color = diffuse("bright", Kind::Point, &light);
     assert_close("bright", color, [1.0, 0.0, 0.0, 0.25]);
 }
 
@@ -234,9 +224,7 @@ fn a_spot_light_has_a_cone_and_a_penumbra() {
             ..light
         };
         let name = format!("cosine {cosine}, falloff {falloff}");
-        let Some(color) = diffuse(&name, Kind::Spot, &light) else {
-            return;
-        };
+        let color = diffuse(&name, Kind::Spot, &light);
         assert_close(&name, color, [part / 2.0, part / 2.0, part / 2.0, 0.25]);
     }
 }
@@ -271,9 +259,7 @@ fn eight_lights_add_up() {
         light.set(&mut inputs, slot);
     }
     let key = lit(FfVsFlags::empty(), &kinds);
-    let Some(vertex) = vertex("eight", &key, &inputs) else {
-        return;
-    };
+    let vertex = vertex("eight", &key, &inputs);
     assert_close("eight", vertex.get("color0"), [0.25, 0.25, 0.5625, 0.25]);
 }
 
@@ -291,9 +277,7 @@ fn a_lit_color_lies_between_zero_and_one() {
         light.set(&mut inputs, slot);
     }
     let key = lit(FfVsFlags::empty(), &[Kind::Directional; 2]);
-    let Some(vertex) = vertex("limits", &key, &inputs) else {
-        return;
-    };
+    let vertex = vertex("limits", &key, &inputs);
     assert_close("limits", vertex.get("color0"), [0.0, 1.0, 0.0, 1.0]);
 }
 
@@ -328,9 +312,7 @@ fn a_highlight_takes_the_half_vector() {
             light.set(&mut inputs, 0);
             let key = lit(flags | FfVsFlags::SPECULAR_ENABLE, &[Kind::Directional]);
             let name = format!("{position:?} {flags:?} power {power}");
-            let Some(vertex) = vertex(&name, &key, &inputs) else {
-                return;
-            };
+            let vertex = vertex(&name, &key, &inputs);
             let part = cosine.powf(power) / 2.0;
             let expected = [part, part, part / 2.0, part];
             assert_close(&name, vertex.get("color1"), expected);
@@ -364,9 +346,7 @@ fn a_highlight_needs_light_that_arrives() {
         light.set(&mut inputs, 0);
         let key = lit(FfVsFlags::SPECULAR_ENABLE, &[Kind::Point]);
         let name = format!("light at {position:?} up to {range}");
-        let Some(vertex) = vertex(&name, &key, &inputs) else {
-            return;
-        };
+        let vertex = vertex(&name, &key, &inputs);
         assert_close(&name, vertex.get("color1"), [expected; 4]);
     }
 }
@@ -380,9 +360,7 @@ fn an_unlit_highlight_keeps_the_vertex_color() {
         (FfVsFlags::HAS_COLOR1, [0.25, 0.5, 0.75, 0.125]),
         (FfVsFlags::empty(), [0.0; 4]),
     ] {
-        let Some(vertex) = vertex("second colour", &lit(flags, &[]), &inputs) else {
-            return;
-        };
+        let vertex = vertex("second colour", &lit(flags, &[]), &inputs);
         assert_close(&format!("{flags:?}"), vertex.get("color1"), expected);
     }
 }
@@ -431,9 +409,7 @@ fn each_material_color_has_its_source() {
                     *field = if other == index { source } else { 0 };
                 }
                 let name = format!("colour {index} from {source}, {has_vertex_colors}");
-                let Some(vertex) = vertex(&name, &key, &inputs) else {
-                    return;
-                };
+                let vertex = vertex(&name, &key, &inputs);
                 let taken = if has_vertex_colors { source } else { 0 };
                 let taken = colors[usize::from(taken)];
                 let mut first = [0.0; 4];
@@ -466,9 +442,7 @@ fn an_unlit_vertex_has_its_own_colors() {
         (FfVsFlags::empty(), [1.0; 4], [0.0; 4]),
         (both, [0.25, 0.5, 0.75, 0.125], [0.5, 0.25, 0.0, 1.0]),
     ] {
-        let Some(vertex) = vertex("own", &plain(flags), &inputs) else {
-            return;
-        };
+        let vertex = vertex("own", &plain(flags), &inputs);
         assert_close(&format!("{flags:?}"), vertex.get("color0"), first);
         assert_close(&format!("{flags:?}"), vertex.get("color1"), second);
     }
@@ -490,9 +464,7 @@ fn a_vertex_color_of_floats_is_limited() {
             inputs.set(0, [128.0, 128.0, 0.0, 0.0]);
             inputs.set_attribute(POSITION, [64.0, 64.0, 0.5, 1.0]);
         }
-        let Some(vertex) = Vertex::of(&plain(flags), &inputs) else {
-            return;
-        };
+        let vertex = Vertex::of(&plain(flags), &inputs);
         let name = format!("{flags:?}");
         if !is_lit {
             assert_close(&name, vertex.get("color0"), [1.0, 0.0, 0.5, 1.0]);
@@ -527,9 +499,7 @@ fn an_endless_highlight_is_white_or_black() {
     }
     for kind in [Kind::Directional, Kind::Point] {
         let key = lit(FfVsFlags::SPECULAR_ENABLE, &[kind; 2]);
-        let Some(vertex) = Vertex::of(&key, &inputs) else {
-            return;
-        };
+        let vertex = Vertex::of(&key, &inputs);
         assert_eq!(vertex.get("color1"), [1.0, 1.0, 0.0, 0.0]);
     }
 }
@@ -556,9 +526,7 @@ fn large_highlights_keep_their_sizes() {
         light.set(&mut inputs, slot);
     }
     let key = lit(FfVsFlags::SPECULAR_ENABLE, &[Kind::Directional; 2]);
-    let Some(vertex) = vertex("large", &key, &inputs) else {
-        return;
-    };
+    let vertex = vertex("large", &key, &inputs);
     assert_eq!(vertex.get("color1"), [1.0; 4]);
 }
 
@@ -576,9 +544,7 @@ fn an_endless_highlight_out_of_range_is_black() {
     };
     light.set(&mut inputs, 0);
     let key = lit(FfVsFlags::SPECULAR_ENABLE, &[Kind::Point]);
-    let Some(vertex) = Vertex::of(&key, &inputs) else {
-        return;
-    };
+    let vertex = Vertex::of(&key, &inputs);
     assert_eq!(vertex.get("color1"), [0.0; 4]);
 }
 
@@ -597,9 +563,7 @@ fn a_half_vector_of_zero_has_no_highlight() {
     };
     light.set(&mut inputs, 0);
     let key = lit(FfVsFlags::SPECULAR_ENABLE, &[Kind::Directional]);
-    let Some(vertex) = Vertex::of(&key, &inputs) else {
-        return;
-    };
+    let vertex = Vertex::of(&key, &inputs);
     assert_eq!(vertex.get("color1"), [0.0; 4]);
     assert_close("diffuse", vertex.get("color0"), [0.5, 0.5, 0.5, 0.25]);
 }

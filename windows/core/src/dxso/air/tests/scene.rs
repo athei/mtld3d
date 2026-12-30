@@ -648,9 +648,7 @@ pub struct Probe(BTreeMap<String, Vec<[f32; 4]>>);
 
 impl Probe {
     /// Draw the scene of a pixel shader with a stage that shows its inputs.
-    ///
-    /// `None` without a Metal device.
-    pub fn of(varyings: &Varyings, is_point: bool, inputs: &Inputs) -> Option<Self> {
+    pub fn of(varyings: &Varyings, is_point: bool, inputs: &Inputs) -> Self {
         let special = if is_point { "spot" } else { "face" };
         let names: Vec<_> = varyings.shown().chain([special]).collect();
         let vertex = feeding_vertex_stage(varyings);
@@ -688,12 +686,12 @@ impl Probe {
                 &Source::Msl(&source),
                 &targets,
                 &call,
-            )?;
+            );
             for (name, pixels) in names.iter().zip(shown) {
                 result.insert((*name).to_owned(), pixels);
             }
         }
-        Some(Self(result))
+        Self(result)
     }
 
     /// The value of a varying at a pixel.
@@ -733,14 +731,12 @@ pub const fn image(kind: TextureType) -> Image {
 }
 
 /// Draw a pixel shader and its twin under `variant`.
-///
-/// `None` without a Metal device.
 pub fn compare_pixel(
     emitter: &mut Emitter,
     program: &DxsoProgram,
     variant: VariantKey,
     inputs: &Inputs,
-) -> Result<Option<Comparison>, AirError> {
+) -> Result<Comparison, AirError> {
     compare_pixel_with(emitter, [program; 2], variant, inputs)
 }
 
@@ -752,7 +748,7 @@ pub fn compare_pixel_with(
     [program, twin]: [&DxsoProgram; 2],
     variant: VariantKey,
     inputs: &Inputs,
-) -> Result<Option<Comparison>, AirError> {
+) -> Result<Comparison, AirError> {
     let twin = PixelShader::Program(twin);
     compare_pixel_shader(
         emitter,
@@ -768,7 +764,7 @@ pub fn compare_fixed_pixel(
     key: &FfPsKey,
     variant: VariantKey,
     inputs: &Inputs,
-) -> Result<Option<Comparison>, AirError> {
+) -> Result<Comparison, AirError> {
     compare_pixel_shader(emitter, [&PixelShader::Fixed(key); 2], variant, inputs)
 }
 
@@ -777,7 +773,7 @@ fn compare_pixel_shader(
     [shader, twin]: [&PixelShader<'_>; 2],
     variant: VariantKey,
     inputs: &Inputs,
-) -> Result<Option<Comparison>, AirError> {
+) -> Result<Comparison, AirError> {
     let air = shader.air(emitter, variant)?;
     let msl = twin.msl(variant);
     let draw = |pixel: &Source<'_>, shader: &PixelShader<'_>| {
@@ -785,7 +781,7 @@ fn compare_pixel_shader(
     };
     let air = draw(&Source::Air(&air), shader);
     let msl = draw(&Source::Msl(&msl), twin);
-    Ok(air.zip(msl).map(|(air, msl)| Comparison { air, msl }))
+    Ok(Comparison { air, msl })
 }
 
 /// The draw of a pixel shader under a variant.
@@ -813,7 +809,7 @@ fn draw_pixel_source(
     varyings: &Varyings,
     variant: VariantKey,
     inputs: &Inputs,
-) -> Option<Pixels> {
+) -> Pixels {
     let vertex = feeding_vertex_stage(varyings);
     let is_point = variant.flags.contains(VariantFlags::POINT_SPRITE);
     let targets = Targets {
@@ -825,14 +821,12 @@ fn draw_pixel_source(
 }
 
 /// Draw the AIR stage of a pixel shader alone.
-///
-/// `None` without a Metal device.
 pub fn draw_pixel(
     emitter: &mut Emitter,
     program: &DxsoProgram,
     variant: VariantKey,
     inputs: &Inputs,
-) -> Result<Option<Pixels>, AirError> {
+) -> Result<Pixels, AirError> {
     let shader = PixelShader::Program(program);
     let air = shader.air(emitter, variant)?;
     let varyings = shader.varyings(variant);
@@ -845,14 +839,12 @@ pub fn draw_pixel(
 }
 
 /// Draw a vertex shader and its twin for a draw with these properties.
-///
-/// `None` without a Metal device.
 pub fn compare_vertex(
     emitter: &mut Emitter,
     program: &DxsoProgram,
     key: (u16, u8, VsSamplerKinds),
     inputs: &Inputs,
-) -> Result<Option<Comparison>, AirError> {
+) -> Result<Comparison, AirError> {
     compare_vertex_shader(emitter, &VertexShader::Program(program, key), true, inputs)
 }
 
@@ -864,23 +856,21 @@ pub fn compare_vertex_shader(
     shader: &VertexShader<'_>,
     is_point: bool,
     inputs: &Inputs,
-) -> Result<Option<Comparison>, AirError> {
+) -> Result<Comparison, AirError> {
     let air = shader.air(emitter)?;
     let twin = shader.msl();
     let draw = |vertex: &Source<'_>| draw_vertices(vertex, shader, is_point, inputs);
     let air = draw(&Source::Air(&air));
     let msl = draw(&Source::Msl(&twin));
-    Ok(air.zip(msl).map(|(air, msl)| Comparison { air, msl }))
+    Ok(Comparison { air, msl })
 }
 
 /// Draw the AIR stage of a vertex shader alone, with the vertices as points.
-///
-/// `None` without a Metal device.
 pub fn draw_vertex(
     emitter: &mut Emitter,
     shader: &VertexShader<'_>,
     inputs: &Inputs,
-) -> Result<Option<Pixels>, AirError> {
+) -> Result<Pixels, AirError> {
     let air = shader.air(emitter)?;
     Ok(draw_vertices(&Source::Air(&air), shader, true, inputs))
 }
@@ -891,7 +881,7 @@ fn draw_vertices(
     shader: &VertexShader<'_>,
     points: bool,
     inputs: &Inputs,
-) -> Option<Pixels> {
+) -> Pixels {
     let pixel = showing_pixel_stage(&shader.varyings());
     let kinds = shader.kinds().unwrap_or_default();
     let call = Draw {
@@ -921,11 +911,11 @@ pub struct Vertex {
 }
 
 impl Vertex {
-    /// Run the AIR stage of a key; `None` without a Metal device.
-    pub fn of(key: &FfVsKey, inputs: &Inputs) -> Option<Self> {
+    /// Run the AIR stage of a key.
+    pub fn of(key: &FfVsKey, inputs: &Inputs) -> Self {
         let shader = VertexShader::Fixed(key);
         let pixels =
-            draw_vertex(&mut Emitter::new(), &shader, inputs).expect("the key has a stage")?;
+            draw_vertex(&mut Emitter::new(), &shader, inputs).expect("the key has a stage");
         let is_drawn = |at: &usize| pixels[0][*at].map(f32::to_bits) != [CLEAR.to_bits(); 4];
         let drawn: Vec<_> = (0..pixels[0].len()).filter(is_drawn).collect();
         let row = |at: Option<&usize>| at.map_or(0, |at| at / POINT_FIELD);
@@ -944,11 +934,11 @@ impl Vertex {
             let at = drawn.iter().find(|at| *at % COLUMNS == column)?;
             Some((name.to_owned(), pixels[number % COLORS][*at]))
         });
-        Some(Self {
+        Self {
             varyings: varyings.collect(),
             place,
             size,
-        })
+        }
     }
 
     /// A varying; the position has only its last two lanes, first.
@@ -968,7 +958,7 @@ pub fn draw_pairs(
     pixel: &PixelShader<'_>,
     variant: VariantKey,
     inputs: &Inputs,
-) -> Result<Option<[Pixels; 4]>, AirError> {
+) -> Result<[Pixels; 4], AirError> {
     let air_vertex = vertex.air(emitter)?;
     let air_pixel = pixel.air(emitter, variant)?;
     let msl_vertex = vertex.msl();
@@ -989,11 +979,9 @@ pub fn draw_pairs(
     };
     let vertices = [Source::Air(&air_vertex), Source::Msl(&msl_vertex)];
     let pixels = [Source::Air(&air_pixel), Source::Msl(&msl_pixel)];
-    let mut results = Vec::new();
-    for vertex in &vertices {
-        for pixel in &pixels {
-            results.extend(metal::draw(vertex, pixel, &targets, &call));
-        }
-    }
-    Ok(results.try_into().ok())
+    let pairs = [[0, 0], [0, 1], [1, 0], [1, 1]];
+    Ok(
+        pairs
+            .map(|[vertex, pixel]| metal::draw(&vertices[vertex], &pixels[pixel], &targets, &call)),
+    )
 }

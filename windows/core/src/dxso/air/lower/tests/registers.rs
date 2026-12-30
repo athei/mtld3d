@@ -44,9 +44,7 @@ fn setp_compares_and_only_not_equal_holds_for_nan() {
             .op(MOV, r(0).all(), &[c(3).read()])
             .op_if(P0.read(), MOV, r(0).all(), &[c(2).read()])
             .op(MOV, oc(0).all(), &[r(0).read()]);
-        let Some(targets) = agree(&name, &program.parse(), VariantKey::default(), &inputs) else {
-            return;
-        };
+        let targets = agree(&name, &program.parse(), VariantKey::default(), &inputs);
         assert_close(&name, targets[0][0], expected);
     }
 }
@@ -72,9 +70,7 @@ fn a_predicate_selects_lanes_through_its_swizzle() {
         )
         .op(MOV, oc(0).all(), &[r(0).read()])
         .op(MOV, oc(1).all(), &[r(1).read()]);
-    let Some(targets) = agree("predicate", &program.parse(), two_colors(), &inputs) else {
-        return;
-    };
+    let targets = agree("predicate", &program.parse(), two_colors(), &inputs);
     assert_close("reversed", targets[0][0], [-1.0, -2.0, 30.0, 40.0]);
     assert_close("not", targets[1][0], [-1.0, 20.0, 30.0, -4.0]);
 }
@@ -96,9 +92,7 @@ fn setp_keeps_the_lanes_it_does_not_write() {
         )
         .op(less, P0.write(0b0010), &[c(0).lane(0), c(1).read()])
         .op_if(P0.read(), MOV, oc(0).all(), &[c(1).read()]);
-    let Some(targets) = agree("setp", &program.parse(), VariantKey::default(), &inputs) else {
-        return;
-    };
+    let targets = agree("setp", &program.parse(), VariantKey::default(), &inputs);
     assert_close("setp", targets[0][0], [2.0, 2.0, 0.0, 0.0]);
 }
 
@@ -132,9 +126,7 @@ fn relative_constants_read_the_definitions_of_the_shader() {
                     ],
                 );
             for seed in 1..4 {
-                if agree_vertex(name, &program.parse(), PLAIN, &Inputs::new(seed)).is_none() {
-                    return;
-                }
+                agree_vertex(name, &program.parse(), PLAIN, &Inputs::new(seed));
             }
         }
     }
@@ -158,9 +150,7 @@ fn a_relative_index_outside_the_file_stays_in_it() {
         inputs.set(0, [scale; 4]);
         for last in [30, 255] {
             let name = format!("times {scale}, c{last} defined");
-            if agree_vertex(&name, &program(last).parse(), PLAIN, &inputs).is_none() {
-                return;
-            }
+            agree_vertex(&name, &program(last).parse(), PLAIN, &inputs);
         }
     }
 }
@@ -175,11 +165,9 @@ fn numbered_rows() -> Inputs {
 }
 
 /// The first texture coordinate a vertex shader returns for its points.
-///
-/// `None` without a Metal device.
-fn returned(name: &str, program: &Program, inputs: &Inputs) -> Option<[f32; 4]> {
-    let targets = agree_vertex(name, &program.parse(), PLAIN, inputs)?;
-    Some(first_coordinate(&targets))
+fn returned(name: &str, program: &Program, inputs: &Inputs) -> [f32; 4] {
+    let targets = agree_vertex(name, &program.parse(), PLAIN, inputs);
+    first_coordinate(&targets)
 }
 
 /// The first texture coordinate of the first point.
@@ -220,9 +208,7 @@ fn a_register_past_the_hardware_file_makes_the_file_larger() {
         ("a matrix up to c255", matrix(252), 255.0),
         ("a matrix up to c256", matrix(253), 500.0),
     ] {
-        let Some([first, ..]) = returned(name, &far_read(start), &inputs) else {
-            return;
-        };
+        let [first, ..] = returned(name, &far_read(start), &inputs);
         assert!(is_close(first, row), "{name}: row {first}, not {row}");
     }
 }
@@ -236,9 +222,7 @@ fn a_relative_index_is_not_clamped_without_a_definition() {
         .declare(DeclUsage::Texcoord, 0, o(1).all())
         .op(MOVA, a(0).all(), &[c(20).lane(0)])
         .op(MOV, o(1).all(), &[c(100).relative(a(0), 0)]);
-    let Some([first, ..]) = returned("unclamped", &program, &inputs) else {
-        return;
-    };
+    let [first, ..] = returned("unclamped", &program, &inputs);
     assert!(is_close(first, 500.0), "row {first}");
 }
 
@@ -257,9 +241,7 @@ fn mova_writes_only_the_lanes_its_predicate_selects() {
         .op(MOV, o(1).write(0b0001), &[c(100).relative(a(0), 0)])
         .op(MOV, o(1).write(0b0010), &[a(0).read()])
         .op(MOV, o(1).write(0b1100), &[a(0).read()]);
-    let Some(result) = returned("mova", &program, &inputs) else {
-        return;
-    };
+    let result = returned("mova", &program, &inputs);
     assert_close("mova", result, [170.0, 40.0, 70.0, 40.0]);
 }
 
@@ -308,16 +290,12 @@ fn a_register_nothing_wrote_reads_zero() {
         .op(MOV, oc(1).write(0b0111), &[r(1).lane(3)]);
     let mut set = inputs;
     set.set(0, [3.0, 5.0, 7.0, 9.0]);
-    let Some(targets) = agree("unwritten", &program.parse(), two_colors(), &set) else {
-        return;
-    };
+    let targets = agree("unwritten", &program.parse(), two_colors(), &set);
     assert_close("temporary", targets[0][0], [0.0, 5.0, 0.0, 0.0]);
     assert_close("colour", targets[1][0], [5.0, 5.0, 5.0, 0.0]);
 
     let program = Program::pixel(3).op_if(P0.read(), MOV, oc(0).all(), &[c(0).read()]);
-    let Some(targets) = agree("p0", &program.parse(), VariantKey::default(), &set) else {
-        return;
-    };
+    let targets = agree("p0", &program.parse(), VariantKey::default(), &set);
     assert_close("p0", targets[0][0], [0.0; 4]);
 }
 
@@ -337,12 +315,10 @@ fn the_last_definition_of_a_constant_counts() {
     let once = finish(start.clone().define(12, [5.0, 6.0, 7.0, 8.0]));
     let twice = finish(start.define(12, [1.0; 4]).define(12, [5.0, 6.0, 7.0, 8.0]));
     let inputs = Inputs::new(2);
-    let Some(result) = agree_vertex("defined once", &once, PLAIN, &inputs) else {
-        return;
-    };
+    let result = agree_vertex("defined once", &once, PLAIN, &inputs);
     let shader = VertexShader::Program(&twice, PLAIN);
     let pixels = scene::draw_vertex(&mut Emitter::new(), &shader, &inputs);
-    let pixels = pixels.expect("AIR").expect("the device that drew");
+    let pixels = pixels.expect("AIR");
     reference::assert_vertices("defined twice", &twice, PLAIN, &inputs, &pixels);
     assert!(pixels == result, "the first definition shows");
 }
@@ -361,9 +337,7 @@ fn boolean_constants_read_their_bit() {
     let mut emitter = Emitter::new();
     let variant = VariantKey::default();
     let comparison = scene::compare_pixel(&mut emitter, &program.parse(), variant, &inputs);
-    let Some(comparison) = comparison.expect("AIR") else {
-        return;
-    };
+    let comparison = comparison.expect("AIR");
     assert_close("bN", comparison.air[0][0], [1.0, 1.0, 0.0, 1.0]);
 }
 
@@ -380,9 +354,7 @@ fn texkill_ends_a_pixel_with_a_negative_lane() {
             let inputs = Inputs::new(seed);
             let variant = VariantKey::default();
             let comparison = scene::compare_pixel(&mut Emitter::new(), &program, variant, &inputs);
-            let Some(comparison) = comparison.expect("AIR") else {
-                return;
-            };
+            let comparison = comparison.expect("AIR");
             let result = comparison.agreement();
             assert_eq!(result.different, 0, "mask {mask}: {:?}", result.examples);
             let name = format!("texkill of mask {mask}");
@@ -412,9 +384,7 @@ fn the_position_and_the_face_of_a_pixel() {
         .op(MOV, oc(0).all(), &[VPOS.read()])
         .op(MOV, oc(1).all(), &[VFACE.read()]);
     let inputs = Inputs::new(1);
-    let Some(targets) = agree("vPos", &program.parse(), two_colors(), &inputs) else {
-        return;
-    };
+    let targets = agree("vPos", &program.parse(), two_colors(), &inputs);
     let [x, y, ..] = targets[0][16 * 3 + 5];
     assert!(is_close(x, 5.0) && is_close(y, 3.0), "vPos {x}, {y}");
     let faces = [targets[1][0][0], targets[1][255][0]];
@@ -458,9 +428,7 @@ fn outputs_of_model_2_in_every_register() {
     for (name, dst) in registers {
         let program = start.clone().op(MOV, dst, &source);
         for seed in 1..3 {
-            if agree_vertex(name, &program.parse(), PLAIN, &Inputs::new(seed)).is_none() {
-                return;
-            }
+            agree_vertex(name, &program.parse(), PLAIN, &Inputs::new(seed));
         }
     }
 }
@@ -477,9 +445,7 @@ fn clip_planes_see_the_position_before_its_fixup() {
     for count in 0..=6 {
         let key = (u16::MAX, count, VsSamplerKinds::default());
         let comparison = scene::compare_vertex(&mut Emitter::new(), &program, key, &inputs);
-        let Some(comparison) = comparison.expect("AIR") else {
-            return;
-        };
+        let comparison = comparison.expect("AIR");
         let result = comparison.agreement();
         assert_eq!(result.different, 0, "{count} planes: {:?}", result.examples);
         let name = format!("{count} planes");
@@ -500,9 +466,7 @@ fn an_attribute_the_draw_does_not_provide_reads_zero() {
     for provided in [0b1111, 0b0001, 0b0011, 0b1101] {
         let key = (provided, 0, VsSamplerKinds::default());
         let name = format!("attributes {provided:b}");
-        if agree_vertex(&name, &program.parse(), key, &Inputs::new(2)).is_none() {
-            return;
-        }
+        agree_vertex(&name, &program.parse(), key, &Inputs::new(2));
     }
 }
 
@@ -540,9 +504,7 @@ fn an_undeclared_input_reads_zero() {
                 metallib.expect("AIR").bytes().to_vec()
             };
             assert_eq!(bytes(1), bytes(u16::MAX), "{name}");
-            let Some(targets) = agree_vertex(&name, &program, (1, 0, kinds), &inputs) else {
-                return;
-            };
+            let targets = agree_vertex(&name, &program, (1, 0, kinds), &inputs);
             assert_close(&name, first_coordinate(&targets), row);
         }
     }

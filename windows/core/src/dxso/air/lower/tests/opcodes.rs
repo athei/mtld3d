@@ -137,8 +137,8 @@ fn inputs_with_rows() -> Inputs {
 }
 
 /// The first pixel of target 0 of a pixel shader.
-fn shade(name: &str, program: &Program, inputs: &Inputs) -> Option<[f32; 4]> {
-    Some(agree(name, &program.parse(), VariantKey::default(), inputs)?[0][0])
+fn shade(name: &str, program: &Program, inputs: &Inputs) -> [f32; 4] {
+    agree(name, &program.parse(), VariantKey::default(), inputs)[0][0]
 }
 
 #[test]
@@ -148,9 +148,7 @@ fn opcodes_compute_what_d3d9_defines() {
         let program = Program::pixel(3)
             .op(case.opcode, r(0).write(case.mask), case.sources)
             .op(MOV, oc(0).all(), &[r(0).read()]);
-        let Some(result) = shade(case.name, &program, &inputs) else {
-            return;
-        };
+        let result = shade(case.name, &program, &inputs);
         assert_close(case.name, result, case.expected);
     }
 }
@@ -190,9 +188,7 @@ fn opcodes_agree_with_their_twins_in_both_stages() {
                 .op(MOV, o(1).all(), &[r(0).read()]);
             let inputs = Inputs::new(u64::from(mask) + 2);
             let variant = VariantKey::default();
-            if agree(case.name, &pixel.parse(), variant, &inputs).is_none() {
-                return;
-            }
+            agree(case.name, &pixel.parse(), variant, &inputs);
             agree_vertex(case.name, &vertex.parse(), PLAIN, &inputs);
         }
     }
@@ -213,14 +209,12 @@ fn derivatives_follow_the_axes_of_the_target() {
         color_out_mask: 0b11,
         ..VariantKey::default()
     };
-    let Some(targets) = agree(
+    let targets = agree(
         "derivatives",
         &program.parse(),
         variant,
         &inputs_with_rows(),
-    ) else {
-        return;
-    };
+    );
     assert_close("dsx", targets[0][0], [1.5, 0.0, -2.0, 0.0]);
     assert_close("dsy", targets[1][0], [0.0, 1.5, 0.0, -2.0]);
 }
@@ -236,9 +230,7 @@ fn a_nan_is_less_and_not_greater_or_equal() {
         ("sge", SGE, [0.0, 0.0, 0.0, 1.0]),
     ] {
         let program = Program::pixel(3).op(opcode, oc(0).all(), &[A, B]);
-        let Some(result) = shade(name, &program, &inputs) else {
-            return;
-        };
+        let result = shade(name, &program, &inputs);
         assert_close(name, result, expected);
     }
 }
@@ -282,9 +274,7 @@ fn an_overflow_is_a_number_that_later_products_keep_finite() {
             VariantKey::default(),
             &inputs,
         );
-        let Some(comparison) = comparison.expect("AIR") else {
-            return;
-        };
+        let comparison = comparison.expect("AIR");
         let name = format!("{name} of {exponent}");
         assert_close(&name, comparison.air[0][0], [LARGE, 0.0, 0.0, 0.0]);
     }
@@ -302,9 +292,8 @@ fn an_overflow_stays_infinite_on_request() {
     let mut emitter = Emitter::new();
     emitter.set_infinite_powers(true);
     let pixels = scene::draw_pixel(&mut emitter, &program, VariantKey::default(), &inputs);
-    if let Some(pixels) = pixels.expect("AIR") {
-        assert_eq!(pixels[0][0].map(f32::is_infinite), [true; 4]);
-    }
+    let pixels = pixels.expect("AIR");
+    assert_eq!(pixels[0][0].map(f32::is_infinite), [true; 4]);
 }
 
 /// The results the zero rule of D3D9 needs: finite for every finite operand.
@@ -320,7 +309,7 @@ fn scalar_opcodes_are_finite_for_every_finite_operand() {
             &inputs,
         );
         let comparison = comparison.unwrap_or_else(|error| panic!("{name}: {error:?}"));
-        comparison.map(|comparison| comparison.air[0][0])
+        comparison.air[0][0]
     };
     let of = |opcode, sources: &[Src]| {
         Program::pixel(3)
@@ -344,28 +333,20 @@ fn scalar_opcodes_are_finite_for_every_finite_operand() {
         ("pow of zero", of(POW, &[x, y]), [0.0, -1.0, 0.0, 0.0], 1e19),
         ("zero to zero", of(POW, &[x, y]), [0.0; 4], 1.0),
     ] {
-        let Some(result) = special(name, &program, row) else {
-            return;
-        };
+        let result = special(name, &program, row);
         assert_close(name, result, [expected; 4]);
     }
     // The last lane is no part of the length and can exceed it.
     let row = [1e-18, 0.0, 0.0, 3e38];
-    let Some(result) = special("nrm", &of(NRM, &[c(0).read()]), row) else {
-        return;
-    };
+    let result = special("nrm", &of(NRM, &[c(0).read()]), row);
     assert!(result[3].is_finite() && result[3] > 1e38, "{result:?}");
     // A vector of length zero stays as it is, the last lane included.
     let row = [0.0, 0.0, 0.0, 5.0];
-    let Some(result) = special("nrm", &of(NRM, &[c(0).read()]), row) else {
-        return;
-    };
+    let result = special("nrm", &of(NRM, &[c(0).read()]), row);
     assert_close("nrm of zero", result, row);
     // The exponent is at most just below 128.
     let row = [1.0, 1.1, 0.0, 200.0];
-    let Some(result) = special("lit", &of(LIT, &[c(0).read()]), row) else {
-        return;
-    };
+    let result = special("lit", &of(LIT, &[c(0).read()]), row);
     let expected = 1.1_f32.powf(127.9961);
     let is_limited = (result[2] / expected - 1.0).abs() < 1e-3;
     assert!(is_limited, "lit: {result:?}, not {expected}");
@@ -383,9 +364,7 @@ fn defined_constants_give_the_same_results() {
         let program = program
             .op(case.opcode, r(0).write(case.mask), case.sources)
             .op(MOV, oc(0).all(), &[r(0).read()]);
-        let Some(result) = shade(case.name, &program, &inputs) else {
-            return;
-        };
+        let result = shade(case.name, &program, &inputs);
         assert_close(case.name, result, case.expected);
     }
 }
@@ -411,9 +390,7 @@ fn source_modifiers_change_the_operand() {
     for (number, expected) in (1..).zip(expected) {
         let program = Program::pixel(3).op(MOV, oc(0).all(), &[c(0).read().modifier(number)]);
         let name = format!("modifier {number}");
-        let Some(result) = shade(&name, &program, &inputs_with_rows()) else {
-            return;
-        };
+        let result = shade(&name, &program, &inputs_with_rows());
         assert_close(&name, result, expected);
     }
 }
@@ -442,9 +419,7 @@ fn destination_modifiers_change_the_result() {
             VariantKey::default(),
             &inputs_with_rows(),
         );
-        let Some(comparison) = comparison.expect("AIR") else {
-            return;
-        };
+        let comparison = comparison.expect("AIR");
         assert_close(name, comparison.air[0][0], expected);
     }
 }
@@ -459,9 +434,7 @@ fn an_instruction_reads_its_operands_before_it_writes() {
         .op(M4X4, whole, &[r(0).swizzle([3, 2, 1, 0]), B])
         .bare(NOP, &[])
         .op(MOV, oc(0).all(), &[r(0).read()]);
-    let Some(result) = shade("overlap", &program, &inputs_with_rows()) else {
-        return;
-    };
+    let result = shade("overlap", &program, &inputs_with_rows());
     assert_close("overlap", result, [-12.0, 5.875, 4.75, -2.0]);
 }
 
@@ -479,9 +452,7 @@ fn integers_and_address_lanes_read_as_floats() {
         ..VariantKey::default()
     };
     let comparison = scene::compare_pixel(&mut Emitter::new(), &program.parse(), variant, &inputs);
-    let Some(comparison) = comparison.expect("AIR") else {
-        return;
-    };
+    let comparison = comparison.expect("AIR");
     assert_close("int", comparison.air[0][0], [-7.0, 2.0, 100.0, 0.0]);
     assert_close("defi", comparison.air[1][0], [11.0, -7.0, 3.0, 4.0]);
 

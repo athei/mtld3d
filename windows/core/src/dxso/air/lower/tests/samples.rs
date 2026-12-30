@@ -147,9 +147,7 @@ fn every_sample_form_reads_every_kind_of_texture() {
                 let program = sampling(opcode, s(SLOT).read(), &more).parse();
                 let variant = VariantKey { flags, ..variant };
                 for seed in 1..3 {
-                    if agree(&name, &program, variant, &Inputs::new(seed)).is_none() {
-                        return;
-                    }
+                    agree(&name, &program, variant, &Inputs::new(seed));
                 }
             }
         }
@@ -162,9 +160,7 @@ fn a_sample_result_goes_through_the_swizzle_of_the_sampler() {
     for (binding, variant) in bindings() {
         let name = format!("swizzle {binding}");
         let program = sampling(TEXLD, sampler, &[]).parse();
-        if agree(&name, &program, variant, &Inputs::new(4)).is_none() {
-            return;
-        }
+        agree(&name, &program, variant, &Inputs::new(4));
     }
     let program = pixel_with_inputs()
         .sampler(SLOT, TextureType::Texture2D)
@@ -284,9 +280,7 @@ fn a_vertex_shader_samples_at_the_level_it_names() {
             let name = format!("{kinds:?}");
             let key = (u16::MAX, 0, kinds);
             for seed in 1..3 {
-                if agree_vertex(&name, &program.parse(), key, &Inputs::new(seed)).is_none() {
-                    return;
-                }
+                agree_vertex(&name, &program.parse(), key, &Inputs::new(seed));
             }
         }
     }

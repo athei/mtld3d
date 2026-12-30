@@ -234,7 +234,7 @@ fn special(builder: &mut FunctionBuilder, rows: Value, position: Value, lane: u8
 /// Draw a pixel per pair of [`SPECIALS`]; `build` gets the pair, the column's number first.
 fn for_each_pair(
     build: impl Fn(&mut FunctionBuilder, Value, Value) -> Vec<Value>,
-) -> Option<Vec<[f32; 16]>> {
+) -> Vec<[f32; 16]> {
     let mut emitter = Emitter::new();
     let builder = emitter.begin(Stage::Pixel);
     let position = builder.argument(Argument::Position);
@@ -264,11 +264,11 @@ fn flushed(value: f32) -> f32 {
 }
 
 /// What the GPU computes for each pair, or zero for a product D3D9 defines as zero.
-fn unfolded() -> Option<Vec<[f32; 16]>> {
+fn unfolded() -> Vec<[f32; 16]> {
     let mut results = for_each_pair(|builder, x, y| {
         let apply = |operation: &Operation| (operation.apply)(builder, x, y);
         OPERATIONS.iter().map(apply).collect()
-    })?;
+    });
     for (at, results) in results.iter_mut().enumerate() {
         let pair = [at % SPECIALS.len(), at / SPECIALS.len()].map(|at| flushed(SPECIALS[at]));
         if pair.contains(&0.0) {
@@ -281,14 +281,12 @@ fn unfolded() -> Option<Vec<[f32; 16]>> {
             }
         }
     }
-    Some(results)
+    results
 }
 
 #[test]
 fn a_fold_of_constants_gives_what_the_gpu_computes() {
-    let Some(expected) = unfolded() else {
-        return;
-    };
+    let expected = unfolded();
     let (mut builder, ..) = builder();
     let mut wrong = Vec::new();
     for (y, row) in SPECIALS.iter().zip(expected.chunks(SPECIALS.len())) {
@@ -317,9 +315,7 @@ const NEUTRAL: [f32; 5] = [0.0, -0.0, 1.0, -1.0, 1e-40];
 /// The float flags promise that it is one, and the folds rely on it.
 #[test]
 fn a_fold_with_one_constant_gives_what_the_gpu_computes() {
-    let Some(expected) = unfolded() else {
-        return;
-    };
+    let expected = unfolded();
     let mut wrong = Vec::new();
     for (at, operation) in OPERATIONS[..6].iter().enumerate() {
         for is_first in [true, false] {
@@ -336,7 +332,6 @@ fn a_fold_with_one_constant_gives_what_the_gpu_computes() {
                 };
                 NEUTRAL.iter().map(apply).collect()
             });
-            let folded = folded.expect("a device");
             for (pixel, expected) in expected.iter().enumerate() {
                 let [x, y] = [pixel % SPECIALS.len(), pixel / SPECIALS.len()];
                 let constant = SPECIALS[if is_first { x } else { y }].to_bits();
@@ -383,9 +378,7 @@ fn a_comparison_of_constants_folds_to_what_the_gpu_decides() {
         };
         COMPARES.iter().map(decide).collect()
     });
-    let Some(expected) = results else {
-        return;
-    };
+    let expected = results;
     let (mut builder, ..) = builder();
     let mut wrong = Vec::new();
     for (y, row) in SPECIALS.iter().zip(expected.chunks(SPECIALS.len())) {

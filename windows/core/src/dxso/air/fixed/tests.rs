@@ -116,12 +116,10 @@ fn assert_agreement(comparison: &scene::Comparison, name: &str) {
 }
 
 /// What the stage of a key returns, after a comparison with its twin.
-///
-/// `None` without a Metal device.
-fn vertex(name: &str, key: &FfVsKey, inputs: &Inputs) -> Option<Vertex> {
+fn vertex(name: &str, key: &FfVsKey, inputs: &Inputs) -> Vertex {
     let shader = VertexShader::Fixed(key);
     let comparison = scene::compare_vertex_shader(&mut Emitter::new(), &shader, true, inputs);
-    assert_agreement(&comparison.expect("a stage")?, name);
+    assert_agreement(&comparison.expect("a stage"), name);
     Vertex::of(key, inputs)
 }
 
@@ -140,23 +138,16 @@ fn cascade<const N: usize>(stages: [FfStage; N]) -> FfPsKey {
 }
 
 /// The colour a cascade draws at the centre, after a comparison with its twin.
-///
-/// `None` without a Metal device.
-fn color(name: &str, key: &FfPsKey, variant: VariantKey, inputs: &Inputs) -> Option<[f32; 4]> {
-    pixels(name, key, variant, inputs).map(|pixels| center(&pixels))
+fn color(name: &str, key: &FfPsKey, variant: VariantKey, inputs: &Inputs) -> [f32; 4] {
+    center(&pixels(name, key, variant, inputs))
 }
 
 /// As [`color`], with every pixel.
-fn pixels(
-    name: &str,
-    key: &FfPsKey,
-    variant: VariantKey,
-    inputs: &Inputs,
-) -> Option<scene::Pixels> {
+fn pixels(name: &str, key: &FfPsKey, variant: VariantKey, inputs: &Inputs) -> scene::Pixels {
     let comparison = scene::compare_fixed_pixel(&mut Emitter::new(), key, variant, inputs);
-    let comparison = comparison.expect("a stage")?;
+    let comparison = comparison.expect("a stage");
     assert_agreement(&comparison, name);
-    Some(comparison.air)
+    comparison.air
 }
 
 /// The first target at the centre.

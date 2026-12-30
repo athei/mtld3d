@@ -12,21 +12,16 @@ const EXPONENTIAL_SQUARED: u8 = 2;
 const LINEAR: u8 = 3;
 const SUPPLIED: u8 = 4;
 
-/// The factor of a vertex at `position`; `None` without a Metal device.
-fn factor(
-    mode: u8,
-    flags: FfVsFlags,
-    position: [f32; 3],
-    [start, end, density]: [f32; 3],
-) -> Option<f32> {
+/// The factor of a vertex at `position`.
+fn factor(mode: u8, flags: FfVsFlags, position: [f32; 3], [start, end, density]: [f32; 3]) -> f32 {
     let mut inputs = vertex_at(position);
     inputs.set(FOG, [start, end, density, 0.0]);
     inputs.set_attribute(COLORS + 1, [0.0, 0.0, 0.0, 0.375]);
     let mut key = plain(flags);
     key.fog_mode = mode;
     let name = format!("fog {mode} {flags:?} at {position:?}");
-    let fog = vertex(&name, &key, &inputs)?.get("fog");
-    Some(fog[0])
+    let fog = vertex(&name, &key, &inputs).get("fog");
+    fog[0]
 }
 
 /// The three equations of D3D9, with the depth and with the distance.
@@ -48,9 +43,7 @@ fn each_fog_equation_reads_depth_or_distance() {
         (EXPONENTIAL_SQUARED, away, 12.0, (-1.69_f32).exp()),
     ];
     for (mode, flags, z, expected) in cases {
-        let Some(fog) = factor(mode, flags, [3.0, 4.0, z], [4.0, 20.0, 0.1]) else {
-            return;
-        };
+        let fog = factor(mode, flags, [3.0, 4.0, z], [4.0, 20.0, 0.1]);
         let name = format!("mode {mode} {flags:?} at {z}");
         assert!(is_close(fog, expected), "{name}: {fog}, not {expected}");
     }
@@ -69,9 +62,7 @@ fn linear_fog_has_its_limits() {
         (1.0, 0.5, 0.5, 0.0),
     ] {
         let position = [0.0, 0.0, z];
-        let Some(fog) = factor(LINEAR, FfVsFlags::empty(), position, [start, end, 0.0]) else {
-            return;
-        };
+        let fog = factor(LINEAR, FfVsFlags::empty(), position, [start, end, 0.0]);
         let name = format!("{z} from {start} to {end}");
         assert!(is_close(fog, expected), "{name}: {fog}, not {expected}");
     }
@@ -85,9 +76,7 @@ fn the_specular_alpha_supplies_the_factor() {
         (SUPPLIED, FfVsFlags::empty(), 1.0),
         (0, FfVsFlags::HAS_COLOR1, 1.0),
     ] {
-        let Some(fog) = factor(mode, flags, [0.0, 0.0, 9.0], [0.0; 3]) else {
-            return;
-        };
+        let fog = factor(mode, flags, [0.0, 0.0, 9.0], [0.0; 3]);
         assert!(
             is_close(fog, expected),
             "mode {mode} {flags:?}: {fog}, not {expected}"
@@ -113,9 +102,7 @@ fn a_fog_element_leaves_a_supplied_factor() {
         key.passthrough[0] = decl_passthrough_code(11, 0).expect("an element that passes");
         key.fog_mode = mode;
         let name = format!("fog element, mode {mode} {colors:?}");
-        let Some(vertex) = vertex(&name, &key, &inputs) else {
-            return;
-        };
+        let vertex = vertex(&name, &key, &inputs);
         assert_close(&name, vertex.get("fog"), expected);
     }
 }
@@ -137,9 +124,7 @@ fn a_point_has_its_size_within_the_limits() {
         inputs.point = [11.0, limits[0], limits[1], 0.0];
         inputs.fixup[3] = scale;
         let name = format!("{flags:?} in {limits:?} by {scale}");
-        let Some(vertex) = vertex(&name, &plain(flags), &inputs) else {
-            return;
-        };
+        let vertex = vertex(&name, &plain(flags), &inputs);
         assert_eq!(vertex.size, expected, "{name}");
     }
 }
@@ -166,9 +151,7 @@ fn a_scaled_point_shrinks_with_distance() {
     ] {
         inputs.point_scale = [factors[0], factors[1], factors[2], 0.0];
         let name = format!("{flags:?} with {factors:?}");
-        let Some(vertex) = vertex(&name, &plain(flags), &inputs) else {
-            return;
-        };
+        let vertex = vertex(&name, &plain(flags), &inputs);
         let size = f32::from(u8::try_from(vertex.size).expect("a small point"));
         let expected = expected * 1.5;
         assert!(

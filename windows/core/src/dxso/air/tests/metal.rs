@@ -224,26 +224,23 @@ pub fn bytes(values: &[f32]) -> Vec<u8> {
 }
 
 /// Build a pipeline and fail with Metal's message when it refuses a stage or the pair.
-///
-/// Skips if no Metal device is available (headless / no-GPU test runner).
 pub fn build(vertex: &Source<'_>, pixel: &Source<'_>, targets: &Targets) {
     run(vertex, pixel, targets, None);
 }
 
 /// Build a pipeline, draw once and return the pixels of each target, row by row.
 ///
-/// The last target is the depth, in the first lane. `None` without a Metal
-/// device.
+/// The last target is the depth, in the first lane.
 pub fn draw(
     vertex: &Source<'_>,
     pixel: &Source<'_>,
     targets: &Targets,
     draw: &Draw,
-) -> Option<Vec<Vec<[f32; 4]>>> {
+) -> Vec<Vec<[f32; 4]>> {
     run(vertex, pixel, targets, Some(draw))
 }
 
-/// What [`build`] and [`draw`] share.
+/// What [`build`] and [`draw`] share; there are no pixels without a draw.
 ///
 /// The memory of the GPU is everybody's, so a draw that got none of it is
 /// tried once more. No other error is.
@@ -252,7 +249,7 @@ fn run(
     pixel: &Source<'_>,
     targets: &Targets,
     draw: Option<&Draw>,
-) -> Option<Vec<Vec<[f32; 4]>>> {
+) -> Vec<Vec<[f32; 4]>> {
     let attempt = || attempt(vertex, pixel, targets, draw);
     let result = attempt().or_else(|OutOfMemory(_)| attempt());
     result.unwrap_or_else(|OutOfMemory(error)| panic!("GPU error, twice: {error}"))
@@ -283,13 +280,10 @@ fn attempt(
     pixel: &Source<'_>,
     targets: &Targets,
     draw: Option<&Draw>,
-) -> Result<Option<Vec<Vec<[f32; 4]>>>, OutOfMemory> {
+) -> Result<Vec<Vec<[f32; 4]>>, OutOfMemory> {
     // SAFETY: the pool is made and, as the first local, dropped last on this thread.
     let _pool = unsafe { NSAutoreleasePool::new() };
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("no Metal device, skipping the pipeline");
-        return Ok(None);
-    };
+    let device = MTLCreateSystemDefaultDevice().expect("a Metal device");
     let options = MTLCompileOptions::new();
     options.setLanguageVersion(MTLLanguageVersion::Version2_4);
     options.setPreserveInvariance(true);
@@ -328,7 +322,7 @@ fn attempt(
         .newRenderPipelineStateWithDescriptor_error(&descriptor)
         .unwrap_or_else(|error| panic!("the pipeline does not build: {error}"));
     let Some(draw) = draw else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
 
     let texture = |descriptor: &MTLTextureDescriptor| {
@@ -512,7 +506,7 @@ fn attempt(
         );
     };
     results.push(depths.iter().map(|&depth| [depth, 0.0, 0.0, 0.0]).collect());
-    Ok(Some(results))
+    Ok(results)
 }
 
 /// Set the formats of the targets and the layout of the vertices.

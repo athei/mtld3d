@@ -59,9 +59,7 @@ impl Drawing {
     }
 
     /// Draw a program under the state of this one and judge it.
-    ///
-    /// `None` without a Metal device.
-    fn judge(&self, program: &Program, probes: &mut Probes) -> Result<Option<Judgement>, AirError> {
+    fn judge(&self, program: &Program, probes: &mut Probes) -> Result<Judgement, AirError> {
         let program = &program.parse();
         let call = |inputs, options| Call {
             program,
@@ -72,21 +70,16 @@ impl Drawing {
             Self::Vertex(shader) => {
                 let drawn = VertexShader::Program(program, shader.key);
                 let pixels = scene::draw_vertex(&mut Emitter::new(), &drawn, &shader.inputs)?;
-                Ok(pixels.map(|pixels| {
-                    by_either_length(|options| {
-                        call(&shader.inputs, options).judge_vertices(shader.key, &pixels)
-                    })
+                Ok(by_either_length(|options| {
+                    call(&shader.inputs, options).judge_vertices(shader.key, &pixels)
                 }))
             }
             Self::Pixel(shader) => {
                 let (variant, inputs) = (shader.variant, &shader.inputs);
                 let pixels = scene::draw_pixel(&mut Emitter::new(), program, variant, inputs)?;
-                Ok(pixels.map(|pixels| {
-                    let probe = probes.of(program, shader);
-                    by_either_length(|options| {
-                        let fed = Fed::Triangle(probe);
-                        call(inputs, options).judge_fed_pixels(variant, &fed, &pixels)
-                    })
+                let fed = Fed::Triangle(probes.of(program, shader));
+                Ok(by_either_length(|options| {
+                    call(inputs, options).judge_fed_pixels(variant, &fed, &pixels)
                 }))
             }
         }
@@ -121,7 +114,7 @@ impl Probes {
         self.0.entry(key).or_insert_with(|| {
             let varyings = PixelShader::Program(program).varyings(variant);
             let is_point = flags.contains(VariantFlags::POINT_SPRITE);
-            Probe::of(&varyings, is_point, &shader.inputs).expect("the device that drew")
+            Probe::of(&varyings, is_point, &shader.inputs)
         })
     }
 }
@@ -141,7 +134,7 @@ fn describe(profile: Profile, seed: u64, drawing: &Drawing, judgement: &Judgemen
         failures.any(|failure| failure.output == output)
     };
     let same_failure = |program: &Program| {
-        let judgement = drawing.judge(program, &mut Probes::default()).ok()??;
+        let judgement = drawing.judge(program, &mut Probes::default()).ok()?;
         let failures = judgement.failures;
         if failures.iter().all(|failure| differed(&failure.output)) {
             let mut failures = failures.into_iter();
@@ -164,12 +157,12 @@ fn describe(profile: Profile, seed: u64, drawing: &Drawing, judgement: &Judgemen
     )
 }
 
-/// A shader of a seed with its number, and how it compares. `None` without a Metal device.
+/// A shader of a seed with its number, and how it compares.
 ///
 /// A shader can leave almost all pixels open, as with an alpha test of a number
 /// nobody knows. Then the seed has another one, whose number is so much larger
 /// that no other seed has it.
-fn draw(profile: Profile, seed: u64, probes: &mut Probes) -> Option<(u64, Drawing, Judgement)> {
+fn draw(profile: Profile, seed: u64, probes: &mut Probes) -> (u64, Drawing, Judgement) {
     const NEXT: u64 = 1_000_000;
     const MOST: u64 = 4;
     let mut numbers = (0..MOST).map(|attempt| seed + attempt * NEXT);
@@ -182,9 +175,9 @@ fn draw(profile: Profile, seed: u64, probes: &mut Probes) -> Option<(u64, Drawin
         let judgement = judgement.unwrap_or_else(|error| {
             let next = number + 1;
             panic!("check(Profile::{profile:?}, {number}..{next}): {error:?}")
-        })?;
+        });
         if !judgement.failures.is_empty() || judgement.says_enough() {
-            return Some((number, drawing, judgement));
+            return (number, drawing, judgement);
         }
     }
 }
@@ -196,9 +189,7 @@ fn check(profile: Profile, seeds: Range<u64>) {
     let mut failing = Vec::new();
     let mut shown = Vec::new();
     for seed in seeds {
-        let Some((number, drawing, judgement)) = draw(profile, seed, &mut probes) else {
-            return;
-        };
+        let (number, drawing, judgement) = draw(profile, seed, &mut probes);
         if !judgement.failures.is_empty() {
             failing.push(number);
             if shown.len() < SHOWN {

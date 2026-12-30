@@ -58,16 +58,16 @@ const LINKED: VariantKey = VariantKey {
 
 /// Draw a pair in every combination of the compilers and compare with the MSL one.
 ///
-/// The result is the pair from AIR, none without a Metal device.
+/// The result is the pair from AIR.
 fn link(
     name: &str,
     vertex: &VertexShader<'_>,
     pixel: &PixelShader<'_>,
     variant: VariantKey,
     inputs: &Inputs,
-) -> Option<Pixels> {
+) -> Pixels {
     let pairs = scene::draw_pairs(&mut Emitter::new(), vertex, pixel, variant, inputs);
-    let [air, air_msl, msl_air, msl] = pairs.expect("AIR")?;
+    let [air, air_msl, msl_air, msl] = pairs.expect("AIR");
     for (pair, air) in [
         ("AIR with AIR", air.clone()),
         ("AIR with MSL", air_msl),
@@ -79,7 +79,7 @@ fn link(
         };
         assert_agreement(&comparison, &format!("{name}: {pair}"));
     }
-    Some(air)
+    air
 }
 
 #[test]
@@ -93,10 +93,9 @@ fn stages_of_either_compiler_link_by_semantic() {
     let mut inputs = Inputs::new(3);
     inputs.set_attribute(1, [0.25, 0.5, -0.75, 2.0]);
     inputs.set_attribute(2, [3.0, -1.5, 0.125, 1.0]);
-    if let Some(pixels) = link("flat programs", &vertex, &pixel, LINKED, &inputs) {
-        let fed = reference::fed_by(&writing, PLAIN, &inputs);
-        reference::assert_fed_pixels("programs", &reading, LINKED, &inputs, (&fed, &pixels));
-    }
+    let pixels = link("flat programs", &vertex, &pixel, LINKED, &inputs);
+    let fed = reference::fed_by(&writing, PLAIN, &inputs);
+    reference::assert_fed_pixels("programs", &reading, LINKED, &inputs, (&fed, &pixels));
 }
 
 /// A key with every varying of the pipeline, fogged and lit by one point light.
@@ -185,14 +184,9 @@ fn fixed_stages_link_with_programs_and_each_other() {
     };
     for seed in 1..=4 {
         let inputs = identity_inputs(seed);
-        let pairs = [
-            link("both fixed", &vertex, &pixel, fogged, &inputs),
-            link("program first", &program_vertex, &pixel, fogged, &inputs),
-            link("program last", &vertex, &program_pixel, unlinked, &inputs),
-        ];
-        if pairs.iter().any(Option::is_none) {
-            return;
-        }
+        link("both fixed", &vertex, &pixel, fogged, &inputs);
+        link("program first", &program_vertex, &pixel, fogged, &inputs);
+        link("program last", &vertex, &program_pixel, unlinked, &inputs);
     }
 }
 
@@ -241,36 +235,33 @@ fn fixed_stages_hand_on_the_attributes() {
     };
 
     let program = PixelShader::Program(&reading);
-    if let Some(pixels) = link("into a program", &vertex, &program, unlinked, &inputs) {
-        // The variant says that nothing feeds the others, and they read zero.
-        let fed = reference::Fed::flat(&[
-            ("normal0", [0.0; 4]),
-            ("color2", [0.0; 4]),
-            ("tangent11", [0.0; 4]),
-            ("binormal1", [0.0; 4]),
-            ("color0", diffuse),
-            ("texcoord0", sets[0]),
-            ("texcoord1", sets[1]),
-            ("fog", [1.0; 4]),
-        ]);
-        reference::assert_fed_pixels("handed on", &reading, unlinked, &inputs, (&fed, &pixels));
-    }
+    let pixels = link("into a program", &vertex, &program, unlinked, &inputs);
+    // The variant says that nothing feeds the others, and they read zero.
+    let fed = reference::Fed::flat(&[
+        ("normal0", [0.0; 4]),
+        ("color2", [0.0; 4]),
+        ("tangent11", [0.0; 4]),
+        ("binormal1", [0.0; 4]),
+        ("color0", diffuse),
+        ("texcoord0", sets[0]),
+        ("texcoord1", sets[1]),
+        ("fog", [1.0; 4]),
+    ]);
+    reference::assert_fed_pixels("handed on", &reading, unlinked, &inputs, (&fed, &pixels));
 
     let drawn = |pixels: &Pixels| {
         let mut drawn = pixels[0].iter().filter(|pixel| pixel[3] >= 0.0);
         *drawn.next().expect("a drawn pixel")
     };
     let plain = VariantKey::DEFAULT;
-    if let Some(pixels) = link("both fixed", &vertex, &pixel, plain, &inputs) {
-        assert_close("both fixed", drawn(&pixels), [0.75, 0.75, 0.625, 0.75]);
-    }
+    let pixels = link("both fixed", &vertex, &pixel, plain, &inputs);
+    assert_close("both fixed", drawn(&pixels), [0.75, 0.75, 0.625, 0.75]);
     // The program returns lanes z and w of its first input as red and blue. The
     // lanes it leaves out are one, and its second colour is zero.
     inputs.set_attribute(1, [0.0, 0.0, 0.375, 0.625]);
     let program = VertexShader::Program(&writing, PLAIN);
-    if let Some(pixels) = link("from a program", &program, &pixel, plain, &inputs) {
-        assert_close("from a program", drawn(&pixels), [0.375, 1.0, 0.625, 1.0]);
-    }
+    let pixels = link("from a program", &program, &pixel, plain, &inputs);
+    assert_close("from a program", drawn(&pixels), [0.375, 1.0, 0.625, 1.0]);
 }
 
 /// What a pretransformed vertex passes on reaches the inputs of a program by semantic.
@@ -300,9 +291,7 @@ fn a_pretransformed_vertex_feeds_the_semantics_of_a_program() {
         }
         // The twin lets a colour outside zero to one through.
         inputs.set_attribute(2, [0.75, 0.5, 0.125, 1.0]);
-        let Some(pixels) = link("passed on", &vertex, &pixel, LINKED, &inputs) else {
-            return;
-        };
+        let pixels = link("passed on", &vertex, &pixel, LINKED, &inputs);
         // Each element has an attribute of its own from the fifteenth on, but
         // the second lies across the position. The first texture coordinate
         // has two lanes; what the others hold is open.
@@ -331,9 +320,7 @@ fn an_input_the_vertex_shader_does_not_write_reads_zero() {
             ..LINKED
         };
         let name = format!("linked {linked_input_mask:b}");
-        if agree(&name, &program, variant, &Inputs::new(4)).is_none() {
-            return;
-        }
+        agree(&name, &program, variant, &Inputs::new(4));
     }
 }
 
@@ -348,9 +335,8 @@ fn a_declaration_without_a_mask_has_every_lane() {
     let mut inputs = Inputs::new(3);
     let value = [0.25, 0.5, 0.75, 2.0];
     inputs.set_coordinate(0, value);
-    if let Some(pixels) = agree("no mask", &program, VariantKey::DEFAULT, &inputs) {
-        assert_close("no mask", pixels[0][0], value);
-    }
+    let pixels = agree("no mask", &program, VariantKey::DEFAULT, &inputs);
+    assert_close("no mask", pixels[0][0], value);
     let program = Program::vertex(3)
         .declare(DeclUsage::Position, 0, v(0).all())
         .declare(DeclUsage::Texcoord, 0, v(1).all())
@@ -377,19 +363,16 @@ fn a_ninth_extra_input_reads_zero() {
         color_out_mask: 0b11,
         ..VariantKey::DEFAULT
     };
-    if let Some(pixels) = agree("nine extras", &program, variant, &Inputs::new(3)) {
-        assert_eq!(pixels[1][0].map(f32::to_bits), [0; 4]);
-        assert_ne!(pixels[0][0].map(f32::to_bits), [0; 4]);
-    }
+    let pixels = agree("nine extras", &program, variant, &Inputs::new(3));
+    assert_eq!(pixels[1][0].map(f32::to_bits), [0; 4]);
+    assert_ne!(pixels[0][0].map(f32::to_bits), [0; 4]);
 }
 
 #[test]
 fn shared_and_moved_outputs_reach_their_members() {
     let program = packing_vertex_shader().parse();
     for seed in 1..5 {
-        if agree_vertex("packed", &program, PLAIN, &Inputs::new(seed)).is_none() {
-            return;
-        }
+        agree_vertex("packed", &program, PLAIN, &Inputs::new(seed));
     }
     let start = Program::vertex(3)
         .declare(DeclUsage::Position, 0, o(0).all())
@@ -454,9 +437,7 @@ fn shared_and_moved_outputs_reach_their_members() {
         ),
     ] {
         for seed in 1..3 {
-            if agree_vertex(name, &program.parse(), PLAIN, &Inputs::new(seed)).is_none() {
-                return;
-            }
+            agree_vertex(name, &program.parse(), PLAIN, &Inputs::new(seed));
         }
     }
 }
@@ -499,8 +480,6 @@ fn inputs_of_model_3_follow_their_declarations() {
             color_out_mask: 0b11,
             ..VariantKey::default()
         };
-        if agree(name, &program.parse(), variant, &Inputs::new(2)).is_none() {
-            return;
-        }
+        agree(name, &program.parse(), variant, &Inputs::new(2));
     }
 }

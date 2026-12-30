@@ -74,7 +74,7 @@ pub fn inputs() -> Inputs {
     inputs
 }
 
-fn drawn(name: &str, key: &FfPsKey) -> Option<[f32; 4]> {
+fn drawn(name: &str, key: &FfPsKey) -> [f32; 4] {
     color(name, key, VariantKey::default(), &inputs())
 }
 
@@ -123,9 +123,7 @@ fn each_operation_has_its_equation() {
         let first = select(D3DTA_CONSTANT);
         let second = textured(stage(op, arguments, op, arguments));
         let name = format!("operation {op}");
-        let Some(color) = drawn(&name, &cascade([first, second])) else {
-            return;
-        };
+        let color = drawn(&name, &cascade([first, second]));
         assert_close(&name, color, expected);
     }
 }
@@ -146,9 +144,7 @@ fn the_alpha_of_an_argument_has_its_modifiers() {
     ] {
         let key = cascade([stage(op, arguments, D3DTOP_SELECTARG1, current)]);
         let name = format!("complement, operation {op}");
-        let Some(color) = drawn(&name, &key) else {
-            return;
-        };
+        let color = drawn(&name, &key);
         assert_close(&name, color, expected);
     }
 }
@@ -171,9 +167,7 @@ fn a_dot_product_writes_every_lane() {
             let arguments = [D3DTA_SPECULAR, D3DTA_TFACTOR, D3DTA_CURRENT];
             let key = cascade([stage(D3DTOP_DOTPRODUCT3, arguments, alpha_op, arguments)]);
             let name = format!("{specular:?} {factor:?} alpha {alpha_op}");
-            let Some(color) = color(&name, &key, VariantKey::default(), &inputs) else {
-                return;
-            };
+            let color = color(&name, &key, VariantKey::default(), &inputs);
             assert_close(&name, color, [expected; 4]);
         }
     }
@@ -197,9 +191,7 @@ fn a_dot_product_of_the_alpha_reads_the_colors() {
         D3DTOP_DOTPRODUCT3,
         arguments,
     )]);
-    let Some(color) = drawn("alpha", &key) else {
-        return;
-    };
+    let color = drawn("alpha", &key);
     assert_close("alpha", color, [DIFFUSE[0], DIFFUSE[1], DIFFUSE[2], 0.25]);
 }
 
@@ -246,9 +238,7 @@ fn each_argument_has_its_source_and_modifiers() {
                 let second = textured(stage(op, arguments, op, arguments));
                 let name = format!("argument {argument:#x} of operation {op}");
                 let key = cascade([first, second]);
-                let Some(color) = color(&name, &key, VariantKey::default(), &inputs) else {
-                    return;
-                };
+                let color = color(&name, &key, VariantKey::default(), &inputs);
                 assert_close(&name, color, expected);
             }
         }
@@ -273,9 +263,7 @@ fn eight_stages_add_their_own_constants() {
             key.stages[count].color_op = byte(D3DTOP_DISABLE);
         }
         let name = format!("{count} stages");
-        let Some(color) = color(&name, &key, VariantKey::default(), &inputs) else {
-            return;
-        };
+        let color = color(&name, &key, VariantKey::default(), &inputs);
         let alpha = f32::from(u8::try_from(count).expect("at most eight")) / 16.0 + 0.5;
         assert_close(&name, color, [sum / 64.0, sum / 128.0, 0.0, alpha.min(1.0)]);
     }
@@ -288,22 +276,16 @@ fn a_stage_writes_the_register_it_names() {
     keep.set_result(FfStageResult::Temp);
     let arguments = [D3DTA_TEMP, D3DTA_CURRENT, D3DTA_CURRENT];
     let add = stage(D3DTOP_ADD, arguments, D3DTOP_SELECTARG1, arguments);
-    let Some(color) = drawn("temp", &cascade([keep, add])) else {
-        return;
-    };
+    let color = drawn("temp", &cascade([keep, add]));
     assert_close("temp", color, [0.9375, 0.625, 1.0, 0.5]);
 
     // A temporary register at the end of the cascade is not the result.
-    let Some(color) = drawn("last", &cascade([select(D3DTA_TFACTOR), keep])) else {
-        return;
-    };
+    let color = drawn("last", &cascade([select(D3DTA_TFACTOR), keep]));
     assert_close("last", color, FACTOR);
 
     // Without an alpha operation the register keeps its own alpha, which starts at zero.
     keep.alpha_op = byte(D3DTOP_DISABLE);
-    let Some(color) = drawn("kept", &cascade([keep, select(D3DTA_TEMP)])) else {
-        return;
-    };
+    let color = drawn("kept", &cascade([keep, select(D3DTA_TEMP)]));
     assert_close("kept", color, [SPECULAR[0], SPECULAR[1], SPECULAR[2], 0.0]);
 }
 
@@ -319,17 +301,13 @@ fn a_stage_reads_its_register_before_it_writes() {
         D3DTOP_ADD,
         alpha_arguments,
     );
-    let Some(color) = drawn("current", &cascade([both])) else {
-        return;
-    };
+    let color = drawn("current", &cascade([both]));
     let expected = [0.1875 * 0.25, 0.375 * 0.5, 0.625 * 0.125, 0.25 + 0.125];
     assert_close("current", color, expected);
 
     // Without an alpha operation the alpha of the register stays.
     both.alpha_op = byte(D3DTOP_DISABLE);
-    let Some(color) = drawn("no alpha operation", &cascade([both])) else {
-        return;
-    };
+    let color = drawn("no alpha operation", &cascade([both]));
     let [red, green, blue, _] = expected;
     assert_close("no alpha operation", color, [red, green, blue, 0.25]);
 }
@@ -347,9 +325,7 @@ fn the_channels_are_apart() {
             D3DTA_DIFFUSE | D3DTA_COMPLEMENT,
         ],
     );
-    let Some(color) = drawn("channels", &cascade([split])) else {
-        return;
-    };
+    let color = drawn("channels", &cascade([split]));
     let expected = [
         products([(0.25, 0.75), (0.75, 0.1875)]),
         products([(0.5, 0.25), (0.5, 0.375)]),
@@ -369,9 +345,7 @@ fn a_blend_by_a_missing_texture_leaves_the_second_argument() {
     ] {
         let name = format!("missing, operation {op}");
         let key = cascade([stage(op, arguments, op, arguments)]);
-        let Some(color) = drawn(&name, &key) else {
-            return;
-        };
+        let color = drawn(&name, &key);
         assert_close(&name, color, expected);
     }
 }
@@ -381,8 +355,6 @@ fn a_blend_by_a_missing_texture_leaves_the_second_argument() {
 fn a_missing_texture_selects_the_current_register() {
     let arguments = [D3DTA_TEXTURE, D3DTA_SPECULAR, D3DTA_CURRENT];
     let modulate = stage(D3DTOP_MODULATE, arguments, D3DTOP_SELECTARG2, arguments);
-    let Some(color) = drawn("missing", &cascade([select(D3DTA_TFACTOR), modulate])) else {
-        return;
-    };
+    let color = drawn("missing", &cascade([select(D3DTA_TFACTOR), modulate]));
     assert_close("missing", color, [0.25, 0.5, 0.125, 0.5]);
 }

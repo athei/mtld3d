@@ -66,19 +66,14 @@ fn shown(program: Program, index: u32) -> Program {
     program.op(MOV, r(0).all(), &[a(index).read()])
 }
 
-/// The first pixel, equal in both shaders; `None` without a Metal device.
-fn drawn(name: &str, program: &Program, variant: VariantKey, inputs: &Inputs) -> Option<[f32; 4]> {
-    let targets = agree(name, &program.parse(), variant, inputs)?;
-    Some(targets[0][0])
+/// The first pixel, equal in both shaders.
+fn drawn(name: &str, program: &Program, variant: VariantKey, inputs: &Inputs) -> [f32; 4] {
+    let targets = agree(name, &program.parse(), variant, inputs);
+    targets[0][0]
 }
 
 /// Draw a sample of stage 0 and judge it by a `ps_2_0` shader that samples the same.
-fn sampled(
-    name: &str,
-    program: &Program,
-    variant: VariantKey,
-    inputs: &Inputs,
-) -> Option<[f32; 4]> {
+fn sampled(name: &str, program: &Program, variant: VariantKey, inputs: &Inputs) -> [f32; 4] {
     let is_projected = variant.tt_projected_mask != 0 && program.parse().minor < 4;
     let control = if is_projected { PROJECTED } else { 0 };
     let equal = Program::pixel(2)
@@ -86,16 +81,16 @@ fn sampled(
         .sampler(0, TextureType::Texture2D)
         .op(TEXLD | control, r(0).all(), &[a(0).read(), s(0).read()])
         .op(MOV, oc(0).all(), &[r(0).read()]);
-    let targets = agree(name, &program.parse(), variant, inputs)?;
+    let targets = agree(name, &program.parse(), variant, inputs);
     reference::assert_pixels(name, &equal.parse(), variant, inputs, &targets);
-    Some(targets[0][0])
+    targets[0][0]
 }
 
 /// The pixels of the AIR shader, whatever the twin draws.
-fn pixels(name: &str, program: &Program, variant: VariantKey, inputs: &Inputs) -> Option<Pixels> {
+fn pixels(name: &str, program: &Program, variant: VariantKey, inputs: &Inputs) -> Pixels {
     let comparison = scene::compare_pixel(&mut Emitter::new(), &program.parse(), variant, inputs);
-    let comparison = comparison.unwrap_or_else(|error| panic!("{name}: {error:?}"))?;
-    Some(comparison.air)
+    let comparison = comparison.unwrap_or_else(|error| panic!("{name}: {error:?}"));
+    comparison.air
 }
 
 #[test]
@@ -105,13 +100,9 @@ fn tex_samples_the_stage_of_its_register() {
     for minor in 1..=3 {
         let program = shown(Program::pixel_1(minor).op(TEXLD, a(1).all(), &[]), 1);
         let variant = VariantKey::default();
-        let Some(color) = drawn("tex", &program, variant, &inputs) else {
-            return;
-        };
+        let color = drawn("tex", &program, variant, &inputs);
         assert_close("tex", color, texel(0.6875, 0.875));
-        let Some(color) = drawn("tex of a volume", &program, volume(1), &inputs) else {
-            return;
-        };
+        let color = drawn("tex of a volume", &program, volume(1), &inputs);
         assert_close("tex of a volume", color, [5.0, 3.0, 1.0, 0.0]);
     }
 }
@@ -133,9 +124,7 @@ fn a_partial_write_keeps_the_texel() {
                 &[c(0).read()],
             );
             let program = shown(program, 0);
-            let Some(color) = drawn("partial", &program, VariantKey::default(), &inputs) else {
-                return;
-            };
+            let color = drawn("partial", &program, VariantKey::default(), &inputs);
             assert_close("partial", color, expected);
         }
     }
@@ -147,9 +136,7 @@ fn texld_samples_at_the_register_it_names() {
     let inputs = inputs(&[[0.3125, 0.375, 0.75, 1.0], [1.25, 1.75, 0.0, 2.0]]);
     let program = Program::pixel_1(4).op(TEXLD, r(0).all(), &[a(0).read()]);
     let variant = VariantKey::default();
-    let Some(color) = drawn("texld", &program, variant, &inputs) else {
-        return;
-    };
+    let color = drawn("texld", &program, variant, &inputs);
     assert_close("texld", color, texel(0.3125, 0.375));
 
     let program = Program::pixel_1(4).op(
@@ -157,9 +144,7 @@ fn texld_samples_at_the_register_it_names() {
         r(0).all(),
         &[a(1).swizzle([0, 1, 3, 3]).modifier(BY_W)],
     );
-    let Some(color) = drawn("texld _dw", &program, variant, &inputs) else {
-        return;
-    };
+    let color = drawn("texld _dw", &program, variant, &inputs);
     assert_close("texld _dw", color, texel(0.625, 0.875));
 
     let program = Program::pixel_1(4)
@@ -167,9 +152,7 @@ fn texld_samples_at_the_register_it_names() {
         .bare(PHASE, &[])
         .op(TEXLD, r(2).all(), &[r(1).read()])
         .op(MOV, r(0).all(), &[r(2).read()]);
-    let Some(color) = drawn("dependent texld", &program, volume(2), &inputs) else {
-        return;
-    };
+    let color = drawn("dependent texld", &program, volume(2), &inputs);
     let [x, y, z, _] = texel(0.3125, 0.375);
     assert_close("dependent texld", color, volume_texel(x, y, z));
 }
@@ -223,9 +206,7 @@ fn a_projected_stage_divides_its_coordinate() {
             texel(0.75, 0.25),
         ),
     ] {
-        let Some(color) = drawn(name, &program, variant, &inputs) else {
-            return;
-        };
+        let color = drawn(name, &program, variant, &inputs);
         assert_close(name, color, expected);
     }
 }
@@ -241,13 +222,9 @@ fn a_depth_texture_compares() {
                 ..VariantKey::default()
             };
             let program = shown(Program::pixel_1(1).op(TEXLD, a(0).all(), &[]), 0);
-            if sampled("tex", &program, variant, &inputs(&[coordinate])).is_none() {
-                return;
-            }
+            sampled("tex", &program, variant, &inputs(&[coordinate]));
             let program = Program::pixel_1(4).op(TEXLD, r(0).all(), &[a(0).read()]);
-            if sampled("texld", &program, variant, &inputs(&[coordinate])).is_none() {
-                return;
-            }
+            sampled("texld", &program, variant, &inputs(&[coordinate]));
         }
     }
 }
@@ -276,9 +253,9 @@ fn a_sample_has_the_state_of_its_slot() {
     let tex = shown(Program::pixel_1(1).op(TEXLD, a(0).all(), &[]), 0);
     let texld = Program::pixel_1(4).op(TEXLD, r(0).all(), &[a(0).read()]);
     let first = |variant, seed| {
-        let result = sampled("state", &tex, variant, &Inputs::new(seed))?;
-        sampled("state", &texld, variant, &Inputs::new(seed))?;
-        Some(result)
+        let result = sampled("state", &tex, variant, &Inputs::new(seed));
+        sampled("state", &texld, variant, &Inputs::new(seed));
+        result
     };
     for (name, variant, other) in [
         ("bias", biased, plain),
@@ -288,9 +265,7 @@ fn a_sample_has_the_state_of_its_slot() {
     ] {
         let mut is_other = false;
         for seed in 1..5 {
-            let (Some(result), Some(other)) = (first(variant, seed), first(other, seed)) else {
-                return;
-            };
+            let [result, other] = [variant, other].map(|variant| first(variant, seed));
             is_other |= result.map(f32::to_bits) != other.map(f32::to_bits);
         }
         assert!(is_other, "{name}: the state changes nothing");
@@ -308,9 +283,7 @@ fn a_coordinate_as_colour() {
     };
     for minor in 1..=3 {
         let program = shown(Program::pixel_1(minor).op(TEXCOORD, a(0).all(), &[]), 0);
-        let Some(color) = drawn("texcoord", &program, variant, &inputs) else {
-            return;
-        };
+        let color = drawn("texcoord", &program, variant, &inputs);
         assert_close("texcoord", color, [1.0, 0.0, 0.25, 1.0]);
     }
     let program = Program::pixel_1(4).op(MOV, r(0).all(), &[c(0).read()]).op(
@@ -318,9 +291,7 @@ fn a_coordinate_as_colour() {
         r(0).write(RGB),
         &[a(0).read()],
     );
-    let Some(color) = drawn("texcrd", &program, variant, &inputs) else {
-        return;
-    };
+    let color = drawn("texcrd", &program, variant, &inputs);
     assert_close("texcrd", color, [1.5, -0.5, 0.25, 0.125]);
 }
 
@@ -361,9 +332,7 @@ fn texkill_tests_the_first_three_lanes() {
             ),
         ] {
             let variant = VariantKey::default();
-            let Some(targets) = pixels(name, &finish(program), variant, &inputs) else {
-                return;
-            };
+            let targets = pixels(name, &finish(program), variant, &inputs);
             let result = targets[0][0][3].to_bits() != CLEAR.to_bits();
             assert_eq!(result, is_drawn, "{name}: {coordinate:?}");
         }
@@ -398,9 +367,7 @@ fn texbem_moves_the_coordinate() {
             ..VariantKey::default()
         };
         let inputs = with_bump(inputs(&[offset, coordinate]), 1);
-        let Some(color) = drawn(name, &program, variant, &inputs) else {
-            return;
-        };
+        let color = drawn(name, &program, variant, &inputs);
         assert_close(name, color, texel(0.4375, 0.375));
     }
 }
@@ -421,9 +388,7 @@ fn texbem_takes_the_matrix_of_its_stage() {
         let mut inputs = with_bump(inputs(&[[0.5, 0.25, 0.5, 1.0]]), stage);
         inputs.set_coordinate(stage, [0.0625, 0.125, 0.0, 1.0]);
         let name = format!("stage {stage}");
-        let Some(color) = drawn(&name, &program, VariantKey::default(), &inputs) else {
-            return;
-        };
+        let color = drawn(&name, &program, VariantKey::default(), &inputs);
         assert_close(&name, color, texel(0.4375, 0.375));
     }
 }
@@ -461,9 +426,7 @@ fn texbem_moves_a_coordinate_projected_by_zero() {
     };
     let coordinates = [[0.625, 0.375, 0.0, 1.0], [0.75, 0.5, 0.0, 0.0]];
     let inputs = with_bump(inputs(&coordinates), 1);
-    let Some(color) = drawn("texbem", &program, variant, &inputs) else {
-        return;
-    };
+    let color = drawn("texbem", &program, variant, &inputs);
     assert_close("texbem", color, texel(0.531_25, 0.343_75));
 }
 
@@ -479,9 +442,7 @@ fn texbeml_scales_by_the_luminance() {
     let coordinates = [[0.5, 0.25, 0.5, 1.0], [0.0625, 0.125, 0.0, 1.0]];
     let inputs = with_bump(inputs(&coordinates), 1);
     let variant = VariantKey::default();
-    let Some(targets) = pixels("texbeml", &program, variant, &inputs) else {
-        return;
-    };
+    let targets = pixels("texbeml", &program, variant, &inputs);
     let expected = texel(0.4375, 0.375).map(|lane| lane * 1.75);
     assert_close("texbeml", targets[0][0], expected);
 }
@@ -496,9 +457,7 @@ fn bem_computes_a_coordinate() {
         .op(MOV, r(2).all(), &[c(0).read()])
         .op(BEM, r(2).write(0b0011), &[c(0).read(), r(1).read()])
         .op(MOV, r(0).all(), &[r(2).read()]);
-    let Some(color) = drawn("bem", &program, VariantKey::default(), &inputs) else {
-        return;
-    };
+    let color = drawn("bem", &program, VariantKey::default(), &inputs);
     assert_close("bem", color, [0.4375, 0.375, 0.75, 1.0]);
 }
 
@@ -543,9 +502,7 @@ fn a_colour_as_coordinate() {
             volume_texel(red, green, blue),
         ),
     ] {
-        let Some(color) = drawn(name, &program, variant, &inputs) else {
-            return;
-        };
+        let color = drawn(name, &program, variant, &inputs);
         assert_close(name, color, expected);
     }
 }
@@ -607,9 +564,7 @@ fn a_matrix_makes_the_coordinate() {
             texel(u, 0.0),
         ),
     ] {
-        let Some(color) = drawn(name, program, variant, &inputs) else {
-            return;
-        };
+        let color = drawn(name, program, variant, &inputs);
         assert_close(name, color, expected);
     }
     inputs.set_coordinate(0, [0.75, 0.625, 0.875, 1.0]);
@@ -620,9 +575,7 @@ fn a_matrix_makes_the_coordinate() {
             .op(TEXM3X2TEX, a(2).all(), &[a(0).read().modifier(SIGNED)]),
         2,
     );
-    let Some(color) = drawn("_bx2", &signed, plain, &inputs) else {
-        return;
-    };
+    let color = drawn("_bx2", &signed, plain, &inputs);
     assert_close("_bx2", color, texel(u, v));
 }
 
@@ -651,9 +604,7 @@ fn cnd_chooses_an_infinite_product() {
         (c(0).lane(3), [f32::INFINITY; 4]),
         (c(0).lane(0), [0.25, 0.5, 0.75, 1.0]),
     ] {
-        let Some(targets) = pixels("cnd", &program(alpha), variant, &inputs) else {
-            return;
-        };
+        let targets = pixels("cnd", &program(alpha), variant, &inputs);
         assert_eq!(targets[0][0], expected);
     }
 }
@@ -677,16 +628,12 @@ fn a_matrix_reflects_the_eye() {
         ("texm3x3spec", spec, reflected([0.75, -0.5, 1.0])),
         ("texm3x3vspec", vspec, reflected([0.75, -0.5, 1.0])),
     ] {
-        let Some(color) = drawn(name, &shown(program, 3), volume(3), &inputs) else {
-            return;
-        };
+        let color = drawn(name, &shown(program, 3), volume(3), &inputs);
         assert_close(name, color, expected);
     }
     inputs.set(0, [-0.25, 1.0, 0.5, 0.0]);
     let spec = transformed(1, &[pads[0], pads[1], TEXM3X3SPEC], &[c(0).read()]);
-    let Some(color) = drawn("other eye", &shown(spec, 3), volume(3), &inputs) else {
-        return;
-    };
+    let color = drawn("other eye", &shown(spec, 3), volume(3), &inputs);
     assert_close("other eye", color, reflected([-0.25, 1.0, 0.5]));
 }
 
@@ -710,9 +657,7 @@ fn texm3x2depth_replaces_the_depth() {
             [second, 9.0, 9.0, 9.0],
         ]);
         let name = format!("{first} by {second}");
-        let Some(targets) = pixels(&name, &program, VariantKey::default(), &inputs) else {
-            return;
-        };
+        let targets = pixels(&name, &program, VariantKey::default(), &inputs);
         let depth = targets[4][0][0];
         assert!(is_close(depth, expected), "{name}: {depth}, not {expected}");
     }
@@ -737,9 +682,7 @@ fn texdepth_replaces_the_depth() {
     ] {
         let inputs = inputs(&[[first, second, 9.0, 9.0]]);
         let name = format!("{first} by {second}");
-        let Some(targets) = pixels(&name, &program, VariantKey::default(), &inputs) else {
-            return;
-        };
+        let targets = pixels(&name, &program, VariantKey::default(), &inputs);
         let depth = targets[4][0][0];
         assert!(is_close(depth, expected), "{name}: {depth}, not {expected}");
     }

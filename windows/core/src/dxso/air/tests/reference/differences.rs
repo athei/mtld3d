@@ -21,15 +21,15 @@ const KEPT: usize = 26;
 /// A constant whose first three lanes are zero.
 const FLAT: usize = 27;
 
-/// Draw a pixel shader of model 3 and judge it. `None` without a Metal device.
-fn judge(name: &str, program: &Program, options: Options) -> Option<Judgement> {
+/// Draw a pixel shader of model 3 and judge it.
+fn judge(name: &str, program: &Program, options: Options) -> Judgement {
     let program = program.parse();
     let mut inputs = Inputs::new(3);
     inputs.set(KEPT, [1.0; 4]);
     inputs.set(FLAT, [0.0, 0.0, 0.0, 0.75]);
     let variant = VariantKey::default();
     let pixels = scene::draw_pixel(&mut Emitter::new(), &program, variant, &inputs);
-    let pixels = pixels.unwrap_or_else(|error| panic!("{name}: {error:?}"))?;
+    let pixels = pixels.unwrap_or_else(|error| panic!("{name}: {error:?}"));
     let call = Call {
         program: &program,
         inputs: &inputs,
@@ -40,12 +40,11 @@ fn judge(name: &str, program: &Program, options: Options) -> Option<Judgement> {
 
 /// Fail once a shader draws what D3D9 defines.
 fn assert_differs(name: &str, program: &Program, options: Options) {
-    if let Some(judgement) = judge(name, program, options) {
-        assert!(
-            !judgement.failures.is_empty(),
-            "{name} follows D3D9 now, so remove this entry and what names it"
-        );
-    }
+    let judgement = judge(name, program, options);
+    assert!(
+        !judgement.failures.is_empty(),
+        "{name} follows D3D9 now, so remove this entry and what names it"
+    );
 }
 
 fn start() -> Program {
@@ -119,9 +118,7 @@ fn nrm_without_a_length_gives_the_last_lane_one_of_two_values() {
         let program = program.op(MOV, oc(0).all(), &[r(0).read()]);
         let judgements = [Options::empty(), Options::LARGEST_LENGTH]
             .map(|options| judge(name, &program, options));
-        let [Some(kept), Some(enlarged)] = judgements else {
-            return;
-        };
+        let [kept, enlarged] = judgements;
         // One of them fails, so neither expects just anything.
         assert!(
             kept.failures.is_empty() != enlarged.failures.is_empty(),

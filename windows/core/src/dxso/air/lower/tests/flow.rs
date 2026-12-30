@@ -51,14 +51,14 @@ fn shown(program: &Program) -> DxsoProgram {
 }
 
 /// Draw a shader and its twin, and hold the first against D3D9.
-fn draw(name: &str, program: &Program, inputs: &Inputs) -> Option<scene::Comparison> {
-    let comparison = draw_open(name, program, inputs)?;
+fn draw(name: &str, program: &Program, inputs: &Inputs) -> scene::Comparison {
+    let comparison = draw_open(name, program, inputs);
     reference::assert_pixels(name, &shown(program), two_colors(), inputs, &comparison.air);
-    Some(comparison)
+    comparison
 }
 
 /// As [`draw`], for a shader D3D9 refuses or leaves open.
-fn draw_open(name: &str, program: &Program, inputs: &Inputs) -> Option<scene::Comparison> {
+fn draw_open(name: &str, program: &Program, inputs: &Inputs) -> scene::Comparison {
     let program = shown(program);
     let result = scene::compare_pixel(&mut Emitter::new(), &program, two_colors(), inputs);
     result.unwrap_or_else(|error| panic!("{name}: {error:?}"))
@@ -89,9 +89,7 @@ fn run(
     paths: u32,
     expected: impl Fn([f32; 4]) -> (u32, [f32; 4]),
 ) {
-    let Some(comparison) = draw(name, program, inputs) else {
-        return;
-    };
+    let comparison = draw(name, program, inputs);
     assert_agreement(&comparison, name);
     let taken = check(name, &comparison.air, expected);
     assert_eq!(taken, paths, "{name}: the paths of the pixels");
@@ -170,9 +168,7 @@ fn a_comparison_of_constants_chooses_one_side() {
             let name = format!("ifc {} against lane {lane}", compare >> 16);
             // D3D9 does not say how a comparison with NaN ends.
             let draw = if lane == 2 { draw_open } else { draw };
-            let Some(comparison) = draw(&name, &program, &inputs) else {
-                return;
-            };
+            let comparison = draw(&name, &program, &inputs);
             assert_agreement(&comparison, &name);
             let taken = check(&name, &comparison.air, |_| chosen(holds));
             assert_eq!(taken, 1 << u32::from(holds), "{name}");
@@ -274,9 +270,7 @@ fn outputs_and_the_predicate_merge_like_registers() {
         .bare(ENDIF, &[])
         .op_if(P0.read(), MOV, oc(1).all(), &[c(1).read()])
         .op(MOV, oc(1).write(0b1000), &[v(0).lane(0)]);
-    let Some(pixels) = agree("outputs", &program.parse(), two_colors(), &inputs()) else {
-        return;
-    };
+    let pixels = agree("outputs", &program.parse(), two_colors(), &inputs());
     let mut sides = [0; 2];
     let [colors, others] = [&pixels[0], &pixels[1]];
     let depths = pixels.last().expect("the depth");
@@ -354,9 +348,7 @@ fn a_loop_runs_as_often_as_its_constant_says_up_to_255() {
             let defined = counting(start().define_int(3, [count, 0, 1, 0]), opcode, int(3));
             for program in [given, defined] {
                 let name = format!("{count} rounds");
-                let Some(comparison) = draw(&name, &program, &inputs) else {
-                    return;
-                };
+                let comparison = draw(&name, &program, &inputs);
                 if count <= 255 {
                     assert_agreement(&comparison, &name);
                 }
@@ -374,9 +366,7 @@ fn the_bound_of_a_loop_is_its_own() {
     inputs.ints[3] = [300, 0, 0, 0];
     inputs.ints[4] = [2, 0, 0, 0];
     let program = counting(start().bare(REP, &[int(4).read()]), REP, int(3)).bare(ENDREP, &[]);
-    let Some(comparison) = draw("nested", &program, &inputs) else {
-        return;
-    };
+    let comparison = draw("nested", &program, &inputs);
     let taken = check("nested", &comparison.air, |_| (0, [510.0; 4]));
     assert_eq!(taken, 1);
 }
@@ -448,9 +438,7 @@ fn a_loop_of_constants_alone_gives_what_its_rounds_say() {
                 .op(MAD, r(0).all(), &[AL.read(), AL.read(), row])
                 .bare(ENDLOOP, &[]);
             let name = format!("{count} rounds from {first} by {step} beside {definitions:?}");
-            let Some(comparison) = draw(&name, &program, &inputs) else {
-                return;
-            };
+            let comparison = draw(&name, &program, &inputs);
             let last = first + (count - 1) * step;
             let is_defined = definitions.contains(&u32::try_from(24 + last).expect("a row"));
             let number = f32::from(i8::try_from(last).expect("small"));
@@ -514,9 +502,7 @@ fn metal_compiles_a_loop_of_constants_alone() {
     ] {
         inputs.bools = bools;
         let result = scene::compare_pixel(&mut Emitter::new(), &program, variant, &inputs);
-        let Some(comparison) = result.expect("AIR") else {
-            return;
-        };
+        let comparison = result.expect("AIR");
         let [colors, others] = [&comparison.air[0], &comparison.air[1]];
         let drawn = colors.iter().zip(others);
         let mut drawn = drawn.filter(|(color, _)| color[0].to_bits() != CLEAR.to_bits());
@@ -638,9 +624,7 @@ fn a_loop_takes_the_lanes_its_operand_names() {
         .op(ADD, r(0).write(1), &[r(0).read(), c(1).read()])
         .op(ADD, r(0).write(2), &[r(0).read(), AL.read()])
         .bare(ENDLOOP, &[]);
-    let Some(comparison) = draw_open("lanes", &program, &inputs) else {
-        return;
-    };
+    let comparison = draw_open("lanes", &program, &inputs);
     let taken = check("lanes", &comparison.air, |_| (0, [2.0, 13.0, 0.0, 0.0]));
     assert_eq!(taken, 1);
 }
@@ -658,9 +642,7 @@ fn a_number_as_condition_holds_unless_it_is_zero() {
         (not(c(0).lane(0)), true),
     ] {
         let program = choice(start(), IF, &sources);
-        let Some(comparison) = draw_open("number", &program, &inputs()) else {
-            return;
-        };
+        let comparison = draw_open("number", &program, &inputs());
         let taken = check("number", &comparison.air, |_| chosen(holds));
         assert_eq!(taken, 1 << u32::from(holds));
     }
@@ -685,9 +667,7 @@ fn a_loop_carries_the_lanes_of_labels_far_apart() {
             .op(ADD, r(0).write(1 + at / 33), &[r(0).read(), c(1).read()])
             .bare(RET, &[])
     });
-    let Some(pixels) = agree("labels", &program.parse(), two_colors(), &inputs) else {
-        return;
-    };
+    let pixels = agree("labels", &program.parse(), two_colors(), &inputs);
     let taken = check("labels", &pixels, |_| (0, [3.0, 3.0, 0.0, 0.0]));
     assert_eq!(taken, 1);
 }
@@ -704,9 +684,7 @@ fn an_address_nothing_wrote_is_zero() {
         .op(MOV, ot(0).all(), &[c(18).relative(a(0), 0)]);
     let mut inputs = inputs();
     inputs.bools = 0;
-    let Some(targets) = agree_vertex("a0", &shader.parse(), PLAIN, &inputs) else {
-        return;
-    };
+    let targets = agree_vertex("a0", &shader.parse(), PLAIN, &inputs);
     let drawn = targets[2].iter().step_by(8);
     let mut drawn = drawn.filter(|color| color[0].to_bits() != CLEAR.to_bits());
     assert_close("a0", *drawn.next().expect("a point"), [2.0, 4.0, -2.0, 1.0]);
@@ -779,10 +757,9 @@ fn the_loop_counter_selects_an_input() {
     let variant = VariantKey::default();
     let result =
         scene::compare_pixel_with(&mut Emitter::new(), [relative, named], variant, &inputs);
-    if let Some(comparison) = result.expect("AIR") {
-        assert_agreement(&comparison, "v[aL]");
-        reference::assert_pixels("v[aL]", relative, variant, &inputs, &comparison.air);
-    }
+    let comparison = result.expect("AIR");
+    assert_agreement(&comparison, "v[aL]");
+    reference::assert_pixels("v[aL]", relative, variant, &inputs, &comparison.air);
 }
 
 /// Only the number of the round cannot overflow: `aL`, its step and `a0` come from the draw.
@@ -963,9 +940,7 @@ fn a_loop_carries_every_lane_its_body_can_write() {
         .op(ADD, r(0).write(4), &[r(0).read(), c(1).read()])
         .bare(CALL, &[label(4).read()])
         .bare(RET, &[]);
-    let Some(pixels) = agree("carried", &program.parse(), two_colors(), &inputs) else {
-        return;
-    };
+    let pixels = agree("carried", &program.parse(), two_colors(), &inputs);
     let paths = check("carried", &pixels, |[x, y, ..]| {
         let [on_x, on_y] = [x < 0.0, y < 0.0].map(|holds| f32::from(u8::from(holds)));
         let calls = 3.0 + on_x;
@@ -994,10 +969,8 @@ fn texkill_ends_only_the_pixels_that_reach_it() {
         .op(TEXKILL, v(0).write(2), &[])
         .bare(ENDREP, &[]);
     for (name, program) in [("if", program), ("rep", looped)] {
-        let everywhere = draw(name, &start(), &inputs);
-        let Some((some, all)) = draw(name, &program, &inputs).zip(everywhere) else {
-            return;
-        };
+        let all = draw(name, &start(), &inputs);
+        let some = draw(name, &program, &inputs);
         assert_agreement(&some, name);
         let mut seen = [0; 3];
         for (&result, &input) in some.air[1].iter().zip(&all.air[1]) {
@@ -1046,9 +1019,7 @@ fn samples_in_a_branch_give_what_the_twin_samples() {
                     .op(ADD, r(0).all(), &[r(0).read(), r(2).read()])
                     .bare(ENDREP, &[]);
                 let name = format!("{name}, {sample}, texkill {kills}");
-                let Some(comparison) = draw(&name, &program, &inputs) else {
-                    return;
-                };
+                let comparison = draw(&name, &program, &inputs);
                 assert_agreement(&comparison, &name);
             }
         }
@@ -1082,9 +1053,7 @@ fn vertex_outputs_and_the_address_merge() {
         .op(MOV, o(1).all(), &[c(16).relative(a(0), 0)]);
     let mut inputs = inputs();
     inputs.ints[3] = [3, 0, 0, 0];
-    let Some(targets) = agree_vertex("merge", &shader.parse(), PLAIN, &inputs) else {
-        return;
-    };
+    let targets = agree_vertex("merge", &shader.parse(), PLAIN, &inputs);
     let mut seen = [0; 3];
     // The first column of a point shows both coordinates, behind the position and the fog depth.
     for pixel in (0..targets[0].len()).step_by(8) {
@@ -1128,8 +1097,6 @@ fn a_skipped_fog_write_counts_as_one() {
     };
     for holds in [false, true] {
         let program = shader(holds).parse();
-        if agree_vertex("fog", &program, PLAIN, &inputs()).is_none() {
-            return;
-        }
+        agree_vertex("fog", &program, PLAIN, &inputs());
     }
 }

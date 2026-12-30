@@ -439,14 +439,12 @@ fn drawn_pixel(target: &[[f32; 4]], tile: usize) -> Option<usize> {
 }
 
 /// Judge the AIR vertex stage of a state for some vertices.
-///
-/// `None` without a Metal device.
 pub fn judge_vertices(
     emitter: &mut Emitter,
     state: &vertex::State,
     layout: &Layout,
     vertices: &[Vertex],
-) -> Option<Judgement> {
+) -> Judgement {
     let (key, mut inputs) = vertex_call(state, layout);
     let air = emitter.fixed_vertex(&key).expect("the state has a stage");
     inputs.attributes = vertices
@@ -475,12 +473,12 @@ pub fn judge_vertices(
             &call,
         )
     };
-    let sizes = draw(&measuring_stage(&varyings), 1, &inputs)?;
+    let sizes = draw(&measuring_stage(&varyings), 1, &inputs);
     inputs.point[1..3].fill(PLACED);
-    let places = draw(&placing_stage(&varyings), 1, &inputs)?;
+    let places = draw(&placing_stage(&varyings), 1, &inputs);
     // A point wide enough to cover its tile from any place in it.
     inputs.point[1..3].fill(64.0);
-    let shown = draw(&showing_pixel_stage(&varyings), COLORS, &inputs)?;
+    let shown = draw(&showing_pixel_stage(&varyings), COLORS, &inputs);
     let names: Vec<_> = varyings.shown().collect();
     let mut judgement = Judgement::default();
     for (tile, vertex) in vertices.iter().enumerate() {
@@ -501,7 +499,7 @@ pub fn judge_vertices(
             judge_place(&mut judgement, state, &expected, tile, places[at]);
         }
     }
-    Some(judgement)
+    judgement
 }
 
 /// Judge the varyings of a vertex, which `shown` gives by their names if it is drawn.
@@ -736,13 +734,13 @@ impl Given {
 /// Judge the AIR pixel stage of a state for some pixels.
 ///
 /// As a point sprite every stage has the place within the point as its
-/// coordinate. `None` without a Metal device.
+/// coordinate.
 pub fn judge_pixels(
     emitter: &mut Emitter,
     state: &pixel::State,
     is_sprite: bool,
     pixels: &[Given],
-) -> Option<Judgement> {
+) -> Judgement {
     let (key, mut variant, inputs) = pixel_call(state);
     variant.flags.set(VariantFlags::POINT_SPRITE, is_sprite);
     let air = emitter
@@ -768,7 +766,7 @@ pub fn judge_pixels(
         &Source::Air(air.bytes()),
         &targets,
         &call,
-    )?;
+    );
     let mut judgement = Judgement::default();
     for (tile, given) in pixels.iter().enumerate() {
         // Another pixel of the point for every vertex.
@@ -788,5 +786,5 @@ pub fn judge_pixels(
             judgement.row(&|| of_pixel("color", tile), color, shown);
         }
     }
-    Some(judgement)
+    judgement
 }

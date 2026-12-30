@@ -39,9 +39,7 @@ fn a_position_goes_through_both_matrices() {
     ];
     set_matrix(&mut inputs, PROJECTION, projection);
     let key = showing(EYE_POSITION, FfVsFlags::empty());
-    let Some(vertex) = vertex("position", &key, &inputs) else {
-        return;
-    };
+    let vertex = vertex("position", &key, &inputs);
     assert_close("eye", vertex.get("texcoord0"), [12.0, 22.0, 42.0, 0.0]);
     let depth = 0.5;
     assert_close(
@@ -101,9 +99,7 @@ fn each_blend_count_implies_the_last_weight() {
             key.vertex_blend_count = count;
             key.declared_weights_count = count - 1;
             let name = format!("{flags:?} {count}");
-            let Some(vertex) = vertex(&name, &key, &inputs) else {
-                return;
-            };
+            let vertex = vertex(&name, &key, &inputs);
             assert_close(&name, vertex.get("texcoord0"), [x, 0.0, 5.0, 0.0]);
         }
     }
@@ -129,9 +125,7 @@ fn a_matrix_index_stays_in_the_palette() {
     ] {
         inputs.set_attribute(INDICES, [index; 4]);
         let name = format!("index {index}");
-        let Some(vertex) = vertex(&name, &key, &inputs) else {
-            return;
-        };
+        let vertex = vertex(&name, &key, &inputs);
         assert_close(&name, vertex.get("texcoord0"), [x, 0.0, 0.0, 0.0]);
     }
 }
@@ -150,18 +144,14 @@ fn a_normal_takes_the_inverse_of_the_matrix() {
     ];
     set_matrix(&mut inputs, EYE, matrix);
     let key = showing(EYE_NORMAL, FfVsFlags::HAS_NORMAL);
-    let Some(own) = vertex("normal", &key, &inputs) else {
-        return;
-    };
+    let own = vertex("normal", &key, &inputs);
     assert_close("normal", own.get("texcoord0"), [-1.0, 1.5, 4.0, 0.0]);
 
     let key = showing(
         EYE_NORMAL,
         FfVsFlags::HAS_NORMAL | FfVsFlags::NORMALIZE_NORMALS,
     );
-    let Some(unit) = vertex("unit normal", &key, &inputs) else {
-        return;
-    };
+    let unit = vertex("unit normal", &key, &inputs);
     let length = (1.0_f32 + 2.25 + 16.0).sqrt();
     assert_close(
         "unit normal",
@@ -185,9 +175,7 @@ fn a_projective_matrix_has_its_own_inverse() {
     set_matrix(&mut inputs, EYE, matrix);
     // The w of eye space is 2, and the vertex stays at the centre.
     let key = showing(EYE_NORMAL, FfVsFlags::HAS_NORMAL);
-    let Some(vertex) = vertex("projective", &key, &inputs) else {
-        return;
-    };
+    let vertex = vertex("projective", &key, &inputs);
     assert_close("projective", vertex.get("texcoord0"), [1.0, 2.0, 6.0, 0.0]);
 }
 
@@ -221,9 +209,7 @@ fn a_normal_takes_the_inverse_of_any_matrix() {
         ("mirror", scale([-2.0, 1.0, 1.0]), [-0.5, 2.0, 3.0, 0.0]),
     ] {
         set_matrix(&mut inputs, EYE, matrix);
-        let Some(vertex) = vertex(name, &key, &inputs) else {
-            return;
-        };
+        let vertex = vertex(name, &key, &inputs);
         assert_close(name, vertex.get("texcoord0"), expected);
     }
 }
@@ -242,9 +228,7 @@ fn a_tiny_matrix_has_an_inverse_down_to_a_limit() {
         }
         set_matrix(&mut inputs, EYE, matrix);
         let name = format!("determinant {determinant:e}");
-        let Some(vertex) = vertex(&name, &key, &inputs) else {
-            return;
-        };
+        let vertex = vertex(&name, &key, &inputs);
         let factor = if has_inverse { 1.0 / scale } else { scale };
         // The numbers of the second case are below the tolerance of a comparison.
         let normal = vertex.get("texcoord0").map(|lane| lane / factor);
@@ -261,9 +245,7 @@ fn a_singular_matrix_stands_for_its_inverse() {
     matrix[0] = [0.0, 5.0, 0.0, 0.0];
     set_matrix(&mut inputs, EYE, matrix);
     let key = showing(EYE_NORMAL, FfVsFlags::HAS_NORMAL);
-    let Some(vertex) = vertex("singular", &key, &inputs) else {
-        return;
-    };
+    let vertex = vertex("singular", &key, &inputs);
     assert_close("singular", vertex.get("texcoord0"), [10.0, 2.0, 3.0, 0.0]);
 }
 
@@ -282,9 +264,7 @@ fn a_blended_normal_takes_the_matrices() {
     let mut key = showing(EYE_NORMAL, FfVsFlags::HAS_NORMAL);
     key.vertex_blend_count = 2;
     key.declared_weights_count = 1;
-    let Some(vertex) = vertex("blended", &key, &inputs) else {
-        return;
-    };
+    let vertex = vertex("blended", &key, &inputs);
     let x = products([(0.25, 4.0), (0.75, 17.0)]);
     assert_close("blended", vertex.get("texcoord0"), [x, 0.5, 3.0, 0.0]);
 }
@@ -298,9 +278,7 @@ fn a_normal_of_zero_stays_zero() {
         EYE_NORMAL,
         FfVsFlags::HAS_NORMAL | FfVsFlags::NORMALIZE_NORMALS,
     );
-    let Some(vertex) = Vertex::of(&key, &inputs) else {
-        return;
-    };
+    let vertex = Vertex::of(&key, &inputs);
     assert_eq!(vertex.get("texcoord0"), [0.0; 4]);
 }
 
@@ -317,9 +295,7 @@ fn a_clip_plane_cuts_in_world_space() {
             for (count, is_drawn) in [(plane, true), (plane + 1, is_drawn)] {
                 let mut key = plain(FfVsFlags::empty());
                 key.clip_plane_count = count;
-                let Some(vertex) = Vertex::of(&key, &inputs) else {
-                    return;
-                };
+                let vertex = Vertex::of(&key, &inputs);
                 let name = format!("plane {plane} of {count} at {distance}");
                 assert_eq!(vertex.size > 0, is_drawn, "{name}");
             }
@@ -333,9 +309,7 @@ fn a_bias_leaves_a_vertex_on_the_near_plane() {
     let mut inputs = vertex_at([0.0; 3]);
     inputs.set(PROJECTION + 2, [0.0; 4]);
     inputs.fixup[4] = -0.125;
-    let Some(vertex) = vertex("near plane", &plain(FfVsFlags::empty()), &inputs) else {
-        return;
-    };
+    let vertex = vertex("near plane", &plain(FfVsFlags::empty()), &inputs);
     assert_eq!(vertex.get("position"), [0.0, 1.0, 0.0, 0.0]);
 }
 
@@ -350,9 +324,7 @@ fn a_pretransformed_vertex_lands_on_its_pixel() {
     inputs.set_attribute(COLORS + 1, [0.125, 0.0, 1.0, 0.5]);
     inputs.point[0] = 7.0;
     let key = plain(FfVsFlags::HAS_RHW | FfVsFlags::HAS_COLOR0 | FfVsFlags::HAS_COLOR1);
-    let Some(vertex) = vertex("screen", &key, &inputs) else {
-        return;
-    };
+    let vertex = vertex("screen", &key, &inputs);
     // The point of seven pixels has its centre at (10.5, 20.5), the centre of the pixel.
     assert_eq!((vertex.place, vertex.size), ([7, 17], 7));
     assert_close("position", vertex.get("position"), [0.25, 0.5, 0.0, 0.0]);
@@ -370,9 +342,7 @@ fn a_pretransformed_depth_is_limited_where_the_draw_asks() {
     for (clamp, depth) in [(1.0, 1.0), (0.0, 1.5)] {
         inputs.fixup[2] = clamp;
         let name = format!("clamp {clamp}");
-        let Some(vertex) = vertex(&name, &key, &inputs) else {
-            return;
-        };
+        let vertex = vertex(&name, &key, &inputs);
         assert_close(&name, vertex.get("position"), [depth, 1.0, 0.0, 0.0]);
     }
 }
@@ -397,9 +367,7 @@ fn a_pretransformed_vertex_keeps_its_coordinates() {
         key.tci[1] = tci_entry(0, 1);
         key.tt_flags = [3; 8];
         let name = format!("{size} lanes");
-        let Some(vertex) = vertex(&name, &key, &inputs) else {
-            return;
-        };
+        let vertex = vertex(&name, &key, &inputs);
         assert_close(&name, vertex.get("texcoord0"), expected);
         assert_close(&name, vertex.get("texcoord1"), [0.0; 4]);
     }
@@ -410,9 +378,7 @@ fn a_pretransformed_vertex_keeps_its_coordinates() {
 fn a_depth_bias_moves_the_vertex() {
     let mut inputs = vertex_at([0.0; 3]);
     inputs.fixup[4] = 0.125;
-    let Some(vertex) = vertex("bias", &plain(FfVsFlags::empty()), &inputs) else {
-        return;
-    };
+    let vertex = vertex("bias", &plain(FfVsFlags::empty()), &inputs);
     assert_close("bias", vertex.get("position"), [0.625, 1.0, 0.0, 0.0]);
     assert_close("fog", vertex.get("fog_z"), [0.5; 4]);
 }
@@ -446,9 +412,7 @@ fn a_position_has_the_bits_of_the_twin() {
             }
             let shader = VertexShader::Fixed(key);
             let comparison = scene::compare_vertex_shader(&mut emitter, &shader, false, &inputs);
-            let Some(comparison) = comparison.expect("a stage") else {
-                return;
-            };
+            let comparison = comparison.expect("a stage");
             let bits = |pixels: &scene::Pixels| -> Vec<_> {
                 let depth = pixels.last().expect("the depth");
                 depth.iter().map(|pixel| pixel[0].to_bits()).collect()

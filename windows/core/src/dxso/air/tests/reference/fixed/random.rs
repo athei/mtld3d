@@ -417,8 +417,8 @@ enum Half {
 }
 
 impl Half {
-    /// Judge the draw of a seed; the text is its state. `None` without a Metal device.
-    fn judge(&self, seed: u64) -> Option<(Judgement, String)> {
+    /// Judge the draw of a seed; the text is its state.
+    fn judge(&self, seed: u64) -> (Judgement, String) {
         let random = &mut Random::new(seed);
         let emitter = &mut Emitter::new();
         match self {
@@ -428,16 +428,16 @@ impl Half {
                 let vertices: Vec<_> = (0..VERTICES)
                     .map(|_| vertex(random, &state, &layout))
                     .collect();
-                let judgement = judge_vertices(emitter, &state, &layout, &vertices)?;
+                let judgement = judge_vertices(emitter, &state, &layout, &vertices);
                 state.world.truncate(1);
-                Some((judgement, format!("{layout:?}\n{state:?}")))
+                (judgement, format!("{layout:?}\n{state:?}"))
             }
             Self::Pixel => {
                 let is_sprite = once_in(random, 6);
                 let state = pixel_state(random, is_sprite);
                 let pixels: Vec<_> = (0..VERTICES).map(|_| given(random)).collect();
-                let judgement = judge_pixels(emitter, &state, is_sprite, &pixels)?;
-                Some((judgement, format!("sprite {is_sprite} {state:?}")))
+                let judgement = judge_pixels(emitter, &state, is_sprite, &pixels);
+                (judgement, format!("sprite {is_sprite} {state:?}"))
             }
         }
     }
@@ -449,9 +449,7 @@ fn check(half: &Half, seeds: Range<u64>) {
     let mut failing = Vec::new();
     let mut shown = Vec::new();
     for seed in seeds {
-        let Some((judgement, state)) = half.judge(seed) else {
-            return;
-        };
+        let (judgement, state) = half.judge(seed);
         let Judgement { judged, open, .. } = judgement;
         assert!(
             !judgement.failures.is_empty() || judgement.says_enough(),
@@ -523,9 +521,8 @@ fn two_large_highlights_keep_their_order() {
     let [_, specular] = vertex::run(&state, &layout, &vertex).colors;
     let is_white = |lane: &Number| Number::exact(0.99).less(*lane) == Truth::Yes;
     assert!(specular.iter().all(is_white), "{specular:?}");
-    if let Some(judgement) = judge_vertices(&mut Emitter::new(), &state, &layout, &[vertex]) {
-        judgement.assert("two large highlights");
-    }
+    let judgement = judge_vertices(&mut Emitter::new(), &state, &layout, &[vertex]);
+    judgement.assert("two large highlights");
 }
 
 #[test]

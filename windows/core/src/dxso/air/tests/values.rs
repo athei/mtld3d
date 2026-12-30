@@ -762,18 +762,13 @@ fn triangle() -> Vec<f32> {
     vertices
 }
 
-/// Draw both stages and return the numbers of every pixel, or `None` without a device.
-fn draw(
-    vertex: &[u8],
-    pixel: &[u8],
-    attributes: u32,
-    call: &Draw,
-) -> Option<Vec<[f32; MAX_RESULTS]>> {
+/// Draw both stages and return the numbers of every pixel.
+fn draw(vertex: &[u8], pixel: &[u8], attributes: u32, call: &Draw) -> Vec<[f32; MAX_RESULTS]> {
     let targets = Targets {
         attributes,
         colors: COLORS.into(),
     };
-    let targets = metal::draw(&Source::Air(vertex), &Source::Air(pixel), &targets, call)?;
+    let targets = metal::draw(&Source::Air(vertex), &Source::Air(pixel), &targets, call);
     let pixels = (0..call.size * call.size).map(|at| {
         let mut results = [0.0; MAX_RESULTS];
         for (lanes, target) in results.chunks_mut(4).zip(&targets) {
@@ -781,13 +776,11 @@ fn draw(
         }
         results
     });
-    Some(pixels.collect())
+    pixels.collect()
 }
 
 /// The numbers a pixel stage that ends with [`return_values`] gives each pixel, row by row.
-///
-/// `None` without a Metal device.
-pub fn shade(pixel: &[u8], size: usize, buffers: Vec<Bound>) -> Option<Vec<[f32; MAX_RESULTS]>> {
+pub fn shade(pixel: &[u8], size: usize, buffers: Vec<Bound>) -> Vec<[f32; MAX_RESULTS]> {
     let vertices = Bound {
         slot: 0,
         bytes: bytes(&triangle()),
@@ -813,9 +806,7 @@ fn check(cases: &[Case]) {
         let values: Vec<_> = cases.iter().map(|case| (case.build)(b, &o)).collect();
         return_values(b, &values);
         let pixel = emitter.finish().expect("pixel module").bytes().to_vec();
-        let Some(pixels) = shade(&pixel, 2, operand_buffers()) else {
-            return;
-        };
+        let pixels = shade(&pixel, 2, operand_buffers());
         for (case, result) in cases.iter().zip(pixels[0]) {
             let Case { what, expected, .. } = case;
             assert!(
@@ -890,9 +881,7 @@ fn comparisons_hold_for_their_outcomes() {
     }
     return_values(b, &values);
     let pixel = emitter.finish().expect("pixel module").bytes().to_vec();
-    let Some(pixels) = shade(&pixel, 1, operand_buffers()) else {
-        return;
-    };
+    let pixels = shade(&pixel, 1, operand_buffers());
     let expected = compares.map(|(_, outcomes)| f32::from(outcomes));
     assert_eq!(pixels[0][..10], expected);
     assert_eq!(pixels[0][10..12], [2.0, 1.0]);
@@ -915,9 +904,7 @@ fn a_discarded_fragment_leaves_the_target_alone() {
     b.start_block(end);
     return_values(b, &[o.x]);
     let pixel = emitter.finish().expect("pixel module").bytes().to_vec();
-    let Some(pixels) = shade(&pixel, 2, operand_buffers()) else {
-        return;
-    };
+    let pixels = shade(&pixel, 2, operand_buffers());
     let first: Vec<_> = pixels.iter().map(|results| results[0]).collect();
     assert_eq!(first, [CLEAR, 2.5, CLEAR, 2.5]);
 }
@@ -995,9 +982,7 @@ fn the_buffers_of_a_pixel_stage_are_at_their_slots() {
         .map(|slot| numbered(slot, 8))
         .into();
     buffers.extend(whole_numbers(11, 10));
-    let Some(pixels) = shade(&pixel, 1, buffers) else {
-        return;
-    };
+    let pixels = shade(&pixel, 1, buffers);
     assert_eq!(
         pixels[0][..9],
         [
@@ -1022,7 +1007,7 @@ fn read_varyings(emitter: &mut Emitter, first: usize) -> Vec<u8> {
 }
 
 /// Draw one pixel with a vertex stage and read its varyings from `first` on.
-fn shade_vertex(vertex: &[u8], first: usize) -> Option<[f32; MAX_RESULTS]> {
+fn shade_vertex(vertex: &[u8], first: usize) -> [f32; MAX_RESULTS] {
     let pixel = read_varyings(&mut Emitter::new(), first);
     let mut vertices = triangle();
     for (at, value) in vertices.iter_mut().enumerate() {
@@ -1046,8 +1031,8 @@ fn shade_vertex(vertex: &[u8], first: usize) -> Option<[f32; MAX_RESULTS]> {
         points: false,
         tile: None,
     };
-    let pixels = draw(vertex, &pixel, 0xFFFF, &call)?;
-    Some(pixels[0])
+    let pixels = draw(vertex, &pixel, 0xFFFF, &call);
+    pixels[0]
 }
 
 #[test]
@@ -1101,9 +1086,7 @@ fn a_vertex_stage_reads_its_attributes_and_buffers() {
     b.output(Output::FogZ, values[11]);
     b.ret();
     let vertex = emitter.finish().expect("vertex module").bytes().to_vec();
-    let Some(results) = shade_vertex(&vertex, 0) else {
-        return;
-    };
+    let results = shade_vertex(&vertex, 0);
     let expected = [
         3005.0, 2804.0, 2703.0, 2707.0, 2719.0, 2731.0, 33.0, 41.0, 2502.0, 13.0, 63.0, 0.5, 4.0,
         5.0, 6.0, 7.0,
@@ -1131,9 +1114,7 @@ fn every_varying_reaches_the_argument_of_its_name() {
     let vertex = emitter.finish().expect("vertex module").bytes().to_vec();
     let mut number = 0.0;
     for first in (0..20).step_by(4) {
-        let Some(results) = shade_vertex(&vertex, first) else {
-            return;
-        };
+        let results = shade_vertex(&vertex, first);
         for result in results {
             assert!(is_close(result, number), "{result}, not {number}");
             number += 0.25;
@@ -1177,9 +1158,7 @@ fn a_flat_varying_comes_from_the_first_vertex() {
         points: false,
         tile: None,
     };
-    let Some(pixels) = draw(&vertex, &pixel, 1, &call) else {
-        return;
-    };
+    let pixels = draw(&vertex, &pixel, 1, &call);
     // The only pixel is at the centre of the target.
     assert_eq!(pixels[0][4..8], [-1.0, -1.0, 0.0, 1.0]);
     assert_eq!(pixels[0][8..12], [0.0, 0.0, 0.0, 1.0]);

@@ -27,7 +27,7 @@ fn multiply(
     (opcode, mask): (u32, u32),
     [a, b]: [[f32; 4]; 2],
     is_reversed: bool,
-) -> Option<[f32; 4]> {
+) -> [f32; 4] {
     let mut inputs = Inputs::new(1);
     let is_matrix = matches!(opcode, M4X4 | M4X3 | M3X4 | M3X3 | M3X2);
     inputs.set(0, a);
@@ -49,7 +49,7 @@ fn multiply(
     );
     let comparison =
         scene::compare_pixel(emitter, &program.parse(), VariantKey::default(), &inputs);
-    Some(comparison.expect("AIR")?.air[0][0])
+    comparison.expect("AIR").air[0][0]
 }
 
 /// Metal may not remove the test because the float flags rule out infinity and NaN.
@@ -63,10 +63,7 @@ fn zero_times_infinity_and_nan_is_zero_with_the_option() {
             for operands in [[zeros, [special; 4]], [[special; 4], zeros]] {
                 for is_reversed in [false, true] {
                     let product = (opcode, mask);
-                    let Some(result) = multiply(&mut emitter, product, operands, is_reversed)
-                    else {
-                        return;
-                    };
+                    let result = multiply(&mut emitter, product, operands, is_reversed);
                     let is_zero = result.iter().all(|lane| *lane == 0.0);
                     assert!(is_zero, "{name} of {operands:?}: {result:?}");
                 }
@@ -80,14 +77,14 @@ fn compute(
     emitter: &mut Emitter,
     (opcode, mask, operands): (u32, u32, usize),
     inputs: &Inputs,
-) -> Option<[f32; 4]> {
+) -> [f32; 4] {
     let sources = [c(0), c(1), c(2)].map(program::Reg::read);
     let program = Program::pixel(3)
         .op(opcode, r(0).write(mask), &sources[..operands])
         .op(MOV, oc(0).all(), &[r(0).read()]);
     let variant = VariantKey::default();
     let comparison = scene::compare_pixel(emitter, &program.parse(), variant, inputs);
-    Some(comparison.expect("AIR")?.air[0][0])
+    comparison.expect("AIR").air[0][0]
 }
 
 /// The opcodes with a product inside, the lanes they write and their operands.
@@ -114,18 +111,14 @@ fn the_products_inside_other_opcodes_follow_the_option() {
             inputs.set(0, rows[0]);
             inputs.set(1, rows[1]);
             inputs.set(2, [2.0; 4]);
-            let Some(result) = compute(&mut emitter, case, &inputs) else {
-                return;
-            };
+            let result = compute(&mut emitter, case, &inputs);
             assert_close(&format!("{name} of {rows:?}"), result, expected);
         }
     }
     // The length is infinite, and its reciprocal is zero.
     let mut inputs = Inputs::new(1);
     inputs.set(0, [0.0, f32::INFINITY, 1.0, f32::NEG_INFINITY]);
-    let Some(result) = compute(&mut emitter, NRM_CASE, &inputs) else {
-        return;
-    };
+    let result = compute(&mut emitter, NRM_CASE, &inputs);
     assert_close("nrm", result, [0.0; 4]);
 }
 
@@ -158,9 +151,7 @@ fn lrp_keeps_both_ends_with_the_option() {
         for (row, value) in [weight, a, b].into_iter().enumerate() {
             inputs.set(row, [value; 4]);
         }
-        let Some(result) = compute(&mut emitter, LRP_CASE, &inputs) else {
-            return;
-        };
+        let result = compute(&mut emitter, LRP_CASE, &inputs);
         let is_expected = |&lane: &f32| {
             lane.to_bits() == expected.to_bits()
                 || lane.is_nan() && expected.is_nan()
@@ -182,10 +173,8 @@ fn other_opcodes_keep_their_value_with_the_option() {
     for case in [LRP_CASE, DST_CASE, CRS_CASE, NRM_CASE] {
         for seed in 1..5 {
             let inputs = Inputs::new(seed);
-            let Some(expected) = compute(&mut plain, case, &inputs) else {
-                return;
-            };
-            let result = compute(&mut tested, case, &inputs).expect("a device");
+            let expected = compute(&mut plain, case, &inputs);
+            let result = compute(&mut tested, case, &inputs);
             assert_close(&format!("opcode {}", case.0), result, expected);
         }
     }
@@ -212,9 +201,7 @@ fn a_modified_factor_can_still_be_infinite() {
         let program = Program::pixel(3).op(MUL, oc(0).all(), &sources).parse();
         let variant = VariantKey::default();
         let comparison = scene::compare_pixel(&mut emitter, &program, variant, &inputs);
-        let Some(comparison) = comparison.expect("AIR") else {
-            return;
-        };
+        let comparison = comparison.expect("AIR");
         let result = comparison.air[0][0];
         assert!(result.iter().all(|lane| *lane == 0.0), "{name}: {result:?}");
     }
@@ -229,15 +216,13 @@ fn other_products_keep_their_value_with_the_option() {
     let rows = [[1.5, -2.0, 0.0, 3.0], [-0.5, 4.0, 2.0, 0.0]];
     for (name, opcode, mask) in PRODUCTS {
         let product = (opcode, mask);
-        let Some(expected) = multiply(&mut plain, product, rows, false) else {
-            return;
-        };
+        let expected = multiply(&mut plain, product, rows, false);
         let result = multiply(&mut tested, product, rows, false);
-        assert_close(name, result.expect("a device"), expected);
+        assert_close(name, result, expected);
     }
     let infinite = [[f32::INFINITY; 4], [2.0; 4]];
     let result = multiply(&mut tested, (MUL, 0b1111), infinite, false);
-    assert_eq!(result.map(|lanes| lanes[0].is_infinite()), Some(true));
+    assert!(result[0].is_infinite());
 }
 
 /// A finite factor of the shader needs no test, so the shader stays the same.

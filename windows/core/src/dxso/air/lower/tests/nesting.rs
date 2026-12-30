@@ -372,9 +372,7 @@ fn random_nesting_gives_what_the_bytecode_says() {
     for number in 0..200 {
         let program = generator.shader().parse();
         let comparison = scene::compare_pixel(&mut Emitter::new(), &program, variant, &inputs);
-        let Some(comparison) = comparison.expect("AIR") else {
-            return;
-        };
+        let comparison = comparison.expect("AIR");
         let [first, second, v0, v1, _] = &comparison.air[..] else {
             panic!("four colours and the depth");
         };

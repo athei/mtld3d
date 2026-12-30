@@ -29,9 +29,7 @@ fn a_stage_reads_the_set_it_names() {
         inputs.set_attribute(SETS + usize::from(set), [value, -value, 0.5, value * 8.0]);
     }
     key.tci[7] = tci_entry(UNDEFINED, 2);
-    let Some(vertex) = vertex("sets", &key, &inputs) else {
-        return;
-    };
+    let vertex = vertex("sets", &key, &inputs);
     for (stage, set) in sets.into_iter().enumerate() {
         let value = f32::from(set) + 1.0;
         let name = format!("texcoord{stage}");
@@ -51,9 +49,7 @@ fn a_set_the_vertex_lacks_is_zero() {
     key.tci = [0, 1, 0, 0, 0, 0, 0, 0];
     key.tt_flags[1] = 4 | PROJECTED;
     set_matrix(&mut inputs, TEXTURE + 4, [[1.0; 4]; 4]);
-    let Some(vertex) = vertex("sets", &key, &inputs) else {
-        return;
-    };
+    let vertex = vertex("sets", &key, &inputs);
     for (name, expected) in [
         ("texcoord0", [1.0, 1.0, 0.0, 0.0]),
         ("texcoord1", [0.0; 4]),
@@ -85,9 +81,7 @@ fn each_generated_coordinate_comes_from_eye_space() {
     for (stage, (mode, _)) in cases.into_iter().enumerate() {
         key.tci[stage] = tci_entry(mode, 0);
     }
-    let Some(vertex) = vertex("generated", &key, &inputs) else {
-        return;
-    };
+    let vertex = vertex("generated", &key, &inputs);
     for (stage, (mode, expected)) in cases.into_iter().enumerate() {
         let coordinate = vertex.get(&format!("texcoord{stage}"));
         assert_close(&format!("mode {mode}"), coordinate, expected);
@@ -112,9 +106,7 @@ fn a_reflection_takes_the_normal_as_it_is() {
         key.tex_coord_count = 1;
         key.tci[0] = tci_entry(EYE_REFLECTION, 0);
         let name = format!("{flags:?}");
-        let Some(vertex) = vertex(&name, &key, &inputs) else {
-            return;
-        };
+        let vertex = vertex(&name, &key, &inputs);
         assert_close(&name, vertex.get("texcoord0"), expected);
     }
 }
@@ -160,9 +152,7 @@ fn a_transform_extends_the_set_and_cuts_the_result() {
                 key.tex_coord_dims[0] = size;
                 key.tt_flags[0] = count | projected;
                 let name = format!("{size} lanes, flags {:#x}", key.tt_flags[0]);
-                let Some(vertex) = vertex(&name, &key, &inputs) else {
-                    return;
-                };
+                let vertex = vertex(&name, &key, &inputs);
                 assert_close(&name, vertex.get("texcoord0"), expected);
             }
         }
@@ -182,9 +172,7 @@ fn a_missing_normal_is_zero_before_the_matrix() {
     key.tex_coord_count = 1;
     key.tci[0] = tci_entry(EYE_NORMAL, 0);
     key.tt_flags[0] = 4;
-    let Some(vertex) = vertex("no normal", &key, &inputs) else {
-        return;
-    };
+    let vertex = vertex("no normal", &key, &inputs);
     assert_close("no normal", vertex.get("texcoord0"), [16.0; 4]);
 }
 
@@ -201,9 +189,7 @@ fn a_generated_coordinate_takes_the_matrix_of_its_stage() {
         let first = TEXTURE + usize::from(stage) * 4;
         set_matrix(&mut inputs, first, translation(offset(stage)));
     }
-    let Some(vertex) = vertex("matrices", &key, &inputs) else {
-        return;
-    };
+    let vertex = vertex("matrices", &key, &inputs);
     for stage in 0..8 {
         let [x, y, z] = offset(stage);
         let name = format!("texcoord{stage}");
