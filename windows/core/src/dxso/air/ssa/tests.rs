@@ -864,6 +864,17 @@ fn a_slope_shares_no_record() {
     let quotient = builder.fdiv(x, y);
     let shared = builder.call(Intrinsic::Dfdx, &[quotient]);
     assert_ne!(slope, shared);
+
+    let zero = builder.f32(0.0);
+    let vector = builder.vector(&[x, zero]);
+    for (lane, value) in [(0, x), (1, zero)] {
+        let slope = builder.slope(Intrinsic::Dfdy, (vector, lane), None);
+        let operand = builder.insts()[slope.0 as usize].args[0];
+        assert_eq!(
+            operand, value.0,
+            "a lane the shader made is not taken out again"
+        );
+    }
 }
 
 #[cfg(debug_assertions)]

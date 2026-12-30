@@ -8,7 +8,8 @@
 use super::{
     program::{
         ADD, BIASED, BREAKC, CALL, DSX, DSY, ELSE, ENDIF, ENDREP, GREATER, IF, IFC, LABEL, LESS,
-        MOV, MUL, P0, PROJECTED, RCP, REP, RET, SETP, TEXKILL, TEXLD, a, boolean, int, label, r, s,
+        MOV, MUL, P0, PROJECTED, RCP, REP, RET, SETP, TEXKILL, TEXLD, VPOS, a, boolean, int, label,
+        r, s,
     },
     *,
 };
@@ -58,8 +59,17 @@ type Around = fn(Program, &dyn Fn(Program) -> Program) -> Program;
 /// `v0.x < v0.y`, which differs between the pixels of some quads.
 const VARYING: [Src; 2] = [v(0).lane(0), v(0).lane(1)];
 
+/// `c0.x < c1.x`, which holds.
+const CONSTANTS: [Src; 2] = [c(0).lane(0), c(1).lane(0)];
+/// The same of constants [`with_defined`] defines.
+const DEFINED: [Src; 2] = [c(30).lane(0), c(31).lane(0)];
+
+fn with_defined(program: Program) -> Program {
+    program.define(30, [0.0; 4]).define(31, [1.0; 4])
+}
+
 /// Code that only some pixels of a quad run.
-const UNEVEN: [(&str, Around); 8] = [
+const UNEVEN: [(&str, Around); 11] = [
     ("if", |p, body| {
         body(p.bare(IFC | LESS, &VARYING)).bare(ENDIF, &[])
     }),
@@ -90,6 +100,28 @@ const UNEVEN: [(&str, Around); 8] = [
             .bare(ENDIF, &[]);
         body(p.bare(IFC | GREATER, &[r(5).lane(0), c(0).lane(0)])).bare(ENDIF, &[])
     }),
+    ("a varying value of a uniform side", |p, body| {
+        let p = p
+            .op(MOV, r(5).all(), &[c(0).read()])
+            .bare(IF, &[boolean(0).read()])
+            .op(MOV, r(5).all(), &[v(0).read()])
+            .bare(ENDIF, &[]);
+        body(p.bare(IFC | GREATER, &[r(5).lane(0), c(0).lane(0)])).bare(ENDIF, &[])
+    }),
+    ("behind an uneven break of constants", |p, body| {
+        let p = with_defined(p).bare(REP, &[int(3).read()]);
+        let p = p.bare(IFC | LESS, &VARYING);
+        let p = p.bare(BREAKC | LESS, &DEFINED).bare(ENDIF, &[]);
+        body(p).bare(ENDREP, &[])
+    }),
+    ("behind a nested break of constants", |p, body| {
+        let p = p.bare(REP, &[int(3).read()]).bare(IFC | LESS, &VARYING);
+        let p = p.bare(IF, &[boolean(0).read()]).bare(ENDIF, &[]);
+        let p = p.bare(IF, &[boolean(0).read()]);
+        let p = p.bare(BREAKC | LESS, &CONSTANTS);
+        let p = p.bare(ENDIF, &[]).bare(ENDIF, &[]);
+        body(p).bare(ENDREP, &[])
+    }),
     ("a loop in a varying side", |p, body| {
         let p = p.bare(IFC | LESS, &VARYING).bare(REP, &[int(3).read()]);
         body(p).bare(ENDREP, &[]).bare(ENDIF, &[])
@@ -97,7 +129,7 @@ const UNEVEN: [(&str, Around); 8] = [
 ];
 
 /// Code all pixels run or none.
-const EVEN: [(&str, Around); 7] = [
+const EVEN: [(&str, Around); 9] = [
     ("no block", |p, body| body(p)),
     ("a boolean", |p, body| {
         body(p.bare(IF, &[boolean(0).read()])).bare(ENDIF, &[])
@@ -122,9 +154,24 @@ const EVEN: [(&str, Around); 7] = [
     }),
     ("a loop that constants end", |p, body| {
         body(p.bare(REP, &[int(3).read()]))
-            .bare(BREAKC | LESS, &[c(0).lane(0), c(1).lane(0)])
+            .bare(BREAKC | LESS, &CONSTANTS)
             .bare(ENDREP, &[])
     }),
+    ("a loop that constants end in a uniform side", |p, body| {
+        let p = body(p.bare(REP, &[int(3).read()])).bare(IF, &[boolean(0).read()]);
+        p.bare(BREAKC | LESS, &CONSTANTS)
+            .bare(ENDIF, &[])
+            .bare(ENDREP, &[])
+    }),
+    (
+        "a loop that constants end behind a varying side",
+        |p, body| {
+            let p = body(p.bare(REP, &[int(3).read()]))
+                .bare(IFC | LESS, &VARYING)
+                .bare(ENDIF, &[]);
+            p.bare(BREAKC | LESS, &CONSTANTS).bare(ENDREP, &[])
+        },
+    ),
 ];
 
 /// An instruction in the code of `around`, with its result and who ran it.
@@ -308,6 +355,38 @@ fn dsy_is_that_of_the_whole_quad() {
     check_uneven(DSY, v(1).read(), |_, [_, columns]| Some(*columns));
 }
 
+#[test]
+fn those_of_a_negated_input_are_negated() {
+    let input = v(1).read().negated();
+    check_uneven(DSX, input, |_, [rows, _]| Some(*rows));
+    check_uneven(DSY, input, |_, [_, columns]| Some(*columns));
+}
+
+/// The place of a pixel grows by one along its axis.
+#[test]
+fn those_of_the_position_are_constant() {
+    let start = || start().declare_raster(VPOS);
+    let place = VPOS.swizzle([0, 1, 1, 0]);
+    for (name, around) in UNEVEN {
+        for (opcode, slope) in [(DSX, [1.0, 0.0, 0.0, 1.0]), (DSY, [0.0, 1.0, 1.0, 0.0])] {
+            for (operand, sign) in [(place, 1.0), (place.negated(), -1.0)] {
+                let program = shader(start(), around, opcode, operand).parse();
+                let Some(pixels) = draw(name, &program, &inputs(1)) else {
+                    return;
+                };
+                let mut ran = 0;
+                for (result, flag) in pixels[0].iter().zip(&pixels[2]) {
+                    if flag[0] > 0.5 {
+                        assert_eq!(*result, slope.map(|slope| slope * sign), "{name}");
+                        ran += 1;
+                    }
+                }
+                assert!(ran > 20, "{name}: {ran} pixels");
+            }
+        }
+    }
+}
+
 /// Model 2 names the coordinates `t0` to `t7` and the colours `v0` and `v1`.
 #[test]
 fn the_inputs_of_model_2_have_theirs() {
@@ -356,6 +435,52 @@ fn a_call_in_a_block_takes_the_condition_with_it() {
     let program = program(&VARYING, c(1).read());
     check("a call", [&program, &whole], SAMPLE, true);
     assert_eq!(gradients(&whole, targets()), 0, "a call for all pixels");
+}
+
+/// A subroutine can leave the loop that calls it, for some pixels only.
+///
+/// An inner loop may have called it before, where it leaves only that one. Or
+/// the `break` compares constants, and only some pixels make the call.
+#[test]
+fn a_break_in_a_subroutine_splits_the_loop() {
+    let program = |calls_before: bool, is_even: bool| {
+        let main = with_defined(start())
+            .op(MOV, r(0).all(), &[c(0).read()])
+            .op(MOV, r(3).all(), &[c(0).read()])
+            .bare(REP, &[int(3).read()]);
+        let main = if calls_before {
+            main.bare(REP, &[int(3).read()])
+                .bare(CALL, &[label(0).read()])
+                .bare(ENDREP, &[])
+        } else {
+            main
+        };
+        let main = if is_even {
+            main.bare(IFC | LESS, &VARYING)
+                .bare(CALL, &[label(0).read()])
+                .bare(ENDIF, &[])
+        } else {
+            main.bare(CALL, &[label(0).read()])
+        };
+        main.op(MOV, r(1).all(), &[c(1).read()])
+            .op(TEXKILL, r(1).all(), &[])
+            .op(TEXLD, r(0).all(), &[v(1).read(), s(0).read()])
+            .op(MOV, r(3).all(), &[c(1).read()])
+            .bare(ENDREP, &[])
+            .op(MOV, oc(0).all(), &[r(0).read()])
+            .op(MOV, oc(2).all(), &[r(3).read()])
+            .bare(RET, &[])
+            .bare(LABEL, &[label(0).read()])
+            .bare(BREAKC | LESS, if is_even { &DEFINED } else { &VARYING })
+            .bare(RET, &[])
+    };
+    let whole = everywhere(start(), TEXLD, v(1).read());
+    for (calls_before, is_even) in [(false, false), (true, false), (false, true)] {
+        let name = format!("a break in a subroutine, {calls_before} {is_even}");
+        let program = program(calls_before, is_even);
+        check(&name, [&program, &whole], SAMPLE, true);
+        assert!(gradients(&program, targets()) > 0, "{name}");
+    }
 }
 
 /// The derivatives and the samples with gradients in the function of a shader.
@@ -408,7 +533,7 @@ fn what_gradients_do_not_express_stays_implicit() {
         ("a volume", TEXLD, input, volume),
         ("a bias of the stage", TEXLD, input, biased),
         ("a temporary", TEXLD, r(4).read(), plain),
-        ("a modified input", TEXLD, input.negated(), plain),
+        ("an absolute value", TEXLD, input.modifier(11), plain),
     ];
     for (name, opcode, operand, variant) in cases {
         let program = shader(start(), around, opcode, operand);

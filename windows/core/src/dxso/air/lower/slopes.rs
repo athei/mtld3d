@@ -9,6 +9,14 @@
 //! The records for every input that may need them are made before the first
 //! instruction, and nothing else shares them, so those that no instruction
 //! uses leave no trace in the function.
+//!
+//! Some derivatives in such code stay where the instruction is, and are as
+//! undefined as in the MSL emitter's shaders. Metal takes another level for
+//! gradients than for the coordinate of a cube or a volume, and for ones
+//! scaled by a bias than for the bias, so these samples stay implicit. So do
+//! those of a coordinate divided by another lane than the last, and of one
+//! that is computed or copied first. To sample at the start instead would be
+//! exact, but the branch would no longer save the sample.
 
 use super::{
     super::{
@@ -19,7 +27,7 @@ use super::{
         FunctionBuilder, Intrinsic, Value,
         parts::Lanes,
     },
-    FILE, Lowering, Source,
+    FILE, Interface, Lowering, Source,
 };
 
 /// The first entry of the colours of model 2, behind its texture coordinates.
@@ -32,6 +40,8 @@ pub struct Candidates {
     plain: u16,
     /// Those of the coordinate divided by its last lane.
     projected: u16,
+    /// Whether one takes those of the position of the pixel.
+    has_position: bool,
 }
 
 /// Per input, its derivatives along both axes of the target.
@@ -42,14 +52,16 @@ pub struct Slopes {
 
 /// An input an instruction takes the derivatives of.
 struct Derived {
-    entry: u16,
+    /// The entry of the input, or `None` for the position of the pixel.
+    entry: Option<u16>,
     is_projected: bool,
+    is_negated: bool,
 }
 
 /// The input whose derivatives `inst` takes; `None` for one that takes none or of something else.
 ///
-/// A sample with a bias is not among them. Metal takes another level for
-/// gradients scaled by the bias than for the bias itself.
+/// A sample with a bias keeps it and has no use for gradients, so it is not
+/// among them, which saves making them.
 fn derived(inst: &Instruction, major: u8) -> Option<Derived> {
     let is_sample = inst.opcode == Opcode::TexLd;
     if !is_sample && !matches!(inst.opcode, Opcode::Dsx | Opcode::Dsy) {
@@ -61,23 +73,26 @@ fn derived(inst: &Instruction, major: u8) -> Option<Derived> {
     let SrcOperand {
         reg,
         swizzle,
-        modifier: SrcModifier::None,
+        modifier: modifier @ (SrcModifier::None | SrcModifier::Neg),
         rel_addr: None,
     } = inst.srcs.first()?
     else {
         return None;
     };
     let entry = match (reg.kind, major) {
-        (RegKind::Input, 2) => COLORS_OF_MODEL_2.checked_add(reg.index)?,
-        (RegKind::Input, _) => reg.index,
-        (RegKind::Addr, 2) if reg.index < COLORS_OF_MODEL_2 => reg.index,
+        (RegKind::Input, 2) => Some(COLORS_OF_MODEL_2.checked_add(reg.index)?),
+        (RegKind::Input, _) => Some(reg.index),
+        (RegKind::Addr, 2) if reg.index < COLORS_OF_MODEL_2 => Some(reg.index),
+        (RegKind::MiscType, 3) if reg.index == 0 => None,
         _ => return None,
     };
     let is_projected = is_sample && inst.flags.contains(InstrFlags::TEX_PROJECTED);
-    let is_known = usize::from(entry) < FILE && (!is_projected || swizzle.0[3] == 3);
-    is_known.then_some(Derived {
+    let is_known = entry.map_or(!is_projected, |entry| usize::from(entry) < FILE);
+    let has_divisor = !is_projected || swizzle.0[3] == 3;
+    (is_known && has_divisor).then_some(Derived {
         entry,
         is_projected,
+        is_negated: *modifier == SrcModifier::Neg,
     })
 }
 
@@ -85,17 +100,21 @@ impl Candidates {
     /// Add what an instruction inside a block needs.
     pub fn add(&mut self, inst: &Instruction, major: u8) {
         if let Some(input) = derived(inst, major) {
+            let Some(entry) = input.entry else {
+                self.has_position = true;
+                return;
+            };
             let inputs = if input.is_projected {
                 &mut self.projected
             } else {
                 &mut self.plain
             };
-            *inputs |= 1 << input.entry;
+            *inputs |= 1 << entry;
         }
     }
 
     const fn is_empty(&self) -> bool {
-        self.plain | self.projected == 0
+        self.plain | self.projected == 0 && !self.has_position
     }
 }
 
@@ -160,18 +179,42 @@ impl Lowering<'_> {
     ///
     /// `None` where all pixels of a quad reach the instruction, or where its
     /// operand is not an input.
-    pub fn slopes_of(&self, inst: &Instruction) -> Option<[Lanes; 2]> {
+    pub fn slopes_of(&mut self, inst: &Instruction) -> Option<[Lanes; 2]> {
         if !self.flow.is_divergent() {
             return None;
         }
         let input = derived(inst, self.program.major)?;
-        let inputs = if input.is_projected {
-            &self.slopes.projected
-        } else {
-            &self.slopes.plain
+        let slopes = match input.entry {
+            Some(entry) if input.is_projected => self.slopes.projected[usize::from(entry)]?,
+            Some(entry) => self.slopes.plain[usize::from(entry)]?,
+            None => self.position_slopes()?,
         };
-        let slopes = inputs[usize::from(input.entry)].as_ref()?;
         let swizzle = inst.srcs.first()?.swizzle.0;
-        Some(slopes.map(|lanes| swizzle.map(|lane| lanes[usize::from(lane)])))
+        // The sign of a projected coordinate cancels out.
+        let is_negated = input.is_negated && !input.is_projected;
+        Some(slopes.map(|lanes| {
+            swizzle.map(|lane| {
+                let slope = lanes[usize::from(lane)];
+                if is_negated {
+                    self.builder.fneg(slope)
+                } else {
+                    slope
+                }
+            })
+        }))
+    }
+
+    /// The derivatives of the position of the pixel, whose first two lanes count pixels.
+    ///
+    /// `None` in a scaled target, where they do not grow evenly.
+    fn position_slopes(&mut self) -> Option<[Lanes; 2]> {
+        let Interface::Pixel(inputs) = &self.interface else {
+            return None;
+        };
+        if !inputs.counts_pixels() {
+            return None;
+        }
+        let [zero, one] = [0.0, 1.0].map(|value| self.builder.f32(value));
+        Some([[one, zero, zero, zero], [zero, one, zero, zero]])
     }
 }

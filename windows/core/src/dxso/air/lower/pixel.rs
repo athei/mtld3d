@@ -232,6 +232,11 @@ impl Extras {
 }
 
 impl Inputs {
+    /// Whether the position of a pixel is one more than that of the pixel before it.
+    pub const fn counts_pixels(&self) -> bool {
+        self.position.is_some() && self.position_scale.is_none()
+    }
+
     /// The value of a register only a pixel shader reads.
     pub fn source(&self, reg: Register, zero: Value) -> Result<Source, AirError> {
         let index = usize::from(reg.index);

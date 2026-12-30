@@ -791,7 +791,10 @@ impl<'a> Lowering<'a> {
     /// The lanes the code up to the end of its loop, or a whole subroutine, writes.
     ///
     /// `seen` has a bit per subroutine that is in already. The result says
-    /// whether a `break` may end the loop for some pixels only.
+    /// whether a `break` may end the loop for some pixels only. One that
+    /// compares constants does not, unless it is in an `if` of anything else.
+    /// One in a subroutine always counts: it may stand for several calls, each
+    /// under another condition and in this loop or an inner one.
     fn find_writes(
         &mut self,
         body: &'a [Instruction],
@@ -800,6 +803,8 @@ impl<'a> Lowering<'a> {
         calls: usize,
     ) -> Result<bool, AirError> {
         let mut inner = 0;
+        // Open blocks from the first `if` on whose condition may vary.
+        let mut uneven: usize = 0;
         let mut leaves_unevenly = false;
         for inst in body {
             self.flow.step()?;
@@ -808,8 +813,10 @@ impl<'a> Lowering<'a> {
                 Opcode::EndLoop | Opcode::EndRep if inner == 0 => break,
                 Opcode::EndLoop | Opcode::EndRep => inner -= 1,
                 Opcode::Break | Opcode::BreakC | Opcode::BreakP if inner == 0 => {
-                    leaves_unevenly |= !compares_constants(inst);
+                    leaves_unevenly |= calls > 0 || uneven > 0 || !compares_constants(inst);
                 }
+                Opcode::If | Opcode::Ifc if uneven > 0 || !compares_constants(inst) => uneven += 1,
+                Opcode::EndIf => uneven = uneven.saturating_sub(1),
                 Opcode::Call | Opcode::CallNz => {
                     let label = label(inst)?;
                     let word = &mut seen[label as usize / 64];
@@ -822,7 +829,7 @@ impl<'a> Lowering<'a> {
                             return Err(TOO_DEEP);
                         }
                         *word |= bit;
-                        self.find_writes(body, written, seen, calls + 1)?;
+                        leaves_unevenly |= self.find_writes(body, written, seen, calls + 1)?;
                     }
                 }
                 _ => {
