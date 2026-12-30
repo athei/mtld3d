@@ -7,6 +7,11 @@ use super::{
     DERIVED, POSITIVE, Profile, SLOTS, TEMPS, Writer,
 };
 
+/// Whether a predicate may limit the lanes `texkill` tests.
+///
+/// The emitter ignores it, which `differences` pins.
+const KILLS_BY_PREDICATE: bool = false;
+
 impl Writer<'_> {
     /// A place to sample: an input, or a register no derivative reaches.
     pub fn coordinate(&mut self, needs_input: bool) -> Src {
@@ -51,17 +56,18 @@ impl Writer<'_> {
             }
             _ if is_vertex => {
                 let place = self.coordinate(false);
-                self.op(TEXLDL, dst, &[place, sampler]);
+                self.maybe_predicated(TEXLDL, dst, &[place, sampler]);
             }
             2..4 if self.profile != Profile::Ps2 => {
                 let place = self.coordinate(false);
                 let gradients = [(); 2].map(|()| self.coordinate(false));
-                self.op(TEXLDD, dst, &[place, sampler, gradients[0], gradients[1]]);
+                let sources = [place, sampler, gradients[0], gradients[1]];
+                self.maybe_predicated(TEXLDD, dst, &sources);
             }
             form => {
                 let place = self.coordinate(needs_input);
                 let control = [0, PROJECTED, BIASED][form % 3];
-                self.op(TEXLD | control, dst, &[place, sampler]);
+                self.maybe_predicated(TEXLD | control, dst, &[place, sampler]);
             }
         }
     }
@@ -77,17 +83,30 @@ impl Writer<'_> {
         };
         let target = self.pick(&DERIVED);
         let mask = self.mask();
-        self.op(opcode, r(target).write(mask), &[source]);
+        self.maybe_predicated(opcode, r(target).write(mask), &[source]);
     }
 
     /// End some pixels by one lane that changes over the target.
     pub fn kill(&mut self) {
         self.can_kill = false;
         let lane = self.index(4);
+        let bit = 1 << lane;
         let index = self.index(self.inputs());
-        let input = self.input(index).lane(lane);
-        self.op(MOV, r(3).all(), &[c(POSITIVE).read()]);
-        self.op(MOV, r(3).write(1 << lane), &[input]);
-        self.op(TEXKILL, r(3).all(), &[]);
+        let input = self.input(index);
+        // A colour of model 2 is no operand of `texkill`.
+        let is_operand = index >= 2 || self.profile.is_model_3();
+        let tested = if is_operand && self.one_in(3) {
+            input.write(bit)
+        } else {
+            let tested = r(self.index(4));
+            self.op(MOV, tested.all(), &[c(POSITIVE).read()]);
+            self.op(MOV, tested.write(bit), &[input.lane(lane)]);
+            tested.write(self.mask() | bit)
+        };
+        if KILLS_BY_PREDICATE {
+            self.maybe_predicated(TEXKILL, tested, &[]);
+        } else {
+            self.op(TEXKILL, tested, &[]);
+        }
     }
 }

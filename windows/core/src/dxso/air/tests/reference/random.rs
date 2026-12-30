@@ -63,26 +63,49 @@ impl Drawing {
     /// `None` without a Metal device.
     fn judge(&self, program: &Program, probes: &mut Probes) -> Result<Option<Judgement>, AirError> {
         let program = &program.parse();
-        let call = |inputs| Call {
+        let call = |inputs, options| Call {
             program,
             inputs,
-            options: Options::empty(),
+            options,
         };
         match self {
             Self::Vertex(shader) => {
                 let drawn = VertexShader::Program(program, shader.key);
                 let pixels = scene::draw_vertex(&mut Emitter::new(), &drawn, &shader.inputs)?;
-                Ok(pixels.map(|pixels| call(&shader.inputs).judge_vertices(shader.key, &pixels)))
+                Ok(pixels.map(|pixels| {
+                    by_either_length(|options| {
+                        call(&shader.inputs, options).judge_vertices(shader.key, &pixels)
+                    })
+                }))
             }
             Self::Pixel(shader) => {
                 let (variant, inputs) = (shader.variant, &shader.inputs);
                 let pixels = scene::draw_pixel(&mut Emitter::new(), program, variant, inputs)?;
                 Ok(pixels.map(|pixels| {
                     let probe = probes.of(program, shader);
-                    call(inputs).judge_fed_pixels(variant, &Fed::Triangle(probe), &pixels)
+                    by_either_length(|options| {
+                        let fed = Fed::Triangle(probe);
+                        call(inputs, options).judge_fed_pixels(variant, &fed, &pixels)
+                    })
                 }))
             }
         }
+    }
+}
+
+/// Judge a draw by the first of the two results of `nrm` without a length that it fits.
+///
+/// Both are right, see [`Options::LARGEST_LENGTH`], but a shader has to stay with one.
+fn by_either_length(judge: impl Fn(Options) -> Judgement) -> Judgement {
+    let kept = judge(Options::empty());
+    if kept.failures.is_empty() {
+        return kept;
+    }
+    let enlarged = judge(Options::LARGEST_LENGTH);
+    if enlarged.failures.is_empty() {
+        enlarged
+    } else {
+        kept
     }
 }
 
@@ -242,14 +265,20 @@ fn random_shaders_of_ps_3_0() {
 
 /// The quick seeds leave no opcode of a profile to the long run.
 #[test]
-fn the_quick_shaders_have_every_opcode() {
+fn many_quick_shaders_have_each_opcode() {
+    const LEAST: usize = 6;
     for profile in Profile::ALL {
         let written: Vec<_> = QUICK
-            .flat_map(|seed| Drawing::new(profile, seed).program().instructions())
+            .map(|seed| Drawing::new(profile, seed).program().instructions())
             .collect();
-        let mut missing = profile.opcodes();
-        missing.retain(|opcode| !written.contains(opcode));
-        assert!(missing.is_empty(), "{profile:?} lacks {missing:?}");
+        let shaders = |opcode| {
+            let shaders = written.iter();
+            shaders.filter(|shader| shader.contains(&opcode)).count()
+        };
+        let opcodes = profile.opcodes().into_iter();
+        let counts = opcodes.map(|opcode| (opcode, shaders(opcode)));
+        let rare: Vec<_> = counts.filter(|&(_, count)| count < LEAST).collect();
+        assert!(rare.is_empty(), "{profile:?} has few of {rare:?}");
     }
 }
 

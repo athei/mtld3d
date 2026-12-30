@@ -5,19 +5,22 @@ use std::{
     ptr::{self, NonNull},
 };
 
-use objc2_foundation::{NSAutoreleasePool, NSString};
+use objc2_foundation::{NSAutoreleasePool, NSError, NSString};
 use objc2_metal::{
-    MTLClearColor, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue,
-    MTLCompareFunction, MTLCompileOptions, MTLCreateSystemDefaultDevice, MTLDepthClipMode,
-    MTLDepthStencilDescriptor, MTLDevice, MTLLanguageVersion, MTLLibrary, MTLLoadAction,
-    MTLMathMode, MTLOrigin, MTLPixelFormat, MTLPrimitiveType, MTLRegion, MTLRenderCommandEncoder,
-    MTLRenderPassDescriptor, MTLRenderPipelineDescriptor, MTLResourceOptions,
-    MTLSamplerAddressMode, MTLSamplerDescriptor, MTLSamplerMipFilter, MTLScissorRect, MTLSize,
-    MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureType,
-    MTLTextureUsage, MTLVertexDescriptor, MTLVertexFormat, MTLViewport,
+    MTLClearColor, MTLCommandBuffer, MTLCommandBufferError, MTLCommandBufferErrorDomain,
+    MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue, MTLCompareFunction,
+    MTLCompileOptions, MTLCreateSystemDefaultDevice, MTLDepthClipMode, MTLDepthStencilDescriptor,
+    MTLDevice, MTLLanguageVersion, MTLLibrary, MTLLoadAction, MTLMathMode, MTLOrigin,
+    MTLPixelFormat, MTLPrimitiveType, MTLRegion, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
+    MTLRenderPipelineDescriptor, MTLResourceOptions, MTLSamplerAddressMode, MTLSamplerDescriptor,
+    MTLSamplerMipFilter, MTLScissorRect, MTLSize, MTLStorageMode, MTLStoreAction, MTLTexture,
+    MTLTextureDescriptor, MTLTextureType, MTLTextureUsage, MTLVertexDescriptor, MTLVertexFormat,
+    MTLViewport,
 };
 
 use crate::dxso::{PS_ENTRY, VS_ENTRY};
+
+mod tests;
 
 unsafe extern "C" {
     /// Copies `size` bytes into a new dispatch data object when `destructor` is null.
@@ -242,6 +245,32 @@ pub fn draw(
 
 /// What [`build`] and [`draw`] share.
 ///
+/// The memory of the GPU is everybody's, so a draw that got none of it is
+/// tried once more. No other error is.
+fn run(
+    vertex: &Source<'_>,
+    pixel: &Source<'_>,
+    targets: &Targets,
+    draw: Option<&Draw>,
+) -> Option<Vec<Vec<[f32; 4]>>> {
+    let attempt = || attempt(vertex, pixel, targets, draw);
+    let result = attempt().or_else(|OutOfMemory(_)| attempt());
+    result.unwrap_or_else(|OutOfMemory(error)| panic!("GPU error, twice: {error}"))
+}
+
+/// The text of the error of a draw the GPU had no memory for.
+struct OutOfMemory(String);
+
+/// Whether an error of a command buffer says that the GPU had no memory left.
+fn is_out_of_memory(error: &NSError) -> bool {
+    // SAFETY: the framework sets the constant before anything can use it.
+    let domain = unsafe { MTLCommandBufferErrorDomain };
+    let code = usize::try_from(error.code());
+    *error.domain() == *domain && code == Ok(MTLCommandBufferError::OutOfMemory.0)
+}
+
+/// Do what [`run`] does, once.
+///
 /// The types of Metal's objects cannot be named here, as `objc2` is no
 /// dependency of this crate, so everything that holds one is in this function.
 ///
@@ -249,17 +278,17 @@ pub fn draw(
 /// thread has none. Without the pool here every draw of a test keeps its
 /// queue, targets and textures, and several suites side by side fill the
 /// memory of the GPU.
-fn run(
+fn attempt(
     vertex: &Source<'_>,
     pixel: &Source<'_>,
     targets: &Targets,
     draw: Option<&Draw>,
-) -> Option<Vec<Vec<[f32; 4]>>> {
+) -> Result<Option<Vec<Vec<[f32; 4]>>>, OutOfMemory> {
     // SAFETY: the pool is made and, as the first local, dropped last on this thread.
     let _pool = unsafe { NSAutoreleasePool::new() };
     let Some(device) = MTLCreateSystemDefaultDevice() else {
         eprintln!("no Metal device, skipping the pipeline");
-        return None;
+        return Ok(None);
     };
     let options = MTLCompileOptions::new();
     options.setLanguageVersion(MTLLanguageVersion::Version2_4);
@@ -298,7 +327,9 @@ fn run(
     let pipeline = device
         .newRenderPipelineStateWithDescriptor_error(&descriptor)
         .unwrap_or_else(|error| panic!("the pipeline does not build: {error}"));
-    let draw = draw?;
+    let Some(draw) = draw else {
+        return Ok(None);
+    };
 
     let texture = |descriptor: &MTLTextureDescriptor| {
         device
@@ -444,12 +475,14 @@ fn run(
     encoder.endEncoding();
     commands.commit();
     commands.waitUntilCompleted();
-    assert_eq!(
-        commands.status(),
-        MTLCommandBufferStatus::Completed,
-        "the draw failed: {:?}",
-        commands.error()
-    );
+    if commands.status() != MTLCommandBufferStatus::Completed {
+        let error = commands.error();
+        let text = format!("{error:?}");
+        if error.is_some_and(|error| is_out_of_memory(&error)) {
+            return Err(OutOfMemory(text));
+        }
+        panic!("GPU error: {text}");
+    }
 
     let read = |target: &_| {
         let mut pixels = vec![[0.0; 4]; draw.size * draw.size];
@@ -479,7 +512,7 @@ fn run(
         );
     };
     results.push(depths.iter().map(|&depth| [depth, 0.0, 0.0, 0.0]).collect());
-    Some(results)
+    Ok(Some(results))
 }
 
 /// Set the formats of the targets and the layout of the vertices.

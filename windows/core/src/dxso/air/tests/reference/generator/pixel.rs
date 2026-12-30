@@ -83,11 +83,19 @@ pub fn pixel(profile: Profile, seed: u64) -> PixelShader {
             } else {
                 writer.op(MOV, oc(index).all(), &[shown.read()]);
             }
+            if profile == Profile::Ps3 && writer.one_in(3) {
+                let mask = writer.mask();
+                writer.maybe_predicated(MOV, oc(index).write(mask), &[r(6).read()]);
+            }
         }
         if writes_depth {
             writer.op(MOV, r(3).all().saturate(), &[r(3).read()]);
             let lane = writer.index(4);
             writer.op(MOV, ODEPTH.write(1), &[r(3).lane(lane)]);
+            if profile == Profile::Ps3 {
+                let lane = writer.index(4);
+                writer.maybe_predicated(MOV, ODEPTH.write(1), &[r(3).lane(lane)]);
+            }
         }
     });
     choose_features(&mut variant, has_position, random);

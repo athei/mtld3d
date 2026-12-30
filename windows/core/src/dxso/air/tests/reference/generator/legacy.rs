@@ -8,8 +8,8 @@
 use super::{
     super::super::{
         program::{
-            ADD, BEM, CMP, CND, DP3, DP4, Dst, LRP, MAD, MOV, MUL, NOP, PAIRED, PHASE, Program,
-            SUB, Src, TEXBEM, TEXBEML, TEXCOORD, TEXDEPTH, TEXDP3, TEXDP3TEX, TEXKILL, TEXLD,
+            ADD, BEM, CMP, CND, DP3, DP4, LRP, MAD, MOV, MUL, NOP, PAIRED, PHASE, Program, SUB,
+            Src, TEXBEM, TEXBEML, TEXCOORD, TEXDEPTH, TEXDP3, TEXDP3TEX, TEXKILL, TEXLD,
             TEXM3X2DEPTH, TEXM3X2PAD, TEXM3X2TEX, TEXM3X3, TEXM3X3PAD, TEXM3X3SPEC, TEXM3X3TEX,
             TEXM3X3VSPEC, TEXREG2AR, TEXREG2GB, TEXREG2RGB, a, c, r, v,
         },
@@ -30,6 +30,8 @@ const BY_Z: u32 = 9;
 const BY_W: u32 = 10;
 /// Constants of a pixel shader of model 1.
 const CONSTANTS: usize = 8;
+/// The constant with the number `cnd` compares with.
+const HALF: u32 = 7;
 /// Stages of `ps_1_4`; the older shaders have four.
 const STAGES: usize = 6;
 /// Arithmetic instructions of a phase.
@@ -68,6 +70,44 @@ pub fn opcodes(minor: u32) -> Vec<u32> {
     all
 }
 
+/// The opcodes of the three stages behind the first one, for one shader after the other.
+///
+/// Each opcode is in a plan, so that all of them have about the same share of
+/// the few seeds of the quick run.
+const fn plans(minor: u32) -> &'static [&'static [u32]] {
+    match minor {
+        1 => &[
+            &[TEXM3X3TEX],
+            &[TEXM3X3SPEC],
+            &[TEXM3X3VSPEC],
+            &[TEXM3X2TEX, TEXBEM],
+            &[TEXM3X2TEX, TEXBEML],
+            &[TEXREG2AR, TEXREG2GB, TEXBEM],
+            &[TEXREG2AR, TEXKILL, TEXLD],
+        ],
+        2 => &[
+            &[TEXM3X3],
+            &[TEXM3X3TEX],
+            &[TEXM3X3SPEC],
+            &[TEXM3X3VSPEC],
+            &[TEXM3X2TEX, TEXBEM],
+            &[TEXREG2AR, TEXREG2GB, TEXBEML],
+            &[TEXREG2RGB, TEXDP3, TEXDP3TEX],
+            &[TEXKILL, TEXLD, TEXCOORD],
+        ],
+        _ => &[
+            &[TEXM3X3],
+            &[TEXM3X3TEX],
+            &[TEXM3X3SPEC],
+            &[TEXM3X3VSPEC],
+            &[TEXM3X2TEX, TEXBEM],
+            &[TEXM3X2DEPTH, TEXBEML],
+            &[TEXREG2AR, TEXREG2GB, TEXREG2RGB],
+            &[TEXDP3, TEXDP3TEX, TEXKILL],
+        ],
+    }
+}
+
 /// The registers an instruction or a pair names, of which it may name only a few.
 #[derive(Default)]
 struct Ports {
@@ -104,12 +144,26 @@ fn indices(mask: u32, end: u32) -> Vec<u32> {
 }
 
 impl Legacy<'_> {
-    /// The texture instructions of `ps_1_1` to `ps_1_3`.
-    fn address(&mut self) {
-        let end = self.writer.pick(&[1, 2, 3, 4, 4, 4]);
-        let mut stage = 0;
-        while stage < end {
-            stage += self.address_stage(stage);
+    /// The texture instructions of `ps_1_1` to `ps_1_3`, by the plan of the seed.
+    fn address(&mut self, seed: u64) {
+        let opcode = self.writer.pick(&[TEXCOORD, TEXLD, TEXLD]);
+        self.load(opcode, 0);
+        let plans = plans(self.minor);
+        let at = seed % u64::try_from(plans.len()).expect("a small number");
+        let mut plan = plans[usize::try_from(at).expect("a small number")].to_vec();
+        let first = self.writer.random.below(plan.len());
+        plan.rotate_left(first);
+        let mut stage = 1;
+        for opcode in plan {
+            stage += self.address_stage(opcode, stage);
+        }
+    }
+
+    /// Write an instruction that reads nothing but the coordinate of its stage.
+    fn load(&mut self, opcode: u32, stage: u32) {
+        self.writer.op(opcode, a(stage).all(), &[]);
+        if opcode != TEXKILL {
+            self.textures |= 1 << stage;
         }
     }
 
@@ -139,75 +193,34 @@ impl Legacy<'_> {
         })
     }
 
-    /// Write the instructions that end with a sample or a vector; returns the stages they take.
-    fn address_stage(&mut self, stage: u32) -> u32 {
-        // Only the second stage has room for a matrix of three behind it.
-        let is_matrix = stage == 1 && self.writer.one_in(3);
-        let choice = if is_matrix {
-            6
-        } else {
-            self.writer.random.below(19)
-        };
-        let dst = a(stage).all();
-        let source = self.loaded(stage, matches!(choice, 0..4));
-        let room = 4 - stage;
-        let Some(source) = source.filter(|_| choice < 16) else {
-            if self.writer.one_in(12) {
-                self.writer.op(TEXKILL, dst, &[]);
-                return 1;
-            }
-            let opcode = if self.writer.one_in(3) {
-                TEXCOORD
-            } else {
-                TEXLD
-            };
-            self.writer.op(opcode, dst, &[]);
-            self.textures |= 1 << stage;
+    /// Write the instructions that end with `opcode`; returns the stages they take.
+    fn address_stage(&mut self, opcode: u32, stage: u32) -> u32 {
+        if matches!(opcode, TEXCOORD | TEXLD | TEXKILL) {
+            self.load(opcode, stage);
             return 1;
+        }
+        let is_perturbing = matches!(opcode, TEXBEM | TEXBEML);
+        let source = self.loaded(stage, is_perturbing);
+        let source = source.expect("every plan leaves a loaded register");
+        let (padding, taken) = match opcode {
+            TEXM3X2TEX | TEXM3X2DEPTH => (TEXM3X2PAD, 2),
+            TEXM3X3 | TEXM3X3TEX | TEXM3X3SPEC | TEXM3X3VSPEC => (TEXM3X3PAD, 3),
+            _ => (NOP, 1),
         };
-        let is_later = self.minor >= 2;
-        let mut taken = 1;
-        match choice {
-            0 | 1 => self.writer.op(TEXBEM, dst, &[source]),
-            2 | 3 => self.writer.op(TEXBEML, dst, &[source]),
-            4..6 if room >= 2 => {
-                taken = 2;
-                self.writer.op(TEXM3X2PAD, dst, &[source]);
-                let last = a(stage + 1).all();
-                if self.minor == 3 && self.writer.one_in(2) {
-                    // Its register is gone afterwards.
-                    self.writer.op(TEXM3X2DEPTH, last, &[source]);
-                    return taken;
-                }
-                self.writer.op(TEXM3X2TEX, last, &[source]);
-            }
-            6..11 if room >= 3 => {
-                taken = 3;
-                self.writer.op(TEXM3X3PAD, dst, &[source]);
-                self.writer.op(TEXM3X3PAD, a(stage + 1).all(), &[source]);
-                self.transform(a(stage + 2).all(), source);
-            }
-            11 if is_later => self.writer.op(TEXREG2RGB, dst, &[source]),
-            12 if is_later => self.writer.op(TEXDP3, dst, &[source]),
-            13 if is_later => self.writer.op(TEXDP3TEX, dst, &[source]),
-            14 => self.writer.op(TEXREG2AR, dst, &[source]),
-            _ => self.writer.op(TEXREG2GB, dst, &[source]),
+        let last = stage + taken - 1;
+        for row in stage..last {
+            self.writer.op(padding, a(row).all(), &[source]);
         }
-        self.textures |= 1 << (stage + taken - 1);
+        let mut sources = vec![source];
+        if opcode == TEXM3X3SPEC {
+            sources.push(c(self.writer.index(CONSTANTS)).read());
+        }
+        self.writer.op(opcode, a(last).all(), &sources);
+        // The register of a depth is gone afterwards.
+        if opcode != TEXM3X2DEPTH {
+            self.textures |= 1 << last;
+        }
         taken
-    }
-
-    /// The last row of a matrix of three.
-    fn transform(&mut self, dst: Dst, source: Src) {
-        match self.writer.random.below(4) {
-            0 if self.minor >= 2 => self.writer.op(TEXM3X3, dst, &[source]),
-            1 => {
-                let eye = c(self.writer.index(CONSTANTS)).read();
-                self.writer.op(TEXM3X3SPEC, dst, &[source, eye]);
-            }
-            2 => self.writer.op(TEXM3X3VSPEC, dst, &[source]),
-            _ => self.writer.op(TEXM3X3TEX, dst, &[source]),
-        }
     }
 
     /// An interpolated coordinate of `ps_1_4`, and whether it is divided.
@@ -226,7 +239,7 @@ impl Legacy<'_> {
     /// The texture instructions of a phase of `ps_1_4`; `earlier` are temporaries of the first.
     fn address_registers(&mut self, earlier: u32) {
         let earlier = indices(earlier, self.temporaries);
-        if !earlier.is_empty() && self.writer.one_in(10) {
+        if !earlier.is_empty() && self.writer.one_in(4) {
             let index = self.writer.pick(&earlier);
             let tested = if self.writer.one_in(2) {
                 a(self.writer.index(STAGES))
@@ -337,13 +350,21 @@ impl Legacy<'_> {
         if self.minor > 1 {
             choices.push((CMP, 3));
             if pair.is_none() && mask == ALL {
-                choices.push((DP4, 2));
+                choices.extend([(DP4, 2); 3]);
             }
         }
         let (opcode, count) = self.writer.pick(&choices);
         let mut sources: Vec<_> = (0..count).map(|_| self.operand(mask, ports)).collect();
+        let mut slots = 1 + usize::from(matches!(opcode, CMP | DP4) && self.minor < 4);
         if opcode == CND && self.minor < 4 {
             sources[0] = r(0).lane(3);
+            if pair.is_none() && self.writer.one_in(3) {
+                self.writer.op(MOV, r(0).write(ALPHA), &[c(HALF).read()]);
+                slots += 1;
+            }
+        } else if opcode == CND && ports.constants.len() < 2 && self.writer.one_in(3) {
+            ports.constants.push(HALF);
+            sources[0] = c(HALF).read();
         }
         let textures = indices(self.textures, 4);
         let register = if !textures.is_empty() && self.writer.one_in(5) {
@@ -371,8 +392,7 @@ impl Legacy<'_> {
         };
         let paired = if pair == Some(true) { PAIRED } else { 0 };
         self.writer.op(opcode | paired, dst, &sources);
-        let is_long = matches!(opcode, CMP | DP4) && self.minor < 4;
-        1 + usize::from(is_long)
+        slots
     }
 
     /// Up to `count` instructions and pairs, as far as the slots go.
@@ -440,7 +460,7 @@ impl Legacy<'_> {
             self.colored |= self.whole;
             self.whole = 0;
             earlier = self.colored;
-            if self.colored & (1 << 5) != 0 && self.writer.one_in(3) {
+            if self.colored & (1 << 5) != 0 && !self.writer.one_in(3) {
                 self.writer.op(TEXDEPTH, r(5).all(), &[]);
                 // The register is gone afterwards.
                 self.temporaries = 5;
@@ -479,11 +499,14 @@ pub fn pixel(profile: Profile, minor: u32, seed: u64) -> PixelShader {
     for index in 0..CONSTANTS {
         // Some are outside the range model 1 has.
         inputs.set(index, [(); 4].map(|()| random.operand()));
-        if random.below(6) == 0 {
+        let index = u32::try_from(index).expect("a constant");
+        let count = [0, 0, 0, 0, 0, 0, 0, 0, 1, 2][random.below(10)];
+        for _ in 0..if index == HALF { 0 } else { count } {
             let row = [(); 4].map(|()| random.operand());
-            program = program.define(u32::try_from(index).expect("a constant"), row);
+            program = program.define(index, row);
         }
     }
+    inputs.set(CONSTANTS - 1, [0.5; 4]);
     let mut variant = VariantKey::default();
     for stage in 0..STAGES {
         bind_texture(stage, &mut variant, random);
@@ -508,7 +531,7 @@ pub fn pixel(profile: Profile, minor: u32, seed: u64) -> PixelShader {
     if minor == 4 {
         legacy.phases();
     } else {
-        legacy.address();
+        legacy.address(seed);
     }
     legacy.start();
     let count = 1 + legacy.writer.random.below(7);

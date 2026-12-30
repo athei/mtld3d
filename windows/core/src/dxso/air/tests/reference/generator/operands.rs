@@ -16,6 +16,7 @@ impl Writer<'_> {
                 ports.derived |= DERIVED.contains(&index);
                 r(index).read()
             }
+            5 if self.is_counted && self.one_in(2) => AL.read(),
             5..9 => {
                 let most = if self.profile.is_vertex() || self.profile.is_model_3() {
                     1

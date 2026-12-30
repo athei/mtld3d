@@ -55,7 +55,7 @@ impl Writer<'_> {
                 let rows = c(self.index(CONSTANTS - 4)).read();
                 let target = self.target(&ports);
                 let target = Self::free(target, &[vector]);
-                self.op(opcode, r(target).write(mask), &[vector, rows]);
+                self.maybe_predicated(opcode, r(target).write(mask), &[vector, rows]);
             }
             Form::Sum => {
                 let sources = [
@@ -92,7 +92,8 @@ impl Writer<'_> {
                 let target = self.index(4);
                 // The last two operands are scratch registers, undefined afterwards.
                 let [x, y, _] = DERIVED.map(r);
-                self.op(opcode, r(target).write(mask), &[source, x.read(), y.read()]);
+                let sources = [source, x.read(), y.read()];
+                self.maybe_predicated(opcode, r(target).write(mask), &sources);
                 self.start_registers(&DERIVED[..2]);
             }
         }
@@ -127,11 +128,12 @@ impl Writer<'_> {
         let target = Self::free(target, &[source]);
         let mask = self.pick(&[0b01, 0b10, 0b11]);
         let mut sources = vec![source];
-        if !self.profile.is_model_3() {
+        let dst = r(target).write(mask);
+        if self.profile.is_model_3() {
+            self.maybe_predicated(SINCOS, dst, &sources);
+        } else {
             sources.extend([c(SERIES).read(), c(SERIES + 1).read()]);
-        }
-        self.op(SINCOS, r(target).write(mask), &sources);
-        if !self.profile.is_model_3() {
+            self.op(SINCOS, dst, &sources);
             // Model 2 leaves the first three lanes undefined that it does not write.
             let input = self.index(self.inputs());
             let input = self.input(input).read();

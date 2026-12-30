@@ -338,7 +338,8 @@ fn definitions(mut program: Program, profile: Profile, random: &mut Random) -> P
     }
     if random.below(2) == 0 {
         for index in 0..CONSTANTS {
-            if random.below(5) == 0 {
+            // Of two definitions of a constant the last one counts.
+            for _ in 0..[0, 0, 0, 0, 0, 0, 0, 0, 1, 2][random.below(10)] {
                 let row = [(); 4].map(|()| random.operand());
                 program = program.define(u32::try_from(index).expect("a constant"), row);
             }
@@ -347,22 +348,31 @@ fn definitions(mut program: Program, profile: Profile, random: &mut Random) -> P
     if profile.has_flow() {
         let counts = counts(random);
         for index in 3..6 {
-            program = program
-                .define_int(index, counts[random.below(4)])
-                .define_bool(index, random.below(2) == 0);
+            for _ in 0..[1, 1, 1, 2][random.below(4)] {
+                program = program
+                    .define_int(index, counts[random.below(COUNTS)])
+                    .define_bool(index, random.below(2) == 0);
+            }
         }
     }
     program
 }
 
+/// The counts [`counts`] gives.
+const COUNTS: usize = 6;
+
 /// Counts of loops; the counter stays at the numbers of the eight inputs.
-fn counts(random: &mut Random) -> [[i32; 4]; 4] {
+///
+/// A loop with a count of zero or less has no round.
+fn counts(random: &mut Random) -> [[i32; 4]; COUNTS] {
     let small = i32::from(random.next() % 3);
     [
         [1 + small, 1, 1, 0],
-        [2, small, 3, 0],
-        [3, 6, -2, 0],
         [0, 1, 1, 0],
+        [2, small, 3, 0],
+        [12, 5, 0, 0],
+        [3, 6, -2, 0],
+        [-1 - small, 2, 1, 0],
     ]
 }
 
@@ -370,8 +380,10 @@ fn counts(random: &mut Random) -> [[i32; 4]; 4] {
 fn inputs(set: u64, random: &mut Random) -> Inputs {
     let mut inputs = Inputs::new(set);
     let counts = counts(random);
+    // The shaders define the constants behind the first three.
+    let first = random.below(COUNTS);
     for (index, count) in inputs.ints.iter_mut().enumerate() {
-        *count = counts[index % 4];
+        *count = counts[(first + index) % COUNTS];
     }
     let row = |index: u32| usize::try_from(index).expect("a constant");
     inputs.set(row(POSITIVE), [1.0, 0.5, 2.0, 0.25]);
