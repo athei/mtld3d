@@ -169,6 +169,25 @@ fn a_transform_extends_the_set_and_cuts_the_result() {
     }
 }
 
+/// The normal a vertex lacks is zero, so the matrix leaves its last row.
+#[test]
+fn a_missing_normal_is_zero_before_the_matrix() {
+    let mut inputs = vertex_at([1.0, 2.0, 3.0]);
+    set_matrix(
+        &mut inputs,
+        TEXTURE,
+        [[2.0; 4], [4.0; 4], [8.0; 4], [16.0; 4]],
+    );
+    let mut key = plain(FfVsFlags::empty());
+    key.tex_coord_count = 1;
+    key.tci[0] = tci_entry(EYE_NORMAL, 0);
+    key.tt_flags[0] = 4;
+    let Some(vertex) = vertex("no normal", &key, &inputs) else {
+        return;
+    };
+    assert_close("no normal", vertex.get("texcoord0"), [16.0; 4]);
+}
+
 /// A generated coordinate has three components, and each stage has its own matrix.
 #[test]
 fn a_generated_coordinate_takes_the_matrix_of_its_stage() {

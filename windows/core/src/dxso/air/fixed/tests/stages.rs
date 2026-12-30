@@ -16,7 +16,7 @@ use super::*;
 /// What the registers hold at the start of every test.
 const DIFFUSE: [f32; 4] = [0.1875, 0.375, 0.625, 0.25];
 const SPECULAR: [f32; 4] = [0.75, 0.25, 0.5, 0.5];
-const FACTOR: [f32; 4] = [0.25, 0.5, 0.75, 0.75];
+const FACTOR: [f32; 4] = [0.25, 0.5, 0.125, 0.75];
 /// The constant of stage 0 and of every later one.
 const CONSTANTS: [[f32; 4]; 2] = [[0.0625, 0.1875, 0.3125, 0.125], [0.5, 0.75, 0.25, 0.25]];
 
@@ -81,7 +81,7 @@ fn drawn(name: &str, key: &FfPsKey) -> Option<[f32; 4]> {
 /// Every operation, for both channels.
 ///
 /// The first argument is (0.75, 0.25, 0.5, 0.5), the second
-/// (0.5, 0.75, 0.25, 0.25) and the third factor (0.25, 0.5, 0.75, 0.75).
+/// (0.5, 0.75, 0.25, 0.25) and the third factor (0.25, 0.5, 0.125, 0.75).
 /// The alpha of the diffuse colour is 0.25, of the texture factor 0.75 and of
 /// the current register 0.125, so each blend has a factor of its own.
 #[test]
@@ -115,8 +115,8 @@ fn each_operation_has_its_equation() {
         (D3DTOP_MODULATECOLOR_ADDALPHA, [0.875, 0.6875, 0.625, 0.625]),
         (D3DTOP_MODULATEINVALPHA_ADDCOLOR, [1.0, 0.625, 0.625, 0.625]),
         (D3DTOP_MODULATEINVCOLOR_ADDALPHA, [0.625, 1.0, 0.625, 0.625]),
-        (D3DTOP_MULTIPLYADD, [0.625, 0.6875, 0.875, 0.875]),
-        (D3DTOP_LERP, [0.5625, 0.5, 0.4375, 0.4375]),
+        (D3DTOP_MULTIPLYADD, [0.625, 0.6875, 0.25, 0.875]),
+        (D3DTOP_LERP, [0.5625, 0.5, 0.28125, 0.4375]),
     ];
     let arguments = [D3DTA_SPECULAR, D3DTA_CONSTANT, D3DTA_TFACTOR];
     for (op, expected) in cases {
@@ -239,6 +239,7 @@ fn each_argument_has_its_source_and_modifiers() {
             for (op, arguments) in [
                 (D3DTOP_SELECTARG1, [argument, black, black]),
                 (D3DTOP_SELECTARG2, [black, argument, black]),
+                (D3DTOP_ADD, [black, argument, black]),
                 (D3DTOP_MULTIPLYADD, [black, black, argument]),
             ] {
                 let first = textured(select(D3DTA_TEXTURE));
@@ -321,7 +322,7 @@ fn a_stage_reads_its_register_before_it_writes() {
     let Some(color) = drawn("current", &cascade([both])) else {
         return;
     };
-    let expected = [0.1875 * 0.25, 0.375 * 0.5, 0.625 * 0.75, 0.25 + 0.125];
+    let expected = [0.1875 * 0.25, 0.375 * 0.5, 0.625 * 0.125, 0.25 + 0.125];
     assert_close("current", color, expected);
 
     // Without an alpha operation the alpha of the register stays.
@@ -352,10 +353,27 @@ fn the_channels_are_apart() {
     let expected = [
         products([(0.25, 0.75), (0.75, 0.1875)]),
         products([(0.5, 0.25), (0.5, 0.375)]),
-        products([(0.75, 0.5), (0.25, 0.625)]),
+        products([(0.125, 0.5), (0.875, 0.625)]),
         1.0,
     ];
     assert_close("channels", color, expected);
+}
+
+/// The blends by the alpha of a texture take it as zero where the stage has none.
+#[test]
+fn a_blend_by_a_missing_texture_leaves_the_second_argument() {
+    let arguments = [D3DTA_SPECULAR, D3DTA_DIFFUSE, D3DTA_CURRENT];
+    for (op, expected) in [
+        (D3DTOP_BLENDTEXTUREALPHA, DIFFUSE),
+        (D3DTOP_BLENDTEXTUREALPHAPM, [0.9375, 0.625, 1.0, 0.75]),
+    ] {
+        let name = format!("missing, operation {op}");
+        let key = cascade([stage(op, arguments, op, arguments)]);
+        let Some(color) = drawn(&name, &key) else {
+            return;
+        };
+        assert_close(&name, color, expected);
+    }
 }
 
 /// A stage that reads a texture it lacks passes the current register on.
@@ -366,5 +384,5 @@ fn a_missing_texture_selects_the_current_register() {
     let Some(color) = drawn("missing", &cascade([select(D3DTA_TFACTOR), modulate])) else {
         return;
     };
-    assert_close("missing", color, [0.25, 0.5, 0.75, 0.5]);
+    assert_close("missing", color, [0.25, 0.5, 0.125, 0.5]);
 }

@@ -47,9 +47,6 @@ const COLUMNS: usize = 8;
 /// Floats of a vertex.
 const VERTEX_FLOATS: usize = VERTEX_BYTES / 4;
 
-/// Every vertex attribute.
-const ALL_ATTRIBUTES: u32 = 0x7F_FFFF;
-
 /// A vertex shader with the properties of its draw.
 pub enum VertexShader<'a> {
     /// A program with the attributes the declaration provides and its clip planes.
@@ -413,6 +410,15 @@ pub fn is_close(a: f32, b: f32) -> bool {
             && (a - b).abs() <= 1e-5_f32.max(1e-4 * a.abs().max(b.abs()))
 }
 
+/// The vertex attributes an MSL source declares, which are the ones its draws feed.
+fn attributes(source: &str) -> u32 {
+    let numbers = source.split("[[attribute(").skip(1);
+    let numbers = numbers.map(|rest| rest.split(')').next().expect("a number"));
+    numbers.fold(0, |mask, number| {
+        mask | 1 << number.parse::<u32>().expect("a number")
+    })
+}
+
 /// The member declarations of the varyings in an MSL source, name first.
 fn varyings(source: &str) -> Vec<(&str, &str)> {
     let start = source.find("struct Varyings {").expect("the varyings");
@@ -645,7 +651,7 @@ fn draw_vertices(
         points,
     };
     let targets = Targets {
-        attributes: ALL_ATTRIBUTES,
+        attributes: attributes(twin),
         colors: COLORS,
     };
     metal::draw(vertex, &Source::Msl(&pixel), &targets, &call)
@@ -729,7 +735,7 @@ pub fn draw_pairs(
         points: false,
     };
     let targets = Targets {
-        attributes: ALL_ATTRIBUTES,
+        attributes: attributes(&msl_vertex),
         colors: COLORS,
     };
     let vertices = [Source::Air(&air_vertex), Source::Msl(&msl_vertex)];
