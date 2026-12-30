@@ -17,9 +17,10 @@ use super::{
     super::{Emitter, VariantKey},
     metal::{CLEAR, Image},
     program::{
-        ABS, ADD, AL, BREAK, BREAKC, BREAKP, CMP, ELSE, ENDIF, ENDLOOP, ENDREP, EQUAL, GREATER, IF,
-        IFC, LESS, LESS_EQUAL, LOOP, MAX, MIN, MOV, MOVA, NOT_EQUAL, P0, POW, Program, REP, Reg,
-        SETP, SGE, SLT, Src, TEXKILL, TEXLD, TEXLDD, a, boolean, c, int, oc, ot, r, raster, s, v,
+        ABS, ADD, AL, BIASED, BREAK, BREAKC, BREAKP, CMP, DSX, Dst, ELSE, ENDIF, ENDLOOP, ENDREP,
+        EQUAL, EXP, GREATER, IF, IFC, LESS, LESS_EQUAL, LOOP, MAX, MIN, MOV, MOVA, NOT_EQUAL, P0,
+        POW, Program, REP, Reg, SETP, SGE, SLT, Src, TEXKILL, TEXLD, TEXLDD, a, boolean, c, int,
+        oc, ot, r, raster, s, v,
     },
     scene::{self, Inputs, is_close},
 };
@@ -88,6 +89,10 @@ pub fn rows() -> Vec<Row> {
         unused_loop("unused-loop", 4, Some(faults::unused_loop)),
         unused_loop("unused-loop-uploaded", 5, None),
         power_of_zero(),
+        slope_of_a_constant("slope-uploaded", c(6), Some(faults::slope_of_a_constant)),
+        slope_of_a_constant("slope-unwritten", v(5), None),
+        sample_at_a_constant("sample-uploaded", TEXLD, Some(faults::sample_at_a_constant)),
+        sample_at_a_constant("sample-uploaded-bias", TEXLD | BIASED, None),
     ]
 }
 
@@ -610,6 +615,79 @@ fn power_of_zero() -> Row {
         cases: vec![everywhere(inputs, &[[1.0; 4]])],
         fault: Some(faults::power_of_zero),
     }
+}
+
+/// What needs the slope of a constant, in a branch that splits quads and ends some of their pixels.
+///
+/// `take` writes `r2`, which is `inside` in the pixels that are left. Metal
+/// loads a constant for the pixels in the branch only, and takes the number
+/// of a neighbour from what else is in its register. No output of the vertex
+/// stage is behind `v5`, so it is a constant zero. The first `texkill` ends no
+/// pixel, but without it Metal gets the slope of `v5` right.
+fn constant_slope(
+    name: &'static str,
+    inside: Lanes,
+    take: impl Fn(Program, Dst) -> Program,
+    fault: Option<fn() -> Result<(), String>>,
+) -> Row {
+    const OUTSIDE: Lanes = [1.0; 4];
+    let [place, distance, taken, result] = [r(0), r(1), r(2), r(3)];
+    let program = Program::pixel(3)
+        .define(7, [-0.25; 4])
+        .declare(DeclUsage::Texcoord, 0, v(0).all())
+        .declare(DeclUsage::Normal, 0, v(5).all())
+        .sampler(0, TextureType::Texture2D)
+        .op(MOV, place.all(), &[v(0).read()])
+        .op(ADD, distance.all(), &[place.lane(0), c(7).read()])
+        .op(EXP, result.all(), &[v(5).lane(0)])
+        .bare(IFC | LESS, &[place.lane(0), place.lane(1)])
+        .op(TEXKILL, v(0).all(), &[])
+        .op(TEXKILL, distance.all(), &[]);
+    let program = take(program, taken.all())
+        .op(MOV, result.all(), &[taken.read()])
+        .bare(ENDIF, &[])
+        .op(MOV, oc(0).all(), &[result.read()]);
+    let variant = VariantKey {
+        flags: VariantFlags::POINT_SPRITE,
+        ..VariantKey::default()
+    };
+    let pixels = (0..SIDE * SIDE).map(|at| match [at % SIDE, at / SIDE] {
+        [x, y] if x >= y => OUTSIDE,
+        [x, _] if x < SIDE / 4 => [f32::NAN; 4],
+        _ => inside,
+    });
+    let mut inputs = Inputs::new(1);
+    inputs.image = Image::Flat;
+    inputs.set(6, [2.5 / 8.0, 2.5 / 4.0, 0.0, 1.0]);
+    Row {
+        name,
+        shader: Shader::Pixel(program, variant),
+        cases: vec![Case {
+            inputs,
+            expected: vec![pixels.collect()],
+        }],
+        fault,
+    }
+}
+
+/// `dsx` of a constant is zero.
+fn slope_of_a_constant(
+    name: &'static str,
+    constant: Reg,
+    fault: Option<fn() -> Result<(), String>>,
+) -> Row {
+    let take = |program: Program, to| program.op(DSX, to, &[constant.read()]);
+    constant_slope(name, [0.0; 4], take, fault)
+}
+
+/// A sample at a constant is of the finest level, whatever its bias.
+fn sample_at_a_constant(
+    name: &'static str,
+    opcode: u32,
+    fault: Option<fn() -> Result<(), String>>,
+) -> Row {
+    let take = |program: Program, to| program.op(opcode, to, &[c(6).read(), s(0).read()]);
+    constant_slope(name, [2.0, 2.0, 7.0, 0.0], take, fault)
 }
 
 /// What the lowering draws for a case, in the order of [`Case::expected`].

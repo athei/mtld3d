@@ -234,7 +234,9 @@ fn compare_tables(
             let source = format!(
                 "fragment float4 PIXEL(float4 position [[position]],
                                        constant float4 *table [[buffer(15)]],
-                                       constant int4 &range [[buffer(11)]]) {{ {body} }}"
+                                       constant int4 &range [[buffer(11)]],
+                                       texture2d<float> image [[texture(0)]],
+                                       sampler smp [[sampler(0)]]) {{ {body} }}"
             );
             let range: Vec<_> = range
                 .iter()
@@ -258,6 +260,32 @@ pub fn switch_in_loop() -> Result<(), String> {
     let ranges = [[2, 2, 2, 0], [0, 1, 3, 0], [2, 1, 5, 0], [8, -1, 3, 0]];
     let tables = ranges.map(|range| (table.clone(), range));
     compare_tables(&faulty, &right, &tables)
+}
+
+/// A pixel body with `value` for the pixels in a branch that splits quads.
+fn in_a_branch(value: &str) -> String {
+    format!(
+        "float2 place = position.xy / 16;
+        float4 result = exp2(table[0].xxxx);
+        if (place.x < place.y) {{
+            if (place.x < 0.25) discard_fragment();
+            result = {value};
+        }}
+        return result;"
+    )
+}
+
+pub fn slope_of_a_constant() -> Result<(), String> {
+    let table = vec![3.0, 3.0, 3.0, 3.0, 1.0, 2.0, 3.0, 4.0];
+    let [faulty, right] = ["dfdx(table[1])", "float4(0)"].map(in_a_branch);
+    compare_tables(&faulty, &right, &[(table, [0; 4])])
+}
+
+pub fn sample_at_a_constant() -> Result<(), String> {
+    let table = vec![3.0, 3.0, 3.0, 3.0, 0.3125, 0.625, 0.0, 0.0];
+    let [faulty, right] = ["", ", level(0)"]
+        .map(|level| in_a_branch(&format!("image.sample(smp, table[1].xy{level})")));
+    compare_tables(&faulty, &right, &[(table, [0; 4])])
 }
 
 pub fn table_walk() -> Result<(), String> {

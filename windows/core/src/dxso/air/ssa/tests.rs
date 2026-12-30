@@ -1020,6 +1020,19 @@ fn what_varies_between_pixels_is_tracked() {
     assert!(builder.varies(zero), "the next function starts without it");
 }
 
+/// The slope of a number that is the same for every pixel is zero, without Metal.
+#[test]
+fn a_constant_has_no_slope() {
+    let (mut builder, _, _) = builder();
+    let number = builder.f32(0.25);
+    let vector = builder.vector(&[number; 2]);
+    let zero = builder.f32(0.0);
+    for axis in [Intrinsic::Dfdx, Intrinsic::Dfdy] {
+        assert_eq!(builder.call(axis, &[number]), zero);
+        assert_eq!(builder.slope(axis, (vector, 1), None), zero);
+    }
+}
+
 /// The records of a slope are its own, so an unused one leaves no trace.
 #[test]
 fn a_slope_shares_no_record() {
