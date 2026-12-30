@@ -162,7 +162,7 @@ fn a_constant_zero_factor_gives_zero() {
 }
 
 /// Operands whose results differ between a rule and its exceptions.
-const SPECIALS: [f32; 10] = [
+const SPECIALS: [f32; 11] = [
     0.0,
     -0.0,
     1.0,
@@ -171,6 +171,7 @@ const SPECIALS: [f32; 10] = [
     f32::INFINITY,
     f32::NEG_INFINITY,
     1e-40,
+    -1e-40,
     2.5,
     -0.3,
 ];
@@ -458,6 +459,10 @@ fn integers_and_conditions_fold() {
     let is_not_five = builder.not(is_five);
     assert_ne!(is_not_five, is_five);
     assert_eq!(builder.not(is_not_five), is_five);
+    let differ = builder.xor(below, is_five);
+    let agree = builder.not(differ);
+    assert!(![below, is_five, differ].contains(&agree));
+    assert_eq!(builder.not(agree), differ);
     assert_eq!(builder.select(yes, x, y), x);
     assert_eq!(builder.select(no, x, y), y);
     assert_eq!(builder.select(below, x, x), x);

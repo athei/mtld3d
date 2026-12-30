@@ -561,6 +561,36 @@ fn instructions_read_back_as_written() {
     );
 }
 
+/// The operand after the sampler is the format, which only a depth texture has.
+#[test]
+fn a_depth_sample_reads_as_apples() {
+    let mut emitter = Emitter::new();
+    let builder = emitter.begin(Stage::Pixel);
+    let position = builder.argument(Argument::Position);
+    let texture = builder.argument(Argument::Texture(TextureKind::Depth2d, 0));
+    let sampler = builder.argument(Argument::Sampler(0));
+    let [x, y, z, w] = [0, 1, 2, 3].map(|lane| builder.extract(position, lane));
+    let coordinate = builder.vector(&[x, y]);
+    let level = Lod::Level(w);
+    let depth = builder.sample_depth(texture, sampler, coordinate, None, &level);
+    let compared = builder.sample_depth(texture, sampler, coordinate, Some(z), &level);
+    let sum = builder.fadd(depth, compared);
+    let module = Module::new(&return_float(&mut emitter, sum));
+    let body = module.body();
+    let calls: Vec<_> = body.iter().filter(|line| line.contains("call")).collect();
+    assert_eq!(
+        calls,
+        [
+            "%9 = tail call @air.sample_depth_2d.f32(nocapture readonly %1, \
+             nocapture readonly %2, 1, %8, true, zeroinitializer, true, %6, 0.0, 0) \
+             #argmemonly convergent nounwind readonly willreturn",
+            "%11 = tail call @air.sample_compare_depth_2d.f32(nocapture readonly %1, \
+             nocapture readonly %2, 1, %8, %5, true, zeroinitializer, true, %6, 0.0, 0) \
+             #argmemonly convergent nounwind readonly willreturn",
+        ]
+    );
+}
+
 #[test]
 fn a_warm_emitter_keeps_its_buffers() {
     let mut emitter = Emitter::new();
@@ -746,6 +776,32 @@ fn the_settings_and_the_signature_read_as_apples() {
             .collect();
         assert_eq!(settings, apple::SETTINGS);
     }
+}
+
+#[test]
+fn the_clip_distances_have_the_length_the_stage_asked_for() {
+    let mut emitter = Emitter::new();
+    let builder = emitter.begin(Stage::Vertex);
+    let position = builder.argument(Argument::Attribute(0));
+    let distances = [0, 1, 2].map(|lane| builder.extract(position, lane));
+    let distances = builder.clip_distance_array(&distances);
+    builder.output(Output::Position, position);
+    builder.output(Output::ClipDistances, distances);
+    builder.ret();
+    let bytes = emitter.finish().expect("vertex module").bytes().to_vec();
+    let module = Module::new(&bytes);
+    let expected = r#"!{!"air.clip_distance", !"air.clip_distance_array_size", i32 3, !"air.arg_type_name", !"float"}"#;
+    assert_eq!(module.signature("air.vertex")[1], expected);
+    let declaration = module.declaration(&module.functions()[0]);
+    assert!(declaration.contains("[3 x float]"), "{declaration}");
+    let body = module.body();
+    let inserts = [
+        "%4 = insertvalue poison, %1, 0",
+        "%5 = insertvalue %4, %2, 1",
+        "%6 = insertvalue %5, %3, 2",
+        "%7 = insertvalue undef, %0, 0",
+    ];
+    assert_eq!(&body[body.len() - 6..][..4], inserts);
 }
 
 /// The parameters of the entry function with their attributes.

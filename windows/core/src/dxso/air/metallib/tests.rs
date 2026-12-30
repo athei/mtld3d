@@ -38,6 +38,15 @@ fn an_earlier_use_of_the_buffer_leaves_no_trace() {
     assert_eq!(reused, hash(&Stage::Vertex, 0b1, &[7; 60]));
 }
 
+/// AIR 2.8 and Metal 2.4 as Apple's file states them, two bytes a number.
+#[test]
+fn the_version_tag_reads_as_apples() {
+    let mut out = vec![0; overhead() + 64];
+    let len = finish(&Stage::Pixel, 0, &mut out, 64).len;
+    let tag = b"VERS\x08\x00\x02\x00\x08\x00\x02\x00\x04\x00";
+    assert!(out[..len].windows(tag.len()).any(|bytes| bytes == tag));
+}
+
 /// The lengths in front of the metadata lists, read through the header's offsets.
 #[test]
 fn a_metadata_length_counts_its_own_four_bytes() {
