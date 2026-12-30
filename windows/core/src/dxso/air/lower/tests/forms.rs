@@ -21,6 +21,10 @@ const STRIDE: usize = 64;
 
 /// Four lanes of a register.
 type Row = [f32; 4];
+/// A source modifier and what it makes of a number.
+type Form = (u32, fn(f32) -> f32);
+/// The bits of a comparison and whether it holds.
+type Comparison = (u32, fn(&f32, &f32) -> bool);
 
 /// Attributes that give every vertex a point of its own.
 fn points() -> Inputs {
@@ -54,17 +58,17 @@ fn check<const COUNT: usize>(
     let members = scene::varyings(&twin);
     let shown = members.iter().filter(|(member, _)| *member != "point_size");
     let shown: Vec<_> = shown.map(|(member, _)| *member).collect();
-    let places: [usize; COUNT] = std::array::from_fn(|index| {
+    let positions: [usize; COUNT] = std::array::from_fn(|index| {
         let coordinate = format!("texcoord{index}");
-        let place = shown.iter().position(|member| *member == coordinate);
-        place.expect("the twin returns the coordinate")
+        let at = shown.iter().position(|member| *member == coordinate);
+        at.expect("the twin returns the coordinate")
     });
-    let vertices = inputs.attributes.chunks(STRIDE).take(SIDE * SIDE);
-    for (number, vertex) in vertices.enumerate() {
+    let vertices = inputs.attributes.chunks(STRIDE).enumerate();
+    for (number, vertex) in vertices.take(SIDE * SIDE) {
         // The first vertex is at the bottom left.
         let line = (SIDE - 1 - number / SIDE) * SIZE + SIZE / 2;
         let start = line * scene::POINT_FIELD + number % SIDE * SIZE;
-        let results = places.map(|place| pixels[place % 4][start + place / 4]);
+        let results = positions.map(|at| pixels[at % 4][start + at / 4]);
         let expected = expected(vertex.as_chunks().0);
         assert_eq!(results, expected, "{name}, vertex {number}");
     }
@@ -113,10 +117,8 @@ fn the_size_of_an_attribute_is_the_same_in_every_draw() {
 /// Every comparison of every two forms chooses between other attributes, or the value itself.
 #[test]
 fn forms_of_an_attribute_compare_as_their_values() {
-    /// The source modifiers and what they make of a number.
-    const FORMS: [(u32, fn(f32) -> f32); 4] =
-        [(0, |x| x), (1, |x| -x), (11, f32::abs), (12, |x| -x.abs())];
-    const COMPARISONS: [(u32, fn(&f32, &f32) -> bool); 6] = [
+    const FORMS: [Form; 4] = [(0, |x| x), (1, |x| -x), (11, f32::abs), (12, |x| -x.abs())];
+    const COMPARISONS: [Comparison; 6] = [
         (GREATER, f32::gt),
         (EQUAL, f32::eq),
         (GREATER_EQUAL, f32::ge),
