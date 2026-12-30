@@ -23,6 +23,10 @@ zstd = { workspace = true, optional = true }
 disk-cache = ["dep:zstd"]
 
 [[example]]
+name = "air_parity"
+required-features = ["disk-cache"]
+
+[[example]]
 name = "emit_corpus"
 required-features = ["disk-cache"]
 
