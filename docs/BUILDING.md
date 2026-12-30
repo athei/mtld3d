@@ -298,7 +298,7 @@ dylib from beside itself. `make test-e2e-native-d3d` builds both, clones them
 into `windows/target/native/e2e-leg/` and runs the binary there through the
 e2e runner (`--native`), with the Wine legs' configuration, `log.dir` as a
 host path, and their `JOBS`, `TIMEOUT`, `FAIL_FAST`, `FILTER`, `SCALE`,
-`SYSTEM_STACKS` and `LOG_DIR`. It installs nothing, so `ISOLATED=1` changes nothing it runs;
+`SHADER_LANGUAGE`, `SYSTEM_STACKS` and `LOG_DIR`. It installs nothing, so `ISOLATED=1` changes nothing it runs;
 without `WINE_SDK` the Makefile refuses `ISOLATED=1`, which has nothing to
 clone. By hand the binary is `cd windows && MTLD3D_NATIVE_D3D=1
 CARGO_TARGET_DIR=target/native cargo test --no-run -p mtld3d-tests --test e2e
@@ -314,6 +314,13 @@ off; the Makefile says why beside `MTL_HUD_ENABLED`. Setting
 `MTL_HUD_ENABLED=1` on the command line or in the environment turns the HUD
 on for the end-to-end suite, to watch a run. The conformance runner keeps it
 off for its test processes either way.
+
+`SHADER_LANGUAGE=<msl|air>` runs the test legs at that `shader.language`, so
+`make test SHADER_LANGUAGE=air` is the end-to-end suite with every shader
+built from AIR, and `make conformance SHADER_LANGUAGE=air` holds the same
+language to the conformance baseline. Unset leaves the layer's default. Any
+other value stops the make before it builds anything, and so does the variable
+on a `conformance-baseline*` target.
 
 Every test leg installs into the shared Wine tree first, so two checkouts
 testing at once overwrite each other's builds. `ISOLATED=1` avoids that: it

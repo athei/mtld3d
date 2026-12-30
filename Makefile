@@ -47,6 +47,21 @@ ifneq ($(OLD_WINE_VARIABLES),)
 $(error these variables are no longer read: $(OLD_WINE_VARIABLES). WINE_SDK names the one Wine the PE builds, the installs and the Wine legs use, an arm64 Wine, and the ARM64X build is always built; unset them and set WINE_SDK)
 endif
 
+# SHADER_LANGUAGE of the test legs (described at MTLD3D_CONF_TEST_COMMON) is
+# checked here, before a Wine is fetched or cloned and before anything is
+# built. A baseline is recorded under the layer's default language only, so
+# the targets that write one take no SHADER_LANGUAGE, not even the default's.
+ifneq ($(SHADER_LANGUAGE),)
+ifneq ($(SHADER_LANGUAGE),msl)
+ifneq ($(SHADER_LANGUAGE),air)
+$(error SHADER_LANGUAGE=$(SHADER_LANGUAGE): the test legs build shaders in msl or air)
+endif
+endif
+ifneq ($(filter conformance-baseline%,$(MAKECMDGOALS)),)
+$(error SHADER_LANGUAGE=$(SHADER_LANGUAGE): `make $(firstword $(filter conformance-baseline%,$(MAKECMDGOALS)))` records the baseline under the default language; run it without SHADER_LANGUAGE)
+endif
+endif
+
 # 1 when the make names at least one goal and every goal it names is in the
 # list $(1), empty otherwise.
 only_goals = $(if $(MAKECMDGOALS),$(if $(filter-out $(1),$(MAKECMDGOALS)),,1))
@@ -1581,6 +1596,12 @@ stage: stage-build stage-tests
 # `make test-e2e-i686 SCALE=0.75`; try 0.5 and a non-dividing 0.67 too, since
 # those catch rounding that a clean fraction hides.
 #
+# SHADER_LANGUAGE=<msl|air> runs the e2e suite at that `shader.language`, and
+# the conformance legs too (`conformance_leg`, below). Unset leaves the layer's
+# default; any other value stops the make while it parses. No assertion depends
+# on the language, so fail-fast stays as it is. `make test SHADER_LANGUAGE=air`
+# is every leg with the shaders built from AIR.
+#
 # LOG_DIR=<absolute unix path> puts every test process's log file (and its GPU
 # traces) in one directory instead of beside each test binary, so a machine
 # that is only reachable through its artifacts (a CI runner) can hand the logs
@@ -1593,7 +1614,7 @@ stage: stage-build stage-tests
 # and exit status together in a .process-log file, without changing verdicts.
 # Ten files of each kept kind are kept per directory, and the layer keeps ten
 # logs of each test binary.
-MTLD3D_CONF_TEST_COMMON := shaderCache.enable=false;shader.asyncCompile=false;color.hdr.enable=false;debug.mainThreadChecker=true$(if $(SCALE),;render.scale=$(SCALE))
+MTLD3D_CONF_TEST_COMMON := shaderCache.enable=false;shader.asyncCompile=false;color.hdr.enable=false;debug.mainThreadChecker=true$(if $(SCALE),;render.scale=$(SCALE))$(if $(SHADER_LANGUAGE),;shader.language=$(SHADER_LANGUAGE))
 MTLD3D_CONF_TEST := $(MTLD3D_CONF_TEST_COMMON)$(if $(LOG_DIR),;log.dir=Z:$(LOG_DIR))
 MTLD3D_CONF_TEST_NATIVE := $(MTLD3D_CONF_TEST_COMMON)$(if $(LOG_DIR),;log.dir=$(LOG_DIR))
 # Quoted: the config separator is `;`, which the shell would otherwise read as
@@ -2087,11 +2108,14 @@ CONFORMANCE_RUN = $(CONFORMANCE_BIN) --wine $(WINE_LOADER) --wineserver $(WINE_S
 # process ended without its summary, and the samples the runner takes of a
 # process it kills at its budget, and of the wineserver of its prefix, land
 # beside them.
+# SHADER_LANGUAGE=<msl|air> is the language the subtests build their shaders in
+# (the runner's `--shader-language`). The run compares with the entries of its
+# leg, whatever the language; `conformance-baseline*` refuses it.
 define conformance_leg
 	$(MAKE) configure-test-prefix
 	test -f $(D3D9_TEST_$(1)) || { echo "$(D3D9_TEST_$(1)) is missing: the conformance legs run the d3d9 test binaries under WINE_TESTS=$(WINE_TESTS), the lib/wine/tests of wine-build's arm64 Wine release" >&2; exit 2; }
 	$(if $(D3D8_TEST_$(1)),test -f $(D3D8_TEST_$(1)) || { echo "$(D3D8_TEST_$(1)) is missing: the i686 conformance leg runs the d3d8 test binary under WINE_TESTS=$(WINE_TESTS)" >&2; exit 2; })
-	$(CONFORMANCE_RUN) --arch $(1) --exe $(D3D9_TEST_$(1)) $(if $(D3D8_TEST_$(1)),--exe8 $(D3D8_TEST_$(1))) $(2) $(if $(LOG),--log $(LOG))
+	$(CONFORMANCE_RUN) --arch $(1) --exe $(D3D9_TEST_$(1)) $(if $(D3D8_TEST_$(1)),--exe8 $(D3D8_TEST_$(1))) $(2) $(if $(SHADER_LANGUAGE),--shader-language $(SHADER_LANGUAGE)) $(if $(LOG),--log $(LOG))
 endef
 
 # Fetch the tree of WINE_RELEASE (WINE_RELEASE_FETCH), whose `lib/wine/tests`

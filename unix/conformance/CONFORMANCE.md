@@ -34,6 +34,7 @@ make conformance-x86_64         # the x86_64 binary against the ARM64X build
 make conformance-scale          # both legs at render.scale = 0.75
 make conformance-scale-i686     # one leg at render.scale = 0.75 (what CI runs)
 make conformance-baseline       # re-record the four legs of baseline.txt in turn
+make conformance SHADER_LANGUAGE=air   # both legs with the shaders built from AIR
 ```
 
 A leg is one test binary against one build under the arm64 Wine, and one
@@ -46,6 +47,15 @@ results record under `[<arch>+scale/<subtest>]` entries of the same
 `baseline.txt`, and CI runs it on one arch, like the scaled end-to-end leg.
 The sites share the classifications below whatever the leg, since a site's
 nature does not depend on the leg that hit it.
+
+`SHADER_LANGUAGE=<msl|air>` runs any of the legs at that `shader.language`
+(the runner's `--shader-language`); without it the layer's default holds. The
+language is no variant and has no entries of its own: it must not change a
+result, so the run compares with the entries of its leg, and a site that reads
+another count in one language only is a defect of that language's emitter. No
+baseline is recorded under a named language: the `conformance-baseline*`
+targets stop on the variable, and the runner refuses `--shader-language` with
+`--update-baseline`.
 
 ### The legs
 

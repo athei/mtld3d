@@ -59,6 +59,9 @@ Two commands, both green before you commit:
   fail by design, so it gates on a regression against a baseline instead of
   on zero failures.
 
+Both suites take `SHADER_LANGUAGE=<msl|air>`, which sets `shader.language` for
+every leg. Conformance compares either language with the same baseline.
+
 The environment variables the targets read are listed in
 [`docs/BUILDING.md`](docs/BUILDING.md#which-target-reads-which-path).
 
