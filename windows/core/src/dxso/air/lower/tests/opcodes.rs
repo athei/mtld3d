@@ -519,26 +519,35 @@ fn a_power_of_zero_is_one() {
     let mut inputs = Inputs::new(1);
     inputs.set(0, [0.0; 4]);
     inputs.set(1, [1.0; 4]);
-    inputs.set(2, [0.0, -0.0, 2.0, -3.0]);
+    let bases = [0.0, -0.0, 2.0, -3.0];
+    inputs.set(2, bases);
     let mut wrong = Vec::new();
     for (name, exponent, make) in exponents {
-        let start = make(Program::pixel(3).define(6, [0.0; 4]).define(7, [1e-40; 4]));
-        let program = (0..4).fold(start, |program, lane| {
-            let base = c(2).lane(lane);
-            program.op(POW, oc(0).write(1 << lane), &[base, exponent])
-        });
+        let start = Program::pixel(3)
+            .define(6, [0.0; 4])
+            .define(7, [1e-40; 4])
+            .define(8, bases);
+        let start = make(start);
+        let program = [c(2), c(8)]
+            .into_iter()
+            .zip(0..)
+            .fold(start, |program, (base, target)| {
+                (0..4).fold(program, |program, lane| {
+                    let dst = oc(target).write(1 << lane);
+                    program.op(POW, dst, &[base.lane(lane), exponent])
+                })
+            });
         let mut emitter = Emitter::new();
-        let variant = VariantKey::default();
-        let result = scene::compare_pixel(&mut emitter, &program.parse(), variant, &inputs);
+        let result = scene::compare_pixel(&mut emitter, &program.parse(), two_colors(), &inputs);
         let Some(comparison) = result.expect("AIR") else {
             return;
         };
-        let result = comparison.air[0][0];
-        if result.map(f32::to_bits) != [1.0_f32; 4].map(f32::to_bits) {
-            wrong.push(format!(
-                "{name}: {result:?}, MSL {:?}",
-                comparison.msl[0][0]
-            ));
+        for (base, target) in [("a uniform", 0), ("a constant", 1)] {
+            let result = comparison.air[target][0];
+            if result.map(f32::to_bits) != [1.0_f32; 4].map(f32::to_bits) {
+                let twin = comparison.msl[target][0];
+                wrong.push(format!("{base} to {name}: {result:?}, MSL {twin:?}"));
+            }
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
