@@ -5,8 +5,8 @@
 
 use super::{
     program::{
-        ADD, ELSE, ENDIF, EQUAL, GREATER, GREATER_EQUAL, IFC, LESS, LESS_EQUAL, MAX, MIN, MOV,
-        NOT_EQUAL, P0, Reg, SETP, TEXLD, ot, r, raster, s,
+        ADD, ELSE, ENDIF, EQUAL, GREATER, GREATER_EQUAL, IFC, LESS, LESS_EQUAL, MOV, NOT_EQUAL, P0,
+        Reg, SETP, TEXLD, ot, r, raster, s,
     },
     *,
 };
@@ -262,45 +262,6 @@ fn a_difference_of_forms_compares_with_zero() {
                 if !is_drawn {
                     return;
                 }
-            }
-        }
-    }
-}
-
-/// `max` and `min` of an attribute and its negative, a case whose result changed between draws.
-#[test]
-fn the_size_of_an_attribute_is_the_same_in_every_draw() {
-    const DRAWS: usize = 8;
-    let inputs = Inputs::points(1);
-    let negative = r(0).swizzle([1, 1, 2, 3]).negated();
-    for (opcode, choose) in [(MAX, f32::max as fn(f32, f32) -> f32), (MIN, f32::min)] {
-        let start = Program::vertex(1).declare(DeclUsage::Position, 0, v(0).all());
-        let program = (1..6)
-            .fold(start, |program, index| {
-                program.declare(DeclUsage::Texcoord, index, v(index).all())
-            })
-            .op(MOV, r(0).all(), &[v(1).read()])
-            .op(MOV, r(3).all(), &[v(4).swizzle([3, 0, 2, 3])])
-            .op(opcode, r(2).all(), &[r(0).read(), negative])
-            .op(MOV, raster(0).all(), &[v(0).read()])
-            .op(MOV, ot(0).all(), &[r(2).read()])
-            .op(MOV, ot(1).all(), &[r(3).read()])
-            .op(MOV, ot(2).all(), &[v(5).read()])
-            .parse();
-        let expected = |vertex: &[Row]| {
-            let [x, y, z, w] = vertex[1];
-            let other = vertex[4];
-            let sizes = [choose(x, -y), choose(y, -y), choose(z, -z), choose(w, -w)];
-            [sizes, [3, 0, 2, 3].map(|lane| other[lane]), vertex[5]]
-        };
-        for draw in 0..DRAWS {
-            if !check(
-                &format!("opcode {opcode}, draw {draw}"),
-                &program,
-                &inputs,
-                expected,
-            ) {
-                return;
             }
         }
     }

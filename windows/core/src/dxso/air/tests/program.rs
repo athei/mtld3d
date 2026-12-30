@@ -204,6 +204,13 @@ impl Reg {
         Src(token | RELATIVE, Some(index))
     }
 
+    /// The loop counter plus this register; D3D9 allows the counter no swizzle.
+    pub const fn counted(self) -> Src {
+        let Src(token, _) = self.read();
+        let Src(index, _) = AL.read();
+        Src(token | RELATIVE, Some(index))
+    }
+
     /// The first address lane plus this register, which model 1 does not name.
     pub const fn relative_in_model_1(self) -> Src {
         let Src(token, _) = self.read();
@@ -245,8 +252,18 @@ impl Program {
         Self(vec![0xFFFE_0000 | (major << 8) | minor])
     }
 
+    /// `vs_2_x`, which has predicates.
+    pub fn vertex_2_x() -> Self {
+        Self(vec![0xFFFE_0201])
+    }
+
     pub fn pixel(major: u32) -> Self {
         Self(vec![0xFFFF_0000 | (major << 8)])
+    }
+
+    /// `ps_2_x`, which has predicates and loops.
+    pub fn pixel_2_x() -> Self {
+        Self(vec![0xFFFF_0201])
     }
 
     /// `ps_1_0` to `ps_1_4`.
