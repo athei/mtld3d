@@ -27,7 +27,7 @@ use super::{DxsoProgram, FfPsKey, FfVsKey, VariantKey, VsSamplerKinds};
 /// Records and listed operands a function may have.
 ///
 /// It keeps every value id below 2^20, which the fields of the module have
-/// room for: a vector takes at most four ids, and a record at most four vectors.
+/// room for: a record takes at most four ids, one per lane of a vector.
 const MAX_SIZE: usize = 1 << 18;
 
 pub use signature::{Argument, Buffer, Output, Stage, TextureKind};

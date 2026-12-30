@@ -234,7 +234,7 @@ fn an_input_the_vertex_shader_does_not_write_reads_zero() {
     }
 }
 
-/// A vertex shader can give every lane of eleven registers a semantic of its own.
+/// A vertex shader can give every lane of twelve registers a semantic of its own.
 #[test]
 fn a_semantic_per_lane_reaches_the_pixel_shader() {
     const USAGES: [DeclUsage; 3] = [DeclUsage::Normal, DeclUsage::Tangent, DeclUsage::Binormal];
@@ -243,17 +243,17 @@ fn a_semantic_per_lane_reaches_the_pixel_shader() {
         (USAGES[number / 16], index)
     };
     let lane = |number: usize| 1 << (number % 4);
-    let register = |number: usize| u32::try_from(1 + number / 4).expect("a small number");
-    let vertex = (0..44)
+    let register = |number: usize| u32::try_from(number / 4).expect("a small number");
+    let vertex = (0..48)
         .fold(Program::vertex(3), |program, number| {
             let (usage, index) = semantic(number);
             program.declare(usage, index, o(register(number)).write(lane(number)))
         })
-        .declare(DeclUsage::Position, 0, o(0).all())
+        .declare(DeclUsage::Position, 0, o(12).all())
         .declare(DeclUsage::Position, 0, v(0).all())
         .declare(DeclUsage::Texcoord, 0, v(1).all())
-        .op(MOV, o(0).all(), &[v(0).read()]);
-    let vertex = (1..12)
+        .op(MOV, o(12).all(), &[v(0).read()]);
+    let vertex = (0..12)
         .fold(vertex, |program, index| {
             program.op(ADD, o(index).all(), &[v(1).read(), c(index).read()])
         })
@@ -263,7 +263,7 @@ fn a_semantic_per_lane_reaches_the_pixel_shader() {
         color_out_mask: 0b1111,
         ..VariantKey::DEFAULT
     };
-    for first in (0..44).step_by(4) {
+    for first in (0..48).step_by(4) {
         let pixel = (0..4).fold(Program::pixel(3), |program, at| {
             let (usage, index) = semantic(first + at);
             let input = v(u32::try_from(at).expect("a small number"));
