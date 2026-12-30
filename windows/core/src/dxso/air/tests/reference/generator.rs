@@ -301,11 +301,16 @@ impl Writer<'_> {
     /// Add an instruction, sometimes under the predicate.
     fn maybe_predicated(&mut self, opcode: u32, dst: Dst, sources: &[Src]) {
         if self.profile.has_predicate() && self.one_in(5) {
-            let predicate = self.predicate();
-            self.change(|program| program.op_if(predicate, opcode, dst, sources));
+            self.predicated(opcode, dst, sources);
         } else {
             self.op(opcode, dst, sources);
         }
+    }
+
+    /// Add an instruction under the predicate.
+    fn predicated(&mut self, opcode: u32, dst: Dst, sources: &[Src]) {
+        let predicate = self.predicate();
+        self.change(|program| program.op_if(predicate, opcode, dst, sources));
     }
 
     /// The predicate as it is or replicated, maybe negated.

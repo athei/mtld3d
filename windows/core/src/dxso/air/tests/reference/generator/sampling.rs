@@ -103,8 +103,8 @@ impl Writer<'_> {
             self.op(MOV, tested.write(bit), &[input.lane(lane)]);
             tested.write(self.mask() | bit)
         };
-        if KILLS_BY_PREDICATE {
-            self.maybe_predicated(TEXKILL, tested, &[]);
+        if KILLS_BY_PREDICATE && self.profile.has_predicate() && self.one_in(2) {
+            self.predicated(TEXKILL, tested, &[]);
         } else {
             self.op(TEXKILL, tested, &[]);
         }

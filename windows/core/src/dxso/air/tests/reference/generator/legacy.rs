@@ -438,6 +438,21 @@ impl Legacy<'_> {
         }
     }
 
+    /// The texture registers the end of the shader adds to `r0`: the last one and another.
+    ///
+    /// The arithmetic reads few of them, so most texture instructions would not
+    /// count without this. In `ps_1_4` their results are temporaries.
+    fn shown(&mut self) -> Vec<u32> {
+        let mut loaded = indices(self.textures, 4);
+        let Some(last) = loaded.pop() else {
+            return Vec::new();
+        };
+        if loaded.is_empty() {
+            return vec![last];
+        }
+        vec![self.writer.pick(&loaded), last]
+    }
+
     /// The phases of `ps_1_4`; without a `phase` a shader is all second phase.
     fn phases(&mut self) {
         let mut earlier = 0;
@@ -534,8 +549,14 @@ pub fn pixel(profile: Profile, minor: u32, seed: u64) -> PixelShader {
         legacy.address(seed);
     }
     legacy.start();
+    let shown = legacy.shown();
+    legacy.slots -= shown.len();
     let count = 1 + legacy.writer.random.below(7);
     legacy.calculate(count);
+    for index in shown {
+        let sources = [r(0).read(), a(index).read()];
+        legacy.writer.op(ADD, r(0).all(), &sources);
+    }
     let body: Program = legacy.writer.program;
     choose_features(&mut variant, false, random);
     PixelShader {
