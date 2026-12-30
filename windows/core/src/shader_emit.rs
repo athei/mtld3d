@@ -12,6 +12,16 @@ use crate::{
     shader_key::{CachedKind, input::ShaderInput},
 };
 
+/// The language a shader is handed to Metal in, the choice of `shader.language`.
+// Clone, Copy: a one-byte tag, part of every `BodyId`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ShaderLanguage {
+    /// Source text, which Metal's compiler parses.
+    Msl,
+    /// A metallib of Apple's LLVM bitcode, which skips that parse.
+    Air,
+}
+
 /// A parsed program and its content id.
 pub struct ShaderProgram {
     pub id: ProgramId,

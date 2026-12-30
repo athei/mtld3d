@@ -1,6 +1,6 @@
 //! One library per shader body, whatever number of shader keys emit it.
 //!
-//! Two shader keys can emit the same MSL: a key can hash state the text does
+//! Two shader keys can emit the same code: a key can hash state the code does
 //! not read, and two DXSO programs can differ only in tokens the parser
 //! skips. A [`BodyTable`] maps each body to the one build made from it, so the
 //! second key reuses the first key's library, and with its function the
@@ -28,7 +28,7 @@ use crate::{LOG_TARGET, ids::BodyId};
 /// The shader bodies one encoder holds or is building, by body id.
 ///
 /// `H` is the handle pair a build makes. A body is identified by its id and
-/// the byte length of its text; a second text under one id is a collision
+/// the byte length of its code; other code under one id is a collision
 /// and is built apart from the first (`Claim::Collision`).
 pub struct BodyTable<H: Copy> {
     state: Mutex<TableState<H>>,
@@ -60,7 +60,7 @@ impl<H: Copy> BodyTable<H> {
         }
     }
 
-    /// The body `id` whose text is `len` bytes: built, failed, to build, or a collision.
+    /// The body `id` whose code is `len` bytes: built, failed, to build, or a collision.
     ///
     /// Blocks while another thread builds the body, and answers what that
     /// build left. Only a thread inside a build holds a [`BuildGuard`], and a
@@ -87,7 +87,7 @@ impl<H: Copy> BodyTable<H> {
                 drop(state);
                 mtld3d_shared::log_once_warn!(
                     target: LOG_TARGET,
-                    "shader body {id:x}: a text of {len} bytes has the id of one of {held} bytes; \
+                    "shader body {id:x}: code of {len} bytes has the id of code of {held} bytes; \
                      it builds a library of its own"
                 );
                 return Claim::Collision;
@@ -164,7 +164,7 @@ impl<H: Copy> BodyTable<H> {
     /// Every body built or adopted, and every handle pair kept as unshared:
     /// a collision's build, a pre-warmed body whose id was already held, a
     /// build whose entry was gone when it ended. Without the last two, that
-    /// is one per distinct body text.
+    /// is one per distinct body.
     pub fn ready_count(&self) -> usize {
         self.held.load(Ordering::Relaxed)
     }
@@ -213,7 +213,7 @@ pub enum LibraryOrigin {
     SharedFailure,
 }
 
-/// The library of the body `id` whose text is `len` bytes, calling `compile` only for a new body.
+/// The library of the body `id` whose code is `len` bytes, calling `compile` only for a new body.
 ///
 /// A body built before answers without a build, a body another thread is
 /// building waits for that build, and a failed body answers `None`. A
@@ -257,9 +257,9 @@ pub enum Claim<'a, H: Copy> {
     Failed,
     /// No thread has built it: the caller builds it and hands the result to the guard.
     Build(BuildGuard<'a, H>),
-    /// The id names a text of another length.
+    /// The id names code of another length.
     ///
-    /// The caller builds its own text without the table and hands a success
+    /// The caller builds its own code without the table and hands a success
     /// to [`BodyTable::keep_unshared`], so the table still owns it.
     Collision,
 }
@@ -293,12 +293,12 @@ impl<H: Copy> Drop for BuildGuard<'_, H> {
 
 struct TableState<H> {
     bodies: FxHashMap<BodyId, Body<H>>,
-    /// Handle pairs built for a text whose id a text of another length holds.
+    /// Handle pairs built for code whose id code of another length holds.
     unshared: Vec<H>,
 }
 
 struct Body<H> {
-    /// Byte length of the body's text, compared on every claim.
+    /// Byte length of the body's code, compared on every claim.
     len: usize,
     state: BodyState<H>,
 }

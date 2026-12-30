@@ -1,8 +1,8 @@
 //! Strongly-typed identifiers for the encoder's cache keys.
 //!
-//! Each newtype wraps a private `u64` and is constructed only through a
-//! domain-specific factory that takes authentic source material — there is no
-//! raw-u64 constructor. The encoder wire codec reconstructs existing minted
+//! Each type keeps its number private and is constructed only through a
+//! domain-specific factory that takes authentic source material: there is no
+//! constructor from a raw number. The encoder wire codec reconstructs existing minted
 //! identities field by field without exposing their representation to callers.
 
 use std::{
@@ -12,8 +12,9 @@ use std::{
 };
 
 use mtld3d_shared::{VertexAttrDesc, shader_create::ShaderStage};
-use xxhash_rust::xxh3::{Xxh3, xxh3_64};
+use xxhash_rust::xxh3::{Xxh3, xxh3_64, xxh3_128};
 
+use crate::shader_emit::ShaderLanguage;
 pub use crate::{depth_stencil_state::DepthStencilKey, sampler_state::SamplerKey};
 
 /// Content-hash identity for a parsed DXSO program.
@@ -45,14 +46,18 @@ pub struct BufferId(u64);
 #[derive(PartialEq, Eq, Hash, Debug)]
 pub struct VertexAttrsHash(u64);
 
-/// Content identity of a shader body: the MSL text a shader key emits.
+/// Content identity of a shader body: the code a shader key emits.
 ///
 /// Every library's entry point is named for its stage alone, so two shader
-/// records with one body hold the same text and compile to the same code.
-/// The id is the xxh3 of the text; the body table takes equal ids of equal
-/// length as one body without comparing the text.
+/// records with one body emit the same code. The id is the 128-bit xxh3 of
+/// the code and the language it is written in, so an MSL body and an AIR
+/// body never share one. The body table takes equal ids of equal length as
+/// one body without comparing the code.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct BodyId(u64);
+pub struct BodyId {
+    hash: u128,
+    language: ShaderLanguage,
+}
 
 impl ProgramId {
     /// Recover the content identity returned by native shader creation.
@@ -165,20 +170,37 @@ impl BodyId {
     /// Hash MSL text as given.
     #[must_use]
     pub fn of_msl(msl: &str) -> Self {
-        Self(xxh3_64(msl.as_bytes()))
+        Self {
+            hash: xxh3_128(msl.as_bytes()),
+            language: ShaderLanguage::Msl,
+        }
+    }
+
+    /// The body of a metallib with the hash `Metallib::hash` answers.
+    #[must_use]
+    pub const fn of_air(hash: u128) -> Self {
+        Self {
+            hash,
+            language: ShaderLanguage::Air,
+        }
     }
 
     /// The Metal label of the library and function built from this body.
     ///
-    /// `mtld3d-vs-` or `mtld3d-ps-` and the id in sixteen hex digits: one
-    /// library serves every key of its body, so the body is what names it.
+    /// `mtld3d-vs-` or `mtld3d-ps-`, `air-` for an AIR body, and the hash in
+    /// 32 hex digits: one library serves every key of its body, so the body
+    /// is what names it.
     #[must_use]
     pub fn label(self, stage: &ShaderStage) -> String {
         let stage = match stage {
             ShaderStage::Vertex => "vs",
             ShaderStage::Pixel => "ps",
         };
-        format!("mtld3d-{stage}-{:016x}", self.0)
+        let language = match self.language {
+            ShaderLanguage::Msl => "",
+            ShaderLanguage::Air => "air-",
+        };
+        format!("mtld3d-{stage}-{language}{:032x}", self.hash)
     }
 }
 
@@ -208,7 +230,7 @@ impl fmt::LowerHex for VertexAttrsHash {
 
 impl fmt::LowerHex for BodyId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::LowerHex::fmt(&self.0, f)
+        fmt::LowerHex::fmt(&self.hash, f)
     }
 }
 
