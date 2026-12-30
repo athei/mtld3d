@@ -285,9 +285,9 @@ const fn matrix_rows(opcode: Opcode) -> u16 {
 /// `factor` keeps the `float` input, which is not negative, from zero to one
 /// half, so the conversion always cuts it to zero. Metal does not see that.
 ///
-/// Metal draws a wrong result, or its compiler crashes, where a loop of a
-/// count only the GPU knows computes with constants alone. That holds for MSL
-/// too. A loop that counts from this zero depends on the vertex or the pixel.
+/// Metal's compiler crashes on some loops of a count only the GPU knows that
+/// compute with constants alone. A loop that counts from this zero depends on
+/// the vertex or the pixel.
 ///
 /// It also unrolls loops of a count it knows, and gets some wrong that move the
 /// address register and read constants through it.
