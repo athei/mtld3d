@@ -16,6 +16,7 @@ use mtld3d_core::{
     pipeline_state::{
         ExtraColorAttachmentDescription, PipelineAttachFlags, PipelineDescription, PipelineRsFlags,
     },
+    shader_emit::ShaderCode,
 };
 use mtld3d_shared::{
     MetalHandle, VertexBufferLayoutDesc,
@@ -83,6 +84,10 @@ fn ff_blend_pipeline_builds(
     )
 }
 
+fn msl(text: &str) -> ShaderCode {
+    ShaderCode::Msl(text.to_owned())
+}
+
 /// Compile both stages and build their pipeline over `resolved`; `true` when Metal accepts it.
 ///
 /// Each stage is a tag for its label and its MSL. A stage that does not
@@ -95,12 +100,22 @@ fn pipeline_builds(
 ) -> bool {
     let mut shader_timings = ShaderTimings::new();
     let (vs_label, ps_label) = (format!("mtld3d-vs-{vs_tag}"), format!("mtld3d-ps-{ps_tag}"));
-    let (vs_lib, vs_fn) =
-        compile_shader_library(device, vs_msl, VS_ENTRY, &vs_label, &mut shader_timings)
-            .unwrap_or_else(|| panic!("VS compiles\n{vs_msl}"));
-    let (ps_lib, ps_fn) =
-        compile_shader_library(device, ps_msl, PS_ENTRY, &ps_label, &mut shader_timings)
-            .unwrap_or_else(|| panic!("PS compiles\n{ps_msl}"));
+    let (vs_lib, vs_fn) = compile_shader_library(
+        device,
+        &msl(vs_msl),
+        VS_ENTRY,
+        &vs_label,
+        &mut shader_timings,
+    )
+    .unwrap_or_else(|error| panic!("VS compiles: {error}\n{vs_msl}"));
+    let (ps_lib, ps_fn) = compile_shader_library(
+        device,
+        &msl(ps_msl),
+        PS_ENTRY,
+        &ps_label,
+        &mut shader_timings,
+    )
+    .unwrap_or_else(|error| panic!("PS compiles: {error}\n{ps_msl}"));
     let layouts = [VertexBufferLayoutDesc {
         buffer_index: 0,
         stride: resolved.extents[0],
@@ -139,8 +154,8 @@ fn pipeline_builds(
         &description,
         &mut PipelineTimings::new(),
     );
-    let built = pipeline.is_some();
-    if let Some(pipeline) = pipeline {
+    let built = pipeline.is_ok();
+    if let Ok(pipeline) = pipeline {
         let state = pipeline.into_retained().expect("live pipeline");
         assert_eq!(
             state.label().expect("pipeline label").to_string(),

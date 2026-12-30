@@ -112,11 +112,30 @@ impl<H: Copy> BodyTable<H> {
         drop(state);
     }
 
-    /// Take ownership of a body built elsewhere, so later claims of it answer `Ready`.
+    /// Take ownership of everything `other` built, so later claims of its bodies answer `Ready`.
     ///
-    /// For the bodies pre-warm built. An id already present keeps its entry
-    /// and the handles are kept as unshared, so the table still owns them.
-    pub fn adopt_ready(&self, id: BodyId, len: usize, handles: H) {
+    /// For the table of the pre-warm. Its failed bodies are left out, so a
+    /// later claim of one builds it again.
+    pub fn absorb(&self, other: Self) {
+        let TableState { bodies, unshared } = other
+            .state
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner);
+        for (id, body) in bodies {
+            if let BodyState::Ready(handles) = body.state {
+                self.adopt_ready(id, body.len, handles);
+            }
+        }
+        for handles in unshared {
+            self.keep_unshared(handles);
+        }
+    }
+
+    /// Take ownership of a body built elsewhere.
+    ///
+    /// An id already present keeps its entry and the handles are kept as
+    /// unshared, so the table still owns them.
+    fn adopt_ready(&self, id: BodyId, len: usize, handles: H) {
         let mut state = self.lock();
         if let Entry::Vacant(slot) = state.bodies.entry(id) {
             slot.insert(Body {

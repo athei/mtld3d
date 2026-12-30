@@ -2757,7 +2757,7 @@ clean-bench-ab:
 # The host emitter benchmark (NOT part of `make test` either):
 # `windows/core/examples/emit_corpus.rs` times DXSO parsing and MSL emission
 # and totals the size of the MSL, which is what Metal's compile time and so a
-# first-use stutter grows with. It always runs a synthetic fixed-function
+# first-use stutter grows with. It measures MSL only, not AIR. It always runs a synthetic fixed-function
 # corpus and a synthetic SM1-SM3 one; BENCH_CORPUS (above) adds each named
 # `mtld3d_shaders.bin`, whose records hold what their shaders are emitted
 # from, as a corpus of its own, staged under the `host` directory's `corpus`.
@@ -2787,7 +2787,7 @@ bench-host: bench-host-build
 # CACHE='<path> <path>'` builds the host emitter as `bench-host-build` does,
 # in the default profile, and runs it with `--inventory`, which times nothing
 # and writes no file. Per cache it prints how many stored shader records emit
-# the same MSL body under different keys, how many pipeline recipes are left
+# the same MSL body (MSL only, not AIR) under different keys, how many pipeline recipes are left
 # once recipes name their shaders by body, how many distinct pipeline keys
 # they build, also under a few candidate recipe rules, and which
 # specialization inputs differ between records of one program that share a

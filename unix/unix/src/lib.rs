@@ -14,6 +14,7 @@ mod mach;
 mod main_thread_checker;
 mod metal;
 mod scheduling;
+mod shader_build;
 mod shader_prewarm;
 mod shader_programs;
 

@@ -498,7 +498,7 @@ lower against a base that names entry points after kind and key, whether or
 not any keys share a body: every entry name got shorter.
 
 `make bench-host` is the one benchmark that needs no Wine: it times DXSO
-parsing and MSL emission on this machine over two synthetic corpora and any
+parsing and MSL emission (not AIR) on this machine over two synthetic corpora and any
 shader cache `BENCH_CORPUS` names, and writes its metrics into the `host`
 directory beside the reports of `make bench`. `make bench-ab` runs it too, in
 rounds of its own before the others, the run's first benchmark processes
@@ -562,7 +562,7 @@ gate.
 
 `make cache-inventory CACHE='<path> <path>'` runs the host emitter of `make
 bench-host` with `--inventory`, which times nothing: per cache, it counts the
-shader records that emit the same MSL body under different keys, the
+shader records that emit the same MSL body (MSL only) under different keys, the
 pipeline recipes left once recipes name their shaders by body, and the
 distinct pipeline keys among them. To read a cache whose path has a space,
 copy it into a directory whose path has none and name that directory; the

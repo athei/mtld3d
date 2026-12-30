@@ -1,5 +1,7 @@
 //! Time DXSO parsing and MSL emission over shader corpora on the host, without Wine.
 //!
+//! MSL only: `shader.language = air` is not measured here.
+//!
 //! Usage: `emit_corpus [--iters N] [--metrics DIR] [mtld3d_shaders.bin ...]`, which
 //! `make bench-host` runs with the production profile.
 //!

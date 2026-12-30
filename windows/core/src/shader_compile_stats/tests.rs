@@ -358,3 +358,22 @@ fn burst_tracker_disarms_after_emit() {
     assert!(!t.poll(1, 3000, 1000));
     assert!(t.poll(1, 4500, 1000));
 }
+
+/// A refusal of AIR is a burst of its own, and the line names it only when there was one.
+#[test]
+fn fallbacks_to_msl_print_only_when_nonzero() {
+    let mut stats = CompileStats::new();
+    stats.record_shader_fallback();
+    stats.record_shader_fallback();
+    stats.record_pipeline_fallback();
+    let snap = drain(&mut stats, 100);
+    assert_eq!(
+        format_summary(&snap, "compiled", 4, 2),
+        "shaders:    0 compiled in    0ms (FF:   0 VS   0 PS, SM1:   0 VS   0 PS, \
+         SM2:   0 VS   0 PS, SM3:   0 VS   0 PS,    0 pipelines, \
+         2 shaders and 1 pipelines from MSL after a refusal of AIR,     4 shaders total,     2 bodies)"
+    );
+    stats.record_pipeline();
+    let snap = drain(&mut stats, 5000);
+    assert!(!format_summary(&snap, "compiled", 4, 2).contains("refusal"));
+}

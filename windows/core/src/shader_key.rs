@@ -115,7 +115,7 @@ impl CachedKind {
     /// The Metal entry-point name of a library of this kind: `mtld3d_vs` or `mtld3d_ps`.
     ///
     /// One name per stage, so two keys whose shaders emit the same text emit
-    /// the same MSL and build one library. The emitter writes it into the
+    /// the same code and build one library. The emitter writes it into the
     /// function definition and the unix side looks it up with
     /// `newFunctionWithName:`; the library and function labels name the body
     /// instead (`BodyId::label`).

@@ -142,6 +142,7 @@ fn pipeline_job(sibling_of: Option<u64>) -> QueuedJob {
                 shader_refs: None,
                 vs: shader,
                 ps: shader,
+                inputs: None,
             },
             sibling_of,
             device: MetalHandle::NULL,
@@ -356,4 +357,141 @@ fn a_copy_onto_an_uncleared_back_buffer_marks_its_source_unless_discarded() {
             assert_eq!(enc.cleared_targets.feeds_persistent(scratch), marked);
         });
     }
+}
+
+fn program(tokens: &[u32]) -> ShaderProgram {
+    ShaderProgram {
+        id: ProgramId::from_tokens(tokens),
+        parsed: Arc::new(parse(tokens).expect("valid shader")),
+    }
+}
+
+/// `ps_3_0` that returns its normal, which `linked` says the vertex shader writes.
+fn normal_ps(linked: u8) -> ShaderInput<ShaderProgram> {
+    ShaderInput::Pixel {
+        program: program(&[
+            0xFFFF_0300,
+            0x0200_001F,
+            0x8000_0003,
+            0x900F_0000,
+            0x0200_0001,
+            0x800F_0800,
+            0x90E4_0000,
+            0x0000_FFFF,
+        ]),
+        variant: VariantKey {
+            linked_input_mask: linked,
+            ..VariantKey::default()
+        },
+    }
+}
+
+/// Build `input` as a worker does and install it; returns its function.
+fn install(
+    enc: &mut FrameEncoder,
+    emitter: &mut ShaderEmitter,
+    input: ShaderInput<ShaderProgram>,
+    key: u64,
+) -> MetalHandle<MTLFunctionKind> {
+    let reference = ShaderRecordRef::new(input.kind().expect("a shader model"), key);
+    let job = LibraryJob {
+        input,
+        reference,
+        device: enc.device_handle,
+        persist: false,
+        cache_path: None,
+    };
+    let outcome = build_library(job, &enc.bodies, emitter);
+    enc.install_library(outcome);
+    enc.lib_cache[&reference].func
+}
+
+/// A pipeline built from MSL answers for the functions the draw names, and no key learns of MSL.
+///
+/// The first library is of a shader the AIR emitter refuses, for its `r40`. The
+/// pipeline is refused because its pixel function reads a normal no vertex shader writes.
+#[test]
+fn a_fallback_pipeline_is_cached_under_its_air_functions_and_counted() {
+    with_encoder(BackbufferContents::Preserved, |enc| {
+        let mut emitter = ShaderEmitter::new(ShaderLanguage::Air);
+        let far_temporary = ShaderInput::Pixel {
+            program: program(&[
+                0xFFFF_0300,
+                0x0200_0001,
+                0x800F_0028,
+                0xA0E4_0000,
+                0x0200_0001,
+                0x800F_0800,
+                0x80E4_0028,
+                0x0000_FFFF,
+            ]),
+            variant: VariantKey::default(),
+        };
+        install(enc, &mut emitter, far_temporary, 1);
+        let vertex = || ShaderInput::Vertex {
+            program: program(&[
+                0xFFFE_0200,
+                0x0200_001F,
+                0x8000_0000,
+                0x900F_0000,
+                0x0200_0001,
+                0xC00F_0000,
+                0x90E4_0000,
+                0x0000_FFFF,
+            ]),
+            provided_input_mask: 1,
+            clip_plane_count: 0,
+            sampler_kinds: mtld3d_core::dxso::VsSamplerKinds::default(),
+        };
+        let vs_fn = install(enc, &mut emitter, vertex(), 2);
+        let ps_fn = install(enc, &mut emitter, normal_ps(1), 3);
+
+        let QueuedJob {
+            job: CompileJob::Pipeline(mut job),
+            ..
+        } = pipeline_job(None)
+        else {
+            panic!("a pipeline job");
+        };
+        job.device = enc.device_handle;
+        job.snapshot.vs_fn = vs_fn;
+        job.snapshot.ps_fn = ps_fn;
+        job.snapshot.attach = mtld3d_core::pipeline_state::PipelineAttachFlags::HAS_COLOR_OUTPUT;
+        job.snapshot.rs.color_write_mask = 0xF;
+        job.snapshot.stream_layouts[0] = mtld3d_core::pipeline_state::StreamLayout {
+            stride: 16,
+            step: mtld3d_shared::mtl::VertexStepFunction::PerVertex,
+            step_rate: 1,
+        };
+        job.vertex_attrs = vec![VertexAttrDesc {
+            attr_index: 0,
+            buffer_index: 0,
+            offset: 0,
+            format: mtld3d_shared::mtl::VertexFormat::Float4,
+        }];
+        job.identity.inputs = Some(Arc::new(StageInputs {
+            vs: vertex(),
+            ps: normal_ps(0),
+        }));
+        let key = pipeline_state::key_from_snapshot(&job.snapshot, &job.vertex_attrs);
+        let libraries = enc.lib_cache.len();
+        let outcome = build_pipeline(*job, &enc.bodies);
+        assert!(outcome.is_fallback);
+        enc.install_pipeline(outcome);
+
+        assert!(matches!(
+            enc.pipeline_cache.lookup(&key),
+            BuildLookup::Ready(_)
+        ));
+        assert_eq!(enc.lib_cache.len(), libraries, "no key for the MSL library");
+        let ps_key = ShaderRecordRef::new(CachedKind::Sm3Ps, 3);
+        assert_eq!(enc.lib_cache[&ps_key].func, ps_fn, "still the AIR function");
+        let polls = [1, u64::MAX].map(|now| enc.compile_stats.poll_drain(now, 0));
+        let counted = polls.into_iter().flatten().next().expect("a quiet burst");
+        let line = mtld3d_core::shader_compile_stats::format_summary(&counted, "built", 0, 0);
+        assert!(
+            line.contains("1 shaders and 1 pipelines from MSL after a refusal of AIR"),
+            "{line}"
+        );
+    });
 }

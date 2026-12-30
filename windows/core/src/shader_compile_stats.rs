@@ -153,6 +153,18 @@ impl CompileStats {
         self.note_event();
     }
 
+    /// Count one shader key whose AIR was refused and that got an MSL library.
+    pub const fn record_shader_fallback(&mut self) {
+        self.pending.add_shader_fallback();
+        self.note_event();
+    }
+
+    /// Count one pipeline whose AIR functions were refused and that was built from MSL.
+    pub const fn record_pipeline_fallback(&mut self) {
+        self.pending.add_pipeline_fallback();
+        self.note_event();
+    }
+
     /// Count one draw left out of its frame for a build still in flight.
     pub const fn record_skipped_draw(&mut self, cause: SkipCause) {
         let slot = &mut self.pending.skipped[cause.index()];
@@ -190,6 +202,9 @@ pub struct Snapshot {
     pipelines: u32,
     /// Shader keys served by a library already built from the same body.
     shared: u32,
+    /// Shader keys and pipelines built from MSL because their AIR was refused.
+    shader_fallbacks: u32,
+    pipeline_fallbacks: u32,
     /// Libraries a worker built while no draw waited for them.
     compiled_async: u32,
     /// Draws left out of their frame, per [`SkipCause`].
@@ -210,6 +225,8 @@ impl Snapshot {
             library_ns: [[0; STAGE_COUNT]; BUCKET_COUNT],
             pipelines: 0,
             shared: 0,
+            shader_fallbacks: 0,
+            pipeline_fallbacks: 0,
             compiled_async: 0,
             skipped: [0; SkipCause::COUNT],
         }
@@ -227,6 +244,16 @@ impl Snapshot {
         let (b, s) = (bucket.index(), stage_index(stage));
         self.libraries[b][s] = self.libraries[b][s].saturating_add(1);
         self.shared = self.shared.saturating_add(1);
+    }
+
+    /// Count one shader key whose AIR was refused and that got an MSL library.
+    pub const fn add_shader_fallback(&mut self) {
+        self.shader_fallbacks = self.shader_fallbacks.saturating_add(1);
+    }
+
+    /// Count one pipeline whose AIR functions were refused and that was built from MSL.
+    pub const fn add_pipeline_fallback(&mut self) {
+        self.pipeline_fallbacks = self.pipeline_fallbacks.saturating_add(1);
     }
 
     /// Count `count` render pipelines built.
@@ -317,6 +344,13 @@ pub fn format_summary(snap: &Snapshot, verb: &str, total: u32, bodies: u32) -> S
     let _ = write!(out, "{:>4} pipelines, ", snap.pipelines);
     if snap.shared != 0 {
         let _ = write!(out, "{} shaders shared a library, ", snap.shared);
+    }
+    if snap.shader_fallbacks != 0 || snap.pipeline_fallbacks != 0 {
+        let _ = write!(
+            out,
+            "{} shaders and {} pipelines from MSL after a refusal of AIR, ",
+            snap.shader_fallbacks, snap.pipeline_fallbacks
+        );
     }
     let _ = write!(out, "{total:>5} shaders total, {bodies:>5} bodies)");
     let skipped: u32 = snap.skipped.iter().sum();

@@ -19,14 +19,12 @@ use std::{
 
 use log::{error, info};
 use mtld3d_core::{
-    ids::BodyId,
-    perf::{
-        PairShaderId,
-        compilation::{Identity as CompileIdentity, Kind as CompileKind},
-    },
-    pipeline_state::{self, PipelineBuildInputs},
+    async_compile::bodies::{BodyTable, LibraryOrigin},
+    perf::compilation::{Identity as CompileIdentity, Kind as CompileKind},
+    pipeline_state,
     shader_cache::{self, CacheEntry, CacheLoad, ShaderRecordRef},
     shader_compile_stats::{Snapshot, format_summary},
+    shader_emit::{Emitted, ShaderEmitter, ShaderLanguage, ShaderProgram, fallback::PairPipeline},
     shader_key::input::ShaderInput,
     shader_prewarm::PrewarmHandle,
     startup_work,
@@ -35,14 +33,14 @@ use mtld3d_shared::{
     MetalHandle,
     mtl_handle::{MTLDeviceKind, MTLRenderPipelineStateKind},
     perf::NanosSetTimer,
+    shader_create::ShaderStage,
 };
-use objc2::rc::autoreleasepool;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
     LOG_TARGET,
-    encoder::{StageLibHandles, WarmBody, WarmCache, compile_stage_library},
-    metal::handle::IntoRetained,
+    encoder::{StageLibHandles, WarmCache},
+    shader_build::{self, LibraryRequest, PipelineRequest, StageMsl, record_identity},
 };
 
 /// Start prewarm for one device and return its startup barrier.
@@ -52,16 +50,18 @@ use crate::{
 pub fn spawn(
     device_handle: MetalHandle<MTLDeviceKind>,
     shader_cache: bool,
+    language: ShaderLanguage,
     cache_path: Option<std::path::PathBuf>,
 ) -> (PrewarmHandle, Receiver<Option<WarmCache>>) {
-    PrewarmHandle::spawn(move |stop| run(device_handle, stop, shader_cache, cache_path))
+    PrewarmHandle::spawn(move |stop| run(device_handle, stop, shader_cache, language, cache_path))
 }
 
-/// The pre-warm body; `shader_cache` is the interface's `shaderCache.enable`.
+/// The pre-warm body; `shader_cache` and `language` are `shaderCache.enable` and `shader.language`.
 fn run(
     device_handle: MetalHandle<MTLDeviceKind>,
     stop: &AtomicBool,
     shader_cache: bool,
+    language: ShaderLanguage,
     cache_path: Option<std::path::PathBuf>,
 ) -> Option<WarmCache> {
     if !shader_cache {
@@ -109,57 +109,50 @@ fn run(
     };
 
     let mut compilation = mtld3d_core::perf::compilation::CompilationPerf::new();
-    let mut libraries = FxHashMap::default();
-    let mut built = Snapshot::new();
+    let mut warmed = WarmedLibraries::new();
 
     let emission_started = Instant::now();
-    let emitted = startup_work::map(&records.shaders, stop, emit);
+    let emitted = startup_work::map_with(
+        &records.shaders,
+        stop,
+        || ShaderEmitter::new(language),
+        emit,
+    );
     let emission = emission_started.elapsed();
     let ready_shaders = keep_emitted(device_handle, &records.shaders, emitted, &mut compilation);
-    let shared = SharedBodies::of(&ready_shaders);
-    // Native calls share only the device and immutable source; all admitted
-    // calls finish before PSO work.
-    let compiled = startup_work::map(&shared.builders, stop, |&(index, id)| {
-        compile_library(device_handle, &ready_shaders[index], id)
-    });
-    let mut bodies = Vec::with_capacity(shared.builders.len());
-    let mut body_handles = vec![None; shared.builders.len()];
-    for (slot, result) in compiled {
-        let (index, id) = shared.builders[slot];
-        let shader = &ready_shaders[index];
-        let kind = shader.entry.kind();
-        let LibraryCompilation {
-            handles,
-            timings,
-            elapsed_ns,
-        } = result;
-        compilation.shader_parts(&timings, handles.is_some(), 0, || {
-            identity(device_handle, shader.entry)
-        });
-        let Some(handles) = handles else {
-            continue;
-        };
-        built.add_library(kind.compile_bucket(), &kind.shader_stage(), elapsed_ns);
-        bodies.push(WarmBody {
-            id,
-            len: shader.msl.len(),
-            handles,
-        });
-        body_handles[slot] = Some(handles);
-    }
-    for (index, (shader, &slot)) in ready_shaders.iter().zip(&shared.body_of).enumerate() {
-        let Some(handles) = body_handles[slot] else {
-            continue;
-        };
-        if shared.builders[slot].0 != index {
-            let kind = shader.entry.kind();
-            built.add_shared(kind.compile_bucket(), &kind.shader_stage());
+    let order = BuildOrder::of(&ready_shaders);
+    // Native calls share only the device, the body table and immutable
+    // code; all admitted calls finish before PSO work.
+    let build =
+        |&index: &usize| build_library(device_handle, &ready_shaders[index], &warmed.bodies);
+    let mut built_libraries: Vec<(usize, LibraryBuild)> =
+        startup_work::map(&order.first, stop, build)
+            .into_iter()
+            .map(|(position, built)| (order.first[position], built))
+            .collect();
+    // Every body is in the table now, so these route to it. One whose AIR
+    // was refused emits its MSL again and routes to that.
+    for index in &order.sharing {
+        if stop.load(Ordering::Acquire) {
+            break;
         }
-        libraries.insert(shader.entry.reference(), handles);
+        built_libraries.push((*index, build(index)));
     }
+    for (index, built) in &built_libraries {
+        warmed.add(
+            device_handle,
+            ready_shaders[*index].entry,
+            built,
+            &mut compilation,
+        );
+    }
+    let WarmedLibraries {
+        bodies,
+        libraries,
+        mut built,
+    } = warmed;
 
     let cached = u32::try_from(libraries.len()).unwrap_or(u32::MAX);
-    let body_count = u32::try_from(bodies.len()).unwrap_or(u32::MAX);
     let mut pipelines: FxHashMap<
         mtld3d_core::pipeline_state::PipelineKey,
         MetalHandle<MTLRenderPipelineStateKind>,
@@ -198,16 +191,26 @@ fn run(
             }
         }
     }
+    let entries: FxHashMap<ShaderRecordRef, &CacheEntry> = records
+        .shaders
+        .iter()
+        .map(|entry| (entry.reference(), entry))
+        .collect();
+    let input = |reference: ShaderRecordRef| match language {
+        ShaderLanguage::Msl => None,
+        ShaderLanguage::Air => entries
+            .get(&reference)
+            .and_then(|entry| ShaderInput::parse(entry.input()).ok()),
+    };
     let compiled = startup_work::map(&ready_pipelines, stop, |(recipe, snapshot)| {
-        compile_pipeline(device_handle, recipe, snapshot)
+        compile_pipeline(device_handle, recipe, snapshot, &bodies, input)
     });
     for (index, result) in compiled {
         let (recipe, snapshot) = &ready_pipelines[index];
         let PipelineCompilation {
-            pipeline,
+            built: pair,
             timings,
             total_ns,
-            success,
         } = result;
         record_pipeline(
             &mut compilation,
@@ -218,13 +221,17 @@ fn run(
                 snapshot,
                 total_ns,
                 timings: &timings,
-                success,
+                success: pair.pipeline.is_some(),
             },
         );
-        if !success {
+        if pair.is_fallback() {
+            built.add_pipeline_fallback();
+            compilation.note_pipeline_fallback();
+        }
+        let Some(pipeline) = pair.pipeline else {
             error!(target: LOG_TARGET, "shader_cache: pipeline prewarm failed");
             continue;
-        }
+        };
         if snapshot.has_depth() && snapshot.writes_no_color() && snapshot.has_color_output() {
             primary_candidates.push((snapshot.clone(), recipe.vertex_attrs(), pipeline.raw()));
         }
@@ -253,6 +260,7 @@ fn run(
     let pipeline_count = pipelines.len();
     compilation.log_startup(device_handle.raw());
     if built.library_count() > 0 {
+        let body_count = u32::try_from(bodies.ready_count()).unwrap_or(u32::MAX);
         built.add_pipelines(u32::try_from(pipeline_count).unwrap_or(u32::MAX));
         info!(
             target: LOG_TARGET,
@@ -277,25 +285,25 @@ fn run(
     })
 }
 
-/// The MSL of one record, or why it has none, and how long the emission took.
+/// The code of one record, or why it has none, and how long the emission took.
 struct Emission {
-    msl: Result<String, String>,
+    emitted: Result<Emitted, String>,
     elapsed: Duration,
 }
 
-fn emit(entry: &CacheEntry) -> Emission {
+fn emit(worker: &mut ShaderEmitter, entry: &CacheEntry) -> Emission {
     let started = Instant::now();
-    let msl = ShaderInput::parse(entry.input()).and_then(|input| input.emit_msl());
+    let emitted = ShaderInput::parse(entry.input()).and_then(|input| worker.emit(&input));
     Emission {
-        msl,
+        emitted,
         elapsed: started.elapsed(),
     }
 }
 
-/// A record and the MSL it emits.
+/// A record and the code it emits.
 struct EmittedShader<'a> {
     entry: &'a CacheEntry,
-    msl: String,
+    emitted: Emitted,
 }
 
 /// Record every emission and keep the shaders that have one, in the order of the file.
@@ -308,7 +316,7 @@ fn keep_emitted<'a>(
     compilation: &mut mtld3d_core::perf::compilation::CompilationPerf,
 ) -> Vec<EmittedShader<'a>> {
     let mut ready = Vec::with_capacity(emitted.len());
-    for (index, Emission { msl, elapsed }) in emitted {
+    for (index, Emission { emitted, elapsed }) in emitted {
         let entry = &entries[index];
         compilation.record(
             if entry.kind().is_vertex() {
@@ -317,12 +325,12 @@ fn keep_emitted<'a>(
                 CompileKind::EmitPs
             },
             u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX),
-            msl.is_ok(),
+            emitted.is_ok(),
             0,
             || identity(device, entry),
         );
-        match msl {
-            Ok(msl) => ready.push(EmittedShader { entry, msl }),
+        match emitted {
+            Ok(emitted) => ready.push(EmittedShader { entry, emitted }),
             Err(error) => mtld3d_shared::log_once_warn_by!(
                 target: LOG_TARGET,
                 key: entry.key(),
@@ -342,97 +350,149 @@ const fn identity(device: MetalHandle<MTLDeviceKind>, entry: &CacheEntry) -> Com
     }
 }
 
-/// The cached shaders grouped by the body their MSL hashes to, so each body compiles once.
+/// Which shaders build their body's library, and which find it built.
 ///
-/// Bodies are told apart by id and MSL length, as the encoder's body table
-/// tells them apart on a claim.
-struct SharedBodies {
-    /// Per body, the index of the first shader that emits it, which builds it, and its id.
-    builders: Vec<(usize, BodyId)>,
-    /// Per shader, its body's index into `builders`.
-    body_of: Vec<usize>,
+/// The first shader of each body builds it. Bodies are told apart by id and
+/// length, as the body table tells them apart on a claim.
+struct BuildOrder {
+    first: Vec<usize>,
+    /// The other shaders, which are served once every shader of `first` is done.
+    sharing: Vec<usize>,
 }
 
-impl SharedBodies {
+impl BuildOrder {
     fn of(shaders: &[EmittedShader<'_>]) -> Self {
-        let mut slots = FxHashMap::default();
-        let mut builders = Vec::new();
-        let body_of = shaders
-            .iter()
-            .enumerate()
-            .map(|(index, shader)| {
-                let id = BodyId::of_msl(&shader.msl);
-                *slots.entry((id, shader.msl.len())).or_insert_with(|| {
-                    builders.push((index, id));
-                    builders.len() - 1
-                })
-            })
-            .collect();
-        Self { builders, body_of }
+        let mut seen = FxHashSet::default();
+        let (first, sharing) = (0..shaders.len()).partition(|&index| {
+            let code = &shaders[index].emitted.code;
+            seen.insert((code.body(), code.len()))
+        });
+        Self { first, sharing }
     }
 }
 
-/// One native shader result, retained until the coordinator records it.
-struct LibraryCompilation {
+/// How one shader got its library, retained until the coordinator records it.
+struct LibraryBuild {
     handles: Option<StageLibHandles>,
+    origin: LibraryOrigin,
+    /// Whether the library is MSL because the shader's AIR was refused.
+    is_fallback: bool,
     timings: mtld3d_shared::perf::ShaderTimings,
     elapsed_ns: u64,
 }
 
-fn compile_library(
+fn build_library(
     device: MetalHandle<MTLDeviceKind>,
     shader: &EmittedShader<'_>,
-    body: BodyId,
-) -> LibraryCompilation {
-    let kind = shader.entry.kind();
-    let label = body.label(&kind.shader_stage());
+    bodies: &BodyTable<StageLibHandles>,
+) -> LibraryBuild {
     let started = Instant::now();
     let mut timings = mtld3d_shared::perf::ShaderTimings::new();
-    let handles =
-        compile_stage_library(device, &shader.msl, kind.entry_name(), &label, &mut timings);
-    LibraryCompilation {
-        handles,
+    let request = LibraryRequest {
+        device,
+        reference: shader.entry.reference(),
+        bodies,
+    };
+    let msl = || ShaderInput::parse(shader.entry.input()).and_then(|input| input.emit_msl());
+    let built = shader_build::stage_library(&request, &shader.emitted, msl, &mut timings);
+    LibraryBuild {
+        is_fallback: built.is_fallback(),
+        handles: built.handles,
+        origin: built.origin,
         timings,
         elapsed_ns: u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX),
     }
 }
 
-/// One native PSO result, retained until the coordinator records it.
-struct PipelineCompilation {
-    pipeline: MetalHandle<MTLRenderPipelineStateKind>,
-    timings: mtld3d_shared::perf::PipelineTimings,
-    total_ns: u64,
-    success: bool,
+/// The libraries built so far: their owner, the route of each record, and their count.
+struct WarmedLibraries {
+    bodies: BodyTable<StageLibHandles>,
+    libraries: FxHashMap<ShaderRecordRef, StageLibHandles>,
+    built: Snapshot,
 }
 
+impl WarmedLibraries {
+    fn new() -> Self {
+        Self {
+            bodies: BodyTable::new(),
+            libraries: FxHashMap::default(),
+            built: Snapshot::new(),
+        }
+    }
+
+    fn add(
+        &mut self,
+        device: MetalHandle<MTLDeviceKind>,
+        entry: &CacheEntry,
+        build: &LibraryBuild,
+        compilation: &mut mtld3d_core::perf::compilation::CompilationPerf,
+    ) {
+        let kind = entry.kind();
+        let (bucket, stage) = (kind.compile_bucket(), kind.shader_stage());
+        // A shader served by another's build, or by its failure, compiled nothing.
+        if matches!(
+            build.origin,
+            LibraryOrigin::Compiled | LibraryOrigin::Failed
+        ) {
+            compilation.shader_parts(&build.timings, build.handles.is_some(), 0, || {
+                identity(device, entry)
+            });
+        }
+        let Some(handles) = build.handles else {
+            return;
+        };
+        if matches!(build.origin, LibraryOrigin::Compiled) {
+            self.built.add_library(bucket, &stage, build.elapsed_ns);
+        } else {
+            self.built.add_shared(bucket, &stage);
+        }
+        if build.is_fallback {
+            self.built.add_shader_fallback();
+            compilation.note_shader_fallback();
+        }
+        self.libraries.insert(entry.reference(), handles);
+    }
+}
+
+/// One native PSO result, retained until the coordinator records it.
+struct PipelineCompilation {
+    built: PairPipeline<MetalHandle<MTLRenderPipelineStateKind>>,
+    timings: mtld3d_shared::perf::PipelineTimings,
+    total_ns: u64,
+}
+
+/// Build a recipe's pipeline; `input` finds what a record is emitted from after a refusal.
 fn compile_pipeline(
-    device_handle: MetalHandle<MTLDeviceKind>,
+    device: MetalHandle<MTLDeviceKind>,
     recipe: &shader_cache::PipelineRecipe,
     snapshot: &pipeline_state::PipelineSnapshot,
+    bodies: &BodyTable<StageLibHandles>,
+    input: impl Fn(ShaderRecordRef) -> Option<ShaderInput<ShaderProgram>>,
 ) -> PipelineCompilation {
     let mut total_ns = 0;
     let timer = NanosSetTimer::start(&raw mut total_ns);
-    let vertex_layouts = pipeline_state::vertex_layouts_from_snapshot(snapshot);
-    let params = pipeline_state::description_from_snapshot(&PipelineBuildInputs {
+    let mut timings = mtld3d_shared::perf::PipelineTimings::new();
+    let request = PipelineRequest {
+        device,
         snapshot,
         vertex_attrs: recipe.vertex_attrs(),
-        vertex_layouts: &vertex_layouts,
-    });
-    let mut timings = mtld3d_shared::perf::PipelineTimings::new();
-    let pipeline = autoreleasepool(|_| {
-        let device = device_handle.into_retained()?;
-        crate::metal::create_render_pipeline(&device, &params, &mut timings)
-    });
-    if pipeline.is_none() {
-        error!(target: LOG_TARGET, "failed to create render pipeline");
-    }
-    let success = pipeline.is_some();
+        bodies,
+        vs: record_identity(recipe.vs()),
+        ps: record_identity(recipe.ps()),
+    };
+    let msl = |stage: &ShaderStage| {
+        let input = input(match stage {
+            ShaderStage::Vertex => recipe.vs(),
+            ShaderStage::Pixel => recipe.ps(),
+        })?;
+        StageMsl::of(&input)
+    };
+    let built = shader_build::pipeline(&request, msl, &mut timings);
     drop(timer);
     PipelineCompilation {
-        pipeline: pipeline.unwrap_or(MetalHandle::NULL),
+        built,
         timings,
         total_ns,
-        success,
     }
 }
 
@@ -473,14 +533,8 @@ fn record_pipeline(
     let sibling = !measurement.snapshot.has_color_output();
     let identity = || CompileIdentity::Pipeline {
         device: measurement.device.raw(),
-        vs: PairShaderId {
-            is_programmable: measurement.vs.kind().is_programmable(),
-            hash: measurement.vs.key(),
-        },
-        ps: PairShaderId {
-            is_programmable: measurement.ps.kind().is_programmable(),
-            hash: measurement.ps.key(),
-        },
+        vs: record_identity(measurement.vs),
+        ps: record_identity(measurement.ps),
         snapshot: Box::new(measurement.snapshot.clone()),
         sibling,
     };
