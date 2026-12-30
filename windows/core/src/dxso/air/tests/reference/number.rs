@@ -11,6 +11,8 @@
 
 use std::ops::{Add, Div, Mul, Neg, Sub};
 
+mod tests;
+
 /// The relative error of one operation.
 const ROUNDING: f64 = 1.0 / 8_388_608.0;
 /// The relative error of a power, an exponential and a reciprocal root.
@@ -94,6 +96,15 @@ impl Number {
         Self::new(value, error)
     }
 
+    /// A result `spread` from its value at most, with a relative error of its own.
+    ///
+    /// The error is one of the largest number in the range. One of the value
+    /// alone leaves the ends of a wide range out.
+    fn rounded(value: f64, spread: f64, relative: f64) -> Self {
+        let largest = value.abs() + spread;
+        Self::result(value, largest.mul_add(relative, spread))
+    }
+
     pub const fn is_known(self) -> bool {
         self.error.is_finite()
     }
@@ -117,14 +128,29 @@ impl Number {
         self.value + self.error
     }
 
+    /// The largest absolute value in the range.
+    const fn largest(self) -> f64 {
+        self.value.abs() + self.error
+    }
+
     /// The same number with `error` more to either side.
     pub const fn widened(self, error: f64) -> Self {
         Self::new(self.value, self.error + error)
     }
 
     /// Any number from `low` to `high`.
-    pub const fn within(low: f64, high: f64) -> Self {
-        Self::new(f64::midpoint(low, high), (high - low) / 2.0)
+    ///
+    /// Next to a much larger end, half the distance can round to a range
+    /// without the smaller one.
+    pub fn within(low: f64, high: f64) -> Self {
+        let value = f64::midpoint(low, high);
+        let error = (high - value).max(value - low);
+        let range = Self::new(value, error);
+        if range.low() > low || range.high() < high {
+            Self::new(value, error.next_up())
+        } else {
+            range
+        }
     }
 
     /// A function that never falls, with a relative error of its own.
@@ -134,7 +160,7 @@ impl Number {
         }
         let value = function(self.value);
         let spread = (function(self.high()) - value).max(value - function(self.low()));
-        Self::result(value, value.abs().mul_add(relative, spread))
+        Self::rounded(value, spread, relative)
     }
 
     pub fn sqrt(self) -> Self {
@@ -148,7 +174,7 @@ impl Number {
     /// Two to the power of the number.
     pub fn exp2(self) -> Self {
         self.rising(
-            (self.value.abs() + 1.0).mul_add(ROUNDING, TRANSCENDENTAL),
+            (self.largest() + 1.0).mul_add(ROUNDING, TRANSCENDENTAL),
             f64::exp2,
         )
     }
@@ -156,7 +182,7 @@ impl Number {
     /// `e` to the power of the number.
     pub fn exp(self) -> Self {
         // The exponent is multiplied by a constant first.
-        self.rising((self.value.abs() + 1.0) * TRANSCENDENTAL, f64::exp)
+        self.rising((self.largest() + 1.0) * TRANSCENDENTAL, f64::exp)
     }
 
     /// The logarithm to base two of a number above zero.
@@ -172,21 +198,19 @@ impl Number {
         if !self.is_finite() || !power.is_finite() || power.low() < 0.0 {
             return Self::UNKNOWN;
         }
-        let base = [self.low(), self.high()].map(|base| base.max(0.0));
+        let base = [self.low(), self.value, self.high()].map(|base| base.max(0.0));
         let corners = base.map(|base| [power.low(), power.high()].map(|power| base.powf(power)));
         let value = self.value.max(0.0).powf(power.value);
         let corners = corners.as_flattened().iter();
         let spread = corners.fold(0.0, |spread, corner| (corner - value).abs().max(spread));
-        let exponent = if base[0] > 0.0 {
-            power.value * self.value.log2().abs()
-        } else {
-            0.0
-        };
+        let above_zero = base.into_iter().filter(|&base| base > 0.0);
+        let logarithm = above_zero.fold(0.0, |most: f64, base| most.max(base.log2().abs()));
         // The power multiplies the error of the logarithm, which it is computed from.
-        let relative = power
-            .value
-            .mul_add(LOGARITHMIC, (exponent + 1.0) * TRANSCENDENTAL);
-        Self::result(value, value.mul_add(relative, spread))
+        let relative = power.high().mul_add(
+            LOGARITHMIC,
+            power.high().mul_add(logarithm, 1.0) * TRANSCENDENTAL,
+        );
+        Self::rounded(value, spread, relative)
     }
 
     /// The sine and the cosine of an angle within half a turn.
@@ -204,7 +228,8 @@ impl Number {
         if self.value.is_infinite() {
             return Self::exact(self.value.clamp(low, high));
         }
-        self.rising(0.0, |value| value.clamp(low, high))
+        let [low, high] = [self.low(), self.high()].map(|end| end.clamp(low, high));
+        Self::within(low, high)
     }
 
     /// Limited to the range from zero to one.
@@ -234,7 +259,7 @@ impl Number {
             |whole| {
                 Self::result(
                     self.value - whole,
-                    self.value.abs().mul_add(ROUNDING, self.error),
+                    self.largest().mul_add(ROUNDING, self.error),
                 )
             },
         )
@@ -309,9 +334,8 @@ impl Number {
             .value
             .abs()
             .mul_add(other.error, self.error * other.error);
-        let error = other.value.abs().mul_add(self.error, own);
-        let error = value.abs().mul_add(ROUNDING, error);
-        Self::result(value, error)
+        let spread = other.value.abs().mul_add(self.error, own);
+        Self::rounded(value, spread, ROUNDING)
     }
 }
 
@@ -367,7 +391,8 @@ impl Add for Number {
         if !self.is_finite() || !other.is_finite() {
             return Self::UNKNOWN;
         }
-        let size = self.value.abs() + other.value.abs();
+        // A sum in another order has parts as large as the operands.
+        let size = self.largest() + other.largest();
         let error = size.mul_add(ROUNDING, self.error + other.error);
         Self::result(self.value + other.value, error)
     }
@@ -412,8 +437,8 @@ impl Div for Number {
             return Self::UNKNOWN;
         }
         let value = self.value / other.value;
-        let error = value.abs().mul_add(other.error, self.error) / smallest;
-        Self::result(value, (value.abs() * 3.0).mul_add(ROUNDING, error))
+        let spread = value.abs().mul_add(other.error, self.error) / smallest;
+        Self::rounded(value, spread, 3.0 * ROUNDING)
     }
 }
 
