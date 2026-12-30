@@ -1,38 +1,49 @@
-//! The shaders of a cache file, or of a directory of bytecode, that both emitters translate.
+//! The shaders of a source that both emitters translate.
 //!
 //! A cache records the draws. Bytecode has none, so a pixel shader is taken
-//! with textures of every type and with projected stages.
+//! with textures of every type and with projected stages. The keys of the
+//! fixed-function pipeline come from [`super::fixed`] and [`super::random`],
+//! since a cache keeps no key of it.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    hash::BuildHasher,
     path::{Path, PathBuf},
 };
 
 use mtld3d_core::{
     dxso::{
-        self, DxsoProgram, ShaderType, VariantFlags, VariantKey, VsSamplerKinds,
+        self, DxsoProgram, FfPsKey, FfVsKey, ShaderType, VariantFlags, VariantKey, VsSamplerKinds,
         air::{AirError, Emitter, Metallib},
     },
     shader_cache::{ShaderSource, read_records},
 };
+use rustc_hash::FxBuildHasher;
 
-/// What a draw adds to the bytecode of a shader.
-pub enum Specialization {
+use super::{fixed, random};
+
+/// What both emitters make a shader from.
+pub enum Recipe {
     Vertex {
+        program: DxsoProgram,
         provided: u16,
         clip_planes: u8,
         kinds: VsSamplerKinds,
     },
-    Pixel(VariantKey),
+    Pixel {
+        program: DxsoProgram,
+        variant: VariantKey,
+    },
+    FixedVertex(FfVsKey),
+    FixedPixel(FfPsKey, VariantKey),
 }
 
-/// One record of a cache.
+/// One shader of a corpus.
 pub struct Shader {
-    /// The key of the record, which names the shader in every listing.
+    /// The key of its record, or a hash, which names the shader in every listing.
     pub key: u64,
-    pub program: DxsoProgram,
-    pub specialization: Specialization,
+    pub recipe: Recipe,
 }
 
 impl Shader {
@@ -40,11 +51,12 @@ impl Shader {
         let fields = source.specialization_fields();
         let program =
             dxso::parse(source.tokens()).map_err(|error| format!("parsing: {error:?}"))?;
-        let specialization = if fields
+        let recipe = if fields
             .iter()
             .any(|(name, _)| *name == "provided_input_mask")
         {
-            Specialization::Vertex {
+            Recipe::Vertex {
+                program,
                 provided: field(&fields, "provided_input_mask"),
                 clip_planes: field(&fields, "clip_plane_count"),
                 kinds: VsSamplerKinds {
@@ -54,24 +66,32 @@ impl Shader {
                 },
             }
         } else {
-            Specialization::Pixel(variant(&fields))
+            Recipe::Pixel {
+                program,
+                variant: variant(&fields),
+            }
         };
-        let again = match &specialization {
-            Specialization::Vertex {
+        let shader = Self::of(recipe);
+        if shader.key != source.disk_key() {
+            return Err("this tool does not read every field of the record".to_owned());
+        }
+        Ok(shader)
+    }
+
+    /// A shader named by its cache key, or by a hash of its fixed-function key.
+    fn of(recipe: Recipe) -> Self {
+        let key = match &recipe {
+            Recipe::Vertex {
+                program,
                 provided,
                 clip_planes,
                 kinds,
-            } => ShaderSource::vertex(&program, *provided, *clip_planes, *kinds),
-            Specialization::Pixel(variant) => ShaderSource::pixel(&program, *variant),
+            } => ShaderSource::vertex(program, *provided, *clip_planes, *kinds).disk_key(),
+            Recipe::Pixel { program, variant } => ShaderSource::pixel(program, *variant).disk_key(),
+            Recipe::FixedVertex(key) => FxBuildHasher.hash_one(key),
+            Recipe::FixedPixel(key, variant) => FxBuildHasher.hash_one((key, variant)),
         };
-        if again.disk_key() != source.disk_key() {
-            return Err("this tool does not read every field of the record".to_owned());
-        }
-        Ok(Self {
-            key: source.disk_key(),
-            program,
-            specialization,
-        })
+        Self { key, recipe }
     }
 
     /// A shader of bytecode in the draws the module describes.
@@ -79,17 +99,12 @@ impl Shader {
         let parse = || dxso::parse(tokens).map_err(|error| format!("parsing: {error:?}"));
         let program = parse()?;
         if program.shader_type == ShaderType::Vertex {
-            let (provided, clip_planes) = (u16::MAX, 0);
-            let kinds = VsSamplerKinds::default();
-            return Ok(vec![Self {
-                key: ShaderSource::vertex(&program, provided, clip_planes, kinds).disk_key(),
+            return Ok(vec![Self::of(Recipe::Vertex {
                 program,
-                specialization: Specialization::Vertex {
-                    provided,
-                    clip_planes,
-                    kinds,
-                },
-            }]);
+                provided: u16::MAX,
+                clip_planes: 0,
+                kinds: VsSamplerKinds::default(),
+            })]);
         }
         let plain = VariantKey::default();
         let variants = [
@@ -109,17 +124,13 @@ impl Shader {
         ];
         let shader = |variant| {
             let program = parse()?;
-            Ok(Self {
-                key: ShaderSource::pixel(&program, variant).disk_key(),
-                program,
-                specialization: Specialization::Pixel(variant),
-            })
+            Ok(Self::of(Recipe::Pixel { program, variant }))
         };
         variants.into_iter().map(shader).collect()
     }
 
     pub const fn is_vertex(&self) -> bool {
-        matches!(self.specialization, Specialization::Vertex { .. })
+        matches!(self.recipe, Recipe::Vertex { .. } | Recipe::FixedVertex(_))
     }
 
     /// `vs` or `ps`.
@@ -127,39 +138,55 @@ impl Shader {
         if self.is_vertex() { "vs" } else { "ps" }
     }
 
-    /// The colour targets of a pipeline the shader draws with.
-    pub fn colors(&self) -> usize {
-        match &self.specialization {
-            Specialization::Vertex { .. } => 1,
-            Specialization::Pixel(variant) => {
-                let bits = variant.color_out_mask.bit_width().max(1);
-                usize::try_from(bits).expect("at most eight")
+    /// The texture types of a vertex shader and the variant of a pixel shader.
+    ///
+    /// Each has the default in the other stage.
+    pub fn draw(&self) -> (VsSamplerKinds, VariantKey) {
+        match &self.recipe {
+            Recipe::Vertex { kinds, .. } => (*kinds, VariantKey::default()),
+            Recipe::FixedVertex(_) => Default::default(),
+            Recipe::Pixel { variant, .. } | Recipe::FixedPixel(_, variant) => {
+                (VsSamplerKinds::default(), *variant)
             }
         }
     }
 
+    /// The colour targets of a pipeline the shader draws with.
+    pub fn colors(&self) -> usize {
+        let (_, variant) = self.draw();
+        usize::try_from(variant.color_out_mask.bit_width().max(1)).expect("at most eight")
+    }
+
     pub fn air<'a>(&self, emitter: &'a mut Emitter) -> Result<Metallib<'a>, AirError> {
-        match &self.specialization {
-            Specialization::Vertex {
+        match &self.recipe {
+            Recipe::Vertex {
+                program,
                 provided,
                 clip_planes,
                 kinds,
-            } => emitter.vertex(&self.program, *provided, *clip_planes, *kinds),
-            Specialization::Pixel(variant) => emitter.pixel(&self.program, *variant),
+            } => emitter.vertex(program, *provided, *clip_planes, *kinds),
+            Recipe::Pixel { program, variant } => emitter.pixel(program, *variant),
+            Recipe::FixedVertex(key) => emitter.fixed_vertex(key),
+            Recipe::FixedPixel(key, variant) => emitter.fixed_pixel(key, *variant),
         }
     }
 
     /// The source the MSL emitter writes for the same draw.
     pub fn msl(&self) -> String {
-        match &self.specialization {
-            Specialization::Vertex {
+        match &self.recipe {
+            Recipe::Vertex {
+                program,
                 provided,
                 clip_planes,
                 kinds,
-            } => dxso::emit_vs_programmable_with(&self.program, *provided, *clip_planes, *kinds),
-            Specialization::Pixel(variant) => dxso::emit_ps_programmable(&self.program, *variant),
+            } => dxso::emit_vs_programmable_with(program, *provided, *clip_planes, *kinds)
+                .expect("a shader of a cache has MSL"),
+            Recipe::Pixel { program, variant } => {
+                dxso::emit_ps_programmable(program, *variant).expect("a shader of a cache has MSL")
+            }
+            Recipe::FixedVertex(key) => dxso::emit_vs_ff(key),
+            Recipe::FixedPixel(key, variant) => dxso::emit_ps_ff(key, *variant),
         }
-        .expect("a shader of a cache has MSL")
     }
 }
 
@@ -215,6 +242,21 @@ fn assembled(path: &Path) -> Result<Vec<Shader>, String> {
     Shader::all_of(&tokens)
 }
 
+/// The shaders of the fixed-function keys a name stands for; `None` for any other name.
+///
+/// `fixed` has the synthetic keys and `random:N` has N random keys of each stage.
+fn fixed_function(name: &str) -> Option<Vec<Shader>> {
+    let (vertex, pixel) = if name == "fixed" {
+        (fixed::vertex_keys(), fixed::pixel_keys())
+    } else {
+        random::keys(name.strip_prefix("random:")?.parse().ok()?)
+    };
+    let vertex = vertex.into_iter().map(Recipe::FixedVertex);
+    let pixel = pixel.into_iter();
+    let recipes = vertex.chain(pixel.map(|(key, variant)| Recipe::FixedPixel(key, variant)));
+    Some(recipes.map(Shader::of).collect())
+}
+
 /// The `.dxso` files of a directory in the order of their names.
 fn bytecode_files(directory: &Path) -> Result<Vec<PathBuf>, String> {
     let entries = fs::read_dir(directory).map_err(|error| error.to_string())?;
@@ -232,9 +274,9 @@ fn bytecode_files(directory: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(files)
 }
 
-/// The shaders of one cache or directory without repetitions, pixel shaders first.
+/// The shaders of one source without repetitions, pixel shaders first.
 pub struct Corpus {
-    /// The directory of bytecode, or the one that holds the cache file.
+    /// The directory of bytecode, the one that holds the cache file, or the name given.
     pub name: String,
     /// Those with AIR, which are the ones every mode measures.
     pub shaders: Vec<Shader>,
@@ -245,12 +287,14 @@ impl Corpus {
     pub fn load(path: &Path) -> Result<Self, String> {
         let at = |path: &Path, error: String| format!("{}: {error}", path.display());
         let mut shaders = Vec::new();
-        let directory = if path.is_dir() {
+        let given = path.to_str().and_then(fixed_function);
+        let directory = if let Some(given) = given {
+            shaders = given;
+            Some(path)
+        } else if path.is_dir() {
             for file in bytecode_files(path).map_err(|error| at(path, error))? {
                 shaders.extend(assembled(&file).map_err(|error| at(&file, error))?);
             }
-            let mut keys = BTreeSet::new();
-            shaders.retain(|shader: &Shader| keys.insert(shader.key));
             Some(path)
         } else {
             shaders.extend(cached(path).map_err(|error| at(path, error))?);
@@ -259,6 +303,8 @@ impl Corpus {
         let name = directory
             .and_then(Path::file_name)
             .map_or_else(|| "cache".to_owned(), |name| name.to_string_lossy().into());
+        let mut keys = BTreeSet::new();
+        shaders.retain(|shader: &Shader| keys.insert(shader.key));
         let records = shaders.len();
         let mut emitter = Emitter::new();
         let mut refused = BTreeMap::<_, usize>::new();
@@ -277,7 +323,7 @@ impl Corpus {
         let corpus = Self { name, shaders };
         let [pixel, vertex] = corpus.stages().map(|(_, shaders)| shaders.len());
         println!(
-            "\n== {}: {records} programmable shaders, {} with AIR ({pixel} ps, {vertex} vs), {} \
+            "\n== {}: {records} shaders, {} with AIR ({pixel} ps, {vertex} vs), {} \
              refused and left out of everything below",
             corpus.name,
             corpus.shaders.len(),

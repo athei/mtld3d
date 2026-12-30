@@ -39,14 +39,14 @@ pub const POINT_FIELD: usize = 128;
 const VERTEX_FLOATS: usize = VERTEX_BYTES / 4;
 
 /// A generator of the same numbers on every run.
-struct Random(u64);
+pub struct Random(u64);
 
 impl Random {
-    const fn new(seed: u64) -> Self {
+    pub const fn new(seed: u64) -> Self {
         Self(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
     }
 
-    fn next(&mut self) -> u16 {
+    pub fn next(&mut self) -> u16 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
@@ -115,6 +115,9 @@ pub struct Inputs {
     subtexel: [[f32; 2]; SLOTS],
     /// Size without an output, smallest and largest.
     point: [f32; 4],
+    /// The factors a point size shrinks with by distance.
+    point_scale: [f32; 4],
+    inverse_view: [[f32; 4]; 4],
     clip: [[f32; 4]; 6],
     /// The attributes of a vertex shader, or what the varyings of a pixel shader come from.
     attributes: Vec<f32>,
@@ -159,6 +162,31 @@ impl Inputs {
                 .map(|_| draw(&mut random) * attributes)
                 .collect(),
             bump: std::array::from_fn(|_| random.row()),
+            point_scale: [
+                random.between(0.1, 1.0),
+                random.between(0.0, 1.0),
+                random.between(0.0, 1.0),
+                0.0,
+            ],
+            inverse_view: std::array::from_fn(|_| random.row()),
+        }
+    }
+
+    /// Give the attributes the ranges their formats have in a fixed-function draw.
+    ///
+    /// Colours lie between zero and one and a matrix index is no small number.
+    /// The MSL emitter lets a colour outside that range through, which
+    /// D3D9 does not.
+    pub fn fit_vertex_format(&mut self) {
+        const COLORS: std::ops::Range<usize> = 8..16;
+        const INDICES: std::ops::Range<usize> = 52..56;
+        for vertex in self.attributes.chunks_mut(VERTEX_FLOATS) {
+            for color in &mut vertex[COLORS] {
+                *color = color.abs().fract();
+            }
+            for index in &mut vertex[INDICES] {
+                *index = (index.abs() * 20.0).round();
+            }
         }
     }
 
@@ -201,7 +229,8 @@ impl Inputs {
     /// The buffers of a vertex shader, for `vertices` vertices that each come `times` in a row.
     fn vertex_buffers(&self, vertices: usize, times: usize) -> Vec<Bound> {
         let mut draw = self.point.to_vec();
-        draw.extend([0.0; 20]);
+        draw.extend(self.point_scale);
+        draw.extend(self.inverse_view.as_flattened());
         draw.extend(self.clip.as_flattened());
         let mut attributes = Vec::new();
         for vertex in self.attributes.chunks(VERTEX_FLOATS).cycle().take(vertices) {
@@ -317,8 +346,13 @@ pub struct Agreement {
     /// D3D9 leaves the value of such a power open, and the finite one is chosen.
     pub bounded: usize,
     /// Not finite in the twin, and another value in the AIR shader.
+    ///
+    /// The largest number counts too: it is what a varying that is no number
+    /// becomes between the stages.
     pub not_finite: usize,
     pub different: usize,
+    /// Pixels that show the position of a vertex and differ in a bit of its depth or w.
+    pub positions: usize,
     /// The first number that differs, in the AIR shader and in the twin.
     pub example: Option<[f32; 2]>,
 }
@@ -340,13 +374,22 @@ impl Agreement {
                 self.close += 1;
             } else if is_equal(infinite, b) || is_close(infinite, b) {
                 self.bounded += 1;
-            } else if !b.is_finite() {
+            } else if !b.is_finite() || b.to_bits() == f32::MAX.to_bits() {
                 self.not_finite += 1;
             } else {
                 self.different += 1;
                 self.example.get_or_insert([a, b]);
             }
         }
+    }
+
+    /// Count the pixels of a point draw whose positions differ in a bit.
+    ///
+    /// Depth passes can mix the two languages, so the position has to be the same.
+    pub fn add_positions(&mut self, air: &[f32], msl: &[f32]) {
+        let pixels = air.chunks(4).zip(msl.chunks(4)).step_by(COLUMNS);
+        let differs = |a: &[f32], b: &[f32]| a.iter().zip(b).any(|(&a, &b)| !is_equal(a, b));
+        self.positions += pixels.filter(|(a, b)| differs(a, b)).count();
     }
 }
 

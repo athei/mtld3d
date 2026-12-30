@@ -21,7 +21,7 @@ use objc2_metal::{MTLCreateSystemDefaultDevice, MTLDevice, MTLRenderPipelineDesc
 use rustc_hash::FxHashMap;
 
 use super::{
-    metal::{self, Format, Layout, Source},
+    metal::{self, ALL_ATTRIBUTES, Format, Layout, Source},
     scene,
 };
 
@@ -236,7 +236,7 @@ const PLAIN_VARYINGS: &str = "struct Varyings {
 
 const fn layout(is_vertex: bool, colors: usize) -> Layout {
     Layout {
-        attributes: if is_vertex { 0xFFFF } else { 0 },
+        attributes: if is_vertex { ALL_ATTRIBUTES } else { 0 },
         colors,
         format: Format::Game,
     }

@@ -39,6 +39,8 @@ unsafe extern "C" {
 
 /// Bytes from one vertex to the next: sixteen `float4` attributes.
 pub const VERTEX_BYTES: usize = 256;
+/// Every vertex attribute a shader can have.
+pub const ALL_ATTRIBUTES: u32 = 0x7F_FFFF;
 /// The value every number of a [`Format::Numbers`] target starts with.
 pub const CLEAR: f32 = -77.0;
 /// Bytes of one pixel of a [`Format::Numbers`] target.
@@ -272,12 +274,18 @@ pub fn describe_pipeline(descriptor: &MTLRenderPipelineDescriptor, layout: Layou
         return;
     }
     let vertices = MTLVertexDescriptor::vertexDescriptor();
-    for index in (0..16).filter(|index| layout.attributes & (1 << index) != 0) {
+    for index in (0..23).filter(|index| layout.attributes & (1 << index) != 0) {
         // SAFETY: `index` is below the 31 attributes of a descriptor.
         let attribute = unsafe { vertices.attributes().objectAtIndexedSubscript(index) };
         attribute.setFormat(MTLVertexFormat::Float4);
+        // The first sixteen have rows of their own; the others lie across them.
+        let offset = if index < 16 {
+            index * 16
+        } else {
+            (index - 16) * 16 + 4
+        };
         // SAFETY: the offset lies within the stride set below.
-        unsafe { attribute.setOffset(index * 16) };
+        unsafe { attribute.setOffset(offset) };
     }
     // SAFETY: a descriptor has 31 buffer layouts.
     let buffer = unsafe { vertices.layouts().objectAtIndexedSubscript(0) };

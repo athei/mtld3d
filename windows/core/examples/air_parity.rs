@@ -1,7 +1,11 @@
 //! Compare the AIR emitter with the MSL emitter over shader caches, on the host.
 //!
 //! Usage: `air_parity <mode> --work DIR [--sample N] [--rounds N] [--zero-products]
-//! <mtld3d_shaders.bin or directory of .dxso files>...`
+//! <source>...`
+//!
+//! A source is an `mtld3d_shaders.bin`, a directory of `.dxso` files, `fixed`
+//! for the synthetic fixed-function keys or `random:N` for N random
+//! fixed-function keys of each stage.
 //!
 //! - `parity`: the pixels of each shader against its MSL twin, and the size
 //!   of the machine code. `--rounds` is the number of seeds, `--zero-products`
@@ -42,6 +46,8 @@ mod build;
 mod corpus;
 #[path = "air_parity/emit.rs"]
 mod emit;
+#[path = "emit_corpus/fixed.rs"]
+mod fixed;
 #[path = "air_parity/gpu.rs"]
 mod gpu;
 #[path = "air_parity/metal.rs"]
@@ -50,6 +56,8 @@ mod metal;
 mod native;
 #[path = "air_parity/parity.rs"]
 mod parity;
+#[path = "air_parity/random.rs"]
+mod random;
 #[path = "air_parity/scene.rs"]
 mod scene;
 #[path = "air_parity/stats.rs"]
@@ -85,7 +93,7 @@ struct Args {
     sample: Option<usize>,
     rounds: Option<usize>,
     zero_products: bool,
-    caches: Vec<PathBuf>,
+    sources: Vec<PathBuf>,
 }
 
 fn main() -> ExitCode {
@@ -99,7 +107,7 @@ fn main() -> ExitCode {
                 eprintln!("{error}");
                 eprintln!(
                     "usage: air_parity <parity|emit|build|gpu> --work DIR [--sample N|all] \
-                     [--rounds N] [--zero-products] <mtld3d_shaders.bin or directory>..."
+                     [--rounds N] [--zero-products] <source>..."
                 );
                 return ExitCode::from(2);
             }
@@ -124,7 +132,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         mode => return Err(format!("no mode {}", mode.unwrap_or("given"))),
     };
     let (mut work, mut rounds, mut zero_products) = (None, None, false);
-    let mut caches = Vec::new();
+    let mut sources = Vec::new();
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or_else(|| format!("{arg} needs a value"));
         let number = |value: &str| {
@@ -144,14 +152,14 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--rounds" => rounds = Some(number(&value()?)?),
             "--zero-products" => zero_products = true,
             flag if flag.starts_with("--") => return Err(format!("no option {flag}")),
-            _ => caches.push(arg.into()),
+            _ => sources.push(arg.into()),
         }
     }
     if zero_products && !matches!(mode, Mode::Parity) {
         return Err("--zero-products is for parity; the other modes measure both".to_owned());
     }
-    if caches.is_empty() {
-        return Err("no cache given".to_owned());
+    if sources.is_empty() {
+        return Err("no source given".to_owned());
     }
     Ok(Args {
         mode,
@@ -159,7 +167,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         sample,
         rounds,
         zero_products,
-        caches,
+        sources,
     })
 }
 
@@ -179,7 +187,7 @@ fn run(args: &Args) -> Result<bool, String> {
     );
     println!("load averages before: {}", load());
     let mut is_sound = true;
-    for path in &args.caches {
+    for path in &args.sources {
         let mut corpus = Corpus::load(path)?;
         if corpus.shaders.is_empty() {
             continue;

@@ -17,8 +17,8 @@ use std::{path::Path, process, sync::atomic::AtomicBool};
 use mtld3d_core::{dxso::air::Emitter, startup_work};
 
 use super::{
-    corpus::{Corpus, Shader, Specialization},
-    metal::{self, Format, Layout, Source},
+    corpus::{Corpus, Recipe, Shader},
+    metal::{self, ALL_ATTRIBUTES, Format, Layout, Source},
     native,
     scene::{self, Agreement, COLORS, Inputs},
     stats::{percentile, ratio},
@@ -132,14 +132,14 @@ fn check(
         }
     };
     let layout = Layout {
-        attributes: if is_vertex { 0xFFFF } else { 0 },
+        attributes: if is_vertex { ALL_ATTRIBUTES } else { 0 },
         colors: COLORS,
         format: Format::Numbers,
     };
     let bind = metal::pipelines(&[pair(&air), pair(&msl), pair(&infinite)], layout)?;
     let mut agreement = Agreement::default();
     for seed in 1..=seeds + RETRIES {
-        let inputs = if seed <= seeds {
+        let mut inputs = if seed <= seeds {
             Inputs::new(widen(seed), 1.0, 1.0)
         } else if agreement.drawn > 0 {
             break;
@@ -147,11 +147,19 @@ fn check(
             let constants = [512.0, 0.1, 1.0, 30.0][seed % 4];
             Inputs::new(widen(seed), constants, [600.0, 1.0][seed % 2])
         };
-        let draw = bind(&match &shader.specialization {
-            Specialization::Vertex { kinds, .. } => inputs.point_call(*kinds),
-            Specialization::Pixel(variant) => inputs.pixel_call(*variant, PIXEL_SIZE),
+        if matches!(shader.recipe, Recipe::FixedVertex(_)) {
+            inputs.fit_vertex_format();
+        }
+        let (kinds, variant) = shader.draw();
+        let draw = bind(&if is_vertex {
+            inputs.point_call(kinds)
+        } else {
+            inputs.pixel_call(variant, PIXEL_SIZE)
         });
         let [air, msl, infinite] = [0, 1, 2].map(|pipeline| draw(pipeline, 1).pixels);
+        if is_vertex {
+            agreement.add_positions(&air[0], &msl[0]);
+        }
         agreement.add(&air, &msl, &infinite);
     }
     Ok(Checked {
@@ -168,7 +176,7 @@ pub fn machine_code<const N: usize>(
 ) -> Result<[Vec<u8>; N], String> {
     let is_vertex = shader.is_vertex();
     let layout = Layout {
-        attributes: if is_vertex { 0xFFFF } else { 0 },
+        attributes: if is_vertex { ALL_ATTRIBUTES } else { 0 },
         colors: shader.colors(),
         format: Format::Game,
     };
@@ -218,6 +226,15 @@ fn report_pixels(stage: &str, shaders: &[&(&Shader, Checked)]) {
         sum(|agreement| agreement.not_finite),
         sum(|agreement| agreement.different),
     );
+    if stage == "vs" {
+        let moved = shaders
+            .iter()
+            .filter(|(_, checked)| checked.agreement.positions > 0);
+        println!(
+            "   vs positions: {} shaders with another bit in depth or w",
+            moved.count()
+        );
+    }
     let mut different: Vec<_> = shaders
         .iter()
         .filter(|(_, checked)| checked.agreement.different > 0)

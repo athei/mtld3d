@@ -32,8 +32,8 @@ use std::path::Path;
 use mtld3d_core::dxso::air::Emitter;
 
 use super::{
-    corpus::{Corpus, Shader, Specialization},
-    metal::{self, Draw, Format, Layout, Source},
+    corpus::{Corpus, Shader},
+    metal::{self, ALL_ATTRIBUTES, Draw, Format, Layout, Source},
     parity,
     scene::{self, COLORS, Inputs},
     stats::{self, median, percentile},
@@ -242,23 +242,17 @@ fn measure(
         ]
     }
     .map(Source::Msl);
-    let (call, layout) = match &shader.specialization {
-        Specialization::Vertex { kinds, .. } => (
-            inputs.vertex_call(*kinds, VERTEX_SIZE, TRIANGLES),
-            Layout {
-                attributes: 0xFFFF,
-                colors: COLORS,
-                format: Format::Layers,
-            },
-        ),
-        Specialization::Pixel(variant) => (
-            inputs.pixel_call(*variant, PIXEL_SIZE),
-            Layout {
-                attributes: 0,
-                colors: shader.colors(),
-                format: Format::Layers,
-            },
-        ),
+    let (kinds, variant) = shader.draw();
+    let (call, attributes, colors) = if shader.is_vertex() {
+        let call = inputs.vertex_call(kinds, VERTEX_SIZE, TRIANGLES);
+        (call, ALL_ATTRIBUTES, COLORS)
+    } else {
+        (inputs.pixel_call(variant, PIXEL_SIZE), 0, shader.colors())
+    };
+    let layout = Layout {
+        attributes,
+        colors,
+        format: Format::Layers,
     };
     let stages = [&msl, &msl, &plain, &strict, &fixed];
     let mut each = [0.0; VARIANTS.len()];
