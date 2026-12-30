@@ -478,3 +478,68 @@ fn integers_and_address_lanes_read_as_floats() {
         .op(MOV, o(1).all(), &[a(0).read()]);
     agree_vertex("a0", &program.parse(), PLAIN, &inputs);
 }
+
+/// Any base to the power of zero is one, zero itself too, however the shader makes the exponent.
+#[test]
+fn a_power_of_zero_is_one() {
+    /// What computes the exponent, from zeros in `c0` and `c6` and ones in `c1`.
+    type Exponent = fn(Program) -> Program;
+    let exponents: [(&str, Src, Exponent); 12] = [
+        ("a constant", c(6).lane(0), |p| p),
+        ("the negative of a constant", c(6).lane(0).negated(), |p| p),
+        ("-|x| of a constant", c(6).lane(0).modifier(12), |p| p),
+        ("a uniform", c(0).lane(0), |p| p),
+        ("the negative of a uniform", c(0).lane(0).negated(), |p| p),
+        ("slt", r(0).lane(0), |p| {
+            p.op(SLT, r(0).all(), &[c(1).read(), c(0).read()])
+        }),
+        ("the negative of slt", r(0).lane(0).negated(), |p| {
+            p.op(SLT, r(0).all(), &[c(1).read(), c(0).read()])
+        }),
+        (
+            "the negative of what is never less",
+            r(0).lane(0).negated(),
+            |p| p.op(SLT, r(0).all(), &[c(1).read(), c(1).read()]),
+        ),
+        ("a denormal constant", c(7).lane(0), |p| p),
+        ("a choice", r(0).lane(0), |p| {
+            p.op(
+                CMP,
+                r(0).all(),
+                &[c(1).read(), c(6).read().negated(), c(1).read()],
+            )
+        }),
+        ("a product with a constant", r(0).lane(0), |p| {
+            p.op(MUL, r(0).all(), &[c(1).read(), c(6).read().negated()])
+        }),
+        ("a saturated number", r(0).lane(0), |p| {
+            p.op(MOV, r(0).all().saturate(), &[c(1).read().negated()])
+        }),
+    ];
+    let mut inputs = Inputs::new(1);
+    inputs.set(0, [0.0; 4]);
+    inputs.set(1, [1.0; 4]);
+    inputs.set(2, [0.0, -0.0, 2.0, -3.0]);
+    let mut wrong = Vec::new();
+    for (name, exponent, make) in exponents {
+        let start = make(Program::pixel(3).define(6, [0.0; 4]).define(7, [1e-40; 4]));
+        let program = (0..4).fold(start, |program, lane| {
+            let base = c(2).lane(lane);
+            program.op(POW, oc(0).write(1 << lane), &[base, exponent])
+        });
+        let mut emitter = Emitter::new();
+        let variant = VariantKey::default();
+        let result = scene::compare_pixel(&mut emitter, &program.parse(), variant, &inputs);
+        let Some(comparison) = result.expect("AIR") else {
+            return;
+        };
+        let result = comparison.air[0][0];
+        if result.map(f32::to_bits) != [1.0_f32; 4].map(f32::to_bits) {
+            wrong.push(format!(
+                "{name}: {result:?}, MSL {:?}",
+                comparison.msl[0][0]
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
