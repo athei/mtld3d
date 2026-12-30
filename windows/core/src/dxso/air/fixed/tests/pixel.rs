@@ -283,7 +283,8 @@ fn a_flat_color_comes_from_the_first_vertex() {
     };
     let mut found = [false; 2];
     for &pixel in &comparison.air[0] {
-        let vertex = usize::from(pixel != of(0));
+        let is_first = pixel.iter().zip(of(0)).all(|(&a, b)| is_close(a, b));
+        let vertex = usize::from(!is_first);
         assert_close("flat", pixel, of(vertex * 3));
         found[vertex] = true;
     }
