@@ -187,7 +187,8 @@ impl Image {
             let first = 239 * slice + 131 * level + 1;
             let numbers = (0..size.iter().product::<usize>() * lanes).map(|at| {
                 let number = u16::try_from((first + at) * 149 % 509).expect("below 509");
-                f32::from(number) / 509.0
+                // Some texels are exactly zero and some exactly one, as in a mask.
+                (f32::from(number) / 407.0 - 0.125).clamp(0.0, 1.0)
             });
             Mip {
                 level,

@@ -70,6 +70,15 @@ impl Random {
         std::array::from_fn(|_| self.operand())
     }
 
+    /// As [`Random::operand`], but mostly zero or one.
+    fn switch(&mut self) -> f32 {
+        match self.next() % 8 {
+            0..3 => 0.0,
+            3..6 => 1.0,
+            _ => self.operand(),
+        }
+    }
+
     /// The bias and the finest level of an explicit level, a row of each kind the renderer makes.
     ///
     /// They are the open row, a bias without a limit, a floor that decides
@@ -115,12 +124,18 @@ impl Inputs {
     /// The inputs of a seed.
     ///
     /// Every float constant is multiplied by `constants` and every attribute
-    /// by `attributes`.
+    /// by `attributes`. With an even seed most of both are zero or one, which
+    /// is what shaders compare the switches among their constants with.
     pub fn new(seed: u64, constants: f32, attributes: f32) -> Self {
         let mut random = Random::new(seed);
+        let draw = if seed.is_multiple_of(2) {
+            Random::switch
+        } else {
+            Random::operand
+        };
         Self {
             constants: (0..LEAD + ROWS)
-                .map(|_| random.row().map(|value| value * constants))
+                .map(|_| std::array::from_fn(|_| draw(&mut random) * constants))
                 .collect(),
             ints: std::array::from_fn(|_| {
                 std::array::from_fn(|_| i32::from(random.next() % 16) - 8)
@@ -139,7 +154,7 @@ impl Inputs {
             point: [11.0, 8.0, 16.0, 0.0],
             clip: std::array::from_fn(|_| random.row()),
             attributes: (0..POINTS * VERTEX_FLOATS)
-                .map(|_| random.operand() * attributes)
+                .map(|_| draw(&mut random) * attributes)
                 .collect(),
         }
     }
