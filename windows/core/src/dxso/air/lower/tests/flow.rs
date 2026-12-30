@@ -5,15 +5,15 @@
 
 use super::{
     program::{
-        ADD, AL, BREAK, BREAKC, BREAKP, CALL, CALLNZ, DSX, ELSE, ENDIF, ENDLOOP, ENDREP, EQUAL,
-        GREATER, GREATER_EQUAL, IF, IFC, LABEL, LESS, LESS_EQUAL, LOOP, MAD, MOV, MOVA, NOT,
-        NOT_EQUAL, ODEPTH, P0, REP, RET, Reg, SETP, TEXKILL, TEXLD, TEXLDL, a, boolean, int, label,
-        o, ot, r, raster, s,
+        ADD, AL, BIASED, BREAK, BREAKC, BREAKP, CALL, CALLNZ, DSX, ELSE, ENDIF, ENDLOOP, ENDREP,
+        EQUAL, GREATER, GREATER_EQUAL, IF, IFC, LABEL, LESS, LESS_EQUAL, LOOP, MAD, MOV, MOVA, NOT,
+        NOT_EQUAL, ODEPTH, P0, REP, RET, Reg, SETP, TEXKILL, TEXLD, TEXLDD, TEXLDL, a, boolean,
+        int, label, o, ot, r, raster, s,
     },
     *,
 };
 use crate::dxso::{
-    TextureType,
+    TextureType, VariantFlags,
     air::{
         Intrinsic, Ty,
         ssa::Op,
@@ -559,6 +559,84 @@ fn a_loop_the_draw_counts_starts_from_a_computed_zero() {
         let result = emitter.pixel(&pixel.parse(), VariantKey::default());
         assert!(result.is_ok());
         assert_eq!(starts(&emitter), (count, known));
+    }
+}
+
+/// A `break` that varies, in a loop where no round changes what the shader returns.
+///
+/// Metal drops the loop, and then draws some pixels with another `r3`. That
+/// takes the `texkill` and the condition in the subroutine.
+#[test]
+fn a_loop_without_a_result_leaves_the_values_before_it_alone() {
+    let start = || {
+        Program::pixel(2)
+            .sampler(1, TextureType::Texture3D)
+            .sampler(3, TextureType::Texture2D)
+            .define_int(4, [2, 1, 1, 0])
+            .op(MOV, r(0).all(), &[a(1).read()])
+            .op(MOV, r(3).all(), &[a(3).read()])
+            .op(MOV, r(4).all(), &[a(2).read()])
+            .op(MOV, r(5).all(), &[a(2).read()])
+            .op(
+                SETP | GREATER_EQUAL,
+                P0.all(),
+                &[a(0).read(), c(27).lane(3)],
+            )
+            .op(TEXKILL, r(3).all(), &[])
+            .bare(CALLNZ, &[label(1).read(), P0.lane(0)])
+            .op(SETP | LESS_EQUAL, P0.all(), &[c(12).read(), v(0).read()])
+    };
+    let finish = |program: Program, result: Reg| {
+        program
+            .op(MOV, oc(0).all(), &[result.lane(0)])
+            .bare(RET, &[])
+            .bare(LABEL, &[label(1).read()])
+            .op(TEXLD | BIASED, r(3).all(), &[a(3).read(), s(3).read()])
+            .bare(IFC | GREATER, &[a(0).lane(0).negated(), r(4).lane(0)])
+            .op(
+                TEXLDD,
+                r(3).all(),
+                &[a(2).lane(0), s(1).read(), a(3).lane(0), a(2).lane(0)],
+            )
+            .bare(ENDIF, &[])
+            .bare(RET, &[])
+            .parse()
+    };
+    // The count, what a round writes, and the register the shader returns.
+    let repeat = |count: Reg, op: u32, target: Reg, result: Reg| {
+        let program = start()
+            .bare(REP, &[count.read()])
+            .op(
+                op,
+                target.all(),
+                &[r(3).read(), r(5).read()][..if op == ADD { 2 } else { 1 }],
+            )
+            .bare(BREAKP, &[P0.lane(0)])
+            .bare(ENDREP, &[]);
+        finish(program, result)
+    };
+    let mut inputs = Inputs::new(2);
+    inputs.set(12, [0.501_403_8, 0.036_132_813, 0.125_793_46, 2.0]);
+    inputs.set(27, [0.0, -0.0, 1.0, -1.0]);
+    inputs.ints[5] = [2, 0, 0, 0];
+    let variant = VariantKey {
+        depth_sampler_mask: 1 << 3,
+        flags: VariantFlags::POINT_SPRITE,
+        ..VariantKey::default()
+    };
+    let draw = |program: &DxsoProgram| {
+        let result = scene::compare_pixel(&mut Emitter::new(), program, variant, &inputs);
+        result.expect("AIR").map(|comparison| comparison.air)
+    };
+    let Some(expected) = draw(&finish(start(), r(3))) else {
+        return;
+    };
+    for (name, program) in [
+        ("a copy", repeat(int(4), MOV, r(0), r(0))),
+        ("a sum nobody reads", repeat(int(4), ADD, r(5), r(3))),
+        ("an uploaded count", repeat(int(5), ADD, r(5), r(3))),
+    ] {
+        assert!(draw(&program).as_ref() == Some(&expected), "{name}");
     }
 }
 

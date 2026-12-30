@@ -824,6 +824,171 @@ fn marking_a_chain_of_phis_takes_one_pass() {
     assert_eq!(later.len(), 0);
 }
 
+/// Build a loop with a `break` and tell whether marking makes it run once.
+///
+/// `body` gets the builder, `x`, a phi that is `y` and later `x`, and the
+/// number of the round. It returns what the loop leaves with at its `break` and
+/// at its end. `is_read` says whether the output is that or `x`. A path around
+/// the loop leaves with `y`.
+fn runs_once(
+    is_read: bool,
+    body: impl FnOnce(&mut FunctionBuilder, Value, Value, Value) -> [Value; 2],
+) -> bool {
+    let (mut builder, x, y) = builder();
+    let before = builder.current_block();
+    let [start, exit] = [builder.block(before), builder.block(before)];
+    let [zero, one, count] = [0, 1, 3].map(|number| builder.i32(number));
+    let has_rounds = builder.fcmp(FloatCompare::Less, x, y);
+    builder.br_if(has_rounds, start, exit);
+    builder.start_block(start);
+    let carried = builder.phi(Ty::F32, 2);
+    let round = builder.phi(Ty::I32, 2);
+    builder.set_source(carried, 0, y, before);
+    builder.set_source(round, 0, zero, before);
+    let [broken, ended] = body(&mut builder, x, carried, round);
+    let leaves = builder.fcmp(FloatCompare::Greater, x, y);
+    let from = builder.current_block();
+    let last = builder.block(from);
+    builder.br_if(leaves, exit, last);
+    builder.start_block(last);
+    let next = builder.add(round, one);
+    builder.set_source(carried, 1, x, last);
+    builder.set_source(round, 1, next, last);
+    let has_more = builder.icmp(IntCompare::NotEqual, next, count);
+    builder.br_back(has_more, start, exit);
+    builder.start_block(exit);
+    let result = builder.phi(Ty::F32, 3);
+    builder.set_source(result, 0, y, before);
+    builder.set_source(result, 1, broken, from);
+    builder.set_source(result, 2, ended, last);
+    let color = builder.vector(&[if is_read { result } else { x }; 4]);
+    builder.output(Output::Color(0), color);
+    builder.ret();
+    let mut numbers = Vec::new();
+    builder.mark(&mut numbers, &mut Vec::new());
+    assert!(numbers.iter().all(|&number| number <= 1));
+    let phis = [carried, round].map(|phi| builder.listed(&builder.insts[phi.0 as usize]).len());
+    let is_loop = builder.insts.iter().any(Inst::goes_back);
+    assert_eq!(phis, if is_loop { [4, 4] } else { [2, 2] });
+    !is_loop
+}
+
+/// The rounds stay if the code behind the loop can tell which one was the last.
+#[test]
+fn a_loop_runs_once_if_no_round_matters() {
+    let double = |builder: &mut FunctionBuilder, x| builder.fadd(x, x);
+    let carry = |builder: &mut FunctionBuilder, x, carried| {
+        let sum = builder.fadd(carried, x);
+        builder.fmul(sum, x)
+    };
+    assert!(runs_once(true, |_, x, _, _| [x, x]));
+    assert!(runs_once(true, |builder, x, _, _| [double(builder, x); 2]));
+    assert!(runs_once(false, |builder, x, carried, _| {
+        [carry(builder, x, carried), x]
+    }));
+
+    assert!(!runs_once(true, |builder, x, carried, _| {
+        [carry(builder, x, carried); 2]
+    }));
+    assert!(!runs_once(true, |builder, x, _, round| {
+        let first = builder.i32(0);
+        let is_first = builder.icmp(IntCompare::Equal, round, first);
+        let double = double(builder, x);
+        [builder.select(is_first, x, double); 2]
+    }));
+    assert!(!runs_once(true, |builder, x, _, _| {
+        [x, double(builder, x)]
+    }));
+    assert!(!runs_once(false, |builder, x, _, _| {
+        builder.discard();
+        [x, x]
+    }));
+}
+
+/// A side of a condition in the loop counts as a difference between rounds.
+#[test]
+fn a_loop_with_a_merged_value_stays() {
+    assert!(!runs_once(true, |builder, x, _, _| {
+        let zero = builder.f32(0.0);
+        let double = builder.fadd(x, x);
+        let from = builder.current_block();
+        let [side, merge] = [builder.block(from), builder.block(from)];
+        let condition = builder.fcmp(FloatCompare::Greater, x, zero);
+        builder.br_if(condition, side, merge);
+        builder.start_block(side);
+        builder.br(merge);
+        builder.start_block(merge);
+        let phi = builder.phi(Ty::F32, 2);
+        builder.set_source(phi, 0, x, from);
+        builder.set_source(phi, 1, double, side);
+        [phi; 2]
+    }));
+}
+
+/// Three rounds of `body`, which gets the sum so far and returns the next one.
+fn repeat(
+    builder: &mut FunctionBuilder,
+    first: Value,
+    body: impl FnOnce(&mut FunctionBuilder, Value) -> Value,
+) -> Value {
+    let before = builder.current_block();
+    let [start, exit] = [builder.block(before), builder.block(before)];
+    let [zero, one, count] = [0, 1, 3].map(|number| builder.i32(number));
+    builder.br(start);
+    builder.start_block(start);
+    let sum = builder.phi(Ty::F32, 2);
+    let round = builder.phi(Ty::I32, 2);
+    let next_sum = body(builder, sum);
+    let next = builder.add(round, one);
+    let last = builder.current_block();
+    builder.set_source(sum, 0, first, before);
+    builder.set_source(sum, 1, next_sum, last);
+    builder.set_source(round, 0, zero, before);
+    builder.set_source(round, 1, next, last);
+    let has_more = builder.icmp(IntCompare::NotEqual, next, count);
+    builder.br_back(has_more, start, exit);
+    builder.start_block(exit);
+    next_sum
+}
+
+/// The loops that stay in a function that returns `color`.
+fn loops(mut builder: FunctionBuilder, color: Value) -> usize {
+    let color = builder.vector(&[color; 4]);
+    builder.output(Output::Color(0), color);
+    builder.ret();
+    builder.mark(&mut Vec::new(), &mut Vec::new());
+    builder.insts.iter().filter(|inst| inst.goes_back()).count()
+}
+
+/// The outer loop hands the sum of the inner one to its next round.
+///
+/// Nothing behind the inner loop reads it, so that loop alone cannot tell.
+#[test]
+fn a_loop_in_a_loop_that_stays_is_left_alone() {
+    for (is_read, count) in [(true, 2), (false, 0)] {
+        let (mut builder, x, y) = builder();
+        let mut before_the_round = x;
+        repeat(&mut builder, y, |builder, sum| {
+            before_the_round = sum;
+            repeat(builder, sum, |builder, sum| builder.fadd(sum, x))
+        });
+        let result = if is_read { before_the_round } else { x };
+        assert_eq!(loops(builder, result), count);
+    }
+}
+
+/// A loop that stays says nothing about the one before it.
+#[test]
+fn only_the_loop_without_a_result_runs_once() {
+    for reads_first in [true, false] {
+        let (mut builder, x, y) = builder();
+        let first = repeat(&mut builder, y, |builder, sum| builder.fadd(sum, x));
+        let second = repeat(&mut builder, x, |builder, sum| builder.fadd(sum, y));
+        let result = if reads_first { first } else { second };
+        assert_eq!(loops(builder, result), 1);
+    }
+}
+
 /// A value varies if anything it is made from does, and a phi until told otherwise.
 #[test]
 fn what_varies_between_pixels_is_tracked() {

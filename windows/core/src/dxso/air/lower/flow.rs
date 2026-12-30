@@ -682,11 +682,6 @@ impl<'a> Lowering<'a> {
     }
 
     /// Go back to the body or on, and behind the loop merge every way out of it.
-    ///
-    /// Metal drops a loop when no code behind it uses what its rounds compute.
-    /// If a `break` in it varies, the values around the loop can then be wrong,
-    /// whatever the count is. Whether code behind it does is not known yet, so
-    /// such a loop stays. None of the recorded shaders has one.
     fn finish_rounds(&mut self, rounds: &Rounds) {
         let one = self.builder.i32(1);
         let next_index = self.builder.add(rounds.index, one);
@@ -706,7 +701,7 @@ impl<'a> Lowering<'a> {
         if self.flow.is_live {
             self.leave(rounds.lanes);
             let has_more = (self.builder).icmp(IntCompare::NotEqual, next_index, rounds.count);
-            self.builder.br_if(has_more, rounds.body, rounds.exit);
+            self.builder.br_back(has_more, rounds.body, rounds.exit);
         }
         self.builder.start_block(rounds.exit);
         let written = &self.flow.loop_lanes[rounds.lanes..];

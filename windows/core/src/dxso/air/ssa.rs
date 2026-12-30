@@ -36,6 +36,10 @@ pub const POISON_CLIP_DISTANCES: u32 = 10;
 const TRUE: u32 = u32::MAX;
 /// The flag of an integer addition that does not wrap.
 const NO_SIGNED_WRAP: u8 = 2;
+/// In [`Inst::aux`] of a branch: it goes back to the start of a loop.
+const GOES_BACK: u16 = 1;
+/// A mark of [`FunctionBuilder::differs_by_round`]: the value may change from round to round.
+const CHANGES: u32 = 2;
 
 /// Records [`FunctionBuilder::is_known_finite`] follows from one to the next.
 const FINITE_STEPS: u8 = 4;
@@ -320,6 +324,11 @@ impl Inst {
             self.op,
             Op::Constant | Op::Zero | Op::Undef | Op::Poison | Op::ConstantVector
         )
+    }
+
+    /// Whether the record is the end of a loop.
+    const fn goes_back(&self) -> bool {
+        matches!(self.op, Op::BranchIf) && self.aux == GOES_BACK
     }
 
     /// The values a record with up to four of them names.
@@ -620,12 +629,22 @@ impl FunctionBuilder {
     /// `numbers` gets one entry per record: zero for a record nothing needs.
     /// `later` holds the values the pass is already past when the phi of a
     /// loop names them, until their operands are marked too.
-    pub fn mark(&self, numbers: &mut Vec<u32>, later: &mut Vec<u32>) -> Reach {
+    ///
+    /// A loop that gives the same in every round runs once from here on; see
+    /// [`FunctionBuilder::run_once`]. A loop inside one that stays is left
+    /// alone: the outer phis may still ask for its values.
+    pub fn mark(&mut self, numbers: &mut Vec<u32>, later: &mut Vec<u32>) -> Reach {
         numbers.clear();
         numbers.resize(self.insts.len(), 0);
         later.clear();
         let mut reach = Reach { calls: 0 };
+        let mut kept_loop = None;
         for at in (0..self.insts.len()).rev() {
+            if kept_loop.is_none() && self.insts[at].goes_back() {
+                kept_loop = self.run_once(at, numbers);
+            } else if kept_loop == Some(at) {
+                kept_loop = None;
+            }
             if self.insts[at].op.has_effect() {
                 numbers[at] = 1;
             }
@@ -654,6 +673,63 @@ impl FunctionBuilder {
             }
         }
         reach
+    }
+
+    /// Let the loop that ends at record `last` run once if no round changes what the code needs.
+    ///
+    /// Metal drops such a loop itself. If a `break` in it varies, values from
+    /// before the loop can then be wrong behind it.
+    ///
+    /// `numbers` is as in [`FunctionBuilder::mark`], which is past everything
+    /// behind the loop. The result is the first record of a loop that stays.
+    fn run_once(&mut self, last: usize, numbers: &mut [u32]) -> Option<usize> {
+        let [_, body, exit, _] = self.insts[last].args;
+        let starts = |inst: &Inst| inst.op == Op::Block && inst.args[0] == body;
+        let first = self.insts[..last].iter().rposition(starts)?;
+        if self.differs_by_round(first, last, numbers) {
+            return Some(first);
+        }
+        self.insts[last] = Inst::with(Op::Branch, Ty::Void, 0, [exit, NONE, NONE, NONE]);
+        let phis = self.insts[first + 1..last].iter_mut();
+        for phi in phis.take_while(|inst| inst.op == Op::Phi) {
+            phi.args[1] = 2;
+        }
+        None
+    }
+
+    /// Whether the code behind the loop from record `first` to `last` can tell its rounds apart.
+    ///
+    /// Every phi in the loop counts as different in every round.
+    fn differs_by_round(&self, first: usize, last: usize, numbers: &mut [u32]) -> bool {
+        let mut differs = self.exits_differ(first, last, numbers);
+        for at in first..last {
+            let inst = &self.insts[at];
+            let mut changes = inst.op == Op::Phi;
+            self.for_each_operand(inst, |operand| {
+                changes |= numbers[operand as usize] & CHANGES != 0;
+            });
+            differs |= inst.op == Op::Discard || (changes && numbers[at] != 0);
+            if changes {
+                numbers[at] |= CHANGES;
+            }
+        }
+        for number in &mut numbers[first..last] {
+            *number &= !CHANGES;
+        }
+        differs
+    }
+
+    /// Whether a value the code needs depends on the way out of a loop, once a round has begun.
+    fn exits_differ(&self, first: usize, last: usize, numbers: &[u32]) -> bool {
+        let before = self.listed(&self.insts[first + 1])[1];
+        let behind = self.insts.iter().zip(numbers).skip(last + 2);
+        let mut phis = behind.take_while(|(inst, _)| inst.op == Op::Phi);
+        phis.any(|(phi, &number)| {
+            let sources = self.listed(phi).as_chunks().0.iter();
+            let mut inside = sources.filter(|&&[_, block]| block != before);
+            let one = inside.next().map(|&[value, _]| value);
+            number != 0 && inside.any(|&[value, _]| Some(value) != one)
+        })
     }
 
     /// Drop the last function and start one for `stage`.
@@ -1429,6 +1505,15 @@ impl FunctionBuilder {
             0,
             [condition.0, then.0, otherwise.0, NONE],
         ));
+    }
+
+    /// End a loop: go back to `body` where the `i1` `condition` is true, or on to `exit`.
+    ///
+    /// `body` starts with a phi whose first source is from before the loop,
+    /// and `exit` starts next.
+    pub fn br_back(&mut self, condition: Value, body: BlockId, exit: BlockId) {
+        let targets = [condition.0, body.0, exit.0, NONE];
+        self.push(Inst::with(Op::BranchIf, Ty::Void, GOES_BACK, targets));
     }
 
     /// One of `sources` values of type `ty`, by the block control came from.
