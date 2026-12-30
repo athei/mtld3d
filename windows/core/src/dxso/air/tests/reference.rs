@@ -6,6 +6,9 @@
 //! [`arithmetic`] has the opcodes, [`interpreter`] the flow and the registers,
 //! [`textures`] the samples and [`epilogue`] the fixed work of both stages.
 //!
+//! [`generator`] writes random valid shaders, and the tests run them through
+//! both. A failure names its seed. `a_single_seed` draws that seed alone.
+//!
 //! Model 1 and the fixed-function pipeline have numbers of their own in their
 //! tests. They join here with what is theirs: the first with its opcodes in
 //! the interpreter, the second with a run that ends in [`epilogue::blend`] and
@@ -31,9 +34,14 @@ use crate::dxso::{
 };
 
 mod arithmetic;
+mod differences;
 mod epilogue;
+mod generator;
 mod interpreter;
+mod listing;
 mod number;
+mod random;
+mod shrink;
 mod textures;
 
 /// The level of a sampler without a limit or a bias.

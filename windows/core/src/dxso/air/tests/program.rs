@@ -1,5 +1,7 @@
 //! Writes the bytecode of the tests.
 
+use std::ops::Range;
+
 use crate::dxso::{DeclUsage, DxsoProgram, TextureType, parse};
 
 pub const NOP: u32 = 0;
@@ -216,6 +218,16 @@ impl Dst {
         Self(self.0 | (1 << 20))
     }
 
+    /// `_pp`, a hint that fewer bits are enough.
+    pub const fn partial(self) -> Self {
+        Self(self.0 | (1 << 21))
+    }
+
+    /// `_centroid`, which moves an input only in a pixel with several samples.
+    pub const fn centroid(self) -> Self {
+        Self(self.0 | (1 << 22))
+    }
+
     /// Multiply by a power of two, from its four bits.
     pub const fn shift(self, bits: u32) -> Self {
         Self(self.0 | (bits << 24))
@@ -223,6 +235,19 @@ impl Dst {
 }
 
 impl Src {
+    /// The same register with another swizzle.
+    pub const fn swizzled(self, [x, y, z, w]: [u32; 4]) -> Self {
+        let lanes = (x | (y << 2) | (z << 4) | (w << 6)) << 16;
+        Self((self.0 & !(0xFF << 16)) | lanes, self.1)
+    }
+
+    /// Whether the operand names a register without a relative index.
+    pub const fn reads(self, Reg(register): Reg) -> bool {
+        // The kind lies above and below the swizzle and the modifier.
+        const NAME: u32 = 0x7000_1FFF;
+        self.0 & NAME == register & NAME
+    }
+
     /// Apply a source modifier by its number.
     pub const fn modifier(self, number: u32) -> Self {
         Self(self.0 | (number << 24), self.1)
@@ -247,6 +272,11 @@ impl Program {
 
     pub fn pixel(major: u32) -> Self {
         Self(vec![0xFFFF_0000 | (major << 8)])
+    }
+
+    /// `ps_2_x`, whose tokens say version 2.1.
+    pub fn pixel_2_x() -> Self {
+        Self(vec![0xFFFF_0201])
     }
 
     /// `ps_1_0` to `ps_1_4`.
@@ -314,6 +344,38 @@ impl Program {
     /// Add an instruction without a destination.
     pub fn bare(self, opcode: u32, sources: &[Src]) -> Self {
         self.instruction(opcode, &[], sources)
+    }
+
+    /// Add the instructions of another program behind these.
+    pub fn append(mut self, other: &Self) -> Self {
+        self.0.extend(&other.0[1..]);
+        self
+    }
+
+    /// Where each instruction of a program of model 2 or 3 lies in the tokens.
+    fn ranges(&self) -> Vec<Range<usize>> {
+        let mut next = 1;
+        let ranges = std::iter::from_fn(|| {
+            let token = *self.0.get(next)?;
+            let start = next;
+            next += 1 + usize::try_from((token >> 24) & 0xF).expect("a length");
+            Some(start..next)
+        });
+        ranges.collect()
+    }
+
+    /// The opcodes, declarations among them, of a program of model 2 or 3.
+    pub fn instructions(&self) -> Vec<u32> {
+        let ranges = self.ranges().into_iter();
+        ranges.map(|range| self.0[range.start] & 0xFFFF).collect()
+    }
+
+    /// The program without some of its [`Self::instructions`].
+    pub fn without(&self, removed: &[usize]) -> Self {
+        let ranges = self.ranges().into_iter().enumerate();
+        let kept = ranges.filter(|(at, _)| !removed.contains(at));
+        let kept = kept.flat_map(|(_, range)| self.0[range].iter().copied());
+        Self(self.0[..1].iter().copied().chain(kept).collect())
     }
 
     fn instruction(mut self, opcode: u32, first: &[u32], sources: &[Src]) -> Self {
