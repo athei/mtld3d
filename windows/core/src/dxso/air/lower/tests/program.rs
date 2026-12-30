@@ -27,12 +27,26 @@ pub const M4X3: u32 = 21;
 pub const M3X4: u32 = 22;
 pub const M3X3: u32 = 23;
 pub const M3X2: u32 = 24;
+pub const CALL: u32 = 25;
+pub const CALLNZ: u32 = 26;
+pub const LOOP: u32 = 27;
+pub const RET: u32 = 28;
+pub const ENDLOOP: u32 = 29;
+pub const LABEL: u32 = 30;
 pub const POW: u32 = 32;
 pub const CRS: u32 = 33;
 pub const SGN: u32 = 34;
 pub const ABS: u32 = 35;
 pub const NRM: u32 = 36;
 pub const SINCOS: u32 = 37;
+pub const REP: u32 = 38;
+pub const ENDREP: u32 = 39;
+pub const IF: u32 = 40;
+pub const IFC: u32 = 41;
+pub const ELSE: u32 = 42;
+pub const ENDIF: u32 = 43;
+pub const BREAK: u32 = 44;
+pub const BREAKC: u32 = 45;
 pub const MOVA: u32 = 46;
 pub const TEXKILL: u32 = 65;
 pub const TEXLD: u32 = 66;
@@ -46,7 +60,17 @@ pub const DSY: u32 = 92;
 pub const TEXLDD: u32 = 93;
 pub const SETP: u32 = 94;
 pub const TEXLDL: u32 = 95;
+pub const BREAKP: u32 = 96;
 
+/// What `ifc`, `breakc` and `setp` compare for, as bits 16 to 23 of their token.
+pub const GREATER: u32 = 1 << 16;
+pub const EQUAL: u32 = 2 << 16;
+pub const GREATER_EQUAL: u32 = 3 << 16;
+pub const LESS: u32 = 4 << 16;
+pub const NOT_EQUAL: u32 = 5 << 16;
+pub const LESS_EQUAL: u32 = 6 << 16;
+/// The number of the source modifier that negates a condition.
+pub const NOT: u32 = 13;
 /// Controls of an instruction, in bits 16 to 23 of its token.
 pub const PROJECTED: u32 = 1 << 16;
 pub const BIASED: u32 = 2 << 16;
@@ -113,6 +137,10 @@ pub const fn boolean(index: u32) -> Reg {
 pub const AL: Reg = reg(15, 0);
 pub const VPOS: Reg = reg(17, 0);
 pub const VFACE: Reg = reg(17, 1);
+/// A subroutine.
+pub const fn label(index: u32) -> Reg {
+    reg(18, index)
+}
 pub const P0: Reg = reg(19, 0);
 
 /// A destination operand.

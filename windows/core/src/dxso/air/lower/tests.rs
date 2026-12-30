@@ -11,7 +11,9 @@ use super::super::{
 };
 use crate::dxso::{DeclUsage, DxsoProgram, VariantKey, VsSamplerKinds};
 
+mod flow;
 mod linkage;
+mod nesting;
 mod opcodes;
 mod products;
 mod program;
@@ -33,6 +35,14 @@ const PLAIN: VertexKey = (
         lod_table: false,
     },
 );
+
+/// Two targets, both written.
+fn two_colors() -> VariantKey {
+    VariantKey {
+        color_out_mask: 0b11,
+        ..VariantKey::default()
+    }
+}
 
 /// Fail unless both shaders drew the same.
 fn assert_agreement(comparison: &scene::Comparison, name: &str) {

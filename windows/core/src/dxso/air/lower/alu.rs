@@ -148,7 +148,7 @@ impl Lowering<'_> {
                 let [x, y] = self.factors(a[1], b[1]);
                 Ok([one, self.builder.fmul(x, y), a[2], b[3]])
             }
-            opcode => Err(AirError::Unsupported(refusal(opcode))),
+            _ => Err(AirError::Unsupported("an opcode of shader model 1")),
         }
     }
 
@@ -355,24 +355,4 @@ fn unless_tiny(
     let is_tiny = builder.fcmp(FloatCompare::Less, size, smallest);
     let replacement = builder.f32(replacement);
     builder.select(is_tiny, replacement, value)
-}
-
-/// Why an opcode has no AIR.
-const fn refusal(opcode: Opcode) -> &'static str {
-    match opcode {
-        Opcode::If => "flow control: if",
-        Opcode::Ifc => "flow control: ifc",
-        Opcode::Else => "flow control: else",
-        Opcode::EndIf => "flow control: endif",
-        Opcode::Loop => "flow control: loop",
-        Opcode::EndLoop => "flow control: endloop",
-        Opcode::Rep => "flow control: rep",
-        Opcode::EndRep => "flow control: endrep",
-        Opcode::Break => "flow control: break",
-        Opcode::BreakC => "flow control: breakc",
-        Opcode::BreakP => "flow control: breakp",
-        Opcode::Call => "flow control: call",
-        Opcode::CallNz => "flow control: callnz",
-        _ => "an opcode of shader model 1",
-    }
 }

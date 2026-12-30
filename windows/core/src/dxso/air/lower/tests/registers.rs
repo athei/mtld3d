@@ -25,14 +25,6 @@ const COMPARISONS: [(u32, [f32; 4]); 6] = [
     (6, [1.0, 1.0, 0.0, 0.0]),
 ];
 
-/// Two targets, both written.
-fn two_colors() -> VariantKey {
-    VariantKey {
-        color_out_mask: 0b11,
-        ..VariantKey::default()
-    }
-}
-
 /// A `vs_3_0` prologue that places its vertices; `v1` to `v3` are texture coordinates.
 fn vertex_with_position() -> Program {
     Program::vertex(3)

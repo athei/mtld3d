@@ -5,7 +5,7 @@ use mtld3d_types::{MAX_SOFTWARE_VERTEX_SHADER_CONST, MAX_VERTEX_SHADER_CONST};
 use super::{
     super::{
         super::ir::{DefConstant, DxsoProgram, ShaderType},
-        AirError, FunctionBuilder, IntCompare, Intrinsic, Value,
+        AirError, FunctionBuilder, IntCompare, Intrinsic, Ty, Value,
     },
     FILE, Source, Usage, load_row,
 };
@@ -87,6 +87,58 @@ impl<'a> Constants<'a> {
     /// defines constants. Without definitions the MSL emitter reads the buffer
     /// at any index, and so does this.
     pub fn relative(&self, builder: &mut FunctionBuilder, offset: Value, base: u16) -> Source {
+        let (index, address) = self.address(builder, offset, base);
+        let row = builder.load(address);
+        Source::Relative(Overlay { index, row })
+    }
+
+    /// As [`Constants::relative`], for code in a loop.
+    ///
+    /// The definitions are on one side of a branch and the buffer on the
+    /// other. Where the two meet in a `select`, Metal gives a wrong sum of the
+    /// rows a loop reads if nothing in it depends on the vertex or the pixel.
+    /// The same code in MSL does it too.
+    pub fn relative_in_loop(
+        &self,
+        builder: &mut FunctionBuilder,
+        offset: Value,
+        base: u16,
+    ) -> Source {
+        if self.program.def_constants.is_empty() {
+            return self.relative(builder, offset, base);
+        }
+        let (index, address) = self.address(builder, offset, base);
+        let mut is_defined = builder.bool(false);
+        let mut defined = [builder.f32(0.0); 4];
+        for def in &self.program.def_constants {
+            let register = builder.i32(def.reg.index.into());
+            let is_this = builder.icmp(IntCompare::Equal, index, register);
+            is_defined = builder.or(is_defined, is_this);
+            for (value, lane) in defined.iter_mut().zip(def.value) {
+                let lane = builder.f32(lane);
+                *value = builder.select(is_this, lane, *value);
+            }
+        }
+        let from = builder.current_block();
+        let [read, end] = [builder.block(from), builder.block(from)];
+        builder.br_if(is_defined, end, read);
+        builder.start_block(read);
+        let row = builder.load(address);
+        let row = [0, 1, 2, 3].map(|lane| builder.extract(row, lane));
+        builder.br(end);
+        builder.start_block(end);
+        let mut lanes = defined;
+        for (value, row) in lanes.iter_mut().zip(row) {
+            let phi = builder.phi(Ty::F32, 2);
+            builder.set_source(phi, 0, *value, from);
+            builder.set_source(phi, 1, row, read);
+            *value = phi;
+        }
+        Source::Floats(lanes)
+    }
+
+    /// The number of the float register `offset` past `base`, and the address of its row.
+    fn address(&self, builder: &mut FunctionBuilder, offset: Value, base: u16) -> (Value, Value) {
         let base = builder.i32(base.into());
         let index = builder.add(offset, base);
         let row = if self.program.def_constants.is_empty() {
@@ -97,9 +149,7 @@ impl<'a> Constants<'a> {
             builder.call(Intrinsic::ClampInt, &[index, first, last])
         };
         let row = builder.sign_extend(row);
-        let address = builder.element(self.buffers.float, &[row]);
-        let row = builder.load(address);
-        Source::Relative(Overlay { index, row })
+        (index, builder.element(self.buffers.float, &[row]))
     }
 
     /// Lane `lane` of a relative read: the definition of the register, or the buffer.
@@ -124,6 +174,25 @@ impl<'a> Constants<'a> {
         Ok(Source::IntVector(load_row(builder, buffer, index)))
     }
 
+    /// Whether boolean register `index` is true, an `i1`.
+    pub fn condition(&self, builder: &mut FunctionBuilder, index: u16) -> Result<Value, AirError> {
+        let mut defs = self.program.def_bool_constants.iter();
+        if let Some(def) = defs.rfind(|def| def.reg.index == index) {
+            return Ok(builder.bool(def.value));
+        }
+        let bits = self.booleans(builder, index)?;
+        let bit = builder.i32(1 << index);
+        let bit = builder.and(bits, bit);
+        let zero = builder.i32(0);
+        Ok(builder.icmp(IntCompare::NotEqual, bit, zero))
+    }
+
+    /// The boolean registers, one bit each, for a register inside the file.
+    fn booleans(&self, builder: &mut FunctionBuilder, index: u16) -> Result<Value, AirError> {
+        let buffer = file(self.buffers.bool, index)?;
+        Ok(builder.load(buffer))
+    }
+
     /// Boolean register `index`, one or zero in every lane.
     pub fn bool(&self, builder: &mut FunctionBuilder, index: u16) -> Result<Source, AirError> {
         let mut defs = self.program.def_bool_constants.iter();
@@ -131,8 +200,7 @@ impl<'a> Constants<'a> {
             let value = if def.value { 1.0 } else { 0.0 };
             return Ok(Source::Splat(builder.f32(value)));
         }
-        let buffer = file(self.buffers.bool, index)?;
-        let bits = builder.load(buffer);
+        let bits = self.booleans(builder, index)?;
         let position = builder.i32(index.into());
         let bit = builder.shift_right(bits, position);
         let one = builder.i32(1);

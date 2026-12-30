@@ -405,8 +405,20 @@ pub fn compare_pixel(
     variant: VariantKey,
     inputs: &Inputs,
 ) -> Result<Option<Comparison>, AirError> {
+    compare_pixel_with(emitter, [program; 2], variant, inputs)
+}
+
+/// As [`compare_pixel`], with a twin made from the second shader.
+///
+/// It says the same as the first in instructions the MSL emitter has.
+pub fn compare_pixel_with(
+    emitter: &mut Emitter,
+    [program, twin]: [&DxsoProgram; 2],
+    variant: VariantKey,
+    inputs: &Inputs,
+) -> Result<Option<Comparison>, AirError> {
     let air = emitter.pixel(program, variant)?;
-    let twin = emit_ps_programmable(program, variant).expect("the MSL twin");
+    let twin = emit_ps_programmable(twin, variant).expect("the MSL twin");
     let vertex = feeding_vertex_stage(&twin);
     let is_point = variant.flags.contains(VariantFlags::POINT_SPRITE);
     let textures = (0..16).map(|slot| {

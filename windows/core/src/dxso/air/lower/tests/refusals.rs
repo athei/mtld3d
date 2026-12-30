@@ -2,29 +2,15 @@
 
 use super::{
     program::{
-        ADD, AL, DSX, DSY, MOV, MOVA, MUL, ODEPTH, P0, SETP, TEXKILL, TEXLD, a, int, o, od, r,
-        raster, s,
+        ADD, AL, BREAK, BREAKC, BREAKP, CALL, CALLNZ, DSX, DSY, ELSE, ENDIF, ENDLOOP, ENDREP, IF,
+        IFC, LABEL, LESS, LOOP, MOV, MOVA, MUL, ODEPTH, P0, REP, RET, Reg, SETP, TEXKILL, TEXLD, a,
+        boolean, int, label, o, od, r, raster, s,
     },
     scene::Random,
     *,
 };
 use crate::dxso::{TextureType, VariantFlags, parse};
 
-const IF: u32 = 40;
-const IFC: u32 = 41;
-const ELSE: u32 = 42;
-const ENDIF: u32 = 43;
-const LOOP: u32 = 27;
-const ENDLOOP: u32 = 29;
-const REP: u32 = 38;
-const ENDREP: u32 = 39;
-const BREAK: u32 = 44;
-const BREAKC: u32 = 45;
-const BREAKP: u32 = 96;
-const CALL: u32 = 25;
-const CALLNZ: u32 = 26;
-const LABEL: u32 = 30;
-const RET: u32 = 28;
 const BEM: u32 = 89;
 
 fn refusal(program: &Program) -> Option<AirError> {
@@ -43,38 +29,11 @@ fn a_shader_without_a_translation_names_the_cause() {
     let pixel = || Program::pixel(3);
     let vertex = || Program::vertex(3);
     let zero = c(0).read();
-    let boolean = [program::boolean(0).read()];
     let cases = [
         (Program::pixel(1), "shader model 1"),
         (
             Program::vertex(1).op(MOV, r(0).all(), &[zero]),
             "shader model 1",
-        ),
-        (pixel().bare(IF, &boolean), "flow control: if"),
-        (
-            pixel().bare(IFC | (1 << 16), &[zero, zero]),
-            "flow control: ifc",
-        ),
-        (pixel().bare(ELSE, &[]), "flow control: else"),
-        (pixel().bare(ENDIF, &[]), "flow control: endif"),
-        (
-            pixel().bare(LOOP, &[AL.read(), int(0).read()]),
-            "flow control: loop",
-        ),
-        (pixel().bare(ENDLOOP, &[]), "flow control: endloop"),
-        (pixel().bare(REP, &[int(0).read()]), "flow control: rep"),
-        (pixel().bare(ENDREP, &[]), "flow control: endrep"),
-        (pixel().bare(BREAK, &[]), "flow control: break"),
-        (
-            pixel().bare(BREAKC | (1 << 16), &[zero, zero]),
-            "flow control: breakc",
-        ),
-        (pixel().bare(BREAKP, &[P0.read()]), "flow control: breakp"),
-        (pixel().bare(CALL, &[zero]), "flow control: call"),
-        (pixel().bare(CALLNZ, &[zero, zero]), "flow control: callnz"),
-        (
-            pixel().bare(RET, &[]).bare(LABEL, &[zero]).bare(RET, &[]),
-            "subroutines",
         ),
         (
             pixel().op(BEM, r(0).all(), &[zero, zero]),
@@ -157,8 +116,8 @@ fn a_shader_without_a_translation_names_the_cause() {
             "an integer or boolean constant past register 15",
         ),
         (
-            pixel().op(MOV, r(0).all(), &[v(0).relative(a(0), 0)]),
-            "relative addressing outside the float constants",
+            pixel().op(MOV, r(0).all(), &[r(0).relative(AL, 0)]),
+            "relative addressing outside the constants and the inputs",
         ),
         (
             vertex().op(MOV, r(0).all(), &[c(0).relative(r(0), 0)]),
@@ -212,6 +171,234 @@ fn a_shader_needs_the_stage_it_is_for_and_a_draw_metal_can_do() {
     );
 }
 
+/// Flow instructions that do not match, or that no shader model has, name the cause.
+#[test]
+fn blocks_that_do_not_match_are_errors() {
+    const NO_IF: &str = "an else or endif without an if";
+    const NO_LOOP: &str = "the end of a loop without its start";
+    const OPEN: &str = "a block without its end";
+    const DEEP: &str = "blocks nested deeper than a shader model allows";
+    let shader = || Program::pixel(3).define_bool(1, true);
+    let [zero, count] = [c(0).read(), int(0).read()];
+    let given = [boolean(0).read()];
+    let known = [boolean(1).read()];
+    let counter = [AL.read(), count];
+    let [first, second] = [label(0), label(1)].map(Reg::read);
+    let nested = |opcode, sources: &[Src], depth| {
+        (0..depth).fold(shader(), |program, _| program.bare(opcode, sources))
+    };
+    let calls = (0..5).fold(
+        shader().bare(CALL, &[first]).bare(RET, &[]),
+        |program, at| {
+            program
+                .bare(LABEL, &[label(at).read()])
+                .bare(CALL, &[label(at + 1).read()])
+                .bare(RET, &[])
+        },
+    );
+    let recursion = |start: Program| {
+        start
+            .bare(RET, &[])
+            .bare(LABEL, &[first])
+            .bare(CALL, &[second])
+            .bare(RET, &[])
+            .bare(LABEL, &[second])
+            .bare(CALLNZ, &[first, given[0]])
+            .bare(RET, &[])
+    };
+    let cases = [
+        (shader().bare(ELSE, &[]), NO_IF),
+        (shader().bare(ENDIF, &[]), NO_IF),
+        (shader().bare(ENDLOOP, &[]), NO_LOOP),
+        (shader().bare(ENDREP, &[]), NO_LOOP),
+        (shader().bare(IF, &given), OPEN),
+        (shader().bare(IF, &known), OPEN),
+        (shader().bare(IF, &given).bare(ELSE, &[]), OPEN),
+        (shader().bare(REP, &[count]), OPEN),
+        (
+            shader().bare(IF, &given).bare(ELSE, &[]).bare(ELSE, &[]),
+            NO_IF,
+        ),
+        (
+            shader().bare(IF, &known).bare(ELSE, &[]).bare(ELSE, &[]),
+            NO_IF,
+        ),
+        (shader().bare(IF, &given).bare(ENDLOOP, &[]), NO_LOOP),
+        (shader().bare(REP, &[count]).bare(ENDIF, &[]), NO_IF),
+        (shader().bare(REP, &[count]).bare(ELSE, &[]), NO_IF),
+        (shader().bare(REP, &[count]).bare(ENDLOOP, &[]), NO_LOOP),
+        (shader().bare(LOOP, &counter).bare(ENDREP, &[]), NO_LOOP),
+        (
+            shader()
+                .bare(REP, &[count])
+                .bare(IF, &given)
+                .bare(ENDREP, &[])
+                .bare(ENDIF, &[]),
+            NO_LOOP,
+        ),
+        (shader().bare(BREAK, &[]), "a break outside a loop"),
+        (
+            shader().bare(IF, &given).bare(BREAKC | LESS, &[zero, zero]),
+            "a break outside a loop",
+        ),
+        (
+            shader()
+                .bare(REP, &[count])
+                .bare(ENDREP, &[])
+                .bare(BREAKP, &[P0.lane(0)]),
+            "a break outside a loop",
+        ),
+        (
+            shader().bare(REP, &[zero]),
+            "a loop without an integer constant",
+        ),
+        (
+            shader().bare(LOOP, &[AL.read(), zero]),
+            "a loop without an integer constant",
+        ),
+        (
+            shader().bare(REP, &[int(16).read()]),
+            "an integer or boolean constant past register 15",
+        ),
+        (
+            shader().bare(IF, &[boolean(16).read()]),
+            "an integer or boolean constant past register 15",
+        ),
+        (shader().bare(IF, &[]), "an instruction without an operand"),
+        (
+            shader().bare(CALL, &[]),
+            "an instruction without an operand",
+        ),
+        (
+            shader().bare(CALL, &[first]),
+            "a call of a subroutine that is not there",
+        ),
+        (
+            shader()
+                .bare(CALL, &[first])
+                .bare(RET, &[])
+                .bare(LABEL, &[first])
+                .bare(IF, &given)
+                .bare(RET, &[]),
+            OPEN,
+        ),
+        (
+            shader()
+                .bare(IF, &given)
+                .bare(CALL, &[first])
+                .bare(RET, &[])
+                .bare(LABEL, &[first])
+                .bare(ENDIF, &[])
+                .bare(RET, &[]),
+            NO_IF,
+        ),
+        (
+            recursion(shader().bare(CALL, &[first])),
+            "a subroutine that calls itself",
+        ),
+        (
+            recursion(
+                shader()
+                    .bare(REP, &[count])
+                    .bare(CALL, &[first])
+                    .bare(ENDREP, &[]),
+            ),
+            "a subroutine that calls itself",
+        ),
+        (calls, DEEP),
+        (nested(REP, &[count], 5), DEEP),
+        (nested(LOOP, &counter, 5), DEEP),
+        (nested(IF, &given, 5000), DEEP),
+        (nested(IF, &known, 5000), DEEP),
+        (
+            shader().op_if(P0.read(), IF, r(0).all(), &given),
+            "a predicate on flow control",
+        ),
+    ];
+    for (at, (program, reason)) in cases.into_iter().enumerate() {
+        let result = refusal(&program);
+        assert_eq!(result, Some(AirError::Unsupported(reason)), "case {at}");
+    }
+}
+
+/// Calls that expand to far more code than any shader has stop at a limit.
+#[test]
+fn calls_that_multiply_are_an_error() {
+    let add = |program: Program| program.op(ADD, r(0).all(), &[r(0).read(), c(0).read()]);
+    let calls = |program: Program, to: u32| {
+        (0..100).fold(program, |program, _| {
+            program.bare(CALL, &[label(to).read()])
+        })
+    };
+    let start = calls(Program::pixel(3), 0).bare(RET, &[]);
+    let program = (0..3).fold(start, |program, at| {
+        calls(program.bare(LABEL, &[label(at).read()]), at + 1).bare(RET, &[])
+    });
+    let program = add(program.bare(LABEL, &[label(3).read()])).bare(RET, &[]);
+    assert_eq!(refusal(&program), Some(AirError::TooLarge));
+}
+
+/// Flow instructions in any order give a module or an error.
+#[test]
+fn shuffled_flow_does_not_panic() {
+    let count = int(0).read();
+    let condition = boolean(0).read();
+    let zero = c(0).read();
+    let target = |random: &mut Random| label(u32::from(random.below(3) == 0)).read();
+    let mut random = Random::new(5);
+    let mut emitter = Emitter::new();
+    let mut modules = 0;
+    for _ in 0..40_000 {
+        let mut program = Program::pixel(3)
+            .define_bool(1, true)
+            .define_int(1, [3, 1, -1, 0]);
+        let mut open = Vec::new();
+        for _ in 0..random.below(24) {
+            program = match random.below(16) {
+                0 => {
+                    open.push(ENDIF);
+                    program.bare(IF, &[condition])
+                }
+                1 => {
+                    open.push(ENDIF);
+                    program.bare(IFC | LESS, &[r(1).read(), zero])
+                }
+                2 => {
+                    open.push(ENDIF);
+                    program.bare(IF, &[boolean(1).read()])
+                }
+                3 => {
+                    open.push(ENDREP);
+                    program.bare(REP, &[count])
+                }
+                4 => {
+                    open.push(ENDLOOP);
+                    program.bare(LOOP, &[AL.read(), int(1).read()])
+                }
+                5 => program.bare(ELSE, &[]),
+                6 => program.bare(BREAK, &[]),
+                7 => program.bare(BREAKC | LESS, &[r(0).read(), zero]),
+                8 => program.bare(CALL, &[target(&mut random)]),
+                9 => program.bare(CALLNZ, &[target(&mut random), condition]),
+                10 => program.bare(RET, &[]).bare(LABEL, &[target(&mut random)]),
+                11 => program.bare(RET, &[]),
+                12 => program.op(ADD, r(0).write(3), &[r(1).read(), AL.lane(0)]),
+                13 => program.op(SETP | LESS, P0.all(), &[r(0).read(), zero]),
+                _ => match open.pop() {
+                    Some(end) => program.bare(end, &[]),
+                    None => program.op(ADD, r(1).all(), &[r(0).read(), zero]),
+                },
+            };
+        }
+        for end in open.into_iter().rev() {
+            program = program.bare(end, &[]);
+        }
+        let result = emitter.pixel(&program.parse(), VariantKey::default());
+        modules += usize::from(result.is_ok());
+    }
+    assert!(modules > 4000, "only {modules} modules");
+}
+
 /// An emitter that refused a shader still translates the next one.
 #[test]
 fn a_refusal_leaves_the_emitter_usable() {
@@ -220,7 +407,10 @@ fn a_refusal_leaves_the_emitter_usable() {
         .parse();
     let bad = Program::pixel(3)
         .op(MOV, r(0).all(), &[c(1).read()])
-        .bare(IF, &[program::boolean(0).read()])
+        .bare(REP, &[int(0).read()])
+        .bare(IFC | LESS, &[c(1).read(), c(2).read()])
+        .op(ADD, r(0).all(), &[r(0).read(), c(1).read()])
+        .bare(ENDREP, &[])
         .parse();
     let variant = VariantKey::default();
     let expected = Emitter::new()
@@ -269,6 +459,24 @@ fn damaged_bytecode_does_not_panic() {
             .op(MOVA, a(0).all(), &[v(0).read()])
             .op(MOV, o(0).all(), &[c(4).relative(a(0), 0)])
             .op(program::NRM, o(1).all(), &[v(0).read()]),
+        pixel_with_inputs()
+            .define_int(1, [3, 1, -1, 0])
+            .bare(REP, &[int(0).read()])
+            .bare(LOOP, &[AL.read(), int(1).read()])
+            .op(ADD, r(0).all(), &[r(0).read(), c(2).relative(AL, 0)])
+            .bare(BREAKC | LESS, &[r(0).read(), v(0).read()])
+            .bare(ENDLOOP, &[])
+            .bare(IF, &[boolean(0).read()])
+            .bare(CALL, &[label(0).read()])
+            .bare(BREAK, &[])
+            .bare(ELSE, &[])
+            .op(MOV, oc(0).all(), &[r(0).read()])
+            .bare(ENDIF, &[])
+            .bare(ENDREP, &[])
+            .bare(RET, &[])
+            .bare(LABEL, &[label(0).read()])
+            .op(MUL, r(0).all(), &[r(0).read(), v(1).read()])
+            .bare(RET, &[]),
         Program::vertex(2)
             .declare(DeclUsage::Position, 0, v(0).all())
             .op(MOV, raster(0).all(), &[v(0).read()])

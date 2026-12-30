@@ -7,10 +7,10 @@ use super::{
             ir::{DxsoProgram, RegKind, Register, ShaderType},
             link::{MAX_LINKED_INPUTS, Semantic},
         },
-        AirError, Argument, Buffer, FloatCompare, FunctionBuilder, Intrinsic, Options, Output,
-        Stage, TextureKind, Value,
+        AirError, Argument, Buffer, FloatCompare, FunctionBuilder, Intrinsic, Output, Stage,
+        TextureKind, Value,
     },
-    FILE, Interface, Lanes, Lowering, Source, TEMPS, Usage, check,
+    FILE, Interface, Lanes, Lowering, Source, TEMPS, Usage, Workspace, check,
     constants::{Buffers, Constants},
     lanes,
     linkage::{
@@ -53,11 +53,10 @@ struct Varyings {
 }
 
 /// Translate a pixel shader for a variant.
-pub fn lower(
-    builder: &mut FunctionBuilder,
-    program: &DxsoProgram,
+pub fn lower<'a>(
+    workspace: Workspace<'a>,
+    program: &'a DxsoProgram,
     variant: VariantKey,
-    options: Options,
 ) -> Result<(), AirError> {
     if program.shader_type != ShaderType::Pixel {
         return Err(AirError::Unsupported("a vertex shader as pixel stage"));
@@ -75,6 +74,7 @@ pub fn lower(
     });
     let [declares_position, declares_face] = [declares & 1 != 0, declares & 2 != 0];
 
+    let builder = &mut *workspace.builder;
     builder.begin(Stage::Pixel);
     let mut varyings = Varyings::declare(builder, program, variant);
     if has(VariantFlags::POINT_SPRITE) {
@@ -121,9 +121,9 @@ pub fn lower(
     };
     let constants = Constants::new(program, &usage, buffers);
     let samplers = Samplers { slots, tables };
-    let mut lowering = Lowering::new(builder, constants, samplers, interface, options);
+    let mut lowering = Lowering::new(workspace, program, constants, samplers, interface);
     lowering.inputs = inputs;
-    lowering.body(program)?;
+    lowering.body()?;
     if let Some(reference) = alpha_reference {
         lowering.test_alpha(variant.alpha_func, reference);
     }

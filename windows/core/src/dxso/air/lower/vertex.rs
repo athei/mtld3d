@@ -7,10 +7,9 @@ use super::{
             ir::{DeclUsage, DxsoProgram, RegKind, Register, ShaderType},
             link::Semantic,
         },
-        AirError, Argument, Buffer, FloatCompare, FunctionBuilder, Intrinsic, Options, Output,
-        Stage, Value,
+        AirError, Argument, Buffer, FloatCompare, FunctionBuilder, Intrinsic, Output, Stage, Value,
     },
-    FILE, Interface, Lanes, Lowering, TEMPS, Usage, check,
+    FILE, Interface, Lanes, Lowering, TEMPS, Usage, Workspace, check,
     constants::{Buffers, Constants},
     lanes,
     linkage::{
@@ -75,13 +74,12 @@ struct Extras {
 ///
 /// `provided_mask` names the attributes the vertex declaration has; an input
 /// without one reads zero.
-pub fn lower(
-    builder: &mut FunctionBuilder,
-    program: &DxsoProgram,
+pub fn lower<'a>(
+    workspace: Workspace<'a>,
+    program: &'a DxsoProgram,
     provided_mask: u16,
     clip_plane_count: u8,
     kinds: VsSamplerKinds,
-    options: Options,
 ) -> Result<(), AirError> {
     if program.shader_type != ShaderType::Vertex {
         return Err(AirError::Unsupported("a pixel shader as vertex stage"));
@@ -93,6 +91,7 @@ pub fn lower(
     let usage = Usage::of(program);
     let slots = sample::declared(program)?;
 
+    let builder = &mut *workspace.builder;
     builder.begin(Stage::Vertex);
     // Metal compiles a stage that calls its `select` this way, and every
     // vertex stage does for the depth bias.
@@ -133,10 +132,10 @@ pub fn lower(
     };
     let constants = Constants::new(program, &usage, buffers);
     let interface = Interface::Vertex(outputs);
-    let mut lowering = Lowering::new(builder, constants, samplers, interface, options);
+    let mut lowering = Lowering::new(workspace, program, constants, samplers, interface);
     lowering.inputs = inputs;
     lowering.preset_outputs(program, point[0]);
-    lowering.body(program)?;
+    lowering.body()?;
     lowering.collect_shared(program);
     lowering.finish_vertex(program, clip_plane_count, [fixup, draw], point);
     Ok(())
