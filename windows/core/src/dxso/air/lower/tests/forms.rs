@@ -169,8 +169,8 @@ fn choose(program: Program, compare: u32, operands: &[Src; 2]) -> Program {
 
 /// Draw `body` over an attribute of a vertex shader and a texel of a pixel shader.
 ///
-/// An attribute has either sign; a texel is positive. `holds` says from the value whether the result is [`YES`]. False without a
-/// Metal device.
+/// An attribute has either sign; a texel is positive. `holds` says from the
+/// value whether the result is [`YES`]. False without a Metal device.
 fn check_value(name: &str, body: impl Fn(Program) -> Program, holds: impl Fn(f32) -> bool) -> bool {
     let pick = |x: Row, yes: Row, no: Row| {
         [0, 1, 2, 3].map(|lane| if holds(x[lane]) { yes[lane] } else { no[lane] })
