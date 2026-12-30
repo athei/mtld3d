@@ -382,10 +382,13 @@ impl<'a> Lowering<'a> {
             (RegKind::ConstBool, _) => self.constants.bool(self.builder, reg.index),
             (RegKind::Predicate, _) => Ok(Source::Conditions(self.registers[PREDICATE])),
             (RegKind::Input, _) => {
-                let input = self.inputs.get(index).copied().flatten();
-                input
-                    .map(Source::Vectors)
-                    .ok_or(AirError::Unsupported("an input without a declaration"))
+                let input = self.inputs.get(index).copied();
+                match (input, &self.interface) {
+                    (Some(Some(vectors)), _) => Ok(Source::Vectors(vectors)),
+                    // No vertex declaration fills a register without a semantic.
+                    (Some(None), Interface::Vertex(_)) => Ok(Source::Splat(self.zero)),
+                    _ => Err(AirError::Unsupported("an input without a declaration")),
+                }
             }
             (RegKind::Loop, _) => {
                 let counter = self.loop_counter();
