@@ -7,7 +7,7 @@
 //!
 //! ```text
 //! cargo nextest run -p mtld3d-core --target aarch64-apple-darwin \
-//!     --run-ignored only -j 4 many_random
+//!     --run-ignored only --no-fail-fast -j 4 many_random
 //! ```
 //!
 //! Each draws a part of the seeds, as the runner ends a test after three

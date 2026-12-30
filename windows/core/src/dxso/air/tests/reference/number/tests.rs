@@ -66,6 +66,16 @@ fn the_far_end_of_a_wide_range_has_its_own_rounding() {
     assert_holds("exp", exponent.exp(), 20_f64.exp() * rounding);
 }
 
+/// A divisor that may be near the largest number leaves the quotient open.
+///
+/// Its reciprocal is one a GPU may flush to zero, and the quotient is zero then.
+#[test]
+fn a_divisor_with_a_flushed_reciprocal_leaves_the_quotient_open() {
+    let quotient = |low, high| Number::exact(1e38) / Number::within(low, high);
+    assert_holds("a flushed quotient", quotient(7.2e37, 8.6e37), 0.0);
+    assert!(quotient(7.2e37, 7.8e37).is_known());
+}
+
 /// The bound of a chain holds what the same chain gives in single precision.
 #[test]
 fn a_bound_holds_the_result_in_single_precision() {

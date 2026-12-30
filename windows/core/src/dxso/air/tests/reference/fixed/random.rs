@@ -6,7 +6,7 @@
 //!
 //! ```text
 //! cargo nextest run -p mtld3d-core --target aarch64-apple-darwin \
-//!     --run-ignored only -j 4 many_random_fixed
+//!     --run-ignored only --no-fail-fast -j 4 many_random_fixed
 //! ```
 //!
 //! A failure prints the line that draws its seed alone. Put it into

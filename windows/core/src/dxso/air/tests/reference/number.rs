@@ -429,10 +429,7 @@ impl Div for Number {
     fn div(self, other: Self) -> Self {
         let smallest = other.value.abs() - other.error;
         // The reciprocal of a number near the largest is flushed to zero.
-        if !self.is_finite()
-            || !other.is_finite()
-            || smallest <= DENORMAL
-            || other.value.abs() > 8e37
+        if !self.is_finite() || !other.is_finite() || smallest <= DENORMAL || other.largest() > 8e37
         {
             return Self::UNKNOWN;
         }
