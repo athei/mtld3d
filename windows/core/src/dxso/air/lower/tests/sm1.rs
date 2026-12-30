@@ -402,6 +402,24 @@ fn a_pair_can_write_two_registers() {
     assert_close("two registers", color, [-0.75, 1.375, 1.375, 1.0]);
 }
 
+/// The second half of a pair reads the coordinate of a texture register the first half writes.
+///
+/// No assembler accepts that pair, and the MSL twin runs its halves in turn.
+#[test]
+fn a_pair_reads_the_coordinate_its_first_half_replaces() {
+    let mut inputs = rows();
+    inputs.set_coordinate(0, [0.5, 0.25, 0.75, 0.125]);
+    let program = Program::pixel_1(1).op(MOV, a(0).all(), &[c(1).read()]).op(
+        MOV | PAIRED,
+        r(0).all(),
+        &[a(0).read()],
+    );
+    let Some(color) = drawn_by_air("coordinate", &program, &inputs) else {
+        return;
+    };
+    assert_close("coordinate", color, [0.5, 0.25, 0.75, 0.125]);
+}
+
 /// A texture register keeps the lanes of its coordinate a write leaves out.
 #[test]
 fn a_texture_register_is_a_register() {

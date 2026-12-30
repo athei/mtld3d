@@ -100,7 +100,11 @@ impl Lowering<'_> {
     }
 
     /// Prepare the texture register at `place` for a write and remember what the write replaces.
-    pub fn start_write(&mut self, place: usize, mask: u8) {
+    ///
+    /// Before its first write a register holds its coordinate. The rest of the
+    /// register or the second half of a pair can read that, and the builder
+    /// drops the lanes nothing reads.
+    pub fn start_write(&mut self, place: usize) {
         let Some(model) = &mut self.model_one else {
             return;
         };
@@ -110,10 +114,7 @@ impl Lowering<'_> {
         if is_first_write {
             model.written |= 1 << index;
         }
-        if is_first_write
-            && mask != 0b1111
-            && let Interface::Pixel(inputs) = &self.interface
-        {
+        if is_first_write && let Interface::Pixel(inputs) = &self.interface {
             let coordinate = inputs.coordinates[index];
             self.registers[place] = [0, 1, 2, 3].map(|lane| self.builder.extract(coordinate, lane));
         }

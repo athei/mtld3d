@@ -558,7 +558,7 @@ impl<'a> Lowering<'a> {
             return Ok(());
         };
         self.touch(place);
-        self.start_write(place, mask);
+        self.start_write(place);
         for lane in lanes(mask) {
             let at = usize::from(lane);
             if dst.shift_scale != 0 {
