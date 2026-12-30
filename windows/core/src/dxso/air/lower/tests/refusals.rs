@@ -322,20 +322,41 @@ fn blocks_that_do_not_match_are_errors() {
 }
 
 /// Calls that expand to far more code than any shader has stop at a limit.
+///
+/// Four levels of a hundred calls each, with an addition or nothing at the end.
 #[test]
 fn calls_that_multiply_are_an_error() {
-    let add = |program: Program| program.op(ADD, r(0).all(), &[r(0).read(), c(0).read()]);
     let calls = |program: Program, to: u32| {
         (0..100).fold(program, |program, _| {
             program.bare(CALL, &[label(to).read()])
         })
     };
     let start = calls(Program::pixel(3), 0).bare(RET, &[]);
-    let program = (0..3).fold(start, |program, at| {
+    let start = (0..3).fold(start, |program, at| {
         calls(program.bare(LABEL, &[label(at).read()]), at + 1).bare(RET, &[])
     });
-    let program = add(program.bare(LABEL, &[label(3).read()])).bare(RET, &[]);
-    assert_eq!(refusal(&program), Some(AirError::TooLarge));
+    let expanded = |last: fn(Program) -> Program| {
+        last(start.clone().bare(LABEL, &[label(3).read()])).bare(RET, &[])
+    };
+    let add = |program: Program| program.op(ADD, r(0).all(), &[r(0).read(), c(0).read()]);
+    assert_eq!(refusal(&expanded(add)), Some(AirError::TooLarge));
+    assert_eq!(
+        refusal(&expanded(|program| program)),
+        Some(AirError::TooLarge)
+    );
+}
+
+/// 56 blocks can be open, as many as all kinds of a shader model add up to.
+#[test]
+fn the_deepest_nesting_is_not_an_error() {
+    let given = [boolean(0).read()];
+    let nested = |depth: usize| {
+        let program = (0..depth).fold(Program::pixel(3), |program, _| program.bare(IF, &given));
+        (0..depth).fold(program, |program, _| program.bare(ENDIF, &[]))
+    };
+    assert_eq!(refusal(&nested(56)), None);
+    let deep = AirError::Unsupported("blocks nested deeper than a shader model allows");
+    assert_eq!(refusal(&nested(57)), Some(deep));
 }
 
 /// Flow instructions in any order give a module or an error.
