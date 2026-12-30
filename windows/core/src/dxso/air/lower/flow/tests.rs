@@ -6,7 +6,9 @@ use crate::dxso::{
     parse,
 };
 
-/// `ps_3_0` up to a `break` in an open loop: `if b0`, `rep i0`, `mov r0, c0`, `breakc_ne r0, c0`, `break`.
+/// `ps_3_0` up to a `break` in an open loop.
+///
+/// `if b0`, `rep i0`, `mov r0, c0`, `breakc_ne r0, c0`, `break`.
 const CUT_OFF: [u32; 13] = [
     0xFFFF_0300,
     0x0100_0028,

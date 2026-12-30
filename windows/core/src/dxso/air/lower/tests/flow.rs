@@ -447,7 +447,7 @@ fn a_loop_of_constants_alone_gives_what_its_rounds_say() {
     }
 }
 
-/// A shader of constants alone whose loop Metal's compiler fails on if the count starts at a plain zero.
+/// Metal's compiler crashes on this shader if its rounds count from a plain zero.
 #[test]
 fn metal_compiles_a_loop_of_constants_alone() {
     let mut inputs = inputs();
