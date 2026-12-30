@@ -181,6 +181,7 @@ fn a_refused_pair_first_replaces_its_pixel_stage_alone() {
 fn a_pair_refused_with_an_msl_pixel_stage_replaces_both() {
     let (built, tried) = pipeline((AIR_VS, AIR_PS), Some((MSL_VS, MSL_PS)));
     assert_eq!(built.pipeline, Some((MSL_VS, MSL_PS)));
+    assert_eq!(built.failure, None, "a pipeline was built");
     assert_eq!(
         tried,
         [(AIR_VS, AIR_PS), (AIR_VS, MSL_PS), (MSL_VS, MSL_PS)]
@@ -205,6 +206,7 @@ fn a_pipeline_refused_in_every_form_fails_after_one_try_of_each() {
     assert_eq!(built.pipeline, None);
     assert!(!built.is_fallback());
     assert_eq!(built.refusal.as_deref(), Some("refused 1 2"));
+    assert_eq!(built.failure.as_deref(), Some("refused 11 12"));
     assert_eq!(tried.len(), 3);
 
     let (built, tried) = pipeline((MSL_VS, AIR_PS), None);
@@ -213,6 +215,7 @@ fn a_pipeline_refused_in_every_form_fails_after_one_try_of_each() {
 
     let (built, tried) = pipeline((MSL_VS, MSL_PS), None);
     assert_eq!(built.pipeline, None);
+    assert_eq!(built.failure, None, "nothing else was tried");
     assert_eq!(tried, [(MSL_VS, MSL_PS)], "an MSL pair has no other form");
 }
 
@@ -224,6 +227,7 @@ fn a_stage_without_msl_leaves_the_pipeline_refused() {
         (false, true, vec![(AIR_VS, AIR_PS), (AIR_VS, MSL_PS)]),
     ] {
         let mut tried = Vec::new();
+        let last = pairs.last().filter(|_| pairs.len() > 1);
         let built = pipeline_or_msl(
             (AIR_VS, AIR_PS),
             |stage| {
@@ -235,10 +239,12 @@ fn a_stage_without_msl_leaves_the_pipeline_refused() {
             },
             |vs, ps| -> Result<(), String> {
                 tried.push((vs, ps));
-                Err("refused".to_owned())
+                Err(format!("refused {vs} {ps}"))
             },
         );
         assert_eq!(built.pipeline, None);
+        let failure = last.map(|(vs, ps)| format!("refused {vs} {ps}"));
+        assert_eq!(built.failure, failure, "the refusal of the last MSL pair");
         assert_eq!(tried, pairs);
     }
 }

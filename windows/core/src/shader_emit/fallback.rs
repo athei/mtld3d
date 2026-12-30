@@ -100,6 +100,8 @@ pub struct PairPipeline<P> {
     pub pipeline: Option<P>,
     /// Why the pipeline of the functions asked for was refused; `None` when it was built.
     pub refusal: Option<String>,
+    /// Why the last pair with an MSL function was refused; `None` when one was built or none tried.
+    pub failure: Option<String>,
 }
 
 impl<P> PairPipeline<P> {
@@ -129,25 +131,32 @@ pub fn pipeline_or_msl<F: Copy + PartialEq, P>(
             return PairPipeline {
                 pipeline: Some(pipeline),
                 refusal: None,
+                failure: None,
             };
         }
         Err(refusal) => refusal,
     };
+    let mut failure = None;
     let mut with_msl = || {
         let pixel = msl(ShaderStage::Pixel)?;
-        if pixel != ps
-            && let Ok(pipeline) = build(vs, pixel)
-        {
-            return Some(pipeline);
+        if pixel != ps {
+            match build(vs, pixel) {
+                Ok(pipeline) => return Some(pipeline),
+                Err(error) => failure = Some(error),
+            }
         }
         let vertex = msl(ShaderStage::Vertex)?;
         if vertex == vs {
             return None;
         }
-        build(vertex, pixel).ok()
+        build(vertex, pixel)
+            .map_err(|error| failure = Some(error))
+            .ok()
     };
+    let pipeline = with_msl();
     PairPipeline {
-        pipeline: with_msl(),
+        failure: failure.filter(|_| pipeline.is_none()),
+        pipeline,
         refusal: Some(refusal),
     }
 }

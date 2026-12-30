@@ -182,7 +182,14 @@ pub fn pipeline(
                 ps.tag()
             );
         } else {
-            error!(target: LOG_TARGET, "CreateRenderPipeline failed: {reason}");
+            let msl = built.failure.as_ref();
+            let msl = msl.map_or_else(String::new, |failure| format!("; from MSL: {failure}"));
+            error!(
+                target: LOG_TARGET,
+                "CreateRenderPipeline of VS {} and PS {} failed: {reason}{msl}",
+                vs.tag(),
+                ps.tag()
+            );
         }
     }
     built

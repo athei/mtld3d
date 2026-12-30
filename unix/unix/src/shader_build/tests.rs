@@ -457,6 +457,8 @@ fn a_pipeline_without_another_form_or_refused_in_both_is_no_fallback() {
         let built = gpu.pipeline(functions, inputs);
         assert!(built.pipeline.is_none() && !built.is_fallback());
         assert!(built.refusal.is_some_and(|reason| !reason.is_empty()));
+        assert_eq!(built.failure.is_some(), inputs.is_some(), "the MSL reason");
+        assert_ne!(built.failure.as_deref(), Some(""));
     }
 }
 
