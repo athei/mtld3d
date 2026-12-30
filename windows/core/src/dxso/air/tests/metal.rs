@@ -5,7 +5,7 @@ use std::{
     ptr::{self, NonNull},
 };
 
-use objc2_foundation::NSString;
+use objc2_foundation::{NSAutoreleasePool, NSString};
 use objc2_metal::{
     MTLClearColor, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue,
     MTLCompareFunction, MTLCompileOptions, MTLCreateSystemDefaultDevice, MTLDepthClipMode,
@@ -221,12 +221,19 @@ pub fn draw(
 ///
 /// The types of Metal's objects cannot be named here, as `objc2` is no
 /// dependency of this crate, so everything that holds one is in this function.
+///
+/// Metal hands out objects its caller's autorelease pool owns, and a test
+/// thread has none. Without the pool here every draw of a test keeps its
+/// queue, targets and textures, and several suites side by side fill the
+/// memory of the GPU.
 fn run(
     vertex: &Source<'_>,
     pixel: &Source<'_>,
     targets: &Targets,
     draw: Option<&Draw>,
 ) -> Option<Vec<Vec<[f32; 4]>>> {
+    // SAFETY: the pool is made and, as the first local, dropped last on this thread.
+    let _pool = unsafe { NSAutoreleasePool::new() };
     let Some(device) = MTLCreateSystemDefaultDevice() else {
         eprintln!("no Metal device, skipping the pipeline");
         return None;
@@ -391,7 +398,12 @@ fn run(
     encoder.endEncoding();
     commands.commit();
     commands.waitUntilCompleted();
-    assert_eq!(commands.status(), MTLCommandBufferStatus::Completed);
+    assert_eq!(
+        commands.status(),
+        MTLCommandBufferStatus::Completed,
+        "the draw failed: {:?}",
+        commands.error()
+    );
 
     let read = |target: &_| {
         let mut pixels = vec![[0.0; 4]; draw.size * draw.size];

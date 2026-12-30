@@ -1,7 +1,7 @@
 //! Varyings between stages of either compiler, by semantic.
 
 use super::{
-    program::{ADD, MOV, o},
+    program::{ADD, MOV, P0, o},
     *,
 };
 
@@ -123,6 +123,14 @@ fn shared_and_moved_outputs_reach_their_members() {
                 .declare(DeclUsage::PSize, 0, o(1).write(2))
                 .declare(DeclUsage::Color, 0, o(1).write(4))
                 .declare(DeclUsage::Normal, 0, o(1).write(8)),
+        ),
+        (
+            "shared fog a predicate leaves alone",
+            start
+                .clone()
+                .declare(DeclUsage::Fog, 0, o(1).write(1))
+                .declare(DeclUsage::Normal, 0, o(1).write(6))
+                .op_if(P0.read(), MOV, o(1).write(0b0111), &source),
         ),
         (
             "fog in the last lane",

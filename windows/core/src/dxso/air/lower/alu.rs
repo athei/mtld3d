@@ -11,7 +11,7 @@ use super::{
         },
         AirError, FloatCompare, FunctionBuilder, Intrinsic, Value,
     },
-    Lanes, Lowering, lanes, matrix_rows, operand,
+    Interface, Lanes, Lowering, lanes, matrix_rows, operand,
 };
 
 /// The first two, three and all lanes.
@@ -25,10 +25,17 @@ const XYZW: u8 = 0b1111;
 /// root of the reciprocal of every normal number, and its square is finite.
 const RECIPROCAL_OF_ZERO: f32 = 1e19;
 
-/// The largest result of `exp` and `pow`, the number below `f32::MAX`.
+/// The largest result `exp`, `pow` and `lit` keep, the number below `f32::MAX`.
 ///
-/// Metal drops a bound of `f32::MAX`, which it takes for no bound at all.
+/// A comparison is compiled as if no value were infinite, and then nothing is
+/// above `f32::MAX`. A compiler may leave out a test against that number.
 const LARGEST: f32 = f32::MAX.next_down();
+
+/// What `exp`, `pow` and `lit` give for a result above [`LARGEST`].
+///
+/// A later product with zero has to be zero, so it is finite. It is far below
+/// the largest number, or the next factor above one would make it infinite.
+const OVERFLOW: f32 = 1e19;
 
 /// The exponent range of `lit`.
 const LIT_POWER: f32 = 127.9961;
@@ -55,11 +62,19 @@ impl Lowering<'_> {
                 l.builder.call(Intrinsic::Max, &values)
             }),
             Opcode::Lrp => self.per_lane(inst, mask, |l, [weight, a, b]| {
-                l.builder.call(Intrinsic::Mix, &[b, a, weight])
+                if !l.zero_products {
+                    return l.builder.call(Intrinsic::Mix, &[b, a, weight]);
+                }
+                let difference = l.builder.fsub(a, b);
+                let [weight, difference] = l.factors(weight, difference);
+                l.builder.call(Intrinsic::Fma, &[weight, difference, b])
             }),
             Opcode::Frc => self.map(inst, mask, Intrinsic::Fract),
             Opcode::Abs => self.map(inst, mask, Intrinsic::Abs),
             Opcode::Sgn => self.map(inst, mask, Intrinsic::Sign),
+            Opcode::Dsx | Opcode::Dsy if matches!(self.interface, Interface::Vertex(_)) => {
+                Err(AirError::Unsupported("a derivative in a vertex shader"))
+            }
             Opcode::Dsx => self.map(inst, mask, Intrinsic::Dfdx),
             Opcode::Dsy => self.map(inst, mask, Intrinsic::Dfdy),
             Opcode::Slt => self.per_lane(inst, mask, |l, [a, b]| {
@@ -98,14 +113,14 @@ impl Lowering<'_> {
             }),
             Opcode::Exp | Opcode::ExpP => self.scalar(inst, |builder, x| {
                 let power = builder.call(Intrinsic::Exp2, &[x]);
-                at_most_largest(builder, power)
+                unless_infinite(builder, power)
             }),
             Opcode::Pow => {
                 let [base, ..] = self.read(inst, 0, 1)?;
                 let [exponent, ..] = self.read(inst, 1, 1)?;
                 let base = self.builder.call(Intrinsic::Abs, &[base]);
                 let power = self.builder.call(Intrinsic::Pow, &[base, exponent]);
-                Ok([at_most_largest(self.builder, power); 4])
+                Ok([unless_infinite(self.builder, power); 4])
             }
             Opcode::SinCos => {
                 let [angle, ..] = self.read(inst, 0, 1)?;
@@ -129,7 +144,8 @@ impl Lowering<'_> {
                 let a = self.read(inst, 0, mask & 0b0110)?;
                 let b = self.read(inst, 1, mask & 0b1010)?;
                 let one = self.builder.f32(1.0);
-                Ok([one, self.builder.fmul(a[1], b[1]), a[2], b[3]])
+                let [x, y] = self.factors(a[1], b[1]);
+                Ok([one, self.builder.fmul(x, y), a[2], b[3]])
             }
             opcode => Err(AirError::Unsupported(refusal(opcode))),
         }
@@ -265,7 +281,8 @@ impl Lowering<'_> {
         let mut result = [self.zero; 4];
         for lane in lanes(mask) {
             let at = usize::from(lane);
-            let mut scaled = self.builder.fmul(source[at], scale);
+            let [value, scale] = self.factors(source[at], scale);
+            let mut scaled = self.builder.fmul(value, scale);
             if lane == 3 {
                 // The last lane is no part of the length and can exceed it.
                 let [low, high] = [-LARGEST, LARGEST].map(|bound| self.builder.f32(bound));
@@ -284,10 +301,10 @@ impl Lowering<'_> {
             let lane = usize::from(lane);
             let [next, last] = [(lane + 1) % 3, (lane + 2) % 3];
             let negative = self.builder.fneg(b[next]);
-            let product = self.builder.fmul(a[last], negative);
-            result[lane] = self
-                .builder
-                .call(Intrinsic::MulAdd, &[a[next], b[last], product]);
+            let [x, y] = self.factors(a[last], negative);
+            let product = self.builder.fmul(x, y);
+            let [x, y] = self.factors(a[next], b[last]);
+            result[lane] = self.builder.call(Intrinsic::MulAdd, &[x, y, product]);
         }
         Ok(result)
     }
@@ -306,6 +323,7 @@ impl Lowering<'_> {
             let [low, high] = [-LIT_POWER, LIT_POWER].map(|bound| self.builder.f32(bound));
             let power = self.builder.call(Intrinsic::Clamp, &[power, low, high]);
             let specular = self.builder.call(Intrinsic::Pow, &[base, power]);
+            let specular = unless_infinite(self.builder, specular);
             let [is_lit, is_specular] = [diffuse, base]
                 .map(|value| self.builder.fcmp(FloatCompare::Greater, value, self.zero));
             let both = self.builder.and(is_lit, is_specular);
@@ -328,9 +346,11 @@ fn unless_tiny(
     builder.select(is_tiny, replacement, value)
 }
 
-fn at_most_largest(builder: &mut FunctionBuilder, value: Value) -> Value {
-    let largest = builder.f32(LARGEST);
-    builder.call(Intrinsic::Min, &[value, largest])
+/// `value`, or [`OVERFLOW`] where it is infinite.
+fn unless_infinite(builder: &mut FunctionBuilder, value: Value) -> Value {
+    let [largest, overflow] = [LARGEST, OVERFLOW].map(|number| builder.f32(number));
+    let is_infinite = builder.fcmp(FloatCompare::Greater, value, largest);
+    builder.select(is_infinite, overflow, value)
 }
 
 /// Why an opcode has no AIR.

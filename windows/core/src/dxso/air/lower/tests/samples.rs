@@ -237,6 +237,26 @@ fn model_2_reads_the_coordinates_without_a_semantic() {
     );
 }
 
+/// A draw without vertex textures binds no table for them.
+#[test]
+fn a_vertex_shader_without_a_sampler_has_no_level_table() {
+    let program = Program::vertex(3)
+        .declare(DeclUsage::Position, 0, o(0).all())
+        .declare(DeclUsage::Position, 0, v(0).all())
+        .op(MOV, o(0).all(), &[v(0).read()])
+        .parse();
+    let mut emitter = Emitter::new();
+    let mut module = |lod_table| {
+        let kinds = VsSamplerKinds {
+            lod_table,
+            ..PLAIN.2
+        };
+        let module = emitter.vertex(&program, u16::MAX, 0, kinds);
+        module.expect("AIR").bytes().to_vec()
+    };
+    assert!(module(true) == module(false), "the table is an argument");
+}
+
 #[test]
 fn a_vertex_shader_samples_at_the_level_it_names() {
     let program = Program::vertex(3)

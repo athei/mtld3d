@@ -2,7 +2,8 @@
 
 use super::{
     program::{
-        ADD, AL, MOV, MOVA, MUL, ODEPTH, P0, SETP, TEXKILL, TEXLD, a, int, o, od, r, raster, s,
+        ADD, AL, DSX, DSY, MOV, MOVA, MUL, ODEPTH, P0, SETP, TEXKILL, TEXLD, a, int, o, od, r,
+        raster, s,
     },
     scene::Random,
     *,
@@ -138,6 +139,14 @@ fn a_shader_without_a_translation_names_the_cause() {
         (
             vertex().op(TEXKILL, r(0).all(), &[]),
             "texkill in a vertex shader",
+        ),
+        (
+            vertex().op(DSX, r(0).all(), &[zero]),
+            "a derivative in a vertex shader",
+        ),
+        (
+            vertex().op(DSY, r(0).all(), &[zero]),
+            "a derivative in a vertex shader",
         ),
         (
             vertex().op(MOVA, r(0).all(), &[zero]),

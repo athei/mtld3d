@@ -7,7 +7,13 @@ use super::{
     },
     *,
 };
-use crate::dxso::{air::tests::metal::Source, emit_vs_programmable_with};
+use crate::dxso::{
+    air::tests::{
+        disassembly::Module,
+        metal::{CLEAR, Source},
+    },
+    emit_vs_programmable_with,
+};
 
 /// The comparisons of `setp` as the bytecode numbers them.
 const COMPARISONS: [(u32, [f32; 4]); 6] = [
@@ -62,7 +68,7 @@ fn setp_compares_and_only_not_equal_holds_for_nan() {
 #[test]
 fn a_predicate_selects_lanes_through_its_swizzle() {
     let mut inputs = Inputs::new(1);
-    inputs.set(0, [1.0, 2.0, 3.0, 1.0]);
+    inputs.set(0, [1.0, 1.0, 3.0, 2.0]);
     inputs.set(1, [2.0; 4]);
     inputs.set(2, [10.0, 20.0, 30.0, 40.0]);
     inputs.set(3, [-1.0, -2.0, -3.0, -4.0]);
@@ -73,7 +79,7 @@ fn a_predicate_selects_lanes_through_its_swizzle() {
     let program = start
         .op_if(P0.swizzle([3, 2, 1, 0]), MOV, r(0).all(), &[c(2).read()])
         .op_if(
-            P0.lane(1).modifier(13),
+            P0.lane(2).modifier(13),
             MOV,
             r(1).write(0b0110),
             &[c(2).read()],
@@ -83,7 +89,7 @@ fn a_predicate_selects_lanes_through_its_swizzle() {
     let Some(targets) = agree("predicate", &program.parse(), two_colors(), &inputs) else {
         return;
     };
-    assert_close("reversed", targets[0][0], [10.0, -2.0, -3.0, 40.0]);
+    assert_close("reversed", targets[0][0], [-1.0, -2.0, 30.0, 40.0]);
     assert_close("not", targets[1][0], [-1.0, 20.0, 30.0, -4.0]);
 }
 
@@ -171,6 +177,119 @@ fn a_relative_index_outside_the_file_stays_in_it() {
             }
         }
     }
+}
+
+/// Rows whose first lane is their own number.
+fn numbered_rows() -> Inputs {
+    let mut inputs = Inputs::new(1);
+    for (row, number) in (0..1024_u16).map(|row| (usize::from(row), f32::from(row))) {
+        inputs.set(row, [number, 0.5, 0.25, 1.0]);
+    }
+    inputs
+}
+
+/// The first texture coordinate a vertex shader returns for its points.
+///
+/// `None` without a Metal device.
+fn returned(name: &str, program: &Program, inputs: &Inputs) -> Option<[f32; 4]> {
+    let targets = agree_vertex(name, &program.parse(), PLAIN, inputs)?;
+    let is_drawn = |pixel: &&[f32; 4]| pixel[0].to_bits() != CLEAR.to_bits();
+    // The columns of a point show four varyings each, this one in the third target.
+    let pixel = targets[2].iter().step_by(8).find(is_drawn);
+    Some(*pixel.expect("a point"))
+}
+
+/// `mov` of the row 400 past `c100`, which only the larger file has.
+fn far_read(start: Program) -> Program {
+    start
+        .declare(DeclUsage::Texcoord, 0, o(1).all())
+        .define(20, [400.0, 0.0, 0.0, 0.0])
+        .op(MOVA, a(0).all(), &[c(20).lane(0)])
+        .op(MOV, o(1).all(), &[c(100).relative(a(0), 0)])
+}
+
+/// Only a software device takes a shader that names a register past `c255`.
+///
+/// Its file has more rows, and a relative index reaches them.
+#[test]
+fn a_register_past_the_hardware_file_makes_the_file_larger() {
+    let inputs = numbered_rows();
+    let named = |index: u32| vertex_with_position().op(MOV, r(0).all(), &[c(index).read()]);
+    let defined = |index: u32| vertex_with_position().define(index, [1.0; 4]);
+    let matrix = |index: u32| {
+        let operands = [v(1).read(), c(index).read()];
+        vertex_with_position().op(program::M4X4, r(0).all(), &operands)
+    };
+    for (name, start, row) in [
+        ("c255", named(255), 255.0),
+        ("c256", named(256), 500.0),
+        ("def c255", defined(255), 255.0),
+        ("def c256", defined(256), 500.0),
+        ("a matrix up to c255", matrix(252), 255.0),
+        ("a matrix up to c256", matrix(253), 500.0),
+    ] {
+        let Some([first, ..]) = returned(name, &far_read(start), &inputs) else {
+            return;
+        };
+        assert!(is_close(first, row), "{name}: row {first}, not {row}");
+    }
+}
+
+/// The MSL emitter clamps the index only next to definitions, and so does this one.
+#[test]
+fn a_relative_index_is_not_clamped_without_a_definition() {
+    let mut inputs = numbered_rows();
+    inputs.set(20, [400.0; 4]);
+    let program = vertex_with_position()
+        .declare(DeclUsage::Texcoord, 0, o(1).all())
+        .op(MOVA, a(0).all(), &[c(20).lane(0)])
+        .op(MOV, o(1).all(), &[c(100).relative(a(0), 0)]);
+    let Some([first, ..]) = returned("unclamped", &program, &inputs) else {
+        return;
+    };
+    assert!(is_close(first, 500.0), "row {first}");
+}
+
+#[test]
+fn mova_writes_only_the_lanes_its_predicate_selects() {
+    let mut inputs = numbered_rows();
+    inputs.set(0, [1.0, 3.0, 1.0, 3.0]);
+    inputs.set(1, [2.0; 4]);
+    inputs.set(2, [40.0; 4]);
+    inputs.set(3, [70.0; 4]);
+    let program = vertex_with_position()
+        .declare(DeclUsage::Texcoord, 0, o(1).all())
+        .op(SETP | (4 << 16), P0.all(), &[c(0).read(), c(1).read()])
+        .op(MOVA, a(0).all(), &[c(2).read()])
+        .op_if(P0.read(), MOVA, a(0).all(), &[c(3).read()])
+        .op(MOV, o(1).write(0b0001), &[c(100).relative(a(0), 0)])
+        .op(MOV, o(1).write(0b0010), &[a(0).read()])
+        .op(MOV, o(1).write(0b1100), &[a(0).read()]);
+    let Some(result) = returned("mova", &program, &inputs) else {
+        return;
+    };
+    assert_close("mova", result, [170.0, 40.0, 70.0, 40.0]);
+}
+
+/// A constant the shader defines needs no buffer, and a draw may bind none.
+#[test]
+fn a_defined_integer_or_boolean_binds_no_buffer() {
+    let start = Program::pixel(3)
+        .define(4, [1.0; 4])
+        .define_int(4, [9, -9, 1, 2])
+        .define_bool(4, true);
+    let arguments = |source: Src| {
+        let program = start.clone().op(MOV, oc(0).all(), &[source]).parse();
+        let mut emitter = Emitter::new();
+        let module = emitter.pixel(&program, VariantKey::default());
+        let module = Module::new(module.expect("AIR").bytes());
+        module.signature("air.fragment").len()
+    };
+    let without = arguments(c(4).read());
+    assert_eq!(arguments(int(4).read()), without, "a defined integer");
+    assert_eq!(arguments(boolean(4).read()), without, "a defined boolean");
+    assert_eq!(arguments(int(5).read()), without + 1, "an integer");
+    assert_eq!(arguments(boolean(5).read()), without + 1, "a boolean");
 }
 
 #[test]

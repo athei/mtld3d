@@ -22,6 +22,9 @@ const XY: u32 = 0b0011;
 const XYZ: u32 = 0b0111;
 const ALL: u32 = 0b1111;
 
+/// The source modifier that takes the absolute value.
+const ABSOLUTE: u32 = 11;
+
 /// An opcode, the lanes it writes and its operands.
 struct Case {
     name: &'static str,
@@ -112,7 +115,7 @@ const CASES: [Case; 37] = [
 ];
 
 /// The two opcodes that treat the lanes apart, with the lanes that matter in place.
-const LANE_CASES: [Case; 5] = [
+const LANE_CASES: [Case; 6] = [
     case(
         "lit",
         LIT,
@@ -124,6 +127,7 @@ const LANE_CASES: [Case; 5] = [
     case("lit without a base", LIT, ALL, &[C], [1.0, 0.75, 0.0, 1.0]),
     case("dst", DST, ALL, &[A, B], [1.0, -8.0, 0.25, -1.25]),
     case("cnd", CND, ALL, &[c(0).lane(0), B, C], ROWS[1]),
+    case("cnd at one half", CND, ALL, &[c(2).lane(3), A, B], ROWS[1]),
 ];
 
 fn inputs_with_rows() -> Inputs {
@@ -169,9 +173,14 @@ fn opcodes_agree_with_their_twins_in_both_stages() {
         .declare(DeclUsage::Texcoord, 1, v(1).all())
         .declare(DeclUsage::Texcoord, 2, v(2).all())
         .op(MOV, o(0).all(), &[v(3).read()]);
+    // Of a power that is too large the twin makes infinity.
+    let power = [sources[0], v(1).swizzle([2, 0, 3, 1]).modifier(ABSOLUTE)];
     for case in CASES.iter().chain(&LANE_CASES) {
-        let is_matrix = matches!(case.opcode, M4X4 | M4X3 | M3X4 | M3X3 | M3X2);
-        let sources = if is_matrix { &matrix } else { &sources };
+        let sources = match case.opcode {
+            M4X4 | M4X3 | M3X4 | M3X3 | M3X2 => &matrix[..],
+            POW => &power,
+            _ => &sources,
+        };
         let sources = &sources[..case.sources.len()];
         for mask in [case.mask, case.mask & 0b0101, case.mask & 0b1010] {
             let pixel = pixel_with_inputs()
@@ -218,10 +227,74 @@ fn derivatives_follow_the_axes_of_the_target() {
     assert_close("dsy", targets[1][0], [0.0, 1.5, 0.0, -2.0]);
 }
 
+/// Next to a NaN `slt` holds and `sge` does not, as in the MSL twin.
+#[test]
+fn a_nan_is_less_and_not_greater_or_equal() {
+    let mut inputs = Inputs::new(1);
+    inputs.set(0, [f32::NAN, 1.0, f32::NAN, 1.0]);
+    inputs.set(1, [1.0, f32::NAN, f32::NAN, 1.0]);
+    for (name, opcode, expected) in [
+        ("slt", SLT, [1.0, 1.0, 1.0, 0.0]),
+        ("sge", SGE, [0.0, 0.0, 0.0, 1.0]),
+    ] {
+        let program = Program::pixel(3).op(opcode, oc(0).all(), &[A, B]);
+        let Some(result) = shade(name, &program, &inputs) else {
+            return;
+        };
+        assert_close(name, result, expected);
+    }
+}
+
+/// `exp`, `expp`, `pow` and `lit` of a power that is too large.
+///
+/// The operands are in a buffer, so only the GPU knows that they overflow,
+/// and the test for it is compiled as if nothing were infinite. A later
+/// product shows whether Metal kept it: infinity times zero is NaN.
+#[test]
+fn an_overflow_is_a_number_that_later_products_keep_finite() {
+    const LARGE: f32 = 1e19;
+    let power = c(0).lane(0);
+    let base = c(0).lane(1);
+    let lit = c(0).swizzle([2, 1, 0, 0]);
+    let opcodes: [(&str, u32, &[Src], u32); 4] = [
+        ("exp", EXP, &[power], 0),
+        ("expp", EXPP, &[power], 0),
+        ("pow", POW, &[base, power], 0),
+        ("lit", LIT, &[lit], 2),
+    ];
+    for ((name, opcode, sources, lane), exponent) in opcodes
+        .into_iter()
+        .flat_map(|opcode| [128.0, 200.0, 1e19, f32::INFINITY].map(|power| (opcode, power)))
+    {
+        let mut inputs = Inputs::new(1);
+        inputs.set(0, [exponent, 4.0, 1.0, 0.0]);
+        inputs.set(1, [0.0, 4.0, 1.0, 0.0]);
+        let program = Program::pixel(3)
+            .define(8, [4.0; 4])
+            .op(opcode, r(0).all(), sources)
+            .op(MUL, r(1).all(), &[r(0).lane(lane), c(1).lane(1)])
+            .op(MUL, r(2).all(), &[r(0).lane(lane), c(8).read()])
+            .op(MOV, oc(0).write(0b0001), &[r(0).lane(lane)])
+            .op(MUL, oc(0).write(0b0010), &[r(0).lane(lane), c(1).lane(0)])
+            .op(MUL, oc(0).write(0b0100), &[r(1).read(), c(1).lane(0)])
+            .op(MUL, oc(0).write(0b1000), &[r(2).read(), c(1).lane(0)]);
+        let comparison = scene::compare_pixel(
+            &mut Emitter::new(),
+            &program.parse(),
+            VariantKey::default(),
+            &inputs,
+        );
+        let Some(comparison) = comparison.expect("AIR") else {
+            return;
+        };
+        let name = format!("{name} of {exponent}");
+        assert_close(&name, comparison.air[0][0], [LARGE, 0.0, 0.0, 0.0]);
+    }
+}
+
 /// The results the zero rule of D3D9 needs: finite for every finite operand.
 #[test]
 fn scalar_opcodes_are_finite_for_every_finite_operand() {
-    const HUGE: f32 = 1e4;
     let special = |name: &str, program: &Program, row: [f32; 4]| {
         let mut inputs = Inputs::new(1);
         inputs.set(0, row);
@@ -244,37 +317,42 @@ fn scalar_opcodes_are_finite_for_every_finite_operand() {
     for (name, program, row, expected) in [
         ("rcp", of(RCP, &[x]), [0.0; 4], 1e19),
         ("rcp denormal", of(RCP, &[x]), [1e-40; 4], 1e19),
+        ("rcp small", of(RCP, &[x]), [1e-35; 4], 1e35),
         ("rsq", of(RSQ, &[x]), [0.0; 4], 1e19),
         ("rsq negative zero", of(RSQ, &[x]), [-0.0; 4], 1e19),
         ("log", of(LOG, &[x]), [0.0; 4], -1e19),
         ("logp", of(LOGP, &[x]), [0.0; 4], -1e19),
-        ("exp small", of(EXP, &[x]), [-HUGE; 4], 0.0),
+        ("exp small", of(EXP, &[x]), [-1e4; 4], 0.0),
         ("pow zero", of(POW, &[x, y]), [0.0, 2.0, 0.0, 0.0], 0.0),
         ("nrm", of(NRM, &[x]), [0.0; 4], 0.0),
+        ("exp large", of(EXP, &[x]), [127.0; 4], 2.0_f32.powi(127)),
+        ("pow of zero", of(POW, &[x, y]), [0.0, -1.0, 0.0, 0.0], 1e19),
     ] {
         let Some(result) = special(name, &program, row) else {
             return;
         };
         assert_close(name, result, [expected; 4]);
     }
-    for (name, program, row) in [
-        ("exp", of(EXP, &[x]), [HUGE; 4]),
-        ("expp", of(EXPP, &[x]), [HUGE; 4]),
-        ("pow", of(POW, &[x, y]), [HUGE; 4]),
-        ("pow of zero", of(POW, &[x, y]), [0.0, -1.0, 0.0, 0.0]),
-        (
-            "nrm of a large last lane",
-            of(NRM, &[c(0).read()]),
-            [1e-18, 0.0, 0.0, 3e38],
-        ),
-    ] {
-        let Some(result) = special(name, &program, row) else {
-            return;
-        };
-        let is_finite = result.iter().all(|lane| lane.is_finite());
-        assert!(is_finite, "{name}: {result:?}");
-        assert!(result[3] > 1e38, "{name}: {result:?}");
-    }
+    // The last lane is no part of the length and can exceed it.
+    let row = [1e-18, 0.0, 0.0, 3e38];
+    let Some(result) = special("nrm", &of(NRM, &[c(0).read()]), row) else {
+        return;
+    };
+    assert!(result[3].is_finite() && result[3] > 1e38, "{result:?}");
+    // A vector of length zero stays as it is, the last lane included.
+    let row = [0.0, 0.0, 0.0, 5.0];
+    let Some(result) = special("nrm", &of(NRM, &[c(0).read()]), row) else {
+        return;
+    };
+    assert_close("nrm of zero", result, row);
+    // The exponent is at most just below 128.
+    let row = [1.0, 1.1, 0.0, 200.0];
+    let Some(result) = special("lit", &of(LIT, &[c(0).read()]), row) else {
+        return;
+    };
+    let expected = 1.1_f32.powf(127.9961);
+    let is_limited = (result[2] / expected - 1.0).abs() < 1e-3;
+    assert!(is_limited, "lit: {result:?}, not {expected}");
 }
 
 /// Constants the shader defines fold to what the GPU computes from a buffer.

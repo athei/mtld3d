@@ -7,7 +7,7 @@ use crate::dxso::{
 };
 
 mod apple;
-mod disassembly;
+pub mod disassembly;
 pub mod metal;
 mod reader;
 pub mod scene;

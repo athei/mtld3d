@@ -89,9 +89,10 @@ impl Emitter {
     /// Make zero times an infinite value or a NaN zero in the shaders from now on.
     ///
     /// D3D9 defines every product with a zero factor as zero, which IEEE
-    /// arithmetic does not. This adds a test per factor to `mul`, `mad`, the
-    /// dot products and the matrix instructions, except where the factor is a
-    /// finite number anyway. Off by default.
+    /// arithmetic does not. This adds a test per factor to `mul`, `mad`,
+    /// `lrp`, `crs`, `dst`, `nrm`, the dot products and the matrix
+    /// instructions, except where the factor is a finite number anyway. Off
+    /// by default.
     pub const fn set_zero_products(&mut self, is_on: bool) {
         self.zero_products = is_on;
     }
