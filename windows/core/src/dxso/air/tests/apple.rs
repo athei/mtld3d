@@ -176,6 +176,7 @@ pub const CLASSES: &[Class] = &[
         members: &[
             (Intrinsic::Saturate, "float @air.fast_saturate.f32(float)"),
             (Intrinsic::Abs, "float @air.fast_fabs.f32(float)"),
+            (Intrinsic::Sqrt, "float @air.fast_sqrt.f32(float)"),
             (
                 Intrinsic::ReciprocalSqrt,
                 "float @air.fast_rsqrt.f32(float)",
@@ -185,6 +186,7 @@ pub const CLASSES: &[Class] = &[
             (Intrinsic::Fract, "float @air.fast_fract.f32(float)"),
             (Intrinsic::Log2, "float @air.fast_log2.f32(float)"),
             (Intrinsic::Round, "float @air.fast_round.f32(float)"),
+            (Intrinsic::RoundEven, "float @air.fast_rint.f32(float)"),
             (Intrinsic::Floor, "float @air.fast_floor.f32(float)"),
             (Intrinsic::Sin, "float @air.fast_sin.f32(float)"),
             (Intrinsic::Cos, "float @air.fast_cos.f32(float)"),

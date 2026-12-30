@@ -269,12 +269,14 @@ macro_rules! intrinsics {
 intrinsics! {
     Saturate = "air.fast_saturate.f32", UnaryFn, Pure;
     Abs = "air.fast_fabs.f32", UnaryFn, Pure;
+    Sqrt = "air.fast_sqrt.f32", UnaryFn, Pure;
     ReciprocalSqrt = "air.fast_rsqrt.f32", UnaryFn, Pure;
     Exp2 = "air.fast_exp2.f32", UnaryFn, Pure;
     PreciseExp = "air.exp.f32", UnaryFn, Pure;
     Fract = "air.fast_fract.f32", UnaryFn, Pure;
     Log2 = "air.fast_log2.f32", UnaryFn, Pure;
     Round = "air.fast_round.f32", UnaryFn, Pure;
+    RoundEven = "air.fast_rint.f32", UnaryFn, Pure;
     Floor = "air.fast_floor.f32", UnaryFn, Pure;
     Sin = "air.fast_sin.f32", UnaryFn, Pure;
     Cos = "air.fast_cos.f32", UnaryFn, Pure;

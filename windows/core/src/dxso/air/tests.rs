@@ -142,12 +142,14 @@ impl Inputs {
         let texel = match intrinsic {
             Intrinsic::Saturate
             | Intrinsic::Abs
+            | Intrinsic::Sqrt
             | Intrinsic::ReciprocalSqrt
             | Intrinsic::Exp2
             | Intrinsic::PreciseExp
             | Intrinsic::Fract
             | Intrinsic::Log2
             | Intrinsic::Round
+            | Intrinsic::RoundEven
             | Intrinsic::Floor
             | Intrinsic::Sin
             | Intrinsic::Cos

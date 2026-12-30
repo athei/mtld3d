@@ -254,6 +254,7 @@ const CALLS: &[Case] = &[
         0.25,
     ),
     case("abs", |b, o| b.call(Intrinsic::Abs, &[o.y]), 1.5),
+    case("sqrt", |b, o| b.call(Intrinsic::Sqrt, &[o.w]), 2.828_427),
     case(
         "rsqrt",
         |b, o| b.call(Intrinsic::ReciprocalSqrt, &[o.w]),
@@ -269,6 +270,16 @@ const CALLS: &[Case] = &[
     case("log2", |b, o| b.call(Intrinsic::Log2, &[o.w]), 3.0),
     case("round x", |b, o| b.call(Intrinsic::Round, &[o.x]), 3.0),
     case("round y", |b, o| b.call(Intrinsic::Round, &[o.y]), -2.0),
+    case(
+        "rint of a half",
+        |b, o| b.call(Intrinsic::RoundEven, &[o.x]),
+        2.0,
+    ),
+    case(
+        "rint of a negative half",
+        |b, o| b.call(Intrinsic::RoundEven, &[o.y]),
+        -2.0,
+    ),
     case("floor x", |b, o| b.call(Intrinsic::Floor, &[o.x]), 2.0),
     case("floor v", |b, o| b.call(Intrinsic::Floor, &[o.v]), -2.0),
     case("sin", |b, o| b.call(Intrinsic::Sin, &[o.x]), 0.598_472_1),
