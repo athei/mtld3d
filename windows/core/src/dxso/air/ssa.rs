@@ -11,7 +11,7 @@
 //! function to the next: once they have grown to the largest shader, building
 //! one allocates nothing.
 
-use std::{cmp::Ordering, hash::Hasher};
+use std::{cmp::Ordering, hash::Hasher, ops::Range};
 
 use rustc_hash::FxHasher;
 
@@ -638,13 +638,31 @@ impl FunctionBuilder {
         numbers.resize(self.insts.len(), 0);
         later.clear();
         let mut reach = Reach { calls: 0 };
-        let mut kept_loop = None;
-        for at in (0..self.insts.len()).rev() {
-            if kept_loop.is_none() && self.insts[at].goes_back() {
-                kept_loop = self.run_once(at, numbers);
-            } else if kept_loop == Some(at) {
-                kept_loop = None;
+        let mut end = self.insts.len();
+        while self.names_later_values {
+            let Some(last) = self.insts[..end].iter().rposition(Inst::goes_back) else {
+                break;
+            };
+            self.mark_range(last + 1..end, numbers, later, &mut reach);
+            end = last + 1;
+            if let Some(first) = self.run_once(last, numbers) {
+                self.mark_range(first..end, numbers, later, &mut reach);
+                end = first;
             }
+        }
+        self.mark_range(0..end, numbers, later, &mut reach);
+        reach
+    }
+
+    /// Mark what the records of `range` need, and the operands of a phi the pass is past.
+    fn mark_range(
+        &self,
+        range: Range<usize>,
+        numbers: &mut [u32],
+        later: &mut Vec<u32>,
+        reach: &mut Reach,
+    ) {
+        for at in range.rev() {
             if self.insts[at].op.has_effect() {
                 numbers[at] = 1;
             }
@@ -672,7 +690,6 @@ impl FunctionBuilder {
                 marked = next as usize;
             }
         }
-        reach
     }
 
     /// Let the loop that ends at record `last` run once if no round changes what the code needs.
