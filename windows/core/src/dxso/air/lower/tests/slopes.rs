@@ -7,9 +7,9 @@
 
 use super::{
     program::{
-        ADD, BIASED, BREAKC, CALL, DSX, DSY, ELSE, ENDIF, ENDREP, GREATER, IF, IFC, LABEL, LESS,
-        MOV, MUL, P0, PROJECTED, RCP, REP, RET, SETP, TEXKILL, TEXLD, VPOS, a, boolean, int, label,
-        Dst, r, s,
+        ADD, BIASED, BREAKC, CALL, DSX, DSY, Dst, ELSE, ENDIF, ENDREP, GREATER, IF, IFC, LABEL,
+        LESS, MOV, MUL, P0, PROJECTED, RCP, REP, RET, SETP, TEXKILL, TEXLD, VPOS, a, boolean, int,
+        label, r, s,
     },
     *,
 };
