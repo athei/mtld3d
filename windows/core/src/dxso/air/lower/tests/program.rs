@@ -48,12 +48,30 @@ pub const ENDIF: u32 = 43;
 pub const BREAK: u32 = 44;
 pub const BREAKC: u32 = 45;
 pub const MOVA: u32 = 46;
+pub const TEXCOORD: u32 = 64;
 pub const TEXKILL: u32 = 65;
 pub const TEXLD: u32 = 66;
+pub const TEXBEM: u32 = 67;
+pub const TEXBEML: u32 = 68;
+pub const TEXREG2AR: u32 = 69;
+pub const TEXREG2GB: u32 = 70;
+pub const TEXM3X2PAD: u32 = 71;
+pub const TEXM3X2TEX: u32 = 72;
+pub const TEXM3X3PAD: u32 = 73;
+pub const TEXM3X3TEX: u32 = 74;
+pub const TEXM3X3SPEC: u32 = 76;
+pub const TEXM3X3VSPEC: u32 = 77;
 pub const EXPP: u32 = 78;
 pub const LOGP: u32 = 79;
 pub const CND: u32 = 80;
+pub const TEXREG2RGB: u32 = 82;
+pub const TEXDP3TEX: u32 = 83;
+pub const TEXM3X2DEPTH: u32 = 84;
+pub const TEXDP3: u32 = 85;
+pub const TEXM3X3: u32 = 86;
+pub const TEXDEPTH: u32 = 87;
 pub const CMP: u32 = 88;
+pub const BEM: u32 = 89;
 pub const DP2ADD: u32 = 90;
 pub const DSX: u32 = 91;
 pub const DSY: u32 = 92;
@@ -61,6 +79,7 @@ pub const TEXLDD: u32 = 93;
 pub const SETP: u32 = 94;
 pub const TEXLDL: u32 = 95;
 pub const BREAKP: u32 = 96;
+pub const PHASE: u32 = 0xFFFD;
 
 /// What `ifc`, `breakc` and `setp` compare for, as bits 16 to 23 of their token.
 pub const GREATER: u32 = 1 << 16;
@@ -74,6 +93,8 @@ pub const NOT: u32 = 13;
 /// Controls of an instruction, in bits 16 to 23 of its token.
 pub const PROJECTED: u32 = 1 << 16;
 pub const BIASED: u32 = 2 << 16;
+/// The bit of the second instruction of a pair.
+pub const PAIRED: u32 = 1 << 30;
 /// The bit of an instruction with a predicate.
 const PREDICATED: u32 = 1 << 28;
 
@@ -182,6 +203,12 @@ impl Reg {
         let Src(index, _) = index.lane(lane);
         Src(token | RELATIVE, Some(index))
     }
+
+    /// The first address lane plus this register, which model 1 does not name.
+    pub const fn relative_in_model_1(self) -> Src {
+        let Src(token, _) = self.read();
+        Src(token | RELATIVE, None)
+    }
 }
 
 impl Dst {
@@ -220,6 +247,11 @@ impl Program {
 
     pub fn pixel(major: u32) -> Self {
         Self(vec![0xFFFF_0000 | (major << 8)])
+    }
+
+    /// `ps_1_0` to `ps_1_4`.
+    pub fn pixel_1(minor: u32) -> Self {
+        Self(vec![0xFFFF_0100 | minor])
     }
 
     /// `dcl_usage`, for the lanes `register` writes.
@@ -287,7 +319,9 @@ impl Program {
             .iter()
             .flat_map(|&Src(token, index)| std::iter::once(token).chain(index));
         let operands: Vec<_> = first.iter().copied().chain(sources).collect();
-        let count = u32::try_from(operands.len()).expect("a short instruction");
+        let is_model_one = (self.0[0] >> 8) & 0xFF == 1;
+        let count = if is_model_one { 0 } else { operands.len() };
+        let count = u32::try_from(count).expect("a short instruction");
         self.0.push(opcode | (count << 24));
         self.0.extend(operands);
         self

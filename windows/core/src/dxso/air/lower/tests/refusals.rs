@@ -2,16 +2,16 @@
 
 use super::{
     program::{
-        ADD, AL, BREAK, BREAKC, BREAKP, CALL, CALLNZ, DSX, DSY, ELSE, ENDIF, ENDLOOP, ENDREP, IF,
-        IFC, LABEL, LESS, LOOP, MOV, MOVA, MUL, ODEPTH, P0, REP, RET, Reg, SETP, TEXKILL, TEXLD, a,
-        boolean, int, label, o, od, r, raster, s,
+        ADD, AL, BEM, BREAK, BREAKC, BREAKP, CALL, CALLNZ, CND, DSX, DSY, ELSE, ENDIF, ENDLOOP,
+        ENDREP, IF, IFC, LABEL, LESS, LOOP, MOV, MOVA, MUL, ODEPTH, P0, PAIRED, REP, RET, Reg,
+        SETP, TEXBEM, TEXBEML, TEXCOORD, TEXDEPTH, TEXKILL, TEXLD, TEXLDL, TEXM3X2DEPTH,
+        TEXM3X2PAD, TEXM3X2TEX, TEXM3X3PAD, TEXM3X3SPEC, TEXM3X3TEX, TEXM3X3VSPEC, a, boolean, int,
+        label, o, od, r, raster, s,
     },
     scene::Random,
     *,
 };
 use crate::dxso::{TextureType, VariantFlags, parse};
-
-const BEM: u32 = 89;
 
 fn refusal(program: &Program) -> Option<AirError> {
     let mut emitter = Emitter::new();
@@ -30,14 +30,9 @@ fn a_shader_without_a_translation_names_the_cause() {
     let vertex = || Program::vertex(3);
     let zero = c(0).read();
     let cases = [
-        (Program::pixel(1), "shader model 1"),
-        (
-            Program::vertex(1).op(MOV, r(0).all(), &[zero]),
-            "shader model 1",
-        ),
         (
             pixel().op(BEM, r(0).all(), &[zero, zero]),
-            "an opcode of shader model 1",
+            "an opcode of another shader model",
         ),
         (
             pixel().op(ADD, r(0).all(), &[zero]),
@@ -134,6 +129,76 @@ fn a_shader_without_a_translation_names_the_cause() {
     ];
     for (program, reason) in cases {
         assert_eq!(refusal(&program), Some(AirError::Unsupported(reason)));
+    }
+}
+
+/// What no `ps_1_x` can say, and rows of a matrix that are not there.
+#[test]
+fn a_damaged_shader_of_model_1_names_the_cause() {
+    const OTHER_MODEL: &str = "an opcode of another shader model";
+    const NO_ROWS: &str = "a matrix without its first rows";
+    const NO_STAGE: &str = "a bump environment past stage 7";
+    const NO_REGISTER: &str = "a texture register past t15";
+    const NO_OPERAND: &str = "an instruction without an operand";
+    let pixel = || Program::pixel_1(3);
+    let (zero, t0) = (c(0).read(), a(0).read());
+    let cases = [
+        (pixel().op(TEXLDL, r(0).all(), &[zero, zero]), OTHER_MODEL),
+        (
+            Program::vertex(1).op(TEXBEM, r(0).all(), &[zero]),
+            OTHER_MODEL,
+        ),
+        (
+            pixel().bare(IF, &[boolean(0).read()]).bare(ENDIF, &[]),
+            "flow control in ps_1_x",
+        ),
+        (
+            pixel().op(MOV, r(0).all(), &[c(0).relative_in_model_1()]),
+            "relative addressing outside the constants and the inputs",
+        ),
+        (pixel().op(MOV, r(0).all(), &[a(16).read()]), NO_REGISTER),
+        (pixel().op(TEXKILL, a(16).all(), &[]), NO_REGISTER),
+        (pixel().op(TEXCOORD, a(16).all(), &[]), NO_REGISTER),
+        (pixel().op(TEXLD, a(16).all(), &[]), "a sampler past s15"),
+        (
+            pixel().op(MOV, a(16).all(), &[zero]),
+            "a register a pixel shader cannot write",
+        ),
+        (pixel().op(TEXBEM, a(8).all(), &[t0]), NO_STAGE),
+        (pixel().op(TEXBEML, a(15).all(), &[t0]), NO_STAGE),
+        (
+            Program::pixel_1(4).op(BEM, r(9).all(), &[zero, zero]),
+            NO_STAGE,
+        ),
+        (pixel().op(TEXM3X2TEX, a(0).all(), &[t0]), NO_ROWS),
+        (pixel().op(TEXM3X2TEX, a(1).all(), &[t0]), NO_ROWS),
+        (pixel().op(TEXM3X2DEPTH, a(0).all(), &[t0]), NO_ROWS),
+        (
+            pixel()
+                .op(TEXM3X3PAD, a(1).all(), &[t0])
+                .op(TEXM3X3TEX, a(2).all(), &[t0]),
+            NO_ROWS,
+        ),
+        (
+            pixel()
+                .op(TEXM3X3PAD, a(0).all(), &[t0])
+                .op(TEXM3X3VSPEC, a(1).all(), &[t0]),
+            NO_ROWS,
+        ),
+        (
+            pixel()
+                .op(TEXM3X3PAD, a(1).all(), &[t0])
+                .op(TEXM3X3PAD, a(2).all(), &[t0])
+                .op(TEXM3X3SPEC, a(3).all(), &[t0]),
+            NO_OPERAND,
+        ),
+        (pixel().op(TEXBEM, a(1).all(), &[]), NO_OPERAND),
+        (pixel().bare(TEXDEPTH, &[]), NO_OPERAND),
+        (Program::pixel_1(4).op(TEXLD, r(0).all(), &[]), NO_OPERAND),
+    ];
+    for (at, (program, reason)) in cases.into_iter().enumerate() {
+        let result = refusal(&program);
+        assert_eq!(result, Some(AirError::Unsupported(reason)), "case {at}");
     }
 }
 
@@ -502,6 +567,38 @@ fn damaged_bytecode_does_not_panic() {
             .declare(DeclUsage::Position, 0, v(0).all())
             .op(MOV, raster(0).all(), &[v(0).read()])
             .op(program::LIT, od(0).all(), &[v(0).read()]),
+        Program::pixel_1(3)
+            .define(1, [0.5; 4])
+            .op(TEXLD, a(0).all(), &[])
+            .op(TEXBEML, a(1).all(), &[a(0).read()])
+            .op(TEXM3X2PAD, a(2).all(), &[a(0).read()])
+            .op(TEXM3X2DEPTH, a(3).all(), &[a(0).read()])
+            .op(TEXKILL, a(1).all(), &[])
+            .op(MOV, r(0).write(0b0111), &[a(1).read()])
+            .op(
+                CND | PAIRED,
+                r(0).write(0b1000),
+                &[r(0).lane(3), c(1).read(), c(0).read()],
+            ),
+        Program::pixel_1(1)
+            .op(TEXCOORD, a(0).all(), &[])
+            .op(TEXM3X3PAD, a(1).all(), &[a(0).read()])
+            .op(TEXM3X3PAD, a(2).all(), &[a(0).read()])
+            .op(TEXM3X3SPEC, a(3).all(), &[a(0).read(), c(0).read()])
+            .op(MUL, r(0).all(), &[a(3).read(), v(0).read()]),
+        Program::pixel_1(4)
+            .op(TEXCOORD, r(1).write(0b0111), &[a(0).read()])
+            .op(TEXLD, r(2).all(), &[a(1).read().modifier(10)])
+            .op(BEM, r(1).write(0b0011), &[r(1).read(), r(2).read()])
+            .bare(program::PHASE, &[])
+            .op(TEXLD, r(3).all(), &[r(1).read()])
+            .op(TEXDEPTH, r(1).all(), &[])
+            .op(MOV, r(0).all(), &[r(3).read()]),
+        Program::vertex(1)
+            .declare(DeclUsage::Position, 0, v(0).all())
+            .op(MOV, a(0).write(1), &[v(0).read()])
+            .op(MOV, raster(0).all(), &[c(4).relative_in_model_1()])
+            .op(program::EXPP, od(0).all(), &[v(0).read()]),
     ];
     let mut random = Random::new(11);
     let mut emitter = Emitter::new();
@@ -528,6 +625,8 @@ fn damaged_bytecode_does_not_panic() {
                 depth_fetch_mask: mask(&mut random),
                 fetch4_mask: mask(&mut random),
                 color_out_mask: byte(&mut random),
+                tt_projected_mask: byte(&mut random),
+                cube_sampler_mask: mask(&mut random),
                 flags: VariantFlags::from_bits_retain(byte(&mut random)),
                 ..VariantKey::default()
             };

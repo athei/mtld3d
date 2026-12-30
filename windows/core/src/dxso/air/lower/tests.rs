@@ -20,6 +20,8 @@ mod program;
 mod refusals;
 mod registers;
 mod samples;
+mod sm1;
+mod sm1_textures;
 mod variants;
 
 /// The properties of a draw that decide a vertex shader's variant.

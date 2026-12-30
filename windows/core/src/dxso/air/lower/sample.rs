@@ -8,13 +8,14 @@ use super::{
     super::{
         super::{
             ir::{
-                Declaration, DxsoProgram, InstrFlags, Instruction, RegKind, Swizzle, TextureType,
+                Declaration, DxsoProgram, InstrFlags, Instruction, RegKind, ShaderType, Swizzle,
+                TextureType,
             },
             opcode::Opcode,
         },
         AirError, Argument, FunctionBuilder, Intrinsic, Lod, TextureKind, Value,
     },
-    FILE, Lanes, Lowering, lanes, load_row, operand,
+    FILE, Lanes, Lowering, lanes, load_row, operand, sm1,
 };
 
 const NOT_DECLARED: AirError = AirError::Unsupported("a sampler without a declaration");
@@ -77,15 +78,28 @@ enum Texel {
 }
 
 /// The slots the shader declares, one bit each.
+///
+/// A pixel shader of model 1 declares none: it samples the stage of a destination.
 pub fn declared(program: &DxsoProgram) -> Result<u16, AirError> {
+    let declared = program.declarations.iter().filter_map(|decl| match decl {
+        Declaration::Sampler { reg, .. } => Some(reg.index),
+        Declaration::Semantic { .. } => None,
+    });
+    let instructions = if program.shader_type == ShaderType::Pixel && program.major < 2 {
+        program.instructions.as_slice()
+    } else {
+        &[]
+    };
+    let sampled = instructions
+        .iter()
+        .filter(|inst| sm1::samples(inst.opcode))
+        .filter_map(|inst| inst.dst.map(|dst| dst.reg.index));
     let mut slots = 0;
-    for declaration in &program.declarations {
-        if let Declaration::Sampler { reg, .. } = declaration {
-            if usize::from(reg.index) >= FILE {
-                return Err(AirError::Unsupported("a sampler past s15"));
-            }
-            slots |= 1 << reg.index;
+    for slot in declared.chain(sampled) {
+        if usize::from(slot) >= FILE {
+            return Err(AirError::Unsupported("a sampler past s15"));
         }
+        slots |= 1 << slot;
     }
     Ok(slots)
 }
@@ -141,6 +155,19 @@ impl Lowering<'_> {
             self.read_texel(slot, index, &coordinate, &lod)
         };
         Ok(self.texel_lanes(&texel, name.swizzle, mask))
+    }
+
+    /// Sample a slot at a coordinate with the level Metal finds.
+    pub fn look_up(&mut self, index: u16, coordinate: &Lanes, mask: u8) -> Result<Lanes, AirError> {
+        let slot = self.slot(index).ok_or(NOT_DECLARED)?;
+        let texel = if let Read::Gather { component } = slot.read {
+            self.gather(slot, coordinate, component)?
+        } else {
+            let bias_row = self.bias_row(index);
+            let lod = self.implicit_level(slot, bias_row, None);
+            self.read_texel(slot, index, coordinate, &lod)
+        };
+        Ok(self.texel_lanes(&texel, Swizzle::IDENTITY, mask))
     }
 
     fn slot(&self, index: u16) -> Option<Slot> {

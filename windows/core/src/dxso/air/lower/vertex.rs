@@ -9,7 +9,7 @@ use super::{
         },
         AirError, Argument, Buffer, FloatCompare, FunctionBuilder, Intrinsic, Output, Stage, Value,
     },
-    FILE, Interface, Lanes, Lowering, TEMPS, Usage, Workspace, check,
+    FILE, Interface, Lanes, Lowering, TEMPS, Usage, Workspace,
     constants::{Buffers, Constants},
     lanes,
     linkage::{
@@ -84,7 +84,6 @@ pub fn lower<'a>(
     if program.shader_type != ShaderType::Vertex {
         return Err(AirError::Unsupported("a pixel shader as vertex stage"));
     }
-    check(program)?;
     if usize::from(clip_plane_count) > MAX_CLIP_PLANES {
         return Err(AirError::Unsupported("more than six clip planes"));
     }

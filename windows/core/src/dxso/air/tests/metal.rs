@@ -159,9 +159,14 @@ impl Image {
             .collect()
     }
 
+    /// The texel of [`Self::Varied`] at a place of a level.
+    pub fn varied_texel([x, y]: [usize; 2], level: usize) -> [f32; 4] {
+        let first = 4 * (x + 8 * y + 32 * level) + 1;
+        [0, 1, 2, 3].map(|lane| number((first + lane) * 149 % 509) / 509.0)
+    }
+
     fn texels(self, level: usize, slice: usize) -> Vec<u8> {
         let [width, height, depth] = self.size().map(|side| (side >> level).max(1));
-        let number = |value: usize| f32::from(u16::try_from(value).expect("a small number"));
         let mut texels = Vec::new();
         for z in 0..depth {
             for y in 0..height {
@@ -175,9 +180,7 @@ impl Image {
                             continue;
                         }
                         Self::Varied => {
-                            let first = 4 * (x + 8 * y + 32 * level) + 1;
-                            let lanes = [0, 1, 2, 3].map(|lane| (first + lane) * 149 % 509);
-                            texels.extend(lanes.map(|value| number(value) / 509.0));
+                            texels.extend(Self::varied_texel([x, y], level));
                             continue;
                         }
                     };
@@ -187,6 +190,10 @@ impl Image {
         }
         bytes(&texels)
     }
+}
+
+fn number(value: usize) -> f32 {
+    f32::from(u16::try_from(value).expect("a small number"))
 }
 
 /// The bytes of `values`, as a buffer or a texture holds them.

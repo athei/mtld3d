@@ -1,11 +1,11 @@
-//! Lowers a D3D9 shader of model 2 or 3 to single-assignment records.
+//! Lowers a D3D9 shader to single-assignment records.
 //!
 //! One forward pass translates the parsed instructions. Every register lane
 //! holds the [`Value`] written last, so masks, swizzles and partial writes
 //! cost no record, and a lane nothing wrote holds the value D3D9 gives it.
 //! What a stage reads and returns is in [`mod@vertex`] and [`mod@pixel`], the opcodes
-//! are in [`alu`] and [`sample`], flow control is in [`mod@flow`], and the constant
-//! files are in [`constants`].
+//! are in [`alu`] and [`sample`], flow control is in [`mod@flow`], the constant
+//! files are in [`constants`], and what only `ps_1_x` has is in [`sm1`].
 //!
 //! A shader this module cannot translate is an error that names the cause.
 //! That includes bytecode no compiler writes, such as a register past the end
@@ -17,12 +17,14 @@ mod flow;
 mod linkage;
 mod pixel;
 mod sample;
+mod sm1;
 mod vertex;
 
 use constants::{Constants, Overlay};
 pub use flow::Flow;
 pub use pixel::lower as pixel;
 use sample::Samplers;
+use sm1::ModelOne;
 pub use vertex::lower as vertex;
 
 use super::{
@@ -44,6 +46,8 @@ type Lanes = [Value; 4];
 const TEMPS: usize = 32;
 /// Registers of the input file, and of each other small file.
 const FILE: usize = 16;
+/// The first three lanes of a mask.
+const XYZ: u8 = 0b0111;
 /// Places for what a stage returns, behind the temporaries.
 const OUTPUTS: usize = vertex::PLACES;
 
@@ -77,6 +81,8 @@ struct Lowering<'a> {
     constants: Constants<'a>,
     samplers: Samplers,
     interface: Interface,
+    /// Only for a pixel shader of model 1.
+    model_one: Option<ModelOne>,
     options: Options,
     zero: Value,
 }
@@ -91,6 +97,8 @@ enum Interface {
 enum Source {
     /// A vector.
     Vector(Value),
+    /// A vector whose lanes count as -1 to 1.
+    Clamped(Value),
     /// Per lane, a vector that has the value in the same lane.
     Vectors(Lanes),
     /// Four `float`s.
@@ -135,14 +143,6 @@ const fn comparison(function: Option<CmpFunc>) -> FloatCompare {
     }
 }
 
-/// Refuse what no part of the lowering can translate.
-const fn check(program: &DxsoProgram) -> Result<(), AirError> {
-    if program.major < 2 {
-        return Err(AirError::Unsupported("shader model 1"));
-    }
-    Ok(())
-}
-
 /// What the signature depends on, collected before the first instruction.
 struct Usage {
     /// Bit `kind` stands for a register kind an instruction reads.
@@ -155,6 +155,8 @@ struct Usage {
     colors: u8,
     /// The highest float constant named.
     highest_constant: u16,
+    /// Whether an instruction opens a block or calls a subroutine.
+    has_flow: bool,
 }
 
 impl Usage {
@@ -164,12 +166,25 @@ impl Usage {
             writes: 0,
             colors: 0,
             highest_constant: 0,
+            has_flow: false,
         };
         for def in &program.def_constants {
             usage.highest_constant = usage.highest_constant.max(def.reg.index);
         }
         let subroutines = program.subroutines.values().flatten();
         for inst in program.instructions.iter().chain(subroutines) {
+            match inst.opcode {
+                Opcode::TexDepth | Opcode::TexM3x2Depth => {
+                    usage.writes |= 1 << RegKind::DepthOut as u32;
+                }
+                Opcode::If
+                | Opcode::Ifc
+                | Opcode::Loop
+                | Opcode::Rep
+                | Opcode::Call
+                | Opcode::CallNz => usage.has_flow = true,
+                _ => {}
+            }
             if let Some(dst) = &inst.dst {
                 usage.writes |= 1 << dst.reg.kind as u32;
                 if dst.reg.kind == RegKind::ColorOut {
@@ -261,6 +276,7 @@ impl<'a> Lowering<'a> {
             constants,
             samplers,
             interface,
+            model_one: None,
             options,
             zero,
         }
@@ -275,6 +291,9 @@ impl<'a> Lowering<'a> {
     }
 
     fn instruction(&mut self, inst: &Instruction) -> Result<(), AirError> {
+        if self.model_one.is_some() {
+            return self.instruction_of_model_1(inst);
+        }
         let mask = inst.dst.map_or(0, |dst| dst.write_mask.0);
         let value = match inst.opcode {
             Opcode::Nop | Opcode::Ret => return Ok(()),
@@ -323,6 +342,9 @@ impl<'a> Lowering<'a> {
     fn source(&mut self, reg: Register, rel: Option<RelativeAddr>) -> Result<Source, AirError> {
         let index = usize::from(reg.index);
         if let Some(rel) = rel {
+            if self.model_one.is_some() {
+                return Err(NOT_RELATIVE);
+            }
             let offset = match reg.kind {
                 RegKind::Const | RegKind::Input => self.offset(rel)?,
                 _ => return Err(NOT_RELATIVE),
@@ -362,6 +384,7 @@ impl<'a> Lowering<'a> {
                 RegKind::ColorOut if index < pixel::COLORS => {
                     Ok(Source::Floats(self.registers[TEMPS + index]))
                 }
+                RegKind::Addr => self.texture_register(index),
                 _ => inputs.source(reg, self.zero),
             },
             _ => Err(AirError::Unsupported(
@@ -411,6 +434,11 @@ impl<'a> Lowering<'a> {
         let at = usize::from(lane);
         match source {
             Source::Vector(vector) => self.builder.extract(*vector, lane),
+            Source::Clamped(vector) => {
+                let value = self.builder.extract(*vector, lane);
+                let [low, high] = [-1.0, 1.0].map(|bound| self.builder.f32(bound));
+                self.builder.call(Intrinsic::Clamp, &[value, low, high])
+            }
             Source::Vectors(vectors) => self.builder.extract(vectors[at], lane),
             Source::Floats(values) => values[at],
             Source::Splat(value) => *value,
@@ -458,6 +486,8 @@ impl<'a> Lowering<'a> {
     }
 
     /// Apply a source modifier; `divisor` is the lane `_dz` or `_dw` divides by.
+    ///
+    /// Their quotient by zero counts as one.
     fn modify(&mut self, value: Value, modifier: SrcModifier, divisor: Value) -> Value {
         let builder = &mut *self.builder;
         match modifier {
@@ -482,7 +512,12 @@ impl<'a> Lowering<'a> {
             }
             SrcModifier::X2 => self.scale(value, 2.0),
             SrcModifier::X2Neg => self.scale(value, -2.0),
-            SrcModifier::Dz | SrcModifier::Dw => builder.fdiv(value, divisor),
+            SrcModifier::Dz | SrcModifier::Dw => {
+                let is_zero = builder.fcmp(FloatCompare::Equal, divisor, self.zero);
+                let quotient = builder.fdiv(value, divisor);
+                let one = builder.f32(1.0);
+                builder.select(is_zero, one, quotient)
+            }
             SrcModifier::Abs => builder.call(Intrinsic::Abs, &[value]),
             SrcModifier::AbsNeg => {
                 let value = builder.call(Intrinsic::Abs, &[value]);
@@ -508,6 +543,7 @@ impl<'a> Lowering<'a> {
             return Ok(());
         };
         self.touch(place);
+        self.start_write(place, mask);
         for lane in lanes(mask) {
             let at = usize::from(lane);
             if dst.shift_scale != 0 {
@@ -534,7 +570,7 @@ impl<'a> Lowering<'a> {
         }
         let output = match &mut self.interface {
             Interface::Vertex(outputs) => outputs.place(reg, mask)?,
-            Interface::Pixel(_) => Some(pixel::place(reg)?),
+            Interface::Pixel(_) => Some(pixel::place(reg, self.model_one.is_some())?),
         };
         Ok(output.map(|output| TEMPS + output))
     }
@@ -609,14 +645,18 @@ impl<'a> Lowering<'a> {
     /// `texkill`: end the fragment where a lane of the mask is negative.
     ///
     /// The operand has the form of a destination, and a predicate does not
-    /// apply to it.
+    /// apply to it. Model 1 tests the first three lanes whatever the mask.
     fn kill(&mut self, inst: &Instruction) -> Result<(), AirError> {
         let dst = inst.dst.as_ref().ok_or(MISSING_OPERAND)?;
         if matches!(self.interface, Interface::Vertex(_)) {
             return Err(AirError::Unsupported("texkill in a vertex shader"));
         }
-        let mask = dst.write_mask.0;
-        let source = self.source(dst.reg, None)?;
+        let mask = if self.model_one.is_some() {
+            XYZ
+        } else {
+            dst.write_mask.0
+        };
+        let source = self.killing_register(dst.reg)?;
         let mut below = [self.zero; 4];
         let mut len = 0;
         for lane in lanes(mask) {

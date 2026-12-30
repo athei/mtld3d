@@ -9,9 +9,9 @@
 use std::fmt::Write;
 
 use mtld3d_shared::mtl::{
-    PS_ALPHA_REF_SLOT, PS_BOOL_CONST_SLOT, PS_DRAW_SLOT, PS_FLOAT_CONST_SLOT, PS_FOG_SLOT,
-    PS_INT_CONST_SLOT, PS_LOD_BIAS_SLOT, PS_SUBTEXEL_SLOT, VS_BOOL_CONST_SLOT, VS_DRAW_SLOT,
-    VS_FLOAT_CONST_SLOT, VS_INT_CONST_SLOT, VS_LOD_SLOT, VS_POS_FIXUP_SLOT,
+    PS_ALPHA_REF_SLOT, PS_BOOL_CONST_SLOT, PS_BUMP_ENV_SLOT, PS_DRAW_SLOT, PS_FLOAT_CONST_SLOT,
+    PS_FOG_SLOT, PS_INT_CONST_SLOT, PS_LOD_BIAS_SLOT, PS_SUBTEXEL_SLOT, VS_BOOL_CONST_SLOT,
+    VS_DRAW_SLOT, VS_FLOAT_CONST_SLOT, VS_INT_CONST_SLOT, VS_LOD_SLOT, VS_POS_FIXUP_SLOT,
 };
 
 use super::metal::{self, Bound, CLEAR, Draw, Image, Source, Targets, VERTEX_BYTES, bytes};
@@ -122,6 +122,8 @@ pub struct Inputs {
     pub clip: [[f32; 4]; 6],
     /// The attributes of a vertex shader, or what the varyings of a pixel shader come from.
     pub attributes: Vec<f32>,
+    /// Per stage of model 1: the bump matrix, then luminance scale and offset.
+    pub bump: [[f32; 4]; 16],
 }
 
 impl Inputs {
@@ -156,12 +158,22 @@ impl Inputs {
             attributes: (0..POINTS * VERTEX_FLOATS)
                 .map(|_| random.operand())
                 .collect(),
+            bump: std::array::from_fn(|_| random.row()),
         }
     }
 
     /// Set a float constant.
     pub fn set(&mut self, index: usize, value: [f32; 4]) {
         self.constants[LEAD + index] = value;
+    }
+
+    /// Give a texture coordinate of a pixel shader one value on the whole target.
+    ///
+    /// The two colours are coordinates 1 and 2 plus one.
+    pub fn set_coordinate(&mut self, index: usize, value: [f32; 4]) {
+        for vertex in self.attributes.chunks_mut(VERTEX_FLOATS) {
+            vertex[(3 + index) * 4..][..4].copy_from_slice(&value.map(|lane| lane - 0.25));
+        }
     }
 
     fn constants(&self, slot: u32) -> Bound {
@@ -197,6 +209,7 @@ impl Inputs {
             floats(PS_ALPHA_REF_SLOT, &[self.alpha_reference]),
             floats(PS_FOG_SLOT, self.fog.as_flattened()),
             floats(PS_LOD_BIAS_SLOT, self.lod_bias.as_flattened()),
+            floats(PS_BUMP_ENV_SLOT, self.bump.as_flattened()),
             floats(PS_SUBTEXEL_SLOT, self.subtexel.as_flattened()),
             floats(
                 PS_DRAW_SLOT,

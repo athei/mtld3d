@@ -6,17 +6,16 @@
 use super::{
     super::{
         super::{
-            ir::{Instruction, Register, SrcOperand},
+            ir::{InstrFlags, Instruction, Register, SrcOperand},
             opcode::Opcode,
         },
         AirError, FloatCompare, FunctionBuilder, Intrinsic, Options, Value,
     },
-    Interface, Lanes, Lowering, lanes, matrix_rows, operand,
+    Interface, Lanes, Lowering, XYZ, lanes, matrix_rows, operand,
 };
 
-/// The first two, three and all lanes.
+/// The first two and all lanes.
 const XY: u8 = 0b0011;
-const XYZ: u8 = 0b0111;
 const XYZW: u8 = 0b1111;
 
 /// What `rcp` and `rsq` give for zero.
@@ -111,6 +110,7 @@ impl Lowering<'_> {
                 let log = builder.call(Intrinsic::Log2, &[size]);
                 unless_tiny(builder, size, -RECIPROCAL_OF_ZERO, log)
             }),
+            Opcode::ExpP if self.program.major < 2 => self.split_power(inst, mask),
             Opcode::Exp | Opcode::ExpP => {
                 let [.., x] = self.read(inst, 0, 0b1000)?;
                 let power = self.builder.call(Intrinsic::Exp2, &[x]);
@@ -148,7 +148,7 @@ impl Lowering<'_> {
                 let [x, y] = self.factors(a[1], b[1]);
                 Ok([one, self.builder.fmul(x, y), a[2], b[3]])
             }
-            _ => Err(AirError::Unsupported("an opcode of shader model 1")),
+            _ => Err(AirError::Unsupported("an opcode of another shader model")),
         }
     }
 
@@ -229,7 +229,7 @@ impl Lowering<'_> {
         Ok(self.dot(a, b, size))
     }
 
-    fn dot(&mut self, mut a: Lanes, mut b: Lanes, size: u8) -> Value {
+    pub fn dot(&mut self, mut a: Lanes, mut b: Lanes, size: u8) -> Value {
         for lane in lanes(size) {
             let lane = usize::from(lane);
             [a[lane], b[lane]] = self.factors(a[lane], b[lane]);
@@ -266,8 +266,40 @@ impl Lowering<'_> {
         Ok(result)
     }
 
-    /// `cnd`: one lane decides for all.
+    /// `expp` of model 1: the power of the whole part, the fraction, the full power and one.
+    fn split_power(&mut self, inst: &Instruction, mask: u8) -> Result<Lanes, AirError> {
+        let one = self.builder.f32(1.0);
+        let mut result = [self.zero, self.zero, self.zero, one];
+        let [.., x] = self.read(inst, 0, 0b1000)?;
+        if mask & 0b0011 != 0 {
+            let whole = self.builder.call(Intrinsic::Floor, &[x]);
+            let power = self.builder.call(Intrinsic::Exp2, &[whole]);
+            result[0] = self.unless_infinite(power);
+            result[1] = self.builder.fsub(x, whole);
+        }
+        if mask & 0b0100 != 0 {
+            let power = self.builder.call(Intrinsic::Exp2, &[x]);
+            result[2] = self.unless_infinite(power);
+        }
+        Ok(result)
+    }
+
+    /// `cnd`: up to `ps_1_3` one lane decides for all, in `ps_1_4` each for itself.
+    ///
+    /// Up to `ps_1_3` the second instruction of a pair takes the first choice
+    /// without a test, unless it writes the last lane alone.
     fn conditional(&mut self, inst: &Instruction, mask: u8) -> Result<Lanes, AirError> {
+        if (self.program.major, self.program.minor) == (1, 4) {
+            self.builder.allow_non_finite();
+            return self.per_lane(inst, mask, |l, [condition, a, b]| {
+                let half = l.builder.f32(0.5);
+                let condition = l.builder.fcmp(FloatCompare::Greater, condition, half);
+                l.builder.select(condition, a, b)
+            });
+        }
+        if inst.flags.contains(InstrFlags::COISSUE) && mask != 0b1000 {
+            return self.read(inst, 1, mask);
+        }
         let [condition, ..] = self.read(inst, 0, 1)?;
         let a = self.read(inst, 1, mask)?;
         let b = self.read(inst, 2, mask)?;

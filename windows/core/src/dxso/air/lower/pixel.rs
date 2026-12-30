@@ -10,7 +10,7 @@ use super::{
         AirError, Argument, Buffer, FloatCompare, FunctionBuilder, Intrinsic, Output, Stage,
         TextureKind, Value,
     },
-    FILE, Interface, Lanes, Lowering, Source, TEMPS, Usage, Workspace, check,
+    FILE, Interface, Lanes, Lowering, Source, TEMPS, Usage, Workspace,
     constants::{Buffers, Constants},
     lanes,
     linkage::{
@@ -18,6 +18,7 @@ use super::{
     },
     load_row,
     sample::{self, Read, Samplers, Tables},
+    sm1::ModelOne,
     vertex::{member, zero_vector},
 };
 use crate::dxso::LOG_TARGET;
@@ -25,15 +26,17 @@ use crate::dxso::LOG_TARGET;
 /// Render targets a pixel shader writes.
 pub const COLORS: usize = 4;
 /// The place of the depth, behind the colours.
-const DEPTH: usize = COLORS;
+pub const DEPTH: usize = COLORS;
+/// The place of the first texture register of model 1, behind the depth.
+pub const TEXTURES: usize = DEPTH + 1;
 
 /// Texture coordinates a point sprite replaces.
 const SPRITE_COORDINATES: usize = 8;
 
 /// The registers of a pixel shader that no declaration of an input names.
 pub struct Inputs {
-    /// The texture coordinates, which `ps_2_0` reads by number.
-    coordinates: [Value; FILE],
+    /// The texture coordinates, which the models before 3 read by number.
+    pub coordinates: [Value; FILE],
     /// The position of the pixel, where the shader declares it.
     position: Option<Value>,
     /// What scales the position to the size the application asked for.
@@ -53,6 +56,8 @@ struct Varyings {
 }
 
 /// Translate a pixel shader for a variant.
+///
+/// The colour of model 1 is what its first temporary holds at the end.
 pub fn lower<'a>(
     workspace: Workspace<'a>,
     program: &'a DxsoProgram,
@@ -61,10 +66,13 @@ pub fn lower<'a>(
     if program.shader_type != ShaderType::Pixel {
         return Err(AirError::Unsupported("a vertex shader as pixel stage"));
     }
-    check(program)?;
     let usage = Usage::of(program);
     if usage.colors >> COLORS != 0 {
         return Err(NOT_WRITABLE);
+    }
+    let is_model_one = program.major < 2;
+    if is_model_one && usage.has_flow {
+        return Err(AirError::Unsupported("flow control in ps_1_x"));
     }
     let has = |flag| variant.flags.contains(flag);
     let slots = sample::declared(program)?;
@@ -94,6 +102,7 @@ pub fn lower<'a>(
     };
     let is_scaled = declares_position && has(VariantFlags::VPOS_SCALE);
     let scale = buffer(is_scaled, Buffer::PsDraw);
+    let bump = buffer(is_model_one && program.uses_bump_env(), Buffer::BumpEnv);
     let int = buffer(usage.reads(RegKind::ConstInt), Buffer::PsInt);
     let bool = buffer(usage.reads(RegKind::ConstBool), Buffer::PsBool);
     let slots = sample::declare(builder, slots, |slot| bound(variant, slot));
@@ -123,7 +132,14 @@ pub fn lower<'a>(
     let samplers = Samplers { slots, tables };
     let mut lowering = Lowering::new(workspace, program, constants, samplers, interface);
     lowering.inputs = inputs;
+    lowering.model_one = is_model_one.then(|| {
+        let projected = u16::from(variant.tt_projected_mask) & !variant.cube_sampler_mask;
+        ModelOne::new(program.minor, projected, bump)
+    });
     lowering.body()?;
+    if is_model_one {
+        lowering.registers[TEMPS] = lowering.registers[0];
+    }
     if let Some(reference) = alpha_reference {
         lowering.test_alpha(variant.alpha_func, reference);
     }
@@ -289,7 +305,6 @@ impl Inputs {
     pub fn source(&self, reg: Register, zero: Value) -> Result<Source, AirError> {
         let index = usize::from(reg.index);
         match (reg.kind, index) {
-            (RegKind::Addr, 0..FILE) => Ok(Source::Vector(self.coordinates[index])),
             (RegKind::MiscType, _) => {
                 let value = match index {
                     0 => self.position.map(|center| Source::PixelPosition {
@@ -316,11 +331,12 @@ impl Inputs {
 const NOT_WRITABLE: AirError = AirError::Unsupported("a register a pixel shader cannot write");
 
 /// The place of an output register.
-pub const fn place(reg: Register) -> Result<usize, AirError> {
+pub const fn place(reg: Register, is_model_one: bool) -> Result<usize, AirError> {
     let index = reg.index as usize;
     match reg.kind {
         RegKind::ColorOut if index < COLORS => Ok(index),
         RegKind::DepthOut => Ok(DEPTH),
+        RegKind::Addr if is_model_one && index < FILE => Ok(TEXTURES + index),
         _ => Err(NOT_WRITABLE),
     }
 }

@@ -1,0 +1,560 @@
+//! Arithmetic, constants, modifiers and pairs of shader model 1.
+//!
+//! The expected numbers are what D3D9 defines, not what the twin draws.
+
+use super::{
+    program::{
+        ADD, CMP, CND, DP3, DST, EXPP, LIT, LOGP, LRP, M4X4, MAD, MOV, MUL, PAIRED, PHASE, SUB,
+        TEXCOORD, a, od, ot, r, raster,
+    },
+    *,
+};
+use crate::dxso::air::tests::metal::CLEAR;
+
+const RGB: u32 = 0b0111;
+const ALPHA: u32 = 0b1000;
+/// The source modifiers of `ps_1_x` by number.
+const BIAS: u32 = 2;
+const BIAS_NEGATED: u32 = 3;
+const SIGNED: u32 = 4;
+const SIGNED_NEGATED: u32 = 5;
+const INVERTED: u32 = 6;
+const TWICE: u32 = 7;
+const TWICE_NEGATED: u32 = 8;
+const BY_Z: u32 = 9;
+const BY_W: u32 = 10;
+/// The destination shifts by the bits of their token.
+const SHIFTS: [(u32, f32); 7] = [
+    (0, 1.0),
+    (1, 2.0),
+    (2, 4.0),
+    (3, 8.0),
+    (15, 0.5),
+    (14, 0.25),
+    (13, 0.125),
+];
+
+/// Constants within the range `ps_1_x` has.
+const ROWS: [[f32; 4]; 4] = [
+    [0.25, 0.75, 1.0, -0.5],
+    [0.5, -0.25, 0.125, 1.0],
+    [-1.0, 0.625, 0.375, 0.25],
+    [0.875, 0.0, -0.75, 0.5],
+];
+
+fn rows() -> Inputs {
+    let mut inputs = Inputs::new(1);
+    for (index, row) in ROWS.into_iter().enumerate() {
+        inputs.set(index, row);
+    }
+    inputs
+}
+
+/// The first pixel, equal in both shaders; `None` without a Metal device.
+fn drawn(name: &str, program: &Program, inputs: &Inputs) -> Option<[f32; 4]> {
+    let targets = agree(name, &program.parse(), VariantKey::default(), inputs)?;
+    Some(targets[0][0])
+}
+
+/// The first pixel of the AIR shader, for results the twin does not have.
+fn drawn_by_air(name: &str, program: &Program, inputs: &Inputs) -> Option<[f32; 4]> {
+    let variant = VariantKey::default();
+    let comparison = scene::compare_pixel(&mut Emitter::new(), &program.parse(), variant, inputs);
+    let comparison = comparison.unwrap_or_else(|error| panic!("{name}: {error:?}"))?;
+    Some(comparison.air[0][0])
+}
+
+#[test]
+fn the_colour_is_the_first_temporary() {
+    let program =
+        Program::pixel_1(1)
+            .op(MOV, r(1).all(), &[c(1).read()])
+            .op(MOV, r(0).all(), &[c(0).read()]);
+    let Some(color) = drawn("r0", &program, &rows()) else {
+        return;
+    };
+    assert_close("r0", color, ROWS[0]);
+}
+
+/// Alpha test and fog see `r0` too.
+#[test]
+fn the_variant_works_on_the_first_temporary() {
+    let mut inputs = rows();
+    inputs.alpha_reference = 0.5;
+    inputs.fog = [[0.5; 4], [0.0, 1.0, 0.0, 0.0]];
+    for (alpha, is_drawn) in [(0.25, false), (0.75, true)] {
+        inputs.set(0, [1.0, 0.0, 0.25, alpha]);
+        let program = Program::pixel_1(1).op(MOV, r(0).all(), &[c(0).read()]);
+        let variant = VariantKey {
+            alpha_func: 5,
+            fog_table_mode: 3,
+            ..VariantKey::default()
+        };
+        let mut emitter = Emitter::new();
+        let comparison = scene::compare_pixel(&mut emitter, &program.parse(), variant, &inputs);
+        let Some(comparison) = comparison.expect("AIR") else {
+            return;
+        };
+        assert_eq!(comparison.agreement().different, 0, "alpha {alpha}");
+        let pixel = comparison.air[0][0];
+        assert_eq!(
+            pixel[3].to_bits() != CLEAR.to_bits(),
+            is_drawn,
+            "alpha {alpha}"
+        );
+    }
+}
+
+/// `ps_1_x` has constants from -1 to 1, whether set or defined.
+#[test]
+fn pixel_constants_are_clamped() {
+    let mut inputs = rows();
+    inputs.set(0, [3.0, -2.0, 0.5, -1.0]);
+    for minor in 1..=4 {
+        for (name, program) in [
+            ("set", Program::pixel_1(minor)),
+            (
+                "defined",
+                Program::pixel_1(minor).define(0, [3.0, -2.0, 0.5, -1.0]),
+            ),
+        ] {
+            let program = program.op(MOV, r(0).all(), &[c(0).read()]);
+            let Some(color) = drawn(name, &program, &inputs) else {
+                return;
+            };
+            assert_close(name, color, [1.0, -1.0, 0.5, -1.0]);
+        }
+    }
+    let program = Program::pixel(2).op(MOV, oc(0).all(), &[c(0).read()]);
+    let Some(color) = drawn("ps_2_0", &program, &inputs) else {
+        return;
+    };
+    assert_close("ps_2_0", color, [3.0, -2.0, 0.5, -1.0]);
+}
+
+/// A shift multiplies first and `_sat` limits the product.
+#[test]
+fn destinations_shift_and_then_saturate() {
+    let inputs = rows();
+    for (bits, factor) in SHIFTS {
+        let name = format!("shift {bits}");
+        let program = Program::pixel_1(4).op(MOV, r(0).all().shift(bits), &[c(0).read()]);
+        let Some(color) = drawn(&name, &program, &inputs) else {
+            return;
+        };
+        assert_close(&name, color, ROWS[0].map(|lane| lane * factor));
+        let dst = r(0).all().shift(bits).saturate();
+        let program = Program::pixel_1(4).op(MOV, dst, &[c(0).read()]);
+        let Some(color) = drawn(&name, &program, &inputs) else {
+            return;
+        };
+        let expected = ROWS[0].map(|lane| (lane * factor).clamp(0.0, 1.0));
+        assert_close(&name, color, expected);
+    }
+}
+
+/// The negation comes last.
+#[test]
+fn sources_have_their_modifiers() {
+    let cases: [(u32, [f32; 4]); 9] = [
+        (0, [0.25, 0.75, 1.0, -0.5]),
+        (1, [-0.25, -0.75, -1.0, 0.5]),
+        (BIAS, [-0.25, 0.25, 0.5, -1.0]),
+        (BIAS_NEGATED, [0.25, -0.25, -0.5, 1.0]),
+        (SIGNED, [-0.5, 0.5, 1.0, -2.0]),
+        (SIGNED_NEGATED, [0.5, -0.5, -1.0, 2.0]),
+        (INVERTED, [0.75, 0.25, 0.0, 1.5]),
+        (TWICE, [0.5, 1.5, 2.0, -1.0]),
+        (TWICE_NEGATED, [-0.5, -1.5, -2.0, 1.0]),
+    ];
+    for (number, expected) in cases {
+        let name = format!("modifier {number}");
+        let program = Program::pixel_1(4).op(MOV, r(1).all(), &[c(0).read()]).op(
+            MOV,
+            r(0).all(),
+            &[r(1).read().modifier(number)],
+        );
+        let Some(color) = drawn(&name, &program, &rows()) else {
+            return;
+        };
+        assert_close(&name, color, expected);
+    }
+}
+
+/// `_dz` and `_dw` divide by a lane, and a quotient by zero is one.
+#[test]
+fn a_coordinate_divides_by_its_third_or_last_lane() {
+    let mut inputs = rows();
+    let program = |modifier, swizzle| {
+        Program::pixel_1(4).op(MOV, r(0).all(), &[c(1).read()]).op(
+            TEXCOORD,
+            r(0).write(0b0011),
+            &[a(0).swizzle(swizzle).modifier(modifier)],
+        )
+    };
+    let [by_z, by_w] = [program(BY_Z, [0, 1, 2, 2]), program(BY_W, [0, 1, 3, 3])];
+    inputs.set_coordinate(0, [1.0, -3.0, 2.0, 4.0]);
+    let Some(color) = drawn("_dz", &by_z, &inputs) else {
+        return;
+    };
+    assert_close("_dz", color, [0.5, -1.5, 0.125, 1.0]);
+    let Some(color) = drawn("_dw", &by_w, &inputs) else {
+        return;
+    };
+    assert_close("_dw", color, [0.25, -0.75, 0.125, 1.0]);
+    inputs.set_coordinate(0, [2.0, -3.0, 0.0, 4.0]);
+    let Some(color) = drawn_by_air("_dz of zero", &by_z, &inputs) else {
+        return;
+    };
+    assert_close("_dz of zero", color, [1.0, 1.0, 0.125, 1.0]);
+    inputs.set_coordinate(0, [2.0, -3.0, 4.0, 0.0]);
+    let Some(color) = drawn_by_air("_dw of zero", &by_w, &inputs) else {
+        return;
+    };
+    assert_close("_dw of zero", color, [1.0, 1.0, 0.125, 1.0]);
+}
+
+/// Up to `ps_1_3` the alpha of `r0` decides for all lanes, and one half is not above one half.
+#[test]
+fn cnd_tests_one_lane_before_ps_1_4() {
+    for minor in 1..=3 {
+        for (condition, expected) in [(0.75, ROWS[1]), (0.5, ROWS[2]), (0.25, ROWS[2])] {
+            let mut inputs = rows();
+            inputs.set(3, [1.0, 0.0, 1.0, condition]);
+            let name = format!("ps_1_{minor}, {condition}");
+            let program = Program::pixel_1(minor)
+                .op(MOV, r(0).all(), &[c(3).read()])
+                .op(CND, r(0).all(), &[r(0).lane(3), c(1).read(), c(2).read()]);
+            let Some(color) = drawn(&name, &program, &inputs) else {
+                return;
+            };
+            assert_close(&name, color, expected);
+        }
+    }
+}
+
+#[test]
+fn cnd_tests_every_lane_in_ps_1_4() {
+    let mut inputs = rows();
+    inputs.set(3, [0.75, 0.5, 0.25, 1.0]);
+    let program = Program::pixel_1(4).op(CND, r(0).all(), &[c(3).read(), c(1).read(), c(2).read()]);
+    let Some(color) = drawn("ps_1_4", &program, &inputs) else {
+        return;
+    };
+    assert_close("ps_1_4", color, [0.5, 0.625, 0.375, 1.0]);
+}
+
+/// A paired `cnd` that writes a colour takes its first choice, one that writes alpha tests.
+#[test]
+fn a_paired_cnd_tests_only_for_alpha() {
+    let mut inputs = rows();
+    inputs.set(3, [0.0; 4]);
+    let choice = [r(0).lane(3), c(1).read(), c(2).read()];
+    let start = || Program::pixel_1(1).op(MOV, r(0).all(), &[c(3).read()]);
+    let color_second = start().op(MOV, r(0).write(ALPHA), &[c(0).read()]).op(
+        CND | PAIRED,
+        r(0).write(RGB),
+        &choice,
+    );
+    let Some(color) = drawn("colour", &color_second, &inputs) else {
+        return;
+    };
+    assert_close("colour", color, [0.5, -0.25, 0.125, -0.5]);
+    let alpha_second = start().op(MOV, r(0).write(RGB), &[c(0).read()]).op(
+        CND | PAIRED,
+        r(0).write(ALPHA),
+        &choice,
+    );
+    let Some(color) = drawn("alpha", &alpha_second, &inputs) else {
+        return;
+    };
+    assert_close("alpha", color, [0.25, 0.75, 1.0, 0.25]);
+}
+
+#[test]
+fn cmp_takes_the_first_choice_from_zero_on() {
+    let mut inputs = rows();
+    inputs.set(3, [0.5, 0.0, -0.25, -0.0]);
+    for minor in 2..=4 {
+        let program =
+            Program::pixel_1(minor).op(CMP, r(0).all(), &[c(3).read(), c(1).read(), c(2).read()]);
+        let Some(color) = drawn("cmp", &program, &inputs) else {
+            return;
+        };
+        assert_close("cmp", color, [0.5, -0.25, 0.375, 1.0]);
+    }
+}
+
+/// Both instructions of a pair read what the registers held before the pair.
+#[test]
+fn a_pair_reads_before_it_writes() {
+    let start = |minor| {
+        Program::pixel_1(minor)
+            .op(MOV, r(0).all(), &[c(0).read()])
+            .op(MOV, r(1).all(), &[c(1).read()])
+    };
+    for minor in 1..=4 {
+        let colour_first = |second| {
+            start(minor)
+                .op(ADD, r(0).write(RGB), &[r(0).read(), r(1).read()])
+                .op(second, r(0).write(ALPHA), &[r(0).lane(2)])
+        };
+        let Some(color) = drawn_by_air("alpha second", &colour_first(MOV | PAIRED), &rows()) else {
+            return;
+        };
+        assert_close("alpha second", color, [0.75, 0.5, 1.125, 1.0]);
+        let Some(color) = drawn("no pair", &colour_first(MOV), &rows()) else {
+            return;
+        };
+        assert_close("no pair", color, [0.75, 0.5, 1.125, 1.125]);
+        let alpha_first = start(minor).op(MOV, r(0).write(ALPHA), &[r(1).read()]).op(
+            MUL | PAIRED,
+            r(0).write(RGB),
+            &[r(0).lane(3), r(1).read()],
+        );
+        let Some(color) = drawn_by_air("colour second", &alpha_first, &rows()) else {
+            return;
+        };
+        assert_close("colour second", color, [-0.25, 0.125, -0.0625, 1.0]);
+    }
+}
+
+/// The write of the first instruction stays where the second writes another register.
+#[test]
+fn a_pair_can_write_two_registers() {
+    let program = Program::pixel_1(1)
+        .op(MOV, r(0).all(), &[c(0).read()])
+        .op(MOV, r(1).all(), &[c(1).read()])
+        .op(MOV, r(1).write(RGB), &[c(2).read()])
+        .op(MOV | PAIRED, r(0).write(ALPHA), &[r(1).read()])
+        .op(ADD, r(0).write(RGB), &[r(0).read(), r(1).read()]);
+    let Some(color) = drawn("two registers", &program, &rows()) else {
+        return;
+    };
+    assert_close("two registers", color, [-0.75, 1.375, 1.375, 1.0]);
+}
+
+/// A texture register keeps the lanes of its coordinate a write leaves out.
+#[test]
+fn a_texture_register_is_a_register() {
+    let mut inputs = rows();
+    inputs.set_coordinate(0, [0.5, 0.25, 0.75, 0.125]);
+    let start = |mask| {
+        Program::pixel_1(1)
+            .op(MOV, a(0).write(mask), &[c(1).read()])
+            .op(MOV, r(0).all(), &[a(0).read()])
+    };
+    for (mask, expected) in [
+        (0b1111, ROWS[1]),
+        (RGB, [0.5, -0.25, 0.125, 0.125]),
+        (ALPHA, [0.5, 0.25, 0.75, 1.0]),
+    ] {
+        let Some(color) = drawn("tN", &start(mask), &inputs) else {
+            return;
+        };
+        assert_close("tN", color, expected);
+    }
+}
+
+#[test]
+fn the_arithmetic_is_that_of_the_later_models() {
+    let [x, y, z] = [c(0).read(), c(1).read(), c(2).read()];
+    let cases: [(&str, u32, &[Src], [f32; 4]); 6] = [
+        ("add", ADD, &[x, y], [0.75, 0.5, 1.125, 0.5]),
+        ("sub", SUB, &[x, y], [-0.25, 1.0, 0.875, -1.5]),
+        ("mul", MUL, &[x, y], [0.125, -0.1875, 0.125, -0.5]),
+        ("mad", MAD, &[x, y, z], [-0.875, 0.4375, 0.5, -0.25]),
+        ("lrp", LRP, &[x, y, z], [-0.625, -0.031_25, 0.125, -0.125]),
+        ("dp3", DP3, &[x, y], [0.0625; 4]),
+    ];
+    for (name, opcode, sources, expected) in cases {
+        let program = Program::pixel_1(4).op(opcode, r(0).all(), sources);
+        let Some(color) = drawn(name, &program, &rows()) else {
+            return;
+        };
+        assert_close(name, color, expected);
+    }
+}
+
+/// `phase` separates two parts of a shader and changes no register.
+#[test]
+fn phase_keeps_the_registers() {
+    let program = Program::pixel_1(4)
+        .op(MOV, r(0).all(), &[c(0).read()])
+        .op(MOV, r(1).all(), &[c(1).read()])
+        .bare(PHASE, &[])
+        .op(ADD, r(0).all(), &[r(0).read(), r(1).read()]);
+    let Some(color) = drawn("phase", &program, &rows()) else {
+        return;
+    };
+    assert_close("phase", color, [0.75, 0.5, 1.125, 0.5]);
+}
+
+/// The colours of the vertex shader are inputs by number.
+#[test]
+fn the_inputs_are_the_two_colours() {
+    let mut inputs = rows();
+    inputs.set_coordinate(1, [-0.5, -0.25, -0.75, -0.125]);
+    inputs.set_coordinate(2, [-0.875, -0.625, -1.0, 0.0]);
+    let program = Program::pixel_1(1).op(SUB, r(0).all(), &[v(0).read(), v(1).read()]);
+    let Some(color) = drawn("v0 - v1", &program, &inputs) else {
+        return;
+    };
+    assert_close("v0 - v1", color, [0.375, 0.375, 0.25, -0.125]);
+}
+
+/// A `vs_1_1` prologue that places its vertices.
+fn vertex() -> Program {
+    Program::vertex(1)
+        .declare(DeclUsage::Position, 0, v(0).all())
+        .op(MOV, raster(0).all(), &[v(0).read()])
+}
+
+/// The number of a varying in the order the stage between shows them.
+const FIRST_COORDINATE: usize = 2;
+const FIRST_COLOR: usize = 18;
+const FOG: usize = 20;
+
+/// A varying of the first point, equal in both shaders; `None` without a Metal device.
+fn returned(name: &str, program: &Program, number: usize, inputs: &Inputs) -> Option<[f32; 4]> {
+    agree_vertex(name, &program.parse(), PLAIN, inputs).map(|targets| varying(&targets, number))
+}
+
+/// A varying of the first point.
+fn varying(targets: &Pixels, number: usize) -> [f32; 4] {
+    let is_drawn = |pixel: &&[f32; 4]| pixel[0].to_bits() != CLEAR.to_bits();
+    let mut column = targets[number % 4].iter().skip(number / 4).step_by(8);
+    *column.find(is_drawn).expect("a point")
+}
+
+/// `mov` to the address register rounds down.
+#[test]
+fn an_address_is_rounded_down() {
+    let mut inputs = rows();
+    for (row, number) in (0..64_u16).map(|row| (usize::from(row), f32::from(row))) {
+        inputs.set(row, [number; 4]);
+    }
+    for (index, row) in [
+        (1.75, 21.0),
+        (1.5, 21.0),
+        (-0.25, 19.0),
+        (-1.5, 18.0),
+        (3.0, 23.0),
+    ] {
+        inputs.set(0, [index; 4]);
+        let program = vertex().op(MOV, a(0).write(1), &[c(0).read()]).op(
+            MOV,
+            ot(0).all(),
+            &[c(20).relative_in_model_1()],
+        );
+        let Some(result) = returned("a0", &program, FIRST_COORDINATE, &inputs) else {
+            return;
+        };
+        assert_close(&format!("a0 = {index}"), result, [row; 4]);
+    }
+}
+
+#[test]
+fn vertex_opcodes_have_their_model_1_results() {
+    let mut inputs = rows();
+    inputs.set(4, [2.5, -1.25, 8.0, 200.0]);
+    inputs.set(5, [0.5, 0.25, 4.0, 3.0]);
+    inputs.set(6, [2.0, 3.0, 0.5, -1.0]);
+    let cases: [(&str, u32, &[Src], [f32; 4]); 8] = [
+        ("expp", EXPP, &[c(4).lane(0)], [4.0, 0.5, 5.656_854, 1.0]),
+        (
+            "expp negative",
+            EXPP,
+            &[c(4).lane(1)],
+            [0.25, 0.75, 0.420_448_2, 1.0],
+        ),
+        ("logp", LOGP, &[c(4).lane(2)], [3.0; 4]),
+        ("logp negative", LOGP, &[c(4).lane(1)], [0.321_928_1; 4]),
+        ("lit", LIT, &[c(5).read()], [1.0, 0.5, 0.015_625, 1.0]),
+        (
+            "dst",
+            DST,
+            &[c(5).read(), c(6).read()],
+            [1.0, 0.75, 4.0, -1.0],
+        ),
+        ("not clamped", MOV, &[c(4).read()], [2.5, -1.25, 8.0, 200.0]),
+        (
+            "m4x4",
+            M4X4,
+            &[c(6).read(), c(0).read()],
+            [3.75, -0.6875, -0.1875, 0.875],
+        ),
+    ];
+    for (name, opcode, sources, expected) in cases {
+        let program = vertex().op(opcode, ot(0).all(), sources);
+        let Some(result) = returned(name, &program, FIRST_COORDINATE, &inputs) else {
+            return;
+        };
+        assert_close(name, result, expected);
+    }
+}
+
+/// A power above every number is finite, as with `exp` of the later models.
+#[test]
+fn expp_overflows_to_a_finite_number() {
+    let mut inputs = rows();
+    inputs.set(4, [200.25; 4]);
+    let program = vertex().op(EXPP, ot(0).all(), &[c(4).lane(0)]);
+    let mut emitter = Emitter::new();
+    let comparison = scene::compare_vertex(&mut emitter, &program.parse(), PLAIN, &inputs);
+    let Some(comparison) = comparison.expect("AIR") else {
+        return;
+    };
+    let result = varying(&comparison.air, FIRST_COORDINATE);
+    assert_close("expp", result, [1e19, 0.25, 1e19, 1.0]);
+}
+
+#[test]
+fn expp_computes_the_lanes_of_its_mask() {
+    let mut inputs = rows();
+    inputs.set(4, [2.5; 4]);
+    let expected = [4.0, 0.5, 5.656_854, 1.0];
+    for lane in 0..4 {
+        let program = vertex()
+            .op(MOV, r(0).all(), &[c(0).read()])
+            .op(EXPP, r(0).write(1 << lane), &[c(4).lane(0)])
+            .op(MOV, ot(0).all(), &[r(0).read()]);
+        let Some(result) = returned("expp", &program, FIRST_COORDINATE, &inputs) else {
+            return;
+        };
+        let mut row = ROWS[0];
+        row[lane] = expected[lane];
+        assert_close(&format!("expp lane {lane}"), result, row);
+    }
+}
+
+/// The colours are limited to zero and one; without a write the first is white.
+#[test]
+fn vertex_outputs_have_limits_and_defaults() {
+    let mut inputs = rows();
+    inputs.set(4, [3.0, -1.0, 0.5, 2.0]);
+    let program = vertex()
+        .op(MOV, od(0).all(), &[c(4).read()])
+        .op(MOV, raster(1).write(1), &[c(5).lane(0)])
+        .op(MOV, ot(0).write(0b0011), &[c(4).read()]);
+    let limited = [1.0, 0.0, 0.5, 1.0];
+    inputs.set(5, [0.375; 4]);
+    for (name, program, number, expected) in [
+        ("oD0", &program, FIRST_COLOR, limited),
+        ("oD0 unwritten", &vertex(), FIRST_COLOR, [1.0; 4]),
+        ("oD1 unwritten", &vertex(), FIRST_COLOR + 1, [0.0; 4]),
+    ] {
+        let Some(result) = returned(name, program, number, &inputs) else {
+            return;
+        };
+        assert_close(name, result, expected);
+    }
+    let Some([x, y, ..]) = returned("oT0", &program, FIRST_COORDINATE, &inputs) else {
+        return;
+    };
+    assert!(is_close(x, 3.0) && is_close(y, -1.0), "oT0 {x}, {y}");
+    let Some([factor, ..]) = returned("oFog", &program, FOG, &inputs) else {
+        return;
+    };
+    assert!(is_close(factor, 0.375), "oFog {factor}");
+}

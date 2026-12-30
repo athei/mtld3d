@@ -28,6 +28,8 @@ pub struct Constants<'a> {
     definitions: [u32; INDEXED],
     /// The last register a relative read reaches in the buffer.
     last_row: u32,
+    /// Whether every constant counts as -1 to 1, as in a pixel shader of model 1.
+    is_clamped: bool,
 }
 
 /// A row of the float file at an index only the GPU knows.
@@ -60,6 +62,7 @@ impl<'a> Constants<'a> {
             buffers,
             definitions,
             last_row: rows - 1,
+            is_clamped: program.shader_type == ShaderType::Pixel && program.major < 2,
         }
     }
 
@@ -75,10 +78,19 @@ impl<'a> Constants<'a> {
 
     /// Float register `index`.
     pub fn float(&self, builder: &mut FunctionBuilder, index: u16) -> Source {
-        self.definition(index).map_or_else(
-            || Source::Vector(load_row(builder, self.buffers.float, index)),
-            |def| Source::Row(def.value),
-        )
+        if let Some(def) = self.definition(index) {
+            return Source::Row(if self.is_clamped {
+                def.value.map(|lane| lane.clamp(-1.0, 1.0))
+            } else {
+                def.value
+            });
+        }
+        let row = load_row(builder, self.buffers.float, index);
+        if self.is_clamped {
+            Source::Clamped(row)
+        } else {
+            Source::Vector(row)
+        }
     }
 
     /// The float register `offset` past register `base`.
