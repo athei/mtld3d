@@ -5,7 +5,6 @@
 
 use std::collections::BTreeMap;
 
-use super::super::generator;
 use crate::dxso::{
     DxsoProgram, RegKind, ShaderType,
     ir::{InstrFlags, Instruction, Register, SrcOperand},
@@ -39,23 +38,6 @@ struct Written<'a> {
     blocks: Vec<Block>,
 }
 
-/// Whether a shader without a loop, or with one that has a visible result, is left.
-///
-/// Metal's compiler gets the others wrong, see [`generator`].
-fn shows_its_rounds(program: &DxsoProgram) -> bool {
-    let mut all = program.all_instructions();
-    let has_loop = all.any(|next| matches!(next.opcode, Opcode::Loop | Opcode::Rep));
-    let is_rounds = |register: Register| {
-        register.kind == RegKind::Temp && u32::from(register.index) == generator::ROUNDS
-    };
-    let mut main = program.instructions.iter();
-    !has_loop
-        || main.any(|next| {
-            next.srcs.iter().any(|operand| is_rounds(operand.reg))
-                && next.dst.is_some_and(|dst| !is_rounds(dst.reg))
-        })
-}
-
 /// Whether every register is written before it is read, and the first output at all.
 pub fn is_valid(program: &DxsoProgram) -> bool {
     let mut written = Written {
@@ -75,10 +57,7 @@ pub fn is_valid(program: &DxsoProgram) -> bool {
         let mut written = written.clone();
         body.iter().all(|next| written.step(next))
     };
-    is_main_valid
-        && shows_its_rounds(program)
-        && written.has((first, 0), ALL)
-        && program.subroutines.values().all(is_valid)
+    is_main_valid && written.has((first, 0), ALL) && program.subroutines.values().all(is_valid)
 }
 
 impl Written<'_> {

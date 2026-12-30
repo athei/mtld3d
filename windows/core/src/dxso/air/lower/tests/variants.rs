@@ -125,6 +125,33 @@ fn linear_fog_without_a_range_is_a_step() {
     assert_close("the step itself", targets[0][0], [0.25, 0.25, 0.25, 0.5]);
 }
 
+/// The step does not come from the division, which has no defined result without a range.
+///
+/// This GPU clamps its infinities and its NaN to the values of the step, so
+/// no draw tells the two apart; the module does.
+#[test]
+fn linear_fog_asks_whether_it_has_a_range() {
+    let program = Program::pixel(3).op(MOV, oc(0).all(), &[c(0).read()]);
+    let program = program.parse();
+    for (fog_table_mode, is_asked) in [(1, false), (2, false), (3, true)] {
+        let variant = VariantKey {
+            fog_table_mode,
+            ..VariantKey::default()
+        };
+        let mut emitter = Emitter::new();
+        let module = emitter.pixel(&program, variant).expect("AIR");
+        let body = Module::new(module.bytes()).body();
+        let compared = body.iter().find(|line| line.contains(" oeq "));
+        let is_used = compared.is_some_and(|line| {
+            let (condition, _) = line.split_once(" = ").expect("a comparison has a result");
+            let condition = format!(" {condition}, ");
+            let mut choices = body.iter().filter(|line| line.contains(" select "));
+            choices.any(|line| line.contains(&condition))
+        });
+        assert_eq!(is_used, is_asked, "table fog {fog_table_mode}: {body:#?}");
+    }
+}
+
 /// Without the alpha test the renderer binds no reference.
 #[test]
 fn only_an_alpha_test_reads_the_reference() {

@@ -5,7 +5,8 @@
 //! cost no record, and a lane nothing wrote holds the value D3D9 gives it.
 //! What a stage reads and returns is in [`mod@vertex`] and [`mod@pixel`], the opcodes
 //! are in [`alu`] and [`sample`], flow control is in [`mod@flow`], the constant
-//! files are in [`constants`], and what only `ps_1_x` has is in [`sm1`].
+//! files are in [`constants`], what only `ps_1_x` has is in [`sm1`], and the
+//! derivatives of the inputs are in [`slopes`].
 //!
 //! A shader this module cannot translate is an error that names the cause.
 //! That includes bytecode no compiler writes, such as a register past the end
@@ -17,12 +18,14 @@ mod flow;
 mod linkage;
 mod pixel;
 mod sample;
+mod slopes;
 mod sm1;
 mod vertex;
 
 use constants::{Constants, Overlay};
 pub use flow::Flow;
 pub use pixel::lower as pixel;
+use slopes::{Candidates, Slopes};
 use sm1::ModelOne;
 pub use vertex::lower as vertex;
 
@@ -82,10 +85,14 @@ struct Lowering<'a> {
     model_one: Option<ModelOne>,
     options: Options,
     zero: Value,
-    /// The number of the first round of a loop whose count the draw gives.
+    /// The number of the first round of a loop Metal must not unroll.
     ///
     /// Always zero, but made by [`hidden_zero`] in a shader with such a loop.
+    /// Those are the loops whose count the draw gives, and the ones that write
+    /// the address register.
     first_round: Value,
+    /// The derivatives a block with a varying condition may need.
+    slopes: Slopes,
 }
 
 /// The registers only one stage has.
@@ -155,6 +162,10 @@ struct Usage {
     has_flow: bool,
     /// The loops whose number of rounds the draw gives.
     counted_loops: usize,
+    /// The loops whose number of rounds the shader defines.
+    defined_loops: usize,
+    /// The inputs whose derivatives an instruction inside a block takes.
+    candidates: Candidates,
 }
 
 impl Usage {
@@ -166,12 +177,28 @@ impl Usage {
             highest_constant: 0,
             has_flow: false,
             counted_loops: 0,
+            defined_loops: 0,
+            candidates: Candidates::default(),
         };
         for def in &program.def_constants {
             usage.highest_constant = usage.highest_constant.max(def.reg.index);
         }
+        // A call may be inside a block, so every subroutine counts as inside.
+        let mut depth = 0_i32;
+        let main = program.instructions.iter().map(|inst| (0, inst));
         let subroutines = program.subroutines.values().flatten();
-        for inst in program.instructions.iter().chain(subroutines) {
+        for (outer, inst) in main.chain(subroutines.map(|inst| (1, inst))) {
+            match inst.opcode {
+                Opcode::TexLd | Opcode::Dsx | Opcode::Dsy if depth + outer > 0 => {
+                    usage.candidates.add(inst, program.major);
+                }
+                _ => {}
+            }
+            match inst.opcode {
+                Opcode::If | Opcode::Ifc | Opcode::Loop | Opcode::Rep => depth += 1,
+                Opcode::EndIf | Opcode::EndLoop | Opcode::EndRep => depth -= 1,
+                _ => {}
+            }
             match inst.opcode {
                 Opcode::TexDepth | Opcode::TexM3x2Depth => {
                     usage.writes |= 1 << RegKind::DepthOut as u32;
@@ -213,15 +240,14 @@ impl Usage {
                     }
                     _ => false,
                 };
+                let is_count = src.reg.kind == RegKind::ConstInt
+                    && matches!(inst.opcode, Opcode::Loop | Opcode::Rep);
                 if is_defined {
+                    usage.defined_loops += usize::from(is_count);
                     continue;
                 }
+                usage.counted_loops += usize::from(is_count);
                 usage.reads |= 1 << src.reg.kind as u32;
-                if src.reg.kind == RegKind::ConstInt
-                    && matches!(inst.opcode, Opcode::Loop | Opcode::Rep)
-                {
-                    usage.counted_loops += 1;
-                }
             }
         }
         usage
@@ -233,6 +259,14 @@ impl Usage {
 
     const fn writes(&self, kind: RegKind) -> bool {
         self.writes & (1 << kind as u32) != 0
+    }
+
+    /// Whether a loop may start at [`hidden_zero`].
+    ///
+    /// Where the address register is written is not known here. A zero that
+    /// no loop needs leaves no code behind.
+    const fn hides_rounds(&self) -> bool {
+        self.counted_loops > 0 || (self.defined_loops > 0 && self.writes(RegKind::Addr))
     }
 }
 
@@ -254,6 +288,9 @@ const fn matrix_rows(opcode: Opcode) -> u16 {
 /// Metal draws a wrong result, or its compiler crashes, where a loop of a
 /// count only the GPU knows computes with constants alone. That holds for MSL
 /// too. A loop that counts from this zero depends on the vertex or the pixel.
+///
+/// It also unrolls loops of a count it knows, and gets some wrong that move the
+/// address register and read constants through it.
 fn hidden_zero(builder: &mut FunctionBuilder, input: Value, factor: f32) -> Value {
     let factor = builder.f32(factor);
     let share = builder.fmul(input, factor);
@@ -292,6 +329,7 @@ impl<'a> Lowering<'a> {
             options,
             zero,
             first_round: origin,
+            slopes: Slopes::NONE,
         }
     }
 
@@ -601,13 +639,20 @@ impl<'a> Lowering<'a> {
         let Some(predicate) = predicate else {
             return new;
         };
-        let selected = predicate.swizzle.0[usize::from(lane)];
-        let mut condition = self.registers[PREDICATE][usize::from(selected)];
-        if predicate.modifier == SrcModifier::Not {
-            condition = self.builder.not(condition);
-        }
+        let condition = self.predicate_lane(predicate, lane);
         self.builder.allow_non_finite();
         self.builder.select(condition, new, old)
+    }
+
+    /// Whether the predicate lets an instruction work on a lane.
+    fn predicate_lane(&mut self, predicate: &SrcOperand, lane: u8) -> Value {
+        let selected = predicate.swizzle.0[usize::from(lane)];
+        let condition = self.registers[PREDICATE][usize::from(selected)];
+        if predicate.modifier == SrcModifier::Not {
+            self.builder.not(condition)
+        } else {
+            condition
+        }
     }
 
     fn set_predicate(&mut self, inst: &Instruction) -> Result<(), AirError> {
@@ -659,8 +704,9 @@ impl<'a> Lowering<'a> {
 
     /// `texkill`: end the fragment where a lane of the mask is negative.
     ///
-    /// The operand has the form of a destination, and a predicate does not
-    /// apply to it. Model 1 tests the first three lanes whatever the mask.
+    /// The operand has the form of a destination, and a predicate leaves out
+    /// the lanes it does not hold for. Model 1 tests the first three lanes
+    /// whatever the mask.
     fn kill(&mut self, inst: &Instruction) -> Result<(), AirError> {
         let dst = inst.dst.as_ref().ok_or(MISSING_OPERAND)?;
         if matches!(self.interface, Interface::Vertex(_)) {
@@ -676,7 +722,12 @@ impl<'a> Lowering<'a> {
         let mut len = 0;
         for lane in lanes(mask) {
             let value = self.lane(&source, lane);
-            below[len] = self.builder.fcmp(FloatCompare::Less, value, self.zero);
+            let mut kills = self.builder.fcmp(FloatCompare::Less, value, self.zero);
+            if let Some(predicate) = &inst.predicate {
+                let is_tested = self.predicate_lane(predicate, lane);
+                kills = self.builder.and(is_tested, kills);
+            }
+            below[len] = kills;
             len += 1;
         }
         let condition = match below[..len] {

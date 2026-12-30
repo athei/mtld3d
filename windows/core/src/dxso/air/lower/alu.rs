@@ -74,8 +74,17 @@ impl Lowering<'_> {
             Opcode::Dsx | Opcode::Dsy if matches!(self.interface, Interface::Vertex(_)) => {
                 Err(AirError::Unsupported("a derivative in a vertex shader"))
             }
-            Opcode::Dsx => self.map(inst, mask, Intrinsic::Dfdx),
-            Opcode::Dsy => self.map(inst, mask, Intrinsic::Dfdy),
+            Opcode::Dsx | Opcode::Dsy => {
+                let (axis, intrinsic) = if inst.opcode == Opcode::Dsx {
+                    (0, Intrinsic::Dfdx)
+                } else {
+                    (1, Intrinsic::Dfdy)
+                };
+                self.slopes_of(inst).map_or_else(
+                    || self.map(inst, mask, intrinsic),
+                    |slopes| Ok(slopes[axis]),
+                )
+            }
             Opcode::Slt => self.per_lane(inst, mask, |l, [a, b]| {
                 let is_less = l.builder.fcmp(FloatCompare::UnorderedLess, a, b);
                 l.truth(is_less)
@@ -116,13 +125,7 @@ impl Lowering<'_> {
                 let power = self.builder.call(Intrinsic::Exp2, &[x]);
                 Ok([self.unless_infinite(power); 4])
             }
-            Opcode::Pow => {
-                let [base, ..] = self.read(inst, 0, 1)?;
-                let [exponent, ..] = self.read(inst, 1, 1)?;
-                let base = self.builder.call(Intrinsic::Abs, &[base]);
-                let power = self.builder.call(Intrinsic::Pow, &[base, exponent]);
-                Ok([self.unless_infinite(power); 4])
-            }
+            Opcode::Pow => self.power(inst),
             Opcode::SinCos => {
                 let [angle, ..] = self.read(inst, 0, 1)?;
                 let cos = self.builder.call(Intrinsic::Cos, &[angle]);
@@ -331,6 +334,22 @@ impl Lowering<'_> {
             result[at] = self.builder.select(is_zero, source[at], scaled);
         }
         Ok(result)
+    }
+
+    /// `pow`: the size of the base to the power of the exponent, one for an exponent of zero.
+    ///
+    /// Metal's `pow` tests for that exponent in the draw. Where its compiler
+    /// knows that the exponent is negative zero it leaves out the test, and a
+    /// base of zero gives NaN. The select makes that zero positive and costs
+    /// nothing in the native code.
+    fn power(&mut self, inst: &Instruction) -> Result<Lanes, AirError> {
+        let [base, ..] = self.read(inst, 0, 1)?;
+        let [exponent, ..] = self.read(inst, 1, 1)?;
+        let base = self.builder.call(Intrinsic::Abs, &[base]);
+        let is_zero = self.builder.fcmp(FloatCompare::Equal, exponent, self.zero);
+        let exponent = self.builder.select(is_zero, self.zero, exponent);
+        let power = self.builder.call(Intrinsic::Pow, &[base, exponent]);
+        Ok([self.unless_infinite(power); 4])
     }
 
     fn cross(&mut self, inst: &Instruction, mask: u8) -> Result<Lanes, AirError> {

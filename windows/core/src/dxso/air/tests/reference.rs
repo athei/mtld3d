@@ -622,6 +622,7 @@ fn pixel_slot(slot: u16, variant: VariantKey, inputs: &Inputs) -> Slot {
         level_bias,
         finest,
         is_projected: image != Image::Cube && has(variant.tt_projected_mask.into()),
+        has_bias_table: has_table,
     }
 }
 
@@ -643,6 +644,7 @@ fn vertex_slot(slot: u16, kinds: VsSamplerKinds, inputs: &Inputs) -> Slot {
         level_bias,
         finest,
         is_projected: false,
+        has_bias_table: false,
     }
 }
 

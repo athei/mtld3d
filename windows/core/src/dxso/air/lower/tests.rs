@@ -15,6 +15,7 @@ use super::super::{
 use crate::dxso::{DeclUsage, DxsoProgram, VariantKey, VsSamplerKinds};
 
 mod flow;
+mod forms;
 mod linkage;
 mod nesting;
 mod opcodes;
@@ -22,6 +23,7 @@ mod products;
 mod refusals;
 mod registers;
 mod samples;
+mod slopes;
 mod sm1;
 mod sm1_textures;
 mod variants;

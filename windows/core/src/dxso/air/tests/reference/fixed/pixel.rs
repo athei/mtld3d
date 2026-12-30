@@ -83,6 +83,7 @@ impl Texture {
             level_bias: 0.0,
             finest: 0.0,
             is_projected: false,
+            has_bias_table: false,
         };
         slot.sample([x, y, z, Number::ZERO], &Level::Explicit(Number::ZERO))
     }

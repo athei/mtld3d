@@ -396,6 +396,192 @@ fn a_comparison_of_constants_folds_to_what_the_gpu_decides() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// `value`, its negative, its absolute value and the negative of that.
+fn forms_of(builder: &mut FunctionBuilder, value: Value) -> [Value; 4] {
+    let size = builder.call(Intrinsic::Abs, &[value]);
+    [value, builder.fneg(value), size, builder.fneg(size)]
+}
+
+#[test]
+fn a_form_of_a_form_is_one_of_four() {
+    let (mut builder, x, _) = builder();
+    let forms = forms_of(&mut builder, x);
+    let [_, negative, size, negative_size] = forms;
+    for form in forms {
+        assert_eq!(builder.call(Intrinsic::Abs, &[form]), size);
+    }
+    let zero = builder.f32(0.0);
+    let minus_one = builder.f32(-1.0);
+    assert_eq!(builder.fsub(zero, x), negative);
+    assert_eq!(builder.fmul(size, minus_one), negative_size);
+}
+
+/// No comparison of two forms is left, and what is there instead has their result.
+#[test]
+fn forms_of_one_value_are_never_compared_with_each_other() {
+    let (mut builder, x, y) = builder();
+    let forms = forms_of(&mut builder, x);
+    let others = forms_of(&mut builder, y);
+    let pairs = (0..16).map(|at| [at / 4, at % 4]).filter(|[a, b]| a != b);
+    for [a, b] in pairs {
+        for intrinsic in [Intrinsic::Max, Intrinsic::Min] {
+            let result = builder.call(intrinsic, &[forms[a], forms[b]]);
+            assert!(forms.contains(&result), "{a} {b}");
+            let result = builder.call(intrinsic, &[forms[a], others[b]]);
+            assert!(!forms.contains(&result) && !others.contains(&result));
+        }
+        for compare in COMPARES {
+            let result = builder.fcmp(compare, forms[a], forms[b]);
+            let inst = &builder.insts()[result.0 as usize];
+            let is_with_zero = inst.args[0] == x.0 && builder.bits(Value(inst.args[1])) == Some(0);
+            assert!(
+                inst.op == Op::Constant || is_with_zero,
+                "{compare:?} {a} {b}"
+            );
+        }
+    }
+}
+
+/// Where the value is no number, only it and its negative have the exact result.
+#[test]
+fn a_comparison_of_forms_has_the_result_of_the_forms() {
+    let mut wrong = Vec::new();
+    let pairs = (0..16).map(|at| [at / 4, at % 4]).filter(|[a, b]| a != b);
+    for [a, b] in pairs {
+        let results = for_each_pair(|builder, x, _| {
+            let forms = forms_of(builder, x);
+            let [one, zero] = [1.0, 0.0].map(|value| builder.f32(value));
+            let operands = [forms[a], forms[b]];
+            let extremes = [Intrinsic::Max, Intrinsic::Min];
+            let extremes = extremes.map(|intrinsic| builder.call(intrinsic, &operands));
+            let compares = COMPARES.map(|compare| {
+                let holds = builder.fcmp(compare, operands[0], operands[1]);
+                builder.select(holds, one, zero)
+            });
+            extremes.into_iter().chain(compares).collect()
+        });
+        for (&x, results) in SPECIALS.iter().zip(&results) {
+            if x.is_nan() && a.max(b) > 1 {
+                continue;
+            }
+            let x = flushed(x);
+            let forms = [x, -x, x.abs(), -x.abs()];
+            let [first, second] = [forms[a], forms[b]];
+            let compares =
+                COMPARES.map(|compare| f32::from(u8::from(compare.holds(first, second))));
+            let extremes = [first.max(second), first.min(second)];
+            let expected = extremes.into_iter().chain(compares);
+            for (at, (expected, &result)) in expected.zip(results).enumerate() {
+                if !agree(result, expected) {
+                    let what = at.checked_sub(2).map(|at| COMPARES[at]);
+                    wrong.push(format!(
+                        "{what:?} of {first} {second}: {result}, not {expected}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} {wrong:#?}", wrong.len());
+}
+
+/// Every choice between two forms by the sign of a third is one of the four.
+#[test]
+fn a_form_chosen_by_the_sign_is_a_form() {
+    const FORMS: [fn(f32) -> f32; 4] = [|x| x, |x| -x, f32::abs, |x| -x.abs()];
+    let (mut builder, x, y) = builder();
+    let forms = forms_of(&mut builder, x);
+    let zero = builder.f32(0.0);
+    for at in 0..64 {
+        let [a, b, tested] = [at / 16, at / 4 % 4, at % 4];
+        for compare in COMPARES {
+            for is_swapped in [false, true] {
+                let order = |value, zero| {
+                    if is_swapped {
+                        [zero, value]
+                    } else {
+                        [value, zero]
+                    }
+                };
+                let [left, right] = order(forms[tested], zero);
+                let condition = builder.fcmp(compare, left, right);
+                let result = builder.select(condition, forms[a], forms[b]);
+                let form = forms.iter().position(|&form| form == result);
+                let form = form.unwrap_or_else(|| panic!("{compare:?} {a} {b} {tested}"));
+                for value in [2.0, -2.0] {
+                    let [left, right] = [FORMS[tested](value), 0.0];
+                    let [left, right] = if is_swapped {
+                        [right, left]
+                    } else {
+                        [left, right]
+                    };
+                    let chosen = if compare.holds(left, right) { a } else { b };
+                    let results = [form, chosen].map(|form| FORMS[form](value).to_bits());
+                    assert_eq!(results[0], results[1], "{compare:?} {a} {b} {tested}");
+                }
+            }
+        }
+    }
+    let by_other = builder.fcmp(FloatCompare::Less, y, zero);
+    let chosen = builder.select(by_other, forms[1], x);
+    assert!(!forms.contains(&chosen));
+    assert!(!builder.is_form(by_other, forms[1], x));
+}
+
+/// A sum or a difference of two forms is never compared with zero, the forms' value is.
+///
+/// A sum of twice the same form is no comparison of two.
+#[test]
+fn a_sum_of_forms_compares_as_its_number() {
+    let (mut builder, x, y) = builder();
+    let forms = forms_of(&mut builder, x);
+    let zero = builder.f32(0.0);
+    let pairs = (0..16).map(|at| [at / 4, at % 4]).filter(|[a, b]| a != b);
+    for [a, b] in pairs {
+        for apply in [FunctionBuilder::fadd, FunctionBuilder::fsub] {
+            let sum = apply(&mut builder, forms[a], forms[b]);
+            let base = builder.signed(sum).base;
+            let [first, second, ..] = builder.insts()[base.0 as usize].args;
+            if first == second {
+                continue;
+            }
+            for form in forms_of(&mut builder, sum) {
+                for compare in COMPARES {
+                    for [left, right] in [[form, zero], [zero, form]] {
+                        let result = builder.fcmp(compare, left, right);
+                        let inst = &builder.insts()[result.0 as usize];
+                        let is_known = inst.op == Op::Constant;
+                        assert!(is_known || inst.args[0] == x.0, "{compare:?} {a} {b}");
+                    }
+                }
+            }
+        }
+    }
+    let sum = builder.fsub(x, y);
+    let result = builder.fcmp(FloatCompare::Less, sum, zero);
+    assert_eq!(
+        builder.insts()[result.0 as usize].args[..2],
+        [sum.0, zero.0]
+    );
+}
+
+/// Metal has no comparison that tells only whether a value is a number.
+#[test]
+fn a_comparison_with_zero_is_one_metal_has() {
+    for wanted in 0..=FloatCompare::OUTCOMES {
+        let holds = |value: f32| wanted & FloatCompare::outcome(value, 0.0) != 0;
+        let number = FloatCompare::with_zero(holds);
+        let is_known = matches!(number, 0 | FloatCompare::OUTCOMES);
+        let is_plain = COMPARES
+            .iter()
+            .any(|&compare| u16::from(compare as u8) == number);
+        assert!(is_known || is_plain, "{wanted} gives {number}");
+        for value in [0.0, 1.0, -1.0] {
+            let outcome = FloatCompare::outcome(value, 0.0);
+            assert_eq!(number & outcome, wanted & outcome, "{wanted} of {value}");
+        }
+    }
+}
+
 #[test]
 fn a_fused_product_with_a_neutral_operand_folds() {
     let (mut builder, x, y) = builder();
@@ -626,6 +812,224 @@ fn marking_a_chain_of_phis_takes_one_pass() {
     builder.mark(&mut numbers, &mut later);
     assert!(phis.iter().all(|phi| numbers[phi.0 as usize] != 0));
     assert_eq!(later.len(), 0);
+}
+
+/// Build a loop with a `break` and tell whether marking makes it run once.
+///
+/// `body` gets the builder, `x`, a phi that is `y` and later `x`, and the
+/// number of the round. It returns what the loop leaves with at its `break` and
+/// at its end. `is_read` says whether the output is that or `x`. A path around
+/// the loop leaves with `y`.
+fn runs_once(
+    is_read: bool,
+    body: impl FnOnce(&mut FunctionBuilder, Value, Value, Value) -> [Value; 2],
+) -> bool {
+    let (mut builder, x, y) = builder();
+    let before = builder.current_block();
+    let [start, exit] = [builder.block(before), builder.block(before)];
+    let [zero, one, count] = [0, 1, 3].map(|number| builder.i32(number));
+    let has_rounds = builder.fcmp(FloatCompare::Less, x, y);
+    builder.br_if(has_rounds, start, exit);
+    builder.start_block(start);
+    let carried = builder.phi(Ty::F32, 2);
+    let round = builder.phi(Ty::I32, 2);
+    builder.set_source(carried, 0, y, before);
+    builder.set_source(round, 0, zero, before);
+    let [broken, ended] = body(&mut builder, x, carried, round);
+    let leaves = builder.fcmp(FloatCompare::Greater, x, y);
+    let from = builder.current_block();
+    let last = builder.block(from);
+    builder.br_if(leaves, exit, last);
+    builder.start_block(last);
+    let next = builder.add(round, one);
+    builder.set_source(carried, 1, x, last);
+    builder.set_source(round, 1, next, last);
+    let has_more = builder.icmp(IntCompare::NotEqual, next, count);
+    builder.br_back(has_more, start, exit);
+    builder.start_block(exit);
+    let result = builder.phi(Ty::F32, 3);
+    builder.set_source(result, 0, y, before);
+    builder.set_source(result, 1, broken, from);
+    builder.set_source(result, 2, ended, last);
+    let color = builder.vector(&[if is_read { result } else { x }; 4]);
+    builder.output(Output::Color(0), color);
+    builder.ret();
+    let mut numbers = Vec::new();
+    builder.mark(&mut numbers, &mut Vec::new());
+    assert!(numbers.iter().all(|&number| number <= 1));
+    let phis = [carried, round].map(|phi| builder.listed(&builder.insts[phi.0 as usize]).len());
+    let is_loop = builder.insts.iter().any(Inst::goes_back);
+    assert_eq!(phis, if is_loop { [4, 4] } else { [2, 2] });
+    !is_loop
+}
+
+/// The rounds stay if the code behind the loop can tell which one was the last.
+#[test]
+fn a_loop_runs_once_if_no_round_matters() {
+    let double = |builder: &mut FunctionBuilder, x| builder.fadd(x, x);
+    let carry = |builder: &mut FunctionBuilder, x, carried| {
+        let sum = builder.fadd(carried, x);
+        builder.fmul(sum, x)
+    };
+    assert!(runs_once(true, |_, x, _, _| [x, x]));
+    assert!(runs_once(true, |builder, x, _, _| [double(builder, x); 2]));
+    assert!(runs_once(false, |builder, x, carried, _| {
+        [carry(builder, x, carried), x]
+    }));
+
+    assert!(!runs_once(true, |builder, x, carried, _| {
+        [carry(builder, x, carried); 2]
+    }));
+    assert!(!runs_once(true, |builder, x, _, round| {
+        let first = builder.i32(0);
+        let is_first = builder.icmp(IntCompare::Equal, round, first);
+        let double = double(builder, x);
+        [builder.select(is_first, x, double); 2]
+    }));
+    assert!(!runs_once(true, |builder, x, _, _| {
+        [x, double(builder, x)]
+    }));
+    assert!(!runs_once(false, |builder, x, _, _| {
+        builder.discard();
+        [x, x]
+    }));
+}
+
+/// A side of a condition in the loop counts as a difference between rounds.
+#[test]
+fn a_loop_with_a_merged_value_stays() {
+    assert!(!runs_once(true, |builder, x, _, _| {
+        let zero = builder.f32(0.0);
+        let double = builder.fadd(x, x);
+        let from = builder.current_block();
+        let [side, merge] = [builder.block(from), builder.block(from)];
+        let condition = builder.fcmp(FloatCompare::Greater, x, zero);
+        builder.br_if(condition, side, merge);
+        builder.start_block(side);
+        builder.br(merge);
+        builder.start_block(merge);
+        let phi = builder.phi(Ty::F32, 2);
+        builder.set_source(phi, 0, x, from);
+        builder.set_source(phi, 1, double, side);
+        [phi; 2]
+    }));
+}
+
+/// Three rounds of `body`, which gets the sum so far and returns the next one.
+fn repeat(
+    builder: &mut FunctionBuilder,
+    first: Value,
+    body: impl FnOnce(&mut FunctionBuilder, Value) -> Value,
+) -> Value {
+    let before = builder.current_block();
+    let [start, exit] = [builder.block(before), builder.block(before)];
+    let [zero, one, count] = [0, 1, 3].map(|number| builder.i32(number));
+    builder.br(start);
+    builder.start_block(start);
+    let sum = builder.phi(Ty::F32, 2);
+    let round = builder.phi(Ty::I32, 2);
+    let next_sum = body(builder, sum);
+    let next = builder.add(round, one);
+    let last = builder.current_block();
+    builder.set_source(sum, 0, first, before);
+    builder.set_source(sum, 1, next_sum, last);
+    builder.set_source(round, 0, zero, before);
+    builder.set_source(round, 1, next, last);
+    let has_more = builder.icmp(IntCompare::NotEqual, next, count);
+    builder.br_back(has_more, start, exit);
+    builder.start_block(exit);
+    next_sum
+}
+
+/// The loops that stay in a function that returns `color`.
+fn loops(mut builder: FunctionBuilder, color: Value) -> usize {
+    let color = builder.vector(&[color; 4]);
+    builder.output(Output::Color(0), color);
+    builder.ret();
+    builder.mark(&mut Vec::new(), &mut Vec::new());
+    builder.insts.iter().filter(|inst| inst.goes_back()).count()
+}
+
+/// The outer loop hands the sum of the inner one to its next round.
+///
+/// Nothing behind the inner loop reads it, so that loop alone cannot tell.
+#[test]
+fn a_loop_in_a_loop_that_stays_is_left_alone() {
+    for (is_read, count) in [(true, 2), (false, 0)] {
+        let (mut builder, x, y) = builder();
+        let mut before_the_round = x;
+        repeat(&mut builder, y, |builder, sum| {
+            before_the_round = sum;
+            repeat(builder, sum, |builder, sum| builder.fadd(sum, x))
+        });
+        let result = if is_read { before_the_round } else { x };
+        assert_eq!(loops(builder, result), count);
+    }
+}
+
+/// A loop that stays says nothing about the one before it.
+#[test]
+fn only_the_loop_without_a_result_runs_once() {
+    for reads_first in [true, false] {
+        let (mut builder, x, y) = builder();
+        let first = repeat(&mut builder, y, |builder, sum| builder.fadd(sum, x));
+        let second = repeat(&mut builder, x, |builder, sum| builder.fadd(sum, y));
+        let result = if reads_first { first } else { second };
+        assert_eq!(loops(builder, result), 1);
+    }
+}
+
+/// A value varies if anything it is made from does, and a phi until told otherwise.
+#[test]
+fn what_varies_between_pixels_is_tracked() {
+    let (mut builder, x, _) = builder();
+    let ints = builder.argument(Argument::Buffer(Buffer::PsInt));
+    let ints = builder.load(ints);
+    let count = builder.extract(ints, 0);
+    assert!(builder.varies(count), "nothing is tracked yet");
+
+    builder.track_variation();
+    assert!(builder.varies(x));
+    assert!(!builder.varies(count));
+    let other = builder.extract(ints, 1);
+    let [count, other] = [count, other].map(|int| builder.call(Intrinsic::FloatFromInt, &[int]));
+    let condition = builder.fcmp(FloatCompare::Less, count, other);
+    assert!(!builder.varies(condition));
+    let sum = builder.fadd(count, x);
+    assert!(builder.varies(sum));
+
+    let phi = builder.phi(Ty::F32, 2);
+    let before = builder.fadd(phi, count);
+    assert!(builder.varies(before));
+    builder.set_uniform(phi);
+    let after = builder.fadd(phi, other);
+    assert!(!builder.varies(after));
+
+    begin(&mut builder);
+    let zero = builder.f32(0.0);
+    assert!(builder.varies(zero), "the next function starts without it");
+}
+
+/// The records of a slope are its own, so an unused one leaves no trace.
+#[test]
+fn a_slope_shares_no_record() {
+    let (mut builder, x, y) = builder();
+    let input = builder.argument(Argument::Varying(Semantic::new(DeclUsage::Texcoord, 0)));
+    let slope = builder.slope(Intrinsic::Dfdx, (input, 0), Some((input, 1)));
+    let quotient = builder.fdiv(x, y);
+    let shared = builder.call(Intrinsic::Dfdx, &[quotient]);
+    assert_ne!(slope, shared);
+
+    let zero = builder.f32(0.0);
+    let vector = builder.vector(&[x, zero]);
+    for (lane, value) in [(0, x), (1, zero)] {
+        let slope = builder.slope(Intrinsic::Dfdy, (vector, lane), None);
+        let operand = builder.insts()[slope.0 as usize].args[0];
+        assert_eq!(
+            operand, value.0,
+            "a lane the shader made is not taken out again"
+        );
+    }
 }
 
 #[cfg(debug_assertions)]

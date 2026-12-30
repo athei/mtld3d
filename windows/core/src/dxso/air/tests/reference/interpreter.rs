@@ -14,9 +14,10 @@ use std::{collections::BTreeMap, iter::Peekable, slice::Iter};
 use stages::Stages;
 
 use super::{
+    super::metal::Image,
     arithmetic::{self, Options, Rules, compute, integers, matrix_rows},
     number::{Number, Row, Truth, ZERO_ROW},
-    textures::{Gradient, Level, Slot},
+    textures::{Level, Quad, Slot},
 };
 use crate::dxso::{
     DxsoProgram, RegKind, ShaderType,
@@ -599,7 +600,9 @@ impl<'a> Machine<'a> {
             return self.sample(index, instruction, live);
         }
         if matches!(opcode, Opcode::Dsx | Opcode::Dsy) {
-            let [x, y] = self.derivatives(index, &instruction.srcs[0], live, false);
+            let operand = &instruction.srcs[0];
+            let is_shared = live == self.all() || is_input(operand);
+            let [x, y] = self.quad(index, operand, is_shared, false).gradient();
             return if opcode == Opcode::Dsx { x } else { y };
         }
         let operands = self.operands(index, instruction);
@@ -697,43 +700,38 @@ impl<'a> Machine<'a> {
         }
     }
 
-    /// The change of an operand to the right and downwards.
+    /// What an operand is in the pixels of the quad.
     ///
-    /// Both rows and both columns of the quad are valid answers. The
-    /// neighbours count where they run the same instruction. An operand that
-    /// no pixel can change has its derivatives in any branch, under
-    /// [`Options::INPUT_GRADIENTS`]. A projected operand is divided by its last
-    /// lane first.
-    fn derivatives(
+    /// The neighbours count where they run the same instruction. An input, which
+    /// no pixel can change, has its derivatives in any branch: D3D9 permits
+    /// `dsx`, `dsy` and every sample of one anywhere. `is_shared` says that
+    /// either is so. A projected operand is divided by its last lane first.
+    fn quad(
         &self,
         index: usize,
         operand: &SrcOperand,
-        live: Mask,
+        is_shared: bool,
         is_projected: bool,
-    ) -> Gradient {
-        let is_input = self.rules.options.contains(Options::INPUT_GRADIENTS)
-            && matches!(operand.reg.kind, RegKind::Input | RegKind::Addr)
-            && operand.rel_addr.is_none();
-        self.changes(index, is_input || live == self.all(), |index| {
+    ) -> Quad {
+        self.across(index, is_shared, |index| {
             let row = self.read(index, operand);
             if is_projected { projected(row) } else { row }
         })
     }
 
-    /// The change of what `read` gives for the pixels, if they all have it.
-    fn changes(&self, index: usize, is_shared: bool, read: impl Fn(usize) -> Row) -> Gradient {
-        if !is_shared || !self.has_neighbours() {
-            return [[Number::UNKNOWN; 4]; 2];
+    /// What `read` gives for the pixels of the quad, if they all have it.
+    fn across(&self, index: usize, is_shared: bool, read: impl Fn(usize) -> Row) -> Quad {
+        let is_known = is_shared && self.has_neighbours();
+        Quad {
+            rows: std::array::from_fn(|index| {
+                if is_known {
+                    read(index)
+                } else {
+                    [Number::UNKNOWN; 4]
+                }
+            }),
+            own: index,
         }
-        let rows: Vec<_> = (0..4).map(read).collect();
-        let own = [index & 0b10, index & 0b01];
-        [(0b01, own[0]), (0b10, own[1])].map(|(step, first)| {
-            let other = first ^ (0b11 ^ step);
-            std::array::from_fn(|lane| {
-                let change = |from: usize| rows[from | step][lane] - rows[from][lane];
-                Truth::Open.choose(change(first), change(other))
-            })
-        })
     }
 
     fn sample(&self, index: usize, instruction: &Instruction, live: Mask) -> Row {
@@ -751,10 +749,16 @@ impl<'a> Machine<'a> {
             }
             _ => {
                 let is_projected = has(InstrFlags::TEX_PROJECTED);
-                let gradient = self.derivatives(index, &coordinate, live, is_projected);
                 let is_biased = has(InstrFlags::TEX_BIASED);
+                let is_plain = !matches!(slot.image, Image::Cube | Image::Volume)
+                    && !is_biased
+                    && !slot.has_bias_table
+                    && (!is_projected || coordinate.swizzle.0[3] == 3);
+                let has_level = is_plain || self.rules.options.contains(Options::EVERY_LEVEL);
+                let is_shared = live == self.all() || has_level && is_input(&coordinate);
+                let quad = self.quad(index, &coordinate, is_shared, is_projected);
                 let bias = if is_biased { place[3] } else { Number::ZERO };
-                Level::Implicit(gradient, bias)
+                Level::Implicit(quad, bias)
             }
         };
         if has(InstrFlags::TEX_PROJECTED) {
@@ -763,6 +767,11 @@ impl<'a> Machine<'a> {
         let texel = slot.sample(place, &level);
         sampler.swizzle.0.map(|lane| texel[usize::from(lane)])
     }
+}
+
+/// Whether an operand is an input by its number, which no pixel can change.
+const fn is_input(operand: &SrcOperand) -> bool {
+    matches!(operand.reg.kind, RegKind::Input | RegKind::Addr) && operand.rel_addr.is_none()
 }
 
 /// A coordinate divided by its last lane.

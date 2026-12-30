@@ -21,8 +21,8 @@ use super::{
 };
 use crate::vs_draw::MAX_CLIP_PLANES;
 
-/// Varyings past the fixed ones, more than Metal lets a stage have.
-const EXTRAS: usize = 32;
+/// Varyings past the fixed ones: a semantic for every lane of the twelve registers of model 3.
+const EXTRAS: usize = 48;
 /// Output registers whose lanes several semantics share.
 const SHARED: usize = 16;
 /// Places for the values the stage returns, in the order of the constants above.
@@ -114,7 +114,7 @@ pub fn lower<'a>(
         },
     };
 
-    let first_round = (usage.counted_loops > 0).then(|| {
+    let first_round = usage.hides_rounds().then(|| {
         let number = builder.argument(Argument::VertexNumber);
         let number = builder.call(Intrinsic::FloatFromUint, &[number]);
         hidden_zero(builder, number, ROUND_SHARE)
@@ -184,7 +184,7 @@ impl Extras {
                 continue;
             };
             if extras.len == EXTRAS {
-                return Err(AirError::Unsupported("more than 32 extra output semantics"));
+                return Err(AirError::Unsupported("more than 48 extra output semantics"));
             }
             extras.semantics.copy_within(at..extras.len, at + 1);
             extras.semantics[at] = semantic;

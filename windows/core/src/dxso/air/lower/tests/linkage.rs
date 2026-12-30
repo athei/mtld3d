@@ -368,6 +368,53 @@ fn a_ninth_extra_input_reads_zero() {
     assert_ne!(pixels[0][0].map(f32::to_bits), [0; 4]);
 }
 
+/// A vertex shader can give every lane of twelve registers a semantic of its own.
+#[test]
+fn a_semantic_per_lane_reaches_the_pixel_shader() {
+    const USAGES: [DeclUsage; 3] = [DeclUsage::Normal, DeclUsage::Tangent, DeclUsage::Binormal];
+    let semantic = |number: usize| {
+        let index = u32::try_from(number % 16).expect("a small number");
+        (USAGES[number / 16], index)
+    };
+    let lane = |number: usize| 1 << (number % 4);
+    let register = |number: usize| u32::try_from(number / 4).expect("a small number");
+    let vertex = (0..48)
+        .fold(Program::vertex(3), |program, number| {
+            let (usage, index) = semantic(number);
+            program.declare(usage, index, o(register(number)).write(lane(number)))
+        })
+        .declare(DeclUsage::Position, 0, o(12).all())
+        .declare(DeclUsage::Position, 0, v(0).all())
+        .declare(DeclUsage::Texcoord, 0, v(1).all())
+        .op(MOV, o(12).all(), &[v(0).read()]);
+    let vertex = (0..12)
+        .fold(vertex, |program, index| {
+            program.op(ADD, o(index).all(), &[v(1).read(), c(index).read()])
+        })
+        .parse();
+    let variant = VariantKey {
+        linked_input_mask: 0b1111,
+        color_out_mask: 0b1111,
+        ..VariantKey::DEFAULT
+    };
+    for first in (0..48).step_by(4) {
+        let pixel = (0..4).fold(Program::pixel(3), |program, at| {
+            let (usage, index) = semantic(first + at);
+            let input = v(u32::try_from(at).expect("a small number"));
+            program.declare(usage, index, input.write(1))
+        });
+        let pixel = (0..4)
+            .fold(pixel, |program, at| {
+                program.op(MOV, oc(at).all(), &[v(at).lane(0)])
+            })
+            .parse();
+        let name = format!("semantics from {first}");
+        let vertex = VertexShader::Program(&vertex, PLAIN);
+        let pixel = PixelShader::Program(&pixel);
+        link(&name, &vertex, &pixel, variant, &Inputs::new(5));
+    }
+}
+
 #[test]
 fn shared_and_moved_outputs_reach_their_members() {
     let program = packing_vertex_shader().parse();

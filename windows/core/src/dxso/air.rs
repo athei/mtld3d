@@ -24,8 +24,11 @@ mod vertex_stage;
 
 use super::{DxsoProgram, FfPsKey, FfVsKey, VariantKey, VsSamplerKinds};
 
-/// Records and listed operands a function may have, which keeps every value id below 2^20.
-const MAX_SIZE: usize = 1 << 17;
+/// Records and listed operands a function may have.
+///
+/// It keeps every value id below 2^20, which the fields of the module have
+/// room for: a record takes at most four ids, one per lane of a vector.
+const MAX_SIZE: usize = 1 << 18;
 
 pub use signature::{Argument, Buffer, Output, Stage, TextureKind};
 pub use ssa::{BlockId, FloatCompare, FunctionBuilder, IntCompare, Lod, Value};

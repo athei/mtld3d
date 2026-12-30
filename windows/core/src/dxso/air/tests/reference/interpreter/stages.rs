@@ -169,10 +169,10 @@ impl Machine<'_> {
             Opcode::TexM3x3 => self.place(index, instruction),
             _ => {
                 let slot = (self.constants.slots)(stage);
-                let gradient = self.changes(index, live == self.all(), |index| {
+                let quad = self.across(index, live == self.all(), |index| {
                     self.place(index, instruction)
                 });
-                let level = Level::Implicit(gradient, Number::ZERO);
+                let level = Level::Implicit(quad, Number::ZERO);
                 let texel = slot.sample(self.place(index, instruction), &level);
                 if instruction.opcode != Opcode::TexBemL {
                     return texel;

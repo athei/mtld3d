@@ -1,10 +1,8 @@
 //! Removes from a failing shader what its failure does not need.
 //!
 //! What is left still follows the rules of the generator, so its difference is
-//! one of the emitter: the declarations stay, nothing is read before it is
-//! written ([`validity`]), and a loop keeps the input it adds to [`ROUNDS`].
-//!
-//! [`ROUNDS`]: super::generator::ROUNDS
+//! one of the emitter: the declarations stay, and nothing is read before it is
+//! written ([`validity`]).
 
 use super::super::program::{
     BREAK, BREAKC, BREAKP, DCL, DEF, DEFB, DEFI, ELSE, ENDIF, ENDLOOP, ENDREP, IF, IFC, LABEL,

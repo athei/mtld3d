@@ -7,11 +7,6 @@ use super::{
     DERIVED, POSITIVE, Profile, SLOTS, TEMPS, Writer,
 };
 
-/// Whether a predicate may limit the lanes `texkill` tests.
-///
-/// The emitter ignores it, which `differences` pins.
-const KILLS_BY_PREDICATE: bool = false;
-
 impl Writer<'_> {
     /// A place to sample: an input, or a register no derivative reaches.
     pub fn coordinate(&mut self, needs_input: bool) -> Src {
@@ -103,10 +98,6 @@ impl Writer<'_> {
             self.op(MOV, tested.write(bit), &[input.lane(lane)]);
             tested.write(self.mask() | bit)
         };
-        if KILLS_BY_PREDICATE && self.profile.has_predicate() && self.one_in(2) {
-            self.predicated(TEXKILL, tested, &[]);
-        } else {
-            self.op(TEXKILL, tested, &[]);
-        }
+        self.maybe_predicated(TEXKILL, tested, &[]);
     }
 }

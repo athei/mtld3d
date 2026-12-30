@@ -2,11 +2,11 @@
 
 use super::{
     super::super::program::{
-        ADD, AL, BREAK, BREAKC, BREAKP, CALL, CALLNZ, ELSE, ENDIF, ENDLOOP, ENDREP, IF, IFC, LABEL,
+        AL, BREAK, BREAKC, BREAKP, CALL, CALLNZ, ELSE, ENDIF, ENDLOOP, ENDREP, IF, IFC, LABEL,
         LOOP, MOV, MOVA, NOP, NOT, P0, Program, REP, RET, SETP, Src, VFACE, a, boolean, c, int,
         label, r, v,
     },
-    CONSTANTS, Ports, Profile, ROUNDS, SIGNED, SUBROUTINES, Writer,
+    CONSTANTS, Ports, Profile, SIGNED, SUBROUTINES, Writer,
 };
 
 impl Writer<'_> {
@@ -135,9 +135,6 @@ impl Writer<'_> {
         self.loops += 1;
         // The counter of an outer loop is hidden only by another counter.
         self.is_counted |= is_counted;
-        let input = self.index(self.inputs());
-        let input = self.input(input).read();
-        self.op(ADD, r(ROUNDS).all(), &[r(ROUNDS).read(), input]);
         let can_break = self.profile.has_predicate() && self.one_in(2);
         let count = 1 + self.random.below(3);
         self.block(count, !can_break);

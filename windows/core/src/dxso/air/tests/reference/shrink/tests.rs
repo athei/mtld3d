@@ -4,9 +4,7 @@ use std::cell::Cell;
 
 use super::{
     super::{
-        super::program::{
-            ADD, DCL, DEFI, ENDREP, MAX, MOV, MUL, Program, REP, a, c, int, oc, r, raster, v,
-        },
+        super::program::{DCL, MAX, MOV, MUL, Program, c, oc, r, raster, v},
         generator::{self, Profile},
     },
     shrink, validity,
@@ -42,33 +40,6 @@ fn nothing_is_read_that_was_not_written() {
         program.instructions().contains(&MAX)
     });
     assert_eq!(small.instructions(), [MUL, MAX, MOV]);
-}
-
-/// Without the input it adds a loop is one Metal's compiler gets wrong.
-#[test]
-fn a_loop_keeps_the_input_it_adds() {
-    let rounds = r(generator::ROUNDS);
-    let program = Program::pixel_2_x()
-        .declare(DeclUsage::Position, 0, a(0).all())
-        .define_int(0, [2, 0, 0, 0])
-        .op(MOV, r(0).all(), &[c(0).read()])
-        .op(MOV, rounds.all(), &[c(0).read()])
-        .bare(REP, &[int(0).read()])
-        .op(ADD, rounds.all(), &[rounds.read(), a(0).read()])
-        .op(MAX, r(0).all(), &[r(0).read(), c(1).read()])
-        .bare(ENDREP, &[])
-        .op(ADD, r(0).all(), &[r(0).read(), rounds.read()])
-        .op(MOV, oc(0).all(), &[r(0).read()]);
-    let small = shrink(program, ENOUGH, |program| {
-        let instructions = program.instructions();
-        [REP, DEFI]
-            .iter()
-            .all(|opcode| instructions.contains(opcode))
-    });
-    assert_eq!(
-        small.instructions(),
-        [DCL, DEFI, MOV, MOV, REP, ADD, ENDREP, ADD, MOV]
-    );
 }
 
 /// A shader whose failure takes long to see is not drawn without end.

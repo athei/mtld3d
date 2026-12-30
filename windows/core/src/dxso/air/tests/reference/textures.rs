@@ -6,8 +6,10 @@
 
 use super::{
     super::metal::Image,
-    number::{Number, Row, Truth},
+    number::{Number, Row, Truth, ZERO_ROW},
 };
+
+mod tests;
 
 /// The part of a texel next to its edge in which the choice is open.
 const EDGE: f64 = 1.0 / 64.0;
@@ -27,10 +29,32 @@ const LEVELS: usize = 3;
 /// The change of four lanes to the right and downwards.
 pub type Gradient = [Row; 2];
 
+/// Four lanes in the pixels of a quad: the upper two, then the lower two.
+pub struct Quad {
+    pub rows: [Row; 4],
+    /// The pixel that asks.
+    pub own: usize,
+}
+
+impl Quad {
+    /// The change across the quad.
+    ///
+    /// Both rows and both columns of it are valid answers.
+    pub fn gradient(&self) -> Gradient {
+        [(0b01, self.own & 0b10), (0b10, self.own & 0b01)].map(|(step, first)| {
+            let other = first ^ (0b11 ^ step);
+            std::array::from_fn(|lane| {
+                let change = |from: usize| self.rows[from | step][lane] - self.rows[from][lane];
+                Truth::Open.choose(change(first), change(other))
+            })
+        })
+    }
+}
+
 /// How a sample chooses its level.
 pub enum Level {
-    /// By the derivatives of the coordinate and a bias.
-    Implicit(Gradient, Number),
+    /// By the coordinates of the quad and a bias.
+    Implicit(Quad, Number),
     Explicit(Number),
     /// By gradients the shader names.
     Gradient(Gradient),
@@ -69,6 +93,8 @@ pub struct Slot {
     pub finest: f32,
     /// Whether a sample up to `ps_1_3` divides its coordinate by the last lane.
     pub is_projected: bool,
+    /// Whether the draw has biases for its samplers, zero among them.
+    pub has_bias_table: bool,
 }
 
 /// The texel under a coordinate of a side with `size` texels, which repeats.
@@ -163,20 +189,6 @@ fn face(direction: Row) -> Option<(usize, [(usize, f64); 3])> {
     })
 }
 
-/// Whether the neighbours in the quad surely point at the same face.
-///
-/// Hardware differs in what it takes as the gradient across an edge.
-fn is_whole_quad_on(own: usize, direction: &Row, [x, y]: &Gradient) -> bool {
-    let steps = [-1.0, 0.0, 1.0].map(Number::exact);
-    let pairs = steps
-        .iter()
-        .flat_map(|a| steps.iter().map(move |b| (*a, *b)));
-    pairs.into_iter().all(|(a, b)| {
-        let neighbour = std::array::from_fn(|lane| direction[lane] + x[lane] * a + y[lane] * b);
-        face(neighbour).is_some_and(|(face, _)| face == own)
-    })
-}
-
 /// The size of a level of a texture.
 fn sizes(image: Image, level: usize) -> [usize; 3] {
     let top = match image {
@@ -227,9 +239,9 @@ impl Slot {
             Level::Implicit(..) if is_depth => {
                 nearest_level(Number::from(self.finest.max(0.0)), NAMED_MIDDLE)
             }
-            Level::Implicit(gradient, bias) => {
+            Level::Implicit(quad, bias) => {
                 let bias = *bias + self.bias.into();
-                let level = derived(gradient, 1.0);
+                let level = derived(&quad.gradient(), 1.0);
                 nearest_level(level + bias, DERIVED_MIDDLE)
             }
             Level::Explicit(level) => {
@@ -268,41 +280,58 @@ impl Slot {
 
     /// The texel of a cube.
     fn cube(&self, direction: Row, level: &Level) -> Option<Row> {
-        let (face, axes) = face(direction)?;
+        let (own, axes) = face(direction)?;
         let along = |row: &Row| axes.map(|(lane, sign)| row[lane] * Number::exact(sign));
-        let half = Number::exact(0.5);
-        let [s, t, major] = along(&direction);
-        let place = |lane: Number| (lane / major + Number::ONE) * half;
+        let place = |row: &Row| {
+            let [s, t, major] = along(row);
+            [s, t].map(|lane| (lane / major + Number::ONE) * Number::exact(0.5))
+        };
         // The face shows whatever the level is.
         let mut open = [Number::UNKNOWN; 4];
-        open[2] = Number::exact(float(face));
-        let is_open = match level {
-            Level::Implicit(gradient, _) => !is_whole_quad_on(face, &direction, gradient),
-            Level::Explicit(_) => false,
+        open[2] = Number::exact(float(own));
+        let changes = match level {
+            // Hardware differs in what it takes as the gradient across an edge.
+            Level::Implicit(quad, _) => {
+                let is_on = |row: &Row| face(*row).is_some_and(|(face, _)| face == own);
+                if !quad.rows.iter().all(is_on) {
+                    return Some(open);
+                }
+                // Hardware takes the steps between the places on the face, or
+                // brings the change of the direction onto it.
+                let places = Quad {
+                    rows: quad.rows.each_ref().map(|row| {
+                        let [s, t] = place(row);
+                        [s, t, Number::ZERO, Number::ZERO]
+                    }),
+                    own: quad.own,
+                };
+                let [s, t, major] = along(&direction);
+                let slopes = quad.gradient().map(|change| {
+                    let [ds, dt, dmajor] = along(&change);
+                    let slope = |lane: Number, change: Number| {
+                        (change - lane / major * dmajor) / major * Number::exact(0.5)
+                    };
+                    [slope(s, ds), slope(t, dt), Number::ZERO, Number::ZERO]
+                });
+                let steps = places.gradient();
+                [0, 1].map(|axis| {
+                    std::array::from_fn(|lane| {
+                        Truth::Open.choose(steps[axis][lane], slopes[axis][lane])
+                    })
+                })
+            }
             // D3D9 does not say how a named gradient becomes one on the face.
             Level::Gradient(gradient) => {
                 let mut changes = gradient.as_flattened().iter();
-                changes.any(|change| change.is_zero() != Truth::Yes)
+                if changes.any(|change| change.is_zero() != Truth::Yes) {
+                    return Some(open);
+                }
+                [ZERO_ROW; 2]
             }
+            Level::Explicit(_) => [ZERO_ROW; 2],
         };
-        if is_open {
-            return Some(open);
-        }
-        let level = self.level(level, |gradient, scale| {
-            // The change of the place on the face: the derivative there, or the
-            // step to the neighbour on either side.
-            let on_face = [0, 1].map(|axis| {
-                let [ds, dt, dmajor] = along(&gradient[axis]);
-                let change = |lane: Number, change: Number| {
-                    let own = lane / major;
-                    let ahead = (lane + change) / (major + dmajor) - own;
-                    let behind = own - (lane - change) / (major - dmajor);
-                    let slope = (change - own * dmajor) / major;
-                    Truth::Open.choose(slope, Truth::Open.choose(ahead, behind)) * half
-                };
-                [change(s, ds), change(t, dt), Number::ZERO, Number::ZERO]
-            });
-            derived_level(&on_face, [4, 4, 0], scale).widened(CUBE_SPREAD)
+        let level = self.level(level, |_, scale| {
+            derived_level(&changes, [4, 4, 0], scale).widened(CUBE_SPREAD)
         });
         let Some(level) = level else {
             return Some(open);
@@ -310,11 +339,10 @@ impl Slot {
         let [width, height, _] = sizes(self.image, level);
         // A place on the edge of the face belongs to it.
         let inside = |place: Number| place.clamp(1e-3, 1.0 - 1e-3);
-        let [x, y] = [
-            texel(inside(place(s)), width)?,
-            texel(inside(place(t)), height)?,
-        ];
-        Some(self.stored([x, y, face], level))
+        let [s, t] = place(&direction);
+        let x = texel(inside(s), width)?;
+        let y = texel(inside(t), height)?;
+        Some(self.stored([x, y, own], level))
     }
 
     fn stored(&self, [x, y, z]: [usize; 3], level: usize) -> Row {

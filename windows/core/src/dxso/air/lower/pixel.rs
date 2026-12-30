@@ -119,7 +119,7 @@ pub fn lower<'a>(
     let constants = Constants::new(program, &usage, buffers);
     let samplers = Samplers { slots, tables };
     let mut lowering = Lowering::new(workspace, program, constants, samplers, interface);
-    if usage.counted_loops > 0 {
+    if usage.hides_rounds() {
         let x = lowering.builder.extract(position, 0);
         lowering.first_round = hidden_zero(lowering.builder, x, ROUND_SHARE);
     }
@@ -128,6 +128,7 @@ pub fn lower<'a>(
         let projected = u16::from(variant.tt_projected_mask) & !variant.cube_sampler_mask;
         ModelOne::new(program.minor, projected, bump)
     });
+    lowering.take_slopes(&usage.candidates);
     lowering.body()?;
     if is_model_one {
         lowering.registers[TEMPS] = lowering.registers[0];
@@ -231,6 +232,11 @@ impl Extras {
 }
 
 impl Inputs {
+    /// Whether the position of a pixel is one more than that of the pixel before it.
+    pub const fn counts_pixels(&self) -> bool {
+        self.position.is_some() && self.position_scale.is_none()
+    }
+
     /// The value of a register only a pixel shader reads.
     pub fn source(&self, reg: Register, zero: Value) -> Result<Source, AirError> {
         let index = usize::from(reg.index);

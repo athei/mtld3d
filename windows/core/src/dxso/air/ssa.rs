@@ -11,7 +11,7 @@
 //! function to the next: once they have grown to the largest shader, building
 //! one allocates nothing.
 
-use std::{cmp::Ordering, hash::Hasher};
+use std::{cmp::Ordering, hash::Hasher, ops::Range};
 
 use rustc_hash::FxHasher;
 
@@ -36,6 +36,10 @@ pub const POISON_CLIP_DISTANCES: u32 = 10;
 const TRUE: u32 = u32::MAX;
 /// The flag of an integer addition that does not wrap.
 const NO_SIGNED_WRAP: u8 = 2;
+/// In [`Inst::aux`] of a branch: it goes back to the start of a loop.
+const GOES_BACK: u16 = 1;
+/// A mark of [`FunctionBuilder::differs_by_round`]: the value may change from round to round.
+const CHANGES: u32 = 2;
 
 /// Records [`FunctionBuilder::is_known_finite`] follows from one to the next.
 const FINITE_STEPS: u8 = 4;
@@ -102,14 +106,98 @@ impl FloatCompare {
     /// The bits of the number, one per outcome; the inverse has all the others.
     const OUTCOMES: u16 = 0b1111;
 
+    /// The number of the comparison of a value with zero that holds where `holds` does.
+    ///
+    /// Zero stands for never and [`Self::OUTCOMES`] for always. Metal has no
+    /// comparison that holds, or fails, for no number only, and those
+    /// [`FloatCompare`] leaves out: there the numbers decide.
+    fn with_zero(holds: impl Fn(f32) -> bool) -> u16 {
+        const LEFT_OUT: [(u16, u16); 4] = [
+            (6, FloatCompare::NotEqual as u16),
+            (7, FloatCompare::OUTCOMES),
+            (8, 0),
+            (9, FloatCompare::Equal as u16),
+        ];
+        let outcomes = [(1, 0.0), (2, 1.0), (4, -1.0), (8, f32::NAN)];
+        let held = outcomes.into_iter().filter(|&(_, value)| holds(value));
+        let number = held.fold(0, |number, (outcome, _)| number | outcome);
+        let mut plain = LEFT_OUT
+            .into_iter()
+            .filter(|&(left_out, _)| left_out == number);
+        plain.next().map_or(number, |(_, plain)| plain)
+    }
+
     fn holds(self, a: f32, b: f32) -> bool {
-        let outcome = match a.partial_cmp(&b) {
+        u16::from(self as u8) & Self::outcome(a, b) != 0
+    }
+
+    /// The bit of the number for how two values compare.
+    fn outcome(a: f32, b: f32) -> u16 {
+        match a.partial_cmp(&b) {
             Some(Ordering::Equal) => 1,
             Some(Ordering::Greater) => 2,
             Some(Ordering::Less) => 4,
             None => 8,
-        };
-        self as u8 & outcome != 0
+        }
+    }
+}
+
+/// A value as a form of another: that one, its negative, its absolute value or the negative of it.
+///
+/// Metal compiles a comparison of two forms of one value wrong, as well as
+/// the `max` and `min` of them. The result can be that of the other sign, for
+/// all vertices or pixels or for some that change from draw to draw, whether
+/// or not the shader uses the value elsewhere. The instructions around it
+/// decide whether it is. So [`FunctionBuilder`] does not emit
+///
+/// - a comparison of two forms, or of the sum or difference of two with
+///   zero: it compares the value with zero.
+/// - `max` or `min` of two forms: one of the forms is the result.
+/// - a choice between two forms by the sign of the value, or between two that
+///   are the same, as a select or by an `if`: it is a form itself.
+///
+/// It knows a form by the records that make it. Not covered are a value that
+/// is computed twice from other operands, as `x - y` and `y - x`, sums of a
+/// form with another value, as `x + y` and `|x| + y`, a zero that comes from
+/// a constant buffer, and a form that the rounds of a loop choose.
+// Clone, Copy: three words, read out of records and passed by value.
+// PartialEq: both sides of an `if` can make the same form.
+#[derive(Clone, Copy, PartialEq)]
+struct Signed {
+    base: Value,
+    is_absolute: bool,
+    is_negative: bool,
+}
+
+impl Signed {
+    /// The form of a number.
+    const fn of(self, base: f32) -> f32 {
+        let size = if self.is_absolute { base.abs() } else { base };
+        if self.is_negative { -size } else { size }
+    }
+
+    /// The form with this sign for each of the numbers one and minus one.
+    const fn with_signs(base: Value, [of_positive, of_negative]: [f32; 2]) -> Self {
+        Self {
+            base,
+            is_absolute: of_positive.is_sign_negative() == of_negative.is_sign_negative(),
+            is_negative: of_positive.is_sign_negative(),
+        }
+    }
+}
+
+/// A form of the sum or the difference of two forms of one value.
+struct Combined {
+    form: Signed,
+    operands: [Signed; 2],
+    is_sum: bool,
+}
+
+impl Combined {
+    /// The result for a number.
+    fn of(&self, base: f32) -> f32 {
+        let [a, b] = self.operands.map(|operand| operand.of(base));
+        self.form.of(if self.is_sum { a + b } else { a - b })
     }
 }
 
@@ -236,6 +324,11 @@ impl Inst {
             self.op,
             Op::Constant | Op::Zero | Op::Undef | Op::Poison | Op::ConstantVector
         )
+    }
+
+    /// Whether the record is the end of a loop.
+    const fn goes_back(&self) -> bool {
+        matches!(self.op, Op::BranchIf) && self.aux == GOES_BACK
     }
 
     /// The values a record with up to four of them names.
@@ -497,6 +590,8 @@ pub struct FunctionBuilder {
     names_later_values: bool,
     /// Whether the function may assume that no value is infinite or not a number.
     is_finite: bool,
+    /// Per record, whether its value may differ from pixel to pixel; empty unless tracked.
+    variation: Vec<bool>,
     shared: SharingTable,
 }
 
@@ -524,6 +619,7 @@ impl FunctionBuilder {
             current: 0,
             names_later_values: false,
             is_finite: true,
+            variation: Vec::new(),
             shared: SharingTable::new(),
         }
     }
@@ -533,12 +629,40 @@ impl FunctionBuilder {
     /// `numbers` gets one entry per record: zero for a record nothing needs.
     /// `later` holds the values the pass is already past when the phi of a
     /// loop names them, until their operands are marked too.
-    pub fn mark(&self, numbers: &mut Vec<u32>, later: &mut Vec<u32>) -> Reach {
+    ///
+    /// A loop that gives the same in every round runs once from here on. A loop
+    /// inside one that stays is left alone: the outer phis may still ask for
+    /// its values.
+    pub fn mark(&mut self, numbers: &mut Vec<u32>, later: &mut Vec<u32>) -> Reach {
         numbers.clear();
         numbers.resize(self.insts.len(), 0);
         later.clear();
         let mut reach = Reach { calls: 0 };
-        for at in (0..self.insts.len()).rev() {
+        let mut end = self.insts.len();
+        while self.names_later_values {
+            let Some(last) = self.insts[..end].iter().rposition(Inst::goes_back) else {
+                break;
+            };
+            self.mark_range(last + 1..end, numbers, later, &mut reach);
+            end = last + 1;
+            if let Some(first) = self.run_once(last, numbers) {
+                self.mark_range(first..end, numbers, later, &mut reach);
+                end = first;
+            }
+        }
+        self.mark_range(0..end, numbers, later, &mut reach);
+        reach
+    }
+
+    /// Mark what the records of `range` need, and the operands of a phi the pass is past.
+    fn mark_range(
+        &self,
+        range: Range<usize>,
+        numbers: &mut [u32],
+        later: &mut Vec<u32>,
+        reach: &mut Reach,
+    ) {
+        for at in range.rev() {
             if self.insts[at].op.has_effect() {
                 numbers[at] = 1;
             }
@@ -566,7 +690,63 @@ impl FunctionBuilder {
                 marked = next as usize;
             }
         }
-        reach
+    }
+
+    /// Let the loop that ends at record `last` run once if no round changes what the code needs.
+    ///
+    /// Metal drops such a loop itself. If a `break` in it varies, values from
+    /// before the loop can then be wrong behind it.
+    ///
+    /// `numbers` is as in [`FunctionBuilder::mark`], which is past everything
+    /// behind the loop. The result is the first record of a loop that stays.
+    fn run_once(&mut self, last: usize, numbers: &mut [u32]) -> Option<usize> {
+        let [_, body, exit, _] = self.insts[last].args;
+        let starts = |inst: &Inst| inst.op == Op::Block && inst.args[0] == body;
+        let first = self.insts[..last].iter().rposition(starts)?;
+        if self.differs_by_round(first, last, numbers) {
+            return Some(first);
+        }
+        self.insts[last] = Inst::with(Op::Branch, Ty::Void, 0, [exit, NONE, NONE, NONE]);
+        let phis = self.insts[first + 1..last].iter_mut();
+        for phi in phis.take_while(|inst| inst.op == Op::Phi) {
+            phi.args[1] = 2;
+        }
+        None
+    }
+
+    /// Whether the code behind the loop from record `first` to `last` can tell its rounds apart.
+    ///
+    /// Every phi in the loop counts as different in every round.
+    fn differs_by_round(&self, first: usize, last: usize, numbers: &mut [u32]) -> bool {
+        let mut differs = self.exits_differ(first, last, numbers);
+        for at in first..last {
+            let inst = &self.insts[at];
+            let mut changes = inst.op == Op::Phi;
+            self.for_each_operand(inst, |operand| {
+                changes |= numbers[operand as usize] & CHANGES != 0;
+            });
+            differs |= inst.op == Op::Discard || (changes && numbers[at] != 0);
+            if changes {
+                numbers[at] |= CHANGES;
+            }
+        }
+        for number in &mut numbers[first..last] {
+            *number &= !CHANGES;
+        }
+        differs
+    }
+
+    /// Whether a value the code needs depends on the way out of a loop, once a round has begun.
+    fn exits_differ(&self, first: usize, last: usize, numbers: &[u32]) -> bool {
+        let before = self.listed(&self.insts[first + 1])[1];
+        let behind = self.insts.iter().zip(numbers).skip(last + 2);
+        let mut phis = behind.take_while(|(inst, _)| inst.op == Op::Phi);
+        phis.any(|(phi, &number)| {
+            let sources = self.listed(phi).as_chunks().0.iter();
+            let mut inside = sources.filter(|&&[_, block]| block != before);
+            let one = inside.next().map(|&[value, _]| value);
+            number != 0 && inside.any(|&[value, _]| Some(value) != one)
+        })
     }
 
     /// Drop the last function and start one for `stage`.
@@ -591,6 +771,7 @@ impl FunctionBuilder {
         self.current = 0;
         self.names_later_values = false;
         self.is_finite = true;
+        self.variation.clear();
         self.shared.clear();
     }
 
@@ -701,6 +882,30 @@ impl FunctionBuilder {
     pub fn output(&mut self, output: Output, value: Value) {
         debug_assert_eq!(output.ty(), self.ty(value));
         self.outputs.push((output, value.0));
+    }
+
+    /// Note from here on which values may differ from pixel to pixel.
+    ///
+    /// Every argument has to be there already.
+    pub fn track_variation(&mut self) {
+        self.variation.clear();
+        for at in 0..self.insts.len() {
+            self.variation.push(self.finds_variation(&self.insts[at]));
+        }
+    }
+
+    /// Whether a value may differ from pixel to pixel; always, unless that is tracked.
+    #[must_use]
+    pub fn varies(&self, value: Value) -> bool {
+        let varies = self.variation.get(value.0 as usize);
+        varies.copied().unwrap_or(true)
+    }
+
+    /// Say that every pixel takes the same source of a phi, and that the sources do not vary.
+    pub fn set_uniform(&mut self, phi: Value) {
+        if let Some(varies) = self.variation.get_mut(phi.0 as usize) {
+            *varies = false;
+        }
     }
 
     /// The type of a value.
@@ -835,14 +1040,53 @@ impl FunctionBuilder {
     }
 
     /// Whether two `float`s compare as `compare`.
+    ///
+    /// Of two signed forms of one value, the value is compared with zero. So it
+    /// is for the difference of two and zero, where an infinite value counts
+    /// as a number, though its difference is none.
     pub fn fcmp(&mut self, compare: FloatCompare, a: Value, b: Value) -> Value {
         if let (Some(a), Some(b)) = (self.float(a), self.float(b)) {
             return self.bool(compare.holds(a, b));
         }
+        if let Some(forms) = self.forms(a, b) {
+            let [first, second] = forms;
+            return self.compare_base(first.base, |base| {
+                compare.holds(first.of(base), second.of(base))
+            });
+        }
+        if self.float(b) == Some(0.0)
+            && let Some(combined) = self.combined(a)
+        {
+            return self.compare_base(combined.form.base, |base| {
+                compare.holds(combined.of(base), 0.0)
+            });
+        }
+        if self.float(a) == Some(0.0)
+            && let Some(combined) = self.combined(b)
+        {
+            return self.compare_base(combined.form.base, |base| {
+                compare.holds(0.0, combined.of(base))
+            });
+        }
+        self.compare(u16::from(compare as u8), a, b)
+    }
+
+    /// The comparison of `base` with zero that holds where `holds` does.
+    fn compare_base(&mut self, base: Value, holds: impl Fn(f32) -> bool) -> Value {
+        let outcomes = FloatCompare::with_zero(holds);
+        if matches!(outcomes, 0 | FloatCompare::OUTCOMES) {
+            return self.bool(outcomes != 0);
+        }
+        let zero = self.f32(0.0);
+        self.compare(outcomes, base, zero)
+    }
+
+    /// Whether the outcome of comparing two `float`s is one of `outcomes`.
+    fn compare(&mut self, outcomes: u16, a: Value, b: Value) -> Value {
         self.share(Inst::with(
             Op::FloatCompare,
             Ty::I1,
-            u16::from(compare as u8),
+            outcomes,
             [a.0, b.0, NONE, NONE],
         ))
     }
@@ -971,6 +1215,8 @@ impl FunctionBuilder {
     }
 
     /// `a` where the `i1` `condition` is true, or `b`.
+    ///
+    /// A choice between two signed forms of a value by its sign is a form too.
     pub fn select(&mut self, condition: Value, a: Value, b: Value) -> Value {
         if a == b {
             return a;
@@ -979,6 +1225,9 @@ impl FunctionBuilder {
             Some(0) => return b,
             Some(_) => return a,
             None => {}
+        }
+        if let Some(form) = self.chosen_form(condition, a, b) {
+            return self.form(form);
         }
         self.share(Inst::with(
             Op::Select,
@@ -1012,6 +1261,8 @@ impl FunctionBuilder {
     ///
     /// [`FunctionBuilder::discard`] ends the fragment instead; as a value the
     /// call would be dropped.
+    ///
+    /// The larger or the smaller of two signed forms of a value is a form too.
     pub fn call(&mut self, intrinsic: Intrinsic, arguments: &[Value]) -> Value {
         debug_assert!(arguments.len() <= 4);
         debug_assert!(intrinsic != Intrinsic::Discard, "a discard has no value");
@@ -1023,6 +1274,17 @@ impl FunctionBuilder {
                 [value, low, high].map(|value| self.known_int(value))
         {
             return self.i32(value.max(low).min(high));
+        }
+        if let (Intrinsic::Abs, &[value]) = (intrinsic, arguments) {
+            let base = self.signed(value).base;
+            if base != value {
+                return self.call(Intrinsic::Abs, &[base]);
+            }
+        }
+        if let (Intrinsic::Max | Intrinsic::Min, &[a, b]) = (intrinsic, arguments)
+            && let Some(forms) = self.forms(a, b)
+        {
+            return self.extreme(intrinsic, [a, b], forms);
         }
         if let (Intrinsic::Fma | Intrinsic::MulAdd, &[a, b, c]) = (intrinsic, arguments) {
             if self.float(c) == Some(0.0) {
@@ -1128,6 +1390,47 @@ impl FunctionBuilder {
         intrinsics.map(|intrinsic| self.call(intrinsic, &[texture, level]))
     }
 
+    /// The derivative of a lane of a vector along `axis`, `Dfdx` or `Dfdy`.
+    ///
+    /// With a `divisor`, a lane too, it is that of the quotient. No other
+    /// code shares the records, so they go away with the last use of the result.
+    pub fn slope(
+        &mut self,
+        axis: Intrinsic,
+        lane: (Value, u8),
+        divisor: Option<(Value, u8)>,
+    ) -> Value {
+        let mut value = self.unshared_lane(lane);
+        if let Some(divisor) = divisor {
+            let divisor = self.unshared_lane(divisor);
+            value = self.push(Inst::with(
+                Op::FloatBinary,
+                Ty::F32,
+                FloatOp::Div as u16,
+                [value.0, divisor.0, NONE, NONE],
+            ));
+        }
+        self.push(Inst::with(
+            Op::Call,
+            Ty::F32,
+            u16::from(axis as u8),
+            [value.0, NONE, NONE, NONE],
+        ))
+    }
+
+    /// A lane of a vector in a record of its own, unless it needs none.
+    fn unshared_lane(&mut self, (vector, lane): (Value, u8)) -> Value {
+        match self.insts[vector.0 as usize].op {
+            Op::Vector | Op::ConstantVector | Op::Zero => self.extract(vector, lane),
+            _ => self.push(Inst::with(
+                Op::Extract,
+                Ty::F32,
+                u16::from(lane),
+                [vector.0, NONE, NONE, NONE],
+            )),
+        }
+    }
+
     /// End the fragment, as MSL's `discard_fragment()` does.
     pub fn discard(&mut self) {
         self.push(Inst::new(Op::Discard, Ty::Void));
@@ -1219,6 +1522,15 @@ impl FunctionBuilder {
             0,
             [condition.0, then.0, otherwise.0, NONE],
         ));
+    }
+
+    /// End a loop: go back to `body` where the `i1` `condition` is true, or on to `exit`.
+    ///
+    /// `body` starts with a phi whose first source is from before the loop,
+    /// and `exit` starts next.
+    pub fn br_back(&mut self, condition: Value, body: BlockId, exit: BlockId) {
+        let targets = [condition.0, body.0, exit.0, NONE];
+        self.push(Inst::with(Op::BranchIf, Ty::Void, GOES_BACK, targets));
     }
 
     /// One of `sources` values of type `ty`, by the block control came from.
@@ -1501,6 +1813,121 @@ impl FunctionBuilder {
         (inst.op == Op::Negate).then_some(Value(inst.args[0]))
     }
 
+    /// What a value is a form of.
+    fn signed(&self, value: Value) -> Signed {
+        let negated = self.negated(value);
+        let positive = negated.unwrap_or(value);
+        let inst = &self.insts[positive.0 as usize];
+        let is_absolute = inst.op == Op::Call && inst.aux == Intrinsic::Abs as u16;
+        Signed {
+            base: if is_absolute {
+                Value(inst.args[0])
+            } else {
+                positive
+            },
+            is_absolute,
+            is_negative: negated.is_some(),
+        }
+    }
+
+    /// The forms two different values are of one other; `None` if they have nothing in common.
+    fn forms(&self, a: Value, b: Value) -> Option<[Signed; 2]> {
+        let forms = [a, b].map(|value| self.signed(value));
+        (a != b && forms[0].base == forms[1].base).then_some(forms)
+    }
+
+    /// What a sum or a difference of two forms of one value is made of.
+    ///
+    /// The base of the form is that value, not the sum.
+    fn combined(&self, value: Value) -> Option<Combined> {
+        let form = self.signed(value);
+        let inst = &self.insts[form.base.0 as usize];
+        let is_sum = inst.aux == FloatOp::Add as u16;
+        if inst.op != Op::FloatBinary || !(is_sum || inst.aux == FloatOp::Sub as u16) {
+            return None;
+        }
+        let operands = self.forms(Value(inst.args[0]), Value(inst.args[1]))?;
+        let base = operands[0].base;
+        Some(Combined {
+            form: Signed { base, ..form },
+            operands,
+            is_sum,
+        })
+    }
+
+    /// Whether [`FunctionBuilder::select`] returns a form of a value for these operands.
+    #[must_use]
+    pub fn is_form(&self, condition: Value, a: Value, b: Value) -> bool {
+        self.chosen_form(condition, a, b).is_some()
+    }
+
+    /// The form `a` where `condition` is true and `b` elsewhere are together.
+    ///
+    /// Both are forms of one value, and are the same or the condition compares
+    /// one with zero.
+    fn chosen_form(&self, condition: Value, a: Value, b: Value) -> Option<Signed> {
+        let [first, second] = self.forms(a, b)?;
+        if first == second {
+            return Some(first);
+        }
+        let inst = &self.insts[condition.0 as usize];
+        if inst.op != Op::FloatCompare {
+            return None;
+        }
+        let [left, right] = [Value(inst.args[0]), Value(inst.args[1])];
+        let is_zero = |value| self.float(value) == Some(0.0);
+        let tested = if is_zero(right) {
+            self.signed(left)
+        } else if is_zero(left) {
+            self.signed(right)
+        } else {
+            return None;
+        };
+        if tested.base != first.base {
+            return None;
+        }
+        let signs = [1.0, -1.0].map(|base| {
+            let [left, right] = if is_zero(right) {
+                [tested.of(base), 0.0]
+            } else {
+                [0.0, tested.of(base)]
+            };
+            let is_first = inst.aux & FloatCompare::outcome(left, right) != 0;
+            if is_first { first } else { second }.of(base)
+        });
+        Some(Signed::with_signs(first.base, signs))
+    }
+
+    /// The value of a form.
+    fn form(&mut self, form: Signed) -> Value {
+        let size = if form.is_absolute {
+            self.call(Intrinsic::Abs, &[form.base])
+        } else {
+            form.base
+        };
+        if form.is_negative {
+            self.fneg(size)
+        } else {
+            size
+        }
+    }
+
+    /// The larger of two forms of a value for `Max`, else the smaller.
+    fn extreme(&mut self, intrinsic: Intrinsic, [a, b]: [Value; 2], forms: [Signed; 2]) -> Value {
+        let is_max = intrinsic == Intrinsic::Max;
+        let [first, second] = forms;
+        let is_larger =
+            |a: Signed, b: Signed| [1.0, -1.0].iter().all(|&base| a.of(base) >= b.of(base));
+        if is_larger(first, second) {
+            return if is_max { a } else { b };
+        }
+        if is_larger(second, first) {
+            return if is_max { b } else { a };
+        }
+        let size = self.call(Intrinsic::Abs, &[first.base]);
+        if is_max { size } else { self.fneg(size) }
+    }
+
     fn float_binary(&mut self, op: FloatOp, a: Value, b: Value) -> Value {
         self.share(Inst::with(
             Op::FloatBinary,
@@ -1553,6 +1980,29 @@ impl FunctionBuilder {
         }
     }
 
+    /// Whether the value of a record differs where one of its operands or its argument does.
+    ///
+    /// The sources of a phi are not set yet, and which one it takes depends on
+    /// a condition, so it counts as different until
+    /// [`FunctionBuilder::set_uniform`] says otherwise.
+    fn finds_variation(&self, inst: &Inst) -> bool {
+        match inst.op {
+            Op::Phi => true,
+            Op::Argument => {
+                let (argument, _) = &self.arguments[inst.args[0] as usize];
+                !matches!(
+                    argument,
+                    Argument::Buffer(_) | Argument::Texture(..) | Argument::Sampler(_)
+                )
+            }
+            _ => {
+                let mut varies = false;
+                self.for_each_operand(inst, |operand| varies |= self.variation[operand as usize]);
+                varies
+            }
+        }
+    }
+
     /// Hide the blocks between the current one and `dominator`, the next one's.
     ///
     /// The dominator of the next block is one of those of the current block,
@@ -1596,6 +2046,9 @@ impl FunctionBuilder {
 
     fn push(&mut self, inst: Inst) -> Value {
         let at = count(self.insts.len());
+        if !self.variation.is_empty() {
+            self.variation.push(self.finds_variation(&inst));
+        }
         self.insts.push(inst);
         Value(at)
     }

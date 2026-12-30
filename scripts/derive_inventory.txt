@@ -143,6 +143,7 @@ windows/core/src/dxso/air/ssa.rs Inst Clone,Copy,Debug,PartialEq,Eq
 windows/core/src/dxso/air/ssa.rs IntCompare Clone,Copy
 windows/core/src/dxso/air/ssa.rs IntOp Clone,Copy
 windows/core/src/dxso/air/ssa.rs Op Clone,Copy,Debug,PartialEq,Eq
+windows/core/src/dxso/air/ssa.rs Signed Clone,Copy,PartialEq
 windows/core/src/dxso/air/ssa.rs Slot Clone
 windows/core/src/dxso/air/ssa.rs Value Clone,Copy,Debug,PartialEq,Eq
 windows/core/src/dxso/air/template.rs Intrinsic Clone,Copy,Debug,PartialEq,Eq

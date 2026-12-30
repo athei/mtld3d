@@ -5,15 +5,15 @@
 
 use super::{
     program::{
-        ADD, AL, BREAK, BREAKC, BREAKP, CALL, CALLNZ, DSX, ELSE, ENDIF, ENDLOOP, ENDREP, EQUAL,
-        GREATER, GREATER_EQUAL, IF, IFC, LABEL, LESS, LESS_EQUAL, LOOP, MAD, MOV, MOVA, NOT,
-        NOT_EQUAL, ODEPTH, P0, REP, RET, Reg, SETP, TEXKILL, TEXLD, TEXLDL, a, boolean, int, label,
-        o, ot, r, raster, s,
+        ADD, AL, BIASED, BREAK, BREAKC, BREAKP, CALL, CALLNZ, DSX, ELSE, ENDIF, ENDLOOP, ENDREP,
+        EQUAL, GREATER, GREATER_EQUAL, IF, IFC, LABEL, LESS, LESS_EQUAL, LOOP, MAD, MOV, MOVA, NOT,
+        NOT_EQUAL, ODEPTH, P0, REP, RET, Reg, SETP, TEXKILL, TEXLD, TEXLDD, TEXLDL, a, boolean,
+        int, label, o, ot, r, raster, s,
     },
     *,
 };
 use crate::dxso::{
-    TextureType,
+    TextureType, VariantFlags,
     air::{
         Intrinsic, Ty,
         ssa::Op,
@@ -566,6 +566,154 @@ fn a_loop_the_draw_counts_starts_from_a_computed_zero() {
     }
 }
 
+/// A `break` that varies, in a loop where no round changes what the shader returns.
+///
+/// Metal drops the loop, and then draws some pixels with another `r3`. That
+/// takes the `texkill` and the condition in the subroutine.
+#[test]
+fn a_loop_without_a_result_leaves_the_values_before_it_alone() {
+    let start = || {
+        Program::pixel(2)
+            .sampler(1, TextureType::Texture3D)
+            .sampler(3, TextureType::Texture2D)
+            .define_int(4, [2, 1, 1, 0])
+            .op(MOV, r(0).all(), &[a(1).read()])
+            .op(MOV, r(3).all(), &[a(3).read()])
+            .op(MOV, r(4).all(), &[a(2).read()])
+            .op(MOV, r(5).all(), &[a(2).read()])
+            .op(
+                SETP | GREATER_EQUAL,
+                P0.all(),
+                &[a(0).read(), c(27).lane(3)],
+            )
+            .op(TEXKILL, r(3).all(), &[])
+            .bare(CALLNZ, &[label(1).read(), P0.lane(0)])
+            .op(SETP | LESS_EQUAL, P0.all(), &[c(12).read(), v(0).read()])
+    };
+    let finish = |program: Program, result: Reg| {
+        program
+            .op(MOV, oc(0).all(), &[result.lane(0)])
+            .bare(RET, &[])
+            .bare(LABEL, &[label(1).read()])
+            .op(TEXLD | BIASED, r(3).all(), &[a(3).read(), s(3).read()])
+            .bare(IFC | GREATER, &[a(0).lane(0).negated(), r(4).lane(0)])
+            .op(
+                TEXLDD,
+                r(3).all(),
+                &[a(2).lane(0), s(1).read(), a(3).lane(0), a(2).lane(0)],
+            )
+            .bare(ENDIF, &[])
+            .bare(RET, &[])
+            .parse()
+    };
+    // The count, what a round writes, and the register the shader returns.
+    let repeat = |count: Reg, op: u32, target: Reg, result: Reg| {
+        let program = start()
+            .bare(REP, &[count.read()])
+            .op(
+                op,
+                target.all(),
+                &[r(3).read(), r(5).read()][..if op == ADD { 2 } else { 1 }],
+            )
+            .bare(BREAKP, &[P0.lane(0)])
+            .bare(ENDREP, &[]);
+        finish(program, result)
+    };
+    let mut inputs = Inputs::new(2);
+    inputs.set(12, [0.501_403_8, 0.036_132_813, 0.125_793_46, 2.0]);
+    inputs.set(27, [0.0, -0.0, 1.0, -1.0]);
+    inputs.ints[5] = [2, 0, 0, 0];
+    let variant = VariantKey {
+        depth_sampler_mask: 1 << 3,
+        flags: VariantFlags::POINT_SPRITE,
+        ..VariantKey::default()
+    };
+    let draw = |program: &DxsoProgram| {
+        let result = scene::compare_pixel(&mut Emitter::new(), program, variant, &inputs);
+        result.expect("AIR").air
+    };
+    let expected = draw(&finish(start(), r(3)));
+    for (name, program) in [
+        ("a copy", repeat(int(4), MOV, r(0), r(0))),
+        ("a sum nobody reads", repeat(int(4), ADD, r(5), r(3))),
+        ("an uploaded count", repeat(int(5), ADD, r(5), r(3))),
+    ] {
+        assert!(draw(&program) == expected, "{name}");
+    }
+}
+
+/// Three rounds that move the address register by constants it selects.
+///
+/// `count` is the counter of a round, a relative or a plain register.
+fn chasing(program: Program, count: Src) -> Program {
+    program
+        .op(
+            SETP | LESS_EQUAL,
+            P0.all(),
+            &[count, c(25).relative(a(0), 0)],
+        )
+        .op_if(
+            P0.swizzle([3, 1, 0, 1]),
+            MOVA,
+            a(0).write(0b0110),
+            &[c(24).relative(a(0), 2)],
+        )
+        .op(MOVA, a(0).write(0b1001), &[c(24).relative(a(0), 3)])
+}
+
+/// Metal unrolls such a loop, and then reads other constants.
+#[test]
+fn a_loop_that_moves_the_address_gives_what_its_rounds_give() {
+    let start = || {
+        let program = Program::vertex(2)
+            .declare(DeclUsage::Position, 0, v(0).all())
+            .declare(DeclUsage::Texcoord, 0, v(3).all())
+            .define_int(12, [3, -1, 1, 0]);
+        [(50, -1.0), (51, 0.0), (52, 1.0)]
+            .into_iter()
+            .fold(program, |program, (index, value)| {
+                program.define(index, [value; 4])
+            })
+            .op(MOV, r(1).all(), &[v(3).read()])
+            .op(MOV, r(2).all(), &[c(50).read()])
+    };
+    let finish = |program: Program| {
+        program
+            .op_if(P0.read(), MOV, r(1).all(), &[c(1).read()])
+            .op(MOV, raster(0).all(), &[v(0).read()])
+            .op(MOV, ot(3).all(), &[r(1).read()])
+            .op(MOV, ot(4).all(), &[a(0).read()])
+            .parse()
+    };
+    let rounds = (50..53).fold(start(), |program, count| chasing(program, c(count).read()));
+    let counted = start().bare(LOOP, &[AL.read(), int(12).read()]);
+    let counted = chasing(counted, AL.read()).bare(ENDLOOP, &[]);
+    let repeated = chasing(start().bare(REP, &[int(12).read()]), r(2).read())
+        .op(ADD, r(2).all(), &[r(2).read(), c(52).read()])
+        .bare(ENDREP, &[]);
+    let [rounds, counted, repeated] = [rounds, counted, repeated].map(finish);
+    for seed in 1..9_u8 {
+        let mut inputs = Inputs::new(seed.into());
+        for index in 16..40_u8 {
+            let number = f32::from(index + seed);
+            let row = [
+                number % 3.0 - 1.0,
+                1.75 - number % 4.0,
+                (number % 5.0).mul_add(0.5, -1.0),
+                0.6 - number % 2.0,
+            ];
+            inputs.set(index.into(), row);
+        }
+        let drawn = [&rounds, &counted, &repeated].map(|program| {
+            let result = scene::compare_vertex(&mut Emitter::new(), program, PLAIN, &inputs);
+            result.expect("AIR").air
+        });
+        let [rounds, counted, repeated] = drawn;
+        assert!(rounds == counted, "loop, seed {seed}");
+        assert!(rounds == repeated, "rep, seed {seed}");
+    }
+}
+
 /// The input times its factor stays below one for the last pixel and the last vertex.
 #[test]
 fn the_computed_zero_is_zero_for_every_input() {
@@ -760,6 +908,36 @@ fn the_loop_counter_selects_an_input() {
     let comparison = result.expect("AIR");
     assert_agreement(&comparison, "v[aL]");
     reference::assert_pixels("v[aL]", relative, variant, &inputs, &comparison.air);
+}
+
+/// `v[aL]` skips no register behind one without a declaration, which reads zero.
+#[test]
+fn the_loop_counter_selects_an_input_behind_a_gap() {
+    let start = [1, 2, 5, 7].into_iter().fold(Program::pixel(3), |p, at| {
+        p.declare(DeclUsage::Texcoord, at, v(at).all())
+    });
+    let mut inputs = inputs();
+    let mut emitter = Emitter::new();
+    for at in 1..9 {
+        // One round, which reads the register `at`.
+        inputs.ints[3] = [1, at, 1, 0];
+        let relative = start
+            .clone()
+            .bare(LOOP, &[AL.read(), int(3).read()])
+            .op(MOV, r(0).all(), &[v(0).relative(AL, 0)])
+            .bare(ENDLOOP, &[])
+            .op(MOV, oc(0).all(), &[r(0).read()]);
+        let source = match u32::try_from(at) {
+            Ok(at @ (1 | 2 | 5 | 7)) => v(at).read(),
+            _ => c(0).read(),
+        };
+        let named = start.clone().op(MOV, oc(0).all(), &[source]);
+        let shaders = [relative.parse(), named.parse()];
+        let [relative, named] = &shaders;
+        let variant = VariantKey::default();
+        let result = scene::compare_pixel_with(&mut emitter, [relative, named], variant, &inputs);
+        assert_agreement(&result.expect("AIR"), &format!("v{at}"));
+    }
 }
 
 /// Only the number of the round cannot overflow: `aL`, its step and `a0` come from the draw.
@@ -991,12 +1169,18 @@ fn texkill_ends_only_the_pixels_that_reach_it() {
 }
 
 /// Samples and derivatives in branches and loops, also behind a `texkill`.
+///
+/// The coordinates are copies in registers. An input itself has the
+/// derivatives of the whole quad, which the twin does not take.
 #[test]
 fn samples_in_a_branch_give_what_the_twin_samples() {
     let mut inputs = inputs();
     inputs.bools = 1;
     inputs.ints[3] = [3, 0, 0, 0];
-    let scene = start().sampler(0, TextureType::Texture2D);
+    let scene = start()
+        .sampler(0, TextureType::Texture2D)
+        .op(MOV, r(3).all(), &[v(1).read()])
+        .op(MOV, r(4).all(), &[v(2).read()]);
     let negative = [v(0).lane(0), c(0).lane(0)];
     let given = [boolean(0).read()];
     for (name, opcode, sources) in [("if b0", IF, &given[..]), ("ifc", IFC | LESS, &negative)] {
@@ -1007,11 +1191,11 @@ fn samples_in_a_branch_give_what_the_twin_samples() {
                     program = program.op(TEXKILL, v(1).write(1), &[]);
                 }
                 let program = program
-                    .op(sample, r(0).all(), &[v(1).read(), s(0).read()])
+                    .op(sample, r(0).all(), &[r(3).read(), s(0).read()])
                     .op(DSX, r(1).all(), &[r(0).read()])
                     .op(ADD, r(0).all(), &[r(0).read(), r(1).read()])
                     .bare(ELSE, &[])
-                    .op(sample, r(0).all(), &[v(2).read(), s(0).read()])
+                    .op(sample, r(0).all(), &[r(4).read(), s(0).read()])
                     .bare(ENDIF, &[])
                     .bare(REP, &[int(3).read()])
                     .op(ADD, r(1).all(), &[r(0).read(), v(1).read()])
