@@ -494,6 +494,21 @@ fn vertex_opcodes_have_their_model_1_results() {
     }
 }
 
+/// From `vs_2_0` on `expp` gives the power alone.
+#[test]
+fn expp_of_model_2_has_one_result() {
+    let mut inputs = rows();
+    inputs.set(4, [2.5; 4]);
+    let program = Program::vertex(2)
+        .declare(DeclUsage::Position, 0, v(0).all())
+        .op(MOV, raster(0).all(), &[v(0).read()])
+        .op(EXPP, ot(0).all(), &[c(4).lane(0)]);
+    let Some(result) = returned("vs_2_0", &program, FIRST_COORDINATE, &inputs) else {
+        return;
+    };
+    assert_close("vs_2_0", result, [5.656_854; 4]);
+}
+
 /// A power above every number is finite, as with `exp` of the later models.
 #[test]
 fn expp_overflows_to_a_finite_number() {

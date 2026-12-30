@@ -2,6 +2,8 @@
 //!
 //! The expected numbers are what D3D9 defines, not what the twin draws.
 
+use mtld3d_shared::mtl::PS_BUMP_ENV_SLOT;
+
 use super::{
     program::{
         BEM, MOV, PHASE, TEXBEM, TEXBEML, TEXCOORD, TEXDEPTH, TEXDP3, TEXDP3TEX, TEXKILL, TEXLD,
@@ -12,7 +14,10 @@ use super::{
 };
 use crate::dxso::{
     VariantFlags,
-    air::tests::metal::{CLEAR, Image},
+    air::tests::{
+        disassembly::Module,
+        metal::{CLEAR, Image},
+    },
 };
 
 const RGB: u32 = 0b0111;
@@ -130,12 +135,13 @@ fn texld_samples_at_the_register_it_names() {
 fn a_projected_stage_divides_its_coordinate() {
     let coordinates = [
         [0.75, 0.25, 0.5, 2.0],
-        [0.75, 0.25, 1.5, 2.0],
+        [0.75, 0.25, 0.5, 2.0],
         [0.75, 0.25, 0.5, 0.0],
+        [0.75, 0.25, 0.5, -2.0],
     ];
     let inputs = inputs(&coordinates);
     let projected = VariantKey {
-        tt_projected_mask: 0b111,
+        tt_projected_mask: 0b1111,
         ..VariantKey::default()
     };
     let tex = |index| shown(Program::pixel_1(1).op(TEXLD, a(index).all(), &[]), index);
@@ -144,7 +150,7 @@ fn a_projected_stage_divides_its_coordinate() {
         ..projected
     };
     let in_cube = VariantKey {
-        cube_sampler_mask: 0b001,
+        cube_sampler_mask: 0b1000,
         ..projected
     };
     for (name, program, variant, expected) in [
@@ -162,10 +168,10 @@ fn a_projected_stage_divides_its_coordinate() {
             "volume",
             tex(1),
             in_volume,
-            volume_texel(0.375, 0.125, 0.75),
+            volume_texel(0.375, 0.125, 0.25),
         ),
         ("zero", tex(2), projected, texel(0.0, 0.0)),
-        ("cube", tex(0), in_cube, [0.0, 1.0, 0.0, 0.0]),
+        ("cube", tex(3), in_cube, [0.0, 1.0, 0.0, 0.0]),
         (
             "ps_1_4",
             Program::pixel_1(4).op(TEXLD, r(0).all(), &[a(0).read()]),
@@ -353,6 +359,68 @@ fn texbem_moves_the_coordinate() {
         };
         assert_close(name, color, texel(0.4375, 0.375));
     }
+}
+
+/// Every stage up to the last has a matrix.
+#[test]
+fn texbem_takes_the_matrix_of_its_stage() {
+    for stage in 1..8 {
+        let program = shown(
+            Program::pixel_1(1).op(TEXCOORD, a(0).all(), &[]).op(
+                TEXBEM,
+                a(stage).all(),
+                &[a(0).read()],
+            ),
+            stage,
+        );
+        let stage = stage as usize;
+        let mut inputs = with_bump(inputs(&[[0.5, 0.25, 0.5, 1.0]]), stage);
+        inputs.set_coordinate(stage, [0.0625, 0.125, 0.0, 1.0]);
+        let name = format!("stage {stage}");
+        let Some(color) = drawn(&name, &program, VariantKey::default(), &inputs) else {
+            return;
+        };
+        assert_close(&name, color, texel(0.4375, 0.375));
+    }
+}
+
+/// A draw without a bump environment binds no buffer for it.
+#[test]
+fn only_a_bump_instruction_reads_the_bump_environment() {
+    let slot = format!("!\"air.location_index\", i32 {PS_BUMP_ENV_SLOT},");
+    for (opcode, is_read) in [(TEXBEM, true), (TEXBEML, true), (TEXREG2AR, false)] {
+        let program =
+            Program::pixel_1(1)
+                .op(TEXLD, a(0).all(), &[])
+                .op(opcode, a(1).all(), &[a(0).read()]);
+        let mut emitter = Emitter::new();
+        let module = emitter.pixel(&program.parse(), VariantKey::default());
+        let module = Module::new(module.expect("AIR").bytes());
+        let signature = module.signature("air.fragment");
+        let has_buffer = signature.iter().any(|node| node.contains(&slot));
+        assert_eq!(has_buffer, is_read, "opcode {opcode}");
+    }
+}
+
+/// The divisor zero gives the coordinate zero, which the matrix still moves.
+#[test]
+fn texbem_moves_a_coordinate_projected_by_zero() {
+    let program = shown(
+        Program::pixel_1(1)
+            .op(TEXCOORD, a(0).all(), &[])
+            .op(TEXBEM, a(1).all(), &[a(0).read()]),
+        1,
+    );
+    let variant = VariantKey {
+        tt_projected_mask: 0b10,
+        ..VariantKey::default()
+    };
+    let coordinates = [[0.625, 0.375, 0.0, 1.0], [0.75, 0.5, 0.0, 0.0]];
+    let inputs = with_bump(inputs(&coordinates), 1);
+    let Some(color) = drawn("texbem", &program, variant, &inputs) else {
+        return;
+    };
+    assert_close("texbem", color, texel(0.531_25, 0.343_75));
 }
 
 /// All four lanes have the luminance, which has no limit.

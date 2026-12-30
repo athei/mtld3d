@@ -51,6 +51,10 @@ fn a_shader_without_a_translation_names_the_cause() {
             "a register a pixel shader cannot write",
         ),
         (
+            Program::pixel(2).op(MOV, a(0).all(), &[zero]),
+            "a register a pixel shader cannot write",
+        ),
+        (
             pixel().op(MOV, c(4).all(), &[zero]),
             "a register a pixel shader cannot write",
         ),
