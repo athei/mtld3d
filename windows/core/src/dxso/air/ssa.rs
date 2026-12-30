@@ -739,13 +739,12 @@ impl FunctionBuilder {
     /// Whether a value the code needs depends on the way out of a loop, once a round has begun.
     fn exits_differ(&self, first: usize, last: usize, numbers: &[u32]) -> bool {
         let before = self.listed(&self.insts[first + 1])[1];
-        let behind = self.insts.iter().zip(numbers).skip(last + 2);
-        let mut phis = behind.take_while(|(inst, _)| inst.op == Op::Phi);
-        phis.any(|(phi, &number)| {
-            let sources = self.listed(phi).as_chunks().0.iter();
+        let mut phis = (last + 2..self.insts.len()).take_while(|&at| self.insts[at].op == Op::Phi);
+        phis.any(|at| {
+            let sources = self.listed(&self.insts[at]).as_chunks().0.iter();
             let mut inside = sources.filter(|&&[_, block]| block != before);
             let one = inside.next().map(|&[value, _]| value);
-            number != 0 && inside.any(|&[value, _]| Some(value) != one)
+            numbers[at] != 0 && inside.any(|&[value, _]| Some(value) != one)
         })
     }
 
