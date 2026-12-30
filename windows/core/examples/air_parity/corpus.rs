@@ -1,10 +1,17 @@
-//! The shaders of a cache file that both emitters translate.
+//! The shaders of a cache file, or of a directory of bytecode, that both emitters translate.
+//!
+//! A cache records the draws. Bytecode has none, so a pixel shader is taken
+//! with textures of every type and with projected stages.
 
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Path, PathBuf},
+};
 
 use mtld3d_core::{
     dxso::{
-        self, DxsoProgram, VariantFlags, VariantKey, VsSamplerKinds,
+        self, DxsoProgram, ShaderType, VariantFlags, VariantKey, VsSamplerKinds,
         air::{AirError, Emitter, Metallib},
     },
     shader_cache::{ShaderSource, read_records},
@@ -65,6 +72,50 @@ impl Shader {
             program,
             specialization,
         })
+    }
+
+    /// A shader of bytecode in the draws the module describes.
+    fn all_of(tokens: &[u32]) -> Result<Vec<Self>, String> {
+        let parse = || dxso::parse(tokens).map_err(|error| format!("parsing: {error:?}"));
+        let program = parse()?;
+        if program.shader_type == ShaderType::Vertex {
+            let (provided, clip_planes) = (u16::MAX, 0);
+            let kinds = VsSamplerKinds::default();
+            return Ok(vec![Self {
+                key: ShaderSource::vertex(&program, provided, clip_planes, kinds).disk_key(),
+                program,
+                specialization: Specialization::Vertex {
+                    provided,
+                    clip_planes,
+                    kinds,
+                },
+            }]);
+        }
+        let plain = VariantKey::default();
+        let variants = [
+            plain,
+            VariantKey {
+                tt_projected_mask: u8::MAX,
+                ..plain
+            },
+            VariantKey {
+                cube_sampler_mask: u16::MAX,
+                ..plain
+            },
+            VariantKey {
+                volume_sampler_mask: u16::MAX,
+                ..plain
+            },
+        ];
+        let shader = |variant| {
+            let program = parse()?;
+            Ok(Self {
+                key: ShaderSource::pixel(&program, variant).disk_key(),
+                program,
+                specialization: Specialization::Pixel(variant),
+            })
+        };
+        variants.into_iter().map(shader).collect()
     }
 
     pub const fn is_vertex(&self) -> bool {
@@ -145,26 +196,67 @@ fn variant(fields: &[(&'static str, u64)]) -> VariantKey {
     }
 }
 
-/// The shaders of one cache, pixel shaders first.
+/// The shaders of every record of a cache.
+fn cached(path: &Path) -> Result<Vec<Shader>, String> {
+    let bytes = fs::read(path).map_err(|error| error.to_string())?;
+    let records = read_records(&bytes);
+    let sources = records.shaders.iter().filter_map(|entry| entry.source());
+    sources.map(Shader::new).collect()
+}
+
+/// The shaders of a `.dxso` file, whose tokens are little-endian.
+fn assembled(path: &Path) -> Result<Vec<Shader>, String> {
+    let bytes = fs::read(path).map_err(|error| error.to_string())?;
+    let (tokens, _) = bytes.as_chunks();
+    let tokens: Vec<_> = tokens
+        .iter()
+        .map(|&token| u32::from_le_bytes(token))
+        .collect();
+    Shader::all_of(&tokens)
+}
+
+/// The `.dxso` files of a directory in the order of their names.
+fn bytecode_files(directory: &Path) -> Result<Vec<PathBuf>, String> {
+    let entries = fs::read_dir(directory).map_err(|error| error.to_string())?;
+    let mut files = Vec::new();
+    for entry in entries {
+        let path = entry.map_err(|error| error.to_string())?.path();
+        if path
+            .extension()
+            .is_some_and(|extension| extension == "dxso")
+        {
+            files.push(path);
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+/// The shaders of one cache or directory without repetitions, pixel shaders first.
 pub struct Corpus {
-    /// The directory that holds the cache file.
+    /// The directory of bytecode, or the one that holds the cache file.
     pub name: String,
     /// Those with AIR, which are the ones every mode measures.
     pub shaders: Vec<Shader>,
 }
 
 impl Corpus {
-    /// Read a cache, leave out what the AIR emitter refuses and print the counts.
+    /// Read shaders, leave out what the AIR emitter refuses and print the counts.
     pub fn load(path: &Path) -> Result<Self, String> {
-        let at = |error: String| format!("{}: {error}", path.display());
-        let bytes = fs::read(path).map_err(|error| at(error.to_string()))?;
-        let records = read_records(&bytes);
+        let at = |path: &Path, error: String| format!("{}: {error}", path.display());
         let mut shaders = Vec::new();
-        for source in records.shaders.iter().filter_map(|entry| entry.source()) {
-            shaders.push(Shader::new(source).map_err(at)?);
-        }
-        let name = path
-            .parent()
+        let directory = if path.is_dir() {
+            for file in bytecode_files(path).map_err(|error| at(path, error))? {
+                shaders.extend(assembled(&file).map_err(|error| at(&file, error))?);
+            }
+            let mut keys = BTreeSet::new();
+            shaders.retain(|shader: &Shader| keys.insert(shader.key));
+            Some(path)
+        } else {
+            shaders.extend(cached(path).map_err(|error| at(path, error))?);
+            path.parent()
+        };
+        let name = directory
             .and_then(Path::file_name)
             .map_or_else(|| "cache".to_owned(), |name| name.to_string_lossy().into());
         let records = shaders.len();
@@ -185,7 +277,7 @@ impl Corpus {
         let corpus = Self { name, shaders };
         let [pixel, vertex] = corpus.stages().map(|(_, shaders)| shaders.len());
         println!(
-            "\n== {}: {records} programmable records, {} with AIR ({pixel} ps, {vertex} vs), {} \
+            "\n== {}: {records} programmable shaders, {} with AIR ({pixel} ps, {vertex} vs), {} \
              refused and left out of everything below",
             corpus.name,
             corpus.shaders.len(),

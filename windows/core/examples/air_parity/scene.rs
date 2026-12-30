@@ -14,9 +14,9 @@ use mtld3d_core::{
     sampler_state::EXPLICIT_LOD_OPEN,
 };
 use mtld3d_shared::mtl::{
-    PS_ALPHA_REF_SLOT, PS_BOOL_CONST_SLOT, PS_DRAW_SLOT, PS_FLOAT_CONST_SLOT, PS_FOG_SLOT,
-    PS_INT_CONST_SLOT, PS_LOD_BIAS_SLOT, PS_SUBTEXEL_SLOT, VS_BOOL_CONST_SLOT, VS_DRAW_SLOT,
-    VS_FLOAT_CONST_SLOT, VS_INT_CONST_SLOT, VS_LOD_SLOT, VS_POS_FIXUP_SLOT,
+    PS_ALPHA_REF_SLOT, PS_BOOL_CONST_SLOT, PS_BUMP_ENV_SLOT, PS_DRAW_SLOT, PS_FLOAT_CONST_SLOT,
+    PS_FOG_SLOT, PS_INT_CONST_SLOT, PS_LOD_BIAS_SLOT, PS_SUBTEXEL_SLOT, VS_BOOL_CONST_SLOT,
+    VS_DRAW_SLOT, VS_FLOAT_CONST_SLOT, VS_INT_CONST_SLOT, VS_LOD_SLOT, VS_POS_FIXUP_SLOT,
 };
 
 use super::metal::{Bound, CLEAR, Call, Image, VERTEX_BYTES, bytes};
@@ -118,6 +118,8 @@ pub struct Inputs {
     clip: [[f32; 4]; 6],
     /// The attributes of a vertex shader, or what the varyings of a pixel shader come from.
     attributes: Vec<f32>,
+    /// Per stage of model 1: the bump matrix, then luminance scale and offset.
+    bump: [[f32; 4]; SLOTS],
 }
 
 impl Inputs {
@@ -156,6 +158,7 @@ impl Inputs {
             attributes: (0..POINTS * VERTEX_FLOATS)
                 .map(|_| draw(&mut random) * attributes)
                 .collect(),
+            bump: std::array::from_fn(|_| random.row()),
         }
     }
 
@@ -189,6 +192,7 @@ impl Inputs {
             floats(PS_ALPHA_REF_SLOT, &[self.alpha_reference]),
             floats(PS_FOG_SLOT, self.fog.as_flattened()),
             floats(PS_LOD_BIAS_SLOT, self.lod_bias.as_flattened()),
+            floats(PS_BUMP_ENV_SLOT, self.bump.as_flattened()),
             floats(PS_SUBTEXEL_SLOT, self.subtexel.as_flattened()),
             floats(PS_DRAW_SLOT, &[1.5, 2.25, 0.0, 0.0]),
         ]

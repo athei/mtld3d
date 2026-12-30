@@ -1,7 +1,7 @@
 //! Compare the AIR emitter with the MSL emitter over shader caches, on the host.
 //!
 //! Usage: `air_parity <mode> --work DIR [--sample N] [--rounds N] [--zero-products]
-//! <mtld3d_shaders.bin>...`
+//! <mtld3d_shaders.bin or directory of .dxso files>...`
 //!
 //! - `parity`: the pixels of each shader against its MSL twin, and the size
 //!   of the machine code. `--rounds` is the number of seeds, `--zero-products`
@@ -99,7 +99,7 @@ fn main() -> ExitCode {
                 eprintln!("{error}");
                 eprintln!(
                     "usage: air_parity <parity|emit|build|gpu> --work DIR [--sample N|all] \
-                     [--rounds N] [--zero-products] <mtld3d_shaders.bin>..."
+                     [--rounds N] [--zero-products] <mtld3d_shaders.bin or directory>..."
                 );
                 return ExitCode::from(2);
             }
