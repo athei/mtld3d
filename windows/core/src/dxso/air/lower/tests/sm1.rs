@@ -4,12 +4,12 @@
 
 use super::{
     program::{
-        ADD, CMP, CND, DP3, DST, EXPP, LIT, LOGP, LRP, M4X4, MAD, MOV, MUL, PAIRED, PHASE, SUB,
-        TEXCOORD, a, od, ot, r, raster,
+        ADD, CMP, CND, DP3, DST, EXPP, LIT, LOGP, LRP, M4X4, MAD, MOV, MUL, NOP, PAIRED, PHASE,
+        SUB, TEXCOORD, a, od, ot, r, raster,
     },
     *,
 };
-use crate::dxso::air::tests::metal::CLEAR;
+use crate::dxso::air::tests::{disassembly::Module, metal::CLEAR};
 
 const RGB: u32 = 0b0111;
 const ALPHA: u32 = 0b1000;
@@ -244,6 +244,30 @@ fn cnd_tests_every_lane_in_ps_1_4() {
     assert_close("ps_1_4", color, [0.5, 0.625, 0.375, 1.0]);
 }
 
+/// A choice that is no finite number arrives where the lane takes it, and only there.
+#[test]
+fn cnd_can_choose_an_infinite_number() {
+    let mut inputs = rows();
+    inputs.set(3, [0.75, 0.5, 0.25, 1.0]);
+    inputs.set_coordinate(0, [3e38; 4]);
+    let program = Program::pixel_1(4)
+        .op(TEXCOORD, r(1).write(RGB), &[a(0).read()])
+        .op(ADD, r(1).all(), &[r(1).lane(0), r(1).lane(0)])
+        .op(CND, r(0).all(), &[c(3).read(), r(1).read(), c(2).read()]);
+    let mut emitter = Emitter::new();
+    let metallib = emitter.pixel(&program.parse(), VariantKey::default());
+    let module = Module::new(metallib.expect("a stage").bytes());
+    let attributes = module.function_attributes(&module.functions()[0]);
+    assert!(
+        attributes.contains(r#""no-infs-fp-math"="false""#),
+        "{attributes}"
+    );
+    let Some(color) = drawn("infinite", &program, &inputs) else {
+        return;
+    };
+    assert_eq!(color, [f32::INFINITY, 0.625, 0.375, f32::INFINITY]);
+}
+
 /// A paired `cnd` compares what its operand held before the pair, whichever lanes it writes.
 ///
 /// The MSL twin differs on purpose where the `cnd` writes a colour: it takes
@@ -418,6 +442,23 @@ fn a_pair_reads_the_coordinate_its_first_half_replaces() {
         return;
     };
     assert_close("coordinate", color, [0.5, 0.25, 0.75, 0.125]);
+}
+
+/// `nop` does nothing in any version.
+#[test]
+fn nop_leaves_the_registers() {
+    for minor in 0..=4 {
+        let program = Program::pixel_1(minor)
+            .bare(NOP, &[])
+            .op(MOV, r(0).all(), &[c(0).read()])
+            .bare(NOP, &[])
+            .op(ADD, r(0).write(RGB), &[r(0).read(), c(1).read()])
+            .bare(NOP, &[]);
+        let Some(color) = drawn("nop", &program, &rows()) else {
+            return;
+        };
+        assert_close("nop", color, [0.75, 0.5, 1.125, -0.5]);
+    }
 }
 
 /// A texture register keeps the lanes of its coordinate a write leaves out.
