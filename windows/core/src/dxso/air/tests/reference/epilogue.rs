@@ -164,6 +164,9 @@ pub struct Outputs<'a> {
 }
 
 /// The semantics of an output register, with the lanes each one has.
+///
+/// No assembler writes a declaration without a lane. D3D9 does not say what
+/// one means, and the project takes it for all four.
 fn semantics(program: &DxsoProgram) -> impl Iterator<Item = (DeclUsage, u16, Register, WriteMask)> {
     program
         .declarations
@@ -180,6 +183,8 @@ fn semantics(program: &DxsoProgram) -> impl Iterator<Item = (DeclUsage, u16, Reg
                     RegKind::Output | RegKind::RastOut | RegKind::AttrOut | RegKind::TexcoordOut
                 );
                 let index = u16::try_from(usage_index).expect("a small index");
+                let names_none = (0..4).all(|lane| !mask.covers(lane));
+                let mask = if names_none { WriteMask::ALL } else { mask };
                 is_output.then_some((usage, index, reg, mask))
             }
             Declaration::Sampler { .. } => None,

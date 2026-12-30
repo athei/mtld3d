@@ -337,6 +337,31 @@ fn an_input_the_vertex_shader_does_not_write_reads_zero() {
     }
 }
 
+/// A declaration that names no lane stands for all four.
+#[test]
+fn a_declaration_without_a_mask_has_every_lane() {
+    let program = Program::pixel(3)
+        .declare(DeclUsage::Texcoord, 0, v(0).write(0))
+        .declare(DeclUsage::Texcoord, 1, v(1).all())
+        .op(MOV, oc(0).all(), &[v(0).read()])
+        .parse();
+    let mut inputs = Inputs::new(3);
+    let value = [0.25, 0.5, 0.75, 2.0];
+    inputs.set_coordinate(0, value);
+    if let Some(pixels) = agree("no mask", &program, VariantKey::DEFAULT, &inputs) {
+        assert_close("no mask", pixels[0][0], value);
+    }
+    let program = Program::vertex(3)
+        .declare(DeclUsage::Position, 0, v(0).all())
+        .declare(DeclUsage::Texcoord, 0, v(1).all())
+        .declare(DeclUsage::Position, 0, o(0).all())
+        .declare(DeclUsage::Texcoord, 0, o(1).write(0))
+        .op(MOV, o(0).all(), &[v(0).read()])
+        .op(MOV, o(1).all(), &[v(1).read()])
+        .parse();
+    agree_vertex("no mask", &program, PLAIN, &Inputs::new(3));
+}
+
 /// A pixel shader has eight inputs outside the fixed varyings; a ninth reads zero.
 #[test]
 fn a_ninth_extra_input_reads_zero() {
