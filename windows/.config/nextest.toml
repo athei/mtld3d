@@ -7,3 +7,9 @@
 # configured, since a retry that passes would hide a hang.
 [profile.default]
 slow-timeout = { period = "60s", terminate-after = 3 }
+
+# The ignored tests that draw many random shaders took up to 68 s each on an
+# 18-core machine under load, so a slow one gets fifteen minutes.
+[[profile.default.overrides]]
+filter = 'test(/(many|fresh)_random/)'
+slow-timeout = { period = "60s", terminate-after = 15 }

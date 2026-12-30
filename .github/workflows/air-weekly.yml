@@ -1,0 +1,80 @@
+name: air-weekly
+
+# The checks of the AIR shader emitter that are too slow for every pull
+# request, or that depend on the machine's macOS rather than on the tree: the
+# random shaders with seeds no run had before, the faults of Apple's shader
+# compiler the emitter works around, and the unit tests on an older macOS. The
+# Metal compiler that turns AIR into a pipeline is part of macOS, so an image
+# stands for a compiler, whichever Xcode it has.
+#
+# It gates nothing. A failed scheduled run emails whoever last edited the cron
+# line below, and shows under the Actions tab. A fault Apple fixed is no
+# failure, since the older macOS still has it: it is a notice on the run.
+on:
+  schedule:
+    - cron: '41 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  air:
+    strategy:
+      # Every image reports, whichever of them fails.
+      fail-fast: false
+      matrix:
+        # The two arm64 images at or above the deployment target, 26.0. macOS
+        # 26 cannot run the pinned Wine, so no job of ci.yml covers it.
+        runner: [macos-26, xcode-27]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - name: Host
+        run: |
+          sw_vers
+          sysctl -n machdep.cpu.brand_string
+      # The versions ci.yml pins, so a red run is about AIR or macOS and not
+      # about a new toolchain. The unit tests need nothing else of `prepare`.
+      - name: Read the pins of ci.yml
+        run: |
+          for name in RUST_STABLE NEXTEST_VERSION; do
+            pin=$(sed -n -e "s/^  $name: *//p" .github/workflows/ci.yml)
+            if [ "$(printf '%s\n' "$pin" | grep -c .)" -ne 1 ]; then
+              echo "::error::ci.yml's $name pin no longer matches this workflow's pattern"
+              exit 1
+            fi
+            echo "$name=$pin" >> "$GITHUB_ENV"
+          done
+      - name: Toolchain and nextest
+        id: tools
+        run: make setup-rust setup-nextest RUST_STABLE="$RUST_STABLE" NEXTEST_VERSION="$NEXTEST_VERSION"
+      # ci.yml runs them on xcode-27 for every change.
+      - name: Unit tests
+        if: matrix.runner == 'macos-26'
+        run: make test-unit RUST_STABLE="$RUST_STABLE"
+      # A failing seed prints the shader and the call that repeats it.
+      - name: Random shaders
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: make test-unit-random RUST_STABLE="$RUST_STABLE"
+      # One `VERDICT <row>: fixed` or `VERDICT <row>: FAULT` line per fault.
+      - name: Faults of Apple's shader compiler
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          make test-unit-faults RUST_STABLE="$RUST_STABLE" 2>&1 | tee "$RUNNER_TEMP/faults.txt"
+          if ! verdicts=$(grep -oE 'VERDICT .*' "$RUNNER_TEMP/faults.txt"); then
+            echo "::error::no verdict was printed"
+            exit 1
+          fi
+          {
+            echo "### Shader compiler faults on macOS $(sw_vers -productVersion)"
+            echo '```'
+            echo "$verdicts"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' "$verdicts" | sed -n -e '/: fixed/s/^/::notice::/p'

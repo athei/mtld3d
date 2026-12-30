@@ -188,12 +188,14 @@ endif
 # pinned release itself, `fetch`, which runs only `cargo fetch`, the two
 # Makefile tests, whose scripts name every Wine their makes use,
 # `clock-measure-report` and `test-clock-measure`, which read logs and run a
-# stand-in Wine, and `test-notproton`, which packs stand-in binaries. A make
-# naming only these runs with WINE_SDK unset and fetches nothing for it.
+# stand-in Wine, `test-notproton`, which packs stand-in binaries, and the
+# host-native unit tests, whose crates link nothing of Wine. A make naming only
+# these runs with WINE_SDK unset and fetches nothing for it.
 WINE_FREE_GOALS := native-d3d clippy-native-d3d doc-native-d3d test-e2e-native-d3d bundle-native-d3d \
 	fmt fmt-check audit clean clean-isolated clean-isolated-orphans clean-bench-ab \
 	upgrade upgrade-incompat setup setup-rust setup-nextest setup-dev setup-wine fetch \
-	test-isolation test-e2e-discovery clock-measure-report test-clock-measure test-notproton
+	test-isolation test-e2e-discovery clock-measure-report test-clock-measure test-notproton \
+	test-unit test-unit-perf test-unit-random test-unit-faults
 
 # The default WINE_SDK, fetched here at parse time rather than by a recipe: the
 # Makefile reads WINE_SDK while it parses (WINE_SDK_IDENTITY, the ISOLATED=1
@@ -835,7 +837,7 @@ NOTPROTON_STAGE := $(CURDIR)/windows/target/bundle-notproton
 	clean-isolated clean-isolated-orphans \
 	configure-test-prefix configure-test-prefix-locked configure-test-prefix-session \
 	configure-test-prefix-boot \
-	hybrid-winebuild-check test test-unit test-e2e-i686 test-e2e-x86_64 test-e2e-arm64 \
+	hybrid-winebuild-check test test-unit test-unit-random test-e2e-i686 test-e2e-x86_64 test-e2e-arm64 \
 	test-e2e-native-d3d \
 	bench bench-ab bench-compare bench-shape clean-bench-ab bench-host bench-host-build \
 	clock-measure clock-measure-ab clock-measure-report test-clock-measure test-notproton \
@@ -1834,6 +1836,12 @@ test: test-unit test-e2e-native-d3d test-e2e-i686 test-e2e-x86_64 test-e2e-arm64
 test-unit:
 	cd windows && cargo +$(RUST_STABLE) nextest run -p mtld3d-core -p mtld3d-types --features mtld3d-core/disk-cache --target $(UNIX_NATIVE_TARGET)
 	cd unix && cargo +$(RUST_STABLE) nextest run
+
+# The random shaders of the AIR tests, from seeds no other day has. Ignored in
+# `test-unit`, since they take minutes, and run weekly by air-weekly.yml. A
+# failing seed is printed with the call that repeats it on any day.
+test-unit-random:
+	cd windows && cargo +$(RUST_STABLE) nextest run -p mtld3d-core --features mtld3d-core/disk-cache --target $(UNIX_NATIVE_TARGET) --run-ignored only --no-fail-fast fresh_random
 
 # The e2e suite, one leg per build a game loads from WINE_SDK, each named
 # after its test binaries: the i686 binaries against the i686 build
