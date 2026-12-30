@@ -23,7 +23,11 @@ use mtld3d_types::{
 };
 
 use super::{
-    super::{super::scene::Random, Judgement},
+    super::{
+        super::scene::Random,
+        Judgement,
+        number::{Number, Truth},
+    },
     draws::{Given, VERTICES, judge_pixels, judge_vertices},
     pixel::{self, Operation, PixelFog, Stage, StageFlags, Texture},
     vertex::{
@@ -478,6 +482,48 @@ fn random_fixed_vertex_states() {
 #[test]
 fn random_fixed_pixel_states() {
     check(&Half::Pixel, QUICK);
+}
+
+/// The larger of two highlights of opposite signs decides the colour, however large both are.
+///
+/// A normal of length four gives cosines of 4 and 8 / sqrt(5), whose 40th
+/// powers are about 1.2e24 and 1.4e22. Random states rarely have such a pair.
+#[test]
+fn two_large_highlights_keep_their_order() {
+    let layout = Layout {
+        is_screen: false,
+        elements: Elements::NORMAL,
+        weights: 0,
+        sets: Vec::new(),
+    };
+    let random = &mut Random::new(0);
+    let mut state = vertex_state(random, &layout);
+    state.world = vec![IDENTITY];
+    state.view = IDENTITY;
+    state.view[3][2] = 6.0;
+    state.flags = Flags::empty();
+    let mut lighting = lighting(random);
+    lighting.sources = None;
+    lighting.flags = LightingFlags::SPECULAR;
+    lighting.material.specular = [1.0; 4];
+    lighting.material.power = 40.0;
+    lighting.lights = [([0.0, 0.0, 1.0], 0.5), ([0.0, 0.8, 0.6], -1.0)]
+        .map(|(direction, specular)| Light {
+            kind: D3DLIGHT_DIRECTIONAL,
+            direction,
+            specular: [specular; 4],
+            ..light(random)
+        })
+        .into();
+    state.lighting = Some(lighting);
+    let mut vertex = vertex(random, &state, &layout);
+    vertex.normal = [0.0, 0.0, -4.0];
+    let [_, specular] = vertex::run(&state, &layout, &vertex).colors;
+    let is_white = |lane: &Number| Number::exact(0.99).less(*lane) == Truth::Yes;
+    assert!(specular.iter().all(is_white), "{specular:?}");
+    if let Some(judgement) = judge_vertices(&mut Emitter::new(), &state, &layout, &[vertex]) {
+        judgement.assert("two large highlights");
+    }
 }
 
 #[test]

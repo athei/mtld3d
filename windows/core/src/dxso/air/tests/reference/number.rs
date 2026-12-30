@@ -109,11 +109,11 @@ impl Number {
             && (self.value.is_infinite() || self.error <= WEAK * self.value.abs().max(1.0))
     }
 
-    const fn low(self) -> f64 {
+    pub const fn low(self) -> f64 {
         self.value - self.error
     }
 
-    const fn high(self) -> f64 {
+    pub const fn high(self) -> f64 {
         self.value + self.error
     }
 

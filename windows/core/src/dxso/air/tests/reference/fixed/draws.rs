@@ -68,14 +68,16 @@ fn judge_drawn(judgement: &mut Judgement, what: &str, expected: Truth, is_drawn:
     }
 }
 
-/// A pixel stage that shows the place and the size of the point.
+/// A pixel stage that shows the size and the place of the point, and whether the place is exact.
+///
+/// The coordinate stops at the edge of the point, and with it the place it shows.
 fn placing_stage(varyings: &Varyings) -> String {
     let mut source = varyings.read();
     let _ = writeln!(
         source,
         "fragment float4 {PS_ENTRY}(Varyings in [[stage_in]], float2 spot [[point_coord]]) {{\n    \
          float size = 1.0 / dfdx(spot.x);\n    float2 place = in.position.xy - (spot - 0.5) * size;\n    \
-         return float4(size, place, 1.0);\n}}"
+         return float4(size, place, all(abs(spot - 0.5) < 0.49));\n}}"
     );
     source
 }
@@ -503,7 +505,7 @@ fn judge_point(
     state: &vertex::State,
     expected: &vertex::Output,
     tile: usize,
-    [size, x, y, _]: [f32; 4],
+    [size, x, y, is_exact]: [f32; 4],
 ) {
     let near =
         |number: Number, spread: f64| number.widened(number.value.abs().mul_add(2e-3, spread));
@@ -513,6 +515,10 @@ fn judge_point(
         near(expected_size, 0.07),
         size,
     );
+    if is_exact == 0.0 {
+        judgement.open += 2;
+        return;
+    }
     let [_, _, width, height] = state.viewport;
     let axes = [
         ("x", x, tile % TILES, width),

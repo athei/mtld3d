@@ -31,8 +31,8 @@ pub const PLANES: usize = 6;
 /// The elements of the two vertex colours.
 const COLORS: [Elements; 2] = [Elements::DIFFUSE, Elements::SPECULAR];
 
-/// The largest highlight the renderer counts with.
-const BRIGHTEST: f64 = 1e19;
+/// The most the renderer counts of a highlight that arrives.
+const BRIGHTEST: f64 = 1e37;
 
 /// A matrix as D3D9 has it: rows a row vector is multiplied with.
 pub type Matrix = [[f32; 4]; 4];
@@ -458,6 +458,7 @@ fn colors(state: &State, layout: &Layout, vertex: &Vertex, placed: &Placed) -> [
         ambient: xyz(color(lighting.ambient)),
         diffuse: [Number::ZERO; 3],
         specular: [Number::ZERO; 4],
+        endless: std::array::from_fn(|_| Endless::None),
     };
     for light in &lighting.lights {
         shine(state, layout, lighting, placed, light, &mut sum);
@@ -469,7 +470,9 @@ fn colors(state: &State, layout: &Layout, vertex: &Vertex, placed: &Placed) -> [
     let mut result = vertex_colors(layout, vertex);
     result[0] = [red, green, blue, diffuse[3]].map(Number::saturate);
     if lighting.flags.contains(LightingFlags::SPECULAR) {
-        result[1] = each(specular, sum.specular, |a, b| a * b).map(Number::saturate);
+        result[1] = std::array::from_fn(|lane| {
+            sum.endless[lane].reflect(specular[lane], sum.specular[lane])
+        });
     }
     result
 }
@@ -478,7 +481,66 @@ fn colors(state: &State, layout: &Layout, vertex: &Vertex, placed: &Placed) -> [
 struct Sum {
     ambient: Vector,
     diffuse: Vector,
+    /// The highlights that are not endless.
     specular: Row,
+    endless: [Endless; 4],
+}
+
+/// The highlights of a lane that are too large for the renderer to add up.
+///
+/// One of them outweighs every ordinary number, so while they agree in their
+/// sign the sum has it too, which decides the limited colour.
+enum Endless {
+    None,
+    /// All have one sign and count for at least this much.
+    Agree {
+        is_positive: bool,
+        least: f64,
+    },
+    /// Two of them have opposite signs.
+    Disagree,
+}
+
+impl Endless {
+    /// Add a highlight of at least `least` in a light colour.
+    fn add(&mut self, color: f32, least: f64) {
+        // No light of a colour is no light, however bright the others are.
+        if color == 0.0 {
+            return;
+        }
+        let own = color > 0.0;
+        let size = f64::from(color).abs() * least;
+        *self = match *self {
+            Self::None => Self::Agree {
+                is_positive: own,
+                least: size,
+            },
+            Self::Agree { is_positive, least } if is_positive == own => Self::Agree {
+                is_positive,
+                least: least.max(size),
+            },
+            _ => Self::Disagree,
+        };
+    }
+
+    /// The limited product of the sum with a material colour; `rest` is the ordinary part.
+    fn reflect(&self, material: Number, rest: Number) -> Number {
+        let (is_positive, least) = match *self {
+            Self::None => return (material * rest).saturate(),
+            Self::Disagree => return Number::UNKNOWN,
+            Self::Agree { is_positive, least } => (is_positive, least),
+        };
+        if material.is_zero() == Truth::Yes {
+            return Number::ZERO;
+        }
+        let size = material.low().abs().min(material.high().abs());
+        let left = least - rest.value.abs() - rest.error;
+        let is_decided = material.is_zero() == Truth::No && left * size > 1e6;
+        if !rest.is_known() || !is_decided {
+            return Number::UNKNOWN;
+        }
+        Truth::from((material.value > 0.0) == is_positive).number()
+    }
 }
 
 fn shine(
@@ -527,15 +589,27 @@ fn shine(
     let half = normalize(each(toward, viewer, |a, b| a + b));
     let angle = dot(placed.normal, half);
     let is_seen = Number::ZERO.less(slope).and(Number::ZERO.less(angle));
-    let highlight = angle.pow(lighting.material.power.into());
-    // The renderer bounds a highlight, and the sum of two large ones is open.
-    let highlight = if highlight.value > BRIGHTEST {
-        Number::UNKNOWN
-    } else {
-        highlight
-    };
-    let highlight = is_seen.choose(highlight, Number::ZERO);
-    add(&mut sum.specular, light.specular, highlight * strength);
+    if is_seen == Truth::No || strength.is_zero() == Truth::Yes {
+        return;
+    }
+    let arriving = angle.pow(lighting.material.power.into()) * strength;
+    if arriving.is_known() && arriving.high() <= BRIGHTEST {
+        let arriving = is_seen.choose(arriving, Number::ZERO);
+        add(&mut sum.specular, light.specular, arriving);
+        return;
+    }
+    // What the renderer counts at least, by the lowest numbers rounding allows.
+    let power = f64::from(lighting.material.power);
+    let lowest = angle.low().max(0.0).powf(power).min(f32::MAX.into());
+    let least = (lowest * strength.low()).min(BRIGHTEST) * 0.9;
+    let is_endless = is_seen == Truth::Yes && strength.is_known() && least > 1e20;
+    for (lane, &color) in light.specular.iter().enumerate() {
+        if is_endless {
+            sum.endless[lane].add(color, least);
+        } else {
+            sum.specular[lane] = Number::UNKNOWN;
+        }
+    }
 }
 
 fn add<const N: usize>(sum: &mut [Number; N], color: [f32; 4], strength: Number) {
