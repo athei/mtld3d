@@ -22,7 +22,7 @@ use mtld3d_core::{
     async_compile::bodies::{BodyTable, LibraryOrigin},
     perf::compilation::{Identity as CompileIdentity, Kind as CompileKind},
     pipeline_state,
-    shader_cache::{self, CacheEntry, CacheLoad, ShaderRecordRef},
+    shader_cache::{self, CacheEntry, CacheLoad, CacheRecords, ShaderRecordRef},
     shader_compile_stats::{Snapshot, format_summary},
     shader_emit::{Emitted, ShaderEmitter, ShaderLanguage, ShaderProgram, fallback::PairPipeline},
     shader_key::input::ShaderInput,
@@ -39,7 +39,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
     LOG_TARGET,
-    encoder::{StageLibHandles, WarmCache},
+    encoder::{StageLibHandles, WarmCache, library_count},
     shader_build::{self, LibraryRequest, PipelineRequest, StageMsl, record_identity},
 };
 
@@ -108,6 +108,59 @@ fn run(
         }
     };
 
+    let warmed = warm(device_handle, &records, stop, language, emit);
+
+    if records.needs_compaction && !stop.load(Ordering::Acquire) {
+        rewrite_as_bundle(&path);
+    }
+
+    if warmed.built.library_count() > 0 {
+        info!(target: LOG_TARGET, "{}", warmed.summary());
+    }
+    let Warmed {
+        cache, emission, ..
+    } = warmed;
+    info!(
+        target: LOG_TARGET,
+        "shader_cache: pre-warmed {} render pipelines, {} no-color mappings; \
+         startup {:.3}s, {:.3}s of it emitting shaders, cancelled={}",
+        cache.pipelines.len(),
+        cache.no_color_siblings.len(),
+        started.elapsed().as_secs_f64(),
+        emission.as_secs_f64(),
+        stop.load(Ordering::Acquire),
+    );
+    Some(cache)
+}
+
+/// What a pre-warm built, and what the log says of it.
+struct Warmed {
+    cache: WarmCache,
+    built: Snapshot,
+    /// How long emitting the records took.
+    emission: Duration,
+}
+
+impl Warmed {
+    fn summary(&self) -> String {
+        let routes = &self.cache.libraries;
+        format_summary(
+            &self.built,
+            "pre-warmed",
+            u32::try_from(routes.len()).unwrap_or(u32::MAX),
+            library_count(routes.iter().map(|(_, handles)| handles)),
+        )
+    }
+}
+
+/// Build the libraries and pipelines of `records`; `emit` makes the code of one record.
+fn warm(
+    device_handle: MetalHandle<MTLDeviceKind>,
+    records: &CacheRecords,
+    stop: &AtomicBool,
+    language: ShaderLanguage,
+    emit: impl Fn(&mut ShaderEmitter, &CacheEntry) -> Emission + Sync,
+) -> Warmed {
     let mut compilation = mtld3d_core::perf::compilation::CompilationPerf::new();
     let mut warmed = WarmedLibraries::new();
 
@@ -152,7 +205,6 @@ fn run(
         mut built,
     } = warmed;
 
-    let cached = u32::try_from(libraries.len()).unwrap_or(u32::MAX);
     let mut pipelines: FxHashMap<
         mtld3d_core::pipeline_state::PipelineKey,
         MetalHandle<MTLRenderPipelineStateKind>,
@@ -253,36 +305,18 @@ fn run(
         }
     }
 
-    if records.needs_compaction && !stop.load(Ordering::Acquire) {
-        rewrite_as_bundle(&path);
-    }
-
-    let pipeline_count = pipelines.len();
     compilation.log_startup(device_handle.raw());
-    if built.library_count() > 0 {
-        let body_count = u32::try_from(bodies.ready_count()).unwrap_or(u32::MAX);
-        built.add_pipelines(u32::try_from(pipeline_count).unwrap_or(u32::MAX));
-        info!(
-            target: LOG_TARGET,
-            "{}",
-            format_summary(&built, "pre-warmed", cached, body_count)
-        );
+    built.add_pipelines(u32::try_from(pipelines.len()).unwrap_or(u32::MAX));
+    Warmed {
+        cache: WarmCache {
+            libraries: libraries.into_iter().collect(),
+            bodies,
+            pipelines: pipelines.into_iter().collect(),
+            no_color_siblings,
+        },
+        built,
+        emission,
     }
-    info!(
-        target: LOG_TARGET,
-        "shader_cache: pre-warmed {pipeline_count} render pipelines, {} no-color mappings; \
-         startup {:.3}s, {:.3}s of it emitting shaders, cancelled={}",
-        no_color_siblings.len(),
-        started.elapsed().as_secs_f64(),
-        emission.as_secs_f64(),
-        stop.load(Ordering::Acquire),
-    );
-    Some(WarmCache {
-        libraries: libraries.into_iter().collect(),
-        bodies,
-        pipelines: pipelines.into_iter().collect(),
-        no_color_siblings,
-    })
 }
 
 /// The code of one record, or why it has none, and how long the emission took.

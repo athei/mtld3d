@@ -572,6 +572,12 @@ pub struct StageLibHandles {
     pub func: MetalHandle<MTLFunctionKind>,
 }
 
+/// How many libraries `routes` lead to: one for each body a shader key uses.
+pub fn library_count<'a>(routes: impl Iterator<Item = &'a StageLibHandles>) -> u32 {
+    let libraries: FxHashSet<u64> = routes.map(|route| route.library.raw()).collect();
+    u32::try_from(libraries.len()).unwrap_or(u32::MAX)
+}
+
 // ── FrameEncoder — persistent context that closures execute against ──
 //
 // Persists across frames on the encoder thread. `begin_frame()` resets
@@ -5890,10 +5896,9 @@ impl FrameEncoder {
     /// The `… N shaders total, B bodies)` fields of
     /// `maybe_emit_compile_summary`, read from the caches themselves.
     fn shader_cache_totals(&self) -> (u32, u32) {
-        let narrow = |count: usize| u32::try_from(count).unwrap_or(u32::MAX);
         (
-            narrow(self.lib_cache.len()),
-            narrow(self.bodies.ready_count()),
+            u32::try_from(self.lib_cache.len()).unwrap_or(u32::MAX),
+            library_count(self.lib_cache.values()),
         )
     }
 

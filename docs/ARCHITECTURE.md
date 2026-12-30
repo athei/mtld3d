@@ -1806,8 +1806,8 @@ shaders:   42 compiled in 1224ms (FF:   4 VS   8 PS, SM1:   0 VS   0 PS, SM2:  1
   count were served by a library already built from the same body, and is
   left out at zero.
 - `shaders total` is every shader key the device holds a library for, and
-  `bodies` the libraries the device's body table holds, collision builds
-  included. In the pre-warm line it is the libraries the pre-warm built.
+  `bodies` the libraries those keys use, collision builds included. The
+  MSL libraries that only a refused pipeline uses are in neither count.
 - The tail after the parentheses prints once a library was built with no
   draw waiting or a draw was skipped, and splits the skipped draws by what
   they waited on.

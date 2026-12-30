@@ -484,6 +484,11 @@ fn a_fallback_pipeline_is_cached_under_its_air_functions_and_counted() {
             BuildLookup::Ready(_)
         ));
         assert_eq!(enc.lib_cache.len(), libraries, "no key for the MSL library");
+        assert_eq!(
+            enc.shader_cache_totals(),
+            (3, 3),
+            "the MSL library of the pipeline is no shader's"
+        );
         let ps_key = ShaderRecordRef::new(CachedKind::Sm3Ps, 3);
         assert_eq!(enc.lib_cache[&ps_key].func, ps_fn, "still the AIR function");
         let polls = [1, u64::MAX].map(|now| enc.compile_stats.poll_drain(now, 0));
@@ -494,4 +499,60 @@ fn a_fallback_pipeline_is_cached_under_its_air_functions_and_counted() {
             "{line}"
         );
     });
+}
+
+/// A pipeline job carries both shaders under AIR alone, each under the record it is stored as.
+#[test]
+fn a_pipeline_job_has_the_inputs_its_fallback_needs_only_under_air() {
+    use mtld3d_core::draw_data::{ProgrammablePsSource, ProgrammableVsSource, ShaderSourceFlags};
+
+    let vertex = program(&[0xFFFE_0200, 0x0000_FFFF]);
+    let pixel = program(&[0xFFFF_0300, 0x0000_FFFF]);
+    let vs = ProgrammableVsSource {
+        vs_id: vertex.id,
+        max_const_used: 0,
+        provided_input_mask: 5,
+        flags: ShaderSourceFlags::empty(),
+        clip_plane_count: 2,
+        sampler_kinds: mtld3d_core::dxso::VsSamplerKinds::default(),
+        reserved: [0; 7],
+    };
+    let ps = ProgrammablePsSource {
+        ps_id: pixel.id,
+        max_const_used: 0,
+        flags: ShaderSourceFlags::empty(),
+        color_out_mask: 1,
+        reserved: [0; 4],
+    };
+    let shaders = ShaderRef {
+        vs: VsSourceView::Programmable(&vs),
+        ps: PsSourceView::Programmable(&ps),
+        variant: VariantKey {
+            alpha_func: 5,
+            ..VariantKey::default()
+        },
+    };
+    let mut programs = FxHashMap::default();
+    programs.insert(vertex.id, vertex.parsed);
+    let half = pipeline_identity(&programs, ShaderLanguage::Air, &shaders);
+    assert!(half.inputs.is_none() && half.shader_refs.is_none());
+    programs.insert(pixel.id, pixel.parsed);
+
+    let msl = pipeline_identity(&programs, ShaderLanguage::Msl, &shaders);
+    assert!(msl.inputs.is_none(), "MSL has no other form");
+    let air = pipeline_identity(&programs, ShaderLanguage::Air, &shaders);
+    let inputs = air.inputs.as_deref().expect("both programs are known");
+    let record = |input: &ShaderInput<ShaderProgram>| {
+        let kind = input.kind().expect("a shader model");
+        let key = input.with_program(|program| program.id).disk_key();
+        ShaderRecordRef::new(kind, key)
+    };
+    let expected = (record(&inputs.vs), record(&inputs.ps));
+    assert_eq!(expected.0.kind(), CachedKind::Sm2Vs);
+    assert_eq!(expected.1.kind(), CachedKind::Sm3Ps);
+    for identity in [&msl, &air] {
+        assert!(identity.shader_refs == Some(expected));
+        let keys = (expected.0.key(), expected.1.key());
+        assert_eq!((identity.vs.hash, identity.ps.hash), keys);
+    }
 }

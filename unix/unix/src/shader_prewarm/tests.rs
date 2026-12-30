@@ -77,9 +77,9 @@ fn a_record_that_does_not_emit_is_left_out() {
 const STORED_FILE: &[u8] =
     include_bytes!("../../../../windows/core/src/shader_cache/fixtures/format-23.bin");
 
-/// Append a pair with its pipeline; the AIR emitter refuses the pixel shader for its `r40`.
-fn append_pair(path: &std::path::Path) -> std::io::Result<()> {
-    let vs = CacheEntry::new(ShaderInput::Vertex {
+/// `dcl_position v0; mov oPos, v0` in `vs_2_0`, for a draw that supplies the attributes `provided`.
+fn vertex(provided: u16) -> CacheEntry {
+    CacheEntry::new(ShaderInput::Vertex {
         program: Arc::from([
             0xFFFE_0200,
             0x0200_001F,
@@ -90,12 +90,16 @@ fn append_pair(path: &std::path::Path) -> std::io::Result<()> {
             0x90E4_0000,
             0x0000_FFFF,
         ]),
-        provided_input_mask: 1,
+        provided_input_mask: provided,
         clip_plane_count: 0,
         sampler_kinds: VsSamplerKinds::default(),
     })
-    .expect("a program");
-    let ps = CacheEntry::new(ShaderInput::Pixel {
+    .expect("a vertex program")
+}
+
+/// A `ps_3_0` the AIR emitter refuses, for its `r40`.
+fn far_temporary_pixel() -> CacheEntry {
+    CacheEntry::new(ShaderInput::Pixel {
         program: Arc::from([
             0xFFFF_0300,
             0x0200_0001,
@@ -108,7 +112,33 @@ fn append_pair(path: &std::path::Path) -> std::io::Result<()> {
         ]),
         variant: VariantKey::DEFAULT,
     })
-    .expect("a program");
+    .expect("a pixel program")
+}
+
+/// `dcl_normal v0; mov oC0, v0` in `ps_3_0`; `linked` says whether the vertex shader writes it.
+///
+/// Metal builds no pipeline of the linked form with [`vertex`], which writes no normal.
+fn normal_pixel(linked: u8) -> CacheEntry {
+    CacheEntry::new(ShaderInput::Pixel {
+        program: Arc::from([
+            0xFFFF_0300,
+            0x0200_001F,
+            0x8000_0003,
+            0x900F_0000,
+            0x0200_0001,
+            0x800F_0800,
+            0x90E4_0000,
+            0x0000_FFFF,
+        ]),
+        variant: VariantKey {
+            linked_input_mask: linked,
+            ..VariantKey::DEFAULT
+        },
+    })
+    .expect("a pixel program")
+}
+
+fn recipe(vs: &CacheEntry, ps: &CacheEntry) -> shader_cache::PipelineRecipe {
     let mut stream_layouts = [StreamLayout::UNUSED; mtld3d_types::MAX_STREAMS as usize];
     stream_layouts[0] = StreamLayout {
         stride: 16,
@@ -136,15 +166,126 @@ fn append_pair(path: &std::path::Path) -> std::io::Result<()> {
         offset: 0,
         format: VertexFormat::Float4,
     }];
-    let writer = shader_cache::CacheWriter::open(path)?;
-    writer.append_shader(&vs)?;
-    writer.append_shader(&ps)?;
-    writer.append_pipeline(&shader_cache::PipelineRecipe::from_snapshot(
+    shader_cache::PipelineRecipe::from_snapshot(
         vs.reference(),
         ps.reference(),
         &snapshot,
         &attributes,
-    ))
+    )
+}
+
+/// Append a pair with its pipeline, of which the AIR emitter refuses the pixel shader.
+fn append_pair(path: &std::path::Path) -> std::io::Result<()> {
+    let (vs, ps) = (vertex(1), far_temporary_pixel());
+    let writer = shader_cache::CacheWriter::open(path)?;
+    writer.append_shader(&vs)?;
+    writer.append_shader(&ps)?;
+    writer.append_pipeline(&recipe(&vs, &ps))
+}
+
+/// The label Metal shows for a shader's function.
+fn function_label(handles: &StageLibHandles) -> String {
+    use objc2_metal::MTLFunction;
+
+    use crate::metal::handle::IntoRetained;
+
+    let function = handles.func.into_retained().expect("a live function");
+    function.label().expect("a label").to_string()
+}
+
+/// What a launch in `language` builds of a file with `shaders` and `pipelines`.
+fn warmed(
+    language: ShaderLanguage,
+    shaders: &[CacheEntry],
+    pipelines: &[shader_cache::PipelineRecipe],
+    emit: impl Fn(&mut ShaderEmitter, &CacheEntry) -> Emission + Sync,
+) -> Warmed {
+    use objc2::rc::Retained;
+    use objc2_metal::MTLCreateSystemDefaultDevice;
+
+    let mut file = Vec::new();
+    shader_cache::write_header(&mut file);
+    shader_cache::write_bundle(&mut file, shaders, pipelines);
+    let records = shader_cache::read_records(&file);
+    let device = MTLCreateSystemDefaultDevice().expect("a Metal device");
+    // SAFETY: `device` stays retained until the pre-warm returned.
+    let handle = unsafe { MetalHandle::new(Retained::as_ptr(&device) as u64) };
+    warm(handle, &records, &AtomicBool::new(false), language, emit)
+}
+
+/// The library a pre-warm gave the record of `entry`.
+fn library_of(warmed: &Warmed, entry: &CacheEntry) -> StageLibHandles {
+    let mut routes = warmed.cache.libraries.iter();
+    let route = routes.find(|(reference, _)| *reference == entry.reference());
+    route.expect("the record has a library").1
+}
+
+/// Metal refuses the pair for its AIR pixel function, and the record's MSL takes its place.
+///
+/// The emission of the pixel record stands for AIR only Metal refuses: it is the
+/// linked form of the shader, while the record names the one without.
+#[test]
+fn a_refused_pipeline_is_pre_warmed_with_the_msl_of_its_pixel_record() {
+    use objc2_metal::MTLRenderPipelineState;
+
+    use crate::metal::handle::IntoRetained;
+
+    let (vs, ps) = (vertex(1), normal_pixel(0));
+    let linked = normal_pixel(1);
+    let warmed = warmed(
+        ShaderLanguage::Air,
+        &[vs.clone(), ps.clone()],
+        &[recipe(&vs, &ps)],
+        |worker, entry| emit(worker, if *entry == ps { &linked } else { entry }),
+    );
+    let [(_, pipeline)] = warmed.cache.pipelines.as_slice() else {
+        panic!("one pipeline");
+    };
+    let msl = ShaderInput::parse(ps.input()).and_then(|input| input.emit_msl());
+    let msl = ShaderCode::Msl(msl.expect("MSL")).body();
+    let label = pipeline.into_retained().expect("live").label();
+    let vertex_label = function_label(&library_of(&warmed, &vs));
+    assert!(vertex_label.contains("-air-"), "{vertex_label}");
+    assert_eq!(
+        label.expect("a label").to_string(),
+        format!("{vertex_label} + {}", msl.label(&ShaderStage::Pixel))
+    );
+    let pixel_label = function_label(&library_of(&warmed, &ps));
+    assert!(
+        pixel_label.contains("-air-"),
+        "the record keeps {pixel_label}"
+    );
+    let summary = warmed.summary();
+    assert!(
+        summary.contains("0 shaders and 1 pipelines from MSL after a refusal of AIR"),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("    2 shaders total,     2 bodies)"),
+        "the MSL library of the pipeline is no shader's: {summary}"
+    );
+}
+
+/// Every record of a body gets its library, and the ones built from MSL are counted.
+#[test]
+fn records_of_one_body_share_its_library() {
+    let entries = [vertex(1), vertex(3), far_temporary_pixel()];
+    for (language, from_msl) in [(ShaderLanguage::Msl, false), (ShaderLanguage::Air, true)] {
+        let warmed = warmed(language, &entries, &[], emit);
+        let [first, second, _] = entries.each_ref().map(|entry| library_of(&warmed, entry));
+        assert_eq!(first.library.raw(), second.library.raw());
+        let summary = warmed.summary();
+        assert!(summary.contains("1 shaders shared a library"), "{summary}");
+        assert!(
+            summary.contains("    3 shaders total,     2 bodies)"),
+            "{summary}"
+        );
+        assert_eq!(
+            summary.contains("1 shaders and 0 pipelines from MSL after a refusal of AIR"),
+            from_msl,
+            "{summary}"
+        );
+    }
 }
 
 /// Pre-warm [`STORED_FILE`] and [`append_pair`] in `language` and return what a launch gets.
@@ -153,9 +294,7 @@ fn append_pair(path: &std::path::Path) -> std::io::Result<()> {
 /// then the number of pipelines.
 fn prewarmed(language: ShaderLanguage) -> (Vec<(u64, String)>, usize) {
     use objc2::rc::Retained;
-    use objc2_metal::{MTLCreateSystemDefaultDevice, MTLFunction};
-
-    use crate::metal::handle::IntoRetained;
+    use objc2_metal::MTLCreateSystemDefaultDevice;
 
     let name = format!("mtld3d-prewarm-{}-{language:?}", std::process::id());
     let dir = std::env::temp_dir().join(name);
@@ -171,11 +310,7 @@ fn prewarmed(language: ShaderLanguage) -> (Vec<(u64, String)>, usize) {
     let mut libraries: Vec<_> = warm
         .libraries
         .iter()
-        .map(|(reference, handles)| {
-            let function = handles.func.into_retained().expect("a live function");
-            let label = function.label().expect("a label").to_string();
-            (reference.key(), label)
-        })
+        .map(|(reference, handles)| (reference.key(), function_label(handles)))
         .collect();
     libraries.sort();
     let pipelines = warm.pipelines.len();
