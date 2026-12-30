@@ -64,8 +64,7 @@ use super::{
 /// Every section below it has a fixed row range (`FfVsDirty` in `ff_state`
 /// names each one); the palette runs from here to the end of the constant
 /// block, four rows per matrix, and the emitted FF VS reads it as
-/// `vs_c + FF_VS_PALETTE_BASE_ROW + idx * 4`. Declared here because the
-/// emitted MSL depends on it, so the emitter fingerprint covers it.
+/// `vs_c + FF_VS_PALETTE_BASE_ROW + idx * 4`.
 pub const FF_VS_PALETTE_BASE_ROW: u16 = 95;
 
 /// Highest `D3DTS_WORLDMATRIX(i)` index a draw can read through vertex blending.
@@ -99,8 +98,10 @@ bitflags::bitflags! {
     /// Boolean predicates for `FfVsKey`.
     ///
     /// Packs boolean fields into a `u16` so the cache key stays compact and
-    /// `Hash` walks one word. Bit layout is stable:
-    /// `SHADER_CACHE_SCHEMA_VERSION` must bump on any reorder or addition.
+    /// `Hash` walks one word. The shader cache stores the bits, so a flag
+    /// never moves and the bit of a removed flag is never used again. A new
+    /// flag takes a bit that never had one, and clear has to mean what the
+    /// shader did before the flag existed.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     #[repr(transparent)]
     pub struct FfVsFlags: u16 {
@@ -160,13 +161,11 @@ bitflags::bitflags! {
         /// the encoder: only set on a lit, specular draw with a normal and an
         /// active light, the one case that computes V.
         const LOCAL_VIEWER = 1 << 9;
-        // Bit 10 was DIFFUSE_DECLARED_UNBOUND: a COLOR0 on a stream nothing
-        // feeds now reaches the shader as zeros through the stream's
-        // constant layout, so the plain HAS_COLOR0 path covers it.
-        // Bit 11 was USES_VERTEX_DECL: a COLORVERTEX material source naming
-        // a colour the vertex format omits takes the material colour under a
-        // declaration as under an FVF, so the source of the format no longer
-        // reaches the shader.
+        // Bits 10 and 11 belonged to removed flags and stay unused. Neither
+        // case needs a flag: a COLOR0 on a stream nothing feeds reaches the
+        // shader as zeros through the stream's constant layout, and a
+        // COLORVERTEX material source naming a colour the vertex format omits
+        // takes the material colour under a declaration as under an FVF.
         /// `D3DRS_NORMALIZENORMALS` is enabled.
         ///
         /// The FF VS then renormalizes the eye-space normal that lighting and
@@ -473,7 +472,8 @@ bitflags::bitflags! {
     ///
     /// `COLOR_ARG0` and `ALPHA_ARG0` are three-bit fields, not flags: each
     /// holds the `D3DTA_*` selector of that operation's ARG0, which
-    /// [`FfStage::color_arg0`] and [`FfStage::alpha_arg0`] read back.
+    /// [`FfStage::color_arg0`] and [`FfStage::alpha_arg0`] read back. The
+    /// shader cache stores the bits, so none of them ever changes its meaning.
     // Copy keeps the existing FfStage value semantics.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
     #[repr(transparent)]

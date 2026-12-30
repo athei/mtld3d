@@ -10817,7 +10817,7 @@ fn retire_blit_reads(enc: &mut FrameEncoder, submit_seq: u64) {
 /// Open the cache file in append mode, creating it with its header if absent.
 ///
 /// Caller invokes lazily on first miss-compile, after the pre-warm thread
-/// has already validated the file's schema, so a non-empty file we
+/// has already validated the file's header, so a non-empty file we
 /// encounter here is guaranteed to already start with a valid header.
 /// `CacheWriter` serialises appends and compaction through a stable sidecar.
 fn open_or_create_cache_file(
