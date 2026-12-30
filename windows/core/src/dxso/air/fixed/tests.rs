@@ -19,6 +19,7 @@ mod coordinates;
 mod distance;
 mod lighting;
 mod pixel;
+mod refusals;
 mod stages;
 mod transform;
 

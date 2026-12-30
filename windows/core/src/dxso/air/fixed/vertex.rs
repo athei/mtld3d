@@ -5,13 +5,15 @@ use super::{
         super::{
             FfVsKey, MAX_LINKED_INPUTS, ff::FF_PASSTHROUGH_ATTR_BASE, ir::DeclUsage, link::Semantic,
         },
-        Argument, FunctionBuilder, Intrinsic, Stage, Value,
+        AirError, Argument, FunctionBuilder, Intrinsic, Stage, Value,
         linkage::{COLOR, FIXED, FOG, POINT_SIZE, POSITION, TEXCOORD, fixed_member},
         parts::{Lanes, load_row},
         vertex_stage::{End, Results},
     },
+    distance::SUPPLIED_FOG,
     vector::{Vector, split},
 };
+use crate::vs_draw::MAX_CLIP_PLANES;
 
 /// Texture stages of the pipeline, and coordinate sets of a vertex.
 pub const STAGES: usize = 8;
@@ -25,6 +27,9 @@ const COORDINATE_INPUTS: u8 = 4;
 const WEIGHT_INPUT: u8 = 12;
 const INDEX_INPUT: u8 = 13;
 const POINT_SIZE_INPUT: u8 = 14;
+
+/// Matrices a vertex can be blended over: one per lane of its indices.
+const MATRICES: u8 = 4;
 
 /// The attributes the vertex has, as `float4`s.
 pub struct Attributes {
@@ -50,7 +55,15 @@ pub struct Vertex<'a> {
 }
 
 /// Build the vertex stage of a key.
-pub fn lower(builder: &mut FunctionBuilder, key: &FfVsKey) {
+///
+/// The state code builds none of the keys this refuses.
+pub fn lower(builder: &mut FunctionBuilder, key: &FfVsKey) -> Result<(), AirError> {
+    if usize::from(key.clip_plane_count) > MAX_CLIP_PLANES {
+        return Err(AirError::Unsupported("more than six clip planes"));
+    }
+    if key.vertex_blend_count > MATRICES {
+        return Err(AirError::Unsupported("more than four blended matrices"));
+    }
     let key = &key.canonical();
     builder.begin(Stage::Vertex);
     builder.allow_non_finite();
@@ -81,11 +94,11 @@ pub fn lower(builder: &mut FunctionBuilder, key: &FfVsKey) {
             *place = stage.coordinate(index, &eye);
         }
     }
-    places[FOG] = stage.fog(&eye);
+    places[FOG] = stage.fog(&eye)?;
     places[POINT_SIZE][0] = stage.point_size(&eye);
 
     let mut extras = [Semantic::new(DeclUsage::Position, 0); MAX_LINKED_INPUTS];
-    let extras = stage.pass_through(&mut places, &mut extras);
+    let extras = stage.pass_through(&mut places, &mut extras)?;
     let clip_position = if key.clip_plane_count == 0 {
         eye
     } else {
@@ -99,6 +112,7 @@ pub fn lower(builder: &mut FunctionBuilder, key: &FfVsKey) {
         is_pretransformed: key.has_rhw(),
     };
     stage.end.finish(stage.builder, results);
+    Ok(())
 }
 
 impl Attributes {
@@ -174,7 +188,7 @@ impl Vertex<'_> {
         &mut self,
         places: &mut [Lanes],
         extras: &'e mut [Semantic; MAX_LINKED_INPUTS],
-    ) -> &'e [Semantic] {
+    ) -> Result<&'e [Semantic], AirError> {
         let mut count = 0;
         for (&code, value) in self.key.passthrough.iter().zip(self.attributes.passthrough) {
             let Some(value) = value else {
@@ -182,8 +196,11 @@ impl Vertex<'_> {
             };
             let semantic = Semantic::from_code(code);
             let member = match fixed_member(semantic) {
-                Some(FOG) if self.key.fog_mode == 4 => continue,
+                Some(FOG) if u32::from(self.key.fog_mode) == SUPPLIED_FOG => continue,
                 Some(member) => member,
+                None if extras[..count].contains(&semantic) => {
+                    return Err(AirError::Unsupported("an element passed on twice"));
+                }
                 None => {
                     extras[count] = semantic;
                     count += 1;
@@ -192,6 +209,6 @@ impl Vertex<'_> {
             };
             places[member] = split(self.builder, value);
         }
-        &extras[..count]
+        Ok(&extras[..count])
     }
 }
