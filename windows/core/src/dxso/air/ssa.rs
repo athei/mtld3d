@@ -540,6 +540,8 @@ pub struct FunctionBuilder {
     names_later_values: bool,
     /// Whether the function may assume that no value is infinite or not a number.
     is_finite: bool,
+    /// Per record, whether its value may differ from pixel to pixel; empty unless tracked.
+    variation: Vec<bool>,
     shared: SharingTable,
 }
 
@@ -567,6 +569,7 @@ impl FunctionBuilder {
             current: 0,
             names_later_values: false,
             is_finite: true,
+            variation: Vec::new(),
             shared: SharingTable::new(),
         }
     }
@@ -634,6 +637,7 @@ impl FunctionBuilder {
         self.current = 0;
         self.names_later_values = false;
         self.is_finite = true;
+        self.variation.clear();
         self.shared.clear();
     }
 
@@ -744,6 +748,30 @@ impl FunctionBuilder {
     pub fn output(&mut self, output: Output, value: Value) {
         debug_assert_eq!(output.ty(), self.ty(value));
         self.outputs.push((output, value.0));
+    }
+
+    /// Note from here on which values may differ from pixel to pixel.
+    ///
+    /// Every argument has to be there already.
+    pub fn track_variation(&mut self) {
+        self.variation.clear();
+        for at in 0..self.insts.len() {
+            self.variation.push(self.finds_variation(&self.insts[at]));
+        }
+    }
+
+    /// Whether a value may differ from pixel to pixel; always, unless that is tracked.
+    #[must_use]
+    pub fn varies(&self, value: Value) -> bool {
+        let varies = self.variation.get(value.0 as usize);
+        varies.copied().unwrap_or(true)
+    }
+
+    /// Say that every pixel takes the same source of a phi, and that the sources do not vary.
+    pub fn set_uniform(&mut self, phi: Value) {
+        if let Some(varies) = self.variation.get_mut(phi.0 as usize) {
+            *varies = false;
+        }
     }
 
     /// The type of a value.
@@ -1201,6 +1229,47 @@ impl FunctionBuilder {
             [Intrinsic::Width2d, Intrinsic::Height2d]
         };
         intrinsics.map(|intrinsic| self.call(intrinsic, &[texture, level]))
+    }
+
+    /// The derivative of a lane of a vector along `axis`, `Dfdx` or `Dfdy`.
+    ///
+    /// With a `divisor`, a lane too, it is that of the quotient. No other
+    /// code shares the records, so they go away with the last use of the result.
+    pub fn slope(
+        &mut self,
+        axis: Intrinsic,
+        lane: (Value, u8),
+        divisor: Option<(Value, u8)>,
+    ) -> Value {
+        let mut value = self.unshared_lane(lane);
+        if let Some(divisor) = divisor {
+            let divisor = self.unshared_lane(divisor);
+            value = self.push(Inst::with(
+                Op::FloatBinary,
+                Ty::F32,
+                FloatOp::Div as u16,
+                [value.0, divisor.0, NONE, NONE],
+            ));
+        }
+        self.push(Inst::with(
+            Op::Call,
+            Ty::F32,
+            u16::from(axis as u8),
+            [value.0, NONE, NONE, NONE],
+        ))
+    }
+
+    /// A lane of a vector in a record of its own, unless it needs none.
+    fn unshared_lane(&mut self, (vector, lane): (Value, u8)) -> Value {
+        match self.insts[vector.0 as usize].op {
+            Op::Vector | Op::ConstantVector | Op::Zero => self.extract(vector, lane),
+            _ => self.push(Inst::with(
+                Op::Extract,
+                Ty::F32,
+                u16::from(lane),
+                [vector.0, NONE, NONE, NONE],
+            )),
+        }
     }
 
     /// End the fragment, as MSL's `discard_fragment()` does.
@@ -1667,6 +1736,29 @@ impl FunctionBuilder {
         }
     }
 
+    /// Whether the value of a record differs where one of its operands or its argument does.
+    ///
+    /// The sources of a phi are not set yet, and which one it takes depends on
+    /// a condition, so it counts as different until
+    /// [`FunctionBuilder::set_uniform`] says otherwise.
+    fn finds_variation(&self, inst: &Inst) -> bool {
+        match inst.op {
+            Op::Phi => true,
+            Op::Argument => {
+                let (argument, _) = &self.arguments[inst.args[0] as usize];
+                !matches!(
+                    argument,
+                    Argument::Buffer(_) | Argument::Texture(..) | Argument::Sampler(_)
+                )
+            }
+            _ => {
+                let mut varies = false;
+                self.for_each_operand(inst, |operand| varies |= self.variation[operand as usize]);
+                varies
+            }
+        }
+    }
+
     /// Hide the blocks between the current one and `dominator`, the next one's.
     ///
     /// The dominator of the next block is one of those of the current block,
@@ -1710,6 +1802,9 @@ impl FunctionBuilder {
 
     fn push(&mut self, inst: Inst) -> Value {
         let at = count(self.insts.len());
+        if !self.variation.is_empty() {
+            self.variation.push(self.finds_variation(&inst));
+        }
         self.insts.push(inst);
         Value(at)
     }

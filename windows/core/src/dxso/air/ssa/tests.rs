@@ -726,6 +726,48 @@ fn marking_a_chain_of_phis_takes_one_pass() {
     assert_eq!(later.len(), 0);
 }
 
+/// A value varies if anything it is made from does, and a phi until told otherwise.
+#[test]
+fn what_varies_between_pixels_is_tracked() {
+    let (mut builder, x, _) = builder();
+    let ints = builder.argument(Argument::Buffer(Buffer::PsInt));
+    let ints = builder.load(ints);
+    let count = builder.extract(ints, 0);
+    assert!(builder.varies(count), "nothing is tracked yet");
+
+    builder.track_variation();
+    assert!(builder.varies(x));
+    assert!(!builder.varies(count));
+    let other = builder.extract(ints, 1);
+    let [count, other] = [count, other].map(|int| builder.call(Intrinsic::FloatFromInt, &[int]));
+    let condition = builder.fcmp(FloatCompare::Less, count, other);
+    assert!(!builder.varies(condition));
+    let sum = builder.fadd(count, x);
+    assert!(builder.varies(sum));
+
+    let phi = builder.phi(Ty::F32, 2);
+    let before = builder.fadd(phi, count);
+    assert!(builder.varies(before));
+    builder.set_uniform(phi);
+    let after = builder.fadd(phi, other);
+    assert!(!builder.varies(after));
+
+    begin(&mut builder);
+    let zero = builder.f32(0.0);
+    assert!(builder.varies(zero), "the next function starts without it");
+}
+
+/// The records of a slope are its own, so an unused one leaves no trace.
+#[test]
+fn a_slope_shares_no_record() {
+    let (mut builder, x, y) = builder();
+    let input = builder.argument(Argument::Varying(Semantic::new(DeclUsage::Texcoord, 0)));
+    let slope = builder.slope(Intrinsic::Dfdx, (input, 0), Some((input, 1)));
+    let quotient = builder.fdiv(x, y);
+    let shared = builder.call(Intrinsic::Dfdx, &[quotient]);
+    assert_ne!(slope, shared);
+}
+
 #[cfg(debug_assertions)]
 #[test]
 #[should_panic(expected = "a named block never started")]
