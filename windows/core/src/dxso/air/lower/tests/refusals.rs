@@ -327,6 +327,14 @@ fn blocks_that_do_not_match_are_errors() {
             "a loop without an integer constant",
         ),
         (
+            shader().bare(REP, &[count.negated()]),
+            "a loop without an integer constant",
+        ),
+        (
+            shader().bare(LOOP, &[AL.read(), int(0).relative(AL, 0)]),
+            "a loop without an integer constant",
+        ),
+        (
             shader().bare(REP, &[int(16).read()]),
             "an integer or boolean constant past register 15",
         ),
@@ -447,6 +455,13 @@ fn a_loop_with_too_many_ways_out_is_an_error() {
     assert_eq!(result.err(), Some(AirError::TooLarge));
     let size = emitter.builder.size() + emitter.flow.size();
     assert!(size < MAX_SIZE + 2000, "{size}");
+}
+
+/// The limits leave room for the longest shaders real programs have.
+#[test]
+fn a_long_shader_is_not_an_error() {
+    let add = |program: Program, _| program.op(ADD, r(0).all(), &[r(0).read(), c(0).read()]);
+    assert_eq!(refusal(&(0..4096).fold(Program::pixel(3), add)), None);
 }
 
 /// 56 blocks can be open, as many as all kinds of a shader model add up to.

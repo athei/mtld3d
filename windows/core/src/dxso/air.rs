@@ -116,8 +116,8 @@ impl Emitter {
 
     /// Leave the overflow of `exp`, `pow` and `lit` infinite from now on, as the MSL emitter does.
     ///
-    /// A comparison with an MSL shader tells by it which differences come
-    /// from the finite number an overflow has here. Off by default.
+    /// Only the parity tool uses it, to tell which differences from an MSL
+    /// shader come from the finite number an overflow has here. Off by default.
     pub fn set_infinite_powers(&mut self, is_on: bool) {
         self.options.set(Options::INFINITE_POWERS, is_on);
     }

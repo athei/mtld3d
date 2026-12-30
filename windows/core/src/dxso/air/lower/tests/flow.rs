@@ -8,7 +8,7 @@ use super::{
         ADD, AL, BREAK, BREAKC, BREAKP, CALL, CALLNZ, DSX, ELSE, ENDIF, ENDLOOP, ENDREP, EQUAL,
         GREATER, GREATER_EQUAL, IF, IFC, LABEL, LESS, LESS_EQUAL, LOOP, MAD, MOV, MOVA, NOT,
         NOT_EQUAL, ODEPTH, P0, REP, RET, Reg, SETP, TEXKILL, TEXLD, TEXLDL, a, boolean, int, label,
-        o, r, s,
+        o, ot, r, raster, s,
     },
     *,
 };
@@ -549,6 +549,111 @@ fn a_loop_the_draw_counts_starts_from_a_computed_zero() {
         let module = Module::new(module.expect("AIR").bytes());
         assert_eq!(conversion(&module), count);
     }
+}
+
+/// `c[aL]` on one side of a condition, as the last thing a round does or before more of it.
+#[test]
+fn a_side_in_a_loop_reads_by_the_counter() {
+    let mut inputs = inputs();
+    inputs.ints[3] = [3, 0, 2, 0];
+    let program = start()
+        .define(18, [0.5, 0.25, 0.125, 0.0])
+        .bare(LOOP, &[AL.read(), int(3).read()])
+        .bare(IFC | LESS, &[v(0).lane(0), c(0).lane(0)])
+        .op(ADD, r(0).all(), &[r(0).read(), c(16).relative(AL, 0)])
+        .bare(ELSE, &[])
+        .op(ADD, r(0).all(), &[r(0).read(), c(17).relative(AL, 0)])
+        .bare(ENDIF, &[])
+        .bare(ENDLOOP, &[]);
+    // The rows 16, 18 and 20 against 17, 19 and 21.
+    run("sides", &program, &inputs, 0b11, |[x, ..]| {
+        if x < 0.0 {
+            (0, [4.5, 8.25, -3.875, 2.0])
+        } else {
+            (1, [9.0, 18.0, -9.0, 3.0])
+        }
+    });
+}
+
+/// The operand of a loop can name the lanes of its constant in another order.
+#[test]
+fn a_loop_takes_the_lanes_its_operand_names() {
+    let mut inputs = inputs();
+    inputs.ints[3] = [7, 2, 5, 3];
+    let program = start()
+        .bare(LOOP, &[AL.read(), int(3).swizzle([1, 2, 3, 0])])
+        .op(ADD, r(0).write(1), &[r(0).read(), c(1).read()])
+        .op(ADD, r(0).write(2), &[r(0).read(), AL.read()])
+        .bare(ENDLOOP, &[]);
+    let Some(comparison) = draw("lanes", &program, &inputs) else {
+        return;
+    };
+    let taken = check("lanes", &comparison.air, |_| (0, [2.0, 13.0, 0.0, 0.0]));
+    assert_eq!(taken, 1);
+}
+
+/// A condition that is no flag holds for every number but zero.
+#[test]
+fn a_number_as_condition_holds_unless_it_is_zero() {
+    let negative = |lane| [c(3).lane(lane)];
+    for (sources, holds) in [
+        (negative(2), true),
+        (negative(0), true),
+        ([c(0).lane(0)], false),
+    ] {
+        let program = choice(start(), IF, &sources);
+        let Some(comparison) = draw("number", &program, &inputs()) else {
+            return;
+        };
+        let taken = check("number", &comparison.air, |_| chosen(holds));
+        assert_eq!(taken, 1 << u32::from(holds));
+    }
+}
+
+/// Two subroutines whose labels are 32 apart both write lanes the loop carries.
+#[test]
+fn a_loop_carries_the_lanes_of_labels_far_apart() {
+    let mut inputs = inputs();
+    inputs.ints[3] = [3, 0, 0, 0];
+    let program = start()
+        .bare(REP, &[int(3).read()])
+        .bare(CALL, &[label(1).read()])
+        .bare(CALL, &[label(33).read()])
+        .bare(ENDREP, &[])
+        .op(MOV, oc(0).all(), &[r(0).read()])
+        .op(MOV, oc(1).all(), &[v(0).read()])
+        .bare(RET, &[]);
+    let program = [1, 33].into_iter().fold(program, |program, at| {
+        program
+            .bare(LABEL, &[label(at).read()])
+            .op(ADD, r(0).write(1 + at / 33), &[r(0).read(), c(1).read()])
+            .bare(RET, &[])
+    });
+    let Some(pixels) = agree("labels", &program.parse(), two_colors(), &inputs) else {
+        return;
+    };
+    let taken = check("labels", &pixels, |_| (0, [3.0, 3.0, 0.0, 0.0]));
+    assert_eq!(taken, 1);
+}
+
+/// `a0` is zero until something writes it, also where only one side does.
+#[test]
+fn an_address_nothing_wrote_is_zero() {
+    let shader = Program::vertex(2)
+        .declare(DeclUsage::Position, 0, v(0).all())
+        .op(MOV, raster(0).all(), &[v(0).read()])
+        .bare(IF, &[boolean(0).read()])
+        .op(MOVA, a(0).all(), &[c(2).read()])
+        .bare(ENDIF, &[])
+        .op(MOV, ot(0).all(), &[c(18).relative(a(0), 0)]);
+    let mut inputs = inputs();
+    inputs.bools = 0;
+    let Some(targets) = agree_vertex("a0", &shader.parse(), PLAIN, &inputs) else {
+        return;
+    };
+    let drawn = targets[2].iter().step_by(8);
+    let mut drawn = drawn.filter(|color| color[0].to_bits() != CLEAR.to_bits());
+    assert_close("a0", *drawn.next().expect("a point"), [2.0, 4.0, -2.0, 1.0]);
 }
 
 /// A loop that walks over definitions reads them and the buffer between them.

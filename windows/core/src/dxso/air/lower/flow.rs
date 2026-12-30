@@ -780,3 +780,6 @@ fn label(inst: &Instruction) -> Result<u32, AirError> {
     let name = inst.srcs.first().ok_or(MISSING_OPERAND)?;
     Ok(name.reg.index.into())
 }
+
+#[cfg(test)]
+mod tests;
