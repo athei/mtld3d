@@ -37,3 +37,21 @@ fn an_earlier_use_of_the_buffer_leaves_no_trace() {
     let reused = finish(&Stage::Vertex, 0b1, &mut out, 60).hash;
     assert_eq!(reused, hash(&Stage::Vertex, 0b1, &[7; 60]));
 }
+
+/// The lengths in front of the metadata lists, read through the header's offsets.
+#[test]
+fn a_metadata_length_counts_its_own_four_bytes() {
+    // Apple's file for a vertex function with attributes 0, 3 and 10 holds
+    // the list in 43 bytes and the empty private one in 8.
+    let attributes = 1 | 1 << 3 | 1 << 10;
+    let mut out = vec![0; overhead() + 64];
+    let len = finish(&Stage::Vertex, attributes, &mut out, 64).len;
+    assert!(len <= out.len());
+    let word = |at: usize| u32::from_le_bytes(out[at..at + 4].try_into().expect("a word"));
+    // The low halves of the 64-bit offset and size of the two metadata parts.
+    let [public, public_size] = [40, 48].map(word);
+    let [private, private_size] = [56, 64].map(word);
+    assert_eq!([public_size, private_size], [43, 8]);
+    assert_eq!(word(public as usize), 43);
+    assert_eq!(word(private as usize), 8);
+}

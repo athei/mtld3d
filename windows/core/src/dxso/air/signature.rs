@@ -6,9 +6,9 @@
 //! time and `module` adds what varies: the argument's index, a slot or a name.
 
 use mtld3d_shared::mtl::{
-    PS_BOOL_CONST_SLOT, PS_DRAW_SLOT, PS_INT_CONST_SLOT, PS_LOD_BIAS_SLOT, PS_SUBTEXEL_SLOT,
-    VS_BOOL_CONST_SLOT, VS_DRAW_SLOT, VS_FLOAT_CONST_SLOT, VS_INT_CONST_SLOT, VS_LOD_SLOT,
-    VS_POS_FIXUP_SLOT,
+    PS_ALPHA_REF_SLOT, PS_BOOL_CONST_SLOT, PS_BUMP_ENV_SLOT, PS_DRAW_SLOT, PS_FLOAT_CONST_SLOT,
+    PS_FOG_SLOT, PS_INT_CONST_SLOT, PS_LOD_BIAS_SLOT, PS_SUBTEXEL_SLOT, VS_BOOL_CONST_SLOT,
+    VS_DRAW_SLOT, VS_FLOAT_CONST_SLOT, VS_INT_CONST_SLOT, VS_LOD_SLOT, VS_POS_FIXUP_SLOT,
 };
 
 use super::{
@@ -21,12 +21,6 @@ use super::{
 
 /// Buffers an entry function can take.
 const BUFFER_COUNT: usize = 15;
-
-/// Buffer slots the MSL pixel emitter writes as literals.
-const PS_FLOAT_CONST_SLOT: u32 = 15;
-const PS_ALPHA_REF_SLOT: u32 = 14;
-const PS_FOG_SLOT: u32 = 13;
-const PS_BUMP_ENV_SLOT: u32 = 12;
 
 /// The shader stage a module is for.
 #[derive(Debug, PartialEq, Eq)]

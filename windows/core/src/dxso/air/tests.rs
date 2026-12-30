@@ -1,3 +1,4 @@
+use disassembly::Module;
 use metal::{Source, Targets};
 
 use super::*;
@@ -5,8 +6,11 @@ use crate::dxso::{
     DeclUsage, VariantKey, emit_ps_programmable, emit_vs_programmable, link::Semantic, parse,
 };
 
-mod metal;
+mod apple;
+mod disassembly;
+pub mod metal;
 mod reader;
+pub mod values;
 
 /// `vs_2_0`: `dcl_position v0; mov oPos, v0; mov oD0, v0`.
 const VERTEX_SHADER: [u32; 11] = [
@@ -473,6 +477,91 @@ fn an_operand_can_be_as_far_away_as_the_size_limit_allows() {
 }
 
 #[test]
+fn instructions_read_back_as_written() {
+    let mut emitter = Emitter::new();
+    let builder = emitter.begin(Stage::Pixel);
+    let position = builder.argument(Argument::Position);
+    let rows = builder.argument(Argument::Buffer(Buffer::PsFloat));
+    let texels = builder.argument(Argument::Buffer(Buffer::Subtexel));
+    let ints = builder.argument(Argument::Buffer(Buffer::PsInt));
+    let bits = builder.argument(Argument::Buffer(Buffer::PsBool));
+    let texture = builder.argument(Argument::Texture(TextureKind::Color2d, 0));
+    let sampler = builder.argument(Argument::Sampler(0));
+    let x = builder.extract(position, 0);
+    let y = builder.extract(position, 1);
+    let sum = builder.fadd(x, y);
+    let difference = builder.fsub(sum, y);
+    let product = builder.fmul(difference, x);
+    let quotient = builder.fdiv(product, y);
+    let negative = builder.fneg(quotient);
+    let ordered = builder.fcmp(FloatCompare::Less, negative, x);
+    let unordered = builder.fcmp(FloatCompare::UnorderedLess, x, y);
+    let both = builder.and(ordered, unordered);
+    let chosen = builder.select(both, x, negative);
+    let ints = builder.load(ints);
+    let int = builder.extract(ints, 2);
+    let word = builder.load(bits);
+    let int = builder.add(int, word);
+    let four = builder.i32(4);
+    let shifted = builder.shift_right(int, four);
+    let is_four = builder.icmp(IntCompare::NotEqual, shifted, four);
+    let int = builder.select(is_four, int, shifted);
+    let index = builder.sign_extend(int);
+    let address = builder.element(rows, &[index]);
+    let row = builder.load(address);
+    let address = builder.element(texels, &[index]);
+    let slope = builder.load(address);
+    let coordinate = builder.vector(&[chosen, x]);
+    let texel = builder.sample(
+        texture,
+        sampler,
+        coordinate,
+        &Lod::Gradient(slope, coordinate),
+    );
+    builder.output(Output::Color(0), texel);
+    builder.output(Output::Color(1), row);
+    builder.ret();
+    let bytes = emitter.finish().expect("pixel module").bytes().to_vec();
+    assert_eq!(
+        Module::new(&bytes).body(),
+        [
+            "%7 = extractelement %0, 0",
+            "%8 = extractelement %0, 1",
+            "%9 = fadd nnan ninf nsz arcp afn %7, %8",
+            "%10 = fsub nnan ninf nsz arcp afn %9, %8",
+            "%11 = fmul nnan ninf nsz arcp afn %7, %10",
+            "%12 = fdiv nnan ninf nsz arcp afn %11, %8",
+            "%13 = fneg nnan ninf nsz arcp afn %12",
+            "%14 = fcmp nnan ninf nsz arcp afn olt %13, %7",
+            "%15 = fcmp nnan ninf nsz arcp afn ult %7, %8",
+            "%16 = and %14, %15",
+            "%17 = select nsz arcp afn %16, %7, %13",
+            "%18 = load <4 x i32>, %3, align 16",
+            "%19 = extractelement %18, 2",
+            "%20 = load i32, %4, align 4",
+            "%21 = add nsw %19, %20",
+            "%22 = lshr %21, 4",
+            "%23 = icmp ne %22, 4",
+            "%24 = select %23, %21, %22",
+            "%25 = sext %24 to i64",
+            "%26 = getelementptr inbounds <4 x float>, %1, %25",
+            "%27 = load <4 x float>, %26, align 16",
+            "%28 = getelementptr inbounds <2 x float>, %2, %25",
+            "%29 = load <2 x float>, %28, align 8",
+            "%30 = insertelement poison, %17, 0",
+            "%31 = insertelement %30, %7, 1",
+            "%32 = tail call @air.sample_texture_2d_grad.v4f32(nocapture readonly %5, \
+             nocapture readonly %6, %31, %29, %31, 0.0, true, zeroinitializer, 0) \
+             #argmemonly nounwind readonly willreturn",
+            "%33 = extractvalue %32, 0",
+            "%34 = insertvalue undef, %33, 0",
+            "%35 = insertvalue %34, %27, 1",
+            "ret %35",
+        ]
+    );
+}
+
+#[test]
 fn a_warm_emitter_keeps_its_buffers() {
     let mut emitter = Emitter::new();
     let first = distant_operands(&mut emitter, 5000);
@@ -531,14 +620,30 @@ fn metal_accepts_minimal_stages() {
     }
 }
 
-#[test]
-fn metal_accepts_every_argument_and_output() {
-    let extras = [
+/// Varyings only some shaders have.
+fn extra_varyings() -> [Semantic; 2] {
+    [
         Semantic::new(DeclUsage::Normal, 0),
         Semantic::new(DeclUsage::BlendWeight, 15),
-    ];
-    let mut emitter = Emitter::new();
+    ]
+}
 
+/// The textures and samplers of a stage with one of each kind.
+fn textures(builder: &mut FunctionBuilder) {
+    let kinds = [
+        TextureKind::Color2d,
+        TextureKind::Cube,
+        TextureKind::Volume,
+        TextureKind::Depth2d,
+    ];
+    for (slot, kind) in (0..).zip(kinds) {
+        builder.argument(Argument::Texture(kind, slot));
+        builder.argument(Argument::Sampler(slot));
+    }
+}
+
+/// A vertex stage with every argument and output.
+fn full_vertex(emitter: &mut Emitter) -> Vec<u8> {
     let builder = emitter.begin(Stage::Vertex);
     let position = builder.argument(Argument::Attribute(0));
     for location in 1..16 {
@@ -554,30 +659,25 @@ fn metal_accepts_every_argument_and_output() {
     ] {
         builder.argument(Argument::Buffer(buffer));
     }
-    let kinds = [
-        TextureKind::Color2d,
-        TextureKind::Cube,
-        TextureKind::Volume,
-        TextureKind::Depth2d,
-    ];
-    for (slot, kind) in (0..).zip(kinds) {
-        builder.argument(Argument::Texture(kind, slot));
-        builder.argument(Argument::Sampler(slot));
-    }
+    textures(builder);
     fixed_vertex_outputs(builder, position);
-    for semantic in extras {
+    for semantic in extra_varyings() {
         builder.output(Output::Varying(semantic), position);
     }
     let one = builder.f32(1.0);
     let distances = builder.clip_distance_array(&[one; 6]);
     builder.output(Output::ClipDistances, distances);
     builder.ret();
-    let vertex = emitter.finish().expect("vertex module").bytes().to_vec();
+    emitter.finish().expect("vertex module").bytes().to_vec()
+}
 
+/// A pixel stage with every argument and output.
+fn full_pixel(emitter: &mut Emitter) -> Vec<u8> {
     let builder = emitter.begin(Stage::Pixel);
     let color = fixed_pixel_arguments(builder);
-    let normal = builder.argument(Argument::Varying(extras[0]));
-    let weight = builder.argument(Argument::FlatVarying(extras[1]));
+    let [normal, weight] = extra_varyings();
+    let normal = builder.argument(Argument::Varying(normal));
+    let weight = builder.argument(Argument::FlatVarying(weight));
     builder.argument(Argument::PointCoord);
     for buffer in [
         Buffer::PsFloat,
@@ -592,10 +692,9 @@ fn metal_accepts_every_argument_and_output() {
     ] {
         builder.argument(Argument::Buffer(buffer));
     }
-    for slot in 0..16 {
-        builder.argument(Argument::Texture(TextureKind::Color2d, slot));
-        builder.argument(Argument::Sampler(slot));
-    }
+    textures(builder);
+    builder.argument(Argument::Texture(TextureKind::Color2d, 15));
+    builder.argument(Argument::Sampler(15));
     builder.argument(Argument::FrontFacing);
     let half = builder.f32(0.5);
     let blend = builder.vector(&[half, half, half, half]);
@@ -606,8 +705,14 @@ fn metal_accepts_every_argument_and_output() {
     let mask = builder.i32(-1);
     builder.output(Output::SampleMask, mask);
     builder.ret();
-    let pixel = emitter.finish().expect("pixel module").bytes().to_vec();
+    emitter.finish().expect("pixel module").bytes().to_vec()
+}
 
+#[test]
+fn metal_accepts_every_argument_and_output() {
+    let mut emitter = Emitter::new();
+    let vertex = full_vertex(&mut emitter);
+    let pixel = full_pixel(&mut emitter);
     metal::build(
         &Source::Air(&vertex),
         &Source::Air(&pixel),
@@ -616,6 +721,127 @@ fn metal_accepts_every_argument_and_output() {
             colors: 4,
         },
     );
+}
+
+#[test]
+fn the_settings_and_the_signature_read_as_apples() {
+    let mut emitter = Emitter::new();
+    let vertex = Module::new(&full_vertex(&mut emitter));
+    let pixel = Module::new(&full_pixel(&mut emitter));
+    assert_eq!(vertex.signature("air.vertex"), apple::VERTEX);
+    assert_eq!(pixel.signature("air.fragment"), apple::PIXEL);
+    for module in [vertex, pixel] {
+        let lists = [
+            "llvm.module.flags",
+            "air.compile_options",
+            "air.version",
+            "air.language_version",
+        ];
+        let settings: Vec<_> = lists
+            .iter()
+            .flat_map(|list| {
+                let nodes = module.named(list).into_iter();
+                nodes.map(move |node| format!("{list} = {node}"))
+            })
+            .collect();
+        assert_eq!(settings, apple::SETTINGS);
+    }
+}
+
+/// The parameters of the entry function with their attributes.
+fn parameters(metallib: &[u8]) -> String {
+    let module = Module::new(metallib);
+    let declaration = module.declaration(&module.functions()[0]);
+    let (_, parameters) = declaration.split_once("s(").expect("parameters");
+    parameters.to_owned()
+}
+
+#[test]
+fn buffers_and_samplers_have_apples_parameter_attributes() {
+    let mut emitter = Emitter::new();
+    let vertex = [
+        r#"<4 x float> addrspace(2)* nocapture readonly "air-buffer-no-alias""#,
+        r#"%struct.PosFixup addrspace(2)* nocapture readonly align 4 dereferenceable(20) "air-buffer-no-alias""#,
+        r#"%struct.VsDraw addrspace(2)* nocapture readonly align 16 dereferenceable(192) "air-buffer-no-alias""#,
+        r#"<4 x i32> addrspace(2)* nocapture readonly "air-buffer-no-alias""#,
+        r#"i32 addrspace(2)* nocapture readonly align 4 dereferenceable(4) "air-buffer-no-alias""#,
+        r#"<2 x float> addrspace(2)* nocapture readonly "air-buffer-no-alias""#,
+        "%struct._texture_2d_t addrspace(1)*",
+        "%struct._sampler_t addrspace(2)* nocapture readonly",
+        "%struct._texture_cube_t addrspace(1)*",
+    ];
+    let expected = format!("{}{}", "<4 x float>, ".repeat(16), vertex.join(", "));
+    let found = parameters(&full_vertex(&mut emitter));
+    assert!(found.starts_with(&expected), "{found}");
+    let pixel = [
+        "<2 x float>",
+        r#"<4 x float> addrspace(2)* nocapture readonly "air-buffer-no-alias""#,
+        r#"float addrspace(2)* nocapture readonly align 4 dereferenceable(4) "air-buffer-no-alias""#,
+    ];
+    let found = parameters(&full_pixel(&mut emitter));
+    assert!(found.contains(&pixel.join(", ")), "{found}");
+    let draw = r#"%struct.PsDraw addrspace(2)* nocapture readonly align 16 dereferenceable(16) "air-buffer-no-alias""#;
+    assert!(found.contains(draw), "{found}");
+}
+
+#[test]
+fn every_intrinsic_is_declared_and_called_as_apple_does() {
+    let mut emitter = Emitter::new();
+    let mut seen = Vec::new();
+    for class in apple::CLASSES {
+        for &(intrinsic, declaration) in class.members {
+            let builder = emitter.begin(Stage::Pixel);
+            let inputs = Inputs::declare(builder);
+            let value = inputs.call(builder, intrinsic);
+            let module = Module::new(&return_float(&mut emitter, value));
+            let [_, function] = module.functions() else {
+                panic!("{intrinsic:?} is the only callee");
+            };
+            assert_eq!(module.declaration(function), declaration);
+            assert_eq!(module.function_attributes(function), class.declared);
+
+            let name = format!("@{}(", function.name);
+            let body = module.body();
+            let call = body.iter().find(|line| line.contains(&name));
+            let call = call.expect("a call");
+            let (head, arguments) = call.split_once(&name).expect("a call");
+            let flags = head.split_once("tail call").expect("a tail call").1;
+            assert_eq!(flags.trim(), class.flags, "{call}");
+            let attributes = arguments.split_once(" #").map_or("", |(_, set)| set);
+            assert_eq!(attributes, class.called, "{call}");
+            let of_parameters = |text: &str| text.matches("nocapture readonly").count();
+            assert_eq!(of_parameters(call), of_parameters(declaration), "{call}");
+            seen.push(intrinsic);
+        }
+    }
+    seen.sort_unstable_by_key(|&intrinsic| intrinsic as u8);
+    assert_eq!(seen, Intrinsic::ALL);
+}
+
+#[test]
+fn the_entry_function_has_the_attributes_of_what_it_does() {
+    let mut emitter = Emitter::new();
+    let cases = [
+        (Intrinsic::ReciprocalSqrt, true, apple::PURE),
+        (Intrinsic::ReciprocalSqrt, false, apple::PURE_NON_FINITE),
+        (Intrinsic::Sample2d, true, apple::SAMPLING),
+        (Intrinsic::Dfdx, true, apple::CONVERGENT),
+        // Apple drops `convergent` for these, which a stage may keep.
+        (Intrinsic::Gradient2d, true, apple::SAMPLING),
+        (Intrinsic::Width2d, true, apple::SAMPLING),
+        (Intrinsic::Discard, true, apple::CONVERGENT),
+    ];
+    for (intrinsic, is_finite, expected) in cases {
+        let builder = emitter.begin(Stage::Pixel);
+        let inputs = Inputs::declare(builder);
+        let value = inputs.call(builder, intrinsic);
+        if !is_finite {
+            builder.allow_non_finite();
+        }
+        let module = Module::new(&return_float(&mut emitter, value));
+        let attributes = module.function_attributes(&module.functions()[0]);
+        assert_eq!(attributes, expected, "{intrinsic:?}");
+    }
 }
 
 #[test]
@@ -685,5 +911,19 @@ fn an_emission_depends_on_its_input_alone() {
     let first = [vertex(&mut emitter), pixel(&mut emitter)];
     let again = [vertex(&mut emitter), pixel(&mut emitter)];
     assert_eq!(first, again);
+    // A function that sets everything a function can leave behind.
+    full_vertex(&mut emitter);
+    let builder = emitter.begin(Stage::Pixel);
+    let inputs = Inputs::declare(builder);
+    builder.allow_non_finite();
+    let entry = builder.current_block();
+    let end = builder.block(entry);
+    builder.br(end);
+    builder.start_block(end);
+    let value = builder.phi(Ty::F32, 1);
+    builder.set_source(value, 0, inputs.floats[0], entry);
+    return_float(&mut emitter, value);
+    let last = [pixel(&mut emitter), vertex(&mut emitter)];
+    assert_eq!([&first[1], &first[0]], [&last[0], &last[1]]);
     assert_eq!(first[0], vertex(&mut Emitter::new()));
 }

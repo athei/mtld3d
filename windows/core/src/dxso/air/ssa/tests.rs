@@ -1,5 +1,16 @@
 use super::*;
-use crate::dxso::{DeclUsage, air::signature::Buffer, link::Semantic};
+use crate::dxso::{
+    DeclUsage,
+    air::{
+        Emitter,
+        signature::Buffer,
+        tests::{
+            metal::{Bound, bytes},
+            values::{return_values, shade},
+        },
+    },
+    link::Semantic,
+};
 
 /// A pixel function with two unknown `float`s.
 fn builder() -> (FunctionBuilder, Value, Value) {
@@ -38,8 +49,45 @@ fn neutral_operands_fold() {
     assert_eq!(builder.fneg(negative), x);
     let difference = builder.fsub(y, x);
     assert_eq!(builder.fadd(y, negative), difference);
+    assert_eq!(builder.fadd(negative, y), difference);
     let sum = builder.fadd(y, x);
     assert_eq!(builder.fsub(y, negative), sum);
+}
+
+#[test]
+fn operands_that_can_trade_places_are_one_operation() {
+    let (mut builder, x, y) = builder();
+    let ints = builder.argument(Argument::Buffer(Buffer::PsInt));
+    let ints = builder.load(ints);
+    let [i, j] = [0, 1].map(|lane| builder.extract(ints, lane));
+    let [half, five] = [builder.f32(0.5), builder.i32(5)];
+    for apply in [FunctionBuilder::fadd, FunctionBuilder::fmul] {
+        assert_eq!(apply(&mut builder, x, y), apply(&mut builder, y, x));
+        let scaled = apply(&mut builder, half, x);
+        assert_eq!(scaled, apply(&mut builder, x, half));
+        assert_eq!(builder.insts[scaled.0 as usize].args[1], half.0);
+    }
+    for apply in [
+        FunctionBuilder::add,
+        FunctionBuilder::and,
+        FunctionBuilder::or,
+        FunctionBuilder::xor,
+        |builder: &mut FunctionBuilder, a, b| builder.icmp(IntCompare::Equal, a, b),
+        |builder: &mut FunctionBuilder, a, b| builder.icmp(IntCompare::NotEqual, a, b),
+    ] {
+        assert_eq!(apply(&mut builder, i, j), apply(&mut builder, j, i));
+        assert_eq!(apply(&mut builder, i, five), apply(&mut builder, five, i));
+    }
+    for apply in [
+        FunctionBuilder::fsub,
+        FunctionBuilder::fdiv,
+        |builder: &mut FunctionBuilder, a, b| builder.fcmp(FloatCompare::Less, a, b),
+        |builder: &mut FunctionBuilder, a, b| builder.call(Intrinsic::Max, &[a, b]),
+    ] {
+        assert_ne!(apply(&mut builder, x, y), apply(&mut builder, y, x));
+    }
+    let shift = builder.shift_right(i, j);
+    assert_ne!(builder.shift_right(j, i), shift);
 }
 
 #[test]
@@ -47,7 +95,7 @@ fn constant_operands_fold() {
     let (mut builder, ..) = builder();
     let two = builder.f32(2.0);
     let three = builder.f32(3.0);
-    let mut results = vec![
+    let results = [
         builder.fadd(two, three),
         builder.fsub(two, three),
         builder.fmul(two, three),
@@ -56,30 +104,25 @@ fn constant_operands_fold() {
         builder.call(Intrinsic::Max, &[two, three]),
         builder.call(Intrinsic::Saturate, &[three]),
         builder.call(Intrinsic::MulAdd, &[two, three, two]),
-    ];
-    let sum = results.pop().expect("a result");
-    assert_eq!(
-        builder.float(sum),
-        None,
-        "a fused result is the target's choice"
-    );
-    let results: Vec<_> = results
-        .into_iter()
-        .map(|value| builder.float(value).expect("a constant"))
-        .collect();
-    assert_eq!(results, [5.0, -1.0, 6.0, 1.5, -2.0, 3.0, 1.0]);
+        builder.call(Intrinsic::Fma, &[two, three, three]),
+    ]
+    .map(|value| builder.float(value).expect("a constant"));
+    assert_eq!(results, [5.0, -1.0, 6.0, 1.5, -2.0, 3.0, 1.0, 8.0, 9.0]);
 }
 
 #[test]
-fn a_division_by_zero_and_a_nan_fold_to_their_ieee_values() {
+fn infinities_and_nans_fold_to_their_ieee_values() {
     let (mut builder, x, _) = builder();
     let zero = builder.f32(0.0);
     let one = builder.f32(1.0);
     let nan = builder.f32(f32::NAN);
     let infinity = builder.fdiv(one, zero);
     assert_eq!(builder.float(infinity), Some(f32::INFINITY));
-    let invalid = builder.fmul(infinity, zero);
+    let invalid = builder.fsub(infinity, infinity);
     assert!(builder.float(invalid).expect("a constant").is_nan());
+    let invalid = builder.fdiv(zero, zero);
+    assert!(builder.float(invalid).expect("a constant").is_nan());
+    assert_eq!(builder.call(Intrinsic::Saturate, &[nan]), zero);
     let sum = builder.fadd(nan, x);
     assert_eq!(builder.insts[sum.0 as usize].op, Op::FloatBinary);
 
@@ -87,16 +130,276 @@ fn a_division_by_zero_and_a_nan_fold_to_their_ieee_values() {
     let no = builder.bool(false);
     for (compare, expected) in [
         (FloatCompare::Equal, no),
-        (FloatCompare::NotEqual, no),
         (FloatCompare::GreaterEqual, no),
         (FloatCompare::UnorderedLess, yes),
-        (FloatCompare::UnorderedNotEqual, yes),
+        (FloatCompare::NotEqual, yes),
     ] {
         assert_eq!(builder.fcmp(compare, nan, one), expected, "{compare:?}");
     }
     assert_eq!(builder.fcmp(FloatCompare::Less, zero, one), yes);
     assert_eq!(builder.fcmp(FloatCompare::GreaterEqual, zero, one), no);
     assert_eq!(builder.fcmp(FloatCompare::LessEqual, one, one), yes);
+}
+
+/// D3D9 defines zero times anything as zero, whatever the other factor is.
+#[test]
+fn a_constant_zero_factor_gives_zero() {
+    let (mut builder, x, _) = builder();
+    let two = builder.f32(2.0);
+    for zero in [0.0, -0.0, f32::from_bits(1)] {
+        let zero = builder.f32(zero);
+        let others = [f32::INFINITY, f32::NEG_INFINITY, f32::NAN, 3.0].map(|b| builder.f32(b));
+        for other in others.into_iter().chain([x]) {
+            for (a, b) in [(zero, other), (other, zero)] {
+                let product = builder.fmul(a, b);
+                assert_eq!(builder.float(product), Some(0.0));
+                for intrinsic in [Intrinsic::Fma, Intrinsic::MulAdd] {
+                    assert_eq!(builder.call(intrinsic, &[a, b, two]), two);
+                }
+            }
+        }
+    }
+}
+
+/// Operands whose results differ between a rule and its exceptions.
+const SPECIALS: [f32; 10] = [
+    0.0,
+    -0.0,
+    1.0,
+    -1.0,
+    f32::NAN,
+    f32::INFINITY,
+    f32::NEG_INFINITY,
+    1e-40,
+    2.5,
+    -0.3,
+];
+
+/// An operation on two `float`s, with a `float` result.
+struct Operation {
+    name: &'static str,
+    apply: fn(&mut FunctionBuilder, Value, Value) -> Value,
+    /// Whether it multiplies, so that D3D9's rule for a zero factor holds.
+    multiplies: bool,
+}
+
+const fn operation(
+    name: &'static str,
+    apply: fn(&mut FunctionBuilder, Value, Value) -> Value,
+    multiplies: bool,
+) -> Operation {
+    Operation {
+        name,
+        apply,
+        multiplies,
+    }
+}
+
+/// A sum with a constant that is not neutral.
+fn fused(builder: &mut FunctionBuilder, intrinsic: Intrinsic, a: Value, b: Value) -> Value {
+    let addend = builder.f32(2.5);
+    builder.call(intrinsic, &[a, b, addend])
+}
+
+const OPERATIONS: [Operation; 12] = [
+    operation("add", FunctionBuilder::fadd, false),
+    operation("sub", FunctionBuilder::fsub, false),
+    operation("mul", FunctionBuilder::fmul, true),
+    operation("div", FunctionBuilder::fdiv, false),
+    operation("fma", |b, x, y| fused(b, Intrinsic::Fma, x, y), true),
+    operation("mad", |b, x, y| fused(b, Intrinsic::MulAdd, x, y), true),
+    operation("max", |b, x, y| b.call(Intrinsic::Max, &[x, y]), false),
+    operation("min", |b, x, y| b.call(Intrinsic::Min, &[x, y]), false),
+    operation("neg", |b, x, _| b.fneg(x), false),
+    operation("abs", |b, x, _| b.call(Intrinsic::Abs, &[x]), false),
+    operation("floor", |b, x, _| b.call(Intrinsic::Floor, &[x]), false),
+    operation(
+        "saturate",
+        |b, x, _| b.call(Intrinsic::Saturate, &[x]),
+        false,
+    ),
+];
+
+/// The special number the lane of the pixel's position counts to, unknown to the compiler.
+fn special(builder: &mut FunctionBuilder, rows: Value, position: Value, lane: u8) -> Value {
+    let center = builder.extract(position, lane);
+    let row = builder.call(Intrinsic::IntFromFloat, &[center]);
+    let row = builder.sign_extend(row);
+    let address = builder.element(rows, &[row]);
+    let row = builder.load(address);
+    builder.extract(row, 0)
+}
+
+/// Draw a pixel per pair of [`SPECIALS`]; `build` gets the pair, the column's number first.
+fn for_each_pair(
+    build: impl Fn(&mut FunctionBuilder, Value, Value) -> Vec<Value>,
+) -> Option<Vec<[f32; 16]>> {
+    let mut emitter = Emitter::new();
+    let builder = emitter.begin(Stage::Pixel);
+    let position = builder.argument(Argument::Position);
+    let rows = builder.argument(Argument::Buffer(Buffer::PsFloat));
+    let [x, y] = [0, 1].map(|lane| special(builder, rows, position, lane));
+    let values = build(builder, x, y);
+    return_values(builder, &values);
+    let pixel = emitter.finish().expect("pixel module").bytes().to_vec();
+    let rows: Vec<_> = SPECIALS.iter().flat_map(|&value| [value; 4]).collect();
+    let rows = Bound {
+        slot: 15,
+        bytes: bytes(&rows),
+        offset: 0,
+    };
+    shade(&pixel, SPECIALS.len(), vec![rows])
+}
+
+/// Whether two results are one to a shader: it flushes denormals and has one NaN and one zero.
+fn agree(a: f32, b: f32) -> bool {
+    let [a, b] = [a, b].map(flushed);
+    let is_same = a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan());
+    is_same || (a - b).abs() <= b.abs().min(1.0) * 1e-6
+}
+
+fn flushed(value: f32) -> f32 {
+    if value.is_subnormal() { 0.0 } else { value }
+}
+
+/// What the GPU computes for each pair, or zero for a product D3D9 defines as zero.
+fn unfolded() -> Option<Vec<[f32; 16]>> {
+    let mut results = for_each_pair(|builder, x, y| {
+        let apply = |operation: &Operation| (operation.apply)(builder, x, y);
+        OPERATIONS.iter().map(apply).collect()
+    })?;
+    for (at, results) in results.iter_mut().enumerate() {
+        let pair = [at % SPECIALS.len(), at / SPECIALS.len()].map(|at| flushed(SPECIALS[at]));
+        if pair.contains(&0.0) {
+            for (operation, result) in OPERATIONS.iter().zip(results) {
+                match operation.name {
+                    _ if !operation.multiplies => {}
+                    "mul" => *result = 0.0,
+                    _ => *result = 2.5,
+                }
+            }
+        }
+    }
+    Some(results)
+}
+
+#[test]
+fn a_fold_of_constants_gives_what_the_gpu_computes() {
+    let Some(expected) = unfolded() else {
+        return;
+    };
+    let (mut builder, ..) = builder();
+    let mut wrong = Vec::new();
+    for (y, row) in SPECIALS.iter().zip(expected.chunks(SPECIALS.len())) {
+        for (x, results) in SPECIALS.iter().zip(row) {
+            for (operation, &expected) in OPERATIONS.iter().zip(results) {
+                let [a, b] = [*x, *y].map(|value| builder.f32(value));
+                let folded = (operation.apply)(&mut builder, a, b);
+                let folded = builder.float(folded).expect("a constant");
+                if !agree(folded, expected) {
+                    wrong.push(format!(
+                        "{} {x} {y}: {folded}, not {expected}",
+                        operation.name
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The constants an operation can fold with when its other operand is unknown.
+const NEUTRAL: [f32; 5] = [0.0, -0.0, 1.0, -1.0, 1e-40];
+
+/// Compares every fold with one constant where the result is a number.
+///
+/// The float flags promise that it is one, and the folds rely on it.
+#[test]
+fn a_fold_with_one_constant_gives_what_the_gpu_computes() {
+    let Some(expected) = unfolded() else {
+        return;
+    };
+    let mut wrong = Vec::new();
+    for (at, operation) in OPERATIONS[..6].iter().enumerate() {
+        for is_first in [true, false] {
+            let folded = for_each_pair(|builder, x, y| {
+                let unknown = if is_first { y } else { x };
+                let apply = |&constant: &f32| {
+                    let constant = builder.f32(constant);
+                    let (a, b) = if is_first {
+                        (constant, unknown)
+                    } else {
+                        (unknown, constant)
+                    };
+                    (operation.apply)(builder, a, b)
+                };
+                NEUTRAL.iter().map(apply).collect()
+            });
+            let folded = folded.expect("a device");
+            for (pixel, expected) in expected.iter().enumerate() {
+                let [x, y] = [pixel % SPECIALS.len(), pixel / SPECIALS.len()];
+                let constant = SPECIALS[if is_first { x } else { y }].to_bits();
+                let constant = NEUTRAL.iter().position(|value| value.to_bits() == constant);
+                let Some(constant) = constant else {
+                    continue;
+                };
+                let result = folded[pixel][constant];
+                let expected = expected[at];
+                if !expected.is_nan() && !agree(result, expected) {
+                    let [x, y] = [x, y].map(|at| SPECIALS[at]);
+                    let name = operation.name;
+                    wrong.push(format!(
+                        "{name} {x} {y}, first {is_first}: {result}, not {expected}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Every comparison, ordered first.
+const COMPARES: [FloatCompare; 10] = [
+    FloatCompare::Equal,
+    FloatCompare::Greater,
+    FloatCompare::GreaterEqual,
+    FloatCompare::Less,
+    FloatCompare::LessEqual,
+    FloatCompare::UnorderedGreater,
+    FloatCompare::UnorderedGreaterEqual,
+    FloatCompare::UnorderedLess,
+    FloatCompare::UnorderedLessEqual,
+    FloatCompare::NotEqual,
+];
+
+#[test]
+fn a_comparison_of_constants_folds_to_what_the_gpu_decides() {
+    let results = for_each_pair(|builder, x, y| {
+        let [one, zero] = [1.0, 0.0].map(|value| builder.f32(value));
+        let decide = |&compare: &FloatCompare| {
+            let holds = builder.fcmp(compare, x, y);
+            builder.select(holds, one, zero)
+        };
+        COMPARES.iter().map(decide).collect()
+    });
+    let Some(expected) = results else {
+        return;
+    };
+    let (mut builder, ..) = builder();
+    let mut wrong = Vec::new();
+    for (y, row) in SPECIALS.iter().zip(expected.chunks(SPECIALS.len())) {
+        for (x, results) in SPECIALS.iter().zip(row) {
+            for (compare, &expected) in COMPARES.iter().zip(results) {
+                let [a, b] = [*x, *y].map(|value| builder.f32(value));
+                let folded = builder.fcmp(*compare, a, b);
+                let folded = builder.bits(folded).expect("a constant") != 0;
+                if folded != (expected != 0.0) {
+                    wrong.push(format!("{compare:?} {x} {y}: {folded}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[test]
@@ -127,9 +430,20 @@ fn integers_and_conditions_fold() {
     assert_eq!(builder.and(bits, zero), zero);
     assert_eq!(builder.and(minus_one, bits), bits);
     assert_eq!(builder.or(bits, zero), bits);
+    assert_eq!(builder.or(bits, minus_one), minus_one);
+    assert_eq!(builder.or(minus_one, bits), minus_one);
+    assert_eq!(builder.xor(bits, zero), bits);
+    let big = builder.i32(0x0FFF_FFFF);
+    assert_eq!(builder.shift_right(minus_one, four), big);
+    let one = builder.i32(1);
+    assert_eq!(builder.and(five, four), four);
+    assert_eq!(builder.or(four, one), five);
+    assert_eq!(builder.xor(five, four), one);
     assert_eq!(builder.shift_right(bits, zero), bits);
     let row = builder.i64(5);
     assert_eq!(builder.sign_extend(five), row);
+    let row = builder.sign_extend(minus_one);
+    assert_eq!(builder.insts[row.0 as usize].op, Op::SignExtend);
 
     let yes = builder.bool(true);
     let no = builder.bool(false);
@@ -140,6 +454,10 @@ fn integers_and_conditions_fold() {
     let not_below = builder.fcmp(FloatCompare::UnorderedGreaterEqual, x, y);
     assert_eq!(builder.not(below), not_below);
     assert_eq!(builder.not(not_below), below);
+    let is_five = builder.icmp(IntCompare::Equal, bits, five);
+    let is_not_five = builder.not(is_five);
+    assert_ne!(is_not_five, is_five);
+    assert_eq!(builder.not(is_not_five), is_five);
     assert_eq!(builder.select(yes, x, y), x);
     assert_eq!(builder.select(no, x, y), y);
     assert_eq!(builder.select(below, x, x), x);
@@ -278,4 +596,74 @@ fn marking_follows_a_loop_back() {
     let is_marked = |value: Value| numbers[value.0 as usize] != 0;
     assert!(is_marked(step) && is_marked(next) && is_marked(done));
     assert!(!is_marked(unused));
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "a named block never started")]
+fn a_branch_to_a_block_that_never_starts_is_an_error() {
+    let (mut builder, ..) = builder();
+    let entry = builder.current_block();
+    let block = builder.block(entry);
+    builder.br(block);
+    assert_ne!(builder.block_position(block.0), 0);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "a phi source is not set")]
+fn a_phi_without_a_source_is_an_error() {
+    let (mut builder, x, _) = builder();
+    let entry = builder.current_block();
+    let end = builder.block(entry);
+    builder.br(end);
+    builder.start_block(end);
+    let phi = builder.phi(Ty::F32, 2);
+    builder.set_source(phi, 0, x, entry);
+    let color = builder.vector(&[phi; 4]);
+    builder.output(Output::Color(0), color);
+    builder.ret();
+    builder.mark(&mut Vec::new());
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "a discard has no value")]
+fn a_discard_as_a_value_is_an_error() {
+    let (mut builder, ..) = builder();
+    builder.call(Intrinsic::Discard, &[]);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "no vector has these parts")]
+fn a_vector_of_five_parts_is_an_error() {
+    let (mut builder, x, _) = builder();
+    builder.vector(&[x; 5]);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "no vector has these parts")]
+fn a_vector_of_two_conditions_is_an_error() {
+    let (mut builder, x, y) = builder();
+    let below = builder.fcmp(FloatCompare::Less, x, y);
+    builder.vector(&[below; 2]);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "constants are encoded as signed")]
+fn an_index_past_the_signed_range_is_an_error() {
+    let (mut builder, ..) = builder();
+    builder.i64(1 << 31);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "a function has one length of clip distances")]
+fn clip_distances_of_two_lengths_are_an_error() {
+    let (mut builder, x, y) = builder();
+    builder.clip_distance_array(&[x, y]);
+    builder.clip_distance_array(&[x]);
 }

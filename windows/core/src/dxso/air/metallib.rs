@@ -109,12 +109,12 @@ pub fn finish(stage: &Stage, attributes: u32, out: &mut [u8], len: usize) -> Fil
     file.bytes(&[2, 0, 8, 0, 2, 0, 4, 0]);
     file.bytes(b"ENDTENDT");
 
-    file.length(metadata_bytes(attributes) - LENGTH_BYTES);
+    file.length(metadata_bytes(attributes));
     if attributes != 0 {
         attribute_tags(&mut file, attributes);
     }
     file.bytes(b"ENDT");
-    file.length(END_BYTES);
+    file.length(LENGTH_BYTES + END_BYTES);
     file.bytes(b"ENDT");
 
     file.bytes(&0x0B17_C0DE_u32.to_le_bytes());

@@ -1,11 +1,19 @@
-//! Loads metallibs and builds pipelines on the system's Metal device.
+//! Loads metallibs, builds pipelines and draws with them on the system's Metal device.
 
-use std::{ffi::c_void, ptr};
+use std::{
+    ffi::c_void,
+    ptr::{self, NonNull},
+};
 
 use objc2_foundation::NSString;
 use objc2_metal::{
-    MTLCompileOptions, MTLCreateSystemDefaultDevice, MTLDevice, MTLLanguageVersion, MTLLibrary,
-    MTLMathMode, MTLPixelFormat, MTLRenderPipelineDescriptor, MTLVertexDescriptor, MTLVertexFormat,
+    MTLClearColor, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue,
+    MTLCompareFunction, MTLCompileOptions, MTLCreateSystemDefaultDevice, MTLDevice,
+    MTLLanguageVersion, MTLLibrary, MTLLoadAction, MTLMathMode, MTLOrigin, MTLPixelFormat,
+    MTLPrimitiveType, MTLRegion, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
+    MTLRenderPipelineDescriptor, MTLResourceOptions, MTLSamplerAddressMode, MTLSamplerDescriptor,
+    MTLSamplerMipFilter, MTLSize, MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor,
+    MTLTextureType, MTLTextureUsage, MTLVertexDescriptor, MTLVertexFormat,
 };
 
 use crate::dxso::{PS_ENTRY, VS_ENTRY};
@@ -21,6 +29,13 @@ unsafe extern "C" {
     fn dispatch_release(object: *mut c_void);
 }
 
+/// Bytes from one vertex to the next: sixteen `float4` attributes.
+pub const VERTEX_BYTES: usize = 256;
+/// The value every pixel of a target starts with.
+pub const CLEAR: f32 = -77.0;
+/// Bytes of one pixel of a target.
+const PIXEL_BYTES: usize = 16;
+
 /// One stage of a pipeline, in either form.
 pub enum Source<'a> {
     Air(&'a [u8]),
@@ -35,13 +50,172 @@ pub struct Targets {
     pub colors: usize,
 }
 
+/// A constant buffer of one stage.
+pub struct Bound {
+    pub slot: usize,
+    pub bytes: Vec<u8>,
+    /// Where the shader's first row is.
+    pub offset: usize,
+}
+
+/// Three vertices and what they are drawn with.
+///
+/// Both stages also have the textures of [`Image::ALL`] from slot 0 and a
+/// sampler at slot 0 that repeats, takes the nearest texel and level, and
+/// passes a comparison where the reference is less than the texel.
+pub struct Draw {
+    /// Width and height of the targets.
+    pub size: usize,
+    /// The first is the vertex buffer, at slot 0.
+    pub vertex: Vec<Bound>,
+    pub pixel: Vec<Bound>,
+}
+
+/// A test texture. Its texels name their own position.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Image {
+    /// `x`, `y`, 7 and the level.
+    Flat,
+    /// `x`, `y`, the face and the level.
+    Cube,
+    /// `x`, `y`, `z` and the level.
+    Volume,
+    /// `(x + 8 * y + 32 * level) / 128`.
+    Depth,
+}
+
+/// One level of one slice of a texture.
+struct Mip {
+    level: usize,
+    slice: usize,
+    size: [usize; 3],
+    bytes: Vec<u8>,
+}
+
+impl Image {
+    const ALL: [Self; 4] = [Self::Flat, Self::Cube, Self::Volume, Self::Depth];
+    const LEVELS: usize = 3;
+
+    /// Width, height and depth of the top level.
+    const fn size(self) -> [usize; 3] {
+        match self {
+            Self::Flat | Self::Depth => [8, 4, 1],
+            Self::Cube => [4, 4, 1],
+            Self::Volume => [8, 4, 2],
+        }
+    }
+
+    const fn texel_bytes(self) -> usize {
+        match self {
+            Self::Depth => 4,
+            _ => PIXEL_BYTES,
+        }
+    }
+
+    fn describe(self, descriptor: &MTLTextureDescriptor) {
+        descriptor.setTextureType(match self {
+            Self::Flat | Self::Depth => MTLTextureType::Type2D,
+            Self::Cube => MTLTextureType::TypeCube,
+            Self::Volume => MTLTextureType::Type3D,
+        });
+        descriptor.setPixelFormat(match self {
+            Self::Depth => MTLPixelFormat::Depth32Float,
+            _ => MTLPixelFormat::RGBA32Float,
+        });
+        let [width, height, depth] = self.size();
+        // SAFETY: the size is within the limits of every texture type.
+        unsafe { descriptor.setWidth(width) };
+        // SAFETY: as above.
+        unsafe { descriptor.setHeight(height) };
+        // SAFETY: only the volume is deeper than one.
+        unsafe { descriptor.setDepth(depth) };
+        // SAFETY: the smallest side, four, has three levels.
+        unsafe { descriptor.setMipmapLevelCount(Self::LEVELS) };
+        descriptor.setStorageMode(MTLStorageMode::Shared);
+    }
+
+    fn mips(self) -> Vec<Mip> {
+        let slices = if self == Self::Cube { 6 } else { 1 };
+        (0..Self::LEVELS)
+            .flat_map(|level| (0..slices).map(move |slice| (level, slice)))
+            .map(|(level, slice)| Mip {
+                level,
+                slice,
+                size: self.size().map(|side| (side >> level).max(1)),
+                bytes: self.texels(level, slice),
+            })
+            .collect()
+    }
+
+    fn texels(self, level: usize, slice: usize) -> Vec<u8> {
+        let [width, height, depth] = self.size().map(|side| (side >> level).max(1));
+        let number = |value: usize| f32::from(u16::try_from(value).expect("a small number"));
+        let mut texels = Vec::new();
+        for z in 0..depth {
+            for y in 0..height {
+                for x in 0..width {
+                    let third = match self {
+                        Self::Flat => 7,
+                        Self::Cube => slice,
+                        Self::Volume => z,
+                        Self::Depth => {
+                            texels.push(number(x + 8 * y + 32 * level) / 128.0);
+                            continue;
+                        }
+                    };
+                    texels.extend([x, y, third, level].map(number));
+                }
+            }
+        }
+        bytes(&texels)
+    }
+}
+
+/// The bytes of `values`, as a buffer or a texture holds them.
+pub fn bytes(values: &[f32]) -> Vec<u8> {
+    values
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .collect()
+}
+
 /// Build a pipeline and fail with Metal's message when it refuses a stage or the pair.
 ///
 /// Skips if no Metal device is available (headless / no-GPU test runner).
 pub fn build(vertex: &Source<'_>, pixel: &Source<'_>, targets: &Targets) {
+    run(vertex, pixel, targets, None);
+}
+
+/// Build a pipeline, draw once and return the pixels of each target, row by row.
+///
+/// `None` without a Metal device.
+pub fn draw(
+    vertex: &[u8],
+    pixel: &[u8],
+    targets: &Targets,
+    draw: &Draw,
+) -> Option<Vec<Vec<[f32; 4]>>> {
+    run(
+        &Source::Air(vertex),
+        &Source::Air(pixel),
+        targets,
+        Some(draw),
+    )
+}
+
+/// What [`build`] and [`draw`] share.
+///
+/// The types of Metal's objects cannot be named here, as `objc2` is no
+/// dependency of this crate, so everything that holds one is in this function.
+fn run(
+    vertex: &Source<'_>,
+    pixel: &Source<'_>,
+    targets: &Targets,
+    draw: Option<&Draw>,
+) -> Option<Vec<Vec<[f32; 4]>>> {
     let Some(device) = MTLCreateSystemDefaultDevice() else {
         eprintln!("no Metal device, skipping the pipeline");
-        return;
+        return None;
     };
     let options = MTLCompileOptions::new();
     options.setLanguageVersion(MTLLanguageVersion::Version2_4);
@@ -76,11 +250,141 @@ pub fn build(vertex: &Source<'_>, pixel: &Source<'_>, targets: &Targets) {
     let descriptor = MTLRenderPipelineDescriptor::new();
     descriptor.setVertexFunction(Some(&function(vertex, VS_ENTRY)));
     descriptor.setFragmentFunction(Some(&function(pixel, PS_ENTRY)));
-    descriptor.setDepthAttachmentPixelFormat(MTLPixelFormat::Depth32Float);
+    describe_pipeline(&descriptor, targets, draw.is_none());
+    let pipeline = device
+        .newRenderPipelineStateWithDescriptor_error(&descriptor)
+        .unwrap_or_else(|error| panic!("the pipeline does not build: {error}"));
+    let draw = draw?;
+
+    let texture = |descriptor: &MTLTextureDescriptor| {
+        device
+            .newTextureWithDescriptor(descriptor)
+            .expect("a texture")
+    };
+    let targets: Vec<_> = (0..targets.colors)
+        .map(|_| {
+            let descriptor = MTLTextureDescriptor::new();
+            describe_target(&descriptor, draw.size);
+            texture(&descriptor)
+        })
+        .collect();
+    let pass = MTLRenderPassDescriptor::new();
+    for (slot, target) in targets.iter().enumerate() {
+        // SAFETY: a pass has eight colour attachments.
+        let color = unsafe { pass.colorAttachments().objectAtIndexedSubscript(slot) };
+        color.setTexture(Some(target));
+        color.setLoadAction(MTLLoadAction::Clear);
+        color.setStoreAction(MTLStoreAction::Store);
+        color.setClearColor(MTLClearColor {
+            red: CLEAR.into(),
+            green: CLEAR.into(),
+            blue: CLEAR.into(),
+            alpha: CLEAR.into(),
+        });
+    }
+    let queue = device.newCommandQueue().expect("a queue");
+    let commands = queue.commandBuffer().expect("a command buffer");
+    let encoder = commands
+        .renderCommandEncoderWithDescriptor(&pass)
+        .expect("an encoder");
+    encoder.setRenderPipelineState(&pipeline);
+    let buffer = |bound: &Bound| {
+        let start = NonNull::from(bound.bytes.as_slice()).cast();
+        let options = MTLResourceOptions::StorageModeShared;
+        // SAFETY: the pointer and length describe `bytes`, which Metal copies.
+        unsafe { device.newBufferWithBytes_length_options(start, bound.bytes.len(), options) }
+            .expect("a buffer")
+    };
+    for bound in &draw.vertex {
+        // SAFETY: the slot is one of the 31 and the offset lies within the buffer.
+        unsafe {
+            encoder.setVertexBuffer_offset_atIndex(Some(&buffer(bound)), bound.offset, bound.slot);
+        };
+    }
+    for bound in &draw.pixel {
+        // SAFETY: as above.
+        unsafe {
+            encoder.setFragmentBuffer_offset_atIndex(
+                Some(&buffer(bound)),
+                bound.offset,
+                bound.slot,
+            );
+        };
+    }
+    for (slot, image) in Image::ALL.into_iter().enumerate() {
+        let descriptor = MTLTextureDescriptor::new();
+        image.describe(&descriptor);
+        let texture = texture(&descriptor);
+        for mip in image.mips() {
+            let [width, height, _] = mip.size;
+            let row = width * image.texel_bytes();
+            let start = NonNull::from(mip.bytes.as_slice()).cast();
+            // SAFETY: the bytes hold every row and layer of the level.
+            unsafe {
+                texture.replaceRegion_mipmapLevel_slice_withBytes_bytesPerRow_bytesPerImage(
+                    region(mip.size),
+                    mip.level,
+                    mip.slice,
+                    start,
+                    row,
+                    row * height,
+                );
+            };
+        }
+        // SAFETY: the slot is below the 128 of a stage.
+        unsafe { encoder.setFragmentTexture_atIndex(Some(&texture), slot) };
+        // SAFETY: as above.
+        unsafe { encoder.setVertexTexture_atIndex(Some(&texture), slot) };
+    }
+    let descriptor = MTLSamplerDescriptor::new();
+    descriptor.setSAddressMode(MTLSamplerAddressMode::Repeat);
+    descriptor.setTAddressMode(MTLSamplerAddressMode::Repeat);
+    descriptor.setRAddressMode(MTLSamplerAddressMode::Repeat);
+    descriptor.setMipFilter(MTLSamplerMipFilter::Nearest);
+    descriptor.setCompareFunction(MTLCompareFunction::Less);
+    let sampler = device
+        .newSamplerStateWithDescriptor(&descriptor)
+        .expect("a sampler");
+    // SAFETY: a stage has sixteen samplers.
+    unsafe { encoder.setFragmentSamplerState_atIndex(Some(&sampler), 0) };
+    // SAFETY: as above.
+    unsafe { encoder.setVertexSamplerState_atIndex(Some(&sampler), 0) };
+    // SAFETY: the vertex buffer holds three vertices.
+    unsafe {
+        encoder.drawPrimitives_vertexStart_vertexCount(MTLPrimitiveType::Triangle, 0, 3);
+    };
+    encoder.endEncoding();
+    commands.commit();
+    commands.waitUntilCompleted();
+    assert_eq!(commands.status(), MTLCommandBufferStatus::Completed);
+
+    let read = |target: &_| {
+        let mut pixels = vec![[0.0; 4]; draw.size * draw.size];
+        let start = NonNull::from(pixels.as_mut_slice()).cast();
+        // SAFETY: `pixels` has room for every row of the target.
+        unsafe {
+            MTLTexture::getBytes_bytesPerRow_fromRegion_mipmapLevel(
+                target,
+                start,
+                draw.size * PIXEL_BYTES,
+                region([draw.size, draw.size, 1]),
+                0,
+            );
+        };
+        pixels
+    };
+    Some(targets.iter().map(|target| read(&**target)).collect())
+}
+
+/// Set the formats of the targets and the layout of the vertices.
+fn describe_pipeline(descriptor: &MTLRenderPipelineDescriptor, targets: &Targets, has_depth: bool) {
+    if has_depth {
+        descriptor.setDepthAttachmentPixelFormat(MTLPixelFormat::Depth32Float);
+    }
     for slot in 0..targets.colors {
         // SAFETY: `slot` is below the eight colour attachments of a descriptor.
         let color = unsafe { descriptor.colorAttachments().objectAtIndexedSubscript(slot) };
-        color.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
+        color.setPixelFormat(MTLPixelFormat::RGBA32Float);
     }
     let layout = MTLVertexDescriptor::vertexDescriptor();
     for index in (0..16).filter(|index| targets.attributes & (1 << index) != 0) {
@@ -94,10 +398,28 @@ pub fn build(vertex: &Source<'_>, pixel: &Source<'_>, targets: &Targets) {
         // SAFETY: a descriptor has 31 buffer layouts.
         let buffer = unsafe { layout.layouts().objectAtIndexedSubscript(0) };
         // SAFETY: the stride covers sixteen `float4` attributes.
-        unsafe { buffer.setStride(256) };
+        unsafe { buffer.setStride(VERTEX_BYTES) };
         descriptor.setVertexDescriptor(Some(&layout));
     }
-    if let Err(error) = device.newRenderPipelineStateWithDescriptor_error(&descriptor) {
-        panic!("the pipeline does not build: {error}");
+}
+
+fn describe_target(descriptor: &MTLTextureDescriptor, size: usize) {
+    descriptor.setPixelFormat(MTLPixelFormat::RGBA32Float);
+    // SAFETY: the tests draw to a few pixels.
+    unsafe { descriptor.setWidth(size) };
+    // SAFETY: as above.
+    unsafe { descriptor.setHeight(size) };
+    descriptor.setUsage(MTLTextureUsage::RenderTarget);
+    descriptor.setStorageMode(MTLStorageMode::Shared);
+}
+
+const fn region([width, height, depth]: [usize; 3]) -> MTLRegion {
+    MTLRegion {
+        origin: MTLOrigin { x: 0, y: 0, z: 0 },
+        size: MTLSize {
+            width,
+            height,
+            depth,
+        },
     }
 }

@@ -519,6 +519,10 @@ const INST_UNARY: u64 = 56;
 
 /// The float operation flags: no NaN, no infinity, no signed zero, reciprocal, approximate.
 const FAST: u64 = 94;
+/// The flags of a select, which may pass on an infinity or a NaN.
+///
+/// With the first two flags such an arm would be poison, chosen or not.
+const FAST_NON_FINITE: u64 = 88;
 /// Call flags: a tail call whose record names the function type.
 const TAIL_CALL: u64 = 0x8001;
 /// The same, with float operation flags in the record.
@@ -954,7 +958,7 @@ const fn write_function_abbreviations(writer: &mut BitWriter<'_>) {
         Operand::Vbr(6),
         Operand::Vbr(6),
         Operand::Vbr(6),
-        Operand::Literal(FAST),
+        Operand::Literal(FAST_NON_FINITE),
     ]);
     writer.define_abbreviation(&[
         Operand::Literal(INST_EXTRACT_ELEMENT),

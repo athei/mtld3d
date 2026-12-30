@@ -3,11 +3,13 @@
 //! A value is the index of the record that produces it, constants and
 //! arguments included. Records have a fixed size and live in one buffer, and
 //! an equal constant, operation or read is stored once, so building a function
-//! moves a few words per operation. Operations on constants and with neutral
-//! operands fold as they are built, under the assumptions of the float flags
-//! every operation carries: no NaN, no infinity, no signed zero. The buffers are
-//! kept from one function to the next: once they have grown to the largest
-//! shader, building one allocates nothing.
+//! moves a few words per operation. Operations on constants fold as they are
+//! built, to what the GPU computes: IEEE results with denormal operands read
+//! as zero. The exception is D3D9's rule that zero times anything is zero. An
+//! operation with one neutral operand folds under the assumptions of the float
+//! flags: no NaN, no infinity, no signed zero. The buffers are kept from one
+//! function to the next: once they have grown to the largest shader, building
+//! one allocates nothing.
 
 use std::{cmp::Ordering, hash::Hasher};
 
@@ -73,8 +75,10 @@ enum IntOp {
 
 /// How two `float`s compare, by its number in bitcode.
 ///
-/// The `Unordered` ones also hold when an operand is not a number, which the
-/// inverse of an ordered comparison needs.
+/// The `Unordered` ones and `NotEqual` also hold when an operand is not a
+/// number, as the inverse of a comparison has to. Bitcode has two more, which
+/// are left out: an equality that holds for such an operand and an inequality
+/// that does not. Metal compiles them to the plain ones under the float flags.
 // Copy: a one-byte tag passed by value and stored in records.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -84,13 +88,11 @@ pub enum FloatCompare {
     GreaterEqual = 3,
     Less = 4,
     LessEqual = 5,
-    NotEqual = 6,
-    UnorderedEqual = 9,
     UnorderedGreater = 10,
     UnorderedGreaterEqual = 11,
     UnorderedLess = 12,
     UnorderedLessEqual = 13,
-    UnorderedNotEqual = 14,
+    NotEqual = 14,
 }
 
 impl FloatCompare {
@@ -627,7 +629,9 @@ impl FunctionBuilder {
     /// The position of a block a record names.
     #[must_use]
     pub fn block_position(&self, block: u32) -> u32 {
-        self.blocks[block as usize].0
+        let (position, _) = self.blocks[block as usize];
+        debug_assert!(position != 0 || block == 0, "a named block never started");
+        position
     }
 
     /// Whether the function has phis, which can name later values.
@@ -688,6 +692,7 @@ impl FunctionBuilder {
 
     /// An `i64` constant, the type addresses are computed in.
     pub fn i64(&mut self, value: u32) -> Value {
+        debug_assert!(value < 1 << 31, "constants are encoded as signed");
         // The function starts with the lane numbers, outside the sharing table.
         if value < POISON_VECTORS {
             return Value(LANE_NUMBERS + value);
@@ -702,6 +707,9 @@ impl FunctionBuilder {
 
     /// `a + b`.
     pub fn fadd(&mut self, a: Value, b: Value) -> Value {
+        if let (Some(a), Some(b)) = (self.float(a), self.float(b)) {
+            return self.f32(a + b);
+        }
         if self.float(a) == Some(0.0) {
             return b;
         }
@@ -711,11 +719,18 @@ impl FunctionBuilder {
         if let Some(b) = self.negated(b) {
             return self.fsub(a, b);
         }
+        if let Some(a) = self.negated(a) {
+            return self.fsub(b, a);
+        }
+        let (a, b) = self.ordered(a, b);
         self.float_binary(FloatOp::Add, a, b)
     }
 
     /// `a - b`.
     pub fn fsub(&mut self, a: Value, b: Value) -> Value {
+        if let (Some(a), Some(b)) = (self.float(a), self.float(b)) {
+            return self.f32(a - b);
+        }
         if a == b {
             return self.f32(0.0);
         }
@@ -731,12 +746,12 @@ impl FunctionBuilder {
         self.float_binary(FloatOp::Sub, a, b)
     }
 
-    /// `a * b`.
+    /// `a * b`, where a constant zero gives zero.
+    ///
+    /// D3D9 defines zero times anything as zero, so this also holds for a
+    /// factor that is infinite or not a number.
     pub fn fmul(&mut self, a: Value, b: Value) -> Value {
         for (constant, other) in [(a, b), (b, a)] {
-            if self.float(other).is_some() {
-                continue;
-            }
             match self.float(constant) {
                 Some(0.0) => return self.f32(0.0),
                 Some(1.0) => return other,
@@ -744,15 +759,19 @@ impl FunctionBuilder {
                 _ => {}
             }
         }
+        if let (Some(a), Some(b)) = (self.float(a), self.float(b)) {
+            return self.f32(a * b);
+        }
+        let (a, b) = self.ordered(a, b);
         self.float_binary(FloatOp::Mul, a, b)
     }
 
     /// `a / b`.
     pub fn fdiv(&mut self, a: Value, b: Value) -> Value {
-        if self.float(b) == Some(1.0) {
-            return a;
+        if let (Some(a), Some(b)) = (self.float(a), self.float(b)) {
+            return self.f32(a / b);
         }
-        if self.float(b).is_none() && self.float(a) == Some(0.0) {
+        if self.float(b) == Some(1.0) || self.float(a) == Some(0.0) {
             return a;
         }
         self.float_binary(FloatOp::Div, a, b)
@@ -795,6 +814,7 @@ impl FunctionBuilder {
                 IntCompare::NotEqual => a != b,
             });
         }
+        let (a, b) = self.ordered(a, b);
         self.share(Inst::with(
             Op::IntCompare,
             Ty::I1,
@@ -811,6 +831,7 @@ impl FunctionBuilder {
         if self.bits(b) == Some(0) {
             return a;
         }
+        let (a, b) = self.ordered(a, b);
         self.int_binary(IntOp::Add, NO_SIGNED_WRAP, a, b)
     }
 
@@ -823,6 +844,7 @@ impl FunctionBuilder {
                 _ => {}
             }
         }
+        let (a, b) = self.ordered(a, b);
         self.int_binary(IntOp::And, 0, a, b)
     }
 
@@ -835,6 +857,7 @@ impl FunctionBuilder {
                 _ => {}
             }
         }
+        let (a, b) = self.ordered(a, b);
         self.int_binary(IntOp::Or, 0, a, b)
     }
 
@@ -845,6 +868,7 @@ impl FunctionBuilder {
                 return other;
             }
         }
+        let (a, b) = self.ordered(a, b);
         self.int_binary(IntOp::Xor, 0, a, b)
     }
 
@@ -856,7 +880,7 @@ impl FunctionBuilder {
         self.int_binary(IntOp::ShiftRight, 0, a, b)
     }
 
-    /// The inverse of an `i1`; of a comparison, the inverse comparison.
+    /// The inverse of an `i1`; of a `float` comparison, the inverse comparison.
     pub fn not(&mut self, value: Value) -> Value {
         let inst = &self.insts[value.0 as usize];
         if inst.op == Op::FloatCompare {
@@ -867,6 +891,13 @@ impl FunctionBuilder {
                 inst.args,
             );
             return self.share(inverse);
+        }
+        // The constant of an exclusive or is its second operand.
+        if inst.op == Op::IntBinary && inst.aux == IntOp::Xor as u16 {
+            let [source, flipped, ..] = inst.args;
+            if self.bits(Value(flipped)) == Some(TRUE) {
+                return Value(source);
+            }
         }
         let all = self.bool(true);
         self.xor(value, all)
@@ -926,8 +957,12 @@ impl FunctionBuilder {
     }
 
     /// Call an intrinsic that computes a value from up to four arguments.
+    ///
+    /// [`FunctionBuilder::discard`] ends the fragment instead; as a value the
+    /// call would be dropped.
     pub fn call(&mut self, intrinsic: Intrinsic, arguments: &[Value]) -> Value {
         debug_assert!(arguments.len() <= 4);
+        debug_assert!(intrinsic != Intrinsic::Discard, "a discard has no value");
         if let Some(value) = self.fold_call(intrinsic, arguments) {
             return self.f32(value);
         }
@@ -1132,6 +1167,7 @@ impl FunctionBuilder {
 
     /// Set source `at` of a phi: the value it takes when control comes from `block`.
     pub fn set_source(&mut self, phi: Value, at: u32, value: Value, block: BlockId) {
+        debug_assert_eq!(self.ty(value), self.ty(phi));
         let first = (self.insts[phi.0 as usize].args[0] + at * 2) as usize;
         self.operands[first] = value.0;
         self.operands[first + 1] = block.0;
@@ -1149,6 +1185,10 @@ impl FunctionBuilder {
     /// A vector of two to four `float`s, or of three or four `i1`s.
     pub fn vector(&mut self, parts: &[Value]) -> Value {
         let is_float = self.ty(parts[0]) == Ty::F32;
+        debug_assert!(
+            matches!((parts.len(), is_float), (2, true) | (3 | 4, _)),
+            "no vector has these parts"
+        );
         let ty = match (parts.len(), is_float) {
             (2, _) => Ty::V2F32,
             (3, true) => Ty::V3F32,
@@ -1179,7 +1219,12 @@ impl FunctionBuilder {
 
     /// The array of clip distances, one to six `float`s.
     pub fn clip_distance_array(&mut self, distances: &[Value]) -> Value {
-        self.clip_distances = count(distances.len());
+        let len = count(distances.len());
+        debug_assert!(
+            self.clip_distances == 0 || self.clip_distances == len,
+            "a function has one length of clip distances"
+        );
+        self.clip_distances = len;
         let args = self.list(distances.iter().map(|value| value.0));
         self.push(Inst::with(Op::ClipDistances, Ty::ClipDistances, 0, args))
     }
@@ -1235,6 +1280,8 @@ impl FunctionBuilder {
             }
             Op::Phi => {
                 for &[value, _] in self.listed(inst).as_chunks().0 {
+                    // A source nobody set names the first record, an `i64`.
+                    debug_assert_eq!(self.ty(Value(value)), inst.ty, "a phi source is not set");
                     visit(value);
                 }
             }
@@ -1332,9 +1379,20 @@ impl FunctionBuilder {
         (inst.op == Op::Constant).then_some(inst.args[0])
     }
 
-    /// The value of a `float` constant.
+    /// The value of a `float` constant as an operation reads it: a denormal is zero.
     fn float(&self, value: Value) -> Option<f32> {
-        self.bits(value).map(f32::from_bits)
+        let value = f32::from_bits(self.bits(value)?);
+        Some(if value.is_subnormal() {
+            0.0_f32.copysign(value)
+        } else {
+            value
+        })
+    }
+
+    /// Two operands that can trade places, in one order: a constant last, else by position.
+    fn ordered(&self, a: Value, b: Value) -> (Value, Value) {
+        let key = |value: Value| (self.bits(value).is_some(), value.0);
+        if key(b) < key(a) { (b, a) } else { (a, b) }
     }
 
     /// The operand of a negation.
@@ -1344,14 +1402,6 @@ impl FunctionBuilder {
     }
 
     fn float_binary(&mut self, op: FloatOp, a: Value, b: Value) -> Value {
-        if let (Some(a), Some(b)) = (self.float(a), self.float(b)) {
-            return self.f32(match op {
-                FloatOp::Add => a + b,
-                FloatOp::Sub => a - b,
-                FloatOp::Mul => a * b,
-                FloatOp::Div => a / b,
-            });
-        }
         self.share(Inst::with(
             Op::FloatBinary,
             Ty::F32,
@@ -1379,22 +1429,26 @@ impl FunctionBuilder {
         ))
     }
 
-    /// The constant result of a call with constant arguments, where it is exact.
+    /// The constant result of a call with constant arguments; `None` where the GPU approximates.
     fn fold_call(&self, intrinsic: Intrinsic, arguments: &[Value]) -> Option<f32> {
-        let mut values = [0.0; 2];
+        let mut values = [0.0; 3];
         if arguments.len() > values.len() {
             return None;
         }
         for (value, &argument) in values.iter_mut().zip(arguments) {
             *value = self.float(argument)?;
         }
-        let [a, b] = values;
+        let [a, b, c] = values;
         match intrinsic {
+            Intrinsic::Saturate if a.is_nan() => Some(0.0),
             Intrinsic::Saturate => Some(a.clamp(0.0, 1.0)),
             Intrinsic::Abs => Some(a.abs()),
             Intrinsic::Floor => Some(a.floor()),
             Intrinsic::Max => Some(a.max(b)),
             Intrinsic::Min => Some(a.min(b)),
+            // Zero times anything is zero, as in `fmul`.
+            Intrinsic::Fma | Intrinsic::MulAdd if a == 0.0 || b == 0.0 => Some(c),
+            Intrinsic::Fma | Intrinsic::MulAdd => Some(a.mul_add(b, c)),
             _ => None,
         }
     }

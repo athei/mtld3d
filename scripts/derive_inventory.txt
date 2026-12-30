@@ -138,6 +138,7 @@ windows/core/src/dxso/air/ssa.rs Value Clone,Copy,Debug,PartialEq,Eq
 windows/core/src/dxso/air/template.rs Intrinsic Clone,Copy,Debug,PartialEq,Eq
 windows/core/src/dxso/air/template.rs Text Clone,Copy
 windows/core/src/dxso/air/template.rs Ty Clone,Copy,Debug,PartialEq,Eq
+windows/core/src/dxso/air/tests/metal.rs Image Clone,Copy,PartialEq,Eq
 windows/core/src/dxso/air/tests/reader.rs Operand Clone,Copy
 windows/core/src/dxso/emit.rs EmitContextFlags Clone,Copy,Debug,PartialEq,Eq
 windows/core/src/dxso/emit.rs VariantFlags Clone,Copy,Debug,Default,PartialEq,Eq,Hash
