@@ -157,6 +157,8 @@ windows/core/src/dxso/air/tests/reader.rs Operand Clone,Copy
 windows/core/src/dxso/air/tests/reference.rs Owner Clone,Copy
 windows/core/src/dxso/air/tests/reference/arithmetic.rs Options Clone,Copy
 windows/core/src/dxso/air/tests/reference/arithmetic.rs Rules Clone,Copy
+windows/core/src/dxso/air/tests/reference/fixed/pixel.rs Texture Clone,Copy,Debug,PartialEq,Eq
+windows/core/src/dxso/air/tests/reference/fixed/vertex.rs Elements Clone,Copy,Debug
 windows/core/src/dxso/air/tests/reference/generator.rs Form Clone,Copy,PartialEq,Eq
 windows/core/src/dxso/air/tests/reference/generator.rs Profile Clone,Copy,Debug,PartialEq,Eq
 windows/core/src/dxso/air/tests/reference/generator.rs Stage Clone,Copy,PartialEq,Eq

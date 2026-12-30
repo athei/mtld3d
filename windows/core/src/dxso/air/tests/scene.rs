@@ -169,6 +169,16 @@ impl Varyings {
         self.0.iter().filter(|(name, _)| name != "point_size")
     }
 
+    /// The start of a vertex stage that returns them.
+    pub fn returned(&self) -> String {
+        struct_of(self.0.iter())
+    }
+
+    /// The start of a pixel stage that reads them.
+    pub fn read(&self) -> String {
+        struct_of(self.readable())
+    }
+
     /// The names a point shows, four per column.
     pub fn shown(&self) -> impl Iterator<Item = &str> {
         self.readable().map(|(name, _)| name.as_str())
@@ -427,7 +437,7 @@ impl Inputs {
         }
     }
 
-    fn pixel_buffers(&self) -> Vec<Bound> {
+    pub fn pixel_buffers(&self) -> Vec<Bound> {
         vec![
             self.constants(PS_FLOAT_CONST_SLOT),
             self.ints(PS_INT_CONST_SLOT),
@@ -444,7 +454,7 @@ impl Inputs {
         ]
     }
 
-    fn vertex_buffers(&self) -> Vec<Bound> {
+    pub fn vertex_buffers(&self) -> Vec<Bound> {
         let mut draw = self.point.to_vec();
         draw.extend(self.point_scale);
         draw.extend(self.inverse_view.as_flattened());
@@ -465,7 +475,7 @@ fn at(slot: u32) -> usize {
     usize::try_from(slot).expect("a slot")
 }
 
-fn floats(slot: u32, values: &[f32]) -> Bound {
+pub fn floats(slot: u32, values: &[f32]) -> Bound {
     Bound {
         slot: at(slot),
         bytes: bytes(values),
@@ -551,7 +561,7 @@ fn struct_of<'a>(members: impl Iterator<Item = &'a (String, String)>) -> String 
 
 /// An MSL vertex stage that gives every varying numbers of its own.
 fn feeding_vertex_stage(varyings: &Varyings) -> String {
-    let mut source = struct_of(varyings.0.iter());
+    let mut source = varyings.returned();
     let _ = writeln!(
         source,
         "vertex Varyings {VS_ENTRY}(constant float4 *in [[buffer(0)]], uint id [[vertex_id]]) {{\n    \
@@ -574,8 +584,8 @@ const OUT: &str = "struct Out { float4 a [[color(0)]]; float4 b [[color(1)]]; fl
                    float4 d [[color(3)]]; };\n";
 
 /// An MSL pixel stage that shows every varying, four per column of a point.
-fn showing_pixel_stage(varyings: &Varyings) -> String {
-    let mut source = struct_of(varyings.readable());
+pub fn showing_pixel_stage(varyings: &Varyings) -> String {
+    let mut source = varyings.read();
     let _ = writeln!(
         source,
         "{OUT}fragment Out {PS_ENTRY}(Varyings in [[stage_in]]) {{\n    float4 all[{}] = {{}};",
@@ -626,7 +636,7 @@ impl Probe {
             } else {
                 "bool face [[front_facing]]"
             };
-            let mut source = struct_of(varyings.readable());
+            let mut source = varyings.read();
             let _ = writeln!(
                 source,
                 "{OUT}fragment Out {PS_ENTRY}(Varyings in [[stage_in]], {argument}) {{\n    return \
@@ -761,6 +771,7 @@ fn pixel_call(is_point: bool, variant: VariantKey, inputs: &Inputs) -> Draw {
         pixel: inputs.pixel_buffers(),
         textures: textures.collect(),
         points: is_point,
+        tile: None,
     }
 }
 
@@ -857,6 +868,7 @@ fn draw_vertices(
         pixel: Vec::new(),
         textures: (0..16).map(|slot| image(kinds.kind(slot))).collect(),
         points,
+        tile: None,
     };
     let targets = Targets {
         attributes: ALL_ATTRIBUTES,
@@ -937,6 +949,7 @@ pub fn draw_pairs(
         pixel: inputs.pixel_buffers(),
         textures: vec![Image::Varied; SLOTS],
         points: false,
+        tile: None,
     };
     let targets = Targets {
         attributes: ALL_ATTRIBUTES,

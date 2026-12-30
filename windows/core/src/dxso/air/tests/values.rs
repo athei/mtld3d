@@ -799,6 +799,7 @@ pub fn shade(pixel: &[u8], size: usize, buffers: Vec<Bound>) -> Option<Vec<[f32;
         pixel: buffers,
         textures: Image::ALL.to_vec(),
         points: false,
+        tile: None,
     };
     draw(&super::vertex(&mut Emitter::new()), pixel, 1, &call)
 }
@@ -1043,6 +1044,7 @@ fn shade_vertex(vertex: &[u8], first: usize) -> Option<[f32; MAX_RESULTS]> {
         pixel: Vec::new(),
         textures: Image::ALL.to_vec(),
         points: false,
+        tile: None,
     };
     let pixels = draw(vertex, &pixel, 0xFFFF, &call)?;
     Some(pixels[0])
@@ -1173,6 +1175,7 @@ fn a_flat_varying_comes_from_the_first_vertex() {
         pixel: Vec::new(),
         textures: Image::ALL.to_vec(),
         points: false,
+        tile: None,
     };
     let Some(pixels) = draw(&vertex, &pixel, 1, &call) else {
         return;

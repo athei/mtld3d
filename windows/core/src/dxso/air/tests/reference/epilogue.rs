@@ -7,7 +7,7 @@
 use super::{
     super::scene::Inputs,
     interpreter::Registers,
-    number::{Number, Row, Truth, ZERO_ROW, dot},
+    number::{Number, Row, Truth, ZERO_ROW, dot, each, row},
 };
 use crate::dxso::{
     DeclUsage, Declaration, DxsoProgram, RegKind, VariantFlags, VariantKey,
@@ -43,15 +43,12 @@ pub fn blend(
     inputs: &Inputs,
 ) -> Shaded {
     let is_kept = passes(
-        variant.alpha_func,
+        variant.alpha_func.into(),
         colors[0][3],
         inputs.alpha_reference.into(),
     );
     if let Some(factor) = fog_factor(variant, raster, inputs) {
-        for (color, fog) in colors[0].iter_mut().zip(inputs.fog[0]).take(3) {
-            // D3D9: f * colour + (1 - f) * fog colour.
-            *color = factor * *color + (Number::ONE - factor) * fog.into();
-        }
+        colors[0] = fogged(colors[0], row(inputs.fog[0]), factor);
     }
     let exported = (written & variant.color_out_mask) | 1;
     let is_encoded = variant.flags.contains(VariantFlags::SRGB_WRITE);
@@ -71,8 +68,17 @@ pub fn blend(
     Shaded { is_kept, colors }
 }
 
+/// `factor` of a colour and the rest of the fog; the alpha stays.
+pub fn fogged(color: Row, fog: Row, factor: Number) -> Row {
+    // D3D9: f * colour + (1 - f) * fog colour.
+    let [x, y, z, _] = each(color, fog, |color, fog| {
+        factor * color + (Number::ONE - factor) * fog
+    });
+    [x, y, z, color[3]]
+}
+
 /// The alpha test, by the number of `D3DCMPFUNC`; zero is no test.
-fn passes(function: u8, alpha: Number, reference: Number) -> Truth {
+pub fn passes(function: u32, alpha: Number, reference: Number) -> Truth {
     match function {
         1 => Truth::No,
         2 => alpha.less(reference),
@@ -97,7 +103,13 @@ fn fog_factor(variant: VariantKey, raster: &Raster, inputs: &Inputs) -> Option<N
         // Hardware fogs the depth after its bias.
         raster.depth + bias
     };
-    Some(match variant.fog_table_mode {
+    let mode = variant.fog_table_mode.into();
+    Some(fog_at(mode, [start, end, density], depth))
+}
+
+/// How much of the colour fog leaves at a depth, by the number of `D3DFOGMODE`.
+pub fn fog_at(mode: u32, [start, end, density]: [Number; 3], depth: Number) -> Number {
+    match mode {
         1 => (-(density * depth)).exp().saturate(),
         2 => {
             let distance = density * depth;
@@ -112,11 +124,11 @@ fn fog_factor(variant: VariantKey, raster: &Raster, inputs: &Inputs) -> Option<N
                 ((end - depth) / range).saturate()
             }
         }
-    })
+    }
 }
 
 /// The sRGB encoding of the first three lanes.
-fn encoded([x, y, z, w]: Row) -> Row {
+pub fn encoded([x, y, z, w]: Row) -> Row {
     let [x, y, z] = [x, y, z].map(|value| {
         let curve = |value: Number| {
             let exponent = Number::exact(1.0 / 2.4);
@@ -327,7 +339,7 @@ impl Placed {
         // D3D9 clips the position the shader returns.
         let is_kept = inputs.clip[..usize::from(planes)]
             .iter()
-            .map(|&plane| Number::ZERO.less_equal(dot(position, super::number::row(plane), false)))
+            .map(|&plane| Number::ZERO.less_equal(dot(position, row(plane))))
             .fold(Truth::Yes, Truth::and);
         // The bias keeps a vertex between the planes it was between.
         let is_inside = Number::ZERO.less_equal(z).and(z.less_equal(w));

@@ -4,7 +4,7 @@
 //! it leaves a result to the hardware, the comment at the place says what the
 //! project chose and why.
 
-use super::number::{Number, Row, Truth, ZERO_ROW, dot};
+use super::number::{Number, Row, Truth, ZERO_ROW, dot_by};
 use crate::dxso::{CmpFunc, opcode::Opcode};
 
 /// What `rcp` and `rsq` give for zero, and what a power that is too large gives.
@@ -59,14 +59,14 @@ pub fn compute(opcode: Opcode, sources: &[Row], rules: Rules) -> Option<Row> {
     // lane the same value; without one the project reads the last lane.
     let scalar = |function: &dyn Fn(Number) -> Number| [function(row(0)[3]); 4];
     let times = |a: Number, b: Number| a.times(b, keeps_zero);
-    let dot3 = |a: Row, b: Row| dot(xyz(a), xyz(b), keeps_zero);
+    let dot3 = |a: Row, b: Row| dot_by(xyz(a), xyz(b), keeps_zero);
     let matrix = |columns: usize, rows: usize| -> Row {
         std::array::from_fn(|lane| {
             if lane >= rows {
                 // The lanes past the rows are outside every valid mask.
                 Number::ZERO
             } else if columns == 4 {
-                dot(row(0), row(1 + lane), keeps_zero)
+                dot_by(row(0), row(1 + lane), keeps_zero)
             } else {
                 dot3(row(0), row(1 + lane))
             }
@@ -91,7 +91,7 @@ pub fn compute(opcode: Opcode, sources: &[Row], rules: Rules) -> Option<Row> {
             Number::ZERO.less(a).choose(Number::ONE, negative)
         }),
         Opcode::Dp3 => [dot3(row(0), row(1)); 4],
-        Opcode::Dp4 => [dot(row(0), row(1), keeps_zero); 4],
+        Opcode::Dp4 => [dot_by(row(0), row(1), keeps_zero); 4],
         Opcode::Dp2Add => {
             let [[a, b, ..], [c, d, ..]] = [row(0), row(1)];
             [times(a, c) + times(b, d) + row(2)[0]; 4]
@@ -193,7 +193,7 @@ fn power(base: Number, exponent: Number) -> Number {
 /// keeps the first three lanes zero. For the last one the product is too large
 /// for its square, so a last lane that is not zero is left open.
 fn normalize(vector: Row) -> Row {
-    let square = dot(xyz(vector), xyz(vector), false);
+    let square = dot_by(xyz(vector), xyz(vector), false);
     if square.is_zero() == Truth::Yes {
         let [x, y, z, w] = vector;
         return [x, y, z, w.is_zero().choose(w, Number::UNKNOWN)];

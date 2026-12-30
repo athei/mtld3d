@@ -45,6 +45,8 @@ pub enum Truth {
 
 /// Four lanes of a register.
 pub type Row = [Number; 4];
+/// A point, a direction or the first lanes of a colour.
+pub type Vector = [Number; 3];
 
 /// The value of a register nothing wrote.
 pub const ZERO_ROW: Row = [Number::ZERO; 4];
@@ -163,6 +165,27 @@ impl Number {
             return Self::UNKNOWN;
         }
         self.rising(TRANSCENDENTAL, f64::log2).widened(LOGARITHMIC)
+    }
+
+    /// A number that is not negative to a power that is not negative.
+    pub fn pow(self, power: Self) -> Self {
+        if !self.is_finite() || !power.is_finite() || power.low() < 0.0 {
+            return Self::UNKNOWN;
+        }
+        let base = [self.low(), self.high()].map(|base| base.max(0.0));
+        let corners = base.map(|base| [power.low(), power.high()].map(|power| base.powf(power)));
+        let value = self.value.max(0.0).powf(power.value);
+        let corners = corners.as_flattened().iter();
+        let spread = corners.fold(0.0, |spread, corner| (corner - value).abs().max(spread));
+        let exponent = if base[0] > 0.0 {
+            power.value * self.value.log2().abs()
+        } else {
+            0.0
+        };
+        Self::result(
+            value,
+            (value * (exponent + 1.0)).mul_add(TRANSCENDENTAL, spread),
+        )
     }
 
     /// The sine and the cosine of an angle within half a turn.
@@ -397,8 +420,46 @@ pub fn row(values: [f32; 4]) -> Row {
     values.map(Number::from)
 }
 
-/// The sum of the products of two vectors.
-pub fn dot<const N: usize>(a: [Number; N], b: [Number; N], keeps_zero: bool) -> Number {
+pub fn vector(values: [f32; 3]) -> Vector {
+    values.map(Number::from)
+}
+
+pub const fn xyz([x, y, z, _]: Row) -> Vector {
+    [x, y, z]
+}
+
+/// The sum of the products of two vectors under the rules of a shader.
+pub fn dot_by<const N: usize>(a: [Number; N], b: [Number; N], keeps_zero: bool) -> Number {
     let products = a.into_iter().zip(b).map(|(a, b)| a.times(b, keeps_zero));
     products.fold(Number::ZERO, |sum, product| sum + product)
+}
+
+pub fn dot<const N: usize>(a: [Number; N], b: [Number; N]) -> Number {
+    dot_by(a, b, false)
+}
+
+/// The lanes of two vectors combined one by one.
+pub fn each<const N: usize>(
+    a: [Number; N],
+    b: [Number; N],
+    combine: impl Fn(Number, Number) -> Number,
+) -> [Number; N] {
+    std::array::from_fn(|lane| combine(a[lane], b[lane]))
+}
+
+pub fn scale<const N: usize>(vector: [Number; N], factor: Number) -> [Number; N] {
+    vector.map(|lane| lane * factor)
+}
+
+pub fn length(vector: Vector) -> Number {
+    dot(vector, vector).sqrt()
+}
+
+/// A vector of length one; a vector without a length stays zero.
+pub fn normalize(vector: Vector) -> Vector {
+    if dot(vector, vector).is_zero() == Truth::Yes {
+        return vector;
+    }
+    let size = length(vector);
+    vector.map(|lane| lane / size)
 }

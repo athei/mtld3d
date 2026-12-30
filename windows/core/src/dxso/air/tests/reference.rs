@@ -9,10 +9,9 @@
 //! [`generator`] writes random valid shaders, and the tests run them through
 //! both. A failure names its seed. `a_single_seed` draws that seed alone.
 //!
-//! Model 1 and the fixed-function pipeline have numbers of their own in their
-//! tests. They join here with what is theirs: the first with its opcodes in
-//! the interpreter, the second with a run that ends in [`epilogue::blend`] and
-//! [`epilogue::Placed`].
+//! [`fixed`] does the same for the fixed-function pipeline, from random states
+//! of a device. Model 1 has numbers of its own in its tests. It joins here
+//! with its opcodes in the interpreter.
 
 use arithmetic::{Options, Rules};
 use epilogue::{Outputs, Placed, Raster, blend};
@@ -36,6 +35,7 @@ use crate::dxso::{
 mod arithmetic;
 mod differences;
 mod epilogue;
+mod fixed;
 mod generator;
 mod interpreter;
 mod listing;

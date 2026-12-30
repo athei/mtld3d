@@ -12,9 +12,9 @@ use objc2_metal::{
     MTLDepthStencilDescriptor, MTLDevice, MTLLanguageVersion, MTLLibrary, MTLLoadAction,
     MTLMathMode, MTLOrigin, MTLPixelFormat, MTLPrimitiveType, MTLRegion, MTLRenderCommandEncoder,
     MTLRenderPassDescriptor, MTLRenderPipelineDescriptor, MTLResourceOptions,
-    MTLSamplerAddressMode, MTLSamplerDescriptor, MTLSamplerMipFilter, MTLSize, MTLStorageMode,
-    MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureType, MTLTextureUsage,
-    MTLVertexDescriptor, MTLVertexFormat,
+    MTLSamplerAddressMode, MTLSamplerDescriptor, MTLSamplerMipFilter, MTLScissorRect, MTLSize,
+    MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureType,
+    MTLTextureUsage, MTLVertexDescriptor, MTLVertexFormat, MTLViewport,
 };
 
 use crate::dxso::{PS_ENTRY, VS_ENTRY};
@@ -90,6 +90,8 @@ pub struct Draw {
     pub textures: Vec<Image>,
     /// Whether every vertex is a point; triangles otherwise.
     pub points: bool,
+    /// Width of the viewport each vertex is drawn in alone, tile by tile.
+    pub tile: Option<usize>,
 }
 
 /// Slots both stages have for samplers.
@@ -414,8 +416,31 @@ fn run(
         MTLPrimitiveType::Triangle
     };
     let count = draw.vertex[0].bytes.len() / VERTEX_BYTES;
-    // SAFETY: the vertex buffer holds `count` vertices.
-    unsafe { encoder.drawPrimitives_vertexStart_vertexCount(primitive, 0, count) };
+    let draws = draw.tile.map_or(1, |_| count);
+    for start in 0..draws {
+        if let Some(size) = draw.tile {
+            let across = draw.size / size;
+            let [x, y] = [start % across * size, start / across * size];
+            encoder.setViewport(MTLViewport {
+                originX: number(x).into(),
+                originY: number(y).into(),
+                width: number(size).into(),
+                height: number(size).into(),
+                znear: 0.0,
+                zfar: 1.0,
+            });
+            encoder.setScissorRect(MTLScissorRect {
+                x,
+                y,
+                width: size,
+                height: size,
+            });
+        }
+        // SAFETY: the vertex buffer holds `count` vertices.
+        unsafe {
+            encoder.drawPrimitives_vertexStart_vertexCount(primitive, start, count / draws);
+        };
+    }
     encoder.endEncoding();
     commands.commit();
     commands.waitUntilCompleted();
