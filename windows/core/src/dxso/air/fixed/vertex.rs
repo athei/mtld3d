@@ -196,7 +196,7 @@ impl Vertex<'_> {
             };
             let semantic = Semantic::from_code(code);
             let member = match fixed_member(semantic) {
-                Some(FOG) if u32::from(self.key.fog_mode) == SUPPLIED_FOG => continue,
+                Some(FOG) if self.key.fog_mode == SUPPLIED_FOG => continue,
                 Some(member) => member,
                 None if extras[..count].contains(&semantic) => {
                     return Err(AirError::Unsupported("an element passed on twice"));

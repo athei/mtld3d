@@ -40,8 +40,8 @@ use crate::{
     convert::FfVsLayout,
     dxso::{
         FF_VS_PALETTE_BASE_ROW, FfPsKey, FfStage, FfStageFlags, FfStageResult, FfVsFlags, FfVsKey,
-        MAX_LINKED_INPUTS, MAX_VERTEX_BLEND_MATRIX_INDEX, VariantFlags, VariantKey, is_bump_env_op,
-        op_reads_arg0, tci_entry,
+        MAX_LINKED_INPUTS, MAX_VERTEX_BLEND_MATRIX_INDEX, SUPPLIED_FOG, VariantFlags, VariantKey,
+        is_bump_env_op, op_reads_arg0, tci_entry,
     },
     scratch::ScratchArena,
 };
@@ -2321,9 +2321,9 @@ fn clamp_material_source(value: u32, which: &str) -> u8 {
 struct FogConfig {
     /// Vertex-fog mode.
     ///
-    /// 1..3 = the D3DFOG_* factor the FF VS computes from eye-space Z, 4 =
-    /// per-vertex factor from the specular (COLOR1) alpha. The PS blends the
-    /// interpolated `in.fog.x`.
+    /// 1..3 = the D3DFOG_* factor the FF VS computes from eye-space Z,
+    /// [`SUPPLIED_FOG`] = per-vertex factor from the specular (COLOR1) alpha.
+    /// The PS blends the interpolated `in.fog.x`.
     vertex_mode: u8,
     /// Per-pixel table-fog mode (D3DFOG_* 1..3).
     ///
@@ -2365,7 +2365,7 @@ fn resolve_fog_config(
         // computation: D3D9 takes the per-vertex fog factor from the
         // specular (COLOR1) alpha when table mode is NONE.
         return FogConfig {
-            vertex_mode: 4,
+            vertex_mode: SUPPLIED_FOG,
             table_mode: 0,
         };
     }
@@ -2373,7 +2373,7 @@ fn resolve_fog_config(
     let vertex_mode = match vertex_mode {
         // Vertex fog = D3DFOG_NONE with table fog also NONE: D3D9 takes the
         // per-vertex fog factor straight from the specular (COLOR1) alpha.
-        0 => 4,
+        0 => SUPPLIED_FOG,
         v @ 1..=3 => u8::try_from(v).expect("matched 1..=3 fits u8"),
         other => {
             mtld3d_shared::log_once_warn!(target: crate::LOG_TARGET, "FF fog: D3DRS_FOGVERTEXMODE={other} unrecognised → skipped");

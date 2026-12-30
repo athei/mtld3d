@@ -264,7 +264,7 @@ fn an_unknown_tag_or_flag_refuses_the_key() {
     assert!(read_vertex(&field(19, &[1])).is_none(), "unknown tag");
     assert!(
         read_vertex(&field(1, &[0, 0x04])).is_none(),
-        "the retired flag bit 10"
+        "the free flag bit 10"
     );
     let stage = |flags| field(1, &field(0, &field(7, &[flags])));
     assert!(FieldReader::read_all(&stage(0b11), read_fixed_pixel).is_some());

@@ -15,6 +15,9 @@ use super::{
 /// The row with the start, the end and the density of the fog.
 const FOG_ROW: u16 = 8;
 
+/// [`SUPPLIED_FOG`] beside the `D3DFOG_*` modes, in their type.
+const SUPPLIED: u32 = SUPPLIED_FOG as u32;
+
 /// Turns an exponent of e into one of two, with the sign of the fog equations.
 const BASE: f32 = -std::f32::consts::LOG2_E;
 
@@ -25,8 +28,8 @@ impl Vertex<'_> {
         let mode = u32::from(self.key.fog_mode);
         let factor = match (mode, self.attributes.colors[1]) {
             (D3DFOG_EXP | D3DFOG_EXP2 | D3DFOG_LINEAR, _) => self.fog_factor(mode, eye),
-            (SUPPLIED_FOG, Some(specular)) => self.builder.extract(specular, 3),
-            (D3DFOG_NONE | SUPPLIED_FOG, _) => return Ok([self.builder.f32(1.0); 4]),
+            (SUPPLIED, Some(specular)) => self.builder.extract(specular, 3),
+            (D3DFOG_NONE | SUPPLIED, _) => return Ok([self.builder.f32(1.0); 4]),
             _ => return Err(AirError::Unsupported("an unknown fog mode")),
         };
         Ok([factor, zero, zero, zero])

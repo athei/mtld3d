@@ -73,7 +73,7 @@ pub const MAX_BLENDED_MATRICES: u8 = 4;
 /// The fog mode of an [`FfVsKey`] whose factor is the alpha of the specular vertex colour.
 ///
 /// It is the highest one; the others are `D3DFOG_*`.
-pub const SUPPLIED_FOG: u32 = 4;
+pub const SUPPLIED_FOG: u8 = 4;
 
 /// Highest `D3DTS_WORLDMATRIX(i)` index a draw can read through vertex blending.
 ///
@@ -107,9 +107,9 @@ bitflags::bitflags! {
     ///
     /// Packs boolean fields into a `u16` so the cache key stays compact and
     /// `Hash` walks one word. The shader cache stores the bits, so a flag
-    /// never moves and the bit of a removed flag is never used again. A new
-    /// flag takes a bit that never had one, and clear has to mean what the
-    /// shader did before the flag existed.
+    /// never moves, and a bit that format 23 has stored is never used again
+    /// for another flag. A new flag takes a free bit, and clear has to mean
+    /// what the shader did before the flag existed.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     #[repr(transparent)]
     pub struct FfVsFlags: u16 {
@@ -119,6 +119,9 @@ bitflags::bitflags! {
         /// which reads no normal.
         const HAS_NORMAL = 1 << 0;
         /// Vertex declaration has a COLOR0 element (diffuse).
+        ///
+        /// One on a stream nothing feeds counts too: the constant layout of
+        /// that stream gives the shader zeros.
         const HAS_COLOR0 = 1 << 1;
         /// Vertex declaration has a COLOR1 element (specular).
         const HAS_COLOR1 = 1 << 2;
@@ -169,11 +172,7 @@ bitflags::bitflags! {
         /// the encoder: only set on a lit, specular draw with a normal and an
         /// active light, the one case that computes V.
         const LOCAL_VIEWER = 1 << 9;
-        // Bits 10 and 11 belonged to removed flags and stay unused. Neither
-        // case needs a flag: a COLOR0 on a stream nothing feeds reaches the
-        // shader as zeros through the stream's constant layout, and a
-        // COLORVERTEX material source naming a colour the vertex format omits
-        // takes the material colour under a declaration as under an FVF.
+        // Bits 10 and 11 are free: no record of format 23 has them.
         /// `D3DRS_NORMALIZENORMALS` is enabled.
         ///
         /// The FF VS then renormalizes the eye-space normal that lighting and
@@ -1432,7 +1431,7 @@ impl FfVsKey {
     /// as it is with fog off, unless a passed-through `FOG0` would take the
     /// fog member that the supplied factor otherwise holds.
     fn canonicalize_fog(&mut self) {
-        if u32::from(self.fog_mode) == SUPPLIED_FOG
+        if self.fog_mode == SUPPLIED_FOG
             && !self.has_color1()
             && !passthrough_carries_fog(self.passthrough)
         {
@@ -1936,7 +1935,7 @@ fn emit_vs(out: &mut String, vs: &FfVsKey) {
         // XYZRHW bypasses vertex fog COMPUTATION, but D3D9 still fogs
         // pre-transformed geometry from the specular (COLOR1) alpha when table
         // mode is NONE (fog_mode 4). The PS reads out.fog.x as the fog factor.
-        let is_supplied = u32::from(vs.fog_mode) == SUPPLIED_FOG;
+        let is_supplied = vs.fog_mode == SUPPLIED_FOG;
         if is_supplied && vs.has_color1() {
             out.push_str("    out.fog = float4(in.v3.w, 0.0, 0.0, 0.0);\n");
         } else {
