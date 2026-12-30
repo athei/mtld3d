@@ -59,12 +59,12 @@ use std::{
 };
 
 use super::{
-    DEFAULT_TIMEOUT, Launch, PREFIX_LOCK_FILE, SessionMarks, Wineserver, cwd_is_server_dir,
-    is_gpu_hang_line, normalize_numbers, reap, remove_option_variables, restart_session,
-    retry_lock, run_bounded, run_subtest, server_dir_for, session_dir, unreaped_outcome,
-    validation_errors, validation_gate_failed, wineserver_pids,
+    DEFAULT_TIMEOUT, Launch, PREFIX_LOCK_FILE, SessionMarks, Wineserver, config_entries,
+    cwd_is_server_dir, is_gpu_hang_line, normalize_numbers, reap, remove_option_variables,
+    restart_session, retry_lock, run_bounded, run_subtest, server_dir_for, session_dir,
+    unreaped_outcome, validation_errors, validation_gate_failed, wineserver_pids,
 };
-use crate::model::{Arch, Leg, Subtest, Variant};
+use crate::model::{Arch, Leg, ShaderLanguage, Subtest, Variant};
 
 /// The two draw errors the mismatched-sampler-type case logs, with the layer's pixel entry point.
 const MISMATCHED_SAMPLER: &str = "\
@@ -211,6 +211,7 @@ fn launch(exe: PathBuf) -> Launch {
         wine: PathBuf::from("/bin/sh"),
         exe,
         exe8: None,
+        shader_language: None,
         log: "off".to_owned(),
         raw_dir: None,
         timeout: DEFAULT_TIMEOUT,
@@ -612,6 +613,42 @@ fn the_callers_option_variables_do_not_reach_a_subtest() {
     let removed: Vec<_> = command.get_envs().collect();
     let expected = ["MTLD3D_CONFIG_BOGUS", "MTLD3D_CONFIG_RENDER_SCALE"];
     assert_eq!(removed, expected.map(|name| (OsStr::new(name), None)));
+}
+
+/// The language is one entry more on either variant, and none unless the caller names one.
+#[test]
+fn a_shader_language_adds_its_entry_to_the_pinned_ones() {
+    let scaled = Leg {
+        variant: Variant::Scale,
+        ..LEG
+    };
+    for leg in [LEG, scaled] {
+        let default = config_entries(leg, None, None);
+        assert!(!default.contains("shader.language"), "{default}");
+        for (language, entry) in [
+            (ShaderLanguage::Msl, ";shader.language=msl"),
+            (ShaderLanguage::Air, ";shader.language=air"),
+        ] {
+            let entries = config_entries(leg, Some(&language), None);
+            assert_eq!(entries, format!("{default}{entry}"));
+        }
+    }
+}
+
+/// The process gets the language, and its raw log keeps the name of its leg.
+#[test]
+fn a_shader_language_reaches_the_test_process() {
+    let script = Script::new(
+        "shader-language",
+        &format!("echo \"$MTLD3D_CONFIG\"; echo '{SUMMARY}'\n"),
+    );
+    let launch = Launch {
+        shader_language: Some(ShaderLanguage::Air),
+        ..launch_kept(script.exe())
+    };
+    run_subtest(&launch, LEG, Subtest::Device, None).expect("spawn sh");
+    let raw = fs::read_to_string(script.dir().join("i686-device.log")).expect("raw log kept");
+    assert!(raw.contains(";shader.language=air;log.dir="), "{raw}");
 }
 
 #[test]

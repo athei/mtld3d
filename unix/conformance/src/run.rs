@@ -34,7 +34,7 @@ use std::{
 };
 
 use crate::{
-    model::{Leg, Subtest, SubtestResult},
+    model::{Leg, ShaderLanguage, Subtest, SubtestResult},
     scan,
 };
 
@@ -153,6 +153,8 @@ pub struct Launch {
     pub exe: PathBuf,
     /// The `d3d8_test.exe` to run, on a leg that runs one; `None` runs no `d3d8-*` subtest.
     pub exe8: Option<PathBuf>,
+    /// The `shader.language` the test process runs under; `None` is the layer's default.
+    pub shader_language: Option<ShaderLanguage>,
     /// The `RUST_LOG` filter the test process runs under.
     ///
     /// `off` for a gating run: the counts are the measurement and our log is
@@ -376,7 +378,10 @@ pub fn run_subtest(
         .env("WINEDLLOVERRIDES", HEADLESS_DLL_OVERRIDES)
         .env("WINEMSYNC", "1")
         .env("RUST_LOG", &launch.log)
-        .env("MTLD3D_CONFIG", config_entries(leg, raw.as_ref()))
+        .env(
+            "MTLD3D_CONFIG",
+            config_entries(leg, launch.shader_language.as_ref(), raw.as_ref()),
+        )
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0)
@@ -1422,13 +1427,21 @@ fn remove_option_variables(command: &mut Command, inherited: impl IntoIterator<I
 /// the same thing on every machine that runs it, so pin the SDR path here.
 ///
 /// The leg's variant appends its own entries: the `scale` variant sets the
-/// reduced `render.scale` its leg is measured at. A kept run adds `log.dir`,
-/// so the process's log file lands beside its raw output.
-fn config_entries(leg: Leg, raw: Option<&RawTarget>) -> String {
+/// reduced `render.scale` its leg is measured at. A shader language the caller
+/// named adds `shader.language`. A kept run adds `log.dir`, so the process's
+/// log file lands beside its raw output.
+fn config_entries(
+    leg: Leg,
+    shader_language: Option<&ShaderLanguage>,
+    raw: Option<&RawTarget>,
+) -> String {
     let mut entries = format!(
         "shaderCache.enable=false;shader.asyncCompile=false;color.hdr.enable=false{}",
         leg.variant.config_entries()
     );
+    if let Some(language) = shader_language {
+        let _ = write!(entries, ";shader.language={language}");
+    }
     if let Some(raw) = raw {
         let _ = write!(entries, ";log.dir={}", raw.log_dir_dos());
     }

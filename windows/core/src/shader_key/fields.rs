@@ -251,7 +251,7 @@ pub fn read_fixed_vertex(fields: &mut FieldReader<'_>) -> Option<FfVsKey> {
     let valid = key.input_tex_coord_count <= STAGES
         && key.tex_coord_count <= STAGES
         && (0..key.tci.len()).all(|stage| key.tci_set(stage) < STAGES)
-        && u32::from(key.fog_mode) <= SUPPLIED_FOG
+        && key.fog_mode <= SUPPLIED_FOG
         && key.vertex_blend_count <= MAX_BLENDED_MATRICES
         && key.declared_weights_count <= MAX_BLENDED_MATRICES
         && usize::from(key.clip_plane_count) <= MAX_CLIP_PLANES

@@ -457,7 +457,7 @@ fn install(
 /// refused because its pixel function reads a normal no vertex shader writes.
 /// The cache file gets the three shaders and the recipe of the pipeline.
 #[test]
-fn a_fallback_pipeline_is_cached_under_its_air_functions_and_counted() {
+fn a_fallback_pipeline_is_cached_under_its_air_functions_counted_and_stored() {
     with_encoder(BackbufferContents::Preserved, |enc| {
         let dir = std::env::temp_dir().join(format!("mtld3d-live-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("a directory");

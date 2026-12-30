@@ -43,8 +43,8 @@ use super::{
 bitflags::bitflags! {
     /// Per-variant boolean features folded into the PS shader cache key.
     ///
-    /// The shader cache stores the bits, so a flag never moves and the bit of
-    /// a removed flag is never used again.
+    /// The shader cache stores the bits, so a flag never moves, and a bit that
+    /// format 23 has stored is never used again for another flag.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
     #[repr(transparent)]
     pub struct VariantFlags: u8 {
