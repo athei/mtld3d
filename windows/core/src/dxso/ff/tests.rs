@@ -5096,7 +5096,7 @@ fn packed_arg0_round_trips_every_narrowed_argument() {
     }
 }
 
-/// A key can name more sets than it describes, which only a damaged file holds.
+/// A key can name more sets than it describes, though no draw and no cache record gives one.
 #[test]
 fn coordinate_sets_past_the_eighth_read_zero() {
     let mut key = default_vs_key();

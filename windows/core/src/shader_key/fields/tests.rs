@@ -5,6 +5,7 @@
 //! renumbered changes them, and every cache on disk with it.
 
 use super::*;
+use crate::dxso::air;
 
 /// The bytes of one field.
 fn field(tag: u8, payload: &[u8]) -> Vec<u8> {
@@ -52,7 +53,7 @@ fn fixed_vertex_key() -> FfVsKey {
         ambient_source: 8,
         specular_source: 9,
         emissive_source: 10,
-        fog_mode: 11,
+        fog_mode: 4,
         tci: [0x10, 0x01, 0, 0, 0, 0, 0, 0x07],
         passthrough: [0x61, 0, 0, 0, 0, 0, 0, 0],
         tex_coord_dims: [0, 4, 0, 0, 0, 0, 0, 0],
@@ -146,7 +147,7 @@ fn the_fixed_vertex_key_keeps_its_tags() {
             &[8],
             &[9],
             &[10],
-            &[11],
+            &[4],
             &[field(0, &[0x10]), field(1, &[0x01]), field(7, &[0x07])].concat(),
             &field(0, &[0x61]),
             &field(1, &[4]),
@@ -273,11 +274,38 @@ fn an_unknown_tag_or_flag_refuses_the_key() {
     );
 }
 
-/// The emitters index arrays with these, so a count past its range must not reach them.
+/// The largest keys the reader accepts have AIR, so its limits are not above the emitter's.
 #[test]
-fn a_count_or_set_past_its_range_refuses_the_key() {
+fn a_key_at_every_limit_reads_and_has_air() {
+    let mut transformed = empty_fixed_vertex_key();
+    transformed.flags = FfVsFlags::HAS_COLOR1;
+    transformed.input_tex_coord_count = 8;
+    transformed.tex_coord_count = 8;
+    transformed.fog_mode = 4;
+    transformed.tci = [7; 8];
+    transformed.tex_coord_dims = [4; 8];
+    transformed.vertex_blend_count = 4;
+    transformed.declared_weights_count = 4;
+    transformed.clip_plane_count = 6;
+    let mut pretransformed = empty_fixed_vertex_key();
+    pretransformed.flags = FfVsFlags::HAS_RHW;
+    pretransformed.fog_mode = 4;
+    pretransformed.passthrough = [0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0xB0];
+    let mut emitter = air::Emitter::new();
+    for key in [transformed, pretransformed] {
+        let bytes = written(|fields| write_fixed_vertex(fields, &key));
+        let read = FieldReader::read_all(&bytes, read_fixed_vertex);
+        assert_eq!(read.as_ref(), Some(&key));
+        assert_eq!(emitter.fixed_vertex(&key).map(drop), Ok(()), "{key:?}");
+    }
+}
+
+/// The emitters rely on these ranges, so a key past one must not reach them.
+#[test]
+fn a_value_past_its_range_refuses_the_key() {
     type Edit = fn(&mut FfVsKey);
-    let edits: [(&str, Edit); 11] = [
+    let edits: [(&str, Edit); 12] = [
+        ("fog mode", |key| key.fog_mode = 5),
         ("input coordinates", |key| key.input_tex_coord_count = 9),
         ("coordinates", |key| key.tex_coord_count = 9),
         ("coordinate set", |key| key.tci[3] = 0x08),

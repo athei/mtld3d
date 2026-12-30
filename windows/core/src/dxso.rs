@@ -31,8 +31,9 @@ pub use emit::{
 };
 pub use ff::{
     DISABLED_STAGE, FF_PASSTHROUGH_ATTR_BASE, FF_VS_PALETTE_BASE_ROW, FfPsKey, FfStage,
-    FfStageFlags, FfStageResult, FfVsFlags, FfVsKey, MAX_VERTEX_BLEND_MATRIX_INDEX, emit_ps_ff,
-    emit_vs_ff, ff_attr_index_for_semantic, is_bump_env_op, op_reads_arg0, tci_entry,
+    FfStageFlags, FfStageResult, FfVsFlags, FfVsKey, MAX_BLENDED_MATRICES,
+    MAX_VERTEX_BLEND_MATRIX_INDEX, SUPPLIED_FOG, emit_ps_ff, emit_vs_ff,
+    ff_attr_index_for_semantic, is_bump_env_op, op_reads_arg0, tci_entry,
 };
 pub use ir::{
     CmpFunc, ConstFile, ConstRegisterViolation, DeclUsage, Declaration, DxsoError, DxsoProgram,

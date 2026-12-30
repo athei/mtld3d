@@ -3,14 +3,16 @@
 use super::{
     super::{
         super::{
-            FfVsKey, MAX_LINKED_INPUTS, ff::FF_PASSTHROUGH_ATTR_BASE, ir::DeclUsage, link::Semantic,
+            FfVsKey, MAX_LINKED_INPUTS,
+            ff::{FF_PASSTHROUGH_ATTR_BASE, MAX_BLENDED_MATRICES, SUPPLIED_FOG},
+            ir::DeclUsage,
+            link::Semantic,
         },
         AirError, Argument, FunctionBuilder, Intrinsic, Stage, Value,
         linkage::{COLOR, FIXED, FOG, POINT_SIZE, POSITION, TEXCOORD, fixed_member},
         parts::{Lanes, load_row},
         vertex_stage::{End, Results},
     },
-    distance::SUPPLIED_FOG,
     vector::{Vector, split},
 };
 use crate::vs_draw::MAX_CLIP_PLANES;
@@ -27,9 +29,6 @@ const COORDINATE_INPUTS: u8 = 4;
 const WEIGHT_INPUT: u8 = 12;
 const INDEX_INPUT: u8 = 13;
 const POINT_SIZE_INPUT: u8 = 14;
-
-/// Matrices a vertex can be blended over: one per lane of its indices.
-const MATRICES: u8 = 4;
 
 /// The attributes the vertex has, as `float4`s.
 pub struct Attributes {
@@ -56,12 +55,13 @@ pub struct Vertex<'a> {
 
 /// Build the vertex stage of a key.
 ///
-/// The state code builds none of the keys this refuses.
+/// The state code builds none of the keys this refuses, and the reader of the
+/// shader cache drops a record with one.
 pub fn lower(builder: &mut FunctionBuilder, key: &FfVsKey) -> Result<(), AirError> {
     if usize::from(key.clip_plane_count) > MAX_CLIP_PLANES {
         return Err(AirError::Unsupported("more than six clip planes"));
     }
-    if key.vertex_blend_count > MATRICES {
+    if key.vertex_blend_count > MAX_BLENDED_MATRICES {
         return Err(AirError::Unsupported("more than four blended matrices"));
     }
     let key = &key.canonical();

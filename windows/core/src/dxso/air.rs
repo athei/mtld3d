@@ -168,7 +168,7 @@ impl Emitter {
     ///
     /// # Errors
     ///
-    /// As for [`Emitter::vertex`]; no key the state code builds is refused.
+    /// As for [`Emitter::vertex`]; no key of a draw or of a cache record is refused.
     pub fn fixed_vertex(&mut self, key: &FfVsKey) -> Result<Metallib<'_>, AirError> {
         fixed::vertex(&mut self.builder, key)?;
         self.finish()

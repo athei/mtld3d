@@ -67,6 +67,14 @@ use super::{
 /// `vs_c + FF_VS_PALETTE_BASE_ROW + idx * 4`.
 pub const FF_VS_PALETTE_BASE_ROW: u16 = 95;
 
+/// World matrices a vertex can be blended over: one per lane of its indices.
+pub const MAX_BLENDED_MATRICES: u8 = 4;
+
+/// The fog mode of an [`FfVsKey`] whose factor is the alpha of the specular vertex colour.
+///
+/// It is the highest one; the others are `D3DFOG_*`.
+pub const SUPPLIED_FOG: u32 = 4;
+
 /// Highest `D3DTS_WORLDMATRIX(i)` index a draw can read through vertex blending.
 ///
 /// The encoder binds 256 FF VS constant rows (`CONSTANT_ROWS` in the `d3d9`
@@ -1424,7 +1432,10 @@ impl FfVsKey {
     /// as it is with fog off, unless a passed-through `FOG0` would take the
     /// fog member that the supplied factor otherwise holds.
     fn canonicalize_fog(&mut self) {
-        if self.fog_mode == 4 && !self.has_color1() && !passthrough_carries_fog(self.passthrough) {
+        if u32::from(self.fog_mode) == SUPPLIED_FOG
+            && !self.has_color1()
+            && !passthrough_carries_fog(self.passthrough)
+        {
             self.fog_mode = 0;
         }
         self.flags.set(
@@ -1925,7 +1936,8 @@ fn emit_vs(out: &mut String, vs: &FfVsKey) {
         // XYZRHW bypasses vertex fog COMPUTATION, but D3D9 still fogs
         // pre-transformed geometry from the specular (COLOR1) alpha when table
         // mode is NONE (fog_mode 4). The PS reads out.fog.x as the fog factor.
-        if vs.fog_mode == 4 && vs.has_color1() {
+        let is_supplied = u32::from(vs.fog_mode) == SUPPLIED_FOG;
+        if is_supplied && vs.has_color1() {
             out.push_str("    out.fog = float4(in.v3.w, 0.0, 0.0, 0.0);\n");
         } else {
             out.push_str("    out.fog = float4(1.0);\n");
@@ -1935,7 +1947,7 @@ fn emit_vs(out: &mut String, vs: &FfVsKey) {
         // the specular alpha is not the vertex fog factor: under fog mode 4
         // the FF PS reads the factor there, and the key cannot tell whether
         // a `ps_3_0`, which owns its fog, is bound instead.
-        write_passthrough_outputs(out, vs.passthrough, vs.fog_mode != 4);
+        write_passthrough_outputs(out, vs.passthrough, !is_supplied);
         // NDC depth for the table-fog Z source (see the Varyings decl). The
         // clip-space round trip (`z*w / w`) keeps the FP rounding shape the
         // rasterizer's own depth uses.

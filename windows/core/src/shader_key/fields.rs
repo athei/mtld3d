@@ -8,8 +8,9 @@
 
 use crate::{
     dxso::{
-        DISABLED_STAGE, FfPsKey, FfStage, FfStageFlags, FfVsFlags, FfVsKey, MAX_LINKED_INPUTS,
-        VariantFlags, VariantKey, VsSamplerKinds, decl_passthrough_code,
+        DISABLED_STAGE, FfPsKey, FfStage, FfStageFlags, FfVsFlags, FfVsKey, MAX_BLENDED_MATRICES,
+        MAX_LINKED_INPUTS, SUPPLIED_FOG, VariantFlags, VariantKey, VsSamplerKinds,
+        decl_passthrough_code,
     },
     tagged::{FieldReader, FieldWriter},
     vs_draw::MAX_CLIP_PLANES,
@@ -84,8 +85,6 @@ mod stage {
 
 /// Texture stages, and texture coordinate sets, of the fixed-function pipeline.
 const STAGES: u8 = 8;
-/// World matrices the fixed-function pipeline blends at most.
-const MAX_BLENDED_MATRICES: u8 = 4;
 /// Components of a texture coordinate at most.
 const COMPONENTS: u8 = 4;
 /// Vertex texture slots as a mask.
@@ -223,10 +222,10 @@ pub fn write_fixed_vertex(fields: &mut FieldWriter<'_>, key: &FfVsKey) {
     fields.scalar(fixed_vertex::CLIP_PLANE_COUNT, *clip_plane_count, 0);
 }
 
-/// Read what [`write_fixed_vertex`] wrote; `None` for an unknown flag or a count past its range.
+/// Read what [`write_fixed_vertex`] wrote; `None` for an unknown flag or a value past its range.
 ///
-/// The emitters index with the counts and coordinate sets, so a value no draw
-/// produces is refused here.
+/// The emitters rely on these ranges. The AIR emitter refuses some of the keys
+/// outside them, the MSL emitter refuses none.
 pub fn read_fixed_vertex(fields: &mut FieldReader<'_>) -> Option<FfVsKey> {
     let key = FfVsKey {
         flags: FfVsFlags::from_bits(fields.scalar(fixed_vertex::FLAGS, 0)?)?,
@@ -252,6 +251,7 @@ pub fn read_fixed_vertex(fields: &mut FieldReader<'_>) -> Option<FfVsKey> {
     let valid = key.input_tex_coord_count <= STAGES
         && key.tex_coord_count <= STAGES
         && (0..key.tci.len()).all(|stage| key.tci_set(stage) < STAGES)
+        && u32::from(key.fog_mode) <= SUPPLIED_FOG
         && key.vertex_blend_count <= MAX_BLENDED_MATRICES
         && key.declared_weights_count <= MAX_BLENDED_MATRICES
         && usize::from(key.clip_plane_count) <= MAX_CLIP_PLANES

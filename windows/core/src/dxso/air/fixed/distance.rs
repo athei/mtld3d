@@ -3,18 +3,17 @@
 use mtld3d_types::{D3DFOG_EXP, D3DFOG_EXP2, D3DFOG_LINEAR, D3DFOG_NONE};
 
 use super::{
-    super::{super::ff::FfVsFlags, AirError, FloatCompare, Intrinsic, Value, parts::Lanes},
+    super::{
+        super::ff::{FfVsFlags, SUPPLIED_FOG},
+        AirError, FloatCompare, Intrinsic, Value,
+        parts::Lanes,
+    },
     vector::{length, split, xyz},
     vertex::Vertex,
 };
 
 /// The row with the start, the end and the density of the fog.
 const FOG_ROW: u16 = 8;
-
-/// The fog mode of a key whose factor is the alpha of the specular vertex colour.
-///
-/// The others are `D3DFOG_*`.
-pub const SUPPLIED_FOG: u32 = 4;
 
 /// Turns an exponent of e into one of two, with the sign of the fog equations.
 const BASE: f32 = -std::f32::consts::LOG2_E;
