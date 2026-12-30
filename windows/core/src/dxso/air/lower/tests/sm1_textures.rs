@@ -6,7 +6,7 @@ use mtld3d_shared::mtl::PS_BUMP_ENV_SLOT;
 
 use super::{
     program::{
-        BEM, MOV, PHASE, PROJECTED, TEXBEM, TEXBEML, TEXCOORD, TEXDEPTH, TEXDP3, TEXDP3TEX,
+        BEM, CND, MOV, PHASE, PROJECTED, TEXBEM, TEXBEML, TEXCOORD, TEXDEPTH, TEXDP3, TEXDP3TEX,
         TEXKILL, TEXLD, TEXM3X2DEPTH, TEXM3X2PAD, TEXM3X2TEX, TEXM3X3, TEXM3X3PAD, TEXM3X3SPEC,
         TEXM3X3TEX, TEXM3X3VSPEC, TEXREG2AR, TEXREG2GB, TEXREG2RGB, a, r, s,
     },
@@ -599,6 +599,38 @@ fn a_matrix_makes_the_coordinate() {
         return;
     };
     assert_close("_bx2", color, texel(u, v));
+}
+
+/// A product past the largest number stays infinite through the choice of `cnd`.
+#[test]
+fn cnd_chooses_an_infinite_product() {
+    let mut inputs = inputs(&[[1.0; 4], [3e38; 4]]);
+    inputs.set(0, [0.25, 0.5, 0.75, 1.0]);
+    let program = |alpha: Src| {
+        Program::pixel_1(2)
+            .op(TEXCOORD, a(0).all(), &[])
+            .op(TEXDP3, a(1).all(), &[a(0).read()])
+            .op(MOV, r(0).all(), &[alpha])
+            .op(CND, r(0).all(), &[r(0).lane(3), a(1).read(), c(0).read()])
+    };
+    let variant = VariantKey::default();
+    let mut emitter = Emitter::new();
+    let metallib = emitter.pixel(&program(c(0).lane(3)).parse(), variant);
+    let module = Module::new(metallib.expect("a stage").bytes());
+    let attributes = module.function_attributes(&module.functions()[0]);
+    assert!(
+        attributes.contains(r#""no-infs-fp-math"="false""#),
+        "{attributes}"
+    );
+    for (alpha, expected) in [
+        (c(0).lane(3), [f32::INFINITY; 4]),
+        (c(0).lane(0), [0.25, 0.5, 0.75, 1.0]),
+    ] {
+        let Some(targets) = pixels("cnd", &program(alpha), variant, &inputs) else {
+            return;
+        };
+        assert_eq!(targets[0][0], expected);
+    }
 }
 
 /// The reflection of the eye at the normal (0.4375, 0.875, 0.625), which has no unit length.
