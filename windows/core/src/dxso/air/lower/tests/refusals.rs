@@ -67,7 +67,7 @@ fn a_shader_without_a_translation_names_the_cause() {
             "an input without a declaration",
         ),
         (
-            vertex().op(MOV, r(0).all(), &[v(0).read()]),
+            vertex().op(MOV, r(0).all(), &[v(16).read()]),
             "an input without a declaration",
         ),
         (

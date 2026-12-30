@@ -185,10 +185,16 @@ fn numbered_rows() -> Inputs {
 /// `None` without a Metal device.
 fn returned(name: &str, program: &Program, inputs: &Inputs) -> Option<[f32; 4]> {
     let targets = agree_vertex(name, &program.parse(), PLAIN, inputs)?;
+    Some(first_coordinate(&targets))
+}
+
+/// The first texture coordinate of the first point.
+///
+/// The columns of a point show four varyings each, this one in the third target.
+fn first_coordinate(targets: &Pixels) -> [f32; 4] {
     let is_drawn = |pixel: &&[f32; 4]| pixel[0].to_bits() != CLEAR.to_bits();
-    // The columns of a point show four varyings each, this one in the third target.
     let pixel = targets[2].iter().step_by(8).find(is_drawn);
-    Some(*pixel.expect("a point"))
+    *pixel.expect("a point")
 }
 
 /// `mov` of the row 400 past `c100`, which only the larger file has.
@@ -498,6 +504,48 @@ fn an_attribute_the_draw_does_not_provide_reads_zero() {
         let name = format!("attributes {provided:b}");
         if agree_vertex(&name, &program.parse(), key, &Inputs::new(2)).is_none() {
             return;
+        }
+    }
+}
+
+/// An input register no declaration names reads zero in every lane, whatever the draw provides.
+///
+/// The mask of a draw has no bit for it, and one from a damaged file changes nothing.
+#[test]
+fn an_undeclared_input_reads_zero() {
+    let row = [0.25, -0.5, 0.75, 2.0];
+    let mut inputs = Inputs::new(2);
+    inputs.set(0, row);
+    let mut emitter = Emitter::new();
+    for major in 1..=3 {
+        let start = Program::vertex(major).declare(DeclUsage::Position, 0, v(0).all());
+        let (start, position, coordinate) = if major == 3 {
+            let start = start.declare(DeclUsage::Position, 0, o(0).all()).declare(
+                DeclUsage::Texcoord,
+                0,
+                o(1).all(),
+            );
+            (start, o(0), o(1))
+        } else {
+            (start, raster(0), ot(0))
+        };
+        for index in [1, 15] {
+            let program = start
+                .clone()
+                .op(MOV, position.all(), &[v(0).read()])
+                .op(ADD, coordinate.all(), &[c(0).read(), v(index).read()])
+                .parse();
+            let kinds = VsSamplerKinds::default();
+            let name = format!("vs_{major}, v{index}");
+            let mut bytes = |mask| {
+                let metallib = emitter.vertex(&program, mask, 0, kinds);
+                metallib.expect("AIR").bytes().to_vec()
+            };
+            assert_eq!(bytes(1), bytes(u16::MAX), "{name}");
+            let Some(targets) = agree_vertex(&name, &program, (1, 0, kinds), &inputs) else {
+                return;
+            };
+            assert_close(&name, first_coordinate(&targets), row);
         }
     }
 }
