@@ -9,6 +9,8 @@
 //!     --run-ignored only --no-fail-fast -j 4 many_random_fixed
 //! ```
 //!
+//! Those named `fresh_random_fixed` draw as many from the seeds of the day.
+//!
 //! A failure prints the line that draws its seed alone. Put it into
 //! `a_single_fixed_seed` and run that test.
 //!
@@ -29,7 +31,7 @@ use super::{
         super::scene::Random,
         Judgement,
         number::{Number, Truth},
-        random::part,
+        random::{part, part_of_today},
     },
     draws::{Given, VERTICES, judge_pixels, judge_vertices},
     pixel::{self, Operation, PixelFog, Stage, StageFlags, Texture},
@@ -553,6 +555,36 @@ fn many_random_fixed_vertex_states_4() {
 #[ignore = "one of many, for a change to the emitter"]
 fn many_random_fixed_pixel_states() {
     check(&Half::Pixel, part(0).start..part(3).end);
+}
+
+#[test]
+#[ignore = "one of many, with the seeds of the day"]
+fn fresh_random_fixed_vertex_states_1() {
+    check(&Half::Vertex, part_of_today(0));
+}
+
+#[test]
+#[ignore = "one of many, with the seeds of the day"]
+fn fresh_random_fixed_vertex_states_2() {
+    check(&Half::Vertex, part_of_today(1));
+}
+
+#[test]
+#[ignore = "one of many, with the seeds of the day"]
+fn fresh_random_fixed_vertex_states_3() {
+    check(&Half::Vertex, part_of_today(2));
+}
+
+#[test]
+#[ignore = "one of many, with the seeds of the day"]
+fn fresh_random_fixed_vertex_states_4() {
+    check(&Half::Vertex, part_of_today(3));
+}
+
+#[test]
+#[ignore = "one of many, with the seeds of the day"]
+fn fresh_random_fixed_pixel_states() {
+    check(&Half::Pixel, part_of_today(0).start..part_of_today(3).end);
 }
 
 #[test]

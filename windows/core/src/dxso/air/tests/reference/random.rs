@@ -13,10 +13,17 @@
 //! Each draws a part of the seeds, as the runner ends a test after three
 //! minutes. They share one GPU, so more of them at once are not faster.
 //!
+//! The tests named `fresh_random` draw as many from the seeds of the day they
+//! run on. `make test-unit-random` runs them, and so does CI every week. A
+//! seed that fails there can have failed before the last change too.
+//!
 //! A failure prints the line that draws its seed alone. Put it into
 //! `a_single_seed` and run that test.
 
-use std::ops::Range;
+use std::{
+    ops::Range,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use rustc_hash::FxHashMap;
 
@@ -39,6 +46,8 @@ use crate::dxso::{
 const QUICK: Range<u64> = 0..60;
 /// Seeds of one test of the long run.
 const PART: u64 = 250;
+/// Tests of the long run per profile.
+const PARTS: u64 = 4;
 /// Smaller shaders tried for one that fails.
 const TRIES: usize = 150;
 
@@ -46,6 +55,14 @@ const TRIES: usize = 150;
 pub const fn part(number: u64) -> Range<u64> {
     let first = 1_000 + number * PART;
     first..first + PART
+}
+
+/// As [`part`], from the seeds of today, which no other day has.
+pub fn part_of_today(number: u64) -> Range<u64> {
+    const DAY: u64 = 24 * 60 * 60;
+    let time = SystemTime::now().duration_since(UNIX_EPOCH);
+    let day = time.expect("a clock past 1970").as_secs() / DAY;
+    part(day * PARTS + number)
 }
 
 /// A generated shader with its draw.
@@ -297,7 +314,7 @@ fn random_shaders_of_ps_3_0() {
 macro_rules! long_run {
     ($($name:ident: $profile:ident;)+) => {$(
         mod $name {
-            use super::{Profile, check, part};
+            use super::{Profile, check, part, part_of_today};
 
             #[test]
             #[ignore = "one of many, for a change to the emitter"]
@@ -321,6 +338,30 @@ macro_rules! long_run {
             #[ignore = "one of many, for a change to the emitter"]
             fn many_random_4() {
                 check(Profile::$profile, part(3));
+            }
+
+            #[test]
+            #[ignore = "one of many, with the seeds of the day"]
+            fn fresh_random_1() {
+                check(Profile::$profile, part_of_today(0));
+            }
+
+            #[test]
+            #[ignore = "one of many, with the seeds of the day"]
+            fn fresh_random_2() {
+                check(Profile::$profile, part_of_today(1));
+            }
+
+            #[test]
+            #[ignore = "one of many, with the seeds of the day"]
+            fn fresh_random_3() {
+                check(Profile::$profile, part_of_today(2));
+            }
+
+            #[test]
+            #[ignore = "one of many, with the seeds of the day"]
+            fn fresh_random_4() {
+                check(Profile::$profile, part_of_today(3));
             }
         }
     )+};
