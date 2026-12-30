@@ -153,6 +153,7 @@ texts! {
     PointSize = "air.point_size";
     PointCoord = "air.point_coord";
     FrontFacing = "air.front_facing";
+    VertexId = "air.vertex_id";
     ClipDistance = "air.clip_distance";
     ClipDistanceArraySize = "air.clip_distance_array_size";
     RenderTarget = "air.render_target";

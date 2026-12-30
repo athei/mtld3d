@@ -85,6 +85,10 @@ struct Lowering<'a> {
     model_one: Option<ModelOne>,
     options: Options,
     zero: Value,
+    /// The number of the first round of a loop whose count the draw gives.
+    ///
+    /// Always zero, but made by [`hidden_zero`] in a shader with such a loop.
+    first_round: Value,
 }
 
 /// The registers only one stage has.
@@ -157,6 +161,8 @@ struct Usage {
     highest_constant: u16,
     /// Whether an instruction opens a block or calls a subroutine.
     has_flow: bool,
+    /// The loops whose number of rounds the draw gives.
+    counted_loops: usize,
 }
 
 impl Usage {
@@ -167,6 +173,7 @@ impl Usage {
             colors: 0,
             highest_constant: 0,
             has_flow: false,
+            counted_loops: 0,
         };
         for def in &program.def_constants {
             usage.highest_constant = usage.highest_constant.max(def.reg.index);
@@ -214,8 +221,14 @@ impl Usage {
                     }
                     _ => false,
                 };
-                if !is_defined {
-                    usage.reads |= 1 << src.reg.kind as u32;
+                if is_defined {
+                    continue;
+                }
+                usage.reads |= 1 << src.reg.kind as u32;
+                if src.reg.kind == RegKind::ConstInt
+                    && matches!(inst.opcode, Opcode::Loop | Opcode::Rep)
+                {
+                    usage.counted_loops += 1;
                 }
             }
         }
@@ -246,6 +259,20 @@ fn load_row(builder: &mut FunctionBuilder, buffer: Value, index: u16) -> Value {
     let index = builder.i64(index.into());
     let address = builder.element(buffer, &[index]);
     builder.load(address)
+}
+
+/// The `i32` zero as a value Metal computes for every vertex or pixel.
+///
+/// `factor` keeps the `float` input, which is not negative, from zero to one
+/// half, so the conversion always cuts it to zero. Metal does not see that.
+///
+/// Metal draws a wrong result, or its compiler crashes, where a loop of a
+/// count only the GPU knows computes with constants alone. That holds for MSL
+/// too. A loop that counts from this zero depends on the vertex or the pixel.
+fn hidden_zero(builder: &mut FunctionBuilder, input: Value, factor: f32) -> Value {
+    let factor = builder.f32(factor);
+    let share = builder.fmul(input, factor);
+    builder.call(Intrinsic::IntFromFloat, &[share])
 }
 
 impl<'a> Lowering<'a> {
@@ -279,6 +306,7 @@ impl<'a> Lowering<'a> {
             model_one: None,
             options,
             zero,
+            first_round: origin,
         }
     }
 
@@ -354,12 +382,7 @@ impl<'a> Lowering<'a> {
                 _ => return Err(NOT_RELATIVE),
             };
             if reg.kind == RegKind::Const {
-                return Ok(if self.flow.is_in_loop() {
-                    let constants = &self.constants;
-                    constants.relative_in_loop(self.builder, offset, reg.index)
-                } else {
-                    self.constants.relative(self.builder, offset, reg.index)
-                });
+                return Ok(self.constants.relative(self.builder, offset, reg.index));
             }
             let base = self.builder.i32(reg.index.into());
             return Ok(Source::RelativeInput(

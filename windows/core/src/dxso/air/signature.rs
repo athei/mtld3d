@@ -94,6 +94,8 @@ pub enum Argument {
     PointCoord,
     /// Whether the fragment is front facing, an `i1`.
     FrontFacing,
+    /// The number of the vertex, an unsigned `i32`.
+    VertexNumber,
     /// A constant buffer, a pointer.
     Buffer(Buffer),
     /// The texture at a slot.
@@ -400,6 +402,12 @@ static FRONT_FACING: Tags = Tags::new(&[
     Tag::Text(Text::ArgTypeName),
     Tag::Text(Text::Bool),
 ]);
+/// The number of the vertex.
+static VERTEX_NUMBER: Tags = Tags::new(&[
+    Tag::Text(Text::VertexId),
+    Tag::Text(Text::ArgTypeName),
+    Tag::Text(Text::Uint),
+]);
 /// A texture up to its slot.
 static TEXTURE: Tags = Tags::new(&[Tag::Text(Text::Texture), Tag::Text(Text::LocationIndex)]);
 /// The four kinds of texture past the slot.
@@ -478,6 +486,7 @@ impl Argument {
             Self::FogZ => Ty::F32,
             Self::PointCoord => Ty::V2F32,
             Self::FrontFacing => Ty::I1,
+            Self::VertexNumber => Ty::I32,
             Self::Buffer(buffer) => BUFFERS[buffer as usize].ty,
             Self::Texture(kind, _) => match kind {
                 TextureKind::Color2d => Ty::Texture2d,
@@ -529,6 +538,7 @@ impl Argument {
             Self::FogZ => constant(&FOG_Z_INPUT),
             Self::PointCoord => constant(&POINT_COORD),
             Self::FrontFacing => constant(&FRONT_FACING),
+            Self::VertexNumber => constant(&VERTEX_NUMBER),
             Self::Buffer(buffer) => constant(&BUFFERS[buffer as usize].node),
             Self::Texture(kind, slot) => Node {
                 before: &TEXTURE,

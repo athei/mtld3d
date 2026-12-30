@@ -110,7 +110,7 @@ struct Rounds {
     lanes: usize,
     exits: usize,
     count: Value,
-    /// The number of the round, from zero.
+    /// The number of the round, from zero; see [`Lowering::first_round`].
     index: Value,
     /// `aL` and what it grows by in every round.
     counter: Option<[Value; 2]>,
@@ -210,12 +210,6 @@ impl Flow {
             }
         }
         self.changes.truncate(kept);
-    }
-
-    /// Whether the current instruction can run more than once.
-    pub fn is_in_loop(&self) -> bool {
-        let mut frames = self.frames.iter();
-        frames.any(|frame| matches!(frame.kind, Kind::Loop { .. }))
     }
 
     /// `aL` of the innermost `loop`; a `rep` has none.
@@ -557,7 +551,8 @@ impl<'a> Lowering<'a> {
                 });
             }
         }
-        let index = self.start_phi(zero, from);
+        let first_round = if is_guarded { self.first_round } else { zero };
+        let index = self.start_phi(first_round, from);
         let counter = counter.map(|[first, step]| [self.start_phi(first, from), step]);
         Ok(Rounds {
             body,

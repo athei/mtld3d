@@ -6,8 +6,9 @@
 use super::{
     program::{
         ADD, AL, BREAK, BREAKC, BREAKP, CALL, CALLNZ, DSX, ELSE, ENDIF, ENDLOOP, ENDREP, EQUAL,
-        GREATER, GREATER_EQUAL, IF, IFC, LABEL, LESS, LESS_EQUAL, LOOP, MOV, MOVA, NOT, NOT_EQUAL,
-        ODEPTH, P0, REP, RET, Reg, SETP, TEXKILL, TEXLD, TEXLDL, a, boolean, int, label, o, r, s,
+        GREATER, GREATER_EQUAL, IF, IFC, LABEL, LESS, LESS_EQUAL, LOOP, MAD, MOV, MOVA, NOT,
+        NOT_EQUAL, ODEPTH, P0, REP, RET, Reg, SETP, TEXKILL, TEXLD, TEXLDL, a, boolean, int, label,
+        o, r, s,
     },
     *,
 };
@@ -389,8 +390,6 @@ fn the_loop_counter_starts_and_steps_as_its_constant_says() {
 }
 
 /// The sum of `c[aL]` and its last row beside definitions, in constants alone.
-///
-/// Metal gives another sum when a `select` picks between definition and buffer.
 #[test]
 fn a_loop_sums_relative_constants_beside_definitions() {
     let mut inputs = inputs();
@@ -410,6 +409,145 @@ fn a_loop_sums_relative_constants_beside_definitions() {
         // The rows are 19, 21, 23 and 25, which start with 3, 5, 7, 9 and their doubles.
         let name = format!("{definitions} definitions");
         run(&name, &program, &inputs, 1, |_| (0, [9.0, 48.0, 0.0, 0.0]));
+    }
+}
+
+/// `mad` and `add` of `aL` and `c[aL]` in rounds the draw counts, with nothing of the pixel.
+///
+/// The MSL twin is no judge here: Metal draws the wrong sums for it.
+#[test]
+fn a_loop_of_constants_alone_gives_what_its_rounds_say() {
+    let mut inputs = inputs();
+    for (count, first, step) in [(3, 2, 2), (2, 2, 2), (3, -2, 1), (4, 1, -1)] {
+        inputs.ints[3] = [count, first, step, 0];
+        for definitions in [&[][..], &[25], &[1, 23, 25], &[24, 28, 30]] {
+            let define = |program: Program, &at: &u32| program.define(at, [0.5, 0.25, -1.0, 3.0]);
+            let program = definitions.iter().fold(start(), define);
+            let row = c(24).relative(AL, 0);
+            let program = program
+                .bare(LOOP, &[AL.read(), int(3).read()])
+                .op(MAD, r(0).all(), &[AL.read(), AL.read(), row])
+                .bare(ENDLOOP, &[]);
+            let name = format!("{count} rounds from {first} by {step} beside {definitions:?}");
+            let Some(comparison) = draw(&name, &program, &inputs) else {
+                return;
+            };
+            let last = first + (count - 1) * step;
+            let is_defined = definitions.contains(&u32::try_from(24 + last).expect("a row"));
+            let number = f32::from(i8::try_from(last).expect("small"));
+            let row = if is_defined {
+                [0.5, 0.25, -1.0, 3.0]
+            } else {
+                [number + 8.0, 2.0 * (number + 8.0), -number - 8.0, 1.0]
+            };
+            let expected = row.map(|lane| number.mul_add(number, lane));
+            assert_eq!(check(&name, &comparison.air, |_| (0, expected)), 1);
+        }
+    }
+}
+
+/// A shader of constants alone whose loop Metal's compiler fails on if the count starts at a plain zero.
+#[test]
+fn metal_compiles_a_loop_of_constants_alone() {
+    let mut inputs = inputs();
+    inputs.set(6, [3.0, 1.0, 2.0, 0.0]);
+    inputs.ints[5] = [2, 0, 0, 0];
+    inputs.ints[14] = [2, 0, 0, 0];
+    let program = start()
+        .define(22, [1.25, -0.5, 1.75, 0.75])
+        .define(26, [-1.5, 0.25, -0.75, 0.5])
+        .define_int(1, [2, 1, -1, 0])
+        .define_bool(3, true)
+        .bare(IF, &[boolean(4).read()])
+        .bare(LOOP, &[AL.read(), int(5).read()])
+        .op(MOV, r(3).write(0b0100), &[c(2).read()])
+        .op(
+            SETP | GREATER,
+            P0.write(0b1010),
+            &[r(1).swizzle([2, 1, 3, 0]), r(1).read()],
+        )
+        .op(MOV, r(1).write(0b1011), &[c(6).read()])
+        .bare(ENDLOOP, &[])
+        .op(MOV, r(2).all(), &[r(3).swizzle([1, 1, 2, 2])])
+        .bare(IF, &[P0.lane(3)])
+        .bare(REP, &[int(14).read()])
+        .bare(IF, &[P0.lane(3)])
+        .bare(BREAKC | LESS_EQUAL, &[r(2).lane(3), r(1).lane(2)])
+        .op(MOV, r(3).all(), &[r(1).read()])
+        .bare(ELSE, &[])
+        .op(SETP | LESS, P0.all(), &[c(5).read(), r(3).read()])
+        .bare(BREAK, &[])
+        .bare(ENDIF, &[])
+        .bare(ENDREP, &[])
+        .bare(ENDIF, &[])
+        .bare(ENDIF, &[])
+        .op_if(P0.read(), MOV, r(3).all(), &[c(1).read()])
+        .op(MOV, oc(0).all(), &[r(2).read()])
+        .op(MOV, oc(1).all(), &[r(3).read()])
+        .parse();
+    let variant = VariantKey {
+        color_out_mask: 0b1111,
+        ..VariantKey::default()
+    };
+    for (bools, first, second) in [
+        (0, [0.0; 4], [0.0; 4]),
+        (0b1_0000, [0.0, 0.0, 30.0, 30.0], [3.0, 1.0, 0.0, 1.0]),
+    ] {
+        inputs.bools = bools;
+        let result = scene::compare_pixel(&mut Emitter::new(), &program, variant, &inputs);
+        let Some(comparison) = result.expect("AIR") else {
+            return;
+        };
+        let [colors, others] = [&comparison.air[0], &comparison.air[1]];
+        let drawn = colors.iter().zip(others);
+        let mut drawn = drawn.filter(|(color, _)| color[0].to_bits() != CLEAR.to_bits());
+        let (&color, &other) = drawn.next().expect("a pixel");
+        assert_close("oC0", color, first);
+        assert_close("oC1", other, second);
+    }
+}
+
+/// Only a loop whose rounds the draw counts asks for the number of the vertex, and once.
+#[test]
+fn a_loop_the_draw_counts_starts_from_a_computed_zero() {
+    let conversion = |module: &Module| {
+        let body = module.body();
+        let conversions = body.iter().filter(|line| line.contains("convert.s.i32"));
+        conversions.count()
+    };
+    let rounds = |program: Program, constant| {
+        program
+            .bare(REP, &[int(constant).read()])
+            .op(ADD, r(0).all(), &[r(0).read(), c(1).read()])
+            .bare(ENDREP, &[])
+    };
+    let vertex = || {
+        Program::vertex(3)
+            .declare(DeclUsage::Position, 0, o(0).all())
+            .declare(DeclUsage::Position, 0, v(0).all())
+            .define_int(4, [3, 0, 0, 0])
+    };
+    let defined = |start: Program| rounds(start, 4);
+    let counted = |start: Program| rounds(rounds(defined(start), 3), 3);
+    let pixel = || start().define_int(4, [3, 0, 0, 0]);
+    let mut emitter = Emitter::new();
+    for (vertex, pixel, count) in [
+        (vertex(), pixel(), 0),
+        (defined(vertex()), defined(pixel()), 0),
+        (counted(vertex()), counted(pixel()), 1),
+    ] {
+        let vertex = vertex.op(ADD, o(0).all(), &[r(0).read(), v(0).read()]);
+        let (mask, planes, kinds) = PLAIN;
+        let module = emitter.vertex(&vertex.parse(), mask, planes, kinds);
+        let module = Module::new(module.expect("AIR").bytes());
+        let signature = module.signature("air.vertex");
+        let numbers = signature.iter().filter(|node| node.contains("vertex_id"));
+        assert_eq!((numbers.count(), conversion(&module)), (count, count));
+
+        let pixel = pixel.op(MOV, oc(0).all(), &[r(0).read()]);
+        let module = emitter.pixel(&pixel.parse(), VariantKey::default());
+        let module = Module::new(module.expect("AIR").bytes());
+        assert_eq!(conversion(&module), count);
     }
 }
 

@@ -5,7 +5,7 @@ use mtld3d_types::{MAX_SOFTWARE_VERTEX_SHADER_CONST, MAX_VERTEX_SHADER_CONST};
 use super::{
     super::{
         super::ir::{DefConstant, DxsoProgram, ShaderType},
-        AirError, FunctionBuilder, IntCompare, Intrinsic, Ty, Value,
+        AirError, FunctionBuilder, IntCompare, Intrinsic, Value,
     },
     FILE, Source, Usage, load_row,
 };
@@ -102,51 +102,6 @@ impl<'a> Constants<'a> {
         let (index, address) = self.address(builder, offset, base);
         let row = builder.load(address);
         Source::Relative(Overlay { index, row })
-    }
-
-    /// As [`Constants::relative`], for code in a loop.
-    ///
-    /// The definitions are on one side of a branch and the buffer on the
-    /// other. Where the two meet in a `select`, Metal gives a wrong sum of the
-    /// rows a loop reads if nothing in it depends on the vertex or the pixel.
-    /// The same code in MSL does it too.
-    pub fn relative_in_loop(
-        &self,
-        builder: &mut FunctionBuilder,
-        offset: Value,
-        base: u16,
-    ) -> Source {
-        if self.program.def_constants.is_empty() {
-            return self.relative(builder, offset, base);
-        }
-        let (index, address) = self.address(builder, offset, base);
-        let mut is_defined = builder.bool(false);
-        let mut defined = [builder.f32(0.0); 4];
-        for def in &self.program.def_constants {
-            let register = builder.i32(def.reg.index.into());
-            let is_this = builder.icmp(IntCompare::Equal, index, register);
-            is_defined = builder.or(is_defined, is_this);
-            for (value, lane) in defined.iter_mut().zip(def.value) {
-                let lane = builder.f32(lane);
-                *value = builder.select(is_this, lane, *value);
-            }
-        }
-        let from = builder.current_block();
-        let [read, end] = [builder.block(from), builder.block(from)];
-        builder.br_if(is_defined, end, read);
-        builder.start_block(read);
-        let row = builder.load(address);
-        let row = [0, 1, 2, 3].map(|lane| builder.extract(row, lane));
-        builder.br(end);
-        builder.start_block(end);
-        let mut lanes = defined;
-        for (value, row) in lanes.iter_mut().zip(row) {
-            let phi = builder.phi(Ty::F32, 2);
-            builder.set_source(phi, 0, *value, from);
-            builder.set_source(phi, 1, row, read);
-            *value = phi;
-        }
-        Source::Floats(lanes)
     }
 
     /// The number of the float register `offset` past `base`, and the address of its row.

@@ -11,7 +11,7 @@ use super::{
     },
     FILE, Interface, Lanes, Lowering, TEMPS, Usage, Workspace,
     constants::{Buffers, Constants},
-    lanes,
+    hidden_zero, lanes,
     linkage::{
         COLOR, Element, FIXED, FOG, POINT_SIZE, POSITION, TEXCOORD, elements, fixed_member,
         fixed_varyings,
@@ -34,6 +34,9 @@ const OUTPUT_KINDS: [RegKind; 4] = [
     RegKind::TexcoordOut,
     RegKind::Output,
 ];
+
+/// Brings the number of a vertex, below 2^32 and at most that as a `float`, to one half or less.
+const ROUND_SHARE: f32 = 0.5 / 4_294_967_296.0;
 
 /// No place: the register has no declaration.
 const UNDECLARED: u8 = u8::MAX;
@@ -120,6 +123,11 @@ pub fn lower<'a>(
         },
     };
 
+    let first_round = (usage.counted_loops > 0).then(|| {
+        let number = builder.argument(Argument::VertexNumber);
+        let number = builder.call(Intrinsic::FloatFromUint, &[number]);
+        hidden_zero(builder, number, ROUND_SHARE)
+    });
     let point = member(builder, draw, DRAW_POINT);
     let point = [0, 1, 2].map(|lane| builder.extract(point, lane));
     let linkage = (program.major == 3)
@@ -133,6 +141,9 @@ pub fn lower<'a>(
     let interface = Interface::Vertex(outputs);
     let mut lowering = Lowering::new(workspace, program, constants, samplers, interface);
     lowering.inputs = inputs;
+    if let Some(first_round) = first_round {
+        lowering.first_round = first_round;
+    }
     lowering.preset_outputs(program, point[0]);
     lowering.body()?;
     lowering.collect_shared(program);

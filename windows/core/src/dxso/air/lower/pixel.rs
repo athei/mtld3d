@@ -12,7 +12,7 @@ use super::{
     },
     FILE, Interface, Lanes, Lowering, Source, TEMPS, Usage, Workspace,
     constants::{Buffers, Constants},
-    lanes,
+    hidden_zero, lanes,
     linkage::{
         COLOR, FIXED, FOG, POINT_SIZE, POSITION, TEXCOORD, elements, fixed_member, fixed_varyings,
     },
@@ -29,6 +29,9 @@ pub const COLORS: usize = 4;
 pub const DEPTH: usize = COLORS;
 /// The place of the first texture register of model 1, behind the depth.
 pub const TEXTURES: usize = DEPTH + 1;
+
+/// Brings the position of a pixel, at most the width of a target, to one half or less.
+const ROUND_SHARE: f32 = 0.5 / 16384.0;
 
 /// Texture coordinates a point sprite replaces.
 const SPRITE_COORDINATES: usize = 8;
@@ -131,6 +134,10 @@ pub fn lower<'a>(
     let constants = Constants::new(program, &usage, buffers);
     let samplers = Samplers { slots, tables };
     let mut lowering = Lowering::new(workspace, program, constants, samplers, interface);
+    if usage.counted_loops > 0 {
+        let x = lowering.builder.extract(position, 0);
+        lowering.first_round = hidden_zero(lowering.builder, x, ROUND_SHARE);
+    }
     lowering.inputs = inputs;
     lowering.model_one = is_model_one.then(|| {
         let projected = u16::from(variant.tt_projected_mask) & !variant.cube_sampler_mask;
