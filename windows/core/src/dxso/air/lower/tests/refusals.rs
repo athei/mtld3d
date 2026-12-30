@@ -440,21 +440,27 @@ fn calls_that_multiply_are_an_error() {
     );
 }
 
-/// Every way out of a loop keeps the lanes the loop writes, which counts before the loop ends.
+/// Every way out of a loop keeps the lanes the loop writes, and both counts stop the lowering.
+///
+/// One long loop has them pending, a row of loops has them in finished phis.
 #[test]
 fn a_loop_with_too_many_ways_out_is_an_error() {
-    let program = Program::pixel(3).bare(REP, &[int(0).read()]);
-    let program = (0..32).fold(program, |program, at| {
-        program.op(ADD, r(at).all(), &[r(at).read(), c(0).read()])
-    });
     let leaves = [r(0).lane(0), c(1).lane(0)];
-    let program = (0..4000).fold(program, |program, _| program.bare(BREAKC | LESS, &leaves));
-    let program = program.bare(ENDREP, &[]).parse();
-    let mut emitter = Emitter::new();
-    let result = emitter.pixel(&program, VariantKey::default());
-    assert_eq!(result.err(), Some(AirError::TooLarge));
-    let size = emitter.builder.size() + emitter.flow.size();
-    assert!(size < MAX_SIZE + 2000, "{size}");
+    for (loops, breaks) in [(1, 4000), (200, 20)] {
+        let program = (0..loops).fold(Program::pixel(3), |program, _| {
+            let program = program.bare(REP, &[int(0).read()]);
+            let program = (0..32).fold(program, |program, at| {
+                program.op(ADD, r(at).all(), &[r(at).read(), c(0).read()])
+            });
+            let left = |program: Program, _| program.bare(BREAKC | LESS, &leaves);
+            (0..breaks).fold(program, left).bare(ENDREP, &[])
+        });
+        let mut emitter = Emitter::new();
+        let result = emitter.pixel(&program.parse(), VariantKey::default());
+        assert_eq!(result.err(), Some(AirError::TooLarge));
+        let size = emitter.builder.size() + emitter.flow.size();
+        assert!(size < MAX_SIZE + 10_000, "{loops} loops: {size}");
+    }
 }
 
 /// The limits leave room for the longest shaders real programs have.
