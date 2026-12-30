@@ -878,6 +878,11 @@ impl FunctionBuilder {
 
     /// `a + b` of two `i32`s, which wraps where the sum overflows.
     pub fn add_wrapping(&mut self, a: Value, b: Value) -> Value {
+        for (constant, other) in [(a, b), (b, a)] {
+            if self.bits(constant) == Some(0) {
+                return other;
+            }
+        }
         let (a, b) = self.ordered(a, b);
         self.int_binary(IntOp::Add, 0, a, b)
     }

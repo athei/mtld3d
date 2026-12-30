@@ -13,7 +13,10 @@ use super::{
 };
 use crate::dxso::{
     TextureType,
-    air::{ssa::Op, tests::metal::CLEAR},
+    air::{
+        ssa::Op,
+        tests::{disassembly::Module, metal::CLEAR},
+    },
 };
 
 /// The constants of the tests: `c0` zero, `c1` one, `c2` whole numbers and `c3` smaller ones.
@@ -480,6 +483,42 @@ fn the_loop_counter_selects_an_input() {
     if let Some(comparison) = result.expect("AIR") {
         assert_agreement(&comparison, "v[aL]");
     }
+}
+
+/// Only the number of the round cannot overflow: `aL`, its step and `a0` come from the draw.
+///
+/// The sums of the GPU wrap, so no draw shows a wrong promise; the module does.
+#[test]
+fn a_sum_that_can_overflow_does_not_promise_otherwise() {
+    let additions = |module: &[u8]| {
+        let body = Module::new(module).body();
+        let mut counts = [0; 2];
+        for line in body.iter().filter(|line| line.contains(" add ")) {
+            counts[usize::from(line.contains("nsw"))] += 1;
+        }
+        counts
+    };
+    let mut emitter = Emitter::new();
+    let looped = start()
+        .bare(LOOP, &[AL.read(), int(3).read()])
+        .op(ADD, r(0).all(), &[r(0).read(), c(20).relative(AL, 0)])
+        .op(ADD, r(0).all(), &[r(0).read(), v(1).relative(AL, 0)])
+        .bare(ENDLOOP, &[])
+        .op(MOV, oc(0).all(), &[r(0).read()])
+        .parse();
+    let module = emitter.pixel(&looped, VariantKey::default()).expect("AIR");
+    assert_eq!(additions(module.bytes()), [3, 1]);
+
+    let vertex = Program::vertex(3)
+        .declare(DeclUsage::Position, 0, o(0).all())
+        .declare(DeclUsage::Position, 0, v(0).all())
+        .op(MOVA, a(0).all(), &[v(0).read()])
+        .op(ADD, r(0).all(), &[v(0).relative(a(0), 1), v(0).read()])
+        .op(ADD, o(0).all(), &[r(0).read(), c(16).relative(a(0), 0)])
+        .parse();
+    let (mask, planes, kinds) = PLAIN;
+    let module = emitter.vertex(&vertex, mask, planes, kinds).expect("AIR");
+    assert_eq!(additions(module.bytes()), [1, 0]);
 }
 
 /// Adds instructions to a shader.

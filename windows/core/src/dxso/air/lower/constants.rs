@@ -150,9 +150,11 @@ impl<'a> Constants<'a> {
     }
 
     /// The number of the float register `offset` past `base`, and the address of its row.
+    ///
+    /// The shader computes the offset, so the sum can be past the largest `i32`.
     fn address(&self, builder: &mut FunctionBuilder, offset: Value, base: u16) -> (Value, Value) {
         let base = builder.i32(base.into());
-        let index = builder.add(offset, base);
+        let index = builder.add_wrapping(offset, base);
         let row = if self.program.def_constants.is_empty() {
             index
         } else {
