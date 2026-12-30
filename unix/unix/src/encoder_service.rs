@@ -78,6 +78,7 @@ impl EncoderService {
         let (prewarm, receiver) = shader_prewarm::spawn(
             context.device_handle,
             config.shader_cache_enable,
+            config.shader_language,
             cache_path.clone(),
         );
         let programs = Arc::new(ProgramRegistry::new(context.vertex_float_rows));

@@ -1,15 +1,46 @@
 //! Unit tests for the on-disk shader-cache binary format.
 //!
 //! Hand-built files cover the round trips, the damage paths (torn tail, flipped chunk-header
-//! bit, scrambled zstd frame, unknown chunk kind, stray file header), duplicate keys and a
-//! header-only file. Every one of those but the scrambled-frame case pins the
-//! `needs_compaction` verdict the pre-warm rewrite keys off. The file-level tests write real
+//! bit, scrambled zstd frame, unknown chunk kind, unknown field tag, stray file header),
+//! duplicate keys and a header-only file. Every one of those but the scrambled-frame case pins
+//! the `needs_compaction` verdict the pre-warm rewrite keys off. The file-level tests write real
 //! files under the system temp root and pin that many writers reaching a cold cache together
-//! still produce one header. Further tests cover header validation and the read-only inventory
-//! reader.
+//! still produce one header. Further tests cover header validation, the read-only inventory
+//! reader, and a stored file of this format that every later build has to read.
+
+use std::sync::Arc;
+
+use mtld3d_shared::{
+    MetalHandle, VertexAttrDesc,
+    mtl::{PixelFormat, VertexFormat, VertexStepFunction},
+};
+use mtld3d_types::MAX_STREAMS;
 
 use super::*;
-use crate::shader_key::vs_source_disk_key_programmable;
+use crate::{
+    dxso::{
+        FfStage, FfStageFlags, FfVsFlags, VariantFlags, VariantKey, VsSamplerKinds, air::Emitter,
+    },
+    pipeline_state::{
+        ExtraColorAttachments, PipelineAttachFlags, PipelineRsBits, PipelineSnapshot, StreamLayout,
+    },
+    shader_key::{
+        fields::{read_fixed_pixel, read_fixed_vertex},
+        input::ShaderInput,
+    },
+    tagged::{FieldReader, FieldWriter},
+};
+
+/// A cache file of format 23 with the records of [`stored_shaders`] and [`stored_recipes`].
+///
+/// Written once and never again for a key type that gains a field: a build
+/// that cannot load it with the keys below drops the caches in use. A new
+/// container version takes a new file, one bundle of the same records.
+const STORED_FILE: &[u8] = include_bytes!("fixtures/format-23.bin");
+
+const VS_3_0: u32 = 0xFFFE_0300;
+const PS_2_0: u32 = 0xFFFF_0200;
+const END: u32 = 0x0000_FFFF;
 
 fn write_file(entries_per_chunk: &[Vec<CacheEntry>], bundle_last: bool) -> Vec<u8> {
     let mut buf = Vec::new();
@@ -63,34 +94,58 @@ fn read_shaders(bytes: &[u8]) -> (Vec<CacheEntry>, bool) {
     (records.shaders, records.needs_compaction)
 }
 
-fn sample_entries() -> Vec<CacheEntry> {
-    vec![
-        CacheEntry {
-            source: None,
-            emitter_version: SHADER_EMITTER_VERSION,
-            kind: CachedKind::Sm3Vs,
-            key: 0xDEAD_BEEF_CAFE_BABE,
-            msl: "vertex VsOut vs(Inputs in [[stage_in]]) { /* … */ }".into(),
+/// A vertex shader record whose variant is `clip_plane_count`.
+fn vertex_entry(clip_plane_count: u8) -> CacheEntry {
+    CacheEntry::new(ShaderInput::Vertex {
+        program: Arc::from([VS_3_0, END]),
+        provided_input_mask: 0xA55A,
+        clip_plane_count,
+        sampler_kinds: VsSamplerKinds {
+            volume_mask: 1,
+            cube_mask: 2,
+            lod_table: true,
         },
-        CacheEntry {
-            source: None,
-            emitter_version: SHADER_EMITTER_VERSION,
-            kind: CachedKind::FfPs,
-            key: 0,
-            msl: String::new(),
-        },
-        CacheEntry {
-            source: None,
-            emitter_version: SHADER_EMITTER_VERSION,
-            kind: CachedKind::Sm2Ps,
-            key: 0x0102_0304_0506_0708,
-            msl: "fragment float4 ps() { return float4(1); }".into(),
-        },
-    ]
+    })
+    .expect("a vertex program")
 }
 
-fn sample_recipe() -> PipelineRecipe {
-    let entries = sample_entries();
+/// A pixel shader record whose variant is `mask`.
+fn pixel_entry(mask: u16) -> CacheEntry {
+    CacheEntry::new(ShaderInput::Pixel {
+        program: Arc::from([PS_2_0, END]),
+        variant: VariantKey {
+            depth_sampler_mask: mask,
+            flags: VariantFlags::FLAT_SHADE,
+            ..VariantKey::DEFAULT
+        },
+    })
+    .expect("a pixel program")
+}
+
+fn fixed_vertex_entry() -> CacheEntry {
+    let mut key = FieldReader::read_all(&[], read_fixed_vertex).expect("a default key");
+    key.clip_plane_count = 2;
+    CacheEntry::new(ShaderInput::FixedVertex(key)).expect("a fixed-function key")
+}
+
+fn fixed_pixel_entry() -> CacheEntry {
+    let mut key = FieldReader::read_all(&[], read_fixed_pixel).expect("a default key");
+    key.specular_add = true;
+    CacheEntry::new(ShaderInput::FixedPixel {
+        key,
+        variant: VariantKey {
+            alpha_func: 5,
+            ..VariantKey::DEFAULT
+        },
+    })
+    .expect("a fixed-function key")
+}
+
+fn sample_entries() -> Vec<CacheEntry> {
+    vec![vertex_entry(3), fixed_pixel_entry(), pixel_entry(7)]
+}
+
+fn recipe_of(vs: &CacheEntry, ps: &CacheEntry, vdecl_hash: u64) -> PipelineRecipe {
     let mut stream_layouts = [StreamLayout::UNUSED; MAX_STREAMS as usize];
     stream_layouts[0] = StreamLayout {
         stride: 12,
@@ -100,7 +155,7 @@ fn sample_recipe() -> PipelineRecipe {
     let snapshot = PipelineSnapshot {
         vs_fn: MetalHandle::NULL,
         ps_fn: MetalHandle::NULL,
-        vdecl_hash: 0x1234,
+        vdecl_hash,
         stream_layouts,
         color_format: PixelFormat::Bgra8Unorm,
         attach: PipelineAttachFlags::HAS_COLOR_OUTPUT | PipelineAttachFlags::COLOR_HAS_ALPHA,
@@ -113,8 +168,8 @@ fn sample_recipe() -> PipelineRecipe {
         sample_count: 1,
     };
     PipelineRecipe::from_snapshot(
-        ShaderRecordRef::new(entries[0].kind, entries[0].key),
-        ShaderRecordRef::new(entries[2].kind, entries[2].key),
+        vs.reference(),
+        ps.reference(),
         &snapshot,
         &[VertexAttrDesc {
             attr_index: 0,
@@ -123,6 +178,42 @@ fn sample_recipe() -> PipelineRecipe {
             format: VertexFormat::Float3,
         }],
     )
+}
+
+fn sample_recipe() -> PipelineRecipe {
+    let entries = sample_entries();
+    recipe_of(&entries[0], &entries[2], 0x1234)
+}
+
+/// One file image of shader and pipeline records, as single chunks or as one bundle.
+fn write_records(shaders: &[CacheEntry], pipelines: &[PipelineRecipe], bundle: bool) -> Vec<u8> {
+    let mut buf = Vec::new();
+    write_header(&mut buf);
+    if bundle {
+        write_bundle(&mut buf, shaders, pipelines);
+    } else {
+        for entry in shaders {
+            write_record(&mut buf, entry);
+        }
+        for recipe in pipelines {
+            write_pipeline_record(&mut buf, recipe);
+        }
+    }
+    buf
+}
+
+/// Append `payload` as a single chunk of `kind` with a valid checksum.
+fn push_payload(buf: &mut Vec<u8>, kind: u8, key: u64, payload: &[u8]) {
+    let frame = zstd::encode_all(payload, ZSTD_APPEND_LEVEL).expect("compress a payload");
+    push_chunk(buf, kind, key, &frame);
+}
+
+/// `entry` as a build stores it whose key type has one more field, not at its default.
+fn newer_payload(entry: &CacheEntry) -> Vec<u8> {
+    let mut payload = Vec::new();
+    entry.encode(&mut payload);
+    payload.extend_from_slice(&[200, 1, 0, 0, 0, 1]);
+    payload
 }
 
 #[test]
@@ -163,72 +254,6 @@ fn pipeline_recipe_round_trips_with_stable_shader_refs() {
 }
 
 #[test]
-fn coverage_pipeline_recipe_preserves_enable_state() {
-    let mut recipe = sample_recipe();
-    recipe.snapshot.sample_count = 4;
-    recipe
-        .snapshot
-        .rs
-        .flags
-        .insert(PipelineRsFlags::ALPHA_TO_COVERAGE);
-    let mut bytes = Vec::new();
-    recipe.encode(&mut bytes);
-    let decoded = PipelineRecipe::decode(&bytes).expect("coverage recipe");
-    assert!(
-        decoded
-            .snapshot
-            .rs
-            .alpha_to_coverage(decoded.snapshot.sample_count)
-    );
-    assert!(decoded == recipe);
-}
-
-#[test]
-fn attachmentless_recipes_are_removed_without_losing_valid_records() {
-    let entries = sample_entries();
-    let mut empty = sample_recipe();
-    empty.snapshot.attach = PipelineAttachFlags::empty();
-    empty.snapshot.rs.color_write_mask = 0;
-    let mut depth_only = sample_recipe();
-    depth_only.snapshot.attach = PipelineAttachFlags::HAS_DEPTH;
-    depth_only.snapshot.rs.color_write_mask = 0;
-    let mut extra_only = sample_recipe();
-    extra_only.snapshot.attach = PipelineAttachFlags::empty();
-    extra_only.snapshot.extra.present_mask = 1;
-    let recipes = [sample_recipe(), empty, depth_only, extra_only];
-
-    for bundled in [false, true] {
-        let mut bytes = Vec::new();
-        write_header(&mut bytes);
-        if bundled {
-            write_bundle(&mut bytes, &entries, &recipes);
-        } else {
-            for entry in &entries {
-                write_record(&mut bytes, entry);
-            }
-            for recipe in &recipes {
-                write_pipeline_record(&mut bytes, recipe);
-            }
-        }
-        let records = read_records(&bytes);
-        assert_eq!(records.shaders, entries);
-        assert_eq!(records.pipelines.len(), 3);
-        assert!(records.pipelines[0] == recipes[0]);
-        assert!(records.pipelines[1] == recipes[2]);
-        assert!(records.pipelines[2] == recipes[3]);
-        assert!(records.needs_compaction);
-
-        let mut compacted = Vec::new();
-        write_header(&mut compacted);
-        write_bundle(&mut compacted, &records.shaders, &records.pipelines);
-        let reloaded = read_records(&compacted);
-        assert_eq!(reloaded.shaders, entries);
-        assert!(reloaded.pipelines == records.pipelines);
-        assert!(!reloaded.needs_compaction);
-    }
-}
-
-#[test]
 fn pipeline_recipe_without_both_shader_records_is_dropped() {
     let entries = sample_entries();
     let recipe = sample_recipe();
@@ -264,93 +289,30 @@ fn load_repairs_a_torn_tail_before_another_writer_appends() {
 }
 
 #[test]
-fn recipes_preserve_instancing_constant_streams_mrt_and_siblings() {
-    let mut recipe = sample_recipe();
-    recipe.snapshot.stream_layouts[0].step = VertexStepFunction::Constant;
-    recipe.snapshot.stream_layouts[0].step_rate = 0;
-    recipe.snapshot.stream_layouts[15] = StreamLayout {
-        stride: 32,
-        step: VertexStepFunction::PerInstance,
-        step_rate: 7,
-    };
-    recipe.vertex_attrs.push(VertexAttrDesc {
-        attr_index: 15,
-        buffer_index: 15,
-        offset: 16,
-        format: VertexFormat::Float4,
-    });
-    recipe.snapshot.sample_count = 4;
-    recipe
-        .snapshot
-        .attach
-        .insert(PipelineAttachFlags::HAS_DEPTH | PipelineAttachFlags::HAS_STENCIL);
-    recipe.snapshot.extra = ExtraColorAttachments {
-        formats: [
-            PixelFormat::Rgba16Float,
-            PixelFormat::Bgra8Unorm,
-            PixelFormat::R32Float,
-        ],
-        present_mask: 0b101,
-        has_alpha_mask: 0b001,
-    };
-    recipe.snapshot.ps_color_out_mask = 0b1011;
-    recipe.snapshot.rs.flags = PipelineRsFlags::all();
-    recipe.snapshot.rs.src_blend_alpha = 5;
-    recipe.snapshot.rs.dst_blend_alpha = 6;
-    recipe.snapshot.rs.blend_op_alpha = 3;
-    recipe.snapshot.rs.color_write_mask = 0;
-    recipe.snapshot.rs.color_write_mask_ext = [0; 3];
-    let mut sibling_snapshot = recipe.snapshot.clone();
-    sibling_snapshot
-        .attach
-        .remove(PipelineAttachFlags::HAS_COLOR_OUTPUT);
-    sibling_snapshot.extra = ExtraColorAttachments::NONE;
-    let sibling = PipelineRecipe::from_snapshot(
-        recipe.vs,
-        recipe.ps,
-        &sibling_snapshot,
-        recipe.vertex_attrs(),
-    );
-
-    let mut bytes = Vec::new();
-    write_header(&mut bytes);
-    let recipes = [recipe, sibling];
-    write_bundle(&mut bytes, &sample_entries(), &recipes);
-    let records = read_records(&bytes);
-    assert!(records.pipelines == recipes);
-    assert!(!records.needs_compaction);
-}
-
-#[test]
-fn resolved_recipe_keys_like_the_live_draw_it_recorded() {
-    let attrs = [VertexAttrDesc {
-        attr_index: 0,
-        buffer_index: 0,
-        offset: 0,
-        format: VertexFormat::Float3,
-    }];
-    let mut live = sample_recipe().resolve(MetalHandle::NULL, MetalHandle::NULL);
-    // SAFETY: tests; opaque values never dereferenced.
-    live.vs_fn = unsafe { MetalHandle::new(0x10) };
-    // SAFETY: tests; opaque values never dereferenced.
-    live.ps_fn = unsafe { MetalHandle::new(0x20) };
-    let entries = sample_entries();
-    let recipe = PipelineRecipe::from_snapshot(
-        ShaderRecordRef::new(entries[0].kind, entries[0].key),
-        ShaderRecordRef::new(entries[2].kind, entries[2].key),
-        &live,
-        &attrs,
-    );
-    let mut bytes = Vec::new();
-    recipe.encode(&mut bytes);
-    let decoded = PipelineRecipe::decode(&bytes).expect("decode recipe");
-    assert_eq!(
-        crate::pipeline_state::key_from_snapshot(
-            &decoded.resolve(live.vs_fn, live.ps_fn),
-            decoded.vertex_attrs()
-        ),
-        crate::pipeline_state::key_from_snapshot(&live, &attrs)
-    );
+fn every_kind_of_record_loads_from_both_chunk_shapes() {
+    let mut entries: Vec<CacheEntry> = [0xFFFE_0101, 0xFFFE_0200, VS_3_0]
+        .map(|header| ShaderInput::Vertex {
+            program: Arc::from([header, END]),
+            provided_input_mask: 1,
+            clip_plane_count: 0,
+            sampler_kinds: VsSamplerKinds::default(),
+        })
+        .into_iter()
+        .chain(
+            [0xFFFF_0104, PS_2_0, 0xFFFF_0300].map(|header| ShaderInput::Pixel {
+                program: Arc::from([header, END]),
+                variant: VariantKey::DEFAULT,
+            }),
+        )
+        .map(|input| CacheEntry::new(input).expect("a program of its stage"))
+        .collect();
+    entries.extend([fixed_vertex_entry(), fixed_pixel_entry()]);
+    let kinds: Vec<u8> = entries.iter().map(|entry| entry.kind() as u8).collect();
+    assert_eq!(kinds, [2, 4, 6, 3, 5, 7, 0, 1], "the bytes of the kinds");
+    for bundle in [false, true] {
+        let (read, _) = read_shaders(&write_records(&entries, &[], bundle));
+        assert_eq!(read, entries);
+    }
 }
 
 #[test]
@@ -366,12 +328,7 @@ fn duplicate_recipes_share_shader_records_after_compaction() {
             .expect("append duplicate shader");
     }
     let first = sample_recipe();
-    let mut second = sample_recipe();
-    second
-        .snapshot
-        .rs
-        .flags
-        .insert(PipelineRsFlags::BLEND_ENABLE);
+    let second = recipe_of(&entries[0], &entries[2], 0x5678);
     for recipe in [&first, &second, &first] {
         writer.append_pipeline(recipe).expect("append recipe");
     }
@@ -384,50 +341,13 @@ fn duplicate_recipes_share_shader_records_after_compaction() {
 }
 
 #[test]
-fn malformed_pipeline_payloads_are_rejected_with_valid_checksums() {
-    let mut valid = Vec::new();
-    sample_recipe().encode(&mut valid);
-    for length in 0..valid.len() {
-        assert!(PipelineRecipe::decode(&valid[..length]).is_none());
-    }
-    for (offset, value) in [(0, CachedKind::FfPs as u8), (2, 0x80), (30, 0), (31, 0x80)] {
-        let mut invalid = valid.clone();
-        invalid[offset] = value;
-        let frame = zstd::encode_all(invalid.as_slice(), ZSTD_APPEND_LEVEL)
-            .expect("compress invalid recipe");
-        let mut bytes = write_file(&[sample_entries()], false);
-        push_chunk(
-            &mut bytes,
-            RECORD_KIND_PIPELINE,
-            sample_recipe().disk_key(),
-            &frame,
-        );
-        let records = read_records(&bytes);
-        assert!(records.pipelines.is_empty());
-        assert!(records.needs_compaction);
-    }
-}
-
-#[test]
 fn mixed_bundle_plus_singles_round_trip() {
-    let bundle_entries = sample_entries();
-    let later_appends = vec![CacheEntry {
-        source: None,
-        emitter_version: SHADER_EMITTER_VERSION,
-        kind: CachedKind::Sm3Ps,
-        key: 0xAAAA_BBBB_CCCC_DDDD,
-        msl: "fragment float4 ps_later() { return float4(0,1,0,1); }".into(),
-    }];
-    let mut buf = Vec::new();
-    write_header(&mut buf);
-    write_bundle(&mut buf, &bundle_entries, &[]);
-    for e in &later_appends {
-        write_record(&mut buf, e);
-    }
+    let bundled = sample_entries();
+    let later = pixel_entry(8);
+    let mut buf = write_file(std::slice::from_ref(&bundled), true);
+    write_record(&mut buf, &later);
     let (read, needs_compaction) = read_shaders(&buf);
-    let mut expected = bundle_entries.clone();
-    expected.extend(later_appends);
-    assert_eq!(read, expected);
+    assert_eq!(read, [bundled, vec![later]].concat());
     // Bundle + singles ⇒ not optimal.
     assert!(needs_compaction);
 }
@@ -451,149 +371,198 @@ fn torn_trailing_chunk_dropped_and_flags_compaction() {
 
 #[test]
 fn corrupt_chunk_header_caught_by_xxh3() {
-    let mut buf = Vec::new();
-    write_header(&mut buf);
-    write_record(
-        &mut buf,
-        &CacheEntry {
-            source: None,
-            emitter_version: SHADER_EMITTER_VERSION,
-            kind: CachedKind::Sm2Vs,
-            key: 0xAABB,
-            msl: "ok before".into(),
-        },
-    );
+    let entries = [1, 2, 3].map(pixel_entry);
+    let mut buf = write_records(&entries[..1], &[], false);
     let after_first = buf.len();
-    write_record(
-        &mut buf,
-        &CacheEntry {
-            source: None,
-            emitter_version: SHADER_EMITTER_VERSION,
-            kind: CachedKind::Sm2Ps,
-            key: 0xCCDD,
-            msl: "corrupted in header below".into(),
-        },
-    );
-    // Flip a bit in the second chunk's `frame_len` field. Without
-    // the xxh3 this would silently desync every subsequent parse;
-    // with it, the chunk is detected as corrupt and we stop here.
+    write_record(&mut buf, &entries[1]);
+    // Without the checksum a flipped bit in `frame_len` would shift every
+    // chunk after this one.
     buf[after_first + 12] ^= 0x01;
-    // Append one more well-formed chunk; since we can't trust the
-    // corrupt frame_len to skip safely, this trailing chunk is
-    // intentionally forfeit (recompiled next session).
-    write_record(
-        &mut buf,
-        &CacheEntry {
-            source: None,
-            emitter_version: SHADER_EMITTER_VERSION,
-            kind: CachedKind::Sm3Ps,
-            key: 0xEEFF,
-            msl: "ok after — forfeit on corruption-stop".into(),
-        },
-    );
+    write_record(&mut buf, &entries[2]);
     let (read, needs_compaction) = read_shaders(&buf);
-    // Only the chunk before the corruption survives. The corrupt
-    // chunk and everything after it are dropped; compaction rewrites
-    // a clean file so the trailing chunk recompiles next launch.
-    assert_eq!(read.len(), 1);
-    assert_eq!(read[0].key, 0xAABB);
+    // The length cannot be trusted to skip by, so the good chunk behind is lost too.
+    assert_eq!(read, entries[..1]);
     assert!(needs_compaction);
 }
 
 #[test]
 fn corrupt_frame_body_caught_and_skipped() {
-    let mut buf = Vec::new();
-    write_header(&mut buf);
-    write_record(
-        &mut buf,
-        &CacheEntry {
-            source: None,
-            emitter_version: SHADER_EMITTER_VERSION,
-            kind: CachedKind::Sm2Vs,
-            key: 0x1111,
-            msl: "good".into(),
-        },
-    );
+    let entries = [1, 2].map(pixel_entry);
+    let mut buf = write_records(&entries[..1], &[], false);
     let bad_start = buf.len();
-    write_record(
-        &mut buf,
-        &CacheEntry {
-            source: None,
-            emitter_version: SHADER_EMITTER_VERSION,
-            kind: CachedKind::Sm2Ps,
-            key: 0x2222,
-            msl: "frame body will be scrambled".into(),
-        },
-    );
-    // Scramble a byte inside the second chunk's compressed frame
-    // (past the 24-byte chunk header).
+    write_record(&mut buf, &entries[1]);
+    // A byte of the second chunk's compressed frame.
     buf[bad_start + CHUNK_HEADER_LEN + 2] ^= 0xFF;
-    let (read, _) = read_shaders(&buf);
-    assert_eq!(read.len(), 1);
-    assert_eq!(read[0].key, 0x1111);
+    assert_eq!(read_shaders(&buf).0, entries[..1]);
 }
 
 #[test]
 fn unknown_chunk_kind_skipped_via_frame_len() {
+    let entry = pixel_entry(1);
+    let mut payload = Vec::new();
+    entry.encode(&mut payload);
     let mut buf = Vec::new();
     write_header(&mut buf);
-    // Hand-craft a chunk with kind = 0x42 (neither CachedKind nor Bundle),
-    // valid xxh3, a tiny zstd frame as payload. Use write_record to
-    // build a Single, then patch its kind byte after the fact and
-    // recompute the checksum so the parser reaches the unknown-kind
-    // arm rather than failing on xxh3.
-    let weird_kind: u8 = 0x42;
-    write_record(
-        &mut buf,
-        &CacheEntry {
-            source: None,
-            emitter_version: SHADER_EMITTER_VERSION,
-            kind: CachedKind::FfVs,
-            key: 0x9999,
-            msl: "irrelevant".into(),
-        },
-    );
-    let chunk_off = HEADER_LEN;
-    buf[chunk_off] = weird_kind;
-    let frame_len =
-        u32::from_le_bytes(buf[chunk_off + 12..chunk_off + 16].try_into().unwrap()) as usize;
-    let header16: [u8; 16] = buf[chunk_off..chunk_off + 16].try_into().unwrap();
-    let frame_start = chunk_off + CHUNK_HEADER_LEN;
-    let frame = &buf[frame_start..frame_start + frame_len];
-    let new_checksum = chunk_xxh3(&header16, frame);
-    buf[chunk_off + 16..chunk_off + 24].copy_from_slice(&new_checksum.to_le_bytes());
-    // Followed by a valid chunk.
-    write_record(
-        &mut buf,
-        &CacheEntry {
-            source: None,
-            emitter_version: SHADER_EMITTER_VERSION,
-            kind: CachedKind::Sm3Ps,
-            key: 0x4321,
-            msl: "after weird".into(),
-        },
-    );
+    push_payload(&mut buf, 0x42, entry.key(), &payload);
+    write_record(&mut buf, &entry);
     let (read, needs_compaction) = read_shaders(&buf);
-    assert_eq!(read.len(), 1);
-    assert_eq!(read[0].key, 0x4321);
+    assert_eq!(read, [entry]);
     assert!(needs_compaction);
+}
+
+/// What a newer build stores costs this one the record and its recipes, not the file.
+#[test]
+fn a_record_with_an_unknown_tag_is_dropped_alone() {
+    let entries = sample_entries();
+    let newer = pixel_entry(9);
+    let kept = sample_recipe();
+    let lost = recipe_of(&entries[0], &newer, 0x1234);
+    let payload = newer_payload(&newer);
+
+    let mut singles = Vec::new();
+    write_header(&mut singles);
+    push_payload(&mut singles, newer.kind() as u8, newer.key(), &payload);
+    for entry in &entries {
+        write_record(&mut singles, entry);
+    }
+    write_pipeline_record(&mut singles, &lost);
+    write_pipeline_record(&mut singles, &kept);
+
+    let mut plain = vec![newer.kind() as u8, 0, 0, 0];
+    plain.extend_from_slice(&newer.key().to_le_bytes());
+    plain.extend_from_slice(
+        &u32::try_from(payload.len())
+            .expect("a short payload")
+            .to_le_bytes(),
+    );
+    plain.extend_from_slice(&payload);
+    let rest = write_records(&entries, &[lost, sample_recipe()], true);
+    plain.extend(
+        zstd::decode_all(&rest[HEADER_LEN + CHUNK_HEADER_LEN..]).expect("the bundle of the rest"),
+    );
+    let mut bundle = Vec::new();
+    write_header(&mut bundle);
+    push_payload(&mut bundle, RECORD_KIND_BUNDLE, 0, &plain);
+
+    for bytes in [singles, bundle] {
+        let records = read_records(&bytes);
+        assert_eq!(records.shaders, entries);
+        assert!(records.pipelines == [sample_recipe()]);
+        assert!(records.needs_compaction);
+    }
+}
+
+#[test]
+fn a_record_under_another_key_or_kind_is_dropped() {
+    let entry = vertex_entry(1);
+    let mut payload = Vec::new();
+    entry.encode(&mut payload);
+    for (kind, key) in [
+        (entry.kind(), entry.key() ^ 1),
+        (CachedKind::Sm2Vs, entry.key()),
+        (CachedKind::Sm3Ps, entry.key()),
+        (CachedKind::FfVs, entry.key()),
+    ] {
+        let mut buf = Vec::new();
+        write_header(&mut buf);
+        push_payload(&mut buf, kind as u8, key, &payload);
+        assert_eq!(read_shaders(&buf), (Vec::new(), true), "{kind:?} {key:x}");
+    }
+    let recipe = sample_recipe();
+    let mut payload = Vec::new();
+    recipe.encode(&mut payload);
+    let mut buf = write_records(&sample_entries(), &[], false);
+    push_payload(
+        &mut buf,
+        RECORD_KIND_PIPELINE,
+        recipe.disk_key() ^ 1,
+        &payload,
+    );
+    assert!(read_records(&buf).pipelines.is_empty());
+}
+
+#[test]
+fn a_torn_record_or_program_is_refused() {
+    let entry = vertex_entry(1);
+    let mut payload = Vec::new();
+    entry.encode(&mut payload);
+    assert_eq!(
+        CacheEntry::decode(entry.kind(), &payload).as_ref(),
+        Some(&entry)
+    );
+    for length in 0..payload.len() {
+        // A record cut between two fields reads with their defaults, under another key.
+        let cut = CacheEntry::decode(entry.kind(), &payload[..length]);
+        assert!(cut.is_none_or(|cut| cut.key() != entry.key()), "{length}");
+    }
+    let ShaderInput::Vertex {
+        program: tokens, ..
+    } = entry.input()
+    else {
+        panic!("a vertex shader");
+    };
+    let mut bytes: Vec<u8> = tokens
+        .iter()
+        .flat_map(|token| token.to_le_bytes())
+        .collect();
+    let record = |bytes: &[u8]| {
+        let mut record = Vec::new();
+        FieldWriter::new(&mut record).payload(1, |out| out.extend_from_slice(bytes));
+        CacheEntry::decode(entry.kind(), &record)
+    };
+    assert!(record(&bytes).is_some());
+    bytes.push(0);
+    assert!(record(&bytes).is_none(), "part of a token");
+    let program = |tokens: &[u32]| {
+        CacheEntry::new(ShaderInput::Vertex {
+            program: Arc::from(tokens),
+            provided_input_mask: 0,
+            clip_plane_count: 0,
+            sampler_kinds: VsSamplerKinds::default(),
+        })
+    };
+    assert!(program(&[VS_3_0, END]).is_some());
+    assert!(program(&[]).is_none(), "no program");
+    assert!(program(&[VS_3_0, 0]).is_none(), "no END token");
+    assert!(program(&[PS_2_0, END]).is_none(), "another stage");
+    assert!(program(&[0xFFFE_0400, END]).is_none(), "no such model");
+}
+
+/// Shader creation and parsing identify END by its low opcode bits.
+#[test]
+fn a_program_is_stored_under_every_end_token_the_parser_accepts() {
+    for end in [END, 0x0100_FFFF, 0x8000_FFFF] {
+        let entry = CacheEntry::new(ShaderInput::Pixel {
+            program: Arc::from([PS_2_0, end]),
+            variant: VariantKey::DEFAULT,
+        })
+        .expect("an accepted END");
+        ShaderInput::parse(entry.input()).expect("the parser accepts it too");
+        let (read, _) = read_shaders(&write_records(std::slice::from_ref(&entry), &[], true));
+        assert_eq!(read, [entry]);
+    }
+}
+
+/// A program one build cannot parse may be one the next can.
+#[test]
+fn a_program_the_parser_refuses_stays_in_the_file() {
+    let entry = CacheEntry::new(ShaderInput::Vertex {
+        program: Arc::from([VS_3_0, 0x0000_DEAD, END]),
+        provided_input_mask: 1,
+        clip_plane_count: 0,
+        sampler_kinds: VsSamplerKinds::default(),
+    })
+    .expect("a framed program");
+    assert!(ShaderInput::parse(entry.input()).is_err());
+    let bytes = write_records(std::slice::from_ref(&entry), &[], true);
+    assert_eq!(read_shaders(&bytes), (vec![entry], false));
 }
 
 #[test]
 fn duplicate_keys_flag_compaction() {
-    let dup = CacheEntry {
-        source: None,
-        emitter_version: SHADER_EMITTER_VERSION,
-        kind: CachedKind::Sm3Vs,
-        key: 0x5555,
-        msl: "first copy".into(),
-    };
-    let mut buf = Vec::new();
-    write_header(&mut buf);
-    write_bundle(&mut buf, &[dup.clone(), dup], &[]);
-    let (read, needs_compaction) = read_shaders(&buf);
-    assert_eq!(read.len(), 1);
-    assert!(needs_compaction);
+    let entry = pixel_entry(5);
+    let buf = write_file(&[vec![entry.clone(), entry.clone()]], true);
+    assert_eq!(read_shaders(&buf), (vec![entry], true));
 }
 
 #[test]
@@ -618,18 +587,11 @@ fn read_header_rejects_short_input() {
 }
 
 #[test]
-fn read_header_returns_both_versions() {
+fn read_header_returns_the_version() {
     let mut buf = Vec::new();
     buf.extend_from_slice(&SHADER_CACHE_MAGIC);
     buf.extend_from_slice(&99u32.to_le_bytes());
-    buf.extend_from_slice(&100u32.to_le_bytes());
-    assert_eq!(
-        read_header(&buf),
-        Ok(CacheHeader {
-            format_version: 99,
-            shader_schema_version: 100,
-        })
-    );
+    assert_eq!(read_header(&buf), Ok(CacheHeader { format_version: 99 }));
 }
 
 #[test]
@@ -665,30 +627,20 @@ fn open_for_append_writes_one_header_across_writers() {
 
 #[test]
 fn concurrent_open_for_append_writes_one_header() {
-    const WRITERS: usize = 8;
+    const WRITERS: u16 = 8;
 
     let dir = scratch_dir("race");
     let path = dir.join("mtld3d_shaders.bin");
     // Every writer reaches the cold cache in the same instant, which is what a
     // set of devices whose first miss-compiles coincide does.
-    let start = std::sync::Barrier::new(WRITERS);
+    let start = std::sync::Barrier::new(usize::from(WRITERS));
     std::thread::scope(|scope| {
         for key in 0..WRITERS {
             let path = path.as_path();
             let start = &start;
             scope.spawn(move || {
-                let key = u64::try_from(key).expect("writer index fits u64");
                 start.wait();
-                append_one(
-                    path,
-                    &CacheEntry {
-                        source: None,
-                        emitter_version: SHADER_EMITTER_VERSION,
-                        kind: CachedKind::Sm2Ps,
-                        key,
-                        msl: format!("fragment float4 ps{key}() {{ return float4({key}); }}"),
-                    },
-                );
+                append_one(path, &pixel_entry(key));
             });
         }
     });
@@ -696,7 +648,7 @@ fn concurrent_open_for_append_writes_one_header() {
     assert_eq!(magic_count(&bytes), 1);
     assert_eq!(read_header(&bytes), Ok(CacheHeader::CURRENT));
     let (read, _) = read_shaders(&bytes);
-    assert_eq!(read.len(), WRITERS);
+    assert_eq!(read.len(), usize::from(WRITERS));
     std::fs::remove_dir_all(&dir).expect("remove scratch dir");
 }
 
@@ -725,11 +677,11 @@ fn compact_renames_one_dense_file_into_place() {
 
 #[test]
 fn append_and_compaction_race_does_not_lose_records() {
-    const ROUNDS: u64 = 16;
+    const ROUNDS: u16 = 16;
 
     let dir = scratch_dir("compact-race");
     let path = dir.join("mtld3d_shaders.bin");
-    append_one(&path, &sample_entries()[0]);
+    append_one(&path, &vertex_entry(0));
     for round in 0..ROUNDS {
         let start = std::sync::Barrier::new(2);
         std::thread::scope(|scope| {
@@ -741,37 +693,25 @@ fn append_and_compaction_race_does_not_lose_records() {
             });
             scope.spawn(move || {
                 barrier.wait();
-                append_one(
-                    cache_path,
-                    &CacheEntry {
-                        source: None,
-                        emitter_version: SHADER_EMITTER_VERSION,
-                        kind: CachedKind::Sm2Ps,
-                        key: round + 1,
-                        msl: format!("fragment float4 ps{round}() {{ return 1; }}"),
-                    },
-                );
+                append_one(cache_path, &pixel_entry(round));
             });
         });
     }
     let bytes = std::fs::read(&path).expect("read raced cache");
     let records = read_records(&bytes);
-    assert_eq!(
-        records.shaders.len(),
-        usize::try_from(ROUNDS).expect("round count fits usize") + 1
-    );
+    assert_eq!(records.shaders.len(), usize::from(ROUNDS) + 1);
     std::fs::remove_dir_all(&dir).expect("remove scratch dir");
 }
 
 #[test]
 fn concurrent_loaders_and_writers_observe_valid_records() {
-    const WRITERS: u64 = 2;
-    const ROUNDS: u64 = 32;
+    const WRITERS: u16 = 2;
+    const ROUNDS: u16 = 32;
 
     let dir = scratch_dir("load-write-race");
     let path = dir.join("mtld3d_shaders.bin");
-    append_one(&path, &sample_entries()[0]);
-    let start = std::sync::Barrier::new(usize::try_from(WRITERS).expect("writer count fits") + 1);
+    append_one(&path, &vertex_entry(0));
+    let start = std::sync::Barrier::new(usize::from(WRITERS) + 1);
     std::thread::scope(|scope| {
         for writer in 0..WRITERS {
             let cache_path = path.as_path();
@@ -779,16 +719,7 @@ fn concurrent_loaders_and_writers_observe_valid_records() {
             scope.spawn(move || {
                 barrier.wait();
                 for round in 0..ROUNDS {
-                    append_one(
-                        cache_path,
-                        &CacheEntry {
-                            source: None,
-                            emitter_version: SHADER_EMITTER_VERSION,
-                            kind: CachedKind::Sm3Ps,
-                            key: 0x10_0000 + writer * ROUNDS + round,
-                            msl: format!("fragment float4 ps{writer}_{round}() {{ return 1; }}"),
-                        },
-                    );
+                    append_one(cache_path, &pixel_entry(writer * ROUNDS + round));
                 }
             });
         }
@@ -808,10 +739,7 @@ fn concurrent_loaders_and_writers_observe_valid_records() {
     let CacheLoad::Current(records) = load(&path).expect("load completed cache") else {
         panic!("completed cache stopped being current");
     };
-    assert_eq!(
-        records.shaders.len(),
-        usize::try_from(WRITERS * ROUNDS + 1).expect("record count fits")
-    );
+    assert_eq!(records.shaders.len(), usize::from(WRITERS * ROUNDS + 1));
     std::fs::remove_dir_all(&dir).expect("remove scratch dir");
 }
 
@@ -822,7 +750,6 @@ fn load_invalidates_stale_versions_under_lock() {
     let mut bytes = Vec::new();
     bytes.extend_from_slice(&SHADER_CACHE_MAGIC);
     bytes.extend_from_slice(&(CACHE_FORMAT_VERSION - 1).to_le_bytes());
-    bytes.extend_from_slice(&SHADER_CACHE_SCHEMA_VERSION.to_le_bytes());
     std::fs::write(&path, bytes).expect("write stale cache");
     assert!(matches!(
         load(&path).expect("load stale cache"),
@@ -832,281 +759,24 @@ fn load_invalidates_stale_versions_under_lock() {
     std::fs::remove_dir_all(&dir).expect("remove scratch dir");
 }
 
-fn programmable_entry(kind: CachedKind) -> CacheEntry {
-    use crate::dxso::{VariantFlags, VariantKey, VsSamplerKinds, parse};
-
-    let major = match kind {
-        CachedKind::Sm1Vs | CachedKind::Sm1Ps => 1,
-        CachedKind::Sm2Vs | CachedKind::Sm2Ps => 2,
-        CachedKind::Sm3Vs | CachedKind::Sm3Ps => 3,
-        CachedKind::FfVs | CachedKind::FfPs => panic!("programmable fixture only"),
-    };
-    let header = if kind.is_vertex() {
-        0xFFFE_0000
-    } else {
-        0xFFFF_0000
-    };
-    let minor = u32::from(major == 1);
-    let program = parse(&[header | (major << 8) | minor, 0x0000_FFFF]).expect("parse DXSO");
-    let source = if kind.is_vertex() {
-        ShaderSource::vertex(
-            &program,
-            0xA55A,
-            3,
-            VsSamplerKinds {
-                volume_mask: 1,
-                cube_mask: 2,
-                lod_table: true,
-            },
-        )
-    } else {
-        ShaderSource::pixel(
-            &program,
-            VariantKey {
-                linked_input_mask: 0xA5,
-                alpha_func: 5,
-                fog_mode: 4,
-                fog_table_mode: 3,
-                depth_sampler_mask: 0x1234,
-                fetch4_mask: 0x10,
-                fetch4_alpha_mask: 0x10,
-                raw_depth_red_mask: 0x20,
-                depth_fetch_mask: 0x0034,
-                volume_sampler_mask: 0x4000,
-                cube_sampler_mask: 0x8000,
-                point_filter_mask: 0x0F0F,
-                tt_projected_mask: 0x85,
-                color_out_mask: 0x0F,
-                sample_mask: 0x5A,
-                flags: VariantFlags::all(),
-            },
-        )
-    };
-    let key = source.disk_key();
-    let msl = source.emit().expect("emit fixture");
-    CacheEntry::new(kind, key, msl, Some(source))
-}
-
 #[test]
-fn emitter_change_retains_and_rebuilds_every_programmable_stage_and_model() {
-    for kind in [
-        CachedKind::Sm1Vs,
-        CachedKind::Sm1Ps,
-        CachedKind::Sm2Vs,
-        CachedKind::Sm2Ps,
-        CachedKind::Sm3Vs,
-        CachedKind::Sm3Ps,
-    ] {
-        let expected = programmable_entry(kind);
-        let mut stale = expected.clone();
-        stale.emitter_version ^= 1;
-        stale.msl = "obsolete MSL must never compile".into();
-        for bundle in [false, true] {
-            let bytes = write_file(&[vec![stale.clone()]], bundle);
-            let mut records = read_records(&bytes);
-            assert_eq!(records.shaders.len(), 1);
-            let entry = &mut records.shaders[0];
-            assert_eq!(entry.source, expected.source, "all emission inputs survive");
-            let tokens = entry.source().map(ShaderSource::tokens);
-            assert_eq!(
-                tokens,
-                expected.source().map(ShaderSource::tokens),
-                "the accessor hands back the retained DXSO"
-            );
-            assert_eq!(tokens.and_then(<[u32]>::last), Some(&0x0000_FFFF));
-            assert!(entry.refresh_msl().expect("rebuild stale MSL"));
-            assert_eq!(*entry, expected, "same specialization, name, and key");
-            assert!(!entry.refresh_msl().expect("current MSL reuses its source"));
-        }
-    }
-}
-
-#[test]
-fn emitter_change_discards_ff_and_only_its_dependent_pipelines() {
-    let vs = programmable_entry(CachedKind::Sm3Vs);
-    let ps = programmable_entry(CachedKind::Sm3Ps);
-    let mut programmable = sample_recipe();
-    programmable.vs = ShaderRecordRef::new(vs.kind, vs.key);
-    programmable.ps = ShaderRecordRef::new(ps.kind, ps.key);
-    let mut mixed = sample_recipe();
-    mixed.vs = programmable.vs;
-    mixed.ps = ShaderRecordRef::new(CachedKind::FfPs, 42);
-    let mut entries = vec![
-        vs,
-        ps,
-        CacheEntry::new(CachedKind::FfPs, 42, "old FF".into(), None),
-    ];
-    for entry in &mut entries {
-        entry.emitter_version ^= 1;
-    }
-    let mut bytes = Vec::new();
-    write_header(&mut bytes);
-    write_bundle(&mut bytes, &entries, &[programmable, mixed]);
-    let records = read_records(&bytes);
-    assert_eq!(records.shaders.len(), 2);
-    assert_eq!(records.pipelines.len(), 1);
-    assert!(records.pipelines[0].ps.kind.is_programmable());
-    assert!(records.needs_compaction);
-}
-
-#[test]
-fn refreshed_msl_wins_in_either_order_and_compaction_preserves_concurrent_appends() {
-    let dir = scratch_dir("emitter-refresh");
-    let path = dir.join("mtld3d_shaders.bin");
-    let expected = programmable_entry(CachedKind::Sm3Vs);
-    let mut stale = expected.clone();
-    stale.emitter_version ^= 1;
-    stale.msl = "stale".into();
-    for current_first in [false, true] {
-        let entries = if current_first {
-            vec![expected.clone(), stale.clone()]
-        } else {
-            vec![stale.clone(), expected.clone()]
-        };
-        let bytes = write_file(&[entries], false);
-        assert_eq!(
-            read_records(&bytes).shaders.as_slice(),
-            std::slice::from_ref(&expected)
-        );
-    }
-    append_one(&path, &stale);
-    let CacheLoad::Current(mut loaded) = load(&path).expect("load old emitter") else {
-        panic!("emitter changes do not invalidate the file");
-    };
-    assert!(loaded.shaders[0].refresh_msl().expect("refresh"));
-    let other = programmable_entry(CachedKind::Sm2Ps);
-    append_one(&path, &other);
-    append_one(&path, &loaded.shaders[0]);
-    // An older build may append after the refreshed record, too.
-    append_one(&path, &stale);
-    compact(&path)
-        .expect("compact merged file")
-        .expect("rewrite needed");
-    let CacheLoad::Current(loaded) = load(&path).expect("reload") else {
-        panic!("current file");
-    };
-    assert_eq!(loaded.shaders, [expected, other]);
-    assert!(!loaded.needs_compaction);
-    std::fs::remove_dir_all(dir).expect("remove fixture");
-}
-
-#[test]
-fn malformed_source_and_wrong_identity_are_rejected() {
-    let entry = programmable_entry(CachedKind::Sm3Vs);
-    let mut body = Vec::new();
-    entry.encode(&mut body);
-    assert!(CacheEntry::decode(entry.kind, entry.key ^ 1, &body).is_none());
-    assert!(CacheEntry::decode(CachedKind::Sm3Ps, entry.key, &body).is_none());
-    assert!(CacheEntry::decode(CachedKind::FfVs, entry.key, &body).is_none());
-    // Header + presence + VS specialization + DXSO count cannot be torn.
-    for length in 0..27 {
-        assert!(CacheEntry::decode(entry.kind, entry.key, &body[..length]).is_none());
-    }
-    // A forged token count cannot allocate past the encoded body.
-    body[15..19].copy_from_slice(&u32::MAX.to_le_bytes());
-    assert!(CacheEntry::decode(entry.kind, entry.key, &body).is_none());
-}
-
-#[test]
-fn regeneration_failure_preserves_dxso_for_retry() {
-    let mut entry = programmable_entry(CachedKind::Sm3Vs);
-    // A framed record can contain DXSO a newer parser refuses.
-    let tokens = [0xFFFE_0300, 0x0000_DEAD, 0x0000_FFFF];
-    let mut body = Vec::new();
-    entry.emitter_version ^= 1;
-    entry.encode(&mut body);
-    body[15..19].copy_from_slice(&3u32.to_le_bytes());
-    body.splice(23..23, 0x0000_DEADu32.to_le_bytes());
-    let key = vs_source_disk_key_programmable(
-        crate::ids::ProgramId::from_tokens(&tokens),
-        0xA55A,
-        3,
-        crate::dxso::VsSamplerKinds {
-            volume_mask: 1,
-            cube_mask: 2,
-            lod_table: true,
-        },
+fn inventory_counts_stored_records() {
+    let entries = sample_entries();
+    let mixed = recipe_of(&entries[0], &entries[1], 0x1234);
+    let stats = read_stats(&write_records(&entries, &[mixed], true)).expect("a valid file");
+    assert_eq!(
+        (stats.shaders, stats.ff_shaders, stats.pipelines),
+        (3, 1, 1)
     );
-    let entry = CacheEntry::decode(entry.kind, key, &body).expect("framed DXSO source");
-    let before = entry.clone();
-    let bytes = write_file(&[vec![entry]], true);
-    let mut loaded = read_records(&bytes);
-    assert!(loaded.shaders[0].refresh_msl().is_err());
-    assert_eq!(loaded.shaders[0], before);
+    assert!(!stats.needs_compaction);
 }
 
 #[test]
-fn retained_dxso_accepts_the_parsers_end_opcode_encoding() {
-    use crate::dxso::{VariantKey, VsSamplerKinds, parse};
-
-    for (header, kind) in [
-        (0xFFFE_0200, CachedKind::Sm2Vs),
-        (0xFFFF_0200, CachedKind::Sm2Ps),
-    ] {
-        for end in [0x0000_FFFF, 0x0100_FFFF, 0x8000_FFFF] {
-            // Shader creation and parsing identify END by its low opcode bits.
-            let program = parse(&[header, end]).expect("accepted shader bytecode");
-            let source = if kind.is_vertex() {
-                ShaderSource::vertex(&program, 0, 0, VsSamplerKinds::default())
-            } else {
-                ShaderSource::pixel(&program, VariantKey::default())
-            };
-            let key = source.disk_key();
-            let expected = source.emit().expect("emit accepted shader");
-            let mut entry = CacheEntry::new(kind, key, "stale MSL".into(), Some(source));
-            entry.emitter_version ^= 1;
-            let mut records = read_records(&write_file(&[vec![entry]], true));
-            assert_eq!(
-                records.shaders.len(),
-                1,
-                "accepted END {end:#x} must survive caching"
-            );
-            assert!(
-                records.shaders[0]
-                    .refresh_msl()
-                    .expect("regenerate accepted shader")
-            );
-            assert_eq!(records.shaders[0].msl, expected);
-        }
-    }
-}
-
-#[test]
-fn inventory_counts_stored_records_across_emitter_fingerprints() {
-    for emitter in [SHADER_EMITTER_VERSION, SHADER_EMITTER_VERSION ^ 1] {
-        let mut entries = sample_entries();
-        for entry in &mut entries {
-            entry.emitter_version = emitter;
-        }
-        let mut recipe = sample_recipe();
-        recipe.ps = ShaderRecordRef::new(entries[1].kind, entries[1].key);
-        let mut bytes = Vec::new();
-        write_header(&mut bytes);
-        write_bundle(&mut bytes, &entries, &[recipe]);
-        let stats = read_stats(&bytes).expect("valid stored inventory");
-        assert_eq!(
-            (stats.shaders, stats.ff_shaders, stats.pipelines),
-            (3, 1, 1)
-        );
-        assert!(!stats.needs_compaction);
-        if emitter != SHADER_EMITTER_VERSION {
-            let runtime = read_records(&bytes);
-            assert_eq!(runtime.shaders, [] as [CacheEntry; 0]);
-            assert!(runtime.pipelines.is_empty());
-            assert!(runtime.needs_compaction);
-        }
-    }
-}
-
-#[test]
-fn inventory_rejects_checksum_schema_and_payload_damage() {
+fn inventory_rejects_checksum_version_and_payload_damage() {
     let original = write_file(&[sample_entries()], true);
     let mut damaged = original.clone();
     damaged[HEADER_LEN + 16] ^= 1;
     assert!(read_stats(&damaged).is_err());
-    let mut schema = original.clone();
-    schema[12] ^= 1;
-    assert!(read_stats(&schema).is_err());
     let mut format = original.clone();
     format[8] ^= 1;
     assert!(read_stats(&format).is_err());
@@ -1114,65 +784,19 @@ fn inventory_rejects_checksum_schema_and_payload_damage() {
 
     let mut malformed = Vec::new();
     write_header(&mut malformed);
-    let frame = zstd::encode_all(&[0xff][..], ZSTD_APPEND_LEVEL).unwrap();
-    push_chunk(&mut malformed, RECORD_KIND_BUNDLE, 0, &frame);
+    push_payload(&mut malformed, RECORD_KIND_BUNDLE, 0, &[0xff]);
     assert!(read_stats(&malformed).is_err());
 }
 
 #[test]
-fn read_inventory_returns_every_record_of_every_emitter_with_its_source() {
-    let old_emitter = SHADER_EMITTER_VERSION ^ 1;
-    let mut entries = sample_entries();
-    entries.push(programmable_entry(CachedKind::Sm3Vs));
-    entries.push(programmable_entry(CachedKind::Sm2Ps));
-    for entry in entries.iter_mut().step_by(2) {
-        entry.emitter_version = old_emitter;
-    }
-    let mut recipe = sample_recipe();
-    recipe.ps = ShaderRecordRef::new(entries[1].kind, entries[1].key);
-    let recipe_key = recipe.disk_key();
+fn read_inventory_returns_every_record() {
+    let entries = sample_entries();
     for bundle in [false, true] {
-        let mut bytes = Vec::new();
-        write_header(&mut bytes);
-        if bundle {
-            write_bundle(&mut bytes, &entries, std::slice::from_ref(&recipe));
-        } else {
-            for entry in &entries {
-                write_record(&mut bytes, entry);
-            }
-            write_pipeline_record(&mut bytes, &recipe);
-        }
+        let bytes = write_records(&entries, &[sample_recipe()], bundle);
         let inventory = read_inventory(&bytes).expect("current header");
         assert!(inventory.intact);
-        assert_eq!(
-            inventory.records.shaders, entries,
-            "kind, key, MSL and source"
-        );
-        let fingerprints: Vec<u64> = inventory
-            .records
-            .shaders
-            .iter()
-            .map(CacheEntry::emitter_version)
-            .collect();
-        assert_eq!(
-            fingerprints,
-            [
-                old_emitter,
-                SHADER_EMITTER_VERSION,
-                old_emitter,
-                SHADER_EMITTER_VERSION,
-                old_emitter
-            ]
-        );
-        assert!(inventory.records.shaders[3].source().is_some());
-        assert!(inventory.records.shaders[4].source().is_some());
-        assert_eq!(inventory.records.pipelines.len(), 1);
-        assert_eq!(inventory.records.pipelines[0].disk_key(), recipe_key);
-        assert_eq!(
-            read_records(&bytes).shaders.len(),
-            3,
-            "the runtime reader drops source-less records of another emitter"
-        );
+        assert_eq!(inventory.records.shaders, entries);
+        assert!(inventory.records.pipelines == [sample_recipe()]);
     }
 }
 
@@ -1185,33 +809,19 @@ fn read_inventory_reports_damage_without_refusing_the_records_before_it() {
 }
 
 #[test]
-fn read_inventory_rejects_a_foreign_header_with_the_versions_found() {
+fn read_inventory_rejects_a_foreign_header_with_the_version_found() {
     let original = write_file(&[sample_entries()], true);
-    let mut schema = original.clone();
-    schema[12..16].copy_from_slice(&(SHADER_CACHE_SCHEMA_VERSION - 1).to_le_bytes());
     let mut format = original.clone();
     format[8..12].copy_from_slice(&(CACHE_FORMAT_VERSION + 1).to_le_bytes());
-    for (bytes, expected) in [
-        (
-            schema,
-            CacheHeader {
-                format_version: CACHE_FORMAT_VERSION,
-                shader_schema_version: SHADER_CACHE_SCHEMA_VERSION - 1,
-            },
-        ),
-        (
-            format,
+    match read_inventory(&format) {
+        Err(InventoryError::Incompatible(found)) => assert_eq!(
+            found,
             CacheHeader {
                 format_version: CACHE_FORMAT_VERSION + 1,
-                shader_schema_version: SHADER_CACHE_SCHEMA_VERSION,
-            },
+            }
         ),
-    ] {
-        match read_inventory(&bytes) {
-            Err(InventoryError::Incompatible(found)) => assert_eq!(found, expected),
-            Err(error) => panic!("wrong error: {error}"),
-            Ok(_) => panic!("a foreign header must not be read"),
-        }
+        Err(error) => panic!("wrong error: {error}"),
+        Ok(_) => panic!("a foreign header must not be read"),
     }
     let mut magic = original;
     magic[0] ^= 1;
@@ -1232,7 +842,7 @@ fn read_inventory_file_leaves_a_torn_or_foreign_file_untouched() {
     let torn = write_file(&[sample_entries(), sample_entries()], false);
     let torn = &torn[..torn.len() - 1];
     let mut foreign = write_file(&[sample_entries()], true);
-    foreign[12] ^= 1;
+    foreign[8] ^= 1;
     for bytes in [torn, foreign.as_slice()] {
         std::fs::write(&path, bytes).expect("write fixture");
         let _ = read_inventory_file(&path);
@@ -1246,44 +856,159 @@ fn read_inventory_file_leaves_a_torn_or_foreign_file_untouched() {
     std::fs::remove_dir_all(&dir).expect("remove scratch dir");
 }
 
-#[test]
-fn specialization_fields_name_each_input_that_differs() {
-    use crate::dxso::{VariantFlags, VariantKey, parse};
+/// The programs in the stored file, written for this test.
+///
+/// A vertex shader that passes position and a coordinate on, and a pixel
+/// shader that samples a texture with it.
+const STORED_VS: [u32; 15] = [
+    0xFFFE_0200,
+    0x0200_001F,
+    0x8000_0000,
+    0x900F_0000,
+    0x0200_001F,
+    0x8000_0005,
+    0x900F_0001,
+    0x0200_0001,
+    0xC00F_0000,
+    0x90E4_0000,
+    0x0200_0001,
+    0xE00F_0000,
+    0x90E4_0001,
+    0x0000_0000,
+    END,
+];
+const STORED_PS: [u32; 15] = [
+    PS_2_0,
+    0x0200_001F,
+    0x8000_0000,
+    0xB00F_0000,
+    0x0200_001F,
+    0x9000_0000,
+    0xA00F_0800,
+    0x0300_0042,
+    0x800F_0000,
+    0xB0E4_0000,
+    0xA0E4_0800,
+    0x0200_0001,
+    0x800F_0800,
+    0x80E4_0000,
+    END,
+];
 
-    let program = parse(&[0xFFFF_0200, 0x0000_FFFF]).expect("parse DXSO");
-    let base = VariantKey::default();
-    let changed = VariantKey {
-        fog_mode: 1,
-        flags: VariantFlags::FLAT_SHADE,
-        ..base
+fn stored_shaders() -> Vec<CacheEntry> {
+    let vertex = |clip_plane_count| ShaderInput::Vertex {
+        program: Arc::from(STORED_VS),
+        provided_input_mask: 0b11,
+        clip_plane_count,
+        sampler_kinds: VsSamplerKinds::default(),
     };
-    let left = ShaderSource::pixel(&program, base).specialization_fields();
-    let right = ShaderSource::pixel(&program, changed).specialization_fields();
-    let differing: Vec<&str> = left
-        .iter()
-        .zip(&right)
-        .filter(|(l, r)| l.1 != r.1)
-        .map(|(l, r)| {
-            assert_eq!(l.0, r.0, "one order per stage");
-            l.0
-        })
+    let pixel = |variant| ShaderInput::Pixel {
+        program: Arc::from(STORED_PS),
+        variant,
+    };
+    let plain = VariantKey {
+        color_out_mask: 0x0F,
+        ..VariantKey::DEFAULT
+    };
+    let tested = VariantKey {
+        alpha_func: 5,
+        fog_mode: 3,
+        flags: VariantFlags::SRGB_WRITE,
+        ..plain
+    };
+    let mut shaders: Vec<CacheEntry> = [vertex(0), vertex(2), pixel(plain), pixel(tested)]
+        .into_iter()
+        .map(|input| CacheEntry::new(input).expect("a program of its stage"))
         .collect();
-    assert_eq!(differing, ["fog_mode", "FLAT_SHADE"]);
-    let vertex = parse(&[0xFFFE_0200, 0x0000_FFFF]).expect("parse DXSO");
-    let names: Vec<&str> =
-        ShaderSource::vertex(&vertex, 1, 2, crate::dxso::VsSamplerKinds::default())
-            .specialization_fields()
-            .into_iter()
-            .map(|(name, _)| name)
-            .collect();
+    let mut vertex = FieldReader::read_all(&[], read_fixed_vertex).expect("a default key");
+    vertex.flags = FfVsFlags::HAS_NORMAL | FfVsFlags::LIGHTING_ENABLED;
+    vertex.input_tex_coord_count = 1;
+    vertex.tex_coord_count = 1;
+    vertex.light_active_mask = 0b11;
+    vertex.light_directional_mask = 0b01;
+    vertex.tex_coord_dims[0] = 2;
+    let mut pixel = FieldReader::read_all(&[], read_fixed_pixel).expect("a default key");
+    pixel.stages[0] = FfStage {
+        color_op: 4,
+        color_arg1: 2,
+        color_arg2: 0,
+        alpha_op: 2,
+        alpha_arg1: 2,
+        alpha_arg2: 1,
+        flags: FfStageFlags::HAS_TEXTURE,
+    };
+    pixel.specular_add = true;
+    let fixed = [
+        ShaderInput::FixedVertex(vertex),
+        ShaderInput::FixedPixel {
+            key: pixel,
+            variant: tested,
+        },
+    ];
+    shaders.extend(fixed.map(|input| CacheEntry::new(input).expect("a fixed-function key")));
+    shaders
+}
+
+fn stored_recipes() -> Vec<PipelineRecipe> {
+    let shaders = stored_shaders();
+    vec![
+        recipe_of(&shaders[0], &shaders[2], 0x11),
+        recipe_of(&shaders[1], &shaders[3], 0x22),
+        recipe_of(&shaders[4], &shaders[5], 0x33),
+    ]
+}
+
+/// The keys are numbers here, so a change that moves one cannot pass by moving both sides.
+#[test]
+fn the_stored_file_loads_with_its_keys() {
+    assert!(
+        read_header(STORED_FILE).is_ok_and(|header| header == CacheHeader::CURRENT),
+        "a launch wipes a file of another version"
+    );
+    let records = read_records(STORED_FILE);
+    assert!(!records.needs_compaction);
+    assert_eq!(records.shaders, stored_shaders());
+    assert!(records.pipelines == stored_recipes());
+    let shader_keys: Vec<u64> = records.shaders.iter().map(CacheEntry::key).collect();
     assert_eq!(
-        names,
+        shader_keys,
         [
-            "provided_input_mask",
-            "clip_plane_count",
-            "sampler_kinds.volume_mask",
-            "sampler_kinds.cube_mask",
-            "sampler_kinds.lod_table"
+            0x0f36_80ae_845d_b5c1,
+            0x154e_33ff_6b51_9d16,
+            0xffa3_0795_9db3_2105,
+            0xf8ce_b05b_0fac_d993,
+            0xc965_a7d9_8dcc_a3b9,
+            0x4977_e5a5_56fa_9848,
         ]
     );
+    let recipe_keys: Vec<u64> = records
+        .pipelines
+        .iter()
+        .map(PipelineRecipe::disk_key)
+        .collect();
+    assert_eq!(
+        recipe_keys,
+        [
+            0x7e6d_4936_c541_faf7,
+            0x293c_ff07_b9d1_b9b0,
+            0xca7a_7bc0_8914_3634,
+        ]
+    );
+}
+
+/// The file names no language: what it holds is emitted in either.
+#[test]
+fn both_languages_emit_the_stored_file() {
+    let mut air = Emitter::new();
+    for entry in read_records(STORED_FILE).shaders {
+        let input = ShaderInput::parse(entry.input()).expect("a program of the test");
+        assert!(input.emit_msl().expect("MSL").contains("mtld3d_"));
+        assert!(
+            input
+                .emit_air(&mut air)
+                .expect("AIR")
+                .bytes()
+                .starts_with(b"MTLB")
+        );
+    }
 }

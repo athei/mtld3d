@@ -414,11 +414,11 @@ impl PipelineSnapshot {
 ///
 /// In memory only: the persisted pipeline recipe stores the
 /// [`PipelineSnapshot`] and prewarm derives the key again, so the fields
-/// below can be normalised without a cache schema change. Two snapshots that
-/// build the same Metal pipeline share one key: no blend, mask or colour
-/// format without a colour output, and the factors of a `MIN` or `MAX`
-/// equation, which Metal ignores, read as `ONE`. Every attachment's blend
-/// factors are a function of the key.
+/// below can be normalised without a change to the stored recipes. Two
+/// snapshots that build the same Metal pipeline share one key: no blend, mask
+/// or colour format without a colour output, and the factors of a `MIN` or
+/// `MAX` equation, which Metal ignores, read as `ONE`. Every attachment's
+/// blend factors are a function of the key.
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub struct PipelineKey {
     vs_fn: MetalHandle<MTLFunctionKind>,

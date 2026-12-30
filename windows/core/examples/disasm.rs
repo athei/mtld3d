@@ -2,7 +2,7 @@
 //!
 //! Usage: `cargo run --example disasm --target aarch64-apple-darwin -- <file.dxso>`
 //!
-//! Prints the parsed IR as Debug and the MSL the emitter produces, so a
+//! Prints the parsed IR as Debug and the MSL (never AIR) of the program, so a
 //! captured bytecode blob can be inspected without launching Wine.
 
 use std::{env, fs, process};

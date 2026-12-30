@@ -1,6 +1,7 @@
 use std::sync::mpsc;
 
 use mtld3d_core::{
+    async_compile::bodies::{BodyTable, library_for},
     ids::BodyId,
     pipeline_state::{
         ExtraColorAttachments, PipelineAttachFlags, PipelineRsBits, PipelineSnapshot, StreamLayout,
@@ -22,7 +23,7 @@ use objc2_metal::{
 
 use super::{
     BufferGpuState, DepthSnapshot, DestroyKind, MipStagingBuffer, StageLibHandles, StretchScratch,
-    TextureGpuState, WarmBody, WarmCache, cached_buffer_handles, destroy_resources_bulk,
+    TextureGpuState, WarmCache, cached_buffer_handles, destroy_resources_bulk,
     drain_source_scratch, staging_wrapped_bytes, take_released_buffer, take_source_scratch,
     take_staging_wrapper, take_uploaded_staging_wrapper,
 };
@@ -94,16 +95,15 @@ impl NativeObjects {
             sample_count: 1,
         };
         let handles = StageLibHandles { library, func };
+        let bodies = BodyTable::new();
+        let body = BodyId::of_msl("one body");
+        library_for(&bodies, body, 8, || Some(handles));
         WarmCache {
             libraries: vec![
                 (ShaderRecordRef::new(CachedKind::Sm2Vs, 1), handles),
                 (ShaderRecordRef::new(CachedKind::Sm2Vs, 2), handles),
             ],
-            bodies: vec![WarmBody {
-                id: BodyId::of_msl("one body"),
-                len: 8,
-                handles,
-            }],
+            bodies,
             pipelines: vec![(
                 mtld3d_core::pipeline_state::key_from_snapshot(&snapshot, &[]),
                 pipeline,
@@ -189,79 +189,6 @@ fn adopted_prewarm_retains_transfer_once_and_release_in_dependency_order() {
             baseline,
             "aliases and empty owners release nothing extra"
         );
-    });
-}
-
-#[test]
-fn native_shader_build_resets_empty_inputs_and_retains_outputs_after_pool_drain() {
-    use mtld3d_shared::perf::ShaderTimings;
-
-    use crate::metal::handle::IntoRetained;
-
-    objc2::rc::autoreleasepool(|_| {
-        for (source, entry) in [("", "probe"), ("invalid MSL", "")] {
-            let mut timings = ShaderTimings {
-                preparation_ns: u64::MAX,
-                library_ns: u64::MAX,
-                function_ns: u64::MAX,
-            };
-            assert!(
-                super::compile_stage_library(
-                    MetalHandle::NULL,
-                    source,
-                    entry,
-                    "mtld3d-vs-probe",
-                    &mut timings
-                )
-                .is_none()
-            );
-            assert_eq!(
-                (
-                    timings.preparation_ns,
-                    timings.library_ns,
-                    timings.function_ns
-                ),
-                (0, 0, 0),
-                "empty input resets all phases before native compilation"
-            );
-        }
-
-        let device = MTLCreateSystemDefaultDevice().expect("Metal device for shader lifetime test");
-        // SAFETY: device owns this live Metal device until the build completes.
-        let device_handle = unsafe { MetalHandle::new(Retained::as_ptr(&device) as u64) };
-        let source = "#include <metal_stdlib>\nusing namespace metal;\nvertex float4 probe(uint id [[vertex_id]]) { return float4(float(id), 0, 0, 1); }";
-        let handles = super::compile_stage_library(
-            device_handle,
-            source,
-            "probe",
-            "mtld3d-vs-probe",
-            &mut ShaderTimings::new(),
-        )
-        .expect("native shader build succeeds");
-        // The build's inner pool has drained; only canonical output retains remain.
-        let library = handles
-            .library
-            .into_retained()
-            .expect("live library output");
-        let function = handles.func.into_retained().expect("live function output");
-        assert_eq!(
-            library.label().expect("library label").to_string(),
-            "mtld3d-vs-probe"
-        );
-        assert_eq!(
-            function.label().expect("function label").to_string(),
-            "mtld3d-vs-probe",
-            "the function carries the body's label too"
-        );
-        assert_eq!(
-            function.name().to_string(),
-            "probe",
-            "the entry point keeps its name"
-        );
-        drop(function);
-        drop(library);
-        destroy_resources_bulk(DestroyKind::ShaderFunction, &[handles.func.raw()]);
-        destroy_resources_bulk(DestroyKind::ShaderLibrary, &[handles.library.raw()]);
     });
 }
 

@@ -37,8 +37,6 @@ use std::{
     process::{Command, ExitCode},
 };
 
-use mtld3d_core::shader_cache::SHADER_EMITTER_VERSION;
-
 // A file directly under `examples/` would be built as an example of its own.
 #[path = "air_parity/build.rs"]
 mod build;
@@ -176,7 +174,7 @@ fn run(args: &Args) -> Result<bool, String> {
     fs::create_dir_all(&args.work).map_err(at_work)?;
     let work = fs::canonicalize(&args.work).map_err(at_work)?;
     println!(
-        "air_parity: layer {} image {} emitter {SHADER_EMITTER_VERSION:016x} assertions {}",
+        "air_parity: layer {} image {} assertions {}",
         mtld3d_shared::identity::BUILD,
         mtld3d_shared::identity::image_id().unwrap_or_else(|| "unknown".to_owned()),
         if cfg!(debug_assertions) {

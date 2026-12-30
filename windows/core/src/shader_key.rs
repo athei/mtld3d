@@ -4,21 +4,17 @@
 //! path and the perf records use them in every build; the cache that stores
 //! records under them sits behind `mtld3d-core`'s `disk-cache` feature.
 
-use std::hash::{Hash, Hasher};
-
 use mtld3d_shared::shader_create::ShaderStage;
-use xxhash_rust::xxh3::Xxh3;
 
-use crate::{
-    dxso::{VariantKey, VsSamplerKinds},
-    ids::ProgramId,
-    shader_compile_stats::CompileBucket,
-};
+use crate::shader_compile_stats::CompileBucket;
+
+pub mod fields;
+pub mod input;
 
 /// On-disk record kind.
 ///
-/// Discriminants are wire bytes: never reorder without bumping
-/// `SHADER_CACHE_SCHEMA_VERSION`.
+/// Discriminants are bytes of the cache file: a new kind takes a new number,
+/// and none is renumbered or used again.
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CachedKind {
@@ -91,6 +87,12 @@ impl CachedKind {
         !matches!(self, Self::FfVs | Self::FfPs)
     }
 
+    /// The fixed-function kind of a stage.
+    #[must_use]
+    pub const fn fixed(is_pixel: bool) -> Self {
+        if is_pixel { Self::FfPs } else { Self::FfVs }
+    }
+
     /// Programmable: derive the kind from `(sm_major, is_pixel_shader)`.
     ///
     /// `None` for SM majors d3d9 should never see (DX10+).
@@ -110,7 +112,7 @@ impl CachedKind {
     /// The Metal entry-point name of a library of this kind: `mtld3d_vs` or `mtld3d_ps`.
     ///
     /// One name per stage, so two keys whose shaders emit the same text emit
-    /// the same MSL and build one library. The emitter writes it into the
+    /// the same code and build one library. The emitter writes it into the
     /// function definition and the unix side looks it up with
     /// `newFunctionWithName:`; the library and function labels name the body
     /// instead (`BodyId::label`).
@@ -123,36 +125,18 @@ impl CachedKind {
     }
 }
 
-/// Hash any `Hash`-implementing FF state key to a u64 disk identifier.
+/// Hash any `Hash`-implementing key to a u64 through its in-memory identity.
 ///
-/// `FfVsKey` / `FfPsKey` already implement `Hash` via `derive`, so this
-/// is a one-liner at every call site.
-pub fn ff_key_hash<T: Hash>(key: &T) -> u64 {
-    let mut h = Xxh3::new();
+/// Not the key of a cache record, which is [`input::ShaderInput::disk_key`]:
+/// this one moves with every field a key type gains. The tests of the keys
+/// tell two of them apart by it.
+#[cfg(test)]
+pub fn ff_key_hash<T: std::hash::Hash>(key: &T) -> u64 {
+    use std::hash::Hasher;
+
+    let mut h = xxhash_rust::xxh3::Xxh3::new();
     key.hash(&mut h);
     h.finish()
-}
-
-/// Content identity of a programmable vertex shader and its emission inputs.
-#[must_use]
-pub fn vs_source_disk_key_programmable(
-    vs_id: ProgramId,
-    provided_input_mask: u16,
-    clip_plane_count: u8,
-    sampler_kinds: VsSamplerKinds,
-) -> u64 {
-    ff_key_hash(&(
-        vs_id.raw(),
-        provided_input_mask,
-        clip_plane_count,
-        sampler_kinds,
-    ))
-}
-
-/// Content identity of a programmable pixel shader and its emission inputs.
-#[must_use]
-pub fn ps_source_disk_key_programmable(ps_id: ProgramId, variant: VariantKey) -> u64 {
-    ff_key_hash(&(ps_id.raw(), variant))
 }
 
 #[cfg(test)]
