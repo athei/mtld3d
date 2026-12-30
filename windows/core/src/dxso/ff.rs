@@ -1507,7 +1507,7 @@ fn emit_vertex_in(out: &mut String, vs: &FfVsKey) {
     if vs.has_color1() {
         out.push_str("    float4 v3 [[attribute(3)]];\n");
     }
-    for i in 0..vs.input_tex_coord_count {
+    for i in 0..coordinate_sets(vs) {
         let _ = writeln!(out, "    float4 v{idx} [[attribute({idx})]];", idx = 4 + i);
     }
     // Vertex blending inputs. Only declared when the resolved blend mode
@@ -1530,12 +1530,17 @@ fn emit_vertex_in(out: &mut String, vs: &FfVsKey) {
     out.push_str("};\n\n");
 }
 
+/// The input coordinate sets of the vertex stream, at most as many as a key describes.
+fn coordinate_sets(vs: &FfVsKey) -> u8 {
+    vs.input_tex_coord_count.min(8)
+}
+
 /// Declared dimension (1..=4) of the input texcoord set `src`.
 ///
 /// 0 when the set is not present in the vertex stream. Guards against reading
 /// a `VertexIn` attribute the vertex declaration never provided.
 fn input_dim(vs: &FfVsKey, src: u32) -> u8 {
-    if src < u32::from(vs.input_tex_coord_count) {
+    if src < u32::from(coordinate_sets(vs)) {
         vs.tex_coord_dims[src as usize]
     } else {
         0

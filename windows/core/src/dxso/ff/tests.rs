@@ -5095,3 +5095,20 @@ fn packed_arg0_round_trips_every_narrowed_argument() {
         }
     }
 }
+
+/// A key can name more sets than it describes, which only a damaged file holds.
+#[test]
+fn coordinate_sets_past_the_eighth_read_zero() {
+    let mut key = default_vs_key();
+    key.input_tex_coord_count = 8;
+    key.tex_coord_dims = [2; 8];
+    key.tex_coord_count = 2;
+    key.tci = [1, 8, 0, 0, 0, 0, 0, 0];
+    let eight = emit_vs_ff(&key);
+    assert!(eight.contains("float4 raw1 = float4(0.0);"));
+    for count in [9, u8::MAX] {
+        key.input_tex_coord_count = count;
+        assert_eq!(emit_vs_ff(&key), eight, "{count} sets");
+        assert_eq!(emit_vs_ff(&key.canonical()), eight, "{count} sets");
+    }
+}
