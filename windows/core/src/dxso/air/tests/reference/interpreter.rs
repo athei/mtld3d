@@ -4,7 +4,7 @@
 //! nothing with the emitter behind that. Pixels run in quads, side by side,
 //! because a derivative is the difference between neighbours; a vertex runs
 //! alone. Every number has a bound ([`super::number`]). Where the bound leaves
-//! a branch open, the rest of that pixel is not judged.
+//! a branch open, everything the branch may write is unknown behind it.
 //!
 //! Registers are kept by kind and number, the same for every model. What only
 //! the pixel shaders of model 1 have is in [`stages`].
@@ -70,7 +70,7 @@ bitflags::bitflags! {
     #[derive(Clone, Copy, PartialEq, Eq)]
     pub struct Fate: u8 {
         const KILLED = 1 << 0;
-        /// A branch or a test depends on a number that is not known.
+        /// It may have been killed: a number that is not known decides.
         const OPEN = 1 << 1;
         /// A neighbour belongs to another triangle, so its registers are not the ones shown.
         const APART = 1 << 2;
@@ -94,12 +94,19 @@ impl Thread {
         std::mem::swap(current, row);
     }
 
-    pub const fn is_open(&self) -> bool {
-        self.fate.contains(Fate::OPEN)
+    const fn is_killed(&self) -> bool {
+        self.fate.contains(Fate::KILLED)
     }
 
-    pub const fn is_killed(&self) -> bool {
-        self.fate.contains(Fate::KILLED)
+    /// Whether the shader keeps the pixel.
+    pub const fn survives(&self) -> Truth {
+        if self.is_killed() {
+            Truth::No
+        } else if self.fate.contains(Fate::OPEN) {
+            Truth::Open
+        } else {
+            Truth::Yes
+        }
     }
 }
 
@@ -233,7 +240,7 @@ impl<'a> Shader<'a> {
             rules,
             threads,
             counters: Vec::new(),
-            stopped: vec![0],
+            loops: vec![Round::default()],
             steps: 0,
         };
         let all = machine.all();
@@ -252,31 +259,36 @@ struct Machine<'a> {
     threads: &'a mut [Thread],
     /// `aL` of the loops around the statement, the innermost last.
     counters: Vec<i32>,
-    /// The pixels that left each loop around the statement, the innermost last.
-    stopped: Vec<Mask>,
+    /// The shader itself and the loops around the statement, the innermost last.
+    loops: Vec<Round>,
     steps: usize,
+}
+
+/// The pixels that do not run the rest of a loop.
+#[derive(Default)]
+struct Round {
+    left: Mask,
+    /// Those that left it or not.
+    lost: Mask,
 }
 
 const fn has(mask: Mask, index: usize) -> bool {
     mask & (1 << index) != 0
 }
 
-impl Machine<'_> {
+impl<'a> Machine<'a> {
     fn all(&self) -> Mask {
         if self.threads.len() == 1 { 1 } else { 0b1111 }
     }
 
-    /// The pixels of `mask` that go on.
+    /// The pixels of `mask` that go on; a killed one does, for its neighbours.
     fn live(&self, mask: Mask) -> Mask {
-        let open = self.where_pixel(mask, |thread| !thread.is_open());
-        open & !self.stopped.last().expect("the frame of the shader")
+        let round = self.loops.last().expect("the round of the shader");
+        mask & !(round.left | round.lost)
     }
 
-    fn where_pixel(&self, mask: Mask, holds: impl Fn(&Thread) -> bool) -> Mask {
-        let threads = self.threads.iter().enumerate();
-        threads
-            .filter(|&(index, thread)| has(mask, index) && holds(thread))
-            .fold(0, |mask, (index, _)| mask | (1 << index))
+    fn innermost(&mut self) -> &mut Round {
+        self.loops.last_mut().expect("the round of the shader")
     }
 
     fn run(&mut self, statements: &[Statement<'_>], mask: Mask) {
@@ -289,21 +301,76 @@ impl Machine<'_> {
             match statement {
                 Statement::Plain(instruction) => self.execute(instruction, live),
                 Statement::If { condition, yes, no } => {
-                    let holds = self.holds(condition, live);
+                    let [holds, open] = self.holds(condition, live);
                     self.run(yes, holds);
-                    self.run(no, live & !holds);
+                    self.run(no, live & !holds & !open);
+                    self.forget(yes, open, false);
+                    self.forget(no, open, false);
                 }
                 Statement::Loop { start, body } => self.repeat(start, body, live),
                 Statement::Break(instruction) => {
-                    let leaves = self.holds(instruction, live);
-                    *self.stopped.last_mut().expect("the frame of the shader") |= leaves;
+                    let [leaves, open] = self.holds(instruction, live);
+                    let round = self.innermost();
+                    round.left |= leaves;
+                    round.lost |= open;
                 }
                 Statement::Call(instruction) => {
-                    let holds = self.holds(instruction, live);
-                    let label = instruction.srcs[0].reg.index.into();
-                    let shader = self.shader;
-                    self.run(&shader.subroutines[&label], holds);
+                    let [holds, open] = self.holds(instruction, live);
+                    let body = self.subroutine(instruction);
+                    self.run(body, holds);
+                    self.forget(body, open, false);
                 }
+            }
+        }
+    }
+
+    fn subroutine(&self, call: &Instruction) -> &'a [Statement<'a>] {
+        &self.shader.subroutines[&call.srcs[0].reg.index.into()]
+    }
+
+    /// Make unknown what `statements` may change in pixels that run them or not.
+    ///
+    /// A `break` counts unless it belongs to a loop among the statements.
+    fn forget(&mut self, statements: &[Statement<'_>], mask: Mask, is_in_loop: bool) {
+        if mask == 0 {
+            return;
+        }
+        for statement in statements {
+            match statement {
+                Statement::Plain(instruction) => self.forget_result(instruction, mask),
+                Statement::If { yes, no, .. } => {
+                    self.forget(yes, mask, is_in_loop);
+                    self.forget(no, mask, is_in_loop);
+                }
+                Statement::Loop { body, .. } => self.forget(body, mask, true),
+                Statement::Break(_) if is_in_loop => {}
+                Statement::Break(_) => self.innermost().lost |= mask,
+                Statement::Call(instruction) => {
+                    let body = self.subroutine(instruction);
+                    self.forget(body, mask, is_in_loop);
+                }
+            }
+        }
+    }
+
+    fn forget_result(&mut self, instruction: &Instruction, mask: Mask) {
+        let Some(dst) = instruction.dst else {
+            return;
+        };
+        let threads = self.threads.iter_mut().enumerate();
+        for (_, thread) in threads.filter(|&(index, _)| has(mask, index)) {
+            if instruction.opcode == Opcode::TexKill {
+                thread.fate |= Fate::OPEN;
+                continue;
+            }
+            let lanes = (0..4_u8).filter(|&lane| dst.write_mask.covers(lane));
+            if instruction.opcode == Opcode::SetP {
+                let predicate = thread.predicate.get_or_insert([Truth::No; 4]);
+                lanes.for_each(|lane| predicate[usize::from(lane)] = Truth::Open);
+            } else {
+                let name = (dst.reg.kind, dst.reg.index);
+                let register = thread.registers.entry(name).or_insert(ZERO_ROW);
+                lanes.for_each(|lane| register[usize::from(lane)] = Number::UNKNOWN);
             }
         }
     }
@@ -319,7 +386,7 @@ impl Machine<'_> {
             .find(|src| src.reg.kind == RegKind::ConstInt);
         let [count, first, step, _] = self.int(count.expect("the count of a loop").reg.index);
         let is_counted = start.opcode == Opcode::Loop;
-        self.stopped.push(0);
+        self.loops.push(Round::default());
         if is_counted {
             self.counters.push(first);
         }
@@ -335,12 +402,13 @@ impl Machine<'_> {
         if is_counted {
             self.counters.pop();
         }
-        self.stopped.pop();
+        let round = self.loops.pop().expect("the round of the loop");
+        self.forget(body, round.lost, true);
     }
 
-    /// The pixels where the condition of a branch holds; the open ones end.
-    fn holds(&mut self, instruction: &Instruction, mask: Mask) -> Mask {
-        let truth = |machine: &Self, index: usize| -> Truth {
+    /// The pixels where the condition of a branch holds, and those where it is open.
+    fn holds(&self, instruction: &Instruction, mask: Mask) -> [Mask; 2] {
+        let truth = |index: usize| -> Truth {
             // The condition of a call comes after its label.
             let condition = match instruction.opcode {
                 Opcode::Call | Opcode::Break => return Truth::Yes,
@@ -348,22 +416,20 @@ impl Machine<'_> {
                 _ => &instruction.srcs[0],
             };
             if let Some(function) = instruction.cmp_func {
-                let [a, b] = [0, 1].map(|at| machine.read(index, &instruction.srcs[at])[3]);
+                let [a, b] = [0, 1].map(|at| self.read(index, &instruction.srcs[at])[3]);
                 return arithmetic::compare(function, a, b);
             }
-            machine.condition(index, condition)
+            self.condition(index, condition)
         };
-        let mut result = 0;
-        for index in 0..self.threads.len() {
-            if has(mask, index) {
-                match truth(self, index) {
-                    Truth::Yes => result |= 1 << index,
-                    Truth::No => {}
-                    Truth::Open => self.threads[index].fate |= Fate::OPEN,
-                }
+        let [mut holds, mut open] = [0, 0];
+        for index in (0..self.threads.len()).filter(|&index| has(mask, index)) {
+            match truth(index) {
+                Truth::Yes => holds |= 1 << index,
+                Truth::No => {}
+                Truth::Open => open |= 1 << index,
             }
         }
-        result
+        [holds, open]
     }
 
     /// A boolean constant or a lane of the predicate, negated where the operand says so.

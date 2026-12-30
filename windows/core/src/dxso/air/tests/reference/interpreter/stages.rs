@@ -6,8 +6,8 @@
 
 use super::{
     super::{
-        arithmetic::{Options, xyz},
-        number::{Number, Row, ZERO_ROW, dot_by},
+        arithmetic::Options,
+        number::{Number, Row, ZERO_ROW, dot_by, xyz},
         textures::Level,
     },
     Fate, Machine, Mask, Registers, has,

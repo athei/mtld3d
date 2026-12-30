@@ -8,9 +8,10 @@
 //! Two kinds of shader are left out because Metal itself, not the emitter,
 //! gets them wrong:
 //!
-//! - A loop with a count from `defi` whose body depends on constants alone.
-//!   Metal's compiler evaluates it and returns a wrong result. Every such
-//!   loop here adds an input to a register.
+//! - A loop with a count from `defi` whose rounds are all the same, as its
+//!   body depends on constants alone or gives its registers the same values
+//!   each time. Metal's compiler evaluates it and returns a wrong result.
+//!   Every loop here adds an input to [`ROUNDS`], which the first output shows.
 //! - A texture coordinate made from a derivative. The derivative of a
 //!   constant is zero, but a sample there changes from run to run. The
 //!   registers derivatives flow into ([`DERIVED`]) are never a coordinate.
@@ -24,7 +25,7 @@ use super::super::{
         Dst, ELSE, ENDIF, ENDLOOP, ENDREP, EXP, EXPP, FRC, IF, IFC, LABEL, LIT, LOG, LOGP, LOOP,
         LRP, M3X2, M3X3, M3X4, M4X3, M4X4, MAD, MAX, MIN, MOV, MOVA, MUL, NOP, NOT, NRM, P0, POW,
         Program, RCP, REP, RET, RSQ, SETP, SGE, SGN, SINCOS, SLT, SUB, Src, TEXKILL, TEXLD, TEXLDD,
-        TEXLDL, a, v,
+        TEXLDL, a, r, v,
     },
     scene::{Inputs, Random},
 };
@@ -59,6 +60,8 @@ const TEMPS: usize = 7;
 ///
 /// One is left as a destination when two are operands.
 const DERIVED: [u32; 3] = [4, 5, 6];
+/// The temporary every loop adds an input to, past the ones of the other instructions.
+pub const ROUNDS: u32 = 7;
 /// The first constant a relative operand is counted from.
 const RELATIVE: usize = 4;
 /// Constants an operand names or reaches.
@@ -103,7 +106,7 @@ enum Stage {
 }
 
 /// The opcodes that compute.
-const COMPUTING: [(u32, Form, Stage); 35] = [
+const COMPUTING: [(u32, Form, Stage); 34] = [
     (MOV, Form::Lanes(1), Stage::Both),
     (ADD, Form::Lanes(2), Stage::Both),
     (SUB, Form::Lanes(2), Stage::Both),
@@ -112,7 +115,6 @@ const COMPUTING: [(u32, Form, Stage); 35] = [
     (LRP, Form::Lanes(3), Stage::Both),
     (MIN, Form::Lanes(2), Stage::Both),
     (MAX, Form::Lanes(2), Stage::Both),
-    (FRC, Form::Lanes(1), Stage::Both),
     (FRC, Form::Lanes(1), Stage::Both),
     (ABS, Form::Lanes(1), Stage::Both),
     (DP3, Form::Lanes(2), Stage::Both),
@@ -397,19 +399,25 @@ fn body(profile: Profile, random: &mut Random, finish: impl Fn(&mut Writer<'_>))
     let mut writer = writer(profile, random);
     let all: Vec<u32> = (0..).take(TEMPS).collect();
     writer.start_registers(&all);
-    if profile.has_predicate() {
-        let opcode = SETP | writer.comparison();
-        let sources = writer.compared(false);
-        writer.op(opcode, P0.all(), &sources);
+    if profile.has_flow() {
+        writer.start_registers(&[ROUNDS]);
     }
     if profile == Profile::Vs1 {
         writer.op(MOV, a(0).write(0b0001), &[v(1).lane(0)]);
     } else if profile.is_vertex() {
         writer.op(MOVA, a(0).all(), &[v(1).read()]);
     }
+    if profile.has_predicate() {
+        let opcode = SETP | writer.comparison();
+        let sources = writer.compared(false);
+        writer.op(opcode, P0.all(), &sources);
+    }
     let count = 8 + writer.random.below(12);
     for _ in 0..count {
         writer.statement();
+    }
+    if profile.has_flow() {
+        writer.op(ADD, r(0).all(), &[r(0).read(), r(ROUNDS).read()]);
     }
     finish(&mut writer);
     if !profile.has_flow() {

@@ -35,6 +35,7 @@ pub const LOOP: u32 = 27;
 pub const RET: u32 = 28;
 pub const ENDLOOP: u32 = 29;
 pub const LABEL: u32 = 30;
+pub const DCL: u32 = 31;
 pub const POW: u32 = 32;
 pub const CRS: u32 = 33;
 pub const SGN: u32 = 34;
@@ -50,6 +51,8 @@ pub const ENDIF: u32 = 43;
 pub const BREAK: u32 = 44;
 pub const BREAKC: u32 = 45;
 pub const MOVA: u32 = 46;
+pub const DEFB: u32 = 47;
+pub const DEFI: u32 = 48;
 pub const TEXCOORD: u32 = 64;
 pub const TEXKILL: u32 = 65;
 pub const TEXLD: u32 = 66;
@@ -66,6 +69,7 @@ pub const TEXM3X3VSPEC: u32 = 77;
 pub const EXPP: u32 = 78;
 pub const LOGP: u32 = 79;
 pub const CND: u32 = 80;
+pub const DEF: u32 = 81;
 pub const TEXREG2RGB: u32 = 82;
 pub const TEXDP3TEX: u32 = 83;
 pub const TEXM3X2DEPTH: u32 = 84;
@@ -287,7 +291,7 @@ impl Program {
     /// `dcl_usage`, for the lanes `register` writes.
     pub fn declare(mut self, usage: DeclUsage, index: u32, Dst(register): Dst) -> Self {
         let usage = 0x8000_0000 | u32::from(usage as u8) | (index << 16);
-        self.0.extend([0x0200_001F, usage, register]);
+        self.0.extend([0x0200_0000 | DCL, usage, register]);
         self
     }
 
@@ -305,27 +309,27 @@ impl Program {
         };
         let Dst(register) = s(slot).all();
         let kind = 0x8000_0000 | (kind << 27);
-        self.0.extend([0x0200_001F, kind, register]);
+        self.0.extend([0x0200_0000 | DCL, kind, register]);
         self
     }
 
     pub fn define(mut self, index: u32, value: [f32; 4]) -> Self {
         let Dst(register) = c(index).all();
-        self.0.extend([0x0500_0051, register]);
+        self.0.extend([0x0500_0000 | DEF, register]);
         self.0.extend(value.map(f32::to_bits));
         self
     }
 
     pub fn define_int(mut self, index: u32, value: [i32; 4]) -> Self {
         let Dst(register) = int(index).all();
-        self.0.extend([0x0500_0030, register]);
+        self.0.extend([0x0500_0000 | DEFI, register]);
         self.0.extend(value.map(i32::cast_unsigned));
         self
     }
 
     pub fn define_bool(mut self, index: u32, value: bool) -> Self {
         let Dst(register) = boolean(index).all();
-        self.0.extend([0x0200_002F, register, value.into()]);
+        self.0.extend([0x0200_0000 | DEFB, register, value.into()]);
         self
     }
 
@@ -383,6 +387,12 @@ impl Program {
     pub fn instructions(&self) -> Vec<u32> {
         let ranges = self.ranges().into_iter();
         ranges.map(|range| self.0[range.start] & 0xFFFF).collect()
+    }
+
+    /// Whether an instruction runs together with the one before.
+    pub fn is_second_of_pair(&self, at: usize) -> bool {
+        let range = self.ranges().into_iter().nth(at);
+        range.is_some_and(|range| self.0[range.start] & PAIRED != 0)
     }
 
     /// The program without some of its [`Self::instructions`].

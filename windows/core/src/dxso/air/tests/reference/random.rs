@@ -1,8 +1,9 @@
 //! Runs random shaders through the interpreter and through AIR on the GPU.
 //!
-//! The quick tests draw the same few shaders of each profile every time. The
-//! ignored one draws many more, from other seeds. Run it after a change to
-//! the emitter:
+//! The quick tests draw the same few shaders of each profile every time.
+//! `many_random_vertex_shaders` and `many_random_pixel_shaders`, which are
+//! ignored, draw many more from other seeds. Run them after a change to the
+//! emitter:
 //!
 //! ```text
 //! cargo nextest run -p mtld3d-core --run-ignored only many_random
@@ -20,7 +21,7 @@ use super::{
         program::Program,
         scene::{self, PixelShader, Probe, VertexShader},
     },
-    Call, Fed, Judgement, Options,
+    Call, Failure, Fed, Judgement, Options,
     generator::{self, Profile},
     listing::list,
     shrink::shrink,
@@ -103,21 +104,36 @@ impl Probes {
 }
 
 /// What to print about a seed that fails: its shader without what the failure does not need.
+///
+/// The smaller shader fails for the same reason: the output that differed
+/// first still does, and none does that was right before.
 fn describe(profile: Profile, seed: u64, drawing: &Drawing, judgement: &Judgement) -> String {
     let count = judgement.failures.len();
-    let first = &judgement.failures[0];
-    let failures = |program: &Program| {
-        // Without some declaration the inputs are others.
+    let Failure {
+        output,
+        text: first,
+    } = &judgement.failures[0];
+    let differed = |output: &str| {
+        let mut failures = judgement.failures.iter();
+        failures.any(|failure| failure.output == output)
+    };
+    let same_failure = |program: &Program| {
         let judgement = drawing.judge(program, &mut Probes::default()).ok()??;
-        judgement.failures.into_iter().next()
+        let failures = judgement.failures;
+        if failures.iter().all(|failure| differed(&failure.output)) {
+            let mut failures = failures.into_iter();
+            failures.find(|failure| failure.output == *output)
+        } else {
+            None
+        }
     };
     let small = shrink(drawing.program().clone(), |program| {
-        failures(program).is_some()
+        same_failure(program).is_some()
     });
-    let small_failure = failures(&small).unwrap_or_default();
+    let small_failure = same_failure(&small).map_or_else(String::new, |failure| failure.text);
     format!(
-        "seed {seed}, {count} numbers differ at least, the first: {first}\n{}\n\
-         a smaller shader differs too: {small_failure}\n{}\n\
+        "seed {seed}, {count} outputs differ, the first: {first}\n{}\n\
+         a smaller shader differs in it too: {small_failure}\n{}\n\
          run it alone: check(Profile::{profile:?}, {seed}..{});",
         list(&drawing.program().parse()),
         list(&small.parse()),
@@ -125,31 +141,45 @@ fn describe(profile: Profile, seed: u64, drawing: &Drawing, judgement: &Judgemen
     )
 }
 
+/// A shader of a seed with its number, and how it compares. `None` without a Metal device.
+///
+/// A shader can leave almost all pixels open, as with an alpha test of a number
+/// nobody knows. Then the seed has another one, whose number is so much larger
+/// that no other seed has it.
+fn draw(profile: Profile, seed: u64, probes: &mut Probes) -> Option<(u64, Drawing, Judgement)> {
+    const NEXT: u64 = 1_000_000;
+    const MOST: u64 = 4;
+    let mut numbers = (0..MOST).map(|attempt| seed + attempt * NEXT);
+    loop {
+        let Some(number) = numbers.next() else {
+            panic!("seed {seed} of {profile:?} has only shaders that leave most open");
+        };
+        let drawing = Drawing::new(profile, number);
+        let judgement = drawing.judge(drawing.program(), probes);
+        let judgement = judgement.unwrap_or_else(|error| {
+            let next = number + 1;
+            panic!("check(Profile::{profile:?}, {number}..{next}): {error:?}")
+        })?;
+        if !judgement.failures.is_empty() || judgement.says_enough() {
+            return Some((number, drawing, judgement));
+        }
+    }
+}
+
 /// Fail if a shader of these seeds draws what D3D9 does not define.
 fn check(profile: Profile, seeds: Range<u64>) {
     const SHOWN: usize = 3;
     let mut probes = Probes::default();
-    let (mut judged, mut open) = (0, 0);
     let mut failing = Vec::new();
     let mut shown = Vec::new();
     for seed in seeds {
-        let drawing = Drawing::new(profile, seed);
-        let judgement = drawing.judge(drawing.program(), &mut probes);
-        let judgement = judgement.unwrap_or_else(|error| {
-            panic!(
-                "check(Profile::{profile:?}, {seed}..{}): {error:?}",
-                seed + 1
-            )
-        });
-        let Some(judgement) = judgement else {
+        let Some((number, drawing, judgement)) = draw(profile, seed, &mut probes) else {
             return;
         };
-        judged += judgement.judged;
-        open += judgement.open;
         if !judgement.failures.is_empty() {
-            failing.push(seed);
+            failing.push(number);
             if shown.len() < SHOWN {
-                shown.push(describe(profile, seed, &drawing, &judgement));
+                shown.push(describe(profile, number, &drawing, &judgement));
             }
         }
     }
@@ -158,7 +188,6 @@ fn check(profile: Profile, seeds: Range<u64>) {
         failing.is_empty(),
         "the seeds {failing:?} of {profile:?} differ\n{shown}"
     );
-    assert!(judged > open, "{profile:?}: {judged} judged, {open} open");
 }
 
 #[test]

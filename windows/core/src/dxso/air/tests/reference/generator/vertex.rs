@@ -5,7 +5,7 @@ use super::{
         program::{MOV, Program, o, od, ot, r, raster, v},
         scene::{Inputs, POINTS, Random},
     },
-    Profile, SLOTS, TEMPS, Writer, body, definitions, inputs,
+    Profile, SLOTS, Writer, body, definitions, inputs,
 };
 use crate::dxso::{DeclUsage, TextureType, VsSamplerKinds};
 
@@ -119,7 +119,8 @@ fn output_declarations(program: Program) -> Program {
 
 impl Writer<'_> {
     fn outputs_of_model_3(&mut self) {
-        for (output, temp) in [(1, 0), (2, 1), (3, 2), (4, 3), (5, 4), (6, 5), (8, 0)] {
+        self.op(MOV, o(1).all(), &[r(0).read()]);
+        for (output, temp) in [(2, 1), (3, 2), (4, 3), (5, 4), (6, 5), (8, 0)] {
             // An output the shader leaves out keeps its first value.
             if !self.one_in(6) {
                 let mask = self.mask();
@@ -134,12 +135,12 @@ impl Writer<'_> {
     }
 
     fn outputs_of_model_2(&mut self) {
-        let outputs = [ot(0), ot(3), ot(7), od(0), od(1), ot(1), ot(2)];
-        for (index, output) in outputs.into_iter().enumerate() {
+        self.op(MOV, ot(0).all(), &[r(0).read()]);
+        let outputs = [ot(3), ot(7), od(0), od(1), ot(1), ot(2)];
+        for (index, output) in (1..).zip(outputs) {
             if !self.one_in(6) {
                 let mask = self.mask();
-                let temp = u32::try_from(index % TEMPS).expect("a temporary");
-                self.op(MOV, output.write(mask), &[r(temp).read()]);
+                self.op(MOV, output.write(mask), &[r(index).read()]);
             }
         }
         // The fog factor and the size of a point have one lane.

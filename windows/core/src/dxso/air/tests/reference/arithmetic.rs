@@ -4,7 +4,7 @@
 //! it leaves a result to the hardware, the comment at the place says what the
 //! project chose and why.
 
-use super::number::{Number, Row, Truth, ZERO_ROW, dot_by};
+use super::number::{Number, Row, Truth, ZERO_ROW, dot_by, xyz};
 use crate::dxso::{CmpFunc, opcode::Opcode};
 
 /// What `rcp` and `rsq` give for zero, and what a power that is too large gives.
@@ -39,6 +39,11 @@ bitflags::bitflags! {
         /// The emitters leave the derivatives to Metal, which does not define
         /// them in such a branch.
         const INPUT_GRADIENTS = 1 << 1;
+        /// `nrm` multiplies the last lane by the largest number where the length is zero.
+        ///
+        /// So says the reference of D3D9. Drivers may keep the lane instead,
+        /// which is what the interpreter expects without this.
+        const LARGEST_LENGTH = 1 << 2;
     }
 }
 
@@ -141,7 +146,7 @@ pub fn compute(opcode: Opcode, sources: &[Row], rules: Rules) -> Option<Row> {
             };
             [cos, sin, third, Number::ZERO]
         }
-        Opcode::Nrm => normalize(row(0)),
+        Opcode::Nrm => normalize(row(0), rules.options.contains(Options::LARGEST_LENGTH)),
         Opcode::Lit => light(row(0)),
         Opcode::Dst => {
             let [[_, y, z, _], [_, height, _, w]] = [row(0), row(1)];
@@ -164,11 +169,6 @@ pub fn compare(function: CmpFunc, a: Number, b: Number) -> Truth {
         CmpFunc::Ne => a.equal(b).not(),
         CmpFunc::Le => a.less_equal(b),
     }
-}
-
-/// The first three lanes.
-pub const fn xyz([x, y, z, _]: Row) -> [Number; 3] {
-    [x, y, z]
 }
 
 /// Where `value` is zero `at_zero`, elsewhere `otherwise`.
@@ -194,31 +194,41 @@ fn power_of_two(value: Number) -> Number {
 /// The absolute value of `base` to the power of `exponent`.
 ///
 /// It is `exp(exponent * log(base))`, so a base of zero takes its logarithm
-/// from [`logarithm`]. Zero to the power of zero is open: Metal gives one, but
-/// the largest number where its compiler knows the exponent as minus zero.
+/// from [`logarithm`]. The product with an exponent of zero, of either sign, is
+/// zero then, and the power one.
 fn power(base: Number, exponent: Number) -> Number {
     if base.is_zero() == Truth::Yes {
-        let negative = exponent
+        let not_above = exponent
             .less(Number::ZERO)
-            .choose(Number::exact(LARGE), Number::UNKNOWN);
-        return Number::ZERO.less(exponent).choose(Number::ZERO, negative);
+            .choose(Number::exact(LARGE), Number::ONE);
+        return Number::ZERO.less(exponent).choose(Number::ZERO, not_above);
     }
     power_of_two(exponent * logarithm(base))
 }
 
 /// Every lane divided by the length of the first three.
 ///
-/// D3D9 multiplies by the largest number where that length is zero, which
-/// keeps the first three lanes zero. For the last one the product is too large
-/// for its square, so a last lane that is not zero is left open.
-fn normalize(vector: Row) -> Row {
+/// Without a length the first three lanes stay zero, and the last one stays
+/// too or gets [`Options::LARGEST_LENGTH`].
+fn normalize(vector: Row, takes_largest: bool) -> Row {
     let square = dot_by(xyz(vector), xyz(vector), false);
     if square.is_zero() == Truth::Yes {
         let [x, y, z, w] = vector;
-        return [x, y, z, w.is_zero().choose(w, Number::UNKNOWN)];
+        return [x, y, z, if takes_largest { enlarged(w) } else { w }];
     }
     let length = square.sqrt();
     vector.map(|lane| lane / length)
+}
+
+/// A number times the largest one, which is infinite for a number above one.
+fn enlarged(value: Number) -> Number {
+    let largest = f64::from(f32::MAX);
+    let is_infinite = Number::ONE.less(value.abs()) == Truth::Yes;
+    if is_infinite {
+        Number::exact(f64::INFINITY.copysign(value.value))
+    } else {
+        value * Number::exact(largest)
+    }
 }
 
 /// The factors of a diffuse and a specular light.

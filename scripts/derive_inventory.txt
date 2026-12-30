@@ -165,6 +165,8 @@ windows/core/src/dxso/air/tests/reference/generator.rs Stage Clone,Copy,PartialE
 windows/core/src/dxso/air/tests/reference/interpreter.rs Fate Clone,Copy,PartialEq,Eq
 windows/core/src/dxso/air/tests/reference/number.rs Number Clone,Copy,Debug
 windows/core/src/dxso/air/tests/reference/number.rs Truth Clone,Copy,Debug,PartialEq,Eq
+windows/core/src/dxso/air/tests/reference/shrink/validity.rs Block Clone
+windows/core/src/dxso/air/tests/reference/shrink/validity.rs Written Clone
 windows/core/src/dxso/air/tests/reference/textures.rs Reading Clone,Copy,PartialEq,Eq
 windows/core/src/dxso/emit.rs EmitContextFlags Clone,Copy,Debug,PartialEq,Eq
 windows/core/src/dxso/emit.rs VariantFlags Clone,Copy,Debug,Default,PartialEq,Eq,Hash

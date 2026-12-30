@@ -1,37 +1,51 @@
 //! Where the emitted shaders are known to differ from D3D9.
 //!
-//! Every test here fails until the emitter follows. Remove the `ignore` with
-//! the fix.
+//! Every entry holds as long as the difference is there. It fails once the
+//! emitter follows D3D9, and says what to remove then.
+//!
+//! The last test is of an opcode the sources of D3D9 disagree on.
 
 use super::{
     super::{
-        program::{DSY, ENDIF, IFC, LESS, MOV, P0, Program, SETP, TEXKILL, TEXLD, c, oc, r, s, v},
+        program::{
+            DSY, ENDIF, IFC, LESS, MOV, NRM, P0, POW, Program, SETP, TEXKILL, TEXLD, c, oc, r, s, v,
+        },
         scene::{self, Inputs},
     },
-    Call, Options,
+    Call, Judgement, Options,
 };
 use crate::dxso::{DeclUsage, TextureType, VariantKey, air::Emitter};
 
 /// A constant above zero, with which `texkill` keeps a pixel.
 const KEPT: usize = 26;
+/// A constant whose first three lanes are zero.
+const FLAT: usize = 27;
 
-/// Draw a pixel shader of model 3 and hold it against all of D3D9's rules.
-fn check(name: &str, program: &Program) {
+/// Draw a pixel shader of model 3 and judge it. `None` without a Metal device.
+fn judge(name: &str, program: &Program, options: Options) -> Option<Judgement> {
     let program = program.parse();
     let mut inputs = Inputs::new(3);
     inputs.set(KEPT, [1.0; 4]);
+    inputs.set(FLAT, [0.0, 0.0, 0.0, 0.75]);
     let variant = VariantKey::default();
     let pixels = scene::draw_pixel(&mut Emitter::new(), &program, variant, &inputs);
-    let Some(pixels) = pixels.unwrap_or_else(|error| panic!("{name}: {error:?}")) else {
-        return;
-    };
+    let pixels = pixels.unwrap_or_else(|error| panic!("{name}: {error:?}"))?;
     let call = Call {
         program: &program,
         inputs: &inputs,
-        options: Options::INPUT_GRADIENTS,
+        options,
     };
-    let judgement = call.judge_pixels(variant, &pixels);
-    judgement.expect("the device that drew").assert(name);
+    call.judge_pixels(variant, &pixels)
+}
+
+/// Fail once a shader draws what D3D9 defines.
+fn assert_differs(name: &str, program: &Program, options: Options) {
+    if let Some(judgement) = judge(name, program, options) {
+        assert!(
+            !judgement.failures.is_empty(),
+            "{name} follows D3D9 now, so remove this entry and what names it"
+        );
+    }
 }
 
 fn start() -> Program {
@@ -43,7 +57,6 @@ fn start() -> Program {
 
 /// D3D9 permits a sample of an input in any branch, so its level is the same there.
 #[test]
-#[ignore = "known difference: derivatives in a branch the neighbours skip"]
 fn a_sample_of_an_input_has_its_level_in_a_branch() {
     let program = start()
         .sampler(0, TextureType::Texture2D)
@@ -51,7 +64,7 @@ fn a_sample_of_an_input_has_its_level_in_a_branch() {
         .op(TEXLD, r(0).all(), &[v(1).read(), s(0).read()])
         .bare(ENDIF, &[])
         .op(MOV, oc(0).all(), &[r(0).read()]);
-    check("texld", &program);
+    assert_differs("texld in a branch", &program, Options::INPUT_GRADIENTS);
 }
 
 /// D3D9 permits `dsy` of an input there too.
@@ -59,7 +72,6 @@ fn a_sample_of_an_input_has_its_level_in_a_branch() {
 /// Metal's compiler often computes it before the branch, where it is right.
 /// The `texkill` keeps it inside.
 #[test]
-#[ignore = "known difference: derivatives in a branch the neighbours skip"]
 fn an_input_has_its_derivatives_in_a_branch() {
     let program = start()
         .op(MOV, r(1).all(), &[v(0).read()])
@@ -69,16 +81,52 @@ fn an_input_has_its_derivatives_in_a_branch() {
         .op(DSY, r(0).all(), &[v(1).read()])
         .bare(ENDIF, &[])
         .op(MOV, oc(0).all(), &[r(0).read()]);
-    check("dsy", &program);
+    assert_differs("dsy in a branch", &program, Options::INPUT_GRADIENTS);
 }
 
 /// A predicate controls an instruction per lane, so `texkill` tests the lanes it selects.
 #[test]
-#[ignore = "known difference: texkill ignores its predicate"]
 fn a_predicate_limits_the_lanes_texkill_tests() {
     let program = start()
         .op(SETP | LESS, P0.all(), &[c(0).read(), c(0).read()])
         .op_if(P0.read(), TEXKILL, v(1).all(), &[])
         .op(MOV, oc(0).all(), &[r(0).read()]);
-    check("texkill", &program);
+    assert_differs("texkill under a predicate", &program, Options::empty());
+}
+
+/// Zero to the power of minus zero is one, as `exp(-0 * log(0))`.
+///
+/// Metal's compiler gives the largest number where it knows both operands.
+#[test]
+fn a_known_power_of_zero_by_minus_zero_is_one() {
+    let program = start()
+        .define(1, [0.0; 4])
+        .op(POW, r(0).all(), &[c(1).lane(0), c(1).lane(1).negated()])
+        .op(MOV, oc(0).all(), &[r(0).read()]);
+    assert_differs("pow of constants", &program, Options::empty());
+}
+
+/// `nrm` of three zeros keeps the last lane or multiplies it by the largest number.
+#[test]
+fn nrm_without_a_length_gives_the_last_lane_one_of_two_values() {
+    let index = u32::try_from(FLAT).expect("a constant");
+    let uniform = start().op(NRM, r(0).all(), &[c(index).read()]);
+    let known = start()
+        .define(1, [0.0, 0.0, 0.0, -0.5])
+        .op(NRM, r(0).all(), &[c(1).read()]);
+    for (name, program) in [("uniform", uniform), ("known", known)] {
+        let program = program.op(MOV, oc(0).all(), &[r(0).read()]);
+        let judgements = [Options::empty(), Options::LARGEST_LENGTH]
+            .map(|options| judge(name, &program, options));
+        let [Some(kept), Some(enlarged)] = judgements else {
+            return;
+        };
+        // One of them fails, so neither expects just anything.
+        assert!(
+            kept.failures.is_empty() != enlarged.failures.is_empty(),
+            "nrm, {name}: {:?} {:?}",
+            kept.texts(),
+            enlarged.texts()
+        );
+    }
 }

@@ -350,7 +350,13 @@ impl Placed {
         let is_inside = Number::ZERO.less_equal(z).and(z.less_equal(w));
         let biased = z + bias * w;
         let limited = biased.max(Number::ZERO).min(w);
-        let [size, smallest, largest] = [size, inputs.point[1].into(), inputs.point[2].into()];
+        let [smallest, largest] = [inputs.point[1], inputs.point[2]].map(Number::from);
+        // Limits that are the same give every point their size, also one that is not known.
+        let size = if smallest.equal(largest) == Truth::Yes {
+            largest
+        } else {
+            size.max(smallest).min(largest)
+        };
         Self {
             position: [
                 x + right * w,
@@ -359,7 +365,7 @@ impl Placed {
                 w,
             ],
             fog_depth: z / w,
-            size: size.max(smallest).min(largest) * scale,
+            size: size * scale,
             is_kept,
         }
     }

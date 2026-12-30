@@ -182,10 +182,11 @@ impl Number {
         } else {
             0.0
         };
-        Self::result(
-            value,
-            (value * (exponent + 1.0)).mul_add(TRANSCENDENTAL, spread),
-        )
+        // The power multiplies the error of the logarithm, which it is computed from.
+        let relative = power
+            .value
+            .mul_add(LOGARITHMIC, (exponent + 1.0) * TRANSCENDENTAL);
+        Self::result(value, value.mul_add(relative, spread))
     }
 
     /// The sine and the cosine of an angle within half a turn.

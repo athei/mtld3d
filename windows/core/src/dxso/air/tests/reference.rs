@@ -56,6 +56,21 @@ pub struct Call<'a> {
     pub options: Options,
 }
 
+/// Where a number of a draw is.
+pub struct Place {
+    /// The target and the lane, or the varying and the lane.
+    pub output: String,
+    /// The pixel or the vertex.
+    pub spot: String,
+}
+
+/// The first number of an output that differs.
+#[derive(Debug)]
+pub struct Failure {
+    pub output: String,
+    pub text: String,
+}
+
 /// How the numbers of a draw compare with the interpreter.
 #[derive(Default)]
 pub struct Judgement {
@@ -63,15 +78,18 @@ pub struct Judgement {
     pub judged: usize,
     /// Numbers and pixels that are open.
     pub open: usize,
-    /// What differs, the first first.
-    pub failures: Vec<String>,
+    /// What differs, the first first, and at most once per output.
+    pub failures: Vec<Failure>,
 }
 
 impl Judgement {
-    fn number(&mut self, place: impl FnOnce() -> String, expected: Number, result: f32) {
+    fn number(&mut self, place: impl FnOnce() -> Place, expected: Number, result: f32) {
         if !expected.allows(result) {
             let Number { value, error } = expected;
-            self.fail(|| format!("{}: {result:?}, not {value:?} within {error:.1e}", place()));
+            self.fail(
+                place(),
+                &format!("{result:?}, not {value:?} within {error:.1e}"),
+            );
         } else if expected.is_tight() {
             self.judged += 1;
         } else {
@@ -79,34 +97,61 @@ impl Judgement {
         }
     }
 
-    fn row(&mut self, place: &impl Fn() -> String, expected: Row, result: [f32; 4]) {
+    fn row(&mut self, place: &impl Fn() -> Place, expected: Row, result: [f32; 4]) {
+        if is_clear(result) && expected.iter().any(|lane| !lane.allows(CLEAR)) {
+            return self.fail(coverage(place()), &format!("not drawn, not {expected:?}"));
+        }
         for (lane, (expected, result)) in expected.into_iter().zip(result).enumerate() {
-            self.number(|| format!("{} lane {lane}", place()), expected, result);
+            let place = || {
+                let Place { output, spot } = place();
+                let output = format!("{output} lane {lane}");
+                Place { output, spot }
+            };
+            self.number(place, expected, result);
         }
     }
 
     /// Fail unless a pixel of a target kept the value of the clear.
-    fn left_alone(&mut self, place: &impl Fn() -> String, result: [f32; 4]) {
+    fn left_alone(&mut self, place: &impl Fn() -> Place, result: [f32; 4]) {
         if is_clear(result) {
             self.judged += 1;
         } else {
-            self.fail(|| format!("{}: {result:?} in a pixel to leave alone", place()));
+            self.fail(
+                coverage(place()),
+                &format!("{result:?} in a pixel to leave alone"),
+            );
         }
     }
 
-    fn fail(&mut self, describe: impl FnOnce() -> String) {
-        const MOST: usize = 8;
-        if self.failures.len() < MOST {
-            self.failures.push(describe());
+    fn fail(&mut self, Place { output, spot }: Place, difference: &str) {
+        if self.failures.iter().all(|failure| failure.output != output) {
+            let text = format!("{output} of {spot}: {difference}");
+            self.failures.push(Failure { output, text });
         }
+    }
+
+    pub fn texts(&self) -> Vec<&str> {
+        let failures = self.failures.iter();
+        failures.map(|failure| failure.text.as_str()).collect()
+    }
+
+    /// Whether at least one number in four has a tight bound.
+    pub const fn says_enough(&self) -> bool {
+        self.judged * 3 >= self.open
     }
 
     /// Fail unless every number is within its bound and at least one in four has a tight one.
     pub fn assert(&self, name: &str) {
-        assert!(self.failures.is_empty(), "{name}: {:#?}", self.failures);
+        assert!(self.failures.is_empty(), "{name}: {:#?}", self.texts());
         let Self { judged, open, .. } = self;
-        assert!(judged * 3 >= *open, "{name}: {judged} judged, {open} open");
+        assert!(self.says_enough(), "{name}: {judged} judged, {open} open");
     }
+}
+
+/// The output a pixel differs in that is drawn or not against the rules.
+fn coverage(Place { output, spot }: Place) -> Place {
+    let output = format!("{output} coverage");
+    Place { output, spot }
 }
 
 impl Call<'_> {
@@ -187,7 +232,7 @@ impl Call<'_> {
         // Where the triangles of a vertex stage lie is not known here.
         let is_missed = matches!(fed, Fed::Flat(_))
             && pixels[..COLORS].iter().all(|target| is_clear(target[at]));
-        if thread.is_open() && !thread.is_killed() || is_missed {
+        if is_missed {
             judgement.open += 4;
             return;
         }
@@ -208,24 +253,26 @@ impl Call<'_> {
         let shaded = blend(colors, written, variant, &raster, self.inputs);
         let is_sampled =
             !variant.flags.contains(VariantFlags::SAMPLE_MASK) || variant.sample_mask & 1 != 0;
-        let survives = Truth::from(!thread.is_killed() && is_sampled);
-        let is_kept = shaded.is_kept.and(survives);
-        let place = |target: usize| {
-            format!(
-                "target {target} pixel {}, {}",
-                at % PIXEL_SIZE,
-                at / PIXEL_SIZE
-            )
+        let survives = thread.survives().and(Truth::from(is_sampled));
+        let is_kept = match shaded.is_kept.and(survives) {
+            // Drawn or not, both are right. What is drawn has the colours of the shader.
+            Truth::Open if is_clear(pixels[0][at]) => {
+                judgement.open += 5;
+                return;
+            }
+            Truth::Open => Truth::Yes,
+            known => known,
         };
-        if is_kept == Truth::Open {
-            judgement.open += 4;
-            return;
-        }
+        let place = |output: String| Place {
+            output,
+            spot: format!("pixel {}, {}", at % PIXEL_SIZE, at / PIXEL_SIZE),
+        };
+        let place_of = |target: usize| place(format!("target {target}"));
         for (target, color) in shaded.colors.into_iter().enumerate() {
             let result = pixels[target][at];
             match color.filter(|_| is_kept == Truth::Yes) {
-                Some(color) => judgement.row(&|| place(target), color, result),
-                None => judgement.left_alone(&|| place(target), result),
+                Some(color) => judgement.row(&|| place_of(target), color, result),
+                None => judgement.left_alone(&|| place_of(target), result),
             }
         }
         let has_depth = !variant.flags.contains(VariantFlags::NO_DEPTH_ATTACHMENT);
@@ -238,7 +285,7 @@ impl Call<'_> {
         } else {
             Number::ONE
         };
-        judgement.number(|| format!("{} depth", place(4)), depth, pixels[4][at][0]);
+        judgement.number(|| place("depth".to_owned()), depth, pixels[4][at][0]);
     }
 
     /// What the first vertex returns, by the names of the varyings.
@@ -356,18 +403,22 @@ impl Call<'_> {
             .collect();
         let mut judgement = Judgement::default();
         for (at, owner) in owners(&vertices).into_iter().enumerate() {
-            let place =
-                |what: &str| format!("{what} at {}, {}", at % POINT_FIELD, at / POINT_FIELD);
+            let place = |output: &str, vertex: &str| Place {
+                output: output.to_owned(),
+                spot: format!("{vertex} at {}, {}", at % POINT_FIELD, at / POINT_FIELD),
+            };
             let first = at % POINT_FIELD % COLUMNS * COLORS;
             for (target, pixels) in pixels[..COLORS].iter().enumerate() {
                 match owner {
-                    Owner::Nothing => judgement.left_alone(&|| place("no point"), pixels[at]),
+                    Owner::Nothing => {
+                        judgement.left_alone(&|| place("the points", "no vertex"), pixels[at]);
+                    }
                     Owner::Open => judgement.open += 1,
                     Owner::Vertex(vertex) => {
                         let number = first + target;
                         let varying = vertices[vertex].varyings.get(number);
                         let name = names.get(number).copied().unwrap_or("nothing");
-                        let place = || place(&format!("vertex {vertex} {name}"));
+                        let place = || place(name, &format!("vertex {vertex}"));
                         judgement.row(&place, varying.copied().unwrap_or(ZERO_ROW), pixels[at]);
                     }
                 }
@@ -427,7 +478,6 @@ impl Call<'_> {
         };
         let varyings = names.iter().map(|name| varying(name).map(carried));
         Vertex {
-            is_open: thread.is_open(),
             varyings: varyings.collect(),
             placed,
         }
@@ -600,7 +650,6 @@ fn vertex_slot(slot: u16, kinds: VsSamplerKinds, inputs: &Inputs) -> Slot {
 
 /// What the interpreter says about one vertex.
 struct Vertex {
-    is_open: bool,
     placed: Placed,
     varyings: Vec<Row>,
 }
@@ -618,12 +667,7 @@ enum Owner {
 fn owners(vertices: &[Vertex]) -> Vec<Owner> {
     let mut owners = vec![Owner::Nothing; POINT_FIELD * POINT_FIELD];
     for (index, vertex) in vertices.iter().enumerate() {
-        let covered = if vertex.is_open {
-            None
-        } else {
-            covered(&vertex.placed)
-        };
-        let Some(covered) = covered else {
+        let Some(covered) = covered(&vertex.placed) else {
             owners.fill(Owner::Open);
             continue;
         };

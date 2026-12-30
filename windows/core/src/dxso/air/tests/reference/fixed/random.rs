@@ -1,7 +1,8 @@
 //! Random fixed-function states an application can set, held against the interpreter.
 //!
-//! The quick tests draw the same few states of each stage every time. The
-//! ignored one draws many more, from other seeds:
+//! The quick tests draw the same few states of each stage every time.
+//! `many_random_fixed_states`, which is ignored, draws many more from other
+//! seeds:
 //!
 //! ```text
 //! cargo nextest run -p mtld3d-core --run-ignored only many_random_fixed
@@ -442,18 +443,20 @@ impl Half {
     }
 }
 
-/// Fail if a state of these seeds draws what D3D9 does not define.
+/// Fail if a state of these seeds draws what D3D9 does not define, or leaves most open.
 fn check(half: &Half, seeds: Range<u64>) {
     const SHOWN: usize = 3;
-    let (mut judged, mut open) = (0, 0);
     let mut failing = Vec::new();
     let mut shown = Vec::new();
     for seed in seeds {
         let Some((judgement, state)) = half.judge(seed) else {
             return;
         };
-        judged += judgement.judged;
-        open += judgement.open;
+        let Judgement { judged, open, .. } = judgement;
+        assert!(
+            !judgement.failures.is_empty() || judgement.says_enough(),
+            "seed {seed} of {half:?}: {judged} judged, {open} open"
+        );
         if judgement.failures.is_empty() {
             continue;
         }
@@ -461,7 +464,7 @@ fn check(half: &Half, seeds: Range<u64>) {
         if failing.len() <= SHOWN {
             shown.push(format!(
                 "{:#?}\n{state}\nrun it alone: check(&Half::{half:?}, {seed}..{});",
-                judgement.failures,
+                judgement.texts(),
                 seed + 1
             ));
         }
@@ -471,7 +474,6 @@ fn check(half: &Half, seeds: Range<u64>) {
         failing.is_empty(),
         "the seeds {failing:?} of {half:?} differ\n{shown}"
     );
-    assert!(judged > open, "{half:?}: {judged} judged, {open} open");
 }
 
 #[test]

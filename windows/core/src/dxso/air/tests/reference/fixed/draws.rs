@@ -33,7 +33,7 @@ use super::{
                 floats, showing_pixel_stage,
             },
         },
-        Judgement, interpolated, is_clear,
+        Judgement, Place, interpolated, is_clear,
         number::{Number, Truth},
     },
     pixel::{self, Pixel, StageFlags, Texture},
@@ -59,16 +59,49 @@ pub const VERTICES: usize = POINTS;
 /// The factor between the pixels of the application and those of the target.
 const RENDER_SCALE: f32 = 1.25;
 
-/// Judge whether something is drawn.
-fn judge_drawn(judgement: &mut Judgement, what: &str, expected: Truth, is_drawn: bool) {
-    match expected {
-        Truth::Open => judgement.open += 1,
-        _ if (expected == Truth::Yes) == is_drawn => judgement.judged += 1,
-        _ => judgement.fail(|| format!("{what}: drawn {is_drawn}")),
+fn of_vertex(output: &str, vertex: usize) -> Place {
+    Place {
+        output: output.to_owned(),
+        spot: format!("vertex {vertex}"),
     }
 }
 
-/// A pixel stage that shows the size and the place of the point, and whether the place is exact.
+fn of_pixel(output: &str, pixel: usize) -> Place {
+    Place {
+        output: output.to_owned(),
+        spot: format!("pixel {pixel}"),
+    }
+}
+
+/// The size of the points that show their places.
+const PLACED: f32 = 8.0;
+/// How far the place of a point may be off, in pixels of its tile.
+///
+/// The rasterizer has 256 steps per pixel. The half pixel between the centres
+/// of D3D9 and Metal is 0.005 or more here, so a wider bound would hide it.
+const PLACING: f64 = 0.0019;
+
+/// Judge whether something is drawn.
+fn judge_drawn(judgement: &mut Judgement, place: Place, expected: Truth, is_drawn: bool) {
+    match expected {
+        Truth::Open => judgement.open += 1,
+        _ if (expected == Truth::Yes) == is_drawn => judgement.judged += 1,
+        _ => judgement.fail(place, &format!("drawn {is_drawn}")),
+    }
+}
+
+/// A pixel stage that shows the size of the point.
+fn measuring_stage(varyings: &Varyings) -> String {
+    let mut source = varyings.read();
+    let _ = writeln!(
+        source,
+        "fragment float4 {PS_ENTRY}(Varyings in [[stage_in]], float2 spot [[point_coord]]) {{\n    \
+         return float4(1.0 / dfdx(spot.x));\n}}"
+    );
+    source
+}
+
+/// A pixel stage that shows the place of a point of [`PLACED`] pixels, and whether it is exact.
 ///
 /// The coordinate stops at the edge of the point, and with it the place it shows.
 fn placing_stage(varyings: &Varyings) -> String {
@@ -76,8 +109,9 @@ fn placing_stage(varyings: &Varyings) -> String {
     let _ = writeln!(
         source,
         "fragment float4 {PS_ENTRY}(Varyings in [[stage_in]], float2 spot [[point_coord]]) {{\n    \
-         float size = 1.0 / dfdx(spot.x);\n    float2 place = in.position.xy - (spot - 0.5) * size;\n    \
-         return float4(size, place, all(abs(spot - 0.5) < 0.49));\n}}"
+         float2 place = in.position.xy - (spot - 0.5) * {:?};\n    \
+         return float4(place, all(abs(spot - 0.5) < 0.49), 0.0);\n}}",
+        PLACED * RENDER_SCALE
     );
     source
 }
@@ -385,14 +419,19 @@ fn attributes(layout: &Layout, vertex: &Vertex) -> Vec<f32> {
     rows.as_flattened().to_vec()
 }
 
-/// The first drawn pixel of a tile.
-fn drawn_pixel(target: &[[f32; 4]], tile: usize) -> Option<usize> {
+/// The first pixel of a tile that shows what `is_wanted`.
+fn find_pixel(tile: usize, is_wanted: impl Fn(usize) -> bool) -> Option<usize> {
     let corner = tile / TILES * TILE * TILES * TILE + tile % TILES * TILE;
     let mut places = (0..TILE).flat_map(|line| (0..TILE).map(move |column| [column, line]));
     places.find_map(|[column, line]| {
         let at = corner + line * TILES * TILE + column;
-        (!is_clear(target[at])).then_some(at)
+        is_wanted(at).then_some(at)
     })
+}
+
+/// The first drawn pixel of a tile.
+fn drawn_pixel(target: &[[f32; 4]], tile: usize) -> Option<usize> {
+    find_pixel(tile, |at| !is_clear(target[at]))
 }
 
 /// Judge the AIR vertex stage of a state for some vertices.
@@ -432,7 +471,9 @@ pub fn judge_vertices(
             &call,
         )
     };
-    let point = draw(&placing_stage(&varyings), 1, &inputs)?;
+    let sizes = draw(&measuring_stage(&varyings), 1, &inputs)?;
+    inputs.point[1..3].fill(PLACED);
+    let places = draw(&placing_stage(&varyings), 1, &inputs)?;
     // A point wide enough to cover its tile from any place in it.
     inputs.point[1..3].fill(64.0);
     let shown = draw(&showing_pixel_stage(&varyings), COLORS, &inputs)?;
@@ -446,8 +487,14 @@ pub fn judge_vertices(
             let at = drawn_pixel(&shown[0], tile)?;
             Some(shown[number % COLORS][at + number / COLORS])
         });
-        if let Some(at) = drawn_pixel(&point[0], tile) {
-            judge_point(&mut judgement, state, &expected, tile, point[0][at]);
+        if let Some(at) = drawn_pixel(&sizes[0], tile) {
+            let size = expected.point_size * RENDER_SCALE.into();
+            let size = size.widened(size.value.abs().mul_add(2e-3, 0.07));
+            judgement.number(|| of_vertex("point size", tile), size, sizes[0][at][0]);
+        }
+        let places = &places[0];
+        if let Some(at) = find_pixel(tile, |at| !is_clear(places[at]) && places[at][2] > 0.0) {
+            judge_place(&mut judgement, state, &expected, tile, places[at]);
         }
     }
     Some(judgement)
@@ -472,8 +519,8 @@ fn judge_vertex(
         });
     let position = shown("position");
     if is_inside && Number::ZERO.less(expected.w) == Truth::Yes {
-        let what = format!("vertex {tile} clip");
-        judge_drawn(judgement, &what, expected.is_kept, position.is_some());
+        let place = of_vertex("clip", tile);
+        judge_drawn(judgement, place, expected.is_kept, position.is_some());
     }
     let Some([depth, w, ..]) = position else {
         return;
@@ -484,10 +531,10 @@ fn judge_vertex(
     let colors = expected.colors.iter().enumerate();
     let colors = colors.map(|(index, row)| (format!("color{index}"), row));
     for (name, row) in coordinates.chain(colors) {
-        judgement.row(&|| format!("vertex {tile} {name}"), *row, result(&name));
+        judgement.row(&|| of_vertex(&name, tile), *row, result(&name));
     }
     let mut number = |what: &str, expected, result| {
-        judgement.number(|| format!("vertex {tile} {what}"), expected, result);
+        judgement.number(|| of_vertex(what, tile), expected, result);
     };
     number("fog", expected.fog.unwrap_or(Number::ONE), result("fog")[0]);
     number("fog depth", expected.depth[0], result("fog_z")[0]);
@@ -499,26 +546,14 @@ fn judge_vertex(
     number("w", Number::ONE / expected.w, w);
 }
 
-/// Judge the size and the place of a point.
-fn judge_point(
+/// Judge the place of a point.
+fn judge_place(
     judgement: &mut Judgement,
     state: &vertex::State,
     expected: &vertex::Output,
     tile: usize,
-    [size, x, y, is_exact]: [f32; 4],
+    [x, y, ..]: [f32; 4],
 ) {
-    let near =
-        |number: Number, spread: f64| number.widened(number.value.abs().mul_add(2e-3, spread));
-    let expected_size = expected.point_size * RENDER_SCALE.into();
-    judgement.number(
-        || format!("vertex {tile} point size"),
-        near(expected_size, 0.07),
-        size,
-    );
-    if is_exact == 0.0 {
-        judgement.open += 2;
-        return;
-    }
     let [_, _, width, height] = state.viewport;
     let axes = [
         ("x", x, tile % TILES, width),
@@ -528,11 +563,12 @@ fn judge_point(
         let corner = u16::try_from(number * TILE).expect("a small target");
         // The offset of half a pixel is one of the target, not of the application.
         let moved = place + Number::exact(0.5 / f64::from(RENDER_SCALE) - 0.5);
-        let place = moved / extent.into() * Number::exact(8.0) + Number::exact(corner.into());
+        // Within the tile, as the bound has to be less than that offset.
+        let place = moved / extent.into() * Number::exact(8.0);
         judgement.number(
-            || format!("vertex {tile} {name}"),
-            near(place, 0.02),
-            result,
+            || of_vertex(name, tile),
+            place.widened(PLACING),
+            result - f32::from(corner),
         );
     }
 }
@@ -743,14 +779,9 @@ pub fn judge_pixels(
         let (is_kept, color) = pixel::run(state, &given.pixel(sprite));
         let shown = result[0][at];
         let is_drawn = !is_clear(shown);
-        judge_drawn(
-            &mut judgement,
-            &format!("pixel {tile} test"),
-            is_kept,
-            is_drawn,
-        );
+        judge_drawn(&mut judgement, of_pixel("test", tile), is_kept, is_drawn);
         if is_drawn {
-            judgement.row(&|| format!("pixel {tile} color"), color, shown);
+            judgement.row(&|| of_pixel("color", tile), color, shown);
         }
     }
     Some(judgement)

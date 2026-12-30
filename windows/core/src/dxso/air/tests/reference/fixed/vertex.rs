@@ -3,10 +3,9 @@
 //! The state is the one an application sets, in the terms of its calls. The
 //! rules come from the D3D9 documentation, and where it is silent from what
 //! hardware does. Three rules are the renderer's own, since D3D9 leaves them
-//! open: a coordinate set the vertex
-//! lacks is zero, a vertex in screen space passes the set of a stage through
-//! whatever its coordinate index asks for, and fog without a source does not
-//! change the colour.
+//! open: a coordinate set the vertex lacks is zero, a vertex in screen space
+//! passes the set of a stage through whatever its coordinate index asks for,
+//! and fog without a source does not change the colour.
 
 use mtld3d_types::{
     D3DFOG_LINEAR, D3DFOG_NONE, D3DLIGHT_DIRECTIONAL, D3DLIGHT_SPOT, D3DMCS_COLOR1, D3DMCS_COLOR2,
