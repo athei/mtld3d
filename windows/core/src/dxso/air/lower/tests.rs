@@ -20,6 +20,7 @@ mod linkage;
 mod nesting;
 mod opcodes;
 mod products;
+mod rare;
 mod refusals;
 mod registers;
 mod samples;

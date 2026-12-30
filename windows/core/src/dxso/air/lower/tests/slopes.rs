@@ -18,6 +18,8 @@ use crate::dxso::{
     air::tests::{disassembly::Module, metal::Image},
 };
 
+mod position;
+
 /// Pixels of a row of the target, and of a quad.
 const WIDTH: usize = 16;
 const QUAD: usize = 2;
