@@ -10,6 +10,7 @@ mod apple;
 mod disassembly;
 pub mod metal;
 mod reader;
+pub mod scene;
 pub mod values;
 
 /// `vs_2_0`: `dcl_position v0; mov oPos, v0; mov oD0, v0`.

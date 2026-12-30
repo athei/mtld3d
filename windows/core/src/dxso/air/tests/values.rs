@@ -6,7 +6,7 @@
 use super::{
     super::*,
     fixed_pixel_arguments, fixed_varyings,
-    metal::{self, Bound, CLEAR, Draw, Targets, VERTEX_BYTES, bytes},
+    metal::{self, Bound, CLEAR, Draw, Image, Source, Targets, VERTEX_BYTES, bytes},
 };
 use crate::dxso::{DeclUsage, link::Semantic};
 
@@ -762,7 +762,7 @@ fn draw(
         attributes,
         colors: COLORS.into(),
     };
-    let targets = metal::draw(vertex, pixel, &targets, call)?;
+    let targets = metal::draw(&Source::Air(vertex), &Source::Air(pixel), &targets, call)?;
     let pixels = (0..call.size * call.size).map(|at| {
         let mut results = [0.0; MAX_RESULTS];
         for (lanes, target) in results.chunks_mut(4).zip(&targets) {
@@ -786,6 +786,8 @@ pub fn shade(pixel: &[u8], size: usize, buffers: Vec<Bound>) -> Option<Vec<[f32;
         size,
         vertex: vec![vertices],
         pixel: buffers,
+        textures: Image::ALL.to_vec(),
+        points: false,
     };
     draw(&super::vertex(&mut Emitter::new()), pixel, 1, &call)
 }
@@ -1027,6 +1029,8 @@ fn shade_vertex(vertex: &[u8], first: usize) -> Option<[f32; MAX_RESULTS]> {
         size: 1,
         vertex: buffers,
         pixel: Vec::new(),
+        textures: Image::ALL.to_vec(),
+        points: false,
     };
     let pixels = draw(vertex, &pixel, 0xFFFF, &call)?;
     Some(pixels[0])
@@ -1155,6 +1159,8 @@ fn a_flat_varying_comes_from_the_first_vertex() {
         size: 1,
         vertex: vec![vertices],
         pixel: Vec::new(),
+        textures: Image::ALL.to_vec(),
+        points: false,
     };
     let Some(pixels) = draw(&vertex, &pixel, 1, &call) else {
         return;

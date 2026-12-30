@@ -1,0 +1,497 @@
+//! Draws a shader and its MSL twin with the same inputs and compares the pixels.
+//!
+//! The other stage of both draws is one MSL function made from the varyings
+//! the twin declares, so a shader also has to link with a stage it does not
+//! share a compiler with. A pixel shader gets varyings that change over two
+//! triangles, one of each winding. A vertex shader runs once per point: the
+//! pixels of a point show everything the shader returned for it.
+
+use std::fmt::Write;
+
+use mtld3d_shared::mtl::{
+    PS_ALPHA_REF_SLOT, PS_BOOL_CONST_SLOT, PS_DRAW_SLOT, PS_FLOAT_CONST_SLOT, PS_FOG_SLOT,
+    PS_INT_CONST_SLOT, PS_LOD_BIAS_SLOT, PS_SUBTEXEL_SLOT, VS_BOOL_CONST_SLOT, VS_DRAW_SLOT,
+    VS_FLOAT_CONST_SLOT, VS_INT_CONST_SLOT, VS_LOD_SLOT, VS_POS_FIXUP_SLOT,
+};
+
+use super::metal::{self, Bound, CLEAR, Draw, Image, Source, Targets, VERTEX_BYTES, bytes};
+use crate::dxso::{
+    DxsoProgram, PS_ENTRY, TextureType, VS_ENTRY, VariantFlags, VariantKey, VsSamplerKinds,
+    air::{AirError, Emitter},
+    bound_sampler_type, emit_ps_programmable, emit_vs_programmable_with,
+};
+
+/// Rows in front of the first constant, for a relative index below zero.
+const LEAD: usize = 1024;
+/// Rows from the first constant on.
+const ROWS: usize = 2048;
+/// Sampler slots of a stage.
+const SLOTS: usize = 16;
+/// Colour targets, all a D3D9 pixel shader can write.
+const COLORS: usize = 4;
+/// Width of the targets of a pixel shader.
+const PIXEL_SIZE: usize = 16;
+/// Width of the targets of a vertex shader.
+const POINT_FIELD: usize = 128;
+/// Vertices a vertex shader runs for.
+const POINTS: usize = 256;
+/// Columns of a point, each of which shows other varyings.
+const COLUMNS: usize = 8;
+/// Floats of a vertex.
+const VERTEX_FLOATS: usize = VERTEX_BYTES / 4;
+
+/// A generator of the same numbers on every run.
+pub struct Random(u64);
+
+impl Random {
+    pub const fn new(seed: u64) -> Self {
+        Self(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
+    }
+
+    fn next(&mut self) -> u16 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        u16::try_from((self.0 >> 24) & 0xFFFF).expect("16 bits")
+    }
+
+    /// A whole number below `end`, which is at most 65536.
+    pub fn below(&mut self, end: usize) -> usize {
+        usize::from(self.next()) % end
+    }
+
+    /// A number from `low` to `high`.
+    fn between(&mut self, low: f32, high: f32) -> f32 {
+        (f32::from(self.next()) / 65536.0).mul_add(high - low, low)
+    }
+
+    /// Mostly a number from -2 to 2, now and then one that shaders test for.
+    fn operand(&mut self) -> f32 {
+        const NOTABLE: [f32; 5] = [0.0, 1.0, -1.0, 0.5, 2.0];
+        match self.next() % 24 {
+            at @ 0..5 => NOTABLE[usize::from(at)],
+            _ => self.between(-2.0, 2.0),
+        }
+    }
+
+    fn row(&mut self) -> [f32; 4] {
+        std::array::from_fn(|_| self.operand())
+    }
+}
+
+/// What a shader reads besides its varyings and textures.
+pub struct Inputs {
+    /// The float constants, from [`LEAD`] rows below the first.
+    constants: Vec<[f32; 4]>,
+    pub ints: [[i32; 4]; SLOTS],
+    pub bools: u32,
+    pub alpha_reference: f32,
+    /// The fog colour, then start, end, density and depth bias.
+    pub fog: [[f32; 4]; 2],
+    /// Per sampler of the pixel stage: bias, gradient scale, level bias, finest level.
+    pub lod_bias: [[f32; 4]; SLOTS],
+    /// Per sampler of the vertex stage: level bias, finest level.
+    pub vertex_lod: [[f32; 2]; SLOTS],
+    pub subtexel: [[f32; 2]; SLOTS],
+    /// What the position of a pixel is multiplied by where the variant asks for it.
+    pub position_scale: [f32; 2],
+    /// Size without an output, smallest and largest.
+    pub point: [f32; 4],
+    pub clip: [[f32; 4]; 6],
+    /// The attributes of a vertex shader, or what the varyings of a pixel shader come from.
+    pub attributes: Vec<f32>,
+}
+
+impl Inputs {
+    pub fn new(seed: u64) -> Self {
+        Self::scaled(seed, 1.0)
+    }
+
+    /// The inputs of a seed with every float constant multiplied by `scale`.
+    pub fn scaled(seed: u64, scale: f32) -> Self {
+        let mut random = Random::new(seed);
+        let mut row = || random.row().map(|value| value * scale);
+        let constants = (0..LEAD + ROWS).map(|_| row()).collect();
+        let level = |random: &mut Random| f32::from(random.next() % 3);
+        Self {
+            constants,
+            ints: std::array::from_fn(|_| {
+                std::array::from_fn(|_| i32::from(random.next() % 16) - 8)
+            }),
+            bools: random.next().into(),
+            alpha_reference: random.between(0.2, 0.8),
+            fog: [random.row(), [0.2, 1.2, 0.7, 0.05]],
+            lod_bias: std::array::from_fn(|_| {
+                let scale = [0.5, 1.0, 2.0, 4.0][usize::from(random.next() % 4)];
+                [
+                    level(&mut random),
+                    scale,
+                    level(&mut random),
+                    level(&mut random),
+                ]
+            }),
+            vertex_lod: std::array::from_fn(|_| [level(&mut random), level(&mut random)]),
+            subtexel: std::array::from_fn(|_| [random.between(0.0, 0.1), random.between(0.0, 0.1)]),
+            position_scale: [1.5, 2.25],
+            point: [11.0, 8.0, 16.0, 0.0],
+            clip: std::array::from_fn(|_| random.row()),
+            attributes: (0..POINTS * VERTEX_FLOATS)
+                .map(|_| random.operand())
+                .collect(),
+        }
+    }
+
+    /// Set a float constant.
+    pub fn set(&mut self, index: usize, value: [f32; 4]) {
+        self.constants[LEAD + index] = value;
+    }
+
+    fn constants(&self, slot: u32) -> Bound {
+        Bound {
+            slot: at(slot),
+            bytes: bytes(self.constants.as_flattened()),
+            offset: LEAD * 16,
+        }
+    }
+
+    fn ints(&self, slot: u32) -> Bound {
+        let ints = self.ints.as_flattened().iter();
+        Bound {
+            slot: at(slot),
+            bytes: ints.flat_map(|int| int.to_le_bytes()).collect(),
+            offset: 0,
+        }
+    }
+
+    fn bools(&self, slot: u32) -> Bound {
+        Bound {
+            slot: at(slot),
+            bytes: self.bools.to_le_bytes().to_vec(),
+            offset: 0,
+        }
+    }
+
+    fn pixel_buffers(&self) -> Vec<Bound> {
+        vec![
+            self.constants(PS_FLOAT_CONST_SLOT),
+            self.ints(PS_INT_CONST_SLOT),
+            self.bools(PS_BOOL_CONST_SLOT),
+            floats(PS_ALPHA_REF_SLOT, &[self.alpha_reference]),
+            floats(PS_FOG_SLOT, self.fog.as_flattened()),
+            floats(PS_LOD_BIAS_SLOT, self.lod_bias.as_flattened()),
+            floats(PS_SUBTEXEL_SLOT, self.subtexel.as_flattened()),
+            floats(
+                PS_DRAW_SLOT,
+                &[self.position_scale[0], self.position_scale[1], 0.0, 0.0],
+            ),
+        ]
+    }
+
+    fn vertex_buffers(&self) -> Vec<Bound> {
+        let mut draw = self.point.to_vec();
+        draw.extend([0.0; 20]);
+        draw.extend(self.clip.as_flattened());
+        vec![
+            floats(0, &self.attributes),
+            self.constants(VS_FLOAT_CONST_SLOT),
+            self.ints(VS_INT_CONST_SLOT),
+            self.bools(VS_BOOL_CONST_SLOT),
+            floats(VS_LOD_SLOT, self.vertex_lod.as_flattened()),
+            floats(VS_POS_FIXUP_SLOT, &[0.01, -0.02, 1.0, 1.25, 0.03]),
+            floats(VS_DRAW_SLOT, &draw),
+        ]
+    }
+}
+
+fn at(slot: u32) -> usize {
+    usize::try_from(slot).expect("a slot")
+}
+
+fn floats(slot: u32, values: &[f32]) -> Bound {
+    Bound {
+        slot: at(slot),
+        bytes: bytes(values),
+        offset: 0,
+    }
+}
+
+/// The pixels of a draw per target, row by row; the last target is the depth.
+pub type Pixels = Vec<Vec<[f32; 4]>>;
+
+/// The pixels of a shader and of its twin.
+pub struct Comparison {
+    pub air: Pixels,
+    pub msl: Pixels,
+}
+
+/// How many numbers of a [`Comparison`] agree.
+#[derive(Default)]
+pub struct Agreement {
+    /// Pixels either shader wrote.
+    pub drawn: usize,
+    /// The same bits, or no number in both.
+    pub equal: usize,
+    /// Apart by less than the rounding of a few operations.
+    pub close: usize,
+    /// Not finite in the twin, and another value in the AIR shader.
+    pub not_finite: usize,
+    pub different: usize,
+    /// Target, pixel, lane and both numbers of the first that differ.
+    pub examples: Vec<(usize, usize, usize, f32, f32)>,
+}
+
+impl Comparison {
+    pub fn agreement(&self) -> Agreement {
+        const EXAMPLES: usize = 4;
+        let mut result = Agreement::default();
+        let is_drawn = |pixel: &[f32; 4]| pixel.map(f32::to_bits) != [CLEAR.to_bits(); 4];
+        for (target, (air, msl)) in self.air.iter().zip(&self.msl).enumerate() {
+            for (at, (a, b)) in air.iter().zip(msl).enumerate() {
+                if target == 0 {
+                    result.drawn += usize::from(is_drawn(a) || is_drawn(b));
+                }
+                for (lane, (&a, &b)) in a.iter().zip(b).enumerate() {
+                    if a.to_bits() == b.to_bits() || a.is_nan() && b.is_nan() {
+                        result.equal += 1;
+                    } else if is_close(a, b) {
+                        result.close += 1;
+                    } else if !b.is_finite() {
+                        result.not_finite += 1;
+                    } else {
+                        result.different += 1;
+                        if result.examples.len() < EXAMPLES {
+                            result.examples.push((target, at, lane, a, b));
+                        }
+                    }
+                }
+            }
+        }
+        result
+    }
+}
+
+/// Whether two numbers differ by no more than the rounding of a few operations.
+pub fn is_close(a: f32, b: f32) -> bool {
+    (a - b).abs() <= 1e-5_f32.max(1e-4 * a.abs().max(b.abs()))
+}
+
+/// The member declarations of the varyings in an MSL source, name first.
+fn varyings(source: &str) -> Vec<(&str, &str)> {
+    let start = source.find("struct Varyings {").expect("the varyings");
+    let body = &source[start..];
+    let body = &body[..body.find("};").expect("the end of the struct")];
+    let members = body.lines().skip(1).map(str::trim);
+    members
+        .filter(|member| !member.contains("clip_distance"))
+        .map(|member| {
+            let name = member.split([' ', ';']).nth(1).expect("a name");
+            (name, member)
+        })
+        .collect()
+}
+
+/// An MSL vertex stage that gives every varying of `twin` numbers of its own.
+fn feeding_vertex_stage(twin: &str) -> String {
+    let mut source =
+        String::from("#include <metal_stdlib>\nusing namespace metal;\nstruct Varyings {\n");
+    let members = varyings(twin);
+    for (_, member) in &members {
+        let _ = writeln!(source, "    {member}");
+    }
+    let _ = writeln!(
+        source,
+        "}};\nvertex Varyings {VS_ENTRY}(constant float4 *in [[buffer(0)]], uint id [[vertex_id]]) {{\n    \
+         Varyings out;\n    in += id * 16;\n    out.position = in[0];\n    out.point_size = {PIXEL_SIZE}.0;\n    \
+         out.fog_z = in[1].x;"
+    );
+    for (number, (name, _)) in members.iter().enumerate() {
+        if !["position", "point_size", "fog_z"].contains(name) {
+            let row = 1 + number % 15;
+            let offset = number / 15;
+            let _ = writeln!(source, "    out.{name} = in[{row}] + {offset}.25;");
+        }
+    }
+    source.push_str("    return out;\n}\n");
+    source
+}
+
+/// An MSL pixel stage that shows every varying of `twin`, four per column of a point.
+fn showing_pixel_stage(twin: &str) -> String {
+    let members = varyings(twin);
+    let members = members.iter().filter(|(name, _)| *name != "point_size");
+    let mut source =
+        String::from("#include <metal_stdlib>\nusing namespace metal;\nstruct Varyings {\n");
+    for (_, member) in members.clone() {
+        let _ = writeln!(source, "    {member}");
+    }
+    let _ = writeln!(
+        source,
+        "}};\nstruct Colors {{ float4 c[4]; }};\nstruct Out {{ float4 a [[color(0)]]; float4 b \
+         [[color(1)]]; float4 c [[color(2)]]; float4 d [[color(3)]]; }};\nfragment Out \
+         {PS_ENTRY}(Varyings in [[stage_in]]) {{\n    float4 all[{}] = {{}};",
+        COLUMNS * COLORS
+    );
+    for (number, (name, _)) in members.enumerate() {
+        assert!(number < COLUMNS * COLORS, "too many varyings to show");
+        let value = match *name {
+            "position" => "float4(in.position.zw, 0, 0)".to_owned(),
+            "fog_z" => "float4(in.fog_z)".to_owned(),
+            name => format!("in.{name}"),
+        };
+        let _ = writeln!(source, "    all[{number}] = {value};");
+    }
+    let _ = writeln!(
+        source,
+        "    uint first = uint(in.position.x) % {COLUMNS} * {COLORS};\n    return Out{{ all[first], \
+         all[first + 1], all[first + 2], all[first + 3] }};\n}}"
+    );
+    source
+}
+
+/// Two triangles of opposite winding that cover the target, or one point that does.
+fn cover(inputs: &Inputs, is_point: bool) -> Vec<f32> {
+    let corners: &[[f32; 4]] = if is_point {
+        &[[0.0, 0.0, 0.25, 1.0]]
+    } else {
+        &[
+            [-1.0, -1.0, 0.1, 1.0],
+            [-1.0, 1.0, 0.9, 2.0],
+            [1.0, 1.0, 0.4, 0.5],
+            [-1.0, -1.0, 0.2, 1.0],
+            [1.0, -1.0, 0.8, 3.0],
+            [1.0, 1.0, 0.3, 1.5],
+        ]
+    };
+    let mut vertices = inputs.attributes[..corners.len() * VERTEX_FLOATS].to_vec();
+    for (vertex, &[x, y, z, w]) in vertices.chunks_mut(VERTEX_FLOATS).zip(corners) {
+        vertex[..4].copy_from_slice(&[x * w, y * w, z * w, w]);
+    }
+    vertices
+}
+
+/// The test texture for what a slot binds.
+const fn image(kind: TextureType) -> Image {
+    match kind {
+        TextureType::TextureCube => Image::Cube,
+        TextureType::Texture3D => Image::Volume,
+        TextureType::Texture2D | TextureType::Unknown => Image::Varied,
+    }
+}
+
+/// Draw a pixel shader and its twin under `variant`.
+///
+/// `None` without a Metal device.
+pub fn compare_pixel(
+    emitter: &mut Emitter,
+    program: &DxsoProgram,
+    variant: VariantKey,
+    inputs: &Inputs,
+) -> Result<Option<Comparison>, AirError> {
+    let air = emitter.pixel(program, variant)?;
+    let twin = emit_ps_programmable(program, variant).expect("the MSL twin");
+    let vertex = feeding_vertex_stage(&twin);
+    let is_point = variant.flags.contains(VariantFlags::POINT_SPRITE);
+    let textures = (0..16).map(|slot| {
+        if variant.depth_sampler_mask & (1 << slot) == 0 {
+            image(bound_sampler_type(variant, slot))
+        } else {
+            Image::Depth
+        }
+    });
+    let call = Draw {
+        size: PIXEL_SIZE,
+        vertex: vec![floats(0, &cover(inputs, is_point))],
+        pixel: inputs.pixel_buffers(),
+        textures: textures.collect(),
+        points: is_point,
+    };
+    let targets = Targets {
+        attributes: 0,
+        colors: COLORS,
+    };
+    let draw = |pixel: &Source<'_>| metal::draw(&Source::Msl(&vertex), pixel, &targets, &call);
+    let air = draw(&Source::Air(air.bytes()));
+    let msl = draw(&Source::Msl(&twin));
+    Ok(air.zip(msl).map(|(air, msl)| Comparison { air, msl }))
+}
+
+/// Draw a vertex shader and its twin for a draw with these properties.
+///
+/// `None` without a Metal device.
+pub fn compare_vertex(
+    emitter: &mut Emitter,
+    program: &DxsoProgram,
+    (provided_mask, clip_plane_count, kinds): (u16, u8, VsSamplerKinds),
+    inputs: &Inputs,
+) -> Result<Option<Comparison>, AirError> {
+    let air = emitter.vertex(program, provided_mask, clip_plane_count, kinds)?;
+    let twin = emit_vs_programmable_with(program, provided_mask, clip_plane_count, kinds)
+        .expect("the MSL twin");
+    let air = draw_vertex(&Source::Air(air.bytes()), &twin, kinds, inputs);
+    let msl = draw_vertex(&Source::Msl(&twin), &twin, kinds, inputs);
+    Ok(air.zip(msl).map(|(air, msl)| Comparison { air, msl }))
+}
+
+/// Draw a vertex stage that returns the varyings of `twin`.
+///
+/// `None` without a Metal device.
+pub fn draw_vertex(
+    vertex: &Source<'_>,
+    twin: &str,
+    kinds: VsSamplerKinds,
+    inputs: &Inputs,
+) -> Option<Pixels> {
+    let pixel = showing_pixel_stage(twin);
+    let call = Draw {
+        size: POINT_FIELD,
+        vertex: inputs.vertex_buffers(),
+        pixel: Vec::new(),
+        textures: (0..16).map(|slot| image(kinds.kind(slot))).collect(),
+        points: true,
+    };
+    let targets = Targets {
+        attributes: 0xFFFF,
+        colors: COLORS,
+    };
+    metal::draw(vertex, &Source::Msl(&pixel), &targets, &call)
+}
+
+/// Draw a vertex and a pixel shader together, each from either compiler.
+///
+/// The results are AIR with AIR, AIR with MSL, MSL with AIR and MSL with MSL,
+/// vertex stage first. Attribute 0 holds the corners of the target.
+pub fn draw_pairs(
+    emitter: &mut Emitter,
+    vertex: &DxsoProgram,
+    pixel: &DxsoProgram,
+    variant: VariantKey,
+    inputs: &Inputs,
+) -> Result<Option<[Pixels; 4]>, AirError> {
+    let kinds = VsSamplerKinds::default();
+    let air_vertex = emitter.vertex(vertex, u16::MAX, 0, kinds)?.bytes().to_vec();
+    let air_pixel = emitter.pixel(pixel, variant)?;
+    let msl_vertex = emit_vs_programmable_with(vertex, u16::MAX, 0, kinds).expect("the MSL twin");
+    let msl_pixel = emit_ps_programmable(pixel, variant).expect("the MSL twin");
+    let mut buffers = inputs.vertex_buffers();
+    buffers[0] = floats(0, &cover(inputs, false));
+    let call = Draw {
+        size: PIXEL_SIZE,
+        vertex: buffers,
+        pixel: inputs.pixel_buffers(),
+        textures: vec![Image::Varied; SLOTS],
+        points: false,
+    };
+    let targets = Targets {
+        attributes: 0xFFFF,
+        colors: COLORS,
+    };
+    let vertices = [Source::Air(&air_vertex), Source::Msl(&msl_vertex)];
+    let pixels = [Source::Air(air_pixel.bytes()), Source::Msl(&msl_pixel)];
+    let mut results = Vec::new();
+    for vertex in &vertices {
+        for pixel in &pixels {
+            results.extend(metal::draw(vertex, pixel, &targets, &call));
+        }
+    }
+    Ok(results.try_into().ok())
+}

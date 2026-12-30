@@ -672,3 +672,28 @@ fn clip_distances_of_two_lengths_are_an_error() {
     builder.clip_distance_array(&[x, y]);
     builder.clip_distance_array(&[x]);
 }
+
+#[test]
+fn a_value_is_known_finite_only_where_every_input_gives_a_number() {
+    let (mut builder, x, y) = builder();
+    let constants = [1.0, f32::INFINITY, f32::NAN].map(|value| builder.f32(value));
+    let [one, infinity, nan] = constants;
+    let saturated = builder.call(Intrinsic::Saturate, &[x]);
+    let sign = builder.call(Intrinsic::Sign, &[x]);
+    let negative = builder.fneg(saturated);
+    let condition = builder.fcmp(FloatCompare::Less, x, y);
+    let finite = builder.select(condition, one, negative);
+    for value in [one, saturated, negative, finite] {
+        assert!(builder.is_known_finite(value));
+    }
+    let either = builder.select(condition, one, x);
+    let other = builder.select(condition, y, one);
+    let root = builder.call(Intrinsic::ReciprocalSqrt, &[saturated]);
+    let negative = builder.fneg(x);
+    let product = builder.fmul(saturated, saturated);
+    for value in [
+        infinity, nan, x, sign, either, other, root, negative, product,
+    ] {
+        assert!(!builder.is_known_finite(value));
+    }
+}

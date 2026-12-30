@@ -1,0 +1,277 @@
+//! Writes the bytecode of the tests.
+
+use crate::dxso::{DeclUsage, DxsoProgram, TextureType, parse};
+
+pub const NOP: u32 = 0;
+pub const MOV: u32 = 1;
+pub const ADD: u32 = 2;
+pub const SUB: u32 = 3;
+pub const MAD: u32 = 4;
+pub const MUL: u32 = 5;
+pub const RCP: u32 = 6;
+pub const RSQ: u32 = 7;
+pub const DP3: u32 = 8;
+pub const DP4: u32 = 9;
+pub const MIN: u32 = 10;
+pub const MAX: u32 = 11;
+pub const SLT: u32 = 12;
+pub const SGE: u32 = 13;
+pub const EXP: u32 = 14;
+pub const LOG: u32 = 15;
+pub const LIT: u32 = 16;
+pub const DST: u32 = 17;
+pub const LRP: u32 = 18;
+pub const FRC: u32 = 19;
+pub const M4X4: u32 = 20;
+pub const M4X3: u32 = 21;
+pub const M3X4: u32 = 22;
+pub const M3X3: u32 = 23;
+pub const M3X2: u32 = 24;
+pub const POW: u32 = 32;
+pub const CRS: u32 = 33;
+pub const SGN: u32 = 34;
+pub const ABS: u32 = 35;
+pub const NRM: u32 = 36;
+pub const SINCOS: u32 = 37;
+pub const MOVA: u32 = 46;
+pub const TEXKILL: u32 = 65;
+pub const TEXLD: u32 = 66;
+pub const EXPP: u32 = 78;
+pub const LOGP: u32 = 79;
+pub const CND: u32 = 80;
+pub const CMP: u32 = 88;
+pub const DP2ADD: u32 = 90;
+pub const DSX: u32 = 91;
+pub const DSY: u32 = 92;
+pub const TEXLDD: u32 = 93;
+pub const SETP: u32 = 94;
+pub const TEXLDL: u32 = 95;
+
+/// Controls of an instruction, in bits 16 to 23 of its token.
+pub const PROJECTED: u32 = 1 << 16;
+pub const BIASED: u32 = 2 << 16;
+/// The bit of an instruction with a predicate.
+const PREDICATED: u32 = 1 << 28;
+
+/// The bit every operand token has.
+const OPERAND: u32 = 1 << 31;
+const RELATIVE: u32 = 1 << 13;
+const IDENTITY: u32 = 0xE4 << 16;
+const ALL_LANES: u32 = 0xF << 16;
+
+/// A register: the bits an operand token names it with.
+// Copy: one token, named by several operands of a test.
+#[derive(Clone, Copy)]
+pub struct Reg(u32);
+
+const fn reg(kind: u32, index: u32) -> Reg {
+    Reg(OPERAND | ((kind & 7) << 28) | ((kind >> 3) << 11) | index)
+}
+
+pub const fn r(index: u32) -> Reg {
+    reg(0, index)
+}
+pub const fn v(index: u32) -> Reg {
+    reg(1, index)
+}
+pub const fn c(index: u32) -> Reg {
+    reg(2, index)
+}
+/// The address register, or in a pixel shader texture coordinate `index`.
+pub const fn a(index: u32) -> Reg {
+    reg(3, index)
+}
+/// The position, the fog factor and the point size of `vs_2_0`.
+pub const fn raster(index: u32) -> Reg {
+    reg(4, index)
+}
+/// A colour of `vs_2_0`.
+pub const fn od(index: u32) -> Reg {
+    reg(5, index)
+}
+/// A texture coordinate of `vs_2_0`.
+pub const fn ot(index: u32) -> Reg {
+    reg(6, index)
+}
+pub const fn int(index: u32) -> Reg {
+    reg(7, index)
+}
+pub const fn oc(index: u32) -> Reg {
+    reg(8, index)
+}
+pub const ODEPTH: Reg = reg(9, 0);
+pub const fn s(index: u32) -> Reg {
+    reg(10, index)
+}
+/// An output of `vs_3_0`.
+pub const fn o(index: u32) -> Reg {
+    reg(11, index)
+}
+pub const fn boolean(index: u32) -> Reg {
+    reg(14, index)
+}
+pub const AL: Reg = reg(15, 0);
+pub const VPOS: Reg = reg(17, 0);
+pub const VFACE: Reg = reg(17, 1);
+pub const P0: Reg = reg(19, 0);
+
+/// A destination operand.
+// Copy: one token, used in several programs of a test.
+#[derive(Clone, Copy)]
+pub struct Dst(u32);
+
+/// A source operand and the token of its relative index.
+// Copy: two tokens, used in several programs of a test.
+#[derive(Clone, Copy)]
+pub struct Src(u32, Option<u32>);
+
+impl Reg {
+    /// Write the lanes of `mask`.
+    pub const fn write(self, mask: u32) -> Dst {
+        Dst(self.0 | (mask << 16))
+    }
+
+    pub const fn all(self) -> Dst {
+        Dst(self.0 | ALL_LANES)
+    }
+
+    pub const fn read(self) -> Src {
+        Src(self.0 | IDENTITY, None)
+    }
+
+    pub const fn swizzle(self, [x, y, z, w]: [u32; 4]) -> Src {
+        Src(self.0 | ((x | (y << 2) | (z << 4) | (w << 6)) << 16), None)
+    }
+
+    /// Lane `lane` in all four.
+    pub const fn lane(self, lane: u32) -> Src {
+        self.swizzle([lane; 4])
+    }
+
+    /// Lane `lane` of `index` plus this register.
+    pub const fn relative(self, index: Self, lane: u32) -> Src {
+        let Src(token, _) = self.read();
+        let Src(index, _) = index.lane(lane);
+        Src(token | RELATIVE, Some(index))
+    }
+}
+
+impl Dst {
+    pub const fn saturate(self) -> Self {
+        Self(self.0 | (1 << 20))
+    }
+
+    /// Multiply by a power of two, from its four bits.
+    pub const fn shift(self, bits: u32) -> Self {
+        Self(self.0 | (bits << 24))
+    }
+}
+
+impl Src {
+    /// Apply a source modifier by its number.
+    pub const fn modifier(self, number: u32) -> Self {
+        Self(self.0 | (number << 24), self.1)
+    }
+
+    pub const fn negated(self) -> Self {
+        self.modifier(1)
+    }
+}
+
+/// A shader under construction.
+// Clone: tests continue one prologue in several ways.
+#[derive(Clone)]
+pub struct Program(Vec<u32>);
+
+impl Program {
+    /// `vs_1_1`, `vs_2_0` or `vs_3_0`.
+    pub fn vertex(major: u32) -> Self {
+        let minor = u32::from(major == 1);
+        Self(vec![0xFFFE_0000 | (major << 8) | minor])
+    }
+
+    pub fn pixel(major: u32) -> Self {
+        Self(vec![0xFFFF_0000 | (major << 8)])
+    }
+
+    /// `dcl_usage`, for the lanes `register` writes.
+    pub fn declare(mut self, usage: DeclUsage, index: u32, Dst(register): Dst) -> Self {
+        let usage = 0x8000_0000 | u32::from(usage as u8) | (index << 16);
+        self.0.extend([0x0200_001F, usage, register]);
+        self
+    }
+
+    /// Declare a register without a semantic, `vPos` or `vFace`.
+    pub fn declare_raster(self, register: Reg) -> Self {
+        self.declare(DeclUsage::Position, 0, register.all())
+    }
+
+    pub fn sampler(mut self, slot: u32, kind: TextureType) -> Self {
+        let kind = match kind {
+            TextureType::Unknown => 0,
+            TextureType::Texture2D => 2,
+            TextureType::TextureCube => 3,
+            TextureType::Texture3D => 4,
+        };
+        let Dst(register) = s(slot).all();
+        let kind = 0x8000_0000 | (kind << 27);
+        self.0.extend([0x0200_001F, kind, register]);
+        self
+    }
+
+    pub fn define(mut self, index: u32, value: [f32; 4]) -> Self {
+        let Dst(register) = c(index).all();
+        self.0.extend([0x0500_0051, register]);
+        self.0.extend(value.map(f32::to_bits));
+        self
+    }
+
+    pub fn define_int(mut self, index: u32, value: [i32; 4]) -> Self {
+        let Dst(register) = int(index).all();
+        self.0.extend([0x0500_0030, register]);
+        self.0.extend(value.map(i32::cast_unsigned));
+        self
+    }
+
+    pub fn define_bool(mut self, index: u32, value: bool) -> Self {
+        let Dst(register) = boolean(index).all();
+        self.0.extend([0x0200_002F, register, value.into()]);
+        self
+    }
+
+    /// Add an instruction; `opcode` includes its control bits.
+    pub fn op(self, opcode: u32, dst: Dst, sources: &[Src]) -> Self {
+        self.instruction(opcode, &[dst.0], sources)
+    }
+
+    /// Add an instruction that runs in the lanes where `predicate` holds.
+    pub fn op_if(self, predicate: Src, opcode: u32, dst: Dst, sources: &[Src]) -> Self {
+        self.instruction(opcode | PREDICATED, &[dst.0, predicate.0], sources)
+    }
+
+    /// Add an instruction without a destination.
+    pub fn bare(self, opcode: u32, sources: &[Src]) -> Self {
+        self.instruction(opcode, &[], sources)
+    }
+
+    fn instruction(mut self, opcode: u32, first: &[u32], sources: &[Src]) -> Self {
+        let sources = sources
+            .iter()
+            .flat_map(|&Src(token, index)| std::iter::once(token).chain(index));
+        let operands: Vec<_> = first.iter().copied().chain(sources).collect();
+        let count = u32::try_from(operands.len()).expect("a short instruction");
+        self.0.push(opcode | (count << 24));
+        self.0.extend(operands);
+        self
+    }
+
+    pub fn tokens(&self) -> Vec<u32> {
+        let mut tokens = self.0.clone();
+        tokens.push(0x0000_FFFF);
+        tokens
+    }
+
+    pub fn parse(&self) -> DxsoProgram {
+        parse(&self.tokens()).expect("a valid program")
+    }
+}

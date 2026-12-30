@@ -600,3 +600,6 @@ impl<'a> Lowering<'a> {
         builder.start_block(end);
     }
 }
+
+#[cfg(test)]
+mod tests;
