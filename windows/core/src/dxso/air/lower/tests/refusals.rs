@@ -415,6 +415,23 @@ fn calls_that_multiply_are_an_error() {
     );
 }
 
+/// Every way out of a loop keeps the lanes the loop writes, which counts before the loop ends.
+#[test]
+fn a_loop_with_too_many_ways_out_is_an_error() {
+    let program = Program::pixel(3).bare(REP, &[int(0).read()]);
+    let program = (0..32).fold(program, |program, at| {
+        program.op(ADD, r(at).all(), &[r(at).read(), c(0).read()])
+    });
+    let leaves = [r(0).lane(0), c(1).lane(0)];
+    let program = (0..4000).fold(program, |program, _| program.bare(BREAKC | LESS, &leaves));
+    let program = program.bare(ENDREP, &[]).parse();
+    let mut emitter = Emitter::new();
+    let result = emitter.pixel(&program, VariantKey::default());
+    assert_eq!(result.err(), Some(AirError::TooLarge));
+    let size = emitter.builder.size() + emitter.flow.size();
+    assert!(size < MAX_SIZE + 2000, "{size}");
+}
+
 /// 56 blocks can be open, as many as all kinds of a shader model add up to.
 #[test]
 fn the_deepest_nesting_is_not_an_error() {

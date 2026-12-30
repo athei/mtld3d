@@ -155,6 +155,11 @@ impl Flow {
         self.is_live = true;
     }
 
+    /// The operands the phis behind the open loops will list.
+    pub const fn size(&self) -> usize {
+        self.exits.len() * 2
+    }
+
     const fn step(&mut self) -> Result<(), AirError> {
         self.steps += 1;
         if self.steps > MAX_STEPS {

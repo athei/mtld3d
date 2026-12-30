@@ -18,8 +18,8 @@ mod template;
 
 use super::{DxsoProgram, VariantKey, VsSamplerKinds};
 
-/// Records a function may have, which keeps every value id below 2^20.
-const MAX_INSTS: usize = 1 << 17;
+/// Records and listed operands a function may have, which keeps every value id below 2^20.
+const MAX_SIZE: usize = 1 << 17;
 
 pub use signature::{Argument, Buffer, Output, Stage, TextureKind};
 pub use ssa::{BlockId, FloatCompare, FunctionBuilder, IntCompare, Lod, Value};
@@ -28,7 +28,7 @@ pub use template::{Intrinsic, Ty};
 /// Why a shader has no AIR.
 #[derive(Debug, PartialEq, Eq)]
 pub enum AirError {
-    /// The function has more records than the encoding has room for.
+    /// The function has more records and operands than the encoding has room for.
     TooLarge,
     /// The shader uses what this module cannot translate, with the name of it.
     Unsupported(&'static str),
@@ -178,7 +178,7 @@ impl Emitter {
     ///
     /// Returns [`AirError::TooLarge`] for a function past the size limit.
     pub fn finish(&mut self) -> Result<Metallib<'_>, AirError> {
-        if self.builder.insts().len() > MAX_INSTS {
+        if self.builder.size() > MAX_SIZE {
             return Err(AirError::TooLarge);
         }
         let reach = self.builder.mark(&mut self.numbers, &mut self.later);

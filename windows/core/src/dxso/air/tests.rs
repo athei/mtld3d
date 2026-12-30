@@ -616,12 +616,17 @@ fn a_function_past_the_size_limit_is_refused() {
     let builder = emitter.begin(Stage::Pixel);
     let color = fixed_pixel_arguments(builder);
     let mut value = builder.extract(color, 0);
-    for _ in 0..MAX_INSTS {
+    for _ in 0..MAX_SIZE {
         value = builder.fmul(value, value);
     }
     let color = builder.vector(&[value; 4]);
     builder.output(Output::Color(0), color);
     builder.ret();
+    assert_eq!(emitter.finish().err(), Some(AirError::TooLarge));
+
+    let builder = emitter.begin(Stage::Pixel);
+    builder.phi(Ty::F32, 1 << 16);
+    assert!(builder.insts().len() < 100);
     assert_eq!(emitter.finish().err(), Some(AirError::TooLarge));
 }
 

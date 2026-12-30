@@ -35,7 +35,7 @@ use super::{
         },
         opcode::Opcode,
     },
-    AirError, FloatCompare, FunctionBuilder, IntCompare, Intrinsic, MAX_INSTS, Options, Value,
+    AirError, FloatCompare, FunctionBuilder, IntCompare, Intrinsic, MAX_SIZE, Options, Value,
 };
 use crate::dxso::LOG_TARGET;
 
@@ -284,7 +284,7 @@ impl<'a> Lowering<'a> {
 
     /// Stop at a function of any length instead of filling the memory.
     const fn check_size(&self) -> Result<(), AirError> {
-        if self.builder.insts().len() > MAX_INSTS {
+        if self.builder.size() + self.flow.size() > MAX_SIZE {
             return Err(AirError::TooLarge);
         }
         Ok(())

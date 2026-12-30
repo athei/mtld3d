@@ -6,7 +6,7 @@
 use program::{Program, Src, c, oc, v};
 
 use super::super::{
-    AirError, Emitter,
+    AirError, Emitter, MAX_SIZE,
     tests::scene::{self, Inputs, Pixels, is_close},
 };
 use crate::dxso::{DeclUsage, DxsoProgram, VariantKey, VsSamplerKinds};

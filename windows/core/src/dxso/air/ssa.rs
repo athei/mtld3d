@@ -606,6 +606,12 @@ impl FunctionBuilder {
         self.insts.as_slice()
     }
 
+    /// What the function takes in memory: its records and the operands they list.
+    #[must_use]
+    pub const fn size(&self) -> usize {
+        self.insts.len() + self.operands.len()
+    }
+
     /// The operands the records list.
     #[must_use]
     pub const fn operands(&self) -> &[u32] {
