@@ -409,6 +409,7 @@ impl Lowering<'_> {
             places,
             extras: extras.map_or(&[], Extras::as_slice),
             clip_plane_count,
+            is_pretransformed: false,
         };
         end.finish(self.builder, results);
     }

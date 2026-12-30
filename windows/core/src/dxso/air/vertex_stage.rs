@@ -16,9 +16,12 @@ use crate::vs_draw::MAX_CLIP_PLANES;
 /// Members of the structs in the fixup and draw buffers.
 const FIXUP_X: i32 = 0;
 const FIXUP_Y: i32 = 1;
+const FIXUP_CLAMP: i32 = 2;
 const FIXUP_SCALE: i32 = 3;
 const FIXUP_DEPTH_BIAS: i32 = 4;
 const DRAW_POINT: i32 = 0;
+const DRAW_POINT_SCALE: i32 = 1;
+const DRAW_INVERSE_VIEW: i32 = 2;
 const DRAW_CLIP: i32 = 3;
 
 /// The buffers every vertex stage reads.
@@ -38,6 +41,11 @@ pub struct Results<'a> {
     /// The position in the space the clip planes are given in.
     pub clip_position: Lanes,
     pub clip_plane_count: u8,
+    /// Whether the position already has the pixel centres of Metal.
+    ///
+    /// Only a vertex in screen space does, whose depth D3D9 does not clip
+    /// where no depth test reads it.
+    pub is_pretransformed: bool,
 }
 
 impl End {
@@ -53,6 +61,31 @@ impl End {
         [0, 1, 2].map(|lane| builder.extract(point, lane))
     }
 
+    /// The constant, linear and quadratic factor of the point size's attenuation.
+    pub fn point_scale(&self, builder: &mut FunctionBuilder) -> [Value; 3] {
+        let factors = member(builder, self.draw, DRAW_POINT_SCALE);
+        [0, 1, 2].map(|lane| builder.extract(factors, lane))
+    }
+
+    /// The height of the viewport in the pixels of the application.
+    pub fn viewport_height(&self, builder: &mut FunctionBuilder) -> Value {
+        // The vertical half pixel is minus one by the height of the target.
+        let minus_one = builder.f32(-1.0);
+        let offset = member(builder, self.fixup, FIXUP_Y);
+        let height = builder.fdiv(minus_one, offset);
+        let scale = member(builder, self.fixup, FIXUP_SCALE);
+        builder.fdiv(height, scale)
+    }
+
+    /// A position of eye space in world space.
+    pub fn world_position(&self, builder: &mut FunctionBuilder, eye: &Lanes) -> Lanes {
+        let eye = builder.vector(eye);
+        [0, 1, 2, 3].map(|row| {
+            let row = member_row(builder, self.draw, DRAW_INVERSE_VIEW, row);
+            builder.call(Intrinsic::Dot4, &[eye, row])
+        })
+    }
+
     /// Return the results after the fixed work.
     pub fn finish(&self, builder: &mut FunctionBuilder, results: Results<'_>) {
         let Results {
@@ -60,6 +93,7 @@ impl End {
             extras,
             clip_position,
             clip_plane_count,
+            is_pretransformed,
         } = results;
         let zero = builder.f32(0.0);
         let mut distances = [zero; MAX_CLIP_PLANES];
@@ -72,12 +106,14 @@ impl End {
             }
         }
 
-        let [x, y, z, w] = places[POSITION];
-        // Half a pixel to the right and down, where D3D9 has its pixel centres.
-        let [x, y] = [(x, FIXUP_X), (y, FIXUP_Y)].map(|(value, axis)| {
-            let offset = member(builder, self.fixup, axis);
-            builder.call(Intrinsic::MulAdd, &[offset, w, value])
-        });
+        let [mut x, mut y, z, w] = places[POSITION];
+        if !is_pretransformed {
+            // Half a pixel to the right and down, where D3D9 has its pixel centres.
+            [x, y] = [(x, FIXUP_X), (y, FIXUP_Y)].map(|(value, axis)| {
+                let offset = member(builder, self.fixup, axis);
+                builder.call(Intrinsic::MulAdd, &[offset, w, value])
+            });
+        }
         // Table fog adds the depth bias itself.
         let fog_z = builder.fdiv(z, w);
         let bias = member(builder, self.fixup, FIXUP_DEPTH_BIAS);
@@ -87,7 +123,13 @@ impl End {
         let is_behind_near = builder.fcmp(FloatCompare::GreaterEqual, z, zero);
         let is_before_far = builder.fcmp(FloatCompare::LessEqual, z, w);
         let is_inside = builder.and(is_behind_near, is_before_far);
-        let z = builder.select(is_inside, clamped, biased);
+        let mut z = builder.select(is_inside, clamped, biased);
+        if is_pretransformed {
+            let clamp = member(builder, self.fixup, FIXUP_CLAMP);
+            let is_clamped = builder.fcmp(FloatCompare::NotEqual, clamp, zero);
+            let clamped = builder.call(Intrinsic::Clamp, &[z, zero, w]);
+            z = builder.select(is_clamped, clamped, z);
+        }
         places[POSITION] = [x, y, z, w];
 
         let [_, smallest, largest] = self.point(builder);

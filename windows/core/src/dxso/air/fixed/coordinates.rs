@@ -1,0 +1,124 @@
+//! The texture coordinate each stage gets.
+
+use super::{
+    super::{
+        super::ff::{tt_count, tt_projected},
+        Intrinsic,
+        parts::Lanes,
+    },
+    vector::{Vector, accumulate, dot, length, negate, normalize, xyz},
+    vertex::Vertex,
+};
+
+/// The first row of the texture matrices, of four rows each.
+const MATRIX_ROWS: u16 = 63;
+
+/// How a stage gets its coordinate, as the key numbers it.
+const NORMAL: u8 = 1;
+const POSITION: u8 = 2;
+const REFLECTION: u8 = 3;
+const SPHERE: u8 = 4;
+
+impl Vertex<'_> {
+    /// The coordinate of a stage: a set of the vertex or a generated one, transformed.
+    pub fn coordinate(&mut self, stage: usize, eye: &Lanes) -> Lanes {
+        let zero = self.builder.f32(0.0);
+        let generated = match self.key.tci_mode(stage) {
+            NORMAL => Some(self.normal()),
+            POSITION => Some(xyz(*eye)),
+            REFLECTION => Some(self.reflection(eye)),
+            SPHERE => Some(self.sphere(eye)),
+            _ => None,
+        };
+        let (raw, size) = match generated {
+            Some([x, y, z]) => ([x, y, z, zero], 3),
+            None => self.set(stage),
+        };
+        self.matrix_product(stage, raw, size)
+    }
+
+    /// The coordinate of a stage of a vertex in screen space: its set, for a division by one.
+    pub fn screen_coordinate(&mut self, stage: usize) -> Lanes {
+        let (mut raw, size) = self.set(stage);
+        if matches!(size, 1..=3) {
+            raw[3] = self.builder.f32(1.0);
+        }
+        raw
+    }
+
+    /// The set a stage reads and the lanes the vertex has of it; the others are zero.
+    fn set(&mut self, stage: usize) -> (Lanes, u8) {
+        let mut result = [self.builder.f32(0.0); 4];
+        let set = usize::from(self.key.tci_set(stage));
+        let value = self.attributes.coordinates.get(set).copied().flatten();
+        let Some(value) = value else {
+            return (result, 0);
+        };
+        let size = self.key.tex_coord_dims[set].min(4);
+        for (lane, result) in (0..size).zip(&mut result) {
+            *result = self.builder.extract(value, lane);
+        }
+        (result, size)
+    }
+
+    /// A coordinate of `size` lanes after the texture matrix of a stage.
+    ///
+    /// The matrix has a one for the first lane the coordinate lacks, and the
+    /// key names the lanes that are left. A projected coordinate has its
+    /// divisor, the last lane that counts, in the last lane.
+    fn matrix_product(&mut self, stage: usize, mut raw: Lanes, size: u8) -> Lanes {
+        let flags = self.key.tt_flags[stage];
+        let count = tt_count(flags);
+        if size == 0 {
+            return raw;
+        }
+        if count == 0 {
+            if tt_projected(flags) {
+                raw[3] = raw[usize::from(size) - 1];
+            }
+            return raw;
+        }
+        if let Some(lane) = raw.get_mut(usize::from(size)) {
+            *lane = self.builder.f32(1.0);
+        }
+        let raw = self.builder.vector(&raw);
+        let first = MATRIX_ROWS + u16::try_from(stage * 4).expect("a stage is below eight");
+        let mut result = [self.builder.f32(0.0); 4];
+        for (row, result) in (first..).zip(&mut result[..usize::from(count.min(4))]) {
+            let row = self.row(row);
+            *result = self.builder.call(Intrinsic::Dot4, &[raw, row]);
+        }
+        if tt_projected(flags) {
+            result[3] = result[usize::from(count.min(4)) - 1];
+        }
+        result
+    }
+
+    /// The direction from the eye to the vertex, reflected at its normal.
+    fn reflection(&mut self, eye: &Lanes) -> Vector {
+        let direction = normalize(self.builder, xyz(*eye));
+        let normal = self.normal();
+        let two = self.builder.f32(2.0);
+        let along = dot(self.builder, &normal, &direction);
+        let twice = self.builder.fmul(along, two);
+        let mut result = direction;
+        let back = negate(self.builder, normal);
+        accumulate(self.builder, &mut result, twice, &back);
+        result
+    }
+
+    /// Where a sphere map shows the reflection.
+    fn sphere(&mut self, eye: &Lanes) -> Vector {
+        let mut reflection = self.reflection(eye);
+        let [zero, half, one, two] = [0.0, 0.5, 1.0, 2.0].map(|value| self.builder.f32(value));
+        reflection[2] = self.builder.fsub(reflection[2], one);
+        let size = length(self.builder, &reflection);
+        let size = self.builder.fmul(size, two);
+        for lane in &mut reflection[..2] {
+            let part = self.builder.fdiv(*lane, size);
+            *lane = self.builder.fadd(part, half);
+        }
+        reflection[2] = zero;
+        reflection
+    }
+}

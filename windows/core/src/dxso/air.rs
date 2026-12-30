@@ -9,6 +9,7 @@
 //! compiled from MSL.
 
 mod bits;
+mod fixed;
 mod linkage;
 mod lower;
 mod metallib;
@@ -21,7 +22,7 @@ mod ssa;
 mod template;
 mod vertex_stage;
 
-use super::{DxsoProgram, VariantKey, VsSamplerKinds};
+use super::{DxsoProgram, FfVsKey, VariantKey, VsSamplerKinds};
 
 /// Records and listed operands a function may have, which keeps every value id below 2^20.
 const MAX_SIZE: usize = 1 << 17;
@@ -160,6 +161,16 @@ impl Emitter {
         variant: VariantKey,
     ) -> Result<Metallib<'_>, AirError> {
         lower::pixel(self.workspace(), program, variant)?;
+        self.finish()
+    }
+
+    /// Write the vertex stage of the fixed-function pipeline for its state.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AirError::TooLarge`] for a function past the size limit.
+    pub fn fixed_vertex(&mut self, key: &FfVsKey) -> Result<Metallib<'_>, AirError> {
+        fixed::vertex(&mut self.builder, key);
         self.finish()
     }
 

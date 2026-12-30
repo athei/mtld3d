@@ -32,6 +32,20 @@ unsafe extern "C" {
 
 /// Bytes from one vertex to the next: sixteen `float4` attributes.
 pub const VERTEX_BYTES: usize = 256;
+
+/// Attributes a vertex can have.
+const ATTRIBUTES: usize = 23;
+
+/// The float of a vertex an attribute starts at.
+///
+/// The first sixteen have rows of their own; the others lie across them.
+pub const fn attribute_floats(index: usize) -> usize {
+    if index < 16 {
+        index * 4
+    } else {
+        (index - 16) * 4 + 1
+    }
+}
 /// The value every pixel of a target starts with.
 pub const CLEAR: f32 = -77.0;
 /// Bytes of one pixel of a target.
@@ -452,17 +466,17 @@ fn describe_pipeline(descriptor: &MTLRenderPipelineDescriptor, targets: &Targets
         color.setPixelFormat(MTLPixelFormat::RGBA32Float);
     }
     let layout = MTLVertexDescriptor::vertexDescriptor();
-    for index in (0..16).filter(|index| targets.attributes & (1 << index) != 0) {
+    for index in (0..ATTRIBUTES).filter(|index| targets.attributes & (1 << index) != 0) {
         // SAFETY: `index` is below the 31 attributes of a descriptor.
         let attribute = unsafe { layout.attributes().objectAtIndexedSubscript(index) };
         attribute.setFormat(MTLVertexFormat::Float4);
         // SAFETY: the offset lies within the stride set below.
-        unsafe { attribute.setOffset(index * 16) };
+        unsafe { attribute.setOffset(attribute_floats(index) * 4) };
     }
     if targets.attributes != 0 {
         // SAFETY: a descriptor has 31 buffer layouts.
         let buffer = unsafe { layout.layouts().objectAtIndexedSubscript(0) };
-        // SAFETY: the stride covers sixteen `float4` attributes.
+        // SAFETY: the stride covers every attribute.
         unsafe { buffer.setStride(VERTEX_BYTES) };
         descriptor.setVertexDescriptor(Some(&layout));
     }

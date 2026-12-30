@@ -14,12 +14,15 @@ use mtld3d_shared::mtl::{
     VS_DRAW_SLOT, VS_FLOAT_CONST_SLOT, VS_INT_CONST_SLOT, VS_LOD_SLOT, VS_POS_FIXUP_SLOT,
 };
 
-use super::metal::{self, Bound, CLEAR, Draw, Image, Source, Targets, VERTEX_BYTES, bytes};
+use super::metal::{
+    self, Bound, CLEAR, Draw, Image, Source, Targets, VERTEX_BYTES, attribute_floats, bytes,
+};
 use crate::{
     dxso::{
-        DxsoProgram, PS_ENTRY, TextureType, VS_ENTRY, VariantFlags, VariantKey, VsSamplerKinds,
+        DxsoProgram, FfVsKey, PS_ENTRY, TextureType, VS_ENTRY, VariantFlags, VariantKey,
+        VsSamplerKinds,
         air::{AirError, Emitter},
-        bound_sampler_type, emit_ps_programmable, emit_vs_programmable_with,
+        bound_sampler_type, emit_ps_programmable, emit_vs_ff, emit_vs_programmable_with,
     },
     sampler_state::EXPLICIT_LOD_OPEN,
 };
@@ -42,6 +45,64 @@ const POINTS: usize = 256;
 const COLUMNS: usize = 8;
 /// Floats of a vertex.
 const VERTEX_FLOATS: usize = VERTEX_BYTES / 4;
+
+/// Every vertex attribute.
+const ALL_ATTRIBUTES: u32 = 0x7F_FFFF;
+
+/// A vertex shader with the properties of its draw.
+pub enum VertexShader<'a> {
+    /// A program with the attributes the declaration provides and its clip planes.
+    Program(&'a DxsoProgram, (u16, u8, VsSamplerKinds)),
+    Fixed(&'a FfVsKey),
+}
+
+/// A pixel shader.
+pub enum PixelShader<'a> {
+    Program(&'a DxsoProgram),
+}
+
+impl VertexShader<'_> {
+    fn air(&self, emitter: &mut Emitter) -> Result<Vec<u8>, AirError> {
+        let result = match *self {
+            Self::Program(program, (provided, planes, kinds)) => {
+                emitter.vertex(program, provided, planes, kinds)
+            }
+            Self::Fixed(key) => emitter.fixed_vertex(key),
+        };
+        result.map(|air| air.bytes().to_vec())
+    }
+
+    fn msl(&self) -> String {
+        match *self {
+            Self::Program(program, (provided, planes, kinds)) => {
+                emit_vs_programmable_with(program, provided, planes, kinds).expect("the MSL twin")
+            }
+            Self::Fixed(key) => emit_vs_ff(key),
+        }
+    }
+
+    const fn kinds(&self) -> Option<VsSamplerKinds> {
+        match self {
+            Self::Program(_, (_, _, kinds)) => Some(*kinds),
+            Self::Fixed(_) => None,
+        }
+    }
+}
+
+impl PixelShader<'_> {
+    fn air(&self, emitter: &mut Emitter, variant: VariantKey) -> Result<Vec<u8>, AirError> {
+        let result = match *self {
+            Self::Program(program) => emitter.pixel(program, variant),
+        };
+        result.map(|air| air.bytes().to_vec())
+    }
+
+    fn msl(&self, variant: VariantKey) -> String {
+        match *self {
+            Self::Program(program) => emit_ps_programmable(program, variant).expect("the MSL twin"),
+        }
+    }
+}
 
 /// A generator of the same numbers on every run.
 pub struct Random(u64);
@@ -119,7 +180,12 @@ pub struct Inputs {
     pub position_scale: [f32; 2],
     /// Size without an output, smallest and largest.
     pub point: [f32; 4],
+    /// The factors a point size shrinks with by distance.
+    pub point_scale: [f32; 4],
+    pub inverse_view: [[f32; 4]; 4],
     pub clip: [[f32; 4]; 6],
+    /// Half a pixel, the depth clamp, the scale of the target and the depth bias.
+    pub fixup: [f32; 5],
     /// The attributes of a vertex shader, or what the varyings of a pixel shader come from.
     pub attributes: Vec<f32>,
     /// Per stage of model 1: the bump matrix, then luminance scale and offset.
@@ -159,12 +225,30 @@ impl Inputs {
                 .map(|_| random.operand())
                 .collect(),
             bump: std::array::from_fn(|_| random.row()),
+            point_scale: [
+                random.between(0.1, 1.0),
+                random.between(0.0, 1.0),
+                0.125,
+                0.0,
+            ],
+            inverse_view: std::array::from_fn(|_| random.row()),
+            fixup: [0.01, -0.02, 1.0, 1.25, 0.03],
         }
     }
 
     /// Set a float constant.
     pub fn set(&mut self, index: usize, value: [f32; 4]) {
         self.constants[LEAD + index] = value;
+    }
+
+    /// Give an attribute of a vertex shader one value in every vertex.
+    ///
+    /// The ones past the sixteenth share their numbers with lower ones.
+    pub fn set_attribute(&mut self, index: usize, value: [f32; 4]) {
+        let first = attribute_floats(index);
+        for vertex in self.attributes.chunks_mut(VERTEX_FLOATS) {
+            vertex[first..][..4].copy_from_slice(&value);
+        }
     }
 
     /// Give a texture coordinate of a pixel shader one value on the whole target.
@@ -220,7 +304,8 @@ impl Inputs {
 
     fn vertex_buffers(&self) -> Vec<Bound> {
         let mut draw = self.point.to_vec();
-        draw.extend([0.0; 20]);
+        draw.extend(self.point_scale);
+        draw.extend(self.inverse_view.as_flattened());
         draw.extend(self.clip.as_flattened());
         vec![
             floats(0, &self.attributes),
@@ -228,7 +313,7 @@ impl Inputs {
             self.ints(VS_INT_CONST_SLOT),
             self.bools(VS_BOOL_CONST_SLOT),
             floats(VS_LOD_SLOT, self.vertex_lod.as_flattened()),
-            floats(VS_POS_FIXUP_SLOT, &[0.01, -0.02, 1.0, 1.25, 0.03]),
+            floats(VS_POS_FIXUP_SLOT, &self.fixup),
             floats(VS_DRAW_SLOT, &draw),
         ]
     }
@@ -435,9 +520,18 @@ pub fn compare_pixel_with(
     variant: VariantKey,
     inputs: &Inputs,
 ) -> Result<Option<Comparison>, AirError> {
-    let air = emitter.pixel(program, variant)?;
-    let twin = emit_ps_programmable(twin, variant).expect("the MSL twin");
-    let vertex = feeding_vertex_stage(&twin);
+    let air = PixelShader::Program(program).air(emitter, variant)?;
+    let twin = PixelShader::Program(twin).msl(variant);
+    Ok(compare_pixel_sources(&air, &twin, variant, inputs))
+}
+
+fn compare_pixel_sources(
+    air: &[u8],
+    twin: &str,
+    variant: VariantKey,
+    inputs: &Inputs,
+) -> Option<Comparison> {
+    let vertex = feeding_vertex_stage(twin);
     let is_point = variant.flags.contains(VariantFlags::POINT_SPRITE);
     let textures = (0..16).map(|slot| {
         if variant.depth_sampler_mask & (1 << slot) == 0 {
@@ -458,9 +552,9 @@ pub fn compare_pixel_with(
         colors: COLORS,
     };
     let draw = |pixel: &Source<'_>| metal::draw(&Source::Msl(&vertex), pixel, &targets, &call);
-    let air = draw(&Source::Air(air.bytes()));
-    let msl = draw(&Source::Msl(&twin));
-    Ok(air.zip(msl).map(|(air, msl)| Comparison { air, msl }))
+    let air = draw(&Source::Air(air));
+    let msl = draw(&Source::Msl(twin));
+    air.zip(msl).map(|(air, msl)| Comparison { air, msl })
 }
 
 /// Draw a vertex shader and its twin for a draw with these properties.
@@ -469,14 +563,27 @@ pub fn compare_pixel_with(
 pub fn compare_vertex(
     emitter: &mut Emitter,
     program: &DxsoProgram,
-    (provided_mask, clip_plane_count, kinds): (u16, u8, VsSamplerKinds),
+    key: (u16, u8, VsSamplerKinds),
     inputs: &Inputs,
 ) -> Result<Option<Comparison>, AirError> {
-    let air = emitter.vertex(program, provided_mask, clip_plane_count, kinds)?;
-    let twin = emit_vs_programmable_with(program, provided_mask, clip_plane_count, kinds)
-        .expect("the MSL twin");
-    let air = draw_vertex(&Source::Air(air.bytes()), &twin, kinds, inputs);
-    let msl = draw_vertex(&Source::Msl(&twin), &twin, kinds, inputs);
+    compare_vertex_shader(emitter, &VertexShader::Program(program, key), true, inputs)
+}
+
+/// As [`compare_vertex`], for any shader, and with the vertices as points or as triangles.
+///
+/// The depth of a triangle depends on every bit of its three positions.
+pub fn compare_vertex_shader(
+    emitter: &mut Emitter,
+    shader: &VertexShader<'_>,
+    is_point: bool,
+    inputs: &Inputs,
+) -> Result<Option<Comparison>, AirError> {
+    let air = shader.air(emitter)?;
+    let twin = shader.msl();
+    let kinds = shader.kinds().unwrap_or_default();
+    let draw = |vertex: &Source<'_>| draw_vertices(vertex, &twin, kinds, is_point, inputs);
+    let air = draw(&Source::Air(&air));
+    let msl = draw(&Source::Msl(&twin));
     Ok(air.zip(msl).map(|(air, msl)| Comparison { air, msl }))
 }
 
@@ -489,19 +596,82 @@ pub fn draw_vertex(
     kinds: VsSamplerKinds,
     inputs: &Inputs,
 ) -> Option<Pixels> {
+    draw_vertices(vertex, twin, kinds, true, inputs)
+}
+
+fn draw_vertices(
+    vertex: &Source<'_>,
+    twin: &str,
+    kinds: VsSamplerKinds,
+    points: bool,
+    inputs: &Inputs,
+) -> Option<Pixels> {
     let pixel = showing_pixel_stage(twin);
     let call = Draw {
         size: POINT_FIELD,
         vertex: inputs.vertex_buffers(),
         pixel: Vec::new(),
         textures: (0..16).map(|slot| image(kinds.kind(slot))).collect(),
-        points: true,
+        points,
     };
     let targets = Targets {
-        attributes: 0xFFFF,
+        attributes: ALL_ATTRIBUTES,
         colors: COLORS,
     };
     metal::draw(vertex, &Source::Msl(&pixel), &targets, &call)
+}
+
+/// What one vertex of a fixed-function key returns, by the names of the MSL twin.
+///
+/// Every vertex has the same attributes, so the draw shows one point.
+pub struct Vertex {
+    varyings: Vec<(String, [f32; 4])>,
+    /// The column and the row of the first pixel of the point.
+    pub place: [usize; 2],
+    /// Width of the point in pixels; zero where a clip plane or the target cuts it off.
+    pub size: usize,
+}
+
+impl Vertex {
+    /// Run the AIR stage of a key; `None` without a Metal device.
+    pub fn of(key: &FfVsKey, inputs: &Inputs) -> Option<Self> {
+        let shader = VertexShader::Fixed(key);
+        let air = shader
+            .air(&mut Emitter::new())
+            .expect("the key has a stage");
+        let twin = shader.msl();
+        let pixels = draw_vertex(&Source::Air(&air), &twin, VsSamplerKinds::default(), inputs)?;
+        let is_drawn = |at: &usize| pixels[0][*at].map(f32::to_bits) != [CLEAR.to_bits(); 4];
+        let drawn: Vec<_> = (0..pixels[0].len()).filter(is_drawn).collect();
+        let row = |at: Option<&usize>| at.map_or(0, |at| at / POINT_FIELD);
+        let place = [
+            drawn.first().map_or(0, |at| at % POINT_FIELD),
+            row(drawn.first()),
+        ];
+        let size = if drawn.is_empty() {
+            0
+        } else {
+            row(drawn.last()) + 1 - place[1]
+        };
+        let names = varyings(&twin).into_iter().map(|(name, _)| name);
+        let names = names.filter(|name| *name != "point_size").enumerate();
+        let varyings = names.filter_map(|(number, name)| {
+            let column = number / COLORS;
+            let at = drawn.iter().find(|at| *at % COLUMNS == column)?;
+            Some((name.to_owned(), pixels[number % COLORS][*at]))
+        });
+        Some(Self {
+            varyings: varyings.collect(),
+            place,
+            size,
+        })
+    }
+
+    /// A varying; the position has only its last two lanes, first.
+    pub fn get(&self, name: &str) -> [f32; 4] {
+        let found = self.varyings.iter().find(|(member, _)| member == name);
+        found.unwrap_or_else(|| panic!("no {name}")).1
+    }
 }
 
 /// Draw a vertex and a pixel shader together, each from either compiler.
@@ -510,16 +680,15 @@ pub fn draw_vertex(
 /// vertex stage first. Attribute 0 holds the corners of the target.
 pub fn draw_pairs(
     emitter: &mut Emitter,
-    vertex: &DxsoProgram,
-    pixel: &DxsoProgram,
+    vertex: &VertexShader<'_>,
+    pixel: &PixelShader<'_>,
     variant: VariantKey,
     inputs: &Inputs,
 ) -> Result<Option<[Pixels; 4]>, AirError> {
-    let kinds = VsSamplerKinds::default();
-    let air_vertex = emitter.vertex(vertex, u16::MAX, 0, kinds)?.bytes().to_vec();
-    let air_pixel = emitter.pixel(pixel, variant)?;
-    let msl_vertex = emit_vs_programmable_with(vertex, u16::MAX, 0, kinds).expect("the MSL twin");
-    let msl_pixel = emit_ps_programmable(pixel, variant).expect("the MSL twin");
+    let air_vertex = vertex.air(emitter)?;
+    let air_pixel = pixel.air(emitter, variant)?;
+    let msl_vertex = vertex.msl();
+    let msl_pixel = pixel.msl(variant);
     let mut buffers = inputs.vertex_buffers();
     buffers[0] = floats(0, &cover(inputs, false));
     let call = Draw {
@@ -530,11 +699,11 @@ pub fn draw_pairs(
         points: false,
     };
     let targets = Targets {
-        attributes: 0xFFFF,
+        attributes: ALL_ATTRIBUTES,
         colors: COLORS,
     };
     let vertices = [Source::Air(&air_vertex), Source::Msl(&msl_vertex)];
-    let pixels = [Source::Air(air_pixel.bytes()), Source::Msl(&msl_pixel)];
+    let pixels = [Source::Air(&air_pixel), Source::Msl(&msl_pixel)];
     let mut results = Vec::new();
     for vertex in &vertices {
         for pixel in &pixels {

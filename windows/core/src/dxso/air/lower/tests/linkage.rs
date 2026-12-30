@@ -2,8 +2,10 @@
 
 use super::{
     program::{ADD, MOV, P0, o},
+    scene::{PixelShader, VertexShader},
     *,
 };
+use crate::dxso::{FfVsFlags, FfVsKey, decl_passthrough_code};
 
 /// A vertex shader that packs several semantics into its outputs.
 fn packing_vertex_shader() -> Program {
@@ -16,7 +18,7 @@ fn packing_vertex_shader() -> Program {
         .declare(DeclUsage::Color, 2, o(3).all())
         .declare(DeclUsage::PSize, 0, o(4).write(0b0010))
         .declare(DeclUsage::Color, 0, o(4).write(0b0101))
-        .declare(DeclUsage::Tangent, 3, o(5).all())
+        .declare(DeclUsage::Tangent, 11, o(5).all())
         .declare(DeclUsage::Position, 0, v(0).all())
         .declare(DeclUsage::Texcoord, 0, v(1).all())
         .declare(DeclUsage::Texcoord, 1, v(2).all())
@@ -30,13 +32,13 @@ fn packing_vertex_shader() -> Program {
 
 /// A pixel shader that reads them back from other registers.
 ///
-/// Its extra semantics are NORMAL0, COLOR2, TANGENT3 and, which the vertex
+/// Its extra semantics are NORMAL0, COLOR2, TANGENT11 and, which the vertex
 /// shader does not write, BINORMAL1.
 fn reading_pixel_shader() -> Program {
     Program::pixel(3)
         .declare(DeclUsage::Normal, 0, v(4).write(0b0111))
         .declare(DeclUsage::Color, 2, v(0).all())
-        .declare(DeclUsage::Tangent, 3, v(1).all())
+        .declare(DeclUsage::Tangent, 11, v(1).all())
         .declare(DeclUsage::Binormal, 1, v(2).all())
         .declare(DeclUsage::Texcoord, 1, v(3).write(0b0011))
         .declare(DeclUsage::Texcoord, 0, v(3).write(0b1100))
@@ -54,16 +56,21 @@ const LINKED: VariantKey = VariantKey {
     ..VariantKey::DEFAULT
 };
 
-#[test]
-fn stages_of_either_compiler_link_by_semantic() {
-    let vertex = packing_vertex_shader().parse();
-    let pixel = reading_pixel_shader().parse();
-    let inputs = Inputs::new(3);
-    let pairs = scene::draw_pairs(&mut Emitter::new(), &vertex, &pixel, LINKED, &inputs);
+/// Draw a pair in every combination of the compilers and compare with the MSL one.
+///
+/// False without a Metal device.
+fn link(
+    name: &str,
+    vertex: &VertexShader<'_>,
+    pixel: &PixelShader<'_>,
+    variant: VariantKey,
+    inputs: &Inputs,
+) -> bool {
+    let pairs = scene::draw_pairs(&mut Emitter::new(), vertex, pixel, variant, inputs);
     let Some([air, air_msl, msl_air, msl]) = pairs.expect("AIR") else {
-        return;
+        return false;
     };
-    for (name, air) in [
+    for (pair, air) in [
         ("AIR with AIR", air),
         ("AIR with MSL", air_msl),
         ("MSL with AIR", msl_air),
@@ -72,7 +79,108 @@ fn stages_of_either_compiler_link_by_semantic() {
             air,
             msl: msl.clone(),
         };
-        assert_agreement(&comparison, name);
+        assert_agreement(&comparison, &format!("{name}: {pair}"));
+    }
+    true
+}
+
+#[test]
+fn stages_of_either_compiler_link_by_semantic() {
+    let vertex = packing_vertex_shader().parse();
+    let pixel = reading_pixel_shader().parse();
+    let vertex = VertexShader::Program(&vertex, PLAIN);
+    let pixel = PixelShader::Program(&pixel);
+    link("programs", &vertex, &pixel, LINKED, &Inputs::new(3));
+}
+
+/// A key with every varying of the pipeline, fogged and lit by one point light.
+fn full_vertex_key() -> FfVsKey {
+    FfVsKey {
+        flags: FfVsFlags::HAS_NORMAL
+            | FfVsFlags::HAS_COLOR0
+            | FfVsFlags::HAS_COLOR1
+            | FfVsFlags::LIGHTING_ENABLED
+            | FfVsFlags::COLOR_VERTEX
+            | FfVsFlags::SPECULAR_ENABLE,
+        input_tex_coord_count: 2,
+        tex_coord_count: 3,
+        light_active_mask: 1,
+        light_directional_mask: 0,
+        light_spot_mask: 0,
+        diffuse_source: 1,
+        ambient_source: 0,
+        specular_source: 2,
+        emissive_source: 1,
+        fog_mode: 1,
+        tci: [0, 1, 2 << 4, 0, 0, 0, 0, 0],
+        passthrough: [0; _],
+        tex_coord_dims: [2, 4, 0, 0, 0, 0, 0, 0],
+        tt_flags: [0, 3, 0, 0, 0, 0, 0, 0],
+        vertex_blend_count: 0,
+        declared_weights_count: 0,
+        clip_plane_count: 0,
+        reserved: 0,
+    }
+}
+
+/// Inputs whose first eight constants are matrices that keep a position.
+fn identity_inputs(seed: u64) -> Inputs {
+    let mut inputs = Inputs::new(seed);
+    for row in 0..8 {
+        inputs.set(
+            row,
+            std::array::from_fn(|lane| f32::from(u8::from(lane == row % 4))),
+        );
+    }
+    inputs
+}
+
+/// A vertex stage of the fixed-function pipeline draws with a program.
+#[test]
+fn a_fixed_vertex_stage_links_with_a_program() {
+    let program = reading_pixel_shader().parse();
+    let key = full_vertex_key();
+    let vertex = VertexShader::Fixed(&key);
+    let pixel = PixelShader::Program(&program);
+    let unlinked = VariantKey {
+        linked_input_mask: 0,
+        ..LINKED
+    };
+    for seed in 1..=4 {
+        let inputs = identity_inputs(seed);
+        if !link("program last", &vertex, &pixel, unlinked, &inputs) {
+            return;
+        }
+    }
+}
+
+/// What a pretransformed vertex passes on reaches the inputs of a program by semantic.
+///
+/// The key names TANGENT11, NORMAL0, COLOR2 and FOG0; the program reads them
+/// in another order.
+#[test]
+fn a_pretransformed_vertex_feeds_the_semantics_of_a_program() {
+    let mut key = full_vertex_key();
+    key.flags = FfVsFlags::HAS_RHW | FfVsFlags::HAS_COLOR0;
+    key.light_active_mask = 0;
+    key.fog_mode = 0;
+    // The usages as a declaration numbers them.
+    let elements = [(6, 11), (3, 0), (10, 2), (11, 0)];
+    for (code, (usage, index)) in key.passthrough.iter_mut().zip(elements) {
+        *code = decl_passthrough_code(usage, index).expect("an element that passes");
+    }
+    let program = reading_pixel_shader().parse();
+    let vertex = VertexShader::Fixed(&key);
+    let pixel = PixelShader::Program(&program);
+    for seed in 1..=2 {
+        let mut inputs = Inputs::new(seed);
+        // A viewport of two pixels around the corners that cover the target.
+        inputs.set(0, [2.0, 2.0, -1.0, -1.0]);
+        // The twin lets a colour outside zero to one through.
+        inputs.set_attribute(2, [0.75, 0.5, 0.125, 1.0]);
+        if !link("passed on", &vertex, &pixel, LINKED, &inputs) {
+            return;
+        }
     }
 }
 
