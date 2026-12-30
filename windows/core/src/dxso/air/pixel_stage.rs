@@ -1,5 +1,10 @@
 //! The parts of a pixel stage its variant decides: the varyings and what follows the colour.
 
+use mtld3d_types::{
+    D3DCMP_ALWAYS, D3DCMP_EQUAL, D3DCMP_GREATER, D3DCMP_GREATEREQUAL, D3DCMP_LESS,
+    D3DCMP_LESSEQUAL, D3DCMP_NEVER, D3DCMP_NOTEQUAL, D3DFOG_EXP, D3DFOG_EXP2,
+};
+
 use super::{
     super::{VariantFlags, VariantKey},
     Argument, Buffer, FloatCompare, FunctionBuilder, Intrinsic, Output, Value,
@@ -90,10 +95,12 @@ impl End {
         let float = builder.argument(Argument::Buffer(Buffer::PsFloat));
         let mut buffer =
             |is_read: bool, buffer| is_read.then(|| builder.argument(Argument::Buffer(buffer)));
+        // The variant has zero for a test every pixel passes.
+        let has_test = !matches!(u32::from(variant.alpha_func), 0 | D3DCMP_ALWAYS);
         let has_fog = variant.fog_mode != 0 || variant.fog_table_mode != 0;
         Self {
             float,
-            alpha_reference: buffer(!matches!(variant.alpha_func, 0 | 8), Buffer::AlphaRef),
+            alpha_reference: buffer(has_test, Buffer::AlphaRef),
             fog: buffer(has_fog, Buffer::Fog),
         }
     }
@@ -155,17 +162,17 @@ impl End {
 
 /// Discard the pixels whose alpha fails the comparison with the reference.
 fn test_alpha(builder: &mut FunctionBuilder, function: u8, alpha: Value, reference: Value) {
-    let passes = match function {
-        1 => {
+    let passes = match u32::from(function) {
+        D3DCMP_NEVER => {
             builder.discard();
             return;
         }
-        2 => FloatCompare::Less,
-        3 => FloatCompare::Equal,
-        4 => FloatCompare::LessEqual,
-        5 => FloatCompare::Greater,
-        6 => FloatCompare::NotEqual,
-        7 => FloatCompare::GreaterEqual,
+        D3DCMP_LESS => FloatCompare::Less,
+        D3DCMP_EQUAL => FloatCompare::Equal,
+        D3DCMP_LESSEQUAL => FloatCompare::LessEqual,
+        D3DCMP_GREATER => FloatCompare::Greater,
+        D3DCMP_NOTEQUAL => FloatCompare::NotEqual,
+        D3DCMP_GREATEREQUAL => FloatCompare::GreaterEqual,
         _ => {
             mtld3d_shared::log_once_warn!(target: LOG_TARGET,
                 "air: unknown alpha function {function}, every pixel passes"
@@ -217,12 +224,12 @@ fn table_fog(
         // Hardware fogs the depth with its bias.
         builder.fadd(varyings.fog_z, bias)
     };
-    let exponent = match variant.fog_table_mode {
-        1 => {
+    let exponent = match u32::from(variant.fog_table_mode) {
+        D3DFOG_EXP => {
             let density = builder.fneg(density);
             builder.fmul(density, depth)
         }
-        2 => {
+        D3DFOG_EXP2 => {
             let depth = builder.fmul(density, depth);
             let negative = builder.fneg(depth);
             builder.fmul(negative, depth)

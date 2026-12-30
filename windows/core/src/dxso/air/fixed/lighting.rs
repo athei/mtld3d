@@ -1,5 +1,7 @@
 //! The colours of a lit vertex.
 
+use mtld3d_types::{D3DMCS_COLOR1, D3DMCS_COLOR2};
+
 use super::{
     super::{FloatCompare, Intrinsic, Value, parts::Lanes},
     vector::{Vector, accumulate, dot, negate, normalize, split, xyz},
@@ -96,9 +98,9 @@ impl Vertex<'_> {
     /// A colour of the material, or the vertex colour that stands for it.
     fn material(&mut self, source: u8, row: u16) -> Lanes {
         let [diffuse, specular] = self.attributes.colors;
-        let color = match source {
-            1 => diffuse,
-            2 => specular,
+        let color = match u32::from(source) {
+            D3DMCS_COLOR1 => diffuse,
+            D3DMCS_COLOR2 => specular,
             _ => None,
         };
         let color = color.unwrap_or_else(|| self.row(row));

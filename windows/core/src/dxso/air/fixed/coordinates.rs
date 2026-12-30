@@ -1,5 +1,10 @@
 //! The texture coordinate each stage gets.
 
+use mtld3d_types::{
+    D3DTSS_TCI_CAMERASPACENORMAL, D3DTSS_TCI_CAMERASPACEPOSITION,
+    D3DTSS_TCI_CAMERASPACEREFLECTIONVECTOR, D3DTSS_TCI_SPHEREMAP,
+};
+
 use super::{
     super::{
         super::ff::{tt_count, tt_projected},
@@ -13,21 +18,16 @@ use super::{
 /// The first row of the texture matrices, of four rows each.
 const MATRIX_ROWS: u16 = 63;
 
-/// How a stage gets its coordinate, as the key numbers it.
-const NORMAL: u8 = 1;
-const POSITION: u8 = 2;
-const REFLECTION: u8 = 3;
-const SPHERE: u8 = 4;
-
 impl Vertex<'_> {
     /// The coordinate of a stage: a set of the vertex or a generated one, transformed.
     pub fn coordinate(&mut self, stage: usize, eye: &Lanes) -> Lanes {
         let zero = self.builder.f32(0.0);
-        let generated = match self.key.tci_mode(stage) {
-            NORMAL => Some(self.normal()),
-            POSITION => Some(xyz(*eye)),
-            REFLECTION => Some(self.reflection(eye)),
-            SPHERE => Some(self.sphere(eye)),
+        // The key holds the high word of the state.
+        let generated = match u32::from(self.key.tci_mode(stage)) << 16 {
+            D3DTSS_TCI_CAMERASPACENORMAL => Some(self.normal()),
+            D3DTSS_TCI_CAMERASPACEPOSITION => Some(xyz(*eye)),
+            D3DTSS_TCI_CAMERASPACEREFLECTIONVECTOR => Some(self.reflection(eye)),
+            D3DTSS_TCI_SPHEREMAP => Some(self.sphere(eye)),
             _ => None,
         };
         let (raw, size) = match generated {

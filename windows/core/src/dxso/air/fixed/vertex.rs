@@ -26,24 +26,6 @@ const WEIGHT_INPUT: u8 = 12;
 const INDEX_INPUT: u8 = 13;
 const POINT_SIZE_INPUT: u8 = 14;
 
-/// The usages by the number a declaration gives them.
-const USAGES: [DeclUsage; 14] = [
-    DeclUsage::Position,
-    DeclUsage::BlendWeight,
-    DeclUsage::BlendIndices,
-    DeclUsage::Normal,
-    DeclUsage::PSize,
-    DeclUsage::Texcoord,
-    DeclUsage::Tangent,
-    DeclUsage::Binormal,
-    DeclUsage::TessFactor,
-    DeclUsage::PositionT,
-    DeclUsage::Color,
-    DeclUsage::Fog,
-    DeclUsage::Depth,
-    DeclUsage::Sample,
-];
-
 /// The attributes the vertex has, as `float4`s.
 pub struct Attributes {
     pub position: Value,
@@ -198,8 +180,7 @@ impl Vertex<'_> {
             let Some(value) = value else {
                 break;
             };
-            let usage = usize::from(code >> 4).min(USAGES.len() - 1);
-            let semantic = Semantic::new(USAGES[usage], (code & 0xF).into());
+            let semantic = Semantic::from_code(code);
             let member = match fixed_member(semantic) {
                 Some(FOG) if self.key.fog_mode == 4 => continue,
                 Some(member) => member,
