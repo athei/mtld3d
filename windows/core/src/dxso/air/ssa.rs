@@ -879,7 +879,7 @@ impl FunctionBuilder {
 
     /// Whether two `float`s compare as `compare`.
     ///
-    /// Of two [`Signed`] forms of one value, the value is compared with zero.
+    /// Of two signed forms of one value, the value is compared with zero.
     pub fn fcmp(&mut self, compare: FloatCompare, a: Value, b: Value) -> Value {
         if let (Some(a), Some(b)) = (self.float(a), self.float(b)) {
             return self.bool(compare.holds(a, b));
@@ -1075,7 +1075,7 @@ impl FunctionBuilder {
     /// [`FunctionBuilder::discard`] ends the fragment instead; as a value the
     /// call would be dropped.
     ///
-    /// The larger or the smaller of two [`Signed`] forms of a value is a form too.
+    /// The larger or the smaller of two signed forms of a value is a form too.
     pub fn call(&mut self, intrinsic: Intrinsic, arguments: &[Value]) -> Value {
         debug_assert!(arguments.len() <= 4);
         debug_assert!(intrinsic != Intrinsic::Discard, "a discard has no value");
