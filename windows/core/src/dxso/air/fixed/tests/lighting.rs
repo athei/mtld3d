@@ -511,17 +511,75 @@ fn an_endless_highlight_is_white_or_black() {
     let mut inputs = facing_vertex();
     inputs.set(SPECULAR, [1.0; 4]);
     inputs.set(POWER, [-1000.0; 4]);
+    // The attenuation doubles what arrives, which is past the range again.
+    for (slot, specular) in [[0.5, 0.0, 0.0, 0.0], [0.0, 0.5, 0.0, 0.0]]
+        .into_iter()
+        .enumerate()
+    {
+        let light = Light {
+            position: [0.0, -4.0, 2.0],
+            direction: [0.0, 0.8, 0.6],
+            specular,
+            attenuation: [0.5, 0.0, 0.0],
+            ..NO_LIGHT
+        };
+        light.set(&mut inputs, slot);
+    }
+    for kind in [Kind::Directional, Kind::Point] {
+        let key = lit(FfVsFlags::SPECULAR_ENABLE, &[kind; 2]);
+        let Some(vertex) = Vertex::of(&key, &inputs) else {
+            return;
+        };
+        assert_eq!(vertex.get("color1"), [1.0, 1.0, 0.0, 0.0]);
+    }
+}
+
+/// Highlights far above one keep their sizes, so the larger of two decides the sign of the sum.
+///
+/// The cosines are 4 and 8 / sqrt(5), as the normal keeps its length of four.
+/// Their 40th powers are about 1.2e24 and 1.4e22.
+#[test]
+fn large_highlights_keep_their_sizes() {
+    let mut inputs = facing_vertex();
+    inputs.set_attribute(NORMAL, [0.0, 0.0, -4.0, 0.0]);
+    inputs.set(SPECULAR, [1.0; 4]);
+    inputs.set(POWER, [40.0; 4]);
+    for (slot, (direction, specular)) in [([0.0, 0.0, 1.0], 0.5), ([0.0, 0.8, 0.6], -1.0)]
+        .into_iter()
+        .enumerate()
+    {
+        let light = Light {
+            direction,
+            specular: [specular; 4],
+            ..NO_LIGHT
+        };
+        light.set(&mut inputs, slot);
+    }
+    let key = lit(FfVsFlags::SPECULAR_ENABLE, &[Kind::Directional; 2]);
+    let Some(vertex) = vertex("large", &key, &inputs) else {
+        return;
+    };
+    assert_eq!(vertex.get("color1"), [1.0; 4]);
+}
+
+/// Nothing arrives of an endless highlight out of range; the twin has no number.
+#[test]
+fn an_endless_highlight_out_of_range_is_black() {
+    let mut inputs = facing_vertex();
+    inputs.set(SPECULAR, [1.0; 4]);
+    inputs.set(POWER, [-1000.0; 4]);
     let light = Light {
-        direction: [0.0, 0.8, 0.6],
-        specular: [0.5, 0.0, 0.0, 0.0],
+        position: [0.0, -4.0, 2.0],
+        specular: [1.0; 4],
+        range: 1.0,
         ..NO_LIGHT
     };
     light.set(&mut inputs, 0);
-    let key = lit(FfVsFlags::SPECULAR_ENABLE, &[Kind::Directional]);
+    let key = lit(FfVsFlags::SPECULAR_ENABLE, &[Kind::Point]);
     let Some(vertex) = Vertex::of(&key, &inputs) else {
         return;
     };
-    assert_eq!(vertex.get("color1"), [1.0, 0.0, 0.0, 0.0]);
+    assert_eq!(vertex.get("color1"), [0.0; 4]);
 }
 
 /// A light opposite the viewer has no half vector, and so no highlight; the twin has no number.

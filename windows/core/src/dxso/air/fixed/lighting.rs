@@ -31,10 +31,14 @@ const LIGHT_ATTENUATION: u16 = 4;
 /// The specular colour, then the scale of the cone.
 const LIGHT_SPECULAR: u16 = 5;
 
-/// The number an attenuation of zero and a highlight that overflows count with.
+/// The smallest attenuation, for a light whose own is zero.
+const DARKEST: f32 = 1e-30;
+
+/// The most that arrives of a highlight.
 ///
-/// The product of both is finite, so a colour of zero stays zero.
-const BRIGHTEST: f32 = 1e19;
+/// Eight of them add up to a finite number for light colours up to four, and
+/// then a material or a light without a colour stays black.
+const BRIGHTEST: f32 = 1e37;
 
 /// What the lights add up to, before the colours of the material.
 struct Light {
@@ -180,13 +184,16 @@ impl Vertex<'_> {
         let angle = dot(self.builder, normal, &half);
         let builder = &mut *self.builder;
         let highlight = builder.call(Intrinsic::Pow, &[angle, power]);
-        let brightest = builder.f32(BRIGHTEST);
-        let highlight = builder.call(Intrinsic::Min, &[highlight, brightest]);
+        // A light out of range has none of an endless highlight either.
+        let largest = builder.f32(f32::MAX);
+        let highlight = builder.call(Intrinsic::Min, &[highlight, largest]);
         let [is_lit, is_seen] =
             [slope, angle].map(|value| builder.fcmp(FloatCompare::Greater, value, zero));
         let has_highlight = builder.and(is_lit, is_seen);
         let highlight = builder.select(has_highlight, highlight, zero);
         let highlight = builder.fmul(attenuation, highlight);
+        let brightest = builder.f32(BRIGHTEST);
+        let highlight = builder.call(Intrinsic::Min, &[highlight, brightest]);
         let [red, green, blue] = self.vector_row(first + LIGHT_SPECULAR);
         let specular = [red, green, blue, specular_alpha];
         accumulate(self.builder, &mut light.specular, highlight, &specular);
@@ -204,7 +211,7 @@ impl Vertex<'_> {
         let row = self.row(first + LIGHT_ATTENUATION);
         let [constant, linear, quadratic, range] = split(self.builder, row);
         let builder = &mut *self.builder;
-        let [zero, one, darkest] = [0.0, 1.0, 1.0 / BRIGHTEST].map(|value| builder.f32(value));
+        let [zero, one, darkest] = [0.0, 1.0, DARKEST].map(|value| builder.f32(value));
         let distance = builder.call(Intrinsic::Sqrt, &[square]);
         let sum = builder.call(Intrinsic::MulAdd, &[linear, distance, constant]);
         let sum = builder.call(Intrinsic::MulAdd, &[quadratic, square, sum]);
