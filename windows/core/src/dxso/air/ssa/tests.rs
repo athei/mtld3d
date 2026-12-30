@@ -1043,9 +1043,8 @@ fn a_slope_shares_no_record() {
     let shared = builder.call(Intrinsic::Dfdx, &[quotient]);
     assert_ne!(slope, shared);
 
-    let zero = builder.f32(0.0);
-    let vector = builder.vector(&[x, zero]);
-    for (lane, value) in [(0, x), (1, zero)] {
+    let vector = builder.vector(&[x, y]);
+    for (lane, value) in [(0, x), (1, y)] {
         let slope = builder.slope(Intrinsic::Dfdy, (vector, lane), None);
         let operand = builder.insts()[slope.0 as usize].args[0];
         assert_eq!(
