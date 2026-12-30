@@ -116,6 +116,31 @@ fn tex_samples_the_stage_of_its_register() {
     }
 }
 
+/// A write to some lanes of a sampled register keeps the texel in the others.
+#[test]
+fn a_partial_write_keeps_the_texel() {
+    let mut inputs = inputs(&[[0.3125, 0.375, 0.75, 0.875]]);
+    inputs.set(0, [0.25, 0.5, 0.75, 0.0625]);
+    let [red, green, blue, alpha] = texel(0.3125, 0.375);
+    for (mask, expected) in [
+        (RGB, [0.25, 0.5, 0.75, alpha]),
+        (0b1000, [red, green, blue, 0.0625]),
+    ] {
+        for minor in 1..=3 {
+            let program = Program::pixel_1(minor).op(TEXLD, a(0).all(), &[]).op(
+                MOV,
+                a(0).write(mask),
+                &[c(0).read()],
+            );
+            let program = shown(program, 0);
+            let Some(color) = drawn("partial", &program, VariantKey::default(), &inputs) else {
+                return;
+            };
+            assert_close("partial", color, expected);
+        }
+    }
+}
+
 /// `texld` of `ps_1_4` samples the stage of its destination at any register.
 #[test]
 fn texld_samples_at_the_register_it_names() {

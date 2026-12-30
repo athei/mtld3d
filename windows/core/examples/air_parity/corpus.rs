@@ -14,7 +14,7 @@ use std::{
 
 use mtld3d_core::{
     dxso::{
-        self, ShaderType, VariantKey, VsSamplerKinds,
+        self, Declaration, DxsoProgram, RegKind, ShaderType, VariantKey, VsSamplerKinds,
         air::{AirError, Emitter, Metallib},
     },
     ids::ProgramId,
@@ -52,7 +52,7 @@ impl Shader {
         if parsed.shader_type == ShaderType::Vertex {
             return Ok(vec![Self::of(Recipe::Vertex {
                 program: program(),
-                provided_input_mask: u16::MAX,
+                provided_input_mask: declared_inputs(&parsed),
                 clip_plane_count: 0,
                 sampler_kinds: VsSamplerKinds::default(),
             })]);
@@ -120,6 +120,21 @@ impl Shader {
             .emit_msl()
             .expect("a shader of a corpus has MSL")
     }
+}
+
+/// The attributes of a draw that provides everything a vertex shader declares.
+fn declared_inputs(program: &DxsoProgram) -> u16 {
+    let bit = |declaration: &Declaration| match declaration {
+        Declaration::Semantic { reg, .. } if reg.kind == RegKind::Input => {
+            1_u16.checked_shl(reg.index.into())
+        }
+        _ => None,
+    };
+    program
+        .declarations
+        .iter()
+        .filter_map(bit)
+        .fold(0, |mask, bit| mask | bit)
 }
 
 /// The shaders of every record of a cache.

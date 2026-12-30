@@ -4,12 +4,12 @@
 
 use super::{
     program::{
-        ADD, CMP, CND, DP3, DST, EXPP, LIT, LOGP, LRP, M4X4, MAD, MOV, MUL, PAIRED, PHASE, SUB,
-        TEXCOORD, a, od, ot, r, raster,
+        ADD, CMP, CND, DP3, DST, EXPP, LIT, LOGP, LRP, M4X4, MAD, MOV, MUL, NOP, PAIRED, PHASE,
+        SUB, TEXCOORD, a, od, ot, r, raster,
     },
     *,
 };
-use crate::dxso::air::tests::metal::CLEAR;
+use crate::dxso::air::tests::{disassembly::Module, metal::CLEAR};
 
 const RGB: u32 = 0b0111;
 const ALPHA: u32 = 0b1000;
@@ -244,31 +244,123 @@ fn cnd_tests_every_lane_in_ps_1_4() {
     assert_close("ps_1_4", color, [0.5, 0.625, 0.375, 1.0]);
 }
 
-/// A paired `cnd` that writes a colour takes its first choice, one that writes alpha tests.
+/// A choice that is no finite number arrives where the lane takes it, and only there.
 #[test]
-fn a_paired_cnd_tests_only_for_alpha() {
+fn cnd_can_choose_an_infinite_number() {
     let mut inputs = rows();
-    inputs.set(3, [0.0; 4]);
+    inputs.set(3, [0.75, 0.5, 0.25, 1.0]);
+    inputs.set_coordinate(0, [3e38; 4]);
+    let program = Program::pixel_1(4)
+        .op(TEXCOORD, r(1).write(RGB), &[a(0).read()])
+        .op(ADD, r(1).all(), &[r(1).lane(0), r(1).lane(0)])
+        .op(CND, r(0).all(), &[c(3).read(), r(1).read(), c(2).read()]);
+    let mut emitter = Emitter::new();
+    let metallib = emitter.pixel(&program.parse(), VariantKey::default());
+    let module = Module::new(metallib.expect("a stage").bytes());
+    let attributes = module.function_attributes(&module.functions()[0]);
+    assert!(
+        attributes.contains(r#""no-infs-fp-math"="false""#),
+        "{attributes}"
+    );
+    let Some(color) = drawn("infinite", &program, &inputs) else {
+        return;
+    };
+    assert_eq!(color, [f32::INFINITY, 0.625, 0.375, f32::INFINITY]);
+}
+
+/// A paired `cnd` compares what its operand held before the pair, whichever lanes it writes.
+///
+/// The MSL twin differs on purpose where the `cnd` writes a colour: it takes
+/// the first choice without a comparison.
+#[test]
+fn a_paired_cnd_compares_like_any_other() {
     let choice = [r(0).lane(3), c(1).read(), c(2).read()];
-    let start = || Program::pixel_1(1).op(MOV, r(0).all(), &[c(3).read()]);
-    let color_second = start().op(MOV, r(0).write(ALPHA), &[c(0).read()]).op(
-        CND | PAIRED,
-        r(0).write(RGB),
-        &choice,
-    );
-    let Some(color) = drawn("colour", &color_second, &inputs) else {
-        return;
-    };
-    assert_close("colour", color, [0.5, -0.25, 0.125, -0.5]);
-    let alpha_second = start().op(MOV, r(0).write(RGB), &[c(0).read()]).op(
-        CND | PAIRED,
-        r(0).write(ALPHA),
-        &choice,
-    );
-    let Some(color) = drawn("alpha", &alpha_second, &inputs) else {
-        return;
-    };
-    assert_close("alpha", color, [0.25, 0.75, 1.0, 0.25]);
+    // The alpha the first half writes would choose the other way.
+    for (condition, written, color, alpha) in [
+        (1.0, -0.5, [0.5, -0.25, 0.125, -0.5], 1.0),
+        (0.0, 1.0, [-1.0, 0.625, 0.375, 1.0], 0.25),
+    ] {
+        let mut inputs = rows();
+        inputs.set(3, [condition; 4]);
+        inputs.set(0, [0.25, 0.75, 1.0, written]);
+        for minor in 1..=3 {
+            let start = || Program::pixel_1(minor).op(MOV, r(0).all(), &[c(3).read()]);
+            let color_second = start().op(MOV, r(0).write(ALPHA), &[c(0).read()]).op(
+                CND | PAIRED,
+                r(0).write(RGB),
+                &choice,
+            );
+            let name = format!("ps_1_{minor}, colour by {condition}");
+            let Some(result) = drawn_by_air(&name, &color_second, &inputs) else {
+                return;
+            };
+            assert_close(&name, result, color);
+            let alpha_second = start().op(MOV, r(0).write(RGB), &[c(0).read()]).op(
+                CND | PAIRED,
+                r(0).write(ALPHA),
+                &choice,
+            );
+            let name = format!("ps_1_{minor}, alpha by {condition}");
+            let Some(result) = drawn(&name, &alpha_second, &inputs) else {
+                return;
+            };
+            assert_close(&name, result, [0.25, 0.75, 1.0, alpha]);
+        }
+    }
+}
+
+/// Twice the first texture coordinate less one half, in `r1`, from the coordinate as a colour.
+fn doubled_coordinate(minor: u32) -> Program {
+    Program::pixel_1(minor)
+        .define(0, [1.0, 0.0, 0.0, 0.0])
+        .define(3, [0.5, 0.5, 0.5, 0.0])
+        .op(TEXCOORD, a(0).all(), &[])
+        .op(MOV, r(0).all(), &[a(0).read()])
+        .op(SUB, r(0).all(), &[r(0).read(), c(3).read()])
+        .op(ADD, r(1).all(), &[c(0).read(), c(0).read()])
+        .op(DP3, r(1).all(), &[r(0).read(), r(1).read()])
+}
+
+/// A `cnd` paired with the write of the alpha it tests, across the range of a coordinate.
+///
+/// The colour depends on the alpha before the pair, which is one everywhere,
+/// so the first choice wins although the alpha the pair writes does not.
+/// A `cnd` of the alpha has nothing to miss: it changes at three quarters.
+#[test]
+fn a_paired_cnd_ignores_the_alpha_of_its_pair() {
+    let choice = [r(0).lane(3), c(1).read(), c(2).read()];
+    for minor in 1..=3 {
+        let of_color = doubled_coordinate(minor)
+            .op(MOV, r(0).write(ALPHA), &[r(1).lane(3)])
+            .op(CND | PAIRED, r(0).write(RGB), &choice);
+        let of_alpha = doubled_coordinate(minor)
+            .op(MOV, r(0).all(), &[r(1).read()])
+            .op(MOV, r(0).write(RGB), &[r(1).lane(3)])
+            .op(CND | PAIRED, r(0).write(ALPHA), &choice)
+            .op(MOV, r(0).write(RGB), &[r(0).lane(3)]);
+        for (coordinate, alpha) in [
+            (0.0, 1.0),
+            (0.49, 1.0),
+            (0.51, 1.0),
+            (0.74, 1.0),
+            (0.76, 0.0),
+        ] {
+            let mut inputs = Inputs::new(1);
+            inputs.set(1, [0.0, 1.0, 0.0, 0.0]);
+            inputs.set(2, [1.0, 0.0, 1.0, 1.0]);
+            inputs.set_coordinate(0, [coordinate, 0.875, 0.25, 0.0]);
+            let name = format!("ps_1_{minor}, {coordinate}");
+            let Some(color) = drawn_by_air(&name, &of_color, &inputs) else {
+                return;
+            };
+            let first_half = 2.0 * (coordinate - 0.5);
+            assert_close(&name, color, [0.0, 1.0, 0.0, first_half]);
+            let Some(color) = drawn(&name, &of_alpha, &inputs) else {
+                return;
+            };
+            assert_close(&name, color, [alpha; 4]);
+        }
+    }
 }
 
 #[test]
@@ -332,6 +424,41 @@ fn a_pair_can_write_two_registers() {
         return;
     };
     assert_close("two registers", color, [-0.75, 1.375, 1.375, 1.0]);
+}
+
+/// The second half of a pair reads the coordinate of a texture register the first half writes.
+///
+/// No assembler accepts that pair, and the MSL twin runs its halves in turn.
+#[test]
+fn a_pair_reads_the_coordinate_its_first_half_replaces() {
+    let mut inputs = rows();
+    inputs.set_coordinate(0, [0.5, 0.25, 0.75, 0.125]);
+    let program = Program::pixel_1(1).op(MOV, a(0).all(), &[c(1).read()]).op(
+        MOV | PAIRED,
+        r(0).all(),
+        &[a(0).read()],
+    );
+    let Some(color) = drawn_by_air("coordinate", &program, &inputs) else {
+        return;
+    };
+    assert_close("coordinate", color, [0.5, 0.25, 0.75, 0.125]);
+}
+
+/// `nop` does nothing in any version.
+#[test]
+fn nop_leaves_the_registers() {
+    for minor in 0..=4 {
+        let program = Program::pixel_1(minor)
+            .bare(NOP, &[])
+            .op(MOV, r(0).all(), &[c(0).read()])
+            .bare(NOP, &[])
+            .op(ADD, r(0).write(RGB), &[r(0).read(), c(1).read()])
+            .bare(NOP, &[]);
+        let Some(color) = drawn("nop", &program, &rows()) else {
+            return;
+        };
+        assert_close("nop", color, [0.75, 0.5, 1.125, -0.5]);
+    }
 }
 
 /// A texture register keeps the lanes of its coordinate a write leaves out.

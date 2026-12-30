@@ -131,7 +131,8 @@ impl Emitter {
     /// Translate a vertex shader for a draw.
     ///
     /// `provided_mask` has a bit per vertex attribute the declaration of the
-    /// draw provides; an input without one reads zero.
+    /// draw provides; an input without one reads zero, and so does one the
+    /// shader does not declare.
     ///
     /// # Errors
     ///

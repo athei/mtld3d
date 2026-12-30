@@ -6,7 +6,7 @@
 use super::{
     super::{
         super::{
-            ir::{InstrFlags, Instruction, Register, SrcOperand},
+            ir::{Instruction, Register, SrcOperand},
             opcode::Opcode,
         },
         AirError, FloatCompare, FunctionBuilder, Intrinsic, Options, Value,
@@ -286,8 +286,8 @@ impl Lowering<'_> {
 
     /// `cnd`: up to `ps_1_3` one lane decides for all, in `ps_1_4` each for itself.
     ///
-    /// Up to `ps_1_3` the second instruction of a pair takes the first choice
-    /// without a test, unless it writes the last lane alone.
+    /// The second instruction of a pair compares like any other, with the
+    /// number its first operand had before the pair.
     fn conditional(&mut self, inst: &Instruction, mask: u8) -> Result<Lanes, AirError> {
         if (self.program.major, self.program.minor) == (1, 4) {
             self.builder.allow_non_finite();
@@ -296,9 +296,6 @@ impl Lowering<'_> {
                 let condition = l.builder.fcmp(FloatCompare::Greater, condition, half);
                 l.builder.select(condition, a, b)
             });
-        }
-        if inst.flags.contains(InstrFlags::COISSUE) && mask != 0b1000 {
-            return self.read(inst, 1, mask);
         }
         let [condition, ..] = self.read(inst, 0, 1)?;
         let a = self.read(inst, 1, mask)?;
