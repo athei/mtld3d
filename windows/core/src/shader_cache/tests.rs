@@ -961,6 +961,10 @@ fn stored_recipes() -> Vec<PipelineRecipe> {
 /// The keys are numbers here, so a change that moves one cannot pass by moving both sides.
 #[test]
 fn the_stored_file_loads_with_its_keys() {
+    assert!(
+        read_header(STORED_FILE).is_ok_and(|header| header == CacheHeader::CURRENT),
+        "a launch wipes a file of another version"
+    );
     let records = read_records(STORED_FILE);
     assert!(!records.needs_compaction);
     assert_eq!(records.shaders, stored_shaders());

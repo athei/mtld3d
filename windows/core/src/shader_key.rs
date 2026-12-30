@@ -4,10 +4,7 @@
 //! path and the perf records use them in every build; the cache that stores
 //! records under them sits behind `mtld3d-core`'s `disk-cache` feature.
 
-use std::hash::{Hash, Hasher};
-
 use mtld3d_shared::shader_create::ShaderStage;
-use xxhash_rust::xxh3::Xxh3;
 
 use crate::shader_compile_stats::CompileBucket;
 
@@ -131,9 +128,13 @@ impl CachedKind {
 /// Hash any `Hash`-implementing key to a u64 through its in-memory identity.
 ///
 /// Not the key of a cache record, which is [`input::ShaderInput::disk_key`]:
-/// this one moves with every field a key type gains.
-pub fn ff_key_hash<T: Hash>(key: &T) -> u64 {
-    let mut h = Xxh3::new();
+/// this one moves with every field a key type gains. The tests of the keys
+/// tell two of them apart by it.
+#[cfg(test)]
+pub fn ff_key_hash<T: std::hash::Hash>(key: &T) -> u64 {
+    use std::hash::Hasher;
+
+    let mut h = xxhash_rust::xxh3::Xxh3::new();
     key.hash(&mut h);
     h.finish()
 }

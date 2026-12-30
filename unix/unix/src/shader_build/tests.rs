@@ -95,6 +95,68 @@ const TRANSFORM_VS: [u32; 42] = [
     0x0000_FFFF,
 ];
 
+/// Transforms `v0` by `c0..c3`, then scales and offsets it by one constant after the other.
+///
+/// A compiler that may regroup the sum and the product combines the
+/// constants first, which rounds differently.
+///
+/// ```text
+/// vs_2_0
+/// dcl_position v0
+/// dp4 r0.x, v0, c0
+/// dp4 r0.y, v0, c1
+/// dp4 r0.z, v0, c2
+/// dp4 r0.w, v0, c3
+/// mul r1, r0, c8
+/// mul r1, r1, c9
+/// add r1, r1, c10
+/// add r1, r1, c14
+/// add oPos, r1, r0
+/// ```
+const CHAIN_VS: [u32; 41] = [
+    0xFFFE_0200,
+    0x0200_001F,
+    0x8000_0000,
+    0x900F_0000,
+    0x0300_0009,
+    0x8001_0000,
+    0x90E4_0000,
+    0xA0E4_0000,
+    0x0300_0009,
+    0x8002_0000,
+    0x90E4_0000,
+    0xA0E4_0001,
+    0x0300_0009,
+    0x8004_0000,
+    0x90E4_0000,
+    0xA0E4_0002,
+    0x0300_0009,
+    0x8008_0000,
+    0x90E4_0000,
+    0xA0E4_0003,
+    0x0300_0005,
+    0x800F_0001,
+    0x80E4_0000,
+    0xA0E4_0008,
+    0x0300_0005,
+    0x800F_0001,
+    0x80E4_0001,
+    0xA0E4_0009,
+    0x0300_0002,
+    0x800F_0001,
+    0x80E4_0001,
+    0xA0E4_000A,
+    0x0300_0002,
+    0x800F_0001,
+    0x80E4_0001,
+    0xA0E4_000E,
+    0x0300_0002,
+    0xC00F_0000,
+    0x80E4_0001,
+    0x80E4_0000,
+    0x0000_FFFF,
+];
+
 /// `mov oC0, c0` in `ps_2_0`.
 const COLOR_PS: [u32; 5] = [
     0xFFFF_0200,
@@ -606,7 +668,11 @@ fn a_vertex_shader_computes_one_position_in_both_languages() {
     let gpu = Gpu::new();
     let ps = pixel_input(&COLOR_PS, 0);
     let languages = [ShaderLanguage::Air, ShaderLanguage::Msl];
-    for vs in [vertex_input(&TRANSFORM_VS), fixed_vertex_input()] {
+    for vs in [
+        vertex_input(&TRANSFORM_VS),
+        vertex_input(&CHAIN_VS),
+        fixed_vertex_input(),
+    ] {
         let vertex = languages.map(|language| gpu.function(&vs, language));
         let pixel = languages.map(|language| gpu.function(&ps, language));
         let first = gpu.pipeline([vertex[0], pixel[0]], None);
@@ -620,12 +686,12 @@ fn a_vertex_shader_computes_one_position_in_both_languages() {
                     )
                 });
                 let count = |channel: usize| pixels.iter().filter(|p| p[channel] == 255).count();
-                assert!(count(1) > 2000, "{} pixels drawn", count(1));
                 assert_eq!(
                     count(0),
                     0,
                     "pixels of the first pass left by {vs_language:?} VS and {ps_language:?} PS"
                 );
+                assert!(count(1) > 2000, "{} pixels drawn", count(1));
                 release(&second);
             }
         }

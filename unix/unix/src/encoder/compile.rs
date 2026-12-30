@@ -472,11 +472,19 @@ fn build_library(
         elapsed = started.elapsed();
         if persist {
             let _persist = NanosSetTimer::start(&raw mut persist_ns);
-            persist_error = CacheEntry::new(input.stored()).and_then(|entry| {
-                open_or_create_cache_file(cache_path.as_deref())
+            if let Some(entry) = CacheEntry::new(input.stored()) {
+                persist_error = open_or_create_cache_file(cache_path.as_deref())
                     .and_then(|writer| writer.append_shader(&entry))
-                    .err()
-            });
+                    .err();
+            } else {
+                mtld3d_shared::log_once_warn_by!(
+                    target: LOG_TARGET,
+                    key: reference.key(),
+                    "shader_cache: {} {} has no program a record can hold → not stored",
+                    stage_name(&input),
+                    reference_tag(reference)
+                );
+            }
         }
         Some(handles)
     });
