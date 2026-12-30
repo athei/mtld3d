@@ -17,6 +17,8 @@ use super::{
     FILE, Lanes, Lowering, lanes, load_row, operand,
 };
 
+const NOT_DECLARED: AirError = AirError::Unsupported("a sampler without a declaration");
+
 /// The lanes of a gathered texel in the order Fetch4 returns them.
 const FETCH4_ORDER: [u8; 4] = [2, 0, 1, 3];
 
@@ -122,10 +124,11 @@ impl Lowering<'_> {
     /// `texld`, `texldp`, `texldb`, `texldl` and `texldd`.
     pub fn sample(&mut self, inst: &Instruction, mask: u8) -> Result<Lanes, AirError> {
         let name = operand(inst, 1)?;
-        let slot = self.samplers.slots.get(usize::from(name.reg.index));
-        let Some(&Some(slot)) = slot.filter(|_| name.reg.kind == RegKind::Sampler) else {
-            return Err(AirError::Unsupported("a sampler without a declaration"));
-        };
+        let index = name.reg.index;
+        let slot = self
+            .slot(index)
+            .filter(|_| name.reg.kind == RegKind::Sampler)
+            .ok_or(NOT_DECLARED)?;
         let mut coordinate = self.read(inst, 0, 0b1111)?;
         if inst.flags.contains(InstrFlags::TEX_PROJECTED) {
             let [.., divisor] = coordinate;
@@ -135,15 +138,23 @@ impl Lowering<'_> {
             self.gather(slot, &coordinate, component)?
         } else {
             let lod = self.level_of_detail(inst, slot, &coordinate)?;
-            self.read_texel(slot, name.reg.index, &coordinate, &lod)
+            self.read_texel(slot, index, &coordinate, &lod)
         };
-        let Swizzle(swizzle) = name.swizzle;
+        Ok(self.texel_lanes(&texel, name.swizzle, mask))
+    }
+
+    fn slot(&self, index: u16) -> Option<Slot> {
+        let slot = self.samplers.slots.get(usize::from(index));
+        slot.copied().flatten()
+    }
+
+    fn texel_lanes(&mut self, texel: &Texel, Swizzle(swizzle): Swizzle, mask: u8) -> Lanes {
         let mut result = [self.zero; 4];
         for lane in lanes(mask) {
             let lane = usize::from(lane);
-            result[lane] = self.texel_lane(&texel, swizzle[lane]);
+            result[lane] = self.texel_lane(texel, swizzle[lane]);
         }
-        Ok(result)
+        result
     }
 
     fn texel_lane(&mut self, texel: &Texel, lane: u8) -> Value {
@@ -200,7 +211,7 @@ impl Lowering<'_> {
         let bias = tables.lod_bias.map(|table| (table, [2, 3]));
         let vertex = tables.vertex_lod.map(|table| (table, [0, 1]));
         let level_table = bias.or(vertex);
-        let bias_row = bias.map(|(table, _)| load_row(self.builder, table, index));
+        let bias_row = self.bias_row(index);
         let [.., last] = *coordinate;
         match inst.opcode {
             Opcode::TexLdL => {
@@ -230,24 +241,34 @@ impl Lowering<'_> {
                 let [x, y] = slopes;
                 Ok(Lod::Gradient(x, y))
             }
-            _ if matches!(slot.read, Read::Compare | Read::Depth | Read::RedDepth) => {
-                // Depth has no implicit level: next to a discarded fragment
-                // the derivatives it would come from are undefined.
-                let level = bias_row.map_or(self.zero, |row| {
-                    let finest = self.builder.extract(row, 3);
-                    self.builder.call(Intrinsic::Max, &[finest, self.zero])
-                });
-                Ok(Lod::Level(level))
-            }
             _ => {
-                let bias = bias_row.map(|row| self.builder.extract(row, 0));
                 let named = inst.flags.contains(InstrFlags::TEX_BIASED).then_some(last);
-                Ok(match (named, bias) {
-                    (Some(named), Some(bias)) => Lod::Bias(self.builder.fadd(named, bias)),
-                    (Some(bias), None) | (None, Some(bias)) => Lod::Bias(bias),
-                    (None, None) => Lod::Implicit,
-                })
+                Ok(self.implicit_level(slot, bias_row, named))
             }
+        }
+    }
+
+    /// The row of a slot in the table of the pixel stage.
+    fn bias_row(&mut self, index: u16) -> Option<Value> {
+        let table = self.samplers.tables.lod_bias?;
+        Some(load_row(self.builder, table, index))
+    }
+
+    /// The level of a sample that names none, with the bias it names.
+    fn implicit_level(&mut self, slot: Slot, bias_row: Option<Value>, named: Option<Value>) -> Lod {
+        if matches!(slot.read, Read::Compare | Read::Depth | Read::RedDepth) {
+            // Depth has no implicit level: next to a discarded fragment the
+            // derivatives it would come from are undefined.
+            return Lod::Level(bias_row.map_or(self.zero, |row| {
+                let finest = self.builder.extract(row, 3);
+                self.builder.call(Intrinsic::Max, &[finest, self.zero])
+            }));
+        }
+        let bias = bias_row.map(|row| self.builder.extract(row, 0));
+        match (named, bias) {
+            (Some(named), Some(bias)) => Lod::Bias(self.builder.fadd(named, bias)),
+            (Some(bias), None) | (None, Some(bias)) => Lod::Bias(bias),
+            (None, None) => Lod::Implicit,
         }
     }
 
