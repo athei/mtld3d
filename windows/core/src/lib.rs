@@ -103,6 +103,7 @@ pub mod state_trace;
 pub mod streams;
 pub mod stretch_rect;
 pub mod surface_lock;
+pub mod tagged;
 pub mod texture_flags;
 pub mod texture_staging;
 pub mod texture_versions;

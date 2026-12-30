@@ -15,6 +15,9 @@ use crate::{
     shader_compile_stats::CompileBucket,
 };
 
+pub mod fields;
+pub mod input;
+
 /// On-disk record kind.
 ///
 /// Discriminants are wire bytes: never reorder without bumping
