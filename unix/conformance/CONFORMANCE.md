@@ -52,7 +52,8 @@ nature does not depend on the leg that hit it.
 (the runner's `--shader-language`); without it the layer's default holds. The
 language is no variant and has no entries of its own: it must not change a
 result, so the run compares with the entries of its leg, and a site that reads
-another count in one language only is a defect of that language's emitter. No
+another count in one language only is a defect of that language's emitter. CI
+runs the `i686` leg in both (`i686-air` with `SHADER_LANGUAGE=air`). No
 baseline is recorded under a named language: the `conformance-baseline*`
 targets stop on the variable, and the runner refuses `--shader-language` with
 `--update-baseline`.

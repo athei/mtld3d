@@ -138,11 +138,12 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
-  # The gates that need a toolchain but no GPU: every leg of `make check` but
-  # the `PERF=1` ones, and `test-unit`, the unit tests of `make test`. One step
-  # each so a red step names itself, and every step runs whatever the ones
-  # before it did: a run is meant to show everything that is wrong at once,
-  # not the first thing.
+  # The gates that need a toolchain but no Wine session: every leg of `make
+  # check` but the `PERF=1` ones, and `test-unit`, the unit tests of `make
+  # test`, some of which draw on the runner's Metal device. One step each so a
+  # red step names itself, and every step runs whatever the ones before it did:
+  # a run is meant to show everything that is wrong at once, not the first
+  # thing.
   # `prepare` brings up llvm-mingw and the Wine SDK too: clippy and rustdoc
   # run build scripts, so snmalloc-sys (and zstd-sys, for the e2e test crate
   # and the disk-cache doc run) need llvm-mingw's headers and the archiver,
@@ -242,6 +243,12 @@ jobs:
   # is arch- and OS-independent, so a second scaled leg would cost a whole
   # suite run for nothing. 0.75 is the documented sweep value; 0.5 and the
   # non-dividing 0.67 stay local tools (`make test-e2e-i686 SCALE=<n>`).
+  #
+  # And one leg, `i686-air`, runs the i686 suite with `shader.language = air`,
+  # so every shader is AIR the layer wrote itself; the other legs take the
+  # default, MSL. One leg for the same reason: the emitter runs in the unix
+  # `.so`, which every leg shares.
+  #
   # A green leg takes two to four minutes, four Wine processes included. The
   # budget is a multiple of that, not of the worst case the runner's watchdog
   # can produce: a process that faults and leaves Wine's debugger holding the
@@ -261,6 +268,7 @@ jobs:
           - {leg: x86_64, target: test-e2e-x86_64}
           - {leg: arm64, target: test-e2e-arm64}
           - {leg: i686-scale, target: test-e2e-i686, scale: '0.75'}
+          - {leg: i686-air, target: test-e2e-i686, language: air}
           - {leg: native-d3d, target: test-e2e-native-d3d, wine: 'false'}
     steps:
       - uses: actions/checkout@v7
@@ -297,11 +305,23 @@ jobs:
       - id: leg
         run: |
           set -o pipefail
-          make ${{ matrix.target }} STAGE="$STAGE" TIMEOUT=120 FAIL_FAST=0 SYSTEM_STACKS=1 SCALE="${{ matrix.scale }}" FILTER="$E2E_FILTER" LOG_DIR="$LOG_DIR" | tee "$RUNNER_TEMP/leg-output.txt"
+          make ${{ matrix.target }} STAGE="$STAGE" TIMEOUT=120 FAIL_FAST=0 SYSTEM_STACKS=1 SCALE="${{ matrix.scale }}" SHADER_LANGUAGE="${{ matrix.language }}" FILTER="$E2E_FILTER" LOG_DIR="$LOG_DIR" | tee "$RUNNER_TEMP/leg-output.txt"
         env:
           E2E_FILTER: ${{ inputs.e2e_filter }}
           RUST_LOG: ${{ inputs.e2e_log }}
           LOG_DIR: ${{ runner.temp }}
+      # A shader whose AIR is refused is built from MSL instead, and the test
+      # that draws it still passes, so a green `i686-air` leg says something
+      # about AIR only when the layer's logs name the language and no refusal.
+      # A dispatch with an `e2e_log` of its own can leave those lines out.
+      - name: Every shader was AIR
+        if: ${{ matrix.language == 'air' && !inputs.e2e_log }}
+        run: |
+          grep -qF 'config: shader.language = air' "$RUNNER_TEMP"/*.log
+          if grep -hF 'its AIR was refused' "$RUNNER_TEMP"/*.log; then
+            echo "::error::the shaders above were built from MSL"
+            exit 1
+          fi
       # The GPU-hang annotation, and the kernel and GPU lines of the system
       # log. The job budget is twenty minutes; the span adds five minutes of
       # bounded pre-job context without changing the test command or its
@@ -358,6 +378,10 @@ jobs:
   # `render.scale = 0.75`, against its own `<arch>+scale` entries: the
   # counterpart of the scaled e2e leg, on the same image and arch, and one
   # leg for the same reason.
+  # And one leg, `i686-air`, runs the i686 suite with `shader.language = air`
+  # against the `i686` entries: the language must not change a result, so it
+  # has no entries of its own (CONFORMANCE.md). It logs at `info`, where the
+  # other legs log nothing, for the step that looks for refused AIR.
   # The legs run the Wine's own d3d9 tests and the staged runner, and no
   # staged test binary, so they need only `build`'s half of the stage.
   # A green leg takes four to six minutes. A `conformance_repeat` dispatch
@@ -374,6 +398,7 @@ jobs:
           - {leg: i686, target: conformance-i686, arch: i686, variant: native}
           - {leg: x86_64, target: conformance-x86_64, arch: x86_64, variant: native}
           - {leg: i686-scale, target: conformance-scale-i686, arch: i686, variant: scale}
+          - {leg: i686-air, target: conformance-i686, arch: i686, variant: native, language: air, log: info}
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/runner
@@ -406,10 +431,10 @@ jobs:
         run: |
           set -o pipefail
           if [ -n "$CONFORMANCE_REPEAT" ]; then
-            make conformance-isolate ONLY="$CONFORMANCE_ONLY" ARCH=${{ matrix.arch }} REPEAT="$CONFORMANCE_REPEAT" VARIANT=${{ matrix.variant }} LOG=debug STAGE="$STAGE"
+            make conformance-isolate ONLY="$CONFORMANCE_ONLY" ARCH=${{ matrix.arch }} REPEAT="$CONFORMANCE_REPEAT" VARIANT=${{ matrix.variant }} SHADER_LANGUAGE="${{ matrix.language }}" LOG=debug STAGE="$STAGE"
             exit
           fi
-          make ${{ matrix.target }} STAGE="$STAGE" | tee "$RUNNER_TEMP/leg-output.txt"
+          make ${{ matrix.target }} STAGE="$STAGE" SHADER_LANGUAGE="${{ matrix.language }}" LOG="${{ matrix.log }}" | tee "$RUNNER_TEMP/leg-output.txt"
         env:
           MTLD3D_CONFORMANCE_TIMEOUT_SECS: "600"
           # Every subtest's full output, which is what carries the
@@ -419,6 +444,17 @@ jobs:
           MTLD3D_CONFORMANCE_RAW_DIR: ${{ runner.temp }}/conformance-raw
           CONFORMANCE_REPEAT: ${{ inputs.conformance_repeat }}
           CONFORMANCE_ONLY: ${{ inputs.conformance_only }}
+
+      # As on the `i686-air` e2e leg. Each process logs into a directory of
+      # its own beside its raw output.
+      - name: Every shader was AIR
+        if: matrix.language == 'air'
+        run: |
+          grep -rqF 'config: shader.language = air' "$RUNNER_TEMP/conformance-raw"
+          if grep -rhF 'its AIR was refused' "$RUNNER_TEMP/conformance-raw"; then
+            echo "::error::the shaders above were built from MSL"
+            exit 1
+          fi
 
       # The GPU-hang annotation, and the system log of the job's span, into
       # the raw directory so the raw artifact below carries it. A subtest can
