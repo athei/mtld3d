@@ -1,13 +1,17 @@
 //! Runs random shaders through the interpreter and through AIR on the GPU.
 //!
-//! The quick tests draw the same few shaders of each profile every time.
-//! `many_random_vertex_shaders` and `many_random_pixel_shaders`, which are
-//! ignored, draw many more from other seeds. Run them after a change to the
-//! emitter:
+//! The quick tests draw the same few shaders of each profile every time. The
+//! tests named `many_random`, which are ignored, draw many more from other
+//! seeds, those of the fixed-function states too. Run them after a change to
+//! the emitter, in the directory `windows`:
 //!
 //! ```text
-//! cargo nextest run -p mtld3d-core --run-ignored only many_random
+//! cargo nextest run -p mtld3d-core --target aarch64-apple-darwin \
+//!     --run-ignored only -j 4 many_random
 //! ```
+//!
+//! Each draws a part of the seeds, as the runner ends a test after three
+//! minutes. They share one GPU, so more of them at once are not faster.
 //!
 //! A failure prints the line that draws its seed alone. Put it into
 //! `a_single_seed` and run that test.
@@ -33,8 +37,16 @@ use crate::dxso::{
 
 /// Shaders per profile in the quick run.
 const QUICK: Range<u64> = 0..60;
-/// Shaders per profile in the long run.
-const MANY: Range<u64> = 1_000..2_000;
+/// Seeds of one test of the long run.
+const PART: u64 = 250;
+/// Smaller shaders tried for one that fails.
+const TRIES: usize = 150;
+
+/// The seeds of the long run that its test with this number draws.
+pub const fn part(number: u64) -> Range<u64> {
+    let first = 1_000 + number * PART;
+    first..first + PART
+}
 
 /// A generated shader with its draw.
 enum Drawing {
@@ -119,16 +131,24 @@ impl Probes {
     }
 }
 
-/// What to print about a seed that fails: its shader without what the failure does not need.
+/// What to print about a seed that fails before its shader is made smaller.
+fn describe(profile: Profile, seed: u64, drawing: &Drawing, judgement: &Judgement) -> String {
+    let count = judgement.failures.len();
+    let Failure { text: first, .. } = &judgement.failures[0];
+    format!(
+        "seed {seed}, {count} outputs differ, the first: {first}\n\
+         run it alone: check(Profile::{profile:?}, {seed}..{});\n{}",
+        seed + 1,
+        list(&drawing.program().parse()),
+    )
+}
+
+/// The shader of a seed without what the failure does not need.
 ///
 /// The smaller shader fails for the same reason: the output that differed
 /// first still does, and none does that was right before.
-fn describe(profile: Profile, seed: u64, drawing: &Drawing, judgement: &Judgement) -> String {
-    let count = judgement.failures.len();
-    let Failure {
-        output,
-        text: first,
-    } = &judgement.failures[0];
+fn describe_smaller(drawing: &Drawing, judgement: &Judgement) -> String {
+    let Failure { output, .. } = &judgement.failures[0];
     let differed = |output: &str| {
         let mut failures = judgement.failures.iter();
         failures.any(|failure| failure.output == output)
@@ -143,17 +163,13 @@ fn describe(profile: Profile, seed: u64, drawing: &Drawing, judgement: &Judgemen
             None
         }
     };
-    let small = shrink(drawing.program().clone(), |program| {
+    let small = shrink(drawing.program().clone(), TRIES, |program| {
         same_failure(program).is_some()
     });
     let small_failure = same_failure(&small).map_or_else(String::new, |failure| failure.text);
     format!(
-        "seed {seed}, {count} outputs differ, the first: {first}\n{}\n\
-         a smaller shader differs in it too: {small_failure}\n{}\n\
-         run it alone: check(Profile::{profile:?}, {seed}..{});",
-        list(&drawing.program().parse()),
+        "a smaller shader differs in it too: {small_failure}\n{}",
         list(&small.parse()),
-        seed + 1,
     )
 }
 
@@ -183,116 +199,144 @@ fn draw(profile: Profile, seed: u64, probes: &mut Probes) -> (u64, Drawing, Judg
 }
 
 /// Fail if a shader of these seeds draws what D3D9 does not define.
-fn check(profile: Profile, seeds: Range<u64>) {
+///
+/// The first seeds that fail are printed at once, before the shader of the
+/// first is made smaller, which can take long. Gives the opcodes of every
+/// shader it drew.
+fn check(profile: Profile, seeds: Range<u64>) -> Vec<Vec<u32>> {
     const SHOWN: usize = 3;
     let mut probes = Probes::default();
     let mut failing = Vec::new();
-    let mut shown = Vec::new();
+    let mut first = None;
+    let mut drawn = Vec::new();
     for seed in seeds {
         let (number, drawing, judgement) = draw(profile, seed, &mut probes);
-        if !judgement.failures.is_empty() {
-            failing.push(number);
-            if shown.len() < SHOWN {
-                shown.push(describe(profile, number, &drawing, &judgement));
-            }
+        drawn.push(drawing.program().instructions());
+        if judgement.failures.is_empty() {
+            continue;
         }
+        failing.push(number);
+        if failing.len() <= SHOWN {
+            eprintln!("{}\n", describe(profile, number, &drawing, &judgement));
+        }
+        first.get_or_insert((drawing, judgement));
     }
-    let shown = shown.join("\n\n");
-    assert!(
-        failing.is_empty(),
-        "the seeds {failing:?} of {profile:?} differ\n{shown}"
-    );
+    if let Some((drawing, judgement)) = first {
+        eprintln!("the seeds {failing:?} of {profile:?} differ");
+        let smaller = describe_smaller(&drawing, &judgement);
+        panic!("seed {} of {profile:?}: {smaller}", failing[0]);
+    }
+    drawn
+}
+
+/// Draw the quick seeds, which leave no opcode of the profile to the long run.
+fn check_quick(profile: Profile) {
+    const LEAST: usize = 6;
+    let drawn = check(profile, QUICK);
+    let shaders = |opcode| {
+        let shaders = drawn.iter();
+        shaders.filter(|shader| shader.contains(&opcode)).count()
+    };
+    let opcodes = profile.opcodes().into_iter();
+    let counts = opcodes.map(|opcode| (opcode, shaders(opcode)));
+    let rare: Vec<_> = counts.filter(|&(_, count)| count < LEAST).collect();
+    assert!(rare.is_empty(), "{profile:?} has few of {rare:?}");
 }
 
 #[test]
 fn random_shaders_of_vs_1_1() {
-    check(Profile::Vs1, QUICK);
+    check_quick(Profile::Vs1);
 }
 
 #[test]
 fn random_shaders_of_ps_1_1() {
-    check(Profile::Ps11, QUICK);
+    check_quick(Profile::Ps11);
 }
 
 #[test]
 fn random_shaders_of_ps_1_2() {
-    check(Profile::Ps12, QUICK);
+    check_quick(Profile::Ps12);
 }
 
 #[test]
 fn random_shaders_of_ps_1_3() {
-    check(Profile::Ps13, QUICK);
+    check_quick(Profile::Ps13);
 }
 
 #[test]
 fn random_shaders_of_ps_1_4() {
-    check(Profile::Ps14, QUICK);
+    check_quick(Profile::Ps14);
 }
 
 #[test]
 fn random_shaders_of_vs_2_0() {
-    check(Profile::Vs2, QUICK);
+    check_quick(Profile::Vs2);
 }
 
 #[test]
 fn random_shaders_of_vs_3_0() {
-    check(Profile::Vs3, QUICK);
+    check_quick(Profile::Vs3);
 }
 
 #[test]
 fn random_shaders_of_ps_2_0() {
-    check(Profile::Ps2, QUICK);
+    check_quick(Profile::Ps2);
 }
 
 #[test]
 fn random_shaders_of_ps_2_x() {
-    check(Profile::Ps2X, QUICK);
+    check_quick(Profile::Ps2X);
 }
 
 #[test]
 fn random_shaders_of_ps_3_0() {
-    check(Profile::Ps3, QUICK);
+    check_quick(Profile::Ps3);
 }
 
-/// The quick seeds leave no opcode of a profile to the long run.
-#[test]
-fn many_quick_shaders_have_each_opcode() {
-    const LEAST: usize = 6;
-    for profile in Profile::ALL {
-        let written: Vec<_> = QUICK
-            .map(|seed| Drawing::new(profile, seed).program().instructions())
-            .collect();
-        let shaders = |opcode| {
-            let shaders = written.iter();
-            shaders.filter(|shader| shader.contains(&opcode)).count()
-        };
-        let opcodes = profile.opcodes().into_iter();
-        let counts = opcodes.map(|opcode| (opcode, shaders(opcode)));
-        let rare: Vec<_> = counts.filter(|&(_, count)| count < LEAST).collect();
-        assert!(rare.is_empty(), "{profile:?} has few of {rare:?}");
-    }
+/// The tests of the long run: four parts of the seeds of each profile.
+macro_rules! long_run {
+    ($($name:ident: $profile:ident;)+) => {$(
+        mod $name {
+            use super::{Profile, check, part};
+
+            #[test]
+            #[ignore = "one of many, for a change to the emitter"]
+            fn many_random_1() {
+                check(Profile::$profile, part(0));
+            }
+
+            #[test]
+            #[ignore = "one of many, for a change to the emitter"]
+            fn many_random_2() {
+                check(Profile::$profile, part(1));
+            }
+
+            #[test]
+            #[ignore = "one of many, for a change to the emitter"]
+            fn many_random_3() {
+                check(Profile::$profile, part(2));
+            }
+
+            #[test]
+            #[ignore = "one of many, for a change to the emitter"]
+            fn many_random_4() {
+                check(Profile::$profile, part(3));
+            }
+        }
+    )+};
 }
 
-#[test]
-#[ignore = "takes minutes, for a change to the emitter"]
-fn many_random_vertex_shaders() {
-    for profile in Profile::ALL
-        .into_iter()
-        .filter(|profile| profile.is_vertex())
-    {
-        check(profile, MANY);
-    }
-}
-
-#[test]
-#[ignore = "takes minutes, for a change to the emitter"]
-fn many_random_pixel_shaders() {
-    for profile in Profile::ALL
-        .into_iter()
-        .filter(|profile| !profile.is_vertex())
-    {
-        check(profile, MANY);
-    }
+long_run! {
+    vs_1_1: Vs1;
+    ps_1_1: Ps11;
+    ps_1_2: Ps12;
+    ps_1_3: Ps13;
+    ps_1_4: Ps14;
+    vs_2_0: Vs2;
+    vs_3_0: Vs3;
+    ps_2_0: Ps2;
+    ps_2_x: Ps2X;
+    ps_3_0: Ps3;
 }
 
 #[test]

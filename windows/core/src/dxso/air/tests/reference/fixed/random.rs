@@ -1,11 +1,12 @@
 //! Random fixed-function states an application can set, held against the interpreter.
 //!
-//! The quick tests draw the same few states of each stage every time.
-//! `many_random_fixed_states`, which is ignored, draws many more from other
-//! seeds:
+//! The quick tests draw the same few states of each stage every time. The
+//! tests named `many_random_fixed`, which are ignored, draw many more from
+//! other seeds, each a part of them. In the directory `windows`:
 //!
 //! ```text
-//! cargo nextest run -p mtld3d-core --run-ignored only many_random_fixed
+//! cargo nextest run -p mtld3d-core --target aarch64-apple-darwin \
+//!     --run-ignored only -j 4 many_random_fixed
 //! ```
 //!
 //! A failure prints the line that draws its seed alone. Put it into
@@ -28,6 +29,7 @@ use super::{
         super::scene::Random,
         Judgement,
         number::{Number, Truth},
+        random::part,
     },
     draws::{Given, VERTICES, judge_pixels, judge_vertices},
     pixel::{self, Operation, PixelFog, Stage, StageFlags, Texture},
@@ -40,8 +42,6 @@ use crate::dxso::air::Emitter;
 
 /// States of each stage in the quick run.
 const QUICK: Range<u64> = 0..60;
-/// States of each stage in the long run.
-const MANY: Range<u64> = 1_000..2_000;
 
 const IDENTITY: Matrix = [
     [1.0, 0.0, 0.0, 0.0],
@@ -526,10 +526,33 @@ fn two_large_highlights_keep_their_order() {
 }
 
 #[test]
-#[ignore = "takes minutes, for a change to the emitter"]
-fn many_random_fixed_states() {
-    check(&Half::Vertex, MANY);
-    check(&Half::Pixel, MANY);
+#[ignore = "one of many, for a change to the emitter"]
+fn many_random_fixed_vertex_states_1() {
+    check(&Half::Vertex, part(0));
+}
+
+#[test]
+#[ignore = "one of many, for a change to the emitter"]
+fn many_random_fixed_vertex_states_2() {
+    check(&Half::Vertex, part(1));
+}
+
+#[test]
+#[ignore = "one of many, for a change to the emitter"]
+fn many_random_fixed_vertex_states_3() {
+    check(&Half::Vertex, part(2));
+}
+
+#[test]
+#[ignore = "one of many, for a change to the emitter"]
+fn many_random_fixed_vertex_states_4() {
+    check(&Half::Vertex, part(3));
+}
+
+#[test]
+#[ignore = "one of many, for a change to the emitter"]
+fn many_random_fixed_pixel_states() {
+    check(&Half::Pixel, part(0).start..part(3).end);
 }
 
 #[test]

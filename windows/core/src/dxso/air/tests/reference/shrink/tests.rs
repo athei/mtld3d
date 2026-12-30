@@ -1,5 +1,7 @@
 //! What the shrinker keeps, on shaders that fail by their text alone.
 
+use std::cell::Cell;
+
 use super::{
     super::{
         super::program::{
@@ -11,6 +13,9 @@ use super::{
 };
 use crate::dxso::DeclUsage;
 
+/// More tries than any shader here takes.
+const ENOUGH: usize = 100;
+
 /// A failing vertex shader keeps the declaration of its position.
 #[test]
 fn a_declaration_stays() {
@@ -19,7 +24,9 @@ fn a_declaration_stays() {
         .op(MOV, r(0).all(), &[c(0).read()])
         .op(MAX, r(0).all(), &[r(0).read(), c(1).read()])
         .op(MOV, raster(0).all(), &[v(0).read()]);
-    let small = shrink(program, |program| program.instructions().contains(&MOV));
+    let small = shrink(program, ENOUGH, |program| {
+        program.instructions().contains(&MOV)
+    });
     assert_eq!(small.instructions(), [DCL, MOV]);
 }
 
@@ -31,7 +38,9 @@ fn nothing_is_read_that_was_not_written() {
         .op(MUL, r(1).all(), &[c(0).read(), c(1).read()])
         .op(MAX, r(0).all(), &[r(1).read(), c(1).read()])
         .op(MOV, oc(0).all(), &[r(0).read()]);
-    let small = shrink(program, |program| program.instructions().contains(&MAX));
+    let small = shrink(program, ENOUGH, |program| {
+        program.instructions().contains(&MAX)
+    });
     assert_eq!(small.instructions(), [MUL, MAX, MOV]);
 }
 
@@ -50,7 +59,7 @@ fn a_loop_keeps_the_input_it_adds() {
         .bare(ENDREP, &[])
         .op(ADD, r(0).all(), &[r(0).read(), rounds.read()])
         .op(MOV, oc(0).all(), &[r(0).read()]);
-    let small = shrink(program, |program| {
+    let small = shrink(program, ENOUGH, |program| {
         let instructions = program.instructions();
         [REP, DEFI]
             .iter()
@@ -60,6 +69,23 @@ fn a_loop_keeps_the_input_it_adds() {
         small.instructions(),
         [DCL, DEFI, MOV, MOV, REP, ADD, ENDREP, ADD, MOV]
     );
+}
+
+/// A shader whose failure takes long to see is not drawn without end.
+#[test]
+fn the_tries_have_a_limit() {
+    const MOST: usize = 3;
+    let start = Program::pixel(2).op(MOV, oc(0).all(), &[c(0).read()]);
+    let program = (0..10).fold(start, |program, _| {
+        program.op(MUL, r(0).all(), &[c(0).read(), c(1).read()])
+    });
+    let tries = Cell::new(0);
+    let small = shrink(program, MOST, |_| {
+        tries.set(tries.get() + 1);
+        true
+    });
+    assert_eq!(tries.get(), MOST);
+    assert_eq!(small.instructions().len(), 11 - MOST);
 }
 
 /// The rules hold for every shader the generator writes, so shrinking starts from a valid one.

@@ -19,19 +19,27 @@ const FLOW: [u32; 13] = [
     IF, IFC, ELSE, ENDIF, LOOP, ENDLOOP, REP, ENDREP, LABEL, RET, BREAK, BREAKC, BREAKP,
 ];
 
-/// The smallest shader found that is valid and still fails.
-pub fn shrink(program: Program, fails: impl Fn(&Program) -> bool) -> Program {
+/// The smallest shader found that is valid and still fails, after `most` tries.
+pub fn shrink(program: Program, most: usize, fails: impl Fn(&Program) -> bool) -> Program {
     let mut best = program;
+    let mut left = most;
     loop {
         let before = best.instructions().len();
         // From the end, so that what reads a register goes before what writes it.
         for at in (0..before).rev() {
-            let smaller = smaller(&best, at).into_iter();
-            let mut smaller = smaller.map(|removed| best.without(&removed));
-            let found =
-                smaller.find(|program| validity::is_valid(&program.parse()) && fails(program));
-            if let Some(smaller) = found {
-                best = smaller;
+            for removed in smaller(&best, at) {
+                let smaller = best.without(&removed);
+                if !validity::is_valid(&smaller.parse()) {
+                    continue;
+                }
+                if left == 0 {
+                    return best;
+                }
+                left -= 1;
+                if fails(&smaller) {
+                    best = smaller;
+                    break;
+                }
             }
         }
         if best.instructions().len() == before {
