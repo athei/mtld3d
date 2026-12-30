@@ -458,7 +458,7 @@ fn distant_operands(emitter: &mut Emitter, between: u32) -> Vec<u8> {
 #[test]
 fn an_operand_can_be_as_far_away_as_the_size_limit_allows() {
     let mut emitter = Emitter::new();
-    let far = 120_000;
+    let far = 250_000;
     let bytes = distant_operands(&mut emitter, far);
     let records = reader::read(&bytes);
     let operands = |code| {
@@ -627,7 +627,7 @@ fn a_function_past_the_size_limit_is_refused() {
     assert_eq!(emitter.finish().err(), Some(AirError::TooLarge));
 
     let builder = emitter.begin(Stage::Pixel);
-    builder.phi(Ty::F32, 1 << 16);
+    builder.phi(Ty::F32, 1 << 17);
     assert!(builder.insts().len() < 100);
     assert_eq!(emitter.finish().err(), Some(AirError::TooLarge));
 }

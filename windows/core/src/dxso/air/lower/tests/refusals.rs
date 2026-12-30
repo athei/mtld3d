@@ -2,11 +2,11 @@
 
 use super::{
     program::{
-        ADD, AL, BEM, BREAK, BREAKC, BREAKP, CALL, CALLNZ, CND, DSX, DSY, ELSE, ENDIF, ENDLOOP,
-        ENDREP, IF, IFC, LABEL, LESS, LOOP, MOV, MOVA, MUL, ODEPTH, P0, PAIRED, REP, RET, Reg,
-        SETP, TEXBEM, TEXBEML, TEXCOORD, TEXDEPTH, TEXKILL, TEXLD, TEXLDL, TEXM3X2DEPTH,
-        TEXM3X2PAD, TEXM3X2TEX, TEXM3X3PAD, TEXM3X3SPEC, TEXM3X3TEX, TEXM3X3VSPEC, a, boolean, int,
-        label, o, od, r, raster, s,
+        ADD, AL, BEM, BREAK, BREAKC, BREAKP, CALL, CALLNZ, CMP, CND, DSX, DSY, ELSE, ENDIF,
+        ENDLOOP, ENDREP, IF, IFC, LABEL, LESS, LOOP, MAD, MOV, MOVA, MUL, NRM, ODEPTH, P0, PAIRED,
+        REP, RET, Reg, SETP, TEXBEM, TEXBEML, TEXCOORD, TEXDEPTH, TEXKILL, TEXLD, TEXLDD, TEXLDL,
+        TEXM3X2DEPTH, TEXM3X2PAD, TEXM3X2TEX, TEXM3X3PAD, TEXM3X3SPEC, TEXM3X3TEX, TEXM3X3VSPEC, a,
+        boolean, int, label, o, od, r, raster, s,
     },
     scene::Random,
     *,
@@ -470,6 +470,48 @@ fn a_long_shader_is_not_an_error() {
     assert_eq!(refusal(&(0..4096).fold(Program::pixel(3), add)), None);
 }
 
+/// Shaders close to the size limit whose operands take the most code each.
+///
+/// Every operand is `-|x|` with a swizzle of its own, every result is
+/// saturated and written under a predicate.
+#[test]
+fn a_shader_up_to_the_size_limit_is_not_an_error() {
+    let source = |at: u32| {
+        let lanes = [at, at + 1, at + 2, at + 3].map(|lane| lane % 4);
+        r(at % 3).swizzle(lanes).modifier(12)
+    };
+    let sources = |opcode: u32, at: u32| match opcode {
+        NRM => vec![source(at + 1)],
+        TEXLDD => vec![source(at), s(0).read(), source(at + 1), source(at + 2)],
+        _ => vec![source(at), source(at + 1), source(at + 2)],
+    };
+    let start = (0..3).fold(pixel_with_inputs(), |program, at| {
+        program.op(MOV, r(at).all(), &[v(at).read()])
+    });
+    let start = start.sampler(0, TextureType::Texture3D).op(
+        SETP | LESS,
+        P0.all(),
+        &[v(0).read(), v(1).read()],
+    );
+    for (opcode, count) in [(MAD, 13_000), (CMP, 10_800), (NRM, 9000), (TEXLDD, 7600)] {
+        let long = |count: u32| {
+            (0..count).fold(start.clone(), |program, at| {
+                let dst = r(at % 3).all().saturate();
+                program.op_if(P0.read(), opcode, dst, &sources(opcode, at))
+            })
+        };
+        let end =
+            |program: Program| program.op(MAD, oc(0).all(), &[0, 1, 2].map(|at| r(at).read()));
+        let mut emitter = Emitter::new();
+        let result = emitter.pixel(&end(long(count)).parse(), VariantKey::default());
+        assert!(result.is_ok(), "opcode {opcode}");
+        let size = emitter.builder.size();
+        assert!(size > MAX_SIZE / 10 * 9, "opcode {opcode}: {size}");
+        let result = refusal(&end(long(count / 8 * 9)));
+        assert_eq!(result, Some(AirError::TooLarge), "opcode {opcode}");
+    }
+}
+
 /// 56 blocks can be open, as many as all kinds of a shader model add up to.
 #[test]
 fn the_deepest_nesting_is_not_an_error() {
@@ -574,7 +616,7 @@ fn a_refusal_leaves_the_emitter_usable() {
 #[test]
 fn a_shader_past_the_size_limit_is_an_error() {
     let mut program = Program::pixel(3);
-    for _ in 0..30_000 {
+    for _ in 0..40_000 {
         program = program.op(ADD, r(0).all(), &[r(0).swizzle([1, 2, 3, 0]), c(1).read()]);
         program = program.op(MUL, r(0).all(), &[r(0).read(), r(0).swizzle([3, 0, 1, 2])]);
     }
