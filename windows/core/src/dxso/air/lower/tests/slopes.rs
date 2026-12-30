@@ -421,6 +421,14 @@ fn the_depth_behind_the_place_is_no_constant() {
     }
 }
 
+/// In a target of another size than the application asked for, a pixel is not one step.
+#[test]
+fn the_place_in_a_scaled_target_is_no_constant() {
+    let count = |flags| of_the_place(DSX, r(0).write(0b0011), VPOS.read(), flags);
+    assert_eq!(count(VariantFlags::empty()), 0);
+    assert_eq!(count(VariantFlags::VPOS_SCALE), 2);
+}
+
 /// Model 2 names the coordinates `t0` to `t7` and the colours `v0` and `v1`.
 #[test]
 fn the_inputs_of_model_2_have_theirs() {
