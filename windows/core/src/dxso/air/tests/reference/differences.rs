@@ -96,7 +96,8 @@ fn a_predicate_limits_the_lanes_texkill_tests() {
 
 /// Zero to the power of minus zero is one, as `exp(-0 * log(0))`.
 ///
-/// Metal's compiler gives the largest number where it knows both operands.
+/// Metal's `pow` gives the largest number for some negated exponents. It always
+/// does for this constant, and for a few inputs, which the long run finds.
 #[test]
 fn a_known_power_of_zero_by_minus_zero_is_one() {
     let program = start()

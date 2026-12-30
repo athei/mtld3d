@@ -103,15 +103,19 @@ fn measuring_stage(varyings: &Varyings) -> String {
 
 /// A pixel stage that shows the place of a point of [`PLACED`] pixels, and whether it is exact.
 ///
-/// The coordinate stops at the edge of the point, and with it the place it shows.
+/// It goes from the first edge of the point, half its size before the place.
+/// The rasterizer moves the other edge by a sixteenth of a pixel at times, so
+/// the coordinate gets its scale from its derivative. It stops at the edges,
+/// and with it the place it shows.
 fn placing_stage(varyings: &Varyings) -> String {
     let mut source = varyings.read();
     let _ = writeln!(
         source,
         "fragment float4 {PS_ENTRY}(Varyings in [[stage_in]], float2 spot [[point_coord]]) {{\n    \
-         float2 place = in.position.xy - (spot - 0.5) * {:?};\n    \
+         float2 scale = float2(dfdx(spot.x), dfdy(spot.y));\n    \
+         float2 place = in.position.xy - spot / scale + {:?};\n    \
          return float4(place, all(abs(spot - 0.5) < 0.49), 0.0);\n}}",
-        PLACED * RENDER_SCALE
+        PLACED * RENDER_SCALE / 2.0
     );
     source
 }
