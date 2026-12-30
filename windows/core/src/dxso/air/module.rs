@@ -339,7 +339,7 @@ impl Encoder<'_> {
             self.define(*value);
         }
         self.constants();
-        if function.has_phis() {
+        if function.names_later_values() {
             self.number_insts();
         }
         for (at, inst) in (0..).zip(function.insts()) {

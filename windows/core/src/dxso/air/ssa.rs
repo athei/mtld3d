@@ -349,6 +349,16 @@ enum Lookup {
     Free(usize),
 }
 
+/// What the builder knows of a block.
+struct Block {
+    /// The place among the blocks of the function, from zero for the entry.
+    position: u32,
+    /// The block every path to this one runs through last.
+    dominator: u32,
+    /// Whether every path to the current block runs through this one.
+    is_visible: bool,
+}
+
 /// A slot of the sharing table: a record, valid in one generation.
 // Clone: `vec!` fills a new table by cloning one empty slot.
 #[derive(Clone)]
@@ -478,14 +488,13 @@ pub struct FunctionBuilder {
     attributes: u32,
     /// Length of the clip distance array.
     clip_distances: u32,
-    /// Per block, its position in the function and the block that dominates it.
-    blocks: Vec<(u32, u32)>,
+    blocks: Vec<Block>,
     /// Blocks started so far.
     started: u32,
     /// The block code goes to.
     current: u32,
-    /// Records that name values defined after them.
-    phis: u32,
+    /// Whether a phi names a value defined after it, as the ones of a loop do.
+    names_later_values: bool,
     /// Whether the function may assume that no value is infinite or not a number.
     is_finite: bool,
     shared: SharingTable,
@@ -513,7 +522,7 @@ impl FunctionBuilder {
             blocks: Vec::new(),
             started: 0,
             current: 0,
-            phis: 0,
+            names_later_values: false,
             is_finite: true,
             shared: SharingTable::new(),
         }
@@ -566,10 +575,14 @@ impl FunctionBuilder {
         self.attributes = 0;
         self.clip_distances = 0;
         self.blocks.clear();
-        self.blocks.push((0, 0));
+        self.blocks.push(Block {
+            position: 0,
+            dominator: 0,
+            is_visible: true,
+        });
         self.started = 1;
         self.current = 0;
-        self.phis = 0;
+        self.names_later_values = false;
         self.is_finite = true;
         self.shared.clear();
     }
@@ -632,15 +645,15 @@ impl FunctionBuilder {
     /// The position of a block a record names.
     #[must_use]
     pub fn block_position(&self, block: u32) -> u32 {
-        let (position, _) = self.blocks[block as usize];
+        let position = self.blocks[block as usize].position;
         debug_assert!(position != 0 || block == 0, "a named block never started");
         position
     }
 
-    /// Whether the function has phis, which can name later values.
+    /// Whether a phi names a value defined after it.
     #[must_use]
-    pub const fn has_phis(&self) -> bool {
-        self.phis != 0
+    pub const fn names_later_values(&self) -> bool {
+        self.names_later_values
     }
 
     /// Whether the function may assume that no value is infinite or not a number.
@@ -706,6 +719,18 @@ impl FunctionBuilder {
     /// An `i1` constant.
     pub fn bool(&mut self, value: bool) -> Value {
         self.constant(Ty::I1, if value { TRUE } else { 0 })
+    }
+
+    /// The number of an `i32` constant.
+    #[must_use]
+    pub fn known_int(&self, value: Value) -> Option<i32> {
+        self.bits(value).map(u32::cast_signed)
+    }
+
+    /// Whether an `i1` constant is true.
+    #[must_use]
+    pub fn known_bool(&self, value: Value) -> Option<bool> {
+        self.bits(value).map(|bits| bits != 0)
     }
 
     /// `a + b`.
@@ -838,6 +863,12 @@ impl FunctionBuilder {
         self.int_binary(IntOp::Add, NO_SIGNED_WRAP, a, b)
     }
 
+    /// `a + b` of two `i32`s, which wraps where the sum overflows.
+    pub fn add_wrapping(&mut self, a: Value, b: Value) -> Value {
+        let (a, b) = self.ordered(a, b);
+        self.int_binary(IntOp::Add, 0, a, b)
+    }
+
     /// `a & b` of two `i32`s or two `i1`s.
     pub fn and(&mut self, a: Value, b: Value) -> Value {
         for (constant, other) in [(a, b), (b, a)] {
@@ -968,6 +999,12 @@ impl FunctionBuilder {
         debug_assert!(intrinsic != Intrinsic::Discard, "a discard has no value");
         if let Some(value) = self.fold_call(intrinsic, arguments) {
             return self.f32(value);
+        }
+        if let (Intrinsic::ClampInt, &[value, low, high]) = (intrinsic, arguments)
+            && let [Some(value), Some(low), Some(high)] =
+                [value, low, high].map(|value| self.known_int(value))
+        {
+            return self.i32(value.max(low).min(high));
         }
         if let (Intrinsic::Fma | Intrinsic::MulAdd, &[a, b, c]) = (intrinsic, arguments) {
             if self.float(c) == Some(0.0) {
@@ -1115,7 +1152,11 @@ impl FunctionBuilder {
     /// dominate that one in turn.
     pub fn block(&mut self, dominator: BlockId) -> BlockId {
         let block = BlockId(count(self.blocks.len()));
-        self.blocks.push((0, dominator.0));
+        self.blocks.push(Block {
+            position: 0,
+            dominator: dominator.0,
+            is_visible: false,
+        });
         block
     }
 
@@ -1127,7 +1168,11 @@ impl FunctionBuilder {
 
     /// Continue in `block`, after a branch ended the block before.
     pub fn start_block(&mut self, block: BlockId) {
-        self.blocks[block.0 as usize].0 = self.started;
+        let dominator = self.blocks[block.0 as usize].dominator;
+        self.leave_to(dominator);
+        let started = &mut self.blocks[block.0 as usize];
+        started.position = self.started;
+        started.is_visible = true;
         self.started += 1;
         self.current = block.0;
         self.push(Inst::with(
@@ -1163,7 +1208,6 @@ impl FunctionBuilder {
     /// Phis come first in their block. [`FunctionBuilder::set_source`] gives
     /// each value, which a loop defines only later.
     pub fn phi(&mut self, ty: Ty, sources: u32) -> Value {
-        self.phis += 1;
         let args = self.list((0..sources * 2).map(|_| 0));
         self.push(Inst::with(Op::Phi, ty, 0, args))
     }
@@ -1171,9 +1215,15 @@ impl FunctionBuilder {
     /// Set source `at` of a phi: the value it takes when control comes from `block`.
     pub fn set_source(&mut self, phi: Value, at: u32, value: Value, block: BlockId) {
         debug_assert_eq!(self.ty(value), self.ty(phi));
+        self.names_later_values |= value.0 > phi.0;
         let first = (self.insts[phi.0 as usize].args[0] + at * 2) as usize;
         self.operands[first] = value.0;
         self.operands[first + 1] = block.0;
+    }
+
+    /// Keep only the first `sources` sources of a phi, for a block control comes to from fewer.
+    pub fn keep_sources(&mut self, phi: Value, sources: u32) {
+        self.insts[phi.0 as usize].args[1] = sources * 2;
     }
 
     /// Whether a `float` is finite for every input.
@@ -1485,16 +1535,21 @@ impl FunctionBuilder {
         }
     }
 
-    /// Whether every path to the current block runs through `block`.
-    fn is_dominated_by(&self, block: u32) -> bool {
+    /// Hide the blocks between the current one and `dominator`, the next one's.
+    ///
+    /// The dominator of the next block is one of those of the current block,
+    /// as blocks nest, so every block is hidden once.
+    fn leave_to(&mut self, dominator: u32) {
+        debug_assert!(
+            self.blocks[dominator as usize].is_visible,
+            "a block starts where its dominator does not reach"
+        );
         let mut at = self.current;
-        while at != block {
-            if at == 0 {
-                return false;
-            }
-            at = self.blocks[at as usize].1;
+        while at != dominator && at != 0 {
+            let block = &mut self.blocks[at as usize];
+            block.is_visible = false;
+            at = block.dominator;
         }
-        true
     }
 
     fn constant(&mut self, ty: Ty, bits: u32) -> Value {
@@ -1506,7 +1561,7 @@ impl FunctionBuilder {
         let is_constant = inst.is_constant();
         let at = match self.shared.find(&self.insts, &inst) {
             Lookup::Found(at, index, block) => {
-                if is_constant || self.is_dominated_by(block) {
+                if is_constant || self.blocks[block as usize].is_visible {
                     return Value(index);
                 }
                 at
