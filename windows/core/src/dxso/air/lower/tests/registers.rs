@@ -7,13 +7,7 @@ use super::{
     },
     *,
 };
-use crate::dxso::{
-    air::tests::{
-        disassembly::Module,
-        metal::{CLEAR, Source},
-    },
-    emit_vs_programmable_with,
-};
+use crate::dxso::air::tests::{disassembly::Module, metal::CLEAR, scene::VertexShader};
 
 /// The comparisons of `setp` as the bytecode numbers them.
 const COMPARISONS: [(u32, [f32; 4]); 6] = [
@@ -336,16 +330,15 @@ fn the_last_definition_of_a_constant_counts() {
     };
     let once = finish(start.clone().define(12, [5.0, 6.0, 7.0, 8.0]));
     let twice = finish(start.define(12, [1.0; 4]).define(12, [5.0, 6.0, 7.0, 8.0]));
-    let (mask, planes, kinds) = PLAIN;
-    let twin = emit_vs_programmable_with(&once, mask, planes, kinds).expect("the MSL twin");
-    let draw = |program: &DxsoProgram| {
-        let mut emitter = Emitter::new();
-        let module = emitter.vertex(program, mask, planes, kinds).expect("AIR");
-        let module = Source::Air(module.bytes());
-        scene::draw_vertex(&module, &twin, kinds, &Inputs::new(2))
+    let inputs = Inputs::new(2);
+    let Some(result) = agree_vertex("defined once", &once, PLAIN, &inputs) else {
+        return;
     };
-    let result = scene::draw_vertex(&Source::Msl(&twin), &twin, kinds, &Inputs::new(2));
-    assert!(draw(&once) == result && draw(&twice) == result);
+    let shader = VertexShader::Program(&twice, PLAIN);
+    let pixels = scene::draw_vertex(&mut Emitter::new(), &shader, &inputs);
+    let pixels = pixels.expect("AIR").expect("the device that drew");
+    reference::assert_vertices("defined twice", &twice, PLAIN, &inputs, &pixels);
+    assert!(pixels == result, "the first definition shows");
 }
 
 /// The boolean constants as operands; only their truth reaches the shader.
@@ -374,18 +367,20 @@ fn texkill_ends_a_pixel_with_a_negative_lane() {
         let program = pixel_with_inputs()
             .op(MOV, r(0).all(), &[v(0).read()])
             .op(TEXKILL, r(0).write(mask), &[])
-            .op(ADD, oc(0).all(), &[r(0).read(), v(1).read()]);
+            .op(ADD, oc(0).all(), &[r(0).read(), v(1).read()])
+            .parse();
         let mut is_mixed = false;
         for seed in 1..6 {
             let inputs = Inputs::new(seed);
             let variant = VariantKey::default();
-            let comparison =
-                scene::compare_pixel(&mut Emitter::new(), &program.parse(), variant, &inputs);
+            let comparison = scene::compare_pixel(&mut Emitter::new(), &program, variant, &inputs);
             let Some(comparison) = comparison.expect("AIR") else {
                 return;
             };
             let result = comparison.agreement();
             assert_eq!(result.different, 0, "mask {mask}: {:?}", result.examples);
+            let name = format!("texkill of mask {mask}");
+            reference::assert_pixels(&name, &program, variant, &inputs, &comparison.air);
             is_mixed |= (1..256).contains(&result.drawn);
         }
         assert!(is_mixed, "mask {mask}: all or no pixels end in every draw");
@@ -469,17 +464,20 @@ fn clip_planes_see_the_position_before_its_fixup() {
     let program = Program::vertex(2)
         .declare(DeclUsage::Position, 0, v(0).all())
         .op(DP4, r(0).write(0b0001), &[v(0).read(), c(0).read()])
-        .op(MOV, raster(0).all(), &[v(0).read()]);
+        .op(MOV, raster(0).all(), &[v(0).read()])
+        .parse();
+    let inputs = Inputs::new(7);
     let mut drawn = Vec::new();
     for count in 0..=6 {
         let key = (u16::MAX, count, VsSamplerKinds::default());
-        let comparison =
-            scene::compare_vertex(&mut Emitter::new(), &program.parse(), key, &Inputs::new(7));
+        let comparison = scene::compare_vertex(&mut Emitter::new(), &program, key, &inputs);
         let Some(comparison) = comparison.expect("AIR") else {
             return;
         };
         let result = comparison.agreement();
         assert_eq!(result.different, 0, "{count} planes: {:?}", result.examples);
+        let name = format!("{count} planes");
+        reference::assert_vertices(&name, &program, key, &inputs, &comparison.air);
         drawn.push(result.drawn);
     }
     assert!(drawn[1] < drawn[0], "a plane clips nothing: {drawn:?}");

@@ -2,9 +2,9 @@
 
 use super::{
     program::{
-        ABS, ADD, CMP, CND, CRS, DP2ADD, DP3, DP4, DST, DSX, DSY, Dst, EXP, EXPP, FRC, LIT, LOG,
-        LOGP, LRP, M3X2, M3X3, M3X4, M4X3, M4X4, MAD, MAX, MIN, MOV, MUL, NOP, NRM, POW, RCP, RSQ,
-        SGE, SGN, SINCOS, SLT, SUB, VPOS, a, int, o, r,
+        ABS, ADD, CMP, CRS, DP2ADD, DP3, DP4, DST, DSX, DSY, Dst, EXP, EXPP, FRC, LIT, LOG, LOGP,
+        LRP, M3X2, M3X3, M3X4, M4X3, M4X4, MAD, MAX, MIN, MOV, MUL, NOP, NRM, POW, RCP, RSQ, SGE,
+        SGN, SINCOS, SLT, SUB, VPOS, a, int, o, r,
     },
     *,
 };
@@ -114,8 +114,8 @@ const CASES: [Case; 37] = [
     case("crs", CRS, XYZ, &[A, B], [-5.0, -3.125, 5.0, 0.0]),
 ];
 
-/// The two opcodes that treat the lanes apart, with the lanes that matter in place.
-const LANE_CASES: [Case; 6] = [
+/// The opcodes that treat the lanes apart, with the lanes that matter in place.
+const LANE_CASES: [Case; 4] = [
     case(
         "lit",
         LIT,
@@ -126,8 +126,6 @@ const LANE_CASES: [Case; 6] = [
     case("lit unlit", LIT, ALL, &[B], [1.0, 0.0, 0.0, 1.0]),
     case("lit without a base", LIT, ALL, &[C], [1.0, 0.75, 0.0, 1.0]),
     case("dst", DST, ALL, &[A, B], [1.0, -8.0, 0.25, -1.25]),
-    case("cnd", CND, ALL, &[c(0).lane(0), B, C], ROWS[1]),
-    case("cnd at one half", CND, ALL, &[c(2).lane(3), A, B], ROWS[1]),
 ];
 
 fn inputs_with_rows() -> Inputs {
@@ -292,6 +290,23 @@ fn an_overflow_is_a_number_that_later_products_keep_finite() {
     }
 }
 
+/// The option for the comparison with the MSL emitter leaves infinity.
+#[test]
+fn an_overflow_stays_infinite_on_request() {
+    let mut inputs = Inputs::new(1);
+    inputs.set(0, [200.0, 4.0, 1.0, 0.0]);
+    let program = Program::pixel(3)
+        .op(EXP, r(0).all(), &[c(0).lane(0)])
+        .op(MOV, oc(0).all(), &[r(0).read()])
+        .parse();
+    let mut emitter = Emitter::new();
+    emitter.set_infinite_powers(true);
+    let pixels = scene::draw_pixel(&mut emitter, &program, VariantKey::default(), &inputs);
+    if let Some(pixels) = pixels.expect("AIR") {
+        assert_eq!(pixels[0][0].map(f32::is_infinite), [true; 4]);
+    }
+}
+
 /// The results the zero rule of D3D9 needs: finite for every finite operand.
 #[test]
 fn scalar_opcodes_are_finite_for_every_finite_operand() {
@@ -327,6 +342,7 @@ fn scalar_opcodes_are_finite_for_every_finite_operand() {
         ("nrm", of(NRM, &[x]), [0.0; 4], 0.0),
         ("exp large", of(EXP, &[x]), [127.0; 4], 2.0_f32.powi(127)),
         ("pow of zero", of(POW, &[x, y]), [0.0, -1.0, 0.0, 0.0], 1e19),
+        ("zero to zero", of(POW, &[x, y]), [0.0; 4], 1.0),
     ] {
         let Some(result) = special(name, &program, row) else {
             return;

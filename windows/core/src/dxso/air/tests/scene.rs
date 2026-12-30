@@ -1,12 +1,12 @@
 //! Draws a shader and its MSL twin with the same inputs and compares the pixels.
 //!
 //! The other stage of both draws is one MSL function made from the varyings
-//! the twin declares, so a shader also has to link with a stage it does not
+//! the shader has, so a shader also has to link with a stage it does not
 //! share a compiler with. A pixel shader gets varyings that change over two
 //! triangles, one of each winding. A vertex shader runs once per point: the
 //! pixels of a point show everything the shader returned for it.
 
-use std::fmt::Write;
+use std::{collections::BTreeMap, fmt::Write};
 
 use mtld3d_shared::mtl::{
     PS_ALPHA_REF_SLOT, PS_BOOL_CONST_SLOT, PS_BUMP_ENV_SLOT, PS_DRAW_SLOT, PS_FLOAT_CONST_SLOT,
@@ -19,11 +19,12 @@ use super::metal::{
 };
 use crate::{
     dxso::{
-        DxsoProgram, FfPsKey, FfVsKey, PS_ENTRY, TextureType, VS_ENTRY, VariantFlags, VariantKey,
-        VsSamplerKinds,
+        DeclUsage, Declaration, DxsoProgram, FfPsKey, FfVsKey, MAX_LINKED_INPUTS, PS_ENTRY,
+        RegKind, ShaderType, TextureType, VS_ENTRY, VariantFlags, VariantKey, VsSamplerKinds,
         air::{AirError, Emitter},
         bound_sampler_type, emit_ps_ff, emit_ps_programmable, emit_vs_ff,
         emit_vs_programmable_with,
+        link::{Semantic, passthrough_extras},
     },
     sampler_state::EXPLICIT_LOD_OPEN,
 };
@@ -35,15 +36,15 @@ const ROWS: usize = 2048;
 /// Sampler slots of a stage.
 const SLOTS: usize = 16;
 /// Colour targets, all a D3D9 pixel shader can write.
-const COLORS: usize = 4;
+pub const COLORS: usize = 4;
 /// Width of the targets of a pixel shader.
-const PIXEL_SIZE: usize = 16;
+pub const PIXEL_SIZE: usize = 16;
 /// Width of the targets of a vertex shader.
-const POINT_FIELD: usize = 128;
+pub const POINT_FIELD: usize = 128;
 /// Vertices a vertex shader runs for.
-const POINTS: usize = 256;
+pub const POINTS: usize = 256;
 /// Columns of a point, each of which shows other varyings.
-const COLUMNS: usize = 8;
+pub const COLUMNS: usize = 8;
 /// Floats of a vertex.
 const VERTEX_FLOATS: usize = VERTEX_BYTES / 4;
 
@@ -83,6 +84,18 @@ impl VertexShader<'_> {
         }
     }
 
+    /// The varyings the stage returns.
+    ///
+    /// The semantics outside the fixed ones come in the order of their numbers.
+    pub fn varyings(&self) -> Varyings {
+        let mut extras = match *self {
+            Self::Program(program, _) => extra_semantics(program),
+            Self::Fixed(key) => passthrough_extras(key.passthrough),
+        };
+        extras.sort_by_key(|semantic| (semantic.usage() as u8, semantic.index()));
+        Varyings::new(&extras, false)
+    }
+
     const fn kinds(&self) -> Option<VsSamplerKinds> {
         match self {
             Self::Program(_, (_, _, kinds)) => Some(*kinds),
@@ -100,12 +113,109 @@ impl PixelShader<'_> {
         result.map(|air| air.bytes().to_vec())
     }
 
+    /// The varyings the stage reads under a variant.
+    pub fn varyings(&self, variant: VariantKey) -> Varyings {
+        let mut extras = match *self {
+            Self::Program(program) => extra_semantics(program),
+            Self::Fixed(_) => Vec::new(),
+        };
+        let mut bits =
+            (0..MAX_LINKED_INPUTS).map(|bit| variant.linked_input_mask & (1 << bit) != 0);
+        extras.retain(|_| bits.next().unwrap_or(false));
+        Varyings::new(&extras, variant.flags.contains(VariantFlags::FLAT_SHADE))
+    }
+
     fn msl(&self, variant: VariantKey) -> String {
         match *self {
             Self::Program(program) => emit_ps_programmable(program, variant).expect("the MSL twin"),
             Self::Fixed(key) => emit_ps_ff(key, variant),
         }
     }
+}
+
+/// The members of the struct that goes from the vertex to the pixel stage.
+///
+/// The fixed ones are in every stage; the others are the semantics a shader of
+/// model 3 declares besides. A name links the two stages.
+pub struct Varyings(Vec<(String, String)>);
+
+impl Varyings {
+    fn new(extras: &[Semantic], is_flat: bool) -> Self {
+        let float4 = |name: String| {
+            let member = format!("float4 {name};");
+            (name, member)
+        };
+        let whole = |name: &str, member: &str| (name.to_owned(), member.to_owned());
+        let flat = if is_flat { " [[flat]]" } else { "" };
+        let mut members = vec![
+            whole("position", "float4 position [[position, invariant]];"),
+            whole("position1", "float4 position1;"),
+        ];
+        members.extend((0..16).map(|index| float4(format!("texcoord{index}"))));
+        members.extend((0..2).map(|index| {
+            let name = format!("color{index}");
+            let member = format!("float4 {name}{flat};");
+            (name, member)
+        }));
+        members.push(whole("fog", "float4 fog;"));
+        members.push(whole("fog_z", "float fog_z [[center_no_perspective]];"));
+        members.push(whole("point_size", "float point_size [[point_size]];"));
+        members.extend(extras.iter().map(|extra| float4(varying_name(*extra))));
+        Self(members)
+    }
+
+    /// The members a pixel stage can read.
+    fn readable(&self) -> impl Iterator<Item = &(String, String)> {
+        self.0.iter().filter(|(name, _)| name != "point_size")
+    }
+
+    /// The names a point shows, four per column.
+    pub fn shown(&self) -> impl Iterator<Item = &str> {
+        self.readable().map(|(name, _)| name.as_str())
+    }
+}
+
+/// The member that carries a semantic.
+pub fn varying_name(semantic: Semantic) -> String {
+    match (semantic.usage(), semantic.index()) {
+        (DeclUsage::Fog, 0) => "fog".to_owned(),
+        (_, index) => format!("{}{index}", semantic.usage_name()),
+    }
+}
+
+/// The semantics of a model 3 shader outside the fixed members, by their first declaration.
+///
+/// They are the outputs of a vertex and the inputs of a pixel shader.
+fn extra_semantics(program: &DxsoProgram) -> Vec<Semantic> {
+    let mut extras = Vec::new();
+    if program.major < 3 {
+        return extras;
+    }
+    let is_pixel = program.shader_type == ShaderType::Pixel;
+    for declaration in &program.declarations {
+        let Declaration::Semantic {
+            usage,
+            usage_index,
+            reg,
+            ..
+        } = declaration
+        else {
+            continue;
+        };
+        let is_fixed = matches!(
+            (usage, usage_index),
+            (DeclUsage::Texcoord, _)
+                | (DeclUsage::Color | DeclUsage::Position, 0 | 1)
+                | (DeclUsage::Fog | DeclUsage::PSize, 0)
+        );
+        // A vertex shader names its inputs the same way.
+        let is_varying = (reg.kind == RegKind::Input) == is_pixel && reg.kind != RegKind::MiscType;
+        let semantic = Semantic::new(*usage, *usage_index);
+        if is_varying && !is_fixed && !extras.contains(&semantic) {
+            extras.push(semantic);
+        }
+    }
+    extras
 }
 
 /// A generator of the same numbers on every run.
@@ -116,7 +226,7 @@ impl Random {
         Self(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
     }
 
-    fn next(&mut self) -> u16 {
+    pub fn next(&mut self) -> u16 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
@@ -129,12 +239,12 @@ impl Random {
     }
 
     /// A number from `low` to `high`.
-    fn between(&mut self, low: f32, high: f32) -> f32 {
+    pub fn between(&mut self, low: f32, high: f32) -> f32 {
         (f32::from(self.next()) / 65536.0).mul_add(high - low, low)
     }
 
     /// Mostly a number from -2 to 2, now and then one that shaders test for.
-    fn operand(&mut self) -> f32 {
+    pub fn operand(&mut self) -> f32 {
         const NOTABLE: [f32; 5] = [0.0, 1.0, -1.0, 0.5, 2.0];
         match self.next() % 24 {
             at @ 0..5 => NOTABLE[usize::from(at)],
@@ -277,6 +387,21 @@ impl Inputs {
         self.set_coordinate(3, [factor - 1.0; 4]);
     }
 
+    /// A row of the constant buffer, counted from the first constant.
+    ///
+    /// `None` outside the buffer of the scene.
+    pub fn constant(&self, index: i32) -> Option<[f32; 4]> {
+        let lead = i32::try_from(LEAD).expect("a small number");
+        let row = usize::try_from(index.checked_add(lead)?).ok()?;
+        self.constants.get(row).copied()
+    }
+
+    /// An attribute of one vertex of a vertex shader.
+    pub fn attribute(&self, vertex: usize, index: usize) -> [f32; 4] {
+        let first = vertex * VERTEX_FLOATS + attribute_floats(index);
+        std::array::from_fn(|lane| self.attributes[first + lane])
+    }
+
     fn constants(&self, slot: u32) -> Bound {
         Bound {
             slot: at(slot),
@@ -413,37 +538,28 @@ pub fn is_close(a: f32, b: f32) -> bool {
             && (a - b).abs() <= 1e-5_f32.max(1e-4 * a.abs().max(b.abs()))
 }
 
-/// The member declarations of the varyings in an MSL source, name first.
-fn varyings(source: &str) -> Vec<(&str, &str)> {
-    let start = source.find("struct Varyings {").expect("the varyings");
-    let body = &source[start..];
-    let body = &body[..body.find("};").expect("the end of the struct")];
-    let members = body.lines().skip(1).map(str::trim);
-    members
-        .filter(|member| !member.contains("clip_distance"))
-        .map(|member| {
-            let name = member.split([' ', ';']).nth(1).expect("a name");
-            (name, member)
-        })
-        .collect()
-}
-
-/// An MSL vertex stage that gives every varying of `twin` numbers of its own.
-fn feeding_vertex_stage(twin: &str) -> String {
+/// The start of a stage's source with its varyings.
+fn struct_of<'a>(members: impl Iterator<Item = &'a (String, String)>) -> String {
     let mut source =
         String::from("#include <metal_stdlib>\nusing namespace metal;\nstruct Varyings {\n");
-    let members = varyings(twin);
-    for (_, member) in &members {
+    for (_, member) in members {
         let _ = writeln!(source, "    {member}");
     }
+    source.push_str("};\n");
+    source
+}
+
+/// An MSL vertex stage that gives every varying numbers of its own.
+fn feeding_vertex_stage(varyings: &Varyings) -> String {
+    let mut source = struct_of(varyings.0.iter());
     let _ = writeln!(
         source,
-        "}};\nvertex Varyings {VS_ENTRY}(constant float4 *in [[buffer(0)]], uint id [[vertex_id]]) {{\n    \
+        "vertex Varyings {VS_ENTRY}(constant float4 *in [[buffer(0)]], uint id [[vertex_id]]) {{\n    \
          Varyings out;\n    in += id * 16;\n    out.position = in[0];\n    out.point_size = {PIXEL_SIZE}.0;\n    \
          out.fog_z = in[1].x;"
     );
-    for (number, (name, _)) in members.iter().enumerate() {
-        if !["position", "point_size", "fog_z"].contains(name) {
+    for (number, (name, _)) in varyings.0.iter().enumerate() {
+        if !["position", "point_size", "fog_z"].contains(&name.as_str()) {
             let row = 1 + number % 15;
             let offset = number / 15;
             let _ = writeln!(source, "    out.{name} = in[{row}] + {offset}.25;");
@@ -453,25 +569,21 @@ fn feeding_vertex_stage(twin: &str) -> String {
     source
 }
 
-/// An MSL pixel stage that shows every varying of `twin`, four per column of a point.
-fn showing_pixel_stage(twin: &str) -> String {
-    let members = varyings(twin);
-    let members = members.iter().filter(|(name, _)| *name != "point_size");
-    let mut source =
-        String::from("#include <metal_stdlib>\nusing namespace metal;\nstruct Varyings {\n");
-    for (_, member) in members.clone() {
-        let _ = writeln!(source, "    {member}");
-    }
+/// The colours of an MSL pixel stage that returns four vectors.
+const OUT: &str = "struct Out { float4 a [[color(0)]]; float4 b [[color(1)]]; float4 c [[color(2)]]; \
+                   float4 d [[color(3)]]; };\n";
+
+/// An MSL pixel stage that shows every varying, four per column of a point.
+fn showing_pixel_stage(varyings: &Varyings) -> String {
+    let mut source = struct_of(varyings.readable());
     let _ = writeln!(
         source,
-        "}};\nstruct Colors {{ float4 c[4]; }};\nstruct Out {{ float4 a [[color(0)]]; float4 b \
-         [[color(1)]]; float4 c [[color(2)]]; float4 d [[color(3)]]; }};\nfragment Out \
-         {PS_ENTRY}(Varyings in [[stage_in]]) {{\n    float4 all[{}] = {{}};",
+        "{OUT}fragment Out {PS_ENTRY}(Varyings in [[stage_in]]) {{\n    float4 all[{}] = {{}};",
         COLUMNS * COLORS
     );
-    for (number, (name, _)) in members.enumerate() {
+    for (number, name) in varyings.shown().enumerate() {
         assert!(number < COLUMNS * COLORS, "too many varyings to show");
-        let value = match *name {
+        let value = match name {
             "position" => "float4(in.position.zw, 0, 0)".to_owned(),
             "fog_z" => "float4(in.fog_z)".to_owned(),
             name => format!("in.{name}"),
@@ -484,6 +596,68 @@ fn showing_pixel_stage(twin: &str) -> String {
          all[first + 1], all[first + 2], all[first + 3] }};\n}}"
     );
     source
+}
+
+/// What the rasterizer gives each pixel of the scene, by the names of the varyings.
+///
+/// `face` is one for a triangle that faces the camera and minus one for the
+/// others, `spot` the place within a point.
+pub struct Probe(BTreeMap<String, Vec<[f32; 4]>>);
+
+impl Probe {
+    /// Draw the scene of a pixel shader with a stage that shows its inputs.
+    ///
+    /// `None` without a Metal device.
+    pub fn of(varyings: &Varyings, is_point: bool, inputs: &Inputs) -> Option<Self> {
+        let special = if is_point { "spot" } else { "face" };
+        let names: Vec<_> = varyings.shown().chain([special]).collect();
+        let vertex = feeding_vertex_stage(varyings);
+        let mut result = BTreeMap::new();
+        for names in names.chunks(COLORS) {
+            let value = |index: usize| match names.get(index).copied() {
+                None => "0".to_owned(),
+                Some("fog_z") => "float4(in.fog_z)".to_owned(),
+                Some("spot") => "float4(spot, 0, 0)".to_owned(),
+                Some("face") => "float4(face ? 1 : -1)".to_owned(),
+                Some(name) => format!("in.{name}"),
+            };
+            let argument = if is_point {
+                "float2 spot [[point_coord]]"
+            } else {
+                "bool face [[front_facing]]"
+            };
+            let mut source = struct_of(varyings.readable());
+            let _ = writeln!(
+                source,
+                "{OUT}fragment Out {PS_ENTRY}(Varyings in [[stage_in]], {argument}) {{\n    return \
+                 Out{{ {}, {}, {}, {} }};\n}}",
+                value(0),
+                value(1),
+                value(2),
+                value(3)
+            );
+            let call = pixel_call(is_point, VariantKey::DEFAULT, inputs);
+            let targets = Targets {
+                attributes: 0,
+                colors: COLORS,
+            };
+            let shown = metal::draw(
+                &Source::Msl(&vertex),
+                &Source::Msl(&source),
+                &targets,
+                &call,
+            )?;
+            for (name, pixels) in names.iter().zip(shown) {
+                result.insert((*name).to_owned(), pixels);
+            }
+        }
+        Some(Self(result))
+    }
+
+    /// The value of a varying at a pixel.
+    pub fn get(&self, name: &str, at: usize) -> Option<[f32; 4]> {
+        self.0.get(name).map(|pixels| pixels[at])
+    }
 }
 
 /// Two triangles of opposite winding that cover the target, or one point that does.
@@ -508,7 +682,7 @@ fn cover(inputs: &Inputs, is_point: bool) -> Vec<f32> {
 }
 
 /// The test texture for what a slot binds.
-const fn image(kind: TextureType) -> Image {
+pub const fn image(kind: TextureType) -> Image {
     match kind {
         TextureType::TextureCube => Image::Cube,
         TextureType::Texture3D => Image::Volume,
@@ -537,9 +711,13 @@ pub fn compare_pixel_with(
     variant: VariantKey,
     inputs: &Inputs,
 ) -> Result<Option<Comparison>, AirError> {
-    let air = PixelShader::Program(program).air(emitter, variant)?;
-    let twin = PixelShader::Program(twin).msl(variant);
-    Ok(compare_pixel_sources(&air, &twin, variant, inputs))
+    let twin = PixelShader::Program(twin);
+    compare_pixel_shader(
+        emitter,
+        [&PixelShader::Program(program), &twin],
+        variant,
+        inputs,
+    )
 }
 
 /// As [`compare_pixel`], for a key of the fixed-function pipeline.
@@ -549,20 +727,27 @@ pub fn compare_fixed_pixel(
     variant: VariantKey,
     inputs: &Inputs,
 ) -> Result<Option<Comparison>, AirError> {
-    let shader = PixelShader::Fixed(key);
-    let air = shader.air(emitter, variant)?;
-    let twin = shader.msl(variant);
-    Ok(compare_pixel_sources(&air, &twin, variant, inputs))
+    compare_pixel_shader(emitter, [&PixelShader::Fixed(key); 2], variant, inputs)
 }
 
-fn compare_pixel_sources(
-    air: &[u8],
-    twin: &str,
+fn compare_pixel_shader(
+    emitter: &mut Emitter,
+    [shader, twin]: [&PixelShader<'_>; 2],
     variant: VariantKey,
     inputs: &Inputs,
-) -> Option<Comparison> {
-    let vertex = feeding_vertex_stage(twin);
-    let is_point = variant.flags.contains(VariantFlags::POINT_SPRITE);
+) -> Result<Option<Comparison>, AirError> {
+    let air = shader.air(emitter, variant)?;
+    let msl = twin.msl(variant);
+    let draw = |pixel: &Source<'_>, shader: &PixelShader<'_>| {
+        draw_pixel_source(pixel, &shader.varyings(variant), variant, inputs)
+    };
+    let air = draw(&Source::Air(&air), shader);
+    let msl = draw(&Source::Msl(&msl), twin);
+    Ok(air.zip(msl).map(|(air, msl)| Comparison { air, msl }))
+}
+
+/// The draw of a pixel shader under a variant.
+fn pixel_call(is_point: bool, variant: VariantKey, inputs: &Inputs) -> Draw {
     let textures = (0..16).map(|slot| {
         if variant.depth_sampler_mask & (1 << slot) == 0 {
             image(bound_sampler_type(variant, slot))
@@ -570,21 +755,50 @@ fn compare_pixel_sources(
             Image::Depth
         }
     });
-    let call = Draw {
+    Draw {
         size: PIXEL_SIZE,
         vertex: vec![floats(0, &cover(inputs, is_point))],
         pixel: inputs.pixel_buffers(),
         textures: textures.collect(),
         points: is_point,
-    };
+    }
+}
+
+/// Draw one pixel stage that reads these varyings.
+fn draw_pixel_source(
+    pixel: &Source<'_>,
+    varyings: &Varyings,
+    variant: VariantKey,
+    inputs: &Inputs,
+) -> Option<Pixels> {
+    let vertex = feeding_vertex_stage(varyings);
+    let is_point = variant.flags.contains(VariantFlags::POINT_SPRITE);
     let targets = Targets {
         attributes: 0,
         colors: COLORS,
     };
-    let draw = |pixel: &Source<'_>| metal::draw(&Source::Msl(&vertex), pixel, &targets, &call);
-    let air = draw(&Source::Air(air));
-    let msl = draw(&Source::Msl(twin));
-    air.zip(msl).map(|(air, msl)| Comparison { air, msl })
+    let call = pixel_call(is_point, variant, inputs);
+    metal::draw(&Source::Msl(&vertex), pixel, &targets, &call)
+}
+
+/// Draw the AIR stage of a pixel shader alone.
+///
+/// `None` without a Metal device.
+pub fn draw_pixel(
+    emitter: &mut Emitter,
+    program: &DxsoProgram,
+    variant: VariantKey,
+    inputs: &Inputs,
+) -> Result<Option<Pixels>, AirError> {
+    let shader = PixelShader::Program(program);
+    let air = shader.air(emitter, variant)?;
+    let varyings = shader.varyings(variant);
+    Ok(draw_pixel_source(
+        &Source::Air(&air),
+        &varyings,
+        variant,
+        inputs,
+    ))
 }
 
 /// Draw a vertex shader and its twin for a draw with these properties.
@@ -610,33 +824,33 @@ pub fn compare_vertex_shader(
 ) -> Result<Option<Comparison>, AirError> {
     let air = shader.air(emitter)?;
     let twin = shader.msl();
-    let kinds = shader.kinds().unwrap_or_default();
-    let draw = |vertex: &Source<'_>| draw_vertices(vertex, &twin, kinds, is_point, inputs);
+    let draw = |vertex: &Source<'_>| draw_vertices(vertex, shader, is_point, inputs);
     let air = draw(&Source::Air(&air));
     let msl = draw(&Source::Msl(&twin));
     Ok(air.zip(msl).map(|(air, msl)| Comparison { air, msl }))
 }
 
-/// Draw a vertex stage that returns the varyings of `twin`.
+/// Draw the AIR stage of a vertex shader alone, with the vertices as points.
 ///
 /// `None` without a Metal device.
 pub fn draw_vertex(
-    vertex: &Source<'_>,
-    twin: &str,
-    kinds: VsSamplerKinds,
+    emitter: &mut Emitter,
+    shader: &VertexShader<'_>,
     inputs: &Inputs,
-) -> Option<Pixels> {
-    draw_vertices(vertex, twin, kinds, true, inputs)
+) -> Result<Option<Pixels>, AirError> {
+    let air = shader.air(emitter)?;
+    Ok(draw_vertices(&Source::Air(&air), shader, true, inputs))
 }
 
+/// Draw a vertex stage that returns the varyings of `shader`.
 fn draw_vertices(
     vertex: &Source<'_>,
-    twin: &str,
-    kinds: VsSamplerKinds,
+    shader: &VertexShader<'_>,
     points: bool,
     inputs: &Inputs,
 ) -> Option<Pixels> {
-    let pixel = showing_pixel_stage(twin);
+    let pixel = showing_pixel_stage(&shader.varyings());
+    let kinds = shader.kinds().unwrap_or_default();
     let call = Draw {
         size: POINT_FIELD,
         vertex: inputs.vertex_buffers(),
@@ -666,11 +880,8 @@ impl Vertex {
     /// Run the AIR stage of a key; `None` without a Metal device.
     pub fn of(key: &FfVsKey, inputs: &Inputs) -> Option<Self> {
         let shader = VertexShader::Fixed(key);
-        let air = shader
-            .air(&mut Emitter::new())
-            .expect("the key has a stage");
-        let twin = shader.msl();
-        let pixels = draw_vertex(&Source::Air(&air), &twin, VsSamplerKinds::default(), inputs)?;
+        let pixels =
+            draw_vertex(&mut Emitter::new(), &shader, inputs).expect("the key has a stage")?;
         let is_drawn = |at: &usize| pixels[0][*at].map(f32::to_bits) != [CLEAR.to_bits(); 4];
         let drawn: Vec<_> = (0..pixels[0].len()).filter(is_drawn).collect();
         let row = |at: Option<&usize>| at.map_or(0, |at| at / POINT_FIELD);
@@ -683,9 +894,8 @@ impl Vertex {
         } else {
             row(drawn.last()) + 1 - place[1]
         };
-        let names = varyings(&twin).into_iter().map(|(name, _)| name);
-        let names = names.filter(|name| *name != "point_size").enumerate();
-        let varyings = names.filter_map(|(number, name)| {
+        let varyings = shader.varyings();
+        let varyings = varyings.shown().enumerate().filter_map(|(number, name)| {
             let column = number / COLORS;
             let at = drawn.iter().find(|at| *at % COLUMNS == column)?;
             Some((name.to_owned(), pixels[number % COLORS][*at]))

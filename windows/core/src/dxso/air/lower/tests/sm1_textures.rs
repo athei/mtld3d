@@ -6,14 +6,14 @@ use mtld3d_shared::mtl::PS_BUMP_ENV_SLOT;
 
 use super::{
     program::{
-        BEM, MOV, PHASE, TEXBEM, TEXBEML, TEXCOORD, TEXDEPTH, TEXDP3, TEXDP3TEX, TEXKILL, TEXLD,
-        TEXM3X2DEPTH, TEXM3X2PAD, TEXM3X2TEX, TEXM3X3, TEXM3X3PAD, TEXM3X3SPEC, TEXM3X3TEX,
-        TEXM3X3VSPEC, TEXREG2AR, TEXREG2GB, TEXREG2RGB, a, r,
+        BEM, MOV, PHASE, PROJECTED, TEXBEM, TEXBEML, TEXCOORD, TEXDEPTH, TEXDP3, TEXDP3TEX,
+        TEXKILL, TEXLD, TEXM3X2DEPTH, TEXM3X2PAD, TEXM3X2TEX, TEXM3X3, TEXM3X3PAD, TEXM3X3SPEC,
+        TEXM3X3TEX, TEXM3X3VSPEC, TEXREG2AR, TEXREG2GB, TEXREG2RGB, a, r, s,
     },
     *,
 };
 use crate::dxso::{
-    VariantFlags,
+    TextureType, VariantFlags,
     air::tests::{
         disassembly::Module,
         metal::{CLEAR, Image},
@@ -69,6 +69,25 @@ fn shown(program: Program, index: u32) -> Program {
 /// The first pixel, equal in both shaders; `None` without a Metal device.
 fn drawn(name: &str, program: &Program, variant: VariantKey, inputs: &Inputs) -> Option<[f32; 4]> {
     let targets = agree(name, &program.parse(), variant, inputs)?;
+    Some(targets[0][0])
+}
+
+/// Draw a sample of stage 0 and judge it by a `ps_2_0` shader that samples the same.
+fn sampled(
+    name: &str,
+    program: &Program,
+    variant: VariantKey,
+    inputs: &Inputs,
+) -> Option<[f32; 4]> {
+    let is_projected = variant.tt_projected_mask != 0 && program.parse().minor < 4;
+    let control = if is_projected { PROJECTED } else { 0 };
+    let equal = Program::pixel(2)
+        .declare(DeclUsage::Position, 0, a(0).all())
+        .sampler(0, TextureType::Texture2D)
+        .op(TEXLD | control, r(0).all(), &[a(0).read(), s(0).read()])
+        .op(MOV, oc(0).all(), &[r(0).read()]);
+    let targets = agree(name, &program.parse(), variant, inputs)?;
+    reference::assert_pixels(name, &equal.parse(), variant, inputs, &targets);
     Some(targets[0][0])
 }
 
@@ -197,11 +216,11 @@ fn a_depth_texture_compares() {
                 ..VariantKey::default()
             };
             let program = shown(Program::pixel_1(1).op(TEXLD, a(0).all(), &[]), 0);
-            if drawn("tex", &program, variant, &inputs(&[coordinate])).is_none() {
+            if sampled("tex", &program, variant, &inputs(&[coordinate])).is_none() {
                 return;
             }
             let program = Program::pixel_1(4).op(TEXLD, r(0).all(), &[a(0).read()]);
-            if drawn("texld", &program, variant, &inputs(&[coordinate])).is_none() {
+            if sampled("texld", &program, variant, &inputs(&[coordinate])).is_none() {
                 return;
             }
         }
@@ -232,8 +251,8 @@ fn a_sample_has_the_state_of_its_slot() {
     let tex = shown(Program::pixel_1(1).op(TEXLD, a(0).all(), &[]), 0);
     let texld = Program::pixel_1(4).op(TEXLD, r(0).all(), &[a(0).read()]);
     let first = |variant, seed| {
-        let result = drawn("state", &tex, variant, &Inputs::new(seed))?;
-        drawn("state", &texld, variant, &Inputs::new(seed))?;
+        let result = sampled("state", &tex, variant, &Inputs::new(seed))?;
+        sampled("state", &texld, variant, &Inputs::new(seed))?;
         Some(result)
     };
     for (name, variant, other) in [

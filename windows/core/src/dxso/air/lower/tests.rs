@@ -1,13 +1,16 @@
 //! Lowers shaders and compares what they draw with their MSL twins.
 //!
-//! Where D3D9 defines the result, the tests compare it with that number too.
-//! [`scene`] has the draws and [`program`] the bytecode.
-
-use program::{Program, Src, c, oc, v};
+//! Every result is also held against D3D9: against a number in the test, or
+//! against the interpreter in [`reference`]. [`scene`] has the draws and
+//! [`program`] the bytecode.
 
 use super::super::{
     AirError, Emitter, MAX_SIZE,
-    tests::scene::{self, Inputs, Pixels, is_close},
+    tests::{
+        program::{self, Program, Src, c, oc, v},
+        reference,
+        scene::{self, Inputs, Pixels, is_close},
+    },
 };
 use crate::dxso::{DeclUsage, DxsoProgram, VariantKey, VsSamplerKinds};
 
@@ -16,7 +19,6 @@ mod linkage;
 mod nesting;
 mod opcodes;
 mod products;
-mod program;
 mod refusals;
 mod registers;
 mod samples;
@@ -58,7 +60,7 @@ fn assert_agreement(comparison: &scene::Comparison, name: &str) {
     );
 }
 
-/// Draw a pixel shader and its twin, compare them and return the pixels.
+/// Draw a pixel shader and its twin, hold them against each other and D3D9, and return the pixels.
 ///
 /// `None` without a Metal device.
 fn agree(
@@ -70,6 +72,7 @@ fn agree(
     let comparison = scene::compare_pixel(&mut Emitter::new(), program, variant, inputs);
     let comparison = comparison.unwrap_or_else(|error| panic!("{name}: {error:?}"))?;
     assert_agreement(&comparison, name);
+    reference::assert_pixels(name, program, variant, inputs, &comparison.air);
     Some(comparison.air)
 }
 
@@ -83,6 +86,7 @@ fn agree_vertex(
     let comparison = scene::compare_vertex(&mut Emitter::new(), program, key, inputs);
     let comparison = comparison.unwrap_or_else(|error| panic!("{name}: {error:?}"))?;
     assert_agreement(&comparison, name);
+    reference::assert_vertices(name, program, key, inputs, &comparison.air);
     Some(comparison.air)
 }
 

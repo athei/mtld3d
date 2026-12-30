@@ -24,7 +24,8 @@ fn flagged(flags: VariantFlags) -> VariantKey {
 
 /// The pixels both shaders draw, equal, where a draw may end every pixel.
 fn draw(name: &str, program: &Program, variant: VariantKey, inputs: &Inputs) -> Option<Pixels> {
-    let comparison = scene::compare_pixel(&mut Emitter::new(), &program.parse(), variant, inputs);
+    let program = program.parse();
+    let comparison = scene::compare_pixel(&mut Emitter::new(), &program, variant, inputs);
     let comparison = comparison.unwrap_or_else(|error| panic!("{name}: {error:?}"))?;
     let result = comparison.agreement();
     assert_eq!(
@@ -33,6 +34,7 @@ fn draw(name: &str, program: &Program, variant: VariantKey, inputs: &Inputs) -> 
         "{name}: {:?}",
         result.examples
     );
+    reference::assert_pixels(name, &program, variant, inputs, &comparison.air);
     Some(comparison.air)
 }
 

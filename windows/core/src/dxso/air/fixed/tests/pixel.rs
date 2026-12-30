@@ -6,9 +6,14 @@ use mtld3d_types::{
 };
 
 use super::{
+    super::super::tests::{
+        program::{ADD, MOV, MUL, Program, TEXLD, a, oc, r, s, v},
+        reference,
+    },
     stages::{inputs, select, stage, textured},
     *,
 };
+use crate::dxso::{DeclUsage, TextureType};
 
 const PLAIN: VariantKey = VariantKey::DEFAULT;
 
@@ -291,7 +296,30 @@ fn a_flat_color_comes_from_the_first_vertex() {
     assert_eq!(found, [true; 2]);
 }
 
-/// Every option of the variant with a textured cascade, against the twin.
+/// A `ps_2_0` shader with the arithmetic of the cascade in the next test.
+fn equal_shader() -> Program {
+    let slots = [0, 1];
+    let start = (0..2).fold(Program::pixel(2), |program, index| {
+        program
+            .declare(DeclUsage::Position, 0, v(index).all())
+            .declare(DeclUsage::Position, 0, a(index).all())
+    });
+    let start = slots.into_iter().fold(start, |program, slot| {
+        program.sampler(slot, TextureType::Texture2D).op(
+            TEXLD,
+            r(slot).all(),
+            &[a(slot).read(), s(slot).read()],
+        )
+    });
+    let color = r(2).write(0b0111);
+    start
+        .op(MUL, r(2).all(), &[r(1).read(), r(0).read()])
+        .op(MUL, color, &[r(1).read(), v(0).read()])
+        .op(ADD, color.saturate(), &[r(2).read(), v(1).read()])
+        .op(MOV, oc(0).all(), &[r(2).read()])
+}
+
+/// Every option of the variant with a textured cascade, against the twin and an equal shader.
 #[test]
 fn each_option_of_the_variant_agrees() {
     let mut key = cascade([
@@ -340,12 +368,15 @@ fn each_option_of_the_variant_agrees() {
             ..PLAIN
         },
     ];
+    let equal = equal_shader().parse();
     for variant in variants {
         for seed in 1..=2 {
             let name = format!("{variant:?}, seed {seed}");
-            if color(&name, &key, variant, &Inputs::new(seed)).is_none() {
+            let inputs = Inputs::new(seed);
+            let Some(pixels) = pixels(&name, &key, variant, &inputs) else {
                 return;
-            }
+            };
+            reference::assert_pixels(&name, &equal, variant, &inputs, &pixels);
         }
     }
 }

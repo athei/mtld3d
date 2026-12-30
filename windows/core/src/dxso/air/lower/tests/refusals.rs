@@ -130,6 +130,14 @@ fn a_shader_without_a_translation_names_the_cause() {
             pixel().sampler(16, TextureType::Texture2D),
             "a sampler past s15",
         ),
+        (
+            (0..33).fold(vertex(), |program, at| {
+                let lane = o(1 + at / 4).write(1 << (at % 4));
+                let usages = [DeclUsage::Sample, DeclUsage::Depth, DeclUsage::TessFactor];
+                program.declare(usages[at as usize / 16], at % 16, lane)
+            }),
+            "more than 32 extra output semantics",
+        ),
     ];
     for (program, reason) in cases {
         assert_eq!(refusal(&program), Some(AirError::Unsupported(reason)));
@@ -438,6 +446,31 @@ fn calls_that_multiply_are_an_error() {
         refusal(&expanded(|program| program)),
         Some(AirError::TooLarge)
     );
+}
+
+/// A loop looks for its writes in the subroutines before it runs them, and no deeper.
+#[test]
+fn calls_nested_too_deep_in_a_loop_are_an_error() {
+    let start = Program::pixel(3)
+        .bare(REP, &[int(0).read()])
+        .bare(CALL, &[label(0).read()])
+        .bare(ENDREP, &[])
+        .bare(RET, &[]);
+    let nested = |depth: u32| {
+        let program = (0..depth).fold(start.clone(), |program, at| {
+            program
+                .bare(LABEL, &[label(at).read()])
+                .bare(CALL, &[label(at + 1).read()])
+                .bare(RET, &[])
+        });
+        program
+            .bare(LABEL, &[label(depth).read()])
+            .op(MOV, r(0).all(), &[c(0).read()])
+            .bare(RET, &[])
+    };
+    let deep = AirError::Unsupported("blocks nested deeper than a shader model allows");
+    assert_eq!(refusal(&nested(3)), None);
+    assert_eq!(refusal(&nested(4)), Some(deep));
 }
 
 /// Every way out of a loop keeps the lanes the loop writes, and both counts stop the lowering.

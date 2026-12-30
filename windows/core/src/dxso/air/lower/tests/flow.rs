@@ -41,13 +41,26 @@ fn start() -> Program {
     pixel_with_inputs()
 }
 
+/// The program with `r0` and `v0` as its colours.
+fn shown(program: &Program) -> DxsoProgram {
+    program
+        .clone()
+        .op(MOV, oc(0).all(), &[r(0).read()])
+        .op(MOV, oc(1).all(), &[v(0).read()])
+        .parse()
+}
+
+/// Draw a shader and its twin, and hold the first against D3D9.
 fn draw(name: &str, program: &Program, inputs: &Inputs) -> Option<scene::Comparison> {
-    let program =
-        program
-            .clone()
-            .op(MOV, oc(0).all(), &[r(0).read()])
-            .op(MOV, oc(1).all(), &[v(0).read()]);
-    let result = scene::compare_pixel(&mut Emitter::new(), &program.parse(), two_colors(), inputs);
+    let comparison = draw_open(name, program, inputs)?;
+    reference::assert_pixels(name, &shown(program), two_colors(), inputs, &comparison.air);
+    Some(comparison)
+}
+
+/// As [`draw`], for a shader D3D9 refuses or leaves open.
+fn draw_open(name: &str, program: &Program, inputs: &Inputs) -> Option<scene::Comparison> {
+    let program = shown(program);
+    let result = scene::compare_pixel(&mut Emitter::new(), &program, two_colors(), inputs);
     result.unwrap_or_else(|error| panic!("{name}: {error:?}"))
 }
 
@@ -155,9 +168,14 @@ fn a_comparison_of_constants_chooses_one_side() {
         for (lane, holds) in [(3, on_equal), (2, on_nan)] {
             let program = choice(start(), IFC | compare, &[c(4).lane(0), c(4).lane(lane)]);
             let name = format!("ifc {} against lane {lane}", compare >> 16);
-            run(&name, &program, &inputs, 1 << u32::from(holds), |_| {
-                chosen(holds)
-            });
+            // D3D9 does not say how a comparison with NaN ends.
+            let draw = if lane == 2 { draw_open } else { draw };
+            let Some(comparison) = draw(&name, &program, &inputs) else {
+                return;
+            };
+            assert_agreement(&comparison, &name);
+            let taken = check(&name, &comparison.air, |_| chosen(holds));
+            assert_eq!(taken, 1 << u32::from(holds), "{name}");
         }
     }
 }
@@ -620,7 +638,7 @@ fn a_loop_takes_the_lanes_its_operand_names() {
         .op(ADD, r(0).write(1), &[r(0).read(), c(1).read()])
         .op(ADD, r(0).write(2), &[r(0).read(), AL.read()])
         .bare(ENDLOOP, &[]);
-    let Some(comparison) = draw("lanes", &program, &inputs) else {
+    let Some(comparison) = draw_open("lanes", &program, &inputs) else {
         return;
     };
     let taken = check("lanes", &comparison.air, |_| (0, [2.0, 13.0, 0.0, 0.0]));
@@ -631,13 +649,16 @@ fn a_loop_takes_the_lanes_its_operand_names() {
 #[test]
 fn a_number_as_condition_holds_unless_it_is_zero() {
     let negative = |lane| [c(3).lane(lane)];
+    let not = |source: Src| [source.modifier(NOT)];
     for (sources, holds) in [
         (negative(2), true),
         (negative(0), true),
         ([c(0).lane(0)], false),
+        (not(c(3).lane(2)), false),
+        (not(c(0).lane(0)), true),
     ] {
         let program = choice(start(), IF, &sources);
-        let Some(comparison) = draw("number", &program, &inputs()) else {
+        let Some(comparison) = draw_open("number", &program, &inputs()) else {
             return;
         };
         let taken = check("number", &comparison.air, |_| chosen(holds));
@@ -760,6 +781,7 @@ fn the_loop_counter_selects_an_input() {
         scene::compare_pixel_with(&mut Emitter::new(), [relative, named], variant, &inputs);
     if let Some(comparison) = result.expect("AIR") {
         assert_agreement(&comparison, "v[aL]");
+        reference::assert_pixels("v[aL]", relative, variant, &inputs, &comparison.air);
     }
 }
 

@@ -142,10 +142,20 @@ fn cascade<const N: usize>(stages: [FfStage; N]) -> FfPsKey {
 ///
 /// `None` without a Metal device.
 fn color(name: &str, key: &FfPsKey, variant: VariantKey, inputs: &Inputs) -> Option<[f32; 4]> {
+    pixels(name, key, variant, inputs).map(|pixels| center(&pixels))
+}
+
+/// As [`color`], with every pixel.
+fn pixels(
+    name: &str,
+    key: &FfPsKey,
+    variant: VariantKey,
+    inputs: &Inputs,
+) -> Option<scene::Pixels> {
     let comparison = scene::compare_fixed_pixel(&mut Emitter::new(), key, variant, inputs);
     let comparison = comparison.expect("a stage")?;
     assert_agreement(&comparison, name);
-    Some(center(&comparison.air))
+    Some(comparison.air)
 }
 
 /// The first target at the centre.
