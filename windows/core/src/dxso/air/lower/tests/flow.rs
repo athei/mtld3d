@@ -763,6 +763,39 @@ fn the_loop_counter_selects_an_input() {
     }
 }
 
+/// `v[aL]` skips no register behind one without a declaration, which reads zero.
+#[test]
+fn the_loop_counter_selects_an_input_behind_a_gap() {
+    let start = [1, 2, 5, 7].into_iter().fold(Program::pixel(3), |p, at| {
+        p.declare(DeclUsage::Texcoord, at, v(at).all())
+    });
+    let mut inputs = inputs();
+    let mut emitter = Emitter::new();
+    for at in 1..9 {
+        // One round, which reads the register `at`.
+        inputs.ints[3] = [1, at, 1, 0];
+        let relative = start
+            .clone()
+            .bare(LOOP, &[AL.read(), int(3).read()])
+            .op(MOV, r(0).all(), &[v(0).relative(AL, 0)])
+            .bare(ENDLOOP, &[])
+            .op(MOV, oc(0).all(), &[r(0).read()]);
+        let source = match u32::try_from(at) {
+            Ok(at @ (1 | 2 | 5 | 7)) => v(at).read(),
+            _ => c(0).read(),
+        };
+        let named = start.clone().op(MOV, oc(0).all(), &[source]);
+        let shaders = [relative.parse(), named.parse()];
+        let [relative, named] = &shaders;
+        let variant = VariantKey::default();
+        let result = scene::compare_pixel_with(&mut emitter, [relative, named], variant, &inputs);
+        let Some(comparison) = result.expect("AIR") else {
+            return;
+        };
+        assert_agreement(&comparison, &format!("v{at}"));
+    }
+}
+
 /// Only the number of the round cannot overflow: `aL`, its step and `a0` come from the draw.
 ///
 /// The sums of the GPU wrap, so no draw shows a wrong promise; the module does.
