@@ -116,7 +116,7 @@ fn describe(profile: Profile, seed: u64, drawing: &Drawing, judgement: &Judgemen
     });
     let small_failure = failures(&small).unwrap_or_default();
     format!(
-        "seed {seed}, {count} numbers differ, the first: {first}\n{}\n\
+        "seed {seed}, {count} numbers differ at least, the first: {first}\n{}\n\
          a smaller shader differs too: {small_failure}\n{}\n\
          run it alone: check(Profile::{profile:?}, {seed}..{});",
         list(&drawing.program().parse()),
@@ -184,6 +184,19 @@ fn random_shaders_of_ps_2_x() {
 #[test]
 fn random_shaders_of_ps_3_0() {
     check(Profile::Ps3, QUICK);
+}
+
+/// The quick seeds leave no opcode of a profile to the long run.
+#[test]
+fn the_quick_shaders_have_every_opcode() {
+    for profile in Profile::ALL {
+        let written: Vec<_> = QUICK
+            .flat_map(|seed| Drawing::new(profile, seed).program().instructions())
+            .collect();
+        let mut missing = profile.opcodes();
+        missing.retain(|opcode| !written.contains(opcode));
+        assert!(missing.is_empty(), "{profile:?} lacks {missing:?}");
+    }
 }
 
 #[test]

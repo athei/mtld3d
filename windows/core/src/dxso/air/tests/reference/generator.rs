@@ -151,6 +151,34 @@ impl Profile {
         matches!(self, Self::Vs3 | Self::Ps2X | Self::Ps3)
     }
 
+    /// Every opcode the generator writes for the profile, without its control bits.
+    pub fn opcodes(self) -> Vec<u32> {
+        let other = if self.is_vertex() {
+            Stage::Pixel
+        } else {
+            Stage::Vertex
+        };
+        let computing = COMPUTING.into_iter().filter(|(.., stage)| *stage != other);
+        let mut all: Vec<_> = computing.map(|(opcode, ..)| opcode).collect();
+        let mut add = |has: bool, opcodes: &[u32]| {
+            if has {
+                all.extend(opcodes);
+            }
+        };
+        add(true, &[NOP]);
+        add(self.is_vertex(), &[MOVA]);
+        add(!self.is_vertex(), &[TEXLD, TEXKILL]);
+        add(self.is_model_3(), &[TEXLDL]);
+        add(!self.is_vertex() && self.has_flow(), &[TEXLDD, DSX, DSY]);
+        add(
+            self.has_flow(),
+            &[IF, ELSE, ENDIF, REP, ENDREP, CALL, CALLNZ, LABEL, RET],
+        );
+        add(self.has_flow() && self != Self::Ps2X, &[LOOP, ENDLOOP]);
+        add(self.has_predicate(), &[SETP, IFC, BREAK, BREAKC, BREAKP]);
+        all
+    }
+
     fn header(self) -> Program {
         match self {
             Self::Vs2 => Program::vertex(2),
@@ -781,7 +809,9 @@ impl Writer<'_> {
             10..12 if !is_pixel => self.set_address(),
             10..12 if self.profile != Profile::Ps2 => self.derive(),
             12 => self.bare(NOP, &[]),
-            13 if is_pixel && self.can_kill && self.depth > 0 => self.kill(),
+            13 if is_pixel && self.can_kill && (self.depth > 0 || !self.profile.has_flow()) => {
+                self.kill();
+            }
             _ => self.compute(),
         }
     }
