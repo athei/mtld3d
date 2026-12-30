@@ -40,6 +40,16 @@ pub enum Variant {
     Scale,
 }
 
+/// The language a run builds the shaders in, `shader.language` of `mtld3d.conf`.
+///
+/// It is not part of a [`Leg`]: the language must not change a result, so a
+/// run in either one compares with the same baseline entries.
+#[derive(PartialEq, Eq, Debug)]
+pub enum ShaderLanguage {
+    Msl,
+    Air,
+}
+
 /// One runner process's identity: architecture and configuration.
 ///
 /// The baseline is keyed by leg and subtest, so a measurement at the reduced
@@ -312,6 +322,15 @@ impl fmt::Display for Variant {
     }
 }
 
+impl fmt::Display for ShaderLanguage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Msl => "msl",
+            Self::Air => "air",
+        })
+    }
+}
+
 /// `x86_64` for the native leg, `x86_64+scale` for the scaled one.
 ///
 /// The native form is the bare architecture, so the common leg needs no suffix.
@@ -357,6 +376,18 @@ impl FromStr for Variant {
             "native" => Ok(Self::Native),
             "scale" => Ok(Self::Scale),
             other => Err(format!("unknown variant {other:?}")),
+        }
+    }
+}
+
+impl FromStr for ShaderLanguage {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "msl" => Ok(Self::Msl),
+            "air" => Ok(Self::Air),
+            other => Err(format!("unknown shader language {other:?}")),
         }
     }
 }

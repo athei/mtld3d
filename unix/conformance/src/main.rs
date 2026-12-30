@@ -78,6 +78,7 @@ fn real_main() -> Result<ExitCode, String> {
         wine: config.wine,
         exe: config.exe,
         exe8: config.exe8,
+        shader_language: config.shader_language,
         log: config.log,
         raw_dir,
         timeout: run::timeout_from_env(),
@@ -87,8 +88,12 @@ fn real_main() -> Result<ExitCode, String> {
         arch: config.arch,
         variant: config.variant,
     };
+    let language = launch
+        .shader_language
+        .as_ref()
+        .map_or_default(|language| format!(", shader.language={language}"));
     println!(
-        "Wine: {wine_version} ({leg}), tests from {}",
+        "Wine: {wine_version} ({leg}{language}), tests from {}",
         config
             .tests_wine_version
             .as_deref()
