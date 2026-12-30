@@ -630,9 +630,9 @@ impl FunctionBuilder {
     /// `later` holds the values the pass is already past when the phi of a
     /// loop names them, until their operands are marked too.
     ///
-    /// A loop that gives the same in every round runs once from here on; see
-    /// [`FunctionBuilder::run_once`]. A loop inside one that stays is left
-    /// alone: the outer phis may still ask for its values.
+    /// A loop that gives the same in every round runs once from here on. A loop
+    /// inside one that stays is left alone: the outer phis may still ask for
+    /// its values.
     pub fn mark(&mut self, numbers: &mut Vec<u32>, later: &mut Vec<u32>) -> Reach {
         numbers.clear();
         numbers.resize(self.insts.len(), 0);
