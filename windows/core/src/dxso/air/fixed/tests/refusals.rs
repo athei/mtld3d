@@ -1,4 +1,4 @@
-//! Keys no render state gives, which a file can still hold, and the largest ones that are left.
+//! Keys past the limits, which no draw and no cache record gives, and the largest within them.
 
 use super::{
     super::super::{AirError, tests::disassembly::Module},
@@ -20,14 +20,17 @@ fn a_key_past_the_limits_names_the_cause() {
     matrices.declared_weights_count = 4;
     let mut fog = plain(FfVsFlags::HAS_COLOR1);
     fog.fog_mode = 5;
-    let mut twice = plain(FfVsFlags::HAS_RHW);
-    twice.passthrough[..3].copy_from_slice(&[tangent(1), tangent(2), tangent(1)]);
+    let mut first_twice = plain(FfVsFlags::HAS_RHW);
+    first_twice.passthrough[..3].copy_from_slice(&[1, 2, 1].map(tangent));
+    let mut later_twice = plain(FfVsFlags::HAS_RHW);
+    later_twice.passthrough[..3].copy_from_slice(&[1, 2, 2].map(tangent));
     let mut emitter = Emitter::new();
     for (key, cause) in [
         (planes, "more than six clip planes"),
         (matrices, "more than four blended matrices"),
         (fog, "an unknown fog mode"),
-        (twice, "an element passed on twice"),
+        (first_twice, "an element passed on twice"),
+        (later_twice, "an element passed on twice"),
     ] {
         let refused = emitter.fixed_vertex(&key).map(drop).err();
         assert_eq!(refused, Some(AirError::Unsupported(cause)));
