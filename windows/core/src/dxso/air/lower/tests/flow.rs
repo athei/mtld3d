@@ -15,6 +15,7 @@ use super::{
 use crate::dxso::{
     TextureType,
     air::{
+        Intrinsic, Ty,
         ssa::Op,
         tests::{disassembly::Module, metal::CLEAR},
     },
@@ -510,10 +511,19 @@ fn metal_compiles_a_loop_of_constants_alone() {
 /// Only a loop whose rounds the draw counts asks for the number of the vertex, and once.
 #[test]
 fn a_loop_the_draw_counts_starts_from_a_computed_zero() {
-    let conversion = |module: &Module| {
-        let body = module.body();
-        let conversions = body.iter().filter(|line| line.contains("convert.s.i32"));
-        conversions.count()
+    // The conversions to an integer, and the loops that count from a constant.
+    let starts = |emitter: &Emitter| {
+        let insts = emitter.builder.insts();
+        let conversion = u16::from(Intrinsic::IntFromFloat as u8);
+        let conversions = insts
+            .iter()
+            .filter(|inst| inst.op == Op::Call && inst.aux == conversion);
+        let phis = insts
+            .iter()
+            .filter(|inst| inst.op == Op::Phi && inst.ty == Ty::I32);
+        let first = |inst| emitter.builder.listed(inst)[0] as usize;
+        let known = phis.filter(|&inst| insts[first(inst)].is_constant());
+        (conversions.count(), known.count())
     };
     let rounds = |program: Program, constant| {
         program
@@ -531,10 +541,10 @@ fn a_loop_the_draw_counts_starts_from_a_computed_zero() {
     let counted = |start: Program| rounds(rounds(defined(start), 3), 3);
     let pixel = || start().define_int(4, [3, 0, 0, 0]);
     let mut emitter = Emitter::new();
-    for (vertex, pixel, count) in [
-        (vertex(), pixel(), 0),
-        (defined(vertex()), defined(pixel()), 0),
-        (counted(vertex()), counted(pixel()), 1),
+    for (vertex, pixel, count, known) in [
+        (vertex(), pixel(), 0, 0),
+        (defined(vertex()), defined(pixel()), 0, 1),
+        (counted(vertex()), counted(pixel()), 1, 1),
     ] {
         let vertex = vertex.op(ADD, o(0).all(), &[r(0).read(), v(0).read()]);
         let (mask, planes, kinds) = PLAIN;
@@ -542,13 +552,38 @@ fn a_loop_the_draw_counts_starts_from_a_computed_zero() {
         let module = Module::new(module.expect("AIR").bytes());
         let signature = module.signature("air.vertex");
         let numbers = signature.iter().filter(|node| node.contains("vertex_id"));
-        assert_eq!((numbers.count(), conversion(&module)), (count, count));
+        assert_eq!(numbers.count(), count);
+        assert_eq!(starts(&emitter), (count, known));
 
         let pixel = pixel.op(MOV, oc(0).all(), &[r(0).read()]);
-        let module = emitter.pixel(&pixel.parse(), VariantKey::default());
-        let module = Module::new(module.expect("AIR").bytes());
-        assert_eq!(conversion(&module), count);
+        let result = emitter.pixel(&pixel.parse(), VariantKey::default());
+        assert!(result.is_ok());
+        assert_eq!(starts(&emitter), (count, known));
     }
+}
+
+/// The input times its factor stays below one for the last pixel and the last vertex.
+#[test]
+fn the_computed_zero_is_zero_for_every_input() {
+    let rounds = |program: Program| program.bare(REP, &[int(3).read()]).bare(ENDREP, &[]);
+    let vertex = rounds(Program::vertex(3)).parse();
+    let pixel = rounds(start()).parse();
+    let factor = |emitter: &Emitter| {
+        let insts = emitter.builder.insts();
+        let conversion = u16::from(Intrinsic::IntFromFloat as u8);
+        let mut calls = insts.iter();
+        let call = calls.find(|inst| inst.op == Op::Call && inst.aux == conversion);
+        let share = &insts[call.expect("a conversion").args[0] as usize];
+        let mut factors = share.values().iter().map(|&at| &insts[at as usize]);
+        let factor = factors.find(|inst| inst.op == Op::Constant);
+        f32::from_bits(factor.expect("a factor").args[0])
+    };
+    let mut emitter = Emitter::new();
+    let (mask, planes, kinds) = PLAIN;
+    assert!(emitter.vertex(&vertex, mask, planes, kinds).is_ok());
+    assert!(factor(&emitter) * 4_294_967_296.0 < 1.0);
+    assert!(emitter.pixel(&pixel, VariantKey::default()).is_ok());
+    assert!(factor(&emitter) * 16384.0 < 1.0);
 }
 
 /// `c[aL]` on one side of a condition, as the last thing a round does or before more of it.
