@@ -16,8 +16,7 @@ use super::{
 
 /// Sampler slots a D3D9 pixel shader can declare, `s0` to `s15`.
 ///
-/// Also the texture stages a draw captures (`draw_data::STAGE_COUNT`). It
-/// lives here because the emitter fingerprint hashes this module, and a
+/// Also the texture stages a draw captures (`draw_data::STAGE_COUNT`); a
 /// declared slot past it keys nothing.
 pub const SAMPLER_SLOTS: usize = 16;
 

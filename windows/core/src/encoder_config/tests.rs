@@ -2,7 +2,7 @@ use mtld3d_shared::encoder_wire::{FrameSlab, WireError, WireReader};
 
 use super::{
     AdapterSpoof, ColorSpacePolicy, CursorScale, DeviceCapsFlags, GpuCaps, Mtld3dConfig,
-    SoftwareCursorPolicy, WireValue,
+    ShaderLanguage, SoftwareCursorPolicy, WireValue,
 };
 
 fn round_trip<T: WireValue>(value: &T) -> T {
@@ -29,6 +29,7 @@ fn resolved_configuration_preserves_nondefaults() {
     value.shader_cache_enable = !value.shader_cache_enable;
     value.shader_cache_dir = "shader_cache_dir/utf8-ä".into();
     value.shader_async_compile = !value.shader_async_compile;
+    value.shader_language = ShaderLanguage::Air;
     value.log_dir = "log_dir/utf8-ä".into();
     value.bytecode_dump_dir = "bytecode_dump_dir/utf8-ä".into();
     value.skip_shaders = vec![0, u64::MAX, 55];
@@ -73,6 +74,10 @@ fn invalid_enum_tags_are_rejected() {
     let bytes = [255];
     assert_eq!(
         AdapterSpoof::read_wire(&mut WireReader::new(&bytes)),
+        Err(WireError::InvalidValue)
+    );
+    assert_eq!(
+        ShaderLanguage::read_wire(&mut WireReader::new(&bytes)),
         Err(WireError::InvalidValue)
     );
     assert_eq!(

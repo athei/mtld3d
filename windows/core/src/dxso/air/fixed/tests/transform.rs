@@ -228,6 +228,30 @@ fn a_normal_takes_the_inverse_of_any_matrix() {
     }
 }
 
+/// A determinant of up to 1e-12 counts as none, and the matrix is used as it is.
+#[test]
+fn a_tiny_matrix_has_an_inverse_down_to_a_limit() {
+    let mut inputs = vertex_at([0.0; 3]);
+    inputs.set_attribute(NORMAL, [1.0, 2.0, 3.0, 0.0]);
+    let key = showing(EYE_NORMAL, FfVsFlags::HAS_NORMAL);
+    for (determinant, has_inverse) in [(2e-12_f32, true), (5e-13, false)] {
+        let scale = determinant.cbrt();
+        let mut matrix = translation([0.0; 3]);
+        for (lane, row) in matrix[..3].iter_mut().enumerate() {
+            row[lane] = scale;
+        }
+        set_matrix(&mut inputs, EYE, matrix);
+        let name = format!("determinant {determinant:e}");
+        let Some(vertex) = vertex(&name, &key, &inputs) else {
+            return;
+        };
+        let factor = if has_inverse { 1.0 / scale } else { scale };
+        // The numbers of the second case are below the tolerance of a comparison.
+        let normal = vertex.get("texcoord0").map(|lane| lane / factor);
+        assert_close(&name, normal, [1.0, 2.0, 3.0, 0.0]);
+    }
+}
+
 /// A matrix without an inverse stands for its inverse: each lane is a row of it times the normal.
 #[test]
 fn a_singular_matrix_stands_for_its_inverse() {
@@ -301,6 +325,18 @@ fn a_clip_plane_cuts_in_world_space() {
             }
         }
     }
+}
+
+/// The bias moves no vertex across the near plane, not even one that lies on it.
+#[test]
+fn a_bias_leaves_a_vertex_on_the_near_plane() {
+    let mut inputs = vertex_at([0.0; 3]);
+    inputs.set(PROJECTION + 2, [0.0; 4]);
+    inputs.fixup[4] = -0.125;
+    let Some(vertex) = vertex("near plane", &plain(FfVsFlags::empty()), &inputs) else {
+        return;
+    };
+    assert_eq!(vertex.get("position"), [0.0, 1.0, 0.0, 0.0]);
 }
 
 /// A vertex in screen space has its pixel, its depth and the reciprocal of w.

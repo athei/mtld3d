@@ -4,7 +4,10 @@ use std::{
     time::Duration,
 };
 
-use mtld3d_core::{async_compile::TicketSource, dxso::parse, passes::BackbufferContents};
+use mtld3d_core::{
+    async_compile::TicketSource, dxso::parse, passes::BackbufferContents, shader_cache::CacheLoad,
+    shader_key::CachedKind,
+};
 
 use super::*;
 
@@ -22,9 +25,11 @@ fn retained_job() -> (QueuedJob, Weak<DxsoProgram>) {
     let weak = Arc::downgrade(&program);
     let job = QueuedJob {
         job: CompileJob::Library(LibraryJob {
-            input: LibraryInput::ProgrammablePs {
-                ps_id: ProgramId::from_tokens(&tokens),
-                program,
+            input: ShaderInput::Pixel {
+                program: ShaderProgram {
+                    id: ProgramId::from_tokens(&tokens),
+                    parsed: program,
+                },
                 variant: VariantKey::default(),
             },
             reference: ShaderRecordRef::new(CachedKind::Sm2Ps, 1),
@@ -138,6 +143,7 @@ fn pipeline_job(sibling_of: Option<u64>) -> QueuedJob {
                 shader_refs: None,
                 vs: shader,
                 ps: shader,
+                inputs: None,
             },
             sibling_of,
             device: MetalHandle::NULL,
@@ -351,5 +357,244 @@ fn a_copy_onto_an_uncleared_back_buffer_marks_its_source_unless_discarded() {
             });
             assert_eq!(enc.cleared_targets.feeds_persistent(scratch), marked);
         });
+    }
+}
+
+fn program(tokens: &[u32]) -> ShaderProgram {
+    ShaderProgram {
+        id: ProgramId::from_tokens(tokens),
+        parsed: Arc::new(parse(tokens).expect("valid shader")),
+    }
+}
+
+/// `ps_3_0` that returns its normal, which `linked` says the vertex shader writes.
+fn normal_ps(linked: u8) -> ShaderInput<ShaderProgram> {
+    ShaderInput::Pixel {
+        program: program(&[
+            0xFFFF_0300,
+            0x0200_001F,
+            0x8000_0003,
+            0x900F_0000,
+            0x0200_0001,
+            0x800F_0800,
+            0x90E4_0000,
+            0x0000_FFFF,
+        ]),
+        variant: VariantKey {
+            linked_input_mask: linked,
+            ..VariantKey::default()
+        },
+    }
+}
+
+/// `ps_3_0` that returns `c0` through `r40`, a register the AIR emitter refuses.
+fn far_temporary_ps() -> ShaderInput<ShaderProgram> {
+    ShaderInput::Pixel {
+        program: program(&[
+            0xFFFF_0300,
+            0x0200_0001,
+            0x800F_0028,
+            0xA0E4_0000,
+            0x0200_0001,
+            0x800F_0800,
+            0x80E4_0028,
+            0x0000_FFFF,
+        ]),
+        variant: VariantKey::default(),
+    }
+}
+
+/// `vs_2_0` that returns its position.
+fn position_vs() -> ShaderInput<ShaderProgram> {
+    ShaderInput::Vertex {
+        program: program(&[
+            0xFFFE_0200,
+            0x0200_001F,
+            0x8000_0000,
+            0x900F_0000,
+            0x0200_0001,
+            0xC00F_0000,
+            0x90E4_0000,
+            0x0000_FFFF,
+        ]),
+        provided_input_mask: 1,
+        clip_plane_count: 0,
+        sampler_kinds: mtld3d_core::dxso::VsSamplerKinds::default(),
+    }
+}
+
+/// The record `input` is stored as.
+fn stored_reference(input: &ShaderInput<ShaderProgram>) -> ShaderRecordRef {
+    let entry = CacheEntry::new(input.stored());
+    entry.expect("a program of its stage").reference()
+}
+
+/// Build `input` as a worker does and install it; returns its function.
+///
+/// Its record goes to the cache file of `enc`, if that has one.
+fn install(
+    enc: &mut FrameEncoder,
+    emitter: &mut ShaderEmitter,
+    input: ShaderInput<ShaderProgram>,
+    key: u64,
+) -> MetalHandle<MTLFunctionKind> {
+    let reference = ShaderRecordRef::new(input.kind().expect("a shader model"), key);
+    let job = LibraryJob {
+        input,
+        reference,
+        device: enc.device_handle,
+        persist: enc.cache_path.is_some(),
+        cache_path: enc.cache_path.clone(),
+    };
+    let outcome = build_library(job, &enc.bodies, emitter);
+    enc.install_library(outcome);
+    enc.lib_cache[&reference].func
+}
+
+/// A pipeline built from MSL answers for the functions the draw names, and no key learns of MSL.
+///
+/// The first library is of a shader the AIR emitter refuses. The pipeline is
+/// refused because its pixel function reads a normal no vertex shader writes.
+/// The cache file gets the three shaders and the recipe of the pipeline.
+#[test]
+fn a_fallback_pipeline_is_cached_under_its_air_functions_and_counted() {
+    with_encoder(BackbufferContents::Preserved, |enc| {
+        let dir = std::env::temp_dir().join(format!("mtld3d-live-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a directory");
+        let path = dir.join("mtld3d_shaders.bin");
+        enc.cache_path = Some(path.clone());
+        let mut emitter = ShaderEmitter::new(ShaderLanguage::Air);
+        install(enc, &mut emitter, far_temporary_ps(), 1);
+        let vs_fn = install(enc, &mut emitter, position_vs(), 2);
+        let ps_fn = install(enc, &mut emitter, normal_ps(1), 3);
+
+        let QueuedJob {
+            job: CompileJob::Pipeline(mut job),
+            ..
+        } = pipeline_job(None)
+        else {
+            panic!("a pipeline job");
+        };
+        let stored = [far_temporary_ps(), position_vs(), normal_ps(1)];
+        let stored = stored.each_ref().map(stored_reference);
+        job.device = enc.device_handle;
+        job.persist = true;
+        job.cache_path.clone_from(&enc.cache_path);
+        job.identity.shader_refs = Some((stored[1], stored[2]));
+        job.snapshot.vs_fn = vs_fn;
+        job.snapshot.ps_fn = ps_fn;
+        job.snapshot.attach = mtld3d_core::pipeline_state::PipelineAttachFlags::HAS_COLOR_OUTPUT;
+        job.snapshot.rs.color_write_mask = 0xF;
+        job.snapshot.stream_layouts[0] = mtld3d_core::pipeline_state::StreamLayout {
+            stride: 16,
+            step: mtld3d_shared::mtl::VertexStepFunction::PerVertex,
+            step_rate: 1,
+        };
+        job.vertex_attrs = vec![VertexAttrDesc {
+            attr_index: 0,
+            buffer_index: 0,
+            offset: 0,
+            format: mtld3d_shared::mtl::VertexFormat::Float4,
+        }];
+        job.identity.inputs = Some(Arc::new(StageInputs {
+            vs: position_vs(),
+            ps: normal_ps(0),
+        }));
+        let key = pipeline_state::key_from_snapshot(&job.snapshot, &job.vertex_attrs);
+        let libraries = enc.lib_cache.len();
+        let outcome = build_pipeline(*job, &enc.bodies);
+        assert!(outcome.is_fallback);
+        enc.install_pipeline(outcome);
+
+        let loaded = mtld3d_core::shader_cache::load(&path);
+        std::fs::remove_dir_all(&dir).expect("the directory goes");
+        let Ok(CacheLoad::Current(records)) = loaded else {
+            panic!("a cache file of this version");
+        };
+        let shaders: Vec<_> = records.shaders.iter().map(CacheEntry::reference).collect();
+        assert!(shaders == stored, "{} shaders", shaders.len());
+        let recipes = records.pipelines.iter();
+        let recipes: Vec<_> = recipes.map(|recipe| (recipe.vs(), recipe.ps())).collect();
+        assert!(
+            recipes == [(stored[1], stored[2])],
+            "{} recipes",
+            recipes.len()
+        );
+
+        assert!(matches!(
+            enc.pipeline_cache.lookup(&key),
+            BuildLookup::Ready(_)
+        ));
+        assert_eq!(enc.lib_cache.len(), libraries, "no key for the MSL library");
+        assert_eq!(
+            enc.shader_cache_totals(),
+            (3, 3),
+            "the MSL library of the pipeline is no shader's"
+        );
+        let ps_key = ShaderRecordRef::new(CachedKind::Sm3Ps, 3);
+        assert_eq!(enc.lib_cache[&ps_key].func, ps_fn, "still the AIR function");
+        let polls = [1, u64::MAX].map(|now| enc.compile_stats.poll_drain(now, 0));
+        let counted = polls.into_iter().flatten().next().expect("a quiet burst");
+        let line = mtld3d_core::shader_compile_stats::format_summary(&counted, "built", 0, 0);
+        assert!(
+            line.contains("1 shaders and 1 pipelines from MSL after a refusal of AIR"),
+            "{line}"
+        );
+    });
+}
+
+/// A pipeline job carries both shaders under AIR alone, each under the record it is stored as.
+#[test]
+fn a_pipeline_job_has_the_inputs_its_fallback_needs_only_under_air() {
+    use mtld3d_core::draw_data::{ProgrammablePsSource, ProgrammableVsSource, ShaderSourceFlags};
+
+    let vertex = program(&[0xFFFE_0200, 0x0000_FFFF]);
+    let pixel = program(&[0xFFFF_0300, 0x0000_FFFF]);
+    let vs = ProgrammableVsSource {
+        vs_id: vertex.id,
+        max_const_used: 0,
+        provided_input_mask: 5,
+        flags: ShaderSourceFlags::empty(),
+        clip_plane_count: 2,
+        sampler_kinds: mtld3d_core::dxso::VsSamplerKinds::default(),
+        reserved: [0; 7],
+    };
+    let ps = ProgrammablePsSource {
+        ps_id: pixel.id,
+        max_const_used: 0,
+        flags: ShaderSourceFlags::empty(),
+        color_out_mask: 1,
+        reserved: [0; 4],
+    };
+    let shaders = ShaderRef {
+        vs: VsSourceView::Programmable(&vs),
+        ps: PsSourceView::Programmable(&ps),
+        variant: VariantKey {
+            alpha_func: 5,
+            ..VariantKey::default()
+        },
+    };
+    let mut programs = FxHashMap::default();
+    programs.insert(vertex.id, vertex.parsed);
+    let half = pipeline_identity(&programs, ShaderLanguage::Air, &shaders);
+    assert!(half.inputs.is_none() && half.shader_refs.is_none());
+    programs.insert(pixel.id, pixel.parsed);
+
+    let msl = pipeline_identity(&programs, ShaderLanguage::Msl, &shaders);
+    assert!(msl.inputs.is_none(), "MSL has no other form");
+    let air = pipeline_identity(&programs, ShaderLanguage::Air, &shaders);
+    let inputs = air.inputs.as_deref().expect("both programs are known");
+    let record = |input: &ShaderInput<ShaderProgram>| {
+        let kind = input.kind().expect("a shader model");
+        let key = input.with_program(|program| program.id).disk_key();
+        ShaderRecordRef::new(kind, key)
+    };
+    let expected = (record(&inputs.vs), record(&inputs.ps));
+    assert_eq!(expected.0.kind(), CachedKind::Sm2Vs);
+    assert_eq!(expected.1.kind(), CachedKind::Sm3Ps);
+    for identity in [&msl, &air] {
+        assert!(identity.shader_refs == Some(expected));
+        let keys = (expected.0.key(), expected.1.key());
+        assert_eq!((identity.vs.hash, identity.ps.hash), keys);
     }
 }

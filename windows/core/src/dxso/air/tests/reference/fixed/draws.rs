@@ -408,10 +408,11 @@ pub fn judge_vertices(
         .iter()
         .flat_map(|vertex| attributes(layout, vertex))
         .collect();
-    let varyings = VertexShader::Fixed(&key).varyings();
+    let shader = VertexShader::Fixed(&key);
+    let varyings = shader.varyings();
     let draw = |pixel: &str, colors, inputs: &Inputs| {
         let targets = Targets {
-            attributes: 0x7FFF,
+            attributes: shader.attributes(),
             colors,
         };
         let call = Draw {

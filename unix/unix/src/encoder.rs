@@ -30,7 +30,7 @@ use mtld3d_core::{
     gpu_caps::GpuCaps,
     guest_pages::GuestOwnedPage,
     hud_stats::{HudFrameStats, HudSample, hud_rows},
-    ids::{BodyId, BufferId, DepthStencilKey, ProgramId, SamplerKey, TextureId},
+    ids::{BufferId, DepthStencilKey, ProgramId, SamplerKey, TextureId},
     page_box::{PageBox, PageBoxRead},
     passes::{
         ColorClearOutcome, ColorLoad, DepthClearOutcome, DepthLoad, DrawWrites, ExtraColorSlot,
@@ -49,6 +49,7 @@ use mtld3d_core::{
     scratch::ScratchArena,
     shader_cache::{self, ShaderRecordRef},
     shader_compile_stats::{self, CompileStats},
+    shader_emit::ShaderEmitter,
     stretch_rect::StretchRegion,
     texture_versions::{
         TexelRect, TextureVersions, UploadFootprint, VersionBudget, VersionShape,
@@ -75,7 +76,7 @@ use mtld3d_shared::{
         MTLBufferKind, MTLDepthStencilStateKind, MTLDeviceKind, MTLFunctionKind,
         MTLRenderPipelineStateKind, MTLSamplerStateKind, MTLTextureKind,
     },
-    perf::{NanosSetTimer, ShaderTimings},
+    perf::NanosSetTimer,
     record_handle::DeviceRecordHandle,
     texture_views::TextureViews,
     tsc::rdtsc,
@@ -557,7 +558,7 @@ struct UploadPassInputs {
     decode: UploadDecode,
 }
 
-/// Resolved handles for a compiled per-stage MSL library.
+/// Resolved handles for a built per-stage library.
 ///
 /// Each library contains a single entry point (`mtld3d_vs` for VS libraries,
 /// `mtld3d_ps` for PS libraries) and serves every shader key of its body.
@@ -569,6 +570,12 @@ struct UploadPassInputs {
 pub struct StageLibHandles {
     pub library: MetalHandle<mtld3d_shared::mtl_handle::MTLLibraryKind>,
     pub func: MetalHandle<MTLFunctionKind>,
+}
+
+/// How many libraries `routes` lead to: one for each body a shader key uses.
+pub fn library_count<'a>(routes: impl Iterator<Item = &'a StageLibHandles>) -> u32 {
+    let libraries: FxHashSet<u64> = routes.map(|route| route.library.raw()).collect();
+    u32::try_from(libraries.len()).unwrap_or(u32::MAX)
 }
 
 // ── FrameEncoder — persistent context that closures execute against ──
@@ -1228,6 +1235,11 @@ pub struct FrameEncoder {
     /// compile it, so keys of one body build once. Touched only on a library
     /// miss; teardown destroys what it holds, after the workers joined.
     bodies: Arc<BodyTable<StageLibHandles>>,
+    /// Emits the shaders of the jobs this thread takes back from the workers.
+    ///
+    /// Boxed: only a build on this thread touches it, so the draw path's
+    /// state keeps its layout.
+    shader_emitter: Box<ShaderEmitter>,
     /// Finished builds coming back from the workers, installed by `drain_compile_results`.
     compile_results: mpsc::Receiver<compile::CompileResult>,
     /// The shader records a worker is building, by the ticket of the job building each.
@@ -1677,7 +1689,13 @@ impl FrameEncoder {
         let compile_queue = Arc::new(compile::CompileQueue::new());
         let bodies = Arc::new(BodyTable::new());
         let (compile_results_tx, compile_results) = mpsc::channel();
-        let compile_threads = compile::spawn_workers(&compile_queue, &bodies, &compile_results_tx);
+        let shader_emitter = Box::new(ShaderEmitter::new(config.shader_language));
+        let compile_threads = compile::spawn_workers(
+            &compile_queue,
+            &bodies,
+            config.shader_language,
+            &compile_results_tx,
+        );
         drop(compile_results_tx);
         let mut flags = if config.shader_cache_enable && cache_path.is_some() {
             FrameEncoderFlags::empty()
@@ -1798,6 +1816,7 @@ impl FrameEncoder {
             compile_stats: CompileStats::new(),
             compile_queue,
             bodies,
+            shader_emitter,
             compile_results,
             pending_libs: FxHashMap::default(),
             pending_pipelines: FxHashMap::default(),
@@ -5847,7 +5866,7 @@ impl FrameEncoder {
     ///
     /// Each entry serves subsequent live miss lookups keyed by the same
     /// `disk_key`. The body table adopts the built bodies and their retains,
-    /// so a live miss whose MSL matches one reuses it, and `lib_cache` takes
+    /// so a live miss whose code matches one reuses it, and `lib_cache` takes
     /// the per-record routes, which own nothing. Called once from
     /// `encoder_thread_main` after the dedicated prewarm channel resolves,
     /// *before* any `EncoderMessage` is processed; the call also flips
@@ -5856,9 +5875,7 @@ impl FrameEncoder {
     /// `cache_disabled` latches so the rest of the session skips the
     /// open/append entirely.
     pub fn ingest_warm_cache(&mut self, mut warm: WarmCache, writes_disabled: bool) {
-        for body in warm.bodies.drain(..) {
-            self.bodies.adopt_ready(body.id, body.len, body.handles);
-        }
+        self.bodies.absorb(core::mem::take(&mut warm.bodies));
         for (reference, handles) in warm.libraries.drain(..) {
             self.lib_cache.insert(reference, handles);
         }
@@ -5879,10 +5896,9 @@ impl FrameEncoder {
     /// The `… N shaders total, B bodies)` fields of
     /// `maybe_emit_compile_summary`, read from the caches themselves.
     fn shader_cache_totals(&self) -> (u32, u32) {
-        let narrow = |count: usize| u32::try_from(count).unwrap_or(u32::MAX);
         (
-            narrow(self.lib_cache.len()),
-            narrow(self.bodies.ready_count()),
+            u32::try_from(self.lib_cache.len()).unwrap_or(u32::MAX),
+            library_count(self.lib_cache.values()),
         )
     }
 
@@ -9362,17 +9378,9 @@ pub struct WarmCache {
     /// Each record's route to the library of its body; owns nothing.
     pub libraries: Vec<(ShaderRecordRef, StageLibHandles)>,
     /// The libraries built, one per body, and the owner of their retains.
-    pub bodies: Vec<WarmBody>,
+    pub bodies: BodyTable<StageLibHandles>,
     pub pipelines: Vec<(PipelineKey, MetalHandle<MTLRenderPipelineStateKind>)>,
     pub no_color_siblings: Vec<(u64, MetalHandle<MTLRenderPipelineStateKind>)>,
-}
-
-/// One body the pre-warm built: its identity in the body table and its handles.
-pub struct WarmBody {
-    pub id: BodyId,
-    /// Byte length of the body's MSL, which the body table compares on a claim.
-    pub len: usize,
-    pub handles: StageLibHandles,
 }
 
 impl WarmCache {
@@ -9380,7 +9388,7 @@ impl WarmCache {
     pub const fn empty() -> Self {
         Self {
             libraries: Vec::new(),
-            bodies: Vec::new(),
+            bodies: BodyTable::new(),
             pipelines: Vec::new(),
             no_color_siblings: Vec::new(),
         }
@@ -9420,16 +9428,9 @@ impl WarmCache {
             .drain(..)
             .map(|(_, handle)| handle.raw())
             .collect();
-        let functions: Vec<_> = self
-            .bodies
-            .iter()
-            .map(|body| body.handles.func.raw())
-            .collect();
-        let libraries: Vec<_> = self
-            .bodies
-            .drain(..)
-            .map(|body| body.handles.library.raw())
-            .collect();
+        let bodies = self.bodies.drain_ready();
+        let functions: Vec<_> = bodies.iter().map(|body| body.func.raw()).collect();
+        let libraries: Vec<_> = bodies.iter().map(|body| body.library.raw()).collect();
         // The routes and these mappings borrow entries of bodies and
         // pipelines; they own no additional retain.
         self.libraries.clear();
@@ -9704,38 +9705,6 @@ enum EncoderMessage {
         ack: mpsc::SyncSender<()>,
     },
     Shutdown,
-}
-
-/// Compile one stage's MSL into a native library and entry function.
-///
-/// `entry` must match the function name in the MSL source; `label` goes on
-/// the library and the function (`BodyId::label`). This build has a
-/// bounded autorelease pool; returned handles own canonical retains.
-/// Returns `None` on empty input, missing entry or Metal compile failure.
-pub fn compile_stage_library(
-    device_handle: MetalHandle<MTLDeviceKind>,
-    msl: &str,
-    entry: &str,
-    label: &str,
-    timings: &mut ShaderTimings,
-) -> Option<StageLibHandles> {
-    let result = autoreleasepool(|_| {
-        *timings = ShaderTimings::new();
-        if msl.is_empty() {
-            log::warn!(target: LOG_TARGET, "CompileShaderLibrary: empty source");
-            None
-        } else if entry.is_empty() {
-            log::warn!(target: LOG_TARGET, "CompileShaderLibrary: empty entry name");
-            None
-        } else {
-            crate::metal::compile_shader_library(device_handle, msl, entry, label, timings)
-        }
-    });
-    let Some((library, func)) = result else {
-        error!(target: LOG_TARGET, "encoder: CompileShaderLibrary failed ({label})");
-        return None;
-    };
-    Some(StageLibHandles { library, func })
 }
 
 /// Destroy the retained native handles of one resource kind.
@@ -10848,7 +10817,7 @@ fn retire_blit_reads(enc: &mut FrameEncoder, submit_seq: u64) {
 /// Open the cache file in append mode, creating it with its header if absent.
 ///
 /// Caller invokes lazily on first miss-compile, after the pre-warm thread
-/// has already validated the file's schema, so a non-empty file we
+/// has already validated the file's header, so a non-empty file we
 /// encounter here is guaranteed to already start with a valid header.
 /// `CacheWriter` serialises appends and compaction through a stable sidecar.
 fn open_or_create_cache_file(

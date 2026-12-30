@@ -14,7 +14,7 @@ use mtld3d_shared::mtl::{ColorSpacePolicy, SoftwareCursorPolicy};
 use super::{
     AdapterSpoof, CursorScale, KEYS, Mtld3dConfig, assign, parse as parse_layers, variable_name,
 };
-use crate::app_profile::AppProfile;
+use crate::{app_profile::AppProfile, shader_emit::ShaderLanguage};
 
 /// [`parse_layers`] without per-option variables, which most cases do not concern.
 fn parse(profile: Option<&AppProfile>, file_src: &str, env: Option<&str>) -> Mtld3dConfig {
@@ -501,6 +501,20 @@ fn render_panel_fit_defaults_on_and_parses_off() {
     assert!(
         parse(None, "render.panelFit = maybe\n", None).render_panel_fit,
         "an unparsable value keeps the default"
+    );
+}
+
+#[test]
+fn shader_language_defaults_to_msl_and_parses_both() {
+    let language = |text| parse(None, text, None).shader_language;
+    assert_eq!(language(""), ShaderLanguage::Msl);
+    assert_eq!(language("shader.language = air\n"), ShaderLanguage::Air);
+    assert_eq!(language("shader.language = AIR\n"), ShaderLanguage::Air);
+    assert_eq!(language("shader.language = msl\n"), ShaderLanguage::Msl);
+    assert_eq!(
+        language("shader.language = air\nshader.language = spirv\n"),
+        ShaderLanguage::Air,
+        "an unknown language keeps what was set"
     );
 }
 

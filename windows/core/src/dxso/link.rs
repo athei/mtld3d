@@ -58,7 +58,9 @@ impl Semantic {
         ((self.usage as u8) << 4) | self.index
     }
 
-    const fn from_code(code: u8) -> Self {
+    /// The semantic of a code; every usage past the last one is the last one.
+    #[must_use]
+    pub const fn from_code(code: u8) -> Self {
         let usage = match code >> 4 {
             0 => DeclUsage::Position,
             1 => DeclUsage::BlendWeight,

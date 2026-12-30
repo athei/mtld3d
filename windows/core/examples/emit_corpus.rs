@@ -1,5 +1,7 @@
 //! Time DXSO parsing and MSL emission over shader corpora on the host, without Wine.
 //!
+//! MSL only: `shader.language = air` is not measured here.
+//!
 //! Usage: `emit_corpus [--iters N] [--metrics DIR] [mtld3d_shaders.bin ...]`, which
 //! `make bench-host` runs with the production profile.
 //!
@@ -11,8 +13,7 @@
 //! Every shader takes the entry-point name the layer gives its stage, so the
 //! MSL sizes change only when the emitted code does. Each cache file named
 //! on the command line adds a corpus named after its directory, holding every
-//! programmable record; fixed-function records keep no emission inputs on disk,
-//! so a cache contributes only its programmable half.
+//! shader record. The AIR emitter is timed by `air_parity emit`.
 //!
 //! A cache that is not an mtld3d shader cache, or whose container format this
 //! build does not read (a stale cache next to a game install is normal), is
@@ -23,15 +24,15 @@
 //! pass's per-shader time is its wall time over the shader count. The median
 //! and the minimum over the passes are reported (the median of an even pass
 //! count is the mean of the two middle passes). `parse` is `dxso::parse` of the
-//! tokens. What the second time covers depends on the corpus, and its metric is
-//! named for it:
+//! tokens, over the programmable shaders alone. What the second time covers
+//! depends on the corpus, and its metric is named for it:
 //!
 //! - `emit` in the synthetic corpora is emission alone: the fixed-function
 //!   emitters for a key, and the programmable emitters over a program parsed
 //!   beforehand.
-//! - `parse_emit` in a cache corpus is `ShaderSource::emit`, the call the layer
-//!   makes to rebuild a cached shader, which reparses the tokens before it
-//!   emits, so it includes the `parse` time reported beside it.
+//! - `parse_emit` in a cache corpus is what a launch does with a record, which
+//!   parses the tokens of a program before it emits, so it includes the
+//!   `parse` time reported beside it.
 //!
 //! Without `--iters` the pass count is chosen so each measurement runs for at
 //! least 200 ms.
@@ -61,11 +62,8 @@ use std::{
 
 use mtld3d_core::{
     dxso::{self, DxsoProgram, FfPsKey, FfVsKey, VariantKey, VsSamplerKinds},
-    shader_cache::{
-        CACHE_FORMAT_VERSION, CacheEntry, SHADER_CACHE_SCHEMA_VERSION, SHADER_EMITTER_VERSION,
-        ShaderSource, read_header, read_records,
-    },
-    shader_key::CachedKind,
+    shader_cache::{CACHE_FORMAT_VERSION, CacheEntry, read_header, read_records},
+    shader_key::{CachedKind, input::ShaderInput},
 };
 use mtld3d_types::{
     D3DCMP_GREATEREQUAL, D3DDECLUSAGE_BLENDINDICES, D3DDECLUSAGE_COLOR, D3DDECLUSAGE_FOG,
@@ -160,7 +158,7 @@ enum Input {
         program: DxsoProgram,
         specialization: Specialization,
     },
-    /// A cache record, emitted through `ShaderSource::emit`, which reparses its tokens.
+    /// A cache record, whose tokens each emission parses.
     Record(CacheEntry),
 }
 
@@ -194,12 +192,10 @@ impl Shader {
         }
     }
 
-    /// A cached record, or `None` for one that keeps no emission inputs.
-    fn record(entry: CacheEntry) -> Option<Self> {
-        entry.source()?;
-        Some(Self {
+    const fn record(entry: CacheEntry) -> Self {
+        Self {
             input: Input::Record(entry),
-        })
+        }
     }
 
     fn kind(&self) -> CachedKind {
@@ -212,7 +208,7 @@ impl Shader {
                 CachedKind::from_programmable(major, header >> 16 == 0xFFFF)
                     .expect("synthetic shaders are SM1 to SM3")
             }
-            Input::Record(entry) => entry.kind,
+            Input::Record(entry) => entry.kind(),
         }
     }
 
@@ -220,7 +216,7 @@ impl Shader {
     fn tokens(&self) -> Option<&[u32]> {
         match &self.input {
             Input::Synthetic { tokens, .. } => Some(tokens),
-            Input::Record(entry) => entry.source().map(ShaderSource::tokens),
+            Input::Record(entry) => entry.input().program().map(AsRef::as_ref),
             Input::FfVs(_) | Input::FfPs(..) => None,
         }
     }
@@ -243,10 +239,7 @@ impl Shader {
                 Specialization::Pixel(variant) => dxso::emit_ps_programmable(program, *variant),
             }
             .map_err(|error| format!("MSL emission: {error:?}")),
-            Input::Record(record) => record
-                .source()
-                .ok_or_else(|| "record keeps no DXSO".to_owned())?
-                .emit(),
+            Input::Record(record) => ShaderInput::parse(record.input())?.emit_msl(),
         }
     }
 }
@@ -291,10 +284,6 @@ impl Corpus {
             }
         }
         corpus
-    }
-
-    fn is_programmable(&self) -> bool {
-        self.shaders.iter().any(|shader| shader.tokens().is_some())
     }
 
     /// The metric name of the second timing: whether its emit reparses the tokens.
@@ -383,7 +372,7 @@ fn main() -> ExitCode {
         profile: profile(),
     };
     println!(
-        "emit_corpus: layer {} arch {} profile {} emitter {SHADER_EMITTER_VERSION:016x}",
+        "emit_corpus: layer {} arch {} profile {}",
         meta.layer, meta.arch, meta.profile
     );
     println!(
@@ -517,14 +506,6 @@ fn load_cache(path: &Path, taken: &[Corpus]) -> Result<Option<Corpus>, String> {
         );
         return Ok(None);
     }
-    if header.shader_schema_version != SHADER_CACHE_SCHEMA_VERSION {
-        eprintln!(
-            "{}: shader schema {} (this build writes {SHADER_CACHE_SCHEMA_VERSION}); timing its \
-             retained DXSO anyway",
-            path.display(),
-            header.shader_schema_version
-        );
-    }
     let records = read_records(&bytes);
     if records.valid_len() < bytes.len() {
         println!(
@@ -535,13 +516,8 @@ fn load_cache(path: &Path, taken: &[Corpus]) -> Result<Option<Corpus>, String> {
         );
     }
     let records = records.shaders;
-    let total = records.len();
-    let shaders: Vec<Shader> = records.into_iter().filter_map(Shader::record).collect();
-    println!(
-        "{}: {total} shader records, {} with retained DXSO",
-        path.display(),
-        shaders.len()
-    );
+    let shaders: Vec<Shader> = records.into_iter().map(Shader::record).collect();
+    println!("{}: {} shader records", path.display(), shaders.len());
     Ok(Some(Corpus::new(corpus_name(path, taken), shaders)))
 }
 
@@ -565,9 +541,10 @@ fn corpus_name(path: &Path, taken: &[Corpus]) -> String {
 }
 
 fn measure(corpus: &Corpus, iters: Option<u32>) -> Report {
-    let parse = corpus.is_programmable().then(|| {
-        time(corpus.shaders.len(), iters, || {
-            for tokens in corpus.shaders.iter().filter_map(Shader::tokens) {
+    let programs: Vec<&[u32]> = corpus.shaders.iter().filter_map(Shader::tokens).collect();
+    let parse = (!programs.is_empty()).then(|| {
+        time(programs.len(), iters, || {
+            for tokens in &programs {
                 // Every kept shader emitted, so its tokens parse.
                 let _ = black_box(dxso::parse(black_box(tokens)));
             }
@@ -636,9 +613,6 @@ fn write_metrics(
     line(format_args!(
         "meta {bench} debug_assertions {}",
         if cfg!(debug_assertions) { "on" } else { "off" }
-    ));
-    line(format_args!(
-        "meta {bench} emitter {SHADER_EMITTER_VERSION:016x}"
     ));
     if emit == "parse_emit" {
         // A cache corpus, not one of the synthetic ones every build writes.

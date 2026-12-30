@@ -18,7 +18,6 @@ pub use shader_source::{
     PsSourcePtr, PsSourceView, ShaderSourceFlags, VsSource, VsSourcePtr, VsSourceView,
 };
 
-pub use crate::shader_key::{ps_source_disk_key_programmable, vs_source_disk_key_programmable};
 use crate::{
     depth_stencil_state::DepthStencilSnapshot,
     dxso::{FfPsKey, FfVsKey, TextureType, VariantKey, VsSamplerKinds},
@@ -26,7 +25,7 @@ use crate::{
     perf::PairShaderId,
     pipeline_state::StreamLayout,
     scratch::ScratchArena,
-    shader_key,
+    shader_key::input::ShaderInput,
     streams::{bound_stream_layout, layout_stride},
 };
 
@@ -787,14 +786,15 @@ impl VsKey {
                 clip_plane_count,
                 sampler_kinds,
                 ..
-            } => vs_source_disk_key_programmable(
-                *vs_id,
-                *provided_input_mask,
-                *clip_plane_count,
-                *sampler_kinds,
-            ),
-            Self::FixedFunction { ff, .. } => vs_source_disk_key_ff(ff),
+            } => ShaderInput::Vertex {
+                program: *vs_id,
+                provided_input_mask: *provided_input_mask,
+                clip_plane_count: *clip_plane_count,
+                sampler_kinds: *sampler_kinds,
+            },
+            Self::FixedFunction { ff, .. } => ShaderInput::FixedVertex(ff.clone()),
         }
+        .disk_key()
     }
 
     /// Type-erased identity for the perf module's per-pair stats and pass-shader dedup set.
@@ -815,11 +815,16 @@ impl PsKey {
     #[must_use]
     pub fn disk_key(&self) -> u64 {
         match self {
-            Self::Programmable { ps_id, variant } => {
-                ps_source_disk_key_programmable(*ps_id, *variant)
-            }
-            Self::FixedFunction { ff, variant } => ps_source_disk_key_ff(ff, *variant),
+            Self::Programmable { ps_id, variant } => ShaderInput::Pixel {
+                program: *ps_id,
+                variant: *variant,
+            },
+            Self::FixedFunction { ff, variant } => ShaderInput::FixedPixel {
+                key: ff.clone(),
+                variant: *variant,
+            },
         }
+        .disk_key()
     }
 
     #[must_use]
@@ -857,16 +862,6 @@ pub const fn null_texture_kind(ty: TextureType) -> NullTextureKind {
         TextureType::TextureCube => NullTextureKind::TextureCube,
         TextureType::Texture2D | TextureType::Unknown => NullTextureKind::Texture2D,
     }
-}
-
-#[must_use]
-pub fn vs_source_disk_key_ff(ff: &FfVsKey) -> u64 {
-    shader_key::ff_key_hash(ff)
-}
-
-#[must_use]
-pub fn ps_source_disk_key_ff(ff: &FfPsKey, variant: VariantKey) -> u64 {
-    shader_key::ff_key_hash(&(ff, variant))
 }
 
 /// The shader identity for one draw — the VS/PS sources + `variant`, which travel together.

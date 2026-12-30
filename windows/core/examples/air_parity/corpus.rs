@@ -1,109 +1,60 @@
 //! The shaders of a source that both emitters translate.
 //!
 //! A cache records the draws. Bytecode has none, so a pixel shader is taken
-//! with textures of every type and with projected stages. The keys of the
-//! fixed-function pipeline come from [`super::fixed`] and [`super::random`],
-//! since a cache keeps no key of it.
+//! with textures of every type and with projected stages. Keys of the
+//! fixed-function pipeline come from [`super::fixed`] and [`super::random`]
+//! too, for more of them than a cache has.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    hash::BuildHasher,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use mtld3d_core::{
     dxso::{
-        self, DxsoProgram, FfPsKey, FfVsKey, ShaderType, VariantFlags, VariantKey, VsSamplerKinds,
+        self, ShaderType, VariantKey, VsSamplerKinds,
         air::{AirError, Emitter, Metallib},
     },
-    shader_cache::{ShaderSource, read_records},
+    ids::ProgramId,
+    shader_cache::{CacheEntry, read_records},
+    shader_emit::ShaderProgram,
+    shader_key::input::ShaderInput,
 };
-use rustc_hash::FxBuildHasher;
 
 use super::{fixed, random};
 
 /// What both emitters make a shader from.
-pub enum Recipe {
-    Vertex {
-        program: DxsoProgram,
-        provided: u16,
-        clip_planes: u8,
-        kinds: VsSamplerKinds,
-    },
-    Pixel {
-        program: DxsoProgram,
-        variant: VariantKey,
-    },
-    FixedVertex(FfVsKey),
-    FixedPixel(FfPsKey, VariantKey),
-}
+pub type Recipe = ShaderInput<ShaderProgram>;
 
 /// One shader of a corpus.
 pub struct Shader {
-    /// The key of its record, or a hash, which names the shader in every listing.
+    /// The key of its record, which names the shader in every listing.
     pub key: u64,
     pub recipe: Recipe,
 }
 
 impl Shader {
-    fn new(source: &ShaderSource) -> Result<Self, String> {
-        let fields = source.specialization_fields();
-        let program =
-            dxso::parse(source.tokens()).map_err(|error| format!("parsing: {error:?}"))?;
-        let recipe = if fields
-            .iter()
-            .any(|(name, _)| *name == "provided_input_mask")
-        {
-            Recipe::Vertex {
-                program,
-                provided: field(&fields, "provided_input_mask"),
-                clip_planes: field(&fields, "clip_plane_count"),
-                kinds: VsSamplerKinds {
-                    volume_mask: field(&fields, "sampler_kinds.volume_mask"),
-                    cube_mask: field(&fields, "sampler_kinds.cube_mask"),
-                    lod_table: field::<u8>(&fields, "sampler_kinds.lod_table") != 0,
-                },
-            }
-        } else {
-            Recipe::Pixel {
-                program,
-                variant: variant(&fields),
-            }
-        };
-        let shader = Self::of(recipe);
-        if shader.key != source.disk_key() {
-            return Err("this tool does not read every field of the record".to_owned());
-        }
-        Ok(shader)
-    }
-
-    /// A shader named by its cache key, or by a hash of its fixed-function key.
     fn of(recipe: Recipe) -> Self {
-        let key = match &recipe {
-            Recipe::Vertex {
-                program,
-                provided,
-                clip_planes,
-                kinds,
-            } => ShaderSource::vertex(program, *provided, *clip_planes, *kinds).disk_key(),
-            Recipe::Pixel { program, variant } => ShaderSource::pixel(program, *variant).disk_key(),
-            Recipe::FixedVertex(key) => FxBuildHasher.hash_one(key),
-            Recipe::FixedPixel(key, variant) => FxBuildHasher.hash_one((key, variant)),
-        };
+        let key = recipe.with_program(|program| program.id).disk_key();
         Self { key, recipe }
     }
 
     /// A shader of bytecode in the draws the module describes.
     fn all_of(tokens: &[u32]) -> Result<Vec<Self>, String> {
-        let parse = || dxso::parse(tokens).map_err(|error| format!("parsing: {error:?}"));
-        let program = parse()?;
-        if program.shader_type == ShaderType::Vertex {
+        let program = dxso::parse(tokens).map_err(|error| format!("parsing: {error:?}"))?;
+        let parsed = Arc::new(program);
+        let program = || ShaderProgram {
+            id: ProgramId::from_tokens(tokens),
+            parsed: Arc::clone(&parsed),
+        };
+        if parsed.shader_type == ShaderType::Vertex {
             return Ok(vec![Self::of(Recipe::Vertex {
-                program,
-                provided: u16::MAX,
-                clip_planes: 0,
-                kinds: VsSamplerKinds::default(),
+                program: program(),
+                provided_input_mask: u16::MAX,
+                clip_plane_count: 0,
+                sampler_kinds: VsSamplerKinds::default(),
             })]);
         }
         let plain = VariantKey::default();
@@ -123,14 +74,16 @@ impl Shader {
             },
         ];
         let shader = |variant| {
-            let program = parse()?;
-            Ok(Self::of(Recipe::Pixel { program, variant }))
+            Self::of(Recipe::Pixel {
+                program: program(),
+                variant,
+            })
         };
-        variants.into_iter().map(shader).collect()
+        Ok(variants.map(shader).into())
     }
 
     pub const fn is_vertex(&self) -> bool {
-        matches!(self.recipe, Recipe::Vertex { .. } | Recipe::FixedVertex(_))
+        self.recipe.is_vertex()
     }
 
     /// `vs` or `ps`.
@@ -143,9 +96,9 @@ impl Shader {
     /// Each has the default in the other stage.
     pub fn draw(&self) -> (VsSamplerKinds, VariantKey) {
         match &self.recipe {
-            Recipe::Vertex { kinds, .. } => (*kinds, VariantKey::default()),
+            Recipe::Vertex { sampler_kinds, .. } => (*sampler_kinds, VariantKey::default()),
             Recipe::FixedVertex(_) => Default::default(),
-            Recipe::Pixel { variant, .. } | Recipe::FixedPixel(_, variant) => {
+            Recipe::Pixel { variant, .. } | Recipe::FixedPixel { variant, .. } => {
                 (VsSamplerKinds::default(), *variant)
             }
         }
@@ -158,68 +111,14 @@ impl Shader {
     }
 
     pub fn air<'a>(&self, emitter: &'a mut Emitter) -> Result<Metallib<'a>, AirError> {
-        match &self.recipe {
-            Recipe::Vertex {
-                program,
-                provided,
-                clip_planes,
-                kinds,
-            } => emitter.vertex(program, *provided, *clip_planes, *kinds),
-            Recipe::Pixel { program, variant } => emitter.pixel(program, *variant),
-            Recipe::FixedVertex(key) => emitter.fixed_vertex(key),
-            Recipe::FixedPixel(key, variant) => emitter.fixed_pixel(key, *variant),
-        }
+        self.recipe.emit_air(emitter)
     }
 
     /// The source the MSL emitter writes for the same draw.
     pub fn msl(&self) -> String {
-        match &self.recipe {
-            Recipe::Vertex {
-                program,
-                provided,
-                clip_planes,
-                kinds,
-            } => dxso::emit_vs_programmable_with(program, *provided, *clip_planes, *kinds)
-                .expect("a shader of a cache has MSL"),
-            Recipe::Pixel { program, variant } => {
-                dxso::emit_ps_programmable(program, *variant).expect("a shader of a cache has MSL")
-            }
-            Recipe::FixedVertex(key) => dxso::emit_vs_ff(key),
-            Recipe::FixedPixel(key, variant) => dxso::emit_ps_ff(key, *variant),
-        }
-    }
-}
-
-fn field<T: TryFrom<u64>>(fields: &[(&'static str, u64)], name: &str) -> T {
-    fields
-        .iter()
-        .find(|(field, _)| *field == name)
-        .and_then(|&(_, value)| T::try_from(value).ok())
-        .unwrap_or_else(|| panic!("the record has no {name} of this width"))
-}
-
-fn variant(fields: &[(&'static str, u64)]) -> VariantKey {
-    let mut flags = VariantFlags::empty();
-    for (name, flag) in VariantFlags::all().iter_names() {
-        flags.set(flag, field::<u8>(fields, name) != 0);
-    }
-    VariantKey {
-        alpha_func: field(fields, "alpha_func"),
-        fog_mode: field(fields, "fog_mode"),
-        fog_table_mode: field(fields, "fog_table_mode"),
-        linked_input_mask: field(fields, "linked_input_mask"),
-        depth_sampler_mask: field(fields, "depth_sampler_mask"),
-        depth_fetch_mask: field(fields, "depth_fetch_mask"),
-        fetch4_mask: field(fields, "fetch4_mask"),
-        fetch4_alpha_mask: field(fields, "fetch4_alpha_mask"),
-        raw_depth_red_mask: field(fields, "raw_depth_red_mask"),
-        volume_sampler_mask: field(fields, "volume_sampler_mask"),
-        cube_sampler_mask: field(fields, "cube_sampler_mask"),
-        point_filter_mask: field(fields, "point_filter_mask"),
-        tt_projected_mask: field(fields, "tt_projected_mask"),
-        color_out_mask: field(fields, "color_out_mask"),
-        sample_mask: field(fields, "sample_mask"),
-        flags,
+        self.recipe
+            .emit_msl()
+            .expect("a shader of a corpus has MSL")
     }
 }
 
@@ -227,8 +126,10 @@ fn variant(fields: &[(&'static str, u64)]) -> VariantKey {
 fn cached(path: &Path) -> Result<Vec<Shader>, String> {
     let bytes = fs::read(path).map_err(|error| error.to_string())?;
     let records = read_records(&bytes);
-    let sources = records.shaders.iter().filter_map(|entry| entry.source());
-    sources.map(Shader::new).collect()
+    let inputs = records.shaders.iter().map(CacheEntry::input);
+    inputs
+        .map(|input| ShaderInput::parse(input).map(Shader::of))
+        .collect()
 }
 
 /// The shaders of a `.dxso` file, whose tokens are little-endian.
@@ -253,7 +154,7 @@ fn fixed_function(name: &str) -> Option<Vec<Shader>> {
     };
     let vertex = vertex.into_iter().map(Recipe::FixedVertex);
     let pixel = pixel.into_iter();
-    let recipes = vertex.chain(pixel.map(|(key, variant)| Recipe::FixedPixel(key, variant)));
+    let recipes = vertex.chain(pixel.map(|(key, variant)| Recipe::FixedPixel { key, variant }));
     Some(recipes.map(Shader::of).collect())
 }
 

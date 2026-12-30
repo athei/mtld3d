@@ -1,15 +1,13 @@
 //! Unit tests for the build counters and their burst debounce.
 //!
-//! `CompileBucket::from_sm_major` is pinned on both sides: majors 1/2/3 map to `Sm1`/`Sm2`/`Sm3`,
-//! anything else yields `None`. `format_summary` is checked against exact strings so the
-//! fixed-column layout stays stable across emits: all four buckets print with their VS and PS
-//! counts, zeros included, then the pipelines, the shared-body hits only when there are any, the
-//! key total and the bodies, and the asynchronous tail with its skip causes only when it has
-//! something to say. The `record*` methods round-trip through `poll_drain`, over two
-//! `CompileStats` at once too; a burst of pipelines alone, of skips alone and of shared-body hits
-//! alone each drains, and an idle encoder stays silent. Five tests walk `BurstTracker` through the
-//! zero state, arm, growth reset, fire and disarm. No test needs a lock: the counters are owned,
-//! not shared.
+//! `format_summary` is checked against exact strings so the fixed-column layout stays stable
+//! across emits: all four buckets print with their VS and PS counts, zeros included, then the
+//! pipelines, the shared-body hits only when there are any, the key total and the bodies, and the
+//! asynchronous tail with its skip causes only when it has something to say. The `record*`
+//! methods round-trip through `poll_drain`, over two `CompileStats` at once too; a burst of
+//! pipelines alone, of skips alone and of shared-body hits alone each drains, and an idle encoder
+//! stays silent. Five tests walk `BurstTracker` through the zero state, arm, growth reset, fire
+//! and disarm. No test needs a lock: the counters are owned, not shared.
 
 use super::*;
 
@@ -49,20 +47,6 @@ fn drain(stats: &mut CompileStats, start: u64) -> Snapshot {
     stats
         .poll_drain(start + IDLE + 1, IDLE)
         .expect("burst idle long enough to emit")
-}
-
-#[test]
-fn from_sm_major_maps_valid_versions() {
-    assert_eq!(CompileBucket::from_sm_major(1), Some(CompileBucket::Sm1));
-    assert_eq!(CompileBucket::from_sm_major(2), Some(CompileBucket::Sm2));
-    assert_eq!(CompileBucket::from_sm_major(3), Some(CompileBucket::Sm3));
-}
-
-#[test]
-fn from_sm_major_rejects_out_of_range() {
-    assert_eq!(CompileBucket::from_sm_major(0), None);
-    assert_eq!(CompileBucket::from_sm_major(4), None);
-    assert_eq!(CompileBucket::from_sm_major(255), None);
 }
 
 #[test]
@@ -373,4 +357,23 @@ fn burst_tracker_disarms_after_emit() {
     // Subsequent burst arms freshly.
     assert!(!t.poll(1, 3000, 1000));
     assert!(t.poll(1, 4500, 1000));
+}
+
+/// A refusal of AIR is a burst of its own, and the line names it only when there was one.
+#[test]
+fn fallbacks_to_msl_print_only_when_nonzero() {
+    let mut stats = CompileStats::new();
+    stats.record_shader_fallback();
+    stats.record_shader_fallback();
+    stats.record_pipeline_fallback();
+    let snap = drain(&mut stats, 100);
+    assert_eq!(
+        format_summary(&snap, "compiled", 4, 2),
+        "shaders:    0 compiled in    0ms (FF:   0 VS   0 PS, SM1:   0 VS   0 PS, \
+         SM2:   0 VS   0 PS, SM3:   0 VS   0 PS,    0 pipelines, \
+         2 shaders and 1 pipelines from MSL after a refusal of AIR,     4 shaders total,     2 bodies)"
+    );
+    stats.record_pipeline();
+    let snap = drain(&mut stats, 5000);
+    assert!(!format_summary(&snap, "compiled", 4, 2).contains("refusal"));
 }

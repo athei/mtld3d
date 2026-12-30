@@ -1408,10 +1408,8 @@ fn remove_option_variables(command: &mut Command, inherited: impl IntoIterator<I
 /// The `MTLD3D_CONFIG` a subtest runs under.
 ///
 /// `shaderCache.enable=false`: disable the persistent on-disk shader cache
-/// (`mtld3d_shaders.bin`) for every conformance run so the DLL compiles
-/// shaders fresh each run — a change to the shader translator (or a
-/// `SHADER_CACHE_SCHEMA` bump) is always reflected without having to delete a
-/// stale cache by hand.
+/// (`mtld3d_shaders.bin`) for every conformance run, so a check compiles its
+/// shaders on first use whatever an earlier run recorded.
 ///
 /// `shader.asyncCompile=false`: a draw whose shader or pipeline is still
 /// building is kept in its frame, whose submission waits for the build,

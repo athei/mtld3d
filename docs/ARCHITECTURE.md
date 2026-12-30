@@ -114,7 +114,7 @@ Two Cargo workspaces, one per target platform: `windows/` builds the PE side as 
 | `mtld3d-conformance`| `unix/`    | the conformance runner                                 |
 | `mtld3d-lock-memory`| `unix/`    | rlib with the C++ `heap.cc`, linked into the native `libd3d9.dylib` only |
 
-`mtld3d-core` holds every platform-independent helper (DXSO to MSL emission, the render-pass state machine, the slab allocator, format / FVF / vertex-decl / dirty-rect math, fixed-function state) and compiles for the macOS host as well as PE, so `cargo test -p mtld3d-core --target aarch64-apple-darwin` runs its unit tests natively instead of through Wine.
+`mtld3d-core` holds every platform-independent helper (DXSO to MSL and AIR emission, the render-pass state machine, the slab allocator, format / FVF / vertex-decl / dirty-rect math, fixed-function state) and compiles for the macOS host as well as PE, so `cargo test -p mtld3d-core --target aarch64-apple-darwin` runs its unit tests natively instead of through Wine.
 
 `mtld3d-shared` is the crate every linkage unit depends on, primarily for the PE/Unix wire format: the fixed frame records (`command_header`, `encoder_wire`, `encoder_protocol`), the `Thunks` enum, param structs and typed `mtl::` wire values. It also defines the `Command` struct the native encoder builds for the submit thread, which does not cross the boundary. Pure data and pure-Rust helpers only, no FFI and no `#[link]`, so both workspaces can depend on it cleanly. There are two Windows-only exceptions: the Win32 FFI that maps the crash breadcrumb's file under `cfg(mtld3d_crumb)` (`unix/shared/src/crumb.rs`), and the symbols of MSVC's static CRT that the PE images need and llvm-mingw's CRT lacks (the `type_info` vtable, `_fltused`, `_tls_array` and `_chkstk`), which live here because this is the one crate every PE image builds (`unix/shared/src/msvc_crt.rs`). The internal crates are path dependencies and are not published to crates.io.
 
@@ -300,9 +300,19 @@ A window under `present.clock` is paced by a clock on the unix side instead (`me
 
 **The frame-latency bound.** At the end of `Present(k)`, once the frame is admitted, the API thread makes sure frame `k - L` has finished, `L` being the device's maximum frame latency: what an extended device's `SetMaximumFrameLatency` set (1 to 30), 3 until then and on a plain device, and `present.maxFrameLatency` in place of either when it names a number (`mtld3d_core::frame_latency`). So at most `L` presented frames are outstanding, however deep the native pipeline is. A frame is named by the sequence of its present-bearing submission, and it finishes when its draw command buffer has ended (the draw counter, exact as "Retirement counters are exact" says, so its mid-frame flushes are covered) and, when its present waits for the display, once that present was shown or discarded. A present is paced when the attachment carries a minimum present duration (vsync, a divided interval, a fullscreen mode's rate or `present.maxFps`): into a shown window it waits for the display, into a hidden or covered one for the presenter's hold described above, and into a visible window that displays nothing for that hold and then the display. A window under `present.clock` is paced at the clock's period, and its present finishes at its tick, before the display shows it; the draw counter still has to reach the frame. An `IMMEDIATE` present without a frame cap counts GPU completion alone. The submit thread notes every submission on the device's `FrameSignal` (`metal/frame_signal.rs`) before its draw buffer commits, and a paced present gets a mark that its packet carries and that the presenter moves into the drawable's presented handler; dropping the mark resolves it, so a packet the presenter drops and a handler Metal releases without calling both end it. The signal publishes into a PE-owned counter the sequence below which nothing paced is outstanding, so the API thread decides from two atomic loads, and a CPU-bound game, whose frame `k - L` finished long before, never crosses. Otherwise `Present` crosses with `EncoderControl::AwaitFrame`, which the native side serves on the calling thread rather than the encoder's, waiting on the signal's condition variable. Every event that can end the wait wakes it: a draw buffer's completion handler, a submission that failed on the CPU, a paced present resolving, a `Reset`, which releases the paced presents once it has drained presentation, a present the presenter drops because no drawable came, which releases every paced present still owed (the compositor is not handing this layer drawables, so the committed ones may not be shown for as long), a present it drops because the window is covered, which releases the paced presents at or below it (the ones committed while the window was shown) and leaves the ones behind it to their holds, an encoder failure or a rejected frame, which end the signal, and teardown (the presenter's stop and the encoder's destruction), which ends it too and stops every later write into the PE counter. Once the frame's GPU work has finished, the wait for its paced present lasts at most the layer's drawable timeout of one second (`PACED_PRESENT_CAP`), or three of the display's minimum present durations when that is longer (a `present.maxFps` of a few hertz), logged once when it fires; the presents it gave up on are released, so the next `Present` does not wait for them again. The wait holds the API lock, as the `Present` backpressure does; it never runs inside a barrier, and no thread the frame depends on takes the API lock, so it adds no cycle. A parked presenter (`debug.presentGateFile`) keeps a paced frame unfinished, and with it the `Present` that waits for that frame.
 
-Four native compile workers (`mtld3d-compile`, per device, `encoder/compile.rs`) build the shader libraries and render pipelines a draw names for the first time. The encoder keeps the part of a miss that has to be answered at once: the probe of the source-keyed index, the content key, the warm-cache bridge that answers from what prewarm built, and the enqueue, which records the build as pending under its job's ticket in a map of its own, apart from the source-keyed indices, so a draw whose library is built probes exactly what it did before builds went to workers. A worker does the rest: the MSL emission (from an `Arc` of the parsed program, or its own copy of the fixed-function key), direct native `CompileShaderLibrary` or `CreateRenderPipeline` backend call, and the cache append through `CacheWriter`, whose sidecar lock serializes it against every other writer. Its result comes back over a channel and the encoder installs it, bookkeeping only, at `begin_frame` and when a draw's probe finds a build in flight, before it decides; an append that failed latches the cache off there. Whether a job appends is decided when it is queued, so jobs queued before a failure still append afterwards, and each failure after the first is absorbed without another warning. Each worker uses the platform default native thread stack and owns its temporary allocations. Startup prewarm and its bounded compilation workers also run on Unix. The PE creation path resolves the cache path once per device, in the directory `shaderCache.dir` names or beside the executable, and passes its native path to the device runtime. Native logs write through the native logger; these workers do not use the PE logging queue.
+Four native compile workers (`mtld3d-compile`, per device, `encoder/compile.rs`) build the shader libraries and render pipelines a draw names for the first time. The encoder keeps the part of a miss that has to be answered at once: the probe of the source-keyed index, the content key, the warm-cache bridge that answers from what prewarm built, and the enqueue, which records the build as pending under its job's ticket in a map of its own, apart from the source-keyed indices, so a draw whose library is built probes exactly what it did before builds went to workers. A worker does the rest: the emission with an emitter of its own, in the language `shader.language` names (from an `Arc` of the parsed program, or its own copy of the fixed-function key), direct native `CompileShaderLibrary` or `CreateRenderPipeline` backend call through `shader_build.rs`, and the cache append through `CacheWriter`, whose sidecar lock serializes it against every other writer. Its result comes back over a channel and the encoder installs it, bookkeeping only, at `begin_frame` and when a draw's probe finds a build in flight, before it decides; an append that failed latches the cache off there. Whether a job appends is decided when it is queued, so jobs queued before a failure still append afterwards, and each failure after the first is absorbed without another warning. Each worker uses the platform default native thread stack and owns its temporary allocations. Startup prewarm and its bounded compilation workers also run on Unix. The PE creation path resolves the cache path once per device, in the directory `shaderCache.dir` names or beside the executable, and passes its native path to the device runtime. Native logs write through the native logger; these workers do not use the PE logging queue.
 
-A library is built once per shader body, the MSL a key emits, however many shader keys emit it. Every entry point is `mtld3d_vs` or `mtld3d_ps`, so keys whose shaders emit the same text emit the same MSL: a key can hash state the text does not read, and two programs can differ only in tokens the parser skips, such as comments. A worker hashes the MSL it emitted (`BodyId`, xxh3) and claims the body in the encoder's `BodyTable` (`mtld3d_core::async_compile::bodies`), which the encoder shares with its workers through an `Arc`. A body built before answers with its handles and the key routes to them without a compile; a body another thread is building makes the claim wait for that build, which waits for no other thread, so the wait ends; only a new body compiles. The table is touched only on a library miss, never on the draw path. A body is its id and its byte length, without a text compare: a second text of another length under one id builds apart, owned by the table all the same, and logs once. The table owns every library and function it holds. `lib_cache`, the source-keyed indices and the pre-warm's per-record list are routes to those handles that own nothing; teardown destroys from the table alone, after the workers joined, and the reset cleanup forgets the table's failed bodies with the indices' failed keys. Every key that reaches handles, built or shared, appends its own record to the cache file, after the body is published to waiting claims. Pipeline keys hold the function handles, so keys of one body build one pipeline, and a key that shares a body appends no pipeline recipe of its own when its pipeline key matches one already built. The pre-warm hashes the records' MSL after regenerating it, compiles each body once, routes every record to its body, and hands the built bodies to the encoder, which adopts them into its table at ingest; a body whose pre-warm build failed is not adopted, so a live miss tries it again.
+A library is built once per shader body, the code a key emits, however many shader keys emit it. Every entry point is `mtld3d_vs` or `mtld3d_ps`, so keys whose shaders do the same work emit the same code: a key can hash state the code does not read, and two programs can differ only in tokens the parser skips, such as comments. A worker hashes the code it emitted (`BodyId`, the 128-bit xxh3 and the language, so an MSL body and an AIR body never share an id) and claims the body in the encoder's `BodyTable` (`mtld3d_core::async_compile::bodies`), which the encoder shares with its workers through an `Arc`. A body built before answers with its handles and the key routes to them without a compile; a body another thread is building makes the claim wait for that build, which waits for no other thread, so the wait ends; only a new body compiles. The table is touched only on a library miss, never on the draw path. A body is its id and its byte length, without a compare of the code: a second body of another length under one id builds apart, owned by the table all the same, and logs once. The table owns every library and function it holds. `lib_cache`, the source-keyed indices and the pre-warm's per-record list are routes to those handles that own nothing; teardown destroys from the table alone, after the workers joined, and the reset cleanup forgets the table's failed bodies with the indices' failed keys. Every key that reaches handles, built or shared, appends its own record to the cache file, after the body is published to waiting claims. Pipeline keys hold the function handles, so keys of one body build one pipeline, and a key that shares a body appends no pipeline recipe of its own when its pipeline key matches one already built. The pre-warm emits every record in the same language, hashes the code, compiles each body once into a table of its own, routes every record to its body, and hands the table to the encoder, which absorbs it at ingest; a body whose pre-warm build failed is not taken over, so a live miss tries it again.
+
+With `shader.language = air` a library loads from a metallib through `newLibraryWithData:` instead of compiling from text. AIR can be refused in three places, and each has an MSL form behind it (`mtld3d_core::shader_emit::fallback`, used by the workers and by the pre-warm through `shader_build.rs`):
+
+| Refused by | What is built instead | What changes for other draws |
+| --- | --- | --- |
+| The emitter | The MSL library of the shader | The shader key routes to it, so every pipeline of the shader uses it |
+| Metal, loading the library | The same | The same |
+| Metal, building the pipeline | That pipeline with the MSL pixel function and, if that is refused too, with both MSL functions | Nothing: both shader keys keep their AIR libraries |
+
+A pipeline built this way is cached under the key of the AIR functions the draw names, so no stage of another language enters a key, and the MSL libraries belong to the body table. The pixel function goes first because the AIR vertex function then keeps computing the position every other pass of that shader computes. A pass that tests for equal depth against another language's vertex function depends on both computing the same bits; `a_vertex_shader_computes_one_position_in_both_languages` checks that. Nothing about a refusal is stored on disk, so the next launch tries AIR again. The log names shader and reason once, a pipeline refused in both languages with the reason of each, and the counts are in the compile summary line and in the PERF rows.
 
 Before a draw's resolve reaches a cache, the encoder answers it from three memos
 of the draws before it. `StageLibraries` (`encoder/compile/libraries.rs`) keeps
@@ -1283,7 +1293,7 @@ How a present is timed decides direct-to-display as well. On an M5 Max with macO
 
 Every `MTLDevice.new*…`, `MTLCommandQueue.commandBuffer()`, `MTLCommandBuffer.{render,blit}CommandEncoder*`, and per-stage descriptor that produces a Metal-side state object must get a `setLabel:` call before it's handed back across the boundary or used. Strings start with `mtld3d-` followed by the role and an identifying suffix — `mtld3d-tex-{tex_id:#x}`, `mtld3d-vbib-{buffer_id:#x}`, `mtld3d-frame-{submit_seq:#x}`, `mtld3d-pass-{idx}`, `mtld3d-samp-{key:#x}`, `mtld3d-backbuffer`, `mtld3d-depth`, `mtld3d-readback`, `mtld3d-mipgen`, …
 
-A shader library and its function carry the label of their body, `mtld3d-vs-{body:016x}` or `mtld3d-ps-{body:016x}` (`BodyId::label`), since every function is named `mtld3d_vs` or `mtld3d_ps` and one library serves every key of its body. A render pipeline's label is its two function labels joined by ` + `, followed by ` no-color` for a pipeline without a colour output and ` mrt=…` for extra colour targets.
+A shader library and its function carry the label of their body, `mtld3d-vs-{hash:032x}` or `mtld3d-ps-{hash:032x}`, with `air-` before the hash of an AIR body (`BodyId::label`), since every function is named `mtld3d_vs` or `mtld3d_ps` and one library serves every key of its body. A render pipeline's label is its two function labels joined by ` + `, followed by ` no-color` for a pipeline without a colour output and ` mrt=…` for extra colour targets.
 
 Xcode GPU frame captures, Metal validation logs, and the Metal HUD display these labels everywhere they show a Metal object. Without them every handle shows up as `Buffer (8KB)` / `RenderCommandEncoder` / `Texture (BGRA8 1024×1024)`, which makes any handle-recycle / cross-device-alias / contention investigation start with "and which one is this?". With them the mapping back to a mtld3d-side identity (`TextureId` / `BufferId` / `submit_seq` / pass index / packed-bits state key) is one column in the resource browser.
 
@@ -1316,7 +1326,7 @@ Every crate logs via `log` + `env_logger`. All targets sit under `mtld3d::*` and
 | `mtld3d::d3d9::caster`    | one row per unique shadow-caster pipeline state (trace)                  |
 | `mtld3d::d3d9::decal`     | the depth bias applied per (VS, PS) pair and depth state (trace)         |
 | `mtld3d::d3d9::mem_watch` | address-space watch: threshold warnings (warn), breakdown (debug)        |
-| `mtld3d::dxso`            | DXSO to MSL emitter (`trace` dumps the MSL)                              |
+| `mtld3d::dxso`            | Shader emitters (`trace` dumps MSL, and names AIR without its bytes)     |
 | `mtld3d::perf`            | 2-second averaged performance summary (`PERF=1` builds only)             |
 | `mtld3d::shim`            | Wine unix-call PE shim DLL                                               |
 | `mtld3d::unix`            | Metal-side `.so`                                                         |
@@ -1681,6 +1691,7 @@ in its row, and every family carries the suffixes its row names.
 | `unix_heap_bytes` | `unix heap`: what `mtld3d.so`'s snmalloc has committed and handed to its allocators, sampled at the summary with two atomic loads, the same figure the address-space watch reports for `d3d9.dll`. It is every Rust allocation of the native runtime, for every device of the process, and what its per-thread caches keep for reuse. What the system frameworks allocate through `malloc`, Metal's libraries and pipeline states among them, is not in it, so a footprint that grows while this stays flat grew in Wine, the translator, the game, the frameworks or the driver. |
 | `malloc_in_use_bytes` | `malloc`: the bytes in use in every `malloc` zone of the process (`malloc_zone_statistics` with a null zone), sampled at the summary. It is the whole process's `malloc`, not this layer's: Wine's unix side and every system framework allocate there, and so do the Objective-C and Metal objects the frameworks create for this layer, so most of the host memory of a pipeline or shader library in the encoder's caches lands here rather than in `unix_heap_bytes`. The footprint less this figure is mostly mapped memory: `unix_heap_bytes` (snmalloc maps its own memory rather than calling `malloc`), the translator, Wine's virtual memory (the 32-bit game's address space included) and the driver's IOKit mappings. The read takes each zone's lock in turn on the encoder thread once per window: 10 to 25 microseconds with about 100 MB in use, about 160 microseconds on the first call, as measured on an x86_64 Wine and not re-measured on the arm64 Wine. |
 | `comp_<x>_ms`, `_peak_ms`, `comp_<x>_calls_total`, `comp_<x>_failed_total` | The `Compilation` rows: `vs_miss`, `ps_miss`, `emit_vs`, `emit_ps`, `shader_setup`, `metal_library`, `function_lookup`, `shader_cache_persist`, `pso_primary`, `pso_sibling`, `pso_setup`, `pso_build`, `pso_cache_persist`, `depth_state`; and `resolve_remainder`, `pipeline_remainder` with `_ms` and `_peak_ms` only, since they are computed rather than counted. Written in every window, idle or not. |
+| `comp_msl_fallback_shaders_total`, `comp_msl_fallback_pipelines_total` | Shader keys and pipelines built from MSL because their AIR was refused; zero under `shader.language = msl` |
 | `comp_async_skipped_draws_total`, `comp_async_skipped_draws_library_total`, `comp_async_skipped_draws_pipeline_total`, `comp_async_pending_peak_count`, `comp_async_installs_total`, `comp_async_latency_avg_ms`, `comp_async_latency_peak_ms` | The first `async:` row: skipped draws, then those waiting on a library and those waiting on a pipeline, most builds in flight, installs, and the average and longest enqueue-to-install latency. |
 | `comp_async_deferred_draws_total`, `comp_async_urgent_waits_total`, `comp_async_urgent_wait_ms`, `comp_async_stolen_total`, `comp_async_misses_total`, `comp_async_miss_ms` | The second `async:` row: deferred draws, urgent waits and their time, stolen jobs, misses and the encoder time they cost. Unlike that row, which prints the wait as a window total and the miss cost per miss, both `_ms` keys are per-frame averages. |
 
@@ -1727,8 +1738,9 @@ changing pool limits.
 ### Shader and pipeline attribution
 
 The same PERF summary appends cold-work accounting from
-`windows/core/src/perf/compilation.rs`. VS and PS library misses include MSL
-emission, native preparation, Metal library compilation, entry-point lookup,
+`windows/core/src/perf/compilation.rs`. VS and PS library misses include
+emission, native preparation, the Metal library build (a compile of MSL or a
+load of AIR), entry-point lookup,
 and cache compression/write. Primary and no-color sibling PSO misses include
 native descriptor preparation, the Metal PSO build, and recipe
 compression/write. These are measured where the build ran, on a compile
@@ -1750,7 +1762,9 @@ minus failures. Nested rows overlap their parent totals and must not be added
 to them. Resolve and pipeline remainders subtract measured children on each
 submission before taking a window maximum. They include cache lookup,
 bookkeeping, thunk overhead, and telemetry overhead; they are not a separate
-Metal compilation phase.
+Metal compilation phase. The row `MSL after a refusal of AIR` counts the shader
+keys and the pipelines built from MSL under `shader.language = air` and is
+absent when there are none.
 
 Each two-second window retains at most five individual operations taking at
 least 2 ms. Parent totals do not compete with their children for these slots.
@@ -1784,16 +1798,16 @@ shaders:   42 compiled in 1224ms (FF:   4 VS   8 PS, SM1:   0 VS   0 PS, SM2:  1
   parentheses split it by bucket and stage. The time is that of the libraries
   compiled, emission and compile; a key served by a library already built
   counts in its bucket and adds no time. In the pre-warm line the time is
-  compile time alone: the pre-warm builds from the cached MSL, and MSL it
-  regenerates first is not timed.
+  compile time alone: the pre-warm emits every record first and gives that
+  time in its own line.
 - `pipelines` counts the render pipelines built, primaries and no-color
   siblings alike. Their build time is not in the line.
 - `N shaders shared a library` follows the pipelines when keys of the leading
   count were served by a library already built from the same body, and is
   left out at zero.
 - `shaders total` is every shader key the device holds a library for, and
-  `bodies` the libraries the device's body table holds, collision builds
-  included. In the pre-warm line it is the libraries the pre-warm built.
+  `bodies` the libraries those keys use, collision builds included. The
+  MSL libraries that only a refused pipeline uses are in neither count.
 - The tail after the parentheses prints once a library was built with no
   draw waiting or a draw was skipped, and splits the skipped draws by what
   they waited on.
@@ -1802,7 +1816,8 @@ A burst that only builds pipelines or only skips draws prints too, and the
 first skipped draw logs one info line, so no draw is left out silently. The
 pre-warm logs the same line with `pre-warmed` for `compiled`, followed by its
 own `shader_cache: pre-warmed N render pipelines` line, which also gives the
-no-color mappings, the startup time and whether the pre-warm was cancelled.
+no-color mappings, the startup time, how much of it went into emitting the
+shaders, and whether the pre-warm was cancelled.
 
 Native phase durations cross the PE/Unix boundary as nanoseconds in fixed
 `repr(C)` output fields, including on failure. Unreached or disabled phases
@@ -1810,11 +1825,11 @@ are zero. `NanosSetTimer` measures each duration in its owning runtime; raw PE
 and native ticks are never subtracted.
 Collection and slow-event storage also compile out. The prewarm thread recreates
 the shader libraries, one per distinct body however many records share it,
-and the recorded render pipelines. Native creation
-uses device-local batches capped at eight callers, including the coordinator,
-and further limited by available CPUs and batch length. Regeneration and cache
-appends stay serial. The library batch completes before dependent PSOs are
-admitted, with one attempt per resolved PSO key in that startup. A failed worker
+and the recorded render pipelines. Emission and native creation run in
+device-local batches capped at eight callers, including the coordinator,
+and further limited by available CPUs and batch length. Each batch completes
+before the next one starts: emission, then libraries, then the PSOs that need
+them, with one attempt per resolved PSO key in that startup. A failed worker
 spawn reduces concurrency without dropping jobs. Cancellation stops new job
 admission and waits for admitted calls before device cleanup; other devices keep
 their own workers and stop flags. The encoder
@@ -1829,18 +1844,42 @@ creations and never falls when one is released, so it rises by one set per
 device recreation although no pipeline outlives its device; the per-encoder
 `pipelines=` cache size in the `PERF=1` summary is the live count.
 The prewarm thread logs startup compilation totals separately, plus elapsed startup time including cache I/O
-and compaction. Shader identities and pipeline recipes share the translation
-schema, while the container format has its own version. Each shader record also
-carries a source-derived MSL emitter fingerprint. Programmable records retain
-DXSO and the complete VS/PS specialization inputs; prewarm reparses them and
-regenerates stale MSL before compiling libraries and dependent pipelines.
-Regenerated records are appended before compaction and take precedence over
-stale duplicates. Failed regeneration keeps the source for a later retry.
-Fixed-function records have no retained source, so stale entries and their
-dependent pipeline recipes are discarded. A stable sidecar lock
+and compaction, with the emission of the records as its `emit_vs` and
+`emit_ps` rows. A stable sidecar lock
 serializes reads, append operations and compaction; startup removes unreadable
 tails under that lock before another process can append behind them.
 Explicit `PERF=0` also overrides an inherited `MTLD3D_PERF` environment variable.
+
+### The shader cache file
+
+`mtld3d_shaders.bin` holds what each shader is emitted from, never emitted
+code. A programmable record is the DXSO tokens and the specialization inputs, a
+fixed-function record is its key, a pixel record of either kind carries its
+`VariantKey` as well, and a pipeline recipe names two shader records and holds
+the pipeline state (`mtld3d_core::shader_cache`). Every launch emits every
+record, so a change to an emitter needs no change to the file.
+
+The header has one version, `CACHE_FORMAT_VERSION`, for the layout of the
+container: the header, the chunk framing and the field framing. A file of
+another version is wiped. What a record holds has no version, because its
+fields are tagged (`mtld3d_core::tagged`, the tags in
+`mtld3d_core::shader_key::fields` and `shader_cache/recipe.rs`):
+
+- A field has a permanent tag. A tag is never given to another field, not even
+  after its field is gone.
+- A field at its default is left out, and a missing field reads as its default.
+- The record's key is the hash of this encoding, so a new field whose default
+  means what the shader did without it changes neither the stored records nor
+  their keys, and the recipes that name them stay valid.
+- A record with a tag the build does not know is dropped alone, and so are the
+  recipes that name it, with one log line. The next compaction leaves them out
+  of the file, so an older build that opens a newer file loses the newer
+  records and keeps the rest.
+
+The tagged encoding is computed for a library miss, a pipeline miss and a
+deferred draw. A draw that finds its library and pipeline uses the in-memory
+keys and never encodes. A record that does not emit logs one warning and stays
+in the file, since another build may emit it.
 
 ### Don't hand-roll `rdtsc()` brackets — use `perf::ApiTimer` / `CycleSetTimer` / `CycleAddTimer`
 
@@ -1870,9 +1909,9 @@ The two legitimate raw-`rdtsc()` use cases are (a) inside `mtld3d-core::perf` �
 Four off-by-default knobs answer "which shader on which RT produced the bad pixels":
 
 1. **Pass × shader correlation log** — `RUST_LOG=mtld3d::d3d9=debug`. One `debug!` line per unique `(RT size, VS, PS)` triple; shaders tagged `prog 0x…` (content-hash, stable across runs) or `ff 0x…`. Implementation: `FrameEncoder::maybe_log_pass_shader` from `draw::emit_draw`.
-2. **MSL dumps** — `RUST_LOG=mtld3d::dxso=trace`. Bracketed by `── VS MSL prog 0x… ──` / `── /VS MSL prog 0x… ──` (and PS).
+2. **MSL dumps** — `RUST_LOG=mtld3d::dxso=trace`. Bracketed by `── VS MSL prog 0x… ──` / `── /VS MSL prog 0x… ──` (and PS). With `shader.language = air` a shader gets one line with its body label and size instead, since a metallib is binary; set `msl` to read the text.
 3. **Raw DXSO bytecode dump** — `debug.bytecodeDumpDir = /tmp/mtld3d_shaders` in `mtld3d.conf`, or one-shot via `MTLD3D_CONFIG="debug.bytecodeDumpDir=/tmp/mtld3d_shaders"`. Writes raw LE `u32` token streams to `{vs|ps}_{id:x}.dxso` on `Create*Shader`. Idempotent per id.
-4. **Offline disassembler** — `cd windows && cargo run --example disasm --target aarch64-apple-darwin -- /tmp/mtld3d_shaders/ps_<id>.dxso`. Prints raw tokens, parsed IR (`{:#?}` on `DxsoProgram`), and emitted MSL. Host-only, no Wine.
+4. **Offline disassembler** — `cd windows && cargo run --example disasm --target aarch64-apple-darwin -- /tmp/mtld3d_shaders/ps_<id>.dxso`. Prints raw tokens, parsed IR (`{:#?}` on `DxsoProgram`), and emitted MSL, never AIR. Host-only, no Wine.
 
 Typical workflow:
 

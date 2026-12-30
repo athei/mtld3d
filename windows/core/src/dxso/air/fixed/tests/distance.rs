@@ -95,7 +95,7 @@ fn the_specular_alpha_supplies_the_factor() {
     }
 }
 
-/// A pretransformed vertex keeps that factor where its declaration has a fog element.
+/// A pretransformed vertex keeps that factor, or one, where its declaration has a fog element.
 #[test]
 fn a_fog_element_leaves_a_supplied_factor() {
     let mut inputs = vertex_at([0.0; 3]);
@@ -103,15 +103,16 @@ fn a_fog_element_leaves_a_supplied_factor() {
     inputs.set_attribute(COLORS + 1, [0.0, 0.0, 0.0, 0.375]);
     inputs.set_attribute(15, [0.625, 0.5, 0.25, 0.125]);
     inputs.set_attribute(POSITION, [64.0, 64.0, 0.5, 1.0]);
-    let mut key = plain(FfVsFlags::HAS_RHW | FfVsFlags::HAS_COLOR1);
-    // The code of FOG0.
-    key.passthrough[0] = decl_passthrough_code(11, 0).expect("an element that passes");
-    for (mode, expected) in [
-        (SUPPLIED, [0.375, 0.0, 0.0, 0.0]),
-        (0, [0.625, 0.5, 0.25, 0.125]),
+    for (mode, colors, expected) in [
+        (SUPPLIED, FfVsFlags::HAS_COLOR1, [0.375, 0.0, 0.0, 0.0]),
+        (SUPPLIED, FfVsFlags::empty(), [1.0; 4]),
+        (0, FfVsFlags::HAS_COLOR1, [0.625, 0.5, 0.25, 0.125]),
     ] {
+        let mut key = plain(FfVsFlags::HAS_RHW | colors);
+        // The code of FOG0.
+        key.passthrough[0] = decl_passthrough_code(11, 0).expect("an element that passes");
         key.fog_mode = mode;
-        let name = format!("fog element, mode {mode}");
+        let name = format!("fog element, mode {mode} {colors:?}");
         let Some(vertex) = vertex(&name, &key, &inputs) else {
             return;
         };

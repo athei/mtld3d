@@ -30,6 +30,22 @@ pub fn map<T: Sync, R: Send>(
     stop: &AtomicBool,
     work: impl Fn(&T) -> R + Sync,
 ) -> Vec<(usize, R)> {
+    map_with(items, stop, || (), |(), item| work(item))
+}
+
+/// [`map`] with a value of its own for each worker, which `start` makes on that worker.
+///
+/// For work that reuses buffers from job to job.
+///
+/// # Panics
+///
+/// As [`map`].
+pub fn map_with<T: Sync, S, R: Send>(
+    items: &[T],
+    stop: &AtomicBool,
+    start: impl Fn() -> S + Sync,
+    work: impl Fn(&mut S, &T) -> R + Sync,
+) -> Vec<(usize, R)> {
     let available = thread::available_parallelism().map_or_else(
         |error| {
             mtld3d_shared::log_once_warn!(
@@ -40,7 +56,7 @@ pub fn map<T: Sync, R: Send>(
         },
         std::num::NonZero::get,
     );
-    map_with_spawner(items, stop, available, &work, &mut NativeSpawner)
+    map_with_spawner(items, stop, available, &start, &work, &mut NativeSpawner)
 }
 
 trait Spawner {
@@ -69,11 +85,12 @@ impl Spawner for NativeSpawner {
     }
 }
 
-fn map_with_spawner<T: Sync, R: Send>(
+fn map_with_spawner<T: Sync, S, R: Send>(
     items: &[T],
     stop: &AtomicBool,
     available: usize,
-    work: &(impl Fn(&T) -> R + Sync),
+    start: &(impl Fn() -> S + Sync),
+    work: &(impl Fn(&mut S, &T) -> R + Sync),
     spawner: &mut impl Spawner,
 ) -> Vec<(usize, R)> {
     if items.is_empty() || stop.load(Ordering::Acquire) {
@@ -84,12 +101,13 @@ fn map_with_spawner<T: Sync, R: Send>(
     let results = Mutex::new(Vec::with_capacity(items.len()));
     let run = || {
         let mut completed = Vec::new();
+        let mut state = start();
         while !stop.load(Ordering::Acquire) {
             let index = next.fetch_add(1, Ordering::Relaxed);
             let Some(item) = items.get(index) else {
                 break;
             };
-            completed.push((index, work(item)));
+            completed.push((index, work(&mut state, item)));
         }
         results
             .lock()

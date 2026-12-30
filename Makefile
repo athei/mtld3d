@@ -1551,8 +1551,8 @@ stage: stage-build stage-tests
 	tar -cf $(STAGE_OUT) -C $(STAGE_DIR) $(STAGE_BUILD_DIRS) $(STAGE_TESTS_DIRS)
 
 # E2E test environment overrides (the global exports above target the game):
-#   - shaderCache.enable=false  — the on-disk cache would serve stale MSL across
-#     runs, and the suite's processes must not race it.
+#   - shaderCache.enable=false: a cache one run left would prewarm shaders the
+#     next one means to build live, and the suite's processes must not race it.
 #   - shader.asyncCompile=false: a draw whose build is in flight is kept in
 #     its frame, whose submission waits for the build, instead of being left
 #     out, so a test's first frame shows every draw it made. The builds still
@@ -2757,13 +2757,13 @@ clean-bench-ab:
 # The host emitter benchmark (NOT part of `make test` either):
 # `windows/core/examples/emit_corpus.rs` times DXSO parsing and MSL emission
 # and totals the size of the MSL, which is what Metal's compile time and so a
-# first-use stutter grows with. It always runs a synthetic fixed-function
+# first-use stutter grows with. It measures MSL only, not AIR. It always runs a synthetic fixed-function
 # corpus and a synthetic SM1-SM3 one; BENCH_CORPUS (above) adds each named
-# `mtld3d_shaders.bin`, whose programmable records keep their DXSO, as a
-# corpus of its own, staged under the `host` directory's `corpus`. Game
-# caches stay out of the tree, so this is how their shaders get measured. Like `test-unit` it builds
-# for this machine's own arch and needs no install and no Wine; like `bench` it
-# builds with the production profile unless PROD=0 asks for `release`. The
+# `mtld3d_shaders.bin`, whose records hold what their shaders are emitted
+# from, as a corpus of its own, staged under the `host` directory's `corpus`.
+# Game caches stay out of the tree, so this is how their shaders get measured.
+# Like `test-unit` it builds for this machine's own arch and needs no install
+# and no Wine; like `bench` it builds with the production profile unless PROD=0 asks for `release`. The
 # table goes to stdout, and each corpus writes `bench-host_emit_<corpus>.metrics`
 # into the `host` directory under LOG_DIR (default `.codex/evidence/bench`),
 # apart from the files `make bench` writes and deletes. `bench-host-build`
@@ -2786,8 +2786,8 @@ bench-host: bench-host-build
 # The shader cache inventory (no benchmark, no Wine): `make cache-inventory
 # CACHE='<path> <path>'` builds the host emitter as `bench-host-build` does,
 # in the default profile, and runs it with `--inventory`, which times nothing
-# and writes no file. Per cache it prints how many stored shader records hold
-# the same MSL body under different keys, how many pipeline recipes are left
+# and writes no file. Per cache it prints how many stored shader records emit
+# the same MSL body (MSL only, not AIR) under different keys, how many pipeline recipes are left
 # once recipes name their shaders by body, how many distinct pipeline keys
 # they build, also under a few candidate recipe rules, and which
 # specialization inputs differ between records of one program that share a
@@ -2797,7 +2797,7 @@ bench-host: bench-host-build
 # under it. CACHE is split at spaces: to read a cache whose path has a space,
 # copy it into a directory whose path has none, one
 # `<name>/mtld3d_shaders.bin` apiece, and name that directory. A cache whose
-# header this build cannot read gets one line with the versions it found. A
+# header this build cannot read gets one line with the version it found. A
 # passing run prints the report and nothing else.
 ifneq ($(filter cache-inventory,$(MAKECMDGOALS)),)
 ifeq ($(strip $(CACHE)),)

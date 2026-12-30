@@ -4,7 +4,7 @@
 //! to build it on the encoder thread, which stalled the frame for the
 //! length of a Metal compile. The encoder now does only the probe, the
 //! content key, the warm-cache bridge and the enqueue; a pool of
-//! `mtld3d-compile` threads does the MSL emission, the Metal compile or
+//! `mtld3d-compile` threads does the emission, the Metal compile or
 //! pipeline build and the cache append, and the encoder installs what they
 //! hand back at the top of its next frame or draw. The draws that need a
 //! build still in flight are left out of the frame when that loses nothing a
@@ -25,42 +25,38 @@ use mtld3d_core::{
     async_compile::{
         ClearPlanes, CompileLanes, DeferredPipelineId, DeferredPipelines, DeferredState, JobTicket,
         LibrarySlot, Resolution,
-        bodies::{BodyTable, LibraryOrigin, library_for},
+        bodies::{BodyTable, LibraryOrigin},
         mark_kept_reads, may_skip_draw,
     },
     build_index::BuildLookup,
-    draw_data::{FixedPsSource, FixedVsSource, ProgrammablePsSource, ProgrammableVsSource},
-    dxso::{
-        DxsoProgram, FfPsKey, FfVsKey, LOG_TARGET as MSL_TRACE_TARGET, VariantKey, VsSamplerKinds,
-        emit_ps_ff, emit_ps_programmable, emit_vs_ff, emit_vs_programmable_with,
-    },
+    dxso::{DxsoProgram, LOG_TARGET as MSL_TRACE_TARGET, VariantKey},
     ids::{BodyId, ProgramId},
     perf::{
         PairShaderId,
         compilation::{Identity as CompileIdentity, Kind as CompileKind},
     },
-    pipeline_state::{self, PipelineBuildInputs, PipelineKey, PipelineSnapshot},
-    shader_cache::{self, PipelineRecipe, ShaderRecordRef},
-    shader_compile_stats::{CompileBucket, SkipCause},
-    shader_key::CachedKind,
+    pipeline_state::{self, PipelineKey, PipelineSnapshot},
+    shader_cache::{CacheEntry, PipelineRecipe, ShaderRecordRef},
+    shader_compile_stats::SkipCause,
+    shader_emit::{ShaderCode, ShaderEmitter, ShaderLanguage, ShaderProgram},
+    shader_key::input::ShaderInput,
 };
 use mtld3d_shared::{
     MetalHandle, VertexAttrDesc,
     mtl_handle::{MTLDeviceKind, MTLFunctionKind, MTLRenderPipelineStateKind, MTLTextureKind},
     perf::{NanosSetTimer, PipelineTimings, ShaderTimings},
+    shader_create::ShaderStage,
     tsc::rdtsc,
 };
-use objc2::rc::autoreleasepool;
 use rustc_hash::FxHashMap;
 
 use super::{
-    FrameEncoder, FrameEncoderFlags, LOG_TARGET, StageLibHandles, compile_stage_library,
-    open_or_create_cache_file,
+    FrameEncoder, FrameEncoderFlags, LOG_TARGET, StageLibHandles, open_or_create_cache_file,
 };
 use crate::{
     draw::{PsSourceView, ShaderRef, VsSourceView},
-    metal::handle::IntoRetained,
     scheduling::ThreadClass,
+    shader_build::{self, LibraryRequest, PipelineRequest, StageMsl, record_identity},
 };
 
 pub mod libraries;
@@ -179,10 +175,12 @@ impl CompileQueue {
 /// Start the encoder's native compile workers and retain their join handles.
 ///
 /// The encoder closes the queue and joins these workers before device teardown.
-/// Each worker claims the bodies it builds in `bodies`, the encoder's table.
+/// Each worker claims the bodies it builds in `bodies`, the encoder's table,
+/// and emits in `language` with an emitter of its own.
 pub fn spawn_workers(
     queue: &Arc<CompileQueue>,
     bodies: &Arc<BodyTable<StageLibHandles>>,
+    language: ShaderLanguage,
     results: &mpsc::Sender<CompileResult>,
 ) -> Vec<thread::JoinHandle<()>> {
     let mut started = Vec::new();
@@ -191,7 +189,7 @@ pub fn spawn_workers(
         let bodies = Arc::clone(bodies);
         let results = results.clone();
         match crate::scheduling::spawn("mtld3d-compile", ThreadClass::Frame, move || {
-            worker_main(&queue, &bodies, &results);
+            worker_main(&queue, &bodies, language, &results);
         }) {
             Ok(handle) => started.push(handle),
             Err(e) => {
@@ -208,11 +206,15 @@ pub fn spawn_workers(
 fn worker_main(
     queue: &CompileQueue,
     bodies: &BodyTable<StageLibHandles>,
+    language: ShaderLanguage,
     results: &mpsc::Sender<CompileResult>,
 ) {
     mtld3d_shared::crumb::init();
+    let mut emitter = ShaderEmitter::new(language);
     worker_main_with(queue, |ticket, job| {
-        results.send(run_job(ticket, job, true, bodies)).is_ok()
+        results
+            .send(run_job(ticket, job, true, bodies, &mut emitter))
+            .is_ok()
     });
 }
 
@@ -240,56 +242,14 @@ enum CompileJob {
 
 /// Everything a worker needs to emit, compile and persist one stage library.
 struct LibraryJob {
-    input: LibraryInput,
+    /// What the library is emitted from; its outcome lands in the index under the same input.
+    input: ShaderInput<ShaderProgram>,
     /// The on-disk identity, under which the record is appended.
     reference: ShaderRecordRef,
     device: MetalHandle<MTLDeviceKind>,
     /// Whether to append the record to the shader cache.
     persist: bool,
     cache_path: Option<std::path::PathBuf>,
-}
-
-/// The emitter input of one library, and the index key its outcome lands under.
-enum LibraryInput {
-    ProgrammableVs {
-        vs_id: ProgramId,
-        program: Arc<DxsoProgram>,
-        provided_input_mask: u16,
-        clip_plane_count: u8,
-        sampler_kinds: VsSamplerKinds,
-    },
-    FixedFunctionVs {
-        key: FfVsKey,
-    },
-    ProgrammablePs {
-        ps_id: ProgramId,
-        program: Arc<DxsoProgram>,
-        variant: VariantKey,
-    },
-    FixedFunctionPs {
-        key: FfPsKey,
-        variant: VariantKey,
-    },
-}
-
-impl LibraryInput {
-    const fn is_vertex(&self) -> bool {
-        matches!(
-            self,
-            Self::ProgrammableVs { .. } | Self::FixedFunctionVs { .. }
-        )
-    }
-
-    const fn stage(&self) -> &'static str {
-        if self.is_vertex() { "VS" } else { "PS" }
-    }
-
-    const fn is_programmable(&self) -> bool {
-        matches!(
-            self,
-            Self::ProgrammableVs { .. } | Self::ProgrammablePs { .. }
-        )
-    }
 }
 
 /// Everything a worker needs to build and persist one render pipeline.
@@ -310,15 +270,26 @@ pub struct PipelineIdentity {
     shader_refs: Option<(ShaderRecordRef, ShaderRecordRef)>,
     vs: PairShaderId,
     ps: PairShaderId,
+    /// What the two shaders are emitted from, to build them from MSL when their AIR is refused.
+    ///
+    /// `None` when they are MSL already, and when a program is missing.
+    inputs: Option<Arc<StageInputs>>,
+}
+
+/// The inputs of a pipeline's vertex and pixel shader.
+struct StageInputs {
+    vs: ShaderInput<ShaderProgram>,
+    ps: ShaderInput<ShaderProgram>,
 }
 
 impl PipelineIdentity {
-    /// The same identities, for one more job; every field is a plain value.
-    const fn copied(&self) -> Self {
+    /// The same identities, for one more job, sharing the inputs.
+    fn shared(&self) -> Self {
         Self {
             shader_refs: self.shader_refs,
             vs: self.vs,
             ps: self.ps,
+            inputs: self.inputs.clone(),
         }
     }
 }
@@ -386,16 +357,17 @@ enum Outcome {
 }
 
 struct LibraryOutcome {
-    input: LibraryInput,
+    input: ShaderInput<ShaderProgram>,
     reference: ShaderRecordRef,
     handles: Option<StageLibHandles>,
     /// How the key got its library; `Failed` too when emission failed.
     origin: LibraryOrigin,
-    /// The body the emitted MSL hashes to; `None` when emission failed.
+    /// The body of the last code Metal was given; `None` when emission failed.
     body: Option<BodyId>,
-    /// Whether the emitter produced MSL, the success of the emission row.
+    /// Whether the emitter produced code, the success of the emission row.
     emitted: bool,
-    bucket: Option<CompileBucket>,
+    /// Whether the library is MSL because the shader's AIR was refused.
+    is_fallback: bool,
     /// Emission through compile, the duration the compile summary counts.
     elapsed: Duration,
     total_ns: u64,
@@ -412,6 +384,8 @@ struct PipelineOutcome {
     ps: PairShaderId,
     sibling_of: Option<u64>,
     handle: Option<MetalHandle<MTLRenderPipelineStateKind>>,
+    /// Whether the pipeline is built from MSL because its AIR functions were refused.
+    is_fallback: bool,
     total_ns: u64,
     persist_ns: u64,
     native: PipelineTimings,
@@ -423,11 +397,12 @@ fn run_job(
     queued: QueuedJob,
     on_worker: bool,
     bodies: &BodyTable<StageLibHandles>,
+    emitter: &mut ShaderEmitter,
 ) -> CompileResult {
     let QueuedJob { job, enqueued_tsc } = queued;
     let outcome = match job {
-        CompileJob::Library(job) => Outcome::Library(Box::new(build_library(job, bodies))),
-        CompileJob::Pipeline(job) => Outcome::Pipeline(Box::new(build_pipeline(*job))),
+        CompileJob::Library(job) => Outcome::Library(Box::new(build_library(job, bodies, emitter))),
+        CompileJob::Pipeline(job) => Outcome::Pipeline(Box::new(build_pipeline(*job, bodies))),
     };
     CompileResult {
         ticket,
@@ -437,11 +412,15 @@ fn run_job(
     }
 }
 
-/// Emit a library job's MSL and get its library from `bodies`, building it when the body is new.
+/// Emit a library job's shader and get its library from `bodies`, building it when the body is new.
 ///
 /// The record is appended for every key that got a library, built or
 /// shared, so a later run's pre-warm finds each key on disk.
-fn build_library(job: LibraryJob, bodies: &BodyTable<StageLibHandles>) -> LibraryOutcome {
+fn build_library(
+    job: LibraryJob,
+    bodies: &BodyTable<StageLibHandles>,
+    emitter: &mut ShaderEmitter,
+) -> LibraryOutcome {
     let LibraryJob {
         input,
         reference,
@@ -455,93 +434,57 @@ fn build_library(job: LibraryJob, bodies: &BodyTable<StageLibHandles>) -> Librar
     let mut native = ShaderTimings::new();
     let mut persist_error = None;
     let mut elapsed = Duration::ZERO;
-    let mut emitted = false;
     let total_timer = NanosSetTimer::start(&raw mut total_ns);
-    let entry_name = reference.kind().entry_name();
     let started = Instant::now();
     let emission = NanosSetTimer::start(&raw mut emit_ns);
-    let (msl, bucket) = match &input {
-        LibraryInput::ProgrammableVs {
-            program,
-            provided_input_mask,
-            clip_plane_count,
-            sampler_kinds,
-            ..
-        } => (
-            emit_vs_programmable_with(
-                program,
-                *provided_input_mask,
-                *clip_plane_count,
-                *sampler_kinds,
-            )
-            .map_err(|e| error!(target: LOG_TARGET, "emit_vs_programmable failed: {e:?}"))
-            .ok(),
-            CompileBucket::from_sm_major(program.major),
-        ),
-        LibraryInput::FixedFunctionVs { key } => {
-            mtld3d_shared::crumb!("ffvs:emit", reference.key(), u64::from(key.tex_coord_count));
-            (Some(emit_vs_ff(key)), Some(CompileBucket::Ff))
-        }
-        LibraryInput::ProgrammablePs {
-            program, variant, ..
-        } => (
-            emit_ps_programmable(program, *variant)
-                .map_err(|e| error!(target: LOG_TARGET, "emit_ps_programmable failed: {e:?}"))
-                .ok(),
-            CompileBucket::from_sm_major(program.major),
-        ),
-        LibraryInput::FixedFunctionPs { key, variant } => {
-            (Some(emit_ps_ff(key, *variant)), Some(CompileBucket::Ff))
-        }
-    };
+    if let ShaderInput::FixedVertex(key) = &input {
+        mtld3d_shared::crumb!("ffvs:emit", reference.key(), u64::from(key.tex_coord_count));
+    }
+    let code = emitter
+        .emit(&input)
+        .map_err(|error| {
+            error!(target: LOG_TARGET, "{} {}: {error}", stage_name(&input), reference_tag(reference));
+        })
+        .ok();
     drop(emission);
+    let has_code = code.is_some();
     let mut origin = LibraryOrigin::Failed;
     let mut body = None;
-    let handles = msl.and_then(|msl| {
-        emitted = true;
-        let stage = input.stage();
-        if log_enabled!(target: MSL_TRACE_TARGET, Level::Trace) {
-            let tag = reference_tag(reference);
-            trace!(target: MSL_TRACE_TARGET, "── {stage} MSL {tag} ──\n{msl}\n── /{stage} MSL {tag} ──");
-        }
-        let id = BodyId::of_msl(&msl);
-        body = Some(id);
+    let mut is_fallback = false;
+    let handles = code.and_then(|code| {
+        trace_code(&input, reference, &code.code);
         // The body is published before the record is written below, so a
         // claim waiting on it does not wait for the file too.
-        let (handles, got) = library_for(bodies, id, msl.len(), || {
-            let label = id.label(&reference.kind().shader_stage());
-            compile_stage_library(device, &msl, entry_name, &label, &mut native)
-        });
-        origin = got;
-        let handles = handles?;
+        let request = LibraryRequest {
+            device,
+            reference,
+            bodies,
+        };
+        let msl = || {
+            let msl = input.emit_msl();
+            msl.inspect(|msl| trace_msl(&input, reference, msl))
+        };
+        let built = shader_build::stage_library(&request, &code, msl, &mut native);
+        is_fallback = built.is_fallback();
+        origin = built.origin;
+        body = Some(built.body);
+        let handles = built.handles?;
         elapsed = started.elapsed();
         if persist {
             let _persist = NanosSetTimer::start(&raw mut persist_ns);
-            let retained = match &input {
-                LibraryInput::ProgrammableVs {
-                    program,
-                    provided_input_mask,
-                    clip_plane_count,
-                    sampler_kinds,
-                    ..
-                } => Some(shader_cache::ShaderSource::vertex(
-                    program,
-                    *provided_input_mask,
-                    *clip_plane_count,
-                    *sampler_kinds,
-                )),
-                LibraryInput::ProgrammablePs {
-                    program, variant, ..
-                } => Some(shader_cache::ShaderSource::pixel(program, *variant)),
-                LibraryInput::FixedFunctionVs { .. } | LibraryInput::FixedFunctionPs { .. } => {
-                    None
-                }
-            };
-            let entry =
-                shader_cache::CacheEntry::new(reference.kind(), reference.key(), msl, retained);
-            persist_error = open_or_create_cache_file(cache_path.as_deref())
-                .and_then(|writer| writer.append_shader(&entry))
-                .err();
+            if let Some(entry) = CacheEntry::new(input.stored()) {
+                persist_error = open_or_create_cache_file(cache_path.as_deref())
+                    .and_then(|writer| writer.append_shader(&entry))
+                    .err();
+            } else {
+                mtld3d_shared::log_once_warn_by!(
+                    target: LOG_TARGET,
+                    key: reference.key(),
+                    "shader_cache: {} {} has no program a record can hold → not stored",
+                    stage_name(&input),
+                    reference_tag(reference)
+                );
+            }
         }
         Some(handles)
     });
@@ -552,8 +495,8 @@ fn build_library(job: LibraryJob, bodies: &BodyTable<StageLibHandles>) -> Librar
         handles,
         origin,
         body,
-        emitted,
-        bucket,
+        emitted: has_code,
+        is_fallback,
         elapsed,
         total_ns,
         emit_ns,
@@ -563,7 +506,33 @@ fn build_library(job: LibraryJob, bodies: &BodyTable<StageLibHandles>) -> Librar
     }
 }
 
-fn build_pipeline(job: PipelineJob) -> PipelineOutcome {
+/// Write a shader's code to the log under `mtld3d::dxso=trace`.
+///
+/// MSL goes in whole. A metallib is binary, so AIR gets one line with its
+/// body and its size.
+fn trace_code(input: &ShaderInput<ShaderProgram>, reference: ShaderRecordRef, code: &ShaderCode) {
+    match code {
+        ShaderCode::Msl(msl) => trace_msl(input, reference, msl),
+        ShaderCode::Air { bytes, .. } => trace!(
+            target: MSL_TRACE_TARGET,
+            "── {} AIR {} ── {}, {} bytes, binary; shader.language = msl logs the text",
+            stage_name(input),
+            reference_tag(reference),
+            code.body().label(&reference.kind().shader_stage()),
+            bytes.len()
+        ),
+    }
+}
+
+fn trace_msl(input: &ShaderInput<ShaderProgram>, reference: ShaderRecordRef, msl: &str) {
+    if log_enabled!(target: MSL_TRACE_TARGET, Level::Trace) {
+        let stage = stage_name(input);
+        let tag = reference_tag(reference);
+        trace!(target: MSL_TRACE_TARGET, "── {stage} MSL {tag} ──\n{msl}\n── /{stage} MSL {tag} ──");
+    }
+}
+
+fn build_pipeline(job: PipelineJob, bodies: &BodyTable<StageLibHandles>) -> PipelineOutcome {
     let PipelineJob {
         snapshot,
         vertex_attrs,
@@ -572,6 +541,7 @@ fn build_pipeline(job: PipelineJob) -> PipelineOutcome {
                 shader_refs,
                 vs,
                 ps,
+                inputs,
             },
         sibling_of,
         device,
@@ -583,27 +553,29 @@ fn build_pipeline(job: PipelineJob) -> PipelineOutcome {
     let mut persist_error = None;
     let total = NanosSetTimer::start(&raw mut total_ns);
     let key = pipeline_state::key_from_snapshot(&snapshot, &vertex_attrs);
-    // One layout per used stream, borrowed through the synchronous build.
-    let vertex_layouts = pipeline_state::vertex_layouts_from_snapshot(&snapshot);
-    let params = pipeline_state::description_from_snapshot(&PipelineBuildInputs {
+    let mut native = PipelineTimings::new();
+    let request = PipelineRequest {
+        device,
         snapshot: &snapshot,
         vertex_attrs: &vertex_attrs,
-        vertex_layouts: &vertex_layouts,
-    });
-    let mut native = PipelineTimings::new();
-    let pipeline = autoreleasepool(|_| {
-        let device = device.into_retained()?;
-        crate::metal::create_render_pipeline(&device, &params, &mut native)
-    });
-    let status = if pipeline.is_some() {
-        0
-    } else {
-        error!(target: LOG_TARGET, "failed to create render pipeline");
-        0xC000_0001_u32.cast_signed()
+        bodies,
+        vs,
+        ps,
     };
+    let msl = |stage: &ShaderStage| {
+        let inputs = inputs.as_deref()?;
+        StageMsl::of(match stage {
+            ShaderStage::Vertex => &inputs.vs,
+            ShaderStage::Pixel => &inputs.ps,
+        })
+    };
+    let built = shader_build::pipeline(&request, msl, &mut native);
+    let is_fallback = built.is_fallback();
+    let pipeline = built.pipeline;
     debug!(
         target: LOG_TARGET,
-        "encoder: live CreateRenderPipeline status={status:#x} sibling={}",
+        "encoder: live CreateRenderPipeline success={} sibling={}",
+        pipeline.is_some(),
         sibling_of.is_some()
     );
     let success = pipeline.is_some();
@@ -630,6 +602,7 @@ fn build_pipeline(job: PipelineJob) -> PipelineOutcome {
         ps,
         sibling_of,
         handle: pipeline,
+        is_fallback,
         total_ns,
         persist_ns,
         native,
@@ -639,11 +612,12 @@ fn build_pipeline(job: PipelineJob) -> PipelineOutcome {
 
 /// `prog 0x…` / `ff 0x…` for a shader record, the tag the trace dumps and warnings use.
 fn reference_tag(reference: ShaderRecordRef) -> String {
-    PairShaderId {
-        is_programmable: !matches!(reference.kind(), CachedKind::FfVs | CachedKind::FfPs),
-        hash: reference.key(),
-    }
-    .tag()
+    record_identity(reference).tag()
+}
+
+/// `VS` or `PS`.
+const fn stage_name<P>(input: &ShaderInput<P>) -> &'static str {
+    if input.is_vertex() { "VS" } else { "PS" }
 }
 
 /// The endpoints of one `StretchRect`, for `note_stretch_copy`.
@@ -711,7 +685,7 @@ impl FrameEncoder {
     fn resolve_vs_library_miss(&mut self, source: VsSourceView<'_>) -> Resolution<StageLibHandles> {
         let mut miss_ns = 0;
         let miss = NanosSetTimer::start(&raw mut miss_ns);
-        let begun = self.begin_vs_library(source);
+        let begun = self.begin_library(&source.input());
         let resolution = match begun {
             Begun::Bridged(handles) => {
                 self.record_vs_library(source, Some(handles));
@@ -735,69 +709,6 @@ impl FrameEncoder {
 
     fn record_vs_library(&mut self, source: VsSourceView<'_>, outcome: Option<StageLibHandles>) {
         self.libraries.record_vs(source, outcome);
-    }
-
-    /// Cold half of [`Self::resolve_vs_library`]: the index missed.
-    ///
-    /// Computes the Xxh3 `disk_key` (the only content hash, about once per
-    /// shader), bridges the warm-loaded disk-keyed `lib_cache`, and queues
-    /// the build otherwise. Every `VsKey` variant of a shader maps to the
-    /// same `disk_key`.
-    fn begin_vs_library(&mut self, source: VsSourceView<'_>) -> Begun {
-        let disk_key = source.disk_key();
-        let (kind, program) = match source {
-            VsSourceView::Programmable(ProgrammableVsSource { vs_id, .. }) => {
-                let Some(program) = self.program_cache.get(vs_id) else {
-                    error!(target: LOG_TARGET, "VS {vs_id:#x} missing from program_cache");
-                    return Begun::Failed;
-                };
-                (
-                    CachedKind::from_programmable(program.major, false),
-                    Some(Arc::clone(program)),
-                )
-            }
-            VsSourceView::FixedFunction(_) => (Some(CachedKind::FfVs), None),
-        };
-        // A build is addressed by its cache record (`lib_cache` routes it,
-        // the stage names its entry point), so a shader with no cache kind
-        // is not built; the parser admits no such model today.
-        let Some(kind) = kind else {
-            mtld3d_shared::log_once_warn!(
-                target: LOG_TARGET,
-                "VS {disk_key:#x}: shader model has no cache kind, not compiled"
-            );
-            return Begun::Failed;
-        };
-        let reference = ShaderRecordRef::new(kind, disk_key);
-        if let Some(&ticket) = self.pending_libs.get(&reference) {
-            return Begun::Pending(ticket);
-        }
-        if let Some(&handles) = self.lib_cache.get(&reference) {
-            return Begun::Bridged(handles);
-        }
-        let input = match (source, program) {
-            (
-                VsSourceView::Programmable(ProgrammableVsSource {
-                    vs_id,
-                    provided_input_mask,
-                    clip_plane_count,
-                    sampler_kinds,
-                    ..
-                }),
-                Some(program),
-            ) => LibraryInput::ProgrammableVs {
-                vs_id: *vs_id,
-                program,
-                provided_input_mask: *provided_input_mask,
-                clip_plane_count: *clip_plane_count,
-                sampler_kinds: *sampler_kinds,
-            },
-            (VsSourceView::FixedFunction(FixedVsSource { key, .. }), _) => {
-                LibraryInput::FixedFunctionVs { key: key.clone() }
-            }
-            (VsSourceView::Programmable(_), None) => return Begun::Failed,
-        };
-        Begun::Queued(self.enqueue_library(input, reference))
     }
 
     /// Resolve the PS library for a draw.
@@ -831,7 +742,7 @@ impl FrameEncoder {
     ) -> Resolution<StageLibHandles> {
         let mut miss_ns = 0;
         let miss = NanosSetTimer::start(&raw mut miss_ns);
-        let begun = self.begin_ps_library(source, variant);
+        let begun = self.begin_library(&source.input(variant));
         let resolution = match begun {
             Begun::Bridged(handles) => {
                 self.record_ps_library(source, variant, Some(handles));
@@ -862,28 +773,29 @@ impl FrameEncoder {
         self.libraries.record_ps(source, variant, outcome);
     }
 
-    /// Cold half of [`Self::resolve_ps_library`]; the `disk_key` folds in `variant`.
-    fn begin_ps_library(&mut self, source: PsSourceView<'_>, variant: VariantKey) -> Begun {
-        let disk_key = source.disk_key(variant);
-        let (kind, program) = match source {
-            PsSourceView::Programmable(ProgrammablePsSource { ps_id, .. }) => {
-                let Some(program) = self.program_cache.get(ps_id) else {
-                    error!(target: LOG_TARGET, "PS {ps_id:#x} missing from program_cache");
-                    return Begun::Failed;
-                };
-                (
-                    CachedKind::from_programmable(program.major, true),
-                    Some(Arc::clone(program)),
-                )
+    /// Answer a library the index misses from the warm cache or a build.
+    ///
+    /// Computes the record key (the only content hash, about once per
+    /// shader), bridges the warm-loaded `lib_cache` keyed by it, and queues
+    /// the build otherwise. Every `VsKey` variant of a vertex shader has the
+    /// same record.
+    fn begin_library(&mut self, input: &ShaderInput<ProgramId>) -> Begun {
+        let disk_key = input.disk_key();
+        let stage = stage_name(input);
+        let live = match live_input(&self.program_cache, input) {
+            Ok(live) => live,
+            Err(id) => {
+                error!(target: LOG_TARGET, "{stage} {id:#x} missing from program_cache");
+                return Begun::Failed;
             }
-            PsSourceView::FixedFunction(_) => (Some(CachedKind::FfPs), None),
         };
-        // See `begin_vs_library`: a library no cache kind owns would outlive
-        // its device.
-        let Some(kind) = kind else {
+        // A build is addressed by its cache record (`lib_cache` routes it,
+        // the stage names its entry point), so a shader with no cache kind
+        // is not built; the parser admits no such model today.
+        let Some(kind) = live.kind() else {
             mtld3d_shared::log_once_warn!(
                 target: LOG_TARGET,
-                "PS {disk_key:#x}: shader model has no cache kind, not compiled"
+                "{stage} {disk_key:#x}: shader model has no cache kind, not compiled"
             );
             return Begun::Failed;
         };
@@ -894,26 +806,14 @@ impl FrameEncoder {
         if let Some(&handles) = self.lib_cache.get(&reference) {
             return Begun::Bridged(handles);
         }
-        let input = match (source, program) {
-            (PsSourceView::Programmable(ProgrammablePsSource { ps_id, .. }), Some(program)) => {
-                LibraryInput::ProgrammablePs {
-                    ps_id: *ps_id,
-                    program,
-                    variant,
-                }
-            }
-            (PsSourceView::FixedFunction(FixedPsSource { key, .. }), _) => {
-                LibraryInput::FixedFunctionPs {
-                    key: key.clone(),
-                    variant,
-                }
-            }
-            (PsSourceView::Programmable(_), None) => return Begun::Failed,
-        };
-        Begun::Queued(self.enqueue_library(input, reference))
+        Begun::Queued(self.enqueue_library(live, reference))
     }
 
-    fn enqueue_library(&mut self, input: LibraryInput, reference: ShaderRecordRef) -> JobTicket {
+    fn enqueue_library(
+        &mut self,
+        input: ShaderInput<ShaderProgram>,
+        reference: ShaderRecordRef,
+    ) -> JobTicket {
         let job = LibraryJob {
             input,
             reference,
@@ -961,14 +861,14 @@ impl FrameEncoder {
             return self.defer_pending_libraries(snapshot, vertex_attrs, shaders);
         }
         let with_color = match self.resolve_pipeline(snapshot, vertex_attrs, None, |enc| {
-            pipeline_identity(&enc.program_cache, shaders)
+            enc.pipeline_identity(shaders)
         }) {
             Resolution::Ready(handle) => handle,
             Resolution::Pending(ticket) => return Resolution::Pending(ticket),
             Resolution::Failed => return Resolution::Failed,
         };
         self.queue_no_color_sibling(snapshot, vertex_attrs, with_color, |enc| {
-            pipeline_identity(&enc.program_cache, shaders)
+            enc.pipeline_identity(shaders)
         });
         self.pipeline_memo.record(snapshot, with_color.raw());
         Resolution::Ready(with_color.raw())
@@ -1091,6 +991,11 @@ impl FrameEncoder {
         drop(miss);
         self.perf.compilation_mut().note_miss(miss_ns);
         Resolution::Pending(ticket)
+    }
+
+    /// The shader identities a pipeline built now for `shaders` records.
+    fn pipeline_identity(&self, shaders: &ShaderRef<'_>) -> PipelineIdentity {
+        pipeline_identity(&self.program_cache, self.shader_emitter.language(), shaders)
     }
 
     /// Whether a build queued now appends its record to the shader cache.
@@ -1338,7 +1243,7 @@ impl FrameEncoder {
                 .or_else(|| self.compile_queue.steal_urgent(share));
             if let Some((ticket, job)) = unstarted {
                 stolen += 1;
-                let result = run_job(ticket, job, false, &self.bodies);
+                let result = run_job(ticket, job, false, &self.bodies, &mut self.shader_emitter);
                 self.install_compile(result, tickets.contains(&ticket));
                 continue;
             }
@@ -1366,7 +1271,8 @@ impl FrameEncoder {
                 if cancel_unstarted {
                     self.compile_in_flight.remove(&ticket);
                 } else {
-                    let result = run_job(ticket, job, false, &self.bodies);
+                    let result =
+                        run_job(ticket, job, false, &self.bodies, &mut self.shader_emitter);
                     self.install_compile(result, true);
                 }
                 continue;
@@ -1454,7 +1360,7 @@ impl FrameEncoder {
         shaders: &ShaderRef<'_>,
     ) -> DeferredPipelineId {
         let queue = &self.compile_queue;
-        let program_cache = &self.program_cache;
+        let (program_cache, language) = (&self.program_cache, self.shader_emitter.language());
         let promote = |ticket: &JobTicket| {
             queue.promote(*ticket);
         };
@@ -1475,7 +1381,7 @@ impl FrameEncoder {
             || DeferredTemplate {
                 snapshot: snapshot.clone(),
                 vertex_attrs: vertex_attrs.to_vec(),
-                identity: pipeline_identity(program_cache, shaders),
+                identity: pipeline_identity(program_cache, language, shaders),
             },
         );
         self.perf.compilation_mut().note_deferred_draw();
@@ -1521,7 +1427,7 @@ impl FrameEncoder {
     ) -> DeferredState<MetalHandle<MTLFunctionKind>, MetalHandle<MTLRenderPipelineStateKind>> {
         let identity = &template.identity;
         match self.resolve_pipeline(&template.snapshot, &template.vertex_attrs, None, |_| {
-            identity.copied()
+            identity.shared()
         }) {
             Resolution::Ready(pipeline) => DeferredState::Ready(pipeline),
             Resolution::Pending(ticket) => {
@@ -1613,7 +1519,7 @@ impl FrameEncoder {
                 &template.snapshot,
                 &template.vertex_attrs,
                 pipeline,
-                |_| identity.copied(),
+                |_| identity.shared(),
             );
         });
         let removed = self
@@ -1639,7 +1545,7 @@ impl FrameEncoder {
             origin,
             body,
             emitted,
-            bucket,
+            is_fallback,
             elapsed,
             total_ns,
             emit_ns,
@@ -1650,19 +1556,20 @@ impl FrameEncoder {
         if let Some(error) = persist_error {
             self.disable_cache_after_write_failure(&error);
         }
-        let stage = input.stage();
+        let stage = stage_name(&input);
         let shader_stage = reference.kind().shader_stage();
+        let bucket = reference.kind().compile_bucket();
         if let Some(handles) = handles {
             self.lib_cache.insert(reference, handles);
         }
-        match (&origin, bucket) {
-            (LibraryOrigin::Compiled, Some(bucket)) => {
+        match origin {
+            LibraryOrigin::Compiled => {
                 self.compile_stats.record(bucket, &shader_stage, elapsed);
             }
-            (LibraryOrigin::Shared, Some(bucket)) => {
+            LibraryOrigin::Shared => {
                 self.compile_stats.record_shared(bucket, &shader_stage);
             }
-            (LibraryOrigin::Failed | LibraryOrigin::SharedFailure, _) => {
+            LibraryOrigin::Failed | LibraryOrigin::SharedFailure => {
                 let body = body.map_or_else(String::new, |id| {
                     format!(" (body {})", id.label(&shader_stage))
                 });
@@ -1673,14 +1580,14 @@ impl FrameEncoder {
                     reference_tag(reference)
                 );
             }
-            (LibraryOrigin::Compiled | LibraryOrigin::Shared, None) => {}
+        }
+        if is_fallback {
+            self.compile_stats.record_shader_fallback();
+            self.perf.compilation_mut().note_shader_fallback();
         }
         let device = self.device_handle.raw();
         let seq = self.current_submit_seq;
-        let shader = PairShaderId {
-            is_programmable: input.is_programmable(),
-            hash: reference.key(),
-        };
+        let shader = record_identity(reference);
         let identity = || CompileIdentity::Shader {
             device,
             stage,
@@ -1712,23 +1619,27 @@ impl FrameEncoder {
         }
         self.pending_libs.remove(&reference);
         match input {
-            LibraryInput::FixedFunctionVs { key } => self.libraries.record_ff_vs(key, handles),
-            LibraryInput::ProgrammableVs {
-                vs_id,
+            ShaderInput::FixedVertex(key) => self.libraries.record_ff_vs(key, handles),
+            ShaderInput::Vertex {
+                program,
                 provided_input_mask,
                 clip_plane_count,
                 sampler_kinds,
-                ..
             } => self.libraries.record_programmable_vs(
-                (vs_id, provided_input_mask, clip_plane_count, sampler_kinds),
+                (
+                    program.id,
+                    provided_input_mask,
+                    clip_plane_count,
+                    sampler_kinds,
+                ),
                 handles,
             ),
-            LibraryInput::FixedFunctionPs { key, variant } => {
+            ShaderInput::FixedPixel { key, variant } => {
                 self.libraries.record_ff_ps(key, variant, handles);
             }
-            LibraryInput::ProgrammablePs { ps_id, variant, .. } => {
+            ShaderInput::Pixel { program, variant } => {
                 self.libraries
-                    .record_programmable_ps(ps_id, variant, handles);
+                    .record_programmable_ps(program.id, variant, handles);
             }
         }
     }
@@ -1741,6 +1652,7 @@ impl FrameEncoder {
             ps,
             sibling_of,
             handle,
+            is_fallback,
             total_ns,
             persist_ns,
             native,
@@ -1800,11 +1712,14 @@ impl FrameEncoder {
         }
         if let Some(handle) = handle {
             self.compile_stats.record_pipeline();
+            if is_fallback {
+                self.compile_stats.record_pipeline_fallback();
+                self.perf.compilation_mut().note_pipeline_fallback();
+            }
             if let Some(primary) = sibling_of {
                 self.no_color_pipeline_alt.insert(primary, handle);
             }
         } else {
-            error!(target: LOG_TARGET, "encoder: CreateRenderPipeline failed");
             let consequence = if sibling {
                 "its passes keep their color attachment"
             } else {
@@ -1866,47 +1781,54 @@ fn ps_source_tag(source: PsSourceView<'_>, variant: VariantKey) -> String {
     .tag()
 }
 
-/// The shader identities a pipeline built for `shaders` records.
-///
-/// Computes the two `disk_key` hashes, so it runs only when a pipeline has
-/// to be built or a draw is deferred, never on a pipeline cache hit.
-fn pipeline_identity(
+/// `input` with the parsed program its id names, or the id when no program has it.
+fn live_input(
     program_cache: &FxHashMap<ProgramId, Arc<DxsoProgram>>,
-    shaders: &ShaderRef<'_>,
-) -> PipelineIdentity {
-    PipelineIdentity {
-        shader_refs: pipeline_shader_refs(program_cache, shaders),
-        vs: PairShaderId {
-            is_programmable: matches!(shaders.vs, VsSourceView::Programmable(_)),
-            hash: shaders.vs.disk_key(),
-        },
-        ps: PairShaderId {
-            is_programmable: matches!(shaders.ps, PsSourceView::Programmable(_)),
-            hash: shaders.ps.disk_key(shaders.variant),
-        },
-    }
+    input: &ShaderInput<ProgramId>,
+) -> Result<ShaderInput<ShaderProgram>, ProgramId> {
+    input.try_with_program(|&id| {
+        program_cache
+            .get(&id)
+            .map(|parsed| ShaderProgram {
+                id,
+                parsed: Arc::clone(parsed),
+            })
+            .ok_or(id)
+    })
 }
 
-fn pipeline_shader_refs(
+/// The shader identities a pipeline built for `shaders` records.
+///
+/// Computes the two record keys, so it runs only when a pipeline has to be
+/// built or a draw is deferred, never on a pipeline cache hit.
+fn pipeline_identity(
     program_cache: &FxHashMap<ProgramId, Arc<DxsoProgram>>,
+    language: ShaderLanguage,
     shaders: &ShaderRef<'_>,
-) -> Option<(ShaderRecordRef, ShaderRecordRef)> {
-    let vs_kind = match shaders.vs {
-        VsSourceView::FixedFunction(_) => CachedKind::FfVs,
-        VsSourceView::Programmable(ProgrammableVsSource { vs_id, .. }) => {
-            let major = program_cache.get(vs_id)?.major;
-            CachedKind::from_programmable(major, false)?
-        }
+) -> PipelineIdentity {
+    let vs = shaders.vs.input();
+    let ps = shaders.ps.input(shaders.variant);
+    let identity = |input: &ShaderInput<ProgramId>| PairShaderId {
+        is_programmable: input.is_programmable(),
+        hash: input.disk_key(),
     };
-    let ps_kind = match shaders.ps {
-        PsSourceView::FixedFunction(_) => CachedKind::FfPs,
-        PsSourceView::Programmable(ProgrammablePsSource { ps_id, .. }) => {
-            let major = program_cache.get(ps_id)?.major;
-            CachedKind::from_programmable(major, true)?
-        }
+    let (vs_identity, ps_identity) = (identity(&vs), identity(&ps));
+    let live = live_input(program_cache, &vs)
+        .ok()
+        .zip(live_input(program_cache, &ps).ok());
+    let shader_refs = live.as_ref().and_then(|(vs, ps)| {
+        let vs = ShaderRecordRef::new(vs.kind()?, vs_identity.hash);
+        let ps = ShaderRecordRef::new(ps.kind()?, ps_identity.hash);
+        Some((vs, ps))
+    });
+    let inputs = match language {
+        ShaderLanguage::Msl => None,
+        ShaderLanguage::Air => live.map(|(vs, ps)| Arc::new(StageInputs { vs, ps })),
     };
-    Some((
-        ShaderRecordRef::new(vs_kind, shaders.vs.disk_key()),
-        ShaderRecordRef::new(ps_kind, shaders.ps.disk_key(shaders.variant)),
-    ))
+    PipelineIdentity {
+        shader_refs,
+        vs: vs_identity,
+        ps: ps_identity,
+        inputs,
+    }
 }

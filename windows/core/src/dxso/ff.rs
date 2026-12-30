@@ -64,9 +64,16 @@ use super::{
 /// Every section below it has a fixed row range (`FfVsDirty` in `ff_state`
 /// names each one); the palette runs from here to the end of the constant
 /// block, four rows per matrix, and the emitted FF VS reads it as
-/// `vs_c + FF_VS_PALETTE_BASE_ROW + idx * 4`. Declared here because the
-/// emitted MSL depends on it, so the emitter fingerprint covers it.
+/// `vs_c + FF_VS_PALETTE_BASE_ROW + idx * 4`.
 pub const FF_VS_PALETTE_BASE_ROW: u16 = 95;
+
+/// World matrices a vertex can be blended over: one per lane of its indices.
+pub const MAX_BLENDED_MATRICES: u8 = 4;
+
+/// The fog mode of an [`FfVsKey`] whose factor is the alpha of the specular vertex colour.
+///
+/// It is the highest one; the others are `D3DFOG_*`.
+pub const SUPPLIED_FOG: u32 = 4;
 
 /// Highest `D3DTS_WORLDMATRIX(i)` index a draw can read through vertex blending.
 ///
@@ -99,8 +106,10 @@ bitflags::bitflags! {
     /// Boolean predicates for `FfVsKey`.
     ///
     /// Packs boolean fields into a `u16` so the cache key stays compact and
-    /// `Hash` walks one word. Bit layout is stable:
-    /// `SHADER_CACHE_SCHEMA_VERSION` must bump on any reorder or addition.
+    /// `Hash` walks one word. The shader cache stores the bits, so a flag
+    /// never moves and the bit of a removed flag is never used again. A new
+    /// flag takes a bit that never had one, and clear has to mean what the
+    /// shader did before the flag existed.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     #[repr(transparent)]
     pub struct FfVsFlags: u16 {
@@ -160,13 +169,11 @@ bitflags::bitflags! {
         /// the encoder: only set on a lit, specular draw with a normal and an
         /// active light, the one case that computes V.
         const LOCAL_VIEWER = 1 << 9;
-        // Bit 10 was DIFFUSE_DECLARED_UNBOUND: a COLOR0 on a stream nothing
-        // feeds now reaches the shader as zeros through the stream's
-        // constant layout, so the plain HAS_COLOR0 path covers it.
-        // Bit 11 was USES_VERTEX_DECL: a COLORVERTEX material source naming
-        // a colour the vertex format omits takes the material colour under a
-        // declaration as under an FVF, so the source of the format no longer
-        // reaches the shader.
+        // Bits 10 and 11 belonged to removed flags and stay unused. Neither
+        // case needs a flag: a COLOR0 on a stream nothing feeds reaches the
+        // shader as zeros through the stream's constant layout, and a
+        // COLORVERTEX material source naming a colour the vertex format omits
+        // takes the material colour under a declaration as under an FVF.
         /// `D3DRS_NORMALIZENORMALS` is enabled.
         ///
         /// The FF VS then renormalizes the eye-space normal that lighting and
@@ -473,7 +480,8 @@ bitflags::bitflags! {
     ///
     /// `COLOR_ARG0` and `ALPHA_ARG0` are three-bit fields, not flags: each
     /// holds the `D3DTA_*` selector of that operation's ARG0, which
-    /// [`FfStage::color_arg0`] and [`FfStage::alpha_arg0`] read back.
+    /// [`FfStage::color_arg0`] and [`FfStage::alpha_arg0`] read back. The
+    /// shader cache stores the bits, so none of them ever changes its meaning.
     // Copy keeps the existing FfStage value semantics.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
     #[repr(transparent)]
@@ -525,7 +533,10 @@ const ADD_BYTE: u8 = D3DTOP_ADD.to_le_bytes()[0];
 const SELECT_CURRENT: (u8, [u8; 3]) = (SELECT_ARG1_BYTE, [0, D3DTA_CURRENT.to_le_bytes()[0], 0]);
 
 /// A stage at or past the end of the cascade, as the key holds it.
-const DISABLED_STAGE: FfStage = FfStage {
+///
+/// The shader cache leaves such a stage out of its records and reads a
+/// missing one as this, so no field of it ever changes.
+pub const DISABLED_STAGE: FfStage = FfStage {
     color_op: DISABLE_BYTE,
     color_arg1: 0,
     color_arg2: 0,
@@ -1421,7 +1432,10 @@ impl FfVsKey {
     /// as it is with fog off, unless a passed-through `FOG0` would take the
     /// fog member that the supplied factor otherwise holds.
     fn canonicalize_fog(&mut self) {
-        if self.fog_mode == 4 && !self.has_color1() && !passthrough_carries_fog(self.passthrough) {
+        if u32::from(self.fog_mode) == SUPPLIED_FOG
+            && !self.has_color1()
+            && !passthrough_carries_fog(self.passthrough)
+        {
             self.fog_mode = 0;
         }
         self.flags.set(
@@ -1507,7 +1521,7 @@ fn emit_vertex_in(out: &mut String, vs: &FfVsKey) {
     if vs.has_color1() {
         out.push_str("    float4 v3 [[attribute(3)]];\n");
     }
-    for i in 0..vs.input_tex_coord_count {
+    for i in 0..coordinate_sets(vs) {
         let _ = writeln!(out, "    float4 v{idx} [[attribute({idx})]];", idx = 4 + i);
     }
     // Vertex blending inputs. Only declared when the resolved blend mode
@@ -1530,12 +1544,17 @@ fn emit_vertex_in(out: &mut String, vs: &FfVsKey) {
     out.push_str("};\n\n");
 }
 
+/// The input coordinate sets of the vertex stream, at most as many as a key describes.
+fn coordinate_sets(vs: &FfVsKey) -> u8 {
+    vs.input_tex_coord_count.min(8)
+}
+
 /// Declared dimension (1..=4) of the input texcoord set `src`.
 ///
 /// 0 when the set is not present in the vertex stream. Guards against reading
 /// a `VertexIn` attribute the vertex declaration never provided.
 fn input_dim(vs: &FfVsKey, src: u32) -> u8 {
-    if src < u32::from(vs.input_tex_coord_count) {
+    if src < u32::from(coordinate_sets(vs)) {
         vs.tex_coord_dims[src as usize]
     } else {
         0
@@ -1917,7 +1936,8 @@ fn emit_vs(out: &mut String, vs: &FfVsKey) {
         // XYZRHW bypasses vertex fog COMPUTATION, but D3D9 still fogs
         // pre-transformed geometry from the specular (COLOR1) alpha when table
         // mode is NONE (fog_mode 4). The PS reads out.fog.x as the fog factor.
-        if vs.fog_mode == 4 && vs.has_color1() {
+        let is_supplied = u32::from(vs.fog_mode) == SUPPLIED_FOG;
+        if is_supplied && vs.has_color1() {
             out.push_str("    out.fog = float4(in.v3.w, 0.0, 0.0, 0.0);\n");
         } else {
             out.push_str("    out.fog = float4(1.0);\n");
@@ -1927,7 +1947,7 @@ fn emit_vs(out: &mut String, vs: &FfVsKey) {
         // the specular alpha is not the vertex fog factor: under fog mode 4
         // the FF PS reads the factor there, and the key cannot tell whether
         // a `ps_3_0`, which owns its fog, is bound instead.
-        write_passthrough_outputs(out, vs.passthrough, vs.fog_mode != 4);
+        write_passthrough_outputs(out, vs.passthrough, !is_supplied);
         // NDC depth for the table-fog Z source (see the Varyings decl). The
         // clip-space round trip (`z*w / w`) keeps the FP rounding shape the
         // rasterizer's own depth uses.

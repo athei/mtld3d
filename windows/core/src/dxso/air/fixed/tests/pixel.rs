@@ -1,7 +1,7 @@
 //! The samples of the texture stages, bump environments and the end of the pixel stage.
 
 use mtld3d_types::{
-    D3DTA_CONSTANT, D3DTA_CURRENT, D3DTA_DIFFUSE, D3DTA_TEXTURE, D3DTOP_BUMPENVMAP,
+    D3DTA_CONSTANT, D3DTA_CURRENT, D3DTA_DIFFUSE, D3DTA_SPECULAR, D3DTA_TEXTURE, D3DTOP_BUMPENVMAP,
     D3DTOP_BUMPENVMAPLUMINANCE, D3DTOP_MODULATE, D3DTOP_SELECTARG1,
 };
 
@@ -107,6 +107,29 @@ fn a_projected_cube_keeps_its_direction() {
         return;
     };
     // The third lane of a texel is its face, and face 0 looks along x.
+    let [.., face, _] = center(&comparison.air);
+    assert_eq!(face.to_bits(), 0.0_f32.to_bits());
+}
+
+/// Each stage divides by the type of its own texture.
+#[test]
+fn a_projected_cube_behind_a_flat_texture_keeps_its_direction() {
+    let cube = VariantKey {
+        cube_sampler_mask: 2,
+        ..PLAIN
+    };
+    let mut key = cascade([
+        textured(select(D3DTA_TEXTURE)),
+        textured(select(D3DTA_TEXTURE)),
+    ]);
+    key.tt_projected_mask = 2;
+    let mut inputs = inputs();
+    inputs.set_coordinate(1, [1.0, 0.25, 0.25, -1.0]);
+    let result =
+        scene::compare_fixed_pixel(&mut Emitter::new(), &key, cube, &inputs).expect("a stage");
+    let Some(comparison) = result else {
+        return;
+    };
     let [.., face, _] = center(&comparison.air);
     assert_eq!(face.to_bits(), 0.0_f32.to_bits());
 }
@@ -236,6 +259,44 @@ fn a_highlight_is_added_before_the_fog() {
         };
         assert_close(name, color, expected);
     }
+}
+
+/// Fog of a table takes the depth of the pixel, here halfway through a range of one half.
+#[test]
+fn a_fog_table_divides_by_its_range() {
+    let mut inputs = inputs();
+    // The feeding stage takes the depth from this attribute.
+    inputs.set_attribute(1, [0.5; 4]);
+    inputs.fog = [[1.0, 0.0, 0.5, 9.0], [0.25, 0.75, 9.0, 0.0]];
+    let key = cascade([select(D3DTA_SPECULAR)]);
+    let table = VariantKey {
+        fog_table_mode: 3,
+        ..PLAIN
+    };
+    let Some(color) = color("table", &key, table, &inputs) else {
+        return;
+    };
+    // The specular colour is (0.75, 0.25, 0.5, 0.5).
+    assert_close("table", color, [0.875, 0.125, 0.5, 0.5]);
+}
+
+/// The encoding of a target is a line for dark colours and a curve above 0.0031308.
+#[test]
+fn an_encoded_color_changes_from_the_line_to_the_curve() {
+    let mut inputs = inputs();
+    let [dark, bright] = [0.003, 0.004_f32];
+    inputs.set_color(0, [dark, bright, 0.5, 0.25]);
+    let key = cascade([select(D3DTA_DIFFUSE)]);
+    let encoded = VariantKey {
+        flags: VariantFlags::SRGB_WRITE,
+        ..PLAIN
+    };
+    let Some(color) = color("encoded", &key, encoded, &inputs) else {
+        return;
+    };
+    let curve = |value: f32| products([(1.055, value.powf(1.0 / 2.4)), (1.0, -0.055)]);
+    let expected = [dark * 12.92, curve(bright), curve(0.5), 0.25];
+    assert_close("encoded", color, expected);
 }
 
 /// The alpha test takes the alpha of the cascade, and a discarded pixel stays as it was.

@@ -30,8 +30,9 @@ pub use emit::{
     explicit_lod_samplers,
 };
 pub use ff::{
-    FF_PASSTHROUGH_ATTR_BASE, FF_VS_PALETTE_BASE_ROW, FfPsKey, FfStage, FfStageFlags,
-    FfStageResult, FfVsFlags, FfVsKey, MAX_VERTEX_BLEND_MATRIX_INDEX, emit_ps_ff, emit_vs_ff,
+    DISABLED_STAGE, FF_PASSTHROUGH_ATTR_BASE, FF_VS_PALETTE_BASE_ROW, FfPsKey, FfStage,
+    FfStageFlags, FfStageResult, FfVsFlags, FfVsKey, MAX_BLENDED_MATRICES,
+    MAX_VERTEX_BLEND_MATRIX_INDEX, SUPPLIED_FOG, emit_ps_ff, emit_vs_ff,
     ff_attr_index_for_semantic, is_bump_env_op, op_reads_arg0, tci_entry,
 };
 pub use ir::{
@@ -41,6 +42,3 @@ pub use ir::{
 pub use link::{LinkInputs, MAX_LINKED_INPUTS, SemanticSet, decl_passthrough_code};
 pub use parser::{operand_token_count, parse};
 pub use reads::{ProgramReads, SAMPLER_SLOTS};
-
-#[cfg(test)]
-mod tests;

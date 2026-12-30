@@ -48,9 +48,6 @@ pub const COLUMNS: usize = 8;
 /// Floats of a vertex.
 const VERTEX_FLOATS: usize = VERTEX_BYTES / 4;
 
-/// Every vertex attribute.
-const ALL_ATTRIBUTES: u32 = 0x7F_FFFF;
-
 /// A vertex shader with the properties of its draw.
 pub enum VertexShader<'a> {
     /// A program with the attributes the declaration provides and its clip planes.
@@ -82,6 +79,41 @@ impl VertexShader<'_> {
             }
             Self::Fixed(key) => emit_vs_ff(key),
         }
+    }
+
+    /// The vertex attributes the draw feeds, one bit each.
+    ///
+    /// They are the elements of the vertex the shader reads by its
+    /// declarations, so a stage that asks for another one has no pipeline.
+    pub fn attributes(&self) -> u32 {
+        let key = match *self {
+            Self::Program(program, (provided, ..)) => {
+                let inputs = program.declarations.iter().filter_map(|declaration| {
+                    let Declaration::Semantic { reg, .. } = declaration else {
+                        return None;
+                    };
+                    (reg.kind == RegKind::Input).then_some(reg.index)
+                });
+                return inputs.fold(0, |mask, index| mask | 1 << index) & u32::from(provided);
+            }
+            Self::Fixed(key) => key,
+        };
+        let is_blended = key.vertex_blend_count > 0 && !key.has_rhw();
+        let single = [
+            (0, true),
+            (1, key.has_normal() && !key.has_rhw()),
+            (2, key.has_color0()),
+            (3, key.has_color1()),
+            (12, is_blended && key.declared_weights_count > 0),
+            (13, is_blended && key.declared_indices()),
+            (14, key.has_psize()),
+        ];
+        let single = single.into_iter().filter(|(_, is_fed)| *is_fed);
+        let sets = (4..).take(key.input_tex_coord_count.into());
+        let passed = key.passthrough.iter().take_while(|&&code| code != 0);
+        let passed = (15..).zip(passed).map(|(index, _)| index);
+        let indices = single.map(|(index, _)| index).chain(sets).chain(passed);
+        indices.fold(0, |mask, index: u32| mask | 1 << index)
     }
 
     /// The varyings the stage returns.
@@ -871,7 +903,7 @@ fn draw_vertices(
         tile: None,
     };
     let targets = Targets {
-        attributes: ALL_ATTRIBUTES,
+        attributes: shader.attributes(),
         colors: COLORS,
     };
     metal::draw(vertex, &Source::Msl(&pixel), &targets, &call)
@@ -952,7 +984,7 @@ pub fn draw_pairs(
         tile: None,
     };
     let targets = Targets {
-        attributes: ALL_ATTRIBUTES,
+        attributes: vertex.attributes(),
         colors: COLORS,
     };
     let vertices = [Source::Air(&air_vertex), Source::Msl(&msl_vertex)];
