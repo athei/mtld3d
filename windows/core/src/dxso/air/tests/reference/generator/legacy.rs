@@ -15,7 +15,9 @@ use super::{
         },
         scene::{Inputs, Random},
     },
-    INPUT_SETS, PixelShader, Profile, Writer, bind_texture, choose_features, inputs, writer,
+    Profile, Writer, inputs,
+    pixel::{INPUT_SETS, PixelShader, bind_texture, choose_features},
+    writer,
 };
 use crate::dxso::VariantKey;
 
