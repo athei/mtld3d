@@ -76,6 +76,8 @@ pub struct Emitter {
     numbers: Vec<u32>,
     /// The metallib, in a buffer that only grows.
     out: Vec<u8>,
+    /// The open blocks of a shader.
+    flow: lower::Flow,
     options: Options,
 }
 
@@ -93,6 +95,7 @@ impl Emitter {
             builder: FunctionBuilder::new(),
             numbers: Vec::new(),
             out: Vec::new(),
+            flow: lower::Flow::new(),
             options: Options::empty(),
         }
     }
@@ -133,14 +136,8 @@ impl Emitter {
         clip_plane_count: u8,
         kinds: VsSamplerKinds,
     ) -> Result<Metallib<'_>, AirError> {
-        lower::vertex(
-            &mut self.builder,
-            program,
-            provided_mask,
-            clip_plane_count,
-            kinds,
-            self.options,
-        )?;
+        let workspace = self.workspace();
+        lower::vertex(workspace, program, provided_mask, clip_plane_count, kinds)?;
         self.finish()
     }
 
@@ -154,8 +151,16 @@ impl Emitter {
         program: &DxsoProgram,
         variant: VariantKey,
     ) -> Result<Metallib<'_>, AirError> {
-        lower::pixel(&mut self.builder, program, variant, self.options)?;
+        lower::pixel(self.workspace(), program, variant)?;
         self.finish()
+    }
+
+    const fn workspace(&mut self) -> lower::Workspace<'_> {
+        lower::Workspace {
+            builder: &mut self.builder,
+            flow: &mut self.flow,
+            options: self.options,
+        }
     }
 
     /// Start a function for `stage` and return its builder.
