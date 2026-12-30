@@ -2,8 +2,8 @@
 
 use super::{
     program::{
-        ADD, DP4, Dst, MAD, MOV, MOVA, MUL, P0, SETP, TEXKILL, VFACE, VPOS, a, boolean, int, o, od,
-        ot, r, raster,
+        ADD, DP4, Dst, GREATER, MAD, MOV, MOVA, MUL, NOT, P0, SETP, TEXKILL, VFACE, VPOS, a,
+        boolean, int, o, od, ot, r, raster,
     },
     *,
 };
@@ -395,6 +395,67 @@ fn texkill_ends_a_pixel_with_a_negative_lane() {
             is_mixed |= (1..256).contains(&result.drawn);
         }
         assert!(is_mixed, "mask {mask}: all or no pixels end in every draw");
+    }
+}
+
+/// A predicate takes each lane it does not hold for out of the test.
+///
+/// The MSL twin ignores the predicate, so the attributes say which pixels end.
+#[test]
+fn a_predicate_applies_to_the_lanes_of_texkill() {
+    let start = pixel_with_inputs();
+    let mut inputs = Inputs::new(323);
+    inputs.set(0, [0.0; 4]);
+    let draw = |program: Program| {
+        let program = program.parse();
+        let mut emitter = Emitter::new();
+        let comparison = scene::compare_pixel(&mut emitter, &program, two_colors(), &inputs);
+        comparison.expect("AIR").map(|comparison| comparison.air)
+    };
+    let shown = |program: Program| {
+        program
+            .op(MOV, oc(0).all(), &[v(0).read()])
+            .op(MOV, oc(1).all(), &[v(1).read()])
+    };
+    let Some(attributes) = draw(shown(start.clone())) else {
+        return;
+    };
+    let tested = start.op(SETP | GREATER, P0.all(), &[v(1).read(), c(0).read()]);
+    for (mask, swizzle, is_inverted) in [
+        (0b0001, [0, 1, 2, 3], false),
+        (0b0001, [2, 2, 2, 2], true),
+        (0b1010, [3, 2, 1, 0], false),
+        (0b0111, [1, 2, 0, 3], true),
+        (0b1111, [0, 0, 1, 1], false),
+        (0b1111, [0, 1, 2, 3], true),
+    ] {
+        let predicate = P0.swizzle(swizzle);
+        let predicate = if is_inverted {
+            predicate.modifier(NOT)
+        } else {
+            predicate
+        };
+        let killing = tested
+            .clone()
+            .op_if(predicate, TEXKILL, v(0).write(mask), &[]);
+        let Some(pixels) = draw(shown(killing)) else {
+            return;
+        };
+        let mut ended = 0;
+        for (at, pixel) in pixels[0].iter().enumerate() {
+            let [value, gate] = [attributes[0][at], attributes[1][at]];
+            let ends = (0..4).filter(|lane| mask & 1 << lane != 0).any(|lane| {
+                let holds = gate[swizzle[lane] as usize] > 0.0;
+                holds != is_inverted && value[lane] < 0.0
+            });
+            let is_drawn = pixel[0].to_bits() != CLEAR.to_bits();
+            assert_eq!(is_drawn, !ends, "mask {mask:b}, {swizzle:?}, pixel {at}");
+            ended += usize::from(ends);
+        }
+        assert!(
+            (1..256).contains(&ended),
+            "mask {mask:b}: {ended} pixels end"
+        );
     }
 }
 

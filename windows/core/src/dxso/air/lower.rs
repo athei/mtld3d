@@ -601,13 +601,20 @@ impl<'a> Lowering<'a> {
         let Some(predicate) = predicate else {
             return new;
         };
-        let selected = predicate.swizzle.0[usize::from(lane)];
-        let mut condition = self.registers[PREDICATE][usize::from(selected)];
-        if predicate.modifier == SrcModifier::Not {
-            condition = self.builder.not(condition);
-        }
+        let condition = self.predicate_lane(predicate, lane);
         self.builder.allow_non_finite();
         self.builder.select(condition, new, old)
+    }
+
+    /// Whether the predicate lets an instruction work on a lane.
+    fn predicate_lane(&mut self, predicate: &SrcOperand, lane: u8) -> Value {
+        let selected = predicate.swizzle.0[usize::from(lane)];
+        let condition = self.registers[PREDICATE][usize::from(selected)];
+        if predicate.modifier == SrcModifier::Not {
+            self.builder.not(condition)
+        } else {
+            condition
+        }
     }
 
     fn set_predicate(&mut self, inst: &Instruction) -> Result<(), AirError> {
@@ -659,8 +666,9 @@ impl<'a> Lowering<'a> {
 
     /// `texkill`: end the fragment where a lane of the mask is negative.
     ///
-    /// The operand has the form of a destination, and a predicate does not
-    /// apply to it. Model 1 tests the first three lanes whatever the mask.
+    /// The operand has the form of a destination, and a predicate leaves out
+    /// the lanes it does not hold for. Model 1 tests the first three lanes
+    /// whatever the mask.
     fn kill(&mut self, inst: &Instruction) -> Result<(), AirError> {
         let dst = inst.dst.as_ref().ok_or(MISSING_OPERAND)?;
         if matches!(self.interface, Interface::Vertex(_)) {
@@ -676,7 +684,12 @@ impl<'a> Lowering<'a> {
         let mut len = 0;
         for lane in lanes(mask) {
             let value = self.lane(&source, lane);
-            below[len] = self.builder.fcmp(FloatCompare::Less, value, self.zero);
+            let mut kills = self.builder.fcmp(FloatCompare::Less, value, self.zero);
+            if let Some(predicate) = &inst.predicate {
+                let is_tested = self.predicate_lane(predicate, lane);
+                kills = self.builder.and(is_tested, kills);
+            }
+            below[len] = kills;
             len += 1;
         }
         let condition = match below[..len] {
