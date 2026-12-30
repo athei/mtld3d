@@ -11,8 +11,10 @@ use super::{
             opcode::Opcode,
         },
         AirError, FloatCompare, Intrinsic, Value,
+        parts::{Lanes, XYZ, lanes},
+        sampling,
     },
-    FILE, Interface, Lanes, Lowering, MISSING_OPERAND, Source, TEMPS, XYZ, lanes, load_row, pixel,
+    FILE, Interface, Lowering, MISSING_OPERAND, Source, TEMPS, pixel,
 };
 
 /// Stages that have a bump environment.
@@ -185,13 +187,16 @@ impl Lowering<'_> {
             Opcode::TexBem => self.bumped_coordinate(inst, stage)?,
             Opcode::TexBemL => {
                 let coordinate = self.bumped_coordinate(inst, stage)?;
-                let color = self.look_up(stage, &coordinate, mask)?;
+                let color = self
+                    .samplers
+                    .look_up(self.builder, stage, &coordinate, mask)?;
                 return self.apply_luminance(inst, stage, color);
             }
             Opcode::Bem => {
                 let [x, y, ..] = self.read(inst, 0, 0b0011)?;
                 let offset = self.read(inst, 1, 0b0011)?;
-                let [x, y] = self.bump(stage, [x, y], offset)?;
+                let table = self.bump_table(stage)?;
+                let [x, y] = sampling::bump(self.builder, table, stage, [x, y], offset);
                 return Ok([x, y, zero, zero]);
             }
             Opcode::TexReg2Ar => {
@@ -232,7 +237,8 @@ impl Lowering<'_> {
             }
             _ => return self.arithmetic(inst, mask),
         };
-        self.look_up(stage, &coordinate, mask)
+        self.samplers
+            .look_up(self.builder, stage, &coordinate, mask)
     }
 
     /// The coordinate of a stage as a sample takes it.
@@ -241,14 +247,9 @@ impl Lowering<'_> {
     fn stage_coordinate(&mut self, stage: u16) -> Result<Lanes, AirError> {
         let model = self.model_one.as_ref();
         let projected = model.map_or(0, |model| model.projected);
-        let mut coordinate = self.coordinate_lanes(stage, 0b1111)?;
+        let coordinate = self.coordinate_lanes(stage, 0b1111)?;
         if usize::from(stage) < FILE && projected & (1 << stage) != 0 {
-            let [.., divisor] = coordinate;
-            let is_zero = self.builder.fcmp(FloatCompare::Equal, divisor, self.zero);
-            for lane in &mut coordinate[..3] {
-                let quotient = self.builder.fdiv(*lane, divisor);
-                *lane = self.builder.select(is_zero, self.zero, quotient);
-            }
+            return Ok(sampling::project(self.builder, coordinate));
         }
         Ok(coordinate)
     }
@@ -257,38 +258,18 @@ impl Lowering<'_> {
     fn bumped_coordinate(&mut self, inst: &Instruction, stage: u16) -> Result<Lanes, AirError> {
         let [x, y, z, w] = self.stage_coordinate(stage)?;
         let offset = self.read(inst, 0, 0b0011)?;
-        let [x, y] = self.bump(stage, [x, y], offset)?;
+        let table = self.bump_table(stage)?;
+        let [x, y] = sampling::bump(self.builder, table, stage, [x, y], offset);
         Ok([x, y, z, w])
     }
 
-    /// `base` plus `offset` times the bump matrix of a stage.
-    fn bump(
-        &mut self,
-        stage: u16,
-        base: [Value; 2],
-        [x, y, ..]: Lanes,
-    ) -> Result<[Value; 2], AirError> {
-        let matrix = self.bump_row(stage, 0)?;
-        let mut result = base;
-        for (at, value) in (0_u8..).zip(&mut result) {
-            for (factor, lane) in [(x, at), (y, at + 2)] {
-                let weight = self.builder.extract(matrix, lane);
-                *value = self
-                    .builder
-                    .call(Intrinsic::MulAdd, &[weight, factor, *value]);
-            }
-        }
-        Ok(result)
-    }
-
-    /// Row `row` of the bump environment of a stage.
-    fn bump_row(&mut self, stage: u16, row: u16) -> Result<Value, AirError> {
+    /// The bump environment, for a stage that has one.
+    fn bump_table(&self, stage: u16) -> Result<Value, AirError> {
         let model = self.model_one.as_ref();
-        let bump = model
+        model
             .and_then(|model| model.bump)
             .filter(|_| stage < BUMP_STAGES)
-            .ok_or(AirError::Unsupported("a bump environment past stage 7"))?;
-        Ok(load_row(self.builder, bump, stage * 2 + row))
+            .ok_or(AirError::Unsupported("a bump environment past stage 7"))
     }
 
     /// Multiply a colour by the luminance in the third lane of the operand.
@@ -299,11 +280,8 @@ impl Lowering<'_> {
         color: Lanes,
     ) -> Result<Lanes, AirError> {
         let [_, _, luminance, _] = self.read(inst, 0, 0b0100)?;
-        let row = self.bump_row(stage, 1)?;
-        let [scale, offset] = [0, 1].map(|lane| self.builder.extract(row, lane));
-        let factor = self
-            .builder
-            .call(Intrinsic::MulAdd, &[luminance, scale, offset]);
+        let table = self.bump_table(stage)?;
+        let factor = sampling::luminance(self.builder, table, stage, luminance);
         Ok(color.map(|lane| self.builder.fmul(lane, factor)))
     }
 

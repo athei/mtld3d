@@ -23,7 +23,6 @@ mod vertex;
 use constants::{Constants, Overlay};
 pub use flow::Flow;
 pub use pixel::lower as pixel;
-use sample::Samplers;
 use sm1::ModelOne;
 pub use vertex::lower as vertex;
 
@@ -36,18 +35,16 @@ use super::{
         opcode::Opcode,
     },
     AirError, FloatCompare, FunctionBuilder, IntCompare, Intrinsic, MAX_SIZE, Options, Value,
+    parts::{Lanes, XYZ, discard_where, lanes},
+    pixel_stage::COLORS,
+    sampling::Samplers,
 };
 use crate::dxso::LOG_TARGET;
-
-/// The four lanes of a register.
-type Lanes = [Value; 4];
 
 /// Temporary registers of a stage.
 const TEMPS: usize = 32;
 /// Registers of the input file, and of each other small file.
 const FILE: usize = 16;
-/// The first three lanes of a mask.
-const XYZ: u8 = 0b0111;
 /// Places for what a stage returns, behind the temporaries.
 const OUTPUTS: usize = vertex::PLACES;
 
@@ -123,11 +120,6 @@ enum Source {
     RelativeInput(Value),
     /// The position of the pixel, from the centre the rasterizer gives.
     PixelPosition { center: Value, scale: Option<Value> },
-}
-
-/// The lanes `mask` names.
-fn lanes(mask: u8) -> impl Iterator<Item = u8> {
-    (0..4).filter(move |lane| mask & (1 << lane) != 0)
 }
 
 /// Source operand `at` of an instruction.
@@ -252,13 +244,6 @@ const fn matrix_rows(opcode: Opcode) -> u16 {
         Opcode::M3x2 => 2,
         _ => 1,
     }
-}
-
-/// Row `index` of a buffer of rows.
-fn load_row(builder: &mut FunctionBuilder, buffer: Value, index: u16) -> Value {
-    let index = builder.i64(index.into());
-    let address = builder.element(buffer, &[index]);
-    builder.load(address)
 }
 
 /// The `i32` zero as a value Metal computes for every vertex or pixel.
@@ -408,7 +393,7 @@ impl<'a> Lowering<'a> {
             }
             (RegKind::Addr, Interface::Vertex(_)) => Ok(Source::Ints(self.registers[ADDRESS])),
             (_, Interface::Pixel(inputs)) => match reg.kind {
-                RegKind::ColorOut if index < pixel::COLORS => {
+                RegKind::ColorOut if index < COLORS => {
                     Ok(Source::Floats(self.registers[TEMPS + index]))
                 }
                 RegKind::Addr => self.texture_register(index),
@@ -704,20 +689,8 @@ impl<'a> Lowering<'a> {
                 self.builder.call(Intrinsic::Any4, &[vector])
             }
         };
-        self.discard_where(condition);
+        discard_where(self.builder, condition);
         Ok(())
-    }
-
-    /// End the fragment where `condition` holds.
-    fn discard_where(&mut self, condition: Value) {
-        let builder = &mut *self.builder;
-        let entry = builder.current_block();
-        let [kill, end] = [builder.block(entry), builder.block(entry)];
-        builder.br_if(condition, kill, end);
-        builder.start_block(kill);
-        builder.discard();
-        builder.br(end);
-        builder.start_block(end);
     }
 }
 

@@ -3,28 +3,25 @@
 use super::{
     super::{
         super::{
-            VariantFlags, VariantKey, bound_sampler_type,
+            VariantFlags, VariantKey,
             ir::{DxsoProgram, RegKind, Register, ShaderType},
             link::{MAX_LINKED_INPUTS, Semantic},
         },
-        AirError, Argument, Buffer, FloatCompare, FunctionBuilder, Intrinsic, Output, Stage,
-        TextureKind, Value,
+        AirError, Argument, Buffer, FunctionBuilder, Stage, Value,
+        linkage::{COLOR, POINT_SIZE, POSITION, TEXCOORD, fixed_member},
+        parts::{Lanes, lanes, member, zero_vector},
+        pixel_stage::{COLORS, End, Results, Varyings},
+        sampling::{self, Samplers, Tables},
     },
-    FILE, Interface, Lanes, Lowering, Source, TEMPS, Usage, Workspace,
+    FILE, Interface, Lowering, Source, TEMPS, Usage, Workspace,
     constants::{Buffers, Constants},
-    hidden_zero, lanes,
-    linkage::{
-        COLOR, FIXED, FOG, POINT_SIZE, POSITION, TEXCOORD, elements, fixed_member, fixed_varyings,
-    },
-    load_row,
-    sample::{self, Read, Samplers, Tables},
+    hidden_zero,
+    linkage::elements,
+    sample,
     sm1::ModelOne,
-    vertex::{member, zero_vector},
 };
 use crate::dxso::LOG_TARGET;
 
-/// Render targets a pixel shader writes.
-pub const COLORS: usize = 4;
 /// The place of the depth, behind the colours.
 pub const DEPTH: usize = COLORS;
 /// The place of the first texture register of model 1, behind the depth.
@@ -32,9 +29,6 @@ pub const TEXTURES: usize = DEPTH + 1;
 
 /// Brings the position of a pixel, at most the width of a target, to one half or less.
 const ROUND_SHARE: f32 = 0.5 / 16384.0;
-
-/// Texture coordinates a point sprite replaces.
-const SPRITE_COORDINATES: usize = 8;
 
 /// The registers of a pixel shader that no declaration of an input names.
 pub struct Inputs {
@@ -48,15 +42,11 @@ pub struct Inputs {
     face: Option<Value>,
 }
 
-/// The varyings of the stage.
-struct Varyings {
-    members: [Value; FIXED],
-    fog_z: Value,
-    /// The semantics outside the fixed members, in the order of the variant's bits.
-    ///
-    /// The value is `None` where the vertex shader does not write it.
-    extras: [Option<(Semantic, Option<Value>)>; MAX_LINKED_INPUTS],
-}
+/// The inputs of a shader of model 3 outside the fixed members.
+///
+/// They are in the order of the variant's bits, and the value of one the
+/// vertex shader does not write is `None`.
+struct Extras([Option<(Semantic, Option<Value>)>; MAX_LINKED_INPUTS]);
 
 /// Translate a pixel shader for a variant.
 ///
@@ -87,28 +77,23 @@ pub fn lower<'a>(
 
     let builder = &mut *workspace.builder;
     builder.begin(Stage::Pixel);
-    let mut varyings = Varyings::declare(builder, program, variant);
-    if has(VariantFlags::POINT_SPRITE) {
-        let point = builder.argument(Argument::PointCoord);
-        varyings.replace_coordinates(builder, point);
-    }
+    let mut varyings = Varyings::declare(builder, variant);
+    let extras = if program.major == 3 {
+        Extras::declare(builder, program, variant.linked_input_mask)
+    } else {
+        Extras([None; MAX_LINKED_INPUTS])
+    };
+    varyings.place_sprite(builder, variant);
+    let end = End::declare(builder, variant);
+    let tables = Tables::declare(builder, variant);
     let mut buffer =
         |is_read: bool, buffer| is_read.then(|| builder.argument(Argument::Buffer(buffer)));
-    let float = buffer(true, Buffer::PsFloat);
-    let alpha_reference = buffer(!matches!(variant.alpha_func, 0 | 8), Buffer::AlphaRef);
-    let has_fog = variant.fog_mode != 0 || variant.fog_table_mode != 0;
-    let fog = buffer(has_fog, Buffer::Fog);
-    let tables = Tables {
-        lod_bias: buffer(has(VariantFlags::LOD_BIAS), Buffer::LodBias),
-        subtexel: buffer(variant.point_filter_mask != 0, Buffer::Subtexel),
-        vertex_lod: None,
-    };
     let is_scaled = declares_position && has(VariantFlags::VPOS_SCALE);
     let scale = buffer(is_scaled, Buffer::PsDraw);
     let bump = buffer(is_model_one && program.uses_bump_env(), Buffer::BumpEnv);
     let int = buffer(usage.reads(RegKind::ConstInt), Buffer::PsInt);
     let bool = buffer(usage.reads(RegKind::ConstBool), Buffer::PsBool);
-    let slots = sample::declare(builder, slots, |slot| bound(variant, slot));
+    let slots = sampling::declare(builder, slots, |slot| sampling::bound(variant, slot));
     let is_front = declares_face.then(|| builder.argument(Argument::FrontFacing));
 
     let zero = zero_vector(builder);
@@ -125,9 +110,9 @@ pub fn lower<'a>(
         position_scale: scale.map(|scale| member(builder, scale, 0)),
         face,
     });
-    let inputs = varyings.inputs(program, zero)?;
+    let inputs = extras.inputs(program, &varyings, zero)?;
     let buffers = Buffers {
-        float: float.unwrap_or(zero),
+        float: end.float,
         int,
         bool,
     };
@@ -147,119 +132,56 @@ pub fn lower<'a>(
     if is_model_one {
         lowering.registers[TEMPS] = lowering.registers[0];
     }
-    if let Some(reference) = alpha_reference {
-        lowering.test_alpha(variant.alpha_func, reference);
-    }
-    if let Some(fog) = fog {
-        lowering.blend_fog(variant, &varyings, fog);
-    }
-    lowering.finish_pixel(&usage, variant);
+    let depth = usage
+        .writes(RegKind::DepthOut)
+        .then(|| lowering.registers[TEMPS + DEPTH][0]);
+    let results = Results {
+        colors: &mut lowering.registers[TEMPS..][..COLORS],
+        written: usage.colors,
+        depth,
+    };
+    end.finish(lowering.builder, variant, &varyings, results);
     Ok(())
 }
 
-/// The type of a sampler slot's texture and how the shader reads it.
-fn bound(variant: VariantKey, slot: u8) -> (TextureKind, Read) {
-    let has = |mask: u16| mask & (1 << slot) != 0;
-    let is_depth = has(variant.depth_sampler_mask);
-    let kind = if is_depth {
-        TextureKind::Depth2d
-    } else {
-        sample::color_kind(bound_sampler_type(variant, slot.into()))
-    };
-    let read = if has(variant.fetch4_mask) {
-        let is_alpha = !is_depth && has(variant.fetch4_alpha_mask);
-        Read::Gather {
-            component: if is_alpha { 3 } else { 0 },
-        }
-    } else if is_depth && has(variant.depth_fetch_mask) {
-        if has(variant.raw_depth_red_mask) {
-            Read::RedDepth
-        } else {
-            Read::Depth
-        }
-    } else if is_depth {
-        Read::Compare
-    } else if matches!(kind, TextureKind::Color2d) && has(variant.point_filter_mask) {
-        Read::Point
-    } else {
-        Read::Color
-    };
-    (kind, read)
-}
-
-impl Varyings {
-    /// Add the fixed varyings and the others the vertex shader writes.
-    fn declare(builder: &mut FunctionBuilder, program: &DxsoProgram, variant: VariantKey) -> Self {
-        let position = builder.argument(Argument::Position);
-        let mut members = [position; FIXED];
-        let is_flat = variant.flags.contains(VariantFlags::FLAT_SHADE);
-        for (member, semantic) in fixed_varyings() {
-            let is_color = (COLOR..FOG).contains(&member);
-            members[member] = builder.argument(if is_flat && is_color {
-                Argument::FlatVarying(semantic)
-            } else {
-                Argument::Varying(semantic)
-            });
-        }
-        let fog_z = builder.argument(Argument::FogZ);
-        let mut varyings = Self {
-            members,
-            fog_z,
-            extras: [None; MAX_LINKED_INPUTS],
-        };
-        if program.major == 3 {
-            varyings.declare_extras(builder, program, variant.linked_input_mask);
-        }
-        varyings
-    }
-
-    fn declare_extras(
-        &mut self,
-        builder: &mut FunctionBuilder,
-        program: &DxsoProgram,
-        linked_mask: u8,
-    ) {
+impl Extras {
+    /// Add the semantics the vertex shader writes.
+    fn declare(builder: &mut FunctionBuilder, program: &DxsoProgram, linked_mask: u8) -> Self {
+        let mut extras = Self([None; MAX_LINKED_INPUTS]);
         let mut len = 0;
         for element in elements(program) {
             let semantic = element.semantic;
             let is_extra = element.reg.kind == RegKind::Input && fixed_member(semantic).is_none();
-            if !is_extra || self.extra(semantic).is_some() {
+            if !is_extra || extras.find(semantic).is_some() {
                 continue;
             }
-            let Some(extra) = self.extras.get_mut(len) else {
+            let Some(extra) = extras.0.get_mut(len) else {
                 mtld3d_shared::log_once_warn!(target: LOG_TARGET,
                     "air: a pixel shader with more extra inputs than link, the rest reads zero"
                 );
-                return;
+                return extras;
             };
             let is_linked = linked_mask & (1 << len) != 0;
             let value = is_linked.then(|| builder.argument(Argument::Varying(semantic)));
             *extra = Some((semantic, value));
             len += 1;
         }
+        extras
     }
 
     /// The entry of a semantic outside the fixed members.
-    fn extra(&self, semantic: Semantic) -> Option<&(Semantic, Option<Value>)> {
-        let mut extras = self.extras.iter().flatten();
+    fn find(&self, semantic: Semantic) -> Option<&(Semantic, Option<Value>)> {
+        let mut extras = self.0.iter().flatten();
         extras.find(|(other, _)| *other == semantic)
     }
 
-    /// Give a point sprite the position within the point as its texture coordinates.
-    fn replace_coordinates(&mut self, builder: &mut FunctionBuilder, point: Value) {
-        let zero = builder.f32(0.0);
-        let [x, y] = [0, 1].map(|lane| builder.extract(point, lane));
-        let coordinate = builder.vector(&[x, y, zero, zero]);
-        self.members[TEXCOORD..][..SPRITE_COORDINATES].fill(coordinate);
-    }
-
     /// The vector a semantic reads, zero for one no vertex shader wrote.
-    fn read(&self, semantic: Semantic, zero: Value) -> Value {
+    fn read(&self, semantic: Semantic, varyings: &Varyings, zero: Value) -> Value {
         match fixed_member(semantic) {
             Some(POINT_SIZE) => zero,
-            Some(member) => self.members[member],
+            Some(member) => varyings.members[member],
             None => self
-                .extra(semantic)
+                .find(semantic)
                 .and_then(|extra| extra.1)
                 .unwrap_or(zero),
         }
@@ -275,10 +197,11 @@ impl Varyings {
     fn inputs(
         &self,
         program: &DxsoProgram,
+        varyings: &Varyings,
         zero: Value,
     ) -> Result<[Option<Lanes>; FILE], AirError> {
         let mut inputs = [None; FILE];
-        for (input, &color) in inputs.iter_mut().zip(&self.members[COLOR..COLOR + 2]) {
+        for (input, &color) in inputs.iter_mut().zip(&varyings.members[COLOR..COLOR + 2]) {
             *input = Some([color; 4]);
         }
         if program.major < 3 {
@@ -293,7 +216,7 @@ impl Varyings {
             if index >= FILE {
                 return Err(AirError::Unsupported("an input past v15"));
             }
-            let vector = self.read(element.semantic, zero);
+            let vector = self.read(element.semantic, varyings, zero);
             let input = match &mut inputs[index] {
                 Some(input) if covered[index] != 0 => input,
                 input => input.insert([vector; 4]),
@@ -346,137 +269,4 @@ pub const fn place(reg: Register, is_model_one: bool) -> Result<usize, AirError>
         RegKind::Addr if is_model_one && index < FILE => Ok(TEXTURES + index),
         _ => Err(NOT_WRITABLE),
     }
-}
-
-impl Lowering<'_> {
-    /// Discard the pixels whose alpha fails the comparison with the reference.
-    fn test_alpha(&mut self, function: u8, reference: Value) {
-        let passes = match function {
-            1 => {
-                self.builder.discard();
-                return;
-            }
-            2 => FloatCompare::Less,
-            3 => FloatCompare::Equal,
-            4 => FloatCompare::LessEqual,
-            5 => FloatCompare::Greater,
-            6 => FloatCompare::NotEqual,
-            7 => FloatCompare::GreaterEqual,
-            _ => {
-                mtld3d_shared::log_once_warn!(target: LOG_TARGET,
-                    "air: unknown alpha function {function}, every pixel passes"
-                );
-                return;
-            }
-        };
-        let [.., alpha] = self.registers[TEMPS];
-        let reference = self.builder.load(reference);
-        let passes = self.builder.fcmp(passes, alpha, reference);
-        let fails = self.builder.not(passes);
-        self.discard_where(fails);
-    }
-
-    /// Blend the first colour with the fog colour; the alpha stays.
-    fn blend_fog(&mut self, variant: VariantKey, varyings: &Varyings, fog: Value) {
-        let factor = if variant.fog_table_mode == 0 {
-            let factor = self.builder.extract(varyings.members[FOG], 0);
-            self.builder.call(Intrinsic::Saturate, &[factor])
-        } else {
-            self.table_fog(variant, varyings, fog)
-        };
-        let fog_color = load_row(self.builder, fog, 0);
-        for lane in 0..3_u8 {
-            let fog_color = self.builder.extract(fog_color, lane);
-            let color = &mut self.registers[TEMPS][usize::from(lane)];
-            *color = self
-                .builder
-                .call(Intrinsic::Mix, &[fog_color, *color, factor]);
-        }
-    }
-
-    /// The fog factor of the pixel's own depth.
-    fn table_fog(&mut self, variant: VariantKey, varyings: &Varyings, fog: Value) -> Value {
-        let builder = &mut *self.builder;
-        let parameters = load_row(builder, fog, 1);
-        let [start, end, density, bias] =
-            [0, 1, 2, 3].map(|lane| builder.extract(parameters, lane));
-        let one = builder.f32(1.0);
-        let depth = if variant.flags.contains(VariantFlags::FOG_SOURCE_W) {
-            let w = builder.extract(varyings.members[POSITION], 3);
-            builder.fdiv(one, w)
-        } else {
-            // Hardware fogs the depth with its bias.
-            builder.fadd(varyings.fog_z, bias)
-        };
-        let exponent = match variant.fog_table_mode {
-            1 => {
-                let density = builder.fneg(density);
-                builder.fmul(density, depth)
-            }
-            2 => {
-                let depth = builder.fmul(density, depth);
-                let negative = builder.fneg(depth);
-                builder.fmul(negative, depth)
-            }
-            _ => {
-                let range = builder.fsub(end, start);
-                let distance = builder.fsub(end, depth);
-                let factor = builder.fdiv(distance, range);
-                let factor = builder.call(Intrinsic::Saturate, &[factor]);
-                // Without a range, fog is a step at its end.
-                let is_before = builder.fcmp(FloatCompare::Less, depth, end);
-                let step = builder.select(is_before, one, self.zero);
-                let is_step = builder.fcmp(FloatCompare::Equal, range, self.zero);
-                return builder.select(is_step, step, factor);
-            }
-        };
-        let factor = builder.call(Intrinsic::PreciseExp, &[exponent]);
-        builder.call(Intrinsic::Saturate, &[factor])
-    }
-
-    /// Return the colours the pass has targets for, the depth and the sample mask.
-    fn finish_pixel(&mut self, usage: &Usage, variant: VariantKey) {
-        let has = |flag| variant.flags.contains(flag);
-        let exported = (usage.colors & variant.color_out_mask) | 1;
-        let encoded = if has(VariantFlags::SRGB_WRITE) {
-            exported & !(variant.color_out_mask >> 4)
-        } else {
-            0
-        };
-        for target in 0..4_u8 {
-            if exported & (1 << target) == 0 {
-                continue;
-            }
-            let mut color = self.registers[TEMPS + usize::from(target)];
-            if encoded & (1 << target) != 0 {
-                self.builder.allow_non_finite();
-                for lane in &mut color[..3] {
-                    *lane = encode_srgb(self.builder, *lane);
-                }
-            }
-            let color = self.builder.vector(&color);
-            self.builder.output(Output::Color(target), color);
-        }
-        if usage.writes(RegKind::DepthOut) && !has(VariantFlags::NO_DEPTH_ATTACHMENT) {
-            let [depth, ..] = self.registers[TEMPS + DEPTH];
-            self.builder.output(Output::Depth, depth);
-        }
-        if has(VariantFlags::SAMPLE_MASK) {
-            let mask = self.builder.i32(variant.sample_mask.into());
-            self.builder.output(Output::SampleMask, mask);
-        }
-        self.builder.ret();
-    }
-}
-
-/// The sRGB encoding of a linear value.
-fn encode_srgb(builder: &mut FunctionBuilder, value: Value) -> Value {
-    let [slope, zero, exponent, scale, offset, end] =
-        [12.92, 0.0, 1.0 / 2.4, 1.055, -0.055, 0.003_130_8].map(|number| builder.f32(number));
-    let line = builder.fmul(value, slope);
-    let positive = builder.call(Intrinsic::Max, &[value, zero]);
-    let power = builder.call(Intrinsic::Pow, &[positive, exponent]);
-    let curve = builder.call(Intrinsic::MulAdd, &[power, scale, offset]);
-    let is_dark = builder.fcmp(FloatCompare::LessEqual, value, end);
-    builder.select(is_dark, line, curve)
 }

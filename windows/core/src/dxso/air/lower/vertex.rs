@@ -7,16 +7,17 @@ use super::{
             ir::{DeclUsage, DxsoProgram, RegKind, Register, ShaderType},
             link::Semantic,
         },
-        AirError, Argument, Buffer, FloatCompare, FunctionBuilder, Intrinsic, Output, Stage, Value,
+        AirError, Argument, Buffer, FunctionBuilder, Intrinsic, Stage, Value,
+        linkage::{COLOR, FIXED, FOG, POINT_SIZE, POSITION, TEXCOORD, fixed_member},
+        parts::{Lanes, lanes, zero_vector},
+        sampling::{self, Read, Samplers, Tables},
+        vertex_stage::{End, Results},
     },
-    FILE, Interface, Lanes, Lowering, TEMPS, Usage, Workspace,
+    FILE, Interface, Lowering, TEMPS, Usage, Workspace,
     constants::{Buffers, Constants},
-    hidden_zero, lanes,
-    linkage::{
-        COLOR, Element, FIXED, FOG, POINT_SIZE, POSITION, TEXCOORD, elements, fixed_member,
-        fixed_varyings,
-    },
-    sample::{self, Read, Samplers, Tables},
+    hidden_zero,
+    linkage::{Element, elements},
+    sample,
 };
 use crate::vs_draw::MAX_CLIP_PLANES;
 
@@ -40,14 +41,6 @@ const ROUND_SHARE: f32 = 0.5 / 4_294_967_296.0;
 
 /// No place: the register has no declaration.
 const UNDECLARED: u8 = u8::MAX;
-
-/// Members of the structs in the fixup and draw buffers.
-const FIXUP_X: i32 = 0;
-const FIXUP_Y: i32 = 1;
-const FIXUP_SCALE: i32 = 3;
-const FIXUP_DEPTH_BIAS: i32 = 4;
-const DRAW_POINT: i32 = 0;
-const DRAW_CLIP: i32 = 3;
 
 /// Where the writes to the output registers go.
 pub struct Outputs {
@@ -99,20 +92,18 @@ pub fn lower<'a>(
     // vertex stage does for the depth bias.
     builder.allow_non_finite();
     let inputs = declare_inputs(builder, program, provided_mask)?;
-    let float = builder.argument(Argument::Buffer(Buffer::VsFloat));
-    let fixup = builder.argument(Argument::Buffer(Buffer::PosFixup));
-    let draw = builder.argument(Argument::Buffer(Buffer::VsDraw));
+    let end = End::declare(builder);
     let mut optional = |kind, buffer| {
         let is_read = usage.reads(kind);
         is_read.then(|| builder.argument(Argument::Buffer(buffer)))
     };
     let buffers = Buffers {
-        float,
+        float: end.float,
         int: optional(RegKind::ConstInt, Buffer::VsInt),
         bool: optional(RegKind::ConstBool, Buffer::VsBool),
     };
-    let slots = sample::declare(builder, slots, |slot| {
-        (sample::color_kind(kinds.kind(slot.into())), Read::Color)
+    let slots = sampling::declare(builder, slots, |slot| {
+        (sampling::color_kind(kinds.kind(slot.into())), Read::Color)
     });
     let has_table = kinds.lod_table && slots.iter().any(Option::is_some);
     let samplers = Samplers {
@@ -128,8 +119,7 @@ pub fn lower<'a>(
         let number = builder.call(Intrinsic::FloatFromUint, &[number]);
         hidden_zero(builder, number, ROUND_SHARE)
     });
-    let point = member(builder, draw, DRAW_POINT);
-    let point = [0, 1, 2].map(|lane| builder.extract(point, lane));
+    let [point_size, ..] = end.point(builder);
     let linkage = (program.major == 3)
         .then(|| Linkage::new(program))
         .transpose()?;
@@ -144,10 +134,10 @@ pub fn lower<'a>(
     if let Some(first_round) = first_round {
         lowering.first_round = first_round;
     }
-    lowering.preset_outputs(program, point[0]);
+    lowering.preset_outputs(program, point_size);
     lowering.body()?;
     lowering.collect_shared(program);
-    lowering.finish_vertex(program, clip_plane_count, [fixup, draw], point);
+    lowering.finish_vertex(program, clip_plane_count, &end);
     Ok(())
 }
 
@@ -176,20 +166,6 @@ fn declare_inputs(
         *input = Some([value; 4]);
     }
     Ok(inputs)
-}
-
-/// Four zeros.
-pub fn zero_vector(builder: &mut FunctionBuilder) -> Value {
-    let zero = builder.f32(0.0);
-    builder.vector(&[zero; 4])
-}
-
-/// The value of a struct's member.
-pub fn member(builder: &mut FunctionBuilder, pointer: Value, member: i32) -> Value {
-    let first = builder.i64(0);
-    let member = builder.i32(member);
-    let address = builder.element(pointer, &[first, member]);
-    builder.load(address)
 }
 
 impl Extras {
@@ -408,13 +384,7 @@ impl Lowering<'_> {
     }
 
     /// Return the outputs after the fixed work of the vertex stage.
-    fn finish_vertex(
-        &mut self,
-        program: &DxsoProgram,
-        clip_plane_count: u8,
-        [fixup, draw]: [Value; 2],
-        [_, smallest, largest]: [Value; 3],
-    ) {
+    fn finish_vertex(&mut self, program: &DxsoProgram, clip_plane_count: u8, end: &End) {
         let (writes_fog, extras) = match &self.interface {
             Interface::Vertex(outputs) => (
                 outputs.writes_fog,
@@ -422,72 +392,24 @@ impl Lowering<'_> {
             ),
             Interface::Pixel(_) => (false, None),
         };
-        let builder = &mut *self.builder;
         let places = &mut self.registers[TEMPS..];
         if program.major < 3 {
             // Model 2 clamps the colours before they are interpolated.
             for lane in places[COLOR..COLOR + 2].as_flattened_mut() {
-                *lane = builder.call(Intrinsic::Saturate, &[*lane]);
+                *lane = self.builder.call(Intrinsic::Saturate, &[*lane]);
             }
         }
         if !writes_fog {
             // The fog factor then is the alpha of the second colour.
             places[FOG] = [places[COLOR + 1][3]; 4];
         }
-
-        let position = places[POSITION];
-        // The planes are in the space of the position the shader computed.
-        let mut distances = [self.zero; MAX_CLIP_PLANES];
-        let distances = &mut distances[..usize::from(clip_plane_count)];
-        if !distances.is_empty() {
-            let position = builder.vector(&position);
-            for (plane, distance) in (0..).zip(&mut *distances) {
-                let indices = [builder.i64(0), builder.i32(DRAW_CLIP), builder.i64(plane)];
-                let plane = builder.element(draw, &indices);
-                let plane = builder.load(plane);
-                *distance = builder.call(Intrinsic::Dot4, &[position, plane]);
-            }
-        }
-
-        let [x, y, z, w] = position;
-        // Half a pixel to the right and down, where D3D9 has its pixel centres.
-        let [x, y] = [(x, FIXUP_X), (y, FIXUP_Y)].map(|(value, axis)| {
-            let offset = member(builder, fixup, axis);
-            builder.call(Intrinsic::MulAdd, &[offset, w, value])
-        });
-        // Table fog adds the depth bias itself.
-        let fog_z = builder.fdiv(z, w);
-        let bias = member(builder, fixup, FIXUP_DEPTH_BIAS);
-        let biased = builder.call(Intrinsic::MulAdd, &[bias, w, z]);
-        // The bias moves no vertex across the near or the far plane.
-        let clamped = builder.call(Intrinsic::Clamp, &[biased, self.zero, w]);
-        let is_behind_near = builder.fcmp(FloatCompare::GreaterEqual, z, self.zero);
-        let is_before_far = builder.fcmp(FloatCompare::LessEqual, z, w);
-        let is_inside = builder.and(is_behind_near, is_before_far);
-        let z = builder.select(is_inside, clamped, biased);
-        places[POSITION] = [x, y, z, w];
-
-        let size = places[POINT_SIZE][0];
-        let size = builder.call(Intrinsic::Clamp, &[size, smallest, largest]);
-        let scale = member(builder, fixup, FIXUP_SCALE);
-        let size = builder.fmul(size, scale);
-
-        let position = builder.vector(&places[POSITION]);
-        builder.output(Output::Position, position);
-        for (member, semantic) in fixed_varyings() {
-            let value = builder.vector(&places[member]);
-            builder.output(Output::Varying(semantic), value);
-        }
-        builder.output(Output::FogZ, fog_z);
-        builder.output(Output::PointSize, size);
-        for (member, &semantic) in (FIXED..).zip(extras.map_or(&[][..], Extras::as_slice)) {
-            let value = builder.vector(&places[member]);
-            builder.output(Output::Varying(semantic), value);
-        }
-        if !distances.is_empty() {
-            let distances = builder.clip_distance_array(distances);
-            builder.output(Output::ClipDistances, distances);
-        }
-        builder.ret();
+        let results = Results {
+            // The planes are in the space of the position the shader computed.
+            clip_position: places[POSITION],
+            places,
+            extras: extras.map_or(&[], Extras::as_slice),
+            clip_plane_count,
+        };
+        end.finish(self.builder, results);
     }
 }

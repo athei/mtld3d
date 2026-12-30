@@ -6,8 +6,9 @@ use super::{
     super::{
         super::ir::{DefConstant, DxsoProgram, ShaderType},
         AirError, FunctionBuilder, IntCompare, Intrinsic, Value,
+        parts::load_row,
     },
-    FILE, Source, Usage, load_row,
+    FILE, Source, Usage,
 };
 
 /// Registers whose definition a table finds; a search finds the others.

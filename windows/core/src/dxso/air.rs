@@ -9,12 +9,17 @@
 //! compiled from MSL.
 
 mod bits;
+mod linkage;
 mod lower;
 mod metallib;
 mod module;
+mod parts;
+mod pixel_stage;
+mod sampling;
 mod signature;
 mod ssa;
 mod template;
+mod vertex_stage;
 
 use super::{DxsoProgram, VariantKey, VsSamplerKinds};
 
