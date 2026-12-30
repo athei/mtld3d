@@ -302,7 +302,7 @@ A window under `present.clock` is paced by a clock on the unix side instead (`me
 
 Four native compile workers (`mtld3d-compile`, per device, `encoder/compile.rs`) build the shader libraries and render pipelines a draw names for the first time. The encoder keeps the part of a miss that has to be answered at once: the probe of the source-keyed index, the content key, the warm-cache bridge that answers from what prewarm built, and the enqueue, which records the build as pending under its job's ticket in a map of its own, apart from the source-keyed indices, so a draw whose library is built probes exactly what it did before builds went to workers. A worker does the rest: the MSL emission (from an `Arc` of the parsed program, or its own copy of the fixed-function key), direct native `CompileShaderLibrary` or `CreateRenderPipeline` backend call, and the cache append through `CacheWriter`, whose sidecar lock serializes it against every other writer. Its result comes back over a channel and the encoder installs it, bookkeeping only, at `begin_frame` and when a draw's probe finds a build in flight, before it decides; an append that failed latches the cache off there. Whether a job appends is decided when it is queued, so jobs queued before a failure still append afterwards, and each failure after the first is absorbed without another warning. Each worker uses the platform default native thread stack and owns its temporary allocations. Startup prewarm and its bounded compilation workers also run on Unix. The PE creation path resolves the cache path once per device, in the directory `shaderCache.dir` names or beside the executable, and passes its native path to the device runtime. Native logs write through the native logger; these workers do not use the PE logging queue.
 
-A library is built once per shader body, the MSL a key emits, however many shader keys emit it. Every entry point is `mtld3d_vs` or `mtld3d_ps`, so keys whose shaders emit the same text emit the same MSL: a key can hash state the text does not read, and two programs can differ only in tokens the parser skips, such as comments. A worker hashes the MSL it emitted (`BodyId`, xxh3) and claims the body in the encoder's `BodyTable` (`mtld3d_core::async_compile::bodies`), which the encoder shares with its workers through an `Arc`. A body built before answers with its handles and the key routes to them without a compile; a body another thread is building makes the claim wait for that build, which waits for no other thread, so the wait ends; only a new body compiles. The table is touched only on a library miss, never on the draw path. A body is its id and its byte length, without a text compare: a second text of another length under one id builds apart, owned by the table all the same, and logs once. The table owns every library and function it holds. `lib_cache`, the source-keyed indices and the pre-warm's per-record list are routes to those handles that own nothing; teardown destroys from the table alone, after the workers joined, and the reset cleanup forgets the table's failed bodies with the indices' failed keys. Every key that reaches handles, built or shared, appends its own record to the cache file, after the body is published to waiting claims. Pipeline keys hold the function handles, so keys of one body build one pipeline, and a key that shares a body appends no pipeline recipe of its own when its pipeline key matches one already built. The pre-warm hashes the records' MSL after regenerating it, compiles each body once, routes every record to its body, and hands the built bodies to the encoder, which adopts them into its table at ingest; a body whose pre-warm build failed is not adopted, so a live miss tries it again.
+A library is built once per shader body, the MSL a key emits, however many shader keys emit it. Every entry point is `mtld3d_vs` or `mtld3d_ps`, so keys whose shaders emit the same text emit the same MSL: a key can hash state the text does not read, and two programs can differ only in tokens the parser skips, such as comments. A worker hashes the MSL it emitted (`BodyId`, xxh3) and claims the body in the encoder's `BodyTable` (`mtld3d_core::async_compile::bodies`), which the encoder shares with its workers through an `Arc`. A body built before answers with its handles and the key routes to them without a compile; a body another thread is building makes the claim wait for that build, which waits for no other thread, so the wait ends; only a new body compiles. The table is touched only on a library miss, never on the draw path. A body is its id and its byte length, without a text compare: a second text of another length under one id builds apart, owned by the table all the same, and logs once. The table owns every library and function it holds. `lib_cache`, the source-keyed indices and the pre-warm's per-record list are routes to those handles that own nothing; teardown destroys from the table alone, after the workers joined, and the reset cleanup forgets the table's failed bodies with the indices' failed keys. Every key that reaches handles, built or shared, appends its own record to the cache file, after the body is published to waiting claims. Pipeline keys hold the function handles, so keys of one body build one pipeline, and a key that shares a body appends no pipeline recipe of its own when its pipeline key matches one already built. The pre-warm emits every record, hashes the MSL, compiles each body once, routes every record to its body, and hands the built bodies to the encoder, which adopts them into its table at ingest; a body whose pre-warm build failed is not adopted, so a live miss tries it again.
 
 Before a draw's resolve reaches a cache, the encoder answers it from three memos
 of the draws before it. `StageLibraries` (`encoder/compile/libraries.rs`) keeps
@@ -1784,8 +1784,8 @@ shaders:   42 compiled in 1224ms (FF:   4 VS   8 PS, SM1:   0 VS   0 PS, SM2:  1
   parentheses split it by bucket and stage. The time is that of the libraries
   compiled, emission and compile; a key served by a library already built
   counts in its bucket and adds no time. In the pre-warm line the time is
-  compile time alone: the pre-warm builds from the cached MSL, and MSL it
-  regenerates first is not timed.
+  compile time alone: the pre-warm emits every record first and gives that
+  time in its own line.
 - `pipelines` counts the render pipelines built, primaries and no-color
   siblings alike. Their build time is not in the line.
 - `N shaders shared a library` follows the pipelines when keys of the leading
@@ -1802,7 +1802,8 @@ A burst that only builds pipelines or only skips draws prints too, and the
 first skipped draw logs one info line, so no draw is left out silently. The
 pre-warm logs the same line with `pre-warmed` for `compiled`, followed by its
 own `shader_cache: pre-warmed N render pipelines` line, which also gives the
-no-color mappings, the startup time and whether the pre-warm was cancelled.
+no-color mappings, the startup time, how much of it went into emitting the
+shaders, and whether the pre-warm was cancelled.
 
 Native phase durations cross the PE/Unix boundary as nanoseconds in fixed
 `repr(C)` output fields, including on failure. Unreached or disabled phases
@@ -1810,11 +1811,11 @@ are zero. `NanosSetTimer` measures each duration in its owning runtime; raw PE
 and native ticks are never subtracted.
 Collection and slow-event storage also compile out. The prewarm thread recreates
 the shader libraries, one per distinct body however many records share it,
-and the recorded render pipelines. Native creation
-uses device-local batches capped at eight callers, including the coordinator,
-and further limited by available CPUs and batch length. Regeneration and cache
-appends stay serial. The library batch completes before dependent PSOs are
-admitted, with one attempt per resolved PSO key in that startup. A failed worker
+and the recorded render pipelines. Emission and native creation run in
+device-local batches capped at eight callers, including the coordinator,
+and further limited by available CPUs and batch length. Each batch completes
+before the next one starts: emission, then libraries, then the PSOs that need
+them, with one attempt per resolved PSO key in that startup. A failed worker
 spawn reduces concurrency without dropping jobs. Cancellation stops new job
 admission and waits for admitted calls before device cleanup; other devices keep
 their own workers and stop flags. The encoder
@@ -1829,18 +1830,42 @@ creations and never falls when one is released, so it rises by one set per
 device recreation although no pipeline outlives its device; the per-encoder
 `pipelines=` cache size in the `PERF=1` summary is the live count.
 The prewarm thread logs startup compilation totals separately, plus elapsed startup time including cache I/O
-and compaction. Shader identities and pipeline recipes share the translation
-schema, while the container format has its own version. Each shader record also
-carries a source-derived MSL emitter fingerprint. Programmable records retain
-DXSO and the complete VS/PS specialization inputs; prewarm reparses them and
-regenerates stale MSL before compiling libraries and dependent pipelines.
-Regenerated records are appended before compaction and take precedence over
-stale duplicates. Failed regeneration keeps the source for a later retry.
-Fixed-function records have no retained source, so stale entries and their
-dependent pipeline recipes are discarded. A stable sidecar lock
+and compaction, with the emission of the records as its `emit_vs` and
+`emit_ps` rows. A stable sidecar lock
 serializes reads, append operations and compaction; startup removes unreadable
 tails under that lock before another process can append behind them.
 Explicit `PERF=0` also overrides an inherited `MTLD3D_PERF` environment variable.
+
+### The shader cache file
+
+`mtld3d_shaders.bin` holds what each shader is emitted from, never emitted
+code. A programmable record is the DXSO tokens and the specialization inputs, a
+fixed-function record is its key, a pixel record of either kind carries its
+`VariantKey` as well, and a pipeline recipe names two shader records and holds
+the pipeline state (`mtld3d_core::shader_cache`). Every launch emits every
+record, so a change to an emitter needs no change to the file.
+
+The header has one version, `CACHE_FORMAT_VERSION`, for the layout of the
+container: the header, the chunk framing and the field framing. A file of
+another version is wiped. What a record holds has no version, because its
+fields are tagged (`mtld3d_core::tagged`, the tags in
+`mtld3d_core::shader_key::fields` and `shader_cache/recipe.rs`):
+
+- A field has a permanent tag. A tag is never given to another field, not even
+  after its field is gone.
+- A field at its default is left out, and a missing field reads as its default.
+- The record's key is the hash of this encoding, so a new field whose default
+  means what the shader did without it changes neither the stored records nor
+  their keys, and the recipes that name them stay valid.
+- A record with a tag the build does not know is dropped alone, and so are the
+  recipes that name it, with one log line. The next compaction leaves them out
+  of the file, so an older build that opens a newer file loses the newer
+  records and keeps the rest.
+
+The tagged encoding is computed for a library miss, a pipeline miss and a
+deferred draw. A draw that finds its library and pipeline uses the in-memory
+keys and never encodes. A record that does not emit logs one warning and stays
+in the file, since another build may emit it.
 
 ### Don't hand-roll `rdtsc()` brackets — use `perf::ApiTimer` / `CycleSetTimer` / `CycleAddTimer`
 

@@ -92,6 +92,7 @@ pub mod shader_cache;
 pub mod shader_compile_stats;
 pub mod shader_constants;
 pub mod shader_create;
+pub mod shader_emit;
 pub mod shader_key;
 pub mod shader_prewarm;
 pub mod shared_pages;

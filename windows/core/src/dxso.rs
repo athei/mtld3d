@@ -41,6 +41,3 @@ pub use ir::{
 pub use link::{LinkInputs, MAX_LINKED_INPUTS, SemanticSet, decl_passthrough_code};
 pub use parser::{operand_token_count, parse};
 pub use reads::{ProgramReads, SAMPLER_SLOTS};
-
-#[cfg(test)]
-mod tests;

@@ -29,20 +29,17 @@ use mtld3d_core::{
         mark_kept_reads, may_skip_draw,
     },
     build_index::BuildLookup,
-    draw_data::{FixedPsSource, FixedVsSource, ProgrammablePsSource, ProgrammableVsSource},
-    dxso::{
-        DxsoProgram, FfPsKey, FfVsKey, LOG_TARGET as MSL_TRACE_TARGET, VariantKey, VsSamplerKinds,
-        emit_ps_ff, emit_ps_programmable, emit_vs_ff, emit_vs_programmable_with,
-    },
+    dxso::{DxsoProgram, LOG_TARGET as MSL_TRACE_TARGET, VariantKey},
     ids::{BodyId, ProgramId},
     perf::{
         PairShaderId,
         compilation::{Identity as CompileIdentity, Kind as CompileKind},
     },
     pipeline_state::{self, PipelineBuildInputs, PipelineKey, PipelineSnapshot},
-    shader_cache::{self, PipelineRecipe, ShaderRecordRef},
-    shader_compile_stats::{CompileBucket, SkipCause},
-    shader_key::CachedKind,
+    shader_cache::{CacheEntry, PipelineRecipe, ShaderRecordRef},
+    shader_compile_stats::SkipCause,
+    shader_emit::ShaderProgram,
+    shader_key::input::ShaderInput,
 };
 use mtld3d_shared::{
     MetalHandle, VertexAttrDesc,
@@ -240,56 +237,14 @@ enum CompileJob {
 
 /// Everything a worker needs to emit, compile and persist one stage library.
 struct LibraryJob {
-    input: LibraryInput,
+    /// What the library is emitted from; its outcome lands in the index under the same input.
+    input: ShaderInput<ShaderProgram>,
     /// The on-disk identity, under which the record is appended.
     reference: ShaderRecordRef,
     device: MetalHandle<MTLDeviceKind>,
     /// Whether to append the record to the shader cache.
     persist: bool,
     cache_path: Option<std::path::PathBuf>,
-}
-
-/// The emitter input of one library, and the index key its outcome lands under.
-enum LibraryInput {
-    ProgrammableVs {
-        vs_id: ProgramId,
-        program: Arc<DxsoProgram>,
-        provided_input_mask: u16,
-        clip_plane_count: u8,
-        sampler_kinds: VsSamplerKinds,
-    },
-    FixedFunctionVs {
-        key: FfVsKey,
-    },
-    ProgrammablePs {
-        ps_id: ProgramId,
-        program: Arc<DxsoProgram>,
-        variant: VariantKey,
-    },
-    FixedFunctionPs {
-        key: FfPsKey,
-        variant: VariantKey,
-    },
-}
-
-impl LibraryInput {
-    const fn is_vertex(&self) -> bool {
-        matches!(
-            self,
-            Self::ProgrammableVs { .. } | Self::FixedFunctionVs { .. }
-        )
-    }
-
-    const fn stage(&self) -> &'static str {
-        if self.is_vertex() { "VS" } else { "PS" }
-    }
-
-    const fn is_programmable(&self) -> bool {
-        matches!(
-            self,
-            Self::ProgrammableVs { .. } | Self::ProgrammablePs { .. }
-        )
-    }
 }
 
 /// Everything a worker needs to build and persist one render pipeline.
@@ -386,7 +341,7 @@ enum Outcome {
 }
 
 struct LibraryOutcome {
-    input: LibraryInput,
+    input: ShaderInput<ShaderProgram>,
     reference: ShaderRecordRef,
     handles: Option<StageLibHandles>,
     /// How the key got its library; `Failed` too when emission failed.
@@ -395,7 +350,6 @@ struct LibraryOutcome {
     body: Option<BodyId>,
     /// Whether the emitter produced MSL, the success of the emission row.
     emitted: bool,
-    bucket: Option<CompileBucket>,
     /// Emission through compile, the duration the compile summary counts.
     elapsed: Duration,
     total_ns: u64,
@@ -455,51 +409,25 @@ fn build_library(job: LibraryJob, bodies: &BodyTable<StageLibHandles>) -> Librar
     let mut native = ShaderTimings::new();
     let mut persist_error = None;
     let mut elapsed = Duration::ZERO;
-    let mut emitted = false;
     let total_timer = NanosSetTimer::start(&raw mut total_ns);
     let entry_name = reference.kind().entry_name();
     let started = Instant::now();
     let emission = NanosSetTimer::start(&raw mut emit_ns);
-    let (msl, bucket) = match &input {
-        LibraryInput::ProgrammableVs {
-            program,
-            provided_input_mask,
-            clip_plane_count,
-            sampler_kinds,
-            ..
-        } => (
-            emit_vs_programmable_with(
-                program,
-                *provided_input_mask,
-                *clip_plane_count,
-                *sampler_kinds,
-            )
-            .map_err(|e| error!(target: LOG_TARGET, "emit_vs_programmable failed: {e:?}"))
-            .ok(),
-            CompileBucket::from_sm_major(program.major),
-        ),
-        LibraryInput::FixedFunctionVs { key } => {
-            mtld3d_shared::crumb!("ffvs:emit", reference.key(), u64::from(key.tex_coord_count));
-            (Some(emit_vs_ff(key)), Some(CompileBucket::Ff))
-        }
-        LibraryInput::ProgrammablePs {
-            program, variant, ..
-        } => (
-            emit_ps_programmable(program, *variant)
-                .map_err(|e| error!(target: LOG_TARGET, "emit_ps_programmable failed: {e:?}"))
-                .ok(),
-            CompileBucket::from_sm_major(program.major),
-        ),
-        LibraryInput::FixedFunctionPs { key, variant } => {
-            (Some(emit_ps_ff(key, *variant)), Some(CompileBucket::Ff))
-        }
-    };
+    if let ShaderInput::FixedVertex(key) = &input {
+        mtld3d_shared::crumb!("ffvs:emit", reference.key(), u64::from(key.tex_coord_count));
+    }
+    let msl = input
+        .emit_msl()
+        .map_err(|error| {
+            error!(target: LOG_TARGET, "{} {}: {error}", stage_name(&input), reference_tag(reference));
+        })
+        .ok();
     drop(emission);
+    let emitted = msl.is_some();
     let mut origin = LibraryOrigin::Failed;
     let mut body = None;
     let handles = msl.and_then(|msl| {
-        emitted = true;
-        let stage = input.stage();
+        let stage = stage_name(&input);
         if log_enabled!(target: MSL_TRACE_TARGET, Level::Trace) {
             let tag = reference_tag(reference);
             trace!(target: MSL_TRACE_TARGET, "── {stage} MSL {tag} ──\n{msl}\n── /{stage} MSL {tag} ──");
@@ -517,31 +445,11 @@ fn build_library(job: LibraryJob, bodies: &BodyTable<StageLibHandles>) -> Librar
         elapsed = started.elapsed();
         if persist {
             let _persist = NanosSetTimer::start(&raw mut persist_ns);
-            let retained = match &input {
-                LibraryInput::ProgrammableVs {
-                    program,
-                    provided_input_mask,
-                    clip_plane_count,
-                    sampler_kinds,
-                    ..
-                } => Some(shader_cache::ShaderSource::vertex(
-                    program,
-                    *provided_input_mask,
-                    *clip_plane_count,
-                    *sampler_kinds,
-                )),
-                LibraryInput::ProgrammablePs {
-                    program, variant, ..
-                } => Some(shader_cache::ShaderSource::pixel(program, *variant)),
-                LibraryInput::FixedFunctionVs { .. } | LibraryInput::FixedFunctionPs { .. } => {
-                    None
-                }
-            };
-            let entry =
-                shader_cache::CacheEntry::new(reference.kind(), reference.key(), msl, retained);
-            persist_error = open_or_create_cache_file(cache_path.as_deref())
-                .and_then(|writer| writer.append_shader(&entry))
-                .err();
+            persist_error = CacheEntry::new(input.stored()).and_then(|entry| {
+                open_or_create_cache_file(cache_path.as_deref())
+                    .and_then(|writer| writer.append_shader(&entry))
+                    .err()
+            });
         }
         Some(handles)
     });
@@ -553,7 +461,6 @@ fn build_library(job: LibraryJob, bodies: &BodyTable<StageLibHandles>) -> Librar
         origin,
         body,
         emitted,
-        bucket,
         elapsed,
         total_ns,
         emit_ns,
@@ -639,11 +546,20 @@ fn build_pipeline(job: PipelineJob) -> PipelineOutcome {
 
 /// `prog 0x…` / `ff 0x…` for a shader record, the tag the trace dumps and warnings use.
 fn reference_tag(reference: ShaderRecordRef) -> String {
+    record_identity(reference).tag()
+}
+
+/// A shader record as the telemetry names it.
+const fn record_identity(reference: ShaderRecordRef) -> PairShaderId {
     PairShaderId {
-        is_programmable: !matches!(reference.kind(), CachedKind::FfVs | CachedKind::FfPs),
+        is_programmable: reference.kind().is_programmable(),
         hash: reference.key(),
     }
-    .tag()
+}
+
+/// `VS` or `PS`.
+const fn stage_name<P>(input: &ShaderInput<P>) -> &'static str {
+    if input.is_vertex() { "VS" } else { "PS" }
 }
 
 /// The endpoints of one `StretchRect`, for `note_stretch_copy`.
@@ -711,7 +627,7 @@ impl FrameEncoder {
     fn resolve_vs_library_miss(&mut self, source: VsSourceView<'_>) -> Resolution<StageLibHandles> {
         let mut miss_ns = 0;
         let miss = NanosSetTimer::start(&raw mut miss_ns);
-        let begun = self.begin_vs_library(source);
+        let begun = self.begin_library(&source.input());
         let resolution = match begun {
             Begun::Bridged(handles) => {
                 self.record_vs_library(source, Some(handles));
@@ -735,69 +651,6 @@ impl FrameEncoder {
 
     fn record_vs_library(&mut self, source: VsSourceView<'_>, outcome: Option<StageLibHandles>) {
         self.libraries.record_vs(source, outcome);
-    }
-
-    /// Cold half of [`Self::resolve_vs_library`]: the index missed.
-    ///
-    /// Computes the Xxh3 `disk_key` (the only content hash, about once per
-    /// shader), bridges the warm-loaded disk-keyed `lib_cache`, and queues
-    /// the build otherwise. Every `VsKey` variant of a shader maps to the
-    /// same `disk_key`.
-    fn begin_vs_library(&mut self, source: VsSourceView<'_>) -> Begun {
-        let disk_key = source.disk_key();
-        let (kind, program) = match source {
-            VsSourceView::Programmable(ProgrammableVsSource { vs_id, .. }) => {
-                let Some(program) = self.program_cache.get(vs_id) else {
-                    error!(target: LOG_TARGET, "VS {vs_id:#x} missing from program_cache");
-                    return Begun::Failed;
-                };
-                (
-                    CachedKind::from_programmable(program.major, false),
-                    Some(Arc::clone(program)),
-                )
-            }
-            VsSourceView::FixedFunction(_) => (Some(CachedKind::FfVs), None),
-        };
-        // A build is addressed by its cache record (`lib_cache` routes it,
-        // the stage names its entry point), so a shader with no cache kind
-        // is not built; the parser admits no such model today.
-        let Some(kind) = kind else {
-            mtld3d_shared::log_once_warn!(
-                target: LOG_TARGET,
-                "VS {disk_key:#x}: shader model has no cache kind, not compiled"
-            );
-            return Begun::Failed;
-        };
-        let reference = ShaderRecordRef::new(kind, disk_key);
-        if let Some(&ticket) = self.pending_libs.get(&reference) {
-            return Begun::Pending(ticket);
-        }
-        if let Some(&handles) = self.lib_cache.get(&reference) {
-            return Begun::Bridged(handles);
-        }
-        let input = match (source, program) {
-            (
-                VsSourceView::Programmable(ProgrammableVsSource {
-                    vs_id,
-                    provided_input_mask,
-                    clip_plane_count,
-                    sampler_kinds,
-                    ..
-                }),
-                Some(program),
-            ) => LibraryInput::ProgrammableVs {
-                vs_id: *vs_id,
-                program,
-                provided_input_mask: *provided_input_mask,
-                clip_plane_count: *clip_plane_count,
-                sampler_kinds: *sampler_kinds,
-            },
-            (VsSourceView::FixedFunction(FixedVsSource { key, .. }), _) => {
-                LibraryInput::FixedFunctionVs { key: key.clone() }
-            }
-            (VsSourceView::Programmable(_), None) => return Begun::Failed,
-        };
-        Begun::Queued(self.enqueue_library(input, reference))
     }
 
     /// Resolve the PS library for a draw.
@@ -831,7 +684,7 @@ impl FrameEncoder {
     ) -> Resolution<StageLibHandles> {
         let mut miss_ns = 0;
         let miss = NanosSetTimer::start(&raw mut miss_ns);
-        let begun = self.begin_ps_library(source, variant);
+        let begun = self.begin_library(&source.input(variant));
         let resolution = match begun {
             Begun::Bridged(handles) => {
                 self.record_ps_library(source, variant, Some(handles));
@@ -862,28 +715,29 @@ impl FrameEncoder {
         self.libraries.record_ps(source, variant, outcome);
     }
 
-    /// Cold half of [`Self::resolve_ps_library`]; the `disk_key` folds in `variant`.
-    fn begin_ps_library(&mut self, source: PsSourceView<'_>, variant: VariantKey) -> Begun {
-        let disk_key = source.disk_key(variant);
-        let (kind, program) = match source {
-            PsSourceView::Programmable(ProgrammablePsSource { ps_id, .. }) => {
-                let Some(program) = self.program_cache.get(ps_id) else {
-                    error!(target: LOG_TARGET, "PS {ps_id:#x} missing from program_cache");
-                    return Begun::Failed;
-                };
-                (
-                    CachedKind::from_programmable(program.major, true),
-                    Some(Arc::clone(program)),
-                )
+    /// Answer a library the index misses from the warm cache or a build.
+    ///
+    /// Computes the record key (the only content hash, about once per
+    /// shader), bridges the warm-loaded `lib_cache` keyed by it, and queues
+    /// the build otherwise. Every `VsKey` variant of a vertex shader has the
+    /// same record.
+    fn begin_library(&mut self, input: &ShaderInput<ProgramId>) -> Begun {
+        let disk_key = input.disk_key();
+        let stage = stage_name(input);
+        let live = match live_input(&self.program_cache, input) {
+            Ok(live) => live,
+            Err(id) => {
+                error!(target: LOG_TARGET, "{stage} {id:#x} missing from program_cache");
+                return Begun::Failed;
             }
-            PsSourceView::FixedFunction(_) => (Some(CachedKind::FfPs), None),
         };
-        // See `begin_vs_library`: a library no cache kind owns would outlive
-        // its device.
-        let Some(kind) = kind else {
+        // A build is addressed by its cache record (`lib_cache` routes it,
+        // the stage names its entry point), so a shader with no cache kind
+        // is not built; the parser admits no such model today.
+        let Some(kind) = live.kind() else {
             mtld3d_shared::log_once_warn!(
                 target: LOG_TARGET,
-                "PS {disk_key:#x}: shader model has no cache kind, not compiled"
+                "{stage} {disk_key:#x}: shader model has no cache kind, not compiled"
             );
             return Begun::Failed;
         };
@@ -894,26 +748,14 @@ impl FrameEncoder {
         if let Some(&handles) = self.lib_cache.get(&reference) {
             return Begun::Bridged(handles);
         }
-        let input = match (source, program) {
-            (PsSourceView::Programmable(ProgrammablePsSource { ps_id, .. }), Some(program)) => {
-                LibraryInput::ProgrammablePs {
-                    ps_id: *ps_id,
-                    program,
-                    variant,
-                }
-            }
-            (PsSourceView::FixedFunction(FixedPsSource { key, .. }), _) => {
-                LibraryInput::FixedFunctionPs {
-                    key: key.clone(),
-                    variant,
-                }
-            }
-            (PsSourceView::Programmable(_), None) => return Begun::Failed,
-        };
-        Begun::Queued(self.enqueue_library(input, reference))
+        Begun::Queued(self.enqueue_library(live, reference))
     }
 
-    fn enqueue_library(&mut self, input: LibraryInput, reference: ShaderRecordRef) -> JobTicket {
+    fn enqueue_library(
+        &mut self,
+        input: ShaderInput<ShaderProgram>,
+        reference: ShaderRecordRef,
+    ) -> JobTicket {
         let job = LibraryJob {
             input,
             reference,
@@ -1639,7 +1481,6 @@ impl FrameEncoder {
             origin,
             body,
             emitted,
-            bucket,
             elapsed,
             total_ns,
             emit_ns,
@@ -1650,19 +1491,20 @@ impl FrameEncoder {
         if let Some(error) = persist_error {
             self.disable_cache_after_write_failure(&error);
         }
-        let stage = input.stage();
+        let stage = stage_name(&input);
         let shader_stage = reference.kind().shader_stage();
+        let bucket = reference.kind().compile_bucket();
         if let Some(handles) = handles {
             self.lib_cache.insert(reference, handles);
         }
-        match (&origin, bucket) {
-            (LibraryOrigin::Compiled, Some(bucket)) => {
+        match origin {
+            LibraryOrigin::Compiled => {
                 self.compile_stats.record(bucket, &shader_stage, elapsed);
             }
-            (LibraryOrigin::Shared, Some(bucket)) => {
+            LibraryOrigin::Shared => {
                 self.compile_stats.record_shared(bucket, &shader_stage);
             }
-            (LibraryOrigin::Failed | LibraryOrigin::SharedFailure, _) => {
+            LibraryOrigin::Failed | LibraryOrigin::SharedFailure => {
                 let body = body.map_or_else(String::new, |id| {
                     format!(" (body {})", id.label(&shader_stage))
                 });
@@ -1673,14 +1515,10 @@ impl FrameEncoder {
                     reference_tag(reference)
                 );
             }
-            (LibraryOrigin::Compiled | LibraryOrigin::Shared, None) => {}
         }
         let device = self.device_handle.raw();
         let seq = self.current_submit_seq;
-        let shader = PairShaderId {
-            is_programmable: input.is_programmable(),
-            hash: reference.key(),
-        };
+        let shader = record_identity(reference);
         let identity = || CompileIdentity::Shader {
             device,
             stage,
@@ -1712,23 +1550,27 @@ impl FrameEncoder {
         }
         self.pending_libs.remove(&reference);
         match input {
-            LibraryInput::FixedFunctionVs { key } => self.libraries.record_ff_vs(key, handles),
-            LibraryInput::ProgrammableVs {
-                vs_id,
+            ShaderInput::FixedVertex(key) => self.libraries.record_ff_vs(key, handles),
+            ShaderInput::Vertex {
+                program,
                 provided_input_mask,
                 clip_plane_count,
                 sampler_kinds,
-                ..
             } => self.libraries.record_programmable_vs(
-                (vs_id, provided_input_mask, clip_plane_count, sampler_kinds),
+                (
+                    program.id,
+                    provided_input_mask,
+                    clip_plane_count,
+                    sampler_kinds,
+                ),
                 handles,
             ),
-            LibraryInput::FixedFunctionPs { key, variant } => {
+            ShaderInput::FixedPixel { key, variant } => {
                 self.libraries.record_ff_ps(key, variant, handles);
             }
-            LibraryInput::ProgrammablePs { ps_id, variant, .. } => {
+            ShaderInput::Pixel { program, variant } => {
                 self.libraries
-                    .record_programmable_ps(ps_id, variant, handles);
+                    .record_programmable_ps(program.id, variant, handles);
             }
         }
     }
@@ -1866,47 +1708,44 @@ fn ps_source_tag(source: PsSourceView<'_>, variant: VariantKey) -> String {
     .tag()
 }
 
+/// `input` with the parsed program its id names, or the id when no program has it.
+fn live_input(
+    program_cache: &FxHashMap<ProgramId, Arc<DxsoProgram>>,
+    input: &ShaderInput<ProgramId>,
+) -> Result<ShaderInput<ShaderProgram>, ProgramId> {
+    input.try_with_program(|&id| {
+        program_cache
+            .get(&id)
+            .map(|parsed| ShaderProgram {
+                id,
+                parsed: Arc::clone(parsed),
+            })
+            .ok_or(id)
+    })
+}
+
 /// The shader identities a pipeline built for `shaders` records.
 ///
-/// Computes the two `disk_key` hashes, so it runs only when a pipeline has
-/// to be built or a draw is deferred, never on a pipeline cache hit.
+/// Computes the two record keys, so it runs only when a pipeline has to be
+/// built or a draw is deferred, never on a pipeline cache hit.
 fn pipeline_identity(
     program_cache: &FxHashMap<ProgramId, Arc<DxsoProgram>>,
     shaders: &ShaderRef<'_>,
 ) -> PipelineIdentity {
+    let vs = shaders.vs.input();
+    let ps = shaders.ps.input(shaders.variant);
+    let identity = |input: &ShaderInput<ProgramId>| PairShaderId {
+        is_programmable: input.is_programmable(),
+        hash: input.disk_key(),
+    };
+    let (vs_identity, ps_identity) = (identity(&vs), identity(&ps));
+    let reference = |input: &ShaderInput<ProgramId>, key| {
+        let kind = live_input(program_cache, input).ok()?.kind()?;
+        Some(ShaderRecordRef::new(kind, key))
+    };
     PipelineIdentity {
-        shader_refs: pipeline_shader_refs(program_cache, shaders),
-        vs: PairShaderId {
-            is_programmable: matches!(shaders.vs, VsSourceView::Programmable(_)),
-            hash: shaders.vs.disk_key(),
-        },
-        ps: PairShaderId {
-            is_programmable: matches!(shaders.ps, PsSourceView::Programmable(_)),
-            hash: shaders.ps.disk_key(shaders.variant),
-        },
+        shader_refs: reference(&vs, vs_identity.hash).zip(reference(&ps, ps_identity.hash)),
+        vs: vs_identity,
+        ps: ps_identity,
     }
-}
-
-fn pipeline_shader_refs(
-    program_cache: &FxHashMap<ProgramId, Arc<DxsoProgram>>,
-    shaders: &ShaderRef<'_>,
-) -> Option<(ShaderRecordRef, ShaderRecordRef)> {
-    let vs_kind = match shaders.vs {
-        VsSourceView::FixedFunction(_) => CachedKind::FfVs,
-        VsSourceView::Programmable(ProgrammableVsSource { vs_id, .. }) => {
-            let major = program_cache.get(vs_id)?.major;
-            CachedKind::from_programmable(major, false)?
-        }
-    };
-    let ps_kind = match shaders.ps {
-        PsSourceView::FixedFunction(_) => CachedKind::FfPs,
-        PsSourceView::Programmable(ProgrammablePsSource { ps_id, .. }) => {
-            let major = program_cache.get(ps_id)?.major;
-            CachedKind::from_programmable(major, true)?
-        }
-    };
-    Some((
-        ShaderRecordRef::new(vs_kind, shaders.vs.disk_key()),
-        ShaderRecordRef::new(ps_kind, shaders.ps.disk_key(shaders.variant)),
-    ))
 }

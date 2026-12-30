@@ -1,15 +1,13 @@
 //! Unit tests for the build counters and their burst debounce.
 //!
-//! `CompileBucket::from_sm_major` is pinned on both sides: majors 1/2/3 map to `Sm1`/`Sm2`/`Sm3`,
-//! anything else yields `None`. `format_summary` is checked against exact strings so the
-//! fixed-column layout stays stable across emits: all four buckets print with their VS and PS
-//! counts, zeros included, then the pipelines, the shared-body hits only when there are any, the
-//! key total and the bodies, and the asynchronous tail with its skip causes only when it has
-//! something to say. The `record*` methods round-trip through `poll_drain`, over two
-//! `CompileStats` at once too; a burst of pipelines alone, of skips alone and of shared-body hits
-//! alone each drains, and an idle encoder stays silent. Five tests walk `BurstTracker` through the
-//! zero state, arm, growth reset, fire and disarm. No test needs a lock: the counters are owned,
-//! not shared.
+//! `format_summary` is checked against exact strings so the fixed-column layout stays stable
+//! across emits: all four buckets print with their VS and PS counts, zeros included, then the
+//! pipelines, the shared-body hits only when there are any, the key total and the bodies, and the
+//! asynchronous tail with its skip causes only when it has something to say. The `record*`
+//! methods round-trip through `poll_drain`, over two `CompileStats` at once too; a burst of
+//! pipelines alone, of skips alone and of shared-body hits alone each drains, and an idle encoder
+//! stays silent. Five tests walk `BurstTracker` through the zero state, arm, growth reset, fire
+//! and disarm. No test needs a lock: the counters are owned, not shared.
 
 use super::*;
 
@@ -49,20 +47,6 @@ fn drain(stats: &mut CompileStats, start: u64) -> Snapshot {
     stats
         .poll_drain(start + IDLE + 1, IDLE)
         .expect("burst idle long enough to emit")
-}
-
-#[test]
-fn from_sm_major_maps_valid_versions() {
-    assert_eq!(CompileBucket::from_sm_major(1), Some(CompileBucket::Sm1));
-    assert_eq!(CompileBucket::from_sm_major(2), Some(CompileBucket::Sm2));
-    assert_eq!(CompileBucket::from_sm_major(3), Some(CompileBucket::Sm3));
-}
-
-#[test]
-fn from_sm_major_rejects_out_of_range() {
-    assert_eq!(CompileBucket::from_sm_major(0), None);
-    assert_eq!(CompileBucket::from_sm_major(4), None);
-    assert_eq!(CompileBucket::from_sm_major(255), None);
 }
 
 #[test]

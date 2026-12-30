@@ -510,9 +510,9 @@ are exact, so a change that alters the emitted code shows up there even when
 its time per shader stays inside the noise. A `BASE` older than the host
 benchmark runs neither leg's, and the run says so. The same caches are what
 `cold_start` measures in both legs. A cache only one build can read (a
-format or schema change between them) is skipped for both with a note.
+format change between them) is skipped for both with a note.
 `cold_start` counts a cache's records with the candidate's reader, so
-when the base's layer writes another schema the base leg reports its
+when the base's layer writes another format the base leg reports its
 timings without those counts, and their rows read as added. Any
 other difference in what a benchmark ran, such as its own configuration
 entries or the depth path it took, stops the comparison: only the build and
@@ -562,13 +562,13 @@ gate.
 
 `make cache-inventory CACHE='<path> <path>'` runs the host emitter of `make
 bench-host` with `--inventory`, which times nothing: per cache, it counts the
-shader records that hold the same MSL body under different keys, the
+shader records that emit the same MSL body under different keys, the
 pipeline recipes left once recipes name their shaders by body, and the
 distinct pipeline keys among them. To read a cache whose path has a space,
 copy it into a directory whose path has none and name that directory; the
 Makefile target's comment gives the forms `CACHE` takes. It reads only
-caches of this build's container format and shader schema, and names the
-versions of any other.
+caches of this build's container format, and names the version of any
+other.
 
 Bench numbers come from `PROD=1 PERF=1` builds only; `make bench-ab` builds
 both legs that way and refuses any other profile, since `release` carries
@@ -708,12 +708,13 @@ Each of these rots silently when it is left for later:
 - A new render-state, texture-stage-state or sampler-state consumer moves its
   slot to consumed in the matching classifier, and flips the matching caps bit.
   The classifier warnings are only useful while every warning is a real gap.
-- Shader emission has a source-derived fingerprint (`windows/core/build.rs`).
-  Changes under `dxso/` and to its shared MSL inputs invalidate MSL automatically;
-  extend the source list when adding an emission dependency outside those paths.
-  Bump the shader-cache schema for incompatible shader keys or pipeline-translation
-  semantics, and the container version for binary-format changes. Programmable
-  DXSO survives emitter changes; fixed-function entries rebuild on first use.
+- The shader cache holds what shaders are emitted from and no emitted code, so
+  an emitter change needs no cache change. A new field of a shader key,
+  `VariantKey` or the pipeline recipe takes the next free tag of its table
+  (`shader_key/fields.rs`, `shader_cache/recipe.rs`), and its default has to
+  mean what the shader did without it. A tag is never renumbered or used again:
+  a field whose meaning changes takes a new tag. `CACHE_FORMAT_VERSION` changes
+  only with the container layout, and that wipes every user's cache.
 - A new config key ships with its dispatch arm, its place in `KEYS`, its unit
   test, and its entry in the `mtld3d.conf` sample with the default and a short
   why. `KEYS` gives it its `MTLD3D_CONFIG_<KEY>` variable.
@@ -854,7 +855,7 @@ failure, is for a person to read, and the failed jobs are re-run by hand with
 - An end-to-end assertion deleted without saying which behaviour it contradicted.
 - A behaviour change that diverges from D3D9 without being written down as a
   decision.
-- A missing companion edit: classifier arm, caps bit, cache-schema bump, config
+- A missing companion edit: classifier arm, caps bit, cache field tag, config
   sample entry, derive inventory.
 - Incident provenance or a private path in a comment.
 - Two unrelated changes in one branch.

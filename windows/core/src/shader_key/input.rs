@@ -1,5 +1,7 @@
 //! What one shader is emitted from, and the record encoding and key of it.
 
+use std::convert::Infallible;
+
 use xxhash_rust::xxh3::xxh3_64;
 
 use super::{
@@ -10,7 +12,7 @@ use super::{
     },
 };
 use crate::{
-    dxso::{FfPsKey, FfVsKey, VariantKey, VsSamplerKinds},
+    dxso::{FfPsKey, FfVsKey, VariantFlags, VariantKey, VsSamplerKinds},
     ids::ProgramId,
     tagged::{FieldReader, FieldWriter},
     vs_draw::MAX_CLIP_PLANES,
@@ -35,7 +37,8 @@ mod tags {
 ///
 /// `P` is a parsed program where a shader is emitted, the token stream in a
 /// cache record and the program's id where only the key is needed.
-#[derive(Debug, PartialEq, Eq)]
+// Clone is required by the records of the cache's round-trip and concurrent-writer tests.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ShaderInput<P> {
     Vertex {
         program: P,
@@ -78,6 +81,12 @@ impl<P> ShaderInput<P> {
     }
 
     /// The same input with its program converted by `convert`.
+    pub fn with_program<Q>(&self, convert: impl FnOnce(&P) -> Q) -> ShaderInput<Q> {
+        let Ok(input) = self.try_with_program(|program| Ok::<Q, Infallible>(convert(program)));
+        input
+    }
+
+    /// The same input with its program converted by `convert`.
     ///
     /// # Errors
     ///
@@ -108,6 +117,79 @@ impl<P> ShaderInput<P> {
                 variant: *variant,
             },
         })
+    }
+
+    /// Each input beside the program by name, in a fixed order per stage, for diagnostics.
+    ///
+    /// A vertex shader lists its input mask, clip-plane count and sampler
+    /// kinds; a pixel shader every `VariantKey` field, with one entry per
+    /// `VariantFlags` flag named as the flag is. A fixed-function key is not
+    /// listed.
+    #[must_use]
+    pub fn specialization_fields(&self) -> Vec<(&'static str, u64)> {
+        match self {
+            Self::FixedVertex(_) => Vec::new(),
+            Self::Vertex {
+                program: _,
+                provided_input_mask,
+                clip_plane_count,
+                sampler_kinds:
+                    VsSamplerKinds {
+                        volume_mask,
+                        cube_mask,
+                        lod_table,
+                    },
+            } => vec![
+                ("provided_input_mask", u64::from(*provided_input_mask)),
+                ("clip_plane_count", u64::from(*clip_plane_count)),
+                ("sampler_kinds.volume_mask", u64::from(*volume_mask)),
+                ("sampler_kinds.cube_mask", u64::from(*cube_mask)),
+                ("sampler_kinds.lod_table", u64::from(*lod_table)),
+            ],
+            Self::Pixel { variant, .. } | Self::FixedPixel { variant, .. } => {
+                let VariantKey {
+                    linked_input_mask,
+                    alpha_func,
+                    fog_mode,
+                    fog_table_mode,
+                    depth_sampler_mask,
+                    depth_fetch_mask,
+                    fetch4_mask,
+                    fetch4_alpha_mask,
+                    raw_depth_red_mask,
+                    volume_sampler_mask,
+                    cube_sampler_mask,
+                    point_filter_mask,
+                    tt_projected_mask,
+                    color_out_mask,
+                    sample_mask,
+                    flags,
+                } = *variant;
+                let mut fields = vec![
+                    ("linked_input_mask", u64::from(linked_input_mask)),
+                    ("alpha_func", u64::from(alpha_func)),
+                    ("fog_mode", u64::from(fog_mode)),
+                    ("fog_table_mode", u64::from(fog_table_mode)),
+                    ("depth_sampler_mask", u64::from(depth_sampler_mask)),
+                    ("depth_fetch_mask", u64::from(depth_fetch_mask)),
+                    ("fetch4_mask", u64::from(fetch4_mask)),
+                    ("fetch4_alpha_mask", u64::from(fetch4_alpha_mask)),
+                    ("raw_depth_red_mask", u64::from(raw_depth_red_mask)),
+                    ("volume_sampler_mask", u64::from(volume_sampler_mask)),
+                    ("cube_sampler_mask", u64::from(cube_sampler_mask)),
+                    ("point_filter_mask", u64::from(point_filter_mask)),
+                    ("tt_projected_mask", u64::from(tt_projected_mask)),
+                    ("color_out_mask", u64::from(color_out_mask)),
+                    ("sample_mask", u64::from(sample_mask)),
+                ];
+                fields.extend(
+                    VariantFlags::all()
+                        .iter_names()
+                        .map(|(name, flag)| (name, u64::from(flags.contains(flag)))),
+                );
+                fields
+            }
+        }
     }
 
     /// Write the input as tagged fields, the program as the bytes `append` adds.

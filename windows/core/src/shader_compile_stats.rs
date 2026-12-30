@@ -21,8 +21,6 @@ use std::{fmt::Write as _, time::Duration};
 
 use mtld3d_shared::shader_create::ShaderStage;
 
-use super::LOG_TARGET;
-
 const BUCKET_COUNT: usize = 4;
 const STAGE_COUNT: usize = 2;
 const ORDER: [CompileBucket; BUCKET_COUNT] = [
@@ -41,27 +39,6 @@ pub enum CompileBucket {
 }
 
 impl CompileBucket {
-    /// Map a DXSO shader-model major version to its bucket.
-    ///
-    /// Valid majors are 1, 2, 3 — anything else is DX10+ territory and
-    /// should never reach a d3d9 caller; out-of-range values return
-    /// `None` after a one-shot warn so the count stays exact.
-    pub fn from_sm_major(major: u8) -> Option<Self> {
-        match major {
-            1 => Some(Self::Sm1),
-            2 => Some(Self::Sm2),
-            3 => Some(Self::Sm3),
-            other => {
-                mtld3d_shared::log_once_warn_by!(
-                    target: LOG_TARGET,
-                    key: u64::from(other),
-                    "shader_compile_stats: unrecognised SM major {other} → not counted"
-                );
-                None
-            }
-        }
-    }
-
     const fn index(self) -> usize {
         match self {
             Self::Ff => 0,

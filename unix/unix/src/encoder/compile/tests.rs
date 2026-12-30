@@ -4,7 +4,9 @@ use std::{
     time::Duration,
 };
 
-use mtld3d_core::{async_compile::TicketSource, dxso::parse, passes::BackbufferContents};
+use mtld3d_core::{
+    async_compile::TicketSource, dxso::parse, passes::BackbufferContents, shader_key::CachedKind,
+};
 
 use super::*;
 
@@ -22,9 +24,11 @@ fn retained_job() -> (QueuedJob, Weak<DxsoProgram>) {
     let weak = Arc::downgrade(&program);
     let job = QueuedJob {
         job: CompileJob::Library(LibraryJob {
-            input: LibraryInput::ProgrammablePs {
-                ps_id: ProgramId::from_tokens(&tokens),
-                program,
+            input: ShaderInput::Pixel {
+                program: ShaderProgram {
+                    id: ProgramId::from_tokens(&tokens),
+                    parsed: program,
+                },
                 variant: VariantKey::default(),
             },
             reference: ShaderRecordRef::new(CachedKind::Sm2Ps, 1),
