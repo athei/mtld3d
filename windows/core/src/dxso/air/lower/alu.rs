@@ -1,0 +1,354 @@
+//! The opcodes that compute.
+//!
+//! An opcode gets the lanes its destination keeps and reads only what they
+//! need. A lane outside the mask holds no meaning in the result.
+
+use super::{
+    super::{
+        super::{
+            ir::{Instruction, Register, SrcOperand},
+            opcode::Opcode,
+        },
+        AirError, FloatCompare, FunctionBuilder, Intrinsic, Value,
+    },
+    Lanes, Lowering, lanes, matrix_rows, operand,
+};
+
+/// The first two, three and all lanes.
+const XY: u8 = 0b0011;
+const XYZ: u8 = 0b0111;
+const XYZW: u8 = 0b1111;
+
+/// What `rcp` and `rsq` give for zero.
+///
+/// D3D9 multiplies zero by it and gets zero, so it is finite. It is above the
+/// root of the reciprocal of every normal number, and its square is finite.
+const RECIPROCAL_OF_ZERO: f32 = 1e19;
+
+/// The largest result of `exp` and `pow`, the number below `f32::MAX`.
+///
+/// Metal drops a bound of `f32::MAX`, which it takes for no bound at all.
+const LARGEST: f32 = f32::MAX.next_down();
+
+/// The exponent range of `lit`.
+const LIT_POWER: f32 = 127.9961;
+
+impl Lowering<'_> {
+    /// The result of an opcode in the lanes of `mask`.
+    pub fn arithmetic(&mut self, inst: &Instruction, mask: u8) -> Result<Lanes, AirError> {
+        match inst.opcode {
+            Opcode::Mov => self.read(inst, 0, mask),
+            Opcode::Add => self.per_lane(inst, mask, |l, [a, b]| l.builder.fadd(a, b)),
+            Opcode::Sub => self.per_lane(inst, mask, |l, [a, b]| l.builder.fsub(a, b)),
+            Opcode::Mul => self.per_lane(inst, mask, |l, [a, b]| {
+                let [a, b] = l.factors(a, b);
+                l.builder.fmul(a, b)
+            }),
+            Opcode::Mad => self.per_lane(inst, mask, |l, [a, b, c]| {
+                let [a, b] = l.factors(a, b);
+                l.builder.call(Intrinsic::Fma, &[a, b, c])
+            }),
+            Opcode::Min => self.per_lane(inst, mask, |l, values: [Value; 2]| {
+                l.builder.call(Intrinsic::Min, &values)
+            }),
+            Opcode::Max => self.per_lane(inst, mask, |l, values: [Value; 2]| {
+                l.builder.call(Intrinsic::Max, &values)
+            }),
+            Opcode::Lrp => self.per_lane(inst, mask, |l, [weight, a, b]| {
+                l.builder.call(Intrinsic::Mix, &[b, a, weight])
+            }),
+            Opcode::Frc => self.map(inst, mask, Intrinsic::Fract),
+            Opcode::Abs => self.map(inst, mask, Intrinsic::Abs),
+            Opcode::Sgn => self.map(inst, mask, Intrinsic::Sign),
+            Opcode::Dsx => self.map(inst, mask, Intrinsic::Dfdx),
+            Opcode::Dsy => self.map(inst, mask, Intrinsic::Dfdy),
+            Opcode::Slt => self.per_lane(inst, mask, |l, [a, b]| {
+                let is_less = l.builder.fcmp(FloatCompare::UnorderedLess, a, b);
+                l.truth(is_less)
+            }),
+            Opcode::Sge => self.per_lane(inst, mask, |l, [a, b]| {
+                let is_not_less = l.builder.fcmp(FloatCompare::GreaterEqual, a, b);
+                l.truth(is_not_less)
+            }),
+            Opcode::Cmp => {
+                self.builder.allow_non_finite();
+                self.per_lane(inst, mask, |l, [condition, a, b]| {
+                    let condition = l
+                        .builder
+                        .fcmp(FloatCompare::GreaterEqual, condition, l.zero);
+                    l.builder.select(condition, a, b)
+                })
+            }
+            Opcode::Cnd => self.conditional(inst, mask),
+            Opcode::Rcp => self.scalar(inst, |builder, x| {
+                let one = builder.f32(1.0);
+                let size = builder.call(Intrinsic::Abs, &[x]);
+                let reciprocal = builder.fdiv(one, x);
+                unless_tiny(builder, size, RECIPROCAL_OF_ZERO, reciprocal)
+            }),
+            Opcode::Rsq => self.scalar(inst, |builder, x| {
+                let size = builder.call(Intrinsic::Abs, &[x]);
+                let root = builder.call(Intrinsic::ReciprocalSqrt, &[size]);
+                unless_tiny(builder, size, RECIPROCAL_OF_ZERO, root)
+            }),
+            Opcode::Log | Opcode::LogP => self.scalar(inst, |builder, x| {
+                let size = builder.call(Intrinsic::Abs, &[x]);
+                let log = builder.call(Intrinsic::Log2, &[size]);
+                unless_tiny(builder, size, -RECIPROCAL_OF_ZERO, log)
+            }),
+            Opcode::Exp | Opcode::ExpP => self.scalar(inst, |builder, x| {
+                let power = builder.call(Intrinsic::Exp2, &[x]);
+                at_most_largest(builder, power)
+            }),
+            Opcode::Pow => {
+                let [base, ..] = self.read(inst, 0, 1)?;
+                let [exponent, ..] = self.read(inst, 1, 1)?;
+                let base = self.builder.call(Intrinsic::Abs, &[base]);
+                let power = self.builder.call(Intrinsic::Pow, &[base, exponent]);
+                Ok([at_most_largest(self.builder, power); 4])
+            }
+            Opcode::SinCos => {
+                let [angle, ..] = self.read(inst, 0, 1)?;
+                let cos = self.builder.call(Intrinsic::Cos, &[angle]);
+                let sin = self.builder.call(Intrinsic::Sin, &[angle]);
+                Ok([cos, sin, self.zero, self.zero])
+            }
+            Opcode::Dp3 => self.dot_product(inst, XYZ).map(|dot| [dot; 4]),
+            Opcode::Dp4 => self.dot_product(inst, XYZW).map(|dot| [dot; 4]),
+            Opcode::Dp2Add => {
+                let dot = self.dot_product(inst, XY)?;
+                let [addend, ..] = self.read(inst, 2, 1)?;
+                Ok([self.builder.fadd(dot, addend); 4])
+            }
+            Opcode::M4x4 | Opcode::M4x3 => self.transform(inst, mask, XYZW),
+            Opcode::M3x4 | Opcode::M3x3 | Opcode::M3x2 => self.transform(inst, mask, XYZ),
+            Opcode::Nrm => self.normalize(inst, mask),
+            Opcode::Crs => self.cross(inst, mask),
+            Opcode::Lit => self.lit(inst, mask),
+            Opcode::Dst => {
+                let a = self.read(inst, 0, mask & 0b0110)?;
+                let b = self.read(inst, 1, mask & 0b1010)?;
+                let one = self.builder.f32(1.0);
+                Ok([one, self.builder.fmul(a[1], b[1]), a[2], b[3]])
+            }
+            opcode => Err(AirError::Unsupported(refusal(opcode))),
+        }
+    }
+
+    /// Compute each lane from the same lane of `N` operands.
+    fn per_lane<const N: usize>(
+        &mut self,
+        inst: &Instruction,
+        mask: u8,
+        compute: impl Fn(&mut Self, [Value; N]) -> Value,
+    ) -> Result<Lanes, AirError> {
+        let mut operands = [[self.zero; 4]; N];
+        for (at, operand) in operands.iter_mut().enumerate() {
+            *operand = self.read(inst, at, mask)?;
+        }
+        let mut result = [self.zero; 4];
+        for lane in lanes(mask) {
+            let lane = usize::from(lane);
+            result[lane] = compute(self, operands.map(|operand| operand[lane]));
+        }
+        Ok(result)
+    }
+
+    /// Call an intrinsic with each lane of the operand.
+    fn map(
+        &mut self,
+        inst: &Instruction,
+        mask: u8,
+        intrinsic: Intrinsic,
+    ) -> Result<Lanes, AirError> {
+        self.per_lane(inst, mask, |l, [x]| l.builder.call(intrinsic, &[x]))
+    }
+
+    /// Compute every lane from the last one the operand's swizzle selects.
+    fn scalar(
+        &mut self,
+        inst: &Instruction,
+        compute: impl Fn(&mut FunctionBuilder, Value) -> Value,
+    ) -> Result<Lanes, AirError> {
+        let [.., x] = self.read(inst, 0, 0b1000)?;
+        Ok([compute(self.builder, x); 4])
+    }
+
+    /// The factors of a product, each zero where the other one is, if the option asks for it.
+    ///
+    /// D3D9 defines zero times anything as zero, where IEEE arithmetic gives
+    /// NaN for an infinite factor or one that is not a number. The test is
+    /// left out where the factor is a finite number anyway.
+    fn factors(&mut self, a: Value, b: Value) -> [Value; 2] {
+        if !self.zero_products || a == b {
+            return [a, b];
+        }
+        [self.unless_zero(b, a), self.unless_zero(a, b)]
+    }
+
+    /// `value`, or zero where `other` is zero.
+    fn unless_zero(&mut self, other: Value, value: Value) -> Value {
+        if self.builder.is_known_finite(value) {
+            return value;
+        }
+        let is_zero = self.builder.fcmp(FloatCompare::Equal, other, self.zero);
+        self.builder.select(is_zero, self.zero, value)
+    }
+
+    /// The dot product of the first two operands over the first lanes, `XY` to `XYZW`.
+    fn dot_product(&mut self, inst: &Instruction, size: u8) -> Result<Value, AirError> {
+        let a = self.read(inst, 0, size)?;
+        let b = self.read(inst, 1, size)?;
+        Ok(self.dot(a, b, size))
+    }
+
+    fn dot(&mut self, mut a: Lanes, mut b: Lanes, size: u8) -> Value {
+        for lane in lanes(size) {
+            let lane = usize::from(lane);
+            [a[lane], b[lane]] = self.factors(a[lane], b[lane]);
+        }
+        let (intrinsic, len) = match size {
+            XY => (Intrinsic::Dot2, 2),
+            XYZ => (Intrinsic::Dot3, 3),
+            _ => (Intrinsic::Dot4, 4),
+        };
+        let a = self.builder.vector(&a[..len]);
+        let b = self.builder.vector(&b[..len]);
+        self.builder.call(intrinsic, &[a, b])
+    }
+
+    /// The matrix opcodes: a dot product per row, zero in the lanes past the rows.
+    fn transform(&mut self, inst: &Instruction, mask: u8, size: u8) -> Result<Lanes, AirError> {
+        let vector = self.read(inst, 0, size)?;
+        let matrix = operand(inst, 1)?;
+        let mut result = [self.zero; 4];
+        for (row, result) in (0..matrix_rows(inst.opcode)).zip(&mut result) {
+            if mask & (1 << row) == 0 {
+                continue;
+            }
+            let row = SrcOperand {
+                reg: Register {
+                    kind: matrix.reg.kind,
+                    index: matrix.reg.index + row,
+                },
+                ..*matrix
+            };
+            let row = self.read_operand(&row, size)?;
+            *result = self.dot(vector, row, size);
+        }
+        Ok(result)
+    }
+
+    /// `cnd`: one lane decides for all.
+    fn conditional(&mut self, inst: &Instruction, mask: u8) -> Result<Lanes, AirError> {
+        let [condition, ..] = self.read(inst, 0, 1)?;
+        let a = self.read(inst, 1, mask)?;
+        let b = self.read(inst, 2, mask)?;
+        let half = self.builder.f32(0.5);
+        let condition = self.builder.fcmp(FloatCompare::Greater, condition, half);
+        self.builder.allow_non_finite();
+        let mut result = [self.zero; 4];
+        for lane in lanes(mask) {
+            let lane = usize::from(lane);
+            result[lane] = self.builder.select(condition, a[lane], b[lane]);
+        }
+        Ok(result)
+    }
+
+    /// `nrm`: every lane by the length of the first three, or unchanged for length zero.
+    fn normalize(&mut self, inst: &Instruction, mask: u8) -> Result<Lanes, AirError> {
+        let source = self.read(inst, 0, mask | XYZ)?;
+        let vector = self.builder.vector(&source[..3]);
+        let square = self.builder.call(Intrinsic::Dot3, &[vector, vector]);
+        let is_zero = self.builder.fcmp(FloatCompare::Equal, square, self.zero);
+        let scale = self.builder.call(Intrinsic::ReciprocalSqrt, &[square]);
+        let mut result = [self.zero; 4];
+        for lane in lanes(mask) {
+            let at = usize::from(lane);
+            let mut scaled = self.builder.fmul(source[at], scale);
+            if lane == 3 {
+                // The last lane is no part of the length and can exceed it.
+                let [low, high] = [-LARGEST, LARGEST].map(|bound| self.builder.f32(bound));
+                scaled = self.builder.call(Intrinsic::Clamp, &[scaled, low, high]);
+            }
+            result[at] = self.builder.select(is_zero, source[at], scaled);
+        }
+        Ok(result)
+    }
+
+    fn cross(&mut self, inst: &Instruction, mask: u8) -> Result<Lanes, AirError> {
+        let a = self.read(inst, 0, XYZ)?;
+        let b = self.read(inst, 1, XYZ)?;
+        let mut result = [self.zero; 4];
+        for lane in lanes(mask & XYZ) {
+            let lane = usize::from(lane);
+            let [next, last] = [(lane + 1) % 3, (lane + 2) % 3];
+            let negative = self.builder.fneg(b[next]);
+            let product = self.builder.fmul(a[last], negative);
+            result[lane] = self
+                .builder
+                .call(Intrinsic::MulAdd, &[a[next], b[last], product]);
+        }
+        Ok(result)
+    }
+
+    /// `lit`: the diffuse and specular factor of a light.
+    ///
+    /// The specular factor is zero for a base of zero, whatever the power.
+    fn lit(&mut self, inst: &Instruction, mask: u8) -> Result<Lanes, AirError> {
+        let one = self.builder.f32(1.0);
+        let mut result = [one, self.zero, self.zero, one];
+        let [diffuse, base, _, power] = self.read(inst, 0, 0b1011)?;
+        if mask & 0b0010 != 0 {
+            result[1] = self.builder.call(Intrinsic::Max, &[diffuse, self.zero]);
+        }
+        if mask & 0b0100 != 0 {
+            let [low, high] = [-LIT_POWER, LIT_POWER].map(|bound| self.builder.f32(bound));
+            let power = self.builder.call(Intrinsic::Clamp, &[power, low, high]);
+            let specular = self.builder.call(Intrinsic::Pow, &[base, power]);
+            let [is_lit, is_specular] = [diffuse, base]
+                .map(|value| self.builder.fcmp(FloatCompare::Greater, value, self.zero));
+            let both = self.builder.and(is_lit, is_specular);
+            result[2] = self.builder.select(both, specular, self.zero);
+        }
+        Ok(result)
+    }
+}
+
+/// `value`, or `replacement` where `size` is zero or denormal.
+fn unless_tiny(
+    builder: &mut FunctionBuilder,
+    size: Value,
+    replacement: f32,
+    value: Value,
+) -> Value {
+    let smallest = builder.f32(f32::MIN_POSITIVE);
+    let is_tiny = builder.fcmp(FloatCompare::Less, size, smallest);
+    let replacement = builder.f32(replacement);
+    builder.select(is_tiny, replacement, value)
+}
+
+fn at_most_largest(builder: &mut FunctionBuilder, value: Value) -> Value {
+    let largest = builder.f32(LARGEST);
+    builder.call(Intrinsic::Min, &[value, largest])
+}
+
+/// Why an opcode has no AIR.
+const fn refusal(opcode: Opcode) -> &'static str {
+    match opcode {
+        Opcode::If => "flow control: if",
+        Opcode::Ifc => "flow control: ifc",
+        Opcode::Else => "flow control: else",
+        Opcode::EndIf => "flow control: endif",
+        Opcode::Loop => "flow control: loop",
+        Opcode::EndLoop => "flow control: endloop",
+        Opcode::Rep => "flow control: rep",
+        Opcode::EndRep => "flow control: endrep",
+        Opcode::Break => "flow control: break",
+        Opcode::BreakC => "flow control: breakc",
+        Opcode::BreakP => "flow control: breakp",
+        Opcode::Call => "flow control: call",
+        Opcode::CallNz => "flow control: callnz",
+        _ => "an opcode of shader model 1",
+    }
+}

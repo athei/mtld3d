@@ -1,0 +1,602 @@
+//! Lowers a D3D9 shader of model 2 or 3 to single-assignment records.
+//!
+//! One forward pass translates the parsed instructions. Every register lane
+//! holds the [`Value`] written last, so masks, swizzles and partial writes
+//! cost no record, and a lane nothing wrote holds the value D3D9 gives it.
+//! What a stage reads and returns is in [`vertex`] and [`pixel`], the opcodes
+//! are in [`alu`] and [`sample`], and the constant files in [`constants`].
+//!
+//! A shader this module cannot translate is an error that names the cause.
+//! That includes bytecode no compiler writes, such as a register past the end
+//! of its file.
+
+mod alu;
+mod constants;
+mod linkage;
+mod pixel;
+mod sample;
+mod vertex;
+
+use constants::{Constants, Overlay};
+pub use pixel::lower as pixel;
+use sample::Samplers;
+pub use vertex::lower as vertex;
+
+use super::{
+    super::{
+        ir::{
+            CmpFunc, DstMods, DstOperand, DxsoProgram, Instruction, RegKind, Register,
+            RelativeAddr, SrcModifier, SrcOperand, Swizzle, WriteMask,
+        },
+        opcode::Opcode,
+    },
+    AirError, FloatCompare, FunctionBuilder, Intrinsic, MAX_INSTS, Value,
+};
+use crate::dxso::LOG_TARGET;
+
+/// The four lanes of a register.
+type Lanes = [Value; 4];
+
+/// Temporary registers of a stage.
+const TEMPS: usize = 32;
+/// Registers of the input file, and of each other small file.
+const FILE: usize = 16;
+/// Places for what a stage returns, behind the temporaries.
+const OUTPUTS: usize = vertex::PLACES;
+
+const MISSING_OPERAND: AirError = AirError::Unsupported("an instruction without an operand");
+
+/// The state of one lowering: what every register lane holds.
+struct Lowering<'a> {
+    builder: &'a mut FunctionBuilder,
+    /// The temporaries, then the places of the outputs.
+    registers: [Lanes; TEMPS + OUTPUTS],
+    /// Per input register and lane, a vector that has the value in the same lane.
+    inputs: [Option<Lanes>; FILE],
+    /// The address register, `i32`s.
+    address: Lanes,
+    /// The predicate register, `i1`s.
+    predicate: Lanes,
+    constants: Constants<'a>,
+    samplers: Samplers,
+    interface: Interface,
+    /// Whether a product with a zero factor is zero for every other factor.
+    zero_products: bool,
+    zero: Value,
+}
+
+/// The registers only one stage has.
+enum Interface {
+    Vertex(vertex::Outputs),
+    Pixel(pixel::Inputs),
+}
+
+/// The value of a register before its swizzle.
+enum Source {
+    /// A vector.
+    Vector(Value),
+    /// Per lane, a vector that has the value in the same lane.
+    Vectors(Lanes),
+    /// Four `float`s.
+    Floats(Lanes),
+    /// One `float` in every lane.
+    Splat(Value),
+    /// A row the shader defines.
+    Row([f32; 4]),
+    /// An `i32` vector read as `float`s.
+    IntVector(Value),
+    /// Four `i32`s read as `float`s.
+    Ints(Lanes),
+    /// Four `i1`s read as one or zero.
+    Conditions(Lanes),
+    /// A row of the constant file at an index only the GPU knows.
+    Relative(Overlay),
+    /// The position of the pixel, from the centre the rasterizer gives.
+    PixelPosition { center: Value, scale: Option<Value> },
+}
+
+/// The lanes `mask` names.
+fn lanes(mask: u8) -> impl Iterator<Item = u8> {
+    (0..4).filter(move |lane| mask & (1 << lane) != 0)
+}
+
+/// Source operand `at` of an instruction.
+fn operand(inst: &Instruction, at: usize) -> Result<&SrcOperand, AirError> {
+    inst.srcs.get(at).ok_or(MISSING_OPERAND)
+}
+
+/// The comparison a `setp` names, where a NaN operand makes only `ne` hold.
+const fn comparison(function: Option<CmpFunc>) -> FloatCompare {
+    match function {
+        Some(CmpFunc::Gt) => FloatCompare::Greater,
+        Some(CmpFunc::Eq) | None => FloatCompare::Equal,
+        Some(CmpFunc::Ge) => FloatCompare::GreaterEqual,
+        Some(CmpFunc::Lt) => FloatCompare::Less,
+        Some(CmpFunc::Ne) => FloatCompare::NotEqual,
+        Some(CmpFunc::Le) => FloatCompare::LessEqual,
+    }
+}
+
+/// Refuse what no part of the lowering can translate.
+fn check(program: &DxsoProgram) -> Result<(), AirError> {
+    if program.major < 2 {
+        return Err(AirError::Unsupported("shader model 1"));
+    }
+    if !program.subroutines.is_empty() {
+        return Err(AirError::Unsupported("subroutines"));
+    }
+    Ok(())
+}
+
+/// What the signature depends on, collected before the first instruction.
+struct Usage {
+    /// Bit `kind` stands for a register kind an instruction reads.
+    ///
+    /// An integer or boolean constant the shader defines does not count.
+    reads: u32,
+    /// Bit `kind` stands for a register kind an instruction writes.
+    writes: u32,
+    /// The colour outputs written, one bit each.
+    colors: u8,
+    /// The highest float constant named.
+    highest_constant: u16,
+}
+
+impl Usage {
+    fn of(program: &DxsoProgram) -> Self {
+        let mut usage = Self {
+            reads: 0,
+            writes: 0,
+            colors: 0,
+            highest_constant: 0,
+        };
+        for def in &program.def_constants {
+            usage.highest_constant = usage.highest_constant.max(def.reg.index);
+        }
+        for inst in &program.instructions {
+            if let Some(dst) = &inst.dst {
+                usage.writes |= 1 << dst.reg.kind as u32;
+                if dst.reg.kind == RegKind::ColorOut {
+                    usage.colors |= 1_u8.checked_shl(dst.reg.index.into()).unwrap_or(0);
+                }
+            }
+            for (at, src) in inst.srcs.iter().enumerate() {
+                let index = src.reg.index;
+                let is_defined = match src.reg.kind {
+                    RegKind::Const => {
+                        let last = index
+                            + if at == 1 {
+                                matrix_rows(inst.opcode) - 1
+                            } else {
+                                0
+                            };
+                        usage.highest_constant = usage.highest_constant.max(last);
+                        false
+                    }
+                    RegKind::ConstInt => {
+                        let mut defs = program.def_int_constants.iter();
+                        defs.any(|def| def.reg.index == index)
+                    }
+                    RegKind::ConstBool => {
+                        let mut defs = program.def_bool_constants.iter();
+                        defs.any(|def| def.reg.index == index)
+                    }
+                    _ => false,
+                };
+                if !is_defined {
+                    usage.reads |= 1 << src.reg.kind as u32;
+                }
+            }
+        }
+        usage
+    }
+
+    const fn reads(&self, kind: RegKind) -> bool {
+        self.reads & (1 << kind as u32) != 0
+    }
+
+    const fn writes(&self, kind: RegKind) -> bool {
+        self.writes & (1 << kind as u32) != 0
+    }
+}
+
+/// Rows the second operand of an opcode spans.
+const fn matrix_rows(opcode: Opcode) -> u16 {
+    match opcode {
+        Opcode::M4x4 | Opcode::M3x4 => 4,
+        Opcode::M4x3 | Opcode::M3x3 => 3,
+        Opcode::M3x2 => 2,
+        _ => 1,
+    }
+}
+
+/// Row `index` of a buffer of rows.
+fn load_row(builder: &mut FunctionBuilder, buffer: Value, index: u16) -> Value {
+    let index = builder.i64(index.into());
+    let address = builder.element(buffer, &[index]);
+    builder.load(address)
+}
+
+impl<'a> Lowering<'a> {
+    fn new(
+        builder: &'a mut FunctionBuilder,
+        constants: Constants<'a>,
+        samplers: Samplers,
+        interface: Interface,
+        zero_products: bool,
+    ) -> Self {
+        let zero = builder.f32(0.0);
+        let origin = builder.i32(0);
+        let no = builder.bool(false);
+        Self {
+            builder,
+            registers: [[zero; 4]; TEMPS + OUTPUTS],
+            inputs: [None; FILE],
+            address: [origin; 4],
+            predicate: [no; 4],
+            constants,
+            samplers,
+            interface,
+            zero_products,
+            zero,
+        }
+    }
+
+    /// Translate the instructions in order.
+    fn body(&mut self, program: &DxsoProgram) -> Result<(), AirError> {
+        for inst in &program.instructions {
+            self.instruction(inst)?;
+            // A program of any length stops here instead of filling the memory.
+            if self.builder.insts().len() > MAX_INSTS {
+                return Err(AirError::TooLarge);
+            }
+        }
+        Ok(())
+    }
+
+    fn instruction(&mut self, inst: &Instruction) -> Result<(), AirError> {
+        let mask = inst.dst.map_or(0, |dst| dst.write_mask.0);
+        let value = match inst.opcode {
+            Opcode::Nop | Opcode::Ret => return Ok(()),
+            Opcode::TexKill => return self.kill(inst),
+            Opcode::SetP => return self.set_predicate(inst),
+            Opcode::MovA => return self.set_address(inst),
+            Opcode::TexLd | Opcode::TexLdL | Opcode::TexLdD => self.sample(inst, mask)?,
+            _ => self.arithmetic(inst, mask)?,
+        };
+        let dst = inst.dst.ok_or(MISSING_OPERAND)?;
+        if dst.reg.kind == RegKind::Addr && matches!(self.interface, Interface::Vertex(_)) {
+            // A `mov` to the address register rounds down, where `mova` takes
+            // the nearest integer.
+            self.store_address(mask, value, Intrinsic::Floor, None);
+            return Ok(());
+        }
+        self.store(dst, value, inst.predicate.as_ref())
+    }
+
+    /// The lanes `needed` names of source operand `at`; the others hold no meaning.
+    fn read(&mut self, inst: &Instruction, at: usize, needed: u8) -> Result<Lanes, AirError> {
+        self.read_operand(operand(inst, at)?, needed)
+    }
+
+    fn read_operand(&mut self, operand: &SrcOperand, needed: u8) -> Result<Lanes, AirError> {
+        let source = self.source(operand.reg, operand.rel_addr)?;
+        let Swizzle(swizzle) = operand.swizzle;
+        let mut value = [self.zero; 4];
+        for lane in lanes(needed) {
+            value[usize::from(lane)] = self.lane(&source, swizzle[usize::from(lane)]);
+        }
+        let divisor = match operand.modifier {
+            SrcModifier::None => return Ok(value),
+            SrcModifier::Dz => self.lane(&source, swizzle[2]),
+            SrcModifier::Dw => self.lane(&source, swizzle[3]),
+            _ => self.zero,
+        };
+        for lane in lanes(needed) {
+            let lane = &mut value[usize::from(lane)];
+            *lane = self.modify(*lane, operand.modifier, divisor);
+        }
+        Ok(value)
+    }
+
+    /// The register `reg` names, or for a relative operand the row at its index.
+    fn source(&mut self, reg: Register, rel: Option<RelativeAddr>) -> Result<Source, AirError> {
+        let index = usize::from(reg.index);
+        if let Some(rel) = rel {
+            if reg.kind != RegKind::Const {
+                return Err(AirError::Unsupported(
+                    "relative addressing outside the float constants",
+                ));
+            }
+            let offset = self.offset(rel)?;
+            return Ok(self.constants.relative(self.builder, offset, reg.index));
+        }
+        match (reg.kind, &self.interface) {
+            (RegKind::Temp, _) if index < TEMPS => Ok(Source::Floats(self.registers[index])),
+            (RegKind::Temp, _) => Err(AirError::Unsupported("a temporary past r31")),
+            (RegKind::Const, _) => Ok(self.constants.float(self.builder, reg.index)),
+            (RegKind::ConstInt, _) => self.constants.int(self.builder, reg.index),
+            (RegKind::ConstBool, _) => self.constants.bool(self.builder, reg.index),
+            (RegKind::Predicate, _) => Ok(Source::Conditions(self.predicate)),
+            (RegKind::Input, _) => {
+                let input = self.inputs.get(index).copied().flatten();
+                input
+                    .map(Source::Vectors)
+                    .ok_or(AirError::Unsupported("an input without a declaration"))
+            }
+            (RegKind::Loop, _) => {
+                mtld3d_shared::log_once_warn!(target: LOG_TARGET,
+                    "air: aL read outside a loop, it reads zero"
+                );
+                Ok(Source::Splat(self.zero))
+            }
+            (RegKind::Addr, Interface::Vertex(_)) => Ok(Source::Ints(self.address)),
+            (_, Interface::Pixel(inputs)) => match reg.kind {
+                RegKind::ColorOut if index < pixel::COLORS => {
+                    Ok(Source::Floats(self.registers[TEMPS + index]))
+                }
+                _ => inputs.source(reg, self.zero),
+            },
+            _ => Err(AirError::Unsupported(
+                "a register a vertex shader cannot read",
+            )),
+        }
+    }
+
+    /// The `i32` a relative operand adds to its register number.
+    fn offset(&mut self, rel: RelativeAddr) -> Result<Value, AirError> {
+        match rel.reg.kind {
+            RegKind::Addr => Ok(self.address[usize::from(rel.swizzle.0[0])]),
+            RegKind::Loop => {
+                mtld3d_shared::log_once_warn!(target: LOG_TARGET,
+                    "air: a constant addressed by aL outside a loop, aL reads zero"
+                );
+                Ok(self.builder.i32(0))
+            }
+            _ => Err(AirError::Unsupported(
+                "relative addressing by neither a0 nor aL",
+            )),
+        }
+    }
+
+    /// Lane `lane` of a register as a `float`.
+    fn lane(&mut self, source: &Source, lane: u8) -> Value {
+        let at = usize::from(lane);
+        match source {
+            Source::Vector(vector) => self.builder.extract(*vector, lane),
+            Source::Vectors(vectors) => self.builder.extract(vectors[at], lane),
+            Source::Floats(values) => values[at],
+            Source::Splat(value) => *value,
+            Source::Row(row) => self.builder.f32(row[at]),
+            Source::IntVector(vector) => {
+                let int = self.builder.extract(*vector, lane);
+                self.builder.call(Intrinsic::FloatFromInt, &[int])
+            }
+            Source::Ints(ints) => self.builder.call(Intrinsic::FloatFromInt, &[ints[at]]),
+            Source::Conditions(conditions) => self.truth(conditions[at]),
+            Source::Relative(overlay) => self.constants.lane(self.builder, overlay, lane),
+            Source::PixelPosition { center, scale } => {
+                let center = self.builder.extract(*center, lane);
+                match scale {
+                    // Into a scaled target, the pixel of the size the
+                    // application asked for that the centre falls in.
+                    Some(scale) if lane < 2 => {
+                        let scale = self.builder.extract(*scale, lane);
+                        let position = self.builder.fmul(center, scale);
+                        self.builder.call(Intrinsic::Floor, &[position])
+                    }
+                    Some(_) => center,
+                    // D3D9 counts whole pixels.
+                    None => self.add_constant(center, -0.5),
+                }
+            }
+        }
+    }
+
+    fn add_constant(&mut self, value: Value, addend: f32) -> Value {
+        let addend = self.builder.f32(addend);
+        self.builder.fadd(value, addend)
+    }
+
+    fn scale(&mut self, value: Value, factor: f32) -> Value {
+        let factor = self.builder.f32(factor);
+        self.builder.fmul(value, factor)
+    }
+
+    /// One where a condition holds, else zero.
+    fn truth(&mut self, condition: Value) -> Value {
+        let one = self.builder.f32(1.0);
+        self.builder.select(condition, one, self.zero)
+    }
+
+    /// Apply a source modifier; `divisor` is the lane `_dz` or `_dw` divides by.
+    fn modify(&mut self, value: Value, modifier: SrcModifier, divisor: Value) -> Value {
+        let builder = &mut *self.builder;
+        match modifier {
+            SrcModifier::None => value,
+            SrcModifier::Neg => builder.fneg(value),
+            SrcModifier::Bias => self.add_constant(value, -0.5),
+            SrcModifier::BiasNeg => {
+                let half = builder.f32(0.5);
+                builder.fsub(half, value)
+            }
+            SrcModifier::Sign => {
+                let [two, minus_one] = [2.0, -1.0].map(|value| builder.f32(value));
+                builder.call(Intrinsic::MulAdd, &[value, two, minus_one])
+            }
+            SrcModifier::SignNeg => {
+                let [minus_two, one] = [-2.0, 1.0].map(|value| builder.f32(value));
+                builder.call(Intrinsic::MulAdd, &[value, minus_two, one])
+            }
+            SrcModifier::Comp => {
+                let one = builder.f32(1.0);
+                builder.fsub(one, value)
+            }
+            SrcModifier::X2 => self.scale(value, 2.0),
+            SrcModifier::X2Neg => self.scale(value, -2.0),
+            SrcModifier::Dz | SrcModifier::Dw => builder.fdiv(value, divisor),
+            SrcModifier::Abs => builder.call(Intrinsic::Abs, &[value]),
+            SrcModifier::AbsNeg => {
+                let value = builder.call(Intrinsic::Abs, &[value]);
+                builder.fneg(value)
+            }
+            SrcModifier::Not => {
+                let is_zero = builder.fcmp(FloatCompare::NotEqual, value, self.zero);
+                let is_zero = builder.not(is_zero);
+                self.truth(is_zero)
+            }
+        }
+    }
+
+    /// Write the lanes of the mask, under the predicate if the instruction has one.
+    fn store(
+        &mut self,
+        dst: DstOperand,
+        mut value: Lanes,
+        predicate: Option<&SrcOperand>,
+    ) -> Result<(), AirError> {
+        let mask = dst.write_mask.0;
+        let Some(place) = self.place(dst.reg, mask)? else {
+            return Ok(());
+        };
+        for lane in lanes(mask) {
+            let at = usize::from(lane);
+            if dst.shift_scale != 0 {
+                value[at] = self.scale(value[at], 2.0_f32.powi(dst.shift_scale.into()));
+            }
+            if dst.mods.contains(DstMods::SATURATE) {
+                value[at] = self.builder.call(Intrinsic::Saturate, &[value[at]]);
+            }
+            let old = self.registers[place][at];
+            self.registers[place][at] = self.choose(predicate, lane, value[at], old);
+        }
+        Ok(())
+    }
+
+    /// Where a write to `reg` goes; `None` for one that has no effect.
+    fn place(&mut self, reg: Register, mask: u8) -> Result<Option<usize>, AirError> {
+        let index = usize::from(reg.index);
+        if reg.kind == RegKind::Temp {
+            return if index < TEMPS {
+                Ok(Some(index))
+            } else {
+                Err(AirError::Unsupported("a temporary past r31"))
+            };
+        }
+        let output = match &mut self.interface {
+            Interface::Vertex(outputs) => outputs.place(reg, mask)?,
+            Interface::Pixel(_) => Some(pixel::place(reg)?),
+        };
+        Ok(output.map(|output| TEMPS + output))
+    }
+
+    /// `new` where the predicate of the lane holds or there is none, else `old`.
+    fn choose(
+        &mut self,
+        predicate: Option<&SrcOperand>,
+        lane: u8,
+        new: Value,
+        old: Value,
+    ) -> Value {
+        let Some(predicate) = predicate else {
+            return new;
+        };
+        let selected = predicate.swizzle.0[usize::from(lane)];
+        let mut condition = self.predicate[usize::from(selected)];
+        if predicate.modifier == SrcModifier::Not {
+            condition = self.builder.not(condition);
+        }
+        self.builder.allow_non_finite();
+        self.builder.select(condition, new, old)
+    }
+
+    fn set_predicate(&mut self, inst: &Instruction) -> Result<(), AirError> {
+        let WriteMask(mask) = inst.dst.map_or(WriteMask::ALL, |dst| dst.write_mask);
+        let a = self.read(inst, 0, mask)?;
+        let b = self.read(inst, 1, mask)?;
+        let compare = comparison(inst.cmp_func);
+        // The register gates its own update, so every lane sees the old one.
+        let mut result = self.predicate;
+        for lane in lanes(mask) {
+            let at = usize::from(lane);
+            let holds = self.builder.fcmp(compare, a[at], b[at]);
+            result[at] = self.choose(inst.predicate.as_ref(), lane, holds, self.predicate[at]);
+        }
+        self.predicate = result;
+        Ok(())
+    }
+
+    fn set_address(&mut self, inst: &Instruction) -> Result<(), AirError> {
+        let dst = inst.dst.as_ref().ok_or(MISSING_OPERAND)?;
+        let is_vertex = matches!(self.interface, Interface::Vertex(_));
+        if !is_vertex || dst.reg.kind != RegKind::Addr {
+            return Err(AirError::Unsupported("mova to another register than a0"));
+        }
+        let mask = dst.write_mask.0;
+        let value = self.read(inst, 0, mask)?;
+        self.store_address(mask, value, Intrinsic::Round, inst.predicate.as_ref());
+        Ok(())
+    }
+
+    fn store_address(
+        &mut self,
+        mask: u8,
+        value: Lanes,
+        round: Intrinsic,
+        predicate: Option<&SrcOperand>,
+    ) {
+        for lane in lanes(mask) {
+            let at = usize::from(lane);
+            let whole = self.builder.call(round, &[value[at]]);
+            let whole = self.builder.call(Intrinsic::IntFromFloat, &[whole]);
+            self.address[at] = self.choose(predicate, lane, whole, self.address[at]);
+        }
+    }
+
+    /// `texkill`: end the fragment where a lane of the mask is negative.
+    ///
+    /// The operand has the form of a destination, and a predicate does not
+    /// apply to it.
+    fn kill(&mut self, inst: &Instruction) -> Result<(), AirError> {
+        let dst = inst.dst.as_ref().ok_or(MISSING_OPERAND)?;
+        if matches!(self.interface, Interface::Vertex(_)) {
+            return Err(AirError::Unsupported("texkill in a vertex shader"));
+        }
+        let mask = dst.write_mask.0;
+        let source = self.source(dst.reg, None)?;
+        let mut below = [self.zero; 4];
+        let mut len = 0;
+        for lane in lanes(mask) {
+            let value = self.lane(&source, lane);
+            below[len] = self.builder.fcmp(FloatCompare::Less, value, self.zero);
+            len += 1;
+        }
+        let condition = match below[..len] {
+            [] => return Ok(()),
+            [one] => one,
+            [a, b] => self.builder.or(a, b),
+            [_, _, _] => {
+                let vector = self.builder.vector(&below[..3]);
+                self.builder.call(Intrinsic::Any3, &[vector])
+            }
+            _ => {
+                let vector = self.builder.vector(&below);
+                self.builder.call(Intrinsic::Any4, &[vector])
+            }
+        };
+        self.discard_where(condition);
+        Ok(())
+    }
+
+    /// End the fragment where `condition` holds.
+    fn discard_where(&mut self, condition: Value) {
+        let builder = &mut *self.builder;
+        let entry = builder.current_block();
+        let [kill, end] = [builder.block(entry), builder.block(entry)];
+        builder.br_if(condition, kill, end);
+        builder.start_block(kill);
+        builder.discard();
+        builder.br(end);
+        builder.start_block(end);
+    }
+}

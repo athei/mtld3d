@@ -122,6 +122,8 @@ windows/core/src/draw_data/shader_source.rs PsSourcePtr Clone,Copy
 windows/core/src/draw_data/shader_source.rs PsSourceView Clone,Copy
 windows/core/src/draw_data/shader_source.rs VsSourcePtr Clone,Copy
 windows/core/src/draw_data/shader_source.rs VsSourceView Clone,Copy
+windows/core/src/dxso/air/lower/sample.rs Read Clone,Copy
+windows/core/src/dxso/air/lower/sample.rs Slot Clone,Copy
 windows/core/src/dxso/air/signature.rs Argument Clone,Copy
 windows/core/src/dxso/air/signature.rs Buffer Clone,Copy
 windows/core/src/dxso/air/signature.rs Output Clone,Copy

@@ -9,11 +9,14 @@
 //! compiled from MSL.
 
 mod bits;
+mod lower;
 mod metallib;
 mod module;
 mod signature;
 mod ssa;
 mod template;
+
+use super::{DxsoProgram, VariantKey, VsSamplerKinds};
 
 /// Records a function may have, which keeps every value id below 2^20.
 const MAX_INSTS: usize = 1 << 17;
@@ -27,6 +30,8 @@ pub use template::{Intrinsic, Ty};
 pub enum AirError {
     /// The function has more records than the encoding has room for.
     TooLarge,
+    /// The shader uses what this module cannot translate, with the name of it.
+    Unsupported(&'static str),
 }
 
 /// A finished metallib in the buffer of its [`Emitter`].
@@ -59,6 +64,8 @@ pub struct Emitter {
     numbers: Vec<u32>,
     /// The metallib, in a buffer that only grows.
     out: Vec<u8>,
+    /// Whether a product with a zero factor is zero for every other factor.
+    zero_products: bool,
 }
 
 impl Default for Emitter {
@@ -75,7 +82,60 @@ impl Emitter {
             builder: FunctionBuilder::new(),
             numbers: Vec::new(),
             out: Vec::new(),
+            zero_products: false,
         }
+    }
+
+    /// Make zero times an infinite value or a NaN zero in the shaders from now on.
+    ///
+    /// D3D9 defines every product with a zero factor as zero, which IEEE
+    /// arithmetic does not. This adds a test per factor to `mul`, `mad`, the
+    /// dot products and the matrix instructions, except where the factor is a
+    /// finite number anyway. Off by default.
+    pub const fn set_zero_products(&mut self, is_on: bool) {
+        self.zero_products = is_on;
+    }
+
+    /// Translate a vertex shader for a draw.
+    ///
+    /// `provided_mask` has a bit per vertex attribute the declaration of the
+    /// draw provides; an input without one reads zero.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AirError::Unsupported`] with the name of what has no
+    /// translation, and [`AirError::TooLarge`] for a function past the size
+    /// limit.
+    pub fn vertex(
+        &mut self,
+        program: &DxsoProgram,
+        provided_mask: u16,
+        clip_plane_count: u8,
+        kinds: VsSamplerKinds,
+    ) -> Result<Metallib<'_>, AirError> {
+        lower::vertex(
+            &mut self.builder,
+            program,
+            provided_mask,
+            clip_plane_count,
+            kinds,
+            self.zero_products,
+        )?;
+        self.finish()
+    }
+
+    /// Translate a pixel shader for a variant.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Emitter::vertex`].
+    pub fn pixel(
+        &mut self,
+        program: &DxsoProgram,
+        variant: VariantKey,
+    ) -> Result<Metallib<'_>, AirError> {
+        lower::pixel(&mut self.builder, program, variant, self.zero_products)?;
+        self.finish()
     }
 
     /// Start a function for `stage` and return its builder.

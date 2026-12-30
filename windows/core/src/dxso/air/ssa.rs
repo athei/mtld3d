@@ -37,6 +37,9 @@ const TRUE: u32 = u32::MAX;
 /// The flag of an integer addition that does not wrap.
 const NO_SIGNED_WRAP: u8 = 2;
 
+/// Records [`FunctionBuilder::is_known_finite`] follows from one to the next.
+const FINITE_STEPS: u8 = 4;
+
 /// Slots a new sharing table has; a power of two.
 const FIRST_SLOTS: usize = 1024;
 
@@ -1171,6 +1174,35 @@ impl FunctionBuilder {
         let first = (self.insts[phi.0 as usize].args[0] + at * 2) as usize;
         self.operands[first] = value.0;
         self.operands[first + 1] = block.0;
+    }
+
+    /// Whether a `float` is finite for every input.
+    ///
+    /// `false` where that takes more than a few steps to see.
+    #[must_use]
+    pub fn is_known_finite(&self, value: Value) -> bool {
+        self.is_finite_within(value, FINITE_STEPS)
+    }
+
+    fn is_finite_within(&self, value: Value, steps: u8) -> bool {
+        let Some(steps) = steps.checked_sub(1) else {
+            return false;
+        };
+        let inst = &self.insts[value.0 as usize];
+        let is_finite = |value| self.is_finite_within(Value(value), steps);
+        match inst.op {
+            Op::Constant => self.float(value).is_some_and(f32::is_finite),
+            Op::Negate => is_finite(inst.args[0]),
+            Op::Select => is_finite(inst.args[1]) && is_finite(inst.args[2]),
+            Op::Call => {
+                let is = |intrinsic: Intrinsic| inst.aux == u16::from(intrinsic as u8);
+                is(Intrinsic::Saturate)
+                    || is(Intrinsic::FloatFromInt)
+                    || is(Intrinsic::FloatFromUint)
+                    || (is(Intrinsic::Abs) && is_finite(inst.args[0]))
+            }
+            _ => false,
+        }
     }
 
     /// Stop assuming that no value is infinite or not a number.
