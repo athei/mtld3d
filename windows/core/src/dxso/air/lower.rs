@@ -30,7 +30,7 @@ use super::{
         },
         opcode::Opcode,
     },
-    AirError, FloatCompare, FunctionBuilder, Intrinsic, MAX_INSTS, Value,
+    AirError, FloatCompare, FunctionBuilder, Intrinsic, MAX_INSTS, Options, Value,
 };
 use crate::dxso::LOG_TARGET;
 
@@ -60,8 +60,7 @@ struct Lowering<'a> {
     constants: Constants<'a>,
     samplers: Samplers,
     interface: Interface,
-    /// Whether a product with a zero factor is zero for every other factor.
-    zero_products: bool,
+    options: Options,
     zero: Value,
 }
 
@@ -223,7 +222,7 @@ impl<'a> Lowering<'a> {
         constants: Constants<'a>,
         samplers: Samplers,
         interface: Interface,
-        zero_products: bool,
+        options: Options,
     ) -> Self {
         let zero = builder.f32(0.0);
         let origin = builder.i32(0);
@@ -237,7 +236,7 @@ impl<'a> Lowering<'a> {
             constants,
             samplers,
             interface,
-            zero_products,
+            options,
             zero,
         }
     }

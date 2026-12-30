@@ -7,8 +7,8 @@ use super::{
             ir::{DxsoProgram, RegKind, Register, ShaderType},
             link::{MAX_LINKED_INPUTS, Semantic},
         },
-        AirError, Argument, Buffer, FloatCompare, FunctionBuilder, Intrinsic, Output, Stage,
-        TextureKind, Value,
+        AirError, Argument, Buffer, FloatCompare, FunctionBuilder, Intrinsic, Options, Output,
+        Stage, TextureKind, Value,
     },
     FILE, Interface, Lanes, Lowering, Source, TEMPS, Usage, check,
     constants::{Buffers, Constants},
@@ -57,7 +57,7 @@ pub fn lower(
     builder: &mut FunctionBuilder,
     program: &DxsoProgram,
     variant: VariantKey,
-    zero_products: bool,
+    options: Options,
 ) -> Result<(), AirError> {
     if program.shader_type != ShaderType::Pixel {
         return Err(AirError::Unsupported("a vertex shader as pixel stage"));
@@ -121,7 +121,7 @@ pub fn lower(
     };
     let constants = Constants::new(program, &usage, buffers);
     let samplers = Samplers { slots, tables };
-    let mut lowering = Lowering::new(builder, constants, samplers, interface, zero_products);
+    let mut lowering = Lowering::new(builder, constants, samplers, interface, options);
     lowering.inputs = inputs;
     lowering.body(program)?;
     if let Some(reference) = alpha_reference {

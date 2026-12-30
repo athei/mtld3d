@@ -4,6 +4,11 @@
 //! seeds, and every number of every target and of the depth is compared. A
 //! shader whose seeds draw nothing gets inputs of other sizes until one does.
 //!
+//! An `exp`, `pow` or `lit` that overflows gives a finite number here and
+//! infinity in the twin, on purpose. Every shader is therefore drawn a third
+//! time with infinite powers, and a difference that is gone then is counted
+//! as that and not as a difference.
+//!
 //! The code size is the `__text` of the stage in a Metal binary archive of a
 //! pipeline with the formats a game uses.
 
@@ -36,9 +41,10 @@ struct Checked {
 }
 
 /// The classes a shader is counted in by the numbers it drew.
-const CLASSES: [&str; 5] = [
+const CLASSES: [&str; 6] = [
     "bit equal",
     "close",
+    "only a finite overflow",
     "twin not finite",
     "DIFFERENT",
     "drew nothing",
@@ -49,15 +55,17 @@ impl Checked {
     const fn class(&self) -> usize {
         let agreement = &self.agreement;
         if agreement.different > 0 {
-            3
+            4
         } else if agreement.not_finite > 0 {
+            3
+        } else if agreement.bounded > 0 {
             2
         } else if agreement.close > 0 {
             1
         } else if agreement.drawn > 0 {
             0
         } else {
-            4
+            5
         }
     }
 }
@@ -105,6 +113,9 @@ fn check(
     emitter.set_zero_products(zero_products);
     let air = shader.air(&mut emitter).map(|air| air.bytes().to_vec());
     let air = Source::Air(air.map_err(|error| format!("{error:?}"))?);
+    emitter.set_infinite_powers(true);
+    let infinite = shader.air(&mut emitter).map(|air| air.bytes().to_vec());
+    let infinite = Source::Air(infinite.map_err(|error| format!("{error:?}"))?);
     let twin = shader.msl();
     let is_vertex = shader.is_vertex();
     let partner = Source::Msl(if is_vertex {
@@ -125,7 +136,7 @@ fn check(
         colors: COLORS,
         format: Format::Numbers,
     };
-    let bind = metal::pipelines(&[pair(&air), pair(&msl)], layout)?;
+    let bind = metal::pipelines(&[pair(&air), pair(&msl), pair(&infinite)], layout)?;
     let mut agreement = Agreement::default();
     for seed in 1..=seeds + RETRIES {
         let inputs = if seed <= seeds {
@@ -140,34 +151,43 @@ fn check(
             Specialization::Vertex { kinds, .. } => inputs.point_call(*kinds),
             Specialization::Pixel(variant) => inputs.pixel_call(*variant, PIXEL_SIZE),
         });
-        agreement.add(&draw(0, 1).pixels, &draw(1, 1).pixels);
+        let [air, msl, infinite] = [0, 1, 2].map(|pipeline| draw(pipeline, 1).pixels);
+        agreement.add(&air, &msl, &infinite);
     }
+    Ok(Checked {
+        agreement,
+        code: machine_code(shader, [&air, &msl], work)?,
+    })
+}
+
+/// The machine code of a shader's forms in a pipeline with the formats a game uses.
+pub fn machine_code<const N: usize>(
+    shader: &Shader,
+    forms: [&Source; N],
+    work: &Path,
+) -> Result<[Vec<u8>; N], String> {
+    let is_vertex = shader.is_vertex();
     let layout = Layout {
+        attributes: if is_vertex { 0xFFFF } else { 0 },
         colors: shader.colors(),
         format: Format::Game,
-        ..layout
     };
     let scratch = work.join(format!("{}-{:016x}.archive", process::id(), shader.key));
     let partner = Source::Msl(if is_vertex {
         scene::plain_pixel_stage(1)
     } else {
-        let Source::Msl(source) = partner else {
-            return Err("the partner is MSL".to_owned());
-        };
-        source
+        scene::feeding_vertex_stage(&shader.msl(), PIXEL_SIZE)
     });
-    let code = |stage| {
+    let mut codes = [const { Vec::new() }; N];
+    for (code, stage) in codes.iter_mut().zip(forms) {
         let [vertex, pixel] = if is_vertex {
             [stage, &partner]
         } else {
             [&partner, stage]
         };
-        native::code(&metal::archive(vertex, pixel, layout, &scratch)?, is_vertex)
-    };
-    Ok(Checked {
-        agreement,
-        code: [code(&air)?, code(&msl)?],
-    })
+        *code = native::code(&metal::archive(vertex, pixel, layout, &scratch)?, is_vertex)?;
+    }
+    Ok(codes)
 }
 
 fn widen(seed: usize) -> u64 {
@@ -190,9 +210,11 @@ fn report_pixels(stage: &str, shaders: &[&(&Shader, Checked)]) {
             .sum()
     };
     println!(
-        "   {stage} numbers: equal {}, close {}, twin not finite {}, different {}",
+        "   {stage} numbers: equal {}, close {}, only a finite overflow {}, twin not finite {}, \
+         different {}",
         sum(|agreement| agreement.equal),
         sum(|agreement| agreement.close),
+        sum(|agreement| agreement.bounded),
         sum(|agreement| agreement.not_finite),
         sum(|agreement| agreement.different),
     );

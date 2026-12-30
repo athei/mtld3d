@@ -129,6 +129,50 @@ fn the_products_inside_other_opcodes_follow_the_option() {
     assert_close("nrm", result, [0.0; 4]);
 }
 
+/// `lrp` is `w * (a - b) + b`: a weight of zero gives `b` whatever `a` is.
+///
+/// A weight of one gives `a`, also next to a `b` so large that `a - b` loses
+/// it. For an infinite `b` the formula is infinity minus infinity, which the
+/// option leaves NaN.
+#[test]
+fn lrp_keeps_both_ends_with_the_option() {
+    const INF: f32 = f32::INFINITY;
+    const HUGE: f32 = 3e38;
+    let mut emitter = Emitter::new();
+    emitter.set_zero_products(true);
+    for ([weight, a, b], expected) in [
+        ([1.0, 1.0, 1e10], 1.0),
+        ([1.0, 1.0, HUGE], 1.0),
+        ([1.0, HUGE, -HUGE], HUGE),
+        ([0.0, 1e10, 1.0], 1.0),
+        ([0.0, HUGE, -HUGE], -HUGE),
+        ([0.5, 1e10, 1.0], 5e9),
+        ([0.0, INF, 2.0], 2.0),
+        ([-0.0, f32::NAN, 2.0], 2.0),
+        ([0.0, 2.0, INF], INF),
+        ([1.0, INF, 2.0], INF),
+        ([1.0, -INF, 2.0], -INF),
+        ([1.0, 2.0, INF], f32::NAN),
+    ] {
+        let mut inputs = Inputs::new(1);
+        for (row, value) in [weight, a, b].into_iter().enumerate() {
+            inputs.set(row, [value; 4]);
+        }
+        let Some(result) = compute(&mut emitter, LRP_CASE, &inputs) else {
+            return;
+        };
+        let is_expected = |&lane: &f32| {
+            lane.to_bits() == expected.to_bits()
+                || lane.is_nan() && expected.is_nan()
+                || is_close(lane, expected)
+        };
+        assert!(
+            result.iter().all(is_expected),
+            "lrp of {weight}, {a} and {b}: {result:?}"
+        );
+    }
+}
+
 /// With ordinary numbers the option changes no result of these opcodes.
 #[test]
 fn other_opcodes_keep_their_value_with_the_option() {

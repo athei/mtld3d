@@ -2,11 +2,13 @@
 //!
 //! Four forms of every shader: the MSL source, the AIR Apple's compiler makes
 //! of that source ahead of time, and ours without and with zero products.
-//! Each form has a [`Worker`] of its own, and one worker works at a time on
-//! one thread. The workers take turns shader by shader, in another order
-//! every time, so the forms of one shader are built within milliseconds of
-//! each other. Every round starts four workers with new identifiers and so
-//! with empty caches. A shader's time is the median over the rounds.
+//! Apple's AIR is built twice, and the difference between the two is the
+//! noise. Each of the five has a [`Worker`] of its own, and one worker works
+//! at a time on one thread. The workers take turns shader by shader, in an
+//! order in which each follows every other one equally often, so the forms of
+//! one shader are built within milliseconds of each other. Every round starts
+//! new workers with new identifiers and so with empty caches. A shader's time
+//! is the median over the rounds.
 //!
 //! After the last round one more set of workers takes the identifiers of the
 //! first round. Rounds that take the same time and a repetition that takes
@@ -33,7 +35,7 @@ use xxhash_rust::xxh3::Xxh3;
 use super::{
     corpus::{Corpus, Shader},
     scene,
-    stats::{Summary, median, percentile},
+    stats::{Summary, median, order, percentile},
     worker::{self, Built, Request, Worker},
 };
 
@@ -48,7 +50,13 @@ const FLAGS: [&str; 6] = [
     "-O2",
     "-w",
 ];
-const FORMS: [&str; 4] = ["MSL source", "Apple's AIR", "AIR", "AIR zero products"];
+const FORMS: [&str; 5] = [
+    "MSL source",
+    "Apple's AIR",
+    "AIR",
+    "AIR zero products",
+    "Apple's AIR again",
+];
 /// The form the others are compared with.
 const REFERENCE: usize = 1;
 /// The largest part of a cold round that the repetition may take.
@@ -102,7 +110,7 @@ pub fn run(
     let identifiers: Vec<_> = (0..rounds)
         .map(|round| {
             let run = format!("mtld3d.air-parity.{}.{}", process::id(), corpus.name);
-            [0, 1, 2, 3].map(|form| format!("{run}.{round}.{form}"))
+            std::array::from_fn(|form| format!("{run}.{round}.{form}"))
         })
         .collect();
     let started = Instant::now();
@@ -180,14 +188,16 @@ fn prepare(shaders: &[Shader], folder: &Path, apple: &Path) -> Result<Vec<Job>, 
         } else {
             scene::feeding_vertex_stage(&twin, 1)
         };
+        let apple_air = compile(&twin, compiler, apple)?;
         let forms = [
             name("metal"),
-            compile(&twin, compiler, apple)?,
+            apple_air.clone(),
             name("air.metallib"),
             name("zero.metallib"),
+            apple_air,
         ];
         fs::write(&forms[0], &twin).map_err(text)?;
-        for (path, zero_products) in forms[2..].iter().zip([false, true]) {
+        for (path, zero_products) in forms[2..4].iter().zip([false, true]) {
             let mut emitter = Emitter::new();
             emitter.set_zero_products(zero_products);
             let air = shader
@@ -263,6 +273,8 @@ fn content_tag(library: &[u8]) -> Result<[u8; 32], String> {
 }
 
 /// Build every form of every job once, with a worker per identifier.
+///
+/// Each round gives a shader another order of the forms.
 fn build_all(
     jobs: &[Job],
     identifiers: &[String; FORMS.len()],
@@ -281,8 +293,7 @@ fn build_all(
     }
     let mut pass = Pass::default();
     for (number, job) in jobs.iter().enumerate() {
-        for step in 0..FORMS.len() {
-            let form = (number + round + step) % FORMS.len();
+        for form in order(number + round * (FORMS.len() + 2), FORMS.len()) {
             let built = workers[form].build(&job.request(form));
             pass[form].push(
                 built.map_err(|error| format!("{:016x}, {}: {error}", job.key, FORMS[form]))?,

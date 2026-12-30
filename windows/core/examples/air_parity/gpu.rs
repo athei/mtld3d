@@ -20,12 +20,21 @@
 //! `above fixed` is the ratio of the totals with the fixed cost taken off
 //! both. The GPU does part of the fixed work beside the shader, so it is an
 //! estimate that overstates a difference.
+//!
+//! The shaders with the largest ratios are measured again with
+//! [`LISTED_SETS`] sets. What a single ratio is good to is its confidence
+//! interval over the sets, which is printed with it, as is the ratio of the
+//! twin to itself. The machine code sizes beside it show whether the shaders
+//! differ at all where the fixed cost hides the time.
+
+use std::path::Path;
 
 use mtld3d_core::dxso::air::Emitter;
 
 use super::{
     corpus::{Corpus, Shader, Specialization},
     metal::{self, Draw, Format, Layout, Source},
+    parity,
     scene::{self, COLORS, Inputs},
     stats::{self, median, percentile},
 };
@@ -34,8 +43,10 @@ use super::{
 const ROUNDS: usize = 3;
 /// Times the pipelines of a shader are built, so that each is once at every place.
 const SETS: usize = VARIANTS.len();
-/// Rounds of a set in the second measurement of the shaders that are listed.
-const LISTED_ROUNDS: usize = 9;
+/// Sets of the second measurement of the shaders that are listed.
+const LISTED_SETS: usize = 5 * SETS;
+/// Standard errors on each side of a ratio in 95 % of the measurements.
+const CONFIDENCE: f64 = 2.06;
 /// Shaders in the listing.
 const LISTED: usize = 10;
 /// Seconds that one draw of the twin should take.
@@ -60,6 +71,8 @@ struct Times {
     key: u64,
     /// Milliseconds of one draw.
     each: [f64; VARIANTS.len()],
+    /// Per set, the time of each variant against the twin.
+    ratios: Vec<[f64; VARIANTS.len()]>,
 }
 
 impl Times {
@@ -67,9 +80,18 @@ impl Times {
     fn ratio(&self, variant: usize) -> f64 {
         self.each[variant] / self.each[0]
     }
+
+    /// The half width of the 95 % confidence interval of a ratio over the sets.
+    fn uncertainty(&self, variant: usize) -> f64 {
+        let count = stats::count(self.ratios.len());
+        let ratios = self.ratios.iter().map(|set| set[variant]);
+        let mean = ratios.clone().sum::<f64>() / count;
+        let square: f64 = ratios.map(|ratio| (ratio - mean).powi(2)).sum();
+        CONFIDENCE * (square / (count - 1.0) / count).sqrt()
+    }
 }
 
-pub fn run(corpus: &Corpus, rounds: Option<usize>) -> bool {
+pub fn run(corpus: &Corpus, rounds: Option<usize>, work: &Path) -> bool {
     let rounds = rounds.unwrap_or(ROUNDS);
     println!(
         "   GPU time, {SETS} sets of {rounds} rounds, one draw of the twin takes about {:.1} ms",
@@ -81,7 +103,7 @@ pub fn run(corpus: &Corpus, rounds: Option<usize>) -> bool {
     for (stage, shaders) in corpus.stages() {
         let mut times = Vec::new();
         for shader in shaders {
-            match measure(shader, rounds, &mut emitters) {
+            match measure(shader, SETS, rounds, &mut emitters) {
                 Ok(found) => times.push(found),
                 Err(error) => {
                     is_sound = false;
@@ -101,27 +123,71 @@ pub fn run(corpus: &Corpus, rounds: Option<usize>) -> bool {
         report(stage, "fixed cost at most half", &dominated);
         let mut slowest = all;
         slowest.sort_by(|a, b| b.ratio(2).total_cmp(&a.ratio(2)));
-        println!(
-            "   {stage} largest AIR / MSL, measured again with {LISTED_ROUNDS} rounds a set: before, \
-             after, zero products, MSL again, fixed cost"
-        );
-        for before in slowest.iter().take(LISTED) {
-            let shader = shaders.iter().find(|shader| shader.key == before.key);
-            let after = shader.map(|shader| measure(shader, LISTED_ROUNDS, &mut emitters));
-            if let Some(Ok(after)) = after {
-                println!(
-                    "      {:016x}: {:.3}  {:.3}  {:.3}  {:.3}  {:.3}",
-                    before.key,
-                    before.ratio(2),
-                    after.ratio(2),
-                    after.ratio(3),
-                    after.ratio(1),
-                    after.ratio(FIXED),
-                );
-            }
-        }
+        let listed = slowest.iter().take(LISTED).filter_map(|before| {
+            let shader = shaders.iter().find(|shader| shader.key == before.key)?;
+            Some((*before, shader))
+        });
+        is_sound &= list(stage, listed, rounds, &mut emitters, work);
     }
     is_sound
+}
+
+/// Measure single shaders again and print each with what its ratio is good to.
+fn list<'a>(
+    stage: &str,
+    shaders: impl Iterator<Item = (&'a Times, &'a Shader)>,
+    rounds: usize,
+    emitters: &mut [Emitter; 2],
+    work: &Path,
+) -> bool {
+    println!(
+        "   {stage} largest AIR / MSL, measured again with {LISTED_SETS} sets; +- is the 95 % \
+         confidence interval over the sets\n      {:<18}{:>7}{:>16}{:>16}{:>16}{:>7}   code bytes",
+        "", "before", "again", "MSL again", "zero products", "fixed"
+    );
+    let mut is_sound = true;
+    let mut worst = 0.0_f64;
+    for (before, shader) in shaders {
+        let after = measure(shader, LISTED_SETS, rounds, emitters)
+            .and_then(|times| Ok((times, code_sizes(shader, &mut emitters[0], work)?)));
+        let (after, [air, msl]) = match after {
+            Ok(after) => after,
+            Err(error) => {
+                is_sound = false;
+                println!("   FAILED {stage} {:016x}: {error}", shader.key);
+                continue;
+            }
+        };
+        let good_to = |variant| {
+            let (ratio, uncertainty) = (after.ratio(variant), after.uncertainty(variant));
+            format!("{ratio:.3} +- {uncertainty:.3}")
+        };
+        worst = worst.max(after.uncertainty(2));
+        println!(
+            "      {:016x}: {:>7.3}{:>16}{:>16}{:>16}{:>7.3}   {air} against {msl}, {:.3}",
+            shader.key,
+            before.ratio(2),
+            good_to(2),
+            good_to(1),
+            good_to(3),
+            after.ratio(FIXED),
+            stats::ratio(air, msl),
+        );
+    }
+    println!(
+        "      a single ratio of this list is good to {:.1} % or better",
+        worst * 100.0
+    );
+    is_sound
+}
+
+/// Bytes of machine code of a shader and of its twin.
+fn code_sizes(shader: &Shader, emitter: &mut Emitter, work: &Path) -> Result<[usize; 2], String> {
+    let air = shader.air(emitter).map(|air| air.bytes().to_vec());
+    let air = Source::Air(air.map_err(|error| format!("{error:?}"))?);
+    let msl = Source::Msl(shader.msl());
+    let code = parity::machine_code(shader, [&air, &msl], work)?;
+    Ok(code.map(|code| code.len()))
 }
 
 /// Print the ratios of a set of shaders to the twin.
@@ -150,7 +216,12 @@ fn report(stage: &str, name: &str, times: &[&Times]) {
     }
 }
 
-fn measure(shader: &Shader, rounds: usize, emitters: &mut [Emitter; 2]) -> Result<Times, String> {
+fn measure(
+    shader: &Shader,
+    sets: usize,
+    rounds: usize,
+    emitters: &mut [Emitter; 2],
+) -> Result<Times, String> {
     let [plain, strict] = emitters.each_mut().map(|emitter| {
         let air = shader.air(emitter).map(|air| air.bytes().to_vec());
         air.map(Source::Air).map_err(|error| format!("{error:?}"))
@@ -192,7 +263,8 @@ fn measure(shader: &Shader, rounds: usize, emitters: &mut [Emitter; 2]) -> Resul
     let stages = [&msl, &msl, &plain, &strict, &fixed];
     let mut each = [0.0; VARIANTS.len()];
     let mut instances = None;
-    for set in 0..SETS {
+    let mut ratios = Vec::with_capacity(sets);
+    for set in 0..sets {
         let place = |variant: usize| (variant + set) % VARIANTS.len();
         let mut pairs = [[&msl, &msl]; VARIANTS.len()];
         for (variant, stage) in stages.into_iter().enumerate() {
@@ -210,13 +282,16 @@ fn measure(shader: &Shader, rounds: usize, emitters: &mut [Emitter; 2]) -> Resul
                 samples[variant].push(draw(place(variant), instances).seconds * 1e3);
             }
         }
-        for (time, samples) in each.iter_mut().zip(&samples) {
-            *time += median(samples) / stats::count(SETS);
+        let medians = samples.map(|samples| median(&samples));
+        ratios.push(medians.map(|time| time / medians[0]));
+        for (time, median) in each.iter_mut().zip(medians) {
+            *time += median / stats::count(sets);
         }
     }
     Ok(Times {
         key: shader.key,
         each,
+        ratios,
     })
 }
 

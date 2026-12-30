@@ -7,7 +7,8 @@ use super::{
             ir::{DeclUsage, DxsoProgram, RegKind, Register, ShaderType},
             link::Semantic,
         },
-        AirError, Argument, Buffer, FloatCompare, FunctionBuilder, Intrinsic, Output, Stage, Value,
+        AirError, Argument, Buffer, FloatCompare, FunctionBuilder, Intrinsic, Options, Output,
+        Stage, Value,
     },
     FILE, Interface, Lanes, Lowering, TEMPS, Usage, check,
     constants::{Buffers, Constants},
@@ -80,7 +81,7 @@ pub fn lower(
     provided_mask: u16,
     clip_plane_count: u8,
     kinds: VsSamplerKinds,
-    zero_products: bool,
+    options: Options,
 ) -> Result<(), AirError> {
     if program.shader_type != ShaderType::Vertex {
         return Err(AirError::Unsupported("a pixel shader as vertex stage"));
@@ -132,7 +133,7 @@ pub fn lower(
     };
     let constants = Constants::new(program, &usage, buffers);
     let interface = Interface::Vertex(outputs);
-    let mut lowering = Lowering::new(builder, constants, samplers, interface, zero_products);
+    let mut lowering = Lowering::new(builder, constants, samplers, interface, options);
     lowering.inputs = inputs;
     lowering.preset_outputs(program, point[0]);
     lowering.body(program)?;

@@ -9,7 +9,7 @@ use super::{
             ir::{Instruction, Register, SrcOperand},
             opcode::Opcode,
         },
-        AirError, FloatCompare, FunctionBuilder, Intrinsic, Value,
+        AirError, FloatCompare, FunctionBuilder, Intrinsic, Options, Value,
     },
     Interface, Lanes, Lowering, lanes, matrix_rows, operand,
 };
@@ -62,12 +62,12 @@ impl Lowering<'_> {
                 l.builder.call(Intrinsic::Max, &values)
             }),
             Opcode::Lrp => self.per_lane(inst, mask, |l, [weight, a, b]| {
-                if !l.zero_products {
-                    return l.builder.call(Intrinsic::Mix, &[b, a, weight]);
+                let mixed = l.builder.call(Intrinsic::Mix, &[b, a, weight]);
+                if !l.options.contains(Options::ZERO_PRODUCTS) {
+                    return mixed;
                 }
-                let difference = l.builder.fsub(a, b);
-                let [weight, difference] = l.factors(weight, difference);
-                l.builder.call(Intrinsic::Fma, &[weight, difference, b])
+                let is_zero = l.builder.fcmp(FloatCompare::Equal, weight, l.zero);
+                l.builder.select(is_zero, b, mixed)
             }),
             Opcode::Frc => self.map(inst, mask, Intrinsic::Fract),
             Opcode::Abs => self.map(inst, mask, Intrinsic::Abs),
@@ -111,16 +111,17 @@ impl Lowering<'_> {
                 let log = builder.call(Intrinsic::Log2, &[size]);
                 unless_tiny(builder, size, -RECIPROCAL_OF_ZERO, log)
             }),
-            Opcode::Exp | Opcode::ExpP => self.scalar(inst, |builder, x| {
-                let power = builder.call(Intrinsic::Exp2, &[x]);
-                unless_infinite(builder, power)
-            }),
+            Opcode::Exp | Opcode::ExpP => {
+                let [.., x] = self.read(inst, 0, 0b1000)?;
+                let power = self.builder.call(Intrinsic::Exp2, &[x]);
+                Ok([self.unless_infinite(power); 4])
+            }
             Opcode::Pow => {
                 let [base, ..] = self.read(inst, 0, 1)?;
                 let [exponent, ..] = self.read(inst, 1, 1)?;
                 let base = self.builder.call(Intrinsic::Abs, &[base]);
                 let power = self.builder.call(Intrinsic::Pow, &[base, exponent]);
-                Ok([unless_infinite(self.builder, power); 4])
+                Ok([self.unless_infinite(power); 4])
             }
             Opcode::SinCos => {
                 let [angle, ..] = self.read(inst, 0, 1)?;
@@ -196,7 +197,7 @@ impl Lowering<'_> {
     /// NaN for an infinite factor or one that is not a number. The test is
     /// left out where the factor is a finite number anyway.
     fn factors(&mut self, a: Value, b: Value) -> [Value; 2] {
-        if !self.zero_products || a == b {
+        if !self.options.contains(Options::ZERO_PRODUCTS) || a == b {
             return [a, b];
         }
         [self.unless_zero(b, a), self.unless_zero(a, b)]
@@ -209,6 +210,16 @@ impl Lowering<'_> {
         }
         let is_zero = self.builder.fcmp(FloatCompare::Equal, other, self.zero);
         self.builder.select(is_zero, self.zero, value)
+    }
+
+    /// The power `value`, or [`OVERFLOW`] where it is infinite.
+    fn unless_infinite(&mut self, value: Value) -> Value {
+        if self.options.contains(Options::INFINITE_POWERS) {
+            return value;
+        }
+        let [largest, overflow] = [LARGEST, OVERFLOW].map(|number| self.builder.f32(number));
+        let is_infinite = self.builder.fcmp(FloatCompare::Greater, value, largest);
+        self.builder.select(is_infinite, overflow, value)
     }
 
     /// The dot product of the first two operands over the first lanes, `XY` to `XYZW`.
@@ -323,7 +334,7 @@ impl Lowering<'_> {
             let [low, high] = [-LIT_POWER, LIT_POWER].map(|bound| self.builder.f32(bound));
             let power = self.builder.call(Intrinsic::Clamp, &[power, low, high]);
             let specular = self.builder.call(Intrinsic::Pow, &[base, power]);
-            let specular = unless_infinite(self.builder, specular);
+            let specular = self.unless_infinite(specular);
             let [is_lit, is_specular] = [diffuse, base]
                 .map(|value| self.builder.fcmp(FloatCompare::Greater, value, self.zero));
             let both = self.builder.and(is_lit, is_specular);
@@ -344,13 +355,6 @@ fn unless_tiny(
     let is_tiny = builder.fcmp(FloatCompare::Less, size, smallest);
     let replacement = builder.f32(replacement);
     builder.select(is_tiny, replacement, value)
-}
-
-/// `value`, or [`OVERFLOW`] where it is infinite.
-fn unless_infinite(builder: &mut FunctionBuilder, value: Value) -> Value {
-    let [largest, overflow] = [LARGEST, OVERFLOW].map(|number| builder.f32(number));
-    let is_infinite = builder.fcmp(FloatCompare::Greater, value, largest);
-    builder.select(is_infinite, overflow, value)
 }
 
 /// Why an opcode has no AIR.

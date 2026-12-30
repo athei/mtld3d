@@ -34,6 +34,18 @@ pub enum AirError {
     Unsupported(&'static str),
 }
 
+bitflags::bitflags! {
+    /// What an [`Emitter`] does with the products and powers of every shader.
+    // Clone, Copy: a one-byte set, passed into each lowering by value.
+    #[derive(Clone, Copy)]
+    struct Options: u8 {
+        /// A product with a zero factor is zero for every other factor.
+        const ZERO_PRODUCTS = 1 << 0;
+        /// A power that is too large stays infinite.
+        const INFINITE_POWERS = 1 << 1;
+    }
+}
+
 /// A finished metallib in the buffer of its [`Emitter`].
 pub struct Metallib<'a> {
     bytes: &'a [u8],
@@ -64,8 +76,7 @@ pub struct Emitter {
     numbers: Vec<u32>,
     /// The metallib, in a buffer that only grows.
     out: Vec<u8>,
-    /// Whether a product with a zero factor is zero for every other factor.
-    zero_products: bool,
+    options: Options,
 }
 
 impl Default for Emitter {
@@ -82,7 +93,7 @@ impl Emitter {
             builder: FunctionBuilder::new(),
             numbers: Vec::new(),
             out: Vec::new(),
-            zero_products: false,
+            options: Options::empty(),
         }
     }
 
@@ -90,11 +101,19 @@ impl Emitter {
     ///
     /// D3D9 defines every product with a zero factor as zero, which IEEE
     /// arithmetic does not. This adds a test per factor to `mul`, `mad`,
-    /// `lrp`, `crs`, `dst`, `nrm`, the dot products and the matrix
-    /// instructions, except where the factor is a finite number anyway. Off
-    /// by default.
-    pub const fn set_zero_products(&mut self, is_on: bool) {
-        self.zero_products = is_on;
+    /// `crs`, `dst`, `nrm`, the dot products and the matrix instructions,
+    /// except where the factor is a finite number anyway, and one of the
+    /// weight to `lrp`. Off by default.
+    pub fn set_zero_products(&mut self, is_on: bool) {
+        self.options.set(Options::ZERO_PRODUCTS, is_on);
+    }
+
+    /// Leave the overflow of `exp`, `pow` and `lit` infinite from now on, as the MSL emitter does.
+    ///
+    /// A comparison with an MSL shader tells by it which differences come
+    /// from the finite number an overflow has here. Off by default.
+    pub fn set_infinite_powers(&mut self, is_on: bool) {
+        self.options.set(Options::INFINITE_POWERS, is_on);
     }
 
     /// Translate a vertex shader for a draw.
@@ -120,7 +139,7 @@ impl Emitter {
             provided_mask,
             clip_plane_count,
             kinds,
-            self.zero_products,
+            self.options,
         )?;
         self.finish()
     }
@@ -135,7 +154,7 @@ impl Emitter {
         program: &DxsoProgram,
         variant: VariantKey,
     ) -> Result<Metallib<'_>, AirError> {
-        lower::pixel(&mut self.builder, program, variant, self.zero_products)?;
+        lower::pixel(&mut self.builder, program, variant, self.options)?;
         self.finish()
     }
 

@@ -15,10 +15,13 @@ use mtld3d_shared::mtl::{
 };
 
 use super::metal::{self, Bound, CLEAR, Draw, Image, Source, Targets, VERTEX_BYTES, bytes};
-use crate::dxso::{
-    DxsoProgram, PS_ENTRY, TextureType, VS_ENTRY, VariantFlags, VariantKey, VsSamplerKinds,
-    air::{AirError, Emitter},
-    bound_sampler_type, emit_ps_programmable, emit_vs_programmable_with,
+use crate::{
+    dxso::{
+        DxsoProgram, PS_ENTRY, TextureType, VS_ENTRY, VariantFlags, VariantKey, VsSamplerKinds,
+        air::{AirError, Emitter},
+        bound_sampler_type, emit_ps_programmable, emit_vs_programmable_with,
+    },
+    sampler_state::EXPLICIT_LOD_OPEN,
 };
 
 /// Rows in front of the first constant, for a relative index below zero.
@@ -77,6 +80,25 @@ impl Random {
     fn row(&mut self) -> [f32; 4] {
         std::array::from_fn(|_| self.operand())
     }
+
+    /// The bias and the finest level of an explicit level, a row of each kind the renderer makes.
+    ///
+    /// They are the open row, a bias without a limit, a floor that decides
+    /// alone, and both.
+    fn explicit_level(&mut self) -> [f32; 2] {
+        let [_, unlimited] = EXPLICIT_LOD_OPEN;
+        match self.next() % 4 {
+            0 => EXPLICIT_LOD_OPEN,
+            1 => [self.level(), unlimited],
+            2 => [unlimited, self.level()],
+            _ => [self.level(), self.level()],
+        }
+    }
+
+    /// A mip level of the test textures.
+    fn level(&mut self) -> f32 {
+        f32::from(self.next() % 3)
+    }
 }
 
 /// What a shader reads besides its varyings and textures.
@@ -112,7 +134,6 @@ impl Inputs {
         let mut random = Random::new(seed);
         let mut row = || random.row().map(|value| value * scale);
         let constants = (0..LEAD + ROWS).map(|_| row()).collect();
-        let level = |random: &mut Random| f32::from(random.next() % 3);
         Self {
             constants,
             ints: std::array::from_fn(|_| {
@@ -123,14 +144,11 @@ impl Inputs {
             fog: [random.row(), [0.2, 1.2, 0.7, 0.05]],
             lod_bias: std::array::from_fn(|_| {
                 let scale = [0.5, 1.0, 2.0, 4.0][usize::from(random.next() % 4)];
-                [
-                    level(&mut random),
-                    scale,
-                    level(&mut random),
-                    level(&mut random),
-                ]
+                let bias = random.level();
+                let [level_bias, finest] = random.explicit_level();
+                [bias, scale, level_bias, finest]
             }),
-            vertex_lod: std::array::from_fn(|_| [level(&mut random), level(&mut random)]),
+            vertex_lod: std::array::from_fn(|_| random.explicit_level()),
             subtexel: std::array::from_fn(|_| [random.between(0.0, 0.1), random.between(0.0, 0.1)]),
             position_scale: [1.5, 2.25],
             point: [11.0, 8.0, 16.0, 0.0],

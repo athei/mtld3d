@@ -1,10 +1,12 @@
 //! What a variant adds after the shader.
 
+use mtld3d_shared::mtl::PS_ALPHA_REF_SLOT;
+
 use super::{
     program::{ADD, MOV, MUL, ODEPTH, VPOS, r},
     *,
 };
-use crate::dxso::VariantFlags;
+use crate::dxso::{VariantFlags, air::tests::disassembly::Module};
 
 /// `ps_2_0` that returns its first colour input.
 fn colored() -> Program {
@@ -127,6 +129,26 @@ fn linear_fog_without_a_range_is_a_step() {
         return;
     };
     assert_close("the step itself", targets[0][0], [0.25, 0.25, 0.25, 0.5]);
+}
+
+/// Without the alpha test the renderer binds no reference.
+#[test]
+fn only_an_alpha_test_reads_the_reference() {
+    let slot = format!("!\"air.location_index\", i32 {PS_ALPHA_REF_SLOT},");
+    let program = Program::pixel(3).op(MOV, oc(0).all(), &[c(0).read()]);
+    let program = program.parse();
+    for (alpha_func, is_read) in [(0, false), (8, false), (2, true), (7, true)] {
+        let variant = VariantKey {
+            alpha_func,
+            ..VariantKey::default()
+        };
+        let mut emitter = Emitter::new();
+        let module = emitter.pixel(&program, variant).expect("AIR");
+        let module = Module::new(module.bytes());
+        let signature = module.signature("air.fragment");
+        let has_reference = signature.iter().any(|node| node.contains(&slot));
+        assert_eq!(has_reference, is_read, "alpha function {alpha_func}");
+    }
 }
 
 /// The alpha test sees the alpha of the shader and fog leaves it alone.

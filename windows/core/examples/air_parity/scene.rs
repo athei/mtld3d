@@ -6,8 +6,12 @@
 
 use std::fmt::Write;
 
-use mtld3d_core::dxso::{
-    PS_ENTRY, TextureType, VS_ENTRY, VariantFlags, VariantKey, VsSamplerKinds, bound_sampler_type,
+use mtld3d_core::{
+    dxso::{
+        PS_ENTRY, TextureType, VS_ENTRY, VariantFlags, VariantKey, VsSamplerKinds,
+        bound_sampler_type,
+    },
+    sampler_state::EXPLICIT_LOD_OPEN,
 };
 use mtld3d_shared::mtl::{
     PS_ALPHA_REF_SLOT, PS_BOOL_CONST_SLOT, PS_DRAW_SLOT, PS_FLOAT_CONST_SLOT, PS_FOG_SLOT,
@@ -66,6 +70,20 @@ impl Random {
         std::array::from_fn(|_| self.operand())
     }
 
+    /// The bias and the finest level of an explicit level, a row of each kind the renderer makes.
+    ///
+    /// They are the open row, a bias without a limit, a floor that decides
+    /// alone, and both.
+    fn explicit_level(&mut self) -> [f32; 2] {
+        let [_, unlimited] = EXPLICIT_LOD_OPEN;
+        match self.next() % 4 {
+            0 => EXPLICIT_LOD_OPEN,
+            1 => [self.level(), unlimited],
+            2 => [unlimited, self.level()],
+            _ => [self.level(), self.level()],
+        }
+    }
+
     /// A mip level of the test textures.
     fn level(&mut self) -> f32 {
         f32::from(self.next() % 3)
@@ -112,9 +130,11 @@ impl Inputs {
             fog: [random.row(), [0.2, 1.2, 0.7, 0.05]],
             lod_bias: std::array::from_fn(|_| {
                 let scale = [0.5, 1.0, 2.0, 4.0][usize::from(random.next() % 4)];
-                [random.level(), scale, random.level(), random.level()]
+                let bias = random.level();
+                let [level_bias, finest] = random.explicit_level();
+                [bias, scale, level_bias, finest]
             }),
-            vertex_lod: std::array::from_fn(|_| [random.level(), random.level()]),
+            vertex_lod: std::array::from_fn(|_| random.explicit_level()),
             subtexel: std::array::from_fn(|_| [random.between(0.0, 0.1), random.between(0.0, 0.1)]),
             point: [11.0, 8.0, 16.0, 0.0],
             clip: std::array::from_fn(|_| random.row()),
@@ -273,6 +293,10 @@ pub struct Agreement {
     pub equal: usize,
     /// Apart by less than the rounding of a few operations.
     pub close: usize,
+    /// Apart, and equal or close once the AIR shader leaves an overflow infinite.
+    ///
+    /// D3D9 leaves the value of such a power open, and the finite one is chosen.
+    pub bounded: usize,
     /// Not finite in the twin, and another value in the AIR shader.
     pub not_finite: usize,
     pub different: usize,
@@ -282,15 +306,21 @@ pub struct Agreement {
 
 impl Agreement {
     /// Add the targets of one more draw of both shaders.
-    pub fn add(&mut self, air: &[Vec<f32>], msl: &[Vec<f32>]) {
+    ///
+    /// `infinite` is the AIR shader with infinite powers.
+    pub fn add(&mut self, air: &[Vec<f32>], msl: &[Vec<f32>], infinite: &[Vec<f32>]) {
         let is_drawn = |pixel: &[f32]| pixel.iter().any(|lane| lane.to_bits() != CLEAR.to_bits());
         let first = air[0].chunks(4).zip(msl[0].chunks(4));
         self.drawn += first.filter(|(a, b)| is_drawn(a) || is_drawn(b)).count();
-        for (&a, &b) in air.iter().flatten().zip(msl.iter().flatten()) {
-            if a.to_bits() == b.to_bits() || a.is_nan() && b.is_nan() {
+        let infinite = infinite.iter().flatten();
+        let both = air.iter().flatten().zip(msl.iter().flatten());
+        for ((&a, &b), &infinite) in both.zip(infinite) {
+            if is_equal(a, b) {
                 self.equal += 1;
             } else if is_close(a, b) {
                 self.close += 1;
+            } else if is_equal(infinite, b) || is_close(infinite, b) {
+                self.bounded += 1;
             } else if !b.is_finite() {
                 self.not_finite += 1;
             } else {
@@ -299,6 +329,11 @@ impl Agreement {
             }
         }
     }
+}
+
+/// Whether two numbers have the same bits, or are both no number.
+const fn is_equal(a: f32, b: f32) -> bool {
+    a.to_bits() == b.to_bits() || a.is_nan() && b.is_nan()
 }
 
 /// Whether two numbers are within 1e-5, or within 1e-4 of the larger one.

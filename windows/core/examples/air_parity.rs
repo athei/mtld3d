@@ -197,7 +197,7 @@ fn measure(args: &Args, corpus: &mut Corpus, work: &Path) -> Result<bool, String
     corpus.sample(args.sample);
     Ok(match args.mode {
         Mode::Parity => parity::run(corpus, args.rounds, args.zero_products, work),
-        Mode::Gpu => gpu::run(corpus, args.rounds),
+        Mode::Gpu => gpu::run(corpus, args.rounds, work),
         Mode::Emit | Mode::Build => {
             emit::run(corpus, args.rounds);
             true
