@@ -3,7 +3,7 @@
 //! One forward pass translates the parsed instructions. Every register lane
 //! holds the [`Value`] written last, so masks, swizzles and partial writes
 //! cost no record, and a lane nothing wrote holds the value D3D9 gives it.
-//! What a stage reads and returns is in [`vertex`] and [`pixel`], the opcodes
+//! What a stage reads and returns is in [`mod@vertex`] and [`mod@pixel`], the opcodes
 //! are in [`alu`] and [`sample`], and the constant files in [`constants`].
 //!
 //! A shader this module cannot translate is an error that names the cause.
