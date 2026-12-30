@@ -218,15 +218,27 @@ fn a_pipeline_refused_in_every_form_fails_after_one_try_of_each() {
 
 #[test]
 fn a_stage_without_msl_leaves_the_pipeline_refused() {
-    let mut tried = 0;
-    let built = pipeline_or_msl(
-        (AIR_VS, AIR_PS),
-        |_| None,
-        |_, _| -> Result<(), String> {
-            tried += 1;
-            Err("refused".to_owned())
-        },
-    );
-    assert_eq!(built.pipeline, None);
-    assert_eq!(tried, 1);
+    for (has_vertex, has_pixel, pairs) in [
+        (false, false, vec![(AIR_VS, AIR_PS)]),
+        (true, false, vec![(AIR_VS, AIR_PS)]),
+        (false, true, vec![(AIR_VS, AIR_PS), (AIR_VS, MSL_PS)]),
+    ] {
+        let mut tried = Vec::new();
+        let built = pipeline_or_msl(
+            (AIR_VS, AIR_PS),
+            |stage| {
+                let has_msl = match stage {
+                    ShaderStage::Vertex => has_vertex,
+                    ShaderStage::Pixel => has_pixel,
+                };
+                has_msl.then(|| msl_function(&stage))
+            },
+            |vs, ps| -> Result<(), String> {
+                tried.push((vs, ps));
+                Err("refused".to_owned())
+            },
+        );
+        assert_eq!(built.pipeline, None);
+        assert_eq!(tried, pairs);
+    }
 }

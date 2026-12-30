@@ -28,7 +28,7 @@ use crate::{
         fields::{read_fixed_pixel, read_fixed_vertex},
         input::ShaderInput,
     },
-    tagged::FieldReader,
+    tagged::{FieldReader, FieldWriter},
 };
 
 /// A cache file of format 23 with the records of [`stored_shaders`] and [`stored_recipes`].
@@ -495,6 +495,24 @@ fn a_torn_record_or_program_is_refused() {
         let cut = CacheEntry::decode(entry.kind(), &payload[..length]);
         assert!(cut.is_none_or(|cut| cut.key() != entry.key()), "{length}");
     }
+    let ShaderInput::Vertex {
+        program: tokens, ..
+    } = entry.input()
+    else {
+        panic!("a vertex shader");
+    };
+    let mut bytes: Vec<u8> = tokens
+        .iter()
+        .flat_map(|token| token.to_le_bytes())
+        .collect();
+    let record = |bytes: &[u8]| {
+        let mut record = Vec::new();
+        FieldWriter::new(&mut record).payload(1, |out| out.extend_from_slice(bytes));
+        CacheEntry::decode(entry.kind(), &record)
+    };
+    assert!(record(&bytes).is_some());
+    bytes.push(0);
+    assert!(record(&bytes).is_none(), "part of a token");
     let program = |tokens: &[u32]| {
         CacheEntry::new(ShaderInput::Vertex {
             program: Arc::from(tokens),

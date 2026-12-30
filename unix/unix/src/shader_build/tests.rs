@@ -324,11 +324,12 @@ fn native_shader_build_resets_empty_inputs_and_retains_outputs_after_pool_drain(
         let device = MTLCreateSystemDefaultDevice().expect("Metal device for shader lifetime test");
         // SAFETY: device owns this live Metal device until the build completes.
         let device_handle = unsafe { MetalHandle::new(Retained::as_ptr(&device) as u64) };
-        let source = "#include <metal_stdlib>\nusing namespace metal;\nvertex float4 probe(uint id [[vertex_id]]) { return float4(float(id), 0, 0, 1); }";
+        // Metal shares one function between equal sources, so no other test compiles this one.
+        let source = "#include <metal_stdlib>\nusing namespace metal;\nvertex float4 lifetime_probe(uint id [[vertex_id]]) { return float4(float(id), 0, 0, 1); }";
         let handles = compile_stage_library(
             device_handle,
             &ShaderCode::Msl(source.to_owned()),
-            "probe",
+            "lifetime_probe",
             "mtld3d-vs-probe",
             &mut ShaderTimings::new(),
         )
@@ -350,7 +351,7 @@ fn native_shader_build_resets_empty_inputs_and_retains_outputs_after_pool_drain(
         );
         assert_eq!(
             function.name().to_string(),
-            "probe",
+            "lifetime_probe",
             "the entry point keeps its name"
         );
         drop(function);

@@ -150,3 +150,51 @@ fn the_key_hashes_the_record_with_the_id_in_place_of_the_program() {
     .concat();
     assert_eq!(input.disk_key(), xxh3_64(&bytes));
 }
+
+#[test]
+fn the_field_names_say_which_input_of_two_variants_differs() {
+    let fields = |variant| {
+        ShaderInput::Pixel {
+            program: TOKENS,
+            variant,
+        }
+        .specialization_fields()
+    };
+    let changed = VariantKey {
+        fog_mode: 1,
+        flags: VariantFlags::FLAT_SHADE,
+        ..VARIANT
+    };
+    let (base, changed) = (fields(VARIANT), fields(changed));
+    let differing: Vec<&str> = base
+        .iter()
+        .zip(&changed)
+        .filter(|(left, right)| left.1 != right.1)
+        .map(|(left, right)| {
+            assert_eq!(left.0, right.0, "one order per stage");
+            left.0
+        })
+        .collect();
+    assert_eq!(differing, ["fog_mode", "FLAT_SHADE"]);
+
+    let vertex = ShaderInput::Vertex {
+        program: TOKENS,
+        provided_input_mask: 1,
+        clip_plane_count: 2,
+        sampler_kinds: VsSamplerKinds {
+            volume_mask: 4,
+            cube_mask: 8,
+            lod_table: true,
+        },
+    };
+    assert_eq!(
+        vertex.specialization_fields(),
+        [
+            ("provided_input_mask", 1),
+            ("clip_plane_count", 2),
+            ("sampler_kinds.volume_mask", 4),
+            ("sampler_kinds.cube_mask", 8),
+            ("sampler_kinds.lod_table", 1),
+        ]
+    );
+}

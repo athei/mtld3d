@@ -114,6 +114,7 @@ fn a_list_reads_as_many_elements_as_were_written_up_to_its_limit() {
         })
     };
     assert_eq!(read(4), Some(vec![0, 8]));
+    assert_eq!(read(2), Some(vec![0, 8]), "as many as the limit");
     assert_eq!(read(1), None, "one element more than the limit");
 }
 
@@ -163,5 +164,11 @@ fn a_reader_refuses_every_truncation_of_a_record() {
     assert_eq!(read(bytes.as_slice()), Some(0x0403_0201));
     for len in 0..bytes.len() {
         assert_eq!(read(&bytes[..len]), None, "{len} bytes");
+    }
+    // Raw bytes have no width that would show the missing end.
+    let bytes = field(1, &[1, 2, 3]);
+    for len in 0..bytes.len() {
+        let read = FieldReader::read_all(&bytes[..len], |fields| fields.payload(1));
+        assert_eq!(read, None, "{len} bytes of a raw payload");
     }
 }

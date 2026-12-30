@@ -7,7 +7,7 @@
 //!
 //! Fields are written and read in ascending tag order. A reader asks for each
 //! tag it knows and gets the default when the next field is another one, and
-//! [`FieldReader::finish`] refuses what is left over. That is how an unknown,
+//! [`FieldReader::read_all`] refuses what is left over. That is how an unknown,
 //! retired, repeated or misplaced tag refuses the whole record.
 //!
 //! The rules for a table of tags: a new field takes the next free number, a
