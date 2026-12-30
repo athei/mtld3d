@@ -12,9 +12,14 @@
 //!   body depends on constants alone or gives its registers the same values
 //!   each time. Metal's compiler evaluates it and returns a wrong result.
 //!   Every loop here adds an input to [`ROUNDS`], which the first output shows.
+//!   That includes the loops with a count from an integer constant: next to
+//!   one Metal can get a comparison of a number with itself wrong.
+//!   [`differences`] has a shader of either kind.
 //! - A texture coordinate made from a derivative. The derivative of a
 //!   constant is zero, but a sample there changes from run to run. The
 //!   registers derivatives flow into ([`DERIVED`]) are never a coordinate.
+//!
+//! [`differences`]: super::differences
 
 pub use pixel::{PixelShader, pixel};
 pub use vertex::{VertexShader, vertex};
@@ -61,6 +66,10 @@ const TEMPS: usize = 7;
 /// One is left as a destination when two are operands.
 const DERIVED: [u32; 3] = [4, 5, 6];
 /// The temporary every loop adds an input to, past the ones of the other instructions.
+///
+/// It is there because of a fault of Metal, not for D3D9: its compiler returns
+/// a wrong result for a loop whose rounds are all the same. With the input no
+/// two rounds are, whatever the rest of the body does.
 pub const ROUNDS: u32 = 7;
 /// The first constant a relative operand is counted from.
 const RELATIVE: usize = 4;
