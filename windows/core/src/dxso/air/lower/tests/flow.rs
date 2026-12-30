@@ -410,6 +410,29 @@ fn a_loop_sums_relative_constants_beside_definitions() {
     }
 }
 
+/// A loop that walks over definitions reads them and the buffer between them.
+///
+/// The rows are 19, 21, 23 and 25. The buffer has 10 and 14 in the second lane
+/// of the two that no definition replaces.
+#[test]
+fn a_loop_reads_definitions_by_its_counter() {
+    let mut inputs = inputs();
+    inputs.ints[3] = [4, -1, 2, 0];
+    let program = start()
+        .define(19, [40.0, 100.0, 0.0, 0.0])
+        .define(25, [50.0, 200.0, 0.0, 0.0])
+        .bare(LOOP, &[AL.read(), int(3).read()])
+        .op(
+            ADD,
+            r(0).write(0b0011),
+            &[c(20).relative(AL, 0), r(0).swizzle([3, 1, 3, 3])],
+        )
+        .bare(ENDLOOP, &[]);
+    run("definitions", &program, &inputs, 1, |_| {
+        (0, [50.0, 324.0, 0.0, 0.0])
+    });
+}
+
 /// A read finds the innermost `loop`, not a `rep`, and the outer one again behind it.
 #[test]
 fn nested_loops_have_counters_of_their_own() {
