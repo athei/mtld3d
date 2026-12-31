@@ -9,26 +9,29 @@ use std::{
 };
 
 use mtld3d_types::{
-    D3DCLEAR_TARGET, D3DCREATE_HARDWARE_VERTEXPROCESSING, D3DCULL_NONE, D3DDECL_END,
+    D3DCLEAR_TARGET, D3DCMP_ALWAYS, D3DCREATE_HARDWARE_VERTEXPROCESSING, D3DCULL_NONE, D3DDECL_END,
     D3DDECLMETHOD_DEFAULT, D3DDECLTYPE_FLOAT4, D3DDECLUSAGE_POSITION, D3DDEVTYPE_HAL,
-    D3DFMT_A8R8G8B8, D3DFMT_A32B32G32R32F, D3DLOCK_READONLY, D3DLOCKED_BOX, D3DLOCKED_RECT,
-    D3DMULTISAMPLE_4_SAMPLES, D3DPOOL_DEFAULT, D3DPOOL_MANAGED, D3DPOOL_SYSTEMMEM,
+    D3DFMT_A8R8G8B8, D3DFMT_A32B32G32R32F, D3DFMT_D24S8, D3DLOCK_READONLY, D3DLOCKED_BOX,
+    D3DLOCKED_RECT, D3DMULTISAMPLE_4_SAMPLES, D3DPOOL_DEFAULT, D3DPOOL_MANAGED, D3DPOOL_SYSTEMMEM,
     D3DPRESENT_PARAMETERS, D3DPT_POINTLIST, D3DPT_TRIANGLELIST, D3DRS_ALPHABLENDENABLE,
-    D3DRS_CULLMODE, D3DRS_POINTSIZE, D3DRS_POINTSIZE_MAX, D3DRS_POINTSIZE_MIN, D3DRS_ZENABLE,
-    D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV, D3DSAMP_ADDRESSW, D3DSAMP_MAGFILTER, D3DSAMP_MINFILTER,
-    D3DSAMP_MIPFILTER, D3DTADDRESS_WRAP, D3DTEXF_NONE, D3DTEXF_POINT, D3DTSS_BUMPENVLOFFSET,
-    D3DTSS_BUMPENVLSCALE, D3DTSS_BUMPENVMAT00, D3DTSS_BUMPENVMAT01, D3DTSS_BUMPENVMAT10,
-    D3DTSS_BUMPENVMAT11, D3DUSAGE_RENDERTARGET, D3DVERTEXELEMENT9, D3DVERTEXTEXTURESAMPLER0,
+    D3DRS_CULLMODE, D3DRS_POINTSIZE, D3DRS_POINTSIZE_MAX, D3DRS_POINTSIZE_MIN,
+    D3DRS_SCISSORTESTENABLE, D3DRS_ZENABLE, D3DRS_ZFUNC, D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV,
+    D3DSAMP_ADDRESSW, D3DSAMP_MAGFILTER, D3DSAMP_MINFILTER, D3DSAMP_MIPFILTER, D3DSBT_ALL,
+    D3DTADDRESS_WRAP, D3DTEXF_NONE, D3DTEXF_POINT, D3DTSS_BUMPENVLOFFSET, D3DTSS_BUMPENVLSCALE,
+    D3DTSS_BUMPENVMAT00, D3DTSS_BUMPENVMAT01, D3DTSS_BUMPENVMAT10, D3DTSS_BUMPENVMAT11,
+    D3DUSAGE_RENDERTARGET, D3DVERTEXELEMENT9, D3DVERTEXTEXTURESAMPLER0, D3DVIEWPORT9,
     IDirect3D9Vtbl, IDirect3DCubeTexture9Vtbl, IDirect3DDevice9Vtbl, IDirect3DShaderValidator9Vtbl,
-    IDirect3DSurface9Vtbl, IDirect3DTexture9Vtbl, IDirect3DVolumeTexture9Vtbl,
+    IDirect3DStateBlock9Vtbl, IDirect3DSurface9Vtbl, IDirect3DTexture9Vtbl,
+    IDirect3DVolumeTexture9Vtbl,
 };
 
 use super::super::{
     super::{
         image::{CLEAR, Image, PIXEL_BYTES},
         program::{MOV, Program, c, o, oc, v},
+        reference::fixed::calls::Call,
     },
-    COLORS, Inputs, PIXEL_SIZE, SLOTS,
+    COLORS, Inputs, SLOTS,
 };
 use crate::dxso::DeclUsage;
 
@@ -153,7 +156,7 @@ fn exported(name: &CStr) -> Option<NonNull<c_void>> {
     NonNull::new(unsafe { GetProcAddress(library, name.as_ptr()) })
 }
 
-/// A surface as large as the targets.
+/// A square surface.
 ///
 /// The reference rasterizer has none of floats outside a texture.
 fn surface(
@@ -161,8 +164,8 @@ fn surface(
     format: u32,
     usage: u32,
     pool: u32,
+    side: u32,
 ) -> Result<Surface, String> {
-    let side = u32::try_from(PIXEL_SIZE).expect("a small target");
     let mut texture = null_mut();
     let to = &raw mut texture;
     let none = null_mut();
@@ -184,20 +187,26 @@ fn surface(
     Object::new("GetSurfaceLevel", code, surface)
 }
 
-/// Two shaders with all they read.
+/// Two shaders with all they read. The fixed-function pipeline does the work of a missing one.
 pub struct Draw<'a> {
-    pub vertex: &'a [u32],
-    pub pixel: &'a [u32],
+    pub vertex: Option<&'a [u32]>,
+    pub pixel: Option<&'a [u32]>,
     pub elements: &'a [D3DVERTEXELEMENT9],
     pub vertices: &'a [f32],
     /// Floats from one vertex to the next.
     pub stride: usize,
     pub is_points: bool,
+    /// Width and height of the viewport every point has for itself; else all have the target.
+    pub tile: Option<usize>,
     /// The bound targets, one bit each. The others stay as they are.
     pub targets: u8,
     /// The textures of the pixel stage; the vertex stage has the first ones.
-    pub images: [Image; SLOTS],
+    pub images: [Option<Image>; SLOTS],
     pub inputs: &'a Inputs,
+    /// The states of this draw alone, in lists one after the other.
+    pub calls: &'a [&'a [Call]],
+    /// Whether the draw has a depth buffer, which it always passes.
+    pub has_depth: bool,
 }
 
 /// The pixels of every target.
@@ -212,6 +221,8 @@ pub struct Device {
     functions: Object<IDirect3DDevice9Vtbl>,
     targets: Vec<Surface>,
     copy: Surface,
+    /// Width and height of the targets.
+    side: usize,
     /// Outlives the device, whose fields are dropped first.
     _window: Window,
 }
@@ -242,16 +253,16 @@ impl Drop for Window {
 
 impl Device {
     /// The hardware device, which is WARP where there is no GPU.
-    pub fn warp() -> Self {
-        Self::new("WARP", D3DDEVTYPE_HAL).unwrap_or_else(|error| panic!("no device: {error}"))
+    pub fn warp(side: usize) -> Self {
+        Self::new("WARP", D3DDEVTYPE_HAL, side).unwrap_or_else(|error| panic!("no device: {error}"))
     }
 
     /// The reference rasterizer; `Err` with the reason where the Windows has none.
-    pub fn reference() -> Result<Self, String> {
-        Self::new("REF", REFERENCE)
+    pub fn reference(side: usize) -> Result<Self, String> {
+        Self::new("REF", REFERENCE, side)
     }
 
-    fn new(name: &'static str, kind: u32) -> Result<Self, String> {
+    fn new(name: &'static str, kind: u32, size: usize) -> Result<Self, String> {
         let create = exported(c"Direct3DCreate9").ok_or("no d3d9.dll")?;
         // SAFETY: the export has this signature.
         let create = unsafe {
@@ -262,11 +273,11 @@ impl Device {
         // SAFETY: the version is the one of the header.
         let direct3d = unsafe { create(SDK_VERSION) };
         let direct3d = Object::<IDirect3D9Vtbl>::new("Direct3DCreate9", 0, direct3d)?;
-        let side = u32::try_from(PIXEL_SIZE).expect("a small target");
+        let width = u32::try_from(size).expect("a small target");
         let window = Window::new();
         let mut parameters = D3DPRESENT_PARAMETERS {
-            back_buffer_width: side,
-            back_buffer_height: side,
+            back_buffer_width: width,
+            back_buffer_height: width,
             back_buffer_format: 0,
             back_buffer_count: 1,
             multi_sample_type: 0,
@@ -293,15 +304,16 @@ impl Device {
         );
         let device = Object::<IDirect3DDevice9Vtbl>::new("CreateDevice", code, device)?;
         let format = D3DFMT_A32B32G32R32F;
-        let targets =
-            (0..COLORS).map(|_| surface(&device, format, D3DUSAGE_RENDERTARGET, D3DPOOL_DEFAULT));
+        let (usage, pool) = (D3DUSAGE_RENDERTARGET, D3DPOOL_DEFAULT);
+        let targets = (0..COLORS).map(|_| surface(&device, format, usage, pool, width));
         let targets = targets.collect::<Result<_, String>>()?;
-        let copy = surface(&device, format, 0, D3DPOOL_SYSTEMMEM)?;
+        let copy = surface(&device, format, 0, D3DPOOL_SYSTEMMEM, width)?;
         let device = Self {
             name,
             functions: device,
             targets,
             copy,
+            side: size,
             _window: window,
         };
         device.set_states()?;
@@ -337,8 +349,12 @@ impl Device {
 
     /// Fail with the reason unless the device takes both shaders.
     pub fn accept(&self, draw: &Draw<'_>) -> Result<(), String> {
-        self.accept_shader(true, draw.vertex)?;
-        self.accept_shader(false, draw.pixel)
+        for (is_vertex, tokens) in [(true, draw.vertex), (false, draw.pixel)] {
+            if let Some(tokens) = tokens {
+                self.accept_shader(is_vertex, tokens)?;
+            }
+        }
+        Ok(())
     }
 
     /// Fail with the reason unless the device takes a shader.
@@ -379,11 +395,21 @@ impl Device {
             )?;
         }
         self.set_constants(draw.inputs)?;
+        let mut before = null_mut();
+        let to = &raw mut before;
+        let code = call!(self.functions, create_state_block, D3DSBT_ALL, to);
+        let before = Object::<IDirect3DStateBlock9Vtbl>::new("CreateStateBlock", code, before)?;
+        for call in draw.calls.iter().copied().flatten() {
+            self.set(call)?;
+        }
+        if draw.has_depth {
+            self.attach_depth()?;
+        }
         let textures = self.bind(&draw.images)?;
         self.run(draw)?;
         let pixels = self.targets.iter().enumerate().map(|(index, target)| {
             if draw.targets & (1 << index) == 0 {
-                Ok(vec![[CLEAR; 4]; PIXEL_SIZE * PIXEL_SIZE])
+                Ok(vec![[CLEAR; 4]; self.side * self.side])
             } else {
                 self.read(target, &self.copy)
             }
@@ -393,13 +419,19 @@ impl Device {
             call!(self.functions, set_texture, slot, null_mut());
         }
         drop(textures);
+        require("Apply", call!(before, apply))?;
         pixels
     }
 
     /// Draw with the states and the targets that are set.
     fn run(&self, draw: &Draw<'_>) -> Result<(), String> {
-        let vertex = self.shader(true, draw.vertex)?;
-        let pixel = self.shader(false, draw.pixel)?;
+        let made = |is_vertex, tokens: Option<&[u32]>| {
+            tokens
+                .map(|tokens| self.shader(is_vertex, tokens))
+                .transpose()
+        };
+        let [vertex, pixel] = [made(true, draw.vertex)?, made(false, draw.pixel)?];
+        let raw = |shader: &Option<Shader>| shader.as_ref().map_or(null_mut(), Object::raw);
         let mut declaration = null_mut();
         let to = &raw mut declaration;
         let elements = draw.elements.as_ptr().cast();
@@ -417,16 +449,31 @@ impl Device {
         let device = &self.functions;
         let codes = [
             call!(device, set_vertex_declaration, declaration.raw()),
-            call!(device, set_vertex_shader, vertex.raw()),
-            call!(device, set_pixel_shader, pixel.raw()),
+            call!(device, set_vertex_shader, raw(&vertex)),
+            call!(device, set_pixel_shader, raw(&pixel)),
             call!(device, begin_scene),
-            call!(device, draw_primitive_up, kind, count, data, stride),
+        ];
+        for code in codes {
+            require("the draw", code)?;
+        }
+        if let Some(tile) = draw.tile {
+            for (index, vertex) in draw.vertices.chunks(draw.stride).enumerate() {
+                self.enter(index, tile)?;
+                let data = vertex.as_ptr().cast();
+                let code = call!(device, draw_primitive_up, kind, 1, data, stride);
+                require("the draw of a point", code)?;
+            }
+        } else {
+            let code = call!(device, draw_primitive_up, kind, count, data, stride);
+            require("the draw", code)?;
+        }
+        let codes = [
             call!(device, end_scene),
             call!(device, set_vertex_shader, null_mut()),
             call!(device, set_pixel_shader, null_mut()),
         ];
         for code in codes {
-            require("the draw", code)?;
+            require("the end of the draw", code)?;
         }
         Ok(())
     }
@@ -460,16 +507,109 @@ impl Device {
             [5.0, 3.0, 0.5, 1.0],
         ];
         self.run(&Draw {
-            vertex: &vertex.tokens(),
-            pixel: &pixel.tokens(),
+            vertex: Some(&vertex.tokens()),
+            pixel: Some(&pixel.tokens()),
             elements: &[position, D3DDECL_END],
             vertices: corners.as_flattened(),
             stride: 4,
             is_points: false,
+            tile: None,
             targets: 0xF,
-            images: [Image::Varied; SLOTS],
+            images: [None; SLOTS],
             inputs,
+            calls: &[],
+            has_depth: false,
         })
+    }
+
+    /// Draw into a tile of the target alone from now on.
+    fn enter(&self, index: usize, tile: usize) -> Result<(), String> {
+        let across = self.side / tile;
+        let [x, y] = [index % across, index / across].map(|at| at * tile);
+        let [left, top, side] = [x, y, tile].map(|at| u32::try_from(at).expect("a small target"));
+        let viewport = D3DVIEWPORT9 {
+            x: left,
+            y: top,
+            width: side,
+            height: side,
+            min_z: 0.0,
+            max_z: 1.0,
+        };
+        // Left, top, right and bottom. A point is larger than its viewport.
+        let edges = [left, top, left + side, top + side].map(u32::cast_signed);
+        let device = &self.functions;
+        let codes = [
+            call!(device, set_viewport, (&raw const viewport).cast()),
+            call!(device, set_scissor_rect, edges.as_ptr().cast()),
+            call!(device, set_render_state, D3DRS_SCISSORTESTENABLE, 1),
+        ];
+        for code in codes {
+            require("the viewport of a point", code)?;
+        }
+        Ok(())
+    }
+
+    /// Bind a depth buffer for all later draws.
+    fn attach_depth(&self) -> Result<(), String> {
+        let side = u32::try_from(self.side).expect("a small target");
+        let device = &self.functions;
+        let mut depth = null_mut();
+        let to = &raw mut depth;
+        let none = null_mut();
+        let format = D3DFMT_D24S8;
+        let code = call!(
+            device,
+            create_depth_stencil_surface,
+            side,
+            side,
+            format,
+            0,
+            0,
+            0,
+            to,
+            none
+        );
+        let depth = Surface::new("CreateDepthStencilSurface", code, depth)?;
+        let codes = [
+            call!(device, set_depth_stencil_surface, depth.raw()),
+            call!(device, set_render_state, D3DRS_ZENABLE, 1),
+            call!(device, set_render_state, D3DRS_ZFUNC, D3DCMP_ALWAYS),
+        ];
+        for code in codes {
+            require("the depth buffer", code)?;
+        }
+        Ok(())
+    }
+
+    fn set(&self, call: &Call) -> Result<(), String> {
+        let device = &self.functions;
+        let codes = match *call {
+            Call::Render(state, value) => [call!(device, set_render_state, state, value), 0],
+            Call::Stage(stage, kind, value) => {
+                let code = call!(device, set_texture_stage_state, stage, kind, value);
+                [code, 0]
+            }
+            Call::Transform(index, ref matrix) => {
+                let matrix = (&raw const *matrix).cast();
+                [call!(device, set_transform, index, matrix), 0]
+            }
+            Call::Material(ref material) => {
+                let material = (&raw const *material).cast();
+                [call!(device, set_material, material), 0]
+            }
+            Call::Light(index, ref light) => {
+                let light = (&raw const *light).cast();
+                let code = call!(device, set_light, index, light);
+                [code, call!(device, light_enable, index, 1)]
+            }
+            Call::Plane(index, ref plane) => {
+                [call!(device, set_clip_plane, index, plane.as_ptr()), 0]
+            }
+        };
+        for code in codes {
+            require("a state", code)?;
+        }
+        Ok(())
     }
 
     fn set_constants(&self, inputs: &Inputs) -> Result<(), String> {
@@ -519,9 +659,12 @@ impl Device {
     }
 
     /// Bind the textures of the slots; they are released after the draw.
-    fn bind(&self, images: &[Image; SLOTS]) -> Result<Vec<(Image, Shader)>, String> {
+    fn bind(&self, images: &[Option<Image>; SLOTS]) -> Result<Vec<(Image, Shader)>, String> {
         let mut textures: Vec<(Image, Shader)> = Vec::new();
         for (slot, &image) in slots().zip(images.iter().chain(images)) {
+            let Some(image) = image else {
+                continue;
+            };
             let at = textures.iter().position(|(other, _)| *other == image);
             let at = if let Some(at) = at {
                 at
@@ -669,7 +812,7 @@ impl Device {
     /// The target has eight bits per lane: the reference rasterizer has no
     /// other with several samples.
     pub fn draw_multisampled(&self, draw: &Draw<'_>) -> Result<Vec<[u8; 4]>, String> {
-        let side = u32::try_from(PIXEL_SIZE).expect("a small target");
+        let side = u32::try_from(self.side).expect("a small target");
         let (device, format) = (&self.functions, D3DFMT_A8R8G8B8);
         let samples = D3DMULTISAMPLE_4_SAMPLES;
         let mut target = null_mut();
@@ -688,8 +831,8 @@ impl Device {
             none
         );
         let target = Surface::new("CreateRenderTarget", code, target)?;
-        let average = surface(device, format, D3DUSAGE_RENDERTARGET, D3DPOOL_DEFAULT)?;
-        let copy = surface(device, format, 0, D3DPOOL_SYSTEMMEM)?;
+        let average = surface(device, format, D3DUSAGE_RENDERTARGET, D3DPOOL_DEFAULT, side)?;
+        let copy = surface(device, format, 0, D3DPOOL_SYSTEMMEM, side)?;
         let colors = u32::try_from(COLORS).expect("a few targets");
         for index in 0..colors {
             let target = if index == 0 { target.raw() } else { null_mut() };
@@ -721,8 +864,8 @@ impl Device {
         let code = call!(copy, lock_rect, &raw mut rect, null(), D3DLOCK_READONLY);
         require("LockRect", code)?;
         let pitch = usize::try_from(rect.pitch).expect("a pitch");
-        let pixels = (0..PIXEL_SIZE * PIXEL_SIZE).map(|at| {
-            let offset = at / PIXEL_SIZE * pitch + at % PIXEL_SIZE * size_of::<Pixel>();
+        let pixels = (0..self.side * self.side).map(|at| {
+            let offset = at / self.side * pitch + at % self.side * size_of::<Pixel>();
             // SAFETY: the locked surface has this pixel.
             let pixel = unsafe { rect.bits.cast_const().byte_add(offset) };
             // SAFETY: the callers read a pixel as the numbers of its format,

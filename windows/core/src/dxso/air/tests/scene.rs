@@ -27,7 +27,7 @@ mod draws;
 mod draws;
 
 #[cfg(windows)]
-pub use draws::Devices;
+pub use draws::{Devices, Draw};
 pub use draws::{
     IS_MICROSOFT, compare_pixel, compare_pixel_with, compare_vertex, coordinates, draw_pixel,
     draw_vertex, drawable_key, drawable_variant, refused,

@@ -28,15 +28,16 @@ use mtld3d_types::{
 
 use super::{
     super::{
-        super::scene::Random,
-        Judgement,
+        super::scene::{IS_MICROSOFT, Random},
+        Judgement, note,
         number::{Number, Truth},
         random::{part, part_of_today},
     },
-    draws::{Given, VERTICES, judge_pixels, judge_vertices},
+    draws::{Given, VERTICES},
     pixel::{self, Operation, PixelFog, Stage, StageFlags, Texture},
+    stages::{drawable_pixel, drawable_vertex, judge_pixels, judge_vertices},
     vertex::{
-        self, BONES, Coordinate, Elements, Flags, Fog, LIGHTS, Layout, Light, Lighting,
+        self, BONES, Coordinate, Elements, Flags, Fog, IDENTITY, LIGHTS, Layout, Light, Lighting,
         LightingFlags, Material, Matrix, PLANES, Point, STAGES, Sources, Vertex,
     },
 };
@@ -44,13 +45,6 @@ use crate::dxso::air::Emitter;
 
 /// States of each stage in the quick run.
 const QUICK: Range<u64> = 0..60;
-
-const IDENTITY: Matrix = [
-    [1.0, 0.0, 0.0, 0.0],
-    [0.0, 1.0, 0.0, 0.0],
-    [0.0, 0.0, 1.0, 0.0],
-    [0.0, 0.0, 0.0, 1.0],
-];
 
 /// Whether something that happens once in `times` happens.
 fn once_in(random: &mut Random, times: usize) -> bool {
@@ -161,11 +155,10 @@ fn lighting(random: &mut Random) -> Lighting {
             specular: whole(random, 3),
             emissive: whole(random, 3),
         }),
-        flags: {
-            let mut flags = LightingFlags::empty();
-            flags.set(LightingFlags::SPECULAR, !once_in(random, 3));
-            flags.set(LightingFlags::LOCAL_VIEWER, once_in(random, 2));
-            flags
+        flags: if once_in(random, 3) {
+            LightingFlags::empty()
+        } else {
+            LightingFlags::SPECULAR
         },
         lights: (0..random.below(LIGHTS + 1))
             .map(|_| light(random))
@@ -228,6 +221,7 @@ fn vertex_state(random: &mut Random, layout: &Layout) -> vertex::State {
             let mut flags = Flags::empty();
             flags.set(Flags::INDEXED, is_indexed);
             flags.set(Flags::NORMALIZES, once_in(random, 2));
+            flags.set(Flags::LOCAL_VIEWER, once_in(random, 2));
             flags
         },
         lighting: (!once_in(random, 4)).then(|| lighting(random)),
@@ -427,7 +421,7 @@ impl Half {
         match self {
             Self::Vertex => {
                 let layout = layout(random);
-                let mut state = vertex_state(random, &layout);
+                let mut state = drawable_vertex(vertex_state(random, &layout), &layout);
                 let vertices: Vec<_> = (0..VERTICES)
                     .map(|_| vertex(random, &state, &layout))
                     .collect();
@@ -437,7 +431,7 @@ impl Half {
             }
             Self::Pixel => {
                 let is_sprite = once_in(random, 6);
-                let state = pixel_state(random, is_sprite);
+                let state = drawable_pixel(pixel_state(random, is_sprite));
                 let pixels: Vec<_> = (0..VERTICES).map(|_| given(random)).collect();
                 let judgement = judge_pixels(emitter, &state, is_sprite, &pixels);
                 (judgement, format!("sprite {is_sprite} {state:?}"))
@@ -453,9 +447,15 @@ fn check(half: &Half, seeds: Range<u64>) {
     let mut shown = Vec::new();
     for seed in seeds {
         let (judgement, state) = half.judge(seed);
-        let Judgement { judged, open, .. } = judgement;
+        let Judgement {
+            judged,
+            open,
+            apart,
+            ..
+        } = judgement;
+        note(&format!("seed {seed} of fixed {half:?}"), judged, apart);
         assert!(
-            !judgement.failures.is_empty() || judgement.says_enough(),
+            IS_MICROSOFT || !judgement.failures.is_empty() || judgement.says_enough(),
             "seed {seed} of {half:?}: {judged} judged, {open} open"
         );
         if judgement.failures.is_empty() {

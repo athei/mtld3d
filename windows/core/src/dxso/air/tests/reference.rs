@@ -37,8 +37,7 @@ mod arithmetic;
 mod differences;
 mod epilogue;
 pub mod exceptions;
-#[cfg(target_os = "macos")]
-mod fixed;
+pub mod fixed;
 mod generator;
 mod interpreter;
 mod listing;

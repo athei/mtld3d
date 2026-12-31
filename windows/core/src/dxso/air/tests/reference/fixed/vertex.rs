@@ -36,6 +36,13 @@ const BRIGHTEST: f64 = 1e37;
 /// A matrix as D3D9 has it: rows a row vector is multiplied with.
 pub type Matrix = [[f32; 4]; 4];
 
+pub const IDENTITY: Matrix = [
+    [1.0, 0.0, 0.0, 0.0],
+    [0.0, 1.0, 0.0, 0.0],
+    [0.0, 0.0, 1.0, 0.0],
+    [0.0, 0.0, 0.0, 1.0],
+];
+
 bitflags::bitflags! {
     /// The elements a vertex has at most one of.
     // Clone, Copy: one byte, as `bitflags` asks for in the constants.
@@ -112,8 +119,6 @@ bitflags::bitflags! {
     pub struct LightingFlags: u8 {
         /// `D3DRS_SPECULARENABLE`.
         const SPECULAR = 1 << 0;
-        /// `D3DRS_LOCALVIEWER`.
-        const LOCAL_VIEWER = 1 << 1;
     }
 }
 
@@ -184,6 +189,8 @@ bitflags::bitflags! {
         const INDEXED = 1 << 0;
         /// `D3DRS_NORMALIZENORMALS`.
         const NORMALIZES = 1 << 1;
+        /// `D3DRS_LOCALVIEWER`.
+        const LOCAL_VIEWER = 1 << 2;
     }
 }
 
@@ -202,6 +209,8 @@ pub struct Output {
     pub point_size: Number,
     /// Whether every clip plane keeps the vertex.
     pub is_kept: Truth,
+    /// How far the vertex is on the kept side of each clip plane.
+    pub sides: Vec<Number>,
 }
 
 /// A `D3DCOLOR` as red, green, blue and alpha.
@@ -251,8 +260,12 @@ pub fn run(state: &State, layout: &Layout, vertex: &Vertex) -> Output {
     ];
     let depth = ratio(z);
     let distance = length(xyz(placed.eye));
-    let kept = state.planes.iter().map(|plane| {
-        let side = dot(placed.world, row(*plane));
+    let sides = state
+        .planes
+        .iter()
+        .map(|plane| dot(placed.world, row(*plane)));
+    let sides: Vec<_> = sides.collect();
+    let kept = sides.iter().map(|side| {
         // The renderer goes back to world space through the inverse of the view.
         let side = side.widened(side.error.mul_add(63.0, 1e-4));
         side.less(Number::ZERO).not()
@@ -262,9 +275,7 @@ pub fn run(state: &State, layout: &Layout, vertex: &Vertex) -> Output {
         depth: [depth, biased(depth, state.depth_bias)],
         w,
         colors: colors(state, layout, vertex, &placed),
-        coordinates: std::array::from_fn(|stage| {
-            coordinate(&state.coordinates[stage], layout, vertex, &placed)
-        }),
+        coordinates: std::array::from_fn(|stage| coordinate(state, stage, layout, vertex, &placed)),
         fog: state.fog.as_ref().and_then(|fog| {
             if fog.mode == D3DFOG_NONE {
                 return supplied_fog(layout, vertex);
@@ -278,6 +289,7 @@ pub fn run(state: &State, layout: &Layout, vertex: &Vertex) -> Output {
         }),
         point_size: point_size(state, layout, vertex, distance),
         is_kept: kept.fold(Truth::Yes, Truth::and),
+        sides,
     }
 }
 
@@ -309,6 +321,7 @@ fn screen(state: &State, layout: &Layout, vertex: &Vertex) -> Output {
             .and_then(|_| supplied_fog(layout, vertex)),
         point_size: point_size(state, layout, vertex, Number::ZERO),
         is_kept: Truth::Yes,
+        sides: Vec::new(),
     }
 }
 
@@ -358,9 +371,7 @@ fn place(state: &State, layout: &Layout, vertex: &Vertex) -> Placed {
                 let part = transform(part, &state.view);
                 result.eye = each(result.eye, scale(part, weight), |a, b| a + b);
                 if layout.elements.contains(Elements::NORMAL) {
-                    // A direction, with nothing in the last lane.
-                    let part = transform(transform(normal, world), &state.view);
-                    let part = scale(xyz(part), weight);
+                    let part = scale(inverse_normal(world, &state.view, normal), weight);
                     result.normal = each(result.normal, part, |a, b| a + b);
                 }
             }
@@ -374,10 +385,9 @@ fn place(state: &State, layout: &Layout, vertex: &Vertex) -> Placed {
 
 /// The normal through the transposed inverse of the matrix into eye space.
 ///
-/// A matrix without an inverse takes the place of its inverse.
-fn inverse_normal(world: &Matrix, view: &Matrix, normal: Vector) -> Vector {
+/// A matrix without an inverse leaves the normal as it is.
+pub fn inverse_normal(world: &Matrix, view: &Matrix, normal: Vector) -> Vector {
     let whole: [Row; 4] = std::array::from_fn(|line| transform(row(world[line]), view));
-    let plain = std::array::from_fn(|line| dot(normal, xyz(whole[line])));
     let determinant = dot(
         whole[0],
         std::array::from_fn(|column| cofactor(&whole, 0, column)),
@@ -388,7 +398,7 @@ fn inverse_normal(world: &Matrix, view: &Matrix, normal: Vector) -> Vector {
         dot(normal, cofactors) / determinant
     });
     if determinant.is_zero() == Truth::Yes {
-        return plain;
+        return normal;
     }
     // Next to zero every implementation draws the line at another number.
     if determinant.abs().less(Number::exact(1e-10)) == Truth::No {
@@ -456,7 +466,7 @@ fn colors(state: &State, layout: &Layout, vertex: &Vertex, placed: &Placed) -> [
     let mut sum = Sum {
         ambient: xyz(color(lighting.ambient)),
         diffuse: [Number::ZERO; 3],
-        specular: [Number::ZERO; 4],
+        specular: [Number::ZERO; 3],
         endless: std::array::from_fn(|_| Endless::None),
     };
     for light in &lighting.lights {
@@ -469,9 +479,9 @@ fn colors(state: &State, layout: &Layout, vertex: &Vertex, placed: &Placed) -> [
     let mut result = vertex_colors(layout, vertex);
     result[0] = [red, green, blue, diffuse[3]].map(Number::saturate);
     if lighting.flags.contains(LightingFlags::SPECULAR) {
-        result[1] = std::array::from_fn(|lane| {
-            sum.endless[lane].reflect(specular[lane], sum.specular[lane])
-        });
+        let lit = |lane: usize| sum.endless[lane].reflect(specular[lane], sum.specular[lane]);
+        // As the diffuse one, the colour has the alpha of the material.
+        result[1] = [lit(0), lit(1), lit(2), specular[3].saturate()];
     }
     result
 }
@@ -481,8 +491,8 @@ struct Sum {
     ambient: Vector,
     diffuse: Vector,
     /// The highlights that are not endless.
-    specular: Row,
-    endless: [Endless; 4],
+    specular: Vector,
+    endless: [Endless; 3],
 }
 
 /// The highlights of a lane that are too large for the renderer to add up.
@@ -576,15 +586,16 @@ fn shine(
         return;
     }
     let slope = dot(toward, placed.normal);
-    add(&mut sum.diffuse, light.diffuse, slope.saturate() * strength);
+    // A normal longer than one makes the light stronger.
+    add(
+        &mut sum.diffuse,
+        light.diffuse,
+        slope.max(Number::ZERO) * strength,
+    );
     if !lighting.flags.contains(LightingFlags::SPECULAR) {
         return;
     }
-    let viewer = if lighting.flags.contains(LightingFlags::LOCAL_VIEWER) {
-        normalize(eye).map(|lane| -lane)
-    } else {
-        vector([0.0, 0.0, -1.0])
-    };
+    let viewer = sight(state, placed).map(|lane| -lane);
     let half = normalize(each(toward, viewer, |a, b| a + b));
     let angle = dot(placed.normal, half);
     let is_seen = Number::ZERO.less(slope).and(Number::ZERO.less(angle));
@@ -602,7 +613,7 @@ fn shine(
     let lowest = angle.low().max(0.0).powf(power).min(f32::MAX.into());
     let least = (lowest * strength.low()).min(BRIGHTEST) * 0.9;
     let is_endless = is_seen == Truth::Yes && strength.is_known() && least > 1e20;
-    for (lane, &color) in light.specular.iter().enumerate() {
+    for (lane, color) in light.specular.into_iter().take(3).enumerate() {
         if is_endless {
             sum.endless[lane].add(color, least);
         } else {
@@ -633,6 +644,18 @@ fn cone(light: &Light, angle: Number) -> Number {
     outside.choose(Number::ZERO, inside.choose(Number::ONE, between))
 }
 
+/// The direction in which the viewer sees a vertex.
+///
+/// Without `D3DRS_LOCALVIEWER` the viewer is infinitely far away. The text
+/// names the highlights alone, and both devices reflect by it too.
+fn sight(state: &State, placed: &Placed) -> Vector {
+    if state.flags.contains(Flags::LOCAL_VIEWER) {
+        normalize(xyz(placed.eye))
+    } else {
+        vector([0.0, 0.0, 1.0])
+    }
+}
+
 /// A coordinate set of the vertex, whose missing lanes are zero but the first of them.
 fn set_of(layout: &Layout, vertex: &Vertex, set: usize, first_missing: Number) -> Row {
     let Some(&size) = layout.sets.get(set) else {
@@ -646,8 +669,15 @@ fn set_of(layout: &Layout, vertex: &Vertex, set: usize, first_missing: Number) -
 }
 
 /// The coordinate of a stage: picked or generated, then through the texture matrix.
-fn coordinate(stage: &Coordinate, layout: &Layout, vertex: &Vertex, placed: &Placed) -> Row {
-    let count = stage.flags & !D3DTTFF_PROJECTED;
+fn coordinate(
+    state: &State,
+    index: usize,
+    layout: &Layout,
+    vertex: &Vertex,
+    placed: &Placed,
+) -> Row {
+    let own = &state.coordinates[index];
+    let count = own.flags & !D3DTTFF_PROJECTED;
     let is_transformed = (2..=4).contains(&count);
     let first_missing = if is_transformed {
         Number::ONE
@@ -655,20 +685,25 @@ fn coordinate(stage: &Coordinate, layout: &Layout, vertex: &Vertex, placed: &Pla
         Number::ZERO
     };
     let reflected = || {
-        let toward = normalize(xyz(placed.eye));
+        let toward = sight(state, placed);
         let twice = dot(placed.normal, toward) * Number::exact(2.0);
         each(toward, scale(placed.normal, twice), |a, b| a - b)
     };
-    let set = usize::from(stage.index.to_le_bytes()[0]).min(STAGES - 1);
-    let generated = match stage.index & 0xFFFF_0000 {
+    let set = usize::from(own.index.to_le_bytes()[0]).min(STAGES - 1);
+    let generated = match own.index & 0xFFFF_0000 {
         D3DTSS_TCI_CAMERASPACENORMAL => Some(placed.normal),
         D3DTSS_TCI_CAMERASPACEPOSITION => Some(xyz(placed.eye)),
         D3DTSS_TCI_CAMERASPACEREFLECTIONVECTOR => Some(reflected()),
         D3DTSS_TCI_SPHEREMAP => {
             let [x, y, z] = reflected();
-            let size = length([x, y, z - Number::ONE]) * Number::exact(2.0);
             let half = Number::exact(0.5);
-            Some([x / size + half, y / size + half, Number::ZERO])
+            let size = length([x, y, z - Number::ONE]) * Number::exact(2.0);
+            // Straight ahead the formula has no number. Both devices give the middle of the
+            // map to a vertex without a normal, and differ about one with such a normal.
+            let is_middle = !layout.elements.contains(Elements::NORMAL)
+                && !state.flags.contains(Flags::LOCAL_VIEWER);
+            let place = |lane: Number| if is_middle { half } else { lane / size + half };
+            return project(own, [place(x), place(y), first_missing, Number::ZERO], 2);
         }
         _ => None,
     };
@@ -680,6 +715,13 @@ fn coordinate(stage: &Coordinate, layout: &Layout, vertex: &Vertex, placed: &Pla
             layout.sets[set].into(),
         ),
     };
+    project(own, source, size)
+}
+
+/// A coordinate with its lanes through the texture matrix, and the divisor of a projected one.
+fn project(stage: &Coordinate, source: Row, size: usize) -> Row {
+    let count = stage.flags & !D3DTTFF_PROJECTED;
+    let is_transformed = (2..=4).contains(&count);
     let is_projected = stage.flags & D3DTTFF_PROJECTED != 0;
     if !is_transformed {
         let mut result = source;

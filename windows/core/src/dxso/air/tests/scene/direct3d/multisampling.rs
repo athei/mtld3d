@@ -112,8 +112,8 @@ fn leaves(devices: &Devices, major: u32, shaders: &[Program; 2]) -> [bool; 2] {
     [warp, &devices.reference].map(|device| {
         shaders.iter().any(|shader| {
             let draw = Draw {
-                vertex: &vertex,
-                pixel: &shader.tokens(),
+                vertex: Some(&vertex),
+                pixel: Some(&shader.tokens()),
                 elements: &[
                     element(0, DeclUsage::Position),
                     element(16, DeclUsage::Texcoord),
@@ -122,9 +122,12 @@ fn leaves(devices: &Devices, major: u32, shaders: &[Program; 2]) -> [bool; 2] {
                 vertices: &vertices,
                 stride: FLOATS,
                 is_points: false,
+                tile: None,
                 targets: 1,
-                images: [Image::Varied; SLOTS],
+                images: [Some(Image::Varied); SLOTS],
                 inputs: &inputs,
+                calls: &[],
+                has_depth: false,
             };
             device.accept(&draw).expect("valid shaders");
             let pixels = device.draw_multisampled(&draw).expect("a draw");

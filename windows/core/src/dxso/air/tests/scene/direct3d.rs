@@ -15,7 +15,8 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
 };
 
-use device::{Answer, Device, Draw, REFUSED};
+pub use device::Draw;
+use device::{Answer, Device, REFUSED};
 use shaders::{
     Measured, Placed, VERTEX_FLOATS, declared_as_bound, feeding, measuring, placed, showing,
 };
@@ -158,25 +159,28 @@ fn pixels_of(
     let shader = declared_as_bound(program.bytecode(), &bound);
     let images = std::array::from_fn(|slot| {
         let slot = u16::try_from(slot).expect("a slot");
-        match image(bound(slot)) {
+        Some(match image(bound(slot)) {
             Image::Varied => inputs.image,
             other => other,
-        }
+        })
     });
     // The reference rasterizer crashes over a colour without a target, so every
     // colour of the shader has one.
     let targets = (0..COLORS).filter(|index| program.color_out_mask() >> index != 0);
     let targets = targets.fold(1, |all, index| all | 1 << index);
     let draw = Draw {
-        vertex: &feed.shader,
-        pixel: &shader,
+        vertex: Some(&feed.shader),
+        pixel: Some(&shader),
         elements: &feed.elements,
         vertices: &feed.vertices,
         stride: VERTEX_FLOATS,
         is_points: false,
+        tile: None,
         targets,
         images,
         inputs,
+        calls: &[],
+        has_depth: false,
     };
     // Refusals of shaders whose state is not drawn count too.
     devices.accept(&draw);
@@ -294,17 +298,21 @@ fn varyings_of(
     let mut result = BTreeMap::new();
     for stage in showing(program) {
         let draw = Draw {
-            vertex: &shader,
-            pixel: &stage.shader,
+            vertex: Some(&shader),
+            pixel: Some(&stage.shader),
             elements: &elements,
             vertices: &vertices,
             stride: VERTEX_FLOATS + 4,
             is_points: true,
+            tile: None,
             targets: 0xF,
             images: std::array::from_fn(|slot| {
-                image(kinds.kind(u16::try_from(slot).expect("a slot")))
+                let slot = u16::try_from(slot).expect("a slot");
+                Some(image(kinds.kind(slot)))
             }),
             inputs,
+            calls: &[],
+            has_depth: false,
         };
         devices.accept(&draw);
         if !is_plain {
@@ -333,15 +341,18 @@ impl Probe {
         for Measured { stage, program } in measuring(program.major, &varyings) {
             let feed = feeding(&program, &varyings, inputs, is_sprite);
             let draw = Draw {
-                vertex: &feed.shader,
-                pixel: &stage.shader,
+                vertex: Some(&feed.shader),
+                pixel: Some(&stage.shader),
                 elements: &feed.elements,
                 vertices: &feed.vertices,
                 stride: VERTEX_FLOATS,
                 is_points: false,
+                tile: None,
                 targets: 0xF,
-                images: [Image::Varied; SLOTS],
+                images: [Some(Image::Varied); SLOTS],
                 inputs,
+                calls: &[],
+                has_depth: false,
             };
             devices.accept(&draw);
             stage.name(devices.draw(&draw), &mut result);
@@ -375,11 +386,16 @@ pub struct Devices {
 impl Devices {
     /// Both devices. Without the second nothing can be judged, so its absence fails the test.
     pub fn new() -> Self {
-        let reference = Device::reference();
+        Self::with_targets(PIXEL_SIZE)
+    }
+
+    /// As [`Self::new`], with targets of another width and height.
+    pub fn with_targets(side: usize) -> Self {
+        let reference = Device::reference(side);
         let reference = reference
             .unwrap_or_else(|error| panic!("this Windows has no reference rasterizer: {error}"));
         Self {
-            warp: Some(Device::warp()),
+            warp: Some(Device::warp(side)),
             reference,
         }
     }
@@ -405,7 +421,7 @@ impl Devices {
     }
 
     /// Fail the test unless both devices take the shaders of a draw.
-    fn accept(&self, draw: &Draw<'_>) {
+    pub fn accept(&self, draw: &Draw<'_>) {
         for device in self.all() {
             if let Err(reason) = device.accept(draw) {
                 panic!("{reason}");
@@ -416,7 +432,12 @@ impl Devices {
     /// The targets, with [`APART`] in the lanes the devices do not agree on.
     ///
     /// A device that fails to draw a shader it took fails the test.
-    fn draw(&self, draw: &Draw<'_>) -> Targets {
+    pub fn draw(&self, draw: &Draw<'_>) -> Targets {
+        self.draw_within(draw, 0.0)
+    }
+
+    /// As [`Self::draw`], with the numbers of WARP where the other device is no farther off.
+    pub fn draw_within(&self, draw: &Draw<'_>, distance: f32) -> Targets {
         let drawn = |device: &Device| {
             let Answer(targets) = device.draw(draw).unwrap_or_else(|error| panic!("{error}"));
             targets
@@ -430,7 +451,8 @@ impl Devices {
         let lanes = result.iter_mut().flatten().flatten();
         for (lane, other) in lanes.zip(other.iter().flatten().flatten()) {
             count += 1;
-            if !is_same(*lane, *other) {
+            let is_near = (*lane - *other).abs() <= distance;
+            if !is_near && !is_same(*lane, *other) {
                 *lane = APART;
                 different += 1;
             }

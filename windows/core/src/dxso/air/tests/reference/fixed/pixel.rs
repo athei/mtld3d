@@ -35,6 +35,20 @@ pub struct Operation {
     pub arguments: [u32; 3],
 }
 
+impl Operation {
+    /// The arguments the operation reads.
+    pub fn read(&self) -> impl Iterator<Item = u32> {
+        let reads = match self.op {
+            D3DTOP_SELECTARG1 => [false, true, false],
+            D3DTOP_SELECTARG2 => [false, false, true],
+            D3DTOP_MULTIPLYADD | D3DTOP_LERP => [true; 3],
+            _ => [false, true, true],
+        };
+        let arguments = self.arguments.into_iter().zip(reads);
+        arguments.filter_map(|(argument, is_read)| is_read.then_some(argument))
+    }
+}
+
 /// How the texture of a stage is read.
 // Clone, Copy: two bytes, picked from a list of the kinds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,6 +130,16 @@ pub struct Stage {
     pub luminance: [f32; 2],
 }
 
+impl Stage {
+    /// Whether the stage moves the coordinate of the next one and has no colour.
+    pub const fn is_bump(&self) -> bool {
+        matches!(
+            self.color.op,
+            D3DTOP_BUMPENVMAP | D3DTOP_BUMPENVMAPLUMINANCE
+        )
+    }
+}
+
 /// Fog as the pixel sees it.
 #[derive(Debug)]
 pub struct PixelFog {
@@ -187,16 +211,17 @@ pub fn run(state: &State, pixel: &Pixel) -> (Truth, Row) {
             let coordinate = pixel.coordinates[index];
             sample(stage, texture, coordinate, displacing, previous)
         });
-        displacing = None;
-        // An operation that names a missing texture is another one: it keeps the colour.
-        let is_bump = matches!(
-            stage.color.op,
-            D3DTOP_BUMPENVMAP | D3DTOP_BUMPENVMAPLUMINANCE
-        );
-        if is_bump && !names_missing(&stage.color, &registers) {
-            displacing = Some(stage);
+        // The text is silent about a missing texture. Both of Microsoft's devices
+        // end the stages where the colour names one, as at D3DTOP_DISABLE.
+        if names_missing(&stage.color, &registers) {
+            break;
+        }
+        if stage.is_bump() {
+            // Of two in a row both devices let only the first displace.
+            displacing = displacing.is_none().then_some(stage);
             continue;
         }
+        displacing = None;
         registers.constant = color(stage.constant);
         combine(stage, &mut registers);
     }
@@ -249,9 +274,7 @@ fn combine(stage: &Stage, registers: &mut Registers) {
     };
     let alpha = match stage.alpha.op {
         // A dot product of the colours writes the alpha too, whatever its operation.
-        _ if stage.color.op == D3DTOP_DOTPRODUCT3 && !names_missing(&stage.color, registers) => {
-            color[3]
-        }
+        _ if stage.color.op == D3DTOP_DOTPRODUCT3 => color[3],
         D3DTOP_DISABLE => own[3],
         _ => operate(&stage.alpha, registers)[3],
     };
@@ -267,15 +290,8 @@ fn combine(stage: &Stage, registers: &mut Registers) {
 
 /// Whether an operation reads an argument that names a texture the stage does not have.
 fn names_missing(operation: &Operation, registers: &Registers) -> bool {
-    let reads = match operation.op {
-        D3DTOP_SELECTARG1 => [false, true, false],
-        D3DTOP_SELECTARG2 => [false, false, true],
-        D3DTOP_MULTIPLYADD | D3DTOP_LERP => [true; 3],
-        _ => [false, true, true],
-    };
     let names = |argument: u32| argument & D3DTA_SELECTMASK == D3DTA_TEXTURE;
-    let mut arguments = operation.arguments.into_iter().zip(reads);
-    registers.texel.is_none() && arguments.any(|(argument, is_read)| is_read && names(argument))
+    registers.texel.is_none() && operation.read().any(names)
 }
 
 fn argument(argument: u32, registers: &Registers) -> Row {
@@ -300,7 +316,7 @@ fn argument(argument: u32, registers: &Registers) -> Row {
 
 /// The result of an operation in every lane, before its limit.
 fn operate(operation: &Operation, registers: &Registers) -> Row {
-    // With a texture missing the stage keeps what it had.
+    // The devices differ about an alpha of a missing texture. The project keeps what it had.
     if names_missing(operation, registers) {
         return registers.current;
     }

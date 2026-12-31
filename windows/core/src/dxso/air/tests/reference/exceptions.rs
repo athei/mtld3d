@@ -66,7 +66,7 @@ impl Exception {
 }
 
 /// Every exception: first those of both devices, then those of one.
-pub const TABLE: [Exception; 36] = [
+pub const TABLE: [Exception; 54] = [
     Exception::new(
         "reflection-without-length",
         Reach::Nothing,
@@ -97,8 +97,9 @@ pub const TABLE: [Exception; 36] = [
     Exception::new(
         "alpha-of-a-disabled-stage",
         Reach::Nothing,
-        "D3DTOP_DISABLE as ALPHAOP next to an active COLOROP is undefined. Both devices give one, \
-         the project the alpha of the stage before. The fixed-function pipeline is not drawn here.",
+        "D3DTOP_DISABLE as ALPHAOP next to an active COLOROP is undefined. The project keeps the \
+         alpha of the stage before, as WARP does behind the first stage. Both devices give one in \
+         the first stage, and the reference rasterizer in every stage.",
     ),
     Exception::new(
         "largest-number",
@@ -261,12 +262,13 @@ pub const TABLE: [Exception; 36] = [
     Exception::new(
         "last-stage-into-temp",
         Reach::Nothing,
-        "The devices differ about a last fixed-function stage that writes D3DTA_TEMP.",
+        "WARP returns what a last fixed-function stage writes to D3DTA_TEMP. The reference \
+         rasterizer returns the stage before it.",
     ),
     Exception::new(
         "bump-as-last-stage",
         Reach::Nothing,
-        "The devices differ about a bump stage without a stage behind it.",
+        "WARP gives zero for a bump stage without a textured stage behind it.",
     ),
     Exception::new(
         "color-of-a-covered-place",
@@ -289,6 +291,116 @@ pub const TABLE: [Exception; 36] = [
         "denormal-numbers",
         Reach::Nothing,
         "WARP flushes them to zero, the reference rasterizer keeps them.",
+    ),
+    Exception::new(
+        "fog-of-a-biased-depth",
+        Reach::Nothing,
+        "The fog of a table reads the depth of the pixel. The devices take it without \
+         D3DRS_DEPTHBIAS, the project with it.",
+    ),
+    Exception::new(
+        "changed-name-of-a-missing-texture",
+        Reach::Nothing,
+        "A colour that names a missing texture ends the stages. With D3DTA_COMPLEMENT or \
+         D3DTA_ALPHAREPLICATE on the name it does so on WARP and here, and not on the \
+         reference rasterizer.",
+    ),
+    Exception::new(
+        "bump-without-a-texture",
+        Reach::Nothing,
+        "The reference rasterizer ends the stages at a bump stage without a texture. On \
+         WARP the stage moves the next coordinate.",
+    ),
+    Exception::new(
+        "alpha-of-a-missing-texture",
+        Reach::Nothing,
+        "An ALPHAOP that reads a missing texture finds zero on WARP and one on the \
+         reference rasterizer.",
+    ),
+    Exception::new(
+        "texture-alpha-without-a-texture",
+        Reach::Nothing,
+        "D3DTOP_BLENDTEXTUREALPHA and its premultiplied form read an alpha of one for a \
+         missing texture on the reference rasterizer, and zero on WARP.",
+    ),
+    Exception::new(
+        "alpha-test-of-eight-bits",
+        Reach::Nothing,
+        "The reference rasterizer rounds alpha to 8 bits ahead of the alpha test.",
+    ),
+    Exception::new(
+        "alpha-of-an-unwritten-temp",
+        Reach::Nothing,
+        "D3DTA_TEMP is zero before a stage writes it. With D3DTA_ALPHAREPLICATE WARP reads \
+         one.",
+    ),
+    Exception::new(
+        "fog-of-w",
+        Reach::Nothing,
+        "Behind a vertex shader WARP takes `z` for the fog of a table where D3D9 takes `w`.",
+    ),
+    Exception::new(
+        "fog-without-a-source",
+        Reach::Nothing,
+        "Without a fog mode the factor is the alpha of the specular colour. For a vertex \
+         without one both devices give zero, which paints the draw in the fog colour. The \
+         project draws it without fog.",
+    ),
+    Exception::new(
+        "view-of-an-indexed-normal",
+        Reach::Nothing,
+        "WARP multiplies the view by the world and not the world by the view for the normal \
+         of an indexed vertex, which shows with a view that turns, scales or skews.",
+    ),
+    Exception::new(
+        "strength-inside-a-cone",
+        Reach::Nothing,
+        "A spot light has its whole strength inside theta. WARP goes on with the slope \
+         between phi and theta, which gives more than one, and without a limit if the two \
+         are equal.",
+    ),
+    Exception::new(
+        "transform-of-one-lane",
+        Reach::Nothing,
+        "D3DTTFF_COUNT1 leaves the coordinate as it is on WARP and here. The reference \
+         rasterizer transforms it and keeps the first lane.",
+    ),
+    Exception::new(
+        "missing-coordinate",
+        Reach::Nothing,
+        "A coordinate set the vertex lacks is zero here. With a texture matrix WARP pads it \
+         to (0, 1, 0, 0), the reference rasterizer does not.",
+    ),
+    Exception::new(
+        "third-lane-of-two",
+        Reach::Nothing,
+        "A projected set of two lanes has its divisor in the last lane. WARP leaves a \
+         number in the third.",
+    ),
+    Exception::new(
+        "missing-color-in-a-pixel-shader",
+        Reach::Nothing,
+        "A pixel shader reads the diffuse colour a vertex lacks as one on WARP and here and \
+         as zero on the reference rasterizer. The specular one is one on WARP and zero on \
+         the other and here.",
+    ),
+    Exception::new(
+        "coordinate-of-a-pixel-shader",
+        Reach::Nothing,
+        "The reference rasterizer hands a pixel shader the sets of the vertex without \
+         D3DTSS_TEXCOORDINDEX and the texture matrix. WARP alone judges them.",
+    ),
+    Exception::new(
+        "highlight-above-one",
+        Reach::Nothing,
+        "A normal longer than one can give a large highlight. The reference rasterizer \
+         drops it from some size on.",
+    ),
+    Exception::new(
+        "matrix-outside-the-palette",
+        Reach::Nothing,
+        "WARP has nine matrices for an indexed vertex, D3D9 names up to 256, and the \
+         project has room for more than WARP.",
     ),
 ];
 
