@@ -21,7 +21,7 @@
 use mtld3d_core::{
     build_index::BuildIndex,
     draw_data::{FixedPsSource, FixedVsSource, ProgrammablePsSource, ProgrammableVsSource},
-    dxso::{FfPsKey, FfVsKey, VariantKey, VsSamplerKinds},
+    dxso::{FfPsKey, FfVsKey, VariantKey, VsSamplerKinds, air},
     ids::ProgramId,
 };
 use mtld3d_shared::MetalHandle;
@@ -471,6 +471,7 @@ fn refill_ps(slot: &mut Option<CanonicalPs>, record: &FixedPsSource, address: us
     } else {
         let key = record.key.canonical();
         let (sampled_stage_mask, constant_rows) = (key.sampled_stage_mask(), key.constant_rows());
+        let limits_colors = air::limits_colors(&key);
         *slot = Some(CanonicalPs {
             record: address,
             raw: record.key.clone(),
@@ -478,8 +479,9 @@ fn refill_ps(slot: &mut Option<CanonicalPs>, record: &FixedPsSource, address: us
                 key,
                 sampled_stage_mask,
                 constant_rows,
+                limits_colors,
                 bump_env: record.bump_env,
-                reserved: [0; 2],
+                reserved: [0; 1],
             },
         });
     }
@@ -531,9 +533,9 @@ fn ps_record(source: PsSourceView<'_>) -> usize {
 fn variant_words(variant: &VariantKey) -> [u64; 3] {
     let VariantKey {
         alpha_func,
-        fog_mode,
         fog_table_mode,
         linked_input_mask,
+        tt_projected_mask,
         depth_sampler_mask,
         depth_fetch_mask,
         fetch4_mask,
@@ -542,16 +544,15 @@ fn variant_words(variant: &VariantKey) -> [u64; 3] {
         volume_sampler_mask,
         cube_sampler_mask,
         point_filter_mask,
-        tt_projected_mask,
         color_out_mask,
         sample_mask,
         flags,
     } = variant;
     [
         u64::from(*alpha_func)
-            | u64::from(*fog_mode) << 8
-            | u64::from(*fog_table_mode) << 16
-            | u64::from(*linked_input_mask) << 24
+            | u64::from(*fog_table_mode) << 8
+            | u64::from(*linked_input_mask) << 16
+            | u64::from(*tt_projected_mask) << 24
             | u64::from(*depth_sampler_mask) << 32
             | u64::from(*depth_fetch_mask) << 48,
         u64::from(*fetch4_mask)
@@ -560,10 +561,9 @@ fn variant_words(variant: &VariantKey) -> [u64; 3] {
             | u64::from(*volume_sampler_mask) << 48,
         u64::from(*cube_sampler_mask)
             | u64::from(*point_filter_mask) << 16
-            | u64::from(*tt_projected_mask) << 32
-            | u64::from(*color_out_mask) << 40
-            | u64::from(*sample_mask) << 48
-            | u64::from(flags.bits()) << 56,
+            | u64::from(*color_out_mask) << 32
+            | u64::from(*sample_mask) << 40
+            | u64::from(flags.bits()) << 48,
     ]
 }
 

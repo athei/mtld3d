@@ -58,7 +58,9 @@ impl Semantic {
         ((self.usage as u8) << 4) | self.index
     }
 
-    const fn from_code(code: u8) -> Self {
+    /// The semantic of a code; every usage past the last one is the last one.
+    #[must_use]
+    pub const fn from_code(code: u8) -> Self {
         let usage = match code >> 4 {
             0 => DeclUsage::Position,
             1 => DeclUsage::BlendWeight,
@@ -124,11 +126,22 @@ impl Semantic {
         )
     }
 
-    /// The `Varyings` member carrying the semantic, `<usage><index>` but for `position` and `fog`.
-    fn member(self) -> String {
-        let name = match self.usage {
-            DeclUsage::Position if self.index == 0 => return "position".to_owned(),
-            DeclUsage::Fog if self.index == 0 => return "fog".to_owned(),
+    /// The usage.
+    #[must_use]
+    pub const fn usage(self) -> DeclUsage {
+        self.usage
+    }
+
+    /// The usage index, below sixteen.
+    #[must_use]
+    pub const fn index(self) -> u8 {
+        self.index
+    }
+
+    /// The usage as `Varyings` members spell it.
+    #[must_use]
+    pub const fn usage_name(self) -> &'static str {
+        match self.usage {
             DeclUsage::Position => "position",
             DeclUsage::BlendWeight => "blendweight",
             DeclUsage::BlendIndices => "blendindices",
@@ -143,7 +156,17 @@ impl Semantic {
             DeclUsage::Fog => "fog",
             DeclUsage::Depth => "depth",
             DeclUsage::Sample => "sample",
-        };
+        }
+    }
+
+    /// The `Varyings` member carrying the semantic, `<usage><index>` but for `position` and `fog`.
+    fn member(self) -> String {
+        match (self.usage, self.index) {
+            (DeclUsage::Position, 0) => return "position".to_owned(),
+            (DeclUsage::Fog, 0) => return "fog".to_owned(),
+            _ => {}
+        }
+        let name = self.usage_name();
         format!("{name}{}", self.index)
     }
 
@@ -305,6 +328,7 @@ fn elements(program: &DxsoProgram) -> impl Iterator<Item = Element> + '_ {
             usage_index,
             reg,
             mask,
+            ..
         } => Some(Element {
             semantic: Semantic::new(*usage, *usage_index),
             reg: (reg.kind, reg.index),

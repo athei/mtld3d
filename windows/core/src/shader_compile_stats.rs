@@ -6,22 +6,19 @@
 //! other's work into its summary line.
 //!
 //! The `record*` methods count shader keys per bucket and stage with the
-//! busy-compile time of the ones built, pipelines, shared-body hits,
-//! libraries built ahead of any draw, and draws skipped per cause, all from
-//! the cold path of the encoder's own builds. `poll_drain()` runs once per
-//! frame and answers with
-//! a `Snapshot` once nothing has been recorded for one second, which is when
-//! the encoder emits its `shaders: N compiled in Tms (…)` info line. A burst
-//! that only builds pipelines or only skips draws prints too. The wall-clock
-//! source stays with the caller (`rdtsc()` + `secs_to_cycles(1)`) so this
-//! module is plain fields and pure functions: no thread, no mutex, no
-//! atomics, no `OnceLock`.
+//! busy-compile time of the ones built, pipelines with theirs, shared-body
+//! hits, libraries built ahead of any draw, and draws skipped per cause, all
+//! from the cold path of the encoder's own builds. `poll_drain()` runs once
+//! per frame and answers with a `Snapshot` once nothing has been recorded for
+//! one second, which is when the encoder emits its
+//! `shaders: N compiled in Tms (…)` info line. A burst that only builds
+//! pipelines or only skips draws prints too. The wall-clock source stays
+//! with the caller (`rdtsc()` + `secs_to_cycles(1)`) so this module is plain
+//! fields and pure functions: no thread, no mutex, no atomics, no `OnceLock`.
 
 use std::{fmt::Write as _, time::Duration};
 
 use mtld3d_shared::shader_create::ShaderStage;
-
-use super::LOG_TARGET;
 
 const BUCKET_COUNT: usize = 4;
 const STAGE_COUNT: usize = 2;
@@ -41,27 +38,6 @@ pub enum CompileBucket {
 }
 
 impl CompileBucket {
-    /// Map a DXSO shader-model major version to its bucket.
-    ///
-    /// Valid majors are 1, 2, 3 — anything else is DX10+ territory and
-    /// should never reach a d3d9 caller; out-of-range values return
-    /// `None` after a one-shot warn so the count stays exact.
-    pub fn from_sm_major(major: u8) -> Option<Self> {
-        match major {
-            1 => Some(Self::Sm1),
-            2 => Some(Self::Sm2),
-            3 => Some(Self::Sm3),
-            other => {
-                mtld3d_shared::log_once_warn_by!(
-                    target: LOG_TARGET,
-                    key: u64::from(other),
-                    "shader_compile_stats: unrecognised SM major {other} → not counted"
-                );
-                None
-            }
-        }
-    }
-
     const fn index(self) -> usize {
         match self {
             Self::Ff => 0,
@@ -149,15 +125,13 @@ impl CompileStats {
     /// Three adds and no allocation, on the cold path of a shader resolution
     /// that just compiled.
     pub fn record(&mut self, bucket: CompileBucket, stage: &ShaderStage, elapsed: Duration) {
-        // u128 nanos → u64: saturates at ~584 years; single compile fits trivially.
-        let ns = u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX);
-        self.pending.add_library(bucket, stage, ns);
+        self.pending.add_library(bucket, stage, nanos(elapsed));
         self.note_event();
     }
 
-    /// Count one render pipeline built, primary or no-color sibling.
-    pub const fn record_pipeline(&mut self) {
-        self.pending.add_pipelines(1);
+    /// Count one render pipeline built in `elapsed`, primary or no-color sibling.
+    pub fn record_pipeline(&mut self, elapsed: Duration) {
+        self.pending.add_pipelines(1, nanos(elapsed));
         self.note_event();
     }
 
@@ -173,6 +147,18 @@ impl CompileStats {
     /// Count one library a worker built while no draw waited for it.
     pub const fn record_async_compile(&mut self) {
         self.pending.compiled_async = self.pending.compiled_async.saturating_add(1);
+        self.note_event();
+    }
+
+    /// Count one shader key whose AIR was refused and that got an MSL library.
+    pub const fn record_shader_fallback(&mut self) {
+        self.pending.add_shader_fallback();
+        self.note_event();
+    }
+
+    /// Count one pipeline whose AIR functions were refused and that was built from MSL.
+    pub const fn record_pipeline_fallback(&mut self) {
+        self.pending.add_pipeline_fallback();
         self.note_event();
     }
 
@@ -211,8 +197,18 @@ pub struct Snapshot {
     library_ns: [[u64; STAGE_COUNT]; BUCKET_COUNT],
     /// Render pipelines built, primaries and no-color siblings alike.
     pipelines: u32,
+    /// The build time of the pipelines counted, summed over the threads that built them.
+    ///
+    /// Not wall time: builds that ran at once each count in full. With AIR
+    /// nearly all of a shader's cost is here, since Metal compiles it to GPU
+    /// code when it creates the pipeline. After a refusal of AIR the refused
+    /// attempt, the MSL libraries and the second attempt are all included.
+    pipeline_ns: u64,
     /// Shader keys served by a library already built from the same body.
     shared: u32,
+    /// Shader keys and pipelines built from MSL because their AIR was refused.
+    shader_fallbacks: u32,
+    pipeline_fallbacks: u32,
     /// Libraries a worker built while no draw waited for them.
     compiled_async: u32,
     /// Draws left out of their frame, per [`SkipCause`].
@@ -232,7 +228,10 @@ impl Snapshot {
             libraries: [[0; STAGE_COUNT]; BUCKET_COUNT],
             library_ns: [[0; STAGE_COUNT]; BUCKET_COUNT],
             pipelines: 0,
+            pipeline_ns: 0,
             shared: 0,
+            shader_fallbacks: 0,
+            pipeline_fallbacks: 0,
             compiled_async: 0,
             skipped: [0; SkipCause::COUNT],
         }
@@ -252,9 +251,20 @@ impl Snapshot {
         self.shared = self.shared.saturating_add(1);
     }
 
-    /// Count `count` render pipelines built.
-    pub const fn add_pipelines(&mut self, count: u32) {
+    /// Count one shader key whose AIR was refused and that got an MSL library.
+    pub const fn add_shader_fallback(&mut self) {
+        self.shader_fallbacks = self.shader_fallbacks.saturating_add(1);
+    }
+
+    /// Count one pipeline whose AIR functions were refused and that was built from MSL.
+    pub const fn add_pipeline_fallback(&mut self) {
+        self.pipeline_fallbacks = self.pipeline_fallbacks.saturating_add(1);
+    }
+
+    /// Count `count` render pipelines built in `ns` nanoseconds together.
+    pub const fn add_pipelines(&mut self, count: u32, ns: u64) {
         self.pipelines = self.pipelines.saturating_add(count);
+        self.pipeline_ns = self.pipeline_ns.saturating_add(ns);
     }
 
     /// Shader keys that got a library, over every bucket and stage: the `N` the line opens with.
@@ -319,8 +329,8 @@ impl BurstTracker {
 ///
 /// `verb` is what happened to the libraries (`compiled`, `pre-warmed`),
 /// `total` how many shader keys the device holds a library for and `bodies`
-/// how many libraries the device's body table holds, collision builds
-/// included (`BodyTable::ready_count`). The asynchronous
+/// how many libraries those keys use, collision builds included. A library
+/// only the fallback of a pipeline uses is in neither. The asynchronous
 /// tail, `, N compiled async, M draws skipped (L library, P pipeline)`,
 /// follows only when either count is nonzero.
 #[must_use]
@@ -337,9 +347,21 @@ pub fn format_summary(snap: &Snapshot, verb: &str, total: u32, bodies: u32) -> S
         let ps = row[stage_index(&ShaderStage::Pixel)];
         let _ = write!(out, "{}: {vs:>3} VS {ps:>3} PS, ", bucket.label());
     }
-    let _ = write!(out, "{:>4} pipelines, ", snap.pipelines);
+    let pipeline_ms = snap.pipeline_ns / 1_000_000;
+    let _ = write!(
+        out,
+        "{:>4} pipelines in {pipeline_ms:>4}ms, ",
+        snap.pipelines
+    );
     if snap.shared != 0 {
         let _ = write!(out, "{} shaders shared a library, ", snap.shared);
+    }
+    if snap.shader_fallbacks != 0 || snap.pipeline_fallbacks != 0 {
+        let _ = write!(
+            out,
+            "{} shaders and {} pipelines from MSL after a refusal of AIR, ",
+            snap.shader_fallbacks, snap.pipeline_fallbacks
+        );
     }
     let _ = write!(out, "{total:>5} shaders total, {bodies:>5} bodies)");
     let skipped: u32 = snap.skipped.iter().sum();
@@ -358,6 +380,11 @@ pub fn format_summary(snap: &Snapshot, verb: &str, total: u32, bodies: u32) -> S
         out.push(')');
     }
     out
+}
+
+/// `elapsed` in nanoseconds, saturating after some 584 years.
+fn nanos(elapsed: Duration) -> u64 {
+    u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX)
 }
 
 /// The per-stage column of a library counter.

@@ -36,15 +36,15 @@
 //! and each is measured beside a private executable that only clears and
 //! presents, so the prewarm of that cache is the work, and reported as
 //! `cold_start_<name>`. A corpus whose header names another
-//! format or schema than the layer's is one the layer would wipe: it is
-//! skipped, and the `cold_start` report says so.
+//! format than the layer's is one the layer would wipe: it is skipped, and
+//! the `cold_start` report says so.
 //!
 //! The layer under test need not be the build of this binary: `make
 //! bench-ab` runs the candidate's binary against the base's layer too. So
-//! the format and schema a cache is judged by are the layer's, read from
-//! the header of the synthetic cache, which the priming process's layer
-//! wrote into an empty directory. The stored and appended record counts
-//! need this binary's reader, which decodes only its own schema, so a
+//! the format a cache is judged by is the layer's, read from the header of
+//! the synthetic cache, which the priming process's layer wrote into an
+//! empty directory. The stored and appended record counts
+//! need this binary's reader, which decodes only its own format, so a
 //! layer that writes another one gets its timings, its prewarm counts and
 //! its cache size reported without those counts, and the report says why.
 
@@ -598,10 +598,6 @@ impl Sandbox {
         if warm_up.log.contains("shader_cache: compacted ") {
             notes.push_str("; the untimed process compacted the cache");
         }
-        let regenerated = warm_up.log.contains("shader_cache: regenerated ");
-        if regenerated {
-            notes.push_str("; the untimed process regenerated stale MSL");
-        }
         fs::copy(&self.cache, &self.snapshot).map_err(|error| format!("no cache left: {error}"))?;
         let counts = Counts::of(&self.snapshot, layer)?;
         match &counts {
@@ -621,7 +617,6 @@ impl Sandbox {
         Ok(Settled {
             counts,
             bytes,
-            regenerated,
             notes,
         })
     }
@@ -658,16 +653,14 @@ impl Sandbox {
 
 /// The settled cache every measured process starts from.
 struct Settled {
-    /// Its records, when this binary's reader decodes the layer's schema.
+    /// Its records, when this binary's reader decodes the layer's format.
     counts: Option<Counts>,
     bytes: u64,
-    /// Whether the untimed process regenerated MSL an older emitter wrote.
-    regenerated: bool,
     /// What the untimed process did to the cache, for the report.
     notes: String,
 }
 
-/// Validated stored records, independent of the reporting executable's emitter.
+/// Validated stored records.
 struct Counts {
     shaders: usize,
     ff_shaders: usize,
@@ -680,7 +673,7 @@ impl Counts {
     /// Load the cache at `path`, which has to carry the header `layer`.
     ///
     /// `None` when that header is not this binary's own, whose reader
-    /// decodes the records of its own schema only.
+    /// decodes the records of its own format only.
     ///
     /// # Errors
     /// Names what the file is when it is not a current cache of the layer.
@@ -930,10 +923,10 @@ fn corpus_files() -> Vec<(String, PathBuf)> {
     files
 }
 
-/// Whether the cache at `path` is of the format and schema `layer`, the layer's.
+/// Whether the cache at `path` is of the format `layer`, the layer's.
 ///
 /// # Errors
-/// Names the versions the file carries when the layer would wipe it.
+/// Names the version the file carries when the layer would wipe it.
 fn compatible(path: &Path, layer: &CacheHeader) -> Result<(), String> {
     let header = header_of(path)?;
     if header == *layer {
@@ -943,7 +936,7 @@ fn compatible(path: &Path, layer: &CacheHeader) -> Result<(), String> {
     }
 }
 
-/// The format and schema the cache at `path` carries.
+/// The format the cache at `path` carries.
 ///
 /// # Errors
 /// Names what the file is when it has no shader cache header.
@@ -951,7 +944,7 @@ fn header_of(path: &Path) -> Result<CacheHeader, String> {
     header_in(&fs::read(path).map_err(|error| format!("unreadable: {error}"))?)
 }
 
-/// The format and schema the cache `bytes` carry.
+/// The format the cache `bytes` carry.
 ///
 /// # Errors
 /// Says so when the bytes do not start with a shader cache header.
@@ -962,11 +955,8 @@ fn header_in(bytes: &[u8]) -> Result<CacheHeader, String> {
 /// A cache of `header` set against `versions`, which `whose` names ("the layer writes").
 fn version_note(header: &CacheHeader, whose: &str, versions: &CacheHeader) -> String {
     format!(
-        "cache format {} schema {}, {whose} format {} schema {}",
-        header.format_version,
-        header.shader_schema_version,
-        versions.format_version,
-        versions.shader_schema_version,
+        "cache format {}, {whose} format {}",
+        header.format_version, versions.format_version,
     )
 }
 
@@ -1120,12 +1110,6 @@ fn report(name: &str, shape: &str, measured: &Measured, kind: &Kind) {
         Kind::Corpus => {
             // Tells a comparison that a build unable to read the cache lacks this file.
             metrics.meta("corpus", name.strip_prefix("cold_start_").unwrap_or(name));
-            metrics.metric(
-                "corpus.regenerated",
-                Value::Count(u64::from(settled.regenerated)),
-                Direction::Lower,
-                Class::Info,
-            );
         }
     }
     write_report(&metrics, &log, &body);

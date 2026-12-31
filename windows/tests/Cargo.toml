@@ -37,8 +37,6 @@ objc2-core-foundation = { workspace = true }
 # `SNMALLOC_LOCAL_CACHE_BYTES` so the threshold is not written down twice, and
 # with `disk-cache` for the shader-cache reader and writer the e2e cache tests use.
 [dev-dependencies]
-zstd = { workspace = true }
-xxhash-rust = { workspace = true }
 mtld3d-core = { workspace = true, features = ["disk-cache"] }
 snmalloc-rs = { workspace = true }
 

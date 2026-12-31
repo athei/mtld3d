@@ -36,7 +36,7 @@ and no game breaks, speed wins. Those trades are listed in
   for a frame or two instead of waited for, so the game does not stutter.
   Asynchronous compilation is on by default. Turned off, those draws wait
   with the rest.
-- **Shader cache.** On by default. Translated shaders and pipelines are kept
+- **Shader cache.** On by default. Shaders and pipelines are recorded
   in a file, next to the game unless `shaderCache.dir` names another
   directory, and built again before the first frame of the next launch, so
   combinations seen before do not compile during play. Turned off, every

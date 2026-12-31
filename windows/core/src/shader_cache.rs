@@ -2,16 +2,17 @@
 //!
 //! The file sits next to the host EXE, or in the directory `shaderCache.dir` names.
 //!
-//! Each shader key that gets a library, and each render pipeline built,
-//! appends one *Single* chunk. Records whose MSL is the same text, one body,
-//! stay one record per key. The startup prewarm thread recreates the recorded
-//! objects, one library per body, and atomically compacts the file into one
-//! *Bundle* chunk when needed.
+//! A shader record holds what the shader is emitted from, never emitted
+//! code: the DXSO tokens with the inputs of the draw, or the fixed-function
+//! key. Each shader key that gets a library, and each render pipeline built,
+//! appends one *Single* chunk. The startup prewarm thread emits the shaders,
+//! recreates the recorded objects, one library per distinct body, and
+//! atomically compacts the file into one *Bundle* chunk when needed.
 //!
 //! ## File layout ([`CACHE_FORMAT_VERSION`])
 //!
 //! ```text
-//! [file header  16B]  MTLD3DSH | format u32 LE | shader/translation schema u32 LE
+//! [file header  12B]  MTLD3DSH | format u32 LE
 //! [chunk]*
 //! ```
 //!
@@ -23,12 +24,10 @@
 //! ```
 //!
 //! * `kind` ∈ `0..=7` (`CachedKind`) → **Single** chunk. Frame decompresses to
-//!   an emitter fingerprint (u64 LE), a source-present byte, optional DXSO
-//!   and specialization inputs, then UTF-8 MSL. `key` is the `disk_key`.
-//!   Stale programmable MSL is regenerated; stale source-less records are dropped.
-//! * `kind == RECORD_KIND_PIPELINE` (`0xFE`) → **Single** pipeline recipe.
-//!   The recipe contains stable shader references and explicit logical fields,
-//!   never runtime handles or Rust struct memory.
+//!   the tagged fields of a [`CacheEntry`]; `key` is its [`CacheEntry::key`].
+//! * `kind == RECORD_KIND_PIPELINE` (`0xFE`) → **Single** pipeline recipe, the
+//!   tagged fields of a [`PipelineRecipe`]. It names its two shaders by kind
+//!   and key and holds no runtime handle.
 //! * `kind == RECORD_KIND_BUNDLE` (`0xFF`) → **Bundle** chunk. Frame
 //!   decompresses to a concatenation of plain records
 //!   (`[1B kind|3B _pad|8B key|4B body_len][body]`, repeated). No inner
@@ -38,11 +37,21 @@
 //!   length may be corrupt. This mechanism already covers the
 //!   frame body, so zstd's own per-frame checksum is left off as redundant.
 //!
+//! ## What a change to a record costs
+//!
+//! The fields of a record have permanent tags ([`crate::tagged`]), and one at
+//! its default is not stored. A key type that gains a field keeps every
+//! record and every key; a record with a tag this build does not know is
+//! dropped alone, and with it the recipes that name it. Nothing in the file
+//! depends on the emitter, so a change to it needs no edit here. Only a
+//! change to the layout above moves [`CACHE_FORMAT_VERSION`], which wipes the
+//! file.
+//!
 //! Robustness comes from the plaintext `frame_len` prefix plus the xxh3:
 //! torn writes (frame runs past EOF) ⇒ `break`; xxh3 mismatch ⇒ `break`;
-//! decompress failure or bad UTF-8 ⇒ skip; unknown `kind` ⇒ skip via
+//! decompress failure or an unreadable record ⇒ skip; unknown `kind` ⇒ skip via
 //! `frame_len` (forward-compat hook); a file header found where a chunk
-//! header belongs ⇒ skip its 16 bytes.
+//! header belongs ⇒ skip its bytes.
 //!
 //! This module owns the binary format and the creation of the file that
 //! holds it, both pure-Rust and host-testable. It is built only with the
@@ -61,323 +70,20 @@ use std::{
     time::Duration,
 };
 
-use mtld3d_shared::{
-    MetalHandle, VertexAttrDesc,
-    mtl::{PixelFormat, VERTEX_ATTRIBUTE_SLOTS, VertexFormat, VertexStepFunction},
-};
-use mtld3d_types::MAX_STREAMS;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 use xxhash_rust::xxh3::Xxh3;
 
-use crate::{
-    pipeline_state::{
-        ExtraColorAttachments, PipelineAttachFlags, PipelineRsBits, PipelineRsFlags,
-        PipelineSnapshot, StreamLayout,
-    },
-    shader_key::CachedKind,
-};
+use crate::shader_key::CachedKind;
 
+mod entry;
 mod inventory;
-mod source;
+mod recipe;
 
-/// Bumped for incompatible shader keys or pipeline-translation semantics.
-///
-/// A cache file with a different schema is wiped and rebuilt from scratch.
-/// Pipeline recipes share this schema because unchanged recipe bytes can
-/// describe different Metal state after a translation-rule change.
-///
-/// `14` adds `VariantKey::depth_sampler_mask` to the PS variant tuple
-/// (sampleable shadow-map support). Pre-existing PS records hash with
-/// the old key shape and would mis-resolve once the new emitter starts
-/// producing `depth2d<float>` bindings, so the cache must be wiped.
-///
-/// `15` switches depth-bound sampler call sites from `sample()` to
-/// `sample_compare()` (D3D9 hardware-shadow PCF). The MSL text differs
-/// for every PS with `depth_sampler_mask != 0`, so the cache must be
-/// wiped again.
-///
-/// `16` `saturate`s the `sample_compare` reference to `[0, 1]`. Apple Silicon
-/// promotes every depth format to `Depth32Float`, which — unlike the D24
-/// UNORM the game authored for — does not clamp the comparison reference;
-/// the emitted MSL gains a `saturate(...)` for every depth-bound tap.
-///
-/// `17` switches the on-disk format to zstd-compressed chunks with a
-/// per-chunk xxh3 checksum (Single chunks for appends, one Bundle chunk
-/// for the post-pre-warm compacted form). Pre-existing v16 files are
-/// plaintext and unparseable under v17, so the schema-mismatch path wipes
-/// them.
-///
-/// `21` moves the FF VS fog params from `vs_c[54]` to `vs_c[8]` (shifting
-/// material rows 8..13 → 9..14 and per-light rows 14..53 → 15..54) and
-/// replaces the per-slot `light_types: [u8; 8]` on `FfVsKey` with the
-/// `light_active_mask` + `light_directional_mask` pair. Emitted MSL +
-/// key bytes both change; old-version entries are unreusable.
-///
-/// `22` FF PS emits `depth2d<float>` + `sample_compare` for depth-format
-/// sampler slots (`depth_sampler_mask`), matching the programmable PS path.
-///
-/// `23` FF PS honors the `D3DTA_ALPHAREPLICATE` / `D3DTA_COMPLEMENT` texture-arg
-/// modifiers (previously dropped) and emits `D3DTOP_DOTPRODUCT3`. The MSL text
-/// differs for any stage using those, so pre-`23` records must be wiped.
-///
-/// `24` adds `FfPsKey::specular_add` (the D3D9 end-of-cascade specular add)
-/// and `D3DTA_SPECULAR` resolution, and the FF VS passes a declared vertex
-/// COLOR1 through `color1` on the unlit/XYZRHW paths (previously hardwired
-/// to zero). Key bytes and MSL text both change.
-///
-/// `25` grows the FF VS per-light constant stride from 5 to 6 rows (the new
-/// `+5` row carries the light's specular color, replacing the previous
-/// lightDiffuse weighting of the specular term), shifting the texture-
-/// transform block 55→63 and the blend palette 87→95. MSL text changes for
-/// every lit/TT/blend key; key bytes are unchanged.
-///
-/// `26` adds `FfVsKey::light_spot_mask` and the spot cone factor (SPOT
-/// previously collapsed to DIRECTIONAL): the emitter gains the rho/penumbra
-/// block, and the pack side carries spot scale/offset in the ambient and
-/// specular rows' .w lanes. Key bytes and MSL text both change.
-///
-/// `27` adds `FfVsFlags::LOCAL_VIEWER` (`D3DRS_LOCALVIEWER`): the specular
-/// view vector becomes the constant infinite-viewer direction when the RS
-/// is FALSE instead of always `normalize(-posEye)`. Key bytes and MSL text
-/// both change for lit + specular keys.
-///
-/// `28` the unlit FF VS defaults a missing COLOR0 stream to opaque white
-/// (the D3D9 missing-DIFFUSE default) instead of the material diffuse
-/// constant. MSL text changes for unlit keys without COLOR0.
-///
-/// `29` the programmable VS emitter default-initialises out.color0 to opaque
-/// white and out.color1 to black, so a shader that omits oD0/oD1 yields the
-/// D3D9 spec defaults instead of undefined varyings.
-///
-/// `30` the FF VS vertex-blend implicit last-weight contribution reads the
-/// world-matrix palette at row 95 (was 87, off by 8 rows / 2 bones), matching
-/// the explicit-weight loop and the encoder upload base.
-///
-/// `31` the FF VS texture-coordinate transform is rewritten to the D3D9
-/// fixed-function rule: dimension-aware input masking (unbacked components
-/// fill 0, not 1), `D3DTTFF_COUNT2..4` expand-and-matrix-multiply with
-/// component-count masking, `COUNT1`/`DISABLE`/garbage pass through
-/// untransformed, `PROJECTED` stashes the projective divisor in `.w`, and
-/// `CAMERASPACENORMAL` texgen uses the un-normalized eye-space normal.
-///
-/// `32` the FF PS applies the `D3DTTFF_PROJECTED` projective divide — for a
-/// projected stage it samples at `texcoord.xy / texcoord.w` (origin when
-/// `.w == 0`) instead of `texcoord.xy`.
-///
-/// `33` SM1 pixel shaders route `r0` to the colour output — `ps_1_x` has no
-/// `D3DSPR_COLOROUT` register, so the final pixel colour is whatever the shader
-/// left in `r0`; previously such shaders returned the `oC0` float4(0.0) default.
-///
-/// `34` FF lighting runs without a vertex normal — emissive and ambient (global
-/// and per-light) are normal-independent, so a lit draw with no normal now
-/// emits them instead of skipping lighting entirely. Only the per-light N·L
-/// diffuse/specular terms are gated on the normal.
-///
-/// `35` `texdepth` (`ps_1_4`) emits the D3D9 reference formula
-/// `saturate(r.x / min(r.y, 1.0))` (divisor clamped to 1.0, no `r.y == 0`
-/// special-case) instead of the previous guarded `r.x / r.y`.
-///
-/// `36` relative constant addressing (`c[a0 + N]`) overlays `def`-declared
-/// constants via a lookup helper instead of reading the uniform buffer alone —
-/// a `def`'d register the app never uploaded previously read zero.
-///
-/// `37` `texldp` (`D3DSI_TEXLD_PROJECT`) divides the SM2+ `texld` coordinate by
-/// its `.w` before sampling; the modifier was previously dropped so a projected
-/// sample collapsed to the unprojected one.
-///
-/// `38` `cnd` honours the shader version and `D3DSI_COISSUE`: `ps_1_4` compares
-/// per component, and a co-issued non-alpha `ps_1_1`..`1_3` `cnd` selects src1
-/// unconditionally (previously every `cnd` ran the scalar `.x > 0.5` compare).
-///
-/// `39` the Varyings struct gains a `position1` user varying so a secondary
-/// POSITION semantic (`dcl_positionN`, N>=1) survives VS→PS instead of
-/// clobbering the clip-space `[[position]]`. Shifts every later varying's
-/// positional index, so VS and PS MSL both change.
-///
-/// `40` fog enabled with both vertex and table fog modes `D3DFOG_NONE` takes
-/// the per-vertex fog factor from the specular (COLOR1) alpha (`fog_mode` 4)
-/// rather than disabling fog.
-///
-/// `41` `nrm` scales all written components by 1/length(src.xyz) (was a
-/// hardcoded `w = 1.0`); SM1/SM2 VS epilogue saturates the colour outputs
-/// (oD0/oD1) to `[0, 1]` like fixed-function, SM3 unchanged.
-///
-/// `42` FF PS "invalid op" rewrite: a texture stage with no bound texture whose
-/// colour/alpha op consumes a `D3DTA_TEXTURE` arg now resolves to
-/// SELECTARG1(CURRENT) (was opaque white), per the D3D9 spec.
-///
-/// `43` raw-depth-fetch samplers: INTZ/DF24/DF16 (`depth_fetch_mask`) read the
-/// raw stored depth via `.sample()` instead of `sample_compare` (the implicit
-/// depth formats stay comparison shadow samplers).
-///
-/// `46` `ps_1_x` float-constant clamp: `def` constants and `cN`/`ps_c[N]` reads
-/// in a `ps_1_x` shader clamp to `[-1, 1]` (fixed-point hardware range).
-///
-/// `50` FF eye normal uses the inverse-transpose of the `WorldView` 3×3 (the
-/// D3D9 normal matrix, computed inline via the cofactor form) instead of the
-/// plain WV, and renormalizes only when `D3DRS_NORMALIZENORMALS` is set (new
-/// `FfVsFlags::NORMALIZE_NORMALS` key bit). The per-light diffuse N·L clamps to
-/// `[0, 1]`. MSL text + key bytes change for lit FF keys.
-///
-/// `51` `ps_1_x` `texbem`/`texbeml` applies the `D3DTTFF_PROJECTED` divide to
-/// the base texcoord (`tN.xy / tN.w`) before perturbing, matching the plain
-/// `tex`/`texld` path — a projected bump stage previously sampled the
-/// un-divided coordinate.
-///
-/// `52` FF eye-normal cofactor fix: the normal matrix is built from the WV
-/// columns (`vs_c[i].xyz`) instead of the transposed components
-/// (`vs_c[0].x, vs_c[1].x, …`). Schema `50` fed the columns, which transposed
-/// the matrix and applied the *inverse* rotation to the normal — lighting swam
-/// as the camera turned. A diagonal-scale world matrix is unaffected by the
-/// transpose; MSL text changes for lit FF keys with a normal.
-///
-/// `53` adds `VariantKey::volume_sampler_mask` (FF PS declares
-/// `texture3d<float>` + samples `.xyz` for slots bound to a volume texture).
-/// The `VariantKey` hash shape changes, so every PS disk key moves.
-///
-/// `54` D3D9 fog overhaul: programmable VS gains the
-/// no-oFog specular-alpha fallback (`out.fog = float4(out.color1.w)` — VS MSL
-/// changes for every non-fog-writing shader); per-pixel TABLE fog lands
-/// (`VariantKey::{fog_table_mode, fog_source_w}` — hash shape changes); the
-/// PS slot-13 fog binding grows from a single `&fog_color` row to the
-/// two-row `*fog_data` (colour + start/end/density/depth-bias), changing the
-/// MSL of every fogged PS; and the shared `Varyings` struct gains the
-/// `fog_z [[center_no_perspective]]` NDC-depth field (the table-fog Z
-/// source), changing the MSL of EVERY shader.
-///
-/// `55` adds `VariantKey::cube_sampler_mask`, which changes fixed-function
-/// pixel-shader keys and emits `texturecube<float>` bindings with `.xyz`
-/// coordinates.
-///
-/// `56` adds the `pos_fixup.z`-selected depth clamp to the FF XYZRHW vertex
-/// epilogue (the D3D9 depth-clamp rule, previously `MTLDepthClipMode::Clamp`
-/// on the encoder), changing the MSL of every FF RHW vertex shader.
-///
-/// `57` adds `VariantKey::color_out_mask` (multiple render targets): the
-/// programmable PS declares `oC0..oC3` locals and returns a `PsOut` struct
-/// with one `[[color(i)]]` member per exported target, changing the key hash
-/// of every pixel shader and the MSL of any that writes `oC1` or above.
-///
-/// `59` derives the lit FF vertex shader's normal matrix from the full 4x4
-/// inverse of the world-view matrix (a projective fourth column changes the
-/// normal), changing the MSL of every lit FF vertex shader with a normal.
-///
-/// `60` point size and point sprites: every vertex shader declares the
-/// per-draw `VsDraw` uniform and clamps `[[point_size]]` from it (the FF VS
-/// also reads a PSIZE attribute and applies `D3DRS_POINTSCALE*`), and
-/// `VariantFlags::POINT_SPRITE` makes a pixel shader take `[[point_coord]]`,
-/// changing the MSL of every vertex shader and the PS key hash shape.
-///
-/// `61` user clip planes: `VsDraw` grows the inverse view and six planes, the
-/// vertex shaders emit `[[clip_distance]]` lanes keyed on the enabled-plane
-/// count (a new `FfVsKey` field and a new programmable-VS disk-key input),
-/// changing every vertex shader's MSL and both VS key hash shapes.
-///
-/// `62` vertex texture fetch: a `vs_3_0` shader declaring samplers gains
-/// `[[texture(n)]]` / `[[sampler(n)]]` vertex-function arguments read via
-/// `texldl`, changing the MSL of every such vertex shader.
-///
-/// `63` point size converts to render pixels: the vertex epilogue multiplies
-/// the `POINTSIZE_MIN/MAX`-clamped size by `pos_fixup.w` (render pixels per
-/// logical pixel) and the fixed-function attenuation divides the same lane
-/// back out of the viewport height, changing the MSL of every vertex shader.
-///
-/// `64` sampler LOD bias: `VariantFlags::LOD_BIAS` gives a pixel shader a
-/// per-slot bias uniform and puts `bias(...)` on every implicit-LOD sample,
-/// changing the MSL of both pixel-shader emitters and the PS key hash shape.
-///
-/// `65` `D3DRS_MULTISAMPLEMASK`: a pixel shader drawing into a maskable
-/// multisampled render target under a narrowed mask returns a struct with a
-/// `[[sample_mask]]` member, which is a new PS variant bit and new MSL for
-/// both the fixed-function and the programmable emitter.
-///
-/// `66` types a programmable pixel shader's sampler slots from the texture
-/// bound to each slot (`VariantKey::{volume_sampler_mask, cube_sampler_mask}`)
-/// instead of from its `dcl_<dim>`, so the `[[texture(n)]]` argument type and
-/// the coordinate swizzle of any shader whose declaration disagrees with the
-/// binding change.
-///
-/// `67` does the same for the four vertex texture fetch slots: a `vs_3_0` slot
-/// bound to a volume or cube texture emits `texture3d<float>` /
-/// `texturecube<float>` and a `.xyz` coordinate whatever its `dcl_<dim>` said,
-/// which is new MSL and a new programmable-VS disk-key input.
-///
-/// `68` preserves the `texldb` instruction control and adds the coordinate's
-/// `.w` to any sampler-state bias in the emitted programmable pixel shader.
-///
-/// `69` lets predicate-based flow control read `p0` through the ordinary
-/// source path and emits `breakp` from that source, changing programmable MSL.
-///
-/// `70` preserves each arithmetic destination component whose corresponding
-/// SM3 predicate component is false, changing programmable shader MSL.
-///
-/// `71` gives `vs_1_1` `expp` its four distinct result components instead of
-/// broadcasting `exp2(src)` into every lane, changing MSL for those shaders.
-///
-/// `72` applies sampler operand swizzles to programmable texture sample results,
-/// changing the MSL of every shader that uses a non-identity sampler swizzle.
-///
-/// `73` applies componentwise predicate selection to `mova` writes of the
-/// integer address register, changing programmable vertex shader MSL.
-///
-/// `74` keys native alpha-to-coverage in the pipeline flags and suppresses
-/// fragment alpha testing while that coverage state is active.
-///
-/// `75` adds Fetch4 gather, alpha-channel and raw DF depth-channel masks.
-///
-/// `76` adds the canonical fixed-function vertex range-fog flag.
-///
-/// `77` adds the fixed-function TEMP register and packed result destination.
-///
-/// `78` turns `pos_fixup` into the `PosFixup` struct and adds the
-/// `D3DRS_DEPTHBIAS` offset to the position epilogue, changing the MSL of
-/// every vertex shader.
-///
-/// `79` links `vs_3_0` outputs to `ps_3_0` inputs by semantic and dcl write
-/// mask: semantics outside the fixed-function set get `Varyings` members of
-/// their own, and the programmable PS variant and its recipe gain
-/// `VariantKey::linked_input_mask`, which moves every PS key hash. It also
-/// fetches a `D3DCOLOR` `BLENDINDICES` element of a fixed-function draw as
-/// unnormalized bytes, changing the vertex descriptor of those pipeline
-/// recipes.
-///
-/// `80` passes a pre-transformed declaration's elements through to a
-/// `ps_3_0` by semantic: `FfVsKey::passthrough` joins the fixed-function
-/// key in the bytes freed by folding its TCI modes and coordinate sets into
-/// one `tci` byte per stage, the pre-transformed FF VS reads those elements
-/// from attributes 15 and up and declares the extra members they feed, and
-/// its pipeline recipes carry those attributes.
-///
-/// `81` adds `VsSamplerKinds::lod_table`, which moves every programmable VS
-/// key hash: a vertex `texldl` on a slot with a texture LOD, a LOD bias or a
-/// finest level reads its row of the vertex LOD table.
-///
-/// `82` adds `VariantKey::point_filter_mask`, which moves every PS key hash
-/// and grows the pixel variant in the recipe by two bytes: a 2D colour sample
-/// on a point-filtered slot moves its coordinate onto D3D's sub-texel grid.
-///
-/// `83` packs `D3DTOP_MULTIPLYADD` and `D3DTOP_LERP`'s ARG0 into the
-/// fixed-function stage key: the upper six bits of `FfStageFlags` and the top
-/// two bits of each ARG2 byte gain a meaning, and a stage with either
-/// operation now emits that operation instead of SELECTARG1.
-///
-/// `84` names every entry point `mtld3d_vs` or `mtld3d_ps` instead of after
-/// its kind and key, so every record's MSL changes and records of one body
-/// hold the same text.
-pub const SHADER_CACHE_SCHEMA_VERSION: u32 = 84;
-
-/// Source-derived identity of MSL emission, independent of persistent DXSO and shader keys.
-pub const SHADER_EMITTER_VERSION: u64 = include!(concat!(env!("OUT_DIR"), "/emitter_version.rs"));
-
-/// On-disk container format.
-///
-/// Separate from [`SHADER_CACHE_SCHEMA_VERSION`] so a translation change can
-/// invalidate shader and pipeline identities without pretending the binary
-/// framing changed.
-/// Version 20 extends the serialized pixel-specialization recipe; version 21
-/// the vertex one, by the `lod_table` byte; version 22 the pixel one again, by
-/// the two `point_filter_mask` bytes.
-pub const CACHE_FORMAT_VERSION: u32 = 22;
+/// Version of the chunk layout, not of the records in it.
+///
+/// A file of another version is wiped. See the module documentation for what
+/// does not need a new one.
+pub const CACHE_FORMAT_VERSION: u32 = 23;
 
 /// File magic.
 ///
@@ -385,21 +91,19 @@ pub const CACHE_FORMAT_VERSION: u32 = 22;
 /// the same name.
 pub const SHADER_CACHE_MAGIC: [u8; 8] = *b"MTLD3DSH";
 
-/// Bytes of `magic | format version | shader schema version`.
-pub const HEADER_LEN: usize = 16;
+/// Bytes of `magic | format version`.
+pub const HEADER_LEN: usize = 12;
 
 /// Bytes of `kind | _pad | key | frame_len | xxh3` before the variable zstd frame body.
 ///
-/// The first 16 bytes are the same `kind|_pad|key|frame_len` layout as
-/// v16's record header (with `frame_len` now counting compressed bytes);
-/// the trailing 8 bytes hold the per-chunk xxh3 checksum added in v17.
+/// The checksum in the last 8 bytes covers the 16 before it and the frame.
 pub const CHUNK_HEADER_LEN: usize = 24;
 
 /// Bytes of `kind | _pad | key | body_len` before an inner plain-record body.
 ///
-/// Such records live inside a Bundle chunk's decompressed payload. Same
-/// layout as v16's whole-file record header — no checksum, since the
-/// outer chunk's xxh3 already covers every byte of the bundle.
+/// Such records live inside a Bundle chunk's decompressed payload. They have
+/// no checksum, since the outer chunk's xxh3 already covers every byte of the
+/// bundle.
 pub const RECORD_HEADER_LEN: usize = 16;
 
 /// Out-of-band chunk-kind discriminator for a **Bundle** chunk.
@@ -424,433 +128,20 @@ const ZSTD_APPEND_LEVEL: i32 = 3;
 /// for a dense long-lived form.
 const ZSTD_BUNDLE_LEVEL: i32 = 19;
 
-pub use inventory::{
-    KeyCount, MslBody, PipelineRule, count_pipeline_keys, count_recipes_by_body, msl_body_id,
-};
-pub use source::ShaderSource;
+pub use entry::CacheEntry;
+pub use inventory::{KeyCount, PipelineRule, count_pipeline_keys, count_recipes_by_body};
+pub use recipe::{PipelineRecipe, ShaderRecordRef};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CacheEntry {
-    pub kind: CachedKind,
-    pub key: u64,
-    pub msl: String,
-    source: Option<ShaderSource>,
-    emitter_version: u64,
-}
-
-impl CacheEntry {
-    #[must_use]
-    pub const fn new(
-        kind: CachedKind,
-        key: u64,
-        msl: String,
-        source: Option<ShaderSource>,
-    ) -> Self {
-        Self {
-            kind,
-            key,
-            msl,
-            source,
-            emitter_version: SHADER_EMITTER_VERSION,
-        }
-    }
-
-    /// The retained DXSO and specialization inputs; `None` for fixed-function records.
-    #[must_use]
-    pub const fn source(&self) -> Option<&ShaderSource> {
-        self.source.as_ref()
-    }
-
-    /// Fingerprint of the emitter that wrote `msl`, [`SHADER_EMITTER_VERSION`] of that build.
-    #[must_use]
-    pub const fn emitter_version(&self) -> u64 {
-        self.emitter_version
-    }
-
-    #[must_use]
-    pub const fn needs_regeneration(&self) -> bool {
-        self.emitter_version != SHADER_EMITTER_VERSION
-    }
-
-    /// Replace stale MSL from retained programmable inputs before compilation.
-    ///
-    /// Returns whether the entry changed and needs persisting. A failed regeneration
-    /// leaves its source and old fingerprint intact so the next launch can retry.
-    ///
-    /// # Errors
-    ///
-    /// Returns a diagnostic for missing DXSO or a parser/emitter failure.
-    pub fn refresh_msl(&mut self) -> Result<bool, String> {
-        if !self.needs_regeneration() {
-            return Ok(false);
-        }
-        let source = self
-            .source
-            .as_ref()
-            .ok_or("stale shader has no retained DXSO")?;
-        let msl = source.emit()?;
-        self.msl = msl;
-        self.emitter_version = SHADER_EMITTER_VERSION;
-        Ok(true)
-    }
-
-    fn encode(&self, out: &mut Vec<u8>) {
-        out.extend_from_slice(&self.emitter_version.to_le_bytes());
-        out.push(u8::from(self.source.is_some()));
-        if let Some(source) = &self.source {
-            source.encode(out);
-        }
-        out.extend_from_slice(self.msl.as_bytes());
-    }
-
-    fn decode(kind: CachedKind, key: u64, bytes: &[u8]) -> Option<Self> {
-        let entry = Self::decode_body(kind, key, bytes);
-        if entry.is_none() {
-            mtld3d_shared::log_once_warn!(
-                target: crate::LOG_TARGET,
-                "shader_cache: discarded malformed shader source record"
-            );
-        }
-        entry
-    }
-
-    fn decode_body(kind: CachedKind, key: u64, bytes: &[u8]) -> Option<Self> {
-        let mut reader = RecipeReader::new(bytes);
-        let emitter_version = reader.u64()?;
-        let source = match reader.u8()? {
-            0 => None,
-            1 if kind.is_programmable() => {
-                let source = ShaderSource::decode(kind, &mut reader)?;
-                if source.disk_key() != key {
-                    return None;
-                }
-                Some(source)
-            }
-            _ => return None,
-        };
-        let msl = std::str::from_utf8(reader.take(bytes.len() - reader.offset)?)
-            .ok()?
-            .to_owned();
-        Some(Self {
-            kind,
-            key,
-            msl,
-            source,
-            emitter_version,
-        })
-    }
-}
-
-/// The two independent versions carried by the cache header.
+/// The version a cache header carries.
 #[derive(Debug, PartialEq, Eq)]
 pub struct CacheHeader {
     pub format_version: u32,
-    pub shader_schema_version: u32,
 }
 
 impl CacheHeader {
     pub const CURRENT: Self = Self {
         format_version: CACHE_FORMAT_VERSION,
-        shader_schema_version: SHADER_CACHE_SCHEMA_VERSION,
     };
-}
-
-/// Stable reference from a pipeline recipe to one shader source record.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ShaderRecordRef {
-    kind: CachedKind,
-    key: u64,
-}
-
-impl ShaderRecordRef {
-    #[must_use]
-    pub const fn new(kind: CachedKind, key: u64) -> Self {
-        Self { kind, key }
-    }
-
-    #[must_use]
-    pub const fn kind(self) -> CachedKind {
-        self.kind
-    }
-
-    #[must_use]
-    pub const fn key(self) -> u64 {
-        self.key
-    }
-}
-
-/// Persistent description of one successfully-created render pipeline.
-///
-/// The stored snapshot always has null function handles. [`Self::resolve`]
-/// installs functions compiled for the current Metal device before the
-/// ordinary pipeline-state builder consumes it.
-#[derive(PartialEq, Eq)]
-pub struct PipelineRecipe {
-    vs: ShaderRecordRef,
-    ps: ShaderRecordRef,
-    snapshot: PipelineSnapshot,
-    vertex_attrs: Vec<VertexAttrDesc>,
-}
-
-impl PipelineRecipe {
-    /// Capture one live pipeline without retaining either runtime function handle.
-    #[must_use]
-    pub fn from_snapshot(
-        vs: ShaderRecordRef,
-        ps: ShaderRecordRef,
-        snapshot: &PipelineSnapshot,
-        vertex_attrs: &[VertexAttrDesc],
-    ) -> Self {
-        let mut stored = snapshot.clone();
-        stored.vs_fn = MetalHandle::NULL;
-        stored.ps_fn = MetalHandle::NULL;
-        stored.sample_count = stored.sample_count.max(1);
-        stored.extra.has_alpha_mask &= stored.extra.present_mask;
-        for index in 0..stored.extra.formats.len() {
-            if !stored.extra.is_present(index) {
-                stored.extra.formats[index] = ExtraColorAttachments::NONE.formats[index];
-            }
-        }
-        Self {
-            vs,
-            ps,
-            snapshot: stored,
-            vertex_attrs: vertex_attrs.to_vec(),
-        }
-    }
-
-    #[must_use]
-    pub const fn vs(&self) -> ShaderRecordRef {
-        self.vs
-    }
-
-    #[must_use]
-    pub const fn ps(&self) -> ShaderRecordRef {
-        self.ps
-    }
-
-    #[must_use]
-    pub fn vertex_attrs(&self) -> &[VertexAttrDesc] {
-        &self.vertex_attrs
-    }
-
-    /// Recreate the runtime snapshot using functions owned by the current device.
-    #[must_use]
-    pub fn resolve(
-        &self,
-        vs_fn: MetalHandle<mtld3d_shared::mtl_handle::MTLFunctionKind>,
-        ps_fn: MetalHandle<mtld3d_shared::mtl_handle::MTLFunctionKind>,
-    ) -> PipelineSnapshot {
-        let mut snapshot = self.snapshot.clone();
-        snapshot.vs_fn = vs_fn;
-        snapshot.ps_fn = ps_fn;
-        snapshot
-    }
-
-    /// Stable content identity of the explicit recipe encoding.
-    #[must_use]
-    pub fn disk_key(&self) -> u64 {
-        let mut bytes = Vec::new();
-        self.encode(&mut bytes);
-        let mut hash = Xxh3::new();
-        hash.write(&bytes);
-        hash.finish()
-    }
-
-    fn encode(&self, out: &mut Vec<u8>) {
-        out.push(self.vs.kind as u8);
-        out.push(self.ps.kind as u8);
-        out.push(self.snapshot.attach.bits());
-        out.push(self.snapshot.rs.flags.bits());
-        out.extend_from_slice(&self.vs.key.to_le_bytes());
-        out.extend_from_slice(&self.ps.key.to_le_bytes());
-        out.extend_from_slice(&self.snapshot.vdecl_hash.to_le_bytes());
-        out.extend_from_slice(&(self.snapshot.color_format as u16).to_le_bytes());
-        out.push(self.snapshot.sample_count);
-        out.push(self.snapshot.ps_color_out_mask);
-        out.push(self.snapshot.extra.present_mask);
-        out.push(self.snapshot.extra.has_alpha_mask);
-        out.extend_from_slice(&[
-            self.snapshot.rs.src_blend,
-            self.snapshot.rs.dst_blend,
-            self.snapshot.rs.blend_op,
-            self.snapshot.rs.src_blend_alpha,
-            self.snapshot.rs.dst_blend_alpha,
-            self.snapshot.rs.blend_op_alpha,
-            self.snapshot.rs.color_write_mask,
-        ]);
-        out.extend_from_slice(&self.snapshot.rs.color_write_mask_ext);
-        for format in self.snapshot.extra.formats {
-            out.extend_from_slice(&(format as u16).to_le_bytes());
-        }
-        for layout in self.snapshot.stream_layouts {
-            out.extend_from_slice(&layout.stride.to_le_bytes());
-            out.push(layout.step as u8);
-            out.extend_from_slice(&layout.step_rate.to_le_bytes());
-        }
-        let attr_count =
-            u8::try_from(self.vertex_attrs.len()).expect("D3D9 vertex attribute count fits u8");
-        out.push(attr_count);
-        for attr in &self.vertex_attrs {
-            out.push(u8::try_from(attr.attr_index).expect("D3D9 attribute index fits u8"));
-            out.push(u8::try_from(attr.buffer_index).expect("D3D9 buffer index fits u8"));
-            out.extend_from_slice(
-                &u16::try_from(attr.offset)
-                    .expect("D3D9 vertex attribute offset fits u16")
-                    .to_le_bytes(),
-            );
-            out.push(attr.format as u8);
-        }
-    }
-
-    fn decode(bytes: &[u8]) -> Option<Self> {
-        let mut reader = RecipeReader::new(bytes);
-        let vs_kind = CachedKind::from_byte(reader.u8()?)?;
-        let ps_kind = CachedKind::from_byte(reader.u8()?)?;
-        let attach = PipelineAttachFlags::from_bits(reader.u8()?)?;
-        let rs_flags = PipelineRsFlags::from_bits(reader.u8()?)?;
-        let vs = ShaderRecordRef::new(vs_kind, reader.u64()?);
-        let ps = ShaderRecordRef::new(ps_kind, reader.u64()?);
-        let vdecl_hash = reader.u64()?;
-        let color_format = PixelFormat::from_repr(u32::from(reader.u16()?))?;
-        let sample_count = reader.u8()?;
-        let ps_color_out_mask = reader.u8()?;
-        let extra_present_mask = reader.u8()?;
-        let extra_has_alpha_mask = reader.u8()?;
-        let rs = PipelineRsBits {
-            flags: rs_flags,
-            src_blend: reader.u8()?,
-            dst_blend: reader.u8()?,
-            blend_op: reader.u8()?,
-            src_blend_alpha: reader.u8()?,
-            dst_blend_alpha: reader.u8()?,
-            blend_op_alpha: reader.u8()?,
-            color_write_mask: reader.u8()?,
-            color_write_mask_ext: [reader.u8()?, reader.u8()?, reader.u8()?],
-        };
-        let extra = ExtraColorAttachments {
-            formats: [
-                PixelFormat::from_repr(u32::from(reader.u16()?))?,
-                PixelFormat::from_repr(u32::from(reader.u16()?))?,
-                PixelFormat::from_repr(u32::from(reader.u16()?))?,
-            ],
-            present_mask: extra_present_mask,
-            has_alpha_mask: extra_has_alpha_mask,
-        };
-        let mut stream_layouts = [StreamLayout::UNUSED; MAX_STREAMS as usize];
-        for layout in &mut stream_layouts {
-            *layout = StreamLayout {
-                stride: reader.u32()?,
-                step: VertexStepFunction::from_repr(u32::from(reader.u8()?))?,
-                step_rate: reader.u32()?,
-            };
-        }
-        let attr_count = usize::from(reader.u8()?);
-        if attr_count > VERTEX_ATTRIBUTE_SLOTS as usize {
-            return None;
-        }
-        let mut vertex_attrs = Vec::with_capacity(attr_count);
-        for _ in 0..attr_count {
-            vertex_attrs.push(VertexAttrDesc {
-                attr_index: u32::from(reader.u8()?),
-                buffer_index: u32::from(reader.u8()?),
-                offset: u32::from(reader.u16()?),
-                format: VertexFormat::from_repr(u32::from(reader.u8()?))?,
-            });
-        }
-        if !reader.is_empty() {
-            return None;
-        }
-        let recipe = Self {
-            vs,
-            ps,
-            snapshot: PipelineSnapshot {
-                vs_fn: MetalHandle::NULL,
-                ps_fn: MetalHandle::NULL,
-                vdecl_hash,
-                stream_layouts,
-                color_format,
-                attach,
-                rs,
-                extra,
-                ps_color_out_mask,
-                sample_count,
-            },
-            vertex_attrs,
-        };
-        recipe.is_valid().then_some(recipe)
-    }
-
-    fn is_valid(&self) -> bool {
-        self.vs.kind.is_vertex()
-            && self.ps.kind.is_pixel()
-            // An attachmentless sibling cannot serve a depth-only pass and
-            // can fail pipeline validation. Keep useful cache records
-            // while dropping these unused recipes from older writers.
-            && (self.snapshot.has_depth()
-                || self.snapshot.has_color_output()
-                || self.snapshot.extra.present_mask != 0)
-            && self.snapshot.sample_count != 0
-            && self.snapshot.ps_color_out_mask & !0x0F == 0
-            && self.snapshot.rs.color_write_mask & !0x0F == 0
-            && self
-                .snapshot
-                .rs
-                .color_write_mask_ext
-                .iter()
-                .all(|mask| mask & !0x0F == 0)
-            && self.snapshot.extra.present_mask & !0x07 == 0
-            && self.snapshot.extra.has_alpha_mask & !self.snapshot.extra.present_mask == 0
-            && self
-                .snapshot
-                .stream_layouts
-                .iter()
-                .all(|layout| layout.stride != 0 || *layout == StreamLayout::UNUSED)
-            && self.vertex_attrs.iter().all(|attr| {
-                attr.attr_index < VERTEX_ATTRIBUTE_SLOTS
-                    && attr.buffer_index < MAX_STREAMS
-                    && attr.format != VertexFormat::Invalid
-                    && self.snapshot.stream_layouts[attr.buffer_index as usize].is_used()
-            })
-    }
-}
-
-struct RecipeReader<'a> {
-    bytes: &'a [u8],
-    offset: usize,
-}
-
-impl<'a> RecipeReader<'a> {
-    const fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, offset: 0 }
-    }
-
-    fn take(&mut self, len: usize) -> Option<&'a [u8]> {
-        let end = self.offset.checked_add(len)?;
-        let value = self.bytes.get(self.offset..end)?;
-        self.offset = end;
-        Some(value)
-    }
-
-    fn u8(&mut self) -> Option<u8> {
-        Some(self.take(1)?[0])
-    }
-
-    fn u32(&mut self) -> Option<u32> {
-        Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
-    }
-
-    fn u16(&mut self) -> Option<u16> {
-        Some(u16::from_le_bytes(self.take(2)?.try_into().ok()?))
-    }
-
-    fn u64(&mut self) -> Option<u64> {
-        Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?))
-    }
-
-    const fn is_empty(&self) -> bool {
-        self.offset == self.bytes.len()
-    }
 }
 
 /// Parsed and deduplicated cache contents.
@@ -878,7 +169,7 @@ pub enum CacheReadError {
     WrongMagic,
 }
 
-/// Validate the 16-byte file header and return both version fields.
+/// Validate the file header and return its version.
 ///
 /// # Errors
 ///
@@ -893,15 +184,12 @@ pub fn read_header(bytes: &[u8]) -> Result<CacheHeader, CacheReadError> {
     if bytes.len() < HEADER_LEN || bytes[..8] != SHADER_CACHE_MAGIC {
         return Err(CacheReadError::WrongMagic);
     }
-    let format_version = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
-    let shader_schema_version = u32::from_le_bytes(bytes[12..16].try_into().unwrap());
     Ok(CacheHeader {
-        format_version,
-        shader_schema_version,
+        format_version: u32::from_le_bytes(bytes[8..12].try_into().unwrap()),
     })
 }
 
-/// Walk chunks starting after the 16-byte file header.
+/// Walk chunks starting after the file header.
 ///
 /// Decompresses each zstd frame and verifies its xxh3.
 ///
@@ -923,12 +211,10 @@ pub fn read_header(bytes: &[u8]) -> Result<CacheHeader, CacheReadError> {
 /// well-formed file.
 #[must_use]
 pub fn read_records(bytes: &[u8]) -> CacheRecords {
-    parse_records(bytes, RecordMode::CurrentEmitter).0
+    parse_records(bytes).0
 }
 
-/// Validated on-disk inventory, independent of the reader's emitter fingerprint.
-///
-/// These counts describe stored records, not whether this build can reuse their MSL.
+/// How many records a cache stores.
 pub struct CacheStats {
     pub shaders: usize,
     pub ff_shaders: usize,
@@ -936,21 +222,21 @@ pub struct CacheStats {
     pub needs_compaction: bool,
 }
 
-/// Count schema-compatible records without modifying the cache or filtering old emitters.
+/// Count the records of a cache image without modifying it.
 ///
 /// Uses the runtime parser's checksums, payload validation and deduplication. Unlike
 /// runtime recovery, diagnostics reject malformed data rather than report a valid prefix.
 ///
 /// # Errors
 ///
-/// Rejects a wrong header or schema, damaged chunks, malformed records and dangling
+/// Rejects a wrong header, damaged chunks, malformed records and dangling
 /// pipeline references.
 pub fn read_stats(bytes: &[u8]) -> Result<CacheStats, &'static str> {
     let header = read_header(bytes).map_err(|_| "not a shader cache")?;
     if header != CacheHeader::CURRENT {
-        return Err("incompatible cache format or shader schema");
+        return Err("incompatible cache format");
     }
-    let (records, valid) = parse_records(bytes, RecordMode::StoredInventory);
+    let (records, valid) = parse_records(bytes);
     if !valid {
         return Err("malformed shader cache records");
     }
@@ -959,20 +245,18 @@ pub fn read_stats(bytes: &[u8]) -> Result<CacheStats, &'static str> {
         ff_shaders: records
             .shaders
             .iter()
-            .filter(|entry| !entry.kind.is_programmable())
+            .filter(|entry| !entry.kind().is_programmable())
             .count(),
         pipelines: records.pipelines.len(),
         needs_compaction: records.needs_compaction,
     })
 }
 
-/// Every record a cache stores, whatever emitter fingerprint wrote it.
+/// Every record a cache stores, and whether all of the file was readable.
 pub struct CacheInventory {
     /// Shader records and pipeline recipes, deduplicated by identity as the runtime reader does.
     ///
-    /// A shader record keeps its MSL, emitter fingerprint and retained
-    /// source; a fixed-function record of another emitter is kept rather
-    /// than dropped. Recipes naming an absent shader record are left out.
+    /// Recipes naming an absent shader record are left out.
     pub records: CacheRecords,
     /// No torn, corrupt or malformed chunk and no recipe naming an absent shader record.
     pub intact: bool,
@@ -985,7 +269,7 @@ pub enum InventoryError {
     Io(std::io::Error),
     /// Shorter than the header, or the magic is not `MTLD3DSH`.
     WrongMagic,
-    /// The header names a container format or shader schema this build does not read.
+    /// The header names a container format this build does not read.
     Incompatible(CacheHeader),
 }
 
@@ -996,9 +280,8 @@ impl fmt::Display for InventoryError {
             Self::WrongMagic => f.write_str("not an mtld3d shader cache (no MTLD3DSH header)"),
             Self::Incompatible(header) => write!(
                 f,
-                "container format {}, shader schema {} (this build reads format \
-                 {CACHE_FORMAT_VERSION}, schema {SHADER_CACHE_SCHEMA_VERSION})",
-                header.format_version, header.shader_schema_version
+                "container format {} (this build reads format {CACHE_FORMAT_VERSION})",
+                header.format_version
             ),
         }
     }
@@ -1006,21 +289,20 @@ impl fmt::Display for InventoryError {
 
 /// Read every stored record of a cache image, for diagnostics.
 ///
-/// Parses with the runtime's checksums and payload validation but keeps
-/// records of every emitter fingerprint, and reports damage through
+/// Parses as the runtime does and reports damage through
 /// [`CacheInventory::intact`] rather than refusing the records before it.
 ///
 /// # Errors
 ///
 /// [`InventoryError::WrongMagic`] or [`InventoryError::Incompatible`] for a
-/// header this build cannot read; the latter carries the versions found.
+/// header this build cannot read; the latter carries the version found.
 pub fn read_inventory(bytes: &[u8]) -> Result<CacheInventory, InventoryError> {
     let header =
         read_header(bytes).map_err(|CacheReadError::WrongMagic| InventoryError::WrongMagic)?;
     if header != CacheHeader::CURRENT {
         return Err(InventoryError::Incompatible(header));
     }
-    let (records, intact) = parse_records(bytes, RecordMode::StoredInventory);
+    let (records, intact) = parse_records(bytes);
     Ok(CacheInventory { records, intact })
 }
 
@@ -1039,24 +321,14 @@ pub fn read_inventory_file(path: &Path) -> Result<CacheInventory, InventoryError
     read_inventory(&bytes)
 }
 
-enum RecordMode {
-    CurrentEmitter,
-    StoredInventory,
-}
-
-struct RecordSelection {
-    mode: RecordMode,
-    duplicates: bool,
-}
-
-fn parse_records(bytes: &[u8], mode: RecordMode) -> (CacheRecords, bool) {
-    let mut shaders = Vec::new();
-    let mut pipelines = Vec::new();
+/// The records of a cache image, and whether every byte of it was one.
+fn parse_records(bytes: &[u8]) -> (CacheRecords, bool) {
+    let mut found = FoundRecords::default();
     if bytes.len() < HEADER_LEN {
         return (
             CacheRecords {
-                shaders,
-                pipelines,
+                shaders: found.shaders,
+                pipelines: found.pipelines,
                 needs_compaction: false,
                 valid_len: 0,
             },
@@ -1067,17 +339,11 @@ fn parse_records(bytes: &[u8], mode: RecordMode) -> (CacheRecords, bool) {
     let mut single_count: usize = 0;
     let mut bundle_count: usize = 0;
     let mut other_chunk = false;
-    let mut seen_shaders = FxHashMap::default();
-    let mut seen_pipelines: FxHashSet<u64> = FxHashSet::default();
-    let mut selection = RecordSelection {
-        mode,
-        duplicates: false,
-    };
 
     while off + CHUNK_HEADER_LEN <= bytes.len() {
         if bytes[off..off + 8] == SHADER_CACHE_MAGIC {
             // A file header inside the file is a stray from a duplicate
-            // creation: skip its 16 bytes and keep parsing. No chunk header
+            // creation: skip its bytes and keep parsing. No chunk header
             // can be mistaken for it, since the magic's leading byte would
             // have to be a `kind` outside `0..=7` and `RECORD_KIND_BUNDLE`.
             other_chunk = true;
@@ -1121,53 +387,20 @@ fn parse_records(bytes: &[u8], mode: RecordMode) -> (CacheRecords, bool) {
                     let parsed = parse_plain_records(&plain);
                     other_chunk |= parsed.malformed;
                     for record in parsed.records {
-                        push_record(
-                            record,
-                            &mut shaders,
-                            &mut pipelines,
-                            &mut seen_shaders,
-                            &mut seen_pipelines,
-                            &mut selection,
-                        );
+                        found.push(record);
                     }
                 }
                 Err(_) => other_chunk = true,
             }
-        } else if kind_byte == RECORD_KIND_PIPELINE {
-            single_count += 1;
-            match zstd::decode_all(frame) {
-                Ok(payload) => match PipelineRecipe::decode(&payload) {
-                    Some(recipe) if recipe.disk_key() == key => push_record(
-                        PlainRecord::Pipeline(Box::new(recipe)),
-                        &mut shaders,
-                        &mut pipelines,
-                        &mut seen_shaders,
-                        &mut seen_pipelines,
-                        &mut selection,
-                    ),
-                    _ => other_chunk = true,
-                },
-                Err(_) => other_chunk = true,
-            }
-        } else if let Some(kind) = CachedKind::from_byte(kind_byte) {
-            single_count += 1;
-            match zstd::decode_all(frame) {
-                Ok(payload) => match CacheEntry::decode(kind, key, &payload) {
-                    Some(entry) => push_record(
-                        PlainRecord::Shader(entry),
-                        &mut shaders,
-                        &mut pipelines,
-                        &mut seen_shaders,
-                        &mut seen_pipelines,
-                        &mut selection,
-                    ),
-                    None => other_chunk = true,
-                },
-                Err(_) => other_chunk = true,
-            }
         } else {
-            // Unknown kind byte — wire-byte forward-compat hook.
-            other_chunk = true;
+            single_count += 1;
+            match zstd::decode_all(frame)
+                .ok()
+                .and_then(|payload| PlainRecord::decode(kind_byte, key, &payload))
+            {
+                Some(record) => found.push(record),
+                None => other_chunk = true,
+            }
         }
         off = frame_end;
     }
@@ -1177,19 +410,23 @@ fn parse_records(bytes: &[u8], mode: RecordMode) -> (CacheRecords, bool) {
     // that warrants a rewrite.
     let trailing_garbage = off < bytes.len();
 
-    let shader_refs: FxHashSet<ShaderRecordRef> = shaders
-        .iter()
-        .map(|entry| ShaderRecordRef::new(entry.kind, entry.key))
-        .collect();
+    let FoundRecords {
+        shaders,
+        mut pipelines,
+        seen_shaders,
+        seen_pipelines: _,
+        duplicates,
+    } = found;
     let before = pipelines.len();
-    pipelines
-        .retain(|recipe| shader_refs.contains(&recipe.vs()) && shader_refs.contains(&recipe.ps()));
+    pipelines.retain(|recipe| {
+        seen_shaders.contains(&recipe.vs()) && seen_shaders.contains(&recipe.ps())
+    });
     let dangling = pipelines.len() != before;
 
     let already_optimal = bundle_count == 1
         && single_count == 0
         && !other_chunk
-        && !selection.duplicates
+        && !duplicates
         && !dangling
         && !trailing_garbage;
     (
@@ -1203,18 +440,17 @@ fn parse_records(bytes: &[u8], mode: RecordMode) -> (CacheRecords, bool) {
     )
 }
 
-/// Emit the 16-byte file header into `buf`.
+/// Emit the file header into `buf`.
 ///
 /// Caller writes the buffer to the freshly-created file.
 pub fn write_header(buf: &mut Vec<u8>) {
     buf.extend_from_slice(&SHADER_CACHE_MAGIC);
     buf.extend_from_slice(&CACHE_FORMAT_VERSION.to_le_bytes());
-    buf.extend_from_slice(&SHADER_CACHE_SCHEMA_VERSION.to_le_bytes());
 }
 
 /// Serialise one Single chunk into `buf`.
 ///
-/// Compresses MSL and retained source at `ZSTD_APPEND_LEVEL` and stamps the
+/// Compresses the record at `ZSTD_APPEND_LEVEL` and stamps the
 /// chunk header with an xxh3 over `header_first_16_bytes ++ frame_bytes`.
 /// Caller issues a single `write_all` against the open file so the chunk
 /// either lands whole or the trailing torn portion gets dropped on next
@@ -1231,7 +467,7 @@ pub fn write_record(buf: &mut Vec<u8>, entry: &CacheEntry) {
     entry.encode(&mut payload);
     let frame = zstd::encode_all(payload.as_slice(), ZSTD_APPEND_LEVEL)
         .expect("zstd encode_all of in-memory shader record");
-    push_chunk(buf, entry.kind as u8, entry.key, &frame);
+    push_chunk(buf, entry.kind() as u8, entry.key(), &frame);
 }
 
 /// Serialise one pipeline-recipe Single chunk into `buf`.
@@ -1257,9 +493,9 @@ pub fn write_pipeline_record(buf: &mut Vec<u8>, recipe: &PipelineRecipe) {
 ///
 /// # Panics
 ///
-/// Panics if the compressed frame exceeds 4 GiB or if any entry's MSL
-/// exceeds 4 GiB, or if zstd's in-memory `encode_all` returns an error
-/// (effectively impossible). Real bundles are hundreds of KB at most.
+/// Panics if the compressed frame or any one record exceeds 4 GiB, or if
+/// zstd's in-memory `encode_all` returns an error (effectively
+/// impossible). Real bundles are hundreds of KB at most.
 pub fn write_bundle(buf: &mut Vec<u8>, shaders: &[CacheEntry], pipelines: &[PipelineRecipe]) {
     let mut plain = Vec::new();
     for entry in shaders {
@@ -1309,7 +545,7 @@ impl CacheWriter {
     ///
     /// Any locking, validation, open, or write error.
     pub fn append_shader(&self, entry: &CacheEntry) -> std::io::Result<()> {
-        let mut buf = Vec::with_capacity(CHUNK_HEADER_LEN + entry.msl.len());
+        let mut buf = Vec::new();
         write_record(&mut buf, entry);
         self.append_bytes(&buf)
     }
@@ -1567,9 +803,9 @@ fn write_plain_record(buf: &mut Vec<u8>, entry: &CacheEntry) {
     let mut body = Vec::new();
     entry.encode(&mut body);
     let body_len = u32::try_from(body.len()).expect("shader record > 4 GiB");
-    buf.push(entry.kind as u8);
+    buf.push(entry.kind() as u8);
     buf.extend_from_slice(&[0u8; 3]);
-    buf.extend_from_slice(&entry.key.to_le_bytes());
+    buf.extend_from_slice(&entry.key().to_le_bytes());
     buf.extend_from_slice(&body_len.to_le_bytes());
     buf.extend_from_slice(&body);
 }
@@ -1590,58 +826,72 @@ enum PlainRecord {
     Pipeline(Box<PipelineRecipe>),
 }
 
+impl PlainRecord {
+    /// Read the record stored as `kind` under `key`; `None`, logged once, when this build cannot.
+    ///
+    /// An unknown kind, tag or value refuses the record, and so does a key
+    /// other than the one its fields hash to.
+    fn decode(kind: u8, key: u64, body: &[u8]) -> Option<Self> {
+        let record = if kind == RECORD_KIND_PIPELINE {
+            PipelineRecipe::decode(body)
+                .filter(|recipe| recipe.disk_key() == key)
+                .map(|recipe| Self::Pipeline(Box::new(recipe)))
+        } else {
+            CachedKind::from_byte(kind)
+                .and_then(|kind| CacheEntry::decode(kind, body))
+                .filter(|entry| entry.key() == key)
+                .map(Self::Shader)
+        };
+        if record.is_none() {
+            mtld3d_shared::log_once_warn!(
+                target: crate::LOG_TARGET,
+                "shader_cache: dropped a record this build cannot read"
+            );
+        }
+        record
+    }
+}
+
 struct PlainRecords {
     records: Vec<PlainRecord>,
     malformed: bool,
 }
 
-fn push_record(
-    record: PlainRecord,
-    shaders: &mut Vec<CacheEntry>,
-    pipelines: &mut Vec<PipelineRecipe>,
-    seen_shaders: &mut FxHashMap<ShaderRecordRef, usize>,
-    seen_pipelines: &mut FxHashSet<u64>,
-    selection: &mut RecordSelection,
-) {
-    match record {
-        PlainRecord::Shader(entry) => {
-            if matches!(selection.mode, RecordMode::CurrentEmitter)
-                && entry.needs_regeneration()
-                && entry.source.is_none()
-            {
-                mtld3d_shared::log_once_info!(
-                    target: crate::LOG_TARGET,
-                    "shader_cache: discarded stale MSL without retained DXSO"
-                );
-                selection.duplicates = true;
-                return;
-            }
-            let reference = ShaderRecordRef::new(entry.kind, entry.key);
-            if let Some(&index) = seen_shaders.get(&reference) {
-                selection.duplicates = true;
-                // A refreshed append wins over an older emitter, in either record order.
-                let old = &mut shaders[index];
-                if !entry.needs_regeneration() && old.needs_regeneration() {
-                    *old = entry;
+/// The records found so far, one per identity: the first of two equal keys is kept.
+#[derive(Default)]
+struct FoundRecords {
+    shaders: Vec<CacheEntry>,
+    pipelines: Vec<PipelineRecipe>,
+    seen_shaders: FxHashSet<ShaderRecordRef>,
+    seen_pipelines: FxHashSet<u64>,
+    /// A record repeated an identity.
+    duplicates: bool,
+}
+
+impl FoundRecords {
+    fn push(&mut self, record: PlainRecord) {
+        match record {
+            PlainRecord::Shader(entry) => {
+                if self.seen_shaders.insert(entry.reference()) {
+                    self.shaders.push(entry);
+                } else {
+                    self.duplicates = true;
                 }
-            } else {
-                seen_shaders.insert(reference, shaders.len());
-                shaders.push(entry);
             }
-        }
-        PlainRecord::Pipeline(recipe) => {
-            if seen_pipelines.insert(recipe.disk_key()) {
-                pipelines.push(*recipe);
-            } else {
-                selection.duplicates = true;
+            PlainRecord::Pipeline(recipe) => {
+                if self.seen_pipelines.insert(recipe.disk_key()) {
+                    self.pipelines.push(*recipe);
+                } else {
+                    self.duplicates = true;
+                }
             }
         }
     }
 }
 
 // Parse a Bundle chunk's decompressed plain-record payload. Same
-// torn-record / unknown-kind / bad-UTF-8 skip discipline as the outer
-// chunk parser, applied to the v15 inner layout.
+// torn-record / unknown-kind / unreadable-record skip discipline as the
+// outer chunk parser, applied to the inner layout.
 fn parse_plain_records(bytes: &[u8]) -> PlainRecords {
     let mut records = Vec::new();
     let mut off = 0usize;
@@ -1660,20 +910,9 @@ fn parse_plain_records(bytes: &[u8]) -> PlainRecords {
             break;
         }
         let body = &bytes[body_start..body_end];
-        if kind_byte == RECORD_KIND_PIPELINE {
-            match PipelineRecipe::decode(body) {
-                Some(recipe) if recipe.disk_key() == key => {
-                    records.push(PlainRecord::Pipeline(Box::new(recipe)));
-                }
-                _ => malformed = true,
-            }
-        } else if let Some(kind) = CachedKind::from_byte(kind_byte) {
-            match CacheEntry::decode(kind, key, body) {
-                Some(entry) => records.push(PlainRecord::Shader(entry)),
-                None => malformed = true,
-            }
-        } else {
-            malformed = true;
+        match PlainRecord::decode(kind_byte, key, body) {
+            Some(record) => records.push(record),
+            None => malformed = true,
         }
         off = body_end;
     }

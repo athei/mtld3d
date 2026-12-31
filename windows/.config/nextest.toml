@@ -7,3 +7,58 @@
 # configured, since a retry that passes would hide a hang.
 [profile.default]
 slow-timeout = { period = "60s", terminate-after = 3 }
+
+# The ignored tests that draw many random shaders took up to 68 s each on an
+# 18-core machine under load, so a slow one gets fifteen minutes.
+[[profile.default.overrides]]
+filter = 'test(/(many|fresh)_random/)'
+slow-timeout = { period = "60s", terminate-after = 15 }
+
+# The AIR tests on the two Direct3D 9 devices of Windows, WARP and the
+# reference rasterizer (.github/workflows/air-windows.yml). They draw the
+# bytecode of the tests there, and a number counts only where both devices
+# agree. The tests left out need something the devices do not give:
+#
+# - Infinite numbers. The project draws 1e19 and has options of its emitter for
+#   infinity and for zero times infinity; the devices follow neither.
+# - The depth, the fog, the shade mode or the sample mask, which a D3D9 device
+#   has outside the shader and the tests do not set there. They do set the alpha
+#   test, but its reference has eight bits, and the test of its functions
+#   compares with a half and has a function D3D9 does not know.
+# - A shader D3D9 refuses, in a test that is about the emitter alone: `forms`
+#   and `slopes` compare the forms of an instruction and what the emitter makes
+#   of a slope, in shaders that break the limits of D3D9 throughout. The other
+#   tests name each refusal they expect.
+# - A difference of Metal or of the emitters from D3D9, which is not there on a
+#   device of D3D9, or one the table in `reference/exceptions.rs` names.
+#
+# The file with the results has the output of the tests that pass as well: it
+# says which shaders were not drawn and why.
+[profile.direct3d]
+fail-fast = false
+default-filter = '''
+test(/^dxso::air::/)
+- test(/::a_power_of_zero_is_one$/)
+- test(/::a_long_way_to_an_infinite_factor_is_not_a_finite_one$/)
+- test(/::an_overflow_(is_a_number_that_later_products_keep_finite|stays_infinite_on_request)$/)
+- test(/::scalar_opcodes_are_finite_for_every_finite_operand$/)
+- test(/::products::(a_modified_factor_can_still_be_infinite|other_products_keep_their_value_with_the_option)$/)
+- test(/::products::lrp_keeps_both_ends_with_the_option$/)
+- test(/::products::(the_products_inside_other_opcodes_follow_the_option|zero_times_infinity_and_nan_is_zero_with_the_option)$/)
+- test(/::(cnd_can_choose_an_infinite_number|cnd_chooses_an_infinite_product|logp_splits_every_number)$/)
+- test(/::(outputs_and_the_predicate_merge_like_registers|the_last_colour_of_pixel_model_1_is_limited)$/)
+- test(/::(a_coordinate_divided_by_zero_is_one|the_variant_works_on_the_first_temporary)$/)
+- test(/::variants::(a_shader_writes_the_depth_only_where_there_is_one|flat_shading_takes_the_colour_of_one_vertex)$/)
+- test(/::variants::(the_alpha_test_compares_with_the_reference|the_sample_mask_covers_the_samples_it_names)$/)
+- test(/::flow::(a_break_keeps_the_values_of_its_round|a_loop_carries_every_lane_its_body_can_write)$/)
+- test(/::flow::a_side_in_a_loop_reads_by_the_counter$/)
+- test(/::(random_nesting_gives_what_the_bytecode_says|texkill_tests_the_first_three_lanes)$/)
+- test(/::registers::(a_predicate_applies_to_the_lanes_of_texkill|the_last_definition_of_a_constant_counts)$/)
+- test(/::(forms|slopes)::/)
+- test(/::(a_matrix_reflects_the_eye|every_sample_of_an_input_has_its_level_in_a_branch)$/)
+- test(/::nrm_without_a_length_gives_the_last_lane_one_of_two_values$/)
+'''
+
+[profile.direct3d.junit]
+path = "results.xml"
+store-success-output = true

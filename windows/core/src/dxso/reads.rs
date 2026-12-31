@@ -10,14 +10,14 @@
 use mtld3d_types::{D3DCMP_GREATEREQUAL, D3DCMP_NEVER};
 
 use super::{
+    air,
     emit::{VariantFlags, VariantKey, VsSamplerKinds, declared_ps_samplers, explicit_lod_samplers},
     ir::{DxsoProgram, ShaderType},
 };
 
 /// Sampler slots a D3D9 pixel shader can declare, `s0` to `s15`.
 ///
-/// Also the texture stages a draw captures (`draw_data::STAGE_COUNT`). It
-/// lives here because the emitter fingerprint hashes this module, and a
+/// Also the texture stages a draw captures (`draw_data::STAGE_COUNT`); a
 /// declared slot past it keys nothing.
 pub const SAMPLER_SLOTS: usize = 16;
 
@@ -63,6 +63,10 @@ impl ProgramReads {
             program.shader_type != ShaderType::Pixel || !program.writes_depth(),
         );
         unread_flags.set(VariantFlags::FLAT_SHADE, !program.reads_color_input());
+        unread_flags.set(
+            VariantFlags::MULTISAMPLED,
+            !air::reads_covered_inputs(program),
+        );
         Self {
             sampler_mask,
             explicit_lod_mask: explicit_lod_samplers(program) & sampler_mask,
@@ -79,15 +83,18 @@ impl ProgramReads {
     /// inputs and their shade mode stay keyed. Its emitter reads no colour
     /// output mask: it always writes `oC0` alone, and its sRGB encode follows
     /// `SRGB_WRITE`, which the draw clears when render target 0 takes the
-    /// write through its attachment view.
+    /// write through its attachment view. `limits_colors` is
+    /// [`air::limits_colors`] of its key.
     #[must_use]
-    pub const fn fixed_function(sampled_stage_mask: u16) -> Self {
+    pub fn fixed_function(sampled_stage_mask: u16, limits_colors: bool) -> Self {
+        let mut unread_flags = VariantFlags::NO_DEPTH_ATTACHMENT;
+        unread_flags.set(VariantFlags::MULTISAMPLED, !limits_colors);
         Self {
             sampler_mask: sampled_stage_mask,
             explicit_lod_mask: 0,
             color_out_keep: 0,
             projected_mask: 0,
-            unread_flags: VariantFlags::NO_DEPTH_ATTACHMENT,
+            unread_flags,
         }
     }
 
@@ -129,9 +136,9 @@ impl ProgramReads {
     ///   flags of the outputs it exports.
     /// - `NO_DEPTH_ATTACHMENT` stays only for a program that writes depth, and
     ///   `FLAT_SHADE` only for one that reads a colour input.
-    /// - `fog_mode` keeps whether vertex fog is on: every pixel shader blends
-    ///   the interpolated vertex factor whatever formula, or specular alpha,
-    ///   the vertex stage took it from.
+    /// - `MULTISAMPLED` stays only for a shader whose AIR depends on it. Flat
+    ///   colours can take that away, but a shader of flat colours alone still
+    ///   keeps the flag: its two keys share one body.
     /// - `alpha_func` keeps the tests that can discard: `D3DCMP_ALWAYS` and a
     ///   value outside `D3DCMPFUNC` pass every fragment and key as no test.
     ///
@@ -147,7 +154,6 @@ impl ProgramReads {
         let cube = variant.cube_sampler_mask & !variant.volume_sampler_mask;
         VariantKey {
             alpha_func: keyed_alpha_func(variant.alpha_func),
-            fog_mode: if variant.fog_mode == 0 { 0 } else { 1 },
             depth_sampler_mask: variant.depth_sampler_mask & declared,
             depth_fetch_mask: variant.depth_fetch_mask & declared & !fetch4,
             fetch4_mask: fetch4,

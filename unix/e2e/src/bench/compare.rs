@@ -192,16 +192,16 @@ const KIND_META: &str = "kind";
 
 /// The meta keys that may differ between the legs, and between the rounds of one leg.
 ///
-/// `window_s` is the length of the layer's perf window the run measured,
-/// which a base older than the 2 s interval sets at 5 s; the comparison
-/// reads it apart (see [`SPAN_META`]).
-/// They name the build or the run, not the workload: which binaries ran
-/// (the release stamp and image IDs, the host emitter's version), the suite
-/// configuration (which carries each run's own `log.dir`), and the clock's
-/// calibration, which every process measures afresh. Every other key
+/// `window_s` is the length of the layer's perf window the run measured, which
+/// a base older than the 2 s interval sets at 5 s; the comparison reads it
+/// apart (see [`SPAN_META`]). They name the build or the run, not the
+/// workload: which binaries ran (the release stamp and image IDs, the host
+/// emitter's version, which only builds with a cache of emitted code write),
+/// the suite configuration (which carries each run's own `log.dir`), and the
+/// clock's calibration, which every process measures afresh. Every other key
 /// defines what a benchmark did, so it has to be the same in every file of
-/// that benchmark in both legs; a key a later benchmark adds is held to
-/// that without a change here.
+/// that benchmark in both legs; a key a later benchmark adds is held to that
+/// without a change here.
 const RUN_META: [&str; 9] = [
     "window_s",
     "layer",
@@ -1030,7 +1030,7 @@ pub fn compare(
         }
         notes.push(format!(
             "{bench} skipped: only the {ran} leg's build could read that shader cache (a cache \
-             format or schema one of the builds does not read), so there is nothing to pair"
+             format one of the builds does not read), so there is nothing to pair"
         ));
     }
     // The notes many benchmarks share, collected so that each prints once:
@@ -1105,7 +1105,7 @@ pub fn compare(
 ///
 /// Its files carry [`CORPUS_META`]. The host emitter skips a cache of
 /// another format than its leg's build reads, and the cold-start benchmark
-/// one of another format or schema than its leg's layer writes; neither
+/// one of another format than its leg's layer writes; neither
 /// writes a file for it, so a cache that such a change between the two
 /// builds makes readable to one leg only leaves its benchmark in that leg
 /// alone.

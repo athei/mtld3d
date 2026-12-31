@@ -1,0 +1,120 @@
+name: air-windows
+
+# Holds what the tests of the AIR shader emitter expect of D3D9 against
+# Microsoft's own devices: a Windows runner has WARP, which answers as the
+# hardware device, and the reference rasterizer. The tests draw their bytecode
+# there instead of the AIR they make of it on macOS. That covers the
+# interpreter of D3D9 the emitter is judged by, the random shaders, the shaders
+# written by hand and those of the workarounds.
+#
+# A test fails where both devices agree with each other and not with it. Where
+# they differ, or where the project decided otherwise, `reference/exceptions.rs`
+# names the case. The devices come with Windows: nothing of them is downloaded
+# or kept. Without the reference rasterizer nothing can be compared, so the run
+# fails. It also fails when the devices judged fewer draws than usual, as a
+# broken device or a broken comparison would find no difference either.
+#
+# This must not become a required check. It runs only for changes of the paths
+# below, and a pull request without one would wait for it forever.
+on:
+  pull_request:
+    paths: &paths
+      - .github/workflows/air-windows.yml
+      - .github/workflows/ci.yml
+      - unix/shared/**
+      - windows/.cargo/**
+      - windows/.config/**
+      - windows/Cargo.lock
+      - windows/Cargo.toml
+      - windows/core/**
+      - windows/types/**
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: air-windows-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_INCREMENTAL: 0
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  direct3d:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      # The versions ci.yml pins, so a red run is about the change and not about
+      # a new toolchain.
+      - name: Read the pins of ci.yml
+        run: |
+          for name in RUST_STABLE NEXTEST_VERSION; do
+            pin=$(sed -n -e "s/^  $name: *//p" .github/workflows/ci.yml)
+            if [ "$(printf '%s\n' "$pin" | grep -c .)" -ne 1 ]; then
+              echo "::error::ci.yml's $name pin no longer matches this workflow's pattern"
+              exit 1
+            fi
+            echo "$name=$pin" >> "$GITHUB_ENV"
+          done
+      # The Makefile sets up macOS alone. The linker is the `lld-link` of the image.
+      - name: Toolchain and nextest
+        run: |
+          rustup toolchain install "$RUST_STABLE" --profile minimal --target x86_64-pc-windows-msvc
+          curl -fsSL "https://get.nexte.st/$NEXTEST_VERSION/windows-tar" | tar xzf - -C ~/.cargo/bin
+      - name: Build
+        working-directory: windows
+        run: cargo "+$RUST_STABLE" nextest run --no-run -p mtld3d-core --lib --target x86_64-pc-windows-msvc
+      - name: Draw
+        id: draw
+        working-directory: windows
+        run: cargo "+$RUST_STABLE" nextest run --profile direct3d -p mtld3d-core --lib --target x86_64-pc-windows-msvc
+      # Raise the number with the tests. A run that falls short has lost a device,
+      # a comparison or many shaders.
+      - name: Enough was judged
+        if: ${{ steps.draw.outcome == 'success' }}
+        env:
+          LEAST: 1850
+        run: |
+          judged=$(grep -c 'COMPARED: ' windows/target/nextest/direct3d/results.xml || true)
+          echo "$judged draws judged"
+          if [ "$judged" -lt "$LEAST" ]; then
+            echo "::error::the devices judged $judged draws, fewer than $LEAST"
+            exit 1
+          fi
+      # One line per reason, and the tests whose draws the devices differ in most.
+      - name: What was not judged
+        if: ${{ !cancelled() && steps.draw.outcome != 'skipped' }}
+        run: |
+          results=windows/target/nextest/direct3d/results.xml
+          if [ ! -f "$results" ]; then
+            echo 'No results: the tests did not start.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          missing=$(grep -m1 -o 'this Windows has no reference rasterizer.*' "$results" || true)
+          if [ -n "$missing" ]; then
+            echo "::error::$missing"
+          fi
+          {
+            echo '### Draws the devices left out'
+            echo '```'
+            grep -o 'NOT DRAWN: .*' "$results" | sort | uniq -c | sort -rn || true
+            echo '```'
+            echo "$(grep -c 'NOT JUDGED: ' "$results" || true) draws have no number that was judged."
+            echo '### Numbers WARP and the reference rasterizer differ in'
+            echo '```'
+            awk '
+              /<testcase / { sub(/.*<testcase name="/, ""); sub(/".*/, ""); test = $0 }
+              /DIFFERENT: / { sub(/.*DIFFERENT: /, ""); different[test] += $1; all[test] += $3 }
+              END { for (test in all) print different[test], "of", all[test], test }
+            ' "$results" | sort -rn | sed -n 1,40p
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

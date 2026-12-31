@@ -13,7 +13,7 @@ use mtld3d_shared::{
     mtl::{ColorSpacePolicy, SoftwareCursorPolicy},
 };
 
-use crate::app_profile::AppProfile;
+use crate::{app_profile::AppProfile, shader_emit::ShaderLanguage};
 
 /// Byte cap of the `PageBox` recycle pool when `memory.pageboxPoolCapMB` is not set.
 ///
@@ -44,7 +44,7 @@ pub const VARIABLE_PREFIX: &str = "MTLD3D_CONFIG_";
 /// A variable name has lost the case of its key, so finding the key takes
 /// this list. [`apply`] refuses a key that is missing here, whatever source
 /// names it.
-const KEYS: [&str; 32] = [
+const KEYS: [&str; 33] = [
     "debug.capsAll",
     "debug.mainThreadChecker",
     "debug.failNextSubmit",
@@ -55,6 +55,7 @@ const KEYS: [&str; 32] = [
     "shaderCache.enable",
     "shaderCache.dir",
     "shader.asyncCompile",
+    "shader.language",
     "log.dir",
     "debug.bytecodeDumpDir",
     "debug.skipShaders",
@@ -166,6 +167,14 @@ pub struct Mtld3dConfig {
     /// its submission waiting for the build. `false` keeps every such draw.
     /// Default: `true`. File key: `shader.asyncCompile`.
     pub shader_async_compile: bool,
+    /// Language every shader is handed to Metal in, at launch and live.
+    ///
+    /// `Msl` is source text. `Air` is the bitcode Metal's compiler would make
+    /// of it, written without the compiler, and a shader whose AIR is refused
+    /// is built from MSL. The shader cache holds neither, so changing the
+    /// language keeps it. Default: [`ShaderLanguage::Msl`]. File key:
+    /// `shader.language`.
+    pub shader_language: ShaderLanguage,
     /// Directory the process's log file and GPU traces go into.
     ///
     /// Resolved against the executable's directory; an absolute path stands
@@ -458,6 +467,7 @@ impl Default for Mtld3dConfig {
             shader_cache_enable: true,
             shader_cache_dir: String::new(),
             shader_async_compile: true,
+            shader_language: ShaderLanguage::Msl,
             log_dir: String::new(),
             bytecode_dump_dir: String::new(),
             skip_shaders: Vec::new(),
@@ -633,6 +643,11 @@ pub fn log_options(cfg: &Mtld3dConfig) {
         target: crate::LOG_TARGET,
         "config: shader.asyncCompile = {}", cfg.shader_async_compile
     );
+    info!(
+        target: crate::LOG_TARGET,
+        "config: shader.language = {}",
+        shader_language_label(cfg.shader_language)
+    );
     info!(target: crate::LOG_TARGET, "config: log.dir = {:?}", cfg.log_dir);
     info!(
         target: crate::LOG_TARGET,
@@ -788,6 +803,7 @@ fn assign(cfg: &mut Mtld3dConfig, source: &str, key: &str, value: &str) -> bool 
         "shaderCache.enable" => assign_bool(source, key, value, &mut cfg.shader_cache_enable),
         "shaderCache.dir" => value.clone_into(&mut cfg.shader_cache_dir),
         "shader.asyncCompile" => assign_bool(source, key, value, &mut cfg.shader_async_compile),
+        "shader.language" => assign_shader_language(source, value, &mut cfg.shader_language),
         "log.dir" => value.clone_into(&mut cfg.log_dir),
         "debug.bytecodeDumpDir" => value.clone_into(&mut cfg.bytecode_dump_dir),
         "debug.skipShaders" => cfg.skip_shaders = parse_hex_list(value),
@@ -875,6 +891,25 @@ const fn adapter_spoof_label(s: AdapterSpoof) -> &'static str {
         AdapterSpoof::None => "none",
         AdapterSpoof::Nvidia => "nvidia",
         AdapterSpoof::Amd => "amd",
+    }
+}
+
+fn assign_shader_language(source: &str, value: &str, slot: &mut ShaderLanguage) {
+    match value.to_ascii_lowercase().as_str() {
+        "msl" => *slot = ShaderLanguage::Msl,
+        "air" => *slot = ShaderLanguage::Air,
+        other => log_once_warn!(
+            target: crate::LOG_TARGET,
+            "{source}: 'shader.language = {other}' is not a known language (expected msl/air) → kept {kept}",
+            kept = shader_language_label(*slot)
+        ),
+    }
+}
+
+const fn shader_language_label(language: ShaderLanguage) -> &'static str {
+    match language {
+        ShaderLanguage::Msl => "msl",
+        ShaderLanguage::Air => "air",
     }
 }
 

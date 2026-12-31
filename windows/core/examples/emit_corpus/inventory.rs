@@ -1,12 +1,12 @@
 //! The `--inventory` report: how many records of a shader cache hold the same shader body.
 //!
-//! A body is a record's MSL ([`msl_body_id`]), the text the runtime builds
-//! one library for. Per cache the report gives:
+//! A body is the MSL this build emits for a record, which the runtime builds
+//! one library for. A record holds no emitted code, so the report is about this
+//! build's emitter, and it covers MSL only. Per cache it gives:
 //!
-//! - the distinct emitter fingerprints among the shader records, and the
-//!   records whose MSL lacks the entry-point name of their kind;
+//! - the records that do not emit;
 //! - per `CachedKind`, the records, the distinct bodies, the records beyond
-//!   the first of each body, and the MSL bytes those extra records hold;
+//!   the first of each body, and the MSL bytes those extra records emit;
 //! - the pipeline recipes as stored, and the recipes left once each names its
 //!   two shaders by body ([`count_recipes_by_body`]);
 //! - the pipelines: the distinct pairs of shader records with the pipeline
@@ -39,15 +39,16 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::ExitCode,
+    sync::Arc,
 };
 
 use mtld3d_core::{
     ids::{BodyId, ProgramId},
     shader_cache::{
-        CacheInventory, InventoryError, PipelineRule, ShaderRecordRef, ShaderSource,
-        count_pipeline_keys, count_recipes_by_body, msl_body_id, read_inventory_file,
+        CacheInventory, InventoryError, PipelineRule, ShaderRecordRef, count_pipeline_keys,
+        count_recipes_by_body, read_inventory_file,
     },
-    shader_key::CachedKind,
+    shader_key::{CachedKind, input::ShaderInput},
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -83,6 +84,9 @@ pub fn run(args: &[PathBuf]) -> ExitCode {
         ExitCode::SUCCESS
     }
 }
+
+/// The inputs of a stored shader.
+type Input = ShaderInput<Arc<[u32]>>;
 
 /// The records of one `CachedKind` and how many of them repeat a body.
 struct KindRow {
@@ -135,45 +139,35 @@ fn report(path: &Path, inventory: &CacheInventory) {
     });
     let mut bodies: FxHashMap<ShaderRecordRef, BodyId> = FxHashMap::default();
     let mut seen: FxHashSet<(CachedKind, BodyId)> = FxHashSet::default();
-    let mut emitters: FxHashSet<u64> = FxHashSet::default();
-    let mut unnamed = 0;
+    let mut silent = 0;
     // Programmable records by (kind, DXSO program, body).
-    let mut groups: FxHashMap<(CachedKind, ProgramId, BodyId), Vec<&ShaderSource>> =
-        FxHashMap::default();
+    let mut groups: FxHashMap<(CachedKind, ProgramId, BodyId), Vec<&Input>> = FxHashMap::default();
     for entry in &records.shaders {
-        let body = msl_body_id(entry.kind, &entry.msl);
-        if !body.entry_found {
-            unnamed += 1;
-        }
-        emitters.insert(entry.emitter_version());
-        bodies.insert(ShaderRecordRef::new(entry.kind, entry.key), body.id);
-        let row = &mut rows[entry.kind as usize];
+        let kind = entry.kind();
+        let msl = ShaderInput::parse(entry.input()).and_then(|input| input.emit_msl());
+        let Ok(msl) = msl else {
+            silent += 1;
+            continue;
+        };
+        let body = BodyId::of_msl(&msl);
+        bodies.insert(entry.reference(), body);
+        let row = &mut rows[kind as usize];
         row.records += 1;
-        if seen.insert((entry.kind, body.id)) {
+        if seen.insert((kind, body)) {
             row.bodies += 1;
         } else {
             row.extra += 1;
-            row.extra_bytes += entry.msl.len();
+            row.extra_bytes += msl.len();
         }
-        if let Some(source) = entry.source() {
-            let program = ProgramId::from_tokens(source.tokens());
+        if let Some(tokens) = entry.input().program() {
             groups
-                .entry((entry.kind, program, body.id))
+                .entry((kind, ProgramId::from_tokens(tokens), body))
                 .or_default()
-                .push(source);
+                .push(entry.input());
         }
     }
 
-    println!("  {:<56} {:>8}", "emitter fingerprints", emitters.len());
-    if emitters.len() > 1 {
-        println!(
-            "    records of different emitters share a body only where both wrote the same MSL"
-        );
-    }
-    println!(
-        "  {:<56} {:>8}",
-        "records without their kind's entry-point name", unnamed
-    );
+    println!("  {:<56} {:>8}", "records that do not emit", silent);
 
     println!(
         "  {:<8} {:>8} {:>8} {:>8} {:>12}",
@@ -208,8 +202,9 @@ fn report(path: &Path, inventory: &CacheInventory) {
         "total", total.records, total.bodies, total.extra, total.extra_bytes
     );
 
-    // The cache reader drops recipes naming an absent shader record.
-    let body_of = |reference: ShaderRecordRef| bodies[&reference];
+    // The cache reader drops recipes naming an absent shader record, so one
+    // without a body names a record that does not emit.
+    let body_of = |reference: ShaderRecordRef| bodies.get(&reference).copied();
     println!("  {:<56} {:>8} {:>9}", "", "count", "rewritten");
     println!(
         "  {:<56} {:>8}",
@@ -256,7 +251,7 @@ fn report(path: &Path, inventory: &CacheInventory) {
 ///
 /// Also returns how many groups hold two or more records, and how many records they hold.
 fn differing_fields(
-    groups: &FxHashMap<(CachedKind, ProgramId, BodyId), Vec<&ShaderSource>>,
+    groups: &FxHashMap<(CachedKind, ProgramId, BodyId), Vec<&Input>>,
 ) -> ((usize, usize), Vec<(&'static str, usize)>) {
     let mut shared = (0, 0);
     let mut tally: FxHashMap<&'static str, usize> = FxHashMap::default();

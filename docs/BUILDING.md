@@ -248,6 +248,26 @@ ones finish and fails, so a test that never returns ends the leg within
 minutes instead of at the CI job's time limit. The slowest unit test takes a
 few seconds on a hosted runner.
 
+Two more targets run unit tests that `make test-unit` leaves out. `make
+test-unit-random` draws random shaders built from AIR and compares them with an
+interpreter of the D3D9 bytecode. It takes its seeds from the date, needs
+several minutes and prints a failing seed with the call that repeats it. `make
+test-unit-faults` reports which faults of Apple's shader compiler this macOS
+has. `air-weekly.yml` runs both once a week.
+
+The three together check the AIR emitter on a Mac with another chip or macOS.
+They need rustup, Xcode's command line tools and this checkout, no Wine and no
+llvm-mingw:
+
+```
+make setup-rust setup-nextest
+make -k test-unit test-unit-random test-unit-faults > air-check.txt 2>&1
+```
+
+Send `air-check.txt` with the output of `sw_vers` and of
+`sysctl -n machdep.cpu.brand_string`. `-k` runs the later targets after a
+failed one; `test-unit` itself starts no new tests after its first failure.
+
 `make test` runs the end-to-end suite four times: once against the native
 build, without Wine (`test-e2e-native-d3d`, below), and three times under
 `WINE_SDK`, each leg named after its test binaries. `test-e2e-i686`
@@ -298,7 +318,7 @@ dylib from beside itself. `make test-e2e-native-d3d` builds both, clones them
 into `windows/target/native/e2e-leg/` and runs the binary there through the
 e2e runner (`--native`), with the Wine legs' configuration, `log.dir` as a
 host path, and their `JOBS`, `TIMEOUT`, `FAIL_FAST`, `FILTER`, `SCALE`,
-`SYSTEM_STACKS` and `LOG_DIR`. It installs nothing, so `ISOLATED=1` changes nothing it runs;
+`SHADER_LANGUAGE`, `SYSTEM_STACKS` and `LOG_DIR`. It installs nothing, so `ISOLATED=1` changes nothing it runs;
 without `WINE_SDK` the Makefile refuses `ISOLATED=1`, which has nothing to
 clone. By hand the binary is `cd windows && MTLD3D_NATIVE_D3D=1
 CARGO_TARGET_DIR=target/native cargo test --no-run -p mtld3d-tests --test e2e
@@ -314,6 +334,13 @@ off; the Makefile says why beside `MTL_HUD_ENABLED`. Setting
 `MTL_HUD_ENABLED=1` on the command line or in the environment turns the HUD
 on for the end-to-end suite, to watch a run. The conformance runner keeps it
 off for its test processes either way.
+
+`SHADER_LANGUAGE=<msl|air>` runs the test legs at that `shader.language`, so
+`make test SHADER_LANGUAGE=air` is the end-to-end suite with every shader
+built from AIR, and `make conformance SHADER_LANGUAGE=air` holds the same
+language to the conformance baseline. Unset leaves the layer's default. Any
+other value stops the make before it builds anything, and so does the variable
+on a `conformance-baseline*` target.
 
 Every test leg installs into the shared Wine tree first, so two checkouts
 testing at once overwrite each other's builds. `ISOLATED=1` avoids that: it
@@ -429,10 +456,11 @@ naming it when it is unset or points at the wrong thing.
   `clean-isolated`, `clean-isolated-orphans`, `clean-bench-ab`,
   `upgrade`, `upgrade-incompat`, `setup` and its `setup-*` pieces, `fetch`,
   `test-isolation`, `test-e2e-discovery`, `test-clock-measure`,
-  `test-notproton` and `clock-measure-report`. A make naming only those runs
-  with it unset and fetches nothing; a make naming any other goal, or none,
-  takes the fetched tree when it is unset, and under CI stops
-  ([Prerequisites](#prerequisites)). The PE builds, lints and docs take
+  `test-notproton`, `clock-measure-report` and the unit tests,
+  `test-unit`, `test-unit-perf`, `test-unit-random` and `test-unit-faults`.
+  A make naming only those runs with it unset and fetches nothing; a make
+  naming any other goal, or none, takes the fetched tree when it is unset, and
+  under CI stops ([Prerequisites](#prerequisites)). The PE builds, lints and docs take
   `winebuild` and the link archives from it, and `make install` and every
   Wine test, conformance and benchmark leg install into it or into a clone of
   it and run under it.

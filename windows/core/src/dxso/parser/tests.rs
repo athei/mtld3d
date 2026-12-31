@@ -98,7 +98,9 @@ fn parse_minimal_vs_passthrough() {
             usage_index,
             reg,
             mask,
+            mods,
         } => {
+            assert_eq!(mods, DstMods::empty());
             assert_eq!(usage, DeclUsage::Position);
             assert_eq!(usage_index, 0);
             assert_eq!(mask, WriteMask::ALL);

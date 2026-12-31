@@ -2,11 +2,11 @@
 
 use core::ptr::NonNull;
 
-use super::{PsKey, VsKey, ps_source_disk_key_ff, vs_source_disk_key_ff};
+use super::{PsKey, VsKey};
 use crate::{
     dxso::{FfPsKey, FfVsFlags, FfVsKey, VariantKey, VsSamplerKinds},
     ids::ProgramId,
-    shader_key::{ps_source_disk_key_programmable, vs_source_disk_key_programmable},
+    shader_key::input::ShaderInput,
 };
 
 bitflags::bitflags! {
@@ -145,7 +145,12 @@ pub struct FixedPsSource {
     /// Set from the raw stage states, so it may hold for a shader that reads
     /// no bump-environment uniform; the draw then binds the uniform unread.
     pub bump_env: bool,
-    pub reserved: [u8; 2],
+    /// Whether the AIR of the key depends on `VariantFlags::MULTISAMPLED`.
+    ///
+    /// The encoder fills it in its copy, as [`crate::dxso::air::limits_colors`]
+    /// of the canonical key. The API thread sends `false`.
+    pub limits_colors: bool,
+    pub reserved: [u8; 1],
 }
 
 impl FixedPsSource {
@@ -222,17 +227,22 @@ impl VsSourceView<'_> {
             },
         }
     }
+    /// What the shader of this source is emitted from, its program by id.
+    #[must_use]
+    pub fn input(self) -> ShaderInput<ProgramId> {
+        match self {
+            Self::Programmable(v) => ShaderInput::Vertex {
+                program: v.vs_id,
+                provided_input_mask: v.provided_input_mask,
+                clip_plane_count: v.clip_plane_count,
+                sampler_kinds: v.sampler_kinds,
+            },
+            Self::FixedFunction(v) => ShaderInput::FixedVertex(v.key.clone()),
+        }
+    }
     #[must_use]
     pub fn disk_key(self) -> u64 {
-        match self {
-            Self::Programmable(v) => vs_source_disk_key_programmable(
-                v.vs_id,
-                v.provided_input_mask,
-                v.clip_plane_count,
-                v.sampler_kinds,
-            ),
-            Self::FixedFunction(v) => vs_source_disk_key_ff(&v.key),
-        }
+        self.input().disk_key()
     }
 }
 impl PsSourceView<'_> {
@@ -249,12 +259,23 @@ impl PsSourceView<'_> {
             },
         }
     }
+    /// What the shader of this source is emitted from under `variant`, its program by id.
+    #[must_use]
+    pub fn input(self, variant: VariantKey) -> ShaderInput<ProgramId> {
+        match self {
+            Self::Programmable(v) => ShaderInput::Pixel {
+                program: v.ps_id,
+                variant,
+            },
+            Self::FixedFunction(v) => ShaderInput::FixedPixel {
+                key: v.key.clone(),
+                variant,
+            },
+        }
+    }
     #[must_use]
     pub fn disk_key(self, variant: VariantKey) -> u64 {
-        match self {
-            Self::Programmable(v) => ps_source_disk_key_programmable(v.ps_id, variant),
-            Self::FixedFunction(v) => ps_source_disk_key_ff(&v.key, variant),
-        }
+        self.input(variant).disk_key()
     }
 }
 

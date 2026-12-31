@@ -443,10 +443,9 @@ fn emit(ps: &DxsoProgram, key: VariantKey) -> String {
 ///
 /// Destructures the key without a rest pattern, so a field added to
 /// `VariantKey` fails to compile here until the sweep below covers it.
-fn key_fields(key: &VariantKey) -> [(&'static str, u32); 16] {
+fn key_fields(key: &VariantKey) -> [(&'static str, u32); 15] {
     let VariantKey {
         alpha_func,
-        fog_mode,
         fog_table_mode,
         linked_input_mask,
         depth_sampler_mask,
@@ -464,7 +463,6 @@ fn key_fields(key: &VariantKey) -> [(&'static str, u32); 16] {
     } = *key;
     [
         ("alpha_func", u32::from(alpha_func)),
-        ("fog_mode", u32::from(fog_mode)),
         ("fog_table_mode", u32::from(fog_table_mode)),
         ("linked_input_mask", u32::from(linked_input_mask)),
         ("depth_sampler_mask", u32::from(depth_sampler_mask)),
@@ -621,8 +619,12 @@ fn flag_states(flag: VariantFlags, ps: &DxsoProgram, base: VariantKey) -> Option
         || flag == VariantFlags::POINT_SPRITE
         || flag == VariantFlags::NO_DEPTH_ATTACHMENT
         || flag == VariantFlags::LOD_BIAS
+        || flag == VariantFlags::VERTEX_FOG
     {
         vec![with(flag)]
+    } else if flag == VariantFlags::MULTISAMPLED {
+        // The MSL never depends on it; a test of its own compares the AIR.
+        Vec::new()
     } else {
         return None;
     };
@@ -633,12 +635,12 @@ fn flag_states(flag: VariantFlags, ps: &DxsoProgram, base: VariantKey) -> Option
 ///
 /// The default key and one field or flag moved at a time. Each is a key
 /// `emit_draw` can hold before it narrows: the fields keep the invariants
-/// their builders hold. `alpha_func` and `fog_mode` take the values
-/// `FfState::variant_key` produces, the table-fog source moves only with
-/// table fog, `linked_input_mask` sets only bits of the shader's extra
-/// inputs, `point_filter_mask` only declared slots, and `sample_mask` and
-/// the linear colour bits only with their flag. A projected stage is also
-/// tried bound to a cube, a volume and a depth texture.
+/// their builders hold. `alpha_func` takes the values `FfState::variant_key`
+/// produces, the table-fog source moves only with table fog,
+/// `linked_input_mask` sets only bits of the shader's extra inputs,
+/// `point_filter_mask` only declared slots, and `sample_mask` and the linear
+/// colour bits only with their flag. A projected stage is also tried bound to
+/// a cube, a volume and a depth texture.
 fn draw_states(ps: &DxsoProgram) -> Vec<VariantKey> {
     let base = VariantKey::DEFAULT;
     let declared = ProgramReads::of(ps).sampler_mask();
@@ -648,9 +650,6 @@ fn draw_states(ps: &DxsoProgram) -> Vec<VariantKey> {
         let moved: Vec<VariantKey> = match field {
             "alpha_func" => (1..=8)
                 .map(|alpha_func| VariantKey { alpha_func, ..base })
-                .collect(),
-            "fog_mode" => (1..=4)
-                .map(|fog_mode| VariantKey { fog_mode, ..base })
                 .collect(),
             "fog_table_mode" => (1..=3)
                 .map(|fog_table_mode| VariantKey {
@@ -891,6 +890,10 @@ fn each_program_records_what_it_reads() {
         assert_eq!(reads.sampler_mask(), samplers, "{name}: declared samplers");
         assert_eq!(reads.projected_mask, projected, "{name}: projected stages");
         assert_eq!(reads.color_out_keep, color_keep, "{name}: colour bits");
+        // Model 1 has no `_centroid`, and no program here declares one.
+        let is_covered = !unread.contains(VariantFlags::FLAT_SHADE) && !name.starts_with("ps_1");
+        let mut unread = unread;
+        unread.set(VariantFlags::MULTISAMPLED, !is_covered);
         assert_eq!(reads.unread_flags, unread, "{name}: unread flags");
     }
 }
@@ -983,8 +986,8 @@ fn no_depth_attachment_is_dropped_for_a_program_that_writes_no_depth() {
 #[test]
 fn a_projected_stage_the_program_does_not_project_is_dropped() {
     let projected = |tt_projected_mask: u8, cube_sampler_mask: u16| VariantKey {
-        cube_sampler_mask,
         tt_projected_mask,
+        cube_sampler_mask,
         ..VariantKey::DEFAULT
     };
     // SM2 and `ps_1_4` ignore the flag; SM1 `tex` reads it for its own stage only.
@@ -997,19 +1000,34 @@ fn a_projected_stage_the_program_does_not_project_is_dropped() {
     assert_unread(PS_1_1_TEX, projected(0, 0b1), projected(0b1, 0b1));
 }
 
+/// A cascade keys the samples of the target where it limits its colours.
 #[test]
-fn the_vertex_fog_formula_never_reaches_the_pixel_shader() {
-    let fog = |fog_mode: u8| VariantKey {
-        fog_mode,
+fn a_cascade_keeps_the_samples_where_it_limits_colors() {
+    let several = VariantKey {
+        flags: VariantFlags::MULTISAMPLED,
+        ..VariantKey::DEFAULT
+    };
+    for limits_colors in [false, true] {
+        let reads = ProgramReads::fixed_function(0, limits_colors);
+        let narrowed = reads.narrow_ps_variant(several);
+        assert_eq!(
+            narrowed.flags.contains(VariantFlags::MULTISAMPLED),
+            limits_colors
+        );
+        let one = reads.narrow_ps_variant(VariantKey::DEFAULT);
+        assert_eq!(one, VariantKey::DEFAULT);
+    }
+}
+
+#[test]
+fn every_pixel_shader_reads_whether_vertex_fog_is_on() {
+    let fogged = VariantKey {
+        flags: VariantFlags::VERTEX_FOG,
         ..VariantKey::DEFAULT
     };
     for name in [PS_2_0_2D, PS_1_1_TEX, PS_3_0_COLOR] {
-        for mode in 2..=4 {
-            assert_unread(name, fog(1), fog(mode));
-        }
+        assert_read(name, VariantKey::DEFAULT, fogged);
     }
-    assert_read(PS_2_0_2D, fog(0), fog(1));
-    assert_read(PS_2_0_2D, fog(0), fog(3));
 }
 
 #[test]

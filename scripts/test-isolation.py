@@ -142,8 +142,8 @@ class MakeTestCase(unittest.TestCase):
         )
         self.environment = os.environ.copy()
         for name in ("MAKEFLAGS", "MFLAGS", "GNUMAKEFLAGS", "MAKEOVERRIDES",
-                     "MAKELEVEL", "ISOLATED", "STAGE", "WINE_TESTS", "WINE_COMPATDB", *OLD_VARIABLES,
-                     *self.sources):
+                     "MAKELEVEL", "ISOLATED", "STAGE", "SHADER_LANGUAGE", "WINE_TESTS",
+                     "WINE_COMPATDB", *OLD_VARIABLES, *self.sources):
             self.environment.pop(name, None)
         self.environment.update(self.sources)
         # Every fetch goes to a fake curl, which logs the URL and serves
@@ -872,6 +872,45 @@ class LegTests(FakeWineTestCase):
             # The x86_64 binary loads the ARM64X build, so that leg installs it.
             self.assertEqual("arm64x/release/d3d9.dll" in output, arch == "x86_64", output)
         self.assertEqual(labels, ["i686", "x86_64"])
+
+    def test_a_shader_language_reaches_every_test_leg(self):
+        for language in ("", "msl", "air"):
+            with self.subTest(language=language):
+                arguments = (f"SHADER_LANGUAGE={language}",) if language else ()
+                # The three Wine legs and the native one, with fail-fast as it was.
+                output = self.dry_run(self.arm64, *arguments, "test")
+                self.assertNotIn("--no-fail-fast", output)
+                runs = [line for line in output.splitlines() if "MTLD3D_CONFIG='" in line]
+                self.assertEqual(len(runs), 4, runs)
+                for line in runs:
+                    config = re.search(r"MTLD3D_CONFIG='([^']*)'", line)[1].split(";")
+                    entries = [entry for entry in config if entry.startswith("shader.language")]
+                    self.assertEqual(entries, [f"shader.language={language}"] if language else [])
+                for goal in ("conformance", "conformance-scale", "conformance-isolate"):
+                    output = self.dry_run(self.arm64, *arguments, goal)
+                    runs = [line for line in output.splitlines() if "--arch " in line]
+                    self.assertTrue(runs, output)
+                    for line in runs:
+                        self.assertEqual(re.findall(r"--shader-language (\S+)", line),
+                                         [language] if language else [])
+
+    def test_a_shader_language_is_refused_before_anything_runs(self):
+        # Without a WINE_SDK, whose default would be fetched next.
+        self.without_wine_sdk()
+        for language in ("hlsl", "AIR", "msl air"):
+            for goal in ("test", "conformance-i686"):
+                with self.subTest(language=language, goal=goal):
+                    output = self.run_make(f"SHADER_LANGUAGE={language}", goal, succeeds=False)
+                    self.assertIn(f"SHADER_LANGUAGE={language}: the test legs build shaders in "
+                                  "msl or air", output)
+        for language in ("msl", "air"):
+            for goal in ("conformance-baseline", "conformance-baseline-i686",
+                         "conformance-baseline-scale-x86_64"):
+                with self.subTest(language=language, goal=goal):
+                    output = self.run_make(f"SHADER_LANGUAGE={language}", goal, succeeds=False)
+                    self.assertIn(f"`make {goal}` records the baseline under the default "
+                                  "language", output)
+        self.assertEqual(self.fetched(), [])
 
     def test_a_pe_build_needs_llvm_mingw(self):
         # Without an llvm-mingw install the build stops naming LLVM_MINGW,

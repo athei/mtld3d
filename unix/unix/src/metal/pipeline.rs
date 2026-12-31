@@ -1,4 +1,4 @@
-use log::{debug, error};
+use log::debug;
 use mtld3d_core::pipeline_state::{PipelineAttachFlags, PipelineDescription, PipelineRsFlags};
 use mtld3d_shared::{
     MetalHandle,
@@ -22,17 +22,28 @@ use crate::{
 /// The vertex descriptor is caller-supplied. Shader compilation happens
 /// upstream in `compile_shader_library`; this function deals purely with
 /// pipeline state. Vertex descriptions are borrowed directly from the caller.
+///
+/// # Errors
+///
+/// Returns Metal's description of a pipeline it refuses, or names the function
+/// that is missing.
 pub fn create_render_pipeline(
     device: &ProtocolObject<dyn MTLDevice>,
     params: &PipelineDescription<'_>,
     timings: &mut mtld3d_shared::perf::PipelineTimings,
-) -> Option<MetalHandle<MTLRenderPipelineStateKind>> {
+) -> Result<MetalHandle<MTLRenderPipelineStateKind>, String> {
     timings.reset();
     let preparation = mtld3d_shared::perf::NanosSetTimer::start(&raw mut timings.preparation_ns);
     let vertex_attrs = params.vertex_attrs;
     let vertex_layouts = params.vertex_layouts;
-    let vertex_function = params.vs_fn_handle.into_retained()?;
-    let fragment_function = params.ps_fn_handle.into_retained()?;
+    let vertex_function = params
+        .vs_fn_handle
+        .into_retained()
+        .ok_or("no vertex function")?;
+    let fragment_function = params
+        .ps_fn_handle
+        .into_retained()
+        .ok_or("no fragment function")?;
 
     // Vertex descriptor: one attribute entry per supplied VertexAttrDesc and
     // one buffer layout per supplied VertexBufferLayoutDesc. A layout's
@@ -183,13 +194,7 @@ pub fn create_render_pipeline(
     let build = mtld3d_shared::perf::NanosSetTimer::start(&raw mut timings.build_ns);
     let result = device.newRenderPipelineStateWithDescriptor_error(&desc);
     drop(build);
-    let pipeline = match result {
-        Ok(pso) => pso,
-        Err(e) => {
-            error!(target: LOG_TARGET, "pipeline creation failed: {e}");
-            return None;
-        }
-    };
+    let pipeline = result.map_err(|error| error.to_string())?;
 
     let raw = Retained::into_raw(pipeline) as u64;
     // The handle by value, as the bulk destroy logs it, so a create can be
@@ -203,7 +208,7 @@ pub fn create_render_pipeline(
         params.attach.contains(PipelineAttachFlags::HAS_DEPTH)
     );
     // SAFETY: `Retained::into_raw` above transferred the retain into `raw`.
-    Some(unsafe { MetalHandle::<MTLRenderPipelineStateKind>::new(raw) })
+    Ok(unsafe { MetalHandle::<MTLRenderPipelineStateKind>::new(raw) })
 }
 
 const fn mtl_blend_op(op: BlendOperation) -> MTLBlendOperation {

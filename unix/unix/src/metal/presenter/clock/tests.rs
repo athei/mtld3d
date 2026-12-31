@@ -15,7 +15,6 @@
 use std::{sync::mpsc, thread, time::Duration};
 
 use mtld3d_shared::mtl::ColorSpacePolicy;
-use objc2_metal::MTLCreateSystemDefaultDevice;
 
 use super::*;
 use crate::metal::macdrv::attachment::{
@@ -163,8 +162,8 @@ fn has_textures(clock: &ClockState, att: &Arc<Attachment>) -> bool {
 
 #[test]
 fn a_claim_takes_the_lowest_free_slot_and_keeps_a_fitting_texture() {
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let (view, att) = window(0x50);
@@ -189,8 +188,8 @@ fn a_claim_takes_the_lowest_free_slot_and_keeps_a_fitting_texture() {
 /// The frame that gives way is the window's oldest in the queue; another window's stays.
 #[test]
 fn with_no_slot_free_the_windows_oldest_queued_frame_gives_way() {
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let (view_a, a) = window(0x51);
@@ -213,8 +212,8 @@ fn with_no_slot_free_the_windows_oldest_queued_frame_gives_way() {
 
 #[test]
 fn with_every_slot_showing_the_claim_fails() {
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let (view, att) = window(0x53);
@@ -232,8 +231,8 @@ fn with_every_slot_showing_the_claim_fails() {
 /// A slot whose texture cannot be made is not left claimed, and the failure is no full ring.
 #[test]
 fn a_claim_without_a_texture_frees_its_slot() {
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let (view, att) = window(0x54);
@@ -399,8 +398,8 @@ fn an_idle_wait_waits_for_a_committed_copy_and_leaving_does_not() {
 /// own ring without overtaking the other's frames.
 #[test]
 fn two_devices_on_one_window_write_rings_of_their_own() {
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let (view, att) = window(0x5f);
@@ -431,8 +430,8 @@ fn two_devices_on_one_window_write_rings_of_their_own() {
 /// A device that stops takes its ring and its textures off the window; the other keeps its own.
 #[test]
 fn a_device_that_stops_frees_its_ring_and_leaves_the_other_presenting() {
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let (view, att) = window(0x62);

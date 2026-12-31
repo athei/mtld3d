@@ -10835,6 +10835,42 @@ fn a_null_target_0_keeps_the_depth_surfaces_sample_count() {
     assert_eq!(s.current_color_sample_count(), 1);
 }
 
+/// Shaders in AIR key several samples by the bound target; those in MSL never do.
+#[test]
+fn a_draw_keys_the_samples_of_the_bound_target() {
+    let (msaa, texture) = (tex(0x77), tex(0x78));
+    for (is_keyed, several) in [
+        (false, VariantFlags::empty()),
+        (true, VariantFlags::MULTISAMPLED),
+    ] {
+        let mut s = fresh();
+        s.key_sample_count(is_keyed);
+        assert!(
+            s.multisampled_key().is_empty(),
+            "the back buffer has one sample"
+        );
+        s.set_color_msaa(msaa, MetalHandle::NULL, 4);
+        assert_eq!(s.multisampled_key(), several);
+        s.key_sample_count(is_keyed);
+        assert_eq!(s.multisampled_key(), several, "the bound target counts too");
+        s.set_color_render_target(texture, 64, 64, RT_FORMAT, RenderScale::IDENTITY);
+        assert!(
+            s.multisampled_key().is_empty(),
+            "a target binds with one sample"
+        );
+        s.set_color_msaa(msaa, MetalHandle::NULL, 2);
+        assert_eq!(s.multisampled_key(), several);
+        let mut s = fresh();
+        s.key_sample_count(is_keyed);
+        reset_multisampled_frame(&mut s, backbuffer(), false);
+        assert_eq!(
+            s.multisampled_key(),
+            several,
+            "a frame binds the back buffer"
+        );
+    }
+}
+
 #[test]
 fn a_null_target_0_attaches_no_colour_target() {
     let mut s = null_over_depth(fresh(), RenderScale::IDENTITY);

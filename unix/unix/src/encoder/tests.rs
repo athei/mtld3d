@@ -1,6 +1,7 @@
 use std::sync::mpsc;
 
 use mtld3d_core::{
+    async_compile::bodies::{BodyTable, library_for},
     ids::BodyId,
     pipeline_state::{
         ExtraColorAttachments, PipelineAttachFlags, PipelineRsBits, PipelineSnapshot, StreamLayout,
@@ -16,13 +17,12 @@ use objc2::{
 };
 use objc2_foundation::NSString;
 use objc2_metal::{
-    MTLCreateSystemDefaultDevice, MTLDevice, MTLFunction, MTLLibrary, MTLRenderPipelineDescriptor,
-    MTLRenderPipelineState,
+    MTLDevice, MTLFunction, MTLLibrary, MTLRenderPipelineDescriptor, MTLRenderPipelineState,
 };
 
 use super::{
     BufferGpuState, DepthSnapshot, DestroyKind, MipStagingBuffer, StageLibHandles, StretchScratch,
-    TextureGpuState, WarmBody, WarmCache, cached_buffer_handles, destroy_resources_bulk,
+    TextureGpuState, WarmCache, cached_buffer_handles, destroy_resources_bulk,
     drain_source_scratch, staging_wrapped_bytes, take_released_buffer, take_source_scratch,
     take_staging_wrapper, take_uploaded_staging_wrapper,
 };
@@ -41,7 +41,7 @@ impl NativeObjects {
     /// shared one source would change each other's retain counts when they run
     /// in parallel.
     fn new(entry: &str) -> Self {
-        let device = MTLCreateSystemDefaultDevice().expect("Metal device for ownership test");
+        let device = crate::metal::test_device().expect("Metal device for ownership test");
         let source = NSString::from_str(&format!(
             "#include <metal_stdlib>\nusing namespace metal;\nvertex void {entry}(uint id [[vertex_id]]) {{}}",
         ));
@@ -94,16 +94,15 @@ impl NativeObjects {
             sample_count: 1,
         };
         let handles = StageLibHandles { library, func };
+        let bodies = BodyTable::new();
+        let body = BodyId::of_msl("one body");
+        library_for(&bodies, body, 8, || Some(handles));
         WarmCache {
             libraries: vec![
                 (ShaderRecordRef::new(CachedKind::Sm2Vs, 1), handles),
                 (ShaderRecordRef::new(CachedKind::Sm2Vs, 2), handles),
             ],
-            bodies: vec![WarmBody {
-                id: BodyId::of_msl("one body"),
-                len: 8,
-                handles,
-            }],
+            bodies,
             pipelines: vec![(
                 mtld3d_core::pipeline_state::key_from_snapshot(&snapshot, &[]),
                 pipeline,
@@ -189,79 +188,6 @@ fn adopted_prewarm_retains_transfer_once_and_release_in_dependency_order() {
             baseline,
             "aliases and empty owners release nothing extra"
         );
-    });
-}
-
-#[test]
-fn native_shader_build_resets_empty_inputs_and_retains_outputs_after_pool_drain() {
-    use mtld3d_shared::perf::ShaderTimings;
-
-    use crate::metal::handle::IntoRetained;
-
-    objc2::rc::autoreleasepool(|_| {
-        for (source, entry) in [("", "probe"), ("invalid MSL", "")] {
-            let mut timings = ShaderTimings {
-                preparation_ns: u64::MAX,
-                library_ns: u64::MAX,
-                function_ns: u64::MAX,
-            };
-            assert!(
-                super::compile_stage_library(
-                    MetalHandle::NULL,
-                    source,
-                    entry,
-                    "mtld3d-vs-probe",
-                    &mut timings
-                )
-                .is_none()
-            );
-            assert_eq!(
-                (
-                    timings.preparation_ns,
-                    timings.library_ns,
-                    timings.function_ns
-                ),
-                (0, 0, 0),
-                "empty input resets all phases before native compilation"
-            );
-        }
-
-        let device = MTLCreateSystemDefaultDevice().expect("Metal device for shader lifetime test");
-        // SAFETY: device owns this live Metal device until the build completes.
-        let device_handle = unsafe { MetalHandle::new(Retained::as_ptr(&device) as u64) };
-        let source = "#include <metal_stdlib>\nusing namespace metal;\nvertex float4 probe(uint id [[vertex_id]]) { return float4(float(id), 0, 0, 1); }";
-        let handles = super::compile_stage_library(
-            device_handle,
-            source,
-            "probe",
-            "mtld3d-vs-probe",
-            &mut ShaderTimings::new(),
-        )
-        .expect("native shader build succeeds");
-        // The build's inner pool has drained; only canonical output retains remain.
-        let library = handles
-            .library
-            .into_retained()
-            .expect("live library output");
-        let function = handles.func.into_retained().expect("live function output");
-        assert_eq!(
-            library.label().expect("library label").to_string(),
-            "mtld3d-vs-probe"
-        );
-        assert_eq!(
-            function.label().expect("function label").to_string(),
-            "mtld3d-vs-probe",
-            "the function carries the body's label too"
-        );
-        assert_eq!(
-            function.name().to_string(),
-            "probe",
-            "the entry point keeps its name"
-        );
-        drop(function);
-        drop(library);
-        destroy_resources_bulk(DestroyKind::ShaderFunction, &[handles.func.raw()]);
-        destroy_resources_bulk(DestroyKind::ShaderLibrary, &[handles.library.raw()]);
     });
 }
 
@@ -737,15 +663,15 @@ fn a_failed_submission_ends_the_frame_latency_wait() {
 
     use mtld3d_shared::mtl::PresentDebugFlags;
     use objc2::{rc::Retained, runtime::ProtocolObject};
-    use objc2_metal::{MTLCommandQueue, MTLCreateSystemDefaultDevice, MTLDevice};
+    use objc2_metal::{MTLCommandQueue, MTLDevice};
 
     use crate::metal::{
         DeviceRecord, FrameWait,
         submission::{RetirementCounter, SubmitDescription},
     };
 
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let queue: Retained<ProtocolObject<dyn MTLCommandQueue>> = device
@@ -825,8 +751,8 @@ fn a_grown_fan_pattern_is_counted_in_the_retained_bytes_until_it_drains() {
 
     use crate::encoder_service::EncoderContext;
 
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     // Nothing is submitted, so every queued entry's sequence (0) has retired.
@@ -912,8 +838,8 @@ fn a_draw_that_fills_the_visibility_buffer_leaves_no_pass_without_a_draw() {
 
     use crate::encoder_service::EncoderContext;
 
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let coherent = AtomicU64::new(0);
@@ -1025,8 +951,8 @@ fn shutdown_destroys_the_visibility_buffers_its_intake_lets_go_of() {
 
     use crate::encoder_service::EncoderContext;
 
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     // Nothing is submitted, so every frame's sequence (0) has retired.
@@ -1318,8 +1244,8 @@ fn a_shared_texture_is_adopted_from_the_record_and_released_by_its_destroy() {
     use mtld3d_shared::mtl::{TextureCreateFlags, TextureUsage};
     use objc2::rc::autoreleasepool;
 
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let counters = [AtomicU64::new(0), AtomicU64::new(0)];
@@ -1378,8 +1304,8 @@ fn a_shared_create_with_no_storage_on_its_record_fails_and_retries() {
     use mtld3d_shared::mtl::{TextureCreateFlags, TextureUsage};
     use objc2::rc::autoreleasepool;
 
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let counters = [AtomicU64::new(0), AtomicU64::new(0)];
@@ -1427,8 +1353,8 @@ fn a_shared_texture_is_not_cleared_at_creation() {
 
     use crate::metal::{TRANSPARENT_BLACK, clear_new_color_textures, handle::IntoRetained};
 
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let counters = [AtomicU64::new(0), AtomicU64::new(0)];
@@ -1511,8 +1437,8 @@ fn a_sampleable_depth_texture_is_cleared_at_creation() {
 
     use crate::metal::TRANSPARENT_BLACK;
 
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let counters = [AtomicU64::new(0), AtomicU64::new(0)];
@@ -1598,8 +1524,8 @@ fn an_upload_into_a_sampled_shared_texture_is_ordered_and_keeps_its_storage() {
     };
     use objc2::rc::autoreleasepool;
 
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let counters = [AtomicU64::new(0), AtomicU64::new(0)];
@@ -1700,8 +1626,8 @@ fn an_upload_pass_into_a_sampled_shared_texture_is_ordered_and_keeps_its_storage
 
     const WIDTH: u32 = 1;
 
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let counters = [AtomicU64::new(0), AtomicU64::new(0)];
@@ -1924,8 +1850,8 @@ fn wrappers(enc: &super::FrameEncoder, id: u64) -> (usize, usize) {
 fn an_uploaded_level_leaves_no_wrapper_for_its_textures_release() {
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let counters = [AtomicU64::new(0), AtomicU64::new(0)];
@@ -2011,8 +1937,8 @@ fn a_replayed_upload_leaves_no_wrapper_for_its_textures_release() {
 
     use objc2::rc::autoreleasepool;
 
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let counters = [AtomicU64::new(0), AtomicU64::new(0)];
@@ -2073,8 +1999,8 @@ fn a_level_uploaded_again_in_flight_keeps_the_first_wrapper_until_its_submission
         atomic::{AtomicU64, Ordering},
     };
 
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let counters = [AtomicU64::new(0), AtomicU64::new(0)];
@@ -2127,8 +2053,8 @@ fn a_level_uploaded_again_in_flight_keeps_the_first_wrapper_until_its_submission
 fn an_evicted_texture_uploads_again_without_keeping_a_wrapper() {
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let counters = [AtomicU64::new(0), AtomicU64::new(0)];
@@ -2157,8 +2083,8 @@ fn an_evicted_texture_uploads_again_without_keeping_a_wrapper() {
 fn a_reset_after_an_upload_destroys_its_queued_wrapper() {
     use std::sync::{Arc, atomic::AtomicU64};
 
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let counters = [AtomicU64::new(0), AtomicU64::new(0)];
@@ -2200,8 +2126,8 @@ fn a_registered_program_reports_what_it_reads_and_an_unknown_one_nothing() {
         ids::ProgramId,
     };
 
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let counters = [AtomicU64::new(0), AtomicU64::new(0)];
@@ -2290,8 +2216,8 @@ fn a_discard_bind_survives_a_colour_fill_that_rebinds_depth() {
     };
     use mtld3d_shared::{encoder_protocol::EncoderOpcode, render_size::RenderScaleWire};
 
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let counters = [AtomicU64::new(0), AtomicU64::new(0)];

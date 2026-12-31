@@ -30,6 +30,7 @@ mod replay;
 mod retirement;
 pub use retirement::{PacketRetirement, RetirementHooks};
 #[cfg(test)]
+#[cfg(target_os = "macos")]
 mod tests;
 
 use metadata::MetadataStorage;

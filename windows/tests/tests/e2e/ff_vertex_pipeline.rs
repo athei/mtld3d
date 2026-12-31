@@ -101,13 +101,12 @@ fn draw<V>(h: &Harness, quad: &[V; 4]) {
     });
 }
 
-/// A lit specular colour keeps the alpha of the light and the material specular.
+/// A lit specular colour has an alpha, which a stage reads.
 ///
-/// The light and the material carry a specular alpha of one and black
-/// specular RGB, the material diffuse is opaque black, and the stage shows
-/// the specular alpha replicated: the
-/// highlight's alpha is (N.H)^P = 1 across the quad, so it reads white
-/// where an alpha of zero reads black.
+/// D3D9 and the AIR shaders take that of the material's specular colour. The
+/// MSL shaders multiply it by the light's and the highlight (N.H)^P. All three
+/// are one across the quad, and the specular RGB is black, so the replicated
+/// alpha reads white in both and an alpha of zero reads black.
 #[test]
 fn lit_specular_alpha_reaches_a_stage() {
     let h = harness(true);
@@ -135,7 +134,7 @@ fn lit_specular_alpha_reaches_a_stage() {
         h.read_pixel(320, 240),
         WHITE,
         2,
-        "specular alpha (N.H)^P = 1, replicated",
+        "specular alpha 1, replicated",
     );
 }
 

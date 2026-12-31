@@ -94,6 +94,11 @@ pub struct CompilationPerf {
     frame_serial: u64,
     #[cfg(perf_tracking)]
     asynchronous: AsyncMetrics,
+    /// Shader keys and pipelines of the window built from MSL because their AIR was refused.
+    #[cfg(perf_tracking)]
+    shader_fallbacks: u64,
+    #[cfg(perf_tracking)]
+    pipeline_fallbacks: u64,
 }
 
 #[cfg(perf_tracking)]
@@ -116,8 +121,34 @@ impl CompilationPerf {
             frame_serial: 0,
             #[cfg(perf_tracking)]
             asynchronous: AsyncMetrics::new(),
+            #[cfg(perf_tracking)]
+            shader_fallbacks: 0,
+            #[cfg(perf_tracking)]
+            pipeline_fallbacks: 0,
         }
     }
+
+    /// Count a shader key that got an MSL library because its AIR was refused.
+    #[cfg(perf_tracking)]
+    pub fn note_shader_fallback(&mut self) {
+        if perf_enabled() {
+            self.shader_fallbacks = self.shader_fallbacks.saturating_add(1);
+        }
+    }
+
+    #[cfg(not(perf_tracking))]
+    pub const fn note_shader_fallback(&mut self) {}
+
+    /// Count a pipeline built from MSL because its AIR functions were refused.
+    #[cfg(perf_tracking)]
+    pub fn note_pipeline_fallback(&mut self) {
+        if perf_enabled() {
+            self.pipeline_fallbacks = self.pipeline_fallbacks.saturating_add(1);
+        }
+    }
+
+    #[cfg(not(perf_tracking))]
+    pub const fn note_pipeline_fallback(&mut self) {}
 
     /// Count a draw left out of its frame because its build was still in flight.
     #[cfg(perf_tracking)]
@@ -395,6 +426,8 @@ impl CompilationPerf {
                 kv.total(format_args!("{base}_failed"), metric.failures);
             }
         }
+        kv.total("comp_msl_fallback_shaders", self.shader_fallbacks);
+        kv.total("comp_msl_fallback_pipelines", self.pipeline_fallbacks);
         let metrics = &self.asynchronous;
         kv.total("comp_async_skipped_draws", metrics.skipped_total());
         for cause in SkipCause::ALL {
@@ -437,10 +470,24 @@ impl CompilationPerf {
         );
         self.write_metrics(output, frames.max(1), timed_frames.max(1));
         self.write_slow(output);
+        self.write_fallbacks(output);
         self.asynchronous.write(output);
         self.window = [const { Metric::new() }; Kind::COUNT];
         self.slow.clear();
         self.asynchronous = AsyncMetrics::new();
+    }
+
+    /// Write and clear the row of the shaders and pipelines built from MSL after a refusal of AIR.
+    #[cfg(perf_tracking)]
+    fn write_fallbacks(&mut self, output: &mut String) {
+        let shaders = core::mem::take(&mut self.shader_fallbacks);
+        let pipelines = core::mem::take(&mut self.pipeline_fallbacks);
+        if shaders != 0 || pipelines != 0 {
+            let _ = writeln!(
+                output,
+                "  MSL after a refusal of AIR: shaders={shaders}  pipelines={pipelines}"
+            );
+        }
     }
 
     /// Emit startup work separately; no gameplay frame denominator applies.
@@ -478,6 +525,7 @@ impl CompilationPerf {
             }
         }
         self.write_slow(&mut output);
+        self.write_fallbacks(&mut output);
         log::info!(target: super::LOG_TARGET, "{output}");
         self.window = [const { Metric::new() }; Kind::COUNT];
         self.slow.clear();
