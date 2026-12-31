@@ -57,11 +57,8 @@ jobs:
       - name: Unit tests
         if: matrix.runner == 'macos-26'
         run: make test-unit RUST_STABLE="$RUST_STABLE"
-      # A failing seed prints the shader and the call that repeats it.
-      - name: Random shaders
-        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
-        run: make test-unit-random RUST_STABLE="$RUST_STABLE"
-      # One `VERDICT <row>: fixed` or `VERDICT <row>: FAULT` line per fault.
+      # One `VERDICT <row>: fixed` or `VERDICT <row>: FAULT` line per fault, and
+      # behind them `VERDICTS <count>`, the number of faults there are.
       - name: Faults of Apple's shader compiler
         if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
         run: |
@@ -71,6 +68,12 @@ jobs:
             echo "::error::no verdict was printed"
             exit 1
           fi
+          expected=$(sed -n -E 's/.*VERDICTS ([0-9]+).*/\1/p' "$RUNNER_TEMP/faults.txt")
+          printed=$(printf '%s\n' "$verdicts" | grep -c .)
+          if [ "$printed" != "$expected" ]; then
+            echo "::error::$printed of ${expected:-an unknown number of} verdicts were printed"
+            exit 1
+          fi
           {
             echo "### Shader compiler faults on macOS $(sw_vers -productVersion)"
             echo '```'
@@ -78,3 +81,10 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           printf '%s\n' "$verdicts" | sed -n -e '/: fixed/s/^/::notice::/p'
+      # A failing seed prints the shader and the call that repeats it. Each of
+      # its tests may take fifteen minutes (windows/.config/nextest.toml), so the
+      # step ends before the job does and the other steps keep their results.
+      - name: Random shaders
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        timeout-minutes: 50
+        run: make test-unit-random RUST_STABLE="$RUST_STABLE"

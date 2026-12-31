@@ -840,9 +840,10 @@ and macOS 27: random shaders with the seeds of the day (`make
 test-unit-random`), the faults of Apple's shader compiler the AIR emitter works
 around (`make test-unit-faults`), and on macOS 26 the unit tests. It gates no
 pull request. GitHub emails a failed scheduled run to whoever last edited its
-cron line. A random failure prints its seed and the call that repeats it. A
-fault Apple fixed shows as a notice on the run, and its workaround stays while
-a supported macOS still has the fault.
+cron line. A random failure prints its seed and the call that repeats it.
+Repeat that call: a re-run of the job on a later day draws other seeds. A fault
+Apple fixed shows as a notice on the run, and its workaround stays while a
+supported macOS still has the fault.
 
 The end-to-end legs run the Makefile's four tests at a time in CI, as they do
 locally. The probe workflow's `Paravirtual: concurrent device creation` rows

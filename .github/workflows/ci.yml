@@ -313,12 +313,29 @@ jobs:
       # A shader whose AIR is refused is built from MSL instead, and the test
       # that draws it still passes, so a green `i686-air` leg says something
       # about AIR only when the layer's logs name the language and no refusal.
-      # A dispatch with an `e2e_log` of its own can leave those lines out.
+      # Every process logs the language it ran with, and none may name another.
+      # A dispatch with an `e2e_log` of its own can leave those lines out, and
+      # one with an `e2e_filter` that selects no test leaves no log.
       - name: Every shader was AIR
         if: ${{ matrix.language == 'air' && !inputs.e2e_log }}
+        env:
+          E2E_FILTER: ${{ inputs.e2e_filter }}
         run: |
-          grep -qF 'config: shader.language = air' "$RUNNER_TEMP"/*.log
-          if grep -hF 'its AIR was refused' "$RUNNER_TEMP"/*.log; then
+          shopt -s nullglob
+          logs=("$RUNNER_TEMP"/*.log)
+          if [ -n "$E2E_FILTER" ] && [ "${#logs[@]}" -eq 0 ]; then
+            echo "::notice::no process of the filtered run left a log to read"
+            exit 0
+          fi
+          if ! languages=$(grep -oE 'config: shader\.language = [a-z]+' /dev/null "${logs[@]}"); then
+            echo "::error::no log names the shader language"
+            exit 1
+          fi
+          if printf '%s\n' "$languages" | grep -v ' = air$'; then
+            echo "::error::the processes above did not run with AIR"
+            exit 1
+          fi
+          if grep -hF 'its AIR was refused' "${logs[@]}"; then
             echo "::error::the shaders above were built from MSL"
             exit 1
           fi
@@ -450,7 +467,14 @@ jobs:
       - name: Every shader was AIR
         if: matrix.language == 'air'
         run: |
-          grep -rqF 'config: shader.language = air' "$RUNNER_TEMP/conformance-raw"
+          if ! languages=$(grep -roE 'config: shader\.language = [a-z]+' "$RUNNER_TEMP/conformance-raw"); then
+            echo "::error::no log names the shader language"
+            exit 1
+          fi
+          if printf '%s\n' "$languages" | grep -v ' = air$'; then
+            echo "::error::the processes above did not run with AIR"
+            exit 1
+          fi
           if grep -rhF 'its AIR was refused' "$RUNNER_TEMP/conformance-raw"; then
             echo "::error::the shaders above were built from MSL"
             exit 1
