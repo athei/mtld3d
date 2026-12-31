@@ -10,9 +10,8 @@ use objc2_foundation::{
 use objc2_metal::{
     MTLBuffer, MTLCommandBufferEncoderInfo, MTLCommandBufferEncoderInfoErrorKey,
     MTLCommandBufferErrorOption, MTLCommandBufferStatus, MTLCommandEncoderErrorState,
-    MTLCommandQueue, MTLCreateSystemDefaultDevice, MTLDevice, MTLPixelFormat, MTLResource,
-    MTLResourceOptions, MTLSize, MTLStorageMode, MTLTexture, MTLTextureDescriptor, MTLTextureType,
-    MTLTextureUsage,
+    MTLCommandQueue, MTLDevice, MTLPixelFormat, MTLResource, MTLResourceOptions, MTLSize,
+    MTLStorageMode, MTLTexture, MTLTextureDescriptor, MTLTextureType, MTLTextureUsage,
 };
 
 use super::{
@@ -389,8 +388,8 @@ struct ResampleFixture {
 
 impl ResampleFixture {
     fn new() -> Option<Self> {
-        let Some(device) = MTLCreateSystemDefaultDevice() else {
-            eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+        let Some(device) = crate::metal::test_device() else {
+            eprintln!("no Metal device, skipping");
             return None;
         };
         // SAFETY: objc2 typed binding; a class method building a descriptor.

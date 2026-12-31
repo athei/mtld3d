@@ -68,7 +68,7 @@ fn fog_color_bytes_empty_when_fog_off() {
     let mut states = rs();
     states[D3DRS_FOGCOLOR as usize] = 0xFFFF_00FF;
     let variant = VariantKey::default();
-    assert_eq!(variant.fog_mode, 0);
+    assert!(!variant.flags.contains(VariantFlags::VERTEX_FOG));
     assert_eq!(build_fog_color_bytes(&states, variant).1, 0);
 }
 
@@ -104,7 +104,10 @@ fn table_fog_wins_over_vertex_mode_and_keys_source_on_projection() {
     // Identity projection (4th column (0,0,0,1)) = orthographic → Z source.
     let mut ff = FfState::new();
     let variant = ff.variant_key(&states, false, true);
-    assert_eq!(variant.fog_mode, 0, "table fog must zero the vertex mode");
+    assert!(
+        !variant.flags.contains(VariantFlags::VERTEX_FOG),
+        "table fog turns the vertex fog off"
+    );
     assert_eq!(variant.fog_table_mode, 3);
     assert!(
         !variant.flags.contains(VariantFlags::FOG_SOURCE_W),
@@ -124,20 +127,20 @@ fn table_fog_wins_over_vertex_mode_and_keys_source_on_projection() {
     // Table fog applies on the RHW path too.
     let variant = ff.variant_key(&states, true, true);
     assert_eq!(variant.fog_table_mode, 3);
-    assert_eq!(variant.fog_mode, 0);
+    assert!(!variant.flags.contains(VariantFlags::VERTEX_FOG));
 
     // Vertex fog only: no table mode, no source bit churn from the
     // (still perspective) projection.
     states[D3DRS_FOGTABLEMODE as usize] = 0;
     let variant = ff.variant_key(&states, false, true);
-    assert_eq!(variant.fog_mode, 1);
+    assert!(variant.flags.contains(VariantFlags::VERTEX_FOG));
     assert_eq!(variant.fog_table_mode, 0);
     assert!(!variant.flags.contains(VariantFlags::FOG_SOURCE_W));
 }
 
 /// The variant `ff` builds for `states`, narrowed as the encoder narrows a fixed-function one.
 fn narrowed_variant(ff: &FfState, states: &[u32; RENDER_STATE_COUNT]) -> VariantKey {
-    ProgramReads::fixed_function(0).narrow_ps_variant(ff.variant_key(states, false, true))
+    ProgramReads::fixed_function(0, false).narrow_ps_variant(ff.variant_key(states, false, true))
 }
 
 #[test]
@@ -147,13 +150,12 @@ fn every_vertex_fog_mode_keys_the_pixel_variant_alike() {
     let ff = FfState::new();
     for mode in [D3DFOG_EXP, D3DFOG_EXP2, D3DFOG_LINEAR] {
         states[D3DRS_FOGVERTEXMODE as usize] = mode;
-        assert_eq!(
-            ff.variant_key(&states, false, true).fog_mode,
-            u8::try_from(mode).expect("a fog mode fits u8"),
-            "the API thread keys the formula as set"
-        );
         let variant = narrowed_variant(&ff, &states);
-        assert_eq!(variant.fog_mode, 1, "vertex fog mode {mode}");
+        assert_eq!(
+            variant.flags,
+            VariantFlags::VERTEX_FOG,
+            "vertex fog mode {mode}"
+        );
     }
 }
 
@@ -513,6 +515,61 @@ fn local_viewer_flag_canonicalizes_on_lighting_and_specular() {
     assert!(!key.local_viewer(), "unlit → no LOCAL_VIEWER bit");
 }
 
+/// `D3DRS_LOCALVIEWER` off keys the reflected view axis only where a stage reflects.
+#[test]
+fn a_far_reflection_keys_only_with_a_reflecting_stage() {
+    use mtld3d_types::{
+        D3DRS_LIGHTING, D3DRS_LOCALVIEWER, D3DTSS_TCI_CAMERASPACENORMAL,
+        D3DTSS_TCI_CAMERASPACEPOSITION, D3DTSS_TCI_CAMERASPACEREFLECTIONVECTOR,
+        D3DTSS_TCI_SPHEREMAP,
+    };
+    let flag = |tci: u32, viewer: u32, lighting: u32, flags: FfVsLayoutFlags| {
+        let mut ff = lit_state();
+        ff.set_texture_stage_state(0, D3DTSS_TEXCOORDINDEX as usize, tci);
+        let mut states = rs();
+        states[D3DRS_LOCALVIEWER as usize] = viewer;
+        states[D3DRS_LIGHTING as usize] = lighting;
+        let layout = FfVsLayout {
+            flags,
+            tex_coord_count: 1,
+            tex_coord_dims: [2, 0, 0, 0, 0, 0, 0, 0],
+            declared_weights_count: 0,
+        };
+        ff.build_vs_key(&states, layout, 0b1, [0; 8])
+            .canonical()
+            .far_reflection()
+    };
+    let normal = FfVsLayoutFlags::HAS_NORMAL;
+    for tci in [D3DTSS_TCI_CAMERASPACEREFLECTIONVECTOR, D3DTSS_TCI_SPHEREMAP] {
+        for lighting in [0, 1] {
+            assert!(flag(tci, 0, lighting, normal), "{tci:#x}");
+            assert!(!flag(tci, 1, lighting, normal), "{tci:#x}, local viewer");
+        }
+        assert!(flag(tci, 0, 0, FfVsLayoutFlags::empty()), "no normal");
+        assert!(!flag(tci, 0, 0, FfVsLayoutFlags::HAS_RHW), "pretransformed");
+    }
+    for tci in [
+        0,
+        D3DTSS_TCI_CAMERASPACENORMAL,
+        D3DTSS_TCI_CAMERASPACEPOSITION,
+    ] {
+        assert!(!flag(tci, 0, 0, normal), "{tci:#x} reflects nothing");
+    }
+}
+
+/// The MSL of a reflection is the same with either viewer, and the default keys as before.
+#[test]
+fn a_far_reflection_leaves_the_msl_as_it_is() {
+    let mut key = VsCase::new("far", vs_layout(FfVsLayoutFlags::HAS_NORMAL, &[2], 0))
+        .stage(0, D3DTSS_TEXCOORDINDEX, mtld3d_types::D3DTSS_TCI_SPHEREMAP)
+        .keys()
+        .1;
+    assert!(!key.far_reflection());
+    let near = emit_vs(&key);
+    key.flags.insert(super::FfVsFlags::FAR_REFLECTION);
+    assert_eq!(emit_vs(&key), near);
+}
+
 #[test]
 fn fog_color_bytes_two_rows_when_fog_on() {
     let mut states = rs();
@@ -523,7 +580,7 @@ fn fog_color_bytes_two_rows_when_fog_on() {
     states[D3DRS_FOGDENSITY as usize] = 2.0f32.to_bits();
     states[D3DRS_DEPTHBIAS as usize] = 0.1f32.to_bits();
     let variant = VariantKey {
-        fog_mode: 3,
+        flags: VariantFlags::VERTEX_FOG,
         ..Default::default()
     };
     let (bytes, len) = build_fog_color_bytes(&states, variant);
@@ -3325,10 +3382,12 @@ fn an_argument_the_operation_does_not_read_keys_nothing() {
 }
 
 #[test]
-fn a_stage_reading_a_missing_texture_keys_as_a_select_of_current() {
+fn a_color_operation_that_names_a_missing_texture_ends_the_cascade() {
     use mtld3d_types::{
-        D3DTA_CURRENT, D3DTA_DIFFUSE, D3DTA_SPECULAR, D3DTOP_ADD, D3DTOP_LERP, D3DTOP_SELECTARG1,
-        D3DTSS_ALPHAARG1, D3DTSS_COLORARG1, D3DTSS_COLORARG2,
+        D3DTA_ALPHAREPLICATE, D3DTA_COMPLEMENT, D3DTA_CURRENT, D3DTA_DIFFUSE, D3DTA_SPECULAR,
+        D3DTA_TEXTURE, D3DTA_TFACTOR, D3DTOP_ADD, D3DTOP_BLENDTEXTUREALPHA, D3DTOP_DISABLE,
+        D3DTOP_LERP, D3DTOP_SELECTARG1, D3DTOP_SELECTARG2, D3DTSS_ALPHAARG1, D3DTSS_COLORARG1,
+        D3DTSS_COLORARG2,
     };
     let modulate = [(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE)];
     let add = [
@@ -3339,15 +3398,45 @@ fn a_stage_reading_a_missing_texture_keys_as_a_select_of_current() {
         (0, D3DTSS_COLOROP, D3DTOP_LERP),
         (0, D3DTSS_COLORARG0, D3DTA_SPECULAR),
     ];
-    let select_current = [
-        (0, D3DTSS_COLOROP, D3DTOP_SELECTARG1),
-        (0, D3DTSS_COLORARG1, D3DTA_CURRENT),
-        (0, D3DTSS_ALPHAARG1, D3DTA_CURRENT),
-    ];
-    assert_one_ps_key((&modulate, 0), (&add, 0));
-    assert_one_ps_key((&modulate, 0), (&lerp, 0));
-    assert_one_ps_key((&modulate, 0), (&select_current, 0));
+    let disabled = [(0, D3DTSS_COLOROP, D3DTOP_DISABLE)];
+    assert_one_ps_key((&modulate, 0), (&disabled, 0));
+    assert_one_ps_key((&add, 0), (&disabled, 0));
+    assert_one_ps_key((&lerp, 0), (&disabled, 0));
     assert_ps_keys_apart((&modulate, 1), (&add, 1));
+
+    // Neither the alpha operation of the stage nor the stage behind it runs.
+    let behind = |color_op: u32, arguments: [u32; 2], alpha: u32| {
+        [
+            (0, D3DTSS_COLOROP, color_op),
+            (0, D3DTSS_COLORARG1, arguments[0]),
+            (0, D3DTSS_COLORARG2, arguments[1]),
+            (0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1),
+            (0, D3DTSS_ALPHAARG1, alpha),
+            (1, D3DTSS_COLOROP, D3DTOP_SELECTARG1),
+            (1, D3DTSS_COLORARG1, D3DTA_TFACTOR),
+        ]
+    };
+    for modifiers in [0, D3DTA_COMPLEMENT, D3DTA_ALPHAREPLICATE] {
+        let texture = D3DTA_TEXTURE | modifiers;
+        let first = behind(D3DTOP_SELECTARG1, [texture, D3DTA_DIFFUSE], D3DTA_TFACTOR);
+        assert_one_ps_key((&first, 0b10), (&disabled, 0));
+        let second = behind(D3DTOP_ADD, [D3DTA_DIFFUSE, texture], D3DTA_TFACTOR);
+        assert_one_ps_key((&second, 0b10), (&disabled, 0));
+    }
+
+    // An argument the operation leaves out, the alpha operation and a blend by
+    // the alpha of the texture leave the cascade as it is.
+    let [diffuse, texture] = [D3DTA_DIFFUSE, D3DTA_TEXTURE];
+    for goes_on in [
+        behind(D3DTOP_SELECTARG1, [diffuse, texture], D3DTA_CURRENT),
+        behind(D3DTOP_SELECTARG2, [texture, diffuse], D3DTA_CURRENT),
+        behind(D3DTOP_SELECTARG1, [diffuse, diffuse], texture),
+        behind(D3DTOP_BLENDTEXTUREALPHA, [diffuse, diffuse], D3DTA_CURRENT),
+    ] {
+        assert_ps_keys_apart((&goes_on, 0), (&disabled, 0));
+        let factor = ps_keys(&goes_on, 0).1.constant_rows();
+        assert_eq!(factor, 1, "the stage behind it runs");
+    }
 }
 
 #[test]
@@ -3509,6 +3598,7 @@ fn a_stage_writing_a_temporary_nothing_reads_keys_as_a_silent_stage() {
     let temp = |op: u32, arg2: u32| {
         [
             (0, D3DTSS_COLOROP, op),
+            (0, D3DTSS_COLORARG1, D3DTA_DIFFUSE),
             (0, D3DTSS_COLORARG2, arg2),
             (0, D3DTSS_RESULTARG, D3DTA_TEMP),
             (1, D3DTSS_COLOROP, D3DTOP_SELECTARG1),
@@ -3614,7 +3704,7 @@ fn the_fixed_function_reads_narrow_the_variant_to_the_sampled_stages() {
     let (_, key) = ps_keys(&[], 0b111);
     let sampled = key.sampled_stage_mask();
     assert_eq!(sampled, 0b1);
-    let reads = ProgramReads::fixed_function(sampled);
+    let reads = ProgramReads::fixed_function(sampled, false);
     let all = 0b111;
     let base = VariantKey {
         tt_projected_mask: 0b111,
@@ -3674,7 +3764,7 @@ fn the_fixed_function_reads_narrow_the_variant_to_the_sampled_stages() {
 #[test]
 fn the_fixed_function_reads_drop_the_colour_outputs_and_the_depth_attachment() {
     let (_, key) = ps_keys(&[], 0b1);
-    let reads = ProgramReads::fixed_function(key.sampled_stage_mask());
+    let reads = ProgramReads::fixed_function(key.sampled_stage_mask(), false);
     let emit = |variant| emit_ps_ff(&key, variant);
     let with = |flags| VariantKey {
         flags,
@@ -3789,7 +3879,6 @@ fn ps_key_fields(key: &FfPsKey) -> Vec<KeyField> {
 fn variant_fields(variant: &VariantKey) -> Vec<KeyField> {
     let VariantKey {
         alpha_func,
-        fog_mode,
         fog_table_mode,
         linked_input_mask,
         depth_sampler_mask,
@@ -3807,7 +3896,6 @@ fn variant_fields(variant: &VariantKey) -> Vec<KeyField> {
     } = *variant;
     let mut fields: Vec<KeyField> = [
         ("variant.alpha_func", u64::from(alpha_func)),
-        ("variant.fog_mode", u64::from(fog_mode)),
         ("variant.fog_table_mode", u64::from(fog_table_mode)),
         ("variant.linked_input_mask", u64::from(linked_input_mask)),
         ("variant.depth_sampler_mask", u64::from(depth_sampler_mask)),
@@ -3960,7 +4048,7 @@ impl PsGuardCase {
         }
         let raw = ff.build_ps_key(&states, self.bound);
         let key = raw.canonical();
-        let variant = ProgramReads::fixed_function(key.sampled_stage_mask())
+        let variant = ProgramReads::fixed_function(key.sampled_stage_mask(), false)
             .narrow_ps_variant(ff.variant_key(&states, false, true));
         (raw, key, variant)
     }
@@ -4173,6 +4261,7 @@ fn no_two_fixed_function_pixel_keys_emit_one_shader() {
         ("variant.flags.LOD_BIAS", draw),
         ("variant.flags.SAMPLE_MASK", draw),
         ("variant.flags.VPOS_SCALE", draw),
+        ("variant.flags.MULTISAMPLED", draw),
     ]);
 }
 
@@ -4743,6 +4832,15 @@ fn vs_guard_neighbours(base: &VsCase) -> Vec<VsCase> {
     cases
 }
 
+/// The MSL of a key, marked where only the AIR shader of the key differs.
+fn vs_guard_text(key: &FfVsKey) -> String {
+    let mut text = emit_vs(key);
+    if key.far_reflection() {
+        text.push_str("// The AIR shader reflects the view axis.\n");
+    }
+    text
+}
+
 /// No two canonical forms of the vertex keys `build_vs_key` produces emit one shader.
 ///
 /// Each base state, and every state one value away from it, builds its key
@@ -4764,7 +4862,7 @@ fn no_two_fixed_function_vertex_keys_emit_one_shader() {
                 "{}: the API thread uploads fewer rows than the canonical key reads",
                 case.what
             );
-            sweep.record(text, vs_key_fields(&key), &case.what);
+            sweep.record(vs_guard_text(&key), vs_key_fields(&key), &case.what);
         }
     }
     sweep.assert_sound(&[("reserved", "padding the hash skips, not shader state")]);

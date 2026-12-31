@@ -47,6 +47,21 @@ ifneq ($(OLD_WINE_VARIABLES),)
 $(error these variables are no longer read: $(OLD_WINE_VARIABLES). WINE_SDK names the one Wine the PE builds, the installs and the Wine legs use, an arm64 Wine, and the ARM64X build is always built; unset them and set WINE_SDK)
 endif
 
+# SHADER_LANGUAGE of the test legs (described at MTLD3D_CONF_TEST_COMMON) is
+# checked here, before a Wine is fetched or cloned and before anything is
+# built. A baseline is recorded under the layer's default language only, so
+# the targets that write one take no SHADER_LANGUAGE, not even the default's.
+ifneq ($(SHADER_LANGUAGE),)
+ifneq ($(SHADER_LANGUAGE),msl)
+ifneq ($(SHADER_LANGUAGE),air)
+$(error SHADER_LANGUAGE=$(SHADER_LANGUAGE): the test legs build shaders in msl or air)
+endif
+endif
+ifneq ($(filter conformance-baseline%,$(MAKECMDGOALS)),)
+$(error SHADER_LANGUAGE=$(SHADER_LANGUAGE): `make $(firstword $(filter conformance-baseline%,$(MAKECMDGOALS)))` records the baseline under the default language; run it without SHADER_LANGUAGE)
+endif
+endif
+
 # 1 when the make names at least one goal and every goal it names is in the
 # list $(1), empty otherwise.
 only_goals = $(if $(MAKECMDGOALS),$(if $(filter-out $(1),$(MAKECMDGOALS)),,1))
@@ -173,12 +188,14 @@ endif
 # pinned release itself, `fetch`, which runs only `cargo fetch`, the two
 # Makefile tests, whose scripts name every Wine their makes use,
 # `clock-measure-report` and `test-clock-measure`, which read logs and run a
-# stand-in Wine, and `test-notproton`, which packs stand-in binaries. A make
-# naming only these runs with WINE_SDK unset and fetches nothing for it.
+# stand-in Wine, `test-notproton`, which packs stand-in binaries, and the
+# host-native unit tests, whose crates link nothing of Wine. A make naming only
+# these runs with WINE_SDK unset and fetches nothing for it.
 WINE_FREE_GOALS := native-d3d clippy-native-d3d doc-native-d3d test-e2e-native-d3d bundle-native-d3d \
 	fmt fmt-check audit clean clean-isolated clean-isolated-orphans clean-bench-ab \
 	upgrade upgrade-incompat setup setup-rust setup-nextest setup-dev setup-wine fetch \
-	test-isolation test-e2e-discovery clock-measure-report test-clock-measure test-notproton
+	test-isolation test-e2e-discovery clock-measure-report test-clock-measure test-notproton \
+	test-unit test-unit-perf test-unit-random test-unit-faults
 
 # The default WINE_SDK, fetched here at parse time rather than by a recipe: the
 # Makefile reads WINE_SDK while it parses (WINE_SDK_IDENTITY, the ISOLATED=1
@@ -820,7 +837,8 @@ NOTPROTON_STAGE := $(CURDIR)/windows/target/bundle-notproton
 	clean-isolated clean-isolated-orphans \
 	configure-test-prefix configure-test-prefix-locked configure-test-prefix-session \
 	configure-test-prefix-boot \
-	hybrid-winebuild-check test test-unit test-e2e-i686 test-e2e-x86_64 test-e2e-arm64 \
+	hybrid-winebuild-check test test-unit test-unit-random test-unit-faults \
+	test-e2e-i686 test-e2e-x86_64 test-e2e-arm64 \
 	test-e2e-native-d3d \
 	bench bench-ab bench-compare bench-shape clean-bench-ab bench-host bench-host-build \
 	clock-measure clock-measure-ab clock-measure-report test-clock-measure test-notproton \
@@ -1551,8 +1569,8 @@ stage: stage-build stage-tests
 	tar -cf $(STAGE_OUT) -C $(STAGE_DIR) $(STAGE_BUILD_DIRS) $(STAGE_TESTS_DIRS)
 
 # E2E test environment overrides (the global exports above target the game):
-#   - shaderCache.enable=false  — the on-disk cache would serve stale MSL across
-#     runs, and the suite's processes must not race it.
+#   - shaderCache.enable=false: a cache one run left would prewarm shaders the
+#     next one means to build live, and the suite's processes must not race it.
 #   - shader.asyncCompile=false: a draw whose build is in flight is kept in
 #     its frame, whose submission waits for the build, instead of being left
 #     out, so a test's first frame shows every draw it made. The builds still
@@ -1581,6 +1599,12 @@ stage: stage-build stage-tests
 # `make test-e2e-i686 SCALE=0.75`; try 0.5 and a non-dividing 0.67 too, since
 # those catch rounding that a clean fraction hides.
 #
+# SHADER_LANGUAGE=<msl|air> runs the e2e suite at that `shader.language`, and
+# the conformance legs too (`conformance_leg`, below). Unset leaves the layer's
+# default; any other value stops the make while it parses. No assertion depends
+# on the language, so fail-fast stays as it is. `make test SHADER_LANGUAGE=air`
+# is every leg with the shaders built from AIR.
+#
 # LOG_DIR=<absolute unix path> puts every test process's log file (and its GPU
 # traces) in one directory instead of beside each test binary, so a machine
 # that is only reachable through its artifacts (a CI runner) can hand the logs
@@ -1593,7 +1617,7 @@ stage: stage-build stage-tests
 # and exit status together in a .process-log file, without changing verdicts.
 # Ten files of each kept kind are kept per directory, and the layer keeps ten
 # logs of each test binary.
-MTLD3D_CONF_TEST_COMMON := shaderCache.enable=false;shader.asyncCompile=false;color.hdr.enable=false;debug.mainThreadChecker=true$(if $(SCALE),;render.scale=$(SCALE))
+MTLD3D_CONF_TEST_COMMON := shaderCache.enable=false;shader.asyncCompile=false;color.hdr.enable=false;debug.mainThreadChecker=true$(if $(SCALE),;render.scale=$(SCALE))$(if $(SHADER_LANGUAGE),;shader.language=$(SHADER_LANGUAGE))
 MTLD3D_CONF_TEST := $(MTLD3D_CONF_TEST_COMMON)$(if $(LOG_DIR),;log.dir=Z:$(LOG_DIR))
 MTLD3D_CONF_TEST_NATIVE := $(MTLD3D_CONF_TEST_COMMON)$(if $(LOG_DIR),;log.dir=$(LOG_DIR))
 # Quoted: the config separator is `;`, which the shell would otherwise read as
@@ -1809,10 +1833,26 @@ test: test-unit test-e2e-native-d3d test-e2e-i686 test-e2e-x86_64 test-e2e-arm64
 # workspace singles out mtld3d-core (its other members are PE-only and can't
 # build for the host target) and must override its i686 default, and turns on
 # its `disk-cache` feature so the shader cache's tests run; the unix workspace
-# already defaults to the host, so just run all of it.
+# already defaults to the host, so just run all of it. A failed test ends the
+# run of its workspace; FAIL_FAST=0 runs the others first.
+UNIT_FLAGS := $(if $(filter 0,$(FAIL_FAST)),--no-fail-fast)
+
 test-unit:
-	cd windows && cargo +$(RUST_STABLE) nextest run -p mtld3d-core -p mtld3d-types --features mtld3d-core/disk-cache --target $(UNIX_NATIVE_TARGET)
-	cd unix && cargo +$(RUST_STABLE) nextest run
+	cd windows && cargo +$(RUST_STABLE) nextest run -p mtld3d-core -p mtld3d-types --features mtld3d-core/disk-cache --target $(UNIX_NATIVE_TARGET) $(UNIT_FLAGS)
+	cd unix && cargo +$(RUST_STABLE) nextest run $(UNIT_FLAGS)
+
+# The random shaders of the AIR tests, from seeds no other day has. Ignored in
+# `test-unit`, since they take minutes, and run weekly by air-weekly.yml. A
+# failing seed is printed with the call that repeats it on any day.
+test-unit-random:
+	cd windows && cargo +$(RUST_STABLE) nextest run -p mtld3d-core --features mtld3d-core/disk-cache --target $(UNIX_NATIVE_TARGET) --run-ignored only --no-fail-fast fresh_random
+
+# Which faults of Metal that the AIR emitter works around this machine has, a
+# `VERDICT <row>: fixed` or `VERDICT <row>: FAULT` line each and their number
+# in a last `VERDICTS <count>`, which air-weekly.yml compares. Ignored in
+# `test-unit`, since it depends on macOS and the GPU; a fault fails nothing.
+test-unit-faults:
+	cd windows && cargo +$(RUST_STABLE) nextest run -p mtld3d-core --features mtld3d-core/disk-cache --target $(UNIX_NATIVE_TARGET) --run-ignored only --no-capture metal_has_its_faults
 
 # The e2e suite, one leg per build a game loads from WINE_SDK, each named
 # after its test binaries: the i686 binaries against the i686 build
@@ -2087,11 +2127,14 @@ CONFORMANCE_RUN = $(CONFORMANCE_BIN) --wine $(WINE_LOADER) --wineserver $(WINE_S
 # process ended without its summary, and the samples the runner takes of a
 # process it kills at its budget, and of the wineserver of its prefix, land
 # beside them.
+# SHADER_LANGUAGE=<msl|air> is the language the subtests build their shaders in
+# (the runner's `--shader-language`). The run compares with the entries of its
+# leg, whatever the language; `conformance-baseline*` refuses it.
 define conformance_leg
 	$(MAKE) configure-test-prefix
 	test -f $(D3D9_TEST_$(1)) || { echo "$(D3D9_TEST_$(1)) is missing: the conformance legs run the d3d9 test binaries under WINE_TESTS=$(WINE_TESTS), the lib/wine/tests of wine-build's arm64 Wine release" >&2; exit 2; }
 	$(if $(D3D8_TEST_$(1)),test -f $(D3D8_TEST_$(1)) || { echo "$(D3D8_TEST_$(1)) is missing: the i686 conformance leg runs the d3d8 test binary under WINE_TESTS=$(WINE_TESTS)" >&2; exit 2; })
-	$(CONFORMANCE_RUN) --arch $(1) --exe $(D3D9_TEST_$(1)) $(if $(D3D8_TEST_$(1)),--exe8 $(D3D8_TEST_$(1))) $(2) $(if $(LOG),--log $(LOG))
+	$(CONFORMANCE_RUN) --arch $(1) --exe $(D3D9_TEST_$(1)) $(if $(D3D8_TEST_$(1)),--exe8 $(D3D8_TEST_$(1))) $(2) $(if $(SHADER_LANGUAGE),--shader-language $(SHADER_LANGUAGE)) $(if $(LOG),--log $(LOG))
 endef
 
 # Fetch the tree of WINE_RELEASE (WINE_RELEASE_FETCH), whose `lib/wine/tests`
@@ -2757,18 +2800,18 @@ clean-bench-ab:
 # The host emitter benchmark (NOT part of `make test` either):
 # `windows/core/examples/emit_corpus.rs` times DXSO parsing and MSL emission
 # and totals the size of the MSL, which is what Metal's compile time and so a
-# first-use stutter grows with. It always runs a synthetic fixed-function
-# corpus and a synthetic SM1-SM3 one; BENCH_CORPUS (above) adds each named
-# `mtld3d_shaders.bin`, whose programmable records keep their DXSO, as a
-# corpus of its own, staged under the `host` directory's `corpus`. Game
-# caches stay out of the tree, so this is how their shaders get measured. Like `test-unit` it builds
-# for this machine's own arch and needs no install and no Wine; like `bench` it
-# builds with the production profile unless PROD=0 asks for `release`. The
-# table goes to stdout, and each corpus writes `bench-host_emit_<corpus>.metrics`
-# into the `host` directory under LOG_DIR (default `.codex/evidence/bench`),
-# apart from the files `make bench` writes and deletes. `bench-host-build`
-# builds the benchmark without running it, which is how `make bench-ab` gets
-# each leg's own.
+# first-use stutter grows with. It measures MSL only, not AIR. It always runs a
+# synthetic fixed-function corpus and a synthetic SM1-SM3 one; BENCH_CORPUS
+# (above) adds each named `mtld3d_shaders.bin`, whose records hold what their
+# shaders are emitted from, as a corpus of its own, staged under the `host`
+# directory's `corpus`. Game caches stay out of the tree, so this is how their
+# shaders get measured. Like `test-unit` it builds for this machine's own arch
+# and needs no install and no Wine; like `bench` it builds with the production
+# profile unless PROD=0 asks for `release`. The table goes to stdout, and each
+# corpus writes `bench-host_emit_<corpus>.metrics` into the `host` directory
+# under LOG_DIR (default `.codex/evidence/bench`), apart from the files `make
+# bench` writes and deletes. `bench-host-build` builds the benchmark without
+# running it, which is how `make bench-ab` gets each leg's own.
 BENCH_HOST_DIR := $(BENCH_DIR)/host
 # The benchmark `bench-host-build` builds in the checkout $(1).
 BENCH_HOST_EXE = $(1)/windows/target/$(UNIX_NATIVE_TARGET)/$(PROFILE)/examples/emit_corpus
@@ -2786,8 +2829,8 @@ bench-host: bench-host-build
 # The shader cache inventory (no benchmark, no Wine): `make cache-inventory
 # CACHE='<path> <path>'` builds the host emitter as `bench-host-build` does,
 # in the default profile, and runs it with `--inventory`, which times nothing
-# and writes no file. Per cache it prints how many stored shader records hold
-# the same MSL body under different keys, how many pipeline recipes are left
+# and writes no file. Per cache it prints how many stored shader records emit
+# the same MSL body (MSL only, not AIR) under different keys, how many pipeline recipes are left
 # once recipes name their shaders by body, how many distinct pipeline keys
 # they build, also under a few candidate recipe rules, and which
 # specialization inputs differ between records of one program that share a
@@ -2797,7 +2840,7 @@ bench-host: bench-host-build
 # under it. CACHE is split at spaces: to read a cache whose path has a space,
 # copy it into a directory whose path has none, one
 # `<name>/mtld3d_shaders.bin` apiece, and name that directory. A cache whose
-# header this build cannot read gets one line with the versions it found. A
+# header this build cannot read gets one line with the version it found. A
 # passing run prints the report and nothing else.
 ifneq ($(filter cache-inventory,$(MAKECMDGOALS)),)
 ifeq ($(strip $(CACHE)),)

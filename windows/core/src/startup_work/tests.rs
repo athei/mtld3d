@@ -32,7 +32,8 @@ fn every_job_runs_once_and_results_keep_input_order() {
         &calls,
         &stop,
         MAX_WORKERS,
-        &|calls| calls.fetch_add(1, Ordering::Relaxed),
+        &|| (),
+        &|(), calls| calls.fetch_add(1, Ordering::Relaxed),
         &mut NativeSpawner,
     );
     assert_eq!(actual, (0..128).map(|index| (index, 0)).collect::<Vec<_>>());
@@ -50,7 +51,8 @@ fn rejected_worker_keeps_jobs_with_coordinator_and_existing_workers() {
             &[1, 2, 3, 4, 5, 6],
             &AtomicBool::new(false),
             MAX_WORKERS,
-            &|value| value * 2,
+            &|| (),
+            &|(), value| value * 2,
             &mut spawner,
         );
         assert_eq!(
@@ -71,7 +73,8 @@ fn worker_cap_includes_the_coordinator() {
         &[1; 32],
         &AtomicBool::new(false),
         usize::MAX,
-        &|value| *value,
+        &|| (),
+        &|(), value| *value,
         &mut spawner,
     );
     assert_eq!(actual.len(), 32);
@@ -89,7 +92,8 @@ fn empty_or_cancelled_batch_starts_no_worker_or_job() {
             items,
             &AtomicBool::new(cancelled),
             MAX_WORKERS,
-            &|_: &i32| -> i32 { panic!("no work admitted") },
+            &|| (),
+            &|(), _: &i32| -> i32 { panic!("no work admitted") },
             &mut spawner,
         );
         assert_eq!(result, [] as [(usize, i32); 0]);
@@ -145,7 +149,8 @@ fn cancellation_waits_for_in_flight_jobs_and_leaves_other_device_running() {
                 &[0; 32],
                 &stop,
                 2,
-                &|_| {
+                &|| (),
+                &|(), _| {
                     admitted.send(()).expect("supervisor receives admissions");
                     gate.wait();
                     1
@@ -164,7 +169,8 @@ fn cancellation_waits_for_in_flight_jobs_and_leaves_other_device_running() {
             &[2; 32],
             &AtomicBool::new(false),
             2,
-            &|value| *value,
+            &|| (),
+            &|(), value| *value,
             &mut NativeSpawner,
         );
         assert_eq!(other.len(), 32);
@@ -181,4 +187,43 @@ fn returned_values_have_one_owner_after_all_workers_finish() {
     assert_eq!(Arc::strong_count(&value), 33);
     drop(results);
     assert_eq!(Arc::strong_count(&value), 1);
+}
+
+/// Every worker makes one state, on its own thread, and keeps it from job to job.
+#[test]
+fn each_worker_reuses_its_own_state() {
+    let made = AtomicUsize::new(0);
+    let results = map_with_spawner(
+        &[(); 64],
+        &AtomicBool::new(false),
+        4,
+        &|| {
+            (
+                made.fetch_add(1, Ordering::Relaxed),
+                thread::current().id(),
+                0,
+            )
+        },
+        &|(worker, home, jobs), ()| {
+            assert_eq!(
+                *home,
+                thread::current().id(),
+                "the state stays on its thread"
+            );
+            *jobs += 1;
+            (*worker, *jobs)
+        },
+        &mut NativeSpawner,
+    );
+    let workers = made.load(Ordering::Relaxed);
+    assert!(workers <= 4, "one state per worker, not per job: {workers}");
+    let mut jobs = vec![0; workers];
+    for (_, (worker, count)) in results {
+        jobs[worker] = jobs[worker].max(count);
+    }
+    assert_eq!(
+        jobs.iter().sum::<usize>(),
+        64,
+        "each state counted its jobs"
+    );
 }

@@ -40,8 +40,8 @@ use crate::{
     convert::FfVsLayout,
     dxso::{
         FF_VS_PALETTE_BASE_ROW, FfPsKey, FfStage, FfStageFlags, FfStageResult, FfVsFlags, FfVsKey,
-        MAX_LINKED_INPUTS, MAX_VERTEX_BLEND_MATRIX_INDEX, VariantFlags, VariantKey, is_bump_env_op,
-        op_reads_arg0, tci_entry,
+        MAX_LINKED_INPUTS, MAX_VERTEX_BLEND_MATRIX_INDEX, SUPPLIED_FOG, VariantFlags, VariantKey,
+        is_bump_env_op, op_reads_arg0, tci_entry,
     },
     scratch::ScratchArena,
 };
@@ -1530,8 +1530,9 @@ impl FfState {
 
     /// `VariantKey` derived from current render states (alpha test + fog).
     ///
-    /// Callers pass `has_rhw` so XYZRHW pipelines get `fog_mode = 0` (D3D9
-    /// bypasses vertex fog for pre-transformed geometry) matching the VS key.
+    /// Callers pass `has_rhw` as they do for the VS key: XYZRHW geometry
+    /// ignores the vertex fog mode and brings its own fog factor, so it gets
+    /// `VERTEX_FOG` whenever fog is on without a table mode.
     /// SM3 pixel shaders disable `automatic_fog`, canonicalizing all fog
     /// fields before shader and pipeline cache lookup.
     #[must_use]
@@ -1551,6 +1552,7 @@ impl FfState {
             VariantFlags::FOG_SOURCE_W,
             fog.table_mode != 0 && !self.projection_is_ortho(),
         );
+        flags.set(VariantFlags::VERTEX_FOG, fog.vertex_mode != 0);
         flags.set(
             VariantFlags::FLAT_SHADE,
             render_states[D3DRS_SHADEMODE as usize] == D3DSHADE_FLAT,
@@ -1573,7 +1575,6 @@ impl FfState {
             } else {
                 0
             },
-            fog_mode: fog.vertex_mode,
             fog_table_mode: fog.table_mode,
             // depth_sampler_mask / depth_fetch_mask / volume_sampler_mask /
             // tt_projected_mask are per-bind-state / texture-stage properties
@@ -2075,7 +2076,7 @@ pub fn build_fog_color_bytes(
     variant: VariantKey,
 ) -> ([u8; 32], usize) {
     let mut bytes = [0u8; 32];
-    if variant.fog_mode == 0 && variant.fog_table_mode == 0 {
+    if !variant.flags.contains(VariantFlags::VERTEX_FOG) && variant.fog_table_mode == 0 {
         return (bytes, 0);
     }
     let fog_color = d3dcolor_to_rgba(render_states[D3DRS_FOGCOLOR as usize]);
@@ -2192,6 +2193,10 @@ fn build_vs_flags(
         lighting_enabled
             && render_states[D3DRS_SPECULARENABLE as usize] != 0
             && render_states[D3DRS_LOCALVIEWER as usize] != 0,
+    );
+    flags.set(
+        FfVsFlags::FAR_REFLECTION,
+        !layout.has_rhw() && render_states[D3DRS_LOCALVIEWER as usize] == 0,
     );
     flags.set(FfVsFlags::VERTEX_BLEND_INDEXED, vertex_blend_indexed);
     flags.set(FfVsFlags::DECLARED_INDICES, layout.declared_indices());
@@ -2321,9 +2326,9 @@ fn clamp_material_source(value: u32, which: &str) -> u8 {
 struct FogConfig {
     /// Vertex-fog mode.
     ///
-    /// 1..3 = the D3DFOG_* factor the FF VS computes from eye-space Z, 4 =
-    /// per-vertex factor from the specular (COLOR1) alpha. The PS blends the
-    /// interpolated `in.fog.x`.
+    /// 1..3 = the D3DFOG_* factor the FF VS computes from eye-space Z,
+    /// [`SUPPLIED_FOG`] = per-vertex factor from the specular (COLOR1) alpha.
+    /// The PS blends the interpolated `in.fog.x`.
     vertex_mode: u8,
     /// Per-pixel table-fog mode (D3DFOG_* 1..3).
     ///
@@ -2365,7 +2370,7 @@ fn resolve_fog_config(
         // computation: D3D9 takes the per-vertex fog factor from the
         // specular (COLOR1) alpha when table mode is NONE.
         return FogConfig {
-            vertex_mode: 4,
+            vertex_mode: SUPPLIED_FOG,
             table_mode: 0,
         };
     }
@@ -2373,7 +2378,7 @@ fn resolve_fog_config(
     let vertex_mode = match vertex_mode {
         // Vertex fog = D3DFOG_NONE with table fog also NONE: D3D9 takes the
         // per-vertex fog factor straight from the specular (COLOR1) alpha.
-        0 => 4,
+        0 => SUPPLIED_FOG,
         v @ 1..=3 => u8::try_from(v).expect("matched 1..=3 fits u8"),
         other => {
             mtld3d_shared::log_once_warn!(target: crate::LOG_TARGET, "FF fog: D3DRS_FOGVERTEXMODE={other} unrecognised → skipped");

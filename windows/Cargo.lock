@@ -314,8 +314,6 @@ dependencies = [
  "objc2-app-kit",
  "objc2-core-foundation",
  "snmalloc-rs",
- "xxhash-rust",
- "zstd",
 ]
 
 [[package]]

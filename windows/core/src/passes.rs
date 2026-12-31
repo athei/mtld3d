@@ -20,6 +20,7 @@ use crate::{
     convert::d3d_to_metal_stencil_op,
     depth_stencil_state::{DepthStencilSnapshot, STENCIL_MASK_BITS, StencilFaceState},
     dirty_range::DirtyRange,
+    dxso::VariantFlags,
     pipeline_state::{ExtraColorAttachments, PipelineAttachFlags, PipelineRsBits},
     render_scale::{RenderScale, TargetExtent},
 };
@@ -1713,6 +1714,10 @@ pub struct PassState {
     /// Read per draw into the pipeline key, and by the clear-quad and blit
     /// pipelines, which Metal requires to match the pass.
     current_color_sample_count: u8,
+    /// What a draw into several samples keys: `MULTISAMPLED` for shaders in AIR, else nothing.
+    multisampled_language: VariantFlags,
+    /// What the draws key of the samples, set with the count above.
+    multisampled_key: VariantFlags,
     /// Sample count of the bound depth attachment; 1 when there is none.
     ///
     /// Metal rejects a pass whose attachments disagree, so `ensure_pass_open`
@@ -2049,6 +2054,8 @@ impl PassState {
             current_color_msaa_texture: MetalHandle::NULL,
             current_color_msaa_srgb_texture: MetalHandle::NULL,
             current_color_sample_count: 1,
+            multisampled_language: VariantFlags::empty(),
+            multisampled_key: VariantFlags::empty(),
             current_depth_sample_count: 1,
             current_color_subresource: 0,
             current_color_size: (0, 0),
@@ -2171,7 +2178,7 @@ impl PassState {
         self.current_color_msaa_srgb_texture = backbuffer_msaa_srgb;
         // The implicit depth surface is created at the back buffer's count,
         // which is the only pairing `CreateDevice` and `Reset` produce.
-        self.current_color_sample_count = backbuffer_sample_count.max(1);
+        self.set_color_sample_count(backbuffer_sample_count.max(1));
         self.current_depth_sample_count = backbuffer_sample_count.max(1);
         self.current_color_subresource = 0;
         self.current_color_size = render_scale.size(backbuffer_size);
@@ -2605,10 +2612,32 @@ impl PassState {
         }
         self.current_color_msaa_texture = msaa;
         self.current_color_msaa_srgb_texture = msaa_srgb;
-        self.current_color_sample_count = sample_count;
+        self.set_color_sample_count(sample_count);
         // An extra target takes part only at target 0's sample count, and the
         // mask recompute re-resolves the sRGB views the companion carries.
         self.recompute_extra_present_mask();
+    }
+
+    /// Let the pixel shaders key whether render target 0 has several samples per pixel.
+    pub fn key_sample_count(&mut self, is_keyed: bool) {
+        self.multisampled_language
+            .set(VariantFlags::MULTISAMPLED, is_keyed);
+        self.set_color_sample_count(self.current_color_sample_count);
+    }
+
+    const fn set_color_sample_count(&mut self, count: u8) {
+        self.current_color_sample_count = count;
+        self.multisampled_key = if count > 1 {
+            self.multisampled_language
+        } else {
+            VariantFlags::empty()
+        };
+    }
+
+    /// The `VariantFlags::MULTISAMPLED` of a draw into render target 0, or nothing.
+    #[must_use]
+    pub const fn multisampled_key(&self) -> VariantFlags {
+        self.multisampled_key
     }
 
     /// Sample count of the currently bound render target 0.
@@ -4524,7 +4553,7 @@ impl PassState {
         // `set_color_rt_has_alpha` is paired with this setter.
         self.current_color_msaa_texture = MetalHandle::NULL;
         self.current_color_msaa_srgb_texture = MetalHandle::NULL;
-        self.current_color_sample_count = 1;
+        self.set_color_sample_count(1);
         self.current_color_scale = scale;
         self.current_color_logical_size = logical_size;
         self.current_color_texture = texture;

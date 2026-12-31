@@ -96,15 +96,19 @@ fn async_rows_print_with_no_compilation_row_and_reset_with_the_window() {
     perf.asynchronous.stolen = 1;
     perf.asynchronous.misses = 4;
     perf.asynchronous.miss_ns = 400_000;
+    perf.shader_fallbacks = 3;
+    perf.pipeline_fallbacks = 1;
     let mut output = String::new();
     perf.append_window(&mut output, 1, 1);
     assert!(output.contains("draws skipped=3 (library=2 pipeline=1)  pending peak=2  installs=2"));
     assert!(output.contains("latency avg 15.000 ms  max 20.000 ms"));
     assert!(output.contains("draws deferred=2  urgent waits=1  waited 5.000 ms  stolen=1"));
     assert!(output.contains("encoder per miss 0.100 ms  misses=4"));
+    assert!(output.contains("MSL after a refusal of AIR: shaders=3  pipelines=1"));
     let mut again = String::new();
     perf.append_window(&mut again, 1, 1);
     assert!(again.is_empty(), "the window resets the async rows too");
+    assert_eq!((perf.shader_fallbacks, perf.pipeline_fallbacks), (0, 0));
 }
 
 #[test]
@@ -129,6 +133,7 @@ fn kv_values_follow_the_window_and_keys_stay_when_it_is_idle() {
     perf.asynchronous.latency_ns = 30_000_000;
     perf.asynchronous.latency_peak_ns = 20_000_000;
     perf.asynchronous.urgent_wait_ns = 5_000_000;
+    perf.shader_fallbacks = 2;
     let mut busy = KvLine::new(5.0, 2, 2);
     perf.append_kv(&mut busy);
     let busy = busy.finish();
@@ -146,6 +151,9 @@ fn kv_values_follow_the_window_and_keys_stay_when_it_is_idle() {
     ));
     assert!(busy.contains(" comp_async_latency_avg_ms=15.000 comp_async_latency_peak_ms=20.000 "));
     assert!(busy.contains(" comp_async_urgent_wait_ms=2.500 "));
+    assert!(
+        busy.contains(" comp_msl_fallback_shaders_total=2 comp_msl_fallback_pipelines_total=0 ")
+    );
     assert_eq!(
         keys(&idle),
         keys(&busy),

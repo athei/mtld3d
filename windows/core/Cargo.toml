@@ -23,20 +23,22 @@ zstd = { workspace = true, optional = true }
 disk-cache = ["dep:zstd"]
 
 [[example]]
-name = "emit_corpus"
+name = "air_parity"
 required-features = ["disk-cache"]
 
-[build-dependencies]
-xxhash-rust = { workspace = true }
+[[example]]
+name = "emit_corpus"
+required-features = ["disk-cache"]
 
 # Used by the `dxso::emit::tests` MSL-compile checks (`metal_compile_or_fail`)
 # to compile every emitted shader through
 # `MTLDevice::newLibraryWithSource_options_error`. Same crates the
 # production unix .so uses (`unix/unix/Cargo.toml`) so test and runtime
-# stay aligned. mtld3d-core tests only ever build on macOS (`make clippy`
-# only passes `--all-targets` for the unix target), so no target-gate is
-# needed.
-[dev-dependencies]
+# stay aligned. The tests of this crate build on macOS (`make clippy` only
+# passes `--all-targets` for the unix target) and, without those that need
+# macOS or the allocator below, on Windows, where the shaders of the AIR tests
+# are drawn by Microsoft's D3D9 (`dxso/air/tests/scene/direct3d.rs`).
+[target.'cfg(target_os = "macos")'.dev-dependencies]
 objc2-foundation = { workspace = true }
 objc2-metal = { workspace = true }
 # `tests/snmalloc_drift.rs` installs this as its own `#[global_allocator]` so

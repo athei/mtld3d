@@ -78,6 +78,7 @@ pub enum Declaration {
         /// Several semantics can share one SM3 output or input register, each
         /// in its own lanes (`dcl_texcoord0 o1.xy; dcl_texcoord1 o1.zw`).
         mask: WriteMask,
+        mods: DstMods,
     },
     /// A PS sampler declaration carrying the expected texture dimensionality.
     Sampler {
@@ -162,9 +163,9 @@ bitflags::bitflags! {
         const SATURATE = 1 << 0;
         /// `_pp` — partial-precision hint (parsed; the emitter ignores it).
         const PARTIAL_PRECISION = 1 << 1;
-        /// `_centroid` — multisample centroid interpolation hint.
+        /// `_centroid`: an input keeps to the covered part of a pixel with multisampling.
         ///
-        /// Parsed; the emitter ignores it.
+        /// Only a declaration has it. The MSL emitter ignores it.
         const CENTROID = 1 << 2;
     }
 }
@@ -297,7 +298,7 @@ impl Instruction {
     }
 
     /// The registers the instruction names: its destination, then its sources.
-    fn registers(&self) -> impl Iterator<Item = Register> + '_ {
+    pub(super) fn registers(&self) -> impl Iterator<Item = Register> + '_ {
         self.dst
             .iter()
             .map(|dst| dst.reg)

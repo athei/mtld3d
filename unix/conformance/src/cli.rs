@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use crate::model::{Arch, Subtest, Variant};
+use crate::model::{Arch, ShaderLanguage, Subtest, Variant};
 
 /// Parsed invocation options.
 #[derive(Debug)]
@@ -44,6 +44,12 @@ pub struct Config {
     /// `scale` runs at a reduced `render.scale` and records under a separate
     /// baseline leg.
     pub variant: Variant,
+    /// `--shader-language <msl|air>`: the `shader.language` the subtests run under.
+    ///
+    /// `None` leaves the layer's default. The run compares with the entries of
+    /// its leg either way, and a re-record takes no language, so that the
+    /// baseline always holds what the default reads.
+    pub shader_language: Option<ShaderLanguage>,
     /// `--assets`: the directory holding `baseline.txt` / `CONFORMANCE.md`.
     ///
     /// `None` means "use the crate directory" (resolved by the caller).
@@ -78,21 +84,21 @@ impl Config {
 ///
 /// Recognised flags: `--update-baseline`, `--wine <path>`, `--wineserver
 /// <path>`, `--exe <path>`, `--exe8 <path>`, `--tests-wine-version <version>`, `--tests-release
-/// <tag>`, `--arch <arch>`, `--variant <native|scale>`, `--assets <dir>`, `--only <subtest>`,
-/// `--repeat <N>`, `--log <filter>`.
+/// <tag>`, `--arch <arch>`, `--variant <native|scale>`, `--shader-language <msl|air>`,
+/// `--assets <dir>`, `--only <subtest>`, `--repeat <N>`, `--log <filter>`.
 /// `--wine`, `--exe` and `--arch` are mandatory: the runner resolves no paths of
 /// its own, so the caller (the Makefile) owns every Wine location. One
 /// invocation runs one test binary, which is what lets a 32-bit and a 64-bit CI
 /// job be two independent processes. `--variant` defaults to `native` and
 /// `--assets` to the crate directory. `--only`/`--repeat>1` are mutually exclusive with
 /// `--update-baseline` (a filtered re-baseline would drop the unselected
-/// subtests from `baseline.txt`).
+/// subtests from `baseline.txt`), and so is `--shader-language`.
 ///
 /// # Errors
 ///
 /// Returns a message on an unknown flag, a flag missing or mis-parsing its
-/// value, a missing mandatory flag, or a filter combined with
-/// `--update-baseline`.
+/// value, a missing mandatory flag, or a filter or a shader language combined
+/// with `--update-baseline`.
 pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Config, String> {
     let mut update = false;
     let mut wine: Option<PathBuf> = None;
@@ -103,6 +109,7 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Config, Stri
     let mut tests_release: Option<String> = None;
     let mut arch: Option<Arch> = None;
     let mut variant = Variant::Native;
+    let mut shader_language: Option<ShaderLanguage> = None;
     let mut assets: Option<PathBuf> = None;
     let mut only: Option<Subtest> = None;
     let mut repeat: u32 = 1;
@@ -156,6 +163,12 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Config, Stri
                     .ok_or_else(|| "--variant needs native|scale".to_owned())?;
                 variant = value.parse::<Variant>()?;
             }
+            "--shader-language" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| "--shader-language needs msl|air".to_owned())?;
+                shader_language = Some(value.parse::<ShaderLanguage>()?);
+            }
             "--assets" => {
                 let value = args
                     .next()
@@ -192,6 +205,13 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Config, Stri
              (a filtered re-baseline would drop the unselected entries)"
             .to_owned());
     }
+    if update && shader_language.is_some() {
+        return Err(
+            "--update-baseline cannot be combined with --shader-language \
+             (the baseline holds what the default language reads)"
+                .to_owned(),
+        );
+    }
     let wine = wine.ok_or_else(|| "missing --wine <path to the wine loader>".to_owned())?;
     let exe = exe.ok_or_else(|| "missing --exe <path to d3d9_test.exe>".to_owned())?;
     let arch = arch.ok_or_else(|| "missing --arch <i686|x86_64>".to_owned())?;
@@ -205,6 +225,7 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Config, Stri
         tests_release,
         arch,
         variant,
+        shader_language,
         assets,
         only,
         repeat,

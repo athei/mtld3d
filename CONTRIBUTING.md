@@ -59,6 +59,9 @@ Two commands, both green before you commit:
   fail by design, so it gates on a regression against a baseline instead of
   on zero failures.
 
+Both suites take `SHADER_LANGUAGE=<msl|air>`, which sets `shader.language` for
+every leg. Conformance compares either language with the same baseline.
+
 The environment variables the targets read are listed in
 [`docs/BUILDING.md`](docs/BUILDING.md#which-target-reads-which-path).
 
@@ -498,7 +501,7 @@ lower against a base that names entry points after kind and key, whether or
 not any keys share a body: every entry name got shorter.
 
 `make bench-host` is the one benchmark that needs no Wine: it times DXSO
-parsing and MSL emission on this machine over two synthetic corpora and any
+parsing and MSL emission (not AIR) on this machine over two synthetic corpora and any
 shader cache `BENCH_CORPUS` names, and writes its metrics into the `host`
 directory beside the reports of `make bench`. `make bench-ab` runs it too, in
 rounds of its own before the others, the run's first benchmark processes
@@ -510,9 +513,9 @@ are exact, so a change that alters the emitted code shows up there even when
 its time per shader stays inside the noise. A `BASE` older than the host
 benchmark runs neither leg's, and the run says so. The same caches are what
 `cold_start` measures in both legs. A cache only one build can read (a
-format or schema change between them) is skipped for both with a note.
+format change between them) is skipped for both with a note.
 `cold_start` counts a cache's records with the candidate's reader, so
-when the base's layer writes another schema the base leg reports its
+when the base's layer writes another format the base leg reports its
 timings without those counts, and their rows read as added. Any
 other difference in what a benchmark ran, such as its own configuration
 entries or the depth path it took, stops the comparison: only the build and
@@ -562,13 +565,13 @@ gate.
 
 `make cache-inventory CACHE='<path> <path>'` runs the host emitter of `make
 bench-host` with `--inventory`, which times nothing: per cache, it counts the
-shader records that hold the same MSL body under different keys, the
+shader records that emit the same MSL body (MSL only) under different keys, the
 pipeline recipes left once recipes name their shaders by body, and the
 distinct pipeline keys among them. To read a cache whose path has a space,
 copy it into a directory whose path has none and name that directory; the
 Makefile target's comment gives the forms `CACHE` takes. It reads only
-caches of this build's container format and shader schema, and names the
-versions of any other.
+caches of this build's container format, and names the version of any
+other.
 
 Bench numbers come from `PROD=1 PERF=1` builds only; `make bench-ab` builds
 both legs that way and refuses any other profile, since `release` carries
@@ -708,12 +711,13 @@ Each of these rots silently when it is left for later:
 - A new render-state, texture-stage-state or sampler-state consumer moves its
   slot to consumed in the matching classifier, and flips the matching caps bit.
   The classifier warnings are only useful while every warning is a real gap.
-- Shader emission has a source-derived fingerprint (`windows/core/build.rs`).
-  Changes under `dxso/` and to its shared MSL inputs invalidate MSL automatically;
-  extend the source list when adding an emission dependency outside those paths.
-  Bump the shader-cache schema for incompatible shader keys or pipeline-translation
-  semantics, and the container version for binary-format changes. Programmable
-  DXSO survives emitter changes; fixed-function entries rebuild on first use.
+- The shader cache holds what shaders are emitted from and no emitted code, so
+  an emitter change needs no cache change. A new field of a shader key,
+  `VariantKey` or the pipeline recipe takes the next free tag of its table
+  (`shader_key/fields.rs`, `shader_cache/recipe.rs`), and its default has to
+  mean what the shader did without it. A tag is never renumbered or used again:
+  a field whose meaning changes takes a new tag. `CACHE_FORMAT_VERSION` changes
+  only with the container layout, and that wipes every user's cache.
 - A new config key ships with its dispatch arm, its place in `KEYS`, its unit
   test, and its entry in the `mtld3d.conf` sample with the default and a short
   why. `KEYS` gives it its `MTLD3D_CONFIG_<KEY>` variable.
@@ -781,8 +785,9 @@ CI runs one Wine, the arm64 Wine of the Mach9 release the Makefile pins
 draft job runs on `ubuntu-latest`). Each test leg is named after the
 Makefile target it runs, and a Wine leg after its test binary: the e2e legs
 `i686`, `x86_64`, the native ARM64 `arm64` and `native-d3d`, the macOS build
-against the native dylib, the conformance legs `i686` and `x86_64`, and one
-scaled leg of each suite, `i686-scale`. Every conformance leg runs that
+against the native dylib, the conformance legs `i686` and `x86_64`, and of
+each suite one scaled leg, `i686-scale`, and one with `shader.language = air`,
+`i686-air`. Every conformance leg runs that
 release's `d3d9_test.exe`; the `native-d3d` leg runs no Wine and skips its
 download.
 
@@ -816,7 +821,9 @@ frame is rasterized smaller; a test that needs single-pixel resolution asks
 `render_scale_is_identity()` and pins its exact shape at the identity rather
 than failing that leg, and the conformance sites that cannot (a probe on a
 colour boundary) are classified under "The scaled leg" in
-`unix/conformance/CONFORMANCE.md`. A conformance subtest that dies now and
+`unix/conformance/CONFORMANCE.md`. The `i686-air` legs also fail when a log
+shows a shader whose AIR was refused, since such a shader is built from MSL
+and draws the right picture. A conformance subtest that dies now and
 then is caught by dispatching with `conformance_repeat=<n>`, which runs it
 that many times on every conformance job and uploads each run's raw output,
 ending in how the process ended, with the layer's debug log beside it. Every
@@ -827,6 +834,40 @@ touches the render or shader-emission path.
 `.github/workflows/probe-metal.yml`, dispatched by hand, reports what an
 image exposes to Metal and whether the pinned Wine boots a prefix there; run
 it on an image before moving the legs to it.
+
+It also prints which faults of Metal's shader compiler that the AIR emitter
+works around are still there, as `make test-unit-faults` does on your machine:
+a `VERDICT <row>: fixed` or `VERDICT <row>: FAULT` line per fault. The rows are
+in `windows/core/src/dxso/air/tests/workarounds.rs`. `make test-unit` draws the
+same shaders and fails when a workaround breaks. A new workaround in the AIR
+emitter comes with a row there. One whose row says `fixed` on every macOS
+mtld3d supports can go.
+
+`.github/workflows/air-windows.yml` holds what the AIR tests expect against
+Microsoft's D3D9 devices, WARP and the reference rasterizer, on a Windows
+runner: random and written shaders, and random states of both fixed-function
+stages. It runs for changes under `windows/core/`, `windows/types/` and
+`unix/shared/`, and of the build files. Do not make it a required check: a pull
+request outside those paths never gets one.
+
+- A test fails there when both devices agree with each other and not with it.
+  Decide by Microsoft's documentation who is right: correct the test or the
+  interpreter in `air/tests/reference/`, or name the case in
+  `air/tests/reference/exceptions.rs` with the reason.
+- The run fails without the reference rasterizer, whose `d3dref9.dll` comes with
+  the runner's image, and when the devices judged fewer draws than `LEAST` in
+  the workflow. Raise that number with the tests.
+- The run's summary lists the shaders the devices did not draw and the numbers
+  they differ in. The tests left out are in the `direct3d` profile of
+  `windows/.config/nextest.toml`.
+
+`.github/workflows/air-weekly.yml` runs once a week and by hand, on macOS 26
+and macOS 27: the faults of Metal's shader compiler, random shaders with the
+seeds of the day (`make test-unit-random`), and on macOS 26 the unit tests. It
+gates no pull request. GitHub emails a failed scheduled run to whoever last
+edited its cron line. A random failure prints its seed and the call that
+repeats it. Repeat that call: a re-run of the job on a later day draws other
+seeds. A fault Apple fixed shows as a notice on the run.
 
 The end-to-end legs run the Makefile's four tests at a time in CI, as they do
 locally. The probe workflow's `Paravirtual: concurrent device creation` rows
@@ -854,7 +895,7 @@ failure, is for a person to read, and the failed jobs are re-run by hand with
 - An end-to-end assertion deleted without saying which behaviour it contradicted.
 - A behaviour change that diverges from D3D9 without being written down as a
   decision.
-- A missing companion edit: classifier arm, caps bit, cache-schema bump, config
+- A missing companion edit: classifier arm, caps bit, cache field tag, config
   sample entry, derive inventory.
 - Incident provenance or a private path in a comment.
 - Two unrelated changes in one branch.

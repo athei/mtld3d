@@ -127,9 +127,8 @@ pub struct ApiSnapshotCache {
     pub ps: Option<PsSource>,
     /// The last variant sent, [`VariantKey::DEFAULT`] before the first.
     ///
-    /// Not an `Option`: its readers take the default for a missing key
-    /// anyway, and an `Option` of the 24-byte key would grow the device by
-    /// two bytes, which reorders its hot fields.
+    /// Not an `Option`: its readers take the default for a missing key anyway,
+    /// and a tag would only add to the device.
     pub variant: VariantKey,
     pub depth_stencil: DepthStencilFlags,
 }
@@ -704,6 +703,10 @@ fn read_variant(reader: &mut SnapshotReader<'_>) -> Result<VariantKey, WireError
     #[cfg(debug_assertions)]
     if record.key.linked_input_mask != 0
         || record.key.point_filter_mask != 0
+        || record
+            .key
+            .flags
+            .contains(crate::dxso::VariantFlags::MULTISAMPLED)
         || crate::dxso::VariantFlags::from_bits(record.key.flags.bits()).is_none()
     {
         return Err(WireError::InvalidValue);

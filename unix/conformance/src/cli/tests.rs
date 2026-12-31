@@ -4,10 +4,11 @@
 //! mandatory and each missing one must name itself in the error. The rest pin
 //! the guard rails: unknown and retired flags fail loudly instead of being
 //! ignored, `--repeat` refuses zero, and a filtered `--update-baseline` is
-//! rejected before it can drop unselected subtests from the baseline.
+//! rejected before it can drop unselected subtests from the baseline, as is one
+//! under a shader language of the caller's choice.
 
 use super::parse_args;
-use crate::model::{Arch, Subtest, Variant};
+use crate::model::{Arch, ShaderLanguage, Subtest, Variant};
 
 fn args(tokens: &[&str]) -> std::vec::IntoIter<String> {
     tokens
@@ -90,6 +91,21 @@ fn variant_defaults_to_native_and_parses_scale() {
 }
 
 #[test]
+fn the_shader_language_is_optional_and_one_of_two() {
+    assert_eq!(parse_args(base(&[])).unwrap().shader_language, None);
+    for (value, language) in [("msl", ShaderLanguage::Msl), ("air", ShaderLanguage::Air)] {
+        let config = parse_args(base(&["--shader-language", value])).unwrap();
+        assert_eq!(config.shader_language, Some(language));
+        assert!(config.is_gating_run(), "{value} is held to the baseline");
+        assert_eq!(config.variant, Variant::Native);
+    }
+    let err = parse_args(base(&["--shader-language", "hlsl"])).unwrap_err();
+    assert!(err.contains("unknown shader language"), "{err}");
+    let err = parse_args(base(&["--shader-language"])).unwrap_err();
+    assert!(err.contains("--shader-language needs msl|air"), "{err}");
+}
+
+#[test]
 fn log_defaults_to_off_and_takes_a_filter() {
     let config = parse_args(base(&[])).unwrap();
     assert_eq!(config.log, "off");
@@ -157,6 +173,19 @@ fn bad_subtest_and_arch_error() {
 fn repeat_zero_errors() {
     let err = parse_args(base(&["--repeat", "0"])).unwrap_err();
     assert!(err.contains(">= 1"), "{err}");
+}
+
+/// The language of the default is refused too: it could stop being the default.
+#[test]
+fn update_baseline_rejects_a_shader_language() {
+    for value in ["msl", "air"] {
+        let tokens = ["--update-baseline", "--shader-language", value];
+        let err = parse_args(base(&tokens)).unwrap_err();
+        assert!(
+            err.contains("cannot be combined with --shader-language"),
+            "{err}"
+        );
+    }
 }
 
 #[test]

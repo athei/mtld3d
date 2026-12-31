@@ -23,8 +23,8 @@
 use mtld3d_shared::mtl::PixelFormat;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{
-    MTLCommandBuffer, MTLCommandQueue, MTLCreateSystemDefaultDevice, MTLDevice, MTLPixelFormat,
-    MTLStorageMode, MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
+    MTLCommandBuffer, MTLCommandQueue, MTLDevice, MTLPixelFormat, MTLStorageMode, MTLTexture,
+    MTLTextureDescriptor, MTLTextureUsage,
 };
 use objc2_metal_fx::{MTLFXSpatialScaler, MTLFXSpatialScalerColorProcessingMode};
 use rustc_hash::FxHashMap;
@@ -105,8 +105,8 @@ fn cache_with(count: u32, first_addr: usize) -> ScalerCache {
 /// validation), so this asserts the invariant that bounds it instead.
 #[test]
 fn walking_through_geometries_bounds_the_cache_and_releases_evictions() {
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil — skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let Some(queue) = device.newCommandQueue() else {
@@ -294,8 +294,8 @@ fn a_lookup_keeps_one_output_and_detaches_the_rest() {
 /// encode with the other's textures set.
 #[test]
 fn two_devices_at_one_geometry_get_their_own_scaler() {
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let (first_cache, second_cache) = (UpscaleCache::new(), UpscaleCache::new());
@@ -553,8 +553,8 @@ fn evicted_scratch_targets_wait_for_a_command_buffer_of_their_device() {
 /// and the device that goes away takes only its own with it.
 #[test]
 fn two_devices_get_their_own_scratch_and_a_retire_takes_only_its_own() {
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil — skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let (first_cache, second_cache) = (UpscaleCache::new(), UpscaleCache::new());
@@ -606,7 +606,7 @@ fn two_devices_get_their_own_scratch_and_a_retire_takes_only_its_own() {
 
 /// GPU fixtures fail on unexpected allocation errors once `MetalFX` is supported.
 fn gpu() -> Option<objc2::rc::Retained<ProtocolObject<dyn MTLDevice>>> {
-    let device = MTLCreateSystemDefaultDevice()?;
+    let device = crate::metal::test_device()?;
     if !super::is_available(&device) {
         eprintln!("MetalFX unsupported, skipping GPU regression");
         return None;

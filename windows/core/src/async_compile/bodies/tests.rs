@@ -306,3 +306,23 @@ fn two_threads_claiming_one_new_body_build_it_once() {
     assert_eq!(answers, ["build", "ready"]);
     assert_eq!(table.ready_count(), 1);
 }
+
+/// The pre-warm's table goes to the encoder: built bodies answer, owned handles stay owned.
+#[test]
+fn absorbing_a_table_takes_its_builds_and_forgets_its_failures() {
+    let table = BodyTable::new();
+    build(&table, "held").finish(Some(1));
+    let warm = BodyTable::new();
+    build(&warm, "a").finish(Some(2));
+    build(&warm, "held").finish(Some(3));
+    build(&warm, "failed").finish(None);
+    warm.keep_unshared(4);
+    table.absorb(warm);
+    assert_eq!(ready(&table, "a"), Some(2));
+    assert_eq!(ready(&table, "held"), Some(1), "the first build answers");
+    assert_eq!(answer(&table, "failed"), "build", "it is tried again");
+    assert_eq!(table.ready_count(), 4);
+    let mut drained = table.drain_ready();
+    drained.sort_unstable();
+    assert_eq!(drained, [1, 2, 3, 4]);
+}

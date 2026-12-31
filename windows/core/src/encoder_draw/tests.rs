@@ -310,8 +310,8 @@ fn complete_snapshot_borrows_canonical_leaves_and_reconstructs_only_native_roots
             sampled_stage_mask: 1,
             constant_rows: 2,
             bump_env: true,
-
-            reserved: [0; 2],
+            limits_colors: false,
+            reserved: [0; 1],
         }),
     );
     let packed: [StageBinding; 16] = std::array::from_fn(|_| StageBinding {
@@ -725,7 +725,8 @@ fn canonical_pixel_source_rejects_invalid_bool_before_borrowing() {
         sampled_stage_mask: 0,
         constant_rows: 0,
         bump_env: false,
-        reserved: [0; 2],
+        limits_colors: false,
+        reserved: [0; 1],
     });
     let mut arena = ScratchArena::new();
     let payload = encode_snapshot(
@@ -762,11 +763,10 @@ fn canonical_variant_hash_preserves_all_original_fields_in_order() {
     use crate::dxso::{VariantFlags, VariantKey};
 
     // The pre-canonical struct declaration, retained to pin its derived hash
-    // sequence, with the linked-input mask the canonical hash appends last.
+    // sequence, with the fields the canonical hash appends behind it.
     #[derive(Hash)]
     struct OriginalVariant {
         alpha_func: u8,
-        fog_mode: u8,
         fog_table_mode: u8,
         depth_sampler_mask: u16,
         depth_fetch_mask: u16,
@@ -793,7 +793,6 @@ fn canonical_variant_hash_preserves_all_original_fields_in_order() {
     }
     let original = OriginalVariant {
         alpha_func: 1,
-        fog_mode: 2,
         fog_table_mode: 3,
         depth_sampler_mask: 4,
         depth_fetch_mask: 5,
@@ -812,7 +811,6 @@ fn canonical_variant_hash_preserves_all_original_fields_in_order() {
     let current = VariantKey {
         linked_input_mask: original.linked_input_mask,
         alpha_func: original.alpha_func,
-        fog_mode: original.fog_mode,
         fog_table_mode: original.fog_table_mode,
         depth_sampler_mask: original.depth_sampler_mask,
         depth_fetch_mask: original.depth_fetch_mask,

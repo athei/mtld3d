@@ -7,8 +7,9 @@ divergences from D3D9 it keeps on purpose. The tested games are in
 
 ## Supported
 
-- Shader models 1.x through 3.0, translated from DXSO to MSL and cached on
-  disk by content hash.
+- Shader models 1.x through 3.0, translated from DXSO to MSL, or to Metal's
+  bitcode (AIR) with `shader.language = air`. What each shader is translated
+  from is cached on disk by content hash and serves both languages.
 - The fixed-function pipeline: lighting, texture-coordinate generation
   (camera-space normal, position and reflection vector, and sphere map), the
   texture-stage cascade (CURRENT/TEMP registers, per-stage constants,
@@ -315,7 +316,9 @@ unless its entry says otherwise.
   types: capability probes and creation report `D3DERR_NOTAVAILABLE`.
 - The fixed-function texture operation `D3DTOP_PREMODULATE`: absent from
   `TextureOpCaps`, and a stage that names it is warned once and runs as
-  `D3DTOP_SELECTARG1`.
+  `D3DTOP_SELECTARG1`. WARP and the reference rasterizer also multiply the
+  colour of a `D3DTA_CURRENT` in the next stage by the texture of that stage,
+  and differ about its alpha.
 - DEFAULT offscreen cross-format `StretchRect` outside the narrow normalized
   codecs and A16B16G16R16/A32B32G32R32F into A8R8G8B8 returns
   `D3DERR_INVALIDCALL`. Wide-to-wide conversion and offscreen scaling remain
@@ -555,6 +558,57 @@ is in [`CONFORMANCE.md`](../unix/conformance/CONFORMANCE.md#kept-divergences).
   opaque black, where D3D9 answers the create with an out-of-memory error.
   No knob.
 - `D3DRS_MULTISAMPLEANTIALIAS = FALSE` is ignored. No knob.
+- The final colour of a `ps_1_x` shader and the result of every fixed-function
+  texture stage are limited to 0 to 1 only with `shader.language = air`. The
+  limit comes ahead of the alpha test, the fog and the sRGB encoding. The MSL
+  shaders have none for the `ps_1_x` colour, and none for a stage that selects,
+  multiplies or blends, which shows with a texture of a float or signed
+  format. No knob beyond that key.
+- With multisampling a triangle can cover a pixel and miss its centre. D3D9
+  keeps every colour from `ps_2_0` on and every input declared with `_centroid`
+  to the covered part of the pixel, which happens only with
+  `shader.language = air`. The MSL shaders interpolate to the centre, where a
+  value can leave the range of the triangle's corners. The colours the texture
+  stages read come from the centre with both; the shaders in AIR limit what a
+  stage makes of them. No knob beyond that key.
+- `D3DTOP_BUMPENVMAPLUMINANCE` scales the colour of the next stage's texel and
+  leaves its alpha only with `shader.language = air`. The MSL shaders scale
+  the alpha too. No knob beyond that key.
+- `logp` of `vs_1_1` gives the exponent, the mantissa, the logarithm and one
+  only with `shader.language = air`. The MSL shaders put the logarithm in every
+  lane, as later models do. No knob beyond that key.
+- The power of the whole part in `expp` of `vs_1_1` is exact on every GPU only
+  with `shader.language = air`. The MSL shaders take it from `exp2`, which can
+  be a last bit off, and an address register that rounds it down is then a row
+  too low. No knob beyond that key.
+- A point or spot light reaches a vertex exactly at the end of its range at
+  every distance only with `shader.language = air`. The MSL shaders compare the
+  range with a root that can be a last bit too long, and leave the vertex dark
+  at some distances. No knob beyond that key.
+- A normal keeps the numbers of the vertex where the determinant of the world
+  matrix times the view is zero, and takes the inverse of every other matrix,
+  only with `shader.language = air`. The MSL shaders multiply it with the matrix
+  up to a determinant of 1e-12. No knob beyond that key.
+- The diffuse light of a normal longer than one counts in full, and only the
+  sum of the lights is limited, with `shader.language = air`. The MSL shaders
+  limit `N.L` of each light to one. No knob beyond that key.
+- The alpha of a lit specular colour is the alpha of the specular material, or
+  of the vertex colour that stands for it, only with `shader.language = air`.
+  The MSL shaders multiply it with the highlight and the alpha of the light. No
+  knob beyond that key.
+- `D3DTSS_TCI_SPHEREMAP` gives a coordinate of two components, so the third
+  row of the texture matrix moves it and a projected one without a matrix is
+  divided by `y`, only with `shader.language = air`. The MSL shaders give it
+  three: the fourth row moves it, and the divisor is zero. A reflection along
+  the view axis has the centre of the map in AIR and no number in MSL. No knob
+  beyond that key.
+- With `D3DRS_LOCALVIEWER = FALSE` a reflection vector and a sphere map reflect
+  the view axis at every vertex only with `shader.language = air`. The MSL
+  shaders reflect the direction from the eye to the vertex. No knob beyond that
+  key.
+- The normal of a blended vertex goes through the 3x3 block of each matrix,
+  where D3D9 takes the inverse transpose of each. The two differ for a matrix
+  that scales or skews. No knob.
 - A `D3DSAMP_BORDERCOLOR` other than transparent black, opaque black or
   opaque white reads as opaque black under `D3DTADDRESS_BORDER`; D3D9
   returns the colour the game set. No knob.
@@ -596,6 +650,16 @@ is in [`CONFORMANCE.md`](../unix/conformance/CONFORMANCE.md#kept-divergences).
 - A windowed device's `SetGammaRamp` is stored and reported back but changes
   nothing on screen, where D3D9 ramps the whole desktop. Only the implicit
   swap chain carries a ramp. No knob.
+- A sample or a derivative that only some pixels of a quad run can use a wrong
+  level or slope, because Metal leaves derivatives undefined there. With
+  `shader.language = air`, `dsx`, `dsy` and unbiased 2D samples of an input
+  use the slope of the whole quad, except of `vPos` in a target scaled by
+  `render.scale` and of the depth in its last lanes. Such a sample names its
+  slope, and close to the middle between two mip levels Metal can round to the
+  other one than for a sample outside a branch. Samples with a bias, be it the
+  instruction's or the sampler's `D3DSAMP_MIPMAPLODBIAS`, of a cube or a
+  volume, or at a computed coordinate do not have that slope. To take those
+  ahead of the branch would cost what the branch saves.
 - A draw whose shader library or render pipeline is still building is left
   out of its frame when everything it depends on is rebuilt every frame
   (targets, the back buffer included, and depth or stencil planes cleared
@@ -610,8 +674,8 @@ is in [`CONFORMANCE.md`](../unix/conformance/CONFORMANCE.md#kept-divergences).
   Building inline stalls the frame for the length of a Metal compile.
   `shader.asyncCompile`, on by default.
 - The fixed-function specular add clamps its sum to [0, 1] before fog
-  blends it, where both reference implementations fog the unclamped sum. No
-  knob.
+  blends it, as Microsoft's WARP and reference rasterizer draw it, where
+  both reference implementations fog the unclamped sum. No knob.
 - An extended device copies a create's user memory into the level once:
   `LockRect` then maps the layer's own copy at a 4-byte-aligned pitch, not
   the application's memory at its packed pitch, and a later write to either

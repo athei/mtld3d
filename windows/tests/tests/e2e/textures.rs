@@ -7825,7 +7825,7 @@ fn blend_texture_alpha_premultiplied() {
             expected: 0x00c0_a060,
         },
         Case {
-            name: "missing explicit texture existing policy",
+            name: "missing explicit texture ends the cascade",
             texel: None,
             diffuse: 0x4040_8020,
             factor: 0x8080_2040,
