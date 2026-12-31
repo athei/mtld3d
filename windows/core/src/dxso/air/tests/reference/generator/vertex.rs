@@ -113,7 +113,7 @@ fn output_declarations(program: Program) -> Program {
         .declare(DeclUsage::Normal, 0, o(5).write(0b0111))
         .declare(DeclUsage::Fog, 0, o(5).write(0b1000))
         .declare(DeclUsage::Tangent, 11, o(6).all())
-        .declare(DeclUsage::PSize, 0, o(7).write(0b0001))
+        .declare(DeclUsage::PSize, 0, o(7).all())
         .declare(DeclUsage::Position, 1, o(8).all())
 }
 
@@ -130,7 +130,7 @@ impl Writer<'_> {
             }
         }
         if self.one_in(2) {
-            self.op(MOV, o(7).write(0b0001), &[r(1).lane(2)]);
+            self.op(MOV, o(7).all(), &[r(1).lane(2)]);
         }
     }
 
@@ -139,15 +139,20 @@ impl Writer<'_> {
         let outputs = [ot(3), ot(7), od(0), od(1), ot(1), ot(2)];
         for (index, output) in (1..).zip(outputs) {
             if !self.one_in(6) {
-                let mask = self.mask();
+                // vs_1_1 leaves no gap in a texture coordinate.
+                let mask = if self.profile == Profile::Vs1 && index != 3 && index != 4 {
+                    self.pick(&[0b0001, 0b0011, 0b0111, 0b1111])
+                } else {
+                    self.mask()
+                };
                 self.op(MOV, output.write(mask), &[r(index).read()]);
             }
         }
-        // The fog factor and the size of a point have one lane.
+        // The fog factor and the size of a point have one lane, named by a full mask.
         for output in [1, 2] {
             if self.one_in(2) {
                 let lane = self.index(4);
-                self.op(MOV, raster(output).write(0b0001), &[r(output).lane(lane)]);
+                self.op(MOV, raster(output).all(), &[r(output).lane(lane)]);
             }
         }
     }

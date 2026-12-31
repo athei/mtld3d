@@ -6,7 +6,7 @@ use super::{
         ENDLOOP, ENDREP, IF, IFC, LABEL, LESS, LOOP, MAD, MOV, MOVA, MUL, NRM, ODEPTH, P0, PAIRED,
         REP, RET, Reg, SETP, TEXBEM, TEXBEML, TEXCOORD, TEXDEPTH, TEXKILL, TEXLD, TEXLDD, TEXLDL,
         TEXM3X2DEPTH, TEXM3X2PAD, TEXM3X2TEX, TEXM3X3PAD, TEXM3X3SPEC, TEXM3X3TEX, TEXM3X3VSPEC, a,
-        boolean, int, label, o, od, ot, r, raster, s,
+        boolean, int, label, o, od, r, raster, s,
     },
     scene::Random,
     *,
@@ -35,7 +35,7 @@ fn a_seventeenth_shared_output_is_refused() {
     let sixteen = (0..16).map(o).fold(Program::vertex(3), shared);
     assert_eq!(refusal(&sixteen), None);
     let cause = AirError::Unsupported("more than 16 shared output registers");
-    assert_eq!(refusal(&shared(sixteen, ot(0))), Some(cause));
+    assert_eq!(refusal(&shared(sixteen, od(0))), Some(cause));
 }
 
 #[test]

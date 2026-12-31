@@ -109,6 +109,10 @@ const OPERAND: u32 = 1 << 31;
 const RELATIVE: u32 = 1 << 13;
 const IDENTITY: u32 = 0xE4 << 16;
 const ALL_LANES: u32 = 0xF << 16;
+const MODIFIER: u32 = 0xF << 24;
+/// The kind of a register, above and below the swizzle and the modifier.
+const KIND: u32 = 0x7000_1800;
+const INDEX: u32 = 0x7FF;
 
 /// A register: the bits an operand token names it with.
 // Copy: one token, named by several operands of a test.
@@ -154,9 +158,9 @@ pub const ODEPTH: Reg = reg(9, 0);
 pub const fn s(index: u32) -> Reg {
     reg(10, index)
 }
-/// An output of `vs_3_0`.
+/// An output of `vs_3_0`, by the number a texture coordinate of `vs_2_0` has.
 pub const fn o(index: u32) -> Reg {
-    reg(11, index)
+    reg(6, index)
 }
 pub const fn boolean(index: u32) -> Reg {
     reg(14, index)
@@ -210,6 +214,13 @@ impl Reg {
         Src(token | RELATIVE, Some(index))
     }
 
+    /// The counter of the loop plus this register; it has one lane and no swizzle.
+    pub const fn relative_to_counter(self) -> Src {
+        let Src(token, _) = self.read();
+        let Src(index, _) = AL.read();
+        Src(token | RELATIVE, Some(index))
+    }
+
     /// The first address lane plus this register, which model 1 does not name.
     pub const fn relative_in_model_1(self) -> Src {
         let Src(token, _) = self.read();
@@ -218,6 +229,11 @@ impl Reg {
 }
 
 impl Dst {
+    /// Whether the operand names a register.
+    pub const fn writes(self, Reg(register): Reg) -> bool {
+        self.0 & (KIND | INDEX) == register & (KIND | INDEX)
+    }
+
     pub const fn saturate(self) -> Self {
         Self(self.0 | (1 << 20))
     }
@@ -247,9 +263,13 @@ impl Src {
 
     /// Whether the operand names a register without a relative index.
     pub const fn reads(self, Reg(register): Reg) -> bool {
-        // The kind lies above and below the swizzle and the modifier.
-        const NAME: u32 = 0x7000_1FFF;
-        self.0 & NAME == register & NAME
+        self.0 & (KIND | INDEX) == register & (KIND | INDEX)
+    }
+
+    /// Whether the operand is a constant with four numbers, maybe a relative one.
+    pub const fn is_constant(self) -> bool {
+        let Reg(constant) = c(0);
+        self.0 & KIND == constant & KIND
     }
 
     /// Apply a source modifier by its number.
@@ -259,6 +279,15 @@ impl Src {
 
     pub const fn negated(self) -> Self {
         self.modifier(1)
+    }
+
+    /// The operand without its source modifier.
+    pub const fn unmodified(self) -> Self {
+        Self(self.0 & !MODIFIER, self.1)
+    }
+
+    pub const fn is_modified(self) -> bool {
+        self.0 & MODIFIER != 0
     }
 }
 
@@ -289,18 +318,22 @@ impl Program {
     }
 
     /// `dcl_usage`, for the lanes `register` writes.
-    pub fn declare(mut self, usage: DeclUsage, index: u32, Dst(register): Dst) -> Self {
+    pub fn declare(self, usage: DeclUsage, index: u32, Dst(register): Dst) -> Self {
         let usage = 0x8000_0000 | u32::from(usage as u8) | (index << 16);
-        self.0.extend([0x0200_0000 | DCL, usage, register]);
-        self
+        self.definition(DCL, &[usage, register])
     }
 
     /// Declare a register without a semantic, `vPos` or `vFace`.
+    ///
+    /// The position has only two lanes.
     pub fn declare_raster(self, register: Reg) -> Self {
-        self.declare(DeclUsage::Position, 0, register.all())
+        let Dst(position) = VPOS.all();
+        let Dst(token) = register.all();
+        let mask = if token == position { 0b0011 } else { 0b1111 };
+        self.declare(DeclUsage::Position, 0, register.write(mask))
     }
 
-    pub fn sampler(mut self, slot: u32, kind: TextureType) -> Self {
+    pub fn sampler(self, slot: u32, kind: TextureType) -> Self {
         let kind = match kind {
             TextureType::Unknown => 0,
             TextureType::Texture2D => 2,
@@ -309,28 +342,37 @@ impl Program {
         };
         let Dst(register) = s(slot).all();
         let kind = 0x8000_0000 | (kind << 27);
-        self.0.extend([0x0200_0000 | DCL, kind, register]);
-        self
+        self.definition(DCL, &[kind, register])
     }
 
-    pub fn define(mut self, index: u32, value: [f32; 4]) -> Self {
+    pub fn define(self, index: u32, value: [f32; 4]) -> Self {
         let Dst(register) = c(index).all();
-        self.0.extend([0x0500_0000 | DEF, register]);
-        self.0.extend(value.map(f32::to_bits));
-        self
+        let [x, y, z, w] = value.map(f32::to_bits);
+        self.definition(DEF, &[register, x, y, z, w])
     }
 
-    pub fn define_int(mut self, index: u32, value: [i32; 4]) -> Self {
+    pub fn define_int(self, index: u32, value: [i32; 4]) -> Self {
         let Dst(register) = int(index).all();
-        self.0.extend([0x0500_0000 | DEFI, register]);
-        self.0.extend(value.map(i32::cast_unsigned));
+        let [x, y, z, w] = value.map(i32::cast_unsigned);
+        self.definition(DEFI, &[register, x, y, z, w])
+    }
+
+    pub fn define_bool(self, index: u32, value: bool) -> Self {
+        let Dst(register) = boolean(index).all();
+        self.definition(DEFB, &[register, value.into()])
+    }
+
+    /// Add a declaration or a definition, whose operands are not all registers.
+    fn definition(mut self, opcode: u32, operands: &[u32]) -> Self {
+        self.0.push(opcode | self.length(operands.len()));
+        self.0.extend(operands);
         self
     }
 
-    pub fn define_bool(mut self, index: u32, value: bool) -> Self {
-        let Dst(register) = boolean(index).all();
-        self.0.extend([0x0200_0000 | DEFB, register, value.into()]);
-        self
+    /// The bits of an instruction that say how long it is, which model 1 leaves out.
+    fn length(&self, operands: usize) -> u32 {
+        let count = if self.is_model_1() { 0 } else { operands };
+        u32::try_from(count).expect("a short instruction") << 24
     }
 
     /// Add an instruction; `opcode` includes its control bits.
@@ -363,20 +405,21 @@ impl Program {
     /// Where each instruction lies in the tokens.
     ///
     /// The instructions of model 1 do not say how long they are. There every
-    /// token with the bit of an operand belongs to the one before.
+    /// token with the bit of an operand belongs to the one before, and a
+    /// declaration or a definition has the length of its kind.
     fn ranges(&self) -> Vec<Range<usize>> {
         let mut next = 1;
         let ranges = std::iter::from_fn(|| {
             let token = *self.0.get(next)?;
             let start = next;
-            let length = usize::try_from((token >> 24) & 0xF).expect("a length");
-            // Declarations and definitions have a length in every model here.
-            let is_counted = !self.is_model_1() || length != 0;
             let operands = self.0[start + 1..].iter();
-            next += 1 + if is_counted {
-                length
-            } else {
-                operands.take_while(|&&token| token & OPERAND != 0).count()
+            next += 1 + match token {
+                DCL => 2,
+                DEF => 5,
+                _ if self.is_model_1() => {
+                    operands.take_while(|&&token| token & OPERAND != 0).count()
+                }
+                _ => usize::try_from((token >> 24) & 0xF).expect("a length"),
             };
             Some(start..next)
         });
@@ -395,6 +438,12 @@ impl Program {
         range.is_some_and(|range| self.0[range.start] & PAIRED != 0)
     }
 
+    /// The number of the first operand of an instruction, for a call that of its label.
+    pub fn first_number(&self, at: usize) -> Option<u32> {
+        let range = self.ranges().into_iter().nth(at)?;
+        self.0[range].get(1).map(|operand| operand & INDEX)
+    }
+
     /// The program without some of its [`Self::instructions`].
     pub fn without(&self, removed: &[usize]) -> Self {
         let ranges = self.ranges().into_iter().enumerate();
@@ -408,9 +457,7 @@ impl Program {
             .iter()
             .flat_map(|&Src(token, index)| std::iter::once(token).chain(index));
         let operands: Vec<_> = first.iter().copied().chain(sources).collect();
-        let count = if self.is_model_1() { 0 } else { operands.len() };
-        let count = u32::try_from(count).expect("a short instruction");
-        self.0.push(opcode | (count << 24));
+        self.0.push(opcode | self.length(operands.len()));
         self.0.extend(operands);
         self
     }

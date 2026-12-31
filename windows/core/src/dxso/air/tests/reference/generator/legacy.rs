@@ -3,13 +3,14 @@
 //! They keep the rules of `ps_1_1` to `ps_1_4`: what a register may be after
 //! `texbem` and after `phase`, how many registers of a kind an instruction or
 //! a pair names, eight arithmetic slots per phase, and which modifier and
-//! which lane an operand may have.
+//! which lane an operand may have. A result of a sample is the coordinate of
+//! one more sample at most.
 
 use super::{
     super::super::{
         program::{
-            ADD, BEM, CMP, CND, DP3, DP4, LRP, MAD, MOV, MUL, NOP, PAIRED, PHASE, Program, SUB,
-            Src, TEXBEM, TEXBEML, TEXCOORD, TEXDEPTH, TEXDP3, TEXDP3TEX, TEXKILL, TEXLD,
+            ADD, BEM, CMP, CND, DP3, DP4, LRP, MAD, MOV, MUL, NOP, PAIRED, PHASE, Program, Reg,
+            SUB, Src, TEXBEM, TEXBEML, TEXCOORD, TEXDEPTH, TEXDP3, TEXDP3TEX, TEXKILL, TEXLD,
             TEXM3X2DEPTH, TEXM3X2PAD, TEXM3X2TEX, TEXM3X3, TEXM3X3PAD, TEXM3X3SPEC, TEXM3X3TEX,
             TEXM3X3VSPEC, TEXREG2AR, TEXREG2GB, TEXREG2RGB, a, c, r, v,
         },
@@ -28,6 +29,9 @@ const ALL: u32 = 0b1111;
 const SIGNED: u32 = 4;
 const BY_Z: u32 = 9;
 const BY_W: u32 = 10;
+const COMPLEMENT: u32 = 6;
+/// Those with a sign, on their own or with another change.
+const NEGATING: [u32; 3] = [1, 3, 5];
 /// Constants of a pixel shader of model 1.
 const CONSTANTS: usize = 8;
 /// The constant with the number `cnd` compares with.
@@ -126,8 +130,10 @@ struct Legacy<'a> {
     colored: u32,
     /// Texture registers arithmetic may read.
     textures: u32,
-    /// Texture registers `texbem` read, which only another one may read again.
-    perturbing: u32,
+    /// Texture registers a texture instruction may read.
+    addressing: u32,
+    /// Registers last written with a limit.
+    limited: Vec<Reg>,
     /// The lane `ps_1_4` takes as the third one of each coordinate.
     third: [u32; STAGES],
     /// Arithmetic slots left in the phase.
@@ -136,6 +142,19 @@ struct Legacy<'a> {
     has_colors: bool,
     /// The uses of `_dz` left.
     divisions: usize,
+}
+
+const fn is_bump(opcode: u32) -> bool {
+    matches!(opcode, TEXBEM | TEXBEML)
+}
+
+/// Whether the operand of a texture instruction may be `_bx2`.
+const fn takes_signed(opcode: u32, minor: u32) -> bool {
+    match opcode {
+        TEXBEM | TEXBEML | TEXREG2AR | TEXREG2GB => false,
+        TEXREG2RGB | TEXDP3 | TEXDP3TEX => minor > 1,
+        _ => true,
+    }
 }
 
 /// The indices below `end` whose bit is set.
@@ -153,6 +172,8 @@ impl Legacy<'_> {
         let mut plan = plans[usize::try_from(at).expect("a small number")].to_vec();
         let first = self.writer.random.below(plan.len());
         plan.rotate_left(first);
+        // Nothing reads the result of a bump, or its operand once more.
+        plan.sort_by_key(|opcode| is_bump(*opcode));
         let mut stage = 1;
         for opcode in plan {
             stage += self.address_stage(opcode, stage);
@@ -164,33 +185,22 @@ impl Legacy<'_> {
         self.writer.op(opcode, a(stage).all(), &[]);
         if opcode != TEXKILL {
             self.textures |= 1 << stage;
+            self.addressing |= 1 << stage;
         }
     }
 
-    /// A texture register loaded before `stage`, or `None` without one.
-    fn loaded(&mut self, stage: u32, is_perturbing: bool) -> Option<Src> {
-        let mask = if is_perturbing {
-            self.textures | self.perturbing
-        } else {
-            self.textures
-        };
-        let loaded = indices(mask, stage);
-        if loaded.is_empty() {
-            return None;
-        }
-        let index = self.writer.pick(&loaded);
-        if is_perturbing {
+    /// The operand of a texture instruction: a register loaded before.
+    fn loaded(&mut self, opcode: u32) -> Src {
+        let index = self.writer.pick(&indices(self.addressing, 4));
+        if is_bump(opcode) {
             self.textures &= !(1 << index);
-            self.perturbing |= 1 << index;
         }
-        // ps_1_1 has no _bx2 on the operand of a bump.
-        let may_scale = self.minor > 1 || !is_perturbing;
         let source = a(index).read();
-        Some(if may_scale && self.writer.one_in(2) {
+        if takes_signed(opcode, self.minor) && self.writer.one_in(2) {
             source.modifier(SIGNED)
         } else {
             source
-        })
+        }
     }
 
     /// Write the instructions that end with `opcode`; returns the stages they take.
@@ -199,9 +209,7 @@ impl Legacy<'_> {
             self.load(opcode, stage);
             return 1;
         }
-        let is_perturbing = matches!(opcode, TEXBEM | TEXBEML);
-        let source = self.loaded(stage, is_perturbing);
-        let source = source.expect("every plan leaves a loaded register");
+        let source = self.loaded(opcode);
         let (padding, taken) = match opcode {
             TEXM3X2TEX | TEXM3X2DEPTH => (TEXM3X2PAD, 2),
             TEXM3X3 | TEXM3X3TEX | TEXM3X3SPEC | TEXM3X3VSPEC => (TEXM3X3PAD, 3),
@@ -216,6 +224,8 @@ impl Legacy<'_> {
             sources.push(c(self.writer.index(CONSTANTS)).read());
         }
         self.writer.op(opcode, a(last).all(), &sources);
+        // The brightness takes a slot of the arithmetic.
+        self.slots -= usize::from(opcode == TEXBEML);
         // The register of a depth is gone afterwards.
         if opcode != TEXM3X2DEPTH {
             self.textures |= 1 << last;
@@ -238,18 +248,21 @@ impl Legacy<'_> {
 
     /// The texture instructions of a phase of `ps_1_4`; `earlier` are temporaries of the first.
     fn address_registers(&mut self, earlier: u32) {
-        let earlier = indices(earlier, self.temporaries);
+        let mut earlier = indices(earlier, self.temporaries);
+        let mut tested_register = None;
         if !earlier.is_empty() && self.writer.one_in(4) {
             let index = self.writer.pick(&earlier);
             let tested = if self.writer.one_in(2) {
                 a(self.writer.index(STAGES))
             } else {
+                tested_register = Some(index);
                 r(index)
             };
             self.writer.op(TEXKILL, tested.all(), &[]);
         }
         for index in 0..self.temporaries {
-            if self.writer.one_in(2) {
+            // An instruction names a stage once, and reads none of this block.
+            if tested_register == Some(index) || self.writer.one_in(2) {
                 continue;
             }
             let bit = 1 << index;
@@ -265,8 +278,10 @@ impl Legacy<'_> {
                 self.writer.op(TEXLD, r(index).all(), &[source]);
                 self.whole |= bit;
                 self.colored |= bit;
+                earlier.retain(|&register| register != index);
                 continue;
             }
+            earlier.retain(|&register| register != index);
             let (source, is_divided) = self.coordinate();
             if self.writer.one_in(4) {
                 // The other lanes of the register are undefined.
@@ -329,7 +344,50 @@ impl Legacy<'_> {
             return source;
         }
         // _x2 came with ps_1_4.
-        source.modifier(1 + self.writer.index(if is_new { 8 } else { 6 }))
+        let modifier = 1 + self.writer.index(if is_new { 8 } else { 6 });
+        // The older shaders negate no result that has a limit.
+        let is_limited = self.limited.iter().any(|&limited| source.reads(limited));
+        if is_limited && !is_new && NEGATING.contains(&modifier) {
+            source
+        } else {
+            source.modifier(modifier)
+        }
+    }
+
+    /// The register an arithmetic instruction writes.
+    fn target(&mut self, opcode: u32, sources: &[Src]) -> Option<Reg> {
+        // The older `cmp` and `dp4` write none of their operands.
+        let is_apart = matches!(opcode, CMP | DP4) && self.minor < 4;
+        let mut free = |mut registers: Vec<Reg>| {
+            registers.retain(|&register| {
+                !is_apart || sources.iter().all(|source| !source.reads(register))
+            });
+            (!registers.is_empty()).then(|| self.writer.pick(&registers))
+        };
+        let textures = free(indices(self.textures, 4).into_iter().map(a).collect());
+        let temporaries = free((0..self.temporaries).map(r).collect());
+        if self.writer.one_in(5) {
+            textures.or(temporaries)
+        } else {
+            temporaries.or(textures)
+        }
+    }
+
+    /// Note that a register has a number in the lanes of `mask`.
+    fn note(&mut self, register: Reg, mask: u32, is_limited: bool) {
+        let name = register.read();
+        if mask == ALL {
+            let mut temporaries = 0..self.temporaries;
+            if let Some(index) = temporaries.find(|&index| name.reads(r(index))) {
+                self.whole |= 1 << index;
+            }
+        }
+        if is_limited || mask == ALL {
+            self.limited.retain(|&limited| !name.reads(limited));
+        }
+        if is_limited {
+            self.limited.push(register);
+        }
     }
 
     /// Add an arithmetic instruction; returns the slots it takes.
@@ -345,16 +403,24 @@ impl Legacy<'_> {
             (CND, 3),
         ];
         if mask != ALPHA {
-            choices.push((DP3, 2));
+            choices.extend([(DP3, 2); 2]);
         }
         if self.minor > 1 {
             choices.push((CMP, 3));
             if pair.is_none() && mask == ALL {
-                choices.extend([(DP4, 2); 3]);
+                choices.extend([(DP4, 2); 4]);
             }
         }
-        let (opcode, count) = self.writer.pick(&choices);
+        let (mut opcode, count) = self.writer.pick(&choices);
         let mut sources: Vec<_> = (0..count).map(|_| self.operand(mask, ports)).collect();
+        if opcode == LRP && sources[0].is_modified() {
+            sources[0] = sources[0].unmodified().modifier(COMPLEMENT);
+        }
+        let register = self.target(opcode, &sources).unwrap_or_else(|| {
+            // Its operands are all the registers there are.
+            opcode = if opcode == CMP { MAD } else { ADD };
+            r(0)
+        });
         let mut slots = 1 + usize::from(matches!(opcode, CMP | DP4) && self.minor < 4);
         if opcode == CND && self.minor < 4 {
             sources[0] = r(0).lane(3);
@@ -366,18 +432,6 @@ impl Legacy<'_> {
             ports.constants.push(HALF);
             sources[0] = c(HALF).read();
         }
-        let textures = indices(self.textures, 4);
-        let register = if !textures.is_empty() && self.writer.one_in(5) {
-            a(self.writer.pick(&textures))
-        } else {
-            let index = self
-                .writer
-                .index(usize::try_from(self.temporaries).expect("a count"));
-            if mask == ALL {
-                self.whole |= 1 << index;
-            }
-            r(index)
-        };
         // The bits of _x2, _x4 and _d2, and in ps_1_4 _x8, _d8 and _d4.
         let shifts: &[u32] = if self.minor == 4 {
             &[0, 0, 0, 1, 2, 3, 15, 14, 13]
@@ -385,11 +439,9 @@ impl Legacy<'_> {
             &[0, 0, 0, 1, 2, 15]
         };
         let dst = register.write(mask).shift(self.writer.pick(shifts));
-        let dst = if self.writer.one_in(3) {
-            dst.saturate()
-        } else {
-            dst
-        };
+        let is_limited = self.writer.one_in(3);
+        let dst = if is_limited { dst.saturate() } else { dst };
+        self.note(register, mask, is_limited);
         let paired = if pair == Some(true) { PAIRED } else { 0 };
         self.writer.op(opcode | paired, dst, &sources);
         slots
@@ -402,7 +454,7 @@ impl Legacy<'_> {
             if self.slots < 2 {
                 return;
             }
-            if self.writer.one_in(12) {
+            if self.writer.one_in(8) {
                 self.writer.bare(NOP, &[]);
             }
             let mut ports = Ports::default();
@@ -461,7 +513,8 @@ impl Legacy<'_> {
             self.address_registers(0);
             self.start();
             if self.writer.one_in(2) {
-                let [base, offset] = [(); 2].map(|()| self.operand(RGB, &mut Ports::default()));
+                let base = self.operand(RGB, &mut Ports::default());
+                let offset = r(self.writer.pick(&indices(self.whole, self.temporaries))).read();
                 let index = self.writer.index(STAGES);
                 self.writer.op(BEM, r(index).write(0b0011), &[base, offset]);
                 self.slots -= 2;
@@ -515,8 +568,7 @@ pub fn pixel(profile: Profile, minor: u32, seed: u64) -> PixelShader {
         // Some are outside the range model 1 has.
         inputs.set(index, [(); 4].map(|()| random.operand()));
         let index = u32::try_from(index).expect("a constant");
-        let count = [0, 0, 0, 0, 0, 0, 0, 0, 1, 2][random.below(10)];
-        for _ in 0..if index == HALF { 0 } else { count } {
+        if index != HALF && random.below(5) == 0 {
             let row = [(); 4].map(|()| random.operand());
             program = program.define(index, row);
         }
@@ -537,7 +589,8 @@ pub fn pixel(profile: Profile, minor: u32, seed: u64) -> PixelShader {
         whole: 0,
         colored: 0,
         textures: 0,
-        perturbing: 0,
+        addressing: 0,
+        limited: Vec::new(),
         third,
         slots: SLOTS,
         has_colors: true,

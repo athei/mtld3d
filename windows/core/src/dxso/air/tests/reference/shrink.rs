@@ -5,8 +5,8 @@
 //! written ([`validity`]).
 
 use super::super::program::{
-    BREAK, BREAKC, BREAKP, DCL, DEF, DEFB, DEFI, ELSE, ENDIF, ENDLOOP, ENDREP, IF, IFC, LABEL,
-    LOOP, PHASE, Program, REP, RET, SINCOS, TEXM3X2PAD, TEXM3X3PAD,
+    BREAK, BREAKC, BREAKP, CALL, CALLNZ, DCL, DEF, DEFB, DEFI, ELSE, ENDIF, ENDLOOP, ENDREP, IF,
+    IFC, LABEL, LOOP, PHASE, Program, REP, RET, SINCOS, TEXM3X2PAD, TEXM3X3PAD,
 };
 
 mod tests;
@@ -71,9 +71,16 @@ fn smaller(program: &Program, at: usize) -> Vec<Vec<usize>> {
         }
         LABEL => {
             let body = instructions[at..].iter().position(|&opcode| opcode == RET);
-            body.map(|length| (at..=at + length).collect())
-                .into_iter()
-                .collect()
+            let Some(length) = body else {
+                return Vec::new();
+            };
+            // The subroutine goes with every call of it.
+            let label = program.first_number(at);
+            let is_call = |&at: &usize| {
+                matches!(instructions[at], CALL | CALLNZ) && program.first_number(at) == label
+            };
+            let calls = (0..instructions.len()).filter(is_call);
+            vec![calls.chain(at..=at + length).collect()]
         }
         _ if is_bound => Vec::new(),
         TEXM3X2PAD => vec![vec![at, at + 1]],

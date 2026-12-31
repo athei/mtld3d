@@ -1,9 +1,10 @@
 //! Whether a shader reads only what it wrote before.
 //!
 //! D3D9 refuses a shader that reads a register nothing wrote. Without such a
-//! rule a smaller shader fails for a value nobody defined.
+//! rule a smaller shader fails for a value nobody defined. It refuses a label
+//! without a call as well, and a call has to find its label.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::dxso::{
     DxsoProgram, RegKind, ShaderType,
@@ -50,14 +51,29 @@ pub fn is_valid(program: &DxsoProgram) -> bool {
     let first = match program.major {
         1 if is_pixel => RegKind::Temp,
         _ if is_pixel => RegKind::ColorOut,
-        3 => RegKind::Output,
+        3 => RegKind::TexcoordOut,
         _ => RegKind::RastOut,
     };
     let is_valid = |body: &Vec<Instruction>| {
         let mut written = written.clone();
         body.iter().all(|next| written.step(next))
     };
-    is_main_valid && written.has((first, 0), ALL) && program.subroutines.values().all(is_valid)
+    is_main_valid
+        && written.has((first, 0), ALL)
+        && program.subroutines.values().all(is_valid)
+        && has_every_call(program)
+}
+
+/// Whether the labels of the calls are those of the subroutines.
+fn has_every_call(program: &DxsoProgram) -> bool {
+    let bodies = std::iter::once(&program.instructions).chain(program.subroutines.values());
+    let calls = bodies
+        .flatten()
+        .filter(|instruction| matches!(instruction.opcode, Opcode::Call | Opcode::CallNz));
+    let called: BTreeSet<_> = calls
+        .map(|call| u32::from(call.srcs[0].reg.index))
+        .collect();
+    called.iter().eq(program.subroutines.keys())
 }
 
 impl Written<'_> {
