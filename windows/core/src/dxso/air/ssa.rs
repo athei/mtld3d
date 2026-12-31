@@ -1991,9 +1991,6 @@ impl FunctionBuilder {
     /// The constant result of a call with constant arguments; `None` where the GPU approximates.
     fn fold_call(&self, intrinsic: Intrinsic, arguments: &[Value]) -> Option<f32> {
         let mut values = [0.0; 3];
-        if arguments.len() > values.len() {
-            return None;
-        }
         for (value, &argument) in values.iter_mut().zip(arguments) {
             *value = self.float(argument)?;
         }
