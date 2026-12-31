@@ -60,7 +60,9 @@ impl VertexShader<'_> {
                 let opcodes = program.instructions.iter().map(|inst| inst.opcode);
                 differences::split_logarithms(&twin, opcodes)
             }
-            Self::Fixed(key) => emit_vs_ff(key),
+            Self::Fixed(key) => {
+                differences::change_vertices(&emit_vs_ff(key), key.far_reflection())
+            }
         }
     }
 

@@ -264,8 +264,6 @@ fn eight_lights_add_up() {
 }
 
 /// A normal longer than one gives more light than there is, which only the sum limits.
-///
-/// The twin limits the cosine of each light to one.
 #[test]
 fn a_long_normal_makes_a_light_brighter() {
     let light = Light {
@@ -282,8 +280,9 @@ fn a_long_normal_makes_a_light_brighter() {
         inputs.set_attribute(NORMAL, [0.0, 0.0, normal, 0.0]);
         light.set(&mut inputs, 0);
         let key = lit(FfVsFlags::empty(), &[Kind::Directional]);
-        let vertex = Vertex::of(&key, &inputs);
-        assert_close(&format!("{normal}"), vertex.get("color0"), expected);
+        let name = format!("{normal}");
+        let vertex = vertex(&name, &key, &inputs);
+        assert_close(&name, vertex.get("color0"), expected);
     }
 }
 
@@ -377,8 +376,6 @@ fn a_highlight_needs_light_that_arrives() {
 }
 
 /// The alpha of the specular colour is the one of its source, limited, with any light or none.
-///
-/// The twin multiplies it with the highlight and an alpha of the light.
 #[test]
 fn a_highlight_has_the_alpha_of_the_material() {
     let front = Light {
@@ -408,8 +405,8 @@ fn a_highlight_has_the_alpha_of_the_material() {
                 light.set(&mut inputs, 0);
             }
             key.specular_source = source;
-            let vertex = Vertex::of(&key, &inputs);
             let name = format!("highlight {highlight}, source {source}, alpha {alpha}");
+            let vertex = vertex(&name, &key, &inputs);
             let expected = [highlight, highlight, highlight, expected];
             assert_close(&name, vertex.get("color1"), expected);
         }
@@ -433,7 +430,7 @@ fn an_unlit_highlight_keeps_the_vertex_color() {
 /// Each material colour comes from the material or from one of the vertex colours.
 ///
 /// The ambient light is one eighth, the diffuse light and the highlight one
-/// quarter. The alpha of the light is one, as the twin multiplies with it.
+/// quarter.
 #[test]
 fn each_material_color_has_its_source() {
     let mut inputs = facing_vertex();

@@ -130,6 +130,10 @@ windows/core/src/dxso/air.rs Options Clone,Copy
 windows/core/src/dxso/air/fixed/stages.rs Operation Clone,Copy
 windows/core/src/dxso/air/fixed/stages.rs Unlimited Clone,Copy
 windows/core/src/dxso/air/fixed/tests/lighting.rs Kind Clone,Copy
+windows/core/src/dxso/air/fixed/tests/lighting.rs Kind Clone,Copy
+windows/core/src/dxso/air/fixed/tests/lighting.rs Kind Clone,Copy
+windows/core/src/dxso/air/fixed/tests/lighting.rs Light Clone,Copy
+windows/core/src/dxso/air/fixed/tests/lighting.rs Light Clone,Copy
 windows/core/src/dxso/air/fixed/tests/lighting.rs Light Clone,Copy
 windows/core/src/dxso/air/lower/tests/centroid.rs Place Clone,Copy,PartialEq,Eq
 windows/core/src/dxso/air/lower/tests/neighbours.rs Kept Clone,Copy,Debug

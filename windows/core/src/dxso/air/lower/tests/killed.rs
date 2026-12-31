@@ -42,7 +42,8 @@ fn checkerboard(program: Program) -> Program {
 /// Each instruction runs ahead of the `texkill` in the twin. The inputs are at
 /// the centre and, with several samples, also at a covered place, where Metal
 /// itself gives another slope behind a discard for an input it has at the
-/// centroid.
+/// centroid. The coordinate of the dependent sample is small enough that its
+/// slope lies between the levels of the texture, and a wrong one shows.
 #[test]
 fn a_texkill_changes_no_slope_behind_it() {
     let start = |usage| {
@@ -60,7 +61,13 @@ fn a_texkill_changes_no_slope_behind_it() {
         let program = program.op(MUL, r(1).all(), &[v(1).read(), v(1).read()]);
         program.op(DSX, r(0).all(), &[r(1).read()])
     };
-    let dependent = |program| texel(r(0), r(1))(texel(r(1), v(1))(program));
+    let dependent = |program| {
+        let program = texel(r(1), v(1))(program)
+            .define(5, [0.25; 4])
+            .op(ADD, r(1).all(), &[r(1).read(), v(1).read()])
+            .op(MUL, r(1).all(), &[r(1).read(), c(5).read()]);
+        texel(r(0), r(1))(program)
+    };
     let codes: [(&str, &dyn Fn(Program) -> Program); 5] = [
         ("dsx", &slope(DSX)),
         ("dsy", &slope(DSY)),

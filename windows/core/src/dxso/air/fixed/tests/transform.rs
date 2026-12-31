@@ -214,43 +214,116 @@ fn a_normal_takes_the_inverse_of_any_matrix() {
     }
 }
 
-/// A determinant of up to 1e-12 counts as none; the twin then multiplies with the matrix.
+/// The matrix of a world that scales by `scale` ahead of a turn, seen from a distance of five.
+fn turned(scale: [f32; 3]) -> [[f32; 4]; 4] {
+    let (sin, cos) = 0.7_f32.sin_cos();
+    let (tilt_sin, tilt_cos) = 0.4_f32.sin_cos();
+    let mut matrix = translation([0.0, 0.0, 5.0]);
+    let turn = [
+        [cos, sin * tilt_cos, sin * tilt_sin],
+        [-sin, cos * tilt_cos, cos * tilt_sin],
+        [0.0, -tilt_sin, tilt_cos],
+    ];
+    for ((row, turn), scale) in matrix.iter_mut().zip(turn).zip(scale) {
+        row[..3].copy_from_slice(&turn.map(|lane| lane * scale));
+    }
+    matrix
+}
+
+/// A matrix has an inverse however small or flat it is, up to the range of a float.
+///
+/// The normal divided by the scales takes the turn. The software and the
+/// reference device of D3D9 give the same numbers.
 #[test]
-fn a_tiny_matrix_has_an_inverse_down_to_a_limit() {
+fn a_tiny_matrix_has_an_inverse() {
+    let own = [0.6, -0.5, 0.4];
     let mut inputs = vertex_at([0.0; 3]);
-    inputs.set_attribute(NORMAL, [1.0, 2.0, 3.0, 0.0]);
+    inputs.set_attribute(NORMAL, [own[0], own[1], own[2], 0.0]);
     let key = showing(EYE_NORMAL, FfVsFlags::HAS_NORMAL);
-    for (determinant, has_inverse) in [(2e-12_f32, true), (5e-13, false)] {
-        let scale = determinant.cbrt();
-        let mut matrix = translation([0.0; 3]);
-        for (lane, row) in matrix[..3].iter_mut().enumerate() {
-            row[lane] = scale;
+    let turn = turned([1.0; 3]);
+    for scale in [
+        [1.0; 3],
+        [1e-3; 3],
+        [9e-5; 3],
+        [1e-5; 3],
+        [1e-11; 3],
+        [1e-12; 3],
+        [1.0, 1.0, 1e-5],
+        [1.0, 1e-6, 1e-6],
+        [1.0, 1.0, 1e-12],
+        [1.0, 1.0, 1e-30],
+    ] {
+        set_matrix(&mut inputs, EYE, turned(scale));
+        let name = format!("{scale:?}");
+        let vertex = vertex(&name, &key, &inputs);
+        let normal = vertex.get("texcoord0");
+        let parts: [f32; 3] = std::array::from_fn(|row| own[row] / scale[row]);
+        let expected: [f32; 3] = std::array::from_fn(|lane| {
+            products([0, 1, 2].map(|row| (parts[row], turn[row][lane])))
+        });
+        let size = expected.map(f32::abs).into_iter().fold(0.0, f32::max);
+        for (lane, expected) in normal.into_iter().zip(expected) {
+            let distance = (lane - expected).abs();
+            assert!(
+                distance <= size * 1e-5,
+                "{name}: {normal:?}, not {expected:?}"
+            );
         }
-        set_matrix(&mut inputs, EYE, matrix);
-        let name = format!("determinant {determinant:e}");
-        let vertex = Vertex::of(&key, &inputs);
-        let factor = if has_inverse { 1.0 / scale } else { 1.0 };
-        let normal = vertex.get("texcoord0").map(|lane| lane / factor);
-        assert_close(&name, normal, [1.0, 2.0, 3.0, 0.0]);
     }
 }
 
-/// A matrix without an inverse leaves the normal as it is; the twin multiplies with the matrix.
+/// The normal of a determinant next to zero has no infinite lane and none without a number.
+#[test]
+fn a_normal_stays_in_range_next_to_a_singular_matrix() {
+    let mut inputs = vertex_at([0.0; 3]);
+    inputs.set_attribute(NORMAL, [0.6, -0.64, 0.48, 0.0]);
+    let has_normal = FfVsFlags::HAS_NORMAL;
+    for step in 0..24_u8 {
+        let part = f32::from(step).mul_add(-0.125, 1.0).exp2();
+        let scales = [
+            [3e-13 * part; 3],
+            [1.0, 1.0, 3e-38 * part],
+            [1.0, 2e-19 * part, 2e-19],
+            [1e3, 1e3, 3e-38 * part],
+        ];
+        for scale in scales {
+            set_matrix(&mut inputs, EYE, turned(scale));
+            for flags in [has_normal, has_normal | FfVsFlags::NORMALIZE_NORMALS] {
+                let vertex = Vertex::of(&showing(EYE_NORMAL, flags), &inputs);
+                let normal = vertex.get("texcoord0");
+                let is_finite = normal.into_iter().all(f32::is_finite);
+                assert!(is_finite, "{scale:?}, {flags:?}: {normal:?}");
+            }
+        }
+    }
+}
+
+/// A matrix whose determinant is zero leaves the normal as it is.
+///
+/// One lies in a plane, one is flat ahead of a turn, and the determinant of
+/// one is below the numbers a float holds in full.
 #[test]
 fn a_singular_matrix_leaves_the_normal() {
     let mut inputs = vertex_at([0.0; 3]);
     inputs.set_attribute(NORMAL, [1.0, 2.0, 2.0, 0.0]);
-    let mut matrix = IDENTITY;
-    matrix[0] = [0.0, 5.0, 0.0, 0.0];
-    set_matrix(&mut inputs, EYE, matrix);
+    let mut plane = IDENTITY;
+    plane[0] = [0.0, 5.0, 0.0, 0.0];
     let has_normal = FfVsFlags::HAS_NORMAL;
-    for (flags, length) in [
-        (has_normal, 1.0),
-        (has_normal | FfVsFlags::NORMALIZE_NORMALS, 3.0),
+    for (name, matrix) in [
+        ("plane", plane),
+        ("flat", turned([1.0, 1.0, 0.0])),
+        ("tiny", turned([2e-13; 3])),
     ] {
-        let vertex = Vertex::of(&showing(EYE_NORMAL, flags), &inputs);
-        let expected = [1.0 / length, 2.0 / length, 2.0 / length, 0.0];
-        assert_close(&format!("{flags:?}"), vertex.get("texcoord0"), expected);
+        set_matrix(&mut inputs, EYE, matrix);
+        for (flags, length) in [
+            (has_normal, 1.0),
+            (has_normal | FfVsFlags::NORMALIZE_NORMALS, 3.0),
+        ] {
+            let name = format!("{name}, {flags:?}");
+            let vertex = vertex(&name, &showing(EYE_NORMAL, flags), &inputs);
+            let expected = [1.0 / length, 2.0 / length, 2.0 / length, 0.0];
+            assert_close(&name, vertex.get("texcoord0"), expected);
+        }
     }
 }
 

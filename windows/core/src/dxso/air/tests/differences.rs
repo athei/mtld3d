@@ -65,3 +65,54 @@ pub fn change_stages(source: &str) -> String {
     });
     lines.collect()
 }
+
+/// The MSL of a fixed-function vertex stage with the rules AIR takes from D3D9.
+///
+/// - The light of a long normal has no limit but that of the sum.
+/// - The alpha of a lit specular colour is that of its material.
+/// - A matrix leaves the normal as it is where its determinant is zero, not near it.
+/// - A sphere map has two lanes, and its centre for a reflection along the view axis.
+/// - A far reflection, which `is_far` asks for, starts from the view axis.
+///
+/// A line the MSL emitter writes in another way stays as it is, and the
+/// stages then differ.
+pub fn change_vertices(source: &str, is_far: bool) -> String {
+    const SPECULAR: &str = "    out.color1 = saturate(specAccum * ";
+    const REFLECTED: &str = "float3 E_tci = normalize(posEye);";
+    const MAP: &str = " = float4(R_tci.xy / m_tci + 0.5, 0.0, 0.0);";
+    let mut result = String::new();
+    let mut map = None;
+    for line in source.lines() {
+        let trimmed = line.trim_start();
+        if let Some(name) = trimmed.strip_suffix(MAP) {
+            map = Some(name);
+        }
+        let material = line.strip_prefix(SPECULAR);
+        if let Some(material) = material.and_then(|rest| rest.strip_suffix(");")) {
+            let color = ["specAccum.rgb * ", material, ".rgb, ", material, ".a"].concat();
+            result.extend(["    out.color1 = saturate(float4(", &color, "));"]);
+        } else if trimmed == "float ndotl = clamp(dot(n, L), 0.0, 1.0);" {
+            result += "float ndotl = max(dot(n, L), 0.0);";
+        } else if trimmed == "float3 n = (abs(nwvdet) > 1e-12)" {
+            result += "float3 n = (nwvdet != 0.0)";
+        } else if trimmed.starts_with(": float3(dot(float3(vs_c[0].x") {
+            result += ": in.v1.xyz;";
+        } else if trimmed.starts_with("float m_tci = ") {
+            result += line;
+            result += " m_tci = max(m_tci, 1e-15);";
+        } else if is_far && trimmed == REFLECTED {
+            result += "float3 E_tci = float3(0.0, 0.0, 1.0);";
+        } else if let Some(name) = map {
+            result += &line
+                .replace(&format!("{name}[3] = 1.0;"), &format!("{name}[2] = 1.0;"))
+                .replace(
+                    &format!("float4({name}.xyz, {name}.z)"),
+                    &format!("float4({name}.xyz, {name}.y)"),
+                );
+        } else {
+            result += line;
+        }
+        result.push('\n');
+    }
+    result
+}
