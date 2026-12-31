@@ -13,22 +13,24 @@
 //! A release frees the lock and wakes one waiter, and whichever thread comes
 //! first takes it, usually the one that just left: two threads that share a
 //! device would otherwise switch at every call. A waiter that nobody woke for
-//! `CLAIM_AFTER`, or that was woken `LOST_WAKES` times and found the lock taken
-//! or claimed each time, ends that. It claims the next turn, and a thread that
-//! finds the lock free but claimed waits as well, for up to `CLAIM_AFTER`, so
-//! the one that just left does not take it again. Which of several waiters that
-//! claim comes first is open; the others claim the turn after it.
+//! `CLAIM_AFTER`, or that keeps being woken and finds the lock taken or claimed
+//! each time, ends that. It claims the next turn, and a thread that finds the
+//! lock free but claimed waits as well, for up to `CLAIM_AFTER`, so the one that
+//! just left does not take it again. Which of several waiters that claim comes
+//! first is open; the others claim the turn after it.
 //!
-//! A waiter counts its wakes and reads no clock: it would do so under the
-//! mutex that every call on the device takes, and that costs two threads which
-//! contend for the lock a part of their calls. The wait before a claim is
-//! therefore at most `LOST_WAKES` sleeps, each ended by a wake before it times
-//! out. That is no fixed time and no number of turns: with short holds the
-//! other threads take many turns during one sleep.
+//! A sleep of `CLAIM_AFTER` can end late. It takes about 1.5 ms, and tens of
+//! milliseconds in a process the system runs in the background, where the
+//! releases of the other thread end one sleep after the other before it times
+//! out. A waiter therefore counts the wakes it lost, and looks at the clock at
+//! every `WAKES_PER_LOOK`th of them: it claims at the first look that comes
+//! `CLAIM_AFTER` or more after its first one, and after `LOST_WAKES` in any
+//! case. Next to holds that long the claim comes at the second look at the
+//! latest, `2 * WAKES_PER_LOOK` lost wakes after the wait began.
 //!
-//! Every wait of `CLAIM_AFTER` can end late. It takes about 1.5 ms, and tens
-//! of milliseconds in a process the system runs in the background, where a
-//! claim next to holds of 5 ms has taken half a second.
+//! It does not look at every wake: it would do so under the mutex that every
+//! call on the device takes, and that costs two threads which contend for the
+//! lock a part of their calls.
 //!
 //! A claim lasts for one turn, and a waiter renews it each time it finds the
 //! lock taken. One the application terminates while it waits leaves at most
@@ -53,7 +55,7 @@ use std::{
     panic::Location,
     sync::{Condvar, Mutex, MutexGuard, PoisonError},
     thread::ThreadId,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// How long a thread sleeps before it claims the next turn, and how long a claim is honoured.
@@ -65,8 +67,12 @@ const CLAIM_AFTER: Duration = Duration::from_millis(1);
 /// How many wakes a thread loses to another before it claims the next turn.
 ///
 /// Next to a thread that makes one short call after the other no sleep lasts
-/// [`CLAIM_AFTER`], so without a count the waiter would never claim.
+/// [`CLAIM_AFTER`]. The looks at the clock end that wait too; the count ends it
+/// sooner where the wakes come less than about 10 us apart.
 const LOST_WAKES: u32 = 100;
+
+/// How many wakes a thread loses between two looks at the clock.
+const WAKES_PER_LOOK: u32 = 10;
 
 /// How long a thread waits for one holder before it logs that.
 ///
@@ -185,7 +191,7 @@ impl ApiLock {
         match holder.owner {
             Some(owner) if owner == thread => holder.depth += 1,
             None if !holder.claimed => holder.begin(thread, at),
-            _ => holder = self.wait_for_turn(holder, thread, at, CLAIM_AFTER),
+            _ => holder = self.wait_for_turn(holder, thread, at, CLAIM_AFTER, Instant::now),
         }
         drop(holder);
         ApiGuard { lock: self }
@@ -193,10 +199,10 @@ impl ApiLock {
 
     /// Wait until `thread` holds the lock.
     ///
-    /// Until it sleeps for `sleep` unwoken, or has lost [`LOST_WAKES`], it
-    /// takes the lock only when it finds it free and unclaimed. From then on it
-    /// takes it whenever it is free, and claims the next turn each time it is
-    /// not.
+    /// Until it sleeps for `sleep` unwoken, finds two of its looks at the clock
+    /// `now` that far apart, or has lost [`LOST_WAKES`], it takes the lock only
+    /// when it finds it free and unclaimed. From then on it takes it whenever it
+    /// is free, and claims the next turn each time it is not.
     ///
     /// Not inlined: [`Self::enter`] is part of every entry point of a device
     /// with a lock, and almost none of those calls has to wait.
@@ -208,8 +214,10 @@ impl ApiLock {
         thread: ThreadId,
         at: &'static Location<'static>,
         sleep: Duration,
+        now: impl Fn() -> Instant,
     ) -> MutexGuard<'a, Holder> {
-        let mut lost = 0;
+        let mut lost: u32 = 0;
+        let mut first_look = None;
         holder.waiting += 1;
         while (holder.owner.is_some() || holder.claimed) && lost < LOST_WAKES {
             let (woken, waited) = self
@@ -217,11 +225,16 @@ impl ApiLock {
                 .wait_timeout(holder, sleep)
                 .unwrap_or_else(PoisonError::into_inner);
             holder = woken;
-            lost = if waited.timed_out() {
-                LOST_WAKES
-            } else {
-                lost + 1
-            };
+            if waited.timed_out() {
+                break;
+            }
+            lost += 1;
+            if lost.is_multiple_of(WAKES_PER_LOOK) {
+                let look = now();
+                if look.duration_since(*first_look.get_or_insert(look)) >= sleep {
+                    break;
+                }
+            }
         }
         while holder.owner.is_some() {
             holder.claimed = true;

@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{ApiGuard, ApiLock, CLAIM_AFTER};
+use super::{ApiGuard, ApiLock, CLAIM_AFTER, LOST_WAKES, WAKES_PER_LOOK};
 
 /// How long a thread of a test may wait for another before the test counts as stuck.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -54,11 +54,11 @@ fn enter_for_caller(lock: &ApiLock) -> ApiGuard {
     unsafe { lock.enter() }
 }
 
-/// Enter `lock` through the wait alone, with a sleep of the test's choice.
-fn enter_with(lock: &ApiLock, sleep: Duration) -> ApiGuard {
+/// Enter `lock` through the wait alone, with a sleep and a clock of the test's choice.
+fn enter_with(lock: &ApiLock, sleep: Duration, now: impl Fn() -> Instant) -> ApiGuard {
     let holder = lock.holder.lock().expect("holder mutex");
     let thread = thread::current().id();
-    drop(lock.wait_for_turn(holder, thread, Location::caller(), sleep));
+    drop(lock.wait_for_turn(holder, thread, Location::caller(), sleep, now));
     ApiGuard { lock }
 }
 
@@ -337,7 +337,7 @@ fn a_waiter_gets_a_turn_next_to_a_thread_that_never_pauses() {
             }
             wait_for_claim(&lock);
             drop(guard);
-            guard = enter_with(&lock, HOUR);
+            guard = enter_with(&lock, HOUR, Instant::now);
             let after = turns.load(Ordering::Acquire);
             assert!(
                 after > before,
@@ -349,15 +349,18 @@ fn a_waiter_gets_a_turn_next_to_a_thread_that_never_pauses() {
     assert_idle(&lock);
 }
 
-/// A waiter that is woken all the time claims a turn too, though no sleep of it times out.
+/// Wake a waiter until it claims, on a clock that `step` passes between two looks.
 ///
-/// Its sleeps last an hour, so only the count of its wakes can lead to the claim.
-#[test]
-fn a_waiter_that_loses_every_wake_claims_the_next_turn() {
+/// Its sleeps last an hour, so none of them times out, and the clock is the
+/// test's own, so how late the system runs either thread changes nothing.
+/// Returns how often the waiter looked at the clock before it claimed.
+fn looks_before_a_claim(step: Duration) -> u32 {
     let lock = ApiLock::new();
+    let (start, looks) = (Instant::now(), AtomicU32::new(0));
+    let clock = || start + step * looks.fetch_add(1, Ordering::AcqRel);
     thread::scope(|scope| {
         let guard = enter_for_caller(&lock);
-        let other = scope.spawn(|| drop(enter_with(&lock, HOUR)));
+        let other = scope.spawn(|| drop(enter_with(&lock, HOUR, clock)));
         let start = Instant::now();
         while !lock.holder.lock().expect("holder mutex").claimed && start.elapsed() < PATIENCE {
             lock.released.notify_all();
@@ -369,6 +372,27 @@ fn a_waiter_that_loses_every_wake_claims_the_next_turn() {
         assert!(claimed, "nobody claimed the next turn");
     });
     assert_idle(&lock);
+    looks.into_inner()
+}
+
+/// A waiter that is woken all the time claims a turn too, though no sleep of it times out.
+///
+/// Its clock stands still, so only the count of its wakes can lead to the claim.
+#[test]
+fn a_waiter_that_loses_every_wake_claims_the_next_turn() {
+    assert_eq!(
+        looks_before_a_claim(Duration::ZERO),
+        LOST_WAKES / WAKES_PER_LOOK
+    );
+}
+
+/// A waiter whose sleeps end late claims by the clock, at the look its lost wakes span one sleep.
+#[test]
+fn a_waiter_claims_once_its_lost_wakes_span_a_sleep() {
+    assert_eq!(looks_before_a_claim(HOUR), 2, "one sleep between two looks");
+    assert_eq!(looks_before_a_claim(HOUR * 5), 2, "more than one sleep");
+    assert_eq!(looks_before_a_claim(HOUR / 2), 3, "half a sleep");
+    assert_eq!(looks_before_a_claim(HOUR / 4), 5, "a quarter of a sleep");
 }
 
 /// A thread terminated while it waits leaves its claim and its count behind.
