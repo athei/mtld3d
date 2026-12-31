@@ -43,6 +43,8 @@ pub struct ProgramReads {
     unread_flags: VariantFlags,
     /// The [`VariantKey::multisampled`] this shader keys: 1 where its AIR depends on it.
     multisampled_keep: u8,
+    /// The same with flat colours, which are those of a corner.
+    flat_multisampled_keep: u8,
 }
 
 impl ProgramReads {
@@ -71,7 +73,8 @@ impl ProgramReads {
             color_out_keep: written | ((written | 1) << 4),
             projected_mask: program.projected_stage_mask(),
             unread_flags,
-            multisampled_keep: u8::from(air::reads_covered_inputs(program)),
+            multisampled_keep: u8::from(air::reads_covered_inputs(program, false)),
+            flat_multisampled_keep: u8::from(air::reads_covered_inputs(program, true)),
         }
     }
 
@@ -93,6 +96,7 @@ impl ProgramReads {
             projected_mask: 0,
             unread_flags: VariantFlags::NO_DEPTH_ATTACHMENT,
             multisampled_keep: u8::from(limits_colors),
+            flat_multisampled_keep: 0,
         }
     }
 
@@ -137,7 +141,8 @@ impl ProgramReads {
     /// - `fog_mode` keeps whether vertex fog is on: every pixel shader blends
     ///   the interpolated vertex factor whatever formula, or specular alpha,
     ///   the vertex stage took it from.
-    /// - `multisampled` stays only for a shader whose AIR depends on it.
+    /// - `multisampled` stays only for a shader whose AIR depends on it, which
+    ///   flat colours do not make it do.
     /// - `alpha_func` keeps the tests that can discard: `D3DCMP_ALWAYS` and a
     ///   value outside `D3DCMPFUNC` pass every fragment and key as no test.
     ///
@@ -151,6 +156,11 @@ impl ProgramReads {
         let declared = self.sampler_mask;
         let fetch4 = variant.fetch4_mask & declared;
         let cube = variant.cube_sampler_mask & !variant.volume_sampler_mask;
+        let multisampled_keep = if variant.flags.contains(VariantFlags::FLAT_SHADE) {
+            self.flat_multisampled_keep
+        } else {
+            self.multisampled_keep
+        };
         VariantKey {
             alpha_func: keyed_alpha_func(variant.alpha_func),
             fog_mode: if variant.fog_mode == 0 { 0 } else { 1 },
@@ -167,7 +177,7 @@ impl ProgramReads {
                 & !cube.to_le_bytes()[0],
             color_out_mask: variant.color_out_mask & self.color_out_keep,
             flags: variant.flags.difference(self.unread_flags),
-            multisampled: variant.multisampled & self.multisampled_keep,
+            multisampled: variant.multisampled & multisampled_keep,
             ..variant
         }
     }

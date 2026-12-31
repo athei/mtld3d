@@ -13,7 +13,7 @@ use super::{
     *,
 };
 use crate::dxso::{
-    ProgramReads, TextureType,
+    ProgramReads, TextureType, VariantFlags,
     air::tests::{
         disassembly::Module,
         metal::SAMPLES,
@@ -339,6 +339,7 @@ fn a_shader_keys_the_samples_only_where_its_module_depends_on_them() {
         ("constant", constant, CENTER),
         ("position", named(DeclUsage::Position), CENTER),
         ("point size", named(DeclUsage::PSize), CENTER),
+        ("fog", named(DeclUsage::Fog), COVERED),
         (
             "beside one no instruction reads",
             copy(unread, v(0)),
@@ -361,6 +362,22 @@ fn a_shader_keys_the_samples_only_where_its_module_depends_on_them() {
             several, open,
             "{name}: the key drops a bit the module needs"
         );
+        let [flat, flat_several] = [LINKED, SEVERAL_SAMPLES].map(|variant| VariantKey {
+            flags: VariantFlags::FLAT_SHADE,
+            ..variant
+        });
+        let is_keyed = ProgramReads::of(&program)
+            .narrow_ps_variant(flat_several)
+            .multisampled
+            != 0;
+        let [one, several] = [flat, flat_several].map(|variant| {
+            let module = emitter.pixel(&program, variant).expect("AIR");
+            module.bytes().to_vec()
+        });
+        assert_eq!(one != several, is_keyed, "{name} with flat colours");
+        let reads_a_flat_color = ["ps_2_0 v0", "ps_2_0 v1", "color", "no declaration"];
+        let is_covered = is_covered && !reads_a_flat_color.contains(&name);
+        assert_eq!(is_keyed, is_covered, "{name} with flat colours");
         if name == "relative" {
             // The MSL emitter refuses it.
             continue;
