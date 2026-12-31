@@ -1,7 +1,9 @@
 //! Where the emitted shaders are known to differ from D3D9.
 //!
-//! An entry holds as long as the emitter differs. It fails once the emitter
-//! follows D3D9, and says what to remove then.
+//! The first test looks at the stage: each sample it lists takes no derivative
+//! (`air.dfd*`) and names no gradient (`_grad`), so its level is Metal's. The
+//! test fails once one does. A right level that comes about in another way goes
+//! unnoticed.
 //!
 //! The last test is of an opcode the sources of D3D9 disagree on.
 
