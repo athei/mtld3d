@@ -252,6 +252,8 @@ pub enum Op {
     IntCompare,
     /// The `i32` `a` as an `i64`.
     SignExtend,
+    /// The bits of the `float` `a` as an `i32`, or those of an `i32` as a `float`.
+    Bitcast,
     /// `b` where the `i1` `a` is true, or `c`.
     Select,
     /// Lane `aux` of the vector `a`.
@@ -1222,6 +1224,20 @@ impl FunctionBuilder {
         ))
     }
 
+    /// The `i32` with the bits of a `float`, or the `float` with those of an `i32`.
+    pub fn bitcast(&mut self, value: Value) -> Value {
+        debug_assert!(matches!(self.ty(value), Ty::F32 | Ty::I32));
+        let ty = if self.ty(value) == Ty::F32 {
+            Ty::I32
+        } else {
+            Ty::F32
+        };
+        if let Some(bits) = self.bits(value) {
+            return self.constant(ty, bits);
+        }
+        self.share(Inst::with(Op::Bitcast, ty, 0, [value.0, NONE, NONE, NONE]))
+    }
+
     /// `a` where the `i1` `condition` is true, or `b`.
     ///
     /// A choice between two signed forms of a value by its sign is a form too.
@@ -1705,7 +1721,12 @@ impl FunctionBuilder {
             | Op::Block
             | Op::Branch
             | Op::Discard => {}
-            Op::Negate | Op::SignExtend | Op::FirstMember | Op::Load | Op::BranchIf => {
+            Op::Negate
+            | Op::SignExtend
+            | Op::Bitcast
+            | Op::FirstMember
+            | Op::Load
+            | Op::BranchIf => {
                 visit(args[0]);
             }
             Op::FloatBinary | Op::FloatCompare | Op::IntBinary | Op::IntCompare => {

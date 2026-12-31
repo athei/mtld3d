@@ -654,6 +654,32 @@ fn integers_and_conditions_fold() {
     assert_eq!(builder.select(below, x, x), x);
 }
 
+/// A constant keeps every bit, also of a denormal number and of a NaN.
+#[test]
+fn the_bits_of_a_constant_fold() {
+    let (mut builder, ..) = builder();
+    for bits in [0, 0x3F80_0000, 1, 0x007F_FFFF, 0x7F80_0000, 0x7FC0_1234] {
+        let float = builder.f32(f32::from_bits(bits));
+        let int = builder.i32(bits.cast_signed());
+        assert_eq!(builder.bitcast(float), int, "{bits:#x}");
+        assert_eq!(builder.bitcast(int), float, "{bits:#x}");
+    }
+}
+
+#[test]
+fn equal_readings_of_bits_are_one_record() {
+    let (mut builder, x, y) = builder();
+    let bits = builder.bitcast(x);
+    assert_eq!(builder.ty(bits), Ty::I32);
+    assert_eq!(builder.bitcast(x), bits);
+    assert_ne!(builder.bitcast(y), bits);
+    let one = builder.i32(1);
+    let next = builder.add(bits, one);
+    let float = builder.bitcast(next);
+    assert_eq!(builder.ty(float), Ty::F32);
+    assert_eq!(builder.bitcast(next), float);
+}
+
 #[test]
 fn vectors_and_lanes_cancel() {
     let (mut builder, x, y) = builder();

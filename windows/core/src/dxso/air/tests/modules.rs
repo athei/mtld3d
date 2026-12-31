@@ -582,6 +582,32 @@ fn instructions_read_back_as_written() {
     );
 }
 
+/// Neither direction has the flags of fast arithmetic, as with Apple's compiler.
+///
+/// The bits nothing uses are left out.
+#[test]
+fn bits_are_read_with_a_cast() {
+    let mut emitter = Emitter::new();
+    let builder = emitter.begin(Stage::Pixel);
+    let position = builder.argument(Argument::Position);
+    let [x, y] = [0, 1].map(|lane| builder.extract(position, lane));
+    builder.bitcast(y);
+    let bits = builder.bitcast(x);
+    let one = builder.i32(1);
+    let next = builder.add(bits, one);
+    let next = builder.bitcast(next);
+    let body = Module::new(&return_float(&mut emitter, next)).body();
+    assert_eq!(
+        body[..4],
+        [
+            "%1 = extractelement %0, 0",
+            "%2 = bitcast %1 to i32",
+            "%3 = add nsw %2, 1",
+            "%4 = bitcast %3 to float",
+        ]
+    );
+}
+
 /// The operand after the sampler is the format, which only a depth texture has.
 #[test]
 fn a_depth_sample_reads_as_apples() {

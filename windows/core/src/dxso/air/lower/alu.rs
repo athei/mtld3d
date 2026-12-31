@@ -9,7 +9,7 @@ use super::{
             ir::{Instruction, Register, SrcOperand},
             opcode::Opcode,
         },
-        AirError, FloatCompare, FunctionBuilder, Intrinsic, Options, Value,
+        AirError, FloatCompare, FunctionBuilder, IntCompare, Intrinsic, Options, Value,
     },
     Interface, Lanes, Lowering, XYZ, lanes, matrix_rows, operand,
 };
@@ -293,44 +293,15 @@ impl Lowering<'_> {
     /// exponent is the logarithm's and the mantissa one, of an infinite number
     /// they are 128 and one, which its bits spell.
     fn split_logarithm(&mut self, inst: &Instruction, mask: u8) -> Result<Lanes, AirError> {
-        /// The largest exponent whose power has a reciprocal that is no denormal.
-        ///
-        /// Numbers twice as large are among those the correction finds.
-        const LARGEST_EXPONENT: f32 = 126.0;
-        /// The exponent of an infinite number.
-        const INFINITE_EXPONENT: f32 = 128.0;
-        let [one, two, half] = [1.0, 2.0, 0.5].map(|value| self.builder.f32(value));
+        let one = self.builder.f32(1.0);
         let mut result = [self.zero, self.zero, self.zero, one];
         let [.., x] = self.read(inst, 0, 0b1000)?;
-        let builder = &mut *self.builder;
-        let size = builder.call(Intrinsic::Abs, &[x]);
         if mask & 0b0011 != 0 {
-            let log = builder.call(Intrinsic::Log2, &[size]);
-            let whole = builder.call(Intrinsic::Floor, &[log]);
-            let largest = builder.f32(LARGEST_EXPONENT);
-            let whole = builder.call(Intrinsic::Min, &[whole, largest]);
-            let opposite = builder.fneg(whole);
-            let scale = builder.call(Intrinsic::Exp2, &[opposite]);
-            let mantissa = builder.fmul(size, scale);
-            // Next to a power of two the logarithm rounds to the other side of it.
-            let is_below = builder.fcmp(FloatCompare::Less, mantissa, one);
-            let is_above = builder.fcmp(FloatCompare::GreaterEqual, mantissa, two);
-            let [lower, higher] = [builder.fsub(whole, one), builder.fadd(whole, one)];
-            let [double, halved] = [builder.fmul(mantissa, two), builder.fmul(mantissa, half)];
-            let exponent = builder.select(is_above, higher, whole);
-            let exponent = builder.select(is_below, lower, exponent);
-            let mantissa = builder.select(is_above, halved, mantissa);
-            let mantissa = builder.select(is_below, double, mantissa);
-            let [infinite, highest] =
-                [f32::INFINITY, INFINITE_EXPONENT].map(|value| builder.f32(value));
-            let is_infinite = builder.fcmp(FloatCompare::Equal, size, infinite);
-            let exponent = builder.select(is_infinite, highest, exponent);
-            let mantissa = builder.select(is_infinite, one, mantissa);
-            result[0] = unless_tiny(builder, size, -RECIPROCAL_OF_ZERO, exponent);
-            result[1] = unless_tiny(builder, size, 1.0, mantissa);
+            [result[0], result[1]] = exponent_and_mantissa(self.builder, x);
         }
         if mask & 0b0100 != 0 {
-            result[2] = logarithm(builder, size);
+            let size = self.builder.call(Intrinsic::Abs, &[x]);
+            result[2] = logarithm(self.builder, size);
         }
         Ok(result)
     }
@@ -438,6 +409,37 @@ impl Lowering<'_> {
         }
         Ok(result)
     }
+}
+
+/// The exponent of a number and its mantissa from one to two, out of its bits.
+///
+/// They are exact on every GPU, where `log2` and `exp2` of a power of two can
+/// be a last bit off and then end up on the other side of it. A denormal
+/// number counts as zero, as in [`unless_tiny`].
+fn exponent_and_mantissa(builder: &mut FunctionBuilder, x: Value) -> [Value; 2] {
+    /// The bits below the exponent.
+    const FRACTION: i32 = (1 << FRACTION_WIDTH) - 1;
+    const FRACTION_WIDTH: i32 = 23;
+    /// What the exponent of one is stored as.
+    const BIAS: i32 = 127;
+    let bits = builder.bitcast(x);
+    let [all_but_sign, width, minus_bias, none] =
+        [i32::MAX, FRACTION_WIDTH, -BIAS, 0].map(|value| builder.i32(value));
+    let size = builder.and(bits, all_but_sign);
+    let stored = builder.shift_right(size, width);
+    let exponent = builder.add(stored, minus_bias);
+    let exponent = builder.call(Intrinsic::FloatFromInt, &[exponent]);
+
+    let [fraction, exponent_of_one] =
+        [FRACTION, BIAS << FRACTION_WIDTH].map(|value| builder.i32(value));
+    let mantissa = builder.and(bits, fraction);
+    let mantissa = builder.or(mantissa, exponent_of_one);
+    let mantissa = builder.bitcast(mantissa);
+
+    let is_tiny = builder.icmp(IntCompare::Equal, stored, none);
+    let [lowest, one] = [-RECIPROCAL_OF_ZERO, 1.0].map(|value| builder.f32(value));
+    [(lowest, exponent), (one, mantissa)]
+        .map(|(of_tiny, value)| builder.select(is_tiny, of_tiny, value))
 }
 
 /// The logarithm of a size to the base two, and a large negative number for zero.

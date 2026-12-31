@@ -122,6 +122,24 @@ const ARITHMETIC: &[Case] = &[
         -1.0,
     ),
     case(
+        "the bits of x",
+        |b, o| {
+            let bits = b.bitcast(o.x);
+            int(b, bits)
+        },
+        1_075_838_976.0,
+    ),
+    case(
+        "the float with the bits 0x3F800000 + (j << 20)",
+        |b, o| {
+            let [by, one] = [20, 0x3F80_0000].map(|value| b.i32(value));
+            let fraction = b.shift_left(o.j, by);
+            let bits = b.add(one, fraction);
+            b.bitcast(bits)
+        },
+        1.75,
+    ),
+    case(
         "rows[k]",
         |b, o| {
             let row = b.sign_extend(o.k);

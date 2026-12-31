@@ -32,8 +32,9 @@ const INST_BYTES: usize = 40;
 /// Room for one listed operand.
 const OPERAND_BYTES: usize = 8;
 
-/// The number of the sign extension among the casts.
+/// The numbers of the sign extension and of the reading of bits among the casts.
 const SIGN_EXTEND: u64 = 2;
+const BITCAST: u64 = 11;
 
 /// Upper bound of the bytes [`encode`] writes for a function.
 #[must_use]
@@ -481,6 +482,10 @@ impl Encoder<'_> {
             Op::SignExtend => self.writer.record(
                 template::INST_CAST,
                 &[self.distance(a), Ty::I64 as u64, SIGN_EXTEND],
+            ),
+            Op::Bitcast => self.writer.record(
+                template::INST_CAST,
+                &[self.distance(a), inst.ty as u64, BITCAST],
             ),
             Op::Select if inst.ty == Ty::F32 => {
                 let record = self.binary(template::ABBREV_SELECT, b, c);

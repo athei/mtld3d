@@ -732,6 +732,29 @@ fn logp_splits_every_number() {
     }
 }
 
+/// The exponent and the mantissa come from the bits alone.
+///
+/// The precision of `log2` and `exp2` is the GPU's: one where they are exact
+/// draws the right numbers either way.
+#[test]
+fn the_parts_of_logp_need_no_logarithm() {
+    for (mask, has_logarithm) in [
+        (0b0001, false),
+        (0b0010, false),
+        (0b0011, false),
+        (0b0100, true),
+    ] {
+        let program = vertex().op(LOGP, ot(0).write(mask), &[c(4).lane(0)]);
+        let (attributes, planes, kinds) = PLAIN;
+        let mut emitter = Emitter::new();
+        let stage = emitter.vertex(&program.parse(), attributes, planes, kinds);
+        let body = Module::new(stage.expect("AIR").bytes()).body();
+        let calls = |name| body.iter().any(|line| line.contains(name));
+        assert_eq!(calls("log2"), has_logarithm, "mask {mask:#b}: {body:#?}");
+        assert!(!calls("exp2"), "mask {mask:#b}: {body:#?}");
+    }
+}
+
 /// Later models have the logarithm in every lane.
 #[test]
 fn logp_of_model_2_has_one_result() {

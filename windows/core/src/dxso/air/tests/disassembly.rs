@@ -417,7 +417,13 @@ impl Body<'_> {
                 (Some(self.value(*a).ty), text)
             }
             (3, [a, to, cast]) => {
-                let name = ["trunc", "zext", "sext"][index(*cast)];
+                let name = match cast {
+                    0 => "trunc",
+                    1 => "zext",
+                    2 => "sext",
+                    11 => "bitcast",
+                    _ => panic!("cast {cast}"),
+                };
                 let to = index(*to);
                 let text = format!("{name} {} to {}", self.text(*a), self.type_text(to));
                 (Some(to), text)
