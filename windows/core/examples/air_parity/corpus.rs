@@ -120,6 +120,17 @@ impl Shader {
             .emit_msl()
             .expect("a shader of a corpus has MSL")
     }
+
+    /// As [`Self::msl`], with the limit of the colour of `ps_1_x` that only AIR has.
+    pub fn twin(&self) -> String {
+        let source = self.msl();
+        match &self.recipe {
+            Recipe::Pixel { program, .. } if program.parsed.major < 2 => {
+                source.replacen("oC0 = r[0];", "oC0 = saturate(r[0]);", 1)
+            }
+            _ => source,
+        }
+    }
 }
 
 /// The attributes of a draw that provides everything a vertex shader declares.

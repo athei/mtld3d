@@ -4,8 +4,8 @@
 
 use super::{
     program::{
-        ADD, CMP, CND, DP3, DST, EXPP, LIT, LOGP, LRP, M4X4, MAD, MOV, MUL, NOP, PAIRED, PHASE,
-        SUB, TEXCOORD, a, od, ot, r, raster,
+        ADD, CMP, CND, DP3, DST, Dst, EXPP, LIT, LOGP, LRP, M4X4, MAD, MOV, MUL, NOP, PAIRED,
+        PHASE, SUB, TEXCOORD, a, od, ot, r, raster,
     },
     *,
 };
@@ -52,16 +52,14 @@ fn rows() -> Inputs {
 
 /// The first pixel, equal in both shaders; `None` without a Metal device.
 fn drawn(name: &str, program: &Program, inputs: &Inputs) -> Option<[f32; 4]> {
-    let targets = agree(name, &program.parse(), VariantKey::default(), inputs)?;
+    let targets = draw_model_one(name, program, VariantKey::default(), inputs, true)?;
     Some(targets[0][0])
 }
 
 /// The first pixel of the AIR shader, for results the twin does not have.
 fn drawn_by_air(name: &str, program: &Program, inputs: &Inputs) -> Option<[f32; 4]> {
-    let variant = VariantKey::default();
-    let comparison = scene::compare_pixel(&mut Emitter::new(), &program.parse(), variant, inputs);
-    let comparison = comparison.unwrap_or_else(|error| panic!("{name}: {error:?}"))?;
-    Some(comparison.air[0][0])
+    let targets = draw_model_one(name, program, VariantKey::default(), inputs, false)?;
+    Some(targets[0][0])
 }
 
 #[test]
@@ -103,6 +101,84 @@ fn the_variant_works_on_the_first_temporary() {
             "alpha {alpha}"
         );
     }
+}
+
+/// The colour of `ps_1_x` is from 0 to 1 ahead of the alpha test and the fog.
+///
+/// `ps_2_0` has no limit, and neither have the registers of `ps_1_x` before
+/// the end. The text of D3D9 does not say so, Microsoft's rasterizers do.
+/// For a NaN they differ: WARP draws 0, the reference rasterizer the NaN.
+#[test]
+fn the_last_colour_of_pixel_model_1_is_limited() {
+    let mut inputs = rows();
+    inputs.set(0, [1.0, -1.0, 0.75, 1.0]);
+    inputs.set(1, [0.25; 4]);
+    inputs.alpha_reference = 1.0;
+    inputs.fog = [[0.0; 4], [0.0, 1.0, 0.0, 0.0]];
+    let sum = |program: Program, to: Dst| program.op(ADD, to, &[c(0).read(), c(0).read()]);
+    let draw = |program: &Program, variant| {
+        let program = program.parse();
+        let comparison = scene::compare_pixel(&mut Emitter::new(), &program, variant, &inputs);
+        let comparison = comparison.expect("AIR")?;
+        assert_eq!(comparison.agreement().different, 0);
+        Some(comparison.air[0].clone())
+    };
+    let plain = VariantKey::default();
+    for minor in 1..=4 {
+        let twice = sum(Program::pixel_1(minor), r(0).all());
+        let Some(pixels) = draw(&twice, plain) else {
+            return;
+        };
+        assert_close("the last colour", pixels[0], [1.0, 0.0, 1.0, 1.0]);
+
+        let quarter = twice
+            .clone()
+            .op(MUL, r(0).all(), &[r(0).read(), c(1).read()]);
+        let pixels = draw(&quarter, plain).expect("a Metal device");
+        assert_close("a colour in between", pixels[0], [0.5, 0.0, 0.375, 0.5]);
+
+        // The alpha is 2 before the limit and equal to the reference behind it.
+        let tested = VariantKey {
+            alpha_func: 3,
+            ..plain
+        };
+        let pixels = draw(&twice, tested).expect("a Metal device");
+        assert_close("alpha test", pixels[0], [1.0, 0.0, 1.0, 1.0]);
+
+        let fogged = VariantKey {
+            fog_table_mode: 3,
+            ..plain
+        };
+        let pixels = draw(&twice, fogged).expect("a Metal device");
+        assert!(
+            pixels.iter().all(|pixel| pixel[0] <= 1.0),
+            "black fog adds nothing"
+        );
+        assert!(
+            pixels.iter().any(|pixel| pixel[0] < 0.99),
+            "the fog is there"
+        );
+    }
+    let mut huge = rows();
+    huge.set_coordinate(0, [3e38, 3e38, -3e38, 3e38]);
+    let coordinate = Program::pixel_1(4).op(TEXCOORD, r(1).write(RGB), &[a(0).read()]);
+    let infinite = coordinate.op(ADD, r(1).all(), &[r(1).read(), r(1).read()]);
+    let difference = infinite
+        .clone()
+        .op(SUB, r(0).all(), &[r(1).lane(0), r(1).lane(0)]);
+    let infinite = infinite.op(MOV, r(0).write(RGB), &[r(1).read()]);
+    for (name, program, expected) in [
+        ("infinite", infinite, [1.0, 1.0, 0.0]),
+        ("not a number", difference, [0.0; 3]),
+    ] {
+        let program = program.parse();
+        let pixels = agree(name, &program, plain, &huge).expect("a Metal device");
+        assert_eq!(pixels[0][0][..3], expected, "{name}");
+    }
+
+    let twice = sum(Program::pixel(2), r(0).all()).op(MOV, oc(0).all(), &[r(0).read()]);
+    let pixels = draw(&twice, plain).expect("a Metal device");
+    assert_close("ps_2_0", pixels[0], [2.0, -2.0, 1.5, 2.0]);
 }
 
 /// `ps_1_x` has constants from -1 to 1, whether set or defined.
@@ -262,10 +338,11 @@ fn cnd_can_choose_an_infinite_number() {
         attributes.contains(r#""no-infs-fp-math"="false""#),
         "{attributes}"
     );
-    let Some(color) = drawn("infinite", &program, &inputs) else {
+    let variant = VariantKey::default();
+    let Some(targets) = agree("infinite", &program.parse(), variant, &inputs) else {
         return;
     };
-    assert_eq!(color, [f32::INFINITY, 0.625, 0.375, f32::INFINITY]);
+    assert_eq!(targets[0][0], [1.0, 0.625, 0.375, 1.0]);
 }
 
 /// A paired `cnd` compares what its operand held before the pair, whichever lanes it writes.

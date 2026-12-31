@@ -312,6 +312,15 @@ suite observes a divergence, the cluster below carries the site-level detail
 and is named here; the rest have no conformance site and this is their only
 record. A knob, where one makes sense, is named with its default.
 
+- **The final colour of a `ps_1_x` shader has no limit in MSL.** D3D9's text
+  says nothing about the range of `r0` at the end. Both rasterizers by
+  Microsoft, WARP and the reference one, limit all four lanes to 0 to 1 ahead
+  of the alpha test, the fog and the blend; for a NaN, WARP draws 0 and the
+  reference one the NaN. The AIR shaders do the same and draw 0. The MSL
+  shaders keep their output, so the two differ on purpose. Wine, Mesa's nine
+  and DXVK's shader converter (dxbc-spirv, `emitColorStore` in
+  `sm3_io_map.cpp`) write `r0` without a limit. `shader.language` picks the
+  form.
 - **`IDirect3DTexture9::LockRect` serves a level of a DEFAULT-pool 2D texture
   created without `D3DUSAGE_DYNAMIC`**, which D3D9 rejects. The surface entry
   point, cube and volume locks still reject it. A game that streams into such

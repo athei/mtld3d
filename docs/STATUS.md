@@ -556,6 +556,10 @@ is in [`CONFORMANCE.md`](../unix/conformance/CONFORMANCE.md#kept-divergences).
   opaque black, where D3D9 answers the create with an out-of-memory error.
   No knob.
 - `D3DRS_MULTISAMPLEANTIALIAS = FALSE` is ignored. No knob.
+- The final colour of a `ps_1_x` shader is limited to 0 to 1, ahead of the
+  alpha test, the fog and the sRGB encoding, only with `shader.language =
+  air`. The MSL shaders write it without a limit, which shows with fog, a
+  float render target or a blend factor above one. No knob beyond that key.
 - A `D3DSAMP_BORDERCOLOR` other than transparent black, opaque black or
   opaque white reads as opaque black under `D3DTADDRESS_BORDER`; D3D9
   returns the colour the game set. No knob.

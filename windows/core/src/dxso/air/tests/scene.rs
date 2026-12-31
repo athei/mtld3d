@@ -97,9 +97,19 @@ impl PixelShader<'_> {
         result.map(|air| air.bytes().to_vec())
     }
 
+    /// The MSL twin, with the limit of the colour of model 1 that only AIR has.
     fn msl(&self, variant: VariantKey) -> String {
         match *self {
-            Self::Program(program) => emit_ps_programmable(program, variant).expect("the MSL twin"),
+            Self::Program(program) => {
+                let twin = emit_ps_programmable(program, variant).expect("the MSL twin");
+                if program.major > 1 {
+                    return twin;
+                }
+                let (body, end) = twin
+                    .split_once("oC0 = r[0];")
+                    .expect("the colour of model 1");
+                format!("{body}oC0 = saturate(r[0]);{end}")
+            }
             Self::Fixed(key) => emit_ps_ff(key, variant),
         }
     }

@@ -1020,6 +1020,28 @@ fn what_varies_between_pixels_is_tracked() {
     assert!(builder.varies(zero), "the next function starts without it");
 }
 
+/// A value that cannot leave the range from zero to one is not limited again.
+#[test]
+fn a_saturated_value_stays_as_it_is() {
+    let (mut builder, x, y) = builder();
+    let limited = [x, y].map(|value| builder.saturate(value));
+    assert_ne!(limited, [x, y]);
+    let half = builder.f32(0.5);
+    let two = builder.f32(2.0);
+    let condition = builder.fcmp(FloatCompare::Less, x, y);
+    let product = builder.fmul(limited[0], limited[1]);
+    let chosen = builder.select(condition, product, half);
+    for value in [limited[0], half, product, chosen] {
+        assert_eq!(builder.saturate(value), value);
+    }
+    let sum = builder.fadd(limited[0], limited[1]);
+    let twice = builder.fmul(limited[0], two);
+    let other = builder.select(condition, limited[0], x);
+    for value in [sum, twice, other] {
+        assert_ne!(builder.saturate(value), value);
+    }
+}
+
 /// The slope of a number that is the same for every pixel is zero, without Metal.
 #[test]
 fn a_constant_has_no_slope() {

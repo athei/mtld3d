@@ -68,15 +68,13 @@ fn shown(program: Program, index: u32) -> Program {
 
 /// The first pixel, equal in both shaders; `None` without a Metal device.
 fn drawn(name: &str, program: &Program, variant: VariantKey, inputs: &Inputs) -> Option<[f32; 4]> {
-    let targets = agree(name, &program.parse(), variant, inputs)?;
+    let targets = draw_model_one(name, program, variant, inputs, true)?;
     Some(targets[0][0])
 }
 
 /// The pixels of the AIR shader, whatever the twin draws.
 fn pixels(name: &str, program: &Program, variant: VariantKey, inputs: &Inputs) -> Option<Pixels> {
-    let comparison = scene::compare_pixel(&mut Emitter::new(), &program.parse(), variant, inputs);
-    let comparison = comparison.unwrap_or_else(|error| panic!("{name}: {error:?}"))?;
-    Some(comparison.air)
+    draw_model_one(name, program, variant, inputs, false)
 }
 
 #[test]
