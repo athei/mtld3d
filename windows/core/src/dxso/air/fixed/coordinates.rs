@@ -98,8 +98,14 @@ impl Vertex<'_> {
     }
 
     /// The direction from the eye to the vertex, reflected at its normal.
+    ///
+    /// Without a local viewer the eye looks along z at every vertex.
     fn reflection(&mut self, eye: &Lanes) -> Vector {
-        let direction = normalize(self.builder, xyz(*eye));
+        let direction = if self.key.far_reflection() {
+            [0.0, 0.0, 1.0].map(|lane| self.builder.f32(lane))
+        } else {
+            normalize(self.builder, xyz(*eye))
+        };
         let normal = self.normal();
         let two = self.builder.f32(2.0);
         let along = dot(self.builder, &normal, &direction);

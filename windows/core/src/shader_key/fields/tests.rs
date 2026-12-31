@@ -202,6 +202,7 @@ fn the_stored_flag_bits_stay() {
             ("VERTEX_BLEND_INDEXED", 1 << 7),
             ("DECLARED_INDICES", 1 << 8),
             ("LOCAL_VIEWER", 1 << 9),
+            ("FAR_REFLECTION", 1 << 10),
             ("NORMALIZE_NORMALS", 1 << 12),
             ("HAS_PSIZE", 1 << 13),
             ("POINT_SCALE", 1 << 14),
@@ -266,8 +267,8 @@ fn an_unknown_tag_or_flag_refuses_the_key() {
     let read_vertex = |bytes: &[u8]| FieldReader::read_all(bytes, read_fixed_vertex);
     assert!(read_vertex(&field(19, &[1])).is_none(), "unknown tag");
     assert!(
-        read_vertex(&field(1, &[0, 0x04])).is_none(),
-        "the free flag bit 10"
+        read_vertex(&field(1, &[0, 0x08])).is_none(),
+        "the free flag bit 11"
     );
     let read_pixel = |bytes: &[u8]| FieldReader::read_all(bytes, read_variant);
     assert!(read_pixel(&field(17, &[1])).is_some());

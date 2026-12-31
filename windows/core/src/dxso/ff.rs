@@ -172,7 +172,14 @@ bitflags::bitflags! {
         /// the encoder: only set on a lit, specular draw with a normal and an
         /// active light, the one case that computes V.
         const LOCAL_VIEWER = 1 << 9;
-        // Bits 10 and 11 are free: no record of format 23 has them.
+        /// `D3DRS_LOCALVIEWER` is off and a stage generates its coordinate from a reflection.
+        ///
+        /// The AIR shaders then reflect the view axis `(0, 0, 1)`, not the
+        /// direction from the eye to the vertex; the MSL shaders ignore it.
+        /// Canonicalized on the encoder: only set where a stage reads the
+        /// reflection vector or the sphere map.
+        const FAR_REFLECTION = 1 << 10;
+        // Bit 11 is free: no record of format 23 has it.
         /// `D3DRS_NORMALIZENORMALS` is enabled.
         ///
         /// The FF VS then renormalizes the eye-space normal that lighting and
@@ -400,6 +407,11 @@ impl FfVsKey {
     #[must_use]
     pub const fn local_viewer(&self) -> bool {
         self.flags.contains(FfVsFlags::LOCAL_VIEWER)
+    }
+    #[inline]
+    #[must_use]
+    pub const fn far_reflection(&self) -> bool {
+        self.flags.contains(FfVsFlags::FAR_REFLECTION)
     }
     #[inline]
     #[must_use]
@@ -1424,6 +1436,9 @@ impl FfVsKey {
             };
             self.tt_flags[stage] = flags;
         }
+        let reflects = (0..active).any(|stage| matches!(self.tci_mode(stage), 3 | 4));
+        self.flags
+            .set(FfVsFlags::FAR_REFLECTION, self.far_reflection() && reflects);
         for (set, dim) in self.tex_coord_dims.iter_mut().enumerate() {
             if routed & (1 << set) == 0 {
                 *dim = 0;

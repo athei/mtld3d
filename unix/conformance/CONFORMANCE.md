@@ -372,6 +372,12 @@ record. A knob, where one makes sense, is named with its default.
   by `y`; the AIR shaders do the same. The MSL shaders transform
   `(x, y, 0, 1)`. Without a texture transform there is no difference, which is
   what `test_generated_texcoords` draws.
+- **MSL reflects the direction from the eye without a local viewer.** With
+  `D3DRS_LOCALVIEWER = FALSE` WARP and the reference rasterizer give
+  `D3DTSS_TCI_CAMERASPACEREFLECTIONVECTOR` and `D3DTSS_TCI_SPHEREMAP` the
+  reflection of `(0, 0, 1)`, and so do the AIR shaders. The MSL shaders reflect
+  the direction to the vertex, as with a local viewer, which is the default and
+  what `test_generated_texcoords` draws.
 - **`IDirect3DTexture9::LockRect` serves a level of a DEFAULT-pool 2D texture
   created without `D3DUSAGE_DYNAMIC`**, which D3D9 rejects. The surface entry
   point, cube and volume locks still reject it. A game that streams into such

@@ -590,6 +590,10 @@ is in [`CONFORMANCE.md`](../unix/conformance/CONFORMANCE.md#kept-divergences).
   divided by `y`, only with `shader.language = air`. The MSL shaders give it
   three: the fourth row moves it, and the divisor is zero. No knob beyond that
   key.
+- With `D3DRS_LOCALVIEWER = FALSE` a reflection vector and a sphere map reflect
+  the view axis at every vertex only with `shader.language = air`. The MSL
+  shaders reflect the direction from the eye to the vertex. No knob beyond that
+  key.
 - A `D3DSAMP_BORDERCOLOR` other than transparent black, opaque black or
   opaque white reads as opaque black under `D3DTADDRESS_BORDER`; D3D9
   returns the colour the game set. No knob.

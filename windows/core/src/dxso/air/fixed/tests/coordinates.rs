@@ -94,6 +94,32 @@ fn each_generated_coordinate_comes_from_eye_space() {
     }
 }
 
+/// Without a local viewer the reflected direction is (0, 0, 1) wherever the vertex is.
+///
+/// The normal is (0.6, -0.5, 0.4), so R is (-0.48, 0.4, 0.68). The twin
+/// reflects the direction from the eye.
+#[test]
+fn a_far_viewer_reflects_the_view_axis() {
+    let reflection = [-0.48, 0.4, 0.68_f32];
+    let m = 2.0 * products([(-0.48, -0.48), (0.4, 0.4), (-0.32, -0.32)]).sqrt();
+    let sphere = [reflection[0] / m + 0.5, reflection[1] / m + 0.5, 0.0, 0.0];
+    let [x, y, z] = reflection;
+    for position in [[3.0, 0.0, 4.0], [-1.0, 2.0, 0.5]] {
+        let mut inputs = vertex_at(position);
+        inputs.set_attribute(NORMAL, [0.6, -0.5, 0.4, 0.0]);
+        let mut key = plain(FfVsFlags::HAS_NORMAL | FfVsFlags::FAR_REFLECTION);
+        key.tex_coord_count = 2;
+        key.tci[0] = tci_entry(EYE_REFLECTION, 0);
+        key.tci[1] = tci_entry(SPHERE_MAP, 0);
+        let Some(vertex) = Vertex::of(&key, &inputs) else {
+            return;
+        };
+        let name = format!("{position:?}");
+        assert_close(&name, vertex.get("texcoord0"), [x, y, z, 0.0]);
+        assert_close(&name, vertex.get("texcoord1"), sphere);
+    }
+}
+
 /// A sphere map gives a set of two lanes, so the third row of the matrix moves it.
 ///
 /// Element `ij` of the matrix, counted from one, is `10 i + j`.

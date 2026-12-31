@@ -188,7 +188,8 @@ pub const fn rs_classify(index: u32, value: u32) -> RsClass {
         | D3DRS_SPECULARENABLE
         // LOCALVIEWER selects the specular view-vector model (per-vertex
         // normalize(-posEye) or the constant infinite-viewer direction);
-        // feeds `FfVsFlags::LOCAL_VIEWER`.
+        // feeds `FfVsFlags::LOCAL_VIEWER`. It also selects the direction a
+        // generated reflection starts from, `FfVsFlags::FAR_REFLECTION`.
         | D3DRS_LOCALVIEWER
         // VERTEXBLEND and INDEXEDVERTEXBLENDENABLE feed
         // `FfState::build_vs_key` through `resolve_vertex_blend_count`: the
