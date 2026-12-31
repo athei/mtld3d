@@ -142,6 +142,10 @@ struct Legacy<'a> {
     has_colors: bool,
     /// The uses of `_dz` left.
     divisions: usize,
+    /// Stages sampled with two numbers an instruction computes, one bit each.
+    flat: u16,
+    /// Those sampled with a direction or a place in a volume.
+    spatial: u16,
 }
 
 const fn is_bump(opcode: u32) -> bool {
@@ -224,6 +228,13 @@ impl Legacy<'_> {
             sources.push(c(self.writer.index(CONSTANTS)).read());
         }
         self.writer.op(opcode, a(last).all(), &sources);
+        match opcode {
+            TEXBEM | TEXBEML | TEXM3X2TEX | TEXREG2AR | TEXREG2GB | TEXDP3TEX => {
+                self.flat |= 1 << last;
+            }
+            TEXM3X3TEX | TEXM3X3SPEC | TEXM3X3VSPEC => self.spatial |= 1 << last,
+            _ => {}
+        }
         // The brightness takes a slot of the arithmetic.
         self.slots -= usize::from(opcode == TEXBEML);
         // The register of a depth is gone afterwards.
@@ -554,6 +565,27 @@ fn hold_still(inputs: &mut Inputs, random: &mut Random) {
     }
 }
 
+/// Bind a texture with the lanes the instruction of its stage computes.
+///
+/// D3D9 names a 2D texture for two numbers, and a cube or a volume for three.
+/// It does not say what an instruction draws from another one.
+const fn fit_textures(variant: &mut VariantKey, [flat, spatial]: [u16; 2], seed: u64) {
+    variant.cube_sampler_mask &= !flat;
+    variant.volume_sampler_mask &= !flat;
+    let wrong = spatial & !(variant.cube_sampler_mask | variant.volume_sampler_mask);
+    if (seed / 8).is_multiple_of(2) {
+        variant.cube_sampler_mask |= wrong;
+    } else {
+        variant.volume_sampler_mask |= wrong;
+    }
+    variant.point_filter_mask &= !wrong;
+    variant.depth_sampler_mask &= !wrong;
+    variant.depth_fetch_mask &= !wrong;
+    variant.raw_depth_red_mask &= !wrong;
+    variant.fetch4_mask &= !wrong;
+    variant.fetch4_alpha_mask &= !wrong;
+}
+
 pub fn pixel(profile: Profile, minor: u32, seed: u64) -> PixelShader {
     // Other shaders for each version, as most of them would be valid in all.
     let mut random = Random::new(seed * 5 + u64::from(minor));
@@ -595,6 +627,8 @@ pub fn pixel(profile: Profile, minor: u32, seed: u64) -> PixelShader {
         slots: SLOTS,
         has_colors: true,
         divisions: 2,
+        flat: 0,
+        spatial: 0,
     };
     if minor == 4 {
         legacy.phases();
@@ -610,7 +644,9 @@ pub fn pixel(profile: Profile, minor: u32, seed: u64) -> PixelShader {
         let sources = [r(0).read(), a(index).read()];
         legacy.writer.op(ADD, r(0).all(), &sources);
     }
+    let Legacy { flat, spatial, .. } = legacy;
     let body: Program = legacy.writer.program;
+    fit_textures(&mut variant, [flat, spatial], seed);
     choose_features(&mut variant, false, random);
     PixelShader {
         program: program.append(&body),
