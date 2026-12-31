@@ -164,7 +164,7 @@ struct Usage {
     counted_loops: usize,
     /// The loops whose number of rounds the shader defines.
     defined_loops: usize,
-    /// The inputs whose derivatives an instruction inside a block takes.
+    /// The derivatives the instructions inside a block take.
     candidates: Candidates,
 }
 

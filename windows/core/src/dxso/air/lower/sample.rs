@@ -113,8 +113,8 @@ impl Lowering<'_> {
                 Ok(Lod::Gradient(x, y))
             }
             // In a branch, Metal takes the slope from a neighbour that did not
-            // load the constant. A bias does not change a slope of zero.
-            _ if operand(inst, 0)?.reg.kind == RegKind::Const => {
+            // compute the coordinate. A bias does not change a slope of zero.
+            _ if !self.varies(slot, coordinate) => {
                 Ok(sampling::finest_level(self.builder, bias_row))
             }
             _ => {
@@ -131,5 +131,13 @@ impl Lowering<'_> {
                 })
             }
         }
+    }
+
+    /// Whether the lanes of a coordinate that its texture has may differ from pixel to pixel.
+    fn varies(&self, slot: Slot, coordinate: &Lanes) -> bool {
+        let len = if slot.is_deep { 3 } else { 2 };
+        coordinate[..len]
+            .iter()
+            .any(|&lane| self.builder.varies(lane))
     }
 }

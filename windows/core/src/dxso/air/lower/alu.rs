@@ -6,7 +6,7 @@
 use super::{
     super::{
         super::{
-            ir::{Instruction, RegKind, Register, SrcOperand},
+            ir::{Instruction, Register, SrcOperand},
             opcode::Opcode,
         },
         AirError, FloatCompare, FunctionBuilder, Intrinsic, Options, Value,
@@ -73,10 +73,6 @@ impl Lowering<'_> {
             Opcode::Sgn => self.map(inst, mask, Intrinsic::Sign),
             Opcode::Dsx | Opcode::Dsy if matches!(self.interface, Interface::Vertex(_)) => {
                 Err(AirError::Unsupported("a derivative in a vertex shader"))
-            }
-            // In a branch, Metal reads the number of a neighbour that did not load it.
-            Opcode::Dsx | Opcode::Dsy if operand(inst, 0)?.reg.kind == RegKind::Const => {
-                Ok([self.zero; 4])
             }
             Opcode::Dsx | Opcode::Dsy => {
                 let (axis, intrinsic) = if inst.opcode == Opcode::Dsx {

@@ -1269,6 +1269,12 @@ impl FunctionBuilder {
         if let Some(value) = self.fold_call(intrinsic, arguments) {
             return self.f32(value);
         }
+        if let (Intrinsic::Dfdx | Intrinsic::Dfdy, &[value]) = (intrinsic, arguments)
+            && !self.varies(value)
+        {
+            // Metal can read the number of a neighbour that never computes it.
+            return self.f32(0.0);
+        }
         if let (Intrinsic::ClampInt, &[value, low, high]) = (intrinsic, arguments)
             && let [Some(value), Some(low), Some(high)] =
                 [value, low, high].map(|value| self.known_int(value))
@@ -2008,7 +2014,6 @@ impl FunctionBuilder {
             // Zero times anything is zero, as in `fmul`.
             Intrinsic::Fma | Intrinsic::MulAdd if a == 0.0 || b == 0.0 => Some(c),
             Intrinsic::Fma | Intrinsic::MulAdd => Some(a.mul_add(b, c)),
-            // Metal can read the number of a neighbour that never loads it.
             Intrinsic::Dfdx | Intrinsic::Dfdy => Some(0.0),
             _ => None,
         }

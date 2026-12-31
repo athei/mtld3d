@@ -18,9 +18,37 @@ use super::{
         metal::{self, Bound, Draw, Image, Source, Targets, VERTEX_BYTES, bytes},
         values::return_values,
     },
-    DRAWS, Inputs, Lanes, SIDE, scene,
+    DRAWS, Inputs, Lanes, SIDE, rows, scene,
 };
 use crate::dxso::{DeclUsage, PS_ENTRY, VS_ENTRY, link::Semantic};
+
+/// The rows Metal is asked for, by their names.
+///
+/// `slt-sge` and `if-size` are not here: no draw ever got them wrong, but the
+/// lowering avoids them with the rest. Another row asks for the same fault as
+/// `unused-loop-uploaded`, `slope-unwritten`, `slope-copied` and the other
+/// samples.
+const FAULTS: [(&str, Fault); 16] = [
+    ("max", max),
+    ("min", min),
+    ("abs-attribute", attribute_size),
+    ("abs-texel", texel_size),
+    ("cmp-texel", chosen_texel_size),
+    ("difference", texel_difference),
+    ("switch-in-loop", switch_in_loop),
+    ("compiler-crash", crashing_loop),
+    ("table-walk-loop", table_walk),
+    ("table-walk-rep", table_walk),
+    ("unused-loop", unused_loop),
+    ("pow", power_of_zero),
+    ("slope-uploaded", slope_of_a_constant),
+    ("slope-computed", slope_of_a_sum),
+    ("sample-uploaded", sample_at_a_constant),
+    ("sample-computed", sample_at_a_sum),
+];
+
+/// Asks Metal for a computation without the workaround; `Err` says what is wrong.
+type Fault = fn() -> Result<(), String>;
 
 /// A triangle around the target, or the first vertex as a point that covers it.
 const COVER: &str = "
@@ -107,22 +135,22 @@ fn compare_texels(faulty: &str, right: &str) -> Result<(), String> {
     })
 }
 
-pub fn texel_size() -> Result<(), String> {
+fn texel_size() -> Result<(), String> {
     compare_texels("select(z, y, x == abs(x))", "select(z, y, x >= 0)")
 }
 
-pub fn chosen_texel_size() -> Result<(), String> {
+fn chosen_texel_size() -> Result<(), String> {
     compare_texels(
         "select(z, y, x == select(x, -x, x < 0))",
         "select(z, y, x >= 0)",
     )
 }
 
-pub fn texel_difference() -> Result<(), String> {
+fn texel_difference() -> Result<(), String> {
     compare_texels("select(z, y, x - abs(x) == 0)", "select(z, y, x >= 0)")
 }
 
-pub fn power_of_zero() -> Result<(), String> {
+fn power_of_zero() -> Result<(), String> {
     compare_texels("float4(pow(abs(x) * 0, -0.0f))", "float4(1)")
 }
 
@@ -156,7 +184,7 @@ fn shade_vertices(vertex: &Source<'_>, twin: &str) -> Vec<Lanes> {
     results.expect("a Metal device").swap_remove(0)
 }
 
-pub fn attribute_size() -> Result<(), String> {
+fn attribute_size() -> Result<(), String> {
     compare(|is_faulty| {
         let holds = if is_faulty { "abs(x) > x" } else { "x < 0" };
         let source = vertex_source(&format!("select(z, y, {holds})"));
@@ -164,11 +192,11 @@ pub fn attribute_size() -> Result<(), String> {
     })
 }
 
-pub fn max() -> Result<(), String> {
+fn max() -> Result<(), String> {
     extreme(Intrinsic::Max)
 }
 
-pub fn min() -> Result<(), String> {
+fn min() -> Result<(), String> {
     extreme(Intrinsic::Min)
 }
 
@@ -247,7 +275,7 @@ fn compare_tables(
     })
 }
 
-pub fn switch_in_loop() -> Result<(), String> {
+fn switch_in_loop() -> Result<(), String> {
     let pick = "(i == 1 || i == 3 || i == 5 ? float4(1000) : table[i])";
     let faulty = format!(
         "float4 result = 0;
@@ -275,20 +303,42 @@ fn in_a_branch(value: &str) -> String {
     )
 }
 
-pub fn slope_of_a_constant() -> Result<(), String> {
+/// Compare the slope of what is the same in every pixel with zero.
+fn compare_slope(constant: &str) -> Result<(), String> {
     let table = vec![3.0, 3.0, 3.0, 3.0, 1.0, 2.0, 3.0, 4.0];
-    let [faulty, right] = ["dfdx(table[1])", "float4(0)"].map(in_a_branch);
+    let slope = format!("dfdx({constant})");
+    let [faulty, right] = [slope.as_str(), "float4(0)"].map(in_a_branch);
     compare_tables(&faulty, &right, &[(table, [0; 4])])
 }
 
-pub fn sample_at_a_constant() -> Result<(), String> {
+/// Compare a sample at what is the same in every pixel with one of the finest level.
+fn compare_sample(constant: &str) -> Result<(), String> {
     let table = vec![3.0, 3.0, 3.0, 3.0, 0.3125, 0.625, 0.0, 0.0];
     let [faulty, right] = ["", ", level(0)"]
-        .map(|level| in_a_branch(&format!("image.sample(smp, table[1].xy{level})")));
+        .map(|level| in_a_branch(&format!("image.sample(smp, ({constant}).xy{level})")));
     compare_tables(&faulty, &right, &[(table, [0; 4])])
 }
 
-pub fn table_walk() -> Result<(), String> {
+/// The number in the second row, as a sum with another.
+const SUM: &str = "table[1] + table[0].x - 3";
+
+fn slope_of_a_constant() -> Result<(), String> {
+    compare_slope("table[1]")
+}
+
+fn slope_of_a_sum() -> Result<(), String> {
+    compare_slope(SUM)
+}
+
+fn sample_at_a_constant() -> Result<(), String> {
+    compare_sample("table[1]")
+}
+
+fn sample_at_a_sum() -> Result<(), String> {
+    compare_sample(SUM)
+}
+
+fn table_walk() -> Result<(), String> {
     let round = "{
             int4 a = int4(table[x]), b = int4(table[z]), c = int4(table[w]);
             p = n <= a.x;
@@ -329,7 +379,7 @@ fn start_loop(b: &mut FunctionBuilder) -> (BlockId, Value) {
     (body, start_rounds(b, body))
 }
 
-pub fn unused_loop() -> Result<(), String> {
+fn unused_loop() -> Result<(), String> {
     compare(|is_faulty| {
         let mut emitter = Emitter::new();
         let b = emitter.begin(Stage::Pixel);
@@ -482,7 +532,7 @@ fn crashing_pixel() -> Vec<u8> {
 }
 
 /// Builds the pipeline without a draw: Metal's compiler does not survive the module.
-pub fn crashing_loop() -> Result<(), String> {
+fn crashing_loop() -> Result<(), String> {
     let pixel = crashing_pixel();
     let vertex = msl(COVER);
     let targets = Targets {
@@ -491,4 +541,18 @@ pub fn crashing_loop() -> Result<(), String> {
     };
     let build = || metal::build(&Source::Msl(&vertex), &Source::Air(&pixel), &targets);
     catch_unwind(AssertUnwindSafe(build)).map_err(|_| "the pipeline does not build".to_owned())
+}
+
+/// Prints a line per row; see the top of the table.
+#[test]
+#[ignore = "its result depends on macOS and the GPU"]
+fn metal_has_its_faults() {
+    let rows = rows();
+    for (name, fault) in FAULTS {
+        assert!(rows.iter().any(|row| row.name == name), "no row {name}");
+        match fault() {
+            Ok(()) => println!("VERDICT {name}: fixed"),
+            Err(what) => println!("VERDICT {name}: FAULT ({what})"),
+        }
+    }
 }
