@@ -220,12 +220,12 @@ pub const TABLE: [Exception; 56] = [
     Exception::new(
         "slope-in-a-block",
         Reach::Nothing,
-        "Only some pixels of a quad can run a branch or a subroutine. D3D9 permits `dsx`, `dsy` \
-         and a sample of an input there, as it calls only the slope of a computed value \
-         ambiguous, but it does not say which slope an input has. The reference rasterizer gives \
-         zero for `dsx` and `dsy`, and a sample reads the finest level where the neighbours did \
-         not run. WARP reads the level of the whole quad, as the project does; \
-         `lower/tests/branches.rs` holds the two against each other.",
+        "Only some pixels of a quad can run a branch or a subroutine. D3D9 calls a slope \
+         ambiguous there and still permits `dsx`, `dsy` and a sample of an input, without a word \
+         on the slope an input has. The reference rasterizer gives zero for `dsx` and `dsy`, and \
+         a sample reads the finest level where the neighbours did not run. WARP reads the level \
+         of the whole quad, as the project does; `lower/tests/branches.rs` holds the two against \
+         each other.",
     ),
     Exception::new(
         "texkill-under-a-predicate",
