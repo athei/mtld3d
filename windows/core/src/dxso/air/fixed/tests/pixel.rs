@@ -59,15 +59,15 @@ fn each_texture_type_is_sampled_and_projected() {
             "volume",
             volume,
             0,
-            [0.6875, 0.375, 0.75, 2.0],
-            [5.0, 1.0, 1.0, 0.0],
+            [0.1875, 0.125, 0.75, 2.0],
+            [1.0, 0.0, 1.0, 0.0],
         ),
         (
             "projected volume",
             volume,
             1,
-            [0.6875, 0.75, 1.5, 2.0],
-            [2.0, 1.0, 1.0, 0.0],
+            [0.4375, 0.25, 1.5, 2.0],
+            [1.0, 0.0, 1.0, 0.0],
         ),
         (
             "depth",
@@ -196,14 +196,17 @@ fn a_bump_stage_moves_the_next_sample() {
     }
 }
 
-/// The luminance of a bump stage scales the next sample, limited to one.
+/// The luminance of a bump stage, limited to 0 to 1, scales the colours of the next sample.
+///
+/// Its alpha stays.
 #[test]
 fn a_bump_stage_scales_the_next_sample() {
     let mut inputs = inputs();
     inputs.bump[0] = [0.0; 4];
     inputs.set_coordinate(1, [3.5 / 8.0, 2.5 / 4.0, 0.0, 1.0]);
     let third = Image::varied_texel([2, 1], 0)[2];
-    let sample = Image::varied_texel([3, 2], 0);
+    let [red, green, blue, alpha] = Image::varied_texel([3, 2], 0);
+    let scaled = |factor: f32| [red * factor, green * factor, blue * factor, alpha];
     let arguments = [D3DTA_TEXTURE, D3DTA_CURRENT, D3DTA_CURRENT];
     let op = D3DTOP_BUMPENVMAPLUMINANCE;
     let bump = textured(stage(op, arguments, D3DTOP_SELECTARG1, arguments));
@@ -215,7 +218,7 @@ fn a_bump_stage_scales_the_next_sample() {
         let Some(color) = color(&name, &key, PLAIN, &inputs) else {
             return;
         };
-        assert_close(&name, color, sample.map(|lane| lane * factor));
+        assert_close(&name, color, scaled(factor));
     }
     // A stage without a texture has no luminance of its own, and the offset is left.
     let arguments = [D3DTA_CURRENT; 3];
@@ -225,7 +228,7 @@ fn a_bump_stage_scales_the_next_sample() {
     let Some(color) = color("no texture", &key, PLAIN, &inputs) else {
         return;
     };
-    assert_close("no texture", color, sample.map(|lane| lane * 0.25));
+    assert_close("no texture", color, scaled(0.25));
 }
 
 /// The specular colour comes before the fog, which leaves the alpha.

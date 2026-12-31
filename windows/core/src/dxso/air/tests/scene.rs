@@ -14,8 +14,11 @@ use mtld3d_shared::mtl::{
     VS_DRAW_SLOT, VS_FLOAT_CONST_SLOT, VS_INT_CONST_SLOT, VS_LOD_SLOT, VS_POS_FIXUP_SLOT,
 };
 
-use super::metal::{
-    self, Bound, CLEAR, Draw, Image, Source, Targets, VERTEX_BYTES, attribute_floats, bytes,
+use super::{
+    differences,
+    metal::{
+        self, Bound, CLEAR, Draw, Image, Source, Targets, VERTEX_BYTES, attribute_floats, bytes,
+    },
 };
 use crate::{
     dxso::{
@@ -71,10 +74,17 @@ impl VertexShader<'_> {
         result.map(|air| air.bytes().to_vec())
     }
 
+    /// The MSL twin, with what only AIR does.
     fn msl(&self) -> String {
         match *self {
             Self::Program(program, (provided, planes, kinds)) => {
-                emit_vs_programmable_with(program, provided, planes, kinds).expect("the MSL twin")
+                let twin = emit_vs_programmable_with(program, provided, planes, kinds)
+                    .expect("the MSL twin");
+                if program.major > 1 {
+                    return twin;
+                }
+                let opcodes = program.instructions.iter().map(|inst| inst.opcode);
+                differences::split_logarithms(&twin, opcodes)
             }
             Self::Fixed(key) => emit_vs_ff(key),
         }
@@ -97,10 +107,17 @@ impl PixelShader<'_> {
         result.map(|air| air.bytes().to_vec())
     }
 
+    /// The MSL twin, with what only AIR does.
     fn msl(&self, variant: VariantKey) -> String {
         match *self {
-            Self::Program(program) => emit_ps_programmable(program, variant).expect("the MSL twin"),
-            Self::Fixed(key) => emit_ps_ff(key, variant),
+            Self::Program(program) => {
+                let twin = emit_ps_programmable(program, variant).expect("the MSL twin");
+                if program.major > 1 {
+                    return twin;
+                }
+                differences::limit_last_color(&twin)
+            }
+            Self::Fixed(key) => differences::change_stages(&emit_ps_ff(key, variant)),
         }
     }
 }

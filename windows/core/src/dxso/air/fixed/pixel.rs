@@ -140,7 +140,8 @@ impl Pixel<'_> {
     /// The sample of a stage, displaced and scaled by the bump stage before it.
     ///
     /// The division of a projected coordinate comes before the displacement.
-    /// A cube has no projected coordinate.
+    /// A cube has no projected coordinate. The luminance leaves the alpha
+    /// alone, as Microsoft's rasterizers do.
     fn sample(&mut self, index: u16, bump: Option<Bump>) -> Result<Lanes, AirError> {
         let slot = usize::from(index);
         let mut coordinate = split(self.builder, self.varyings.members[TEXCOORD + slot]);
@@ -173,6 +174,8 @@ impl Pixel<'_> {
         let own = bump.texel.map_or(zero, |[_, _, own, _]| own);
         let factor = sampling::luminance(self.builder, table, bump.stage, own);
         let factor = self.builder.call(Intrinsic::Saturate, &[factor]);
-        Ok(texel.map(|lane| self.builder.fmul(lane, factor)))
+        let [red, green, blue, alpha] = texel;
+        let [red, green, blue] = [red, green, blue].map(|lane| self.builder.fmul(lane, factor));
+        Ok([red, green, blue, alpha])
     }
 }

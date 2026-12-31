@@ -556,6 +556,18 @@ is in [`CONFORMANCE.md`](../unix/conformance/CONFORMANCE.md#kept-divergences).
   opaque black, where D3D9 answers the create with an out-of-memory error.
   No knob.
 - `D3DRS_MULTISAMPLEANTIALIAS = FALSE` is ignored. No knob.
+- The final colour of a `ps_1_x` shader and the result of every fixed-function
+  texture stage are limited to 0 to 1 only with `shader.language = air`. The
+  limit comes ahead of the alpha test, the fog and the sRGB encoding. The MSL
+  shaders have none for the `ps_1_x` colour, and none for a stage that selects,
+  multiplies or blends, which shows with a texture of a float format. No knob
+  beyond that key.
+- `D3DTOP_BUMPENVMAPLUMINANCE` scales the colour of the next stage's texel and
+  leaves its alpha only with `shader.language = air`. The MSL shaders scale
+  the alpha too. No knob beyond that key.
+- `logp` of `vs_1_1` gives the exponent, the mantissa, the logarithm and one
+  only with `shader.language = air`. The MSL shaders put the logarithm in every
+  lane, as later models do. No knob beyond that key.
 - A `D3DSAMP_BORDERCOLOR` other than transparent black, opaque black or
   opaque white reads as opaque black under `D3DTADDRESS_BORDER`; D3D9
   returns the colour the game set. No knob.

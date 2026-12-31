@@ -4,8 +4,8 @@
 
 use super::{
     program::{
-        ADD, CMP, CND, DP3, DST, EXPP, LIT, LOGP, LRP, M4X4, MAD, MOV, MUL, NOP, PAIRED, PHASE,
-        SUB, TEXCOORD, a, od, ot, r, raster,
+        ADD, CMP, CND, DP3, DST, Dst, EXPP, LIT, LOGP, LRP, M4X4, MAD, MOV, MUL, NOP, PAIRED,
+        PHASE, SUB, TEXCOORD, a, od, ot, r, raster,
     },
     *,
 };
@@ -52,16 +52,14 @@ fn rows() -> Inputs {
 
 /// The first pixel, equal in both shaders; `None` without a Metal device.
 fn drawn(name: &str, program: &Program, inputs: &Inputs) -> Option<[f32; 4]> {
-    let targets = agree(name, &program.parse(), VariantKey::default(), inputs)?;
+    let targets = draw_model_one(name, program, VariantKey::default(), inputs, true)?;
     Some(targets[0][0])
 }
 
 /// The first pixel of the AIR shader, for results the twin does not have.
 fn drawn_by_air(name: &str, program: &Program, inputs: &Inputs) -> Option<[f32; 4]> {
-    let variant = VariantKey::default();
-    let comparison = scene::compare_pixel(&mut Emitter::new(), &program.parse(), variant, inputs);
-    let comparison = comparison.unwrap_or_else(|error| panic!("{name}: {error:?}"))?;
-    Some(comparison.air[0][0])
+    let targets = draw_model_one(name, program, VariantKey::default(), inputs, false)?;
+    Some(targets[0][0])
 }
 
 #[test]
@@ -103,6 +101,84 @@ fn the_variant_works_on_the_first_temporary() {
             "alpha {alpha}"
         );
     }
+}
+
+/// The colour of `ps_1_x` is from 0 to 1 ahead of the alpha test and the fog.
+///
+/// `ps_2_0` has no limit, and neither have the registers of `ps_1_x` before
+/// the end. The text of D3D9 does not say so, Microsoft's rasterizers do.
+/// For a NaN they differ: WARP draws 0, the reference rasterizer the NaN.
+#[test]
+fn the_last_colour_of_pixel_model_1_is_limited() {
+    let mut inputs = rows();
+    inputs.set(0, [1.0, -1.0, 0.75, 1.0]);
+    inputs.set(1, [0.25; 4]);
+    inputs.alpha_reference = 1.0;
+    inputs.fog = [[0.0; 4], [0.0, 1.0, 0.0, 0.0]];
+    let sum = |program: Program, to: Dst| program.op(ADD, to, &[c(0).read(), c(0).read()]);
+    let draw = |program: &Program, variant| {
+        let program = program.parse();
+        let comparison = scene::compare_pixel(&mut Emitter::new(), &program, variant, &inputs);
+        let comparison = comparison.expect("AIR")?;
+        assert_eq!(comparison.agreement().different, 0);
+        Some(comparison.air[0].clone())
+    };
+    let plain = VariantKey::default();
+    for minor in 1..=4 {
+        let twice = sum(Program::pixel_1(minor), r(0).all());
+        let Some(pixels) = draw(&twice, plain) else {
+            return;
+        };
+        assert_close("the last colour", pixels[0], [1.0, 0.0, 1.0, 1.0]);
+
+        let quarter = twice
+            .clone()
+            .op(MUL, r(0).all(), &[r(0).read(), c(1).read()]);
+        let pixels = draw(&quarter, plain).expect("a Metal device");
+        assert_close("a colour in between", pixels[0], [0.5, 0.0, 0.375, 0.5]);
+
+        // The alpha is 2 before the limit and equal to the reference behind it.
+        let tested = VariantKey {
+            alpha_func: 3,
+            ..plain
+        };
+        let pixels = draw(&twice, tested).expect("a Metal device");
+        assert_close("alpha test", pixels[0], [1.0, 0.0, 1.0, 1.0]);
+
+        let fogged = VariantKey {
+            fog_table_mode: 3,
+            ..plain
+        };
+        let pixels = draw(&twice, fogged).expect("a Metal device");
+        assert!(
+            pixels.iter().all(|pixel| pixel[0] <= 1.0),
+            "black fog adds nothing"
+        );
+        assert!(
+            pixels.iter().any(|pixel| pixel[0] < 0.99),
+            "the fog is there"
+        );
+    }
+    let mut huge = rows();
+    huge.set_coordinate(0, [3e38, 3e38, -3e38, 3e38]);
+    let coordinate = Program::pixel_1(4).op(TEXCOORD, r(1).write(RGB), &[a(0).read()]);
+    let infinite = coordinate.op(ADD, r(1).all(), &[r(1).read(), r(1).read()]);
+    let difference = infinite
+        .clone()
+        .op(SUB, r(0).all(), &[r(1).lane(0), r(1).lane(0)]);
+    let infinite = infinite.op(MOV, r(0).write(RGB), &[r(1).read()]);
+    for (name, program, expected) in [
+        ("infinite", infinite, [1.0, 1.0, 0.0]),
+        ("not a number", difference, [0.0; 3]),
+    ] {
+        let program = program.parse();
+        let pixels = agree(name, &program, plain, &huge).expect("a Metal device");
+        assert_eq!(pixels[0][0][..3], expected, "{name}");
+    }
+
+    let twice = sum(Program::pixel(2), r(0).all()).op(MOV, oc(0).all(), &[r(0).read()]);
+    let pixels = draw(&twice, plain).expect("a Metal device");
+    assert_close("ps_2_0", pixels[0], [2.0, -2.0, 1.5, 2.0]);
 }
 
 /// `ps_1_x` has constants from -1 to 1, whether set or defined.
@@ -262,10 +338,11 @@ fn cnd_can_choose_an_infinite_number() {
         attributes.contains(r#""no-infs-fp-math"="false""#),
         "{attributes}"
     );
-    let Some(color) = drawn("infinite", &program, &inputs) else {
+    let variant = VariantKey::default();
+    let Some(targets) = agree("infinite", &program.parse(), variant, &inputs) else {
         return;
     };
-    assert_eq!(color, [f32::INFINITY, 0.625, 0.375, f32::INFINITY]);
+    assert_eq!(targets[0][0], [1.0, 0.625, 0.375, 1.0]);
 }
 
 /// A paired `cnd` compares what its operand held before the pair, whichever lanes it writes.
@@ -595,8 +672,13 @@ fn vertex_opcodes_have_their_model_1_results() {
             &[c(4).lane(1)],
             [0.25, 0.75, 0.420_448_2, 1.0],
         ),
-        ("logp", LOGP, &[c(4).lane(2)], [3.0; 4]),
-        ("logp negative", LOGP, &[c(4).lane(1)], [0.321_928_1; 4]),
+        ("logp", LOGP, &[c(4).lane(2)], [3.0, 1.0, 3.0, 1.0]),
+        (
+            "logp negative",
+            LOGP,
+            &[c(4).lane(1)],
+            [0.0, 1.25, 0.321_928_1, 1.0],
+        ),
         ("lit", LIT, &[c(5).read()], [1.0, 0.5, 0.015_625, 1.0]),
         (
             "dst",
@@ -619,6 +701,64 @@ fn vertex_opcodes_have_their_model_1_results() {
         };
         assert_close(name, result, expected);
     }
+}
+
+/// The exponent and the mantissa of `logp` are exact, also next to a power of two.
+#[test]
+fn logp_splits_every_number() {
+    let mut inputs = rows();
+    let program = vertex().op(LOGP, ot(0).all(), &[c(4).lane(0)]);
+    let powers = [-126, -100, -13, -1, 0, 1, 3, 13, 23, 100, 127];
+    let near = powers.into_iter().flat_map(|exponent: i32| {
+        let power = 2.0_f32.powi(exponent);
+        let below = power.next_down().max(f32::MIN_POSITIVE);
+        [below, power, power.next_up(), power * 1.75]
+    });
+    for number in near.chain([10.0, 0.3, -10.0, f32::MAX]) {
+        inputs.set(4, [number, 9.0, 9.0, 9.0]);
+        let name = format!("{number:e}");
+        let Some(result) = returned(&name, &program, FIRST_COORDINATE, &inputs) else {
+            return;
+        };
+        let size = f64::from(number.abs());
+        let bits = number.abs().to_bits();
+        let exponent = i16::try_from(bits >> 23).expect("eight bits") - 127;
+        let mantissa = f32::from_bits(bits & 0x007F_FFFF | 1.0_f32.to_bits());
+        assert_eq!(result[..2], [f32::from(exponent), mantissa], "{name}");
+        assert!((f64::from(result[2]) - size.log2()).abs() < 1e-4, "{name}");
+        assert_eq!(result[3].to_bits(), 1.0_f32.to_bits(), "{name}");
+    }
+    // The twin compares an infinite number as a finite one, so only AIR is looked at.
+    // Any infinite varying reaches the pixel as the largest finite number.
+    for (number, expected) in [
+        (0.0, [-1e19, 1.0, -1e19, 1.0]),
+        (f32::INFINITY, [128.0, 1.0, f32::MAX, 1.0]),
+        (f32::NEG_INFINITY, [128.0, 1.0, f32::MAX, 1.0]),
+    ] {
+        inputs.set(4, [number; 4]);
+        let mut emitter = Emitter::new();
+        let comparison = scene::compare_vertex(&mut emitter, &program.parse(), PLAIN, &inputs);
+        let Some(comparison) = comparison.expect("AIR") else {
+            return;
+        };
+        let result = varying(&comparison.air, FIRST_COORDINATE);
+        assert_close(&format!("{number}"), result, expected);
+    }
+}
+
+/// Later models have the logarithm in every lane.
+#[test]
+fn logp_of_model_2_has_one_result() {
+    let mut inputs = rows();
+    inputs.set(4, [10.0; 4]);
+    let program = Program::vertex(2)
+        .declare(DeclUsage::Position, 0, v(0).all())
+        .op(MOV, raster(0).all(), &[v(0).read()])
+        .op(LOGP, ot(0).all(), &[c(4).lane(0)]);
+    let Some(result) = returned("vs_2_0", &program, FIRST_COORDINATE, &inputs) else {
+        return;
+    };
+    assert_close("vs_2_0", result, [std::f32::consts::LOG2_10; 4]);
 }
 
 /// From `vs_2_0` on `expp` gives the power alone.

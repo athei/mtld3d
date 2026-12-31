@@ -23,7 +23,7 @@ use mtld3d_core::{
     shader_key::input::ShaderInput,
 };
 
-use super::{fixed, random};
+use super::{differences, fixed, random};
 
 /// What both emitters make a shader from.
 pub type Recipe = ShaderInput<ShaderProgram>;
@@ -119,6 +119,22 @@ impl Shader {
         self.recipe
             .emit_msl()
             .expect("a shader of a corpus has MSL")
+    }
+
+    /// As [`Self::msl`], with what only AIR does.
+    pub fn twin(&self) -> String {
+        let source = self.msl();
+        match &self.recipe {
+            Recipe::Pixel { program, .. } if program.parsed.major < 2 => {
+                differences::limit_last_color(&source)
+            }
+            Recipe::Vertex { program, .. } if program.parsed.major < 2 => {
+                let opcodes = program.parsed.instructions.iter().map(|inst| inst.opcode);
+                differences::split_logarithms(&source, opcodes)
+            }
+            Recipe::FixedPixel { .. } => differences::change_stages(&source),
+            _ => source,
+        }
     }
 }
 

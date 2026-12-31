@@ -46,6 +46,8 @@ mod test_device;
 mod build;
 #[path = "air_parity/corpus.rs"]
 mod corpus;
+#[path = "../src/dxso/air/tests/differences.rs"]
+mod differences;
 #[path = "air_parity/emit.rs"]
 mod emit;
 #[path = "emit_corpus/fixed.rs"]
