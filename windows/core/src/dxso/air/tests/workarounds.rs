@@ -5,11 +5,13 @@
 //!
 //! - `the_lowering_avoids_every_fault` draws the rows and is part of the gate.
 //! - `metal_has_its_faults` in [`faults`] asks Metal for the same computation without the
-//!   workaround and prints `VERDICT <row>: fixed` or `VERDICT <row>: FAULT`.
-//!   It depends on macOS and the GPU, so it is ignored and never fails for a
-//!   fault. `make test-unit-faults` runs it.
+//!   workaround and prints `VERDICT <row>: fixed` or `VERDICT <row>: FAULT`,
+//!   and at the end `VERDICTS <count>`, so a reader sees whether one is
+//!   missing. It depends on macOS and the GPU, so it is ignored and never fails
+//!   for a fault. `make test-unit-faults` runs it.
 //!
-//! A workaround whose row says `fixed` on every supported macOS can go.
+//! A workaround whose row says `fixed` on every supported macOS can go. The
+//! `FB` numbers are the reports to Apple.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -161,6 +163,8 @@ fn choose(program: Program, compare: u32, operands: &[Src; 2], target: Reg) -> P
 }
 
 /// `max` or `min` of an attribute and its negative; the wrong lanes change between draws.
+///
+/// FB26183702 reports the comparison of such a pair.
 fn extreme(name: &'static str, opcode: u32, choose: fn(f32, f32) -> f32) -> Row {
     let negative = VALUE.swizzle([1, 1, 2, 3]).negated();
     let program = vertex(Program::vertex(1))
@@ -183,7 +187,7 @@ fn extreme(name: &'static str, opcode: u32, choose: fn(f32, f32) -> f32) -> Row 
     }
 }
 
-/// An attribute compared with its absolute value.
+/// An attribute compared with its absolute value; FB26183702.
 fn attribute_size() -> Row {
     let program = vertex(Program::vertex_2_x())
         .op(MOV, VALUE.all(), &[v(1).read()])
@@ -260,7 +264,7 @@ fn targets(count: u32) -> VariantKey {
     }
 }
 
-/// A texel compared with its absolute value, which `make` writes to [`SIZE`].
+/// A texel compared with its absolute value, which `make` writes to [`SIZE`]; FB26183702.
 fn texel_size(name: &'static str, make: fn(Program) -> Program) -> Row {
     let operands = [VALUE.read(), SIZE.read()];
     let program = choose(make(texel()), EQUAL, &operands, oc(0));
@@ -279,6 +283,8 @@ fn texel_size(name: &'static str, make: fn(Program) -> Program) -> Row {
 }
 
 /// The difference and the sum of a texel and its absolute value, compared with zero.
+///
+/// FB26183702 reports the comparison of the two themselves.
 fn texel_difference() -> Row {
     let [difference, sum] = [r(6), r(7)];
     let program = texel()
@@ -305,7 +311,7 @@ fn texel_difference() -> Row {
     }
 }
 
-/// `slt` and `sge` of an attribute and its negative.
+/// `slt` and `sge` of an attribute and its negative, as in FB26183702.
 fn slt_and_sge() -> Row {
     let operands = [VALUE.read(), VALUE.read().negated()];
     let program = vertex(Program::vertex(1))
@@ -328,7 +334,7 @@ fn slt_and_sge() -> Row {
     }
 }
 
-/// An attribute compared with its absolute value, which an `if` per lane makes.
+/// An attribute compared with its absolute value, which an `if` per lane makes; FB26183702.
 fn joined_size() -> Row {
     let program = vertex(Program::vertex_2_x())
         .define(9, [0.0; 4])
@@ -356,6 +362,7 @@ fn joined_size() -> Row {
 /// Only the last round counts. As a `switch` between the definitions and the
 /// uploaded rows, which Apple's front end makes out of three comparisons,
 /// Metal takes a definition for every row. The lowering selects instead.
+/// FB26189459.
 fn switch_in_loop() -> Row {
     const DEFINED: [i8; 3] = [1, 3, 5];
     const DEFINITION: Lanes = [0.5, 0.25, -1.0, 3.0];
@@ -397,7 +404,7 @@ fn switch_in_loop() -> Row {
 
 /// Two loops of rounds the draw counts, behind a condition on a constant.
 ///
-/// Metal's compiler crashes on them.
+/// Metal's compiler crashes on them; FB26189482.
 fn crashing_loop() -> Row {
     let program = Program::pixel_2_x()
         .op(MOV, r(1).all(), &[c(7).read()])
@@ -463,6 +470,8 @@ fn crashing_loop() -> Row {
 }
 
 /// Three rounds that move the address register by constants and compare the count with others.
+///
+/// Written out they are right, as a loop they are not; FB26189472.
 fn table_walk(name: &'static str, is_loop: bool) -> Row {
     /// The first row of the table; the address register is within it.
     const TABLE: u8 = 4;
@@ -536,7 +545,7 @@ fn table_walk(name: &'static str, is_loop: bool) -> Row {
 /// A texel behind which a loop without a result breaks where the draw decides.
 ///
 /// Metal drops the loop, and then reads every row of the texture at the first.
-/// `count` is `i4`, which the shader defines, or the uploaded `i5`.
+/// `count` is `i4`, which the shader defines, or the uploaded `i5`. FB26189477.
 fn unused_loop(name: &'static str, count: u32) -> Row {
     let program = Program::pixel_2_x()
         .define(9, [0.0; 4])

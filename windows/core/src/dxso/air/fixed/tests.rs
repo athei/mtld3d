@@ -24,6 +24,7 @@ mod pixel;
 mod refusals;
 mod stages;
 mod transform;
+mod unknown;
 
 const IDENTITY: [[f32; 4]; 4] = [
     [1.0, 0.0, 0.0, 0.0],

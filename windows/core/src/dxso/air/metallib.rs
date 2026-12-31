@@ -110,9 +110,7 @@ pub fn finish(stage: &Stage, attributes: u32, out: &mut [u8], len: usize) -> Fil
     file.bytes(b"ENDTENDT");
 
     file.length(metadata_bytes(attributes));
-    if attributes != 0 {
-        attribute_tags(&mut file, attributes);
-    }
+    attribute_tags(&mut file, attributes);
     file.bytes(b"ENDT");
     file.length(LENGTH_BYTES + END_BYTES);
     file.bytes(b"ENDT");
@@ -153,7 +151,7 @@ fn payloads(attributes: u32) -> Option<(usize, usize)> {
     (count != 0).then_some((2 + 5 * count + two_digits, 2 + count))
 }
 
-/// Write the names `v<n>` and the types of the attributes.
+/// Write the names `v<n>` and the types of the attributes, and nothing without one.
 fn attribute_tags(file: &mut Cursor<'_>, attributes: u32) {
     let Some((names, types)) = payloads(attributes) else {
         return;

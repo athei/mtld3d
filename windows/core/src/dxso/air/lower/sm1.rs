@@ -249,7 +249,7 @@ impl Lowering<'_> {
         let model = self.model_one.as_ref();
         let projected = model.map_or(0, |model| model.projected);
         let coordinate = self.coordinate_lanes(stage, 0b1111)?;
-        if usize::from(stage) < FILE && projected & (1 << stage) != 0 {
+        if projected & (1 << stage) != 0 {
             return Ok(sampling::project(self.builder, coordinate));
         }
         Ok(coordinate)
