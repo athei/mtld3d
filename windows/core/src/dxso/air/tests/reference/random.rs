@@ -340,6 +340,10 @@ fn random_shaders_of_ps_3_0() {
 }
 
 /// A sample of an input in a branch whose texel shows the level of the whole quad.
+///
+/// The devices of Windows do not draw this seed, so there the test draws the
+/// shader that takes its place and shows nothing about the level.
+/// `lower/tests/branches.rs` holds the level against WARP.
 #[test]
 fn a_random_sample_in_a_branch() {
     check(Profile::Ps3, 86..87);

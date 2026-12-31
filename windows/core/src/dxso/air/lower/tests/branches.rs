@@ -5,8 +5,9 @@
 //! much from pixel to pixel that no pixel reads the finest level then, which is
 //! what the reference rasterizer reads without the neighbours. In others it is
 //! large and hardly changes, so a neighbour without it gives a coarse level in
-//! place of the finest. The reference rasterizer draws no part of these tests,
-//! see `slope-in-a-block` in the table.
+//! place of the finest. The reference rasterizer still measures the inputs the
+//! interpreter gets, but draws none of these shaders, see `slope-in-a-block` in
+//! the table.
 
 use std::ops::RangeInclusive;
 

@@ -82,7 +82,7 @@ jobs:
       - name: Enough was judged
         if: ${{ steps.draw.outcome == 'success' }}
         env:
-          LEAST: 1700
+          LEAST: 1850
         run: |
           judged=$(grep -c 'COMPARED: ' windows/target/nextest/direct3d/results.xml || true)
           echo "$judged draws judged"

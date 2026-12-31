@@ -16,8 +16,9 @@
 //! gradients than for the coordinate of a cube or a volume, and for ones
 //! scaled by a bias than for the bias, so these samples stay implicit. So do
 //! those of a coordinate divided by another lane than the last, and of one
-//! that is computed or copied first. To sample at the start instead would be
-//! exact, but the branch would no longer save the sample.
+//! that is computed or copied first. To sample at the start instead would
+//! give them the level of the whole quad, but the branch would no longer save
+//! the sample.
 
 use super::{
     super::{

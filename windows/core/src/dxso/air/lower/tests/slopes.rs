@@ -1,9 +1,10 @@
 //! Derivatives of inputs in code only some pixels of a quad run.
 //!
-//! D3D9 permits them there, and they are those of the whole quad. The tests
-//! compute them from the coordinate of all four pixels, and draw the same
-//! instruction where every pixel runs it. The MSL twin takes them where Metal
-//! leaves them undefined, so it is no reference here.
+//! D3D9 permits them there and does not say what they are. The project takes
+//! those of the whole quad, as WARP does for a sample. The tests compute them
+//! from the coordinate of all four pixels, and draw the same instruction where
+//! every pixel runs it. The MSL twin takes them where Metal leaves them
+//! undefined, so it is no reference here.
 
 use super::{
     program::{
