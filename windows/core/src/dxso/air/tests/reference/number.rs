@@ -313,6 +313,15 @@ impl Number {
         (self.is_finite() && low.total_cmp(&high).is_eq()).then_some(low)
     }
 
+    /// The exponent of a number above zero, unless rounding decides which one it is.
+    ///
+    /// Open below the smallest normal number, which a device may take for zero.
+    pub fn exponent(self) -> Option<f64> {
+        let [low, high] = [self.low(), self.high()].map(|end| end.log2().floor());
+        let is_normal = self.is_finite() && self.low() >= f32::MIN_POSITIVE.into();
+        (is_normal && low.total_cmp(&high).is_eq()).then_some(low)
+    }
+
     /// Whether a result of the GPU is within the bound.
     pub fn allows(self, result: f32) -> bool {
         if !self.is_known() {

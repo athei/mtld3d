@@ -15,7 +15,7 @@ use mtld3d_shared::mtl::{
 };
 
 use super::{
-    limits,
+    differences,
     metal::{
         self, Bound, CLEAR, Draw, Image, Source, Targets, VERTEX_BYTES, attribute_floats, bytes,
     },
@@ -75,10 +75,17 @@ impl VertexShader<'_> {
         result.map(|air| air.bytes().to_vec())
     }
 
+    /// The MSL twin, with what only AIR does.
     fn msl(&self) -> String {
         match *self {
             Self::Program(program, (provided, planes, kinds)) => {
-                emit_vs_programmable_with(program, provided, planes, kinds).expect("the MSL twin")
+                let twin = emit_vs_programmable_with(program, provided, planes, kinds)
+                    .expect("the MSL twin");
+                if program.major > 1 {
+                    return twin;
+                }
+                let opcodes = program.instructions.iter().map(|inst| inst.opcode);
+                differences::split_logarithms(&twin, opcodes)
             }
             Self::Fixed(key) => emit_vs_ff(key),
         }
@@ -160,7 +167,7 @@ impl PixelShader<'_> {
         Varyings::new(&extras, variant.flags.contains(VariantFlags::FLAT_SHADE))
     }
 
-    /// The MSL twin, with the limits of model 1 and of the texture stages that only AIR has.
+    /// The MSL twin, with what only AIR does.
     fn msl(&self, variant: VariantKey) -> String {
         match *self {
             Self::Program(program) => {
@@ -168,9 +175,9 @@ impl PixelShader<'_> {
                 if program.major > 1 {
                     return twin;
                 }
-                limits::limit_last_color(&twin)
+                differences::limit_last_color(&twin)
             }
-            Self::Fixed(key) => limits::limit_stages(&emit_ps_ff(key, variant)),
+            Self::Fixed(key) => differences::change_stages(&emit_ps_ff(key, variant)),
         }
     }
 }

@@ -371,5 +371,7 @@ fn sample(
     }
     let [scale, offset] = bump.luminance.map(Number::from);
     let factor = (luminance * scale + offset).saturate();
-    texel.map(|lane| lane * factor)
+    // The text scales the colour. Both of Microsoft's devices leave alpha alone.
+    let [red, green, blue, alpha] = texel;
+    [red * factor, green * factor, blue * factor, alpha]
 }

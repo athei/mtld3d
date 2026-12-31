@@ -46,14 +46,14 @@ mod test_device;
 mod build;
 #[path = "air_parity/corpus.rs"]
 mod corpus;
+#[path = "../src/dxso/air/tests/differences.rs"]
+mod differences;
 #[path = "air_parity/emit.rs"]
 mod emit;
 #[path = "emit_corpus/fixed.rs"]
 mod fixed;
 #[path = "air_parity/gpu.rs"]
 mod gpu;
-#[path = "../src/dxso/air/tests/limits.rs"]
-mod limits;
 #[path = "air_parity/metal.rs"]
 mod metal;
 #[path = "air_parity/native.rs"]

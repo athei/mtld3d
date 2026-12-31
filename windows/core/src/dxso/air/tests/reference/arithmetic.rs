@@ -131,6 +131,7 @@ pub fn compute(opcode: Opcode, sources: &[Row], rules: Rules) -> Option<Row> {
                 Number::ONE,
             ]
         }
+        Opcode::LogP if rules.major < 2 => parts_of_logarithm(row(0)[3]),
         Opcode::Exp => scalar(&power_of_two),
         Opcode::Log => scalar(&logarithm),
         // The text allows an error of 2^-10. Both devices of Microsoft cut the
@@ -187,6 +188,25 @@ fn reciprocal(value: Number) -> Number {
 /// The logarithm of the absolute value; of zero, the negative of [`LARGE`].
 fn logarithm(value: Number) -> Number {
     unless_zero(value, -LARGE, value.abs().log2())
+}
+
+/// `logp` of `vs_1_1`: the exponent, the mantissa, the logarithm and one.
+///
+/// The text of today has the logarithm in every lane and no word on the
+/// version, though `expp` has its parts there. WARP and the reference
+/// rasterizer both draw the parts.
+fn parts_of_logarithm(value: Number) -> Row {
+    let size = value.abs();
+    let whole = logarithm(value).partial();
+    let [exponent, mantissa] = if size.is_zero() == Truth::Yes {
+        [whole, Number::ONE]
+    } else if size.value.is_infinite() {
+        [Number::exact(128.0), Number::ONE]
+    } else {
+        let exponent = size.exponent().map_or(Number::UNKNOWN, Number::exact);
+        [exponent, size / exponent.exp2()]
+    };
+    [exponent, mantissa, whole, Number::ONE]
 }
 
 /// Two to the power of a number, [`LARGE`] past the largest number.
@@ -275,3 +295,6 @@ pub fn integers(values: [i32; 4]) -> Row {
     }
     row
 }
+
+#[cfg(test)]
+mod tests;

@@ -608,8 +608,13 @@ fn vertex_opcodes_have_their_model_1_results() {
             &[c(4).lane(1)],
             [0.25, 0.75, 0.420_448_2, 1.0],
         ),
-        ("logp", LOGP, &[c(4).lane(2)], [3.0; 4]),
-        ("logp negative", LOGP, &[c(4).lane(1)], [0.321_928_1; 4]),
+        ("logp", LOGP, &[c(4).lane(2)], [3.0, 1.0, 3.0, 1.0]),
+        (
+            "logp negative",
+            LOGP,
+            &[c(4).lane(1)],
+            [0.0, 1.25, 0.321_928_1, 1.0],
+        ),
         ("lit", LIT, &[c(5).read()], [1.0, 0.5, 0.015_625, 1.0]),
         (
             "dst",
@@ -630,6 +635,58 @@ fn vertex_opcodes_have_their_model_1_results() {
         let result = returned(name, &program, FIRST_COORDINATE, &inputs);
         assert_close(name, result, expected);
     }
+}
+
+/// The exponent and the mantissa of `logp` are exact, also next to a power of two.
+#[test]
+fn logp_splits_every_number() {
+    let mut inputs = rows();
+    let program = vertex().op(LOGP, ot(0).all(), &[c(4).lane(0)]);
+    let powers = [-126, -100, -13, -1, 0, 1, 3, 13, 23, 100, 127];
+    let near = powers.into_iter().flat_map(|exponent: i32| {
+        let power = 2.0_f32.powi(exponent);
+        let below = power.next_down().max(f32::MIN_POSITIVE);
+        [below, power, power.next_up(), power * 1.75]
+    });
+    for number in near.chain([10.0, 0.3, -10.0, f32::MAX]) {
+        inputs.set(4, [number, 9.0, 9.0, 9.0]);
+        let name = format!("{number:e}");
+        let result = returned(&name, &program, FIRST_COORDINATE, &inputs);
+        let size = f64::from(number.abs());
+        let bits = number.abs().to_bits();
+        let exponent = i16::try_from(bits >> 23).expect("eight bits") - 127;
+        let mantissa = f32::from_bits(bits & 0x007F_FFFF | 1.0_f32.to_bits());
+        assert_eq!(result[..2], [f32::from(exponent), mantissa], "{name}");
+        assert!((f64::from(result[2]) - size.log2()).abs() < 1e-4, "{name}");
+        assert_eq!(result[3].to_bits(), 1.0_f32.to_bits(), "{name}");
+    }
+    // The twin compares an infinite number as a finite one, so only AIR is looked at.
+    // Any infinite varying reaches the pixel as the largest finite number.
+    for (number, expected) in [
+        (0.0, [-1e19, 1.0, -1e19, 1.0]),
+        (f32::INFINITY, [128.0, 1.0, f32::MAX, 1.0]),
+        (f32::NEG_INFINITY, [128.0, 1.0, f32::MAX, 1.0]),
+    ] {
+        inputs.set(4, [number; 4]);
+        let mut emitter = Emitter::new();
+        let comparison = scene::compare_vertex(&mut emitter, &program.parse(), PLAIN, &inputs);
+        let comparison = comparison.expect("AIR");
+        let result = varying(&comparison.air, FIRST_COORDINATE);
+        assert_close(&format!("{number}"), result, expected);
+    }
+}
+
+/// Later models have the logarithm in every lane.
+#[test]
+fn logp_of_model_2_has_one_result() {
+    let mut inputs = rows();
+    inputs.set(4, [10.0; 4]);
+    let program = Program::vertex(2)
+        .declare(DeclUsage::Position, 0, v(0).all())
+        .op(MOV, raster(0).all(), &[v(0).read()])
+        .op(LOGP, ot(0).all(), &[c(4).lane(0)]);
+    let result = returned("vs_2_0", &program, FIRST_COORDINATE, &inputs);
+    assert_close("vs_2_0", result, [std::f32::consts::LOG2_10; 4]);
 }
 
 /// From `vs_2_0` on `expp` gives the power alone.
