@@ -351,12 +351,12 @@ record. A knob, where one makes sense, is named with its default.
   logarithm in z and 1 in w, and so do the AIR shaders. The MSL shaders give
   the logarithm in every lane, which is what `vs_2_0` and later do on all of
   them.
-- **MSL transforms a normal by a matrix without an inverse.** WARP and the
+- **MSL transforms a normal by a tiny or singular matrix.** WARP and the
   reference rasterizer leave the normal of the vertex as it is where the world
-  matrix times the view has no inverse, and so do the AIR shaders, which count
-  a determinant of up to 1e-12 as none. The MSL shaders multiply the normal
-  with the matrix. The singular matrix of `lighting_test` gives one colour
-  either way.
+  matrix times the view has a determinant of zero, and take the inverse of
+  every other matrix, however small or flat, and so do the AIR shaders. The MSL
+  shaders multiply the normal with the matrix up to a determinant of 1e-12. The
+  singular matrix of `lighting_test` gives one colour either way.
 - **MSL limits `N.L` of each light to one.** WARP and the reference rasterizer
   limit it below by zero alone, before the colour of the light, and limit the
   sum of the lights at the end, and so do the AIR shaders. It shows with a

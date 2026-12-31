@@ -575,9 +575,10 @@ is in [`CONFORMANCE.md`](../unix/conformance/CONFORMANCE.md#kept-divergences).
 - `logp` of `vs_1_1` gives the exponent, the mantissa, the logarithm and one
   only with `shader.language = air`. The MSL shaders put the logarithm in every
   lane, as later models do. No knob beyond that key.
-- A normal keeps the numbers of the vertex where the world matrix times the
-  view has no inverse only with `shader.language = air`. The MSL shaders
-  multiply it with that matrix. No knob beyond that key.
+- A normal keeps the numbers of the vertex where the determinant of the world
+  matrix times the view is zero, and takes the inverse of every other matrix,
+  only with `shader.language = air`. The MSL shaders multiply it with the matrix
+  up to a determinant of 1e-12. No knob beyond that key.
 - The diffuse light of a normal longer than one counts in full, and only the
   sum of the lights is limited, with `shader.language = air`. The MSL shaders
   limit `N.L` of each light to one. No knob beyond that key.

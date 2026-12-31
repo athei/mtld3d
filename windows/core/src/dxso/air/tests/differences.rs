@@ -70,7 +70,7 @@ pub fn change_stages(source: &str) -> String {
 ///
 /// - The light of a long normal has no limit but that of the sum.
 /// - The alpha of a lit specular colour is that of its material.
-/// - A matrix without an inverse leaves the normal as it is.
+/// - A matrix leaves the normal as it is where its determinant is zero, not near it.
 /// - A sphere map has two lanes, and its centre for a reflection along the view axis.
 /// - A far reflection, which `is_far` asks for, starts from the view axis.
 ///
@@ -94,6 +94,8 @@ pub fn change_vertices(source: &str, is_far: bool) -> String {
             );
         } else if trimmed == "float ndotl = clamp(dot(n, L), 0.0, 1.0);" {
             result += "float ndotl = max(dot(n, L), 0.0);";
+        } else if trimmed == "float3 n = (abs(nwvdet) > 1e-12)" {
+            result += "float3 n = (nwvdet != 0.0)";
         } else if trimmed.starts_with(": float3(dot(float3(vs_c[0].x") {
             result += ": in.v1.xyz;";
         } else if trimmed.starts_with("float m_tci = ") {

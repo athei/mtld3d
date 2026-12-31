@@ -23,9 +23,6 @@ const VIEWPORT_ROW: u16 = 0;
 /// The smallest reciprocal of `w` a vertex in screen space counts with.
 const SMALLEST_RHW: f32 = 1e-30;
 
-/// A matrix whose determinant is not above this has no inverse.
-const SINGULAR: f32 = 1e-12;
-
 /// The pairs of columns whose 2x2 determinants the inverse is made of.
 const PAIRS: [[usize; 2]; 6] = [[0, 1], [0, 2], [0, 3], [1, 2], [1, 3], [2, 3]];
 
@@ -186,8 +183,11 @@ impl Vertex<'_> {
     /// The normal through the upper 3x3 block of the inverse of the matrix into eye space.
     ///
     /// The whole matrix is inverted, since one with a projective column has
-    /// another block than the inverse of its own. A matrix without an inverse
-    /// leaves the normal as it is.
+    /// another block than the inverse of its own. Only a determinant of zero
+    /// leaves the normal as it is: D3D9 inverts every other matrix, however
+    /// small or flat it is. The GPU takes one below 1.2e-38 as zero too, which
+    /// is a uniform scale of about 2e-13, so the reciprocal of any other is
+    /// in range. Close above that the inverse loses digits.
     fn inverse_normal(&mut self, normal: &Vector) -> Vector {
         let rows = [0, 1, 2, 3].map(|row| {
             let row = self.row(EYE_ROWS + row);
@@ -201,10 +201,9 @@ impl Vertex<'_> {
             let second = self.alternating(&[s12, s13, s23], &[t03, t02, t01]);
             self.builder.fadd(first, second)
         };
-        let [one, singular] = [1.0, SINGULAR].map(|value| self.builder.f32(value));
+        let [zero, one] = [0.0, 1.0].map(|value| self.builder.f32(value));
         let reciprocal = self.builder.fdiv(one, determinant);
-        let size = self.builder.call(Intrinsic::Abs, &[determinant]);
-        let has_inverse = self.builder.fcmp(FloatCompare::Greater, size, singular);
+        let has_inverse = self.builder.fcmp(FloatCompare::NotEqual, determinant, zero);
 
         // A row of the inverse comes from the minors of two others and the row next to them.
         let sources = [
