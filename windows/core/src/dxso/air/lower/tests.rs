@@ -76,7 +76,7 @@ fn agree(
     Some(comparison.air)
 }
 
-/// The pixels of an AIR shader of model 1 ahead of the last limit, which its twin can have to share.
+/// The pixels of an AIR shader of model 1 ahead of the last limit.
 ///
 /// The colour of model 1 is limited to 0 to 1 at the end, which would hide
 /// what the registers hold. One more instruction moves -8 to 8 into that
