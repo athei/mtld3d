@@ -588,8 +588,9 @@ is in [`CONFORMANCE.md`](../unix/conformance/CONFORMANCE.md#kept-divergences).
 - `D3DTSS_TCI_SPHEREMAP` gives a coordinate of two components, so the third
   row of the texture matrix moves it and a projected one without a matrix is
   divided by `y`, only with `shader.language = air`. The MSL shaders give it
-  three: the fourth row moves it, and the divisor is zero. No knob beyond that
-  key.
+  three: the fourth row moves it, and the divisor is zero. A reflection along
+  the view axis has the centre of the map in AIR and no number in MSL. No knob
+  beyond that key.
 - With `D3DRS_LOCALVIEWER = FALSE` a reflection vector and a sphere map reflect
   the view axis at every vertex only with `shader.language = air`. The MSL
   shaders reflect the direction from the eye to the vertex. No knob beyond that

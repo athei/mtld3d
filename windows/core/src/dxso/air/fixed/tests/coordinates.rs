@@ -120,6 +120,28 @@ fn a_far_viewer_reflects_the_view_axis() {
     }
 }
 
+/// A reflection along the view axis lies at the centre of a sphere map; the twin has no number.
+#[test]
+fn a_sphere_map_has_a_centre() {
+    let mut inputs = vertex_at([0.0, 0.0, 4.0]);
+    for flags in [FfVsFlags::empty(), FfVsFlags::FAR_REFLECTION] {
+        for normal in [Some([0.6, 0.8, 0.0, 0.0]), Some([0.0; 4]), None] {
+            let mut key = plain(flags);
+            key.flags.set(FfVsFlags::HAS_NORMAL, normal.is_some());
+            key.tex_coord_count = 2;
+            key.tci[0] = tci_entry(SPHERE_MAP, 0);
+            key.tci[1] = tci_entry(EYE_REFLECTION, 0);
+            inputs.set_attribute(NORMAL, normal.unwrap_or_default());
+            let Some(vertex) = Vertex::of(&key, &inputs) else {
+                return;
+            };
+            let name = format!("{flags:?}, {normal:?}");
+            assert_close(&name, vertex.get("texcoord0"), [0.5, 0.5, 0.0, 0.0]);
+            assert_close(&name, vertex.get("texcoord1"), [0.0, 0.0, 1.0, 0.0]);
+        }
+    }
+}
+
 /// A sphere map gives a set of two lanes, so the third row of the matrix moves it.
 ///
 /// Element `ij` of the matrix, counted from one, is `10 i + j`.

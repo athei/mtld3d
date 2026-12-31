@@ -371,7 +371,11 @@ record. A knob, where one makes sense, is named with its default.
   components, `(x, y, 1, 0)`, and a projected one without a matrix is divided
   by `y`; the AIR shaders do the same. The MSL shaders transform
   `(x, y, 0, 1)`. Without a texture transform there is no difference, which is
-  what `test_generated_texcoords` draws.
+  what `test_generated_texcoords` draws. For a reflection of `(0, 0, 1)` the
+  equation divides zero by zero, as the MSL shaders do. The reference
+  rasterizer gives the centre, `(0.5, 0.5)`, and so do the AIR shaders; WARP
+  does for a vertex without a normal and no local viewer, and else has no
+  number.
 - **MSL reflects the direction from the eye without a local viewer.** With
   `D3DRS_LOCALVIEWER = FALSE` WARP and the reference rasterizer give
   `D3DTSS_TCI_CAMERASPACEREFLECTIONVECTOR` and `D3DTSS_TCI_SPHEREMAP` the

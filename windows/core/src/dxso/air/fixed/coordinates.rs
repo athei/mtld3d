@@ -18,6 +18,9 @@ use super::{
 /// The first row of the texture matrices, of four rows each.
 const MATRIX_ROWS: u16 = 63;
 
+/// The smallest divisor of a sphere map, far below what a reflection off the view axis has.
+const SMALLEST_SPHERE: f32 = 1e-15;
+
 impl Vertex<'_> {
     /// The coordinate of a stage: a set of the vertex or a generated one, transformed.
     pub fn coordinate(&mut self, stage: usize, eye: &Lanes) -> Lanes {
@@ -116,13 +119,15 @@ impl Vertex<'_> {
         result
     }
 
-    /// Where a sphere map shows the reflection.
+    /// Where a sphere map shows the reflection; one along the view axis has the centre.
     fn sphere(&mut self, eye: &Lanes) -> [Value; 2] {
         let [x, y, z] = self.reflection(eye);
-        let [half, one, two] = [0.5, 1.0, 2.0].map(|value| self.builder.f32(value));
+        let [half, one, two, smallest] =
+            [0.5, 1.0, 2.0, SMALLEST_SPHERE].map(|value| self.builder.f32(value));
         let z = self.builder.fsub(z, one);
         let size = length(self.builder, &[x, y, z]);
         let size = self.builder.fmul(size, two);
+        let size = self.builder.call(Intrinsic::Max, &[size, smallest]);
         [x, y].map(|lane| {
             let part = self.builder.fdiv(lane, size);
             self.builder.fadd(part, half)
