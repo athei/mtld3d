@@ -13,6 +13,7 @@ use mtld3d_shared::{
 };
 
 use super::*;
+use crate::shader_build::unbuildable::unbuildable;
 
 /// `mov oC0, c<register>` in `ps_2_0`, drawn with the alpha comparison `alpha_func`.
 fn pixel(register: u32, alpha_func: u8) -> CacheEntry {
@@ -115,29 +116,6 @@ fn far_temporary_pixel() -> CacheEntry {
     .expect("a pixel program")
 }
 
-/// `dcl_normal v0; mov oC0, v0` in `ps_3_0`; `linked` says whether the vertex shader writes it.
-///
-/// Metal builds no pipeline of the linked form with [`vertex`], which writes no normal.
-fn normal_pixel(linked: u8) -> CacheEntry {
-    CacheEntry::new(ShaderInput::Pixel {
-        program: Arc::from([
-            0xFFFF_0300,
-            0x0200_001F,
-            0x8000_0003,
-            0x900F_0000,
-            0x0200_0001,
-            0x800F_0800,
-            0x90E4_0000,
-            0x0000_FFFF,
-        ]),
-        variant: VariantKey {
-            linked_input_mask: linked,
-            ..VariantKey::DEFAULT
-        },
-    })
-    .expect("a pixel program")
-}
-
 fn recipe(vs: &CacheEntry, ps: &CacheEntry) -> shader_cache::PipelineRecipe {
     let mut stream_layouts = [StreamLayout::UNUSED; mtld3d_types::MAX_STREAMS as usize];
     stream_layouts[0] = StreamLayout {
@@ -221,21 +199,27 @@ fn library_of(warmed: &Warmed, entry: &CacheEntry) -> StageLibHandles {
 
 /// Metal refuses the pair for its AIR pixel function, and the record's MSL takes its place.
 ///
-/// The emission of the pixel record stands for AIR only Metal refuses: it is the
-/// linked form of the shader, while the record names the one without.
+/// The emission of the pixel record stands for AIR that only a pipeline shows to be wrong.
 #[test]
 fn a_refused_pipeline_is_pre_warmed_with_the_msl_of_its_pixel_record() {
     use objc2_metal::MTLRenderPipelineState;
 
     use crate::metal::handle::IntoRetained;
 
-    let (vs, ps) = (vertex(1), normal_pixel(0));
-    let linked = normal_pixel(1);
+    let (vs, ps) = (vertex(1), pixel(0, 0));
     let warmed = warmed(
         ShaderLanguage::Air,
         &[vs.clone(), ps.clone()],
         &[recipe(&vs, &ps)],
-        |worker, entry| emit(worker, if *entry == ps { &linked } else { entry }),
+        |worker, entry| {
+            let Emission { emitted, elapsed } = emit(worker, entry);
+            let emitted = if *entry == ps {
+                emitted.map(unbuildable)
+            } else {
+                emitted
+            };
+            Emission { emitted, elapsed }
+        },
     );
     let [(_, pipeline)] = warmed.cache.pipelines.as_slice() else {
         panic!("one pipeline");
