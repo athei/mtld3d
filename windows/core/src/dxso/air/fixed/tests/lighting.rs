@@ -277,6 +277,32 @@ fn eight_lights_add_up() {
     assert_close("eight", vertex.get("color0"), [0.25, 0.25, 0.5625, 0.25]);
 }
 
+/// A normal longer than one gives more light than there is, which only the sum limits.
+///
+/// The twin limits the cosine of each light to one.
+#[test]
+fn a_long_normal_makes_a_light_brighter() {
+    let light = Light {
+        direction: [0.0, 0.0, 1.0],
+        diffuse: [0.25, 0.5, 0.75],
+        ..NO_LIGHT
+    };
+    for (normal, expected) in [
+        (-2.0, [0.5, 1.0, 1.0, 0.25]),
+        (-1.0, [0.25, 0.5, 0.75, 0.25]),
+        (2.0, [0.0, 0.0, 0.0, 0.25]),
+    ] {
+        let mut inputs = facing_vertex();
+        inputs.set_attribute(NORMAL, [0.0, 0.0, normal, 0.0]);
+        light.set(&mut inputs, 0);
+        let key = lit(FfVsFlags::empty(), &[Kind::Directional]);
+        let Some(vertex) = Vertex::of(&key, &inputs) else {
+            return;
+        };
+        assert_close(&format!("{normal}"), vertex.get("color0"), expected);
+    }
+}
+
 /// The sum is limited after the last light, and so are its parts below zero.
 #[test]
 fn a_lit_color_lies_between_zero_and_one() {

@@ -357,6 +357,11 @@ record. A knob, where one makes sense, is named with its default.
   a determinant of up to 1e-12 as none. The MSL shaders multiply the normal
   with the matrix. The singular matrix of `lighting_test` gives one colour
   either way.
+- **MSL limits `N.L` of each light to one.** WARP and the reference rasterizer
+  limit it below by zero alone, before the colour of the light, and limit the
+  sum of the lights at the end, and so do the AIR shaders. It shows with a
+  normal longer than one, which a world matrix that shrinks gives without
+  `D3DRS_NORMALIZENORMALS`.
 - **`IDirect3DTexture9::LockRect` serves a level of a DEFAULT-pool 2D texture
   created without `D3DUSAGE_DYNAMIC`**, which D3D9 rejects. The surface entry
   point, cube and volume locks still reject it. A game that streams into such

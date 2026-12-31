@@ -168,7 +168,7 @@ impl Vertex<'_> {
 
         let slope = dot(self.builder, normal, &toward);
         let builder = &mut *self.builder;
-        let diffuse_part = builder.call(Intrinsic::Saturate, &[slope]);
+        let diffuse_part = builder.call(Intrinsic::Max, &[slope, zero]);
         let diffuse_part = builder.fmul(attenuation, diffuse_part);
         let row = self.row(first + LIGHT_DIFFUSE);
         let [red, green, blue, specular_alpha] = split(self.builder, row);
