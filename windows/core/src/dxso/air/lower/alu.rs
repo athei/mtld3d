@@ -39,6 +39,11 @@ const OVERFLOW: f32 = 1e19;
 /// The exponent range of `lit`.
 const LIT_POWER: f32 = 127.9961;
 
+/// The number of bits below the exponent of a `float`.
+const FRACTION_WIDTH: i32 = 23;
+/// What the exponent of one is stored as.
+const EXPONENT_BIAS: i32 = 127;
+
 impl Lowering<'_> {
     /// The result of an opcode in the lanes of `mask`.
     pub fn arithmetic(&mut self, inst: &Instruction, mask: u8) -> Result<Lanes, AirError> {
@@ -276,7 +281,7 @@ impl Lowering<'_> {
         let [.., x] = self.read(inst, 0, 0b1000)?;
         if mask & 0b0011 != 0 {
             let whole = self.builder.call(Intrinsic::Floor, &[x]);
-            let power = self.builder.call(Intrinsic::Exp2, &[whole]);
+            let power = power_of_whole(self.builder, whole);
             result[0] = self.unless_infinite(power);
             result[1] = self.builder.fsub(x, whole);
         }
@@ -411,6 +416,21 @@ impl Lowering<'_> {
     }
 }
 
+/// Two to the power of a whole number, put together from its bits.
+///
+/// It is exact on every GPU, where `exp2` can be a last bit off, and an
+/// address register that takes the power is then a row off. A power below the
+/// normal numbers is zero and one above every number is infinite.
+fn power_of_whole(builder: &mut FunctionBuilder, whole: Value) -> Value {
+    let [zero_power, infinite_power] = [-127.0, 128.0].map(|value| builder.f32(value));
+    let exponent = builder.call(Intrinsic::Clamp, &[whole, zero_power, infinite_power]);
+    let exponent = builder.call(Intrinsic::IntFromFloat, &[exponent]);
+    let [bias, width] = [EXPONENT_BIAS, FRACTION_WIDTH].map(|value| builder.i32(value));
+    let stored = builder.add(exponent, bias);
+    let power = builder.shift_left(stored, width);
+    builder.bitcast(power)
+}
+
 /// The exponent of a number and its mantissa from one to two, out of its bits.
 ///
 /// They are exact on every GPU, where `log2` and `exp2` of a power of two can
@@ -419,19 +439,16 @@ impl Lowering<'_> {
 fn exponent_and_mantissa(builder: &mut FunctionBuilder, x: Value) -> [Value; 2] {
     /// The bits below the exponent.
     const FRACTION: i32 = (1 << FRACTION_WIDTH) - 1;
-    const FRACTION_WIDTH: i32 = 23;
-    /// What the exponent of one is stored as.
-    const BIAS: i32 = 127;
     let bits = builder.bitcast(x);
     let [all_but_sign, width, minus_bias, none] =
-        [i32::MAX, FRACTION_WIDTH, -BIAS, 0].map(|value| builder.i32(value));
+        [i32::MAX, FRACTION_WIDTH, -EXPONENT_BIAS, 0].map(|value| builder.i32(value));
     let size = builder.and(bits, all_but_sign);
     let stored = builder.shift_right(size, width);
     let exponent = builder.add(stored, minus_bias);
     let exponent = builder.call(Intrinsic::FloatFromInt, &[exponent]);
 
     let [fraction, exponent_of_one] =
-        [FRACTION, BIAS << FRACTION_WIDTH].map(|value| builder.i32(value));
+        [FRACTION, EXPONENT_BIAS << FRACTION_WIDTH].map(|value| builder.i32(value));
     let mantissa = builder.and(bits, fraction);
     let mantissa = builder.or(mantissa, exponent_of_one);
     let mantissa = builder.bitcast(mantissa);

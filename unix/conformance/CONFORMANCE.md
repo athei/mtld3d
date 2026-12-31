@@ -352,6 +352,11 @@ record. A knob, where one makes sense, is named with its default.
   logarithm in z and 1 in w, and so do the AIR shaders. The MSL shaders give
   the logarithm in every lane, which is what `vs_2_0` and later do on all of
   them.
+- **The power of the whole part in `expp` of `vs_1_1` is not exact in MSL.**
+  The AIR shaders put `2^floor(x)` together from its bits. The MSL shaders take
+  it from `exp2`, which can be a last bit off, and `mov a0` then rounds it to
+  the row below. Below the normal numbers the power is zero in both, as on
+  WARP; the reference rasterizer keeps denormal numbers.
 - **MSL transforms a normal by a tiny or singular matrix.** WARP and the
   reference rasterizer leave the normal of the vertex as it is where the world
   matrix times the view has a determinant of zero, and take the inverse of

@@ -577,6 +577,10 @@ is in [`CONFORMANCE.md`](../unix/conformance/CONFORMANCE.md#kept-divergences).
 - `logp` of `vs_1_1` gives the exponent, the mantissa, the logarithm and one
   only with `shader.language = air`. The MSL shaders put the logarithm in every
   lane, as later models do. No knob beyond that key.
+- The power of the whole part in `expp` of `vs_1_1` is exact on every GPU only
+  with `shader.language = air`. The MSL shaders take it from `exp2`, which can
+  be a last bit off, and an address register that rounds it down is then a row
+  too low. No knob beyond that key.
 - A normal keeps the numbers of the vertex where the determinant of the world
   matrix times the view is zero, and takes the inverse of every other matrix,
   only with `shader.language = air`. The MSL shaders multiply it with the matrix

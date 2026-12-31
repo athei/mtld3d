@@ -9,7 +9,11 @@ use super::{
     },
     *,
 };
-use crate::dxso::air::tests::{disassembly::Module, image::CLEAR};
+use crate::dxso::air::tests::{
+    disassembly::Module,
+    image::{CLEAR, attribute_floats},
+    scene::POINTS,
+};
 
 const RGB: u32 = 0b0111;
 const ALPHA: u32 = 0b1000;
@@ -732,6 +736,14 @@ fn logp_splits_every_number() {
     }
 }
 
+/// The instructions of the AIR stage of a vertex shader.
+fn body(program: &Program) -> Vec<String> {
+    let (attributes, planes, kinds) = PLAIN;
+    let mut emitter = Emitter::new();
+    let stage = emitter.vertex(&program.parse(), attributes, planes, kinds);
+    Module::new(stage.expect("AIR").bytes()).body()
+}
+
 /// The exponent and the mantissa come from the bits alone.
 ///
 /// The precision of `log2` and `exp2` is the GPU's: one where they are exact
@@ -744,11 +756,7 @@ fn the_parts_of_logp_need_no_logarithm() {
         (0b0011, false),
         (0b0100, true),
     ] {
-        let program = vertex().op(LOGP, ot(0).write(mask), &[c(4).lane(0)]);
-        let (attributes, planes, kinds) = PLAIN;
-        let mut emitter = Emitter::new();
-        let stage = emitter.vertex(&program.parse(), attributes, planes, kinds);
-        let body = Module::new(stage.expect("AIR").bytes()).body();
+        let body = body(&vertex().op(LOGP, ot(0).write(mask), &[c(4).lane(0)]));
         let calls = |name| body.iter().any(|line| line.contains(name));
         assert_eq!(calls("log2"), has_logarithm, "mask {mask:#b}: {body:#?}");
         assert!(!calls("exp2"), "mask {mask:#b}: {body:#?}");
@@ -792,6 +800,81 @@ fn expp_overflows_to_a_finite_number() {
     let comparison = comparison.expect("AIR");
     let result = varying(&comparison.air, FIRST_COORDINATE);
     assert_close("expp", result, [1e19, 0.25, 1e19, 1.0]);
+}
+
+/// The first two lanes do not depend on the precision of `exp2`, which is the GPU's.
+#[test]
+fn the_parts_of_expp_need_no_exp2() {
+    for (mask, has_power) in [
+        (0b0001, false),
+        (0b0010, false),
+        (0b0011, false),
+        (0b0100, true),
+    ] {
+        let body = body(&vertex().op(EXPP, ot(0).write(mask), &[c(4).lane(0)]));
+        let is_called = body.iter().any(|line| line.contains("exp2"));
+        assert_eq!(is_called, has_power, "mask {mask:#b}: {body:#?}");
+    }
+}
+
+/// Each vertex has an exponent of its own, and all of them the bits of their power.
+#[test]
+fn the_power_of_the_whole_part_is_exact() {
+    let exponents = || (-126_i16..=127).zip(0..POINTS);
+    let mut inputs = Inputs::points(1);
+    let size = inputs.attributes.len() / POINTS;
+    for (exponent, vertex) in exponents() {
+        inputs.attributes[vertex * size + attribute_floats(1)] = f32::from(exponent) + 0.25;
+    }
+    let program = Program::vertex(1)
+        .declare(DeclUsage::Position, 0, v(0).all())
+        .declare(DeclUsage::Texcoord, 0, v(1).all())
+        .op(MOV, raster(0).all(), &[v(0).read()])
+        .op(EXPP, ot(0).all(), &[v(1).lane(0)]);
+    let drawn = scene::coordinates(&program.parse(), &inputs, 1).swap_remove(0);
+    for (exponent, vertex) in exponents() {
+        let expected = [2.0_f32.powi(exponent.into()), 0.25];
+        assert_eq!(drawn[vertex][..2], expected, "2^{exponent}");
+    }
+}
+
+/// Below the normal numbers the power is zero, as WARP has it.
+#[test]
+fn a_tiny_power_of_the_whole_part_is_zero() {
+    let mut inputs = rows();
+    let program = vertex().op(EXPP, ot(0).all(), &[c(4).lane(0)]);
+    for exponent in [-150.0, -200.0, -1e19] {
+        inputs.set(4, [exponent; 4]);
+        let result = returned("expp", &program, FIRST_COORDINATE, &inputs);
+        assert_eq!(result, [0.0, 0.0, 0.0, 1.0], "2^{exponent}");
+    }
+}
+
+/// An address register rounds down, so a power a last bit too small would be a row off.
+#[test]
+fn the_power_of_the_whole_part_is_an_address() {
+    let mut inputs = rows();
+    for (row, number) in (0..64_u16).map(|row| (usize::from(row), f32::from(row))) {
+        inputs.set(row, [number; 4]);
+    }
+    let program = vertex()
+        .op(EXPP, r(0).write(1), &[c(0).lane(0)])
+        .op(MOV, a(0).write(1), &[r(0).lane(0)])
+        .op(MOV, ot(0).all(), &[c(20).relative_in_model_1()]);
+    for (exponent, row) in [
+        (-200.0, 20.0),
+        (-1.0, 20.0),
+        (0.0, 21.0),
+        (1.0, 22.0),
+        (2.5, 24.0),
+        (3.0, 28.0),
+        (4.75, 36.0),
+        (5.0, 52.0),
+    ] {
+        inputs.set(0, [exponent; 4]);
+        let result = returned("a0", &program, FIRST_COORDINATE, &inputs);
+        assert_eq!(result, [row; 4], "2^{exponent}");
+    }
 }
 
 #[test]

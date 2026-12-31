@@ -13,13 +13,24 @@ pub fn limit_last_color(source: &str) -> String {
     format!("{body}oC0 = saturate(r[0]);{end}")
 }
 
-/// The MSL of a vertex shader of model 1 with the four results of `logp`.
+/// The MSL of a vertex shader of model 1 with the rules AIR takes from D3D9.
 ///
-/// MSL writes `log` alike, so the opcodes of the shader tell the two apart.
-pub fn split_logarithms(source: &str, opcodes: impl Iterator<Item = impl Debug>) -> String {
+/// - `logp` has four results. MSL writes `log` alike, so the opcodes of the
+///   shader tell the two apart.
+/// - The power of the whole part in `expp` is exact, where `exp2` can be a last
+///   bit off.
+pub fn change_vertices_of_model_one(
+    source: &str,
+    opcodes: impl Iterator<Item = impl Debug>,
+) -> String {
     const LOGARITHM: &str = "float4(mtld3d_log(";
     const HEAD: &str = "using namespace metal;\n";
-    const FUNCTION: &str = "
+    const POWER: &str = "float4(exp2(floor(";
+    const EXACT_POWER: &str = "float4(power_of_whole(floor(";
+    const FUNCTIONS: &str = "
+float power_of_whole(float whole) {
+    return as_type<float>((int(clamp(whole, -127.0, 128.0)) + 127) << 23);
+}
 float4 split_logarithm(float size) {
     int bits = as_type<int>(size);
     float mantissa = as_type<float>((bits & 0x7FFFFF) | 0x3F800000);
@@ -28,8 +39,12 @@ float4 split_logarithm(float size) {
 }
 ";
     let (head, body) = source.split_once(HEAD).expect("the head of an MSL source");
+    let body = body.replace(POWER, EXACT_POWER);
     let mut parts = body.split(LOGARITHM);
-    let mut result = format!("{head}{HEAD}{FUNCTION}{}", parts.next().unwrap_or_default());
+    let mut result = format!(
+        "{head}{HEAD}{FUNCTIONS}{}",
+        parts.next().unwrap_or_default()
+    );
     let logarithms = opcodes
         .map(|opcode| format!("{opcode:?}"))
         .filter(|name| name.starts_with("Log"));

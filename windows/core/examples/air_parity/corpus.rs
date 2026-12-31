@@ -130,7 +130,7 @@ impl Shader {
             }
             Recipe::Vertex { program, .. } if program.parsed.major < 2 => {
                 let opcodes = program.parsed.instructions.iter().map(|inst| inst.opcode);
-                differences::split_logarithms(&source, opcodes)
+                differences::change_vertices_of_model_one(&source, opcodes)
             }
             Recipe::FixedVertex(key) => differences::change_vertices(&source, key.far_reflection()),
             Recipe::FixedPixel { .. } => differences::change_stages(&source),

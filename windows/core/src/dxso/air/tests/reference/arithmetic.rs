@@ -139,7 +139,7 @@ fn by_the_text(opcode: Opcode, sources: &[Row], rules: Rules) -> Option<Row> {
             let value = row(0)[3];
             let whole = value.floor().map_or(Number::UNKNOWN, Number::exact);
             [
-                power_of_two(whole),
+                power_of_whole(whole),
                 value.fract(),
                 power_of_two(value).partial(),
                 Number::ONE,
@@ -227,6 +227,20 @@ fn parts_of_logarithm(value: Number) -> Row {
 fn power_of_two(value: Number) -> Number {
     let is_large = Number::exact(128.0).less_equal(value);
     is_large.choose(Number::exact(LARGE), value.exp2())
+}
+
+/// As [`power_of_two`] of a whole number, which gives an exact power.
+///
+/// One below the normal numbers is flushed to zero or not.
+fn power_of_whole(whole: Number) -> Number {
+    let power = whole.value.exp2();
+    if !whole.is_known() || whole.value >= 128.0 {
+        power_of_two(whole)
+    } else if power < f32::MIN_POSITIVE.into() {
+        Number::within(0.0, power)
+    } else {
+        Number::exact(power)
+    }
 }
 
 /// The absolute value of `base` to the power of `exponent`.

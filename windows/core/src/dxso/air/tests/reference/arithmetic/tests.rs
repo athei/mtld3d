@@ -56,3 +56,23 @@ fn expp_of_vertex_model_1_has_its_parts() {
         assert_draws(Opcode::ExpP, 2, source, [expected[2]; 4]);
     }
 }
+
+/// A power a last bit too small rounds down to another address.
+#[test]
+fn the_power_of_the_whole_part_in_expp_is_exact() {
+    let rules = Rules {
+        major: 1,
+        minor: 1,
+        options: Options::empty(),
+    };
+    let power = |exponent: f32| {
+        let row = [Number::from(exponent); 4];
+        compute(Opcode::ExpP, &[row], rules).expect("an instruction that computes")[0]
+    };
+    for (exponent, whole) in [(0.0, 1.0), (2.5, 4.0), (5.0, 32.0), (-200.0, 0.0)] {
+        assert_eq!(power(exponent).floor(), Some(whole), "2^{exponent}");
+    }
+    assert!(!power(2.5).allows(4.0_f32.next_down()));
+    let denormal = power(-130.0);
+    assert!(denormal.allows(0.0) && denormal.allows(2.0_f32.powi(-130)));
+}
