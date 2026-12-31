@@ -26,9 +26,8 @@ use super::*;
 /// readback copy in the exact-copy test of `command/tests.rs`.
 #[test]
 fn present_msl_compiles_under_metal() {
-    use objc2_metal::MTLCreateSystemDefaultDevice;
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let source = NSString::from_str(PRESENT_MSL);
@@ -60,9 +59,8 @@ fn present_msl_compiles_under_metal() {
 /// first show up as a black frame on a user's machine.
 #[test]
 fn present_pipelines_build_for_both_drawable_formats() {
-    use objc2_metal::MTLCreateSystemDefaultDevice;
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     assert!(
@@ -78,9 +76,8 @@ fn present_pipelines_build_for_both_drawable_formats() {
 /// fullscreen game with its brightness slider moved.
 #[test]
 fn gamma_pipelines_build_for_every_stage() {
-    use objc2_metal::MTLCreateSystemDefaultDevice;
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     for stage in [

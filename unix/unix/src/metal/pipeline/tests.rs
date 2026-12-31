@@ -40,7 +40,7 @@ use mtld3d_types::{
     D3DVERTEXELEMENT9, render_state_defaults,
 };
 use objc2::rc::Retained;
-use objc2_metal::{MTLCreateSystemDefaultDevice, MTLRenderPipelineState};
+use objc2_metal::MTLRenderPipelineState;
 
 use super::{create_render_pipeline, destroy_render_pipeline};
 use crate::metal::{
@@ -175,7 +175,7 @@ fn pipeline_builds(
 #[test]
 fn every_ff_blend_index_format_builds_a_pipeline() {
     mtld3d_shared::init_logger();
-    let device = MTLCreateSystemDefaultDevice().expect("Metal device for the pipeline test");
+    let device = crate::metal::test_device().expect("Metal device for the pipeline test");
     // SAFETY: the device's retain stays alive until every call below returns.
     let handle = unsafe { MetalHandle::new(Retained::as_ptr(&device) as u64) };
     let mut cases: Vec<(String, Vec<D3DVERTEXELEMENT9>)> = [
@@ -248,7 +248,7 @@ fn every_ff_blend_index_format_builds_a_pipeline() {
 #[test]
 fn every_ff_bump_environment_shape_builds_a_pipeline() {
     mtld3d_shared::init_logger();
-    let device = MTLCreateSystemDefaultDevice().expect("Metal device for the pipeline test");
+    let device = crate::metal::test_device().expect("Metal device for the pipeline test");
     // SAFETY: the device's retain stays alive until every call below returns.
     let handle = unsafe { MetalHandle::new(Retained::as_ptr(&device) as u64) };
     // Three 2D texture-coordinate sets, one per stage the cascade samples.
@@ -365,7 +365,7 @@ fn every_ff_bump_environment_shape_builds_a_pipeline() {
 #[test]
 fn a_pretransformed_layout_builds_a_pipeline_with_each_sm3_input() {
     mtld3d_shared::init_logger();
-    let device = MTLCreateSystemDefaultDevice().expect("Metal device for the pipeline test");
+    let device = crate::metal::test_device().expect("Metal device for the pipeline test");
     // SAFETY: the device's retain stays alive until every call below returns.
     let handle = unsafe { MetalHandle::new(Retained::as_ptr(&device) as u64) };
     let elements = [

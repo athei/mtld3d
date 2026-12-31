@@ -5,15 +5,15 @@
 
 use super::{
     program::{
-        ADD, AL, BIASED, BREAK, BREAKC, BREAKP, CALL, CALLNZ, DSX, ELSE, ENDIF, ENDLOOP, ENDREP,
-        EQUAL, GREATER, GREATER_EQUAL, IF, IFC, LABEL, LESS, LESS_EQUAL, LOOP, MAD, MOV, MOVA, NOT,
-        NOT_EQUAL, ODEPTH, P0, REP, RET, Reg, SETP, TEXKILL, TEXLD, TEXLDD, TEXLDL, a, boolean,
-        int, label, o, ot, r, raster, s,
+        ADD, AL, BREAK, BREAKC, BREAKP, CALL, CALLNZ, DSX, ELSE, ENDIF, ENDLOOP, ENDREP, EQUAL,
+        GREATER, GREATER_EQUAL, IF, IFC, LABEL, LESS, LESS_EQUAL, LOOP, MOV, MOVA, NOT, NOT_EQUAL,
+        ODEPTH, P0, REP, RET, Reg, SETP, TEXKILL, TEXLD, TEXLDL, a, boolean, int, label, o, ot, r,
+        raster, s,
     },
     *,
 };
 use crate::dxso::{
-    TextureType, VariantFlags,
+    TextureType,
     air::{
         Intrinsic, Ty,
         ssa::Op,
@@ -413,101 +413,6 @@ fn a_loop_sums_relative_constants_beside_definitions() {
     }
 }
 
-/// `mad` and `add` of `aL` and `c[aL]` in rounds the draw counts, with nothing of the pixel.
-///
-/// The MSL twin is no judge here: Metal draws the wrong sums for it.
-#[test]
-fn a_loop_of_constants_alone_gives_what_its_rounds_say() {
-    let mut inputs = inputs();
-    for (count, first, step) in [(3, 2, 2), (2, 2, 2), (3, -2, 1), (4, 1, -1)] {
-        inputs.ints[3] = [count, first, step, 0];
-        for definitions in [&[][..], &[25], &[1, 23, 25], &[24, 28, 30]] {
-            let define = |program: Program, &at: &u32| program.define(at, [0.5, 0.25, -1.0, 3.0]);
-            let program = definitions.iter().fold(start(), define);
-            let row = c(24).relative(AL, 0);
-            let program = program
-                .bare(LOOP, &[AL.read(), int(3).read()])
-                .op(MAD, r(0).all(), &[AL.read(), AL.read(), row])
-                .bare(ENDLOOP, &[]);
-            let name = format!("{count} rounds from {first} by {step} beside {definitions:?}");
-            let Some(comparison) = draw(&name, &program, &inputs) else {
-                return;
-            };
-            let last = first + (count - 1) * step;
-            let is_defined = definitions.contains(&u32::try_from(24 + last).expect("a row"));
-            let number = f32::from(i8::try_from(last).expect("small"));
-            let row = if is_defined {
-                [0.5, 0.25, -1.0, 3.0]
-            } else {
-                [number + 8.0, 2.0 * (number + 8.0), -number - 8.0, 1.0]
-            };
-            let expected = row.map(|lane| number.mul_add(number, lane));
-            assert_eq!(check(&name, &comparison.air, |_| (0, expected)), 1);
-        }
-    }
-}
-
-/// Metal's compiler crashes on this shader if its rounds count from a plain zero.
-#[test]
-fn metal_compiles_a_loop_of_constants_alone() {
-    let mut inputs = inputs();
-    inputs.set(6, [3.0, 1.0, 2.0, 0.0]);
-    inputs.ints[5] = [2, 0, 0, 0];
-    inputs.ints[14] = [2, 0, 0, 0];
-    let program = start()
-        .define(22, [1.25, -0.5, 1.75, 0.75])
-        .define(26, [-1.5, 0.25, -0.75, 0.5])
-        .define_int(1, [2, 1, -1, 0])
-        .define_bool(3, true)
-        .bare(IF, &[boolean(4).read()])
-        .bare(LOOP, &[AL.read(), int(5).read()])
-        .op(MOV, r(3).write(0b0100), &[c(2).read()])
-        .op(
-            SETP | GREATER,
-            P0.write(0b1010),
-            &[r(1).swizzle([2, 1, 3, 0]), r(1).read()],
-        )
-        .op(MOV, r(1).write(0b1011), &[c(6).read()])
-        .bare(ENDLOOP, &[])
-        .op(MOV, r(2).all(), &[r(3).swizzle([1, 1, 2, 2])])
-        .bare(IF, &[P0.lane(3)])
-        .bare(REP, &[int(14).read()])
-        .bare(IF, &[P0.lane(3)])
-        .bare(BREAKC | LESS_EQUAL, &[r(2).lane(3), r(1).lane(2)])
-        .op(MOV, r(3).all(), &[r(1).read()])
-        .bare(ELSE, &[])
-        .op(SETP | LESS, P0.all(), &[c(5).read(), r(3).read()])
-        .bare(BREAK, &[])
-        .bare(ENDIF, &[])
-        .bare(ENDREP, &[])
-        .bare(ENDIF, &[])
-        .bare(ENDIF, &[])
-        .op_if(P0.read(), MOV, r(3).all(), &[c(1).read()])
-        .op(MOV, oc(0).all(), &[r(2).read()])
-        .op(MOV, oc(1).all(), &[r(3).read()])
-        .parse();
-    let variant = VariantKey {
-        color_out_mask: 0b1111,
-        ..VariantKey::default()
-    };
-    for (bools, first, second) in [
-        (0, [0.0; 4], [0.0; 4]),
-        (0b1_0000, [0.0, 0.0, 30.0, 30.0], [3.0, 1.0, 0.0, 1.0]),
-    ] {
-        inputs.bools = bools;
-        let result = scene::compare_pixel(&mut Emitter::new(), &program, variant, &inputs);
-        let Some(comparison) = result.expect("AIR") else {
-            return;
-        };
-        let [colors, others] = [&comparison.air[0], &comparison.air[1]];
-        let drawn = colors.iter().zip(others);
-        let mut drawn = drawn.filter(|(color, _)| color[0].to_bits() != CLEAR.to_bits());
-        let (&color, &other) = drawn.next().expect("a pixel");
-        assert_close("oC0", color, first);
-        assert_close("oC1", other, second);
-    }
-}
-
 /// Only a loop whose rounds the draw counts asks for the number of the vertex, and once.
 #[test]
 fn a_loop_the_draw_counts_starts_from_a_computed_zero() {
@@ -559,158 +464,6 @@ fn a_loop_the_draw_counts_starts_from_a_computed_zero() {
         let result = emitter.pixel(&pixel.parse(), VariantKey::default());
         assert!(result.is_ok());
         assert_eq!(starts(&emitter), (count, known));
-    }
-}
-
-/// A `break` that varies, in a loop where no round changes what the shader returns.
-///
-/// Metal drops the loop, and then draws some pixels with another `r3`. That
-/// takes the `texkill` and the condition in the subroutine.
-#[test]
-fn a_loop_without_a_result_leaves_the_values_before_it_alone() {
-    let start = || {
-        Program::pixel(2)
-            .sampler(1, TextureType::Texture3D)
-            .sampler(3, TextureType::Texture2D)
-            .define_int(4, [2, 1, 1, 0])
-            .op(MOV, r(0).all(), &[a(1).read()])
-            .op(MOV, r(3).all(), &[a(3).read()])
-            .op(MOV, r(4).all(), &[a(2).read()])
-            .op(MOV, r(5).all(), &[a(2).read()])
-            .op(
-                SETP | GREATER_EQUAL,
-                P0.all(),
-                &[a(0).read(), c(27).lane(3)],
-            )
-            .op(TEXKILL, r(3).all(), &[])
-            .bare(CALLNZ, &[label(1).read(), P0.lane(0)])
-            .op(SETP | LESS_EQUAL, P0.all(), &[c(12).read(), v(0).read()])
-    };
-    let finish = |program: Program, result: Reg| {
-        program
-            .op(MOV, oc(0).all(), &[result.lane(0)])
-            .bare(RET, &[])
-            .bare(LABEL, &[label(1).read()])
-            .op(TEXLD | BIASED, r(3).all(), &[a(3).read(), s(3).read()])
-            .bare(IFC | GREATER, &[a(0).lane(0).negated(), r(4).lane(0)])
-            .op(
-                TEXLDD,
-                r(3).all(),
-                &[a(2).lane(0), s(1).read(), a(3).lane(0), a(2).lane(0)],
-            )
-            .bare(ENDIF, &[])
-            .bare(RET, &[])
-            .parse()
-    };
-    // The count, what a round writes, and the register the shader returns.
-    let repeat = |count: Reg, op: u32, target: Reg, result: Reg| {
-        let program = start()
-            .bare(REP, &[count.read()])
-            .op(
-                op,
-                target.all(),
-                &[r(3).read(), r(5).read()][..if op == ADD { 2 } else { 1 }],
-            )
-            .bare(BREAKP, &[P0.lane(0)])
-            .bare(ENDREP, &[]);
-        finish(program, result)
-    };
-    let mut inputs = Inputs::new(2);
-    inputs.set(12, [0.501_403_8, 0.036_132_813, 0.125_793_46, 2.0]);
-    inputs.set(27, [0.0, -0.0, 1.0, -1.0]);
-    inputs.ints[5] = [2, 0, 0, 0];
-    let variant = VariantKey {
-        depth_sampler_mask: 1 << 3,
-        flags: VariantFlags::POINT_SPRITE,
-        ..VariantKey::default()
-    };
-    let draw = |program: &DxsoProgram| {
-        let result = scene::compare_pixel(&mut Emitter::new(), program, variant, &inputs);
-        result.expect("AIR").map(|comparison| comparison.air)
-    };
-    let Some(expected) = draw(&finish(start(), r(3))) else {
-        return;
-    };
-    for (name, program) in [
-        ("a copy", repeat(int(4), MOV, r(0), r(0))),
-        ("a sum nobody reads", repeat(int(4), ADD, r(5), r(3))),
-        ("an uploaded count", repeat(int(5), ADD, r(5), r(3))),
-    ] {
-        assert!(draw(&program).as_ref() == Some(&expected), "{name}");
-    }
-}
-
-/// Three rounds that move the address register by constants it selects.
-///
-/// `count` is the counter of a round, a relative or a plain register.
-fn chasing(program: Program, count: Src) -> Program {
-    program
-        .op(
-            SETP | LESS_EQUAL,
-            P0.all(),
-            &[count, c(25).relative(a(0), 0)],
-        )
-        .op_if(
-            P0.swizzle([3, 1, 0, 1]),
-            MOVA,
-            a(0).write(0b0110),
-            &[c(24).relative(a(0), 2)],
-        )
-        .op(MOVA, a(0).write(0b1001), &[c(24).relative(a(0), 3)])
-}
-
-/// Metal unrolls such a loop, and then reads other constants.
-#[test]
-fn a_loop_that_moves_the_address_gives_what_its_rounds_give() {
-    let start = || {
-        let program = Program::vertex(2)
-            .declare(DeclUsage::Position, 0, v(0).all())
-            .declare(DeclUsage::Texcoord, 0, v(3).all())
-            .define_int(12, [3, -1, 1, 0]);
-        [(50, -1.0), (51, 0.0), (52, 1.0)]
-            .into_iter()
-            .fold(program, |program, (index, value)| {
-                program.define(index, [value; 4])
-            })
-            .op(MOV, r(1).all(), &[v(3).read()])
-            .op(MOV, r(2).all(), &[c(50).read()])
-    };
-    let finish = |program: Program| {
-        program
-            .op_if(P0.read(), MOV, r(1).all(), &[c(1).read()])
-            .op(MOV, raster(0).all(), &[v(0).read()])
-            .op(MOV, ot(3).all(), &[r(1).read()])
-            .op(MOV, ot(4).all(), &[a(0).read()])
-            .parse()
-    };
-    let rounds = (50..53).fold(start(), |program, count| chasing(program, c(count).read()));
-    let counted = start().bare(LOOP, &[AL.read(), int(12).read()]);
-    let counted = chasing(counted, AL.read()).bare(ENDLOOP, &[]);
-    let repeated = chasing(start().bare(REP, &[int(12).read()]), r(2).read())
-        .op(ADD, r(2).all(), &[r(2).read(), c(52).read()])
-        .bare(ENDREP, &[]);
-    let [rounds, counted, repeated] = [rounds, counted, repeated].map(finish);
-    for seed in 1..9_u8 {
-        let mut inputs = Inputs::new(seed.into());
-        for index in 16..40_u8 {
-            let number = f32::from(index + seed);
-            let row = [
-                number % 3.0 - 1.0,
-                1.75 - number % 4.0,
-                (number % 5.0).mul_add(0.5, -1.0),
-                0.6 - number % 2.0,
-            ];
-            inputs.set(index.into(), row);
-        }
-        let drawn = [&rounds, &counted, &repeated].map(|program| {
-            let result = scene::compare_vertex(&mut Emitter::new(), program, PLAIN, &inputs);
-            result.expect("AIR").map(|comparison| comparison.air)
-        });
-        let [Some(rounds), Some(counted), Some(repeated)] = drawn else {
-            return;
-        };
-        assert!(rounds == counted, "loop, seed {seed}");
-        assert!(rounds == repeated, "rep, seed {seed}");
     }
 }
 

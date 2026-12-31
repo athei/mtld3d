@@ -3,11 +3,12 @@
 //! Where D3D9 defines the result, the tests compare it with that number too.
 //! [`scene`] has the draws and [`program`] the bytecode.
 
-use program::{Program, Src, c, oc, v};
-
 use super::super::{
     AirError, Emitter, MAX_SIZE,
-    tests::scene::{self, Inputs, Pixels, is_close},
+    tests::{
+        program::{self, Program, Src, c, oc, v},
+        scene::{self, Inputs, Pixels, is_close},
+    },
 };
 use crate::dxso::{DeclUsage, DxsoProgram, VariantKey, VsSamplerKinds};
 
@@ -18,7 +19,6 @@ mod linkage;
 mod nesting;
 mod opcodes;
 mod products;
-mod program;
 mod refusals;
 mod registers;
 mod samples;

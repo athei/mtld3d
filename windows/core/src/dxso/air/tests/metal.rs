@@ -8,13 +8,12 @@ use std::{
 use objc2_foundation::{NSAutoreleasePool, NSString};
 use objc2_metal::{
     MTLClearColor, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue,
-    MTLCompareFunction, MTLCompileOptions, MTLCreateSystemDefaultDevice, MTLDepthClipMode,
-    MTLDepthStencilDescriptor, MTLDevice, MTLLanguageVersion, MTLLibrary, MTLLoadAction,
-    MTLMathMode, MTLOrigin, MTLPixelFormat, MTLPrimitiveType, MTLRegion, MTLRenderCommandEncoder,
-    MTLRenderPassDescriptor, MTLRenderPipelineDescriptor, MTLResourceOptions,
-    MTLSamplerAddressMode, MTLSamplerDescriptor, MTLSamplerMipFilter, MTLSize, MTLStorageMode,
-    MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureType, MTLTextureUsage,
-    MTLVertexDescriptor, MTLVertexFormat,
+    MTLCompareFunction, MTLCompileOptions, MTLDepthClipMode, MTLDepthStencilDescriptor, MTLDevice,
+    MTLLanguageVersion, MTLLibrary, MTLLoadAction, MTLMathMode, MTLOrigin, MTLPixelFormat,
+    MTLPrimitiveType, MTLRegion, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
+    MTLRenderPipelineDescriptor, MTLResourceOptions, MTLSamplerAddressMode, MTLSamplerDescriptor,
+    MTLSamplerMipFilter, MTLSize, MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor,
+    MTLTextureType, MTLTextureUsage, MTLVertexDescriptor, MTLVertexFormat,
 };
 
 use crate::dxso::{PS_ENTRY, VS_ENTRY};
@@ -95,7 +94,7 @@ pub struct Draw {
 /// Slots both stages have for samplers.
 const SAMPLERS: usize = 16;
 
-/// A test texture. All but the last tell their position by their texels.
+/// A test texture. All but the last two tell their position by their texels.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Image {
     /// `x`, `y`, 7 and the level.
@@ -108,6 +107,8 @@ pub enum Image {
     Depth,
     /// A 2D texture with another number from zero to one in every lane.
     Varied,
+    /// As [`Self::Varied`], with numbers from minus two to two.
+    Signed,
 }
 
 /// One level of one slice of a texture.
@@ -125,7 +126,7 @@ impl Image {
     /// Width, height and depth of the top level.
     const fn size(self) -> [usize; 3] {
         match self {
-            Self::Flat | Self::Depth | Self::Varied => [8, 4, 1],
+            Self::Flat | Self::Depth | Self::Varied | Self::Signed => [8, 4, 1],
             Self::Cube => [4, 4, 1],
             Self::Volume => [8, 4, 2],
         }
@@ -140,7 +141,7 @@ impl Image {
 
     fn describe(self, descriptor: &MTLTextureDescriptor) {
         descriptor.setTextureType(match self {
-            Self::Flat | Self::Depth | Self::Varied => MTLTextureType::Type2D,
+            Self::Flat | Self::Depth | Self::Varied | Self::Signed => MTLTextureType::Type2D,
             Self::Cube => MTLTextureType::TypeCube,
             Self::Volume => MTLTextureType::Type3D,
         });
@@ -179,6 +180,11 @@ impl Image {
         [0, 1, 2, 3].map(|lane| number((first + lane) * 149 % 509) / 509.0)
     }
 
+    /// The texel of [`Self::Signed`] at a place of a level.
+    pub fn signed_texel(place: [usize; 2], level: usize) -> [f32; 4] {
+        Self::varied_texel(place, level).map(|lane| lane.mul_add(4.0, -2.0))
+    }
+
     fn texels(self, level: usize, slice: usize) -> Vec<u8> {
         let [width, height, depth] = self.size().map(|side| (side >> level).max(1));
         let mut texels = Vec::new();
@@ -195,6 +201,10 @@ impl Image {
                         }
                         Self::Varied => {
                             texels.extend(Self::varied_texel([x, y], level));
+                            continue;
+                        }
+                        Self::Signed => {
+                            texels.extend(Self::signed_texel([x, y], level));
                             continue;
                         }
                     };
@@ -255,7 +265,7 @@ fn run(
 ) -> Option<Vec<Vec<[f32; 4]>>> {
     // SAFETY: the pool is made and, as the first local, dropped last on this thread.
     let _pool = unsafe { NSAutoreleasePool::new() };
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
+    let Some(device) = test_device!() else {
         eprintln!("no Metal device, skipping the pipeline");
         return None;
     };

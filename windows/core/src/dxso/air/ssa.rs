@@ -1393,6 +1393,7 @@ impl FunctionBuilder {
     ///
     /// With a `divisor`, a lane too, it is that of the quotient. No other
     /// code shares the records, so they go away with the last use of the result.
+    /// That of a constant is zero.
     pub fn slope(
         &mut self,
         axis: Intrinsic,
@@ -1408,6 +1409,8 @@ impl FunctionBuilder {
                 FloatOp::Div as u16,
                 [value.0, divisor.0, NONE, NONE],
             ));
+        } else if let Some(slope) = self.fold_call(axis, &[value]) {
+            return self.f32(slope);
         }
         self.push(Inst::with(
             Op::Call,
@@ -1975,6 +1978,8 @@ impl FunctionBuilder {
             // Zero times anything is zero, as in `fmul`.
             Intrinsic::Fma | Intrinsic::MulAdd if a == 0.0 || b == 0.0 => Some(c),
             Intrinsic::Fma | Intrinsic::MulAdd => Some(a.mul_add(b, c)),
+            // Metal can read the number of a neighbour that never loads it.
+            Intrinsic::Dfdx | Intrinsic::Dfdy => Some(0.0),
             _ => None,
         }
     }

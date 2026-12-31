@@ -600,9 +600,11 @@ is in [`CONFORMANCE.md`](../unix/conformance/CONFORMANCE.md#kept-divergences).
 - A sample or a derivative that only some pixels of a quad run can use a wrong
   level or slope, because Metal leaves derivatives undefined there. With
   `shader.language = air`, `dsx`, `dsy` and unbiased 2D samples of an input
-  are exact; samples with a bias, of a cube or a volume, or at a computed
-  coordinate are not. To take those ahead of the branch would cost what the
-  branch saves.
+  are exact, except of `vPos` in a target scaled by `render.scale` and of the
+  depth in its last lanes. Samples with a bias, be it the instruction's or
+  the sampler's `D3DSAMP_MIPMAPLODBIAS`, of a cube or a volume, or at a
+  computed coordinate are not. To take those ahead of the branch would cost
+  what the branch saves.
 - A draw whose shader library or render pipeline is still building is left
   out of its frame when everything it depends on is rebuilt every frame
   (targets, the back buffer included, and depth or stencil planes cleared

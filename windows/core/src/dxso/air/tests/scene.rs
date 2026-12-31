@@ -187,6 +187,8 @@ pub struct Inputs {
     pub clip: [[f32; 4]; 6],
     /// Half a pixel, the depth clamp, the scale of the target and the depth bias.
     pub fixup: [f32; 5],
+    /// What a pixel shader reads from a 2D texture without a comparison.
+    pub image: Image,
     /// The attributes of a vertex shader, or what the varyings of a pixel shader come from.
     pub attributes: Vec<f32>,
     /// Per stage of model 1: the bump matrix, then luminance scale and offset.
@@ -222,6 +224,7 @@ impl Inputs {
             position_scale: [1.5, 2.25],
             point: [11.0, 8.0, 16.0, 0.0],
             clip: std::array::from_fn(|_| random.row()),
+            image: Image::Varied,
             attributes: (0..POINTS * VERTEX_FLOATS)
                 .map(|_| random.operand())
                 .collect(),
@@ -235,6 +238,24 @@ impl Inputs {
             inverse_view: std::array::from_fn(|_| random.row()),
             fixup: [0.01, -0.02, 1.0, 1.25, 0.03],
         }
+    }
+
+    /// As [`Self::new`], with a point of its own for every vertex.
+    pub fn points(seed: u64) -> Self {
+        let mut inputs = Self::new(seed);
+        inputs.point = [8.0, 8.0, 8.0, 0.0];
+        let vertices = inputs.attributes.chunks_mut(VERTEX_FLOATS);
+        for (number, vertex) in (0..256_u16).zip(vertices) {
+            let [x, y] = [number % 16, number / 16].map(|at| (f32::from(at) + 0.5) / 8.0 - 1.0);
+            vertex[..4].copy_from_slice(&[x, y, 0.5, 1.0]);
+        }
+        inputs
+    }
+
+    /// The first sixteen attributes of every vertex.
+    pub fn vertices(&self) -> impl Iterator<Item = &[[f32; 4]]> {
+        let vertices = self.attributes.chunks(VERTEX_FLOATS);
+        vertices.map(|vertex| vertex.as_chunks().0)
     }
 
     /// Set a float constant.
@@ -571,7 +592,10 @@ fn compare_pixel_sources(
     let is_point = variant.flags.contains(VariantFlags::POINT_SPRITE);
     let textures = (0..16).map(|slot| {
         if variant.depth_sampler_mask & (1 << slot) == 0 {
-            image(bound_sampler_type(variant, slot))
+            match image(bound_sampler_type(variant, slot)) {
+                Image::Varied => inputs.image,
+                other => other,
+            }
         } else {
             Image::Depth
         }
@@ -633,6 +657,49 @@ pub fn draw_vertex(
     inputs: &Inputs,
 ) -> Option<Pixels> {
     draw_vertices(vertex, twin, kinds, true, inputs)
+}
+
+/// The first texture coordinates a vertex shader returns for each vertex of [`Inputs::points`].
+///
+/// The outer list has one entry per coordinate. `None` without a Metal device.
+pub fn coordinates(
+    program: &DxsoProgram,
+    inputs: &Inputs,
+    count: usize,
+) -> Option<Vec<Vec<[f32; 4]>>> {
+    let kinds = VsSamplerKinds::default();
+    let mut emitter = Emitter::new();
+    let module = emitter.vertex(program, u16::MAX, 0, kinds).expect("AIR");
+    let twin = emit_vs_programmable_with(program, u16::MAX, 0, kinds).expect("MSL");
+    coordinates_of(&Source::Air(module.bytes()), &twin, inputs, count)
+}
+
+/// As [`coordinates`], for a vertex stage that returns the varyings of `twin`.
+pub fn coordinates_of(
+    vertex: &Source<'_>,
+    twin: &str,
+    inputs: &Inputs,
+    count: usize,
+) -> Option<Vec<Vec<[f32; 4]>>> {
+    /// Points along each side of the target, and pixels along each side of a point.
+    const SIDE: usize = 16;
+    const SIZE: usize = POINT_FIELD / SIDE;
+    let pixels = draw_vertex(vertex, twin, VsSamplerKinds::default(), inputs)?;
+    let members = varyings(twin);
+    let shown = members.iter().filter(|(member, _)| *member != "point_size");
+    let shown: Vec<_> = shown.map(|(member, _)| *member).collect();
+    let results = (0..count).map(|index| {
+        let coordinate = format!("texcoord{index}");
+        let at = shown.iter().position(|member| *member == coordinate);
+        let at = at.expect("the twin returns the coordinate");
+        let vertices = (0..SIDE * SIDE).map(|number| {
+            // The first vertex is at the bottom left.
+            let line = (SIDE - 1 - number / SIDE) * SIZE + SIZE / 2;
+            pixels[at % COLORS][line * POINT_FIELD + number % SIDE * SIZE + at / COLORS]
+        });
+        vertices.collect()
+    });
+    Some(results.collect())
 }
 
 fn draw_vertices(

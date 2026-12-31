@@ -118,8 +118,8 @@ fn wait_for_drawables(
 /// size the presenter measured.
 #[test]
 fn a_resize_while_the_show_thread_waits_leaves_present_on_its_pace() {
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let (record, queue) = record_on(&device);
@@ -188,8 +188,8 @@ fn a_resize_while_the_show_thread_waits_leaves_present_on_its_pace() {
 /// The show thread sizes the drawable to the frame's slot before it asks for one.
 #[test]
 fn the_show_thread_sizes_the_drawable_to_the_slot() {
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let (record, queue) = record_on(&device);

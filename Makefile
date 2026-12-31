@@ -837,7 +837,8 @@ NOTPROTON_STAGE := $(CURDIR)/windows/target/bundle-notproton
 	clean-isolated clean-isolated-orphans \
 	configure-test-prefix configure-test-prefix-locked configure-test-prefix-session \
 	configure-test-prefix-boot \
-	hybrid-winebuild-check test test-unit test-unit-random test-e2e-i686 test-e2e-x86_64 test-e2e-arm64 \
+	hybrid-winebuild-check test test-unit test-unit-random test-unit-faults \
+	test-e2e-i686 test-e2e-x86_64 test-e2e-arm64 \
 	test-e2e-native-d3d \
 	bench bench-ab bench-compare bench-shape clean-bench-ab bench-host bench-host-build \
 	clock-measure clock-measure-ab clock-measure-report test-clock-measure test-notproton \
@@ -1842,6 +1843,13 @@ test-unit:
 # failing seed is printed with the call that repeats it on any day.
 test-unit-random:
 	cd windows && cargo +$(RUST_STABLE) nextest run -p mtld3d-core --features mtld3d-core/disk-cache --target $(UNIX_NATIVE_TARGET) --run-ignored only --no-fail-fast fresh_random
+
+# Which faults of Metal that the AIR emitter works around this machine has, a
+# `VERDICT <row>: fixed` or `VERDICT <row>: FAULT` line each and their number
+# in a last `VERDICTS <count>`, which air-weekly.yml compares. Ignored in
+# `test-unit`, since it depends on macOS and the GPU; a fault fails nothing.
+test-unit-faults:
+	cd windows && cargo +$(RUST_STABLE) nextest run -p mtld3d-core --features mtld3d-core/disk-cache --target $(UNIX_NATIVE_TARGET) --run-ignored only --no-capture metal_has_its_faults
 
 # The e2e suite, one leg per build a game loads from WINE_SDK, each named
 # after its test binaries: the i686 binaries against the i686 build

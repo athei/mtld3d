@@ -835,15 +835,21 @@ touches the render or shader-emission path.
 image exposes to Metal and whether the pinned Wine boots a prefix there; run
 it on an image before moving the legs to it.
 
+It also prints which faults of Metal's shader compiler that the AIR emitter
+works around are still there, as `make test-unit-faults` does on your machine:
+a `VERDICT <row>: fixed` or `VERDICT <row>: FAULT` line per fault. The rows are
+in `windows/core/src/dxso/air/tests/workarounds.rs`. `make test-unit` draws the
+same shaders and fails when a workaround breaks. A new workaround in the AIR
+emitter comes with a row there. One whose row says `fixed` on every macOS
+mtld3d supports can go.
+
 `.github/workflows/air-weekly.yml` runs once a week and by hand, on macOS 26
-and macOS 27: random shaders with the seeds of the day (`make
-test-unit-random`), the faults of Apple's shader compiler the AIR emitter works
-around (`make test-unit-faults`), and on macOS 26 the unit tests. It gates no
-pull request. GitHub emails a failed scheduled run to whoever last edited its
-cron line. A random failure prints its seed and the call that repeats it.
-Repeat that call: a re-run of the job on a later day draws other seeds. A fault
-Apple fixed shows as a notice on the run, and its workaround stays while a
-supported macOS still has the fault.
+and macOS 27: those faults, random shaders with the seeds of the day (`make
+test-unit-random`), and on macOS 26 the unit tests. It gates no pull request.
+GitHub emails a failed scheduled run to whoever last edited its cron line. A
+random failure prints its seed and the call that repeats it. Repeat that call:
+a re-run of the job on a later day draws other seeds. A fault Apple fixed shows
+as a notice on the run.
 
 The end-to-end legs run the Makefile's four tests at a time in CI, as they do
 locally. The probe workflow's `Paravirtual: concurrent device creation` rows

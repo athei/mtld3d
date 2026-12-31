@@ -79,9 +79,9 @@ fn state_with(inner: Inner) -> Arc<PresentState> {
 /// a crash at thread start.
 #[test]
 fn a_record_keeps_the_queue_alive_for_its_thread() {
-    use objc2_metal::{MTLCreateSystemDefaultDevice, MTLDevice};
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    use objc2_metal::MTLDevice;
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let queue = device

@@ -17,7 +17,7 @@ use std::{
     time::Instant,
 };
 
-use objc2_metal::{MTLCreateSystemDefaultDevice, MTLDevice, MTLRenderPipelineDescriptor};
+use objc2_metal::{MTLDevice, MTLRenderPipelineDescriptor};
 use rustc_hash::FxHashMap;
 
 use super::{
@@ -165,7 +165,7 @@ pub fn remove(work: &Path, identifier: &str) -> io::Result<()> {
 
 /// Answer the requests on standard input until it ends.
 pub fn serve() -> Result<(), String> {
-    let device = MTLCreateSystemDefaultDevice().ok_or("no Metal device")?;
+    let device = test_device!().ok_or("no Metal device")?;
     let set_stage = metal::loader()?;
     let plain_vertex = Source::Msl(scene::feeding_vertex_stage(PLAIN_VARYINGS, 1));
     let plain_pixel = |colors| Source::Msl(scene::plain_pixel_stage(colors));
