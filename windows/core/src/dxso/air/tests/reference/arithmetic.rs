@@ -4,7 +4,10 @@
 //! it leaves a result to the hardware, the comment at the place says what the
 //! project chose and why.
 
-use super::number::{Number, Row, Truth, ZERO_ROW, dot_by, xyz};
+use super::{
+    exceptions,
+    number::{Number, Row, Truth, ZERO_ROW, dot_by, xyz},
+};
 use crate::dxso::{CmpFunc, opcode::Opcode};
 
 /// What `rcp` and `rsq` give for zero, and what a power that is too large gives.
@@ -44,6 +47,8 @@ bitflags::bitflags! {
         /// So says the reference of D3D9. Drivers may keep the lane instead,
         /// which is what the interpreter expects without this.
         const LARGEST_LENGTH = 1 << 2;
+        /// What `exceptions` names is open, for draws of the devices of Microsoft.
+        const EXCEPTIONS = 1 << 3;
     }
 }
 
@@ -52,6 +57,15 @@ bitflags::bitflags! {
 /// `None` for an opcode that is none of these. The operands are complete:
 /// swizzled and modified, with the rows of a matrix one after the other.
 pub fn compute(opcode: Opcode, sources: &[Row], rules: Rules) -> Option<Row> {
+    let result = by_the_text(opcode, sources, rules)?;
+    Some(if rules.options.contains(Options::EXCEPTIONS) {
+        exceptions::numbers(opcode, sources, result)
+    } else {
+        result
+    })
+}
+
+fn by_the_text(opcode: Opcode, sources: &[Row], rules: Rules) -> Option<Row> {
     let keeps_zero = rules.options.contains(Options::KEEPS_ZERO);
     let row = |index: usize| sources[index];
     let each = |function: &dyn Fn([Number; 3]) -> Number| -> Row {

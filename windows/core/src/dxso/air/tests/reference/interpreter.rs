@@ -16,6 +16,7 @@ use stages::Stages;
 use super::{
     super::image::Image,
     arithmetic::{self, Options, Rules, compute, integers, matrix_rows},
+    exceptions,
     number::{Number, Row, Truth, ZERO_ROW},
     textures::{Level, Quad, Slot},
 };
@@ -593,6 +594,10 @@ impl<'a> Machine<'a> {
 
     fn result(&self, index: usize, instruction: &Instruction, live: Mask) -> Row {
         let opcode = instruction.opcode;
+        let has_exceptions = self.rules.options.contains(Options::EXCEPTIONS);
+        if has_exceptions && exceptions::opens(instruction, self.rules) {
+            return [Number::UNKNOWN; 4];
+        }
         if self.threads[index].stages.is_some() && stages::is_addressing(opcode) {
             return self.address(index, instruction, live);
         }

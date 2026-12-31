@@ -34,6 +34,7 @@ use crate::dxso::{
 mod arithmetic;
 mod differences;
 mod epilogue;
+mod exceptions;
 mod fixed;
 mod generator;
 mod interpreter;
