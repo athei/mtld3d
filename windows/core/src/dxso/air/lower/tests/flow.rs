@@ -3,6 +3,8 @@
 //! The pixel shaders of [`run`] return `r0` and `v0`. The tests compute what
 //! D3D9 gives for every pixel from its `v0`.
 
+use std::array;
+
 use super::{
     program::{
         ADD, AL, BREAK, BREAKC, BREAKP, CALL, CALLNZ, DSX, ELSE, ENDIF, ENDLOOP, ENDREP, EQUAL,
@@ -199,6 +201,31 @@ fn a_predicate_chooses_a_side() {
         let at = usize::try_from(lane).expect("a lane");
         run("if p0", &program, &inputs(), 0b11, |input| {
             chosen((input[at] > 0.0) == (modifier == 0))
+        });
+    }
+}
+
+#[test]
+fn a_comparison_under_a_predicate_leaves_the_other_lanes() {
+    for modifier in [0, NOT] {
+        let gate = P0.read().modifier(modifier);
+        let program = start()
+            .op(SETP | GREATER, P0.all(), &[v(0).read(), c(0).read()])
+            .op_if(gate, SETP | GREATER, P0.all(), &[v(0).read(), c(3).read()])
+            .op(MOV, r(0).all(), &[c(0).read()])
+            .op_if(P0.read(), MOV, r(0).all(), &[c(1).read()]);
+        run("setp under p0", &program, &inputs(), 0b11, |input| {
+            let above = |bounds: [f32; 4]| array::from_fn(|lane| input[lane] > bounds[lane]);
+            let [first, second]: [[bool; 4]; 2] = [[0.0; 4], SKIPPED].map(above);
+            let lanes = array::from_fn(|lane| {
+                let is_second = first[lane] == (modifier == 0);
+                if is_second { second[lane] } else { first[lane] }
+            });
+            let is_kept = lanes != second;
+            (
+                u32::from(is_kept),
+                lanes.map(|is_set| f32::from(u8::from(is_set))),
+            )
         });
     }
 }
