@@ -595,6 +595,9 @@ is in [`CONFORMANCE.md`](../unix/conformance/CONFORMANCE.md#kept-divergences).
   the view axis at every vertex only with `shader.language = air`. The MSL
   shaders reflect the direction from the eye to the vertex. No knob beyond that
   key.
+- The normal of a blended vertex goes through the 3x3 block of each matrix,
+  where D3D9 takes the inverse transpose of each. The two differ for a matrix
+  that scales or skews. No knob.
 - A `D3DSAMP_BORDERCOLOR` other than transparent black, opaque black or
   opaque white reads as opaque black under `D3DTADDRESS_BORDER`; D3D9
   returns the colour the game set. No knob.

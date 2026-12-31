@@ -1699,8 +1699,9 @@ fn emit_point_size(out: &mut String, vs: &FfVsKey, scale: bool) {
 ///   pos_view = Σ_{i=0..K-1} w[i] · M[idx[i]] · pos + (1 − Σ w[i]) · M[idx[K-1]] · pos
 /// ```
 ///
-/// Normal uses the top-3x3 of the same per-bone matrix (no inverse-
-/// transpose — matches D3D9 spec).
+/// Normal uses the top-3x3 of the same per-bone matrix. D3D9 takes the
+/// inverse transpose of each, which is the same for a rotation and costs GPU
+/// time in every blended vertex.
 ///
 /// Index source:
 /// - Indexed mode (`vertex_blend_indexed = true`): `idx[i] = in.blend_indices[i]`,

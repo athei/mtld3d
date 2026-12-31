@@ -382,6 +382,13 @@ record. A knob, where one makes sense, is named with its default.
   reflection of `(0, 0, 1)`, and so do the AIR shaders. The MSL shaders reflect
   the direction to the vertex, as with a local viewer, which is the default and
   what `test_generated_texcoords` draws.
+- **A blended normal goes through the matrices, not their inverses.** WARP and
+  the reference rasterizer transform the normal of a blended vertex by the
+  inverse transpose of each world matrix times the view, by the weights, and
+  leave it as it is for a matrix without an inverse. Both shader languages
+  multiply it with the 3x3 block of each matrix, which is the same for a
+  rotation. In the shader the inverses of 4x4 matrices add 8 % to the GPU time
+  of a lit vertex stage with two matrices, 12 % with three and 16 % with four.
 - **`IDirect3DTexture9::LockRect` serves a level of a DEFAULT-pool 2D texture
   created without `D3DUSAGE_DYNAMIC`**, which D3D9 rejects. The surface entry
   point, cube and volume locks still reject it. A game that streams into such

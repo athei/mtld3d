@@ -165,6 +165,9 @@ impl Vertex<'_> {
     }
 
     /// The normal through the upper 3x3 blocks of the matrices of the vertex.
+    ///
+    /// D3D9 takes the inverse transpose of each, which is the same for a
+    /// rotation and costs GPU time in every blended vertex.
     fn blended_normal(&mut self, normal: &Vector) -> Vector {
         let mut sum = [self.builder.f32(0.0); 3];
         for bone in 0..self.key.vertex_blend_count {
