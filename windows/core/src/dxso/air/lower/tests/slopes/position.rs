@@ -35,9 +35,9 @@ fn the_position_in_a_scaled_target_has_no_constant_slope() {
 /// A triangle has one face, so `vFace` has no slope, and it is not taken for `vPos`.
 #[test]
 fn the_face_has_no_slope() {
-    let start = || start().declare_raster(VFACE);
+    let start = || start().declare_raster(VPOS).declare_raster(VFACE);
     for opcode in [DSX, DSY] {
-        let program = shader(start(), UNEVEN[0].1, opcode, VFACE.read());
+        let program = shader(start(), UNEVEN[0].1, opcode, VFACE.lane(0));
         assert!(gradients(&program, targets()) > 0, "taken ahead");
         let program = shader(start(), EVEN[1].1, opcode, VFACE.read()).parse();
         let pixels = draw("vFace", &program, &inputs(1));
