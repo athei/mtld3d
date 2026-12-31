@@ -840,6 +840,17 @@ same shaders and fails when a workaround breaks. A new workaround in the AIR
 emitter comes with a row there. One whose row says `fixed` on every macOS
 mtld3d supports can go.
 
+`.github/workflows/air-windows.yml` holds what the AIR tests expect against
+Microsoft's D3D9 devices, WARP and the reference rasterizer, on a Windows
+runner. It runs for changes under `windows/core/src/dxso/` and of what else the
+tests build from. Do not make it a required check: a pull request outside those
+paths never gets one. A test fails there when both devices agree with each other
+and not with it. Decide by Microsoft's documentation who is right: correct the
+test or the interpreter in `air/tests/reference/`, or name the case in
+`air/tests/reference/exceptions.rs` with the reason. The run's summary lists the
+shaders the devices did not draw. The tests left out are in the `direct3d`
+profile of `windows/.config/nextest.toml`.
+
 The end-to-end legs run the Makefile's four tests at a time in CI, as they do
 locally. The probe workflow's `Paravirtual: concurrent device creation` rows
 are the evidence that the runner's GPU creates devices concurrently; when a

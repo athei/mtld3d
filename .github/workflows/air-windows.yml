@@ -1,0 +1,90 @@
+name: air-windows
+
+# Holds what the tests of the AIR shader emitter expect of D3D9 against
+# Microsoft's own devices: a Windows runner has WARP, which answers as the
+# hardware device, and the reference rasterizer. The tests draw their bytecode
+# there instead of the AIR they make of it on macOS. That covers the
+# interpreter of D3D9 the emitter is judged by, the random shaders, the shaders
+# written by hand and those of the workarounds.
+#
+# A test fails where both devices agree with each other and not with it. Where
+# they differ, or where the project decided otherwise, `reference/exceptions.rs`
+# names the case. The devices come with Windows: nothing of them is downloaded
+# or kept. An image without the reference rasterizer gets a warning, and the
+# run says only whether WARP takes the shaders.
+#
+# This must not become a required check. It runs only for changes of the paths
+# below, and a pull request without one would wait for it forever.
+on:
+  pull_request:
+    paths: &paths
+      - .github/workflows/air-windows.yml
+      - windows/.cargo/config.toml
+      - windows/.config/nextest.toml
+      - windows/Cargo.lock
+      - windows/core/Cargo.toml
+      - windows/core/src/dxso.rs
+      - windows/core/src/dxso/**
+      - windows/types/**
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: air-windows-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_INCREMENTAL: 0
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  direct3d:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      # The versions ci.yml pins, so a red run is about the change and not about
+      # a new toolchain.
+      - name: Read the pins of ci.yml
+        run: |
+          for name in RUST_STABLE NEXTEST_VERSION; do
+            pin=$(sed -n -e "s/^  $name: *//p" .github/workflows/ci.yml)
+            if [ "$(printf '%s\n' "$pin" | grep -c .)" -ne 1 ]; then
+              echo "::error::ci.yml's $name pin no longer matches this workflow's pattern"
+              exit 1
+            fi
+            echo "$name=$pin" >> "$GITHUB_ENV"
+          done
+      # The Makefile sets up macOS alone. The linker is the `lld-link` of the image.
+      - name: Toolchain and nextest
+        run: |
+          rustup toolchain install "$RUST_STABLE" --profile minimal --target x86_64-pc-windows-msvc
+          curl -fsSL "https://get.nexte.st/$NEXTEST_VERSION/windows-tar" | tar xzf - -C ~/.cargo/bin
+      - name: Build
+        working-directory: windows
+        run: cargo "+$RUST_STABLE" nextest run --no-run -p mtld3d-core --lib --target x86_64-pc-windows-msvc
+      - name: Draw
+        working-directory: windows
+        run: cargo "+$RUST_STABLE" nextest run --profile direct3d -p mtld3d-core --lib --target x86_64-pc-windows-msvc
+      # One line per reason, without the number of the instruction.
+      - name: What was not drawn
+        if: ${{ !cancelled() }}
+        run: |
+          results=windows/target/nextest/direct3d/results.xml
+          grep -m1 -o '::warning::.*' "$results" || true
+          {
+            echo '### Shaders the devices did not draw'
+            echo '```'
+            grep -oE 'NOT (DRAWN|MEASURED): .*' "$results" |
+              sed -E 's/instruction -?[0-9]+: //g' | sort | uniq -c | sort -rn | cut -c1-200 | sed -n 1,60p
+            echo '```'
+            echo "$(grep -c 'NOT JUDGED: ' "$results") draws of the tests were not judged at all."
+          } >> "$GITHUB_STEP_SUMMARY"
