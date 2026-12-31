@@ -339,6 +339,12 @@ fn random_shaders_of_ps_3_0() {
     check_quick(Profile::Ps3);
 }
 
+/// A sample of an input in a branch whose texel shows the level of the whole quad.
+#[test]
+fn a_random_sample_in_a_branch() {
+    check(Profile::Ps3, 86..87);
+}
+
 /// The tests of the long run: four parts of the seeds of each profile.
 macro_rules! long_run {
     ($($name:ident: $profile:ident;)+) => {$(

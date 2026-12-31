@@ -15,6 +15,7 @@ use super::super::{
 };
 use crate::dxso::{DeclUsage, DxsoProgram, VariantKey, VsSamplerKinds};
 
+mod branches;
 #[cfg(target_os = "macos")]
 mod centroid;
 #[cfg(target_os = "macos")]
