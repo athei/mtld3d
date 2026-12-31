@@ -446,7 +446,7 @@ fn fixed_function_records_are_tagged_and_keyed_by_content() {
 #[test]
 fn every_variant_field_reaches_the_compared_words() {
     let base = VariantKey::default();
-    let changed: [VariantKey; 15] = [
+    let changed: [VariantKey; 17] = [
         VariantKey {
             alpha_func: 1,
             ..base
@@ -501,6 +501,14 @@ fn every_variant_field_reaches_the_compared_words() {
         },
         VariantKey {
             sample_mask: 0x80,
+            ..base
+        },
+        VariantKey {
+            flags: VariantFlags::VERTEX_FOG,
+            ..base
+        },
+        VariantKey {
+            flags: VariantFlags::MULTISAMPLED,
             ..base
         },
         VariantKey {

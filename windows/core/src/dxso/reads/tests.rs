@@ -636,10 +636,11 @@ fn flag_states(flag: VariantFlags, ps: &DxsoProgram, base: VariantKey) -> Option
 /// The default key and one field or flag moved at a time. Each is a key
 /// `emit_draw` can hold before it narrows: the fields keep the invariants
 /// their builders hold. `alpha_func` takes the values `FfState::variant_key`
-/// produces, the table-fog source moves only with table fog, `linked_input_mask` sets only bits of the shader's extra
-/// inputs, `point_filter_mask` only declared slots, and `sample_mask` and
-/// the linear colour bits only with their flag. A projected stage is also
-/// tried bound to a cube, a volume and a depth texture.
+/// produces, the table-fog source moves only with table fog,
+/// `linked_input_mask` sets only bits of the shader's extra inputs,
+/// `point_filter_mask` only declared slots, and `sample_mask` and the linear
+/// colour bits only with their flag. A projected stage is also tried bound to
+/// a cube, a volume and a depth texture.
 fn draw_states(ps: &DxsoProgram) -> Vec<VariantKey> {
     let base = VariantKey::DEFAULT;
     let declared = ProgramReads::of(ps).sampler_mask();

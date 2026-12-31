@@ -1530,8 +1530,9 @@ impl FfState {
 
     /// `VariantKey` derived from current render states (alpha test + fog).
     ///
-    /// Callers pass `has_rhw` so XYZRHW pipelines get no `VERTEX_FOG` (D3D9
-    /// bypasses vertex fog for pre-transformed geometry) matching the VS key.
+    /// Callers pass `has_rhw` as they do for the VS key: XYZRHW geometry
+    /// ignores the vertex fog mode and brings its own fog factor, so it gets
+    /// `VERTEX_FOG` whenever fog is on without a table mode.
     /// SM3 pixel shaders disable `automatic_fog`, canonicalizing all fog
     /// fields before shader and pipeline cache lookup.
     #[must_use]

@@ -16659,7 +16659,7 @@ extern "system" fn device_set_vertex_declaration(this: *mut c_void, decl: *mut c
         // Pre-transformed (POSITIONT) declarations bypass a bound VS, and
         // `cached_ff_vs_layout` (which `ff_aware_mask` consults) lags until
         // the next snapshot — when RHW-ness may flip, dirty the FF VS consts
-        // (xyzrhw viewport row) and the variant (`fog_mode` keys on RHW)
+        // (xyzrhw viewport row) and the variant (`VERTEX_FOG` depends on RHW)
         // unconditionally.
         let new_rhw = !new.is_null()
             // SAFETY: non-null checked; the slot adopted a ref above.
@@ -16764,7 +16764,7 @@ extern "system" fn device_set_fvf(this: *mut c_void, fvf: u32) -> i32 {
         // XYZRHW bypasses a bound VS, and `cached_ff_vs_layout` (which
         // `ff_aware_mask` consults) lags until the next snapshot — when
         // RHW-ness may flip, dirty the FF VS consts (xyzrhw viewport row)
-        // and the variant (`fog_mode` keys on RHW) unconditionally.
+        // and the variant (`VERTEX_FOG` depends on RHW) unconditionally.
         let new_rhw = (fvf & mtld3d_types::D3DFVF_POSITION_MASK) == mtld3d_types::D3DFVF_XYZRHW;
         if new_rhw || dev.cached_ff_vs_layout.has_rhw() {
             mask |= SnapshotDirty::VS_CONST | SnapshotDirty::VARIANT;
