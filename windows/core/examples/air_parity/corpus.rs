@@ -132,6 +132,7 @@ impl Shader {
                 let opcodes = program.parsed.instructions.iter().map(|inst| inst.opcode);
                 differences::split_logarithms(&source, opcodes)
             }
+            Recipe::FixedVertex(key) => differences::change_vertices(&source, key.far_reflection()),
             Recipe::FixedPixel { .. } => differences::change_stages(&source),
             _ => source,
         }

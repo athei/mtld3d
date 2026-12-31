@@ -251,7 +251,7 @@ fn a_tiny_matrix_has_an_inverse_down_to_a_limit() {
     }
 }
 
-/// A matrix without an inverse leaves the normal as it is; the twin multiplies with the matrix.
+/// A matrix without an inverse leaves the normal as it is.
 #[test]
 fn a_singular_matrix_leaves_the_normal() {
     let mut inputs = vertex_at([0.0; 3]);
@@ -264,11 +264,12 @@ fn a_singular_matrix_leaves_the_normal() {
         (has_normal, 1.0),
         (has_normal | FfVsFlags::NORMALIZE_NORMALS, 3.0),
     ] {
-        let Some(vertex) = Vertex::of(&showing(EYE_NORMAL, flags), &inputs) else {
+        let name = format!("{flags:?}");
+        let Some(vertex) = vertex(&name, &showing(EYE_NORMAL, flags), &inputs) else {
             return;
         };
         let expected = [1.0 / length, 2.0 / length, 2.0 / length, 0.0];
-        assert_close(&format!("{flags:?}"), vertex.get("texcoord0"), expected);
+        assert_close(&name, vertex.get("texcoord0"), expected);
     }
 }
 

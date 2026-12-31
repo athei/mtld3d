@@ -96,8 +96,7 @@ fn each_generated_coordinate_comes_from_eye_space() {
 
 /// Without a local viewer the reflected direction is (0, 0, 1) wherever the vertex is.
 ///
-/// The normal is (0.6, -0.5, 0.4), so R is (-0.48, 0.4, 0.68). The twin
-/// reflects the direction from the eye.
+/// The normal is (0.6, -0.5, 0.4), so R is (-0.48, 0.4, 0.68).
 #[test]
 fn a_far_viewer_reflects_the_view_axis() {
     let reflection = [-0.48, 0.4, 0.68_f32];
@@ -111,16 +110,16 @@ fn a_far_viewer_reflects_the_view_axis() {
         key.tex_coord_count = 2;
         key.tci[0] = tci_entry(EYE_REFLECTION, 0);
         key.tci[1] = tci_entry(SPHERE_MAP, 0);
-        let Some(vertex) = Vertex::of(&key, &inputs) else {
+        let name = format!("{position:?}");
+        let Some(vertex) = vertex(&name, &key, &inputs) else {
             return;
         };
-        let name = format!("{position:?}");
         assert_close(&name, vertex.get("texcoord0"), [x, y, z, 0.0]);
         assert_close(&name, vertex.get("texcoord1"), sphere);
     }
 }
 
-/// A reflection along the view axis lies at the centre of a sphere map; the twin has no number.
+/// A reflection along the view axis lies at the centre of a sphere map.
 #[test]
 fn a_sphere_map_has_a_centre() {
     let mut inputs = vertex_at([0.0, 0.0, 4.0]);
@@ -132,10 +131,10 @@ fn a_sphere_map_has_a_centre() {
             key.tci[0] = tci_entry(SPHERE_MAP, 0);
             key.tci[1] = tci_entry(EYE_REFLECTION, 0);
             inputs.set_attribute(NORMAL, normal.unwrap_or_default());
-            let Some(vertex) = Vertex::of(&key, &inputs) else {
+            let name = format!("{flags:?}, {normal:?}");
+            let Some(vertex) = vertex(&name, &key, &inputs) else {
                 return;
             };
-            let name = format!("{flags:?}, {normal:?}");
             assert_close(&name, vertex.get("texcoord0"), [0.5, 0.5, 0.0, 0.0]);
             assert_close(&name, vertex.get("texcoord1"), [0.0, 0.0, 1.0, 0.0]);
         }
@@ -145,7 +144,6 @@ fn a_sphere_map_has_a_centre() {
 /// A sphere map gives a set of two lanes, so the third row of the matrix moves it.
 ///
 /// Element `ij` of the matrix, counted from one, is `10 i + j`.
-/// The twin transforms a set of three lanes, whose fourth row moves it.
 #[test]
 fn a_sphere_map_is_transformed_as_two_lanes() {
     let mut inputs = vertex_at([3.0, 0.0, 4.0]);
@@ -181,10 +179,10 @@ fn a_sphere_map_is_transformed_as_two_lanes() {
             key.tex_coord_count = 1;
             key.tci[0] = tci_entry(SPHERE_MAP, 0);
             key.tt_flags[0] = count | projected;
-            let Some(vertex) = Vertex::of(&key, &inputs) else {
+            let name = format!("flags {:#x}", key.tt_flags[0]);
+            let Some(vertex) = vertex(&name, &key, &inputs) else {
                 return;
             };
-            let name = format!("flags {:#x}", key.tt_flags[0]);
             assert_close(&name, vertex.get("texcoord0"), expected);
         }
     }
