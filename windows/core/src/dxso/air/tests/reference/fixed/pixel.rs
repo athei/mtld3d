@@ -20,7 +20,7 @@ use mtld3d_types::{
 
 use super::{
     super::{
-        super::metal::Image,
+        super::image::Image,
         epilogue::{encoded, fog_at, fogged, passes},
         number::{Number, Row, Truth, ZERO_ROW, dot, each, row, xyz},
         textures::{Level, Reading, Slot},

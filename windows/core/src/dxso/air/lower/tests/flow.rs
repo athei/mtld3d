@@ -17,7 +17,7 @@ use crate::dxso::{
     air::{
         Intrinsic, Ty,
         ssa::Op,
-        tests::{disassembly::Module, metal::CLEAR},
+        tests::{disassembly::Module, image::CLEAR},
     },
 };
 

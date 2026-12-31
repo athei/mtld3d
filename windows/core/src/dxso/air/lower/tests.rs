@@ -7,7 +7,7 @@
 use super::super::{
     AirError, Emitter, MAX_SIZE,
     tests::{
-        metal::CLEAR,
+        image::CLEAR,
         program::{self, MAD, Program, Src, c, oc, r, v},
         reference,
         scene::{self, Inputs, Pixels, is_close},

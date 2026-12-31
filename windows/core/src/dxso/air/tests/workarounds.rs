@@ -4,7 +4,7 @@
 //! with its inputs and the numbers D3D9 gives for them.
 //!
 //! - `the_lowering_avoids_every_fault` draws the rows and is part of the gate.
-//! - `metal_has_its_faults` asks Metal for the same computation without the
+//! - `metal_has_its_faults` in [`faults`] asks Metal for the same computation without the
 //!   workaround and prints `VERDICT <row>: fixed` or `VERDICT <row>: FAULT`.
 //!   It depends on macOS and the GPU, so it is ignored and never fails for a
 //!   fault. `make test-unit-faults` runs it.
@@ -15,7 +15,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use super::{
     super::{Emitter, VariantKey},
-    metal::{CLEAR, Image},
+    image::{CLEAR, Image},
     program::{
         ABS, ADD, AL, BIASED, BREAK, BREAKC, BREAKP, CMP, DSX, Dst, ELSE, ENDIF, ENDLOOP, ENDREP,
         EQUAL, EXP, GREATER, IF, IFC, LESS, LESS_EQUAL, LOOP, MAX, MIN, MOV, MOVA, NOT_EQUAL, P0,
@@ -42,11 +42,6 @@ pub struct Row {
     pub name: &'static str,
     pub shader: Shader,
     pub cases: Vec<Case>,
-    /// Asks Metal for the computation without the workaround; `Err` says what is wrong.
-    ///
-    /// `None` for what no draw ever got wrong but the lowering avoids with the
-    /// rest, and for a row another one asks for.
-    fault: Option<fn() -> Result<(), String>>,
 }
 
 pub enum Shader {
@@ -69,13 +64,13 @@ pub struct Case {
 #[must_use]
 pub fn rows() -> Vec<Row> {
     vec![
-        extreme("max", MAX, f32::max, faults::max),
-        extreme("min", MIN, f32::min, faults::min),
+        extreme("max", MAX, f32::max),
+        extreme("min", MIN, f32::min),
         attribute_size(),
-        texel_size("abs-texel", faults::texel_size, |program| {
+        texel_size("abs-texel", |program| {
             program.op(ABS, SIZE.all(), &[VALUE.read()])
         }),
-        texel_size("cmp-texel", faults::chosen_texel_size, |program| {
+        texel_size("cmp-texel", |program| {
             let value = VALUE.read();
             program.op(CMP, SIZE.all(), &[value, value, value.negated()])
         }),
@@ -86,13 +81,13 @@ pub fn rows() -> Vec<Row> {
         crashing_loop(),
         table_walk("table-walk-loop", true),
         table_walk("table-walk-rep", false),
-        unused_loop("unused-loop", 4, Some(faults::unused_loop)),
-        unused_loop("unused-loop-uploaded", 5, None),
+        unused_loop("unused-loop", 4),
+        unused_loop("unused-loop-uploaded", 5),
         power_of_zero(),
-        slope_of_a_constant("slope-uploaded", c(6), Some(faults::slope_of_a_constant)),
-        slope_of_a_constant("slope-unwritten", v(5), None),
-        sample_at_a_constant("sample-uploaded", TEXLD, Some(faults::sample_at_a_constant)),
-        sample_at_a_constant("sample-uploaded-bias", TEXLD | BIASED, None),
+        slope_of_a_constant("slope-uploaded", c(6)),
+        slope_of_a_constant("slope-unwritten", v(5)),
+        sample_at_a_constant("sample-uploaded", TEXLD),
+        sample_at_a_constant("sample-uploaded-bias", TEXLD | BIASED),
     ]
 }
 
@@ -156,12 +151,7 @@ fn choose(program: Program, compare: u32, operands: &[Src; 2], target: Reg) -> P
 }
 
 /// `max` or `min` of an attribute and its negative; the wrong lanes change between draws.
-fn extreme(
-    name: &'static str,
-    opcode: u32,
-    choose: fn(f32, f32) -> f32,
-    fault: fn() -> Result<(), String>,
-) -> Row {
+fn extreme(name: &'static str, opcode: u32, choose: fn(f32, f32) -> f32) -> Row {
     let negative = VALUE.swizzle([1, 1, 2, 3]).negated();
     let program = vertex(Program::vertex(1))
         .op(MOV, VALUE.all(), &[v(1).read()])
@@ -180,7 +170,6 @@ fn extreme(
         name,
         shader: Shader::Vertex(program),
         cases: vec![per_vertex(Inputs::points(1), results)],
-        fault: Some(fault),
     }
 }
 
@@ -205,7 +194,6 @@ fn attribute_size() -> Row {
         name: "abs-attribute",
         shader: Shader::Vertex(program),
         cases: vec![per_vertex(Inputs::points(1), results)],
-        fault: Some(faults::attribute_size),
     }
 }
 
@@ -263,11 +251,7 @@ fn targets(count: u32) -> VariantKey {
 }
 
 /// A texel compared with its absolute value, which `make` writes to [`SIZE`].
-fn texel_size(
-    name: &'static str,
-    fault: fn() -> Result<(), String>,
-    make: fn(Program) -> Program,
-) -> Row {
+fn texel_size(name: &'static str, make: fn(Program) -> Program) -> Row {
     let operands = [VALUE.read(), SIZE.read()];
     let program = choose(make(texel()), EQUAL, &operands, oc(0));
     let program = choose(program, NOT_EQUAL, &operands, oc(1));
@@ -281,7 +265,6 @@ fn texel_size(
         name,
         shader: Shader::Pixel(program, targets(2)),
         cases,
-        fault: Some(fault),
     }
 }
 
@@ -309,7 +292,6 @@ fn texel_difference() -> Row {
         name: "difference",
         shader: Shader::Pixel(program, targets(2)),
         cases,
-        fault: Some(faults::texel_difference),
     }
 }
 
@@ -333,7 +315,6 @@ fn slt_and_sge() -> Row {
         name: "slt-sge",
         shader: Shader::Vertex(program),
         cases: vec![per_vertex(Inputs::points(1), results)],
-        fault: None,
     }
 }
 
@@ -357,7 +338,6 @@ fn joined_size() -> Row {
         name: "if-size",
         shader: Shader::Vertex(program),
         cases: vec![per_vertex(Inputs::points(1), results)],
-        fault: None,
     }
 }
 
@@ -402,7 +382,6 @@ fn switch_in_loop() -> Row {
         name: "switch-in-loop",
         shader: Shader::Vertex(program),
         cases: cases.into(),
-        fault: Some(faults::switch_in_loop),
     }
 }
 
@@ -470,7 +449,6 @@ fn crashing_loop() -> Row {
         name: "compiler-crash",
         shader: Shader::Pixel(program, targets(2)),
         cases: vec![case(0, skipped), case(1 << 4, taken)],
-        fault: Some(faults::crashing_loop),
     }
 }
 
@@ -542,7 +520,6 @@ fn table_walk(name: &'static str, is_loop: bool) -> Row {
         name,
         shader: Shader::Vertex(program),
         cases: cases.collect(),
-        fault: Some(faults::table_walk),
     }
 }
 
@@ -550,7 +527,7 @@ fn table_walk(name: &'static str, is_loop: bool) -> Row {
 ///
 /// Metal drops the loop, and then reads every row of the texture at the first.
 /// `count` is `i4`, which the shader defines, or the uploaded `i5`.
-fn unused_loop(name: &'static str, count: u32, fault: Option<fn() -> Result<(), String>>) -> Row {
+fn unused_loop(name: &'static str, count: u32) -> Row {
     let program = Program::pixel_2_x()
         .define(9, [0.0; 4])
         .define_int(4, [2, 0, 0, 0])
@@ -594,7 +571,6 @@ fn unused_loop(name: &'static str, count: u32, fault: Option<fn() -> Result<(), 
         name,
         shader: Shader::Pixel(program, variant),
         cases: cases.into(),
-        fault,
     }
 }
 
@@ -613,7 +589,6 @@ fn power_of_zero() -> Row {
         name: "pow",
         shader: Shader::Pixel(program.op(MOV, oc(0).all(), &[r(1).read()]), targets(1)),
         cases: vec![everywhere(inputs, &[[1.0; 4]])],
-        fault: Some(faults::power_of_zero),
     }
 }
 
@@ -628,7 +603,6 @@ fn constant_slope(
     name: &'static str,
     inside: Lanes,
     take: impl Fn(Program, Dst) -> Program,
-    fault: Option<fn() -> Result<(), String>>,
 ) -> Row {
     const OUTSIDE: Lanes = [1.0; 4];
     let [place, distance, taken, result] = [r(0), r(1), r(2), r(3)];
@@ -666,28 +640,19 @@ fn constant_slope(
             inputs,
             expected: vec![pixels.collect()],
         }],
-        fault,
     }
 }
 
 /// `dsx` of a constant is zero.
-fn slope_of_a_constant(
-    name: &'static str,
-    constant: Reg,
-    fault: Option<fn() -> Result<(), String>>,
-) -> Row {
+fn slope_of_a_constant(name: &'static str, constant: Reg) -> Row {
     let take = |program: Program, to| program.op(DSX, to, &[constant.read()]);
-    constant_slope(name, [0.0; 4], take, fault)
+    constant_slope(name, [0.0; 4], take)
 }
 
 /// A sample at a constant is of the finest level, whatever its bias.
-fn sample_at_a_constant(
-    name: &'static str,
-    opcode: u32,
-    fault: Option<fn() -> Result<(), String>>,
-) -> Row {
+fn sample_at_a_constant(name: &'static str, opcode: u32) -> Row {
     let take = |program: Program, to| program.op(opcode, to, &[c(6).read(), s(0).read()]);
-    constant_slope(name, [2.0, 2.0, 7.0, 0.0], take, fault)
+    constant_slope(name, [2.0, 2.0, 7.0, 0.0], take)
 }
 
 /// What the lowering draws for a case, in the order of [`Case::expected`].
@@ -739,17 +704,4 @@ fn the_lowering_avoids_every_fault() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
-}
-
-/// Prints a line per row; see the top of the file.
-#[test]
-#[ignore = "its result depends on macOS and the GPU"]
-fn metal_has_its_faults() {
-    for row in rows() {
-        let Some(fault) = row.fault else { continue };
-        match fault() {
-            Ok(()) => println!("VERDICT {}: fixed", row.name),
-            Err(what) => println!("VERDICT {}: FAULT ({what})", row.name),
-        }
-    }
 }

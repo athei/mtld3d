@@ -15,7 +15,7 @@ use super::{
 };
 use crate::dxso::{
     TextureType, VariantFlags,
-    air::tests::{disassembly::Module, metal::Image},
+    air::tests::{disassembly::Module, image::Image},
 };
 
 /// Pixels of a row of the target, and of a quad.

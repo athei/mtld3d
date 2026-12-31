@@ -15,13 +15,39 @@ use super::{
             Intrinsic, Lod, Output, Stage, TextureKind, Ty, Value,
         },
         fixed_pixel_arguments,
-        metal::{self, Bound, Draw, Image, Source, Targets, VERTEX_BYTES, bytes},
+        image::{Image, VERTEX_BYTES, bytes},
+        metal::{self, Bound, Draw, Source, Targets},
         scene::Varyings,
         values::return_values,
     },
-    DRAWS, Inputs, Lanes, SIDE, scene,
+    DRAWS, Inputs, Lanes, SIDE, rows, scene,
 };
 use crate::dxso::{DeclUsage, PS_ENTRY, VS_ENTRY, link::Semantic};
+
+/// The rows Metal is asked for, by their names.
+///
+/// `slt-sge` and `if-size` are not here: no draw ever got them wrong, but the
+/// lowering avoids them with the rest. Another row asks for the same fault as
+/// `unused-loop-uploaded`, `slope-unwritten` and `sample-uploaded-bias`.
+const FAULTS: [(&str, Fault); 14] = [
+    ("max", max),
+    ("min", min),
+    ("abs-attribute", attribute_size),
+    ("abs-texel", texel_size),
+    ("cmp-texel", chosen_texel_size),
+    ("difference", texel_difference),
+    ("switch-in-loop", switch_in_loop),
+    ("compiler-crash", crashing_loop),
+    ("table-walk-loop", table_walk),
+    ("table-walk-rep", table_walk),
+    ("unused-loop", unused_loop),
+    ("pow", power_of_zero),
+    ("slope-uploaded", slope_of_a_constant),
+    ("sample-uploaded", sample_at_a_constant),
+];
+
+/// Asks Metal for a computation without the workaround; `Err` says what is wrong.
+type Fault = fn() -> Result<(), String>;
 
 /// A triangle around the target, or the first vertex as a point that covers it.
 const COVER: &str = "
@@ -492,4 +518,18 @@ pub fn crashing_loop() -> Result<(), String> {
     };
     let build = || metal::build(&Source::Msl(&vertex), &Source::Air(&pixel), &targets);
     catch_unwind(AssertUnwindSafe(build)).map_err(|_| "the pipeline does not build".to_owned())
+}
+
+/// Prints a line per row; see the top of the table.
+#[test]
+#[ignore = "its result depends on macOS and the GPU"]
+fn metal_has_its_faults() {
+    let rows = rows();
+    for (name, fault) in FAULTS {
+        assert!(rows.iter().any(|row| row.name == name), "no row {name}");
+        match fault() {
+            Ok(()) => println!("VERDICT {name}: fixed"),
+            Err(what) => println!("VERDICT {name}: FAULT ({what})"),
+        }
+    }
 }

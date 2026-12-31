@@ -9,6 +9,7 @@ use crate::dxso::{
 mod apple;
 pub mod differences;
 pub mod disassembly;
+pub mod image;
 pub mod metal;
 pub mod program;
 mod reader;

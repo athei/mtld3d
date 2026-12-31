@@ -1,6 +1,6 @@
 use super::{
     super::{
-        super::metal::Image,
+        super::image::Image,
         number::{Number, Row, row},
     },
     Level, Quad, Reading, Slot,

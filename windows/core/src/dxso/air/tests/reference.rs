@@ -20,7 +20,7 @@ use rustc_hash::FxHashMap;
 use textures::{Reading, Slot};
 
 use super::{
-    metal::{CLEAR, Image},
+    image::{CLEAR, Image},
     scene::{
         COLORS, COLUMNS, Inputs, PIXEL_SIZE, POINT_FIELD, POINTS, PixelShader, Pixels, Probe,
         VertexShader, image, varying_name,

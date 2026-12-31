@@ -6,7 +6,8 @@
 use super::{
     super::*,
     fixed_pixel_arguments, fixed_varyings,
-    metal::{self, Bound, CLEAR, Draw, Image, Source, Targets, VERTEX_BYTES, bytes},
+    image::{CLEAR, Image, VERTEX_BYTES, bytes},
+    metal::{self, Bound, Draw, Source, Targets},
 };
 use crate::dxso::{DeclUsage, link::Semantic};
 

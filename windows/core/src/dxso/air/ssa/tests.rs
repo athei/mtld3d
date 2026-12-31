@@ -5,7 +5,8 @@ use crate::dxso::{
         Emitter,
         signature::Buffer,
         tests::{
-            metal::{Bound, bytes},
+            image::bytes,
+            metal::Bound,
             values::{return_values, shade},
         },
     },

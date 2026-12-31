@@ -9,7 +9,7 @@ use super::{
     },
     *,
 };
-use crate::dxso::air::tests::{disassembly::Module, metal::CLEAR};
+use crate::dxso::air::tests::{disassembly::Module, image::CLEAR};
 
 const RGB: u32 = 0b0111;
 const ALPHA: u32 = 0b1000;

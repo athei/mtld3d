@@ -12,7 +12,7 @@ use super::{
 };
 use crate::dxso::{
     TextureType,
-    air::tests::metal::{CLEAR, Image},
+    air::tests::image::{CLEAR, Image},
 };
 
 /// Four lanes of a register.

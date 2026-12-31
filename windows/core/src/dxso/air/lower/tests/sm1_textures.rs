@@ -16,7 +16,7 @@ use crate::dxso::{
     TextureType, VariantFlags,
     air::tests::{
         disassembly::Module,
-        metal::{CLEAR, Image},
+        image::{CLEAR, Image},
     },
 };
 

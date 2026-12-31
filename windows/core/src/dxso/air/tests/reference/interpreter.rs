@@ -14,7 +14,7 @@ use std::{collections::BTreeMap, iter::Peekable, slice::Iter};
 use stages::Stages;
 
 use super::{
-    super::metal::Image,
+    super::image::Image,
     arithmetic::{self, Options, Rules, compute, integers, matrix_rows},
     number::{Number, Row, Truth, ZERO_ROW},
     textures::{Level, Quad, Slot},

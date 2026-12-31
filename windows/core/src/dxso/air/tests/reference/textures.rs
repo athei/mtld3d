@@ -5,7 +5,7 @@
 //! middle between two are not judged, as D3D9 leaves both to the hardware.
 
 use super::{
-    super::metal::Image,
+    super::image::Image,
     number::{Number, Row, Truth, ZERO_ROW},
 };
 

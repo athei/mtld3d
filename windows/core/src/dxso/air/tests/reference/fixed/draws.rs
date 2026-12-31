@@ -27,7 +27,8 @@ use mtld3d_types::{
 use super::{
     super::{
         super::{
-            metal::{self, Draw, Image, Source, Targets, VERTEX_BYTES},
+            image::{Image, VERTEX_BYTES},
+            metal::{self, Draw, Source, Targets},
             scene::{
                 COLORS, COLUMNS, Inputs, POINT_FIELD, POINTS, PixelShader, Varyings, VertexShader,
                 floats, showing_pixel_stage,
