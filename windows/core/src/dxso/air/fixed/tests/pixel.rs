@@ -469,6 +469,24 @@ fn a_stage_limits_what_it_makes_of_a_color_outside_the_triangle() {
             "second stage",
             vec![select(D3DTA_TFACTOR), select(D3DTA_DIFFUSE)],
         ),
+        (
+            "behind a bump environment",
+            vec![
+                select(D3DTA_TFACTOR),
+                textured(stage(
+                    D3DTOP_BUMPENVMAP,
+                    constants,
+                    D3DTOP_DISABLE,
+                    constants,
+                )),
+                textured(stage(
+                    D3DTOP_SELECTARG1,
+                    [D3DTA_TEXTURE, D3DTA_CURRENT, D3DTA_CURRENT],
+                    D3DTOP_SELECTARG1,
+                    [D3DTA_DIFFUSE, D3DTA_CURRENT, D3DTA_CURRENT],
+                )),
+            ],
+        ),
     ] {
         let mut key = cascade([]);
         key.stages[..stages.len()].copy_from_slice(&stages);

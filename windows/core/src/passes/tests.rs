@@ -10851,6 +10851,14 @@ fn a_draw_keys_the_samples_of_the_bound_target() {
         assert_eq!(s.multisampled_key(), 0, "a target binds with one sample");
         s.set_color_msaa(msaa, MetalHandle::NULL, 2);
         assert_eq!(s.multisampled_key(), several);
+        let mut s = fresh();
+        s.key_sample_count(is_keyed);
+        reset_multisampled_frame(&mut s, backbuffer(), false);
+        assert_eq!(
+            s.multisampled_key(),
+            several,
+            "a frame binds the back buffer"
+        );
     }
 }
 
