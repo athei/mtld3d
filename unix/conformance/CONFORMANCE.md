@@ -694,6 +694,18 @@ record. A knob, where one makes sense, is named with its default.
   where the device renders into them as `test_display_formats` requires, so
   a title that probes lands on a standard format; one that skips the probe
   keeps a device rather than losing it. No knob.
+- **`CheckDeviceFormatConversion` refuses A2R10G10B10 to X8R8G8B8 and
+  R5G6B5.** DXVK and wined3d answer `D3D_OK` for both pairs, and StretchRect
+  converts them here too. D3D9 states no rule against them: it lists
+  A2R10G10B10 as a back buffer without restriction. Native drivers do not
+  offer it as a windowed back buffer (DXVK's `d3d9_monitor.cpp` records
+  that), and `test_display_formats` expects windowed `CheckDeviceType` to
+  accept every back buffer that renders and converts to the display format.
+  The test passes on those drivers, so one that renders the format has to
+  refuse the conversion. DXVK refuses the windowed back buffer and accepts
+  the conversion, which breaks the rule the test checks. A title that asks
+  before it copies takes its fallback; one that does not ask gets the copy.
+  No knob.
 - **`D3DRS_MULTISAMPLEANTIALIAS = FALSE` is ignored.** Metal ties the sample
   count to the pass's attachments with no per-draw override.
   `D3DPRASTERCAPS_MULTISAMPLE_TOGGLE` is not advertised, which is how D3D9
@@ -2793,17 +2805,28 @@ surface nor the MANAGED texture could be created. It now runs and passes:
 the row expects GetDC to fail and the out pointer to stay untouched, and the
 format has no GDI mapping. The row uploads no pixels. The other upstream
 references are the display-format table of test_display_formats, where the
-format stays no display, back-buffer or render-target format, and the
-identity row of test_format_conversion. No failing site moves on any leg.
+format is a render target but stays no display or back-buffer format, and the
+identity row of test_format_conversion. test_display_formats expects windowed
+CheckDeviceType to accept a back buffer that renders and converts to the
+display format. Native drivers do not offer A2R10G10B10 there, so
+CheckDeviceType refuses it windowed and CheckDeviceFormatConversion refuses it
+towards X8R8G8B8 and R5G6B5, the display formats the device has (see "Kept
+divergences"). A2B10G10R10 is no back-buffer format and the test does not walk
+it, so its conversions stay accepted.
 
-The end-to-end suite checks ten-bit precision per lane, the four alpha
-codes and the raw lock and copy words. Render-target, sRGB and legacy
-bump-map queries are rejected. Texture and cube AUTOGEN answers NOAUTOGEN
-with one physical level and the requested usage retained. ColorFill of a
-DEFAULT offscreen plain surface encodes each channel to its nearest code;
-the rounding of a Windows driver has not been measured.
+The format renders: BGR10A2Unorm is a colour attachment that blends,
+multisamples and resolves on every Apple GPU family, and its layout is the
+D3D9 one, so a written colour lands in the right lanes with no swizzle. sRGB
+writes stay linear for want of an sRGB twin, and sRGB and legacy bump-map
+queries are rejected. Texture and cube AUTOGEN answers NOAUTOGEN with one
+physical level and the requested usage retained, although the format renders:
+that is the create policy, not a limit of the format. The end-to-end suite
+checks ten-bit precision per lane, the four alpha codes and the raw lock and
+copy words, sampled and rendered. ColorFill of a DEFAULT offscreen plain
+surface encodes each channel to its nearest code; the rounding of a Windows
+driver has not been measured.
 
-### A2B10G10R10 sampled textures
+### A2B10G10R10 textures and render targets
 
 A2B10G10R10 textures and CPU surfaces are creatable, stored as native
 RGB10A2Unorm. D3D9 packs red in the low ten bits, then green, blue and the
@@ -2812,16 +2835,16 @@ A2R10G10B10, so locks expose the native words and sampling needs no
 conversion and no view swizzle.
 
 Upstream names the format twice. test_display_modes (device.c:2616) expects
-EnumAdapterModes to answer INVALIDCALL, and it still does: the format stays
-no display, back-buffer or render-target format. test_format_conversion
+EnumAdapterModes to answer INVALIDCALL, and it still does: the format
+renders but stays no display or back-buffer format. test_format_conversion
 (visual.c:28241) lists it in `all_formats`, where the identity pair already
 answered S_OK and every other pair accepts either answer. Neither row creates
 a resource, so there is no skip to open and no failing site moves on any leg.
 
-The format shares the A2R10G10B10 policy: render-target, sRGB and legacy
-bump-map queries are rejected, texture and cube AUTOGEN answers NOAUTOGEN
-with one physical level, and ColorFill of a DEFAULT offscreen plain surface
-encodes each channel to its nearest code. The
+The format shares the A2R10G10B10 policy: it renders, sRGB writes stay
+linear, sRGB and legacy bump-map queries are rejected, texture and cube
+AUTOGEN answers NOAUTOGEN with one physical level, and ColorFill of a DEFAULT
+offscreen plain surface encodes each channel to its nearest code. The
 end-to-end suite runs the A2R10G10B10 scenarios in this lane order and adds
 two witnesses of the order itself: the same word written to both formats
 samples with red and blue exchanged, and copies between the two formats are

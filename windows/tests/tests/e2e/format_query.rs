@@ -124,10 +124,11 @@ fn dynamic_usage_in_the_default_pool_is_accepted() {
 /// The sRGB-write query answers yes for the 8-bit four-channel render targets alone.
 ///
 /// D3D9 encodes those under `D3DRS_SRGBWRITEENABLE` and writes every other
-/// render target linear (R5G6B5, A1R5G5B5, G16R16, A16B16G16R16 and the
-/// floats), so a format answers yes when the device renders into it and it
-/// is one of the four, and no otherwise. The render-target half is read from
-/// the device's own `D3DUSAGE_RENDERTARGET` answer.
+/// render target linear (R5G6B5, A1R5G5B5, the packed ten-bit pair, G16R16,
+/// A16B16G16R16 and the floats), so a format answers yes when the device
+/// renders into it and it is one of the four, and no otherwise. The
+/// render-target half is read from the device's own `D3DUSAGE_RENDERTARGET`
+/// answer.
 #[test]
 fn srgb_write_queries_answer_the_render_target_question() {
     let h = Harness::factory_only();

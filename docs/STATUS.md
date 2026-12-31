@@ -37,8 +37,14 @@ divergences from D3D9 it keeps on purpose. The tested games are in
   RGB10A2Unorm storage for 2D, cube and volume resources, including all ten
   RGB bits and two alpha bits; blue is the low lane of the first and red of
   the second. Explicit mip chains and DEFAULT offscreen ColorFill are
-  supported. Render-target, display/backbuffer, sRGB and BUMP usages remain
-  unavailable, and AUTOGEN uses one actual level.
+  supported. Both render as 2D and cube textures and as single-sampled and
+  multisampled `CreateRenderTarget` surfaces, with blending, write masks,
+  read-back and StretchRect. A write under `D3DRS_SRGBWRITEENABLE` stays
+  linear, since Metal has no sRGB twin of either. Display/backbuffer, sRGB
+  and BUMP usages remain unavailable, and AUTOGEN uses one actual level.
+  `CheckDeviceFormatConversion` answers yes for both to and from A8R8G8B8,
+  while StretchRect between two offscreen plain surfaces of such a pair is
+  `D3DERR_INVALIDCALL`, as for A16B16G16R16F.
 - Signed Q8W8V8U8 textures use native RGBA8Snorm storage across 2D, cube and
   volume resources. All four channels, including alpha, retain signed values.
   Render targets and sRGB are unavailable; AUTOGEN texture/cube requests use
@@ -627,6 +633,10 @@ is in [`CONFORMANCE.md`](../unix/conformance/CONFORMANCE.md#kept-divergences).
   `GetDesc` then reports as X8R8G8B8, where D3D9 refuses a format outside
   its back-buffer set and keeps a 16-bit one. `CheckDeviceType` offers that
   set only. No knob.
+- `CheckDeviceFormatConversion` answers no for A2R10G10B10 to X8R8G8B8 and
+  R5G6B5, which StretchRect converts and the reference implementations
+  answer yes for. Native drivers do not offer the format as a windowed back
+  buffer, and `CheckDeviceType` has to agree with this query. No knob.
 - On a scaled desktop the adapter mode list leaves out every size larger
   than the panel on either axis but keeps the desktop's own, which is larger
   and stays the adapter display mode, where a driver lists no mode above

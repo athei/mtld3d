@@ -16,23 +16,23 @@ use mtld3d_tests::{
 };
 use mtld3d_types::{
     Caps2, D3D_OK, D3DDISPLAYMODE, D3DERR_DEVICENOTRESET, D3DERR_INVALIDCALL, D3DERR_NOTAVAILABLE,
-    D3DERR_NOTFOUND, D3DFILL_SOLID, D3DFMT_A2R10G10B10, D3DFMT_A8B8G8R8, D3DFMT_A8R8G8B8,
-    D3DFMT_A16B16G16R16, D3DFMT_A16B16G16R16F, D3DFMT_A32B32G32R32F, D3DFMT_ATI1, D3DFMT_D24S8,
-    D3DFMT_DF16, D3DFMT_DF24, D3DFMT_DXT1, D3DFMT_G16R16, D3DFMT_G16R16F, D3DFMT_G32R32F,
-    D3DFMT_INDEX16, D3DFMT_L8, D3DFMT_NV12, D3DFMT_R5G6B5, D3DFMT_R8G8B8, D3DFMT_R16F, D3DFMT_R32F,
-    D3DFMT_UYVY, D3DFMT_X8B8G8R8, D3DFMT_X8R8G8B8, D3DFMT_YUY2, D3DFMT_YV12, D3DFVF_DIFFUSE,
-    D3DFVF_TEX1, D3DFVF_XYZ, D3DLOCK_READONLY, D3DMULTISAMPLE_2_SAMPLES, D3DMULTISAMPLE_4_SAMPLES,
-    D3DMULTISAMPLE_8_SAMPLES, D3DOK_NOAUTOGEN, D3DPOOL_DEFAULT, D3DPOOL_MANAGED, D3DPOOL_SCRATCH,
-    D3DPOOL_SYSTEMMEM, D3DPRESENT_INTERVAL_FOUR, D3DPRESENT_INTERVAL_IMMEDIATE,
-    D3DPRESENT_INTERVAL_ONE, D3DPRESENT_INTERVAL_THREE, D3DPRESENT_INTERVAL_TWO,
-    D3DPRESENT_PARAMETERS, D3DPT_TRIANGLELIST, D3DRS_COLORWRITEENABLE, D3DRS_FILLMODE,
-    D3DRS_LIGHTING, D3DRTYPE_CUBETEXTURE, D3DRTYPE_SURFACE, D3DRTYPE_TEXTURE, D3DRTYPE_VOLUME,
-    D3DRTYPE_VOLUMETEXTURE, D3DSAMP_ADDRESSU, D3DSBT_ALL, D3DSWAPEFFECT_DISCARD, D3DTADDRESS_CLAMP,
-    D3DTADDRESS_WRAP, D3DTOP_MODULATE, D3DTOP_SELECTARG1, D3DTS_WORLD, D3DTSS_COLOROP,
-    D3DUSAGE_AUTOGENMIPMAP, D3DUSAGE_DEPTHSTENCIL, D3DUSAGE_DYNAMIC, D3DUSAGE_QUERY_FILTER,
-    D3DUSAGE_QUERY_POSTPIXELSHADER_BLENDING, D3DUSAGE_QUERY_SRGBREAD, D3DUSAGE_QUERY_SRGBWRITE,
-    D3DUSAGE_QUERY_VERTEXTEXTURE, D3DUSAGE_QUERY_WRAPANDMIP, D3DUSAGE_RENDERTARGET, D3DVIEWPORT9,
-    DevCaps, TextureCaps,
+    D3DERR_NOTFOUND, D3DFILL_SOLID, D3DFMT_A1R5G5B5, D3DFMT_A2R10G10B10, D3DFMT_A8B8G8R8,
+    D3DFMT_A8R8G8B8, D3DFMT_A16B16G16R16, D3DFMT_A16B16G16R16F, D3DFMT_A32B32G32R32F, D3DFMT_ATI1,
+    D3DFMT_D24S8, D3DFMT_DF16, D3DFMT_DF24, D3DFMT_DXT1, D3DFMT_G16R16, D3DFMT_G16R16F,
+    D3DFMT_G32R32F, D3DFMT_INDEX16, D3DFMT_L8, D3DFMT_NV12, D3DFMT_R5G6B5, D3DFMT_R8G8B8,
+    D3DFMT_R16F, D3DFMT_R32F, D3DFMT_UYVY, D3DFMT_X1R5G5B5, D3DFMT_X8B8G8R8, D3DFMT_X8R8G8B8,
+    D3DFMT_YUY2, D3DFMT_YV12, D3DFVF_DIFFUSE, D3DFVF_TEX1, D3DFVF_XYZ, D3DLOCK_READONLY,
+    D3DMULTISAMPLE_2_SAMPLES, D3DMULTISAMPLE_4_SAMPLES, D3DMULTISAMPLE_8_SAMPLES, D3DOK_NOAUTOGEN,
+    D3DPOOL_DEFAULT, D3DPOOL_MANAGED, D3DPOOL_SCRATCH, D3DPOOL_SYSTEMMEM, D3DPRESENT_INTERVAL_FOUR,
+    D3DPRESENT_INTERVAL_IMMEDIATE, D3DPRESENT_INTERVAL_ONE, D3DPRESENT_INTERVAL_THREE,
+    D3DPRESENT_INTERVAL_TWO, D3DPRESENT_PARAMETERS, D3DPT_TRIANGLELIST, D3DRS_COLORWRITEENABLE,
+    D3DRS_FILLMODE, D3DRS_LIGHTING, D3DRTYPE_CUBETEXTURE, D3DRTYPE_SURFACE, D3DRTYPE_TEXTURE,
+    D3DRTYPE_VOLUME, D3DRTYPE_VOLUMETEXTURE, D3DSAMP_ADDRESSU, D3DSBT_ALL, D3DSWAPEFFECT_DISCARD,
+    D3DTADDRESS_CLAMP, D3DTADDRESS_WRAP, D3DTOP_MODULATE, D3DTOP_SELECTARG1, D3DTS_WORLD,
+    D3DTSS_COLOROP, D3DUSAGE_AUTOGENMIPMAP, D3DUSAGE_DEPTHSTENCIL, D3DUSAGE_DYNAMIC,
+    D3DUSAGE_QUERY_FILTER, D3DUSAGE_QUERY_POSTPIXELSHADER_BLENDING, D3DUSAGE_QUERY_SRGBREAD,
+    D3DUSAGE_QUERY_SRGBWRITE, D3DUSAGE_QUERY_VERTEXTEXTURE, D3DUSAGE_QUERY_WRAPANDMIP,
+    D3DUSAGE_RENDERTARGET, D3DVIEWPORT9, DevCaps, TextureCaps,
 };
 
 #[test]
@@ -682,6 +682,55 @@ fn windowed_device_type_follows_format_conversion() {
         D3DERR_NOTAVAILABLE,
         "YUY2 converts but is not renderable, so it is no backbuffer",
     );
+}
+
+/// `CheckDeviceType` is the render-target answer and the conversion answer, for every pair.
+///
+/// The pairs are the four D3D9 display formats against the six back-buffer
+/// formats. Windowed, a display format other than A2R10G10B10 takes a back
+/// buffer that renders and converts to it. Fullscreen, one with modes takes a
+/// back buffer that renders and is the same format, alpha aside.
+#[test]
+fn device_type_follows_the_format_queries_for_every_back_buffer_format() {
+    let h = Harness::factory_only();
+    let mut offered = 0;
+    for (display, with_alpha, windowed_display) in [
+        (D3DFMT_R5G6B5, D3DFMT_R5G6B5, true),
+        (D3DFMT_X1R5G5B5, D3DFMT_A1R5G5B5, true),
+        (D3DFMT_X8R8G8B8, D3DFMT_A8R8G8B8, true),
+        (D3DFMT_A2R10G10B10, D3DFMT_A2R10G10B10, false),
+    ] {
+        let has_modes = h.adapter_mode_count(display) != 0;
+        for back_buffer in [
+            D3DFMT_R5G6B5,
+            D3DFMT_X1R5G5B5,
+            D3DFMT_A1R5G5B5,
+            D3DFMT_X8R8G8B8,
+            D3DFMT_A8R8G8B8,
+            D3DFMT_A2R10G10B10,
+        ] {
+            let renders = h.check_device_format(
+                display,
+                D3DUSAGE_RENDERTARGET,
+                D3DRTYPE_SURFACE,
+                back_buffer,
+            ) == D3D_OK;
+            let converts = h.check_device_format_conversion(back_buffer, display) == D3D_OK;
+            let same = back_buffer == display || back_buffer == with_alpha;
+            for (windowed, expected) in [
+                (true, windowed_display && renders && converts),
+                (false, has_modes && renders && same),
+            ] {
+                assert_eq!(
+                    h.check_device_type(display, back_buffer, windowed) == D3D_OK,
+                    expected,
+                    "display {display}, back buffer {back_buffer}, windowed {windowed}"
+                );
+                offered += u32::from(expected);
+            }
+        }
+    }
+    assert!(offered >= 4, "the 32-bit pair in both modes at least");
 }
 
 /// `YV12` and `NV12` answer as plain surfaces and as `StretchRect` sources, and as nothing else.
