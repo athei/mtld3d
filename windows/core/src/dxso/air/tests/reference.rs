@@ -23,7 +23,7 @@ use super::{
     image::{CLEAR, Image},
     scene::{
         APART, COLORS, COLUMNS, IS_MICROSOFT, Inputs, PIXEL_SIZE, POINT_FIELD, POINTS, Pixels,
-        Probe, VertexShader, image, is_apart, varying_name,
+        Probe, VertexShader, image, is_apart, limits_depth, varying_name,
     },
 };
 use crate::dxso::{
@@ -767,13 +767,22 @@ pub fn points(
 
 /// The pixels a point covers, certainly or perhaps; `None` where nothing is known.
 fn covered(placed: &Placed) -> Option<Vec<(usize, usize, bool)>> {
-    let [x, y, _, w] = placed.position;
+    let [x, y, z, w] = placed.position;
     if placed.is_kept == Truth::No || w.less(Number::ZERO) == Truth::Yes {
         return Some(Vec::new());
     }
     let is_far = |lane: Number| lane.is_zero() == Truth::No;
     if w.is_zero() == Truth::Yes && (is_far(x) || is_far(y)) {
         // It lies in no finite place.
+        return Some(Vec::new());
+    }
+    // The draw asks for a depth limited to the viewport; a device that clips
+    // by it instead has to leave out every such point.
+    let is_between = match Number::ZERO.less_equal(z).and(z.less_equal(w)) {
+        Truth::No | Truth::Open if limits_depth() => Truth::Yes,
+        is_between => is_between,
+    };
+    if is_between == Truth::No {
         return Some(Vec::new());
     }
     let side = f64::from(u16::try_from(POINT_FIELD).expect("a small target"));
@@ -789,7 +798,7 @@ fn covered(placed: &Placed) -> Option<Vec<(usize, usize, bool)>> {
             .and(center.less(Number::exact(side)))
             == Truth::Yes
     });
-    let is_certain = is_inside && placed.is_kept == Truth::Yes;
+    let is_certain = is_inside && placed.is_kept.and(is_between) == Truth::Yes;
     // The pixels along one axis whose centres lie within the point.
     let along = |center: Number| -> Vec<(usize, bool)> {
         let reach = |pixel: usize| {

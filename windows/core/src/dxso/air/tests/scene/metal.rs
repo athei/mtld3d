@@ -1,6 +1,6 @@
 //! The draws of the scenes on Metal, by AIR and by its MSL twin.
 
-use std::{collections::BTreeMap, fmt::Write};
+use std::{collections::BTreeMap, fmt::Write, sync::LazyLock};
 
 use mtld3d_shared::mtl::{
     PS_ALPHA_REF_SLOT, PS_BOOL_CONST_SLOT, PS_BUMP_ENV_SLOT, PS_DRAW_SLOT, PS_FLOAT_CONST_SLOT,
@@ -12,7 +12,7 @@ pub use samples::{Pixel, draw_centroids, draw_primaries};
 use super::{
     super::{
         differences,
-        image::{CLEAR, Image, bytes},
+        image::{CLEAR, Image, VERTEX_BYTES, bytes},
         metal::{self, Bound, Draw, Source, Targets},
     },
     COLORS, COLUMNS, Comparison, Inputs, LEAD, PIXEL_SIZE, POINT_FIELD, PixelShader, Pixels, Probe,
@@ -29,6 +29,55 @@ mod samples;
 
 /// Whether the devices of Microsoft draw, with their exceptions and their rounding.
 pub const IS_MICROSOFT: bool = false;
+
+/// Whether a point with a depth outside the viewport is drawn, as every draw here asks for.
+///
+/// The paravirtual device of GitHub's runners ignores `MTLDepthClipMode::Clamp`
+/// under Metal's validation layer and clips the point, which the `Paravirtual:
+/// depth clip mode clamp` rows of `.github/workflows/probe-metal.yml` measure.
+/// The static keeps a fact of the machine, found by drawing such points once.
+pub fn limits_depth() -> bool {
+    static LIMITS: LazyLock<bool> = LazyLock::new(|| {
+        /// One point per pixel, in front of the viewport and behind it.
+        const DEPTHS: [f32; 2] = [-0.5, 1.5];
+        let vertex = format!(
+            "#include <metal_stdlib>\nusing namespace metal;\nstruct Point {{ float4 position \
+             [[position]]; float size [[point_size]]; }};\nvertex Point {VS_ENTRY}(constant float4 \
+             *in [[buffer(0)]], uint id [[vertex_id]]) {{\n    return Point{{ in[id * {}], 1 \
+             }};\n}}",
+            VERTEX_BYTES / 16
+        );
+        let pixel = format!("fragment float4 {PS_ENTRY}() {{\n    return 1;\n}}");
+        let mut vertices = vec![0.0; DEPTHS.len() * VERTEX_BYTES / 4];
+        for ((vertex, x), depth) in vertices
+            .chunks_mut(VERTEX_BYTES / 4)
+            .zip([-0.5, 0.5])
+            .zip(DEPTHS)
+        {
+            vertex[..4].copy_from_slice(&[x, 0.5, depth, 1.0]);
+        }
+        let targets = Targets {
+            attributes: 0,
+            colors: 1,
+        };
+        let call = Draw {
+            size: DEPTHS.len(),
+            vertex: vec![floats(0, &vertices)],
+            pixel: Vec::new(),
+            textures: Vec::new(),
+            points: true,
+            tile: None,
+        };
+        let pixels = metal::draw(&Source::Msl(&vertex), &Source::Msl(&pixel), &targets, &call);
+        let is_drawn = |pixel: &[f32; 4]| pixel[0].to_bits() != CLEAR.to_bits();
+        let limits = pixels[0][..DEPTHS.len()].iter().all(is_drawn);
+        if !limits {
+            println!("the device clips a depth it is to limit: such points have to be missing");
+        }
+        limits
+    });
+    *LIMITS
+}
 
 /// Draw what D3D9 has no such shader for.
 ///
