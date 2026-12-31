@@ -28,9 +28,9 @@ use objc2::{
 use objc2_foundation::NSRange;
 use objc2_metal::{
     MTLBlitCommandEncoder, MTLBuffer, MTLClearColor, MTLCommandBuffer, MTLCommandBufferStatus,
-    MTLCommandEncoder, MTLCreateSystemDefaultDevice, MTLLoadAction, MTLOrigin, MTLPixelFormat,
-    MTLRenderPassDescriptor, MTLResourceOptions, MTLSharedEvent, MTLSize, MTLStoreAction,
-    MTLTextureDescriptor, MTLTextureSwizzle, MTLTextureSwizzleChannels,
+    MTLCommandEncoder, MTLLoadAction, MTLOrigin, MTLPixelFormat, MTLRenderPassDescriptor,
+    MTLResourceOptions, MTLSharedEvent, MTLSize, MTLStoreAction, MTLTextureDescriptor,
+    MTLTextureSwizzle, MTLTextureSwizzleChannels,
 };
 
 use super::*;
@@ -70,7 +70,7 @@ struct Published {
 
 /// A queue on the system device and a record around it, as `create_command_queue` builds one.
 fn test_record() -> (Retained<ProtocolObject<dyn MTLDevice>>, Arc<DeviceRecord>) {
-    let device = MTLCreateSystemDefaultDevice().expect("a Metal device");
+    let device = crate::metal::test_device().expect("a Metal device");
     let queue = device.newCommandQueue().expect("a command queue");
     // SAFETY: `Retained::into_raw` hands the queue's retain to the handle,
     // which the record's `Drop` releases.

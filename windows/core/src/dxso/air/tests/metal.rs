@@ -8,13 +8,12 @@ use std::{
 use objc2_foundation::{NSAutoreleasePool, NSString};
 use objc2_metal::{
     MTLClearColor, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue,
-    MTLCompareFunction, MTLCompileOptions, MTLCreateSystemDefaultDevice, MTLDepthClipMode,
-    MTLDepthStencilDescriptor, MTLDevice, MTLLanguageVersion, MTLLibrary, MTLLoadAction,
-    MTLMathMode, MTLOrigin, MTLPixelFormat, MTLPrimitiveType, MTLRegion, MTLRenderCommandEncoder,
-    MTLRenderPassDescriptor, MTLRenderPipelineDescriptor, MTLResourceOptions,
-    MTLSamplerAddressMode, MTLSamplerDescriptor, MTLSamplerMipFilter, MTLSize, MTLStorageMode,
-    MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureType, MTLTextureUsage,
-    MTLVertexDescriptor, MTLVertexFormat,
+    MTLCompareFunction, MTLCompileOptions, MTLDepthClipMode, MTLDepthStencilDescriptor, MTLDevice,
+    MTLLanguageVersion, MTLLibrary, MTLLoadAction, MTLMathMode, MTLOrigin, MTLPixelFormat,
+    MTLPrimitiveType, MTLRegion, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
+    MTLRenderPipelineDescriptor, MTLResourceOptions, MTLSamplerAddressMode, MTLSamplerDescriptor,
+    MTLSamplerMipFilter, MTLSize, MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor,
+    MTLTextureType, MTLTextureUsage, MTLVertexDescriptor, MTLVertexFormat,
 };
 
 use crate::dxso::{PS_ENTRY, VS_ENTRY};
@@ -266,7 +265,7 @@ fn run(
 ) -> Option<Vec<Vec<[f32; 4]>>> {
     // SAFETY: the pool is made and, as the first local, dropped last on this thread.
     let _pool = unsafe { NSAutoreleasePool::new() };
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
+    let Some(device) = test_device!() else {
         eprintln!("no Metal device, skipping the pipeline");
         return None;
     };

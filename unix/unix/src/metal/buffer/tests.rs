@@ -4,14 +4,14 @@ use mtld3d_shared::{
     mtl::{BufferKind, StorageMode},
 };
 use objc2::rc::{Retained, autoreleasepool};
-use objc2_metal::{MTLBuffer, MTLCreateSystemDefaultDevice, MTLDevice, MTLResourceOptions};
+use objc2_metal::{MTLBuffer, MTLDevice, MTLResourceOptions};
 
 use crate::metal::handle::IntoRetained;
 
 #[test]
 fn batch_creation_keeps_successes_and_clears_failures_after_pool_drain() {
     autoreleasepool(|_| {
-        let device = MTLCreateSystemDefaultDevice().expect("Metal device for buffer test");
+        let device = crate::metal::test_device().expect("Metal device for buffer test");
         let backing = PageBox::new_zeroed(4096);
         let descriptor = |length| BufferCreateDesc {
             backing_ptr: backing.as_ptr() as u64,

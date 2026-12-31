@@ -26,7 +26,7 @@ use objc2::{
     rc::{Retained, autoreleasepool},
     runtime::{NSObjectProtocol, ProtocolObject},
 };
-use objc2_metal::{MTLBuffer, MTLCreateSystemDefaultDevice, MTLDevice, MTLResourceOptions};
+use objc2_metal::{MTLBuffer, MTLDevice, MTLResourceOptions};
 
 use super::{
     super::{
@@ -64,8 +64,8 @@ fn placeholder(count: usize) -> RetiredBatch {
 /// A small batch is gone when the call returns, and starts no thread; one more handle starts it.
 #[test]
 fn only_a_batch_over_the_threshold_leaves_the_calling_thread() {
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let pages = Arc::new(PageBox::new_zeroed(1));
@@ -98,8 +98,8 @@ fn only_a_batch_over_the_threshold_leaves_the_calling_thread() {
 fn finish_returns_the_pages_and_their_bytes() {
     const FREED: usize = 1000;
 
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let retained = AtomicU64::new(7);
@@ -123,8 +123,8 @@ fn finish_returns_the_pages_and_their_bytes() {
 /// Shutdown with batches under way destroys them and ends the thread; a later batch goes inline.
 #[test]
 fn shutting_down_destroys_what_still_waits() {
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let pages = Arc::new(PageBox::new_zeroed(1));
@@ -254,8 +254,8 @@ fn retire_level(
 /// does, which takes the same lock as the destroys on the thread.
 #[test]
 fn the_drains_of_a_released_level_go_to_the_thread() {
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let counters = [AtomicU64::new(0), AtomicU64::new(0)];
@@ -303,8 +303,8 @@ fn the_drains_of_a_released_level_go_to_the_thread() {
 fn the_staging_wrappers_of_a_loading_frame_go_to_the_thread() {
     const UPLOADS: usize = 1000;
 
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let counters = [AtomicU64::new(0), AtomicU64::new(0)];
@@ -343,8 +343,8 @@ fn the_staging_wrappers_of_a_loading_frame_go_to_the_thread() {
 fn the_padded_copies_of_a_loading_frame_go_to_the_thread() {
     const UPLOADS: usize = 200;
 
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let counters = [AtomicU64::new(0), AtomicU64::new(0)];
@@ -381,8 +381,8 @@ fn the_padded_copies_of_a_loading_frame_go_to_the_thread() {
 /// shutdown frees the counters.
 #[test]
 fn whoever_needs_the_memory_back_waits_for_the_thread() {
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let counters = [AtomicU64::new(0), AtomicU64::new(0)];
@@ -410,8 +410,8 @@ fn whoever_needs_the_memory_back_waits_for_the_thread() {
 /// it.
 #[test]
 fn a_wait_for_the_gpu_does_not_wait_for_the_thread() {
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let counters = [AtomicU64::new(0), AtomicU64::new(0)];
@@ -450,8 +450,8 @@ fn last_queued_wrapper(enc: &FrameEncoder) -> Retained<ProtocolObject<dyn MTLBuf
 /// drain leaves the wrapper alive, and the lease with it.
 #[test]
 fn a_colour_read_backs_pages_stay_leased_until_its_wrapper_is_gone() {
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let counters = [AtomicU64::new(0), AtomicU64::new(0)];
@@ -508,8 +508,8 @@ fn a_colour_read_backs_pages_stay_leased_until_its_wrapper_is_gone() {
 fn a_read_back_wrapper_ends_before_the_wait_returns() {
     const LEN: u32 = 4096;
 
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let counters = [AtomicU64::new(0), AtomicU64::new(0)];
@@ -549,8 +549,8 @@ fn a_read_back_wrapper_ends_before_the_wait_returns() {
 /// takes nothing: a wrapper left to it would still be alive then.
 #[test]
 fn a_wrapper_renamed_under_an_open_lock_ends_in_its_own_drain() {
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let counters = [AtomicU64::new(0), AtomicU64::new(0)];
@@ -595,8 +595,8 @@ fn a_wrapper_renamed_under_an_open_lock_ends_in_its_own_drain() {
 /// at the lease of the pages then.
 #[test]
 fn a_drain_destroys_a_renamed_wrapper_before_its_pages_go() {
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let counters = [AtomicU64::new(0), AtomicU64::new(0)];

@@ -239,8 +239,8 @@ fn failed_startup_retires_started_workers(reject_submit: bool) {
                     drop(native_clock);
                     return Err(std::io::Error::other("injected encoder launch failure"));
                 }
-                let device = objc2_metal::MTLCreateSystemDefaultDevice()
-                    .expect("Metal device for late startup failure");
+                let device =
+                    crate::metal::test_device().expect("Metal device for late startup failure");
                 // SAFETY: device remains retained through the encoder startup result.
                 let device_handle =
                     unsafe { MetalHandle::new(objc2::rc::Retained::as_ptr(&device) as u64) };
