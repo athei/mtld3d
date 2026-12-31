@@ -760,11 +760,14 @@ impl<'a> Machine<'a> {
             _ => {
                 let is_projected = has(InstrFlags::TEX_PROJECTED);
                 let is_biased = has(InstrFlags::TEX_BIASED);
-                let is_plain = !matches!(slot.image, Image::Cube | Image::Volume)
+                // D3D9 permits a sample of an input in a branch the neighbours
+                // skip. The emitter leaves the level of a cube, of a volume,
+                // with a bias or with a divisor other than the last lane to
+                // Metal, which does not define it there.
+                let has_level = !matches!(slot.image, Image::Cube | Image::Volume)
                     && !is_biased
                     && !slot.has_bias_table
                     && (!is_projected || coordinate.swizzle.0[3] == 3);
-                let has_level = is_plain || self.rules.options.contains(Options::EVERY_LEVEL);
                 let is_shared = live == self.all() || has_level && is_input(&coordinate);
                 let quad = self.quad(index, &coordinate, is_shared, is_projected);
                 let bias = if is_biased { place[3] } else { Number::ZERO };
