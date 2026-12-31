@@ -328,6 +328,12 @@ record. A knob, where one makes sense, is named with its default.
   -2 gives 1. The AIR shaders do the same. The MSL shaders limit the operations
   that add, subtract or scale and pass a texel outside the range through the
   others.
+- **`D3DTOP_BUMPENVMAPLUMINANCE` scales the alpha in MSL.** WARP and the
+  reference rasterizer multiply only red, green and blue of the next stage's
+  texel by the luminance, which is limited to 0 to 1, and so do the AIR
+  shaders. `texbeml` of `ps_1_x` is another rule: the AIR shaders scale all
+  four lanes without a limit, as D3D9 documents, and the MSL shaders limit the
+  luminance and leave the alpha.
 - **`IDirect3DTexture9::LockRect` serves a level of a DEFAULT-pool 2D texture
   created without `D3DUSAGE_DYNAMIC`**, which D3D9 rejects. The surface entry
   point, cube and volume locks still reject it. A game that streams into such

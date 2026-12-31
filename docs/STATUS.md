@@ -562,6 +562,9 @@ is in [`CONFORMANCE.md`](../unix/conformance/CONFORMANCE.md#kept-divergences).
   shaders have none for the `ps_1_x` colour, and none for a stage that selects,
   multiplies or blends, which shows with a texture of a float format. No knob
   beyond that key.
+- `D3DTOP_BUMPENVMAPLUMINANCE` scales the colour of the next stage's texel and
+  leaves its alpha only with `shader.language = air`. The MSL shaders scale
+  the alpha too. No knob beyond that key.
 - A `D3DSAMP_BORDERCOLOR` other than transparent black, opaque black or
   opaque white reads as opaque black under `D3DTADDRESS_BORDER`; D3D9
   returns the colour the game set. No knob.

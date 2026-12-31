@@ -1,4 +1,4 @@
-//! The limits of a pixel stage that only AIR has, written into MSL.
+//! What AIR computes otherwise than the MSL emitter on purpose, written into MSL.
 //!
 //! `examples/air_parity.rs` includes this file too, so its twins and those
 //! of the tests are the same.
@@ -11,9 +11,15 @@ pub fn limit_last_color(source: &str) -> String {
     format!("{body}oC0 = saturate(r[0]);{end}")
 }
 
-/// The MSL of a fixed-function stage with the result of every texture stage limited to 0 to 1.
-pub fn limit_stages(source: &str) -> String {
+/// The MSL of a fixed-function stage with the limits and the luminance of AIR.
+///
+/// The result of every texture stage is limited to 0 to 1, and the luminance
+/// of a bump stage leaves the alpha alone.
+pub fn change_stages(source: &str) -> String {
     let lines = source.lines().map(|line| {
+        if let Some((texel, luminance)) = line.split_once(" *= ") {
+            return format!("{texel}.rgb *= {luminance}\n");
+        }
         let assigned = ["    current = ", "    temp = "]
             .into_iter()
             .find_map(|register| Some((register, line.strip_prefix(register)?)));
