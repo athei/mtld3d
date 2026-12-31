@@ -131,7 +131,8 @@ fn a_partial_write_keeps_the_texel() {
 /// `texld` of `ps_1_4` samples the stage of its destination at any register.
 #[test]
 fn texld_samples_at_the_register_it_names() {
-    let inputs = inputs(&[[0.3125, 0.375, 0.75, 1.0], [1.25, 1.75, 0.0, 2.0]]);
+    // Every coordinate, also the divided one, is in the middle of a texel.
+    let inputs = inputs(&[[0.3125, 0.375, 0.75, 1.0], [1.375, 1.75, 0.0, 2.0]]);
     let program = Program::pixel_1(4).op(TEXLD, r(0).all(), &[a(0).read()]);
     let variant = VariantKey::default();
     let color = drawn("texld", &program, variant, &inputs);
@@ -143,7 +144,7 @@ fn texld_samples_at_the_register_it_names() {
         &[a(1).swizzle([0, 1, 3, 3]).modifier(BY_W)],
     );
     let color = drawn("texld _dw", &program, variant, &inputs);
-    assert_close("texld _dw", color, texel(0.625, 0.875));
+    assert_close("texld _dw", color, texel(0.6875, 0.875));
 
     let program = Program::pixel_1(4)
         .op(TEXLD, r(1).all(), &[a(0).read()])
